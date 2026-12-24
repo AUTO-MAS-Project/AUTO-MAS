@@ -10,7 +10,7 @@ from httpx import ASGITransport, AsyncClient
 
 import app.api.timeline as timeline
 from app.api.timeline import router
-from app.core import Config
+from app.core.timeline.queue_writes import create_queue
 from app.core.timeline.run_records import _RunRecords
 from app.core.timeline.run_watch import RunWatch
 from app.task.script_expander import ScriptExpander
@@ -66,7 +66,7 @@ async def test_running_blocks_are_matched_and_recorded(scheduler, post, monkeypa
 
     monkeypatch.setattr(ScriptExpander, "_run_script", run_script)
     item = {"Info": {"ScriptId": str(sid)}}
-    qid, queue = await Config.create_queue({"QueueItem": [item, item]})
+    qid, queue = await create_queue({"QueueItem": [item, item]})
     first, second = (str(uid) for uid in queue.QueueItem.keys())
 
     # 从第二项往后跑：同一个托管排了两次，也要认出是后面那一项
@@ -114,9 +114,7 @@ async def test_run_cut_off_by_a_quit_is_still_there(scheduler, post, monkeypatch
         await release.wait()
 
     monkeypatch.setattr(ScriptExpander, "_run_script", run_script)
-    qid, _ = await Config.create_queue(
-        {"QueueItem": [{"Info": {"ScriptId": str(sid)}}]}
-    )
+    qid, _ = await create_queue({"QueueItem": [{"Info": {"ScriptId": str(sid)}}]})
     uid = await manager.start("AutoProxy", {0: {"uid": str(qid)}})
     run = manager.task_handler[uid]
     async with asyncio.timeout(5):
@@ -156,7 +154,7 @@ async def test_tasks_that_end_at_once_are_not_taken_for_a_quit(
 
     monkeypatch.setattr(ScriptExpander, "_run_script", run_script)
     item = {"Info": {"ScriptId": str(sid)}}
-    queues = [await Config.create_queue({"QueueItem": [item]}) for _ in range(6)]
+    queues = [await create_queue({"QueueItem": [item]}) for _ in range(6)]
     tasks = await asyncio.gather(
         *(manager.start("AutoProxy", {0: {"uid": str(uid)}}) for uid, _ in queues)
     )
@@ -175,7 +173,7 @@ async def test_queue_with_only_a_script_file_is_one_block(
     manager, _, queues, _ = scheduler
     path = tmp_path / "备份.py"
     path.write_text(f"print('hello')\nraise SystemExit({code})\n")
-    qid, _ = await Config.create_queue(
+    qid, _ = await create_queue(
         {"Info": {"IfScriptBeforeTask": True, "ScriptBeforeTask": str(path)}}
     )
     uid = await manager.start("AutoProxy", {0: {"uid": str(qid)}})
@@ -203,7 +201,7 @@ async def test_queue_scripts_are_blocks_around_the_items(
         await script.set_state(status="完成")
 
     monkeypatch.setattr(ScriptExpander, "_run_script", run_script)
-    qid, _ = await Config.create_queue(
+    qid, _ = await create_queue(
         {
             "Info": {
                 "IfScriptBeforeTask": True,

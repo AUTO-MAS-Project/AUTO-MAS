@@ -12,6 +12,7 @@ import app.core.timeline.run_watch as run_watch
 from app.config import config_manager
 from app.core import Config, timer
 from app.core.timeline.once_slots import settle_once_days, tidy_once_slots
+from app.core.timeline.queue_writes import apply_queue_writes, create_queue
 from app.core.timeline.run_follow import _RunFollow
 from app.core.timeline.run_wait import _RunWait
 from app.models.config import GeneralConfig, GeneralUserConfig
@@ -32,7 +33,7 @@ class Board:
         self.clock = timer._MainTimer()
 
     async def queue(self, **fields):
-        return await Config.create_queue({"QueueItem": [self.item], **fields})
+        return await create_queue({"QueueItem": [self.item], **fields})
 
     async def run(self, uid, *, stop=False):
         task = await self.manager.start(TaskMode.AUTO_PROXY, {0: {"uid": str(uid)}})
@@ -233,9 +234,7 @@ async def _on(board, script, planned=None, **fields):
         slot = {"Time": planned.isoformat(), "Days": [planned.strftime("%A")]}
         fields["Info"] = {"TimeEnabled": True, **fields.get("Info", {})}
         fields["TimeSet"] = [{"Info": slot}]
-    return await Config.create_queue(
-        {"QueueItem": [{"Info": {"ScriptId": script}}], **fields}
-    )
+    return await create_queue({"QueueItem": [{"Info": {"ScriptId": script}}], **fields})
 
 
 async def _tick(board):
@@ -913,7 +912,7 @@ async def test_running_once_keeps_a_queue_the_old_page_made(board):
         "OnceDate": past.date().isoformat(),
     }
     info = {"TimeEnabled": True}
-    made = await Config.apply_queue_writes(
+    made = await apply_queue_writes(
         [
             {
                 "op": "create",
@@ -951,7 +950,7 @@ async def test_loop_never_piles_up_on_its_own_last_round(
         await script.set_state(status="完成")
 
     monkeypatch.setattr(ScriptExpander, "_run_script", run_script)
-    uid, queue = await Config.create_queue(
+    uid, queue = await create_queue(
         {
             "QueueItem": [{"Info": {"ScriptId": board.first}}, board.item],
             "Info": {"CycleEnabled": True},

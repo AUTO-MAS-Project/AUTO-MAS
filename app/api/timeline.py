@@ -21,6 +21,7 @@ from app.core.config.manager import QueueNotFoundError
 from app.core.timeline import lanes
 from app.core.timeline.lanes import LaneKind
 from app.core.timeline.once_slots import settle_once_days
+from app.core.timeline.queue_writes import apply_queue_writes
 from app.core.timeline.run_records import RunRecord, RunRecords
 from app.core.timeline.run_wait import RunWait
 from app.core.timeline.run_watch import RunWatch
@@ -410,7 +411,7 @@ async def apply_timeline(body: TimelineApplyIn = Body(...)) -> TimelineApplyOut:
             code=409, status="error", message=REMOTE_RESTART_UNAVAILABLE
         )
     try:
-        created = await Config.apply_queue_writes(writes)
+        created = await apply_queue_writes(writes)
         await settle_once_days()
     except QueueNotFoundError as error:
         return TimelineApplyOut(code=404, status="error", message=str(error))
