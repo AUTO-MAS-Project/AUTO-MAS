@@ -325,6 +325,11 @@ def main():
     startup_mark("后端/环境与权限检查完成")
     with startup_stage("后端/临时目录"):
         configure_temporary_directory(Path.cwd())
+        from app.utils.common.temp_cleanup import (
+            start_pyinstaller_temp_cleanup,
+        )
+
+        start_pyinstaller_temp_cleanup(Path(tempfile.gettempdir()))
         from app.core.operation_restore import managed_startup
 
     with startup_stage("后端/配置组件导入与构造"):
