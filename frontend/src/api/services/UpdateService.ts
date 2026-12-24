@@ -22,6 +22,8 @@ import type { ScriptReorderIn } from '../models/ScriptReorderIn';
 import type { ScriptTemplateImportIn } from '../models/ScriptTemplateImportIn';
 import type { ScriptUpdateIn } from '../models/ScriptUpdateIn';
 import type { SettingUpdateIn } from '../models/SettingUpdateIn';
+import type { TimelineApplyIn } from '../models/TimelineApplyIn';
+import type { TimelineApplyOut } from '../models/TimelineApplyOut';
 import type { TimeSetReorderIn } from '../models/TimeSetReorderIn';
 import type { TimeSetUpdateIn } from '../models/TimeSetUpdateIn';
 import type { ToolUpdateIn } from '../models/ToolUpdateIn';
@@ -486,6 +488,25 @@ export class UpdateService {
         return __request(OpenAPI, {
             method: 'POST',
             url: '/api/setting/webhook/update',
+            body: requestBody,
+            mediaType: 'application/json',
+            errors: {
+                422: `Validation Error`,
+            },
+        });
+    }
+    /**
+     * 一次写完时间轴上的改动
+     * @param requestBody
+     * @returns TimelineApplyOut Successful Response
+     * @throws ApiError
+     */
+    public static applyTimelineApiTimelineApplyPost(
+        requestBody: TimelineApplyIn,
+    ): CancelablePromise<TimelineApplyOut> {
+        return __request(OpenAPI, {
+            method: 'POST',
+            url: '/api/timeline/apply',
             body: requestBody,
             mediaType: 'application/json',
             errors: {

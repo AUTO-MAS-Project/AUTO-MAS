@@ -151,6 +151,17 @@ import type { TaskGetIn } from '../models/TaskGetIn';
 import type { TaskGetOut } from '../models/TaskGetOut';
 import type { TaskRuntimeSnapshot } from '../models/TaskRuntimeSnapshot';
 import type { TaskStatusOut } from '../models/TaskStatusOut';
+import type { TimelineApplyIn } from '../models/TimelineApplyIn';
+import type { TimelineApplyOut } from '../models/TimelineApplyOut';
+import type { TimelineBoardOut } from '../models/TimelineBoardOut';
+import type { TimelineCancelIn } from '../models/TimelineCancelIn';
+import type { TimelineLiveOut } from '../models/TimelineLiveOut';
+import type { TimelineLogIn } from '../models/TimelineLogIn';
+import type { TimelineLogOut } from '../models/TimelineLogOut';
+import type { TimelineRunsIn } from '../models/TimelineRunsIn';
+import type { TimelineRunsOut } from '../models/TimelineRunsOut';
+import type { TimelineStartIn } from '../models/TimelineStartIn';
+import type { TimelineStartOut } from '../models/TimelineStartOut';
 import type { TimeSetCreateOut } from '../models/TimeSetCreateOut';
 import type { TimeSetDeleteIn } from '../models/TimeSetDeleteIn';
 import type { TimeSetGetIn } from '../models/TimeSetGetIn';
@@ -3026,6 +3037,123 @@ export class Service {
         return __request(OpenAPI, {
             method: 'POST',
             url: '/api/share/appearance/description',
+            body: requestBody,
+            mediaType: 'application/json',
+            errors: {
+                422: `Validation Error`,
+            },
+        });
+    }
+    /**
+     * 查询时间轴上的行、托管和队列
+     * @returns TimelineBoardOut Successful Response
+     * @throws ApiError
+     */
+    public static getTimelineBoardApiTimelineBoardPost(): CancelablePromise<TimelineBoardOut> {
+        return __request(OpenAPI, {
+            method: 'POST',
+            url: '/api/timeline/board',
+        });
+    }
+    /**
+     * 一次写完时间轴上的改动
+     * @param requestBody
+     * @returns TimelineApplyOut Successful Response
+     * @throws ApiError
+     */
+    public static applyTimelineApiTimelineApplyPost(
+        requestBody: TimelineApplyIn,
+    ): CancelablePromise<TimelineApplyOut> {
+        return __request(OpenAPI, {
+            method: 'POST',
+            url: '/api/timeline/apply',
+            body: requestBody,
+            mediaType: 'application/json',
+            errors: {
+                422: `Validation Error`,
+            },
+        });
+    }
+    /**
+     * 马上开始；同一个桌面上有人在跑就排在后面
+     * @param requestBody
+     * @returns TimelineStartOut Successful Response
+     * @throws ApiError
+     */
+    public static startTimelineApiTimelineStartPost(
+        requestBody: TimelineStartIn,
+    ): CancelablePromise<TimelineStartOut> {
+        return __request(OpenAPI, {
+            method: 'POST',
+            url: '/api/timeline/start',
+            body: requestBody,
+            mediaType: 'application/json',
+            errors: {
+                422: `Validation Error`,
+            },
+        });
+    }
+    /**
+     * 在等的这一次不跑了，排好的时间不变
+     * @param requestBody
+     * @returns OutBase Successful Response
+     * @throws ApiError
+     */
+    public static cancelWaitingApiTimelineCancelPost(
+        requestBody: TimelineCancelIn,
+    ): CancelablePromise<OutBase> {
+        return __request(OpenAPI, {
+            method: 'POST',
+            url: '/api/timeline/cancel',
+            body: requestBody,
+            mediaType: 'application/json',
+            errors: {
+                422: `Validation Error`,
+            },
+        });
+    }
+    /**
+     * 查询正在跑的任务各块在哪、几点开跑
+     * @returns TimelineLiveOut Successful Response
+     * @throws ApiError
+     */
+    public static getTimelineLiveApiTimelineLivePost(): CancelablePromise<TimelineLiveOut> {
+        return __request(OpenAPI, {
+            method: 'POST',
+            url: '/api/timeline/live',
+        });
+    }
+    /**
+     * 查询时间轴上跑过的
+     * @param requestBody
+     * @returns TimelineRunsOut Successful Response
+     * @throws ApiError
+     */
+    public static getTimelineRunsApiTimelineRunsPost(
+        requestBody: TimelineRunsIn,
+    ): CancelablePromise<TimelineRunsOut> {
+        return __request(OpenAPI, {
+            method: 'POST',
+            url: '/api/timeline/runs',
+            body: requestBody,
+            mediaType: 'application/json',
+            errors: {
+                422: `Validation Error`,
+            },
+        });
+    }
+    /**
+     * 查询时间轴上某一次的日志
+     * @param requestBody
+     * @returns TimelineLogOut Successful Response
+     * @throws ApiError
+     */
+    public static getTimelineLogApiTimelineLogPost(
+        requestBody: TimelineLogIn,
+    ): CancelablePromise<TimelineLogOut> {
+        return __request(OpenAPI, {
+            method: 'POST',
+            url: '/api/timeline/log',
             body: requestBody,
             mediaType: 'application/json',
             errors: {
