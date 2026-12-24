@@ -1,6 +1,6 @@
 ---
 name: mas-host-config-api
-description: "Use for changes to host configuration schemas, persistence or migrations, shared HTTP/WebSocket contracts, or MCP tool registration. Skip ordinary backend logic, calls to existing APIs, adapter-private declarations, dispatch semantics, and community protocols."
+description: "Use for changes to host configuration schemas, persistence or migrations, plugin discovery and lifecycle, online batch backups and recovery, shared HTTP/WebSocket contracts, or MCP tool registration. Skip ordinary backend logic, calls to existing APIs, adapter-private declarations, dispatch semantics, and community protocols."
 ---
 
 # 宿主配置与 API
@@ -12,10 +12,15 @@ description: "Use for changes to host configuration schemas, persistence or migr
 - 同一 PR 迁完私有调用点。通过字段 `legacy(...)` 或启动升级兼容已持久化旧输入，正常写入使用当前结构。已发布 API 和存量专项入口各自定义兼容窗口、消费者与退出条件。
 - 热写用整字段赋值或公开集合操作。关联修改在短事务内由同一 Task 暂存和提交，子 Task 不继承事务。持锁方在 finally 解锁。事务外 `flush()` 确认落盘，导出读取稳定内存值。详见 [配置框架](references/config-framework.md)。
 
-## 插件环境变更（目标设计）
+## 插件登记、变更与恢复
 
-- 在线和无业务后端的启动修复须构造等价求解输入，包含实际目标 SDK、已装插件（含停用项）、预置补装、撤包排除和用户明确卸载项；查询未完成不能当作无解。见 [职责与操作记录](../../../docs/plugin/environment-changes.md#职责与操作记录)。
-- 在线批次由旧后端排空写入并刷盘，完成 `config`、`data`、`history` 同批备份后交 Runtime 停稳；须核验末次写入已覆盖，否则停稳后重新备份。普通批次恢复须在 Python 读取配置前还原同批数据；必需插件加载、配置迁移和业务启动均成功后才报告业务就绪。见 [在线插件批次](../../../docs/plugin/environment-changes.md#在线插件批次) 和 [恢复与业务就绪](../../../docs/plugin/environment-changes.md#恢复与业务就绪)。
+- 从 `app/core/plugin/required.py` 和 `app/core/plugin/solver_input.py` 核对必需项、配置引用和已装下限。停用但已安装的发行包仍参与求解。缺少核心、必装项、配置所需插件或其必要依赖时阻止配置激活。区分包缺失与实现导入失败。
+- 可选插件缺包时，保留 UID、启用意图、配置和资源，标记 `code_drift = package_removed`，跳过加载与启用。禁止通过版本补装、其他包依赖或重启自动补回。原登记拒绝启用、重载和卸载。仅允许用户从市场明确补装同一插件 ID、同一发行包的兼容版本，复用原登记。
+- 对照 [在线批次](../../../app/core/plugin/batch_lifecycle.py) 和 [插件管理器](../../../app/core/plugin/manager.py)。uv 判定包依赖，旧实例的服务依赖决定拆卸顺序。共享下游只处理一次，明确卸载优先。按目标锁和实际对象核对清理授权，数量相同但对象或内容变化也须重新确认。
+- 暂停调用前和排空后各检查一次配置锁、后台任务及 `teardown_blockers()`，保留内部清理所需的服务。核对共享环境读者，冻结写入并刷盘，完整备份 `config/`、`data/`、`history/` 后才执行。当前清理清单核对关联配置和专属配置文件，宿主不提供目录外文件的通用回滚。按时序图扩展目录外清理时，先复制并核验受控专属资源，无法保护则拒绝清理。
+- 卸载项和自身升级项分别在原实例上通过 `pre_unload()` 和 `pre_reload()`，再从下游到上游逐项执行。卸载用 `UNLOAD` 停用，在保留的原实例调用 `on_unload()`，成功后移除登记。没有实例就跳过实例钩子。自身升级的运行实例先执行 `on_reload()` 再停用，仅受上游影响者只暂停。首项失败即停止，分别保留原错误和清理错误。
+- 重载停用成功后，在 `pending_context` 保存操作编号及 `RELOAD` 或 `RELOAD_CASCADE`。新后端只在验证同批时使用，按依赖恢复启用并重建登记，成功后清空。新装、补装、整包升级及热更按启用意图使用 `NORMAL`。不因依赖关系隐式启用用户已停用的插件。
+- 退出仅对剩余启用实例调用 `on_teardown()`。末次刷盘另存执行后清单，分别核验原备份与停机后的实际数据。**拆卸开始后禁止用执行后的数据覆盖原备份**。拆卸开始后、提交前发生故障，即使尚未换包，也须确认进程退出并恢复同批数据后才读配置。参见[启动与在线批次时序图](https://github.com/AUTO-MAS-Project/AUTO-MAS/issues/2435)。
 
 ## HTTP、WebSocket 与工具插件
 

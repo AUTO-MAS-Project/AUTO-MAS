@@ -41,7 +41,24 @@ export interface PluginConflictRow {
   message?: string
 }
 
+export interface ReleaseQueryIssue {
+  reason:
+    | 'timeout'
+    | 'not_found'
+    | 'http_error'
+    | 'connection_error'
+    | 'invalid_manifest'
+    | 'target_mismatch'
+    | 'invalid_input'
+    | 'invalid_registry'
+    | 'invalid_response'
+  packageName?: string
+  version?: string
+  httpStatus?: number
+}
+
 export interface PluginConflictReport {
+  queryIssues?: readonly ReleaseQueryIssue[]
   diagnostics?: SolveDiagnostics
   operationId?: string
   /** 目录换入尚未确认，只允许续做原方案。 */

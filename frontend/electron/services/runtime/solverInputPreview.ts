@@ -1,6 +1,6 @@
 import { lstat, mkdir, realpath, rm } from 'node:fs/promises'
 import { join, relative } from 'node:path'
-import type { InstalledReleasePlugin } from './releaseRegistry'
+import { validVersion, type InstalledReleasePlugin } from './releaseRegistry'
 import { localPreview, readLocalPackages } from './startupPreview'
 import { fetchCatalog, checkReleaseYanks } from './releaseCatalog'
 import { getLogger } from '../logger'
@@ -12,6 +12,7 @@ import {
   type ConflictPlugin,
   type OnlinePluginPreview,
   type PluginConflictReport,
+  type ReleaseQueryIssue,
   type PluginPreviewTarget,
   type SolverInputUninstallConflict,
 } from './pluginConflictReport'
@@ -53,6 +54,7 @@ export type SolverInputPreview =
       status: 'error'
       code: string
       message: string
+      queryIssues?: readonly ReleaseQueryIssue[]
       queryIncomplete?: boolean
       retryable?: boolean
     }
@@ -148,56 +150,62 @@ export function mergeExcludedVersions(
     target[name] = [...new Set([...(target[name] ?? []), ...versions])]
 }
 
-// 查询结果只投影白名单原因、HTTP 状态与发行包名。原始 URL、异常和代理信息不进界面。
-function queryFailure(stage: string, result?: Record<string, unknown>) {
-  const reasons = new Map(
-    Object.entries({
-      timeout: '请求超时',
-      deadline: '查询超时',
-      not_found: '未找到发行文件（404）',
-      http_error: '服务器错误',
-      connection_error: '连接失败',
-      invalid_manifest: '清单格式无效',
-      target_mismatch: '清单与目标版本不符',
-      version_missing: '未找到指定版本',
-      invalid_input: '查询参数无效',
-      invalid_registry: '本地插件登记损坏',
-      read_error: '读取失败',
-      query_failed: '查询失败',
-    })
+// 只将本次查询的白名单字段传给界面，原始 URL、响应和代理异常不进入报告。
+function queryFailure(
+  code: 'RELEASE_CATALOG_UNAVAILABLE' | 'YANK_QUERY_INCOMPLETE',
+  result?: Record<string, unknown>
+) {
+  const reasons: Record<ReleaseQueryIssue['reason'], string> = {
+    timeout: '请求超时',
+    not_found: '未找到发行文件',
+    http_error: '服务器错误',
+    connection_error: '连接失败',
+    invalid_manifest: '清单格式无效',
+    target_mismatch: '清单与目标版本不符',
+    invalid_input: '查询参数无效',
+    invalid_registry: '本地插件登记损坏',
+    invalid_response: '响应格式无效',
+  }
+  const queryIssues: ReleaseQueryIssue[] = []
+  function collect(row: Record<string, unknown>) {
+    const { reason, packageName, version, httpStatus } = row
+    const issue: ReleaseQueryIssue = {
+      reason:
+        typeof reason === 'string' && Object.hasOwn(reasons, reason)
+          ? (reason as ReleaseQueryIssue['reason'])
+          : 'invalid_response',
+    }
+    if (typeof packageName === 'string' && /^[\w.-]{1,160}$/.test(packageName)) {
+      issue.packageName = packageName
+      if (validVersion(version) && version.length <= 100) issue.version = version.trim()
+    }
+    if (
+      typeof httpStatus === 'number' &&
+      Number.isInteger(httpStatus) &&
+      httpStatus >= 100 &&
+      httpStatus < 600
+    )
+      issue.httpStatus = httpStatus
+    queryIssues.push(issue)
+  }
+  if (Array.isArray(result?.packages))
+    for (const item of result.packages) if (item?.status === 'incomplete') collect(item)
+  if (!queryIssues.length) collect(result ?? {})
+  const stage = code === 'RELEASE_CATALOG_UNAVAILABLE' ? '插件发行清单' : '插件撤包'
+  const details = queryIssues.map(item =>
+    [
+      item.packageName,
+      item.version,
+      reasons[item.reason],
+      item.httpStatus && 'HTTP ' + item.httpStatus,
+    ]
+      .filter(Boolean)
+      .join(' ')
   )
-  const messages = new Set<string>()
-  function collect(row: Record<string, unknown>, prefix = '') {
-    if (typeof row.reason === 'string' && reasons.has(row.reason))
-      messages.add(
-        prefix +
-          reasons.get(row.reason) +
-          (typeof row.httpStatus === 'number' && row.httpStatus !== 404
-            ? '（HTTP ' + row.httpStatus + '）'
-            : '')
-      )
-    if (Array.isArray(row.attempts))
-      for (const a of row.attempts) {
-        if (a && typeof a === 'object')
-          collect({ reason: a.reason, httpStatus: a.httpStatus }, prefix)
-      }
+  return {
+    ...previewError(code, stage + '查询未完成（' + details.join('，') + '），请重试', true),
+    queryIssues,
   }
-  if (result) {
-    collect(result)
-    if (Array.isArray(result.packages))
-      for (const item of result.packages) {
-        if (
-          item?.status === 'incomplete' &&
-          typeof item.packageName === 'string' &&
-          /^[\w.-]{1,160}$/.test(item.packageName)
-        ) {
-          if (!item.attempts?.length && !reasons.has(item.reason))
-            messages.add(item.packageName + ' 查询未完成')
-          else collect(item, item.packageName + ' ')
-        }
-      }
-  }
-  return stage + '查询未完成（' + ([...messages].join('，') || '响应格式无效') + '），请重试'
 }
 
 /** 并发核对数据站字典和撤包状态，后续求解只使用本轮快照。 */
@@ -236,7 +244,7 @@ export async function readReleaseMetadata(
   ])
   const catalogError =
     catalogRequest && catalog?.status !== 'ok'
-      ? previewError('RELEASE_CATALOG_UNAVAILABLE', queryFailure('插件发行清单', catalog), true)
+      ? queryFailure('RELEASE_CATALOG_UNAVAILABLE', catalog)
       : undefined
   if (catalog?.status === 'ok') state.catalog = catalog
   if (checkYanks) {
@@ -259,9 +267,7 @@ export async function readReleaseMetadata(
       (yanks.status === 'yanked' && !Object.keys(excluded).length)
     ) {
       state.yanksStatus = 'incomplete'
-      return (
-        catalogError ?? previewError('YANK_QUERY_INCOMPLETE', queryFailure('插件撤包', yanks), true)
-      )
+      return catalogError ?? queryFailure('YANK_QUERY_INCOMPLETE', yanks)
     }
     if (
       Array.isArray(yanks.packages) &&

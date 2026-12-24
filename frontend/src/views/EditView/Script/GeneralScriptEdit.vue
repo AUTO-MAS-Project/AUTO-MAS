@@ -532,6 +532,7 @@ import { useScriptEditorReturn } from '@/router/scriptEditorRoutes'
 import { message } from 'ant-design-vue'
 import type { GeneralScriptConfig, ScriptType } from '@/types/script.ts'
 import { useScriptApi } from '@/composables/useScriptApi.ts'
+import { provideLogPreview } from '@/composables/useGeneralLogPreview'
 import { useScriptSaveMutation } from '@/composables/useScriptSaveMutation'
 import { DeleteOutlined, QuestionCircleOutlined } from '@ant-design/icons-vue'
 import LogTimestampSelector from '@/components/LogTimestampSelector.vue'
@@ -559,7 +560,11 @@ const { getScript, updateScript, error: scriptApiError } = useScriptApi()
 
 const isInitializing = ref(true) // 标记是否正在初始化
 // 保存串行队列：连续改动按序写回，同一字段的连续改动只保留最后一次，不再被布尔互斥丢掉
-const { enqueue, saveField: handleChange } = useScriptSaveMutation({
+const {
+  enqueue,
+  save: persistFields,
+  saveField: handleChange,
+} = useScriptSaveMutation({
   scriptId,
   isInitializing,
   logger,
@@ -887,26 +892,22 @@ const refreshNormalizedField = async (category: string, key: string) => {
   const scriptDetail = await getScript(scriptId)
   const normalized = (scriptDetail?.config as Record<string, any> | undefined)?.[category]?.[key]
   if (normalized !== undefined) {
-    ;(generalConfig as Record<string, any>)[category][key] = normalized
+    const group = (generalConfig as Record<string, any>)[category]
+    applyNormalizedPath(() => {
+      group[key] = normalized
+    })
   }
 }
 
-// 一次性批量保存入口（模拟器/游戏切换、根路径选择等）：与 handleChange 共用同一条保存队列，
-// 本地状态已由调用方先行更新，写回成功即视为一致，不再整份拉回。
-const persistFields = async (updateData: Record<string, any>, label: string) =>
-  enqueue(async () => {
-    try {
-      const success = await updateScript(scriptId, updateData)
-      if (success) {
-        logger.info(`${label}已保存`)
-      }
-      return success
-    } catch (error) {
-      const errorMsg = error instanceof Error ? error.message : String(error)
-      logger.error(`保存${label}失败: ${errorMsg}`)
-      return false
-    }
-  })
+const { trackPathSave, applyNormalizedPath } = provideLogPreview(
+  () => ({
+    scriptId: route.params.id as string,
+    path: generalConfig.Script.LogPath,
+    root: generalConfig.Info.RootPath,
+    format: generalConfig.Script.LogPathFormat,
+  }),
+  () => enqueue(async () => {})
+)
 
 // 监听根目录变化，自动调整其他路径以保持相对关系
 // 注意：此 watcher 用于维护路径间的相对关系（业务逻辑），而非配置自动保存
@@ -1048,7 +1049,7 @@ const handleGameTypeChange = async (gameType: string) => {
   }
 
   // 保存所有更改的字段（共用串行保存）
-  await persistFields({ Game: updateFields }, '游戏配置')
+  await persistFields({ Game: updateFields })
 }
 
 const selectRootPath = async () => {
@@ -1103,14 +1104,15 @@ const selectRootPath = async () => {
         if (Object.keys(scriptPathUpdates).length > 0) {
           updateData.Script = scriptPathUpdates
         }
-        await persistFields(updateData, '根路径及关联路径')
+        const fields = 'LogPath' in scriptPathUpdates ? 'both' : 'root'
+        if (!(await trackPathSave(persistFields(updateData), fields))) return
         message.success(t('core.edit.rootPathSelectedOther'))
       } else {
         // 保存根目录更改
-        const saving = handleChange('Info', 'RootPath', normalizedPath)
+        const saving = trackPathSave(handleChange('Info', 'RootPath', normalizedPath), 'root')
         // 第一次设置根目录（新建的脚本）才在后台查是不是 MFW 项目，和保存同时进行
         if (!oldRootPath || oldRootPath === '.') void mfwHint.value?.detect(normalizedPath, saving)
-        await saving
+        if (!(await saving)) return
         message.success(t('core.edit.rootPathSelected'))
       }
     }
@@ -1274,7 +1276,7 @@ const selectLogPath = async () => {
     else if (result.status === 'selected') {
       generalConfig.Script.LogPath = result.path
       updatePathRelations()
-      await handleChange('Script', 'LogPath', result.path)
+      if (!(await trackPathSave(handleChange('Script', 'LogPath', result.path)))) return
       message.success(t('core.edit.logPathSelected'))
     }
   } catch (error) {

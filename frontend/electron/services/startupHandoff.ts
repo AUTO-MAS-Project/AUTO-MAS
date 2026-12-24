@@ -1206,7 +1206,11 @@ export class StartupHandoff {
           ]
             .filter(Boolean)
             .join('。')
-          if (report) report.message = message
+          if (report) {
+            report.message = message
+            if (error instanceof OperationFailure && error.queryIssues)
+              report.queryIssues = error.queryIssues
+          }
           return {
             success: false,
             completedStages: [],

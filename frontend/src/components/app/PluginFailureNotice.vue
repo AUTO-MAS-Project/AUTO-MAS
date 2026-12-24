@@ -30,6 +30,16 @@ const showMessage = computed(
     ['used', 'changed', 'missing', 'lifecycle', 'other', 'protected'].includes(kind.value) ||
     (kind.value === 'linked' && !props.report.diagnostics?.references.length)
 )
+const queryDetails = computed(() => {
+  if (kind.value !== 'catalog' && kind.value !== 'yanks') return []
+  return props.report.queryIssues?.map(issue => {
+    const label = [issue.packageName, issue.version].filter(Boolean).join(' ')
+    const reason = t(`bootstrap.failure.queryReason.${issue.reason}`)
+    return [label, reason, issue.httpStatus && 'HTTP ' + issue.httpStatus]
+      .filter(Boolean)
+      .join(' · ')
+  })
+})
 const affected = computed(() =>
   [
     ...new Set(
@@ -51,6 +61,9 @@ const sourceLabel = (key: string) => {
       <strong>{{ t(`bootstrap.failure.${kind}`) }}</strong>
     </div>
     <p v-if="showMessage && report.message">{{ report.message }}</p>
+    <div v-if="queryDetails?.length" class="query-details">
+      <p v-for="detail in queryDetails" :key="detail">{{ detail }}</p>
+    </div>
     <p v-if="affected">{{ affected }}</p>
     <p
       v-for="pair in report.diagnostics?.references"
@@ -121,6 +134,10 @@ const sourceLabel = (key: string) => {
 }
 .next .anticon {
   margin-top: 4px;
+}
+.query-details {
+  max-height: 25vh;
+  overflow-y: auto;
 }
 p {
   margin: 6px 0 0;

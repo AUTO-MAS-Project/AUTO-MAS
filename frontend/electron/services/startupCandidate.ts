@@ -151,7 +151,9 @@ export async function queryStartupRelease(
       error?.code ?? 'YANK_QUERY_INCOMPLETE',
       error?.code === 'RELEASE_CATALOG_UNAVAILABLE' ? 'catalog' : 'yanks',
       true,
-      error?.message ?? '未能查清撤包状态，请重试'
+      error?.message ?? '未能查清撤包状态，请重试',
+      false,
+      error?.queryIssues
     )
   }
   if (

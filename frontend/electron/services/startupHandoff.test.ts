@@ -561,8 +561,18 @@ it.each([false, true])(
 
 it('整包接管查询失败后按原编号、原区间重试，已确认候选仍需复核', async () => {
   const op = await pendingUpgrade()
-  boundary.query.mockResolvedValueOnce({ code: 'YANK_QUERY_INCOMPLETE', message: '撤包未查清' })
-  expect(await service.run(version, origin, vi.fn())).toMatchObject({ success: false })
+  const queryIssues = [{ packageName: 'plugin-x', version: '1.0.0b4', reason: 'timeout' }]
+  boundary.query.mockResolvedValueOnce({
+    code: 'YANK_QUERY_INCOMPLETE',
+    message: '撤包未查清',
+    queryIssues,
+  })
+  expect(await service.run(version, origin, vi.fn())).toMatchObject({
+    success: false,
+    runtimeFailure: {
+      conflictReport: { code: 'YANK_QUERY_INCOMPLETE', stage: 'yanks', queryIssues },
+    },
+  })
   expect(actions).not.toContain('boot')
   expect(await service.run(version, origin, vi.fn())).toMatchObject({ success: true })
   expect(lastId).toBe(op.operationId)
