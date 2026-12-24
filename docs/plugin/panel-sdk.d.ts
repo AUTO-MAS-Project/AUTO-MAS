@@ -210,6 +210,13 @@ declare module '@auto-mas/host' {
     startNativeSession?: (operation?: 'config' | 'view') => Promise<void>
     /** 定位配置页末尾的恢复分组；插件子页沿用恢复弹窗。 */
     openRestoreModal?: () => void
+    /**
+     * 仅引导页（surface 为 'setup'）提供，旧宿主为 undefined，此时仍由宿主画「完成」。
+     * 页面自己画「上一步 / 下一步 / 完成」时，在 setup 里调用一次，宿主收起自带的「完成」。
+     * 返回的函数先保存本页，再打开首个账号（没有就新建）；传 'list' 则保存后回托管列表。
+     * 锁定、保存失败或守卫拦截时返回 false，停在原页。
+     */
+    takeOverSetup?: () => (to?: 'account' | 'list') => Promise<boolean>
     /** 仅订阅当前启用实例的同名事件。指定了目标的消息只投递给对应配置。 */
     onEvent<T extends object>(event: string, listener: (payload: T) => void): () => void
     onConfigReloaded: (listener: (revision: number) => void) => () => void

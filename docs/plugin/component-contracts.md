@@ -60,12 +60,12 @@
 
 | 组件 | 额外 props | 自己写盘？ | 说明 |
 | :--- | :--- | :-: | :--- |
-| **`BasicInfoBlock`** | `heading?`、`extraFields?: Array<string \| BasicInfoExtraField>` | 有（`Info` 编辑字段失焦或选择时提交） | `heading` 在分区标题前显示账号名、图标和调用方提供的保存状态。`type: 'tag'` 只读展示状态标签 JSON，空值显示 `-`。`tooltip` 按字符串列表显示多行提示，`grid.xs` 和 `grid.md` 覆盖列跨度，`grid.startRow` 从新行开始。 |
+| **`BasicInfoBlock`** | `heading?`、`extraFields?: Array<string \| BasicInfoExtraField>` | 有（`Info` 编辑字段失焦或选择时提交） | `heading` 在分区标题前显示账号名、图标和调用方提供的保存状态。`type: 'tag'` 只读展示状态标签 JSON，空值显示 `-`。`tooltip` 按字符串列表显示多行提示，`grid.xs` 和 `grid.md` 覆盖列跨度，`grid.startRow` 从新行开始。账号仍声明大写 `Info` 时改为读写大写字段（即将移除），`extraFields` 写 `'Id'` 或 `'id'` 均可。 |
 | **`ConfigSourceBlock`** | `baseBinding?: ConfigFieldBinding` `quickConfigBinding?: ConfigFieldBinding` `options` `alertMessage` `showActions` `showQuickConfig` `quickConfigReadonly` `compact` `embedded` | 有（由绑定决定） | 使用方通过 `baseBinding` 和 `quickConfigBinding` 分别绑定配置来源与快速配置字段（`{ group, field }`）。缺失 `baseBinding` 时不读写配置来源。缺失 `quickConfigBinding` 或 `showQuickConfig=false` 时不读写快速配置。字段存在性由 `panel.values` 或 `panel.groups` hints 判定。导入原生配置由专项声明触发器。 |
 | **`DeclarativeGroup`** | `groups: string[]` | 有（×2） | 薄包装，转给 `DeclarativeForm blockMode` |
 | `GameBindingBlock` | — | 无 | 15 行 |
-| `NotifyBlock` | — | 无 | 11 行，用 `DeclarativeGroup` |
-| `ScriptHooksBlock` | — | 有（×2） | 35 行 |
+| `NotifyBlock` | — | 无 | 11 行，用 `DeclarativeGroup`。账号仍声明大写 `Notify` 时改为读写大写字段（即将移除） |
+| `ScriptHooksBlock` | — | 有（×2） | 35 行。账号仍声明大写 `Info` 时改为读写大写字段（即将移除） |
 | `WebhooksBlock` | — | 无 | 17 行 |
 
 **blocks 纪律**：可以认 `panel`，**不得认 `pluginId`**。任何 block 内出现具体 pluginId / 游戏名 / 该插件专属字段名的假定，即违规。

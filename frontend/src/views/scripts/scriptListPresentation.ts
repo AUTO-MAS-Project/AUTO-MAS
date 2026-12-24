@@ -40,12 +40,11 @@ export function getUserConfigSummary(user: ScriptListUser) {
 }
 
 export const getScriptTypeLabel = (script: ScriptListItem) => {
-  if (script.typeLabel) return script.typeLabel
   const type = script.type
   // MFW 家族显示项目实际的名字（引导页读到 interface 时记进 info.ProjectLabel），没记过才显示
   // 类型标签（MFW / M9A …，不是内部类型名 MaaFW）
   if (isMaaFWFamily(type)) {
     return script.projectLabel?.trim() || maafwLabel(type)
   }
-  return type
+  return script.typeLabel || type
 }

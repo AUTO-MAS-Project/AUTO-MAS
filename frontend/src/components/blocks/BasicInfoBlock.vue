@@ -5,6 +5,7 @@ import { useI18n } from 'vue-i18n'
 import { FieldLabelWithHint, SectionCard } from '@/components/ui'
 import DocLink from '@/components/DocLink.vue'
 import UserAccountHeading from '@/components/blocks/internal/UserAccountHeading.vue'
+import { accountFieldName, useAccountPanel } from '@/components/blocks/internal/legacyAccount'
 import DeclarativeField from '@/components/declarative/DeclarativeField.vue'
 import '@/components/declarative/declarativeTypography.css'
 import { createDeclarativeI18n } from '@/components/declarative/declarativeI18n'
@@ -45,14 +46,15 @@ let active = true
 onScopeDispose(() => {
   active = false
 })
+const { account, legacy } = useAccountPanel(() => props.panel)
 const disabled = computed(() => props.panel.locked.value || props.panel.busy.value)
-const info = computed(() => props.panel.values.value.info ?? {})
+const info = computed(() => account.value.values.value.info ?? {})
 const docUrl = computed(() => {
   const url = props.panel.t('info.doc')
   return url === 'info.doc' ? undefined : url
 })
 const infoHints = computed(
-  () => props.panel.groups.value.find(group => group.name === 'info')?.hints ?? []
+  () => account.value.groups.value.find(group => group.name === 'info')?.hints ?? []
 )
 const namespace = computed(() => `plugins.${props.panel.mount.pluginName}.config`)
 const i18n = computed(() => createDeclarativeI18n(t, te, locale.value, namespace.value, 'user'))
@@ -84,7 +86,7 @@ function basicBindings(hint: DeclarativeHint) {
       ...option,
       label: i18n.value.config(`info.${field}.options.${option.value}`) ?? option.label,
     })),
-    error: props.panel.fieldErrors.value[`info.${field}`],
+    error: account.value.fieldErrors.value[`info.${field}`],
     disabled: disabled.value,
     loading: state?.loading.value,
     onBlur: () => !props.panel.editPhase && saveField(field, basicValues[field]),
@@ -92,6 +94,9 @@ function basicBindings(hint: DeclarativeHint) {
     'onUpdate:value': (value: unknown) => {
       basicValues[field] = value
       if (props.panel.editPhase) void saveField(field, value)
+      // 大写字段的账号名边输入边写草稿，页头标题随之更新；失焦时再提交。
+      else if (legacy.value.info && field === 'name')
+        void account.value.saveConfig([{ group: 'info', field, value }], 'draft')
     },
   }
 }
@@ -105,7 +110,10 @@ const local = reactive<{
 })
 
 const normalizedExtras = computed<BasicInfoExtraField[]>(() =>
-  props.extraFields.map(item => (typeof item === 'string' ? { field: item } : item))
+  props.extraFields.map(item => {
+    const extra = typeof item === 'string' ? { field: item } : item
+    return { ...extra, field: accountFieldName(legacy.value, 'info', extra.field) }
+  })
 )
 
 watch(
@@ -128,7 +136,7 @@ function editExtra(field: string, value: string) {
 
 async function saveField(field: string, value: unknown) {
   const panel = props.panel
-  const result = await panel.saveConfig(
+  const result = await account.value.saveConfig(
     [{ group: 'info', field, value }],
     panel.editPhase ?? 'commit'
   )
@@ -228,8 +236,10 @@ const extraRows = computed(() => {
           :md="extra.grid?.md ?? (normalizedExtras.length <= 2 ? 12 : 8)"
         >
           <a-form-item
-            :help="panel.fieldErrors.value[`info.${extra.field}`]"
-            :validate-status="panel.fieldErrors.value[`info.${extra.field}`] ? 'error' : undefined"
+            :help="account.fieldErrors.value[`info.${extra.field}`]"
+            :validate-status="
+              account.fieldErrors.value[`info.${extra.field}`] ? 'error' : undefined
+            "
           >
             <template #label>
               <span v-if="extra.tooltip?.length" class="basic-info-rich-label">

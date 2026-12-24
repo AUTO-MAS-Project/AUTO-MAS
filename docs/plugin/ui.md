@@ -56,6 +56,7 @@ const panel = usePanel(props.panel)
 ### 默认账号表单与列表摘要
 
 托管、账号与计划配置的分组和字段统一使用小写 snake_case；宿主组件只按小写路径识别预设。
+即将移除：账号仍声明大写 `Info.Name` 与 `Info.Status` 的专项，`BasicInfoBlock`、`ScriptHooksBlock`、`DeclarativeGroup` 与托管列表改为读写大写 `Info`；仍声明 `Notify.Enabled` 的，通知区块改为读写大写 `Notify`。新专项不要依赖这项兼容。
 本轮迁移宿主、MAA 与 SRC。历史字段按旧分组和字段名逐项声明 `legacy(...)`，集合通过 `legacy(group="", name="旧集合名")` 整体改名。显式新值优先，保存只写当前字段。旧版重复声明的 Webhook 集合冲突由宿主在数据版本升级时单独处理。
 
 未使用自定义页面或自定义分组的账号编辑器按字段定义渲染 `info` 预设：
@@ -273,6 +274,7 @@ globalThis.__AUTO_MAS_HOST__ = {
 | `openPage(pageId, query?)` / `back()` | 宿主检查并保存当前草稿后，打开托管或账号的独立全屏子页或返回主编辑页 |
 | `openExternal(url)` | 用系统默认应用打开 `http://`、`https://` 或 `mailto:` 链接 |
 | `openScriptSettings()` / `startNativeSession(operation)` / `openRestoreModal()` | 跳托管设置、启动原生配置会话、定位页末恢复分组（插件子页沿用恢复弹窗） |
+| `takeOverSetup?.()` | 仅引导页提供。页面自己画步骤按钮时在 `setup()` 里调用一次，宿主收起自带的「完成」。返回的函数先保存，再打开首个账号（没有就新建），传 `'list'` 则回托管列表；没走成时返回 `false`。旧宿主为 `undefined` |
 | `onConfigReloaded(fn)` | 订阅宿主回读最新配置事件 |
 
 其中 `groups` / `mount` / `translate` 的声明见 [panel-sdk.d.ts](panel-sdk.d.ts)。`groups` 的字段提示可从 `@auto-mas/host` 导入 `DeclarativeHint`。当前 SDK 类型与运行时存在以下细节差异：

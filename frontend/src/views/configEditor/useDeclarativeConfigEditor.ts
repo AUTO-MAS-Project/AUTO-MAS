@@ -63,7 +63,11 @@ export type ConfigEditorTarget =
   | { mode: 'plan'; id: string; day?: string }
   | { mode: 'user'; id: string; scriptId: string }
 
-const planShellFields = new Map([['info', ['name', 'mode', 'rotate_days']]])
+const planShellFields = new Map([
+  ['info', ['name', 'mode', 'rotate_days']],
+  // 即将移除：计划字段还没迁到小写的专项，与 planList.ts 的旧字段入口同一口径。
+  ['Info', ['Name', 'Mode', 'RotateDays']],
+])
 
 async function readConfig(target: ConfigEditorTarget) {
   switch (target.mode) {
@@ -907,6 +911,7 @@ export function useDeclarativeConfigEditor(
       | 'openScriptSettings'
       | 'startNativeSession'
       | 'openRestoreModal'
+      | 'takeOverSetup'
     >
   ): PluginUiEditor {
     const selected = target.value
@@ -976,14 +981,23 @@ export function useDeclarativeConfigEditor(
     }
   }
 
+  /** 结束引导前保存本页，返回 false 时停在原页。 */
+  async function prepareSetup(activation?: PluginUiActivation) {
+    const selected = target.value
+    if (selected.mode !== 'setup' || !canSubmit.value) return false
+    return (await readyForAction(activation)) && isCurrent(selected) && canSubmit.value
+  }
+
   async function finishSetup(openUser: (id: string) => void, activation?: PluginUiActivation) {
     const selected = target.value
-    if (selected.mode !== 'setup' || !canSubmit.value) return
-    if (!(await readyForAction(activation)) || !isCurrent(selected) || !canSubmit.value) return
+    // 连点时两次保存一起完成，先到的已开始建账号，后到的在这里停下。
+    if (!(await prepareSetup(activation)) || !canSubmit.value) return false
     creatingUser.value = true
     try {
       const user = await addUser(selected.id, { firstOnly: true })
-      if (user?.userId && isCurrent(selected)) openUser(user.userId)
+      if (!user?.userId || !isCurrent(selected)) return false
+      openUser(user.userId)
+      return true
     } finally {
       creatingUser.value = false
     }
@@ -1017,6 +1031,7 @@ export function useDeclarativeConfigEditor(
     creatingUser,
     optionsInvalid,
     blockOptions,
+    prepareSetup,
     finishSetup,
     backupTargets,
     restoreApi,

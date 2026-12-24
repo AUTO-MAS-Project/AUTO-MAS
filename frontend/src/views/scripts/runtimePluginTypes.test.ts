@@ -18,6 +18,16 @@ import { indexPluginScriptTypes } from '@/utils/pluginScriptTypes'
 import { getAvailablePlanTypes, getPlanTypeDescriptor } from '@/utils/planTypeRegistry'
 import { projectPlanList } from '../plan/planList'
 import { toScriptListItem, toScriptListUser } from './scriptListModel'
+import {
+  getMaaFWScriptLogo,
+  getScriptTypeLabel,
+  getUserConfigSummary,
+} from './scriptListPresentation'
+import {
+  filterScriptTypeOptions,
+  getScriptTypeOptions,
+  splitScriptTypeOptions,
+} from './components/scriptCreateFlow'
 
 vi.mock('@/composables/useAudioPlayer', () => ({ useAudioPlayer: () => ({ playSound: vi.fn() }) }))
 vi.mock('@/components/blocks/internal/GameBindingFields.vue', () => ({
@@ -385,6 +395,69 @@ describe('运行时专项', () => {
     expect(
       toScriptListUser('s', index, { info: {} }, types.byUserConfigType.get(index.type))
     ).toMatchObject({ name: '账号u', info: { name: '账号u', enabled: true } })
+  })
+
+  it('账号仍声明大写 Info 时按大写字段启停，不显示基类默认的配置来源', () => {
+    const user = toScriptListUser(
+      's',
+      { uid: 'u', type: 'MaaFWUserConfig' },
+      {
+        info: { name: '夜间', enabled: false, mode: 'shared', if_quick_config: true },
+        Info: { Name: '夜间', Status: false },
+        ui: {
+          hints: {
+            info: [{ field: 'mode', options: [{ value: 'shared' }] }],
+            Info: [{ field: 'Name' }, { field: 'Status' }],
+          },
+        },
+      }
+    )!
+    expect(user).toMatchObject({
+      name: '夜间',
+      statusBinding: { group: 'Info', field: 'Status' },
+      info: { enabled: false },
+    })
+    expect(getUserConfigSummary(user)).toBe('')
+  })
+
+  it('MFW 托管显示项目名和项目图标，其余专项显示插件自己的', () => {
+    const item = (type: string, project_label = '') =>
+      toScriptListItem(
+        {
+          uid: 's',
+          name: '日常',
+          type,
+          scriptConfigType: `${type}Config`,
+          config: { info: { project_label } as Record<string, unknown> },
+        },
+        [],
+        null,
+        { ...demo.providedScript, displayName: 'MFW 专项', iconSrc: '/plugin.png' }
+      )
+    expect(getScriptTypeLabel(item('MaaFW', 'MAA_bbb'))).toBe('MAA_bbb')
+    expect(getScriptTypeLabel(item('MaaFW'))).toBe('MFW')
+    expect(getScriptTypeLabel(item('Demo15', 'MAA_bbb'))).toBe('MFW 专项')
+    expect(getMaaFWScriptLogo(item('MaaFW'))).toContain('/api/scripts/project-icon?scriptId=s')
+    expect(getMaaFWScriptLogo(item('M9A'))).toBe('/plugin.png')
+  })
+
+  it('新建时 MFW 插件排在通用脚本一栏，仍能用宿主的别名搜到', () => {
+    const provide = (scriptKey: string) => ({
+      uid: scriptKey,
+      ui: {},
+      info: { display_name: scriptKey, description: '' },
+      providedScript: { ...demo.providedScript, scriptKey, userConfigType: `${scriptKey}User` },
+    })
+    const options = getScriptTypeOptions(
+      ['MaaFW', 'M9A'],
+      indexPluginScriptTypes({ maafw: provide('MaaFW'), m9a: provide('M9A') }),
+      key => key
+    )
+    const columns = splitScriptTypeOptions(options)
+    expect(columns.general.map(option => option.value)).toEqual(['MaaFW'])
+    expect(columns.specialized.map(option => option.value)).toEqual(['M9A'])
+    expect(filterScriptTypeOptions(options, 'interface.json')).toEqual(columns.general)
+    expect(filterScriptTypeOptions(options, '1999')).toEqual(columns.specialized)
   })
 
   it('没有专用表格的计划可列出和创建，停用后退出新建菜单', () => {

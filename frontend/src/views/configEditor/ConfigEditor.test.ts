@@ -35,6 +35,7 @@ import * as taskApi from '@/composables/useTaskApi'
 import { disposeTaskRuntimeState } from '@/composables/useTaskRuntimeState'
 import { genericEditorRoutes } from '@/router/scriptEditorRoutes'
 import ConfigEditor from './ConfigEditor.vue'
+import BasicInfoBlock from '@/components/blocks/BasicInfoBlock.vue'
 import NotifyBlock from '@/components/blocks/NotifyBlock.vue'
 import * as editorModule from './useDeclarativeConfigEditor'
 import { useSaveQueue } from '@/composables/useSaveQueue'
@@ -2341,6 +2342,129 @@ describe('Demo15 配置编辑器', () => {
       } finally {
         view.app.unmount()
       }
+    }
+  )
+
+  it('计划的旧大写字段同样由宿主接管，不再交给插件面板重复显示', async () => {
+    const panelMock = mockPanelComponent()
+    const state = detail(
+      'p',
+      { Info: { Name: '夜间', Mode: 'Rotate', RotateDays: 3, Extra: 'x' } },
+      {
+        Info: ['Name', 'Mode', 'RotateDays', 'Extra'].map(field => ({ field, editable: true })),
+      }
+    )
+    vi.spyOn(Service, 'getPlanApiPlanGetPost').mockResolvedValue({
+      ...state,
+      editor: { ...state.editor, frontendSurfaces: { plan: wheel } },
+    })
+    await mountEditor('/plan')
+    await vi.waitFor(() => expect(panelMock.getPanel()).not.toBeNull())
+    const panel = panelMock.getPanel()!
+    expect(panel.groups.value).toEqual([
+      { name: 'Info', hints: [{ field: 'Extra', editable: true }] },
+    ])
+    expect(panel.values.value.Info).toMatchObject({ Mode: 'Rotate', RotateDays: 3 })
+  })
+
+  it('大写字段账号的页头标题跟随正在编辑的名称', async () => {
+    hostRuntimeMock.load.mockResolvedValue(BasicInfoBlock)
+    const state = detail(
+      'u',
+      { info: { name: '夜间' }, Info: { Name: '夜间', Status: true } },
+      {
+        info: [{ field: 'name', component: 'input', editable: false }],
+        Info: [
+          { field: 'Name', component: 'input', editable: true },
+          { field: 'Status', component: 'switch', editable: true },
+        ],
+      }
+    )
+    vi.spyOn(Service, 'getUserApiScriptsUserGetPost').mockResolvedValue({
+      ...state,
+      editor: { ...state.editor, frontendSurfaces: { user: wheel } },
+    })
+    const writes: SettingsValues[] = []
+    vi.spyOn(axios, 'request').mockImplementation(async config => {
+      const { data } = config.data as { data: SettingsValues }
+      writes.push(data)
+      Object.assign(state.data.u!.Info!, data.Info)
+      return { status: 200, data: { code: 200 } }
+    })
+    const view = await mountEditor(userPath)
+    view.stub({ AForm: 'form', AFormItem: 'div', ARow: 'div', ACol: 'div' })
+    await vi.waitFor(() => expect(view.find('input')).toBeDefined())
+    const title = () => view.text(view.find('header')!)
+    expect(title()).toContain('夜间')
+    await fire(view.find('input')!, 'onUpdate:value', '白天')
+    await nextTick()
+    // 光标还在输入框里，标题已经更新，但还没有保存。
+    expect(title()).toContain('白天')
+    expect(view.find('input')!.props.value).toBe('白天')
+    expect(writes).toEqual([])
+    await fire(view.find('input')!, 'onBlur')
+    await vi.waitFor(() => expect(writes).toEqual([{ Info: { Name: '白天' } }]))
+  })
+
+  it.each(['host', 'account', 'list', 'failed'] as const)(
+    '引导页接管完成按钮：%s',
+    async outcome => {
+      let finish: ((to?: 'account' | 'list') => Promise<boolean>) | undefined
+      const panelMock = mockPanelComponent(panel => {
+        if (outcome !== 'host') finish = panel.takeOverSetup!()
+      })
+      const state = detail(
+        's',
+        { info: { name: 'Script' } },
+        { info: [{ field: 'name', editable: true }] }
+      )
+      vi.spyOn(Service, 'getScriptApiScriptsGetPost').mockImplementation(
+        () =>
+          new CancelablePromise(resolve =>
+            resolve({
+              ...structuredClone(state),
+              editor: { ...state.editor, frontendSurfaces: { setup: wheel } },
+            })
+          )
+      )
+      vi.spyOn(Service, 'getUserApiScriptsUserGetPost').mockResolvedValue(detail('first', {}, {}))
+      const order: string[] = []
+      vi.spyOn(axios, 'request').mockImplementation(async config => {
+        if (outcome === 'failed') return { status: 200, data: { code: 422, message: 'invalid' } }
+        order.push('save')
+        Object.assign(state.data.s!.info!, (config.data as { data: SettingsValues }).data.info)
+        return { status: 200, data: { code: 200 } }
+      })
+      vi.spyOn(Service, 'addUserApiScriptsUserAddPost').mockImplementation(
+        () =>
+          new CancelablePromise(resolve => {
+            order.push('create')
+            resolve({ code: 200, userId: 'first', data: {} })
+          })
+      )
+      const setupPath = '/scripts/s/setup/plugin/Demo15'
+      const view = await mountEditor(setupPath)
+      await vi.waitFor(() => expect(panelMock.getPanel()).not.toBeNull())
+      await nextTick()
+      const complete = view.find('button', 'core.taskboard.complete')
+      if (outcome === 'host') {
+        expect(complete).toBeDefined()
+        return
+      }
+      expect(complete).toBeUndefined()
+      await panelMock
+        .getPanel()!
+        .saveConfig([{ group: 'info', field: 'name', value: 'Edited' }], 'draft')
+      expect(await finish!(outcome === 'list' ? 'list' : undefined)).toBe(outcome !== 'failed')
+      const path = {
+        account: '/scripts/s/users/first/edit/plugin/Demo15',
+        list: '/scripts',
+        failed: setupPath,
+      }[outcome]
+      await vi.waitFor(() => expect(view.router.currentRoute.value.path).toBe(path))
+      expect(order).toEqual(
+        { account: ['save', 'create'], list: ['save'], failed: [] as string[] }[outcome]
+      )
     }
   )
 

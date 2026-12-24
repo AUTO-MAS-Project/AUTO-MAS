@@ -11,6 +11,7 @@ import PluginUiMount from '@/host/PluginUiMount.vue'
 import WebhookManager from '@/components/blocks/internal/WebhookManager.vue'
 import ConfigRestoreSection from '@/components/shared/ConfigRestoreSection.vue'
 import GameBindingFields from '@/components/blocks/internal/GameBindingFields.vue'
+import { legacyAccountGroups } from '@/components/blocks/internal/legacyAccount'
 import { gameBindingDraftKey } from '@/composables/useGameBinding'
 import { commitAccountFieldKey } from '@/components/blocks/internal/saveBlockField'
 import { usePluginRegistry } from '@/composables/usePluginScriptTypes'
@@ -51,7 +52,9 @@ const scriptPlugin = computed(() =>
 )
 const scriptLogo = computed(() => scriptPlugin.value?.iconSrc ?? SCRIPT_METADATA.General.logo)
 const headingTitle = computed(() => {
-  const name = draft.values.info?.name
+  // 账号字段还没迁到小写的专项，小写 info.name 只是保存后才更新的只读镜像。
+  const legacy = props.mode === 'user' && legacyAccountGroups(groups.value).info
+  const name = legacy ? draft.values.Info?.Name : draft.values.info?.name
   if (typeof name === 'string' && name.trim()) return name.trim()
   return props.mode === 'user' ? t('core.comp.editUser') : t('core.comp.editScript')
 })
@@ -92,6 +95,7 @@ const {
   canSubmit,
   optionsInvalid,
   creatingUser,
+  prepareSetup,
   finishSetup,
   backupTargets,
   restoreApi,
@@ -181,8 +185,15 @@ const restoreOpen = ref(false)
 watch([configUid, userId, scriptId, () => props.subPage], () => {
   restoreOpen.value = false
 })
-function finish(activation?: PluginUiActivation) {
+// 引导页自己画「完成」时，宿主收起自带的按钮。
+const setupTaken = ref(false)
+async function finish(activation?: PluginUiActivation, to: 'account' | 'list' = 'account') {
   if (!setupMode.value) return save()
+  if (to === 'list') {
+    if (!(await prepareSetup(activation))) return false
+    returnFromEditor(scriptId.value)
+    return true
+  }
   return finishSetup(
     id => openEditor(scriptType.value, 'user', { scriptId: scriptId.value, userId: id }),
     activation
@@ -252,6 +263,13 @@ function makePanelEditor(locked: boolean, resolveMount = () => wheel.value) {
     openPage: openSubPage,
     back: backFromSubPage,
     openScriptSettings,
+    ...(setupMode.value &&
+      !subPageId.value && {
+        takeOverSetup: () => {
+          setupTaken.value = true
+          return (to?: 'account' | 'list') => finish(wheel.value, to)
+        },
+      }),
     startNativeSession: async (operation = 'config') => {
       if (!locked) await startNative(operation)
     },
@@ -445,7 +463,7 @@ defineExpose({
       >
         <template #fallback><EditorFallback :locked="locked" /></template>
         <a-button
-          v-if="setupMode"
+          v-if="setupMode && !setupTaken"
           type="primary"
           :disabled="locked || !canSubmit"
           :loading="saving || creatingUser"

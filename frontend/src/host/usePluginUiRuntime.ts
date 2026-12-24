@@ -98,6 +98,7 @@ export interface PluginUiEditor {
   openScriptSettings?: () => void
   startNativeSession?: (operation?: ConfigOperation) => Promise<void> | void
   openRestoreModal?: () => void
+  takeOverSetup?: () => (to?: 'account' | 'list') => Promise<boolean>
 }
 
 export type TranslationKey = string | { key: string; params?: Record<string, unknown> }
@@ -160,6 +161,8 @@ export interface PluginPanelContext {
   openScriptSettings: () => void
   startNativeSession: (operation?: ConfigOperation) => Promise<void>
   openRestoreModal: () => void
+  /** 仅引导页提供。调用后宿主收起自带的「完成」，返回的函数用来结束引导，没走成时返回 false。 */
+  takeOverSetup?: () => (to?: 'account' | 'list') => Promise<boolean>
   /** 仅订阅当前启用实例的同名事件。指定了目标的消息只投递给对应配置。 */
   onEvent<T extends object>(event: string, listener: (payload: T) => void): () => void
   onConfigReloaded: (listener: (revision: number) => void) => () => void
@@ -758,6 +761,12 @@ export function usePluginUiRuntime(
       openRestoreModal() {
         editor().openRestoreModal?.()
       },
+      ...(currentEditor.takeOverSetup && {
+        takeOverSetup() {
+          const finish = editor().takeOverSetup?.()
+          return async (to?: 'account' | 'list') => !!finish && writable() && (await finish(to))
+        },
+      }),
       onEvent<T extends object>(event: string, listener: (payload: T) => void) {
         if (!event.trim()) throw new Error('事件名不能为空')
         if (!active) return () => {}

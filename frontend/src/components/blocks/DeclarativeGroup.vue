@@ -3,6 +3,7 @@ import { computed, inject, reactive } from 'vue'
 import { DeclarativeForm } from '@/components/declarative'
 import type { DeclarativeHint } from '@/composables/useDeclarativeOptions'
 import type { PluginPanelContext } from '@/host/usePluginUiRuntime'
+import { useAccountPanel } from './internal/legacyAccount'
 import { commitAccountFieldKey, saveBlockField } from './internal/saveBlockField'
 
 const props = defineProps<{
@@ -10,17 +11,18 @@ const props = defineProps<{
   groups: string[]
 }>()
 
+const { account } = useAccountPanel(() => props.panel)
 const pending = reactive<Record<string, Record<string, unknown>>>({})
 const commitAccountField = inject(commitAccountFieldKey, null)
 
 const selectedGroups = computed(() =>
   props.groups
-    .map(name => props.panel.groups.value.find(group => group.name === name))
+    .map(name => account.value.groups.value.find(group => group.name === name))
     .filter((group): group is { name: string; hints: DeclarativeHint[] } => group !== undefined)
 )
 
 const mergedValues = computed<Record<string, Record<string, unknown>>>(() => {
-  const base = props.panel.values.value
+  const base = account.value.values.value
   const result: Record<string, Record<string, unknown>> = {}
   for (const name of props.groups) {
     result[name] = {
@@ -46,7 +48,7 @@ function onUpdate(group: string, field: string, value: unknown) {
     if (!pending[group]) pending[group] = {}
     pending[group][field] = value
   }
-  void props.panel.saveConfig([{ group, field, value }], 'draft')
+  void account.value.saveConfig([{ group, field, value }], 'draft')
 }
 
 async function onCommit(group: string, field: string) {
@@ -56,7 +58,7 @@ async function onCommit(group: string, field: string) {
       ? pending[group][field]
       : mergedValues.value[group]?.[field]
   if (pending[group]) delete pending[group][field]
-  await saveBlockField(props.panel, { group, field, value })
+  await saveBlockField(account.value, { group, field, value })
 }
 
 function onAction(group: string, hint: DeclarativeHint) {
@@ -72,7 +74,7 @@ function onAction(group: string, hint: DeclarativeHint) {
     :user-info-preset="userInfoPreset"
     :groups="selectedGroups"
     :values="mergedValues"
-    :errors="panel.fieldErrors.value"
+    :errors="account.fieldErrors.value"
     :uid="panel.target.configUid"
     :plugin-name="panel.mount.pluginName"
     :namespace="`plugins.${panel.mount.pluginName}.config`"

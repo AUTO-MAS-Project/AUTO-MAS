@@ -7,6 +7,8 @@ import type { ComponentHint, GeneralUserConfig, PluginProvidedScriptType, UserGe
 import { parseStatusTagList } from '@/composables/useStatusTag'
 import type { ScriptDetail, ScriptType } from '@/types/script'
 import { isMaaFWFamily } from '@/plugins/maafwFamily'
+import { declarativeGroups } from '@/components/declarative/declarativeLayout'
+import { legacyAccountGroups } from '@/components/blocks/internal/legacyAccount'
 
 /** 列表只读投影；用户操作用 scriptId / id 定位，不能作为配置整体回写。 */
 export interface ScriptListUser {
@@ -76,7 +78,11 @@ export function toScriptListUser(
     }
   }
   const info = document.info ?? {}
-  const name = (info.name ?? `账号${index.uid}`) as string
+  // 即将移除：账号字段还没迁到小写的专项，小写 info 里只有只读镜像，启停要读写大写 Info。
+  const legacy = legacyAccountGroups(declarativeGroups(document.ui)).info
+    ? (document as { Info?: Record<string, unknown> }).Info
+    : undefined
+  const name = (legacy?.Name ?? info.name ?? `账号${index.uid}`) as string
   const hints = document.ui?.hints?.info ?? []
   return {
     id: index.uid,
@@ -86,18 +92,22 @@ export function toScriptListUser(
       provided?.hasAccountField !== false && Object.prototype.hasOwnProperty.call(info, 'id'),
     namespace: provided?.i18nNamespace,
     hints,
-    statusBinding: Object.prototype.hasOwnProperty.call(info, 'enabled')
-      ? { group: 'info', field: 'enabled' }
-      : undefined,
+    statusBinding: legacy
+      ? { group: 'Info', field: 'Status' }
+      : Object.prototype.hasOwnProperty.call(info, 'enabled')
+        ? { group: 'info', field: 'enabled' }
+        : undefined,
     info: {
       name,
-      enabled: (info.enabled ?? true) as boolean,
+      enabled: ((legacy ? legacy.Status : info.enabled) ?? true) as boolean,
       id: provided?.hasAccountField === false ? undefined : (info.id as string | undefined),
       password:
         provided?.hasPasswordField === false ? undefined : (info.password as string | undefined),
-      mode: info.mode as string | undefined,
+      mode: (legacy ? legacy.Base : info.mode) as string | undefined,
       server: info.server as string | undefined,
-      if_quick_config: info.if_quick_config as boolean | undefined,
+      if_quick_config: (legacy ? legacy.IfQuickConfig : info.if_quick_config) as
+        | boolean
+        | undefined,
       tags: parseStatusTagList(info.tags),
     },
   }

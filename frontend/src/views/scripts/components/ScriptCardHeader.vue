@@ -13,7 +13,7 @@ import {
 } from '@ant-design/icons-vue'
 import ConfigSourceActions from '@/components/blocks/internal/ConfigSourceActions.vue'
 import type { ScriptListItem } from '../scriptListModel'
-import { isMaaFWFamily, maafwLabel, maafwLogo } from '@/plugins/maafwFamily'
+import { isMaaFWFamily, maafwLogo } from '@/plugins/maafwFamily'
 import { useSpecialtyIssueReport } from '@/composables/useSpecialtyIssueReport'
 import { fallbackToMaaFWLogo } from '@/utils/maafwProjectIcon'
 import { getMaaFWScriptLogo, getScriptLogo, getScriptTypeLabel } from '../scriptListPresentation'
@@ -55,9 +55,9 @@ export type ScriptCardAction = 'startConfig' | 'viewConfig' | 'edit' | 'addUser'
       <div class="script-logo-container">
         <!-- 特调用注册表里声明的图标；通用 MaaFW 用项目自己的图标，取不到回退 MaaFW 图标 -->
         <img
-          v-if="!script.typeLabel && isMaaFWFamily(script.type)"
+          v-if="isMaaFWFamily(script.type)"
           :src="getMaaFWScriptLogo(script)"
-          :alt="maafwLabel(script.type)"
+          :alt="getScriptTypeLabel(script)"
           class="script-logo"
           @error="fallbackToMaaFWLogo($event, script.iconSrc ?? maafwLogo(script.type))"
         />

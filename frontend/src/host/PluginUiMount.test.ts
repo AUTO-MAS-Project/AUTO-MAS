@@ -6,6 +6,8 @@ import { QueryClient, VueQueryPlugin } from '@tanstack/vue-query'
 import { OpenAPI, TriggerUiState } from '@/api'
 import { useSaveQueue } from '@/composables/useSaveQueue'
 import BasicInfoBlock from '@/components/blocks/BasicInfoBlock.vue'
+import NotifyBlock from '@/components/blocks/NotifyBlock.vue'
+import ScriptHooksBlock from '@/components/blocks/ScriptHooksBlock.vue'
 import type {
   PluginPanelContext,
   PluginUiEditor,
@@ -600,6 +602,198 @@ describe('PluginUiMount 原生 Vue 挂载', () => {
         expect(editor.value.notify).toHaveBeenCalledWith('error', '账号 ID 无效')
       )
       expect(input.props.value).toBe('invalid-id')
+    } finally {
+      view.app.unmount()
+    }
+  })
+
+  it('账号仍声明大写 Info / Notify 时，宿主区块按原字段读写', async () => {
+    const page = defineComponent({
+      props: { panel: { type: Object as PropType<PluginPanelContext>, required: true } },
+      setup:
+        ({ panel }) =>
+        () => [
+          h(BasicInfoBlock, {
+            panel,
+            extraFields: [
+              { field: 'Id', type: 'text' },
+              { field: 'Password', type: 'password' },
+            ],
+          }),
+          h(ScriptHooksBlock, { panel }),
+          h(NotifyBlock, { panel }),
+        ],
+    })
+    const { view, editor, target } = mountWheel({ onLoad: async () => page })
+    target.value = {
+      kind: 'user',
+      configUid: 'user',
+      scriptId: 'script',
+      userId: 'user',
+      planId: null,
+    }
+    view.stub({
+      AForm: 'form',
+      ARow: 'row',
+      ACol: 'col',
+      AInput: 'input',
+      AInputPassword: 'password',
+      AInputNumber: 'number',
+      ATextarea: 'textarea',
+      AButton: 'button',
+      ASpaceCompact: 'div',
+    })
+    view.app.component(
+      'AFormItem',
+      defineComponent(
+        (_, { slots }) =>
+          () =>
+            h('div', [slots.label?.(), slots.default?.()])
+      )
+    )
+    const save = vi.fn<PluginUiEditor['save']>().mockResolvedValue({ ok: true })
+    const text = (field: string, description: string) => ({
+      field,
+      description,
+      component: 'input',
+      editable: true,
+    })
+    const toggle = (field: string) => ({ field, component: 'switch', editable: true })
+    const path = (field: string) => ({
+      field,
+      component: 'path',
+      path_kind: 'file' as const,
+      editable: true,
+    })
+    const secret = { component: 'input', secret: true, format: 'password' }
+    editor.value = {
+      ...editor.value,
+      groups: [
+        {
+          name: 'info',
+          hints: [
+            { field: 'mode', component: 'select', editable: true, options: [{ value: 'shared' }] },
+            { field: 'id', ...secret, editable: false },
+            { field: 'password', ...secret, editable: false },
+            { field: 'name', component: 'input', editable: false },
+            { field: 'enabled', component: 'switch', editable: false },
+          ],
+        },
+        { name: 'notify', hints: [toggle('enabled'), toggle('if_send_mail')] },
+        {
+          name: 'Info',
+          hints: [
+            toggle('IfScriptAfterTask'),
+            toggle('IfScriptBeforeTask'),
+            path('ScriptAfterTask'),
+            path('ScriptBeforeTask'),
+            text('Name', '账号名称'),
+            text('Notes', '备注'),
+            { ...text('RemainedDay', '剩余天数'), component: 'number', min: -1, max: 9999 },
+            toggle('Status'),
+            { ...text('Id', '开发备注'), ...secret },
+            { ...text('Password', '开发备注'), ...secret },
+          ],
+        },
+        {
+          name: 'Notify',
+          hints: [
+            toggle('Enabled'),
+            toggle('IfSendMail'),
+            toggle('IfSendStatistic'),
+            toggle('IfServerChan'),
+            text('ServerChanKey', 'Server 酱密钥'),
+            text('ToAddress', '收件地址'),
+          ],
+        },
+      ],
+      values: {
+        info: { mode: 'shared', id: 'account', password: 'pw', name: '夜间', enabled: true },
+        notify: { enabled: true, if_send_mail: true },
+        Info: {
+          Name: '夜间',
+          Status: true,
+          RemainedDay: 30,
+          Notes: '备注内容',
+          Id: 'account',
+          Password: 'pw',
+          IfScriptBeforeTask: false,
+          ScriptBeforeTask: null,
+          IfScriptAfterTask: false,
+          ScriptAfterTask: null,
+        },
+        Notify: {
+          Enabled: false,
+          IfSendMail: false,
+          IfSendStatistic: false,
+          IfServerChan: false,
+          ServerChanKey: '',
+          ToAddress: '',
+        },
+      },
+      save,
+    }
+    const field = (label: string) =>
+      view.all().find(el => el.props['aria-label'] === label && el.tag !== 'button')!
+    const control = (label: string, tag: string) =>
+      view.all(field(label)).find(el => el.tag === tag)!
+    const channel = (label: string) =>
+      view.all().find(el => el.tag === 'button' && el.props['aria-label'] === label)!
+
+    try {
+      await vi.waitFor(() => expect(view.all().some(el => el.tag === 'textarea')).toBe(true))
+      expect(view.text()).not.toContain('开发备注')
+      expect(view.all().filter(el => el.tag === 'textarea')[0]!.props.value).toBe('备注内容')
+      expect(view.text()).toContain('remained_day')
+      expect(view.text()).toContain('if_script_before_task')
+
+      const name = control('name', 'input')
+      expect(name.props).toMatchObject({ value: '夜间', disabled: false })
+      await fire(name, 'onUpdate:value', '白天')
+      await fire(name, 'onBlur')
+      await vi.waitFor(() =>
+        expect(save).toHaveBeenLastCalledWith(
+          [{ group: 'Info', field: 'Name', value: '白天' }],
+          true
+        )
+      )
+      const account = view.all().find(el => el.tag === 'input' && el.props.value === 'account')!
+      expect(account.props.disabled).toBe(false)
+      const password = view.all().find(el => el.tag === 'password' && el.props.value === 'pw')!
+      save.mockResolvedValueOnce({
+        ok: false,
+        code: '422',
+        message: '密码无效',
+        fieldErrors: { 'Info.Password': '密码无效' },
+      })
+      await fire(password, 'onUpdate:value', 'new-pw')
+      await fire(password, 'onBlur')
+      await vi.waitFor(() => expect(editor.value.notify).toHaveBeenCalledWith('error', '密码无效'))
+      expect(save).toHaveBeenLastCalledWith(
+        [{ group: 'Info', field: 'Password', value: 'new-pw' }],
+        true
+      )
+
+      // 总开关关着时渠道不可改；打开后按编辑中的值立即放开。
+      expect(channel('if_send_mail').props.disabled).toBe(true)
+      const enabled = view
+        .all()
+        .filter(el => el.tag === 'button' && el.props['aria-label'] === 'enabled')
+      expect(enabled).toHaveLength(2)
+      await fire(enabled[1]!, 'onClick')
+      await vi.waitFor(() =>
+        expect(save).toHaveBeenLastCalledWith(
+          [{ group: 'Notify', field: 'Enabled', value: true }],
+          true
+        )
+      )
+      const { values } = editor.value
+      editor.value = {
+        ...editor.value,
+        values: { ...values, Notify: { ...values.Notify, Enabled: true } },
+      }
+      await nextTick()
+      expect(channel('if_send_mail').props.disabled).toBe(false)
     } finally {
       view.app.unmount()
     }
