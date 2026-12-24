@@ -56,6 +56,16 @@ describe('时间轴上的块', () => {
     expect(draw({ state: 'stopped', taskId: 't', start: null, end: at(19) })?.width).toBe(0)
   })
 
+  it('失败的画宽一点好看见，但不盖住紧跟着又跑的那次', () => {
+    const failed = run('gi', at(19), at(19, 1), { state: 'failed', key: 'a', round: 'a' })
+    const again = (minute: number) =>
+      run('gi', at(19, minute), at(19, minute + 1), { state: 'done', key: 'b', round: 'b' })
+    const [first, second] = drawAll([failed, again(3)])
+    expect(first.width).toBeGreaterThan(3.6)
+    expect(first.x + first.width).toBeLessThan(second.x)
+    expect(drawAll([failed, again(30)])[0].width).toBe(26)
+  })
+
   it('等的在同一行，写等到几点；等的在别的行，还从到点起用斜纹占住', () => {
     const late = (lane: string) => ({
       due: at(18, 30),

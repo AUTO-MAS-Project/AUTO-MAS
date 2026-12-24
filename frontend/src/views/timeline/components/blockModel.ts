@@ -317,15 +317,16 @@ function lateNotes(run: TimelineRun, env: BlockEnv): string[] {
   return notes.map(parts => parts.filter(Boolean).join(' · ')).filter(Boolean)
 }
 
-function taskBlock(run: TimelineRun, env: BlockEnv): BlockView {
+/** gap 是到后面那一块还有多宽 */
+function taskBlock(run: TimelineRun, env: BlockEnv, gap: number): BlockView {
   const view = baseView(run, env)
   const { scale, now, left } = env
   const { state } = run
   const { at, height } = view
   const end = endOf(run)
   const x = env.x(at)
-  // 几秒就报错的，照真实长度画看不见
-  const least = state === 'failed' ? Math.min(26, 30 * scale) : 3
+  // 几秒就报错的，照真实长度画看不见；画宽了也不盖住后面的，马上又跑的那次才点得到
+  const least = state === 'failed' ? Math.min(26, 30 * scale, Math.max(3, gap)) : 3
   const width = Math.max(least, (end - at) * scale - (env.glued.right.has(run.key) ? 1 : 2))
   const pad = x < left && x + width > left + 40 ? left - x : 0
   const place = {
@@ -469,20 +470,29 @@ function placeGhost(
   return b - a < GLASS_LEAST ? ghost : { ...ghost, label: (a + b) / 2 - x }
 }
 
+function gapAfter(run: TimelineRun, later: readonly TimelineRun[], env: BlockEnv): number {
+  const { row } = seatOf(run, env)
+  const next = later.find(
+    one => isDrawn(one) && startOf(one) > startOf(run) && seatOf(one, env).row === row
+  )
+  return next ? (startOf(next) - startOf(run)) * env.scale - 1 : Infinity
+}
+
 /** 一行上看得见的块。 */
 export function laneBlocks(runs: readonly TimelineRun[], env: BlockEnv): BlockView[] {
   const margin = 40 / env.scale
   const from = env.weekEnd - 7 * DAY + env.left / env.scale - margin
   const to = from + env.width / env.scale + margin * 2
   const blocks: BlockView[] = []
-  for (const run of runs) {
+  for (const [i, run] of runs.entries()) {
     if (!isDrawn(run)) continue
     const head = env.headOf(run)
     const starts = Math.min(run.due, head?.loopFrom ?? Infinity, head?.followFrom ?? Infinity)
     const ends = Math.max(run.due, endOf(run))
     const wide = run.power === null ? 0 : 90 / env.scale
     if (ends + wide < from || starts > to) continue
-    blocks.push(run.power === null ? taskBlock(run, env) : powerBlock(run, env))
+    const gap = run.state === 'failed' ? gapAfter(run, runs.slice(i + 1), env) : Infinity
+    blocks.push(run.power === null ? taskBlock(run, env, gap) : powerBlock(run, env))
   }
   for (const block of blocks) if (block.shape === 'power') fitPower(block, blocks, env)
   for (const { x, width, tail } of blocks) {
