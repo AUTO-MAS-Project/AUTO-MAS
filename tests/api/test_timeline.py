@@ -63,7 +63,7 @@ class Host:
 async def host(isolated_app_paths, monkeypatch):
     games = ConfigCollection.build([GameEntry])
     scripts = ConfigCollection.build([GeneralConfig])
-    queues = ConfigCollection.build([QueueConfig])
+    queues = ConfigCollection[QueueConfig].build([QueueConfig])
     setting = GlobalConfig.build()
     monkeypatch.setitem(config_manager._collections, "games", games)
     monkeypatch.setitem(config_manager._collections, "ScriptConfig", scripts)

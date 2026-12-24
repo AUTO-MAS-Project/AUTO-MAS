@@ -1,9 +1,10 @@
-"""只跑一次的定时：照星期正常触发，跑完或者过了点没跑成，就把这个时间删掉。
+"""只跑一次的定时：跑完或者过了点没跑成，就把这个时间删掉。
 
 在时间轴上单独建的一块、没有别的触发的，连队列一起删。
 
-到点仍由定时器判断。这里隔一会儿看一眼：那天还在 7 天以后的先不给星期，进了 7 天内再填上；
-跑过的不删，下周同一天会再跑一次。
+定时器、到点唤醒电脑和首页都只认星期，所以这里隔一会儿照日期把星期填好：
+那天还在 7 天以后的先不给，进了 7 天内再填上，平时就由定时器到点开。
+电脑睡过头，星期和日期对不上的，由 `run_wait` 照日期补开或者拦下。
 """
 
 from __future__ import annotations
@@ -67,15 +68,19 @@ def _only_this_run(queue: QueueConfig, followers: dict[UUID, QueueConfig]) -> bo
 
 
 async def settle_once_days(now: datetime | None = None) -> None:
-    """定时器只认星期：那天还在 7 天以后的先不给星期，不然这周同一天就跑了。"""
-    today = (now or datetime.now()).date()
+    """照日期填星期：那天还在 7 天以后的先不给，不然这周同一天就跑了。"""
+    now = now or datetime.now()
     for uid, queue in list(Config.QueueConfig.items()):
         if not queue.time_editable:
             continue
         for key, slot in queue.TimeSet.items():
-            if (once := slot.Info.OnceDate) is None or once < today:
+            if (once := slot.Info.OnceDate) is None or once < now.date():
                 continue
-            days = [once.strftime("%A")] if (once - today).days < 7 else []
+            name = once.strftime("%A")
+            # 已经过了点还没填的不补：定时器早看过去了，填上只会让下周同一天再跑
+            ahead = datetime.combine(once, slot.Info.Time.time()) > now
+            near = (once - now.date()).days < 7
+            days = [name] if near and (ahead or name in slot.Info.Days) else []
             if slot.Info.Days != days:
                 await Config.update_time_set(
                     str(uid), str(key), {"Info": {"Days": days}}

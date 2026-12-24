@@ -13,7 +13,9 @@ from app.api.timeline import router
 from app.core.timeline.queue_writes import create_queue
 from app.core.timeline.run_records import _RunRecords
 from app.core.timeline.run_watch import RunWatch
+from app.models.schema import HistoryWrite
 from app.task.script_expander import ScriptExpander
+from tests.support.history import store as store
 from tests.support.scheduler import scheduler as scheduler
 
 pytestmark = pytest.mark.asyncio
@@ -100,6 +102,49 @@ async def test_running_blocks_are_matched_and_recorded(scheduler, post, monkeypa
         log = await post("log", recordId=node, **query)
         assert log["content"] == "模拟器没开起来"
     assert first != second
+
+
+async def test_log_is_the_history_of_this_run(scheduler, post, store, monkeypatch):
+    """专项把日志写进历史记录的，看的是这一次的那条；早先的、别的托管的都不算。"""
+    manager, _, _, sid = scheduler
+    monkeypatch.setattr("app.core.History", store)
+
+    async def run_script(self, script):
+        (user, *_) = script.user_list
+        await script.set_state(status="运行")
+        await user.set_state(status="运行")
+        name, now = script.info.name, datetime.now().astimezone()
+        for text, owner, at in (
+            ("昨天这时候的", name, now - timedelta(days=1)),
+            ("别的托管的", f"{name} 2", now),
+            ("这一次的", name, now),
+        ):
+            await store.record(
+                HistoryWrite(
+                    time=at,
+                    username=user.info.name,
+                    script_name=owner,
+                    status="success",
+                    message="完成",
+                    logs=text,
+                )
+            )
+        await user.set_state(status="完成")
+        await script.set_state(status="完成")
+
+    monkeypatch.setattr(ScriptExpander, "_run_script", run_script)
+    qid, _ = await create_queue({"QueueItem": [{"Info": {"ScriptId": str(sid)}}]})
+    uid = await manager.start("AutoProxy", {0: {"uid": str(qid)}})
+    run = manager.task_handler.get(uid)
+    if run is not None:
+        await asyncio.wait_for(run.accomplish.wait(), 5)
+    async with asyncio.timeout(5):
+        while not (runs := await _runs(post, uid)):
+            await asyncio.sleep(0.01)
+    (record,) = runs
+    account = record["users"][0]["id"]
+    log = await post("log", recordId=record["recordId"], userId=account)
+    assert log["content"].strip() == "这一次的"
 
 
 async def test_run_cut_off_by_a_quit_is_still_there(scheduler, post, monkeypatch):

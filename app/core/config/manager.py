@@ -63,6 +63,7 @@ from app.models.config import (
     CLASS_BOOK,
     PLAN_BOOK,
     EmulatorConfig,
+    GameSignAccountGroup,
     GeneralConfig,
     GeneralUserConfig,
     GlobalConfig,
@@ -1329,7 +1330,6 @@ class AppConfig:
         self, queue_id: str, data: Dict[str, Dict[str, Any]]
     ) -> None:
         """更新调度队列配置"""
-        from app.core.timeline.run_follow import RunFollow
 
         logger.info(f"更新调度队列配置: {queue_id}")
 
@@ -1337,36 +1337,20 @@ class AppConfig:
         queue = self.QueueConfig[queue_uid]
         async with config_manager.transaction():
             was_cycle_enabled = queue.Info.CycleEnabled
-            interval = queue.Cycle.IntervalMinutes
-            planned = queue.Cycle.NextRunAtOverride
             patch = type(queue).model_validate(data)
             await queue.update(patch)
-            info = queue.Info
-            if info.PausedTriggers is not None and (
-                info.TimeEnabled or info.CycleEnabled or info.StartUpMode != "Never"
-            ):
-                # 停用时三种触发都关着；旧页面直接打开了一种，就不算停用了
-                info.PausedTriggers = None
-                await queue.commit()
             if queue.Info.CycleEnabled and not was_cycle_enabled:
                 # 首次启用从当前时刻起算，首个触发等一个完整间隔，不等启动/保存后的下一次轮询。
-                # 同一请求显式给出的手动时间优先于重置，已经过了的除外；省略代表接受自动推算。
+                # 同一请求显式给出的手动时间优先于重置；只有省略才代表接受自动推算。
                 override = (
                     patch.Cycle.NextRunAtOverride
                     if "NextRunAtOverride" in patch.Cycle.model_fields_set
                     else None
                 )
                 queue.advance_cycle_timer()
-                # 停用时记着的下次可能早过了，写回去会马上跑一轮；接在别的后面的本来就只等这一次
-                if override is not None and (
-                    override > datetime.now().astimezone()
-                    or queue.Info.FollowQueueId is not None
-                ):
+                if override is not None:
                     queue.Cycle.NextRunAtOverride = override
                 await queue.commit()
-            if queue.Cycle.IntervalMinutes != interval:
-                RunFollow.respaced(queue, planned)
-            await RunFollow.keep_back(queue)
 
     async def del_queue(self, queue_id: str) -> None:
         """删除调度队列配置"""
@@ -1375,15 +1359,8 @@ class AppConfig:
 
         queue_uid = uuid.UUID(queue_id)
 
-        async with config_manager.transaction():
-            for queue in self.QueueConfig.values():
-                if queue.Info.FollowQueueId == queue_uid:
-                    # 接在它后面的不接了，替它们临时打开的循环也关上
-                    queue.Info.FollowQueueId = None
-                    queue.Info.CycleEnabled = False
-                    await queue.commit()
-            self.QueueConfig.remove(queue_uid)
-            await self.QueueConfig.commit()
+        self.QueueConfig.remove(queue_uid)
+        await self.QueueConfig.commit()
         await self._remove_start_on_open(queue_uid)
 
     async def get_time_set(

@@ -883,6 +883,86 @@ async def test_once_slots_skip_the_same_weekday_before_their_date(
         await board.end(*board.manager.task_handler.values())
 
 
+def _dated(planned, day, days):
+    return {
+        "Info": {
+            "Time": planned.isoformat(),
+            "OnceDate": day.isoformat(),
+            "Days": days,
+        }
+    }
+
+
+@pytest.mark.parametrize("timeline", [True, False])
+@pytest.mark.parametrize("filled", [True, False])
+@pytest.mark.parametrize("order", ["here first", "timer first"])
+async def test_dated_slot_runs_once_when_the_computer_wakes_late(
+    desktop, monkeypatch, timeline, filled, order
+):
+    """那天晚醒两分钟：星期填没填上、旁边和定时器谁先看、用不用新版，都正好跑一次。"""
+    board = desktop
+    monkeypatch.setattr(Config.setting.Timeline, "Enabled", timeline)
+    planned = _this_minute() - timedelta(minutes=2)
+    days = [planned.strftime("%A")] if filled else []
+    uid, _ = await _on(
+        board,
+        board.first,
+        Info={"TimeEnabled": True},
+        TimeSet=[_dated(planned, planned.date(), days)],
+    )
+    asleep_since = planned - timedelta(minutes=5)
+    board.clock._timed_cursor = board.wait._looked = asleep_since
+    looks = [board.wait.check, settle_once_days, board.clock.timed_start]
+    for _ in range(2):
+        for look in looks if order == "here first" else reversed(looks):
+            await look()
+        await asyncio.sleep(0.02)
+    await board.until(lambda: board.started == ["原神"])
+    (run,) = board.manager.task_handler.values()
+    assert run.task_info.info.trigger == TaskTriggerReason.TIMED
+    await board.end(run)
+    await _tick(board)
+    assert board.started == ["原神"]
+    await tidy_once_slots()
+    assert uid not in Config.QueueConfig
+
+
+async def test_dated_slot_set_after_its_time_is_not_made_up(desktop):
+    """过了点才排上的不补，只补睡过去的。"""
+    board = desktop
+    planned = _this_minute() - timedelta(minutes=2)
+    board.wait._looked = planned - timedelta(minutes=5)
+    await _tick(board)
+    await _on(
+        board,
+        board.first,
+        Info={"TimeEnabled": True},
+        TimeSet=[_dated(planned, planned.date(), [])],
+    )
+    await _tick(board)
+    assert not board.manager.task_handler and not board.wait.claimed(board.first)
+
+
+@pytest.mark.parametrize("weekly", [True, False])
+async def test_dated_slot_left_over_does_not_run_a_week_later(board, weekly):
+    """睡过了那天，下周同一时刻才醒，定时器比清理先看：不跑；同一条里按星期的照跑。"""
+    planned = _this_minute() - timedelta(minutes=2)
+    today = [planned.strftime("%A")]
+    slots = [_dated(planned, planned.date() - timedelta(days=7), today)]
+    if weekly:
+        slots.append({"Info": {"Time": planned.isoformat(), "Days": today}})
+    uid, queue = await board.queue(Info={"TimeEnabled": True}, TimeSet=slots)
+    before = queue.Data.LastTimedStart
+    board.clock._timed_cursor = planned - timedelta(minutes=5)
+    await board.clock.timed_start()
+    assert len(board.manager.task_handler) == weekly
+    assert (queue.Data.LastTimedStart > before) == weekly
+    for run in list(board.manager.task_handler.values()):
+        await board.end(run)
+    await tidy_once_slots()
+    assert (uid in Config.QueueConfig) == weekly and len(queue.TimeSet) == weekly
+
+
 @pytest.mark.parametrize("restarted", [False, True])
 async def test_interval_from_the_end_replaces_the_next_set_before(
     board, monkeypatch, restarted
@@ -1049,13 +1129,11 @@ async def _pause(uid):
 async def _enable(uid, queue):
     """和时间轴一样，把现在记着的下次一起发回来。"""
     planned = queue.Cycle.NextRunAtOverride
-    await Config.update_queue(
-        str(uid),
-        {
-            "Info": {"CycleEnabled": True, "PausedTriggers": None},
-            "Cycle": {"NextRunAtOverride": planned.isoformat()},
-        },
-    )
+    fields = {
+        "Info": {"CycleEnabled": True, "PausedTriggers": None},
+        "Cycle": {"NextRunAtOverride": planned.isoformat()},
+    }
+    await apply_queue_writes([{"op": "update", "queueId": uid, "queue": fields}])
 
 
 async def test_loop_disabled_while_running_still_counts_from_the_end(board):

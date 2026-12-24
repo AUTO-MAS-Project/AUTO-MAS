@@ -338,15 +338,25 @@ class _RunRecords:
         from app.core.history import HistoryStorageError
 
         try:
-            found = await History.find_ids(
-                script_name=script.info.name, start=start, end=end
+            days = await History.search(
+                # 历史的日期按 MAS 的一天算，和这里差几个小时；前后多拿一天，再按时刻筛
+                start_date=start.date() - timedelta(days=1),
+                end_date=end.date() + timedelta(days=1),
+                mode="DAILY",
             )
         except HistoryStorageError as error:
             logger.warning(f"没查到这一次的历史记录：{error}")
             return {}
+        found = [
+            record
+            for users in days.values()
+            for bucket in users.values()
+            for record in bucket.index
+            if record.script_name == script.info.name and start <= record.time <= end
+        ]
         by_name: defaultdict[str, list[str]] = defaultdict(list)
-        for record_id, username in found:
-            by_name[username].append(str(record_id))
+        for record in sorted(found, key=lambda one: one.time):
+            by_name[record.username].append(str(record.id))
         return {
             user.info.user_id: by_name[user.info.name]
             for user in script.users.values()

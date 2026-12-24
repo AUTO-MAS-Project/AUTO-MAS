@@ -138,7 +138,10 @@ async def _replace_queue(queue_id: str, data: dict[str, Any]) -> None:
     if "FollowQueueId" in fields.get("Info", {}):
         fields["Info"] = _unfollow(queue, fields["Info"])
     if fields:
+        looping = queue.Info.CycleEnabled
         await Config.update_queue(queue_id, fields)
+        if not looping:
+            await _skip_missed(queue)
     if time_sets is not None and not before:
         await replace_time_sets()
     items = data.get("QueueItem")
@@ -164,6 +167,22 @@ async def _replace_queue(queue_id: str, data: dict[str, Any]) -> None:
             add=add_item,
             update=update_item,
         )
+
+
+async def _skip_missed(queue: QueueConfig) -> None:
+    """停用时记着的下次可能早过了，再启用时照写会马上跑一轮；改从现在数。
+
+    接在别的后面的本来就只等这一次，过了也要跑。
+    """
+    planned = queue.Cycle.NextRunAtOverride
+    if (
+        queue.Info.CycleEnabled
+        and queue.Info.FollowQueueId is None
+        and planned is not None
+        and planned <= datetime.now().astimezone()
+    ):
+        queue.advance_cycle_timer()
+        await queue.commit()
 
 
 def _unfollow(queue: QueueConfig, info: dict[str, Any]) -> dict[str, Any]:

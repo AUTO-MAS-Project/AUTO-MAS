@@ -1027,25 +1027,6 @@ class HistoryStore:
 
         return await self._run(read)
 
-    async def find_ids(
-        self, *, script_name: str, start: datetime, end: datetime
-    ) -> list[tuple[UUID, str]]:
-        """叫这个名字的托管在这段时间里的记录编号和账号名，按时间先后；同名的分不开。"""
-        if not self._initialized:
-            raise HistoryStorageError("历史服务尚未初始化")
-
-        def read(cancel: threading.Event) -> list[tuple[UUID, str]]:
-            with closing(self._connect(cancel)) as connection:
-                rows = connection.execute(
-                    "SELECT id, username FROM records"
-                    " WHERE script_name=? AND timestamp BETWEEN ? AND ?"
-                    " ORDER BY timestamp, id",
-                    (script_name, start.timestamp(), end.timestamp()),
-                ).fetchall()
-            return [(UUID(row["id"]), row["username"]) for row in rows]
-
-        return await self._run(read)
-
     async def get_overview(self, *, day: date) -> dict[str, HistoryUserOverview]:
         """汇总指定日期各账号的执行次数、失败记录和最近时间。"""
 

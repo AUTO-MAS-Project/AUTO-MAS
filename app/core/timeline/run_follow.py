@@ -6,6 +6,8 @@
 - 接在别的队列后面的：平时循环关着，前一条跑完时打开并写上「现在 + 几分钟」，
   关机倒计时也先收回来；到点开跑时再关上，手动、定时开跑的不关。
   紧接着的（0 分钟）不等定时器，直接排进 `run_wait`。
+
+在哪个页面改队列都走原来的保存，这里订阅改动，在同一个事务里跟着收拾。
 """
 
 from __future__ import annotations
@@ -13,17 +15,20 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Coroutine
 from datetime import datetime, timedelta
-from typing import TYPE_CHECKING, Any
+from typing import Any
 from uuid import UUID
 
-from app.config import config_manager
+from app.config import (
+    CollectionChangeEvent,
+    ConfigCollection,
+    FieldChangeEvent,
+    config_manager,
+)
 from app.core import Config
 from app.core.timeline.run_wait import RunWait, head_of, postpone_power, string_from
+from app.models.config import QueueConfig
 from app.models.task import TaskTriggerReason
 from app.utils import get_logger
-
-if TYPE_CHECKING:
-    from app.models.config import QueueConfig
 
 logger = get_logger("跑完后再跑")
 
@@ -52,6 +57,8 @@ class _RunFollow:
         self._begun: set[str] = set()
         # 开跑时的下次，和这里写进去的下次：跑完都重新数；和现在的不一样，就是跑着时用户又改过
         self._written: dict[str, datetime] = {}
+        # 刚改了间隔的，那时写着的下次；接着通知的下次是同一个，就是跟着间隔一起挪的
+        self._spaced: dict[str, datetime | None] = {}
 
     def _spawn(self, work: Coroutine[Any, Any, None]) -> asyncio.Task[None]:
         async def guarded() -> None:
@@ -132,7 +139,18 @@ class _RunFollow:
             and self._soon(queue.Cycle.NextRunAt)
         )
 
-    def respaced(self, queue: QueueConfig, before: datetime | None) -> None:
+    async def edited(self, queue: QueueConfig, event: FieldChangeEvent) -> None:
+        """循环的设置变了；一次保存改了几样的，通知到第一样时别的也都是新的了。"""
+        key = str(queue.uid)
+        if event.field == "IntervalMinutes":
+            self._spaced[key] = queue.Cycle.NextRunAtOverride
+        elif event.field == "NextRunAtOverride" and (
+            self._spaced.pop(key, None) == event.value
+        ):
+            self._respaced(queue, event.old_value)
+        await self._keep_back(queue)
+
+    def _respaced(self, queue: QueueConfig, before: object) -> None:
         """改间隔时页面把下次一起挪了，那不是用户指定的，跑完照样重新数。
 
         原来就是用户指定的还算用户的，除非挪到了眼前。
@@ -143,7 +161,7 @@ class _RunFollow:
         if before in (None, self._written.get(key)) or self._soon(planned):
             self._written[key] = planned
 
-    async def keep_back(self, queue: QueueConfig) -> None:
+    async def _keep_back(self, queue: QueueConfig) -> None:
         """改了间隔、打开了循环，推算出来的下次可能已经过了；调用方已在事务里。
 
         定时器每秒看一次，要和改动一起写好，跑着的才不会马上再来一轮。
@@ -162,7 +180,7 @@ class _RunFollow:
             queue = Config.QueueConfig.get(queue_id)
             if queue is not None and self._too_soon(queue):
                 async with config_manager.transaction():
-                    await self.keep_back(queue)
+                    await self._keep_back(queue)
             await asyncio.sleep(_GLANCE)
         self._holding.pop(queue_id, None)
         await self._count_from(queue_id, datetime.now().astimezone())
@@ -208,6 +226,38 @@ class _RunFollow:
 
 
 RunFollow = _RunFollow()
+
+
+@QueueConfig.connect(phase="runtime", group="Info")
+@QueueConfig.connect(phase="runtime", group="Cycle")
+async def _edited(sender: object, event: FieldChangeEvent) -> None:
+    """这里出错只是没跟着收拾，不能让用户存不进去。"""
+    queue = event.node
+    if not isinstance(queue, QueueConfig):
+        return
+    info = queue.Info
+    try:
+        async with config_manager.transaction(new_boundary=True):
+            if info.PausedTriggers is not None and (
+                info.TimeEnabled or info.CycleEnabled or info.StartUpMode != "Never"
+            ):
+                # 停用时三种触发都关着；哪一种又打开了，就不算停用了
+                info.PausedTriggers = None
+                await queue.commit()
+            await RunFollow.edited(queue, event)
+    except Exception as error:
+        logger.opt(exception=True).warning(f"没跟着改好循环：{error}")
+
+
+@ConfigCollection[QueueConfig].connect(phase="runtime", kind="remove")
+async def _removed(sender: object, event: CollectionChangeEvent) -> None:
+    """接在它后面的不接了，替它们临时打开的循环也关上。"""
+    async with config_manager.transaction():
+        for queue in Config.QueueConfig.values():
+            if queue.Info.FollowQueueId == event.uid:
+                queue.Info.FollowQueueId = None
+                queue.Info.CycleEnabled = False
+                await queue.commit()
 
 
 __all__ = ["RunFollow"]
