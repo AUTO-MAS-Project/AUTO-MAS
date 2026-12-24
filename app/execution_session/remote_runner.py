@@ -362,10 +362,10 @@ class RemoteL3Runner:
 
     async def _release(self, uid: str) -> None:
         entry, ticket = self._held[uid]
+        # 账号授权立即撤销。L3 独立持有设备到本段派发结束，不保留账号锁或路径。
         try:
-            await self._release_user_game(uid)
-        finally:
             await entry.unlock(ticket)
+        finally:
             self._user_paths.pop(uid, None)
             del self._held[uid]
 
@@ -536,7 +536,7 @@ class RemoteL3Runner:
             return await self._acquire_user_game(data["uid"])
         if method == "release_user_game":
             uid = data["uid"]
-            if uid not in self._held or uid not in self._game_leases:
+            if uid not in self._game_leases:
                 raise SessionUnavailable("设备租约已失效")
             await self._release_user_game(uid)
             return None
@@ -842,6 +842,9 @@ class RemoteL3Runner:
             finally:
                 for uid in self._held:
                     self._cleanup.push_async_callback(self._release, uid)
+                # 分身断开时仍需回收已经结束账号留下的设备预约。
+                for uid in self._game_leases:
+                    self._cleanup.push_async_callback(self._release_user_game, uid)
 
     async def _run_worker(
         self,
