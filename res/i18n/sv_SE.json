@@ -1612,6 +1612,7 @@
   "core.queue.del": "Ta bort",
   "core.queue.deleteConfirm": "Ta bort denna kö?",
   "core.queue.deleteCurrent": "Ta bort denna kö",
+  "core.queue.drag": "Drag till Reorder",
   "core.queue.emptyDesc": "Du har inte skapat någon kö ännu.",
   "core.queue.emptyTitle": "Inga köer",
   "core.queue.item.add": "Lägg till uppgift",

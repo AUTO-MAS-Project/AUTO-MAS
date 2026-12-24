@@ -1612,6 +1612,7 @@
   "core.queue.del": "Löschen",
   "core.queue.deleteConfirm": "Diese Warteschlange löschen?",
   "core.queue.deleteCurrent": "Diese Warteschlange löschen",
+  "core.queue.drag": "Ziehen, um neu zu ordnen",
   "core.queue.emptyDesc": "Du hast noch keine Warteschlange erstellt.",
   "core.queue.emptyTitle": "Keine Warteschlangen",
   "core.queue.item.add": "Aufgabe hinzufügen",

@@ -242,6 +242,7 @@ export interface AnalyticsEventProps extends FeatureAnalyticsEventProps {
       | 'item_remove'
       | 'item_update'
       | 'item_reorder'
+      | 'reorder'
     queue_kind: AnalyticsQueueKind
     count_bucket: AnalyticsCountBucket
     outcome: 'success' | 'failure'

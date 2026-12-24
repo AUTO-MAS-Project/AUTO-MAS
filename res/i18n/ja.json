@@ -1612,6 +1612,7 @@
   "core.queue.del": "削除",
   "core.queue.deleteConfirm": "このキューを削除しますか？",
   "core.queue.deleteCurrent": "このキューを削除",
+  "core.queue.drag": "ドラッグして並び替え",
   "core.queue.emptyDesc": "キューはまだ作成されていません",
   "core.queue.emptyTitle": "キューがありません",
   "core.queue.item.add": "タスクを追加",

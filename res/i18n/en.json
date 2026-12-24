@@ -1612,6 +1612,7 @@
   "core.queue.del": "Delete",
   "core.queue.deleteConfirm": "Delete this queue?",
   "core.queue.deleteCurrent": "Delete this queue",
+  "core.queue.drag": "Drag to reorder",
   "core.queue.emptyDesc": "You have not created any queue yet.",
   "core.queue.emptyTitle": "No queues",
   "core.queue.item.add": "Add task",

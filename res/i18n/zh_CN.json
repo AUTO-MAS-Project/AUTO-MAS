@@ -1612,6 +1612,7 @@
   "core.queue.del": "删除",
   "core.queue.deleteConfirm": "确定要删除这个队列吗？",
   "core.queue.deleteCurrent": "删除当前队列",
+  "core.queue.drag": "拖拽排序",
   "core.queue.emptyDesc": "你还没有创建任何队列",
   "core.queue.emptyTitle": "暂无队列",
   "core.queue.item.add": "添加任务",
