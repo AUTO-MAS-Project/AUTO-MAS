@@ -4,7 +4,7 @@ import { scriptFileFilters } from '@/utils/scriptFileFilters'
 import { canRunFile, fileType, SCRIPT_FILE_TYPES } from './scriptBinModel'
 
 /** 跑不了的直接说。 */
-export function checkScriptFile(
+function checkScriptFile(
   path: string,
   t: (key: string, named: Record<string, string>) => string
 ): boolean {

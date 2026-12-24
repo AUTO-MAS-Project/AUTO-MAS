@@ -2882,7 +2882,6 @@
   "core.timeline.toast.saveFailed": "没存上，已退回：{error}",
   "core.timeline.toast.readFailed": "存好了，但没读回来：{error}",
   "core.timeline.toast.noUsers": "这些账号都停用或删除了，没有能跑的",
-  "core.timeline.toast.noFilePath": "拿不到这个文件的路径，点托管列表上的加号选它",
   "core.timeline.toast.roundFixed": "这一轮 {time} 已经开跑，改不了；要改下一轮，在设置里改",
   "core.timeline.toast.queuedFixed": "这一轮 {time} 到点，正在排队，挪不了",
   "core.tools.empty": "暂无已启用的工具插件",

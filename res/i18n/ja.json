@@ -2882,7 +2882,6 @@
   "core.timeline.toast.saveFailed": "保存できず、元に戻しました：{error}",
   "core.timeline.toast.readFailed": "保存しましたが、再読み込みできませんでした：{error}",
   "core.timeline.toast.noUsers": "選択したアカウントは無効化または削除済みで、実行できるものがありません",
-  "core.timeline.toast.noFilePath": "このファイルのパスを取得できません。スクリプト一覧のプラスボタンから選んでください",
   "core.timeline.toast.roundFixed": "この回は {time} に開始済みで変更できません。次回以降は設定で変更します",
   "core.timeline.toast.queuedFixed": "{time} の回は順番待ち中のため動かせません",
   "core.tools.empty": "有効なツールプラグインはありません",

@@ -2882,7 +2882,6 @@
   "core.timeline.toast.saveFailed": "Nicht gespeichert, zurückgesetzt: {error}",
   "core.timeline.toast.readFailed": "Gespeichert, aber nicht neu geladen: {error}",
   "core.timeline.toast.noUsers": "Diese Konten sind alle deaktiviert oder gelöscht, nichts auszuführen",
-  "core.timeline.toast.noFilePath": "Der Pfad dieser Datei ist nicht verfügbar; wähle sie über das Plus über der Skriptliste",
   "core.timeline.toast.roundFixed": "Diese Runde läuft seit {time} und ist fest; die nächste in den Einstellungen ändern",
   "core.timeline.toast.queuedFixed": "Die Runde von {time} wartet bereits und lässt sich nicht verschieben",
   "core.tools.empty": "Keine Werkzeug-Plugins aktiviert",

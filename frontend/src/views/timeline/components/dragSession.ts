@@ -38,7 +38,7 @@ export const createDragState = () => reactive(createState())
 export interface Session {
   dragged: Dragged
   script: TimelineScript | null
-  /** 拖的是文件：从资源管理器来的松手前还不知道是哪个 */
+  /** 拖的是脚本文件 */
   isFile: boolean
   /** 每一项各能放哪几行：整条一起拖时，要都放得下才行 */
   places: (readonly string[] | null)[]

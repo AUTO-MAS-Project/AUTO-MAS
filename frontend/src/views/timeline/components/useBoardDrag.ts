@@ -22,7 +22,6 @@ import { applyDrop, heldKey, joinedOnce, realRun, withoutDragged, withRealIds } 
 import type { Dragged } from './dragPlan'
 import { createDragState, createState } from './dragSession'
 import type { Note, Session } from './dragSession'
-import { createFileDrop } from './fileDrop'
 import { press } from './pressDrag'
 import type { Point } from './pressDrag'
 import { endOf, startOf, stackRuns } from './roundMarks'
@@ -501,26 +500,12 @@ export function createBoardDrag(ctx: TimelineContext, view: BoardView, text: Run
     })
   }
 
-  const files = createFileDrop(ctx, text, {
-    busy: () => session !== null && !session.isFile,
-    active: () => session !== null && session.isFile && session.dragged.kind === 'item',
-    begin: () => begin({ file: '' }),
-    move,
-    canDrop: () => session?.drop != null,
-    drop(path) {
-      if (session?.dragged.kind === 'item') session.dragged.item.file = path
-      end(true)
-    },
-    cancel: () => end(false),
-  })
-
   const self: Board = { begin, move, end, scroll }
   /** 页面切走时停用，切回来再接上。 */
   function activate(on: boolean) {
     if (on) board = self
     else if (board === self) board = null
     if (!on) end(false)
-    files.listen(on)
   }
   onScopeDispose(() => activate(false))
 

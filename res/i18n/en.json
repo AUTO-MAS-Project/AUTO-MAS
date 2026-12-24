@@ -2882,7 +2882,6 @@
   "core.timeline.toast.saveFailed": "Not saved, change undone: {error}",
   "core.timeline.toast.readFailed": "Saved, but could not reload: {error}",
   "core.timeline.toast.noUsers": "These accounts are all disabled or deleted, nothing to run",
-  "core.timeline.toast.noFilePath": "Could not get the path of this file; pick it with the plus button above the script list",
   "core.timeline.toast.roundFixed": "This round started at {time} and can't be changed; edit the next one in Settings",
   "core.timeline.toast.queuedFixed": "This {time} round is already queued and can’t be moved",
   "core.tools.empty": "No tool plugins enabled",
