@@ -252,7 +252,6 @@ const electronAPI = {
   // 文件系统操作
   openFile: (filePath: string) => ipcRenderer.invoke('open-file', filePath),
   showItemInFolder: (filePath: string) => ipcRenderer.invoke('show-item-in-folder', filePath),
-  readFile: (filePath: string) => ipcRenderer.invoke('read-file', filePath),
   readFileBase64: (filePath: string, maxBytes?: number) =>
     ipcRenderer.invoke('read-file-base64', filePath, maxBytes),
   fileExists: (filePath: string) => ipcRenderer.invoke('file-exists', filePath),
