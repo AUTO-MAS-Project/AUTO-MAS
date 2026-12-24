@@ -241,6 +241,99 @@ async def test_truncation_keeps_new_lines_and_reports_gap(tmp_path):
     assert raw == ["new\n", "x\n"]
 
 
+@pytest.mark.parametrize(
+    ("old", "tail", "truncated"),
+    [
+        (b"previous long line\r\n", b"done:1", True),
+        (b"previous long line", b" continuation", False),
+        (b"previous long line", b" continuation\r\n", False),
+        (b"previous long line", b" continuation\r\ndone:1", True),
+        (b"", b"long partial", True),
+        (b"x\n", b"long partial", True),
+        (b"123456\n", b"partial", True),
+    ],
+)
+def test_truncation_after_partial_read(tmp_path, old, tail, truncated):
+    path = tmp_path / "partial.log"
+    path.write_bytes(old)
+    source = FlowFileSource(path)
+    source.open()
+    with path.open("ab") as stream:
+        stream.write(tail)
+    assert source.read_new() == []
+    assert source.read_new() == []
+    path.write_bytes(b"done:2\n")
+    assert source.read_new(trailing_partial="gap") == ["done:2"]
+    assert source.rotation_gap == ("日志文件已截断" if truncated else "")
+
+
+@pytest.mark.parametrize("limit", [None, 64])
+def test_rotation_resets_observed_end(tmp_path, limit):
+    path = tmp_path / "rotate.log"
+    path.write_bytes(b"")
+    source = FlowFileSource(path, max_read_bytes=limit)
+    source.open()
+    path.write_bytes(b"old file partial")
+    assert source.read_new() == []
+    with path.open("ab") as stream:
+        stream.write(b"\n")
+    path.rename(tmp_path / "rotate.log.bak")
+    path.write_bytes(b"x\n")
+    lines = source.read_new() + source.read_new() + source.read_new()
+    assert lines == ["old file partial", "x"]
+    assert not source.rotation_gap
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("old", "partial", "truncated"),
+    [
+        (b"previous long line\r\n", b"done:1", True),
+        (b"x\n", b"long partial", True),
+        (None, b"\x1b[32m10:00:00 current partial", True),
+        (None, b"09:59:59 previous partial", False),
+        (None, b"no timestamp in this partial", False),
+    ],
+)
+async def test_native_truncation_after_partial_read(
+    tmp_path, monkeypatch, old, partial, truncated
+):
+    path = tmp_path / "native.log"
+    path.write_bytes((old or b"") + partial)
+    replacement = b"done:2\n" if old is not None else b"10:00:01 done:2\n"
+    stop = asyncio.Event()
+    gaps = []
+    raw = []
+
+    async def display(_lines, _latest_time):
+        pass
+
+    monitor = LogMonitor((0, 8), "%H:%M:%S", display, on_raw_line=raw.append)
+    monitor.strip_raw_ansi = True
+    monitor.on_raw_incomplete = gaps.append
+    consume = monitor._consume_stream_lines
+
+    async def truncate_after_read(*args, **kwargs):
+        result = await consume(*args, **kwargs)
+        if not stop.is_set():
+            assert raw == []
+            path.write_bytes(replacement)
+            stop.set()
+        return result
+
+    monkeypatch.setattr(monitor, "_consume_stream_lines", truncate_after_read)
+    async with asyncio.timeout(5):
+        complete = await monitor.monitor_file(
+            lambda: path,
+            datetime.now().replace(hour=10, minute=0, second=0, microsecond=900000),
+            initial_offset=len(old) if old is not None else None,
+            stop_event=stop,
+        )
+    assert complete is not truncated
+    assert gaps == (["file_truncated"] if truncated else [])
+    assert raw == [replacement.decode()]
+
+
 @pytest.mark.asyncio
 async def test_startup_overwrite_stays_complete(tmp_path):
     # 1. FileInput + LogFlowSession：启动前捕获旧日志末尾，脚本启动时覆盖重写，仍为 complete。

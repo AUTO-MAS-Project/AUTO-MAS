@@ -297,6 +297,8 @@ class LogFlowMonitor(LogMonitor):
                         incomplete = True
                     # 新文件可能没有新行，先交付刚补读的旧文件尾部。
                     await self._sync_and_callback(log_contents)
+                    if previous_id != current_id:
+                        self._consumed_paths.discard(current_path)
                     offset = 0
                     # 与上面路径切换分支同理：排空可能一行未得（旧文件在轮转
                     # 前一轮已读空），无行触发回调时 last_callback_time 仍停在
@@ -469,6 +471,25 @@ class LogFlowMonitor(LogMonitor):
                 self.on_raw_line = None
                 logger.error(f"日志分发失败，停止本轮分发: {exc}")
 
+    def _raw_at_start(
+        self, line: str, comparison_start: datetime, *, partial: bool = False
+    ) -> bool:
+        raw = ANSI_ESCAPE_RE.sub("", line) if self.strip_raw_ansi else line
+        # strptime 可接受一位数的秒，半行必须先等到整个时间片可用。
+        if partial and (not self.time_format or len(raw) < self.time_end):
+            return False
+        try:
+            raw_time = strptime(
+                raw[self.time_start : self.time_end],
+                self.time_format,
+                self.last_callback_time,
+            )
+        except (IndexError, ValueError):
+            return False
+        return _at_log_precision(raw_time, self.time_format) >= _at_log_precision(
+            comparison_start, self.time_format
+        )
+
     async def _consume_stream_lines(
         self,
         path: Path,
@@ -503,6 +524,11 @@ class LogFlowMonitor(LogMonitor):
                     opened_stat = await asyncio.to_thread(os.fstat, f.fileno())
                     if file_identity(opened_stat) != expected_id:
                         raise _LogIdentityChanged("打开日志时文件已轮转")
+                comparison_start = (
+                    log_start_time.astimezone().replace(tzinfo=None)
+                    if log_start_time.utcoffset() is not None
+                    else log_start_time
+                )
                 await f.seek(offset)
                 async for bline in f:
                     if (
@@ -510,34 +536,24 @@ class LogFlowMonitor(LogMonitor):
                         and not allow_partial
                         and not bline.endswith(b"\n")
                     ):
-                        # 流式订阅只接收完整行。保留偏移，下轮从该行开头续读。
+                        # 半行只登记观察证据，不推进起点、偏移或业务回调。
+                        if (
+                            if_log_start
+                            or self._raw_started
+                            or self._raw_at_start(
+                                decode_bytes(bline), comparison_start, partial=True
+                            )
+                        ):
+                            self._consumed_paths.add(path)
                         break
                     offset = await f.tell()
                     line = decode_bytes(bline)
                     if not if_log_start:
-                        comparison_start = (
-                            log_start_time.astimezone().replace(tzinfo=None)
-                            if log_start_time.utcoffset() is not None
-                            else log_start_time
-                        )
                         # 分析订阅接收与启动同秒的首行，业务回调沿用原有严格边界。
                         if self.on_raw_line is not None and not self._raw_started:
-                            raw = (
-                                ANSI_ESCAPE_RE.sub("", line)
-                                if self.strip_raw_ansi
-                                else line
+                            self._raw_started = self._raw_at_start(
+                                line, comparison_start
                             )
-                            with suppress(IndexError, ValueError):
-                                raw_time = strptime(
-                                    raw[self.time_start : self.time_end],
-                                    self.time_format,
-                                    self.last_callback_time,
-                                )
-                                self._raw_started = _at_log_precision(
-                                    raw_time, self.time_format
-                                ) >= _at_log_precision(
-                                    comparison_start, self.time_format
-                                )
                         with suppress(IndexError, ValueError):
                             entry_time = strptime(
                                 line[self.time_start : self.time_end],

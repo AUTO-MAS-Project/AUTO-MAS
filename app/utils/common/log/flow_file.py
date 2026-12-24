@@ -35,6 +35,7 @@ class _ReadBatch:
     lines: list[str]
     offset: int
     has_more: bool = False
+    observed_end: int | None = None
 
 
 def file_identity(stat: os.stat_result) -> tuple[int, int]:
@@ -131,7 +132,7 @@ class FlowFileSource:
         # 不能使用会随追加更新的 ctime，否则会把普通写入误判为轮转。
         self._file_id: Optional[tuple[int, int]] = None
         self._opened = False
-        self._consumed = False
+        self._observed_end: int | None = None
 
     def open(self, *, cursor: FileCursor | None = None) -> None:
         """记录起始位置（幂等）。文件不存在时从文件头开始（等待新文件生成）。"""
@@ -142,7 +143,12 @@ class FlowFileSource:
         self.has_more = False
         self.rotation_gap = ""
         self._opened = True
-        self._consumed = False
+        self._observed_end = None
+
+    def _record_observation(self, batch: _ReadBatch) -> None:
+        # 未闭合行不会推进读取偏移，但已观察到的字节仍可能被截断。
+        if batch.observed_end is not None:
+            self._observed_end = max(self._observed_end or 0, batch.observed_end)
 
     def read_new(
         self,
@@ -169,8 +175,7 @@ class FlowFileSource:
             rotated = self._read_rotated(self._file_id, trailing_partial)
             self._offset = rotated.offset
             self.has_more = rotated.has_more
-            if rotated.lines:
-                self._consumed = True
+            self._record_observation(rotated)
             return rotated.lines
         with file:
             # 路径可能在 stat 与 open 之间被替换，以实际读取的句柄为准。
@@ -192,28 +197,27 @@ class FlowFileSource:
                 if rotated.has_more:
                     self._offset = rotated.offset
                     self.has_more = True
-                    if rotated_lines:
-                        self._consumed = True
+                    self._record_observation(rotated)
                     return rotated_lines
+                self._observed_end = None
                 if rotated_lines and self.max_read_bytes is not None:
                     # 先交付已读完的旧批次。新文件独立读取，不影响旧节点交付。
                     self._file_id = current_id
                     self._offset = 0
                     self.has_more = stat.st_size > 0
-                    self._consumed = True
                     return rotated_lines
                 offset = 0
-            elif stat.st_size < offset:
+            elif stat.st_size < max(offset, self._observed_end or 0):
                 # 本轮尚未读到任何内容时文件变短属于启动覆盖旧日志，不记为缺口。
-                if self._consumed and not self.rotation_gap:
+                if self._observed_end is not None and not self.rotation_gap:
                     self.rotation_gap = "日志文件已截断"
                 offset = 0
+                self._observed_end = None
             batch = self._read_stream(file, offset, trailing_partial)
         self._file_id = current_id
         self._offset = batch.offset
         self.has_more = batch.has_more
-        if rotated_lines or batch.lines:
-            self._consumed = True
+        self._record_observation(batch)
         return rotated_lines + batch.lines
 
     def _read_rotated(
@@ -300,6 +304,7 @@ class FlowFileSource:
                 if not start:
                     return _ReadBatch([], offset + len(raw), has_more)
         # 偏移只越过最后一个换行，未闭合尾部留待下次追加。
+        observed_end = offset + len(raw) if start < len(raw) else None
         end = raw.rfind(b"\n") + 1
         # 仅收尾时处理真正的文件末尾。起点前已存在的半行在上方跳过。
         if not has_more and end < len(raw):
@@ -310,16 +315,16 @@ class FlowFileSource:
                     decode_bytes(line, encodings=("utf-8-sig", "gb18030"))
                     for line in raw[start:].split(b"\n")
                 ]
-                return _ReadBatch(lines, offset + len(raw))
+                return _ReadBatch(lines, offset + len(raw), observed_end=observed_end)
         if end <= start:
             if not start and has_more:
                 raise LogReadLimitExceeded("文件单行日志超过读取容量")
-            return _ReadBatch([], offset + start, has_more)
+            return _ReadBatch([], offset + start, has_more, observed_end)
         lines = [
             decode_bytes(line, encodings=("utf-8-sig", "gb18030"))
             for line in raw[start : end - 1].split(b"\n")
         ]
-        return _ReadBatch(lines, offset + end, has_more)
+        return _ReadBatch(lines, offset + end, has_more, observed_end)
 
     def _rotation_candidates(self) -> list[Path]:
         """轮转候选路径（按优先级，命中第一个存在且有未读内容的）
