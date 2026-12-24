@@ -506,7 +506,11 @@ class _MainTimer:
                     (TaskTriggerReason.TIMED, bool(due)),
                     (TaskTriggerReason.CYCLE, cycle_due),
                 ):
-                    if not matched:
+                    # 上轮循环仍在运行时不进入派发/受理窗口，避免影响任务结束后的空闲判定。
+                    if not matched or (
+                        reason == TaskTriggerReason.CYCLE
+                        and TaskManager.has_pending_cycle(uid)
+                    ):
                         continue
                     if not ChangeGate.accepting or TaskManager.stopping_all:
                         return

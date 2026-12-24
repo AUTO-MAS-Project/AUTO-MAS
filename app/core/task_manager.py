@@ -172,6 +172,14 @@ class _TaskManager:
         """
         return dict(self._running)
 
+    def has_pending_cycle(self, queue_id: UUID) -> bool:
+        """判断本队列是否仍有未注销的自动循环；最终准入仍在受理事务内复核。"""
+        return any(
+            pending.target_id == str(queue_id)
+            and pending.task_info.info.trigger == TaskTriggerReason.CYCLE
+            for pending in self._running.values()
+        )
+
     def _check_accepting(self) -> None:
         """创建前检查停止全部、电源倒计时，并确认宿主已提供执行能力。"""
         from app.core import Power
@@ -258,11 +266,7 @@ class _TaskManager:
                         and next_cycle > datetime.now().astimezone()
                     ):
                         raise CycleScheduleChanged()
-                    if any(
-                        pending.target_id == str(queue_id)
-                        and pending.task_info.info.trigger == TaskTriggerReason.CYCLE
-                        for pending in self._running.values()
-                    ):
+                    if self.has_pending_cycle(queue_id):
                         raise CycleRunPending()
                 # 空选择原本表示全选；临时请求在正式受理前重新核对已选范围，
                 # 不能生成空运行或默默运行队列的一部分。普通定时/循环队列语义不变。

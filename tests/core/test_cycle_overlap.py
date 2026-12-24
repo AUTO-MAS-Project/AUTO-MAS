@@ -243,6 +243,18 @@ async def test_cycle_is_counted_before_worker_starts(
         await timer._MainTimer().timed_start()
         assert probe.cycles(queue) == [first]
         assert queue.Cycle.LastRunAt == accepted
+        # The timer fast path does not replace the in-transaction check:
+        # a direct concurrent admission must still reject this queue.
+        from app.core.task_manager import CycleRunPending
+
+        with pytest.raises(CycleRunPending):
+            await probe.manager.start(
+                TaskMode.AUTO_PROXY,
+                {0: {"uid": str(queue.uid)}},
+                trigger=TaskTriggerReason.CYCLE,
+            )
+        assert probe.cycles(queue) == [first]
+        assert queue.Cycle.LastRunAt == accepted
         publish.set()
         await asyncio.wait_for(scan, 4)
         await eventually(lambda: len(probe.entered) == 1)
@@ -383,3 +395,157 @@ async def test_overdue_cycle_scans_do_not_create_work_or_emit_updates(
         assert len(probe.entered) == 2
     finally:
         probe.release.set()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("power_origin", ["queue", "global"])
+async def test_pending_cycle_scan_does_not_hide_last_task_power_completion(
+    isolated_app_paths, scheduler, monkeypatch, power_origin
+):
+    from app import core
+    from app.config import config_manager
+    from app.core.power import _PowerManager
+    from app.core.ws import Publisher
+    from app.core.ws.protocol import TASK_COMPLETED
+    from app.utils.contracts.power import PowerSignal
+
+    probe = CycleProbe(scheduler, monkeypatch)
+    queue = await probe.add_queue()
+    controller = core.Power
+    # Real countdown and L1 event chain; no operating-system power action or quit.
+    forbidden_power = AsyncMock(side_effect=AssertionError("no real power operations"))
+    monkeypatch.setattr(_PowerManager, "set_power", forbidden_power)
+    if power_origin == "queue":
+        queue.Info.AfterAccomplish = PowerSignal.SLEEP
+        await queue.commit()
+    else:
+        assert await controller.set_signal(PowerSignal.SLEEP, overwrite=True, delay=120)
+    completing, publish = asyncio.Event(), asyncio.Event()
+    original = Publisher.send
+
+    async def delayed_send(**kwargs):
+        if kwargs.get("type") == TASK_COMPLETED and not completing.is_set():
+            completing.set()
+            await publish.wait()
+        return await original(**kwargs)
+
+    monkeypatch.setattr(Publisher, "send", AsyncMock(side_effect=delayed_send))
+    scan = None
+    try:
+        await probe.clock.timed_start()
+        await eventually(lambda: len(probe.entered) == 1)
+        (first,) = probe.cycles(queue)
+        probe.release.set()
+        # The production finalizer has settled the status, and the pending
+        # power signal is set, but the first run is still registered.
+        await asyncio.wait_for(completing.wait(), 4)
+        assert first.task_info.status == "success"
+        assert controller.signal == PowerSignal.SLEEP
+        probe.now += timedelta(minutes=1)
+
+        # A real competing configuration transaction can hold the admission
+        # gate precisely while the production task-completed message flushes.
+        async with config_manager.transaction():
+            scan = asyncio.create_task(probe.clock.timed_start())
+            await eventually(lambda: scan.done() or probe.manager._creating != 0)
+            creating = probe.manager._creating
+            publish.set()
+            await asyncio.wait_for(first.accomplish.wait(), 4)
+            assert not probe.manager._running
+            # Before releasing the transaction, observe the actual power
+            # subscriber's decision, not merely eventual countdown on a later run.
+            countdown_started = controller.power_task is not None
+            pending_at_completion = controller.signal
+            scan_done_at_completion = scan.done()
+        await asyncio.wait_for(scan, 4)
+        from app.core.ws.protocol import TASK_CREATED
+
+        created = sum(
+            call.kwargs.get("type") == TASK_CREATED for call in original.await_args_list
+        )
+        assert countdown_started, (
+            f"last completion lost: creating={creating}, "
+            f"pending={pending_at_completion}, scan_done={scan_done_at_completion}, "
+            f"accepted_rounds={created}"
+        )
+        assert creating == 0
+        assert pending_at_completion == PowerSignal.NO_ACTION
+        assert created == 1
+        assert len(probe.entered) == 1
+        assert probe.manager.idle
+    finally:
+        publish.set()
+        probe.release.set()
+        if scan is not None:
+            await asyncio.wait_for(scan, 4)
+        await controller.cancel_power_task()
+        forbidden_power.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_different_due_queue_still_delays_power_until_its_completion(
+    isolated_app_paths, scheduler, monkeypatch
+):
+    from app import core
+    from app.config import config_manager
+    from app.core.power import _PowerManager
+    from app.core.ws import Publisher
+    from app.core.ws.protocol import TASK_COMPLETED
+    from app.utils.contracts.power import PowerSignal
+
+    probe = CycleProbe(scheduler, monkeypatch)
+    queue = await probe.add_queue()
+    controller = core.Power
+    forbidden_power = AsyncMock(side_effect=AssertionError("no real power operations"))
+    monkeypatch.setattr(_PowerManager, "set_power", forbidden_power)
+    assert await controller.set_signal(PowerSignal.SLEEP, overwrite=True, delay=120)
+    completing, publish = asyncio.Event(), asyncio.Event()
+    original = Publisher.send
+
+    async def delayed_send(**kwargs):
+        if kwargs.get("type") == TASK_COMPLETED and not completing.is_set():
+            completing.set()
+            await publish.wait()
+        return await original(**kwargs)
+
+    monkeypatch.setattr(Publisher, "send", AsyncMock(side_effect=delayed_send))
+    scan = None
+    try:
+        await probe.clock.timed_start()
+        await eventually(lambda: len(probe.entered) == 1)
+        (first,) = probe.cycles(queue)
+        probe.release.set()
+        await asyncio.wait_for(completing.wait(), 4)
+        # Only the different queue is due. Its admission must remain genuine
+        # work even though the previous task finishes inside the gate window.
+        probe.now += timedelta(minutes=1)
+        queue.Cycle.NextRunAtOverride = probe.now + timedelta(minutes=5)
+        await queue.commit()
+        other = await probe.add_queue()
+        async with config_manager.transaction():
+            scan = asyncio.create_task(probe.clock.timed_start())
+            await eventually(lambda: probe.manager._creating == 1)
+            publish.set()
+            await asyncio.wait_for(first.accomplish.wait(), 4)
+            assert not probe.manager.idle
+            assert controller.power_task is None
+            assert controller.signal == PowerSignal.SLEEP
+            probe.release.clear()
+        await asyncio.wait_for(scan, 4)
+        await eventually(lambda: len(probe.entered) == 2)
+        assert not probe.cycles(queue)
+        (second,) = probe.cycles(other)
+        assert not second.accomplish.is_set()
+        assert controller.power_task is None
+        probe.release.set()
+        await asyncio.wait_for(second.accomplish.wait(), 4)
+        assert probe.manager.idle
+        assert controller.power_task is not None
+        assert controller.signal == PowerSignal.NO_ACTION
+    finally:
+        publish.set()
+        probe.release.set()
+        if scan is not None:
+            await asyncio.wait_for(scan, 4)
+        await controller.cancel_power_task()
+        forbidden_power.assert_not_awaited()
