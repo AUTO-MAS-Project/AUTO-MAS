@@ -9,6 +9,8 @@ from zoneinfo import ZoneInfo
 from .contracts import TimeSpec
 from .observation import Node, NodeMeta
 
+_LATE_WINDOW = timedelta(minutes=5)
+
 
 class EventTime(NamedTuple):
     value: float | None
@@ -47,30 +49,46 @@ class EventClock:
                 fmt = "%Y " + self.spec.format
                 value = datetime.strptime(f"{year:04d} {stamp}", fmt)
                 # 只在明显跨年时推进，普通乱序保留原年。按新年份重解年内日序。
-                if (
-                    self.spec.rollover
-                    and self.last is not None
-                    and self.last - value > timedelta(days=180)
-                ):
-                    value = datetime.strptime(f"{year + 1:04d} {stamp}", fmt)
+                if self.spec.rollover and self.last is not None:
+                    if self.last - value > timedelta(days=180):
+                        value = datetime.strptime(f"{year + 1:04d} {stamp}", fmt)
+                    elif (
+                        self.spec.anchor_date is not None
+                        and year > self.spec.anchor_date.year
+                        and value - self.last > timedelta(days=180)
+                    ):
+                        # 去年不一定有同一个月日（例如闰日），此时仍采用今年的合法值。
+                        try:
+                            previous = datetime.strptime(f"{year - 1:04d} {stamp}", fmt)
+                        except ValueError:
+                            pass
+                        else:
+                            if timedelta(0) < self.last - previous <= _LATE_WINDOW:
+                                value = previous
             else:
                 value = datetime.strptime(stamp, self.spec.format)
             if not self.has_year and not self.has_calendar and self.day is not None:
                 value = datetime.combine(self.day, value.timetz())
-                if (
-                    self.spec.rollover
-                    and self.last is not None
-                    and self.last - value > timedelta(hours=12)
-                ):
-                    value += timedelta(days=1)
+                if self.spec.rollover and self.last is not None:
+                    if self.last - value > timedelta(hours=12):
+                        value += timedelta(days=1)
+                    elif (
+                        self.spec.anchor_date is not None
+                        and self.day > self.spec.anchor_date
+                    ):
+                        previous = value - timedelta(days=1)
+                        if timedelta(0) < self.last - previous <= _LATE_WINDOW:
+                            value = previous
             # 有显式 UTC 偏移时尊重行内偏移，否则采用声明时区或本机时区。
             localized = value if value.tzinfo else value.replace(tzinfo=self.zone)
             seconds = localized.timestamp()
             datetime.fromtimestamp(seconds)
         except (ValueError, OverflowError, OSError, TypeError):
             return EventTime(None)
-        self.last = value
-        self.day = value.date()
+        # 迟到的节点用自身的事件时间配对，但不回拨后续行的日期基准。
+        if self.last is None or value > self.last:
+            self.last = value
+            self.day = value.date()
         return EventTime(seconds, True)
 
 

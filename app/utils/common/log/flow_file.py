@@ -143,7 +143,10 @@ class FlowFileSource:
         self._opened = True
 
     def read_new(
-        self, *, trailing_partial: Literal["ignore", "flush", "gap"] = "ignore"
+        self,
+        *,
+        trailing_partial: Literal["ignore", "flush", "gap"] = "ignore",
+        rotated_partial: Literal["ignore", "gap", "flush"] | None = None,
     ) -> list[str]:
         """读取自上次位置以来的完整新行（含轮转补偿 / 截断重读）
 
@@ -174,7 +177,13 @@ class FlowFileSource:
             offset = self._offset
             rotated_lines = []
             if self._file_id is not None and current_id != self._file_id:
-                rotated = self._read_rotated(self._file_id, trailing_partial)
+                # 新身份已确认，旧文件最后一批读完后将不再跟踪它的尾行。
+                rotated = self._read_rotated(
+                    self._file_id,
+                    rotated_partial
+                    if rotated_partial is not None
+                    else trailing_partial,
+                )
                 rotated_lines = rotated.lines
                 if rotated.has_more:
                     self._offset = rotated.offset

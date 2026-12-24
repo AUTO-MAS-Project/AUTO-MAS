@@ -66,6 +66,65 @@ def test_time_and_rule_validation():
     assert fixed.parse("00:00:01").value < first
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("events", "expected_ms", "end"),
+    [
+        (
+            ("start", "info", "info", "done"),
+            4000,
+            datetime(2027, 1, 1, 0, 0, 2, tzinfo=UTC),
+        ),
+        (
+            ("info", "info", "start", "done"),
+            3000,
+            datetime(2027, 1, 1, 0, 0, 2, tzinfo=UTC),
+        ),
+        (
+            ("start", "info", "done", "info"),
+            1000,
+            datetime(2026, 12, 31, 23, 59, 59, tzinfo=UTC),
+        ),
+    ],
+)
+async def test_late_line_after_midnight_uses_previous_day(events, expected_ms, end):
+    declaration = SimpleFlowDeclaration(
+        timestamp=TIME,
+        rules=(
+            LineRule(match="start", node_type="step", node_id="job", status="running"),
+            LineRule(match="done", node_type="step", node_id="job", status="success"),
+        ),
+    )
+    stamps = ("23:59:58", "00:00:01", "23:59:59", "00:00:02")
+    async with analyze_logs(declaration, accept_push=True) as flow:
+        assert flow.reporter is not None
+        for stamp, event in zip(stamps, events, strict=True):
+            assert flow.reporter.text(f"{stamp} {event}") == SubmitResult.ACCEPTED
+    assert flow.result and flow.result.complete
+    (node,) = flow.result.nodes
+    evidence = flow.observation.metadata_for(node.sequence)
+    assert evidence.duration_ms == expected_ms
+    assert evidence.event_timestamp == end.timestamp()
+
+
+def test_midnight_lateness_is_bounded_and_requires_a_confirmed_rollover():
+    clock = EventClock(TIME)
+    clock.parse("00:00:01")
+    assert (
+        clock.parse("23:59:59").value
+        == datetime(2026, 12, 31, 23, 59, 59, tzinfo=UTC).timestamp()
+    )
+    clock.parse("00:00:01")
+    assert (
+        clock.parse("23:55:01").value
+        == datetime(2026, 12, 31, 23, 55, 1, tzinfo=UTC).timestamp()
+    )
+    assert (
+        clock.parse("18:00:00").value
+        == datetime(2027, 1, 1, 18, tzinfo=UTC).timestamp()
+    )
+
+
 def test_month_day_rollover_only_advances_year_on_large_backward_jump():
     spec = TimeSpec(
         pattern=r"(?P<ts>\d\d-\d\d \d\d:\d\d:\d\d)",
@@ -83,6 +142,14 @@ def test_month_day_rollover_only_advances_year_on_large_backward_jump():
     assert (
         clock.parse("01-01 00:00:01").value
         == datetime(2024, 1, 1, 0, 0, 1, tzinfo=UTC).timestamp()
+    )
+    assert (
+        clock.parse("12-31 23:59:59").value
+        == datetime(2023, 12, 31, 23, 59, 59, tzinfo=UTC).timestamp()
+    )
+    assert (
+        clock.parse("01-01 00:00:02").value
+        == datetime(2024, 1, 1, 0, 0, 2, tzinfo=UTC).timestamp()
     )
     assert (
         clock.parse("02-29 12:00:00").value

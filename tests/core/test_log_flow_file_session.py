@@ -155,6 +155,53 @@ async def test_partial_policy_only_applies_to_current_run_at_close(tmp_path, pol
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("policy", ["ignore", "gap", "flush"])
+async def test_live_rotation_finalizes_only_the_retired_file(tmp_path, policy):
+    path = tmp_path / "script.log"
+    config = pipeline(path).model_copy(
+        update={"file": FileInput(path=str(path), trailing_partial=policy)}
+    )
+    session = await LogFlowSession.open(config)
+    try:
+        append(path, "done:1\ndone:2")
+        await wait_for_first_node(session)
+        assert [node.text for node in session.snapshot()] == ["1"]
+        path.rename(path.with_suffix(".bak"))
+        append(path, "done:3\n")
+        # 确认运行中已切走旧文件，避免 close 的末次读取掩盖缺口。
+        async with asyncio.timeout(5):
+            while not any(node.text == "3" for node in session.snapshot()):
+                await asyncio.sleep(0.01)
+        result = await session.close(timeout=WORKER_TEST_TIMEOUT)
+        expected = ["1", "2", "3"] if policy == "flush" else ["1", "3"]
+        assert [node.text for node in result.nodes] == expected
+        assert result.reason == ("worker_error" if policy == "gap" else "complete")
+        if policy == "gap":
+            assert result.detail == "日志末行未闭合"
+    finally:
+        await session.close()
+
+
+@pytest.mark.parametrize("policy", ["gap", "flush"])
+def test_missing_path_does_not_finalize_rotating_file(tmp_path, policy):
+    path = tmp_path / "script.log"
+    path.touch()
+    source = FlowFileSource(path)
+    source.open()
+    append(path, "done:")
+    old = path.rename(path.with_suffix(".bak"))
+    assert source.read_new(rotated_partial=policy) == []
+    assert not source.rotation_gap
+    append(old, "2\n")
+    append(path, "done:3\n")
+    assert [line.strip() for line in source.read_new(rotated_partial=policy)] == [
+        "done:2",
+        "done:3",
+    ]
+    assert not source.rotation_gap
+
+
+@pytest.mark.asyncio
 async def test_truncation_keeps_new_lines_and_reports_gap(tmp_path):
     path = tmp_path / "truncated.log"
     append(path, "old line is longer\n")

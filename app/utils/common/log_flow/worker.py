@@ -415,7 +415,10 @@ def _run_pipeline(
                 lines = source.read_new(
                     trailing_partial=config.file.trailing_partial
                     if closing and config.file is not None
-                    else "ignore"
+                    else "ignore",
+                    rotated_partial=config.file.trailing_partial
+                    if config.file is not None
+                    else None,
                 )
             except LogReadLimitExceeded as exc:
                 input_capacity_error = str(exc)
