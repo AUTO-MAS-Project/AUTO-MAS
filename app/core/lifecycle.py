@@ -53,6 +53,7 @@ class PreparedQuit:
     instance_id: str
     preparation_id: str
     backend_initiated: bool = False
+    logoff_sessions: bool = False
 
     def matches(
         self, reason: ExitReason, instance_id: str, preparation_id: str
@@ -82,7 +83,7 @@ class _ShutdownCoordinator:
         self._exit_task: asyncio.Task[None] | None = None
         self._exit_reason: ExitReason | None = None
         self._prepare_task: asyncio.Task[PreparedQuit] | None = None
-        self._preparing: tuple[ExitReason, bool] | None = None
+        self._preparing: tuple[ExitReason, bool, bool] | None = None
         self._prepared: PreparedQuit | None = None
         self._quit_trace: LifecycleTrace | None = None
         self._handoff_deadline: asyncio.TimerHandle | None = None
@@ -104,6 +105,7 @@ class _ShutdownCoordinator:
         *,
         keep_power: bool = False,
         backend_initiated: bool = False,
+        logoff_sessions: bool = False,
     ) -> PreparedQuit:
         """HTTP/WS 仍可用时先封口、排空，验证分身收尾，再交还监督器。"""
         self._expire_prepared()
@@ -112,14 +114,15 @@ class _ShutdownCoordinator:
         if self._exit_task is not None and not self._exit_task.done():
             raise ChangeConflict("close_in_progress", "后端正在清理")
         if self._prepared is not None:
-            if (reason, backend_initiated) != (
+            if (reason, backend_initiated, logoff_sessions) != (
                 self._prepared.reason,
                 self._prepared.backend_initiated,
+                self._prepared.logoff_sessions,
             ):
                 raise ChangeConflict("quit_conflict", "正在准备另一种退出操作")
             return self._prepared
         if self._prepare_task is not None:
-            if (reason, backend_initiated) != self._preparing:
+            if (reason, backend_initiated, logoff_sessions) != self._preparing:
                 raise ChangeConflict("quit_conflict", "正在准备另一种退出操作")
             return await asyncio.shield(self._prepare_task)
         if reason == "update_restart":
@@ -129,10 +132,13 @@ class _ShutdownCoordinator:
                 raise ChangeConflict("change_not_drained", "环境变更尚未排空")
 
         ChangeGate.begin_quit()
-        self._preparing = (reason, backend_initiated)
+        self._preparing = (reason, backend_initiated, logoff_sessions)
         self._prepare_task = asyncio.create_task(
             self._prepare(
-                reason, keep_power=keep_power, backend_initiated=backend_initiated
+                reason,
+                keep_power=keep_power,
+                backend_initiated=backend_initiated,
+                logoff_sessions=logoff_sessions,
             ),
             name="application-prepare-quit",
         )
@@ -152,7 +158,12 @@ class _ShutdownCoordinator:
             raise
 
     async def _prepare(
-        self, reason: ExitReason, *, keep_power: bool, backend_initiated: bool
+        self,
+        reason: ExitReason,
+        *,
+        keep_power: bool,
+        backend_initiated: bool,
+        logoff_sessions: bool,
     ) -> PreparedQuit:
         from app.config import config_manager
         from app.core import Power, TaskManager
@@ -180,7 +191,10 @@ class _ShutdownCoordinator:
                 phase = "close_sessions"
                 trace.emit("quit_work_drained")
                 with use_lifecycle_trace(trace):
-                    await sessions.shutdown()
+                    if logoff_sessions:
+                        await sessions.shutdown(mode="logoff")
+                    else:
+                        await sessions.shutdown()
         except BaseException as error:
             ChangeGate.abort_quit()
             trace.emit(
@@ -210,7 +224,11 @@ class _ShutdownCoordinator:
             self._preparing = None
 
         prepared = PreparedQuit(
-            reason, ChangeGate.instance_id, uuid4().hex, backend_initiated
+            reason,
+            ChangeGate.instance_id,
+            uuid4().hex,
+            backend_initiated,
+            logoff_sessions,
         )
         self._prepared = prepared
         self._quit_trace = trace

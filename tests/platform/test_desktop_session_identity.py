@@ -324,8 +324,9 @@ def test_user_query_not_found_is_not_a_missing_session(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_manual_shutdown_logs_off_after_verifying_session_identity(
-    monkeypatch, close_diagnostics
+@pytest.mark.parametrize("explicit_logoff", [False, True])
+async def test_manual_shutdown_respects_explicit_logoff_authorization(
+    monkeypatch, close_diagnostics, explicit_logoff
 ):
     manager = ExecutionSessionManager()
     provider = ChildSessionProvider()
@@ -342,16 +343,31 @@ async def test_manual_shutdown_logs_off_after_verifying_session_identity(
     monkeypatch.setattr(
         "app.execution_session.child_session.provider.logoff_ready_session", logoff
     )
-    await manager.shutdown()
+    await manager.shutdown(mode="logoff" if explicit_logoff else None)
     assert not manager.active
-    logoff.assert_called_once_with(_READY)
-    rows = [await asyncio.to_thread(close_diagnostics.get, True, 2) for _ in range(3)]
-    assert [row["event"] for row in rows] == [
-        "session_close_begin",
-        "session_close_plan",
-        "session_close_result",
-    ]
-    assert rows[-1]["mode"] == "logoff"
+    if explicit_logoff:
+        logoff.assert_called_once_with(_READY)
+        rows = [
+            await asyncio.to_thread(close_diagnostics.get, True, 2) for _ in range(3)
+        ]
+        assert [row["event"] for row in rows] == [
+            "session_close_begin",
+            "session_close_plan",
+            "session_close_result",
+        ]
+        assert rows[-1]["mode"] == "logoff"
+    else:
+        logoff.assert_not_called()
+        rows = [
+            await asyncio.to_thread(close_diagnostics.get, True, 2) for _ in range(4)
+        ]
+        assert [row["event"] for row in rows] == [
+            "session_close_begin",
+            "session_close_plan",
+            "session_logoff_not_requested",
+            "session_close_result",
+        ]
+        assert rows[-1]["mode"] == "disconnect"
 
 
 def test_login_ready_cannot_inherit_the_hosts_sid_for_another_user(monkeypatch):

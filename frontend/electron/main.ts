@@ -690,7 +690,8 @@ function stopOwnedBackendForQuit(automatic?: OwnedAutomaticApplicationExit): Pro
   if (getBackendOwnership() !== 'owned' || quitBackendStopped) return Promise.resolve()
   if (quitBackendFlight) return quitBackendFlight
   const reason = automatic?.receipt.reason ?? (relaunchAfterQuit ? 'restart' : 'normal')
-  quitBackendFlight = stopDesktopStartup(true, reason, automatic)
+  const logoffSessions = !automatic && quitPreviewConsent
+  quitBackendFlight = stopDesktopStartup(true, reason, automatic, false, logoffSessions)
     .then(() => {
       if (automatic) {
         relaunchAfterQuit = reason === 'restart'

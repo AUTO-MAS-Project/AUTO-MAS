@@ -435,14 +435,15 @@ export class InitializationService {
     shutdown = false,
     reason?: ApplicationExitReason,
     automatic?: OwnedAutomaticApplicationExit,
-    allowUncleanExit = false
+    allowUncleanExit = false,
+    logoffSessions = false
   ): Promise<void> {
     if (!this.ownsBackend) return Promise.resolve()
     if (this.stopFlight) {
       // 日常停止不能给应用退出提供成功凭证；等它完成后重新核验本次退出。
       if (reason || allowUncleanExit)
         return this.stopFlight.then(() =>
-          this.stopDesktopStartup(shutdown, reason, automatic, allowUncleanExit)
+          this.stopDesktopStartup(shutdown, reason, automatic, allowUncleanExit, logoffSessions)
         )
       this.shutdownRequested ||= shutdown
       return this.stopFlight
@@ -455,7 +456,11 @@ export class InitializationService {
     this.stopFlight = (async () => {
       const stop = async () => {
         if (reason) {
-          const result = await this.backendService.stopBackendForApplicationExit(reason, automatic)
+          const result = await this.backendService.stopBackendForApplicationExit(
+            reason,
+            automatic,
+            logoffSessions
+          )
           if (!result.success) throw new Error(result.error || '无法停止后端')
           await this.runtimeService?.shutdown()
           return result

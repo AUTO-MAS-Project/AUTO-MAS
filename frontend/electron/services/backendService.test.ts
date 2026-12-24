@@ -937,7 +937,7 @@ describe('Runtime 启动与退出', () => {
       method: 'POST',
       redirect: 'error',
       headers: { 'x-mas-desktop-session': expect.any(String) },
-      body: JSON.stringify({ reason: 'restart' }),
+      body: JSON.stringify({ reason: 'restart', logoffSessions: false }),
     })
     expect(child.stdin.chunks).toHaveLength(0)
     prepared.resolve(Response.json({ prepared: true, instanceId: 'i', preparationId: 'p' }))
@@ -1094,7 +1094,10 @@ describe('Runtime 启动与退出', () => {
         expect.objectContaining({
           href: 'http://127.0.0.1:49821/internal/execution-session/quit/prepare',
         }),
-        expect.objectContaining({ method: 'POST', body: JSON.stringify({ reason: 'normal' }) })
+        expect.objectContaining({
+          method: 'POST',
+          body: JSON.stringify({ reason: 'normal', logoffSessions: false }),
+        })
       )
       await expect(blocked).resolves.toMatchObject({ message: '无法确认桌面分身已安全收尾' })
       expect(child.stdin.chunks).toHaveLength(0)

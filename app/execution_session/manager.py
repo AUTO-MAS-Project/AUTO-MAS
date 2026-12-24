@@ -859,12 +859,13 @@ class ExecutionSessionManager:
     def abort_quit(self) -> None:
         self._quitting = False
 
-    async def shutdown(self) -> None:
+    async def shutdown(self, *, mode: CloseMode | None = None) -> None:
         self.cancel_openings()
         failure = None
         for target in list(self._slots):
-            # 退出应用时统一按注销收尾；已有切换完成后再核对身份并执行注销。
-            result = await self.request_close(target, mode="logoff", force=True)
+            # 默认按控制权收尾：MAS 管理的注销，手动/接管的仅释放宿主。
+            # 仅在用户于退出确认框明确同意注销后传入 mode="logoff"。
+            result = await self.request_close(target, mode=mode, force=True)
             if not result.closed:
                 failure = failure or result.reason or "close_unverified"
         if failure:

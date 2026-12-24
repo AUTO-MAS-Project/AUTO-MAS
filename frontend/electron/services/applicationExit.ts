@@ -35,9 +35,10 @@ async function control(
 
 export async function prepareApplicationExit(
   endpoint: string,
-  reason: ApplicationExitReason
+  reason: ApplicationExitReason,
+  logoffSessions = false
 ): Promise<ApplicationExitReceipt> {
-  const result = (await control(endpoint, 'prepare', { reason }, 135000)) as {
+  const result = (await control(endpoint, 'prepare', { reason, logoffSessions }, 135000)) as {
     prepared?: unknown
     instanceId?: unknown
     preparationId?: unknown

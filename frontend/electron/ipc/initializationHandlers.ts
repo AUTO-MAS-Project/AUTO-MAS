@@ -136,7 +136,8 @@ export async function stopDesktopStartup(
   shutdown = false,
   reason?: ApplicationExitReason,
   automatic?: OwnedAutomaticApplicationExit,
-  allowUncleanExit = false
+  allowUncleanExit = false,
+  logoffSessions = false
 ) {
   // 下载释放依赖仍存活的后端，必须在启动和后端清场之前完成。
   // 退出未获确认时不能把更新服务永久停在 exiting；最后退出再关闭它。
@@ -144,7 +145,13 @@ export async function stopDesktopStartup(
   if (reason) {
     // 先阻止进行中的后端更新在退出收尾期间再拉起一个新监督进程。
     await abortRuntimeUpdateForShutdown()
-    await getInitService().stopDesktopStartup(shutdown, reason, automatic)
+    await getInitService().stopDesktopStartup(
+      shutdown,
+      reason,
+      automatic,
+      allowUncleanExit,
+      logoffSessions
+    )
   } else {
     await Promise.all([
       abortRuntimeUpdateForShutdown(),

@@ -68,6 +68,7 @@ def install_control(app: FastAPI, *, include_preview: bool = True) -> None:
 
 class PrepareQuit(BaseModel):
     reason: ExitReason
+    logoffSessions: bool = False
 
 
 class QuitReceiptIn(PrepareQuit):
@@ -82,7 +83,9 @@ async def prepare_quit(request: PrepareQuit) -> dict[str, str | bool]:
     if not ShutdownCoordinator.owner_handoff:
         return {"prepared": False, "code": "owner_unavailable"}
     try:
-        receipt = await ShutdownCoordinator.prepare_quit(request.reason)
+        receipt = await ShutdownCoordinator.prepare_quit(
+            request.reason, logoff_sessions=request.logoffSessions
+        )
     except ChangeConflict as error:
         return {"prepared": False, "code": error.reason}
     return {

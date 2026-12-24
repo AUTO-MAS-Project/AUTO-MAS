@@ -326,7 +326,7 @@ class LocalUserManagerTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn(("close", self.a.ref, "logoff"), self.history)
         self.assertIn(("close", self.b.ref, "logoff"), self.history)
         await self.manager.shutdown()
-        self.assertEqual(self.history[-1], ("close", self.a.ref, "logoff"))
+        self.assertEqual(self.history[-1], ("close", self.a.ref, "disconnect"))
 
     async def test_adopted_login_is_manual_and_mixed_remote_modes_fail_without_reservation(
         self,
@@ -340,6 +340,11 @@ class LocalUserManagerTests(unittest.IsolatedAsyncioTestCase):
         await self.manager.settle_idle()
         self.assertNotIn(("close", self.a.ref, "logoff"), self.history)
         await self.manager.shutdown()
+        self.assertEqual(self.history[-1], ("close", self.a.ref, "disconnect"))
+
+        async with await self.manager.acquire_session_lease(self.a, preview=True):
+            pass
+        await self.manager.shutdown(mode="logoff")
         self.assertEqual(self.history[-1], ("close", self.a.ref, "logoff"))
 
     async def test_task_session_ready_callback_fires_only_for_non_preview_leases(self):

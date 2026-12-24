@@ -210,6 +210,26 @@ async def test_quit_waits_for_existing_desktop_operation_and_blocks_new_mutation
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("logoff_sessions", [False, True])
+async def test_prepare_forwards_explicit_logoff_authorization(
+    quit_system, monkeypatch, logoff_sessions
+):
+    s = quit_system
+    shutdown = AsyncMock()
+    monkeypatch.setattr(s.sessions, "shutdown", shutdown)
+    payload = {"reason": "normal"}
+    if logoff_sessions:
+        payload["logoffSessions"] = True
+    async with _client(s.app) as client:
+        response = await client.post(_PREPARE, json=payload, headers=_AUTH)
+        assert response.json()["prepared"] is True
+    if logoff_sessions:
+        shutdown.assert_awaited_once_with(mode="logoff")
+    else:
+        shutdown.assert_awaited_once_with()
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("transport", ["http", "ws"])
 async def test_standalone_real_close_only_commits_verified_sessions(
     quit_system,

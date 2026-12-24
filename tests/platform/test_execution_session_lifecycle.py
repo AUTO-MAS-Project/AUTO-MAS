@@ -289,7 +289,7 @@ async def test_cancelled_reuse_does_not_close_existing_session_or_queued_work(ma
         provider.request_close.assert_not_awaited()
         await manager.shutdown()
         provider.request_close.assert_awaited_once_with(
-            ready, mode="logoff", force=True
+            ready, mode="disconnect", force=True
         )
     else:
         provider.request_close.assert_awaited_once_with(
@@ -300,7 +300,7 @@ async def test_cancelled_reuse_does_not_close_existing_session_or_queued_work(ma
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("manual", "adopted", "mode"),
-    [(True, False, "logoff"), (False, True, "logoff")],
+    [(True, False, "disconnect"), (False, True, "disconnect")],
 )
 async def test_pinned_and_adopted_survive_idle(manual, adopted, mode):
     manager, provider = registered(adopted=adopted)
@@ -347,7 +347,7 @@ async def test_shutdown_waits_for_ready_and_preserves_session_origin(manual, ado
         await closing
     provider.request_close.assert_awaited_once_with(
         replace(ready, adopted=adopted),
-        mode="logoff",
+        mode="disconnect" if manual or adopted else "logoff",
         force=True,
     )
     assert not manager.active

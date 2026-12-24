@@ -202,6 +202,7 @@ export class BackendService {
   private applicationExitFlight: {
     reason: ApplicationExitReason
     automatic?: OwnedAutomaticApplicationExit
+    logoffSessions: boolean
     operation: Promise<BackendStopResult>
   } | null = null
   private applicationExitStopped = false
@@ -1594,7 +1595,8 @@ export class BackendService {
   /** 应用退出需要当前后端的预检凭证，不以进程死亡冒充已完成的退出。 */
   stopBackendForApplicationExit(
     reason: ApplicationExitReason,
-    automatic?: OwnedAutomaticApplicationExit
+    automatic?: OwnedAutomaticApplicationExit,
+    logoffSessions = false
   ): Promise<BackendStopResult> {
     if (getBackendOwnership() !== 'owned')
       return Promise.resolve({ success: false, error: '当前仅连接外部后端。' })
@@ -1605,7 +1607,9 @@ export class BackendService {
       return Promise.resolve({ success: false, error: '自动退出的后端已经变化' })
     const pending = this.applicationExitFlight
     if (pending)
-      return pending.reason === reason && pending.automatic === automatic
+      return pending.reason === reason &&
+        pending.automatic === automatic &&
+        pending.logoffSessions === logoffSessions
         ? pending.operation
         : Promise.resolve({ success: false, error: '正在处理另一项退出请求' })
     if (this.stopFlight)
@@ -1637,9 +1641,9 @@ export class BackendService {
           : { success: false, error: '无法核验此前后端的桌面分身已安全收尾' }
       }
       if (!endpoint) return { success: false, error: '无法核验当前后端地址，请重试' }
-      return this.stopPreparedRuntime(handle, endpoint, reason, automatic?.receipt)
+      return this.stopPreparedRuntime(handle, endpoint, reason, automatic?.receipt, logoffSessions)
     })
-    this.applicationExitFlight = { reason, automatic, operation }
+    this.applicationExitFlight = { reason, automatic, logoffSessions, operation }
     const finish = (success: boolean) => {
       if (this.applicationExitFlight?.operation !== operation) return
       this.applicationExitFlight = null
@@ -1659,10 +1663,11 @@ export class BackendService {
     handle: RuntimeSuperviseHandle,
     endpoint: string,
     reason: ApplicationExitReason,
-    automatic?: AutomaticApplicationExit
+    automatic?: AutomaticApplicationExit,
+    logoffSessions = false
   ): Promise<BackendStopResult> {
     try {
-      return await this.shutdownPreparedRuntime(handle, endpoint, reason, automatic)
+      return await this.shutdownPreparedRuntime(handle, endpoint, reason, automatic, logoffSessions)
     } catch (error) {
       return (
         this.uncleanStop ?? {
@@ -1677,7 +1682,8 @@ export class BackendService {
     handle: RuntimeSuperviseHandle,
     endpoint: string,
     reason: ApplicationExitReason,
-    automatic?: AutomaticApplicationExit
+    automatic?: AutomaticApplicationExit,
+    logoffSessions = false
   ) {
     if (!handle.capabilities.includes('stdin.shutdown')) throw new Error('Runtime 不支持受控关闭')
     let receipt: ApplicationExitReceipt | undefined
@@ -1694,7 +1700,7 @@ export class BackendService {
           throw new Error('自动退出交接已经失效')
         receipt = { instanceId: automatic.instanceId, preparationId: automatic.preparationId }
       } else {
-        receipt = await prepareApplicationExit(endpoint, reason)
+        receipt = await prepareApplicationExit(endpoint, reason, logoffSessions)
       }
       this.runtimeLifecycle.record('exit_preflight_confirmed', {
         runtimePid: handle.pid,
