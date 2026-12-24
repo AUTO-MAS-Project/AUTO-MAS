@@ -207,9 +207,15 @@ async def test_truncation_keeps_new_lines_and_reports_gap(tmp_path):
     append(path, "old line is longer\n")
     source = FlowFileSource(path)
     source.open()
+    # 本轮先正常读到内容，随后中途被截断才应记为缺口。
+    append(path, "current run line is longer\n")
+    assert [line.strip() for line in source.read_new()] == [
+        "current run line is longer"
+    ]
+    assert not source.rotation_gap
     path.write_bytes(b"new\n")
     assert source.read_new() == ["new"]
-    assert source.rotation_gap
+    assert source.rotation_gap == "日志文件已截断"
     first_gap = source.rotation_gap
     append(path, "partial")
     assert source.read_new(trailing_partial="gap") == []
@@ -233,6 +239,98 @@ async def test_truncation_keeps_new_lines_and_reports_gap(tmp_path):
     assert not complete
     assert gaps == ["file_truncated"]
     assert raw == ["new\n", "x\n"]
+
+
+@pytest.mark.asyncio
+async def test_startup_overwrite_stays_complete(tmp_path):
+    # 1. FileInput + LogFlowSession：启动前捕获旧日志末尾，脚本启动时覆盖重写，仍为 complete。
+    path = tmp_path / "overwrite.log"
+    append(path, "previous run log is much longer\n")
+    session = await LogFlowSession.open(pipeline(path))
+    try:
+        path.write_bytes(b"done:1\n")
+        await wait_for_first_node(session)
+        result = await session.close(timeout=WORKER_TEST_TIMEOUT)
+        assert [node.text for node in result.nodes] == ["1"]
+        assert result.reason == "complete"
+    finally:
+        await session.close()
+
+    # 2. FlowFileSource：启动覆盖不报缺口，本轮读到新行后再中途截断仍正常报缺口。
+    source_path = tmp_path / "overwrite-then-truncate.log"
+    append(source_path, "previous run log is much longer\n")
+    source = FlowFileSource(source_path)
+    source.open()
+    source_path.write_bytes(b"first line\n")
+    assert source.read_new() == ["first line"]
+    assert not source.rotation_gap
+    source_path.write_bytes(b"x\n")
+    assert source.read_new() == ["x"]
+    assert source.rotation_gap == "日志文件已截断"
+
+    # 3. LogFlowMonitor（首轮 stat 前已覆盖，命中 log_stat.st_size < offset 分支）
+    monitor_path = tmp_path / "monitor-overwrite-before-poll.log"
+    old_bytes = b"09:00:00 previous run log is much longer\n"
+    monitor_path.write_bytes(old_bytes)
+    initial_offset = len(old_bytes)
+    monitor_path.write_bytes(b"10:00:01 new\n")
+    gaps: list[str] = []
+    raw: list[str] = []
+    stop = asyncio.Event()
+    start_time = datetime.now().replace(hour=10, minute=0, second=0, microsecond=0)
+
+    async def stop_on_line(lines, _latest_time):
+        if lines:
+            stop.set()
+
+    monitor = LogMonitor((0, 8), "%H:%M:%S", stop_on_line, on_raw_line=raw.append)
+    monitor.on_raw_incomplete = gaps.append
+    async with asyncio.timeout(5):
+        complete = await monitor.monitor_file(
+            lambda: monitor_path,
+            start_time,
+            initial_offset=initial_offset,
+            stop_event=stop,
+        )
+    assert complete
+    assert gaps == []
+    assert raw == ["10:00:01 new\n"]
+
+    # 4. LogFlowMonitor（首轮 stat 见过旧文件长度、未读到本轮内容后才覆盖，命中 log_stat 缩水分支）
+    later_path = tmp_path / "monitor-overwrite-after-poll.log"
+    later_path.write_bytes(old_bytes)
+    later_offset = len(old_bytes)
+    later_gaps: list[str] = []
+    later_raw: list[str] = []
+    later_stop = asyncio.Event()
+    resolver_calls = 0
+
+    def resolve_and_overwrite() -> Path:
+        nonlocal resolver_calls
+        resolver_calls += 1
+        # 第 1 次初始化、第 2 次首轮 stat 旧长度；第 3 次（第 2 轮轮询）模拟脚本刚启动覆盖重写。
+        if resolver_calls == 3:
+            later_path.write_bytes(b"10:00:02 fresh\n")
+        return later_path
+
+    async def stop_on_fresh(lines, _latest_time):
+        if lines:
+            later_stop.set()
+
+    later_monitor = LogMonitor(
+        (0, 8), "%H:%M:%S", stop_on_fresh, on_raw_line=later_raw.append
+    )
+    later_monitor.on_raw_incomplete = later_gaps.append
+    async with asyncio.timeout(5):
+        complete_later = await later_monitor.monitor_file(
+            resolve_and_overwrite,
+            start_time,
+            initial_offset=later_offset,
+            stop_event=later_stop,
+        )
+    assert complete_later
+    assert later_gaps == []
+    assert later_raw == ["10:00:02 fresh\n"]
 
 
 @pytest.mark.asyncio

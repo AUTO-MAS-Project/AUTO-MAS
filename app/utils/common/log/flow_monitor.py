@@ -86,6 +86,7 @@ class LogFlowMonitor(LogMonitor):
         self.on_raw_line = on_raw_line
         self._raw_dispatch_failed = False
         self._raw_started = False
+        self._consumed_paths: set[Path] = set()
         self.strip_raw_ansi = False
         self.on_raw_incomplete: Callable[[str], None] | None = None
         self._file_stop: asyncio.Event | None = None
@@ -150,6 +151,7 @@ class LogFlowMonitor(LogMonitor):
         warned_mtime_date: date | None = None
         if_log_start = False
         self._raw_started = False
+        self._consumed_paths.clear()
         offset = initial_offset if initial_offset is not None else 0
         initial_path = current_path if initial_offset is not None else None
         log_stat: os.stat_result | None = None
@@ -275,7 +277,10 @@ class LogFlowMonitor(LogMonitor):
                 if log_stat is not None and (
                     previous_id != current_id or log_stat.st_size > current_stat.st_size
                 ):
-                    if previous_id == current_id:
+                    if (
+                        previous_id == current_id
+                        and current_path in self._consumed_paths
+                    ):
                         incomplete = True
                         self._notify_incomplete("file_truncated")
                     _, if_log_start, recovery_error = await self._read_rotated_tail(
@@ -303,8 +308,10 @@ class LogFlowMonitor(LogMonitor):
                 log_stat = current_stat
 
                 if log_stat.st_size < offset:
-                    incomplete = True
-                    self._notify_incomplete("file_truncated")
+                    # 仅在本轮已从该文件读到内容后再变短才记为缺口，启动清空重写不误报。
+                    if current_path in self._consumed_paths:
+                        incomplete = True
+                        self._notify_incomplete("file_truncated")
                     # 启动前记下的初始偏移可能已因截断而失效。
                     logger.info(
                         f"日志文件已被替换或截断（{log_stat.st_size} < {offset}），从头重读"
@@ -540,6 +547,7 @@ class LogFlowMonitor(LogMonitor):
                             if entry_time > comparison_start:
                                 if_log_start = True
                     if if_log_start or self._raw_started:
+                        self._consumed_paths.add(path)
                         self._publish_raw_line(line)
                     if if_log_start:
                         self.append_line(log_contents, line)
