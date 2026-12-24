@@ -14,7 +14,7 @@
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import TaskTree from '@/components/TaskTree.vue'
-import type { WSTaskScriptInfoData } from '@/services/websocket/types'
+import type { WSTaskScriptInfoData } from '@/shared/services/websocket/types'
 
 const props = defineProps<{ taskInfo: WSTaskScriptInfoData[] }>()
 const { t } = useI18n()
@@ -27,7 +27,7 @@ const taskData = computed(() =>
 )
 </script>
 
-<style scoped src="./schedulerPanel.css"></style>
+<style scoped src="@/shared/styles/schedulerPanel.css"></style>
 
 <style scoped>
 .overview-content {

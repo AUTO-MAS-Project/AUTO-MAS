@@ -81,9 +81,9 @@ import {
   StopOutlined,
   UnorderedListOutlined,
 } from '@ant-design/icons-vue'
-import { scopeRequest, type TaskScopeDraft } from '@/composables/taskSelection'
-import type { TaskTarget } from '@/composables/useTaskOptions'
-import type { SchedulerStatus } from './schedulerConstants'
+import { scopeRequest, type TaskScopeDraft } from '@/shared/composables/taskSelection'
+import type { TaskTarget } from '@/shared/composables/useTaskOptions'
+import type { SchedulerStatus } from '@/app/stores/schedulerConstants'
 import SchedulerRunScope from './SchedulerRunScope.vue'
 
 const props = defineProps<{

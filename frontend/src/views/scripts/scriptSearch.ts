@@ -1,5 +1,5 @@
-import type { ScriptListItem, ScriptListUser } from '@/views/scripts/scriptListModel'
-import { isMaaFWFamily, maafwLabel } from '@/plugins/maafwFamily'
+import type { ScriptListItem, ScriptListUser } from '@/features/scripts/scriptListModel'
+import { isMaaFWFamily, maafwLabel } from '@/features/scripts/maafwFamily'
 
 const normalizeSearchValue = (value: unknown) =>
   String(value ?? '')

@@ -2,11 +2,11 @@
 import { defineComponent, h } from 'vue'
 import { expect, it, vi } from 'vite-plus/test'
 import { fire, testView } from '../../../../tests/vueRenderer'
-import type { SessionAccountSource } from '@/services/websocket/types'
-import DesktopSessionPasswordDialog from './DesktopSessionPasswordDialog.vue'
+import type { SessionAccountSource } from '@/shared/services/websocket/types'
+import DesktopSessionPasswordDialog from '@/components/shared/DesktopSessionPasswordDialog.vue'
 
 const confirm = vi.hoisted(() => vi.fn())
-vi.mock('@/composables/useConfirm', () => ({ openConfirm: confirm }))
+vi.mock('@/shared/composables/useConfirm', () => ({ openConfirm: confirm }))
 vi.mock('vue-i18n', () => ({ useI18n: () => ({ t: (key: string) => key }) }))
 vi.mock('@/components/ui', () => ({
   AppModal: defineComponent(

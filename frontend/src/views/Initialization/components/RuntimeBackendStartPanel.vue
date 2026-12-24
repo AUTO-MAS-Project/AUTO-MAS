@@ -27,13 +27,13 @@
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import LaunchStatus from '@/components/app/LaunchStatus.vue'
-import { bootstrapRealtimeResidents } from '@/bootstrap/realtimeResidents'
-import { connectWithRetry, initializeAppLifecycle } from '@/composables/useAppLifecycle'
-import { useUpdateChecker } from '@/composables/useUpdateChecker'
-import { SLOW_LAUNCH_THRESHOLD_MS, openLaunchLogWindow } from '@/utils/launch'
+import { bootstrapRealtimeResidents } from '@/app/bootstrap/realtimeResidents'
+import { connectWithRetry, initializeAppLifecycle } from '@/shared/composables/useAppLifecycle'
+import { useUpdateChecker } from '@/shared/composables/useUpdateChecker'
+import { SLOW_LAUNCH_THRESHOLD_MS, openLaunchLogWindow } from '@/shared/utils/launch'
 import LaunchFailure from './LaunchFailure.vue'
 import type { RuntimeFailureFields, RuntimeInitMode } from '@/types/electron'
-import type { FailureAction, FailureActionKind } from '@/utils/initializationDecision'
+import type { FailureAction, FailureActionKind } from '@/shared/utils/initializationDecision'
 
 defineOptions({ name: 'RuntimeBackendStartPanel' })
 

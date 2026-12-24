@@ -96,7 +96,7 @@
 import { useI18n } from 'vue-i18n'
 import { ReloadOutlined } from '@ant-design/icons-vue'
 import type { HomeActivitySection } from '@/types/home'
-import { handleExternalLink } from '@/utils/openExternal'
+import { handleExternalLink } from '@/shared/utils/openExternal'
 import HomeActivityEntry from './HomeActivityEntry.vue'
 
 defineProps<{ section: HomeActivitySection; accent: string }>()

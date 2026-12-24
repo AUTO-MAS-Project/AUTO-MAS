@@ -93,7 +93,7 @@ import HistoryLogModal from './components/HistoryLogModal.vue'
 import HistorySearchPanel from './components/HistorySearchPanel.vue'
 import { useHistoryLogic } from './useHistoryLogic'
 import { historyStatistics } from './historyData'
-import { formatHistoryDateTime } from '@/utils/dateDisplay'
+import { formatHistoryDateTime } from '@/shared/utils/dateDisplay'
 
 const { t } = useI18n()
 

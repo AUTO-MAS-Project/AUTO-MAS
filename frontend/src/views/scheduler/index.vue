@@ -122,20 +122,20 @@
 </template>
 
 <script setup lang="ts">
-import { isDevelopmentEnvironment as isDev } from '@/utils/environment'
+import { isDevelopmentEnvironment as isDev } from '@/shared/utils/environment'
 import { useI18n } from 'vue-i18n'
 import { onMounted, onUnmounted, onActivated, onDeactivated, computed, ref } from 'vue'
 import { MinusOutlined, PlusOutlined } from '@ant-design/icons-vue'
 import { AppPage, PageHeader, PageSurface } from '@/components/ui'
-import { POWER_ACTION_LABEL_KEY, TAB_STATUS_COLOR } from './schedulerConstants'
+import { POWER_ACTION_LABEL_KEY, TAB_STATUS_COLOR } from '@/app/stores/schedulerConstants'
 import { PowerSignal } from '@/api'
-import { restartSelfUnavailable } from '@/utils/hostTime'
+import { restartSelfUnavailable } from '@/shared/utils/hostTime'
 import { useSchedulerLogic } from './useSchedulerLogic'
 import SchedulerTaskControl from './SchedulerTaskControl.vue'
 import SchedulerRunPanels from './SchedulerRunPanels.vue'
 import OverlayRainMask from '@/components/OverlayRainMask.vue'
 import { useStatusLabel } from '@/i18n/status'
-import type { SchedulerTab } from './schedulerConstants'
+import type { SchedulerTab } from '@/app/stores/schedulerConstants'
 
 const { t } = useI18n()
 
@@ -249,7 +249,7 @@ onMounted(() => {
   void initialize() // 初始化TaskManager订阅（内部会先加载任务选项）
 
   if (import.meta.env.DEV && isDev) {
-    import('@/utils/scheduler-debug').then(() => {
+    import('@/shared/utils/scheduler-debug').then(() => {
       logger.info('调度中心调试工具已加载，使用 debugScheduler() 进行调试')
     })
   }

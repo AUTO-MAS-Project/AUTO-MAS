@@ -15,7 +15,7 @@ import {
   type GameOperation,
 } from '@/types/games'
 
-import { activeActions } from '@/services/backgroundTasks'
+import { activeActions } from '@/shared/services/backgroundTasks'
 
 const reserved = new Set(['ui', 'action', 'creation', 'devices'])
 

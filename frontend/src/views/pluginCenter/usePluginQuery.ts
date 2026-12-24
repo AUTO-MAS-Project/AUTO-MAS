@@ -1,7 +1,7 @@
 import { computed, ref, type MaybeRefOrGetter } from 'vue'
 import { normalizeLocale } from '@/i18n'
-import { useConfigQuery, type ConfigSnapshot } from '@/services/configUiSync'
-import { getApiErrorMessage } from '@/utils/apiError'
+import { useConfigQuery, type ConfigSnapshot } from '@/shared/services/configUiSync'
+import { getApiErrorMessage } from '@/shared/utils/apiError'
 
 export const pluginCatalogQueryKey = (locale: string) =>
   ['plugins', 'market', normalizeLocale(locale)] as const

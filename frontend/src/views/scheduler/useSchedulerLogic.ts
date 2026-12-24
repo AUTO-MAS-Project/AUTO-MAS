@@ -1,19 +1,23 @@
 import { ref } from 'vue'
 import { storeToRefs } from 'pinia'
 import { message } from 'ant-design-vue'
-import { openAlert, openConfirm } from '@/composables/useConfirm'
+import { openAlert, openConfirm } from '@/shared/composables/useConfirm'
 import { translate as t } from '@/i18n'
 import { Service, PowerSignal } from '@/api'
-import { useSchedulerStore } from '@/stores/scheduler'
-import { TaskStartCancelled, useTaskApi } from '@/composables/useTaskApi'
-import { useAudioPlayer } from '@/composables/useAudioPlayer'
-import { scopeRequest, reconcileScope } from '@/composables/taskSelection'
-import { fetchTaskTargets, fetchTaskScope, type TaskTarget } from '@/composables/useTaskOptions'
-import { onTaskRuntimeEvent } from '@/composables/useTaskRuntimeState'
-import { subscribe, unsubscribe } from '@/services/websocket/subscriptions'
-import { WS_ID_MAIN, WS_POWER_SIGN_UPDATED } from '@/services/websocket/types'
-import { useConfigLoader } from '@/services/configUiSync'
-import type { SchedulerTab } from './schedulerConstants'
+import { useSchedulerStore } from '@/app/stores/scheduler'
+import { TaskStartCancelled, useTaskApi } from '@/shared/composables/useTaskApi'
+import { useAudioPlayer } from '@/shared/composables/useAudioPlayer'
+import { scopeRequest, reconcileScope } from '@/shared/composables/taskSelection'
+import {
+  fetchTaskTargets,
+  fetchTaskScope,
+  type TaskTarget,
+} from '@/shared/composables/useTaskOptions'
+import { onTaskRuntimeEvent } from '@/shared/composables/useTaskRuntimeState'
+import { subscribe, unsubscribe } from '@/shared/services/websocket/subscriptions'
+import { WS_ID_MAIN, WS_POWER_SIGN_UPDATED } from '@/shared/services/websocket/types'
+import { useConfigLoader } from '@/shared/services/configUiSync'
+import type { SchedulerTab } from '@/app/stores/schedulerConstants'
 
 /** 页面只编排草稿、请求和局部界面；运行数据与订阅不随页面挂载变化。 */
 export function useSchedulerLogic() {

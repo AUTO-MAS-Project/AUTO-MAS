@@ -11,7 +11,7 @@
  * 旧版 Runtime 的进度没有这些字段，状态始终为空，界面与以前一致。
  */
 
-import { formatBytes, formatSpeed } from '@/utils/byteFormat'
+import { formatBytes, formatSpeed } from '@/shared/utils/byteFormat'
 
 /** 下载前测速的 Runtime stage。与 electron 侧 `NETWORK_PROBE_STAGE` 同值。 */
 export const NETWORK_PROBE_STAGE = 'network.probe'

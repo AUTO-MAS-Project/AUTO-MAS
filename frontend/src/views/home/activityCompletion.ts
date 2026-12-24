@@ -1,5 +1,5 @@
 import type { Composer } from 'vue-i18n'
-import type { useActivityCompletionApi } from '@/composables/useActivityCompletionApi'
+import type { useActivityCompletionApi } from '@/shared/composables/useActivityCompletionApi'
 import type { HomeActivitySection } from '@/types/home'
 
 /** 活动列表和常驻活动共用完成标记；卡池、资源关卡不接入该能力。 */

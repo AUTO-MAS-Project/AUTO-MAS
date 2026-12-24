@@ -30,7 +30,7 @@
 import { useI18n } from 'vue-i18n'
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { Bodies, Body, Composite, Engine, Events, World, type Body as MatterBody } from 'matter-js'
-import { usePerformanceStore } from '@/stores/performance'
+import { usePerformanceStore } from '@/app/stores/performance'
 
 const { t } = useI18n()
 

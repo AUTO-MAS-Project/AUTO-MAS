@@ -10,16 +10,18 @@ import {
   buildScriptEditorRoutes,
   genericEditorRoutes,
   useScriptEditorNavigation,
-} from '@/router/scriptEditorRoutes'
+} from '@/app/router/scriptEditorRoutes'
 import { PluginProvidedScriptType, Service, type PluginRegistryDocument } from '@/api'
 import { PLUGIN_EDITOR_SCRIPT_TYPES } from '@/types/script'
-import { queryClient } from '@/services/queryClient'
-import { indexPluginScriptTypes } from '@/utils/pluginScriptTypes'
-import { getAvailablePlanTypes, getPlanTypeDescriptor } from '@/utils/planTypeRegistry'
+import { queryClient } from '@/shared/services/queryClient'
+import { indexPluginScriptTypes } from '@/shared/utils/pluginScriptTypes'
+import { getAvailablePlanTypes, getPlanTypeDescriptor } from '@/shared/utils/planTypeRegistry'
 import { projectPlanList } from '../plan/planList'
-import { toScriptListItem, toScriptListUser } from './scriptListModel'
+import { toScriptListItem, toScriptListUser } from '@/features/scripts/scriptListModel'
 
-vi.mock('@/composables/useAudioPlayer', () => ({ useAudioPlayer: () => ({ playSound: vi.fn() }) }))
+vi.mock('@/shared/composables/useAudioPlayer', () => ({
+  useAudioPlayer: () => ({ playSound: vi.fn() }),
+}))
 vi.mock('@/components/blocks/internal/GameBindingFields.vue', () => ({
   default: { render: () => null },
 }))
@@ -349,7 +351,7 @@ describe('运行时专项', () => {
       index: [{ uid: 's', type: 'GeneralConfig' }],
       data: { s: { Info: { Name: '日常托管' } } },
     })
-    const { useScriptApi } = await import('@/composables/useScriptApi')
+    const { useScriptApi } = await import('@/shared/composables/useScriptApi')
     const [script] = await useScriptApi().getScripts()
     expect(toScriptListItem(script!, [])).toMatchObject({ type: 'General', name: '日常托管' })
   })

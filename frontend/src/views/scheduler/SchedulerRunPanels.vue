@@ -1,8 +1,8 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import type { TaskRuntimeState } from '@/composables/useTaskRuntimeState'
+import type { TaskRuntimeState } from '@/shared/composables/useTaskRuntimeState'
 import TaskOverviewPanel from './TaskOverviewPanel.vue'
-import SchedulerLogPanel from './SchedulerLogPanel.vue'
+import SchedulerLogPanel from '@/components/shared/SchedulerLogPanel.vue'
 
 const props = defineProps<{ runtime?: TaskRuntimeState; active: boolean; runId: string | null }>()
 const resultShown = computed(

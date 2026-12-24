@@ -2,11 +2,11 @@
 import { useI18n } from 'vue-i18n'
 import { ref, computed } from 'vue'
 import { QuestionCircleOutlined, ReloadOutlined } from '@ant-design/icons-vue'
-import { useLogHighlight, type LogHighlightColors } from '@/composables/useLogHighlight'
+import { useLogHighlight, type LogHighlightColors } from '@/shared/composables/useLogHighlight'
 import SettingRow from '@/components/ui/SettingRow.vue'
 import LogHighlightPreview from './LogHighlightPreview.vue'
 import DownloadLogStyleSettings from './DownloadLogStyleSettings.vue'
-import { useTheme } from '@/composables/useTheme'
+import { useTheme } from '@/shared/composables/useTheme'
 import { message } from 'ant-design-vue'
 
 const { t } = useI18n()

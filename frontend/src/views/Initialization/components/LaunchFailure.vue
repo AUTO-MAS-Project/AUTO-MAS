@@ -122,7 +122,7 @@ import { computed, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { message as feedback, Modal } from 'ant-design-vue'
 import { FileZipOutlined, TeamOutlined } from '@ant-design/icons-vue'
-import { useLogExport } from '@/composables/useLogExport'
+import { useLogExport } from '@/shared/composables/useLogExport'
 import PluginConflictPanel, {
   type UninstallSelection,
 } from '@/components/app/PluginConflictPanel.vue'
@@ -134,7 +134,7 @@ import type {
   FailureAction,
   FailureActionKind,
   FailureNoticeKind,
-} from '@/utils/initializationDecision'
+} from '@/shared/utils/initializationDecision'
 
 defineOptions({ name: 'LaunchFailure' })
 

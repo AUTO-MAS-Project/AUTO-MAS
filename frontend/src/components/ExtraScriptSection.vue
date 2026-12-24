@@ -102,7 +102,7 @@ import FieldLabelWithHint from '@/components/ui/FieldLabelWithHint.vue'
 import PathPickerField from '@/components/ui/PathPickerField.vue'
 import SettingToggleButton from '@/components/SettingToggleButton.vue'
 import { SectionCard } from '@/components/ui'
-import { scriptFileFilters } from '@/utils/scriptFileFilters'
+import { scriptFileFilters } from '@/shared/utils/scriptFileFilters'
 
 const { t } = useI18n()
 

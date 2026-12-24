@@ -4,8 +4,8 @@ import { useI18n } from 'vue-i18n'
 import { ProfileOutlined, RightOutlined } from '@ant-design/icons-vue'
 import { message } from 'ant-design-vue'
 import { useSettingsSectionLayout } from './useSettingsSectionLayout'
-import { getConfig, saveConfig } from '@/utils/config'
-import { beginAnalyticsOperation } from '@/utils/analytics'
+import { getConfig, saveConfig } from '@/shared/utils/config'
+import { beginAnalyticsOperation } from '@/shared/utils/analytics'
 
 defineProps<{ loading: boolean }>()
 const activeKey = defineModel<string>('activeKey', { required: true })

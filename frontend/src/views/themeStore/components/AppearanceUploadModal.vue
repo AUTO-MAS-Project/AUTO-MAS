@@ -10,11 +10,11 @@ import {
   useShareApi,
   type AppearanceCoverMode,
   type AppearanceUploadRecord,
-} from '@/composables/useShareApi'
-import { useAppearanceTryOnStore } from '@/stores/appearanceTryOn'
+} from '@/shared/composables/useShareApi'
+import { useAppearanceTryOnStore } from '@/app/stores/appearanceTryOn'
 import type { ImageDimensions, OnlineAppearancePreview } from '@/types/appearance'
 import type { AppearanceCategory } from '@/types/mascotPack'
-import { describePackageError } from '@/utils/resourcePackageError'
+import { describePackageError } from '@/shared/utils/resourcePackageError'
 import {
   getCoverModes,
   isCoverReady,

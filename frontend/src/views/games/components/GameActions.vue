@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { triggerBusy } from '@/services/backgroundTasks'
+import { triggerBusy } from '@/shared/services/backgroundTasks'
 import { ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type { ComponentHint } from '@/api'

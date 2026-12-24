@@ -1,6 +1,6 @@
 import { translate as t } from '@/i18n'
 import { computed, ref } from 'vue'
-import { useGeneralLogPreview } from '@/composables/useGeneralLogPreview'
+import { useGeneralLogPreview } from '@/shared/composables/useGeneralLogPreview'
 import { ActionService, type PatternDebugIn, type PushLogPattern as ApiPushLogPattern } from '@/api'
 import type { PushLogPattern } from './usePushLogPatterns'
 

@@ -138,8 +138,8 @@
 
 <script setup lang="ts">
 import { useI18n } from 'vue-i18n'
-import { useTheme } from '@/composables/useTheme'
-import { usePerformanceStore } from '@/stores/performance'
+import { useTheme } from '@/shared/composables/useTheme'
+import { usePerformanceStore } from '@/app/stores/performance'
 import {
   updateInfo,
   backendUpdateInfo,
@@ -148,22 +148,22 @@ import {
   runtimeBackendUpdateConfirmAtStartup,
   runtimeBackendUpdateBlocked,
   recheckBlockedBackendUpdate,
-} from '@/composables/useVersionService'
-import { useUpdateModal } from '@/composables/useUpdateChecker'
-import { useAppInitialization } from '@/composables/useAppInitialization'
-import { useUpdateDownload } from '@/composables/useUpdateDownload'
-import { useBackendRuntimeUpdate } from '@/composables/useBackendRuntimeUpdate'
+} from '@/shared/composables/useVersionService'
+import { useUpdateModal } from '@/shared/composables/useUpdateChecker'
+import { useAppInitialization } from '@/shared/composables/useAppInitialization'
+import { useUpdateDownload } from '@/shared/composables/useUpdateDownload'
+import { useBackendRuntimeUpdate } from '@/shared/composables/useBackendRuntimeUpdate'
 import {
   confirmCloseIfRunningTasks,
   hasRunningTasks,
-} from '@/composables/useQueueCloseConfirmation'
-import { resolveBackendUpdateActions } from '@/utils/backendUpdateActions'
+} from '@/shared/composables/useQueueCloseConfirmation'
+import { resolveBackendUpdateActions } from '@/shared/utils/backendUpdateActions'
 import { LoadingOutlined } from '@ant-design/icons-vue'
 import { computed, h, onBeforeUnmount, onMounted } from 'vue'
 import AppModal from '@/components/ui/AppModal.vue'
 import WindowControls from '@/components/app/TitleBarControls.vue'
 import PluginConflictPanel from '@/components/app/PluginConflictPanel.vue'
-import { useConfirm } from '@/composables/useConfirm'
+import { useConfirm } from '@/shared/composables/useConfirm'
 
 import type { RuntimeUpdateRetryAction } from '@/types/electron'
 

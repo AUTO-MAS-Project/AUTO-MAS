@@ -1,7 +1,7 @@
 import { computed, h, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { navigateTo } from '@/router'
-import { openConfirm } from '@/composables/useConfirm'
+import { navigateTo } from '@/app/router'
+import { openConfirm } from '@/shared/composables/useConfirm'
 import {
   LIFECYCLE_LABEL_KEYS,
   lifecycleAffected,

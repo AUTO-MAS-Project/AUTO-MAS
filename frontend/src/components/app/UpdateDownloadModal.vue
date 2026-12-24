@@ -222,13 +222,13 @@ import { message } from 'ant-design-vue'
 import {
   beginIntentionalBackendRestart,
   endIntentionalBackendRestart,
-} from '@/composables/useAppLifecycle'
+} from '@/shared/composables/useAppLifecycle'
 import AppModal from '@/components/ui/AppModal.vue'
 import OperationProgress from './OperationProgress.vue'
 import UpgradeActions from './UpgradeActions.vue'
 import PluginConflictPanel from '@/components/app/PluginConflictPanel.vue'
-import { useConfirm } from '@/composables/useConfirm'
-import { useUpdateDownload } from '@/composables/useUpdateDownload'
+import { useConfirm } from '@/shared/composables/useConfirm'
+import { useUpdateDownload } from '@/shared/composables/useUpdateDownload'
 
 const { t } = useI18n()
 const { confirm } = useConfirm()
@@ -293,7 +293,7 @@ const confirmCancel = () => {
 }
 
 async function showPlugins() {
-  const { navigateTo } = await import('@/router')
+  const { navigateTo } = await import('@/app/router')
   reset()
   await navigateTo('/plugins')
 }

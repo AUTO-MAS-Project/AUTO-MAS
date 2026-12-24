@@ -1,5 +1,5 @@
 import { message } from 'ant-design-vue'
-import { openConfirm } from '@/composables/useConfirm'
+import { openConfirm } from '@/shared/composables/useConfirm'
 import { translate as t } from '@/i18n'
 import type { StorageEntry } from './types'
 

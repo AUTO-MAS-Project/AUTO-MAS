@@ -35,11 +35,11 @@ import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { CalendarOutlined } from '@ant-design/icons-vue'
 import FieldLabelWithHint from '@/components/ui/FieldLabelWithHint.vue'
-import { navigateTo } from '@/router'
-import { usePlanApi } from '@/composables/usePlanApi'
-import { useSaveQueue } from '@/composables/useSaveQueue'
-import { useUserApi } from '@/composables/useUserApi'
-import { PLAN_CONFIG_TYPES } from '@/utils/planTypeRegistry'
+import { navigateTo } from '@/app/router'
+import { usePlanApi } from '@/shared/composables/usePlanApi'
+import { useSaveQueue } from '@/shared/composables/useSaveQueue'
+import { useUserApi } from '@/shared/composables/useUserApi'
+import { PLAN_CONFIG_TYPES } from '@/shared/utils/planTypeRegistry'
 
 const { t } = useI18n()
 const props = defineProps<{

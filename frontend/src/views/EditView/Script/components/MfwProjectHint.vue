@@ -35,10 +35,10 @@ import { computed, onBeforeUnmount, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { message } from 'ant-design-vue'
 import { ExportOutlined } from '@ant-design/icons-vue'
-import { useLocale } from '@/composables/useLocale'
-import { useScriptApi } from '@/composables/useScriptApi'
-import { useScriptEditorNavigation } from '@/router/scriptEditorRoutes'
-import { MAS_DOC_URLS, localizeDocUrl, openHelpLink } from '@/utils/openExternal'
+import { useLocale } from '@/shared/composables/useLocale'
+import { useScriptApi } from '@/shared/composables/useScriptApi'
+import { useScriptEditorNavigation } from '@/app/router/scriptEditorRoutes'
+import { MAS_DOC_URLS, localizeDocUrl, openHelpLink } from '@/shared/utils/openExternal'
 import {
   detectWithPlugin,
   findMfwProject,

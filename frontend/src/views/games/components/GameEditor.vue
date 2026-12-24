@@ -95,7 +95,7 @@ import { createDeclarativeI18n } from '@/components/declarative/declarativeI18n'
 import { useGameConfigForm } from '../useGameConfigForm'
 import type { ComponentHint, GameTypeItem } from '@/api'
 import { gameActionHint, type GameRow } from '@/types/games'
-import { useGamesApi } from '@/composables/useGamesApi'
+import { useGamesApi } from '@/shared/composables/useGamesApi'
 import { formatTargetConfigSummary } from '../gamePresentation'
 
 const props = withDefaults(

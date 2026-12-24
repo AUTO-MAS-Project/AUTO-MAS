@@ -9,7 +9,7 @@ import LocalRdpSettings from './LocalRdpSettings.vue'
 
 const notice = vi.hoisted(() => ({ success: vi.fn(), error: vi.fn() }))
 vi.mock('ant-design-vue', () => ({ message: notice }))
-vi.mock('@/utils/config', () => ({
+vi.mock('@/shared/utils/config', () => ({
   getConfig: vi.fn(async () => ({})),
   saveConfig: vi.fn(async () => undefined),
 }))

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { pathFilters } from '@/utils/scriptFileFilters'
+import { pathFilters } from '@/shared/utils/scriptFileFilters'
 import { computed } from 'vue'
 import '@/components/declarative/declarativeTypography.css'
 import { useI18n } from 'vue-i18n'
@@ -8,8 +8,8 @@ import FieldLabelWithHint from '@/components/ui/FieldLabelWithHint.vue'
 import { SectionCard } from '@/components/ui'
 import DeclarativeControl from '@/components/declarative/DeclarativeControl.vue'
 import { createDeclarativeI18n } from '@/components/declarative/declarativeI18n'
-import { apiErrorMessage } from '@/utils/apiResult'
-import type { DeclarativeHint } from '@/composables/useDeclarativeOptions'
+import { apiErrorMessage } from '@/shared/utils/apiResult'
+import type { DeclarativeHint } from '@/shared/composables/useDeclarativeOptions'
 
 const props = defineProps<{
   values: Record<string, unknown>

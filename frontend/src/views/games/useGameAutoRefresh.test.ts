@@ -3,13 +3,13 @@ import { expect, it, vi } from 'vite-plus/test'
 import { computed, defineComponent, ref, shallowRef } from 'vue'
 import { testView } from '../../../tests/vueRenderer'
 import { TriggerUiState } from '@/api'
-import { displayGameRow, refreshIdleGame, runGameOperation } from '@/services/gameOperations'
+import { displayGameRow, refreshIdleGame, runGameOperation } from '@/shared/services/gameOperations'
 import type { GameRow } from '@/types/games'
 import { useGameAutoRefresh } from './useGameAutoRefresh'
 
 const refreshAutomatically = vi.fn(async (row: GameRow) => row.uid)
 const refreshSnapshot = vi.fn()
-vi.mock('@/composables/useGameTriggers', () => ({
+vi.mock('@/shared/composables/useGameTriggers', () => ({
   useGameTriggers: () => ({ refreshAutomatically, refreshSnapshot }),
 }))
 

@@ -4,13 +4,13 @@ import { useI18n } from 'vue-i18n'
 import { message, type FormInstance } from 'ant-design-vue'
 import { CloudUploadOutlined } from '@ant-design/icons-vue'
 import { AppModal } from '@/components/ui'
-import { openExternalUrl } from '@/utils/openExternal'
+import { openExternalUrl } from '@/shared/utils/openExternal'
 import {
   IDLE_SHARE_AUTH,
   useShareApi,
   type ShareAuthState,
   type ShareRiskItem,
-} from '@/composables/useShareApi'
+} from '@/shared/composables/useShareApi'
 const props = defineProps<{ scriptId: string; scriptName: string }>()
 const { scriptId } = props
 const { t } = useI18n()
@@ -368,8 +368,8 @@ onUnmounted(() => {
     </a-form>
   </AppModal>
 </template>
-<style scoped src="@/styles/scriptEditForm.css"></style>
-<style scoped src="@/styles/scriptEdit.css"></style>
+<style scoped src="@/shared/styles/scriptEditForm.css"></style>
+<style scoped src="@/shared/styles/scriptEdit.css"></style>
 <style scoped>
 /* 分享弹窗 */
 .share-auth-alert,

@@ -41,7 +41,7 @@ test('@scheduler an automatic run restores its selected queue after reconnect', 
     running = false
     await page.evaluate(
       async ({ taskId, runInfo }) => {
-        const module = '/src/services/websocket/subscriptions.ts'
+        const module = '/src/shared/services/websocket/subscriptions.ts'
         const { dispatchMessage } = await import(module)
         dispatchMessage({
           id: taskId,

@@ -65,7 +65,7 @@
 import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { AppModal } from '@/components/ui'
-import { matchesKeyword } from '@/utils/searchMatch'
+import { matchesKeyword } from '@/shared/utils/searchMatch'
 import type { TaskboardGameOption } from '@/types/taskboard'
 
 interface PickerOption extends TaskboardGameOption {

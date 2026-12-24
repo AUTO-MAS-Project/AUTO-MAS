@@ -2,8 +2,8 @@
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import DocLink from '@/components/DocLink.vue'
-import { SCRIPT_METADATA } from '@/utils/scriptMetadata'
-import { fallbackToMaaFWLogo } from '@/utils/maafwProjectIcon'
+import { SCRIPT_METADATA } from '@/shared/utils/scriptMetadata'
+import { fallbackToMaaFWLogo } from '@/shared/utils/maafwProjectIcon'
 import {
   createDeclarativeI18n,
   type DeclarativeI18nScope,

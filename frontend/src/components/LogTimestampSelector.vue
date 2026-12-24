@@ -111,8 +111,8 @@ import FieldLabelWithHint from '@/components/ui/FieldLabelWithHint.vue'
 import { useI18n } from 'vue-i18n'
 import { computed, reactive, ref, watch } from 'vue'
 import { message } from 'ant-design-vue'
-import { useGeneralLogPreview } from '@/composables/useGeneralLogPreview'
-import { isRemoteWeb } from '@/utils/environment'
+import { useGeneralLogPreview } from '@/shared/composables/useGeneralLogPreview'
+import { isRemoteWeb } from '@/shared/utils/environment'
 
 const { t } = useI18n()
 

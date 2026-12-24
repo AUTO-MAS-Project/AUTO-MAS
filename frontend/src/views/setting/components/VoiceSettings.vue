@@ -3,7 +3,7 @@ import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { SoundOutlined } from '@ant-design/icons-vue'
 import type { GlobalConfig } from '@/api'
-import type { SettingChangeHandler } from '../settingTypes'
+import type { SettingChangeHandler } from '@/types/settings'
 import SectionCard from '@/components/ui/SectionCard.vue'
 import SettingRow from '@/components/ui/SettingRow.vue'
 

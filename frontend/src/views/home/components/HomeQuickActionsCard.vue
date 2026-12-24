@@ -34,7 +34,7 @@ import {
   FileTextOutlined,
   UnorderedListOutlined,
 } from '@ant-design/icons-vue'
-import { navigateTo } from '@/router'
+import { navigateTo } from '@/app/router'
 
 const { t } = useI18n()
 

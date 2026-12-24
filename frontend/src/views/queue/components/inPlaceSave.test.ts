@@ -8,8 +8,10 @@ import QueueItemManager from './QueueItemManager.vue'
 import TimeSetManager from './TimeSetManager.vue'
 
 const api = vi.hoisted(() => ({ updateSchedule: vi.fn(), updateTimeSet: vi.fn() }))
-vi.mock('@/composables/useQueueApi', () => ({ queueApi: { updateSchedule: api.updateSchedule } }))
-vi.mock('@/composables/useTimeSetApi', () => ({
+vi.mock('@/shared/composables/useQueueApi', () => ({
+  queueApi: { updateSchedule: api.updateSchedule },
+}))
+vi.mock('@/shared/composables/useTimeSetApi', () => ({
   Service: { updateTimeSetApiQueueTimeUpdatePost: api.updateTimeSet },
 }))
 vi.mock('vue-i18n', () => ({ useI18n: () => ({ t: (key: string) => key }) }))

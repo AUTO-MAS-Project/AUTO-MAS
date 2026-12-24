@@ -8,9 +8,12 @@ import type {
   PluginRegistryGetOut,
 } from '@/api'
 import { declarativeGroups } from '@/components/declarative/declarativeLayout'
-import { marketPluginIconSrc, pluginIconSrc } from '@/utils/pluginIcon'
-import { getPluginAdapterBinding, type PluginAdapterBinding } from '@/utils/pluginScriptTypes'
-import { isRemoteWeb } from '@/utils/environment'
+import { marketPluginIconSrc, pluginIconSrc } from '@/shared/utils/pluginIcon'
+import {
+  getPluginAdapterBinding,
+  type PluginAdapterBinding,
+} from '@/shared/utils/pluginScriptTypes'
+import { isRemoteWeb } from '@/shared/utils/environment'
 import { pluginActionHint, pluginToggleChecked } from './configActions'
 
 /**

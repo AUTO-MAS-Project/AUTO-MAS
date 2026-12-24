@@ -1,5 +1,5 @@
 import { ref } from 'vue'
-import { queueApi } from '@/composables/useQueueApi'
+import { queueApi } from '@/shared/composables/useQueueApi'
 import type { QueueItemRow, QueueItemScope } from './useQueueItems'
 
 type ScopeSaved = (queueId: string, itemId: string, scope: QueueItemScope) => void

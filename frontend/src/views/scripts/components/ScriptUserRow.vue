@@ -4,8 +4,8 @@ import { useI18n } from 'vue-i18n'
 import { message } from 'ant-design-vue'
 import { DeleteOutlined, EditOutlined, EllipsisOutlined } from '@ant-design/icons-vue'
 import SettingToggleButton from '@/components/SettingToggleButton.vue'
-import { useConfirm } from '@/composables/useConfirm'
-import type { ScriptListItem, ScriptListUser } from '../scriptListModel'
+import { useConfirm } from '@/shared/composables/useConfirm'
+import type { ScriptListItem, ScriptListUser } from '@/features/scripts/scriptListModel'
 import { getUserConfigSummary } from '../scriptListPresentation'
 const props = defineProps<{
   script: ScriptListItem

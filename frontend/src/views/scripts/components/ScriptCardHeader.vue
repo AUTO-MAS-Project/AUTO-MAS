@@ -12,10 +12,10 @@ import {
   UserAddOutlined,
 } from '@ant-design/icons-vue'
 import ConfigSourceActions from '@/components/blocks/internal/ConfigSourceActions.vue'
-import type { ScriptListItem } from '../scriptListModel'
-import { isMaaFWFamily, maafwLabel, maafwLogo } from '@/plugins/maafwFamily'
-import { useSpecialtyIssueReport } from '@/composables/useSpecialtyIssueReport'
-import { fallbackToMaaFWLogo } from '@/utils/maafwProjectIcon'
+import type { ScriptListItem } from '@/features/scripts/scriptListModel'
+import { isMaaFWFamily, maafwLabel, maafwLogo } from '@/features/scripts/maafwFamily'
+import { useSpecialtyIssueReport } from '@/shared/composables/useSpecialtyIssueReport'
+import { fallbackToMaaFWLogo } from '@/shared/utils/maafwProjectIcon'
 import { getMaaFWScriptLogo, getScriptLogo, getScriptTypeLabel } from '../scriptListPresentation'
 const props = defineProps<{
   script: ScriptListItem

@@ -1,5 +1,5 @@
 import { computed, ref, watch, type Ref } from 'vue'
-import type { ProjectSourceItem } from '@/composables/useMaaFWEmbeddedApi'
+import type { ProjectSourceItem } from '@/shared/composables/useMaaFWEmbeddedApi'
 import type { ScriptType } from '@/types/script'
 import { buildMfwReuseChoices, isMfwFamily } from './scriptCreateFlow'
 

@@ -234,12 +234,12 @@ import {
   PlayCircleOutlined,
   PlusOutlined,
 } from '@ant-design/icons-vue'
-import { TEMPLATE_VARIABLES, WEBHOOK_TEMPLATES } from '@/utils/webhookTemplates'
+import { TEMPLATE_VARIABLES, WEBHOOK_TEMPLATES } from '@/shared/utils/webhookTemplates'
 import { Service } from '@/api/services/Service'
 import AppModal from '@/components/ui/AppModal.vue'
-import { useConfirm } from '@/composables/useConfirm'
-import { useWebhookTest } from '@/composables/useWebhookTest'
-import { useWebhookList, type WebhookItem } from '@/composables/useWebhookList'
+import { useConfirm } from '@/shared/composables/useConfirm'
+import { useWebhookTest } from '@/shared/composables/useWebhookTest'
+import { useWebhookList, type WebhookItem } from '@/shared/composables/useWebhookList'
 import { saveWebhook } from './saveWebhook'
 
 const { t } = useI18n()

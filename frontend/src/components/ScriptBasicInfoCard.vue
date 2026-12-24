@@ -47,4 +47,4 @@ const { t } = useI18n()
   </SectionCard>
 </template>
 
-<style scoped src="@/styles/scriptEdit.css"></style>
+<style scoped src="@/shared/styles/scriptEdit.css"></style>

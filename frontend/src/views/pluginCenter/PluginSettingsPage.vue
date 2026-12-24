@@ -8,9 +8,9 @@ import { ArrowLeftOutlined } from '@ant-design/icons-vue'
 import { createReusableTemplate } from '@vueuse/core'
 import PluginUiMount from '@/host/PluginUiMount.vue'
 import type { PluginUiEditor } from '@/host/usePluginUiRuntime'
-import { compatibleWheel, indexPluginScriptTypes } from '@/utils/pluginScriptTypes'
-import type { PluginUiActivation } from '@/utils/pluginUiRequests'
-import type { SettingsChange } from '@/composables/usePluginSettingsDraft'
+import { compatibleWheel, indexPluginScriptTypes } from '@/shared/utils/pluginScriptTypes'
+import type { PluginUiActivation } from '@/shared/utils/pluginUiRequests'
+import type { SettingsChange } from '@/shared/composables/usePluginSettingsDraft'
 import { DeclarativeForm } from '@/components/declarative'
 import {
   declarativeGroups,
@@ -20,7 +20,7 @@ import {
   visibleGroups,
 } from '@/components/declarative/declarativeLayout'
 import PluginAvatar from './components/PluginAvatar.vue'
-import SettingsDirtyBar from './settings/SettingsDirtyBar.vue'
+import SettingsDirtyBar from '@/components/shared/SettingsDirtyBar.vue'
 import SettingsLeaveModal from './settings/SettingsLeaveModal.vue'
 import { AppPage, PageHeader, StateView } from '@/components/ui'
 import type { ConfigEntry_ui, PluginRegistryGetOut } from '@/api'
@@ -31,10 +31,10 @@ import {
   toInstalledViews,
   toMarketViews,
 } from '@/views/pluginCenter/pluginCenterModel'
-import { usePluginSettingsDraft } from '@/composables/usePluginSettingsDraft'
-import { useDeclarativeActions } from '@/composables/useDeclarativeActions'
-import { usePluginApi } from '@/composables/usePluginApi'
-import { apiErrorMessage } from '@/utils/apiResult'
+import { usePluginSettingsDraft } from '@/shared/composables/usePluginSettingsDraft'
+import { useDeclarativeActions } from '@/shared/composables/useDeclarativeActions'
+import { usePluginApi } from '@/shared/composables/usePluginApi'
+import { apiErrorMessage } from '@/shared/utils/apiResult'
 
 const { t, locale } = useI18n()
 const route = useRoute()

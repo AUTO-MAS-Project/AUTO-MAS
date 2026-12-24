@@ -53,11 +53,11 @@
 </template>
 
 <script setup lang="ts">
-import { triggerBusy } from '@/services/backgroundTasks'
+import { triggerBusy } from '@/shared/services/backgroundTasks'
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { message } from 'ant-design-vue'
-import { useConfirm } from '@/composables/useConfirm'
+import { useConfirm } from '@/shared/composables/useConfirm'
 import {
   EllipsisOutlined,
   LoadingOutlined,
@@ -66,8 +66,8 @@ import {
 } from '@ant-design/icons-vue'
 import type { GameRow, GameDeviceRow } from '@/types/games'
 import { gameActionHint } from '@/types/games'
-import { useGameTriggers } from '@/composables/useGameTriggers'
-import { useGamesApi } from '@/composables/useGamesApi'
+import { useGameTriggers } from '@/shared/composables/useGameTriggers'
+import { useGamesApi } from '@/shared/composables/useGamesApi'
 import { useGameActionText } from '../useGameActionText'
 import { resolveEditableDeviceTarget } from '../gamePresentation'
 

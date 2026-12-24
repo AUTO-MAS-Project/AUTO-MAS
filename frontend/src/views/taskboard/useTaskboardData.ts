@@ -1,21 +1,24 @@
 import { computed, onMounted, onUnmounted, ref, watch, watchEffect } from 'vue'
 import type { Composer } from 'vue-i18n'
 import { GameCalendarActivityCompletionIn } from '@/api'
-import { useActivityCompletionApi } from '@/composables/useActivityCompletionApi'
-import { HOME_ACTIVITY_MODULE_BUILDERS } from '@/views/home/activityModuleFactory'
-import type { ActivityModuleContext, HomeActivityModule } from '@/views/home/activityModules/types'
-import { buildBlueArchiveActivityPresentation } from '@/views/home/activityModules/bluearchive'
-import { blueArchivePresentation } from '@/views/home/blueArchivePresentation'
-import { useBlueArchiveActivitySource } from '@/views/home/useBlueArchiveActivitySource'
+import { useActivityCompletionApi } from '@/shared/composables/useActivityCompletionApi'
+import { HOME_ACTIVITY_MODULE_BUILDERS } from '@/features/activity/activityModuleFactory'
+import type {
+  ActivityModuleContext,
+  HomeActivityModule,
+} from '@/features/activity/activityModules/types'
+import { buildBlueArchiveActivityPresentation } from '@/features/activity/activityModules/bluearchive'
+import { blueArchivePresentation } from '@/features/activity/blueArchivePresentation'
+import { useBlueArchiveActivitySource } from '@/features/activity/useBlueArchiveActivitySource'
 import type { HomeActivityEntry, HomeActivityPanel, ResourceItem } from '@/types/home'
 import type {
   TaskboardActivity,
   TaskboardGameOption,
   TaskboardVersionStoryUpdate,
 } from '@/types/taskboard'
-import { formatBeijingDate, parseActivityTime } from '@/utils/activityTime'
-import { safeCoverUrl } from '@/utils/safeUrl'
-import { useTaskboardStateStore } from '@/stores/taskboardState'
+import { formatBeijingDate, parseActivityTime } from '@/shared/utils/activityTime'
+import { safeCoverUrl } from '@/shared/utils/safeUrl'
+import { useTaskboardStateStore } from '@/app/stores/taskboardState'
 
 const ARCHIVE_KEEP_DAYS = 45
 const DAY = 86400000

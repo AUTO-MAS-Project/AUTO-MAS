@@ -3,9 +3,12 @@ import { computed, onScopeDispose, ref, type Ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { message } from 'ant-design-vue'
 import { GameCalendarActivityCompletionIn } from '@/api'
-import { useActivityCompletionApi } from '@/composables/useActivityCompletionApi'
+import { useActivityCompletionApi } from '@/shared/composables/useActivityCompletionApi'
 import type { HomeActivityPanel, HomeModuleKey, ResourceItem } from '@/types/home'
-import { createActivityPanel, createHomeActivityModules } from './activityModuleFactory'
+import {
+  createActivityPanel,
+  createHomeActivityModules,
+} from '@/features/activity/activityModuleFactory'
 import { withActivityCompletion } from './activityCompletion'
 
 /** 首页负责模块可见性；此处衔接活动数据源、展示适配与业务交互。 */

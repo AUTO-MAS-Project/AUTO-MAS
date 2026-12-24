@@ -1,6 +1,6 @@
 import { nextTick, onScopeDispose, type Ref } from 'vue'
 import { Service, type TimeSet_Info } from '@/api'
-import { useConfigLoader } from '@/services/configUiSync'
+import { useConfigLoader } from '@/shared/services/configUiSync'
 import { useQueueScopedList } from './useQueueScopedList'
 
 export type QueueTimeSet = {

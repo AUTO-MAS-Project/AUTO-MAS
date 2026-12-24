@@ -67,8 +67,8 @@
 import { reactive } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { CopyOutlined, FolderOpenOutlined } from '@ant-design/icons-vue'
-import { maafwLabel, maafwUsesProjectIcon } from '@/plugins/maafwFamily'
-import { buildMaaFWScriptIconUrl } from '@/utils/maafwProjectIcon'
+import { maafwLabel, maafwUsesProjectIcon } from '@/features/scripts/maafwFamily'
+import { buildMaaFWScriptIconUrl } from '@/shared/utils/maafwProjectIcon'
 import SelectableOptionCard from '@/components/SelectableOptionCard.vue'
 import SelectableOptionList from '@/components/SelectableOptionList.vue'
 import type {

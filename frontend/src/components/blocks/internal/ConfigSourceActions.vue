@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { DownOutlined, EyeOutlined, SettingOutlined } from '@ant-design/icons-vue'
-import type { ConfigOperation } from '@/composables/scriptConfig'
+import type { ConfigOperation } from '@/shared/composables/scriptConfig'
 
 const props = defineProps<{
   actions: ConfigOperation[]

@@ -1,9 +1,9 @@
 import { computed, inject, provide, ref, watch, type InjectionKey, type Ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { message } from 'ant-design-vue'
-import { activeActions } from '@/services/backgroundTasks'
-import { usePluginApi } from '@/composables/usePluginApi'
-import { apiErrorMessage } from '@/utils/apiResult'
+import { activeActions } from '@/shared/services/backgroundTasks'
+import { usePluginApi } from '@/shared/composables/usePluginApi'
+import { apiErrorMessage } from '@/shared/utils/apiResult'
 import {
   actionEditable,
   type InstalledCategoryFilter,

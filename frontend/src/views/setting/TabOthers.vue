@@ -3,14 +3,14 @@ import { useI18n } from 'vue-i18n'
 import { message } from 'ant-design-vue'
 import { ref } from 'vue'
 import type { GlobalConfig, VersionOut } from '@/api'
-import type { SettingChangeHandler } from './settingTypes'
+import type { SettingChangeHandler } from '@/types/settings'
 import ChangelogView from '@/components/ChangelogView.vue'
 import UpdateSettingsSection from '@/views/setting/UpdateSettingsSection.vue'
 import SectionCard from '@/components/ui/SectionCard.vue'
 import { AppModal } from '@/components/ui'
 import appIcon from '@/assets/AUTO-MAS.ico'
-import type { ChangelogData } from '@/utils/changelog'
-import { MAS_QQ_GROUP_URL, handleExternalLink } from '@/utils/openExternal'
+import type { ChangelogData } from '@/shared/utils/changelog'
+import { MAS_QQ_GROUP_URL, handleExternalLink } from '@/shared/utils/openExternal'
 import {
   CopyOutlined,
   ExportOutlined,

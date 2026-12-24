@@ -9,7 +9,7 @@ test('@scheduler mixed-queue errors open MaaEnd export only for MaaEnd notices',
   const dispatch = (id: string, type: string, data: unknown) =>
     page.evaluate(
       async ({ id, type, data }) => {
-        const module = '/src/services/websocket/subscriptions.ts'
+        const module = '/src/shared/services/websocket/subscriptions.ts'
         const { dispatchMessage } = await import(module)
         dispatchMessage({ id, type, data })
       },

@@ -11,7 +11,7 @@
 <script setup lang="ts">
 import { useI18n } from 'vue-i18n'
 import WindowControls from '@/components/app/WindowControls.vue'
-import { isRemoteWeb } from '@/utils/environment'
+import { isRemoteWeb } from '@/shared/utils/environment'
 
 defineProps<{ showControls: boolean }>()
 

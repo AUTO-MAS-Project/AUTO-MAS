@@ -5,7 +5,7 @@ import { ArrowLeftOutlined } from '@ant-design/icons-vue'
 import ConfigSourceActions from '@/components/blocks/internal/ConfigSourceActions.vue'
 import ConfigEditorHeading from './ConfigEditorHeading.vue'
 import ConfigPageActions from '@/components/declarative/ConfigPageActions.vue'
-import { useScriptConfigLock } from '@/composables/useScriptConfigLock'
+import { useScriptConfigLock } from '@/shared/composables/useScriptConfigLock'
 import type { useDeclarativeConfigEditor } from './useDeclarativeConfigEditor'
 
 const props = defineProps<{

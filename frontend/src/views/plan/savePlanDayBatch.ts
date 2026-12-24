@@ -1,5 +1,5 @@
-import type { PlanChangeHandler } from '@/utils/planTypeRegistry'
-import { beginAnalyticsOperation } from '@/utils/analytics'
+import type { PlanChangeHandler } from '@/shared/utils/planTypeRegistry'
+import { beginAnalyticsOperation } from '@/shared/utils/analytics'
 
 /** 一次批量编辑沿用逐日串行保存，但只产生一条统计，保留半批成功。 */
 export async function savePlanDayBatch(

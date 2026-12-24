@@ -1,20 +1,20 @@
 // 设置页持有数据，这里统一处理字段补丁、规范化回读和 Electron 同步。
-import { useConfigLoader } from '@/services/configUiSync'
+import { useConfigLoader } from '@/shared/services/configUiSync'
 import { computed, ref, toRaw } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { message } from 'ant-design-vue'
-import type { PluginUiActivation } from '@/utils/pluginUiRequests'
+import type { PluginUiActivation } from '@/shared/utils/pluginUiRequests'
 import type { GlobalConfig } from '@/api'
-import { useSaveQueue } from '@/composables/useSaveQueue'
-import { useSettingsApi } from '@/composables/useSettingsApi'
-import { invalidateVoiceSettingsCache } from '@/composables/useAudioPlayer'
-import { setTelemetryEnabled } from '@/utils/sentry'
-import { updateInfo } from '@/composables/useVersionService'
+import { useSaveQueue } from '@/shared/composables/useSaveQueue'
+import { useSettingsApi } from '@/shared/composables/useSettingsApi'
+import { invalidateVoiceSettingsCache } from '@/shared/composables/useAudioPlayer'
+import { setTelemetryEnabled } from '@/shared/utils/sentry'
+import { updateInfo } from '@/shared/composables/useVersionService'
 import type {
   DynamicSettingChangeHandler,
   SettingChangeHandler,
   SettingGroupChangeHandler,
-} from './settingTypes'
+} from '@/types/settings'
 
 const logger = window.electronAPI.getLogger('设置')
 

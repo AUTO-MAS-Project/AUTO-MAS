@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { triggerBusy } from '@/services/backgroundTasks'
+import { triggerBusy } from '@/shared/services/backgroundTasks'
 import { computed, useId, watch } from 'vue'
 import './declarativeTypography.css'
 import './declarativeGrid.css'
@@ -9,7 +9,7 @@ import {
   useDeclarativeOptions,
   type DeclarativeHint,
   type DeclarativeOptions,
-} from '@/composables/useDeclarativeOptions'
+} from '@/shared/composables/useDeclarativeOptions'
 import DeclarativeTable, { type DeclarativeTableHint } from './DeclarativeTable.vue'
 import {
   declarativeLayout,
@@ -19,7 +19,7 @@ import {
   useDeclarativeSteps,
 } from './declarativeLayout'
 import { SectionCard } from '@/components/ui'
-import type { SettingsChange } from '@/composables/usePluginSettingsDraft'
+import type { SettingsChange } from '@/shared/composables/usePluginSettingsDraft'
 import DeclarativeField from './DeclarativeField.vue'
 import AccountConfigSource from './AccountConfigSource.vue'
 import AccountInfoFields from './AccountInfoFields.vue'

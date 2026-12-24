@@ -1,5 +1,5 @@
 import { i18n } from '@/i18n'
-import { useBackendI18nStore } from '@/stores/backendI18n'
+import { useBackendI18nStore } from '@/app/stores/backendI18n'
 import { createPinia } from 'pinia'
 import { renderToString } from '@vue/server-renderer'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test'
@@ -15,19 +15,22 @@ vi.mock('vue', async importOriginal => ({
 vi.mock('ant-design-vue', () => ({
   message: { error: vi.fn(), warning: vi.fn(), success: vi.fn() },
 }))
-vi.mock('@/utils/environment', () => ({
+vi.mock('@/shared/utils/environment', () => ({
   isDevelopmentEnvironment: false,
   isBrowserDevelopment: () => false,
   managesBackendProcess: () => true,
 }))
-vi.mock('@/utils/analytics', () => ({
+vi.mock('@/shared/utils/analytics', () => ({
   beginAnalyticsOperation: () => ({ finish: vi.fn() }),
   beginInitializationAnalytics: () => ({ finish: vi.fn() }),
 }))
-vi.mock('@/services/websocket/subscriptions', () => ({ subscribe: vi.fn(), unsubscribe: vi.fn() }))
-vi.mock('@/services/websocket/connection', () => ({ connectionState: vi.fn() }))
+vi.mock('@/shared/services/websocket/subscriptions', () => ({
+  subscribe: vi.fn(),
+  unsubscribe: vi.fn(),
+}))
+vi.mock('@/shared/services/websocket/connection', () => ({ connectionState: vi.fn() }))
 vi.mock('./finishInitializationEntry', () => ({ finishInitializationEntry: vi.fn() }))
-vi.mock('@/composables/useVersionService', () => ({ getBackendVersion: vi.fn() }))
+vi.mock('@/shared/composables/useVersionService', () => ({ getBackendVersion: vi.fn() }))
 
 type Payload = Record<string, unknown>
 let receive: (payload: Payload) => void

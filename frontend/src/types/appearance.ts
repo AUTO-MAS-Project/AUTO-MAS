@@ -7,6 +7,18 @@ export function supportsBothModes(pack?: InstalledAppearance | null): boolean {
   return Boolean(pack?.variants?.light && pack.variants.dark)
 }
 
+/** 设置页的覆盖确认、失败提示和安装后预览都在 useAppearanceSettings 里，这里只关心结局。 */
+export type OnlineAppearanceInstallOutcome = 'installed' | 'partial' | 'cancelled' | 'failed'
+
+export interface OnlineAppearanceInstallOptions {
+  /** 安装成功后立即切换为当前生效外观（如试穿后确认应用）。 */
+  applyImmediately?: boolean
+  /** 仅更新资源包本身，不修改当前生效的主题或桌宠选择，也不弹单项预览提示（用于批量更新）。 */
+  preserveCurrentSelection?: boolean
+  /** 仅当冲突的本机资源 ID 与此值完全一致时才允许静默覆盖，防止批量升级误覆盖其他本机包。 */
+  allowReplaceId?: string
+}
+
 export interface AppearanceImportResult {
   success: boolean
   appearance?: InstalledAppearance

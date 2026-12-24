@@ -7,7 +7,7 @@ import ConfigPageActions from '@/components/declarative/ConfigPageActions.vue'
 import '@/components/declarative/declarativeTypography.css'
 import type { ConfigModeOption } from '@/components/blocks/internal/configModeOptions'
 import type { PluginPanelContext } from '@/host/usePluginUiRuntime'
-import { useDeclarativeOptions } from '@/composables/useDeclarativeOptions'
+import { useDeclarativeOptions } from '@/shared/composables/useDeclarativeOptions'
 import { overlayValues, sourceCards } from './internal/configSourceFields'
 import { saveBlockField } from './internal/saveBlockField'
 

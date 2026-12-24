@@ -1,5 +1,5 @@
-import type { PlanChangeOptions } from '@/utils/planTypeRegistry'
-import type { usePlanApi } from '@/composables/usePlanApi'
+import type { PlanChangeOptions } from '@/shared/utils/planTypeRegistry'
+import type { usePlanApi } from '@/shared/composables/usePlanApi'
 
 // 辅助函数：根据路径构建嵌套对象
 // 例如 "Info.Name" -> { Info: { Name: value } }

@@ -4,7 +4,7 @@
 
 <script setup lang="ts">
 import { onMounted, onUnmounted, ref, watch } from 'vue'
-import { usePerformanceStore } from '@/stores/performance'
+import { usePerformanceStore } from '@/app/stores/performance'
 
 interface ParticleColor {
   red: number

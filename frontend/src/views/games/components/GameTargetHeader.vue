@@ -60,7 +60,7 @@
 </template>
 
 <script setup lang="ts">
-import { triggerBusy } from '@/services/backgroundTasks'
+import { triggerBusy } from '@/shared/services/backgroundTasks'
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { message } from 'ant-design-vue'
@@ -72,10 +72,10 @@ import {
   PlusOutlined,
 } from '@ant-design/icons-vue'
 import { StatusChip } from '@/components/ui'
-import { useConfirm } from '@/composables/useConfirm'
+import { useConfirm } from '@/shared/composables/useConfirm'
 import { Service } from '@/api'
 import { gameActionHint, gameInfoText, type GameRow } from '@/types/games'
-import { useGamesApi } from '@/composables/useGamesApi'
+import { useGamesApi } from '@/shared/composables/useGamesApi'
 import { useGameActionText } from '../useGameActionText'
 import { isTargetInUse, resolveEditableGameTarget } from '../gamePresentation'
 

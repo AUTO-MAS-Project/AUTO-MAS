@@ -1,12 +1,12 @@
 import { TaskMode } from '@/api'
-import { beginAnalyticsOperation } from '@/utils/analytics'
+import { beginAnalyticsOperation } from '@/shared/utils/analytics'
 import { translate as t } from '@/i18n'
 import { computed, ref } from 'vue'
 import { message } from 'ant-design-vue'
-import { configuredTaskRequest, fetchTaskTargets } from '@/composables/useTaskOptions'
-import { useAudioPlayer } from '@/composables/useAudioPlayer'
-import { getConfig, saveConfig } from '@/utils/config'
-import { navigateTo } from '@/router'
+import { configuredTaskRequest, fetchTaskTargets } from '@/shared/composables/useTaskOptions'
+import { useAudioPlayer } from '@/shared/composables/useAudioPlayer'
+import { getConfig, saveConfig } from '@/shared/utils/config'
+import { navigateTo } from '@/app/router'
 import {
   launchHomeTasks,
   normalizeHomeQuickStartSelection,
@@ -14,9 +14,9 @@ import {
   toHomeTaskOptions,
   type HomeTaskOption,
 } from '@/views/home/homeQuickStartTasks'
-import { useHomeGreetingStore } from '@/stores/homeGreeting'
-import { useSchedulerStore } from '@/stores/scheduler'
-import { TaskStartCancelled, useTaskApi } from '@/composables/useTaskApi'
+import { useHomeGreetingStore } from '@/app/stores/homeGreeting'
+import { useSchedulerStore } from '@/app/stores/scheduler'
+import { TaskStartCancelled, useTaskApi } from '@/shared/composables/useTaskApi'
 
 export const useHomeQuickStart = () => {
   const logger = window.electronAPI.getLogger('首页')

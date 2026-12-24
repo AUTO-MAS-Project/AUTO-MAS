@@ -32,20 +32,20 @@
 <script setup lang="ts">
 import { Color } from 'three'
 import { computed, nextTick, onMounted, onUnmounted, ref, shallowRef, watch } from 'vue'
-import { useTheme } from '@/composables/useTheme'
-import { useScriptApi } from '@/composables/useScriptApi'
-import { fetchPluginScriptTypes } from '@/composables/usePluginScriptTypes'
+import { useTheme } from '@/shared/composables/useTheme'
+import { useScriptApi } from '@/shared/composables/useScriptApi'
+import { fetchPluginScriptTypes } from '@/shared/composables/usePluginScriptTypes'
 import { translate as t } from '@/i18n'
 import {
   buildOrbitModules,
   centerIconUrl,
   orbitKeysByScriptId,
   type OrbitModule,
-} from '@/composables/satellite-config'
-import { useSatelliteStatus } from '@/composables/useSatelliteStatus'
-import { requestUpdateCheck } from '@/composables/useUpdateChecker'
-import { usePerformanceStore } from '@/stores/performance'
-import { connectionState, onConnected } from '@/services/websocket/connection'
+} from '@/shared/composables/satellite-config'
+import { useSatelliteStatus } from '@/shared/composables/useSatelliteStatus'
+import { requestUpdateCheck } from '@/shared/composables/useUpdateChecker'
+import { usePerformanceStore } from '@/app/stores/performance'
+import { connectionState, onConnected } from '@/shared/services/websocket/connection'
 import { consumeFirstVisit } from './satellite/eggs'
 import type { FloatTextVariant } from './satellite/floatText'
 import { useSatelliteViewport } from './satellite/useSatelliteViewport'

@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vite-plus/test'
 import { request } from '@/api/core/request'
 
 vi.mock('@/api/core/request', () => ({ request: vi.fn() }))
-vi.mock('@/composables/useScriptCapabilities', () => ({ fetchScriptCapabilities: vi.fn() }))
+vi.mock('@/shared/composables/useScriptCapabilities', () => ({ fetchScriptCapabilities: vi.fn() }))
 
 const { findMfwProject, importIntoMfw } = await import('./useMfwProjectHint')
 

@@ -66,7 +66,7 @@ import { message } from 'ant-design-vue'
 import MarkdownIt from 'markdown-it'
 import { Service } from '@/api/services/Service'
 import AppModal from '@/components/ui/AppModal.vue'
-import { useAudioPlayer } from '@/composables/useAudioPlayer'
+import { useAudioPlayer } from '@/shared/composables/useAudioPlayer'
 
 const { t } = useI18n()
 

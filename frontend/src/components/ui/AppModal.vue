@@ -2,7 +2,7 @@
 import { computed, useSlots, type Component } from 'vue'
 import { Modal } from 'ant-design-vue'
 import { useI18n } from 'vue-i18n'
-import { useConfirm } from '@/composables/useConfirm'
+import { useConfirm } from '@/shared/composables/useConfirm'
 import { useModalCloseGuard } from './useModalCloseGuard'
 
 /**

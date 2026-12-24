@@ -9,7 +9,7 @@ import desktopSessionMessages from '../../../../electron/services/desktopSession
 import type { PluginConflictReport } from '../../../../electron/services/runtime/pluginConflictReport'
 import LaunchFailure from './LaunchFailure.vue'
 
-vi.mock('@/composables/useLogExport', () => ({
+vi.mock('@/shared/composables/useLogExport', () => ({
   useLogExport: () => ({ exportingLogs: ref(false), packageLogs: vi.fn() }),
 }))
 vi.mock('../useRuntimeBinaryUpdate', () => ({

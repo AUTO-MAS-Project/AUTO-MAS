@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { useBoundGameTarget } from '@/composables/useBoundGameTarget'
+import { useBoundGameTarget } from '@/shared/composables/useBoundGameTarget'
 
 const props = withDefaults(defineProps<{ launcher?: boolean }>(), { launcher: false })
 const { t } = useI18n()

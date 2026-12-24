@@ -14,10 +14,10 @@ const update = vi.fn()
 const create = vi.fn()
 const updateDevice = vi.fn()
 const run = vi.fn()
-vi.mock('@/composables/useGameTriggers', () => ({
+vi.mock('@/shared/composables/useGameTriggers', () => ({
   useGameTriggers: () => ({ run }),
 }))
-vi.mock('@/composables/useGamesApi', () => ({
+vi.mock('@/shared/composables/useGamesApi', () => ({
   useGamesApi: () => ({ update, create, updateDevice }),
 }))
 vi.mock('@/components/DocLink.vue', () => ({ default: { render: () => null } }))

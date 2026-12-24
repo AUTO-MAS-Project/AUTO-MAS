@@ -8,8 +8,11 @@ import UserAccountHeading from '@/components/blocks/internal/UserAccountHeading.
 import DeclarativeField from '@/components/declarative/DeclarativeField.vue'
 import '@/components/declarative/declarativeTypography.css'
 import { createDeclarativeI18n } from '@/components/declarative/declarativeI18n'
-import { useDeclarativeOptions, type DeclarativeHint } from '@/composables/useDeclarativeOptions'
-import { parseStatusTagList } from '@/composables/useStatusTag'
+import {
+  useDeclarativeOptions,
+  type DeclarativeHint,
+} from '@/shared/composables/useDeclarativeOptions'
+import { parseStatusTagList } from '@/shared/composables/useStatusTag'
 import type { PluginPanelContext } from '@/host/usePluginUiRuntime'
 import type { UserAccountHeadingOptions } from '@/types/userEditor'
 

@@ -3,7 +3,7 @@ import { computed } from 'vue'
 import { useQuery } from '@tanstack/vue-query'
 import { useI18n } from 'vue-i18n'
 import { ExecutionSessionService } from '@/api/services/ExecutionSessionService'
-import { executionSessionOptionLabel } from '@/utils/executionSessionOptions'
+import { executionSessionOptionLabel } from '@/shared/utils/executionSessionOptions'
 
 const props = defineProps<{
   scope: 'script' | 'queue_item'

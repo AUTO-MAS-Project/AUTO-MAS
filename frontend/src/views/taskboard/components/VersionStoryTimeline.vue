@@ -56,14 +56,14 @@
 <script setup lang="ts">
 import { useI18n } from 'vue-i18n'
 import { CheckSquareFilled, ClockCircleOutlined } from '@ant-design/icons-vue'
-import { useTaskboardStateStore } from '@/stores/taskboardState'
+import { useTaskboardStateStore } from '@/app/stores/taskboardState'
 import type {
   TaskboardVersionStoryGroup,
   TaskboardVersionStoryNode,
   TaskboardVersionStoryRecord,
 } from '@/types/taskboard'
-import { formatBeijingDate, parseActivityTime } from '@/utils/activityTime'
-import { safeCoverUrl } from '@/utils/safeUrl'
+import { formatBeijingDate, parseActivityTime } from '@/shared/utils/activityTime'
+import { safeCoverUrl } from '@/shared/utils/safeUrl'
 
 interface Props {
   groups: TaskboardVersionStoryGroup[]

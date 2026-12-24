@@ -9,7 +9,7 @@ import {
   buildScriptEditorRoutes,
   resolveScriptEditorAccountReturn,
   useScriptEditorReturn,
-} from '@/router/scriptEditorRoutes'
+} from '@/app/router/scriptEditorRoutes'
 
 vi.mock('@/components/OpenUserConfigFolderButton.vue', () => ({ default: { render: () => null } }))
 

@@ -59,19 +59,19 @@ vi.mock('@/i18n', () => ({
   translate: (key: string) => key,
 }))
 
-vi.mock('@/utils/analytics', () => ({
+vi.mock('@/shared/utils/analytics', () => ({
   beginAnalyticsOperation: () => ({ finish: vi.fn() }),
 }))
 
-vi.mock('@/utils/preferenceAnalytics', () => ({
+vi.mock('@/shared/utils/preferenceAnalytics', () => ({
   appearanceCategory: (category: string) => category,
 }))
 
-vi.mock('@/utils/config', () => ({
+vi.mock('@/shared/utils/config', () => ({
   saveConfig: saveConfigMock,
 }))
 
-vi.mock('@/stores/appearanceTryOn', () => ({
+vi.mock('@/app/stores/appearanceTryOn', () => ({
   useAppearanceTryOnStore: () => ({
     active: false,
     session: null,
@@ -79,7 +79,7 @@ vi.mock('@/stores/appearanceTryOn', () => ({
   }),
 }))
 
-vi.mock('@/composables/useTheme', () => ({
+vi.mock('@/shared/composables/useTheme', () => ({
   useTheme: () => ({
     themeMode: { value: 'light' },
     themeColor: { value: 'blue' },
@@ -304,7 +304,7 @@ describe('资源商店全量待更新扫描与批量更新边界', () => {
       }
     )
 
-    const { useAppearanceSettings } = await import('@/views/setting/useAppearanceSettings')
+    const { useAppearanceSettings } = await import('@/shared/composables/useAppearanceSettings')
     const { useOutdatedAppearances } = await import('./useOutdatedAppearances')
     const { installPreparedOnlineAppearance } = useAppearanceSettings()
     const outdated = useOutdatedAppearances({
@@ -385,7 +385,7 @@ describe('资源商店全量待更新扫描与批量更新边界', () => {
       appearance: { id: 'other-theme', name: '误改 ID 的新版' },
     })
 
-    const { useAppearanceSettings } = await import('@/views/setting/useAppearanceSettings')
+    const { useAppearanceSettings } = await import('@/shared/composables/useAppearanceSettings')
     const { useOutdatedAppearances } = await import('./useOutdatedAppearances')
     const { installPreparedOnlineAppearance } = useAppearanceSettings()
     const outdated = useOutdatedAppearances({

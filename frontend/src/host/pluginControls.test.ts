@@ -13,12 +13,12 @@ import {
 vi.mock('@/components/blocks', () => ({
   BasicInfoBlock: {},
 }))
-vi.mock('@/services/websocket/connection', () => ({
+vi.mock('@/shared/services/websocket/connection', () => ({
   connectionState: () => ({ value: 'open' }),
   onConnected: () => () => {},
   onDisconnected: () => () => {},
 }))
-vi.mock('@/services/websocket/subscriptions', () => ({
+vi.mock('@/shared/services/websocket/subscriptions', () => ({
   subscribe: vi.fn(),
   unsubscribe: vi.fn(),
 }))

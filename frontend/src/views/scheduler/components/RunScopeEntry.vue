@@ -72,7 +72,7 @@ import { computed, useId } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { RightOutlined } from '@ant-design/icons-vue'
 import type { CheckboxChangeEvent } from 'ant-design-vue/es/checkbox/interface'
-import type { TaskScopeEntry } from '@/composables/taskSelection'
+import type { TaskScopeEntry } from '@/shared/composables/taskSelection'
 
 const props = defineProps<{
   entry: TaskScopeEntry

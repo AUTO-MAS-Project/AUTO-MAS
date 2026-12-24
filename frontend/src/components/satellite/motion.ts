@@ -1,4 +1,4 @@
-import type { SatelliteModuleStatus } from '@/composables/useSatelliteStatus'
+import type { SatelliteModuleStatus } from '@/shared/composables/useSatelliteStatus'
 import { SATELLITE_COLORS, SATELLITE_CONFIG as C, type OrbitRing } from './config'
 
 // ==================== 轨道 ====================

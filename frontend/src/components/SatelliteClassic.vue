@@ -22,18 +22,18 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { useTheme } from '@/composables/useTheme'
-import { useScriptApi } from '@/composables/useScriptApi'
-import { fetchPluginScriptTypes } from '@/composables/usePluginScriptTypes'
+import { useTheme } from '@/shared/composables/useTheme'
+import { useScriptApi } from '@/shared/composables/useScriptApi'
+import { fetchPluginScriptTypes } from '@/shared/composables/usePluginScriptTypes'
 import {
   buildOrbitModules,
   centerIconUrl,
   orbitKeysByScriptId,
-} from '@/composables/satellite-config'
-import { useSatelliteStatus } from '@/composables/useSatelliteStatus'
-import { requestUpdateCheck } from '@/composables/useUpdateChecker'
-import { usePerformanceStore } from '@/stores/performance'
-import { connectionState, onConnected } from '@/services/websocket/connection'
+} from '@/shared/composables/satellite-config'
+import { useSatelliteStatus } from '@/shared/composables/useSatelliteStatus'
+import { requestUpdateCheck } from '@/shared/composables/useUpdateChecker'
+import { usePerformanceStore } from '@/app/stores/performance'
+import { connectionState, onConnected } from '@/shared/services/websocket/connection'
 import { createCenterPokeCounter } from './satellite/centerPoke'
 import { useSatelliteViewport } from './satellite/useSatelliteViewport'
 import { createAnimationFrameScheduler } from './satellite/frameScheduler'

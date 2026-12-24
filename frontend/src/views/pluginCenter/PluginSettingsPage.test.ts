@@ -14,7 +14,9 @@ vi.mock('@/views/pluginCenter/usePluginCenterData', () => ({
   }),
 }))
 vi.mock('@/components/DocLink.vue', () => ({ default: { render: () => null } }))
-vi.mock('@/utils/analytics', () => ({ beginAnalyticsOperation: () => ({ finish: vi.fn() }) }))
+vi.mock('@/shared/utils/analytics', () => ({
+  beginAnalyticsOperation: () => ({ finish: vi.fn() }),
+}))
 vi.mock('@/i18n', () => ({
   translate: (key: string) => key,
   normalizeLocale: (language: string) => language,
@@ -22,12 +24,15 @@ vi.mock('@/i18n', () => ({
   i18nRevision: { value: 0 },
   i18n: { global: { locale: { value: 'en-US' } } },
 }))
-vi.mock('@/composables/useAppLifecycle', () => ({
+vi.mock('@/shared/composables/useAppLifecycle', () => ({
   beginIntentionalBackendRestart: vi.fn(),
   endIntentionalBackendRestart: vi.fn(),
 }))
-vi.mock('@/services/websocket/subscriptions', () => ({ subscribe: vi.fn(), unsubscribe: vi.fn() }))
-vi.mock('@/services/websocket/connection', () => ({ reconnectNow: vi.fn() }))
+vi.mock('@/shared/services/websocket/subscriptions', () => ({
+  subscribe: vi.fn(),
+  unsubscribe: vi.fn(),
+}))
+vi.mock('@/shared/services/websocket/connection', () => ({ reconnectNow: vi.fn() }))
 
 it('插件设置页通过注册记录提交配置按钮并确认后台结果', async () => {
   const button = { field: 'check', editable: true, component: 'button' }

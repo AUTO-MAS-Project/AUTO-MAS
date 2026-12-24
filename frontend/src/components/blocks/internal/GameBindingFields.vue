@@ -110,7 +110,7 @@ import { useRoute } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { DesktopOutlined } from '@ant-design/icons-vue'
 import { SectionCard } from '@/components/ui'
-import { gameBindingDraftKey, useGameBinding } from '@/composables/useGameBinding'
+import { gameBindingDraftKey, useGameBinding } from '@/shared/composables/useGameBinding'
 import { createDeclarativeI18n } from '@/components/declarative/declarativeI18n'
 
 const props = withDefaults(

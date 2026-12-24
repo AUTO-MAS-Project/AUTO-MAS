@@ -1,8 +1,8 @@
-import { triggerBusy } from '@/services/backgroundTasks'
+import { triggerBusy } from '@/shared/services/backgroundTasks'
 import type { ConfigEntry_ui, UiSection, UiStep } from '@/api'
 import { computed, reactive, ref, watch, type ComputedRef, type InjectionKey } from 'vue'
 import type DeclarativeControl from './DeclarativeControl.vue'
-import type { DeclarativeHint } from '@/composables/useDeclarativeOptions'
+import type { DeclarativeHint } from '@/shared/composables/useDeclarativeOptions'
 import type { DeclarativeTableHint } from './DeclarativeTable.vue'
 
 export const declarativeGroups = (ui?: ConfigEntry_ui | null) =>

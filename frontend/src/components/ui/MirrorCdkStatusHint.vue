@@ -2,7 +2,7 @@
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { LoadingOutlined } from '@ant-design/icons-vue'
-import { resolveCdkHint } from '@/utils/mirrorCdk'
+import { resolveCdkHint } from '@/shared/utils/mirrorCdk'
 
 const props = defineProps<{
   state: { status: string; expiredTime?: number | null; usingGlobalCdk?: boolean } | null

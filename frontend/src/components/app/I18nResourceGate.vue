@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { useI18n } from 'vue-i18n'
-import { useBackendI18nStore } from '@/stores/backendI18n'
-import { openLaunchLogWindow } from '@/utils/launch'
+import { useBackendI18nStore } from '@/app/stores/backendI18n'
+import { openLaunchLogWindow } from '@/shared/utils/launch'
 import BootstrapLanguageSelect from './BootstrapLanguageSelect.vue'
 
 defineProps<{ standalone?: boolean }>()

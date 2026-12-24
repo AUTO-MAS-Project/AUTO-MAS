@@ -1,5 +1,5 @@
 import { computed, onUnmounted, ref, type Ref } from 'vue'
-import { usePerformanceStore } from '@/stores/performance'
+import { usePerformanceStore } from '@/app/stores/performance'
 
 /** 首页模块可滚出视口或因侧栏改变尺寸。窗口 resize 另用于捕捉跨屏的像素比变化。 */
 export function useSatelliteViewport(

@@ -1,6 +1,6 @@
 import { ref } from 'vue'
-import { centerIconUrl } from '@/composables/satellite-config'
-import type { SatelliteModuleStatus } from '@/composables/useSatelliteStatus'
+import { centerIconUrl } from '@/shared/composables/satellite-config'
+import type { SatelliteModuleStatus } from '@/shared/composables/useSatelliteStatus'
 import { getStatusKind, type CenterGlowMode } from './motion'
 import { SatelliteScene, type SatelliteSceneModule } from './satelliteScene'
 

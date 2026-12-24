@@ -4,12 +4,12 @@ import { BlockOutlined } from '@ant-design/icons-vue'
 import { useI18n } from 'vue-i18n'
 import type { GlobalConfig } from '@/api'
 import { AppModal, SectionCard, SettingRow } from '@/components/ui'
-import { isRemoteWeb } from '@/utils/environment'
+import { isRemoteWeb } from '@/shared/utils/environment'
 import DesktopSessionSettings from '../../desktopSession/DesktopSessionSettings.vue'
 import RdpStatusSettings from '../../desktopSession/RdpStatusSettings.vue'
 import LocalRdpSettings from '../../localRdp/LocalRdpSettings.vue'
 import type { LocalRdpMode } from '../../../../electron/services/localRdpProtocol'
-import type { SettingGroupChangeHandler } from '../settingTypes'
+import type { SettingGroupChangeHandler } from '@/types/settings'
 
 const props = defineProps<{
   active: boolean

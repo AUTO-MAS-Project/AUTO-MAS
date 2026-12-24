@@ -9,8 +9,8 @@ import {
   UserOutlined,
 } from '@ant-design/icons-vue'
 import { useI18n } from 'vue-i18n'
-import { useTheme } from '@/composables/useTheme'
-import { useAppearanceTryOnStore } from '@/stores/appearanceTryOn'
+import { useTheme } from '@/shared/composables/useTheme'
+import { useAppearanceTryOnStore } from '@/app/stores/appearanceTryOn'
 import { formatDownloadCount } from '../storeFiltering'
 import {
   formatAppearanceModes,

@@ -21,27 +21,27 @@ import {
   resolveActionOwner,
   visibleGroups,
 } from '@/components/declarative/declarativeLayout'
-import { compatibleWheel } from '@/utils/pluginScriptTypes'
-import { useConfirm } from '@/composables/useConfirm'
-import { registerAppCloseGuard } from '@/composables/appCloseGuards'
-import { useConfigBackupApi } from '@/composables/useConfigBackupApi'
-import { useUserApi } from '@/composables/useUserApi'
-import { analyticsPlanType } from '@/composables/usePlanApi'
-import { usePluginNativeGuiSession } from '@/composables/useNativeGuiSession'
-import type { GameBindingDraft } from '@/composables/useGameBinding'
-import { useScriptConfigLock } from '@/composables/useScriptConfigLock'
-import { useSaveQueue } from '@/composables/useSaveQueue'
-import { useDeclarativeActions } from '@/composables/useDeclarativeActions'
-import { useDeclarativeOptions } from '@/composables/useDeclarativeOptions'
-import { configOperations, type ConfigOperation } from '@/composables/scriptConfig'
-import { useConfigQuery } from '@/services/configUiSync'
-import { ApiResponseError, apiErrorMessage, requestApi } from '@/utils/apiResult'
+import { compatibleWheel } from '@/shared/utils/pluginScriptTypes'
+import { useConfirm } from '@/shared/composables/useConfirm'
+import { registerAppCloseGuard } from '@/shared/composables/appCloseGuards'
+import { useConfigBackupApi } from '@/shared/composables/useConfigBackupApi'
+import { useUserApi } from '@/shared/composables/useUserApi'
+import { analyticsPlanType } from '@/shared/composables/usePlanApi'
+import { usePluginNativeGuiSession } from '@/shared/composables/useNativeGuiSession'
+import type { GameBindingDraft } from '@/shared/composables/useGameBinding'
+import { useScriptConfigLock } from '@/shared/composables/useScriptConfigLock'
+import { useSaveQueue } from '@/shared/composables/useSaveQueue'
+import { useDeclarativeActions } from '@/shared/composables/useDeclarativeActions'
+import { useDeclarativeOptions } from '@/shared/composables/useDeclarativeOptions'
+import { configOperations, type ConfigOperation } from '@/shared/composables/scriptConfig'
+import { useConfigQuery } from '@/shared/services/configUiSync'
+import { ApiResponseError, apiErrorMessage, requestApi } from '@/shared/utils/apiResult'
 import {
   analyticsConfigSection,
   beginAnalyticsOperation,
   getAnalyticsScriptType,
-} from '@/utils/analytics'
-import { pluginUiPost, type PluginUiActivation } from '@/utils/pluginUiRequests'
+} from '@/shared/utils/analytics'
+import { pluginUiPost, type PluginUiActivation } from '@/shared/utils/pluginUiRequests'
 import {
   PLUGIN_BEFORE_LEAVE_TIMEOUT_MS,
   type PluginPanelContext,
@@ -56,7 +56,7 @@ import {
   usePluginSettingsDraft,
   type SettingsChange,
   type SettingsValues,
-} from '@/composables/usePluginSettingsDraft'
+} from '@/shared/composables/usePluginSettingsDraft'
 
 export type ConfigEditorTarget =
   | { mode: 'script' | 'setup'; id: string }

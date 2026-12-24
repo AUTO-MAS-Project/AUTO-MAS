@@ -1,14 +1,17 @@
-import { isDevelopmentEnvironment as isDev, managesBackendProcess } from '@/utils/environment'
+import {
+  isDevelopmentEnvironment as isDev,
+  managesBackendProcess,
+} from '@/shared/utils/environment'
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { message } from 'ant-design-vue'
 import { formatRuntimeProgress } from './runtimeProgress'
 import { finishInitializationEntry } from './finishInitializationEntry'
-import { beginAnalyticsOperation, beginInitializationAnalytics } from '@/utils/analytics'
+import { beginAnalyticsOperation, beginInitializationAnalytics } from '@/shared/utils/analytics'
 import type { AnalyticsEventProps } from '@/types/analytics'
-import { getBackendVersion } from '@/composables/useVersionService'
-import { useBackendI18nStore } from '@/stores/backendI18n'
-import { canRestoreWorkspace, decideFailureActions } from '@/utils/initializationDecision'
+import { getBackendVersion } from '@/shared/composables/useVersionService'
+import { useBackendI18nStore } from '@/app/stores/backendI18n'
+import { canRestoreWorkspace, decideFailureActions } from '@/shared/utils/initializationDecision'
 import {
   getInitializationStageKey,
   getInitializationStageStatus,
@@ -34,7 +37,7 @@ import type {
   FailureAction,
   FailureActionKind,
   FailureNoticeKind,
-} from '@/utils/initializationDecision'
+} from '@/shared/utils/initializationDecision'
 import type { InitializationStepKey, InitializationStepStatus } from './initializationPresentation'
 import type {
   NetworkActivity,

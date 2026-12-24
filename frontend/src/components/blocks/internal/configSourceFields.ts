@@ -1,4 +1,4 @@
-import type { DeclarativeHint, DeclarativeOption } from '@/composables/useDeclarativeOptions'
+import type { DeclarativeHint, DeclarativeOption } from '@/shared/composables/useDeclarativeOptions'
 import type { ConfigModeOption } from './configModeOptions'
 
 /** 布尔开关允许两态；Literal / 枚举及动态来源严格采用实际选项，空列表不补造选项。 */

@@ -106,14 +106,14 @@ import { useI18n } from 'vue-i18n'
 import '@/components/declarative/declarativeTypography.css'
 import { message } from 'ant-design-vue'
 import { AppModal, SectionCard } from '@/components/ui'
-import { useConfirm } from '@/composables/useConfirm'
+import { useConfirm } from '@/shared/composables/useConfirm'
 import {
   buildCorruptedForceConfirm,
   buildRestoreConfirm,
   corruptedForceConfirmContent,
   sourceLabelKey,
   sourceTagColor,
-} from '@/utils/configRestoreMode'
+} from '@/shared/utils/configRestoreMode'
 import ConfigRestorePreview from './ConfigRestorePreview.vue'
 import { formatBackupTime, type BackupItem, type ConfigRestoreProps } from './configRestore'
 

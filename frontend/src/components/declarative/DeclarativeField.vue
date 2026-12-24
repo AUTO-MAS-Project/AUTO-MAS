@@ -1,13 +1,13 @@
 <script setup lang="ts">
-import { pathFilters } from '@/utils/scriptFileFilters'
+import { pathFilters } from '@/shared/utils/scriptFileFilters'
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { message } from 'ant-design-vue'
-import type { DeclarativeHint, DeclarativeOption } from '@/composables/useDeclarativeOptions'
+import type { DeclarativeHint, DeclarativeOption } from '@/shared/composables/useDeclarativeOptions'
 import DeclarativeControl from './DeclarativeControl.vue'
 import { createDeclarativeI18n, type DeclarativeI18nScope } from './declarativeI18n'
 import FieldLabelWithHint from '@/components/ui/FieldLabelWithHint.vue'
-import { apiErrorMessage } from '@/utils/apiResult'
+import { apiErrorMessage } from '@/shared/utils/apiResult'
 
 const props = withDefaults(
   defineProps<{

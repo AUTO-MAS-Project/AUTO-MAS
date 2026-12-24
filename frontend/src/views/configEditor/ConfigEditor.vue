@@ -3,7 +3,7 @@ import { computed, nextTick, onMounted, onUnmounted, provide, ref, watch } from 
 import { createReusableTemplate } from '@vueuse/core'
 import { useI18n } from 'vue-i18n'
 import { type RouteLocationNormalized, useRoute, useRouter } from 'vue-router'
-import { routeViewKey, useEditorNavigation } from '@/router/editorNavigation'
+import { routeViewKey, useEditorNavigation } from '@/app/router/editorNavigation'
 import { ConfigEditShell, StateView } from '@/components/ui'
 import { DeclarativeForm } from '@/components/declarative'
 import ConfigLockPanel from '@/components/ConfigLockPanel.vue'
@@ -11,25 +11,25 @@ import PluginUiMount from '@/host/PluginUiMount.vue'
 import WebhookManager from '@/components/blocks/internal/WebhookManager.vue'
 import ConfigRestoreSection from '@/components/shared/ConfigRestoreSection.vue'
 import GameBindingFields from '@/components/blocks/internal/GameBindingFields.vue'
-import { gameBindingDraftKey } from '@/composables/useGameBinding'
+import { gameBindingDraftKey } from '@/shared/composables/useGameBinding'
 import { commitAccountFieldKey } from '@/components/blocks/internal/saveBlockField'
-import { usePluginRegistry } from '@/composables/usePluginScriptTypes'
-import { indexPluginScriptTypes } from '@/utils/pluginScriptTypes'
-import { SCRIPT_METADATA } from '@/utils/scriptMetadata'
+import { usePluginRegistry } from '@/shared/composables/usePluginScriptTypes'
+import { indexPluginScriptTypes } from '@/shared/utils/pluginScriptTypes'
+import { SCRIPT_METADATA } from '@/shared/utils/scriptMetadata'
 import {
   resolveScriptEditorAccountReturn,
   scriptEditorAccountReturnState,
   useScriptEditorNavigation,
   useScriptEditorReturn,
-} from '@/router/scriptEditorRoutes'
-import type { PluginUiActivation } from '@/utils/pluginUiRequests'
+} from '@/app/router/scriptEditorRoutes'
+import type { PluginUiActivation } from '@/shared/utils/pluginUiRequests'
 import ConfigBlockList from './ConfigBlockList.vue'
 import { isPageAction, pageActionsKey } from '@/components/declarative/declarativeLayout'
 import { createDeclarativeI18n } from '@/components/declarative/declarativeI18n'
 import ConfigEditorHeader from './ConfigEditorHeader.vue'
 import ConfigSaveStatus from './ConfigSaveStatus.vue'
-import NativeGuiSessionModal from './NativeGuiSessionModal.vue'
-import { supportsSharedConfig } from '@/composables/scriptConfig'
+import NativeGuiSessionModal from '@/components/shared/NativeGuiSessionModal.vue'
+import { supportsSharedConfig } from '@/shared/composables/scriptConfig'
 import { useDeclarativeConfigEditor, type ConfigEditorTarget } from './useDeclarativeConfigEditor'
 
 const props = defineProps<

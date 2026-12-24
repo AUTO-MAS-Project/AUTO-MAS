@@ -145,7 +145,7 @@ import {
   selectedScopeUsers,
   type TaskScopeDraft,
   type TaskScopeEntry,
-} from '@/composables/taskSelection'
+} from '@/shared/composables/taskSelection'
 import RunScopeEntry from './components/RunScopeEntry.vue'
 import RunScopeStartPoint from './components/RunScopeStartPoint.vue'
 

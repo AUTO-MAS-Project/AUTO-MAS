@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import type { DesktopMascotData, DesktopMascotUpdate } from '@/types/desktopMascot'
-import { useDesktopMascotPlayback } from '@/composables/useDesktopMascotPlayback'
+import { useDesktopMascotPlayback } from '@/shared/composables/useDesktopMascotPlayback'
 
 const data = ref<DesktopMascotData | null>(null)
 const dragging = ref(false)

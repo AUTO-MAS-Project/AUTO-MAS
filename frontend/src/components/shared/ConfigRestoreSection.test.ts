@@ -3,14 +3,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test'
 import { defineComponent, h, nextTick, ref, type Component } from 'vue'
 import { createI18n } from 'vue-i18n'
 import { Service, type ConfigBackupPreviewOut, type ConfigBackupRestoreOut } from '@/api'
-import { useConfigBackupApi } from '@/composables/useConfigBackupApi'
-import type { ConfirmOptions } from '@/composables/useConfirm'
+import { useConfigBackupApi } from '@/shared/composables/useConfigBackupApi'
+import type { ConfirmOptions } from '@/shared/composables/useConfirm'
 import LegacyRestore from '@/views/EditView/User/components/ConfigRestoreSection.vue'
 import { deferred, testView } from '../../../tests/vueRenderer'
 import SharedRestore from './ConfigRestoreSection.vue'
 
 const confirm = vi.hoisted(() => vi.fn<(options: ConfirmOptions) => Promise<boolean>>())
-vi.mock('@/composables/useConfirm', () => ({ useConfirm: () => ({ confirm }) }))
+vi.mock('@/shared/composables/useConfirm', () => ({ useConfirm: () => ({ confirm }) }))
 vi.mock('@/components/ui', () => ({
   SectionCard: defineComponent({
     props: ['title'],

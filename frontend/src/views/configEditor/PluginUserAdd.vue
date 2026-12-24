@@ -2,7 +2,7 @@
 import { watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { StateView } from '@/components/ui'
-import { useUserApi } from '@/composables/useUserApi'
+import { useUserApi } from '@/shared/composables/useUserApi'
 
 const props = defineProps<{ scriptId: string; scriptType: string }>()
 const route = useRoute()

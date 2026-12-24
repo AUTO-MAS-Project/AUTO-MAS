@@ -3,7 +3,7 @@ import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { message } from 'ant-design-vue'
 import { AppModal } from '@/components/ui'
-import type { TaskTarget } from '@/composables/useTaskOptions'
+import type { TaskTarget } from '@/shared/composables/useTaskOptions'
 import {
   localRdpConnectionAction,
   type LocalRdpChannel,
@@ -55,7 +55,7 @@ watch(open, (shown, _, cleanup) => {
   error.value = ''
   loading.value = true
   // 与桌面分身、调度页从同一份宿主队列/托管快照取候选；不写入持久启动清单。
-  void import('@/composables/useTaskOptions')
+  void import('@/shared/composables/useTaskOptions')
     .then(({ fetchTaskTargets }) => fetchTaskTargets())
     .then(items => {
       if (current) targets.value = items

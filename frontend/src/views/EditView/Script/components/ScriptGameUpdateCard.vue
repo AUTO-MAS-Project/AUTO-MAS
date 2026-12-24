@@ -78,7 +78,7 @@ async function saveTimeLimit() {
   </SectionCard>
 </template>
 
-<style scoped src="@/styles/scriptEdit.css"></style>
+<style scoped src="@/shared/styles/scriptEdit.css"></style>
 
 <style scoped>
 .switch-tile-row {

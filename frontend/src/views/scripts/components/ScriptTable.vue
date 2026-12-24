@@ -103,11 +103,11 @@ import ScriptUserRow from '@/views/scripts/components/ScriptUserRow.vue'
 import { ref, watch } from 'vue'
 import { useStorage } from '@vueuse/core'
 import { useI18n } from 'vue-i18n'
-import { useConfirm } from '@/composables/useConfirm'
+import { useConfirm } from '@/shared/composables/useConfirm'
 import draggable from 'vuedraggable'
-import type { ScriptListItem, ScriptListUser } from '@/views/scripts/scriptListModel'
-import { useScriptApi } from '@/composables/useScriptApi'
-import { useUserApi } from '@/composables/useUserApi'
+import type { ScriptListItem, ScriptListUser } from '@/features/scripts/scriptListModel'
+import { useScriptApi } from '@/shared/composables/useScriptApi'
+import { useUserApi } from '@/shared/composables/useUserApi'
 const { t } = useI18n()
 const { confirm } = useConfirm()
 const { reorderScript } = useScriptApi()

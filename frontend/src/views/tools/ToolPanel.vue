@@ -13,17 +13,20 @@ import {
   visibleGroups,
 } from '@/components/declarative/declarativeLayout'
 import { StateView } from '@/components/ui'
-import { useConfirm } from '@/composables/useConfirm'
-import { useDeclarativeActions } from '@/composables/useDeclarativeActions'
-import { usePluginSettingsDraft, type SettingsChange } from '@/composables/usePluginSettingsDraft'
-import { useSaveQueue } from '@/composables/useSaveQueue'
-import { useToolConfig } from '@/composables/useToolConfig'
+import { useConfirm } from '@/shared/composables/useConfirm'
+import { useDeclarativeActions } from '@/shared/composables/useDeclarativeActions'
+import {
+  usePluginSettingsDraft,
+  type SettingsChange,
+} from '@/shared/composables/usePluginSettingsDraft'
+import { useSaveQueue } from '@/shared/composables/useSaveQueue'
+import { useToolConfig } from '@/shared/composables/useToolConfig'
 import PluginUiMount from '@/host/PluginUiMount.vue'
 import type { PluginUiEditor, WheelMount } from '@/host/usePluginUiRuntime'
-import { requestApi, apiErrorMessage } from '@/utils/apiResult'
-import { compatibleWheel } from '@/utils/pluginScriptTypes'
-import { beginAnalyticsOperation } from '@/utils/analytics'
-import SettingsDirtyBar from '../pluginCenter/settings/SettingsDirtyBar.vue'
+import { requestApi, apiErrorMessage } from '@/shared/utils/apiResult'
+import { compatibleWheel } from '@/shared/utils/pluginScriptTypes'
+import { beginAnalyticsOperation } from '@/shared/utils/analytics'
+import SettingsDirtyBar from '@/components/shared/SettingsDirtyBar.vue'
 
 const props = defineProps<{
   pluginId: string

@@ -102,7 +102,7 @@ import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { LoadingOutlined } from '@ant-design/icons-vue'
 import type { HomeActivityEntry, HomeActivityLayout } from '@/types/home'
-import { handleExternalLink } from '@/utils/openExternal'
+import { handleExternalLink } from '@/shared/utils/openExternal'
 import { formatActivityTime } from '@/views/home/activityTime'
 
 const props = withDefaults(

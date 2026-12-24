@@ -1,8 +1,8 @@
 import { computed, ref } from 'vue'
 
 import { translate as t } from '@/i18n'
-import { IDLE_SHARE_AUTH, useShareApi, type ShareAuthState } from '@/composables/useShareApi'
-import { openExternalUrl } from '@/utils/openExternal'
+import { IDLE_SHARE_AUTH, useShareApi, type ShareAuthState } from '@/shared/composables/useShareApi'
+import { openExternalUrl } from '@/shared/utils/openExternal'
 
 /**
  * 主题商店的分享站登录：沿用通用脚本分享那套设备授权（浏览器里确认短码），

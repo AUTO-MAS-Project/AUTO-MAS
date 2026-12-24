@@ -7,7 +7,7 @@ import type {
   DeclarativeHint,
   DeclarativeOption,
   DeclarativeOptions,
-} from '@/composables/useDeclarativeOptions'
+} from '@/shared/composables/useDeclarativeOptions'
 import GeneralConfigModeSelector from '@/components/blocks/internal/GeneralConfigModeSelector.vue'
 import { overlayValues, sourceCards } from '@/components/blocks/internal/configSourceFields'
 const props = defineProps<{

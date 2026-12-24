@@ -7,21 +7,24 @@ import { QueryClient, VueQueryPlugin } from '@tanstack/vue-query'
 import Antd from 'ant-design-vue'
 import type { GameBindingOptionsOut } from '@/api'
 import type { GameBindingValue } from '@/types/games'
-import { gameBindingDraftKey, type GameBindingDraft } from '@/composables/useGameBinding'
+import { gameBindingDraftKey, type GameBindingDraft } from '@/shared/composables/useGameBinding'
 import GameBindingFields from './GameBindingFields.vue'
 
 const { updateScript, updateUser } = vi.hoisted(() => ({
   updateScript: vi.fn(),
   updateUser: vi.fn(),
 }))
-vi.mock('@/composables/useScriptApi', () => ({ useScriptApi: () => ({ updateScript }) }))
-vi.mock('@/composables/useUserApi', () => ({ useUserApi: () => ({ updateUser }) }))
-vi.mock('@/services/websocket/connection', () => ({
+vi.mock('@/shared/composables/useScriptApi', () => ({ useScriptApi: () => ({ updateScript }) }))
+vi.mock('@/shared/composables/useUserApi', () => ({ useUserApi: () => ({ updateUser }) }))
+vi.mock('@/shared/services/websocket/connection', () => ({
   connectionState: vi.fn(),
   onConnected: vi.fn(),
   onDisconnected: vi.fn(),
 }))
-vi.mock('@/services/websocket/subscriptions', () => ({ subscribe: vi.fn(), unsubscribe: vi.fn() }))
+vi.mock('@/shared/services/websocket/subscriptions', () => ({
+  subscribe: vi.fn(),
+  unsubscribe: vi.fn(),
+}))
 const emptyBinding = { game_id: '-', device_id: '-' }
 const unsupported = { supported: false, accountOverrideSupported: false, data: [] }
 type Messages = { [key: string]: string | Messages }

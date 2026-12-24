@@ -4,7 +4,7 @@ import { useI18n } from 'vue-i18n'
 import { message } from 'ant-design-vue'
 import AppModal from '@/components/ui/AppModal.vue'
 import SettingRow from '@/components/ui/SettingRow.vue'
-import { getConfig, saveConfig } from '@/utils/config'
+import { getConfig, saveConfig } from '@/shared/utils/config'
 import type { UpgradeBackupDirectory, UpgradeBackupSelection } from '@/types/upgradeBackup'
 
 const { t } = useI18n()

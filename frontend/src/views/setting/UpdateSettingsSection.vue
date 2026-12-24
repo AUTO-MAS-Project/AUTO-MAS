@@ -3,7 +3,7 @@ import { useI18n } from 'vue-i18n'
 import { computed, ref } from 'vue'
 import type { GlobalConfig } from '@/api'
 import type { RadioChangeEvent } from 'ant-design-vue/es/radio/interface'
-import type { SettingChangeHandler } from './settingTypes'
+import type { SettingChangeHandler } from '@/types/settings'
 import FluxdownSection from '@/views/setting/FluxdownSection.vue'
 import MirrorCdkSettings from './components/MirrorCdkSettings.vue'
 import { CloudDownloadOutlined, DownloadOutlined, SyncOutlined } from '@ant-design/icons-vue'
@@ -11,8 +11,12 @@ import SectionCard from '@/components/ui/SectionCard.vue'
 import SettingRow from '@/components/ui/SettingRow.vue'
 import StatusChip from '@/components/ui/StatusChip.vue'
 import SelectableOptionCard from '@/components/SelectableOptionCard.vue'
-import { formatPauseUntil, getPauseDisabledDate, isUpdatePaused } from '@/composables/updatePause'
-import { formatConfigDate, serializeConfigTime } from '@/utils/configDateTime'
+import {
+  formatPauseUntil,
+  getPauseDisabledDate,
+  isUpdatePaused,
+} from '@/shared/composables/updatePause'
+import { formatConfigDate, serializeConfigTime } from '@/shared/utils/configDateTime'
 
 const { t } = useI18n()
 const checkingUpdate = ref(false)

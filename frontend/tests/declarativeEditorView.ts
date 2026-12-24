@@ -7,8 +7,8 @@ import {
   RouterView,
 } from 'vue-router'
 import { VueQueryPlugin, type QueryClient } from '@tanstack/vue-query'
-import { genericEditorRoutes } from '@/router/scriptEditorRoutes'
-import { registerEditorNavigation, routeViewKey } from '@/router/editorNavigation'
+import { genericEditorRoutes } from '@/app/router/scriptEditorRoutes'
+import { registerEditorNavigation, routeViewKey } from '@/app/router/editorNavigation'
 import { fire, testView } from './vueRenderer'
 
 /** 走真实路由、表单和锁，AntD 控件在 Node 渲染器中保留插槽和事件。 */

@@ -2,8 +2,8 @@ import { computed, onScopeDispose, ref } from 'vue'
 import { message } from 'ant-design-vue'
 import { useI18n } from 'vue-i18n'
 import type { PluginCatalogDocument } from '@/api'
-import { connectionState, onConnected } from '@/services/websocket/connection'
-import { apiErrorMessage } from '@/utils/apiResult'
+import { connectionState, onConnected } from '@/shared/services/websocket/connection'
+import { apiErrorMessage } from '@/shared/utils/apiResult'
 import type {
   PluginBatchSelection,
   PluginBatchSnapshot,

@@ -2,13 +2,13 @@
 import { expect, it, vi } from 'vite-plus/test'
 import { defineComponent, h, ref } from 'vue'
 import { message } from 'ant-design-vue'
-import { saveConfig } from '@/utils/config'
+import { saveConfig } from '@/shared/utils/config'
 import { testView, fire } from '../../../tests/vueRenderer'
 import DesktopSessionSettings from './DesktopSessionSettings.vue'
 
 vi.mock('vue-i18n', () => ({ useI18n: () => ({ t: (key: string) => key }) }))
 vi.mock('ant-design-vue', () => ({ message: { error: vi.fn(), info: vi.fn(), success: vi.fn() } }))
-vi.mock('@/utils/config', () => ({ getConfig: async () => ({}), saveConfig: vi.fn() }))
+vi.mock('@/shared/utils/config', () => ({ getConfig: async () => ({}), saveConfig: vi.fn() }))
 vi.mock('@/components/ui/SettingRow.vue', () => ({
   default: defineComponent(
     (_, { slots }) =>

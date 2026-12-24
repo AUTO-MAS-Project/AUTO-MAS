@@ -2,7 +2,7 @@
 import { computed } from 'vue'
 import './declarativeGrid.css'
 import { configurationFieldSpan } from './declarativeLayout'
-import type { DeclarativeHint } from '@/composables/useDeclarativeOptions'
+import type { DeclarativeHint } from '@/shared/composables/useDeclarativeOptions'
 const ACCOUNT_SCRIPT_HOOK_FIELDS = new Set([
   'if_script_before_task',
   'script_before_task',

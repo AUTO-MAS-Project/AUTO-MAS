@@ -177,10 +177,10 @@
 import { computed, onUnmounted, ref, watch } from 'vue'
 import { message } from 'ant-design-vue'
 import { SectionCard } from '@/components/ui'
-import { useConfirm } from '@/composables/useConfirm'
-import { useUpdateChecker, useUpdateModal } from '@/composables/useUpdateChecker'
-import { useUpdateDownload } from '@/composables/useUpdateDownload'
-import { useUpdateDownloadDevtools } from '@/composables/updateDownloadDevtools'
+import { useConfirm } from '@/shared/composables/useConfirm'
+import { useUpdateChecker, useUpdateModal } from '@/shared/composables/useUpdateChecker'
+import { useUpdateDownload } from '@/shared/composables/useUpdateDownload'
+import { useUpdateDownloadDevtools } from '@/shared/composables/updateDownloadDevtools'
 
 type SimulatedSource = 'GitHub' | 'CNB' | 'MirrorChyan' | 'AutoSite'
 

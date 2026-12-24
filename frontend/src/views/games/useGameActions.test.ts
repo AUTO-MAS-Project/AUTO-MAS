@@ -4,12 +4,12 @@ import { defineComponent } from 'vue'
 import { createI18n } from 'vue-i18n'
 import { QueryClient, VueQueryPlugin } from '@tanstack/vue-query'
 import { BackgroundTaskState, PluginState, Service, TriggerUiState } from '@/api'
-import * as requests from '@/utils/pluginUiRequests'
+import * as requests from '@/shared/utils/pluginUiRequests'
 import { testView } from '../../../tests/vueRenderer'
 import { useGameActions } from './useGameActions'
 
-vi.mock('@/services/configUiSync', () => ({ useConfigQuery: () => ({}) }))
-vi.mock('@/composables/usePluginScriptTypes', () => ({
+vi.mock('@/shared/services/configUiSync', () => ({ useConfigQuery: () => ({}) }))
+vi.mock('@/shared/composables/usePluginScriptTypes', () => ({
   usePluginRegistry: () => ({
     data: {
       value: {

@@ -5,11 +5,11 @@ import { message } from 'ant-design-vue'
 import type { Dayjs } from 'dayjs'
 import type { ComponentHint, QueueConfig_Cycle, QueueUpdateIn } from '@/api'
 import { SectionCard } from '@/components/ui'
-import { triggerBusy, waitForBackgroundTask } from '@/services/backgroundTasks'
-import { useSaveQueue } from '@/composables/useSaveQueue'
-import { queueApi } from '@/composables/useQueueApi'
-import { displayUtcOffset } from '@/utils/hostTime'
-import { parseConfigTime, serializeConfigTime } from '@/utils/configDateTime'
+import { triggerBusy, waitForBackgroundTask } from '@/shared/services/backgroundTasks'
+import { useSaveQueue } from '@/shared/composables/useSaveQueue'
+import { queueApi } from '@/shared/composables/useQueueApi'
+import { displayUtcOffset } from '@/shared/utils/hostTime'
+import { parseConfigTime, serializeConfigTime } from '@/shared/utils/configDateTime'
 
 const props = defineProps<{
   queueId: string

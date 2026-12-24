@@ -26,7 +26,7 @@
 import { ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { AppModal } from '@/components/ui'
-import { useScriptApi } from '@/composables/useScriptApi'
+import { useScriptApi } from '@/shared/composables/useScriptApi'
 const { t } = useI18n()
 // 通用脚本计划表仅供 General 使用
 const UNIVERSAL_PLAN_SCRIPT_TYPE = 'General'

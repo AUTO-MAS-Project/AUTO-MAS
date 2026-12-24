@@ -2,13 +2,13 @@
 import { useI18n } from 'vue-i18n'
 import { computed } from 'vue'
 import { QuestionCircleOutlined, ReloadOutlined } from '@ant-design/icons-vue'
-import { useLogHighlight } from '@/composables/useLogHighlight'
+import { useLogHighlight } from '@/shared/composables/useLogHighlight'
 import {
   downloadFields,
   downloadFamilies,
   downloadColorKey,
   type DownloadField,
-} from '@/composables/useDownloadLogStyle'
+} from '@/shared/composables/useDownloadLogStyle'
 
 const { t } = useI18n()
 const props = defineProps<{ editingTheme: 'light' | 'dark' }>()

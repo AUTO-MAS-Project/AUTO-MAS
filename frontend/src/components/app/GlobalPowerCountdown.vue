@@ -45,7 +45,7 @@
 import { useI18n } from 'vue-i18n'
 import { computed, ref, watch } from 'vue'
 import AppModal from '@/components/ui/AppModal.vue'
-import { useAppLifecycle } from '@/composables/useAppLifecycle'
+import { useAppLifecycle } from '@/shared/composables/useAppLifecycle'
 
 const { t } = useI18n()
 const logger = window.electronAPI.getLogger('全局电源倒计时')

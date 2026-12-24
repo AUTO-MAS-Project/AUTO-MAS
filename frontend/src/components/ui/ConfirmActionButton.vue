@@ -2,7 +2,7 @@
 import { computed, ref, type CSSProperties } from 'vue'
 import { Modal, type ButtonProps } from 'ant-design-vue'
 import { useI18n } from 'vue-i18n'
-import { useConfirm, type ConfirmTone } from '@/composables/useConfirm'
+import { useConfirm, type ConfirmTone } from '@/shared/composables/useConfirm'
 
 /**
  * 统一确认操作按钮。

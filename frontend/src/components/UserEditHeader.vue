@@ -80,7 +80,7 @@ import { computed } from 'vue'
 import { useRoute, useRouter, type RouteLocationRaw } from 'vue-router'
 import { ArrowLeftOutlined, SettingOutlined } from '@ant-design/icons-vue'
 import OpenUserConfigFolderButton from '@/components/OpenUserConfigFolderButton.vue'
-import { scriptEditorAccountReturnState } from '@/router/scriptEditorRoutes'
+import { scriptEditorAccountReturnState } from '@/app/router/scriptEditorRoutes'
 
 const { t } = useI18n()
 const route = useRoute()

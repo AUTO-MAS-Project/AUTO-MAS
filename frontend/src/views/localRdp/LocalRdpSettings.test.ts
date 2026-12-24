@@ -10,7 +10,7 @@ import LocalRdpSettings from './LocalRdpSettings.vue'
 vi.mock('ant-design-vue', () => ({
   message: { error: vi.fn(), success: vi.fn(), warning: vi.fn() },
 }))
-vi.mock('@/utils/config', () => ({
+vi.mock('@/shared/utils/config', () => ({
   getConfig: vi.fn(async () => ({})),
   saveConfig: vi.fn(async () => undefined),
 }))

@@ -2,7 +2,7 @@ import { ref } from 'vue'
 import { translate as t } from '@/i18n'
 import { Service } from '@/api/services/Service'
 import type { HomeOverviewResponse, ProxyInfo, ResourceItem } from '@/types/home'
-import { requestApi } from '@/utils/apiResult'
+import { requestApi } from '@/shared/utils/apiResult'
 
 const logger = window.electronAPI.getLogger('首页')
 

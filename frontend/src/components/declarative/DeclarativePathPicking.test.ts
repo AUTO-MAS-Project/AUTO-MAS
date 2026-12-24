@@ -4,7 +4,7 @@ import { defineComponent, h, nextTick, reactive } from 'vue'
 import { createI18n } from 'vue-i18n'
 import { PathKind } from '@/api/models/PathKind'
 import ScriptHooksFields from '@/components/blocks/internal/ScriptHooksFields.vue'
-import type { DeclarativeHint } from '@/composables/useDeclarativeOptions'
+import type { DeclarativeHint } from '@/shared/composables/useDeclarativeOptions'
 import { fire, testView } from '../../../tests/vueRenderer'
 import DeclarativeField from './DeclarativeField.vue'
 

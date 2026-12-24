@@ -37,8 +37,8 @@ import { computed } from 'vue'
 import { AppModal } from '@/components/ui'
 import ChangelogView from '@/components/ChangelogView.vue'
 import UpdateDownloadModal from './UpdateDownloadModal.vue'
-import { useUpdateDownload } from '@/composables/useUpdateDownload'
-import type { ChangelogData } from '@/utils/changelog'
+import { useUpdateDownload } from '@/shared/composables/useUpdateDownload'
+import type { ChangelogData } from '@/shared/utils/changelog'
 
 const { t } = useI18n()
 const logger = window.electronAPI.getLogger('更新模态框')

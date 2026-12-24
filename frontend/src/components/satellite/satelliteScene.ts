@@ -1,5 +1,5 @@
 import * as THREE from 'three'
-import type { SatelliteModuleStatus } from '@/composables/useSatelliteStatus'
+import type { SatelliteModuleStatus } from '@/shared/composables/useSatelliteStatus'
 
 import { loadSceneImages } from './iconLoader'
 import type { RainbowIcon } from './centerRainbow'

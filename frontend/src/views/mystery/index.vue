@@ -3,9 +3,9 @@ import { computed, onMounted, reactive, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { message } from 'ant-design-vue'
 import { ArrowLeftOutlined, LockOutlined } from '@ant-design/icons-vue'
-import { navigateTo } from '@/router'
+import { navigateTo } from '@/app/router'
 import { AppPage, PageHeader, SectionCard } from '@/components/ui'
-import { useMysteryStore } from '@/stores/mystery'
+import { useMysteryStore } from '@/app/stores/mystery'
 import BilibiliAgreement from './BilibiliAgreement.vue'
 
 const { t } = useI18n()

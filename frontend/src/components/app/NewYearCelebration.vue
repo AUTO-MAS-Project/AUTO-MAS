@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { ref, useTemplateRef, watch } from 'vue'
 import { usePreferredReducedMotion } from '@vueuse/core'
-import { usePerformanceStore } from '@/stores/performance'
+import { usePerformanceStore } from '@/app/stores/performance'
 
 const STORAGE_KEY = 'auto-mas:new-year:last-played-year'
 const FIRST_CELEBRATION_YEAR = 2027

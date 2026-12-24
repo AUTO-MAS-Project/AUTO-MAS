@@ -2,7 +2,7 @@ import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { message } from 'ant-design-vue'
 import QRCode from 'qrcode'
-import { beginAnalyticsOperation } from '@/utils/analytics'
+import { beginAnalyticsOperation } from '@/shared/utils/analytics'
 import type { AnalyticsEventProps } from '@/types/analytics'
 import {
   QqService,

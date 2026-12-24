@@ -8,7 +8,7 @@ import {
   RollbackOutlined,
 } from '@ant-design/icons-vue'
 import { useI18n } from 'vue-i18n'
-import { useAppearanceTryOnStore } from '@/stores/appearanceTryOn'
+import { useAppearanceTryOnStore } from '@/app/stores/appearanceTryOn'
 
 defineOptions({ name: 'AppearanceTryOnDock' })
 

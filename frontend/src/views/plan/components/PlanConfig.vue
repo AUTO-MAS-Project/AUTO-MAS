@@ -85,7 +85,7 @@ import {
   PLAN_ROTATE_DAYS_MIN,
   clampRotateDays,
   type PlanMode,
-} from '@/utils/planDays'
+} from '@/shared/utils/planDays'
 
 const { t } = useI18n()
 

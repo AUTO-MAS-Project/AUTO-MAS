@@ -1,6 +1,6 @@
-import { subscribe, unsubscribe } from '@/services/websocket/subscriptions'
-import { WS_ID_PLUGIN, WS_PLUGIN_EVENT } from '@/services/websocket/types'
-import type { ConfigOperation } from '@/composables/scriptConfig'
+import { subscribe, unsubscribe } from '@/shared/services/websocket/subscriptions'
+import { WS_ID_PLUGIN, WS_PLUGIN_EVENT } from '@/shared/services/websocket/types'
+import type { ConfigOperation } from '@/shared/composables/scriptConfig'
 import {
   computed,
   getCurrentScope,
@@ -13,21 +13,21 @@ import {
   type ComputedRef,
 } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { adapterUpdateOutcome } from '@/utils/adapterAnalytics'
+import { adapterUpdateOutcome } from '@/shared/utils/adapterAnalytics'
 import {
   analyticsScriptType,
   beginAnalyticsOperation,
   getAnalyticsScriptType,
-} from '@/utils/analytics'
-import { apiOutcome } from '@/utils/featureAnalytics'
-import { useConfirm } from '@/composables/useConfirm'
+} from '@/shared/utils/analytics'
+import { apiOutcome } from '@/shared/utils/featureAnalytics'
+import { useConfirm } from '@/shared/composables/useConfirm'
 import { registerPanelWriter, type EnqueuePanelWrite } from './panelWriter'
 import { createDeclarativeI18n } from '@/components/declarative/declarativeI18n'
 import { i18nRevision } from '@/i18n'
-import { isBrowserDevelopment } from '@/utils/environment'
+import { isBrowserDevelopment } from '@/shared/utils/environment'
 import { OpenAPI, TriggerUiState, type ComponentHint, type FrontendSurfaceMount } from '@/api'
-import { sameValue, type SettingsValues } from '@/composables/usePluginSettingsDraft'
-import { openExternalUrl } from '@/utils/openExternal'
+import { sameValue, type SettingsValues } from '@/shared/composables/usePluginSettingsDraft'
+import { openExternalUrl } from '@/shared/utils/openExternal'
 import { acquirePluginStyles, loadPluginPanelComponent } from '@/host/hostRuntime'
 
 export interface PluginUiTarget {

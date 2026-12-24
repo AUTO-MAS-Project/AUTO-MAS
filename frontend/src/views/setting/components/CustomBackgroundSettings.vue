@@ -3,8 +3,11 @@ import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { DeleteOutlined, PictureOutlined, UploadOutlined } from '@ant-design/icons-vue'
 import { message } from 'ant-design-vue'
-import { useTheme } from '@/composables/useTheme'
-import { CUSTOM_BACKGROUND_MAX_BYTES, hasCustomBackgroundExtension } from '@/utils/customBackground'
+import { useTheme } from '@/shared/composables/useTheme'
+import {
+  CUSTOM_BACKGROUND_MAX_BYTES,
+  hasCustomBackgroundExtension,
+} from '@/shared/utils/customBackground'
 import SectionCard from '@/components/ui/SectionCard.vue'
 import SettingRow from '@/components/ui/SettingRow.vue'
 import { createCustomSurfaceOpacityControl } from './customSurfaceOpacityControl'

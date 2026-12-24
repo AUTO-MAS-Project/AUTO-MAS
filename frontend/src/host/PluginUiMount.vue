@@ -7,9 +7,13 @@ import {
   type PluginUiTarget,
   type WheelMount,
 } from '@/host/usePluginUiRuntime'
-import { connectionState, onConnected, onDisconnected } from '@/services/websocket/connection'
-import { subscribe, unsubscribe } from '@/services/websocket/subscriptions'
-import { WS_ID_PLUGIN, WS_PLUGIN_CAPABILITIES_UPDATED } from '@/services/websocket/types'
+import {
+  connectionState,
+  onConnected,
+  onDisconnected,
+} from '@/shared/services/websocket/connection'
+import { subscribe, unsubscribe } from '@/shared/services/websocket/subscriptions'
+import { WS_ID_PLUGIN, WS_PLUGIN_CAPABILITIES_UPDATED } from '@/shared/services/websocket/types'
 
 const props = defineProps<{
   mount: WheelMount

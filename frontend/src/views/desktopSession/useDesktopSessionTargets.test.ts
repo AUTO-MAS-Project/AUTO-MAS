@@ -1,16 +1,19 @@
 import { afterEach, describe, expect, it, vi } from 'vite-plus/test'
 import { effectScope, nextTick, reactive } from 'vue'
 import { PowerSignal, type GlobalConfig } from '@/api'
-import type { TaskTargetSnapshot } from '@/composables/useTaskOptions'
-import type { FrontendConfig } from '@/utils/config'
+import type { TaskTargetSnapshot } from '@/shared/composables/useTaskOptions'
+import type { FrontendConfig } from '@/shared/utils/config'
 
 const mocks = vi.hoisted(() => ({
   snapshot: vi.fn(),
   getConfig: vi.fn(),
   saveConfig: vi.fn(),
 }))
-vi.mock('@/composables/useTaskOptions', () => ({ fetchTaskTargetSnapshot: mocks.snapshot }))
-vi.mock('@/utils/config', () => ({ getConfig: mocks.getConfig, saveConfig: mocks.saveConfig }))
+vi.mock('@/shared/composables/useTaskOptions', () => ({ fetchTaskTargetSnapshot: mocks.snapshot }))
+vi.mock('@/shared/utils/config', () => ({
+  getConfig: mocks.getConfig,
+  saveConfig: mocks.saveConfig,
+}))
 import { useDesktopSessionTargets } from './useDesktopSessionTargets'
 
 const id = (n: number) => `00000000-0000-4000-8000-${n.toString().padStart(12, '0')}`

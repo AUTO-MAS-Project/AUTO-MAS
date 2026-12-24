@@ -2,7 +2,7 @@ import { translate as t } from '@/i18n'
 import { ref } from 'vue'
 import { message } from 'ant-design-vue'
 import { Service } from '@/api/services/Service'
-import { useAudioPlayer } from '@/composables/useAudioPlayer'
+import { useAudioPlayer } from '@/shared/composables/useAudioPlayer'
 
 export const useHomeNotice = () => {
   const logger = window.electronAPI.getLogger('首页')

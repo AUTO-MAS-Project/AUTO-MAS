@@ -3,11 +3,11 @@ import { useI18n } from 'vue-i18n'
 import { CloudDownloadOutlined, CodeOutlined } from '@ant-design/icons-vue'
 import { message } from 'ant-design-vue'
 import { ref } from 'vue'
-import { useLogExport } from '@/composables/useLogExport'
+import { useLogExport } from '@/shared/composables/useLogExport'
 import SectionCard from '@/components/ui/SectionCard.vue'
 import SettingRow from '@/components/ui/SettingRow.vue'
 import UpgradeBackupSettings from './components/UpgradeBackupSettings.vue'
-import { isRemoteWeb } from '@/utils/environment'
+import { isRemoteWeb } from '@/shared/utils/environment'
 const { t } = useI18n()
 
 const { openDevTools } = defineProps<{

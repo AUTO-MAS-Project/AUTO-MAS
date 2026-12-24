@@ -5,14 +5,14 @@ import { useI18n } from 'vue-i18n'
 import { Modal, message, type FormInstance, type TableColumnsType } from 'ant-design-vue'
 import { DeleteOutlined, DownOutlined, UpOutlined } from '@ant-design/icons-vue'
 import { AppModal } from '@/components/ui'
-import { useConfirm } from '@/composables/useConfirm'
+import { useConfirm } from '@/shared/composables/useConfirm'
 import {
   DEFAULT_TRAY_ITEMS,
   TRAY_ACTION_OPTIONS,
   type TrayAction,
   type TrayMenuItem,
 } from '@/types/tray'
-import { useTrayMenuTasks } from '@/composables/useTrayMenuTasks'
+import { useTrayMenuTasks } from '@/shared/composables/useTrayMenuTasks'
 
 const props = defineProps<{ savedItems: TrayMenuItem[] }>()
 const emit = defineEmits<{ saved: [items: TrayMenuItem[]]; close: [] }>()

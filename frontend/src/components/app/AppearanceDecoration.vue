@@ -9,7 +9,7 @@
 </template>
 
 <script setup lang="ts">
-import { useTheme } from '@/composables/useTheme'
+import { useTheme } from '@/shared/composables/useTheme'
 
 const { activeAppearance, customBackgroundUrl } = useTheme()
 </script>

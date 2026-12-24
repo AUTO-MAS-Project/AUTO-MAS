@@ -3,14 +3,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test'
 import { defineComponent, h, nextTick } from 'vue'
 import type { Dayjs } from 'dayjs'
 import { testView } from '../../../../tests/vueRenderer'
-import { setHostUtcOffset } from '@/utils/hostTime'
+import { setHostUtcOffset } from '@/shared/utils/hostTime'
 import TimeSetManager from './TimeSetManager.vue'
 
 const api = vi.hoisted(() => ({ updateTimeSet: vi.fn() }))
-vi.mock('@/composables/useTimeSetApi', () => ({
+vi.mock('@/shared/composables/useTimeSetApi', () => ({
   Service: { updateTimeSetApiQueueTimeUpdatePost: api.updateTimeSet },
 }))
-vi.mock('@/utils/environment', () => ({ isRemoteWeb: true }))
+vi.mock('@/shared/utils/environment', () => ({ isRemoteWeb: true }))
 vi.mock('vue-i18n', () => ({ useI18n: () => ({ t: (key: string) => key }) }))
 vi.mock('ant-design-vue', () => ({
   message: { success: vi.fn(), error: vi.fn(), warning: vi.fn() },

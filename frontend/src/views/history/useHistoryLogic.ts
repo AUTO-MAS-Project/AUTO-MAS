@@ -1,5 +1,5 @@
-import { analyticsCountBucket } from '@/utils/analytics'
-import { apiOutcome, observeFeature } from '@/utils/featureAnalytics'
+import { analyticsCountBucket } from '@/shared/utils/analytics'
+import { apiOutcome, observeFeature } from '@/shared/utils/featureAnalytics'
 import {
   type HistoryBucket,
   type HistoryDetail,
@@ -10,9 +10,9 @@ import {
 } from '@/api'
 import { useI18n } from 'vue-i18n'
 import { Service } from '@/api/services/Service'
-import { useLogHighlight } from '@/composables/useLogHighlight'
+import { useLogHighlight } from '@/shared/composables/useLogHighlight'
 import { message } from 'ant-design-vue'
-import { hostNow } from '@/utils/hostTime'
+import { hostNow } from '@/shared/utils/hostTime'
 import { computed, onMounted, onUnmounted, reactive, ref } from 'vue'
 
 const logger = window.electronAPI.getLogger('历史记录')
@@ -184,7 +184,7 @@ export function useHistoryLogic() {
           .map(([date, users]) => ({ date, users }))
           .sort((a, b) => b.date.localeCompare(a.date))
 
-        const { useAudioPlayer } = await import('@/composables/useAudioPlayer')
+        const { useAudioPlayer } = await import('@/shared/composables/useAudioPlayer')
         const { playSound } = useAudioPlayer()
         // 提示不等音频：播放前还要查设置、探文件，用户只关心结果已经出来了
         void playSound('history_query')

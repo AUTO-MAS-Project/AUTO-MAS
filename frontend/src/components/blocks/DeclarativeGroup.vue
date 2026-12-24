@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, inject, reactive } from 'vue'
 import { DeclarativeForm } from '@/components/declarative'
-import type { DeclarativeHint } from '@/composables/useDeclarativeOptions'
+import type { DeclarativeHint } from '@/shared/composables/useDeclarativeOptions'
 import type { PluginPanelContext } from '@/host/usePluginUiRuntime'
 import { commitAccountFieldKey, saveBlockField } from './internal/saveBlockField'
 

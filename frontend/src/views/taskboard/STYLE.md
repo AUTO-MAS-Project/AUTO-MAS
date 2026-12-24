@@ -10,7 +10,7 @@
 
 ## 2. Token 契约
 
-全部变量在 `src/styles/taskboardTokens.css` 的 `:root` 声明一次，由 `main.ts` 引入；子组件只消费并保留 fallback。任何组件不得再硬编码这些值。
+全部变量在 `src/shared/styles/taskboardTokens.css` 的 `:root` 声明一次，由 `main.ts` 引入；子组件只消费并保留 fallback。任何组件不得再硬编码这些值。
 
 ```css
 :root {

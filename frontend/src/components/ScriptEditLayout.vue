@@ -5,8 +5,8 @@ import GameBindingFields from '@/components/blocks/internal/GameBindingFields.vu
 import ScriptEditHeader from '@/components/ScriptEditHeader.vue'
 import { ConfigEditShell } from '@/components/ui'
 import type { ScriptType } from '@/types/script'
-import { SCRIPT_LOGOS } from '@/utils/scriptLogos'
-import { SCRIPT_METADATA } from '@/utils/scriptMetadata'
+import { SCRIPT_LOGOS } from '@/shared/utils/scriptLogos'
+import { SCRIPT_METADATA } from '@/shared/utils/scriptMetadata'
 
 interface EditForm {
   model: Record<string, any>

@@ -1,10 +1,10 @@
-import { beginAnalyticsOperation } from '@/utils/analytics'
+import { beginAnalyticsOperation } from '@/shared/utils/analytics'
 import type { AnalyticsEventProps } from '@/types/analytics'
 import { useI18n } from 'vue-i18n'
 import { computed, onScopeDispose, ref } from 'vue'
-import { getConfig, saveConfig } from '@/utils/config'
-import { useScriptApi } from '@/composables/useScriptApi'
-import { onConnected } from '@/services/websocket/connection'
+import { getConfig, saveConfig } from '@/shared/utils/config'
+import { useScriptApi } from '@/shared/composables/useScriptApi'
+import { onConnected } from '@/shared/services/websocket/connection'
 import type { HomeLayoutConfig, HomeModuleDescriptor, HomeModuleKey } from '@/types/home'
 import {
   HOME_ACTIVITY_CAROUSEL_KEY,

@@ -68,12 +68,12 @@ import { computed, onUnmounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { message } from 'ant-design-vue'
 import { type UniversalPlanConfig } from '@/api'
-import { useNativeGuiSession } from '@/composables/useNativeGuiSession'
-import { useScriptApi } from '@/composables/useScriptApi'
-import { readUniversalPlanState } from '@/composables/usePlanApi'
-import { useScriptConfigLock } from '@/composables/useScriptConfigLock'
-import { planDayKeys, planColumnGroup, planDayLabel, type PlanMode } from '@/utils/planDays'
-import type { PlanChangeHandler } from '@/utils/planTypeRegistry'
+import { useNativeGuiSession } from '@/shared/composables/useNativeGuiSession'
+import { useScriptApi } from '@/shared/composables/useScriptApi'
+import { readUniversalPlanState } from '@/shared/composables/usePlanApi'
+import { useScriptConfigLock } from '@/shared/composables/useScriptConfigLock'
+import { planDayKeys, planColumnGroup, planDayLabel, type PlanMode } from '@/shared/utils/planDays'
+import type { PlanChangeHandler } from '@/shared/utils/planTypeRegistry'
 
 const props = defineProps<{
   tableData: UniversalPlanConfig

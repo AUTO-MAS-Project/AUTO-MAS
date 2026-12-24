@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import type { WSTaskPrefetchData } from '@/services/websocket/types'
-import { getDownloadParts } from '@/composables/useDownloadLogStyle'
+import type { WSTaskPrefetchData } from '@/shared/services/websocket/types'
+import { getDownloadParts } from '@/shared/composables/useDownloadLogStyle'
 
 const props = defineProps<{ data?: WSTaskPrefetchData | null }>()
 const parts = computed(() => getDownloadParts(props.data))

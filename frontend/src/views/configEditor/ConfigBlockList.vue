@@ -8,7 +8,7 @@ import PluginUiMount from '@/host/PluginUiMount.vue'
 
 import ScriptHooksFields from '@/components/blocks/internal/ScriptHooksFields.vue'
 import WebhookManager from '@/components/blocks/internal/WebhookManager.vue'
-import { compatibleWheel } from '@/utils/pluginScriptTypes'
+import { compatibleWheel } from '@/shared/utils/pluginScriptTypes'
 import type { useDeclarativeConfigEditor } from './useDeclarativeConfigEditor'
 
 const SCRIPT_HOOK_FIELDS = new Set([

@@ -88,12 +88,12 @@ vi.mock('@/views/pluginCenter/usePluginCenter', () => ({
     },
   }),
 }))
-vi.mock('@/composables/useAppLifecycle', () => ({
+vi.mock('@/shared/composables/useAppLifecycle', () => ({
   beginIntentionalBackendRestart: vi.fn(),
   endIntentionalBackendRestart: vi.fn(),
 }))
-vi.mock('@/composables/useConfirm', () => ({ useConfirm: () => ({ confirm: vi.fn() }) }))
-vi.mock('@/composables/useUpdateDownload', () => ({
+vi.mock('@/shared/composables/useConfirm', () => ({ useConfirm: () => ({ confirm: vi.fn() }) }))
+vi.mock('@/shared/composables/useUpdateDownload', () => ({
   useUpdateDownload: () => ({
     status: ref('failed'),
     modalVisible: ref(true),

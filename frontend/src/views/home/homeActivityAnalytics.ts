@@ -1,6 +1,9 @@
-import { beginAnalyticsOperation } from '@/utils/analytics'
+import { beginAnalyticsOperation } from '@/shared/utils/analytics'
 import type { AnalyticsEventProps } from '@/types/analytics'
-import type { ActivityLoadState, HomeActivitySource } from './useHomeActivitySource'
+import type {
+  ActivityLoadState,
+  HomeActivitySource,
+} from '@/features/activity/useHomeActivitySource'
 
 type Props = AnalyticsEventProps['home_activity_load_finished']
 const knownSources = new Set([

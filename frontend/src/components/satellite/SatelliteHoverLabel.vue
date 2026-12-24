@@ -8,7 +8,7 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
-import type { SatelliteModuleStatus } from '@/composables/useSatelliteStatus'
+import type { SatelliteModuleStatus } from '@/shared/composables/useSatelliteStatus'
 import type { ScreenPoint } from './satelliteScene'
 
 /** 悬停在卫星上时的标签：脚本名（通用 MFW 是项目名），带上配置排期与最近历史结果 */

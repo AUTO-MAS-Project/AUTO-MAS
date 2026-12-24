@@ -84,15 +84,15 @@ import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { message } from 'ant-design-vue'
 import { CheckSquareFilled } from '@ant-design/icons-vue'
-import { useTaskboardStateStore } from '@/stores/taskboardState'
+import { useTaskboardStateStore } from '@/app/stores/taskboardState'
 import type {
   TaskboardGameOption,
   TaskboardVersionStoryGroup,
   TaskboardVersionStoryNode,
   TaskboardVersionStoryRecord,
 } from '@/types/taskboard'
-import { beijingNowText, parseActivityTime } from '@/utils/activityTime'
-import { safeCoverUrl } from '@/utils/safeUrl'
+import { beijingNowText, parseActivityTime } from '@/shared/utils/activityTime'
+import { safeCoverUrl } from '@/shared/utils/safeUrl'
 import VersionStoryTimeline from './VersionStoryTimeline.vue'
 
 interface Props {

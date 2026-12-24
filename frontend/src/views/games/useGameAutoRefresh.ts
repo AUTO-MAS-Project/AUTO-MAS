@@ -1,8 +1,8 @@
 import { computed, onActivated, onDeactivated, ref, watch, type Ref } from 'vue'
 import { useDocumentVisibility, useIntervalFn } from '@vueuse/core'
-import { useGameTriggers } from '@/composables/useGameTriggers'
-import { triggerBusy } from '@/services/backgroundTasks'
-import { refreshIdleGame } from '@/services/gameOperations'
+import { useGameTriggers } from '@/shared/composables/useGameTriggers'
+import { triggerBusy } from '@/shared/services/backgroundTasks'
+import { refreshIdleGame } from '@/shared/services/gameOperations'
 import { gameActionHint, gameDevices, type GameRow } from '@/types/games'
 import { buildTargetOperationsMap, isTargetInUse } from './gamePresentation'
 

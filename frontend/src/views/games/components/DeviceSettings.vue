@@ -58,7 +58,7 @@ import DeclarativeForm from '@/components/declarative/DeclarativeForm.vue'
 import { gameActionHint, type GameRow, type GameDeviceRow } from '@/types/games'
 import { useGameConfigForm } from '../useGameConfigForm'
 import { useGameActionText } from '../useGameActionText'
-import { checkedGameResponse, useGamesApi } from '@/composables/useGamesApi'
+import { checkedGameResponse, useGamesApi } from '@/shared/composables/useGamesApi'
 
 const props = defineProps<{
   open: boolean

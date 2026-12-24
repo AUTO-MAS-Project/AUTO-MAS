@@ -72,7 +72,7 @@ import { useI18n } from 'vue-i18n'
 import { message } from 'ant-design-vue'
 import { EditOutlined } from '@ant-design/icons-vue'
 import GamePickerModal from './GamePickerModal.vue'
-import { useTaskboardStateStore } from '@/stores/taskboardState'
+import { useTaskboardStateStore } from '@/app/stores/taskboardState'
 import type { TaskboardGameOption } from '@/types/taskboard'
 
 interface Props {

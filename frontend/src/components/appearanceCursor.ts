@@ -1,4 +1,4 @@
-import { INLINE_STYLE_VALUE_MAX } from '@/composables/appearanceBackground'
+import { INLINE_STYLE_VALUE_MAX } from '@/shared/composables/appearanceBackground'
 import type { AppearanceCursor, AppearanceCursorKey } from '@/types/appearance'
 
 const CURSOR_FALLBACKS: Record<AppearanceCursorKey, string> = {

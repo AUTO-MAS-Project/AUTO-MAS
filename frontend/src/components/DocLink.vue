@@ -16,9 +16,9 @@
 import { useI18n } from 'vue-i18n'
 import { computed } from 'vue'
 import { BookOutlined } from '@ant-design/icons-vue'
-import { localizeDocUrl, openExternalUrl, openHelpLink } from '@/utils/openExternal'
+import { localizeDocUrl, openExternalUrl, openHelpLink } from '@/shared/utils/openExternal'
 import type { AnalyticsEventProps } from '@/types/analytics'
-import { useLocale } from '@/composables/useLocale'
+import { useLocale } from '@/shared/composables/useLocale'
 import { useRoute } from 'vue-router'
 
 const props = defineProps<{

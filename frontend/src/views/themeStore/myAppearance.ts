@@ -2,7 +2,7 @@ import type {
   AppearanceCoverMode,
   AppearanceUploadRecord,
   MyAppearanceItem,
-} from '@/composables/useShareApi'
+} from '@/shared/composables/useShareApi'
 import type { OnlineAppearanceItem } from '@/types/appearance'
 
 /** 「我的主题」卡片上的状态：一个外观同一时刻只显示一个主状态。 */

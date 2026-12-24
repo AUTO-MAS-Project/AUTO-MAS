@@ -13,7 +13,7 @@ import OperationProgress from '@/components/app/OperationProgress.vue'
 import { batchFailureReport, failureKind, isPreviewFailure } from '@/components/app/pluginFailure'
 import { usePluginCenter } from '../usePluginCenter'
 import PluginConflictPanel from '@/components/app/PluginConflictPanel.vue'
-import { navigateTo } from '@/router'
+import { navigateTo } from '@/app/router'
 import type { PluginBatchController } from '../usePluginBatch'
 import PluginBatchReview from './PluginBatchReview.vue'
 

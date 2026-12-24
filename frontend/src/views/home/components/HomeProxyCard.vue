@@ -49,7 +49,7 @@
 <script setup lang="ts">
 import { useI18n } from 'vue-i18n'
 import { UserOutlined } from '@ant-design/icons-vue'
-import { formatHistoryDateTime } from '@/utils/dateDisplay'
+import { formatHistoryDateTime } from '@/shared/utils/dateDisplay'
 import type { ProxyInfo } from '@/types/home'
 
 defineOptions({

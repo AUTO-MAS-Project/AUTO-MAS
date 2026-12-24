@@ -4,7 +4,7 @@ import { defineComponent, h, nextTick, shallowRef, type Component, type PropType
 import { createI18n } from 'vue-i18n'
 import { QueryClient, VueQueryPlugin } from '@tanstack/vue-query'
 import { OpenAPI, TriggerUiState } from '@/api'
-import { useSaveQueue } from '@/composables/useSaveQueue'
+import { useSaveQueue } from '@/shared/composables/useSaveQueue'
 import BasicInfoBlock from '@/components/blocks/BasicInfoBlock.vue'
 import type {
   PluginPanelContext,
@@ -36,12 +36,12 @@ const analytics = vi.hoisted(() => {
     beginAnalyticsOperation: vi.fn(() => ({ finish })),
   }
 })
-vi.mock('@/services/websocket/connection', () => ({
+vi.mock('@/shared/services/websocket/connection', () => ({
   connectionState: () => ({ value: 'open' }),
   onConnected: () => () => {},
   onDisconnected: socket.disconnected,
 }))
-vi.mock('@/services/websocket/subscriptions', () => ({
+vi.mock('@/shared/services/websocket/subscriptions', () => ({
   subscribe: socket.capabilities,
   unsubscribe: socket.unsubscribe,
 }))
@@ -52,10 +52,10 @@ vi.mock('@/host/hostRuntime', () => ({
 // 宿主整块组件依赖 Electron，挂载探针只使用插件上下文。
 vi.mock('@/components/blocks', () => ({}))
 const confirm = vi.hoisted(() => vi.fn())
-vi.mock('@/composables/useConfirm', () => ({ useConfirm: () => ({ confirm }) }))
+vi.mock('@/shared/composables/useConfirm', () => ({ useConfirm: () => ({ confirm }) }))
 
-vi.mock('@/utils/analytics', async importOriginal => ({
-  ...(await importOriginal<typeof import('@/utils/analytics')>()),
+vi.mock('@/shared/utils/analytics', async importOriginal => ({
+  ...(await importOriginal<typeof import('@/shared/utils/analytics')>()),
   beginAnalyticsOperation: analytics.beginAnalyticsOperation,
 }))
 

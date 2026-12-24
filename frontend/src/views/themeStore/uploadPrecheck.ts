@@ -1,4 +1,4 @@
-import type { AppearanceCoverMode } from '@/composables/useShareApi'
+import type { AppearanceCoverMode } from '@/shared/composables/useShareApi'
 import type { AppearancePrecheckInfo, ImageDimensions } from '@/types/appearance'
 import type { AppearanceCategory } from '@/types/mascotPack'
 import type { InheritCoverState } from './myAppearance'

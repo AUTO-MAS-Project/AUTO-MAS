@@ -3,8 +3,8 @@ import { actionEditable, actionVisible } from './pluginCenterModel'
 import { batchUpdateState, showsUpdateButton } from './updates/updatesModel'
 import type { MarketEntryView, PluginUpdateView } from './pluginCenterModel'
 
-vi.mock('@/utils/environment', async importOriginal => ({
-  ...(await importOriginal<typeof import('@/utils/environment')>()),
+vi.mock('@/shared/utils/environment', async importOriginal => ({
+  ...(await importOriginal<typeof import('@/shared/utils/environment')>()),
   isRemoteWeb: true,
 }))
 

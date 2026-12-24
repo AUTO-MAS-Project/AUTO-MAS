@@ -514,7 +514,7 @@
 </template>
 
 <script setup lang="ts">
-import { executableFilters } from '@/utils/scriptFileFilters'
+import { executableFilters } from '@/shared/utils/scriptFileFilters'
 import { SectionCard, SwitchTile } from '@/components/ui'
 import BoundGamePathField from '@/components/BoundGamePathField.vue'
 
@@ -528,12 +528,12 @@ import { computed, onMounted, reactive, ref, watch, nextTick } from 'vue'
 import ScriptBasicInfoCard from '@/components/ScriptBasicInfoCard.vue'
 import ScriptEditLayout from '@/components/ScriptEditLayout.vue'
 import { useRoute, useRouter } from 'vue-router'
-import { useScriptEditorReturn } from '@/router/scriptEditorRoutes'
+import { useScriptEditorReturn } from '@/app/router/scriptEditorRoutes'
 import { message } from 'ant-design-vue'
 import type { GeneralScriptConfig, ScriptType } from '@/types/script.ts'
-import { useScriptApi } from '@/composables/useScriptApi.ts'
-import { provideLogPreview } from '@/composables/useGeneralLogPreview'
-import { useScriptSaveMutation } from '@/composables/useScriptSaveMutation'
+import { useScriptApi } from '@/shared/composables/useScriptApi.ts'
+import { provideLogPreview } from '@/shared/composables/useGeneralLogPreview'
+import { useScriptSaveMutation } from '@/shared/composables/useScriptSaveMutation'
 import { DeleteOutlined, QuestionCircleOutlined } from '@ant-design/icons-vue'
 import LogTimestampSelector from '@/components/LogTimestampSelector.vue'
 import LogHookConfig from './components/LogHookConfig.vue'
@@ -1287,9 +1287,9 @@ const selectLogPath = async () => {
 }
 </script>
 
-<style scoped src="@/styles/scriptEditForm.css"></style>
+<style scoped src="@/shared/styles/scriptEditForm.css"></style>
 
-<style scoped src="@/styles/scriptEdit.css"></style>
+<style scoped src="@/shared/styles/scriptEdit.css"></style>
 
 <style scoped>
 .switch-tile-row {

@@ -3,7 +3,7 @@ import { ref } from 'vue'
 import { SkinOutlined } from '@ant-design/icons-vue'
 import { useI18n } from 'vue-i18n'
 
-import type { MyAppearanceItem } from '@/composables/useShareApi'
+import type { MyAppearanceItem } from '@/shared/composables/useShareApi'
 import type { AppearanceCategory } from '@/types/mascotPack'
 import { getMyAppearanceState, isInStore, type MyAppearanceState } from '../myAppearance'
 import { formatOnlineAppearanceTime } from '../useOnlineAppearance'
