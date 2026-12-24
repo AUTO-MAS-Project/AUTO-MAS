@@ -411,7 +411,7 @@ class ExecutionSessionManager:
         slot = self._slots.get(target)
         if (
             slot
-            and not slot.unavailable
+            and (not slot.unavailable or slot.logoff_error)
             and not slot.closing
             and slot.ready.done()
             and not slot.ready.cancelled()

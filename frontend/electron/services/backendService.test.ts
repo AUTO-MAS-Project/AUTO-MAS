@@ -728,6 +728,45 @@ describe('Runtime 启动与退出', () => {
   })
 
   it.each([
+    ['v0.1.31', true],
+    ['0.1.31', true],
+    ['v0.1.32', true],
+    ['v0.1.30', false],
+    ['dev', false],
+  ] as const)(
+    'Runtime %s 自发重启时按最低版本要求释放预览窗口（%s）',
+    async (version, expected) => {
+      vi.stubEnv('AUTO_MAS_BACKEND_REPO', undefined)
+      appState.isPackaged = true
+      process.env[RUNTIME_MODE_ENV] = 'managed'
+      mockSpawn()
+      const service = createService()
+      const onExit = vi.fn()
+      service.setPreviewOwnerExitObserver(onExit)
+      const startup = service.startBackend()
+      const runtime = await passManagedPreparation()
+      runtime.stdout.feed(helloLine.replace('"dev"', `"${version}"`) + runningStateLine)
+      expect(await startup).toEqual({ success: true })
+
+      runtime.stdout.feed(
+        line({
+          ...base,
+          type: 'state',
+          sequence: 5,
+          operationId,
+          stage: 'backend.restart',
+          status: 'restarting',
+          message: 'Fixture: backing process reaped before restart',
+          details: {},
+        })
+      )
+      await new Promise<void>(resolve => setImmediate(resolve))
+      expect(onExit).toHaveBeenCalledTimes(expected ? 1 : 0)
+      runtime.close(50)
+    }
+  )
+
+  it.each([
     'before-spawn',
     'runtime-not-found',
     'ambiguous-spawn',

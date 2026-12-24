@@ -29,6 +29,8 @@ export interface LocalRdpChannel {
   pendingTasks?: boolean
   activeTaskNames?: string[]
   controlMode?: LocalRdpControlMode
+  /** 显式注销失败后仍可沿用原令牌重试注销，但不会开放画面或新任务。 */
+  canRetryLogoff?: boolean
 }
 
 export function localRdpConnectionAction(channel: LocalRdpChannel) {

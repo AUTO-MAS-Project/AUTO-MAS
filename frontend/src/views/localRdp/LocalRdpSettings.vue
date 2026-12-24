@@ -341,10 +341,12 @@ async function channelAction(
   action: 'show' | 'logoff'
 ) {
   const invoke = window.electronAPI?.localRdp
+  const canRetryLogoff =
+    action === 'logoff' && channel.phase === 'disconnecting' && channel.canRetryLogoff === true
   if (
     !invoke ||
     channel.previewState === 'unconfirmed' ||
-    channel.phase !== 'connected' ||
+    (channel.phase !== 'connected' && !canRetryLogoff) ||
     acting.value.has(channel.id)
   )
     return

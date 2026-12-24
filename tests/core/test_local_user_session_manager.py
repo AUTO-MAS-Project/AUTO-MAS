@@ -271,6 +271,19 @@ class LocalUserManagerTests(unittest.IsolatedAsyncioTestCase):
             await self.manager.acquire_session_lease(self.b)
         assert len(self.local.bindings) == 1
 
+        # 显式注销失败后不把新任务派给旧会话，但仍允许沿用原令牌重试注销。
+        retry_token = self.manager.close_token(self.b)
+        assert retry_token is not None
+
+        async def close_ok(*args, **kwargs):
+            return CloseResult(True)
+
+        self.local.bindings[-1].request_close = close_ok
+        assert (await self.manager.manual_logoff(self.b, retry_token)).closed
+        async with await self.manager.acquire_session_lease(self.b, preview=True):
+            pass
+        assert len(self.local.bindings) == 2
+
     async def test_reserved_without_login_blocks_mode_and_worker_is_reused(self):
         release = self.manager.reserve_work([self.a])
         self.assertEqual(self.history, [])

@@ -43,6 +43,23 @@ const available = computed(
       props.channel.phase === 'connected' ||
       props.channel.phase === 'error')
 )
+const canRetryLogoff = computed(
+  () =>
+    !unconfirmed.value &&
+    props.channel.phase === 'disconnecting' &&
+    props.channel.canRetryLogoff === true &&
+    props.channel.previewState !== 'closing'
+)
+const logoffDisabled = computed(
+  () =>
+    !props.available ||
+    unconfirmed.value ||
+    props.acting ||
+    starting.value ||
+    props.channel.previewState === 'closing' ||
+    Boolean(props.channel.activeTasks) ||
+    (!available.value && !canRetryLogoff.value)
+)
 
 watch(available, value => {
   if (!value && !starting.value) open.value = false
@@ -130,12 +147,12 @@ async function start() {
     {{ text('showPreview') }}
   </a-button>
   <a-button
-    v-if="show"
+    v-if="show || canRetryLogoff"
     type="link"
     size="small"
     danger
     :title="channel.activeTasks ? t('bootstrap.desktopSession.previewClose.active') : undefined"
-    :disabled="!available || starting || channel.activeTasks"
+    :disabled="logoffDisabled"
     @click="$emit('logoff')"
   >
     {{ text('logoffChannel') }}

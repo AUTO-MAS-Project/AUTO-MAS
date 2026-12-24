@@ -456,6 +456,45 @@ it('会话收尾未确认时不提供无效的连接或断开入口', async () =
   }
 })
 
+it('显式注销失败后仅开放注销通道重试入口', async () => {
+  const invoke = vi.fn(async (action: string) => {
+    if (action === 'state')
+      return {
+        supported: true,
+        mode: 'local-rdp',
+        busy: true,
+        channels: [
+          {
+            id: 'channel',
+            username: 'Test',
+            phase: 'disconnecting',
+            previewState: 'none',
+            canRetryLogoff: true,
+          },
+        ],
+      }
+    if (action === 'detect') return { checks: [] }
+    if (action === 'logoff')
+      return { supported: true, mode: 'local-rdp', busy: false, channels: [] }
+    throw new Error('unexpected')
+  })
+  const view = mountSettings(invoke)
+  try {
+    await vi.waitFor(() => expect(view.find('button', '注销通道')).toBeDefined())
+    for (const label of ['画面', '连接', '仅断开预览', '切换到手动管理']) {
+      expect(view.find('button', label)).toBeUndefined()
+    }
+    expect(view.find('button', '运行任务')?.props.disabled).toBe(true)
+    const logoff = view.find('button', '注销通道')!
+    expect(logoff.props.disabled).toBe(false)
+    await fire(logoff, 'onClick')
+    expect(invoke).toHaveBeenCalledWith('logoff', { id: 'channel' })
+  } finally {
+    view.app.unmount()
+    vi.unstubAllGlobals()
+  }
+})
+
 it('列表与现有账户选项均隐藏内置身份，不依据名称、禁用状态或当前登录隐藏普通账户', async () => {
   const accounts = [
     {

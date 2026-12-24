@@ -800,9 +800,10 @@ export class BackendService {
                 child.restartingFromPid !== undefined &&
                 this.runtimeGeneration === generation &&
                 this.runtimeHandle?.hello.operationId === event.operationId &&
-                /^v?0\.1\.31$/.test(this.runtimeHandle.hello.runtimeVersion)
+                this.runtimeHandle.hello.runtimeVersion &&
+                compareVersions(this.runtimeHandle.hello.runtimeVersion, 'v0.1.31') >= 0
               ) {
-                // The pinned Runtime emits spontaneous restarting only after reaping its old child.
+                // Runtime >= 0.1.31 emits spontaneous restarting only after reaping its old child.
                 this.previewOwnerExited?.()
               }
               child.pid =

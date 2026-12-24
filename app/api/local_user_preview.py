@@ -40,6 +40,8 @@ def _snapshot() -> dict[str, Any]:
         if sessions.cleanup_pending(target):
             # A stopped preview process is not proof that Windows ended the login.
             row.update(phase="disconnecting", controlMode=sessions.control_mode(target))
+            if preview and not preview.stop.is_set() and sessions.close_token(target):
+                row["canRetryLogoff"] = True
         elif preview:
             row.update(
                 phase="disconnecting"
