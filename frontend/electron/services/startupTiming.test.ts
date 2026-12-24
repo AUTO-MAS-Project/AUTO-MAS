@@ -76,6 +76,36 @@ describe('桌面启动总计', () => {
     expect(warn).not.toHaveBeenCalled()
   })
 
+  it('插件方案等用户确认时只记录总耗时，首次显示也不提示', async () => {
+    const clock = vi.spyOn(performance, 'now').mockReturnValue(12400)
+    const timing = beginDesktopLaunchTiming()
+    expect(timing.startupPlanRequested).toBe(false)
+    timing.markStartupPlanRequested()
+    expect(timing.startupPlanRequested).toBe(true)
+
+    const pending = timing.takeForWindow(() => true)
+    clock.mockReturnValue(312400)
+    timing.finishStartup({ success: true }, true)
+    expect(info).toHaveBeenCalledTimes(1)
+    timing.markWindowUsable()
+    expect(await pending).toBeNull()
+    expect(await timing.takeForWindow(() => true)).toBeNull()
+    expect(info).toHaveBeenLastCalledWith(
+      `[启动计时] 桌面/本次启动流程完成，PID ${process.pid}，到主界面可用耗时 312.4 秒（含等待用户确认）`
+    )
+  })
+
+  it('等待方案确认时退出，取消日志也标明等待时间且只写一次', async () => {
+    const timing = beginDesktopLaunchTiming()
+    timing.markStartupPlanRequested()
+    timing.cancelIfPending()
+    timing.finishStartup({ success: false, code: 'OPERATION_CANCELLED' }, true)
+    expect(await timing.takeForWindow(() => true)).toBeNull()
+    expect(warn).toHaveBeenCalledExactlyOnceWith(
+      expect.stringContaining('（含等待用户确认）：OPERATION_CANCELLED')
+    )
+  })
+
   it('主界面先报到也会等待首条启动链，竞争领取只交一份', async () => {
     vi.spyOn(performance, 'now').mockReturnValue(4500)
     const timing = beginDesktopLaunchTiming()

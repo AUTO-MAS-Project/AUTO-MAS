@@ -510,8 +510,6 @@ function createTray(): boolean {
   return true
 }
 
-let startupPlanRequested = false
-
 // 显示主窗口
 function showMainWindow(): void {
   if (!mainWindow) return
@@ -1185,7 +1183,7 @@ function createWindow() {
       isAutoStart &&
       isInitialStartup &&
       config.Start.IfMinimizeDirectly &&
-      !startupPlanRequested &&
+      !desktopLaunchTiming.startupPlanRequested &&
       hideMainWindowToTray()
     ) {
       notifyWindowActivity('background')
@@ -2506,7 +2504,7 @@ app.whenReady().then(async () => {
     },
     () => {
       // 确认可能早于窗口加载结束，页面就绪后也不能再次藏到托盘。
-      startupPlanRequested = true
+      desktopLaunchTiming.markStartupPlanRequested()
       showMainWindow()
     }
   ).then(result => {

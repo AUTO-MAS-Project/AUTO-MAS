@@ -52,6 +52,7 @@ export function beginDesktopLaunchTiming() {
 
   let initialResult: LaunchResult | undefined
   let ownsBackend = false
+  let startupPlanRequested = false
   let windowUsable = false
   let finished = false
   let presented = false
@@ -63,18 +64,19 @@ export function beginDesktopLaunchTiming() {
   function settle(result: LaunchResult) {
     finished = true
     const seconds = (performance.now() / 1000).toFixed(1)
+    const planWait = startupPlanRequested ? '（含等待用户确认）' : ''
     if (result.success) {
       // 以主界面首次可用结算，不把 Runtime 单次握手当成业务就绪。
       const scope = ownsBackend ? '' : '（不含外部后端就绪）'
       logger.info(
-        `[启动计时] 桌面/本次启动流程完成，${identity}，到主界面可用耗时 ${seconds} 秒${scope}`
+        `[启动计时] 桌面/本次启动流程完成，${identity}，到主界面可用耗时 ${seconds} 秒${scope}${planWait}`
       )
-      resolveDuration(seconds)
+      resolveDuration(startupPlanRequested ? null : seconds)
     } else {
       const state = result.code === 'OPERATION_CANCELLED' ? '取消' : '失败'
       const details = result.error ?? result.code
       logger.warn(
-        `[启动计时] 桌面/本次启动${state}，${identity}，耗时 ${seconds} 秒` +
+        `[启动计时] 桌面/本次启动${state}，${identity}，耗时 ${seconds} 秒${planWait}` +
           (details ? `：${details}` : '')
       )
       resolveDuration(null)
@@ -88,6 +90,12 @@ export function beginDesktopLaunchTiming() {
   }
 
   return {
+    get startupPlanRequested() {
+      return startupPlanRequested
+    },
+    markStartupPlanRequested() {
+      startupPlanRequested = true
+    },
     finishStartup(result: LaunchResult, owned: boolean) {
       if (initialResult || finished) return
       initialResult = result
