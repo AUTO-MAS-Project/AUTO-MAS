@@ -313,6 +313,7 @@ def test_protocol_placeholder_and_endfield_bindings_survive_retry(
     assert rows[mfw]["game"] == target
     game = games["data"][target["game_id"]]
     assert game["info"]["path"] == client
+    assert game["info"]["name"] == "明日方舟：终末地"
     assert game["devices"]["data"][target["device_id"]]["info"]["index"] == "client"
     accounts = rows[end]["users"]["data"]
     assert accounts[cn]["game"]["game_id"] == "@parent"
@@ -426,6 +427,7 @@ def test_beta1_maaend_account_targets_survive_parent_migration(tmp_path):
     binding = users[cn]["game"]
     target = games[binding["game_id"]]
     assert target["info"]["path"] == second
+    assert target["info"]["name"] == "明日方舟：终末地"
     assert binding["device_id"] in target["devices"]["data"]
     assert users[inherited]["game"]["game_id"] == "@parent"
     assert users[other]["game"]["game_id"] == users[lost]["game"]["game_id"] == "-"

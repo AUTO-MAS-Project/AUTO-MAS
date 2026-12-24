@@ -2624,6 +2624,10 @@ def required_desktop_plugins(root: Path) -> dict[str, str]:
     return required
 
 
+# 旧配置里的名称多为脚本名或进程名，确认是终末地客户端时按游戏本身命名。
+_MAAEND_GAME_NAME = "明日方舟：终末地"
+
+
 def _game_references(scripts):
     references: Counter[str] = Counter()
     for _, _, script in _entries(scripts):
@@ -2658,7 +2662,9 @@ def _convert_desktop_targets(
                 resolve_endfield(str(source)) if source and resolve_endfield else None
             )
         title = (
-            old.get("name")
+            _MAAEND_GAME_NAME
+            if maaend and path
+            else old.get("name")
             or script.get("info", {}).get("name")
             or script.get("Info", {}).get("Name")
             or "未命名游戏"
@@ -2725,7 +2731,7 @@ def migrate_desktop_targets(
             target = _desktop_game(
                 games,
                 uid,
-                old.get("name") or "未命名游戏",
+                _MAAEND_GAME_NAME if path else old.get("name") or "未命名游戏",
                 path,
                 replace_uid=previous if references[previous] == 1 else None,
             )
