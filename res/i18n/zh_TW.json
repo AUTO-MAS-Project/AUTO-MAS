@@ -1281,7 +1281,6 @@
   "core.home.sra.staleMessage": "正在使用上次成功獲取的活動資料",
   "core.home.sra.unavailable": "{name}活動資料暫不可用",
   "core.home.stella.permanent": "常駐活動",
-  "core.home.stella.sourceName": "官網",
   "core.home.viewNotice": "檢視公告",
   "core.misc.barkPushNotificationApp": "Bark 是一款 iOS 推送通知應用",
   "core.misc.couldNotCheckUpdates": "獲取更新失敗！",
