@@ -65,6 +65,8 @@ async def analyze_logs(
         file=file,
         accept_mas=monitor is not None,
         accept_push=accept_push,
+        strip_ansi=specialized.strip_ansi if specialized is not None else False,
+        timestamp=specialized.timestamp if specialized is not None else None,
         source=source,
         sink=sink,
         rules=specialized.rules if specialized is not None else (),
@@ -97,15 +99,18 @@ async def analyze_logs(
 
     receiver = session.native_line_receiver() if monitor is not None else None
     mark_incomplete = session.mark_native_incomplete
+    original_strip = monitor.strip_raw_ansi if monitor is not None else False
     try:
         if monitor is not None:
             if monitor.on_raw_line is not None or monitor.on_raw_incomplete is not None:
                 raise ValueError("日志监控器已有原始行消费者")
             monitor.on_raw_line = receiver
+            monitor.strip_raw_ansi = config.strip_ansi and config.processor is None
             monitor.on_raw_incomplete = mark_incomplete
         yield LogAnalysis(observation, session.push_reporter() if accept_push else None)
     finally:
         if monitor is not None:
+            monitor.strip_raw_ansi = original_strip
             if monitor.on_raw_line is receiver:
                 monitor.on_raw_line = None
             if monitor.on_raw_incomplete is mark_incomplete:

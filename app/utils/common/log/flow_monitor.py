@@ -39,6 +39,20 @@ from .monitor import _DRAIN_RETRY_LIMIT, LogMonitor, _ProcessOutput, logger, str
 _STOP_DRAIN_SECONDS = 1.0
 
 
+def _at_log_precision(value: datetime, fmt: str) -> datetime:
+    """缺失的小单位由 strptime 从基准时间补入，不能用于比较首行。"""
+    if "%f" in fmt:
+        return value
+    value = value.replace(microsecond=0)
+    if "%S" not in fmt:
+        value = value.replace(second=0)
+        if "%M" not in fmt:
+            value = value.replace(minute=0)
+            if "%H" not in fmt and "%I" not in fmt:
+                value = value.replace(hour=0)
+    return value
+
+
 class _LogIdentityChanged(OSError):
     """路径在检查与打开之间指向了另一个文件。"""
 
@@ -70,6 +84,9 @@ class LogFlowMonitor(LogMonitor):
             line_hook=line_hook,
         )
         self.on_raw_line = on_raw_line
+        self._raw_dispatch_failed = False
+        self._raw_started = False
+        self.strip_raw_ansi = False
         self.on_raw_incomplete: Callable[[str], None] | None = None
         self._file_stop: asyncio.Event | None = None
         if process_factory is not None and source_runner is not None:
@@ -132,10 +149,11 @@ class LogFlowMonitor(LogMonitor):
         if_mtime_checked = False
         warned_mtime_date: date | None = None
         if_log_start = False
+        self._raw_started = False
         offset = initial_offset if initial_offset is not None else 0
         initial_path = current_path if initial_offset is not None else None
         log_stat: os.stat_result | None = None
-        log_contents = []
+        log_contents: list[str] = []
         # 日期路径可能因时钟回拨而重访。偏移必须与当时的文件状态一起恢复。
         read_positions: dict[Path, tuple[int, os.stat_result | None]] = {}
         drain_failures = 0
@@ -257,6 +275,9 @@ class LogFlowMonitor(LogMonitor):
                 if log_stat is not None and (
                     previous_id != current_id or log_stat.st_size > current_stat.st_size
                 ):
+                    if previous_id == current_id:
+                        incomplete = True
+                        self._notify_incomplete("file_truncated")
                     _, if_log_start, recovery_error = await self._read_rotated_tail(
                         current_path,
                         previous_id,
@@ -282,6 +303,8 @@ class LogFlowMonitor(LogMonitor):
                 log_stat = current_stat
 
                 if log_stat.st_size < offset:
+                    incomplete = True
+                    self._notify_incomplete("file_truncated")
                     # 启动前记下的初始偏移可能已因截断而失效。
                     logger.info(
                         f"日志文件已被替换或截断（{log_stat.st_size} < {offset}），从头重读"
@@ -390,8 +413,7 @@ class LogFlowMonitor(LogMonitor):
                 if not discarding_line:
                     detail = "进程输出中有一行超过读取上限，已丢弃整行"
                     logger.warning(detail)
-                    if self.on_raw_incomplete is not None:
-                        self.on_raw_incomplete(detail)
+                    self._notify_incomplete(detail)
                 discarding_line = True
                 continue
             except ValueError:
@@ -422,12 +444,21 @@ class LogFlowMonitor(LogMonitor):
             if time.monotonic() - self.last_callback_at > 1:
                 await self.do_callback()
 
+    def _notify_incomplete(self, detail: str) -> None:
+        if self.on_raw_incomplete is not None:
+            try:
+                self.on_raw_incomplete(detail)
+            except Exception:
+                logger.warning("日志采集缺口通知失败")
+
     def _publish_raw_line(self, line: str) -> None:
         if self.on_raw_line is not None:
             try:
                 self.on_raw_line(line)
             except Exception as exc:
                 # 可选观察方失败不能中断执行侧原有日志和状态判定。
+                self._raw_dispatch_failed = True
+                self._notify_incomplete("raw_dispatch_error")
                 self.on_raw_line = None
                 logger.error(f"日志分发失败，停止本轮分发: {exc}")
 
@@ -477,22 +508,40 @@ class LogFlowMonitor(LogMonitor):
                     offset = await f.tell()
                     line = decode_bytes(bline)
                     if not if_log_start:
+                        comparison_start = (
+                            log_start_time.astimezone().replace(tzinfo=None)
+                            if log_start_time.utcoffset() is not None
+                            else log_start_time
+                        )
+                        # 分析订阅接收与启动同秒的首行，业务回调沿用原有严格边界。
+                        if self.on_raw_line is not None and not self._raw_started:
+                            raw = (
+                                ANSI_ESCAPE_RE.sub("", line)
+                                if self.strip_raw_ansi
+                                else line
+                            )
+                            with suppress(IndexError, ValueError):
+                                raw_time = strptime(
+                                    raw[self.time_start : self.time_end],
+                                    self.time_format,
+                                    self.last_callback_time,
+                                )
+                                self._raw_started = _at_log_precision(
+                                    raw_time, self.time_format
+                                ) >= _at_log_precision(
+                                    comparison_start, self.time_format
+                                )
                         with suppress(IndexError, ValueError):
                             entry_time = strptime(
                                 line[self.time_start : self.time_end],
                                 self.time_format,
                                 self.last_callback_time,
                             )
-                            # 上游日志沿用本机时钟；任务开始时刻改为带偏移后，在监控边界显式比较本地钟点。
-                            comparison_start = (
-                                log_start_time.astimezone().replace(tzinfo=None)
-                                if log_start_time.utcoffset() is not None
-                                else log_start_time
-                            )
                             if entry_time > comparison_start:
                                 if_log_start = True
-                    if if_log_start:
+                    if if_log_start or self._raw_started:
                         self._publish_raw_line(line)
+                    if if_log_start:
                         self.append_line(log_contents, line)
                         await self.update_latest_timestamp(line)
         except (FileNotFoundError, PermissionError, _LogIdentityChanged) as e:
@@ -657,8 +706,11 @@ class LogFlowMonitor(LogMonitor):
         task = self.task
         file_stop = self._file_stop
         try:
-            if task is not None and self.on_raw_line is not None:
-                on_incomplete = self.on_raw_incomplete
+            if task is not None and (
+                self.on_raw_line is not None
+                or self.on_raw_incomplete is not None
+                or self._raw_dispatch_failed
+            ):
                 if file_stop is not None:
                     file_stop.set()
                 drained = False
@@ -672,9 +724,8 @@ class LogFlowMonitor(LogMonitor):
                 finally:
                     if not drained:
                         try:
-                            if on_incomplete is not None:
-                                source = "文件" if file_stop is not None else "进程"
-                                on_incomplete(f"原生{source}日志未能完成末次读取")
+                            source = "文件" if file_stop is not None else "进程"
+                            self._notify_incomplete(f"原生{source}日志未能完成末次读取")
                             logger.warning("日志监控未能完成末次读取")
                         finally:
                             await self._cancel_after_failed_drain(task)
@@ -692,6 +743,7 @@ class LogFlowMonitor(LogMonitor):
             if self.task is task and (task is None or task.done()):
                 self.task = None
                 self._file_stop = None
+                self._raw_dispatch_failed = False
         if task is not None and not task.done():
             logger.warning("日志监控仍在收尾，已保留任务等待退出")
         else:

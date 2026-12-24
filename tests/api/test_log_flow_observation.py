@@ -12,6 +12,7 @@ from app.core.ws import Publisher, protocol
 from app.models.config import GeneralConfig
 from app.models.task import TaskMode
 from app.utils.common.log_flow.analysis import analyze_logs
+from app.utils.common.log_flow.contracts import WindowRule
 from app.utils.common.log_flow.declaration import SimpleFlowDeclaration
 from app.utils.common.log_flow.observation import NodeAttribute
 from tests.support.scheduler import Builtin
@@ -201,17 +202,24 @@ async def test_explicit_account_query_reads_published_live_tree(scheduler, monke
                         "done",
                         node_id="step",
                         status="success",
+                        item_key="private.step",
+                        duration_ms=123,
                         attributes=(NodeAttribute(key="token", value="hidden"),),
                     )
                     == "accepted"
                 )
                 assert reporter.withdraw("obsolete") == "accepted"
                 await finish.wait()
+                assert reporter.text("partial window") == "accepted"
 
             flow = LogFlow(
                 LogFlowMonitor((0, 0), "", display, source_runner=run_source),
                 first,
-                SimpleFlowDeclaration(),
+                SimpleFlowDeclaration(
+                    windows=(
+                        WindowRule(start="^partial", end="^end", node_type="step"),
+                    )
+                ),
                 accept_push=True,
             )
             await flow.run()
@@ -290,6 +298,10 @@ async def test_explicit_account_query_reads_published_live_tree(scheduler, monke
             assert changed["node_id"] == initial["nodes"][0]["node_id"]
             assert changed["revision"] > initial["nodes"][0]["revision"]
             assert changed["attributes"] == []
+            assert (
+                not {"metadata", "item_key", "duration_ms", "event_timestamp"}
+                & changed.keys()
+            )
             assert unchanged == initial["nodes"][2]
             assert "log_analysis" not in str(
                 manager.get_runtime_snapshot().model_dump(mode="json")
@@ -300,6 +312,9 @@ async def test_explicit_account_query_reads_published_live_tree(scheduler, monke
 
         await asyncio.wait_for(run.accomplish.wait(), 5)
         final = (await users(user=first))[str(first.uid)]["log_analysis"]
-        assert final["nodes"] == [changed, unchanged]
+        assert final["nodes"][:2] == [changed, unchanged]
+        assert final["nodes"][2]["text"] == "partial window"
+        assert "forced_window" not in final["nodes"][2]
+        assert "closed_by" not in final["nodes"][2]
         assert final["close_reason"] == "complete"
         assert all("log_analysis" not in row for row in (await users()).values())

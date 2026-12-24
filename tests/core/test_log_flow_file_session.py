@@ -18,6 +18,7 @@ from app.utils.common.log.flow_file import FlowFileSource
 from app.utils.common.log.flow_monitor import LogFlowMonitor as LogMonitor
 from app.utils.common.log_flow.analysis import analyze_logs
 from app.utils.common.log_flow.contracts import (
+    MAX_FRAME_BYTES,
     MAX_NATIVE_PENDING_RECORDS,
     MAX_NODE_FRAMES,
     FileInput,
@@ -31,6 +32,10 @@ from app.utils.common.log_flow.contracts import (
     WithdrawnRecord,
     WorkerFactorySpec,
     WorkerPluginPackage,
+    encode_input,
+    encode_observed,
+    encode_start,
+    withdrawal_reserve,
 )
 from app.utils.common.log_flow.declaration import (
     GeneralFlowDeclaration,
@@ -38,12 +43,14 @@ from app.utils.common.log_flow.declaration import (
 )
 from app.utils.common.log_flow.observation import (
     InvalidObservationCursor,
+    Node,
+    NodeAttribute,
     NodeObservation,
     ObservationCursor,
     ReportEntry,
 )
 from app.utils.common.log_flow.report import render_node_details
-from app.utils.common.log_flow.session import LogFlowSession
+from app.utils.common.log_flow.session import LogFlowSession, SessionOpenError
 
 WORKER_TEST_TIMEOUT = 10
 
@@ -123,6 +130,157 @@ async def test_file_session_streams_and_closes_with_final_complete_lines(tmp_pat
         await asyncio.to_thread(process.wait, timeout=1)
     finally:
         await session.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("policy", ["ignore", "flush", "gap"])
+async def test_partial_policy_only_applies_to_current_run_at_close(tmp_path, policy):
+    path = tmp_path / "partial.log"
+    append(path, "old:")
+    config = pipeline(path).model_copy(
+        update={"file": FileInput(path=str(path), trailing_partial=policy)}
+    )
+    session = await LogFlowSession.open(config)
+    try:
+        append(path, "done:0\ndone:1\ndone:2")
+        await wait_for_first_node(session)
+        assert [node.text for node in session.snapshot()] == ["1"]
+        result = await session.close(timeout=WORKER_TEST_TIMEOUT)
+        assert result.reason == ("worker_error" if policy == "gap" else "complete")
+        assert [node.text for node in result.nodes] == (
+            ["1", "2"] if policy == "flush" else ["1"]
+        )
+    finally:
+        await session.close()
+
+
+@pytest.mark.asyncio
+async def test_truncation_keeps_new_lines_and_reports_gap(tmp_path):
+    path = tmp_path / "truncated.log"
+    append(path, "old line is longer\n")
+    source = FlowFileSource(path)
+    source.open()
+    path.write_bytes(b"new\n")
+    assert source.read_new() == ["new"]
+    assert source.rotation_gap
+    first_gap = source.rotation_gap
+    append(path, "partial")
+    assert source.read_new(trailing_partial="gap") == []
+    assert source.rotation_gap == first_gap
+    path.write_bytes(b"new\n")
+    gaps = []
+    raw = []
+    stop = asyncio.Event()
+
+    async def display(lines, _latest_time):
+        if not stop.is_set() and lines:
+            path.write_bytes(b"x\n")
+            stop.set()
+
+    monitor = LogMonitor((0, 0), "", display, on_raw_line=raw.append)
+    monitor.on_raw_incomplete = gaps.append
+    async with asyncio.timeout(5):
+        complete = await monitor.monitor_file(
+            lambda: path, datetime.now(), initial_offset=0, stop_event=stop
+        )
+    assert not complete
+    assert gaps == ["file_truncated"]
+    assert raw == ["new\n", "x\n"]
+
+
+@pytest.mark.asyncio
+async def test_same_second_raw_start_does_not_change_business_filter(tmp_path):
+    path = tmp_path / "same-second.log"
+    path.write_bytes(b"09:10:10 old\n09:10:11 first\ncontinuation\n09:10:12 next\n")
+    start = datetime.now().replace(hour=9, minute=10, second=11, microsecond=900000)
+    raw = []
+    display_lines = []
+
+    async def display(_lines, _latest_time):
+        pass
+
+    monitor = LogMonitor((0, 8), "%H:%M:%S", display, on_raw_line=raw.append)
+    await monitor.update_latest_timestamp("", if_init=True)
+    monitor.last_callback_time = start.replace(microsecond=1)
+    _, _, error = await monitor._consume_stream_lines(
+        path, 0, display_lines, False, start
+    )
+    assert error is None
+    assert raw == ["09:10:11 first\n", "continuation\n", "09:10:12 next\n"]
+    assert len(display_lines) == 1 and "next" in display_lines[0]
+
+
+@pytest.mark.asyncio
+async def test_dispatch_failure_notifies_and_still_drains_monitor(tmp_path):
+    path = tmp_path / "drain.log"
+    append(path, "first\n")
+    gaps = []
+    delivered = []
+    failed = asyncio.Event()
+
+    def reject(_line):
+        raise ValueError("consumer failure")
+
+    def notify(detail):
+        gaps.append(detail)
+        failed.set()
+        raise RuntimeError("notification failure")
+
+    async def display(lines, _latest_time):
+        delivered[:] = lines
+
+    monitor = LogMonitor((0, 0), "", display, on_raw_line=reject)
+    monitor.on_raw_incomplete = notify
+    await monitor.start_monitor_file(lambda: path, datetime.now(), initial_offset=0)
+    try:
+        await asyncio.wait_for(failed.wait(), 5)
+        assert monitor.on_raw_line is None
+        append(path, "last\n")
+    finally:
+        await monitor.stop()
+    assert gaps == ["raw_dispatch_error"]
+    assert [line.strip() for line in delivered] == ["first", "last"]
+
+
+@pytest.mark.asyncio
+async def test_wire_start_budget_preserves_explicit_values_and_kind():
+    config = PipelineSpec(
+        accept_push=True,
+        sink=WorkerFactorySpec(
+            factory=FunctionRef(name="sink", module="example", attribute="factory"),
+            options={"nested": [None, False, 0]},
+        ),
+    )
+    data = json.loads(encode_start(config))
+    assert "strip_ansi" not in data
+    assert data["sink"]["options"] == {"nested": [None, False, 0]}
+    record = ReportedRecord(
+        node_type="步骤",
+        text="中文",
+        attributes=(NodeAttribute(key="value", value=None),),
+    )
+    assert json.loads(encode_input(record))["attributes"][0]["value"] is None
+    assert json.loads(encode_input(record))["kind"] == "reported"
+    spec = PipelineSpec(accept_push=True, general_hooks="中")
+    padding = "a" * (MAX_FRAME_BYTES - len(encode_start(spec)))
+    spec = spec.model_copy(update={"general_hooks": "中" + padding})
+    assert len(encode_start(spec)) == MAX_FRAME_BYTES
+    session = await LogFlowSession.open(spec)
+    assert (await session.close()).complete
+    with pytest.raises(SessionOpenError, match="启动消息容量"):
+        await LogFlowSession.open(
+            spec.model_copy(update={"general_hooks": "中" + padding + "b"})
+        )
+    tombstone = Node(
+        sequence=MAX_NODE_FRAMES,
+        revision=MAX_NODE_FRAMES,
+        node_type="",
+        text="",
+        source="push",
+        node_id="push/a",
+        withdrawn=True,
+    )
+    assert withdrawal_reserve("push", "push/a") == len(encode_observed(tombstone))
 
 
 @pytest.mark.asyncio
@@ -356,6 +514,9 @@ async def test_worker_preserves_withdrawal_at_observation_capacity(budget):
             after=ObservationCursor(observation.session_id, len(observation) - 1)
         )
         assert len(tail.nodes) == 1 and tail.nodes[0].withdrawn
+        assert observation.size_bytes == sum(
+            len(encode_observed(node)) for node in observation.changes_since(0)
+        )
         assert [node.text for node in summary.nodes] == [ordinary] * (
             len(observation) - 2
         )

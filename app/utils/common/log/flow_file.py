@@ -12,7 +12,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
 from stat import S_ISREG
-from typing import BinaryIO, Optional, Union
+from typing import BinaryIO, Literal, Optional, Union
 
 from app.utils.common.tools import decode_bytes
 
@@ -142,7 +142,9 @@ class FlowFileSource:
         self.rotation_gap = ""
         self._opened = True
 
-    def read_new(self) -> list[str]:
+    def read_new(
+        self, *, trailing_partial: Literal["ignore", "flush", "gap"] = "ignore"
+    ) -> list[str]:
         """读取自上次位置以来的完整新行（含轮转补偿 / 截断重读）
 
         Returns:
@@ -159,7 +161,7 @@ class FlowFileSource:
             if self._file_id is None:
                 return []
             # 轮转可能先改名，再创建当前文件。保留旧身份，供下轮继续排空。
-            rotated = self._read_rotated(self._file_id)
+            rotated = self._read_rotated(self._file_id, trailing_partial)
             self._offset = rotated.offset
             self.has_more = rotated.has_more
             return rotated.lines
@@ -172,7 +174,7 @@ class FlowFileSource:
             offset = self._offset
             rotated_lines = []
             if self._file_id is not None and current_id != self._file_id:
-                rotated = self._read_rotated(self._file_id)
+                rotated = self._read_rotated(self._file_id, trailing_partial)
                 rotated_lines = rotated.lines
                 if rotated.has_more:
                     self._offset = rotated.offset
@@ -186,14 +188,18 @@ class FlowFileSource:
                     return rotated_lines
                 offset = 0
             elif stat.st_size < offset:
+                if not self.rotation_gap:
+                    self.rotation_gap = "日志文件已截断"
                 offset = 0
-            batch = self._read_stream(file, offset)
+            batch = self._read_stream(file, offset, trailing_partial)
         self._file_id = current_id
         self._offset = batch.offset
         self.has_more = batch.has_more
         return rotated_lines + batch.lines
 
-    def _read_rotated(self, file_id: tuple[int, int]) -> _ReadBatch:
+    def _read_rotated(
+        self, file_id: tuple[int, int], trailing_partial: str
+    ) -> _ReadBatch:
         """读取被轮换的旧日志，避免轮转前内容静默丢失
 
         有 inode 时一律按 inode 在同目录找回被重命名的旧文件（与运行日志
@@ -207,15 +213,18 @@ class FlowFileSource:
         ``.bak`` 通用约定。
         """
         if file_id[0]:
-            batch = self._read_rotated_by_identity(file_id)
+            batch = self._read_rotated_by_identity(file_id, trailing_partial)
         else:
-            batch = self._read_candidates()
+            batch = self._read_candidates(trailing_partial)
         if batch is not None:
             return batch
-        self.rotation_gap = "日志已轮转，无法定位上一个文件"
+        if not self.rotation_gap:
+            self.rotation_gap = "日志已轮转，无法定位上一个文件"
         return _ReadBatch([], self._offset)
 
-    def _read_rotated_by_identity(self, file_id: tuple[int, int]) -> _ReadBatch | None:
+    def _read_rotated_by_identity(
+        self, file_id: tuple[int, int], trailing_partial: str
+    ) -> _ReadBatch | None:
         for candidate in self.path.parent.iterdir():
             if candidate == self.path:
                 continue
@@ -228,12 +237,12 @@ class FlowFileSource:
             try:
                 with open(candidate, "rb", opener=LOG_READ_OPENER) as file:
                     if file_identity(os.fstat(file.fileno())) == file_id:
-                        return self._read_stream(file, self._offset)
+                        return self._read_stream(file, self._offset, trailing_partial)
             except FileNotFoundError:
                 continue
         return None
 
-    def _read_candidates(self) -> _ReadBatch | None:
+    def _read_candidates(self, trailing_partial: str) -> _ReadBatch | None:
         """按候选路径探测旧日志，命中第一个存在且有未读内容的"""
         for bak in self._rotation_candidates():
             if not bak.is_file():
@@ -248,10 +257,12 @@ class FlowFileSource:
             if stat.st_size == offset:
                 return _ReadBatch([], offset)  # 已找到排空的旧文件。
             with open(bak, "rb", opener=LOG_READ_OPENER) as file:
-                return self._read_stream(file, offset)
+                return self._read_stream(file, offset, trailing_partial)
         return None
 
-    def _read_stream(self, file: BinaryIO, offset: int) -> _ReadBatch:
+    def _read_stream(
+        self, file: BinaryIO, offset: int, trailing_partial: str
+    ) -> _ReadBatch:
         file.seek(offset)
         has_more = False
         if self.max_read_bytes is None:
@@ -271,6 +282,16 @@ class FlowFileSource:
                     return _ReadBatch([], offset + len(raw), has_more)
         # 偏移只越过最后一个换行，未闭合尾部留待下次追加。
         end = raw.rfind(b"\n") + 1
+        # 仅收尾时处理真正的文件末尾。起点前已存在的半行在上方跳过。
+        if not has_more and end < len(raw):
+            if trailing_partial == "gap" and not self.rotation_gap:
+                self.rotation_gap = "日志末行未闭合"
+            elif trailing_partial == "flush":
+                lines = [
+                    decode_bytes(line, encodings=("utf-8-sig", "gb18030"))
+                    for line in raw[start:].split(b"\n")
+                ]
+                return _ReadBatch(lines, offset + len(raw))
         if end <= start:
             if not start and has_more:
                 raise LogReadLimitExceeded("文件单行日志超过读取容量")

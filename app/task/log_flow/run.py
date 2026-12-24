@@ -5,6 +5,7 @@ from contextlib import AsyncExitStack
 
 from app.models.task import TaskUserItem
 from app.task.lifecycle import TaskBase
+from app.utils import get_logger
 from app.utils.common.log.flow_monitor import LogFlowMonitor
 from app.utils.common.log_flow.analysis import LogAnalysis, analyze_logs
 from app.utils.common.log_flow.contracts import (
@@ -16,10 +17,15 @@ from app.utils.common.log_flow.declaration import (
     GeneralFlowDeclaration,
     SimpleFlowDeclaration,
 )
-from app.utils.common.log_flow.observation import SessionSummary
-from app.utils.common.log_flow.push import PushReporter
+from app.utils.common.log_flow.observation import NodeObservation, SessionSummary
+from app.utils.common.log_flow.push import GuardedReporter, PushReporter
 
 _PUBLISH_SECONDS = 0.05
+logger = get_logger("LogFlow")
+
+
+class _ConflictingPluginRoots(ValueError):
+    """单个分析进程不能同时绑定不同源码入口。"""
 
 
 def _resolve_plugin_package(
@@ -59,6 +65,12 @@ def _resolve_plugin_package(
     if not matches:
         return None
     dependency_root = site_dir(activate=False).resolve()
+    local = [(name, root) for name, root in matches if root != dependency_root]
+    if len({root for _, root in local}) > 1:
+        raise _ConflictingPluginRoots(
+            "LogFlow 引用了多个本地插件源码目录，已跳过本轮分析："
+            + "、".join(sorted(name for name, _ in local))
+        )
     # 已安装插件共享同一目录；若引用本地插件，优先为它绑定源码入口。
     name, import_root = min(matches, key=lambda match: match[1] == dependency_root)
     return WorkerPluginPackage(
@@ -89,23 +101,36 @@ class LogFlow(TaskBase):
         super().__init__()
         self._monitor = monitor
         self._user_info = user_info
+        self._analysis: LogAnalysis | None = None
         if plugin_package is None:
-            plugin_package = _resolve_plugin_package(
-                declaration, source, sink, prepare_report=prepare_report
+            try:
+                plugin_package = _resolve_plugin_package(
+                    declaration, source, sink, prepare_report=prepare_report
+                )
+            except _ConflictingPluginRoots as exc:
+                logger.warning(str(exc))
+                observation = NodeObservation()
+                observation.finish("worker_error", str(exc))
+                self._analysis = LogAnalysis(
+                    observation,
+                    GuardedReporter(None, lambda: False) if accept_push else None,
+                )
+        self._analysis_context = (
+            None
+            if self._analysis is not None
+            else analyze_logs(
+                declaration,
+                monitor=monitor,
+                file=file,
+                accept_push=accept_push,
+                source=source,
+                sink=sink,
+                plugin_package=plugin_package,
+                close_timeout=close_timeout,
+                prepare_report=prepare_report,
             )
-        self._analysis_context = analyze_logs(
-            declaration,
-            monitor=monitor,
-            file=file,
-            accept_push=accept_push,
-            source=source,
-            sink=sink,
-            plugin_package=plugin_package,
-            close_timeout=close_timeout,
-            prepare_report=prepare_report,
         )
         self._cleanup = AsyncExitStack()
-        self._analysis: LogAnalysis | None = None
         self._publishing: asyncio.Task[None] | None = None
         self._finished = asyncio.Event()
         self._started = False
@@ -130,7 +155,11 @@ class LogFlow(TaskBase):
     async def main_task(self) -> None:
         await self._user_info.publish_log_analysis(nodes=(), close_reason=None)
         self._cleanup.push_async_callback(self._publish_final)
-        self._analysis = await self._cleanup.enter_async_context(self._analysis_context)
+        if self._analysis is None:
+            assert self._analysis_context is not None
+            self._analysis = await self._cleanup.enter_async_context(
+                self._analysis_context
+            )
         self._cleanup.callback(self._finished.set)
         self._cleanup.push_async_callback(self._monitor.stop)
         # 退出栈先停生产进程，再从管道读到 EOF，最后结束分析。

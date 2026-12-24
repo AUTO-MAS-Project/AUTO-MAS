@@ -1,7 +1,7 @@
 """LogFlow 声明、独立分析、主动上报和任务报告。"""
 
-from app.task.log_flow.run import LogFlow
 from app.task.log_flow.report import LogFlowTaskReport
+from app.task.log_flow.run import LogFlow
 from app.utils.common.expression import ExpressionFunction
 from app.utils.common.log.flow_monitor import LogFlowMonitor as LogMonitor
 from app.utils.common.log_flow.analysis import LogAnalysis, analyze_logs
@@ -14,6 +14,7 @@ from app.utils.common.log_flow.contracts import (
     PostProcessor,
     ReportedRecord,
     TextRecord,
+    TimeSpec,
     WindowRule,
     WithdrawnRecord,
     WorkerFactorySpec,
@@ -65,6 +66,7 @@ __all__ = [
     "SubmitResult",
     "TextProcessor",
     "TextRecord",
+    "TimeSpec",
     "WindowRule",
     "WithdrawnRecord",
     "WorkerFactorySpec",

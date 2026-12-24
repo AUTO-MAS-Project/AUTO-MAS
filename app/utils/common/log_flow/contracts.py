@@ -1,25 +1,32 @@
 """LogFlow 会话的内部声明和进程消息。"""
 
 import asyncio
+import re
 from collections.abc import Callable
+from datetime import date
 from pathlib import Path
-from typing import Annotated, Literal, Self
+from typing import Annotated, Any, Literal, Self
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from pydantic import (
     BaseModel,
     Field,
     JsonValue,
     TypeAdapter,
+    field_validator,
     model_validator,
 )
 
 from app.utils.common.log.flow_file import FileCursor, capture_file_cursor
 
 from .observation import (
+    DurationMs,
     LogTimestamp,
     Node,
     NodeAttributes,
     NodeDisplayStatus,
+    NodeMeta,
+    NodeSource,
     ReportedNodeKey,
     ReportEntry,
     ReportOrder,
@@ -37,14 +44,60 @@ type PostProcessor = Callable[[list[ReportEntry]], list[ReportEntry]]
 type LinePreprocessor = Callable[[str], str | None]
 
 
-class LineRule(BaseModel, frozen=True):
+class TimeSpec(BaseModel, frozen=True, extra="forbid"):
+    pattern: str = Field(min_length=1)
+    format: str = Field(min_length=1)
+    anchor_date: date | None = None
+    timezone: str | None = None
+    rollover: bool = False
+
+    @field_validator("pattern")
+    @classmethod
+    def validate_pattern(cls, value: str) -> str:
+        try:
+            groups = re.compile(value).groupindex
+        except re.error as exc:
+            raise ValueError("无效的时间正则表达式") from exc
+        if set(groups) != {"ts"}:
+            raise ValueError("时间正则需要唯一命名捕获组 ts")
+        return value
+
+    @field_validator("timezone")
+    @classmethod
+    def validate_timezone(cls, value: str | None) -> str | None:
+        if value is not None:
+            try:
+                ZoneInfo(value)
+            except (ValueError, ZoneInfoNotFoundError) as exc:
+                raise ValueError("无效的 IANA 时区") from exc
+        return value
+
+
+class _RuleBinding(BaseModel, frozen=True):
+    timestamp: TimeSpec | None = None
+    item_key: ReportedNodeKey | None = None
+    item_key_extract: str | None = Field(default=None, min_length=1)
+    node_id: ReportedNodeKey | None = None
+    node_id_extract: str | None = Field(default=None, min_length=1)
+    duration_ms_extract: str | None = Field(default=None, min_length=1)
+
+    @model_validator(mode="after")
+    def check_binding(self) -> Self:
+        if self.item_key is not None and self.item_key_extract is not None:
+            raise ValueError("item_key 与 item_key_extract 不能同时声明")
+        if self.node_id is not None and self.node_id_extract is not None:
+            raise ValueError("node_id 与 node_id_extract 不能同时声明")
+        return self
+
+
+class LineRule(_RuleBinding, frozen=True):
     match: str = Field(min_length=1)
     extract: str = ""
     node_type: str = Field(min_length=1)
     status: NodeDisplayStatus = "info"
 
 
-class WindowRule(BaseModel, frozen=True):
+class WindowRule(_RuleBinding, frozen=True):
     start: str = Field(min_length=1)
     end: str | None = None
     extract: str = ""
@@ -64,6 +117,7 @@ class FileInput(BaseModel, frozen=True):
     start_from_end: bool = True
     rotated_name: str | None = None
     start_cursor: FileCursor | None = None
+    trailing_partial: Literal["ignore", "flush", "gap"] = "ignore"
 
     async def capture_start(self) -> Self:
         """在启动脚本之前固定本轮文件及字节起点。"""
@@ -92,6 +146,8 @@ ProcessorFactorySpec = WorkerFactorySpec
 
 
 class PipelineSpec(BaseModel, frozen=True):
+    timestamp: TimeSpec | None = None
+    strip_ansi: bool = False
     file: FileInput | None = None
     rules: tuple[LineRule, ...] = ()
     windows: tuple[WindowRule, ...] = Field(default=(), max_length=16)
@@ -155,6 +211,8 @@ class ReportedRecord(BaseModel, frozen=True):
     node_id: ReportedNodeKey | None = None
     status: NodeDisplayStatus | None = None
     attributes: NodeAttributes = ()
+    item_key: ReportedNodeKey | None = None
+    duration_ms: DurationMs | None = None
 
 
 class WithdrawnRecord(BaseModel, frozen=True):
@@ -176,6 +234,7 @@ class Ready(BaseModel):
 class Observed(BaseModel):
     kind: Literal["node"] = "node"
     node: Node
+    metadata: NodeMeta | None = None
 
 
 class Closed(BaseModel):
@@ -205,3 +264,84 @@ type WorkerMessage = Annotated[
     Field(discriminator="kind"),
 ]
 WORKER_MESSAGE: TypeAdapter[WorkerMessage] = TypeAdapter(WorkerMessage)
+
+
+def _omit_defaults(value: BaseModel) -> dict[str, Any]:
+    """仅用于新加的子模型，不能用于插件参数或旧字段。"""
+    return {
+        name: True
+        for name, field in type(value).model_fields.items()
+        if getattr(value, name) == field.default
+    }
+
+
+def encode_start(config: PipelineSpec) -> bytes:
+    # 只裁剪新增默认项。插件 options 可能依赖显式的 null、false 和 0。
+    exclude: dict[str, Any] = {}
+    exclude["timestamp"] = (
+        True if config.timestamp is None else _omit_defaults(config.timestamp)
+    )
+    for group, rules in (("rules", config.rules), ("windows", config.windows)):
+        exclude[group] = {
+            index: {
+                **{
+                    name: True
+                    for name in _RuleBinding.model_fields
+                    if getattr(rule, name) is None
+                },
+                **(
+                    {"timestamp": _omit_defaults(rule.timestamp)}
+                    if rule.timestamp is not None
+                    else {}
+                ),
+            }
+            for index, rule in enumerate(rules)
+        }
+    if not config.strip_ansi:
+        exclude["strip_ansi"] = True
+    if config.file is not None and config.file.trailing_partial == "ignore":
+        exclude["file"] = {"trailing_partial"}
+    return config.model_dump_json(exclude=exclude).encode("utf-8") + b"\n"
+
+
+def encode_input(record: InputRecord) -> bytes:
+    exclude = {
+        name
+        for name in ("item_key", "duration_ms")
+        if getattr(record, name, None) is None
+    }
+    return record.model_dump_json(exclude=exclude).encode("utf-8") + b"\n"
+
+
+def encode_worker_message(message: WorkerMessage) -> bytes:
+    exclude: dict[str, Any] = {}
+    if isinstance(message, Observed):
+        excluded = _omit_defaults(message.metadata) if message.metadata else {}
+        exclude["metadata"] = (
+            True
+            if message.metadata is None or len(excluded) == len(NodeMeta.model_fields)
+            else excluded
+        )
+    return message.model_dump_json(exclude=exclude).encode("utf-8") + b"\n"
+
+
+def encode_observed(node: Node, *, metadata: NodeMeta | None = None) -> bytes:
+    return encode_worker_message(Observed(node=node, metadata=metadata))
+
+
+def withdrawal_reserve(source: NodeSource, stable_id: str) -> int:
+    # 序号与修订号都不会超过帧数上限，按最大位数预留一次实际撤回。
+    return len(
+        encode_observed(
+            Node(
+                sequence=MAX_NODE_FRAMES,
+                revision=MAX_NODE_FRAMES,
+                source=source,
+                node_id=stable_id,
+                node_type="",
+                text="",
+                withdrawn=True,
+                status="info",
+            )
+        )
+    )

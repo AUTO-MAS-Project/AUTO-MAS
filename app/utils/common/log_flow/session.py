@@ -36,13 +36,17 @@ from .contracts import (
     ReportedRecord,
     TextRecord,
     WithdrawnRecord,
+    encode_input,
+    encode_start,
 )
 from .observation import (
     CloseReason,
+    DurationMs,
     Node,
     NodeAttributes,
     NodeDisplayStatus,
     NodeObservation,
+    ReportedNodeKey,
     ReportEntry,
     ReportOrder,
     SessionSummary,
@@ -78,6 +82,8 @@ class _SessionReporter:
         node_id: str | None = None,
         status: NodeDisplayStatus | None = None,
         attributes: NodeAttributes = (),
+        item_key: ReportedNodeKey | None = None,
+        duration_ms: DurationMs | None = None,
     ) -> SubmitResult:
         try:
             record = ReportedRecord(
@@ -87,6 +93,8 @@ class _SessionReporter:
                 node_id=node_id,
                 status=status,
                 attributes=attributes,
+                item_key=item_key,
+                duration_ms=duration_ms,
             )
         except ValidationError:
             return SubmitResult.INVALID
@@ -154,7 +162,7 @@ class LogFlowSession:
         observation: NodeObservation | None = None,
     ) -> LogFlowSession:
         """启动子进程；只有规则编译完并记录文件偏移后才返回。"""
-        payload = config.model_dump_json().encode("utf-8") + b"\n"
+        payload = encode_start(config)
         if len(payload) > MAX_FRAME_BYTES:
             raise SessionOpenError("采集会话配置超过启动消息容量")
         creation_flags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
@@ -280,7 +288,7 @@ class LogFlowSession:
         )
         if outbox.qsize() >= limit:
             return SubmitResult.BACKPRESSURE
-        frame = record.model_dump_json().encode("utf-8") + b"\n"
+        frame = encode_input(record)
         if len(frame) > MAX_FRAME_BYTES:
             return SubmitResult.TOO_LARGE
         if self._queued_bytes + len(frame) > MAX_HOST_PENDING_BYTES:
@@ -497,7 +505,11 @@ class LogFlowSession:
                         reason = "capacity"
                         detail = "宿主节点容量已满"
                         break
-                    self.observation.append(message.node, frame_bytes=len(frame))
+                    self.observation.append(
+                        message.node,
+                        frame_bytes=len(frame),
+                        metadata=message.metadata,
+                    )
                 elif (
                     isinstance(message, FinalEntry)
                     and self._worker_pid is not None

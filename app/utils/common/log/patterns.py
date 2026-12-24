@@ -48,7 +48,7 @@ import json
 import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
-from typing import NamedTuple, Optional, Pattern, Union
+from typing import Literal, NamedTuple, Optional, Pattern, Union
 
 from app.utils import expression as _utils_expression
 
@@ -170,6 +170,16 @@ class RegexMatcher:
 
 
 # ==================== 多行聚合匹配器 ====================
+type WindowClose = Literal["end", "restart", "limit", "eof"]
+
+
+class WindowResult(NamedTuple):
+    text: str
+    first_line: str
+    last_line: str
+    closed_by: WindowClose
+
+
 @dataclass
 class MultiLineAggregator:
     """多行聚合匹配器
@@ -201,8 +211,17 @@ class MultiLineAggregator:
     _buffer: list[str] = field(default_factory=list, repr=False)
     _window_open: bool = field(default=False, repr=False)
 
+    @property
+    def pending_lines(self) -> int:
+        """供观察方对齐预处理前的原文和时间，缓冲仍由聚合器管理。"""
+        return len(self._buffer)
+
     def apply(self, line: str) -> Optional[str]:
         """逐行喂入日志，窗口关闭时返回提取结果，否则返回 None"""
+        result = self.apply_detailed(line)
+        return result.text if result is not None else None
+
+    def apply_detailed(self, line: str) -> WindowResult | None:
         is_start = self.start_re is not None and self.start_re.search(line) is not None
         is_end = self.end_re is not None and self.end_re.search(line) is not None
 
@@ -213,13 +232,13 @@ class MultiLineAggregator:
                 self._window_open = True
                 # 起始行同时也是结束行 → 立即关闭
                 if is_end:
-                    return self._close_and_extract()
+                    return self._close_and_extract("end")
             return None
 
         # 窗口已打开
         # 遇到新的起始行：强制关闭当前窗口（不含本行），再以本行开启新窗口
         if is_start and not is_end:
-            result = self._close_and_extract()
+            result = self._close_and_extract("restart")
             self._buffer = [line]
             self._window_open = True
             return result
@@ -229,18 +248,22 @@ class MultiLineAggregator:
 
         # 遇到结束行 → 关闭窗口
         if is_end:
-            return self._close_and_extract()
+            return self._close_and_extract("end")
 
         # 达到最大行数 → 强制关闭
         if len(self._buffer) >= self.max_lines:
-            return self._close_and_extract()
+            return self._close_and_extract("limit")
 
         return None
 
     def flush(self) -> Optional[str]:
         """日志处理结束时调用，强制关闭并处理残留窗口"""
+        result = self.flush_detailed()
+        return result.text if result is not None else None
+
+    def flush_detailed(self) -> WindowResult | None:
         if self._window_open:
-            return self._close_and_extract()
+            return self._close_and_extract("eof")
         return None
 
     def reset(self) -> None:
@@ -253,7 +276,7 @@ class MultiLineAggregator:
         self._buffer = []
         self._window_open = False
 
-    def _close_and_extract(self) -> Optional[str]:
+    def _close_and_extract(self, closed_by: WindowClose) -> WindowResult | None:
         """关闭当前窗口，对缓冲内容应用提取表达式，返回提取结果
 
         提取表达式为空时返回窗口原文；否则使用 CompiledExpression.extract()
@@ -262,15 +285,17 @@ class MultiLineAggregator:
         if not self._buffer:
             self._window_open = False
             return None
+        first, last = self._buffer[0], self._buffer[-1]
         content = "\n".join(self._buffer)
         self._buffer = []
         self._window_open = False
 
-        if self.extract_expr is None:
-            return content.strip() if content.strip() else None
-
-        result = self.extract_expr.extract(content)
-        return result if result else None
+        result = (
+            content.strip()
+            if self.extract_expr is None
+            else self.extract_expr.extract(content)
+        )
+        return WindowResult(result, first, last, closed_by) if result else None
 
 
 CompiledMatcher = Union[SplitMatcher, RegexMatcher, MultiLineAggregator]
