@@ -48,12 +48,9 @@ it.each([
       const get = () => view.find('button', `bootstrap.desktopSession.${label}`)
       await vi.waitFor(() => expect(get()).toBeDefined())
       expect(view.find('button', 'bootstrap.desktopSession.cancel')).toBeDefined()
-      expect(
-        view.find(
-          'button',
-          `bootstrap.desktopSession.${activeTasks ? 'stopTasksLogoff' : 'closeLogoff'}`
-        )
-      ).toBeDefined()
+      expect(view.find('button', 'bootstrap.desktopSession.closeLogoff')?.props.disabled).toBe(
+        activeTasks
+      )
       await fire(get()!, 'onClick')
       expect(respond).toHaveBeenCalledWith(1, 'detach')
     } finally {

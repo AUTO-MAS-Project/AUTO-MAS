@@ -616,6 +616,8 @@ describe('Runtime 启动与退出', () => {
     process.env[RUNTIME_MODE_ENV] = 'managed'
     mockSpawn()
     const service = createService()
+    const onExit = vi.fn()
+    service.setPreviewOwnerExitObserver(onExit)
     const startup = service.startBackend()
     const runtime = await passManagedPreparation()
     const foreignOperation = operationId.replace(/N$/, 'P')
@@ -705,6 +707,7 @@ describe('Runtime 启动与退出', () => {
     if (scenario === 'interrupted-supervisor') runtime.close(null, 'SIGTERM')
     else runtime.close(scenario === 'wrong-supervisor-exit-code' ? 50 : 60)
     if (scenario === 'verified-preflight') {
+      await vi.waitFor(() => expect(onExit).toHaveBeenCalled())
       await vi.waitFor(() => expect(typeof service.localWindowExitProof()).toBe('symbol'))
       await vi.waitFor(() => expect(lifecycleRows().join('\n')).toContain('backend_exit_verified'))
       const line = lifecycleRows().find(message => message.includes('backend_exit_verified'))
@@ -723,6 +726,45 @@ describe('Runtime 启动与退出', () => {
     expect(runtime.stdin.chunks).toHaveLength(0)
     expect(spawnMock).toHaveBeenCalledTimes(3)
   })
+
+  it.each([
+    ['v0.1.31', true],
+    ['0.1.31', true],
+    ['v0.1.32', true],
+    ['v0.1.30', false],
+    ['dev', false],
+  ] as const)(
+    'Runtime %s 自发重启时按最低版本要求释放预览窗口（%s）',
+    async (version, expected) => {
+      vi.stubEnv('AUTO_MAS_BACKEND_REPO', undefined)
+      appState.isPackaged = true
+      process.env[RUNTIME_MODE_ENV] = 'managed'
+      mockSpawn()
+      const service = createService()
+      const onExit = vi.fn()
+      service.setPreviewOwnerExitObserver(onExit)
+      const startup = service.startBackend()
+      const runtime = await passManagedPreparation()
+      runtime.stdout.feed(helloLine.replace('"dev"', `"${version}"`) + runningStateLine)
+      expect(await startup).toEqual({ success: true })
+
+      runtime.stdout.feed(
+        line({
+          ...base,
+          type: 'state',
+          sequence: 5,
+          operationId,
+          stage: 'backend.restart',
+          status: 'restarting',
+          message: 'Fixture: backing process reaped before restart',
+          details: {},
+        })
+      )
+      await new Promise<void>(resolve => setImmediate(resolve))
+      expect(onExit).toHaveBeenCalledTimes(expected ? 1 : 0)
+      runtime.close(50)
+    }
+  )
 
   it.each([
     'before-spawn',
@@ -895,7 +937,7 @@ describe('Runtime 启动与退出', () => {
       method: 'POST',
       redirect: 'error',
       headers: { 'x-mas-desktop-session': expect.any(String) },
-      body: JSON.stringify({ reason: 'restart' }),
+      body: JSON.stringify({ reason: 'restart', logoffSessions: false }),
     })
     expect(child.stdin.chunks).toHaveLength(0)
     prepared.resolve(Response.json({ prepared: true, instanceId: 'i', preparationId: 'p' }))
@@ -1052,7 +1094,10 @@ describe('Runtime 启动与退出', () => {
         expect.objectContaining({
           href: 'http://127.0.0.1:49821/internal/execution-session/quit/prepare',
         }),
-        expect.objectContaining({ method: 'POST', body: JSON.stringify({ reason: 'normal' }) })
+        expect.objectContaining({
+          method: 'POST',
+          body: JSON.stringify({ reason: 'normal', logoffSessions: false }),
+        })
       )
       await expect(blocked).resolves.toMatchObject({ message: '无法确认桌面分身已安全收尾' })
       expect(child.stdin.chunks).toHaveLength(0)

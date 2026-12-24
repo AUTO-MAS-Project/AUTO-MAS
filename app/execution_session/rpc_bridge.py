@@ -359,6 +359,7 @@ class Accounts:
         self.user_type = user_type
         self.script_entry = script_entry
         self._mounted_users: dict[str, UserEntry] = {}
+        self._targets: dict[str, tuple[str, str]] = {}
 
     @asynccontextmanager
     async def open(self, user: TaskUserItem) -> AsyncIterator[UserEntry | None]:
@@ -407,14 +408,10 @@ class Accounts:
 
     @asynccontextmanager
     async def game(self, user: TaskUserItem) -> AsyncIterator[None]:
-        from app.config import config_manager
-        from app.config.task_fields import _temporary_binding
-
         from .games import mount_client
 
         uid = str(user.uid)
-        entry = self._mounted_users.get(uid)
-        if entry is None:
+        if uid not in self._mounted_users:
             raise SessionUnavailable("账号快照尚未挂载")
         result = await self.bridge.call("acquire_user_game", uid=uid)
         if "unsupported" in result:
@@ -423,22 +420,35 @@ class Accounts:
         try:
             game = result["game"]
             await mount_client(game, scope=scope)
-            if game is not None and (
-                str(entry.game.game_id) != game["uid"]
-                or str(entry.game.device_id) != game["device_id"]
-            ):
-                # 逐号拿票前设备不一定已挂载，快照激活时引用可能回落为未绑定。
-                # 只用本次已授权的目标补齐分身内存配置，不回写宿主或提前占用设备。
-                with _temporary_binding(entry):
-                    async with config_manager.transaction():
-                        entry.game.game_id = game["uid"]
-                        entry.game.device_id = game["device_id"]
-                        entry.game.unavailable_reason = ""
-                        await entry.commit()
+            if game is not None:
+                await self._restore_game_targets(uid, game)
             yield
         finally:
-            scope.close()
-            await self.bridge.call("release_user_game", uid=uid)
+            try:
+                scope.close()
+            finally:
+                await self.bridge.call("release_user_game", uid=uid)
+
+    async def _restore_game_targets(self, uid: str, game: Frame) -> None:
+        from app.config import config_manager
+        from app.config.task_fields import _temporary_binding
+
+        # 整组快照可能先于客户端挂载而丢失引用。仅恢复已锁定、目标完全
+        # 相同的本轮快照，不为组内其他设备预订资源或写回宿主。
+        target = game["uid"], game["device_id"]
+        for key, account in self._mounted_users.items():
+            if key != uid and self._targets.get(key) != target:
+                continue
+            if (
+                str(account.game.game_id),
+                str(account.game.device_id),
+            ) == target:
+                continue
+            with _temporary_binding(account):
+                async with config_manager.transaction():
+                    account.game.game_id, account.game.device_id = target
+                    account.game.unavailable_reason = ""
+                    await account.commit()
 
     @asynccontextmanager
     async def _mount(
@@ -478,11 +488,17 @@ class Accounts:
             from .changes import RuntimeChanges
 
             changes = RuntimeChanges(entry, uid, self.bridge, result["snapshot"])
+            target = result["snapshot"].get("game") or {}
+            self._targets[uid] = (
+                str(target.get("game_id")),
+                str(target.get("device_id")),
+            )
             self._mounted_users[uid] = entry
             yield entry
             if changes.failure:
                 raise changes.failure
         finally:
+            self._targets.pop(uid, None)
             self._mounted_users.pop(uid, None)
             if users is not None and entry is not None:
                 if mounted and users.data.get(entry.uid) is entry:

@@ -57,8 +57,12 @@ const description = computed(() =>
     ? prompt.value.message
     : prompt.value
       ? text(
-          prompt.value.kind === 'quit' && prompt.value.risk.controlMode !== 'mas'
-            ? 'quitAdoptedQuestion'
+          prompt.value.kind === 'quit'
+            ? prompt.value.risk.localSessionsActive
+              ? 'quitWithLocalSessionsQuestion'
+              : prompt.value.risk.controlMode !== 'mas'
+                ? 'quitAdoptedQuestion'
+                : 'quitWithDesktopQuestion'
             : copy[prompt.value.kind][1]
         )
       : ''
@@ -144,8 +148,19 @@ onScopeDispose(() => {
       <template v-if="closePrompt">
         <a-flex v-if="closePrompt.risk.activeTasks" vertical>
           <a-typography-text strong>{{ text('closeActiveTasks') }}</a-typography-text>
-          <a-typography-text type="secondary">{{ text('closeActiveTasksHint') }}</a-typography-text>
+          <a-typography-text type="secondary">{{
+            text(closePrompt.kind === 'quit' ? 'closeActiveTasksHint' : 'previewClose.active')
+          }}</a-typography-text>
         </a-flex>
+        <a-typography-text
+          v-if="closePrompt.kind !== 'quit' && closePrompt.risk.activeTaskNames?.length"
+          >{{ closePrompt.risk.activeTaskNames.join(', ') }}</a-typography-text
+        >
+        <a-typography-text
+          v-if="closePrompt.kind !== 'quit' && closePrompt.risk.pendingTasks"
+          type="secondary"
+          >{{ text('previewClose.pending') }}</a-typography-text
+        >
         <a-flex v-if="closePrompt.risk.unmanagedPrograms === true" vertical>
           <a-typography-text strong>{{ text('closeUnmanagedPrograms') }}</a-typography-text>
           <a-typography-text>{{
@@ -194,29 +209,23 @@ onScopeDispose(() => {
         <a-button v-if="prompt.kind === 'takeover'" type="primary" @click="respond('takeover')">
           {{ text('takeoverContinue') }}
         </a-button>
-        <a-button v-if="prompt.kind === 'close-adopted'" @click="respond('disconnect')">
+        <a-button v-if="prompt.kind === 'close-adopted'" @click="respond('detach')">
           {{ text('disconnectOnly') }}
         </a-button>
         <a-button v-if="prompt.kind === 'close-idle'" @click="respond('detach')">
           {{ text(desktopSessionDetachLabel(prompt.risk)) }}
         </a-button>
+        <a-button v-if="prompt.kind === 'quit'" @click="respond('exit-only')">
+          {{ text('quitOnlyContinue') }}
+        </a-button>
         <a-button
           v-if="closePrompt"
           :type="closePrompt.kind === 'close-running' ? 'default' : 'primary'"
           danger
+          :disabled="closePrompt.kind !== 'quit' && closePrompt.risk.activeTasks"
           @click="respond('logoff')"
         >
-          {{
-            text(
-              closePrompt.kind === 'quit'
-                ? closePrompt.risk.controlMode !== 'mas'
-                  ? 'quitAdoptedContinue'
-                  : 'quitWithDesktopContinue'
-                : closePrompt.kind === 'close-running'
-                  ? 'stopTasksLogoff'
-                  : 'closeLogoff'
-            )
-          }}
+          {{ text(closePrompt.kind === 'quit' ? 'quitWithDesktopContinue' : 'closeLogoff') }}
         </a-button>
         <a-button v-if="prompt.kind === 'close-running'" type="primary" @click="respond('detach')">
           {{ text(desktopSessionDetachLabel(prompt.risk)) }}
