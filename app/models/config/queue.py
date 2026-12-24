@@ -22,11 +22,11 @@
 from __future__ import annotations
 
 from copy import deepcopy
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from typing import Annotated, ClassVar, Literal
 from uuid import UUID
 
-from pydantic import BeforeValidator, Field
+from pydantic import BeforeValidator, Field, StringConstraints
 
 from app.config import (
     ConfigCollection,
@@ -68,6 +68,9 @@ _DEFAULT_DAYS: tuple[Weekday, ...] = (
     "Saturday",
     "Sunday",
 )
+
+
+PausedTrigger = Literal["Time", "Cycle", "Always", "DailyFirst"]
 
 
 class Webhook(DomainEntry):
@@ -117,6 +120,13 @@ class QueueItem(DomainEntry):
         UserIds: Annotated[list[UUID], Field(min_length=1)] | None = Field(
             default=None, description="指定账号 ID，空值表示全部账号"
         )
+        BackgroundRow: Annotated[
+            str, StringConstraints(strip_whitespace=True, max_length=64)
+        ] = Field(default="", description="时间轴上画在第几条后台行，空值为第一条")
+        ExpectedMinutes: (
+            Annotated[int, Field(ge=1, le=10080), BeforeValidator(reject_bool_as_int)]
+            | None
+        ) = Field(default=None, description="时间轴上预计几分钟，只影响画多长")
 
     Info: InfoFields = Field(default_factory=InfoFields)
 
@@ -156,6 +166,11 @@ class TimeSet(DomainEntry):
 
         Enabled: bool = Field(default_factory=lambda: True, description="是否启用")
 
+        OnceDate: date | None = Field(
+            default=None,
+            description="只在这一天跑一次；调度照星期触发，跑完或者过期由旁边的清理删掉",
+        )
+
         Time: Annotated[datetime, tz(local_timezone), ui(format="hm")] = Field(
             default_factory=lambda: datetime(2000, 1, 1, tzinfo=local_timezone()),
             description="执行时间",
@@ -169,7 +184,7 @@ class TimeSet(DomainEntry):
         queue = self.parent.parent if self.parent is not None else None
         return (
             UiVisibility.DISABLE
-            if isinstance(queue, QueueConfig) and not queue.Info.TimeEnabled
+            if isinstance(queue, QueueConfig) and not queue.time_editable
             else UiVisibility.SHOW
         )
 
@@ -194,6 +209,11 @@ class QueueConfig(DomainEntry):
                 default_factory=lambda: datetime(2000, 1, 1, tzinfo=local_timezone()),
                 description="L1 上次成功受理定时触发的时间，仅用于定时去重",
             )
+        )
+
+        WaitingSeenAt: Annotated[datetime | None, tz(local_timezone)] = Field(
+            default=None,
+            description="到了点在等前一个跑完的，最近一次还在等的时间",
         )
 
     Data: Annotated[DataFields, ui(visibility=UiVisibility.HIDE)] = Field(
@@ -221,6 +241,18 @@ class QueueConfig(DomainEntry):
             Literal["main", "desktop"], ui(visibility=UiVisibility.HIDE)
         ] = Field(default="main", description="仅用于迁移旧版队列项的启动位置")
 
+        FollowMinutes: Annotated[
+            int, Field(ge=0, le=1440), BeforeValidator(reject_bool_as_int)
+        ] = Field(
+            default=10,
+            description="接在别的队列后面时，等它跑完隔几分钟；0 是紧接着，算同一串",
+        )
+
+        FollowQueueId: UUID | None = Field(
+            default=None,
+            description="接在哪条队列后面；它跑完时把这一条的下次循环排到几分钟后",
+        )
+
         IfScriptAfterTask: bool = Field(
             default_factory=lambda: False,
             description="队列级运行后脚本: 运行结束后执行一次, 先于「完成后操作」",
@@ -232,6 +264,11 @@ class QueueConfig(DomainEntry):
         )
 
         Name: str = Field(default_factory=lambda: "新队列", description="队列名称")
+
+        PausedTriggers: list[PausedTrigger] | None = Field(
+            default=None,
+            description="在时间轴上停用时记下原来开着的触发方式，调度不看它",
+        )
 
         ScriptAfterTask: FilePath = Field(
             default_factory=lambda: None, description="队列运行后脚本路径"
@@ -252,6 +289,10 @@ class QueueConfig(DomainEntry):
     Info: InfoFields = Field(default_factory=InfoFields)
 
     class CycleFields(ConfigGroup):
+        IntervalAnchor: Literal["start", "finish"] = Field(
+            default="start",
+            description="间隔从上次开跑算起，还是从上次跑完算起；跑完算的由旁听改下次时间",
+        )
         IntervalMinutes: Annotated[int, Field(ge=1, le=10080)] = Field(
             default=480, description="队列循环触发间隔，单位分钟"
         )
@@ -300,8 +341,17 @@ class QueueConfig(DomainEntry):
             else None
         )
 
+    @property
+    def time_editable(self) -> bool:
+        return self.Info.TimeEnabled or "Time" in (self.Info.PausedTriggers or ())
+
     def cycle_visibility(self) -> UiVisibility:
-        return UiVisibility.SHOW if self.Info.CycleEnabled else UiVisibility.DISABLE
+        # 停用的只是先关着，间隔照样能改
+        return (
+            UiVisibility.SHOW
+            if self.Info.CycleEnabled or "Cycle" in (self.Info.PausedTriggers or ())
+            else UiVisibility.DISABLE
+        )
 
     def advance_cycle_timer(self, now: datetime | None = None) -> None:
         """把计时基准推到 ``now`` 并清空手动值；调用方负责 commit。"""
@@ -364,7 +414,7 @@ def reject_disabled_time_writes(
     if (
         isinstance(queue, QueueConfig)
         and collection is queue.TimeSet
-        and not queue.Info.TimeEnabled
+        and not queue.time_editable
     ):
         raise ValueError("请先启用队列定时设置")
 

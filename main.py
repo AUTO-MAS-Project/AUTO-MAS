@@ -381,6 +381,8 @@ def main():
 
         with startup_stage("后端/任务与定时器组件导入"):
             from app.core import Config, MainTimer, TaskManager
+            from app.core.once_slots import OnceSlots
+            from app.core.run_wait import RunWait
 
         TaskManager.bind_manager_factories(script_capabilities.manager_factories)
 
@@ -572,7 +574,11 @@ def main():
 
                 # 仍在主定时器启动之前（上面只是定义）：定时器可能立刻拉起实例，静音应覆盖首个任务。
                 await run_optional_step("启动静音", start_startup_mute)
+                # 早于定时器：一打开就过了点的几条，也要一个一个开
+                await run_optional_step("排在后面等", RunWait.start)
                 timer_error = await run_step("主业务定时器", start_main_timer)
+                # 晚于上面那步：先认出上次还在等的，才不会当成跑过删掉
+                await run_optional_step("只跑一次的定时", OnceSlots.start)
                 startup_mark("后端/主定时器启动结束")
 
                 await run_optional_step("通知渠道", Notify.start)
@@ -766,6 +772,7 @@ def main():
             scripts_router,
             setting_router,
             share_router,
+            timeline_router,
             update_router,
         )
 
@@ -851,6 +858,7 @@ def main():
         app.include_router(plan_router)
         app.include_router(games_router)
         app.include_router(queue_router)
+        app.include_router(timeline_router)
         app.include_router(dispatch_router)
         app.include_router(history_router)
         app.include_router(i18n_router)
