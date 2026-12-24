@@ -155,7 +155,6 @@ export type DesktopSessionPromptAction =
   | 'split'
   | 'desktop'
   | 'takeover'
-  | 'disconnect'
   | 'detach'
   | 'logoff'
 

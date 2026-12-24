@@ -583,7 +583,7 @@ it.runIf(process.platform === 'win32' && process.arch === 'x64')(
 )
 
 it.runIf(process.platform === 'win32' && process.arch === 'x64').each([
-  { controlMode: 'manual', kind: 'close-adopted', action: 'disconnect', logoff: false },
+  { controlMode: 'manual', kind: 'close-adopted', action: 'detach', logoff: false },
   { controlMode: 'manual', kind: 'close-adopted', action: 'logoff', logoff: true },
   { controlMode: 'mas', kind: 'close', action: 'logoff', logoff: true },
 ] as const)(

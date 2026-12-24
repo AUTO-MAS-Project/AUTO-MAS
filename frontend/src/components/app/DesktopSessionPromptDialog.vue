@@ -205,7 +205,7 @@ onScopeDispose(() => {
         <a-button v-if="prompt.kind === 'takeover'" type="primary" @click="respond('takeover')">
           {{ text('takeoverContinue') }}
         </a-button>
-        <a-button v-if="prompt.kind === 'close-adopted'" @click="respond('disconnect')">
+        <a-button v-if="prompt.kind === 'close-adopted'" @click="respond('detach')">
           {{ text('disconnectOnly') }}
         </a-button>
         <a-button v-if="prompt.kind === 'close-idle'" @click="respond('detach')">

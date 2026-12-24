@@ -64,7 +64,7 @@ const promptActions: Record<DesktopSessionPrompt['kind'], readonly DesktopSessio
   close: ['logoff', 'cancel'],
   'close-running': ['detach', 'cancel'],
   'close-idle': ['logoff', 'detach', 'cancel'],
-  'close-adopted': ['disconnect', 'logoff', 'cancel'],
+  'close-adopted': ['detach', 'logoff', 'cancel'],
   quit: ['logoff', 'cancel'],
   'close-failed': ['acknowledge'],
 }
@@ -434,8 +434,7 @@ export function registerDesktopSession(
       .join('\n')
     const actions = promptActions[kind]
     const actionLabels = {
-      disconnect: text.disconnectOnly,
-      detach: text[desktopSessionDetachLabel(risk)],
+      detach: adoptedPrompt ? text.disconnectOnly : text[desktopSessionDetachLabel(risk)],
       logoff: quitting
         ? risk.controlMode !== 'mas'
           ? text.quitAdoptedContinue
@@ -634,8 +633,6 @@ export function registerDesktopSession(
             if (typeof sessionToken !== 'string' || !sessionToken)
               throw new Error('session_changed')
             await waitOnHost(service.close({ logoff: true, source, sessionToken }))
-          } else if (action === 'disconnect') {
-            await waitOnHost(service.detach())
           } else {
             return 'cancelled'
           }
