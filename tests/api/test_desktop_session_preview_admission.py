@@ -31,5 +31,7 @@ async def test_attach_reports_only_fixed_admission_reasons(monkeypatch, error, c
     request = SimpleNamespace(
         receive=AsyncMock(return_value={"type": "http.disconnect"})
     )
-    view = api.View(owner=1, bounds=(0, 0, 100, 100), resolution="primary")
+    view = api.View(
+        attachmentId="a" * 32, owner=1, bounds=(0, 0, 100, 100), resolution="primary"
+    )
     assert await api.attach(view, request) == {"code": code}

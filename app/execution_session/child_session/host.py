@@ -51,7 +51,10 @@ from app.execution_session.child_session.session_identity import (
 )
 from app.execution_session.child_session.system_diagnostics import SystemDiagnostics
 from app.execution_session.child_session.target import DesktopProcessTarget
-from app.execution_session.child_session.viewer import RdpViewer
+from app.execution_session.child_session.viewer import (
+    PreviewReparentUnconfirmed,
+    RdpViewer,
+)
 from app.execution_session.errors import SessionUnavailable
 from app.execution_session.lifecycle_log import (
     LifecycleFile,
@@ -685,16 +688,31 @@ class Host:
             self.close()
         elif action == "park_for_prompt":
             if self.viewer is not None:
+                self.viewer.reconcile_attachment()
                 self.viewer.set_window_state("hidden")
             self.report("prompt_parked", promptId=command.get("promptId"))
         elif action == "eof":
             self.dead = True
         elif self.viewer is not None:
+            # A stale ACK authorizes HWND destruction. Prove the committed parent first.
+            self.viewer.reconcile_attachment()
+            # Renderer operations are scoped to an attachment; an old client
+            # without an id can affect only an unbound legacy attachment.
+            if action in {
+                "detach",
+                "window",
+                "volume",
+                "bounds",
+            } and self.viewer.attachment_id != command.get("attachmentId"):
+                self.report("view_ok", applied=False)
+                return
             if action == "attach":
                 self.viewer.attach(int(command["owner"]), tuple(command["bounds"]))
+                self.viewer.attachment_id = command.get("attachmentId")
 
             elif action == "detach":
                 self.viewer.detach()
+                self.viewer.attachment_id = None
 
             elif action == "bounds":
                 self.viewer.position(tuple(command["bounds"]))
@@ -768,7 +786,9 @@ class Host:
                         if action == "park_for_prompt"
                         else {}
                     ),
-                    code="connection_failed"
+                    code="session_unverified"
+                    if isinstance(exc, PreviewReparentUnconfirmed)
+                    else "connection_failed"
                     if action == "connect"
                     else "logoff_failed"
                     if action in ("abort", "close")
@@ -797,6 +817,9 @@ class Host:
                     )
         if self.startup_guard:
             self.startup_guard.tick()
+        if self.viewer is not None and self.viewer.owner_exited():
+            # run() releases the RDP viewer only; never call abort(logoff=True).
+            self.dead = True
         if self.dead:
             bind(user32, "PostQuitMessage", None, C.c_int)(0)
             return

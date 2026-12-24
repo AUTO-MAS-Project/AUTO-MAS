@@ -291,7 +291,7 @@ it('连接分辨率可选并随连接发送，连接后提供画面与注销通�
       .map(el => view.text(el).trim())
     expect(labels.indexOf('画面')).toBeGreaterThanOrEqual(0)
     expect(labels.indexOf('注销通道')).toBeGreaterThan(labels.indexOf('画面'))
-    expect(labels).not.toContain('仅断开预览')
+    expect(labels).not.toContain('关闭预览')
     expect(labels).not.toContain('运行任务')
 
     await fire(view.find('button', '画面')!, 'onClick')
@@ -416,11 +416,11 @@ it('后台会话打开画面后才提供切换接管与断开预览', async () =
     await vi.waitFor(() => expect(view.find('button', '画面')?.props.disabled).toBe(false))
     expect(view.text()).toContain('切换接管方式前，请先打开画面。')
     expect(view.find('button', '切换到手动管理')).toBeUndefined()
-    expect(view.find('button', '仅断开预览')).toBeUndefined()
+    expect(view.find('button', '关闭预览')).toBeUndefined()
     await fire(view.find('button', '画面')!, 'onClick')
     expect(invoke).toHaveBeenCalledWith('show', { id: 'channel' })
     expect(view.find('button', '切换到手动管理')).toBeUndefined()
-    expect(view.find('button', '仅断开预览')).toBeUndefined()
+    expect(view.find('button', '关闭预览')).toBeUndefined()
   } finally {
     view.app.unmount()
     vi.unstubAllGlobals()
@@ -444,12 +444,51 @@ it('会话收尾未确认时不提供无效的连接或断开入口', async () =
   const view = mountSettings(invoke)
   try {
     await vi.waitFor(() =>
-      expect(view.text()).toContain('正在等待确认通道已安全断开，暂不能操作。')
+      expect(view.text()).toContain('正在等待确认通道已安全注销，暂不能操作。')
     )
-    for (const label of ['画面', '连接', '仅断开预览', '切换到手动管理']) {
+    for (const label of ['画面', '连接', '关闭预览', '切换到手动管理']) {
       expect(view.find('button', label)).toBeUndefined()
     }
     expect(view.find('button', '运行任务')?.props.disabled).toBe(true)
+  } finally {
+    view.app.unmount()
+    vi.unstubAllGlobals()
+  }
+})
+
+it('显式注销失败后仅开放注销通道重试入口', async () => {
+  const invoke = vi.fn(async (action: string) => {
+    if (action === 'state')
+      return {
+        supported: true,
+        mode: 'local-rdp',
+        busy: true,
+        channels: [
+          {
+            id: 'channel',
+            username: 'Test',
+            phase: 'disconnecting',
+            previewState: 'none',
+            canRetryLogoff: true,
+          },
+        ],
+      }
+    if (action === 'detect') return { checks: [] }
+    if (action === 'logoff')
+      return { supported: true, mode: 'local-rdp', busy: false, channels: [] }
+    throw new Error('unexpected')
+  })
+  const view = mountSettings(invoke)
+  try {
+    await vi.waitFor(() => expect(view.find('button', '注销通道')).toBeDefined())
+    for (const label of ['画面', '连接', '关闭预览', '切换到手动管理']) {
+      expect(view.find('button', label)).toBeUndefined()
+    }
+    expect(view.find('button', '运行任务')?.props.disabled).toBe(true)
+    const logoff = view.find('button', '注销通道')!
+    expect(logoff.props.disabled).toBe(false)
+    await fire(logoff, 'onClick')
+    expect(invoke).toHaveBeenCalledWith('logoff', { id: 'channel' })
   } finally {
     view.app.unmount()
     vi.unstubAllGlobals()
@@ -612,6 +651,44 @@ it('绑定非管理员账户时弹出三个选项：取消、无管理员权限�
         expect.objectContaining({ username: 'StdUser', grantAccess: true, grantAdmin: false })
       )
     )
+  } finally {
+    view.app.unmount()
+    vi.unstubAllGlobals()
+  }
+})
+
+it('未确认的隐藏画面在设置里提供只针对原请求的重试，不显示临时执行或注销', async () => {
+  const row = {
+    id: 'one',
+    username: 'Test',
+    sid: 'fixture',
+    phase: 'connected' as const,
+    activeTasks: true,
+  }
+  const state: LocalRdpState = {
+    supported: true,
+    mode: 'local-rdp',
+    busy: true,
+    channels: [{ ...row, previewState: 'unconfirmed', retryRequestId: 'exact-id' }],
+  }
+  const invoke = vi.fn(async (action: string) => {
+    if (action === 'state') return state
+    if (action === 'detect') return { checks: [] }
+    if (action === 'retryDetach') return { ...state, channels: [{ ...row, previewState: 'none' }] }
+    throw new Error('unexpected')
+  })
+  const view = mountSettings(invoke)
+  try {
+    await vi.waitFor(() => expect(view.text()).toContain('预览关闭未确认'))
+    expect(view.find('button', '运行任务')).toBeUndefined()
+    expect(view.find('button', '注销')).toBeUndefined()
+    const retry = view.find('button', '重试关闭预览')!
+    expect(retry.props.disabled).toBe(false)
+    await fire(retry, 'onClick')
+    expect(invoke).toHaveBeenCalledWith('retryDetach', { id: 'one', requestId: 'exact-id' })
+    await vi.waitFor(() => expect(view.find('button', '重试关闭预览')).toBeUndefined())
+    expect(invoke).not.toHaveBeenCalledWith('logoff', expect.anything())
+    expect(invoke).not.toHaveBeenCalledWith('connect', expect.anything())
   } finally {
     view.app.unmount()
     vi.unstubAllGlobals()

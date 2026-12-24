@@ -324,8 +324,9 @@ def test_user_query_not_found_is_not_a_missing_session(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_passive_manual_shutdown_does_not_start_logoff_verification(
-    monkeypatch, close_diagnostics
+@pytest.mark.parametrize("explicit_logoff", [False, True])
+async def test_manual_shutdown_respects_explicit_logoff_authorization(
+    monkeypatch, close_diagnostics, explicit_logoff
 ):
     manager = ExecutionSessionManager()
     provider = ChildSessionProvider()
@@ -338,25 +339,35 @@ async def test_passive_manual_shutdown_does_not_start_logoff_verification(
         pass
     assert manager.control_mode(_TARGET) == "manual"
 
-    context = Mock()
-    logoff = Mock()
-    query = Mock()
-    monkeypatch.setattr(session_identity, "_context", context)
-    monkeypatch.setattr(session_identity, "_logoff", logoff)
-    monkeypatch.setattr(session_identity, "_query", query)
-    await manager.shutdown()
+    logoff = Mock(return_value=CloseResult(True))
+    monkeypatch.setattr(
+        "app.execution_session.child_session.provider.logoff_ready_session", logoff
+    )
+    await manager.shutdown(mode="logoff" if explicit_logoff else None)
     assert not manager.active
-    context.assert_not_called()
-    logoff.assert_not_called()
-    query.assert_not_called()
-    rows = [await asyncio.to_thread(close_diagnostics.get, True, 2) for _ in range(4)]
-    assert [row["event"] for row in rows] == [
-        "session_close_begin",
-        "session_close_plan",
-        "session_logoff_not_requested",
-        "session_close_result",
-    ]
-    assert rows[-1]["mode"] == "disconnect"
+    if explicit_logoff:
+        logoff.assert_called_once_with(_READY)
+        rows = [
+            await asyncio.to_thread(close_diagnostics.get, True, 2) for _ in range(3)
+        ]
+        assert [row["event"] for row in rows] == [
+            "session_close_begin",
+            "session_close_plan",
+            "session_close_result",
+        ]
+        assert rows[-1]["mode"] == "logoff"
+    else:
+        logoff.assert_not_called()
+        rows = [
+            await asyncio.to_thread(close_diagnostics.get, True, 2) for _ in range(4)
+        ]
+        assert [row["event"] for row in rows] == [
+            "session_close_begin",
+            "session_close_plan",
+            "session_logoff_not_requested",
+            "session_close_result",
+        ]
+        assert rows[-1]["mode"] == "disconnect"
 
 
 def test_login_ready_cannot_inherit_the_hosts_sid_for_another_user(monkeypatch):

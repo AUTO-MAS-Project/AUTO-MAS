@@ -622,6 +622,13 @@ def test_security_event_matches_current_local_rdp_attempt():
 
 
 def test_parked_preview_can_change_windows_without_reconnecting(monkeypatch):
+    from unittest.mock import Mock
+
+    # Fake HWNDs are deliberate: keep this attachment test off the real desktop.
+    monkeypatch.setattr(
+        "app.execution_session.child_session.viewer._preview_owner",
+        lambda _hwnd: Mock(),
+    )
     from app.execution_session.child_session.viewer import RdpViewer
 
     viewer = RdpViewer(
@@ -713,3 +720,59 @@ def test_repair_result_logs_information_without_undo_record_id(tmp_path, capsys)
     assert json.loads(line.split(" ", 2)[-1])["pendingReboot"] == {
         key: pending[key] for key in ("status", "reason", "changes")
     }
+
+
+@pytest.mark.parametrize(
+    "process_gone,window_gone,expected",
+    [(False, False, False), (True, False, True), (False, True, True)],
+)
+def test_preview_watches_only_its_attached_owner(
+    monkeypatch, process_gone, window_gone, expected
+):
+    from app.execution_session.child_session import viewer as module
+
+    class ProcessHandle:
+        pass
+
+    instance = object.__new__(module.RdpViewer)
+    instance.owner = 42
+    instance.owner_process = None
+    assert (
+        not instance.owner_exited()
+    )  # headless execution is still owned by the backend
+    original = instance.owner_process = ProcessHandle()
+
+    def wait(handle, timeout):
+        assert handle is original and timeout == 0
+        return (
+            module.win32event.WAIT_OBJECT_0
+            if process_gone
+            else module.win32event.WAIT_TIMEOUT
+        )
+
+    monkeypatch.setattr(module.win32event, "WaitForSingleObject", wait)
+    monkeypatch.setattr(
+        module, "bind", lambda *args: lambda hwnd: hwnd == 42 and not window_gone
+    )
+    assert instance.owner_exited() == expected
+
+
+def test_late_detach_from_old_window_preserves_current_view(monkeypatch):
+    from unittest.mock import Mock
+
+    from app.execution_session.child_session.host import Host
+
+    instance = object.__new__(Host)
+    instance.viewer = Mock(attachment_id="new-window")
+    instance.report = Mock()
+    instance.command({"action": "detach", "attachmentId": "old-window"})
+    instance.viewer.detach.assert_not_called()
+    instance.report.assert_called_once_with("view_ok", applied=False)
+    for action in ("detach", "window", "volume", "bounds"):
+        instance.report.reset_mock()
+        instance.command({"action": action})
+        instance.report.assert_called_once_with("view_ok", applied=False)
+    instance.viewer.detach.assert_not_called()
+    instance.command({"action": "detach", "attachmentId": "new-window"})
+    instance.viewer.detach.assert_called_once()
+    assert instance.viewer.attachment_id is None

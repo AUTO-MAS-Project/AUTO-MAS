@@ -114,10 +114,13 @@ export interface DesktopQueueResult {
 export type DesktopSessionPromptTarget = Pick<DesktopQueueResult, 'label' | 'targetKind' | 'reason'>
 
 export interface DesktopSessionCloseRisk {
+  pendingTasks?: boolean
+  activeTaskNames?: string[]
   activeTasks: boolean
   unmanagedPrograms: boolean | null
   unmanagedProcesses?: string[]
   adopted?: boolean
+  localSessionsActive?: boolean
   controlMode: DesktopSessionControlMode | null
 }
 
@@ -153,9 +156,16 @@ export type DesktopSessionPromptAction =
   | 'split'
   | 'desktop'
   | 'takeover'
-  | 'disconnect'
   | 'detach'
   | 'logoff'
+  | 'exit-only'
+
+export type DesktopSessionQuitPolicy = 'default' | 'logoff' | 'keep'
+
+export interface DesktopSessionQuitConsent {
+  proceed: boolean
+  sessionPolicy: DesktopSessionQuitPolicy
+}
 
 export interface DesktopSessionStartResult {
   code?: string

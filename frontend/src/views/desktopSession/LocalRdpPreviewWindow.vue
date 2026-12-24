@@ -323,7 +323,12 @@ onBeforeUnmount(() => {
           <a-typography-text>{{
             state.mode === 'mas' ? state.labels.dialog.mas : state.labels.dialog.manual
           }}</a-typography-text>
-          <a-typography-text type="secondary">{{ state.labels.logoffWarning }}</a-typography-text>
+          <a-typography-text v-if="prompt.activeTasks" type="secondary">
+            {{ state.labels.activeHint }} {{ prompt.activeTaskNames?.join(', ') }}
+          </a-typography-text>
+          <a-typography-text type="secondary">{{
+            prompt.pendingTasks ? state.labels.pendingHint : state.labels.logoffWarning
+          }}</a-typography-text>
         </template>
       </a-flex>
       <template #footer>
@@ -331,9 +336,13 @@ onBeforeUnmount(() => {
           <Button @click="respond('cancel')">{{ state.labels.cancel }}</Button>
           <template v-if="prompt.kind === 'close'">
             <Button @click="respond('detach')">{{ state.labels.disconnect }}</Button>
-            <Button type="primary" danger @click="respond('logoff')">{{
-              state.labels.logoffChannel
-            }}</Button>
+            <Button
+              type="primary"
+              danger
+              :disabled="prompt.activeTasks"
+              @click="respond('logoff')"
+              >{{ state.labels.logoffChannel }}</Button
+            >
           </template>
           <Button
             v-if="prompt.kind === 'takeover'"
