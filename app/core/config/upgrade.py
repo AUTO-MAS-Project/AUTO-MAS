@@ -375,7 +375,7 @@ async def upgrade_data(
                 "lines": [
                     "旧星铁托管及其账号、关联队列项已移除。",
                     "请在插件中心安装 SRA / 三月七插件后重新创建托管。",
-                    f"原配置备份保存在 config/retired-hsr-configs（{', '.join(retired_hsr)}）。",
+                    f"原配置已备份：本次从 scripts.yaml / queues.yaml 移除的配置保存在 config/retired-hsr-configs（{', '.join(retired_hsr)}）；仅从旧 JSON 升级的原始文件保留在 config/legacy-json/ScriptConfig.json。",
                 ],
             }
         )
@@ -1233,24 +1233,25 @@ def retire_baah_plans(config_path: Path) -> None:
 def retire_legacy_hsr_configs(config_path: Path) -> list[str]:
     """归档并移除已退役的旧统一星铁托管及其队列引用。
 
-    返回值是被移除的托管名称；没有可移除项时返回空列表，不改写任何文件。
-    原 ``scripts.yaml`` / ``queues.yaml`` 按字节归档到
+    返回值是被移除或清理引用的托管名称；没有可移除项且无残留引用时返回空列表，
+    不改写任何文件。原 ``scripts.yaml`` / ``queues.yaml`` 按字节归档到
     ``config/retired-hsr-configs/<sha256>/``，备份失败时不修改活动配置。
     """
     scripts_path = config_path / "scripts.yaml"
     queues_path = config_path / "queues.yaml"
-    marker = config_path / "retired-hsr-configs" / ".completed"
-    if marker.is_file():
-        return []
+    setting_path = config_path / "setting.yaml"
     scripts: dict[str, Any] = {}
     if scripts_path.is_file() and not is_blank_file(scripts_path):
         scripts = _utils_io.read_dict_file(scripts_path, allow_empty=True)
+    active = {str(item["uid"]) for item in scripts.get("order", [])}
     retired = {
         str(item["uid"]): scripts.get("data", {}).get(str(item["uid"]), {})
         for item in scripts.get("order", [])
         if item.get("type") == "HSRConfig"
     }
-    # 旧 JSON 转换会跳过 HSRConfig；从原件补出其身份，确保没有 YAML 条目时也能清理队列。
+    # 历史 JSON 只用于补齐已不在活动配置里的旧 UID 的残留引用；
+    # 已转换为 SRAConfig/M7AConfig 的同一 UID 仍在使用，不能按历史快照移除。
+    bodies: dict[str, Any] = dict(retired)
     legacy_json = config_path / "legacy-json" / "ScriptConfig.json"
     if legacy_json.is_file() and not is_blank_file(legacy_json):
         legacy = _utils_io.read_dict_file(legacy_json, allow_empty=True)
@@ -1258,9 +1259,55 @@ def retire_legacy_hsr_configs(config_path: Path) -> list[str]:
             if item.get("type") != "HSRConfig":
                 continue
             uid = str(item["uid"])
-            if uid not in retired:
-                retired[uid] = legacy.get(uid, {})
-    if not retired:
+            if uid in active:
+                continue
+            bodies.setdefault(uid, legacy.get(uid, {}))
+    cleanup_ids = set(bodies)
+    if not cleanup_ids:
+        return []
+
+    queues_update: dict[str, Any] | None = None
+    if queues_path.is_file() and not is_blank_file(queues_path):
+        queues = _utils_io.read_dict_file(queues_path, allow_empty=True)
+        changed = False
+        for _, _, queue in _entries(queues):
+            items = queue.get("QueueItem")
+            if not isinstance(items, dict):
+                continue
+            kept = []
+            queue_changed = False
+            for ref in items.get("order", []):
+                uid = str(ref.get("uid"))
+                body = items.get("data", {}).get(uid, {})
+                script_id = str((body.get("Info") or {}).get("ScriptId", "-"))
+                if script_id in cleanup_ids:
+                    items.get("data", {}).pop(uid, None)
+                    queue_changed = True
+                    continue
+                kept.append(ref)
+            if queue_changed:
+                items["order"] = kept
+                changed = True
+        if changed:
+            queues_update = queues
+
+    setting_update: dict[str, Any] | None = None
+    if setting_path.is_file() and not is_blank_file(setting_path):
+        setting = _utils_io.read_dict_file(setting_path, allow_empty=True)
+        desktop = setting.get("DesktopSession")
+        changed = False
+        if isinstance(desktop, dict):
+            for key in ("StartOnOpen", "Targets"):
+                values = desktop.get(key)
+                if isinstance(values, list):
+                    kept = [v for v in values if str(v) not in cleanup_ids]
+                    if kept != values:
+                        desktop[key] = kept
+                        changed = True
+        if changed:
+            setting_update = setting
+
+    if not retired and queues_update is None and setting_update is None:
         return []
 
     original_scripts = (
@@ -1289,7 +1336,12 @@ def retire_legacy_hsr_configs(config_path: Path) -> list[str]:
     archive_if_needed(scripts_path, original_scripts)
     archive_if_needed(queues_path, original_queues)
 
-    if original_scripts is not None:
+    # 先清引用、最后移除托管，中断后重启仍能凭 scripts.yaml 里的旧类型继续清理。
+    if queues_update is not None:
+        _utils_io.write_file(queues_path, queues_update)
+    if setting_update is not None:
+        _utils_io.write_file(setting_path, setting_update)
+    if retired:
         scripts["order"] = [
             item
             for item in scripts.get("order", [])
@@ -1299,54 +1351,8 @@ def retire_legacy_hsr_configs(config_path: Path) -> list[str]:
             scripts.get("data", {}).pop(uid, None)
         _utils_io.write_file(scripts_path, scripts)
 
-    if original_queues is not None:
-        queues = _utils_io.read_dict_file(queues_path, allow_empty=True)
-        queues_changed = False
-        for _, _, queue in _entries(queues):
-            items = queue.get("QueueItem")
-            if not isinstance(items, dict):
-                continue
-            order = items.get("order", [])
-            kept = []
-            queue_changed = False
-            for ref in order:
-                uid = str(ref.get("uid"))
-                body = items.get("data", {}).get(uid, {})
-                script_id = str((body.get("Info") or {}).get("ScriptId", "-"))
-                if script_id in retired:
-                    items.get("data", {}).pop(uid, None)
-                    queue_changed = True
-                    continue
-                kept.append(ref)
-            if queue_changed:
-                items["order"] = kept
-                queues_changed = True
-        if queues_changed:
-            _utils_io.write_file(queues_path, queues)
-
-    setting_path = config_path / "setting.yaml"
-    if setting_path.is_file() and not is_blank_file(setting_path):
-        setting = _utils_io.read_dict_file(setting_path, allow_empty=True)
-        desktop = setting.get("DesktopSession")
-        if isinstance(desktop, dict):
-            changed = False
-            for key in ("StartOnOpen", "Targets"):
-                values = desktop.get(key)
-                if isinstance(values, list):
-                    kept = [value for value in values if str(value) not in retired]
-                    if kept != values:
-                        desktop[key] = kept
-                        changed = True
-            if changed:
-                _utils_io.write_file(setting_path, setting)
-
-    _utils_io.atomic_write(
-        marker,
-        json.dumps({"retired": sorted(retired)}, ensure_ascii=False).encode("utf-8"),
-    )
     return [
-        str((body.get("Info") or {}).get("Name") or uid)
-        for uid, body in retired.items()
+        str((body.get("Info") or {}).get("Name") or uid) for uid, body in bodies.items()
     ]
 
 

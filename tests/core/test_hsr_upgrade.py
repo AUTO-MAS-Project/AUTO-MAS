@@ -207,3 +207,107 @@ def test_legacy_json_drops_hsr_and_retire_cleans_its_queue(tmp_path):
     queue = io.read_dict_file(tmp_path / "queues.yaml")["data"][qid]["QueueItem"]
     assert [item["uid"] for item in queue["order"]] == [maa_item]
     assert list(queue["data"]) == [maa_item]
+
+
+def test_retire_keeps_migrated_script_with_legacy_uid(tmp_path):
+    """旧 UID 已被 SRA/M7A 新版托管沿用且改过时，历史快照不能把它删掉。"""
+    uid = str(uuid4())
+    qid, item = str(uuid4()), str(uuid4())
+    io.write_file(
+        tmp_path / "scripts.yaml",
+        {
+            "order": [{"uid": uid, "type": "M7AConfig"}],
+            "data": {
+                uid: {
+                    "info": {"name": "迁移后的三月七"},
+                    "users": {"order": [], "data": {}},
+                }
+            },
+        },
+    )
+    io.write_file(
+        tmp_path / "queues.yaml",
+        _collection(
+            "QueueConfig",
+            {
+                qid: {
+                    "QueueItem": _collection(
+                        "QueueItem", {item: {"Info": {"ScriptId": uid}}}
+                    )
+                }
+            },
+        ),
+    )
+    archive = tmp_path / "legacy-json"
+    archive.mkdir()
+    io.write_file(
+        archive / "ScriptConfig.json",
+        {
+            "instances": [{"uid": uid, "type": "HSRConfig"}],
+            uid: {"Info": {"Name": "旧星铁"}},
+        },
+    )
+    scripts_before = (tmp_path / "scripts.yaml").read_bytes()
+    queues_before = (tmp_path / "queues.yaml").read_bytes()
+
+    assert retire_legacy_hsr_configs(tmp_path) == []
+    assert (tmp_path / "scripts.yaml").read_bytes() == scripts_before
+    assert (tmp_path / "queues.yaml").read_bytes() == queues_before
+
+
+def test_retire_resumes_after_interrupted_reference_cleanup(tmp_path):
+    """先清引用后删托管：中途退出后重启仍能继续清理剩余引用。"""
+    hsr_uid = str(uuid4())
+    qid, item = str(uuid4()), str(uuid4())
+    io.write_file(
+        tmp_path / "scripts.yaml",
+        {
+            "order": [{"uid": hsr_uid, "type": "HSRConfig"}],
+            "data": {hsr_uid: {"Info": {"Name": "星铁"}}},
+        },
+    )
+    io.write_file(
+        tmp_path / "queues.yaml",
+        _collection(
+            "QueueConfig",
+            {
+                qid: {
+                    "QueueItem": _collection(
+                        "QueueItem", {item: {"Info": {"ScriptId": hsr_uid}}}
+                    )
+                }
+            },
+        ),
+    )
+    io.write_file(
+        tmp_path / "setting.yaml",
+        {"DesktopSession": {"StartOnOpen": [hsr_uid], "Targets": []}},
+    )
+
+    # 让 scripts.yaml 最后写入：在它之前中断时，队列与桌面引用已清理、托管还在。
+    write = io.write_file
+
+    def interrupt(path, payload):
+        if path.name == "scripts.yaml":
+            raise OSError("中断")
+        write(path, payload)
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(io, "write_file", interrupt)
+        with pytest.raises(OSError, match="中断"):
+            retire_legacy_hsr_configs(tmp_path)
+
+    assert io.read_dict_file(tmp_path / "queues.yaml")["data"][qid]["QueueItem"] == {
+        "order": [],
+        "data": {},
+    }
+    assert (
+        io.read_dict_file(tmp_path / "setting.yaml")["DesktopSession"]["StartOnOpen"]
+        == []
+    )
+    assert "HSRConfig" in (tmp_path / "scripts.yaml").read_text(encoding="utf-8")
+
+    # 重启后继续完成：仍能找到旧托管并移除，不依赖完成标记。
+    assert retire_legacy_hsr_configs(tmp_path) == ["星铁"]
+    assert io.read_dict_file(tmp_path / "scripts.yaml")["order"] == []
+    assert retire_legacy_hsr_configs(tmp_path) == []
