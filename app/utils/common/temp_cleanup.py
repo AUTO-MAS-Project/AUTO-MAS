@@ -43,10 +43,10 @@ def cleanup_pyinstaller_temp(
     """删除 temp_root 第一层中超过 max_age_days 天的 _MEI* 解压目录。
 
     仅处理已超过保留期且目录树内没有链接或重解析点的目录；删除前先改名占位，
-    仍被占用的目录会改名失败而整个跳过，不会只删掉一部分。改名后删除失败的
-    目录保留占位名，下次直接就地重试。任何失败只记日志。
-    改名占位的占用判定依赖 Windows 语义，仅应在 Windows 上启用。
-    返回被删除目录的原路径列表。
+    仍被占用的目录会改名失败而整个跳过，不会只删掉一部分。改名后删除失败或
+    清理中途退出的目录保留占位名，下次不再检查保留期，直接就地重试。
+    任何失败只记日志。改名占位的占用判定依赖 Windows 语义，仅应在 Windows 上
+    启用。返回被删除目录的原路径列表。
     """
     root = Path(temp_root)
     deleted: list[Path] = []
@@ -64,13 +64,15 @@ def cleanup_pyinstaller_temp(
             info = lstat_path(candidate)
             if is_link_or_reparse(candidate) or not stat.S_ISDIR(info.st_mode):
                 continue
-            if info.st_mtime >= cutoff:
+            quarantined = bool(_QUARANTINE_SUFFIX.search(name))
+            # 占位目录上轮已判定过期；删除中途失败或退出会刷新目录 mtime，
+            # 不再检查保留期，直接就地重试
+            if not quarantined and info.st_mtime >= cutoff:
                 continue
             if _tree_contains_link(candidate):
                 logger.info(f"临时解压目录包含链接，已跳过: {name}")
                 continue
-            if _QUARANTINE_SUFFIX.search(name):
-                # 上次已改名占位但删除失败，直接就地重试，避免名称不断变长
+            if quarantined:
                 target = candidate
             else:
                 target = root / f"{name}.cleanup-{uuid4().hex}"

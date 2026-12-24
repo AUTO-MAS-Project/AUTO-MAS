@@ -155,7 +155,7 @@ def test_cleanup_does_not_follow_symlink_to_outside_temp(tmp_path: Path) -> None
     assert [path.name for path in external.iterdir()] == ["keep.txt"]
 
 
-def test_failed_cleanup_retries_quarantine_in_place_without_renaming(
+def test_partial_cleanup_retries_quarantine_without_waiting_retention(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _make_mei(tmp_path, "_MEIretry", age=STALE_AGE)
@@ -165,6 +165,9 @@ def test_failed_cleanup_retries_quarantine_in_place_without_renaming(
     def fail_first(path: Path, *, missing_ok: bool = False) -> None:
         removed_paths.append(Path(path))
         if len(removed_paths) == 1:
+            # 模拟删到一半失败：已删掉部分文件并刷新了目录 mtime，目录看起来像新目录
+            (path / "python312.dll").unlink()
+            os.utime(path, (NOW, NOW))
             raise PermissionError("暂时失败")
         real_remove_tree(path, missing_ok=missing_ok)
 
@@ -175,6 +178,8 @@ def test_failed_cleanup_retries_quarantine_in_place_without_renaming(
     assert len(leftovers) == 1
     leftover = leftovers[0]
     assert leftover.name.startswith("_MEIretry.cleanup-")
+    assert not (leftover / "python312.dll").exists()
+    assert leftover.stat().st_mtime == NOW
 
     deleted = _temp_cleanup.cleanup_pyinstaller_temp(tmp_path, now=NOW)
 
