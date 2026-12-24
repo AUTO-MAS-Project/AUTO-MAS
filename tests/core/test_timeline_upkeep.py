@@ -768,6 +768,55 @@ async def test_canceling_a_waiting_loop_still_counts_from_the_end(
     assert _near(queue.Cycle.NextRunAt, 30)
 
 
+async def _waiting_loop(board, minutes):
+    """前一个占着桌面，这条从跑完算起的循环到了点、正排着。"""
+    first, _ = await _on(board, board.first)
+    loop, queue = await _on(
+        board,
+        board.second,
+        Info={"CycleEnabled": True},
+        Cycle={"IntervalMinutes": minutes, "IntervalAnchor": "finish"},
+    )
+    queue.Cycle.LastRunAt = _this_minute() - timedelta(minutes=2 * minutes)
+    queue.Cycle.NextRunAtOverride = _this_minute()
+    await queue.commit()
+    running = await board.manager.start(TaskMode.AUTO_PROXY, {0: {"uid": str(first)}})
+    await board.until(lambda: board.started == ["原神"])
+    await _tick(board)
+    assert board.wait.claimed(str(loop))
+    return board.manager.task_handler[running], loop, queue
+
+
+@pytest.mark.parametrize("how", ["cancel", "reset"])
+async def test_short_loop_counts_from_now_when_its_wait_is_canceled(
+    desktop, on_the_minute, how
+):
+    """排着时取消、重置计时：从现在数一个间隔，不因为刚才在排队就推到十分钟后。"""
+    board = desktop
+    running, loop, queue = await _waiting_loop(board, 3)
+    if how == "cancel":
+        assert await board.wait.cancel(str(loop))
+    else:
+        await queue.reset_cycle_timer()
+    await board.end(running)
+    await asyncio.sleep(0.05)
+    # 推算的下次抹掉了秒
+    assert _near(queue.Cycle.NextRunAt, 3) or _near(queue.Cycle.NextRunAt, 2)
+
+
+async def test_waiting_loop_whose_next_has_passed_is_not_opened_on_top(
+    desktop, on_the_minute
+):
+    """排着时去掉指定的下次，算出来早过了点：定时器先看到，也不在前一个还跑着时另开。"""
+    board = desktop
+    running, loop, _ = await _waiting_loop(board, 30)
+    await Config.update_queue(str(loop), {"Cycle": {"NextRunAtOverride": None}})
+    await board.clock.timed_start()
+    await asyncio.sleep(0.02)
+    assert board.started == ["原神"]
+    await board.end(running)
+
+
 async def test_the_one_behind_is_on_its_own_once_the_head_is_deleted(board):
     """前一条删了：正等着的那次不跑了；自己打开循环能一直转下去。"""
     first, _ = await board.queue()

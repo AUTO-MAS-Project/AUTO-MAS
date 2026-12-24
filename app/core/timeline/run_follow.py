@@ -172,8 +172,16 @@ class _RunFollow:
             return
         if key not in self._holding:
             self._holding[key] = self._spawn(self._hold(key))
-        if self._too_soon(queue):
-            await self._write(queue, datetime.now().astimezone() + _AHEAD)
+        if not self._too_soon(queue):
+            return
+        now, planned = datetime.now().astimezone(), queue.Cycle.NextRunAt
+        running = any(
+            uid in self._running or (uid != key and RunWait.claimed(uid))
+            for uid in string_from(key)
+        )
+        # 只是自己在排队：取消、重置后重新数出来的下次照它的，过了点的才推，不让定时器另开
+        if running or planned is None or planned <= now:
+            await self._write(queue, now + _AHEAD)
 
     async def _hold(self, queue_id: str) -> None:
         """这一串还在跑就把下次往后推；后面的取消了、没开起来、被挪走了，也算跑完。"""
