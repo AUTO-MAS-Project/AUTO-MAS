@@ -432,7 +432,8 @@ async def test_cancel_during_device_handoff_restores_before_unlock(monkeypatch):
     games = ConfigCollection.build([LeaseClient])
     await games.activate()
     install_games(monkeypatch, games, _GameManager())
-    _, entry, script, _ = await make_runner()
+    task, entry, script, _ = await make_runner()
+    assert script.task_info is task
     targets = [await add_game(games) for _ in range(2)]
     first_game, first_device = targets[0]
     for account, (game, device) in zip(entry.users.values(), targets, strict=True):
