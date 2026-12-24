@@ -118,17 +118,13 @@
     </div>
 
     <DragHint v-if="drag.state.active" :drag="drag.state" />
-    <BlockTip
-      v-if="tip && tipBlock && !drag.state.active && !menu"
-      v-bind="tip"
-      :block="tipBlock"
-    />
+    <BlockTip v-if="tip && !drag.state.active && !menu" v-bind="tip" />
     <ClipMenu v-if="menu" :key="menu.id" v-bind="menu" @close="menu = null" />
   </PageSurface>
 </template>
 
 <script setup lang="ts">
-import { computed, onActivated, onBeforeUnmount, onDeactivated, onMounted, ref, watch } from 'vue'
+import { computed, onActivated, onBeforeUnmount, onDeactivated, onMounted, ref } from 'vue'
 import type { ComponentPublicInstance } from 'vue'
 import { useResizeObserver } from '@vueuse/core'
 import { PageSurface } from '@/components/ui'
@@ -150,14 +146,12 @@ import LaneHeader from './LaneHeader.vue'
 import WeekSlider from './WeekSlider.vue'
 import type { BlockView } from './blockModel'
 import { trackPointer } from './trackPointer'
+import { useBlockTip } from './useBlockTip'
 import { useBoardBlocks } from './useBoardBlocks'
 import { createBoardDrag } from './useBoardDrag'
 import { useBoardKeys } from './useBoardKeys'
 import { createBoardView, provideBoardView } from './useBoardView'
 import { useRunText } from './useRunText'
-
-/** 停在一块上多久才出提示，路过不出 */
-const TIP_DELAY = 260
 
 const ctx = useTimelineContext()
 const laneColor = useLaneColor()
@@ -252,6 +246,8 @@ function pickItem(itemId: string) {
 
 // ---- 右键、提示、键盘
 
+const { tip, hover, leave } = useBlockTip(() => lanes.value.flatMap(entry => entry.blocks))
+
 interface MenuProps {
   id: number
   block: BlockView
@@ -270,28 +266,6 @@ function openMenu(event: MouseEvent, block: BlockView, focusLink = false) {
   const x = event.clientX - (focusLink ? 142 : 40)
   menu.value = { id: ++menuId, block, anchor, x, focusLink }
 }
-
-const tip = ref<{ block: BlockView; x: number; y: number } | null>(null)
-let tipTimer: ReturnType<typeof setTimeout> | undefined
-
-function hover(event: PointerEvent, block: BlockView) {
-  const next = { block, x: event.clientX, y: event.clientY }
-  clearTimeout(tipTimer)
-  if (tip.value) tip.value = next
-  else tipTimer = setTimeout(() => (tip.value = next), TIP_DELAY)
-}
-
-function leave() {
-  clearTimeout(tipTimer)
-  tip.value = null
-}
-
-/** 提示的那一块现在的样子；撤销、改安排以后可能已经没了。 */
-const tipBlock = computed(() => {
-  const id = tip.value?.block.id
-  return lanes.value.flatMap(entry => entry.blocks).find(block => block.id === id)
-})
-watch(tipBlock, block => block ?? leave())
 
 const { onBlockKey, listen } = useBoardKeys(ctx, view, text, select)
 
