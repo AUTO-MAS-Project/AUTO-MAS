@@ -1385,7 +1385,7 @@
   "core.plan.universal.saveFailed": "保存配置失败",
   "core.plan.universal.script": "所属托管脚本",
   "core.plan.universal.scriptHint": "选择具体托管脚本后，其下账号均可选用此计划。当前只支持通用脚本。",
-  "core.plan.universal.sessionOpened": "脚本配置界面已打开",
+  "core.plan.universal.sessionOpening": "正在打开脚本配置界面",
   "core.plan.universal.sessionRunning": "正在配置：{day}。请在脚本中完成修改，再点击「保存并结束」。",
   "core.plan.universal.sessionSaved": "配置已保存",
   "core.plan.universal.sessionTimeoutWarn": "30 秒后自动保存并结束配置",

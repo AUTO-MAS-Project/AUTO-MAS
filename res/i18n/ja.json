@@ -1385,7 +1385,7 @@
   "core.plan.universal.saveFailed": "設定を保存できませんでした",
   "core.plan.universal.script": "管理対象スクリプト",
   "core.plan.universal.scriptHint": "この管理対象スクリプトの各アカウントがプランを選択できます。対応は汎用スクリプトのみです。",
-  "core.plan.universal.sessionOpened": "スクリプト設定画面を開きました",
+  "core.plan.universal.sessionOpening": "スクリプト設定画面を起動しています…",
   "core.plan.universal.sessionRunning": "設定中：{day}。スクリプト側で編集を終えたら「保存して終了」を押してください。",
   "core.plan.universal.sessionSaved": "設定を保存しました",
   "core.plan.universal.sessionTimeoutWarn": "30 秒後に自動保存して設定を終了します",

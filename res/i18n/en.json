@@ -1385,7 +1385,7 @@
   "core.plan.universal.saveFailed": "Could not save the configuration",
   "core.plan.universal.script": "Managed script",
   "core.plan.universal.scriptHint": "Accounts under this managed script can select this plan. Only General scripts are supported.",
-  "core.plan.universal.sessionOpened": "The script configuration window is open",
+  "core.plan.universal.sessionOpening": "Opening the script configuration window…",
   "core.plan.universal.sessionRunning": "Configuring: {day}. Finish editing in the script, then click Save and finish.",
   "core.plan.universal.sessionSaved": "Configuration saved",
   "core.plan.universal.sessionTimeoutWarn": "The configuration will be saved and closed in 30 seconds",
