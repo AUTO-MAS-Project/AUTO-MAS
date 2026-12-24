@@ -491,6 +491,125 @@ async def test_watcher_maps_monorepo_member_under_plugins(tmp_path, monkeypatch)
         await watcher.stop()
 
 
+@pytest.mark.asyncio
+async def test_watcher_ignores_unchanged_modified_code_event(tmp_path, monkeypatch):
+    """Windows 等环境对 .py 发出无实质变化的 modified 事件时，不触发 needs_reload 信号。"""
+    from watchdog.events import FileModifiedEvent
+
+    from app.plugin.runtime import watch
+
+    plugins_dir = tmp_path / "plugins"
+    project = write_plugin(plugins_dir / "probe")
+    py_file = project / "src" / "discovery_probe" / "__init__.py"
+    observer = Mock()
+    monkeypatch.setattr(watch, "Observer", lambda: observer)
+    watcher = watch.SourceWatcher(plugins_dir=plugins_dir, debounce=0.02)
+    handler = watch._Handler(watcher)
+    received: list[object] = []
+
+    def collect(sender, payload):
+        received.append(payload)
+
+    watch.sources_changed.connect(collect, sender=watcher)
+    try:
+        watcher.start()
+        # 仅访问/属性变化引发的 modified：mtime_ns 与 size 未变，应被过滤。
+        handler.on_any_event(FileModifiedEvent(str(py_file)))
+        await asyncio.sleep(0.08)
+        assert received == []
+
+        # 真实写入新内容：应正常发出 code_touched=True。
+        py_file.write_text(
+            py_file.read_text(encoding="utf-8") + "\n# changed\n",
+            encoding="utf-8",
+        )
+        handler.on_any_event(FileModifiedEvent(str(py_file)))
+        await asyncio.sleep(0.08)
+        assert len(received) == 1
+        assert [
+            (change.local_dir, change.code_touched) for change in received[0].changes
+        ] == [(str(project.resolve()), True)]
+
+        # 再次收到相同指纹的 modified：不应重复触发。
+        handler.on_any_event(FileModifiedEvent(str(py_file)))
+        await asyncio.sleep(0.08)
+        assert len(received) == 1
+
+        # 尚未收录且已不存在的文件收到 modified：不应触发幽灵重载。
+        ghost = project / "src" / "discovery_probe" / "ghost.py"
+        handler.on_any_event(FileModifiedEvent(str(ghost)))
+        await asyncio.sleep(0.08)
+        assert len(received) == 1
+    finally:
+        watch.sources_changed.disconnect(collect, sender=watcher)
+        await watcher.stop()
+
+
+@pytest.mark.asyncio
+async def test_watcher_tracks_created_moved_and_deleted_code_events(
+    tmp_path, monkeypatch
+):
+    """新建、移动、删除 .py 文件正常触发 code_touched，并同步更新指纹缓存。"""
+    from watchdog.events import (
+        FileCreatedEvent,
+        FileDeletedEvent,
+        FileModifiedEvent,
+        FileMovedEvent,
+    )
+
+    from app.plugin.runtime import watch
+
+    plugins_dir = tmp_path / "plugins"
+    project = write_plugin(plugins_dir / "probe")
+    pkg_dir = project / "src" / "discovery_probe"
+    observer = Mock()
+    monkeypatch.setattr(watch, "Observer", lambda: observer)
+    watcher = watch.SourceWatcher(plugins_dir=plugins_dir, debounce=0.02)
+    handler = watch._Handler(watcher)
+    received: list[object] = []
+
+    def collect(sender, payload):
+        received.append(payload)
+
+    watch.sources_changed.connect(collect, sender=watcher)
+    try:
+        watcher.start()
+
+        created = pkg_dir / "helper.py"
+        created.write_text("VALUE = 1\n", encoding="utf-8")
+        handler.on_any_event(FileCreatedEvent(str(created)))
+        await asyncio.sleep(0.08)
+        assert len(received) == 1
+        assert [
+            (change.local_dir, change.code_touched) for change in received[-1].changes
+        ] == [(str(project.resolve()), True)]
+
+        moved = pkg_dir / "helper_v2.py"
+        created.rename(moved)
+        handler.on_any_event(FileMovedEvent(str(created), str(moved)))
+        await asyncio.sleep(0.08)
+        assert len(received) == 2
+        assert [
+            (change.local_dir, change.code_touched) for change in received[-1].changes
+        ] == [(str(project.resolve()), True)]
+
+        # 移动后目标文件指纹已登记，无内容变化的 modified 应被过滤。
+        handler.on_any_event(FileModifiedEvent(str(moved)))
+        await asyncio.sleep(0.08)
+        assert len(received) == 2
+
+        moved.unlink()
+        handler.on_any_event(FileDeletedEvent(str(moved)))
+        await asyncio.sleep(0.08)
+        assert len(received) == 3
+        assert [
+            (change.local_dir, change.code_touched) for change in received[-1].changes
+        ] == [(str(project.resolve()), True)]
+    finally:
+        watch.sources_changed.disconnect(collect, sender=watcher)
+        await watcher.stop()
+
+
 def test_local_libraries_skips_ignored_dirs(discovery):
     plugins = discovery.config.plugins_path
     good = plugins / "good_lib"

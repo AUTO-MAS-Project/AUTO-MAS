@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import os
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -55,7 +56,11 @@ class _Handler(FileSystemEventHandler):
         if dest_path:
             paths.append((Path(dest_path), event.is_directory))
         for path, is_directory in paths:
-            self.watcher.enqueue(path, is_directory=is_directory)
+            self.watcher.enqueue(
+                path,
+                is_directory=is_directory,
+                event_type=str(event.event_type),
+            )
 
 
 class SourceWatcher:
@@ -76,6 +81,9 @@ class SourceWatcher:
         self._event: asyncio.Event | None = None
         self._loop: asyncio.AbstractEventLoop | None = None
         self._running = False
+        # Windows ReadDirectoryChangesW 会上报 LAST_ACCESS / ATTRIBUTES / SECURITY 等
+        # 非内容变更，记录 (st_mtime_ns, st_size) 用于过滤无实质变动的 modified 事件。
+        self._code_fingerprints: dict[Path, tuple[int, int]] = {}
 
     def start(self) -> None:
         """在可用事件循环中启动目录观察线程与防抖任务，已启动或目录不可用时不重复启动。"""
@@ -91,6 +99,7 @@ class SourceWatcher:
         self._running = True
         self._loop = loop
         self._event = asyncio.Event()
+        self._code_fingerprints = self._snapshot_code_files()
         observer = Observer()
         observer.schedule(_Handler(self), str(self.plugins_dir), recursive=True)
         observer.start()
@@ -118,6 +127,7 @@ class SourceWatcher:
             await task
         self._loop = None
         self._event = None
+        self._code_fingerprints.clear()
         logger.info("源码监视已停止")
 
     @staticmethod
@@ -126,21 +136,84 @@ class SourceWatcher:
         observer.stop()
         observer.join(timeout=5.0)
 
-    def enqueue(self, path: Path, *, is_directory: bool = False) -> None:
+    def enqueue(
+        self,
+        path: Path,
+        *,
+        is_directory: bool = False,
+        event_type: str | None = None,
+    ) -> None:
         """观察者线程入口：映射工程根后经 ``call_soon_threadsafe`` 回环入队。"""
         if not self._running:
             return
         local_dir = self._local_dir(path, is_directory=is_directory)
         if local_dir is None:
             return
+        resolved = path.resolve()
+        is_code = not is_directory and resolved.suffix.lower() in _CODE_SUFFIXES
+        if is_code and not self._record_code_change(resolved, event_type=event_type):
+            logger.debug(
+                f"忽略无内容变更的源码事件 ({event_type or 'unknown'}): {resolved}"
+            )
+            return
+        if event_type is not None:
+            logger.debug(
+                f"记录插件变更 ({event_type}, code={is_code}): {resolved} -> {local_dir}"
+            )
         loop = self._loop
         if loop is None or loop.is_closed():
             return
-        loop.call_soon_threadsafe(
-            self._add_pending,
-            local_dir,
-            not is_directory and path.suffix.lower() in _CODE_SUFFIXES,
-        )
+        loop.call_soon_threadsafe(self._add_pending, local_dir, is_code)
+
+    def _snapshot_code_files(self) -> dict[Path, tuple[int, int]]:
+        """启动时扫描未忽略目录下的 ``.py`` / ``.pyi`` 文件指纹。"""
+        fingerprints: dict[Path, tuple[int, int]] = {}
+        for root, dirnames, filenames in os.walk(self.plugins_dir):
+            dirnames[:] = [
+                name
+                for name in dirnames
+                if not is_ignored_plugin_dir(name)
+                and not name.lower().endswith(_IGNORED_SUFFIXES)
+            ]
+            root_path = Path(root)
+            if root_path == self.plugins_dir:
+                continue
+            for filename in filenames:
+                file_path = root_path / filename
+                if file_path.suffix.lower() not in _CODE_SUFFIXES:
+                    continue
+                fingerprint = self._stat_fingerprint(file_path)
+                if fingerprint is not None:
+                    fingerprints[file_path.resolve()] = fingerprint
+        return fingerprints
+
+    @staticmethod
+    def _stat_fingerprint(path: Path) -> tuple[int, int] | None:
+        try:
+            st = path.stat()
+        except OSError:
+            return None
+        return (st.st_mtime_ns, st.st_size)
+
+    def _record_code_change(self, resolved: Path, *, event_type: str | None) -> bool:
+        """更新文件指纹；仅在真实变更时返回 True。"""
+        previous = self._code_fingerprints.get(resolved)
+        current = self._stat_fingerprint(resolved)
+        if event_type == "modified":
+            if current is None:
+                if previous is None:
+                    return False
+                self._code_fingerprints.pop(resolved, None)
+                return True
+            if previous is not None and current == previous:
+                return False
+            self._code_fingerprints[resolved] = current
+            return True
+        if current is None:
+            self._code_fingerprints.pop(resolved, None)
+        else:
+            self._code_fingerprints[resolved] = current
+        return True
 
     def _local_dir(self, path: Path, *, is_directory: bool = False) -> Path | None:
         """映射到工程根 ``plugins/<dir>``；忽略目录/后缀；顶层文件无归属 → None。"""
@@ -222,6 +295,13 @@ class SourceWatcher:
         """取走当前累计的目录变更，发布统一源码变化信号并开始下一批累计。"""
         pending = self._pending
         self._pending = _Pending()
+        logger.debug(
+            "发布源码变更信号: "
+            + ", ".join(
+                f"{local_dir} (code_touched={code_touched})"
+                for local_dir, code_touched in sorted(pending.changes.items())
+            )
+        )
         sources_changed.send(
             self,
             payload=SourcesChangedPayload(
