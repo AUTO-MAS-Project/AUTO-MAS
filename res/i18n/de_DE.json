@@ -896,7 +896,7 @@
   "core.games.add": "Spiel hinzufügen",
   "core.games.autoFindPath": "Automatisch suchen",
   "core.games.selectDiscoveredPath": "Gefundenen Pfad auswählen",
-  "core.games.noPathFound": "Keine Installation gefunden. Wählen Sie einen Pfad manuell aus.",
+  "core.games.noPathFound": "Keine noch nicht hinzugefügte Installation gefunden. Wählen Sie einen Pfad manuell aus.",
   "core.games.pathDiscoveryFailed": "Suche fehlgeschlagen. Versuchen Sie es erneut oder wählen Sie einen Pfad manuell aus.",
   "core.games.applyAll": "Wenden Sie diese Änderungen auf alle Instanzen dieser Installation an",
   "core.games.applyStableMode": "Stabile Einstellungen anwenden",
