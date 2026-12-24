@@ -18,6 +18,8 @@ export interface TestNode {
   children: TestNode[]
   parent: TestNode | null
   style: { display: string }
+  /** 没有排版，组件自己量位置的都当没找到 */
+  querySelector(): null
 }
 
 const node = (tag: string, text = ''): TestNode => ({
@@ -27,6 +29,7 @@ const node = (tag: string, text = ''): TestNode => ({
   children: [],
   parent: null,
   style: { display: '' },
+  querySelector: () => null,
 })
 function remove(el: TestNode) {
   if (el.parent) el.parent.children.splice(el.parent.children.indexOf(el), 1)

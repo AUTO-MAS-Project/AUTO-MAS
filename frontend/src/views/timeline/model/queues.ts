@@ -81,7 +81,7 @@ function readQueue(id: string, stored: StoredQueue, input: PlanInput): TimelineQ
     power: power === 'NoAction' ? null : power,
     powerDelay: info.AfterAccomplishDelay ?? 1,
     ...readItems(id, stored),
-    saved: { uid: id, Info: info, Cycle: cycle },
+    saved: { uid: id, fromTimeline: stored.fromTimeline, Info: info, Cycle: cycle },
   }
 }
 

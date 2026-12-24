@@ -1,5 +1,5 @@
 import { minuteOfDay } from '../model/clock'
-import { HELD_AHEAD } from '../model/runRules'
+import { isHeld } from '../model/runRules'
 import type {
   LiveItem,
   LiveState,
@@ -62,7 +62,7 @@ export function seedLive(world: World, live: LiveState): void {
     const first = queue && headOf(world, queue)
     const looped = task.trigger === 'cycle' || first !== queue
     if (first?.fromFinish && looped && first.next !== null) {
-      first.pinned = first.next > now + HELD_AHEAD
+      first.pinned = !isHeld(first.next, now)
     }
     world.taken.push(round)
     open(world, round)

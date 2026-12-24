@@ -58,7 +58,7 @@ describe('右上选中的', () => {
     expect(current.value).toMatchObject({ taskId: 't-q', state: 'running' })
   })
 
-  it('左上开始、先排着的，开跑了跟过去；取消了不跳到别的在跑的上', () => {
+  it('左上开始、先排着的，开跑了跟过去，跑完停在它上；取消了不跳到别的在跑的上', async () => {
     const direct = (id: string, part: Partial<TimelineRun>) =>
       run(id, at(17), at(18), { queueId: null, itemId: null, trigger: 'manual', ...part })
     const other = direct('one', { taskId: 't1', state: 'running' })
@@ -77,7 +77,11 @@ describe('右上选中的', () => {
     selectRun(queued)
     expect(current.value).toBe(queued)
     runs.value = [other, direct('two', { key: 'begun', taskId: 't2', state: 'running' })]
+    await nextTick()
     expect(current.value?.key).toBe('begun')
+    runs.value = [other, direct('two', { key: 'begun', taskId: 't2', state: 'done' })]
+    await nextTick()
+    expect(current.value).toMatchObject({ key: 'begun', state: 'done' })
   })
 
   it.each(['running', 'waiting'] as const)(

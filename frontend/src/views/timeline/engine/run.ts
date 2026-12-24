@@ -47,6 +47,7 @@ export function makeRun(round: Round, step: Step, due: Minute): TimelineRun {
     trigger: root.trigger,
     slotId: root.slotId,
     occurrence: root.occurrence,
+    planned: root.planned,
     index,
     count: round.count,
     due,

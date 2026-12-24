@@ -1,3 +1,4 @@
+import { promiseTimeout, until } from '@vueuse/core'
 import { message } from 'ant-design-vue'
 import { computed, ref, shallowRef, watch } from 'vue'
 import { useAppLifecycle } from '@/composables/useAppLifecycle'
@@ -45,6 +46,10 @@ const LAG = 3 / 60
 const ASK = 1 / 60
 /** 任务结束以后最多等这么久（分钟）的记录；后端中途退出的不会再有记录，不能一直顶着画 */
 const SETTLE = 5 / 60
+/** 点了开始以后至少这么久（毫秒）才能再点，双击的第二下不算 */
+const DOUBLE_CLICK = 800
+/** 受理了却一直没出现在画面上的，过这么久（毫秒）也能再点 */
+const APPEAR = 5000
 
 /** 时间轴页面的全部状态和命令，index.vue 建一份往下传。 */
 export function useTimeline(): TimelineContext {
@@ -73,6 +78,10 @@ export function useTimeline(): TimelineContext {
     onError: error => {
       const reason = error instanceof Error ? error.message : String(error)
       void message.error(translate('core.timeline.toast.saveFailed', { error: reason }))
+    },
+    onUnread: error => {
+      const reason = error instanceof Error ? error.message : String(error)
+      void message.warning(translate('core.timeline.toast.readFailed', { error: reason }))
     },
     onRenamed: ids => selecting.renamed(ids),
   })
@@ -136,8 +145,14 @@ export function useTimeline(): TimelineContext {
       .map(state => state.taskId)
       .join()
   )
-  watch(completed, () => {
-    void data.reloadRecords()
+  watch(completed, (ids, old) => {
+    const known = old.split(',')
+    // 昨天受理的，零点前跑完的那几块在昨天那一份里，零点读它的时候还没写
+    const late = ids.split(',').some(id => {
+      const place = known.includes(id) ? undefined : places.value.get(id)
+      return !!place && toMinute(place.acceptedAt) < 0
+    })
+    void data.reloadRecords(late)
     void data.refresh()
   })
 
@@ -265,15 +280,36 @@ export function useTimeline(): TimelineContext {
   const launched = shallowRef<((run: TimelineRun) => boolean) | null>(null)
   const launches = ref(0)
   const reveals = ref(0)
-  async function launch(begin: () => ReturnType<typeof commands.start>) {
+  /** 正在开的。后端不去重，同一个连着点会跑好几遍；跑起来后勾的账号会清掉，第二下就成了跑全部 */
+  const starting = shallowRef<readonly { id: string; users: string[] | null }[]>([])
+  const isStarting = (id: string, users: string[] | null = null) =>
+    starting.value.some(
+      one => one.id === id && (!users || (one.users?.some(user => users.includes(user)) ?? true))
+    )
+  async function launch(
+    id: string,
+    users: string[] | null,
+    begin: () => ReturnType<typeof commands.start>
+  ) {
+    if (isStarting(id, users)) return
+    const target = { id, users }
+    starting.value = [...starting.value, target]
+    const release = () => (starting.value = starting.value.filter(other => other !== target))
+    const clicked = promiseTimeout(DOUBLE_CLICK)
     const known = new Set(queued.value.map(({ id }) => id))
     const started = await begin()
-    if (!started) return
+    if (!started) return void release()
     const { taskId } = started
-    launched.value = run =>
+    const isOwn = (run: TimelineRun) =>
       taskId
         ? run.taskId === taskId
         : run.trigger === 'manual' && run.waitingId !== null && !known.has(run.waitingId)
+    launched.value = isOwn
+    const appeared = until(runs).toMatch(list => list.some(isOwn), {
+      timeout: APPEAR,
+      flush: 'pre',
+    })
+    void Promise.all([clicked, appeared]).then(release)
   }
   watch(selecting.chosen, () => (launched.value = null), { flush: 'sync' })
   watch([launched, runs], () => {
@@ -343,8 +379,10 @@ export function useTimeline(): TimelineContext {
     logAt: selecting.logAt,
 
     ...commands,
-    start: (scriptId, userIds) => launch(() => commands.start(scriptId, userIds)),
-    startFrom: itemId => launch(() => commands.startFrom(itemId)),
+    start: (scriptId, userIds) =>
+      launch(scriptId, userIds, () => commands.start(scriptId, userIds)),
+    startFrom: itemId => launch(itemId, null, () => commands.startFrom(itemId)),
+    isStarting,
     launches: computed(() => launches.value),
 
     edit: editing.edit,

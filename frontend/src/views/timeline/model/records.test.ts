@@ -39,10 +39,17 @@ describe('起止记录换成跑过的块', () => {
     ])
   })
 
+  it('排过队的带着原定几点，算哪一轮照旧看受理时刻', () => {
+    const [queued] = read({ plannedAt: at(590) })
+    expect(queued).toMatchObject({ planned: 590, occurrence: 600, round: 'q@600/timed' })
+  })
+
   it('没跑起来就失败、停止的，画在轮到它的那一刻', () => {
     const missing = { startedAt: null, endedAt: at(640) }
     const [failed] = read({ ...missing, status: 'failed' as RunRecord['status'] })
     expect(failed).toMatchObject({ state: 'failed', start: 600, end: 600 })
+    const [cut] = read({ interrupted: true, status: 'failed' as RunRecord['status'] })
+    expect(cut).toMatchObject({ state: 'failed', interrupted: true, end: 620 })
     const [stopped] = read({ ...missing, dueAt: null, status: 'stopped' as RunRecord['status'] })
     expect(stopped).toMatchObject({ state: 'stopped', start: 640, end: 640 })
   })

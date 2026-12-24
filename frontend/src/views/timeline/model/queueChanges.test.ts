@@ -14,7 +14,7 @@ import {
   seedBackend,
   time,
 } from './queueFixtures'
-import { insertItem, removeItem } from './edit'
+import { dropQueue, insertItem, removeItem } from './edit'
 import type { TimelineItem, TimelineQueue } from './types'
 
 beforeEach(() => {
@@ -207,6 +207,18 @@ describe('只跑这一次', () => {
     const { Days, OnceDate } = backend.source.data.A.TimeSet!.data[id].Info!
     expect([Days, OnceDate]).toEqual([expect.objectContaining({ length: 7 }), null])
   })
+
+  it('那天还在一周以后的，后端先把星期清空；改回每周同一天，星期要再说一遍', () => {
+    const wednesday = ALL.map((_, i) => i === 2)
+    const weekly = edit(it => (find(it, 'A').slots[1].days = wednesday))
+    backend.apply(diff(weekly))
+    const contents = backend.contents()
+    backend.apply(diff(edit(it => (find(it, 'A').slots[1].once = 7))))
+    const { id } = find(readPlan(), 'A').slots[1]
+    expect(backend.source.data.A.TimeSet!.data[id].Info!.Days).toEqual([])
+    backend.apply(diff(weekly))
+    expect(backend.contents()).toEqual(contents)
+  })
 })
 
 describe('隔几分钟', () => {
@@ -235,7 +247,7 @@ describe('隔几分钟', () => {
     const plan = edit(it => {
       it.queues.unshift(chained('D', 'C'))
       it.queues.push(newQueue('C', [newItem('maa', 'emu:e1')]))
-      Object.assign(find(it, 'B'), { ...follow('C'), loop: null, startup: 'Never' })
+      Object.assign(find(it, 'B'), { follow: follow('C').follow, loop: null, startup: 'Never' })
     })
     const writes = diff(plan)
     expect(writes).toMatchObject([
@@ -267,6 +279,93 @@ describe('隔几分钟', () => {
     expect(rename).toEqual({ op: 'update', queueId: C, queue: { Info: { Name: '改名' } } })
     const [pause] = diff(edit(it => (find(it, C).paused = true)))
     expect(pause).toMatchObject({ queue: { Info: { CycleEnabled: false, PausedTriggers: [] } } })
+  })
+
+  describe('前一条跑完了，在等的这几分钟里', () => {
+    /** C 接在 front 后面，后端给它排好了 10:05 */
+    const waiting = (front: string) => {
+      const { C } = backend.apply(diff(edit(it => it.queues.push(chained('C', front)))))
+      backend.source.data[C].Info!.CycleEnabled = true
+      backend.source.data[C].Cycle!.NextRunAtOverride = '2026-12-23T10:05:00+08:00'
+      return C
+    }
+    const after = (id: string) => {
+      const { Info, Cycle } = backend.source.data[id]
+      return { on: Info!.CycleEnabled, next: Cycle!.NextRunAtOverride }
+    }
+
+    it.each([
+      ['停用', (queue: TimelineQueue) => (queue.paused = true)],
+      [
+        '改成到点跑',
+        (queue: TimelineQueue) =>
+          Object.assign(queue, { follow: null, slots: newQueue('C', []).slots }),
+      ],
+      ['改接到别的后面', (queue: TimelineQueue) => (queue.follow!.queueId = '文件')],
+    ])('%s再撤销：那一刻过了就等下一次，没过的接着等', (_, change) => {
+      const C = waiting('A')
+      const plan = readPlan()
+      const start = structuredClone(backend.source)
+      const undoAt = (now: number) => {
+        backend.source = structuredClone(start)
+        backend.apply(diff(edit(it => change(find(it, C)))))
+        expect(after(C).on).toBe(false)
+        backend.apply(diff(plan, readPlan(), now))
+        expect(find(readPlan(), C)).toMatchObject({ paused: false, follow: { queueId: 'A' } })
+        return after(C)
+      }
+      expect(undoAt(10 * 60 + 10).on).toBe(false)
+      expect(undoAt(10 * 60 + 4)).toEqual({ on: true, next: '2026-12-23T10:05:00+08:00' })
+    })
+
+    it('刚到点、定时器还没受理时改别的，不把这一次关掉', () => {
+      const C = waiting('A')
+      const write = diff(
+        edit(it => (find(it, C).name = '改名')),
+        readPlan(),
+        10 * 60 + 5.2
+      )
+      expect(write).toEqual([{ op: 'update', queueId: C, queue: { Info: { Name: '改名' } } }])
+    })
+
+    it('移除前一条，继承来的循环开着，下次按前一条的来，关着的定时不跟过来', () => {
+      const C = waiting('B')
+      backend.apply(diff(dropQueue(readPlan(), 'B')))
+      expect(find(readPlan(), C)).toMatchObject({ follow: null, loop: { every: 120 }, slots: [] })
+      expect(after(C)).toEqual({ on: true, next: '2026-12-23T15:20:30+08:00' })
+    })
+
+    it('移除一串中间那条又撤销，最后一条正等着的那一次照样跑', () => {
+      const { M } = backend.apply(diff(edit(it => it.queues.push(chained('M', 'A')))))
+      const C = waiting(M)
+      const plan = readPlan()
+      backend.apply(diff(dropQueue(plan, M)))
+      expect(find(readPlan(), C)).toMatchObject({ follow: { queueId: 'A' } })
+      const created = backend.apply(diff(plan, readPlan(), 10 * 60 + 4))
+      expect(find(readPlan(), C)).toMatchObject({ follow: { queueId: created[M] } })
+      expect(after(C)).toEqual({ on: true, next: '2026-12-23T10:05:00+08:00' })
+    })
+
+    it('改接到别的后面，不再等原来那一次', () => {
+      const C = waiting('A')
+      backend.apply(diff(edit(it => (find(it, C).follow!.queueId = '文件'))))
+      expect(after(C).on).toBe(false)
+    })
+  })
+
+  it('旧页面里关了定时、留着几点的，移除前一条时打开总开关，留着的还是不跑', () => {
+    const { C } = backend.apply(diff(edit(it => it.queues.push(chained('C', 'A')))))
+    const { TimeSet } = backend.source.data[C]
+    TimeSet!.order.push({ uid: 'x' })
+    TimeSet!.data.x = time('03:00')
+    backend.apply(diff(dropQueue(readPlan(), 'A')))
+    expect(backend.source.data[C].Info).toMatchObject({ TimeEnabled: true, FollowQueueId: null })
+    const slots = find(readPlan(), C).slots.map(({ minute, enabled }) => [minute, enabled])
+    expect(slots).toEqual([
+      [180, false],
+      [450, true],
+      [1140, true],
+    ])
   })
 
   it('那一条哪边都没有了，写成没接', () => {

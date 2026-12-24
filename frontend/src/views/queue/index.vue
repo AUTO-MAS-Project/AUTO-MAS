@@ -10,6 +10,7 @@
     <PageHeader :title="t('core.queue.title')">
       <template #actions>
         <a-space size="middle">
+          <QueueViewSwitch to="new" />
           <a-button type="primary" size="large" @click="handleAddQueue">
             <template #icon>
               <PlusOutlined />
@@ -167,6 +168,7 @@ import QueueItemManager from '@/views/queue/components/QueueItemManager.vue'
 import QueueDeleteButton from './components/QueueDeleteButton.vue'
 import QueueTimelineNote from './components/QueueTimelineNote.vue'
 import QueueTriggerSettings from './components/QueueTriggerSettings.vue'
+import QueueViewSwitch from './components/QueueViewSwitch.vue'
 import QueueCycleSettings from './components/QueueCycleSettings.vue'
 import TimeSetManager from '@/views/queue/components/TimeSetManager.vue'
 import ExtraScriptSection from '@/components/ExtraScriptSection.vue'

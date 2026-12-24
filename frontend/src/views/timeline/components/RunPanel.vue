@@ -43,7 +43,14 @@
               <template #icon><HistoryOutlined /></template>
               {{ t('core.timeline.panel.history') }}
             </a-button>
-            <a-button v-if="canStart" type="primary" :loading="starting" @click="again">
+            <a-button
+              v-if="canStart"
+              type="primary"
+              :loading="starting"
+              :disabled="nobody"
+              :title="nobody ? t('core.timeline.toast.noUsers') : undefined"
+              @click="start"
+            >
               <template #icon><ReloadOutlined /></template>
               {{ startLabel || t('core.timeline.panel.again') }}
             </a-button>
@@ -59,7 +66,9 @@
             v-if="panel.idle && !panel.power && !panel.picking && canStart"
             type="primary"
             :loading="starting"
-            @click="runNow"
+            :disabled="nobody"
+            :title="nobody ? t('core.timeline.toast.noUsers') : undefined"
+            @click="start"
           >
             <template #icon><CaretRightFilled /></template>
             {{ startLabel || t('core.timeline.panel.runNow') }}
@@ -80,9 +89,9 @@
             v-if="panel.picking"
             type="primary"
             class="run-start"
-            :disabled="!canStart || ctx.picks.value?.length === 0"
+            :disabled="!canStart || nobody"
             :loading="starting"
-            @click="startPicked"
+            @click="start"
           >
             <template #icon><CaretRightFilled /></template>{{ t('core.timeline.panel.start') }}
           </a-button>
@@ -258,11 +267,11 @@ function stop() {
 
 // ---- 跑
 
-const starting = ref(false)
+const enabled = computed(() => (panel.script ? enabledUsers(panel.script) : []))
 const canStart = computed(() => {
   // 运行后脚本单独跑不了
   if (panel.file) return !!panel.item && panel.item.role !== 'after'
-  return !!panel.script?.lane && enabledUsers(panel.script).length > 0
+  return !!panel.script?.lane && enabled.value.length > 0
 })
 
 /** 脚本文件只能连着后面的一起跑，写明一共几项 */
@@ -272,26 +281,24 @@ const startLabel = computed(() => {
   return count > 1 ? t('core.timeline.menu.runFrom', { count }) : ''
 })
 
-async function launch(users: string[] | null) {
-  if (starting.value) return
-  starting.value = true
-  try {
-    if (panel.file) {
-      if (panel.item) await ctx.startFrom(panel.item.id)
-    } else if (panel.script) await ctx.start(panel.script.id, users)
-  } finally {
-    starting.value = false
-  }
-}
-const startPicked = () => launch(ctx.picks.value)
-const runNow = () => launch(panel.item?.users ?? null)
-/** 还是那一次跑的那几个账号；后来停用的不跑。 */
-function again() {
-  const { run, script } = panel
-  if (!run) return
-  const all = script ? enabledUsers(script) : []
-  const users = all.filter(id => run.users.includes(id))
-  return launch(users.length && users.length < all.length ? users : null)
+/** 点了跑哪几个账号，null = 全部。再跑一次还是那一次的那几个 */
+const users = computed<string[] | null>(() => {
+  const { run } = panel
+  if (panel.picking) return ctx.picks.value
+  if (!run || !isOver(run)) return panel.item?.users ?? null
+  return enabled.value.every(id => run.users.includes(id)) ? null : run.users
+})
+/** 要跑的账号都停用、删掉了 */
+const nobody = computed(
+  () => !panel.file && !enabled.value.some(id => users.value?.includes(id) ?? true)
+)
+const starting = computed(() => {
+  if (panel.file) return !!panel.item && ctx.isStarting(panel.item.id)
+  return !!panel.script && ctx.isStarting(panel.script.id, users.value)
+})
+function start() {
+  if (!panel.file) return panel.script && ctx.start(panel.script.id, users.value)
+  return panel.item && ctx.startFrom(panel.item.id)
 }
 
 // ---- 排

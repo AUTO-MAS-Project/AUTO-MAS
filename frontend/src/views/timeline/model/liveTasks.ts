@@ -137,7 +137,13 @@ export function toLiveTask(
     name: state.taskName ?? tree.info?.name ?? '',
     trigger,
     accepted,
-    round: { key, trigger, slotId: null, occurrence: accepted },
+    round: {
+      key,
+      trigger,
+      slotId: null,
+      occurrence: accepted,
+      planned: minuteOf(place.plannedAt),
+    },
     offset: 0,
     power: null as string | null,
     powerDelay: tree.execution?.after_accomplish_delay ?? 1,
@@ -248,6 +254,7 @@ export function finishedBlocks(
     queueId: place.queueId,
     trigger: triggerOf(state),
     acceptedAt: place.acceptedAt,
+    plannedAt: place.plannedAt,
   }
   const blocks = blocksOf(tree)
   const files = fileSpans(tree, place).flatMap(({ role, file, start, end }): RunRecord[] => {

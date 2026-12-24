@@ -61,16 +61,30 @@ export function updateQueue(
   return { ...plan, queues: plan.queues.map(old => (old === queue ? next : old)) }
 }
 
-/** 前一条没了，接在它后面的继承它的触发；它要是停用着，也跟着停用，不能就此自己跑起来。 */
-const inherit = (queue: TimelineQueue, gone: TimelineQueue): TimelineQueue => ({
-  ...queue,
-  paused: queue.paused || gone.paused,
-  // 接在它后面的可能有几条，定时的 id 不能一样
-  slots: gone.slots.map(slot => ({ ...slot, id: `${queue.id}/${slot.id}` })),
-  startup: gone.startup,
-  loop: gone.loop,
-  follow: gone.follow,
-})
+const sameTime = (a: TimelineSlot, b: TimelineSlot): boolean =>
+  a.minute === b.minute &&
+  a.enabled === b.enabled &&
+  String(a.once ?? a.days) === String(b.once ?? b.days)
+
+/**
+ * 前一条没了，接在它后面的继承它的触发，自己在旧页面里加的留着；
+ * 它要是停用着，也跟着停用，不能就此自己跑起来。
+ */
+const inherit = (queue: TimelineQueue, gone: TimelineQueue): TimelineQueue => {
+  // 没启用的不是触发；自己定时关着时，后端也不收
+  const more = gone.slots.filter(
+    slot => slot.enabled && !queue.slots.some(own => sameTime(own, slot))
+  )
+  return {
+    ...queue,
+    paused: queue.paused || gone.paused,
+    // 接在它后面的可能有几条，定时的 id 不能一样
+    slots: [...queue.slots, ...more.map(slot => ({ ...slot, id: `${queue.id}/${slot.id}` }))],
+    startup: queue.startup === 'Never' ? gone.startup : queue.startup,
+    loop: gone.loop,
+    follow: gone.follow,
+  }
+}
 
 /** 去掉整条队列，只有动作的定时队列也用它。 */
 export function dropQueue(plan: TimelinePlan, queueId: string): TimelinePlan {

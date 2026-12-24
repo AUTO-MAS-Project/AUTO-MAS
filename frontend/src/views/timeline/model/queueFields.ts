@@ -37,6 +37,8 @@ export interface StoredCollection<T> {
 }
 
 export interface StoredQueue {
+  /** 在时间轴上建的；没有当作是 */
+  fromTimeline?: boolean
   Info?: QueueInfo | null
   Cycle?: QueueCycle | null
   TimeSet?: StoredCollection<StoredSlot> | null
@@ -52,6 +54,7 @@ export interface QueueSource {
 
 export interface SavedQueue {
   uid: string
+  fromTimeline?: boolean
   Info: QueueInfo
   Cycle: QueueCycle
 }
@@ -93,8 +96,18 @@ export interface QueuePayload {
 
 /** followRef：接在同一批里新建的哪条后面，写它的 ref */
 export type QueueWrite =
-  /** before：排在哪条队列前面，不给就排最后 */
-  | { op: 'create'; ref: string; before?: string; followRef?: string; queue: QueuePayload }
+  /**
+   * before：排在哪条队列前面，不给就排最后。
+   * fromTimeline：只有把旧页面建的放回来时写 false，跑完一次不能当成时间轴建的删掉。
+   */
+  | {
+      op: 'create'
+      ref: string
+      before?: string
+      followRef?: string
+      fromTimeline?: false
+      queue: QueuePayload
+    }
   | { op: 'update'; queueId: string; followRef?: string; queue: Partial<QueuePayload> }
   | { op: 'delete'; queueId: string }
 

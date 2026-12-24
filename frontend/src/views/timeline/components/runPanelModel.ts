@@ -160,8 +160,9 @@ export function idleNote(queue: TimelineQueue | null, waitBoot: boolean): Phrase
   return phrase(!timed && queue.startup !== 'Never' ? 'idle.startup' : 'idle.none')
 }
 
-/** 到点了没能马上跑，是在等谁。没开并行的、整条一起等的，占着的可能是别的行。 */
+/** 到点了没能马上跑，是在等谁；或者怎么没跑完。没开并行的、整条一起等的，占着的可能是别的行。 */
 export function waitReason(run: TimelineRun, words: PanelWords): Phrase | null {
+  if (run.interrupted) return phrase('why.interrupted')
   const by = run.blockedBy
   if (!by) return null
   const start = run.start === null ? '' : words.time(run.start)
@@ -272,7 +273,10 @@ const fact = (label: string, value: Fact['value'], lane?: string): Fact => ({
 function triggerFact(run: TimelineRun, follow: RunFactsInput['follow'], words: PanelWords): Fact {
   if (run.trigger === 'cycle' && follow) return fact('trigger', phrase('trigger.follow', follow))
   if (run.trigger !== 'timed') return fact('trigger', phrase('trigger.' + run.trigger))
-  return fact('trigger', phrase('trigger.timed', { time: words.time(run.occurrence) }))
+  return fact(
+    'trigger',
+    phrase('trigger.timed', { time: words.time(run.planned ?? run.occurrence) })
+  )
 }
 
 function timeFacts(run: TimelineRun, now: Minute, words: PanelWords): Fact[] {

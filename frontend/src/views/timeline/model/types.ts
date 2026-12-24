@@ -169,6 +169,8 @@ export interface RoundInfo {
   slotId: string | null
   /** 什么时候受理；排过队的是原定时刻 */
   occurrence: Minute
+  /** 受理了的、排过队的才有：原定几点。只写给人看，推算都用受理时刻 */
+  planned?: Minute | null
 }
 
 export type RunState =
@@ -225,6 +227,8 @@ export interface TimelineRun {
   slotId: string | null
   /** 这一轮什么时候受理 */
   occurrence: Minute
+  /** 受理了的、排过队的才有：原定几点 */
+  planned?: Minute | null
   /** 在这一轮里排第几，从 0 起 */
   index: number
   /** 这一轮一共几项 */
@@ -236,6 +240,8 @@ export interface TimelineRun {
   end: Minute | null
   estimate: number
   state: RunState
+  /** 没跑完软件就退出了 */
+  interrupted?: boolean
   /** 被谁占着在等；没等过为 null。完成后的动作还会等脚本文件，那时没有 scriptId，看 file */
   blockedBy: { scriptId: string | null; file: string | null; lane: string } | null
   /** 循环上一轮收尾的时刻，画两轮之间的线用；上一轮还没跑完的为 null */

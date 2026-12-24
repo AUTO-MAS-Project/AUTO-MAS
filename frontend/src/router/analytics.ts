@@ -21,8 +21,6 @@ const screens: Record<string, AnalyticsScreen> = {
   Games: 'games',
   Queue: 'queue',
   Scheduler: 'scheduler',
-  // 时间轴和调度中心是同一件事的两种页面，暂归一类。
-  Timeline: 'scheduler',
   History: 'history',
   ThemeStore: 'theme_store',
   Settings: 'settings',

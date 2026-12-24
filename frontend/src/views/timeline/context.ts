@@ -117,12 +117,19 @@ export interface TimelineContext {
   start(scriptId: string, userIds: string[] | null): Promise<void>
   /** 从队列里的这一项往后跑，有人在跑一样先排着；role 为 after 的脚本单独跑不了 */
   startFrom(itemId: string): Promise<void>
+  /**
+   * 刚点了开始、还没出现在画面上，这时再点同一个不算；id 是托管或队列里的一项。
+   * 账号有重叠的算同一个，不给就是全部账号
+   */
+  isStarting(id: string, userIds?: string[] | null): boolean
   /** 停一整个任务，只停这一次：后面的不跑，跑完后的动作也不做，触发照旧 */
   stop(taskId: string): Promise<void>
   /** 在排队的这一次不跑了，用块上的 waitingId；排好的时间不变 */
   dropWaiting(waitingId: string): Promise<void>
   /** 停掉这一行跑着的和排着的 */
   stopLane(laneId: string): Promise<void>
+  /** 停这一行会不会把别的行上的也停掉：一条队列跨着几行 */
+  stopsOthers(laneId: string): boolean
   stopAll(): Promise<void>
   /** 从这里开始的任务跑起来一次加一；时间轴看到就回到「现在」 */
   launches: ComputedRef<number>
@@ -137,7 +144,8 @@ export interface TimelineContext {
 
   // ---- 编辑
   /**
-   * 改安排：先在本地改、画面马上变，再写回；写失败就退回原样并提示。
+   * 改安排：先在本地改、画面马上变，再写回；写失败就退回原样并提示，
+   * 写好了、没读回来的不退。
    * 同一个 key 800 毫秒内的连续改动合成一步撤销。
    */
   edit(change: PlanEdit, key?: string): void

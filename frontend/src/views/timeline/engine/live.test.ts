@@ -35,6 +35,15 @@ describe('正在跑的', () => {
     expect(runs[1]).toMatchObject({ taskId: 't-q', occurrence: at(17), index: 1, count: 2 })
   })
 
+  it('排过队的，还在跑的和没轮到的都写着原定几点', () => {
+    const late = task('q', at(17), [running('a', 'emu:1', 28, at(17)), liveItem('b', 'emu:1', 41)])
+    late.round.planned = at(16, 50)
+    const { runs } = project(plan(daily), live(NOW, { tasks: [late] }))
+    expect(runs.map(({ planned, occurrence }) => [planned, occurrence])).toEqual(
+      Array(2).fill([at(16, 50), at(17)])
+    )
+  })
+
   it('超过预计的按再 1 分钟就完推', () => {
     const { of } = project(
       plan(),

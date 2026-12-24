@@ -1,10 +1,7 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { useRoute } from 'vue-router'
 import { AppPage, StateView } from '@/components/ui'
-import { navigateTo } from '@/router'
-import { useTimelinePage } from '@/composables/useTimelinePage'
 import FoldBar from './components/FoldBar.vue'
 import RunPanel from './components/RunPanel.vue'
 import ScriptBin from './components/ScriptBin.vue'
@@ -20,7 +17,6 @@ defineOptions({ name: 'TimelinePage' })
 const SPLIT = 16
 
 const { t } = useI18n()
-const route = useRoute()
 
 const { loading, error, reload, lanes, collapsed } = provideTimeline(useTimeline())
 /** 读出来过就一直显示，重读时不闪 */
@@ -33,12 +29,6 @@ const { top, boardHeight, folding, onSplitDown } = usePaneHeights(
   () => lanes.value.length,
   collapsed
 )
-
-// 菜单里已经没有这一页了，不把人留在这里
-const { enabled } = useTimelinePage()
-watch(enabled, value => {
-  if (!value && route.path === '/timeline') void navigateTo('/scheduler', { replace: true })
-})
 </script>
 
 <template>

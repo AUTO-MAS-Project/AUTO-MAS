@@ -64,19 +64,20 @@ export function joinRounds({ past, live, waiting, plan, isFresh }: Input): Outpu
       taskId,
       partId: run.queueId!,
       accepted: run.occurrence,
+      planned: run.planned,
       trigger: run.trigger,
     })),
-    ...live.flatMap(({ taskId, partId, accepted, trigger }) =>
-      inside(partId) && !tasks.has(taskId) ? [{ taskId, partId, accepted, trigger }] : []
+    ...live.flatMap(({ taskId, partId, accepted, trigger, round: { planned } }) =>
+      inside(partId) && !tasks.has(taskId) ? [{ taskId, partId, accepted, planned, trigger }] : []
     ),
   ].sort((a, b) => a.accepted - b.accepted)
-  for (const { taskId, partId, accepted, trigger } of begun) {
+  for (const { taskId, partId, accepted, planned, trigger } of begun) {
     // 只有紧接着跑起来的才跟着前一段；手动从中间跑的自己起头
     const front = trigger === 'timed' ? frontOf(seats.get(partId)!, accepted) : undefined
     const task = running.get(taskId)
     const runs = tasks.get(taskId) ?? []
     const info = { taskId, queueId: seats.get(partId)!.queue.id, trigger, occurrence: accepted }
-    const own = { key: roundKey(info), trigger, slotId: null, occurrence: accepted }
+    const own = { key: roundKey(info), trigger, slotId: null, occurrence: accepted, planned }
     const part: PartTask = {
       ...(front ? after(front) : { round: own, offset: 0 }),
       size: task?.items.length ?? runs.length,

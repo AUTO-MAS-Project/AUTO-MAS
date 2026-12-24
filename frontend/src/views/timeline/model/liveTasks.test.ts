@@ -131,6 +131,16 @@ describe('运行树换成时间轴上的在跑任务', () => {
     ])
   })
 
+  it('排过队的带着原定几点，跑完、记录还没读回来时也有；推算照旧用受理时刻', () => {
+    const queued = place({ n0: [at(17, 1), at(17, 30)] }, { plannedAt: at(16, 50) })
+    const state = running(['完成', '等待'])
+    expect(toLiveTask(state, queued, input)?.round).toMatchObject({
+      planned: 1010,
+      occurrence: 1020,
+    })
+    expect(finishedBlocks(state, queued)[0].plannedAt).toBe(at(16, 50))
+  })
+
   it('各种状态各归各的；今天不跑的不占先后，轮到的那项后面都是还没轮到', () => {
     const states = (...statuses: string[]) =>
       toLiveTask(running(statuses), place(), input)?.items.map(item => item.state)

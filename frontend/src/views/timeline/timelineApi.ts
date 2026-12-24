@@ -89,19 +89,22 @@ export const queueSource = (
 ): QueueSource => ({
   index: (board?.queues ?? []).map(({ queueId }) => ({ uid: queueId })),
   data: Object.fromEntries(
-    (board?.queues ?? []).map(({ queueId, data, timeSets, items }): [string, StoredQueue] => [
-      queueId,
-      {
-        Info: data.Info as StoredQueue['Info'],
-        Cycle: data.Cycle,
-        TimeSet: collection(timeSets, slot => ({ Info: slot.data.Info })),
-        QueueItem: collection(items, item => ({
-          Info: item.data.Info,
-          Schedule: item.data.Schedule,
-          lane: item.lane,
-        })),
-      },
-    ])
+    (board?.queues ?? []).map(
+      ({ queueId, fromTimeline, data, timeSets, items }): [string, StoredQueue] => [
+        queueId,
+        {
+          fromTimeline,
+          Info: data.Info as StoredQueue['Info'],
+          Cycle: data.Cycle,
+          TimeSet: collection(timeSets, slot => ({ Info: slot.data.Info })),
+          QueueItem: collection(items, item => ({
+            Info: item.data.Info,
+            Schedule: item.data.Schedule,
+            lane: item.lane,
+          })),
+        },
+      ]
+    )
   ),
   scripts,
 })

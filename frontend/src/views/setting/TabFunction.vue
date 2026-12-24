@@ -6,14 +6,12 @@ import { ControlOutlined } from '@ant-design/icons-vue'
 import type { GlobalConfig } from '@/api'
 import type { SettingChangeHandler, SettingGroupChangeHandler } from './settingTypes'
 import { navigateTo } from '@/router'
-import { useTimelinePage } from '@/composables/useTimelinePage'
 import SectionCard from '@/components/ui/SectionCard.vue'
 import SettingRow from '@/components/ui/SettingRow.vue'
 import VoiceSettings from './components/VoiceSettings.vue'
 import ExecutionSessionSettings from './components/ExecutionSessionSettings.vue'
 
 const { t } = useI18n()
-const timeline = useTimelinePage()
 const taskPreventsIdleSleep = window.electronAPI?.isMacOS === true
 
 const { settings, handleSettingChange, handleSettingGroupChange } = defineProps<{
@@ -122,18 +120,6 @@ const handleHistoryOrderChange = (value: unknown) => {
           class="retention-select"
           :aria-label="t('core.setting.func.historyOrder')"
           @change="handleHistoryOrderChange"
-        />
-      </SettingRow>
-
-      <SettingRow
-        :label="t('core.setting.func.timeline')"
-        :hint="t('core.setting.func.timelineTip')"
-      >
-        <a-switch
-          :checked="timeline.enabled.value"
-          :loading="timeline.saving.value"
-          :aria-label="t('core.setting.func.timeline')"
-          @change="(checked: boolean | string | number) => timeline.setEnabled(!!checked)"
         />
       </SettingRow>
 

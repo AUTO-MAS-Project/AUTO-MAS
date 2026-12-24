@@ -137,9 +137,11 @@ html.dark .timeline-page {
   }
 }
 
+/* 手机上放不下两块，左右滑着看 */
 @media (max-width: 620px) {
   .timeline-top {
-    grid-template-columns: 150px minmax(0, 1fr);
+    grid-template-columns: 224px minmax(min(100%, 320px), 1fr);
+    overflow-x: auto;
   }
 }
 

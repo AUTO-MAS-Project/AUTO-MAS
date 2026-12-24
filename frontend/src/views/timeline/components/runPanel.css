@@ -119,24 +119,6 @@
   margin: 0 12px 12px 0;
 }
 
-.run-log :deep(.scheduler-panel-header) {
-  min-height: 40px;
-  padding: 4px 8px 4px 16px;
-}
-
-.run-log :deep(.scheduler-panel-header h3) {
-  font-size: 13px;
-}
-
-/* 默认高度下这里只有一百多像素 */
-.run-log :deep(.empty-state) {
-  min-height: 0;
-}
-
-.run-log :deep(.ant-empty-image) {
-  height: 56px !important;
-}
-
 /* 窄了：没选中的页签只留图标，日志和账号、设置轮着看 */
 .narrow .run-tab:not(.on) {
   padding: 0 6px;

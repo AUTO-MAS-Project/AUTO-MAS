@@ -16,6 +16,15 @@ const idsOf = (rows: readonly Entry[] = []): string[] => rows.map(row => row.id)
 const byId = <T extends Entry>(rows: readonly T[] = []): Rows<T> =>
   new Map(rows.map(row => [row.id, row]))
 
+type Loop = TimelineQueue['loop']
+
+/** 开、关循环：「下次」是撤销时补的、后端写的，不拿它看别处改没改过。 */
+function patchLoop(now: Loop, from: Loop, to: Loop): Loop {
+  if (!from === !to) return patch(now, from, to)
+  const bare = (loop: Loop) => loop && { ...loop, next: null }
+  return same(bare(now), bare(from)) ? to : now
+}
+
 /** from → to 之间变了的字段换到 now 上；别处又改过的字段留着别处的。 */
 function patch<T>(now: T, from: T, to: T): T {
   if (equal(from, to)) return now
@@ -23,7 +32,10 @@ function patch<T>(now: T, from: T, to: T): T {
   if (!isRecord(now) || !isRecord(from) || !isRecord(to)) return now
   const next: Record<string, unknown> = { ...now }
   for (const key of new Set([...Object.keys(from), ...Object.keys(to)])) {
-    next[key] = patch(now[key], from[key], to[key])
+    next[key] =
+      key === 'loop'
+        ? patchLoop(now[key] as Loop, from[key] as Loop, to[key] as Loop)
+        : patch(now[key], from[key], to[key])
   }
   return next as T
 }

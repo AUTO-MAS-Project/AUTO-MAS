@@ -222,6 +222,8 @@ it('接着别人跑的，触发写接在谁后面、隔几分钟；手动点的�
   expect(trigger(run({ trigger: 'manual' }))).toMatchObject({
     key: 'core.timeline.panel.trigger.manual',
   })
+  // 排过队的写原定几点，不写真受理的那一刻
+  expect(trigger(run({ planned: 1130 }))).toMatchObject({ named: { time: words.time(1130) } })
 })
 
 describe('状态和等待原因', () => {
@@ -239,6 +241,7 @@ describe('状态和等待原因', () => {
       waitReason(run(more), words)?.key.split('.').at(-1) ?? null
     const waiting = { state: 'waiting' as const, taskId: 't1' }
     expect(why({})).toBeNull()
+    expect(why({ state: 'failed', interrupted: true })).toBe('interrupted')
     expect(why({ blockedBy: { scriptId: 's2', file: null, lane: 'emu:1' } })).toBe('willWait')
     expect(why({ ...waiting, blockedBy: { scriptId: 's2', file: null, lane: 'emu:1' } })).toBe(
       'waitingAt'

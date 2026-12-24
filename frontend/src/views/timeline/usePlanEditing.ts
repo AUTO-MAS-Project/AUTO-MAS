@@ -11,14 +11,17 @@ import { shiftDays } from './model/shiftDays'
 import type { TimelinePlan, TimelineQueue } from './model/types'
 
 export interface PlanEditingOptions {
-  /** 后端现在的安排 */
+  /** 后端现在的安排；source 换了就是重新读到了 */
   saved: ComputedRef<{ plan: TimelinePlan; source: QueueSource }>
   clock: ComputedRef<Clock>
   /** 写回，交回新建的队列：临时 id → 真的 id */
   apply(writes: QueueWrite[]): Promise<Record<string, string>>
   /** 重新读一遍后端，读完 saved 就是新的 */
   reload(): Promise<void>
+  /** 没存进去，已经退回 */
   onError(error: unknown): void
+  /** 存进去了，没读回来 */
+  onUnread(error: unknown): void
   /** 新建的块存好以后换了 id，脚本文件挪了位置也换，选中的跟着换 */
   onRenamed(ids: ReadonlyMap<string, string>): void
 }
@@ -61,6 +64,8 @@ export function usePlanEditing(options: PlanEditingOptions) {
   const preview = shallowRef<TimelinePlan | null>(null)
   const saving = ref(false)
   let goal: Goal | null = null
+  /** 写进去了、还没读回来的那一批。读回来以前没有新的底稿，不能接着写，会把新建的再建一遍 */
+  let unread: (Goal & { created: Record<string, string> }) | null = null
   let rollback: (() => void) | null = null
   const renamed = new Map<string, string>()
 
@@ -77,11 +82,16 @@ export function usePlanEditing(options: PlanEditingOptions) {
     }
     history.rewrite(once)
     if (goal) goal = { plan: once(goal.plan), entry: once(goal.entry) }
+    if (unread) unread = { ...unread, plan: once(unread.plan), entry: once(unread.entry) }
     if (local.value) local.value = once(local.value)
   }
 
   /** 写完读回来了：换上后端的 id，栈里的那一份也换成存下来的样子。 */
-  function land({ plan: target, entry }: Goal, created: Record<string, string>) {
+  function land() {
+    if (!unread) return
+    const { plan: target, entry, created } = unread
+    unread = null
+    rollback = null // 栈里要换 id，之前记下的不能再拿来退
     const fresh = options.saved.value.plan
     const ids = matchIds(target, fresh, created)
     const rename = (old: TimelinePlan) => (ids.size ? renameIds(old, ids) : old)
@@ -106,31 +116,52 @@ export function usePlanEditing(options: PlanEditingOptions) {
     if (days) rewrite(entry => shiftDays(entry, -days))
   })
 
+  // 没读回来的，别处又读到了就接上
+  watch(
+    () => options.saved.value.source,
+    () => {
+      if (!unread || saving.value) return
+      land()
+      local.value = null
+    }
+  )
+
+  async function readBack() {
+    await options.reload()
+    land()
+  }
+
   async function flush() {
     if (saving.value) return
     saving.value = true
     try {
+      if (unread) await readBack()
       while (goal) {
         const target: Goal = goal
-        goal = null
+        const undo = rollback
+        goal = rollback = null
         const { plan: base, source } = options.saved.value
         const writes = planChanges(base, target.plan, source, options.clock.value)
         if (writes.length) {
-          const created = await options.apply(writes)
-          await options.reload()
-          land(target, created)
+          const created = await options.apply(writes).catch((error: unknown) => {
+            rollback = undo // 写的途中又改的那几步接在它后面，一起退
+            throw error
+          })
+          unread = { ...target, created }
+          await readBack()
         }
-        rollback = null
       }
       local.value = null
     } catch (error) {
+      if (unread && !goal) return options.onUnread(error)
       // 存不进去就退回后端的样子，那几步也不留在撤销里；不然下一次改、下一次撤销都会带上它
-      goal = local.value = null
+      goal = null
+      local.value = unread?.plan ?? null
       rollback?.()
       rollback = null
       steps.value++
       options.onError(error)
-      await options.reload().catch(() => undefined)
+      if (!unread) await options.reload().catch(() => undefined)
     } finally {
       saving.value = false
     }

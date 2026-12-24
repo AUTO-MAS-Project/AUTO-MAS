@@ -1,4 +1,4 @@
-import type { TimelineItem, TimelineRun, TimelineScript } from './types'
+import type { Minute, TimelineItem, TimelineRun, TimelineScript } from './types'
 
 /** 没跑过的先按这么久画：托管半小时，脚本文件 5 分钟。 */
 const SCRIPT_MINUTES = 30
@@ -8,7 +8,10 @@ const FILE_MINUTES = 5
  * 从跑完算起的循环，跑着的时候后端一直把下次推在十分钟以内（run_follow.py 的 _AHEAD）。
  * 推算用的「现在」十几秒才走一次，多留半分钟，不然刚写好的那一下会当成用户自己挪的。
  */
-export const HELD_AHEAD = 10.5
+const HELD_AHEAD = 10.5
+
+/** 离现在这么近的下次，当成正跑着、后端推出来的，不是真的排期。 */
+export const isHeld = (next: Minute, now: Minute): boolean => next - now <= HELD_AHEAD
 
 export const enabledUsers = (script: TimelineScript): string[] =>
   script.users.filter(user => user.enabled).map(user => user.id)

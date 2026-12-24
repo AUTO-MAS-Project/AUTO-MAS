@@ -10,7 +10,7 @@ import { subscribe, unsubscribe } from '@/services/websocket/subscriptions'
 import { WS_ID_MAIN, WS_POWER_SIGN_UPDATED } from '@/services/websocket/types'
 import { POWER_ACTION_LABEL_KEY } from '@/views/scheduler/schedulerConstants'
 import { isFile } from './model/fileQueue'
-import { isBusy } from './model/runRules'
+import { enabledUsers, isBusy } from './model/runRules'
 import { partsOf } from './model/queueParts'
 import type { TimelinePlan, TimelineRun, TimelineScript } from './model/types'
 import { observeStart } from './queueAnalytics'
@@ -57,9 +57,14 @@ export function useTimelineCommands({ plan, runs, scriptOf, refreshLive }: Comma
   /** 在哪一行跑看托管自己的设置，不能临时换。 */
   async function start(scriptId: string, userIds: string[] | null) {
     const script = scriptOf(scriptId)
-    if (!script || userIds?.length === 0) return null
+    if (!script) return null
     // 账号要按托管里的先后发，顺序不对后端不认
-    const users = script.users.map(user => user.id).filter(id => userIds?.includes(id))
+    const users = enabledUsers(script).filter(id => userIds?.includes(id))
+    // 不带账号发过去，后端当成全部
+    if (userIds && !users.length) {
+      message.warning(t('core.timeline.toast.noUsers'))
+      return null
+    }
     const node = users.length ? { uid: scriptId, children: numbered(users) } : { uid: scriptId }
     return run({ uid: '-', children: { '0': node } })
   }
@@ -100,9 +105,21 @@ export function useTimelineCommands({ plan, runs, scriptOf, refreshLive }: Comma
     }
   }
 
+  const busyOn = (laneId: string) =>
+    runs.value.filter(entry => entry.lane === laneId && isBusy(entry))
+
+  /** 停这一行会不会把别的行上的也停掉。同一轮里还没受理的也算：前面的停了，它们就不跑了。 */
+  function stopsOthers(laneId: string): boolean {
+    const own = new Set(busyOn(laneId).map(entry => entry.round))
+    return runs.value.some(
+      entry =>
+        entry.lane !== laneId && own.has(entry.round) && (isBusy(entry) || entry.state === 'plan')
+    )
+  }
+
   /** 这一行在忙的都停：跑着的、等着的；一条旧队列跨几行时，停它就是停整条。 */
   async function stopLane(laneId: string) {
-    const busy = runs.value.filter(entry => entry.lane === laneId && isBusy(entry))
+    const busy = busyOn(laneId)
     // 登记着的动作不会跟着停，留着的话下一次有任务跑完就执行了
     if (busy.some(entry => entry.power !== null && entry.state !== 'next')) await setPowerOnce(null)
     const tasks = new Set(busy.flatMap(entry => entry.taskId ?? []))
@@ -162,6 +179,7 @@ export function useTimelineCommands({ plan, runs, scriptOf, refreshLive }: Comma
     dropWaiting,
     stop,
     stopLane,
+    stopsOthers,
     stopAll,
     stopping: computed(() => stopping.value),
     setPowerOnce,

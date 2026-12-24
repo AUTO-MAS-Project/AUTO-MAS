@@ -88,10 +88,11 @@
             class="bin-run"
             :title="t('core.timeline.panel.runNow')"
             :aria-label="t('core.timeline.panel.runNow')"
+            :aria-busy="isStarting(row)"
             @pointerdown.stop
             @click.stop="run(row)"
           >
-            <CaretRightFilled />
+            <LoadingOutlined v-if="isStarting(row)" /><CaretRightFilled v-else />
           </button>
         </div>
         <div v-if="opened.has(row.key)" class="bin-users">
@@ -110,10 +111,12 @@
               class="bin-run"
               :title="t('core.timeline.panel.runNow')"
               :aria-label="t('core.timeline.panel.runNow')"
+              :aria-busy="ctx.isStarting(row.key, [user.id])"
               @pointerdown.stop
               @click.stop="ctx.start(row.key, [user.id])"
             >
-              <CaretRightFilled />
+              <LoadingOutlined v-if="ctx.isStarting(row.key, [user.id])" />
+              <CaretRightFilled v-else />
             </button>
           </div>
         </div>
@@ -152,6 +155,7 @@ import { computed, ref } from 'vue'
 import {
   CaretRightFilled,
   DownOutlined,
+  LoadingOutlined,
   PlusOutlined,
   SearchOutlined,
   UpOutlined,
@@ -246,6 +250,12 @@ function canRun(row: BinRow): boolean {
     return row.lane !== null && enabledUsers(row.script).length > 0 && ticked(row)?.length !== 0
   const item = row.file ? fileItem(row.file) : undefined
   return !!item && item.role !== 'after' && ctx.queueOf(item.id)?.items.at(-1) === item
+}
+
+function isStarting(row: BinRow): boolean {
+  if (row.script) return ctx.isStarting(row.script.id, ticked(row))
+  const item = row.file && fileItem(row.file)
+  return !!item && ctx.isStarting(item.id)
 }
 
 function run(row: BinRow) {

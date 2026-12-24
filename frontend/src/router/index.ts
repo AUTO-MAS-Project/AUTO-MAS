@@ -155,7 +155,8 @@ const routes: RouteRecordRaw[] = [
   {
     path: '/queue',
     name: 'Queue',
-    component: () => import('../views/queue/index.vue'),
+    component: () => import('../views/queue/QueuePage.vue'),
+    props: ({ query }) => ({ classic: query.classic !== undefined }),
     meta: { title: '调度队列' },
   },
   {
@@ -166,12 +167,6 @@ const routes: RouteRecordRaw[] = [
       title: '调度中心',
       keepAlive: true, // 启用 keep-alive，保持组件存活
     },
-  },
-  {
-    path: '/timeline',
-    name: 'Timeline',
-    component: () => import('@/views/timeline/index.vue'),
-    meta: { title: '时间轴' },
   },
   ...devRoutes,
   {

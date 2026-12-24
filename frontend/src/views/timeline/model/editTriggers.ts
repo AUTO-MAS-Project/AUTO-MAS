@@ -13,7 +13,8 @@ import {
 } from './editBase'
 import type { EditContext, Placed } from './editBase'
 import { isFile } from './fileQueue'
-import { HELD_AHEAD } from './runRules'
+import { savedQueue } from './queueCodec'
+import { isHeld } from './runRules'
 import type {
   DayIndex,
   Minute,
@@ -163,11 +164,13 @@ export function onceDayOf(plan: TimelinePlan, queue: TimelineQueue): DayIndex | 
 }
 
 /**
- * 只跑一次的跑完以后（once_slots.py）：单独一块的连队列删掉；好几块的、后面接着别的的，
- * 后端只去掉时间，留成手动的，时间轴上就看不见了。还有别的触发的照样在。
+ * 只跑一次的跑完以后（once_slots.py）：在时间轴上建的单独一块连队列删掉；别处配好的、
+ * 好几块的、后面接着别的的，后端只去掉时间，留成手动的，时间轴上就看不见了。
+ * 还有别的触发的照样在。
  */
 export function staysManual({ queues }: TimelinePlan, queue: TimelineQueue): boolean {
   if (queue.loop || waysToRun(queue) > 1) return false
+  if (savedQueue(queue)?.fromTimeline === false) return true
   const tasks = queue.items.filter(item => !isFile(item))
   const linked = queue.items.some(item => item.split)
   return tasks.length > 1 || linked || queues.some(({ follow }) => follow?.queueId === queue.id)
@@ -202,7 +205,7 @@ function keptNext({ every, anchor, next }: TimelineLoop, to: TimelineLoop, now: 
   if (anchor === 'finish' && to.anchor === 'start') return null
   if (anchor === 'start' || to.every === every) return next
   // 正跑着的不动：跑完后端自己会按新间隔重写，写了反而当成用户指定的
-  return next - now <= HELD_AHEAD ? next : Math.max(next + to.every - every, now + 1)
+  return isHeld(next, now) ? next : Math.max(next + to.every - every, now + 1)
 }
 
 /**

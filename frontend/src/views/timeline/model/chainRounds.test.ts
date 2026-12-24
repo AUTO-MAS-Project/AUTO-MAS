@@ -42,6 +42,12 @@ describe('一串在后端是几个任务，接成一轮', () => {
     expect(joined[2].key).toBe('q@1080/cycle/b')
   })
 
+  it('第一段排过队的，后面几段也写原定几点', () => {
+    const queued = { ...first, planned: at(17, 50) }
+    const joined = join({ past: [queued, second] }).past
+    expect(joined.map(({ planned }) => planned)).toEqual([at(17, 50), at(17, 50)])
+  })
+
   it('各接各的上一轮；手动从中间跑的自己起头，后面的跟着它', () => {
     const manual = past('t4', 'f', 'f/before', at(20), at(20, 5), { trigger: 'manual' })
     const last = past('t5', 'g', 'b', at(20, 5), at(20, 10))

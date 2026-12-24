@@ -59,18 +59,19 @@ vi.mock('./DraggableTableShell.vue', () => ({
         ),
   }),
 }))
-// 定时行：只留「启用」开关，节点上带出当前显示的值
+// 定时行：只留「启用」开关和星期，节点上带出当前显示的值
 vi.mock('./TimeSetRow.vue', () => ({
   default: defineComponent({
     inheritAttrs: false,
     props: ['record'],
-    emits: ['enabled'],
+    emits: ['enabled', 'days'],
     setup:
       (props, { emit }) =>
       () =>
         h('time-row', {
           enabled: props.record.enabled,
           onToggle: (value: boolean) => emit('enabled', value),
+          onPick: (value: string[]) => emit('days', value),
         }),
   }),
 }))
@@ -249,6 +250,26 @@ describe('定时列表连续就地保存', () => {
     expect(view.shown('time-row', 'enabled')).toEqual([false, true])
     expect(view.cached().map(item => item.enabled)).toEqual([false, true])
   })
+})
+
+it('只跑一次的定时改了星期，就按星期跑：日期一起去掉；本来按星期的不带', async () => {
+  api.updateTimeSet.mockResolvedValue(ok)
+  const row = { time: '08:00', enabled: true, days: ['Friday'] }
+  const list = [
+    { ...row, id: 'a', once: '2026-12-25' },
+    { ...row, id: 'b', once: null },
+  ]
+  const view = mountList(TimeSetManager, 'timeSets', list, (item, change) =>
+    Object.assign(item, change)
+  )
+  await fire(view.node('time-row', 0), 'onPick', ['Monday'])
+  await fire(view.node('time-row', 1), 'onPick', ['Monday'])
+  await flush()
+  expect(api.updateTimeSet.mock.calls.map(([input]) => input.data.Info)).toEqual([
+    { Days: ['Monday'], OnceDate: null },
+    { Days: ['Monday'] },
+  ])
+  expect(view.list().items.value.map(item => item.once)).toEqual([null, null])
 })
 
 describe('队列项连续就地保存', () => {

@@ -29,7 +29,9 @@ function setup() {
     source: backend.value.source,
   }))
   const apply = vi.fn(async (writes: QueueWrite[]) => backend.value.apply(writes))
+  const reload = vi.fn(async () => triggerRef(backend))
   const onError = vi.fn()
+  const onUnread = vi.fn()
   const renamed = new Map<string, string>()
   const scope = effectScope()
   const editing = scope.run(() =>
@@ -37,8 +39,9 @@ function setup() {
       saved,
       clock: computed(() => clock.value),
       apply,
-      reload: async () => triggerRef(backend),
+      reload,
       onError,
+      onUnread,
       onRenamed: ids => ids.forEach((to, from) => renamed.set(from, to)),
     })
   )!
@@ -68,7 +71,9 @@ function setup() {
     backend,
     saved,
     apply,
+    reload,
     onError,
+    onUnread,
     renamed,
     editing,
     ctx,
@@ -298,7 +303,136 @@ describe('撤销只退自己那一步，别处改的留着', () => {
   })
 })
 
+it('隔着的几分钟里移除前一条，后一条照原来的循环接着数，不是照自己那几分钟', async () => {
+  const { editing, clock, backend, settle } = setup()
+  clock.value = createClock(new Date())
+  const inMinutes = (minutes: number) => {
+    const time = new Date(Date.now() + minutes * 60_000)
+    time.setSeconds(0, 0)
+    return time.toISOString()
+  }
+  const QueueItem = [{ uid: null, Info: { ScriptId: 'a' }, Schedule: {} }]
+  const Cycle = { IntervalMinutes: 360 }
+  backend.value.add('loop', { Info: { Name: '前', CycleEnabled: true }, Cycle, QueueItem })
+  backend.value.add('next', {
+    Info: { Name: '后', FollowQueueId: 'loop', CycleEnabled: true },
+    Cycle: { NextRunAtOverride: inMinutes(5) },
+    QueueItem,
+  })
+  const NextRunAt = inMinutes(300)
+  Object.assign(backend.value.source.data.loop.Cycle!, { NextRunAt })
+  triggerRef(backend)
+  await nextTick()
+  editing.edit(plan => edits.dropQueue(plan, 'loop'))
+  await settle()
+  const stored = backend.value.source.data.next
+  expect(stored.Info).toMatchObject({ CycleEnabled: true, FollowQueueId: null })
+  expect(stored.Cycle).toMatchObject(Cycle)
+  expect(Date.parse(stored.Cycle!.NextRunAtOverride!)).toBe(Date.parse(NextRunAt))
+})
+
+describe('存好了，没读回来', () => {
+  const lost = () => Promise.reject(new Error('连接断了'))
+
+  it('不退回；接着改，先补读，只写新的那一步；读回来以后照样能撤销', async () => {
+    const { editing, apply, reload, onError, onUnread, add, settle, saved, slots } = setup()
+    reload.mockImplementationOnce(lost)
+    editing.edit(add('a', 600))
+    await settle()
+    expect(onUnread).toHaveBeenCalledOnce()
+    expect(onError).not.toHaveBeenCalled()
+    expect(slots(editing.plan.value)).toEqual(['a@600'])
+    expect(editing.canUndo.value).toBe(true)
+
+    editing.edit(add('b', 700))
+    await settle()
+    expect(apply.mock.lastCall![0]).toMatchObject([
+      { op: 'create', queue: { Info: { Name: 'b' } } },
+    ])
+    expect(slots(saved.value.plan)).toEqual(['a@600', 'b@700'])
+    editing.undo()
+    editing.undo()
+    await settle()
+    expect(saved.value.plan.queues).toEqual([])
+  })
+
+  it('还是读不回来，就只退没存进去的那一步', async () => {
+    const { editing, apply, reload, onError, add, settle, saved, slots } = setup()
+    reload.mockImplementationOnce(lost).mockImplementationOnce(lost)
+    editing.edit(add('a', 600))
+    await settle()
+    editing.edit(add('b', 700))
+    await settle()
+    expect(onError).toHaveBeenCalledOnce()
+    expect(apply).toHaveBeenCalledOnce()
+    expect(slots(editing.plan.value)).toEqual(['a@600'])
+    editing.undo()
+    await settle()
+    expect(saved.value.plan.queues).toEqual([])
+    expect(editing.canUndo.value).toBe(false)
+  })
+
+  it('写的途中又改的那一步，读不回来时也只退它', async () => {
+    const { editing, reload, onError, add, settle, slots } = setup()
+    reload.mockImplementationOnce(lost)
+    editing.edit(add('a', 600))
+    editing.edit(add('b', 700))
+    await settle()
+    expect(onError).toHaveBeenCalledOnce()
+    expect(slots(editing.plan.value)).toEqual(['a@600'])
+    expect(editing.canUndo.value).toBe(true)
+  })
+
+  it('别的途径读到了就接上，换成后端的 id', async () => {
+    const { editing, reload, elsewhere, add, settle, saved, renamed } = setup()
+    reload.mockImplementationOnce(lost)
+    editing.edit(add('a', 600))
+    await settle()
+    const [{ id }] = editing.plan.value.queues
+    elsewhere([])
+    await nextTick()
+    expect(editing.plan.value).toBe(saved.value.plan)
+    expect(renamed.get(id)).toBe(saved.value.plan.queues[0].id)
+    editing.undo()
+    await settle()
+    expect(saved.value.plan.queues).toEqual([])
+  })
+})
+
 describe('停用、移除过的循环回来以后', () => {
+  it.each([
+    ['停用', (plan: TimelinePlan) => edits.setPaused(plan, 'day', true)],
+    [
+      '关掉',
+      (plan: TimelinePlan) => edits.setLoop(plan, 'day', null, { now: 0, newId: () => 'x' }),
+    ],
+    ['移除', (plan: TimelinePlan) => edits.dropQueue(plan, 'day')],
+  ])('打开循环、%s，再撤两步，循环也撤得掉', async (_, change) => {
+    const { editing, clock, backend, ctx, settle, saved } = setup()
+    clock.value = createClock(new Date())
+    backend.value.add('day', {
+      Info: { Name: '每天', TimeEnabled: true },
+      TimeSet: [{ uid: null, Info: {} }],
+      QueueItem: [{ uid: null, Info: { ScriptId: 'a' }, Schedule: {} }],
+    })
+    triggerRef(backend)
+    await nextTick()
+    editing.edit(plan => edits.setLoop(plan, 'day', { every: 120 }, ctx))
+    await settle()
+    const next = new Date(Date.now() + 120 * 60_000).toISOString()
+    Object.assign(backend.value.source.data.day.Cycle!, { NextRunAt: next })
+    triggerRef(backend)
+    await nextTick()
+    editing.edit(change)
+    await settle()
+    editing.undo()
+    await settle()
+    expect(saved.value.plan.queues[0].loop?.every).toBe(120)
+    editing.undo()
+    await settle()
+    expect(saved.value.plan.queues[0].loop).toBeNull()
+  })
+
   it('原来的下次还没过，接着用它；后端会从现在重新数', async () => {
     const next = new Date(Date.now() + 5 * 60_000)
     next.setSeconds(0, 0)

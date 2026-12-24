@@ -50,8 +50,8 @@
       type="text"
       size="small"
       class="stop"
-      :title="t('core.timeline.lane.stop')"
-      :aria-label="t('core.timeline.lane.stop')"
+      :title="stopText"
+      :aria-label="stopText"
       @click="ctx.stopLane(lane.id)"
     >
       <template #icon><StopSquareIcon /></template>
@@ -84,6 +84,10 @@ const note = computed(() =>
   raised.value && props.drag.allowed.size === 1
     ? t('core.timeline.lane.onlyHere')
     : props.entry.note
+)
+
+const stopText = computed(() =>
+  t(ctx.stopsOthers(lane.value.id) ? 'core.timeline.lane.stopQueue' : 'core.timeline.lane.stop')
 )
 
 const menuOpen = ref(false)

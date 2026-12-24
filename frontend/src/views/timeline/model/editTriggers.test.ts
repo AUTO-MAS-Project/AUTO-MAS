@@ -21,6 +21,7 @@ import {
   setSlots,
   setStartup,
   splitSlot,
+  staysManual,
 } from './edit'
 import {
   NOW,
@@ -130,6 +131,20 @@ describe('定时', () => {
       const days = [true, ...Array(6).fill(false)]
       expect(slotOf(setSlotDays(on, 'gi', 's1140', days))).toMatchObject({ once: null, days })
     })
+  })
+
+  it('只跑一次的单独一块：时间轴上建的跑完就删，旧页面配好的留成手动', () => {
+    const plan = createPlan()
+    const kept = (uid: string, fromTimeline: boolean) =>
+      staysManual(plan, {
+        ...queueById(plan, 'gi')!,
+        saved: { uid, Info: {}, Cycle: {}, fromTimeline },
+      })
+    expect(kept('gi', false)).toBe(true)
+    expect(kept('gi', true)).toBe(false)
+    // 新建还没存的；从别的队列拆出来的带着那条的原样
+    expect(staysManual(plan, queueById(plan, 'gi')!)).toBe(false)
+    expect(kept('daily', false)).toBe(false)
   })
 
   it('接在别人后面的，自己加了时间、启动时跑、循环，就不接了', () => {

@@ -11,7 +11,7 @@ import RunLog from './RunLog.vue'
 import type { RunPanelState } from './useRunPanel'
 
 const panelProps = vi.hoisted(() => ({ value: {} as Record<string, unknown> }))
-vi.mock('@/views/scheduler/SchedulerLogPanel.vue', () => ({
+vi.mock('./LogView.vue', () => ({
   default: defineComponent({
     inheritAttrs: false,
     setup:
@@ -69,8 +69,8 @@ async function mount(
   }
   await settle()
   const shown = () => ({
-    log: panelProps.value['log-content'],
-    mode: panelProps.value['external-log-mode'],
+    log: panelProps.value.log,
+    running: panelProps.value.running,
     line: (panelProps.value['jump-to'] as { line: number } | undefined)?.line,
     empty: panelProps.value['empty-text'],
   })
@@ -81,8 +81,8 @@ it('跑过的取它自己的日志，点在哪一刻就翻到哪；换一块不�
   const view = await mount(past(), { r1: '10:00:01 甲\n10:20:00 乙', r2: '另一次' })
   expect(view.shown()).toMatchObject({
     log: '10:00:01 甲\n10:20:00 乙',
-    mode: 'browse',
-    line: 1,
+    running: false,
+    line: undefined,
   })
   view.logAt.value = 625
   await view.settle()
@@ -102,7 +102,7 @@ it('在跑的看运行状态，不取记录', async () => {
     {},
     { log: '正在推的' }
   )
-  expect(view.shown()).toMatchObject({ log: '正在推的', mode: 'follow', line: undefined })
+  expect(view.shown()).toMatchObject({ log: '正在推的', running: true, line: undefined })
   expect(view.logOf).not.toHaveBeenCalled()
   view.unmount()
 })
@@ -110,7 +110,7 @@ it('在跑的看运行状态，不取记录', async () => {
 it('队列还在跑，看前面跑完的那一项，不放后一项正在推的日志', async () => {
   const run = past({ recorded: false, count: 2 })
   const view = await mount(run, {}, { log: '第二项正在推的' })
-  expect(view.shown()).toMatchObject({ log: '', mode: 'browse', empty: '' })
+  expect(view.shown()).toMatchObject({ log: '', running: false, empty: '' })
   view.unmount()
 })
 

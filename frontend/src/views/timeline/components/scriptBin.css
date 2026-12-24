@@ -1,8 +1,7 @@
 .script-bin {
   display: flex;
-  flex: none;
   flex-direction: column;
-  width: 316px;
+  min-width: 0;
   overflow: hidden;
   container: script-bin / inline-size;
 }
@@ -206,12 +205,14 @@
 
 .bin-row:hover .bin-run,
 .bin-user:hover .bin-run,
-.bin-run:focus-visible {
+.bin-run:focus-visible,
+.script-bin .bin-run[aria-busy='true'] {
   opacity: 1;
 }
 
 .bin-row:hover .bin-run ~ .bin-time,
-.bin-row:has(.bin-run):hover .bin-time {
+.bin-row:has(.bin-run):hover .bin-time,
+.bin-row:has(.bin-run[aria-busy='true']) .bin-time {
   visibility: hidden;
 }
 
@@ -317,18 +318,6 @@
 .bin-power-select :deep(.ant-select-selector) {
   background: var(--ant-color-fill-tertiary) !important;
   border-color: transparent !important;
-}
-
-@media (max-width: 1500px) {
-  .script-bin {
-    width: 292px;
-  }
-}
-
-@media (max-width: 1180px) {
-  .script-bin {
-    width: 256px;
-  }
 }
 
 @container script-bin (max-width: 262px) {

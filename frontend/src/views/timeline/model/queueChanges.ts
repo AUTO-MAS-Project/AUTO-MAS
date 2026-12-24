@@ -1,6 +1,6 @@
 import type { Clock } from './clock'
-import { hostWall } from './configTime'
-import { same, writeItem, writeQueue, writeSlot } from './queueCodec'
+import { hostWall, minuteFromIso } from './configTime'
+import { isArmed, same, savedQueue, writeItem, writeQueue, writeSlot } from './queueCodec'
 import {
   ITEM_INFO,
   ITEM_SCHEDULE,
@@ -37,6 +37,10 @@ function withCurrent<T extends object>(info: T, current: T | null | undefined, k
 }
 
 const isEmpty = (value: object) => Object.keys(value).length === 0
+
+/** 循环开着，或者停用前开着 */
+const hasCycle = ({ CycleEnabled, PausedTriggers }: QueueInfo) =>
+  !!CycleEnabled || !!PausedTriggers?.includes('Cycle')
 
 interface Context {
   before: TimelinePlan
@@ -104,7 +108,10 @@ function slotGroup(queue: TimelineQueue, ctx: Context): SlotPayload[] {
     if (!stored) return { uid: null, Info }
     const oldSlot = old?.slots.find(other => other.id === slot.id)
     const from = old && oldSlot ? writeSlot(oldSlot, old, ctx.clock) : (stored.Info ?? {})
-    return { uid: slot.id, Info: changed(from, Info, SLOT_INFO) }
+    const patch = changed(from, Info, SLOT_INFO)
+    // 那天还远的，后端把星期清空了（once_slots.py）；不再只跑一次，就算是同一天也要说回来
+    if (from.OnceDate && !Info.OnceDate) patch.Days = Info.Days ?? SLOT_INFO.Days
+    return { uid: slot.id, Info: patch }
   })
   // 别处刚加的定时，两份计划都不知道，留住
   const known = new Set([...queue.slots, ...(old?.slots ?? [])].map(slot => slot.id))
@@ -114,12 +121,29 @@ function slotGroup(queue: TimelineQueue, ctx: Context): SlotPayload[] {
 
 /**
  * 「下次」用过一次后端就清掉了。撤销时旧计划里还留着那个已经过去的时刻，写回去会马上多跑一轮。
+ *
+ * 接在别人后面的，那一刻过了、或者整条重新建的，排好的那一次就不算了，等前一条再跑完。
  */
 function withoutUsedNext(queue: TimelineQueue, ctx: Context): TimelineQueue {
-  const next = queue.loop?.next ?? null
-  if (!queue.loop || next === null || next >= ctx.now) return queue
   const old = ctx.before.queues.find(other => other.id === queue.id)
-  if (old?.loop?.next === next) return queue
+  if (isArmed(queue)) {
+    const { Info, Cycle, ...saved } = queue.saved!
+    const next = Cycle.NextRunAtOverride
+    const due = minuteFromIso(next, ctx.clock)
+    // 现在就排着的不动，刚过点的定时器马上会受理
+    const unchanged = old && isArmed(old) && old.saved!.Cycle.NextRunAtOverride === next
+    if (ctx.source.data[queue.id] && (unchanged || (due !== null && due >= ctx.now))) return queue
+    return {
+      ...queue,
+      saved: {
+        ...saved,
+        Info: { ...Info, CycleEnabled: false },
+        Cycle: { ...Cycle, NextRunAtOverride: null },
+      },
+    }
+  }
+  const next = queue.loop?.next ?? null
+  if (!queue.loop || next === null || next >= ctx.now || old?.loop?.next === next) return queue
   return { ...queue, loop: { ...queue.loop, next: null } }
 }
 
@@ -146,8 +170,6 @@ function createQueue(queue: TimelineQueue, after: TimelinePlan, ctx: Context): Q
   if (Cycle.IntervalAnchor != null) cycle.IntervalAnchor = Cycle.IntervalAnchor
   if (Cycle.NextRunAtOverride != null) cycle.NextRunAtOverride = Cycle.NextRunAtOverride
   const front = followRef(Info, after, ctx)
-  // 重新建的，原来排好的那一次不算了，等前一条再跑完
-  if (queue.follow && Info.CycleEnabled) Info.CycleEnabled = false
   const payload: QueuePayload = { Info }
   if (!isEmpty(cycle)) payload.Cycle = cycle
   const slots = slotGroup(queue, ctx)
@@ -159,7 +181,8 @@ function createQueue(queue: TimelineQueue, after: TimelinePlan, ctx: Context): Q
     .slice(after.queues.indexOf(queue) + 1)
     .find(other => ctx.source.data[other.id])
   const place = next && { before: next.id }
-  return { op: 'create', ref: queue.id, ...place, ...front, queue: payload }
+  const old = savedQueue(queue)?.fromTimeline === false && { fromTimeline: false as const }
+  return { op: 'create', ref: queue.id, ...place, ...front, ...old, queue: payload }
 }
 
 function updateQueue(queue: TimelineQueue, after: TimelinePlan, ctx: Context): QueueWrite | null {
@@ -169,13 +192,17 @@ function updateQueue(queue: TimelineQueue, after: TimelinePlan, ctx: Context): Q
   const to = writeQueue(withoutUsedNext(queue, ctx), ctx.clock)
   const payload: Partial<QueuePayload> = {}
   const Info = changed<QueueInfo>(from.Info ?? {}, to.Info, QUEUE_INFO)
+  // 接的换了，后端会顺手关掉替它临时打开的循环；目标和现在一样也要说
+  if ('FollowQueueId' in Info) Info.CycleEnabled = !!to.Info.CycleEnabled
   const front = followRef(Info, after, ctx)
   if (!isEmpty(Info)) payload.Info = Info
   const Cycle = changed<CyclePayload>(from.Cycle ?? {}, to.Cycle, QUEUE_CYCLE)
   // 循环从关到开，后端会从头计时；手动挪过的下次没变也要再说一遍
   const { NextRunAtOverride } = to.Cycle
   if (Info.CycleEnabled && NextRunAtOverride) Object.assign(Cycle, { NextRunAtOverride })
-  if (!isEmpty(Cycle)) payload.Cycle = Cycle
+  // 循环改前改后都关着，后端一个字段都不收，连清掉用过的「下次」也不行，整批都会退回
+  const loops = [stored.Info ?? {}, to.Info].some(hasCycle)
+  if (loops && !isEmpty(Cycle)) payload.Cycle = Cycle
   const slots = slotGroup(queue, ctx)
   if (groupChanged(slots, stored.TimeSet?.order)) payload.TimeSet = slots
   const items = itemGroup(queue, ctx)

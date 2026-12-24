@@ -1,24 +1,24 @@
 <template>
-  <SchedulerLogPanel
+  <LogView
     :title="title"
-    :log-content="log"
-    :prefetch="live?.prefetch"
+    :log="log"
     :first-line="live?.logFirstLine ?? 1"
-    :active="active"
-    :run-id="recordId ?? shown?.taskId ?? null"
-    :external-log-mode="recordId ? 'browse' : 'follow'"
+    :prefetch="live?.prefetch"
+    :run-key="shown?.key ?? null"
+    :running="!recordId"
     :jump-to="jumpTo"
     :empty-text="emptyText"
+    :active="active"
   />
 </template>
 
 <script setup lang="ts">
 import { computed, onActivated, onDeactivated, ref } from 'vue'
 import { useQuery } from '@tanstack/vue-query'
-import SchedulerLogPanel from '@/views/scheduler/SchedulerLogPanel.vue'
 import { useTimelineContext } from '../context'
 import { dayOf } from '../model/clock'
 import { isOver } from '../model/runRules'
+import LogView from './LogView.vue'
 import { lineAt, logRun } from './runPanelModel'
 import type { RunPanelState } from './useRunPanel'
 import { useTimelineWords } from './useTimelineWords'
@@ -47,7 +47,7 @@ const recorded = computed(() => !!shown.value?.recorded)
 const past = useQuery({
   queryKey: ['timeline-log', recordId, recorded],
   queryFn: () => ctx.logOf(recordId.value!),
-  enabled: () => recordId.value !== null,
+  enabled: () => active.value && recordId.value !== null,
   // 整个任务跑完才写记录，前几项先跑完的要等
   refetchInterval: query => (query.state.data || recorded.value ? false : 2000),
   placeholderData: (data, query) => (query?.queryKey[1] === recordId.value ? data : undefined),
@@ -64,11 +64,11 @@ const log = computed(() => past.data.value || live.value?.log || live.value?.res
 const start = computed(() => shown.value?.start ?? null)
 const at = computed(() => (shown.value === props.panel.run ? ctx.logAt.value : null))
 // 只跟着这几样变：时间轴每隔几秒重算一遍，不能把翻到别处的日志拽回来
-const jumpTo = computed(() => {
-  if (!recordId.value) return undefined
-  if (start.value === null || at.value === null) return { line: 1 }
-  return { line: lineAt(log.value, start.value, at.value) }
-})
+const jumpTo = computed(() =>
+  recordId.value && start.value !== null && at.value !== null
+    ? { line: lineAt(log.value, start.value, at.value) }
+    : undefined
+)
 
 const emptyText = computed(() => {
   if (!shown.value) return t('core.timeline.panel.neverRan')

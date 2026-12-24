@@ -423,6 +423,19 @@ describe('隔几分钟', () => {
     expect(show(removeItem(off, 'gi', createContext()))).toContain('zz+ef 19:00 ~60 →Reboot 停用')
   })
 
+  it('接在后面的自己还有定时、启动时跑的，和继承来的合在一起，一样的只留一个', () => {
+    const plan = gap('zz', 15, glued())
+    const weekend = Array.from({ length: 7 }, (_, i) => i > 4)
+    const own = [slot(at(20)), slot(at(19)), slot(at(19), { id: 'weekend', days: weekend })]
+    Object.assign(plan.queues.at(-1)!, { slots: own, startup: 'Always' })
+    const [left] = removeItem(plan, 'gi', createContext()).queues.slice(-1)
+    expect(left).toMatchObject({ startup: 'Always', loop: { every: 60 }, follow: null })
+    expect(left.slots).toEqual(own)
+    plan.queues[0].slots = [slot(at(7))]
+    const [both] = removeItem(plan, 'gi', createContext()).queues.slice(-1)
+    expect(both.slots.map(({ minute }) => minute)).toEqual([at(20), at(19), at(19), at(7)])
+  })
+
   it('前一条粘到别的后面，接着它的跟过去，隔的分钟、关机都不变', () => {
     const plan = gap('zz', 15, glued())
     expect(show(move(['gi'], after('bk'), {}, plan))).toEqual([

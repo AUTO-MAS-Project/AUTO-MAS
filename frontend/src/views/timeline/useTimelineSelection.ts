@@ -51,9 +51,13 @@ export function useTimelineSelection({ plan, runs, collapsed }: SelectionOptions
     return { ...chosen.value, itemId: next?.itemId ?? mine[0]?.id ?? null }
   })
 
+  /** 看着排队的那一次，开跑以后换成了哪个 key；记着它，跑完才还认得 */
+  let begun: { from: string; to: string } | null = null
+
   const current = computed<TimelineRun | null>(old => {
     const { runKey, itemId, scriptId, powerOf } = selection.value
-    const exact = runs.value.find(run => run.key === runKey)
+    const key = begun?.from === runKey ? begun?.to : runKey
+    const exact = runs.value.find(run => run.key === key)
     if (exact) return exact
     // 直接开始的和没排过的都没有 itemId，还要认托管，不然点别的托管会停在正在跑的上
     const mine = (run: TimelineRun) => run.itemId === itemId && run.scriptId === scriptId
@@ -61,8 +65,11 @@ export function useTimelineSelection({ plan, runs, collapsed }: SelectionOptions
     if (old && mine(old) && isBusy(old)) {
       const same = runs.value.find(run => run.key === old.key)
       if (same) return same
-      const begun = old.taskId === null && runs.value.find(run => mine(run) && isBusy(run))
-      if (begun) return begun
+      const started = old.taskId === null && runs.value.find(run => mine(run) && isBusy(run))
+      if (started) {
+        if (runKey) begun = { from: runKey, to: started.key }
+        return started
+      }
     }
     // 时刻改了就是新的一次，跟到这一块最近的那次上
     if (itemId !== null) return upcoming(itemId) ?? null

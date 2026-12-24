@@ -63,12 +63,14 @@ export function useTimelineData(clock: ComputedRef<Clock>) {
   const fileEstimates = computed(() => board.value?.fileEstimates ?? {})
   const lanes = computed<Lane[]>(() => board.value?.lanes?.map(named) ?? NO_LANES)
   const addableLanes = computed<Lane[]>(() => board.value?.addableLanes?.map(named) ?? NO_LANES)
-  const saved = computed(() => {
-    const source: QueueSource = timelineApi.queueSource(board.value, scripts.value)
-    return { ...planFromQueues({ ...source, lanes: lanes.value, clock: clock.value }), source }
-  })
+  // 单独算：过零点只有时刻要重算，source 换了就是重新读到了
+  const source = computed<QueueSource>(() => timelineApi.queueSource(board.value, scripts.value))
+  const saved = computed(() => ({
+    ...planFromQueues({ ...source.value, lanes: lanes.value, clock: clock.value }),
+    source: source.value,
+  }))
 
-  // 前两周的有几兆，跑完一块只重读今天的
+  // 前两周的有几兆，跑完一块一般只重读今天的
   const today = computed(() => clock.value.base.getTime())
   const fetchDays = (from: number, to: number) =>
     timelineApi.fetchRuns(clock.value.toDate(from * DAY), clock.value.toDate(to * DAY))
@@ -114,7 +116,9 @@ export function useTimelineData(clock: ComputedRef<Clock>) {
     scripts,
     saved,
     records,
-    reloadRecords: async () => void (await latest.refetch()),
+    /** late：有昨天受理的刚跑完，昨天那一份也重读 */
+    reloadRecords: async (late: boolean) =>
+      void (await Promise.all([latest.refetch(), late && before.refetch()])),
     fileEstimates,
     wakeEnabled: computed(() => board.value?.wakeEnabled ?? false),
     apply: (writes: QueueWrite[]) => timelineApi.applyWrites(writes, saved.value.source),

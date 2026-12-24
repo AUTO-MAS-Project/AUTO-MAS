@@ -91,7 +91,9 @@ describe('随便改若干步再一路撤销、重做', () => {
     if (!queue) return void add()
     const other = pick(plan.queues)
     const block = pick(queue.items)
-    const slot = pick(queue.slots)
+    // 没启用的定时界面上看不见，改不到
+    const slot = pick(queue.slots.filter(({ enabled }) => enabled))
+    const off = pick(queue.slots)
     let seq = 0
     const ctx: EditContext = {
       now: 600,
@@ -112,10 +114,10 @@ describe('随便改若干步再一路撤销、重做', () => {
       () =>
         Object.assign(queue, { name: `名${step}`, power: pick([null, 'Sleep']), powerDelay: 9 }),
       () => commit(addSlot(plan, queue.id, ctx)),
-      () => slot && commit(setSlotOnce(plan, queue.id, slot.id, pick([null, 3]), ctx)),
+      () => slot && commit(setSlotOnce(plan, queue.id, slot.id, pick([null, 3, 9]), ctx)),
       () => slot && queue.slots.splice(queue.slots.indexOf(slot), 1),
       () => slot && Object.assign(slot, { minute: Math.floor(random() * 1440) }),
-      () => slot && Object.assign(slot, { enabled: !slot.enabled }),
+      () => off && Object.assign(off, { enabled: !off.enabled }),
       () => slot && (slot.days = slot.days.map(() => random() > 0.5)),
       () => block && commit(setGap(plan, block.id, pick([0, 10, 25]), ctx)),
       () => {
@@ -148,6 +150,10 @@ describe('随便改若干步再一路撤销、重做', () => {
   }
 
   it('每撤一步都回到那一步的配置', () => {
+    // 第 9 天也是周五：改成只跑那一次再撤销，是同一天
+    for (const { Info } of Object.values(backend.source.data.A.TimeSet!.data)) {
+      Info!.Days = ['Friday']
+    }
     for (let seed = 1; seed <= 100; seed++) {
       const random = randomOf(seed)
       let past = [{ plan: readPlan(), contents: backend.contents() }]

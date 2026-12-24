@@ -59,7 +59,7 @@
               class="undrawn"
               :style="{ left: `${view.left.value}px` }"
               @pointerdown.stop
-              @click="navigateTo('/queue')"
+              @click="navigateTo('/queue', { query: { classic: 1 } })"
             >
               {{ t('core.timeline.lane.hidden', { n: ctx.hidden.value.length }) }}
             </a-button>

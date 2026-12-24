@@ -7,7 +7,7 @@ import { testView } from '../../../tests/vueRenderer'
 import type { TimelineContext } from './context'
 import { file, item, loop, queue, slot } from './engine/testKit'
 import { addSlot } from './model/edit'
-import type { Lane, TimelinePlan, TimelineScript } from './model/types'
+import type { Lane, TimelineItem, TimelinePlan, TimelineScript } from './model/types'
 
 const { NO_LIVE } = vi.hoisted(() => ({ NO_LIVE: { tasks: [], waiting: [] } }))
 const mocks = vi.hoisted(() => ({
@@ -16,6 +16,7 @@ const mocks = vi.hoisted(() => ({
   startTasks: vi.fn(),
   cancelWaiting: vi.fn(async () => {}),
   accepted: vi.fn(),
+  warning: vi.fn(),
   stopTask: vi.fn(async () => {}),
   cancelPower: vi.fn(async () => {}),
   setPower: vi.fn(async () => {}),
@@ -24,7 +25,7 @@ const mocks = vi.hoisted(() => ({
   data: null as unknown,
 }))
 vi.mock('ant-design-vue', () => ({
-  message: { success: vi.fn(), error: vi.fn() },
+  message: { success: vi.fn(), error: vi.fn(), warning: mocks.warning },
   theme: { useToken: () => ({ token: { value: {} } }) },
 }))
 vi.mock('@/api', () => ({
@@ -70,7 +71,10 @@ const script = (id: string, lane = 'main'): TimelineScript => ({
   id,
   name: id,
   type: 'General',
-  users: [{ id: 'u', name: '甲', enabled: true }],
+  users: [
+    { id: 'u', name: '甲', enabled: true },
+    { id: 'v', name: '乙', enabled: true },
+  ],
   lane,
   lanes: [lane],
   takesTurns: false,
@@ -269,6 +273,25 @@ describe('刚跑完、记录还没读回来', () => {
   })
 })
 
+describe('跨零点', () => {
+  it('昨天受理的跑完，昨天那份记录也重读；今天的只读今天的', async () => {
+    vi.setSystemTime(new Date(2026, 11, 24, 0, 30))
+    mount([queue('q', [item('a', 'main', 60)])])
+    const finish = async (taskId: string, acceptedAt: string) => {
+      const node = { id: 'a', status: '运行', start: acceptedAt }
+      await run(taskId, [node], { acceptedAt })
+      reloadRecords.mockClear()
+      mocks.fetchLive.mockResolvedValue(NO_LIVE)
+      const done = { ...node, status: '完成' }
+      await push(state(taskId, [done], { phase: 'completed', completedAt: Date.now() }))
+    }
+    await finish('t', iso(23, 30))
+    expect(reloadRecords).toHaveBeenLastCalledWith(true)
+    await finish('t2', new Date(2026, 11, 24, 0, 10).toISOString())
+    expect(reloadRecords).toHaveBeenLastCalledWith(false)
+  })
+})
+
 describe('行', () => {
   it('在跑的、跑过的那几行没排过东西也补上；有东西用着的不给去掉', async () => {
     vi.setSystemTime(new Date(2026, 11, 23, 11))
@@ -356,8 +379,8 @@ describe('中间夹着脚本文件的', () => {
     ...file('f', 'before'),
     split: { own: { id: 'f', name: '' }, next: { id: 'g', name: '' } },
   }
-  const chain = () =>
-    queue('q', [item('a', 'main', 5), middle, item('b', 'main', 5)], { slots: [slot(10)] })
+  const chain = (last = 'main') =>
+    queue('q', [item('a', 'main', 5), middle, item('b', last, 5)], { slots: [slot(10)] })
 
   it('一段跑完、下一段还没受理的那一两秒，后面几块不会闪没', async () => {
     vi.setSystemTime(new Date(2026, 11, 23, 10, 5))
@@ -392,12 +415,20 @@ describe('中间夹着脚本文件的', () => {
       expect(mocks.startTasks).toHaveBeenLastCalledWith({ '0': { uid } })
     }
   })
+
+  it('停前一段，别的行上还没受理的后面几段也不跑，要先说', async () => {
+    vi.setSystemTime(new Date(2026, 11, 23, 10, 2))
+    mount([chain('emu:2')])
+    await run('t', [{ id: 'a', status: '运行', start: iso(10) }])
+    expect(drawn()).toEqual(['a running', 'f/before plan', 'b plan'])
+    expect(ctx.stopsOthers('main')).toBe(true)
+  })
 })
 
 describe('到了点在排队', () => {
-  const setup = async () => {
+  const setup = async (...rest: TimelineItem[]) => {
     vi.setSystemTime(new Date(2026, 11, 23, 9, 59, 58))
-    mount([queue('w', [item('b', 'main', 5)], { slots: [slot(10)] })])
+    mount([queue('w', [item('b', 'main', 5), ...rest], { slots: [slot(10)] })])
     const nodes = [{ id: 'a', status: '运行', start: iso(9, 30) }]
     const busy = place('t', nodes, { queueId: null, acceptedAt: iso(9, 30) })
     mocks.fetchLive.mockResolvedValue({ tasks: [busy], waiting: [] })
@@ -408,6 +439,13 @@ describe('到了点在排队', () => {
     return { nodes, busy }
   }
   const block = () => ctx.runs.value.find(entry => entry.itemId === 'b')
+
+  it('这一次不跑了，别的行上的那几项也不跑，要先说', async () => {
+    await setup(item('c', 'emu:2', 5))
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(drawn()).toEqual(['a running', 'b waiting', 'c plan'])
+    expect(ctx.stopsOthers('main')).toBe(true)
+  })
 
   it('到点就去问一声，画成在等、写明等谁', async () => {
     await setup()
@@ -510,6 +548,7 @@ describe('开始和停止', () => {
     expect(drawn()).toEqual(['b running'])
 
     mocks.fetchLive.mockResolvedValue({ tasks: [busy], waiting: [{ ...one, waitingId: 'w2' }] })
+    await vi.advanceTimersByTimeAsync(1000)
     await start(null)
     await vi.advanceTimersByTimeAsync(0)
     await ctx.stopLane('main')
@@ -531,5 +570,68 @@ describe('开始和停止', () => {
     expect(mocks.setPower).toHaveBeenCalledWith('NoAction')
     expect(mocks.stopTask).toHaveBeenCalledWith('t', { source: 'scheduler' })
     mocks.getPower.mockResolvedValue({ code: 200, signal: 'NoAction' })
+  })
+
+  it('选的账号都停用、删掉了就不跑，不会变成跑全部；还剩几个就跑几个', async () => {
+    const off = { id: 'off', name: '乙', enabled: false }
+    const one = script('a')
+    mount([], [{ ...one, users: [...one.users, off] }])
+    mocks.startTasks.mockResolvedValue('t')
+    await ctx.start('a', ['off'])
+    await ctx.start('a', ['gone'])
+    expect(mocks.startTasks).not.toHaveBeenCalled()
+    expect(mocks.warning).toHaveBeenCalledTimes(2)
+    await ctx.start('a', ['u', 'off', 'gone'])
+    const children = { '0': { uid: 'a', children: { '0': { uid: 'u' } } } }
+    expect(mocks.startTasks).toHaveBeenCalledExactlyOnceWith({ '0': { uid: '-', children } })
+  })
+
+  it('同一个连点两下只跑一次，点别的不挡；跑起来、过了双击的工夫才能再点', async () => {
+    vi.setSystemTime(new Date(2026, 11, 23, 11))
+    mount([queue('q', [item('c', 'main', 5)])])
+    mocks.startTasks.mockResolvedValue('t')
+    void ctx.start('a', null)
+    void ctx.start('a', null)
+    void ctx.startFrom('c')
+    void ctx.startFrom('c')
+    void ctx.start('b', ['u'])
+    void ctx.start('b', ['v'])
+    expect(mocks.startTasks).toHaveBeenCalledTimes(4)
+    // 跑起来后勾的账号会清掉，第二下就成了跑全部
+    void ctx.start('b', null)
+    expect(mocks.startTasks).toHaveBeenCalledTimes(4)
+    expect(ctx.isStarting('a', null)).toBe(true)
+    await run('t', [{ id: 'a', status: '运行', start: iso(11) }])
+    await vi.advanceTimersByTimeAsync(700)
+    expect(ctx.isStarting('a', null)).toBe(true)
+    await vi.advanceTimersByTimeAsync(200)
+    expect(ctx.isStarting('a', null)).toBe(false)
+  })
+
+  it('没开成马上能再点；受理了却一直没出现的，几秒后也能再点', async () => {
+    vi.setSystemTime(new Date(2026, 11, 23, 11))
+    mount([])
+    mocks.startTasks.mockRejectedValueOnce(new Error('托管正忙'))
+    await ctx.start('a', null)
+    expect(ctx.isStarting('a', null)).toBe(false)
+    await start('t')
+    await vi.advanceTimersByTimeAsync(2000)
+    expect(ctx.isStarting('a', null)).toBe(true)
+    await vi.advanceTimersByTimeAsync(4000)
+    expect(ctx.isStarting('a', null)).toBe(false)
+  })
+
+  it('停这一行会把别的行也停下，要先说；别的行已经跑完的、下一轮的不算', async () => {
+    vi.setSystemTime(new Date(2026, 11, 23, 10, 8))
+    const slots = [slot(10), slot(12)]
+    mount([queue('q', [item('a', 'emu:2', 5), item('b', 'main', 5)], { slots })])
+    const b = { id: 'b', status: '等待' }
+    await run('t', [{ id: 'a', status: '运行', lane: 'emu:2', start: iso(10) }, b])
+    expect([ctx.stopsOthers('main'), ctx.stopsOthers('emu:2')]).toEqual([true, true])
+    await run('t', [
+      { id: 'a', status: '完成', lane: 'emu:2', start: iso(10), end: iso(10, 5) },
+      { ...b, status: '运行', start: iso(10, 5) },
+    ])
+    expect(ctx.stopsOthers('main')).toBe(false)
   })
 })

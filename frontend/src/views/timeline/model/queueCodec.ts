@@ -88,17 +88,24 @@ export function readTriggers(info: QueueInfo): Triggers {
   }
 }
 
-const savedQueue = (queue: TimelineQueue) =>
+export const savedQueue = (queue: TimelineQueue) =>
   queue.saved?.uid === queue.id ? queue.saved : undefined
+
+/** 前一条跑完了，后端替它临时打开了循环，在等到点。改接到别的后面就不算了。 */
+export function isArmed(queue: TimelineQueue): boolean {
+  const { FollowQueueId, CycleEnabled } = savedQueue(queue)?.Info ?? {}
+  return !!CycleEnabled && !!queue.follow && queue.follow.queueId === FollowQueueId
+}
 
 /**
  * 定时总开关。旧队列关着它时，留下的定时项都读成没启用，不能因为写回就打开；
  * 但一种触发都不剩时要开着：全关的是只手动点的队列，会从时间轴上消失，也撤销不回来。
+ * 接在别人后面的不会，留着几点没启用的照样关着。
  */
 function timeOf(queue: TimelineQueue): boolean {
   const saved = savedQueue(queue)
   if (queue.slots.some(slot => slot.enabled)) return true
-  if (queue.follow && !queue.slots.length) return false
+  if (queue.follow) return false
   if (!queue.loop && queue.startup === 'Never') return true
   return saved ? readTriggers(saved.Info).time : queue.slots.length > 0
 }
@@ -106,11 +113,10 @@ function timeOf(queue: TimelineQueue): boolean {
 function writeTriggers(queue: TimelineQueue): Partial<QueueInfo> {
   const time = timeOf(queue)
   if (!queue.paused) {
-    const { FollowQueueId, CycleEnabled } = savedQueue(queue)?.Info ?? {}
     return {
       TimeEnabled: time,
-      // 前一条跑完了，后端已经排好它几点开的，改别的不能把这次关掉
-      CycleEnabled: queue.follow ? !!FollowQueueId && !!CycleEnabled : queue.loop !== null,
+      // 后端已经排好它几点开的，改别的不能把这次关掉
+      CycleEnabled: queue.follow ? isArmed(queue) : queue.loop !== null,
       StartUpMode: queue.startup,
       PausedTriggers: null,
     }

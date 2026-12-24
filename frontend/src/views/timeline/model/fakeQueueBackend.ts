@@ -1,3 +1,4 @@
+import { same } from './queueCodec'
 import type {
   QueueInfo,
   QueuePayload,
@@ -20,6 +21,9 @@ const WEEK: NonNullable<NonNullable<StoredSlot['Info']>['Days']> = [
   'Saturday',
   'Sunday',
 ]
+
+/** 和用例的时钟同一天 */
+const TODAY = Date.UTC(2026, 11, 23)
 
 const info = (): QueueInfo => ({
   Name: '新队列',
@@ -68,6 +72,27 @@ const merge = <T extends Entry>(base: T, patch: Entry): T => ({
   ...(patch.Schedule && { Schedule: { ...base.Schedule, ...patch.Schedule } }),
 })
 
+/** 照后端 _unfollow：不再接在原来那条后面，替它临时打开的循环也关上，除非写明要开。 */
+function unfollowed({ Info }: StoredQueue, info: QueueInfo): QueueInfo {
+  const before = Info!.FollowQueueId
+  const kept = info.FollowQueueId === undefined || !before || info.FollowQueueId === before
+  return kept ? info : { CycleEnabled: false, ...info }
+}
+
+/** 定时、循环关着时后端不收它们的改动，同一次写入里打开的才算；停用时记着的照样能改。 */
+const isOpen = (key: 'Time' | 'Cycle', ...infos: (QueueInfo | null | undefined)[]) =>
+  infos.some(info => info?.[`${key}Enabled`] || info?.PausedTriggers?.includes(key))
+
+function refuseClosed(stored: StoredQueue, next: StoredQueue): void {
+  const { Info, Cycle, TimeSet } = stored
+  if (!isOpen('Cycle', Info, next.Info) && !same(Cycle, next.Cycle)) {
+    throw new Error('当前配置下此项不可修改')
+  }
+  if (!isOpen('Time', Info, next.Info) && !same(TimeSet, next.TimeSet)) {
+    throw new Error('请先启用队列定时设置')
+  }
+}
+
 /** 占哪一行，照后端 lanes.item_lane 的规则。 */
 function laneOf(info: StoredItem['Info'], scripts: readonly TimelineScript[]) {
   const row = `bg:${info?.BackgroundRow || 1}`
@@ -86,10 +111,10 @@ export class FakeQueueBackend {
     this.source = { index: [], data: {}, scripts }
   }
 
-  add(id: string, payload: QueuePayload, before?: string): void {
+  add(id: string, payload: QueuePayload, before?: string, fromTimeline = false): void {
     const at = this.source.index.findIndex(entry => entry.uid === before)
     this.source.index.splice(at < 0 ? this.source.index.length : at, 0, { uid: id })
-    this.source.data[id] = this.patched(queue(), payload)
+    this.source.data[id] = { ...this.patched(queue(), payload), fromTimeline }
   }
 
   /** 行不存，每次读的时候现算：托管换了设备，排好的几块跟着换行。 */
@@ -108,13 +133,17 @@ export class FakeQueueBackend {
     for (const write of structuredClone(writes)) {
       if (write.op === 'create') {
         created[write.ref] = `q${++this.seq}`
-        this.add(created[write.ref], write.queue, write.before)
+        this.add(created[write.ref], write.queue, write.before, write.fromTimeline ?? true)
         continue
       }
       if (!this.source.data[write.queueId]) throw new Error(`没有这条队列：${write.queueId}`)
       if (write.op === 'update') {
         const stored = this.source.data[write.queueId]
-        this.source.data[write.queueId] = this.patched(stored, write.queue)
+        const { Info } = write.queue
+        const patch = Info ? { ...write.queue, Info: unfollowed(stored, Info) } : write.queue
+        const next = this.patched(stored, patch)
+        refuseClosed(stored, next)
+        this.source.data[write.queueId] = next
       } else {
         delete this.source.data[write.queueId]
         this.source.index = this.source.index.filter(entry => entry.uid !== write.queueId)
@@ -125,9 +154,29 @@ export class FakeQueueBackend {
       if (write.op === 'delete' || !write.followRef) continue
       const id = write.op === 'create' ? created[write.ref] : write.queueId
       if (!created[write.followRef]) throw new Error(`这一批没有建它：${write.followRef}`)
-      this.source.data[id].Info!.FollowQueueId = created[write.followRef]
+      const stored = this.source.data[id]
+      const { CycleEnabled } = write.queue.Info ?? {}
+      const follow = {
+        FollowQueueId: created[write.followRef],
+        ...(CycleEnabled !== undefined && { CycleEnabled }),
+      }
+      this.source.data[id] = this.patched(stored, { Info: unfollowed(stored, follow) })
     }
+    this.settleOnceDays()
     return created
+  }
+
+  /** 照后端 settle_once_days：离那天 7 天以上的先不给星期，以内只剩那一天。 */
+  private settleOnceDays(): void {
+    for (const { Info, TimeSet } of Object.values(this.source.data)) {
+      if (!Info!.TimeEnabled && !Info!.PausedTriggers?.includes('Time')) continue
+      for (const { Info: slot } of Object.values(TimeSet!.data)) {
+        if (!slot?.OnceDate) continue
+        const day = new Date(slot.OnceDate)
+        const left = (day.getTime() - TODAY) / 86_400_000
+        if (left >= 0) slot.Days = left < 7 ? [WEEK[(day.getUTCDay() + 6) % 7]] : []
+      }
+    }
   }
 
   /** 去掉 id 和队列先后的全部配置：重建出来的队列只有这两样会变。接在谁后面写成那条的内容。 */
@@ -138,8 +187,9 @@ export class FakeQueueBackend {
     const contentOf = (id: string | null | undefined): unknown => {
       const stored = id ? this.source.data[id] : null
       if (!stored) return null
-      const { Info, Cycle, TimeSet, QueueItem } = stored
+      const { Info, Cycle, TimeSet, QueueItem, fromTimeline } = stored
       return {
+        fromTimeline,
         Info: { ...Info, FollowQueueId: contentOf(Info?.FollowQueueId) },
         Cycle: {
           every: Cycle?.IntervalMinutes,
@@ -157,6 +207,7 @@ export class FakeQueueBackend {
 
   private patched(stored: StoredQueue, patch: Partial<QueuePayload>): StoredQueue {
     return {
+      ...stored,
       Info: { ...stored.Info, ...patch.Info },
       Cycle: { ...stored.Cycle, ...patch.Cycle },
       TimeSet: patch.TimeSet ? this.replaced(stored.TimeSet!, patch.TimeSet, slot) : stored.TimeSet,
