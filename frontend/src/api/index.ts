@@ -554,6 +554,8 @@ export type { ReuseProjectIn } from './models/ReuseProjectIn';
 export type { RunRecord } from './models/RunRecord';
 export { RunStatus } from './models/RunStatus';
 export type { RunUserRecord } from './models/RunUserRecord';
+export type { SchedulerSessionHint } from './models/SchedulerSessionHint';
+export type { SchedulerTaskTree } from './models/SchedulerTaskTree';
 export type { ScriptCreateIn } from './models/ScriptCreateIn';
 export type { ScriptCreateOut } from './models/ScriptCreateOut';
 export type { ScriptDeleteIn } from './models/ScriptDeleteIn';

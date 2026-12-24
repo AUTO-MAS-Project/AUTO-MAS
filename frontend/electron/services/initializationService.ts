@@ -7,6 +7,7 @@ import { app } from 'electron'
 import { BackendService, BackendStartResult } from './backendService'
 import { getBackendOwnership } from './instanceConfig'
 import type { ApplicationExitReason, OwnedAutomaticApplicationExit } from './applicationExit'
+import type { DesktopSessionQuitPolicy } from './desktopSessionProtocol'
 import { RUNTIME_KILL_WAIT_MS, RUNTIME_STOP_TIMEOUT_MS, waitForSettle } from './runtime/shutdown'
 import {
   type RuntimeProgressEvent,
@@ -435,14 +436,15 @@ export class InitializationService {
     shutdown = false,
     reason?: ApplicationExitReason,
     automatic?: OwnedAutomaticApplicationExit,
-    allowUncleanExit = false
+    allowUncleanExit = false,
+    sessionPolicy: DesktopSessionQuitPolicy = 'default'
   ): Promise<void> {
     if (!this.ownsBackend) return Promise.resolve()
     if (this.stopFlight) {
       // 日常停止不能给应用退出提供成功凭证；等它完成后重新核验本次退出。
       if (reason || allowUncleanExit)
         return this.stopFlight.then(() =>
-          this.stopDesktopStartup(shutdown, reason, automatic, allowUncleanExit)
+          this.stopDesktopStartup(shutdown, reason, automatic, allowUncleanExit, sessionPolicy)
         )
       this.shutdownRequested ||= shutdown
       return this.stopFlight
@@ -455,7 +457,11 @@ export class InitializationService {
     this.stopFlight = (async () => {
       const stop = async () => {
         if (reason) {
-          const result = await this.backendService.stopBackendForApplicationExit(reason, automatic)
+          const result = await this.backendService.stopBackendForApplicationExit(
+            reason,
+            automatic,
+            sessionPolicy
+          )
           if (!result.success) throw new Error(result.error || '无法停止后端')
           await this.runtimeService?.shutdown()
           return result

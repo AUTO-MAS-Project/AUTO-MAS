@@ -150,11 +150,47 @@ async def test_queue_snapshot_falls_back_only_for_persisted_other_mode(
     selection = {0: {"uid": str(qid)}}
     uid = await manager.start(TaskMode.AUTO_PROXY, selection)
     run = manager.task_handler[uid]
+    live = next(
+        item.task.model_dump(mode="json")
+        for item in manager.get_runtime_snapshot().tasks
+        if item.taskId == str(uid)
+    )
     await asyncio.wait_for(run.accomplish.wait(), 3)
     (script,) = run.task_info.script_list
     assert script.info.execution_session.ref == expected
     fallback = script.info.execution_session_fallback
     assert (fallback.requested.ref if fallback else None) == requested
+    # 调度中心读取 WS 运行树。任务受理后通道改名，不得改变已创建的任务。
+    path.write_text(path.read_text().replace('"user1"', '"renamed"'))
+    from app.core import Publisher
+    from app.core.ws import protocol
+    from app.execution_session.mirror import snapshot
+    from app.models.schema import WSTaskCompletedData
+
+    finished = manager.get_finished_snapshot().tasks[-1].task.model_dump(mode="json")
+    ws = [
+        call.kwargs["data"]
+        for call in Publisher.send.await_args_list
+        if call.kwargs.get("type") == protocol.TASK_INFO_UPDATED
+        and call.kwargs.get("id") == str(uid)
+    ]
+    completed = next(
+        call.kwargs["data"]
+        for call in Publisher.send.await_args_list
+        if call.kwargs.get("type") == protocol.TASK_COMPLETED
+        and call.kwargs.get("id") == str(uid)
+    )
+    assert isinstance(completed, WSTaskCompletedData)
+    for tree in [live, *ws, completed.task.model_dump(mode="json"), finished]:
+        hint = tree.get("sessionHints", {}).get(str(script.uid), {})
+        assert hint.get("username") == (
+            "user1" if "local_user:a" in (expected, requested) else None
+        )
+        assert hint.get("temporaryKind") is None
+        assert "S-1-5-21" not in str(hint) and "never export" not in str(hint)
+    assert ws
+    assert "user1" not in str(snapshot(script))
+    assert "sessionHints" not in run.task_info.model_dump()
     if requested:
         assert fallback.reason == "mode_changed"
         with pytest.raises(SessionUnavailable):
@@ -464,7 +500,7 @@ async def test_adopted_session_survives_preview_detach_without_keep():
 
 
 @pytest.mark.asyncio
-async def test_detach_view_clears_preview_attached_when_provider_fails(monkeypatch):
+async def test_detach_view_releases_tracking_only_after_matching_ack(monkeypatch):
     from unittest.mock import AsyncMock
 
     from app.api import desktop_session
@@ -484,7 +520,21 @@ async def test_detach_view_clears_preview_attached_when_provider_fails(monkeypat
     with pytest.raises(SessionUnavailable):
         await desktop_session.update_view(desktop_session.ViewUpdate(action="detach"))
 
-    assert manager._slots[child].preview_attached is False
+    assert manager._slots[child].preview_attached
+    owner = "b" * 32
+    command = desktop_session.ViewUpdate(action="detach", attachmentId=owner)
+    provider.preview_command = AsyncMock(return_value=False)
+    assert await desktop_session.update_view(command) == {
+        "attachmentId": owner,
+        "outcome": "stale",
+    }
+    assert manager._slots[child].preview_attached
+    provider.preview_command = AsyncMock(return_value=True)
+    assert await desktop_session.update_view(command) == {
+        "attachmentId": owner,
+        "outcome": "applied",
+    }
+    assert not manager._slots[child].preview_attached
     lease.release()
     await manager.settle_idle()
     assert provider.stopped.is_set()
@@ -1322,10 +1372,22 @@ async def test_temporary_child_is_per_item_and_never_changes_defaults(
     rows = await preview(qid)
     assert [row.reason for row in rows] == [None, "unsupported_config", None]
 
-    async def sessions_for(uid):
+    async def sessions_for(uid, *, temporary=True):
         run = manager.task_handler[uid]
         await asyncio.wait_for(run.accomplish.wait(), 4)
-        return [s.info.execution_session.kind for s in run.task_info.script_list]
+        snapshot = manager.get_finished_snapshot().tasks[-1].task
+        tree = snapshot.model_dump(mode="json")["scripts"]
+        infos = []
+        for row in tree["order"]:
+            key = str(row["uid"])
+            info = tree["data"][key]["info"]
+            hint = snapshot.sessionHints.get(key)
+            assert (hint is not None and hint.temporaryKind is not None) == temporary
+            if temporary and info["execution_session"]["kind"] == "main":
+                assert hint.temporaryKind == "child_session"
+                assert info["execution_session_fallback"] is None
+            infos.append(info["execution_session"]["kind"])
+        return infos
 
     assert await launch(general, set()) is None
     assert await sessions_for(await launch(qid, set())) == [
@@ -1365,7 +1427,7 @@ async def test_temporary_child_is_per_item_and_never_changes_defaults(
         changed.setattr(temporary, "query_task_reason", AsyncMock(return_value=None))
         assert await launch(qid, allowed, main_only=True) is None
     normal = await manager.start(TaskMode.AUTO_PROXY, {0: {"uid": str(qid)}})
-    assert await sessions_for(normal) == ["main"] * 3
+    assert await sessions_for(normal, temporary=False) == ["main"] * 3
     assert scripts[supported].execution_session.target == "main"
     assert all(item.Info.ExecutionSession == "main" for item in items.values())
 

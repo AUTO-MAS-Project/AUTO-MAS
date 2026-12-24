@@ -39,6 +39,7 @@ def test_viewer_timer_closes_outside_wndproc_and_waits_for_activex(
 
     viewer = object.__new__(module.RdpViewer)
     viewer.preview, viewer.host, viewer.instance = 1, 2, 3
+    viewer.thread_timer = 7
     viewer.closing = viewer._tick_due = viewer._disconnect_seen = False
     viewer.active_object = None
     viewer.event_queue = queue.SimpleQueue()
@@ -70,6 +71,7 @@ def test_viewer_timer_closes_outside_wndproc_and_waits_for_activex(
 
     def get_message(pointer, *args):
         pointer._obj.message = module.WM_TIMER
+        pointer._obj.wParam = viewer.thread_timer
         return 1
 
     def peek_message(pointer, *args):
@@ -84,7 +86,9 @@ def test_viewer_timer_closes_outside_wndproc_and_waits_for_activex(
         inside = True
         try:
             if pointer._obj.message == module.WM_TIMER:
-                viewer.on_message(viewer.preview, module.WM_TIMER, 1, 0)
+                assert (
+                    not pointer._obj.hWnd
+                )  # real thread timer survives HWND destruction
                 assert calls == []  # timer handler never invokes tick/close
             else:
                 calls.append("disconnect_callback")
@@ -682,20 +686,134 @@ def test_startup_guard_does_not_write_without_backup(monkeypatch, tmp_path):
 
 
 @windows
-def test_attach_restores_owner_on_failure():
+def test_attach_restores_owner_on_failure(monkeypatch):
     from unittest.mock import Mock
 
     from app.execution_session.child_session.viewer import RdpViewer
 
     viewer = object.__new__(RdpViewer)
-    viewer.owner = None
+    viewer.owner = viewer.owner_process = None
+    monkeypatch.setattr(
+        "app.execution_session.child_session.viewer._preview_owner", lambda _: Mock()
+    )
     viewer.bounds = (1, 2, 3, 4)
     viewer.window_state = "hidden"
+    viewer._embed = Mock()
+    viewer._park = Mock()
     viewer.set_window_state = Mock(side_effect=OSError)
     with pytest.raises(OSError):
         viewer.attach(10, (0, 0, 5, 6))
     assert viewer.owner is None
     assert viewer.bounds == (1, 2, 3, 4)
+
+
+@windows
+@pytest.mark.parametrize(
+    "rollback", ["ok", "refused", "wrong_parent", "old_owner_exited"]
+)
+def test_failed_reparent_restores_actual_hwnd_before_acknowledging_stale_detach(
+    monkeypatch, rollback
+):
+    from unittest.mock import Mock
+
+    from app.execution_session.child_session import host
+    from app.execution_session.child_session import viewer as module
+
+    viewer = object.__new__(module.RdpViewer)
+    old, new = Mock(), Mock()
+    viewer.owner, viewer.owner_process, viewer.attachment_id = 10, old, "A"
+    viewer.bounds, viewer.window_state, viewer.embedded = (1, 2, 3, 4), "visible", True
+    viewer.preview, viewer.iconic, viewer.show, viewer.report = (
+        30,
+        lambda _: False,
+        Mock(),
+        Mock(),
+    )
+    original_bounds = viewer.bounds
+    parent = 10
+    changes = []
+    blocked = True
+
+    def set_parent(hwnd, target):
+        nonlocal parent
+        assert hwnd == viewer.preview
+        previous = parent
+        changes.append(target)
+        if target == 10 and blocked:
+            if rollback in {"refused", "old_owner_exited"}:
+                raise OSError("fixture rollback refused")
+            if rollback == "wrong_parent":
+                return previous  # simulate an unconfirmed result; the native parent remains B
+        parent = target
+        return previous
+
+    def move(hwnd, _, *args):
+        if parent == 20:
+            raise OSError("fixture positioning B failed after SetParent(B)")
+        assert parent == 10 and tuple(args[:4]) == original_bounds
+        return True
+
+    def native(_dll, name, *_signature):
+        return {
+            "SetParent": set_parent,
+            "GetParent": lambda _: parent,
+            "SetWindowLongW": lambda *_: 1,
+            "IsWindow": lambda _: True,
+        }[name]
+
+    viewer.move = move
+    viewer._park = lambda: viewer._embed(False)  # replace monitor geometry only
+    monkeypatch.setattr(module, "bind", native)
+    monkeypatch.setattr(module, "_preview_owner", lambda _: new)
+    wait = Mock(return_value=258)
+    monkeypatch.setattr(module.win32event, "WaitForSingleObject", wait)
+    h = object.__new__(host.Host)
+    h.viewer = viewer
+    h.report = Mock()
+    attach = {
+        "action": "attach",
+        "owner": 20,
+        "bounds": [2, 3, 4, 5],
+        "attachmentId": "B",
+    }
+    detach_b = {"action": "detach", "attachmentId": "B"}
+    if rollback == "ok":
+        with pytest.raises(OSError, match="positioning B"):
+            h.command(attach)
+    else:
+        with pytest.raises(module.PreviewReparentUnconfirmed):
+            h.command(attach)
+        assert parent == 20
+        with pytest.raises(module.PreviewReparentUnconfirmed):
+            h.command(detach_b)
+        h.report.assert_not_called()
+        new.Close.assert_not_called()
+        # A alone cannot authorize closing B's uncertain native transport.
+        wait.side_effect = lambda process, _: 0 if process is old else 258
+        assert not viewer.owner_exited()
+        if rollback != "old_owner_exited":
+            wait.side_effect = None
+        blocked = False
+    h.command(detach_b)
+    h.report.assert_called_once_with("view_ok", applied=False)
+    assert changes[:3] == [None, 20, 10]
+    new.Close.assert_called_once()
+    old.Close.assert_not_called()
+    if rollback == "old_owner_exited":
+        assert parent is None and viewer.owner_process is None
+        assert viewer.window_state == "hidden" and viewer.attachment_id is None
+        assert not viewer.owner_exited()  # parked task carrier stays alive
+        return
+    assert parent == 10
+    assert (viewer.owner, viewer.bounds, viewer.window_state, viewer.attachment_id) == (
+        10,
+        original_bounds,
+        "visible",
+        "A",
+    )
+    wait.return_value = module.win32event.WAIT_OBJECT_0
+    assert viewer.owner_exited()
+    wait.assert_called_with(old, 0)
 
 
 @windows

@@ -4,7 +4,6 @@ import asyncio
 import json
 import sys
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
 from uuid import uuid4
 
 import pytest
@@ -21,6 +20,7 @@ from app.execution_session.errors import SessionConflict
 from app.execution_session.local_user_session import preview
 from app.execution_session.local_user_session.provider import LocalUserSessionProvider
 from app.execution_session.local_user_session.settings import LocalSessionConfig
+from app.execution_session.types import CloseResult
 
 
 class PreviewProcess:
@@ -106,8 +106,11 @@ def local_api(tmp_path, monkeypatch):
         "cancel",
         "cancel_confirmation",
         "disconnect",
+        "owned_transport_eof",
         "stale_session",
         "ambiguous_session",
+        "queue_window",
+        "queue_settings",
     ],
 )
 async def test_local_attach_controls_input_and_releases_only_the_current_preview(
@@ -128,6 +131,8 @@ async def test_local_attach_controls_input_and_releases_only_the_current_preview
     reconnected = {4: preview.AccountSession(True, True, 19, 17)}
     if finish == "stale_session":
         previous = reconnected
+    if finish == "owned_transport_eof":
+        previous = {}  # A newly established, not adopted, login.
     snapshots = iter([previous, reconnected])
 
     def query(username):
@@ -198,11 +203,79 @@ async def test_local_attach_controls_input_and_releases_only_the_current_preview
                 assert process.exited.is_set() and not manager.active
                 return
             assert attached["channels"][0]["controlMode"] == "manual"
+            if finish == "owned_transport_eof":
+                from unittest.mock import Mock
+
+                target = ExecutionSessionSpec.resolve("local_user:one")
+                await manager.set_control_mode(target, "mas")
+                logoff = Mock(return_value=CloseResult(True))
+                monkeypatch.setattr(windows_session, "logoff_local_login", logoff)
+                async with await manager.acquire_session_lease(target):
+                    native = service.connections["one"]
+                    process.close()
+                    await asyncio.wait_for(asyncio.shield(native._reader), 3)
+                    assert manager.in_use(target) and manager.cleanup_pending(target)
+                await manager.settle_idle()
+                assert not manager.active
+                logoff.assert_not_called()
+                return
             changed = await client.post(
                 url + "/control-mode", json={**current, "mode": "mas"}
             )
             assert changed.json() == {"code": "local_session_not_owned"}
             assert process.input == [b"test\n", b"A42,9\n"]
+            if finish in {"queue_window", "queue_settings"}:
+                target = ExecutionSessionSpec.resolve("local_user:one")
+                monkeypatch.setattr(
+                    LocalUserSessionProvider,
+                    "list_targets",
+                    lambda _: [SimpleNamespace(value=target.ref)],
+                )
+                logged_off = []
+
+                def logoff(session, sid, *, explicit):
+                    logged_off.append((session.target, explicit))
+                    return CloseResult(True)
+
+                monkeypatch.setattr(windows_session, "logoff_local_login", logoff)
+                release = manager.reserve_work([target])
+                try:
+                    reply = (
+                        await client.post(url + "/logoff-target", json={"id": "one"})
+                    ).json()
+                    assert reply["pendingTasks"] and not reply["activeTasks"]
+                    body = (
+                        {**current, "mode": "logoff"}
+                        if finish == "queue_window"
+                        else {"id": "one", "sessionToken": reply["sessionToken"]}
+                    )
+                    path = url + ("/close" if finish == "queue_window" else "/logoff")
+                    async with await manager.acquire_session_lease(
+                        target, task_name="B"
+                    ):
+                        row = (await client.get(url + "/state")).json()["channels"][0]
+                        assert row["activeTasks"] and row["activeTaskNames"] == ["B"]
+                        assert (await client.post(path, json=body)).json() == {
+                            "code": "session_in_use"
+                        }
+                        assert not logged_off
+                    if finish == "queue_settings":
+                        await client.post(url + "/detach", json=current)
+                        assert (
+                            await client.post(
+                                path, json={**body, "sessionToken": "0" * 32}
+                            )
+                        ).json() == {"code": "session_changed"}
+                    row = (await client.post(path, json=body)).json()["channels"][0]
+                    assert (
+                        row["phase"] == "idle"
+                        and row["pendingTasks"]
+                        and not row["activeTasks"]
+                    )
+                    assert logged_off == [(target, True)]
+                finally:
+                    release()
+                return
             if finish == "disconnect":
                 process.close()
                 async with asyncio.timeout(3):
@@ -226,48 +299,6 @@ async def test_local_attach_controls_input_and_releases_only_the_current_preview
             attaching.cancel()
             await asyncio.gather(attaching, return_exceptions=True)
             await asyncio.wait_for(manager.shutdown(), 3)
-
-
-@pytest.mark.asyncio
-async def test_local_preview_cannot_log_off_a_channel_with_reserved_work(
-    local_api, monkeypatch
-):
-    app, manager, service = local_api
-    target = ExecutionSessionSpec.resolve("local_user:one")
-    request_id = uuid4()
-    close = AsyncMock()
-    monkeypatch.setattr(
-        LocalUserSessionProvider,
-        "list_targets",
-        lambda _self: [SimpleNamespace(value=target.ref)],
-    )
-    monkeypatch.setattr(
-        service,
-        "get",
-        lambda channel, view: (
-            SimpleNamespace(target=target)
-            if (channel, view) == ("one", request_id)
-            else None
-        ),
-    )
-    monkeypatch.setattr(service, "close", close)
-
-    release = manager.reserve_work([target])
-    try:
-        assert not manager.in_use(target)
-        async with AsyncClient(
-            transport=ASGITransport(app, client=("127.0.0.1", 0)),
-            base_url="http://test",
-            headers={desktop_session.CONTROL_HEADER: "test"},
-        ) as client:
-            result = await client.post(
-                "/internal/execution-session/local-preview/close",
-                json={"id": "one", "requestId": str(request_id), "mode": "logoff"},
-            )
-        assert result.json() == {"code": "session_in_use"}
-        close.assert_not_awaited()
-    finally:
-        release()
 
 
 @pytest.mark.asyncio
@@ -305,12 +336,28 @@ async def test_account_validation_and_binding_keep_secrets_out_of_state(
         assert not calls
         bound = await client.post(url, json=payload)
         assert bound.json()["channels"] == [
-            {"id": "one", "username": "Updated", "sid": "S-1-5-21", "phase": "idle"}
+            {
+                "id": "one",
+                "username": "Updated",
+                "sid": "S-1-5-21",
+                "phase": "idle",
+                "activeTasks": False,
+                "pendingTasks": False,
+                "activeTaskNames": [],
+            }
         ]
         assert calls == [{**payload, "grantAdmin": False}]
         granted = await client.post(url, json={**payload, "grantAdmin": True})
         assert granted.json()["channels"] == [
-            {"id": "one", "username": "Updated", "sid": "S-1-5-21", "phase": "idle"}
+            {
+                "id": "one",
+                "username": "Updated",
+                "sid": "S-1-5-21",
+                "phase": "idle",
+                "activeTasks": False,
+                "pendingTasks": False,
+                "activeTaskNames": [],
+            }
         ]
         assert calls[-1] == {**payload, "grantAdmin": True}
         assert payload["password"] not in manager.local_settings().model_dump_json()
@@ -550,3 +597,85 @@ async def test_rdp_uninstall_requires_auto_mas_ownership_and_returns_detection(
             }
         assert calls == [1]
         assert not manager.local_mode_busy()
+
+
+@pytest.mark.asyncio
+async def test_late_native_view_ack_is_drained_before_next_command_and_eof_finishes_waiter(
+    tmp_path, monkeypatch
+):
+    """Real line reader, uncorrelated legacy wire. No Windows accounts/windows."""
+    from app.execution_session.errors import SessionUnavailable
+    from app.execution_session.local_user_session.settings import LocalChannel
+
+    monkeypatch.setattr(preview, "VIEW_ACK_TIMEOUT", 0.04)
+    monkeypatch.setattr(windows_session, "process_session", lambda _: 1)
+    proc = PreviewProcess()
+    # Unlike the default fixture the native side deliberately withholds all ACKs.
+    proc.write = proc.input.append
+    finished = asyncio.Event()
+    obj = preview.LocalPreview(
+        LocalChannel(id="one", username="Test", sid="S-1-5-21"),
+        None,
+        uuid4(),
+        tmp_path / "test.exe",
+        lambda p: finished.set(),
+        asyncio.Event(),
+    )
+    obj._process = proc
+    reader = asyncio.create_task(obj._read(proc))
+    window = preview.PreviewWindow("72", 42, 100, 100)
+    try:
+        with pytest.raises(SessionUnavailable, match="view_unconfirmed"):
+            await obj.set_view(None)
+        with pytest.raises(SessionUnavailable, match="view_unconfirmed"):
+            await obj.set_view(None)
+        assert proc.input == [b"D"]  # timeout/retry didn't make a second D
+        attach = asyncio.create_task(obj.set_view(window))
+        proc.stdout.feed_data(b'{"state":"view","detail":"detached"}\n')
+        async with asyncio.timeout(1):
+            while len(proc.input) < 2:
+                await asyncio.sleep(0)
+        assert proc.input == [b"D", b"A72,42\n"]
+        assert not attach.done()  # late D did not acknowledge A
+        proc.stdout.feed_data(b'{"state":"view","detail":"attached"}\n')
+        await attach
+        with pytest.raises(SessionUnavailable, match="view_unconfirmed"):
+            await obj.set_view(None)
+        again = asyncio.create_task(obj.set_view(None))
+        await asyncio.sleep(0)
+        proc.close()
+        await reader
+        with pytest.raises(SessionUnavailable, match="disconnected"):
+            await again
+        assert finished.is_set()
+        assert proc.input == [b"D", b"A72,42\n", b"D"]
+    finally:
+        proc.close()
+        await reader
+
+
+@pytest.mark.asyncio
+async def test_child_detach_cancels_only_the_exact_pending_attach_and_waits_for_settlement(
+    monkeypatch,
+):
+    from unittest.mock import AsyncMock
+
+    token = uuid4().hex
+    stop, finished = asyncio.Event(), asyncio.Event()
+    monkeypatch.setattr(desktop_session, "_opening_views", {token: (stop, finished)})
+    monkeypatch.setattr(desktop_session, "provider", SimpleNamespace(session=None))
+    command = desktop_session.ViewUpdate(action="detach", attachmentId=token)
+    task = asyncio.create_task(desktop_session.update_view(command))
+    await stop.wait()
+    assert not task.done()
+    other = uuid4().hex
+    assert await desktop_session.update_view(
+        desktop_session.ViewUpdate(action="detach", attachmentId=other)
+    ) == {"outcome": "absent", "attachmentId": other}
+    finished.set()
+    assert await task == {"outcome": "absent", "attachmentId": token}
+    # A late /attach for that retired ID cannot revive the HWND.
+    req = desktop_session.View(
+        attachmentId=token, owner=7, bounds=(0, 0, 10, 10), resolution="primary"
+    )
+    assert await desktop_session.attach(req, AsyncMock()) == {"code": "login_cancelled"}
