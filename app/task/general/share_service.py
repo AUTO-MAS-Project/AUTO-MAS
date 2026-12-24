@@ -120,10 +120,15 @@ def remove_privacy_info(config: dict[str, Any], name: str) -> dict[str, Any]:
             config["Script"][path] = str(
                 Path(r"C:/脚本根目录") / script_path.relative_to(root_path)
             )
-        elif IS_WINDOWS and script_path.is_relative_to(Path(os.environ["APPDATA"])):
-            config["Script"][path] = (
-                f"%APPDATA%/{script_path.relative_to(Path(os.environ['APPDATA']))}"
-            )
+        elif IS_WINDOWS and path == "LogPath":
+            placeholder = _windows_log_placeholder(script_path)
+            if placeholder:
+                config["Script"][path] = placeholder
+        elif IS_WINDOWS and (roaming := os.environ.get("APPDATA")):
+            # TrackProcessExe 等旧字段可能是未解引用的字符串，保持原有 Roaming 词法匹配。
+            base = Path(roaming)
+            if script_path.is_relative_to(base):
+                config["Script"][path] = f"%APPDATA%/{script_path.relative_to(base)}"
     if root_path is not None:
         config["Info"]["RootPath"] = str(Path(r"C:/脚本根目录"))
 
@@ -135,6 +140,26 @@ def remove_privacy_info(config: dict[str, Any], name: str) -> dict[str, Any]:
             if isinstance(value, str) and value:
                 items[key] = _mask_home_path(value)
     return config
+
+
+def _windows_log_placeholder(log: Path) -> str | None:
+    """LogPath 已由后端解析；匹配重定向根，嵌套取最具体的根、相同则保留 Roaming。"""
+    matches: list[tuple[str, Path]] = []
+    for var in ("APPDATA", "LOCALAPPDATA"):
+        value = os.environ.get(var)
+        if not value or not (base := Path(value)).is_absolute():
+            continue
+        if not log.is_relative_to(base):
+            try:
+                base = base.resolve()
+            except (OSError, RuntimeError, ValueError):
+                continue
+        if base != base.parent and log.is_relative_to(base):
+            matches.append((var, base))
+    if not matches:
+        return None
+    var, base = max(matches, key=lambda match: len(match[1].parts))
+    return f"%{var}%/{log.relative_to(base)}"
 
 
 def _mask_home_path(value: str) -> str:
@@ -156,7 +181,13 @@ def _mask_home_path(value: str) -> str:
 
 def scan_privacy_risks(config: dict[str, Any]) -> list[dict[str, str]]:
     """检查脱敏后自由文本中的凭据、用户名和绝对路径，返回待确认风险项。"""
-    placeholders = ("C:\\脚本根目录", "C:/脚本根目录", "%APPDATA%", "%USERPROFILE%")
+    placeholders = (
+        "C:\\脚本根目录",
+        "C:/脚本根目录",
+        "%APPDATA%",
+        "%LOCALAPPDATA%",
+        "%USERPROFILE%",
+    )
     user_name = Path.home().name
     risks: list[dict[str, str]] = []
     for group, items in config.items():

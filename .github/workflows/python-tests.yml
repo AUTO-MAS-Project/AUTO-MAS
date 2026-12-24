@@ -69,6 +69,11 @@ jobs:
         if: steps.scope.outputs.run_backend == 'true'
         run: uv sync --locked --group dev
 
+      - name: Initialize the Windows COM cache before parallel pytest
+        if: steps.scope.outputs.run_backend == 'true' && matrix.os == 'windows-latest'
+        # pywin32 initializes gen_py/dicts.dat on first import; xdist workers share it.
+        run: uv run --no-sync python -c "import win32com.client"
+
       - name: Run host pytest suite
         if: steps.scope.outputs.run_backend == 'true'
         # 真实专项另用已分号宿主和同一批 wheel 验收。框架测试保留真实加载器和临时插件。

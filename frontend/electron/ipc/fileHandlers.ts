@@ -24,30 +24,6 @@ export function registerFileHandlers() {
   }
   isRegistered = true
 
-  // ==================== 读取文件 ====================
-  ipcMain.handle('read-file', async (event, filePath: string) => {
-    try {
-      // 安全检查：防止路径遍历攻击
-      const resolvedPath = path.resolve(filePath)
-
-      // 检查文件是否存在
-      const stats = await fsPromises.stat(resolvedPath)
-      if (!stats.isFile()) {
-        throw new Error('指定路径不是文件')
-      }
-
-      // 读取文件内容
-      const content = await fsPromises.readFile(resolvedPath, 'utf-8')
-
-      logger.info(`成功读取文件: ${filePath}`)
-      return content
-    } catch (error) {
-      const errorMsg = error instanceof Error ? error.message : String(error)
-      logger.error(`读取文件失败 ${filePath}: ${errorMsg}`)
-      throw error
-    }
-  })
-
   // ==================== 检查文件是否存在 ====================
   ipcMain.handle('file-exists', async (event, filePath: string) => {
     try {
@@ -67,7 +43,6 @@ export function registerFileHandlers() {
   })
 
   // ==================== 读取文件（base64） ====================
-  // read-file 按 utf-8 读，音频这类二进制会被读坏；这条是给需要当 data URL 用的场景。
   // maxBytes 是给调用方挡大文件的：超了只回大小、不读内容，免得为了拒绝一个几百 MB 的
   // 文件把它整份读进主进程内存、再编码一份 base64 传过去。
   ipcMain.handle('read-file-base64', async (event, filePath: string, maxBytes?: number) => {

@@ -1,6 +1,6 @@
 ---
 name: mas-host-frontend
-description: "Use for changes to host Vue or Electron UI, routing, API composables, queued saves, the shared plugin panel bridge, or anonymous analytics. Skip read-only walkthroughs, adapter-owned panels, and community-specific logic."
+description: "Use for changes to host Vue or Electron UI, startup preflight, update handoff, plugin batch orchestration, routing, API composables, queued saves, the shared plugin panel bridge, or anonymous analytics. Skip read-only walkthroughs, adapter-owned panels, and community-specific logic."
 ---
 
 # 宿主前端与遥测
@@ -29,10 +29,14 @@ description: "Use for changes to host Vue or Electron UI, routing, API composabl
 - API 错误处理参考 `frontend/src/composables/useFluxdownInstallApi.ts`，分别处理传输异常与业务失败。托管维护使用 `frontend/src/composables/useTaskApi.ts` 的 `requestUserUpdateStart`。
 - 宿主使用生成客户端。配置只走 `panel`，保存只走 `useSaveQueue`。带构建链的插件统一写 `const panel = usePanel(props.panel)`（从 `@auto-mas/host` 导入），同一写入口仍是 `saveConfig`；宿主注入的 `panel.saveConfig` 不能成为绕过队列的第二条路。私有业务接口走 `panel.request`。挂载细节见 [ui.md](../../../docs/plugin/ui.md)，口径以 [架构文](../../../docs/plugin/frontend-architecture.md) 为准。
 
-## 插件环境变更（目标设计）
+## 启动预检与更新交接
 
-- 插件中心、升级预检和无后端修复页共用诊断解析与冲突证据。区分无解与查询未完成，展示依赖者、受影响数据和失败阶段。调整卸载项须经用户明确选择，再重算并重新预览，基线变化也须重算并重新确认。见 [在线插件批次](../../../docs/plugin/environment-changes.md#在线插件批次) 和 [启动接管与更新](../../../docs/plugin/environment-changes.md#启动接管与更新)。
-- 同一操作编号跟踪候选、备份、退出、换入及业务就绪；业务 HTTP 和 WebSocket 不可用时修复页仍能查看报告、重试或退出。
+- 从 `frontend/electron/services/` 的 `startupHandoff.ts`、`startupCandidate.ts` 追踪原操作。先比较安装版本与上次成功初始化版本，阻止回退。首次启动取完整预置清单。整包交接沿用原升级起点，无有效记录时合并上次成功版本之后至当前版本的补装要求。元数据或撤包查询未完成时提供重试，不能按依赖无解处理。
+- 无后端修复页只允许临时移出可选包，保留登记、启用意图、配置和资源。在线正式卸载走 `pluginBatchService.ts`，预览生命周期和清理范围并取得授权。市场将环境缺失项按未安装展示，操作原登记时提示手动补装，禁止静默补回。
+- 分开记录主动选择和允许连带移除的范围。先保留依赖者求解。确认前返回 `unsolvable` 时，每次只调整一个有冲突证据且获准的直接依赖者再求解。已求得的目标锁仍包含待移除包时，返回 `UNINSTALL_BLOCKED`，由用户改选后重新预览。保护必需项和明确要求安装、升级的插件。分列实际移除、保留和仅暂停项。基线、锁、计划或清理对象变化须重新预览和确认。
+- `fullUpgrade.ts` 只接受更高版本。下载、候选准备和任务收尾都成功后保存交接，确认 `update_restart`、进程树退出及安装包完整性后再启动安装程序。`onlineHotUpdate.ts` 按实际暂存提交核对完整 SDK，变化时中止热更并提示整包升级，相同则立即准备，下次启动再换入。两条路径均保留启用意图，按进程退出处理，不调用插件重载或卸载钩子。
+- 按操作编号核对主记录、生命周期回执及实际环境。启动接管先停稳后备份，在线批次保留[拆卸前备份](../mas-host-config-api/SKILL.md#插件登记变更与恢复)。回执不明先查询，禁止重复执行钩子。换入前复查候选撤包状态，回退前检查旧包，数据还原后再按原登记复查。未确认安全时禁止换回或启动。
+- 提交前失败时，整包升级保留新版主程序和 SDK，恢复同批数据后重新求解。热更恢复原源码、匹配的环境和数据，跳过失败提交。临时移出沿用原操作策略，单独移出按普通环境变更恢复。业务就绪后先记成功环境和待放行状态，再清理、[恢复接单](../mas-task-dispatch/SKILL.md#更新期间的任务处理)。已提交后仅续做放行和清理。核对操作编号、版本和环境摘要，不回退已提交环境。
 
 ## 匿名遥测
 

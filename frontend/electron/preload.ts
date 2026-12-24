@@ -254,11 +254,12 @@ const electronAPI = {
   // 文件系统操作
   openFile: (filePath: string) => ipcRenderer.invoke('open-file', filePath),
   showItemInFolder: (filePath: string) => ipcRenderer.invoke('show-item-in-folder', filePath),
-  readFile: (filePath: string) => ipcRenderer.invoke('read-file', filePath),
   readFileBase64: (filePath: string, maxBytes?: number) =>
     ipcRenderer.invoke('read-file-base64', filePath, maxBytes),
   fileExists: (filePath: string) => ipcRenderer.invoke('file-exists', filePath),
 
+  checkGeneralLocalLogFile: (target: string) =>
+    ipcRenderer.invoke('check-general-local-log-file', target),
   getAppPath: (name: string) => ipcRenderer.invoke('get-app-path', name),
 
   // 自定义外观包：主进程完成 ZIP 校验后只返回已声明素材的 data URL。

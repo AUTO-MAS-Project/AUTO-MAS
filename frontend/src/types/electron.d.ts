@@ -451,10 +451,10 @@ export interface ElectronAPI extends DesktopMascotHostAPI, DesktopMascotTaskHost
   openFile: (filePath: string) => Promise<{ success: boolean; error?: string }>
   showItemInFolder: (filePath: string) => Promise<void>
   fileExists: (filePath: string) => Promise<boolean>
-  readFile: (filePath: string) => Promise<string>
   /** 按 base64 读二进制文件（音频等）；渲染进程用它拼 data URL */
   readFileBase64: (filePath: string, maxBytes?: number) => Promise<{ base64: string; size: number }>
 
+  checkGeneralLocalLogFile: (target: string) => Promise<boolean | null>
   getAppPath: (name: string) => Promise<string>
   verifyMysteryAccessCode: (accessCode: string, context: MysteryAccessContext) => Promise<boolean>
 

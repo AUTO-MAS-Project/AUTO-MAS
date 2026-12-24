@@ -58,6 +58,8 @@ import type { I18nLocalesOut } from '../models/I18nLocalesOut';
 import type { I18nMessagesOut } from '../models/I18nMessagesOut';
 import type { ImportProjectIn } from '../models/ImportProjectIn';
 import type { InfoOut } from '../models/InfoOut';
+import type { LogPreviewIn } from '../models/LogPreviewIn';
+import type { LogPreviewOut } from '../models/LogPreviewOut';
 import type { NoticeOut } from '../models/NoticeOut';
 import type { NotifyChannelsOut } from '../models/NotifyChannelsOut';
 import type { OutBase } from '../models/OutBase';
@@ -1327,6 +1329,30 @@ export class Service {
         return __request(OpenAPI, {
             method: 'POST',
             url: '/api/scripts/order',
+            body: requestBody,
+            mediaType: 'application/json',
+            errors: {
+                422: `Validation Error`,
+            },
+        });
+    }
+    /**
+     * Preview General Log
+     * @param requestBody
+     * @param xMasLocalTool
+     * @returns LogPreviewOut Successful Response
+     * @throws ApiError
+     */
+    public static previewGeneralLogApiScriptsGeneralLogPreviewPost(
+        requestBody: LogPreviewIn,
+        xMasLocalTool?: (string | null),
+    ): CancelablePromise<LogPreviewOut> {
+        return __request(OpenAPI, {
+            method: 'POST',
+            url: '/api/scripts/general/log-preview',
+            headers: {
+                'X-MAS-Local-Tool': xMasLocalTool,
+            },
             body: requestBody,
             mediaType: 'application/json',
             errors: {

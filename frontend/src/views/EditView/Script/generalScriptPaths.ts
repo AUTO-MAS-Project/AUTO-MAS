@@ -170,3 +170,45 @@ export const pathUtils = {
     return normalized
   },
 }
+
+// 只记录确属旧脚本根的日志路径。不同盘或 UNC 的绝对路径不是可迁移的相对路径。
+export function generalLogPathRelation(root: string, target: string | null) {
+  if (!target || target === '.') return ''
+  const unc = /^(?:\\\\|\/\/)/
+  if (!pathUtils.isAbsolute(target) && !unc.test(target)) return target
+  const windows = /^[a-z]:[\\/]/i.test(root) || unc.test(root)
+  const normalize = (value: string) => (windows ? value.replace(/\\/g, '/') : value)
+  const prefix = normalize(root).replace(/\/+$/, '') + '/'
+  const absolute = normalize(target)
+  const inside = windows
+    ? absolute.toLowerCase().startsWith(prefix.toLowerCase())
+    : absolute.startsWith(prefix)
+  return inside ? absolute.slice(prefix.length) : ''
+}
+
+// 所有通用脚本选择器保留原有根目录与 Roaming 规则；Local 只在日志选择入口检查。
+export function generalPathLocation(root: string | null, roaming: string, target: string) {
+  if (!target || target === '.') return 'allowed'
+  if (!root || root === '.') return 'missing-root'
+  return [root, roaming].some(base => pathUtils.isSubPath(base, target)) ? 'allowed' : 'outside'
+}
+
+export async function pickGeneralLogFile(
+  api: Pick<import('@/types/electron').ElectronAPI, 'selectFile' | 'checkGeneralLocalLogFile'>,
+  root: string | null,
+  roaming: string
+) {
+  const [target] = (await api.selectFile()) ?? []
+  if (!target) return { status: 'canceled' } as const
+  const location = generalPathLocation(root, roaming, target)
+  if (location === 'missing-root') return { status: location } as const
+  if (location === 'allowed')
+    return { status: 'selected', path: pathUtils.normalizePath(target) } as const
+
+  const local = await api.checkGeneralLocalLogFile(target)
+  if (local) {
+    // 保留重定向 UNC 路径的双分隔符；实际路径照常由后端规范化。
+    return { status: 'selected', path: target.replace(/\\/g, '/') } as const
+  }
+  return { status: local === null ? 'outside' : 'outside-local' } as const
+}
