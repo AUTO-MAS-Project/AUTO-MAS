@@ -1281,7 +1281,6 @@
   "core.home.sra.staleMessage": "Verwendung der zuletzt erfolgreich abgerufenen Ereignisdaten",
   "core.home.sra.unavailable": "{name} Ereignisdaten sind vorübergehend nicht verfügbar",
   "core.home.stella.permanent": "Ständige Veranstaltungen",
-  "core.home.stella.sourceName": "Offizielle Seite",
   "core.home.viewNotice": "Bekanntmachungen",
   "core.misc.barkPushNotificationApp": "Bark, eine Push-Benachrichtigungs-App für iOS",
   "core.misc.couldNotCheckUpdates": "Kann nicht auf Updates überprüfen!",

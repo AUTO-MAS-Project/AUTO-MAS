@@ -139,26 +139,29 @@ async def _fetch_calendar(*, force: bool = False) -> _Calendar | None:
     return calendar
 
 
+def _is_running(item: Mapping[str, Any], *, now: datetime) -> bool:
+    """关卡关闭后即结束，商店兑换期不计入开放时间。"""
+    return (
+        datetime.fromisoformat(item["startTime"])
+        <= now
+        < datetime.fromisoformat(item["endTime"])
+    )
+
+
 async def fetch_official_activities(*, force: bool = False) -> dict[str, Any] | None:
     """取主页活动与横幅；结束时间使用关卡关闭时间。"""
     calendar = await _fetch_calendar(force=force)
     if calendar is None:
         return None
+    entries, complete = calendar
     now = datetime.now(BEIJING)
     horizon = now - timedelta(days=RECENT_WINDOW_DAYS)
     activities = [
-        item
-        for item in calendar[0]
-        if datetime.fromisoformat(item["endTime"]) >= horizon
+        item for item in entries if datetime.fromisoformat(item["endTime"]) >= horizon
     ]
     # 主页只展示进行中的活动。剩余条目即使还在最近结束窗口内，
     # 也不能拿它们证明损坏的当前分组确实为空。
-    if not calendar[1] and not any(
-        datetime.fromisoformat(item["startTime"])
-        <= now
-        < datetime.fromisoformat(item["endTime"])
-        for item in activities
-    ):
+    if not complete and not any(_is_running(item, now=now) for item in activities):
         return None
     return {
         "activities": activities,
@@ -174,13 +177,7 @@ async def has_running_official_activity() -> bool | None:
         return None
     activities, complete = calendar
     now = datetime.now(BEIJING)
-    active = [
-        item
-        for item in activities
-        if datetime.fromisoformat(item["startTime"])
-        <= now
-        < datetime.fromisoformat(item["endTime"])
-    ]
+    active = [item for item in activities if _is_running(item, now=now)]
     if any(item["kind"] == VERSION_KIND for item in active):
         return True
     if active or not complete:

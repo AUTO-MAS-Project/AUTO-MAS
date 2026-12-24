@@ -1281,7 +1281,6 @@
   "core.home.sra.staleMessage": "Använda den senaste framgångsrikt hämtade händelsedata",
   "core.home.sra.unavailable": "{name} händelsedata är tillfälligt otillgängliga",
   "core.home.stella.permanent": "Permanenta händelser",
-  "core.home.stella.sourceName": "Officiell webbplats",
   "core.home.viewNotice": "Tillkännagivanden",
   "core.misc.barkPushNotificationApp": "Bark, en push notification app för iOS",
   "core.misc.couldNotCheckUpdates": "Kunde inte kolla efter uppdateringar!",
