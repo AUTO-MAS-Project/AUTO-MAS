@@ -189,11 +189,13 @@ def shown_lanes() -> list[str]:
     from app.core import Config
 
     saved = [row.Id for row in Config.setting.Timeline.Rows]
-    used = (
-        item_lane(item, Config.ScriptConfig.get(item.Info.ScriptId))
+    used = {
+        lane
         for queue in Config.QueueConfig.values()
         for item in queue.QueueItem.values()
-    )
+        if (lane := item_lane(item, Config.ScriptConfig.get(item.Info.ScriptId)))
+    }
+    sessions = map(session_lane, _current_sessions())
     # 只补模拟器：选了哪台就得在哪台跑，新建好托管那一行就该在
     chosen = {script_lane(entry) for entry in Config.ScriptConfig.values()}
     return list(
@@ -203,7 +205,9 @@ def shown_lanes() -> list[str]:
                 *saved,
                 # 按模拟器自己的顺序：头一次放块上去，行的先后和颜色才不会变
                 *(lane for lane, _ in _emulator_devices() if lane in chosen),
-                *(lane for lane in used if lane is not None),
+                *(lane for lane in sessions if lane in used),
+                # 后台按编号，不跟着队列的先后走：合并两条队列，行不该对调
+                *sorted(used, key=lambda lane: (len(lane), lane)),
             ]
         )
     )

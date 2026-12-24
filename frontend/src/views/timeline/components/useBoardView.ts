@@ -176,10 +176,15 @@ export function createBoardView(ctx: TimelineContext) {
     const at = x(now) - left.value
     if (at < 0 || at > width.value * 0.6) goNow()
   })
-  watch(ctx.launches, goNow)
+  watch(ctx.launches, () => {
+    goNow()
+    if (ctx.current.value) revealLane(ctx.current.value.lane)
+  })
   watch(ctx.reveals, () => {
     const run = ctx.current.value
-    if (run) reveal(run.start ?? run.due, 'smooth')
+    if (!run) return
+    reveal(run.start ?? run.due, 'smooth')
+    revealLane(run.lane)
   })
   // 过了零点基准日换了一天，正看着现在的跟过去
   watch(

@@ -179,6 +179,8 @@ export interface TimelineContext {
   // ---- 界面
   /** 时间轴收着，只剩一条 */
   collapsed: Ref<boolean>
+  /** 拖着的时候临时展开，不存；放下了才算真的展开 */
+  lifted: Ref<boolean>
 }
 
 const KEY: InjectionKey<TimelineContext> = Symbol('timeline')

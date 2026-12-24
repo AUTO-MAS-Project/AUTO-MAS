@@ -1,5 +1,7 @@
 const START_PX = 5
 const EDGE_MS = 30
+/** 手指按住这么久再挪才算拖，没按住的是在划 */
+const HOLD_MS = 250
 
 export interface Point {
   clientX: number
@@ -29,23 +31,30 @@ export interface Press {
   end(ok: boolean): void
   /** 靠边滚动，交回滚了没有 */
   scroll?(point: Point): boolean
+  /** 手指没按住就划走了 */
+  swipe?(): void
   /** 没拖起来就松手 */
   click?(event: PointerEvent): void
 }
 
-/** 按下以后挪过 5 像素才算拖；Esc 取消；Shift、Alt 随时按随时变。 */
+/** 按下以后挪过 5 像素才算拖，手指还要先按住一会儿；Esc 取消；Shift、Alt 随时按随时变。 */
 export function press(event: PointerEvent, actions: Press) {
-  if (event.button !== 0) return
+  if (event.button !== 0 || !event.isPrimary) return
   const { clientX, clientY } = event
   let last = pointOf(event)
   let phase: 'waiting' | 'dragging' | 'refused' = 'waiting'
   let timer: ReturnType<typeof setInterval> | undefined
 
   const onMove = (next: PointerEvent) => {
+    if (!next.isPrimary) return
     last = pointOf(next)
     if (phase === 'refused') return
     if (phase === 'waiting') {
       if (Math.hypot(next.clientX - clientX, next.clientY - clientY) < START_PX) return
+      if (event.pointerType === 'touch' && next.timeStamp - event.timeStamp < HOLD_MS) {
+        finish(false)
+        return actions.swipe?.()
+      }
       phase = actions.start(last) ? 'dragging' : 'refused'
       if (phase === 'refused') return
       document.body.classList.add('timeline-dragging')
@@ -66,8 +75,13 @@ export function press(event: PointerEvent, actions: Press) {
       actions.move(last)
     }
   }
+  // 列表能用手指滚；拖起来以后不让浏览器再接手去滚
+  const onTouch = (touch: TouchEvent) => {
+    if (phase === 'dragging' && touch.cancelable) touch.preventDefault()
+  }
   const finish = (ok: boolean, up?: PointerEvent) => {
     clearInterval(timer)
+    window.removeEventListener('touchmove', onTouch)
     window.removeEventListener('pointermove', onMove)
     window.removeEventListener('pointerup', onUp)
     window.removeEventListener('pointercancel', onCancel)
@@ -79,8 +93,9 @@ export function press(event: PointerEvent, actions: Press) {
       actions.end(ok)
     } else if (phase === 'waiting' && up) actions.click?.(up)
   }
-  const onUp = (up: PointerEvent) => finish(true, up)
-  const onCancel = () => finish(false)
+  const onUp = (up: PointerEvent) => up.isPrimary && finish(true, up)
+  const onCancel = (cancel: PointerEvent) => cancel.isPrimary && finish(false)
+  window.addEventListener('touchmove', onTouch, { passive: false })
   window.addEventListener('pointermove', onMove)
   window.addEventListener('pointerup', onUp)
   window.addEventListener('pointercancel', onCancel)

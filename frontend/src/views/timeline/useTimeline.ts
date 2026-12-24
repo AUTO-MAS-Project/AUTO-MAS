@@ -254,9 +254,17 @@ export function useTimeline(): TimelineContext {
   const runs = computed<TimelineRun[]>(() => [...past.value, ...projection.value.runs])
 
   // ---- 选中、命令
-  const collapsed = ref(false)
-  watch(data.collapsed, value => (collapsed.value = value), { immediate: true })
-  watch(collapsed, value => value !== data.collapsed.value && void data.saveCollapsed(value))
+  const folded = ref(false)
+  const lifted = ref(false)
+  const collapsed = computed({
+    get: () => folded.value && !lifted.value,
+    set: value => {
+      folded.value = value
+      lifted.value = false
+    },
+  })
+  watch(data.collapsed, value => (folded.value = value), { immediate: true })
+  watch(folded, value => value !== data.collapsed.value && void data.saveCollapsed(value))
   const selecting = useTimelineSelection({ plan, runs, collapsed })
   const commands = useTimelineCommands({
     plan,
@@ -424,5 +432,6 @@ export function useTimeline(): TimelineContext {
     },
     renameLane: (laneId, name) => void data.saveRows(rowIds(), { [laneId]: name }),
     collapsed,
+    lifted,
   }
 }

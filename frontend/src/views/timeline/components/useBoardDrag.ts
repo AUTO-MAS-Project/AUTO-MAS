@@ -149,7 +149,7 @@ export function createBoardDrag(ctx: TimelineContext, view: BoardView, text: Run
     session.allowed = allowed
     const base = withoutDragged(plan, dragged, editing(session))
     session.runs = { moved: runsOf(base), full: ctx.runs.value }
-    ctx.collapsed.value = false
+    ctx.lifted.value = true
     const lanes = more.script?.lanes ?? []
     Object.assign(state, createState(), {
       active: true,
@@ -215,7 +215,12 @@ export function createBoardDrag(ctx: TimelineContext, view: BoardView, text: Run
     return { kind: 'loop', grab, lane: run.lane, start, first: Math.min(start, ...dues) }
   }
 
-  function pressBlock(event: PointerEvent, block: BlockView, click: (minute: Minute) => void) {
+  function pressBlock(
+    event: PointerEvent,
+    block: BlockView,
+    click: (minute: Minute) => void,
+    swipe: () => void
+  ) {
     const { run } = block
     const at = headAt(block)
     const grab = view.minuteAt(event.clientX) - at
@@ -241,6 +246,7 @@ export function createBoardDrag(ctx: TimelineContext, view: BoardView, text: Run
       move,
       end,
       scroll,
+      swipe,
       click: up => click(view.minuteAt(up.clientX)),
     })
   }
@@ -250,9 +256,11 @@ export function createBoardDrag(ctx: TimelineContext, view: BoardView, text: Run
     const lanes = blockedOn(current, laneId)
     if (!lanes) return ''
     const [only, ...rest] = lanes
-    return only !== undefined && !rest.length
-      ? t('core.timeline.drag.onlyRow', { row: text.laneName(only) })
-      : t('core.timeline.drag.needDesktop')
+    if (only === undefined || (rest.length && !only.startsWith('bg:'))) {
+      return t('core.timeline.drag.needDesktop')
+    }
+    const row = rest.length ? t('core.timeline.lane.background') : text.laneName(only)
+    return t('core.timeline.drag.onlyRow', { row })
   }
 
   /** 鼠标指着哪一行，lane 为 null 是哪行都放不了；不在时间轴上是 null。 */
@@ -413,9 +421,10 @@ export function createBoardDrag(ctx: TimelineContext, view: BoardView, text: Run
     Object.assign(state, createState())
     if (!current) return
     if (!ok || !current.drop) {
-      if (current.unfolded) ctx.collapsed.value = true
+      ctx.lifted.value = false
       return
     }
+    ctx.collapsed.value = false
     const { dragged, script } = current
     const { result } = current.drop
     if (result.kind === 'now') {
@@ -446,6 +455,7 @@ export function createBoardDrag(ctx: TimelineContext, view: BoardView, text: Run
       const run = held === undefined ? null : nearest(held, guide)
       if (!run) return
       ctx.selectRun(run)
+      view.revealLane(run.lane)
       if (dragged.kind === 'item') ctx.tab.value = 'accounts'
     })
   }

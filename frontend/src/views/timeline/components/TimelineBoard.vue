@@ -124,7 +124,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onActivated, onBeforeUnmount, onDeactivated, onMounted, ref } from 'vue'
+import { computed, onActivated, onBeforeUnmount, onDeactivated, onMounted, ref, watch } from 'vue'
 import type { ComponentPublicInstance } from 'vue'
 import { useResizeObserver } from '@vueuse/core'
 import { PageSurface } from '@/components/ui'
@@ -203,7 +203,7 @@ const hole = computed(() => {
 
 function pan(event: PointerEvent) {
   const el = view.scroller.value
-  if (event.button > 1 || !el) return
+  if (event.button > 1 || !event.isPrimary || !el) return
   const { clientX, clientY } = event
   const { scrollLeft, scrollTop } = el
   trackPointer(move => {
@@ -232,7 +232,12 @@ function select(block: BlockView, minute?: Minute) {
 }
 
 const press = (event: PointerEvent, block: BlockView) =>
-  drag.pressBlock(event, block, minute => select(block, minute))
+  drag.pressBlock(
+    event,
+    block,
+    minute => select(block, minute),
+    () => pan(event)
+  )
 
 /** 从行菜单里点一项：跳到它下一次跑的地方。 */
 function pickItem(itemId: string) {
@@ -266,6 +271,15 @@ function openMenu(event: MouseEvent, block: BlockView, focusLink = false) {
   const x = event.clientX - (focusLink ? 142 : 40)
   menu.value = { id: ++menuId, block, anchor, x, focusLink }
 }
+
+// 块换了先后，浏览器不一定再发「离开」；手指长按出了菜单也能接着拖
+watch(
+  () => drag.state.active,
+  () => {
+    leave()
+    menu.value = null
+  }
+)
 
 const { onBlockKey, listen } = useBoardKeys(ctx, view, text, select)
 

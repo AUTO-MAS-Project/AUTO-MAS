@@ -86,8 +86,13 @@ let unmount: () => void
 const records = shallowRef<RunRecord[]>([])
 const reloadRecords = vi.fn(async () => {})
 const refresh = vi.fn(async () => {})
+const saveCollapsed = vi.fn()
 
-function mount(queues: TimelinePlan['queues'], scripts = [script('a'), script('b')]) {
+function mount(
+  queues: TimelinePlan['queues'],
+  scripts = [script('a'), script('b')],
+  collapsed = false
+) {
   const source = { data: {} as Record<string, unknown> }
   const saved = shallowRef({ plan: { lanes: LANES, queues }, hidden: [], source })
   const addable: Lane[] = [
@@ -103,7 +108,8 @@ function mount(queues: TimelinePlan['queues'], scripts = [script('a'), script('b
     fileEstimates: shallowRef({}),
     wakeEnabled: shallowRef(false),
     addableLanes: shallowRef(addable),
-    collapsed: shallowRef(false),
+    collapsed: shallowRef(collapsed),
+    saveCollapsed,
     laneOf: (id: string) => addable.find(lane => lane.id === id) ?? { ...addable[1], id },
     apply: vi.fn(async () => ({})),
     reload: vi.fn(async () => {}),
@@ -310,6 +316,23 @@ describe('行', () => {
     // 后台总能再来一条
     expect(ctx.addableLanes.value.map(lane => lane.id)).toEqual(['bg:2'])
   })
+})
+
+it('收着的时候拖东西只是临时展开，没放下就还收着；真的展开了才存', async () => {
+  mount([], [], true)
+  ctx.lifted.value = true
+  await nextTick()
+  expect(ctx.collapsed.value).toBe(false)
+  ctx.lifted.value = false
+  await nextTick()
+  expect(ctx.collapsed.value).toBe(true)
+  expect(saveCollapsed).not.toHaveBeenCalled()
+
+  ctx.lifted.value = true
+  ctx.collapsed.value = false
+  await nextTick()
+  expect([ctx.collapsed.value, ctx.lifted.value]).toEqual([false, false])
+  expect(saveCollapsed.mock.calls).toEqual([[false]])
 })
 
 describe('加脚本文件', () => {

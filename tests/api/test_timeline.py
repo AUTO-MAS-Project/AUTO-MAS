@@ -412,6 +412,15 @@ async def test_emulator_chosen_by_a_script_shows_up_unscheduled(host):
     assert [lane["id"] for lane in lanes] == ["main", f"emu:{device}"]
 
 
+async def test_rows_do_not_trade_places_with_their_queues(host):
+    script = await host.script("后台")
+    for row in ("10", "2", ""):
+        item = {"uid": None, "Info": {"ScriptId": script, "BackgroundRow": row}}
+        await host.create(QueueItem=[item])
+    lanes = (await host.post("/api/timeline/board"))["lanes"]
+    assert [lane["id"] for lane in lanes] == ["main", "bg:1", "bg:2", "bg:10"]
+
+
 async def test_queue_can_follow_one_made_in_the_same_batch(host):
     old = await host.create(Info={"Name": "原来就有"})
     result = await host.apply(

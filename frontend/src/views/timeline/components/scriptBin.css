@@ -216,6 +216,27 @@
   visibility: hidden;
 }
 
+/* 能用手指点的屏幕上按钮一直露着，不然看不见却点得到。时长让到它左边，窄了还是盖住 */
+@media (any-pointer: coarse) {
+  .script-bin .bin-run {
+    opacity: 1;
+  }
+
+  .script-bin .bin-row:has(.bin-run) .bin-time {
+    visibility: hidden;
+  }
+
+  @container script-bin (min-width: 263px) {
+    .script-bin .bin-row:has(.bin-run) {
+      padding-right: 46px;
+    }
+
+    .script-bin .bin-row:has(.bin-run) .bin-time {
+      visibility: visible;
+    }
+  }
+}
+
 .bin-users {
   margin: 0 0 4px 47px;
 }
