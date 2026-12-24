@@ -7,9 +7,10 @@ description: "Use for test design, test changes or review, CI failure diagnosis,
 
 ## 选择验证
 
+- 前端（含 Electron）按[前端测试指南](../../../frontend/TESTING.md)处理。一次性验收在 PR 记录场景与结果，临时用例不入库。仅为明确会复用的场景保留代表用例。清理时核对后续 PR 的定向选测、复现和回归记录，无需为已完成验收的场景补替代测试。
 - 先查旧测试与已有检查。公共契约、迁移、并发保存、配置损坏或取消收尾等高损失回归，优先保留稳定可重复的代表用例。纯文档、样式和静态检查能覆盖的改动使用现有工具。
 - 从真实路由、配置类、组件或调度入口复现，断言可观察终态。外部依赖可用边界替身，保留被测领域逻辑，避免私有调用计数、伪造模型和源码文本断言。
-- 测试改删先确认生产路径、失效原因和替代保障。保留失败证明，在 PR 说明覆盖变化。CI 红灯本身不足以删用例或降低断言。见 [测试目录](../../../tests/AGENTS.md) 与 [开发规范](https://doc.auto-mas.top/developer/getting-start/development-specifications.html#测试的修改、删除与治理)。
+- 除前端一次性验收外，测试改删先确认生产路径、失效原因和替代保障。保留失败证明，在 PR 说明覆盖变化。CI 红灯本身不足以删用例或降低断言。见 [测试目录](../../../tests/AGENTS.md) 与 [开发规范](https://doc.auto-mas.top/developer/getting-start/development-specifications.html#测试的修改、删除与治理)。
 
 ## SDK 契约与配套包验收
 
