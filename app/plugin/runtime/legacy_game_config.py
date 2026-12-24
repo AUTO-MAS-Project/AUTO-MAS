@@ -85,11 +85,9 @@ def legacy_client_path(kind: str, script: dict, user: dict | None = None) -> str
         return game.get("LaunchPath") or None
     if kind == "GeneralConfig" and game.get("Type") in {"Emulator", "URL"}:
         return None
-    if kind == "HSRConfig" and game.get("Platform") == "Cloud":
-        return None
     if kind == "OkwwConfig":
         return game.get("ClientPath") or game.get("Path") or None
-    if kind in {"GeneralConfig", "MaaEndConfig", "HSRConfig", "OkNteConfig"}:
+    if kind in {"GeneralConfig", "MaaEndConfig", "OkNteConfig"}:
         return game.get("Path") or None
     return None
 
