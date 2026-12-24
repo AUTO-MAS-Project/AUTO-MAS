@@ -42,6 +42,7 @@ export const APPEARANCE_MENU_ICON_KEYS = [
   'emulators',
   'queue',
   'scheduler',
+  'timeline',
   'history',
   'tools',
   'themeStore',

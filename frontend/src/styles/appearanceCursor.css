@@ -15,7 +15,7 @@ html.appearance-cursor-custom button,
 html.appearance-cursor-custom select,
 html.appearance-cursor-custom
   [role='button']:not(
-    :where(.plan-drag-handle, .home-layout-drag-handle, .home-layout-sub-drag-handle)
+    :where(.plan-drag-handle, .home-layout-drag-handle, .home-layout-sub-drag-handle, .run-block)
   ),
 html.appearance-cursor-custom .ant-menu-item,
 html.appearance-cursor-custom .ant-menu-submenu-title,

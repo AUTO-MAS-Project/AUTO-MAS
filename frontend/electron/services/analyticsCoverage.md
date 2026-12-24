@@ -39,9 +39,9 @@
 | T031 | `task_observed_finished`：前端观察到的整任务结局 | 已接入（配合 `script_run_started/finished`） |
 | T032 | `task_stop_result`：中止请求受理结果 | 已接入 |
 | T033 | `task_resume_requested`：指定起点或范围续跑 | 已接入 |
-| T034 | `queue_manage_finished`：队列增删改与排序 | 已接入 |
-| T035 | `queue_schedule_changed`：启动、定时、循环与星期配置 | 已接入 |
-| T036 | `queue_time_set_changed`：时间集合管理 | 已接入 |
+| T034 | `queue_manage_finished`：队列增删改与排序 | 已接入（时间轴一次写回牵涉几条队列，按每条改了什么分开记） |
+| T035 | `queue_schedule_changed`：启动、定时、循环与星期配置 | 已接入（含时间轴；停用没有单独的类别，记在 T034 的 `update`） |
+| T036 | `queue_time_set_changed`：时间集合管理 | 已接入（含时间轴） |
 | T037 | `plan_manage_finished`：各类计划创建、重命名、删除与排序 | 已接入（含 `UniversalPlanConfig`）；BAAH 使用原生轮换，不再提供 MAS 计划入口 |
 | T038 | `plan_edit_finished`：简单/复杂视图与轮换计划编辑 | 已接入（整批汇总记录） |
 | T039 | `update_check_finished`：手动/首次自动检查更新 | 已接入 |
@@ -59,7 +59,7 @@
 | T055 | `notification_channel_changed`：内置通知渠道启停 | 已接入 |
 | T056 | `notification_binding_finished`：QQ 扫码、手动绑定与解绑 | 已接入 |
 | T057 | `webhook_test_finished`：独立 Webhook 测试 | 已接入 |
-| T058 | `settings_change_finished`：主要设置项修改与采用 | 已接入（含静默启动、关闭确认、目录显隐、更新接管开关等） |
+| T058 | `settings_change_finished`：主要设置项修改与采用 | 已接入（含静默启动、关闭确认、目录显隐、更新接管开关等；「时间轴」开关不单列，只记 `config_write_finished`） |
 | T059 | `appearance_preference_changed`：主题、语言、低性能与光标 | 已接入 |
 | T060 | `appearance_package_finished`：本地外观包导入、启用与删除 | 已接入 |
 | T061 | `appearance_store_install_finished`：主题商店安装 | 已接入（浏览详情与切换版本不计数） |

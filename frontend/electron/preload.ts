@@ -1,4 +1,4 @@
-import { contextBridge, ipcRenderer, type IpcRendererEvent } from 'electron'
+import { contextBridge, ipcRenderer, webUtils, type IpcRendererEvent } from 'electron'
 
 import type { RendererAnalyticsEvent } from '../src/types/analytics'
 import type { FrontendCloseRequest } from '../src/types/appLifecycle'
@@ -34,6 +34,8 @@ const electronAPI = {
     ipcRenderer.invoke('select-folder', options),
   selectFile: (filters?: unknown[], options?: { title?: string; defaultPath?: string }) =>
     ipcRenderer.invoke('select-file', filters, options),
+  // 拖进窗口的文件只有预加载脚本拿得到本机路径
+  getPathForFile: (file: File) => webUtils.getPathForFile(file),
   saveTextFile: (
     defaultName: string,
     content: string,

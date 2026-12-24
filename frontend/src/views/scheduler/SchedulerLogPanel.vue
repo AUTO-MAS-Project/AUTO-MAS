@@ -1,7 +1,7 @@
 <template>
   <div class="scheduler-panel log-panel app-page-section">
     <div class="scheduler-panel-header">
-      <h3>{{ t('core.scheduler.log.title') }}</h3>
+      <h3>{{ title ?? t('core.scheduler.log.title') }}</h3>
       <DownloadLogLine
         v-if="renderedPrefetch"
         :data="renderedPrefetch"
@@ -20,7 +20,7 @@
     </div>
     <div ref="logContentRef" class="log-content" :class="{ 'log-locked': logMode === 'follow' }">
       <div v-if="!renderedLog" class="empty-state">
-        <NoData :image-style="{ height: '80px' }" :description="false" />
+        <NoData :image-style="{ height: '80px' }" :description="emptyText || false" />
       </div>
       <div v-else class="monaco-container">
         <vue-monaco-editor
@@ -49,6 +49,7 @@ import { computed, nextTick, onUnmounted, ref, shallowRef, watch } from 'vue'
 const { t } = useI18n()
 
 interface Props {
+  title?: string // 缺省写「日志」
   logContent: string
   prefetch?: WSTaskPrefetchData | null
   active?: boolean
@@ -57,6 +58,9 @@ interface Props {
   // 日志首行在完整日志里的行号。后端只推最近一段日志，行号得接着完整日志排。
   // 调用方（scheduler/index.vue）保证一定给值，这里不再做第二层兜底。
   firstLine: number
+  // 自由浏览时翻到第几行，给一次翻一次；不给就停在原处
+  jumpTo?: { line: number }
+  emptyText?: string // 没有日志时写什么，缺省只放图
 }
 
 // 日志显示模式类型
@@ -127,7 +131,7 @@ const { downloadClasses, downloadVariables } = useDownloadLogStyle(isDark)
 const { registerLogLanguage, editorTheme, editorConfig } = useLogHighlight()
 
 const logContentRef = ref<HTMLElement | null>(null)
-const logMode = ref<LogMode>('follow')
+const logMode = ref<LogMode>(props.jumpTo ? 'browse' : 'follow')
 
 // 监听外部控制的日志模式变化
 watch(
@@ -192,6 +196,7 @@ const handleEditorMount = (editor: import('monaco-editor').editor.IStandaloneCod
   if (logMode.value === 'follow' && renderedLog.value) {
     nextTick(() => scrollToBottom())
   }
+  jump()
 }
 
 const toggleLogMode = () => {
@@ -218,6 +223,21 @@ const scrollToBottom = () => {
     logContentRef.value.scrollTop = logContentRef.value.scrollHeight
   }
 }
+
+const jump = () => {
+  if (!editorInstance || !props.jumpTo || logMode.value === 'follow') return
+  // 太长的日志只留后面一截，行号跟着往前挪
+  const line = Math.max(1, props.jumpTo.line - displayFirstLine.value + props.firstLine)
+  editorInstance.setScrollTop(editorInstance.getTopForLineNumber(line), 1) // 1 = 不要滚动动画
+}
+watch(
+  () => props.jumpTo,
+  to => {
+    if (to) logMode.value = 'browse'
+  }
+)
+// 等编辑器先换上新的正文
+watch([() => props.jumpTo, renderedLog], () => setTimeout(jump, 10))
 
 // 只监听日志内容变化
 watch(renderedLog, () => {

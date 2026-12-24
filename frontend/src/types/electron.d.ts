@@ -301,6 +301,8 @@ export interface ElectronAPI extends DesktopMascotHostAPI, DesktopMascotTaskHost
     filters?: unknown[],
     options?: { title?: string; defaultPath?: string }
   ) => Promise<string[]>
+  /** 拖进窗口的文件在本机的路径；网页里拿不到 */
+  getPathForFile?: (file: File) => string
   saveTextFile: (
     defaultName: string,
     content: string,

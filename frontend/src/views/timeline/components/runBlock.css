@@ -1,0 +1,379 @@
+/* 上下错开、占满整行是推算出来的，随时会变，滑过去免得一跳 */
+.run-block,
+.ghost {
+  position: absolute;
+  transition:
+    top 0.2s,
+    height 0.2s;
+}
+
+.run-block {
+  --run-icon-size: 30px;
+  /* 选中的那一圈，里面垫一道缝，压在同色的块上也看得见 */
+  --ring: 0 0 0 2px var(--ant-color-bg-container), 0 0 0 4px var(--timeline-now-color);
+
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 0 9px;
+  overflow: hidden;
+  border-radius: 9px;
+  background: var(--lane-solid);
+  color: #fff;
+  cursor: var(--app-appearance-cursor-pointer);
+  user-select: none;
+  touch-action: none;
+}
+
+.run-block.grab {
+  cursor: grab;
+}
+
+.run-block > * {
+  position: relative;
+  z-index: 1;
+}
+
+.run-block:hover {
+  filter: brightness(1.06);
+}
+
+.text {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+}
+
+.text b {
+  display: block;
+  overflow: hidden;
+  font-size: 13.5px;
+  font-weight: 600;
+  line-height: 19px;
+  text-overflow: ellipsis;
+}
+
+.text small {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  line-height: 17px;
+  opacity: 0.88;
+}
+
+.text small :deep(.anticon) {
+  font-size: 11px;
+}
+
+/* 和别的同时跑、上下错开着的，只够写一行 */
+.half {
+  --run-icon-size: 18px;
+
+  gap: 8px;
+  border-radius: 7px;
+}
+
+.half .text {
+  display: flex;
+  align-items: baseline;
+  gap: 9px;
+}
+
+.half .text b {
+  flex: none;
+  max-width: 100%;
+  font-size: 13px;
+}
+
+.half .side-icon {
+  font-size: 13px;
+}
+
+.thin {
+  padding-top: 0;
+  padding-bottom: 0;
+  border-radius: 5px;
+}
+
+.thin .text b,
+.thin .text small {
+  font-size: 11px;
+  line-height: 13px;
+}
+
+.side-icon {
+  flex: none;
+  font-size: 15px;
+}
+
+/* ---- 跑过的淡一些 */
+.done,
+.stopped,
+.failed {
+  color: var(--ant-color-text);
+}
+
+.done,
+.stopped {
+  background: color-mix(in srgb, var(--lane-solid) 24%, var(--ant-color-bg-container));
+}
+
+html.dark .done,
+html.dark .stopped {
+  background: color-mix(in srgb, var(--lane-solid) 38%, var(--timeline-lane-bg));
+}
+
+.done .mark {
+  color: var(--lane-solid);
+}
+
+.stopped {
+  opacity: 0.75;
+}
+
+.tiny.done,
+.tiny.stopped {
+  background: color-mix(in srgb, var(--lane-solid) 58%, var(--ant-color-bg-container));
+}
+
+.failed {
+  background: color-mix(in srgb, var(--ant-color-error) 82%, #000);
+  color: #fff;
+}
+
+/* ---- 在跑的 */
+.running {
+  z-index: 6;
+  box-shadow: 0 5px 16px color-mix(in srgb, var(--lane-solid) 42%, transparent);
+}
+
+.filled {
+  position: absolute;
+  inset: 0 auto 0 0;
+  z-index: 0;
+  background: rgb(0 0 0 / 0.2);
+}
+
+.run.running .filled {
+  background-image: linear-gradient(
+    100deg,
+    transparent 40%,
+    rgb(255 255 255 / 0.22) 50%,
+    transparent 60%
+  );
+  background-size: 240px 100%;
+  animation: sweep 2.6s linear infinite;
+}
+
+/* 现在那条线从在跑的块后面走，块里在字的下面接上 */
+.run.running .filled::after {
+  position: absolute;
+  inset: 0 -1px 0 auto;
+  width: 2px;
+  background: var(--timeline-now-color);
+  content: '';
+}
+
+@keyframes sweep {
+  from {
+    background-position: -240px 0;
+  }
+
+  to {
+    background-position: 240px 0;
+  }
+}
+
+/* ---- 到点了在排队的：还没开跑，虚边 */
+.run.waiting {
+  border: 1.5px dashed var(--lane-solid);
+  background: color-mix(in srgb, var(--lane-solid) 26%, var(--timeline-lane-bg));
+  color: var(--ant-color-text);
+}
+
+/* 没跑过，几点完不知道：右边淡出去 */
+.guess {
+  padding-right: 17px;
+  background: linear-gradient(
+    90deg,
+    var(--lane-solid) calc(100% - 34px),
+    color-mix(in srgb, var(--lane-solid) 26%, transparent)
+  );
+}
+
+.dim {
+  filter: grayscale(1);
+  opacity: 0.45;
+}
+
+/* ---- 完成后的动作 */
+.power.run-block {
+  background: var(--timeline-power);
+}
+
+.power .text b {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.power.done,
+.power.stopped {
+  background: color-mix(in srgb, var(--timeline-power) 45%, var(--timeline-lane-bg));
+  color: #fff;
+}
+
+/* ---- 窄了只留图标，再窄只剩一条 */
+.small {
+  justify-content: center;
+  padding: 0;
+}
+
+.small .picture {
+  width: min(var(--run-icon-size), calc(100% - 6px));
+  height: auto;
+  aspect-ratio: 1;
+}
+
+.tiny {
+  gap: 0;
+  padding: 0;
+  border-radius: 4px;
+}
+
+/* ---- 选中、同一项的别的几次、手里拖着的 */
+.peer {
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--timeline-now-color) 45%, transparent);
+}
+
+.selected {
+  z-index: 3;
+  box-shadow:
+    var(--ring),
+    0 6px 18px rgb(0 0 0 / 0.25);
+}
+
+.running.selected {
+  z-index: 6;
+}
+
+.moving {
+  z-index: 7;
+  box-shadow:
+    var(--ring),
+    0 12px 28px rgb(0 0 0 / 0.35);
+}
+
+/* 粘在一起的是一条队列：相接的两边不留圆角，看着连着 */
+.glue-right {
+  border-top-right-radius: 0;
+  border-bottom-right-radius: 0;
+}
+
+.glue-left {
+  border-top-left-radius: 0;
+  border-bottom-left-radius: 0;
+}
+
+/* ---- 小零件 */
+.cut {
+  position: absolute;
+  bottom: 0;
+  width: 2px;
+  height: 3px;
+  margin-left: -1px;
+  background: currentcolor;
+  opacity: 0.55;
+}
+
+.log-at {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  z-index: 2;
+  width: 2px;
+  background: currentcolor;
+}
+
+.edge {
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 3;
+  width: 8px;
+  cursor: ew-resize;
+}
+
+.edge::after {
+  position: absolute;
+  top: 50%;
+  right: 3px;
+  width: 3px;
+  height: 16px;
+  margin-top: -8px;
+  border-radius: 2px;
+  background: #fff;
+  opacity: 0;
+  content: '';
+}
+
+.run-block:hover .edge::after {
+  opacity: 0.85;
+}
+
+/* 到点没能开跑：从到点那一刻起用同色斜纹占着 */
+.ghost {
+  z-index: 1;
+  border-radius: 9px 0 0 9px;
+  background: repeating-linear-gradient(
+    -45deg,
+    color-mix(in srgb, var(--ghost-color, var(--lane-solid)) 58%, transparent) 0 4px,
+    color-mix(in srgb, var(--ghost-color, var(--lane-solid)) 22%, transparent) 4px 10px
+  );
+}
+
+.ghost.power {
+  --ghost-color: var(--timeline-power);
+}
+
+.ghost :deep(.anticon) {
+  position: absolute;
+  top: 50%;
+  width: 22px;
+  height: 22px;
+  margin: -11px 0 0 -11px;
+  padding: 5px;
+  border-radius: 11px;
+  background: var(--timeline-lane-bg);
+  color: var(--ghost-color, var(--lane-solid));
+  font-size: 12px;
+}
+
+.tail {
+  position: absolute;
+  top: 0;
+  display: inline-flex;
+  align-items: center;
+  height: calc(var(--lane-height) - 3px);
+  margin-left: 10px;
+  color: var(--ant-color-text-secondary);
+  font-size: 12px;
+  white-space: nowrap;
+  pointer-events: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .run-block,
+  .ghost {
+    transition: none;
+  }
+
+  .run.running .filled {
+    animation: none;
+  }
+}

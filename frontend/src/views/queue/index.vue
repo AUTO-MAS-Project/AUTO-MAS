@@ -100,6 +100,11 @@
           />
         </template>
 
+        <QueueTimelineNote
+          :queue="currentQueueData?.[activeQueueId]"
+          :queues="currentQueueData"
+          :time-sets="currentTimeSets"
+        />
         <QueueTriggerSettings
           :key="activeQueueId"
           :queue-id="activeQueueId"
@@ -160,6 +165,7 @@ import { nextQueuePageInstance } from './useQueueScopedList'
 import { queueApi } from '@/composables/useQueueApi'
 import QueueItemManager from '@/views/queue/components/QueueItemManager.vue'
 import QueueDeleteButton from './components/QueueDeleteButton.vue'
+import QueueTimelineNote from './components/QueueTimelineNote.vue'
 import QueueTriggerSettings from './components/QueueTriggerSettings.vue'
 import QueueCycleSettings from './components/QueueCycleSettings.vue'
 import TimeSetManager from '@/views/queue/components/TimeSetManager.vue'

@@ -167,6 +167,12 @@ const routes: RouteRecordRaw[] = [
       keepAlive: true, // 启用 keep-alive，保持组件存活
     },
   },
+  {
+    path: '/timeline',
+    name: 'Timeline',
+    component: () => import('@/views/timeline/index.vue'),
+    meta: { title: '时间轴' },
+  },
   ...devRoutes,
   {
     path: '/history',

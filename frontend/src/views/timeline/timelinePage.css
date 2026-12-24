@@ -1,0 +1,152 @@
+.timeline-page {
+  /* 行头和左上角时刻的宽度 */
+  --timeline-head-width: 212px;
+  /* 时间轴的底、行、网格、过去的时段、现在那条线 */
+  --timeline-lane-bg: color-mix(
+    in srgb,
+    var(--ant-color-primary-bg) 40%,
+    var(--ant-color-bg-layout)
+  );
+  --timeline-bed-bg: color-mix(in srgb, var(--ant-color-text) 7%, var(--timeline-lane-bg));
+  --timeline-grid-color: color-mix(in srgb, var(--ant-color-text) 8%, transparent);
+  --timeline-past-bg: color-mix(in srgb, var(--ant-color-text) 6%, transparent);
+  --timeline-now-color: color-mix(
+    in srgb,
+    var(--ant-color-primary-active) 78%,
+    var(--ant-color-text)
+  );
+}
+
+html.dark .timeline-page {
+  --timeline-lane-bg: color-mix(in srgb, var(--ant-color-text) 4%, var(--ant-color-bg-container));
+  --timeline-bed-bg: color-mix(
+    in srgb,
+    var(--ant-color-bg-container) 40%,
+    var(--ant-color-bg-layout)
+  );
+  --timeline-past-bg: rgb(0 0 0 / 28%);
+  --timeline-now-color: color-mix(
+    in srgb,
+    var(--ant-color-primary-hover) 78%,
+    var(--ant-color-text)
+  );
+}
+
+/* 窗口再矮就整页滚，不往下压：页头 + 上半 180 + 分隔 16 + 时间轴 284；带背景图时页头高 10 */
+.timeline-page.app-page--fill {
+  min-height: calc(var(--app-page-header-height) + var(--app-page-header-gap) + 490px);
+  overflow: visible;
+}
+
+.timeline-body {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 480px;
+}
+
+.timeline-top {
+  display: grid;
+  flex: 0 0 auto;
+  grid-template-columns: 316px minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
+  gap: var(--app-page-content-gap);
+  min-height: 0;
+}
+
+.folding .timeline-top {
+  transition: flex-basis 0.24s cubic-bezier(0.2, 0.8, 0.3, 1);
+}
+
+.timeline-split {
+  position: relative;
+  flex: 0 0 16px;
+  cursor: row-resize;
+  touch-action: none;
+}
+
+.timeline-split::after {
+  position: absolute;
+  top: 6px;
+  left: 50%;
+  width: 40px;
+  height: 4px;
+  margin-left: -20px;
+  content: '';
+  background: var(--ant-color-text-tertiary);
+  border-radius: 2px;
+  opacity: 0;
+  transition: opacity 0.16s;
+}
+
+.timeline-split:hover::after,
+.timeline-split:active::after {
+  opacity: 1;
+}
+
+.timeline-bottom {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+}
+
+/* 时间轴本体比这里高的时候才裁，平时留着阴影 */
+.timeline-bottom.collapsed,
+.folding .timeline-bottom {
+  overflow: hidden;
+}
+
+.timeline-board-box {
+  display: flex;
+}
+
+.collapsed .timeline-board-box {
+  visibility: hidden;
+  opacity: 0;
+}
+
+.folding .timeline-board-box {
+  transition:
+    opacity 0.2s,
+    visibility 0.2s;
+}
+
+@media (max-width: 1500px) {
+  .timeline-top {
+    grid-template-columns: 292px minmax(0, 1fr);
+  }
+}
+
+@media (max-width: 1180px) {
+  .timeline-page {
+    --timeline-head-width: 190px;
+  }
+
+  .timeline-top {
+    grid-template-columns: 256px minmax(0, 1fr);
+  }
+}
+
+@media (max-width: 900px) {
+  .timeline-page {
+    --timeline-head-width: 180px;
+  }
+
+  .timeline-top {
+    grid-template-columns: 224px minmax(0, 1fr);
+  }
+}
+
+@media (max-width: 620px) {
+  .timeline-top {
+    grid-template-columns: 150px minmax(0, 1fr);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .folding .timeline-top,
+  .folding .timeline-board-box,
+  .timeline-split::after {
+    transition: none;
+  }
+}

@@ -75,7 +75,7 @@
         <!-- 独立承载 RouterView，防止外部直接向 .content-area 追加节点污染路由切换锚点。 -->
         <div class="router-view-host">
           <router-view v-slot="{ Component, route: currentRoute }">
-            <keep-alive :include="['SchedulerPage']">
+            <keep-alive :include="['SchedulerPage', 'TimelinePage']">
               <component
                 :is="Component"
                 :key="routeViewKey(currentRoute)"
@@ -100,6 +100,7 @@ import {
   CalendarOutlined,
   ControlOutlined,
   DatabaseOutlined,
+  FieldTimeOutlined,
   FileTextOutlined,
   HistoryOutlined,
   HomeOutlined,
@@ -117,6 +118,7 @@ import type { MenuProps } from 'ant-design-vue'
 import type { AppearanceMenuIconKey } from '@/types/appearance'
 import { createAppearanceMenuIcon } from './appearanceMenuIcon'
 import { useBackendI18nStore } from '@/stores/backendI18n'
+import { useTimelinePage } from '@/composables/useTimelinePage'
 import { resetContentScroll } from '@/router/scriptListScroll'
 import { routeViewKey } from '@/router/editorNavigation'
 
@@ -124,6 +126,7 @@ const emit = defineEmits<{ pageReady: [] }>()
 
 const { t } = useI18n()
 const languageResources = useBackendI18nStore()
+const { enabled: timelineEnabled } = useTimelinePage()
 
 const SIDER_WIDTH = 160
 const narrowViewport = useMediaQuery('(max-width: 720px)')
@@ -165,6 +168,19 @@ const mainMenuItems = computed(() => /* 按当前语言生成脚本、计划和�
     label: t('core.comp.scheduler'),
     icon: icon('scheduler', ControlOutlined),
   },
+  ...(timelineEnabled.value
+    ? [
+        {
+          key: '/timeline',
+          label: t('core.comp.timeline'),
+          // 现有的外观包没有时间轴图标，借用调度中心的
+          icon: icon(
+            activeAppearance.value?.menuIconUrls?.timeline ? 'timeline' : 'scheduler',
+            FieldTimeOutlined
+          ),
+        },
+      ]
+    : []),
 ])
 
 // 开发环境专用菜单项
