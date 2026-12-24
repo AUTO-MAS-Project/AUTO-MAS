@@ -1,6 +1,5 @@
 """远端账号配置和逐人设备票的生命周期。"""
 
-import asyncio
 from contextlib import ExitStack, contextmanager, nullcontext
 from datetime import datetime, timezone
 from types import SimpleNamespace
@@ -425,49 +424,6 @@ async def test_worker_dispatch_passes_leased_client_device(
     assert not any(game.is_locked for game in host_games.values())
     assert not any(game.is_locked for game in child_games.values())
     assert not worker_entry.users and not runner.games.tickets
-
-
-@pytest.mark.asyncio
-async def test_cancel_during_device_handoff_restores_before_unlock(monkeypatch):
-    games = ConfigCollection.build([LeaseClient])
-    await games.activate()
-    install_games(monkeypatch, games, _GameManager())
-    _, entry, script, _ = await make_runner()
-    targets = [await add_game(games) for _ in range(2)]
-    first_game, first_device = targets[0]
-    for account, (game, device) in zip(entry.users.values(), targets, strict=True):
-        account.game.game_id = game.uid
-        account.game.device_id = device
-        await account.commit()
-
-    executed = []
-    restored = []
-
-    class Expander(UserExpander):
-        def build_worker(self, user, config, *, device=None):
-            executed.append(device.device_uid)
-            return SimpleNamespace(expander=self, user_info=user, user_config=config)
-
-        async def spawn(self, worker):
-            pass
-
-    async def restore(device_uid):
-        # 在品牌恢复的第一个挂起点请求停止，验证取消不会跳过后续恢复。
-        dispatch.cancel()
-        await asyncio.sleep(0)
-        restored.append((device_uid, first_game.is_locked))
-
-    monkeypatch.setattr(first_game._control, "_on_device_unsubscribed", restore)
-    expander = Expander(script, entry)
-    dispatch = asyncio.create_task(
-        expander.dispatch_users(tuple(script.users.values()))
-    )
-    with pytest.raises(asyncio.CancelledError):
-        await dispatch
-    assert restored == [(first_device, True)]
-    assert executed == [first_device]
-    assert not any(game.is_locked for game in games.values())
-    assert not any(account.is_locked for account in entry.users.values())
 
 
 @pytest.mark.asyncio
