@@ -247,6 +247,10 @@ def _scheduled_at(queue: QueueConfig, planned: datetime) -> bool:
     )
 
 
+class _WrongDay(ValueError):
+    """只跑一次的定时已经过了那一天。"""
+
+
 def _check_day(queue: QueueConfig, before: datetime) -> None:
     """定时器认成今天该跑的，其实都是别的日期的，就不受理。
 
@@ -273,7 +277,7 @@ def _check_day(queue: QueueConfig, before: datetime) -> None:
     if rung and not any(rung.values()):
         # 记成处理过了，不然这一分钟里它每秒都要再试一次
         MainTimer._timed_fired.update(rung)
-        raise ValueError("只跑一次的定时已经过了那一天，这次不开")
+        raise _WrongDay("只跑一次的定时已经过了那一天，这次不开")
 
 
 def _written(queue: QueueConfig, kind: str) -> datetime | None:
@@ -458,7 +462,9 @@ class _RunWait:
         from app.core import TaskManager
 
         # 只管定时器正在受理的；这里自己开的早照日期认过了
-        if TaskManager.creating_count and self._writer is not asyncio.current_task():
+        if not TaskManager.creating_count or self._writer is asyncio.current_task():
+            return
+        if any(slot.Info.OnceDate for slot in queue.TimeSet.values()):
             _check_day(queue, before)
 
     async def accepted(self, queue: QueueConfig, *, looped: bool) -> None:
@@ -683,12 +689,17 @@ RunWait = _RunWait()
 async def _accepted(sender: object, event: FieldChangeEvent) -> None:
     """受理一条队列时会写这几个时间。
 
-    日期不对的在这里拦下；除此以外，出错只是少排一次，不能连累正在受理的那条。
+    日期不对的在这里拦下；除此以外，出错只是少核对、少排一次，不能连累正在受理的那条。
     """
     if not isinstance(event.node, QueueConfig):
         return
     if event.field == "LastTimedStart" and isinstance(event.old_value, datetime):
-        RunWait.check_day(event.node, event.old_value)
+        try:
+            RunWait.check_day(event.node, event.old_value)
+        except _WrongDay:
+            raise
+        except Exception as error:
+            logger.opt(exception=True).warning(f"没核对成日期，照定时器的开：{error}")
     try:
         await RunWait.accepted(event.node, looped=event.group == "Cycle")
     except Exception as error:

@@ -3,6 +3,7 @@
 import asyncio
 import time
 from datetime import datetime, timedelta
+from unittest.mock import Mock
 from uuid import UUID
 
 import pytest
@@ -1086,6 +1087,37 @@ async def test_missed_weekly_slot_does_not_vouch_for_a_leftover_one(
         await board.clock.timed_start()
     # 拦一次就够，这一分钟里不再每秒试一遍
     assert not board.manager.task_handler and len(asked) == 1
+
+
+@pytest.mark.parametrize("dated", [False, True])
+async def test_weekly_slot_still_starts_when_the_day_check_breaks(
+    board, monkeypatch, dated
+):
+    """核对日期自己出了错，按星期的照样到点开；没有「只跑一次」的队列连核对都不走。"""
+    now = _this_minute()
+    slots = [{"Info": {"Time": now.isoformat(), "Days": [now.strftime("%A")]}}]
+    if dated:
+        slots.append(_dated(now, now.date() + timedelta(days=3), []))
+    await board.queue(Info={"TimeEnabled": True}, TimeSet=slots)
+    check = Mock(side_effect=AttributeError("改名了"))
+    monkeypatch.setattr(run_wait, "_check_day", check)
+    await board.clock.timed_start()
+    (run,) = board.manager.task_handler.values()
+    assert check.called == dated
+    await board.end(run)
+
+
+async def test_power_still_counts_down_when_our_bookkeeping_breaks(board, monkeypatch):
+    """记结束时自己出了错，任务照常收尾，跑完关机照常倒计时。"""
+    power = core.Power
+    monkeypatch.setattr(power, "set_power", lambda *_: asyncio.sleep(0))
+    broken = Mock(side_effect=RuntimeError("出错"))
+    monkeypatch.setattr(run_watch.RunFollow, "finish", broken)
+    uid, _ = await board.queue(Info={"AfterAccomplish": "Shutdown"})
+    await board.run(uid)
+    assert broken.called
+    await board.until(lambda: power.power_task is not None)
+    await power.cancel_power_task()
 
 
 async def test_leftover_slot_does_not_jump_in_while_the_weekly_one_waits(desktop):

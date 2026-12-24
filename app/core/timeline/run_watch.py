@@ -220,7 +220,11 @@ def _status_changed(sender: object, event: object) -> None:
 
 
 async def _task_ended(sender: object, *, task: TaskItem) -> None:
-    RunWatch.finish(task)
+    """跑完关机的倒计时也听这个信号，这里出错不能挡住它。"""
+    try:
+        RunWatch.finish(task)
+    except Exception as error:
+        logger.opt(exception=True).warning(f"没记下结束：{error}")
     RunWait.task_ended()
 
 
