@@ -493,6 +493,22 @@ describe('循环', () => {
   })
 })
 
+it('每日首次今天启动时跑过、正在跑的，重启以后不再推一遍', async () => {
+  vi.setSystemTime(new Date(2026, 11, 23, 10, 0, 20))
+  const restart = queue('p', [item('b', 'main', 5)], { slots: [slot(20)], power: 'RestartSelf' })
+  mount([queue('q', [item('a', 'main', 5)], { startup: 'DailyFirst' }), restart])
+  expect(drawn()).toEqual(['b plan', 'a plan'])
+  records.value = [record('a', { trigger: 'startup', acceptedAt: iso(9), taskId: 't0' })]
+  await nextTick()
+  expect(drawn()).toEqual(['a done', 'b plan'])
+
+  records.value = []
+  const nodes = [{ id: 'a', status: '运行', start: iso(10, 0, 1) }]
+  mocks.fetchLive.mockResolvedValue({ tasks: [place('t', nodes)], waiting: [] })
+  await push(state('t', nodes, { trigger: 'startup' as never }))
+  expect(drawn()).toEqual(['a running', 'b plan'])
+})
+
 describe('开始和停止', () => {
   const start = async (taskId: string | null) => {
     mocks.startTasks.mockResolvedValue(taskId)

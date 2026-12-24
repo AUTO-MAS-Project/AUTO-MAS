@@ -177,7 +177,7 @@ export function useTimeline(): TimelineContext {
   const rowIds = () => plan.value.lanes.map(lane => lane.id)
 
   // ---- 往后推
-  /** 循环上次几点受理、几点收尾；接在后面的排好了几点开 */
+  /** 循环上次几点受理、几点收尾；启动时上次几点受理；接在后面的排好了几点开 */
   const cycles = computed(() => {
     const { source } = data.saved.value
     const starts = lastCycles(source, clock.value)
@@ -188,6 +188,7 @@ export function useTimeline(): TimelineContext {
     )
     const running = new Set(live.value.map(task => task.taskId))
     const ends: Record<string, number | null> = {}
+    const startups: Record<string, number> = {}
     // 刚受理的那次，配置要晚一点才读回来；没开着循环的不管，再打开是从那一刻数起
     const seen = (queueId: string | null, at: number) => {
       const last = queueId === null ? null : starts[queueId]
@@ -197,14 +198,16 @@ export function useTimeline(): TimelineContext {
     }
     for (const run of past.value) {
       if (!run.queueId) continue
+      if (run.trigger === 'startup') startups[run.queueId] = run.occurrence
       if (run.trigger === 'cycle') seen(run.queueId, run.occurrence)
       else if (!fromFinish.has(run.queueId)) continue
       if (!running.has(run.taskId!)) ends[run.queueId] = run.end
     }
     for (const task of live.value) {
       if (task.trigger === 'cycle') seen(task.queueId, task.accepted)
+      if (task.trigger === 'startup' && task.queueId) startups[task.queueId] = task.accepted
     }
-    return { starts, ends, follows }
+    return { starts, ends, startups, follows }
   })
   /** 倒计时每秒推一次剩几秒，换算成几点执行就不用每秒重推 */
   const fireAt = computed<number | null>(old => {
@@ -225,6 +228,7 @@ export function useTimeline(): TimelineContext {
       tasks: [...live.value],
       lastCycle: cycles.value.starts,
       lastCycleEnd: cycles.value.ends,
+      lastStartup: cycles.value.startups,
       followDue: cycles.value.follows,
       waiting: [...queued.value],
       power: powerCountdown.value

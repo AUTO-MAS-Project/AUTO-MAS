@@ -37,6 +37,7 @@ export const idleLive = (now: Minute): LiveState => ({
   tasks: [],
   lastCycle: {},
   lastCycleEnd: {},
+  lastStartup: {},
   followDue: {},
   waiting: [],
   power: null,

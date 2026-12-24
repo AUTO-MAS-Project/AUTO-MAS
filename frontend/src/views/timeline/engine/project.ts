@@ -132,6 +132,7 @@ function queueState(
   const { id } = queue
   const last = live.lastCycle[id] ?? null
   const next = queue.loop?.next ?? null
+  const started = live.lastStartup[id] ?? null
   return {
     index,
     id,
@@ -153,7 +154,7 @@ function queueState(
     active: 0,
     looping: 0,
     lastEnd: live.lastCycleEnd[id] ?? null,
-    lastStartup: null,
+    lastStartup: started === null ? null : dayOf(started),
     glued: [],
     rest: 0,
     desks: [],

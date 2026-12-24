@@ -148,10 +148,15 @@ describe('重启以后', () => {
     expect(gaps).toEqual([])
   })
 
-  it('每日首次一天只算一回', () => {
-    const { of } = project(plan(ends('RestartSelf'), boot('DailyFirst')), live(NOW), TOMORROW)
-    const startups = of('s').filter(run => run.trigger === 'startup')
-    expect(startups.map(run => run.start)).toEqual([at(21, 21), at(21, 21, 1)])
+  it('每日首次一天只算一回，今天启动时跑过的也算', () => {
+    const startups = (last: number | null) => {
+      const from = live(NOW, { lastStartup: { s: last } })
+      const { of } = project(plan(ends('RestartSelf'), boot('DailyFirst')), from, TOMORROW)
+      return of('s').flatMap(run => (run.trigger === 'startup' ? run.start : []))
+    }
+    expect(startups(null)).toEqual([at(21, 21), at(21, 21, 1)])
+    expect(startups(at(8, 0, -1))).toEqual([at(21, 21), at(21, 21, 1)])
+    expect(startups(at(8))).toEqual([at(21, 21, 1)])
   })
 })
 

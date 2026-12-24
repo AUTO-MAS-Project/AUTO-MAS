@@ -308,6 +308,8 @@ export interface LiveState {
   lastCycle: Record<string, Minute | null>
   /** 循环上一轮收尾的时刻，键是队列 id，只用来画线 */
   lastCycleEnd: Record<string, Minute | null>
+  /** 软件启动时上次受理的时刻，键是队列 id；「每日首次」今天跑过就不再跑 */
+  lastStartup: Record<string, Minute | null>
   /** 接在后面的，前一条已经跑完、排好了几点开，键是队列 id */
   followDue: Record<string, Minute | null>
   waiting: LiveWaiting[]
