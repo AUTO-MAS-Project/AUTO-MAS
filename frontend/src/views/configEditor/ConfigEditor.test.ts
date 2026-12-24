@@ -117,6 +117,7 @@ beforeEach(() => {
   vi.spyOn(GetService, 'getTaskFinishedSnapshotApiDispatchFinishedSnapshotGet').mockResolvedValue({
     tasks: [],
   })
+  vi.spyOn(message, 'info').mockImplementation(vi.fn())
   vi.spyOn(message, 'success').mockImplementation(vi.fn())
   vi.spyOn(message, 'warning').mockImplementation(vi.fn())
   vi.spyOn(message, 'error').mockImplementation(vi.fn())
@@ -2820,6 +2821,8 @@ describe('Demo15 配置编辑器', () => {
             tasks: { 0: { uid: 's', children: { 0: { uid: owner } } } },
           })
         )
+        expect(message.success).not.toHaveBeenCalled()
+        expect(message.info).toHaveBeenCalledExactlyOnceWith('core.plan.universal.sessionOpening')
         client.setQueryData(
           [
             'script-config-lock',

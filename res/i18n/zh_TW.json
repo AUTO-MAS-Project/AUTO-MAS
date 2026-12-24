@@ -1376,7 +1376,7 @@
   "core.plan.universal.saveFailed": "儲存配置失敗",
   "core.plan.universal.script": "所屬託管指令碼",
   "core.plan.universal.scriptHint": "選擇具體託管指令碼後，其下帳號均可選用此計劃。當前只支援通用指令碼。",
-  "core.plan.universal.sessionOpened": "指令碼配置介面已開啟",
+  "core.plan.universal.sessionOpening": "正在開啟指令碼配置介面",
   "core.plan.universal.sessionRunning": "正在配置：{day}。請在指令碼中完成修改，再點選「儲存並結束」。",
   "core.plan.universal.sessionSaved": "配置已儲存",
   "core.plan.universal.sessionTimeoutWarn": "30 秒後自動儲存並結束配置",

@@ -1376,7 +1376,7 @@
   "core.plan.universal.saveFailed": "Kunde inte spara konfigurationen",
   "core.plan.universal.script": "Hanterat skript",
   "core.plan.universal.scriptHint": "Konton under detta hanterade manus kan välja denna plan. Endast allmänna skript stöds.",
-  "core.plan.universal.sessionOpened": "Skriptkonfigurationsfönstret är öppet",
+  "core.plan.universal.sessionOpening": "Skriptkonfigurationsfönstret öppnas",
   "core.plan.universal.sessionRunning": "Konfigurera: {day}. Avsluta redigering i manuset, klicka sedan på Spara och avsluta.",
   "core.plan.universal.sessionSaved": "Konfiguration sparad",
   "core.plan.universal.sessionTimeoutWarn": "Konfigurationen sparas och stängs på 30 sekunder",

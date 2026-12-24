@@ -1376,7 +1376,7 @@
   "core.plan.universal.saveFailed": "Die Konfiguration kann nicht gespeichert werden",
   "core.plan.universal.script": "Verwaltete Schrift",
   "core.plan.universal.scriptHint": "Konten unter diesem verwalteten Skript können diesen Plan auswählen. Es werden nur General-Skripte unterstützt.",
-  "core.plan.universal.sessionOpened": "Das Skript-Konfigurationsfenster ist geöffnet",
+  "core.plan.universal.sessionOpening": "Das Skript-Konfigurationsfenster wird geöffnet",
   "core.plan.universal.sessionRunning": "Konfigurieren: {day}. Beenden Sie die Bearbeitung im Skript, klicken Sie dann auf Speichern und beenden.",
   "core.plan.universal.sessionSaved": "Konfiguration gespeichert",
   "core.plan.universal.sessionTimeoutWarn": "Die Konfiguration wird in 30 Sekunden gespeichert und geschlossen",
