@@ -342,6 +342,20 @@ class _RunWait:
             None,
         )
 
+    async def let_go(self, queue: QueueConfig) -> None:
+        """排着队的循环停用、关掉了，和取消一样从现在数；调用方已在事务里。
+
+        接手时推后的下次不是用户定的，留着的话，再启用就定在那一刻。
+        """
+        waiting = self._waiting.get(str(queue.uid))
+        if (
+            waiting is not None
+            and waiting.kind == "cycle"
+            and waiting.held == queue.Cycle.NextRunAtOverride
+        ):
+            queue.advance_cycle_timer()
+            await queue.commit()
+
     def task_ended(self) -> None:
         self._changed.set()
 

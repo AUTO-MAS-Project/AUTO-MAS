@@ -254,6 +254,8 @@ async def _edited(sender: object, event: FieldChangeEvent) -> None:
                 # 停用时三种触发都关着；哪一种又打开了，就不算停用了
                 info.PausedTriggers = None
                 await queue.commit()
+            if event.field == "CycleEnabled" and not info.CycleEnabled:
+                await RunWait.let_go(queue)
             await RunFollow.edited(queue, event)
     except Exception as error:
         logger.opt(exception=True).warning(f"没跟着改好循环：{error}")

@@ -828,6 +828,27 @@ async def test_short_loop_counts_from_now_when_its_wait_is_canceled(
     assert _near(queue.Cycle.NextRunAt, 3) or _near(queue.Cycle.NextRunAt, 2)
 
 
+@pytest.mark.parametrize("anchor", ["start", "finish"])
+async def test_loop_paused_while_waiting_does_not_keep_the_pushed_back_next(
+    desktop, on_the_minute, anchor
+):
+    """排着时停用：接手时推后的下次不留着，不然再启用就定在十分钟后。"""
+    board = desktop
+    running, loop, queue = await _waiting_loop(board, 60)
+    queue.Cycle.IntervalAnchor = anchor
+    await queue.commit()
+    assert _near(queue.Cycle.NextRunAtOverride, 10)
+    paused = {"CycleEnabled": False, "PausedTriggers": ["Cycle"]}
+    await Config.update_queue(str(loop), {"Info": paused})
+    # 页面存完马上读回来，再启用时照着读到的写
+    assert queue.Cycle.NextRunAtOverride is None
+    await board.wait.check()
+    assert not board.wait.claimed(str(loop))
+    await board.end(running)
+    await asyncio.sleep(0.05)
+    assert _near(queue.Cycle.NextRunAt, 60) or _near(queue.Cycle.NextRunAt, 59)
+
+
 async def test_waiting_loop_whose_next_has_passed_is_not_opened_on_top(
     desktop, on_the_minute
 ):
