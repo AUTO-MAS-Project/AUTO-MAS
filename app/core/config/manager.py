@@ -1350,7 +1350,7 @@ class AppConfig:
                 await queue.commit()
             if queue.Info.CycleEnabled and not was_cycle_enabled:
                 # 首次启用从当前时刻起算，首个触发等一个完整间隔，不等启动/保存后的下一次轮询。
-                # 同一请求显式给出的手动时间优先于重置；只有省略才代表接受自动推算。
+                # 同一请求显式给出的手动时间优先于重置，已经过了的除外；省略代表接受自动推算。
                 override = (
                     patch.Cycle.NextRunAtOverride
                     if "NextRunAtOverride" in patch.Cycle.model_fields_set

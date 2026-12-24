@@ -2,12 +2,14 @@
 
 import asyncio
 from datetime import datetime, timedelta
+from uuid import UUID
 
 import pytest
 import pytest_asyncio
 
 import app.core as core
 import app.core.timeline.run_follow as run_follow
+import app.core.timeline.run_wait as run_wait
 import app.core.timeline.run_watch as run_watch
 from app.config import config_manager
 from app.core import Config, timer
@@ -17,7 +19,7 @@ from app.core.timeline.run_follow import _RunFollow
 from app.core.timeline.run_wait import _RunWait
 from app.models.config import GeneralConfig, GeneralUserConfig
 from app.models.schema import TaskSelectionNode
-from app.models.task import TaskMode, TaskTriggerReason
+from app.models.task import TaskItem, TaskMode, TaskTriggerReason
 from app.task.script_expander import ScriptExpander
 from app.utils.contracts.power import PowerSignal
 from tests.support.scheduler import scheduler as scheduler
@@ -64,6 +66,7 @@ async def board(scheduler, isolated_app_paths, monkeypatch):
     monkeypatch.setattr(run_follow, "RunFollow", follow)
     monkeypatch.setattr(run_follow, "_GLANCE", 0.01, raising=False)
     host = Board(manager, sid)
+    monkeypatch.setattr("app.core.MainTimer", host.clock)
 
     async def run_script(self, script):
         await script.set_state(status="运行")
@@ -224,8 +227,8 @@ async def desktop(board, isolated_app_paths, monkeypatch):
     monkeypatch.setattr(ScriptExpander, "_run_script", run_script)
     monkeypatch.setattr(isolated_app_paths.setting.Timeline, "Enabled", True)
     board.wait = _RunWait()
-    monkeypatch.setattr(run_watch, "RunWait", board.wait)
-    monkeypatch.setattr(run_follow, "RunWait", board.wait)
+    for module in (run_wait, run_watch, run_follow):
+        monkeypatch.setattr(module, "RunWait", board.wait)
     return board
 
 
@@ -436,6 +439,234 @@ async def test_waiting_survives_a_restart(desktop, on_the_minute, monkeypatch):
     await queue.commit()
     await board.wait._resume()
     assert not board.wait.claimed(str(second)) and queue.Data.WaitingSeenAt is None
+
+
+async def test_restart_finds_the_slot_of_that_day(desktop, on_the_minute):
+    """同一钟点排了两天：重开后认的是今天那个，不会认成别的星期、把这一次丢掉。"""
+    board, today = desktop, _this_minute()
+    first, _ = await _on(board, board.first)
+    days = [today + timedelta(days=1), today]
+    second, _ = await _on(
+        board,
+        board.second,
+        Info={"TimeEnabled": True},
+        TimeSet=[
+            {"Info": {"Time": today.isoformat(), "Days": [day.strftime("%A")]}}
+            for day in days
+        ],
+    )
+    running = await board.manager.start(TaskMode.AUTO_PROXY, {0: {"uid": str(first)}})
+    await board.until(lambda: board.started == ["原神"])
+    await _tick(board)
+    assert list(board.wait.waiting) == [str(second)]
+
+    again = _RunWait()
+    await again._resume()
+    await again.check()
+    assert list(again.waiting) == [str(second)]
+    await board.end(board.manager.task_handler[running])
+
+
+async def _late(board, kind):
+    """两个都在前台、两分钟前就该跑的，定时器那以后还没看过。"""
+    planned = _this_minute() - timedelta(minutes=2)
+    board.clock._timed_cursor = planned - timedelta(minutes=5)
+    queues = []
+    for script in (board.first, board.second):
+        if kind == "timed":
+            uid, _ = await _on(board, script, planned)
+        else:
+            uid, queue = await _on(
+                board,
+                script,
+                Info={"CycleEnabled": True},
+                Cycle={"IntervalMinutes": 60},
+            )
+            queue.Cycle.NextRunAtOverride = planned
+            await queue.commit()
+        queues.append(str(uid))
+    return planned, queues
+
+
+@pytest.mark.parametrize("kind", ["timed", "cycle"])
+@pytest.mark.parametrize("timer_first", [False, True])
+async def test_late_ones_still_run_one_by_one(desktop, kind, timer_first):
+    """电脑睡过了点再醒，旁边和定时器谁先看都一样：同一个桌面上一个一个来，各跑一次。"""
+    board = desktop
+    planned, queues = await _late(board, kind)
+    looks = [board.wait.check, board.clock.timed_start]
+    for look in reversed(looks) if timer_first else looks:
+        await look()
+    await board.until(lambda: len(board.started) == 1)
+    (run,) = board.manager.task_handler.values()
+    (waiting,) = board.wait.waiting.values()
+    assert {run.target_id, waiting.queue_id} == set(queues)
+    assert waiting.planned == planned
+
+    await board.end(run)
+    await _tick(board)
+    await board.until(lambda: len(board.started) == 2)
+    await board.end(*board.manager.task_handler.values())
+    await _tick(board)
+    assert sorted(board.started) == ["原神", "绝区零"]
+    assert not board.manager.task_handler and not board.wait.waiting
+
+
+@pytest.mark.parametrize("timer_first", [False, True])
+async def test_late_timed_and_cycle_of_one_queue_run_once(desktop, timer_first):
+    """睡过点，同一条队列的定时和循环都该跑了：并成一次，循环从现在重新数。"""
+    board = desktop
+    planned, (first, _) = await _late(board, "timed")
+    loop = Config.QueueConfig[UUID(first)]
+    await Config.update_queue(first, {"Info": {"CycleEnabled": True}})
+    loop.Cycle.NextRunAtOverride = planned
+    await loop.commit()
+    looks = [board.wait.check, board.clock.timed_start]
+    for look in reversed(looks) if timer_first else looks:
+        await look()
+    await board.until(lambda: len(board.started) == 1)
+    for _ in range(2):
+        await board.end(*board.manager.task_handler.values())
+        await _tick(board)
+        await board.until(lambda: len(board.started) == 2)
+    assert sorted(board.started) == ["原神", "绝区零"]
+    assert loop.Cycle.NextRunAt > datetime.now().astimezone() + timedelta(minutes=400)
+    await board.until(lambda: not board.manager.task_handler)
+
+
+async def test_late_slots_of_one_queue_count_as_one(desktop):
+    """同一条队列睡过了两个点：只跑一次，也不会一个排着、一个直接开。"""
+    board = desktop
+    now = _this_minute()
+    board.clock._timed_cursor = now - timedelta(minutes=9)
+    early, late = now - timedelta(minutes=6), now - timedelta(minutes=2)
+    slots = [
+        {"Info": {"Time": one.isoformat(), "Days": [one.strftime("%A")]}}
+        for one in (early, late)
+    ]
+    await _on(board, board.first, early)
+    await _on(board, board.second, Info={"TimeEnabled": True}, TimeSet=slots)
+    for look in (board.wait.check, board.clock.timed_start):
+        await look()
+    await board.until(lambda: len(board.started) == 1)
+    assert len(board.manager.task_handler) == 1 and len(board.wait.waiting) == 1
+    await board.end(*board.manager.task_handler.values())
+    await _tick(board)
+    await board.until(lambda: len(board.started) == 2)
+    await board.end(*board.manager.task_handler.values())
+    await _tick(board)
+    assert sorted(board.started) == ["原神", "绝区零"]
+
+
+async def test_loop_overdue_when_the_software_opens_runs_once(desktop):
+    """启动时运行、循环也早该跑了的一条：打开软件只开一轮。"""
+    board = desktop
+    _, queue = await _on(
+        board,
+        board.first,
+        Info={"StartUpMode": "Always", "CycleEnabled": True},
+        Cycle={"IntervalMinutes": 60},
+    )
+    queue.Cycle.NextRunAtOverride = _this_minute() - timedelta(hours=3)
+    await queue.commit()
+    await board.wait.check()
+    await board.clock.timed_start(startup=True)
+    (run,) = board.manager.task_handler.values()
+    assert run.task_info.info.trigger == TaskTriggerReason.STARTUP
+    assert _near(queue.Cycle.NextRunAt, 60) or _near(queue.Cycle.NextRunAt, 59)
+    await board.until(lambda: board.started == ["原神"])
+    await board.end(run)
+
+
+async def test_taking_over_while_the_timer_is_still_accepting(desktop, monkeypatch):
+    """进会话的要先问插件，受理到一半会停下来等；旁边这时来看，也还是一个一个来、各跑一次。"""
+    board = desktop
+    await _late(board, "timed")
+    activate = TaskItem.activate
+
+    async def slow(self, **kwargs):
+        await asyncio.sleep(0.05)
+        await activate(self, **kwargs)
+
+    monkeypatch.setattr(TaskItem, "activate", slow)
+    accepting = asyncio.create_task(board.clock.timed_start())
+    await asyncio.sleep(0.01)
+    await board.wait.check()
+    await accepting
+    for count in (1, 2):
+        await board.until(lambda n=count: len(board.started) == n)
+        assert len(board.manager.task_handler) == 1
+        await board.end(*board.manager.task_handler.values())
+        await _tick(board)
+    assert sorted(board.started) == ["原神", "绝区零"]
+    assert not board.manager.task_handler and not board.wait.waiting
+
+
+@pytest.mark.parametrize("timer_first", [False, True])
+async def test_moving_a_waiting_loop_to_now_keeps_it_waiting(
+    desktop, on_the_minute, timer_first
+):
+    board = desktop
+    first, _ = await _on(board, board.first)
+    loop, queue = await _on(
+        board, board.second, Info={"CycleEnabled": True}, Cycle={"IntervalMinutes": 60}
+    )
+    queue.Cycle.NextRunAtOverride = _this_minute()
+    await queue.commit()
+    running = await board.manager.start(TaskMode.AUTO_PROXY, {0: {"uid": str(first)}})
+    await board.until(lambda: board.started == ["原神"])
+    await _tick(board)
+    assert list(board.wait.waiting) == [str(loop)]
+
+    # 排着的时候用户在时间轴上把下次挪到现在：还是这一次，谁先看都不插队
+    moved = {"Cycle": {"NextRunAtOverride": _this_minute()}}
+    await apply_queue_writes([{"op": "update", "queueId": loop, "queue": moved}])
+    looks = [board.wait.check, board.clock.timed_start]
+    for look in reversed(looks) if timer_first else looks:
+        await look()
+    assert list(board.wait.waiting) == [str(loop)] and board.started == ["原神"]
+    # 软件这时没了，重开后最多晚十分钟接上，不用再等一个间隔
+    assert _near(queue.Cycle.NextRunAt, 10) or _near(queue.Cycle.NextRunAt, 9)
+    await board.end(board.manager.task_handler[running])
+    await _tick(board)
+    await board.until(lambda: board.started == ["原神", "绝区零"])
+    await board.end(*board.manager.task_handler.values())
+
+
+async def test_loop_the_timer_already_took_is_not_run_again(
+    desktop, on_the_minute, monkeypatch
+):
+    """旧页面把排着的循环挪到现在，定时器先受理了、还没受理完：排着的那次就算它的，不再跑一遍。"""
+    board = desktop
+    first, _ = await _on(board, board.first)
+    loop, queue = await _on(
+        board, board.second, Info={"CycleEnabled": True}, Cycle={"IntervalMinutes": 60}
+    )
+    queue.Cycle.NextRunAtOverride = _this_minute()
+    await queue.commit()
+    await board.manager.start(TaskMode.AUTO_PROXY, {0: {"uid": str(first)}})
+    await board.until(lambda: board.started == ["原神"])
+    await _tick(board)
+    assert list(board.wait.waiting) == [str(loop)]
+
+    activate = TaskItem.activate
+
+    async def slow(self, **kwargs):
+        await asyncio.sleep(0.05)
+        await activate(self, **kwargs)
+
+    monkeypatch.setattr(TaskItem, "activate", slow)
+    moved = {"Cycle": {"NextRunAtOverride": _this_minute().isoformat()}}
+    await Config.update_queue(str(loop), moved)
+    accepting = asyncio.create_task(board.clock.timed_start())
+    await asyncio.sleep(0.01)
+    await board.wait.check()
+    await accepting
+    board.release.set()
+    await board.until(lambda: not board.manager.task_handler)
+    await _tick(board)
+    await board.until(lambda: not board.manager.task_handler)
+    assert board.started.count("绝区零") == 1 and not board.wait.waiting
 
 
 async def test_due_again_while_waiting_is_the_same_wait(desktop, on_the_minute):
@@ -652,17 +883,38 @@ async def test_once_slots_skip_the_same_weekday_before_their_date(
         await board.end(*board.manager.task_handler.values())
 
 
-async def test_interval_from_the_end_after_a_restart(board, monkeypatch):
+@pytest.mark.parametrize("restarted", [False, True])
+async def test_interval_from_the_end_replaces_the_next_set_before(
+    board, monkeypatch, restarted
+):
+    """开跑以前定下的下次，不管谁定的、有没有重开过软件，跑完都重新数；跑着时又改的才留着。"""
     uid, queue = await board.queue(
         Info={"CycleEnabled": True},
         Cycle={"IntervalMinutes": 3, "IntervalAnchor": "finish"},
     )
-    queue.Cycle.NextRunAtOverride = _this_minute() + timedelta(hours=5)
-    await queue.commit()
-    # 重开过：不记得这个下次是自己写的
-    monkeypatch.setattr(run_watch, "RunFollow", _RunFollow())
     await board.run(uid)
     await board.until(lambda: _near(queue.Cycle.NextRunAt, 3))
+    if restarted:
+        monkeypatch.setattr(run_watch, "RunFollow", _RunFollow())
+
+    async def choose(hours):
+        planned = _this_minute() + timedelta(hours=hours)
+        cycle = {"NextRunAtOverride": planned.isoformat()}
+        await Config.update_queue(str(uid), {"Cycle": cycle})
+        return planned
+
+    await choose(5)
+    task = await board.manager.start(TaskMode.AUTO_PROXY, {0: {"uid": str(uid)}})
+    await board.end(board.manager.task_handler[task])
+    await board.until(lambda: _near(queue.Cycle.NextRunAt, 3))
+
+    task = await board.manager.start(TaskMode.AUTO_PROXY, {0: {"uid": str(uid)}})
+    run = board.manager.task_handler[task]
+    await board.until(lambda: run.task_info.info.status == "running")
+    planned = await choose(7)
+    await board.end(run)
+    await asyncio.sleep(0.05)
+    assert queue.Cycle.NextRunAt == planned
 
 
 async def test_running_only_the_one_behind_keeps_the_next_the_user_chose(desktop):

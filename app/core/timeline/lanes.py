@@ -1,4 +1,4 @@
-"""时间轴的行：一行是一个能跑任务的地方。只用来画，不影响怎么调度。
+"""时间轴的行：一行是一个能跑任务的地方。画在哪、排队时谁和谁占同一个桌面，都从这里认。
 
 行标识：
 
@@ -150,8 +150,12 @@ def takes_turns(entry: ScriptConfigType) -> bool:
     """它的模拟器软件或游戏没开「允许并行托管」：这样的不管在哪一行，全都一个个来。"""
     from app.core import Config
 
-    # 没选设备的运行时不订阅，也就不用等
-    if not isinstance(entry, GameBindingOwner) or entry.game.device_id == "-":
+    # 不用游戏、没选设备的，运行时不订阅，也就不用等
+    if (
+        not isinstance(entry, GameBindingOwner)
+        or entry._ui_visibility("game", "game_id") == UiVisibility.HIDE
+        or entry.game.device_id == "-"
+    ):
         return False
     target = Config.GameConfig.get(entry.game.game_id)
     return target is not None and not target.info.concurrent_execution

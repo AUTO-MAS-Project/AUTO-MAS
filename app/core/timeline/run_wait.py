@@ -3,8 +3,10 @@
 Windows 桌面和每个会话同一时间只适合跑一个；模拟器本来就会自己等，后台不用等，都不归这里管。
 排着的有四种：
 
-- 定时、循环：到点前几秒看一眼，要等的才接手。定时的先把「上次定时受理」写成这个点，
-  循环的把下次往后推，定时器就不会再开。没开时间轴的不接手，和以前一样；
+- 定时、循环：到点前几秒看一眼，要等的才接手。电脑睡过了点、一时卡住没赶上的，
+  定时器每受理一条，就趁它还没看下一条，把同一个桌面的接过来。
+  定时的先把「上次定时受理」写成这个点，循环的把下次往后推，定时器就不会再开。
+  没开时间轴的不接手，和以前一样；
 - 紧接在别的队列后面的（隔 0 分钟）：前一条跑完马上排进来，算作同一串，别的插不进中间；
 - 在时间轴上点「开始」的。
 
@@ -16,15 +18,18 @@ from __future__ import annotations
 import asyncio
 import os
 from collections.abc import Iterator, Mapping
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timedelta
-from typing import TYPE_CHECKING, Literal
+from typing import Literal
 from uuid import UUID, uuid4
 
-from app.config import config_manager
+from app.config import FieldChangeEvent, config_manager
 from app.core import Config, Startup
 from app.core.change_drain import ChangeGate
 from app.core.timeline.lanes import item_lane, lane_kind, script_lane
+from app.core.timer import TIMED_START_GRACE
+from app.models.config import QueueConfig, TimeSet
 from app.models.schema import TaskSelectionNode
 from app.models.task import TaskItem, TaskMode, TaskTriggerReason
 from app.utils import get_logger
@@ -34,16 +39,14 @@ from app.utils.remote_origin import (
     remote_restart_unavailable,
 )
 
-if TYPE_CHECKING:
-    from app.models.config import QueueConfig
-
 logger = get_logger("排在后面等")
 
 # 定时器一秒看一次，提前这么久接手才赶得上
 _LEAD = timedelta(seconds=5)
-# 等着的循环下次至少在这么久以后；软件中途没了，重新打开时最多晚这么久接上。
-# 等着的定时重开后隔得不比这久就接着等，再久就算错过，和定时器补跑的时限一样
+# 等着的循环把下次写成这么久以后，剩不到一半再往后推；软件中途没了，重开时最多晚这么久接上
 _AHEAD = timedelta(minutes=10)
+# 等着的定时也隔一半存一次盘；重开时离上次存盘不超过这么久的接着等，再久就算错过
+_RESUME_WITHIN = _AHEAD * 1.5
 
 _TRIGGERS = {
     "timed": TaskTriggerReason.TIMED,
@@ -60,9 +63,8 @@ class Waiting:
     tasks: Mapping[int, TaskSelectionNode]
     # 手动点的只跑选中的那些，不一定是一条队列
     queue_id: str | None = None
-    # 等着的是哪个定时
-    slot: UUID | None = None
-    # 替循环写进去的下次；和现在的不一样，就是用户自己改过
+    # 接手时写进队列的时间，定时是「上次受理」，循环是「下次」；
+    # 和现在的不一样，就是用户改过，或者定时器已经替它开了
     held: datetime | None = None
     # 上次把「还在等」存盘的时刻
     seen: datetime | None = None
@@ -181,27 +183,58 @@ def _busy_lanes(day: str) -> set[str]:
     return lanes
 
 
+def _rings(slot: TimeSet, planned: datetime) -> bool:
+    """这个定时那一刻响不响；同一钟点、别的星期的不算。"""
+    return (
+        slot.Info.Enabled
+        and slot.Info.Time.time() == planned.replace(tzinfo=None).time()
+        and planned.strftime("%A") in slot.Info.Days
+        and slot.Info.OnceDate in (None, planned.date())
+    )
+
+
 def _due(uid: str, queue: QueueConfig, now: datetime) -> Iterator[Waiting]:
-    """马上到点的定时和循环。"""
+    """马上到点的定时和循环；已经过了点、定时器还没看过的也算。"""
+    from app.core import MainTimer
+
     tasks = {0: TaskSelectionNode(uid=uid)}
     if queue.Info.TimeEnabled:
-        last = queue.Data.LastTimedStart.replace(tzinfo=None)
-        wall = (now + _LEAD).replace(tzinfo=None)
-        for slot_id, slot in queue.TimeSet.items():
-            planned = datetime.combine(wall.date(), slot.Info.Time.time())
-            if (
-                slot.Info.Enabled
-                and planned.strftime("%A") in slot.Info.Days
-                # 只管马上到的；睡过头要补跑的由定时器自己来
-                and wall - _LEAD - timedelta(seconds=1) < planned <= wall
-                and planned > last
-            ):
-                yield Waiting("timed", planned.astimezone(), tasks, uid, slot=slot_id)
-                break
+        wall, until = now.replace(tzinfo=None), (now + _LEAD).replace(tzinfo=None)
+        minute = wall.replace(second=0, microsecond=0) - timedelta(microseconds=1)
+        seen = MainTimer.ensure_timed_cursor(now).replace(tzinfo=None)
+        # 和定时器认的一样：这一分钟里才设好的也算，晚太多的不补
+        after = max(
+            min(seen, minute),
+            wall - TIMED_START_GRACE,
+            queue.Data.LastTimedStart.replace(tzinfo=None),
+        )
+        due = []
+        for slot in queue.TimeSet.values():
+            planned = datetime.combine(until.date(), slot.Info.Time.time())
+            if planned > until:
+                planned -= timedelta(days=1)
+            if planned > after and _rings(slot, planned):
+                due.append(planned)
+        if due:
+            # 几个点都过了也只跑一次，按最晚的算，前面的一起算跑过
+            yield Waiting("timed", max(due).astimezone(), tasks, uid)
     if queue.Info.CycleEnabled:
         cycle = queue.Cycle.NextRunAt
         if cycle is not None and cycle <= now + _LEAD:
             yield Waiting("cycle", cycle, tasks, uid)
+
+
+def _scheduled_at(queue: QueueConfig, planned: datetime) -> bool:
+    return queue.Info.TimeEnabled and any(
+        _rings(slot, planned) for slot in queue.TimeSet.values()
+    )
+
+
+def _written(queue: QueueConfig, kind: str) -> datetime | None:
+    """接手定时、循环时写的是哪个时间。"""
+    if kind == "timed":
+        return queue.Data.LastTimedStart
+    return queue.Cycle.NextRunAtOverride
 
 
 def _still_wanted(waiting: Waiting) -> bool:
@@ -211,29 +244,17 @@ def _still_wanted(waiting: Waiting) -> bool:
     queue = Config.QueueConfig.get(waiting.queue_id)
     if queue is None:
         return False
-    match waiting.kind:
-        case "cycle":
-            return (
-                queue.Info.CycleEnabled
-                and queue.Cycle.NextRunAtOverride == waiting.held
-            )
-        case "follow":
-            return (
-                queue.Info.FollowQueueId is not None
-                and queue.Info.FollowMinutes == 0
-                and queue.Info.PausedTriggers is None
-            )
-        case "timed":
-            slot = queue.TimeSet.get(waiting.slot) if waiting.slot else None
-            return (
-                queue.Info.TimeEnabled
-                and slot is not None
-                and slot.Info.Enabled
-                and slot.Info.Time.time() == waiting.planned.replace(tzinfo=None).time()
-                and waiting.planned.strftime("%A") in slot.Info.Days
-                and slot.Info.OnceDate in (None, waiting.planned.date())
-            )
-    return True
+    if waiting.kind == "follow":
+        return (
+            queue.Info.FollowQueueId is not None
+            and queue.Info.FollowMinutes == 0
+            and queue.Info.PausedTriggers is None
+        )
+    if _written(queue, waiting.kind) != waiting.held:
+        return False
+    if waiting.kind == "timed":
+        return _scheduled_at(queue, waiting.planned)
+    return queue.Info.CycleEnabled
 
 
 class _RunWait:
@@ -242,8 +263,10 @@ class _RunWait:
         self._waiting: dict[str, Waiting] = {}
         self._task: asyncio.Task[None] | None = None
         self._changed = asyncio.Event()
-        # 看桌面空不空到受理完是一口气，中间不能插进别的
+        # 从看桌面空不空到受理完，这里的几个入口互相插不进来；定时器和别处直接开的拦不住
         self._turn = asyncio.Lock()
+        # 正在这里写队列的那个协程：写的时候也会收到受理通知，不用再接一遍
+        self._writer: asyncio.Task[object] | None = None
 
     @property
     def waiting(self) -> dict[str, Waiting]:
@@ -307,7 +330,7 @@ class _RunWait:
         return None
 
     async def cancel(self, waiting_id: str) -> bool:
-        """这次不等了；排好的时间不变。"""
+        """这次不等了：按星期的定时不变，只跑一次的随后删掉，循环从现在重新数。"""
         async with self._turn:
             if waiting_id not in self._waiting:
                 return False
@@ -340,7 +363,7 @@ class _RunWait:
 
         now = datetime.now().astimezone()
         if not ChangeGate.accepting:
-            # 正等着更新、重启：不开新的，但要记着还在等，重开才接得上
+            # 正等着更新、重启：不开新的，但定时、循环要记着还在等，重开才接得上
             for waiting in self._waiting.values():
                 if _still_wanted(waiting):
                     await self._keep(waiting, now)
@@ -350,23 +373,66 @@ class _RunWait:
             for uid in list(self._waiting):
                 await self._drop(uid, now)
             return
+        if self._takes_over():
+            await self._claim(now)
+        await self._release(now)
+
+    @staticmethod
+    def _takes_over() -> bool:
         # 开发后端默认不让队列自己跑，这里跟着定时器来
         paused = (
             os.getenv("AUTO_MAS_BACKEND_REPO")
             and os.getenv("AUTO_MAS_DEVELOPER_AUTOMATION") != "1"
         )
-        if Config.setting.Timeline.Enabled and not paused:
-            await self._claim(now)
-        await self._release(now)
+        return Config.setting.Timeline.Enabled and not paused
 
-    async def _claim(self, now: datetime) -> None:
+    async def accepted(self, queue: QueueConfig, *, looped: bool) -> None:
+        """定时器一口气把到点的全开了：它刚受理一条，趁还没看下一条，先接过来。
+
+        已经在受理的事务里了，别处要写也得等，所以不用再拿 ``_turn``。
+        """
+        from app.core import TaskManager
+
+        # 自己写的、只是改设置碰到这几个时间的，都不用
+        if (
+            not self._takes_over()
+            or not TaskManager.creating_count
+            or self._writer is asyncio.current_task()
+        ):
+            return
+        now = datetime.now().astimezone()
+        async with config_manager.transaction(new_boundary=True):
+            if not looped:
+                # 它自己别的触发也到点了：并成一次，不接着再开一个
+                for again in _due(str(queue.uid), queue, now):
+                    await self._merge(queue, again, now)
+            await self._claim(now, queue)
+
+    async def look(self) -> None:
+        """刚改成马上就到点的，要排队的在同一个事务里接过来，不给定时器先开的机会。"""
+        if self._takes_over() and ChangeGate.accepting:
+            await self._claim(datetime.now().astimezone())
+
+    @contextmanager
+    def _writing(self) -> Iterator[None]:
+        before, self._writer = self._writer, asyncio.current_task()
+        try:
+            yield
+        finally:
+            self._writer = before
+
+    async def _claim(self, now: datetime, accepted: QueueConfig | None = None) -> None:
+        """``accepted`` 是刚受理、还没登记成任务的那一条，它要用的桌面也算占着。"""
         day = now.strftime("%A")
         busy = _busy_lanes(day)
+        if accepted is not None:
+            busy |= _queue_lanes(accepted, day) | _chain_lanes(str(accepted.uid), day)
         for waiting in self._waiting.values():
             busy |= _lanes_of(waiting.tasks, day)
         due = [
             (waiting, _queue_lanes(queue, day))
             for uid, queue in Config.QueueConfig.items()
+            if accepted is None or uid != accepted.uid
             for waiting in _due(str(uid), queue, now)
         ]
         for waiting, lanes in due:
@@ -385,26 +451,38 @@ class _RunWait:
             if not lanes & busy.union(*others):
                 continue
             async with config_manager.transaction():
+                # 等着写的这一会儿，定时器可能已经把它开了
+                if waiting not in _due(uid, queue, now):
+                    continue
                 if waiting.kind == "timed":
                     queue.Data.LastTimedStart = waiting.planned
                     queue.Data.WaitingSeenAt = waiting.seen = now
                 else:
                     queue.Cycle.NextRunAtOverride = now + _AHEAD
-                await queue.commit()
-            waiting.held = queue.Cycle.NextRunAtOverride
+                with self._writing():
+                    await queue.commit()
+                waiting.held = _written(queue, waiting.kind)
             self._waiting[uid] = waiting
 
-    @staticmethod
-    async def _merge(queue: QueueConfig, again: Waiting, now: datetime) -> None:
+    async def _merge(self, queue: QueueConfig, again: Waiting, now: datetime) -> None:
         """已经在排队时又到点，并成一次，不让定时器另开一个。"""
         async with config_manager.transaction():
+            if again not in _due(str(queue.uid), queue, now):
+                return
+            waiting = self._waiting.get(str(queue.uid))
             if again.kind == "timed":
                 queue.Data.LastTimedStart = again.planned
+            elif waiting is not None and waiting.kind == "cycle":
+                # 下次本来推到了后面，是用户又挪到了现在：还是这一次，接着等
+                queue.Cycle.NextRunAtOverride = now + _AHEAD
             elif queue.Info.FollowQueueId is not None:
                 queue.Info.CycleEnabled = False
             else:
                 queue.advance_cycle_timer(max(now, again.planned))
-            await queue.commit()
+            with self._writing():
+                await queue.commit()
+            if waiting is not None and waiting.kind == again.kind:
+                waiting.held = _written(queue, waiting.kind)
 
     async def _release(self, now: datetime) -> None:
         from app.core import TaskManager
@@ -430,7 +508,7 @@ class _RunWait:
             await self._keep(waiting, now)
 
     async def _keep(self, waiting: Waiting, now: datetime) -> None:
-        """隔一阵存一次，软件中途没了，重开时才知道它还在等。"""
+        """定时和循环隔一阵存一次，软件中途没了，重开时才接得上；其余的不存。"""
         if waiting.queue_id is None:
             return
         queue = Config.QueueConfig[UUID(waiting.queue_id)]
@@ -467,24 +545,15 @@ class _RunWait:
             if (seen := queue.Data.WaitingSeenAt) is None:
                 continue
             planned = queue.Data.LastTimedStart
-            clock = planned.replace(tzinfo=None).time()
-            slot = next(
-                (
-                    key
-                    for key, s in queue.TimeSet.items()
-                    if s.Info.Time.time() == clock
-                ),
-                None,
-            )
             # 跨了零点的不补：队列项按当天星期挑，补了也可能一项都不跑
-            late = now - seen > _AHEAD * 1.5 or planned.date() != now.date()
-            if slot is None or late:
+            late = now - seen > _RESUME_WITHIN or planned.date() != now.date()
+            if late or not _scheduled_at(queue, planned):
                 logger.info(f"队列 {uid} 没等到前一个跑完，这一次不补了")
                 await self._mark(queue, None)
                 continue
             tasks = {0: TaskSelectionNode(uid=str(uid))}
             self._waiting[str(uid)] = Waiting(
-                "timed", planned, tasks, str(uid), slot=slot, seen=seen
+                "timed", planned, tasks, str(uid), held=planned, seen=seen
             )
 
     async def _run(self, uid: str, waiting: Waiting, now: datetime) -> None:
@@ -495,9 +564,10 @@ class _RunWait:
         postponed = await postpone_power()
         started = False
         try:
-            task_id = await TaskManager.start(
-                TaskMode.AUTO_PROXY, waiting.tasks, trigger=_TRIGGERS[waiting.kind]
-            )
+            with self._writing():
+                task_id = await TaskManager.start(
+                    TaskMode.AUTO_PROXY, waiting.tasks, trigger=_TRIGGERS[waiting.kind]
+                )
             waiting.task_id = task_id
             started = True
             # 等它真的开跑再划掉，画面上才不会有一瞬两边都没有它
@@ -528,6 +598,18 @@ class _RunWait:
 
 
 RunWait = _RunWait()
+
+
+@QueueConfig.connect(phase="runtime", group="Data", field="LastStartupTime")
+@QueueConfig.connect(phase="runtime", group="Data", field="LastTimedStart")
+@QueueConfig.connect(phase="runtime", group="Cycle", field="LastRunAt")
+async def _accepted(sender: object, event: FieldChangeEvent) -> None:
+    """受理一条队列时会写这几个时间。这里出错只是少排一次，不能连累正在受理的那条。"""
+    if isinstance(event.node, QueueConfig):
+        try:
+            await RunWait.accepted(event.node, looped=event.group == "Cycle")
+        except Exception as error:
+            logger.opt(exception=True).warning(f"没排上：{error}")
 
 
 __all__ = ["RunWait", "Waiting", "head_of", "postpone_power", "string_from"]

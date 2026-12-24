@@ -164,6 +164,22 @@ describe('现在就在排着的', () => {
     expect(of('c')[0]).toMatchObject({ state: 'plan', start: at(17, 25) })
   })
 
+  it('同一钟点排了几个日子的，认的是今天那个', () => {
+    // 今天是第 2 天，周三
+    const on = (id: string, weekday: number) => ({
+      ...slot(16, 50),
+      id,
+      days: Array.from({ length: 7 }, (_, day) => day === weekday),
+    })
+    const once = (id: string, day: number) => ({ ...slot(16, 50), id, once: day })
+    const idOf = (...slots: ReturnType<typeof on>[]) => {
+      const b = queue('b', [item('b', 'main', 5)], { slots })
+      return project(plan(b), live(NOW, { tasks: [busy], waiting })).of('b')[0].slotId
+    }
+    expect(idOf(on('周四', 3), on('周三', 2))).toBe('周三')
+    expect(idOf(once('明天', 1), once('今天', 0))).toBe('今天')
+  })
+
   it('循环的不会又到点一次；推到头还没开的也看得见在等谁', () => {
     const b = queue('b', [item('b', 'main', 5)], { loop: loop(30, at(17, 5)) })
     const cycle = [queued('b', at(16, 50), { kind: 'cycle' })]

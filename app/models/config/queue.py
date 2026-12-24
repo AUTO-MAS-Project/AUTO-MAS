@@ -207,18 +207,18 @@ class QueueConfig(DomainEntry):
         LastTimedStart: Annotated[datetime, tz(local_timezone), ui(format="hms")] = (
             Field(
                 default_factory=lambda: datetime(2000, 1, 1, tzinfo=local_timezone()),
-                description="L1 上次成功受理定时触发的时间，仅用于定时去重",
+                description="上次受理定时触发的时间，排队等着的先记成原定时刻；用于去重和重开后接着等",
             )
         )
 
         FromTimeline: bool = Field(
             default=False,
-            description="在时间轴上建的；只跑一次的跑完后整条删掉，别处配好的只去掉时间",
+            description="在时间轴上建的；只跑一次的跑完后，单独一块的整条删掉，其余只去掉时间",
         )
 
         WaitingSeenAt: Annotated[datetime | None, tz(local_timezone)] = Field(
             default=None,
-            description="到了点在等前一个跑完的，最近一次还在等的时间",
+            description="定时到了点、在等前一个跑完的，最近一次还在等的时间",
         )
 
     Data: Annotated[DataFields, ui(visibility=UiVisibility.HIDE)] = Field(
@@ -255,7 +255,7 @@ class QueueConfig(DomainEntry):
 
         FollowQueueId: UUID | None = Field(
             default=None,
-            description="接在哪条队列后面；它跑完时把这一条的下次循环排到几分钟后",
+            description="接在哪条队列后面；它跑完时打开这一条的循环、排到几分钟后，0 分钟的直接排队等着开",
         )
 
         IfScriptAfterTask: bool = Field(
@@ -272,7 +272,7 @@ class QueueConfig(DomainEntry):
 
         PausedTriggers: list[PausedTrigger] | None = Field(
             default=None,
-            description="在时间轴上停用时记下原来开着的触发方式，调度不看它",
+            description="在时间轴上停用时记下原来开着的触发方式；定时器不看它，有值就不再接在别的队列后面跑",
         )
 
         ScriptAfterTask: FilePath = Field(
@@ -296,7 +296,7 @@ class QueueConfig(DomainEntry):
     class CycleFields(ConfigGroup):
         IntervalAnchor: Literal["start", "finish"] = Field(
             default="start",
-            description="间隔从上次开跑算起，还是从上次跑完算起；跑完算的由旁听改下次时间",
+            description="间隔从上次循环受理算起，还是从上次跑完算起；从跑完算的，怎么开的都算",
         )
         IntervalMinutes: Annotated[int, Field(ge=1, le=10080)] = Field(
             default=480, description="队列循环触发间隔，单位分钟"
@@ -321,7 +321,7 @@ class QueueConfig(DomainEntry):
             ui(format="hms"),
         ] = Field(
             default=None,
-            description="手动指定的下次循环触发时间；为空时按计时基准和间隔推算",
+            description="指定的下次循环触发时间，用户指定的或后端排好的；为空时按计时基准和间隔推算",
         )
         ResetTimer: Trigger = Field(
             default=None, description="重置循环计时，将计时基准设为现在并恢复按间隔推算"

@@ -9,6 +9,7 @@ from uuid import UUID, uuid4
 from app.config import config_manager
 from app.core import Config
 from app.core.config.manager import QueueNotFoundError
+from app.core.timeline.run_wait import RunWait
 from app.models.config import QueueItem, TimeSet
 from app.models.script_access import script_users
 
@@ -223,4 +224,5 @@ async def apply_queue_writes(writes: list[dict[str, Any]]) -> dict[str, str]:
                 await Config.update_queue(
                     str(queue.uid), {"Info": _unfollow(queue, follow)}
                 )
+        await RunWait.look()
     return created

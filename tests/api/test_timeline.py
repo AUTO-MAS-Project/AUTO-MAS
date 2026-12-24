@@ -117,6 +117,12 @@ async def test_board_puts_scripts_and_items_on_the_lanes_they_can_use(
         await host.script("后台"): ("bg:1", ["bg:1", "bg:2"]),
     }
     background = list(expected)[-1]
+    # 关了游戏、设备还留着的：运行时不用设备，也就不用排
+    turned_off = await host.script("关了游戏", **emulator)
+    await host.scripts[turned_off].update(
+        host.scripts[turned_off].validate_update({"Game": {"Enabled": False}})
+    )
+    expected[turned_off] = expected[background]
     await Config.update_setting(
         {
             "Timeline": {
@@ -141,6 +147,8 @@ async def test_board_puts_scripts_and_items_on_the_lanes_they_can_use(
     assert {
         script["id"]: (script["lane"], script["lanes"]) for script in board["scripts"]
     } == expected
+    turns = {script["name"] for script in board["scripts"] if script["takesTurns"]}
+    assert turns == {"模拟器托管"}
     assert [item["lane"] for item in board["queues"][0]["items"]] == [
         f"emu:{bound}",
         "bg:1",

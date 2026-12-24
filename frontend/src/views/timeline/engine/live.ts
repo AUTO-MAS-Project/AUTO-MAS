@@ -1,4 +1,4 @@
-import { minuteOfDay } from '../model/clock'
+import { dayOf, minuteOfDay } from '../model/clock'
 import { isHeld } from '../model/runRules'
 import type {
   LiveItem,
@@ -89,7 +89,7 @@ export function seedWaiting(world: World, plan: TimelinePlan, live: LiveState): 
     const { id, kind, partId, planned, items, after } = one
     const queue = queues.get(partId ?? '') ?? null
     if (!queue && !items) continue
-    const slot = kind === 'timed' ? slotAt(plan, partId, planned) : null
+    const slot = kind === 'timed' ? slotAt(world, plan, partId, planned) : null
     const trigger = kind === 'follow' ? 'timed' : kind
     const own: Root = queue
       ? newRoot(queue, { trigger, slotId: slot?.id ?? null }, planned)
@@ -112,10 +112,24 @@ export function seedWaiting(world: World, plan: TimelinePlan, live: LiveState): 
   }
 }
 
-const slotAt = ({ queues }: TimelinePlan, queueId: string | null, planned: Minute) =>
-  queues
+/** 同一钟点可能排了几个不同的日子，要那天也响的那个 */
+function slotAt(
+  { options }: World,
+  { queues }: TimelinePlan,
+  queueId: string | null,
+  planned: Minute
+) {
+  const day = dayOf(planned)
+  const weekday = options.weekdayOf(day)
+  return queues
     .find(({ id }) => id === queueId)
-    ?.slots.find(({ enabled, minute }) => enabled && minute === Math.floor(minuteOfDay(planned)))
+    ?.slots.find(
+      ({ enabled, minute, days, once }) =>
+        enabled &&
+        minute === Math.floor(minuteOfDay(planned)) &&
+        (once === null ? days[weekday] : once === day)
+    )
+}
 
 /** 不走队列、直接跑托管的 */
 const loose = (trigger: LiveWaiting['kind'] & Root['trigger'], occurrence: Minute) => ({

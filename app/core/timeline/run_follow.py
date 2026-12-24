@@ -1,10 +1,11 @@
 """跑完以后隔几分钟再跑。
 
-只改循环队列自己的「下次运行时间」，到点照旧由定时器受理，不碰受理和执行：
+只改循环的「下次运行时间」和开关，不碰受理和执行；到点由定时器受理，要排队的由 `run_wait` 受理。
 
 - 间隔从跑完算起的循环：跑着的时候把下次往后推，跑完再写成「现在 + 间隔」。
 - 接在别的队列后面的：平时循环关着，前一条跑完时打开并写上「现在 + 几分钟」，
-  自己一开跑就再关上；紧接着的（0 分钟）不等定时器，直接排进 `run_wait`。
+  关机倒计时也先收回来；到点开跑时再关上，手动、定时开跑的不关。
+  紧接着的（0 分钟）不等定时器，直接排进 `run_wait`。
 """
 
 from __future__ import annotations
@@ -26,7 +27,7 @@ if TYPE_CHECKING:
 
 logger = get_logger("跑完后再跑")
 
-# 跑着的时候下次至少在这么久以后；软件中途没了，重新打开时最多晚这么久接上
+# 跑着的时候，下次剩不到这么久的一半就推到这么久以后；软件中途没了，重开时最多晚这么久接上
 _AHEAD = timedelta(minutes=10)
 # 跑着的时候隔这么多秒看一眼跑完没有，只看内存
 _GLANCE = 3
@@ -49,7 +50,7 @@ class _RunFollow:
         self._holding: dict[str, asyncio.Task[None]] = {}
         # 头一条跑过的那几串；只跑了后面的，前面那条的下次不用重新数
         self._begun: set[str] = set()
-        # 这里写进去的下次；和现在的不一样，就是用户自己改过，不覆盖
+        # 开跑时的下次，和这里写进去的下次：跑完都重新数；和现在的不一样，就是跑着时用户又改过
         self._written: dict[str, datetime] = {}
 
     def _spawn(self, work: Coroutine[Any, Any, None]) -> asyncio.Task[None]:
@@ -75,14 +76,12 @@ class _RunFollow:
         if head == queue_id:
             self._begun.add(head)
         queue = Config.QueueConfig[UUID(head)]
-        if not _loops_from_finish(queue):
+        if not _loops_from_finish(queue) or head in self._holding:
             return
         planned = queue.Cycle.NextRunAtOverride
         if head == queue_id and planned is not None:
-            # 重开软件后不知道这个下次是谁写的，当成上回自己写的
-            self._written.setdefault(head, planned)
-        if head not in self._holding:
-            self._holding[head] = self._spawn(self._hold(head))
+            self._written[head] = planned
+        self._holding[head] = self._spawn(self._hold(head))
 
     def finish(self, queue_id: str, *, cancelled: bool) -> None:
         left = self._running.get(queue_id, 1) - 1
@@ -109,7 +108,7 @@ class _RunFollow:
         )
 
     def _mine(self, queue: QueueConfig) -> bool:
-        """下次是推算的、或者这里写的；用户自己改过的不动。"""
+        """下次是推算的、这里写的，或者开跑以前就定下的；跑着时用户又改的不动。"""
         return queue.Cycle.NextRunAtOverride in (
             None,
             self._written.get(str(queue.uid)),
@@ -136,7 +135,7 @@ class _RunFollow:
     def respaced(self, queue: QueueConfig, before: datetime | None) -> None:
         """改间隔时页面把下次一起挪了，那不是用户指定的，跑完照样重新数。
 
-        原来就是用户指定的还算他的，除非挪到了眼前。
+        原来就是用户指定的还算用户的，除非挪到了眼前。
         """
         key, planned = str(queue.uid), queue.Cycle.NextRunAtOverride
         if planned in (None, before) or not _loops_from_finish(queue):
