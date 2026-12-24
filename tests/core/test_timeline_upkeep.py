@@ -1037,7 +1037,9 @@ async def test_dated_slot_left_over_does_not_run_a_week_later(board, weekly):
 
 
 @pytest.mark.parametrize("missed", [2, 10])
-async def test_missed_weekly_slot_does_not_vouch_for_a_leftover_one(board, missed):
+async def test_missed_weekly_slot_does_not_vouch_for_a_leftover_one(
+    board, monkeypatch, missed
+):
     """同一条里按星期的那个点，没开软件错过了、或者晚得不补了，不能替过期的那个放行。"""
     now = _this_minute()
     weekly = now - timedelta(minutes=missed)
@@ -1051,8 +1053,41 @@ async def test_missed_weekly_slot_does_not_vouch_for_a_leftover_one(board, misse
     if missed == 10:
         # 睡着的时候两个点都过了
         board.clock._timed_cursor = weekly - timedelta(minutes=5)
-    await board.clock.timed_start()
-    assert not board.manager.task_handler
+    asked = []
+    start = board.manager.start
+
+    async def counted(*args, **kwargs):
+        asked.append(kwargs["trigger"])
+        return await start(*args, **kwargs)
+
+    monkeypatch.setattr(board.manager, "start", counted)
+    for _ in range(3):
+        await board.clock.timed_start()
+    # 拦一次就够，这一分钟里不再每秒试一遍
+    assert not board.manager.task_handler and len(asked) == 1
+
+
+async def test_leftover_slot_does_not_jump_in_while_the_weekly_one_waits(desktop):
+    """睡醒时按星期的那个点已经接过来在排队，过期的「只跑一次」不能再另开一个。"""
+    board = desktop
+    now = _this_minute()
+    weekly = now - timedelta(minutes=2)
+    first, _ = await _on(board, board.first)
+    second, _ = await _on(
+        board,
+        board.second,
+        Info={"TimeEnabled": True},
+        TimeSet=[
+            {"Info": {"Time": weekly.isoformat(), "Days": [weekly.strftime("%A")]}},
+            _dated(now, now.date() - timedelta(days=7), [now.strftime("%A")]),
+        ],
+    )
+    running = await board.manager.start(TaskMode.AUTO_PROXY, {0: {"uid": str(first)}})
+    await board.until(lambda: board.started == ["原神"])
+    board.clock._timed_cursor = board.wait._looked = weekly - timedelta(minutes=5)
+    await _tick(board)
+    assert board.started == ["原神"] and list(board.wait.waiting) == [str(second)]
+    await board.end(board.manager.task_handler[running])
 
 
 @pytest.mark.parametrize("restarted", [False, True])

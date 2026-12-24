@@ -259,16 +259,18 @@ def _check_day(queue: QueueConfig, before: datetime) -> None:
     wall = now.replace(tzinfo=None)
     minute = wall.replace(second=0, microsecond=0) - timedelta(microseconds=1)
     cursor = MainTimer.ensure_timed_cursor(now).replace(tzinfo=None)
-    since = max(min(cursor, minute), before.replace(tzinfo=None))
-    rung = [
-        _rings(slot, planned)
+    since = max(min(cursor, minute), before.astimezone().replace(tzinfo=None))
+    rung = {
+        key: _rings(slot, planned)
         for uid, slot in queue.TimeSet.items()
         if slot.Info.Enabled
         and (planned := _last_ring(slot, wall)) > since
         and planned.strftime("%A") in slot.Info.Days
-        and (str(queue.uid), str(uid), planned) not in MainTimer._timed_fired
-    ]
-    if rung and not any(rung):
+        and (key := (str(queue.uid), str(uid), planned)) not in MainTimer._timed_fired
+    }
+    if rung and not any(rung.values()):
+        # 记成处理过了，不然这一分钟里它每秒都要再试一次
+        MainTimer._timed_fired.update(rung)
         raise ValueError("只跑一次的定时已经过了那一天，这次不开")
 
 
