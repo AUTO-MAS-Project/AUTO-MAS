@@ -2506,6 +2506,7 @@
   "core.timeline.bin.noMatch": "No matching scripts",
   "core.timeline.bin.badFile": "Cannot run .{type}. Supported: {types}",
   "core.timeline.bin.power": "When done",
+  "core.timeline.bin.dragPower": "Drag to timeline",
   "core.timeline.bin.filter.all": "All",
   "core.timeline.bin.filter.emulator": "Emulator",
   "core.timeline.bin.filter.desktop": "Desktop",

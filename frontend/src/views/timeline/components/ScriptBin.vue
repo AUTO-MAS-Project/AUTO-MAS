@@ -136,7 +136,8 @@
       :class="{ off: power === PowerSignal.NO_ACTION }"
       @pointerdown="power !== PowerSignal.NO_ACTION && startBinDrag($event, { power })"
     >
-      <RunIcon power="any" class="bin-power-icon" /><b>{{ t('core.timeline.bin.power') }}</b>
+      <RunIcon power="any" class="bin-power-icon" />
+      <b :title="powerLabel">{{ powerLabel }}</b>
       <span @pointerdown.stop>
         <a-select
           v-model:value="power"
@@ -204,6 +205,14 @@ const filters = computed(() =>
 const shown = computed(() =>
   rows.value.filter(
     row => matchFilter(row, filter.value) && matchKeyword(row, keyword.value, row.typeLabel)
+  )
+)
+/** 选了还不算数，要拖上去才登记 */
+const powerLabel = computed(() =>
+  t(
+    power.value === PowerSignal.NO_ACTION
+      ? 'core.timeline.bin.power'
+      : 'core.timeline.bin.dragPower'
   )
 )
 const powerOptions = computed(() =>

@@ -2506,6 +2506,7 @@
   "core.timeline.bin.noMatch": "Inga matchande skript",
   "core.timeline.bin.badFile": "Kan inte köra .{type}. Stöds: {types}",
   "core.timeline.bin.power": "Efteråt",
+  "core.timeline.bin.dragPower": "Dra till tidslinjen",
   "core.timeline.bin.filter.all": "Alla",
   "core.timeline.bin.filter.emulator": "Emulator",
   "core.timeline.bin.filter.desktop": "Skrivbord",

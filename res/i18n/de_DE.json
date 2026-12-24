@@ -2506,6 +2506,7 @@
   "core.timeline.bin.noMatch": "Keine passenden Skripte",
   "core.timeline.bin.badFile": ".{type} kann nicht ausgeführt werden. Unterstützt: {types}",
   "core.timeline.bin.power": "Danach",
+  "core.timeline.bin.dragPower": "Auf Zeitachse ziehen",
   "core.timeline.bin.filter.all": "Alle",
   "core.timeline.bin.filter.emulator": "Emulator",
   "core.timeline.bin.filter.desktop": "Desktop",

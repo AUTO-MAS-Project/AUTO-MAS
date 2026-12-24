@@ -2506,6 +2506,7 @@
   "core.timeline.bin.noMatch": "一致するスクリプトがありません",
   "core.timeline.bin.badFile": ".{type} は実行できません。対応形式：{types}",
   "core.timeline.bin.power": "完了後の動作",
+  "core.timeline.bin.dragPower": "ドラッグで配置",
   "core.timeline.bin.filter.all": "すべて",
   "core.timeline.bin.filter.emulator": "エミュ",
   "core.timeline.bin.filter.desktop": "前面のみ",

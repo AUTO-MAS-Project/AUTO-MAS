@@ -2506,6 +2506,7 @@
   "core.timeline.bin.noMatch": "沒有符合的託管",
   "core.timeline.bin.badFile": "無法執行 .{type}，支援 {types}",
   "core.timeline.bin.power": "任務完成後",
+  "core.timeline.bin.dragPower": "拖到時間軸上",
   "core.timeline.bin.filter.all": "全部",
   "core.timeline.bin.filter.emulator": "模擬器",
   "core.timeline.bin.filter.desktop": "僅前台",
