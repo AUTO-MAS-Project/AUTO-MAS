@@ -1161,14 +1161,16 @@ class MaaFWPluginAutoProxyTask(TaskExecuteBase):
                     await asyncio.to_thread(self._history_temp.cleanup)
 
     async def _finalize_user(self) -> None:
-        if self._user_teardown_pending:
-            self._user_teardown_pending = False
-            # 后脚本可能仍需使用模拟器，必须先完成，再关闭资源与保存历史。
-            if self.cur_user_config.Info.IfScriptAfterTask:
-                await execute_script_task(
-                    self.cur_user_config.Info.ScriptAfterTask, "脚本后任务"
-                )
-        self._release_display_hold()
+        try:
+            if self._user_teardown_pending:
+                self._user_teardown_pending = False
+                # 后脚本可能仍需使用模拟器，必须先完成，再关闭资源与保存历史。
+                if self.cur_user_config.Info.IfScriptAfterTask:
+                    await execute_script_task(
+                        self.cur_user_config.Info.ScriptAfterTask, "脚本后任务"
+                    )
+        finally:
+            self._release_display_hold()
         await self._shutdown_runner()
         if self.check_result != "Pass":
             if self.maintenance_skipped:
