@@ -199,6 +199,9 @@ async def test_script_runner_ignores_hidden_game_binding(monkeypatch, tmp_path):
         pytest.param(False, ("client",), False, False, id="single-no-parent-device"),
         pytest.param(True, ("client", "client"), False, False, id="serial-same-client"),
         pytest.param(
+            False, ("client", "client"), False, False, id="serial-fresh-authority"
+        ),
+        pytest.param(
             True, ("@parent", "client"), False, False, id="parent-inheritance"
         ),
         pytest.param(
@@ -282,7 +285,7 @@ async def test_worker_dispatch_passes_leased_client_device(
                 assert data["patch"] == {"info": {"proxy_status": "完成"}}
             with host_context():
                 if method == "acquire_user_game" and bindings == ("client", "client"):
-                    # 每次预约前保存启动参数，第二次保存要求前一账号已释放客户端。
+                    # 同一段占用只取一次快照，不能在两个账号之间释放设备。
                     argument = "first" if data["uid"] == str(users[0].uid) else "second"
                     await host_manager.update(
                         client.uid, {"info": {"arguments": [argument]}}
@@ -314,6 +317,11 @@ async def test_worker_dispatch_passes_leased_client_device(
     class GroupExpander(UserExpander):
         def build_worker(self, user, config, *, device=None):
             assert entry.users[user.info.user_id].is_locked
+            if not grouped and bindings == ("client", "client") and user is users[1]:
+                assert not entry.users[users[0].info.user_id].is_locked
+                assert ("release_user", str(users[0].uid)) in calls
+                assert ("release_user_game", str(users[0].uid)) not in calls
+                assert client.is_locked
             binding = by_user[user.uid]
             assert binding != "disabled"
             if device is not None:
@@ -376,16 +384,16 @@ async def test_worker_dispatch_passes_leased_client_device(
     if grouped:
         assert child_manager.game_type_key(child_games[parent.uid]) is None
     if bindings == ("client", "client"):
-        assert launch_arguments == [["first"], ["second"]]
+        assert launch_arguments == [["first"], ["first"]]
     lease_methods = ("acquire_user_game", "release_user_game")
     assert [call for call in calls if call[0] in lease_methods] == [
         (method, str(user.uid))
-        for user in users
+        for user in (users[:1] if bindings == ("client", "client") else users)
         if by_user[user.uid] == "client"
         for method in lease_methods
     ]
     assert [uid for method, uid in calls if method == "release_user"] == [
-        str(user.uid) for user in reversed(users)
+        str(user.uid) for user in (reversed(users) if grouped else users)
     ]
     assert sum(method == "patch_user" for method, _ in calls) == int(write_status)
     if write_status:
