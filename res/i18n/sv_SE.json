@@ -1671,6 +1671,7 @@
   "core.queue.timeline.followed": "”{name}” körs efter den här kön. Om du tar bort den här startar den inte längre automatiskt",
   "core.queue.timeline.once": "{time} körs bara en gång, {date}",
   "core.queue.timeline.paused": "Inaktiverad i nya vyn, aktiveras där",
+  "core.queue.timeline.pausedPhone": "Inaktiverad i nya vyn på datorn, aktiveras där",
   "core.queue.title": "Köer",
   "core.queue.toast.addQueueFailed": "Kunde inte lägga till kö: {error}",
   "core.queue.toast.addTaskFailed": "Kunde inte lägga till uppgiften: {error}",

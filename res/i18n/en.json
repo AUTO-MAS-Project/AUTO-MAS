@@ -1671,6 +1671,7 @@
   "core.queue.timeline.followed": "\"{name}\" runs after this queue. If you delete this one, it will no longer run on its own",
   "core.queue.timeline.once": "{time} runs only once, on {date}",
   "core.queue.timeline.paused": "Disabled in the new view. Switch there to enable it",
+  "core.queue.timeline.pausedPhone": "Disabled in the new view on a computer. Enable it there",
   "core.queue.title": "Queues",
   "core.queue.toast.addQueueFailed": "Could not add the queue: {error}",
   "core.queue.toast.addTaskFailed": "Could not add the task: {error}",

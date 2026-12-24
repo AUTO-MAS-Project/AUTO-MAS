@@ -1671,6 +1671,7 @@
   "core.queue.timeline.followed": "「{name}」はこのキューの後に実行されます。このキューを削除すると自動では実行されなくなります",
   "core.queue.timeline.once": "{time} は {date} に一回だけ実行",
   "core.queue.timeline.paused": "新しい画面で無効化済み。有効化は新しい画面で行います",
+  "core.queue.timeline.pausedPhone": "パソコンの新しい画面で無効化済み。有効化もそちらで行います",
   "core.queue.title": "キュー管理",
   "core.queue.toast.addQueueFailed": "キューを追加できませんでした: {error}",
   "core.queue.toast.addTaskFailed": "タスクを追加できませんでした: {error}",

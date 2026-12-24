@@ -1671,6 +1671,7 @@
   "core.queue.timeline.followed": "「{name}」接在這條後面執行，刪了這條它就不會自動執行",
   "core.queue.timeline.once": "{time} 只在 {date} 跑一次",
   "core.queue.timeline.paused": "已在新版裡停用，切換到新版啟用",
+  "core.queue.timeline.pausedPhone": "已在電腦上的新版裡停用，要到那邊啟用",
   "core.queue.title": "排程佇列",
   "core.queue.toast.addQueueFailed": "新增佇列失敗: {error}",
   "core.queue.toast.addTaskFailed": "任務新增失敗: {error}",

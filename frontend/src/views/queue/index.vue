@@ -10,7 +10,7 @@
     <PageHeader :title="t('core.queue.title')">
       <template #actions>
         <a-space size="middle">
-          <QueueViewSwitch to="new" />
+          <QueueViewSwitch v-if="!onPhone()" to="new" />
           <a-button type="primary" size="large" @click="handleAddQueue">
             <template #icon>
               <PlusOutlined />
@@ -163,6 +163,7 @@ import type { QueueConfig_Info } from '@/api'
 import { useQueueTimeSets } from './useQueueTimeSets'
 import { useQueueItems } from './useQueueItems'
 import { nextQueuePageInstance } from './useQueueScopedList'
+import { onPhone } from './onPhone'
 import { queueApi } from '@/composables/useQueueApi'
 import QueueItemManager from '@/views/queue/components/QueueItemManager.vue'
 import QueueDeleteButton from './components/QueueDeleteButton.vue'

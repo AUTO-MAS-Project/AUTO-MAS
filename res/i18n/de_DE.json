@@ -1671,6 +1671,7 @@
   "core.queue.timeline.followed": "„{name}“ läuft nach dieser Warteschlange. Wird diese gelöscht, startet sie nicht mehr automatisch",
   "core.queue.timeline.once": "{time} läuft nur einmal, am {date}",
   "core.queue.timeline.paused": "In der neuen Ansicht deaktiviert und dort wieder aktivierbar",
+  "core.queue.timeline.pausedPhone": "In der neuen Ansicht am Computer deaktiviert und dort wieder aktivierbar",
   "core.queue.title": "Warteschlangen",
   "core.queue.toast.addQueueFailed": "Die Warteschlange kann nicht hinzugefügt werden: {error}",
   "core.queue.toast.addTaskFailed": "Die Aufgabe kann nicht hinzugefügt werden: {error}",

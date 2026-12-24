@@ -34,7 +34,7 @@ async function open() {
   return shown
 }
 
-afterEach(() => (queryClient.clear(), read.mockReset()))
+afterEach(() => (queryClient.clear(), read.mockReset(), vi.unstubAllGlobals()))
 
 it('用哪套读得到就照着来；读不到就给旧版，不会一直重读', async () => {
   read.mockResolvedValue({ code: 200, data: { Timeline: { Enabled: true } }, uiSources: [] })
@@ -43,4 +43,20 @@ it('用哪套读得到就照着来；读不到就给旧版，不会一直重读'
   read.mockReset().mockRejectedValue(new Error('连不上'))
   expect(await open()).toEqual(['old'])
   expect(read.mock.calls.length).toBeLessThan(4)
+})
+
+it('电脑上选了新版，手机上还是旧版，平板照样是新版', async () => {
+  read.mockResolvedValue({ code: 200, data: { Timeline: { Enabled: true } }, uiSources: [] })
+  const seen = async (userAgent: string) => {
+    vi.stubGlobal('navigator', { userAgent })
+    queryClient.clear()
+    return (await open())[0]
+  }
+  const android = 'Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko)'
+  expect(await seen(`${android} Chrome/145.0.0.0 Mobile Safari/537.36`)).toBe('old')
+  expect(await seen(`${android} Chrome/145.0.0.0 Safari/537.36`)).toBe('new')
+  const apple = 'like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko)'
+  const app = 'CriOS/145.0.0.0 Mobile/15E148 Safari/604.1'
+  expect(await seen(`Mozilla/5.0 (iPhone; CPU iPhone OS 18_7 ${apple} ${app}`)).toBe('old')
+  expect(await seen(`Mozilla/5.0 (iPad; CPU OS 18_7 ${apple} ${app}`)).toBe('new')
 })

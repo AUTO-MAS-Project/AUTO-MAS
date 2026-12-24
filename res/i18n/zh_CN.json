@@ -1671,6 +1671,7 @@
   "core.queue.timeline.followed": "「{name}」接在这条后面跑，删了这条它就不会自动跑",
   "core.queue.timeline.once": "{time} 只在 {date} 跑一次",
   "core.queue.timeline.paused": "已在新版里停用，切换到新版启用",
+  "core.queue.timeline.pausedPhone": "已在电脑上的新版里停用，要到那边启用",
   "core.queue.title": "调度队列",
   "core.queue.toast.addQueueFailed": "添加队列失败: {error}",
   "core.queue.toast.addTaskFailed": "任务添加失败: {error}",

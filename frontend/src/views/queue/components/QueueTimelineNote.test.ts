@@ -35,6 +35,10 @@ it('停用、接在后面、只跑一次各写一句，一般的队列不写', (
   const time = { id: 't', time: '08:30', enabled: true, days: [], once: null }
   expect(notesOf({ Info: { TimeEnabled: true } }, [time])).toEqual([])
   expect(notesOf({ Info: { PausedTriggers: ['Time'] } })).toEqual(['paused'])
+  // 手机上没有新版可切
+  vi.stubGlobal('navigator', { userAgent: 'Android 16 Chrome Mobile' })
+  expect(notesOf({ Info: { PausedTriggers: ['Time'] } })).toEqual(['pausedPhone'])
+  vi.unstubAllGlobals()
   expect(notesOf({ Info: { FollowQueueId: 'front', FollowMinutes: 15 } })).toEqual([
     'follow 前一条 15',
   ])

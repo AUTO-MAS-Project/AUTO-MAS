@@ -4,6 +4,7 @@ import { useI18n } from 'vue-i18n'
 import type { QueueConfig } from '@/api'
 import { parseConfigTime } from '@/utils/configDateTime'
 import { readTriggers } from '@/views/timeline/model/queueCodec'
+import { onPhone } from '../onPhone'
 import type { QueueTimeSet } from '../useQueueTimeSets'
 
 /** 时间轴上才有的几种排法，这一页的开关里看不出来，各写一句。 */
@@ -18,7 +19,9 @@ const notes = computed<string[]>(() => {
   const info = props.queue?.Info ?? {}
   const front = props.queues?.[info.FollowQueueId ?? '']?.Info
   const lines: string[] = []
-  if (readTriggers(info).paused) lines.push(t('core.queue.timeline.paused'))
+  if (readTriggers(info).paused) {
+    lines.push(t(onPhone() ? 'core.queue.timeline.pausedPhone' : 'core.queue.timeline.paused'))
+  }
   if (front) {
     const named = { name: front.Name ?? '', minutes: info.FollowMinutes ?? 0 }
     lines.push(t(`core.queue.timeline.${named.minutes ? 'follow' : 'followNow'}`, named))
