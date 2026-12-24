@@ -19,6 +19,7 @@ interface RendererRecoveryOptions {
 export function attachRendererRecovery(win: BrowserWindow, options: RendererRecoveryOptions) {
   let sessionEnding = false
   let sessionRendererExit: RenderProcessGoneDetails | null = null
+  let initialLoadTimer: ReturnType<typeof setTimeout> | undefined
   let pending: {
     loaded: boolean
     readyFrame: Pick<WebFrameMain, 'processId' | 'routingId'> | null
@@ -26,6 +27,10 @@ export function attachRendererRecovery(win: BrowserWindow, options: RendererReco
     finish(result: Omit<RendererReloadResult, 'durationMs'>): void
   } | null = null
 
+  const clearInitialLoadTimer = () => {
+    clearTimeout(initialLoadTimer)
+    initialLoadTimer = undefined
+  }
   const finishPending = (result: Omit<RendererReloadResult, 'durationMs'>) => {
     const attempt = pending
     if (!attempt) return
@@ -49,6 +54,7 @@ export function attachRendererRecovery(win: BrowserWindow, options: RendererReco
   }
   const endSession = () => {
     sessionEnding = true
+    clearInitialLoadTimer()
     finishPending({ outcome: 'cancelled', resultKind: 'session_end' })
     logger.info('Windows 会话正在结束，停止渲染进程恢复')
   }
@@ -72,6 +78,7 @@ export function attachRendererRecovery(win: BrowserWindow, options: RendererReco
     details: RenderProcessGoneDetails,
     trigger: 'exit' | 'cancelled_session' = 'exit'
   ) {
+    clearInitialLoadTimer()
     if (sessionEnding) {
       sessionRendererExit = details
       logger.info('Windows 会话结束期间忽略渲染进程退出')
@@ -172,12 +179,48 @@ export function attachRendererRecovery(win: BrowserWindow, options: RendererReco
     }
   )
   win.webContents.once('destroyed', () => {
+    clearInitialLoadTimer()
     finishPending({ outcome: 'cancelled', resultKind: 'window_closed' })
   })
   win.once('closed', () => {
+    clearInitialLoadTimer()
     finishPending({ outcome: 'cancelled', resultKind: 'window_closed' })
   })
   return {
+    async loadInitialLocalPage(loadPage: () => Promise<void>) {
+      const contents = win.webContents
+      let retried = false
+      initialLoadTimer = setTimeout(() => {
+        initialLoadTimer = undefined
+        if (sessionEnding || options.isQuitting() || win.isDestroyed() || contents.isDestroyed())
+          return
+        const url = contents.getURL()
+        if (
+          (url && url !== 'about:blank') ||
+          !contents.isLoadingMainFrame() ||
+          contents.isCrashed()
+        )
+          return
+
+        // 尚未提交首个本地页面，reload() 可能只重载 about:blank。
+        retried = true
+        logger.warn('静默启动的首次页面加载超时，正在重新加载本地页面')
+        void (async () => {
+          contents.stop()
+          await loadPage()
+        })().catch(error => logger.error('首次本地页面重试失败', error))
+      }, RENDERER_RELOAD_TIMEOUT_MS)
+      initialLoadTimer.unref()
+      try {
+        await loadPage()
+      } catch (error) {
+        // stop() 会使第一次 loadFile 拒绝；此时由第二次加载记录其结果。
+        if (!retried && !sessionEnding && !options.isQuitting() && !win.isDestroyed())
+          logger.error('首次本地页面加载失败', error)
+      } finally {
+        clearInitialLoadTimer()
+      }
+    },
     isSessionEnding: () => sessionEnding,
     rendererReady(frame: Pick<WebFrameMain, 'processId' | 'routingId'>) {
       if (pending) pending.readyFrame = { processId: frame.processId, routingId: frame.routingId }

@@ -9,7 +9,7 @@ const reports = vi.hoisted(() => ({
   reload: vi.fn(),
   send: vi.fn(async () => {}),
 }))
-vi.mock('./logger', () => ({ getLogger: () => ({ info: vi.fn(), error: vi.fn() }) }))
+vi.mock('./logger', () => ({ getLogger: () => ({ info: vi.fn(), warn: vi.fn(), error: vi.fn() }) }))
 vi.mock('./sentry', () => ({
   captureMainRendererCrash: reports.crash,
   beginMainRendererReload: () => reports.reload,
@@ -37,6 +37,11 @@ vi.mock('./analyticsService', async () => {
 class TestWindow extends EventEmitter {
   webContents = Object.assign(new EventEmitter(), {
     mainFrame: { processId: 10, routingId: 20 },
+    getURL: vi.fn(() => ''),
+    isLoadingMainFrame: vi.fn(() => true),
+    isCrashed: vi.fn(() => false),
+    isDestroyed: vi.fn(() => false),
+    stop: vi.fn(),
     reload: vi.fn(() => this.webContents.emit('did-start-loading')),
   })
   isDestroyed = () => false
@@ -82,6 +87,45 @@ afterEach(() => {
   analyticsService.setEnabled(false)
   Object.defineProperty(process, 'platform', originalPlatform)
   vi.useRealTimers()
+})
+
+describe('首次本地页面加载', () => {
+  const neverFinishes = () => new Promise<void>(() => {})
+
+  it('首次主框架长时间停在空文档时重新加载一次原页面', async () => {
+    let abort: (reason: Error) => void = () => {}
+    const load = vi.fn(neverFinishes).mockImplementationOnce(
+      () =>
+        new Promise<void>((_resolve, reject) => {
+          abort = reject
+        })
+    )
+    win.webContents.stop.mockImplementation(() => abort(new Error('ERR_ABORTED')))
+    void recovery.loadInitialLocalPage(load)
+    expect(load).toHaveBeenCalledTimes(1)
+    await vi.advanceTimersByTimeAsync(RENDERER_RELOAD_TIMEOUT_MS - 1)
+    expect(win.webContents.stop).not.toHaveBeenCalled()
+    await vi.advanceTimersByTimeAsync(RENDERER_RELOAD_TIMEOUT_MS + 1)
+    expect(win.webContents.stop).toHaveBeenCalledTimes(1)
+    expect(load).toHaveBeenCalledTimes(2)
+  })
+
+  it.each(['loaded', 'committed', 'closed', 'quitting', 'session-end'] as const)(
+    '首次加载已进展或退出时不重试 (%s)',
+    async state => {
+      const load = vi.fn(neverFinishes)
+      if (state === 'loaded') load.mockResolvedValueOnce(undefined)
+      void recovery.loadInitialLocalPage(load)
+      if (state === 'committed') win.webContents.getURL.mockReturnValue('file:///index.html')
+      if (state === 'closed') win.emit('closed')
+      if (state === 'quitting') quitting = true
+      if (state === 'session-end') win.emit('query-session-end')
+      await vi.advanceTimersByTimeAsync(RENDERER_RELOAD_TIMEOUT_MS)
+      expect(load).toHaveBeenCalledTimes(1)
+      expect(win.webContents.stop).not.toHaveBeenCalled()
+      expect(vi.getTimerCount()).toBe(0)
+    }
+  )
 })
 
 describe('渲染进程恢复结果', () => {

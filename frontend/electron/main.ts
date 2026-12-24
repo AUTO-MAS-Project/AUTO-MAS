@@ -1280,7 +1280,16 @@ function createWindow() {
   } else {
     const indexHtmlPath = path.join(app.getAppPath(), 'dist', 'index.html')
     logger.info(`加载生产环境页面: ${indexHtmlPath}`)
-    win.loadFile(indexHtmlPath)
+    if (
+      process.platform === 'win32' &&
+      isAutoStart &&
+      isInitialStartup &&
+      config.Start.IfMinimizeDirectly
+    ) {
+      void mainRendererRecovery.loadInitialLocalPage(() => win.loadFile(indexHtmlPath))
+    } else {
+      void win.loadFile(indexHtmlPath)
+    }
   }
 
   // 窗口事件处理
