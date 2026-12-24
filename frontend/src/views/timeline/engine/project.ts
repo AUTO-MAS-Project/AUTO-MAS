@@ -194,7 +194,7 @@ function slotHits(plan: TimelinePlan, world: World, until: Minute): SlotHit[] {
       weekdays.forEach((weekday, i) => {
         const at = (from + i) * DAY + minute
         const runs = once === null ? days[weekday] : once === from + i
-        if (runs && at > now + EPS) hits.push({ at, queue, slotId })
+        if (runs && at > now + EPS) hits.push({ at, queue, slotId, dated: once !== null })
       })
     }
   }

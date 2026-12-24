@@ -100,6 +100,19 @@ describe('睡着和醒来', () => {
     expect(project(plan(loops), live(NOW)).gaps[0].until).toBeNull()
   })
 
+  it('只跑一次的，7 天以内的才叫得醒', () => {
+    const sleeps = queue('q', [item('a', 'main', 35)], {
+      slots: [slot(20, 45, { once: 0 })],
+      power: 'Sleep',
+    })
+    const wakes = (once: number) => {
+      const next = queue('n', [item('b', 'main', 5)], { slots: [slot(9, 0, { once })] })
+      return project(plan(sleeps, next), live(NOW), at(22)).gaps[0].until
+    }
+    expect(wakes(6)).toBe(at(8, 55, 6))
+    expect(wakes(7)).toBeNull()
+  })
+
   it('醒来的时刻在推算范围以外也算得出', () => {
     expect(project(plan(ends('Sleep')), live(NOW), at(22)).gaps[0].until).toBe(at(20, 40, 1))
   })

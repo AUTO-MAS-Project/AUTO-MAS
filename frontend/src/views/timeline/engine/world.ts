@@ -169,6 +169,8 @@ export interface SlotHit {
   at: Minute
   queue: QueueState
   slotId: string
+  /** 只跑这一天的 */
+  dated: boolean
 }
 
 export interface World {

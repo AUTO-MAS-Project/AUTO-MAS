@@ -68,10 +68,13 @@ export function firePower(world: World, run: TimelineRun, at: Minute): void {
   world.gaps.push({ from: at, until: until === Infinity ? null : until })
 }
 
-/** 睡着以后只有定时能叫醒，循环不能。 */
+/** 睡着以后只有定时能叫醒，循环不能；系统按每周几登记，只跑一次的进了 7 天内才登记得上。 */
 function nextWake(world: World, at: Minute): Minute {
+  const today = dayOf(at + EPS)
   for (let i = world.slotAt; i < world.slots.length; i++) {
-    if (world.slots[i].at > at + WAKE_AHEAD + EPS) return world.slots[i].at - WAKE_AHEAD
+    const { at: due, dated } = world.slots[i]
+    if (due <= at + WAKE_AHEAD + EPS || (dated && dayOf(due) - today >= 7)) continue
+    return due - WAKE_AHEAD
   }
   return Infinity
 }
