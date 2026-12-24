@@ -96,6 +96,7 @@ import { promptLowPageZoom } from './services/pageZoomPrompt'
 import { patchConfigFile } from './utils/configFile'
 
 import { getLogger, initializeLogger } from './services/logger'
+import { checkGeneralLocalLogFile } from './services/generalLocalLogFile'
 import { readLogContent, readLogIncrement } from './services/logFileReader'
 import {
   findCurrentIssueReportScript,
@@ -2035,6 +2036,12 @@ ipcMain.handle('select-file', async (_event, filters = [], options = {}) => {
     filters: filters.length > 0 ? filters : [{ name: '所有文件', extensions: ['*'] }],
   })
   return result.canceled ? [] : result.filePaths
+})
+
+// 仅主应用的通用日志选择器查询，不向渲染层暴露环境变量或文件系统内容。
+ipcMain.handle('check-general-local-log-file', (event, target: unknown) => {
+  if (!isApplicationWindowSender(event, mainWindow, { allowDevelopment: true })) return null
+  return checkGeneralLocalLogFile(target)
 })
 
 // 保存文本内容到用户选择的位置（用于导出下载日志等小体积文本）

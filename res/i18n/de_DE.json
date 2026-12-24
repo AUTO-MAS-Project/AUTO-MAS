@@ -672,6 +672,7 @@
   "core.edit.logFilePath": "Pfad der Protokolldatei",
   "core.edit.logHooks": "Vorverarbeitung von Protokollen",
   "core.edit.logHooksOffRules": "Die Protokollvorverarbeitung ist aus; die Regeln laufen nicht.",
+  "core.edit.logPathAllowedRoots": "Die Protokolldatei muss im Skriptverzeichnis, in %APPDATA% oder in %LOCALAPPDATA% liegen.",
   "core.edit.logPathSelected": "Log-Pfad ausgewählt",
   "core.edit.logTimestampFormat": "Zeitstempel-Format für Protokolle",
   "core.edit.mainProgramPath": "Hauptprogrammpfad",

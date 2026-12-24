@@ -672,6 +672,7 @@
   "core.edit.logFilePath": "Sökväg till loggfilen",
   "core.edit.logHooks": "Förbehandling av loggen",
   "core.edit.logHooksOffRules": "Log preprocessing är avstängd; reglerna kommer inte att köras.",
+  "core.edit.logPathAllowedRoots": "Loggfilen måste ligga i skriptkatalogen, %APPDATA% eller %LOCALAPPDATA%.",
   "core.edit.logPathSelected": "Logbana vald",
   "core.edit.logTimestampFormat": "Format för tidsstämplar i loggen",
   "core.edit.mainProgramPath": "Huvudprogramvägen",

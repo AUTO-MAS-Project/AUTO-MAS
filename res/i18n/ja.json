@@ -672,6 +672,7 @@
   "core.edit.logFilePath": "ログファイルのパス",
   "core.edit.logHooks": "ログ前処理",
   "core.edit.logHooksOffRules": "ログ前処理は無効です。ルールは実行されません。",
+  "core.edit.logPathAllowedRoots": "ログファイルはスクリプトフォルダー、%APPDATA%、%LOCALAPPDATA% のいずれかに置いてください。",
   "core.edit.logPathSelected": "ログのパスを選択しました",
   "core.edit.logTimestampFormat": "ログのタイムスタンプ書式",
   "core.edit.mainProgramPath": "メインプログラムのパス",
