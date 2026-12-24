@@ -92,6 +92,7 @@ REMOTE_API_GROUPS = {
 # 卸载命令另由触发器入口按目标拒绝（见 remote_origin.remote_plugin_change_denied）。
 REMOTE_BLOCKED_PREFIXES = (
     "/api/setting/backup",
+    "/api/scripts/general-log-preview",
     "/api/plugin/issue-report-",
     "/api/plugin/installation/restart",
     "/api/plugin/installation/resume",

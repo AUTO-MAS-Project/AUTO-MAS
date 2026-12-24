@@ -119,6 +119,7 @@ const logger = window.electronAPI.getLogger('日志时间戳选择器')
 
 interface Props {
   logFilePath?: string | null
+  readLog?: (path: string) => Promise<string>
   handleChange: (_section: string, _key: string, _value: any) => void
   rules: Record<string, any>
 }
@@ -286,7 +287,9 @@ const loadLogFile = async () => {
     // 使用Electron API读取文件
     if (window.electronAPI) {
       // 使用Electron API读取文件
-      const content = await window.electronAPI.readFile(targetPath)
+      const content = await (props.readLog
+        ? props.readLog(targetPath)
+        : window.electronAPI.readFile(targetPath))
 
       if (!content) {
         message.warning(t('core.comp.logFileEmptyCould'))

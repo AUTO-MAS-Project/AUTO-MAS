@@ -276,6 +276,7 @@
         <LogTimestampSelector
           v-model:form-data="formData"
           :log-file-path="formData.logPath"
+          :read-log="readLogPreview"
           :handle-change="handleChange"
           :rules="rules"
         />
@@ -381,6 +382,7 @@
           v-model:enabled="generalConfig.Script.PushLogEnabled"
           v-model:patterns="generalConfig.Script.PushLogPatterns"
           :log-path="generalConfig.Script.LogPath"
+          :read-log="readLogPreview"
           @change="(group, key, value) => handleChange(group, key, value)"
         />
       </SectionCard>
@@ -523,6 +525,7 @@ import ScriptRunLimitsSection from './components/ScriptRunLimitsSection.vue'
 import FieldLabelWithHint from '@/components/ui/FieldLabelWithHint.vue'
 import GeneralTemplateUpload from './components/GeneralTemplateUpload.vue'
 import { createGeneralScriptDraft } from './generalScriptDraft'
+import { readGeneralLogPreview } from './generalLogPreview'
 import { useI18n } from 'vue-i18n'
 import { computed, onMounted, reactive, ref, watch, nextTick } from 'vue'
 import ScriptBasicInfoCard from '@/components/ScriptBasicInfoCard.vue'
@@ -742,6 +745,11 @@ const formData = reactive({
 
 // General配置
 const generalConfig = reactive(createGeneralScriptDraft())
+
+const readLogPreview = (logPath: string) => {
+  const format = generalConfig.Script.LogPathFormat || ''
+  return enqueue(() => readGeneralLogPreview(scriptId, logPath, format))
+}
 
 // ==================== 表单校验规则 ====================
 const rules = {

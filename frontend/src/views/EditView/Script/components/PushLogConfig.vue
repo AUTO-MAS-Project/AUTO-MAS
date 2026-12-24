@@ -23,6 +23,7 @@ const props = defineProps<{
   enabled: boolean
   patterns: string
   logPath?: string | null
+  readLog?: (path: string) => Promise<string>
 }>()
 
 const emit = defineEmits<{
@@ -203,6 +204,7 @@ const toggleCollapsed = () => {
       v-model:open="debugModalOpen"
       :pattern="activePatternForDebug"
       :log-path="logPath"
+      :read-log="readLog"
     />
 
     <LogPatternDocsModal v-model:open="docsOpen" v-model:active-key="docsActiveKey" />

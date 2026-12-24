@@ -49,6 +49,8 @@ import type { GameSettingsIn } from '../models/GameSettingsIn';
 import type { GameSettingsOut } from '../models/GameSettingsOut';
 import type { GameTypesOut } from '../models/GameTypesOut';
 import type { GameUpdateIn } from '../models/GameUpdateIn';
+import type { GeneralLogPreviewIn } from '../models/GeneralLogPreviewIn';
+import type { GeneralLogPreviewOut } from '../models/GeneralLogPreviewOut';
 import type { HistoryDetailGetIn } from '../models/HistoryDetailGetIn';
 import type { HistoryDetailGetOut } from '../models/HistoryDetailGetOut';
 import type { HistorySearchIn } from '../models/HistorySearchIn';
@@ -1240,6 +1242,25 @@ export class Service {
         return __request(OpenAPI, {
             method: 'POST',
             url: '/api/scripts/get',
+            body: requestBody,
+            mediaType: 'application/json',
+            errors: {
+                422: `Validation Error`,
+            },
+        });
+    }
+    /**
+     * 定位通用托管日志预览文件
+     * @param requestBody
+     * @returns GeneralLogPreviewOut Successful Response
+     * @throws ApiError
+     */
+    public static generalLogPreviewApiScriptsGeneralLogPreviewPost(
+        requestBody: GeneralLogPreviewIn,
+    ): CancelablePromise<GeneralLogPreviewOut> {
+        return __request(OpenAPI, {
+            method: 'POST',
+            url: '/api/scripts/general-log-preview',
             body: requestBody,
             mediaType: 'application/json',
             errors: {

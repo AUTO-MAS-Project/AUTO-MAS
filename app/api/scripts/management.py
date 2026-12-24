@@ -17,7 +17,9 @@
 
 """托管管理路由与端点专用模型。"""
 
+import asyncio
 import uuid
+from pathlib import Path
 from typing import (
     Dict,
     List,
@@ -58,6 +60,7 @@ from app.models.schema import (
 )
 from app.models.script_access import script_users
 from app.plugin.base.script import ExecutionSessionReason
+from app.task.general.log_path import resolve_log_preview
 from app.utils import get_logger
 
 BAAHConfig = ConfigPayload[_config_models.BAAHConfig]
@@ -165,6 +168,16 @@ class ScriptGetOut(DeclarativeConfigGetOut):
             BAAHConfig,
         ],
     ] = Field(..., description="托管数据字典, key来自于index列表的uid")
+
+
+class GeneralLogPreviewIn(BaseModel):
+    scriptId: str
+    logPath: str
+    logPathFormat: str
+
+
+class GeneralLogPreviewOut(OutBase):
+    path: str | None = None
 
 
 class ScriptLockIn(UserInBase):
@@ -312,6 +325,30 @@ async def get_script(script: ScriptGetIn = Body(...)) -> ScriptGetOut:
             uuid.UUID(script.scriptId) if script.scriptId else Config.ScriptConfig.uid
         ],
     )
+
+
+@router.post("/general-log-preview", tags=["Get"], summary="定位通用托管日志预览文件")
+async def general_log_preview(target: GeneralLogPreviewIn) -> GeneralLogPreviewOut:
+    script = Config.ScriptConfig.get(target.scriptId)
+    if not isinstance(script, _config_models.GeneralConfig):
+        return GeneralLogPreviewOut(code=404, status="error", message="通用托管不存在")
+    sample, fmt = script.Script.LogPath, script.Script.LogPathFormat
+    if sample is None:
+        return GeneralLogPreviewOut(code=404, status="error", message="未配置日志路径")
+    # 仅允许查找已经保存的配置，避免异步保存失败后预览了旧配置的日志。
+    if sample != Path(target.logPath) or fmt != target.logPathFormat:
+        return GeneralLogPreviewOut(
+            code=409, status="error", message="请先保存日志路径和格式"
+        )
+    try:
+        path = await asyncio.to_thread(resolve_log_preview, sample, fmt)
+    except OSError as e:
+        return GeneralLogPreviewOut(code=500, status="error", message=str(e))
+    if path is None:
+        return GeneralLogPreviewOut(
+            code=404, status="error", message="日志目录中没有符合文件名格式的文件"
+        )
+    return GeneralLogPreviewOut(path=str(path))
 
 
 @router.post(

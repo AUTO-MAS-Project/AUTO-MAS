@@ -76,55 +76,22 @@ from app.utils.common.process.manager import (
 )
 
 from .launch import launch_script, stop_previous_script
+from .log_path import (
+    PREFIX_SENTINEL,
+    dated_log_files,
+    format_to_prefix_regex,
+    normalize_log_format,
+    numbered_log_suffix,
+)
 from .log_protocol import parse_marker
 
 logger = get_logger("通用脚本自动代理")
-
-_PREFIX_SENTINEL = "******"
 
 # 进程启动宽限期（秒）：首次日志回调触发时可能处于「启动器拉起工作进程的延迟」
 # 或「残留进程收尾日志」窗口，宽限期内不据此判定任务结束，等进程被观测到。
 # 取值依据：LogMonitor 轮询周期 1s，叠加启动器拉起工作进程的常见延迟与多次
 # 重试留出的缓冲，取 90s 作为上限（从 log_start_time 起算，每次重试重置）。
 _PROCESS_START_GRACE_SECONDS = 90
-
-_STRPTIME_DIRECTIVES: dict[str, str] = {
-    "%Y": r"\d{4}",
-    "%y": r"\d{2}",
-    "%m": r"\d{1,2}",
-    "%d": r"\d{1,2}",
-    "%H": r"\d{1,2}",
-    "%I": r"\d{1,2}",
-    "%M": r"\d{1,2}",
-    "%S": r"\d{1,2}",
-    "%f": r"\d+",
-    "%j": r"\d{1,3}",
-    "%U": r"\d{1,2}",
-    "%W": r"\d{1,2}",
-    "%w": r"\d",
-    "%A": r"\w+",
-    "%a": r"\w+",
-    "%B": r"\w+",
-    "%b": r"\w+",
-    "%p": r"[APap][Mm]",
-    "%%": r"%",
-}
-
-
-def _format_to_prefix_regex(fmt: str) -> re.Pattern[str]:
-    """strptime format（不含 ****** 哨兵）→ 前缀匹配正则。"""
-    parts: list[str] = []
-    i = 0
-    while i < len(fmt):
-        if fmt[i] == "%" and i + 1 < len(fmt):
-            d = fmt[i : i + 2]
-            if d in _STRPTIME_DIRECTIVES:
-                parts.append(_STRPTIME_DIRECTIVES[d])
-                i += 2
-                continue
-        parts.append(re.escape(fmt[i]))
-        i += 1
-    return re.compile("^" + "".join(parts))  # 不加 $ → re.match 做前缀匹配
 
 
 class _Replay(Protocol):
@@ -320,22 +287,18 @@ class AutoProxyTask(ScriptAutoProxyBase[GeneralConfig, GeneralUserConfig]):
         self.script_log_path = script_log_path
         self.log_format = self.script_config.Script.LogPathFormat
         self.log_use_prefix = bool(self.log_format) and self.log_format.endswith(
-            _PREFIX_SENTINEL
+            PREFIX_SENTINEL
         )
         if self.log_use_prefix:
-            prefix_re = _format_to_prefix_regex(
-                self.log_format[: -len(_PREFIX_SENTINEL)]
-            )
+            prefix_re = format_to_prefix_regex(self.log_format[: -len(PREFIX_SENTINEL)])
             if not prefix_re.match(self.script_log_path.stem):
                 logger.warning(
                     f"LogPathFormat 与 LogPath 不匹配: {self.log_format} vs {self.script_log_path}"
                 )
-        elif self.log_format:
-            with suppress(ValueError):
-                datetime.strptime(self.script_log_path.stem, self.log_format)
-                self.log_format = f"{self.log_format}{self.script_log_path.suffix}"
         else:
-            self.log_format = self.script_log_path.name
+            self.log_format = normalize_log_format(
+                self.script_log_path, self.log_format
+            )
 
         self.game_path = client_executable_path(self.script_config)
         self.game_url = self.script_config.Game.URL
@@ -550,8 +513,8 @@ class AutoProxyTask(ScriptAutoProxyBase[GeneralConfig, GeneralUserConfig]):
             target_suffix: int | None = None  # None = 未锁定
             deadline = time.monotonic() + 60
             if self.log_use_prefix:
-                prefix_fmt = self.log_format[: -len(_PREFIX_SENTINEL)]
-                pattern = _format_to_prefix_regex(prefix_fmt)
+                prefix_fmt = self.log_format[: -len(PREFIX_SENTINEL)]
+                pattern = format_to_prefix_regex(prefix_fmt)
             while time.monotonic() < deadline:
                 if self.log_use_prefix:
                     today = t.date()
@@ -568,9 +531,7 @@ class AutoProxyTask(ScriptAutoProxyBase[GeneralConfig, GeneralUserConfig]):
                             file_time = strptime(m.group(0), prefix_fmt, t)
                         if file_time.date() != today:
                             continue
-                        tail = log_file.name[m.end() :]
-                        num_match = re.search(r"(\d+)\s*$", tail.rsplit(".", 1)[0])
-                        suffix = int(num_match.group(1)) if num_match else 0
+                        suffix = numbered_log_suffix(log_file.name[m.end() :])
                         if suffix > current_suffix:
                             current_suffix = suffix
                             current_file = log_file
@@ -594,16 +555,16 @@ class AutoProxyTask(ScriptAutoProxyBase[GeneralConfig, GeneralUserConfig]):
                     )
                     await asyncio.sleep(1)
                 else:
-                    for log_file in self.script_log_path.parent.iterdir():
-                        if log_file.is_file():
-                            with suppress(ValueError):
-                                if strptime(log_file.name, self.log_format, t) >= t:
-                                    self.script_log_path = log_file
-                                    logger.success(
-                                        f"成功定位到日志文件: {self.script_log_path}"
-                                    )
-                                    if_get_file = True
-                                    break
+                    for file_time, log_file in dated_log_files(
+                        self.script_log_path.parent, self.log_format, t
+                    ):
+                        if file_time >= t:
+                            self.script_log_path = log_file
+                            logger.success(
+                                f"成功定位到日志文件: {self.script_log_path}"
+                            )
+                            if_get_file = True
+                            break
                     else:
                         await asyncio.sleep(1)
                     if if_get_file:

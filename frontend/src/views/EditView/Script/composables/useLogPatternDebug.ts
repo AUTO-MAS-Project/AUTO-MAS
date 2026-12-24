@@ -14,6 +14,7 @@ interface DebugResult {
 
 interface UseLogPatternDebugOptions {
   logPath?: string | null | (() => string | null | undefined)
+  readLog?: (path: string) => Promise<string>
 }
 
 export function useLogPatternDebug(options: UseLogPatternDebugOptions = {}) {
@@ -100,7 +101,9 @@ export function useLogPatternDebug(options: UseLogPatternDebugOptions = {}) {
     }
     try {
       loadingLog.value = true
-      const content = await window.electronAPI.readFile(logPath)
+      const content = await (options.readLog
+        ? options.readLog(logPath)
+        : window.electronAPI.readFile(logPath))
       if (!content) {
         message.warning(t('core.edit.logFileEmptyCould'))
         return
