@@ -471,7 +471,7 @@ async def test_watcher_maps_monorepo_member_under_plugins(tmp_path, monkeypatch)
     plugins_dir = tmp_path / "plugins"
     member = write_plugin(plugins_dir / "group" / "packages" / "member")
     observer = Mock()
-    monkeypatch.setattr(watch, "Observer", lambda: observer)
+    monkeypatch.setattr(watch, "_create_observer", lambda: observer)
     watcher = watch.SourceWatcher(plugins_dir=plugins_dir, debounce=0)
     received = asyncio.get_running_loop().create_future()
 
@@ -492,9 +492,16 @@ async def test_watcher_maps_monorepo_member_under_plugins(tmp_path, monkeypatch)
 
 
 @pytest.mark.asyncio
-async def test_watcher_ignores_unchanged_modified_code_event(tmp_path, monkeypatch):
-    """Windows 等环境对 .py 发出无实质变化的 modified 事件时，不触发 needs_reload 信号。"""
-    from watchdog.events import FileModifiedEvent
+async def test_watcher_ignores_attrib_and_open_close_events(tmp_path, monkeypatch):
+    """watchdog 7.x 新增的 attrib 以及打开/关闭事件不触发源码变更或 needs_reload。"""
+    from watchdog.events import (
+        DirAttribEvent,
+        FileAttribEvent,
+        FileClosedEvent,
+        FileClosedNoWriteEvent,
+        FileModifiedEvent,
+        FileOpenedEvent,
+    )
 
     from app.plugin.runtime import watch
 
@@ -502,7 +509,7 @@ async def test_watcher_ignores_unchanged_modified_code_event(tmp_path, monkeypat
     project = write_plugin(plugins_dir / "probe")
     py_file = project / "src" / "discovery_probe" / "__init__.py"
     observer = Mock()
-    monkeypatch.setattr(watch, "Observer", lambda: observer)
+    monkeypatch.setattr(watch, "_create_observer", lambda: observer)
     watcher = watch.SourceWatcher(plugins_dir=plugins_dir, debounce=0.02)
     handler = watch._Handler(watcher)
     received: list[object] = []
@@ -513,59 +520,47 @@ async def test_watcher_ignores_unchanged_modified_code_event(tmp_path, monkeypat
     watch.sources_changed.connect(collect, sender=watcher)
     try:
         watcher.start()
-        # 仅访问/属性变化引发的 modified：mtime_ns 与 size 未变，应被过滤。
-        handler.on_any_event(FileModifiedEvent(str(py_file)))
+        for event in (
+            FileAttribEvent(str(py_file)),
+            DirAttribEvent(str(py_file.parent)),
+            FileOpenedEvent(str(py_file)),
+            FileClosedEvent(str(py_file)),
+            FileClosedNoWriteEvent(str(py_file)),
+        ):
+            handler.on_any_event(event)
         await asyncio.sleep(0.08)
         assert received == []
 
-        # 真实写入新内容：应正常发出 code_touched=True。
-        py_file.write_text(
-            py_file.read_text(encoding="utf-8") + "\n# changed\n",
-            encoding="utf-8",
-        )
         handler.on_any_event(FileModifiedEvent(str(py_file)))
         await asyncio.sleep(0.08)
         assert len(received) == 1
         assert [
             (change.local_dir, change.code_touched) for change in received[0].changes
         ] == [(str(project.resolve()), True)]
-
-        # 再次收到相同指纹的 modified：不应重复触发。
-        handler.on_any_event(FileModifiedEvent(str(py_file)))
-        await asyncio.sleep(0.08)
-        assert len(received) == 1
-
-        # 尚未收录且已不存在的文件收到 modified：不应触发幽灵重载。
-        ghost = project / "src" / "discovery_probe" / "ghost.py"
-        handler.on_any_event(FileModifiedEvent(str(ghost)))
-        await asyncio.sleep(0.08)
-        assert len(received) == 1
     finally:
         watch.sources_changed.disconnect(collect, sender=watcher)
         await watcher.stop()
 
 
 @pytest.mark.asyncio
-async def test_watcher_tracks_created_moved_and_deleted_code_events(
-    tmp_path, monkeypatch
-):
-    """新建、移动、删除 .py 文件正常触发 code_touched，并同步更新指纹缓存。"""
-    from watchdog.events import (
-        FileCreatedEvent,
-        FileDeletedEvent,
-        FileModifiedEvent,
-        FileMovedEvent,
-    )
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows 原生通知掩码实测")
+async def test_watcher_windows_notify_filter_and_real_events(tmp_path):
+    """Windows 下仅订阅四类通知：忽略只读/atime/chmod，捕获原地保存、原子替换、重命名与删除。"""
+    import os
+    import stat
+
+    from watchdog.observers.read_directory_changes import WindowsApiObserver
 
     from app.plugin.runtime import watch
+
+    observer = watch._create_observer()
+    assert isinstance(observer, WindowsApiObserver)
 
     plugins_dir = tmp_path / "plugins"
     project = write_plugin(plugins_dir / "probe")
     pkg_dir = project / "src" / "discovery_probe"
-    observer = Mock()
-    monkeypatch.setattr(watch, "Observer", lambda: observer)
-    watcher = watch.SourceWatcher(plugins_dir=plugins_dir, debounce=0.02)
-    handler = watch._Handler(watcher)
+    py_file = pkg_dir / "__init__.py"
+    watcher = watch.SourceWatcher(plugins_dir=plugins_dir, debounce=0.05)
     received: list[object] = []
 
     def collect(sender, payload):
@@ -574,37 +569,53 @@ async def test_watcher_tracks_created_moved_and_deleted_code_events(
     watch.sources_changed.connect(collect, sender=watcher)
     try:
         watcher.start()
+        await asyncio.sleep(0.2)
 
-        created = pkg_dir / "helper.py"
-        created.write_text("VALUE = 1\n", encoding="utf-8")
-        handler.on_any_event(FileCreatedEvent(str(created)))
-        await asyncio.sleep(0.08)
-        assert len(received) == 1
-        assert [
-            (change.local_dir, change.code_touched) for change in received[-1].changes
-        ] == [(str(project.resolve()), True)]
+        async def wait_no_code_event() -> None:
+            await asyncio.sleep(1.2)
+            assert not any(
+                change.code_touched
+                for payload in received
+                for change in payload.changes
+            )
+            received.clear()
 
-        moved = pkg_dir / "helper_v2.py"
-        created.rename(moved)
-        handler.on_any_event(FileMovedEvent(str(created), str(moved)))
-        await asyncio.sleep(0.08)
-        assert len(received) == 2
-        assert [
-            (change.local_dir, change.code_touched) for change in received[-1].changes
-        ] == [(str(project.resolve()), True)]
+        async def wait_code_event() -> None:
+            deadline = asyncio.get_running_loop().time() + 3.0
+            while not received and asyncio.get_running_loop().time() < deadline:
+                await asyncio.sleep(0.05)
+            assert len(received) >= 1
+            assert any(
+                change.local_dir == str(project.resolve()) and change.code_touched
+                for payload in received
+                for change in payload.changes
+            )
+            received.clear()
 
-        # 移动后目标文件指纹已登记，无内容变化的 modified 应被过滤。
-        handler.on_any_event(FileModifiedEvent(str(moved)))
-        await asyncio.sleep(0.08)
-        assert len(received) == 2
+        py_file.read_text(encoding="utf-8")
+        st = py_file.stat()
+        os.utime(py_file, (st.st_atime + 10, st.st_mtime))
+        os.chmod(py_file, stat.S_IREAD)
+        os.chmod(py_file, stat.S_IWRITE | stat.S_IREAD)
+        await wait_no_code_event()
 
-        moved.unlink()
-        handler.on_any_event(FileDeletedEvent(str(moved)))
-        await asyncio.sleep(0.08)
-        assert len(received) == 3
-        assert [
-            (change.local_dir, change.code_touched) for change in received[-1].changes
-        ] == [(str(project.resolve()), True)]
+        py_file.write_text("VALUE = 123456\n", encoding="utf-8")
+        await wait_code_event()
+
+        py_file.write_text("VALUE = 654321\n", encoding="utf-8")
+        await wait_code_event()
+
+        tmp_file = pkg_dir / "__init__.py.tmp"
+        tmp_file.write_text("VALUE = 999\n", encoding="utf-8")
+        os.replace(tmp_file, py_file)
+        await wait_code_event()
+
+        renamed = pkg_dir / "renamed.py"
+        py_file.rename(renamed)
+        await wait_code_event()
+
+        renamed.unlink()
+        await wait_code_event()
     finally:
         watch.sources_changed.disconnect(collect, sender=watcher)
         await watcher.stop()
