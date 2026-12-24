@@ -101,6 +101,9 @@ class MaaEndManager(ScriptManagerBase):
         self.script_info = script_info
         self.check_result = "-"
         self.update_gate_failure: str | None = None
+        # 仅用于本轮报告：游戏任务完成与安装异常分开计数。
+        self._game_completed_before_update_failure = False
+        self._update_blocked_count = 0
         self.controller_protocol = ""
         self.user_config: ConfigCollection[MaaEndUserConfig] | None = None
         self.maaend_config_dir: Path | None = None
@@ -702,6 +705,18 @@ class MaaEndManager(ScriptManagerBase):
                     await self._restore_script_config_from_temp()
             if isinstance(task, AutoProxyTask) and task.update_failed:
                 # 安装状态未确认时，同一目录上的后续账号也不能继续执行。
+                if not task.stopped_manually:
+                    self._game_completed_before_update_failure = all(
+                        task.completed_phases.values()
+                    )
+                    for pending in self.script_info.user_list[
+                        _runtime_user_index + 1 :
+                    ]:
+                        if pending.status == "等待":
+                            await self.skip_user(
+                                pending, "前一账号更新失败，安装状态未确认，本轮未执行"
+                            )
+                            self._update_blocked_count += 1
                 return
 
     async def final_task(self):
@@ -755,6 +770,12 @@ class MaaEndManager(ScriptManagerBase):
                     else ()
                 )
                 result = self.build_proxy_report(result_text=user_result_text)
+                # 不修改账号运行状态、每日代理计数及安装失败后的阻断，只校正报告。
+                game_completed = int(self._game_completed_before_update_failure)
+                result["completed_count"] += game_completed
+                result["uncompleted_count"] += (
+                    self._update_blocked_count - game_completed
+                )
                 if error_images:
                     result["screenshots"] = screenshot_entries(
                         [(image.alt, image) for image in error_images]
@@ -763,6 +784,19 @@ class MaaEndManager(ScriptManagerBase):
                 try:
                     if self.all_users_maintenance_skipped:
                         await self.notify_maintenance()
+                    elif game_completed and not result["uncompleted_count"]:
+                        # 游戏任务均完成但安装失败，仍走现有失败通知目标，不虚增账号数。
+                        targets = Notify.failure_targets()
+                        if targets:
+                            await Notify.dispatch_task_notification(
+                                payload=_format_maaend.build_update_failure_payload(
+                                    title=f"{title}：MaaEnd 更新失败",
+                                    message=result,
+                                    images=error_images,
+                                ),
+                                targets=targets,
+                                task_info=self.task_info,
+                            )
                     else:
                         await Notify.push_proxy_result(
                             title=title,

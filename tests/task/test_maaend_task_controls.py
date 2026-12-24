@@ -1,10 +1,12 @@
 """协议空间与基质独立控制，以及送货失败对后续任务的阻断。"""
 
+import asyncio
 import importlib
 import json
 import uuid
 from copy import deepcopy
 from datetime import datetime
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -410,6 +412,326 @@ async def test_native_tasks_run_independently_in_one_queue(
             )
         if scenario == "essence_retry":
             assert [task["taskName"] for task in attempts[2][1]] == ["AutoEssence"]
+
+
+_REPORT_REAL_SLEEP = asyncio.sleep
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("case", "policy"),
+    [
+        ("full_with_later", "仅失败时"),
+        ("full_single", "仅失败时"),
+        ("full_single", "任何时刻"),
+        ("full_single", "不推送"),
+        ("partial_failure", "仅失败时"),
+        ("ordinary", "仅失败时"),
+        ("ordinary", "任何时刻"),
+        ("update_cancel", "仅失败时"),
+    ],
+)
+async def test_beta1_update_failure_reports_account_results(
+    proxy_fixture, monkeypatch, case, policy
+):
+    from app.core import GameMaintenance, History, Notify, Publisher
+    from app.core.notify.content import render_for_target
+    from app.models.config.queue import Webhook
+    from app.models.notification import resolve_content
+    from app.models.notification.channel import DispatchResult
+    from app.models.task import UserItem
+    from app.task.history_core import TaskHistorySession
+    from app.task.MaaEnd import manager as maaend_manager
+    from app.task.MaaEnd import update_takeover
+    from app.utils import process_platform
+
+    proxy, _ = proxy_fixture
+    module = importlib.import_module("app.task.MaaEnd.AutoProxy")
+    config = proxy.script_config
+    script = proxy.script_info
+    root = config.Info.Path
+    interface_file = root / "interface.json"
+    interface = json.loads(interface_file.read_text("utf-8"))
+    interface["version"] = "v3.5.0-beta.3"
+    interface["pretask"] = [{"name": "LaunchGamePC", "controller": ["Win32-Front"]}]
+    interface_file.write_text(json.dumps(interface), encoding="utf-8")
+    import_file = root / "ProtocolSpace.json"
+    import_data = json.loads(import_file.read_text("utf-8"))
+    import_data["pretask"] = interface["pretask"]
+    import_file.write_text(json.dumps(import_data), encoding="utf-8")
+    (root / "MaaEnd.exe").write_bytes(b"fixture only")
+    game = root / "Endfield.exe"
+    game.write_bytes(b"fixture only")
+    native = json.loads(proxy.maaend_config_file.read_text("utf-8"))
+    for item in native["instances"][0]["tasks"]:
+        item["enabled"] = item["taskName"] == "SeizeDeliveryJobs"
+    script.info.script_id = str(config.uid)
+    await script.commit()
+    shared_config = Path.cwd() / "data" / script.script_id / "Default/ConfigFile"
+    shared_config.mkdir(parents=True)
+    (shared_config / "mxu-MaaEnd.json").write_text(json.dumps(native), encoding="utf-8")
+    native_config = root / "config/mxu-MaaEnd.json"
+    native_config.parent.mkdir()
+    native_config.write_text(json.dumps(native), encoding="utf-8")
+    config.Game.ControllerType = "Win32-Front"
+    config.Game.LaunchMode = "MaaEnd"
+    config.Game.IfAutoUpdate = False
+    config.Update.TakeoverEnabled = False
+    num_users = 2 if case in ("full_with_later", "update_cancel") else 1
+    for index in range(num_users):
+        config.UserData.add(
+            MaaEndUserConfig,
+            payload={
+                "Info": {
+                    "Name": f"fixture-{index}",
+                    "IfQuickConfig": False,
+                    "RemainedDay": 2,
+                },
+                "Notify": {
+                    "Enabled": False,
+                    "IfSendInventory": False,
+                    "IfSendStatistic": False,
+                },
+            },
+        )
+    if case == "full_with_later":
+        config.UserData.add(
+            MaaEndUserConfig,
+            payload={"Info": {"Name": "fixture-disabled", "Status": False}},
+        )
+    await config.UserData.commit()
+    await config.commit()
+
+    await script.set_users(
+        [
+            UserItem(user_id=str(uid), name=entry.Info.Name, status="等待")
+            for uid, entry in config.UserData.items()
+        ]
+    )
+    monkeypatch.setattr(
+        Config, "ScriptConfig", {config.uid: config, str(config.uid): config}
+    )
+    setting = await activate_config(
+        GlobalConfig.build(
+            Notify={
+                "SendTaskResultTime": policy,
+                "IfSendStatistic": False,
+                "IfPushPlyer": True,
+            }
+        )
+    )
+    webhook_uid = setting.Notify_CustomWebhooks.add(
+        Webhook,
+        payload={
+            "Info": {"Name": "fixture-report"},
+            "Data": {
+                "Url": "https://fixture.invalid/never-send",
+                "Template": '{"title": "{title}", "content": "{content}"}',
+            },
+        },
+    )
+    await setting.Notify_CustomWebhooks.commit()
+    monkeypatch.setattr(Config, "setting", setting)
+    monkeypatch.setattr(GameMaintenance, "get_active", AsyncMock(return_value=None))
+    monkeypatch.setattr(maaend_manager, "client_executable_path", lambda _: game)
+    monkeypatch.setattr(maaend_manager, "client_launcher_path", lambda _: None)
+    monkeypatch.setattr(
+        maaend_manager.MaaEndInstallAdapter, "recover_native", AsyncMock()
+    )
+    monkeypatch.setattr(maaend_manager, "close_emulator", AsyncMock())
+    monkeypatch.setattr(Publisher, "send", AsyncMock())
+    monkeypatch.setattr(History, "record", AsyncMock())
+    sent, reports = [], []
+    real_push = type(Notify).push_proxy_result.__get__(Notify)
+
+    async def send(payload, targets, **kwargs):
+        sent.append((payload, tuple(targets)))
+        return DispatchResult()
+
+    async def observe_report(**kwargs):
+        reports.append(kwargs["report"])
+        return await real_push(**kwargs)
+
+    monkeypatch.setattr(Notify, "dispatch", send)
+    monkeypatch.setattr(Notify, "push_proxy_result", observe_report)
+    monkeypatch.setattr(
+        httpx.AsyncClient,
+        "post",
+        AsyncMock(side_effect=AssertionError("no real notify")),
+    )
+    monkeypatch.setattr(
+        process_platform.platform_process, "create_task_job", lambda: None
+    )
+    runner = maaend_manager.MaaEndManager(script)
+    runner.history = TaskHistorySession(proxy.task_info)
+    children, launches = [], []
+    loop = asyncio.get_running_loop()
+    waiting = asyncio.Event()
+    state = {}
+    manager = SimpleNamespace(launched_process=None, kill=AsyncMock())
+
+    async def open_process(*args, **kwargs):
+        process = SimpleNamespace(
+            pid=10,
+            returncode=None if case == "update_cancel" else 0,
+            stdout=asyncio.StreamReader(),
+        )
+        state["process"] = manager.launched_process = process
+        running = json.loads(native_config.read_text("utf-8"))
+        names = [
+            task["taskName"]
+            for task in running["instances"][0]["tasks"]
+            if task["enabled"]
+        ]
+        launches.append(names)
+        for name in names:
+            status = "失败" if case == "partial_failure" else "完成"
+            process.stdout.feed_data(
+                f"任务开始: {name}\n任务{status}: {name}\n".encode()
+            )
+        process.stdout.feed_eof()
+        if case != "ordinary":
+            log = root / "debug/2026-12-09-1.log"
+            log.parent.mkdir(exist_ok=True)
+            lines = [
+                "2026-12-09 04:59:29 INFO [App] 已保存待安装更新信息: v3.5.0-beta.4",
+                "2026-12-09 05:36:58 INFO [App] 开始安装更新: MaaEnd.zip",
+            ]
+            if case != "update_cancel":
+                lines.append(
+                    "2026-12-09 05:37:20 ERROR [App] 更新安装失败: fixture permission denied"
+                )
+            log.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+    async def kill():
+        if manager.launched_process:
+            manager.launched_process.returncode = -1
+
+    manager.open_process = open_process
+    manager.kill.side_effect = kill
+
+    def build_worker(**kwargs):
+        child = AutoProxyTask(**kwargs)
+        children.append(child)
+        monkeypatch.setattr(child, "check", AsyncMock(return_value="Pass"))
+        for name in (
+            "_start_game",
+            "_take_failure_shot",
+            "_archive_failure_logs",
+            "kill_game_process",
+        ):
+            monkeypatch.setattr(child, name, AsyncMock())
+        return child
+
+    monkeypatch.setitem(maaend_manager.METHOD_BOOK, "AutoProxy", build_worker)
+    monkeypatch.setattr(module, "ProcessManager", lambda: manager)
+
+    def running_mxu(executable):
+        if case == "update_cancel":
+            loop.call_soon_threadsafe(waiting.set)
+            return [state["process"]]
+        return []
+
+    monkeypatch.setattr(update_takeover, "_find_executable_processes", running_mxu)
+    monkeypatch.setattr(
+        update_takeover,
+        "_run_update_session",
+        AsyncMock(side_effect=AssertionError("no actual updater")),
+    )
+
+    async def fast_sleep(delay, result=None):
+        return await _REPORT_REAL_SLEEP(0 if delay in (1, 3) else delay, result)
+
+    monkeypatch.setattr(module.asyncio, "sleep", fast_sleep)
+
+    if case == "update_cancel":
+        job = asyncio.create_task(runner.execution.run())
+        try:
+            await asyncio.wait_for(waiting.wait(), timeout=10)
+        finally:
+            job.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await asyncio.wait_for(job, timeout=5)
+    else:
+        await asyncio.wait_for(runner.execution.run(), timeout=12)
+
+    users = script.user_list
+    assert len(launches) == 1
+    assert len(children) == 1
+    assert launches[0] == ["SeizeDeliveryJobs"]
+    first = users[0]
+    account = config.UserData[uuid.UUID(first.user_id)]
+    if case in ("full_with_later", "full_single"):
+        assert first.status == "异常"
+        assert account.Data.ProxyTimes == 0
+        assert account.Data.LastProxyStatus == "失败"
+        assert account.Info.RemainedDay == 2
+        assert script.status == "异常"
+        assert "游戏任务已完成" in first.result
+        assert "MXU 日志报告安装失败" in first.result
+        history = [call.args[0] for call in History.record.await_args_list]
+        assert any(record.status == "success" for record in history)
+        assert any(
+            record.status == "error" and "MXU 日志报告安装失败" in record.message
+            for record in history
+        )
+        if case == "full_with_later":
+            assert len(users) == 2
+            assert all(user.name != "fixture-disabled" for user in users)
+            assert users[1].status == "跳过"
+            assert "安装状态未确认" in users[1].result
+            assert "未执行" in users[1].result
+            assert (reports[0].completed_count, reports[0].uncompleted_count) == (1, 1)
+            assert len(sent) == 1
+        else:
+            assert not reports
+            assert len(sent) == int(policy != "不推送")
+            if sent:
+                payload, targets = sent[0]
+                assert "更新失败" in payload.title
+                assert "已完成用户数：1，未完成用户数：0" in payload.text
+                assert "游戏任务已完成" in payload.text
+                assert "MXU 日志报告安装失败" in payload.text
+                assert "更新失败" in payload.summary.title
+                html = resolve_content(payload.html)
+                assert "MaaEnd 更新失败" in html
+                assert "账号游戏任务已完成" in html
+                assert "MXU 日志报告安装失败" in html
+                target_list = [target for _, target in targets[0].channels]
+                webhook = next(
+                    t for t in target_list if t.id.endswith(str(webhook_uid))
+                )
+                rendered = render_for_target(
+                    payload,
+                    webhook.capabilities,
+                    summary_policy=webhook.summary_policy,
+                    use_summary_title=webhook.use_summary_title,
+                )
+                assert "MXU 日志报告安装失败" in rendered.content
+                system = next(t for t in target_list if t.is_local)
+                compact = render_for_target(
+                    payload,
+                    system.capabilities,
+                    summary_policy=system.summary_policy,
+                    use_summary_title=system.use_summary_title,
+                )
+                assert "更新失败" in compact.title
+                assert "已完成用户数：1，未完成用户数：0" in compact.content
+    elif case == "partial_failure":
+        assert first.status == "异常"
+        assert "游戏任务已完成" not in first.result
+        assert (reports[0].completed_count, reports[0].uncompleted_count) == (0, 1)
+        assert len(sent) == 1
+    elif case == "ordinary":
+        assert first.status == "完成"
+        assert account.Data.ProxyTimes == 1
+        assert (reports[0].completed_count, reports[0].uncompleted_count) == (1, 0)
+        assert len(sent) == int(policy == "任何时刻")
+    else:
+        assert children[0].stopped_manually
+        assert "MaaEnd 更新被中止" in first.result
+        assert "游戏任务已完成" not in first.result
+        assert "安装状态未确认" not in users[1].result
 
 
 @pytest.mark.asyncio

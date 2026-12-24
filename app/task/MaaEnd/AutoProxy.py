@@ -1571,8 +1571,12 @@ class AutoProxyTask(ScriptAutoProxyBase[MaaEndConfig, MaaEndUserConfig]):
         except Exception as error:
             self.update_failed = True
             message = f"MaaEnd 更新失败，已停止后续任务: {error}"
+            if all(self.completed_phases.values()):
+                message = f"账号游戏任务已完成；{message}"
             update_status(message)
             point(self, "script_update", state="failed", key="mxu")
+            # 立即收到 MXU 失败时，创建 Update 记录的回调可能尚未执行。
+            await self.callbacks.drain()
             if update_log is not None:
                 await update_log.set_state(status=message)
             raise

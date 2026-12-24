@@ -26,7 +26,11 @@ from html import escape
 from pathlib import Path
 
 from app.core.notify import templates as _notification_template
-from app.models.notification import NotificationImage, NotifyPayload
+from app.models.notification import (
+    NotificationImage,
+    NotificationSummary,
+    NotifyPayload,
+)
 from app.utils import get_logger
 
 logger = get_logger("MaaEnd 通知工具")
@@ -124,6 +128,30 @@ def _statistic_sections(message: dict) -> list[str]:
         for section in ("\n".join(pull_count_lines), "\n".join(matrix_lines))
         if section
     ]
+
+
+def build_update_failure_payload(
+    *, title: str, message: dict, images: Sequence[NotificationImage] = ()
+) -> NotifyPayload:
+    """账号游戏任务已完成但程序更新失败时，保留真实账号数并发送失败结论。"""
+    counts = (
+        f"已完成用户数：{message['completed_count']}，"
+        f"未完成用户数：{message['uncompleted_count']}"
+    )
+    text = (
+        f"开始时间: {message['start_time']}\n"
+        f"结束时间: {message['end_time']}\n"
+        f"{counts}\n\n{message['result']}"
+    )
+    return NotifyPayload(
+        title=title,
+        text=text,
+        html=_notification_template.deferred_notification_template(
+            "general_result.html", {**message, "title": "MaaEnd 更新失败"}
+        ),
+        summary=NotificationSummary(text=counts, title=title, overflow_text=text),
+        images=tuple(images),
+    )
 
 
 def build_statistics_payload(
