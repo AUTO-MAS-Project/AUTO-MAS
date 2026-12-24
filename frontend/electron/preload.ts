@@ -250,6 +250,8 @@ const electronAPI = {
   }),
 
   // 文件系统操作
+  resolveGeneralLogPreview: (scriptId: string, logPath: string, logPathFormat: string) =>
+    ipcRenderer.invoke('general-log-preview:resolve', scriptId, logPath, logPathFormat),
   openFile: (filePath: string) => ipcRenderer.invoke('open-file', filePath),
   showItemInFolder: (filePath: string) => ipcRenderer.invoke('show-item-in-folder', filePath),
   readFile: (filePath: string) => ipcRenderer.invoke('read-file', filePath),

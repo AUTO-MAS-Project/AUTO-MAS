@@ -137,8 +137,6 @@ export type { GeneralConfig_Script } from './models/GeneralConfig_Script';
 export type { GeneralConfig_ScriptInput } from './models/GeneralConfig_ScriptInput';
 export type { GeneralConfig_ui } from './models/GeneralConfig_ui';
 export type { GeneralConfigInput } from './models/GeneralConfigInput';
-export type { GeneralLogPreviewIn } from './models/GeneralLogPreviewIn';
-export type { GeneralLogPreviewOut } from './models/GeneralLogPreviewOut';
 export type { GeneralUserConfig } from './models/GeneralUserConfig';
 export type { GeneralUserConfig_Data } from './models/GeneralUserConfig_Data';
 export type { GeneralUserConfig_DataInput } from './models/GeneralUserConfig_DataInput';

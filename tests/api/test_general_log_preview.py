@@ -8,7 +8,7 @@ from httpx import ASGITransport, AsyncClient
 
 from app.api.scripts import router
 from app.config import ConfigCollection
-from app.core import Config
+from app.core import Config, local_control_auth
 from app.models.config import GeneralConfig
 
 pytestmark = pytest.mark.asyncio
@@ -70,11 +70,14 @@ async def test_general_log_preview_path(
     )
     await scripts.commit()
     monkeypatch.setattr(Config, "ScriptConfig", scripts)
+    monkeypatch.setattr(local_control_auth, "_control_token", "fixture-control-token")
 
     app = FastAPI()
     app.include_router(router)
     async with AsyncClient(
-        transport=ASGITransport(app=app), base_url="http://test"
+        transport=ASGITransport(app=app, client=("127.0.0.1", 0)),
+        base_url="http://127.0.0.1",
+        headers={local_control_auth.CONTROL_HEADER: "fixture-control-token"},
     ) as client:
         request = {
             "scriptId": str(uid),
@@ -97,3 +100,25 @@ async def test_general_log_preview_path(
         )
         assert rejected.json()["code"] == 409
         assert rejected.json()["path"] is None
+
+
+async def test_general_log_preview_external_backend_without_control_token(monkeypatch):
+    """附加到已有后端但没有主进程凭据时，仅日期定位查询不可用。"""
+    monkeypatch.setattr(local_control_auth, "_control_token", "")
+    app = FastAPI()
+    app.include_router(router)
+    async with AsyncClient(
+        transport=ASGITransport(app=app, client=("127.0.0.1", 0)),
+        base_url="http://127.0.0.1",
+        headers={local_control_auth.CONTROL_HEADER: "other-desktop-token"},
+    ) as client:
+        response = await client.post(
+            ENDPOINT,
+            json={
+                "scriptId": "fixture",
+                "logPath": "fixture.log",
+                "logPathFormat": "",
+            },
+        )
+        assert response.status_code == 403
+        assert response.json()["detail"] == "日志预览定位仅限本机桌面宿主"

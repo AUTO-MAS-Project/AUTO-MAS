@@ -10,6 +10,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test'
 import { BackendService } from './backendService'
 import type { OwnedAutomaticApplicationExit } from './applicationExit'
 import { getFluxdownInstallEnvironment } from './fluxdownInstallService'
+import { desktopSessionControlToken } from './desktopSessionControl'
 import { InitializationService } from './initializationService'
 import { activeManifest } from './operationHandoffService'
 import { RUNTIME_EXE_ENV, RUNTIME_MODE_ENV } from './runtime'
@@ -1478,6 +1479,10 @@ describe('Runtime 启动与退出', () => {
       expect(result).toEqual({ success: true })
       const superviseIndex = mode === 'managed' ? 2 : 1
       expect(spawnMock).toHaveBeenCalledTimes(superviseIndex + 1)
+      // 日志预览等本机桌面调用使用同一主进程凭据；只断言相等，不输出令牌。
+      expect(
+        spawnedEnv(superviseIndex).AUTO_MAS_DESKTOP_CONTROL_TOKEN === desktopSessionControlToken
+      ).toBe(true)
       expect(spawnedArgs(superviseIndex)).toEqual([
         '--app-root',
         mode === 'managed' ? appRoot : runtimeRoot,

@@ -58,6 +58,7 @@ import {
 import { registerUpgradeBackupHandlers } from './ipc/upgradeBackupHandlers'
 import { recoverUpdateMaterials } from './services/updateStaging'
 import { registerFluxdownInstallHandlers } from './ipc/fluxdownInstallHandlers'
+import { registerGeneralLogPreviewHandlers } from './ipc/generalLogPreviewHandlers'
 import {
   isAnalyticsSender,
   isApplicationWindowSender,
@@ -2513,6 +2514,7 @@ app.whenReady().then(async () => {
   const handlersStartedAt = performance.now()
   registerAnalyticsHandlers(() => mainWindow)
   registerFluxdownInstallHandlers(() => mainWindow, getLocalApiEndpoint)
+  registerGeneralLogPreviewHandlers(() => mainWindow, getLocalApiEndpoint)
   registerUpgradeBackupHandlers(
     () => mainWindow,
     getLocalApiEndpoint,

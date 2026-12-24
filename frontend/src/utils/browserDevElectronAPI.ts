@@ -115,6 +115,9 @@ const browserDevElectronAPI = {
   onNativeWindowCloseRequested: () => () => undefined,
   selectFolder: async () => null,
   selectFile: async () => [],
+  resolveGeneralLogPreview: async () => {
+    throw new Error('日志预览定位仅限本机桌面宿主')
+  },
   getUpgradeBackupDirectory: async () => null,
   saveConfig: async (config: Record<string, unknown>, defaults?: Record<string, unknown>) => {
     const current = readJsonStorage<Record<string, unknown>>(CONFIG_KEY, true)

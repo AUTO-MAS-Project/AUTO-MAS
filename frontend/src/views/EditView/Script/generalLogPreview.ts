@@ -1,5 +1,3 @@
-import { GetService } from '@/api'
-
 export async function readGeneralLogPreview(
   scriptId: string,
   logPath: string,
@@ -8,11 +6,10 @@ export async function readGeneralLogPreview(
   if (!logPathFormat || (await window.electronAPI.fileExists(logPath))) {
     return window.electronAPI.readFile(logPath)
   }
-  const result = await GetService.generalLogPreviewApiScriptsGeneralLogPreviewPost({
+  const resolved = await window.electronAPI.resolveGeneralLogPreview(
     scriptId,
     logPath,
-    logPathFormat,
-  })
-  if (result.code !== 200 || !result.path) throw new Error(result.message)
-  return window.electronAPI.readFile(result.path)
+    logPathFormat
+  )
+  return window.electronAPI.readFile(resolved)
 }

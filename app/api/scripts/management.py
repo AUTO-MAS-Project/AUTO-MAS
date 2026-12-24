@@ -27,7 +27,7 @@ from typing import (
     Union,
 )
 
-from fastapi import APIRouter, Body, Depends, HTTPException
+from fastapi import APIRouter, Body, Depends, HTTPException, Request
 from pydantic import (
     BaseModel,
     Field,
@@ -49,6 +49,7 @@ from app.config.errors import ConfigAggregateError
 from app.config.wire import ConfigInput, ConfigPayload
 from app.core import Config
 from app.core.game_calendar import calendar_script_games
+from app.core.local_control_auth import CONTROL_HEADER, authenticated
 from app.models.config.script import reject_invalid_log_formats
 from app.models.schema import (
     ConfigSnapshotOut,
@@ -327,8 +328,17 @@ async def get_script(script: ScriptGetIn = Body(...)) -> ScriptGetOut:
     )
 
 
-@router.post("/general-log-preview", tags=["Get"], summary="定位通用托管日志预览文件")
-async def general_log_preview(target: GeneralLogPreviewIn) -> GeneralLogPreviewOut:
+@router.post("/general-log-preview", include_in_schema=False)
+async def general_log_preview(
+    request: Request, target: GeneralLogPreviewIn
+) -> GeneralLogPreviewOut:
+    # 与其他桌面文件相关操作一致：仅由拥有后端的 Electron 主进程调用。
+    if (
+        request.client is None
+        or request.client.host not in ("127.0.0.1", "::1")
+        or not authenticated(request.headers.get(CONTROL_HEADER))
+    ):
+        raise HTTPException(403, detail="日志预览定位仅限本机桌面宿主")
     script = Config.ScriptConfig.get(target.scriptId)
     if not isinstance(script, _config_models.GeneralConfig):
         return GeneralLogPreviewOut(code=404, status="error", message="通用托管不存在")
