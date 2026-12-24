@@ -26,7 +26,6 @@ from .contracts import (
     FinalEntry,
     FinalReportReady,
     InputRecord,
-    Observed,
     PipelineSpec,
     PostProcessor,
     Ready,
@@ -35,12 +34,16 @@ from .contracts import (
     WithdrawnRecord,
     WorkerFactorySpec,
     WorkerMessage,
+    encode_observed,
+    encode_worker_message,
+    withdrawal_reserve,
 )
 from .extensions import Sink, Source, create_extension
 from .observation import (
     Node,
     NodeAttributes,
     NodeDisplayStatus,
+    NodeMeta,
     NodeSource,
     ReportEntry,
 )
@@ -49,9 +52,11 @@ from .processor import (
     OpenableProcessor,
     ProcessorOutput,
     RuleNodeProcessor,
+    RuleRecord,
     TextProcessor,
     load_functions,
 )
+from .timing import EventTime, Occurrence
 
 _POLL_SECONDS = 0.05
 _MAX_FILE_READ_BYTES = 1024 * 1024
@@ -60,7 +65,7 @@ _MAX_FILE_READ_BYTES = 1024 * 1024
 def _send(
     pipe: BufferedWriter, message: WorkerMessage, *, remaining_bytes: int | None = None
 ) -> int:
-    frame = message.model_dump_json().encode("utf-8") + b"\n"
+    frame = encode_worker_message(message)
     if len(frame) > MAX_FRAME_BYTES:
         raise LogReadLimitExceeded("日志节点超出进程消息容量")
     if remaining_bytes is not None and len(frame) > remaining_bytes:
@@ -200,6 +205,7 @@ def _run_pipeline(
     observation_capacity_error = ""
     collected: dict[str | int, ReportEntry] = {}
     revisions: dict[str, int] = {}
+    occurrences: dict[str, Occurrence] = {}
     withdrawal_reserves: dict[str, int] = {}
     reserved_bytes = 0
 
@@ -210,6 +216,9 @@ def _run_pipeline(
         timestamp: float | None,
         node_id: str | None = None,
         withdrawn: bool = False,
+        metadata: NodeMeta | None = None,
+        inline: bool = False,
+        window: bool = False,
         status: NodeDisplayStatus | None = None,
         attributes: NodeAttributes = (),
     ) -> None:
@@ -235,7 +244,16 @@ def _run_pipeline(
             status=status or "info",
             attributes=attributes,
         )
-        frame = Observed(node=node).model_dump_json().encode("utf-8") + b"\n"
+        next_occurrence = None
+        if stable_id is not None:
+            meta = metadata or NodeMeta()
+            next_occurrence, metadata = occurrences.get(
+                stable_id, Occurrence()
+            ).observe(
+                node, meta, EventTime(meta.event_timestamp, inline), window=window
+            )
+        # 撤回始终使用预留的最小帧；宿主按稳定 ID 恢复原始配置项。
+        frame = encode_observed(node, metadata=None if withdrawn else metadata)
         if len(frame) > MAX_FRAME_BYTES:
             observation_capacity_error = "日志节点超出进程消息容量"
             return
@@ -246,20 +264,7 @@ def _run_pipeline(
             next_count -= 1
             next_bytes -= reserve
         elif stable_id is not None and not withdrawn and not reserve:
-            # 为每个有效的稳定 ID 预留一次撤回；序号和修订号均不会超过事件条数上限。
-            retraction = Node(
-                sequence=MAX_NODE_FRAMES,
-                revision=MAX_NODE_FRAMES,
-                source=source_name,
-                node_id=stable_id,
-                node_type="",
-                text="",
-                withdrawn=True,
-                status="info",
-            )
-            new_reserve = (
-                len(Observed(node=retraction).model_dump_json().encode("utf-8")) + 1
-            )
+            new_reserve = withdrawal_reserve(source_name, stable_id)
             next_count += 1
             next_bytes += new_reserve
         if sequence + 1 + next_count > MAX_NODE_FRAMES:
@@ -276,6 +281,8 @@ def _run_pipeline(
         sequence += 1
         reserved_bytes = next_bytes
         if stable_id is not None:
+            assert next_occurrence is not None
+            occurrences[stable_id] = next_occurrence
             revisions[stable_id] = revision
             if withdrawn:
                 withdrawal_reserves.pop(stable_id, None)
@@ -298,7 +305,11 @@ def _run_pipeline(
     file_error = ""
 
     def emit_processed(
-        result: ProcessorOutput, *, source_name: NodeSource, timestamp: float | None
+        result: ProcessorOutput,
+        *,
+        source_name: NodeSource,
+        timestamp: float | None,
+        event_timestamp: float | None = None,
     ) -> None:
         if isinstance(result, WithdrawnRecord):
             emit(
@@ -309,6 +320,29 @@ def _run_pipeline(
                 withdrawn=True,
             )
         elif isinstance(result, ReportedRecord):
+            rule = result if isinstance(result, RuleRecord) else None
+            forced = rule is not None and rule.closed_by not in (None, "end")
+            event = (
+                result.timestamp if result.timestamp is not None else event_timestamp
+            )
+            if forced:
+                # 触发强制关闭的行可能属于另一个窗口，不能借用该行的时间。
+                timestamp = None
+                event = None
+            duration = result.duration_ms
+            window_ms = rule.window_ms if rule is not None else None
+            metadata = NodeMeta(
+                item_key=result.item_key,
+                event_timestamp=event,
+                duration_ms=duration if duration is not None else window_ms,
+                duration_source="reported"
+                if duration is not None
+                else "event"
+                if window_ms is not None
+                else None,
+                uncertain=rule.uncertain if rule is not None else False,
+                forced_window=forced,
+            )
             emit(
                 (result.node_type, result.text),
                 source_name=source_name,
@@ -318,16 +352,36 @@ def _run_pipeline(
                 node_id=result.node_id,
                 status=result.status,
                 attributes=result.attributes,
+                metadata=metadata,
+                inline=rule.inline if rule is not None else False,
+                window=rule is not None and rule.closed_by is not None,
             )
         else:
-            emit(result, source_name=source_name, timestamp=timestamp)
+            emit(
+                result,
+                source_name=source_name,
+                timestamp=timestamp,
+                metadata=NodeMeta(event_timestamp=event_timestamp),
+            )
 
     def process_text(
         line: str, *, source_name: NodeSource, timestamp: float | None
     ) -> None:
         last_timestamp[source_name] = timestamp
-        for result in processors[source_name].process(line):
-            emit_processed(result, source_name=source_name, timestamp=timestamp)
+        processor = processors[source_name]
+        event = None if source_name == "file" else timestamp
+        results = (
+            processor.process(line, timestamp=event)
+            if isinstance(processor, RuleNodeProcessor)
+            else processor.process(line)
+        )
+        for result in results:
+            emit_processed(
+                result,
+                source_name=source_name,
+                timestamp=timestamp,
+                event_timestamp=event,
+            )
 
     def process_record(record: InputRecord, *, source_name: NodeSource) -> None:
         if isinstance(record, TextRecord):
@@ -358,16 +412,26 @@ def _run_pipeline(
             continue
         while source is not None:
             try:
-                lines = source.read_new()
+                lines = source.read_new(
+                    trailing_partial=config.file.trailing_partial
+                    if closing and config.file is not None
+                    else "ignore",
+                    rotated_partial=config.file.trailing_partial
+                    if config.file is not None
+                    else None,
+                )
             except LogReadLimitExceeded as exc:
                 input_capacity_error = str(exc)
                 source = None
                 break
             except OSError as exc:
-                file_error = f"文件日志读取失败: {type(exc).__name__}"
+                if not file_error:
+                    file_error = (
+                        source.rotation_gap or f"文件日志读取失败: {type(exc).__name__}"
+                    )
                 source = None
                 break
-            if source.rotation_gap:
+            if source.rotation_gap and not file_error:
                 file_error = source.rotation_gap
             for line in lines:
                 try:

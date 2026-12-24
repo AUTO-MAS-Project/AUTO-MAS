@@ -82,6 +82,22 @@ type LogTimestamp = Annotated[
 ]
 
 
+type DurationMs = Annotated[StrictInt, Field(ge=0, lt=2**63)]
+type DurationSource = Literal["reported", "event", "monotonic"]
+
+
+class NodeMeta(BaseModel, frozen=True, extra="forbid"):
+    """仅供宿主观察与续跑判断，禁止混入公开 Node 或报告投影。"""
+
+    item_key: ReportedNodeKey | None = None
+    duration_ms: DurationMs | None = None
+    duration_source: DurationSource | None = None
+    event_timestamp: LogTimestamp | None = None
+    uncertain: bool = False
+    forced_window: bool = False
+    occurrence: int = Field(default=1, ge=1)
+
+
 class ReportEntry(BaseModel, frozen=True):
     """LogFlow 收尾使用的结构化条目，由归并器保留或重新声明状态。"""
 
@@ -149,6 +165,7 @@ class NodeObservation:
         self._nodes: list[Node] = []
         self._current: dict[str | int, Node] = {}
         self._node_sizes: list[int] = []
+        self._metadata: list[NodeMeta] = []
         self.size_bytes = 0
         self._report_bytes = 0
         self._summary: SessionSummary | None = None
@@ -159,15 +176,31 @@ class NodeObservation:
             raise ValueError("日志分析已经属于另一个账号运行")
         self._owner_run_id = run_id
 
-    def append(self, node: Node, *, frame_bytes: int) -> None:
+    def is_forced_window(self, sequence: int) -> bool:
+        """强制关窗仅供展示，即使展示状态为成功也不能作为完成证据。"""
+        return self.metadata_for(sequence).forced_window
+
+    def metadata_for(self, sequence: int) -> NodeMeta:
+        """序号从 1 开始，与 changes_since 返回的节点一一对应。"""
+        if not 1 <= sequence <= len(self._metadata):
+            raise IndexError("无效的观察序号")
+        return self._metadata[sequence - 1]
+
+    def append(
+        self, node: Node, *, frame_bytes: int, metadata: NodeMeta | None = None
+    ) -> None:
         if self._summary is not None or node.sequence != len(self._nodes) + 1:
             raise ValueError("节点不属于当前观察进度")
         self._nodes.append(node)
         key = node.node_id if node.node_id is not None else node.sequence
         if node.withdrawn:
-            self._current.pop(key, None)
+            # 撤回帧始终保持固定形状，身份从上一次有效修订恢复。
+            if (previous := self._current.pop(key, None)) is not None:
+                old = self.metadata_for(previous.sequence)
+                metadata = NodeMeta(item_key=old.item_key, occurrence=old.occurrence)
         else:
             self._current[key] = node
+        self._metadata.append(metadata or NodeMeta())
         self._node_sizes.append(frame_bytes)
         self.size_bytes += frame_bytes
 

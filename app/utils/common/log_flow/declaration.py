@@ -6,6 +6,7 @@ from .contracts import (
     FunctionRef,
     LineRule,
     ProcessorFactorySpec,
+    TimeSpec,
     WindowRule,
     WorkerFactorySpec,
 )
@@ -22,6 +23,8 @@ class SimpleFlowDeclaration(BaseModel, frozen=True, extra="forbid"):
     report_order: ReportOrder = "first_seen"
     functions: tuple[FunctionRef, ...] = ()
     processor: ProcessorFactorySpec | None = None
+    strip_ansi: bool = False
+    timestamp: TimeSpec | None = None
 
 
 class GeneralFlowDeclaration(BaseModel, frozen=True, extra="forbid"):

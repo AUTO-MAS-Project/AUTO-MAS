@@ -465,3 +465,50 @@ async def test_log_flow_worker_resolves_dependencies_from_active_layout(
         assert [node.text for node in summary.nodes] == [f"node:{expected_version}"]
     finally:
         await session.close()
+
+
+@pytest.mark.asyncio
+async def test_multiple_local_log_flow_roots_disable_only_analysis(
+    tmp_path, monkeypatch
+):
+    from types import SimpleNamespace
+
+    from app.core.config import Config
+    from app.models.task import TaskUserItem
+    from app.task.log_flow.run import LogFlow
+    from app.utils.common.log.flow_monitor import LogFlowMonitor
+    from app.utils.common.log_flow.contracts import FunctionRef
+    from app.utils.common.log_flow.declaration import SimpleFlowDeclaration
+
+    names = ("local_alpha", "local_beta")
+    registry = {
+        name: SimpleNamespace(
+            info=SimpleNamespace(import_name=name),
+            _plugin_cls=object,
+            _project_dir=tmp_path / name,
+        )
+        for name in names
+    }
+    monkeypatch.setattr(Config, "plugin_registry", registry)
+    declaration = SimpleFlowDeclaration(
+        functions=tuple(
+            FunctionRef(name=name, module=name, attribute="extract") for name in names
+        )
+    )
+    user = TaskUserItem()
+
+    async def display(_lines, _latest_time):
+        pass
+
+    async def run_source(_monitor):
+        assert flow.reporter is not None
+        assert flow.reporter.text("line") == "closed"
+        await user.set_state(status="完成")
+
+    monitor = LogFlowMonitor((0, 0), "", display, source_runner=run_source)
+    flow = LogFlow(monitor, user, declaration, accept_push=True)
+    await flow.run()
+    assert user.info.status == "完成"
+    assert user.log_analysis.close_reason == "worker_error"
+    assert flow.result is not None
+    assert all(name in flow.result.detail for name in names)

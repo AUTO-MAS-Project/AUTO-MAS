@@ -2,9 +2,14 @@
 
 from collections.abc import Callable
 from enum import StrEnum
-from typing import Protocol
+from typing import Protocol, TypedDict
 
-from .observation import NodeAttributes, NodeDisplayStatus
+from .observation import DurationMs, NodeAttributes, NodeDisplayStatus, ReportedNodeKey
+
+
+class _NodeOptions(TypedDict, total=False):
+    item_key: ReportedNodeKey
+    duration_ms: DurationMs
 
 
 class SubmitResult(StrEnum):
@@ -32,6 +37,8 @@ class PushReporter(Protocol):
         node_id: str | None = None,
         status: NodeDisplayStatus | None = None,
         attributes: NodeAttributes = (),
+        item_key: ReportedNodeKey | None = None,
+        duration_ms: DurationMs | None = None,
     ) -> SubmitResult: ...
 
     def withdraw(self, node_id: str) -> SubmitResult: ...
@@ -60,9 +67,16 @@ class GuardedReporter:
         node_id: str | None = None,
         status: NodeDisplayStatus | None = None,
         attributes: NodeAttributes = (),
+        item_key: ReportedNodeKey | None = None,
+        duration_ms: DurationMs | None = None,
     ) -> SubmitResult:
         if self._reporter is None or not self._accepting():
             return SubmitResult.CLOSED
+        options: _NodeOptions = {}
+        if item_key is not None:
+            options["item_key"] = item_key
+        if duration_ms is not None:
+            options["duration_ms"] = duration_ms
         return self._reporter.node(
             node_type,
             text,
@@ -70,6 +84,7 @@ class GuardedReporter:
             node_id=node_id,
             status=status,
             attributes=attributes,
+            **options,
         )
 
     def withdraw(self, node_id: str) -> SubmitResult:
