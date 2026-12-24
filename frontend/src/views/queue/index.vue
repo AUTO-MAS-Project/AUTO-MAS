@@ -435,7 +435,10 @@ const handleAddQueue = async () => {
         id: response.queueId,
         name: defaultName,
       }
-      queueList.value.push(newQueue)
+      // 等提示音期间排序失败的回读可能已带上新队列，按 ID 幂等插入，避免出现重复按钮
+      if (!queueList.value.some(queue => queue.id === newQueue.id)) {
+        queueList.value.push(newQueue)
+      }
       selectQueue(newQueue.id)
 
       // 设置默认名称到输入框中
