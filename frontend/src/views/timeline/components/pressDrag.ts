@@ -75,13 +75,15 @@ export function press(event: PointerEvent, actions: Press) {
       actions.move(last)
     }
   }
-  // 列表能用手指滚；拖起来以后不让浏览器再接手去滚
-  const onTouch = (touch: TouchEvent) => {
+  // 列表能用手指滚；拖起来以后不让浏览器再接手去滚。
+  // 按着的那一行拖着时可能被筛掉，事件只有它自己收得到，不会再传到 window
+  const { target } = event
+  const onTouch = (touch: Event) => {
     if (phase === 'dragging' && touch.cancelable) touch.preventDefault()
   }
   const finish = (ok: boolean, up?: PointerEvent) => {
     clearInterval(timer)
-    window.removeEventListener('touchmove', onTouch)
+    target?.removeEventListener('touchmove', onTouch)
     window.removeEventListener('pointermove', onMove)
     window.removeEventListener('pointerup', onUp)
     window.removeEventListener('pointercancel', onCancel)
@@ -95,7 +97,7 @@ export function press(event: PointerEvent, actions: Press) {
   }
   const onUp = (up: PointerEvent) => up.isPrimary && finish(true, up)
   const onCancel = (cancel: PointerEvent) => cancel.isPrimary && finish(false)
-  window.addEventListener('touchmove', onTouch, { passive: false })
+  target?.addEventListener('touchmove', onTouch, { passive: false })
   window.addEventListener('pointermove', onMove)
   window.addEventListener('pointerup', onUp)
   window.addEventListener('pointercancel', onCancel)

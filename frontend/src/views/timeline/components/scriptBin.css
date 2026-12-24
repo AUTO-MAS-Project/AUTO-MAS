@@ -248,6 +248,10 @@
   font-size: 13px;
 }
 
+.bin-user:has(.bin-run) {
+  padding-right: 40px;
+}
+
 .bin-user.off {
   color: var(--ant-color-text-disabled);
   cursor: default;
@@ -255,6 +259,13 @@
 
 .bin-user > :deep(.anticon) {
   opacity: 0.55;
+}
+
+.bin-user > b {
+  overflow: hidden;
+  font-weight: inherit;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .script-bin .bin-user .bin-run {

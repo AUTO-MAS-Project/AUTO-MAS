@@ -22,19 +22,29 @@ afterEach(() => {
 function setup(more: Partial<PointerEvent> = {}) {
   const calls: string[] = []
   const note = (name: string) => () => void calls.push(name)
-  press(pointer('pointerdown', 0, 0, more), {
-    start: () => (calls.push('start'), true),
-    move: note('move'),
-    end: ok => calls.push(ok ? 'drop' : 'cancel'),
-    swipe: note('swipe'),
-    click: note('click'),
-  })
+  const row = new EventTarget()
+  row.addEventListener('pointerdown', event =>
+    press(event as PointerEvent, {
+      start: () => (calls.push('start'), true),
+      move: note('move'),
+      end: ok => calls.push(ok ? 'drop' : 'cancel'),
+      swipe: note('swipe'),
+      click: note('click'),
+    })
+  )
+  row.dispatchEvent(pointer('pointerdown', 0, 0, more))
   const send = (type: string, at: number, x: number, extra: Partial<PointerEvent> = {}) => {
     const event = pointer(type, at, x, { ...more, ...extra })
     window.dispatchEvent(event)
     return event
   }
-  return { calls, send }
+  /** 手指一直算按在那一行上；拖着时它从列表里没了，就只有它自己收得到 */
+  const touchMove = () => {
+    const event = new Event('touchmove', { cancelable: true })
+    row.dispatchEvent(event)
+    return event.defaultPrevented
+  }
+  return { calls, send, touchMove }
 }
 
 it('手指一碰就划走的不算拖，也不算点；按住一会儿再挪才拖得动', () => {
@@ -62,12 +72,12 @@ it('鼠标不用按住，一挪就拖', () => {
 })
 
 it('拖起来以后浏览器不再滚列表，没拖的照样能滚', () => {
-  const { send } = setup()
-  expect(send('touchmove', 200, 2).defaultPrevented).toBe(false)
+  const { send, touchMove } = setup()
+  expect(touchMove()).toBe(false)
   send('pointermove', 300, 30)
-  expect(send('touchmove', 310, 30).defaultPrevented).toBe(true)
+  expect(touchMove()).toBe(true)
   send('pointerup', 400, 30)
-  expect(send('touchmove', 410, 30).defaultPrevented).toBe(false)
+  expect(touchMove()).toBe(false)
 })
 
 it('只认第一根手指', () => {

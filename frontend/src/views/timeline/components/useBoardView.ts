@@ -176,16 +176,26 @@ export function createBoardView(ctx: TimelineContext) {
     const at = x(now) - left.value
     if (at < 0 || at > width.value * 0.6) goNow()
   })
-  watch(ctx.launches, () => {
-    goNow()
-    if (ctx.current.value) revealLane(ctx.current.value.lane)
-  })
-  watch(ctx.reveals, () => {
-    const run = ctx.current.value
-    if (!run) return
-    reveal(run.start ?? run.due, 'smooth')
-    revealLane(run.lane)
-  })
+  // 那一行可能刚冒出来，等画好了再滚
+  const afterDraw = { flush: 'post' } as const
+  watch(
+    ctx.launches,
+    () => {
+      goNow()
+      if (ctx.current.value) revealLane(ctx.current.value.lane)
+    },
+    afterDraw
+  )
+  watch(
+    ctx.reveals,
+    () => {
+      const run = ctx.current.value
+      if (!run) return
+      reveal(run.start ?? run.due, 'smooth')
+      revealLane(run.lane)
+    },
+    afterDraw
+  )
   // 过了零点基准日换了一天，正看着现在的跟过去
   watch(
     () => ctx.clock.value.base.getTime(),

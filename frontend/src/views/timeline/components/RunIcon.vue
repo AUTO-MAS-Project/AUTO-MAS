@@ -41,8 +41,10 @@ const look = computed(() => {
   font-size: calc(var(--run-icon-size, 26px) * 0.52);
 }
 
+/* 手指长按图片会出浏览器自己的菜单，按在它身上就拖不起来了 */
 img.run-icon {
   background: var(--ant-color-bg-layout);
+  pointer-events: none;
 }
 
 .power,

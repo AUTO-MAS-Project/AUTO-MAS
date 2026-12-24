@@ -59,4 +59,9 @@ it('电脑上选了新版，手机上还是旧版，平板照样是新版', asyn
   const app = 'CriOS/145.0.0.0 Mobile/15E148 Safari/604.1'
   expect(await seen(`Mozilla/5.0 (iPhone; CPU iPhone OS 18_7 ${apple} ${app}`)).toBe('old')
   expect(await seen(`Mozilla/5.0 (iPad; CPU OS 18_7 ${apple} ${app}`)).toBe('new')
+  const harmony = (device: string) =>
+    `Mozilla/5.0 (${device}; OpenHarmony 5.0) AppleWebKit/537.36 (KHTML, like Gecko) ` +
+    'Chrome/114.0.0.0 Safari/537.36 ArkWeb/4.1.6.1 Mobile'
+  expect(await seen(harmony('Phone'))).toBe('old')
+  expect(await seen(harmony('Tablet'))).toBe('new')
 })

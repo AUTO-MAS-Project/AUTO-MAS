@@ -104,7 +104,7 @@
             @pointerdown="user.enabled && drag($event, row, user.id)"
             @click="user.enabled && ctx.selectScript(row.key, user.id)"
           >
-            <UserOutlined /><span>{{ user.name }}</span>
+            <UserOutlined /><b :title="user.name">{{ user.name }}</b>
             <button
               v-if="user.enabled && row.lane !== null"
               type="button"

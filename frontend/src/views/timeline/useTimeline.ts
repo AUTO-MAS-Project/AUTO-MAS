@@ -334,6 +334,17 @@ export function useTimeline(): TimelineContext {
     launches.value++
   })
 
+  /** 撤销、重做挪动了选中的那块，它可能不在画面里，跟过去；没碰到它、只是要多等一会儿的，不动画面 */
+  function follow(step: () => void) {
+    const place = () => {
+      const run = selecting.current.value
+      return run && `${run.lane} ${run.due}`
+    }
+    const before = place()
+    step()
+    if (place() !== before) reveals.value++
+  }
+
   const editContext = (): edits.EditContext => ({
     now: now.value,
     newId: () => crypto.randomUUID(),
@@ -400,9 +411,8 @@ export function useTimeline(): TimelineContext {
 
     edit: editing.edit,
     addFile,
-    // 退回去的可能不在画面里，跟过去
-    undo: () => (editing.undo(), void reveals.value++),
-    redo: () => (editing.redo(), void reveals.value++),
+    undo: () => follow(editing.undo),
+    redo: () => follow(editing.redo),
     canUndo: editing.canUndo,
     canRedo: editing.canRedo,
     editStep: editing.editStep,

@@ -6,7 +6,7 @@ import type { TaskRuntimeState } from '@/composables/useTaskRuntimeState'
 import { testView } from '../../../tests/vueRenderer'
 import type { TimelineContext } from './context'
 import { file, item, loop, queue, slot } from './engine/testKit'
-import { addSlot } from './model/edit'
+import { addSlot, moveSlot } from './model/edit'
 import type { Lane, TimelineItem, TimelinePlan, TimelineScript } from './model/types'
 
 const { NO_LIVE } = vi.hoisted(() => ({ NO_LIVE: { tasks: [], waiting: [] } }))
@@ -547,6 +547,25 @@ it('每日首次今天启动时跑过、正在跑的，重启以后不再推一�
   mocks.fetchLive.mockResolvedValue({ tasks: [place('t', nodes)], waiting: [] })
   await push(state('t', nodes, { trigger: 'startup' as never }))
   expect(drawn()).toEqual(['a running', 'b plan'])
+})
+
+it('撤销、重做动了选中的那块才跟过去；只是跟着多等一会儿的不算，画面不动', () => {
+  vi.setSystemTime(new Date(2026, 11, 23, 10))
+  mount(['a', 'b'].map(id => queue(`q-${id}`, [item(id, 'main', 5)], { slots: [slot(12)] })))
+  const select = (id: string) => ctx.selectRun(ctx.runs.value.find(run => run.itemId === id)!)
+  select('a')
+  ctx.edit(plan => moveSlot(plan, 'q-a', 's12:0', 14 * 60, 0))
+  select('b')
+  const before = ctx.reveals.value
+  ctx.undo()
+  ctx.redo()
+  // 没得重做了
+  ctx.redo()
+  expect(ctx.reveals.value).toBe(before)
+  select('a')
+  ctx.undo()
+  expect(ctx.current.value?.start).toBe(12 * 60)
+  expect(ctx.reveals.value).toBe(before + 1)
 })
 
 describe('开始和停止', () => {
