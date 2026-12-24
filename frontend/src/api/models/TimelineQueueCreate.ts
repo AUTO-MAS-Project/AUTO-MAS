@@ -17,5 +17,9 @@ export type TimelineQueueCreate = {
      * 接在同一批里新建的哪条队列后面，写它的 ref
      */
     followRef?: (string | null);
+    /**
+     * 撤销移除旧页面建的队列时写 false，它不算时间轴建的
+     */
+    fromTimeline?: boolean;
     queue: TimelineQueuePayload;
 };

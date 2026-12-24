@@ -413,7 +413,10 @@ class GlobalConfig(DomainEntry):
     UI: UIFields = Field(default_factory=UIFields)
 
     class TimelineFields(ConfigGroup):
-        Enabled: bool = Field(default=False, description="是否启用调度时间轴页面")
+        Enabled: bool = Field(
+            default=False,
+            description="调度队列是否用时间轴界面；用着时同一个桌面上撞在一起的才排队",
+        )
         Collapsed: bool = Field(default=False, description="时间轴是否收起")
         Rows: list[TimelineRow] = Field(
             default_factory=list, description="时间轴的行，按显示顺序排列"

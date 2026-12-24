@@ -337,6 +337,7 @@ async def test_undo_rebuilds_a_queue_the_old_page_made(host):
             "op": "create",
             "ref": "a",
             "before": last["queueId"],
+            "fromTimeline": False,
             "queue": {
                 "Info": {"Name": "旧", "TimeEnabled": False},
                 "TimeSet": [{"uid": None, "Info": {"Days": ["Monday"]}}],
@@ -357,6 +358,8 @@ async def test_undo_rebuilds_a_queue_the_old_page_made(host):
         last["queueId"],
         ids[1],
     ]
+    # 放回来的还算旧页面建的，跑完一次不会整条删掉
+    assert [queue["fromTimeline"] for queue in queues] == [True, False, True, True]
     rebuilt = queues[1]
     assert [slot["data"]["Info"]["Days"] for slot in rebuilt["timeSets"]] == [
         ["Monday"]
@@ -424,6 +427,32 @@ async def test_queue_can_follow_one_made_in_the_same_batch(host):
         if host.queues[uid].Info.FollowMinutes == minutes
     }
     assert follows == {made["后"]: (made["前"], 5), old["queueId"]: (made["前"], 7)}
+
+
+async def test_the_one_waiting_behind_a_rebuilt_queue_still_runs(host):
+    """移除一串中间那条又撤销：最后一条正等着的那一次不能丢。"""
+    head = await host.create()
+    last = await host.create(
+        Info={"FollowQueueId": head["queueId"], "FollowMinutes": 5}
+    )
+    planned = datetime.now().astimezone() + timedelta(minutes=5)
+    result = await host.apply(
+        {"op": "create", "ref": "中", "queue": {}},
+        {
+            "op": "update",
+            "queueId": last["queueId"],
+            "followRef": "中",
+            "queue": {
+                "Info": {"CycleEnabled": True},
+                "Cycle": {"NextRunAtOverride": planned.isoformat()},
+            },
+        },
+    )
+    assert result["code"] == 200, result
+    queue = host.queues[last["queueId"]]
+    assert str(queue.Info.FollowQueueId) == result["created"]["中"]["queueId"]
+    assert queue.Info.CycleEnabled
+    assert queue.Cycle.NextRunAt == planned
 
 
 async def test_board_shows_script_files_and_forgets_a_deleted_head(host, tmp_path):

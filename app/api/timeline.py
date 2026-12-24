@@ -14,7 +14,6 @@ from app.api.queue import (
     TimeSet,
     TimeSetInput,
 )
-from app.config import ConfigNode
 from app.config.errors import ConfigAggregateError
 from app.core import Config, lanes
 from app.core.change_drain import ChangeGate
@@ -79,6 +78,9 @@ class TimelineQueueItem(BaseModel):
 
 class TimelineQueue(BaseModel):
     queueId: str = Field(..., description="队列ID")
+    fromTimeline: bool = Field(
+        ..., description="在时间轴上建的；只跑一次的跑完后整条删掉，别处配好的留成手动"
+    )
     data: QueueConfig = Field(..., description="队列配置")
     timeSets: list[TimelineTimeSet] = Field(..., description="定时，按顺序排列")
     items: list[TimelineQueueItem] = Field(..., description="队列项，按执行顺序排列")
@@ -128,6 +130,9 @@ class TimelineQueueCreate(BaseModel):
     )
     followRef: str | None = Field(
         default=None, description="接在同一批里新建的哪条队列后面，写它的 ref"
+    )
+    fromTimeline: bool = Field(
+        default=True, description="撤销移除旧页面建的队列时写 false，它不算时间轴建的"
     )
     queue: TimelineQueuePayload
 
@@ -180,6 +185,9 @@ class TimelineLiveTask(BaseModel):
     taskId: str = Field(..., description="任务 ID")
     queueId: str | None = Field(..., description="队列 ID，直接跑托管时为空")
     acceptedAt: AwareDatetime = Field(..., description="受理时刻")
+    plannedAt: AwareDatetime | None = Field(
+        default=None, description="原定几点，排过队的才有，比受理早"
+    )
     scriptFile: str | None = Field(
         ..., description="没有任务、只有运行前脚本的队列，跑的是哪个文件"
     )
@@ -296,17 +304,13 @@ def _board_queues() -> list[TimelineQueue]:
     # 页面不看 ui 提示，每个队列项都带一份全部托管的选项，托管一多就很大
     api = {"context": {"audience": "api"}}
 
-    def shown(queue: ConfigNode) -> QueueConfig:
-        data = queue.model_dump(exclude={"ui", "TimeSet", "QueueItem"}, **api)
-        if data["Info"].get("FollowQueueId") not in Config.QueueConfig:
-            # 前一条已经删了：当成没排时间，不能看着还接在谁后面
-            data["Info"]["FollowQueueId"] = None
-        return QueueConfig(**data)
-
     return [
         TimelineQueue(
             queueId=str(uid),
-            data=shown(queue),
+            fromTimeline=queue.Data.FromTimeline,
+            data=QueueConfig(
+                **queue.model_dump(exclude={"ui", "TimeSet", "QueueItem"}, **api)
+            ),
             timeSets=[
                 TimelineTimeSet(
                     uid=str(key), data=TimeSet(**slot.model_dump(exclude={"ui"}, **api))
@@ -478,6 +482,7 @@ async def get_timeline_live() -> TimelineLiveOut:
                 taskId=str(uid),
                 queueId=watched.queue_id,
                 acceptedAt=watched.accepted_at,
+                plannedAt=watched.planned_at,
                 scriptFile=str(watched.script_file) if watched.script_file else None,
                 places={
                     str(node): TimelinePlace(

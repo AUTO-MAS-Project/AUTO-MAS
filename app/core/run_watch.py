@@ -64,9 +64,14 @@ class WatchedTask:
     files: list[FileRun]
     # 键都是运行树里的节点
     places: dict[UUID, Place]
+    # 排过队的，原定几点
+    planned_at: datetime | None = None
     spans: dict[UUID, Span] = field(default_factory=dict)
     # 每个托管几点轮到
     turns: dict[UUID, datetime] = field(default_factory=dict)
+    changed: asyncio.Event = field(default_factory=asyncio.Event)
+    # 跑着的时候隔一阵留个底的那个
+    keeping: asyncio.Task[None] | None = None
 
 
 def _queue_items(task: TaskItem, queue: QueueConfig | None) -> dict[UUID, str]:
@@ -104,6 +109,7 @@ class _RunWatch:
 
     def begin(self, task: TaskItem) -> None:
         from app.core import TaskManager
+        from app.core.run_records import RunRecords
 
         if task.mode != TaskMode.AUTO_PROXY:
             return
@@ -126,13 +132,15 @@ class _RunWatch:
         files = [FileRun(before, "before", Span(now))] if before else []
         if after:
             files.append(FileRun(after, "after"))
-        self._tasks[task.uid] = WatchedTask(
+        self._tasks[task.uid] = watched = WatchedTask(
             accepted_at=now,
             queue_id=str(queue.uid) if queue is not None else None,
             script_file=None if places else before or after,
             files=files if places else files[:1],
             places=places or {task.uid: Place(DEFAULT_BACKGROUND_LANE)},
+            planned_at=RunWait.planned_at(task.uid),
         )
+        watched.keeping = asyncio.create_task(RunRecords.keep(task, watched))
 
     def turn(self, task: TaskItem) -> None:
         """轮到下一个托管；轮到第一个，就是运行前的脚本跑完了。"""
@@ -158,12 +166,14 @@ class _RunWatch:
             span.ended_at = None
         elif status in _FINISHED:
             span.ended_at = now
+        watched.changed.set()
 
     def finish(self, task: TaskItem) -> None:
         from app.core.run_records import RunRecords
 
         if (watched := self._tasks.pop(task.uid, None)) is None:
             return
+        watched.changed.set()
         if watched.queue_id is not None:
             RunFollow.finish(
                 watched.queue_id, cancelled=task.info.status == "cancelled"

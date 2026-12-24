@@ -54,6 +54,10 @@ export type RunRecord = {
      */
     acceptedAt: string;
     /**
+     * 原定几点，排过队的才有，比受理早
+     */
+    plannedAt?: (string | null);
+    /**
      * 轮到它的时刻，没轮上为空
      */
     dueAt: (string | null);
@@ -69,4 +73,8 @@ export type RunRecord = {
      * 结果
      */
     status: RunStatus;
+    /**
+     * 没跑完软件就退出了；结束时刻是最后一次知道它还在跑的时刻
+     */
+    interrupted?: boolean;
 };

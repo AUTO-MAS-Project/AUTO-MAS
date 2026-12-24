@@ -17,7 +17,7 @@ from uuid import UUID
 
 from app.config import config_manager
 from app.core import Config
-from app.core.run_wait import RunWait, glued_after, head_of, postpone_power
+from app.core.run_wait import RunWait, head_of, postpone_power, string_from
 from app.models.task import TaskTriggerReason
 from app.utils import get_logger
 
@@ -28,10 +28,17 @@ logger = get_logger("跑完后再跑")
 
 # 跑着的时候下次至少在这么久以后；软件中途没了，重新打开时最多晚这么久接上
 _AHEAD = timedelta(minutes=10)
+# 跑着的时候隔这么多秒看一眼跑完没有，只看内存
+_GLANCE = 3
 
 
 def _loops_from_finish(queue: QueueConfig) -> bool:
-    return queue.Info.CycleEnabled and queue.Cycle.IntervalAnchor == "finish"
+    """在时间轴上停用的也算：跑完照样数好下次，再启用时才接得上。"""
+    return (
+        (queue.Info.CycleEnabled or "Cycle" in (queue.Info.PausedTriggers or ()))
+        and queue.Cycle.IntervalAnchor == "finish"
+        and queue.Info.FollowQueueId is None
+    )
 
 
 class _RunFollow:
@@ -40,6 +47,8 @@ class _RunFollow:
         # 正在跑几个、推着下次的那个循环
         self._running: dict[str, int] = {}
         self._holding: dict[str, asyncio.Task[None]] = {}
+        # 头一条跑过的那几串；只跑了后面的，前面那条的下次不用重新数
+        self._begun: set[str] = set()
         # 这里写进去的下次；和现在的不一样，就是用户自己改过，不覆盖
         self._written: dict[str, datetime] = {}
 
@@ -60,14 +69,20 @@ class _RunFollow:
         queue = Config.QueueConfig.get(queue_id)
         if queue is None:
             return
-        if queue.Info.FollowQueueId is not None:
-            if trigger == TaskTriggerReason.CYCLE:
-                self._spawn(self._disarm(queue_id))
-        elif _loops_from_finish(queue) and queue_id not in self._holding:
-            if (planned := queue.Cycle.NextRunAtOverride) is not None:
-                # 重开软件后不知道这个下次是谁写的，当成上回自己写的
-                self._written.setdefault(queue_id, planned)
-            self._holding[queue_id] = self._spawn(self._hold(queue_id))
+        if queue.Info.FollowQueueId is not None and trigger == TaskTriggerReason.CYCLE:
+            self._spawn(self._disarm(queue_id))
+        head = head_of(queue_id)
+        if head == queue_id:
+            self._begun.add(head)
+        queue = Config.QueueConfig[UUID(head)]
+        if not _loops_from_finish(queue):
+            return
+        planned = queue.Cycle.NextRunAtOverride
+        if head == queue_id and planned is not None:
+            # 重开软件后不知道这个下次是谁写的，当成上回自己写的
+            self._written.setdefault(head, planned)
+        if head not in self._holding:
+            self._holding[head] = self._spawn(self._hold(head))
 
     def finish(self, queue_id: str, *, cancelled: bool) -> None:
         left = self._running.get(queue_id, 1) - 1
@@ -75,48 +90,94 @@ class _RunFollow:
             self._running[queue_id] = left
         else:
             self._running.pop(queue_id, None)
-        # 后面还紧接着别的，就等整串跑完再数间隔，在那以前一直把下次往后推
-        going_on = not cancelled and bool(glued_after(queue_id))
-        head = head_of(queue_id)
-        if not going_on and head not in self._running:
-            if holding := self._holding.pop(head, None):
-                holding.cancel()
         if not cancelled:
             RunWait.follow(queue_id)
         ended = datetime.now().astimezone()
-        if not going_on:
+        # 后面还紧接着别的，就等整串跑完再数间隔，在那以前一直把下次往后推
+        head = head_of(queue_id)
+        if not self._going(head):
+            if holding := self._holding.pop(head, None):
+                holding.cancel()
             self._spawn(self._count_from(head, ended))
         if not cancelled:
             self._spawn(self._after(queue_id, ended))
 
+    def _going(self, head: str) -> bool:
+        """这一串还有没有在跑、在排队的。"""
+        return any(
+            uid in self._running or RunWait.claimed(uid) for uid in string_from(head)
+        )
+
+    def _mine(self, queue: QueueConfig) -> bool:
+        """下次是推算的、或者这里写的；用户自己改过的不动。"""
+        return queue.Cycle.NextRunAtOverride in (
+            None,
+            self._written.get(str(queue.uid)),
+        )
+
     async def _write(self, queue: QueueConfig, planned: datetime) -> None:
-        """调用方已在事务里；用户自己改过的下次不动。"""
-        key = str(queue.uid)
-        current = queue.Cycle.NextRunAtOverride
-        if current is not None and current != self._written.get(key):
-            return
+        """调用方已在事务里。"""
         queue.Cycle.NextRunAtOverride = planned
         await queue.commit()
-        self._written[key] = queue.Cycle.NextRunAtOverride or planned
+        self._written[str(queue.uid)] = queue.Cycle.NextRunAtOverride or planned
+
+    @staticmethod
+    def _soon(planned: datetime | None) -> bool:
+        return planned is None or planned < datetime.now().astimezone() + _AHEAD / 2
+
+    def _too_soon(self, queue: QueueConfig) -> bool:
+        return (
+            queue.Info.CycleEnabled
+            and _loops_from_finish(queue)
+            and self._mine(queue)
+            and self._soon(queue.Cycle.NextRunAt)
+        )
+
+    def respaced(self, queue: QueueConfig, before: datetime | None) -> None:
+        """改间隔时页面把下次一起挪了，那不是用户指定的，跑完照样重新数。
+
+        原来就是用户指定的还算他的，除非挪到了眼前。
+        """
+        key, planned = str(queue.uid), queue.Cycle.NextRunAtOverride
+        if planned in (None, before) or not _loops_from_finish(queue):
+            return
+        if before in (None, self._written.get(key)) or self._soon(planned):
+            self._written[key] = planned
+
+    async def keep_back(self, queue: QueueConfig) -> None:
+        """改了间隔、打开了循环，推算出来的下次可能已经过了；调用方已在事务里。
+
+        定时器每秒看一次，要和改动一起写好，跑着的才不会马上再来一轮。
+        """
+        key = str(queue.uid)
+        if not _loops_from_finish(queue) or not self._going(key):
+            return
+        if key not in self._holding:
+            self._holding[key] = self._spawn(self._hold(key))
+        if self._too_soon(queue):
+            await self._write(queue, datetime.now().astimezone() + _AHEAD)
 
     async def _hold(self, queue_id: str) -> None:
-        while True:
-            async with config_manager.transaction():
-                queue = Config.QueueConfig.get(queue_id)
-                if queue is None or not _loops_from_finish(queue):
-                    return
-                now = datetime.now().astimezone()
-                planned = queue.Cycle.NextRunAt
-                if planned is None or planned < now + _AHEAD:
-                    await self._write(queue, now + _AHEAD)
-            await asyncio.sleep(_AHEAD.total_seconds() / 2)
+        """这一串还在跑就把下次往后推；后面的取消了、没开起来、被挪走了，也算跑完。"""
+        while self._going(queue_id):
+            queue = Config.QueueConfig.get(queue_id)
+            if queue is not None and self._too_soon(queue):
+                async with config_manager.transaction():
+                    await self.keep_back(queue)
+            await asyncio.sleep(_GLANCE)
+        self._holding.pop(queue_id, None)
+        await self._count_from(queue_id, datetime.now().astimezone())
 
     async def _count_from(self, queue_id: str, ended: datetime) -> None:
         async with config_manager.transaction():
             queue = Config.QueueConfig.get(queue_id)
-            if queue is None or queue_id in self._running:
+            if queue is None or self._going(queue_id):
                 return
-            if _loops_from_finish(queue):
+            begun = queue_id in self._begun
+            self._begun.discard(queue_id)
+            if not begun and not self._soon(queue.Cycle.NextRunAt):
+                return
+            if _loops_from_finish(queue) and self._mine(queue):
                 interval = timedelta(minutes=queue.Cycle.IntervalMinutes)
                 await self._write(queue, ended + interval)
 

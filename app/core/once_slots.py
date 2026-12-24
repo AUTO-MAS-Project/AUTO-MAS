@@ -1,6 +1,6 @@
 """只跑一次的定时：照星期正常触发，跑完或者过了点没跑成，就把这个时间删掉。
 
-单独一块、没有别的触发的，连队列一起删。
+在时间轴上单独建的一块、没有别的触发的，连队列一起删。
 
 不参与到点判断。只在旁边隔一会儿看一眼，不删的话下周同一天会再跑一次。
 """
@@ -49,13 +49,14 @@ def _followers(uid: UUID) -> dict[UUID, QueueConfig]:
 
 
 def _only_this_run(queue: QueueConfig, followers: dict[UUID, QueueConfig]) -> bool:
-    """整串就一块、也没有别的触发：是为这一次排的，跑完就没用了。
+    """在时间轴上建的，整串就一块、也没有别的触发：是为这一次排的，跑完就没用了。
 
-    好几块的多半是配好的队列，删了找不回来，只去掉时间，留成手动的。
+    别处建的、好几块的多半是配好的队列，删了找不回来，只去掉时间，留成手动的。
     """
     info = queue.Info
     return (
-        not followers
+        queue.Data.FromTimeline
+        and not followers
         and len(queue.QueueItem) <= 1
         and not info.CycleEnabled
         and info.StartUpMode == "Never"

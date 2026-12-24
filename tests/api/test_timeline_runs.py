@@ -8,8 +8,10 @@ import pytest_asyncio
 from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
 
+import app.api.timeline as timeline
 from app.api.timeline import router
 from app.core import Config
+from app.core.run_records import _RunRecords
 from app.core.run_watch import RunWatch
 from app.task.script_expander import ScriptExpander
 from tests.support.scheduler import scheduler as scheduler
@@ -89,6 +91,7 @@ async def test_running_blocks_are_matched_and_recorded(scheduler, post, monkeypa
     assert (await post("live"))["tasks"] == []
     assert (record["recordId"], record["queueItemId"]) == (node, second)
     assert (record["status"], record["trigger"]) == ("failed", "manual")
+    assert not record["interrupted"]
     assert record["acceptedAt"] <= record["startedAt"] <= record["endedAt"]
     user = record["users"][0]
     assert (user["id"], user["status"]) == (account, "异常")
@@ -97,6 +100,72 @@ async def test_running_blocks_are_matched_and_recorded(scheduler, post, monkeypa
         log = await post("log", recordId=node, **query)
         assert log["content"] == "模拟器没开起来"
     assert first != second
+
+
+async def test_run_cut_off_by_a_quit_is_still_there(scheduler, post, monkeypatch):
+    """跑到一半软件没了，重开以后查得到这一次，写成没跑完；开几次都只有一条。"""
+    manager, _, _, sid = scheduler
+    release = asyncio.Event()
+
+    async def run_script(self, script):
+        (user, *_) = script.user_list
+        await script.set_state(status="运行")
+        await user.set_state(status="运行")
+        await release.wait()
+
+    monkeypatch.setattr(ScriptExpander, "_run_script", run_script)
+    qid, _ = await Config.create_queue(
+        {"QueueItem": [{"Info": {"ScriptId": str(sid)}}]}
+    )
+    uid = await manager.start("AutoProxy", {0: {"uid": str(qid)}})
+    run = manager.task_handler[uid]
+    async with asyncio.timeout(5):
+        while uid not in RunWatch.tasks or len(RunWatch.tasks[uid].spans) < 2:
+            await asyncio.sleep(0.01)
+        live = RunWatch.tasks
+        monkeypatch.setattr(RunWatch, "_tasks", {})
+        while not await _runs(post, uid):
+            await asyncio.sleep(0.01)
+    # 还在跑的不算跑过
+    monkeypatch.setattr(RunWatch, "_tasks", live)
+    assert await _runs(post, uid) == []
+
+    monkeypatch.setattr(RunWatch, "_tasks", {})
+    for _ in range(2):
+        monkeypatch.setattr(timeline, "RunRecords", _RunRecords())
+        (record,) = await _runs(post, uid)
+        assert (record["status"], record["interrupted"]) == ("failed", True)
+        assert (record["queueId"], record["trigger"]) == (str(qid), "manual")
+        assert record["startedAt"] <= record["endedAt"]
+        assert record["users"][0]["status"] == "运行"
+    release.set()
+    await asyncio.wait_for(run.accomplish.wait(), 5)
+
+
+async def test_tasks_that_end_at_once_are_not_taken_for_a_quit(
+    scheduler, post, monkeypatch
+):
+    """几个任务刚开跑就一起结束，各记各的，不会被开跑时留的底盖掉。"""
+    manager, _, _, sid = scheduler
+    together = asyncio.Barrier(6)
+
+    async def run_script(self, script):
+        await script.set_state(status="运行")
+        await together.wait()
+        await script.set_state(status="完成")
+
+    monkeypatch.setattr(ScriptExpander, "_run_script", run_script)
+    item = {"Info": {"ScriptId": str(sid)}}
+    queues = [await Config.create_queue({"QueueItem": [item]}) for _ in range(6)]
+    tasks = await asyncio.gather(
+        *(manager.start("AutoProxy", {0: {"uid": str(uid)}}) for uid, _ in queues)
+    )
+    async with asyncio.timeout(5):
+        while manager.task_handler or RunWatch.tasks:
+            await asyncio.sleep(0.01)
+    for uid in tasks:
+        (record,) = await _runs(post, uid)
+        assert (record["status"], record["interrupted"]) == ("done", False)
 
 
 @pytest.mark.parametrize("code, status", [(0, "done"), (3, "failed")])

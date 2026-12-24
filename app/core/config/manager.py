@@ -1294,8 +1294,10 @@ class AppConfig:
             raise QueueNotFoundError("队列不存在或已删除，请重新选择")
         return queue
 
-    async def create_queue(self, data: dict[str, Any]) -> tuple[uuid.UUID, QueueConfig]:
-        """一次建好整条队列；``TimeSet``、``QueueItem`` 是按顺序排好的内容列表。
+    async def create_queue(
+        self, data: dict[str, Any], *, from_timeline: bool = True
+    ) -> tuple[uuid.UUID, QueueConfig]:
+        """在时间轴上一次建好整条队列；``TimeSet``、``QueueItem`` 是按顺序排好的内容列表。
 
         没有项的队列也能建，用来定时关机，或者只跑一个运行前脚本。
         """
@@ -1316,6 +1318,7 @@ class AppConfig:
             cycle["LastRunAt"] = datetime.now().astimezone()
         return await self.add_queue(
             payload={
+                "Data": {"FromTimeline": from_timeline},
                 "Info": info,
                 "Cycle": cycle,
                 "TimeSet": members(TimeSet, time_sets),
@@ -1437,7 +1440,10 @@ class AppConfig:
             for write in writes:
                 match write["op"]:
                     case "create":
-                        uid, queue = await self.create_queue(write["queue"])
+                        uid, queue = await self.create_queue(
+                            write["queue"],
+                            from_timeline=write.get("fromTimeline", True),
+                        )
                         self._check_script_file(queue, write["queue"])
                         if (before := write.get("before")) in self.QueueConfig:
                             await self._move_queue_before(uid, before)
@@ -1457,6 +1463,9 @@ class AppConfig:
                         str(write.get("queueId") or created[write["ref"]])
                     )
                     follow = {"FollowQueueId": created[ref]}
+                    info = write["queue"].get("Info") or {}
+                    if "CycleEnabled" in info:
+                        follow["CycleEnabled"] = info["CycleEnabled"]
                     await self.update_queue(
                         str(queue.uid), {"Info": self._unfollow(queue, follow)}
                     )
@@ -1525,6 +1534,7 @@ class AppConfig:
         self, queue_id: str, data: Dict[str, Dict[str, Any]]
     ) -> None:
         """更新调度队列配置"""
+        from app.core.run_follow import RunFollow
 
         logger.info(f"更新调度队列配置: {queue_id}")
 
@@ -1532,8 +1542,17 @@ class AppConfig:
         queue = self.QueueConfig[queue_uid]
         async with config_manager.transaction():
             was_cycle_enabled = queue.Info.CycleEnabled
+            interval = queue.Cycle.IntervalMinutes
+            planned = queue.Cycle.NextRunAtOverride
             patch = type(queue).model_validate(data)
             await queue.update(patch)
+            info = queue.Info
+            if info.PausedTriggers is not None and (
+                info.TimeEnabled or info.CycleEnabled or info.StartUpMode != "Never"
+            ):
+                # 停用时三种触发都关着；旧页面直接打开了一种，就不算停用了
+                info.PausedTriggers = None
+                await queue.commit()
             if queue.Info.CycleEnabled and not was_cycle_enabled:
                 # 首次启用从当前时刻起算，首个触发等一个完整间隔，不等启动/保存后的下一次轮询。
                 # 同一请求显式给出的手动时间优先于重置；只有省略才代表接受自动推算。
@@ -1543,9 +1562,16 @@ class AppConfig:
                     else None
                 )
                 queue.advance_cycle_timer()
-                if override is not None:
+                # 停用时记着的下次可能早过了，写回去会马上跑一轮；接在别的后面的本来就只等这一次
+                if override is not None and (
+                    override > datetime.now().astimezone()
+                    or queue.Info.FollowQueueId is not None
+                ):
                     queue.Cycle.NextRunAtOverride = override
                 await queue.commit()
+            if queue.Cycle.IntervalMinutes != interval:
+                RunFollow.respaced(queue, planned)
+            await RunFollow.keep_back(queue)
 
     async def del_queue(self, queue_id: str) -> None:
         """删除调度队列配置"""
@@ -1554,8 +1580,15 @@ class AppConfig:
 
         queue_uid = uuid.UUID(queue_id)
 
-        self.QueueConfig.remove(queue_uid)
-        await self.QueueConfig.commit()
+        async with config_manager.transaction():
+            for queue in self.QueueConfig.values():
+                if queue.Info.FollowQueueId == queue_uid:
+                    # 接在它后面的不接了，替它们临时打开的循环也关上
+                    queue.Info.FollowQueueId = None
+                    queue.Info.CycleEnabled = False
+                    await queue.commit()
+            self.QueueConfig.remove(queue_uid)
+            await self.QueueConfig.commit()
         await self._remove_start_on_open(queue_uid)
 
     async def get_time_set(

@@ -9,6 +9,7 @@ import pytest_asyncio
 import app.core as core
 import app.core.run_follow as run_follow
 import app.core.run_watch as run_watch
+from app.config import config_manager
 from app.core import Config, timer
 from app.core.once_slots import settle_once_days, tidy_once_slots
 from app.core.run_follow import _RunFollow
@@ -57,7 +58,10 @@ async def board(scheduler, isolated_app_paths, monkeypatch):
     monkeypatch.setattr("app.core.TaskManager", manager)
     monkeypatch.setattr(isolated_app_paths, "ScriptConfig", scripts)
     monkeypatch.setattr(isolated_app_paths, "QueueConfig", queues)
-    monkeypatch.setattr(run_watch, "RunFollow", _RunFollow())
+    follow = _RunFollow()
+    monkeypatch.setattr(run_watch, "RunFollow", follow)
+    monkeypatch.setattr(run_follow, "RunFollow", follow)
+    monkeypatch.setattr(run_follow, "_GLANCE", 0.01, raising=False)
     host = Board(manager, sid)
 
     async def run_script(self, script):
@@ -273,6 +277,7 @@ async def test_due_queue_waits_for_the_one_on_the_same_desktop(
     await _tick(board)
     assert board.started == ["原神"]
     assert list(board.wait.waiting) == [str(second)]
+    (due,) = (one.planned for one in board.wait.waiting.values())
 
     # 跑完马上开；前一个的跑完关机，挪到这个后面
     await board.end(board.manager.task_handler[running])
@@ -283,6 +288,9 @@ async def test_due_queue_waits_for_the_one_on_the_same_desktop(
     assert run.target_id == str(second)
     assert run.task_info.info.trigger == TaskTriggerReason.TIMED
     assert not board.wait.waiting
+    # 受理晚了也记得原定几点；没排过队的不记
+    watched = run_watch.RunWatch.tasks[run.task_info.uid]
+    assert watched.planned_at == due <= watched.accepted_at
     assert power.power_task is None and power.signal == PowerSignal.SHUTDOWN
     await _tick(board)
     assert len(board.manager.task_handler) == 1
@@ -378,21 +386,19 @@ async def test_stopping_the_head_leaves_the_rest_of_the_string(desktop):
     assert not board.manager.task_handler and not board.wait.waiting
 
 
+def _pick(script):
+    return {0: TaskSelectionNode(uid="-", children={0: TaskSelectionNode(uid=script)})}
+
+
 async def test_manual_start_waits_for_a_busy_desktop(desktop):
     board = desktop
-
-    def pick(script):
-        return {
-            0: TaskSelectionNode(uid="-", children={0: TaskSelectionNode(uid=script)})
-        }
-
-    first = await board.wait.request(pick(board.first))
+    first = await board.wait.request(_pick(board.first))
     await board.until(lambda: board.started == ["原神"])
-    assert await board.wait.request(pick(board.second)) is None
-    assert await board.wait.request(pick(board.first)) is None
+    assert await board.wait.request(_pick(board.second)) is None
+    assert await board.wait.request(_pick(board.first)) is None
     first_waiting, second_waiting = board.wait.waiting
     # 后台的不占桌面，照样马上开
-    assert await board.wait.request(pick(board.item["Info"]["ScriptId"]))
+    assert await board.wait.request(_pick(board.item["Info"]["ScriptId"]))
 
     assert await board.wait.cancel(second_waiting)
     assert not await board.wait.cancel(second_waiting)
@@ -504,6 +510,74 @@ async def test_canceling_a_waiting_follower_does_not_leave_a_loop(
     await board.end(board.manager.task_handler[running], stop=True)
 
 
+async def test_canceling_a_waiting_loop_still_counts_from_the_end(
+    desktop, on_the_minute
+):
+    """取消时排的下次不是用户指定的，之后跑完照样重新数。"""
+    board = desktop
+    first, _ = await _on(board, board.first)
+    loop, queue = await _on(
+        board,
+        board.second,
+        Info={"CycleEnabled": True},
+        Cycle={"IntervalMinutes": 30, "IntervalAnchor": "finish"},
+    )
+    await board.run(loop)
+    await board.until(lambda: _near(queue.Cycle.NextRunAt, 30))
+    queue.Cycle.NextRunAtOverride = _this_minute()
+    await queue.commit()
+    running = await board.manager.start(TaskMode.AUTO_PROXY, {0: {"uid": str(first)}})
+    await board.until(lambda: board.started[-1] == "原神")
+    await _tick(board)
+    assert await board.wait.cancel(str(loop))
+    canceled = queue.Cycle.NextRunAt
+    assert _near(canceled, 30) or _near(canceled, 29)
+    await board.end(board.manager.task_handler[running])
+    await board.run(loop)
+    await board.until(lambda: queue.Cycle.NextRunAt != canceled)
+    assert _near(queue.Cycle.NextRunAt, 30)
+
+
+async def test_the_one_behind_is_on_its_own_once_the_head_is_deleted(board):
+    """前一条删了：正等着的那次不跑了；自己打开循环能一直转下去。"""
+    first, _ = await board.queue()
+    second, queue = await board.queue(
+        Info={"FollowQueueId": str(first), "FollowMinutes": 15}
+    )
+    await board.run(first)
+    await board.until(lambda: queue.Info.CycleEnabled)
+    await Config.del_queue(str(first))
+    assert queue.Info.FollowQueueId is None and not queue.Info.CycleEnabled
+
+    await Config.update_queue(str(second), {"Info": {"CycleEnabled": True}})
+    queue.Cycle.NextRunAtOverride = datetime.now().astimezone()
+    await queue.commit()
+    await board.clock.timed_start()
+    (run,) = board.manager.task_handler.values()
+    await board.end(run)
+    await asyncio.sleep(0.05)
+    assert queue.Info.CycleEnabled
+
+
+async def test_turning_a_trigger_on_ends_the_pause(board):
+    """在新版里停用、接在别的后面的，旧页面打开了定时就算在用，前一条跑完照样接着跑。"""
+    first, _ = await board.queue()
+    second, queue = await board.queue(
+        Info={
+            "FollowQueueId": str(first),
+            "FollowMinutes": 15,
+            "PausedTriggers": [],
+        }
+    )
+    await board.run(first)
+    await asyncio.sleep(0.05)
+    assert not queue.Info.CycleEnabled
+    await Config.update_queue(str(second), {"Info": {"TimeEnabled": True}})
+    await board.run(first)
+    await board.until(lambda: queue.Info.CycleEnabled)
+    assert _near(queue.Cycle.NextRunAt, 15)
+
+
 async def test_moving_a_waiting_one_to_another_day_lets_it_go(desktop, on_the_minute):
     board = desktop
     first, _ = await _on(board, board.first)
@@ -590,3 +664,318 @@ async def test_interval_from_the_end_after_a_restart(board, monkeypatch):
     monkeypatch.setattr(run_watch, "RunFollow", _RunFollow())
     await board.run(uid)
     await board.until(lambda: _near(queue.Cycle.NextRunAt, 3))
+
+
+async def test_running_only_the_one_behind_keeps_the_next_the_user_chose(desktop):
+    board = desktop
+    planned = _this_minute() + timedelta(hours=3)
+    head, queue = await _on(
+        board,
+        board.first,
+        Info={"CycleEnabled": True},
+        Cycle={
+            "IntervalMinutes": 480,
+            "IntervalAnchor": "finish",
+            "NextRunAtOverride": planned.isoformat(),
+        },
+    )
+    behind, _ = await _on(
+        board, board.second, Info={"FollowQueueId": str(head), "FollowMinutes": 0}
+    )
+    await board.run(behind)
+    await asyncio.sleep(0.05)
+    assert queue.Cycle.NextRunAt == planned
+
+    # 整串跑过一轮，下次是跑完数出来的：再单独跑后面那条，也不重新数
+    await board.run(head)
+    await board.wait.check()
+    await board.until(lambda: len(board.started) == 3)
+    await board.end(*board.manager.task_handler.values())
+    await board.until(lambda: _near(queue.Cycle.NextRunAt, 480))
+    counted = queue.Cycle.NextRunAt
+    await board.run(behind)
+    await asyncio.sleep(0.05)
+    assert queue.Cycle.NextRunAt == counted
+
+
+@pytest.mark.parametrize("gone", ["cancelled", "refused", "moved"])
+async def test_loop_goes_on_when_the_one_behind_never_finishes(
+    desktop, monkeypatch, gone
+):
+    """后面那条没跑成、或者跑着时被挪走，前面的循环从那一刻数起，不会一直往后推。"""
+    board = desktop
+    head, queue = await _on(
+        board,
+        board.first,
+        Info={"CycleEnabled": True},
+        Cycle={"IntervalMinutes": 3, "IntervalAnchor": "finish"},
+    )
+    behind, _ = await _on(
+        board, board.second, Info={"FollowQueueId": str(head), "FollowMinutes": 0}
+    )
+    running = await board.manager.start(TaskMode.AUTO_PROXY, {0: {"uid": str(head)}})
+    await board.until(lambda: _near(queue.Cycle.NextRunAt, 10))
+    await board.end(board.manager.task_handler[running])
+    assert _near(queue.Cycle.NextRunAt, 10) and board.wait.claimed(str(behind))
+
+    if gone == "cancelled":
+        assert await board.wait.cancel(str(behind))
+    elif gone == "refused":
+
+        async def refuse(*_, **__):
+            raise ValueError("执行会话正在关闭")
+
+        with monkeypatch.context() as patched:
+            patched.setattr(board.manager, "start", refuse)
+            await board.wait.check()
+    else:
+        await board.wait.check()
+        await board.until(lambda: board.started == ["原神", "绝区零"])
+        await Config.update_queue(str(behind), {"Info": {"FollowQueueId": None}})
+    await board.until(lambda: _near(queue.Cycle.NextRunAt, 3))
+
+    board.started.clear()
+    queue.Cycle.NextRunAtOverride = datetime.now().astimezone()
+    await queue.commit()
+    await board.clock.timed_start()
+    await board.until(lambda: board.started == ["原神"])
+    board.release.set()
+    await board.until(lambda: not board.manager.task_handler)
+
+
+@pytest.mark.parametrize("anchor", ["start", "finish"])
+async def test_shorter_interval_while_running_waits_for_the_end(board, anchor):
+    uid, queue = await board.queue(
+        Info={"CycleEnabled": True},
+        Cycle={"IntervalMinutes": 480, "IntervalAnchor": anchor},
+    )
+    queue.Cycle.NextRunAtOverride = datetime.now().astimezone()
+    await queue.commit()
+    await board.clock.timed_start()
+    (run,) = board.manager.task_handler.values()
+    await board.until(lambda: run.task_info.info.status == "running")
+    # 当它已经跑了一个半小时
+    queue.Cycle.LastRunAt = datetime.now().astimezone() - timedelta(minutes=90)
+    await queue.commit()
+
+    await Config.update_queue(
+        str(uid), {"Cycle": {"IntervalMinutes": 60, "IntervalAnchor": "finish"}}
+    )
+    # 保存完就已经在后面了，不等旁边再看一眼
+    assert _near(queue.Cycle.NextRunAt, 10)
+    await board.clock.timed_start()
+    assert len(board.manager.task_handler) == 1
+    await board.end(run)
+    await board.until(lambda: _near(queue.Cycle.NextRunAt, 60))
+
+
+async def test_next_moved_along_with_the_interval_is_not_the_users(board):
+    """手动开跑时下次还远着；改短间隔，页面把下次一起挪到了眼前，也要等跑完再数。"""
+    uid, queue = await board.queue(
+        Info={"CycleEnabled": True},
+        Cycle={"IntervalMinutes": 480, "IntervalAnchor": "finish"},
+    )
+    await board.run(uid)
+    await board.until(lambda: _near(queue.Cycle.NextRunAt, 480))
+    task = await board.manager.start(TaskMode.AUTO_PROXY, {0: {"uid": str(uid)}})
+    run = board.manager.task_handler[task]
+    await board.until(lambda: run.task_info.info.status == "running")
+
+    soon = datetime.now().astimezone() + timedelta(minutes=1)
+    cycle = {"IntervalMinutes": 60, "NextRunAtOverride": soon.isoformat()}
+    await Config.update_queue(str(uid), {"Cycle": cycle})
+    assert _near(queue.Cycle.NextRunAt, 10)
+    await board.end(run)
+    await board.until(lambda: _near(queue.Cycle.NextRunAt, 60))
+
+
+async def _pause(uid):
+    await Config.update_queue(
+        str(uid), {"Info": {"CycleEnabled": False, "PausedTriggers": ["Cycle"]}}
+    )
+
+
+async def _enable(uid, queue):
+    """和时间轴一样，把现在记着的下次一起发回来。"""
+    planned = queue.Cycle.NextRunAtOverride
+    await Config.update_queue(
+        str(uid),
+        {
+            "Info": {"CycleEnabled": True, "PausedTriggers": None},
+            "Cycle": {"NextRunAtOverride": planned.isoformat()},
+        },
+    )
+
+
+async def test_loop_disabled_while_running_still_counts_from_the_end(board):
+    uid, queue = await board.queue(
+        Info={"CycleEnabled": True},
+        Cycle={"IntervalMinutes": 3, "IntervalAnchor": "finish"},
+    )
+    task = await board.manager.start(TaskMode.AUTO_PROXY, {0: {"uid": str(uid)}})
+    await board.until(lambda: _near(queue.Cycle.NextRunAt, 10))
+    await _pause(uid)
+    await board.end(board.manager.task_handler[task])
+    await board.until(lambda: _near(queue.Cycle.NextRunAt, 3))
+    assert not queue.Info.CycleEnabled
+    await _enable(uid, queue)
+    assert _near(queue.Cycle.NextRunAt, 3)
+
+
+@pytest.mark.parametrize("anchor", ["start", "finish"])
+async def test_enabling_after_the_next_has_passed_does_not_run_at_once(board, anchor):
+    uid, queue = await board.queue(
+        Info={"CycleEnabled": True},
+        Cycle={"IntervalMinutes": 30, "IntervalAnchor": anchor},
+    )
+    await _pause(uid)
+    queue.Cycle.NextRunAtOverride = datetime.now().astimezone() - timedelta(hours=1)
+    await queue.commit()
+    await _enable(uid, queue)
+    await board.clock.timed_start()
+    assert not board.manager.task_handler
+    # 推算的下次抹掉了秒
+    assert _near(queue.Cycle.NextRunAt, 30) or _near(queue.Cycle.NextRunAt, 29)
+
+
+async def test_loop_turned_on_while_running_waits_for_the_end(board):
+    uid, queue = await board.queue()
+    task = await board.manager.start(TaskMode.AUTO_PROXY, {0: {"uid": str(uid)}})
+    run = board.manager.task_handler[task]
+    await board.until(lambda: run.task_info.info.status == "running")
+    loop = {"IntervalMinutes": 1, "IntervalAnchor": "finish"}
+    await Config.update_queue(str(uid), {"Info": {"CycleEnabled": True}, "Cycle": loop})
+    assert _near(queue.Cycle.NextRunAt, 10)
+
+    # 自己指定了下次的，照用户的来，跑完也不改
+    planned = datetime.now().astimezone() + timedelta(minutes=5)
+    await Config.update_queue(
+        str(uid), {"Cycle": {"NextRunAtOverride": planned.isoformat()}}
+    )
+    assert queue.Cycle.NextRunAt == planned
+    # 再改间隔，页面跟着挪，还算用户指定的
+    planned += timedelta(hours=1)
+    cycle = {"IntervalMinutes": 2, "NextRunAtOverride": planned.isoformat()}
+    await Config.update_queue(str(uid), {"Cycle": cycle})
+    await board.end(run)
+    await asyncio.sleep(0.05)
+    assert queue.Cycle.NextRunAt == planned
+
+
+async def test_two_starts_at_once_do_not_both_take_the_desktop(desktop):
+    board = desktop
+    # 正在存别的设置，两个都得等一下才能受理
+    async with config_manager.transaction():
+        starting = [
+            asyncio.create_task(board.wait.request(_pick(one)))
+            for one in (board.first, board.second)
+        ]
+        await asyncio.sleep(0.01)
+    started = await asyncio.gather(*starting)
+    assert started.count(None) == 1 and len(board.wait.waiting) == 1
+    board.release.set()
+    await board.until(lambda: not board.manager.task_handler)
+
+
+async def test_canceling_one_that_is_just_starting_is_too_late(desktop, monkeypatch):
+    board = desktop
+    running = await board.wait.request(_pick(board.first))
+    assert await board.wait.request(_pick(board.second)) is None
+    (waiting,) = board.wait.waiting
+    await board.end(board.manager.task_handler[running])
+
+    accepting, go = asyncio.Event(), asyncio.Event()
+    start = board.manager.start
+
+    async def slow(*args, **kwargs):
+        accepting.set()
+        await go.wait()
+        return await start(*args, **kwargs)
+
+    monkeypatch.setattr(board.manager, "start", slow)
+    checking = asyncio.create_task(board.wait.check())
+    await accepting.wait()
+    canceling = asyncio.create_task(board.wait.cancel(waiting))
+    await asyncio.sleep(0.01)
+    go.set()
+    await checking
+    assert not await canceling
+    await board.until(lambda: board.started == ["原神", "绝区零"])
+    await board.end(*board.manager.task_handler.values())
+
+
+async def test_running_once_keeps_a_queue_the_old_page_made(board):
+    """时间轴上为这一次建的，跑完整条删掉；旧页面配好的只去掉时间，留成手动的。"""
+    past = _this_minute() - timedelta(minutes=30)
+    slot = {
+        "Time": past.isoformat(),
+        "Days": [past.strftime("%A")],
+        "OnceDate": past.date().isoformat(),
+    }
+    info = {"TimeEnabled": True}
+    made = await Config.apply_queue_writes(
+        [
+            {
+                "op": "create",
+                "ref": "a",
+                "queue": {
+                    "Info": info,
+                    "TimeSet": [{"Info": slot}],
+                    "QueueItem": [board.item],
+                },
+            }
+        ]
+    )
+    old, queue = await Config.add_queue(payload={"Info": info})
+    await Config.add_time_set(str(old), payload={"Info": slot})
+    await Config.add_queue_item(str(old), payload=board.item)
+    assert len(made) == 1 and len(Config.QueueConfig) == 2
+    await tidy_once_slots()
+    assert list(Config.QueueConfig.keys()) == [old]
+    assert not queue.TimeSet and not queue.Info.TimeEnabled
+
+
+async def test_loop_never_piles_up_on_its_own_last_round(
+    desktop, on_the_minute, monkeypatch
+):
+    """上一轮桌面那一项完了、后台那一项还在跑：接着等，也不挡别的队列用桌面。"""
+    board = desktop
+    gates = {name: asyncio.Event() for name in ("原神", "script", "绝区零")}
+
+    async def run_script(self, script):
+        name = script.info.name
+        board.started.append(name)
+        await script.set_state(status="运行")
+        await gates[name].wait()
+        gates[name].clear()
+        await script.set_state(status="完成")
+
+    monkeypatch.setattr(ScriptExpander, "_run_script", run_script)
+    uid, queue = await Config.create_queue(
+        {
+            "QueueItem": [{"Info": {"ScriptId": board.first}}, board.item],
+            "Info": {"CycleEnabled": True},
+            "Cycle": {"IntervalMinutes": 5},
+        }
+    )
+    await board.manager.start(TaskMode.AUTO_PROXY, {0: {"uid": str(uid)}})
+    await board.until(lambda: board.started == ["原神"])
+    queue.Cycle.NextRunAtOverride = _this_minute()
+    await queue.commit()
+    await _tick(board)
+    assert await board.wait.request(_pick(board.second)) is None
+
+    gates["原神"].set()
+    await board.until(lambda: board.started == ["原神", "script"])
+    await _tick(board)
+    await board.until(lambda: board.started == ["原神", "script", "绝区零"])
+    assert board.wait.claimed(str(uid))
+
+    for name in ("绝区零", "script"):
+        gates[name].set()
+    await board.until(lambda: not board.manager.task_handler)
+    await _tick(board)
+    await board.until(lambda: board.started[3:] == ["原神"])
+    gates["原神"].set()
+    gates["script"].set()
+    await board.until(lambda: not board.manager.task_handler)

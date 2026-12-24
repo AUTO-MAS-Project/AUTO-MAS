@@ -66,6 +66,8 @@ class Waiting:
     held: datetime | None = None
     # 上次把「还在等」存盘的时刻
     seen: datetime | None = None
+    # 轮到了、受理成的任务
+    task_id: UUID | None = None
 
 
 async def postpone_power() -> bool:
@@ -137,17 +139,19 @@ def head_of(queue_id: str) -> str:
     return queue_id
 
 
+def string_from(queue_id: str) -> list[str]:
+    """它自己，和紧接在后面的那一串。"""
+    found = [queue_id]
+    for one in found:
+        found += [uid for uid in glued_after(one) if uid not in found]
+    return found
+
+
 def _chain_lanes(queue_id: str, day: str) -> set[str]:
     """紧接在后面的那一串还要占的桌面，先替它们留着。"""
     lanes: set[str] = set()
-    seen = {queue_id}
-    pending = [queue_id]
-    while pending:
-        for uid in glued_after(pending.pop()):
-            if uid not in seen:
-                seen.add(uid)
-                pending.append(uid)
-                lanes |= _queue_lanes(Config.QueueConfig[UUID(uid)], day)
+    for uid in string_from(queue_id)[1:]:
+        lanes |= _queue_lanes(Config.QueueConfig[UUID(uid)], day)
     return lanes
 
 
@@ -238,6 +242,8 @@ class _RunWait:
         self._waiting: dict[str, Waiting] = {}
         self._task: asyncio.Task[None] | None = None
         self._changed = asyncio.Event()
+        # 看桌面空不空到受理完是一口气，中间不能插进别的
+        self._turn = asyncio.Lock()
 
     @property
     def waiting(self) -> dict[str, Waiting]:
@@ -255,6 +261,13 @@ class _RunWait:
     def claimed(self, queue_id: str) -> bool:
         return queue_id in self._waiting
 
+    def planned_at(self, task_id: UUID) -> datetime | None:
+        """这个任务排过队的话，原定几点。"""
+        return next(
+            (one.planned for one in self._waiting.values() if one.task_id == task_id),
+            None,
+        )
+
     def task_ended(self) -> None:
         self._changed.set()
 
@@ -267,6 +280,10 @@ class _RunWait:
 
     async def request(self, tasks: Mapping[int, TaskSelectionNode]) -> UUID | None:
         """手动开始：桌面空着就马上开，交回任务；有人在跑就排着，交回空。"""
+        async with self._turn:
+            return await self._request(tasks)
+
+    async def _request(self, tasks: Mapping[int, TaskSelectionNode]) -> UUID | None:
         from app.core import TaskManager
 
         now = datetime.now().astimezone()
@@ -291,10 +308,11 @@ class _RunWait:
 
     async def cancel(self, waiting_id: str) -> bool:
         """这次不等了；排好的时间不变。"""
-        if waiting_id not in self._waiting:
-            return False
-        await self._drop(waiting_id, datetime.now().astimezone())
-        return True
+        async with self._turn:
+            if waiting_id not in self._waiting:
+                return False
+            await self._drop(waiting_id, datetime.now().astimezone())
+            return True
 
     async def start(self) -> None:
         await self._resume()
@@ -314,6 +332,10 @@ class _RunWait:
                 pass
 
     async def check(self) -> None:
+        async with self._turn:
+            await self._check()
+
+    async def _check(self) -> None:
         from app.core import TaskManager
 
         now = datetime.now().astimezone()
@@ -385,11 +407,19 @@ class _RunWait:
             await queue.commit()
 
     async def _release(self, now: datetime) -> None:
+        from app.core import TaskManager
+
         day = now.strftime("%A")
         ahead: set[str] = set()
         for uid, waiting in self._in_order():
             if not _still_wanted(waiting):
                 await self._forget(uid)
+                continue
+            if waiting.kind == "cycle" and any(
+                run.target_id == uid for run in TaskManager.task_handler.values()
+            ):
+                # 自己上一轮还有别的项没跑完，不和自己叠着跑，也不替自己占着桌面
+                await self._keep(waiting, now)
                 continue
             lanes = _lanes_of(waiting.tasks, day)
             if waiting.planned <= now and not lanes & (ahead | _busy_lanes(day)):
@@ -468,6 +498,7 @@ class _RunWait:
             task_id = await TaskManager.start(
                 TaskMode.AUTO_PROXY, waiting.tasks, trigger=_TRIGGERS[waiting.kind]
             )
+            waiting.task_id = task_id
             started = True
             # 等它真的开跑再划掉，画面上才不会有一瞬两边都没有它
             for _ in range(50):
@@ -490,12 +521,13 @@ class _RunWait:
                 # 接在别的后面的，平时循环是关着的
                 await Config.update_queue(uid, {"Info": {"CycleEnabled": False}})
             else:
-                interval = timedelta(minutes=queue.Cycle.IntervalMinutes)
-                await self._hold(queue, now + interval)
+                async with config_manager.transaction():
+                    queue.advance_cycle_timer(now)
+                    await queue.commit()
         await self._forget(uid)
 
 
 RunWait = _RunWait()
 
 
-__all__ = ["RunWait", "Waiting", "glued_after", "head_of", "postpone_power"]
+__all__ = ["RunWait", "Waiting", "head_of", "postpone_power", "string_from"]

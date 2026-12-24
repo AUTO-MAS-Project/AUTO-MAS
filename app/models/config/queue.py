@@ -211,6 +211,11 @@ class QueueConfig(DomainEntry):
             )
         )
 
+        FromTimeline: bool = Field(
+            default=False,
+            description="在时间轴上建的；只跑一次的跑完后整条删掉，别处配好的只去掉时间",
+        )
+
         WaitingSeenAt: Annotated[datetime | None, tz(local_timezone)] = Field(
             default=None,
             description="到了点在等前一个跑完的，最近一次还在等的时间",

@@ -1,4 +1,7 @@
-"""起止记录：时间轴上每一块结束时记一条，跑过的画面、日志和预计时长都从这里取。"""
+"""起止记录：时间轴上每一块结束时记一条，跑过的画面、日志和预计时长都从这里取。
+
+跑着的时候也留个底，编号和正式的一样，跑完就换掉；软件中途没了，留下的就是没跑完的那一次。
+"""
 
 from __future__ import annotations
 
@@ -40,6 +43,8 @@ _ESTIMATE_SAMPLES = 9
 # 直接运行的，和 .vbs 这类交给系统打开的
 _FILE_DONE = ("执行成功", "已请求通过系统默认程序打开")
 _LOG_MAX_CHARS = 200_000
+# 跑着的时候最多隔这么久留一次底，中途退出的结束时刻也就差这么多
+_KEEP_SECONDS = 60
 # 整块的日志存在这个键下，其余键是账号
 _BLOCK = ""
 
@@ -67,10 +72,17 @@ class RunRecord(BaseModel):
     trigger: str = Field(description="触发方式")
     users: list[RunUserRecord] = Field(description="这一次的账号")
     acceptedAt: Moment = Field(description="受理时刻")
+    plannedAt: Moment | None = Field(
+        default=None, description="原定几点，排过队的才有，比受理早"
+    )
     dueAt: Moment | None = Field(description="轮到它的时刻，没轮上为空")
     startedAt: Moment | None = Field(description="开跑时刻，没跑起来为空")
     endedAt: Moment = Field(description="结束时刻")
     status: RunStatus = Field(description="结果")
+    interrupted: bool = Field(
+        default=False,
+        description="没跑完软件就退出了；结束时刻是最后一次知道它还在跑的时刻",
+    )
 
 
 @dataclass(frozen=True)
@@ -154,7 +166,11 @@ class _RunRecords:
     async def record(self, task: TaskItem, watched: WatchedTask) -> None:
         """任务结束后给每一块记一条；记不下来只写日志。"""
         try:
-            for entry in await self._build(task, watched):
+            entries = await self._build(task, watched)
+            if watched.keeping is not None:
+                # 留的底写完了再登记正式的：别的任务也会来写，先写了就会被留的底盖掉
+                await watched.keeping
+            for entry in entries:
                 self._unwritten[entry.record.recordId] = entry
             await self._flush()
             await self._prune_daily()
@@ -163,9 +179,25 @@ class _RunRecords:
                 f"起止记录没写成：{task.info.name}：{error}"
             )
 
-    async def _build(self, task: TaskItem, watched: WatchedTask) -> list[_Entry]:
+    async def keep(self, task: TaskItem, watched: WatchedTask) -> None:
+        """跑完以前，有变化就留个底，没变化也隔一阵留一次。"""
+        while task.uid in RunWatch.tasks:
+            watched.changed.clear()
+            try:
+                await self._write(await self._build(task, watched, unfinished=True))
+            except Exception as error:
+                logger.warning(f"没给正在跑的留底：{task.info.name}：{error}")
+            try:
+                await asyncio.wait_for(watched.changed.wait(), _KEEP_SECONDS)
+            except TimeoutError:
+                pass
+
+    async def _build(
+        self, task: TaskItem, watched: WatchedTask, *, unfinished: bool = False
+    ) -> list[_Entry]:
+        """``unfinished`` 是还在跑就先写的，跑着的那几块当成中途退出。"""
         ended = datetime.now().astimezone()
-        entries = self._file_entries(task, watched, ended)
+        entries = self._file_entries(task, watched, ended, unfinished)
         if watched.script_file is not None:
             return entries
         for uid, script in task.scripts.items():
@@ -174,10 +206,11 @@ class _RunRecords:
             place = watched.places[uid]
             # 停掉整个任务时，正在跑的和没轮到的都停在原来的状态
             status = _STATUSES.get(script.info.status, "failed")
-            if script.info.status in ("等待", "运行"):
+            cut = script.info.status in ("等待", "运行")
+            if cut:
                 if span.started_at is None:
                     continue
-                status = "stopped"
+                status = "failed" if unfinished else "stopped"
             until = span.ended_at or ended
             minutes = None
             if status == "done" and span.started_at:
@@ -205,10 +238,12 @@ class _RunRecords:
                     for key, user in script.users.items()
                 ],
                 acceptedAt=watched.accepted_at,
+                plannedAt=watched.planned_at,
                 dueAt=None if status == "skipped" else due,
                 startedAt=span.started_at,
                 endedAt=until,
                 status=status,
+                interrupted=cut and unfinished,
             )
             # 从真开跑算起：等着的时候，同一个托管的上一次可能还在写
             history = await self._history_ids(script, span.started_at or due, until)
@@ -230,7 +265,7 @@ class _RunRecords:
 
     @staticmethod
     def _file_entries(
-        task: TaskItem, watched: WatchedTask, ended: datetime
+        task: TaskItem, watched: WatchedTask, ended: datetime, unfinished: bool
     ) -> list[_Entry]:
         """队列运行前、运行后的脚本文件各记一条。"""
         only = watched.script_file is not None
@@ -254,8 +289,9 @@ class _RunRecords:
             last_line = log[log.rstrip().rfind("\n") + 1 :]
             succeeded = any(words in last_line for words in _FILE_DONE)
             status: RunStatus = "done" if succeeded else "failed"
-            if stopped and file.span.ended_at is None:
-                status = "stopped"
+            cut = file.span.ended_at is None
+            if cut and (stopped or unfinished):
+                status = "failed" if unfinished else "stopped"
             record = RunRecord(
                 recordId=task.task_id if only else f"{task.task_id}/{file.role}",
                 taskId=task.task_id,
@@ -269,10 +305,12 @@ class _RunRecords:
                 trigger=task.info.trigger.value,
                 users=[],
                 acceptedAt=watched.accepted_at,
+                plannedAt=watched.planned_at,
                 dueAt=started,
                 startedAt=started,
                 endedAt=until,
                 status=status,
+                interrupted=cut and unfinished,
             )
             minutes = (until - started).total_seconds() / 60
             logs = {_BLOCK: _tail(log)} if log else {}
@@ -311,7 +349,12 @@ class _RunRecords:
         }
 
     async def _flush(self) -> None:
-        entries = tuple(self._unwritten.items())
+        entries = list(self._unwritten.values())
+        await self._write(entries)
+        for entry in entries:
+            self._unwritten.pop(entry.record.recordId, None)
+
+    async def _write(self, entries: list[_Entry]) -> None:
         if not entries:
             return
 
@@ -319,12 +362,10 @@ class _RunRecords:
             with closing(self._connect()) as connection, connection:
                 connection.executemany(
                     "INSERT OR REPLACE INTO runs VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-                    [entry.row() for _, entry in entries],
+                    [entry.row() for entry in entries],
                 )
 
         await asyncio.to_thread(write)
-        for record_id, _ in entries:
-            self._unwritten.pop(record_id, None)
 
     async def _try_flush(self) -> None:
         try:
@@ -335,8 +376,9 @@ class _RunRecords:
     # ---- 读
 
     async def query(self, *, start: datetime, end: datetime) -> list[RunRecord]:
-        """和这段时间有重叠的记录，按先后排列。"""
+        """和这段时间有重叠的记录，按先后排列；还在跑的不算。"""
         await RunWatch.settled()
+        running = set(RunWatch.tasks)
         await self._try_flush()
 
         def read() -> list[RunRecord]:
@@ -347,13 +389,22 @@ class _RunRecords:
                 ).fetchall()
             return [RunRecord.model_validate_json(row[0]) for row in rows]
 
-        records = await asyncio.to_thread(read)
-        records.extend(
-            entry.record
+        kept = await asyncio.to_thread(read)
+        # 读的时候刚跑完的、刚开跑的，库里可能还是留的底
+        running |= set(RunWatch.tasks)
+        records = {
+            record.recordId: record
+            for record in kept
+            if UUID(record.taskId) not in running
+        }
+        records |= {
+            entry.record.recordId: entry.record
             for entry in self._unwritten.values()
             if entry.record.endedAt >= start and entry.begin <= end
+        }
+        return sorted(
+            records.values(), key=lambda record: record.startedAt or record.endedAt
         )
-        return sorted(records, key=lambda record: record.startedAt or record.endedAt)
 
     async def log(self, record_id: str, user_id: str | None = None) -> str:
         """那一次的日志；不给账号就是整块的，找不到为空。"""

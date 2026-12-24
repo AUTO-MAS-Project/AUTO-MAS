@@ -18,6 +18,10 @@ export type TimelineLiveTask = {
      */
     acceptedAt: string;
     /**
+     * 原定几点，排过队的才有，比受理早
+     */
+    plannedAt?: (string | null);
+    /**
      * 没有任务、只有运行前脚本的队列，跑的是哪个文件
      */
     scriptFile: (string | null);
