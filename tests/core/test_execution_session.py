@@ -243,7 +243,7 @@ async def test_preview_preferences_preserve_shutdown_ownership(origin):
     lease.release()
     await asyncio.wait_for(closing, 3)
     provider.request_close.assert_awaited_once_with(
-        lease.session, mode="logoff" if origin == "task" else "disconnect", force=True
+        lease.session, mode="logoff", force=True
     )
     assert not manager.active
 

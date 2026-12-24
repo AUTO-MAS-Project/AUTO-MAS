@@ -376,7 +376,7 @@ async def detach(view: PreviewRequest) -> dict[str, Any]:
 
 
 class PreviewClose(PreviewRequest):
-    mode: Literal["disconnect", "logoff"]
+    mode: Literal["logoff"]
 
 
 @router.post("/close")
@@ -386,10 +386,7 @@ async def close(view: PreviewClose) -> dict[str, Any]:
             preview = service.get(view.id, view.requestId)
             if preview is None:
                 return {"code": "session_changed"}
-            if view.mode == "disconnect":
-                await service.detach(view.id, view.requestId)
-            else:
-                await service.logoff(view.id, view.requestId)
+            await service.logoff(view.id, view.requestId)
         return _snapshot()
     except (SessionUnavailable, TaskAdmissionClosed) as error:
         return _code(error)

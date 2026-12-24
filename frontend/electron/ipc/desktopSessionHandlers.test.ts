@@ -790,7 +790,7 @@ it.each(['cancel', 'accept', 'unavailable', 'fallback'])(
           expect(invoke(main, 'prompt:get')).toMatchObject({
             kind: 'confirmation',
             danger: true,
-            detail: expect.stringContaining('MAS-managed sessions will sign out'),
+            detail: expect.stringContaining('All connected sessions will sign out'),
           })
         )
         const { id } = invoke(main, 'prompt:get')
@@ -807,7 +807,7 @@ it.each(['cancel', 'accept', 'unavailable', 'fallback'])(
           expect.objectContaining({
             cancelId: 0,
             defaultId: 0,
-            message: expect.stringContaining('MAS-managed sessions will sign out'),
+            message: expect.stringContaining('all connected sessions will sign out'),
           })
         )
       expect(mocks.close).not.toHaveBeenCalled()

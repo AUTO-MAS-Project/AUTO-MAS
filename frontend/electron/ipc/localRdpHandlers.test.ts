@@ -826,7 +826,7 @@ it.each([true, false])(
       expect(showMessageBox).toHaveBeenCalledWith(
         windows[0],
         expect.objectContaining({
-          buttons: activeTasks ? ['取消', '仅断开预览'] : ['取消', '仅断开预览', '注销通道'],
+          buttons: activeTasks ? ['取消', '关闭预览'] : ['取消', '关闭预览', '注销通道'],
           detail: expect.stringContaining('待执行任务'),
         })
       )

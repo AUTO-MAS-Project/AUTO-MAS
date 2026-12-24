@@ -85,9 +85,7 @@ async def test_task_session_switched_manual_remains_manual_after_detach(ack_lost
     await manager.settle_idle()
     provider.request_close.assert_not_awaited()
     await manager.shutdown()
-    provider.request_close.assert_awaited_once_with(
-        READY, mode="disconnect", force=True
-    )
+    provider.request_close.assert_awaited_once_with(READY, mode="logoff", force=True)
 
 
 @pytest.mark.asyncio

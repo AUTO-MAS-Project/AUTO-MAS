@@ -863,8 +863,8 @@ class ExecutionSessionManager:
         self.cancel_openings()
         failure = None
         for target in list(self._slots):
-            # 在已有切换完成后（或连接确认是否接管后）再读取控制权。
-            result = await self.request_close(target, mode=None, force=True)
+            # 退出应用时统一按注销收尾；已有切换完成后再核对身份并执行注销。
+            result = await self.request_close(target, mode="logoff", force=True)
             if not result.closed:
                 failure = failure or result.reason or "close_unverified"
         if failure:
