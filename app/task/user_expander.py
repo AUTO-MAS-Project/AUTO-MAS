@@ -201,9 +201,7 @@ class UserExpander[ScriptConfigT: ScriptConfigType | ScriptEntry](TaskBase):
             self.cancelled = True
             raise
         finally:
-            await wait_until_settled(
-                asyncio.create_task(self._release_dispatch_device())
-            )
+            await self._finish_dispatch_device()
 
     async def _dispatch_batch(self, users: tuple[TaskUserItem, ...]) -> None:
         if self.account_scope is None or self.group_entries:
@@ -294,50 +292,55 @@ class UserExpander[ScriptConfigT: ScriptConfigType | ScriptEntry](TaskBase):
         from app.execution_session.errors import SessionUnsupported
 
         if (
-            self.task_info.mode == TaskMode.AUTO_PROXY
-            and self._user_config is not None
-            and self._user_config._ui_visibility("game", "game_id") != UiVisibility.HIDE
+            self.task_info.mode != TaskMode.AUTO_PROXY
+            or self._user_config is None
+            or self._user_config._ui_visibility("game", "game_id") == UiVisibility.HIDE
         ):
-            binding = self._user_config.game
-            if binding.game_id == "@parent":
-                if self._user_device is not self.device:
-                    await self._release_dispatch_device()
-                self._user_device = self.device
-            elif not self._matches_dispatch_device(binding):
-                # 先归还旧独立设备，避免边占用边等待下一个目标。
-                await self._release_dispatch_device()
-                try:
-                    if self.account_game_scope is not None:
-                        try:
-                            await self._device_scope.enter_async_context(
-                                self.account_game_scope(user)
-                            )
-                        except SessionUnsupported as error:
-                            # 宿主已结算失败历史并撤销账号租约。
-                            await self.record_user_state(
-                                user, status="异常", reason=str(error)
-                            )
-                            return False
-                    (
-                        self._user_game_ticket,
-                        self._user_device,
-                    ) = await acquire_configured_device(
-                        self._user_config,
-                        subscriber_id=self.task_info.uid,
-                        usage=f"{self.script_info.info.name} / {user.info.name}",
-                    )
-                except Exception as error:
-                    await self.record_user_state(user, status="异常", reason=str(error))
-                    await record_resource_failure(
-                        self.script_info,
-                        user,
-                        stage="账号",
-                        error=error,
-                        history=getattr(self, "history", None),
-                    )
-                    return False
-        elif self._user_device is not None:
-            await self._release_dispatch_device()
+            if self._user_device is not None:
+                await self._finish_dispatch_device()
+            return True
+
+        binding = self._user_config.game
+        if binding.game_id == "@parent":
+            if self._user_device is not self.device:
+                await self._finish_dispatch_device()
+            self._user_device = self.device
+            return True
+        if self._matches_dispatch_device(binding):
+            return True
+
+        # 先归还旧独立设备，避免边占用边等待下一个目标。
+        await self._finish_dispatch_device()
+        try:
+            async with AsyncExitStack() as pending:
+                if self.account_game_scope is not None:
+                    try:
+                        await pending.enter_async_context(self.account_game_scope(user))
+                    except SessionUnsupported as error:
+                        # 宿主已结算失败历史并撤销账号租约。
+                        await self.record_user_state(
+                            user, status="异常", reason=str(error)
+                        )
+                        return False
+                ticket, device = await acquire_configured_device(
+                    self._user_config,
+                    subscriber_id=self.task_info.uid,
+                    usage=f"{self.script_info.info.name} / {user.info.name}",
+                )
+                # 只有本地订阅成功才能跨账号持有宿主预约。
+                if device is not None:
+                    self._device_scope = pending.pop_all()
+                    self._user_game_ticket, self._user_device = ticket, device
+        except Exception as error:
+            await self.record_user_state(user, status="异常", reason=str(error))
+            await record_resource_failure(
+                self.script_info,
+                user,
+                stage="账号",
+                error=error,
+                history=getattr(self, "history", None),
+            )
+            return False
         return True
 
     async def _run_locked_user(
@@ -361,14 +364,20 @@ class UserExpander[ScriptConfigT: ScriptConfigType | ScriptEntry](TaskBase):
     def _matches_dispatch_device(self, binding) -> bool:
         """仅复用本轮仍持有的独立实例。继承设备始终由托管持有。"""
         handle = self._user_device
-        return (
-            self._user_game_ticket is not None
-            and handle is not None
-            and handle is not self.device
-            and not handle._released
-            and str(handle.control.config.uid) == str(binding.game_id)
-            and str(handle.device_uid) == str(binding.device_id)
-        )
+        if (
+            self._user_game_ticket is None
+            or handle is None
+            or handle is self.device
+            or handle._released
+            or str(handle.control.config.uid) != str(binding.game_id)
+            or str(handle.device_uid) != str(binding.device_id)
+        ):
+            return False
+        try:
+            return bool(handle.control._matches_device_expect(handle, binding.expect))
+        except Exception:
+            # 插件期望可能不支持值比较，交给正常订阅流程重新校验。
+            return False
 
     @asynccontextmanager
     async def lock_user_group(
@@ -422,6 +431,10 @@ class UserExpander[ScriptConfigT: ScriptConfigType | ScriptEntry](TaskBase):
                 await self.script_info.append_log(message + "\n")
                 last_wait_message = message
             await asyncio.sleep(1)
+
+    async def _finish_dispatch_device(self) -> None:
+        """换设备和派发结束都要等专项收尾、品牌恢复和宿主归还完成后再传播取消。"""
+        await wait_until_settled(asyncio.create_task(self._release_dispatch_device()))
 
     async def _release_dispatch_device(self) -> None:
         """结束一段连续设备占用，账号锁和分身账号授权已逐个独立归还。"""

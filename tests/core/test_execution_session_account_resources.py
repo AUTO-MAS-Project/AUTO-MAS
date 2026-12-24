@@ -1,5 +1,6 @@
 """远端账号配置和逐人设备票的生命周期。"""
 
+import asyncio
 from contextlib import ExitStack, contextmanager, nullcontext
 from datetime import datetime, timezone
 from types import SimpleNamespace
@@ -21,6 +22,7 @@ from app.config import (
     config_manager,
     ui,
     ui_visibility,
+    virtual_field,
 )
 from app.core.game_manager import _GameManager
 from app.core.plugin.extensions import GameAdapterRuntime
@@ -50,12 +52,17 @@ from tests.support.history import store as store
 class LeaseUser(UserEntry):
     class Options(ConfigGroup):
         show_game: bool = True
+        width: int = 1280
 
     options: Options = Field(default_factory=Options)
 
     @ui_visibility("game.game_id")
     def _game_visibility(self):
         return UiVisibility.SHOW if self.options.show_game else UiVisibility.HIDE
+
+    @virtual_field("game.expect")
+    def _get_game_expect(self):
+        return {"width": self.options.width}
 
 
 class LeaseScript(ScriptEntry):
@@ -201,6 +208,8 @@ async def test_script_runner_ignores_hidden_game_binding(monkeypatch, tmp_path):
         pytest.param(
             False, ("client", "client"), False, False, id="serial-fresh-authority"
         ),
+        pytest.param(False, ("client", "wide"), False, False, id="changed-expect"),
+        pytest.param(False, ("busy", "hidden"), False, False, id="local-failure"),
         pytest.param(
             True, ("@parent", "client"), False, False, id="parent-inheritance"
         ),
@@ -225,6 +234,11 @@ async def test_worker_dispatch_passes_leased_client_device(
     task, entry, script, runner = await make_runner()
     users = tuple(script.users.values())[: len(bindings)]
     client, client_device = await add_game(host_games)
+    subscribed = AsyncMock()
+    if "busy" in bindings:
+        subscribed.side_effect = DeviceSubscribeError("客户端安装目录被占用")
+        monkeypatch.setattr("app.task.history_core.History.record", AsyncMock())
+    monkeypatch.setattr(ClientBoundary, "_on_device_subscribed", subscribed)
     type_key = host_manager.game_type_key(client)
     assert type_key == "lease_client"
     resolved_device = client_device
@@ -262,6 +276,8 @@ async def test_worker_dispatch_passes_leased_client_device(
             account.game.device_id = client_device
         if binding == "hidden":
             account.options.show_game = False
+        elif binding == "wide":
+            account.options.width = 1920
         elif binding == "disabled":
             account.info.enabled = False
         await account.commit()
@@ -363,10 +379,10 @@ async def test_worker_dispatch_passes_leased_client_device(
                 expander, lambda: expander.dispatch_users(users)
             )
             assert [user.status for user in users] == [
-                "跳过" if b == "disabled" else "完成" for b in bindings
+                {"disabled": "跳过", "busy": "异常"}.get(b, "完成") for b in bindings
             ]
             assert not client.is_locked
-            if "client" in bindings:
+            if "client" in bindings or "busy" in bindings:
                 assert not child_games[client.uid].is_locked
                 assert child_manager.game_type_key(child_games[client.uid]) is None
             else:
@@ -385,11 +401,16 @@ async def test_worker_dispatch_passes_leased_client_device(
         assert child_manager.game_type_key(child_games[parent.uid]) is None
     if bindings == ("client", "client"):
         assert launch_arguments == [["first"], ["first"]]
+    if "wide" in bindings:
+        assert [call.args[1] for call in subscribed.await_args_list] == [
+            {"width": 1280},
+            {"width": 1920},
+        ]
     lease_methods = ("acquire_user_game", "release_user_game")
     assert [call for call in calls if call[0] in lease_methods] == [
         (method, str(user.uid))
         for user in (users[:1] if bindings == ("client", "client") else users)
-        if by_user[user.uid] == "client"
+        if by_user[user.uid] in ("client", "wide", "busy")
         for method in lease_methods
     ]
     assert [uid for method, uid in calls if method == "release_user"] == [
@@ -404,6 +425,49 @@ async def test_worker_dispatch_passes_leased_client_device(
     assert not any(game.is_locked for game in host_games.values())
     assert not any(game.is_locked for game in child_games.values())
     assert not worker_entry.users and not runner.games.tickets
+
+
+@pytest.mark.asyncio
+async def test_cancel_during_device_handoff_restores_before_unlock(monkeypatch):
+    games = ConfigCollection.build([LeaseClient])
+    await games.activate()
+    install_games(monkeypatch, games, _GameManager())
+    _, entry, script, _ = await make_runner()
+    targets = [await add_game(games) for _ in range(2)]
+    first_game, first_device = targets[0]
+    for account, (game, device) in zip(entry.users.values(), targets, strict=True):
+        account.game.game_id = game.uid
+        account.game.device_id = device
+        await account.commit()
+
+    executed = []
+    restored = []
+
+    class Expander(UserExpander):
+        def build_worker(self, user, config, *, device=None):
+            executed.append(device.device_uid)
+            return SimpleNamespace(expander=self, user_info=user, user_config=config)
+
+        async def spawn(self, worker):
+            pass
+
+    async def restore(device_uid):
+        # 在品牌恢复的第一个挂起点请求停止，验证取消不会跳过后续恢复。
+        dispatch.cancel()
+        await asyncio.sleep(0)
+        restored.append((device_uid, first_game.is_locked))
+
+    monkeypatch.setattr(first_game._control, "_on_device_unsubscribed", restore)
+    expander = Expander(script, entry)
+    dispatch = asyncio.create_task(
+        expander.dispatch_users(tuple(script.users.values()))
+    )
+    with pytest.raises(asyncio.CancelledError):
+        await dispatch
+    assert restored == [(first_device, True)]
+    assert executed == [first_device]
+    assert not any(game.is_locked for game in games.values())
+    assert not any(account.is_locked for account in entry.users.values())
 
 
 @pytest.mark.asyncio
