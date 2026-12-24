@@ -155,6 +155,34 @@ def test_cleanup_does_not_follow_symlink_to_outside_temp(tmp_path: Path) -> None
     assert [path.name for path in external.iterdir()] == ["keep.txt"]
 
 
+def test_failed_cleanup_retries_quarantine_in_place_without_renaming(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _make_mei(tmp_path, "_MEIretry", age=STALE_AGE)
+    removed_paths: list[Path] = []
+    real_remove_tree = remove_tree
+
+    def fail_first(path: Path, *, missing_ok: bool = False) -> None:
+        removed_paths.append(Path(path))
+        if len(removed_paths) == 1:
+            raise PermissionError("暂时失败")
+        real_remove_tree(path, missing_ok=missing_ok)
+
+    monkeypatch.setattr(_temp_cleanup, "remove_tree", fail_first)
+
+    assert _temp_cleanup.cleanup_pyinstaller_temp(tmp_path, now=NOW) == []
+    leftovers = list(tmp_path.iterdir())
+    assert len(leftovers) == 1
+    leftover = leftovers[0]
+    assert leftover.name.startswith("_MEIretry.cleanup-")
+
+    deleted = _temp_cleanup.cleanup_pyinstaller_temp(tmp_path, now=NOW)
+
+    assert deleted == [leftover]
+    assert removed_paths[1] == leftover
+    assert list(tmp_path.iterdir()) == []
+
+
 def test_background_cleanup_start_swallows_unexpected_errors(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

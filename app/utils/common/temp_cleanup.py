@@ -1,6 +1,7 @@
 """清理应用临时目录中残留的 PyInstaller 解压目录。"""
 
 import os
+import re
 import stat
 import threading
 import time
@@ -21,6 +22,8 @@ logger = get_logger("临时目录清理")
 
 PYINSTALLER_TEMP_PREFIX = "_MEI"
 PYINSTALLER_TEMP_MAX_AGE_DAYS = 7
+# 改名占位后的残留目录：清理中途失败时保留，下次在原目录上重试，不再追加后缀
+_QUARANTINE_SUFFIX = re.compile(r"\.cleanup-[0-9a-f]{32}$")
 
 
 def _tree_contains_link(root: Path) -> bool:
@@ -40,7 +43,9 @@ def cleanup_pyinstaller_temp(
     """删除 temp_root 第一层中超过 max_age_days 天的 _MEI* 解压目录。
 
     仅处理已超过保留期且目录树内没有链接或重解析点的目录；删除前先改名占位，
-    仍被占用的目录会改名失败而整个跳过，不会只删掉一部分。任何失败只记日志。
+    仍被占用的目录会改名失败而整个跳过，不会只删掉一部分。改名后删除失败的
+    目录保留占位名，下次直接就地重试。任何失败只记日志。
+    改名占位的占用判定依赖 Windows 语义，仅应在 Windows 上启用。
     返回被删除目录的原路径列表。
     """
     root = Path(temp_root)
@@ -64,16 +69,20 @@ def cleanup_pyinstaller_temp(
             if _tree_contains_link(candidate):
                 logger.info(f"临时解压目录包含链接，已跳过: {name}")
                 continue
-            quarantine = root / f"{name}.cleanup-{uuid4().hex}"
+            if _QUARANTINE_SUFFIX.search(name):
+                # 上次已改名占位但删除失败，直接就地重试，避免名称不断变长
+                target = candidate
+            else:
+                target = root / f"{name}.cleanup-{uuid4().hex}"
+                try:
+                    replace_path(candidate, target)
+                except OSError as error:
+                    logger.warning(
+                        f"临时解压目录仍被占用或无法清理，已跳过: {name} ({error})"
+                    )
+                    continue
             try:
-                replace_path(candidate, quarantine)
-            except OSError as error:
-                logger.warning(
-                    f"临时解压目录仍被占用或无法清理，已跳过: {name} ({error})"
-                )
-                continue
-            try:
-                remove_tree(quarantine, missing_ok=True)
+                remove_tree(target, missing_ok=True)
             except OSError as error:
                 logger.warning(f"删除过期临时解压目录失败: {name} ({error})")
                 continue

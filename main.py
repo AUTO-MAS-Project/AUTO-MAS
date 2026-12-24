@@ -329,7 +329,9 @@ def main():
             start_pyinstaller_temp_cleanup,
         )
 
-        start_pyinstaller_temp_cleanup(Path(tempfile.gettempdir()))
+        # 占用判定依赖 Windows 的目录改名语义，其他平台不启用
+        if sys.platform == "win32":
+            start_pyinstaller_temp_cleanup(Path(tempfile.gettempdir()))
         from app.core.operation_restore import managed_startup
 
     with startup_stage("后端/配置组件导入与构造"):
