@@ -514,6 +514,23 @@ describe('循环', () => {
     const dues = ctx.runs.value.map(entry => Math.round(entry.due)).slice(0, 3)
     expect(dues).toEqual([600, 660, 720])
   })
+
+  it('后端提前几秒接手去排队的，下次已经推走了也画成在等；同一分钟到点的别的不跟着没了', async () => {
+    vi.setSystemTime(new Date(2026, 11, 23, 9, 59, 55))
+    const looped = queue('q', [item('a', 'main', 5)], { loop: { ...loop(60), next: 10 * 60 + 10 } })
+    const { source } = mount([looped, queue('p', [item('b', 'bg:1', 5)], { slots: [slot(10)] })])
+    source.data.q = { Info: { CycleEnabled: true }, Cycle: { LastRunAt: iso(9) } }
+    const nodes = [{ id: 'z', status: '运行', start: iso(9, 30) }]
+    const busy = place('t', nodes, { queueId: null, acceptedAt: iso(9, 30) })
+    const one = { waitingId: 'q', kind: 'cycle', queueId: 'q', picks: [], plannedAt: iso(10) }
+    mocks.fetchLive.mockResolvedValue({ tasks: [busy], waiting: [one] })
+    await push(state('t', nodes, { trigger: 'manual' as never }))
+    const near = ctx.runs.value.filter(entry => entry.due < 630 && entry.scriptId !== 'z')
+    expect(near.map(({ itemId, state: now, due }) => [itemId, now, due])).toEqual([
+      ['b', 'plan', 600],
+      ['a', 'waiting', 600],
+    ])
+  })
 })
 
 it('每日首次今天启动时跑过、正在跑的，重启以后不再推一遍', async () => {

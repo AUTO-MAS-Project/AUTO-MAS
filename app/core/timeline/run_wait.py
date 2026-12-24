@@ -313,9 +313,13 @@ class _RunWait:
 
     @property
     def waiting(self) -> dict[str, Waiting]:
-        """到了点还在等的，按先后。"""
+        """到了点还在等的，按先后；循环一接手下次就推走了，提前那几秒也要交出去。"""
         now = datetime.now().astimezone()
-        return {uid: one for uid, one in self._in_order() if one.planned <= now}
+        return {
+            uid: one
+            for uid, one in self._in_order()
+            if one.kind == "cycle" or one.planned <= now
+        }
 
     def _in_order(self) -> list[tuple[str, Waiting]]:
         """一串开了头就一口气跑完，后面几条总排在最前；其余的先到先跑。"""

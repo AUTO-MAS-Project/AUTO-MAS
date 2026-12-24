@@ -1,6 +1,7 @@
 """时间轴在旁边做的事：跑完隔几分钟再跑、只跑一次。到点受理的都是原来的定时器。"""
 
 import asyncio
+import time
 from datetime import datetime, timedelta
 from uuid import UUID
 
@@ -25,6 +26,13 @@ from app.utils.contracts.power import PowerSignal
 from tests.support.scheduler import scheduler as scheduler
 
 pytestmark = pytest.mark.asyncio
+
+
+@pytest.fixture(autouse=True)
+def _within_one_minute():
+    """好些用例要整条都在同一分钟里跑完，快到下一分钟的先等过去。"""
+    if (left := 60 - datetime.now().second) <= 3:
+        time.sleep(left)
 
 
 class Board:
@@ -631,6 +639,22 @@ async def test_moving_a_waiting_loop_to_now_keeps_it_waiting(
     await _tick(board)
     await board.until(lambda: board.started == ["原神", "绝区零"])
     await board.end(*board.manager.task_handler.values())
+
+
+async def test_loop_taken_over_early_is_reported_right_away(desktop):
+    """循环提前几秒接手，下次当场推走：这时就得说它在等，不然画面会画到十分钟后。"""
+    board = desktop
+    first, _ = await _on(board, board.first)
+    soon = datetime.now().astimezone() + timedelta(seconds=4)
+    loop, queue = await _on(board, board.second, Info={"CycleEnabled": True})
+    queue.Cycle.NextRunAtOverride = soon
+    await queue.commit()
+    running = await board.manager.start(TaskMode.AUTO_PROXY, {0: {"uid": str(first)}})
+    await board.until(lambda: board.started == ["原神"])
+    await board.wait.check()
+    assert _near(queue.Cycle.NextRunAt, 10)
+    assert list(board.wait.waiting) == [str(loop)]
+    await board.end(board.manager.task_handler[running])
 
 
 async def test_loop_the_timer_already_took_is_not_run_again(

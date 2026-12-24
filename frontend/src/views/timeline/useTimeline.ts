@@ -220,7 +220,8 @@ export function useTimeline(): TimelineContext {
     const accepted = [
       ...live.value.map(task => task.accepted),
       ...past.value.map(run => run.occurrence),
-      ...queued.value.map(one => one.planned),
+      // 循环提前几秒就接手了，还没到的那一刻不能当成现在
+      ...queued.value.flatMap(one => (one.kind === 'cycle' ? [] : one.planned)),
     ]
     const from = accepted.reduce((last, minute) => Math.max(last, minute), beat.value)
     const state: LiveState = {
