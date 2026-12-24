@@ -25,7 +25,8 @@
     </button>
   </div>
 
-  <aside v-else class="target-rail">
+  <!-- 拖动中切到窄屏时先隐藏侧栏，等拖动库处理完 dragend 再卸载。 -->
+  <aside v-if="!narrow || dragRows" v-show="!narrow" class="target-rail">
     <div v-if="showSearch" class="rail-search-wrap">
       <a-input
         v-model:value="keyword"
@@ -49,7 +50,6 @@
       handle=".rail-grip"
       @start="dragRows = filteredRows"
       @end="dragRows = undefined"
-      @vue:unmounted="dragRows = undefined"
       @update:model-value="saveOrder"
     >
       <template #item="{ element: row }">
@@ -165,7 +165,7 @@ const filteredRows = computed(() => [
   ...filterGameTargetRows(props.rows, keyword.value, showSearch.value),
 ])
 const canReorder = computed(
-  () => props.rows.length > 1 && (!showSearch.value || !keyword.value.trim())
+  () => !props.narrow && props.rows.length > 1 && (!showSearch.value || !keyword.value.trim())
 )
 
 const otherOperatingTarget = computed(() =>
