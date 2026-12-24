@@ -210,23 +210,35 @@ async def test_quit_waits_for_existing_desktop_operation_and_blocks_new_mutation
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("logoff_sessions", [False, True])
+@pytest.mark.parametrize(
+    ("extra", "expected_mode"),
+    [
+        ({}, None),
+        ({"logoffSessions": True}, "logoff"),
+        ({"keepSessions": True}, "disconnect"),
+    ],
+)
 async def test_prepare_forwards_explicit_logoff_authorization(
-    quit_system, monkeypatch, logoff_sessions
+    quit_system, monkeypatch, extra, expected_mode
 ):
     s = quit_system
     shutdown = AsyncMock()
     monkeypatch.setattr(s.sessions, "shutdown", shutdown)
-    payload = {"reason": "normal"}
-    if logoff_sessions:
-        payload["logoffSessions"] = True
     async with _client(s.app) as client:
-        response = await client.post(_PREPARE, json=payload, headers=_AUTH)
+        response = await client.post(
+            _PREPARE, json={"reason": "normal", **extra}, headers=_AUTH
+        )
         assert response.json()["prepared"] is True
-    if logoff_sessions:
-        shutdown.assert_awaited_once_with(mode="logoff")
-    else:
+        conflict = await client.post(
+            _PREPARE,
+            json={"reason": "normal", "logoffSessions": True, "keepSessions": True},
+            headers=_AUTH,
+        )
+        assert conflict.status_code == 422
+    if expected_mode is None:
         shutdown.assert_awaited_once_with()
+    else:
+        shutdown.assert_awaited_once_with(mode=expected_mode)
 
 
 @pytest.mark.asyncio

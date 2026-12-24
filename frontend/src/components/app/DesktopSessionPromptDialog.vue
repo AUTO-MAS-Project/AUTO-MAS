@@ -57,8 +57,12 @@ const description = computed(() =>
     ? prompt.value.message
     : prompt.value
       ? text(
-          prompt.value.kind === 'quit' && prompt.value.risk.controlMode !== 'mas'
-            ? 'quitAdoptedQuestion'
+          prompt.value.kind === 'quit'
+            ? prompt.value.risk.localSessionsActive
+              ? 'quitWithLocalSessionsQuestion'
+              : prompt.value.risk.controlMode !== 'mas'
+                ? 'quitAdoptedQuestion'
+                : 'quitWithDesktopQuestion'
             : copy[prompt.value.kind][1]
         )
       : ''
@@ -211,6 +215,9 @@ onScopeDispose(() => {
         <a-button v-if="prompt.kind === 'close-idle'" @click="respond('detach')">
           {{ text(desktopSessionDetachLabel(prompt.risk)) }}
         </a-button>
+        <a-button v-if="prompt.kind === 'quit'" @click="respond('exit-only')">
+          {{ text('quitOnlyContinue') }}
+        </a-button>
         <a-button
           v-if="closePrompt"
           :type="closePrompt.kind === 'close-running' ? 'default' : 'primary'"
@@ -218,15 +225,7 @@ onScopeDispose(() => {
           :disabled="closePrompt.kind !== 'quit' && closePrompt.risk.activeTasks"
           @click="respond('logoff')"
         >
-          {{
-            text(
-              closePrompt.kind === 'quit'
-                ? closePrompt.risk.controlMode !== 'mas'
-                  ? 'quitAdoptedContinue'
-                  : 'quitWithDesktopContinue'
-                : 'closeLogoff'
-            )
-          }}
+          {{ text(closePrompt.kind === 'quit' ? 'quitWithDesktopContinue' : 'closeLogoff') }}
         </a-button>
         <a-button v-if="prompt.kind === 'close-running'" type="primary" @click="respond('detach')">
           {{ text(desktopSessionDetachLabel(prompt.risk)) }}

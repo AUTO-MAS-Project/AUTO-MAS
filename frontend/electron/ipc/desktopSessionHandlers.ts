@@ -26,6 +26,7 @@ import {
   type DesktopSessionPrompt,
   type DesktopSessionPromptAction,
   type DesktopSessionPromptContent,
+  type DesktopSessionQuitConsent,
   type DesktopSessionRequest,
 } from '../services/desktopSessionProtocol'
 import {
@@ -65,7 +66,7 @@ const promptActions: Record<DesktopSessionPrompt['kind'], readonly DesktopSessio
   'close-running': ['detach', 'cancel'],
   'close-idle': ['logoff', 'detach', 'cancel'],
   'close-adopted': ['detach', 'logoff', 'cancel'],
-  quit: ['logoff', 'cancel'],
+  quit: ['exit-only', 'logoff', 'cancel'],
   'close-failed': ['acknowledge'],
 }
 
@@ -164,7 +165,7 @@ export function registerDesktopSession(
   let trayHidden = false
   let silentHidden = false
   let closeFlight: Promise<CloseOutcome> | null = null
-  let quitConsent: Promise<boolean> | null = null
+  let quitConsent: Promise<DesktopSessionQuitConsent> | null = null
   let retiring: BrowserWindow | null = null
   let retryRetiring: (() => void) | undefined
   let retiringNotice: Promise<unknown> | undefined
@@ -398,6 +399,7 @@ export function registerDesktopSession(
       pendingTasks,
       activeTaskNames,
       adopted,
+      localSessionsActive,
       controlMode,
       unmanagedPrograms,
       unmanagedProcesses,
@@ -409,6 +411,7 @@ export function registerDesktopSession(
         pendingTasks,
         activeTaskNames,
         adopted,
+        localSessionsActive,
         controlMode,
         unmanagedPrograms,
         unmanagedProcesses,
@@ -435,10 +438,9 @@ export function registerDesktopSession(
     const actions = promptActions[kind]
     const actionLabels = {
       detach: adoptedPrompt ? text.disconnectOnly : text[desktopSessionDetachLabel(risk)],
+      'exit-only': text.quitOnlyContinue,
       logoff: quitting
-        ? risk.controlMode !== 'mas'
-          ? text.quitAdoptedContinue
-          : text.quitWithDesktopContinue
+        ? text.quitWithDesktopContinue
         : kind === 'close-running'
           ? text.stopTasksLogoff
           : text.closeLogoff,
@@ -449,9 +451,11 @@ export function registerDesktopSession(
       type: 'warning',
       title: quitting ? text.quitWithDesktopTitle : text.closeTitle,
       message: quitting
-        ? risk.controlMode !== 'mas'
-          ? text.quitAdoptedQuestion
-          : text.quitWithDesktopQuestion
+        ? risk.localSessionsActive
+          ? text.quitWithLocalSessionsQuestion
+          : risk.controlMode !== 'mas'
+            ? text.quitAdoptedQuestion
+            : text.quitWithDesktopQuestion
         : adoptedPrompt
           ? text.closeAdoptedQuestion
           : kind === 'close-running'
@@ -489,46 +493,28 @@ export function registerDesktopSession(
   }
 
   // 应用退出只询问同意，不关闭预览，也不用风险快照决定哪个 Windows 会话注销。
-  function confirmAppQuit(): Promise<boolean> {
-    if (previewFinalized || !supportsDesktopSession()) return Promise.resolve(true)
+  function confirmAppQuit(): Promise<DesktopSessionQuitConsent> {
+    const defaultProceed: DesktopSessionQuitConsent = { proceed: true, sessionPolicy: 'default' }
+    const cancelled: DesktopSessionQuitConsent = { proceed: false, sessionPolicy: 'default' }
+    if (previewFinalized || !supportsDesktopSession()) return Promise.resolve(defaultProceed)
     if (quitConsent) return quitConsent
     const main = getMainWindow()
     const owner = main && !main.isDestroyed() ? main : preview
     if (preview) prompts.get(preview)?.finish('cancel')
-    quitConsent = (async () => {
+    quitConsent = (async (): Promise<DesktopSessionQuitConsent> => {
       try {
         const risk = await service.closeRisk('app')
-        if (previewFinalized || (!risk.active && !service.active)) return true
+        if (previewFinalized || (!risk.active && !service.active)) return defaultProceed
         revealPromptOwner(owner)
-        if (risk.localSessionsActive) {
-          // Consent only: the backend owns the current login, task and quit policy.
-          const text = labels()
-          const consent = await confirmInApp(owner, {
-            title: text.quitLocalTitle,
-            message: text.quitLocalMessage,
-            detail: text.quitLocalDetail,
-            cancel: text.cancel,
-            confirm: text.quitLocalTitle,
-            danger: true,
-          })
-          if (consent !== null || previewFinalized) return !previewFinalized && consent === true
-          const decision = await showNativePrompt(owner, {
-            type: 'warning',
-            title: 'AUTO-MAS',
-            message: text.quitWithLocalSessionsQuestion,
-            buttons: [text.cancel, text.confirmContinue],
-            defaultId: 0,
-            cancelId: 0,
-            noLink: true,
-          }).catch(() => null)
-          return !previewFinalized && decision?.response === 1
-        }
-        return (await askToClose(owner, 'app', risk)) === 'logoff'
+        const action = await askToClose(owner, 'app', risk)
+        if (action === 'logoff') return { proceed: true, sessionPolicy: 'logoff' }
+        if (action === 'exit-only') return { proceed: true, sessionPolicy: 'keep' }
+        return cancelled
       } catch {
-        // 无活跃预览且后端正在启动时，交给权威退出预检判定。
-        if (!service.active) return true
+        // 无活跃预览且后端正在启动时，交给权威退出预检判定，且不得当作同意注销。
+        if (!service.active) return defaultProceed
         await showCloseFailure(owner)
-        return false
+        return cancelled
       }
     })().finally(() => {
       quitConsent = null
@@ -785,8 +771,14 @@ export function registerDesktopSession(
       }
       // Do not raise a newly ready preview over quit consent owned by the main window.
       void pendingQuit.then(
-        confirmed => {
-          if (!confirmed && !quitConsent && !previewFinalized && preview === window && !trayHidden)
+        consent => {
+          if (
+            !consent.proceed &&
+            !quitConsent &&
+            !previewFinalized &&
+            preview === window &&
+            !trayHidden
+          )
             window.show()
         },
         () => {}

@@ -36,6 +36,7 @@ import {
 import * as fs from 'fs'
 import * as path from 'path'
 import { getAppRoot } from './services/environmentService'
+import type { DesktopSessionQuitPolicy } from './services/desktopSessionProtocol'
 import {
   registerInitializationHandlers,
   getBackendService,
@@ -311,6 +312,7 @@ let closeTelemetryKind: 'user' | 'backend' = 'user'
 let quitRequestInFlight = false
 let quitConfirmationPending = false
 let quitPreviewConsent = false
+let quitSessionPolicy: DesktopSessionQuitPolicy = 'default'
 let quitBackendFlight: Promise<void> | null = null
 let quitBackendStopped = false
 let relaunchAfterQuit = false
@@ -650,6 +652,7 @@ function cancelQuitRequest(token?: number): void {
   activeQuitPreparation = null
   quitConfirmationPending = false
   quitPreviewConsent = false
+  quitSessionPolicy = 'default'
   quitPreparationExpired = false
   quitRequestInFlight = false
   relaunchAfterQuit = false
@@ -690,8 +693,8 @@ function stopOwnedBackendForQuit(automatic?: OwnedAutomaticApplicationExit): Pro
   if (getBackendOwnership() !== 'owned' || quitBackendStopped) return Promise.resolve()
   if (quitBackendFlight) return quitBackendFlight
   const reason = automatic?.receipt.reason ?? (relaunchAfterQuit ? 'restart' : 'normal')
-  const logoffSessions = !automatic && quitPreviewConsent
-  quitBackendFlight = stopDesktopStartup(true, reason, automatic, false, logoffSessions)
+  const sessionPolicy: DesktopSessionQuitPolicy = automatic ? 'default' : quitSessionPolicy
+  quitBackendFlight = stopDesktopStartup(true, reason, automatic, false, sessionPolicy)
     .then(() => {
       if (automatic) {
         relaunchAfterQuit = reason === 'restart'
@@ -763,6 +766,7 @@ async function forceQuitAfterRendererTimeout(reason: string): Promise<void> {
     quitRequestInFlight = retryableState.quitRequestInFlight
     relaunchAfterQuit = retryableState.relaunchAfterQuit
     quitPreviewConsent = false
+    quitSessionPolicy = 'default'
     cancelScheduledWakeupQuit()
     if (mainWindow && !mainWindow.isDestroyed()) {
       showMainWindow()
@@ -833,11 +837,12 @@ function requestRendererClose(
   if (!checkedSession && offerProvenLocalWindowExit()) return
   if (desktopSession && !checkedSession) {
     quitRequestInFlight = true
-    void desktopSession.confirmAppQuit().then(confirmed => {
+    void desktopSession.confirmAppQuit().then(consent => {
       if (quitBackendFlight || quitBackendStopped || coordinatedQuit || forceQuitInProgress) return
       quitRequestInFlight = false
-      if (confirmed) {
+      if (consent.proceed) {
         quitPreviewConsent = true
+        quitSessionPolicy = consent.sessionPolicy
         requestRendererClose(reason, confirmRunningTasks, true)
       } else {
         cancelQuitRequest()
@@ -1947,7 +1952,11 @@ ipcMain.handle('app-prepare-quit', async event => {
   clearQuitFallback()
   await localRdp?.waitForSystemOperations()
   if (coordinatedQuit || forceQuitInProgress || quitBackendFlight) return null
-  if (!quitPreviewConsent && desktopSession && !(await desktopSession.confirmAppQuit())) return null
+  if (!quitPreviewConsent && desktopSession) {
+    const consent = await desktopSession.confirmAppQuit()
+    if (!consent.proceed) return null
+    quitSessionPolicy = consent.sessionPolicy
+  }
   if (coordinatedQuit || forceQuitInProgress || quitBackendFlight) return null
   quitPreviewConsent = true
   observeScheduledWakeupQuit({ automatic: false })

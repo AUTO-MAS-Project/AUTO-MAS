@@ -120,6 +120,7 @@ export interface DesktopSessionCloseRisk {
   unmanagedPrograms: boolean | null
   unmanagedProcesses?: string[]
   adopted?: boolean
+  localSessionsActive?: boolean
   controlMode: DesktopSessionControlMode | null
 }
 
@@ -157,6 +158,14 @@ export type DesktopSessionPromptAction =
   | 'takeover'
   | 'detach'
   | 'logoff'
+  | 'exit-only'
+
+export type DesktopSessionQuitPolicy = 'default' | 'logoff' | 'keep'
+
+export interface DesktopSessionQuitConsent {
+  proceed: boolean
+  sessionPolicy: DesktopSessionQuitPolicy
+}
 
 export interface DesktopSessionStartResult {
   code?: string

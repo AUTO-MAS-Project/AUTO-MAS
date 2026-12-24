@@ -69,6 +69,13 @@ def install_control(app: FastAPI, *, include_preview: bool = True) -> None:
 class PrepareQuit(BaseModel):
     reason: ExitReason
     logoffSessions: bool = False
+    keepSessions: bool = False
+
+    @model_validator(mode="after")
+    def validate_session_policy(self):
+        if self.logoffSessions and self.keepSessions:
+            raise ValueError("logoffSessions and keepSessions are mutually exclusive")
+        return self
 
 
 class QuitReceiptIn(PrepareQuit):
@@ -84,7 +91,9 @@ async def prepare_quit(request: PrepareQuit) -> dict[str, str | bool]:
         return {"prepared": False, "code": "owner_unavailable"}
     try:
         receipt = await ShutdownCoordinator.prepare_quit(
-            request.reason, logoff_sessions=request.logoffSessions
+            request.reason,
+            logoff_sessions=request.logoffSessions,
+            keep_sessions=request.keepSessions,
         )
     except ChangeConflict as error:
         return {"prepared": False, "code": error.reason}

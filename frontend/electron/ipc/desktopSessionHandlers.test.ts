@@ -364,7 +364,7 @@ it.runIf(process.platform === 'win32' && process.arch === 'x64').each([
   await connecting
   snapshot.state = state
   invoke(main, 'prompt:respond', invoke(main, 'prompt:get').id, 'cancel')
-  await expect(quitting).resolves.toBe(false)
+  await expect(quitting).resolves.toEqual({ proceed: false, sessionPolicy: 'default' })
   await expect(pending).resolves.toBe(outcome)
   expect(mocks.close).not.toHaveBeenCalled()
 })
@@ -379,12 +379,15 @@ it.runIf(process.platform === 'win32' && process.arch === 'x64')(
       () => 'en-US'
     )
     bridge.setRendererResponsive(main, false)
-    mocks.messageBox.mockResolvedValueOnce({ response: 1 })
+    mocks.messageBox.mockResolvedValueOnce({ response: 2 })
 
-    await expect(bridge.confirmAppQuit()).resolves.toBe(false)
+    await expect(bridge.confirmAppQuit()).resolves.toEqual({
+      proceed: false,
+      sessionPolicy: 'default',
+    })
     expect(mocks.messageBox).toHaveBeenCalledWith(
       main,
-      expect.objectContaining({ defaultId: 1, cancelId: 1 })
+      expect.objectContaining({ defaultId: 2, cancelId: 2 })
     )
     expect(mocks.close).not.toHaveBeenCalled()
   }
@@ -408,7 +411,7 @@ it.runIf(process.platform === 'win32' && process.arch === 'x64')(
     await invoke(window, 'start', request)
     invoke(main, 'prompt:respond', invoke(main, 'prompt:get').id, 'cancel')
 
-    await expect(quitting).resolves.toBe(false)
+    await expect(quitting).resolves.toEqual({ proceed: false, sessionPolicy: 'default' })
     await expect(first).resolves.toBe('cancelled')
     expect(mocks.start).not.toHaveBeenCalled()
     const retry = invoke(main, 'connect-for-task')
@@ -576,7 +579,10 @@ it.runIf(process.platform === 'win32' && process.arch === 'x64')(
       '',
       () => 'en-US'
     )
-    await expect(bridge.confirmAppQuit()).resolves.toBe(true)
+    await expect(bridge.confirmAppQuit()).resolves.toEqual({
+      proceed: true,
+      sessionPolicy: 'default',
+    })
     expect(mocks.close).not.toHaveBeenCalled()
     expect(mocks.messageBox).not.toHaveBeenCalled()
   }
@@ -725,11 +731,11 @@ it('应用退出正在确认时拒绝环境修复与撤销，取消后恢复准�
     unmanagedPrograms: false,
   }
   const pendingRisk = Promise.withResolvers<typeof risk>()
-  let quitting: Promise<boolean> | undefined
+  let quitting: Promise<unknown> | undefined
   try {
     const { bridge, main, window } = openPreview()
     bridge.setRendererResponsive(main as unknown as BrowserWindow, false)
-    mocks.messageBox.mockResolvedValueOnce({ response: 1 })
+    mocks.messageBox.mockResolvedValueOnce({ response: 2 })
     mocks.closeRisk.mockReturnValueOnce(pendingRisk.promise)
     quitting = bridge.confirmAppQuit()
     expect(mocks.closeRisk).toHaveBeenCalledOnce()
@@ -740,7 +746,7 @@ it('应用退出正在确认时拒绝环境修复与撤销，取消后恢复准�
     expect(mocks.undoRepair).not.toHaveBeenCalled()
 
     pendingRisk.resolve(risk)
-    await expect(quitting).resolves.toBe(false)
+    await expect(quitting).resolves.toEqual({ proceed: false, sessionPolicy: 'default' })
     invoke(window, 'repair', ['rdp_local_disabled'], true)
     invoke(window, 'undo-repair', 'repair-record')
     expect(mocks.repair).toHaveBeenCalledExactlyOnceWith(['rdp_local_disabled'], true)
@@ -752,7 +758,7 @@ it('应用退出正在确认时拒绝环境修复与撤销，取消后恢复准�
   }
 })
 
-it.each(['cancel', 'accept', 'unavailable', 'fallback'])(
+it.each(['cancel', 'exit-only', 'logoff', 'fallback-exit-only', 'fallback-logoff'])(
   'requires quit consent for local sessions (%s)',
   async decision => {
     vi.stubGlobal(
@@ -777,37 +783,40 @@ it.each(['cancel', 'accept', 'unavailable', 'fallback'])(
         unmanagedPrograms: false,
         localSessionsActive: true,
       })
-      const fallback = decision === 'unavailable' || decision === 'fallback'
+      const fallback = decision.startsWith('fallback-')
       if (fallback) {
         main.crashed = true
-        if (decision === 'unavailable')
-          mocks.messageBox.mockRejectedValueOnce(new Error('native dialog unavailable'))
-        else mocks.messageBox.mockResolvedValueOnce({ response: 1 })
+        mocks.messageBox.mockResolvedValueOnce({
+          response: decision === 'fallback-exit-only' ? 0 : 1,
+        })
       }
       const result = bridge.confirmAppQuit()
       if (!fallback) {
         await vi.waitFor(() =>
           expect(invoke(main, 'prompt:get')).toMatchObject({
-            kind: 'confirmation',
-            danger: true,
-            detail: expect.stringContaining('All connected sessions will sign out'),
+            kind: 'quit',
+            risk: { localSessionsActive: true },
           })
         )
         const { id } = invoke(main, 'prompt:get')
-        invoke(main, 'prompt:respond', id, 'logoff')
-        expect(invoke(main, 'prompt:get').id).toBe(id)
-        invoke(main, 'prompt:respond', id, decision === 'accept' ? 'confirm' : 'cancel')
+        invoke(main, 'prompt:respond', id, decision)
         expect(mocks.messageBox).not.toHaveBeenCalled()
       }
-      await expect(result).resolves.toBe(decision === 'accept' || decision === 'fallback')
+      const expected =
+        decision === 'logoff' || decision === 'fallback-logoff'
+          ? { proceed: true, sessionPolicy: 'logoff' }
+          : decision === 'exit-only' || decision === 'fallback-exit-only'
+            ? { proceed: true, sessionPolicy: 'keep' }
+            : { proceed: false, sessionPolicy: 'default' }
+      await expect(result).resolves.toEqual(expected)
       expect(mocks.closeRisk).toHaveBeenCalledWith('app')
       if (fallback)
         expect(mocks.messageBox).toHaveBeenCalledWith(
           main,
           expect.objectContaining({
-            cancelId: 0,
-            defaultId: 0,
-            message: expect.stringContaining('all connected sessions will sign out'),
+            cancelId: 2,
+            defaultId: 2,
+            buttons: ['Exit MAS only', 'Sign out and exit MAS', 'Cancel'],
           })
         )
       expect(mocks.close).not.toHaveBeenCalled()
@@ -816,6 +825,30 @@ it.each(['cancel', 'accept', 'unavailable', 'fallback'])(
     }
   }
 )
+
+it('风险查询失败且无活跃预览时允许退出但不得当作同意注销', async () => {
+  vi.stubGlobal(
+    'process',
+    Object.create(process, { platform: { value: 'win32' }, arch: { value: 'x64' } })
+  )
+  try {
+    const main = new TestWindow()
+    const bridge = registerDesktopSession(
+      () => main as unknown as BrowserWindow,
+      '',
+      () => 'en-US'
+    )
+    serviceState.active = false
+    mocks.closeRisk.mockRejectedValueOnce(new Error('timeout'))
+    await expect(bridge.confirmAppQuit()).resolves.toEqual({
+      proceed: true,
+      sessionPolicy: 'default',
+    })
+    expect(mocks.messageBox).not.toHaveBeenCalled()
+  } finally {
+    vi.unstubAllGlobals()
+  }
+})
 
 it('只在旧预览取消启动并完成收尾后允许新预览启动', async () => {
   const main = new TestWindow()
@@ -871,7 +904,7 @@ it.runIf(process.platform === 'win32' && process.arch === 'x64')(
     window.emit('restore')
     expect(mocks.changeWindow).toHaveBeenLastCalledWith('hidden')
     invoke(main, 'prompt:respond', invoke(main, 'prompt:get').id, 'cancel')
-    await expect(quitting).resolves.toBe(false)
+    await expect(quitting).resolves.toEqual({ proceed: false, sessionPolicy: 'default' })
     expect(mocks.changeWindow).toHaveBeenLastCalledWith('visible')
     expect(mocks.close).not.toHaveBeenCalled()
     expect(mocks.detach).not.toHaveBeenCalled()
@@ -887,13 +920,13 @@ it.runIf(process.platform === 'win32' && process.arch === 'x64')(
     mocks.messageBox.mockReturnValueOnce(answer.promise)
     const quitting = bridge.confirmAppQuit()
     await vi.waitFor(() =>
-      expect(mocks.messageBox).toHaveBeenCalledWith(main, expect.objectContaining({ cancelId: 1 }))
+      expect(mocks.messageBox).toHaveBeenCalledWith(main, expect.objectContaining({ cancelId: 2 }))
     )
     expect(invoke(main, 'prompt:get')).toBeNull()
     window.emit('restore')
     expect(mocks.changeWindow).toHaveBeenLastCalledWith('hidden')
-    answer.resolve({ response: 1 })
-    await expect(quitting).resolves.toBe(false)
+    answer.resolve({ response: 2 })
+    await expect(quitting).resolves.toEqual({ proceed: false, sessionPolicy: 'default' })
     expect(mocks.changeWindow).toHaveBeenLastCalledWith('visible')
     expect(mocks.close).not.toHaveBeenCalled()
   }
@@ -918,7 +951,7 @@ it.runIf(process.platform === 'win32' && process.arch === 'x64')(
     mocks.messageBox.mockReturnValueOnce(answer.promise)
     const quitting = bridge.confirmAppQuit()
     await vi.waitFor(() =>
-      expect(mocks.messageBox).toHaveBeenCalledWith(main, expect.objectContaining({ cancelId: 1 }))
+      expect(mocks.messageBox).toHaveBeenCalledWith(main, expect.objectContaining({ cancelId: 2 }))
     )
     expect(mocks.park).toHaveBeenCalledWith('confirmation')
     expect(invoke(main, 'prompt:get')).toBeNull()
@@ -942,8 +975,8 @@ it.runIf(process.platform === 'win32' && process.arch === 'x64')(
     attach.resolve({ queues: [] })
     await connecting
 
-    answer.resolve({ response: 1 })
-    await expect(quitting).resolves.toBe(false)
+    answer.resolve({ response: 2 })
+    await expect(quitting).resolves.toEqual({ proceed: false, sessionPolicy: 'default' })
     expect(window.show).toHaveBeenCalledOnce()
     expect(mocks.changeWindow).toHaveBeenLastCalledWith('visible')
     expect(mocks.close).not.toHaveBeenCalled()

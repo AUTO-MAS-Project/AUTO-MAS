@@ -1,4 +1,5 @@
 import { desktopSessionControlToken } from './desktopSessionControl'
+import type { DesktopSessionQuitPolicy } from './desktopSessionProtocol'
 
 export type ApplicationExitReason = 'normal' | 'restart' | 'update_restart'
 
@@ -36,9 +37,13 @@ async function control(
 export async function prepareApplicationExit(
   endpoint: string,
   reason: ApplicationExitReason,
-  logoffSessions = false
+  sessionPolicy: DesktopSessionQuitPolicy = 'default'
 ): Promise<ApplicationExitReceipt> {
-  const result = (await control(endpoint, 'prepare', { reason, logoffSessions }, 135000)) as {
+  const payload =
+    sessionPolicy === 'keep'
+      ? { reason, logoffSessions: false, keepSessions: true }
+      : { reason, logoffSessions: sessionPolicy === 'logoff' }
+  const result = (await control(endpoint, 'prepare', payload, 135000)) as {
     prepared?: unknown
     instanceId?: unknown
     preparationId?: unknown

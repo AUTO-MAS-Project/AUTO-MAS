@@ -13,6 +13,7 @@ import type {
   ApplicationExitReason,
   OwnedAutomaticApplicationExit,
 } from '../services/applicationExit'
+import type { DesktopSessionQuitPolicy } from '../services/desktopSessionProtocol'
 import { getLogger } from '../services/logger'
 import { prepareCoreUpgrade } from '../services/runtimeUpgradePreparation'
 import { reportPluginBatchRepair, stopAppUpdateForShutdown } from './appUpdateHandlers'
@@ -137,7 +138,7 @@ export async function stopDesktopStartup(
   reason?: ApplicationExitReason,
   automatic?: OwnedAutomaticApplicationExit,
   allowUncleanExit = false,
-  logoffSessions = false
+  sessionPolicy: DesktopSessionQuitPolicy = 'default'
 ) {
   // 下载释放依赖仍存活的后端，必须在启动和后端清场之前完成。
   // 退出未获确认时不能把更新服务永久停在 exiting；最后退出再关闭它。
@@ -150,7 +151,7 @@ export async function stopDesktopStartup(
       reason,
       automatic,
       allowUncleanExit,
-      logoffSessions
+      sessionPolicy
     )
   } else {
     await Promise.all([
