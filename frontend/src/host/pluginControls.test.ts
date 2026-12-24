@@ -85,6 +85,29 @@ afterEach(() => {
   delete (globalThis as { __AUTO_MAS_HOST__?: unknown }).__AUTO_MAS_HOST__
 })
 
+function createStagePicker() {
+  const bridge: { emitUpdate?: (val: unknown) => void; emitCommit?: (val?: unknown) => void } = {}
+  const Inner = defineComponent({
+    props: {
+      modelValue: { type: [String, Number, Boolean, Array, Object], default: undefined },
+      disabled: { type: Boolean, default: false },
+      listHeight: { type: Number, default: 0 },
+    },
+    emits: ['update:modelValue', 'commit'],
+    setup(props, { emit }) {
+      bridge.emitUpdate = (val: unknown) => emit('update:modelValue', val)
+      bridge.emitCommit = (val?: unknown) => emit('commit', val)
+      return () => h('span', String(props.modelValue ?? ''))
+    },
+  })
+  const Wrapped = createCustomControl({
+    name: 'stage_picker',
+    component: Inner,
+    valueType: 'string',
+  })
+  return { bridge, Wrapped }
+}
+
 describe('pluginControls 自定义控件与下拉锚点契约', () => {
   it('注册非法自定义控件声明时立即抛 PluginControlContractError', () => {
     const Dummy = defineComponent(() => () => h('div'))
@@ -101,25 +124,7 @@ describe('pluginControls 自定义控件与下拉锚点契约', () => {
   })
 
   it('回归 #11：先更新草稿再立即无参提交时，按顺序提交最新值 CE-6 而绝不提交旧值 1-7', async () => {
-    const bridge: { emitUpdate?: (val: unknown) => void; emitCommit?: (val?: unknown) => void } = {}
-    const Inner = defineComponent({
-      props: {
-        modelValue: { type: [String, Number, Boolean, Array, Object], default: undefined },
-        disabled: { type: Boolean, default: false },
-        listHeight: { type: Number, default: 0 },
-      },
-      emits: ['update:modelValue', 'commit'],
-      setup(props, { emit }) {
-        bridge.emitUpdate = (val: unknown) => emit('update:modelValue', val)
-        bridge.emitCommit = (val?: unknown) => emit('commit', val)
-        return () => h('span', String(props.modelValue ?? ''))
-      },
-    })
-    const Wrapped = createCustomControl({
-      name: 'stage_picker',
-      component: Inner,
-      valueType: 'string',
-    })
+    const { bridge, Wrapped } = createStagePicker()
 
     const { panel, values, saveConfig } = createMockPanel()
     const draftGate = deferred<{ ok: true }>()
@@ -163,24 +168,7 @@ describe('pluginControls 自定义控件与下拉锚点契约', () => {
   })
 
   it('回归 Blocker #4：草稿请求挂起期间配置刷新为新值时，排队中的旧 commit 必须丢弃且不得覆盖新值', async () => {
-    const bridge: { emitUpdate?: (val: unknown) => void; emitCommit?: (val?: unknown) => void } = {}
-    const Inner = defineComponent({
-      props: {
-        modelValue: { type: [String, Number, Boolean, Array, Object], default: undefined },
-        disabled: { type: Boolean, default: false },
-      },
-      emits: ['update:modelValue', 'commit'],
-      setup(props, { emit }) {
-        bridge.emitUpdate = (val: unknown) => emit('update:modelValue', val)
-        bridge.emitCommit = (val?: unknown) => emit('commit', val)
-        return () => h('span', String(props.modelValue ?? ''))
-      },
-    })
-    const Wrapped = createCustomControl({
-      name: 'stage_picker',
-      component: Inner,
-      valueType: 'string',
-    })
+    const { bridge, Wrapped } = createStagePicker()
 
     const { panel, values, configRevision, saveConfig } = createMockPanel()
     const draftGate = deferred<{ ok: true }>()
@@ -232,25 +220,8 @@ describe('pluginControls 自定义控件与下拉锚点契约', () => {
     }
   })
 
-  it('回归 Blocker #4：排队等待期间切换绑定字段或锁定面板，旧写入在执行前重验并丢弃/拒绝', async () => {
-    const bridge: { emitUpdate?: (val: unknown) => void; emitCommit?: (val?: unknown) => void } = {}
-    const Inner = defineComponent({
-      props: {
-        modelValue: { type: [String, Number, Boolean, Array, Object], default: undefined },
-        disabled: { type: Boolean, default: false },
-      },
-      emits: ['update:modelValue', 'commit'],
-      setup(props, { emit }) {
-        bridge.emitUpdate = (val: unknown) => emit('update:modelValue', val)
-        bridge.emitCommit = (val?: unknown) => emit('commit', val)
-        return () => h('span', String(props.modelValue ?? ''))
-      },
-    })
-    const Wrapped = createCustomControl({
-      name: 'stage_picker',
-      component: Inner,
-      valueType: 'string',
-    })
+  it('排队期间锁定面板，旧写入在执行前被拒绝', async () => {
+    const { bridge, Wrapped } = createStagePicker()
 
     const { panel, locked, saveConfig } = createMockPanel()
     const draftGate = deferred<{ ok: true }>()
@@ -443,7 +414,10 @@ describe('pluginControls 自定义控件与下拉锚点契约', () => {
     { source: '外部刷新', external: true },
   ])('同一面板的两个控件提交时根据 $source 决定是否保留第二笔', async ({ external }) => {
     const Inner = defineComponent({
-      props: { modelValue: [String, Number], submitValue: [String, Number] },
+      props: {
+        modelValue: { type: [String, Number], required: true },
+        submitValue: { type: [String, Number], required: true },
+      },
       emits: ['commit'],
       setup(props, { emit }) {
         return () =>
@@ -612,5 +586,4 @@ describe('pluginControls 自定义控件与下拉锚点契约', () => {
       }
     }
   })
-
 })

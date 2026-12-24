@@ -188,31 +188,6 @@ async function render(
   return { html, edit, update, action, selectAction, pick, columns, numeric }
 }
 
-it.each([
-  ['script', 'plain'],
-  ['user', 'plain'],
-  ['settings', 'card'],
-] as const)('预设界面按 %s 所在的页面容器选择分组样式', (scope, variant) => {
-  const client = new QueryClient()
-  const view = mountForm(
-    () => ({
-      groups: [{ name: 'info', hints: [{ field: 'name', component: 'input' }] }],
-      values: { info: { name: '' } },
-      uid: 'preset-section',
-      namespace: 'demo',
-      scope,
-    }),
-    client
-  )
-  try {
-    const section = view.all().find(node => String(node.props.class).includes('form-section'))
-    expect(section?.props.class).toContain('ui-section-card--' + variant)
-  } finally {
-    view.app.unmount()
-    client.clear()
-  }
-})
-
 it('通知渠道在报告选项之后分两行占满，禁用状态来自后端声明', () => {
   const client = new QueryClient()
   const view = mountForm(

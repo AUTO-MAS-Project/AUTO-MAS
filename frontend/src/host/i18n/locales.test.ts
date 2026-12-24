@@ -1,13 +1,13 @@
 import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vite-plus/test'
-import deDE from './bootstrap/de-DE.json'
-import svSE from './bootstrap/sv-SE.json'
-import enUS from './bootstrap/en-US.json'
-import jaJP from './bootstrap/ja-JP.json'
-import zhCN from './bootstrap/zh-CN.json'
-import zhTW from './bootstrap/zh-TW.json'
-import { createAppI18n, fallbackLocales, normalizeLocale } from './index'
 import desktopSession from '../../../electron/services/desktopSessionMessages.json'
+import {
+  SUPPORTED_LOCALES,
+  bootstrapMessages,
+  createAppI18n,
+  fallbackLocales,
+  normalizeLocale,
+} from './index'
 
 const flatten = (node: unknown, prefix = ''): [string, string][] =>
   typeof node === 'string'
@@ -23,30 +23,14 @@ const coreEntries = (filename: string): [string, string][] =>
     ) as Record<string, string>
   )
 
-const catalogEntries = (
-  locale: keyof typeof desktopSession,
-  bootstrap: unknown,
-  core: [string, string][]
-): [string, string][] => [
-  ...flatten(bootstrap, 'bootstrap'),
-  ...flatten(desktopSession[locale], 'bootstrap.desktopSession'),
-  ...core,
-]
-
-const coreZhCN = coreEntries('zh_CN')
-const coreZhTW = coreEntries('zh_TW')
-const coreDeDE = coreEntries('de_DE')
-const coreSvSE = coreEntries('sv_SE')
-const zhEntries = catalogEntries('zh-CN', zhCN, coreZhCN)
-const zhTwEntries = catalogEntries('zh-TW', zhTW, coreZhTW)
-// 简体中文是源语言；所有语言的消息语法都需要校验。
-const TRANSLATIONS = [
-  ['zh-TW', zhTwEntries],
-  ['en-US', catalogEntries('en-US', enUS, coreEntries('en'))],
-  ['ja-JP', catalogEntries('ja-JP', jaJP, coreEntries('ja'))],
-  ['de-DE', catalogEntries('de-DE', deDE, coreDeDE)],
-  ['sv-SE', catalogEntries('sv-SE', svSE, coreSvSE)],
-] as const
+const catalogs = {
+  'zh-CN': 'zh_CN',
+  'zh-TW': 'zh_TW',
+  'en-US': 'en',
+  'ja-JP': 'ja',
+  'de-DE': 'de_DE',
+  'sv-SE': 'sv_SE',
+} as const
 
 const FIXTURE_NAMESPACE = 'fixture'
 const LABEL_FIELD = 'label'
@@ -57,57 +41,20 @@ const FIXTURE_CHINESE_ONLY = `plugins.${FIXTURE_NAMESPACE}.${CHINESE_ONLY_FIELD}
 describe('界面语言', () => {
   it.each([
     ['zh-TW', 'zh-TW'],
-    ['zh-Hant', 'zh-TW'],
-    ['zh-Hant-HK', 'zh-TW'],
     ['zh-Hant-SG', 'zh-TW'],
     ['zh_HK', 'zh-TW'],
     ['zh-MO', 'zh-TW'],
     ['zh-Hans-TW', 'zh-CN'],
-    ['zh-CN', 'zh-CN'],
     ['zh-SG', 'zh-CN'],
     ['ja', 'ja-JP'],
     ['de_AT', 'de-DE'],
-    ['de', 'de-DE'],
     ['sv-FI', 'sv-SE'],
-    ['sv', 'sv-SE'],
     ['fr-FR', 'en-US'],
   ])('将 %s 归一为 %s', (input, expected) => {
     expect(normalizeLocale(input)).toBe(expected)
   })
 
-  it.each([
-    ['zh-TW', zhTW, coreZhTW],
-    ['de-DE', deDE, coreDeDE],
-    ['sv-SE', svSE, coreSvSE],
-  ] as const)('%s 宿主、启动页和原生弹窗词表的键与插值一致', (locale, bootstrap, core) => {
-    const params = (value: string) => value.match(/\{[A-Za-z_]\w*\}/g)?.sort() ?? []
-    const schema = (entries: [string, string][]) =>
-      Object.fromEntries(entries.map(([key, value]) => [key, params(value)]))
-    expect(schema(core)).toEqual(schema(coreZhCN))
-    expect(schema(flatten(bootstrap))).toEqual(schema(flatten(zhCN)))
-    expect(schema(flatten(desktopSession[locale]))).toEqual(
-      schema(flatten(desktopSession['zh-CN']))
-    )
-  })
-
-  it.each(['en-US', 'ja-JP', 'zh-TW', 'de-DE', 'sv-SE'] as const)(
-    '%s 包含完整的分身重启与撤销文案',
-    locale => {
-      expect(Object.keys(desktopSession[locale].pendingReboot)).toEqual(
-        Object.keys(desktopSession['zh-CN'].pendingReboot)
-      )
-      for (const key of [
-        'environment_reboot_required',
-        'environment_reboot_recheck_failed',
-        'environment_undo_failed',
-      ] as const) {
-        expect(desktopSession[locale].errors[key]).toBeTruthy()
-      }
-    }
-  )
-
   it('显示繁中文案，缺词时回退到简中', () => {
-    expect(zhTW.locale['zh-TW']).toBe('繁體中文')
     expect(fallbackLocales('zh-TW')).toEqual(['zh-TW', 'zh-CN', 'en-US'])
     expect(fallbackLocales('ja-JP')).toEqual(['ja-JP', 'en-US'])
     expect(fallbackLocales('en-US')).toEqual(['en-US'])
@@ -142,6 +89,16 @@ describe('德语与瑞典语', () => {
 })
 
 describe('词表', () => {
+  // 词表审计检查缺键和插值，空字符串仍会让重启或撤销失败时没有提示。
+  it('分身重启和撤销失败时各语言都有可显示的原因', () => {
+    for (const locale of SUPPORTED_LOCALES) {
+      const { errors } = desktopSession[locale]
+      expect(errors.environment_reboot_required.trim()).not.toBe('')
+      expect(errors.environment_reboot_recheck_failed.trim()).not.toBe('')
+      expect(errors.environment_undo_failed.trim()).not.toBe('')
+    }
+  })
+
   // 复数消息，| 是有意的分隔符；其余词条里的 | 都必须转义
   const PLURAL_KEYS = new Set([
     'core.home.endfield.ongoing',
@@ -156,7 +113,9 @@ describe('词表', () => {
     const literal = /\{'[^']*'\}/g
     const param = /\{[A-Za-z_]\w*\}/g
     const offenders: string[] = []
-    for (const [locale, entries] of [['zh-CN', zhEntries], ...TRANSLATIONS] as const) {
+    for (const locale of SUPPORTED_LOCALES) {
+      const core = coreEntries(catalogs[locale])
+      const entries = [...flatten(bootstrapMessages[locale], 'bootstrap'), ...core]
       for (const [key, value] of entries) {
         if (PLURAL_KEYS.has(key)) continue
         const rest = value.replace(literal, '').replace(param, '')

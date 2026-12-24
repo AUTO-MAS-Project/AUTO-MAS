@@ -1,101 +1,46 @@
-import {
-  createRenderer,
-  defineComponent,
-  h,
-  nextTick,
-  ref,
-  ssrContextKey,
-  type Component,
-} from 'vue'
+// @vitest-environment vue-client
+import { defineComponent, h, nextTick, ref } from 'vue'
 import { beforeEach, describe, expect, it, vi } from 'vite-plus/test'
+import { testView } from '../../../tests/vueRenderer'
+import AppModal from './AppModal.vue'
 
-interface MockConfirmCall {
-  config: Record<string, unknown>
-}
+const confirmCalls: Array<() => Promise<void>> = []
 
-const confirmCalls: MockConfirmCall[] = []
-
-vi.mock('ant-design-vue', () => {
-  const ModalContextHolder = defineComponent({
-    name: 'ModalContextHolder',
-    setup: () => () => null,
-  })
-  const confirm = vi.fn((config: Record<string, unknown>) => {
-    confirmCalls.push({ config })
-    return { update: vi.fn(), destroy: vi.fn() }
-  })
-  return {
-    Modal: {
-      confirm,
-      useModal: () => [{ confirm }, ModalContextHolder],
-    },
-  }
-})
+vi.mock('ant-design-vue', () => ({
+  Modal: {
+    useModal: () => [
+      {
+        confirm: ({ onOk }: { onOk: () => Promise<void> }) => {
+          confirmCalls.push(onOk)
+          return { update: vi.fn(), destroy: vi.fn() }
+        },
+      },
+      () => null,
+    ],
+  },
+}))
 
 vi.mock('vue-i18n', () => ({
   useI18n: () => ({ t: (key: string) => key }),
 }))
 
-import AppModal from './AppModal.vue'
-
-interface StubNode {
-  tag: string
-  children: StubNode[]
-}
-
-const noopRenderer = createRenderer<StubNode, StubNode>({
-  patchProp() {},
-  insert(el, parent) {
-    parent.children.push(el)
-  },
-  remove(el) {
-    void el
-  },
-  createElement(tag) {
-    return { tag, children: [] }
-  },
-  createText() {
-    return { tag: '#text', children: [] }
-  },
-  createComment() {
-    return { tag: '#comment', children: [] }
-  },
-  setText() {},
-  setElementText() {},
-  parentNode() {
-    return null
-  },
-  nextSibling() {
-    return null
-  },
-})
-
-// Vite 在 Node 单测环境下仅生成 ssrRender；补一个空客户端 render 以驱动真实父子 prop 响应式更新。
-const ClientAppModal: Component = { ...AppModal, render: () => null }
-
-function mountParent(options?: {
-  initialOpen?: boolean
-  initialDirty?: boolean
-  initialSubmitting?: boolean
-  initialSessionKey?: string
-}) {
-  const open = ref(options?.initialOpen ?? true)
-  const dirty = ref(options?.initialDirty ?? true)
-  const submitting = ref(options?.initialSubmitting ?? false)
-  const sessionKey = ref(options?.initialSessionKey ?? 'item-1')
+function mountParent() {
+  const open = ref(true)
+  const submitting = ref(false)
+  const sessionKey = ref('doc-1')
   const onParentCancel = vi.fn()
   const modalRef = ref<{ requestClose: () => Promise<boolean> } | null>(null)
 
   const Parent = defineComponent({
     setup() {
       return () =>
-        h(ClientAppModal, {
+        h(AppModal, {
           ref: modalRef,
           open: open.value,
           'onUpdate:open': (value: boolean) => {
             open.value = value
           },
-          dirty: dirty.value,
+          dirty: true,
           submitting: submitting.value,
           sessionKey: sessionKey.value,
           title: '编辑配置',
@@ -104,15 +49,12 @@ function mountParent(options?: {
     },
   })
 
-  const app = noopRenderer.createApp(Parent)
-  app.provide(ssrContextKey, { modules: new Set() })
-
-  const container: StubNode = { tag: 'root', children: [] }
-  app.mount(container)
+  const view = testView(Parent)
+  view.stub({ 'a-modal': 'modal', 'a-space': 'space', 'a-button': 'button' })
+  view.mount()
 
   return {
     open,
-    dirty,
     submitting,
     sessionKey,
     onParentCancel,
@@ -120,7 +62,7 @@ function mountParent(options?: {
       if (!modalRef.value) throw new Error('AppModal ref not mounted')
       return modalRef.value.requestClose()
     },
-    unmount: () => app.unmount(),
+    unmount: () => view.app.unmount(),
   }
 }
 
@@ -130,12 +72,12 @@ describe('AppModal 父子绑定关闭保护', () => {
   })
 
   it('父组件在同一更新轮次先关再开并切换 sessionKey 时，旧确认不能关闭新编辑', async () => {
-    const ctx = mountParent({ initialSessionKey: 'doc-1' })
+    const ctx = mountParent()
 
     // 对 doc-1 触发关闭，弹出第一份待决确认
     const firstClose = ctx.requestClose()
     expect(confirmCalls).toHaveLength(1)
-    const firstOnOk = confirmCalls[0]!.config.onOk as () => Promise<void>
+    const firstOnOk = confirmCalls[0]!
 
     // 父组件在同一 tick 内先关再开并切到 doc-2：Vue 合并 open 更新后子组件仍看到 open=true，靠 sessionKey 区分会话
     ctx.open.value = false
@@ -153,7 +95,7 @@ describe('AppModal 父子绑定关闭保护', () => {
     // doc-2 自己触发关闭可正常弹新确认并关闭
     const secondClose = ctx.requestClose()
     expect(confirmCalls).toHaveLength(2)
-    await (confirmCalls[1]!.config.onOk as () => Promise<void>)()
+    await confirmCalls[1]!()
     await expect(secondClose).resolves.toBe(true)
     await nextTick()
     expect(ctx.open.value).toBe(false)
@@ -163,11 +105,11 @@ describe('AppModal 父子绑定关闭保护', () => {
   })
 
   it('等确认期间父组件开始提交时，旧确认不会关闭正在保存的弹窗', async () => {
-    const ctx = mountParent({ initialSessionKey: 'doc-1' })
+    const ctx = mountParent()
 
     const pendingClose = ctx.requestClose()
     expect(confirmCalls).toHaveLength(1)
-    const firstOnOk = confirmCalls[0]!.config.onOk as () => Promise<void>
+    const firstOnOk = confirmCalls[0]!
 
     ctx.submitting.value = true
     await nextTick()

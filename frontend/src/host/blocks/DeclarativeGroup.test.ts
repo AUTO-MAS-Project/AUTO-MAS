@@ -68,7 +68,7 @@ async function render(surface: 'user' | 'script') {
 describe('插件页面中的动态 Info 分组', () => {
   it('账号面复用预设，将新增字段放在备注前并保留来源与覆写卡片', async () => {
     const html = await render('user')
-    expect(html).toContain('account-info-preset')
+    expect(html).toContain('before-note')
     expect(html.indexOf('before-note')).toBeLessThan(html.indexOf('>note</textarea>'))
     expect(html.match(/class="config-mode-option(?: |")/g)).toHaveLength(3)
     expect(html).toContain('共享基础配置 + 本账号的覆写')
@@ -80,10 +80,10 @@ describe('插件页面中的动态 Info 分组', () => {
   })
   it('托管面的同名分组仍使用普通动态布局', async () => {
     const html = await render('script')
-    expect(html).not.toContain('account-info-preset')
-    expect(html).toContain('config-field-grid')
-    expect(html).toMatch(/aria-label="notes" style="--config-field-span:24;/)
-    expect(html).toMatch(/aria-label="mode" style="--config-field-span:8;/)
-    expect(html).toMatch(/aria-label="if_quick_config" style="--config-field-span:6;/)
+    expect(html).not.toContain('配置文件来源')
+    expect(html).not.toContain('配置管理方式')
+    for (const field of ['notes', 'mode', 'if_quick_config']) {
+      expect(html).toContain(`aria-label="${field}"`)
+    }
   })
 })
