@@ -83,10 +83,64 @@ export function ridMatchesHost(rid: string): boolean {
   return architecture === hostArchitecture() && lowered.slice(0, separator).startsWith('win')
 }
 
-// 与 app/task/MaaFW/tools/core/native/project_runtime.py 的 _MAAFW_DLL_VERSION_RE 同步
+// 与 AUTO-MAS-MaaFW 公共库 maafw_interface/native/project_runtime.py 的 _MAAFW_DLL_VERSION_RE 同步
 const DLL_VERSION_RE = /(?<![0-9A-Za-z.])v(\d+\.\d+\.\d+(?:-[0-9A-Za-z.]+)?)(?![0-9A-Za-z.])/g
 
-/** 原生库里内嵌的版本串（如 5.14.0、5.13.0-beta.2）；不是恰好一个时为 null。 */
+// DLL_VERSION_RE 只会提取三段数字和可选后缀；按 Python packaging.Version 的同一口径
+// 解析这一子集（无 epoch / local），忽略编译器留下的 v6.1.0-bH 等无效残片。
+const VALID_DLL_VERSION_RE =
+  /^(\d+)\.(\d+)\.(\d+)(?:[-.]?(alpha|a|beta|b|preview|pre|c|rc)[-.]?(\d+)?)?(?:(?:-(\d+))|(?:[-.]?(post|rev|r)[-.]?(\d+)?))?(?:[-.]?(dev)[-.]?(\d+)?)?$/i
+const PRE_RELEASE_PHASE: Record<string, bigint> = {
+  alpha: 1n,
+  a: 1n,
+  beta: 2n,
+  b: 2n,
+  preview: 3n,
+  pre: 3n,
+  c: 3n,
+  rc: 3n,
+}
+
+/** PEP 440 在 DLL 扫描范围内的排序键；同一有效版本的不同拼写也得到相同的键。 */
+function nativeVersionKey(version: string): bigint[] | null {
+  const match = VALID_DLL_VERSION_RE.exec(version)
+  if (!match) {
+    return null
+  }
+  const [
+    ,
+    major,
+    minor,
+    patch,
+    preLabel,
+    preNumber,
+    implicitPost,
+    postLabel,
+    postNumber,
+    devLabel,
+    devNumber,
+  ] = match
+  const post = implicitPost ?? (postLabel ? (postNumber ?? '0') : null)
+  const dev = devLabel ? (devNumber ?? '0') : null
+  // 仅有 dev 的版本在 alpha 前；没有预发布的正式版在 rc 后。
+  const phase = preLabel
+    ? PRE_RELEASE_PHASE[preLabel.toLowerCase()]
+    : post === null && dev !== null
+      ? 0n
+      : 4n
+  return [
+    BigInt(major),
+    BigInt(minor),
+    BigInt(patch),
+    phase,
+    BigInt(preNumber ?? '0'),
+    post === null ? -1n : BigInt(post),
+    dev === null ? 1n : 0n,
+    BigInt(dev ?? '0'),
+  ]
+}
+
+/** 仅在原生库中有唯一有效版本时采信，保留原版本字符串作显示。 */
 export function readNativeVersion(nativeDir: string): string | null {
   let text: string
   try {
@@ -94,31 +148,29 @@ export function readNativeVersion(nativeDir: string): string | null {
   } catch {
     return null
   }
-  const found = new Set(Array.from(text.matchAll(DLL_VERSION_RE), match => match[1]))
-  return found.size === 1 ? [...found][0] : null
-}
-
-/** 比较 5.14.0 / 5.13.0-beta.2 这类版本：数字段逐位比，同号时正式版高于预发布。 */
-export function compareNativeVersions(left: string, right: string): number {
-  const split = (text: string): [number[], string] => {
-    const [core, pre = ''] = text.split(/-(.*)/s)
-    return [core.split('.').map(Number), pre]
-  }
-  const [leftCore, leftPre] = split(left)
-  const [rightCore, rightPre] = split(right)
-  for (let index = 0; index < 3; index += 1) {
-    const diff = (leftCore[index] ?? 0) - (rightCore[index] ?? 0)
-    if (diff) {
-      return diff
+  const found = new Map<string, string>()
+  for (const [, version] of text.matchAll(DLL_VERSION_RE)) {
+    const key = nativeVersionKey(version)?.join(':')
+    if (key && !found.has(key)) {
+      found.set(key, version)
     }
   }
-  if (leftPre === rightPre) {
-    return 0
+  return found.size === 1 ? [...found.values()][0] : null
+}
+
+/** 与后端 packaging.Version 一样比较有效版本；未知版本不能抢占有效版本。 */
+export function compareNativeVersions(left: string, right: string): number {
+  const leftKey = nativeVersionKey(left)
+  const rightKey = nativeVersionKey(right)
+  if (!leftKey || !rightKey) {
+    return Number(!!leftKey) - Number(!!rightKey)
   }
-  if (!leftPre || !rightPre) {
-    return leftPre ? -1 : 1
+  for (let index = 0; index < leftKey.length; index += 1) {
+    if (leftKey[index] !== rightKey[index]) {
+      return leftKey[index] < rightKey[index] ? -1 : 1
+    }
   }
-  return leftPre.localeCompare(rightPre, undefined, { numeric: true })
+  return 0
 }
 
 /**
