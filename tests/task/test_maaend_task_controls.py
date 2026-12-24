@@ -5,6 +5,7 @@ import json
 import uuid
 from copy import deepcopy
 from datetime import datetime
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -324,6 +325,163 @@ async def test_ordinary_run_sends_statistics_to_subscribed_serverchan(
         assert "代理任务全部完成" in payload["desp"]
         assert ("抽数统计" in payload["desp"]) == (scope == "pulls")
         assert ("测试武器" in payload["desp"]) == (scope == "global_matrix")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("case", "expected"),
+    [
+        ("fixed_off", False),
+        ("default_off", False),
+        ("scaling1_off", False),
+        ("location_explicit_true", True),
+        ("location_explicit_false", False),
+        ("native_location", None),
+        ("discard", None),
+        ("native_on", None),
+        ("native_menu_missing", None),
+        ("target_mode", None),
+        ("default_missing", None),
+        ("location_undeclared", None),
+    ],
+)
+async def test_beta1_fixed_location_respects_native_engrave_ticket(
+    proxy_fixture, monkeypatch, case, expected
+):
+    from app.core import History
+
+    proxy, attempts = proxy_fixture
+    user = proxy.cur_user_config
+    root = proxy.script_config.Info.Path
+    setting = await activate_config(
+        GlobalConfig.build(
+            Notify={"SendTaskResultTime": "不推送", "IfSendStatistic": False}
+        )
+    )
+    monkeypatch.setattr(Config, "setting", setting)
+    monkeypatch.setattr(History, "record", AsyncMock())
+    monkeypatch.setattr(
+        httpx.AsyncClient, "post", AsyncMock(side_effect=AssertionError("no real send"))
+    )
+
+    # Relevant option declarations are projected from the exact upstream
+    # MaaEnd v3.5.0 tag, not inferred from a screenshot or user's private config.
+    contract = json.loads(
+        (
+            Path(__file__).resolve().parents[1]
+            / "fixtures/maaend_v350_ticket_options.json"
+        ).read_text(encoding="utf-8")
+    )["option"]
+    default_location = contract["AutoEssenceSelectLocation"]["default_case"]
+    assert default_location == "VFTheHub"
+    location = "" if case in ("default_off", "default_missing") else "WLSwordVaultDale"
+    menu = "Target" if case == "target_mode" else "Location"
+    if case == "default_missing":
+        contract["AutoEssenceSelectLocation"].pop("default_case")
+    ticket_location = location or (
+        default_location if case != "default_missing" else ""
+    )
+    tickets = {
+        "AutoEssenceUseEngraveTicket_VFTheHub",
+        "AutoEssenceUseEngraveTicket_WLSwordVaultDale",
+    }
+    ticket = f"AutoEssenceUseEngraveTicket_{ticket_location}"
+    if ticket in contract:
+        declaration = contract[ticket]
+        assert declaration["default_case"] == "Yes"
+        # The upstream "No" case keeps running when the ticket count is low.
+        claim_off = next(v for v in declaration["cases"] if v["name"] == "No")
+        assert not claim_off["pipeline_override"][
+            "AutoEssenceDismissWarningEngravePermitInsufficientCancel"
+        ]["enabled"]
+    if case == "location_undeclared":
+        contract.pop(ticket)
+    interface_path = root / "interface.json"
+    interface = json.loads(interface_path.read_text(encoding="utf-8"))
+    # Keep the actual upstream split-file layout so the runtime's option
+    # resource grouping and declared default lookup are exercised together.
+    declarations = {
+        "tasks/AutoEssence/Location/SelectLocation.json": {
+            "AutoEssenceSelectLocation": contract.pop("AutoEssenceSelectLocation")
+        },
+    }
+    for ticket_key in tickets:
+        if ticket_key in contract:
+            location_name = ticket_key.removeprefix("AutoEssenceUseEngraveTicket_")
+            declarations[f"tasks/AutoEssence/Location/{location_name}.json"] = {
+                ticket_key: contract.pop(ticket_key)
+            }
+    declarations["tasks/AutoEssence/AutoEssence.json"] = contract
+    interface["import"].extend(declarations)
+    interface_path.write_text(json.dumps(interface), encoding="utf-8")
+    for relative_path, declared_options in declarations.items():
+        file = root / relative_path
+        file.parent.mkdir(parents=True, exist_ok=True)
+        file.write_text(json.dumps({"option": declared_options}), encoding="utf-8")
+
+    user.Info.AutoEssenceMode = "Fixed"
+    user.Task.IfSeizeDeliveryJobs = False
+    user.Task.IfProtocolSpace = False
+    user.Task.IfAutoEssence = True
+    user.Task.IfAutoCollect = False
+    user.Task.AutoEssenceMenu = menu
+    user.Task.AutoEssenceSpecifiedLocation = location
+    user.Notify.Enabled = False
+    user.Notify.IfSendInventory = False
+    user.Notify.IfSendStatistic = False
+    await user.commit()
+
+    source_path = proxy.maaend_config_file
+    source = json.loads(source_path.read_text(encoding="utf-8"))
+    source_task = next(
+        t for t in source["instances"][0]["tasks"] if t["taskName"] == "AutoEssence"
+    )
+    options = {
+        "AutoEssenceMenu": {
+            "type": "select",
+            "caseName": "Location" if case == "native_location" else "Random",
+        },
+        "AutoEssenceObtainMode": {
+            "type": "select",
+            "caseName": {
+                "discard": "Discard",
+                "scaling1_off": "ObtainScaling1",
+            }.get(case, "ObtainScaling2"),
+        },
+        "AutoEssenceDoOverride": {"type": "switch", "value": case == "native_on"},
+    }
+    if case == "native_menu_missing":
+        options.pop("AutoEssenceMenu")
+    if case in ("location_explicit_true", "location_explicit_false"):
+        options[ticket] = {"type": "switch", "value": case == "location_explicit_true"}
+    source_task["optionValues"] = options
+    source_path.write_text(json.dumps(source), encoding="utf-8")
+
+    async def upstream_result(offsets):
+        lines = []
+        for task in attempts[-1][1]:
+            name = task["taskName"]
+            lines.extend([f"任务开始: {name}\n", f"任务完成: {name}\n"])
+        await proxy.check_log(lines, datetime.now().astimezone(), if_stream_end=True)
+
+    monkeypatch.setattr(proxy, "_wait_maaend_stage", upstream_result)
+    await proxy.execution.run()
+    assert proxy.cur_user_item.status == "完成"
+    [active] = [
+        t for _, tasks in attempts for t in tasks if t["taskName"] == "AutoEssence"
+    ]
+    actual = active["optionValues"]
+    assert actual["AutoEssenceMenu"]["caseName"] == menu
+    if menu == "Location" and location:
+        assert actual["AutoEssenceSelectLocation"]["caseName"] == location
+    else:
+        assert "AutoEssenceSelectLocation" not in actual
+    expected_tickets = (
+        {ticket: {"type": "switch", "value": expected}} if expected is not None else {}
+    )
+    assert {k: actual[k] for k in tickets if k in actual} == expected_tickets
+    # The temporary working queue must never rewrite the user's source choice.
+    assert json.loads(source_path.read_text(encoding="utf-8")) == source
 
 
 @pytest.mark.asyncio

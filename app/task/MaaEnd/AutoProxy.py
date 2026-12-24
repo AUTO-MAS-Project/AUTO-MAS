@@ -2083,6 +2083,7 @@ class AutoProxyTask(ScriptAutoProxyBase[MaaEndConfig, MaaEndUserConfig]):
             menu = "Target" if target_weapons else "Location"
         root_path = self._maaend_root_path()
 
+        native_menu = option_values.get("AutoEssenceMenu")
         has_menu = self._maaend_task_option_supported("AutoEssence", "AutoEssenceMenu")
         if has_menu:
             option_values["AutoEssenceMenu"] = {
@@ -2176,13 +2177,43 @@ class AutoProxyTask(ScriptAutoProxyBase[MaaEndConfig, MaaEndUserConfig]):
                     "caseName": "ObtainScaling2",
                 }
         elif has_menu and menu == "Location":
-            if location and self._maaend_task_option_supported(
+            if self._maaend_task_option_supported(
                 "AutoEssence", "AutoEssenceSelectLocation"
             ):
-                option_values["AutoEssenceSelectLocation"] = {
-                    "type": "select",
-                    "caseName": location,
-                }
+                if location:
+                    option_values["AutoEssenceSelectLocation"] = {
+                        "type": "select",
+                        "caseName": location,
+                    }
+                obtain = option_values.get("AutoEssenceObtainMode")
+                if (
+                    native_menu == {"type": "select", "caseName": "Random"}
+                    and isinstance(obtain, dict)
+                    and obtain.get("caseName") in ("ObtainScaling1", "ObtainScaling2")
+                    and option_values.get("AutoEssenceDoOverride")
+                    == {"type": "switch", "value": False}
+                ):
+                    # 默认地点只用于找到刻写券开关，仍由 MaaEnd 自己选择地点。
+                    ticket_location = location
+                    if not ticket_location and root_path is not None:
+                        try:
+                            ticket_location = (
+                                MaaEndResourceLoader.get_loaded(
+                                    root_path
+                                ).default_essence_location()
+                                or ""
+                            )
+                        except (OSError, KeyError, TypeError, ValueError) as error:
+                            logger.debug(f"读取 MaaEnd 默认基质地点失败: {error}")
+                    if ticket_location:
+                        ticket = f"AutoEssenceUseEngraveTicket_{ticket_location}"
+                        if (
+                            ticket not in option_values
+                            and self._maaend_task_option_supported(
+                                "AutoEssence", ticket
+                            )
+                        ):
+                            option_values[ticket] = {"type": "switch", "value": False}
         elif self._maaend_task_option_supported(
             "AutoEssence", "AutoEssenceChooseLocation"
         ):

@@ -1,0 +1,288 @@
+{
+  "source": "MaaEnd/MaaEnd@d2fe94cd162f96b6f50efe13645365071cfa39b4 (v3.5.0), assets/tasks/AutoEssence/AutoEssence.json and Location/{SelectLocation,VFTheHub,WLSwordVaultDale}.json",
+  "source_blobs": {
+    "AutoEssence.json": "42d9c2ed817e4bdc437097fe496ff4b40d0419e7",
+    "Location/SelectLocation.json": "e173fd03475ef493fbc004fad0fccc5d1772108b",
+    "Location/WLSwordVaultDale.json": "ea103dca9c0bddf515d1b9b248ee4b6b6f24c7ad",
+    "Location/VFTheHub.json": "4a4b9b3aac1645ab3693117e0028b014f3d8bbb9"
+  },
+  "note": "Projection of original option names, types, defaults, cases and ticket-mode overrides; unrelated pipeline nodes/labels omitted.",
+  "option": {
+    "AutoEssenceMenu": {
+      "type": "select",
+      "default_case": "Random",
+      "cases": [
+        {
+          "name": "Random",
+          "option": [
+            "AutoEssenceChooseLocation",
+            "AutoEssenceObtainMode",
+            "AutoEssenceRepeatCount"
+          ]
+        },
+        {
+          "name": "Location",
+          "option": [
+            "AutoEssenceSelectLocation",
+            "AutoEssenceObtainModeClaimOnly",
+            "AutoEssenceRepeatCount"
+          ]
+        },
+        {
+          "name": "Target",
+          "option": [
+            "AutoEssenceWeaponTypeSword",
+            "AutoEssenceWeaponTypeClaymore",
+            "AutoEssenceWeaponTypePistol",
+            "AutoEssenceWeaponTypeWand",
+            "AutoEssenceWeaponTypeLance",
+            "AutoEssenceObtainModeClaimOnlyForcedFilter",
+            "AutoEssenceDiscardOthers",
+            "AutoEssenceRefreshInventory"
+          ]
+        }
+      ]
+    },
+    "AutoEssenceObtainMode": {
+      "type": "select",
+      "default_case": "ObtainScaling2",
+      "cases": [
+        {
+          "name": "Discard"
+        },
+        {
+          "name": "ObtainScaling1",
+          "option": [
+            "AutoEssenceDoOverride",
+            "AutoUseSpMedication"
+          ]
+        },
+        {
+          "name": "ObtainScaling2",
+          "option": [
+            "AutoEssenceDoOverride",
+            "AutoUseSpMedication"
+          ]
+        }
+      ]
+    },
+    "AutoEssenceObtainModeClaimOnly": {
+      "type": "select",
+      "default_case": "ObtainScaling2",
+      "cases": [
+        {
+          "name": "ObtainScaling1",
+          "option": [
+            "AutoUseSpMedication"
+          ]
+        },
+        {
+          "name": "ObtainScaling2",
+          "option": [
+            "AutoUseSpMedication"
+          ]
+        }
+      ]
+    },
+    "AutoEssenceObtainModeClaimOnlyForcedFilter": {
+      "type": "select",
+      "default_case": "ObtainScaling2",
+      "cases": [
+        {
+          "name": "ObtainScaling1",
+          "option": [
+            "AutoUseSpMedication"
+          ]
+        },
+        {
+          "name": "ObtainScaling2",
+          "option": [
+            "AutoUseSpMedication"
+          ]
+        }
+      ]
+    },
+    "AutoEssenceDoOverride": {
+      "type": "switch",
+      "default_case": "Yes",
+      "cases": [
+        {
+          "name": "Yes"
+        },
+        {
+          "name": "No"
+        }
+      ]
+    },
+    "AutoEssenceSelectLocation": {
+      "type": "select",
+      "default_case": "VFTheHub",
+      "cases": [
+        {
+          "name": "VFTheHub",
+          "option": [
+            "AutoEssenceUseEngraveTicket_VFTheHub"
+          ]
+        },
+        {
+          "name": "VFOriginiumSciencePark",
+          "option": [
+            "AutoEssenceUseEngraveTicket_VFOriginiumSciencePark"
+          ]
+        },
+        {
+          "name": "VFOriginLodespring",
+          "option": [
+            "AutoEssenceUseEngraveTicket_VFOriginLodespring"
+          ]
+        },
+        {
+          "name": "VFPowerPlateau",
+          "option": [
+            "AutoEssenceUseEngraveTicket_VFPowerPlateau"
+          ]
+        },
+        {
+          "name": "WLWulingCity",
+          "option": [
+            "AutoEssenceUseEngraveTicket_WLWulingCity"
+          ]
+        },
+        {
+          "name": "WLQingboStockade",
+          "option": [
+            "AutoEssenceUseEngraveTicket_WLQingboStockade"
+          ]
+        },
+        {
+          "name": "WLMarkerStone",
+          "option": [
+            "AutoEssenceUseEngraveTicket_WLMarkerStone"
+          ]
+        },
+        {
+          "name": "WLTestArea",
+          "option": [
+            "AutoEssenceUseEngraveTicket_WLTestArea"
+          ]
+        },
+        {
+          "name": "WLSwordVaultDale",
+          "option": [
+            "AutoEssenceUseEngraveTicket_WLSwordVaultDale"
+          ]
+        },
+        {
+          "name": "WLYinglungPass",
+          "option": [
+            "AutoEssenceUseEngraveTicket_WLYinglungPass"
+          ]
+        },
+        {
+          "name": "WLNorthWulingExclusionZone",
+          "option": [
+            "AutoEssenceUseEngraveTicket_WLNorthWulingExclusionZone"
+          ]
+        },
+        {
+          "name": "WLSnowyForest",
+          "option": [
+            "AutoEssenceUseEngraveTicket_WLSnowyForest"
+          ]
+        },
+        {
+          "name": "WLSisPainting",
+          "option": [
+            "AutoEssenceUseEngraveTicket_WLSisPainting"
+          ]
+        },
+        {
+          "name": "WLOldDam",
+          "option": [
+            "AutoEssenceUseEngraveTicket_WLOldDam"
+          ]
+        }
+      ]
+    },
+    "AutoEssenceUseEngraveTicket_VFTheHub": {
+      "type": "switch",
+      "default_case": "Yes",
+      "cases": [
+        {
+          "name": "Yes",
+          "pipeline_override": {
+            "AutoEssenceChooseOverrideOff": {
+              "enabled": false
+            },
+            "AutoEssenceChooseOverrideOn": {
+              "enabled": true
+            },
+            "AutoEssenceDismissWarningEngravePermitInsufficientContinue": {
+              "enabled": false
+            },
+            "AutoEssenceDismissWarningEngravePermitInsufficientCancel": {
+              "enabled": true
+            }
+          }
+        },
+        {
+          "name": "No",
+          "pipeline_override": {
+            "AutoEssenceChooseOverrideOff": {
+              "enabled": true
+            },
+            "AutoEssenceChooseOverrideOn": {
+              "enabled": false
+            },
+            "AutoEssenceDismissWarningEngravePermitInsufficientContinue": {
+              "enabled": true
+            },
+            "AutoEssenceDismissWarningEngravePermitInsufficientCancel": {
+              "enabled": false
+            }
+          }
+        }
+      ]
+    },
+    "AutoEssenceUseEngraveTicket_WLSwordVaultDale": {
+      "type": "switch",
+      "default_case": "Yes",
+      "cases": [
+        {
+          "name": "Yes",
+          "pipeline_override": {
+            "AutoEssenceChooseOverrideOff": {
+              "enabled": false
+            },
+            "AutoEssenceChooseOverrideOn": {
+              "enabled": true
+            },
+            "AutoEssenceDismissWarningEngravePermitInsufficientContinue": {
+              "enabled": false
+            },
+            "AutoEssenceDismissWarningEngravePermitInsufficientCancel": {
+              "enabled": true
+            }
+          }
+        },
+        {
+          "name": "No",
+          "pipeline_override": {
+            "AutoEssenceChooseOverrideOff": {
+              "enabled": true
+            },
+            "AutoEssenceChooseOverrideOn": {
+              "enabled": false
+            },
+            "AutoEssenceDismissWarningEngravePermitInsufficientContinue": {
+              "enabled": true
+            },
+            "AutoEssenceDismissWarningEngravePermitInsufficientCancel": {
+              "enabled": false
+            }
+          }
+        }
+      ]
+    }
+  }
+}
