@@ -40,9 +40,11 @@ async def test_path_search_is_scoped_and_keeps_bulk_import(
     def mumu(path):
         return MuMuGame(info=MuMuGame.Info(path=path))
 
+    mumu_paths = [first, second, second]
+
     async def search_mumu():
         scanned.append("mumu")
-        return [mumu(first), mumu(first), mumu(second)]
+        return [mumu(path) for path in mumu_paths]
 
     async def search_ldplayer():
         scanned.append("ldplayer")
@@ -100,14 +102,21 @@ async def test_path_search_is_scoped_and_keeps_bulk_import(
         scanned.clear()
         preview = await client.post("/api/games/search/paths", json={"type": "mumu"})
         assert preview.status_code == 200
-        assert preview.json()["data"] == [str(first), str(second)]
+        assert preview.json()["data"] == [str(second)]
         assert scanned == ["mumu"]
+        assert [game_uid for game_uid, _ in games.items()] == [uid]
+
+        mumu_paths[:] = [first]
+        already_added = await client.post(
+            "/api/games/search/paths", json={"type": "mumu"}
+        )
+        assert already_added.json()["data"] == []
         assert [game_uid for game_uid, _ in games.items()] == [uid]
 
         ldg.accepting = False
         empty = await client.post("/api/games/search/paths", json={"type": "ldplayer"})
         assert empty.json()["data"] == []
-        assert scanned == ["mumu"]
+        assert scanned == ["mumu", "mumu"]
         invalid = await client.post("/api/games/search/paths", json={"type": "general"})
         assert invalid.status_code == 422
 

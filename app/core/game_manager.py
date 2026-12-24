@@ -818,6 +818,8 @@ class _GameManager:
             for entry in await Plugin.search_game_adapter(record.uid, declaration):
                 if type(entry) is not declaration.game_class:
                     continue
+                if self.existing_installation(entry) is not None:
+                    continue
                 path = (
                     entry.model_dump(mode="json", context={"audience": "api"})
                     .get("info", {})
