@@ -969,6 +969,7 @@
   "core.games.options.memoryMb": "Minne (MB)",
   "core.games.options.renderer": "Renderer",
   "core.games.options.softwareRenderer": "Programvaruåtergivning",
+  "core.games.orderStorageFailed": "Det gick inte att läsa eller spara spelmålens ordning",
   "core.games.otherTargetOperating": "{name} upptagen",
   "core.games.partialSettings": "{failed} av {total} instanser misslyckades. Uppdatera och försök igen för de instanser som misslyckades.",
   "core.games.pathCopied": "Vägen kopierad",
