@@ -63,7 +63,6 @@ from app.models.config import (
     CLASS_BOOK,
     PLAN_BOOK,
     EmulatorConfig,
-    GameSignAccountGroup,
     GeneralConfig,
     GeneralUserConfig,
     GlobalConfig,
@@ -1534,7 +1533,7 @@ class AppConfig:
         self, queue_id: str, data: Dict[str, Dict[str, Any]]
     ) -> None:
         """更新调度队列配置"""
-        from app.core.run_follow import RunFollow
+        from app.core.timeline.run_follow import RunFollow
 
         logger.info(f"更新调度队列配置: {queue_id}")
 

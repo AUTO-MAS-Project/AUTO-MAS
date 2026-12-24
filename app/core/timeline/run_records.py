@@ -20,8 +20,8 @@ from uuid import UUID
 from pydantic import AfterValidator, BaseModel, Field
 
 from app.core import Config
-from app.core.lanes import DEFAULT_BACKGROUND_LANE
-from app.core.run_watch import RunWatch, Span, WatchedTask
+from app.core.timeline.lanes import DEFAULT_BACKGROUND_LANE
+from app.core.timeline.run_watch import RunWatch, Span, WatchedTask
 from app.models.script_access import script_users
 from app.utils import UTC4, get_logger
 

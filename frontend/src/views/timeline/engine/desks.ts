@@ -6,7 +6,7 @@ import { EPS, emit } from './world'
 import type { QueueState, Round, Step, Waiting, World } from './world'
 
 /**
- * 前台和会话没有锁，要开的时候上面还有没跑完的，后端让整条先等着，跑完马上开（app/core/run_wait.py）。
+ * 前台和会话没有锁，要开的时候上面还有没跑完的，后端让整条先等着，跑完马上开（app/core/timeline/run_wait.py）。
  * 管定时、循环、紧接在别的后面的，和手动点的；启动时触发的照样一起跑。
  */
 

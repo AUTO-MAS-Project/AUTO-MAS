@@ -16,7 +16,7 @@ import {
 
 const NOW = at(17)
 
-// app/core/run_follow.py
+// app/core/timeline/run_follow.py
 describe('隔几分钟', () => {
   const front = (more = {}) => queue('q', [item('a', 'emu:1', 20)], { slots: [slot(18)], ...more })
   const behind = (minutes = 10, more = {}) =>

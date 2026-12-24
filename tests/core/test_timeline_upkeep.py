@@ -7,13 +7,13 @@ import pytest
 import pytest_asyncio
 
 import app.core as core
-import app.core.run_follow as run_follow
-import app.core.run_watch as run_watch
+import app.core.timeline.run_follow as run_follow
+import app.core.timeline.run_watch as run_watch
 from app.config import config_manager
 from app.core import Config, timer
-from app.core.once_slots import settle_once_days, tidy_once_slots
-from app.core.run_follow import _RunFollow
-from app.core.run_wait import _RunWait
+from app.core.timeline.once_slots import settle_once_days, tidy_once_slots
+from app.core.timeline.run_follow import _RunFollow
+from app.core.timeline.run_wait import _RunWait
 from app.models.config import GeneralConfig, GeneralUserConfig
 from app.models.schema import TaskSelectionNode
 from app.models.task import TaskMode, TaskTriggerReason
@@ -252,14 +252,14 @@ def _this_minute():
 @pytest.fixture
 def on_the_minute(monkeypatch):
     """到点只看这一分钟开头几秒；用例什么时候跑都当它刚到点。"""
-    monkeypatch.setattr("app.core.run_wait._LEAD", timedelta(seconds=0))
+    monkeypatch.setattr("app.core.timeline.run_wait._LEAD", timedelta(seconds=0))
 
     class Clock(datetime):
         @classmethod
         def now(cls, tz=None):
             return cls.fromtimestamp(_this_minute().timestamp(), tz)
 
-    monkeypatch.setattr("app.core.run_wait.datetime", Clock)
+    monkeypatch.setattr("app.core.timeline.run_wait.datetime", Clock)
 
 
 async def test_due_queue_waits_for_the_one_on_the_same_desktop(
@@ -468,7 +468,7 @@ async def test_due_again_while_waiting_is_the_same_wait(desktop, on_the_minute):
 
 async def test_timed_and_cycle_on_the_same_minute_run_once(board, monkeypatch):
     monkeypatch.setattr(Config.setting.Timeline, "Enabled", True)
-    monkeypatch.setattr("app.core.run_wait._LEAD", timedelta(minutes=1))
+    monkeypatch.setattr("app.core.timeline.run_wait._LEAD", timedelta(minutes=1))
     planned = _this_minute() + timedelta(minutes=1)
     monkeypatch.setattr(timer, "_local_now", lambda: planned)
     _, queue = await _on(

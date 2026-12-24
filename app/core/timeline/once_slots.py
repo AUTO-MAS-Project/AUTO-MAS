@@ -14,7 +14,7 @@ from uuid import UUID
 
 from app.config import config_manager
 from app.core import Config
-from app.core.run_wait import RunWait
+from app.core.timeline.run_wait import RunWait
 from app.core.timer import TIMED_START_GRACE
 from app.utils import get_logger
 

@@ -11,8 +11,8 @@ from httpx import ASGITransport, AsyncClient
 import app.api.timeline as timeline
 from app.api.timeline import router
 from app.core import Config
-from app.core.run_records import _RunRecords
-from app.core.run_watch import RunWatch
+from app.core.timeline.run_records import _RunRecords
+from app.core.timeline.run_watch import RunWatch
 from app.task.script_expander import ScriptExpander
 from tests.support.scheduler import scheduler as scheduler
 

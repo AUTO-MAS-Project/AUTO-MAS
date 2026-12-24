@@ -24,7 +24,7 @@ from uuid import UUID, uuid4
 from app.config import config_manager
 from app.core import Config, Startup
 from app.core.change_drain import ChangeGate
-from app.core.lanes import item_lane, lane_kind, script_lane
+from app.core.timeline.lanes import item_lane, lane_kind, script_lane
 from app.models.schema import TaskSelectionNode
 from app.models.task import TaskItem, TaskMode, TaskTriggerReason
 from app.utils import get_logger

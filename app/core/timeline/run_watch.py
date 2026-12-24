@@ -15,10 +15,10 @@ from uuid import UUID
 
 from app.config import FieldChangeEvent
 from app.core import Config
-from app.core.lanes import DEFAULT_BACKGROUND_LANE, script_lane
-from app.core.run_follow import RunFollow
-from app.core.run_wait import RunWait
 from app.core.task_manager import _TaskManager
+from app.core.timeline.lanes import DEFAULT_BACKGROUND_LANE, script_lane
+from app.core.timeline.run_follow import RunFollow
+from app.core.timeline.run_wait import RunWait
 from app.models.task import TaskItem, TaskMode, TaskScriptItem, TaskUserItem
 from app.utils import get_logger
 
@@ -109,7 +109,7 @@ class _RunWatch:
 
     def begin(self, task: TaskItem) -> None:
         from app.core import TaskManager
-        from app.core.run_records import RunRecords
+        from app.core.timeline.run_records import RunRecords
 
         if task.mode != TaskMode.AUTO_PROXY:
             return
@@ -169,7 +169,7 @@ class _RunWatch:
         watched.changed.set()
 
     def finish(self, task: TaskItem) -> None:
-        from app.core.run_records import RunRecords
+        from app.core.timeline.run_records import RunRecords
 
         if (watched := self._tasks.pop(task.uid, None)) is None:
             return

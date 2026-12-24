@@ -33,7 +33,7 @@ const chain = (lane = 'main', more = {}) =>
 const other = (hour: number, minute: number, lane = 'main') =>
   queue('p', [item('c', lane, 10)], { slots: [slot(hour, minute)] })
 
-// app/core/run_wait.py：紧接着的（隔 0 分钟）算同一串
+// app/core/timeline/run_wait.py：紧接着的（隔 0 分钟）算同一串
 describe('中间夹着脚本文件的', () => {
   it('一段接一段，中间不隔时间；画面上是一轮，动作在最后', () => {
     const { runs } = project(plan(chain('emu:1', { power: 'Sleep' })), live(NOW))

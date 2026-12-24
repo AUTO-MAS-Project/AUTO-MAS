@@ -20,7 +20,7 @@ const NOW = at(17)
 const timed = (id: string, lane: string, hour: number, minute: number, estimate = 30, more = {}) =>
   queue(id, [item(id, lane, estimate)], { slots: [slot(hour, minute)], ...more })
 
-// app/core/run_wait.py
+// app/core/timeline/run_wait.py
 describe('前台和会话到点时排队等', () => {
   it('上面还有没跑完的，跑完马上开，写明等谁', () => {
     for (const lane of ['main', 'desktop', 'user:g']) {

@@ -381,8 +381,8 @@ def main():
 
         with startup_stage("后端/任务与定时器组件导入"):
             from app.core import Config, MainTimer, TaskManager
-            from app.core.once_slots import OnceSlots
-            from app.core.run_wait import RunWait
+            from app.core.timeline.once_slots import OnceSlots
+            from app.core.timeline.run_wait import RunWait
 
         TaskManager.bind_manager_factories(script_capabilities.manager_factories)
 

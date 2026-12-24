@@ -160,7 +160,7 @@ function countFromFinish(world: World, queue: QueueState, at: Minute): void {
   scheduleLoop(world, queue)
 }
 
-/** 前一条跑完了，把这一条排到几分钟后（app/core/run_follow.py）；原来排着还没跑的那次作废。 */
+/** 前一条跑完了，把这一条排到几分钟后（app/core/timeline/run_follow.py）；原来排着还没跑的那次作废。 */
 function follow(world: World, queue: QueueState, at: Minute): void {
   if (!hasRoom(world, queue)) return
   queue.followFrom = at

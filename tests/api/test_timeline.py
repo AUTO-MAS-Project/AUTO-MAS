@@ -10,7 +10,8 @@ from fastapi import FastAPI
 
 from app.api import timeline_router
 from app.config import ConfigCollection, config_manager
-from app.core import Config, Plugin, lanes
+from app.core import Config, Plugin
+from app.core.timeline import lanes
 from app.execution_session import sessions
 from app.execution_session.local_user_session.settings import LocalSessionSettings
 from app.models.config import (
