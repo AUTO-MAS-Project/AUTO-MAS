@@ -1012,6 +1012,25 @@ async def test_dated_slot_left_over_does_not_run_a_week_later(board, weekly):
     assert (uid in Config.QueueConfig) == weekly and len(queue.TimeSet) == weekly
 
 
+@pytest.mark.parametrize("missed", [2, 10])
+async def test_missed_weekly_slot_does_not_vouch_for_a_leftover_one(board, missed):
+    """同一条里按星期的那个点，没开软件错过了、或者晚得不补了，不能替过期的那个放行。"""
+    now = _this_minute()
+    weekly = now - timedelta(minutes=missed)
+    await board.queue(
+        Info={"TimeEnabled": True},
+        TimeSet=[
+            _dated(now, now.date() - timedelta(days=7), [now.strftime("%A")]),
+            {"Info": {"Time": weekly.isoformat(), "Days": [weekly.strftime("%A")]}},
+        ],
+    )
+    if missed == 10:
+        # 睡着的时候两个点都过了
+        board.clock._timed_cursor = weekly - timedelta(minutes=5)
+    await board.clock.timed_start()
+    assert not board.manager.task_handler
+
+
 @pytest.mark.parametrize("restarted", [False, True])
 async def test_interval_from_the_end_replaces_the_next_set_before(
     board, monkeypatch, restarted

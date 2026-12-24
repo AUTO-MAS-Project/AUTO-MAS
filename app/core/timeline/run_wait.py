@@ -251,18 +251,22 @@ def _check_day(queue: QueueConfig, before: datetime) -> None:
     """定时器认成今天该跑的，其实都是别的日期的，就不受理。
 
     电脑睡过了那一天，下周同一时刻才醒：过期的还没来得及清掉，星期却对得上。
+    只看定时器这一次真认上的那几个：它没看到的、晚得不补的，不能替过期的放行。
     """
-    wall = datetime.now()
-    # 比定时器多看一分钟，两边看的时刻差一点也不漏
-    since = max(
-        wall - TIMED_START_GRACE - timedelta(minutes=1), before.replace(tzinfo=None)
-    )
+    from app.core import MainTimer
+
+    now = datetime.now().astimezone()
+    wall = now.replace(tzinfo=None)
+    minute = wall.replace(second=0, microsecond=0) - timedelta(microseconds=1)
+    cursor = MainTimer.ensure_timed_cursor(now).replace(tzinfo=None)
+    since = max(min(cursor, minute), before.replace(tzinfo=None))
     rung = [
         _rings(slot, planned)
-        for slot in queue.TimeSet.values()
+        for uid, slot in queue.TimeSet.items()
         if slot.Info.Enabled
         and (planned := _last_ring(slot, wall)) > since
         and planned.strftime("%A") in slot.Info.Days
+        and (str(queue.uid), str(uid), planned) not in MainTimer._timed_fired
     ]
     if rung and not any(rung):
         raise ValueError("只跑一次的定时已经过了那一天，这次不开")
