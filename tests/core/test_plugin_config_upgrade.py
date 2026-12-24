@@ -190,16 +190,18 @@ def test_upgrade_detects_only_collection_types(tmp_path, config_type, name, pack
 
 
 def test_legacy_hsr_paths_do_not_request_retired_engines(tmp_path):
-    """空星铁托管由两个独立插件接手，预检不写入旧档。"""
-    first, second = str(uuid4()), str(uuid4())
+    """旧星铁托管升级直接丢弃；只有新版 SRA/M7A 托管才触发补装。"""
+    first, second, third = str(uuid4()), str(uuid4()), str(uuid4())
     path = tmp_path / "ScriptConfig.json"
     document = {
         "instances": [
             {"uid": first, "type": "HSRConfig"},
             {"uid": second, "type": "M7AConfig"},
+            {"uid": third, "type": "SRAConfig"},
         ],
         first: {"Info": {"M7APath": "M7A", "SRAPath": "SRA"}},
         second: {},
+        third: {},
     }
     config_io.write_file(path, document)
     before = path.read_bytes()
@@ -208,6 +210,15 @@ def test_legacy_hsr_paths_do_not_request_retired_engines(tmp_path):
         "sra_adapter": "auto-mas-sra-adapter",
     }
     assert path.read_bytes() == before
+
+    config_io.write_file(
+        path,
+        {
+            "instances": [{"uid": first, "type": "HSRConfig"}],
+            first: {"Info": {"M7APath": "M7A", "SRAPath": "SRA"}},
+        },
+    )
+    assert required_adapter_plugins(tmp_path) == {}
 
 
 @pytest.mark.parametrize(

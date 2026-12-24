@@ -329,8 +329,8 @@ def test_core_that_is_not_enabled_is_missing():
     ]
 
 
-def test_legacy_hsr_paths_do_not_require_retired_plugins(tmp_path):
-    """空 HSR 托管须由两个独立插件接手，不再要求旧插件。"""
+def test_legacy_hsr_paths_require_no_star_rail_plugin(tmp_path):
+    """旧 HSRConfig 升级时直接丢弃，不再要求任何星铁适配插件。"""
     config_path = tmp_path / "config"
     config_path.mkdir()
     uid = "6f2b1f31-9a44-4d13-8b9e-19f7d2c3a101"
@@ -343,10 +343,8 @@ def test_legacy_hsr_paths_do_not_require_retired_plugins(tmp_path):
     )
     records = [_core()]
     required = collect_required_plugins(config_path)
-    assert {
-        item.plugin_name
-        for item in evaluate_required_plugins(required, records, load_errors={})
-    } == {"sra_adapter", "m7a_adapter"}
+    assert [item.plugin_name for item in required] == [CORE_PLUGIN_NAME]
+    assert evaluate_required_plugins(required, records, load_errors={}) == []
 
 
 def test_preload_missing_plugins_merges_all_missing_kinds(tmp_path):
