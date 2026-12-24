@@ -259,7 +259,9 @@ def _check_day(queue: QueueConfig, before: datetime) -> None:
     wall = now.replace(tzinfo=None)
     minute = wall.replace(second=0, microsecond=0) - timedelta(microseconds=1)
     cursor = MainTimer.ensure_timed_cursor(now).replace(tzinfo=None)
-    since = max(min(cursor, minute), before.astimezone().replace(tzinfo=None))
+    # 存的是 UTC，换成现在的本地偏移，和定时器读到的一样
+    last = before.astimezone(now.tzinfo).replace(tzinfo=None)
+    since = max(min(cursor, minute), last)
     rung = {
         key: _rings(slot, planned)
         for uid, slot in queue.TimeSet.items()
