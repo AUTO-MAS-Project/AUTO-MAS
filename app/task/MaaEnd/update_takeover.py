@@ -239,6 +239,13 @@ def read_new_mxu_logs(root_path: Path, offsets: dict[Path, int]) -> list[str]:
     return lines
 
 
+def is_mxu_installing(root_path: Path, log_offsets: dict[Path, int]) -> bool:
+    """判断本轮 MXU 是否已开始且尚未结束安装，保持接管自己的日志偏移。"""
+    progress = _UpdateProgress()
+    progress.read(read_new_mxu_logs(root_path, log_offsets.copy()))
+    return progress.state == "installing"
+
+
 async def _run_update_session(
     root_path: Path,
     target_version: str | None,

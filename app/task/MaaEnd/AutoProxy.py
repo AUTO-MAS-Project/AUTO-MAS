@@ -116,6 +116,7 @@ from .tools.launcher_start import (
 from .tools.log_bundle import export_failure_logs
 from .tools.log_statistics import parse_maaend_failed_tasks, parse_maaend_statistics
 from .update_takeover import (
+    is_mxu_installing,
     read_new_mxu_logs,
     snapshot_mxu_logs,
     update_maaend_after_stage,
@@ -1474,9 +1475,14 @@ class AutoProxyTask(ScriptAutoProxyBase[MaaEndConfig, MaaEndUserConfig]):
                     if_stream_end=True,
                 )
             if queue_completed and process.returncode is None:
-                # 队列结束不代表成功；先解析结果，再关掉挂起进程，避免更新接管继续等它。
-                logger.warning("MaaEnd 队列已结束但进程未退出，正在中止脚本进程")
-                await self.maaend_process_manager.kill()
+                # 安装已开始时交给首阶段更新接管确认结果；其他挂起仍按原流程中止。
+                if self.mode == self.first_run_mode and await asyncio.to_thread(
+                    is_mxu_installing, self.maaend_root_path, log_offsets
+                ):
+                    logger.info("MaaEnd 队列已结束，等待正在进行的更新安装")
+                else:
+                    logger.warning("MaaEnd 队列已结束但进程未退出，正在中止脚本进程")
+                    await self.maaend_process_manager.kill()
         finally:
             exit_task.cancel()
             result_task.cancel()

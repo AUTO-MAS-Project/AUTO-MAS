@@ -1,5 +1,6 @@
 """协议空间与基质独立控制，以及送货失败对后续任务的阻断。"""
 
+import asyncio
 import importlib
 import json
 import uuid
@@ -460,3 +461,197 @@ async def test_old_plan_routes_each_native_task_and_unbinds_on_delete(monkeypatc
     await plans.commit()
     assert user.Info.SanityMode == "Fixed"
     assert user.Info.AutoEssenceMode == "Fixed"
+
+
+_REAL_SLEEP = asyncio.sleep
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "case",
+    [
+        "ordinary",
+        "install_success",
+        "install_failure",
+        "install_timeout",
+        "install_cancel",
+        "download",
+        "old",
+    ],
+)
+async def test_queue_end_does_not_interrupt_active_mxu_install_beta1(
+    proxy_fixture, monkeypatch, case
+):
+    from app.core import History
+    from app.task.MaaEnd import update_takeover
+    from app.utils import process_platform
+
+    proxy, attempts = proxy_fixture
+    module = importlib.import_module("app.task.MaaEnd.AutoProxy")
+    root = proxy.script_config.Info.Path
+    interface_path = root / "interface.json"
+    interface = json.loads(interface_path.read_text(encoding="utf-8"))
+    interface["version"] = "v3.5.0-beta.3"
+    interface_path.write_text(json.dumps(interface), encoding="utf-8")
+    user = proxy.cur_user_config
+    user.Task.IfProtocolSpace = False
+    user.Task.IfAutoEssence = False
+    user.Notify.Enabled = False
+    user.Notify.IfSendInventory = False
+    user.Notify.IfSendStatistic = False
+    await user.commit()
+    if case == "old":
+        old_log = root / "debug" / "2026-12-08-1.log"
+        old_log.parent.mkdir(exist_ok=True)
+        old_log.write_text(
+            "2026-12-08 05:36:58 INFO [App] 开始安装更新: old.zip\n", encoding="utf-8"
+        )
+    events = []
+    state = {"process": None, "installing": False}
+    loop = asyncio.get_running_loop()
+    install_observed = asyncio.Event()
+
+    def finish_install():
+        assert state["process"].returncode is None
+        if case == "install_success":
+            interface["version"] = "v3.5.0-beta.4"
+            interface_path.write_text(json.dumps(interface), encoding="utf-8")
+            result = "更新安装完成"
+            events.append("install_complete")
+        else:
+            result = "更新安装失败: fixture permission denied"
+            events.append("install_failure")
+        with state["log"].open("a", encoding="utf-8") as log:
+            log.write(f"2026-12-09 05:37:20 INFO [App] {result}\n")
+        state["installing"] = False
+        state["process"].returncode = 0
+        state["process"].stdout.feed_eof()
+
+    def running_mxu(executable):
+        process = state["process"]
+        if process is not None and process.returncode is None:
+            if state["installing"]:
+                events.append("observe_installing")
+                loop.call_soon_threadsafe(install_observed.set)
+                if case not in ("install_timeout", "install_cancel"):
+                    loop.call_soon_threadsafe(finish_install)
+            return [process]
+        return []
+
+    async def interrupted_update_session(**kwargs):
+        events.append("replacement_update")
+        raise update_takeover.MaaEndUpdateError("MXU 日志报告更新失败")
+
+    # Preserve the original test fixture's native configuration injection,
+    # task selection and production logging. Substitute native process and
+    # installer only, and restore actual legacy lifecycle and update path.
+    manager = module.ProcessManager()
+    manager.launched_process = None
+    fixture_launch = manager.open_process
+
+    async def open_process(*args, **kwargs):
+        await fixture_launch(*args, **kwargs)
+        manager.launched_process = SimpleNamespace(
+            returncode=None, stdout=asyncio.StreamReader(), pid=10
+        )
+        state["process"] = manager.launched_process
+        state["installing"] = case.startswith("install_")
+        state["log"] = root / "debug" / f"2026-12-09-{len(attempts)}.log"
+        state["log"].parent.mkdir(exist_ok=True)
+        records = [
+            "2026-12-09 05:36:53 INFO [App] 收到 state-changed，已刷新运行时状态, kind: tasks-completed"
+        ]
+        if state["installing"]:
+            records[:0] = [
+                "2026-12-09 04:59:29 INFO [App] 已保存待安装更新信息: v3.5.0-beta.4",
+                "2026-12-09 05:36:58 INFO [App] 开始安装更新: MaaEnd.zip",
+            ]
+        elif case == "download":
+            records[:0] = ["2026-12-09 04:59:22 INFO [App] 开始下载更新: MaaEnd.zip"]
+        state["log"].write_text("\n".join(records) + "\n", encoding="utf-8")
+        for task in attempts[-1][1]:
+            name = task["taskName"]
+            manager.launched_process.stdout.feed_data(
+                f"任务开始: {name}\n任务完成: {name}\n".encode()
+            )
+
+    async def kill():
+        process = manager.launched_process
+        if process is not None and process.returncode is None:
+            events.append("killed_installing" if state["installing"] else "killed_hung")
+            process.returncode = -1
+            process.stdout.feed_eof()
+
+    manager.open_process = open_process
+    manager.kill.side_effect = kill
+    monkeypatch.setattr(module, "ProcessManager", lambda: manager)
+    monkeypatch.setattr(proxy, "kill_game_process", AsyncMock())
+    monkeypatch.setattr(History, "record", AsyncMock())
+    monkeypatch.setattr(
+        proxy,
+        "_update_after_first_stage",
+        AutoProxyTask._update_after_first_stage.__get__(proxy),
+    )
+    monkeypatch.setattr(
+        proxy, "kill_managed_process", AutoProxyTask.kill_managed_process.__get__(proxy)
+    )
+    monkeypatch.setattr(update_takeover, "_find_executable_processes", running_mxu)
+    monkeypatch.setattr(
+        update_takeover, "_run_update_session", interrupted_update_session
+    )
+    monkeypatch.setattr(
+        process_platform.platform_process, "create_task_job", lambda: None
+    )
+    monkeypatch.setattr(
+        httpx.AsyncClient,
+        "post",
+        AsyncMock(side_effect=AssertionError("no real notifications")),
+    )
+    if case == "install_timeout":
+        monkeypatch.setattr(update_takeover, "_UPDATE_SESSION_TIMEOUT", 0.05)
+
+    async def fast_sleep(delay, result=None):
+        return await _REAL_SLEEP(0 if delay in (1, 3) else delay, result)
+
+    monkeypatch.setattr(module.asyncio, "sleep", fast_sleep)
+
+    if case == "install_cancel":
+        job = asyncio.create_task(proxy.execution.run())
+        try:
+            await asyncio.wait_for(install_observed.wait(), timeout=10)
+        finally:
+            job.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await asyncio.wait_for(job, timeout=5)
+    else:
+        await asyncio.wait_for(proxy.execution.run(), timeout=15)
+
+    assert len(attempts) == 1
+    assert "replacement_update" not in events, events
+    if case in ("install_failure", "install_timeout", "install_cancel"):
+        assert proxy.update_failed
+        (update_log,) = [
+            record
+            for record in proxy.cur_user_item.logs.values()
+            if record.phase == "Update"
+        ]
+        if case == "install_failure":
+            assert events == ["observe_installing", "install_failure"], events
+            assert "MXU 日志报告安装失败" in update_log.status
+            assert proxy.cur_user_item.status == "异常"
+        else:
+            assert events[-1] == "killed_installing", events
+            assert events[:-1] and set(events[:-1]) == {"observe_installing"}, events
+            if case == "install_timeout":
+                assert "等待 MaaEnd 原进程完成安装超时" in update_log.status
+                assert proxy.cur_user_item.status == "异常"
+            else:
+                assert update_log.status == "MaaEnd 更新被中止"
+                assert proxy.stopped_manually
+    else:
+        assert not proxy.update_failed
+        assert proxy.cur_user_item.status == "完成"
+        if case == "install_success":
+            assert events == ["observe_installing", "install_complete"], events
+        else:
+            assert events == ["killed_hung"], events
