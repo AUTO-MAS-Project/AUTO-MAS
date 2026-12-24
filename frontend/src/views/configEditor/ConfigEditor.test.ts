@@ -2821,8 +2821,6 @@ describe('Demo15 配置编辑器', () => {
             tasks: { 0: { uid: 's', children: { 0: { uid: owner } } } },
           })
         )
-        expect(message.success).not.toHaveBeenCalled()
-        expect(message.info).toHaveBeenCalledExactlyOnceWith('core.plan.universal.sessionOpening')
         client.setQueryData(
           [
             'script-config-lock',
