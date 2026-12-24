@@ -38,7 +38,7 @@
     </div>
 
     <Draggable
-      :model-value="filteredRows"
+      :model-value="dragRows ?? filteredRows"
       item-key="uid"
       class="rail-list"
       role="tablist"
@@ -46,6 +46,10 @@
       :disabled="!canReorder"
       :animation="150"
       direction="vertical"
+      handle=".rail-grip"
+      @start="dragRows = filteredRows"
+      @end="dragRows = undefined"
+      @vue:unmounted="dragRows = undefined"
       @update:model-value="saveOrder"
     >
       <template #item="{ element: row }">
@@ -60,6 +64,15 @@
           @keydown.alt.up="moveTarget($event, row.uid, -1)"
           @keydown.alt.down="moveTarget($event, row.uid, 1)"
         >
+          <span
+            v-if="canReorder"
+            class="rail-grip"
+            aria-hidden="true"
+            :title="t('core.comp.dragReorder')"
+            @click.stop
+          >
+            <HolderOutlined />
+          </span>
           <div class="rail-item-top">
             <span class="rail-item-icon" aria-hidden="true">
               <MobileOutlined v-if="row.type.kind === 'emulator'" />
@@ -101,11 +114,12 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, ref, watch } from 'vue'
+import { computed, nextTick, ref, shallowRef, watch } from 'vue'
 import Draggable from 'vuedraggable'
 import { useI18n } from 'vue-i18n'
 import {
   DesktopOutlined,
+  HolderOutlined,
   LoadingOutlined,
   MobileOutlined,
   SearchOutlined,
@@ -145,6 +159,8 @@ watch(showSearch, visible => {
   if (!visible && keyword.value) keyword.value = ''
 })
 
+// 拖动库用起拖时的下标移动条目，松手前保持列表不变，避免刷新后移错目标。
+const dragRows = shallowRef<GameRow[]>()
 const filteredRows = computed(() => [
   ...filterGameTargetRows(props.rows, keyword.value, showSearch.value),
 ])
@@ -164,6 +180,7 @@ function handleSelectChange(value: SelectValue): void {
 
 function saveOrder(rows: GameRow[]): void {
   if (!canReorder.value || rows.length !== props.rows.length) return
+  if (dragRows.value?.some((row, index) => row.uid !== props.rows[index].uid)) return
   const ids = rows.map(row => row.uid)
   const movedUids = new Set(ids)
   if (movedUids.size !== ids.length || !props.rows.every(row => movedUids.has(row.uid))) return
@@ -171,7 +188,7 @@ function saveOrder(rows: GameRow[]): void {
 }
 
 function moveTarget(event: KeyboardEvent, uid: string, offset: number): void {
-  if (!canReorder.value) return
+  if (!canReorder.value || dragRows.value) return
   event.preventDefault()
   const rows = [...props.rows]
   const from = rows.findIndex(row => row.uid === uid)
@@ -268,6 +285,31 @@ function badgeFor(row: GameRow): TargetPriorityBadge | null {
   transition:
     background-color 0.15s ease,
     border-color 0.15s ease;
+}
+
+.rail-item:has(.rail-grip) {
+  position: relative;
+  padding-left: 28px;
+}
+
+.rail-grip {
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: 26px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 16px;
+  color: var(--ant-color-text-tertiary);
+  cursor: grab;
+}
+
+.rail-grip:hover {
+  color: var(--ant-color-primary);
+}
+
+.rail-grip:active {
+  cursor: grabbing;
 }
 
 .rail-item:hover {

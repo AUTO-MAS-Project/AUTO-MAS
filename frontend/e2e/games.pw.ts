@@ -99,8 +99,15 @@ test.describe('@games game targets', () => {
     await expect(charlie.locator('.rail-plugin-tag')).toHaveCount(0)
     await bravo.click()
     await alpha.dragTo(bravo, { targetPosition: { x: 60, y: 45 } })
+    await expect(labels).toHaveText(ids.map(target => target.name))
+    await alpha.locator('.rail-grip').dragTo(bravo, { targetPosition: { x: 60, y: 45 } })
     await expect(labels).toHaveText([ids[1], ids[0], ...ids.slice(2)].map(target => target.name))
     await expect(bravo).toHaveAttribute('aria-selected', 'true')
+    await expect(alphaBadge).toHaveText(alphaTag)
+    await alpha.press('Alt+ArrowDown')
+    const reordered = [ids[1], ids[2], ids[0], ...ids.slice(3)]
+    await expect(labels).toHaveText(reordered.map(target => target.name))
+    await expect(alpha).toBeFocused()
     await expect(alphaBadge).toHaveText(alphaTag)
 
     const search = page.getByRole('textbox', { name: /Filter by name/ })
@@ -109,15 +116,11 @@ test.describe('@games game targets', () => {
     await expect(labels).toHaveText(filteredOrder.map(target => target.name))
     await expect(alpha).not.toHaveAttribute('aria-keyshortcuts', /Alt/)
     await alpha.dragTo(bravo, { targetPosition: { x: 60, y: 45 } })
-    await alpha.press('Alt+ArrowDown')
+    await expect(alpha.locator('.rail-grip')).toHaveCount(0)
+    await alpha.press('Alt+ArrowUp')
     await expect(labels).toHaveText(filteredOrder.map(target => target.name))
     await search.clear()
-    await expect(labels).toHaveText([ids[1], ids[0], ...ids.slice(2)].map(target => target.name))
-    await alpha.press('Alt+ArrowDown')
-    const reordered = [ids[1], ids[2], ids[0], ...ids.slice(3)]
     await expect(labels).toHaveText(reordered.map(target => target.name))
-    await expect(alpha).toBeFocused()
-    await expect(alphaBadge).toHaveText(alphaTag)
 
     updateTagsOnRefresh = true
     await expect(alphaBadge).toHaveText('Alpha label after device refresh')
@@ -125,6 +128,22 @@ test.describe('@games game targets', () => {
     await expect(bravo).toHaveAttribute('aria-selected', 'true')
     await expect(charlie.locator('.rail-single-badge')).toBeVisible()
     await expect(charlie.locator('.rail-plugin-tag')).toHaveCount(0)
+
+    // 拖动中刷新移除了前面的目标，旧下标不能把另一个目标移到末尾。
+    const delta = rail.getByRole('tab', { name: /^Demo Delta/ })
+    const foxtrot = rail.getByRole('tab', { name: /^Demo Foxtrot/ })
+    await delta.locator('.rail-grip').hover()
+    await page.mouse.down()
+    await delta.hover({ position: { x: 50, y: 40 } })
+    const renamedBravo = { ...ids[1], name: 'Demo Bravo refreshed' }
+    targets = [ids[0], renamedBravo, ...ids.slice(3)]
+    await expect(page.getByRole('heading', { name: renamedBravo.name })).toBeVisible()
+    await foxtrot.hover({ position: { x: 60, y: 50 } })
+    await expect(labels.last()).toHaveText(ids[3].name)
+    await page.mouse.up()
+    await expect(labels).toHaveText(
+      [renamedBravo, ids[0], ...ids.slice(3)].map(target => target.name)
+    )
 
     const newTarget = { uid: '46236c77-b64e-4e72-be14-ecaefeb23939', name: 'Demo Golf' }
     targets = [newTarget, ...ids.filter(target => target !== ids[2])]
