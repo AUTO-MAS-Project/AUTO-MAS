@@ -62,7 +62,7 @@ export function clipActions(ctx: TimelineContext, text: RunText, block: BlockVie
     const label = t(`core.timeline.panel.${run.count > 1 ? 'stopQueue' : single}`)
     add('stop', StopOutlined, label, () => void ctx.stop(taskId), true)
   } else if (waitingId !== null) {
-    // 到点来的只是这一次不跑，排好的时间不变；手动点的就是不要了
+    // 到点来的只是这一次不跑，手动点的就是不要了
     const label = t(
       `core.${run.trigger === 'manual' ? 'common.cancel' : 'timeline.panel.skipOnce'}`
     )

@@ -115,7 +115,10 @@ export interface TimelineContext {
    * userIds 为 null = 全部账号，在哪一行跑看托管自己的设置
    */
   start(scriptId: string, userIds: string[] | null): Promise<void>
-  /** 从队列里的这一项往后跑，有人在跑一样先排着；role 为 after 的脚本单独跑不了 */
+  /**
+   * 从队列里的这一项往后跑，有人在跑一样先排着；队列有运行前脚本的，照样先跑它。
+   * role 为 after 的脚本单独跑不了
+   */
   startFrom(itemId: string): Promise<void>
   /**
    * 刚点了开始、还没出现在画面上，这时再点同一个不算；id 是托管或队列里的一项。
@@ -124,7 +127,10 @@ export interface TimelineContext {
   isStarting(id: string, userIds?: string[] | null): boolean
   /** 停一整个任务，只停这一次：后面的不跑，跑完后的动作也不做，触发照旧 */
   stop(taskId: string): Promise<void>
-  /** 在排队的这一次不跑了，用块上的 waitingId；排好的时间不变 */
+  /**
+   * 在排队的这一次不跑了，用块上的 waitingId。按星期的定时不变，循环从现在重新数，
+   * 只跑一次的后端随后删掉
+   */
   dropWaiting(waitingId: string): Promise<void>
   /** 停掉这一行跑着的和排着的 */
   stopLane(laneId: string): Promise<void>

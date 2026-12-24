@@ -14,7 +14,7 @@ export function nextRunAfter(
   if (!planned || cycle.IntervalAnchor !== 'finish') return {}
   if (change.IntervalAnchor === 'start') return { NextRunAtOverride: null }
   if (!change.IntervalMinutes) return {}
-  // 正跑着的不动：跑完后端自己会按新间隔重写，写了反而马上再来一轮、当成用户指定的
+  // 正跑着的不动：跑完后端自己会按新间隔重写
   if (isHeld(Date.parse(planned) / 60_000, now / 60_000)) return {}
   const shift = (change.IntervalMinutes - (cycle.IntervalMinutes ?? 480)) * 60_000
   return {

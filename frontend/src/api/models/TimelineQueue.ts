@@ -11,7 +11,7 @@ export type TimelineQueue = {
      */
     queueId: string;
     /**
-     * 在时间轴上建的；只跑一次的跑完后整条删掉，别处配好的留成手动
+     * 在时间轴上建的；只跑一次的跑完后，单独一块的整条删掉，其余的留成手动
      */
     fromTimeline: boolean;
     /**

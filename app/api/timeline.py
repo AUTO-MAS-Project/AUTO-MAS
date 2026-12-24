@@ -63,7 +63,8 @@ class TimelineScript(BaseModel):
     )
     users: list[TimelineUser] = Field(..., description="账号，按托管里的顺序")
     estimateMinutes: int | None = Field(
-        ..., description="近几次用时的中位数，整分钟，没跑过为空值"
+        ...,
+        description="近几次跑成的用时中位数，折算成启用的账号全跑一遍，整分钟；没跑成过为空值",
     )
 
 
@@ -81,7 +82,8 @@ class TimelineQueueItem(BaseModel):
 class TimelineQueue(BaseModel):
     queueId: str = Field(..., description="队列ID")
     fromTimeline: bool = Field(
-        ..., description="在时间轴上建的；只跑一次的跑完后整条删掉，别处配好的留成手动"
+        ...,
+        description="在时间轴上建的；只跑一次的跑完后，单独一块的整条删掉，其余的留成手动",
     )
     data: QueueConfig = Field(..., description="队列配置")
     timeSets: list[TimelineTimeSet] = Field(..., description="定时，按顺序排列")
@@ -180,7 +182,9 @@ class TimelineSpan(BaseModel):
 
 class TimelinePlace(BaseModel):
     lane: str = Field(..., description="在哪一行")
-    queueItemId: str | None = Field(..., description="队列项 ID，直接跑托管时为空")
+    queueItemId: str | None = Field(
+        ..., description="队列项 ID，直接跑托管、只跑脚本文件时为空"
+    )
 
 
 class TimelineLiveTask(BaseModel):
@@ -191,7 +195,7 @@ class TimelineLiveTask(BaseModel):
         default=None, description="原定几点，排过队的才有，比受理早"
     )
     scriptFile: str | None = Field(
-        ..., description="没有任务、只有运行前脚本的队列，跑的是哪个文件"
+        ..., description="没有任务、只有脚本文件的队列，跑的是哪个文件，运行前的优先"
     )
     places: dict[str, TimelinePlace] = Field(
         ...,
@@ -232,7 +236,9 @@ class TimelineCancelIn(BaseModel):
 
 class TimelinePick(BaseModel):
     id: str = Field(..., description="队列项 ID；不走队列时是托管 ID")
-    users: list[str] = Field(..., description="只跑哪几个账号，空的是全部")
+    users: list[str] = Field(
+        ..., description="只跑哪几个账号，空的照队列项选的；没选过、不走队列的是全部"
+    )
 
 
 class TimelineWaiting(BaseModel):
@@ -262,7 +268,8 @@ class TimelineRunsIn(BaseModel):
 
 class TimelineRunsOut(OutBase):
     runs: list[RunRecord] = Field(
-        default_factory=list, description="这段时间里已经结束的，按先后排列"
+        default_factory=list,
+        description="和这段时间有重叠的，按先后排列；任务还在跑的不算",
     )
 
 
@@ -458,7 +465,7 @@ async def start_timeline(body: TimelineStartIn = Body(...)) -> TimelineStartOut:
 @router.post(
     "/cancel",
     tags=["Action"],
-    summary="在等的这一次不跑了，排好的时间不变",
+    summary="在等的这一次不跑了；按星期的定时不变，循环从现在重新数",
     response_model=OutBase,
     status_code=200,
 )

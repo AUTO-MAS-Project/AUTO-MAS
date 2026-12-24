@@ -67,7 +67,7 @@ export async function startTasks(tasks: TimelineStartIn['tasks']): Promise<strin
   return ensure(response).taskId ?? null
 }
 
-/** 在排队的这一次不跑了；排好的时间不变。 */
+/** 在排队的这一次不跑了；按星期的定时不变，循环从现在重新数，只跑一次的后端随后删掉。 */
 export async function cancelWaiting(waitingId: string): Promise<void> {
   ensure(await ActionService.cancelWaitingApiTimelineCancelPost({ waitingId }))
 }

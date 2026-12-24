@@ -83,7 +83,7 @@ export function useTimelineCommands({ plan, runs, scriptOf, refreshLive }: Comma
     return run(whole ? { uid: queue.id } : { uid: queue.id, children: numbered(rest) })
   }
 
-  /** 在排队的这一次不跑了，排好的时间不变。 */
+  /** 在排队的这一次不跑了。 */
   async function dropWaiting(waitingId: string) {
     try {
       await cancelWaiting(waitingId)

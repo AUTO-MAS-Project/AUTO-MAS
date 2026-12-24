@@ -4,7 +4,7 @@
 /* eslint-disable */
 export type QueueConfig_Cycle = {
     /**
-     * 间隔从上次开跑算起，还是从上次跑完算起；跑完算的由旁听改下次时间
+     * 间隔从上次循环受理算起，还是从上次跑完算起；从跑完算的，怎么开的都算
      */
     IntervalAnchor?: ('start' | 'finish' | null);
     /**
@@ -20,7 +20,7 @@ export type QueueConfig_Cycle = {
      */
     readonly NextRunAt?: (string | null);
     /**
-     * 手动指定的下次循环触发时间；为空时按计时基准和间隔推算
+     * 指定的下次循环触发时间，用户指定的或后端排好的；为空时按计时基准和间隔推算
      */
     NextRunAtOverride?: (string | null);
     /**

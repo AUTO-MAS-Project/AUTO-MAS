@@ -38,13 +38,13 @@ export interface TimelineScript {
   /** 配置类型名，图标和类型标签由它查 */
   type: string
   users: TimelineUser[]
-  /** 默认放哪一行；托管没选设备时为 null */
+  /** 默认放哪一行；要用模拟器却没选哪一台时为 null */
   lane: string | null
   /** 能放的行；选了模拟器的只有那一台 */
   lanes: string[]
   /** 没开「允许并行托管」：和别的同样没开的，不管在哪一行都一个个来 */
   takesTurns: boolean
-  /** 近几次用时的中位数（分钟），没跑过为 null */
+  /** 近几次跑成的用时中位数（分钟），按启用的账号全跑一遍算；没跑成过为 null */
   estimate: number | null
 }
 
@@ -112,11 +112,11 @@ export type StartupMode = 'Never' | 'Always' | 'DailyFirst'
 export interface TimelineLoop {
   every: number
   /**
-   * 间隔从哪算起：start 上次开始，不管跑没跑完，会越攒越多；
+   * 间隔从哪算起：start 上次开始，不管跑没跑完，会越攒越多（占桌面的在排队时又到点，并成一次）；
    * finish 上次跑完，永远不会攒
    */
   anchor: 'start' | 'finish'
-  /** 手动指定的下次；finish 的是后端每次跑完写进来的 */
+  /** 指定的下次；后端也会写：finish 的每次跑完写一次，在排队的先往后推 */
   next: Minute | null
 }
 
@@ -158,7 +158,7 @@ export interface TimelinePlan {
   queues: TimelineQueue[]
 }
 
-/** 接在另一条后面的，后端是临时打开循环让它跑的，也记成 cycle；是不是看队列的 follow。 */
+/** 接在另一条后面的：隔几分钟的也记成 cycle，紧接着的记成 timed；是不是看队列的 follow。 */
 export type RunTrigger = 'manual' | 'startup' | 'timed' | 'cycle'
 
 /** 一轮：一条队列从头跑到尾。夹着脚本文件的在后端是几个任务，后面几段都跟着第一段算。 */
@@ -167,7 +167,7 @@ export interface RoundInfo {
   trigger: RunTrigger
   /** 命中的是哪个定时 */
   slotId: string | null
-  /** 什么时候受理；排过队的是原定时刻 */
+  /** 什么时候受理；还没受理的是原定时刻 */
   occurrence: Minute
   /** 受理了的、排过队的才有：原定几点。只写给人看，推算都用受理时刻 */
   planned?: Minute | null
@@ -263,7 +263,7 @@ export interface LiveItem {
   start: Minute | null
   end: Minute | null
   estimate: number
-  /** 受理时抄下的星期，周一在前；没有就当每天都跑 */
+  /** 这一项现在设的星期，周一在前；没有就当每天都跑 */
   days?: boolean[]
 }
 

@@ -22,7 +22,7 @@ export type TimelineLiveTask = {
      */
     plannedAt?: (string | null);
     /**
-     * 没有任务、只有运行前脚本的队列，跑的是哪个文件
+     * 没有任务、只有脚本文件的队列，跑的是哪个文件，运行前的优先
      */
     scriptFile: (string | null);
     /**

@@ -8,7 +8,7 @@ export type TimelinePlace = {
      */
     lane: string;
     /**
-     * 队列项 ID，直接跑托管时为空
+     * 队列项 ID，直接跑托管、只跑脚本文件时为空
      */
     queueItemId: (string | null);
 };

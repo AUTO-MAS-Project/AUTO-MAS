@@ -1030,7 +1030,7 @@ class HistoryStore:
     async def find_ids(
         self, *, script_name: str, start: datetime, end: datetime
     ) -> list[tuple[UUID, str]]:
-        """一个托管在这段时间里的记录编号和账号名，按时间先后。"""
+        """叫这个名字的托管在这段时间里的记录编号和账号名，按时间先后；同名的分不开。"""
         if not self._initialized:
             raise HistoryStorageError("历史服务尚未初始化")
 

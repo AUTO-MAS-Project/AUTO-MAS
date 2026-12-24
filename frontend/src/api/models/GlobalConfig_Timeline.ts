@@ -5,7 +5,7 @@
 import type { TimelineRow } from './TimelineRow';
 export type GlobalConfig_Timeline = {
     /**
-     * 调度队列是否用时间轴界面；用着时同一个桌面上撞在一起的才排队
+     * 调度队列是否用时间轴界面；用着时，定时和循环撞上同一个桌面的才排队
      */
     Enabled?: (boolean | null);
     /**

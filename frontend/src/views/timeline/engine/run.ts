@@ -5,7 +5,7 @@ import type { Blocker, Round, Step } from './world'
 /**
  * 同一轮里的几块都一样。受理时刻只取到分钟：计划写的是整分，后端每秒扫一次，真受理会晚几秒。
  *
- * 三种触发各自受理，同一刻都到就是几轮，要分得开。
+ * 三种触发可能同一刻各开一轮，要分得开。
  */
 export function roundKey({
   taskId,

@@ -204,7 +204,7 @@ function keptNext({ every, anchor, next }: TimelineLoop, to: TimelineLoop, now: 
   // 从跑完算起的，下次是后端写的，不清掉就还按它来一轮
   if (anchor === 'finish' && to.anchor === 'start') return null
   if (anchor === 'start' || to.every === every) return next
-  // 正跑着的不动：跑完后端自己会按新间隔重写，写了反而当成用户指定的
+  // 正跑着的不动：跑完后端自己会按新间隔重写
   return isHeld(next, now) ? next : Math.max(next + to.every - every, now + 1)
 }
 

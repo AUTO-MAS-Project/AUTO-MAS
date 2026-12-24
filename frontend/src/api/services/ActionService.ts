@@ -430,7 +430,7 @@ export class ActionService {
         });
     }
     /**
-     * 在等的这一次不跑了，排好的时间不变
+     * 在等的这一次不跑了；按星期的定时不变，循环从现在重新数
      * @param requestBody
      * @returns OutBase Successful Response
      * @throws ApiError

@@ -8,7 +8,7 @@ export type TimelinePick = {
      */
     id: string;
     /**
-     * 只跑哪几个账号，空的是全部
+     * 只跑哪几个账号，空的照队列项选的；没选过、不走队列的是全部
      */
     users: Array<string>;
 };

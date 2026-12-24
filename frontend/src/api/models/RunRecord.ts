@@ -6,7 +6,7 @@ import type { RunStatus } from './RunStatus';
 import type { RunUserRecord } from './RunUserRecord';
 export type RunRecord = {
     /**
-     * 记录 ID，就是运行树里这一块的 ID
+     * 记录 ID：托管是运行树里节点的 ID，脚本文件是任务 ID 后面加 /before 或 /after，只有脚本文件的队列就是任务 ID
      */
     recordId: string;
     /**
@@ -18,7 +18,7 @@ export type RunRecord = {
      */
     queueId: (string | null);
     /**
-     * 队列项 ID，直接跑托管时为空
+     * 队列项 ID，直接跑托管的、脚本文件的为空
      */
     queueItemId: (string | null);
     /**
@@ -58,7 +58,7 @@ export type RunRecord = {
      */
     plannedAt?: (string | null);
     /**
-     * 轮到它的时刻，没轮上为空
+     * 轮到它的时刻，跳过的为空
      */
     dueAt: (string | null);
     /**

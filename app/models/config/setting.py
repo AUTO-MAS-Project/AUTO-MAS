@@ -415,7 +415,7 @@ class GlobalConfig(DomainEntry):
     class TimelineFields(ConfigGroup):
         Enabled: bool = Field(
             default=False,
-            description="调度队列是否用时间轴界面；用着时同一个桌面上撞在一起的才排队",
+            description="调度队列是否用时间轴界面；用着时，定时和循环撞上同一个桌面的才排队",
         )
         Collapsed: bool = Field(default=False, description="时间轴是否收起")
         Rows: list[TimelineRow] = Field(

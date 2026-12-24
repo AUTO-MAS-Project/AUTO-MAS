@@ -31,7 +31,7 @@ if TYPE_CHECKING:
 logger = get_logger("起止记录")
 
 type RunStatus = Literal["done", "failed", "stopped", "skipped"]
-# 运行树里的时刻统一存成 +08:00，交出去的换回本机时区
+# 一律按本机时区交出去，库里读回来的也在这里换
 Moment = Annotated[datetime, AfterValidator(datetime.astimezone)]
 
 _STATUSES: dict[str, RunStatus] = {
@@ -58,10 +58,15 @@ class RunUserRecord(BaseModel):
 
 
 class RunRecord(BaseModel):
-    recordId: str = Field(description="记录 ID，就是运行树里这一块的 ID")
+    recordId: str = Field(
+        description="记录 ID：托管是运行树里节点的 ID，脚本文件是任务 ID 后面加 /before 或 /after，"
+        "只有脚本文件的队列就是任务 ID"
+    )
     taskId: str = Field(description="任务 ID")
     queueId: str | None = Field(description="队列 ID，直接跑托管时为空")
-    queueItemId: str | None = Field(description="队列项 ID，直接跑托管时为空")
+    queueItemId: str | None = Field(
+        description="队列项 ID，直接跑托管的、脚本文件的为空"
+    )
     scriptId: str | None = Field(description="托管 ID，脚本文件为空")
     scriptName: str = Field(description="托管名或文件名")
     scriptFile: str | None = Field(description="脚本文件，托管为空")
@@ -75,7 +80,7 @@ class RunRecord(BaseModel):
     plannedAt: Moment | None = Field(
         default=None, description="原定几点，排过队的才有，比受理早"
     )
-    dueAt: Moment | None = Field(description="轮到它的时刻，没轮上为空")
+    dueAt: Moment | None = Field(description="轮到它的时刻，跳过的为空")
     startedAt: Moment | None = Field(description="开跑时刻，没跑起来为空")
     endedAt: Moment = Field(description="结束时刻")
     status: RunStatus = Field(description="结果")
@@ -204,7 +209,7 @@ class _RunRecords:
             due = watched.turns.get(uid, watched.accepted_at)
             span = watched.spans.get(uid, Span())
             place = watched.places[uid]
-            # 停掉整个任务时，正在跑的和没轮到的都停在原来的状态
+            # 停掉整个任务时，正在跑的写成「已取消」，没轮到的停在「等待」、不记
             status = _STATUSES.get(script.info.status, "failed")
             cut = script.info.status in ("等待", "运行")
             if cut:
@@ -324,8 +329,8 @@ class _RunRecords:
     ) -> dict[str, list[str]]:
         """找出这一块写进历史记录的那几条。
 
-        专项直接写历史，不经过这里。同一个托管不会同时跑两份，
-        按托管名、账号名和这一块的起止时间找就不会认错。
+        专项直接写历史，不经过这里。历史里只有名字，按托管名、账号名和这一块的起止时间找；
+        同名的托管同时在跑、账号也同名时会认混。
         """
         if not script.users:
             return {}
@@ -376,7 +381,7 @@ class _RunRecords:
     # ---- 读
 
     async def query(self, *, start: datetime, end: datetime) -> list[RunRecord]:
-        """和这段时间有重叠的记录，按先后排列；还在跑的不算。"""
+        """和这段时间有重叠的记录，按先后排列；任务还没跑完的，里面跑完的几块也不算。"""
         await RunWatch.settled()
         running = set(RunWatch.tasks)
         await self._try_flush()
@@ -433,7 +438,7 @@ class _RunRecords:
                 else [user_id]
             )
         ]
-        # 账号还没开始就结束的，原因只写在整块的日志里。
+        # 账号名下没有日志的（整个托管跳过、还没派发就失败、没轮到它），给整块的日志。
         return "\n".join(filter(None, parts)) or logs.get(_BLOCK, "")
 
     @staticmethod
@@ -451,8 +456,9 @@ class _RunRecords:
         return "\n".join(filter(None, texts))
 
     async def estimated_minutes(self) -> dict[str, int]:
-        """每个托管近 9 次、全部账号都跑成的用时中位数（整分钟，最少 1），不含排队。
+        """每个托管近 9 次的用时中位数（整分钟，最少 1），不含开跑以前的排队。
 
+        有账号没跑成的那次不算；只跑了几个账号的，折算成启用的全跑一遍。
         键是托管 ID；脚本文件的键是路径。
         """
 

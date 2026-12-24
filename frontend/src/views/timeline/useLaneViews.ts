@@ -50,7 +50,7 @@ export function useLaneViews(
     return groups
   })
 
-  /** 有块排着、有托管选了它的行，去掉了后端也会再补上，不给去 */
+  /** 有块排着、有托管选了它的行，不给去 */
   const inUse = computed(
     () =>
       new Set([

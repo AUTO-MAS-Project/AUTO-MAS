@@ -17,7 +17,7 @@ export type TimelineRunsOut = {
      */
     message?: string;
     /**
-     * 这段时间里已经结束的，按先后排列
+     * 和这段时间有重叠的，按先后排列；任务还在跑的不算
      */
     runs?: Array<RunRecord>;
 };

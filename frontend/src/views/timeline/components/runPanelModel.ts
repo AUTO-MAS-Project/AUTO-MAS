@@ -208,7 +208,7 @@ const USER_KEYS: Record<string, string> = {
   跳过: 'skipped',
 }
 
-/** 后端停下一个任务时，账号状态停在原地，通用脚本还会记成异常，得看这一项的结果改口。 */
+/** 停下一个任务时，没轮到的账号停在「等待」，正在跑的有的停在原地、有的记成异常，得看这一项的结果改口。 */
 function userTag(status: string, run: TimelineRun): StateTag | null {
   const over = isOver(run)
   if (over && status === '等待') return { text: phrase('state.notRun'), color: 'default' }

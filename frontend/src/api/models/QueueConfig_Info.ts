@@ -21,7 +21,7 @@ export type QueueConfig_Info = {
      */
     FollowMinutes?: (number | null);
     /**
-     * 接在哪条队列后面；它跑完时把这一条的下次循环排到几分钟后
+     * 接在哪条队列后面；它跑完时打开这一条的循环、排到几分钟后，0 分钟的直接排队等着开
      */
     FollowQueueId?: (string | null);
     /**
@@ -37,7 +37,7 @@ export type QueueConfig_Info = {
      */
     Name?: (string | null);
     /**
-     * 在时间轴上停用时记下原来开着的触发方式，调度不看它
+     * 在时间轴上停用时记下原来开着的触发方式；定时器不看它，有值就不再接在别的队列后面跑
      */
     PausedTriggers?: (Array<'Time' | 'Cycle' | 'Always' | 'DailyFirst'> | null);
     /**

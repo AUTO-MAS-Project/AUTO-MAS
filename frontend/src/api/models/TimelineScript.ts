@@ -33,7 +33,7 @@ export type TimelineScript = {
      */
     users: Array<TimelineUser>;
     /**
-     * 近几次用时的中位数，整分钟，没跑过为空值
+     * 近几次跑成的用时中位数，折算成启用的账号全跑一遍，整分钟；没跑成过为空值
      */
     estimateMinutes: (number | null);
 };
