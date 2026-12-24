@@ -55,8 +55,9 @@ class _RunFollow:
         self._holding: dict[str, asyncio.Task[None]] = {}
         # 头一条跑过的那几串；只跑了后面的，前面那条的下次不用重新数
         self._begun: set[str] = set()
-        # 开跑时的下次，和这里写进去的下次：跑完都重新数；和现在的不一样，就是跑着时用户又改过
-        self._written: dict[str, datetime] = {}
+        # 开跑时的下次，和这一轮里写进去过的下次：跑完都重新数；不在里面的，就是跑着时用户又改过。
+        # 只记最后一个不够：跑着时停用再启用，页面会把停用前的那个原样发回来
+        self._written: dict[str, set[datetime]] = {}
         # 刚改了间隔的，那时写着的下次；接着通知的下次是同一个，就是跟着间隔一起挪的
         self._spaced: dict[str, datetime | None] = {}
 
@@ -86,8 +87,8 @@ class _RunFollow:
         if not _loops_from_finish(queue) or head in self._holding:
             return
         planned = queue.Cycle.NextRunAtOverride
-        if head == queue_id and planned is not None:
-            self._written[head] = planned
+        if head == queue_id:
+            self._written[head] = {planned} if planned is not None else set()
         self._holding[head] = self._spawn(self._hold(head))
 
     def finish(self, queue_id: str, *, cancelled: bool) -> None:
@@ -116,16 +117,15 @@ class _RunFollow:
 
     def _mine(self, queue: QueueConfig) -> bool:
         """下次是推算的、这里写的，或者开跑以前就定下的；跑着时用户又改的不动。"""
-        return queue.Cycle.NextRunAtOverride in (
-            None,
-            self._written.get(str(queue.uid)),
-        )
+        planned = queue.Cycle.NextRunAtOverride
+        return planned is None or planned in self._written.get(str(queue.uid), ())
 
     async def _write(self, queue: QueueConfig, planned: datetime) -> None:
         """调用方已在事务里。"""
         queue.Cycle.NextRunAtOverride = planned
         await queue.commit()
-        self._written[str(queue.uid)] = queue.Cycle.NextRunAtOverride or planned
+        written = self._written.setdefault(str(queue.uid), set())
+        written.add(queue.Cycle.NextRunAtOverride or planned)
 
     @staticmethod
     def _soon(planned: datetime | None) -> bool:
@@ -158,8 +158,9 @@ class _RunFollow:
         key, planned = str(queue.uid), queue.Cycle.NextRunAtOverride
         if planned in (None, before) or not _loops_from_finish(queue):
             return
-        if before in (None, self._written.get(key)) or self._soon(planned):
-            self._written[key] = planned
+        written = self._written.setdefault(key, set())
+        if before is None or before in written or self._soon(planned):
+            written.add(planned)
 
     async def _keep_back(self, queue: QueueConfig) -> None:
         """改了间隔、打开了循环，推算出来的下次可能已经过了；调用方已在事务里。
@@ -196,6 +197,7 @@ class _RunFollow:
                 return
             if _loops_from_finish(queue) and self._mine(queue):
                 interval = timedelta(minutes=queue.Cycle.IntervalMinutes)
+                self._written.pop(queue_id, None)
                 await self._write(queue, ended + interval)
 
     async def _after(self, queue_id: str, ended: datetime) -> None:

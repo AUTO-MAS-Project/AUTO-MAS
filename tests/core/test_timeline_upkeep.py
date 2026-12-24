@@ -1151,6 +1151,30 @@ async def test_loop_disabled_while_running_still_counts_from_the_end(board):
     assert _near(queue.Cycle.NextRunAt, 3)
 
 
+@pytest.mark.parametrize("minutes", [3, 480])
+async def test_loop_paused_and_enabled_while_running_waits_for_the_end(
+    board, monkeypatch, minutes
+):
+    """跑着时停用、快到下次了才启用：页面把停用前的下次原样发回来，也不叠着再跑一轮。"""
+    uid, queue = await board.queue(
+        Info={"CycleEnabled": True},
+        Cycle={"IntervalMinutes": minutes, "IntervalAnchor": "finish"},
+    )
+    monkeypatch.setattr(run_follow, "_AHEAD", timedelta(seconds=2))
+    task = await board.manager.start(TaskMode.AUTO_PROXY, {0: {"uid": str(uid)}})
+    queue.Cycle.NextRunAtOverride = None
+    queue.Cycle.LastRunAt = datetime.now().astimezone() - timedelta(minutes=minutes)
+    await queue.commit()
+    await board.until(lambda: queue.Cycle.NextRunAtOverride is not None)
+    await _pause(uid)
+    monkeypatch.setattr(run_follow, "_AHEAD", timedelta(minutes=10))
+    before = queue.Cycle.NextRunAtOverride
+    await _enable(uid, queue)
+    assert before < queue.Cycle.NextRunAt and _near(queue.Cycle.NextRunAt, 10)
+    await board.end(board.manager.task_handler[task])
+    await board.until(lambda: _near(queue.Cycle.NextRunAt, minutes))
+
+
 @pytest.mark.parametrize("anchor", ["start", "finish"])
 async def test_enabling_after_the_next_has_passed_does_not_run_at_once(board, anchor):
     uid, queue = await board.queue(
