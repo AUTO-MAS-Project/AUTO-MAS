@@ -1,13 +1,13 @@
 import { Service } from '@/api'
-import { analyticsCountBucket, beginAnalyticsOperation } from '@/host/telemetry/analytics'
+import {
+  analyticsCountBucket,
+  beginAnalyticsOperation,
+  rememberAnalyticsValue,
+} from '@/host/telemetry/analytics'
 import type { AnalyticsEventProps, AnalyticsQueueKind } from '@/host/telemetry/analyticsTypes'
 
 // 只复用已读取的配置，在有界本机内存中关联类别，不为统计额外查询。
 const queueKinds = new Map<string, AnalyticsQueueKind>()
-function remember<T>(cache: Map<string, T>, id: string, value: T): void {
-  if (!cache.has(id) && cache.size >= 128) cache.delete(cache.keys().next().value!)
-  cache.set(id, value)
-}
 const queueKind = (cycle: unknown): AnalyticsQueueKind =>
   typeof cycle === 'boolean' ? (cycle ? 'cycle' : 'normal') : 'unknown'
 async function manage<T extends { code?: number }>(
@@ -61,7 +61,7 @@ export const queueApi = {
     const response = await Service.getQueuesApiQueueGetPost(params)
     if (response.code === 200) {
       for (const [id, data] of Object.entries(response.data))
-        remember(queueKinds, id, queueKind(data.Info?.CycleEnabled))
+        rememberAnalyticsValue(queueKinds, id, queueKind(data.Info?.CycleEnabled))
     }
     return response
   },
@@ -77,7 +77,11 @@ export const queueApi = {
       result => Boolean(result.queueId)
     )
     if (response.code === 200 && response.queueId)
-      remember(queueKinds, response.queueId, queueKind(response.data.Info?.CycleEnabled))
+      rememberAnalyticsValue(
+        queueKinds,
+        response.queueId,
+        queueKind(response.data.Info?.CycleEnabled)
+      )
     return response
   },
   async deleteQueue(params: Parameters<typeof Service.deleteQueueApiQueueDeletePost>[0]) {
@@ -92,7 +96,7 @@ export const queueApi = {
     const request = async () => {
       const response = await Service.updateQueueApiQueueUpdatePost(params)
       if (response.code === 200 && typeof info?.CycleEnabled === 'boolean')
-        remember(queueKinds, params.queueId, queueKind(info.CycleEnabled))
+        rememberAnalyticsValue(queueKinds, params.queueId, queueKind(info.CycleEnabled))
       return response
     }
     if (params.data.Cycle)

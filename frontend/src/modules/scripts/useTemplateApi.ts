@@ -30,12 +30,10 @@ const emptyPage = (query: TemplateQuery): TemplatePage => ({
 })
 
 export function useTemplateApi() {
-  const loading = ref(false)
   const error = ref<string | null>(null)
 
   // 拉取配置中心已审核发布的通用脚本配置；搜索与翻页都在服务端完成
   const getShareTemplates = async (query: TemplateQuery): Promise<TemplatePage> => {
-    loading.value = true
     error.value = null
 
     try {
@@ -61,8 +59,6 @@ export function useTemplateApi() {
     } catch (err) {
       error.value = err instanceof Error ? err.message : '获取模板列表失败'
       return emptyPage(query)
-    } finally {
-      loading.value = false
     }
   }
 
@@ -71,7 +67,6 @@ export function useTemplateApi() {
     scriptId: string,
     template: ShareTemplateItem
   ): Promise<boolean> => {
-    loading.value = true
     error.value = null
 
     try {
@@ -100,13 +95,10 @@ export function useTemplateApi() {
       error.value = errorMsg
       message.error(errorMsg)
       return false
-    } finally {
-      loading.value = false
     }
   }
 
   return {
-    loading,
     error,
     getShareTemplates,
     importScriptFromTemplate,

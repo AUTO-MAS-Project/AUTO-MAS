@@ -17,13 +17,3 @@ export function getApiErrorMessage(error: unknown, fallback: string): string {
   if (typeof error === 'string' && error.trim()) return error
   return fallback
 }
-
-/** 创建账号等流程需要区分业务冲突；没有业务码时保留实际 HTTP 状态。 */
-export function getApiErrorCode(error: unknown): number | null {
-  if (!(error instanceof ApiError)) return null
-  const body: unknown = error.body
-  if (body && typeof body === 'object' && 'code' in body && typeof body.code === 'number') {
-    return body.code
-  }
-  return error.status
-}

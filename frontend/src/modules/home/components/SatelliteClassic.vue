@@ -23,17 +23,10 @@
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useTheme } from '@/host/appearance/useTheme'
-import { useScriptApi } from '@/host/scripts/useScriptApi'
-import { fetchPluginScriptTypes } from '@/host/plugins/usePluginScriptTypes'
-import {
-  buildOrbitModules,
-  centerIconUrl,
-  orbitKeysByScriptId,
-} from '@/modules/home/satellite-config'
-import { useSatelliteStatus } from '@/modules/home/useSatelliteStatus'
+import { centerIconUrl } from '@/modules/home/satellite-config'
+import { useSatelliteData } from '../satellite/useSatelliteData'
 import { requestUpdateCheck } from '@/host/update/useUpdateChecker'
 import { usePerformanceStore } from '@/host/appearance/performance'
-import { connectionState, onConnected } from '@/host/websocket/connection'
 import { createCenterPokeCounter } from '../satellite/centerPoke'
 import { useSatelliteViewport } from '../satellite/useSatelliteViewport'
 import { createAnimationFrameScheduler } from '../satellite/frameScheduler'
@@ -46,14 +39,13 @@ const MAX_STAR_BURSTS = 12
 const { t } = useI18n()
 const logger = window.electronAPI.getLogger('卫星动画')
 const { isDark } = useTheme()
-const { getScripts } = useScriptApi()
 const performanceStore = usePerformanceStore()
 // 卫星提示来自配置与持久化历史查询，由组件已有轮询刷新
 const {
   statuses: satelliteStatuses,
-  setScriptKeys: setSatelliteScriptKeys,
+  loadVisibleModules,
   refresh: refreshSatelliteStatuses,
-} = useSatelliteStatus()
+} = useSatelliteData(t, logger)
 
 const container = ref<HTMLDivElement | null>(null)
 const loading = ref(true)
@@ -67,12 +59,8 @@ const effectsPaused = computed(
 let scene: SatelliteScene | null = null
 let pendingScene: SatelliteScene | null = null
 let isUnmounted = false
-let disposeBackendReadyListener: (() => void) | null = null
-const { suspended, observe, startStatusPolling, stopStatusPolling } = useSatelliteViewport(
-  container,
-  handleResize,
-  refreshSatelliteStatuses
-)
+const { suspended, observe, startStatusPolling, stopStatusPolling, waitBackendReady } =
+  useSatelliteViewport(container, handleResize, refreshSatelliteStatuses)
 const frameScheduler = createAnimationFrameScheduler(requestAnimationFrame, cancelAnimationFrame)
 const centerPoke = createCenterPokeCounter()
 const activeStarBursts: HTMLSpanElement[] = []
@@ -171,9 +159,7 @@ onMounted(async () => {
 
 onUnmounted(() => {
   isUnmounted = true
-  disposeBackendReadyListener?.()
   frameScheduler.cancel()
-  stopStatusPolling()
   disposeStarBursts()
   pendingScene?.dispose()
   pendingScene = null
@@ -183,33 +169,9 @@ onUnmounted(() => {
 
 // ==================== 场景 ====================
 
-// 后端未就绪（主 WS 未 open）时不发请求：启动遮罩期间立即初始化会把脚本列表与
-// 配置查询打向尚未监听的端口，请求直接以 "Network Error" 弹错，卫星也会整场不渲染。
-function waitBackendReady(): Promise<void> {
-  if (connectionState().value === 'open') return Promise.resolve()
-  return new Promise(resolve => {
-    disposeBackendReadyListener = onConnected(() => {
-      disposeBackendReadyListener = null
-      resolve()
-    })
-  })
-}
-
 async function initScene(): Promise<void> {
-  let userScripts: Awaited<ReturnType<typeof getScripts>> = []
-  let declarations: Awaited<ReturnType<typeof fetchPluginScriptTypes>> | undefined
-  try {
-    ;[userScripts, declarations] = await Promise.all([getScripts(), fetchPluginScriptTypes()])
-  } catch (err) {
-    logger.warn(`获取脚本列表失败，按空集合处理: ${String(err)}`)
-  }
+  const modules = await loadVisibleModules(() => !!container.value && !isUnmounted)
   if (!container.value || isUnmounted) return
-
-  const modules = buildOrbitModules(userScripts, declarations?.byScriptKey.values() ?? [], t)
-  setSatelliteScriptKeys(orbitKeysByScriptId(modules))
-  if (modules.length === 0) {
-    logger.info('没有可显示的卫星模块，仅渲染中心图标和轨道')
-  }
 
   const created = new SatelliteScene(container.value, {
     lowPerformance: performanceStore.lowPerformanceMode,

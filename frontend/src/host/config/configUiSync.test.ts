@@ -149,4 +149,26 @@ describe('configuration snapshot synchronization', () => {
     await vi.advanceTimersByTimeAsync(0)
     expect(request).toHaveBeenCalledTimes(2)
   })
+
+  it('回读期间已命中的变更不会被后来的无关通知覆盖，完成后只补读一次', async () => {
+    const { observer, request } = watchSnapshot('settings', 'known')
+    await observer.refetch()
+    let release!: () => void
+    request.mockImplementationOnce(
+      () =>
+        new Promise(resolve => {
+          release = () => resolve({ uiSources: ['different'] })
+        })
+    )
+    const loading = observer.refetch()
+    for (const uid of ['other', 'known', 'unrelated']) {
+      socket.push?.({ data: { nodeUids: [uid] } })
+      await vi.advanceTimersByTimeAsync(25)
+    }
+    expect(request).toHaveBeenCalledTimes(2)
+    release()
+    await loading
+    await vi.advanceTimersByTimeAsync(0)
+    expect(request).toHaveBeenCalledTimes(3)
+  })
 })

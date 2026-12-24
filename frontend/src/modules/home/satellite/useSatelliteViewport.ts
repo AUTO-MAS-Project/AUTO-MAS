@@ -1,3 +1,4 @@
+import { connectionState, onConnected } from '@/host/websocket/connection'
 import { computed, onUnmounted, ref, type Ref } from 'vue'
 import { usePerformanceStore } from '@/host/appearance/performance'
 
@@ -14,6 +15,22 @@ export function useSatelliteViewport(
     inViewport.value = entries[entries.length - 1].isIntersecting
   })
   const size = new ResizeObserver(handleResize)
+
+  // 启动和恢复可见可能同时等待主连接。只订阅一次，收到首个 open 即释放。
+  let ready: Promise<void> | undefined
+  let stopWaiting: (() => void) | undefined
+  function waitBackendReady(): Promise<void> {
+    if (connectionState().value === 'open') return Promise.resolve()
+    ready ??= new Promise<void>(resolve => {
+      stopWaiting = onConnected(() => {
+        stopWaiting?.()
+        stopWaiting = undefined
+        ready = undefined
+        resolve()
+      })
+    })
+    return ready
+  }
 
   // 配置和持久化历史不通过 task.* 推送。可见时立即同步一次，再每十秒刷新。
   let timer: ReturnType<typeof setInterval> | null = null
@@ -35,9 +52,11 @@ export function useSatelliteViewport(
     window.addEventListener('resize', handleResize)
   }
   onUnmounted(() => {
+    stopWaiting?.()
+    stopStatusPolling()
     visibility.disconnect()
     size.disconnect()
     window.removeEventListener('resize', handleResize)
   })
-  return { suspended, observe, startStatusPolling, stopStatusPolling }
+  return { suspended, observe, startStatusPolling, stopStatusPolling, waitBackendReady }
 }

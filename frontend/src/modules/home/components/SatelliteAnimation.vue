@@ -33,19 +33,11 @@
 import { Color } from 'three'
 import { computed, nextTick, onMounted, onUnmounted, ref, shallowRef, watch } from 'vue'
 import { useTheme } from '@/host/appearance/useTheme'
-import { useScriptApi } from '@/host/scripts/useScriptApi'
-import { fetchPluginScriptTypes } from '@/host/plugins/usePluginScriptTypes'
 import { translate as t } from '@/host/i18n'
-import {
-  buildOrbitModules,
-  centerIconUrl,
-  orbitKeysByScriptId,
-  type OrbitModule,
-} from '@/modules/home/satellite-config'
-import { useSatelliteStatus } from '@/modules/home/useSatelliteStatus'
+import { centerIconUrl, type OrbitModule } from '@/modules/home/satellite-config'
+import { useSatelliteData } from '../satellite/useSatelliteData'
 import { requestUpdateCheck } from '@/host/update/useUpdateChecker'
 import { usePerformanceStore } from '@/host/appearance/performance'
-import { connectionState, onConnected } from '@/host/websocket/connection'
 import { consumeFirstVisit } from '../satellite/eggs'
 import type { FloatTextVariant } from '../satellite/floatText'
 import { useSatelliteViewport } from '../satellite/useSatelliteViewport'
@@ -62,14 +54,13 @@ import SatelliteEffectsPausedChip from '../satellite/SatelliteEffectsPausedChip.
 
 const logger = window.electronAPI.getLogger('卫星动画')
 const { isDark, antdTheme } = useTheme()
-const { getScripts } = useScriptApi()
 const performanceStore = usePerformanceStore()
 // 卫星提示来自配置与持久化历史查询，由组件已有轮询刷新
 const {
   statuses: satelliteStatuses,
-  setScriptKeys: setSatelliteScriptKeys,
+  loadVisibleModules,
   refresh: refreshSatelliteStatuses,
-} = useSatelliteStatus()
+} = useSatelliteData(t, logger)
 
 const container = ref<HTMLDivElement | null>(null)
 const hoverLabel = ref<InstanceType<typeof SatelliteHoverLabel> | null>(null)
@@ -93,13 +84,9 @@ const centerGlowMode = computed<CenterGlowMode>(() =>
   updateAvailable.value ? 'rainbow' : new Color(antdTheme.value.token.colorPrimary).getHex()
 )
 let isUnmounted = false
-let disposeBackendReadyListener: (() => void) | null = null
 let lastFrameAt: number | null = null
-const { suspended, observe, startStatusPolling, stopStatusPolling } = useSatelliteViewport(
-  container,
-  handleResize,
-  refreshSatelliteStatuses
-)
+const { suspended, observe, startStatusPolling, stopStatusPolling, waitBackendReady } =
+  useSatelliteViewport(container, handleResize, refreshSatelliteStatuses)
 const frameScheduler = createAnimationFrameScheduler(requestAnimationFrame, cancelAnimationFrame)
 /** 低性能模式下只放这张静态图，没有实时场景 */
 const {
@@ -260,44 +247,12 @@ onMounted(async () => {
 
 onUnmounted(() => {
   isUnmounted = true
-  disposeBackendReadyListener?.()
   window.removeEventListener('keydown', eggs.handleKeydown)
-  stopStatusPolling()
   clearStill()
   teardownLive()
 })
 
 // ==================== 场景 ====================
-
-// 后端未就绪（主 WS 未 open）时不发请求：启动遮罩期间立即初始化会把脚本列表与
-// 配置查询打向尚未监听的端口，请求直接以 "Network Error" 弹错，卫星也会整场不渲染。
-function waitBackendReady(): Promise<void> {
-  if (connectionState().value === 'open') return Promise.resolve()
-  return new Promise(resolve => {
-    disposeBackendReadyListener = onConnected(() => {
-      disposeBackendReadyListener = null
-      resolve()
-    })
-  })
-}
-
-/** 插件声明决定显示哪些游戏，托管实例用于汇总游戏运行状态。 */
-async function loadVisibleModules(): Promise<OrbitModule[]> {
-  let userScripts: Awaited<ReturnType<typeof getScripts>> = []
-  let declarations: Awaited<ReturnType<typeof fetchPluginScriptTypes>> | undefined
-  try {
-    ;[userScripts, declarations] = await Promise.all([getScripts(), fetchPluginScriptTypes()])
-  } catch (err) {
-    logger.warn(`获取脚本列表失败，按空集合处理: ${String(err)}`)
-  }
-
-  const modules = buildOrbitModules(userScripts, declarations?.byScriptKey.values() ?? [], t)
-  setSatelliteScriptKeys(orbitKeysByScriptId(modules))
-  if (modules.length === 0) {
-    logger.info('没有可显示的卫星模块，仅渲染中心图标和轨道')
-  }
-  return modules
-}
 
 /** 按当前性能模式摆出实时场景或静态图 */
 async function applyMode(): Promise<void> {

@@ -11,7 +11,8 @@ import { toScriptListItem, type ScriptListItem } from './scriptListModel'
 const logger = window.electronAPI.getLogger('脚本列表')
 
 export function useScriptList() {
-  const { getScripts, loading, error: requestError } = useScriptApi()
+  const { getScripts, error: requestError } = useScriptApi()
+  const loading = ref(false)
   const error = ref<string | null>(null)
   const scripts = ref<ScriptListItem[]>([])
   const loadedOnce = ref(false)
@@ -26,12 +27,7 @@ export function useScriptList() {
     try {
       // 列表页呈现失败原因与重试，避免请求层再弹同一错误。
       const [scripts, plugins] = await Promise.all([
-        getScripts(false, {
-          showError: false,
-          read: response => {
-            read?.(response)
-          },
-        }),
+        getScripts({ showError: false, read }),
         fetchPluginScriptTypes(read),
       ])
       error.value = requestError.value

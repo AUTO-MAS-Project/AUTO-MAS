@@ -128,11 +128,15 @@ export function analyticsScriptType(type: unknown): AnalyticsScriptType {
     : 'unknown'
 }
 
+// 四类本机关联各自保留最多 128 项，更新已有记录不改变淘汰顺序。
+export function rememberAnalyticsValue<T>(cache: Map<string, T>, id: string, value: T): void {
+  if (!cache.has(id) && cache.size >= 128) cache.delete(cache.keys().next().value!)
+  cache.set(id, value)
+}
+
 /** ID 仅在当前 renderer 的有界内存中关联内置类型，从不放进事件。 */
 export function rememberAnalyticsScriptType(id: string, type: unknown): void {
-  if (!scriptTypeCache.has(id) && scriptTypeCache.size >= 128)
-    scriptTypeCache.delete(scriptTypeCache.keys().next().value!)
-  scriptTypeCache.set(id, analyticsScriptType(type))
+  rememberAnalyticsValue(scriptTypeCache, id, analyticsScriptType(type))
 }
 
 export function getAnalyticsScriptType(id: string): AnalyticsScriptType {

@@ -40,10 +40,11 @@ export { getApiErrorMessage as apiErrorMessage } from '@/host/api/apiError'
 import { getApiErrorMessage as apiErrorMessage } from '@/host/api/apiError'
 
 /** 统一检查后端响应信封。 */
-export const responseError = (response: ResponseWithCode, fallback: string): Error | null =>
-  /* 把非成功业务响应转换为错误，成功响应返回空值供调用方继续读取数据。 */ response.code === 200
-    ? null
-    : new ApiResponseError(response.message || fallback, response.fieldErrors, response.code)
+export function assertApiSuccess(response: ResponseWithCode, fallback = ''): void {
+  if (response.code !== 200) {
+    throw new ApiResponseError(response.message || fallback, response.fieldErrors, response.code)
+  }
+}
 
 /** 生成客户端请求统一校验结果，失败时保留安全的后端原因。 */
 export const requestApi = async <T extends ResponseWithCode>(
@@ -53,8 +54,7 @@ export const requestApi = async <T extends ResponseWithCode>(
   // 执行生成客户端请求并统一检查业务结果，将请求或业务异常转换为可展示的错误消息。
   try {
     const response = await request()
-    const error = responseError(response, fallback)
-    if (error) throw error
+    assertApiSuccess(response, fallback)
     return response
   } catch (error) {
     if (error instanceof ApiResponseError) throw error
