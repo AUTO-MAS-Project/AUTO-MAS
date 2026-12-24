@@ -439,7 +439,7 @@ class _MainTimer:
         """
 
         from app.core import TaskManager
-        from app.core.task_manager import CycleScheduleChanged
+        from app.core.task_manager import CycleRunPending, CycleScheduleChanged
 
         if (
             os.getenv("AUTO_MAS_BACKEND_REPO")
@@ -518,6 +518,9 @@ class _MainTimer:
                         )
                     except TaskAdmissionClosed:
                         return
+                    except CycleRunPending:
+                        # 上一轮尚未结束，保留到期时刻，结束后再正常受理一次。
+                        continue
                     except CycleScheduleChanged:
                         # 用户已把本次运行改到未来：不派发旧判定，保留新排期。
                         logger.debug(f"循环排期已改到未来，跳过本次派发：{uid}")

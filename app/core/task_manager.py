@@ -103,6 +103,10 @@ class CycleScheduleChanged(RuntimeError):
     """扫描判到期后、受理前循环排期已被改到未来；本次不派发，按新排期等待。"""
 
 
+class CycleRunPending(RuntimeError):
+    """同队列上一轮循环仍在运行或等待资源，本次扫描不重复受理。"""
+
+
 class _TaskManager:
     task_ended: Signal = Signal()
     # 宿主确认完全空闲时补发的一次通知：一是「停止全部」屏障解除后，二是创建窗口
@@ -245,6 +249,21 @@ class _TaskManager:
                 queue = Config.QueueConfig.get(queue_id) if queue_id else None
                 if queue_id and queue is None:
                     raise ValueError(f"队列不存在：{queue_id}")
+                if queue is not None and trigger == TaskTriggerReason.CYCLE:
+                    # 扫描到受理之间用户可能已把本次运行改到未来：与配置写入共用
+                    # 执行入口，在受理事务内复核仍到期，不派发旧判定、也不清掉新时间。
+                    next_cycle = queue.Cycle.NextRunAt
+                    if not queue.Info.CycleEnabled or (
+                        next_cycle is not None
+                        and next_cycle > datetime.now().astimezone()
+                    ):
+                        raise CycleScheduleChanged()
+                    if any(
+                        pending.target_id == str(queue_id)
+                        and pending.task_info.info.trigger == TaskTriggerReason.CYCLE
+                        for pending in self._running.values()
+                    ):
+                        raise CycleRunPending()
                 # 空选择原本表示全选；临时请求在正式受理前重新核对已选范围，
                 # 不能生成空运行或默默运行队列的一部分。普通定时/循环队列语义不变。
                 day = original_day or current_schedule_day()
@@ -287,15 +306,6 @@ class _TaskManager:
                 info._background_task_id = background_task_id
                 await info.activate()
                 run = ScriptExpander(info, self)
-                if queue is not None and info.info.trigger == TaskTriggerReason.CYCLE:
-                    # 扫描到受理之间用户可能已把本次运行改到未来：与配置写入共用
-                    # 执行入口，在受理事务内复核仍到期，不派发旧判定、也不清掉新时间。
-                    next_cycle = queue.Cycle.NextRunAt
-                    if not queue.Info.CycleEnabled or (
-                        next_cycle is not None
-                        and next_cycle > datetime.now().astimezone()
-                    ):
-                        raise CycleScheduleChanged()
                 if (
                     queue is not None
                     and queue.Info.AfterAccomplish == PowerSignal.RESTART_SELF
