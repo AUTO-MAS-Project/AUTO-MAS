@@ -80,6 +80,16 @@ it('拖起来以后浏览器不再滚列表，没拖的照样能滚', () => {
   expect(touchMove()).toBe(false)
 })
 
+it('手指按久了不让系统出菜单，不然这次按下会被收走；鼠标右键照旧', () => {
+  const finger = setup()
+  expect(finger.send('contextmenu', 500, 0).defaultPrevented).toBe(true)
+  finger.send('pointermove', 900, 30)
+  finger.send('pointerup', 1000, 30)
+  expect(finger.calls).toEqual(['start', 'move', 'drop'])
+  expect(finger.send('contextmenu', 1100, 0).defaultPrevented).toBe(false)
+  expect(setup({ pointerType: 'mouse' }).send('contextmenu', 500, 0).defaultPrevented).toBe(false)
+})
+
 it('只认第一根手指', () => {
   const { calls, send } = setup()
   send('pointermove', 300, 30)

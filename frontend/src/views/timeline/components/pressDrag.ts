@@ -81,9 +81,14 @@ export function press(event: PointerEvent, actions: Press) {
   const onTouch = (touch: Event) => {
     if (phase === 'dragging' && touch.cancelable) touch.preventDefault()
   }
+  // 手指按久了，安卓要出系统的菜单，会把这次按下收走，就拖不起来了
+  const onMenu = (menu: Event) => {
+    if (event.pointerType === 'touch') menu.preventDefault()
+  }
   const finish = (ok: boolean, up?: PointerEvent) => {
     clearInterval(timer)
     target?.removeEventListener('touchmove', onTouch)
+    window.removeEventListener('contextmenu', onMenu)
     window.removeEventListener('pointermove', onMove)
     window.removeEventListener('pointerup', onUp)
     window.removeEventListener('pointercancel', onCancel)
@@ -98,6 +103,7 @@ export function press(event: PointerEvent, actions: Press) {
   const onUp = (up: PointerEvent) => up.isPrimary && finish(true, up)
   const onCancel = (cancel: PointerEvent) => cancel.isPrimary && finish(false)
   target?.addEventListener('touchmove', onTouch, { passive: false })
+  window.addEventListener('contextmenu', onMenu)
   window.addEventListener('pointermove', onMove)
   window.addEventListener('pointerup', onUp)
   window.addEventListener('pointercancel', onCancel)

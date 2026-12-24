@@ -68,7 +68,6 @@
                 v-if="row.users.length > 1"
                 type="button"
                 :aria-expanded="opened.has(row.key)"
-                @pointerdown.stop
                 @click.stop="toggleOpen(row.key)"
               >
                 {{ t('core.scheduler.scope.accounts', { count: row.users.length }) }}
