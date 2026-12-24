@@ -20,7 +20,6 @@ import shutil
 import sys
 import time
 import uuid
-from contextlib import suppress
 from datetime import datetime
 from pathlib import Path
 from typing import Literal, Optional, Protocol
@@ -76,55 +75,16 @@ from app.utils.common.process.manager import (
 )
 
 from .launch import launch_script, stop_previous_script
+from .log_locator import LogLocator
 from .log_protocol import parse_marker
 
 logger = get_logger("通用脚本自动代理")
-
-_PREFIX_SENTINEL = "******"
 
 # 进程启动宽限期（秒）：首次日志回调触发时可能处于「启动器拉起工作进程的延迟」
 # 或「残留进程收尾日志」窗口，宽限期内不据此判定任务结束，等进程被观测到。
 # 取值依据：LogMonitor 轮询周期 1s，叠加启动器拉起工作进程的常见延迟与多次
 # 重试留出的缓冲，取 90s 作为上限（从 log_start_time 起算，每次重试重置）。
 _PROCESS_START_GRACE_SECONDS = 90
-
-_STRPTIME_DIRECTIVES: dict[str, str] = {
-    "%Y": r"\d{4}",
-    "%y": r"\d{2}",
-    "%m": r"\d{1,2}",
-    "%d": r"\d{1,2}",
-    "%H": r"\d{1,2}",
-    "%I": r"\d{1,2}",
-    "%M": r"\d{1,2}",
-    "%S": r"\d{1,2}",
-    "%f": r"\d+",
-    "%j": r"\d{1,3}",
-    "%U": r"\d{1,2}",
-    "%W": r"\d{1,2}",
-    "%w": r"\d",
-    "%A": r"\w+",
-    "%a": r"\w+",
-    "%B": r"\w+",
-    "%b": r"\w+",
-    "%p": r"[APap][Mm]",
-    "%%": r"%",
-}
-
-
-def _format_to_prefix_regex(fmt: str) -> re.Pattern[str]:
-    """strptime format（不含 ****** 哨兵）→ 前缀匹配正则。"""
-    parts: list[str] = []
-    i = 0
-    while i < len(fmt):
-        if fmt[i] == "%" and i + 1 < len(fmt):
-            d = fmt[i : i + 2]
-            if d in _STRPTIME_DIRECTIVES:
-                parts.append(_STRPTIME_DIRECTIVES[d])
-                i += 2
-                continue
-        parts.append(re.escape(fmt[i]))
-        i += 1
-    return re.compile("^" + "".join(parts))  # 不加 $ → re.match 做前缀匹配
 
 
 class _Replay(Protocol):
@@ -318,24 +278,12 @@ class AutoProxyTask(ScriptAutoProxyBase[GeneralConfig, GeneralUserConfig]):
         if script_log_path is None:
             raise ValueError("LogPath未配置，请检查路径设置")
         self.script_log_path = script_log_path
-        self.log_format = self.script_config.Script.LogPathFormat
-        self.log_use_prefix = bool(self.log_format) and self.log_format.endswith(
-            _PREFIX_SENTINEL
-        )
-        if self.log_use_prefix:
-            prefix_re = _format_to_prefix_regex(
-                self.log_format[: -len(_PREFIX_SENTINEL)]
+        fmt = self.script_config.Script.LogPathFormat
+        self.locator = LogLocator(script_log_path, fmt)
+        if self.locator.prefix and not self.locator.prefix.match(script_log_path.stem):
+            logger.warning(
+                f"LogPathFormat 与 LogPath 不匹配: {fmt} vs {script_log_path}"
             )
-            if not prefix_re.match(self.script_log_path.stem):
-                logger.warning(
-                    f"LogPathFormat 与 LogPath 不匹配: {self.log_format} vs {self.script_log_path}"
-                )
-        elif self.log_format:
-            with suppress(ValueError):
-                datetime.strptime(self.script_log_path.stem, self.log_format)
-                self.log_format = f"{self.log_format}{self.script_log_path.suffix}"
-        else:
-            self.log_format = self.script_log_path.name
 
         self.game_path = client_executable_path(self.script_config)
         self.game_url = self.script_config.Game.URL
@@ -546,46 +494,22 @@ class AutoProxyTask(ScriptAutoProxyBase[GeneralConfig, GeneralUserConfig]):
             self._attempt_started = True
             # 等待日志文件生成
             await self.script_info.set_log("正在等待脚本日志文件生成")
-            if_get_file = False
             target_suffix: int | None = None  # None = 未锁定
             deadline = time.monotonic() + 60
-            if self.log_use_prefix:
-                prefix_fmt = self.log_format[: -len(_PREFIX_SENTINEL)]
-                pattern = _format_to_prefix_regex(prefix_fmt)
             while time.monotonic() < deadline:
-                if self.log_use_prefix:
-                    today = t.date()
-
-                    current_suffix = 0
-                    current_file: Path | None = None
-                    for log_file in self.script_log_path.parent.iterdir():
-                        if not log_file.is_file():
-                            continue
-                        m = pattern.match(log_file.name)
-                        if not m:
-                            continue
-                        with suppress(ValueError):
-                            file_time = strptime(m.group(0), prefix_fmt, t)
-                        if file_time.date() != today:
-                            continue
-                        tail = log_file.name[m.end() :]
-                        num_match = re.search(r"(\d+)\s*$", tail.rsplit(".", 1)[0])
-                        suffix = int(num_match.group(1)) if num_match else 0
-                        if suffix > current_suffix:
-                            current_suffix = suffix
-                            current_file = log_file
-
+                candidate = self.locator.running_candidate(t)
+                if self.locator.prefix:
+                    current_suffix = candidate.number if candidate else 0
                     if target_suffix is None:
                         # 首轮锁定：空目录就是 0+1=1（等 -1），有 N 就是 N+1
                         target_suffix = current_suffix + 1
 
-                    if current_suffix >= target_suffix and current_file is not None:
-                        self.script_log_path = current_file
+                    if current_suffix >= target_suffix and candidate is not None:
+                        self.script_log_path = candidate.path
                         logger.success(
                             f"成功定位到日志文件（按日期前缀）: {self.script_log_path} "
                             f"(suffix={current_suffix})"
                         )
-                        if_get_file = True
                         break
 
                     await self.script_info.set_log(
@@ -593,21 +517,12 @@ class AutoProxyTask(ScriptAutoProxyBase[GeneralConfig, GeneralUserConfig]):
                         f"目标后缀 -{target_suffix}）"
                     )
                     await asyncio.sleep(1)
+                elif candidate:
+                    self.script_log_path = candidate.path
+                    logger.success(f"成功定位到日志文件: {self.script_log_path}")
+                    break
                 else:
-                    for log_file in self.script_log_path.parent.iterdir():
-                        if log_file.is_file():
-                            with suppress(ValueError):
-                                if strptime(log_file.name, self.log_format, t) >= t:
-                                    self.script_log_path = log_file
-                                    logger.success(
-                                        f"成功定位到日志文件: {self.script_log_path}"
-                                    )
-                                    if_get_file = True
-                                    break
-                    else:
-                        await asyncio.sleep(1)
-                    if if_get_file:
-                        break
+                    await asyncio.sleep(1)
             else:
                 # 日志路径是确定性配置错误, 重试只会重复「起游戏 → 等 60 秒 → 杀进程」
                 await self.handle_pre_script_error("未找到日志文件")
