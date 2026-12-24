@@ -1,6 +1,21 @@
 # 插件环境变更、启动与恢复
 
-本设计覆盖生产桌面端的首次及已有安装启动、插件批量装卸、整包升级和同 SDK 热更。各路径按发行组合验收后启用。当前 Python 后端已有[联合预检](../../app/plugin/uv/precheck.py)、[候选接管](../../app/plugin/uv/environment.py)和[导入前检查](../../app/core/plugin/manager.py)，Electron 已有[后端监督与业务就绪检查](../../frontend/electron/services/backendService.ts)。下文规定跨进程交接和失败恢复的目标行为。源码开发继续使用现有热重载。实现进度、直接前置和分项验收见[父任务 #2435](https://github.com/AUTO-MAS-Project/AUTO-MAS/issues/2435)。
+本文说明 `dev` 分支中桌面端的启动预检、插件批量变更、整包升级和同 SDK 热更，以及跨进程交接和失败恢复的处理顺序。源码开发继续使用热重载。完整时序图见[父任务 #2435](https://github.com/AUTO-MAS-Project/AUTO-MAS/issues/2435)。
+
+## 实现与验收范围
+
+Electron 主进程负责[启动接管与恢复](../../frontend/electron/services/startupHandoff.ts)、[在线插件批次](../../frontend/electron/services/pluginBatchService.ts)、[整包升级](../../frontend/electron/services/fullUpgrade.ts)和[同 SDK 热更](../../frontend/electron/services/onlineHotUpdate.ts)。在线批次由旧后端在换入前[备份并执行插件变更](../../app/core/plugin/batch_lifecycle.py)，新后端完成插件加载、配置迁移和业务初始化后报告就绪。Electron 记录提交结果后再放行业务。
+
+[T17 Windows 隔离联调](../testing/t17/README.md)使用 Windows x64、本地构建的主程序、Runtime 和 Setup，以及开发 SDK `5.10.0b2.dev6`。下表列出该次联调覆盖的场景和正式发行前仍需用发布制品复验的内容。
+
+| 路径 | T17 已联调 | 正式发行前待复验 |
+| --- | --- | --- |
+| 首次及已有安装启动 | 新装启用预置插件，暖启动复用环境 | 目标版本的预置清单、跨版本补装和旧配置迁移 |
+| 在线插件批次 | 批量预览、混合装卸、加载失败回退及恢复后断网 | 发行 SDK 的配套 wheel、镜像可用性、整批变更与同批数据恢复 |
+| 整包升级 | 旧后端退出后运行 Setup，新进程接管原候选和锁 | 使用正式安装包核对版本拦截、交接、升级失败后的数据恢复和重新接单 |
+| 同 SDK 热更 | 查询失败或无解后重试，正常关闭和主动重启后接管 | 使用发行版宿主核对 SDK 一致性、换入失败后的源码与环境恢复 |
+
+各路径按平台、宿主、Runtime、安装程序和插件组合验收后启用。其他组合的支持范围以对应的[发行验收](#发行验收)记录和发布说明为准。分批启用与旧入口移除见 [#2453](https://github.com/AUTO-MAS-Project/AUTO-MAS/issues/2453)。
 
 ## 职责与操作记录
 
@@ -221,7 +236,7 @@ sequenceDiagram
 
 **持久化分工。** Electron 独占操作记录写权。旧后端在同批独立文件中先记执行意图，再记每个动作的完成或失败，返回摘要供 Electron 记入检查点。Runtime 只核验绑定操作号的归档、文件清单与环境状态。业务进程不得直接改写操作记录。操作日志、归档和恢复副本都在三个被恢复目录之外，回滚不能抹掉进度证据。
 
-**能力协商。** 逐项计划、生命周期执行回执及前后两份核验依据是新增交接要求。实施时需在 [T01 交接契约](../runtime-operation-handoff.md)中对齐各端能力和中断恢复记录。现有 `operationOnlineBackup: 1` 只证明能在线备份。缺少本批必需能力时在确认前说明并阻止应用，不退回仅移包或跳过钩子的路径。
+**能力协商。** [在线批次](../../frontend/electron/services/pluginBatchService.ts)检查 Runtime 是否同时支持 `candidate.solve.v1`、`operation.handoff.v1` 和 `operation.lifecycle.v1`。后端的 `operationOnlineBackup: 1` 只表示支持在线备份。缺少必需能力时停止操作，保留原环境，不能跳过生命周期回调直接换包。逐项回执、执行前备份与执行后清单见[交接契约](../runtime-operation-handoff.md)。
 
 ### 逐项执行与恢复边界
 
@@ -475,4 +490,4 @@ Python 在线使用 SQLite Backup API 将数据库快照写入 ZIP。为与停�
 
 用同一组可追溯的发行件在 Windows 隔离数据目录联调四条路径。逐例记录暖启动耗时、最后完成的阶段、三个目录的恢复结果和恢复后的业务就绪。wheel 来源、旧档样本及跨平台检查见[发行件与旧档验收](testing-and-release.md#25-发行件与旧档验收)。发布时列明已通过联调的宿主、插件及平台组合，覆盖对应用户路径后再移除旧入口。[实包联调 #2452](https://github.com/AUTO-MAS-Project/AUTO-MAS/issues/2452) · [分批启用 #2453](https://github.com/AUTO-MAS-Project/AUTO-MAS/issues/2453)
 
-T08 提供在线备份、停稳备份、换入、恢复和清理的执行入口。调用方在备份与换入之间更新操作记录。启动分流由 T10 接入，插件批次和任务排空编排由 T15 接入。
+各阶段的操作编号、验证结果和制品摘要见 [T17 联调记录](../testing/t17/README.md#操作记录)。
