@@ -1,6 +1,6 @@
 # 前端测试指南
 
-**默认原则：新增前端测试默认不入库。** 单次功能跑通测试、AI 自验测试、单模块孤立 mock 测试跑完把命令和结果贴到 PR 正文，提交前删除文件；真实页面交互优先用 Playwright E2E 验证。
+前端验证按**长期价值**分两类处理：守住高损失故障、且现有静态检查与 E2E 挡不住的测试随实现入库；单次功能跑通、外观检查和 `modules/` 临时 `.vue` 页面验收在 PR 正文记录命令与结果，提交前删除。多步用户交互优先写 Playwright E2E。
 
 PR 验证记录与通用要求见[开发规范](https://doc.auto-mas.top/developer/getting-start/development-specifications.html#测试提交与维护规范)。
 
