@@ -628,7 +628,7 @@
   "core.edit.gameUpdateTimeoutMinutes": "ゲーム更新のタイムアウト（分）",
   "core.edit.generalConfigRestoreScriptDesc": "スクリプト設定パスのバックアップです。復元するとスクリプト本体に直接適用されます。この編集ページに入る、または実行する前に重複を排除して自動作成され、最新10件を保持します",
   "core.edit.generalConfigRestoreUserDesc": "このアカウントのスクリプト設定のバックアップです。復元すると MAS の設定ページに直接適用されます。実行または設定画面を開く前に重複を排除して自動作成され、最新10件を保持します",
-  "core.edit.generalConfigSourceHint": "この連携は独立設定とネイティブに対応し、共有基本設定は提供しません。旧設定で共有を選んでいた場合も、このアカウント専用の独立設定を使います。ネイティブは外部スクリプト本来の設定を使います。",
+  "core.edit.generalConfigSourceHint": "この連携は独立設定とネイティブに対応し、共有基本設定は提供しません。旧設定で共有を選んでいた場合も、このアカウント専用の独立設定を使います。ネイティブは外部スクリプト本来の設定を使います。自動実行がタイムアウト、異常終了、キャンセルされた場合、実行前のネイティブ設定に戻ります。今回のログイン状態や進捗が失われることがあります。",
   "core.edit.generalConfiguration": "汎用設定",
   "core.edit.generalConfigurationFailedP0": "汎用設定に失敗しました: {p0}",
   "core.edit.generalConfigurationProgress": "汎用設定の設定中です",

@@ -628,7 +628,7 @@
   "core.edit.gameUpdateTimeoutMinutes": "游戏更新超时限制（分钟）",
   "core.edit.generalConfigRestoreScriptDesc": "脚本配置路径的备份，恢复会直接作用于脚本本体；进入本编辑页或运行前会自动去重创建，保留最近 10 份",
   "core.edit.generalConfigRestoreUserDesc": "该账号脚本配置的备份，恢复会直接作用于 MAS 配置页；运行或打开配置界面前会自动去重创建，保留最近 10 份",
-  "core.edit.generalConfigSourceHint": "本专项支持独立配置与原生，不提供共享基础配置。旧的共享来源仍按本账号的独立配置处理；原生直接使用外部脚本自带配置。",
+  "core.edit.generalConfigSourceHint": "本专项支持独立配置与原生，不提供共享基础配置。旧的共享来源仍按本账号的独立配置处理；原生直接使用外部脚本自带配置。自动代理超时、异常或取消时会恢复运行前的原生配置，本次登录状态或进度可能丢失。",
   "core.edit.generalConfiguration": "通用配置",
   "core.edit.generalConfigurationFailedP0": "通用配置失败: {p0}",
   "core.edit.generalConfigurationProgress": "正在进行通用配置",

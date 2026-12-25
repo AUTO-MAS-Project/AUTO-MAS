@@ -33,11 +33,8 @@ def site_of(root: Path, managed: bool) -> Path:
 async def start(managed: bool) -> dict:
     from app.core import Config, Plugin
     from app.core.business_readiness import settle_business_failure
-    from app.models.config import GeneralConfig
     from app.plugin import uv
-    from app.task.general.registration import build_config_handler
 
-    Config.bind_script_config_handler(GeneralConfig, build_config_handler())
     installs = []
 
     async def unavailable(*args, **kwargs):

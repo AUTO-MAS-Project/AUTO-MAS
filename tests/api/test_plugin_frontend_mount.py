@@ -49,7 +49,6 @@ from app.plugin.errors import PluginOperationError, PluginPrecheckError
 from app.plugin.http import HttpRegistry
 from app.plugin.runtime import discover
 from app.plugin.types import PluginState
-from app.task.general.registration import build_config_handler
 
 if TYPE_CHECKING:
     from demo15 import Demo15Config, Demo15PlanConfig, Demo15UserConfig
@@ -549,9 +548,6 @@ async def test_script_and_user_bindings_authorize_actual_targets(
     assert cast("Demo15Config", script).Run.Retries == 4
     assert cast("Demo15UserConfig", user).Info.Id == "demo"
 
-    monkeypatch.setitem(
-        Config._script_config_handlers, GeneralConfig, build_config_handler()
-    )
     foreign_id, _ = await Config.add_script("General")
     foreign_user, _ = await Config.add_user(str(foreign_id))
     for path, target in (

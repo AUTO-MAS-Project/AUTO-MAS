@@ -333,11 +333,9 @@ class TaskScriptItem(RuntimeEntry):
     _config_ref: ReferenceType | None = PrivateAttr(default=None)
     _run_days: tuple[str, ...] | None = PrivateAttr(default=None)
     _queue_user_scope: bool = PrivateAttr(default=False)
-    # 插件派发层或内嵌旧管理器记录本轮准入结果。None 表示未上报，队列沿用运行清单。
+    # L3 记录本轮准入结果。None 表示未上报，队列沿用运行清单。
     _plugin_has_admitted_user: bool | None = PrivateAttr(default=None)
     _missing_queue_users: int = PrivateAttr(default=0)
-    # [兼容旧专项] 只允许旧 manager 重建用户；新 L3/L4 不使用此权限。
-    _manager_controls_users: bool = PrivateAttr(default=False)
 
     def __init__(self, script_id=None, name=None, status=None, **values):
         """[兼容旧专项] 旧平铺托管构造参数；新代码使用 info 分组载荷。"""
@@ -361,14 +359,10 @@ class TaskScriptItem(RuntimeEntry):
         await self.commit()
 
     async def set_users(self, users: Sequence[TaskUserItem]):
-        """[兼容旧专项] 仅旧 manager 可重建用户列表；新执行链消费 L1 固定的 users 快照。"""
+        """[兼容旧专项] 只允许在任务发布前初始化账号清单。"""
         if self.activation_state.value == "inactive":
             await self.activate()
-        if (
-            self.task_info
-            and self.task_info.info.status != "pending"
-            and not self._manager_controls_users
-        ):
+        if self.task_info and self.task_info.info.status != "pending":
             raise RuntimeError("发布后的插件用户快照不可替换")
         params = {u.user_id: u.info.params for u in self.users.values()}
         async with config_manager.transaction():
@@ -382,9 +376,6 @@ class TaskScriptItem(RuntimeEntry):
             await self.users.commit()
             self.current.index = None
             await self.commit()
-        if self._manager_controls_users and users:
-            # 旧管理器在实际筛号后提交名单，后续执行失败也保留准入结果。
-            self._plugin_has_admitted_user = True
 
     async def set_log(self, value):
         """[兼容旧专项] 旧托管字符串日志写法；新代码写当前 LogRecord，流程日志按 current.log 提交。"""
@@ -655,17 +646,6 @@ class TaskItem(RuntimeEntry):
             raise ValueError("instance_idx 必须为非负整数")
         return value
 
-    def is_target_user(self, user_id):
-        """[兼容旧专项] 供旧 manager 再展开时筛选；新 L3 直接派发 L1 已选定的用户运行节点。"""
-        return (
-            self.mode != TaskMode.AUTO_PROXY
-            or self.current_index < 0
-            or any(
-                u.user_id == user_id
-                for u in self.script_list[self.current_index].users.values()
-            )
-        )
-
     @virtual_field("info.result")
     def compute_result(self) -> str:
         if not self.scripts:
@@ -689,9 +669,6 @@ class TaskItem(RuntimeEntry):
         script = self.scripts.get(self.current.index) if self.current.index else None
         if script is None:
             return None
-        # [兼容旧专项] manager 的 set_log 同时承接流程提示和原生日志镜像。
-        if script._manager_controls_users:
-            return script
         user = script.users.get(script.current.index) if script.current.index else None
         if user is not None and user.logs:
             # 每轮账号日志有正文前先显示托管启动提示，重试期间也沿用该提示来源。
@@ -932,16 +909,8 @@ async def _emit_task_log_locked(root: TaskItem, *, force_replace: bool = False) 
         append = content[: len(previous)] == previous and len(content) > len(previous)
         payload = "".join(content[len(previous) :] if append else content)
     elif same_source and isinstance(content, str) and isinstance(previous, str):
-        # 插件的首条托管提示建立完整基线；旧专项保留空镜像之后的追加行为。
-        append = (
-            bool(content)
-            and content.startswith(previous)
-            and (
-                bool(previous)
-                or isinstance(source, TaskScriptItem)
-                and source._manager_controls_users
-            )
-        )
+        # 插件的首条托管提示建立完整基线。
+        append = bool(previous) and content.startswith(previous)
         payload = content[len(previous) :] if append else content
     else:
         payload = "".join(content) if isinstance(content, list) else content

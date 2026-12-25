@@ -16,7 +16,7 @@ from app.models.config import (
     QueueConfig,
     ScriptConfigType,
 )
-from app.task.legacy import TaskExecuteBase
+from app.task.user_expander import UserExpander
 
 
 async def create_runtime_tree(*, script_id="script", user_id="user"):
@@ -38,11 +38,9 @@ async def create_runtime_tree(*, script_id="script", user_id="user"):
     return root, script, script.users[uid]
 
 
-class Builtin(TaskExecuteBase):
-    def __init__(self, script):
-        super().__init__()
-        self.script_info = script
-        self.task_info = script.task_info
+class Builtin(UserExpander):
+    def build_worker(self, user, config, *, device):
+        raise AssertionError("测试替身直接驱动运行节点")
 
     async def main_task(self):
         for user in self.script_info.users.values():
@@ -65,13 +63,13 @@ async def scheduler(monkeypatch):
     sid = scripts.add(GeneralConfig, payload={"Info": {"Name": "script"}})
     await scripts.commit()
     for name in ("first", "second"):
-        scripts[sid].UserData.add(
+        scripts[sid].users.add(
             GeneralUserConfig,
             payload={"Info": {"Name": name, "Status": True, "RemainedDay": -1}},
         )
-    await scripts[sid].UserData.commit()
+    await scripts[sid].users.commit()
     manager = _TaskManager()
-    manager.bind_manager_factories({GeneralConfig: lambda script: Builtin(script)})
+    manager.plugin_expander = Builtin
     notify = MagicMock()
     notify.task_notification_batch.side_effect = lambda **kwargs: nullcontext()
     background = BackgroundTaskRegistry()
