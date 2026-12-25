@@ -24,8 +24,8 @@
 | :--- | :--- | :--- |
 | **宿主产生页面，专项写出页面** | 见 §0。宿主不认识专项名字，只按清单组装。 | 把「插件伪装成宿主组件」当作唯一原则；「必须全部在宿主字面量表内组装、禁止自有部分」 |
 | **两层零件** | 宿主提供 `@auto-mas/ui`（小控件，不认 `panel`）和 `@auto-mas/blocks`（整块，认 `panel`） | 「三层」；把 `@auto-mas/controls` 当作与 ui/blocks 并列的层 |
-| **专项页面** | 插件自己编写的页面入口或子页 | 「逃生舱页面」；「走后门」 |
-| **`createCustomControl`** | 声明式表单嵌入专项控件时的可选包装接口 | 「逃生舱」；「`@auto-mas/controls` 层」 |
+| **专项页面** | 插件自己编写的页面入口或子页 | — |
+| **`createCustomControl`** | 声明式表单嵌入专项控件时的可选包装接口 | `@auto-mas/controls` 独立分层 |
 | **`usePanel`** | 签名锁定为 `export function usePanel(panel: PluginPanelContext, options?: { checkpoint?: boolean }): PluginPanelContext`，详见 §3.3 | 把某仓 `bridge` 的 `update` / `commit` / `submitted` / `report` 做成官方 API；各仓自己实现一份 `usePanel`；再包一层 |
 | **`useSaveQueue`** | 全前端唯一写队列 | 「谁写谁负责串行」当作设计规则；`if (working) return` 布尔锁；插件自建 `submitted` 链 |
 | **配置只走 `panel`** | 配置只从宿主注入的 `props.panel` 读（`values` + `configRevision`），带构建链插件经 `usePanel(props.panel)` 取用，零构建插件可直连 `props.panel`。禁止自己 `fetch` 配置，禁止前端写死默认值兜底。私有业务接口走 `panel.request` | 前端另拉一条 HTTP 读配置；在页面里写死默认配置兜底 |

@@ -1,7 +1,7 @@
 # 宿主组件契约（`@auto-mas/ui` / `@auto-mas/blocks`）
 
 > 状态：**现行规范**
-> 配套唯一规范：[frontend-architecture.md](frontend-architecture.md)。与架构文冲突时以架构文为准。
+> 配套文档：[frontend-architecture.md](frontend-architecture.md)。
 > **类型签名唯一真源**：[panel-sdk.d.ts](panel-sdk.d.ts)（运行时导出集合与之一致，由 `frontend/scripts/check-boundaries.mjs` 在 `yarn typecheck` 时自动校验）。本文只记录语义规则、约束与非显式不变量，不再重复维护完整 props 镜像表。
 > `createCustomControl` 是可选接口，见 §4。
 
@@ -46,7 +46,7 @@
 
 | 组件 | 关键约束与语义 |
 | :--- | :--- |
-| **`SectionCard`** | `collapsible`（`true` 点左侧箭头 / `"header"` 点标题行）。⚠️ **`container-type: inline-size` 不能关**：`DeclarativeForm.vue` 的 `@container (max-width: 640px)` 依赖 plain 卡作为查询容器 |
+| **`SectionCard`** | `collapsible`（`true` 点左侧箭头 / `"header"` 点标题行）。注意 **`container-type: inline-size` 不能关**：`DeclarativeForm.vue` 的 `@container (max-width: 640px)` 依赖 plain 卡作为查询容器 |
 | **`AppPage`** | 页面根骨架，`layout` 支持 `scroll` / `fill` |
 | **`AppModal`** | `open` 双向绑定，支持 `size` / `layer` / `footer`；暴露 `requestClose()` |
 | **`ConfigEditShell`** | 配置编辑外壳；事件 `retry` |

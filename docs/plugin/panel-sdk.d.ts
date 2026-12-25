@@ -19,7 +19,7 @@ declare module '@auto-mas/host' {
   export interface PluginPanelChange {
     group: string
     field: string
-    /** SDK 现为 PluginPanelValue；运行时 PluginUiChange.value 是 unknown。差异留给专门类型项，本轮不改签名。 */
+    /** 运行时为 unknown；SDK 暂保留 PluginPanelValue 以兼容既有插件。 */
     value: PluginPanelValue
   }
 
@@ -41,10 +41,10 @@ declare module '@auto-mas/host' {
   }
 
   /**
-   * SDK 现为本结构。运行时 PluginUiSaveResult 是判别联合：
+   * 运行时返回判别联合：
    *   成功：{ ok: true; readbackRevision?: number }
    *   失败：{ ok: false; code: string; message: string; fieldErrors?: Record<string, string> }
-   * 差异留给专门类型项，本轮不改签名。
+   * SDK 暂保留当前结构以兼容既有插件。
    */
   export interface PluginPanelSaveResult {
     ok: boolean
@@ -153,8 +153,7 @@ declare module '@auto-mas/host' {
     readonly groups: ComputedRef<PluginPanelGroup[]>
     readonly configRevision: ComputedRef<number>
     /**
-     * 以下五个字段 SDK 现为可选；运行时均为必填 ComputedRef。
-     * 差异留给专门类型项，本轮不改签名。
+     * 以下五个字段在运行时均为必填 ComputedRef；SDK 暂保留可选以兼容既有插件。
      */
     readonly scriptName?: ComputedRef<string>
     readonly scriptType?: ComputedRef<string>
@@ -218,7 +217,7 @@ declare module '@auto-mas/host' {
   }
 
   /**
-   * 由宿主的 __AUTO_MAS_HOST__.host 提供，与第一刀 CUT 同批交付。
+   * 由宿主的 __AUTO_MAS_HOST__.host 提供。
    *
    * - 入参必须是宿主已经注入的 panel，禁止在内部重新 fetch 配置。
    * - 返回值就是 PluginPanelContext，同一写入口仍是 saveConfig。

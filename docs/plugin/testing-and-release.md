@@ -1,6 +1,6 @@
 # 插件本地联调、验证与发布
 
-插件前端的唯一规范见 [frontend-architecture.md](frontend-architecture.md)；与本文或 `ui.md` 冲突时以架构文为准。
+插件前端规范见 [frontend-architecture.md](frontend-architecture.md)。
 
 ## 1. 本地源码联调
 

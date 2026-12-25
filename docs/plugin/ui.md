@@ -2,7 +2,7 @@
 
 AUTO-MAS 插件前端采用**宿主原生 Vue 3 模块挂载**（无 `iframe`、无 `MessageChannel` 沙箱）。托管、首次设置、账号、计划、独立子页与插件设置统一由宿主外壳（[ConfigEditor.vue](../../frontend/src/modules/scripts/configEditor/ConfigEditor.vue)）承载，主仓库不存放任何专项静态前端页面。
 
-> 与 [frontend-architecture.md](frontend-architecture.md) 冲突时以**架构文为准**。架构文是插件前端唯一规范。
+> 相关规范见 [frontend-architecture.md](frontend-architecture.md)。
 > 核心原则：宿主产生页面，专项写出页面。配置只走 `panel`，保存只走 `useSaveQueue`。专项页面可以有自有部分，但不能自建外壳、写队列或自己请求配置。
 
 ---
@@ -56,7 +56,7 @@ const panel = usePanel(props.panel)
 ### 默认账号表单与列表摘要
 
 托管、账号与计划配置的分组和字段统一使用小写 snake_case；宿主组件只按小写路径识别预设。
-本轮迁移宿主、MAA 与 SRC。历史字段按旧分组和字段名逐项声明 `legacy(...)`，集合通过 `legacy(group="", name="旧集合名")` 整体改名。显式新值优先，保存只写当前字段。旧版重复声明的 Webhook 集合冲突由宿主在数据版本升级时单独处理。
+宿主、MAA 与 SRC 的历史字段按旧分组和字段名逐项声明 `legacy(...)`，集合通过 `legacy(group="", name="旧集合名")` 整体改名。显式新值优先，保存只写当前字段。旧版重复声明的 Webhook 集合冲突由宿主在数据版本升级时单独处理。
 
 未使用自定义页面或自定义分组的账号编辑器按字段定义渲染 `info` 预设：
 `name`、`remained_day` 为首行，`id`、`password` 为凭据行；删除字段后同排剩余控件均分宽度，空行隐藏。
@@ -164,7 +164,7 @@ Checkpoint 编辑页的 `draft` 同步更新宿主草稿，不等待持久化队
 
 > **单向依赖红线**：分层遵循 `app/` → `modules/` → `host/` → `shared/`（详情见 `frontend/ARCHITECTURE.md`）。`yarn typecheck` 会执行 `frontend/scripts/check-boundaries.mjs` 检查依赖方向、私有路径、模块循环和未知顶层目录。主仓库前端禁止硬编码专项插件逻辑。
 
-### 2.2 插件仓库前端标准模板（以 `AUTO-MAS-MAA-Adapter` 为黄金样板）
+### 2.2 插件仓库前端标准模板（参考示例：`AUTO-MAS-MAA-Adapter`）
 
 ```text
 <AUTO-MAS-*-Adapter>/
@@ -185,12 +185,12 @@ Checkpoint 编辑页的 `draft` 同步更新宿主草稿，不等待持久化队
 │       │   ├── depot/
 │       │   └── cultivation/
 │       └── styles/
-│           └── panel.css          # 复用宿主 --ant-* 变量，严禁自带主题变量系统
+│           └── panel.css          # 复用宿主 --ant-* 变量，不要自带主题变量系统
 └── src/<package>/
     ├── config/                    # 纯 Python Pydantic 配置模型（不再写 ui_blocks）
     ├── api/                       # 插件私有 FastAPI 路由
     ├── i18n/{zh-CN,en-US,ja-JP}.json  # 基础词表；可选 zh-TW.json / de-DE.json / sv-SE.json。后端同时接受兼容名 zh_CN.json / en.json / ja.json
-    └── ui/                        # manifest.json + 编译产物 *.js / *.css（严禁残留 .html）
+    └── ui/                        # manifest.json + 编译产物 *.js / *.css（不要残留 .html）
 ```
 
 > 极简插件（仅少量控件）可不使用 `frontend/` 构建链，直接在 `src/<package>/ui/` 编写 `.js` + `.css`（参考 `examples/demo15/src/demo15/ui/`）：显式赋值 `globalThis.__AUTO_MAS_PLUGIN_MODULE__ = defineComponent(...)`，通过 `globalThis.__AUTO_MAS_HOST__` 解构 `vue`、`ui`、`blocks`、`antd`，并用 `@scope (.mas-plugin-root[data-plugin-id='<id>'])` 隔离样式。零构建插件可直接调用宿主注入的 `props.panel.saveConfig`，无需强制经 `@auto-mas/host` 包装。
@@ -318,13 +318,13 @@ const globals = {
 
 ### 5.2 必须遵守的 7 条工程红线
 
-1. **禁止静态打包词表 JSON**：插件前端严禁 `import locale from '.../zh-CN.json'` 或兼容名 `zh_CN.json`（会导致每个 bundle 膨胀 40~50 KB 且丧失实时切换语言能力），必须通过宿主 `vue-i18n`（`useI18n()` / `panel.t()`）动态读取多语词表。包内推荐文件名为 `i18n/{zh-CN,en-US,ja-JP}.json`，可另提供 `zh-TW.json`、`de-DE.json`、`sv-SE.json`。后端也接受旧命名。
+1. **禁止静态打包词表 JSON**：插件前端不要 `import locale from '.../zh-CN.json'` 或兼容名 `zh_CN.json`（会导致每个 bundle 膨胀 40~50 KB 且丧失实时切换语言能力），必须通过宿主 `vue-i18n`（`useI18n()` / `panel.t()`）动态读取多语词表。包内推荐文件名为 `i18n/{zh-CN,en-US,ja-JP}.json`，可另提供 `zh-TW.json`、`de-DE.json`、`sv-SE.json`。后端也接受旧命名。
 2. **禁止在 `setup()` 同级先 `provide` 再 `inject`**：Vue 3 的 `inject()` 只向父级查找。顶层页面统一写 `const panel = usePanel(props.panel)`（从 `@auto-mas/host` 导入），再把这份 `panel` 传给子组件；不要使用仓库里并不存在的 `usePanelContext()`，也不要各仓自己实现一份 `usePanel`。
 3. **禁止在账号页重复挂载 `<WebhooksBlock>`**：当 `context.blocks == null`（整页模式）且账号含 Webhook 时，宿主 [ConfigEditor.vue](../../frontend/src/modules/scripts/configEditor/ConfigEditor.vue) 已在底部统一渲染 `WebhookManager`，避免页面出现两份 Webhook。
-4. **禁止在 `src/<package>/ui/` 残留旧版文件**：严禁保留 `.html`、`panel-sdk.js`、`panel-base.css` 或未引用的旧 bundle。
-5. **严禁样式污染主文档**：插件样式文件严禁出现 `:root`、`html`、`body`、`*`、裸元素选择器（`button`、`input`、`h2`、`fieldset` 等）以及未限定作用域的 `.ant-*` 覆盖；所有非 SFC scoped 样式必须包在 `@scope (.mas-plugin-root[data-plugin-id='<id>'])` 或插件唯一根类名内。
+4. **禁止在 `src/<package>/ui/` 残留旧版文件**：不要保留 `.html`、`panel-sdk.js`、`panel-base.css` 或未引用的旧 bundle。
+5. **禁止样式污染主文档**：插件样式文件不要出现 `:root`、`html`、`body`、`*`、裸元素选择器（`button`、`input`、`h2`、`fieldset` 等）以及未限定作用域的 `.ant-*` 覆盖；所有非 SFC scoped 样式必须包在 `@scope (.mas-plugin-root[data-plugin-id='<id>'])` 或插件唯一根类名内。
 6. **保持单文件与功能域清晰**：单页不要堆砌超过 500 行的超级 composable；按业务域拆分 `features/<domain>/`，让 `UserPage` 与 `extra` 子页只加载各自需要的状态与接口。配置只从宿主注入的 `props.panel` 读（`values` + `configRevision`），带构建链的插件经 `usePanel(props.panel)` 取得同一份配置，零构建插件可直连 `props.panel`；写入共用 `panel.saveConfig`，正式提交由宿主送入 `useSaveQueue`，避免在每个插件重复手写状态同步胶水或自建 `submitted` 链。
-7. **Wheel 打包与三零验收**：`pyproject.toml` 必须将 `ui/*.json`、`ui/*.js`、`ui/*.css` 与 `i18n/*.json` 打入 wheel；每个页面上线前须验证 **0 控制台报错、0 兜底回退横幅、0 裸 i18n key**。
+7. **Wheel 打包与上线检查**：`pyproject.toml` 必须将 `ui/*.json`、`ui/*.js`、`ui/*.css` 与 `i18n/*.json` 打入 wheel；每个页面上线前须验证 **0 控制台报错、0 兜底回退横幅、0 裸 i18n key**。
 
 
 ### 分组总开关与通知布局
