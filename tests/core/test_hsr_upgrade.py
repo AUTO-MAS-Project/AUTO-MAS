@@ -147,7 +147,7 @@ def test_legacy_json_drops_hsr_and_retire_cleans_its_queue(tmp_path):
     scripts = {
         "instances": [
             {"uid": hsr_uid, "type": "HSRConfig"},
-            {"uid": maa_uid, "type": "GeneralConfig"},
+            {"uid": maa_uid, "type": "SampleConfig"},
         ],
         hsr_uid: {"Info": {"Name": "星铁"}},
         maa_uid: {"Info": {"Name": "通用", "RootPath": "D:/repo"}},
@@ -171,13 +171,13 @@ def test_legacy_json_drops_hsr_and_retire_cleans_its_queue(tmp_path):
     )
     assert required_adapter_plugins(tmp_path) == {}
 
-    from app.models.config import GeneralConfig
+    from tests.support.script_adapter import SampleConfig
 
-    collection = ConfigCollection.build([GeneralConfig])
+    collection = ConfigCollection.build([SampleConfig])
     converted = convert_legacy(scripts, collection, script_collection=True)
-    assert converted["order"] == [{"uid": maa_uid, "type": "GeneralConfig"}]
+    assert converted["order"] == [{"uid": maa_uid, "type": "SampleConfig"}]
     assert list(converted["data"]) == [maa_uid]
-    assert converted["data"][maa_uid]["Info"]["Name"] == "通用"
+    assert converted["data"][maa_uid]["info"]["name"] == "通用"
 
     # JSON 原件保留在归档目录，退役时据此清理队列引用。
     archive = tmp_path / "legacy-json"

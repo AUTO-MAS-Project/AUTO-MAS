@@ -1,9 +1,6 @@
-// @vitest-environment vue-client
 import { expect, it, vi } from 'vite-plus/test'
-import { defineComponent, h, reactive, ref } from 'vue'
-import { testView } from '../../tests/vueRenderer'
-import { provideLogPreview, useGeneralLogPreview } from './useGeneralLogPreview'
-import { useLogPatternDebug } from '@/views/EditView/Script/composables/useLogPatternDebug'
+import { scriptDesktop } from '@/host/scriptTools'
+import type { PluginPanelContext } from '@/host/usePluginUiRuntime'
 
 const read = vi.hoisted(() => vi.fn())
 vi.mock('@/api', () => ({
@@ -11,134 +8,19 @@ vi.mock('@/api', () => ({
   LogPreviewIn: { mode: { HEAD: 'head', TAIL: 'tail' } },
   Service: { previewGeneralLogApiScriptsGeneralLogPreviewPost: read },
 }))
-vi.mock('@/i18n', () => ({ translate: (key: string) => key }))
-vi.mock('ant-design-vue', () => ({
-  message: { success: vi.fn(), warning: vi.fn(), error: vi.fn() },
-}))
 
-function editor(barrier: () => Promise<void> = async () => {}) {
-  const source = reactive({
-    scriptId: 'script',
-    path: 'old.log',
-    root: 'logs',
-    format: '' as string | null,
-  })
-  const rows = ref<string[]>([])
-  let preview!: ReturnType<typeof provideLogPreview>
-  let selector!: ReturnType<typeof useGeneralLogPreview>
-  let debug!: ReturnType<typeof useLogPatternDebug>
-  const child = defineComponent(() => {
-    selector = useGeneralLogPreview('head', value => {
-      rows.value = value
-    })
-    debug = useLogPatternDebug()
-    return () => null
-  })
-  const view = testView(
-    defineComponent(() => {
-      preview = provideLogPreview(() => ({ ...source }), barrier)
-      return () => h(child)
-    })
-  )
-  view.mount()
-  return {
-    source,
-    rows,
-    track: preview.trackPathSave,
-    applyNormalizedPath: preview.applyNormalizedPath,
-    selector,
-    debug,
-    app: view.app,
-  }
-}
-
-const response = {
-  code: 200,
-  data: { fileName: 'actual.log', lines: ['one', '', 'two'], truncated: false },
-}
-
-it('时间戳与规则调试按同一份草稿取首尾，路径变化清空预览并忽略迟到结果', async () => {
-  read.mockReset().mockResolvedValue(response)
-  const { source, rows, selector, debug, app } = editor()
-  try {
-    await selector.load(100)
-    expect(read).toHaveBeenCalledWith(
-      {
-        scriptId: 'script',
-        logPathFormat: '',
-        mode: 'head',
-        lines: 100,
-      },
-      undefined
-    )
-    expect(rows.value).toEqual(['one', 'two'])
-    source.format = '%Y-%m-%d'
-    expect(rows.value).toEqual([])
-    await debug.loadLog()
-    expect(read).toHaveBeenLastCalledWith(
-      {
-        scriptId: 'script',
-        logPathFormat: source.format,
-        mode: 'tail',
-        lines: 500,
-      },
-      undefined
-    )
-    expect(debug.input.value).toBe('one\n\ntwo')
-    let finish!: (result: typeof response) => void
-    read.mockImplementationOnce(
-      () =>
-        new Promise(resolve => {
-          finish = resolve
-        })
-    )
-    const pending = debug.loadLog()
-    await vi.waitFor(() => expect(finish).toBeDefined())
-    source.path = 'different.log'
-    finish(response)
-    await pending
-    expect(debug.input.value).toBe('')
-  } finally {
-    app.unmount()
-  }
-})
-
-it('等待最近一次路径保存并阻止失败后读取旧文件，根目录联动保存成功后恢复', async () => {
-  read.mockReset().mockResolvedValue(response)
-  const { track, selector, debug, app } = editor()
-  try {
-    let finish!: (ok: boolean) => void
-    const saving = track(
-      new Promise(resolve => {
-        finish = resolve
-      })
-    )
-    const pending = selector.load(100)
-    await Promise.resolve()
-    expect(read).not.toHaveBeenCalled()
-    finish(false)
-    await Promise.all([saving, pending])
-    expect(read).not.toHaveBeenCalled()
-    await track(Promise.resolve(true), 'both')
-    await track(Promise.resolve(false), 'root')
-    await debug.loadLog()
-    expect(read).not.toHaveBeenCalled()
-    await track(Promise.resolve(true), 'both')
-    await debug.loadLog()
-    expect(debug.input.value).toBe('one\n\ntwo')
-  } finally {
-    app.unmount()
-  }
-})
+vi.mock('@/router/scriptEditorRoutes', () => ({}))
+const environment = vi.hoisted(() => ({ isRemoteWeb: false }))
+vi.mock('@/utils/environment', () => environment)
+const panel = { target: { kind: 'script', scriptId: 'script' } } as PluginPanelContext
 
 it('打包页面按脚本获取本机短期预览凭据', async () => {
-  read.mockReset().mockResolvedValue(response)
+  read.mockReset().mockResolvedValue({ code: 200 })
   const authorizeLocalTool = vi.fn().mockResolvedValue('proof')
   vi.stubGlobal('window', { electronAPI: { authorizeLocalTool } })
   vi.stubGlobal('location', { protocol: 'file:' })
-  const { selector, app } = editor()
   try {
-    await selector.load(100)
+    await scriptDesktop(panel).previewLog('head', 100, '')
     expect(authorizeLocalTool).toHaveBeenCalledWith(
       'http://localhost',
       'general',
@@ -147,27 +29,52 @@ it('打包页面按脚本获取本机短期预览凭据', async () => {
     )
     expect(read).toHaveBeenCalledWith(expect.objectContaining({ scriptId: 'script' }), 'proof')
   } finally {
-    app.unmount()
     vi.unstubAllGlobals()
   }
 })
 
-it('保存屏障内规范化日志路径仍完成本次加载，空缺格式交给后端读取', async () => {
-  read.mockReset().mockResolvedValue(response)
-  const { source, rows, selector, app, applyNormalizedPath } = editor(async () => {
-    applyNormalizedPath(() => {
-      source.path = 'C:\\logs\\run.log'
-    })
-  })
+it('账号面板不能申请托管日志凭据', () => {
+  expect(() =>
+    scriptDesktop({ target: { kind: 'user', scriptId: 'script' } } as PluginPanelContext)
+  ).toThrow('script_panel_required')
+})
+
+it('远程网页不读取本机目录、文件或预览凭据', async () => {
+  const native = {
+    authorizeLocalTool: vi.fn(),
+    getAppPath: vi.fn(),
+    checkGeneralLocalLogFile: vi.fn(),
+  }
+  vi.stubGlobal('window', { electronAPI: native })
+  vi.stubGlobal('location', { protocol: 'file:' })
+  read.mockReset()
+  environment.isRemoteWeb = true
   try {
-    source.path = 'C:/logs/run.log'
-    source.format = null
-    await selector.load(100)
-    expect(rows.value).toEqual(['one', 'two'])
-    expect(read.mock.calls[0][0].logPathFormat).toBeUndefined()
-    source.path = 'C:/logs/new.log'
-    expect(rows.value).toEqual([])
+    const desktop = scriptDesktop(panel)
+    expect(desktop.remote).toBe(true)
+    expect(await desktop.appData()).toBe('')
+    expect(await desktop.checkLocalFile('local.log')).toBeNull()
+    await expect(desktop.previewLog('head', 1)).rejects.toThrow('local_tool_unavailable')
+    for (const method of Object.values(native)) expect(method).not.toHaveBeenCalled()
+    expect(read).not.toHaveBeenCalled()
   } finally {
-    app.unmount()
+    environment.isRemoteWeb = false
+    vi.unstubAllGlobals()
+  }
+})
+
+it('本机 HTTP 不签发桌面凭据，未指定日志格式时请求体省略该字段', async () => {
+  const authorizeLocalTool = vi.fn()
+  vi.stubGlobal('window', { electronAPI: { authorizeLocalTool } })
+  vi.stubGlobal('location', { protocol: 'http:' })
+  read.mockReset().mockResolvedValue({ code: 200 })
+  try {
+    await scriptDesktop(panel).previewLog('tail', 5)
+    const [body, proof] = read.mock.calls[0]
+    expect(JSON.parse(JSON.stringify(body))).toEqual({ scriptId: 'script', mode: 'tail', lines: 5 })
+    expect(proof).toBeUndefined()
+    expect(authorizeLocalTool).not.toHaveBeenCalled()
+  } finally {
+    vi.unstubAllGlobals()
   }
 })

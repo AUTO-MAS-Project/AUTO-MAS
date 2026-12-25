@@ -27,6 +27,7 @@ if "--plugins-only" not in sys.argv:
     prepare_preview_host()
 
 BROWSER_ADAPTERS = (
+    "general_adapter",
     "maa_adapter",
     "src_adapter",
     "bettergi_adapter",
@@ -70,7 +71,13 @@ def copy_source_projects(projects_root: Path, repo_plugins: Path) -> None:
             Config.plugins_path / project.name,
             dirs_exist_ok=True,
             ignore=shutil.ignore_patterns(
-                ".git", ".venv", "build", "dist", "*.egg-info", "__pycache__"
+                ".git",
+                ".venv",
+                "build",
+                "dist",
+                "*.egg-info",
+                "__pycache__",
+                "node_modules",
             ),
         )
 
@@ -185,7 +192,11 @@ async def main() -> None:
             names.append(name)
             continue
         if name not in local and not plugins_only:
-            if not (test_plugins / name).is_dir():
+            # 发行包可使用带 auto_mas_ 前缀的导入名，插件 ID 不随之改变。
+            if not any(
+                (test_plugins / module).is_dir()
+                for module in (name, f"auto_mas_{name}")
+            ):
                 raise RuntimeError(
                     "请先运行 uv run --no-sync python scripts/prepare_test_plugins.py --wheel-dir <配套包目录>"
                 )

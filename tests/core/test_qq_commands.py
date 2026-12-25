@@ -12,10 +12,11 @@ from app.config import ConfigCollection
 from app.core import Config, TaskManager
 from app.core.notify.channels.openclaw_qq import transport
 from app.core.notify.commands import execute_notification_command
-from app.models.config import GeneralConfig, QueueConfig, ScriptConfigType, ScriptEntry
+from app.models.config import QueueConfig, ScriptConfigType, ScriptEntry
 from app.models.notification.channel import QQSessionDependencies
 from app.models.schema import TaskSelectionNode
 from app.models.task import TaskMode, TaskTriggerReason
+from tests.support.script_adapter import SampleConfig
 
 
 class PluginScript(ScriptEntry):
@@ -34,7 +35,7 @@ def message(content, *, group=False, author="owner", age=0, message_id=None):
 
 @pytest_asyncio.fixture
 async def commands(monkeypatch):
-    scripts = ConfigCollection[ScriptConfigType].build([GeneralConfig, PluginScript])
+    scripts = ConfigCollection[ScriptConfigType].build([SampleConfig, PluginScript])
     queues = ConfigCollection[QueueConfig].build([QueueConfig])
     await scripts.activate()
     await queues.activate()
@@ -80,7 +81,7 @@ async def test_empty_lists_and_duplicate_names_do_not_schedule(commands):
     assert "尚未配置托管" in commands.request.await_args.kwargs["body"]["content"]
     await commands.sender._handle_command(message("start list"))
     assert "尚未配置队列" in commands.request.await_args.kwargs["body"]["content"]
-    commands.scripts.add(GeneralConfig, payload={"Info": {"Name": "duplicate"}})
+    commands.scripts.add(SampleConfig, payload={"Info": {"Name": "duplicate"}})
     commands.scripts.add(PluginScript, payload={"info": {"name": "duplicate"}})
     await commands.scripts.commit()
 
@@ -95,7 +96,7 @@ async def test_empty_lists_and_duplicate_names_do_not_schedule(commands):
 
 @pytest.mark.asyncio
 async def test_retry_lists_mixed_scripts_and_starts_exact_plugin(commands):
-    commands.scripts.add(GeneralConfig, payload={"Info": {"Name": "Daily Extra"}})
+    commands.scripts.add(SampleConfig, payload={"Info": {"Name": "Daily Extra"}})
     uid = commands.scripts.add(PluginScript, payload={"info": {"name": "Daily"}})
     await commands.scripts.commit()
 
@@ -125,7 +126,7 @@ async def test_aliases_and_literal_names_preserve_exact_target(
     commands, content, kind, name
 ):
     collection = commands.scripts if kind == "script" else commands.queues
-    model = GeneralConfig if kind == "script" else QueueConfig
+    model = SampleConfig if kind == "script" else QueueConfig
     uid = collection.add(model, payload={"Info": {"Name": name}})
     await collection.commit()
     data = message(content)
@@ -152,8 +153,8 @@ async def test_aliases_and_literal_names_preserve_exact_target(
 
 @pytest.mark.asyncio
 async def test_option_like_existing_name_is_not_changed_to_another_target(commands):
-    uid = commands.scripts.add(GeneralConfig, payload={"Info": {"Name": "-- alpha"}})
-    commands.scripts.add(GeneralConfig, payload={"Info": {"Name": "alpha"}})
+    uid = commands.scripts.add(SampleConfig, payload={"Info": {"Name": "-- alpha"}})
+    commands.scripts.add(SampleConfig, payload={"Info": {"Name": "alpha"}})
     await commands.scripts.commit()
 
     await commands.sender._handle_command(message("retry -- alpha"))
@@ -170,7 +171,7 @@ async def test_option_like_existing_name_is_not_changed_to_another_target(comman
 async def test_help_lists_and_execution_share_identity_and_freshness_checks(
     commands, content
 ):
-    commands.scripts.add(GeneralConfig, payload={"Info": {"Name": "private"}})
+    commands.scripts.add(SampleConfig, payload={"Info": {"Name": "private"}})
     await commands.scripts.commit()
     for data, group in [
         (message(content, author="stranger"), False),
@@ -219,7 +220,7 @@ async def test_group_help_list_and_identity_follow_existing_permissions(commands
 async def test_long_list_is_paginated_with_one_reply_per_request(commands):
     names = [f"托管-{i}-" + "a" * 150 for i in range(120)]
     for name in names:
-        commands.scripts.add(GeneralConfig, payload={"Info": {"Name": name}})
+        commands.scripts.add(SampleConfig, payload={"Info": {"Name": name}})
     await commands.scripts.commit()
     data = message("retry list")
 

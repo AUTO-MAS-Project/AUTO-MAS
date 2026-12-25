@@ -1,4 +1,4 @@
-import type { BuiltinScriptType, PluginEditorScriptType } from '@/types/script'
+import type { PluginEditorScriptType } from '@/types/script'
 import generalIcon from '@/assets/AUTO-MAS.ico'
 import hsrIcon from '@/assets/hsr.png'
 import m9aIcon from '@/assets/M9A.ico'
@@ -10,8 +10,6 @@ export interface ScriptMetadata {
   /** 图片 alt 与页头展示名；列表中的专项文案仍由所属模块决定。 */
   label: string
   typeTagColor: string
-  routeSuffix: string
-  routeTitles: Record<'script' | 'userAdd' | 'userEdit', string>
   createOrder?: number
   create?: {
     titleKey: string
@@ -29,25 +27,11 @@ export const SCRIPT_METADATA = {
     logo: generalIcon,
     label: 'AUTO-MAS',
     typeTagColor: 'green',
-    routeSuffix: 'general',
-    routeTitles: {
-      script: '编辑通用脚本',
-      userAdd: '添加通用用户',
-      userEdit: '编辑通用用户',
-    },
-    createOrder: 0,
-    create: {
-      titleKey: 'core.scripts.type.General',
-      descriptionKey: 'core.scripts.create.typeDesc.General',
-      keywords: ['general', '通用', '自定义'],
-      group: 'general',
-    },
   },
   HSR: {
     logo: hsrIcon,
     label: 'HSR',
     typeTagColor: 'purple',
-    routeSuffix: 'hsr',
     createOrder: 8,
     create: {
       titleKey: 'plugins.hsr_adapter.scripts.type.HSR',
@@ -60,7 +44,6 @@ export const SCRIPT_METADATA = {
     logo: m9aIcon,
     label: 'M9A',
     typeTagColor: 'cyan',
-    routeSuffix: 'm9a',
     createOrder: 5,
     create: {
       titleKey: 'plugins.m9a_adapter.scripts.type.M9A',
@@ -73,7 +56,6 @@ export const SCRIPT_METADATA = {
     logo: maafwIcon,
     label: 'MFW',
     typeTagColor: 'geekblue',
-    routeSuffix: 'maafw',
     createOrder: 1,
     create: {
       // MaaFW 是通用引擎，不是专项：任何带 interface.json 的项目都由它运行，和「通用脚本」并列。
@@ -87,7 +69,6 @@ export const SCRIPT_METADATA = {
     logo: mssIcon,
     label: 'MSS',
     typeTagColor: 'orange',
-    routeSuffix: 'mss',
     createOrder: 13,
     create: {
       titleKey: 'plugins.mss_adapter.scripts.type.MSS',
@@ -96,8 +77,7 @@ export const SCRIPT_METADATA = {
       group: 'specialized',
     },
   },
-} satisfies Record<Exclude<BuiltinScriptType, PluginEditorScriptType>, ScriptMetadata> &
-  Partial<Record<PluginEditorScriptType, Omit<ScriptMetadata, 'routeTitles'>>>
+} satisfies Partial<Record<PluginEditorScriptType, ScriptMetadata>>
 
 export const isBuiltinScriptType = (type: string): type is keyof typeof SCRIPT_METADATA =>
   Object.prototype.hasOwnProperty.call(SCRIPT_METADATA, type)

@@ -456,6 +456,9 @@ class Stdio:
 def main() -> None:
     import argparse
 
+    from app.utils.common.process_env import sanitize_child_runtime_environment
+
+    sanitize_child_runtime_environment()
     parser = argparse.ArgumentParser()
     parser.add_argument("--execution-worker", action="store_true", required=True)
     parser.add_argument("--pipe")

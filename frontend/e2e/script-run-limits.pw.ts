@@ -34,10 +34,10 @@ test.describe('@script-run-limits', () => {
 
       // 失焦会修正输入；回归曾把修正前的旧草稿保存，而界面显示新值。
       for (const edit of [
-        { label: retryLabel, key: 'RunTimesLimit', input: '4', value: 4, stepper: true },
-        { label: retryLabel, key: 'RunTimesLimit', input: '0', value: 1, stepper: true },
-        { label: hardLabel, key: 'HardTimeLimit', input: '145', value: 145, stepper: false },
-        { label: hardLabel, key: 'HardTimeLimit', input: '', value: 120, stepper: false },
+        { label: retryLabel, key: 'run_times_limit', input: '4', value: 4, stepper: true },
+        { label: retryLabel, key: 'run_times_limit', input: '0', value: 1, stepper: true },
+        { label: hardLabel, key: 'hard_time_limit', input: '145', value: 145, stepper: false },
+        { label: hardLabel, key: 'hard_time_limit', input: '', value: 120, stepper: false },
       ]) {
         const item = itemFor(edit.label)
         if (edit.stepper) {
@@ -50,7 +50,7 @@ test.describe('@script-run-limits', () => {
         const response = await saving
         expect(response.request().postDataJSON()).toEqual({
           scriptId,
-          data: { Run: { [edit.key]: edit.value } },
+          data: { run: { [edit.key]: edit.value } },
         })
         expect((await response.json()).code).toBe(200)
         if (edit.stepper) {
@@ -60,8 +60,8 @@ test.describe('@script-run-limits', () => {
         }
       }
 
-      const expected = { ...created.data.Run, RunTimesLimit: 1, HardTimeLimit: 120 }
-      expect((await post('/api/scripts/get', { scriptId })).data[scriptId].Run).toEqual(expected)
+      const expected = { ...created.data.run, run_times_limit: 1, hard_time_limit: 120 }
+      expect((await post('/api/scripts/get', { scriptId })).data[scriptId].run).toEqual(expected)
       await page.reload()
       await expect(itemFor(retryLabel).locator('.stepper-num')).toHaveText('1')
       await expect(itemFor(hardLabel).getByRole('spinbutton')).toHaveValue('120')

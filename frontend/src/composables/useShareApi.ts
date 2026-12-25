@@ -1,6 +1,6 @@
 import { apiOutcome, observeFeature } from '@/utils/featureAnalytics'
 import { appearanceCategory } from '@/utils/preferenceAnalytics'
-import { ref } from 'vue'
+import { useShareAuthorization } from './useShareAuthorization'
 import {
   ApiError,
   Service,
@@ -9,13 +9,9 @@ import {
   ShareAppearanceUploadOut,
   ShareAppearanceUploadIn,
   ShareAppearanceCategoryIn,
-  type ShareAuthStatusOut,
-  type ShareRiskItem,
 } from '@/api'
 import { translate as t } from '@/i18n'
 import type { AppearanceCategory } from '@/types/mascotPack'
-
-export type { ShareRiskItem }
 
 /** 当前登录账号在本机的外观上传记录，用于下次给同一外观发新版本。 */
 export interface AppearanceUploadRecord {
@@ -116,147 +112,11 @@ const toMyAppearance = (item: ShareAppearanceMineItem): MyAppearanceItem => ({
   updatedAt: item.updatedAt ?? '',
 })
 
-export type ShareAuthStatus = ShareAuthStatusOut['authStatus']
-
-export interface ShareAuthState {
-  status: ShareAuthStatus
-  username: string
-  displayName: string
-  userCode: string
-  verificationUri: string
-  interval: number
-  message: string
-}
-
-export const IDLE_SHARE_AUTH: ShareAuthState = {
-  status: 'idle' as ShareAuthStatus,
-  username: '',
-  displayName: '',
-  userCode: '',
-  verificationUri: '',
-  interval: 5,
-  message: '',
-}
-
-// 只有被拒绝或已过期时后端才会带回可展示的原因，其余状态的 message 是通用的成功文案
-const RESULT_STATUSES: ShareAuthStatus[] = ['denied', 'expired'] as ShareAuthStatus[]
-
-const toAuthState = (response: ShareAuthStatusOut): ShareAuthState => ({
-  status: response.authStatus,
-  username: response.username ?? '',
-  displayName: response.displayName ?? '',
-  userCode: response.userCode ?? '',
-  verificationUri: response.verificationUri ?? '',
-  interval: response.interval ?? 5,
-  message: RESULT_STATUSES.includes(response.authStatus) ? (response.message ?? '') : '',
-})
-
-// 分享弹窗和主题商店共用后台设备会话；先完成旧撤销，再申请新设备码。
-let shareAuthTail: Promise<unknown> = Promise.resolve()
-
-const queueShareAuthAction = <T>(action: () => Promise<T>): Promise<T> => {
-  const run = shareAuthTail.then(action, action)
-  shareAuthTail = run.then(
-    () => undefined,
-    () => undefined
-  )
-  return run
-}
+export { IDLE_SHARE_AUTH, type ShareAuthState, type ShareAuthStatus } from './useShareAuthorization'
 
 export function useShareApi() {
-  const loading = ref(false)
-  const error = ref<string | null>(null)
-
-  const runAuthCall = async (
-    call: () => Promise<ShareAuthStatusOut>
-  ): Promise<ShareAuthState | null> => {
-    error.value = null
-    try {
-      const response = await call()
-      if (response.code !== 200) {
-        error.value = response.message || t('core.edit.share.startFailed')
-        return null
-      }
-      return toAuthState(response)
-    } catch (err) {
-      error.value = err instanceof Error ? err.message : t('core.edit.share.startFailed')
-      return null
-    }
-  }
-
-  const getShareAuthStatus = async () => {
-    await shareAuthTail
-    return runAuthCall(() => Service.getShareAuthStatusApiShareAuthStatusPost())
-  }
-
-  const startShareAuth = async () => {
-    loading.value = true
-    try {
-      return await queueShareAuthAction(() =>
-        runAuthCall(() => Service.startShareAuthApiShareAuthStartPost())
-      )
-    } finally {
-      loading.value = false
-    }
-  }
-
-  // 轮询不占用变更队列，慢轮询期间仍可取消；后端会丢弃过期设备会话的结果。
-  const pollShareAuth = () => runAuthCall(() => Service.pollShareAuthApiShareAuthPollPost())
-
-  const cancelShareAuth = () =>
-    queueShareAuthAction(() => runAuthCall(() => Service.cancelShareAuthApiShareAuthCancelPost()))
-
-  // 分享前检查：返回自动脱敏后仍然可疑的配置项，由用户确认
-  const inspectShare = async (
-    scriptId: string,
-    configName: string
-  ): Promise<ShareRiskItem[] | null> => {
-    error.value = null
-    try {
-      const response = await Service.inspectScriptShareApiScriptsShareInspectPost({
-        scriptId,
-        config_name: configName,
-      })
-      if (response.code !== 200) {
-        error.value = response.message || t('core.edit.share.preflightFailed')
-        return null
-      }
-      return response.risks ?? []
-    } catch (err) {
-      error.value = err instanceof Error ? err.message : t('core.edit.share.preflightFailed')
-      return null
-    }
-  }
-
-  const uploadShare = async (payload: {
-    scriptId: string
-    configName: string
-    description: string
-    acknowledged: boolean
-  }): Promise<boolean> => {
-    loading.value = true
-    error.value = null
-    try {
-      const response = await Service.uploadScriptToWebApiScriptsUploadWebPost({
-        scriptId: payload.scriptId,
-        config_name: payload.configName,
-        description: payload.description,
-        acknowledged: payload.acknowledged,
-      })
-      if (response.code !== 200) {
-        error.value = response.message || t('core.edit.uploadFailedCheckYour')
-        return false
-      }
-      return true
-    } catch (err) {
-      error.value = err instanceof Error ? err.message : t('core.edit.uploadFailedCheckYour')
-      return false
-    } finally {
-      loading.value = false
-    }
-  }
-
-  // 外观包上传：失败不抛异常，把状态码和可展示的原因交给调用方决定怎么提示
+  const { loading, error, getShareAuthStatus, startShareAuth, pollShareAuth, cancelShareAuth } =
+    useShareAuthorization()
   const uploadAppearance = async (
     payload: AppearanceUploadPayload
   ): Promise<AppearanceUploadResult> => {
@@ -443,8 +303,6 @@ export function useShareApi() {
     startShareAuth,
     pollShareAuth,
     cancelShareAuth,
-    inspectShare,
-    uploadShare,
     uploadAppearance,
     listAppearanceUploads,
     listMyAppearances,

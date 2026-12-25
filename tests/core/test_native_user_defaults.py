@@ -15,10 +15,11 @@ from app.config import (
     ui,
 )
 from app.core import Config, Plugin
-from app.models.config import GeneralConfig, ScriptEntry, UserEntry
+from app.models.config import ScriptEntry, UserEntry
 from app.models.config.game import GameDeviceEntry, GameEntry
 from app.models.config.game_binding import AccountGameBinding
 from app.utils import BASE_NATIVE, BASE_SHARED
+from tests.support.script_adapter import SampleConfig
 
 
 class LegacyUser(UserEntry):
@@ -75,7 +76,7 @@ async def game_host(monkeypatch):
     first = games.add(GameEntry)
     second = games.add(GameEntry)
     await games.commit()
-    scripts = ConfigCollection.build([LegacyScript, HiddenGameScript, GeneralConfig])
+    scripts = ConfigCollection.build([LegacyScript, HiddenGameScript, SampleConfig])
     await scripts.activate()
     monkeypatch.setattr(Config, "ScriptConfig", scripts)
     monkeypatch.setattr(Plugin, "script_classes", lambda: {"OkNte": LegacyScript})
@@ -100,7 +101,7 @@ async def test_add_user_inherits_game_without_device(game_host, native_defaults)
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("script_type", [LegacyScript, HiddenGameScript, GeneralConfig])
+@pytest.mark.parametrize("script_type", [LegacyScript, HiddenGameScript, SampleConfig])
 async def test_add_user_skips_missing_or_hidden_game(game_host, script_type):
     scripts, game, _ = game_host
     uid = scripts.add(script_type)

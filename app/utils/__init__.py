@@ -29,6 +29,9 @@ from typing import TYPE_CHECKING
 
 # 静态检查显式声明导出；运行时仍由下方入口按需加载。
 if TYPE_CHECKING:
+    from app.utils.common.log.debug import (
+        debug_pattern_isolated as debug_pattern_isolated,
+    )
     from app.utils.common.log.logger import get_logger as get_logger
     from app.utils.common.log.monitor import LogMonitor as LogMonitor
     from app.utils.common.log.monitor import strptime as strptime
@@ -210,6 +213,7 @@ _LAZY_EXPORTS = {
     "load_patterns": (".common.log.patterns", "load_patterns"),
     "apply_patterns": (".common.log.patterns", "apply_patterns"),
     "flush_patterns": (".common.log.patterns", "flush_patterns"),
+    "debug_pattern_isolated": (".common.log.debug", "debug_pattern_isolated"),
     "debug_pattern": (".common.log.patterns", "debug_pattern"),
     "LogSignMatcher": (".common.log.patterns", "LogSignMatcher"),
     "compile_log_signs": (".common.log.patterns", "compile_log_signs"),
@@ -441,6 +445,7 @@ __all__ = [
     "apply_patterns",
     "flush_patterns",
     "debug_pattern",
+    "debug_pattern_isolated",
     "LogSignMatcher",
     "compile_log_signs",
     "decode_bytes",

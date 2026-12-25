@@ -252,8 +252,8 @@ function makePanelEditor(locked: boolean, resolveMount = () => wheel.value) {
     openPage: openSubPage,
     back: backFromSubPage,
     openScriptSettings,
-    startNativeSession: async (operation = 'config') => {
-      if (!locked) await startNative(operation)
+    startNativeSession: async (operation = 'config', day) => {
+      if (!locked) await startNative(operation, day)
     },
     openRestoreModal: async () => {
       restoreOpen.value = true
@@ -479,6 +479,13 @@ defineExpose({
     <div :inert="exclusive" :aria-busy="exclusive">
       <EditorForm :locked="context?.locked ?? false" />
     </div>
+    <NativeGuiSessionModal
+      :mode="nativeSessionMode"
+      :subtitle="nativeSessionSubtitle"
+      :stopping="native.stopping.value"
+      :error="nativeStopError"
+      @finish="stopNative"
+    />
   </template>
   <ConfigEditShell v-else-if="subPageId" class="editor-with-header" :surface="false">
     <template #header>
