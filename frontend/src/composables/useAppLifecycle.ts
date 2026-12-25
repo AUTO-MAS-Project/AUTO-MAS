@@ -4,6 +4,7 @@
 // 连接层（services/websocket）只负责连接与分发，后端进程管理与退出决策集中在这里。
 
 import { translate as t } from '@/i18n'
+import { pluginBatchHandoff } from '@/services/pluginHandoff'
 import { ref, type Ref } from 'vue'
 import { Modal, notification } from 'ant-design-vue'
 import { Service } from '@/api'
@@ -133,7 +134,7 @@ const delay = (ms: number): Promise<void> => new Promise(resolve => window.setTi
 const isClosing = (): boolean => backendClosing
 
 // 计划内的后端重启窗口期：断开是预期的，既不提示也不自行恢复
-const isIntentionalRestart = (): boolean => intentionalRestartActive
+const isIntentionalRestart = (): boolean => intentionalRestartActive || !!pluginBatchHandoff.value
 
 // ==================== 常驻订阅 ====================
 
@@ -821,6 +822,34 @@ export function initializeAppLifecycle(): void {
       void handleReconnectCycleFailed()
     }),
   ]
+
+  const observePluginBatch = (state: { phase: string; operationId?: string }) => {
+    if (!state.operationId) return
+    if (state.phase === 'handoff' || state.phase === 'repair') {
+      pluginBatchHandoff.value = state.operationId
+      return
+    }
+    if (pluginBatchHandoff.value !== state.operationId) return
+    pluginBatchHandoff.value = undefined
+    if (!isClosing() && connectionState().value !== 'open') void reconnectNow('插件变更交接结束')
+  }
+  let receivedPluginBatchEvent = false
+  const disposePluginBatch = window.electronAPI?.onPluginBatch?.(state => {
+    receivedPluginBatchEvent = true
+    observePluginBatch(state)
+  })
+  if (disposePluginBatch) {
+    void window.electronAPI
+      ?.pluginBatchStatus?.()
+      .then(result => {
+        if (!receivedPluginBatchEvent) observePluginBatch(result.snapshot)
+      })
+      .catch(() => {})
+    lifecycleDisposers.push(() => {
+      disposePluginBatch()
+      pluginBatchHandoff.value = undefined
+    })
+  }
 
   const disposeSystemResume = window.electronAPI?.onSystemResume?.(() => {
     void handleSystemResume()

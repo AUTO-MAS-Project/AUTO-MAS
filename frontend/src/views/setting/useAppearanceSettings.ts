@@ -54,13 +54,21 @@ export function useAppearanceSettings() {
     activeAppearance.value ? `appearance:${activeAppearance.value.id}` : themeMode.value
   )
 
-  const appearanceOptions = computed(() => [
-    ...themeModeOptions.value,
-    ...appearances.value.map(appearance => ({
-      label: appearance.name,
-      value: `appearance:${appearance.id}`,
-    })),
-  ])
+  const appearanceOptions = computed(() => {
+    const builtinNames = new Set(
+      appearances.value.filter(item => item.id.startsWith('builtin:')).map(item => item.name)
+    )
+    return [
+      ...themeModeOptions.value,
+      ...appearances.value.map(({ id, name }) => ({
+        label:
+          !id.startsWith('builtin:') && builtinNames.has(name)
+            ? t('core.setting.basic.localAppearanceCopy', { name })
+            : name,
+        value: `appearance:${id}`,
+      })),
+    ]
+  })
 
   const themeColorOptions = computed(() =>
     Object.entries(themeColors).map(([key, color]) => ({
@@ -273,7 +281,7 @@ export function useAppearanceSettings() {
     if (typeof value !== 'string') return
     try {
       if (value.startsWith('appearance:')) await setAppearance(value.slice('appearance:'.length))
-      else await setThemeMode(value as ThemeMode)
+      else if (value === 'default') await setAppearance(null)
     } catch (error) {
       logger.error(`切换外观失败: ${error instanceof Error ? error.message : String(error)}`)
       message.error(t('core.setting.basic.appearanceApplyFailed'))
@@ -283,7 +291,7 @@ export function useAppearanceSettings() {
   const handleAppearanceRemove = async (): Promise<void> => {
     if (appearanceBusy.value) return
     const id = appearanceId.value
-    if (!id) return
+    if (!id || id.startsWith('builtin:')) return
     const appearance = appearances.value.find(item => item.id === id)
     void confirm({
       ...modalOptions,

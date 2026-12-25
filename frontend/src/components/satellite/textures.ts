@@ -77,29 +77,6 @@ export function createRaysTexture(): THREE.CanvasTexture {
   })
 }
 
-/** 一团星云：几坨偏移的柔光叠在一起，色相在 hue 附近浮动 */
-export function createNebulaTexture(hue: number): THREE.CanvasTexture {
-  return drawTexture(
-    256,
-    (ctx, size) => {
-      ctx.globalCompositeOperation = 'lighter'
-      for (let i = 0; i < 9; i++) {
-        const x = size * (0.3 + Math.random() * 0.4)
-        const y = size * (0.3 + Math.random() * 0.4)
-        const radius = size * (0.18 + Math.random() * 0.3)
-        const h = (hue + (Math.random() - 0.5) * 40 + 360) % 360
-        const gradient = ctx.createRadialGradient(x, y, 0, x, y, radius)
-        gradient.addColorStop(0, `hsla(${h}, 80%, 62%, 0.22)`)
-        gradient.addColorStop(0.5, `hsla(${h}, 80%, 52%, 0.08)`)
-        gradient.addColorStop(1, `hsla(${h}, 80%, 45%, 0)`)
-        ctx.fillStyle = gradient
-        ctx.fillRect(0, 0, size, size)
-      }
-    },
-    true
-  )
-}
-
 export function createHeartTexture(): THREE.CanvasTexture {
   return drawTexture(
     128,

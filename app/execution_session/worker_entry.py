@@ -102,6 +102,11 @@ async def execute(
 ) -> None:
     paths = request["paths"]
     sys.path[:] = request["import_roots"]
+    from app.utils.common.source_import import prefer_package_source
+
+    # 对本次实际用到的本地源码插件复用源码优先查找器，避免捡到上一代旧字节码缓存。
+    for local_plugin in request.get("local_plugins") or ():
+        prefer_package_source(local_plugin["name"], Path(local_plugin["import_root"]))
     os.chdir(paths["cwd"])
     config = _build_worker_config(request)
     history_session = HistorySession(bridge)
@@ -170,7 +175,6 @@ async def execute(
     for model in (decl.script_type, decl.user_type):
         model.related_config = dict(refs)
     await mount_plans(request["plans"], decl.plan_type)
-    await mount_client(request["game"])
 
     assembled_plugins: list[tuple[str, object, object]] = []
     max_ops = max(1, int(config.setting.plugin.max_operations))
@@ -185,6 +189,7 @@ async def execute(
     ticket = None
     config_scope = ExitStack()
     try:
+        await mount_client(request["game"], scope=config_scope)
         for item in service_specs:
             if item.get("phase", "before") != "before":
                 continue

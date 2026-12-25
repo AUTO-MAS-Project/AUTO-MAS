@@ -10,18 +10,7 @@
       @retry="handleLocalEnterApp(true)"
       @recover="recoverInitialization"
     />
-    <section v-else-if="startupPlan" class="startup-plan">
-      <PluginConflictPanel
-        :uninstall-choices="startupPlan.choices"
-        :changes="startupPlan.changes"
-      />
-      <a-space>
-        <a-button @click="respondStartupPlan(false)">{{ t('bootstrap.comp.cancel') }}</a-button>
-        <a-button type="primary" @click="respondStartupPlan(true)">{{
-          t('bootstrap.comp.confirm')
-        }}</a-button>
-      </a-space>
-    </section>
+    <StartupPlanReview v-else-if="startupPlan" :plan="startupPlan" :respond="respondStartupPlan" />
     <RuntimeBackendStartPanel
       v-else-if="isBackendStep && !(hasFailed && failureProps.startupBlocked)"
       :retrying="flowKind === 'startup'"
@@ -56,7 +45,8 @@
 
 <script setup lang="ts">
 import { useI18n } from 'vue-i18n'
-import PluginConflictPanel from '@/components/app/PluginConflictPanel.vue'
+import { useRoute } from 'vue-router'
+import StartupPlanReview from './components/StartupPlanReview.vue'
 import LaunchStatus from '@/components/app/LaunchStatus.vue'
 import { openLaunchLogWindow } from '@/utils/launch'
 import LaunchFailure from './components/LaunchFailure.vue'
@@ -72,6 +62,7 @@ defineOptions({ name: 'RuntimeInitializationPage' })
 
 const { t } = useI18n()
 const resources = useBackendI18nStore()
+const pluginBatchRepair = useRoute().query.pluginBatchRepair
 const recoverInitialization = async () => {
   cancelAppEntry()
   resources.cancelEntry()
@@ -99,7 +90,7 @@ const {
   statusHint,
   statusProgress,
   statusTitle,
-} = useInitializationFlow()
+} = useInitializationFlow(typeof pluginBatchRepair === 'string' ? pluginBatchRepair : undefined)
 </script>
 
 <style scoped>
@@ -113,14 +104,6 @@ const {
   color: var(--ant-color-text);
 }
 
-.startup-plan {
-  width: min(90%, 560px);
-  max-height: calc(100vh - 112px);
-  overflow-y: auto;
-  display: grid;
-  gap: 16px;
-  z-index: 1;
-}
 .launch-language {
   position: absolute;
   top: 16px;

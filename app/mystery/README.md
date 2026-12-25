@@ -15,6 +15,5 @@
 
 ## 关联页面与实现位置
 
-- 神秘入口首页与「Token 获取」子页面共用每日解锁状态（直接访问子页面同样要求已解锁）。
-- 米游社、森空岛扫码登录及塔吉多账密登录前端位于 `frontend/src/views/mystery/tokens/`，复用现有社区登录接口（模型在 `app/models/schema.py`，路由在 `app/api/`），凭据直接保存至所选社区账号组。
-- 库街区凭据获取引导用户使用 [Better-MAS-Tools（BMT）](https://github.com/Lance0174/Better-MAS-Tools)。
+- 神秘入口首页是宿主唯一的解锁入口，每日解锁状态同时供受控插件策略使用：受控插件（名单见 `res/plugin_restricted.json`，可由 `AUTO_MAS_RESTRICTED_PLUGINS` 覆盖）未解锁时不进入市场、不可安装、不可首次启用。
+- 社区登录（扫码 / 账密 / 短信）界面与凭据获取由 SignFlow 插件在「工具」页的 TAG 工作台内提供，宿主不再保留对应页面或接口。

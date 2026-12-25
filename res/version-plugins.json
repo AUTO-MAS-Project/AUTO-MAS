@@ -55,13 +55,6 @@
       ]
     },
     {
-      "pluginName": "hsr_adapter",
-      "packageName": "auto-mas-hsr-adapter",
-      "configTypes": [
-        "HSRConfig"
-      ]
-    },
-    {
       "pluginName": "okww_adapter",
       "packageName": "auto-mas-okww-adapter",
       "minVersion": "0.1.0",
@@ -126,20 +119,62 @@
         "OkNteConfig",
         "OkNtePlanConfig"
       ]
+    },
+    {
+      "pluginName": "sra_adapter",
+      "packageName": "auto-mas-sra-adapter",
+      "configTypes": [
+        "SRAConfig"
+      ]
+    },
+    {
+      "pluginName": "m7a_adapter",
+      "packageName": "auto-mas-m7a-adapter",
+      "configTypes": [
+        "M7AConfig"
+      ]
+    },
+    {
+      "pluginName": "okap_adapter",
+      "packageName": "auto-mas-okap-adapter",
+      "configTypes": [
+        "OkApConfig"
+      ]
     }
   ],
   "companions": [
+    {
+      "pluginName": "maafw_project_update",
+      "packageName": "auto-mas-maafw-project-update",
+      "minVersion": "0.5.0"
+    },
     {
       "pluginName": "mod_avd_adapter",
       "packageName": "auto-mas-mod-avd-adapter"
     },
     {
-      "pluginName": "hsr_m7a",
-      "packageName": "auto-mas-hsr-m7a"
+      "pluginName": "hypergryph_launcher",
+      "packageName": "auto-mas-hypergryph-launcher"
     },
     {
-      "pluginName": "hsr_sra",
-      "packageName": "auto-mas-hsr-sra"
+      "pluginName": "running_overview",
+      "packageName": "auto-mas-running-overview"
+    },
+    {
+      "pluginName": "virtual_display",
+      "packageName": "auto-mas-virtual-display"
+    },
+    {
+      "pluginName": "obs_replay",
+      "packageName": "auto-mas-obs-replay"
+    },
+    {
+      "pluginName": "signflow",
+      "packageName": "signflow"
+    },
+    {
+      "pluginName": "signflow_notes",
+      "packageName": "signflow-notes"
     }
   ],
   "migrations": {
@@ -156,16 +191,20 @@
   },
   "pending": [
     "bettergi_adapter",
-    "hsr_adapter",
     "okww_adapter",
     "baah_adapter",
     "zzzod_adapter",
+    "maafw_project_update",
     "maafw_adapter",
     "m9a_adapter",
     "mss_adapter",
     "maaend_adapter",
     "oknte_adapter",
-    "hsr_m7a",
-    "hsr_sra"
+    "hypergryph_launcher",
+    "running_overview",
+    "virtual_display",
+    "obs_replay",
+    "signflow",
+    "signflow_notes"
   ]
 }

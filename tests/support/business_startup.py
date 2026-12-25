@@ -1,7 +1,6 @@
 """业务就绪用例共用的子进程启动桩：在独立进程里跑真实启动链，读回结算。
 
-两个入口共用同一套子进程环境：源码插件只留 core（``AUTO_MAS_DEV_PLUGINS``），
-已装插件只来自用例给的目录，不在进程内装包。
+两个入口共用同一套子进程环境，已装插件只来自用例给的目录，不在进程内装包。
 
 - ``run_startup``：在 ``PRELUDE`` 之后执行一段用例代码，走 ``Config.check_data`` /
   ``init_config``；
@@ -205,8 +204,6 @@ def _env(
         PYTHONIOENCODING="utf-8",
         AUTO_MAS_ENV=sdk,
     )
-    if sdk == "development":
-        env["AUTO_MAS_DEV_PLUGINS"] = "auto_mas_core"
     if managed:
         env["AUTO_MAS_OPERATION_ID"] = OPERATION_ID
         env["AUTO_MAS_APP_ROOT"] = str(app_root)

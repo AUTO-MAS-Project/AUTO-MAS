@@ -4,6 +4,7 @@ import { appearanceCategory } from '@/utils/preferenceAnalytics'
 import { computed, ref, shallowRef } from 'vue'
 import { message } from 'ant-design-vue'
 import type { AppearanceCategory, AppearanceFilter } from '@/types/mascotPack'
+import { supportsBothModes } from '@/types/appearance'
 import { useTheme } from '@/composables/useTheme'
 import { useAppearanceTryOnStore } from '@/stores/appearanceTryOn'
 
@@ -56,6 +57,15 @@ export function getOnlineAppearanceStatus(item: OnlineAppearanceItem): OnlineApp
   return 'installed'
 }
 
+export function formatAppearanceModes(appearance: OnlineAppearancePreview): string {
+  if (supportsBothModes(appearance.tryOnAppearance)) {
+    return [t('core.setting.themeMode.light'), t('core.setting.themeMode.dark')].join(' / ')
+  }
+  const mode = appearance.mode ?? appearance.tryOnAppearance?.mode
+  if (!mode) return ''
+  return mode === 'dark' ? t('core.setting.themeMode.dark') : t('core.setting.themeMode.light')
+}
+
 export function formatAppearanceFileSize(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes < 0) return '-'
   if (bytes < 1024) return `${bytes} B`
@@ -105,7 +115,7 @@ export function useOnlineAppearance(options: {
 }) {
   const logger = window.electronAPI.getLogger('在线外观')
   const api = () => window.electronAPI
-  const { appearances } = useTheme()
+  const { loadAppearance } = useTheme()
   const tryOnStore = useAppearanceTryOnStore()
   const categoryArgs = (category?: AppearanceCategory): [] | [AppearanceCategory] => {
     if (category) return [category]
@@ -587,7 +597,7 @@ export function useOnlineAppearance(options: {
 
   /**
    * 卡片或详情内一键试穿（仅主题外观，纯内存态、不写盘）：
-   * - 已安装且版本一致时直接复用本机内存外观，零下载秒开；
+   * - 已安装且版本一致时按需读取本机外观，无需下载；
    * - 否则下载校验为临时 token，装进全局试穿沙盒，满意时可直接消费该 token 安装并应用。
    */
   const tryOnItem = async (
@@ -605,32 +615,35 @@ export function useOnlineAppearance(options: {
     }
 
     const coverUrl = coverFor(item.fileKey, targetVersion, item.categoryKey)
-    // 本机已装同版本时直接试穿内存外观，不重复下载。
-    if (item.installed && item.installed.versionNo === targetVersion) {
-      const local = appearances.value.find(entry => entry.id === item.installed?.appearanceId)
-      if (local) {
-        tryOnStore.start({
-          source: 'installed',
-          title: item.displayName || item.fileKey,
-          versionNo: targetVersion,
-          coverUrl: coverUrl ?? local.previewUrl,
-          fileKey: item.fileKey,
-          installedId: local.id,
-          hasBundledMascot: Boolean(local.mascot),
-          appearance: local,
-        })
-        return
-      }
-    }
-
     tryingFileKey.value = item.fileKey
-    const stopProgress = trackPrepareProgress(
-      item.fileKey,
-      targetVersion,
-      'theme',
-      () => tryingFileKey.value === item.fileKey
-    )
+    let stopProgress: (() => void) | undefined
     try {
+      // 本机已装同版本时按需加载外观，不重复下载。
+      if (item.installed && item.installed.versionNo === targetVersion) {
+        const local = await loadAppearance(item.installed.appearanceId)
+        if (local) {
+          tryOnStore.start({
+            source: 'installed',
+            title: item.displayName || item.fileKey,
+            versionNo: targetVersion,
+            coverUrl: coverUrl ?? local.previewUrl,
+            fileKey: item.fileKey,
+            installedId: local.id,
+            hasBundledMascot: Boolean(
+              local.mascot || local.variants?.light?.mascot || local.variants?.dark?.mascot
+            ),
+            appearance: local,
+          })
+          return
+        }
+      }
+
+      stopProgress = trackPrepareProgress(
+        item.fileKey,
+        targetVersion,
+        'theme',
+        () => tryingFileKey.value === item.fileKey
+      )
       const result = await api().prepareOnlineAppearance?.(item.fileKey, targetVersion, 'theme')
       if (!result?.success || !result.token || !result.appearance?.tryOnAppearance) {
         if (result?.token) discardToken(result.token, 'theme')
@@ -666,7 +679,7 @@ export function useOnlineAppearance(options: {
       )
       message.error(t('core.themeStore.prepareFailed'))
     } finally {
-      stopProgress()
+      stopProgress?.()
       tryingFileKey.value = null
     }
   }

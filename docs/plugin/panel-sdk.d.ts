@@ -113,6 +113,7 @@ declare module '@auto-mas/host' {
     ordered?: boolean
     endpoint?: string | null
     option_source?: string
+    /** 选项请求的参数名到字段路径（组.字段）的映射。$uid 仅表示当前配置的 uid，不是字段路径。 */
     depends_on?: Record<string, string>
     action_ref?: string
     plan_type?: string
@@ -426,6 +427,29 @@ declare module '@auto-mas/ui' {
       change: [value: number | null]
       blur: []
       step: []
+    }
+  >
+  export type OptionCapsuleValue = string | number | boolean
+  export interface OptionCapsuleOption {
+    label: string
+    value: OptionCapsuleValue
+    disabled?: boolean
+    badge?: string
+    hint?: string
+  }
+  export const OptionCapsule: UiComponent<
+    {
+      value?: OptionCapsuleValue | null
+      options: readonly OptionCapsuleOption[]
+      size?: 'middle' | 'small'
+      variant?: 'filled' | 'subtle'
+      block?: boolean
+      disabled?: boolean
+      ariaLabel?: string
+    },
+    {
+      'update:value': [value: OptionCapsuleValue]
+      change: [value: OptionCapsuleValue]
     }
   >
   export const PageHeader: UiComponent<

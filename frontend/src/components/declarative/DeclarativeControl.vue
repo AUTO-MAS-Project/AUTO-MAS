@@ -69,6 +69,7 @@ const props = withDefaults(
 
 const emit = defineEmits<{
   'update:modelValue': [value: unknown]
+  optionsOpen: []
   pick: []
   blur: []
   commit: []
@@ -284,6 +285,7 @@ const updateTime = (value: string | null) => {
       :loading="loading"
       :list-height="listHeight"
       :get-popup-container="getPopupContainer ?? resolvePluginPopupContainer"
+      @dropdown-visible-change="(open: boolean) => open && emit('optionsOpen')"
       @update:value="update"
     />
   </div>

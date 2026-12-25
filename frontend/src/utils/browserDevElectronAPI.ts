@@ -130,7 +130,7 @@ const browserDevElectronAPI = {
     return true
   },
   fileExists: async () => false,
-  readFile: async () => '',
+  checkGeneralLocalLogFile: async () => null,
   getAppPath: async () => '',
   listAppearances: async () => [],
   getAppearance: async () => null,

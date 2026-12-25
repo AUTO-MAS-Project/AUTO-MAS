@@ -8,6 +8,8 @@ import { clearStartupHardware, revokeHardwareUpload } from './startupHardware/mo
 
 const APP_KEY = 'A-SH-2309665908'
 const EVENT_URL = 'https://telemetry.auto-mas.top/api/v0/event'
+const DAILY_CHECK_INTERVAL_MS = 60 * 60 * 1_000
+let dailyTimer: ReturnType<typeof setInterval> | undefined
 let reportedPreference: boolean | undefined
 let preferenceTimer: ReturnType<typeof setTimeout> | undefined
 
@@ -51,6 +53,22 @@ export const analyticsService = new AnalyticsService({
   },
 })
 
+/** 从启动时刻错开每小时的本地检查，避免所有常驻客户端在 UTC 零点同时请求。 */
+export function startAnalytics(): void {
+  refreshAnalyticsPreference()
+  if (!isAnalyticsAllowed() || dailyTimer) return
+  dailyTimer = setInterval(checkDailyActivity, DAILY_CHECK_INTERVAL_MS)
+  dailyTimer.unref()
+}
+
+export function checkDailyActivity(): void {
+  refreshAnalyticsPreference()
+  const context = analyticsService.getContext()
+  if (context !== null && net.isOnline()) {
+    analyticsService.recordMainEvent(context, { name: 'app_running_daily', props: {} })
+  }
+}
+
 /** 不使用 frontend_config 中的旧缓存；缺失、损坏或尚未持久化时先停采。 */
 export function refreshAnalyticsPreference(): void {
   if (!isAnalyticsAllowed()) {
@@ -82,6 +100,7 @@ export function syncAnalyticsPreference(enabled: unknown): void {
 
 export function disposeAnalytics(): void {
   clearStartupHardware()
+  clearInterval(dailyTimer)
   clearTimeout(preferenceTimer)
   analyticsService.dispose()
 }

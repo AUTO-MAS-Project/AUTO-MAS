@@ -38,47 +38,26 @@ jobs:
           - windows-latest
 
     steps:
+      - name: Use four pytest workers on Windows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: '"PYTEST_XDIST_AUTO_NUM_WORKERS=4" >> $env:GITHUB_ENV'
+
       - name: Check out source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          fetch-depth: 2
           persist-credentials: false
 
       - name: Detect backend changes
         id: scope
-        shell: bash
         env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
-        run: |
-          git fetch --no-tags --depth=1 origin "$BASE_SHA"
-          changed="$(git diff --name-only "$BASE_SHA" HEAD)"
-          if [ -z "$changed" ]; then
-            echo "run_python=true" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-          run_python="false"
-          while IFS= read -r file; do
-            case "$file" in
-              frontend/src/host/*.test.ts)
-                ;;
-              frontend/src/host/*)
-                run_python="true"
-                break
-                ;;
-              frontend/*|docs/*|changelog.d/*|*.md|.agents/*|.vscode/*|.github/ISSUE_TEMPLATE/*)
-                ;;
-              *)
-                run_python="true"
-                break
-                ;;
-            esac
-          done <<< "$changed"
-          echo "run_python=$run_python" >> "$GITHUB_OUTPUT"
-          if [ "$run_python" = "false" ]; then
-            echo "仅改动前端/文档/日志碎片，跳过后端 pytest 与平台类型检查。"
-          fi
+          EXPECTED_HEAD_SHA: ${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha }}
+          QUEUE_BASE_SHA: ${{ github.event.merge_group.base_sha }}
+        run: python scripts/ci_checks.py scope
 
       - name: Set up uv
-        if: steps.scope.outputs.run_python == 'true'
+        if: steps.scope.outputs.run_backend == 'true'
         uses: astral-sh/setup-uv@20cfd1bf945f4377ade1205e4dbc17946fc9a30d # v10.0.1
         with:
           version: "0.13.13"
@@ -87,16 +66,21 @@ jobs:
           cache-dependency-glob: "uv.lock"
 
       - name: Install locked development dependencies
-        if: steps.scope.outputs.run_python == 'true'
+        if: steps.scope.outputs.run_backend == 'true'
         run: uv sync --locked --group dev
 
+      - name: Initialize the Windows COM cache before parallel pytest
+        if: steps.scope.outputs.run_backend == 'true' && matrix.os == 'windows-latest'
+        # pywin32 initializes gen_py/dicts.dat on first import; xdist workers share it.
+        run: uv run --no-sync python -c "import win32com.client"
+
       - name: Run host pytest suite
-        if: steps.scope.outputs.run_python == 'true'
+        if: steps.scope.outputs.run_backend == 'true'
         # 真实专项另用已分号宿主和同一批 wheel 验收。框架测试保留真实加载器和临时插件。
         run: uv run --no-sync python scripts/ci_checks.py run BACKEND-TEST
 
       - name: Check platform contracts for Windows, Linux and macOS
-        if: steps.scope.outputs.run_python == 'true' && matrix.os == 'ubuntu-latest'
+        if: steps.scope.outputs.run_backend == 'true' && matrix.os == 'ubuntu-latest'
         run: |
           uv run --no-sync python scripts/ci_checks.py run MYPY-WIN32
           uv run --no-sync python scripts/ci_checks.py run MYPY-LINUX

@@ -48,13 +48,22 @@ async def cascade_plugins(isolated_app_paths, monkeypatch, tmp_path):
     manager = _PluginManager()
     records = {}
 
-    async def load(dependencies, *, source="local", adapters=(), import_root=tmp_path):
+    async def load(
+        dependencies,
+        *,
+        source="local",
+        adapters=(),
+        extensions=(),
+        import_root=tmp_path,
+    ):
         """按给定服务依赖建立普通插件包，每个包记录自己的业务启停次数。"""
         for name, requires in dependencies.items():
             package = import_root / name
             package.mkdir()
             header = "from app.plugin.base import BasePlugin\n"
             declaration = ""
+            if name in extensions:
+                header = "from app.plugin.base.extension import ExtensionPlugin as BasePlugin\n"
             if name in adapters:
                 header = (
                     "from app.config import ConfigCollection, collection\n"
@@ -314,7 +323,7 @@ async def test_log_flow_report_retry_depends_on_notify_acceptance(monkeypatch):
     monkeypatch.setattr(
         Notify,
         "read_task_report_policy",
-        lambda: TaskReportPolicy("任何时刻", community_enabled=False, wait_seconds=0),
+        lambda: TaskReportPolicy("任何时刻", wait_seconds=0),
     )
     monkeypatch.setattr(Notify, "global_target", fail_before_acceptance)
     monkeypatch.setattr(
@@ -366,7 +375,7 @@ async def test_explicit_log_flow_delivers_one_task_report_via_notify(
     monkeypatch.setattr(
         Notify,
         "read_task_report_policy",
-        lambda: TaskReportPolicy("任何时刻", community_enabled=False, wait_seconds=0),
+        lambda: TaskReportPolicy("任何时刻", wait_seconds=0),
     )
     monkeypatch.setattr(
         Notify,
@@ -1131,3 +1140,499 @@ async def test_disable_refuses_when_cascaded_adapter_only_has_plans(
         env.plans.remove(uid)
         await env.plans.commit()
         monkeypatch.setattr(adapter, "plan_type", None)
+
+
+async def _execute_confirmed_plan(tmp_path, plan):
+    """复用已通过两轮检查的真实登记和三目录基线，不替换生命周期实现。"""
+    import json
+
+    from app.config import config_manager
+    from app.core.operation_backup import inventory, source_digest
+    from app.core.operation_restore import _active_path
+    from app.core.plugin.batch_lifecycle import run_batch
+
+    op = plan["operationId"]
+    await run_batch(plan, execute=False)
+    await config_manager.flush()
+    active = _active_path(tmp_path)
+    active.parent.mkdir(parents=True, exist_ok=True)
+    active.write_text(
+        json.dumps(
+            {
+                "schemaVersion": 1,
+                "handoffProtocol": 1,
+                "writer": "electron",
+                "operationId": op,
+                "stage": "handoff_pending",
+                "kind": "online_plugin_batch",
+                "lock": {"sha256": plan["lock"]},
+                "pluginBatch": {"lifecycle": plan},
+                "backup": {
+                    "lifecycle": True,
+                    "beforeDigest": source_digest(inventory(tmp_path)),
+                },
+            }
+        )
+    )
+    return await run_batch(plan, execute=True)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("remove", [False, True])
+async def test_batch_lifecycle(cascade_plugins, monkeypatch, tmp_path, remove):
+    """同一张旧依赖图只拆一次，重启语境和正式卸载均以已确认计划为准。"""
+    import json
+
+    import app.core
+    from app.config import config_manager
+    from app.core.operation_backup import inventory, source_digest
+    from app.core.operation_restore import _active_path
+    from app.core.plugin.batch_lifecycle import finalize_batch, plan_batch, run_batch
+    from app.plugin.types import LifecycleContext
+
+    manager, records = await cascade_plugins(
+        {"cascade_a": (), "cascade_b": ("cascade_a",)}
+    )
+    monkeypatch.setattr(app.core, "Plugin", manager)
+    config_manager.register_root(
+        app.core.Config.plugin_registry, tmp_path / "config/plugin_registry.yaml"
+    )
+    monkeypatch.setenv("AUTO_MAS_APP_ROOT", str(tmp_path))
+    await manager.enable(records["cascade_b"])
+    for name, record in records.items():
+        record.info.source = "installed"
+        record.info.is_local = False
+        record.info.version = "1.0"
+        record.info.package_name = name.replace("_", "-")
+        await record.commit()
+    events = []
+    plugin = records["cascade_a"]._plugin
+    downstream = records["cascade_b"]._plugin
+    stop = downstream.on_disable
+
+    async def release_bindings():
+        service = downstream.services.require("cascade_a")
+        with pytest.raises(PluginBusyError):
+            await asyncio.create_task(service())
+        assert await service() is plugin
+        await stop()
+
+    monkeypatch.setattr(downstream, "on_disable", release_bindings)
+
+    async def unloaded():
+        events.append(list(plugin.events))
+
+    monkeypatch.setattr(plugin, "on_unload", unloaded)
+    op = "01K9T1B000A1B2C3D4E5F6G7H8"
+    plan = plan_batch(
+        op,
+        "instance",
+        "a" * 64,
+        {"cascade-b": "1.0"} if remove else {"cascade-a": "2.0", "cascade-b": "1.0"},
+        ["cascade_a"] if remove else [],
+        {},
+    )
+    assert [(row["name"], row["action"]) for row in plan["items"]] == [
+        ("cascade_b", "cascade"),
+        ("cascade_a", "unload" if remove else "reload"),
+    ]
+    result = await _execute_confirmed_plan(tmp_path, plan)
+    active = _active_path(tmp_path)
+    assert result["success"], result
+    assert await run_batch(plan, execute=True) == result
+    assert records["cascade_b"].info.pending_context == {
+        "operation_id": op,
+        "context": LifecycleContext.RELOAD_CASCADE.value,
+    }
+    if remove:
+        assert events == [["enable", "disable"]]
+        assert app.core.Config.plugin_registry.by_name("cascade_a") is None
+    else:
+        assert not events
+        assert (
+            records["cascade_a"].info.pending_context["context"]
+            == LifecycleContext.RELOAD.value
+        )
+    finalize_batch(tmp_path)
+    receipt = json.loads((active.parent / op / "lifecycle.json").read_bytes())
+    assert receipt["postDigest"] == source_digest(inventory(tmp_path))
+    if not remove:
+        assert op in (tmp_path / "config/plugin_registry.yaml").read_text(
+            encoding="utf8"
+        )
+        manager._verifying_batch = op
+        contexts = []
+
+        async def pre_enable(self):
+            contexts.append((self.record.info.plugin_name, self.lifecycle_context))
+
+        for record in records.values():
+            monkeypatch.setattr(record._plugin_cls, "pre_enable", pre_enable)
+        await manager.enable(records["cascade_b"])
+        assert dict(contexts) == {
+            "cascade_a": LifecycleContext.RELOAD,
+            "cascade_b": LifecycleContext.RELOAD_CASCADE,
+        }
+        assert all(
+            not rec.info.pending_context and rec.info.state == PluginState.ENABLED
+            for rec in records.values()
+        )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("enabled", [True, False])
+async def test_batch_requires_explicit_missing_package(
+    cascade_plugins, monkeypatch, enabled
+):
+    import app.core
+    from app.core.plugin.batch_lifecycle import plan_batch
+    from app.plugin.types import PluginCodeDrift
+
+    manager, records = await cascade_plugins({"cascade_missing": ()})
+    monkeypatch.setattr(app.core, "Plugin", manager)
+    record = records["cascade_missing"]
+    record.info.source = "installed"
+    record.info.is_local = False
+    record.info.package_name = "cascade-missing"
+    record.info.code_drift = PluginCodeDrift.PACKAGE_REMOVED
+    record.info.enabled = enabled
+    await record.commit()
+    base = ("01K9T1B000A1B2C3D4E5F6G7H8", "instance", "a" * 64)
+    assert not plan_batch(*base, {}, [], {})["items"]
+    targets = {"cascade-missing": "2.0"}
+    with pytest.raises(ValueError, match="手动补装"):
+        plan_batch(*base, targets, [], {})
+    with pytest.raises(ValueError):
+        plan_batch(*base, {}, ["cascade_missing"], {})
+    with pytest.raises(ValueError, match="发行包不一致"):
+        plan_batch(*base, targets, [], {"cascade_missing": "other"})
+    plan = plan_batch(*base, targets, [], {"cascade_missing": "cascade-missing"})
+    assert plan["enabled"] == {"cascade_missing": enabled}
+    assert [(i["action"], i["uid"]) for i in plan["items"]] == [
+        ("restore", str(record.uid))
+    ]
+
+
+@pytest.mark.asyncio
+async def test_unload_disable_failure_cleans_leaf_once(cascade_plugins, monkeypatch):
+    """嵌套停用失败只清理一次，外层不得误报为卸载失败。"""
+    from app.plugin.types import LifecycleContext
+
+    manager, records = await cascade_plugins({"cascade_leaf": ()})
+    record = records["cascade_leaf"]
+    await manager.enable(record)
+    plugin = record._plugin
+    plugin.fail_disable = True
+    calls = []
+
+    async def cleanup(during, ctx, exc):
+        calls.append((during, ctx, str(exc)))
+
+    monkeypatch.setattr(plugin, "on_fail_cleanup", cleanup)
+    with pytest.raises(PluginOperationError, match="plugin disable failed"):
+        await manager.unload(record, ctx=LifecycleContext.UNLOAD)
+    assert calls == [
+        (PluginState.DISABLING, LifecycleContext.UNLOAD, "plugin disable failed")
+    ]
+
+
+@pytest.mark.asyncio
+async def test_batch_preserves_disabled_provider(cascade_plugins):
+    manager, records = await cascade_plugins(
+        {"cascade_a": (), "cascade_b": ("cascade_a",)}
+    )
+    provider = records["cascade_a"]
+    provider.info.enabled = False
+    manager._batch_disabled = {"cascade_a"}
+    with pytest.raises(PluginOperationError, match="cascade_a.*用户停用"):
+        await manager.enable(records["cascade_b"])
+    assert not provider.info.enabled
+    assert provider._plugin is None
+
+
+@pytest.mark.asyncio
+async def test_batch_timeout_reports_and_releases_gates(
+    cascade_plugins, monkeypatch, tmp_path
+):
+    import app.core
+    from app.core.plugin.batch_lifecycle import preview_blockers, run_batch
+    from app.plugin.errors import PluginPrecheckError
+
+    manager, records = await cascade_plugins({"cascade_a": ()})
+    monkeypatch.setattr(app.core, "Plugin", manager)
+    monkeypatch.setattr(app.core.Config, "work_path", tmp_path)
+    monkeypatch.setattr("app.core.plugin.manager._PAUSE_DRAIN_TIMEOUT", 0.02)
+    record = records["cascade_a"]
+    await manager.enable(record)
+    plugin = record._plugin
+    calls = 0
+
+    async def blocked():
+        nonlocal calls
+        calls += 1
+        if calls == 2:
+            return []
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(plugin, "teardown_blockers", blocked)
+    plan = {
+        "operationId": "01K9T1B000A1B2C3D4E5F6G7H8",
+        "items": [{"action": "reload", "name": "cascade_a"}],
+        "digest": "abc",
+    }
+    assert await preview_blockers(plan) == [
+        {"plugin": "cascade_a", "reason": "拆卸占用检查超时"}
+    ]
+    with pytest.raises(PluginPrecheckError, match="超时"):
+        await asyncio.wait_for(run_batch(plan, execute=False), timeout=2)
+    assert calls == 3 and not manager._busy.locked()
+    assert record._plugin is plugin and plugin.events == ["enable"]
+
+
+@pytest_asyncio.fixture
+async def installed_batch(cascade_plugins, monkeypatch, tmp_path):
+    """用临时包走真实装载和服务登记，发行包版本由固定输入给出。"""
+    import app.core
+    from app.config import config_manager
+    from app.core.plugin.batch_lifecycle import plan_batch
+
+    monkeypatch.setenv("AUTO_MAS_APP_ROOT", str(tmp_path))
+    config_manager.register_root(
+        app.core.Config.plugin_registry, tmp_path / "config/plugin_registry.yaml"
+    )
+
+    async def prepare(
+        dependencies, enabled, *, upgrades=(), removals=(), extensions=()
+    ):
+        manager, records = await cascade_plugins(dependencies, extensions=extensions)
+        monkeypatch.setattr(app.core, "Plugin", manager)
+        for name in enabled:
+            await manager.enable(records[name])
+        targets = {}
+        for name, record in records.items():
+            info = record.info
+            info.source = "installed"
+            info.is_local = False
+            info.version = "1.0"
+            info.package_name = name.replace("_", "-")
+            await record.commit()
+            if name not in removals:
+                targets[info.package_name] = "2.0" if name in upgrades else "1.0"
+        plan = plan_batch(
+            "01K9T1B000A1B2C3D4E5F6G7H8",
+            "instance",
+            "a" * 64,
+            targets,
+            list(removals),
+            {},
+        )
+        return manager, records, plan
+
+    return prepare
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "fault",
+    [
+        "pre_unload",
+        "pre_reload",
+        "pre_disable",
+        "system_disable",
+        "on_disable",
+        "on_unload",
+        "on_reload",
+        "pre_enable",
+        "on_enable",
+        "system_enable",
+        "system_rollback",
+        "on_fail_cleanup",
+    ],
+)
+async def test_batch_hook_failure_boundaries(
+    installed_batch, monkeypatch, tmp_path, fault
+):
+    """旧端失败不继续卸载；新端失败不发布服务。清理错误不能取代叶子错误。"""
+    from app.core.plugin.batch_lifecycle import run_batch
+    from app.plugin.types import LifecycleContext
+
+    name = "batch_probe"
+    restoring = fault in {"pre_enable", "on_enable", "system_enable"}
+    reload = restoring or fault in {"pre_reload", "on_reload"}
+    manager, records, plan = await installed_batch(
+        {name: (), "later": ()},
+        [name, "later"],
+        upgrades=[name] if reload else [],
+        removals=["later"] if reload else [name, "later"],
+        extensions=[name],
+    )
+    record = records[name]
+    cls = record._plugin_cls
+    later = records["later"]._plugin
+    cleanups = []
+    primary = "on_disable" if fault in {"system_rollback", "on_fail_cleanup"} else fault
+
+    async def fail(self):
+        raise RuntimeError("injected " + primary)
+
+    def cleanup(hook):
+        async def execute(self, during, ctx, exc):
+            cleanups.append((hook, during, ctx, str(exc)))
+            if hook == fault:
+                raise RuntimeError("secondary " + hook)
+
+        return execute
+
+    monkeypatch.setattr(cls, primary, fail)
+    for hook in ("system_rollback", "on_fail_cleanup"):
+        monkeypatch.setattr(cls, hook, cleanup(hook))
+    result = await _execute_confirmed_plan(tmp_path, plan)
+    if restoring:
+        assert result["success"], result
+        manager._verifying_batch = plan["operationId"]
+        with pytest.raises(
+            (RuntimeError, PluginOperationError), match="injected " + primary
+        ):
+            await manager.enable(record)
+        assert record._plugin is None and record.info.state != PluginState.ENABLED
+        assert record.info.pending_context["context"] == LifecycleContext.RELOAD.value
+    else:
+        assert not result["success"] and "injected " + primary in result["error"]
+        assert [(row["name"], row["status"]) for row in result["items"]] == [
+            (name, "failed"),
+            ("later", "pending"),
+        ]
+        assert records["later"]._plugin is later and later.events == ["enable"]
+        assert await run_batch(plan, execute=True) == result
+        if primary != fault:
+            assert any("secondary " + fault in msg for msg in result["cleanupErrors"])
+    if primary in {"pre_unload", "pre_reload", "pre_enable"}:
+        assert not cleanups
+        return
+    stage = {
+        "pre_disable": PluginState.UNLOADING,
+        "on_unload": PluginState.UNLOADING,
+        "on_reload": PluginState.RELOADING,
+        "on_enable": PluginState.ENABLING,
+        "system_enable": PluginState.ENABLING,
+    }.get(primary, PluginState.DISABLING)
+    context = LifecycleContext.RELOAD if reload else LifecycleContext.UNLOAD
+    assert cleanups == [
+        (hook, stage, context, "injected " + primary)
+        for hook in ("system_rollback", "on_fail_cleanup")
+    ]
+
+
+@pytest.mark.asyncio
+async def test_batch_shared_downstream_and_inactive_plugins(
+    installed_batch, monkeypatch, tmp_path
+):
+    """两个上游同时升级，共用下游仅重载一次。独立停用项不构造实例。"""
+    import app.core
+    from app.plugin.types import LifecycleContext
+
+    path = tmp_path / "config/plugins/unused.yaml"
+    path.parent.mkdir(exist_ok=True)
+    path.write_bytes(b"probe: true\n")
+    manager, records, plan = await installed_batch(
+        {
+            "left": (),
+            "right": (),
+            "middle": ("left", "right"),
+            "leaf": ("middle",),
+            "paused": (),
+            "unused": (),
+        },
+        ["leaf"],
+        upgrades=["left", "right", "paused"],
+        removals=["unused"],
+    )
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("停用项不应构造实例")
+
+    for name in ("paused", "unused"):
+        monkeypatch.setattr(records[name]._plugin_cls, "__init__", unexpected)
+    result = await _execute_confirmed_plan(tmp_path, plan)
+    assert result["success"], result
+    order = [step["name"] for step in result["items"]]
+    assert len(order) == len(set(order)) == 6
+    assert (
+        order.index("leaf")
+        < order.index("middle")
+        < min(order.index("left"), order.index("right"))
+    )
+    assert (
+        next(s for s in result["items"] if s["name"] == "unused")["unloadHook"]
+        == "not_mounted"
+    )
+    assert (
+        not path.exists() and app.core.Config.plugin_registry.by_name("unused") is None
+    )
+    assert (
+        not records["paused"].info.enabled
+        and not records["paused"].info.pending_context
+    )
+    restored = []
+
+    async def enabled(self):
+        restored.append((self.record.info.plugin_name, self.lifecycle_context))
+
+    for name in ("left", "right", "middle", "leaf"):
+        monkeypatch.setattr(records[name]._plugin_cls, "on_enable", enabled)
+    manager._verifying_batch = plan["operationId"]
+    await manager.enable(records["leaf"])
+    assert {n for n, _ in restored[:2]} == {"left", "right"}
+    assert [n for n, _ in restored[2:]] == ["middle", "leaf"]
+    assert [ctx for _, ctx in restored] == [LifecycleContext.RELOAD] * 2 + [
+        LifecycleContext.RELOAD_CASCADE
+    ] * 2
+    assert all(not records[n].info.pending_context for n, _ in restored)
+
+
+@pytest.mark.asyncio
+async def test_batch_confirmation_binds_config_and_plugin_identity(
+    installed_batch, tmp_path, monkeypatch
+):
+    """即便清理条目数量相同，替换文件内容或版本也须重新确认。"""
+    from fastapi import HTTPException
+
+    from app.api.core import BatchLifecycleIn, batch_lifecycle
+    from app.core import ChangeGate
+    from app.core.change_drain import ActiveChange
+
+    config = tmp_path / "config/plugins/selected.yaml"
+    config.parent.mkdir(exist_ok=True)
+    config.write_bytes(b"option: 1\n")
+    _, records, plan = await installed_batch(
+        {"selected": ()}, ["selected"], removals=["selected"]
+    )
+    owner = "operation:" + plan["operationId"]
+    lease = ActiveChange(owner, "wait")
+    monkeypatch.setattr(ChangeGate, "_active", lease)
+    body = BatchLifecycleIn(
+        **{
+            k: plan[k]
+            for k in ("operationId", "lock", "targets", "installs", "removals")
+        },
+        instanceId=ChangeGate.instance_id,
+        ownerId=owner,
+        leaseId=lease.lease_id,
+        action="preview",
+    )
+    initial = await batch_lifecycle(body)
+    assert len(initial["items"][0]["cleanup"]) == 1
+    check = body.model_copy(update={"action": "check", "digest": initial["digest"]})
+    assert (await batch_lifecycle(check))["digest"] == initial["digest"]
+    config.write_bytes(b"option: 2\n")
+    with pytest.raises(HTTPException) as changed:
+        await batch_lifecycle(check)
+    assert changed.value.detail["code"] == "PLAN_CHANGED"
+    config.write_bytes(b"option: 1\n")
+    record = records["selected"]
+    record.info.version = "1.1"
+    await record.commit()
+    with pytest.raises(HTTPException) as changed:
+        await batch_lifecycle(check)
+    assert changed.value.detail["code"] == "PLAN_CHANGED"
+    assert record._plugin.events == ["enable"] and config.is_file()

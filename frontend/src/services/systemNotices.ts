@@ -9,7 +9,9 @@ import { notification } from 'ant-design-vue'
 import { translate as t } from '@/i18n'
 import { subscribe, unsubscribe } from '@/services/websocket/subscriptions'
 import {
+  WS_EXECUTION_SESSION_PREVIEW,
   WS_EXECUTION_SESSION_PROMPT,
+  type SessionPreviewEvent,
   type SessionPrompt,
   WS_EMULATOR_NOTICE,
   WS_ID_EMULATOR_MANAGER,
@@ -136,6 +138,14 @@ const showPluginMessage = (data: WSPluginMessageData): void => {
   }
 }
 
+const handleSessionPreview = (data: SessionPreviewEvent): void => {
+  if (data.kind === 'child_session') {
+    void window.electronAPI?.desktopSessionAttachForTask?.({ silent: data.silent })
+  } else if (data.kind === 'local_user' && data.channelId) {
+    void window.electronAPI?.localRdpOpenForTask?.(data.channelId, { silent: data.silent })
+  }
+}
+
 /** 注册系统级通知订阅（幂等），必须在首个主连接建立前调用。 */
 export function bootstrapSystemNotices(): void {
   if (subscriptionIds.length > 0) return
@@ -146,6 +156,12 @@ export function bootstrapSystemNotices(): void {
     subscribe({ id: 'child_session', type: WS_EXECUTION_SESSION_PROMPT }, message => {
       sessionPrompt.value = message.data.state === 'idle' ? undefined : message.data
     }),
+    subscribe({ id: 'child_session', type: WS_EXECUTION_SESSION_PREVIEW }, message =>
+      handleSessionPreview(message.data)
+    ),
+    subscribe({ id: 'local_user', type: WS_EXECUTION_SESSION_PREVIEW }, message =>
+      handleSessionPreview(message.data)
+    ),
     subscribe({ id: WS_ID_MAIN, type: WS_SYSTEM_NOTICE }, message =>
       showSystemNotice(message.data)
     ),

@@ -1,6 +1,6 @@
 import { translate as t } from '@/i18n'
 import { computed, ref } from 'vue'
-import { message } from 'ant-design-vue'
+import { useGeneralLogPreview } from '@/composables/useGeneralLogPreview'
 import { ActionService, type PatternDebugIn, type PushLogPattern as ApiPushLogPattern } from '@/api'
 import type { PushLogPattern } from './usePushLogPatterns'
 
@@ -12,21 +12,12 @@ interface DebugResult {
   error?: string | null
 }
 
-interface UseLogPatternDebugOptions {
-  logPath?: string | null | (() => string | null | undefined)
-}
-
-export function useLogPatternDebug(options: UseLogPatternDebugOptions = {}) {
-  const { logPath } = options
-  const resolveLogPath = (): string | null | undefined =>
-    typeof logPath === 'function' ? logPath() : logPath
-
+export function useLogPatternDebug() {
   const modalOpen = ref(false)
   const input = ref('')
   const results = ref<DebugResult[]>([])
   const compileError = ref<string | null>(null)
   const running = ref(false)
-  const loadingLog = ref(false)
   const onlyHit = ref(false)
   const logLines = ref(500)
   const currentPattern = ref<PushLogPattern | null>(null)
@@ -92,30 +83,11 @@ export function useLogPatternDebug(options: UseLogPatternDebugOptions = {}) {
     }
   }
 
-  const loadLog = async () => {
-    const logPath = resolveLogPath()
-    if (!logPath || logPath === '.') {
-      message.warning(t('core.edit.setLogFilePath'))
-      return
-    }
-    try {
-      loadingLog.value = true
-      const content = await window.electronAPI.readFile(logPath)
-      if (!content) {
-        message.warning(t('core.edit.logFileEmptyCould'))
-        return
-      }
-      const allLines = content.split('\n')
-      const n = logLines.value
-      const lines = n < 0 ? allLines : allLines.slice(Math.max(0, allLines.length - n))
-      input.value = lines.join('\n')
-      message.success(t('core.edit.loadedP0P1Log', { p0: lines.length, p1: allLines.length }))
-    } catch (error) {
-      message.error(t('core.edit.couldNotLoadLog') + (error as Error).message)
-    } finally {
-      loadingLog.value = false
-    }
-  }
+  const { loading: loadingLog, load } = useGeneralLogPreview('tail', rows => {
+    clear()
+    input.value = rows.join('\n')
+  })
+  const loadLog = () => load(logLines.value)
 
   return {
     modalOpen,

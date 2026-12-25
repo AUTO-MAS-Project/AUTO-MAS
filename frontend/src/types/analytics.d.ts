@@ -97,9 +97,6 @@ export type AnalyticsScreen =
   | 'queue'
   | 'scheduler'
   | 'history'
-  | 'gamesign'
-  | 'community_sign'
-  | 'community_activity'
   | 'theme_store'
   | 'settings'
   | 'taskboard'
@@ -107,6 +104,7 @@ export type AnalyticsScreen =
   | 'plugin_market'
   | 'plugin_settings'
 export interface AnalyticsEventProps extends FeatureAnalyticsEventProps {
+  app_running_daily: Record<string, never>
   app_started: {
     launch_kind: 'manual' | 'auto_start' | 'scheduled_wakeup' | 'unknown'
     runtime_mode: AnalyticsRuntimeMode
@@ -296,20 +294,6 @@ export interface AnalyticsEventProps extends FeatureAnalyticsEventProps {
     outcome: 'success' | 'failure' | 'confirmation_required'
     duration_bucket: AnalyticsDurationBucket
   }
-  community_login_finished: {
-    provider: 'miyoushe' | 'skland' | 'kuro' | 'taygedo'
-    stage: 'create' | 'scan' | 'save' | 'sms' | 'password'
-    outcome:
-      | 'saved'
-      | 'confirmed_unsaved'
-      | 'failure'
-      | 'expired'
-      | 'cancelled'
-      | 'replaced'
-      | 'unmounted'
-      | 'unsupported'
-    duration_bucket: AnalyticsDurationBucket
-  }
   notification_test_finished: {
     test_kind: 'configured'
     request_outcome: 'accepted' | 'rejected' | 'unknown'
@@ -355,6 +339,7 @@ export type AnalyticsEventName = keyof AnalyticsEventProps
 export type RendererAnalyticsEventName = Exclude<
   AnalyticsEventName,
   | 'app_started'
+  | 'app_running_daily'
   | 'backend_start_finished'
   | 'initialization_stage_finished_v2'
   | (typeof mainOnlyFeatureEvents)[number]

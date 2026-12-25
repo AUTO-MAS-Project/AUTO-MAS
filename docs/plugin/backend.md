@@ -6,7 +6,7 @@
 
 宿主 `app/plugin/runtime/discover.py` 扫描 `Config.plugins_path`、`Config.source_path / "plugins"` 以及已安装发行包；同 ID 的本地源码包优先覆盖发行包。
 
-`app/plugin/runtime/metadata.py::parse_to_plugin_record` 强制校验 `pyproject.toml`：
+`app/plugin/runtime/markers.py::detect_plugin_marker` 与 `app/plugin/runtime/metadata.py::parse_plugin_keywords` 校验插件标记，并由 `app/plugin/runtime/discover.py` 要求：
 
 - `keywords` 必须包含 `auto-mas-plugin` 和唯一合法的 `auto-mas-id:<plugin_id>`（共用库使用 `auto-mas-library`）。
 - 声明对 `auto-mas-core` 的依赖。
@@ -67,7 +67,9 @@ class ExampleAdapterPlugin(ScriptAdapterPlugin):
         expander_class=ExampleExpander,
         supported_modes=(TaskMode.SCRIPT_VIEW,),
         restore_pools=RESTORE_POOLS,  # 可选：配置恢复池
-        desktop_session_check=check_session,  # 可选：Windows 桌面分身校验
+        execution_session_check=check_session,  # 可选：非主执行会话能力校验
+        execution_session_used_slots=used_slots,  # 可选：主进程计算共享安装槽位
+        execution_session_prepare=prepare_session,  # 可选：非主会话启动前的主进程准备
     )
 ```
 
@@ -90,7 +92,7 @@ class ExampleAdapterPlugin(ScriptAdapterPlugin):
 
 宿主 `app/task/script_expander.py` 将插件托管派发到 `Plugin.resolve_script_expander`，按 `ScriptTypeDecl.expander_class` 实例化 `UserExpander`，并根据任务模式（`AutoProxy` / `ScriptConfig` / `ScriptView` 等）选择对应 `ModeWorker`。
 
-- 涉及 Windows 桌面分身时，必须通过 `auto_mas_core.utils.ProcessRunner.run_process()` 或 `ProcessManager.open_process()` 拉起外部进程，并在收尾时 `await manager.kill()`，不要直接用裸 `subprocess` 启动。
+- 涉及非主执行会话（桌面分身／本地多用户）时，必须通过 `auto_mas_core.utils.ProcessRunner.run_process()` 或 `ProcessManager.open_process()` 拉起外部进程，并在收尾时 `await manager.kill()`，不要直接用裸 `subprocess` 启动（子执行器通过 `TaskProcessScope` 统一跟踪并在停止或断连时回收）。执行会话能力、主进程准备与 `is_worker()` 边界见[插件开发、联调与维护](../plugin-development.md#执行会话)。
 
 ### 显式设备参数与归属
 
@@ -114,6 +116,8 @@ L2 持有托管资源至 L3 完整结束，L3 持有独立账号资源至 L4 必
 | **动态路由器** | 在 `BasePlugin.api_router` 返回 FastAPI `APIRouter` | 由 `HttpRegistry.mount/unmount` 随插件启停动态增删并失效 OpenAPI 缓存 | 复杂多路由面板接口或旧路径兼容挂载（实现见 `app/plugin/http.py`） |
 
 > **安全红线**：`usePluginUiRuntime.ts` 转发 `panel.request` 时携带 `X-Plugin-Ui-Provider`、`X-Plugin-Ui-Activation`、`X-Plugin-Ui-Page`，且在锁定态仍允许转发 `GET` 和 `POST`。因此**插件自有写端点必须自行校验授权、目标资源归属与配置锁**，不得假设宿主运行时已经拦住所有写请求。
+
+**本机工具端点**：工具页面板通过 `panel.requestLocal(method, path, body?)` 调用声明为 `@plugin_route(..., local_tool=True)` 的接口。宿主只接受本机来源、当前工具页绑定激活的调用，并校验 Electron 签发的短期签名证明（`X-MAS-Local-Tool`，绑定插件名、激活 ID、页面 ID，10 秒内有效），响应带 `Cache-Control: no-store`；远程网页与普通面板都拿不到证明。该证明只说明请求来自本机工具面板，**不代表配置处于可写状态**：锁定态下宿主仍会转发这类请求，因此写端点必须自行校验配置锁与业务状态，按 409（配置锁定或状态冲突）或 403（无权限）语义拒绝。
 
 ## 7. 包内国际化（i18n）
 
@@ -190,7 +194,7 @@ MAA 和 SRC 专项在各自的账号模型中为 `custom_webhooks` 声明 `legac
 配套插件完成新契约迁移、宿主支持的发布基线已排除旧实现后，整组移除以下代码：
 
 - `app/core/plugin/manager.py` 的 `_RETIRED_SCRIPT_CONFIG_HOOKS`、`_has_retired_config_hook()`、启用时的旧钩子拒绝分支，以及 `_check_config_signal_adapter_version()` 和它在启动、加载、启用、指定版本安装中的调用。
-- `app/core/config/upgrade.py` 的 `_CONFIG_SIGNAL_ADAPTER_VERSIONS`、`config_signal_adapter_minimum()`，以及 `_minimum_version()` 中合并这份额外下限的逻辑。
+- `pyproject.toml` 中的 `[tool.auto-mas.config-signal-minimums]`，`app/plugin/runtime/version_plugins.py` 中读取与展开下限的函数，以及求解、加载、配置升级和市场提示中使用这份下限的逻辑。升级预检和热更读取目标提交的声明，宿主加载插件时读取自身声明。整包接管尚未取得目标源码时，使用目标发行预置内的下限。
 
 通用插件依赖、SDK 兼容和发行清单的版本约束继续保留，不属于上述临时代码的移除范围。
 

@@ -318,6 +318,11 @@ async def create_subprocess(
 
     platform_process = process_platform.platform_process
 
+    if sys.platform == "darwin":
+        # Only clients explicitly owned outside the task may outlive Electron's process group.
+        if breakaway and not owned and not kwargs.get("start_new_session"):
+            kwargs.setdefault("process_group", 0)
+
     # 仅由明确的收尾命令使用；不加入已关闭的业务任务 Job。
     scope = None if cleanup else current_process_scope.get()
     if scope is not None:
