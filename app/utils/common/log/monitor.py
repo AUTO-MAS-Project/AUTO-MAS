@@ -34,6 +34,7 @@ import aiofiles
 
 from app.utils.common.constants import ANSI_ESCAPE_RE, TIME_FIELDS
 from app.utils.common.log.logger import get_logger
+from app.utils.common.process.runner import ENCODINGS
 from app.utils.common.tools import decode_bytes
 
 from .flow_file import file_identity
@@ -61,6 +62,8 @@ _STOP_DRAIN_SECONDS = 1.0
 _MAX_PENDING_RAW_BYTES = 64 * 1024
 # 路径临时切换时最多保留的未闭合半行路径数（支持日期回拨重访旧文件拼回完整行）
 _MAX_STASHED_PATH_BUFFERS = 4
+# 文件监控连续无新增达到该轮次后，在不关闭当前条目的前提下结算已变短的待比对正文
+_IDLE_SETTLE_POLLS = 3
 # 多行正文指纹前缀上限：前 64 行保留逐行 128-bit 摘要以支持即时差异检测，
 # 超出部分转为流式摘要，保证任意长度无时间戳输出的内存占用恒为 O(1)
 _BODY_PREFIX_DIGEST_LIMIT = 64
@@ -87,6 +90,23 @@ def _normalize_oversized_line(raw: bytes) -> tuple[str, bytes | None]:
     head = decode_bytes(raw[:_MAX_PENDING_RAW_BYTES])
     tail_digest = hashlib.blake2b(raw[_MAX_PENDING_RAW_BYTES:], digest_size=16).digest()
     return head, tail_digest
+
+
+def _decode_partial_candidates(data: bytes) -> list[str]:
+    """按与 decode_bytes 一致的编码顺序收集未闭合行前缀的严格增量解码候选。"""
+    if not data:
+        return []
+    candidates: list[str] = []
+    for encoding in ENCODINGS:
+        try:
+            decoded = codecs.getincrementaldecoder(encoding)(errors="strict").decode(
+                data, final=False
+            )
+        except (UnicodeDecodeError, LookupError):
+            continue
+        if decoded not in candidates:
+            candidates.append(decoded)
+    return candidates or [decode_bytes(data)]
 
 
 class _RawLineBuffer:
@@ -308,6 +328,7 @@ class LogMonitor:
         self._last_body = _BodyFingerprint()
         self._current_body = _BodyFingerprint()
         self._pending_time: datetime | None = None
+        self._precommitted_unterminated = False
         self._current_entry_had_ignored_body = False
         self._raw_line = _RawLineBuffer()
         self._path_raw_lines: dict[Path, _RawLineBuffer] = {}
@@ -335,7 +356,9 @@ class LogMonitor:
         current_path = log_file_path_resolver()
         logger.info(f"开始监控日志文件: {current_path}")
 
+        self.last_callback_time = datetime.now()
         await self.update_latest_timestamp("", if_init=True)
+        self.log_contents = []
 
         if_mtime_checked = False
         warned_mtime_date: date | None = None
@@ -343,10 +366,14 @@ class LogMonitor:
         offset = initial_offset if initial_offset is not None else 0
         log_stat: os.stat_result | None = None
         log_contents = []
-        # 按路径记忆读取偏移：时钟回拨可能让解析出的路径倒退回昨天，
-        # 若一律从 0 重读会把整份旧日志重复摄入。
-        read_offsets: dict[Path, int] = {current_path: offset}
+        # 按路径记忆读取偏移与文件状态：时钟回拨可能让解析出的路径倒退回昨天，
+        # 若一律从 0 重读会把整份旧日志重复摄入；切往新路径时同步重置 log_stat，
+        # 避免新文件尚未创建即停止时按旧文件 inode 从 0 重读整份旧日志。
+        read_positions: dict[Path, tuple[int, os.stat_result | None]] = {
+            current_path: (offset, log_stat)
+        }
         drain_failures = 0
+        idle_polls = 0
         stop_requested = stop_event if stop_event is not None else asyncio.Event()
 
         async def pause(seconds: float) -> None:
@@ -409,7 +436,7 @@ class LogMonitor:
                 )
                 # log_contents 与 if_log_start 保留：滚动前后属于同一次运行，
                 # 清空会丢掉午夜前累积的全部日志，历史记录也只剩后半截。
-                read_offsets[current_path] = offset
+                read_positions[current_path] = offset, log_stat
                 current_path = resolved
                 # 刷新 strptime 的基准日期：BetterGI 这类无日期的时间格式靠
                 # last_callback_time 补日期，若切换轮次里旧文件没有新行、没有
@@ -418,14 +445,15 @@ class LogMonitor:
                 self.last_callback_time = datetime.now()
                 if_mtime_checked = False
                 warned_mtime_date = None
-                offset = read_offsets.get(current_path, 0)
+                offset, log_stat = read_positions.get(current_path, (0, None))
+                idle_polls = 0
 
             # 尝试读取文件
             try:
+                current_stat = current_path.stat()
                 if not if_mtime_checked:
-                    file_mtime_date = date.fromtimestamp(current_path.stat().st_mtime)
+                    file_mtime_date = date.fromtimestamp(current_stat.st_mtime)
                     if file_mtime_date == date.today():
-                        log_stat = current_path.stat()
                         if_mtime_checked = True
                     else:
                         if final_poll:
@@ -444,10 +472,13 @@ class LogMonitor:
                 # 落库历史只剩轮转后内容（跨零点实测）；被重命名的旧文件按
                 # inode 在同目录找回，把未读尾部接回来。文件身份与 LogFlowMonitor
                 # 共用跨平台实现，避免 POSIX 上普通追加改变 ctime 触发误轮转。
-                current_stat = current_path.stat()
-                previous_id = file_identity(log_stat)
                 current_id = file_identity(current_stat)
-                if previous_id != current_id or log_stat.st_size > current_stat.st_size:
+                previous_id = (
+                    file_identity(log_stat) if log_stat is not None else current_id
+                )
+                if log_stat is not None and (
+                    previous_id != current_id or log_stat.st_size > current_stat.st_size
+                ):
                     if_log_start = await self._recover_rotated_tail(
                         current_path,
                         log_stat.st_ino,
@@ -460,6 +491,7 @@ class LogMonitor:
                     self.finalize_latest_timestamp()
                     await self._sync_and_callback(log_contents, notify=not final_poll)
                     offset = 0
+                    idle_polls = 0
                     # 与上面路径切换分支同理：排空可能一行未得（旧文件在轮转
                     # 前一轮已读空），无行触发回调时 last_callback_time 仍停在
                     # 轮转前；无日期时间格式的跨零点首行会被补到 24 小时前，
@@ -481,6 +513,7 @@ class LogMonitor:
                     self.finalize_latest_timestamp()
                     await self._sync_and_callback(log_contents, notify=not final_poll)
                     offset = 0
+                    idle_polls = 0
                     if not final_poll:
                         continue
 
@@ -489,13 +522,17 @@ class LogMonitor:
                         self.finalize_latest_timestamp()
                         await self._sync_and_callback(log_contents, notify=False)
                         continue
+                    idle_polls += 1
+                    if idle_polls >= _IDLE_SETTLE_POLLS and self._settle_idle_pending():
+                        await self._sync_and_callback(log_contents, notify=True)
                     # 日志无变化超时调用回调
-                    if time.monotonic() - self.last_callback_at > 60:
+                    elif time.monotonic() - self.last_callback_at > 60:
                         await self.do_callback()
 
                     await pause(1)
                     continue
 
+                idle_polls = 0
                 offset, if_log_start, read_error = await self._consume_new_lines(
                     current_path,
                     offset,
@@ -665,36 +702,49 @@ class LogMonitor:
     def _try_precommit_unterminated_header(
         self, head_bytes: bytes, *, has_overflow: bool = False
     ) -> None:
-        """未换行末行若已可完整解析时间戳且日志头确定已变，当轮即时刷新 latest_time。"""
-        if self.time_end <= self.time_start or not head_bytes:
+        """未换行末行若可无歧义确认换头且未配置排除词，则至多预刷新一次 latest_time。"""
+        if (
+            self._precommitted_unterminated
+            or self.time_end <= self.time_start
+            or not head_bytes
+            or any(self.except_logs)
+        ):
             return
-        preview = codecs.utf_8_decode(head_bytes, "replace", False)[0]
-        if "\ufffd" in preview[: self.time_end]:
-            preview = decode_bytes(head_bytes)
-        if len(preview) <= self.time_end:
+        candidates = _decode_partial_candidates(head_bytes)
+        primary = candidates[0]
+        if len(primary) <= self.time_end:
             return
-        entry_time = self._parse_line_timestamp(preview)
+        entry_time = self._parse_line_timestamp(primary)
         if entry_time is None:
             return
-        for pat in self.except_logs:
-            if not pat:
-                continue
-            if pat in preview or any(
-                pat.startswith(preview[k:])
-                for k in range(max(0, len(preview) - len(pat) + 1), len(preview))
-            ):
-                return
-        known_prefix = (preview[: self.time_start] + preview[self.time_end :]).rstrip(
-            "\r\n"
-        )
         is_first_header = not self._has_header and self.last_log == ""
+        if not is_first_header and not (has_overflow and "\x00" not in self.last_log):
+            for text in candidates:
+                if len(text) <= self.time_end:
+                    return
+                known_prefix = (text[: self.time_start] + text[self.time_end :]).rstrip(
+                    "\r\n"
+                )
+                if self.last_log.startswith(known_prefix):
+                    return
+        self._finalize_open_entry()
+        self.latest_time = entry_time
+        self._precommitted_unterminated = True
+
+    def _settle_idle_pending(self) -> bool:
+        """文件连续多轮无新增时，在不关闭当前条目的前提下结算已变短的待比对正文。"""
         if (
-            is_first_header
-            or (has_overflow and "\x00" not in self.last_log)
-            or not self.last_log.startswith(known_prefix)
+            not self._entry_open
+            or self._pending_time is None
+            or self._raw_line.has_data
+            or not self._current_body.has_content
         ):
-            self._finalize_open_entry()
-            self.latest_time = entry_time
+            return False
+        if self._current_body.total_lines < self._last_body.total_lines:
+            self.latest_time = self._pending_time
+            self._pending_time = None
+            return True
+        return False
 
     def _settle_path_switch(
         self,
@@ -717,6 +767,7 @@ class LogMonitor:
                 oldest = next(iter(self._path_raw_lines))
                 self._path_raw_lines.pop(oldest, None)
         self._raw_line = self._path_raw_lines.pop(entering_path, _RawLineBuffer())
+        self._precommitted_unterminated = False
 
     async def _feed_timestamp_bytes(
         self, bline: bytes, *, allow_partial: bool = False
@@ -748,8 +799,7 @@ class LogMonitor:
     def _process_timestamp_line(
         self, log: str, *, tail_digest: bytes | None = None
     ) -> None:
-        if log == "" and tail_digest is None:
-            return
+        self._precommitted_unterminated = False
 
         if tail_digest is None and log.strip() == "":
             if not self._entry_open:
@@ -825,6 +875,7 @@ class LogMonitor:
     def finalize_latest_timestamp(self) -> None:
         """结算未闭合半行与当前尚未结束的多行日志条目（幂等）。"""
         self._flush_pending_raw_bytes()
+        self._precommitted_unterminated = False
         self._finalize_open_entry()
 
     async def update_latest_timestamp(self, log: str, if_init: bool = False) -> None:
@@ -832,6 +883,8 @@ class LogMonitor:
             self.latest_time = datetime.now()
             self._last_reported_time = self.latest_time
             self._reset_timestamp_state(log)
+            return
+        if log == "":
             return
 
         if len(log) > _MAX_PENDING_RAW_BYTES // 4:
@@ -967,18 +1020,27 @@ class LogMonitor:
         return if_log_start
 
     async def _sync_and_callback(
-        self, log_contents: list[str], *, notify: bool = True
+        self,
+        log_contents: list[str],
+        *,
+        notify: bool = True,
+        notify_time_only: bool = True,
     ) -> None:
-        """同步日志缓冲区；运行期（notify=True）在内容或活跃时间变化时触发业务回调。
+        """同步日志缓冲区并在需要时触发业务回调。
 
-        停止排空期（notify=False）仅落盘同步缓冲区与活跃时间，不再重入业务回调，
-        避免覆盖调用方在请求 stop() 之前已经作出的超时/卡死等终态判定。
+        运行期（notify=True, notify_time_only=True）在内容或活跃时间变化时均通知回调；
+        停止排空期 LogMonitor 使用 notify=False 避免覆盖已决终态，而 LogFlowMonitor
+        在订阅原始行时使用 notify=True, notify_time_only=False 仅交付末批新增日志正文。
         """
 
         content_changed = len(log_contents) != len(self.log_contents)
         if content_changed:
             self.log_contents = copy(log_contents)
-        if notify and (content_changed or self.latest_time != self._last_reported_time):
+        if not notify:
+            return
+        if content_changed or (
+            notify_time_only and self.latest_time != self._last_reported_time
+        ):
             await self.do_callback()
 
     @staticmethod

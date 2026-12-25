@@ -580,3 +580,319 @@ async def test_line_hook_dropped_body_still_propagates_latest_time(
         assert time_after == t2
     finally:
         await monitor.stop()
+
+
+async def _poll_file_once(
+    monitor: LogMonitor,
+    path,
+    offset: int,
+    started: bool,
+    log_contents: list[str],
+    base: datetime,
+) -> tuple[int, bool]:
+    if isinstance(monitor, LogFlowMonitor):
+        new_off, new_started, err = await monitor._consume_stream_lines(
+            path, offset, log_contents, started, base
+        )
+    else:
+        new_off, new_started, err = await monitor._consume_new_lines(
+            path, offset, log_contents, started, base
+        )
+    assert err is None
+    return new_off, new_started
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("monitor_cls", [LogMonitor, LogFlowMonitor])
+async def test_monitor_file_shortened_body_updates_live_with_and_without_blank(
+    tmp_path, monitor_cls
+):
+    """文件入口完整空行首轮即推进；无结尾空行的缩短正文仅在静默满轮次后推进且保持条目开放。"""
+    log_path = tmp_path / "shortened.log"
+    base = datetime.now().replace(hour=12, minute=0, second=0, microsecond=0)
+    t1 = base + timedelta(seconds=1)
+    t2 = base + timedelta(seconds=361)
+    t3 = base + timedelta(seconds=370)
+    t3b = base + timedelta(seconds=375)
+    t4 = base + timedelta(seconds=730)
+    t5 = base + timedelta(seconds=740)
+    s1, s2, s3, s3b, s4, s5 = (
+        t.strftime("%H:%M:%S.%f")[:-3] for t in (t1, t2, t3, t3b, t4, t5)
+    )
+
+    # 1. 带结尾空行的缩短正文：首次包含 s2 完整记录的回调就必须是 t2（不等静默补偿）
+    log_path.write_bytes(
+        (
+            f"[{s1}] [ERR] Worker\r\nA\r\nB\r\n\r\n[{s2}] [ERR] Worker\r\nA\r\n\r\n"
+        ).encode("utf-8")
+    )
+
+    saw_s2_first = asyncio.Event()
+    saw_s3b_first = asyncio.Event()
+    saw_s3b_complete = asyncio.Event()
+    saw_s4_first = asyncio.Event()
+    saw_t4 = asyncio.Event()
+    saw_t5_line = asyncio.Event()
+    first_s2_time: datetime | None = None
+    first_s3b_time: datetime | None = None
+    first_s4_time: datetime | None = None
+    latest_observed: list[datetime] = []
+
+    async def on_log(lines: list[str], latest_time: datetime) -> None:
+        nonlocal first_s2_time, first_s3b_time, first_s4_time
+        latest_observed.append(latest_time)
+        if first_s2_time is None and any(line.startswith(f"[{s2}]") for line in lines):
+            first_s2_time = latest_time
+            saw_s2_first.set()
+        if first_s3b_time is None and any(
+            line.startswith(f"[{s3b}]") for line in lines
+        ):
+            first_s3b_time = latest_time
+            saw_s3b_first.set()
+        if sum(line.strip() == "Y" for line in lines) >= 2:
+            saw_s3b_complete.set()
+        if first_s4_time is None and any(line.startswith(f"[{s4}]") for line in lines):
+            first_s4_time = latest_time
+            saw_s4_first.set()
+        if latest_time == t4:
+            saw_t4.set()
+        if any(line.startswith(f"[{s5}]") for line in lines):
+            saw_t5_line.set()
+
+    monitor = monitor_cls((1, 13), "%H:%M:%S.%f", on_log)
+    await monitor.start_monitor_file(lambda: log_path, base)
+    try:
+        await asyncio.wait_for(saw_s2_first.wait(), timeout=3)
+        assert first_s2_time == t2
+
+        # 2. 同头正文分两轮补齐（X 后在静默阈值内补 Y）：首轮不得提前推进，补齐后保持去重
+        with log_path.open("ab") as handle:
+            handle.write(
+                (
+                    f"[{s3}] [ERR] Worker\r\nX\r\nY\r\n[{s3b}] [ERR] Worker\r\nX\r\n"
+                ).encode("utf-8")
+            )
+        await asyncio.wait_for(saw_s3b_first.wait(), timeout=5)
+        assert first_s3b_time == t3
+        with log_path.open("ab") as handle:
+            handle.write(b"Y\r\n")
+        await asyncio.wait_for(saw_s3b_complete.wait(), timeout=5)
+        assert latest_observed[-1] == t3
+
+        # 3. 真正缩短的无结尾空行正文（X, Y -> X）：首轮不推，静默满轮次后推进到 t4 且条目仍开放
+        with log_path.open("ab") as handle:
+            handle.write(f"[{s4}] [ERR] Worker\r\nX\r\n".encode("utf-8"))
+        await asyncio.wait_for(saw_s4_first.wait(), timeout=5)
+        assert first_s4_time == t3
+        await asyncio.wait_for(saw_t4.wait(), timeout=7)
+        assert latest_observed[-1] == t4
+
+        # t4 后续补写 Z 后，下一条相同正文 [X, Z] 仍按 [X, Z] 基线去重不推进
+        with log_path.open("ab") as handle:
+            handle.write(f"Z\r\n[{s5}] [ERR] Worker\r\nX\r\nZ\r\n".encode("utf-8"))
+        await asyncio.wait_for(saw_t5_line.wait(), timeout=5)
+        assert latest_observed[-1] == t4
+    finally:
+        await monitor.stop()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("monitor_cls", "with_raw"),
+    [(LogMonitor, False), (LogFlowMonitor, False), (LogFlowMonitor, True)],
+)
+async def test_unterminated_header_gbk_and_except_logs_consistency(
+    tmp_path, monitor_cls, with_raw
+):
+    """未闭合行预判对 GBK（含跨编码歧义前缀）与 except_logs 均不产生虚假进展，且不重复刷微秒。"""
+    base = datetime.now().replace(hour=12, minute=0, second=0, microsecond=0)
+    t1 = base + timedelta(seconds=1)
+    t2 = base + timedelta(seconds=61)
+    t3 = base + timedelta(seconds=121)
+    t4 = base + timedelta(seconds=181)
+    s1, s2, s3, s4 = (t.strftime("%H:%M:%S.%f")[:-3] for t in (t1, t2, t3, t4))
+
+    def make_monitor(
+        ts_range=(1, 13),
+        ts_fmt="%H:%M:%S.%f",
+        except_logs: list[str] | None = None,
+    ):
+        return (
+            monitor_cls(
+                ts_range,
+                ts_fmt,
+                _noop_callback,
+                except_logs=except_logs,
+                on_raw_line=lambda _: None,
+            )
+            if with_raw
+            else monitor_cls(ts_range, ts_fmt, _noop_callback, except_logs=except_logs)
+        )
+
+    # 1. GBK 重复记录（含「录」GBK 字节 C2 BC 同时为合法 UTF-8 的歧义拆写）不误推进；换头立即推进
+    gbk_path = tmp_path / "gbk.log"
+    gbk_path.write_bytes(f"[{s1}] [ERR] 录制旧记录\r\n".encode("gbk"))
+    gbk_mon = make_monitor()
+    gbk_mon.last_callback_time = base
+    await gbk_mon.update_latest_timestamp("", if_init=True)
+    buf: list[str] = []
+
+    offset, started = await _poll_file_once(gbk_mon, gbk_path, 0, False, buf, base)
+    assert gbk_mon.latest_time == t1
+
+    with gbk_path.open("ab") as handle:
+        handle.write(f"[{s2}] [ERR] 录".encode("gbk"))
+    offset, started = await _poll_file_once(
+        gbk_mon, gbk_path, offset, started, buf, base
+    )
+    assert gbk_mon.latest_time == t1
+
+    with gbk_path.open("ab") as handle:
+        handle.write("制旧记录".encode("gbk"))
+    offset, started = await _poll_file_once(
+        gbk_mon, gbk_path, offset, started, buf, base
+    )
+    assert gbk_mon.latest_time == t1
+
+    with gbk_path.open("ab") as handle:
+        handle.write(b"\r\n")
+    offset, started = await _poll_file_once(
+        gbk_mon, gbk_path, offset, started, buf, base
+    )
+    assert gbk_mon.latest_time == t1
+
+    with gbk_path.open("ab") as handle:
+        handle.write(f"[{s3}] [INF] 新步骤".encode("gbk"))
+    offset, started = await _poll_file_once(
+        gbk_mon, gbk_path, offset, started, buf, base
+    )
+    assert gbk_mon.latest_time == t3
+
+    # 2. 配置 except_logs 时，拆分写入的心跳全程不推进
+    exc_path = tmp_path / "except_split.log"
+    exc_path.write_bytes(f"[{s1}] [ERR] OldStep\r\n".encode("utf-8"))
+    exc_mon = make_monitor(except_logs=["Heartbeat"])
+    exc_mon.last_callback_time = base
+    await exc_mon.update_latest_timestamp("", if_init=True)
+    exc_buf: list[str] = []
+
+    offset, started = await _poll_file_once(exc_mon, exc_path, 0, False, exc_buf, base)
+    assert exc_mon.latest_time == t1
+
+    with exc_path.open("ab") as handle:
+        handle.write(f"[{s4}] [INF] Keepalive".encode("utf-8"))
+    offset, started = await _poll_file_once(
+        exc_mon, exc_path, offset, started, exc_buf, base
+    )
+    assert exc_mon.latest_time == t1
+
+    with exc_path.open("ab") as handle:
+        handle.write(b" Heartbeat\r\n")
+    offset, started = await _poll_file_once(
+        exc_mon, exc_path, offset, started, exc_buf, base
+    )
+    assert exc_mon.latest_time == t1
+
+    # 3. 秒级格式（无 %f）的未换行新头停止写入后，重复轮询不得因 last_callback_time 微秒变化而反复刷新
+    sec_path = tmp_path / "sec_precision.log"
+    sec_start = base.strftime("%Y-%m-%d %H:%M:%S")
+    sec_new = t2.strftime("%Y-%m-%d %H:%M:%S")
+    sec_path.write_bytes(f"{sec_start} OldStep\n{sec_new} NewStep".encode("utf-8"))
+    sec_mon = make_monitor(ts_range=(0, 19), ts_fmt="%Y-%m-%d %H:%M:%S")
+    sec_mon.last_callback_time = base.replace(microsecond=111111)
+    await sec_mon.update_latest_timestamp("", if_init=True)
+    sec_buf: list[str] = []
+
+    offset, started = await _poll_file_once(
+        sec_mon, sec_path, 0, False, sec_buf, base - timedelta(seconds=5)
+    )
+    first_precommitted = sec_mon.latest_time
+    assert first_precommitted.replace(microsecond=0) == t2
+
+    sec_mon.last_callback_time = base.replace(microsecond=999999)
+    await _poll_file_once(
+        sec_mon, sec_path, offset, started, sec_buf, base - timedelta(seconds=5)
+    )
+    assert not sec_mon._settle_idle_pending()
+    assert sec_mon.latest_time == first_precommitted
+
+
+@pytest.mark.asyncio
+async def test_flow_monitor_raw_subscription_delivers_tail_to_callback_on_stop(
+    tmp_path,
+):
+    """订阅原始行时，stop() 前最后写入的尾部日志仍须到达回调。"""
+    log_path = tmp_path / "zzzod_tail.log"
+    base = datetime.now().replace(hour=12, minute=0, second=0, microsecond=0)
+    t1 = base + timedelta(seconds=1)
+    t2 = base + timedelta(seconds=2)
+    s1 = t1.strftime("%Y-%m-%d %H:%M:%S")
+    s2 = t2.strftime("%Y-%m-%d %H:%M:%S")
+
+    log_path.write_bytes(f"{s1} done:start\n".encode("utf-8"))
+    saw_start = asyncio.Event()
+    raw_lines: list[str] = []
+    delivered_snapshots: list[list[str]] = []
+
+    async def on_log(lines: list[str], _latest_time: datetime) -> None:
+        delivered_snapshots.append(list(lines))
+        if any("done:start" in line for line in lines):
+            saw_start.set()
+
+    monitor = LogFlowMonitor(
+        (0, 19), "%Y-%m-%d %H:%M:%S", on_log, on_raw_line=raw_lines.append
+    )
+    await monitor.start_monitor_file(lambda: log_path, base)
+    try:
+        await asyncio.wait_for(saw_start.wait(), timeout=5)
+        with log_path.open("ab") as handle:
+            handle.write(f"{s2} done:tail_summary\n".encode("utf-8"))
+    finally:
+        await monitor.stop()
+
+    assert any("done:tail_summary" in line for line in raw_lines)
+    assert any("done:tail_summary" in line for line in delivered_snapshots[-1])
+
+
+@pytest.mark.asyncio
+async def test_log_monitor_switch_to_missing_file_then_stop_does_not_reread_old_file(
+    tmp_path,
+):
+    """LogMonitor 跨日切往尚未创建的新文件即 stop()，不得按旧 inode 从 0 重读旧文件。"""
+    day1 = tmp_path / "log-day1.log"
+    day2 = tmp_path / "log-day2.log"
+    base = datetime.now().replace(hour=12, minute=0, second=0, microsecond=0)
+    t_old = base + timedelta(seconds=1)
+    t_run = base + timedelta(seconds=2)
+    s_old = t_old.strftime("%Y-%m-%d %H:%M:%S")
+    s_run = t_run.strftime("%Y-%m-%d %H:%M:%S")
+
+    pre_run = f"{s_old} pre_run_history\n".encode("utf-8")
+    day1.write_bytes(pre_run + f"{s_run} current_run_line\n".encode("utf-8"))
+
+    target = day1
+    saw_current = asyncio.Event()
+    switched_to_day2 = asyncio.Event()
+    day2_missing_polled = asyncio.Event()
+
+    def resolve_path():
+        if target == day2:
+            switched_to_day2.set()
+        return target
+
+    async def on_log(lines: list[str], _latest_time: datetime) -> None:
+        if any("current_run_line" in line for line in lines):
+            saw_current.set()
+        if switched_to_day2.is_set():
+            day2_missing_polled.set()
+
+    monitor = LogMonitor((0, 19), "%Y-%m-%d %H:%M:%S", on_log)
+    await monitor.start_monitor_file(resolve_path, base, initial_offset=len(pre_run))
+    try:
+        await asyncio.wait_for(saw_current.wait(), timeout=5)
+        target = day2
+        await asyncio.wait_for(day2_missing_polled.wait(), timeout=5)
+    finally:
+        await monitor.stop()
+
+    assert monitor.log_contents == [f"{s_run} current_run_line\n"]
