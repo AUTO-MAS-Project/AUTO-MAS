@@ -51,6 +51,14 @@ export function useSpecialtyIssueReport(logger: ReportLogger) {
             return { ...result, error: t('core.misc.specialtyIssueReportNoInstallation') }
           if (result.errorCode === 'no-files')
             return { ...result, error: t('core.misc.specialtyIssueReportNoFiles') }
+          if (result.success && result.volumes && result.volumes.length > 1)
+            return {
+              ...result,
+              message: t('core.misc.specialtyIssueReportSplit', {
+                label,
+                count: result.volumes.length,
+              }),
+            }
           if (option.segmented && result.success)
             return { ...result, message: t('core.misc.specialtyLogFoldersOpened', { label }) }
           if (result.success && result.collectedCount !== undefined)

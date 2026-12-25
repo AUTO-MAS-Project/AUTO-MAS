@@ -133,8 +133,9 @@ L2 持有托管资源至 L3 完整结束，L3 持有独立账号资源至 L4 必
 
 顶层为 `version: 1` 和 `reports`。规则的 `configType` 对应盘上的托管配置类型，`installationPathField` 指定 `Info` 下的安装目录字段，`archivePrefix` 由宿主为这个专项登记。
 
-- `installationFiles` 列出按顺序收集的安装日志。MAA 还通过 `installationImageDirectories` 指定安装内的截图目录，通过 `diagnosticImageDirectory` 指定最新失败截图的来源。
-- `recentInstallationFiles` 指定每个安装的滚动日志。每条规则包含源目录 `directory`，包内目录 `archiveDirectory`，文件名前缀 `prefix`，排序 `order`（`modified` 或 `name`）和保留份数 `limit`。可用 `extension` 限定扩展名，也可用 `dateSuffix: yyyy-mm-dd` 限定紧跟前缀的日期。宿主统一脱敏滚动日志，包含无扩展名文件和 `.log.zip` 中的日志。
+- `installationFiles` 列出按顺序收集的安装日志。MAA 还通过 `installationImageDirectories` 指定安装内的截图目录，通过 `diagnosticImageDirectory` 指定最新失败截图的来源。截图目录可写相对路径字符串（默认每目录一张），也可写 `{ directory, limit }`，`limit` 为 `1` 到 `20`；每个目录按修改时间从新到旧保留 `limit` 张。
+- `recentInstallationFiles` 指定每个安装的滚动日志。每条规则包含源目录 `directory`，包内目录 `archiveDirectory`，文件名前缀 `prefix`，排序 `order`（`modified` 或 `name`）和保留份数 `limit`。可用 `extension` 限定扩展名，也可用 `dateSuffix: yyyy-mm-dd` 限定紧跟前缀的日期。宿主统一脱敏滚动日志，包含无扩展名文件和 `.log.zip` 中的日志；`extension` 为 `.dmp` 时按原始字节收集且 `limit` 只能为 `1`。
+- `splitVolumes: true` 时，问题包压缩后超过单卷上限（25 MB 以内按 24,500,000 字节计）会把文字日志与配置优先放入前卷，剩余条目按收集顺序切成 `-part01.zip`、`-part02.zip`…，`manifest.json` 放在第一卷并记录各卷清单与跳过说明。单个条目独占一卷仍超限时会记为跳过，其余文件照常导出。
 - `diagnosticDirectories` 列出专项诊断目录。宿主为每个专项限定目录前缀。旧采集器支持备份或配置时，可用 `installationConfigurationFiles` 列出安装内的配置，或用 `latestConfigurationSnapshot` 指定宿主已登记的备份目录和快照文件。
 
 HSR 的 M7A 和 SRA 分别在 `engineSources` 内声明目录、日期文件名格式 `dateName` 和份数 `limit`。SRA 在已配置 SRA 的情况下从宿主允许的 AppData 目录收一份共享日志。

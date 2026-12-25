@@ -855,4 +855,106 @@ describe('问题包自动分卷与多截图目录', () => {
       }).recentInstallationFiles[0].limit
     ).toBe(1)
   })
+
+  it('首条成员单独能装下、加清单才超限时移到后续分卷而不是被跳过', async () => {
+    const content = randomBytes(1200).toString('hex')
+    const probe = new AdmZip()
+    probe.addFile('logs/auto-mas/core.log', Buffer.from(content, 'utf-8'))
+    const soloSize = probe.toBuffer().byteLength
+    const state: CollectorState = {
+      zip: new AdmZip(),
+      entries: [],
+      archiveBytes: 0,
+      maxVolumeBytes: soloSize + 20,
+    }
+    addDiagnosticText(state, content, 'logs/auto-mas/core.log')
+    const output = path.join(root, 'report.zip')
+    const volumes = await writeReportArchive(state, output, {
+      splitVolumes: true,
+      manifest: { report: 'installation', configType: 'MaaConfig' },
+    })
+    expect(volumes).toEqual([
+      path.join(root, 'report-part01.zip'),
+      path.join(root, 'report-part02.zip'),
+    ])
+    const first = new AdmZip(volumes[0])
+    const second = new AdmZip(volumes[1])
+    const manifest = JSON.parse(first.readAsText('manifest.json'))
+    expect(manifest.volumeCount).toBe(2)
+    expect(manifest.volumes[0].entries).toEqual([])
+    expect(manifest.volumes[1].entries).toEqual(['logs/auto-mas/core.log'])
+    expect(second.getEntry('logs/auto-mas/core.log')).not.toBeNull()
+    expect(manifest.entries).toContainEqual(
+      expect.objectContaining({ path: 'logs/auto-mas/core.log', status: 'included' })
+    )
+    for (const volume of volumes)
+      expect(fs.statSync(volume).size).toBeLessThanOrEqual(soloSize + 20)
+  })
+
+  it('全部条目都超过单卷上限时写只含清单的单卷并逐条记录跳过', async () => {
+    const state: CollectorState = {
+      zip: new AdmZip(),
+      entries: [],
+      archiveBytes: 0,
+      maxVolumeBytes: 2000,
+    }
+    for (const index of [1, 2]) {
+      const dumpPath = path.join(root, `huge-${index}.dmp`)
+      fs.writeFileSync(dumpPath, randomBytes(3000))
+      addDiagnosticFile(state, dumpPath, `maa/maa-1/dumps/crash-${index}.dmp`)
+    }
+    const output = path.join(root, 'report.zip')
+    await expect(
+      writeReportArchive(state, output, {
+        splitVolumes: true,
+        manifest: { report: 'installation', configType: 'MaaConfig' },
+      })
+    ).resolves.toEqual([output])
+    const zip = new AdmZip(output)
+    expect(pathsOf(zip.getEntries())).toEqual(['manifest.json'])
+    const manifest = JSON.parse(zip.readAsText('manifest.json'))
+    expect(manifest.volumeCount).toBe(1)
+    for (const index of [1, 2]) {
+      expect(manifest.entries).toContainEqual(
+        expect.objectContaining({
+          path: `maa/maa-1/dumps/crash-${index}.dmp`,
+          status: 'skipped',
+          reason: '文件超过单卷大小上限，已跳过',
+        })
+      )
+    }
+  })
+
+  it('滚动日志规则中的 .dmp 按原字节收集，不被当作文本改写或截尾', async () => {
+    write(
+      'config/scripts.yaml',
+      stringify({
+        order: [{ uid: '1', type: 'MaaConfig' }],
+        data: { '1': { Info: { Path: path.join(root, 'installation') } } },
+      })
+    )
+    const dump = randomBytes(2048)
+    const dumpPath = path.join(root, 'installation/debug/dumps/crash-2026-12-25.dmp')
+    fs.mkdirSync(path.dirname(dumpPath), { recursive: true })
+    fs.writeFileSync(dumpPath, dump)
+    const output = path.join(root, 'report.zip')
+    const rule = installationRule('maa_adapter', 'MaaConfig', 'maa', {
+      installationPathField: 'Path',
+      recentInstallationFiles: [
+        {
+          directory: 'debug/dumps',
+          archiveDirectory: 'dumps',
+          prefix: 'crash-',
+          extension: '.dmp',
+          order: 'modified',
+          limit: 1,
+        },
+      ],
+    })
+    expect((await createInstallationIssueReport(root, output, rule)).success).toBe(true)
+    const zip = new AdmZip(output)
+    const archivePath = 'maa/maa-1/dumps/crash-2026-12-25.dmp'
+    expect(zip.getEntry(archivePath)).not.toBeNull()
+    expect(zip.readFile(archivePath)?.equals(dump)).toBe(true)
+  })
 })

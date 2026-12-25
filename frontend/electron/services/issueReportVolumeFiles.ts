@@ -6,7 +6,8 @@ function pad(value: number): string {
 }
 
 /**
- * 为本次自动分卷创建独立输出文件夹，避免多次同名导出混入旧分卷。
+ * 为本次导出创建独立输出文件夹，后续所有卷都直接写进这里，
+ * 既不覆盖用户所选 ZIP 旁已有的同名分卷，也避免多次同名导出混入旧分卷。
  * 目录名在所选 ZIP 路径旁生成 `<name>-<yyyymmdd-HHMMSS>`，撞名时追加序号；
  * 只创建新目录，不动已有同名内容。
  */
@@ -14,6 +15,7 @@ export function createIssueReportVolumeFolder(zipPath: string, now: Date = new D
   const directory = path.dirname(zipPath)
   const base = path.join(directory, path.basename(zipPath, path.extname(zipPath)))
   const stamp = `${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}-${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}`
+  fs.mkdirSync(directory, { recursive: true })
   for (let index = 1; ; index++) {
     const folder = index === 1 ? `${base}-${stamp}` : `${base}-${stamp}-${index}`
     try {
@@ -25,32 +27,47 @@ export function createIssueReportVolumeFolder(zipPath: string, now: Date = new D
   }
 }
 
-/**
- * 把本次导出的分卷移动到独立文件夹。移动失败时只清理本次产生的卷，
- * 并尝试移除本次新建的空文件夹，不影响其他内容。
- */
-export function moveIssueReportVolumes(volumes: string[], folder: string): string[] {
-  const moved: string[] = []
+/** 本次导出使用的独立输出目录，以及用户所选路径对应的暂存 ZIP 路径。 */
+export interface IssueReportOutput {
+  folder: string
+  stagedZip: string
+}
+
+/** 在写入前先确定独立输出目录，避免写到用户所选路径旁时覆盖已有同名分卷。 */
+export function prepareIssueReportOutput(
+  targetZipPath: string,
+  now: Date = new Date()
+): IssueReportOutput {
+  const folder = createIssueReportVolumeFolder(targetZipPath, now)
+  return {
+    folder,
+    stagedZip: path.join(folder, path.basename(targetZipPath)),
+  }
+}
+
+/** 清理本次导出创建的独立输出目录；目录由本次导出新建，只包含本轮文件。 */
+export function discardIssueReportOutput(folder: string): void {
   try {
-    for (const volume of volumes) {
-      const target = path.join(folder, path.basename(volume))
-      fs.renameSync(volume, target)
-      moved.push(target)
-    }
-    return moved
+    fs.rmSync(folder, { recursive: true, force: true })
+  } catch {
+    // 清理残留失败不覆盖原始结果
+  }
+}
+
+/**
+ * 单卷导出时把暂存的 ZIP 移回用户所选路径并清理独立目录。
+ * 失败时同样清理本次目录，不遗留临时文件，也不改动已有的其他分卷。
+ */
+export function finalizeSingleIssueReport(
+  output: IssueReportOutput,
+  targetZipPath: string
+): string {
+  try {
+    fs.renameSync(output.stagedZip, targetZipPath)
   } catch (error) {
-    for (const leftover of [...moved, ...volumes]) {
-      try {
-        fs.rmSync(leftover, { force: true })
-      } catch {
-        // 清理残留失败不覆盖原始错误
-      }
-    }
-    try {
-      fs.rmdirSync(folder)
-    } catch {
-      // 文件夹非空或已被移除时保持原样
-    }
+    discardIssueReportOutput(output.folder)
     throw error
   }
+  discardIssueReportOutput(output.folder)
+  return targetZipPath
 }

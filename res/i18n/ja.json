@@ -1306,6 +1306,7 @@
   "core.misc.specialtyIssueReportNoFiles": "書き出せるログやスクリーンショットがありません",
   "core.misc.specialtyIssueReportNoInstallation": "インストール先が設定されていません。マネージドスクリプト設定を確認してください。",
   "core.misc.specialtyIssueReportSuccess": "{label} の問題報告パッケージを書き出しました（{count} ファイル）",
+  "core.misc.specialtyIssueReportSplit": "{label} の問題報告パッケージは {count} 個の ZIP に自動分割されました（1 巻 25 MB 以下）。フォルダ内のすべての分割ファイルをまとめて送信してください。",
   "core.misc.specialtyIssueReportRulesUnavailable": "プラグインセンターでアダプターをインストールまたは更新するか、詳細設定から共通ログを書き出してください。",
   "core.misc.specialtyLogFoldersOpened": "{label} のログ保存フォルダーを開きました",
   "core.misc.monthGroup": "{y}年{mo}月",

@@ -945,6 +945,8 @@ export function addReportManifest(
 interface ArchiveMember {
   name: string
   data: Buffer
+  /** 压缩体积上界（缓存，避免分卷重试时反复压缩同一份数据） */
+  bound?: number
 }
 
 export interface ReportArchiveOptions {
@@ -958,6 +960,11 @@ export interface ReportArchiveOptions {
 function zipMemberSizeBound(name: string, data: Buffer): number {
   const nameBytes = Buffer.byteLength(name, 'utf8')
   return zlib.deflateRawSync(data).byteLength + 30 + nameBytes + 46 + nameBytes + 22 + 64
+}
+
+function memberSizeBound(member: ArchiveMember): number {
+  if (member.bound === undefined) member.bound = zipMemberSizeBound(member.name, member.data)
+  return member.bound
 }
 
 function archiveMembers(state: CollectorState): ArchiveMember[] {
@@ -996,7 +1003,10 @@ function buildReportManifest(
       file: path.basename(file),
       entries: (groups[index] ?? []).map(member => member.name),
     })),
-    entries: state.entries,
+    // 原因里可能带系统报错与本机路径，写入清单前同样脱敏
+    entries: state.entries.map(entry =>
+      entry.reason === undefined ? entry : { ...entry, reason: sanitizeText(entry.reason) }
+    ),
   }
   return Buffer.from(`${JSON.stringify(manifest, null, 2)}\n`, 'utf-8')
 }
@@ -1012,24 +1022,32 @@ function volumeFileNames(zipPath: string, count: number): string[] {
   )
 }
 
-/** 按条目顺序装入各分卷，首卷预留 manifest 体积；单个条目超限时仍独占一卷。 */
+/**
+ * 按条目顺序装入各分卷，首卷预留 manifest 体积。
+ * 首条成员单独能装进一卷、但加上清单才超限时，首卷只放清单，把它移到后续分卷。
+ */
 function packArchiveMembers(
   members: ArchiveMember[],
   volumeLimit: number,
   firstReserve: number
 ): ArchiveMember[][] {
-  const bounds = members.map(member => zipMemberSizeBound(member.name, member.data))
   const groups: ArchiveMember[][] = []
   let current: ArchiveMember[] = []
   let used = 0
   let capacity = Math.max(1, volumeLimit - firstReserve)
-  for (const [index, member] of members.entries()) {
-    const bound = bounds[index]!
-    if (current.length && used + bound > capacity) {
-      groups.push(current)
-      current = []
-      used = 0
-      capacity = volumeLimit
+  for (const member of members) {
+    const bound = memberSizeBound(member)
+    if (used + bound > capacity) {
+      if (current.length) {
+        groups.push(current)
+        current = []
+        used = 0
+        capacity = volumeLimit
+      } else if (capacity < volumeLimit) {
+        // 首卷留给 manifest，成员移到后续分卷
+        groups.push([])
+        capacity = volumeLimit
+      }
     }
     current.push(member)
     used += bound
@@ -1038,13 +1056,15 @@ function packArchiveMembers(
   return groups
 }
 
-function buildVolumeBuffers(groups: ArchiveMember[][], manifest?: Buffer): Buffer[] {
-  return groups.map((group, index) => {
+async function buildVolumeBuffers(groups: ArchiveMember[][], manifest?: Buffer): Promise<Buffer[]> {
+  const buffers: Buffer[] = []
+  for (const [index, group] of groups.entries()) {
     const zip = new AdmZip()
     for (const member of group) zip.addFile(member.name, member.data)
     if (index === 0 && manifest) zip.addFile(REPORT_MANIFEST_FILE, manifest)
-    return zip.toBuffer()
-  })
+    buffers.push(await zip.toBufferPromise())
+  }
+  return buffers
 }
 
 /** 逐卷先写 `.tmp` 再原子重命名；任一卷失败时清理本次写出的分卷与临时文件。 */
@@ -1086,7 +1106,6 @@ function dropOversizedMember(state: CollectorState, member: ArchiveMember): void
   } else {
     addSkippedEntry(state, member.name, member.data.byteLength, reason)
   }
-  state.zip.deleteEntry(member.name)
   state.archiveBytes = Math.max(0, state.archiveBytes - member.data.byteLength)
 }
 
@@ -1094,6 +1113,7 @@ function dropOversizedMember(state: CollectorState, member: ArchiveMember): void
  * 把已收集并脱敏的条目写入磁盘。未开启分卷时写单个 zipPath；
  * 开启分卷且压缩后超过单卷上限时按条目顺序切成 `<name>-part01.zip`、`-part02.zip`…，
  * manifest.json 放在第一卷并记录各卷清单。返回实际写入的卷路径（单卷为 `[zipPath]`）。
+ * 单个条目独占一卷仍超限时记为 skipped 并跳过；全部条目都被跳过时写只含清单的单卷 ZIP。
  */
 export async function writeReportArchive(
   state: CollectorState,
@@ -1102,20 +1122,27 @@ export async function writeReportArchive(
 ): Promise<string[]> {
   let members = archiveMembers(state)
   if (options.splitVolumes !== true) {
-    const buffer = options.manifest
-      ? buildVolumeBuffers(
+    if (options.manifest) {
+      const buffer = (
+        await buildVolumeBuffers(
           [members],
           buildReportManifest(state, options.manifest, [zipPath], [members])
-        )[0]!
-      : state.zip.toBuffer()
-    writeArchiveVolumes([zipPath], [buffer])
+        )
+      )[0]!
+      writeArchiveVolumes([zipPath], [buffer])
+    } else {
+      fs.mkdirSync(path.dirname(zipPath), { recursive: true })
+      await state.zip.writeZipPromise(zipPath, { overwrite: true })
+    }
     return [zipPath]
   }
 
   const volumeLimit = Math.max(1, state.maxVolumeBytes ?? MAX_VOLUME_BYTES)
-  const singleBuffer = buildVolumeBuffers(
-    [members],
-    buildReportManifest(state, options.manifest ?? {}, [zipPath], [members])
+  const singleBuffer = (
+    await buildVolumeBuffers(
+      [members],
+      buildReportManifest(state, options.manifest ?? {}, [zipPath], [members])
+    )
   )[0]!
   if (singleBuffer.byteLength <= volumeLimit) {
     writeArchiveVolumes([zipPath], [singleBuffer])
@@ -1140,7 +1167,7 @@ export async function writeReportArchive(
       names = volumeFileNames(zipPath, groups.length)
       manifest = buildReportManifest(state, options.manifest ?? {}, names, groups)
     }
-    const buffers = buildVolumeBuffers(groups, manifest)
+    const buffers = await buildVolumeBuffers(groups, manifest)
     const overflow = buffers.reduce(
       (largest, buffer) => Math.max(largest, buffer.byteLength - volumeLimit),
       0
@@ -1149,12 +1176,14 @@ export async function writeReportArchive(
       writeArchiveVolumes(names, buffers)
       return names
     }
-    // 单条目独占一卷仍超限：记录并跳过该条目，其余文件继续导出
+    // 单条目独占一卷仍超限：按不含清单的独立 ZIP 判断成员本身，
+    // 首卷因清单挤占而超限的成员留给后续分卷。
     const oversized = new Set<ArchiveMember>()
     for (const [index, group] of groups.entries()) {
-      if (group.length === 1 && buffers[index]!.byteLength > volumeLimit) {
-        oversized.add(group[0]!)
-      }
+      if (group.length !== 1 || buffers[index]!.byteLength <= volumeLimit) continue
+      const member = group[0]!
+      const solo = index === 0 ? (await buildVolumeBuffers([[member]]))[0]! : buffers[index]!
+      if (solo.byteLength > volumeLimit) oversized.add(member)
     }
     if (oversized.size > 0) {
       for (const member of oversized) dropOversizedMember(state, member)

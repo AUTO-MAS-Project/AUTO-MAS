@@ -284,6 +284,15 @@ export async function createInstallationIssueReport(
       rule.latestConfigurationSnapshot
     )
 
+  // 滚动日志与文字证据一起优先导出，只有崩溃转储这类重型文件垫底
+  for (const installation of installations) {
+    for (const recent of rule.recentInstallationFiles) {
+      if (recent.extension === '.dmp') continue
+      addRecentInstallationFiles(state, installation, archivePrefix, recent)
+    }
+    await yieldToEventLoop()
+  }
+
   // —— 图片类其次：各目录按修改时间新→旧，只留自己的最近 N 张 ——
   for (const { sourceDir, archiveDir } of debugDirectories) {
     addDebugDirectory(state, sourceDir, archiveDir, ownDiagnosticDirectories, file => {
@@ -321,10 +330,12 @@ export async function createInstallationIssueReport(
     await yieldToEventLoop()
   }
 
-  // —— 重型文件垫底：滚动日志、可能的崩溃转储 ——
+  // —— 重型文件垫底：可能的崩溃转储 ——
   for (const installation of installations) {
-    for (const recent of rule.recentInstallationFiles)
+    for (const recent of rule.recentInstallationFiles) {
+      if (recent.extension !== '.dmp') continue
       addRecentInstallationFiles(state, installation, archivePrefix, recent)
+    }
     await yieldToEventLoop()
   }
 

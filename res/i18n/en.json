@@ -1306,6 +1306,7 @@
   "core.misc.specialtyIssueReportNoFiles": "No logs or screenshots available to export",
   "core.misc.specialtyIssueReportNoInstallation": "No configured installation path found. Check the managed script settings.",
   "core.misc.specialtyIssueReportSuccess": "{label} issue bundle exported with {count} files",
+  "core.misc.specialtyIssueReportSplit": "{label} issue bundle was split into {count} ZIP files (25 MB max each). Send all volumes in the folder together.",
   "core.misc.specialtyIssueReportRulesUnavailable": "Install or update the adapter in Plugin Center, or export general logs from Advanced Settings.",
   "core.misc.specialtyLogFoldersOpened": "{label} log folders opened",
   "core.misc.monthGroup": "{y}-{mo}",
