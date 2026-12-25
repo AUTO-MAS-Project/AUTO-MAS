@@ -13,6 +13,7 @@ import {
   type TaskRuntimeState,
 } from '@/composables/useTaskRuntimeState'
 import { resolveTaskCompletionFeedback } from '@/utils/taskFailures'
+import { usePerformanceStore } from './performance'
 import {
   TASK_MODE_LABEL_KEYS,
   type SchedulerTab,
@@ -69,6 +70,8 @@ export const useSchedulerStore = defineStore('scheduler', () => {
       return null
     }
   })()
+  const viewing = ref(false)
+  const performanceStore = usePerformanceStore()
   const activeTab = ref(
     tabs.value.find(tab => tab.key === savedActive)?.key ?? tabs.value[0]?.key ?? 'main'
   )
@@ -232,7 +235,10 @@ export const useSchedulerStore = defineStore('scheduler', () => {
     tab.automatic = true
     bindRun(tab, state.taskId, !keepFocus)
   }
-  const focusedTab = () => tabs.value.find(tab => tab.key === activeTab.value)
+  const focusedTab = () =>
+    viewing.value && !performanceStore.isBackgrounded && document.visibilityState === 'visible'
+      ? tabs.value.find(tab => tab.key === activeTab.value)
+      : undefined
   function restoreFinishedTabs(
     restored: TaskRuntimeState[],
     finishedTaskIds: readonly string[],
@@ -342,6 +348,7 @@ export const useSchedulerStore = defineStore('scheduler', () => {
 
   return {
     tabs,
+    viewing,
     activeTab,
     panels,
     addTab,

@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vite-plus/test'
 import { createPinia, setActivePinia } from 'pinia'
-import { TaskMode, TaskTriggerReason } from '@/api'
+import { PowerSignal, Service, TaskMode, TaskTriggerReason } from '@/api'
 
 const getRuntimeTasks = vi.hoisted(() => vi.fn())
 const getFinishedTasks = vi.hoisted(() => vi.fn())
@@ -13,31 +13,73 @@ vi.mock('@/services/websocket/connection', () => ({
 }))
 vi.mock('@/utils/environment', () => ({ isRemoteWeb: true }))
 vi.mock('@/i18n', () => ({ translate: (key: string) => key }))
+vi.mock('ant-design-vue', () => ({ message: { info: vi.fn(), warn: vi.fn(), error: vi.fn() } }))
+vi.mock('@/composables/useConfirm', () => ({ openAlert: vi.fn(), openConfirm: vi.fn() }))
+vi.mock('@/composables/useTaskApi', () => ({
+  TaskStartCancelled: class extends Error {},
+  useTaskApi: () => ({}),
+}))
+vi.mock('@/composables/useAudioPlayer', () => ({ useAudioPlayer: () => ({}) }))
+vi.mock('@/composables/useTaskOptions', () => ({
+  fetchTaskTargets: async () => [{ value: 'queue-a', name: 'queue', kind: 'queue' }],
+  fetchTaskScope: async () => ({
+    uid: 'queue-a',
+    kind: 'queue',
+    selection: 'all',
+    params: {},
+    entries: [],
+  }),
+}))
+vi.mock('@/services/configUiSync', () => ({
+  useConfigLoader: (_key: unknown, load: (read: () => void) => Promise<unknown>) => () =>
+    load(() => {}),
+}))
 
 let store: ReturnType<(typeof import('./scheduler'))['useSchedulerStore']>
+let performance: ReturnType<(typeof import('./performance'))['usePerformanceStore']>
+let activityListener: ((activity: 'visible' | 'background') => void) | undefined
+let documentState: { visibilityState: 'visible' | 'hidden' }
 let runtime: typeof import('@/composables/useTaskRuntimeState')
 let dispatch: (typeof import('@/services/websocket/subscriptions'))['dispatchMessage']
 beforeEach(async () => {
   vi.useFakeTimers()
+  activityListener = undefined
+  documentState = { visibilityState: 'visible' }
+  vi.stubGlobal('document', documentState)
   vi.stubGlobal('window', {
-    electronAPI: { getLogger: () => ({ warn: vi.fn() }) },
+    electronAPI: {
+      getLogger: () => ({ warn: vi.fn(), error: vi.fn(), info: vi.fn(), debug: vi.fn() }),
+      loadConfig: async () => ({}),
+      getWindowActivity: async () => 'visible',
+      onWindowActivityChange: (listener: (activity: 'visible' | 'background') => void) => {
+        activityListener = listener
+        return () => {
+          activityListener = undefined
+        }
+      },
+    },
     setTimeout,
     clearTimeout,
     setInterval,
     clearInterval,
+    addEventListener: vi.fn(),
+    removeEventListener: vi.fn(),
   })
   vi.stubGlobal('sessionStorage', { getItem: () => null, setItem: vi.fn() })
+  vi.stubGlobal('localStorage', { getItem: () => null })
   getRuntimeTasks.mockResolvedValue({ tasks: [] })
   getFinishedTasks.mockResolvedValue({ tasks: [] })
   setActivePinia(createPinia())
   runtime = await import('@/composables/useTaskRuntimeState')
   dispatch = (await import('@/services/websocket/subscriptions')).dispatchMessage
   store = (await import('./scheduler')).useSchedulerStore()
+  performance = (await import('./performance')).usePerformanceStore()
   store.bootstrap()
   runtime.bootstrapTaskRuntimeState()
 })
 afterEach(() => {
   store.$dispose()
+  performance.$dispose()
   runtime.disposeTaskRuntimeState()
   vi.useRealTimers()
   vi.unstubAllGlobals()
@@ -84,8 +126,100 @@ function finish(
   ).toBe(true)
 }
 const runIds = () => store.tabs.map(tab => tab.taskId).filter(Boolean)
+it('没有打开调度台时连续定时成功，切到最新结果且不保留自动旧标签', () => {
+  for (let i = 1; i <= 30; i++) {
+    start('unattended-' + i)
+    dispatch({ id: 'unattended-' + i, type: 'task.log.updated', data: { log: 'log ' + i } })
+    finish('unattended-' + i)
+  }
+  expect(runIds()).toEqual(['unattended-30'])
+  expect(store.tabs.find(tab => tab.key === store.activeTab)?.taskId).toBe('unattended-30')
+  expect(runtime.getTaskRuntimeState('unattended-30')?.log).toBe('log 30')
+})
+
+it('无人查看时新定时运行一开始就切过去，即使之后失败', () => {
+  start('previous-success')
+  finish('previous-success')
+  start('new-failure')
+  expect(store.tabs.find(tab => tab.key === store.activeTab)?.taskId).toBe('new-failure')
+  finish('new-failure', 'error')
+  expect(store.tabs.find(tab => tab.key === store.activeTab)?.taskId).toBe('new-failure')
+  expect(runIds()).toContain('new-failure')
+})
+
+it('没有查看调度台时重复重连应只保留并打开服务端最新成功结果', async () => {
+  const finished: string[] = []
+  for (let i = 1; i <= 23; i++) {
+    finished.push('unattended-offline-' + i)
+    getFinishedTasks.mockResolvedValue(finishedSnapshot(finished.slice(-10)))
+    await runtime.refreshTaskRuntimeSnapshot()
+  }
+  expect(runIds()).toEqual(['unattended-offline-23'])
+  expect(store.tabs.find(tab => tab.key === store.activeTab)?.taskId).toBe('unattended-offline-23')
+})
+
+it('浏览器页面不可见时不保留自动旧焦点', () => {
+  store.viewing = true
+  start('browser-visible')
+  finish('browser-visible')
+  documentState.visibilityState = 'hidden'
+  start('browser-hidden')
+  finish('browser-hidden')
+  expect(runIds()).toEqual(['browser-hidden'])
+  expect(store.tabs.find(tab => tab.key === store.activeTab)?.taskId).toBe('browser-hidden')
+})
+
+it('桌面窗口隐藏但 document 仍可见时切到最新；窗口恢复时保留正在读的结果', async () => {
+  await performance.initialize()
+  expect(activityListener).toBeTypeOf('function')
+  store.viewing = true
+  start('native-visible')
+  finish('native-visible')
+  activityListener!('background')
+  start('native-hidden')
+  finish('native-hidden')
+  expect(runIds()).toEqual(['native-hidden'])
+  expect(store.tabs.find(tab => tab.key === store.activeTab)?.taskId).toBe('native-hidden')
+  activityListener!('visible')
+  start('native-restored')
+  finish('native-restored')
+  expect(runIds()).toEqual(['native-hidden', 'native-restored'])
+  expect(store.tabs.find(tab => tab.key === store.activeTab)?.taskId).toBe('native-hidden')
+})
+
+it('真实页面 initialize、激活/停用及 cleanup 只在当前查看时保留旧焦点', async () => {
+  const power = vi.spyOn(Service, 'getPowerApiDispatchGetPowerPost').mockResolvedValue({
+    code: 200,
+    signal: PowerSignal.NO_ACTION,
+  })
+  const logic = (await import('@/views/scheduler/useSchedulerLogic')).useSchedulerLogic()
+  try {
+    expect(store.viewing).toBe(false)
+    await logic.initialize()
+    expect(store.viewing).toBe(true)
+    start('before-leave')
+    finish('before-leave')
+    await logic.setSchedulerViewActive(false)
+    expect(store.viewing).toBe(false)
+    start('after-leave')
+    finish('after-leave')
+    expect(runIds()).toEqual(['after-leave'])
+    expect(store.tabs.find(tab => tab.key === store.activeTab)?.taskId).toBe('after-leave')
+    await logic.setSchedulerViewActive(true)
+    expect(store.viewing).toBe(true)
+    start('after-return')
+    finish('after-return')
+    expect(runIds()).toEqual(['after-leave', 'after-return'])
+    expect(store.tabs.find(tab => tab.key === store.activeTab)?.taskId).toBe('after-leave')
+  } finally {
+    logic.cleanup()
+    power.mockRestore()
+  }
+  expect(store.viewing).toBe(false)
+})
 
 it('连续定时运行只保留正在看的上次成功与最新成功，各轮日志不串', async () => {
+  store.viewing = true
   start('reading')
   dispatch({ id: 'reading', type: 'task.log.updated', data: { log: 'first log' } })
   finish('reading')
@@ -175,6 +309,7 @@ function finishedSnapshot(taskIds: string[]) {
 }
 
 it('连续重连每次补一条成功，只保留正在看的旧结果和最新结果', async () => {
+  store.viewing = true
   const finished: string[] = []
   for (let i = 1; i <= 23; i++) {
     finished.push(`offline-${i}`)
