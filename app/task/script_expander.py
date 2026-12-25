@@ -226,6 +226,27 @@ class ScriptExpander(TaskBase):
             else "success"
         )
 
+    @staticmethod
+    def _check_accounts_after_device_failure(
+        script: TaskScriptItem, config: ScriptConfigType, expander: type[UserExpander]
+    ) -> None:
+        """设备准备失败时 L3 尚未启动，在托管锁内按插件规则复核指定账号。"""
+        if not script._queue_user_scope or script._plugin_has_admitted_user is not None:
+            return
+        try:
+            probe = expander(script, config, device=None)
+            probe.report_account_admission(
+                any(
+                    (account := probe.resolve_user(user)) is not None
+                    and probe.can_run_user(account)
+                    for user in script.users.values()
+                )
+            )
+        except Exception:
+            # 保留原设备异常，无法确认有可执行账号时不触发电源操作。
+            logger.exception("设备准备失败后无法复核指定账号")
+            script._plugin_has_admitted_user = False
+
     def _has_runnable_accounts(self, script: TaskScriptItem) -> bool:
         """结算本轮托管账号；未上报准入的指定名单按当前配置复核。"""
         admission = script._plugin_has_admitted_user
@@ -411,6 +432,9 @@ class ScriptExpander(TaskBase):
                                 await self._subscribe_device(script, entry)
                             except Exception:
                                 resource_preparation_failed = True
+                                self._check_accounts_after_device_failure(
+                                    script, entry, declaration.expander_class
+                                )
                                 raise
                     plugin = self.dispatcher.plugin_expander(
                         script, entry, device=self._device
