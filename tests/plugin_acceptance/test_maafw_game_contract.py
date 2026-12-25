@@ -150,7 +150,7 @@ async def test_manager_account_loop_preserves_explicit_device_ownership(
         config.users.add(
             plugin.decl.user_type,
             payload={
-                "Info": {"Name": str(index), "Status": True, "RemainedDay": 1},
+                "info": {"name": str(index), "enabled": True, "remained_day": 1},
                 "game": binding,
             },
         )
@@ -165,7 +165,7 @@ async def test_manager_account_loop_preserves_explicit_device_ownership(
     node = task.scripts[node_uid]
     await node.set_users(
         [
-            TaskUserItem(user_id=str(u.uid), name=u.Info.Name)
+            TaskUserItem(user_id=str(u.uid), name=u.info.name)
             for u in config.users.values()
         ]
     )
@@ -238,7 +238,7 @@ async def test_manager_account_loop_preserves_explicit_device_ownership(
         assert node.user_list[0].status == "完成"
         assert first.Data.LastProxyStatus == "成功"
         assert first.Data.ProxyTimes == 1
-        assert first.Info.RemainedDay == 0
+        assert first.info.remained_day == 0
         assert closed == (
             [parent_uid, own_uid]
             if cancel
