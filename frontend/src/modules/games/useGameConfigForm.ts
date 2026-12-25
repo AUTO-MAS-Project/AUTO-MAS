@@ -1,6 +1,6 @@
 import { computed, ref } from 'vue'
 import type { ComponentHint } from '@/api'
-import { visibleGroups } from '@/host/declarative/declarativeLayout'
+import { visibleGroups } from '@/plugin-host/declarative/declarativeLayout'
 
 type Fields = Record<string, unknown>
 

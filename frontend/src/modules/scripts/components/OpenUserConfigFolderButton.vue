@@ -1,8 +1,8 @@
 <script setup lang="ts">
 import { FolderOpenOutlined } from '@ant-design/icons-vue'
 import { useI18n } from 'vue-i18n'
-import { useUserApi } from '@/host/scripts/useUserApi'
-import { isRemoteWeb } from '@/host/runtime/environment'
+import { useUserApi } from '@/platform/scripts/useUserApi'
+import { isRemoteWeb } from '@/platform/runtime/environment'
 
 defineProps<{ scriptId: string; userId: string }>()
 

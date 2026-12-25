@@ -34,7 +34,7 @@ import {
   FileTextOutlined,
   UnorderedListOutlined,
 } from '@ant-design/icons-vue'
-import { useNavigateTo } from '@/host/navigation/navigateTo'
+import { useNavigateTo } from '@/platform/navigation/navigateTo'
 
 const navigateTo = useNavigateTo()
 

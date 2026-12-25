@@ -54,11 +54,11 @@ import { useI18n } from 'vue-i18n'
 import { message } from 'ant-design-vue'
 import { AppModal } from '@/shared/ui'
 import { Service } from '@/api'
-import DeclarativeForm from '@/host/declarative/DeclarativeForm.vue'
-import { gameActionHint, type GameRow, type GameDeviceRow } from '@/host/games/games'
+import DeclarativeForm from '@/plugin-host/declarative/DeclarativeForm.vue'
+import { gameActionHint, type GameRow, type GameDeviceRow } from '@/platform/games/games'
 import { useGameConfigForm } from '../useGameConfigForm'
 import { useGameActionText } from '../useGameActionText'
-import { checkedGameResponse, useGamesApi } from '@/host/games/useGamesApi'
+import { checkedGameResponse, useGamesApi } from '@/platform/games/useGamesApi'
 
 const props = defineProps<{
   open: boolean

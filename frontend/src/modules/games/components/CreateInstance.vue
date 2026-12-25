@@ -23,14 +23,14 @@
 </template>
 
 <script setup lang="ts">
-import { triggerBusy } from '@/host/services/backgroundTasks'
+import { triggerBusy } from '@/platform/services/backgroundTasks'
 import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { AppModal } from '@/shared/ui'
-import DeclarativeForm from '@/host/declarative/DeclarativeForm.vue'
-import { gameActionHint, type GameRow } from '@/host/games/games'
-import { useGamesApi } from '@/host/games/useGamesApi'
-import { useGameTriggers } from '@/host/games/useGameTriggers'
+import DeclarativeForm from '@/plugin-host/declarative/DeclarativeForm.vue'
+import { gameActionHint, type GameRow } from '@/platform/games/games'
+import { useGamesApi } from '@/platform/games/useGamesApi'
+import { useGameTriggers } from '@/platform/games/useGameTriggers'
 import { useGameActionText } from '../useGameActionText'
 import { useGameConfigForm } from '../useGameConfigForm'
 

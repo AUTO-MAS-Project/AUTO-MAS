@@ -6,8 +6,8 @@ import type {
   DesktopMascotMenuAction,
   DesktopMascotMenuCapability,
   DesktopMascotMenuResult,
-} from '../../src/host/types/desktopMascot'
-import type { MascotAssets } from '../../src/host/types/mascotPack'
+} from '../../src/platform/types/desktopMascot'
+import type { MascotAssets } from '../../src/platform/types/mascotPack'
 
 export interface DesktopMascotPreferences {
   desktopMascotEnabled?: boolean

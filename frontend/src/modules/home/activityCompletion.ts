@@ -1,6 +1,6 @@
 import type { Composer } from 'vue-i18n'
 import { type useActivityCompletionApi } from '@/modules/activity/public'
-import type { HomeActivitySection } from '@/host/config/home'
+import type { HomeActivitySection } from '@/platform/config/home'
 
 /** 活动列表和常驻活动共用完成标记；卡池、资源关卡不接入该能力。 */
 export const withActivityCompletion = ({

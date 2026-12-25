@@ -1,7 +1,7 @@
 import { ref } from 'vue'
-import { translate as t } from '@/host/i18n'
+import { translate as t } from '@/platform/i18n'
 import { GetService } from '@/api'
-import { getApiErrorMessage } from '@/host/api/apiError'
+import { getApiErrorMessage } from '@/platform/api/apiError'
 
 // 安装结果以后端完成文件替换和配置落盘为准；页面只刷新设置，不二次覆盖路径。
 export function useFluxdownInstallApi() {

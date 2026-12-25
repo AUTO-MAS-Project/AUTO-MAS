@@ -40,7 +40,7 @@
 
 | 方向 | 载体 | 定义处 | 谁写 |
 | :--- | :--- | :--- | :--- |
-| 宿主 → 全局 | `globalThis.__AUTO_MAS_HOST__` | `frontend/src/host/installHostRuntime.ts` | 宿主 |
+| 宿主 → 全局 | `globalThis.__AUTO_MAS_HOST__` | `frontend/src/plugin-host/installHostRuntime.ts` | 宿主 |
 | 宿主 → 页面 | `props.panel` | `docs/plugin/panel-sdk.d.ts` 的 `PluginPanelContext` | 宿主 |
 | 插件 → 宿主 | `globalThis.__AUTO_MAS_PLUGIN_MODULE__` | `src/<pkg>/ui/<page>.js` | 插件 |
 
@@ -55,8 +55,9 @@
 ### 3.1 宿主负责
 
 1. **解释指令**：读 `manifest.json` 的 `bindings` + `pages`，加载 `pages.<id>.web.entry`，挂载，注入 `panel`。
-2. **唯一的写队列**：`frontend/src/host/config/useSaveQueue.ts` 是全前端共享的模块级 FIFO 单例。所有正式提交都从它走。Checkpoint 编辑页的普通输入同步更新宿主内存草稿。
-3. **声明式渲染器**：`host/declarative/` 下的 `DeclarativeForm` / `DeclarativeField` / `DeclarativeControl` / `declarativeLayout.ts`。
+2. **唯一的写队列**：`frontend/src/platform/config/useSaveQueue.ts` 是全前端共享的模块级 FIFO 单例。所有正式提交都从它走。Checkpoint 编辑页的普通输入同步更新宿主内存草稿。
+3. **统一拼装层（组件池 + 蓝图）**：`plugin-host/composition/` 提供 `PanelRegistry`（`createPanelRegistry` / `createHostRegistry`）与 `BlueprintRenderer.vue`；蓝图是纯数据指令（只管摆什么、绑哪组/哪字段、静态 `showWhen` 与 `span`，不含逻辑），宿主与插件组件平等按名调度。传统声明式页是全宿主节点蓝图，传统整页插件是单节点蓝图。
+4. **声明式渲染器**：`plugin-plugin-host/declarative/` 下的 `DeclarativeForm` / `DeclarativeField` / `DeclarativeControl` / `declarativeLayout.ts`。`DeclarativeField` 在 `hint.widget` 命中 `PANEL_REGISTRY_KEY` 注册的自定义控件时直接渲染该控件并保留标签、报错、显隐与 24 格布局。
 4. **两层零件的契约**：`@auto-mas/ui` 与 `@auto-mas/blocks` 导出的每一个名字，都必须有明确契约（见 [component-contracts.md](component-contracts.md)）。
 
 ### 3.2 宿主不负责（也不许知道）
@@ -98,7 +99,7 @@ export function usePanel(panel: PluginPanelContext, options?: { checkpoint?: boo
 
 ### 3.4 `createCustomControl`（可选接口）
 
-`createCustomControl(spec)`（`frontend/src/host/pluginControls.ts`）用于把插件自写组件包装成声明式表单可嵌控件。它只是可选接口，不与 ui/blocks 并列成第三层，也不要求插件接入。当前 `DeclarativeControl.vue` 只认固定 `kind` 枚举，尚未接入注册表解析。
+`createCustomControl(spec)`（`frontend/src/plugin-host/pluginControls.ts`）用于把插件自写组件包装成可登记到 `PanelRegistry`、也能在声明式表单中按 `hint.widget` 调度的受控控件。它只是可选接口，不与 ui/blocks 并列成第三层，也不要求插件接入。
 
 ---
 
@@ -106,7 +107,7 @@ export function usePanel(panel: PluginPanelContext, options?: { checkpoint?: boo
 
 ### 4.1 唯一的队列是 `useSaveQueue`
 
-`frontend/src/host/config/useSaveQueue.ts` 导出模块级单例 `useSaveQueue()`：
+`frontend/src/platform/config/useSaveQueue.ts` 导出模块级单例 `useSaveQueue()`：
 
 - 全前端共享同一条 FIFO；
 - `enqueue(run, key)`：同 owner 同 `key` 的未开始任务合并为最后一次；`key === undefined` 作为顺序屏障，阻断跨屏障合并；
@@ -208,7 +209,8 @@ onUnmounted(off)
 
 | 目录 | 放什么 | 不放什么 |
 | :--- | :--- | :--- |
-| `frontend/src/host/` | 宿主共享运行时、挂载、`panel`、`usePanel`、`blocks`（`@auto-mas/blocks`）、`declarative`、配置保存队列、通信与服务 | 业务页面（`modules/`）或通用基础 UI 原语（`shared/ui/`） |
+| `frontend/src/plugin-host/` | **唯一对外的插件契约层**：`contract.ts`（按能力组合的类型真源）、`runtime/`（挂载、守卫、请求、`usePanel`）、`composition/`（组件池与蓝图）、`blocks/`（`@auto-mas/blocks`）、`declarative/`、`widgets/`（多处共享的配置控件） | 业务页面（`modules/`）或通用基础 UI 原语（`shared/ui/`） |
+| `frontend/src/platform/` | 宿主基础设施与共享数据层（`config/` 保存队列、`i18n/`、`websocket/`、`logs/`、`telemetry/`、`appearance/`、`ui/` 宿主内部共用组件） | 反向依赖 `plugin-host/`、`modules/` 或 `app/` |
 | `frontend/src/shared/ui/` | `@auto-mas/ui` 的全部零件，文件名与导出同名 | 认 `panel` 的整块；宿主外壳；`modules/` 里的实现 |
 | `frontend/src/app/` | 宿主壳与组合根：总布局、标题栏、关窗与初始化流程、路由实例 | 会给插件用的 `ui` 或 `blocks` |
 | `frontend/src/modules/` | 20 个业务模块（如插件中心、设置、队列、通用配置编辑器 `modules/scripts/configEditor/`） | 被 `host/` 或 `shared/` 反向导入的实现 |
@@ -230,7 +232,7 @@ onUnmounted(off)
 1. **配置只从宿主注入的 `props.panel` 读**（`values` + `configRevision`）。带构建链插件经 `usePanel(props.panel)` 取得同一份配置，零构建插件可直连 `props.panel`。禁止 `fetch` 配置、禁止前端写死默认值兜底。
 2. **不自己实现 `usePanel`**。`shared/` 里出现 `saveConfig` / `update` 的本地实现即违规（把 `panel-sdk.d.ts` 复制到 `env.d.ts` 除外）。
 3. **不新建写队列**。除 `useSaveQueue` 外任何模块出现 promise 链串行配置写入，即违规。
-4. **宿主不新增下游名字**。`frontend/src/{host,shared}/` 下不得新增 `pluginId` / `scriptType` / `planType` / 游戏名硬编码（`modules/home/satellite*` 彩蛋与 `modules/plugin-center/` 除外）。本条目前靠评审把关、尚未接入静态拦截；存量兼容白名单为：`host/usePluginUiRuntime.ts`（`hsr_adapter` 历史授权与遥测分支）、`host/services/useMaaEndIssueReport.ts`、`host/runtime/openExternal.ts`、`host/scripts/{scriptMetadata,useScriptApi,maafwFamily,script}.ts`、`host/plans/usePlanApi.ts`、`host/telemetry/analytics*` 与 `host/i18n/` 预置文案，随对应迁移逐项清理。
+4. **宿主不新增下游名字**。`frontend/src/{host,shared}/` 下不得新增 `pluginId` / `scriptType` / `planType` / 游戏名硬编码（`modules/home/satellite*` 彩蛋与 `modules/plugin-center/` 除外）。本条目前靠评审把关、尚未接入静态拦截；存量兼容白名单为：`plugin-host/runtime/usePluginUiRuntime.ts`（`hsr_adapter` 历史授权与遥测分支）、`platform/services/useMaaEndIssueReport.ts`、`platform/runtime/openExternal.ts`、`platform/scripts/{scriptMetadata,useScriptApi,maafwFamily,script}.ts`、`platform/plans/usePlanApi.ts`、`platform/telemetry/analytics*` 与 `platform/i18n/` 预置文案，随对应迁移逐项清理。
 5. **词表键集保持一致**：基础词表为 `i18n/{zh-CN,en-US,ja-JP}.json`，可选的 `i18n/{zh-TW,de-DE,sv-SE}.json` 可以只提供已翻译的键；已有词条应沿用基础词表键名和插值。宿主也接受下划线兼容名及旧名（如 `zh_TW.json`、`de.json`），新文件请用推荐名。
 6. **词表分阶段审计**。`yarn audit:i18n --check` 只检查宿主。合并后 `yarn audit:i18n:plugins --check` 使用本批 wheel 的词表、代码与面板资源，按发行元数据声明的插件 ID 检查命名空间。不得用本地源码、额外词表或宿主 `res/i18n` 中的副本补齐插件缺译。
 7. **样式不出作用域**：非 SFC scoped 的 CSS 必须包在 `@scope (.mas-plugin-root[data-plugin-id='<id>'])` 内。

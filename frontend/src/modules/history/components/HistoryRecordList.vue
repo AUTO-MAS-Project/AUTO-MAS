@@ -77,7 +77,7 @@ import {
   UnorderedListOutlined,
 } from '@ant-design/icons-vue'
 import type { HistoryIndexItem } from '@/api'
-import { formatHistoryDateTime } from '@/host/i18n/dateDisplay'
+import { formatHistoryDateTime } from '@/platform/i18n/dateDisplay'
 import { statusClass, statusTagColor, statusLabelKey } from '../historyStatus'
 
 const { t } = useI18n()

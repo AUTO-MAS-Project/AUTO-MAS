@@ -45,11 +45,11 @@
 import { useI18n } from 'vue-i18n'
 import { computed } from 'vue'
 import { ArrowLeftOutlined } from '@ant-design/icons-vue'
-import type { ScriptType } from '@/host/scripts/script'
-import { SCRIPT_LABELS, SCRIPT_LOGOS } from '@/host/scripts/scriptLogos'
-import DocLink from '@/host/ui/DocLink.vue'
-import { MAS_DOC_URLS } from '@/host/runtime/openExternal'
-import { fallbackToMaaFWLogo } from '@/host/plugins/maafwProjectIcon'
+import type { ScriptType } from '@/platform/scripts/script'
+import { SCRIPT_LABELS, SCRIPT_LOGOS } from '@/platform/scripts/scriptLogos'
+import DocLink from '@/platform/ui/DocLink.vue'
+import { MAS_DOC_URLS } from '@/platform/runtime/openExternal'
+import { fallbackToMaaFWLogo } from '@/platform/plugins/maafwProjectIcon'
 
 const { t } = useI18n()
 

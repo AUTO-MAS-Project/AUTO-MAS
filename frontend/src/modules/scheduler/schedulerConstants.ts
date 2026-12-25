@@ -1,5 +1,5 @@
 import { PowerSignal, TaskMode } from '@/api'
-import type { TaskScopeDraft } from '@/host/tasks/taskSelection'
+import type { TaskScopeDraft } from '@/platform/tasks/taskSelection'
 
 // 调度台状态
 export type SchedulerStatus = '空闲' | '运行' | '结束' | '异常'

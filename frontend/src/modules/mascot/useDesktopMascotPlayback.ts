@@ -1,5 +1,5 @@
 import { computed, onScopeDispose, ref, shallowRef, watch, type Ref } from 'vue'
-import type { DesktopMascotData } from '@/host/types/desktopMascot'
+import type { DesktopMascotData } from '@/platform/types/desktopMascot'
 
 const STATIC_REACTION_DURATION = 1200
 

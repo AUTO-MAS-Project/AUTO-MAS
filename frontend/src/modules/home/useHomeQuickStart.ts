@@ -1,12 +1,12 @@
 import { TaskMode } from '@/api'
-import { beginAnalyticsOperation } from '@/host/telemetry/analytics'
-import { translate as t } from '@/host/i18n'
+import { beginAnalyticsOperation } from '@/platform/telemetry/analytics'
+import { translate as t } from '@/platform/i18n'
 import { computed, ref } from 'vue'
 import { message } from 'ant-design-vue'
-import { configuredTaskRequest, fetchTaskTargets } from '@/host/tasks/useTaskOptions'
-import { useAudioPlayer } from '@/host/services/useAudioPlayer'
-import { getConfig, saveConfig } from '@/host/config/config'
-import { useNavigateTo } from '@/host/navigation/navigateTo'
+import { configuredTaskRequest, fetchTaskTargets } from '@/platform/tasks/useTaskOptions'
+import { useAudioPlayer } from '@/platform/services/useAudioPlayer'
+import { getConfig, saveConfig } from '@/platform/config/config'
+import { useNavigateTo } from '@/platform/navigation/navigateTo'
 import {
   launchHomeTasks,
   normalizeHomeQuickStartSelection,
@@ -16,7 +16,7 @@ import {
 } from '@/modules/home/homeQuickStartTasks'
 import { useHomeGreetingStore } from '@/modules/home/homeGreetingStore'
 import { useSchedulerStore } from '@/modules/scheduler/public/store'
-import { TaskStartCancelled, useTaskApi } from '@/host/tasks/useTaskApi'
+import { TaskStartCancelled, useTaskApi } from '@/platform/tasks/useTaskApi'
 
 export const useHomeQuickStart = () => {
   const navigateTo = useNavigateTo()

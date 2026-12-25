@@ -138,13 +138,13 @@
 
 <script setup lang="ts">
 import { ConfigEditShell, SectionCard } from '@/shared/ui'
-import UserAccountHeading from '@/host/blocks/internal/UserAccountHeading.vue'
+import UserAccountHeading from '@/plugin-host/widgets/UserAccountHeading.vue'
 import accountIcon from '@/shared/assets/AUTO-MAS.ico'
-import UserBasicInfoFields from '@/host/blocks/internal/UserBasicInfoFields.vue'
-import { requestScriptConfigStart, stopNativeConfig } from '@/host/tasks/useTaskApi'
+import UserBasicInfoFields from '@/plugin-host/widgets/UserBasicInfoFields.vue'
+import { requestScriptConfigStart, stopNativeConfig } from '@/platform/tasks/useTaskApi'
 import ConfigLockPanel from '@/modules/scripts/components/ConfigLockPanel.vue'
 import UserEditHeader from '@/modules/scripts/components/UserEditHeader.vue'
-import { useScriptConfigLock } from '@/host/scripts/useScriptConfigLock'
+import { useScriptConfigLock } from '@/platform/scripts/useScriptConfigLock'
 import { useI18n } from 'vue-i18n'
 import { computed, h, nextTick, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
@@ -152,23 +152,23 @@ import { message } from 'ant-design-vue'
 import { useConfirm } from '@/shared/composables/useConfirm'
 import { EyeOutlined, HistoryOutlined, SettingOutlined } from '@ant-design/icons-vue'
 import type { Rule } from 'ant-design-vue/es/form'
-import { useUserApi } from '@/host/scripts/useUserApi.ts'
+import { useUserApi } from '@/platform/scripts/useUserApi.ts'
 import { buildFieldPatch } from '@/shared/utils/fieldPatch'
-import { useScriptApi } from '@/host/scripts/useScriptApi.ts'
-import { useSaveQueue } from '@/host/config/useSaveQueue'
-import { useWebSocket } from '@/host/websocket/useWebSocket.ts'
+import { useScriptApi } from '@/platform/scripts/useScriptApi.ts'
+import { useSaveQueue } from '@/platform/config/useSaveQueue'
+import { useWebSocket } from '@/platform/websocket/useWebSocket.ts'
 import {
   WS_TASK_COMPLETED,
   WS_TASK_NOTICE,
   type WSTaskCompletedData,
   type WSTaskNoticeData,
-} from '@/host/websocket/types'
+} from '@/platform/websocket/types'
 import { Service } from '@/api'
 import ExtraScriptSection from '@/modules/scripts/public/ExtraScriptSection.vue'
 import UserNotifyConfig from '@/modules/scripts/components/UserNotifyConfig.vue'
 import GeneralUserConfigurationSection from './GeneralUserConfigurationSection.vue'
 import ConfigRestoreSection from '@/modules/scripts/edit/User/components/ConfigRestoreSection.vue'
-import { useConfigBackupApi } from '@/host/config/useConfigBackupApi'
+import { useConfigBackupApi } from '@/platform/config/useConfigBackupApi'
 
 const { t } = useI18n()
 const { confirm } = useConfirm()

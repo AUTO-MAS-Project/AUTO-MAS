@@ -1,4 +1,4 @@
-import { isDevelopmentEnvironment as isDev } from '@/host/runtime/environment'
+import { isDevelopmentEnvironment as isDev } from '@/platform/runtime/environment'
 import {
   createRouter,
   createWebHashHistory,
@@ -10,9 +10,9 @@ import {
   genericEditorRoutes,
   pluginEditorRedirects,
 } from '@/modules/scripts/scriptEditorRoutes'
-import { measureStartup } from '@/host/telemetry/startupTiming'
-import { translate as t } from '@/host/i18n'
-import { navigatorFor } from '@/host/navigation/navigateTo'
+import { measureStartup } from '@/platform/telemetry/startupTiming'
+import { translate as t } from '@/platform/i18n'
+import { navigatorFor } from '@/platform/navigation/navigateTo'
 
 // 异步按需加载调度中心，避免弹窗窗口提前执行相关逻辑
 const SchedulerView = () => import('../../modules/scheduler/index.vue')

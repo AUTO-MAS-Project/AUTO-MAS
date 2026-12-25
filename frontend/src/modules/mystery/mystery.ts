@@ -3,8 +3,8 @@ import { computed, onScopeDispose, ref, watch } from 'vue'
 import { useEventListener } from '@vueuse/core'
 import type { MysteryContextData } from '@/api'
 import { getMysteryContext, MysteryContextError } from '@/modules/mystery/useMysteryApi'
-import { useWebSocket } from '@/host/websocket/useWebSocket'
-import { getConfig, saveConfig } from '@/host/config/config'
+import { useWebSocket } from '@/platform/websocket/useWebSocket'
+import { getConfig, saveConfig } from '@/platform/config/config'
 import { getMysteryDate } from '@/modules/mystery/mysteryAccess'
 
 export const useMysteryStore = defineStore('mystery', () => {

@@ -3,7 +3,7 @@ import { useI18n } from 'vue-i18n'
 import { BugOutlined, FileTextOutlined } from '@ant-design/icons-vue'
 import { computed, reactive, watch } from 'vue'
 import { AppModal } from '@/shared/ui'
-import { isRemoteWeb } from '@/host/runtime/environment'
+import { isRemoteWeb } from '@/platform/runtime/environment'
 import { useLogPatternDebug } from '../composables/useLogPatternDebug'
 import type { PushLogPattern } from '../composables/usePushLogPatterns'
 

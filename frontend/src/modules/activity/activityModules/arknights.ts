@@ -1,6 +1,6 @@
 import { OpenAPI, GameCalendarActivityCompletionIn } from '@/api'
 import type { Composer } from 'vue-i18n'
-import type { HomeActivitySection, ResourceItem, SraActivityItem } from '@/host/config/home'
+import type { HomeActivitySection, ResourceItem, SraActivityItem } from '@/platform/config/home'
 import { useArknightsActivitySource } from '../useArknightsActivitySource'
 import { activityTags, activityTimestamp, sraActivityEntry } from '../activitySections'
 import { buildSraActivityPresentation, createSraActivityModule } from './sra'

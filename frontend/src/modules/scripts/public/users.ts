@@ -1,8 +1,8 @@
 import { Service } from '@/api'
-import { fetchPluginScriptTypes } from '@/host/plugins/usePluginScriptTypes'
-import type { PluginScriptTypes } from '@/host/plugins/pluginScriptTypes'
-import { translate as t } from '@/host/i18n'
-import { getApiErrorMessage } from '@/host/api/apiError'
+import { fetchPluginScriptTypes } from '@/platform/plugins/usePluginScriptTypes'
+import type { PluginScriptTypes } from '@/platform/plugins/pluginScriptTypes'
+import { translate as t } from '@/platform/i18n'
+import { getApiErrorMessage } from '@/platform/api/apiError'
 import { toScriptListUser, type ScriptListUser } from '../scriptListModel'
 
 const logger = window.electronAPI.getLogger('脚本列表')

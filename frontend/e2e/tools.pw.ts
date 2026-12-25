@@ -51,7 +51,7 @@ test('@tools edits a tool, refreshes its tab and removes it on disable', async (
     await app.evidence('tool-form')
     await page.setViewportSize({ width: 760, height: 620 })
     await page.evaluate(async () => {
-      const themeModule = '/src/host/appearance/useTheme.ts'
+      const themeModule = '/src/platform/appearance/useTheme.ts'
       const { useTheme } = await import(themeModule)
       await useTheme().setThemeMode('dark')
     })

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import QueueWeekdaysSelect from './QueueWeekdaysSelect.vue'
-import SettingToggleButton from '@/host/ui/SettingToggleButton.vue'
+import SettingToggleButton from '@/platform/ui/SettingToggleButton.vue'
 import { useI18n } from 'vue-i18n'
 import type { Dayjs } from 'dayjs'
 import QueueDeleteButton from './QueueDeleteButton.vue'

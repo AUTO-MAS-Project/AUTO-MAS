@@ -7,13 +7,13 @@ import type {
   PluginRegistryDocument,
   PluginRegistryGetOut,
 } from '@/api'
-import { declarativeGroups } from '@/host/declarative/declarativeLayout'
-import { marketPluginIconSrc, pluginIconSrc } from '@/host/plugins/pluginIcon'
+import { declarativeGroups } from '@/plugin-host/declarative/declarativeLayout'
+import { marketPluginIconSrc, pluginIconSrc } from '@/platform/plugins/pluginIcon'
 import {
   getPluginAdapterBinding,
   type PluginAdapterBinding,
-} from '@/host/plugins/pluginScriptTypes'
-import { isRemoteWeb } from '@/host/runtime/environment'
+} from '@/platform/plugins/pluginScriptTypes'
+import { isRemoteWeb } from '@/platform/runtime/environment'
 import { pluginActionHint, pluginToggleChecked } from './configActions'
 
 /**

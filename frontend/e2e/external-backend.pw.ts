@@ -1,4 +1,4 @@
-import type { ElectronAPI } from '../src/host/types/electron'
+import type { ElectronAPI } from '../src/platform/types/electron'
 import { expect, test } from './fixtures'
 
 declare global {

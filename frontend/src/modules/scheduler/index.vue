@@ -122,19 +122,19 @@
 </template>
 
 <script setup lang="ts">
-import { isDevelopmentEnvironment as isDev } from '@/host/runtime/environment'
+import { isDevelopmentEnvironment as isDev } from '@/platform/runtime/environment'
 import { useI18n } from 'vue-i18n'
 import { onMounted, onUnmounted, onActivated, onDeactivated, computed, ref } from 'vue'
 import { MinusOutlined, PlusOutlined } from '@ant-design/icons-vue'
 import { AppPage, PageHeader, PageSurface } from '@/shared/ui'
 import { POWER_ACTION_LABEL_KEY, TAB_STATUS_COLOR } from '@/modules/scheduler/schedulerConstants'
 import { PowerSignal } from '@/api'
-import { restartSelfUnavailable } from '@/host/runtime/hostTime'
+import { restartSelfUnavailable } from '@/platform/runtime/hostTime'
 import { useSchedulerLogic } from './useSchedulerLogic'
 import SchedulerTaskControl from './SchedulerTaskControl.vue'
 import SchedulerRunPanels from './SchedulerRunPanels.vue'
-import OverlayRainMask from '@/host/appearance/OverlayRainMask.vue'
-import { useStatusLabel } from '@/host/i18n/status'
+import OverlayRainMask from '@/platform/appearance/OverlayRainMask.vue'
+import { useStatusLabel } from '@/platform/i18n/status'
 import type { SchedulerTab } from '@/modules/scheduler/schedulerConstants'
 
 const { t } = useI18n()

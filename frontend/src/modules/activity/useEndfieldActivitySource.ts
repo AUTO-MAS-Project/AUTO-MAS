@@ -7,7 +7,7 @@ import { withEndfieldActivityImages } from './endfieldActivityImages'
 import {
   createEmptyEndfieldActivityOverview,
   type EndfieldActivityOverview,
-} from '@/host/config/home'
+} from '@/platform/config/home'
 import { combineActivityLoads, useHomeActivitySource } from './useHomeActivitySource'
 
 const SRA_SNAPSHOT_KEY = 'auto-mas.home.endfield-sra-snapshot'

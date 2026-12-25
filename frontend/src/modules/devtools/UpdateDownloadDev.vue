@@ -178,7 +178,7 @@ import { computed, onUnmounted, ref, watch } from 'vue'
 import { message } from 'ant-design-vue'
 import { SectionCard } from '@/shared/ui'
 import { useConfirm } from '@/shared/composables/useConfirm'
-import { useUpdateChecker, useUpdateModal } from '@/host/update/useUpdateChecker'
+import { useUpdateChecker, useUpdateModal } from '@/platform/update/useUpdateChecker'
 import { useUpdateDownload } from '@/modules/update/public/useUpdateDownload'
 import { useUpdateDownloadDevtools } from '@/modules/devtools/updateDownloadDevtools'
 

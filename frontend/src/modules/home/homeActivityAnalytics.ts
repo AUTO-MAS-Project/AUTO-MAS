@@ -1,5 +1,5 @@
-import { beginAnalyticsOperation } from '@/host/telemetry/analytics'
-import type { AnalyticsEventProps } from '@/host/telemetry/analyticsTypes'
+import { beginAnalyticsOperation } from '@/platform/telemetry/analytics'
+import type { AnalyticsEventProps } from '@/platform/telemetry/analyticsTypes'
 import { type ActivityLoadState, type HomeActivitySource } from '@/modules/activity/public'
 
 type Props = AnalyticsEventProps['home_activity_load_finished']

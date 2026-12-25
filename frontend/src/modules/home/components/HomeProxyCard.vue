@@ -49,8 +49,8 @@
 <script setup lang="ts">
 import { useI18n } from 'vue-i18n'
 import { UserOutlined } from '@ant-design/icons-vue'
-import { formatHistoryDateTime } from '@/host/i18n/dateDisplay'
-import type { ProxyInfo } from '@/host/config/home'
+import { formatHistoryDateTime } from '@/platform/i18n/dateDisplay'
+import type { ProxyInfo } from '@/platform/config/home'
 
 defineOptions({
   name: 'HomeProxyCard',

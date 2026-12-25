@@ -1,7 +1,7 @@
 import { ApiError } from '@/api/core/ApiError'
 import { OpenAPI } from '@/api/core/OpenAPI'
 import { request } from '@/api/core/request'
-import { fetchScriptCapabilities } from '@/host/plugins/useScriptCapabilities'
+import { fetchScriptCapabilities } from '@/platform/plugins/useScriptCapabilities'
 
 /**
  * 通用脚本选的根目录其实是 MaaFramework 项目时，提示转成 MFW 脚本。

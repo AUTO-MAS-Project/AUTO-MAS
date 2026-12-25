@@ -1,9 +1,9 @@
 import { enterApp, retryAppEntry } from '@/app/bootstrap/appEntry'
-import { beginAnalyticsOperation } from '@/host/telemetry/analytics'
-import { connectionState } from '@/host/websocket/connection'
-import type { AnalyticsEventProps } from '@/host/telemetry/analyticsTypes'
+import { beginAnalyticsOperation } from '@/platform/telemetry/analytics'
+import { connectionState } from '@/platform/websocket/connection'
+import type { AnalyticsEventProps } from '@/platform/telemetry/analyticsTypes'
 import { message } from 'ant-design-vue'
-import { t } from '@/host/i18n'
+import { t } from '@/platform/i18n'
 
 type Result = AnalyticsEventProps['initialization_finished_v2']
 

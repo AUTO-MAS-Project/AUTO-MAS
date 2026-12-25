@@ -1,13 +1,13 @@
 import { h, watch } from 'vue'
 import { message, Modal, notification } from 'ant-design-vue'
-import { hasTranslationInFallbackChain, i18n, te, translate as t } from '@/host/i18n'
-import { useAudioPlayer } from '../../host/services/useAudioPlayer'
-import { useMaaEndIssueReport } from '../../host/services/useMaaEndIssueReport'
-import { useBackendI18nStore } from '@/host/i18n/backendI18n'
-import { onTaskRuntimeEvent, type TaskRuntimeState } from '../../host/tasks/useTaskRuntimeState'
+import { hasTranslationInFallbackChain, i18n, te, translate as t } from '@/platform/i18n'
+import { useAudioPlayer } from '../../platform/services/useAudioPlayer'
+import { useMaaEndIssueReport } from '../../platform/services/useMaaEndIssueReport'
+import { useBackendI18nStore } from '@/platform/i18n/backendI18n'
+import { onTaskRuntimeEvent, type TaskRuntimeState } from '../../platform/tasks/useTaskRuntimeState'
 import { consumeSuppressedTaskCompletion } from './public/taskFeedbackSuppression'
-import type { WSTaskNoticeData } from '@/host/websocket/types'
-import { resolveTaskCompletionFeedback } from '@/host/tasks/taskFailures'
+import type { WSTaskNoticeData } from '@/platform/websocket/types'
+import { resolveTaskCompletionFeedback } from '@/platform/tasks/taskFailures'
 
 const logger = window.electronAPI.getLogger('任务反馈')
 let generation = 0

@@ -4,12 +4,12 @@ import { defineComponent, h, ref } from 'vue'
 import { message as feedback } from 'ant-design-vue'
 import { createI18n } from 'vue-i18n'
 import { deferred, fire, testView } from '../../../../tests/vueRenderer'
-import zhCN from '@/host/i18n/bootstrap/zh-CN.json'
+import zhCN from '@/platform/i18n/bootstrap/zh-CN.json'
 import desktopSessionMessages from '../../../../electron/services/desktopSessionMessages.json'
 import type { PluginConflictReport } from '../../../../electron/services/runtime/pluginConflictReport'
 import LaunchFailure from './LaunchFailure.vue'
 
-vi.mock('@/host/logs/useLogExport', () => ({
+vi.mock('@/platform/logs/useLogExport', () => ({
   useLogExport: () => ({ exportingLogs: ref(false), packageLogs: vi.fn() }),
 }))
 vi.mock('../useRuntimeBinaryUpdate', () => ({

@@ -2,10 +2,10 @@
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { ArrowLeftOutlined } from '@ant-design/icons-vue'
-import ConfigSourceActions from '@/host/blocks/internal/ConfigSourceActions.vue'
+import ConfigSourceActions from '@/plugin-host/widgets/ConfigSourceActions.vue'
 import ConfigEditorHeading from './ConfigEditorHeading.vue'
-import ConfigPageActions from '@/host/declarative/ConfigPageActions.vue'
-import { useScriptConfigLock } from '@/host/scripts/useScriptConfigLock'
+import ConfigPageActions from '@/plugin-host/declarative/ConfigPageActions.vue'
+import { useScriptConfigLock } from '@/platform/scripts/useScriptConfigLock'
 import type { useDeclarativeConfigEditor } from './useDeclarativeConfigEditor'
 
 const props = defineProps<{

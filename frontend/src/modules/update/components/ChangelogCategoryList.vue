@@ -26,7 +26,7 @@
 <script setup lang="ts">
 import { ExclamationCircleFilled, StarFilled } from '@ant-design/icons-vue'
 import MarkdownIt from 'markdown-it'
-import type { ChangelogCategory } from '@/host/update/changelog'
+import type { ChangelogCategory } from '@/platform/update/changelog'
 
 defineProps<{
   /** 已按置顶规则排好序的分类列表（见 utils/changelog.ts 的 orderCategories） */

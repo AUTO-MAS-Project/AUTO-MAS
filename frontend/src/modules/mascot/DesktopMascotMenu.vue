@@ -4,7 +4,7 @@ import type {
   DesktopMascotMenuCapability,
   DesktopMascotMenuData,
   DesktopMascotMenuSize,
-} from '@/host/types/desktopMascot'
+} from '@/platform/types/desktopMascot'
 
 const data = ref<DesktopMascotMenuData | null>(null)
 const expanded = ref<string | null>(null)

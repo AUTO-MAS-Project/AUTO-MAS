@@ -1,16 +1,16 @@
 import { afterEach, describe, expect, it, vi } from 'vite-plus/test'
 import { effectScope, nextTick, reactive } from 'vue'
 import { PowerSignal, type GlobalConfig } from '@/api'
-import type { TaskTargetSnapshot } from '@/host/tasks/useTaskOptions'
-import type { FrontendConfig } from '@/host/config/config'
+import type { TaskTargetSnapshot } from '@/platform/tasks/useTaskOptions'
+import type { FrontendConfig } from '@/platform/config/config'
 
 const mocks = vi.hoisted(() => ({
   snapshot: vi.fn(),
   getConfig: vi.fn(),
   saveConfig: vi.fn(),
 }))
-vi.mock('@/host/tasks/useTaskOptions', () => ({ fetchTaskTargetSnapshot: mocks.snapshot }))
-vi.mock('@/host/config/config', () => ({
+vi.mock('@/platform/tasks/useTaskOptions', () => ({ fetchTaskTargetSnapshot: mocks.snapshot }))
+vi.mock('@/platform/config/config', () => ({
   getConfig: mocks.getConfig,
   saveConfig: mocks.saveConfig,
 }))

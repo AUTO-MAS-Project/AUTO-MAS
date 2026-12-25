@@ -638,7 +638,9 @@ declare module '@auto-mas/blocks' {
     }
   >
   /** 账号面的 info 分组使用宿主默认账号布局；其他分组保留声明式布局。 */
-  export const DeclarativeGroup: DefineSetupFnComponent<PanelProps & { groups: string[] }>
+  export const DeclarativeGroup: DefineSetupFnComponent<
+    PanelProps & { groups: string[]; registry?: import('@auto-mas/controls').PanelRegistry }
+  >
   export const ExecutionSessionBlock: DefineSetupFnComponent<PanelProps>
   export const GameBindingBlock: DefineSetupFnComponent<PanelProps>
   export const NotifyBlock: DefineSetupFnComponent<PanelProps>
@@ -652,13 +654,37 @@ declare module '@auto-mas/blocks' {
  * 插件常规页面不要依赖本模块作为分层基础。
  */
 declare module '@auto-mas/controls' {
-  import type { Component } from 'vue'
+  import type { Component, InjectionKey } from 'vue'
+  import type { PluginPanelContext } from '@auto-mas/host'
   export type PluginControlValueType = 'string' | 'number' | 'boolean' | 'array' | 'object' | 'any'
   export interface CustomControlSpec {
     name: string
     component: Component
     valueType: PluginControlValueType
     validateValue?: (value: unknown) => boolean
+  }
+  export type RegisteredEntry =
+    | { kind: 'control'; component: Component }
+    | { kind: 'block'; component: Component }
+  export interface PanelRegistry {
+    register(name: string, entry: RegisteredEntry): void
+    registerControl(name: string, component: Component): void
+    registerBlock(name: string, component: Component): void
+    resolve(name: string): RegisteredEntry | undefined
+    resolveControl(name: string): Component | undefined
+    resolveBlock(name: string): Component | undefined
+    has(name: string): boolean
+    names(): string[]
+    extend(): PanelRegistry
+  }
+  export interface BlueprintNode {
+    use: string
+    key?: string
+    group?: string
+    field?: string
+    showWhen?: Record<string, Array<string | number | boolean>>
+    span?: number
+    props?: Record<string, unknown>
   }
   export class PluginControlContractError extends Error {
     readonly code: string
@@ -669,6 +695,11 @@ declare module '@auto-mas/controls' {
   export const DEFAULT_DROPDOWN_LIST_HEIGHT: number
   export const DEFAULT_DROPDOWN_OVERLAY_STYLE: Readonly<{ maxHeight: string; overflowY: string }>
   export const DeclarativeControl: Component
+  export const BlueprintRenderer: Component
+  export const PANEL_REGISTRY_KEY: InjectionKey<PanelRegistry>
+  export const PANEL_CONTEXT_KEY: InjectionKey<PluginPanelContext>
+  export function createPanelRegistry(parent?: PanelRegistry): PanelRegistry
+  export function createHostRegistry(blocks: Record<string, Component>): PanelRegistry
   export function resolvePluginPopupContainer(triggerNode?: HTMLElement): HTMLElement
   export function createCustomControl(spec: CustomControlSpec): Component
 }

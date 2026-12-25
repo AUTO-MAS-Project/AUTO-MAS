@@ -1,7 +1,7 @@
 import { ref, watch } from 'vue'
-import { i18n, translate } from '@/host/i18n'
-import { createEmptySraActivityOverview } from '@/host/config/home'
-import type { SraActivityItem, SraActivityOverview } from '@/host/config/home'
+import { i18n, translate } from '@/platform/i18n'
+import { createEmptySraActivityOverview } from '@/platform/config/home'
+import type { SraActivityItem, SraActivityOverview } from '@/platform/config/home'
 import { useHomeActivitySource } from './useHomeActivitySource'
 import { normalizeSraActivityTime } from './sraActivityTime'
 

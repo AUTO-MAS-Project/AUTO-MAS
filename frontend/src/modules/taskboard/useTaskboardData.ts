@@ -16,7 +16,7 @@ import {
   parseActivityTime,
   useTaskboardStateStore,
 } from '@/modules/activity/public'
-import type { HomeActivityEntry, HomeActivityPanel, ResourceItem } from '@/host/config/home'
+import type { HomeActivityEntry, HomeActivityPanel, ResourceItem } from '@/platform/config/home'
 import { safeCoverUrl } from '@/shared/utils/safeUrl'
 
 const ARCHIVE_KEEP_DAYS = 45

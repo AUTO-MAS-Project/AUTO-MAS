@@ -1,8 +1,8 @@
-import { translate as t } from '@/host/i18n'
+import { translate as t } from '@/platform/i18n'
 import { ref } from 'vue'
 import { message } from 'ant-design-vue'
 import { Service } from '@/api/services/Service'
-import { useAudioPlayer } from '@/host/services/useAudioPlayer'
+import { useAudioPlayer } from '@/platform/services/useAudioPlayer'
 
 export const useHomeNotice = () => {
   const logger = window.electronAPI.getLogger('首页')

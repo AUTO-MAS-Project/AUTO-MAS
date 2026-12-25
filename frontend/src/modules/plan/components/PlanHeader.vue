@@ -46,16 +46,16 @@
 
 <script setup lang="ts">
 import { computed, ref } from 'vue'
-import { useScriptCapabilities } from '@/host/plugins/useScriptCapabilities'
+import { useScriptCapabilities } from '@/platform/plugins/useScriptCapabilities'
 import UniversalPlanCreateDialog from './UniversalPlanCreateDialog.vue'
 import { useI18n } from 'vue-i18n'
 import { DeleteOutlined, DownOutlined } from '@ant-design/icons-vue'
-import { PLAN_CONFIG_TYPES } from '@/host/plans/planTypes'
+import { PLAN_CONFIG_TYPES } from '@/platform/plans/planTypes'
 import { getAvailablePlanTypes, type PlanTypeOption } from '@/modules/plan/planTypeRegistry'
 import type { PlanListItem } from '../planList'
 import { ConfirmActionButton, PageHeader } from '@/shared/ui'
-import DocLink from '@/host/ui/DocLink.vue'
-import { MAS_DOC_URLS } from '@/host/runtime/openExternal'
+import DocLink from '@/platform/ui/DocLink.vue'
+import { MAS_DOC_URLS } from '@/platform/runtime/openExternal'
 
 const { t } = useI18n()
 const capabilities = useScriptCapabilities(ref(true))

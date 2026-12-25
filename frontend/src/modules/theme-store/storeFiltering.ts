@@ -1,4 +1,4 @@
-import type { OnlineAppearanceItem } from '@/host/appearance/appearance'
+import type { OnlineAppearanceItem } from '@/platform/appearance/appearance'
 
 export type StoreSortKey = 'latest' | 'popular' | 'updated'
 export type StoreQuickFilter = 'all' | 'outdated'

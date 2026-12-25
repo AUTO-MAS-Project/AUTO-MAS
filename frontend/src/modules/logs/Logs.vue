@@ -5,8 +5,8 @@ import { message } from 'ant-design-vue'
 import { useI18n } from 'vue-i18n'
 import { SyncOutlined } from '@ant-design/icons-vue'
 import { AppPage, PageHeader, PageSurface, StateView } from '@/shared/ui'
-import VueMonacoEditor from '@/host/ui/LocalMonacoEditor'
-import { useLogHighlight } from '@/host/logs/useLogHighlight'
+import VueMonacoEditor from '@/platform/ui/LocalMonacoEditor'
+import { useLogHighlight } from '@/platform/logs/useLogHighlight'
 const logger = window.electronAPI.getLogger('日志查看')
 const route = useRoute()
 const { t } = useI18n()

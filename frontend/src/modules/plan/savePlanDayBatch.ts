@@ -1,5 +1,5 @@
 import type { PlanChangeHandler } from '@/modules/plan/planTypeRegistry'
-import { beginAnalyticsOperation } from '@/host/telemetry/analytics'
+import { beginAnalyticsOperation } from '@/platform/telemetry/analytics'
 
 /** 一次批量编辑沿用逐日串行保存，但只产生一条统计，保留半批成功。 */
 export async function savePlanDayBatch(

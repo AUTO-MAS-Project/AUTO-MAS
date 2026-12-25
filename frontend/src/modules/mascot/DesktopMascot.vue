@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
-import type { DesktopMascotData, DesktopMascotUpdate } from '@/host/types/desktopMascot'
+import type { DesktopMascotData, DesktopMascotUpdate } from '@/platform/types/desktopMascot'
 import { useDesktopMascotPlayback } from '@/modules/mascot/useDesktopMascotPlayback'
 
 const data = ref<DesktopMascotData | null>(null)

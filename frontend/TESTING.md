@@ -13,7 +13,7 @@ PR 验证记录与通用要求见[开发规范](https://doc.auto-mas.top/develop
 - **进程 / 窗口 / 升级生命周期**：退出与重启状态切换、多窗关闭与迟到回执匹配、升级备份、安装互斥、文件哈希校验、损坏配置拒写保原件。
 - **Runtime 协议解析与依赖 / 撤包计算**（含发行字典校验）。
 
-### 2. `frontend/src/host/`（只允许这 4 类）
+### 2. `frontend/src/plugin-host/`（只允许这 4 类）
 
 - **插件对外契约**：`PluginUiMount`、`pluginControls`、`popupContainer`、`@auto-mas/blocks`、`Declarative*` 的入参、保存、路径选择。
 - **写队列与防覆盖**：`useSaveQueue` 等串行写、失败不卡死、切换目标不串写、并发请求去重、迟到结果不覆盖新状态。

@@ -2,13 +2,13 @@ import { computed, onScopeDispose, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { message } from 'ant-design-vue'
 import { BlueArchiveActivityIn, GetService, OpenAPI } from '@/api'
-import { getConfig, saveConfig } from '@/host/config/config'
-import { createEmptySraActivityOverview } from '@/host/config/home'
+import { getConfig, saveConfig } from '@/platform/config/config'
+import { createEmptySraActivityOverview } from '@/platform/config/home'
 import type {
   BlueArchiveActivityOverview,
   BlueArchiveServerKey,
   BlueArchiveServerOverview,
-} from '@/host/config/home'
+} from '@/platform/config/home'
 import type { Ref } from 'vue'
 import { combineActivityLoads, useHomeActivitySource } from './useHomeActivitySource'
 import type { HomeActivitySource } from './useHomeActivitySource'

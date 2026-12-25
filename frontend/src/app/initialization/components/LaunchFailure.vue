@@ -122,17 +122,17 @@ import { computed, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { message as feedback, Modal } from 'ant-design-vue'
 import { FileZipOutlined, TeamOutlined } from '@ant-design/icons-vue'
-import { useLogExport } from '@/host/logs/useLogExport'
+import { useLogExport } from '@/platform/logs/useLogExport'
 import PluginConflictPanel, {
   type UninstallSelection,
-} from '@/host/plugins/PluginConflictPanel.vue'
+} from '@/platform/plugins/PluginConflictPanel.vue'
 import { canPreviewStartup } from '../../../../electron/services/runtime/pluginConflictReport'
 import type { StartupRetry } from '../../../../electron/services/runtime/pluginConflictReport'
 import type {
   RuntimeDoctorCheck,
   RuntimeFailureFields,
   RuntimeInitMode,
-} from '@/host/types/electron'
+} from '@/platform/types/electron'
 import { useRuntimeBinaryUpdate } from '../useRuntimeBinaryUpdate'
 import type {
   FailureAction,

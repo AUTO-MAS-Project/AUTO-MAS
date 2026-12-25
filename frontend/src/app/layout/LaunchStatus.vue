@@ -33,9 +33,9 @@
 </template>
 
 <script setup lang="ts">
-import OperationProgress from '../../host/plugins/OperationProgress.vue'
+import OperationProgress from '../../platform/plugins/OperationProgress.vue'
 import { CheckOutlined } from '@ant-design/icons-vue'
-import type { LaunchStep } from '@/host/runtime/launchTypes'
+import type { LaunchStep } from '@/platform/runtime/launchTypes'
 
 defineOptions({ name: 'LaunchStatus' })
 

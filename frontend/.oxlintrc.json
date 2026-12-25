@@ -59,17 +59,17 @@
     },
     {
       "files": [
-        "src/host/scripts/useScriptApi.ts",
-        "src/host/scripts/useUserApi.ts",
-        "src/host/config/useSettingsApi.ts",
+        "src/platform/scripts/useScriptApi.ts",
+        "src/platform/scripts/useUserApi.ts",
+        "src/platform/config/useSettingsApi.ts",
         "src/modules/scripts/useTemplateApi.ts",
-        "src/host/update/useUpdateChecker.ts",
-        "src/host/plans/usePlanApi.ts",
+        "src/platform/update/useUpdateChecker.ts",
+        "src/platform/plans/usePlanApi.ts",
         "src/modules/scripts/components/ScriptTable.vue",
         "src/app/router/*.ts",
         "src/modules/plan/planTypeRegistry.ts",
-        "src/host/scripts/script.ts",
-        "src/host/types/electron.d.ts",
+        "src/platform/scripts/script.ts",
+        "src/platform/types/electron.d.ts",
         "electron/**/*.ts"
       ],
       "rules": {

@@ -1,6 +1,6 @@
 import { useI18n } from 'vue-i18n'
-import { createDeclarativeI18n } from '@/host/declarative/declarativeI18n'
-import type { GameRow } from '@/host/games/games'
+import { createDeclarativeI18n } from '@/plugin-host/declarative/declarativeI18n'
+import type { GameRow } from '@/platform/games/games'
 
 /** 动作沿用配置字段的词条，按钮、弹窗共用同一名称。 */
 export function useGameActionText(scope: 'game' | 'device', game: () => GameRow) {

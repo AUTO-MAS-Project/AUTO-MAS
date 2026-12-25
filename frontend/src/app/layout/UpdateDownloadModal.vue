@@ -222,11 +222,11 @@ import { message } from 'ant-design-vue'
 import {
   beginIntentionalBackendRestart,
   endIntentionalBackendRestart,
-} from '@/host/lifecycle/useAppLifecycle'
+} from '@/platform/lifecycle/useAppLifecycle'
 import AppModal from '@/shared/ui/AppModal.vue'
-import OperationProgress from '../../host/plugins/OperationProgress.vue'
+import OperationProgress from '../../platform/plugins/OperationProgress.vue'
 import UpgradeActions from './UpgradeActions.vue'
-import PluginConflictPanel from '@/host/plugins/PluginConflictPanel.vue'
+import PluginConflictPanel from '@/platform/plugins/PluginConflictPanel.vue'
 import { useConfirm } from '@/shared/composables/useConfirm'
 import { useUpdateDownload } from '@/modules/update/public/useUpdateDownload'
 

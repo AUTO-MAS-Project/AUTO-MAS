@@ -1,5 +1,5 @@
 import { onScopeDispose, ref, watch, type Ref } from 'vue'
-import { TaskStartCancelled } from '../../host/tasks/useTaskApi'
+import { TaskStartCancelled } from '../../platform/tasks/useTaskApi'
 import type {
   DesktopMascotHostAPI,
   DesktopMascotMenuResult,
@@ -7,7 +7,7 @@ import type {
   DesktopMascotTaskControl,
   DesktopMascotTaskHostAPI,
   DesktopMascotTaskMenu,
-} from '@/host/types/desktopMascot'
+} from '@/platform/types/desktopMascot'
 
 interface DesktopMascotTaskActionsOptions {
   active: Readonly<Ref<boolean>>

@@ -207,7 +207,7 @@ import {
   SearchOutlined,
 } from '@ant-design/icons-vue'
 import { AppModal, StateView } from '@/shared/ui'
-import VueMonacoEditor from '@/host/ui/LocalMonacoEditor'
+import VueMonacoEditor from '@/platform/ui/LocalMonacoEditor'
 import { computed, ref } from 'vue'
 import type { PullCountStatistics } from '@/modules/history/history'
 import type { HistoryAttachment, HistoryStorageIssue } from '@/api'

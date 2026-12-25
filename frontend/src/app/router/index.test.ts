@@ -11,7 +11,7 @@ import {
   useScriptEditorNavigation,
 } from '../../modules/scripts/scriptEditorRoutes'
 
-vi.mock('@/host/services/useAudioPlayer', () => ({
+vi.mock('@/platform/services/useAudioPlayer', () => ({
   useAudioPlayer: () => ({ playSound: vi.fn() }),
 }))
 vi.mock('vue-router', async importOriginal => {

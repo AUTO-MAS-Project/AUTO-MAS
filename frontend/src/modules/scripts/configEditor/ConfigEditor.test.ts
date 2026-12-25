@@ -26,19 +26,19 @@ import {
 } from '@/api'
 import { editorView } from '../../../../tests/declarativeEditorView'
 import { deferred, fire } from '../../../../tests/vueRenderer'
-import type { PluginPanelContext } from '@/host/usePluginUiRuntime'
-import { usePanel } from '@/host/panelRuntime'
+import type { PluginPanelContext } from '@/plugin-host/runtime/usePluginUiRuntime'
+import { usePanel } from '@/plugin-host/runtime/panelRuntime'
 import type { ConfirmOptions } from '@/shared/composables/useConfirm'
 import * as confirmation from '@/shared/composables/useConfirm'
-import { cancelAppClose, prepareAppClose } from '@/host/lifecycle/appCloseGuards'
-import * as taskApi from '@/host/tasks/useTaskApi'
-import { disposeTaskRuntimeState } from '@/host/tasks/useTaskRuntimeState'
+import { cancelAppClose, prepareAppClose } from '@/platform/lifecycle/appCloseGuards'
+import * as taskApi from '@/platform/tasks/useTaskApi'
+import { disposeTaskRuntimeState } from '@/platform/tasks/useTaskRuntimeState'
 import { genericEditorRoutes } from '@/modules/scripts/scriptEditorRoutes'
 import ConfigEditor from './ConfigEditor.vue'
-import NotifyBlock from '@/host/blocks/NotifyBlock.vue'
+import NotifyBlock from '@/plugin-host/blocks/NotifyBlock.vue'
 import * as editorModule from './useDeclarativeConfigEditor'
-import { useSaveQueue } from '@/host/config/useSaveQueue'
-import type { SettingsValues } from '@/host/plugins/usePluginSettingsDraft'
+import { useSaveQueue } from '@/platform/config/useSaveQueue'
+import type { SettingsValues } from '@/platform/plugins/usePluginSettingsDraft'
 
 vi.hoisted(() => {
   vi.stubGlobal(
@@ -57,11 +57,11 @@ vi.hoisted(() => {
     })
   )
 })
-vi.mock('@/host/services/useAudioPlayer', () => ({
+vi.mock('@/platform/services/useAudioPlayer', () => ({
   useAudioPlayer: () => ({ playSound: vi.fn() }),
 }))
-vi.mock('@/host/ui/DocLink.vue', () => ({ default: { render: () => null } }))
-vi.mock('@/host/blocks/internal/GameBindingFields.vue', () => ({
+vi.mock('@/platform/ui/DocLink.vue', () => ({ default: { render: () => null } }))
+vi.mock('@/plugin-host/widgets/GameBindingFields.vue', () => ({
   default: { render: () => h('section', 'game_binding') },
 }))
 const wsHandlers = vi.hoisted(
@@ -74,7 +74,7 @@ const wsHandlers = vi.hoisted(
       }
     >()
 )
-vi.mock('@/host/websocket/subscriptions', () => ({
+vi.mock('@/platform/websocket/subscriptions', () => ({
   subscribe: vi.fn((filter, handler) => {
     const key = String(wsHandlers.size + 1)
     wsHandlers.set(key, { filter, handler })
@@ -82,7 +82,7 @@ vi.mock('@/host/websocket/subscriptions', () => ({
   }),
   unsubscribe: vi.fn((key: string) => wsHandlers.delete(key)),
 }))
-vi.mock('@/host/websocket/connection', () => ({
+vi.mock('@/platform/websocket/connection', () => ({
   reconnectNow: vi.fn(),
   connectionState: () => ({ value: 'open' }),
   onConnected: () => () => {},
@@ -95,11 +95,11 @@ const hostRuntimeMock = vi.hoisted(() => ({
   load: vi.fn<(url: string) => Promise<unknown>>(),
   acquireStyles: vi.fn(() => vi.fn()),
 }))
-vi.mock('@/host/hostRuntime', () => ({
+vi.mock('@/plugin-host/runtime/hostRuntime', () => ({
   loadPluginPanelComponent: hostRuntimeMock.load,
   acquirePluginStyles: hostRuntimeMock.acquireStyles,
 }))
-vi.mock('@/host/lifecycle/useAppLifecycle', () => ({
+vi.mock('@/platform/lifecycle/useAppLifecycle', () => ({
   beginIntentionalBackendRestart: vi.fn(),
   endIntentionalBackendRestart: vi.fn(),
 }))

@@ -1,18 +1,18 @@
-import type { ConfigOperation } from '@/host/config/scriptConfig'
+import type { ConfigOperation } from '@/platform/config/scriptConfig'
 import { GetService, TaskMode, TaskStatusOut, type TaskCreateOut } from '@/api'
 import {
   requestTaskStart,
   stopNativeConfig,
   type NativeConfigStopAction,
-} from '@/host/tasks/useTaskApi'
+} from '@/platform/tasks/useTaskApi'
 // 原生设置会话通用实现（原生 GUI 配置 / 只读查看）
 import { ref } from 'vue'
 import { message } from 'ant-design-vue'
 import { useI18n } from 'vue-i18n'
-import { useWebSocket } from '@/host/websocket/useWebSocket'
+import { useWebSocket } from '@/platform/websocket/useWebSocket'
 import { suppressTaskCompletionFeedback } from '@/modules/tasks/public/taskFeedbackSuppression'
-import { showConfigDiscardWarning } from '@/host/config/configSessionDiscard'
-import { WS_TASK_COMPLETED, WS_TASK_CONFIG_DISCARDED, WS_TASK_NOTICE } from '@/host/websocket/types'
+import { showConfigDiscardWarning } from '@/platform/config/configSessionDiscard'
+import { WS_TASK_COMPLETED, WS_TASK_CONFIG_DISCARDED, WS_TASK_NOTICE } from '@/platform/websocket/types'
 
 /**
  * 原生设置会话：打开原生 GUI 并遮罩等待，保存后结束会话。

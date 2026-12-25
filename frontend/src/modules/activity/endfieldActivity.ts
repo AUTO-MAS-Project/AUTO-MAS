@@ -1,10 +1,10 @@
 import { defineStore } from 'pinia'
 import { onScopeDispose, ref } from 'vue'
-import { translate as t } from '@/host/i18n'
+import { translate as t } from '@/platform/i18n'
 import {
   createEmptyEndfieldActivityOverview,
   type EndfieldActivityOverview,
-} from '@/host/config/home'
+} from '@/platform/config/home'
 import {
   buildEndfieldOverview,
   resolveEndfieldSourceData,

@@ -4,26 +4,26 @@ import { useI18n } from 'vue-i18n'
 import { createReusableTemplate } from '@vueuse/core'
 import { message } from 'ant-design-vue'
 import type { ToolEntry_ui } from '@/api'
-import { DeclarativeForm } from '@/host/declarative'
+import { DeclarativeForm } from '@/plugin-host/declarative'
 import {
   declarativeGroups,
   declarativeTables,
   declarativeValues,
   resolveActionOwner,
   visibleGroups,
-} from '@/host/declarative/declarativeLayout'
+} from '@/plugin-host/declarative/declarativeLayout'
 import { StateView } from '@/shared/ui'
 import { useConfirm } from '@/shared/composables/useConfirm'
-import { useDeclarativeActions } from '@/host/declarative/useDeclarativeActions'
-import { usePluginSettingsDraft, type SettingsChange } from '@/host/plugins/usePluginSettingsDraft'
-import { useSaveQueue } from '@/host/config/useSaveQueue'
+import { useDeclarativeActions } from '@/plugin-host/declarative/useDeclarativeActions'
+import { usePluginSettingsDraft, type SettingsChange } from '@/platform/plugins/usePluginSettingsDraft'
+import { useSaveQueue } from '@/platform/config/useSaveQueue'
 import { useToolConfig } from '@/modules/tools/useToolConfig'
-import PluginUiMount from '@/host/PluginUiMount.vue'
-import type { PluginUiEditor, WheelMount } from '@/host/usePluginUiRuntime'
-import { requestApi, apiErrorMessage } from '@/host/api/apiResult'
-import { compatibleWheel } from '@/host/plugins/pluginScriptTypes'
-import { beginAnalyticsOperation } from '@/host/telemetry/analytics'
-import SettingsDirtyBar from '@/host/ui/SettingsDirtyBar.vue'
+import PluginUiMount from '@/plugin-host/runtime/PluginUiMount.vue'
+import type { PluginUiEditor, WheelMount } from '@/plugin-host/runtime/usePluginUiRuntime'
+import { requestApi, apiErrorMessage } from '@/platform/api/apiResult'
+import { compatibleWheel } from '@/platform/plugins/pluginScriptTypes'
+import { beginAnalyticsOperation } from '@/platform/telemetry/analytics'
+import SettingsDirtyBar from '@/platform/ui/SettingsDirtyBar.vue'
 
 const props = defineProps<{
   pluginId: string

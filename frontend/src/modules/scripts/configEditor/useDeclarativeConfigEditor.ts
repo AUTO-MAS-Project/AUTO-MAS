@@ -20,28 +20,28 @@ import {
   declarativeValues,
   resolveActionOwner,
   visibleGroups,
-} from '@/host/declarative/declarativeLayout'
-import { compatibleWheel } from '@/host/plugins/pluginScriptTypes'
+} from '@/plugin-host/declarative/declarativeLayout'
+import { compatibleWheel } from '@/platform/plugins/pluginScriptTypes'
 import { useConfirm } from '@/shared/composables/useConfirm'
-import { registerAppCloseGuard } from '@/host/lifecycle/appCloseGuards'
-import { useConfigBackupApi } from '@/host/config/useConfigBackupApi'
-import { useUserApi } from '@/host/scripts/useUserApi'
-import { analyticsPlanType } from '@/host/plans/usePlanApi'
+import { registerAppCloseGuard } from '@/platform/lifecycle/appCloseGuards'
+import { useConfigBackupApi } from '@/platform/config/useConfigBackupApi'
+import { useUserApi } from '@/platform/scripts/useUserApi'
+import { analyticsPlanType } from '@/platform/plans/usePlanApi'
 import { usePluginNativeGuiSession } from '@/modules/scripts/public/useNativeGuiSession'
-import type { GameBindingDraft } from '@/host/games/useGameBinding'
-import { useScriptConfigLock } from '@/host/scripts/useScriptConfigLock'
-import { useSaveQueue } from '@/host/config/useSaveQueue'
-import { useDeclarativeActions } from '@/host/declarative/useDeclarativeActions'
-import { useDeclarativeOptions } from '@/host/declarative/useDeclarativeOptions'
-import { configOperations, type ConfigOperation } from '@/host/config/scriptConfig'
-import { useConfigQuery } from '@/host/config/configUiSync'
-import { ApiResponseError, apiErrorMessage, requestApi } from '@/host/api/apiResult'
+import type { GameBindingDraft } from '@/platform/games/useGameBinding'
+import { useScriptConfigLock } from '@/platform/scripts/useScriptConfigLock'
+import { useSaveQueue } from '@/platform/config/useSaveQueue'
+import { useDeclarativeActions } from '@/plugin-host/declarative/useDeclarativeActions'
+import { useDeclarativeOptions } from '@/plugin-host/declarative/useDeclarativeOptions'
+import { configOperations, type ConfigOperation } from '@/platform/config/scriptConfig'
+import { useConfigQuery } from '@/platform/config/configUiSync'
+import { ApiResponseError, apiErrorMessage, requestApi } from '@/platform/api/apiResult'
 import {
   analyticsConfigSection,
   beginAnalyticsOperation,
   getAnalyticsScriptType,
-} from '@/host/telemetry/analytics'
-import { pluginUiPost, type PluginUiActivation } from '@/host/plugins/pluginUiRequests'
+} from '@/platform/telemetry/analytics'
+import { pluginUiPost, type PluginUiActivation } from '@/platform/plugins/pluginUiRequests'
 import {
   PLUGIN_BEFORE_LEAVE_TIMEOUT_MS,
   type PluginPanelContext,
@@ -51,12 +51,12 @@ import {
   type PluginUiSaveResult,
   type PluginUiTarget,
   type WheelMount,
-} from '@/host/usePluginUiRuntime'
+} from '@/plugin-host/runtime/usePluginUiRuntime'
 import {
   usePluginSettingsDraft,
   type SettingsChange,
   type SettingsValues,
-} from '@/host/plugins/usePluginSettingsDraft'
+} from '@/platform/plugins/usePluginSettingsDraft'
 
 export type ConfigEditorTarget =
   | { mode: 'script' | 'setup'; id: string }

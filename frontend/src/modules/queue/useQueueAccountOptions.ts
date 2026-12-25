@@ -1,8 +1,8 @@
 import type { ComputedRef } from 'vue'
-import { fetchTaskUsers } from '@/host/tasks/useTaskOptions'
-import type { TaskScopeUser } from '@/host/tasks/taskSelection'
-import { translate as t } from '@/host/i18n'
-import { useConfigQuery } from '@/host/config/configUiSync'
+import { fetchTaskUsers } from '@/platform/tasks/useTaskOptions'
+import type { TaskScopeUser } from '@/platform/tasks/taskSelection'
+import { translate as t } from '@/platform/i18n'
+import { useConfigQuery } from '@/platform/config/configUiSync'
 
 type AccountOptions = { users: TaskScopeUser[]; failed: boolean }
 

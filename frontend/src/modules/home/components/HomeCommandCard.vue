@@ -93,8 +93,8 @@ import { useI18n } from 'vue-i18n'
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { PlayCircleOutlined, ReloadOutlined } from '@ant-design/icons-vue'
 import type { ComboBoxItem } from '@/api'
-import ParticlesBg from '@/host/appearance/inspira/ParticlesBg.vue'
-import { useTheme } from '@/host/appearance/useTheme'
+import ParticlesBg from '@/platform/appearance/inspira/ParticlesBg.vue'
+import { useTheme } from '@/platform/appearance/useTheme'
 import ShatterText from '@/modules/home/components/ShatterText.vue'
 
 const { t } = useI18n()

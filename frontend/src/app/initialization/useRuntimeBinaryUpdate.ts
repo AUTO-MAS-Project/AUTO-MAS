@@ -2,7 +2,7 @@ import { computed, onUnmounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { message } from 'ant-design-vue'
 import { formatRuntimeProgress } from './runtimeProgress'
-import type { RuntimeBinaryUpdateCheck } from '@/host/types/electron'
+import type { RuntimeBinaryUpdateCheck } from '@/platform/types/electron'
 
 export function useRuntimeBinaryUpdate(onUpdated: () => void) {
   const { t } = useI18n()

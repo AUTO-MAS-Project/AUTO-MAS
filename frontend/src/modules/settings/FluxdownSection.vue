@@ -5,18 +5,18 @@ import { message } from 'ant-design-vue'
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { ApiError, GetService } from '@/api'
 import type { GlobalConfig, FluxdownReleaseOut } from '@/api'
-import type { SettingChangeHandler } from '@/host/config/settings'
+import type { SettingChangeHandler } from '@/platform/config/settings'
 import { useFluxdownInstallApi } from '@/modules/tools/public/useFluxdownInstallApi'
-import { subscribe, unsubscribe } from '@/host/websocket/useWebSocket'
+import { subscribe, unsubscribe } from '@/platform/websocket/useWebSocket'
 import {
   WS_FLUXDOWN_INSTALL_PROGRESS,
   WS_ID_UPDATE,
   type WSFluxdownInstallProgressData,
-} from '@/host/websocket/types'
+} from '@/platform/websocket/types'
 import SettingRow from '@/shared/ui/SettingRow.vue'
 import DownloadHistorySettings from './components/DownloadHistorySettings.vue'
-import { handleExternalLink } from '@/host/runtime/openExternal'
-import { isRemoteWeb } from '@/host/runtime/environment'
+import { handleExternalLink } from '@/platform/runtime/openExternal'
+import { isRemoteWeb } from '@/platform/runtime/environment'
 
 const logger = window.electronAPI.getLogger('设置-FluxDown')
 

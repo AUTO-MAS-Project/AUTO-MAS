@@ -1,5 +1,5 @@
 import { ref } from 'vue'
-import type { SraActivityItem, SraActivityOverview } from '@/host/config/home'
+import type { SraActivityItem, SraActivityOverview } from '@/platform/config/home'
 import { useHomeActivitySource } from './useHomeActivitySource'
 
 /** 与后端 Reverse1999ActivityService 对齐的请求超时 */

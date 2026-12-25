@@ -162,7 +162,7 @@ const loadLocale = async locale => {
     bootstrap: {
       ...JSON.parse(readFileSync(join(BOOTSTRAP_DIR, locale + '.json'), 'utf8')),
       desktopSession,
-      // 与 src/host/i18n/index.ts 一致：本地多用户词表独立维护，繁中回退简中，德语和瑞典语回退英文。
+      // 与 src/platform/i18n/index.ts 一致：本地多用户词表独立维护，繁中回退简中，德语和瑞典语回退英文。
       localRdp: localRdpMessages[LOCALE_CATALOGS[locale].localRdp ?? locale],
     },
     core: {},

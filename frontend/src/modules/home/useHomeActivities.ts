@@ -8,7 +8,7 @@ import {
   createActivityPanel,
   createHomeActivityModules,
 } from '@/modules/activity/public'
-import type { HomeActivityPanel, HomeModuleKey, ResourceItem } from '@/host/config/home'
+import type { HomeActivityPanel, HomeModuleKey, ResourceItem } from '@/platform/config/home'
 import { withActivityCompletion } from './activityCompletion'
 
 /** 首页负责模块可见性；此处衔接活动数据源、展示适配与业务交互。 */

@@ -11,7 +11,7 @@ import {
   TRAY_ACTION_OPTIONS,
   type TrayAction,
   type TrayMenuItem,
-} from '@/host/types/tray'
+} from '@/platform/types/tray'
 import { useTrayMenuTasks } from '@/modules/settings/useTrayMenuTasks'
 
 const props = defineProps<{ savedItems: TrayMenuItem[] }>()

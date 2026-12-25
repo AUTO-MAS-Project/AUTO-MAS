@@ -1,10 +1,10 @@
 import type { RouteLocationNormalizedLoaded, Router } from 'vue-router'
-import type { AnalyticsContext, AnalyticsScreen } from '@/host/telemetry/analyticsTypes'
+import type { AnalyticsContext, AnalyticsScreen } from '@/platform/telemetry/analyticsTypes'
 import {
   analyticsScriptType,
   captureAnalyticsContext,
   recordAnalyticsEvent,
-} from '@/host/telemetry/analytics'
+} from '@/platform/telemetry/analytics'
 
 const screens: Record<string, AnalyticsScreen> = {
   Plugins: 'plugins',

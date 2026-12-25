@@ -3,7 +3,7 @@ import { beforeEach, expect, it, vi } from 'vite-plus/test'
 import { ref } from 'vue'
 import { createI18n } from 'vue-i18n'
 import { fire, testView } from '../../../tests/vueRenderer'
-import zhCN from '@/host/i18n/bootstrap/zh-CN.json'
+import zhCN from '@/platform/i18n/bootstrap/zh-CN.json'
 import type {
   ConflictPlugin,
   PluginConflictReport,
@@ -88,7 +88,7 @@ vi.mock('@/modules/plugin-center/usePluginCenter', () => ({
     },
   }),
 }))
-vi.mock('@/host/lifecycle/useAppLifecycle', () => ({
+vi.mock('@/platform/lifecycle/useAppLifecycle', () => ({
   beginIntentionalBackendRestart: vi.fn(),
   endIntentionalBackendRestart: vi.fn(),
 }))

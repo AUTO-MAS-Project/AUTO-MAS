@@ -7,7 +7,7 @@ vi.mock('@/api', () => ({
   GetService: {},
   Service: { installFluxdownApiUpdateFluxdownInstallPost: api.httpInstall },
 }))
-vi.mock('@/host/i18n', () => ({ translate: (key: string) => key }))
+vi.mock('@/platform/i18n', () => ({ translate: (key: string) => key }))
 
 beforeEach(() => {
   vi.resetAllMocks()

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { useI18n } from 'vue-i18n'
-import { SUPPORTED_LOCALES, type AppLocale } from '@/host/i18n'
-import { useLocale } from '@/host/i18n/useLocale'
+import { SUPPORTED_LOCALES, type AppLocale } from '@/platform/i18n'
+import { useLocale } from '@/platform/i18n/useLocale'
 
 const { t } = useI18n()
 const { locale, setLocale, switching } = useLocale()

@@ -1,12 +1,12 @@
 <script setup lang="ts">
 import { computed, useSlots } from 'vue'
 import ConfigLockPanel from '@/modules/scripts/components/ConfigLockPanel.vue'
-import GameBindingFields from '@/host/blocks/internal/GameBindingFields.vue'
+import GameBindingFields from '@/plugin-host/widgets/GameBindingFields.vue'
 import ScriptEditHeader from '@/modules/scripts/components/ScriptEditHeader.vue'
 import { ConfigEditShell } from '@/shared/ui'
-import type { ScriptType } from '@/host/scripts/script'
-import { SCRIPT_LOGOS } from '@/host/scripts/scriptLogos'
-import { SCRIPT_METADATA } from '@/host/scripts/scriptMetadata'
+import type { ScriptType } from '@/platform/scripts/script'
+import { SCRIPT_LOGOS } from '@/platform/scripts/scriptLogos'
+import { SCRIPT_METADATA } from '@/platform/scripts/scriptMetadata'
 
 interface EditForm {
   model: Record<string, any>

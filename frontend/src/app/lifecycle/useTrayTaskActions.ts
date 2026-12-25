@@ -1,9 +1,9 @@
-import { configuredTaskRequest } from '../../host/tasks/useTaskOptions'
+import { configuredTaskRequest } from '../../platform/tasks/useTaskOptions'
 import { onScopeDispose, type Ref } from 'vue'
 import { message } from 'ant-design-vue'
-import { translate as t } from '@/host/i18n'
-import { useAudioPlayer } from '@/host/services/useAudioPlayer'
-import { TaskStartCancelled, useTaskApi } from '@/host/tasks/useTaskApi'
+import { translate as t } from '@/platform/i18n'
+import { useAudioPlayer } from '@/platform/services/useAudioPlayer'
+import { TaskStartCancelled, useTaskApi } from '@/platform/tasks/useTaskApi'
 
 interface TrayTaskActionsOptions {
   active: Readonly<Ref<boolean>>

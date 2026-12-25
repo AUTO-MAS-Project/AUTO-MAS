@@ -1,6 +1,6 @@
 import type { Locator, Page } from '@playwright/test'
-import type { InstalledAppearance } from '../src/host/appearance/appearance'
-import type { ElectronAPI } from '../src/host/types/electron'
+import type { InstalledAppearance } from '../src/platform/appearance/appearance'
+import type { ElectronAPI } from '../src/platform/types/electron'
 import { expect, test } from './fixtures'
 
 const chooseOption = async (page: Page, select: Locator, label: string) => {

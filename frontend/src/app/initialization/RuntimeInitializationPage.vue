@@ -48,15 +48,15 @@ import { useI18n } from 'vue-i18n'
 import { useRoute } from 'vue-router'
 import StartupPlanReview from './components/StartupPlanReview.vue'
 import LaunchStatus from '@/app/layout/LaunchStatus.vue'
-import { openLaunchLogWindow } from '@/host/runtime/launch'
+import { openLaunchLogWindow } from '@/platform/runtime/launch'
 import LaunchFailure from './components/LaunchFailure.vue'
 import RuntimeBackendStartPanel from './components/RuntimeBackendStartPanel.vue'
 import { useInitializationFlow } from './useInitializationFlow'
 import BootstrapLanguageSelect from '@/app/layout/BootstrapLanguageSelect.vue'
 import I18nResourceGate from '@/app/layout/I18nResourceGate.vue'
-import { useBackendI18nStore } from '@/host/i18n/backendI18n'
+import { useBackendI18nStore } from '@/platform/i18n/backendI18n'
 import { cancelAppEntry } from '@/app/bootstrap/appEntry'
-import { managesBackendProcess } from '@/host/runtime/environment'
+import { managesBackendProcess } from '@/platform/runtime/environment'
 
 defineOptions({ name: 'RuntimeInitializationPage' })
 

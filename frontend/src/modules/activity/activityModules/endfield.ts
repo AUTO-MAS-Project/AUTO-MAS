@@ -1,7 +1,7 @@
 import { GameCalendarActivityCompletionIn } from '@/api'
 import { useEndfieldActivitySource } from '../useEndfieldActivitySource'
 import type { ActivityBannerSource } from '../activityBanner'
-import type { EndfieldActivityOverview } from '@/host/config/home'
+import type { EndfieldActivityOverview } from '@/platform/config/home'
 import { activityTimestamp } from '../activitySections'
 import { endfieldActivitySections } from '../endfieldActivitySections'
 import type { ActivityModuleBuilder } from './types'

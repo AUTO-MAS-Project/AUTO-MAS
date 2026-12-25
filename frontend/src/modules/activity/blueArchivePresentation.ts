@@ -1,4 +1,4 @@
-import type { BlueArchiveActivityOverview } from '@/host/config/home'
+import type { BlueArchiveActivityOverview } from '@/platform/config/home'
 
 /** 都归在「活动」分类里、但不是限时活动的那几类，不上横幅 */
 const BANNER_EXCLUDED_KEYWORDS = ['战斗通行证', '网页活动']

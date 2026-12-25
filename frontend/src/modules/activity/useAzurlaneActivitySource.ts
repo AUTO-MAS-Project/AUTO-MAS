@@ -2,8 +2,8 @@ import { ref } from 'vue'
 import type { Ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { GetService } from '@/api'
-import { createEmptySraActivityOverview } from '@/host/config/home'
-import type { SraActivityItem, SraActivityOverview } from '@/host/config/home'
+import { createEmptySraActivityOverview } from '@/platform/config/home'
+import type { SraActivityItem, SraActivityOverview } from '@/platform/config/home'
 import { useHomeActivitySource } from './useHomeActivitySource'
 
 /** 后端从碧蓝海事局 WIKI 的活动日历里解析出来的条目 */

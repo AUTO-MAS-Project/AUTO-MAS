@@ -1,6 +1,6 @@
 import { h, type Component, type VNode } from 'vue'
 
-import type { AppearanceMenuIconKey, AppearanceMenuIcons } from '@/host/appearance/appearance'
+import type { AppearanceMenuIconKey, AppearanceMenuIcons } from '@/platform/appearance/appearance'
 
 export function createAppearanceMenuIcon(
   key: AppearanceMenuIconKey,

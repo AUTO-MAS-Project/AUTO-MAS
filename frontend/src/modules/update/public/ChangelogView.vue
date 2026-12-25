@@ -33,7 +33,7 @@
 import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import ChangelogCategoryList from '../components/ChangelogCategoryList.vue'
-import { buildChangelogSections, type ChangelogData } from '@/host/update/changelog'
+import { buildChangelogSections, type ChangelogData } from '@/platform/update/changelog'
 
 const props = defineProps<{
   /** 版本号 -> 分类 -> 条目 */

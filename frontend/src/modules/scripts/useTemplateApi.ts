@@ -1,4 +1,4 @@
-import { apiOutcome, observeFeature } from '@/host/telemetry/featureAnalytics'
+import { apiOutcome, observeFeature } from '@/platform/telemetry/featureAnalytics'
 import { ref } from 'vue'
 import { message } from 'ant-design-vue'
 import { Service, type ShareTemplateItem } from '@/api'

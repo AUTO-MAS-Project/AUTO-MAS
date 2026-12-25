@@ -3,8 +3,8 @@ import { computed, onMounted } from 'vue'
 import { message } from 'ant-design-vue'
 import { useI18n } from 'vue-i18n'
 import type { CheckboxChangeEvent } from 'ant-design-vue/es/checkbox/interface'
-import { useAppClosePreferences } from '@/host/lifecycle/useAppClosePreferences'
-import type { AppCloseAction } from '@/host/lifecycle/appClosePreferences'
+import { useAppClosePreferences } from '@/platform/lifecycle/useAppClosePreferences'
+import type { AppCloseAction } from '@/platform/lifecycle/appClosePreferences'
 import SettingRow from '@/shared/ui/SettingRow.vue'
 
 const logger = window.electronAPI.getLogger('关闭应用设置')

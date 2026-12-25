@@ -47,7 +47,7 @@
 import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import AppModal from '@/shared/ui/AppModal.vue'
-import type { AppCloseAction } from '@/host/lifecycle/appClosePreferences'
+import type { AppCloseAction } from '@/platform/lifecycle/appClosePreferences'
 
 const props = defineProps<{
   open: boolean

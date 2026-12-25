@@ -2,10 +2,10 @@
 import { computed, ref } from 'vue'
 import { ReloadOutlined, SearchOutlined } from '@ant-design/icons-vue'
 import { useI18n } from 'vue-i18n'
-import { useTheme } from '@/host/appearance/useTheme'
-import { useAppearanceTryOnStore } from '@/host/appearance/appearanceTryOn'
-import type { OnlineAppearanceItem } from '@/host/appearance/appearance'
-import type { AppearanceCategory } from '@/host/types/mascotPack'
+import { useTheme } from '@/platform/appearance/useTheme'
+import { useAppearanceTryOnStore } from '@/platform/appearance/appearanceTryOn'
+import type { OnlineAppearanceItem } from '@/platform/appearance/appearance'
+import type { AppearanceCategory } from '@/platform/types/mascotPack'
 import {
   collectStoreTags,
   filterAndSortStoreItems,

@@ -1,8 +1,8 @@
-import { PLAN_CONFIG_TYPES } from '@/host/plans/planTypes'
+import { PLAN_CONFIG_TYPES } from '@/platform/plans/planTypes'
 import { defineAsyncComponent, type Component } from 'vue'
 import type { PlanCreateIn, PlanGetOut } from '@/api'
-import { translate as t } from '@/host/i18n'
-import type { PluginScriptTypes } from '../../host/plugins/pluginScriptTypes'
+import { translate as t } from '@/platform/i18n'
+import type { PluginScriptTypes } from '../../platform/plugins/pluginScriptTypes'
 
 // ==================== 类型定义 ====================
 

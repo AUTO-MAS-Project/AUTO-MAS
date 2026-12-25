@@ -4,9 +4,9 @@ import {
   fetchTaskTargetSnapshot,
   type TaskTarget,
   type TaskTargetSnapshot,
-} from '@/host/tasks/useTaskOptions'
-import { getConfig, saveConfig } from '@/host/config/config'
-import type { SettingGroupChangeHandler } from '@/host/config/settings'
+} from '@/platform/tasks/useTaskOptions'
+import { getConfig, saveConfig } from '@/platform/config/config'
+import type { SettingGroupChangeHandler } from '@/platform/config/settings'
 import { mergeLegacyDesktopSessionTargets } from './desktopSessionTargets'
 import { MAX_DESKTOP_SESSION_TARGETS } from '../../../electron/services/desktopSessionProtocol'
 

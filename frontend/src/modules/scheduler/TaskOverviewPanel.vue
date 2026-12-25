@@ -24,10 +24,10 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
-import TaskTree from '@/host/tasks/TaskTree.vue'
-import TaskSessionTag from '@/host/tasks/TaskSessionTag.vue'
-import { useStatusLabel } from '@/host/i18n/status'
-import type { WSTaskScriptInfoData } from '@/host/websocket/types'
+import TaskTree from '@/platform/tasks/TaskTree.vue'
+import TaskSessionTag from '@/platform/tasks/TaskSessionTag.vue'
+import { useStatusLabel } from '@/platform/i18n/status'
+import type { WSTaskScriptInfoData } from '@/platform/websocket/types'
 
 const props = defineProps<{ taskInfo: WSTaskScriptInfoData[]; running?: boolean }>()
 const { t } = useI18n()

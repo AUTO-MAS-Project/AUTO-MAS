@@ -1,5 +1,5 @@
 import { GameCalendarActivityCompletionIn } from '@/api'
-import { createEmptySraActivityOverview } from '@/host/config/home'
+import { createEmptySraActivityOverview } from '@/platform/config/home'
 import { useBlueArchiveActivitySource } from '../useBlueArchiveActivitySource'
 import { blueArchivePresentation } from '../blueArchivePresentation'
 import {

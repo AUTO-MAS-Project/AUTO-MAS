@@ -6,7 +6,7 @@ import type {
   DesktopMascotMenuLabels,
   DesktopMascotTaskEvent,
   DesktopMascotTaskEvents,
-} from '@/host/types/desktopMascot'
+} from '@/platform/types/desktopMascot'
 
 interface DesktopMascotInputs {
   isStandalonePage: Readonly<Ref<boolean>>

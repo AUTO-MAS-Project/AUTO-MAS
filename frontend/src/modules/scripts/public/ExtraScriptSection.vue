@@ -100,7 +100,7 @@ import { useI18n } from 'vue-i18n'
 import { message } from 'ant-design-vue'
 import FieldLabelWithHint from '@/shared/ui/FieldLabelWithHint.vue'
 import PathPickerField from '@/shared/ui/PathPickerField.vue'
-import SettingToggleButton from '@/host/ui/SettingToggleButton.vue'
+import SettingToggleButton from '@/platform/ui/SettingToggleButton.vue'
 import { SectionCard } from '@/shared/ui'
 import { scriptFileFilters } from '@/shared/utils/scriptFileFilters'
 

@@ -1,6 +1,6 @@
 import { message } from 'ant-design-vue'
 import { openConfirm } from '@/shared/composables/useConfirm'
-import { translate as t } from '@/host/i18n'
+import { translate as t } from '@/platform/i18n'
 import type { StorageEntry } from './types'
 
 export const copyDevtoolsText = async (text: string) => {

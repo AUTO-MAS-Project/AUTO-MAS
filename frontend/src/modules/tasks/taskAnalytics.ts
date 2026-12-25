@@ -1,18 +1,18 @@
-import { onTaskRuntimeEvent } from '@/host/tasks/useTaskRuntimeState'
-import { subscribe, unsubscribe } from '@/host/websocket/subscriptions'
+import { onTaskRuntimeEvent } from '@/platform/tasks/useTaskRuntimeState'
+import { subscribe, unsubscribe } from '@/platform/websocket/subscriptions'
 import {
   WS_ID_TASK_MANAGER,
   WS_TASK_SCRIPT_STARTED,
   WS_TASK_SCRIPT_FINISHED,
   WS_TASK_CONFIG_DISCARDED,
-} from '@/host/websocket/types'
+} from '@/platform/websocket/types'
 import {
   analyticsScriptType,
   beginAnalyticsOperation,
   captureAnalyticsContext,
   recordAnalyticsEvent,
-} from '@/host/telemetry/analytics'
-import type { AnalyticsEventProps } from '@/host/telemetry/analyticsTypes'
+} from '@/platform/telemetry/analytics'
+import type { AnalyticsEventProps } from '@/platform/telemetry/analyticsTypes'
 
 type ObservedTask = {
   operation: ReturnType<typeof beginAnalyticsOperation<'task_observed_finished'>>

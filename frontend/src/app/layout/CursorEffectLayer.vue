@@ -1,9 +1,9 @@
 <script setup lang="ts">
 import { computed, type Component } from 'vue'
-import FluidCursor from '@/host/appearance/inspira/FluidCursorOfficial.vue'
-import SleekLineCursor from '@/host/appearance/inspira/SleekLineCursor.vue'
-import { useCursorEffectStore } from '@/host/appearance/cursorEffectStore'
-import { usePerformanceStore } from '@/host/appearance/performance'
+import FluidCursor from '@/platform/appearance/inspira/FluidCursorOfficial.vue'
+import SleekLineCursor from '@/platform/appearance/inspira/SleekLineCursor.vue'
+import { useCursorEffectStore } from '@/platform/appearance/cursorEffectStore'
+import { usePerformanceStore } from '@/platform/appearance/performance'
 
 const cursorEffectStore = useCursorEffectStore()
 const performanceStore = usePerformanceStore()

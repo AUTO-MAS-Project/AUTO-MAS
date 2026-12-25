@@ -1,5 +1,5 @@
 import { GameCalendarActivityCompletionIn } from '@/api'
-import type { SraActivityItem } from '@/host/config/home'
+import type { SraActivityItem } from '@/platform/config/home'
 import { useSraActivitySource } from '../useSraActivitySource'
 import { runningActivities, sraActivityEntry } from '../activitySections'
 import { buildSraActivityPresentation, createSraActivityModule } from './sra'

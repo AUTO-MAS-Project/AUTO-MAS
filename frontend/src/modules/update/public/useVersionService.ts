@@ -7,11 +7,11 @@
 
 import { ref } from 'vue'
 import { message } from 'ant-design-vue'
-import { translate as t } from '@/host/i18n'
+import { translate as t } from '@/platform/i18n'
 import type { AppUpdateCheck } from '../../../../electron/services/appUpdateTypes'
 import type { PluginConflictReport } from '../../../../electron/services/runtime/pluginConflictReport'
 import { Service, type VersionOut } from '@/api'
-import { readUpdatePauseState, requestUpdateCheck } from '@/host/update/useUpdateChecker'
+import { readUpdatePauseState, requestUpdateCheck } from '@/platform/update/useUpdateChecker'
 const logger = window.electronAPI.getLogger('版本服务')
 
 // ========== 标题栏版本信息相关 ==========
@@ -194,4 +194,4 @@ export const startTitlebarVersionCheck = async () => {
 
 // ========== 版本更新检查相关（4小时）==========
 // 这部分直接从 useUpdateChecker 导入，保持原有逻辑
-export { useUpdateChecker, useUpdateModal } from '@/host/update/useUpdateChecker'
+export { useUpdateChecker, useUpdateModal } from '@/platform/update/useUpdateChecker'

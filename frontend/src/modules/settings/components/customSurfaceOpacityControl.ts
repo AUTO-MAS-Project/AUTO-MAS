@@ -1,5 +1,5 @@
 import { computed, ref } from 'vue'
-import { clampCustomSurfaceOpacity } from '@/host/appearance/customBackground'
+import { clampCustomSurfaceOpacity } from '@/platform/appearance/customBackground'
 
 type CustomSurfaceOpacityPersistence = {
   readValue: () => number

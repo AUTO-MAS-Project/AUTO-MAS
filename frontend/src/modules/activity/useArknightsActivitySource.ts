@@ -1,8 +1,8 @@
 import { ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { GetService } from '@/api'
-import { createEmptySraActivityOverview } from '@/host/config/home'
-import type { SraActivityItem, SraActivityOverview } from '@/host/config/home'
+import { createEmptySraActivityOverview } from '@/platform/config/home'
+import type { SraActivityItem, SraActivityOverview } from '@/platform/config/home'
 import { useHomeActivitySource } from './useHomeActivitySource'
 
 /**

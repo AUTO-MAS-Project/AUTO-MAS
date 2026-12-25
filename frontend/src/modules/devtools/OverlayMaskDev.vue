@@ -74,7 +74,7 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { message } from 'ant-design-vue'
-import OverlayRainMask from '@/host/appearance/OverlayRainMask.vue'
+import OverlayRainMask from '@/platform/appearance/OverlayRainMask.vue'
 
 const maskVisible = ref(false)
 const stoppedCount = ref(0)

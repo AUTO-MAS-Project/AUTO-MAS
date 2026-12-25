@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { nextTick, onUnmounted, ref, watch } from 'vue'
-import { usePerformanceStore } from '@/host/appearance/performance'
+import { usePerformanceStore } from '@/platform/appearance/performance'
 
 interface Shard {
   char: string

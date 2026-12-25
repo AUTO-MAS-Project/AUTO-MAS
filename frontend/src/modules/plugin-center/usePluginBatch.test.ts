@@ -7,7 +7,7 @@ const connected = vi.hoisted(() => vi.fn((_callback: () => void) => () => {}))
 
 vi.mock('vue-i18n', () => ({ useI18n: () => ({ t: (key: string) => key }) }))
 vi.mock('ant-design-vue', () => ({ message: { success: vi.fn(), error: vi.fn() } }))
-vi.mock('@/host/websocket/connection', () => ({
+vi.mock('@/platform/websocket/connection', () => ({
   connectionState: () => ({ value: 'closed' }),
   onConnected: connected,
 }))

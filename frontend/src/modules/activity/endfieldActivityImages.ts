@@ -1,4 +1,4 @@
-import type { EndfieldActivityOverview } from '@/host/config/home'
+import type { EndfieldActivityOverview } from '@/platform/config/home'
 import type { EndfieldSourceData } from './endfieldActivityTransform'
 
 /** 仅去掉排版差异与引号外的活动类别，不做模糊子串匹配。 */

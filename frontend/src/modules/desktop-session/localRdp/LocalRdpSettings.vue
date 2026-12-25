@@ -12,8 +12,8 @@ import {
   UserAddOutlined,
 } from '@ant-design/icons-vue'
 import { AppModal, SettingRow } from '@/shared/ui'
-import { getConfig, saveConfig } from '@/host/config/config'
-import { openExternalUrl } from '@/host/runtime/openExternal'
+import { getConfig, saveConfig } from '@/platform/config/config'
+import { openExternalUrl } from '@/platform/runtime/openExternal'
 import LocalRdpAccountModal from './LocalRdpAccountModal.vue'
 import LocalRdpRecovery from './LocalRdpRecovery.vue'
 import LocalRdpTaskActions from './LocalRdpTaskActions.vue'

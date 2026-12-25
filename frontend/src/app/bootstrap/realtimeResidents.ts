@@ -5,17 +5,17 @@ import {
 import {
   bootstrapResidentResources,
   registerResidentResource,
-} from '@/host/websocket/residentResources'
+} from '@/platform/websocket/residentResources'
 import {
   bootstrapTaskRuntimeState,
   disposeTaskRuntimeState,
-} from '@/host/tasks/useTaskRuntimeState'
+} from '@/platform/tasks/useTaskRuntimeState'
 import { bootstrapSchedulerTabs, disposeSchedulerTabs } from '@/modules/scheduler/public/store'
 import { bootstrapTaskFeedback, disposeTaskFeedback } from '@/modules/tasks/useTaskFeedback'
-import { bootstrapSystemNotices, disposeSystemNotices } from '@/host/services/systemNotices'
+import { bootstrapSystemNotices, disposeSystemNotices } from '@/platform/services/systemNotices'
 import { bootstrapTaskAnalytics, disposeTaskAnalytics } from '@/modules/tasks/taskAnalytics'
-import { useBackendI18nStore } from '@/host/i18n/backendI18n'
-import { bootstrapConfigUiSync, disposeConfigUiSync } from '@/host/config/configUiSync'
+import { useBackendI18nStore } from '@/platform/i18n/backendI18n'
+import { bootstrapConfigUiSync, disposeConfigUiSync } from '@/platform/config/configUiSync'
 
 let registered = false
 

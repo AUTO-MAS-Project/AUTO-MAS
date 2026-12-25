@@ -101,7 +101,7 @@ import { useI18n } from 'vue-i18n'
 import type { CSSProperties } from 'vue'
 import { MenuOutlined } from '@ant-design/icons-vue'
 import draggable from 'vuedraggable'
-import type { HomeModuleDescriptor, HomeModuleKey } from '@/host/config/home'
+import type { HomeModuleDescriptor, HomeModuleKey } from '@/platform/config/home'
 import { HOME_ACTIVITY_CAROUSEL_KEY } from '@/modules/home/homeLayoutConfig'
 
 defineOptions({

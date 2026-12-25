@@ -2,13 +2,13 @@
 import { computed } from 'vue'
 import { createReusableTemplate } from '@vueuse/core'
 import { useI18n } from 'vue-i18n'
-import { DeclarativeForm } from '@/host/declarative'
-import GameBindingFields from '@/host/blocks/internal/GameBindingFields.vue'
-import PluginUiMount from '@/host/PluginUiMount.vue'
+import { DeclarativeForm } from '@/plugin-host/declarative'
+import GameBindingFields from '@/plugin-host/widgets/GameBindingFields.vue'
+import PluginUiMount from '@/plugin-host/runtime/PluginUiMount.vue'
 
-import ScriptHooksFields from '@/host/blocks/internal/ScriptHooksFields.vue'
-import WebhookManager from '@/host/blocks/internal/WebhookManager.vue'
-import { compatibleWheel } from '@/host/plugins/pluginScriptTypes'
+import ScriptHooksFields from '@/plugin-host/widgets/ScriptHooksFields.vue'
+import WebhookManager from '@/plugin-host/widgets/WebhookManager.vue'
+import { compatibleWheel } from '@/platform/plugins/pluginScriptTypes'
 import type { useDeclarativeConfigEditor } from './useDeclarativeConfigEditor'
 
 const SCRIPT_HOOK_FIELDS = new Set([

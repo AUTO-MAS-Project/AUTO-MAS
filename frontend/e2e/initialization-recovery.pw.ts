@@ -1,4 +1,4 @@
-import type { ElectronAPI, InstallStageResult } from '../src/host/types/electron'
+import type { ElectronAPI, InstallStageResult } from '../src/platform/types/electron'
 import { expect, test } from './fixtures'
 
 type InitializationProgress = Parameters<ElectronAPI['onInitializationProgress']>[0]

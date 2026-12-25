@@ -1,14 +1,14 @@
 import { ref } from 'vue'
 import { message } from 'ant-design-vue'
-import { translate as t } from '@/host/i18n'
-import { beginAnalyticsOperation } from '@/host/telemetry/analytics'
-import { appearanceCategory } from '@/host/telemetry/preferenceAnalytics'
-import type { AppearanceCategory } from '@/host/types/mascotPack'
+import { translate as t } from '@/platform/i18n'
+import { beginAnalyticsOperation } from '@/platform/telemetry/analytics'
+import { appearanceCategory } from '@/platform/telemetry/preferenceAnalytics'
+import type { AppearanceCategory } from '@/platform/types/mascotPack'
 import type {
   OnlineAppearanceItem,
   OnlineAppearanceInstallOptions,
   OnlineAppearanceInstallOutcome,
-} from '@/host/appearance/appearance'
+} from '@/platform/appearance/appearance'
 import { loadAllOutdatedOnlineAppearances } from './appearanceCatalog'
 
 const UNSUPPORTED = { success: false, code: 'UNSUPPORTED' as const }

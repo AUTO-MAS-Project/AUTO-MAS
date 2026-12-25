@@ -1,5 +1,5 @@
 import { GameCalendarActivityCompletionIn } from '@/api'
-import type { HomeModuleKey } from '@/host/config/home'
+import type { HomeModuleKey } from '@/platform/config/home'
 import { createEndfieldActivityModule } from './activityModules/endfield'
 import { createStarRailActivityModule } from './activityModules/starrail'
 import { createArknightsActivityModule } from './activityModules/arknights'

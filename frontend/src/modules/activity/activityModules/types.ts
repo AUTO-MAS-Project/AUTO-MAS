@@ -1,7 +1,7 @@
 import type { Ref } from 'vue'
 import type { Composer } from 'vue-i18n'
 import type { GameCalendarActivityCompletionIn } from '@/api'
-import type { HomeActivityPanel, ResourceItem, SraActivityOverview } from '@/host/config/home'
+import type { HomeActivityPanel, ResourceItem, SraActivityOverview } from '@/platform/config/home'
 import type { HomeActivitySource } from '../useHomeActivitySource'
 
 export interface ActivityModuleContext {

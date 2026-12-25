@@ -27,7 +27,7 @@
 
 ## 2. `@auto-mas/ui`（22 个导出，不认 `panel`）
 
-构成：以 `frontend/src/shared/ui/index.ts` 的公开导出为准，共 22 个（与 `panel-sdk.d.ts` 自动对账）。`frontend/src/host/ui/`（如 `SettingToggleButton.vue`、`ExecutionSessionSelect.vue`）只给宿主内部使用，**不是** `@auto-mas/ui` 的公开导出，不要写进插件契约。
+构成：以 `frontend/src/shared/ui/index.ts` 的公开导出为准，共 22 个（与 `panel-sdk.d.ts` 自动对账）。`frontend/src/platform/ui/`（如 `SettingToggleButton.vue`、`ExecutionSessionSelect.vue`）只给宿主内部使用，**不是** `@auto-mas/ui` 的公开导出，不要写进插件契约。
 
 ### 2.1 写入型与选择型控件（有状态）
 
@@ -76,7 +76,7 @@
 
 ### 4.1 `createCustomControl(spec)`
 
-`frontend/src/host/pluginControls.ts:98`（358 行）。
+`frontend/src/plugin-host/pluginControls.ts`。
 
 传入：「name」（须匹配 `/^[a-z0-9][a-z0-9_-]{1,63}$/`）· `component: Component` · `valueType`（string / number / boolean / array / object / any）· 可选 `validateValue`。
 
@@ -102,9 +102,9 @@
 
 > 定位：声明式表单要嵌专项控件时的可选接口，不与 `@auto-mas/ui`、`@auto-mas/blocks` 并列成第三层。
 
-### 4.4 现状说明
+### 4.4 统一拼装与现状说明
 
-当前声明式渲染器（`DeclarativeControl.vue`）只认固定 `kind` 枚举，尚未接入 `createCustomControl` 注册表；包装器本身及错误类 `PluginControlContractError` 仍可在插件自有页面中直接使用，并在宿主单测中保留覆盖。
+`DeclarativeGroup` 与 `BlueprintRenderer` 均支持传入 `registry?: PanelRegistry`（由 `createPanelRegistry` / `createHostRegistry` 创建）；`DeclarativeField` 在 `hint.widget` 命中注册表中的自定义控件时直接渲染该包装组件，并保留标签、提示、报错、显隐与 24 格布局。`PluginControlContractError` 也在 `@auto-mas/controls` 中导出。后端 `ui/manifest.json` 尚未直接下发蓝图文件，纯声明式零入口页自动加载单个插件控件 JS 属于后续后端协议扩展。
 
 ---
 

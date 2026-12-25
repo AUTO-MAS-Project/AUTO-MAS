@@ -1,6 +1,6 @@
 import { computed, ref, watch, type Ref } from 'vue'
-import type { ProjectSourceItem } from '@/host/plugins/useMaaFWEmbeddedApi'
-import type { ScriptType } from '@/host/scripts/script'
+import type { ProjectSourceItem } from '@/platform/plugins/useMaaFWEmbeddedApi'
+import type { ScriptType } from '@/platform/scripts/script'
 import { buildMfwReuseChoices, isMfwFamily } from './scriptCreateFlow'
 
 interface MfwCreateSourceOptions {

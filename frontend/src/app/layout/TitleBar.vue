@@ -138,8 +138,8 @@
 
 <script setup lang="ts">
 import { useI18n } from 'vue-i18n'
-import { useTheme } from '@/host/appearance/useTheme'
-import { usePerformanceStore } from '@/host/appearance/performance'
+import { useTheme } from '@/platform/appearance/useTheme'
+import { usePerformanceStore } from '@/platform/appearance/performance'
 import {
   updateInfo,
   backendUpdateInfo,
@@ -149,20 +149,20 @@ import {
   runtimeBackendUpdateBlocked,
   recheckBlockedBackendUpdate,
 } from '@/modules/update/public/useVersionService'
-import { useUpdateModal } from '@/host/update/useUpdateChecker'
-import { useAppInitialization } from '@/host/lifecycle/useAppInitialization'
+import { useUpdateModal } from '@/platform/update/useUpdateChecker'
+import { useAppInitialization } from '@/platform/lifecycle/useAppInitialization'
 import { useUpdateDownload } from '@/modules/update/public/useUpdateDownload'
 import { useBackendRuntimeUpdate } from '@/modules/update/useBackendRuntimeUpdate'
-import { confirmCloseIfRunningTasks, hasRunningTasks } from '@/host/tasks/useQueueCloseConfirmation'
+import { confirmCloseIfRunningTasks, hasRunningTasks } from '@/platform/tasks/useQueueCloseConfirmation'
 import { resolveBackendUpdateActions } from '@/modules/update/backendUpdateActions'
 import { LoadingOutlined } from '@ant-design/icons-vue'
 import { computed, h, onBeforeUnmount, onMounted } from 'vue'
 import AppModal from '@/shared/ui/AppModal.vue'
 import WindowControls from '@/app/layout/TitleBarControls.vue'
-import PluginConflictPanel from '@/host/plugins/PluginConflictPanel.vue'
+import PluginConflictPanel from '@/platform/plugins/PluginConflictPanel.vue'
 import { useConfirm } from '@/shared/composables/useConfirm'
 
-import type { RuntimeUpdateRetryAction } from '@/host/types/electron'
+import type { RuntimeUpdateRetryAction } from '@/platform/types/electron'
 
 const { t } = useI18n()
 const { confirm } = useConfirm()

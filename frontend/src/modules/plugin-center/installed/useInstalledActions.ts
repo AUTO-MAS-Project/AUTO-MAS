@@ -1,6 +1,6 @@
 import { computed, h, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { useNavigateTo } from '@/host/navigation/navigateTo'
+import { useNavigateTo } from '@/platform/navigation/navigateTo'
 import { openConfirm } from '@/shared/composables/useConfirm'
 import {
   LIFECYCLE_LABEL_KEYS,

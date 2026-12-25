@@ -1,11 +1,11 @@
-import { useConfigLoader, type ConfigSnapshot } from '@/host/config/configUiSync'
+import { useConfigLoader, type ConfigSnapshot } from '@/platform/config/configUiSync'
 import { getScriptUsers } from './public/users'
 import { ref, watch } from 'vue'
 import { restoreScriptListScroll } from '@/modules/scripts/scriptListScroll'
-import { fetchPluginScriptTypes } from '@/host/plugins/usePluginScriptTypes'
-import { useScriptApi } from '@/host/scripts/useScriptApi'
-import { translate as t } from '@/host/i18n'
-import { getApiErrorMessage } from '@/host/api/apiError'
+import { fetchPluginScriptTypes } from '@/platform/plugins/usePluginScriptTypes'
+import { useScriptApi } from '@/platform/scripts/useScriptApi'
+import { translate as t } from '@/platform/i18n'
+import { getApiErrorMessage } from '@/platform/api/apiError'
 import { toScriptListItem, type ScriptListItem } from './scriptListModel'
 
 const logger = window.electronAPI.getLogger('脚本列表')

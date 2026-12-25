@@ -9,7 +9,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
-import type { GameDeviceRow } from '@/host/games/games'
+import type { GameDeviceRow } from '@/platform/games/games'
 import { deviceReadOnlyFields } from '../gamePresentation'
 
 const props = defineProps<{ device: GameDeviceRow; narrow?: boolean }>()

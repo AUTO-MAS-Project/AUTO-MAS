@@ -1,10 +1,10 @@
 import type { ShareTemplateItem } from '@/modules/scripts/useTemplateApi'
-import type { ProjectSourceItem } from '@/host/plugins/useMaaFWEmbeddedApi'
-import { fallbackLocales, i18n } from '@/host/i18n'
-import { isMaaFWFamily, type MaaFWFamilyType } from '@/host/scripts/maafwFamily'
-import type { ScriptType } from '@/host/scripts/script'
-import type { PluginScriptTypes } from '@/host/plugins/pluginScriptTypes'
-import { SCRIPT_METADATA, type ScriptMetadata } from '@/host/scripts/scriptMetadata'
+import type { ProjectSourceItem } from '@/platform/plugins/useMaaFWEmbeddedApi'
+import { fallbackLocales, i18n } from '@/platform/i18n'
+import { isMaaFWFamily, type MaaFWFamilyType } from '@/platform/scripts/maafwFamily'
+import type { ScriptType } from '@/platform/scripts/script'
+import type { PluginScriptTypes } from '@/platform/plugins/pluginScriptTypes'
+import { SCRIPT_METADATA, type ScriptMetadata } from '@/platform/scripts/scriptMetadata'
 
 export type ConfigMode = 'template' | 'custom'
 /** MFW 家族新建时项目从哪来：进引导页选目录导入，还是直接复用已有脚本的副本 */

@@ -92,7 +92,7 @@
 </template>
 
 <script lang="ts" setup>
-import { isDevelopmentEnvironment as isDev, isRemoteWeb } from '@/host/runtime/environment'
+import { isDevelopmentEnvironment as isDev, isRemoteWeb } from '@/platform/runtime/environment'
 import { useMediaQuery } from '@vueuse/core'
 import { useI18n } from 'vue-i18n'
 import {
@@ -111,14 +111,14 @@ import {
 import { computed, watch } from 'vue'
 import type { Component } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { useTheme } from '@/host/appearance/useTheme'
-import { useRouteLock } from '@/host/navigation/useRouteLock'
+import { useTheme } from '@/platform/appearance/useTheme'
+import { useRouteLock } from '@/platform/navigation/useRouteLock'
 import type { MenuProps } from 'ant-design-vue'
-import type { AppearanceMenuIconKey } from '@/host/appearance/appearance'
+import type { AppearanceMenuIconKey } from '@/platform/appearance/appearance'
 import { createAppearanceMenuIcon } from './appearanceMenuIcon'
-import { useBackendI18nStore } from '@/host/i18n/backendI18n'
+import { useBackendI18nStore } from '@/platform/i18n/backendI18n'
 import { resetContentScroll } from '@/modules/scripts/scriptListScroll'
-import { routeViewKey } from '@/host/navigation/editorNavigation'
+import { routeViewKey } from '@/platform/navigation/editorNavigation'
 
 const emit = defineEmits<{ pageReady: [] }>()
 

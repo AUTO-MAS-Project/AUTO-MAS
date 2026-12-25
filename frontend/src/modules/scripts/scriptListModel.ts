@@ -2,11 +2,11 @@ import {
   configOperations,
   supportsSharedConfig,
   type ConfigOperation,
-} from '@/host/config/scriptConfig'
+} from '@/platform/config/scriptConfig'
 import type { ComponentHint, GeneralUserConfig, PluginProvidedScriptType, UserGetOut } from '@/api'
 import { parseStatusTagList } from '@/shared/composables/useStatusTag'
-import type { ScriptDetail, ScriptType } from '@/host/scripts/script'
-import { isMaaFWFamily } from '@/host/scripts/maafwFamily'
+import type { ScriptDetail, ScriptType } from '@/platform/scripts/script'
+import { isMaaFWFamily } from '@/platform/scripts/maafwFamily'
 
 /** 列表只读投影；用户操作用 scriptId / id 定位，不能作为配置整体回写。 */
 export interface ScriptListUser {

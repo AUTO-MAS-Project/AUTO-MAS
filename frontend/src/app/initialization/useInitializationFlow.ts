@@ -1,16 +1,16 @@
 import {
   isDevelopmentEnvironment as isDev,
   managesBackendProcess,
-} from '@/host/runtime/environment'
+} from '@/platform/runtime/environment'
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { message } from 'ant-design-vue'
 import { formatRuntimeProgress } from './runtimeProgress'
 import { finishInitializationEntry } from './finishInitializationEntry'
-import { beginAnalyticsOperation, beginInitializationAnalytics } from '@/host/telemetry/analytics'
-import type { AnalyticsEventProps } from '@/host/telemetry/analyticsTypes'
+import { beginAnalyticsOperation, beginInitializationAnalytics } from '@/platform/telemetry/analytics'
+import type { AnalyticsEventProps } from '@/platform/telemetry/analyticsTypes'
 import { getBackendVersion } from '@/modules/update/public/useVersionService'
-import { useBackendI18nStore } from '@/host/i18n/backendI18n'
+import { useBackendI18nStore } from '@/platform/i18n/backendI18n'
 import { canRestoreWorkspace, decideFailureActions } from '@/app/bootstrap/initializationDecision'
 import {
   getInitializationStageKey,
@@ -27,8 +27,8 @@ import type {
   RuntimeDoctorCheck,
   RuntimeFailureFields,
   RuntimeInitMode,
-} from '@/host/types/electron'
-import type { LaunchStep } from '@/host/runtime/launchTypes'
+} from '@/platform/types/electron'
+import type { LaunchStep } from '@/platform/runtime/launchTypes'
 import type {
   StartupRetry,
   StartupPlan,
