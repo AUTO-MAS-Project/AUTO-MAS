@@ -597,7 +597,7 @@ class Host:
         )
         self.rdp_logon = (datetime.now(UTC), account, sid)
         if approved is None:
-            self.startup_guard = StartupAppsLogonGuard(IS_ELEVATED, self.log)
+            self.startup_guard = StartupAppsLogonGuard(self.log)
             self.startup_guard.begin()
         self.log("viewer_open")
         try:
