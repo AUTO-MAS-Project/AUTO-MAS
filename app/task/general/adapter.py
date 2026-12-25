@@ -20,12 +20,21 @@ def check_session(config: GeneralConfig, context: ExecutionSessionCheckContext):
         return "unsupported_config"
     # 分身只挂载客户端游戏，不能把缺失的模拟器句柄解释为无需启动游戏。
     if config.Game.Enabled:
-        if config.Game.Type == "Emulator":
+        from app.core import Config
+
+        if config.Game.Type != "Client" or config.game.game_id == "-":
             return "unsupported_config"
-        if config.Game.Type == "Client" and (
-            config.game.game_id == "-" or config.game.device_id == "-"
-        ):
-            return "unsupported_config"
+        # 准入阶段尚无本轮账号清单，显式覆盖也必须能挂载到分身。
+        for binding in (config.game, *(user.game for user in config.users.values())):
+            if binding.game_id in ("-", "@parent"):
+                continue
+            target = Config.GameConfig.get(binding.game_id)
+            if (
+                binding.device_id == "-"
+                or target is None
+                or target.info.type != "client"
+            ):
+                return "unsupported_config"
     return None
 
 

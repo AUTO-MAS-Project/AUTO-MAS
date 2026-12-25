@@ -13,9 +13,9 @@
 #   You should have received a copy of the GNU Affero General Public License
 #   along with AUTO-MAS. If not, see <https://www.gnu.org/licenses/>.
 #   Contact: DLmaster_361@163.com
-import shutil
 from contextlib import suppress
 from datetime import datetime
+from pathlib import Path
 
 import app.core.notify.report as _node_report
 from app.config import config_manager
@@ -44,7 +44,6 @@ class GeneralExpander(UserExpander[GeneralConfig]):
     def __init__(self, script, config, *, device=None):
         super().__init__(script, config, device=device)
         self.restore_pending = False
-        self.external_config_exists = False
         self.external_config_snapshot_ready = False
         self.push_logs = {}
         self.begin_time = ""
@@ -103,22 +102,26 @@ class GeneralExpander(UserExpander[GeneralConfig]):
 
         return None
 
-    def _remove_script_config(self) -> bool:
-        """清理脚本当前配置路径，避免不同来源的目录文件互相残留。
+    @property
+    def file_mode(self) -> bool:
+        return self.script_config.Script.ConfigPathMode == "File"
 
-        Returns:
-            bool: 配置路径是否已被清空。目录被脚本进程占用时 rmtree 会在遍历
-                途中抛出 PermissionError 并留下半删的目录，这里只忽略残留并如实
-                返回结果，由调用方决定后续处理。
-        """
-        if self.script_config_path.is_dir():
-            shutil.rmtree(self.script_config_path, ignore_errors=True)
-        elif self.script_config_path.exists():
-            try:
-                self.script_config_path.unlink()
-            except OSError as e:
-                logger.opt(exception=True).warning(f"清理脚本原生配置失败: {e}")
-        return not self.script_config_path.exists()
+    def inject_config(self, directory: Path) -> bool:
+        """配置编辑和自动代理共用同一份下发与崩溃恢复协议。"""
+        live = self.script_config_path
+        if self.file_mode:
+            source = directory / live.name
+            if not source.is_file():
+                return False
+            _utils_io.atomic_write(live, source.read_bytes())
+        elif directory.is_dir():
+            _utils_io.swap_in_dir(directory, live)
+        else:
+            return False
+        _utils_io.mark_native_config_injected(
+            self.temp_path, live, script_id=self.script_info.script_id
+        )
+        return True
 
     def _recover_previous_run(self) -> None:
         """处置上次崩溃残留的原始配置快照。"""
@@ -127,6 +130,8 @@ class GeneralExpander(UserExpander[GeneralConfig]):
             self.temp_path,
             self.script_config_path,
             expected_script_id=self.script_info.script_id,
+            file_mode=self.file_mode,
+            preserve_on_mismatch=True,
         )
         if result == "restored":
             logger.info("已恢复上次中断前的通用脚本原始配置")
@@ -136,52 +141,51 @@ class GeneralExpander(UserExpander[GeneralConfig]):
             )
         elif result == "skipped":
             logger.warning(
-                "检测到通用脚本原生配置在中断后被改动, 已保留当前配置并丢弃旧快照"
+                "检测到通用脚本原生配置在中断后被改动, 已保留当前配置并另存旧快照"
             )
 
     def _snapshot_external_config(self) -> None:
         """保存脚本原生来源配置，作为账号切换和任务结束时的恢复基线。"""
-        self.external_config_exists = self.script_config_path.exists()
-
-        if self.external_config_exists:
-            if self.script_config.Script.ConfigPathMode == "Folder":
-                _utils_io.commit_native_config_snapshot(
-                    self.temp_path,
-                    self.script_config_path,
-                    script_id=self.script_info.script_id,
-                )
-            elif self.script_config.Script.ConfigPathMode == "File":
-                self.temp_path.mkdir(parents=True, exist_ok=True)
-                shutil.copy(self.script_config_path, self.temp_path / "config.temp")
-
+        if self.file_mode:
+            _utils_io.commit_native_file_snapshot(
+                self.temp_path,
+                self.script_config_path,
+                script_id=self.script_info.script_id,
+            )
+        elif not _utils_io.commit_native_config_snapshot(
+            self.temp_path,
+            self.script_config_path,
+            script_id=self.script_info.script_id,
+        ):
+            self.temp_path.mkdir(parents=True, exist_ok=True)
+            _utils_io.write_native_config_snapshot(
+                self.temp_path,
+                script_id=self.script_info.script_id,
+                original_exists=False,
+                baseline="",
+            )
         self.external_config_snapshot_ready = True
 
     def _restore_external_config(self) -> None:
-        """恢复脚本原生来源配置，隔离 MAS 账号配置的运行结果。"""
-        if not self.external_config_snapshot_ready:
-            return
-
-        if not self.external_config_exists:
-            # 任务前原生配置不存在: 现场内容只可能是本任务注入的 MAS 配置
-            # (查看会话恢复的备份 / 非原生来源账号的下发), 删除即恢复「不存在」
-            # 原状——混合账号时原生来源账号也因此拿到干净的原始现场
-            if not self._remove_script_config():
+        """记录运行后的现场指纹，恢复被占用时下一轮仍能判定归属。"""
+        live = self.script_config_path
+        if live.exists():
+            _utils_io.mark_native_config_injected(
+                self.temp_path, live, script_id=self.script_info.script_id
+            )
+        state = _utils_io.read_native_config_snapshot(
+            self.temp_path, expected_script_id=self.script_info.script_id
+        )
+        if state is None:
+            raise ValueError("未找到已提交的原生配置快照")
+        if self.file_mode:
+            _utils_io.restore_native_file(self.temp_path, live, state)
+        elif state.original_exists:
+            _utils_io.swap_in_dir(self.temp_path, live)
+        elif live.exists():
+            _utils_io.force_rmtree(live)
+            if live.exists():
                 raise OSError("未能清理任务注入的配置，停止切换账号")
-            logger.info("脚本任务前原生配置不存在, 已清理任务注入的配置")
-            return
-
-        if self.script_config.Script.ConfigPathMode == "Folder":
-            # 原子换入: 原生目录要么原样要么完整就位, 不出现半删中间态
-            _utils_io.swap_in_dir(self.temp_path, self.script_config_path)
-        elif self.script_config.Script.ConfigPathMode == "File":
-            # 配置路径被脚本进程占用时只能清掉一部分, 此时仍要把快照覆盖回去,
-            # 否则用户目录会停在半删状态
-            if not self._remove_script_config():
-                logger.warning(
-                    f"脚本原生来源配置未清理干净, 直接覆盖恢复: {self.script_config_path}"
-                )
-            self.script_config_path.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy(self.temp_path / "config.temp", self.script_config_path)
 
     def _cleanup_external_config_snapshot(self) -> None:
         if not self.external_config_snapshot_ready:
@@ -250,6 +254,10 @@ class GeneralExpander(UserExpander[GeneralConfig]):
             self._settle_native_config(child)
         except Exception as recovery_error:
             # L4 已记录的业务异常与恢复异常都应可追溯，并阻止下一个账号接手残留现场。
+            message = "原生配置恢复失败，快照已保留"
+            logger.exception(message)
+            with suppress(Exception):
+                await self.script_info.set_log(message)
             if child.error is not None:
                 raise child.error from recovery_error
             raise
@@ -305,6 +313,7 @@ class GeneralExpander(UserExpander[GeneralConfig]):
                 != LOG_TYPE_ERROR
                 or has_uncompleted
             ]
+            # 通用账号未开放 push_log_mode，沿用原来的默认汇总方式。
             _details = _node_report.render_aggregate_push_log(_entries)
             _report_user.set_completion_details(tuple(_details))
             _report_rows.append(

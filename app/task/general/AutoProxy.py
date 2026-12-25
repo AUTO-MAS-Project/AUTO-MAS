@@ -17,14 +17,14 @@ import asyncio
 import re
 import shlex
 import shutil
+import sys
 import time
 import uuid
-from contextlib import suppress
 from datetime import datetime
 from pathlib import Path
 from typing import Literal, Optional, Protocol
 
-from app.core import Config, GameManager, History, Notify, Publisher
+from app.core import Config, History, Notify, Publisher
 from app.core.config.universal_plan import plan_directory, save_plan_config
 from app.core.history import HistorySaveError, aggregate_data
 from app.core.notify.localization import read_notification_text
@@ -32,7 +32,6 @@ from app.core.notify.task_content import (
     build_script_statistics_payload as build_script_statistics_payload,
 )
 from app.core.ws import protocol
-from app.models.emulator import DeviceBase
 from app.models.notification import LocalNotice
 from app.models.schema import (
     HistoryAggregationItem,
@@ -43,7 +42,7 @@ from app.models.schema import (
 from app.models.task import LogRecord
 from app.services import execute_script_task
 from app.task.client import ClientProcess, client_executable_path
-from app.task.game import game_device_id, game_target_id
+from app.task.game import BoundEmulator
 from app.task.mode_worker import AutoProxyWorker
 from app.task.proxy_helpers import (
     CONFIG_BASE_NATIVE,
@@ -73,56 +72,18 @@ from app.utils.common.process.manager import (
     wait_process_window_ready,
 )
 
+from .launch import launch_script, stop_previous_script
+from .log_locator import LogLocator
 from .log_protocol import parse_marker
 from .tools.backup_archive import data_root, mas_config_dir
 
 logger = get_logger("通用脚本自动代理")
-
-_PREFIX_SENTINEL = "******"
 
 # 进程启动宽限期（秒）：首次日志回调触发时可能处于「启动器拉起工作进程的延迟」
 # 或「残留进程收尾日志」窗口，宽限期内不据此判定任务结束，等进程被观测到。
 # 取值依据：LogMonitor 轮询周期 1s，叠加启动器拉起工作进程的常见延迟与多次
 # 重试留出的缓冲，取 90s 作为上限（从 log_start_time 起算，每次重试重置）。
 _PROCESS_START_GRACE_SECONDS = 90
-
-_STRPTIME_DIRECTIVES: dict[str, str] = {
-    "%Y": r"\d{4}",
-    "%y": r"\d{2}",
-    "%m": r"\d{1,2}",
-    "%d": r"\d{1,2}",
-    "%H": r"\d{1,2}",
-    "%I": r"\d{1,2}",
-    "%M": r"\d{1,2}",
-    "%S": r"\d{1,2}",
-    "%f": r"\d+",
-    "%j": r"\d{1,3}",
-    "%U": r"\d{1,2}",
-    "%W": r"\d{1,2}",
-    "%w": r"\d",
-    "%A": r"\w+",
-    "%a": r"\w+",
-    "%B": r"\w+",
-    "%b": r"\w+",
-    "%p": r"[APap][Mm]",
-    "%%": r"%",
-}
-
-
-def _format_to_prefix_regex(fmt: str) -> re.Pattern[str]:
-    """strptime format（不含 ****** 哨兵）→ 前缀匹配正则。"""
-    parts: list[str] = []
-    i = 0
-    while i < len(fmt):
-        if fmt[i] == "%" and i + 1 < len(fmt):
-            d = fmt[i : i + 2]
-            if d in _STRPTIME_DIRECTIVES:
-                parts.append(_STRPTIME_DIRECTIVES[d])
-                i += 2
-                continue
-        parts.append(re.escape(fmt[i]))
-        i += 1
-    return re.compile("^" + "".join(parts))  # 不加 $ → re.match 做前缀匹配
 
 
 class _Replay(Protocol):
@@ -166,6 +127,7 @@ class AutoProxyTask(AutoProxyWorker):
         self.cur_user_uid = uuid.UUID(user.user_id)
         self.cur_user_config = config
         self.game_manager = None
+        self._attempts_finished = False
         self._attempt_started = False
         self._replay = None
         self._user_scripts_started = False
@@ -178,14 +140,16 @@ class AutoProxyTask(AutoProxyWorker):
 
     async def prepare(self):
         game = self.script_config.Game
+        self.use_url = game.Type == "URL" and self.cur_user_config.game.game_id in (
+            "-",
+            "@parent",
+        )
         if game.Enabled:
-            if game.Type == "Emulator":
-                self.game_manager = await GameManager.get_emulator_instance(
-                    game_target_id(self.script_config), device=self.device
-                )
-                if self.game_manager is None:
+            # L3 已按账号覆盖解析并订阅设备，以同一份句柄决定启动和关闭目标。
+            self.game_manager = self.emulator
+            if self.game_manager is None:
+                if self.device is None and game.Type == "Emulator":
                     raise ValueError("未取得模拟器设备，请检查游戏与设备绑定")
-            else:
                 self.game_manager = ClientProcess(self.device)
         script_config_path = self.script_config.Script.ConfigPath
         if script_config_path is None:
@@ -311,7 +275,8 @@ class AutoProxyTask(AutoProxyWorker):
                 name=self.script_config.Script.TrackProcessName or None,
                 exe=self.script_config.Script.TrackProcessExe or None,
                 cmdline=shlex.split(
-                    self.script_config.Script.TrackProcessCmdline, posix=False
+                    self.script_config.Script.TrackProcessCmdline,
+                    posix=sys.platform == "darwin",
                 )
                 or None,
             )
@@ -323,26 +288,14 @@ class AutoProxyTask(AutoProxyWorker):
         if script_log_path is None:
             raise ValueError("LogPath未配置，请检查路径设置")
         self.script_log_path = script_log_path
-        self.log_format = self.script_config.Script.LogPathFormat
-        self.log_use_prefix = bool(self.log_format) and self.log_format.endswith(
-            _PREFIX_SENTINEL
-        )
-        if self.log_use_prefix:
-            prefix_re = _format_to_prefix_regex(
-                self.log_format[: -len(_PREFIX_SENTINEL)]
+        fmt = self.script_config.Script.LogPathFormat
+        self.locator = LogLocator(script_log_path, fmt)
+        if self.locator.prefix and not self.locator.prefix.match(script_log_path.stem):
+            logger.warning(
+                f"LogPathFormat 与 LogPath 不匹配: {fmt} vs {script_log_path}"
             )
-            if not prefix_re.match(self.script_log_path.stem):
-                logger.warning(
-                    f"LogPathFormat 与 LogPath 不匹配: {self.log_format} vs {self.script_log_path}"
-                )
-        elif self.log_format:
-            with suppress(ValueError):
-                datetime.strptime(self.script_log_path.stem, self.log_format)
-                self.log_format = f"{self.log_format}{self.script_log_path.suffix}"
-        else:
-            self.log_format = self.script_log_path.name
 
-        self.game_path = client_executable_path(self.script_config)
+        self.game_path = client_executable_path(self.script_config, device=self.device)
         self.game_url = self.script_config.Game.URL
         self.game_process_name = self.script_config.Game.ProcessName
         self.log_time_range = (
@@ -472,7 +425,7 @@ class AutoProxyTask(AutoProxyWorker):
             if self.game_manager is not None:
                 try:
                     if isinstance(self.game_manager, ProcessManager):
-                        if self.script_config.Game.Type == "URL":
+                        if self.use_url:
                             if self.game_process_name and await has_process_window(
                                 self.game_process_name
                             ):
@@ -522,10 +475,8 @@ class AutoProxyTask(AutoProxyWorker):
                             await self._wait_game_window_ready(
                                 ProcessInfo(name=game_process_name)
                             )
-                    elif isinstance(self.game_manager, DeviceBase):
-                        device_id = game_device_id(
-                            self.script_config, device=self.device
-                        )
+                    elif isinstance(self.game_manager, BoundEmulator):
+                        device_id = self.game_manager.device_uid
                         logger.info(f"启动模拟器: {device_id}")
                         with operation(self, "start_game"):
                             await self.game_manager.open(device_id)
@@ -541,55 +492,32 @@ class AutoProxyTask(AutoProxyWorker):
             self.wait_event.clear()
             t = datetime.now()
             with operation(self, "start_script"):
-                await self.general_process_manager.open_process(
+                await launch_script(
+                    self.general_process_manager,
                     self.script_exe_path,
-                    *self.script_arguments,
-                    target_process=self.script_target_process_info,
+                    self.script_arguments,
+                    self.script_target_process_info,
                 )
 
             self._attempt_started = True
             # 等待日志文件生成
             await self.script_info.set_log("正在等待脚本日志文件生成")
-            if_get_file = False
             target_suffix: int | None = None  # None = 未锁定
             deadline = time.monotonic() + 60
-            if self.log_use_prefix:
-                prefix_fmt = self.log_format[: -len(_PREFIX_SENTINEL)]
-                pattern = _format_to_prefix_regex(prefix_fmt)
             while time.monotonic() < deadline:
-                if self.log_use_prefix:
-                    today = t.date()
-
-                    current_suffix = 0
-                    current_file: Path | None = None
-                    for log_file in self.script_log_path.parent.iterdir():
-                        if not log_file.is_file():
-                            continue
-                        m = pattern.match(log_file.name)
-                        if not m:
-                            continue
-                        with suppress(ValueError):
-                            file_time = strptime(m.group(0), prefix_fmt, t)
-                        if file_time.date() != today:
-                            continue
-                        tail = log_file.name[m.end() :]
-                        num_match = re.search(r"(\d+)\s*$", tail.rsplit(".", 1)[0])
-                        suffix = int(num_match.group(1)) if num_match else 0
-                        if suffix > current_suffix:
-                            current_suffix = suffix
-                            current_file = log_file
-
+                candidate = self.locator.running_candidate(t)
+                if self.locator.prefix:
+                    current_suffix = candidate.number if candidate else 0
                     if target_suffix is None:
                         # 首轮锁定：空目录就是 0+1=1（等 -1），有 N 就是 N+1
                         target_suffix = current_suffix + 1
 
-                    if current_suffix >= target_suffix and current_file is not None:
-                        self.script_log_path = current_file
+                    if current_suffix >= target_suffix and candidate is not None:
+                        self.script_log_path = candidate.path
                         logger.success(
                             f"成功定位到日志文件（按日期前缀）: {self.script_log_path} "
                             f"(suffix={current_suffix})"
                         )
-                        if_get_file = True
                         break
 
                     await self.script_info.set_log(
@@ -597,21 +525,12 @@ class AutoProxyTask(AutoProxyWorker):
                         f"目标后缀 -{target_suffix}）"
                     )
                     await asyncio.sleep(1)
+                elif candidate:
+                    self.script_log_path = candidate.path
+                    logger.success(f"成功定位到日志文件: {self.script_log_path}")
+                    break
                 else:
-                    for log_file in self.script_log_path.parent.iterdir():
-                        if log_file.is_file():
-                            with suppress(ValueError):
-                                if strptime(log_file.name, self.log_format, t) >= t:
-                                    self.script_log_path = log_file
-                                    logger.success(
-                                        f"成功定位到日志文件: {self.script_log_path}"
-                                    )
-                                    if_get_file = True
-                                    break
-                    else:
-                        await asyncio.sleep(1)
-                    if if_get_file:
-                        break
+                    await asyncio.sleep(1)
             else:
                 # 日志路径是确定性配置错误, 重试只会重复「起游戏 → 等 60 秒 → 杀进程」
                 await self.handle_pre_script_error("未找到日志文件")
@@ -753,7 +672,7 @@ class AutoProxyTask(AutoProxyWorker):
             logger.info(f"中止通用脚本进程: {self.script_exe_path}")
             point(self, "stop_script")
             await self.general_process_manager.kill()
-            await process.kill_process(self.script_exe_path)
+            await stop_previous_script(self.script_exe_path)
         except Exception as e:
             logger.opt(exception=True).warning(f"中止通用脚本进程失败: {e}")
         if self.game_manager is not None:
@@ -763,15 +682,13 @@ class AutoProxyTask(AutoProxyWorker):
                 if isinstance(self.game_manager, ProcessManager):
                     await self.game_manager.kill()
                     if (
-                        self.script_config.Game.Type == "Client"
+                        self.game_path is not None
                         and self.script_config.Game.IfForceClose
+                        and not self.use_url
                     ):
-                        if self.game_path is not None:
-                            await process.kill_process(self.game_path)
-                elif isinstance(self.game_manager, DeviceBase):
-                    await self.game_manager.close(
-                        game_device_id(self.script_config, device=self.device)
-                    )
+                        await process.kill_process(self.game_path)
+                elif isinstance(self.game_manager, BoundEmulator):
+                    await self.game_manager.close(self.game_manager.device_uid)
             except Exception as e:
                 logger.opt(exception=True).warning(f"关闭游戏/模拟器失败: {e}")
 
@@ -793,7 +710,7 @@ class AutoProxyTask(AutoProxyWorker):
         logger.info("开始配置脚本运行参数: 自动代理")
 
         # 配置前关闭可能未正常退出的脚本进程
-        await process.kill_process(self.script_exe_path)
+        await stop_previous_script(self.script_exe_path)
 
         if not self.use_mas_config:
             logger.info("脚本原生来源配置：跳过写入脚本配置")
@@ -808,34 +725,9 @@ class AutoProxyTask(AutoProxyWorker):
                 self.script_info.script_id, str(self.cur_user_uid), mas_config_dir
             )
 
-        config_path_mode = self.script_config.Script.ConfigPathMode
-
-        # MAS 侧还没为这个账号存过配置时（新建账号后直接跑自动代理）跳过下发、
-        # 让脚本用它自己的配置 —— 与 ScriptConfig.set_general 同口径。路径模式
-        # 与目标类型的匹配已由 GeneralExpander.check() 在任务开始前断言过。
-        if config_path_mode == "Folder":
-            if not mas_config_dir.is_dir():
-                logger.warning("MAS 中尚无该账号的配置, 跳过配置下发")
-                return
-            _utils_io.swap_in_dir(
-                mas_config_dir,
-                self.script_config_path,
-            )
-            _utils_io.mark_native_config_injected(
-                self.expander.temp_path,
-                self.script_config_path,
-                script_id=self.script_info.script_id,
-            )
-        elif config_path_mode == "File":
-            mas_config_file = mas_config_dir / self.script_config_path.name
-            if not mas_config_file.is_file():
-                logger.warning("MAS 中尚无该账号的配置文件, 跳过配置下发")
-                return
-            shutil.copy(
-                mas_config_file,
-                self.script_config_path,
-            )
-
+        if not self.expander.inject_config(mas_config_dir):
+            logger.warning("MAS 中尚无该账号的配置, 跳过配置下发")
+            return
         logger.info("脚本运行参数配置完成: 自动代理")
 
     def _format_push_log(
@@ -999,6 +891,7 @@ class AutoProxyTask(AutoProxyWorker):
             logger.warning(f"账号 {self.cur_user_uid} 的自动代理任务未完成")
             await self.cur_user_item.set_state(status="异常")
 
+        await self.run_user_scripts_after()
         history_records = []
         for t, log_item in self.cur_user_item.iter_history_logs():
             if log_item.status == "通用脚本正常运行中" or (
@@ -1135,7 +1028,8 @@ class AutoProxyTask(AutoProxyWorker):
 
     @property
     def keep_native_changes(self):
-        return self.run_complete and not self.stopped_manually
+        # 正常结束但游戏任务未达成时也保留原生进度。异常和取消由 L3 恢复。
+        return self._attempts_finished and not self.stopped_manually
 
     @property
     def stopped_manually(self):
@@ -1196,6 +1090,7 @@ class AutoProxyTask(AutoProxyWorker):
         try:
             async with timeout:
                 await self._run_attempts()
+                self._attempts_finished = True
         except TimeoutError:
             # 脚本内部的 TimeoutError 仍交给原异常流程处理。
             if not timeout.expired():

@@ -24,10 +24,6 @@ name: 构建并发布应用程序
 on:
   workflow_dispatch:
     inputs:
-      include_verified_preset:
-        description: 用随包 Runtime 求解并验收目标 SDK 的预置插件锁（需支持 candidate）
-        type: boolean
-        default: false
       datacenter_upload_mode:
         description: 自建源上传方式
         type: choice
@@ -235,25 +231,23 @@ jobs:
           output-artifact-directory: 'frontend\dist\win-unpacked'
 
       - name: 准备发行预置锁工具
-        if: inputs.include_verified_preset
         uses: astral-sh/setup-uv@20cfd1bf945f4377ade1205e4dbc17946fc9a30d # v10.0.1
         with:
           version: "0.13.13"
           python-version: "3.12"
 
       - name: 用随包 Runtime 验证预置 wheel 并写入发行锁
-        if: inputs.include_verified_preset
         env:
           VERSION_TAG: ${{ steps.generate_version_info.outputs.version_tag }}
         run: |
           uv sync --locked --no-dev
           if ($LASTEXITCODE -ne 0) { throw "准备发行查询环境失败" }
-          uv run --no-sync --with pyinstaller==6.16.0 python scripts/build_release_preset.py --app frontend/dist/win-unpacked --version $env:VERSION_TAG
+          uv run --no-sync python scripts/build_release_preset.py --app frontend/dist/win-unpacked --version $env:VERSION_TAG
           if ($LASTEXITCODE -ne 0) { throw "预置锁核验失败，停止打包" }
         shell: pwsh
 
       - name: 构建安装包
-        uses: AUTO-MAS-Project/AUTO-MAS-Setup@822de462a17d35a4bb5385a609f129c91ccb02c6
+        uses: AUTO-MAS-Project/AUTO-MAS-Setup@6e3a1544b1ff54c560942a00db766231a1cb27d8
         with:
           version-tag: ${{ steps.generate_version_info.outputs.version_tag }}
           source-dir: frontend/dist/win-unpacked
@@ -298,7 +292,6 @@ jobs:
         shell: pwsh
 
       - name: 将已核验的发行预置绑定到最终安装包
-        if: inputs.include_verified_preset
         shell: pwsh
         env:
           VERSION_TAG: ${{ steps.generate_version_info.outputs.version_tag }}
@@ -505,7 +498,7 @@ jobs:
 
   mirror:
     name: 推送镜像版本
-    runs-on: macos-latest
+    runs-on: ubuntu-latest
     needs: [build, release, cnb]
     permissions:
       contents: read
@@ -613,7 +606,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw '推送自建源更新失败' }
 
       - name: 上传安装包
-        uses: MirrorChyan/uploading-action@ea9a0f6f516fafb6b0a3046a1fe4b0dccb29eca8 # v1
+        uses: MirrorChyan/uploading-action@65d6a715a242c8c37216347e238b99a4928717f4 # v1
         with:
           filetype: local
           filename: AUTO-MAS-Setup-${{ needs.build.outputs.version_tag }}-x64.zip
@@ -624,7 +617,7 @@ jobs:
           arch: x64
 
       - name: 上传版本说明
-        uses: MirrorChyan/release-note-action@f392b50c411981ee6d33c8ed5e91d66d84d56202 # v1
+        uses: MirrorChyan/release-note-action@5bf59f3b46948f2cfd10d55996110834c33cdee0 # v1
         with:
           version_name: ${{ needs.build.outputs.version_tag }}
           release_note: ${{ needs.build.outputs.version_changelog }}

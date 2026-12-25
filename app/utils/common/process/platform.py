@@ -33,8 +33,8 @@ class CommonProcessPlatform:
     supports_elevation = False
     agent_flags = 0
     creation_flags = 0
-    # 非 Windows 没有 Job Object 概念，breakaway 位恒为 0，调用点传
-    # breakaway=True 也不会改变行为。
+    # 非 Windows 不使用 CREATE_BREAKAWAY_FROM_JOB。macOS 显式独立的客户端
+    # 在 create_subprocess 里通过 POSIX 进程组处理。
     breakaway_flags = 0
 
     @staticmethod

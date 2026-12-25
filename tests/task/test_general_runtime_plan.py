@@ -69,12 +69,18 @@ async def test_plan_retry_and_next_account_read_their_own_config(
     native.write_text("native")
     exe = tmp_path / "script.exe"
     exe.touch()
-    log = tmp_path / "script.log"
+    # 日志可位于独立目录；选中旧日期的文件时仍应监控本轮生成的同目录日志。
+    log_dir = tmp_path / "redirected-local" / "logs"
+    log_dir.mkdir(parents=True)
+    daily = mode == "Folder"
+    log = log_dir / (datetime.now().strftime("%Y-%m-%d.log") if daily else "script.log")
+    selected_log = log_dir / "2000-01-01.log" if daily else log
+    selected_log.touch()
     script.Script.ScriptPath = exe
     script.Script.ConfigPathMode = mode
     script.Script.ConfigPath = native if mode == "File" else native.parent
-    script.Script.LogPath = log
-    script.Script.LogPathFormat = ""
+    script.Script.LogPath = selected_log
+    script.Script.LogPathFormat = "%Y-%m-%d" if daily else ""
     script.Script.LogTimeFormat = "%Y-%m-%d %H:%M:%S.%f"
     script.Script.LogTimeEnd = 26
     script.Script.SuccessLog = "DONE"
@@ -85,6 +91,14 @@ async def test_plan_retry_and_next_account_read_their_own_config(
 
     data = isolated_app_paths.data_path / str(sid)
     first, second = script.users.keys()
+    if outcome == "stop_during_replay":
+        script.users[first].Info.IfScriptAfterTask = True
+        await script.users[first].commit()
+        monkeypatch.setattr(
+            AutoProxy,
+            "execute_script_task",
+            AsyncMock(side_effect=RuntimeError("post hook failed")),
+        )
     fixed = data / str(first) / "ConfigFile" / native.name
     fixed.parent.mkdir(parents=True)
     fixed.write_text("first fixed")
@@ -166,6 +180,7 @@ async def test_plan_retry_and_next_account_read_their_own_config(
         details = [await AutoProxy.History.get_detail(record_id=r.id) for r in records]
         assert all(r.status == "error" and not r.attachments for r in details)
         assert all("FAIL" in r.log_content for r in details)
+        assert sum("post hook failed" in r.log_content for r in details) == 1
         assert sum("retry started" in r.log_content for r in details) == 1
         return
     assert observed == ["Monday", "Monday", "native"]
@@ -423,11 +438,13 @@ async def test_interrupted_native_account_keeps_original_config(
     )
     monkeypatch.setattr("app.task.general.manager.Notify", AsyncMock())
     if failure == "restore_failed":
-        monkeypatch.setattr(
-            expander, "_restore_external_config", Mock(side_effect=OSError("busy"))
-        )
-        with pytest.raises(RuntimeError, match="interrupted") as caught:
-            await expander.spawn(worker)
+        with monkeypatch.context() as busy:
+            busy.setattr(
+                "app.task.general.manager._utils_io.restore_native_file",
+                Mock(side_effect=OSError("busy")),
+            )
+            with pytest.raises(RuntimeError, match="interrupted") as caught:
+                await expander.spawn(worker)
         assert isinstance(caught.value.__cause__, OSError)
     elif failure == "cancel":
         with pytest.raises(asyncio.CancelledError):
@@ -440,6 +457,93 @@ async def test_interrupted_native_account_keeps_original_config(
     await expander.finish()
     if failure == "restore_failed":
         assert expander.restore_pending and snapshot.read_text() == "original"
+        retry = GeneralExpander(row, script)
+        await retry.prepare()
+        assert native.read_text() == snapshot.read_text() == "original"
+        await retry.finish()
     else:
         assert native.read_text() == "original"
         assert not snapshot.exists()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("parent", ["Client", "Emulator"])
+async def test_general_account_uses_subscribed_emulator(scheduler, tmp_path, parent):
+    from uuid import uuid4
+
+    from app.plugin.base.emulator import EmulatorControl
+    from app.plugin.base.game import DeviceHandle
+
+    _, scripts, _, sid = scheduler
+    script = scripts[sid]
+    account = next(iter(script.users.values()))
+    script.Script.ConfigPath = tmp_path / "config"
+    script.Game.Enabled = True
+    script.Game.Type = parent
+    await script.commit()
+    _, row, user = await create_runtime_tree(
+        script_id=str(sid), user_id=str(account.uid)
+    )
+    control = Mock(spec=EmulatorControl)
+    control.config = Mock(uid=uuid4())
+    device = DeviceHandle(control=control, ticket=Mock(), device_uid=uuid4())
+    worker = AutoProxy.AutoProxyTask(
+        GeneralExpander(row, script), user, account, device=device
+    )
+    await worker.prepare()
+    assert worker.game_manager.control is control
+    assert worker.game_manager.device_uid == str(device.device_uid)
+
+
+@pytest.mark.asyncio
+async def test_native_unsuccessful_run_keeps_progress(
+    scheduler, isolated_app_paths, tmp_path, monkeypatch
+):
+    _, scripts, _, sid = scheduler
+    script = scripts[sid]
+    user = next(iter(script.users.values()))
+    user.Info.Base = "native"
+    await user.commit()
+    live = tmp_path / "settings.ini"
+    live.write_text("original")
+    script.Script.ConfigPath = live
+    await script.commit()
+    _, row, account = await create_runtime_tree(
+        script_id=str(sid), user_id=str(user.uid)
+    )
+    expander = GeneralExpander(row, script)
+    await expander.prepare()
+    worker = expander.build_worker(account, user, device=None)
+
+    async def failed_attempt():
+        live.write_text("progress")
+        await account.set_state(status="异常")
+
+    monkeypatch.setattr(worker, "_run_attempts", failed_attempt)
+    monkeypatch.setattr("app.task.general.manager.Notify", AsyncMock())
+    await expander.spawn(worker)
+    await expander.finish()
+    assert account.status == "异常" and live.read_text() == "progress"
+
+
+def test_file_snapshot_survives_failed_refresh_and_manual_edit(tmp_path, monkeypatch):
+    from app.utils import io
+
+    live = tmp_path / "settings.ini"
+    snapshot = tmp_path / "Temp"
+    live.write_text("original")
+    io.commit_native_file_snapshot(snapshot, live, script_id="s")
+    live.write_text("injected")
+    io.mark_native_config_injected(snapshot, live, script_id="s")
+    with monkeypatch.context() as full:
+        full.setattr(io, "_replace_file", Mock(side_effect=OSError("disk full")))
+        with pytest.raises(OSError):
+            io.commit_native_file_snapshot(snapshot, live, script_id="s")
+    assert (snapshot / "config.temp").read_text() == "original"
+    live.write_text("manual edit")
+    assert (
+        io.recover_native_config(snapshot, live, expected_script_id="s", file_mode=True)
+        == "skipped"
+    )
+    assert live.read_text() == "manual edit"
+    assert (tmp_path / "Temp.unresolved" / "config.temp").read_text() == "original"

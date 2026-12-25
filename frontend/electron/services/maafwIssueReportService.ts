@@ -22,6 +22,7 @@ import {
   readJson,
   readReportHistory,
   resolveDataRoots,
+  writeIssueReportZip,
 } from './issueReportCore'
 
 const logger = getLogger('MFW问题包')
@@ -727,8 +728,7 @@ async function createIssueReport(
 
   const collectedCount = state.entries.filter(entry => entry.status !== 'skipped').length
   try {
-    fs.mkdirSync(path.dirname(zipPath), { recursive: true })
-    await zip.writeZipPromise(zipPath)
+    await writeIssueReportZip(zip, zipPath)
     logger.info(`${label} 问题包已导出: ${zipPath}`)
     return {
       success: true,

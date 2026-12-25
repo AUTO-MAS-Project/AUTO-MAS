@@ -33,6 +33,7 @@ import sys
 import sysconfig
 from contextlib import ExitStack, closing
 from unittest.mock import AsyncMock, patch
+from tests.support.windows_startup import isolated_windows_startup
 
 if os.getenv("T11_MANAGED_SITE"):
     # 受管 venv 只发现它自己的 site-packages；这里换成给定目录，不拼回宿主目录。
@@ -104,11 +105,12 @@ async def main(run):
     # 与 main.py 的正常退出一致：失败也照常停插件、把配置与注册表刷盘。
     from app.config import config_manager
 
-    try:
-        await run()
-    finally:
-        await Plugin.shutdown()
-        await config_manager.flush()
+    with isolated_windows_startup():
+        try:
+            await run()
+        finally:
+            await Plugin.shutdown()
+            await config_manager.flush()
 """
 
 # start_main 的子进程：服务器换成直接进入应用 lifespan，经 ASGI 读健康接口，不监听端口；
@@ -117,6 +119,7 @@ _MAIN = r"""
 import asyncio, json, os, sys, time
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
+from tests.support.windows_startup import isolated_windows_startup
 
 out, wait = Path(sys.argv[1]), float(sys.argv[2])
 progress = out.with_suffix(".progress.json")
@@ -180,7 +183,8 @@ async def serve(self, sockets=None):
 uvicorn.Server.serve = serve
 import main
 
-main.main()
+with isolated_windows_startup():
+    main.main()
 """
 
 

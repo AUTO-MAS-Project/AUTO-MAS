@@ -3,6 +3,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { afterEach, beforeEach, expect, it } from 'vite-plus/test'
+import { hasStartupOperation } from './startupOperation'
 import { installBlockMessage } from './installGuard'
 import { inspectInstalledRelease, consumeInstallFailure } from './installedRelease'
 import { activeManifest } from './operationHandoffService'
@@ -48,8 +49,6 @@ beforeEach(() => {
     'AUTO-MAS.exe',
     'resources/auto-mas-runtime.exe',
     'resources/preset/solver-input.json',
-    'resources/preset/startup_preflight/startup_preflight.exe',
-    'resources/preset/startup_preflight/_internal/python312.dll',
     'resources/preset/version-plugins.json',
   ]) {
     put(name, name)
@@ -89,20 +88,18 @@ it('Runtime 已自行更新但初始化未完成，重启仍能继续准备', as
   expect(await installBlockMessage(root, upgrade)).toBeNull()
 })
 
-it.each([
-  'startup_preflight/startup_preflight.exe',
-  'startup_preflight/_internal/python312.dll',
-  'version-plugins.json',
-  'solver-input.json',
-])('发行预置文件 %s 损坏或缺失时提示重装，不暴露磁盘路径', async name => {
-  const path = 'resources/preset/' + name
-  put(path, 'damaged')
-  expect(await installBlockMessage(root, upgrade)).toContain('安装文件缺失或损坏')
-  rmSync(join(root, path))
-  const message = await installBlockMessage(root, upgrade)
-  expect(message).toContain('安装文件缺失或损坏')
-  expect(message).not.toContain(root)
-})
+it.each(['version-plugins.json', 'solver-input.json'])(
+  '发行预置文件 %s 损坏或缺失时提示重装，不暴露磁盘路径',
+  async name => {
+    const path = 'resources/preset/' + name
+    put(path, 'damaged')
+    expect(await installBlockMessage(root, upgrade)).toContain('安装文件缺失或损坏')
+    rmSync(join(root, path))
+    const message = await installBlockMessage(root, upgrade)
+    expect(message).toContain('安装文件缺失或损坏')
+    expect(message).not.toContain(root)
+  }
+)
 
 it('只有匹配的待接管记录才阻止旧启动流程，Runtime 自更新不影响交接', async () => {
   pending()
@@ -169,4 +166,22 @@ it('只消费与现役版本、操作编号匹配的安装失败回执', async (
   expect(await consumeInstallFailure(root, target, id)).toBe(false)
   put('.auto-mas-install-manual.json', JSON.stringify({ ...note, operationId: null }))
   expect(await consumeInstallFailure(root, target)).toBe(true)
+})
+
+it('安装后启动失败仅由对应操作消费一次，独立于版本复核', async () => {
+  put(
+    '.auto-mas-install-' + id + '.json',
+    JSON.stringify({ operationId: id, stage: 'launch', success: false, reason: 'local' })
+  )
+  expect(await consumeInstallFailure(root, target)).toBe(false)
+  expect(await consumeInstallFailure(root, origin, id, target)).toBe(false)
+  expect(await consumeInstallFailure(root, target, id, target)).toBe('launch')
+  expect(await consumeInstallFailure(root, target, id)).toBe(false)
+})
+
+it('托管发行包缺标记仍进入接管校验，未打包开发目录保留原路径', () => {
+  const empty = join(root, 'unmarked')
+  mkdirSync(empty)
+  expect(hasStartupOperation(empty, true)).toBe(true)
+  expect(hasStartupOperation(empty, false)).toBe(false)
 })

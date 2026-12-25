@@ -56,6 +56,7 @@ def data_root() -> Path:
     from app.core import Config
     from app.execution_session.services import is_worker
 
+    # WorkerLaunchSpec.data_path 已限定为 data/<script_id>，宿主则持有 data。
     return Config.data_path.parent if is_worker() else Config.data_path
 
 

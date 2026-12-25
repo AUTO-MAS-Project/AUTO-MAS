@@ -32,6 +32,8 @@ BROWSER_ADAPTERS = (
     "bettergi_adapter",
     "whimbox_adapter",
     "okww_adapter",
+    "sra_adapter",
+    "m7a_adapter",
 )
 GAME_ADAPTERS = (
     "mumu_adapter",
@@ -217,4 +219,7 @@ async def main() -> None:
 
 
 if __name__ == "__main__":
-    asyncio.run(main())
+    from tests.support.windows_startup import isolated_windows_startup
+
+    with isolated_windows_startup():
+        asyncio.run(main())

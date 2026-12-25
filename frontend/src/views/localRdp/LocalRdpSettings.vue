@@ -121,7 +121,10 @@ const phaseStyle = {
   disconnecting: ['channelDisconnecting', 'warning'],
   error: ['channelError', 'error'],
 } as const
-const channelStyle = (channel: LocalRdpState['channels'][number]) => phaseStyle[channel.phase]
+const channelStyle = (channel: LocalRdpState['channels'][number]) =>
+  channel.previewState === 'unconfirmed'
+    ? ['detachUnconfirmed', 'warning']
+    : phaseStyle[channel.phase]
 
 function applyState(next: LocalRdpState) {
   if (disposed) return
@@ -316,7 +319,12 @@ async function toggleConnection(channel: LocalRdpState['channels'][number]) {
   if (action !== 'cancel' && acting.value.has(channel.id)) return
   acting.value.add(channel.id)
   try {
-    if (action === 'connect') {
+    if (action === 'retryDetach') {
+      if (channel.retryRequestId)
+        applyState(
+          await invoke('retryDetach', { id: channel.id, requestId: channel.retryRequestId })
+        )
+    } else if (action === 'connect') {
       applyState(await invoke('connect', { id: channel.id, resolution: resolution.value }))
     } else {
       applyState(await invoke('disconnect', { id: channel.id }))
@@ -333,7 +341,15 @@ async function channelAction(
   action: 'show' | 'logoff'
 ) {
   const invoke = window.electronAPI?.localRdp
-  if (!invoke || channel.phase !== 'connected' || acting.value.has(channel.id)) return
+  const canRetryLogoff =
+    action === 'logoff' && channel.phase === 'disconnecting' && channel.canRetryLogoff === true
+  if (
+    !invoke ||
+    channel.previewState === 'unconfirmed' ||
+    (channel.phase !== 'connected' && !canRetryLogoff) ||
+    acting.value.has(channel.id)
+  )
+    return
   acting.value.add(channel.id)
   try {
     applyState(await invoke(action, { id: channel.id }))

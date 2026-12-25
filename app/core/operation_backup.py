@@ -66,11 +66,7 @@ def _backup_progress(status: int, remaining: int, total: int) -> None:
         raise sqlite3.OperationalError("Database still locked after drain")
 
 
-def publish_backup(root: Path, operation_id: str) -> dict:
-    relative = archive_name(operation_id)
-    final = root / relative
-    check_location(final)
-    final.parent.mkdir(exist_ok=True)
+def checkpoint_databases(root: Path) -> None:
     for name in sorted(DATABASES):
         source_path = root / name
         wal = source_path.with_name(source_path.name + "-wal")
@@ -90,6 +86,14 @@ def publish_backup(root: Path, operation_id: str) -> dict:
                     raise sqlite3.OperationalError(
                         "Database checkpoint still busy after drain"
                     )
+
+
+def publish_backup(root: Path, operation_id: str) -> dict:
+    relative = archive_name(operation_id)
+    final = root / relative
+    check_location(final)
+    final.parent.mkdir(exist_ok=True)
+    checkpoint_databases(root)
     before = inventory(root)
     with (
         tempfile.TemporaryDirectory(dir=final.parent) as scratch,

@@ -756,3 +756,28 @@ async def test_general_legacy_accounts_migrate_without_changing_ids(tmp_path):
     assert row["custom_webhooks"]["data"][hook]["Info"]["Name"] == "旧通知"
     with pytest.raises(ValueError, match="UserData"):
         GeneralConfig.normalize_payload({**legacy, "users": {}})
+
+
+@pytest.mark.asyncio
+async def test_general_status_survives_reload(tmp_path, monkeypatch):
+    from app.core import Config
+    from app.models.config import GeneralUserConfig
+
+    path = tmp_path / "scripts.yaml"
+    scripts = ConfigCollection.build([GeneralConfig], file=path)
+    await scripts.activate()
+    sid = scripts.add(GeneralConfig)
+    await scripts.commit()
+    uid = scripts[sid].users.add(GeneralUserConfig, payload={"Info": {"Status": True}})
+    await scripts[sid].users.commit()
+    for enabled in (False, True):
+        monkeypatch.setattr(Config, "ScriptConfig", scripts)
+        assert await Config.update_user(
+            str(sid), str(uid), {"Info": {"Status": enabled}}
+        )
+        await config_manager.flush()
+        scripts = ConfigCollection.build([GeneralConfig], file=path)
+        await scripts.activate()
+        user = scripts[sid].users[uid]
+        assert user.Info.Status is enabled
+        assert user.info.enabled is enabled

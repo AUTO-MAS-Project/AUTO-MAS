@@ -108,10 +108,18 @@ async def test_bootstrap_core_with_separate_source_and_user_directories(
         ("okww_adapter", "0.1.0", "0.1.2"),
     ],
 )
-async def test_old_adapter_cannot_load_or_enable_without_existing_managed_configs(
+async def test_declared_adapter_minimum_blocks_load_and_enable_without_configs(
     plugin_name, version, minimum, monkeypatch
 ):
-    from app.plugin.runtime import loader
+    from app.plugin.runtime import loader, version_plugins
+
+    # 只模拟声明了迁移下限的宿主，不依赖当前版本是否仍处于迁移期。
+    project = f'[tool.auto-mas.config-signal-minimums]\n{plugin_name} = "{minimum}"\n'
+    monkeypatch.setattr(
+        version_plugins,
+        "_active_minimums",
+        lambda: version_plugins.config_signal_minimums(project),
+    )
 
     def unexpected_load(_record):
         pytest.fail("旧插件在版本检查前被导入")
@@ -461,7 +469,7 @@ async def test_game_reload_preserves_device_identity_and_rebinds_signals(monkeyp
 async def test_uninstall_retains_failed_package_for_retry(
     isolated_app_paths, monkeypatch, source_state
 ):
-    """已安装插件即使缺失或导入失败也能卸载，包删除失败时保留配置和登记供再次操作。"""
+    """缺包仅允许手动补装。已有包卸载失败时保留配置和登记供重试。"""
     from types import SimpleNamespace
 
     from app.core import plugin
@@ -524,6 +532,16 @@ async def test_uninstall_retains_failed_package_for_retry(
 
     monkeypatch.setattr(ops, "ensure", lambda: "uv")
     monkeypatch.setattr(ops.ProcessRunner, "run_process", execute)
+    if source_state == "missing":
+        for action in (manager.enable, manager.reload, manager.unload):
+            with pytest.raises(PluginError, match="手动补装"):
+                await action(record)
+        with pytest.raises(PluginError, match="手动补装"):
+            await record.on_uninstall()
+        assert not attempts
+        assert registry[uid] is record
+        assert settings.read_text(encoding="utf-8") == "saved: value\n"
+        return
     with pytest.raises(PluginError, match="uv"):
         await record.on_uninstall()
     assert registry[uid] is record

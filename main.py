@@ -325,6 +325,13 @@ def main():
     startup_mark("后端/环境与权限检查完成")
     with startup_stage("后端/临时目录"):
         configure_temporary_directory(Path.cwd())
+        from app.utils.common.temp_cleanup import (
+            start_pyinstaller_temp_cleanup,
+        )
+
+        # 占用判定依赖 Windows 的目录改名语义，其他平台不启用
+        if sys.platform == "win32":
+            start_pyinstaller_temp_cleanup(Path(tempfile.gettempdir()))
         from app.core.operation_restore import managed_startup
 
     with startup_stage("后端/配置组件导入与构造"):
@@ -708,6 +715,9 @@ def main():
                 )
             if session_error is not None:
                 raise session_error
+            from app.core.plugin.batch_lifecycle import finalize_batch
+
+            await asyncio.to_thread(finalize_batch, Config.work_path)
             logger.info("AUTO-MAS 后端服务清理完成")
 
         from app.core import ShutdownCoordinator
@@ -879,7 +889,10 @@ def main():
             app,
             host=(
                 "127.0.0.1"
-                if remote_web_enabled or (supervised and sys.platform == "darwin")
+                if remote_web_enabled
+                or (
+                    sys.platform == "darwin" and (supervised or development_environment)
+                )
                 else "0.0.0.0"
             ),
             port=http_port,

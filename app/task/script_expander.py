@@ -21,7 +21,7 @@ from app.execution_session.admission import (
 )
 from app.execution_session.errors import SessionCleanupUnconfirmed
 from app.models.config import ScriptEntry
-from app.models.schema import WSTaskCompletedData, WSTaskNoticeData
+from app.models.schema import WSTaskCompletedData, WSTaskNoticeData, scheduler_tree
 from app.models.script_access import script_users
 from app.models.task import (
     TaskItem,
@@ -39,13 +39,15 @@ from app.task.lifecycle import TaskBase
 from app.task.script_update import ScriptRecoverySession
 from app.utils import get_logger
 from app.utils.common.fluxdown_cli import FluxdownCancelUnconfirmed
+from app.utils.common.power import task_idle_hold
 from app.utils.contracts.power import PowerSignal
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterator
+    from collections.abc import Iterator
 
     from app.core.notify.coordinator import TaskReportCoordinator
     from app.core.task_manager import _TaskManager
+    from app.execution_session.manager import SessionWorkPlan
     from app.models.config import ScriptConfigType
     from app.task.user_expander import UserExpander
     from app.utils.common.process.scope import TaskProcessScope
@@ -75,7 +77,7 @@ class ScriptExpander(TaskBase):
         self._recovery = ScriptRecoverySession(info)
         self.report_coordinator: TaskReportCoordinator | None = None
         self._queue_accounts_unavailable = False
-        self._release_session_work: Callable[[], None] | None = None
+        self._release_session_work: SessionWorkPlan | None = None
         from app.task.prefetch import PrefetchSession
 
         self._prefetch = PrefetchSession(info)
@@ -97,6 +99,13 @@ class ScriptExpander(TaskBase):
         if self._release_session_work is not None:
             self._release_session_work()
             self._release_session_work = None
+
+    async def run(self) -> None:
+        if self.task_info.info.mode == TaskMode.AUTO_PROXY:
+            with task_idle_hold():
+                await super().run()
+        else:
+            await super().run()
 
     async def stop(self) -> None:
         """先确认插件更新停写及原生配置保存，再取消任务并等待级联收尾。"""
@@ -256,6 +265,15 @@ class ScriptExpander(TaskBase):
         # 插件路径从解析执行对象起、到进入 L3 为止都还没有账号开始；这段失败按托管级检查失败处理。
         pre_dispatch_failed = False
         resource_preparation_failed = False
+        pending_plan = self._release_session_work
+        target = script.info.execution_session
+
+        def leave_pending() -> None:
+            nonlocal pending_plan
+            if pending_plan is not None:
+                pending_plan.dequeue(target)
+                pending_plan = None
+
         lease = None
         try:
             candidate: ScriptConfigType | None = Config.ScriptConfig.get(
@@ -276,7 +294,6 @@ class ScriptExpander(TaskBase):
                 mode=self.task_info.mode,
             ):
                 # 插件接入位置：真实解析器在托管锁内接收当前配置，提供 L3 与模式能力。
-                target = script.info.execution_session
                 if target.kind != "main":
                     pre_dispatch_failed = True
                     if (
@@ -288,7 +305,16 @@ class ScriptExpander(TaskBase):
                     if reason := await query_task_reason(entry, target):
                         raise ValueError(reason_message(reason))
                     # 会话登录可能需人工确认，等待期间不持托管 X 锁。
-                    lease = await sessions.acquire_session_lease(target)
+                    try:
+                        lease = await sessions.acquire_session_lease(
+                            target,
+                            task_name=script.info.name,
+                            on_task_reserved=leave_pending,
+                        )
+                    except SessionCleanupUnconfirmed as error:
+                        raise ValueError(
+                            f"执行会话的上一次收尾未确认（{error}），未派发任务。请检查会话状态后重试。"
+                        ) from error
                 if self.dispatcher.plugin_expander is None:
                     raise RuntimeError("宿主尚未绑定专项执行工厂")
                 last_wait_message = None
@@ -431,6 +457,8 @@ class ScriptExpander(TaskBase):
                     try:
                         if lease is not None:
                             lease.release()
+                        # 预检失败也离开等待；取得占用后失败不再减少后续同目标项。
+                        leave_pending()
                     finally:
                         config_scope.close()
             self._plugin = None
@@ -607,7 +635,7 @@ class ScriptExpander(TaskBase):
                     "result": info.info.result,
                     "outcome": info.status,
                     "error": str(self.error) if self.error else None,
-                    "task": info.get_update(),
+                    "task": scheduler_tree(info, info.get_update()),
                 }
             ),
         )

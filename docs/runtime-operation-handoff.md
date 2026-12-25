@@ -96,7 +96,7 @@
 | `processHandoff` | `object` | `{ changeGateOwnerId, owner: { pid, startedAt, executable }, oldBackend: { pid, startedAt, exitReason ("normal"\|"restart"\|"update_restart"), timedResumeFrom, exitedAt } \| null }` |
 | `failureEvidence` | `object` | `{ outcome, failedStage, code, retryable, persistAsActiveNeedsRepair?, evidencePath, t02CatalogStatus?, t02YanksStatus?, t02QueryCommand?, t02QueryStatus?, sourceAttempts[], missingPackages[], conflicts[], revokedPackages[], excludedVersions, recoveryResult, swapState?, dataRestored?, backup? }` |
 
-`failureEvidence.choices` 存放本轮可选卸载项。`previousParked` 表示原环境隔离在同编号 previous 目录，现役环境尚未发布。修复时 `replacedRevoked` 标记此次替换涉及撤包，`retainedOperations` 仅列出应在成功后清理的前序编号。历史恢复用 `restoreBackupID` 与 `restoreBackupSHA256` 绑定已确认的归档，恢复后重新核验安装和数据版本。
+`failureEvidence.choices` 记录本轮插件及可选范围。在线批次可按授权正式卸载，启动修复只允许临时移出可选包。`previousParked` 表示原环境隔离在同编号 previous 目录，现役环境尚未发布。修复时 `replacedRevoked` 标记此次替换涉及撤包，`retainedOperations` 仅列出应在成功后清理的前序编号。历史恢复用 `restoreBackupID` 与 `restoreBackupSHA256` 绑定已确认的归档，恢复后重新核验安装和数据版本。
 
 - **侧车分离不变量**：`native.uv.lock` 逐字节保留 `uv` 原始输出；`target`、`baseline`、`candidate` 与 `preservedPrevious` 均记录在 `active.json` 侧车，绝不写入锁文件。
 - **哈希格式**：`lock.sha256` 用裸 64 位小写 hex；其余摘要字段（`baseline.*Digest`、`candidate.*`、`backup.archiveSha256`）用 `"sha256:<64位小写hex>"`。
@@ -138,7 +138,7 @@
 ### 3.2 能力声明位置与降级原则
 
 - **声明位置**：Runtime 沿用协议 v1 的 `hello.capabilities` / `version` 特性列表；Python 沿用静态文件 `res/runtime-capabilities.json`（启动前/无后端阶段可读）与运行时 `/api/core/health`；Electron 依据双方声明决定可用路径。具体 capability 键名由 T06–T15 按实际落地逐步登记，协议版本保持 `1`。
-- **缺失能力处理**：缺少核心交接/联合求解/换入能力时**失败关闭**（保留现网环境并引导升级）；若旧版 Python 尚不支持在线停接单或在线备份，可显式退回**停稳态路径**（优雅停机后由 Runtime 执行停稳备份），并向用户明示不保证定时任务无缝续跑。
+- **缺失能力处理**：缺少本次操作所需的求解、交接或换入能力时，保留现有环境并提示升级。在线插件批次还需旧后端支持暂停接单、备份和逐项执行，Runtime 支持 `operation.lifecycle.v1`。缺少任一必需能力时阻止应用，禁止跳过旧实例的生命周期直接换包。
 
 ### 3.3 对接已合入 T03（`#2438` / PR `#2459`）
 
@@ -168,7 +168,8 @@ T02（`python -m app.plugin.release_query`）提供 `catalog`、`yanks` 及并�
 - **T02 → T06 → T07 核验分工**：T02 交付清单与撤包排除项；T06 汇总求解输入；T07（Runtime）在 `uv` 联合求解完成后，直接核验候选锁 `native.uv.lock` 实际选中 wheel 的发行源、文件名、SHA-256 与精确 `auto-mas-core==<SDK>` 依赖。
 - **退出码严格分离（`sourceAttempts[].tool`）**：
   - `tool = "t02_cli"`：按 `release_query.py` 实码，仅 `t02JsonStatus == "ok"` 退 `0`，`yanked`/`missing`/`incomplete` 均退 `1`，调用方按 `t02JsonStatus` 分支。
-  - `tool = "uv"`（固定 `uv 0.12.3`）：`0` 表示成功；**已由求解诊断证明无解（且全部源 `queryIncomplete == false`）时退出码应为 `1`（`Failure`），但绝不得只看到 `1` 就反推无解**——`uv` 读取发行物或元数据失败同样退 `1`，须标 `queryIncomplete = true` 并归类为 `query_incomplete`（对照 `cases.uvExitOneArtifactReadFailed`）；`2`（`Error`）表示工具错误，同样禁判无解。
+  - `tool = "uv"`（固定 `uv 0.12.3`）：`0` 表示成功；**单源已由求解诊断证明无解且该源 `queryIncomplete == false`时退出码应为 `1`（`Failure`），但绝不得只看到 `1` 就反推无解**——`uv` 读取发行物或元数据失败同样退 `1`，该源须标 `queryIncomplete = true`（对照 `cases.uvExitOneArtifactReadFailed`）；`2`（`Error`）表示工具错误，同样禁判无解。
+  - 多来源求解以通过校验的锁为先。未获得有效锁时，有完整的无解诊断即返回 `unsolvable`。优先使用本次 PyPI 官方索引的完整诊断，否则只综合本次其他完整诊断，忽略未查清的来源。没有任何完整诊断时才返回 `query_incomplete`。不改变清单、撤包核验和连带移除授权要求。
 - **运行中预检失败与启动期 `needs_repair` 边界**：运行中发起的升级预检或在线插件求解失败（`unsolvable` / `query_incomplete`）在界面展示原因后应归档或移除 `active.json`（`persistAsActiveNeedsRepair = false`），用户继续使用当前应用，**不阻塞下次启动**；仅启动接管或恢复受阻时保留 `status = "needs_repair"` 活跃记录。
 
 ---
@@ -182,10 +183,12 @@ T02（`python -m app.plugin.release_query`）提供 `catalog`、`yanks` 及并�
 
 ### 4.2 路径 A：在线插件批次（`online-batch-success.json`）
 
+> **在线生命周期（`operation.lifecycle.v1`）** 参见[逐项操作与整批恢复](plugin/environment-changes.md#在线插件批次)。以下记录描述现有 v1 交接。旧实例执行卸载或重载前须固定原始回滚备份，停稳核验另用执行后清单，不能以 `rebacked_up` 覆盖执行前数据。逐项回执单独保存，宿主和 Runtime 的恢复范围仅限 `config/`、`data/`、`history/`。其余资源由插件通过生命周期回调管理。
+
 - **备份执行者**：`backup.executor = "python_online"`（仍在运行的旧后端在排空后刷盘并备份 `config/`、`data/`、`history/`）。
-- **关键双时点**：**`backup.completedAt` (`2026-12-07T02:01:10Z`) `<` `oldBackend.exitedAt` (`2026-12-07T02:01:14Z`)**；停稳后 Runtime 核对确认备份有效（`verifiedAtStop = "reused"`，失效时才在停稳态重备为 `"rebacked_up"`）。
-- **普通在线批次失败** Runtime 停止失败实例并确认退出。确认原环境未命中已知撤包后，成套换回旧插件环境与换入前同一时点的 `config/`、`data/`、`history/` 备份。Electron 收到 `dataRestored=true` 后按还原后的注册表复查撤包，通过后才启动旧后端并重新验证业务就绪。恢复失败或无法确认旧版本可用时进入无后端修复页。
-- **同 SDK 热更失败** 由 Runtime 在停稳时换回匹配的源码和环境并还原同批数据。Electron 记录失败提交，收到 `dataRestored=true` 后复查撤包，确认旧版本可用后启动旧后端。
+- **关键双时点**：**`backup.completedAt` (`2026-12-07T02:01:10Z`) `<` `oldBackend.exitedAt` (`2026-12-07T02:01:14Z`)**；停稳后 Runtime 核对确认备份有效（`verifiedAtStop = "reused"`，只有未执行生命周期变更且没有受保护外部资源的旧流程才可停稳重备为 `"rebacked_up"`）。
+- **普通在线批次失败** Runtime 停止失败实例并确认退出。Electron 确认拟恢复的旧包撤包查询完整且安全后，由 Runtime 保留或换回旧环境，恢复拆卸前同批 `config/`、`data/`、`history/` 备份。Electron 收到 `dataRestored=true` 后按还原后的注册表复查撤包，通过后才启动旧后端并重新验证业务就绪。恢复失败或无法确认旧版本可用时进入无后端修复页。
+- **同 SDK 热更失败** Electron 记录并跳过失败提交。确认停稳且旧包安全后，由 Runtime 换回匹配的源码和环境并还原同批数据。Electron 收到 `dataRestored=true` 后复查撤包，确认旧版本可用后启动旧后端。
 
 ### 4.3 路径 B：启动接管 / 整包升级（`startup-handoff-success.json`）
 
@@ -194,8 +197,8 @@ T02（`python -m app.plugin.release_query`）提供 `catalog`、`yanks` 及并�
 - **整包升级失败恢复与数据读取顺序（严格对齐 `#2435` 流程图 1 与故障处置表）**：
   1. Runtime 停止启动失败的新后端实例并确认进程退出；
   2. 保留新版主程序与新 SDK（严禁降级主程序）；
-  3. 若配置迁移已写入业务数据，在打开无后端修复页之前由 **Runtime** 在停稳态校验并解压同批归档（纯 Go 解压覆盖，不内嵌 SQLite 引擎）还原 `config/`、`data/`、`history/` 三个数据目录；
-  4. 打开无后端修复页，按新 SDK 重新求解兼容插件组合或供用户选择卸载/导出日志。
+  3. 在打开无后端修复页之前由 **Runtime** 在停稳态校验并解压同批归档（纯 Go 解压覆盖，不内嵌 SQLite 引擎）还原 `config/`、`data/`、`history/` 三个数据目录；
+  4. 打开无后端修复页，按新 SDK 重新求解兼容插件组合或供用户临时移出可选插件或导出日志。
 
 ---
 
@@ -203,11 +206,11 @@ T02（`python -m app.plugin.release_query`）提供 `catalog`、`yanks` 及并�
 
 - Electron 以独立的 `operation lease` 子进程持有同根 `operation.lock`。收到 `state.details.locked=true` 才可接管，关闭标准输入或进程退出即释放。磁盘文件存在本身不能说明锁被持有。
 - 首装与跨版本接管查询预置和补装清单，同版暖启动只复查撤包和实际基线。换入前重解，在线批次按原批次锁接管。确认页展示包差异及数据影响，输入、基线与锁未变时复核候选，暂存路径不参与语义指纹。正式准备时仍强制校验源码提交与 SDK。同 SDK 热更没有新增契约拦截。
-- 查询、求解和备份等可重试失败保留候选。用户退出启动时，`discard-candidate` 只清理换入前同编号候选，包含在线批次。正常退出保留待接管热更。换入中断时先核对现场，通常只续做原方案。若新旧环境均已撤包，Runtime 隔离两者并返回 `previousParked=true`、`nextStage=preparing`，允许无后端修复页选择卸载和重新求解。
-- 撤包优先于普通回退。整包升级或替换撤包失败时保留现役，由 Runtime 在停稳后按同编号备份核对三目录。仅确认内容变化时还原，校验失败转修复。返回 `retained_current` 或 `retained_new_sdk_restored_data` 及 `dataRestored`。仅业务成功的 `completed/ready` 操作可清理承接的旧副本。
+- 查询、求解和备份等可重试失败保留候选。用户退出启动时，`discard-candidate` 只清理换入前同编号候选，包含在线批次。正常退出保留待接管热更。换入中断时先核对现场，通常只续做原方案。若新旧环境均已撤包，Runtime 隔离两者并返回 `previousParked=true`、`nextStage=preparing`，允许在无后端修复页临时移出可选包后重新求解。
+- 撤包优先于普通回退。整包升级、命中撤包或旧包撤回状态未查明时，禁止换回旧包。进入[保留现有环境的恢复分支](https://github.com/AUTO-MAS-Project/AUTO-MAS-Runtime/blob/616ddd1c4e21bde693a6e585ab436bf12dfefaf6/internal/handoff/repair.go#L20-L41)后，Runtime 校验同批归档并完整还原三个目录，校验失败转入修复。返回 `retained_current` 或 `retained_new_sdk_restored_data` 及 `dataRestored`。仅业务成功的 `completed/ready` 操作可清理承接的旧副本。
 - 无旧环境的启动失败可用 latest-backup 按完成时间从新到旧查询首个校验通过的归档，用户指定该编号后 restore-backup 在停稳状态重新校验并恢复。业务就绪后先写成功版本和完成记录，等待 settle 返回或保留重试记录，再放行业务。强制停止或终态缺失不证明正常退出。安装器等旧进程退出后复读安装版本，版本检查失败写独立回执，成功安装清理同编号回执。桌面端成功启动后消费匹配当前版本和操作编号或手工安装的失败回执并提示用户。
 - 暖启动的 `operation baseline-digest` 可先发 `workspace.check` 状态事件，`details.workspace` 与本地源码检查结果一致。收到后可并行查询撤包，仍须等待完整摘要成功。旧 Runtime 未提供该事件时单独执行 `workspace check`。
-- 换入失败后按实际保留、隔离或还原的环境读取 T06 本地插件快照，更新修复页插件及版本。只回显仍可选的已确认卸载项，重新预检提交完整选择，空数组表示清空。换入现场未核清时只允许重试原方案。退出修复与关闭窗口均等待启动清理。
+- 换入失败后按实际保留、隔离或还原的环境读取 T06 本地插件快照，更新修复页插件及版本。只回显仍可选的已确认临时移出项，重新预检提交完整选择，空数组表示清空。换入现场未核清时只允许重试原方案。退出修复与关闭窗口均等待启动清理。
 - `candidate solve` 和 `candidate prepare` 持有暂存锁，按目标版本准备 Python。带 `item` 的下载事件提供字节进度，求解的逐源尝试计数不作为字节展示。内置索引按 C17 暂存根声明、`core/pyproject.toml` 和改写后的锁副本，原生锁及其证据保持不变。求解缓存按索引地址隔离，项目和虚拟环境仍按次清理。
 - 在线批次只有锁时，`candidate verify --lock-only` 复核输入、证据与原生锁，返回 `lockVerified` 与 `wheels`，不声明环境已验证。先查锁定插件撤包，再准备候选和备份。
 - `operation swap` 可随核验结果返回现役口径的 `environmentDigest`。业务就绪后将操作号和成功环境一起原子写入前端配置。若写入后仍处于 `verifying_boot`，核对相同操作、版本及源码后续做结案。
@@ -250,7 +253,7 @@ T02（`python -m app.plugin.release_query`）提供 `catalog`、`yanks` 及并�
 | `handoff_pending` | `preparing` | 核实实际安装和原始区间，重解后仅复用匹配同一锁且核验通过的材料 |
 | `swapping` | `preparing` / `swapping` / `verifying_boot` | 核对环境、源码、同批备份和排除项。未移动可重算，部分移动仅续做原方案，已完成则核实发布状态 |
 | `verifying_boot` | `rolling_back` / 修复重检 | 无旧环境时保留诊断，可确认还原历史备份。有旧环境时按撤包、整包、普通恢复分流 |
-| `rolling_back` | `rolling_back` / 新修复操作 | 普通恢复成套回退。撤包替换或整包保留现役，按写入证据恢复数据，保留原副本至业务就绪 |
+| `rolling_back` | `rolling_back` / 新修复操作 | 普通恢复成套回退。撤包替换或整包保留现役，完整恢复同批三个数据目录，保留原副本至业务就绪 |
 | `completed` | 清理归档 | 幂等完成 `preservedPrevious`/候选清理并将 `active.json` 归档至 `history/` |
 
 ---

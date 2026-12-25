@@ -36,6 +36,7 @@ import {
 import * as fs from 'fs'
 import * as path from 'path'
 import { getAppRoot } from './services/environmentService'
+import type { DesktopSessionQuitPolicy } from './services/desktopSessionProtocol'
 import {
   registerInitializationHandlers,
   getBackendService,
@@ -96,6 +97,7 @@ import { promptLowPageZoom } from './services/pageZoomPrompt'
 import { patchConfigFile } from './utils/configFile'
 
 import { getLogger, initializeLogger } from './services/logger'
+import { checkGeneralLocalLogFile } from './services/generalLocalLogFile'
 import { readLogContent, readLogIncrement } from './services/logFileReader'
 import {
   findCurrentIssueReportScript,
@@ -311,6 +313,7 @@ let closeTelemetryKind: 'user' | 'backend' = 'user'
 let quitRequestInFlight = false
 let quitConfirmationPending = false
 let quitPreviewConsent = false
+let quitSessionPolicy: DesktopSessionQuitPolicy = 'default'
 let quitBackendFlight: Promise<void> | null = null
 let quitBackendStopped = false
 let relaunchAfterQuit = false
@@ -650,6 +653,7 @@ function cancelQuitRequest(token?: number): void {
   activeQuitPreparation = null
   quitConfirmationPending = false
   quitPreviewConsent = false
+  quitSessionPolicy = 'default'
   quitPreparationExpired = false
   quitRequestInFlight = false
   relaunchAfterQuit = false
@@ -690,7 +694,8 @@ function stopOwnedBackendForQuit(automatic?: OwnedAutomaticApplicationExit): Pro
   if (getBackendOwnership() !== 'owned' || quitBackendStopped) return Promise.resolve()
   if (quitBackendFlight) return quitBackendFlight
   const reason = automatic?.receipt.reason ?? (relaunchAfterQuit ? 'restart' : 'normal')
-  quitBackendFlight = stopDesktopStartup(true, reason, automatic)
+  const sessionPolicy: DesktopSessionQuitPolicy = automatic ? 'default' : quitSessionPolicy
+  quitBackendFlight = stopDesktopStartup(true, reason, automatic, false, sessionPolicy)
     .then(() => {
       if (automatic) {
         relaunchAfterQuit = reason === 'restart'
@@ -762,6 +767,7 @@ async function forceQuitAfterRendererTimeout(reason: string): Promise<void> {
     quitRequestInFlight = retryableState.quitRequestInFlight
     relaunchAfterQuit = retryableState.relaunchAfterQuit
     quitPreviewConsent = false
+    quitSessionPolicy = 'default'
     cancelScheduledWakeupQuit()
     if (mainWindow && !mainWindow.isDestroyed()) {
       showMainWindow()
@@ -832,11 +838,12 @@ function requestRendererClose(
   if (!checkedSession && offerProvenLocalWindowExit()) return
   if (desktopSession && !checkedSession) {
     quitRequestInFlight = true
-    void desktopSession.confirmAppQuit().then(confirmed => {
+    void desktopSession.confirmAppQuit().then(consent => {
       if (quitBackendFlight || quitBackendStopped || coordinatedQuit || forceQuitInProgress) return
       quitRequestInFlight = false
-      if (confirmed) {
+      if (consent.proceed) {
         quitPreviewConsent = true
+        quitSessionPolicy = consent.sessionPolicy
         requestRendererClose(reason, confirmRunningTasks, true)
       } else {
         cancelQuitRequest()
@@ -1946,7 +1953,11 @@ ipcMain.handle('app-prepare-quit', async event => {
   clearQuitFallback()
   await localRdp?.waitForSystemOperations()
   if (coordinatedQuit || forceQuitInProgress || quitBackendFlight) return null
-  if (!quitPreviewConsent && desktopSession && !(await desktopSession.confirmAppQuit())) return null
+  if (!quitPreviewConsent && desktopSession) {
+    const consent = await desktopSession.confirmAppQuit()
+    if (!consent.proceed) return null
+    quitSessionPolicy = consent.sessionPolicy
+  }
   if (coordinatedQuit || forceQuitInProgress || quitBackendFlight) return null
   quitPreviewConsent = true
   observeScheduledWakeupQuit({ automatic: false })
@@ -2035,6 +2046,12 @@ ipcMain.handle('select-file', async (_event, filters = [], options = {}) => {
     filters: filters.length > 0 ? filters : [{ name: '所有文件', extensions: ['*'] }],
   })
   return result.canceled ? [] : result.filePaths
+})
+
+// 仅主应用的通用日志选择器查询，不向渲染层暴露环境变量或文件系统内容。
+ipcMain.handle('check-general-local-log-file', (event, target: unknown) => {
+  if (!isApplicationWindowSender(event, mainWindow, { allowDevelopment: true })) return null
+  return checkGeneralLocalLogFile(target)
 })
 
 // 保存文本内容到用户选择的位置（用于导出下载日志等小体积文本）
@@ -2481,6 +2498,10 @@ app.whenReady().then(async () => {
   startAnalytics()
   setupStartupHardware(startupProbeConfig, () => analyticsService.getContext())
   if (getBackendOwnership() === 'owned') {
+    getBackendService().setPreviewOwnerExitObserver(() => {
+      desktopSession?.backendExited()
+      localRdp?.backendExited()
+    })
     getBackendService().setAutomaticExitObserver(finishAutomaticApplicationExit)
   }
   void startDesktopStartup(

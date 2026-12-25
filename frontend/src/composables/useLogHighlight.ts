@@ -1,4 +1,4 @@
-import { computed, ref, type Ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { useTheme } from './useTheme'
 
 const logger = window.electronAPI.getLogger('日志高亮')
@@ -70,12 +70,6 @@ export interface LogHighlightStyles {
 interface LogEditorConfig {
   fontSize: number
   lineHeight: number
-}
-
-interface LogEditorThemeOptions {
-  name: string
-  isDark: Readonly<Ref<boolean>>
-  colors: Readonly<Ref<Record<string, string>>>
 }
 
 // 默认浅色主题颜色
@@ -277,16 +271,28 @@ const saveEditorConfig = () => {
 // 初始化加载
 loadConfig()
 
-export function useLogHighlight(themeOptions?: LogEditorThemeOptions) {
-  const { isDark: appIsDark } = useTheme()
-  const isDark = themeOptions?.isDark ?? appIsDark
-  const themeName = themeOptions?.name ?? 'log'
+export function useLogHighlight() {
+  const { isDark, activeAppearance } = useTheme()
+
+  // Monaco 只接受十六进制颜色。跟随外观时由所在的页面或弹窗提供底色，行号栏也要透出同一层。
+  const editorColors = computed(() => {
+    const tokens = activeAppearance.value?.tokens
+    const foreground = tokens?.colorText ?? (isDark.value ? '#d4d4d4' : '#333333')
+    return {
+      'editor.background': '#00000000',
+      'editorGutter.background': '#00000000',
+      'editor.foreground': foreground,
+      'editorLineNumber.foreground':
+        tokens?.colorTextSecondary ?? (isDark.value ? '#aaaaaa' : '#666666'),
+      'editorLineNumber.activeForeground': foreground,
+    }
+  })
 
   // 当前使用的颜色（根据主题）
   const currentColors = computed(() => (isDark.value ? darkColors.value : lightColors.value))
 
   // 计算当前使用的主题名称
-  const editorTheme = computed(() => `${themeName}-${isDark.value ? 'dark' : 'light'}`)
+  const editorTheme = computed(() => (isDark.value ? 'log-dark' : 'log-light'))
 
   // 生成字体样式字符串
   const getFontStyle = (isBold: boolean, isUnderline: boolean = false) => {
@@ -296,9 +302,12 @@ export function useLogHighlight(themeOptions?: LogEditorThemeOptions) {
     return parts.length > 0 ? parts.join(' ') : undefined
   }
 
+  let editorApi: typeof import('monaco-editor') | undefined
+
   // 注册日志语言和主题
   const registerLogLanguage = (monaco: any) => {
     if (!monaco) return
+    editorApi = monaco
 
     try {
       // 检查语言是否已注册
@@ -405,7 +414,7 @@ export function useLogHighlight(themeOptions?: LogEditorThemeOptions) {
       const s = styles.value
 
       // 每次都重新定义主题（以应用最新的颜色配置）
-      monaco.editor.defineTheme(`${themeName}-light`, {
+      monaco.editor.defineTheme('log-light', {
         base: 'vs',
         inherit: true,
         rules: [
@@ -462,10 +471,10 @@ export function useLogHighlight(themeOptions?: LogEditorThemeOptions) {
           { token: 'variable', foreground: lightColors.value.variable },
           { token: 'operator', foreground: lightColors.value.operator },
         ],
-        colors: themeOptions?.colors.value ?? {},
+        colors: editorColors.value,
       })
 
-      monaco.editor.defineTheme(`${themeName}-dark`, {
+      monaco.editor.defineTheme('log-dark', {
         base: 'vs-dark',
         inherit: true,
         rules: [
@@ -522,12 +531,17 @@ export function useLogHighlight(themeOptions?: LogEditorThemeOptions) {
           { token: 'variable', foreground: darkColors.value.variable },
           { token: 'operator', foreground: darkColors.value.operator },
         ],
-        colors: themeOptions?.colors.value ?? {},
+        colors: editorColors.value,
       })
     } catch (error) {
       logger.error(`Failed to register log language: ${String(error)}`)
     }
   }
+
+  // 同为浅色或深色的外观之间切换时，主题名不变，仍需刷新已挂载的编辑器。
+  watch([editorColors, lightColors, darkColors, styles], () => {
+    if (editorApi) registerLogLanguage(editorApi)
+  })
 
   // 更新浅色主题颜色
   const setLightColors = (colors: Partial<LogHighlightColors>) => {

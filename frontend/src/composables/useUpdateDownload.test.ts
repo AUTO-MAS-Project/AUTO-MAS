@@ -160,7 +160,7 @@ it('关闭失败窗口取消同一次升级重算，丢弃晚到的结果', asyn
     finish = resolve
   })
   boundary.recalculate.mockReturnValueOnce(result)
-  const recalculating = flow.previewUninstalls()
+  const recalculating = flow.retryPreflight()
   expect(flow.previewBusy.value).toBe(true)
   flow.reset()
   expect(boundary.cancelPreview).toHaveBeenCalledExactlyOnceWith(operationId)

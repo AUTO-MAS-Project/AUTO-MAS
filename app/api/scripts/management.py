@@ -46,7 +46,7 @@ from app.api._error_codes import config_error_code
 from app.config.errors import ConfigAggregateError
 from app.config.wire import ConfigInput, ConfigPayload
 from app.core import Config
-from app.core.game_calendar import SCRIPT_CALENDAR_GAMES
+from app.core.game_calendar import calendar_script_games
 from app.models.config.script import reject_invalid_log_formats
 from app.models.schema import (
     ConfigSnapshotOut,
@@ -257,17 +257,7 @@ async def get_script(script: ScriptGetIn = Body(...)) -> ScriptGetOut:
 
     try:
         index, data = await Config.get_script(script.scriptId)
-        activity_games: dict[str, str | None] = {
-            config.__name__: game for config, game in SCRIPT_CALENDAR_GAMES.items()
-        }
-        from app.core.plugin import Plugin
-
-        activity_games.update(
-            {
-                decl.script_type.__name__: decl.activity_game
-                for decl in Plugin.script_types.values()
-            }
-        )
+        activity_games = calendar_script_games()
         editor = None
         reason = None
         desktop_session_supported = None
@@ -281,7 +271,9 @@ async def get_script(script: ScriptGetIn = Body(...)) -> ScriptGetOut:
         index = [
             ScriptIndexItem(
                 **item,
-                activityGame=activity_games.get(item["type"]),
+                activityGame=activity_games.get(
+                    type(Config.ScriptConfig[uuid.UUID(item["uid"])])
+                ),
                 desktopSessionReason=reason,
                 pluginAvailable=_plugin_available(
                     Config.ScriptConfig[uuid.UUID(item["uid"])]

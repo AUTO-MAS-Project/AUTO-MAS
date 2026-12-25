@@ -897,9 +897,14 @@ class AppConfig:
         user_config = script_users(script_config)[user_uid]
 
         with _script_config_access(type(script_config)):
+            plan_id = (
+                (data.get("Info") or {}).get("PlanMode", "Fixed")
+                if isinstance(script_config, GeneralConfig)
+                else "Fixed"
+            )
             if (
                 isinstance(user_config, UserEntry)
-                and not isinstance(user_config, GeneralUserConfig)
+                and plan_id == "Fixed"
                 and precondition is None
             ):
                 await _update_config_entry(user_config, data)
@@ -907,20 +912,18 @@ class AppConfig:
             async with config_manager.execution_gate():
                 if precondition is not None and not precondition():
                     return False
-                if isinstance(script_config, GeneralConfig):
-                    plan_id = (data.get("Info") or {}).get("PlanMode", "Fixed")
-                    if plan_id != "Fixed":
-                        from app.core.config.universal_plan import plan_directory
+                if plan_id != "Fixed":
+                    from app.core.config.universal_plan import plan_directory
 
-                        plan_directory(
-                            data_path=self.data_path,
-                            plan=cast(
-                                UniversalPlanConfig,
-                                self.PlanConfig[uuid.UUID(str(plan_id))],
-                            ),
-                            script_id=script_id,
-                            user_id=user_id,
-                        )
+                    plan_directory(
+                        data_path=self.data_path,
+                        plan=cast(
+                            UniversalPlanConfig,
+                            self.PlanConfig[uuid.UUID(str(plan_id))],
+                        ),
+                        script_id=script_id,
+                        user_id=user_id,
+                    )
                 await _update_config_entry(user_config, data)
         return True
 
@@ -1135,7 +1138,7 @@ class AppConfig:
                     continue
                 if user.is_locked:
                     raise RuntimeError(
-                        f"账号 {user.Info.Name} 正在使用此计划表且被锁定, 无法完成删除"
+                        f"账号 {entry_name(user)} 正在使用此计划表且被锁定, 无法完成删除"
                     )
                 user_list.append(user)
 

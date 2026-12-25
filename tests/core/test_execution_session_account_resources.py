@@ -21,6 +21,7 @@ from app.config import (
     config_manager,
     ui,
     ui_visibility,
+    virtual_field,
 )
 from app.core.game_manager import _GameManager
 from app.core.plugin.extensions import GameAdapterRuntime
@@ -50,12 +51,17 @@ from tests.support.history import store as store
 class LeaseUser(UserEntry):
     class Options(ConfigGroup):
         show_game: bool = True
+        width: int = 1280
 
     options: Options = Field(default_factory=Options)
 
     @ui_visibility("game.game_id")
     def _game_visibility(self):
         return UiVisibility.SHOW if self.options.show_game else UiVisibility.HIDE
+
+    @virtual_field("game.expect")
+    def _get_game_expect(self):
+        return {"width": self.options.width}
 
 
 class LeaseScript(ScriptEntry):
@@ -199,6 +205,11 @@ async def test_script_runner_ignores_hidden_game_binding(monkeypatch, tmp_path):
         pytest.param(False, ("client",), False, False, id="single-no-parent-device"),
         pytest.param(True, ("client", "client"), False, False, id="serial-same-client"),
         pytest.param(
+            False, ("client", "client"), False, False, id="serial-fresh-authority"
+        ),
+        pytest.param(False, ("client", "wide"), False, False, id="changed-expect"),
+        pytest.param(False, ("busy", "hidden"), False, False, id="local-failure"),
+        pytest.param(
             True, ("@parent", "client"), False, False, id="parent-inheritance"
         ),
         pytest.param(
@@ -222,6 +233,11 @@ async def test_worker_dispatch_passes_leased_client_device(
     task, entry, script, runner = await make_runner()
     users = tuple(script.users.values())[: len(bindings)]
     client, client_device = await add_game(host_games)
+    subscribed = AsyncMock()
+    if "busy" in bindings:
+        subscribed.side_effect = DeviceSubscribeError("客户端安装目录被占用")
+        monkeypatch.setattr("app.task.history_core.History.record", AsyncMock())
+    monkeypatch.setattr(ClientBoundary, "_on_device_subscribed", subscribed)
     type_key = host_manager.game_type_key(client)
     assert type_key == "lease_client"
     resolved_device = client_device
@@ -259,6 +275,8 @@ async def test_worker_dispatch_passes_leased_client_device(
             account.game.device_id = client_device
         if binding == "hidden":
             account.options.show_game = False
+        elif binding == "wide":
+            account.options.width = 1920
         elif binding == "disabled":
             account.info.enabled = False
         await account.commit()
@@ -282,7 +300,7 @@ async def test_worker_dispatch_passes_leased_client_device(
                 assert data["patch"] == {"info": {"proxy_status": "完成"}}
             with host_context():
                 if method == "acquire_user_game" and bindings == ("client", "client"):
-                    # 每次预约前保存启动参数，第二次保存要求前一账号已释放客户端。
+                    # 同一段占用只取一次快照，不能在两个账号之间释放设备。
                     argument = "first" if data["uid"] == str(users[0].uid) else "second"
                     await host_manager.update(
                         client.uid, {"info": {"arguments": [argument]}}
@@ -314,6 +332,11 @@ async def test_worker_dispatch_passes_leased_client_device(
     class GroupExpander(UserExpander):
         def build_worker(self, user, config, *, device=None):
             assert entry.users[user.info.user_id].is_locked
+            if not grouped and bindings == ("client", "client") and user is users[1]:
+                assert not entry.users[users[0].info.user_id].is_locked
+                assert ("release_user", str(users[0].uid)) in calls
+                assert ("release_user_game", str(users[0].uid)) not in calls
+                assert client.is_locked
             binding = by_user[user.uid]
             assert binding != "disabled"
             if device is not None:
@@ -355,10 +378,10 @@ async def test_worker_dispatch_passes_leased_client_device(
                 expander, lambda: expander.dispatch_users(users)
             )
             assert [user.status for user in users] == [
-                "跳过" if b == "disabled" else "完成" for b in bindings
+                {"disabled": "跳过", "busy": "异常"}.get(b, "完成") for b in bindings
             ]
             assert not client.is_locked
-            if "client" in bindings:
+            if "client" in bindings or "busy" in bindings:
                 assert not child_games[client.uid].is_locked
                 assert child_manager.game_type_key(child_games[client.uid]) is None
             else:
@@ -376,16 +399,21 @@ async def test_worker_dispatch_passes_leased_client_device(
     if grouped:
         assert child_manager.game_type_key(child_games[parent.uid]) is None
     if bindings == ("client", "client"):
-        assert launch_arguments == [["first"], ["second"]]
+        assert launch_arguments == [["first"], ["first"]]
+    if "wide" in bindings:
+        assert [call.args[1] for call in subscribed.await_args_list] == [
+            {"width": 1280},
+            {"width": 1920},
+        ]
     lease_methods = ("acquire_user_game", "release_user_game")
     assert [call for call in calls if call[0] in lease_methods] == [
         (method, str(user.uid))
-        for user in users
-        if by_user[user.uid] == "client"
+        for user in (users[:1] if bindings == ("client", "client") else users)
+        if by_user[user.uid] in ("client", "wide", "busy")
         for method in lease_methods
     ]
     assert [uid for method, uid in calls if method == "release_user"] == [
-        str(user.uid) for user in reversed(users)
+        str(user.uid) for user in (reversed(users) if grouped else users)
     ]
     assert sum(method == "patch_user" for method, _ in calls) == int(write_status)
     if write_status:
@@ -556,6 +584,72 @@ async def test_worker_report_flags_survive_without_notification_channels(as_grou
                 },
             )
     assert account.notify.if_send_inventory
+
+
+@pytest.mark.asyncio
+async def test_worker_signal_targets_follow_policy_and_account_lease(monkeypatch):
+    from app.core.notify.manager import NotificationManager
+    from app.execution_session.rpc_bridge import Notifications
+    from app.models.config import GlobalConfig
+    from app.models.notification import NotifyPayload
+    from app.models.notification.channel import DispatchResult, NotifyTarget
+
+    class Reports(UserEntry.Notify):
+        if_send_statistic: bool = True
+
+    class ReportUser(UserEntry):
+        notify: Reports = Field(default_factory=Reports)
+
+    class ReportScript(ScriptEntry):
+        users: ConfigCollection[ReportUser] = collection(ReportUser)
+
+    task, entry, script, runner = await make_runner(ReportScript, ReportUser)
+    first, second = script.users.values()
+    account = entry.users[first.info.user_id]
+    account.notify.enabled = True
+    await account.commit()
+    setting = GlobalConfig.build()
+    await setting.activate()
+    monkeypatch.setattr(core.Config, "setting", setting)
+    host = NotificationManager()
+    monkeypatch.setattr(core, "Notify", host)
+    personal = NotifyTarget()
+    global_target = NotifyTarget()
+    monkeypatch.setattr(host, "user_target", Mock(return_value=personal))
+    monkeypatch.setattr(host, "global_target", Mock(return_value=global_target))
+    delivery = AsyncMock(return_value=DispatchResult(queued=True))
+    monkeypatch.setattr(host, "dispatch_task_notification", delivery)
+    bridge = Loopback(runner)
+    accounts = Accounts(bridge, ReportUser)
+    notify = Notifications(bridge, global_statistics=False)
+    payload = NotifyPayload(title="维护", text="跳过")
+    setting.Notify.SendTaskResultTime = "不推送"
+    await setting.commit()
+    assert not notify.failure_targets()
+    async with accounts.open(first) as mounted:
+        targets = notify.user_statistic_targets(mounted)
+        assert targets
+        assert (await notify.dispatch_task_notification(payload, targets)).queued
+        delivery.assert_awaited_once_with(payload, [personal], task_info=task)
+        host.user_target.assert_called_with(account)
+    assert not notify.user_statistic_targets(mounted)
+    async with accounts.open(second) as other:
+        assert not notify.user_statistic_targets(other)
+        with pytest.raises(SessionUnavailable, match="账号租约已失效"):
+            await notify.dispatch_task_notification(payload, targets)
+    setting.Notify.SendTaskResultTime = "仅失败时"
+    await setting.commit()
+    failure = notify.failure_targets()
+    assert failure
+    await notify.dispatch_task_notification(payload, failure)
+    host.global_target.assert_called_once_with(
+        include_system=True, system_timeout_seconds=10
+    )
+    delivery.assert_awaited_with(payload, [global_target], task_info=task)
+    setting.Notify.SendTaskResultTime = "不推送"
+    await setting.commit()
+    assert await notify.dispatch_task_notification(payload, failure) == DispatchResult()
+    assert delivery.await_count == 2
 
 
 class ProjectionScript(LeaseScript):
