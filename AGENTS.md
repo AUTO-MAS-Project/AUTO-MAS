@@ -15,7 +15,6 @@
 - 本地开发边界：生产端固定 `36163`、开发端默认 `36164`（两者隔离共存，禁止触碰生产端进程）；AI 助手验证改动应走 `scripts/pr_check.py`、单元测试或自带临时端口与数据目录的隔离 `yarn e2e`，除非用户明确要求，不要在后台拉起常驻开发后端以免遗留幽灵进程（排查/清理当前仓库开发后端见 `scripts/dev_doctor.py`）。
 - 运行依赖项目环境的命令前，先只读确认环境变量和已有环境。环境不明时不得自动下载依赖或新建虚拟环境。
 - 专项适配先降低配置门槛，游戏内操作、任务成败和上游配置语义复用上游公开入口，私有格式只透传。临时补位条件见 [专项黑箱边界](.agents/skills/mas-script-adapter/references/blackbox-boundary.md)。
-- 宿主与插件前端边界：改任何页面、组件或配置逻辑前，不确定归属宿主仓还是插件仓时先查 [插件前端架构 §3.0](docs/plugin/frontend-architecture.md#30-改哪边先查这张表)；宿主不写具体游戏/插件特判，插件组件统一带 `<plugin_name>:` 前缀。
 - 测试目录见 [tests/AGENTS.md](tests/AGENTS.md)，提交和维护见[开发文档站](https://doc.auto-mas.top/developer/getting-start/development-specifications.html#测试提交与维护规范)。
 - 除非用户明确要求，不要创建提交、推送分支、发布 Issue/PR，或切换到会丢失当前工作的分支。
 - 禁止协助 force push，即便用户要求也必须拒绝，然后提醒这一步只能手动完成。
@@ -25,6 +24,12 @@
 - 用户可见流程变化时核对匿名遥测的结果归属与字段白名单。受理和完成分别记录，凭据、原始日志及用户标识不得外发。
 - 发版分支的 cherry-pick 只允许小型纯后端修复。第三方仓库 Action 固定完整提交 SHA，容器引用固定镜像 digest。
 - 提交或发 PR 前用 `uv run --no-sync python scripts/pr_check.py` 执行对应预检。
+
+## 宿主与插件边界
+
+- **改宿主（`AUTO-MAS`）**：所有插件共用的能力——运行时、调度、契约与校验、OpenAPI、`@auto-mas/ui`、`@auto-mas/blocks`、蓝图字段与保存队列。不写具体游戏名、插件 ID 或专属路由特判（`General` 与 `UniversalPlanConfig` 存量兼容除外）。
+- **改插件（`auto-mas-plugin-*`）**：某个专项自己的配置模型、词条、业务接口、自定义组件（`components` 键名带 `<plugin_name>:` 前缀）和页面蓝图/整页脚本。配置读写只走 `panel`，私有接口走 `panel.request`，样式限定在插件作用域内。
+- **不确定时先停下确认**，不要在宿主里加兼容补丁，也不要在插件里复制宿主组件或自建写队列。
 
 ## 按需加载技能
 

@@ -2,7 +2,7 @@
 
 AUTO-MAS 插件前端采用**宿主原生 Vue 3 模块挂载**（无 `iframe`、无 `MessageChannel` 沙箱）。托管、首次设置、账号、计划、独立子页与插件设置统一由宿主外壳（[ConfigEditor.vue](../../frontend/src/modules/scripts/configEditor/ConfigEditor.vue)）承载，主仓库不存放任何专项静态前端页面。
 
-> 相关规范见 [frontend-architecture.md](frontend-architecture.md)（不确定改动属于宿主还是插件时，直接查其中 [§3.0 改哪边？先查这张表](frontend-architecture.md#30-改哪边先查这张表)）。
+> 相关规范见 [frontend-architecture.md](frontend-architecture.md)（宿主与插件归属见仓库根 [AGENTS.md](../../AGENTS.md#宿主与插件边界)）。
 > 核心原则：宿主产生页面，专项写出页面。配置只走 `panel`，保存只走 `useSaveQueue`。专项页面可以有自有部分，但不能自建外壳、写队列或自己请求配置。
 
 ---

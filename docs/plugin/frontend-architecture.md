@@ -52,29 +52,6 @@
 
 ## 3. 责任划分
 
-### 3.0 改哪边？先查这张表
-
-拿到需求后，先按这一张表判断改动属于宿主仓库（`AUTO-MAS`）还是插件仓库（`auto-mas-plugin-*`）；拿不准时停下来确认，不要先在宿主里写 `if (pluginName === ...)` 兜底。
-
-| 你想做的事 | 改哪边 | 怎么落 | 不要这么做 |
-| :--- | :--- | :--- | :--- |
-| 给某个游戏/专项加专属字段、默认值、校验、文案 | **插件** | 插件 `config/`、`i18n/` | 往宿主 `app/`、宿主词表或声明式引擎里塞该游戏名 |
-| 给某个游戏/专项加专属区块或自定义控件 | **插件** | 在插件 `ui/` 写组件，按 `<plugin_name>:<name>` 登记到 `manifest.json` 的 `components`，放进 `blueprint`（或整页 `entry`） | 往宿主 `frontend/src/plugin-host/blocks/` 或 `modules/` 加游戏专用组件 |
-| 调整某个专项页面的区块顺序、显隐条件、列宽 | **插件** | 改插件 `ui/manifest.json` 的 `blueprint`（支持 `showWhen` / `span` / `props`） | 在宿主 `ConfigEditor.vue` 里按 `scriptType` 调整顺序 |
-| 调用插件自己的后端动作（登录、校验路径、更新引擎） | **插件** | 插件提供 HTTP 接口，插件前端调 `panel.request(...)` | 自己 `fetch('/api/scripts/...')` 或在宿主加转发特判 |
-| 读写本配置页面的字段值 | **插件调 `panel`，宿主执行** | 读 `panel.values` + `panel.configRevision`，写 `panel.saveConfig(...)` | 插件自己 `fetch` 配置、写死默认值兜底、或自建写队列 |
-| 新增所有专项都能复用的通用 UI 控件或整块 | **宿主** | 加进 `shared/ui/`（`@auto-mas/ui`）或 `plugin-host/blocks/`（`@auto-mas/blocks` + `hostBlocks.ts`），同步 `panel-sdk.d.ts` | 在多个插件仓各自复制一份通用 AntD 封装 |
-| 修改蓝图字段、`components` 校验规则、`panel` API 或保存队列 | **宿主** | `app/models/schema.py` + `app/plugin/frontend.py` + `plugin-host/` + `panel-sdk.d.ts` + 重生 `frontend/src/api/` | 手改 `frontend/src/api/` 或只改一端校验 |
-| 修改插件样式 | **插件** | 用 SFC `scoped` 或 `@scope` 限定在插件根节点内 | 写全局裸 `.ant-*` 覆盖宿主样式 |
-| 某个插件出现 bug | **插件** | 回对应插件仓复现并修复 | 在宿主里按插件名或 `scriptType` 加兼容补丁 |
-
-提 PR 前快速核对 5 件事：
-1. 宿主代码里有没有出现具体游戏名 / 插件 ID / 专属路由判断？（`General` 与 `UniversalPlanConfig` 存量兼容除外）
-2. 插件 `components` 键名是不是都带 `<plugin_name>:` 前缀且后缀非空？
-3. 插件读写配置是不是都走 `panel`（没有自建 `fetch` 配置、默认配置对象或保存队列）？
-4. 插件样式有没有裸 `.ant-*` 泄漏到宿主？
-5. 改宿主后端 schema 后有没有通过生成器更新 `frontend/src/api/`（没有手改）？
-
 ### 3.1 宿主负责
 
 1. **解释指令**：读 `manifest.json` 的 `bindings` + `pages`，校验并加载 `pages.<id>.web.components`（键名必须带 `<plugin_name>:` 前缀）注册到 `defaultHostRegistry.extend()` 子注册表，再挂载 `web.entry` 页面或纯 `web.blueprint` 蓝图，注入 `panel` 并提供 `PANEL_CONTEXT_KEY` / `PANEL_REGISTRY_KEY`。

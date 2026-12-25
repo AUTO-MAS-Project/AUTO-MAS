@@ -23,7 +23,6 @@
 
 - 宿主与插件的组件平等注册到 `PanelRegistry`（`plugin-host/composition/registry.ts`）；`composition/hostBlocks.ts` 导出预置 9 个公开 Block 的 `defaultHostRegistry`，插件可按 `<plugin_name>:<name>` 注册自己的区块或字段级控件。
 - 页面蓝图（`BlueprintNode[]`）是纯数据指令，只描述“摆什么、什么顺序、绑哪组/哪字段、静态 `showWhen` 与 `span`”，禁止在蓝图中写逻辑；`usePluginUiRuntime.ts` 为每次挂载创建 `defaultHostRegistry.extend()` 子注册表，校验 `components` 键名带 `<plugin_name>:` 前缀并加载对应 `.js` 资源，`PluginUiMount.vue` 向页面提供 `PANEL_CONTEXT_KEY` / `PANEL_REGISTRY_KEY`，支持挂载 `entry` 页面或纯 `blueprint` 页面（经 `BlueprintRenderer.vue` 与 `DeclarativeField.vue` 统一按名调度）。
-- 不确定某项改动属于宿主仓还是插件仓时，直接查 [插件前端架构 §3.0](../docs/plugin/frontend-architecture.md#30-改哪边先查这张表)。
 
 ## 检查
 
