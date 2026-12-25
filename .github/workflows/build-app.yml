@@ -359,7 +359,8 @@ jobs:
         run: |
           gh workflow run sync-cnb.yml --ref "release/${{ needs.build.outputs.version_tag }}"
 
-      - name: 发布发行版
+      - name: 创建 GitHub 发行草稿并上传附件
+        id: release_draft
         uses: softprops/action-gh-release@3d0d9888cb7fd7b750713d6e236d1fcb99157228 # v3.0.2
         with:
           token: ${{ secrets.GITHUB_TOKEN }}
@@ -395,8 +396,52 @@ jobs:
             AUTO-MAS respects and protects user privacy. This information is redacted on the client before being sent to Sentry SaaS (US region) for error and performance analysis. User identity, cookies, request headers, request bodies, URL query parameters, local variables, and absolute local paths are not sent. Anonymous telemetry is enabled by default and can be disabled under 「Settings -> Function Settings」; once disabled, neither the frontend nor backend sends telemetry data.
 
             [已有 Mirror酱 CDK ？前往 Mirror酱 高速下载](https://mirrorchyan.com/zh/projects?rid=AUTO_MAS&source=auto-mas-release)
-          files: artifacts/*
+          draft: true
+          fail_on_unmatched_files: true
+          files: |
+            artifacts/AUTO-MAS-Setup-${{ needs.build.outputs.version_tag }}-x64.zip
+            artifacts/AUTO-MAS-Setup-${{ needs.build.outputs.version_tag }}-x64.zip.json
+            artifacts/AUTO-MAS-${{ needs.build.outputs.version_tag }}-x64.zip
           prerelease: ${{ needs.build.outputs.is_prerelease }}
+
+      # 不可变发行版公开后无法补传附件，预发布也必须先核对草稿。
+      - name: 核对 GitHub 草稿附件并公开发行版
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_ID: ${{ steps.release_draft.outputs.id }}
+          VERSION_TAG: ${{ needs.build.outputs.version_tag }}
+          IS_PRERELEASE: ${{ needs.build.outputs.is_prerelease }}
+        run: |
+          $endpoint = "repos/$env:GITHUB_REPOSITORY/releases/$env:RELEASE_ID"
+          $setup = "AUTO-MAS-Setup-$env:VERSION_TAG-x64.zip"
+          $files = @($setup, "$setup.json", "AUTO-MAS-$env:VERSION_TAG-x64.zip")
+          $manifest = Get-Content -LiteralPath "artifacts/$setup.json" -Raw | ConvertFrom-Json
+          if ($manifest.appVersion -cne $env:VERSION_TAG -or $manifest.sourceCommit -cne $env:GITHUB_SHA -or
+              $manifest.archive -cne $setup) {
+            throw '安装包清单与本次发行不匹配'
+          }
+
+          $draft = gh api $endpoint | ConvertFrom-Json
+          if ($LASTEXITCODE -ne 0 -or !$draft.draft -or $draft.tag_name -cne $env:VERSION_TAG -or
+              $draft.assets.Count -ne $files.Count) {
+            throw 'GitHub 发行草稿、版本或附件数量不符'
+          }
+          foreach ($name in $files) {
+            $file = Get-Item -LiteralPath "artifacts/$name"
+            $hash = (Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+            $asset = @($draft.assets | Where-Object { $_.name -ceq $name })
+            if ($asset.Count -ne 1 -or $asset[0].state -ne 'uploaded' -or $asset[0].size -ne $file.Length -or
+                $asset[0].digest -cne "sha256:$hash" -or ($name -ceq $setup -and $manifest.archiveSha256 -cne $hash)) {
+              throw "GitHub 发行附件校验失败：$name"
+            }
+          }
+
+          $release = gh api $endpoint -X PATCH -F draft=false -F "prerelease=$env:IS_PRERELEASE" | ConvertFrom-Json
+          if ($LASTEXITCODE -ne 0 -or $release.draft -ne $false -or $release.tag_name -cne $env:VERSION_TAG -or
+              $release.prerelease -ne [bool]::Parse($env:IS_PRERELEASE) -or $release.assets.Count -ne $files.Count) {
+            throw '无法确认 GitHub 发行版已按预期公开'
+          }
 
       - name: 通知 dev 上的 SDK 机器人补齐发行标签
         # 已发布的软件包不因通知失败重发。后续 dev 构建或手动同步可补齐。
