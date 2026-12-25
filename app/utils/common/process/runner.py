@@ -13,8 +13,8 @@ from typing import Any, Literal
 import psutil
 
 from app.utils import get_logger
+from app.utils.common.process_env import strip_compat_layer_env
 
-from .environment import strip_compat_layer_env
 from .platform import breakaway_rejected
 from .scope import current_process_scope, current_update_scope, detached_process_context
 from .session import restricted_session

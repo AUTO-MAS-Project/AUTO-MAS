@@ -513,7 +513,7 @@ async def launch_desktop_process(
     stream_stderr: bool = True,
     stop_root_only: bool = False,
 ) -> DesktopProcess:
-    from app.utils.common.process.environment import strip_compat_layer_env
+    from app.utils.common.process_env import strip_compat_layer_env
 
     # env=None 表示在分身执行器侧继承分身用户自己的环境，控制端只过滤显式 env
     sanitized_env = strip_compat_layer_env(env) if env is not None else None

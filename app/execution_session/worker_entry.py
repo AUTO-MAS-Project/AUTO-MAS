@@ -450,7 +450,7 @@ class Stdio:
 def main() -> None:
     import argparse
 
-    from app.utils.common.process.environment import sanitize_child_runtime_environment
+    from app.utils.common.process_env import sanitize_child_runtime_environment
 
     sanitize_child_runtime_environment()
     parser = argparse.ArgumentParser()

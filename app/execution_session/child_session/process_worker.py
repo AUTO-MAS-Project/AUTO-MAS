@@ -171,7 +171,7 @@ def run_window_action(action: str, arguments: dict) -> int:
 
 
 def run_process(pipe, launch: dict, stdout, stderr) -> None:
-    from app.utils.common.process.environment import strip_compat_layer_env
+    from app.utils.common.process_env import strip_compat_layer_env
     from app.utils.windows.process import WindowsTaskProcessJob
 
     owned = launch.get("owned", True)
@@ -419,13 +419,13 @@ def main(handle_request: Callable = run) -> None:
     parser.add_argument("--diagnostics", type=Path, required=True)
     parser.add_argument("--handler-module")
     args = parser.parse_args()
-    from app.utils.common.process.environment import sanitize_child_runtime_environment
-
-    sanitize_child_runtime_environment()
     if sys.stderr is None:
         sys.stderr = open(os.devnull, "w", encoding="utf-8")
     if sys.stdout is None:
         sys.stdout = sys.stderr
+    from app.utils.common.process_env import sanitize_child_runtime_environment
+
+    sanitize_child_runtime_environment()
     _log = DesktopLog(
         args.diagnostics.with_name("host.log"),
         role="executor",

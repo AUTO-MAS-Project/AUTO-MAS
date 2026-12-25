@@ -71,7 +71,7 @@ get_application_environment = _utils_environment.get_application_environment
 
 logger = get_logger("主程序")
 
-from app.utils.common.process.environment import (  # noqa: E402
+from app.utils.common.process_env import (  # noqa: E402
     sanitize_startup_environment,
 )
 

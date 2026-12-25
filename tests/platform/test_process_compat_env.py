@@ -1,14 +1,13 @@
 """宿主启动环境清理、子进程兼容层隔离与目标程序兼容层告警测试。"""
 
 import os
+import subprocess
 import sys
 from unittest.mock import MagicMock
 
 import pytest
 
-from app.execution_session.child_session import process_runner as child_process_runner
-from app.execution_session.child_session import process_worker as child_process_worker
-from app.utils.common.process import environment as process_env
+from app.utils.common import process_env
 from app.utils.common.process import manager as process_manager
 from app.utils.common.process import runner as process_runner
 
@@ -81,6 +80,33 @@ def test_sanitize_startup_environment_cleans_leaked_vars_and_respects_case_mode(
     assert worker_env == {"VIRTUAL_ENV": venv_dir}
 
 
+def test_process_env_imports_and_sanitizes_without_stdio_or_logger():
+    """模拟 pythonw 无标准流启动：导入 process_env 不得触发日志/进程包初始化。"""
+    env = os.environ.copy()
+    env["__COMPAT_LAYER"] = "GDIDPISCALING DPIUNAWARE"
+    env["NODE_OPTIONS"] = "--inspect"
+    code = (
+        "import os, sys; "
+        "sys.stderr = None; "
+        "from app.utils.common.process_env import sanitize_child_runtime_environment; "
+        "sanitize_child_runtime_environment(); "
+        "assert '__COMPAT_LAYER' not in os.environ; "
+        "assert 'NODE_OPTIONS' not in os.environ; "
+        "assert 'app.utils.common.log.logger' not in sys.modules; "
+        "assert 'app.utils.common.process' not in sys.modules; "
+        "print('OK')"
+    )
+    result = subprocess.run(
+        [sys.executable, "-c", code],
+        capture_output=True,
+        text=True,
+        env=env,
+        timeout=15,
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == "OK"
+
+
 def test_strip_compat_layer_env_handles_inherited_and_explicit_env(monkeypatch):
     monkeypatch.delenv("__COMPAT_LAYER", raising=False)
     assert process_runner.strip_compat_layer_env(None) is None
@@ -128,10 +154,15 @@ async def test_create_subprocess_strips_compat_layer_from_child_env(monkeypatch)
     assert captured_kwargs[1]["env"] == {"CUSTOM": "ok"}
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="分身执行器仅在 win32 可用")
 @pytest.mark.asyncio
 async def test_desktop_child_session_preserves_none_env_across_ipc_and_filters_explicit(
     monkeypatch,
 ):
+    from app.execution_session.child_session import (
+        process_runner as child_process_runner,
+    )
+
     sent_payloads: list[dict] = []
 
     async def fake_launch(desktop, payload, *, stream_limit=None):
@@ -161,6 +192,9 @@ async def test_desktop_child_session_preserves_none_env_across_ipc_and_filters_e
 def test_desktop_process_worker_strips_worker_compat_layer_when_env_is_none(
     monkeypatch,
 ):
+    from app.execution_session.child_session import (
+        process_worker as child_process_worker,
+    )
     from app.utils.windows import process as windows_process
 
     captured_env: list[object] = []
