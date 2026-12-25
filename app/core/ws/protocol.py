@@ -50,7 +50,6 @@ ID_I18N = "I18n"
 I18N_UPDATED = "i18n.updated"
 ID_TASK_MANAGER = "TaskManager"
 ID_UPDATE = "Update"
-ID_GAME_SIGN = "GameSign"
 ID_EMULATOR_MANAGER = "EmulatorManager"
 
 
@@ -75,6 +74,7 @@ BACKEND_SHUTDOWN_READY = "backend.shutdown.ready"
 # 启动期攒下来、主连接建立后一次性发出的系统通知（id=Main）：配置迁移结果之类。
 SYSTEM_NOTICE = "system.notice"
 EXECUTION_SESSION_PROMPT = "execution_session.prompt"
+EXECUTION_SESSION_PREVIEW = "execution_session.preview"
 FRONTEND_CLOSE_REQUESTED = "frontend.close.requested"
 # 与上一条同理，只是收尾后由 Electron 重新拉起：队列的「完成后操作」选了重启软件
 FRONTEND_RESTART_REQUESTED = "frontend.restart.requested"
@@ -94,8 +94,6 @@ UPDATE_COMPLETED = "update.completed"
 UPDATE_FAILED = "update.failed"
 UPDATE_CANCELLED = "update.cancelled"
 
-# 游戏签到结果（id=GameSign）
-GAMESIGN_RESULT_UPDATED = "gamesign.result.updated"
 
 # 通用错误提示（id=EmulatorManager）
 EMULATOR_NOTICE = "emulator.notice"

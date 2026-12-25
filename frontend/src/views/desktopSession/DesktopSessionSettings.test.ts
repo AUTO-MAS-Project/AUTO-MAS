@@ -8,15 +8,7 @@ import DesktopSessionSettings from './DesktopSessionSettings.vue'
 
 vi.mock('vue-i18n', () => ({ useI18n: () => ({ t: (key: string) => key }) }))
 vi.mock('ant-design-vue', () => ({ message: { error: vi.fn(), info: vi.fn(), success: vi.fn() } }))
-vi.mock('@ant-design/icons-vue', () => ({ BlockOutlined: { render: () => null } }))
 vi.mock('@/utils/config', () => ({ getConfig: async () => ({}), saveConfig: vi.fn() }))
-vi.mock('@/components/ui/SectionCard.vue', () => ({
-  default: defineComponent(
-    (_, { slots }) =>
-      () =>
-        h('section', [...(slots.default?.() ?? []), ...(slots.footer?.() ?? [])])
-  ),
-}))
 vi.mock('@/components/ui/SettingRow.vue', () => ({
   default: defineComponent(
     (_, { slots }) =>
@@ -56,10 +48,19 @@ it('不再提供分身空闲策略，保留分辨率和队列设置', () => {
   })
   view.mount()
   try {
+    expect(view.find('alert')).toBeUndefined()
     const labels = view.all().map(el => el.props['aria-label'])
     expect(labels).toContain('bootstrap.desktopSession.resolution')
     expect(labels).toContain('bootstrap.desktopSession.selectTasks')
     expect(labels).not.toContain('bootstrap.desktopSession.idlePolicy')
+    const footer = view.find('footer')
+    expect(footer).toBeDefined()
+    expect(view.all(footer).filter(el => el.tag === 'button').map(el => view.text(el))).toEqual([
+      'bootstrap.desktopSession.clearCredentials',
+      'bootstrap.desktopSession.closeLogoff',
+      'bootstrap.desktopSession.open',
+      'bootstrap.desktopSession.openWithTasks',
+    ])
     expect(save).not.toHaveBeenCalled()
   } finally {
     view.app.unmount()

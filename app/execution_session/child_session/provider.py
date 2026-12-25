@@ -13,7 +13,7 @@ from uuid import uuid4
 
 from ..errors import SessionCleanupUnconfirmed, SessionUnavailable
 from ..lifecycle_log import lifecycle_event, lifecycle_scope
-from ..provider import WorkerHandle
+from ..provider import OpeningCancellation, WorkerHandle
 from ..types import (
     AuthMode,
     CloseMode,
@@ -25,7 +25,12 @@ from ..types import (
     SessionControlMode,
     WorkerLaunchSpec,
 )
-from .session_identity import identity, logoff_ready_session, no_child_session
+from .session_identity import (
+    identity,
+    login_ended,
+    logoff_ready_session,
+    no_child_session,
+)
 
 
 class LoginReply(TypedDict):
@@ -96,12 +101,17 @@ class ChildSessionProvider:
         finally:
             self._preview.reset(token)
 
-    async def preview_command(self, action: str, **options: Any) -> None:
+    async def preview_command(
+        self, action: str, *, expected: ReadySession | None = None, **options: Any
+    ) -> bool:
         async with self._view_lock:
             async with asyncio.timeout(5):
+                if expected is not None and self.session is not expected:
+                    return False
                 if self.session is None:
                     raise SessionUnavailable("session_closed")
-                await self._command(action, "view_ok", **options)
+                result = await self._command(action, "view_ok", **options)
+                return result.get("applied") is not False
 
     async def set_control_mode(self, mode: SessionControlMode) -> None:
         await self.preview_command("control_mode", controlMode=mode)
@@ -186,7 +196,7 @@ class ChildSessionProvider:
         from app.execution_session import sessions
 
         if self.session:
-            sessions.invalidate(self.session.target)
+            sessions.preview_transport_lost(self.session.target)
 
     async def _read(self, stream: asyncio.StreamReader) -> None:
         try:
@@ -458,12 +468,19 @@ class ChildSessionProvider:
                         raise asyncio.CancelledError
                 return await opening
         except BaseException as opening_error:
+            # A view disappearing is not a request to remove a login that may
+            # already have been established before the readiness ACK.
+            cleanup_mode = (
+                "manual"
+                if OpeningCancellation.preserves_login(cancel_event, opening_error)
+                else control_mode
+            )
             opening.cancel()
             await asyncio.gather(opening, return_exceptions=True)
             try:
                 if self.is_active():
                     async with asyncio.timeout(45):
-                        await self._abort_opening(control_mode)
+                        await self._abort_opening(cleanup_mode)
             except (TimeoutError, OSError, SessionUnavailable):
                 from app.utils import get_logger
 
@@ -475,7 +492,7 @@ class ChildSessionProvider:
 
                     def opening_gone() -> bool:
                         return not self.is_active() and (
-                            control_mode == "manual"
+                            cleanup_mode == "manual"
                             or not self._may_have_new_login
                             or no_child_session()
                         )
@@ -484,7 +501,7 @@ class ChildSessionProvider:
                         "close_unverified", is_gone=opening_gone
                     ) from shutdown_error
             if (
-                control_mode == "mas"
+                cleanup_mode == "mas"
                 and self._may_have_new_login
                 and not await asyncio.to_thread(no_child_session)
             ):
@@ -519,6 +536,13 @@ class ChildSessionProvider:
 
             get_logger("桌面分身").warning("分身中存在未托管程序：{}", "、".join(names))
         return names
+
+    async def verify_closed(self, session: ReadySession) -> bool:
+        if self.session is not None and self.session != session:
+            return False
+        if self.is_active():
+            return False
+        return await asyncio.to_thread(login_ended, session)
 
     async def request_close(
         self, session: ReadySession, *, mode: CloseMode = "logoff", force: bool = False

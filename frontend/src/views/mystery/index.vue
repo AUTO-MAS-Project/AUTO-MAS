@@ -1,16 +1,14 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { useRoute } from 'vue-router'
 import { message } from 'ant-design-vue'
-import { ArrowLeftOutlined, ArrowRightOutlined, LockOutlined } from '@ant-design/icons-vue'
+import { ArrowLeftOutlined, LockOutlined } from '@ant-design/icons-vue'
 import { navigateTo } from '@/router'
 import { AppPage, PageHeader, SectionCard } from '@/components/ui'
 import { useMysteryStore } from '@/stores/mystery'
 import BilibiliAgreement from './BilibiliAgreement.vue'
 
 const { t } = useI18n()
-const route = useRoute()
 const store = useMysteryStore()
 const logger = window.electronAPI.getLogger('神秘入口')
 const form = reactive({ accessCode: '' })
@@ -21,22 +19,11 @@ const loadErrorMessage = computed(() => {
   return t('core.mystery.loadFailed')
 })
 
-const isFeaturePage = computed(() => route.name !== 'Mystery')
-const pageTitle = computed(() =>
-  store.unlocked && typeof route.meta.mysteryTitleKey === 'string'
-    ? t(route.meta.mysteryTitleKey)
-    : t('core.mystery.entry')
-)
+const pageTitle = computed(() => t('core.mystery.entry'))
 
 const back = () => {
-  if (isFeaturePage.value) {
-    navigateTo('/settings/mystery')
-  } else {
-    navigateTo('/settings', { query: { tab: 'function' } })
-  }
+  navigateTo('/settings', { query: { tab: 'function' } })
 }
-
-const openTokens = () => navigateTo('/settings/mystery/tokens')
 
 const load = async () => {
   try {
@@ -82,7 +69,7 @@ const lock = async () => {
       <template #leading>
         <a-button @click="back">
           <template #icon><ArrowLeftOutlined /></template>
-          {{ t(isFeaturePage ? 'core.mystery.backToOverview' : 'core.mystery.back') }}
+          {{ t('core.mystery.back') }}
         </a-button>
       </template>
       <template #actions>
@@ -127,26 +114,9 @@ const lock = async () => {
           </a-button>
         </a-form>
       </SectionCard>
-      <!-- 子页面共用解锁门槛，锁定或跨日后卸载正在运行的功能。 -->
-      <router-view v-else-if="isFeaturePage" />
       <a-row v-else :gutter="[16, 16]">
         <a-col :xs="24" :sm="12" :lg="8">
           <BilibiliAgreement />
-        </a-col>
-        <a-col :xs="24" :sm="12" :lg="8">
-          <a-card
-            hoverable
-            :title="t('core.mystery.tokens.title')"
-            :aria-label="t('core.mystery.tokens.title')"
-            role="button"
-            tabindex="0"
-            @click="openTokens"
-            @keydown.enter="openTokens"
-            @keydown.space.prevent="openTokens"
-          >
-            <template #extra><ArrowRightOutlined /></template>
-            {{ t('core.mystery.tokens.entryDescription') }}
-          </a-card>
         </a-col>
       </a-row>
     </div>

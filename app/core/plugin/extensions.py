@@ -153,7 +153,10 @@ class GameAdapterRuntime(_ExtensionRuntime):
         from app.core.game_manager import GameManager
         from app.core.plugin import Plugin
 
-        if self.lifecycle_context == LifecycleContext.RELOAD_CASCADE:
+        if (
+            self.lifecycle_context == LifecycleContext.RELOAD_CASCADE
+            and self.record.uid in Plugin.game_types
+        ):
             return
         game_class = self.game_class
         device_class = self.device_class
@@ -312,7 +315,10 @@ class ScriptAdapterRuntime(_ExtensionRuntime):
         from app.core.plugin import Plugin
 
         ctx = self.lifecycle_context
-        if ctx == LifecycleContext.RELOAD_CASCADE:
+        if (
+            ctx == LifecycleContext.RELOAD_CASCADE
+            and self.record.uid in Plugin.script_types
+        ):
             return
         script_type = self.script_type
         script_type.bind_runtime_signals()
@@ -462,7 +468,10 @@ class ToolPluginRuntime(_ExtensionRuntime):
         tools = Config.ToolConfig
         uid = self.record.uid
         cls = self.tool.tool_class
-        if self.lifecycle_context == LifecycleContext.RELOAD_CASCADE:
+        if (
+            self.lifecycle_context == LifecycleContext.RELOAD_CASCADE
+            and uid in Plugin.tool_types
+        ):
             self.tool = Plugin.tool_types[uid]
             return
         for owner, registration in Plugin.tool_types.items():

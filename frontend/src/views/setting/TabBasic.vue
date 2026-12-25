@@ -30,7 +30,8 @@ import StartupWindowSettings from './components/StartupWindowSettings.vue'
 
 interface TabBasicProps {
   settings: GlobalConfig
-  themeMode: ThemeMode | 'system'
+  themeMode: ThemeMode
+  fixedMode?: 'light' | 'dark'
   appearanceValue: string
   appearanceOptions: { label: string; value: string }[]
   themeColor: ThemeColor
@@ -63,6 +64,7 @@ interface TabBasicProps {
 const {
   settings,
   themeMode,
+  fixedMode = undefined,
   appearanceValue,
   appearanceOptions,
   themeColor,
@@ -129,14 +131,14 @@ const handleLocaleChange = (value: unknown): void => {
 
       <SettingRow
         :label="t('core.setting.basic.themeMode')"
-        :disabled="themeColorDisabled"
+        :disabled="Boolean(fixedMode)"
         :disabled-reason="t('core.setting.basic.appearanceControlledReason')"
       >
         <a-segmented
           class="theme-mode-control"
-          :value="themeMode"
+          :value="fixedMode ?? themeMode"
           :options="themeModeOptions"
-          :disabled="appearanceBusy || themeColorDisabled"
+          :disabled="appearanceBusy || Boolean(fixedMode)"
           :aria-label="t('core.setting.basic.themeMode')"
           @change="(value: string | number) => handleThemeModeChange(value as ThemeMode)"
         />
@@ -211,9 +213,7 @@ const handleLocaleChange = (value: unknown): void => {
           :options="appearancePresets"
           :disabled="appearanceBusy"
           :aria-label="t('core.setting.basic.appearancePreset')"
-          @change="
-            (value: SelectValue) => handleAppearanceChange(value === 'default' ? themeMode : value)
-          "
+          @change="(value: SelectValue) => handleAppearanceChange(value)"
         />
       </SettingRow>
 
@@ -236,7 +236,10 @@ const handleLocaleChange = (value: unknown): void => {
             {{ t('core.setting.basic.themeStore') }}
           </a-button>
           <a-button
-            v-if="appearanceValue.startsWith('appearance:')"
+            v-if="
+              appearanceValue.startsWith('appearance:') &&
+              !appearanceValue.startsWith('appearance:builtin:')
+            "
             danger
             :loading="appearanceBusy"
             :disabled="appearanceBusy"

@@ -1,6 +1,6 @@
 ---
 name: mas-verify-and-ci
-description: "Use when selecting verification, modifying or reviewing tests, reproducing CI or PR checks, running Playwright or real E2E, or capturing a user tutorial. Don't use for implementing the behavior under test or simply rerunning a selected test."
+description: "Use for test design, test changes or review, CI failure diagnosis, SDK versioning and wheel acceptance, Playwright or real E2E workflows, release acceptance, or tutorial capture. Skip routine verification, running selected unit tests, lint, type checks, and normal PR preflight."
 ---
 
 # 验证、CI 与教程取证
@@ -11,10 +11,17 @@ description: "Use when selecting verification, modifying or reviewing tests, rep
 - 从真实路由、配置类、组件或调度入口复现，断言可观察终态。外部依赖可用边界替身，保留被测领域逻辑，避免私有调用计数、伪造模型和源码文本断言。
 - 测试改删先确认生产路径、失效原因和替代保障。保留失败证明，在 PR 说明覆盖变化。CI 红灯本身不足以删用例或降低断言。见 [测试目录](../../../tests/AGENTS.md) 与 [开发规范](https://doc.auto-mas.top/developer/getting-start/development-specifications.html#测试的修改、删除与治理)。
 
-## 插件环境变更验收（目标设计）
+## SDK 契约与配套包验收
 
-- 使用可追溯的实际发行宿主、Runtime、安装程序与精确配套 wheel，记录平台、SDK、源码提交、制品摘要和结果；区分候选通过与正式发行验收。按支持范围验证首次及正常启动、在线批次、整包升级和同 SDK 热更。见 [发行验收](../../../docs/plugin/environment-changes.md#发行验收)。
-- 分别验证在线备份后停稳并核验末次写入、启动接管先确认退出后备份；注入无解、查询未完成、候选失配、停机与备份失败。核对普通批次在读取配置前恢复同批数据、热更跳过失败提交、整包升级保留新版及撤包排除。见 [恢复与业务就绪](../../../docs/plugin/environment-changes.md#恢复与业务就绪)。
+- 变更 SDK 导出、宿主服务、生命周期、配置语义或专项归属时，核对插件实际依赖的契约。普通开发沿用当前 SDK。改变契约的普通 `dev` PR 按 [SDK 开发修订与发行 CI](../../../docs/plugin/sdk-version-ci.md) 标记 `sdk-change`，在 `plugins/auto_mas_core/pyproject.toml` 声明可达的目标开发版本。纯文档、发行 PR 和 `release/*` 不使用该标签。
+- **合入前**验证宿主契约和安装升级流程，可用测试 wheel 联调。**合入后**按 CI 实际写入的最终 `.devN` 和 `sdk/v<SDK 版本>` 指向的提交验收，发布配套预发布包，再从发行源下载同一份 wheel，核对 SHA-256、`Requires-Dist` 和从已装版本升级的结果。
+- **准备发版时**按同步后的发行 SDK 复验真实配套包、预置插件、迁移插件和旧配置。按平台记录主程序、SDK、源码提交、Runtime、安装程序、制品摘要及结果。开发修订与发行结果分开记录，缺实际包时保留待验收项。
+
+## 插件环境变更验收
+
+- 按[总时序图](https://github.com/AUTO-MAS-Project/AUTO-MAS/issues/2435)分别检查首次启动、已有安装、整包升级、同 SDK 热更和在线批次。区分预置或补装清单获取失败、撤包查询未完成与依赖无解。核对跨版本补装区间、停用包下限、临时移出后重启及市场手动补装。
+- 对照单项和批量操作，检查旧实例的钩子顺序、共享下游去重、重载语境和启用意图。启动接管先确认退出再备份。在线批次须先备份再拆卸，停机后独立核验执行前备份与执行后清单。注入拆卸后换入前中断、末次写入不符、撤包及配置迁移失败，确认不会重放钩子或覆盖备份。
+- 核验普通批次在读取配置前恢复同批数据，热更恢复源码并跳过失败提交，整包升级保留新版和 SDK。区分业务就绪、提交和放行。模拟放行回执丢失，核对未回退已提交环境、未重复派发任务。
 
 ## CI 与本地预检
 

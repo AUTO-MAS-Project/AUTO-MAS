@@ -3,26 +3,37 @@ import { watchEffect, type WatchStopHandle } from 'vue'
 import { translate as t } from '@/i18n'
 import type { SatelliteModuleStatus } from '@/composables/useSatelliteStatus'
 
-import { createRainbowIcon, type RainbowIcon } from '../satellite/centerRainbow'
-import { loadImageToCanvas } from '../satellite/sceneParts'
+import { loadSceneImages } from '../satellite/iconLoader'
+import type { RainbowIcon } from '../satellite/centerRainbow'
+import {
+  applyGlow,
+  createCanvasTexture,
+  createGlowSprite,
+  disposeObject,
+  replaceCenterTexture,
+  resizeRenderer,
+} from '../satellite/sceneParts'
+import { createGlowTexture } from '../satellite/textures'
 import {
   CENTER_PRESS_SCALE_X,
   CENTER_PRESS_SCALE_Y,
   SATELLITE_COLORS,
   SATELLITE_CONFIG as C,
 } from './config'
-import { SatelliteExplosion } from './explosionEffect'
+import { OrbitPulses } from '../satellite/orbitPulses'
+import { createOrbitLine, getDrawWidth, setOrbitPosition } from './orbitVisuals'
+import { getOrbitIcon } from '../satellite/orbitLayout'
+import { getStatusKind, type StatusKind } from '../satellite/motion'
+import { StatusGlows } from '../satellite/statusGlows'
+import { enableIconBlend, replaceCardTexture } from '../satellite/iconBlend'
 import {
-  getActivityGlow,
   getAppearDuration,
   getAppearProgress,
-  getCenterFloat,
+  CAMERA_DISTANCE,
+  getCameraFov,
   getCenterGlow,
-  getErrorGlow,
-  getSatelliteBaseAngle,
-  getSatellitePosition,
+  getOrbitLayout,
   type CenterGlowMode,
-  type GlowAppearance,
 } from './motion'
 
 // ==================== 类型定义 ====================
@@ -30,15 +41,12 @@ import {
 type CardMesh = THREE.Mesh<THREE.PlaneGeometry, THREE.MeshBasicMaterial>
 
 interface Satellite {
-  /** 卫星键，运行状态按它取：每个游戏一颗 */
-  key: string
-  type: string
   card: CardMesh
   baseAngle: number
-  activityGlow: THREE.Sprite
-  errorGlow: THREE.Sprite
-  status: SatelliteModuleStatus
-  explosion: SatelliteExplosion | null
+  plane: THREE.Quaternion
+  iconIndex: number
+  secondaryIndex: number
+  blend: ReturnType<typeof enableIconBlend> | null
 }
 
 export interface SatelliteSceneModule {
@@ -52,87 +60,16 @@ export interface SatelliteSceneModule {
 /** 指针下是什么：中心图标、第几颗卫星，或者什么都没点到 */
 export type SatellitePick = 'center' | number | null
 
-const IDLE_STATUS: SatelliteModuleStatus = { scheduled: false, lastFailed: false }
-
 // ==================== 资源 ====================
 
-function createCanvasTexture(canvas: HTMLCanvasElement): THREE.CanvasTexture {
-  const texture = new THREE.CanvasTexture(canvas)
-  texture.colorSpace = THREE.SRGBColorSpace
-  texture.needsUpdate = true
-  return texture
-}
-
-function createGlowTexture(): THREE.CanvasTexture {
-  const canvas = document.createElement('canvas')
-  canvas.width = 128
-  canvas.height = 128
-  const ctx = canvas.getContext('2d')!
-  const gradient = ctx.createRadialGradient(64, 64, 0, 64, 64, 64)
-  gradient.addColorStop(0, 'rgba(255, 255, 255, 0.85)')
-  gradient.addColorStop(0.15, 'rgba(255, 255, 255, 0.55)')
-  gradient.addColorStop(0.35, 'rgba(255, 255, 255, 0.2)')
-  gradient.addColorStop(0.6, 'rgba(255, 255, 255, 0.05)')
-  gradient.addColorStop(1, 'rgba(255, 255, 255, 0)')
-  ctx.fillStyle = gradient
-  ctx.fillRect(0, 0, 128, 128)
-  return new THREE.CanvasTexture(canvas)
-}
-
 /** 一张正对镜头的图标卡片；入场前是透明、缩到几乎看不见的 */
-async function createCard(
-  size: number,
-  faceOffset: number,
-  imageUrl: string,
-  fallbackUrl?: string
-): Promise<CardMesh> {
-  const canvas = await loadImageToCanvas(imageUrl, fallbackUrl)
-  const geometry = new THREE.PlaneGeometry(size, size)
-  geometry.translate(0, 0, faceOffset)
+function createCard(geometry: THREE.PlaneGeometry, map: THREE.CanvasTexture): CardMesh {
   const card = new THREE.Mesh(
     geometry,
-    new THREE.MeshBasicMaterial({ map: createCanvasTexture(canvas), transparent: true, opacity: 0 })
+    new THREE.MeshBasicMaterial({ map, transparent: true, opacity: 0 })
   )
   card.scale.set(0.01, 0.01, 0.01)
   return card
-}
-
-function getCardImageCanvas(card: CardMesh): HTMLCanvasElement | null {
-  const image = card.material.map?.image
-  if (!(image instanceof HTMLCanvasElement) || image.width <= 0 || image.height <= 0) {
-    return null
-  }
-  return image
-}
-
-function disposeCard(card: CardMesh): void {
-  card.geometry.dispose()
-  card.material.map?.dispose()
-  card.material.dispose()
-}
-
-function disposeSceneResources(scene: THREE.Scene): void {
-  const geometries = new Set<THREE.BufferGeometry>()
-  const materials = new Set<THREE.Material>()
-  const textures = new Set<THREE.Texture>()
-
-  scene.traverse(object => {
-    const { geometry, material } = object as THREE.Object3D & {
-      geometry?: THREE.BufferGeometry
-      material?: THREE.Material | THREE.Material[]
-    }
-    if (geometry) geometries.add(geometry)
-    for (const mat of Array.isArray(material) ? material : material ? [material] : []) {
-      materials.add(mat)
-      const { map } = mat as THREE.Material & { map?: THREE.Texture | null }
-      if (map) textures.add(map)
-    }
-  })
-
-  geometries.forEach(geometry => geometry.dispose())
-  materials.forEach(material => material.dispose())
-  textures.forEach(texture => texture.dispose())
-  scene.clear()
 }
 
 function getPixelRatio(lowPerformance: boolean): number {
@@ -144,48 +81,41 @@ function setCardAppear(card: CardMesh, progress: number): void {
   card.scale.set(progress, progress, progress)
 }
 
-function applyGlow(
-  sprite: THREE.Sprite,
-  appearance: GlowAppearance | null,
-  anchor: THREE.Vector3,
-  zOffset: number
-): void {
-  sprite.position.set(anchor.x, anchor.y, anchor.z + zOffset)
-  if (!appearance) {
-    sprite.material.opacity = 0
-    return
-  }
-
-  const { color } = appearance
-  if (typeof color === 'number') {
-    sprite.material.color.setHex(color)
-  } else {
-    sprite.material.color.setHSL(color[0], color[1], color[2])
-  }
-  sprite.material.opacity = appearance.opacity
-  sprite.scale.set(appearance.size, appearance.size, 1)
-}
-
 // ==================== 场景 ====================
 
 /**
  * 主页卫星的 three.js 场景：中心图标、绕着它转的脚本卫星、轨道线和状态光晕。
  *
  * 画面分三层，自下而上是光晕、轨道、卡片——轨道永远压在卫星下面是设计。三层画在同一块
- * 画布上，每层之前清一次深度，叠出来的效果等同于三块透明画布摞在一起。
+ * 画布上，透明卡片按视距从远到近混合，不需要深度缓冲。
  */
 export class SatelliteScene {
   private readonly host: HTMLElement
   private lowPerformance: boolean
-  private renderer: THREE.WebGLRenderer
+  private dark = false
+  private pulses: OrbitPulses | null = null
+  private readonly renderer: THREE.WebGLRenderer
   private readonly camera: THREE.PerspectiveCamera
-  private readonly glowScene = new THREE.Scene()
-  private readonly orbitScene = new THREE.Scene()
-  private readonly cardScene = new THREE.Scene()
-  private readonly orbitMaterial: THREE.LineBasicMaterial
+  private readonly scene = new THREE.Scene()
+  private readonly glowLayer = new THREE.Group()
+  private readonly orbitMaterial = new THREE.MeshBasicMaterial({
+    side: THREE.DoubleSide,
+    forceSinglePass: true,
+    transparent: true,
+    vertexColors: true,
+    depthWrite: false,
+  })
+  private icons: { key: string; texture: THREE.CanvasTexture; kind: StatusKind }[] = []
+  private lastOrbitFrame: number | null = null
+  private orbitElapsed = 0
+  private readonly blendState = { primary: 0, secondary: 0, weight: 0 }
   private readonly glowTexture = createGlowTexture()
-  private readonly raycaster = new THREE.Raycaster()
-  private readonly pointer = new THREE.Vector2()
+  private readonly glows = new StatusGlows(
+    this.glowLayer,
+    this.glowTexture,
+    C.satelliteCardSize * C.glowSizeMultiplier,
+    { scheduled: C.activityGlowZOffset, failed: C.errorGlowZOffset }
+  )
 
   private satellites: Satellite[] = []
   private centerCard: CardMesh | null = null
@@ -201,80 +131,93 @@ export class SatelliteScene {
   /** 入场动画的起点；null 表示不在入场中 */
   private appearStartedAt: number | null = null
 
+  private readonly loading = new AbortController()
+  private disposed = false
+
   constructor(host: HTMLElement, options: { lowPerformance: boolean; isDark: boolean }) {
     this.host = host
     this.lowPerformance = options.lowPerformance
+    // 光晕整组排在前面；同一组内轨道先画，卡片仍按深度排序。
+    this.glowLayer.renderOrder = -1
+    this.glowLayer.visible = !this.lowPerformance
+    this.scene.add(this.glowLayer)
 
-    this.camera = new THREE.PerspectiveCamera(
-      C.cameraFov,
-      Math.max(1, host.clientWidth) / C.containerHeight,
-      0.1,
-      5000
-    )
-    this.camera.position.set(0, C.cameraY, C.cameraZ)
-    this.camera.lookAt(0, 0, 0)
+    const aspect = getDrawWidth(host.clientWidth) / C.containerHeight
+    this.camera = new THREE.PerspectiveCamera(getCameraFov(aspect), aspect, 1, CAMERA_DISTANCE * 2)
+    this.camera.position.z = CAMERA_DISTANCE
     this.renderer = this.createRenderer()
 
-    const orbitPoints = new THREE.EllipseCurve(
-      0,
-      0,
-      C.orbitRadiusX,
-      C.orbitRadiusY,
-      0,
-      2 * Math.PI,
-      false,
-      0
-    ).getPoints(128)
-    this.orbitMaterial = new THREE.LineBasicMaterial({ transparent: true, opacity: C.orbitOpacity })
-    const orbitLine = new THREE.Line(
-      new THREE.BufferGeometry().setFromPoints(orbitPoints),
-      this.orbitMaterial
-    )
-    orbitLine.rotation.x = C.orbitTilt
-    this.orbitScene.add(orbitLine)
     this.setDark(options.isDark)
   }
 
-  /** 加载中心图标和各卫星的图片；加载期间 isCancelled 变真就返回 false，场景交给调用方销毁 */
+  /** 加载中心图标和各卫星的图片；加载期间销毁场景会取消请求并返回 false */
   async load(
     centerIconUrl: string,
     modules: readonly SatelliteSceneModule[],
-    isCancelled: () => boolean
+    {
+      onTextureRecovered,
+      enableRecovery = true,
+    }: { onTextureRecovered?: () => void; enableRecovery?: boolean } = {}
   ): Promise<boolean> {
-    const [centerCard, ...satelliteCards] = await Promise.all([
-      createCard(C.centerCardSize, C.centerCardFaceOffset, centerIconUrl),
-      ...modules.map(module =>
-        createCard(
-          C.satelliteCardSize,
-          C.satelliteCardFaceOffset,
-          module.iconUrl,
-          module.fallbackIconUrl
-        )
-      ),
-    ])
-    if (isCancelled()) {
-      for (const card of [centerCard, ...satelliteCards]) {
-        disposeCard(card)
-      }
-      return false
-    }
+    const loaded = await loadSceneImages(centerIconUrl, modules, 160, {
+      signal: this.loading.signal,
+      enableRecovery,
+    })
+    if (!loaded || this.disposed) return false
+    const [core, ...icons] = loaded
 
-    this.centerCard = centerCard
-    this.centerIconCanvas = getCardImageCanvas(centerCard)
-    this.cardScene.add(centerCard)
-    this.centerGlow = this.createGlowSprite()
+    this.centerCard = createCard(
+      new THREE.PlaneGeometry(C.centerCardSize, C.centerCardSize),
+      createCanvasTexture(core.canvas)
+    )
+    this.centerIconCanvas = core.canvas
+    this.scene.add(this.centerCard)
+    this.centerGlow = createGlowSprite(this.glowTexture, 0)
+    this.glowLayer.add(this.centerGlow)
 
-    this.satellites = satelliteCards.map((card, index) => {
-      this.cardScene.add(card)
+    const { rolls, slots } = getOrbitLayout(modules.length)
+    const planes = rolls.map(roll => {
+      const plane = new THREE.Quaternion().setFromEuler(
+        new THREE.Euler(C.orbitElevation, 0, THREE.MathUtils.degToRad(roll), 'ZXY')
+      )
+      const line = createOrbitLine(plane, this.orbitMaterial)
+      line.renderOrder = -1
+      this.scene.add(line)
+      return plane
+    })
+    this.icons = icons.map(({ canvas }, i) => ({
+      key: modules[i].key,
+      kind: 'idle',
+      texture: createCanvasTexture(canvas),
+    }))
+    const geometry = new THREE.PlaneGeometry(C.satelliteCardSize, C.satelliteCardSize)
+    this.satellites = slots.map(({ ring, baseAngle }, index) => {
+      const card = createCard(geometry, this.icons[index].texture)
+      this.scene.add(card)
       return {
-        key: modules[index].key,
-        type: modules[index].game,
+        iconIndex: index,
+        secondaryIndex: index,
+        blend: modules.length > slots.length ? enableIconBlend(card.material) : null,
         card,
-        baseAngle: getSatelliteBaseAngle(index, modules.length),
-        activityGlow: this.createGlowSprite(),
-        errorGlow: this.createGlowSprite(),
-        status: IDLE_STATUS,
-        explosion: null,
+        baseAngle,
+        plane: planes[ring],
+      }
+    })
+    core.onRecovered = canvas => {
+      if (this.disposed || !this.centerCard) return
+      this.centerIconCanvas = canvas
+      this.centerRainbow = replaceCenterTexture(
+        this.centerCard.material,
+        canvas,
+        this.isCenterRainbow
+      )
+      onTextureRecovered?.()
+    }
+    icons.forEach((slot, i) => {
+      slot.onRecovered = canvas => {
+        if (this.disposed) return
+        replaceCardTexture(this.icons[i], this.satellites, createCanvasTexture(canvas))
+        onTextureRecovered?.()
       }
     })
     return true
@@ -283,35 +226,42 @@ export class SatelliteScene {
   // ==================== 状态 ====================
 
   setDark(isDark: boolean): void {
+    this.dark = isDark
     this.orbitMaterial.color.setHex(
       isDark ? SATELLITE_COLORS.orbitDark : SATELLITE_COLORS.orbitLight
     )
   }
 
-  /** 抗锯齿和功耗偏好只能在建上下文时定，换模式就重建渲染器 */
+  /** 两种模式复用同一个上下文，切换时只调整像素密度和特效 */
   setLowPerformance(lowPerformance: boolean): void {
     if (lowPerformance === this.lowPerformance) {
       return
     }
 
     this.lowPerformance = lowPerformance
-    this.clearExplosions()
-    this.disposeRenderer()
-    this.renderer = this.createRenderer()
+    this.glowLayer.visible = !lowPerformance
+    this.pauseOrbit()
+    this.clearPulses()
+    this.resize()
+  }
+
+  /** 没有卫星且中心静止时，入场结束后无需持续绘制。 */
+  get hasContinuousMotion(): boolean {
+    return this.satellites.length > 0 || this.isCenterRainbow || this.centerGlowMode === 'rainbow'
   }
 
   setStatuses(statuses: ReadonlyMap<string, SatelliteModuleStatus>): void {
-    for (const satellite of this.satellites) {
-      satellite.status = statuses.get(satellite.key) ?? IDLE_STATUS
-    }
+    for (const icon of this.icons) icon.kind = getStatusKind(statuses.get(icon.key))
   }
 
   setCenterGlowMode(mode: CenterGlowMode): void {
     this.centerGlowMode = mode
   }
 
-  setCenterPressed(pressed: boolean): void {
+  setCenterPressed(pressed: boolean): boolean {
+    if (pressed === this.centerPressed) return false
     this.centerPressed = pressed
+    return true
   }
 
   /** 松开并立即复原形变，不走平滑逼近 */
@@ -332,23 +282,7 @@ export class SatelliteScene {
       return
     }
 
-    let texture: THREE.CanvasTexture
-    if (rainbow) {
-      const icon = createRainbowIcon(this.centerIconCanvas, performance.now())
-      if (!icon) {
-        return
-      }
-      this.centerRainbow = icon
-      texture = createCanvasTexture(icon.canvas)
-    } else {
-      // 炫彩用的画布随贴图一起丢掉，下次触发再建
-      this.centerRainbow = null
-      texture = createCanvasTexture(this.centerIconCanvas)
-    }
-
-    material.map.dispose()
-    material.map = texture
-    material.needsUpdate = true
+    this.centerRainbow = replaceCenterTexture(material, this.centerIconCanvas, rainbow)
   }
 
   startAppear(time: number): void {
@@ -371,58 +305,61 @@ export class SatelliteScene {
       return null
     }
 
-    this.pointer.set(
-      ((clientX - bounds.left) / bounds.width) * 2 - 1,
-      -((clientY - bounds.top) / bounds.height) * 2 + 1
-    )
-    this.raycaster.setFromCamera(this.pointer, this.camera)
-
-    if (this.centerCard && this.raycaster.intersectObject(this.centerCard, false).length > 0) {
-      return 'center'
+    // 相机固定朝向 -Z，直接反投影到卡片平面，避免每次移动构造射线命中列表。
+    const projection = this.camera.projectionMatrix.elements
+    const x = (((clientX - bounds.left) / bounds.width) * 2 - 1) / projection[0]
+    const y = (1 - ((clientY - bounds.top) / bounds.height) * 2) / projection[5]
+    let nearest = Infinity
+    let target: SatellitePick = null
+    for (let i = -1; i < this.satellites.length; i++) {
+      const card = i < 0 ? this.centerCard : this.satellites[i].card
+      if (!card?.visible || card.material.opacity <= 0.05 || card.scale.x <= 0.05) continue
+      const distance = CAMERA_DISTANCE - card.position.z
+      if (distance >= nearest) continue
+      const half = card.geometry.parameters.width / 2
+      if (
+        Math.abs(x * distance - card.position.x) <= half * card.scale.x &&
+        Math.abs(y * distance - card.position.y) <= half * card.scale.y
+      ) {
+        nearest = distance
+        target = i < 0 ? 'center' : i
+      }
     }
-
-    const cards = this.satellites.map(satellite => satellite.card)
-    const hit = this.raycaster.intersectObjects(cards, false)[0]
-    if (!hit || !hit.object.visible) {
-      return null
-    }
-
-    // 入场还没长出来的卫星不算点中
-    const card = hit.object as CardMesh
-    if (card.material.opacity <= 0.05 || card.scale.x <= 0.05) {
-      return null
-    }
-    return cards.indexOf(card)
+    return target
   }
 
-  explode(index: number, time: number): void {
+  pulse(index: number, time: number): void {
     const satellite = this.satellites[index]
-    const source = satellite && getCardImageCanvas(satellite.card)
-    if (!satellite || satellite.explosion || !source) {
-      return
-    }
-
-    satellite.explosion = new SatelliteExplosion({
-      card: satellite.card,
-      source,
-      seed: index + 17,
-      glowTexture: this.glowTexture,
-      cardScene: this.cardScene,
-      effectScene: this.lowPerformance ? this.cardScene : this.glowScene,
-      startTime: time,
-    })
-    this.setSatelliteVisible(satellite, false)
+    if (!satellite) return
+    this.pulses ??= new OrbitPulses(this.scene, this.camera, this.renderer)
+    const angle =
+      satellite.baseAngle + ((this.orbitElapsed % C.orbitPeriodMs) / C.orbitPeriodMs) * 2 * Math.PI
+    this.pulses.trigger(index, satellite.iconIndex, time, (point, offset) =>
+      setOrbitPosition(point, angle + offset, satellite.plane)
+    )
   }
 
-  clearExplosions(): void {
-    this.satellites.forEach(satellite => this.finishExplosion(satellite))
+  clearPulses(): void {
+    this.pulses?.clear()
   }
 
   // ==================== 渲染 ====================
 
-  /** 推进到 time 时刻并画一帧；返回是否还有碎裂特效没放完 */
-  renderFrame(time: number): boolean {
-    const cameraPosition = this.camera.position
+  /** 保留公转和交叉淡化的进度，恢复首帧不追赶停绘期间的时间。 */
+  pauseOrbit(): void {
+    this.lastOrbitFrame = null
+  }
+
+  /** 暂停期间也允许刷新状态、大小和点击特效。返回是否还有一次性动效。 */
+  renderFrame(time: number, effectsPaused = false): boolean {
+    if (this.lowPerformance || effectsPaused) {
+      this.pauseOrbit()
+    } else {
+      if (this.lastOrbitFrame !== null) this.orbitElapsed += Math.max(0, time - this.lastOrbitFrame)
+      this.lastOrbitFrame = time
+    }
+    const elapsed = this.orbitElapsed
+    const phase = ((elapsed % C.orbitPeriodMs) / C.orbitPeriodMs) * Math.PI * 2
     const count = this.satellites.length
 
     let appearElapsed = this.appearStartedAt === null ? null : time - this.appearStartedAt
@@ -431,22 +368,51 @@ export class SatelliteScene {
       appearElapsed = null
     }
 
-    this.satellites.forEach((satellite, index) => {
+    this.pulses?.update(time, this.dark)
+    if (!this.lowPerformance) this.glows.begin(time)
+    for (let index = 0; index < count; index++) {
+      const satellite = this.satellites[index]
       const { card } = satellite
-      const position = getSatellitePosition(satellite.baseAngle, index, count, time)
-      card.position.set(position.x, position.y, position.z)
-      card.lookAt(cameraPosition)
-      card.rotation.z = 0
+      if (satellite.blend) {
+        const { primary, secondary, weight } = getOrbitIcon(
+          index,
+          satellite.baseAngle,
+          this.icons.length,
+          elapsed,
+          this.blendState
+        )
+        if (weight || satellite.blend.secondaryWeight.value || primary !== satellite.iconIndex) {
+          satellite.iconIndex = primary
+          satellite.secondaryIndex = secondary
+          card.material.map = this.icons[primary].texture
+          satellite.blend.secondaryMap.value = this.icons[weight ? secondary : primary].texture
+          satellite.blend.secondaryWeight.value = weight
+        }
+      }
+      const angle = satellite.baseAngle + phase
+      // 只旋转轨道上的位置，卡片本身不随轨道转向。近大远小由透视投影完成。
+      const far = setOrbitPosition(card.position, angle, satellite.plane)
       if (appearElapsed !== null) {
         setCardAppear(card, getAppearProgress(appearElapsed, index + 1))
       }
-    })
+      card.material.opacity = card.scale.x * (1 - 0.21 * far)
+      card.material.color.setScalar(1 - 0.08 * far)
+      const weight = satellite.blend?.secondaryWeight.value ?? 0
+      if (this.pulses?.busy) {
+        const glow = this.pulses.light(index, satellite.iconIndex, weight)
+        card.material.color.g += glow * (this.dark ? 0.53 : 0.22)
+        card.material.color.b += glow * (this.dark ? 0.8 : 0.42)
+        card.material.color.r += glow * (this.dark ? 0.24 : -0.11)
+      }
+      if (!this.lowPerformance) {
+        const kind = this.icons[satellite.iconIndex].kind
+        const other = weight ? this.icons[satellite.secondaryIndex].kind : kind
+        this.glows.draw(card.position, kind, other, weight)
+      }
+    }
 
     if (this.centerCard) {
       const center = this.centerCard
-      center.lookAt(cameraPosition)
-      center.rotation.z = 0
-      center.position.y = getCenterFloat(time)
       if (appearElapsed !== null) {
         setCardAppear(center, getAppearProgress(appearElapsed, 0))
       } else {
@@ -463,32 +429,24 @@ export class SatelliteScene {
       }
     }
 
-    let exploding = false
-    for (const satellite of this.satellites) {
-      if (satellite.explosion?.update(time)) {
-        this.finishExplosion(satellite)
-      } else if (satellite.explosion) {
-        exploding = true
-      }
-    }
-
-    const { renderer, camera } = this
-    renderer.clear()
-    // 低性能模式不画光晕层
     if (!this.lowPerformance) {
-      this.updateGlows(time)
-      renderer.render(this.glowScene, camera)
+      this.glows.end()
+      if (this.centerGlow && this.centerCard)
+        applyGlow(
+          this.centerGlow,
+          getCenterGlow(this.centerGlowMode, time),
+          this.centerCard.position,
+          1,
+          C.activityGlowZOffset
+        )
     }
-    renderer.clearDepth()
-    renderer.render(this.orbitScene, camera)
-    renderer.clearDepth()
-    renderer.render(this.cardScene, camera)
+    this.renderer.render(this.scene, this.camera)
 
     // 还有动效在飞：暂停帧循环时据此续帧，把入场和按压形变放完再停
     const deformTargetX = this.centerPressed ? CENTER_PRESS_SCALE_X : 1
     const deformTargetY = this.centerPressed ? CENTER_PRESS_SCALE_Y : 1
     return (
-      exploding ||
+      this.pulses?.busy === true ||
       this.appearStartedAt !== null ||
       Math.abs(this.centerScaleX - deformTargetX) > 0.002 ||
       Math.abs(this.centerScaleY - deformTargetY) > 0.002
@@ -496,24 +454,28 @@ export class SatelliteScene {
   }
 
   resize(): void {
-    const width = this.host.clientWidth
-    if (width <= 0) {
+    const hostWidth = this.host.clientWidth
+    if (!hostWidth) return
+    const width = getDrawWidth(hostWidth)
+    const ratio = getPixelRatio(this.lowPerformance)
+    if (width === this.renderer.domElement.clientWidth && ratio === this.renderer.getPixelRatio())
       return
-    }
 
     this.camera.aspect = width / C.containerHeight
+    this.camera.fov = getCameraFov(this.camera.aspect)
     this.camera.updateProjectionMatrix()
-    this.renderer.setPixelRatio(getPixelRatio(this.lowPerformance))
-    this.renderer.setSize(width, C.containerHeight)
+    resizeRenderer(this.renderer, width, C.containerHeight, ratio)
   }
 
   dispose(): void {
+    if (this.disposed) return
+    this.disposed = true
+    this.loading.abort()
     this.stopLabelWatch?.()
-    this.clearExplosions()
-    disposeSceneResources(this.glowScene)
-    disposeSceneResources(this.orbitScene)
-    disposeSceneResources(this.cardScene)
-    this.glowTexture.dispose()
+    this.pulses = null
+    disposeObject(this.scene, [this.glowTexture, ...this.icons.map(icon => icon.texture)])
+    this.icons = []
+    this.scene.clear()
     this.disposeRenderer()
     this.satellites = []
     this.centerCard = null
@@ -526,15 +488,18 @@ export class SatelliteScene {
 
   private createRenderer(): THREE.WebGLRenderer {
     const renderer = new THREE.WebGLRenderer({
-      antialias: !this.lowPerformance,
+      antialias: false,
+      depth: false,
       alpha: true,
-      powerPreference: this.lowPerformance ? 'low-power' : 'high-performance',
+      powerPreference: 'low-power',
     })
-    // 三层叠在同一块画布上，清屏由 renderFrame 自己管
-    renderer.autoClear = false
     renderer.setClearColor(0x000000, 0)
-    renderer.setPixelRatio(getPixelRatio(this.lowPerformance))
-    renderer.setSize(Math.max(1, this.host.clientWidth), C.containerHeight)
+    resizeRenderer(
+      renderer,
+      getDrawWidth(this.host.clientWidth),
+      C.containerHeight,
+      getPixelRatio(this.lowPerformance)
+    )
 
     const canvas = renderer.domElement
     this.stopLabelWatch = watchEffect(() =>
@@ -542,7 +507,8 @@ export class SatelliteScene {
     )
     canvas.style.position = 'absolute'
     canvas.style.top = '0'
-    canvas.style.left = '0'
+    canvas.style.insetInline = '0'
+    canvas.style.marginInline = 'auto'
     canvas.style.zIndex = '1'
     canvas.style.touchAction = 'manipulation'
     this.host.appendChild(canvas)
@@ -552,62 +518,6 @@ export class SatelliteScene {
   private disposeRenderer(): void {
     this.renderer.domElement.remove()
     this.renderer.dispose()
-  }
-
-  /** 光晕贴图的颜色、透明度和大小每帧由 updateGlows 按状态重算，这里只建空壳 */
-  private createGlowSprite(): THREE.Sprite {
-    const sprite = new THREE.Sprite(
-      new THREE.SpriteMaterial({
-        map: this.glowTexture,
-        transparent: true,
-        blending: THREE.AdditiveBlending,
-        opacity: 0,
-      })
-    )
-    this.glowScene.add(sprite)
-    return sprite
-  }
-
-  private updateGlows(time: number): void {
-    for (const satellite of this.satellites) {
-      const anchor = satellite.card.position
-      applyGlow(
-        satellite.activityGlow,
-        getActivityGlow(satellite.status),
-        anchor,
-        C.activityGlowZOffset
-      )
-      applyGlow(
-        satellite.errorGlow,
-        getErrorGlow(satellite.status, time),
-        anchor,
-        C.errorGlowZOffset
-      )
-    }
-
-    if (this.centerGlow && this.centerCard) {
-      applyGlow(
-        this.centerGlow,
-        getCenterGlow(this.centerGlowMode, time),
-        this.centerCard.position,
-        C.activityGlowZOffset
-      )
-    }
-  }
-
-  private setSatelliteVisible(satellite: Satellite, visible: boolean): void {
-    satellite.card.visible = visible
-    satellite.activityGlow.visible = visible
-    satellite.errorGlow.visible = visible
-  }
-
-  private finishExplosion(satellite: Satellite): void {
-    if (!satellite.explosion) {
-      return
-    }
-
-    satellite.explosion.dispose()
-    satellite.explosion = null
-    this.setSatelliteVisible(satellite, true)
+    this.renderer.forceContextLoss()
   }
 }

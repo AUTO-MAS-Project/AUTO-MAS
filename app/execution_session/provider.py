@@ -14,6 +14,25 @@ from .types import (
 )
 
 
+class OpeningCancellation(asyncio.Event):
+    """One slot's opening stop; a discarded preview never authorizes logging off."""
+
+    preview_only = False
+
+    def abandon_preview(self) -> None:
+        if not self.is_set():
+            self.preview_only = True
+            self.set()
+
+    @staticmethod
+    def preserves_login(stop: asyncio.Event | None, error: BaseException) -> bool:
+        return (
+            isinstance(error, asyncio.CancelledError)
+            and isinstance(stop, OpeningCancellation)
+            and stop.preview_only
+        )
+
+
 class WorkerHandle(Protocol):
     pid: int
     session: ReadySession
@@ -27,13 +46,8 @@ class WorkerHandle(Protocol):
     async def terminate(self) -> None: ...
 
 
-class ExecutionSessionProvider(Protocol):
-    kind: ClassVar[str]
-
-    def list_targets(self) -> list[ExecutionSessionOption]: ...
+class PreviewSessionProvider(Protocol):
     def probe_environment(self) -> EnvironmentProbeResult: ...
-    def conflicts_with(self) -> tuple[str, ...]: ...
-    def is_active(self) -> bool: ...
 
     async def ensure_ready(
         self,
@@ -46,9 +60,18 @@ class ExecutionSessionProvider(Protocol):
 
     async def set_control_mode(self, mode: SessionControlMode) -> None: ...
 
-    async def spawn_worker(
-        self, session: ReadySession, *, worker_spec: WorkerLaunchSpec
-    ) -> WorkerHandle: ...
     async def request_close(
         self, session: ReadySession, *, mode: CloseMode = "logoff", force: bool = False
     ) -> CloseResult: ...
+
+
+class ExecutionSessionProvider(PreviewSessionProvider, Protocol):
+    kind: ClassVar[str]
+
+    def list_targets(self) -> list[ExecutionSessionOption]: ...
+    def conflicts_with(self) -> tuple[str, ...]: ...
+    def is_active(self) -> bool: ...
+
+    async def spawn_worker(
+        self, session: ReadySession, *, worker_spec: WorkerLaunchSpec
+    ) -> WorkerHandle: ...

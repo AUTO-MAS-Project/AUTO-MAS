@@ -52,8 +52,14 @@ def runtime_command(app, root, command, discard=False):
     return events[-1]["details"]
 
 
-@pytest.mark.parametrize("late_write", [False, True])
-def test_full_upgrade_restores_early_writes(tmp_path, late_write):
+@pytest.mark.parametrize(
+    "scenario",
+    ["full_upgrade", "full_upgrade_late", "unload_late", "changed_before_execute"],
+)
+def test_operation_backup_boundary(tmp_path, scenario):
+    lifecycle = scenario in ("unload_late", "changed_before_execute")
+    late_write = scenario.endswith("_late")
+    changed = scenario == "changed_before_execute"
     app = tmp_path / "runtime-root"
     root = tmp_path / "user-root"
     manifest = app / "runtime-state/operations/active.json"
@@ -67,9 +73,37 @@ def test_full_upgrade_restores_early_writes(tmp_path, late_write):
         conn.commit()
     frontend = root / "config/frontend_config.json"
     frontend.write_text('{"epoch":1}')
+    if lifecycle:
+        # 真实拆卸删除专属配置，回调轨迹放在三目录之外，不能被恢复动作覆盖。
+        package = root / "handoff_probe"
+        package.mkdir()
+        (package / "__init__.py").write_text(
+            """from pathlib import Path
+from app.plugin.base import BasePlugin
+
+class Probe(BasePlugin):
+    async def pre_unload(self):
+        Path("hooks").write_text("pre_unload")
+
+    async def on_disable(self):
+        with Path("hooks").open("a") as stream:
+            stream.write(",disable")
+
+    async def on_unload(self):
+        with Path("hooks").open("a") as stream:
+            stream.write(",unload")
+
+PLUGIN = Probe
+""",
+            encoding="utf-8",
+        )
+        dedicated = root / "config/plugins/handoff_probe.yaml"
+        dedicated.parent.mkdir()
+        dedicated.write_bytes(b"before: 1\n")
     # Keep an active SQLite WAL at publication and close normally after the backup.
     program = """
 import socket, sqlite3
+from contextlib import asynccontextmanager
 from pathlib import Path
 
 import uvicorn
@@ -81,9 +115,38 @@ conn.execute("PRAGMA journal_mode=WAL")
 conn.execute("CREATE TABLE checkpoint_probe(id)")
 conn.commit()
 
-app = FastAPI()
-app.include_router(router)
 Config.work_path = Path.cwd()
+Config.config_path = Config.work_path / 'config'
+
+@asynccontextmanager
+async def lifespan(app):
+    if Path("handoff_probe").exists():
+        from app.config import config_manager
+        from app.core import Plugin
+        from app.models.config import GlobalConfig, PluginRecord, PluginRegistryCollection
+
+        Config.setting = GlobalConfig.build()
+        await Config.setting.activate()
+        registry = Config.plugin_registry = PluginRegistryCollection.build([PluginRecord])
+        await registry.activate()
+        config_manager.register_root(registry, Config.config_path / 'plugin_registry.yaml')
+        uid = registry.add(PluginRecord, payload={"info": {
+            "plugin_name":"handoff_probe", "import_name":"handoff_probe", "source":"local"
+        }})
+        await registry.commit()
+        item = registry[uid]
+        item._project_dir = Config.work_path
+        await Plugin.load(item)
+        await Plugin.enable(item)
+        item.info.source = 'installed'
+        item.info.is_local = False
+        item.info.version = '1.0'
+        item.info.package_name = 'handoff-probe'
+        await item.commit()
+    yield
+
+app = FastAPI(lifespan=lifespan)
+app.include_router(router)
 
 @app.post("/test/last-write")
 async def last_write():
@@ -93,6 +156,8 @@ async def last_write():
     Path("config/frontend_config.json").write_text('{"epoch":2}')
 
 async def teardown():
+    from app.core.plugin.batch_lifecycle import finalize_batch
+    finalize_batch(Config.work_path)
     conn.close()
 
 ShutdownCoordinator.set_teardown(teardown)
@@ -114,6 +179,9 @@ assert ShutdownCoordinator.exit_reason == "update_restart"
         | {
             "PYTHONPATH": str(FIXTURES.parents[2]),
             "AUTO_MAS_DESKTOP_CONTROL_TOKEN": token,
+            "AUTO_MAS_APP_ROOT": str(app),
+            "AUTO_MAS_ENV": "production",
+            "AUTO_MAS_TELEMETRY": "disabled",
         },
     ) as backend:
         try:
@@ -135,13 +203,102 @@ assert ShutdownCoordinator.exit_reason == "update_restart"
                 assert drain.status_code == 200, drain.text
                 assert drain.json()["isDrained"] is True
                 assert db.with_suffix(".db-wal").stat().st_size > 32
+                if lifecycle:
+                    request = owner | {
+                        "operationId": OP,
+                        "instanceId": drain.json()["instanceId"],
+                        "leaseId": drain.json()["leaseId"],
+                        "targets": {},
+                        "installs": {},
+                        "removals": ["handoff_probe"],
+                        "lock": "a" * 64,
+                    }
+                    response = client.post(
+                        path + "/lifecycle", json=request | {"action": "preview"}
+                    )
+                    assert response.is_success, response.text
+                    plan = response.json()
+                    assert [
+                        (i["name"], i["action"], i["mounted"]) for i in plan["items"]
+                    ] == [("handoff_probe", "unload", True)]
+                    assert not (root / "hooks").exists()
+                    active = dict(
+                        schemaVersion=1,
+                        handoffProtocol=1,
+                        writer="electron",
+                        operationId=OP,
+                        kind="online_plugin_batch",
+                        stage="backing_up",
+                        pluginBatch={"lifecycle": plan},
+                        lock={"sha256": request["lock"]},
+                    )
+                    manifest.write_text(json.dumps(active))
+                    client.post(
+                        path + "/lifecycle",
+                        json=request | {"action": "check", "digest": plan["digest"]},
+                    ).raise_for_status()
                 result = client.post(
                     path + "/backup",
                     json=owner
+                    | (
+                        {"planDigest": plan["digest"], "leaseId": request["leaseId"]}
+                        if lifecycle
+                        else {}
+                    )
                     | {"operationId": OP, "instanceId": drain.json()["instanceId"]},
                 )
                 assert result.status_code == 200, result.text
                 online = result.json()["backup"]
+                if lifecycle:
+                    online.update(
+                        lifecycle=True, beforeDigest=result.json()["sourceDigest"]
+                    )
+                    manifest.write_text(
+                        json.dumps(
+                            active | {"stage": "handoff_pending", "backup": online}
+                        )
+                    )
+                    original = (root / "config/plugin_registry.yaml").read_bytes()
+                    assert b"handoff_probe" in original
+                    assert dedicated.is_file() and not (root / "hooks").exists()
+                    if changed:
+                        frontend.write_text('{"epoch":2}')
+                    for _ in range(2):
+                        response = client.post(
+                            path + "/lifecycle",
+                            json=request
+                            | {"action": "execute", "digest": plan["digest"]},
+                        )
+                        if changed:
+                            assert response.status_code == 409, response.text
+                            detail = response.json()["detail"]
+                            assert detail["code"] == "LIFECYCLE_EXECUTION_FAILED"
+                            assert "归档后数据发生变化" in detail["message"]
+                            assert not (root / "hooks").exists()
+                            assert dedicated.read_bytes() == b"before: 1\n"
+                            assert (
+                                root / "config/plugin_registry.yaml"
+                            ).read_bytes() == original
+                            assert json.loads(frontend.read_bytes()) == {"epoch": 2}
+                            break
+                        assert response.is_success, response.text
+                        assert response.json()["success"], response.text
+                        assert response.json()["items"] == [
+                            {
+                                "name": "handoff_probe",
+                                "action": "unload",
+                                "status": "done",
+                                "unloadHook": None,
+                            }
+                        ]
+                        assert (
+                            root / "hooks"
+                        ).read_text() == "pre_unload,disable,unload"
+                        assert not dedicated.exists()
+                        assert (
+                            b"handoff_probe"
+                            not in (root / "config/plugin_registry.yaml").read_bytes()
+                        )
                 if late_write:
                     client.post("/test/last-write").raise_for_status()
                 closed = client.post(
@@ -154,6 +311,19 @@ assert ShutdownCoordinator.exit_reason == "update_restart"
                 backend.kill()
     assert not db.with_suffix(".db-wal").exists()
     record = json.loads((FIXTURES / "startup-handoff-success.json").read_bytes())
+    if lifecycle:
+        receipt = json.loads((manifest.parent / OP / "lifecycle.json").read_bytes())
+        if changed:
+            assert receipt == {
+                "phase": "prepared",
+                "operationId": OP,
+                "digest": plan["digest"],
+            }
+            return
+        assert receipt["items"] == response.json()["items"]
+        assert receipt["digest"] == plan["digest"] and receipt["operationId"] == OP
+        online.update(postDigest=receipt["postDigest"])
+        record.update(kind="online_plugin_batch", replacedRevoked=True)
     record.update(
         operationId=OP, stage="backing_up", status="in_progress", backup=online
     )
@@ -168,22 +338,35 @@ assert ShutdownCoordinator.exit_reason == "update_restart"
         return runtime_command(app, root, command)
 
     result = run("backup-quiescent")["backup"]
-    assert result["verifiedAtStop"] == ("rebacked_up" if late_write else "reused")
+    assert result["verifiedAtStop"] == (
+        "rebacked_up" if late_write and not lifecycle else "reused"
+    )
     assert result["completedAt"] == online["completedAt"]
     record.update(backup=result, stage="rolling_back")
-    # 无写入时不还原。插件发现可能在迁移前改写注册表，必须能恢复这些早期写入。
+    # 无论是否检测到写入，始终恢复完整的执行前快照。
     untouched = run("recover")
-    assert untouched["recoveryResult"] == "retained_current"
-    assert untouched["dataRestored"] is False
+    expected = "retained_current" if lifecycle else "retained_new_sdk_restored_data"
+    assert untouched["recoveryResult"] == expected
+    assert untouched["dataRestored"] is True
+    if lifecycle:
+        assert result["archiveSha256"] == online["archiveSha256"]
+        assert not (root / "history/final.png").exists()
+        assert dedicated.read_bytes() == b"before: 1\n"
+        assert (root / "config/plugin_registry.yaml").read_bytes() == original
+        assert (root / "hooks").read_text() == "pre_unload,disable,unload"
+        late_write = False
     registry = root / "config/plugin_registry.yaml"
     registry.write_text("plugins: []")
     assert run("recover")["dataRestored"] is True
-    assert not registry.exists()
+    if lifecycle:
+        assert registry.read_bytes() == original
+    else:
+        assert not registry.exists()
     frontend.write_text("damaged")
     (root / "history/partial-migration").touch()
     db.write_bytes(b"damaged")
     restored = run("recover")
-    assert restored["recoveryResult"] == "retained_new_sdk_restored_data"
+    assert restored["recoveryResult"] == expected
     assert restored["dataRestored"] is True
     assert not (root / "history/partial-migration").exists()
     with closing(sqlite3.connect(db)) as conn:

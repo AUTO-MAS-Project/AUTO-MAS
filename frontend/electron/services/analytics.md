@@ -2,13 +2,13 @@
 
 Electron 主进程按 Aptabase 单事件协议向 `https://telemetry.auto-mas.top/api/v0/event` 上报匿名统计（App Key 为公开的客户端写入标识，不含管理或查询凭据）。Vue 渲染层通过受限 preload / IPC 交由主进程校验并发送，不直接初始化 Web SDK。
 
-完整 84 项业务场景与复用台账见 [场景覆盖台账](./analyticsCoverage.md)；扩展或修改业务流程时遵循 [mas-telemetry Skill](../../../.agents/skills/mas-telemetry/SKILL.md)。所有固定字段枚举统一定义在 [analyticsFeaturePolicy.ts](./analyticsFeaturePolicy.ts)。
+完整 84 项业务场景与复用台账见 [场景覆盖台账](./analyticsCoverage.md)。扩展或修改业务流程时遵循 [宿主前端与遥测](../../../.agents/skills/mas-host-frontend/SKILL.md)。核心事件与业务事件的字段分别见 [analyticsPolicy.ts](./analyticsPolicy.ts) 和 [analyticsFeaturePolicy.ts](./analyticsFeaturePolicy.ts)。
 
 ## 环境隔离、开关与传输策略
 
 - **环境隔离**：由 Electron 打包状态和 `AUTO_MAS_BACKEND_REPO` 决定，并在页面执行前经 preload 传入 Vue。源码运行、纯浏览器、CI、单元测试、E2E、以及安装版启用开发源码后端时一律禁报；后端生产行为仅由 `AUTO_MAS_ENV=production` 控制。
 - **用户开关**：复用 `Function.IfEnableTelemetry`（配置缺失或未确认时停采）。运行中关闭立即中止可取消请求并清空随机会话 ID；操作开始前获取的代次在关闭后失效，不补发关闭期间的数据。
-- **隐私红线**：主进程仅接受白名单事件与有限枚举字段，拒绝自由文本、账号、凭据、路径、配置内容、日志或网络地址。事件携带 UTC 时间与内存随机会话 ID（空闲 1 小时或满 24 小时轮换），不使用设备或安装标识。
+- **隐私红线**：主进程仅接受白名单事件与有限枚举字段，拒绝自由文本、账号、凭据、路径、配置内容、日志或网络地址。事件携带 UTC 时间与内存随机会话 ID（空闲满 1 小时、UTC 跨日或时钟回拨后在下一条事件轮换），不使用设备或安装标识。
 - **传输与限频**：固定 HTTPS 目的地、禁重定向、无 Cookie、5 秒超时；不排队、不重试、不落盘、不阻塞应用退出。主进程最多 4 并发，每分钟上限 120 条，单事件族每分钟最多 60 次。`config_write_finished` 的成功结果按 1/10 独立随机抽样（失败全量上报）。
 - **分桶口径**：耗时桶为 `<1s`、`1-5s`、`5-30s`、`30-120s`、`>120s`；数量桶为 `0`、`1`、`2-5`、`6-20`、`20+`。
 - **服务端留存**：自建 Aptabase（ClickHouse `default.events`）默认保留正式事件 1825 天（约 5 年），到期后后台清理。
@@ -20,6 +20,7 @@ Electron 主进程按 Aptabase 单事件协议向 `https://telemetry.auto-mas.to
 | 事件 | 含义 | 主要字段（未注明的均含 `outcome` / 耗时桶） |
 | --- | --- | --- |
 | `app_started` | 主进程进入 ready（每进程最多一次） | `launch_kind`（含 `scheduled_wakeup`）、`runtime_mode`、`release_channel` |
+| `app_running_daily` | 当天尚无事件被接收时，记录桌面端仍在运行 | 无自定义字段，仅限主进程 |
 | `renderer_ready` | 主窗口完成 Vue 挂载（每进程最多一次） | `duration_bucket`、`visibility` |
 | `backend_start_finished` | 串行后端启动作业的真实结果 | `runtime_mode` |
 | `backend_restart_finished` | 主动更新或故障重启结果 | `reason_kind`（`update` / `recovery` 等） |
@@ -79,11 +80,6 @@ Electron 主进程按 Aptabase 单事件协议向 `https://telemetry.auto-mas.to
 | `game_target_changed` | 游戏目标管理、发现与批量操作 | `adapter`、`action` |
 | `game_operation_result` | 插件设备命令受理结果 | `adapter`、`operation` |
 | `game_operation_observed_finished` | 按唯一操作 ID 确认的设备操作终态 | `adapter`、`operation` |
-| `game_sign_requested` | 手动签到触发与被占用拒绝 | `trigger_kind` |
-| `community_account_manage_finished` | 社区签到账号增删与启停 | `action` |
-| `community_login_finished` | 社区凭据获取终态（扫码生成/扫码确认/保存、短信、账密） | `provider`、`stage` |
-| `community_activity_requested` | 社区活动工具调用 | `operation_kind` |
-| `signflow_requested` | 附属插件请求：抽卡查询、抽卡读取与凭据刷新 | `action` |
 | `notification_test_finished` | 总体通知测试响应 | `test_kind`、`request_outcome` |
 | `notification_channel_changed` | 内置通知渠道启停保存 | `channel_kind`、`action` |
 | `notification_binding_finished` | QQ 扫码绑定、手动配置与解绑 | `channel_kind`、`action` |
@@ -109,6 +105,16 @@ Electron 主进程按 Aptabase 单事件协议向 `https://telemetry.auto-mas.to
 | `help_link_requested` | 应用内帮助文档入口点击 | `link_kind`、`entry_source` |
 
 ## 关键统计口径
+
+### 每日运行与业务活跃
+
+主进程从启动起每小时在本地检查一次，系统唤醒时也检查。检查时重新确认遥测开关。离线、有在途请求，或本进程已有当日事件收到成功响应时跳过。其余情况发送当前的 `app_running_daily`，只按事件发生的 UTC 日期在内存去重。联网恢复后由下一条正常事件或下一次检查覆盖当天，不回放失败事件或补记休眠日期。
+
+在 Aptabase 按 UTC 日查看全部事件的 Users 估计运行用户数。单看 `app_running_daily` 只覆盖补充样本。分析实际使用时按目标业务事件筛选，例如用 `script_run_started` 观察运行脚本的用户。不要将启动次数、会话数或后端 Sentry 日活与 Users 相加。
+
+Aptabase [按会话缓存匿名用户标识](https://github.com/aptabase/aptabase/blob/fd7148d9d784c59c7536e65108e798d6784a09f9/src/Features/Privacy/DailyUserHasher.cs)，[按事件日期去重](https://github.com/aptabase/aptabase/blob/fd7148d9d784c59c7536e65108e798d6784a09f9/etc/clickhouse/queries/key_metrics_periodic__v2.liquid)。跨日轮换会话可避免沿用前一天的缓存。共享网络、网络切换、关闭遥测与请求丢失仍会影响估算。成功响应只表示服务受理，不能证明最终入库。
+
+### 业务事件
 
 - **初始化 v2**：从 `v2` 起将取消独立记为 `cancelled`，Runtime 对齐失败记为 `runtime_binary`；确认主连接可用且业务词表就绪才计为成功。自动恢复最多两轮，不计为用户恢复动作；缺失 Runtime 触发的补装按 `flow_kind=update` 记录。
 - **渲染进程恢复**：由主进程 `rendererRecoveryService.ts` 唯一观察，页面加载完成且收到 Vue 挂载就绪 IPC 才记 `success`（30 秒未确认记 `unknown`，退出/关机打断记 `cancelled`）。

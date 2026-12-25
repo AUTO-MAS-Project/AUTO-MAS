@@ -1,13 +1,14 @@
 """仅供本机 Electron 预览外壳使用的命令。远程 Web 暂不开放。"""
 
 import asyncio
+import re
 import sys
 from pathlib import Path
 from typing import Any, Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, FastAPI, HTTPException, Request
-from pydantic import BaseModel, Field, StrictBool, model_validator
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, model_validator
 
 from app.core.change_drain import ChangeConflict, ChangeGate, TaskAdmissionClosed
 from app.core.lifecycle import ExitReason
@@ -15,10 +16,26 @@ from app.core.local_control_auth import CONTROL_HEADER, authenticated
 from app.execution_session import child_provider as provider
 from app.execution_session import sessions
 from app.execution_session.child_session.provider import ChildSessionProvider
-from app.execution_session.errors import SessionUnavailable
+from app.execution_session.errors import SessionConflict, SessionUnavailable
 from app.execution_session.lifecycle_log import lifecycle_scope
-from app.execution_session.temporary import CHILD, launch, preview
-from app.execution_session.types import CloseResult, SessionControlMode
+from app.execution_session.local_user_session.settings import LocalSessionMode
+from app.execution_session.preview_requests import RetiredPreviewRequests
+from app.execution_session.temporary import (
+    CHILD,
+    TemporaryPlanChanged,
+    launch,
+    plan_revision,
+    preview,
+    structure_matches,
+)
+from app.execution_session.types import (
+    CloseResult,
+    ExecutionSessionSpec,
+    SessionControlMode,
+)
+from app.utils.windows.rdp_status import RdpStatus, read_rdp_status
+
+from .local_user_preview import router as local_preview_router
 
 
 def authorize(request: Request) -> None:
@@ -35,6 +52,7 @@ router = APIRouter(
     include_in_schema=False,
     dependencies=[Depends(authorize)],
 )
+router.include_router(local_preview_router)
 quit_router = APIRouter(
     prefix="/internal/execution-session/quit",
     include_in_schema=False,
@@ -50,6 +68,14 @@ def install_control(app: FastAPI, *, include_preview: bool = True) -> None:
 
 class PrepareQuit(BaseModel):
     reason: ExitReason
+    logoffSessions: bool = False
+    keepSessions: bool = False
+
+    @model_validator(mode="after")
+    def validate_session_policy(self):
+        if self.logoffSessions and self.keepSessions:
+            raise ValueError("logoffSessions and keepSessions are mutually exclusive")
+        return self
 
 
 class QuitReceiptIn(PrepareQuit):
@@ -64,7 +90,11 @@ async def prepare_quit(request: PrepareQuit) -> dict[str, str | bool]:
     if not ShutdownCoordinator.owner_handoff:
         return {"prepared": False, "code": "owner_unavailable"}
     try:
-        receipt = await ShutdownCoordinator.prepare_quit(request.reason)
+        receipt = await ShutdownCoordinator.prepare_quit(
+            request.reason,
+            logoff_sessions=request.logoffSessions,
+            keep_sessions=request.keepSessions,
+        )
     except ChangeConflict as error:
         return {"prepared": False, "code": error.reason}
     return {
@@ -112,11 +142,161 @@ async def claim_quit(request: QuitReceiptIn) -> dict[str, bool]:
     }
 
 
+@router.get("/rdp-status", response_model=RdpStatus)
+async def rdp_status() -> RdpStatus:
+    return await asyncio.to_thread(read_rdp_status)
+
+
+class LocalModeUpdate(BaseModel):
+    mode: LocalSessionMode
+    expectedMode: LocalSessionMode
+    checkOnly: bool = False
+
+
+def _mode_feature_enabled(mode: LocalSessionMode) -> bool | None:
+    """只读确认旧模式已停用；不安装、恢复或修改系统设置。"""
+    if mode == "desktop-session":
+        from app.execution_session.child_session.native import child_sessions_enabled
+
+        return child_sessions_enabled()
+    from app.utils.windows.local_rdp.recovery import pending_recovery
+    from app.utils.windows.local_rdp.system import transaction_root
+
+    if pending_recovery(transaction_root()) is not None:
+        return None
+    owner = read_rdp_status().ownership
+    return None if owner == "unknown" else owner == "external"
+
+
+@router.get("/local-mode")
+async def local_mode() -> dict[str, Any]:
+    try:
+        return {"mode": sessions.local_mode(), "busy": sessions.local_mode_busy()}
+    except SessionUnavailable as error:
+        return {"code": str(error)}
+
+
+@router.post("/local-mode")
+async def set_local_mode(update: LocalModeUpdate) -> dict[str, Any]:
+    try:
+        async with ChangeGate.session_operation():
+            await sessions.set_local_mode(
+                update.mode,
+                expected=update.expectedMode,
+                feature_enabled=_mode_feature_enabled,
+                check_only=update.checkOnly,
+            )
+    except TaskAdmissionClosed:
+        return {"code": "busy"}
+    except SessionUnavailable as error:
+        return {"code": str(error)}
+    return await local_mode()
+
+
+@router.get("/local-mode/child")
+async def child_session_state() -> dict[str, bool | str]:
+    """仅查询 Windows 子会话开关，不能从 RDP 服务或监听状态推断。"""
+    if sys.platform != "win32":
+        return {"code": "unsupported_environment"}
+    try:
+        enabled = await asyncio.to_thread(_mode_feature_enabled, "desktop-session")
+    except (ImportError, AttributeError, OSError, RuntimeError):
+        return {"code": "session_mode_unknown"}
+    if not isinstance(enabled, bool):
+        return {"code": "session_mode_unknown"}
+    return {"enabled": enabled}
+
+
+class ChildSessionMode(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    expectedMode: Literal["desktop-session"]
+
+
+def _set_child_sessions(*, target: bool) -> dict[str, bool | str]:
+    """只切换 Windows 子会话，不更改 RDP 服务、修复计划或会话模式。"""
+    if sys.platform != "win32":
+        return {"code": "unsupported_environment"}
+
+    try:
+        from app.execution_session.child_session import native
+
+        # An externally opened child session is not necessarily in the MAS manager.
+        if native.child_session() is not None:
+            return {"code": "local_session_mode_busy"}
+        enabled = native.child_sessions_enabled()
+    except (ImportError, AttributeError, OSError, RuntimeError):
+        return {"code": "session_mode_unknown"}
+    result: dict[str, bool | str] = {"enabled" if target else "disabled": True}
+    if enabled is target:
+        return result
+    if not isinstance(enabled, bool):
+        return {"code": "session_mode_unknown"}
+    operation = "enable" if target else "disable"
+    try:
+        native.set_child_sessions_enabled(enabled=target)
+    except OSError as error:
+        if isinstance(error, PermissionError) or getattr(error, "winerror", None) in (
+            5,
+            1314,
+        ):
+            return {"code": f"child_session_{operation}_denied"}
+        return {"code": f"child_session_{operation}_failed"}
+    except (AttributeError, RuntimeError):
+        return {"code": f"child_session_{operation}_failed"}
+    try:
+        actual = native.child_sessions_enabled()
+    except (AttributeError, OSError, RuntimeError):
+        return {"code": "session_mode_unknown"}
+    if actual is target:
+        return result
+    return {
+        "code": f"child_session_{operation}_failed"
+        if isinstance(actual, bool)
+        else "session_mode_unknown"
+    }
+
+
+@router.post("/local-mode/disable-child")
+async def disable_child_for_switch(request: ChildSessionMode) -> dict[str, bool | str]:
+    return await _change_child_sessions(request, target=False)
+
+
+@router.post("/local-mode/enable-child")
+async def enable_child(request: ChildSessionMode) -> dict[str, bool | str]:
+    return await _change_child_sessions(request, target=True)
+
+
+async def _change_child_sessions(
+    request: ChildSessionMode, *, target: bool
+) -> dict[str, bool | str]:
+    async def guarded() -> dict[str, bool | str]:
+        try:
+            async with ChangeGate.session_operation():
+                settings = sessions.configured_settings()
+                if settings is None:
+                    return {"code": "unsupported_environment"}
+                if settings.mode != request.expectedMode:
+                    return {"code": "session_mode_changed"}
+                with sessions.rdp_environment_operation(
+                    expected_mode=request.expectedMode
+                ):
+                    return await asyncio.to_thread(_set_child_sessions, target=target)
+        except TaskAdmissionClosed:
+            return {"code": "session_app_transition"}
+        except SessionUnavailable:
+            return {"code": "local_session_mode_busy"}
+
+    # A disconnected renderer cannot release admission while the OS write is outstanding.
+    return await asyncio.shield(guarded())
+
+
 class TemporaryStart(BaseModel):
     targets: list[UUID] = Field(min_length=1, max_length=100)
+    channelId: str | None = Field(default=None, min_length=1, pattern=r"^[^:\s]+$")
     preview: bool = False
     confirmedMain: set[tuple[UUID, UUID]] = Field(default_factory=set)
     mainOnly: bool = False
+    expectedRevisions: dict[UUID, str] = Field(default_factory=dict, max_length=100)
 
 
 @router.post("/temporary")
@@ -124,6 +304,16 @@ async def temporary_start(selection: TemporaryStart) -> dict[str, Any]:
     from app.core import Config
     from app.core.task_manager import script_config_name
 
+    session = (
+        ExecutionSessionSpec(kind="local_user", channel_id=selection.channelId)
+        if selection.channelId is not None
+        else CHILD
+    )
+    if selection.channelId is not None:
+        try:
+            sessions.check_work_admission(session, require_listed=True)
+        except SessionUnavailable:
+            return {"code": "local_channel_unavailable"}
     results = []
     for uid in dict.fromkeys(selection.targets):
         queue = Config.QueueConfig.get(uid)
@@ -149,6 +339,12 @@ async def temporary_start(selection: TemporaryStart) -> dict[str, Any]:
             continue
         try:
             if selection.preview:
+                items = await preview(uid, session)
+                row["planRevision"] = plan_revision(uid, session, items)
+                if not items:
+                    row["code"] = "no_runnable_tasks"
+                elif any(item.reason == "plugin_unavailable" for item in items):
+                    row.update(code="unsupported_target", reason="plugin_unavailable")
                 row["items"] = [
                     dict(
                         itemId=str(item.item_id),
@@ -158,12 +354,18 @@ async def temporary_start(selection: TemporaryStart) -> dict[str, Any]:
                         else item.label,
                         reason=item.reason,
                     )
-                    for item in await preview(uid)
+                    for item in items
                 ]
             else:
                 ChangeGate.check_accepting()
+                if uid not in selection.expectedRevisions:
+                    raise TemporaryPlanChanged()
                 task = await launch(
-                    uid, selection.confirmedMain, main_only=selection.mainOnly
+                    uid,
+                    selection.confirmedMain,
+                    session=session,
+                    main_only=selection.mainOnly,
+                    expected_revision=selection.expectedRevisions[uid],
                 )
                 if task is None:
                     row["code"] = "unsupported_target"
@@ -171,18 +373,39 @@ async def temporary_start(selection: TemporaryStart) -> dict[str, Any]:
                     row["taskId"] = str(task)
                     if selection.mainOnly:
                         row["executionSession"] = "main"
+        except TemporaryPlanChanged:
+            row["code"] = "temporary_plan_changed"
         except TaskAdmissionClosed as e:
             row.update(code="dispatch_failed", reason=e.reason)
         except (ValueError, RuntimeError):
             row["code"] = "dispatch_failed"
+    if selection.preview:
+        # 后一个目标探测期间，先前的候选也可能已被删除或跨过执行日。
+        for row in results:
+            if row["code"]:
+                continue
+            try:
+                if not structure_matches(
+                    UUID(row["queueId"]), session, row["planRevision"]
+                ):
+                    row.update(code="temporary_plan_changed", items=[])
+                    row.pop("planRevision")
+            except SessionUnavailable:
+                row.update(code="dispatch_failed", items=[])
+                row.pop("planRevision")
+    if selection.channelId is not None:
+        return {"channelId": selection.channelId, "results": results}
     return {"results": results}
 
 
 class View(BaseModel):
+    # A legacy shell cannot prove which window it later wants to retire. Reject it before login.
+    attachmentId: str = Field(pattern=r"^[0-9a-f]{32}$")
     owner: int = Field(gt=0)
     bounds: tuple[int, int, int, int]
     resolution: Literal["primary", "1080p", "1440p"]
     forTask: bool = False
+    expectedRevisions: dict[UUID, str] | None = Field(default=None, max_length=100)
 
 
 async def _watch_preview_disconnect(request: Request, stop: asyncio.Event) -> None:
@@ -191,12 +414,28 @@ async def _watch_preview_disconnect(request: Request, stop: asyncio.Event) -> No
     stop.set()
 
 
+_opening_views: dict[str, tuple[asyncio.Event, asyncio.Event]] = {}
+_retired_views = RetiredPreviewRequests()
+
+
 @router.post("/attach")
 async def attach(view: View, request: Request) -> dict[str, Any]:
-    stop = asyncio.Event()
+    stop, finished = asyncio.Event(), asyncio.Event()
+    if (
+        _retired_views.contains(view.attachmentId)
+        or view.attachmentId in _opening_views
+    ):
+        return {"code": "login_cancelled"}
+    _opening_views[view.attachmentId] = stop, finished
     watcher = asyncio.create_task(_watch_preview_disconnect(request, stop))
     try:
         async with ChangeGate.session_operation():
+            # 仅临时任务传入版本。手动预览和已受理任务的自动连接不走此分支。
+            if view.expectedRevisions is not None and not any(
+                structure_matches(uid, CHILD, version)
+                for uid, version in view.expectedRevisions.items()
+            ):
+                return {"code": "temporary_plan_changed"}
             created = not sessions.active
             with provider.prepare_preview(view.resolution):
                 lease = await sessions.acquire_session_lease(
@@ -206,15 +445,23 @@ async def attach(view: View, request: Request) -> dict[str, Any]:
             try:
                 if stop.is_set():
                     return {"code": "login_cancelled"}
-                await provider.preview_command(
-                    "attach", owner=view.owner, bounds=view.bounds
+                applied = await provider.preview_command(
+                    "attach",
+                    owner=view.owner,
+                    bounds=view.bounds,
+                    attachmentId=view.attachmentId,
                 )
+                if applied is False:
+                    return {"code": "session_changed"}
                 if stop.is_set():
-                    await provider.preview_command("detach")
+                    await provider.preview_command(
+                        "detach", attachmentId=view.attachmentId
+                    )
                     return {"code": "login_cancelled"}
                 sessions.preview(CHILD, True)
                 attached = True
                 return {
+                    "attachmentId": view.attachmentId,
                     "sessionId": lease.session.session_id,
                     "size": provider.size,
                     "adopted": provider.adopted,
@@ -229,7 +476,7 @@ async def attach(view: View, request: Request) -> dict[str, Any]:
     except TimeoutError:
         return {"code": "connect_timeout"}
     except TaskAdmissionClosed:
-        return {"code": "busy"}
+        return {"code": "session_app_transition"}
     except OSError:
         return {"code": "host_unavailable"}
     except SessionUnavailable as error:
@@ -238,7 +485,13 @@ async def attach(view: View, request: Request) -> dict[str, Any]:
         if isinstance(error, SessionReadyTimeout):
             return {"code": "connect_timeout"}
         if isinstance(error, SessionConflict):
-            return {"code": "busy"}
+            # Preserve the fixed admission reason; arbitrary provider messages stay private.
+            return {
+                "code": {
+                    "session_closing": "session_preview_closing",
+                    "local_session_mode_busy": "session_mode_unavailable",
+                }.get(str(error), "busy")
+            }
         code = str(error)
         return {
             "code": code
@@ -247,10 +500,15 @@ async def attach(view: View, request: Request) -> dict[str, Any]:
         }
     finally:
         watcher.cancel()
-        await asyncio.gather(watcher, return_exceptions=True)
+        try:
+            await asyncio.gather(watcher, return_exceptions=True)
+        finally:
+            _opening_views.pop(view.attachmentId, None)
+            finished.set()
 
 
 class ViewUpdate(BaseModel):
+    attachmentId: str | None = Field(default=None, pattern=r"^[0-9a-f]{32}$")
     action: Literal["detach", "bounds", "volume", "window"]
     bounds: tuple[int, int, int, int] | None = None
     state: Literal["hidden", "visible", "minimized"] | None = None
@@ -259,13 +517,24 @@ class ViewUpdate(BaseModel):
 
 @router.post("/view")
 async def update_view(view: ViewUpdate) -> dict[str, Any]:
-    try:
-        if provider.session:
-            await provider.preview_command(**view.model_dump(exclude_none=True))
-    finally:
-        if view.action == "detach":
-            sessions.preview(CHILD, False)
-    return {}
+    if view.action == "detach" and view.attachmentId is not None:
+        _retired_views.retire(view.attachmentId)
+        if opening := _opening_views.get(view.attachmentId):
+            stop, finished = opening
+            stop.set()
+            await finished.wait()
+    target = provider.session
+    if target is None:
+        return {"outcome": "absent", "attachmentId": view.attachmentId}
+    applied = await provider.preview_command(
+        expected=target, **view.model_dump(exclude_none=True)
+    )
+    if view.action == "detach" and applied and provider.session is target:
+        sessions.preview(CHILD, False)
+    return {
+        "outcome": "applied" if applied else "stale",
+        "attachmentId": view.attachmentId,
+    }
 
 
 class ControlModeUpdate(BaseModel):
@@ -279,7 +548,7 @@ async def status() -> dict[str, Any]:
     return {
         "sessionId": session.session_id if session else None,
         "controlMode": sessions.control_mode(CHILD),
-        "activeTasks": sessions.in_use(CHILD),
+        **sessions.work_status(CHILD),
     }
 
 
@@ -350,8 +619,25 @@ class Diagnostics(BaseModel):
 async def diagnostics(request: Diagnostics) -> dict[str, Any]:
     from app.core import Config
 
-    async with ChangeGate.session_operation():
-        return await _inspect(request, ChildSessionProvider(), Config.work_path)
+    try:
+        if request.repairs is not None or request.undoRepair is not None:
+            # 请求断开不能在现有操作收尾前释放会话模式占位。
+            return await asyncio.shield(_change_desktop_environment(request))
+        async with ChangeGate.session_operation():
+            return await _inspect(request, ChildSessionProvider(), Config.work_path)
+    except TaskAdmissionClosed:
+        return {"code": "session_app_transition"}
+
+
+async def _change_desktop_environment(request: Diagnostics) -> dict[str, Any]:
+    from app.core import Config
+
+    try:
+        async with ChangeGate.session_operation():
+            with sessions.rdp_environment_operation(expected_mode="desktop-session"):
+                return await _inspect(request, ChildSessionProvider(), Config.work_path)
+    except SessionConflict:
+        return {"code": "session_mode_unavailable"}
 
 
 async def _inspect(
@@ -389,21 +675,38 @@ async def _inspect(
 
 
 @router.post("/risk")
-async def risk() -> dict[str, Any]:
+async def risk(scope: Literal["preview", "app"] = "preview") -> dict[str, Any]:
     from app.core import TaskManager
 
+    if scope == "app":
+        occupied, active_tasks = sessions.quit_activity("local_user")
+        if occupied:
+            # Local-user mode and desktop clone are mutually exclusive. Keep the
+            # native app prompt independent of the clone's per-window close token.
+            return {
+                "active": True,
+                "activeTasks": active_tasks,
+                "localSessionsActive": True,
+                "controlMode": None,
+                "unmanagedPrograms": None,
+            }
     token = sessions.close_token(CHILD)
     names = await provider.unmanaged()
     if token != sessions.close_token(CHILD):
         token, names = None, None
-    affected = sessions.in_use(CHILD) or any(
-        script.info.execution_session == CHILD
-        for task in TaskManager.task_info.values()
-        for script in task.script_list
-    )
+    # 整个应用退出会同时影响队列；关闭一个预览则只关心真实租约。
+    work = sessions.work_status(CHILD)
+    active_tasks = bool(work["activeTasks"])
+    if scope == "app":
+        active_tasks |= any(
+            script.info.execution_session == CHILD
+            for task in TaskManager.task_info.values()
+            for script in task.script_list
+        )
     return {
-        "active": provider.is_active() or affected,
-        "activeTasks": affected,
+        **work,
+        "active": provider.is_active() or active_tasks,
+        "activeTasks": active_tasks,
         "adopted": provider.adopted,
         "controlMode": sessions.control_mode(CHILD),
         "sessionToken": token,
@@ -417,34 +720,35 @@ async def shutdown(
     logoff: bool = False,
     source: Literal["manual", "window"] = "manual",
     sessionToken: str | None = None,
+    attachmentId: str | None = None,
 ) -> CloseResult:
-    from app.core import TaskManager
-    from app.execution_session.errors import SessionConflict
-
     with lifecycle_scope(
         "preview_close" if source == "window" else "manual_close"
     ) as trace:
         trace.emit("session_close_requested", logoff=logoff)
         try:
             async with ChangeGate.session_operation():
-                if (
-                    logoff
-                    and source == "window"
-                    and (
-                        not sessionToken or sessionToken != sessions.close_token(CHILD)
+                if logoff:
+                    # 设置页与预览均须绑定确认时的登录，不能顺带停止一个队列。
+                    return await sessions.manual_logoff(CHILD, sessionToken, force=True)
+                # 仅离开画面，保留后台任务和原有 MAS / 手动管理策略。
+                if attachmentId and re.fullmatch(r"[0-9a-f]{32}", attachmentId):
+                    # 即使登录尚未就绪，先撤销此窗口正在进入的 attach，再确认关闭。
+                    ack = await update_view(
+                        ViewUpdate(action="detach", attachmentId=attachmentId)
                     )
+                    if ack["outcome"] not in {"applied", "absent"}:
+                        return CloseResult(False, "session_changed")
+                elif (
+                    source == "window" or provider.session is not None or _opening_views
                 ):
-                    trace.emit("session_close_rejected", reason="session_changed")
                     return CloseResult(False, "session_changed")
-                with sessions.seal(CHILD):
-                    provider.cancel_prompt()
-                    await TaskManager.stop_session(CHILD)
-                    return await sessions.request_close(
-                        CHILD, mode="logoff" if logoff else "disconnect", force=True
-                    )
+                return CloseResult(True)
         except TaskAdmissionClosed as error:
             trace.emit("session_close_rejected", reason="task_admission_closed")
             return CloseResult(False, error.reason)
         except SessionConflict as error:
             trace.emit("session_close_rejected", reason="session_conflict")
             return CloseResult(False, str(error) or "session_closing")
+        except (SessionUnavailable, OSError, TimeoutError):
+            return CloseResult(False, "close_unverified")

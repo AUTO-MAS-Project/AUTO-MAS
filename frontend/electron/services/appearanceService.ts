@@ -1,6 +1,20 @@
 import * as fs from 'fs'
 import * as path from 'path'
-import type { MascotDefinition as AppearanceMascot } from '../../src/types/mascotPack'
+import type {
+  AppearanceMode,
+  AppearanceSummary,
+  AppearanceManifest,
+  AppearanceVariant,
+  AppearanceBackground,
+  AppearanceMenuIconKey,
+  AppearanceMenuIcons,
+  AppearanceCursorKey,
+  AppearanceCursor,
+  AppearanceCursors,
+  AppearanceTokens,
+  InstalledAppearance,
+  InstalledVariant,
+} from '../../src/types/appearancePackage'
 import {
   AssetPackageError as AppearanceError,
   AssetPackageStore,
@@ -20,8 +34,6 @@ export {
   AssetPackageError as AppearanceError,
 } from './assetPackageService'
 
-type AppearanceMode = 'light' | 'dark'
-/** 须与 src/types/appearance.ts 的同名清单一致，否则包里声明的菜单图标会被当作未知键拒收。 */
 export const APPEARANCE_MENU_ICON_KEYS = [
   'home',
   'scripts',
@@ -30,7 +42,6 @@ export const APPEARANCE_MENU_ICON_KEYS = [
   'emulators',
   'queue',
   'scheduler',
-  'gameSign',
   'history',
   'tools',
   'themeStore',
@@ -39,61 +50,12 @@ export const APPEARANCE_MENU_ICON_KEYS = [
   'ocrDev',
   'overlayMaskDev',
   'updateDownloadDev',
-] as const
-type AppearanceMenuIconKey = (typeof APPEARANCE_MENU_ICON_KEYS)[number]
-type AppearanceMenuIcons = Partial<Record<AppearanceMenuIconKey | 'default', string>>
-const APPEARANCE_CURSOR_KEYS = ['default', 'pointer', 'text'] as const
-type AppearanceCursorKey = (typeof APPEARANCE_CURSOR_KEYS)[number]
-interface AppearanceCursor {
-  path: string
-  hotspotX: number
-  hotspotY: number
-}
-type AppearanceCursors = Partial<Record<AppearanceCursorKey, AppearanceCursor>>
-interface AppearanceTokens {
-  colorPrimary: string
-  colorSecondary?: string
-  colorPageTitle?: string
-  colorBgLayout?: string
-  colorBgContainer?: string
-  colorBgElevated?: string
-  colorText?: string
-  colorTextSecondary?: string
-  colorBorder?: string
-  colorBorderSecondary?: string
-  borderRadius?: number
-}
-interface AppearanceBackground {
-  path: string
-  opacity?: number
-  surfaceOpacity?: number
-  position?: string
-  size?: 'cover' | 'contain' | 'auto'
-}
-interface AppearanceManifest {
-  formatVersion: 1
-  id: string
-  name: string
-  description?: string
-  mode: AppearanceMode
-  tokens: AppearanceTokens
-  background?: AppearanceBackground
-  mascot?: AppearanceMascot
-  preview?: string
-  menuIcons?: AppearanceMenuIcons
-  cursors?: AppearanceCursors
-}
-interface InstalledAppearance extends AppearanceManifest {
-  previewUrl?: string
-  backgroundUrl?: string
-  mascotUrl?: string
-  mascotAnimationUrl?: string
-  mascotLookUrl?: string
-  mascotResultUrl?: string
-  mascotDragUrl?: string
-  menuIconUrls?: AppearanceMenuIcons
-  cursorUrls?: Partial<Record<AppearanceCursorKey, string>>
-}
+] as const satisfies readonly AppearanceMenuIconKey[]
+const APPEARANCE_CURSOR_KEYS = [
+  'default',
+  'pointer',
+  'text',
+] as const satisfies readonly AppearanceCursorKey[]
 interface AppearanceImportResult {
   success: boolean
   appearance?: InstalledAppearance
@@ -130,7 +92,7 @@ function assertHotspot(value: unknown, name: string): number {
 
 function normalizeManifest(value: unknown): AppearanceManifest {
   const raw = assertPlainObject(value, 'theme.json')
-  if (raw.formatVersion !== 1) fail('不支持的外观包版本')
+  if (raw.formatVersion !== 1 && raw.formatVersion !== 2) fail('不支持的外观包版本')
 
   const id = assertString(raw.id, 'id', 64)
   if (!APPEARANCE_ID.test(id)) fail('id 只能包含小写字母、数字、下划线和短横线')
@@ -139,7 +101,35 @@ function normalizeManifest(value: unknown): AppearanceManifest {
   const description =
     raw.description === undefined ? undefined : assertString(raw.description, 'description', 300)
 
-  if (raw.mode !== 'light' && raw.mode !== 'dark') fail('mode 必须是 light 或 dark')
+  const preview = raw.preview === undefined ? undefined : assertAssetPath(raw.preview, false)
+  const info = {
+    id,
+    name,
+    ...(description === undefined ? {} : { description }),
+    ...(preview ? { preview } : {}),
+  }
+  if (raw.formatVersion === 1) {
+    if (raw.mode !== 'light' && raw.mode !== 'dark') fail('mode 必须是 light 或 dark')
+    return { ...info, formatVersion: 1, mode: raw.mode, ...normalizeStyle(raw) }
+  }
+
+  const input = assertPlainObject(raw.variants, 'variants')
+  const variants: Partial<Record<AppearanceMode, AppearanceVariant>> = {}
+  for (const [mode, value] of Object.entries(input)) {
+    if (mode !== 'light' && mode !== 'dark') fail('variants 仅支持 light 和 dark')
+    const variant = assertPlainObject(value, 'variants.' + mode)
+    variants[mode] = {
+      ...normalizeStyle(variant),
+      ...(variant.name === undefined
+        ? {}
+        : { name: assertString(variant.name, 'variants.' + mode + '.name', 80) }),
+    }
+  }
+  if (!variants.light && !variants.dark) fail('variants 至少需要一个模式')
+  return { ...info, formatVersion: 2, variants }
+}
+
+function normalizeStyle(raw: Record<string, unknown>): Omit<AppearanceVariant, 'name'> {
   const rawTokens = assertPlainObject(raw.tokens, 'tokens')
   const colorPrimary = assertOptionalHex(rawTokens.colorPrimary, 'tokens.colorPrimary')
   if (!colorPrimary) fail('tokens.colorPrimary 是必填项')
@@ -166,20 +156,13 @@ function normalizeManifest(value: unknown): AppearanceManifest {
 
   const background = normalizeBackground(raw.background)
   const mascot = normalizeMascot(raw.mascot)
-  const preview = raw.preview === undefined ? undefined : assertAssetPath(raw.preview, false)
   const menuIcons = normalizeMenuIcons(raw.menuIcons)
   const cursors = normalizeCursors(raw.cursors)
 
   return {
-    formatVersion: 1,
-    id,
-    name,
-    ...(description === undefined ? {} : { description }),
-    mode: raw.mode as AppearanceMode,
     tokens,
     ...(background === undefined ? {} : { background }),
     ...(mascot === undefined ? {} : { mascot }),
-    ...(preview === undefined ? {} : { preview }),
     ...(menuIcons === undefined ? {} : { menuIcons }),
     ...(cursors === undefined ? {} : { cursors }),
   }
@@ -271,12 +254,22 @@ function validateCursorData(
   data: Buffer
 ): void {
   const { width, height } = pngDimensions(cursor.path, data)
-  if (cursor.hotspotX >= width || cursor.hotspotY >= height) {
+  if ((cursor.hotspotX ?? 0) >= width || (cursor.hotspotY ?? 0) >= height) {
     fail(`cursors.${key} 的热点必须位于图片范围内`)
   }
 }
 
+function styles(manifest: AppearanceManifest): AppearanceVariant[] {
+  return manifest.formatVersion === 1 ? [manifest] : Object.values(manifest.variants)
+}
+
 function referencedPaths(manifest: AppearanceManifest): string[] {
+  const paths = styles(manifest).flatMap(stylePaths)
+  if (manifest.preview) paths.push(manifest.preview)
+  return [...new Set(paths)]
+}
+
+function stylePaths(manifest: AppearanceVariant): string[] {
   return [
     manifest.background?.path,
     manifest.mascot?.path,
@@ -284,18 +277,16 @@ function referencedPaths(manifest: AppearanceManifest): string[] {
     manifest.mascot?.animation?.lookPath,
     manifest.mascot?.animation?.resultPath,
     manifest.mascot?.animation?.dragPath,
-    manifest.preview,
     ...Object.values(manifest.menuIcons ?? {}),
     ...Object.values(manifest.cursors ?? {}).map(cursor => cursor.path),
   ].filter((value): value is string => Boolean(value))
 }
 
-function serializeAppearance({
-  manifest,
-  assets,
-}: LoadedAssetPackage<AppearanceManifest>): InstalledAppearance {
-  const getAsset = (assetPath: string | undefined): string | undefined =>
-    assetPath ? assets[assetPath] : undefined
+function serializeStyle(
+  manifest: AppearanceVariant,
+  getAsset: (path?: string) => string | undefined,
+  tryOn: boolean
+): InstalledVariant {
   const menuIconUrls: AppearanceMenuIcons = {}
   for (const [key, assetPath] of Object.entries(manifest.menuIcons ?? {})) {
     const url = getAsset(assetPath)
@@ -308,24 +299,57 @@ function serializeAppearance({
   }
   return {
     ...manifest,
-    ...(manifest.preview ? { previewUrl: getAsset(manifest.preview) } : {}),
     ...(manifest.background ? { backgroundUrl: getAsset(manifest.background.path) } : {}),
-    ...(manifest.mascot ? { mascotUrl: getAsset(manifest.mascot.path) } : {}),
-    ...(manifest.mascot?.animation
-      ? { mascotAnimationUrl: getAsset(manifest.mascot.animation.path) }
-      : {}),
-    ...(manifest.mascot?.animation?.lookPath
-      ? { mascotLookUrl: getAsset(manifest.mascot.animation.lookPath) }
-      : {}),
-    ...(manifest.mascot?.animation?.resultPath
-      ? { mascotResultUrl: getAsset(manifest.mascot.animation.resultPath) }
-      : {}),
-    ...(manifest.mascot?.animation?.dragPath
-      ? { mascotDragUrl: getAsset(manifest.mascot.animation.dragPath) }
-      : {}),
+    ...(tryOn
+      ? {}
+      : {
+          ...(manifest.mascot ? { mascotUrl: getAsset(manifest.mascot.path) } : {}),
+          ...(manifest.mascot?.animation
+            ? { mascotAnimationUrl: getAsset(manifest.mascot.animation.path) }
+            : {}),
+          ...(manifest.mascot?.animation?.lookPath
+            ? { mascotLookUrl: getAsset(manifest.mascot.animation.lookPath) }
+            : {}),
+          ...(manifest.mascot?.animation?.resultPath
+            ? { mascotResultUrl: getAsset(manifest.mascot.animation.resultPath) }
+            : {}),
+          ...(manifest.mascot?.animation?.dragPath
+            ? { mascotDragUrl: getAsset(manifest.mascot.animation.dragPath) }
+            : {}),
+        }),
     ...(manifest.menuIcons ? { menuIconUrls } : {}),
     ...(manifest.cursors ? { cursorUrls } : {}),
   }
+}
+
+function resolvePackage(
+  manifest: AppearanceManifest,
+  getAsset: (path?: string) => string | undefined,
+  tryOn = false
+): InstalledAppearance {
+  const preview = manifest.preview ? { previewUrl: getAsset(manifest.preview) } : {}
+  if (manifest.formatVersion === 1) {
+    return { ...serializeStyle(manifest, getAsset, tryOn), ...manifest, ...preview }
+  }
+  const { variants: input, ...info } = manifest
+  const light = input.light && serializeStyle(input.light, getAsset, tryOn)
+  const dark = input.dark && serializeStyle(input.dark, getAsset, tryOn)
+  const primary = light ?? dark
+  if (!primary) fail('variants 至少需要一个模式')
+  return {
+    ...primary,
+    ...info,
+    ...preview,
+    mode: light ? 'light' : 'dark',
+    variants: { ...(light ? { light } : {}), ...(dark ? { dark } : {}) },
+  }
+}
+
+function serializeAppearance({
+  manifest,
+  assets,
+}: LoadedAssetPackage<AppearanceManifest>): InstalledAppearance {
+  return resolvePackage(manifest, key => (key ? assets[key] : undefined))
 }
 
 const store = new AssetPackageStore<AppearanceManifest>({
@@ -334,9 +358,11 @@ const store = new AssetPackageStore<AppearanceManifest>({
   normalize: normalizeManifest,
   referencedPaths,
   validateAssets(manifest, read) {
-    for (const [key, cursor] of Object.entries(manifest.cursors ?? {}))
-      validateCursorData(key as AppearanceCursorKey, cursor, read(cursor.path))
-    validateMascotAssets(manifest.mascot, read)
+    for (const variant of styles(manifest)) {
+      for (const [key, cursor] of Object.entries(variant.cursors ?? {}))
+        validateCursorData(key as AppearanceCursorKey, cursor, read(cursor.path))
+      validateMascotAssets(variant.mascot, read)
+    }
   },
 })
 
@@ -346,7 +372,12 @@ export const readAppearancePackage = (zipPath: string) => store.readArchive(zipP
 
 /** 与安装共用校验，只读预览并构建内存试穿沙盒所需资产（不含桌宠帧），不写用户目录。 */
 export async function inspectAppearancePackage(zipPath: string): Promise<{
-  manifest: AppearanceManifest
+  manifest: AppearanceVariant & {
+    id: string
+    name: string
+    description?: string
+    mode: AppearanceMode
+  }
   previewUrl?: string
   previewDimensions?: ImageDimensions
   tryOnAppearance: InstalledAppearance
@@ -372,28 +403,33 @@ export async function inspectAppearancePackage(zipPath: string): Promise<{
       ? (getImageDimensions(previewBuffer) ?? undefined)
       : undefined
 
-    const menuIconUrls: AppearanceMenuIcons = {}
-    for (const [key, assetPath] of Object.entries(manifest.menuIcons ?? {})) {
-      const url = toDataUrl(assetPath)
-      if (url) menuIconUrls[key as keyof AppearanceMenuIcons] = url
-    }
-    const cursorUrls: Partial<Record<AppearanceCursorKey, string>> = {}
-    for (const [key, cursor] of Object.entries(manifest.cursors ?? {})) {
-      const url = toDataUrl(cursor.path)
-      if (url) cursorUrls[key as AppearanceCursorKey] = url
-    }
-    const backgroundUrl = toDataUrl(manifest.background?.path)
-
-    const tryOnAppearance: InstalledAppearance = {
-      ...manifest,
-      ...(previewUrl ? { previewUrl } : {}),
-      ...(backgroundUrl ? { backgroundUrl } : {}),
-      ...(manifest.menuIcons ? { menuIconUrls } : {}),
-      ...(manifest.cursors ? { cursorUrls } : {}),
-    }
-
-    return {
+    const tryOnAppearance = resolvePackage(
       manifest,
+      key => (key === manifest.preview ? previewUrl : toDataUrl(key)),
+      true
+    )
+    const variants = styles(manifest)
+    // 预检汇总所有模式，试穿时仍按用户的明暗偏好解析。
+    const menuIcons: AppearanceMenuIcons = Object.assign(
+      {},
+      ...variants.map(item => item.menuIcons)
+    )
+    if (
+      variants.some(item => Object.keys(item.menuIcons ?? {}).length && !item.menuIcons?.default)
+    ) {
+      delete menuIcons.default
+    }
+    const summary = {
+      ...manifest,
+      mode: tryOnAppearance.mode,
+      tokens: tryOnAppearance.tokens,
+      menuIcons,
+      cursors: Object.assign({}, ...variants.map(item => item.cursors)),
+      background: variants.find(item => item.background)?.background,
+      mascot: variants.find(item => item.mascot)?.mascot,
+    }
+    return {
+      manifest: summary,
       ...(previewUrl ? { previewUrl } : {}),
       ...(previewDimensions ? { previewDimensions } : {}),
       tryOnAppearance,
@@ -432,12 +468,43 @@ export async function importAppearancePackage(
   }
 }
 
-export const listAppearances = (userDataPath: string): InstalledAppearance[] =>
-  store.list(userDataPath).map(serializeAppearance)
+// 只从随应用发布的只读目录加载。冒号不属于 ZIP 合法 ID，导入包不能冒充内置主题。
+const builtinRoot = path.resolve(__dirname, '../../public')
+const builtinIds = ['ptilopsis']
+const builtins = new Map<string, InstalledAppearance>()
+function getBuiltin(id: string): InstalledAppearance | null {
+  const cached = builtins.get(id)
+  if (cached) return cached
+  const key = builtinIds.find(name => id === 'builtin:' + name)
+  if (!key) return null
+  const item = store.get(builtinRoot, key)
+  if (!item) {
+    logger.warn('内置外观缺失或损坏: ' + key)
+    return null
+  }
+  const appearance = { ...serializeAppearance(item), id }
+  builtins.set(id, appearance)
+  return appearance
+}
+
+export function listAppearances(userDataPath: string): AppearanceSummary[] {
+  const presets = store
+    .list(builtinRoot, 'manifest')
+    .filter(({ manifest }) => builtinIds.includes(manifest.id))
+    .map(({ manifest: { id, name } }) => ({ id: 'builtin:' + id, name }))
+  const local = store
+    .list(userDataPath, 'manifest')
+    .map(({ manifest: { id, name } }) => ({ id, name }))
+  return [...presets, ...local]
+}
 export function getAppearance(userDataPath: string, id: string): InstalledAppearance | null {
+  if (id.startsWith('builtin:')) return getBuiltin(id)
   const item = store.get(userDataPath, id)
   return item ? serializeAppearance(item) : null
 }
 export const isAppearanceGone = (userDataPath: string, id: string): boolean =>
-  store.isGone(userDataPath, id)
-export const removeAppearance = (userDataPath: string, id: string) => store.remove(userDataPath, id)
+  !id.startsWith('builtin:') && store.isGone(userDataPath, id)
+export const removeAppearance = (userDataPath: string, id: string) =>
+  id.startsWith('builtin:')
+    ? { success: false, error: '内置外观不可删除' }
+    : store.remove(userDataPath, id)

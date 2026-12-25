@@ -24,6 +24,7 @@ async function save(value: string) {
   >
     <ExecutionSessionSelect
       scope="script"
+      :script-id="panel.target.scriptId"
       :value="String(panel.values.value.execution_session.target)"
       :disabled="panel.locked.value || panel.busy.value"
       @change="save"

@@ -10,7 +10,7 @@ import { validateAnalyticsEvent } from './analyticsPolicy'
 
 const REQUEST_TIMEOUT_MS = 5_000
 const SESSION_IDLE_MS = 60 * 60 * 1_000
-const SESSION_MAX_AGE_MS = 24 * SESSION_IDLE_MS
+const UTC_DAY_MS = 24 * 60 * 60 * 1_000
 
 export interface AnalyticsPayload {
   timestamp: string
@@ -43,7 +43,8 @@ export class AnalyticsService {
   private generation = 0
   private readonly emitted = new Set<AnalyticsPayload['eventName']>()
   private readonly requests = new Set<AbortController>()
-  private session: { id: string; startedAt: number; touchedAt: number } | null = null
+  private session: { id: string; day: number; touchedAt: number } | null = null
+  private lastAcceptedDay: number | undefined
   private minute = 0
   private minuteCount = 0
   private readonly eventCounts = new Map<AnalyticsEventName, number>()
@@ -143,6 +144,10 @@ export class AnalyticsService {
     const automaticCheck = name === 'update_check_finished' && props.trigger_kind === 'automatic'
     if (automaticCheck && this.automaticUpdateCheckEmitted) return
     const now = Date.now()
+    const day = Math.floor(now / UTC_DAY_MS)
+    // 当天已有事件被接收，或仍有请求在途时，运行统计让位给业务事件。
+    if (name === 'app_running_daily' && (this.lastAcceptedDay === day || this.requests.size > 0))
+      return
     const minute = Math.floor(now / 60_000)
     if (minute !== this.minute) {
       this.minute = minute
@@ -166,12 +171,12 @@ export class AnalyticsService {
     if (
       !this.session ||
       now - this.session.touchedAt >= SESSION_IDLE_MS ||
-      now - this.session.startedAt >= SESSION_MAX_AGE_MS ||
+      this.session.day !== day ||
       now < this.session.touchedAt
     ) {
       this.session = {
         id: `${Math.floor(now / 1_000)}${randomInt(100_000_000).toString().padStart(8, '0')}`,
-        startedAt: now,
+        day,
         touchedAt: now,
       }
     }
@@ -190,9 +195,11 @@ export class AnalyticsService {
     timeout.unref()
     // 发送放在业务调用之后；微任务执行前再次检查代次，关闭期间不留下补发项。
     void Promise.resolve()
-      .then(() => {
+      .then(async () => {
         if (!controller.signal.aborted && context === this.getContext()) {
-          return this.options.send(payload, controller.signal)
+          await this.options.send(payload, controller.signal)
+          // 按事件发生日去重，午夜前的迟到响应不能覆盖新一天的记录。
+          if (!controller.signal.aborted && this.session?.day === day) this.lastAcceptedDay = day
         }
       })
       .catch(() => {

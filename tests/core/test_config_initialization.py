@@ -39,6 +39,7 @@ def test_empty_profile_initializes_user_data_separately_from_source(
     code = """
 import asyncio
 import os
+import sys
 from pathlib import Path
 from unittest.mock import AsyncMock, Mock, patch
 
@@ -87,7 +88,10 @@ async def run():
         assert (Config.config_path / 'setting.yaml').is_file()
         assert (Config.config_path / 'tools.yaml').is_file()
         assert not Config.ScriptConfig
+        # 新装用户没有旧版签到设置，SignFlow 首次启用时不能误继承宿主默认值。
+        assert Config.ToolsConfig.GameSign is None
         assert not Config.ToolsConfig.GameSign_Accounts
+        assert 'app.core.maa_manager' not in sys.modules
 
 asyncio.run(run())
 """

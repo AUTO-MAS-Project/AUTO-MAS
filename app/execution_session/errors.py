@@ -1,5 +1,7 @@
 from collections.abc import Callable
 
+from .types import ReadySession
+
 
 class SessionUnavailable(RuntimeError):
     """目标会话无法执行当前托管。"""
@@ -19,6 +21,14 @@ class SessionCleanupUnconfirmed(SessionUnavailable):
     def __init__(self, reason: str, *, is_gone: Callable[[], bool] | None = None):
         super().__init__(reason)
         self.is_gone = is_gone
+
+
+class SessionOpeningCleanupRequired(SessionUnavailable):
+    """A new, verified login still belongs to this failed opening, never to a worker."""
+
+    def __init__(self, reason: str, session: ReadySession):
+        super().__init__(reason)
+        self.session = session
 
 
 class SessionUnsupported(SessionUnavailable):

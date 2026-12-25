@@ -1,5 +1,5 @@
 import * as THREE from 'three'
-import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js'
+import { createRainbowIcon } from './centerRainbow'
 import { SATELLITE_CONFIG as C, type OrbitRing } from './config'
 import { getRingBasis, getRingPoint, type GlowAppearance } from './motion'
 import { CORE_SHELL_SHADER, ORBIT_SHADER, POINTS_SHADER } from './shaders'
@@ -11,14 +11,12 @@ import { CORE_SHELL_SHADER, ORBIT_SHADER, POINTS_SHADER } from './shaders'
  * 绕到星核背后的那段被星核挡住，卫星则永远压在轨道上面。
  */
 export const RENDER_ORDER = {
-  stars: 0,
   coreGlow: 1,
   coreIcon: 2,
   orbit: 3,
   coreDecor: 3,
   trail: 4,
   satelliteGlow: 5,
-  satelliteBody: 6,
   satelliteIcon: 7,
   coreShell: 8,
   effect: 9,
@@ -27,51 +25,17 @@ export const RENDER_ORDER = {
 
 // ==================== 贴图 ====================
 
-/** 加载一张图画到画布上；加载失败或 5 秒没回来给 null */
-function tryLoadImage(url: string): Promise<HTMLCanvasElement | null> {
-  return new Promise(resolve => {
-    const img = new Image()
-    let settled = false
-    let timer = 0
-    const finish = (canvas: HTMLCanvasElement | null) => {
-      if (settled) return
-      settled = true
-      window.clearTimeout(timer)
-      resolve(canvas)
-    }
-    timer = window.setTimeout(() => finish(null), 5000)
-    img.onload = () => {
-      const canvas = document.createElement('canvas')
-      canvas.width = img.width
-      canvas.height = img.height
-      const ctx = canvas.getContext('2d')!
-      ctx.drawImage(img, 0, 0)
-      finish(canvas)
-    }
-    img.onerror = () => finish(null)
-    // 后端给的图（MFW 项目图标）和页面不同源，不带 CORS 取回来会污染画布，做不成 WebGL 贴图
-    if (/^https?:/i.test(url) && new URL(url).origin !== window.location.origin) {
-      img.crossOrigin = 'anonymous'
-    }
-    img.src = url
-  })
-}
-
-/** 加载图标；取不到时换 fallbackUrl，再取不到画一块灰 */
-export async function loadImageToCanvas(
-  url: string,
-  fallbackUrl?: string
-): Promise<HTMLCanvasElement> {
-  const canvas = (await tryLoadImage(url)) ?? (fallbackUrl ? await tryLoadImage(fallbackUrl) : null)
-  if (canvas) return canvas
-
-  const blank = document.createElement('canvas')
-  blank.width = 64
-  blank.height = 64
-  const ctx = blank.getContext('2d')!
-  ctx.fillStyle = '#888888'
-  ctx.fillRect(0, 0, 64, 64)
-  return blank
+/** 像素比和尺寸一起更新，切屏时避免用旧尺寸分配一次中间缓冲。 */
+export function resizeRenderer(
+  renderer: THREE.WebGLRenderer,
+  width: number,
+  height: number,
+  ratio: number
+): void {
+  renderer.setDrawingBufferSize(width, height, ratio)
+  const { style } = renderer.domElement
+  style.width = width + 'px'
+  style.height = height + 'px'
 }
 
 export function createCanvasTexture(canvas: HTMLCanvasElement): THREE.CanvasTexture {
@@ -79,6 +43,27 @@ export function createCanvasTexture(canvas: HTMLCanvasElement): THREE.CanvasText
   texture.colorSpace = THREE.SRGBColorSpace
   texture.needsUpdate = true
   return texture
+}
+
+/** 恢复中心图标时，炫彩画布也必须从新原图重新生成。 */
+export function replaceCenterTexture(
+  material: THREE.MeshBasicMaterial,
+  canvas: HTMLCanvasElement,
+  rainbow: boolean
+) {
+  let icon = null
+  if (rainbow) {
+    try {
+      icon = createRainbowIcon(canvas, performance.now())
+    } catch {
+      // 无法读取像素时仍显示新原图。
+    }
+  }
+  const previous = material.map
+  material.map = createCanvasTexture(icon?.canvas ?? canvas)
+  material.needsUpdate = true
+  previous?.dispose()
+  return icon
 }
 
 export function createGlowSprite(texture: THREE.Texture, renderOrder: number): THREE.Sprite {
@@ -99,13 +84,13 @@ export function applyGlow(
   sprite: THREE.Sprite,
   appearance: GlowAppearance | null,
   anchor: THREE.Vector3,
-  fade = 1
+  fade = 1,
+  zOffset = 0
 ): void {
+  sprite.visible = !!appearance && fade > 0
+  if (!appearance || !sprite.visible) return
   sprite.position.copy(anchor)
-  if (!appearance) {
-    sprite.material.opacity = 0
-    return
-  }
+  sprite.position.z += zOffset
 
   const { color } = appearance
   if (typeof color === 'number') {
@@ -185,31 +170,6 @@ export function createPointCloud(count: number, renderOrder: number, twinkle = f
   }
 }
 
-/** 星空：围着星核的一个大球壳，只在深色主题下显示 */
-export function createStarfield(): PointCloud {
-  const cloud = createPointCloud(C.starCount, RENDER_ORDER.stars, true)
-  const color = new THREE.Color()
-  for (let i = 0; i < C.starCount; i++) {
-    const radius = 1500 + Math.random() * 1100
-    const theta = Math.random() * Math.PI * 2
-    const phi = Math.acos(2 * Math.random() - 1)
-    cloud.positions.set(
-      [
-        radius * Math.sin(phi) * Math.cos(theta),
-        radius * Math.cos(phi),
-        radius * Math.sin(phi) * Math.sin(theta),
-      ],
-      i * 3
-    )
-    color.setHSL(0.55 + Math.random() * 0.12, 0.5, 0.75 + Math.random() * 0.25)
-    cloud.colors.set([color.r, color.g, color.b], i * 3)
-    cloud.alphas[i] = 0.35 + Math.random() * 0.6
-    cloud.sizes[i] = 6 + Math.random() * 12
-  }
-  cloud.commit()
-  return cloud
-}
-
 /** 星核周围一圈缓慢旋转的尘埃盘 */
 export function createCoreSwirl(): PointCloud {
   const cloud = createPointCloud(C.swirlCount, RENDER_ORDER.coreDecor, true)
@@ -266,7 +226,6 @@ export function createGyroRing(
       transparent: true,
       opacity: 0.55,
       depthWrite: false,
-      blending: THREE.AdditiveBlending,
     })
   )
   ring.renderOrder = RENDER_ORDER.coreDecor
@@ -315,58 +274,16 @@ export function createOrbitLine(ring: OrbitRing): OrbitLine {
   return line
 }
 
-// ==================== 卫星 ====================
-
-export interface SatelliteTile {
-  root: THREE.Group
-  body: THREE.Mesh<RoundedBoxGeometry, THREE.MeshStandardMaterial>
-  /** 正反两面共用一个图标材质 */
-  iconMaterial: THREE.MeshBasicMaterial
-}
-
-/** 一块圆角玻璃方块，图标贴在正反两面：翻过来看也是正的 */
-export function createSatelliteTile(iconCanvas: HTMLCanvasElement): SatelliteTile {
-  const size = C.satelliteSize
-  const depth = C.satelliteDepth
-  const body = new THREE.Mesh(
-    new RoundedBoxGeometry(size, size, depth, 4, 11),
-    new THREE.MeshStandardMaterial({
-      metalness: 0.72,
-      roughness: 0.26,
-      transparent: true,
-      opacity: 0,
-      envMapIntensity: 1.15,
-    })
-  )
-  body.renderOrder = RENDER_ORDER.satelliteBody
-
-  const iconMaterial = new THREE.MeshBasicMaterial({
-    map: createCanvasTexture(iconCanvas),
-    transparent: true,
-    opacity: 0,
-    depthWrite: false,
-  })
-  const iconGeometry = new THREE.PlaneGeometry(size * 0.84, size * 0.84)
-  const front = new THREE.Mesh(iconGeometry, iconMaterial)
-  front.position.z = depth / 2 + 0.3
-  front.renderOrder = RENDER_ORDER.satelliteIcon
-  const back = new THREE.Mesh(iconGeometry, iconMaterial)
-  back.position.z = -(depth / 2 + 0.3)
-  back.rotation.y = Math.PI
-  back.renderOrder = RENDER_ORDER.satelliteIcon
-
-  const root = new THREE.Group()
-  root.add(body, front, back)
-  root.scale.setScalar(0.001)
-  return { root, body, iconMaterial }
-}
-
 // ==================== 释放 ====================
 
-export function disposeObject(object: THREE.Object3D): void {
+export function disposeObject(
+  object: THREE.Object3D,
+  sharedTextures?: Iterable<THREE.Texture>
+): void {
   const geometries = new Set<THREE.BufferGeometry>()
   const materials = new Set<THREE.Material>()
-  const textures = new Set<THREE.Texture>()
+  // 也释放已切换下来的明暗贴图，与当前正在显示的贴图去重。
+  const textures = new Set<THREE.Texture>(sharedTextures)
 
   object.traverse(child => {
     const { geometry, material } = child as THREE.Object3D & {
