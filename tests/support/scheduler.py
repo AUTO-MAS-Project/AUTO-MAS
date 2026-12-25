@@ -11,11 +11,12 @@ from app.core import Config
 from app.core.background_tasks import BackgroundTaskRegistry
 from app.core.task_manager import _TaskManager
 from app.models.config import (
+    GeneralConfig,
+    GeneralUserConfig,
     QueueConfig,
     ScriptConfigType,
 )
-from app.task.user_expander import UserExpander
-from tests.support.script_adapter import SampleConfig, SampleUserConfig
+from app.task.legacy import TaskExecuteBase
 
 
 async def create_runtime_tree(*, script_id="script", user_id="user"):
@@ -37,9 +38,11 @@ async def create_runtime_tree(*, script_id="script", user_id="user"):
     return root, script, script.users[uid]
 
 
-class Builtin(UserExpander):
-    def build_worker(self, user, config, *, device):
-        raise AssertionError("测试替身直接驱动运行节点")
+class Builtin(TaskExecuteBase):
+    def __init__(self, script):
+        super().__init__()
+        self.script_info = script
+        self.task_info = script.task_info
 
     async def main_task(self):
         for user in self.script_info.users.values():
@@ -55,46 +58,20 @@ class Builtin(UserExpander):
 
 @pytest_asyncio.fixture
 async def scheduler(monkeypatch):
-    from app.core import Plugin
-    from app.models.config import PluginRecord, PluginRegistryCollection
-    from app.plugin.base.script import ScriptAdapterPlugin, ScriptTypeDecl
-    from app.plugin.calls import CallGate
-    from app.plugin.types import PluginState
-
-    class SampleAdapter(ScriptAdapterPlugin):
-        script_type_key = "Sample"
-        decl = ScriptTypeDecl(
-            script_type=SampleConfig, user_type=SampleUserConfig, expander_class=Builtin
-        )
-
-    registry = PluginRegistryCollection.build()
-    await registry.activate()
-    uid = registry.add(
-        PluginRecord,
-        payload={
-            "info": {"plugin_name": "sample_adapter", "state": PluginState.ENABLED}
-        },
-    )
-    await registry.commit()
-    record = registry[uid]
-    monkeypatch.setattr(Config, "plugin_registry", registry)
-    record._plugin_cls = SampleAdapter
-    monkeypatch.setattr(Plugin, "script_types", {record.uid: SampleAdapter.decl})
-    monkeypatch.setattr(Plugin, "_calls", {record.uid: CallGate()})
-    scripts = ConfigCollection[ScriptConfigType].build([SampleConfig])
+    scripts = ConfigCollection[ScriptConfigType].build([GeneralConfig])
     queues = ConfigCollection[QueueConfig].build([QueueConfig])
     await scripts.activate()
     await queues.activate()
-    sid = scripts.add(SampleConfig, payload={"Info": {"Name": "script"}})
+    sid = scripts.add(GeneralConfig, payload={"Info": {"Name": "script"}})
     await scripts.commit()
     for name in ("first", "second"):
-        scripts[sid].users.add(
-            SampleUserConfig,
+        scripts[sid].UserData.add(
+            GeneralUserConfig,
             payload={"Info": {"Name": name, "Status": True, "RemainedDay": -1}},
         )
-    await scripts[sid].users.commit()
+    await scripts[sid].UserData.commit()
     manager = _TaskManager()
-    manager.plugin_expander = Builtin
+    manager.bind_manager_factories({GeneralConfig: lambda script: Builtin(script)})
     notify = MagicMock()
     notify.task_notification_batch.side_effect = lambda **kwargs: nullcontext()
     background = BackgroundTaskRegistry()

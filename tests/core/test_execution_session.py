@@ -569,7 +569,7 @@ async def test_close_drains_before_reopening():
 
 
 @pytest.mark.asyncio
-async def test_adapter_migration_preserves_child_session_once(scheduler, monkeypatch):
+async def test_general_migration_moves_to_main_once(scheduler, monkeypatch):
     from uuid import uuid4
 
     from app.core import Config
@@ -590,14 +590,14 @@ async def test_adapter_migration_preserves_child_session_once(scheduler, monkeyp
     old = items.add(QueueItem, payload={"Info": {"ScriptId": str(sid)}})
     await items.commit()
     await migrate_execution_sessions(Config)
-    assert items[old].Info.ExecutionSession == "child_session"
+    assert items[old].Info.ExecutionSession == "main"
     assert setting.DesktopSession.Targets == [missing]
-    assert Config.ScriptConfig[sid].execution_session.target == "child_session"
+    assert "script" in Config.startup_notices[0]["lines"]
     new = items.add(QueueItem, payload={"Info": {"ScriptId": str(sid)}})
     await items.commit()
     await migrate_execution_sessions(Config)
     assert items[new].Info.ExecutionSession == "inherit"
-    assert Config.startup_notices == []
+    assert len(Config.startup_notices) == 1
 
 
 @pytest.mark.asyncio
@@ -633,7 +633,7 @@ async def test_migration_materializes_both_queue_defaults(monkeypatch):
     assert setting.DesktopSession.Targets == []
 
 
-def test_worker_services_before_adapter_import(tmp_path):
+def test_worker_services_before_real_adapter_import(tmp_path):
     import os
     import subprocess
     import sys
@@ -1432,21 +1432,20 @@ async def test_temporary_child_is_per_item_and_never_changes_defaults(
     from app.core import Config, Plugin
     from app.execution_session import temporary
     from app.execution_session.temporary import launch, preview
-    from app.models.config import QueueConfig
+    from app.models.config import GeneralConfig, QueueConfig
     from app.models.task import TaskMode
     from app.task.script_expander import ScriptExpander
-    from tests.support.script_adapter import SampleConfig
     from tests.support.session_admission import mock_session_catalog
 
     mock_session_catalog(monkeypatch)
     manager, _, queues, _ = scheduler
     monkeypatch.setattr("app.core.TaskManager", manager)
-    scripts = ConfigCollection.build([ScriptEntry, SampleConfig])
+    scripts = ConfigCollection.build([ScriptEntry, GeneralConfig])
     monkeypatch.setitem(config_manager._collections, "ScriptConfig", scripts)
     monkeypatch.setattr(Config, "ScriptConfig", scripts)
     await scripts.activate()
     supported = scripts.add(ScriptEntry)
-    general = scripts.add(SampleConfig)
+    general = scripts.add(GeneralConfig)
     await scripts.commit()
     qid = queues.add(QueueConfig)
     await queues.commit()
@@ -1458,15 +1457,8 @@ async def test_temporary_child_is_per_item_and_never_changes_defaults(
         )
     await items.commit()
     decl = SimpleNamespace(execution_session_reason=AsyncMock(return_value=None))
-    real_adapter = Plugin.execution_adapter
     monkeypatch.setattr(
-        Plugin,
-        "execution_adapter",
-        lambda entry: (
-            real_adapter(entry)
-            if isinstance(entry, SampleConfig)
-            else nullcontext((decl, "test"))
-        ),
+        Plugin, "execution_adapter", lambda entry: nullcontext((decl, "test"))
     )
     monkeypatch.setattr(ScriptExpander, "_run_script", AsyncMock())
     rows = await preview(qid)
@@ -2993,36 +2985,3 @@ async def test_worker_spawn_retries_when_task_exits_before_pipe(monkeypatch, tmp
     assert attempts == 2
     assert pipes[0].closed is True
     assert pipes[1].closed is False
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("mode", ["ScriptConfig", "ScriptView"])
-async def test_native_editor_never_acquires_child_session(scheduler, monkeypatch, mode):
-    from unittest.mock import AsyncMock
-
-    from app.models.task import TaskMode
-    from app.task.script_expander import ScriptExpander
-    from tests.support.scheduler import create_runtime_tree
-
-    manager, scripts, _, sid = scheduler
-    root, row, _ = await create_runtime_tree(
-        script_id=str(sid), user_id=str(next(iter(scripts[sid].users.keys())))
-    )
-    root.info.mode = TaskMode(mode)
-    await root.commit()
-    row.info.execution_session = ExecutionSessionSpec(kind="child_session")
-    await row.commit()
-    acquire = AsyncMock()
-    monkeypatch.setattr(
-        "app.task.script_expander.sessions.acquire_session_lease", acquire
-    )
-    probe = AsyncMock(return_value=None)
-    monkeypatch.setattr("app.task.script_expander.query_task_reason", probe)
-    run = ScriptExpander(root, manager)
-    try:
-        await run._run_script(row)
-    finally:
-        await run._prefetch.close()
-    acquire.assert_not_awaited()
-    probe.assert_not_awaited()
-    assert row.status == "异常" and "仅支持主桌面" in row.log

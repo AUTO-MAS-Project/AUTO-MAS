@@ -5,4 +5,5 @@
 import type { MaaEndPlanConfig } from './MaaEndPlanConfig';
 import type { OkNtePlanConfig } from './OkNtePlanConfig';
 import type { PlanEntry } from './PlanEntry';
-export type PlanConfigData = (MaaEndPlanConfig | OkNtePlanConfig | PlanEntry);
+import type { UniversalPlanConfig } from './UniversalPlanConfig';
+export type PlanConfigData = (MaaEndPlanConfig | UniversalPlanConfig | OkNtePlanConfig | PlanEntry);

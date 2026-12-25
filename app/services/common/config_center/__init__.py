@@ -30,7 +30,6 @@ import zipfile
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any, Dict, List, Literal, Optional, Tuple
-from uuid import UUID
 
 import httpx
 from PIL import Image, ImageOps
@@ -117,8 +116,6 @@ class ConfigCenterClient:
 
         ## 设备授权会话（等待用户在浏览器里确认时才有值）
         self._device_code: Optional[str] = None
-        # 等待中的设备码只归发起面板。主题商店和旧客户端沿用无面板标识的会话。
-        self._device_owner: UUID | None = None
         self._device_expires_at: Optional[datetime] = None
         self._user_code: str = ""
         self._verification_uri: str = ""
@@ -223,7 +220,7 @@ class ConfigCenterClient:
 
     # ==================== 设备授权 ====================
 
-    async def start_authorization(self, owner: UUID | None = None) -> Dict[str, Any]:
+    async def start_authorization(self) -> Dict[str, Any]:
         """向配置中心申请设备码, 返回给前端用于引导用户到浏览器授权。"""
 
         async with self._lock:
@@ -235,7 +232,6 @@ class ConfigCenterClient:
             if not device_code:
                 raise ConfigCenterError("配置中心未返回设备码")
 
-            self._device_owner = owner
             self._device_code = device_code
             self._user_code = str(data.get("user_code", ""))
             self._verification_uri = str(
@@ -247,7 +243,7 @@ class ConfigCenterClient:
             expires_in = max(int(data.get("expires_in", 600) or 600), 1)
             self._device_expires_at = datetime.now() + timedelta(seconds=expires_in)
 
-            logger.info("已申请配置中心设备授权码")
+            logger.info(f"已申请配置中心设备授权码: {self._user_code}")
 
             return {
                 "userCode": self._user_code,
@@ -256,7 +252,7 @@ class ConfigCenterClient:
                 "interval": self._poll_interval,
             }
 
-    async def poll_authorization(self, owner: UUID | None = None) -> Dict[str, Any]:
+    async def poll_authorization(self) -> Dict[str, Any]:
         """轮询一次授权结果。
 
         Returns:
@@ -264,8 +260,8 @@ class ConfigCenterClient:
         """
 
         async with self._lock:
-            if not self._device_code or self._device_owner != owner:
-                return self._build_status(owner)
+            if not self._device_code:
+                return self._build_status()
 
             if (
                 self._device_expires_at is not None
@@ -283,8 +279,8 @@ class ConfigCenterClient:
 
         async with self._lock:
             # 等待期间用户可能已取消或重新发起，本次结果就作废
-            if self._device_code != device_code or self._device_owner != owner:
-                return self._build_status(owner)
+            if self._device_code != device_code:
+                return self._build_status()
 
             status = str(data.get("status", "pending"))
 
@@ -296,7 +292,7 @@ class ConfigCenterClient:
                 self._display_name = str(data.get("display_name") or self._username)
                 self._reset_device_session()
                 logger.success(f"配置中心授权成功: {self._username}")
-                return self._build_status(owner)
+                return self._build_status()
 
             if status in ("denied", "expired"):
                 self._reset_device_session()
@@ -317,19 +313,18 @@ class ConfigCenterClient:
                 "interval": self._poll_interval,
             }
 
-    async def cancel_authorization(self, owner: UUID | None = None) -> None:
+    async def cancel_authorization(self) -> None:
         """用户主动取消授权等待。"""
 
         async with self._lock:
-            # 页面切换后的迟到撤销不能清除其他面板或主题商店新申请的设备码。
-            if self._device_code and self._device_owner == owner:
+            if self._device_code:
                 logger.info("用户取消了配置中心授权")
-                self._reset_device_session()
+            self._reset_device_session()
 
-    def get_status(self, owner: UUID | None = None) -> Dict[str, Any]:
+    def get_status(self) -> Dict[str, Any]:
         """返回当前授权状态, 供前端渲染分享弹窗。"""
 
-        return self._build_status(owner)
+        return self._build_status()
 
     # ==================== 上传 ====================
 
@@ -1186,7 +1181,7 @@ class ConfigCenterClient:
         self._username = ""
         self._display_name = ""
 
-    def _build_status(self, owner: UUID | None = None) -> Dict[str, Any]:
+    def _build_status(self) -> Dict[str, Any]:
         """把内存中的授权状态整理成前端可直接使用的形状。"""
 
         if self._token and self._token_expires_at is not None:
@@ -1201,7 +1196,7 @@ class ConfigCenterClient:
                 }
             self._clear_token()
 
-        if self._device_code and self._device_owner == owner:
+        if self._device_code:
             return {
                 "status": "pending",
                 "userCode": self._user_code,
@@ -1215,7 +1210,6 @@ class ConfigCenterClient:
         """清空未完成的设备授权会话。"""
 
         self._device_code = None
-        self._device_owner = None
         self._device_expires_at = None
         self._user_code = ""
         self._verification_uri = ""

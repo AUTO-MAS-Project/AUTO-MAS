@@ -628,7 +628,7 @@
   "core.edit.gameUpdateTimeoutMinutes": "Game update timeout (minutes)",
   "core.edit.generalConfigRestoreScriptDesc": "Backups of the script config path; restoring applies directly to the script itself. Created automatically (dedup) when opening this edit page or before running, latest 10 kept",
   "core.edit.generalConfigRestoreUserDesc": "Backups of this account's script config; restoring applies directly to the MAS config page. Created automatically (dedup) before running or opening the config UI, latest 10 kept",
-  "core.edit.generalConfigSourceHint": "This integration supports Independent and Native, without a shared base configuration. Legacy Shared selections use this account's independent configuration. Native uses the external script's own configuration. If automation times out, crashes or is cancelled, the original native configuration is restored. Login changes or progress may be lost.",
+  "core.edit.generalConfigSourceHint": "This integration supports Independent and Native, without a shared base configuration. Legacy Shared selections use this account's independent configuration. Native uses the external script's own configuration.",
   "core.edit.generalConfiguration": "General configuration",
   "core.edit.generalConfigurationFailedP0": "General configuration failed: {p0}",
   "core.edit.generalConfigurationProgress": "General configuration in progress",

@@ -55,7 +55,8 @@ TYPE_BOOK = {
 """配置类型映射表"""
 
 PLAN_CONSUMER_VALUES = ("maaend", "mss", "universal", "oknte", "okww")
-"""旧版计划表下拉框 API 的消费方标识。"""
+"""计划表消费方列表；PLAN_BOOK 按下标引用此项，往中间插入会把已有类型指到别的
+消费方，所以新消费方只能追加到末尾"""
 
 MSS_TRIBULATION_STAGES = (
     "基础试炼",

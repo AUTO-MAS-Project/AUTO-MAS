@@ -27,7 +27,6 @@ from typing import (
     Literal,
     Optional,
 )
-from uuid import UUID
 
 from fastapi import APIRouter, Body
 from pydantic import (
@@ -69,12 +68,6 @@ class ShareTemplateListOut(OutBase):
     pageSize: int = Field(default=20, description="每页条数")
     total: int = Field(default=0, description="模板总数")
     hasNext: bool = Field(default=False, description="是否还有下一页")
-
-
-class ShareAuthScopeIn(BaseModel):
-    ownerId: UUID = Field(
-        ..., description="发起设备授权的面板标识，仅在本次挂载期间有效"
-    )
 
 
 class ShareAuthStatusOut(OutBase):
@@ -274,11 +267,9 @@ async def list_share_templates(
     response_model=ShareAuthStatusOut,
     status_code=200,
 )
-async def get_share_auth_status(
-    scope: ShareAuthScopeIn | None = None,
-) -> ShareAuthStatusOut:
+async def get_share_auth_status() -> ShareAuthStatusOut:
 
-    return _build_auth_status(ConfigCenter.get_status(scope.ownerId if scope else None))
+    return _build_auth_status(ConfigCenter.get_status())
 
 
 @router.post(
@@ -288,10 +279,10 @@ async def get_share_auth_status(
     response_model=ShareAuthStatusOut,
     status_code=200,
 )
-async def start_share_auth(scope: ShareAuthScopeIn | None = None) -> ShareAuthStatusOut:
+async def start_share_auth() -> ShareAuthStatusOut:
 
     try:
-        data = await ConfigCenter.start_authorization(scope.ownerId if scope else None)
+        data = await ConfigCenter.start_authorization()
     except ConfigCenterError as e:
         return ShareAuthStatusOut(
             code=500, status="error", message=str(e), authStatus="idle"
@@ -314,10 +305,10 @@ async def start_share_auth(scope: ShareAuthScopeIn | None = None) -> ShareAuthSt
     response_model=ShareAuthStatusOut,
     status_code=200,
 )
-async def poll_share_auth(scope: ShareAuthScopeIn | None = None) -> ShareAuthStatusOut:
+async def poll_share_auth() -> ShareAuthStatusOut:
 
     try:
-        status = await ConfigCenter.poll_authorization(scope.ownerId if scope else None)
+        status = await ConfigCenter.poll_authorization()
     except ConfigCenterError as e:
         return ShareAuthStatusOut(
             code=500, status="error", message=str(e), authStatus="idle"
@@ -340,12 +331,10 @@ async def poll_share_auth(scope: ShareAuthScopeIn | None = None) -> ShareAuthSta
     response_model=ShareAuthStatusOut,
     status_code=200,
 )
-async def cancel_share_auth(
-    scope: ShareAuthScopeIn | None = None,
-) -> ShareAuthStatusOut:
+async def cancel_share_auth() -> ShareAuthStatusOut:
 
-    await ConfigCenter.cancel_authorization(scope.ownerId if scope else None)
-    return _build_auth_status(ConfigCenter.get_status(scope.ownerId if scope else None))
+    await ConfigCenter.cancel_authorization()
+    return _build_auth_status(ConfigCenter.get_status())
 
 
 @router.post(

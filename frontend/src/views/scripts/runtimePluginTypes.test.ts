@@ -6,14 +6,17 @@ import { editorView } from '../../../tests/declarativeEditorView'
 import { fire } from '../../../tests/vueRenderer'
 import { message } from 'ant-design-vue'
 import { createMemoryHistory, createRouter, loadRouteLocation, routerKey } from 'vue-router'
-import { genericEditorRoutes, useScriptEditorNavigation } from '@/router/scriptEditorRoutes'
+import {
+  buildScriptEditorRoutes,
+  genericEditorRoutes,
+  useScriptEditorNavigation,
+} from '@/router/scriptEditorRoutes'
 import { PluginProvidedScriptType, Service, type PluginRegistryDocument } from '@/api'
 import { PLUGIN_EDITOR_SCRIPT_TYPES } from '@/types/script'
 import { queryClient } from '@/services/queryClient'
 import { indexPluginScriptTypes } from '@/utils/pluginScriptTypes'
-import { getAvailablePlanTypes } from '@/utils/planTypeRegistry'
+import { getAvailablePlanTypes, getPlanTypeDescriptor } from '@/utils/planTypeRegistry'
 import { projectPlanList } from '../plan/planList'
-import { getScriptTypeOptions } from './components/scriptCreateFlow'
 import { toScriptListItem, toScriptListUser } from './scriptListModel'
 
 vi.mock('@/composables/useAudioPlayer', () => ({ useAudioPlayer: () => ({ playSound: vi.fn() }) }))
@@ -66,11 +69,11 @@ describe('运行时专项', () => {
       toScriptListItem({ ...script, type: 'Demo15' }, [], null, definition).configActions
     ).toEqual(['view'])
   })
-  it('各专项均进入插件托管和账号编辑器', async () => {
+  it('未知类型进入通用托管和账号编辑器，已注册的专用入口优先', async () => {
     vi.stubGlobal('window', { electronAPI: { getLogger: () => ({}) } })
     const router = createRouter({
       history: createMemoryHistory(),
-      routes: genericEditorRoutes,
+      routes: [...buildScriptEditorRoutes(), ...genericEditorRoutes],
     })
     const push = vi.spyOn(router, 'push').mockResolvedValue()
     const openEditor = createApp({})
@@ -95,9 +98,9 @@ describe('运行时专项', () => {
       expect(loaded.matched[0].props.default).toEqual({ mode })
     }
     openEditor('General', 'script', { id: 's' })
-    expect(router.resolve(resolve().fullPath).name).toBe('GenericScriptEdit')
+    expect(router.resolve(resolve().fullPath).name).toBe('GeneralScriptEdit')
     openEditor('General', 'user', { scriptId: 's', userId: 'u' })
-    expect(resolve().name).toBe('GenericUserEdit')
+    expect(resolve().name).toBe('GeneralUserEdit')
     expect(openEditor('Demo15', 'userAdd', { scriptId: 's' })).toBe(false)
     for (const type of ['MaaEnd', 'ZzzOd', 'BAAH'] as const) {
       expect(openEditor(type, 'script', { id: 's' })).toBe(true)
@@ -108,7 +111,7 @@ describe('运行时专项', () => {
       expect(resolve().path).toBe('/scripts/s/users/add/plugin/' + type)
     }
     openEditor('General', 'userAdd', { scriptId: 's' })
-    expect(resolve().name).toBe('GenericUserAdd')
+    expect(resolve().name).toBe('GeneralUserAdd')
   })
 
   it('创建 Demo15 后进入新托管，再新增账号时进入返回的账号', async () => {
@@ -339,31 +342,29 @@ describe('运行时专项', () => {
     })
   })
 
-  it('通用托管列表按插件字段显示托管名称', async () => {
+  it('通用托管列表显示内置配置的托管名称', async () => {
     vi.stubGlobal('window', { electronAPI: { getLogger: () => ({}) } })
     vi.spyOn(Service, 'getScriptApiScriptsGetPost').mockResolvedValue({
       code: 200,
       index: [{ uid: 's', type: 'GeneralConfig' }],
-      data: { s: { info: { name: '日常托管' } } },
+      data: { s: { Info: { Name: '日常托管' } } },
     })
     const { useScriptApi } = await import('@/composables/useScriptApi')
     const [script] = await useScriptApi().getScripts()
     expect(toScriptListItem(script!, [])).toMatchObject({ type: 'General', name: '日常托管' })
   })
 
-  it('通用账号列表按插件字段展示与写入启用状态', () => {
+  it('通用账号列表显示名称、启用状态、配置来源与标签', () => {
     const tags = [{ text: '已完成', color: 'green' }]
     const user = toScriptListUser(
       's',
       { uid: 'u', type: 'GeneralUserConfig' },
-      {
-        info: { name: '夜间方案', enabled: false, mode: 'native', tags },
-      }
+      { Info: { Name: '夜间方案', Status: false, Base: 'native', Tag: JSON.stringify(tags) } }
     )
     expect(user).toMatchObject({
       name: '夜间方案',
       showAccount: false,
-      statusBinding: { group: 'info', field: 'enabled' },
+      statusBinding: { group: 'Info', field: 'Status' },
       info: { name: '夜间方案', enabled: false, mode: 'native', tags },
     })
   })
@@ -402,6 +403,7 @@ describe('运行时专项', () => {
     expect(nextPlanList).toEqual([
       { id: 'p', type: configType, typeLabel: 'Demo Runner', name: 'Nightly' },
     ])
+    expect(getPlanTypeDescriptor(configType)).toBeNull()
     expect(getAvailablePlanTypes(['Demo15'], types)).toContainEqual(
       expect.objectContaining({
         configType,
@@ -413,32 +415,4 @@ describe('运行时专项', () => {
       configType
     )
   })
-})
-
-it('通用计划只在插件启用时创建，创建表单限定为该插件声明的托管', () => {
-  const general = {
-    ...demo,
-    providedScript: {
-      ...demo.providedScript,
-      scriptKey: 'General',
-      scriptConfigType: 'GeneralConfig',
-      userConfigType: 'GeneralUserConfig',
-      planConfigType: 'UniversalPlanConfig',
-      planRequiresScript: true,
-    },
-  }
-  const plugins = indexPluginScriptTypes({ general })
-  expect(getAvailablePlanTypes(['General'], plugins)).toMatchObject([
-    { configType: 'UniversalPlanConfig', ownerType: 'General' },
-  ])
-  expect(getAvailablePlanTypes([], plugins)).toEqual([])
-  expect(getAvailablePlanTypes(['General'], indexPluginScriptTypes())).toEqual([])
-})
-
-it('新建托管按插件声明分组，未声明的普通插件保持专项分组', () => {
-  const declared = indexPluginScriptTypes({
-    demo: { ...demo, providedScript: { ...demo.providedScript, creationGroup: 'general' } },
-  })
-  expect(getScriptTypeOptions(['Demo15'], declared, key => key)[0]?.group).toBe('general')
-  expect(getScriptTypeOptions(['Demo15'], types, key => key)[0]?.group).toBe('specialized')
 })

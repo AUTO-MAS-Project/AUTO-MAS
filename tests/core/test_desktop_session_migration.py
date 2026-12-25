@@ -34,14 +34,13 @@ _SEED = """
 import asyncio, json
 from app.config import config_manager
 from app.core import Config
-from tests.support.script_adapter import SampleConfig
-Config.ScriptConfig.register_initial_type(SampleConfig)
+from app.models.config import GeneralConfig
 
 async def run():
     await Config.check_data()
     ids = [
         Config.ScriptConfig.add(
-            SampleConfig,
+            GeneralConfig,
             payload={"Info": {"Name": name}, "Run": {"ExecutionSession": session}},
         )
         for name, session in __SCRIPTS__
@@ -57,10 +56,9 @@ _START = """
 import asyncio
 from app.config import config_manager
 from app.core import Config
-from tests.support.script_adapter import SampleConfig
-Config.ScriptConfig.register_initial_type(SampleConfig)
 
 # 专项配置回调由 main.py 绑定，这里只走配置启动链。
+Config._get_script_config_handler = lambda script: None
 
 async def run():
     await Config.check_data()
@@ -153,16 +151,15 @@ import asyncio
 from unittest.mock import patch
 from app.config import config_manager
 from app.core import Config
-from tests.support.script_adapter import SampleConfig
-Config.ScriptConfig.register_initial_type(SampleConfig)
-from app.models.config import GlobalConfig
+from app.models.config import GeneralConfig, GlobalConfig
 
+Config._get_script_config_handler = lambda script: None
 
 async def add_targets():
-    sid = Config.ScriptConfig.add(SampleConfig, payload={"Info": {"Name": "S"}})
+    sid = Config.ScriptConfig.add(GeneralConfig, payload={"Info": {"Name": "S"}})
     await Config.ScriptConfig.commit()
     qid, _queue = await Config.add_queue(payload={"Info": {"Name": "Q"}})
-    keep = Config.ScriptConfig.add(SampleConfig, payload={"Info": {"Name": "K"}})
+    keep = Config.ScriptConfig.add(GeneralConfig, payload={"Info": {"Name": "K"}})
     await Config.ScriptConfig.commit()
     ids = [str(sid), str(qid), str(keep)]
     await Config.update_setting(

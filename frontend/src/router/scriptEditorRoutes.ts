@@ -8,7 +8,26 @@ import {
 import { getPluginRegistry } from '@/composables/usePluginScriptTypes'
 import { compatibleWheel, indexPluginScriptTypes } from '@/utils/pluginScriptTypes'
 import { isMaaFWFamily } from '@/plugins/maafwFamily'
-import { PLUGIN_EDITOR_SCRIPT_TYPES, type PluginEditorScriptType } from '@/types/script'
+import {
+  PLUGIN_EDITOR_SCRIPT_TYPES,
+  type BuiltinScriptType,
+  type PluginEditorScriptType,
+} from '@/types/script'
+import { SCRIPT_METADATA } from '@/utils/scriptMetadata'
+
+type OrdinaryScriptType = Exclude<BuiltinScriptType, PluginEditorScriptType>
+type LazyPage = Extract<RouteRecordRaw, { component: unknown }>['component']
+
+const EDITOR_PAGES: Record<string, { script: LazyPage; user: LazyPage }> = {
+  General: {
+    script: () => import('@/views/EditView/Script/GeneralScriptEdit.vue'),
+    user: () => import('@/views/EditView/User/GeneralUserEdit.vue'),
+  },
+}
+
+export const hasBuiltinScriptEditor = (type: string) =>
+  Object.prototype.hasOwnProperty.call(EDITOR_PAGES, type)
+
 const PAGE_ROUTES = {
   script: { name: 'ScriptEdit', path: (suffix: string) => `/scripts/:id/edit/${suffix}` },
   userAdd: { name: 'UserAdd', path: (suffix: string) => `/scripts/:scriptId/users/add/${suffix}` },
@@ -119,7 +138,6 @@ declare module 'vue-router' {
 const genericEditor = () => import('@/views/configEditor/ConfigEditor.vue')
 // 仅保留已发布旧地址的兼容跳转，不承载专项显示资料。
 const pluginRouteSuffixes: Record<PluginEditorScriptType, string> = {
-  General: 'general',
   MAA: 'maa',
   SRC: 'src',
   Whimbox: 'whimbox',
@@ -268,3 +286,16 @@ export function useScriptEditorReturn() {
     void router.push({ name: 'Scripts' })
   }
 }
+
+/** 只装配页面入口；专项运行、保存和引导仍由所属模块持有。 */
+export const buildScriptEditorRoutes = (): RouteRecordRaw[] =>
+  (Object.keys(EDITOR_PAGES) as OrdinaryScriptType[]).flatMap(type => {
+    const metadata = SCRIPT_METADATA[type]
+    const pages = EDITOR_PAGES[type]
+    return (Object.keys(PAGE_ROUTES) as ScriptEditorKind[]).map(kind => ({
+      path: PAGE_ROUTES[kind].path(metadata.routeSuffix),
+      name: routeNameOf(type, kind),
+      component: kind === 'script' ? pages.script : pages.user,
+      meta: { title: metadata.routeTitles[kind], scriptType: type, scriptPage: kind },
+    }))
+  })

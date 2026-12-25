@@ -47,6 +47,7 @@ from app.config.errors import ConfigAggregateError
 from app.config.wire import ConfigInput, ConfigPayload
 from app.core import Config
 from app.core.game_calendar import calendar_script_games
+from app.models.config.script import reject_invalid_log_formats
 from app.models.schema import (
     ConfigSnapshotOut,
     ConfigUpdateOut,
@@ -63,6 +64,12 @@ BAAHConfig = ConfigPayload[_config_models.BAAHConfig]
 
 
 BAAHConfigInput = ConfigInput[_config_models.BAAHConfig]
+
+
+GeneralConfig = ConfigPayload[_config_models.GeneralConfig]
+
+
+GeneralConfigInput = ConfigInput[_config_models.GeneralConfig]
 
 
 MaaEndConfig = ConfigPayload[_config_models.MaaEndConfig]
@@ -133,6 +140,7 @@ class ScriptCreateOut(OutBase):
     scriptId: str = Field(..., description="新创建的托管ID")
     data: Union[
         SerializeAsAny[BaseModel],
+        GeneralConfig,
         OkNteConfig,
         MaaEndConfig,
         BAAHConfig,
@@ -151,6 +159,7 @@ class ScriptGetOut(DeclarativeConfigGetOut):
         str,
         Union[
             SerializeAsAny[BaseModel],
+            GeneralConfig,
             OkNteConfig,
             MaaEndConfig,
             BAAHConfig,
@@ -171,6 +180,7 @@ class ScriptUpdateIn(BaseModel):
     data: SkipValidation[
         Union[
             SerializeAsAny[BaseModel],
+            GeneralConfigInput,
             OkNteConfigInput,
             MaaEndConfigInput,
             BAAHConfigInput,
@@ -202,11 +212,19 @@ def _plugin_available(config: object) -> bool:
     """插件托管：有处于已启用状态、类型命中的声明才算可用（同运行时的分派判法）。"""
     from app.core.plugin import Plugin
     from app.models.config import ScriptEntry
+    from app.plugin.types import PluginState
 
     if not isinstance(config, ScriptEntry):
         return True
-    decl, _ = Plugin.active_script(config)
-    return decl is not None
+    for record in Plugin.list_plugins():
+        decl = Plugin.script_types.get(record.uid)
+        if (
+            decl is not None
+            and record.info.state == PluginState.ENABLED
+            and isinstance(config, decl.script_type)
+        ):
+            return True
+    return False
 
 
 @router.post(
@@ -230,7 +248,7 @@ async def add_script(script: ScriptCreateIn = Body(...)) -> ScriptCreateOut:
             status="error",
             message=f"{type(e).__name__}: {str(e)}",
             scriptId="",
-            data=ConfigPayload[_config_models.ScriptEntry](**{}),
+            data=GeneralConfig(**{}),
         )
     # 动态 ConfigPayload 按实际配置类生成，静态类型无法把泛型联合分配到响应联合。
     return ScriptCreateOut(scriptId=str(uid), data=data)  # pyright: ignore[reportArgumentType]
@@ -330,6 +348,10 @@ async def update_script(
         if guard is not None:
             guard(entry)
         data = config_update_data(entry, script.data)
+        # 日志格式写错要等到运行期准备阶段才炸，收尾也会跟着断：保存时就挡住。
+        invalid_format = reject_invalid_log_formats(data)
+        if invalid_format:
+            return ConfigUpdateOut(code=500, status="error", message=invalid_format)
         return await config_update_result(
             entry, Config.update_script(script.scriptId, data), ConfigUpdateOut()
         )

@@ -51,6 +51,26 @@ class ReuseProjectIn(BaseModel):
     sourceScriptId: str = Field(min_length=1)
 
 
+class ImportProjectIn(BaseModel):
+    scriptId: str = Field(min_length=1)
+    sourcePath: str = Field(min_length=1)
+
+
+class DetectProjectIn(BaseModel):
+    path: str = Field(min_length=1)
+
+
+class DetectedProject(BaseModel):
+    loadable: bool
+    name: str | None = None
+    version: str | None = None
+    error: str | None = None
+
+
+class DetectProjectOut(OutBase):
+    data: DetectedProject | None = None
+
+
 @router.get("/project-icon", summary="读取脚本的项目图标", response_class=FileResponse)
 async def get_project_icon(scriptId: str) -> FileResponse:
     service = Plugin.services.get("maafw.project.v1.get_icon")
@@ -116,3 +136,31 @@ async def reuse_project(payload: ReuseProjectIn) -> OutBase:
         "clone_failed",
         "复用项目失败",
     )
+
+
+@router.post("/project-hint/import", summary="从通用脚本的项目提示导入项目")
+async def import_hinted_project(payload: ImportProjectIn) -> OutBase:
+    return await _change_project(
+        Plugin.services.get("maafw.project.v1.reimport"),
+        {"script_id": payload.scriptId, "source_path": payload.sourcePath},
+        "import_failed",
+        "导入失败",
+    )
+
+
+@router.post("/project-hint/detect", summary="检查通用脚本目录是否能导入为项目")
+async def detect_hinted_project(payload: DetectProjectIn) -> DetectProjectOut:
+    service = Plugin.services.get("maafw.project.v1.detect_path")
+    if service is None:
+        return DetectProjectOut()
+    try:
+        result = await service({"path": payload.path})
+        if result["ok"] is True:
+            return DetectProjectOut(data=DetectedProject.model_validate(result))
+        if result["ok"] is False and result["code"] == "invalid_request":
+            return DetectProjectOut(
+                code=400, status="error", message="项目探测请求无效"
+            )
+    except Exception as error:
+        logger.warning(f"检查项目目录失败（{type(error).__name__}）")
+    return DetectProjectOut(code=500, status="error", message="检查项目目录失败")

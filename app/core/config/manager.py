@@ -21,8 +21,8 @@ import sys
 import time
 import uuid
 from collections import Counter
-from collections.abc import Callable, Iterator
-from contextlib import contextmanager, nullcontext
+from collections.abc import Callable, Iterator, Sequence
+from contextlib import AbstractContextManager, contextmanager, nullcontext
 from datetime import datetime, timedelta
 from functools import partial
 from pathlib import Path
@@ -32,6 +32,7 @@ from typing import (
     Dict,
     List,
     Optional,
+    cast,
 )
 
 import httpx
@@ -59,7 +60,12 @@ from app.core.config.upgrade import (
     upgrade_data,
 )
 from app.models.config import (
+    CLASS_BOOK,
+    PLAN_BOOK,
     EmulatorConfig,
+    GameSignAccountGroup,
+    GeneralConfig,
+    GeneralUserConfig,
     GlobalConfig,
     PlanConfigType,
     PlanEntry,
@@ -68,15 +74,17 @@ from app.models.config import (
     ScriptConfigCollection,
     ScriptConfigType,
     ScriptEntry,
-    ScriptPlanEntry,
     TimeSet,
     ToolsConfig,
+    UniversalPlanConfig,
+    UserConfigType,
     UserEntry,
     Webhook,
 )
 from app.models.config.game_binding import AccountGameBinding, GameBindingOwner
 from app.models.schema import PlanComboxConsumer, ScriptStatusOverviewItem
 from app.models.script_access import entry_name, script_users
+from app.models.script_contracts import ScriptConfigHandler
 from app.utils import constants as _utils_constants
 from app.utils import get_logger, is_supervised
 from app.utils import io as _utils_io
@@ -153,25 +161,19 @@ def _should_inherit_parent_game(
     return ref_spec is not None and "@parent" in ref_spec.allow_values
 
 
-async def _update_config_entry(
-    entry: ConfigEntry, data: dict[str, Any] | ConfigEntry
-) -> None:
+async def _update_config_entry(entry: ConfigEntry, data: dict[str, Any]) -> None:
     """按目标类型解析更新输入，任一字段热校验失败时撤回整次编辑。"""
-
-    def validated():
-        return data if isinstance(data, ConfigEntry) else entry.validate_update(data)
-
     if (
         isinstance(entry, UserEntry)
         and type(entry).update is not UserEntry.update
         and not config_manager.in_transaction
     ):
         # 覆写账号更新的专项自行包裹提交，文件读取等异步准备可在事务外执行。
-        await entry.update(validated())
+        await entry.update(entry.validate_update(data))
         return
     # 调用方可能捕获校验错误后继续提交其余工作，编辑失败必须独立回滚。
     async with config_manager.transaction(new_boundary=True):
-        await entry.update(validated())
+        await entry.update(entry.validate_update(data))
 
 
 class QueueNotFoundError(LookupError):
@@ -183,7 +185,7 @@ class QueueItemNotFoundError(LookupError):
 
 
 class AppConfig:
-    VERSION = "v5.10.0-beta.1"
+    VERSION = "v5.10.0-beta.2"
 
     def __init__(self) -> None:
         # Runtime 的用户目录与源码目录分离：资源随源码更新，用户文件留在工作目录。
@@ -204,6 +206,14 @@ class AppConfig:
             else self.work_path
         )
 
+        # [兼容旧专项] 存量配置回调索引；专项插件化后由配置自身处理，随旧入口一并移除。
+        self._script_config_handlers: dict[
+            type[ConfigEntry], ScriptConfigHandler | None
+        ] = {}
+        self._restore_pool_resolver: (
+            Callable[["ConfigEntry"], list["_utils_config_restore.ConfigRestorePool"]]
+            | None
+        ) = None
         # 不同托管也可能指向同一脚本目录，失败回滚不能覆盖另一份已恢复的文件。
         self._backup_restore_lock = asyncio.Lock()
 
@@ -253,10 +263,12 @@ class AppConfig:
             [EmulatorConfig]
         )
         self.PlanConfig = ConfigCollection[PlanConfigType].build(
-            [],
+            [item["config_class"] for item in PLAN_BOOK.values()],
             name="PlanConfig",
         )
-        self.ScriptConfig = ScriptConfigCollection.build([], name="ScriptConfig")
+        self.ScriptConfig = ScriptConfigCollection.build(
+            list(CLASS_BOOK.values()), name="ScriptConfig"
+        )
         self.QueueConfig = ConfigCollection[QueueConfig].build(
             [QueueConfig], name="QueueConfig"
         )
@@ -273,13 +285,19 @@ class AppConfig:
         }
         # ACTIVE 也可能是部分激活的结果；只有加载成功返回后才允许按引用回收。
         self._script_configs_loaded = False
-        QueueItem.related_config.update(
-            {
-                "EmulatorConfig": self._legacy_emulators,
-                "PlanConfig": self.PlanConfig,
-                "ScriptConfig": self.ScriptConfig,
-            }
-        )
+        for model in (
+            *CLASS_BOOK.values(),
+            QueueItem,
+        ):
+            related_config = getattr(model, "related_config", None)
+            if related_config is not None:
+                related_config.update(
+                    {
+                        "EmulatorConfig": self._legacy_emulators,
+                        "PlanConfig": self.PlanConfig,
+                        "ScriptConfig": self.ScriptConfig,
+                    }
+                )
 
         # Git 仓库延迟初始化，避免启动时导入 GitPython
         self._repo: Any = None
@@ -538,10 +556,10 @@ class AppConfig:
 
     @property
     def script_classes(self):
-        """以当前启用插件声明的脚本类型作为 CRUD 和展示的唯一目录。"""
+        """合并内置专项与当前启用插件的脚本类型，作为 CRUD 和展示的唯一目录。"""
         from app.core.plugin import Plugin
 
-        return Plugin.script_classes()
+        return {**CLASS_BOOK, **Plugin.script_classes()}
 
     async def add_script(
         self,
@@ -570,6 +588,10 @@ class AppConfig:
                     if not isinstance(source, entry_type):
                         raise TypeError(f"托管配置类型不匹配: {script_id} {script}")
                     payload = source.model_dump(context={"audience": "persist"})
+                    if isinstance(source, GeneralConfig):
+                        # 日配置属于原脚本和原用户，复制托管后先沿用固定配置。
+                        for user in payload["UserData"]["data"].values():
+                            user.setdefault("Info", {})["PlanMode"] = "Fixed"
                 uid = self.ScriptConfig.add(
                     entry_type,
                     payload=payload,
@@ -682,6 +704,8 @@ class AppConfig:
 
     def _native_user_defaults(self, script: ConfigEntry) -> dict[str, Any] | None:
         """返回常规建号的初始来源，不修改配置模型的存量缺省值。"""
+        if isinstance(script, GeneralConfig):
+            return {"Info": {"Base": _utils_constants.BASE_NATIVE}}
 
         if isinstance(script, ScriptEntry):
             from app.core import Plugin
@@ -713,7 +737,7 @@ class AppConfig:
         first_only: bool = False,
     ) -> tuple[
         uuid.UUID,
-        UserEntry,
+        UserEntry | GeneralUserConfig,
     ]:
         """添加账号配置"""
 
@@ -726,8 +750,17 @@ class AppConfig:
                 if first_only and (existing := next(users.items(), None)) is not None:
                     return existing
 
-                # 由托管声明的集合决定账号类型。
-                (user_class,) = users.entry_types.values()
+                if isinstance(script_config, ScriptEntry):
+                    # 插件用户集合在类型声明时已收窄，不再通过另一份处理器登记账号类。
+                    user_class = next(iter(script_config.users.entry_types.values()))
+                else:
+                    handler = self._get_script_config_handler(script_config)
+                    user_class = (
+                        handler.user_config_class if handler is not None else None
+                    )
+                if user_class is None:
+                    raise TypeError(f"不支持的托管配置类型: {type(script_config)}")
+
                 if native_defaults and payload is None:
                     payload = self._native_user_defaults(script_config)
                 explicit_game = isinstance(payload, dict) and "game" in payload
@@ -745,13 +778,23 @@ class AppConfig:
         """等待已提交配置落盘，供注入的专项服务使用。"""
         await config_manager.flush()
 
-    # ════════════ 配置恢复（适配器声明恢复池，宿主绑定上下文） ════════════
+    # ════════════ 配置恢复（宿主注入池解析，门面绑定上下文） ════════════
+
+    def set_restore_pool_resolver(
+        self,
+        resolver: Callable[
+            ["ConfigEntry"], list["_utils_config_restore.ConfigRestorePool"]
+        ],
+    ) -> None:
+        """[兼容旧专项] 装配旧专项恢复池解析函数；插件自行提供恢复接口。"""
+
+        self._restore_pool_resolver = resolver
 
     @contextmanager
     def _using_restore_service(
         self, script_id: str, user_id: str | None, target: str, *, force: bool = False
     ) -> Iterator["_utils_config_restore.ConfigRestoreService"]:
-        """在适配器调用期间取得恢复池并构建运行时服务。
+        """[兼容旧专项] 通过原有解析函数取得恢复池并构建运行时服务。
 
         专项只声明池表（普通函数，显式收 :class:`RestoreContext`），由宿主
         负责选择。``force`` 随上下文下发，供专项池的恢复函数读取
@@ -761,9 +804,16 @@ class AppConfig:
         from app.utils.common.config import restore as _utils_config_restore
 
         script_config = self.ScriptConfig[uuid.UUID(script_id)]
-        from app.core import Plugin
+        scope: AbstractContextManager[Sequence[_utils_config_restore.ConfigRestorePool]]
+        if isinstance(script_config, ScriptEntry):
+            from app.core import Plugin
 
-        with Plugin.use_script_restore_pools(script_config) as pools:
+            scope = Plugin.use_script_restore_pools(script_config)
+        else:
+            if self._restore_pool_resolver is None:
+                raise RuntimeError("配置恢复未初始化：请先由宿主装配恢复池解析函数")
+            scope = nullcontext(self._restore_pool_resolver(script_config))
+        with scope as pools:
             pool = next((pool for pool in pools if pool.key == target), None)
             if pool is None:
                 raise ValueError(f"不支持的恢复目标: {target}")
@@ -891,14 +941,58 @@ class AppConfig:
             async with config_manager.execution_gate():
                 if precondition is not None and not precondition():
                     return False
+                if isinstance(script_config, GeneralConfig):
+                    plan_id = (data.get("Info") or {}).get("PlanMode", "Fixed")
+                    if plan_id != "Fixed":
+                        from app.core.config.universal_plan import plan_directory
+
+                        plan_directory(
+                            data_path=self.data_path,
+                            plan=cast(
+                                UniversalPlanConfig,
+                                self.PlanConfig[uuid.UUID(str(plan_id))],
+                            ),
+                            script_id=script_id,
+                            user_id=user_id,
+                        )
                 await _update_config_entry(user_config, data)
         return True
 
-    def script_supports_mod_avd(self, script: ConfigEntry) -> bool:
-        from app.core import Plugin
+    def bind_script_config_handler(
+        self, entry_type: type[ConfigEntry], handler: ScriptConfigHandler | None
+    ) -> None:
+        """[兼容旧专项] 绑定存量配置回调，待插件配置能力接管后移除。
 
-        decl = Plugin.script_decl(script)
-        return decl is not None and decl.supports_mod_avd
+        新插件通过配置类型、信号及自身任务实现业务，不新增此兼容绑定。
+        """
+        if entry_type in self._script_config_handlers:
+            raise ValueError(f"重复的配置处理器登记: {entry_type.__name__}")
+        self._script_config_handlers[entry_type] = handler
+
+    def _get_script_config_handler(
+        self, script: ConfigEntry
+    ) -> ScriptConfigHandler | None:
+        """查找旧专项登记的配置回调。"""
+        if isinstance(script, ScriptEntry):
+            return None
+        # 按确切类型查：子类不因父类登记过就拿到父类的回调（M9A、MSS 各自登记）。
+        entry_type = type(script)
+        if entry_type in self._script_config_handlers:
+            return self._script_config_handlers[entry_type]
+        raise RuntimeError(f"专项配置处理器未登记: {type(script).__name__}")
+
+    def script_supports_mod_avd(self, script: ConfigEntry) -> bool:
+        """[兼容旧专项] 读取旧设备表单的能力标记；插件由自身配置和任务校验设备。"""
+        if isinstance(script, ScriptEntry):
+            from app.core import Plugin
+
+            return next(
+                d.supports_mod_avd
+                for d in Plugin.script_types.values()
+                if type(script) is d.script_type
+            )
+        handler = self._get_script_config_handler(script)
+        return handler is not None and handler.supports_mod_avd
 
     async def _remove_start_on_open(self, uid: uuid.UUID) -> None:
         """删除托管或队列后尽力从分身临时启动清单移除；失败只记日志，不影响删除。"""
@@ -945,12 +1039,19 @@ class AppConfig:
             raise ValueError("账号不存在")
 
         user_config_dir = self.data_path / f"{script_id}/{user_id}"
+        handler = self._get_script_config_handler(script_config)
         user = script_users(script_config)[user_uid]
         if isinstance(user, UserEntry):
             directory = user.info.config_path
             if not directory:
                 raise ValueError("账号尚未提供可用的配置目录")
             user_config_dir = Path(directory)
+        elif handler is not None and handler.user_config_directory is not None:
+            user_config_dir = handler.user_config_directory(
+                script_config,
+                script_users(script_config)[user_uid],
+                data_path=self.data_path,
+            )
         user_config_dir.mkdir(parents=True, exist_ok=True)
 
         return user_config_dir
@@ -982,24 +1083,29 @@ class AppConfig:
             "MaaEndPlan": "MaaEndPlanConfig",
             "OkNtePlan": "OkNtePlanConfig",
             "OkwwPlan": "OkwwPlanConfig",
-            "UniversalPlan": "UniversalPlanConfig",
         }.get(script, script)
         plan_class = self.PlanConfig.entry_types.get(class_name)
         if plan_class is None or not issubclass(plan_class, PlanEntry):
+            # [兼容旧专项] 旧创建标识仅供尚未迁移的计划类型使用。
+            plan_class = next(
+                (
+                    item["config_class"]
+                    for item in PLAN_BOOK.values()
+                    if item["create_type"] == script
+                ),
+                None,
+            )
+        if plan_class is None:
             raise TypeError(f"不支持的计划表配置类型: {script}")
-        if issubclass(plan_class, ScriptPlanEntry):
-            from app.core import Plugin
-
+        if plan_class is UniversalPlanConfig:
             if not script_id:
-                raise ValueError("该计划表必须指定所属脚本")
+                raise ValueError("通用脚本计划表必须指定所属脚本")
             owner = self.ScriptConfig[uuid.UUID(script_id)]
-            decl, _ = Plugin.active_script(owner)
-            if decl is None or decl.plan_type is not plan_class:
-                raise ValueError("所属脚本不支持该计划表")
+            if not isinstance(owner, GeneralConfig):
+                raise ValueError("通用脚本计划表只支持通用脚本")
             if owner.is_locked:
                 raise RuntimeError("脚本正在运行，无法创建计划")
-            payload = dict(payload) if payload is not None else {}
-            payload["info"] = {**payload.get("info", {}), "script_id": str(owner.uid)}
+            payload = {"Info": {"ScriptId": str(owner.uid)}}
         _config_uid = self.PlanConfig.add(plan_class, payload=payload)
         await self.PlanConfig.commit()
         _config_entry = self.PlanConfig[_config_uid]
@@ -1022,6 +1128,35 @@ class AppConfig:
         index = data["order"]
         return list(index), data["data"]
 
+    def get_universal_plan_days(self, plan_id: str) -> list[str]:
+        import calendar
+
+        from app.core.config.universal_plan import plan_directory
+
+        plan = self.PlanConfig[uuid.UUID(plan_id)]
+        if not isinstance(plan, UniversalPlanConfig) or plan.Info.ScriptId is None:
+            raise ValueError("通用脚本计划表不存在或未绑定脚本")
+        script = self.ScriptConfig[plan.Info.ScriptId]
+        if not isinstance(script, GeneralConfig):
+            raise ValueError("计划所属脚本不存在")
+        result = []
+        for day in ["ALL", *calendar.day_name, *(f"Day{i}" for i in range(1, 32))]:
+            directory = plan_directory(
+                data_path=self.data_path,
+                plan=plan,
+                script_id=str(plan.Info.ScriptId),
+                day=day,
+            )
+            ready = directory.is_dir() and any(directory.iterdir())
+            if script.Script.ConfigPathMode == "File":
+                ready = (
+                    script.Script.ConfigPath is not None
+                    and (directory / script.Script.ConfigPath.name).is_file()
+                )
+            if ready:
+                result.append(day)
+        return result
+
     async def update_plan(self, plan_id: str, data: Dict[str, Dict[str, Any]]) -> None:
         """更新计划表配置"""
 
@@ -1030,6 +1165,11 @@ class AppConfig:
         plan_uid = uuid.UUID(plan_id)
 
         plan = self.PlanConfig[plan_uid]
+        if isinstance(plan, UniversalPlanConfig):
+            if "ScriptId" in (data.get("Info") or {}) and str(
+                data["Info"]["ScriptId"]
+            ) != str(plan.Info.ScriptId):
+                raise ValueError("通用脚本计划表所属脚本不可修改")
         await _update_config_entry(plan, data)
 
     async def del_plan(self, plan_id: str) -> None:
@@ -1040,32 +1180,72 @@ class AppConfig:
         plan_uid = uuid.UUID(plan_id)
 
         plan_config = self.PlanConfig[plan_uid]
-        # 引用的重校验、默认值与锁保护由 ref 信号在同一删除事务中处理。
-        owner = (
-            plan_config.info.script_id
-            if isinstance(plan_config, ScriptPlanEntry)
-            else None
-        )
-        async with config_manager.transaction():
+        if isinstance(plan_config, PlanEntry):
+            # 插件计划引用的重校验、默认值与锁保护由 ref 信号在同一删除事务中处理。
             self.PlanConfig.remove(plan_uid)
             await self.PlanConfig.commit()
-            if owner is not None:
-                config_manager.on_commit(
-                    partial(self._remove_plan_data, plan_uid, owner)
-                )
+            return
+        plan_type = type(plan_config).__name__
+        if plan_type not in PLAN_BOOK:
+            raise TypeError(f"不支持的计划表配置类型: {plan_type}")
 
-    async def _remove_plan_data(
+        consumer_config = PLAN_BOOK[plan_type]
+        user_list: list[UserConfigType] = []
+
+        for script in self.ScriptConfig.values():
+            if not isinstance(script, consumer_config["script_class"]):
+                continue
+            for user in script_users(script).values():
+                if (
+                    getattr(
+                        getattr(user, consumer_config["field_group"]),
+                        consumer_config["field_name"],
+                    )
+                    != plan_uid
+                ):
+                    continue
+                if user.is_locked:
+                    raise RuntimeError(
+                        f"账号 {entry_name(user)} 正在使用此计划表且被锁定, 无法完成删除"
+                    )
+                user_list.append(user)
+
+        for user in user_list:
+            entry = cast(ConfigEntry, user)
+            await entry.update(
+                type(entry).model_validate(
+                    {
+                        consumer_config["field_group"]: {
+                            consumer_config["field_name"]: "Fixed"
+                        }
+                    }
+                ),
+                check_visibility=False,
+            )
+
+        # 移除后 Entry 已失效，先把计划数据目录的归属读出来
+        plan_script_id = (
+            plan_config.Info.ScriptId
+            if isinstance(plan_config, UniversalPlanConfig)
+            else None
+        )
+
+        self.PlanConfig.remove(plan_uid)
+        await self.PlanConfig.commit()
+
+        if plan_script_id is not None:
+            await self._remove_universal_plan_data(plan_uid, plan_script_id)
+
+    async def _remove_universal_plan_data(
         self, plan_uid: uuid.UUID, script_id: uuid.UUID
     ) -> None:
-        """仅在所属计划成功删除后清理数据目录。"""
+        """删除通用计划留在脚本数据目录下的模板、运行副本与备份。"""
+
         plan_data_dir = self.data_path / str(script_id) / "Plans" / str(plan_uid)
         try:
-            if plan_data_dir.exists():
-                # 内存提交后仍可能写盘失败。磁盘计划仍在时不能清掉它引用的副本。
-                await config_manager.flush()
-                await asyncio.to_thread(_utils_io.force_rmtree, plan_data_dir)
+            await asyncio.to_thread(_utils_io.force_rmtree, plan_data_dir)
         except Exception as e:
-            logger.opt(exception=True).warning(f"清理计划数据失败: {e}")
+            logger.opt(exception=True).warning(f"清理通用计划数据失败: {e}")
 
     async def reorder_plan(self, index_list: list[str]) -> None:
         """重新排序计划表"""
@@ -1566,10 +1746,14 @@ class AppConfig:
             plan_class = self.PlanConfig.entry_types.get("MaaEndPlanConfig")
         elif consumer == "oknte":
             plan_class = self.PlanConfig.entry_types.get("OkNtePlanConfig")
-        elif consumer == "universal":
-            plan_class = self.PlanConfig.entry_types.get("UniversalPlanConfig")
         else:
-            raise TypeError(f"不支持的计划表消费方类型: {consumer}")
+            consumer_config = next(
+                (item for item in PLAN_BOOK.values() if item["consumer"] == consumer),
+                None,
+            )
+            if consumer_config is None:
+                raise TypeError(f"不支持的计划表消费方类型: {consumer}")
+            plan_class = consumer_config["config_class"]
 
         logger.info(f"开始获取 {consumer} 计划下拉框信息")
         data = [{"label": "固定", "value": "Fixed"}]

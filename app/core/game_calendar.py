@@ -14,6 +14,7 @@ from datetime import datetime, time, timedelta
 from pydantic import AwareDatetime, TypeAdapter
 
 from app.core import Config, Notify
+from app.models.config import CLASS_BOOK
 from app.models.notification import NotifyPayload
 from app.tools import game_calendar as _tool_game_calendar
 from app.utils import UTC8, get_logger
@@ -22,6 +23,14 @@ from app.utils import io as _utils_io
 logger = get_logger("游戏日历")
 CALENDAR_REFRESH_INTERVAL_SECONDS = 60 * 60
 CALENDAR_RETRY_INTERVAL_SECONDS = 10 * 60
+SCRIPT_CALENDAR_GAMES = {
+    CLASS_BOOK[script]: game
+    for script, game in {
+        "MaaEnd": "endfield",
+        "OkNte": "nte",
+    }.items()
+    if script in CLASS_BOOK
+}
 BAAH_CALENDAR_SERVERS = {"CN": "cn", "JP": "jp", "Globle": "global"}
 
 
@@ -43,7 +52,7 @@ def calendar_script_games() -> dict[type, str]:
     """每次查询重新匹配已启用的专项，避免沿用热更前的类。"""
     from app.core.plugin import Plugin
 
-    games: dict[type, str] = {}
+    games = SCRIPT_CALENDAR_GAMES.copy()
     for record in Plugin.list_plugins():
         try:
             registration = Plugin.registered_script(record)
@@ -60,9 +69,11 @@ def calendar_script_games() -> dict[type, str]:
     return games
 
 
-def _account_calendar_target(user, game: str) -> tuple[str, str] | None:
-    info = getattr(user, "info", None)
-    if getattr(info, "enabled", None) is not True:
+def _account_calendar_target(
+    user, game: str, *, builtin: bool
+) -> tuple[str, str] | None:
+    info = getattr(user, "Info" if builtin else "info", None)
+    if getattr(info, "Status" if builtin else "enabled", None) is not True:
         return None
     if game != "bluearchive":
         return _tool_game_calendar.CALENDAR_GAMES[game]
@@ -291,8 +302,9 @@ class _GameCalendar:
             game = games.get(type(script))
             if game is None:
                 continue
+            builtin = type(script) in SCRIPT_CALENDAR_GAMES
             try:
-                accounts = getattr(script, "users", None)
+                accounts = getattr(script, "UserData" if builtin else "users", None)
                 if accounts is None:
                     continue
                 users = tuple(accounts.values())
@@ -303,7 +315,7 @@ class _GameCalendar:
                 continue
             for user in users:
                 try:
-                    target = _account_calendar_target(user, game)
+                    target = _account_calendar_target(user, game, builtin=builtin)
                 except Exception as error:  # noqa: BLE001 - 账号字段由插件提供，逐号隔离
                     logger.warning(
                         f"读取 {game} 日历账号失败，跳过该账号：{type(error).__name__}"

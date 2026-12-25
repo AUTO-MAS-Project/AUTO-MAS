@@ -628,7 +628,7 @@
   "core.edit.gameUpdateTimeoutMinutes": "遊戲更新超時限制（分鐘）",
   "core.edit.generalConfigRestoreScriptDesc": "指令碼配置路徑的備份，恢復會直接作用於指令碼本體；進入本編輯頁或執行前會自動去重建立，保留最近 10 份",
   "core.edit.generalConfigRestoreUserDesc": "該帳號指令碼配置的備份，恢復會直接作用於 MAS 配置頁；執行或開啟配置介面前會自動去重建立，保留最近 10 份",
-  "core.edit.generalConfigSourceHint": "本專項支援獨立配置與原生，不提供共享基礎配置。舊的共享來源仍按本帳號的獨立配置處理；原生直接使用外部指令碼自帶配置。自動代理逾時、發生錯誤或取消時會還原執行前的原生設定，本次登入狀態或進度可能遺失。",
+  "core.edit.generalConfigSourceHint": "本專項支援獨立配置與原生，不提供共享基礎配置。舊的共享來源仍按本帳號的獨立配置處理；原生直接使用外部指令碼自帶配置。",
   "core.edit.generalConfiguration": "通用配置",
   "core.edit.generalConfigurationFailedP0": "通用配置失敗: {p0}",
   "core.edit.generalConfigurationProgress": "正在進行通用配置",

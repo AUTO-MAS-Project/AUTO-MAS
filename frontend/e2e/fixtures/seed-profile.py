@@ -27,7 +27,6 @@ if "--plugins-only" not in sys.argv:
     prepare_preview_host()
 
 BROWSER_ADAPTERS = (
-    "general_adapter",
     "maa_adapter",
     "src_adapter",
     "bettergi_adapter",
@@ -71,13 +70,7 @@ def copy_source_projects(projects_root: Path, repo_plugins: Path) -> None:
             Config.plugins_path / project.name,
             dirs_exist_ok=True,
             ignore=shutil.ignore_patterns(
-                ".git",
-                ".venv",
-                "build",
-                "dist",
-                "*.egg-info",
-                "__pycache__",
-                "node_modules",
+                ".git", ".venv", "build", "dist", "*.egg-info", "__pycache__"
             ),
         )
 
@@ -129,6 +122,15 @@ def install_fixture_wheels(sources: dict[str, Path], site_packages: Path) -> Non
         ],
         check=True,
     )
+
+
+def bind_script_handlers() -> None:
+    """有托管的隔离副本和后端启动使用相同的专项初始化入口。"""
+    from app.task.builtin_registration import build_builtin_script_capabilities
+
+    capabilities = build_builtin_script_capabilities()
+    for entry_type, handler in capabilities.config_handlers:
+        Config.bind_script_config_handler(entry_type, handler)
 
 
 async def main() -> None:
@@ -192,11 +194,7 @@ async def main() -> None:
             names.append(name)
             continue
         if name not in local and not plugins_only:
-            # 发行包可使用带 auto_mas_ 前缀的导入名，插件 ID 不随之改变。
-            if not any(
-                (test_plugins / module).is_dir()
-                for module in (name, f"auto_mas_{name}")
-            ):
+            if not (test_plugins / name).is_dir():
                 raise RuntimeError(
                     "请先运行 uv run --no-sync python scripts/prepare_test_plugins.py --wheel-dir <配套包目录>"
                 )
@@ -211,6 +209,7 @@ async def main() -> None:
         if name in local or not plugins_only:
             names.append(name)
     # 首次配置升级会清理旧历史，先走正式迁移，再写入现行格式的种子。
+    bind_script_handlers()
     await Config.check_data(prepare_plugins=Plugin.initialize)
     for name in names:
         record = Config.plugin_registry.by_name(name)

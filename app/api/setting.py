@@ -29,6 +29,7 @@ from datetime import datetime
 from typing import (
     Dict,
     List,
+    Literal,
     Optional,
     Union,
 )
@@ -71,7 +72,7 @@ from app.models.schema import (
 )
 from app.services.common import telemetry
 from app.services.common.update import transport as _service_update_transport
-from app.utils import get_logger
+from app.utils import debug_pattern, get_logger
 
 GlobalConfig = ConfigPayload[_config_models.GlobalConfig]
 GlobalConfigInput = ConfigInput[_config_models.GlobalConfig]
@@ -80,6 +81,36 @@ WebhookInput = ConfigInput[_config_models.Webhook]
 WebhookGetOut = SharedWebhookGetOut[Webhook]
 WebhookCreateOut = SharedWebhookCreateOut[Webhook]
 WebhookUpdateIn = SharedWebhookUpdateIn[WebhookInput]
+
+
+class PushLogPattern(BaseModel):
+    """推送日志采集模式配置（split/regex/multiline 三种模式按 type 区分，各模式使用对应字段）"""
+
+    type: Literal["split", "regex", "multiline"] = Field(..., description="匹配类型")
+    name: Optional[str] = Field(
+        default=None, description="规则标题（供分享站展示/说明）"
+    )
+    enabled: Optional[bool] = Field(
+        default=None, description="单条规则启用/停用开关：停用时保留配置但不参与采集"
+    )
+    logType: Optional[str] = Field(default=None, description="日志类型：普通/失败")
+    match: Optional[str] = Field(default=None, description="split 模式的匹配关键字")
+    head: Optional[str] = Field(default=None, description="split 模式的首部关键字")
+    headInclude: Optional[bool] = Field(
+        default=None, description="split 模式是否包含首部关键字"
+    )
+    tail: Optional[str] = Field(default=None, description="split 模式的尾部关键字")
+    tailInclude: Optional[bool] = Field(
+        default=None, description="split 模式是否包含尾部关键字"
+    )
+    extract: Optional[str] = Field(
+        default=None, description="regex 模式的提取正则（split/regex 通用）"
+    )
+    start: Optional[str] = Field(default=None, description="multiline 模式的起始行正则")
+    end: Optional[str] = Field(default=None, description="multiline 模式的结束行正则")
+    maxLines: Optional[int] = Field(
+        default=None, description="multiline 模式的最大跨行数"
+    )
 
 
 class NotifyChannelOptionOut(BaseModel):
@@ -164,6 +195,35 @@ class SettingMirrorCdkData(BaseModel):
 
 class SettingMirrorCdkOut(OutBase):
     data: SettingMirrorCdkData
+
+
+class PatternDebugIn(BaseModel):
+    """日志模式调试请求"""
+
+    pattern: PushLogPattern = Field(..., description="待调试的推送日志模式配置")
+    logText: str = Field(default="", description="待调试的多行日志文本")
+
+
+class PatternDebugResultItem(BaseModel):
+    """单行/单窗口调试结果"""
+
+    idx: int = Field(..., description="行号或窗口序号")
+    hit: bool = Field(..., description="是否命中")
+    extracted: str = Field(default="", description="提取后的文本")
+    line: str = Field(default="", description="原始日志行（多行模式为空）")
+    error: Optional[str] = Field(default=None, description="该行/窗口的错误信息")
+
+
+class PatternDebugOut(OutBase):
+    """日志模式调试响应"""
+
+    configError: Optional[str] = Field(
+        default=None, description="配置级错误（正则/表达式语法错误等）"
+    )
+    isMultiline: bool = Field(default=False, description="是否为多行聚合模式")
+    results: List[PatternDebugResultItem] = Field(
+        default_factory=list, description="逐行/逐窗口调试结果"
+    )
 
 
 router = APIRouter(prefix="/api/setting", tags=["全局设置"])
@@ -491,6 +551,42 @@ async def get_notify_channels() -> NotifyChannelsOut:
             channels=[],
         )
     return NotifyChannelsOut(channels=channels)
+
+
+@router.post(
+    "/debug_pattern",
+    tags=["Action"],
+    summary="调试日志模式",
+    response_model=PatternDebugOut,
+    status_code=200,
+)
+async def debug_pattern_api(req: PatternDebugIn = Body(...)) -> PatternDebugOut:
+    """调试单条日志模式配置，返回逐行/逐窗口匹配结果
+
+    前端调试弹窗调用此接口，由后端统一执行模式匹配，
+    确保调试结果与实际推送日志采集逻辑完全一致。
+    """
+    try:
+        error, is_multiline, results = debug_pattern(
+            req.pattern.model_dump(exclude_none=True), req.logText
+        )
+    except Exception as e:
+        logger.opt(exception=True).warning(
+            f"debug_pattern_api失败: {type(e).__name__}: {e}"
+        )
+        return PatternDebugOut(
+            code=500,
+            status="error",
+            message=f"{type(e).__name__}: {str(e)}",
+            configError=f"{type(e).__name__}: {str(e)}",
+            isMultiline=False,
+            results=[],
+        )
+    return PatternDebugOut(
+        configError=error,
+        isMultiline=is_multiline,
+        results=[PatternDebugResultItem(**r) for r in results],
+    )
 
 
 @router.post(
