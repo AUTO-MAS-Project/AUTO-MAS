@@ -3,6 +3,7 @@ import { defineStore } from 'pinia'
 import { TaskMode, TaskTriggerReason } from '@/api'
 import { translate as t } from '@/i18n'
 import { persistScope } from '@/composables/taskSelection'
+import { configEditorTaskIds } from '@/composables/configEditorTaskOwnership'
 import {
   getTaskRuntimeState,
   getTaskRuntimeStates,
@@ -10,6 +11,7 @@ import {
   retainTaskRuntime,
   registerAcceptedTask,
   releaseTaskRuntime,
+  refreshTaskRuntimeSnapshot,
   type TaskRuntimeState,
 } from '@/composables/useTaskRuntimeState'
 import { resolveTaskCompletionFeedback } from '@/utils/taskFailures'
@@ -200,8 +202,13 @@ export const useSchedulerStore = defineStore('scheduler', () => {
     return tab
   }
   function ensureRun(state: TaskRuntimeState) {
-    // 原生编辑和预览的结果在配置页处理，同一执行模式的其他任务仍显示在调度台。
-    if (state.trigger === TaskTriggerReason.CONFIG_EDITOR) return
+    // 只有配置页仍持有会话时才隐藏运行；刷新后无持有者的活动任务需要停止入口。
+    // 已经结束的配置会话无需在调度台另外生成结果标签。
+    if (
+      state.trigger === TaskTriggerReason.CONFIG_EDITOR &&
+      (state.phase === 'completed' || configEditorTaskIds.has(state.taskId))
+    )
+      return
     const targetId = state.mode === TaskMode.AUTO_PROXY ? state.targetId : null
     const existing = tabs.value.find(tab => tab.taskId === state.taskId)
     if (existing) {
@@ -214,6 +221,37 @@ export const useSchedulerStore = defineStore('scheduler', () => {
     tab.automatic = true
     bindRun(tab, state.taskId)
   }
+  watch(
+    () => [...configEditorTaskIds],
+    (current, previous) => {
+      // WS 创建可能早于受理响应；只在实际 UUID 被认领后收起未编辑的自动标签。
+      for (const id of current) {
+        if (previous.includes(id)) continue
+        const state = getTaskRuntimeState(id)
+        if (state?.trigger !== TaskTriggerReason.CONFIG_EDITOR) continue
+        const tab = tabs.value.find(
+          item =>
+            item.taskId === id &&
+            item.automatic &&
+            !item.starting &&
+            item.selectedMode === TaskMode.AUTO_PROXY &&
+            item.selectedTaskId === null &&
+            !item.scope
+        )
+        if (tab) removeTab(tab.key)
+      }
+      // 保存/关闭响应可能早于完成帧；先用服务端快照确认是否仍需要停止入口。
+      if (
+        disposeRuntime &&
+        previous.some(id => {
+          const state = getTaskRuntimeState(id)
+          return !current.includes(id) && state && state.phase !== 'completed'
+        })
+      )
+        void refreshTaskRuntimeSnapshot()
+    },
+    { flush: 'sync' }
+  )
   function pruneAutomaticTabs() {
     const completed = tabs.value.filter(
       tab => tab.automatic && tab.closable && !tab.starting && runFor(tab)?.phase === 'completed'

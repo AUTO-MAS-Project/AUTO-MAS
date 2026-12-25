@@ -300,7 +300,7 @@ describe('远程网页补看已结束运行', () => {
     vi.unstubAllGlobals()
   })
 
-  it('只跳过配置页的原生窗口，实时、首连和补回的调度任务仍照常建页签', async () => {
+  it('页面刷新后无会话持有者的运行中原生编辑和预览必须恢复独立停止入口', async () => {
     const runtime = await loadRuntimeState()
     const { createPinia, setActivePinia } = await import('pinia')
     vi.doMock('@/i18n', () => ({ translate: (key: string) => key }))
@@ -308,48 +308,185 @@ describe('远程网页补看已结束运行', () => {
     const { useSchedulerStore } = await import('@/stores/scheduler')
     setActivePinia(createPinia())
     const scheduler = useSchedulerStore()
-    const session = (taskId: string, mode: TaskMode, trigger: string) => ({
+    const session = (taskId: string, mode: TaskMode) => ({
       taskId,
       mode,
-      trigger,
+      trigger: TaskTriggerReason.CONFIG_EDITOR,
       scripts: [],
       task: { info: { mode } },
     })
     try {
-      const edit = session('edit', TaskMode.SCRIPT_CONFIG, 'config_editor')
-      const preview = session('preview', TaskMode.SCRIPT_VIEW, 'config_editor')
-      const manual = session('manual', TaskMode.SCRIPT_CONFIG, 'manual')
-      const scheduled = session('scheduled', TaskMode.AUTO_PROXY, 'timed')
-      getRuntimeTasks.mockResolvedValue({ tasks: [edit] })
-      getFinishedTasks.mockResolvedValue(EMPTY_SNAPSHOT)
-      await runtime.refreshTaskRuntimeSnapshot()
       scheduler.bootstrap()
-      expect(scheduler.tabs.map(tab => tab.taskId)).toEqual([null])
-      const created = subscriptionHandlers.get('TaskManager:task.created')!
-      // 原生窗口的受理响应和创建推送都可能先到。
-      runtime.registerAcceptedTask('preview', TaskMode.SCRIPT_VIEW, TaskTriggerReason.CONFIG_EDITOR)
-      expect(scheduler.tabs.map(tab => tab.taskId)).toEqual([null])
-      for (const data of [preview, manual])
-        created({ id: 'TaskManager', type: 'task.created', data })
-      runtime.registerAcceptedTask('manual', TaskMode.SCRIPT_CONFIG)
-      expect(scheduler.tabs.map(tab => tab.taskId)).toEqual([null, 'manual'])
-      getRuntimeTasks.mockResolvedValue({ tasks: [edit, manual, scheduled] })
+      getRuntimeTasks.mockResolvedValue({
+        tasks: [
+          session('orphan-edit', TaskMode.SCRIPT_CONFIG),
+          session('orphan-view', TaskMode.SCRIPT_VIEW),
+        ],
+      })
       getFinishedTasks.mockResolvedValue({
         tasks: [
           {
-            ...preview,
-            taskId: 'finished-offline',
-            outcome: 'cancelled',
+            ...session('old-finished', TaskMode.SCRIPT_CONFIG),
+            outcome: 'success',
             result: '',
             finishedAt: '2026-12-01 10:00:00',
           },
         ],
       })
       await runtime.refreshTaskRuntimeSnapshot()
-      expect(scheduler.tabs.map(tab => tab.taskId)).toEqual([null, 'manual', 'scheduled'])
-      expect(runtime.getTaskRuntimeState('finished-offline')?.phase).toBe('completed')
+      expect(scheduler.tabs.map(tab => tab.taskId)).toEqual([null, 'orphan-edit', 'orphan-view'])
+      for (const id of ['orphan-edit', 'orphan-view']) {
+        const tab = scheduler.tabs.find(tab => tab.taskId === id)!
+        expect(scheduler.statusFor(tab)).toBe('运行')
+      }
+      await runtime.refreshTaskRuntimeSnapshot()
+      expect(scheduler.tabs.map(tab => tab.taskId)).toEqual([null, 'orphan-edit', 'orphan-view'])
+
+      // 恢复的实际调度 panel 走原单任务停止操作，而不是停止全部或猜测已结束。
+      vi.doMock('@/utils/analytics', () => ({
+        beginAnalyticsOperation: () => ({ finish: vi.fn() }),
+        analyticsScriptType: () => 'unknown',
+        getAnalyticsScriptType: () => 'unknown',
+      }))
+      vi.doMock('@/composables/useTaskOptions', () => ({
+        configSessionRequest: vi.fn(),
+        fetchTaskTargets: vi.fn(),
+        fetchTaskScope: vi.fn(),
+      }))
+      vi.doMock('@/services/configUiSync', () => ({ useConfigLoader: () => vi.fn() }))
+      vi.doMock('@/composables/useAudioPlayer', () => ({
+        useAudioPlayer: () => ({ playSound: vi.fn() }),
+      }))
+      vi.doMock('@/composables/useConfirm', () => ({ openAlert: vi.fn(), openConfirm: vi.fn() }))
+      vi.doMock('ant-design-vue', () => ({ message: { error: vi.fn() } }))
+      const { Service } = await import('@/api')
+      const { useSchedulerLogic } = await import('@/views/scheduler/useSchedulerLogic')
+      const stop = vi.spyOn(Service, 'stopTaskApiDispatchStopPost').mockResolvedValue({ code: 200 })
+      getRuntimeTasks.mockResolvedValue({ tasks: [session('orphan-view', TaskMode.SCRIPT_VIEW)] })
+      try {
+        const logic = useSchedulerLogic()
+        await logic.stopTask(scheduler.tabs.find(tab => tab.taskId === 'orphan-edit')!)
+        expect(stop).toHaveBeenCalledExactlyOnceWith({ taskId: 'orphan-edit' })
+        await vi.advanceTimersByTimeAsync(1500)
+        expect(scheduler.statusFor(scheduler.tabs.find(tab => tab.taskId === 'orphan-edit')!)).toBe(
+          '结束'
+        )
+        expect(scheduler.statusFor(scheduler.tabs.find(tab => tab.taskId === 'orphan-view')!)).toBe(
+          '运行'
+        )
+      } finally {
+        stop.mockRestore()
+      }
     } finally {
       scheduler.$dispose()
+      runtime.disposeTaskRuntimeState()
+      vi.doUnmock('@/i18n')
+      vi.doUnmock('@/utils/analytics')
+      vi.doUnmock('@/composables/useTaskOptions')
+      vi.doUnmock('@/services/configUiSync')
+      vi.doUnmock('@/composables/useAudioPlayer')
+      vi.doUnmock('@/composables/useConfirm')
+      vi.doUnmock('ant-design-vue')
+    }
+  })
+
+  it('仅实际持有的原生会话隐藏临时标签：两种到达顺序、重连及释放', async () => {
+    const runtime = await loadRuntimeState()
+    const { createPinia, setActivePinia } = await import('pinia')
+    vi.doMock('@/i18n', () => ({ translate: (key: string) => key }))
+    vi.stubGlobal('sessionStorage', { getItem: () => null, setItem: () => {} })
+    const { configEditorTaskRef } = await import('@/composables/configEditorTaskOwnership')
+    const { useSchedulerStore } = await import('@/stores/scheduler')
+    setActivePinia(createPinia())
+    const scheduler = useSchedulerStore()
+    const editRef = configEditorTaskRef()
+    const previewRef = configEditorTaskRef()
+    const earlyRef = configEditorTaskRef()
+    const draftRef = configEditorTaskRef()
+    const session = (taskId: string, mode: TaskMode, trigger: string) => ({
+      taskId,
+      mode,
+      trigger,
+      scripts: [],
+      logSeq: 0,
+      task: { info: { mode } },
+    })
+    const ids = () => scheduler.tabs.map(tab => tab.taskId)
+    try {
+      const edit = session('edit', TaskMode.SCRIPT_CONFIG, 'config_editor')
+      const preview = session('preview', TaskMode.SCRIPT_VIEW, 'config_editor')
+      const early = session('early', TaskMode.SCRIPT_CONFIG, 'config_editor')
+      const draft = session('draft', TaskMode.SCRIPT_CONFIG, 'config_editor')
+      const manual = session('manual', TaskMode.SCRIPT_CONFIG, 'manual')
+      const scheduled = session('scheduled', TaskMode.AUTO_PROXY, 'timed')
+      editRef.value = 'edit'
+      getRuntimeTasks.mockResolvedValue({ tasks: [edit] })
+      getFinishedTasks.mockResolvedValue(EMPTY_SNAPSHOT)
+      await runtime.refreshTaskRuntimeSnapshot()
+      scheduler.bootstrap()
+      expect(ids()).toEqual([null])
+      const created = subscriptionHandlers.get('TaskManager:task.created')!
+      // HTTP 受理先到，实际配置 ref 认领后才隐藏该自动页签。
+      runtime.registerAcceptedTask('preview', TaskMode.SCRIPT_VIEW, TaskTriggerReason.CONFIG_EDITOR)
+      expect(ids()).toEqual([null, 'preview'])
+      previewRef.value = 'preview'
+      expect(ids()).toEqual([null])
+      created({ id: 'TaskManager', type: 'task.created', data: preview })
+      // WS 先到，后续实际 UUID 认领仅收走自己的临时页签。
+      created({ id: 'TaskManager', type: 'task.created', data: early })
+      expect(ids()).toEqual([null, 'early'])
+      runtime.registerAcceptedTask('early', TaskMode.SCRIPT_CONFIG, TaskTriggerReason.CONFIG_EDITOR)
+      earlyRef.value = 'early'
+      expect(ids()).toEqual([null])
+      created({ id: 'TaskManager', type: 'task.created', data: manual })
+      runtime.registerAcceptedTask('manual', TaskMode.SCRIPT_CONFIG)
+      // 快速结束且已经被用户改选成草稿的自动页签不能被迟到的认领删掉。
+      created({ id: 'TaskManager', type: 'task.created', data: draft })
+      subscriptionHandlers.get('draft:task.completed')!({
+        id: 'draft',
+        type: 'task.completed',
+        data: { outcome: 'success', result: '', task: {} },
+      })
+      const draftTab = scheduler.tabs.find(tab => tab.taskId === 'draft')!
+      expect(scheduler.statusFor(draftTab)).toBe('结束')
+      draftTab.selectedTaskId = 'draft-queue'
+      draftRef.value = 'draft'
+      expect(ids()).toEqual([null, 'manual', 'draft'])
+      const old = {
+        ...preview,
+        taskId: 'finished-offline',
+        outcome: 'cancelled',
+        result: '',
+        finishedAt: '2026-12-01 10:00:00',
+      }
+      getRuntimeTasks.mockResolvedValue({ tasks: [edit, preview, early, manual, scheduled] })
+      getFinishedTasks.mockResolvedValue({ tasks: [old] })
+      await runtime.refreshTaskRuntimeSnapshot()
+      expect(ids()).toEqual([null, 'manual', 'draft', 'scheduled'])
+      expect(runtime.getTaskRuntimeState('finished-offline')?.phase).toBe('completed')
+
+      // 正常关闭：HTTP 已确认，暂未收到完成帧；实际快照不再运行，不补幽灵页。
+      getRuntimeTasks.mockClear()
+      getRuntimeTasks.mockResolvedValue({ tasks: [edit, early, manual, scheduled] })
+      getFinishedTasks.mockResolvedValue({ tasks: [old, { ...old, taskId: 'preview' }] })
+      previewRef.value = null
+      await vi.advanceTimersByTimeAsync(0)
+      expect(getRuntimeTasks).toHaveBeenCalled()
+      expect(ids()).toEqual([null, 'manual', 'draft', 'scheduled'])
+
+      // 页面不再持有但服务端仍在运行（如卸载时停止失败），权威快照恢复停止入口。
+      getRuntimeTasks.mockClear()
+      editRef.value = null
+      await vi.advanceTimersByTimeAsync(0)
+      expect(getRuntimeTasks).toHaveBeenCalled()
+      expect(ids()).toEqual([null, 'manual', 'draft', 'scheduled', 'edit'])
+      expect(scheduler.statusFor(scheduler.tabs.find(tab => tab.taskId === 'edit')!)).toBe('运行')
+    } finally {
+      scheduler.$dispose()
+      editRef.value = null
+      previewRef.value = null
+      earlyRef.value = null
+      draftRef.value = null
       runtime.disposeTaskRuntimeState()
       vi.doUnmock('@/i18n')
     }

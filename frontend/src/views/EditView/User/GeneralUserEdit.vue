@@ -142,6 +142,7 @@ import UserAccountHeading from '@/components/blocks/internal/UserAccountHeading.
 import accountIcon from '@/assets/AUTO-MAS.ico'
 import UserBasicInfoFields from '@/components/blocks/internal/UserBasicInfoFields.vue'
 import { requestScriptConfigStart, stopNativeConfig } from '@/composables/useTaskApi'
+import { configEditorTaskRef } from '@/composables/configEditorTaskOwnership'
 import ConfigLockPanel from '@/components/ConfigLockPanel.vue'
 import UserEditHeader from '@/components/UserEditHeader.vue'
 import { useScriptConfigLock } from '@/composables/useScriptConfigLock'
@@ -196,7 +197,7 @@ const scriptName = ref('')
 const generalConfigLoading = ref(false)
 const configModeSaving = ref(false)
 const generalSubscriptionIds = ref<string[]>([])
-const generalTaskId = ref<string | null>(null)
+const generalTaskId = configEditorTaskRef()
 const showGeneralConfigMask = ref(false)
 const generalSessionViewOnly = ref(false) // 当前会话是否为查看（只读）会话
 const configTimedOut = ref(false) // 新增：标记是否已超时

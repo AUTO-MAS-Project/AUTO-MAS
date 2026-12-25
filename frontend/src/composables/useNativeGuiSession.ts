@@ -11,6 +11,7 @@ import { message } from 'ant-design-vue'
 import { useI18n } from 'vue-i18n'
 import { useWebSocket } from '@/composables/useWebSocket'
 import { suppressTaskCompletionFeedback } from '@/composables/taskFeedbackSuppression'
+import { configEditorTaskRef } from '@/composables/configEditorTaskOwnership'
 import { showConfigDiscardWarning } from '@/utils/configSessionDiscard'
 import {
   WS_TASK_COMPLETED,
@@ -52,7 +53,7 @@ export function useNativeGuiSession(options: {
 
   const configLoading = ref(false)
   const subscriptionIds = ref<string[]>([])
-  const taskId = ref<string | null>(null)
+  const taskId = configEditorTaskRef()
   const showConfigMask = ref(false)
   const showViewMask = ref(false)
   const currentSessionViewOnly = ref(false)
@@ -316,7 +317,8 @@ export function useNativeGuiSession(options: {
 
   const dispose = async () => {
     // 已认领的会话停止后再归档，尚未认领的会话由启动流程负责收尾。
-    await stopSession()
+    // 页面已销毁，不能让其他等待者的 keepOnFailure 把停止入口留在旧页面。
+    if (!(await stopSession())) clearSession()
   }
 
   return {
