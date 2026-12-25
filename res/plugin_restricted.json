@@ -1,0 +1,6 @@
+{
+  "restrictedPlugins": [
+    "token_adapter",
+    "signflow_token"
+  ]
+}

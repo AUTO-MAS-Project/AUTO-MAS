@@ -4,11 +4,15 @@
 - 市场目录接口对受控插件按不存在处理，其他插件不受影响；
 - 直接提交安装触发器同样被拒，前端隐藏不是唯一防线；
 - 直接提交启用触发器同样被拒，且已安装已启用的存量不受解锁状态影响；
-- 解锁与未解锁只在同一个状态源上取反，不依赖请求参数。
+- 解锁与未解锁只在同一个状态源上取反，不依赖请求参数；
+- 名单来自随仓库分发的 res/plugin_restricted.json，可由环境变量整体覆盖。
 
 破坏方式：去掉 get_plugin_catalog 的过滤、把 on_install 的门禁挪到 Plugin.install 之后、
 或把 manager.enable 里的门禁挪到 _is_enabled 早退之前，对应用例随即变红。
 """
+
+import json
+from pathlib import Path
 
 import pytest
 import pytest_asyncio
@@ -26,7 +30,14 @@ from app.models.config import (
 )
 from app.plugin.base import BasePlugin
 from app.plugin.errors import PluginPrecheckError
-from app.plugin.types import RESTRICTED_PLUGIN_NAMES, PluginState
+from app.plugin.types import (
+    RESTRICTED_PLUGIN_NAMES,
+    RESTRICTED_PLUGIN_NAMES_ENV,
+    RESTRICTED_PLUGIN_POLICY,
+    PluginState,
+    _load_restricted_plugin_names,
+    restricted_plugin_names,
+)
 
 
 def _meta(package: str, identity: str) -> PluginMeta:
@@ -60,7 +71,7 @@ async def market(isolated_app_paths, monkeypatch):
     for package, identity in (
         ("auto-mas-demo-adapter", "demo_adapter"),
         ("auto-mas-token-adapter", "token_adapter"),
-        ("signflow-token", "signflow_token"),
+        ("auto-mas-signflow-token", "signflow_token"),
     ):
         col.add(
             PluginMeta, payload={"info": _meta(package, identity).info.model_dump()}
@@ -99,6 +110,74 @@ async def test_restricted_plugin_hidden_until_unlocked(market, monkeypatch):
     assert names == {"demo_adapter", "token_adapter", "signflow_token"}
 
 
+def test_restricted_plugin_policy_comes_from_packaged_file():
+    """默认名单随发行策略文件分发，而不是写死在宿主代码里。"""
+    document = json.loads(RESTRICTED_PLUGIN_POLICY.read_text(encoding="utf-8"))
+    assert RESTRICTED_PLUGIN_POLICY == (
+        Path(__file__).resolve().parents[2] / "res" / "plugin_restricted.json"
+    )
+    assert RESTRICTED_PLUGIN_NAMES == frozenset(document["restrictedPlugins"])
+    assert (
+        _load_restricted_plugin_names(RESTRICTED_PLUGIN_POLICY)
+        == RESTRICTED_PLUGIN_NAMES
+    )
+    assert "token_adapter" in RESTRICTED_PLUGIN_NAMES
+
+
+def test_restricted_plugin_names_env_override(monkeypatch):
+    """环境变量可整体替换受控名单，空值表示没有受控插件，移除后回到发行策略。"""
+    monkeypatch.delenv(RESTRICTED_PLUGIN_NAMES_ENV, raising=False)
+    assert restricted_plugin_names() == RESTRICTED_PLUGIN_NAMES
+
+    monkeypatch.setenv(RESTRICTED_PLUGIN_NAMES_ENV, "demo_adapter, token_adapter")
+    assert restricted_plugin_names() == frozenset({"demo_adapter", "token_adapter"})
+
+    monkeypatch.setenv(RESTRICTED_PLUGIN_NAMES_ENV, "")
+    assert restricted_plugin_names() == frozenset()
+
+
+@pytest.mark.asyncio
+async def test_restricted_plugin_env_override_controls_market(market, monkeypatch):
+    """覆盖后的名单同样作用于市场过滤，解锁状态不是唯一决定因素。"""
+    monkeypatch.delenv(RESTRICTED_PLUGIN_NAMES_ENV, raising=False)
+    _use_gate(monkeypatch, unlocked=False)
+    baseline = await plugin_api.get_plugin_catalog(plugin_api.PluginCatalogGetIn())
+    names = {market[item.uid].effective.info.plugin_name for item in baseline.order}
+    assert names == {"demo_adapter"}
+
+    monkeypatch.setenv(RESTRICTED_PLUGIN_NAMES_ENV, "demo_adapter")
+    overridden = await plugin_api.get_plugin_catalog(plugin_api.PluginCatalogGetIn())
+    names = {market[item.uid].effective.info.plugin_name for item in overridden.order}
+    assert names == {"token_adapter", "signflow_token"}
+
+    monkeypatch.setenv(RESTRICTED_PLUGIN_NAMES_ENV, "")
+    cleared = await plugin_api.get_plugin_catalog(plugin_api.PluginCatalogGetIn())
+    names = {market[item.uid].effective.info.plugin_name for item in cleared.order}
+    assert names == {"demo_adapter", "token_adapter", "signflow_token"}
+
+
+def test_restricted_plugin_policy_file_rejects_invalid_documents(tmp_path):
+    """策略文件缺失、非 JSON 或名单类型不符时显式报错，避免静默回退成没有受控插件。"""
+    with pytest.raises(RuntimeError, match="无法读取"):
+        _load_restricted_plugin_names(tmp_path / "missing.json")
+
+    invalid_json = tmp_path / "invalid.json"
+    invalid_json.write_text("{not json", encoding="utf-8")
+    with pytest.raises(RuntimeError, match="不是有效 JSON"):
+        _load_restricted_plugin_names(invalid_json)
+
+    for payload in (
+        "{}",
+        '{"restrictedPlugins": "token_adapter"}',
+        '{"restrictedPlugins": [""]}',
+        '{"restrictedPlugins": [1]}',
+    ):
+        document = tmp_path / "bad.json"
+        document.write_text(payload, encoding="utf-8")
+        with pytest.raises(RuntimeError, match="restrictedPlugins"):
+            _load_restricted_plugin_names(document)
+
+
 @pytest.mark.asyncio
 async def test_restricted_plugin_install_rejected_until_unlocked(market, monkeypatch):
     """绕过市场直接提交安装触发器时，未解锁仍旧拒绝且不进入装包流程。"""
@@ -128,7 +207,7 @@ async def _restricted_record(isolated_app_paths, monkeypatch, *, state: str):
         payload={
             "info": {
                 "plugin_name": "signflow_token",
-                "package_name": "signflow-token",
+                "package_name": "auto-mas-signflow-token",
                 "source": "installed",
                 "state": state,
             }

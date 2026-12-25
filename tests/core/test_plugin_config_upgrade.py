@@ -14,7 +14,9 @@ from app.core.config.upgrade import (
     backup_legacy_baah,
     backup_legacy_maafw_documents,
     backup_legacy_zzzod_users,
+    legacy_tool_settings,
     migrate_account_webhooks,
+    migrate_tool_settings,
     prepare_plugin_documents,
     required_adapter_plugins,
     required_host_libraries,
@@ -23,7 +25,92 @@ from app.core.config.upgrade import (
 from app.utils import io as config_io
 
 
-@pytest.mark.parametrize("kind", ["Maa", "Src"])
+@pytest.mark.parametrize("enabled", [True, False])
+@pytest.mark.parametrize(
+    "kind",
+    [
+        "MaaConfig",
+        "SrcConfig",
+        "WhimboxConfig",
+        "BetterGIConfig",
+        "OkwwConfig",
+        "OkNteConfig",
+        "BAAHConfig",
+        "ZzzOdConfig",
+    ],
+)
+@pytest.mark.parametrize("group", ["run", "Run"])
+def test_tool_upgrade_recovers_from_legacy_settings_after_retry(
+    tmp_path, enabled, kind, group
+):
+    """旧设置根被重写后仍可恢复工具，已有开关优先，不影响其他托管。"""
+    settings = tmp_path / "setting.yaml"
+    tools = tmp_path / "plugin_tools.yaml"
+    scripts = tmp_path / "scripts.yaml"
+    config_io.write_file(
+        settings,
+        {
+            "Replay": {"Enabled": enabled, "Port": 4477, "Password": "DPAPI:old"},
+            "Display": {
+                "IfEnableVirtualDisplay": enabled,
+                "VirtualDisplayMode": "1920x1080@30",
+            },
+        },
+    )
+    first, second, other = (str(uuid4()) for _ in range(3))
+    config_io.write_file(
+        scripts,
+        {
+            "order": [
+                {"uid": first, "type": kind},
+                {"uid": second, "type": kind},
+                {"uid": other, "type": "GeneralConfig"},
+            ],
+            "data": {
+                first: {"Run": {"RunTimesLimit": 6}},
+                second: {group: {"failure_replay_enabled": False}},
+                other: {},
+            },
+        },
+    )
+    source = legacy_tool_settings(tmp_path)
+    config_io.write_file(settings, {"History": {"VideoStorageLimitMiB": 1234}})
+    migrate_tool_settings(tmp_path, legacy_tool_settings(tmp_path))
+    doc = config_io.read_dict_file(tools)
+    obs, display = [doc["data"][item["uid"]] for item in doc["order"]]
+    assert obs["replay"] == {"enabled": enabled, "port": 4477, "password": "DPAPI:old"}
+    assert display["display"] == {"auto_attach": enabled, "refresh": "30 Hz"}
+    obs["replay"].update(enabled=False, password="", port=4466)
+    config_io.write_file(tools, doc)
+    migrate_tool_settings(tmp_path, source)
+    assert config_io.read_dict_file(tools) == doc
+    data = config_io.read_dict_file(scripts)["data"]
+    assert data[first]["Run"]["RunTimesLimit"] == 6
+    assert data[first].get("run", {}).get("failure_replay_enabled", False) is enabled
+    assert data[second][group]["failure_replay_enabled"] is False
+    assert "failure_replay_enabled" not in data[second].get(
+        "run" if group == "Run" else "Run", {}
+    )
+    assert data[other] == {}
+
+
+def test_default_tool_settings_do_not_require_plugins(tmp_path):
+    config_io.write_file(
+        tmp_path / "setting.yaml",
+        {
+            "Replay": {"Enabled": False, "Port": 4455, "Password": ""},
+            "Display": {
+                "IfEnableVirtualDisplay": False,
+                "VirtualDisplayMode": "1920x1080@60",
+            },
+        },
+    )
+    assert legacy_tool_settings(tmp_path) == {}
+
+
+@pytest.mark.parametrize(
+    "kind", ["Maa", "Src", "Whimbox", "BetterGI", "Okww", "OkNte", "BAAH", "ZzzOd"]
+)
 def test_account_webhook_upgrade_only_removes_empty_shadow(tmp_path, kind):
     """旧账号有重复集合时保留实际数据，重试不覆盖备份或用户的新选择。"""
     sid, first, second, hook = (str(uuid4()) for _ in range(4))
@@ -73,7 +160,9 @@ def test_account_webhook_upgrade_only_removes_empty_shadow(tmp_path, kind):
         ("BetterGIConfig", "bettergi_adapter", "auto-mas-bettergi-adapter"),
         ("SrcConfig", "src_adapter", "auto-mas-src-adapter"),
         ("BAAHConfig", "baah_adapter", "auto-mas-baah-adapter"),
-        ("HSRConfig", "hsr_adapter", "auto-mas-hsr-adapter"),
+        ("SRAConfig", "sra_adapter", "auto-mas-sra-adapter"),
+        ("M7AConfig", "m7a_adapter", "auto-mas-m7a-adapter"),
+        ("OkApConfig", "okap_adapter", "auto-mas-okap-adapter"),
         ("OkwwConfig", "okww_adapter", "auto-mas-okww-adapter"),
         ("OkwwPlanConfig", "okww_adapter", "auto-mas-okww-adapter"),
         ("ZzzOdConfig", "zzzod_adapter", "auto-mas-zzzod-adapter"),
@@ -100,35 +189,36 @@ def test_upgrade_detects_only_collection_types(tmp_path, config_type, name, pack
     assert required_adapter_plugins(tmp_path) == {}
 
 
-def test_hsr_upgrade_installs_only_engines_used_by_managed_scripts(tmp_path):
-    """按真实 HSR 索引取托管路径的并集，其他类型和未索引正文不触发安装。"""
-    first, second, general, extra = map(str, (uuid4() for _ in range(4)))
-    order = [
-        {"uid": first, "type": "HSRConfig"},
-        {"uid": second, "type": "HSRConfig"},
-        {"uid": general, "type": "GeneralConfig"},
-    ]
-    entries = {
-        first: {"Info": {"M7APath": "M7A"}},
-        second: {"Info": {"SRAPath": ""}},
-        general: {"Info": {"SRAPath": "other"}},
-        extra: {"Info": {"SRAPath": "orphan"}},
+def test_legacy_hsr_paths_do_not_request_retired_engines(tmp_path):
+    """旧星铁托管升级直接丢弃；只有新版 SRA/M7A 托管才触发补装。"""
+    first, second, third = str(uuid4()), str(uuid4()), str(uuid4())
+    path = tmp_path / "ScriptConfig.json"
+    document = {
+        "instances": [
+            {"uid": first, "type": "HSRConfig"},
+            {"uid": second, "type": "M7AConfig"},
+            {"uid": third, "type": "SRAConfig"},
+        ],
+        first: {"Info": {"M7APath": "M7A", "SRAPath": "SRA"}},
+        second: {},
+        third: {},
     }
-
-    def save():
-        config_io.write_file(
-            tmp_path / "ScriptConfig.json", {"instances": order, **entries}
-        )
-
-    save()
-    expected = {"hsr_adapter": "auto-mas-hsr-adapter", "hsr_m7a": "auto-mas-hsr-m7a"}
-    assert required_adapter_plugins(tmp_path) == expected
-    entries[second]["Info"]["SRAPath"] = "SRA"
-    save()
+    config_io.write_file(path, document)
+    before = path.read_bytes()
     assert required_adapter_plugins(tmp_path) == {
-        **expected,
-        "hsr_sra": "auto-mas-hsr-sra",
+        "m7a_adapter": "auto-mas-m7a-adapter",
+        "sra_adapter": "auto-mas-sra-adapter",
     }
+    assert path.read_bytes() == before
+
+    config_io.write_file(
+        path,
+        {
+            "instances": [{"uid": first, "type": "HSRConfig"}],
+            first: {"Info": {"M7APath": "M7A", "SRAPath": "SRA"}},
+        },
+    )
+    assert required_adapter_plugins(tmp_path) == {}
 
 
 @pytest.mark.parametrize(
@@ -537,7 +627,7 @@ async def run():
                 assert version == "v2.3"
             else:
                 raise AssertionError("缺少配置依赖却完成了启动")
-        assert attempted == ([] if version == "v2.3" else ["auto-mas-maaend-adapter>=0.1.2"])
+        assert attempted == ([] if version == "v2.3" else ["auto-mas-maaend-adapter"])
         assert not Config.managed_configs_loaded()
     finally:
         await Plugin.shutdown()

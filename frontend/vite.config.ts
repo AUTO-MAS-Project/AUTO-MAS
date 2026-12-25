@@ -135,6 +135,7 @@ export default defineConfig(({ command }) => {
           main: path.resolve(__dirname, 'index.html'),
           mascot: path.resolve(__dirname, 'mascot.html'),
           mascotMenu: path.resolve(__dirname, 'mascot-menu.html'),
+          localRdpPreview: path.resolve(__dirname, 'local-rdp-preview.html'),
         },
       },
       // 优化构建性能

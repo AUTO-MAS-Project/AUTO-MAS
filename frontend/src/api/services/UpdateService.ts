@@ -24,7 +24,6 @@ import type { ScriptUpdateIn } from '../models/ScriptUpdateIn';
 import type { SettingUpdateIn } from '../models/SettingUpdateIn';
 import type { TimeSetReorderIn } from '../models/TimeSetReorderIn';
 import type { TimeSetUpdateIn } from '../models/TimeSetUpdateIn';
-import type { ToolsUpdateIn } from '../models/ToolsUpdateIn';
 import type { ToolUpdateIn } from '../models/ToolUpdateIn';
 import type { UserReorderIn } from '../models/UserReorderIn';
 import type { UserUpdateIn } from '../models/UserUpdateIn';
@@ -125,26 +124,6 @@ export class UpdateService {
             query: {
                 'locale': locale,
             },
-            body: requestBody,
-            mediaType: 'application/json',
-            errors: {
-                422: `Validation Error`,
-            },
-        });
-    }
-    /**
-     * 更新工具配置
-     * 更新工具配置
-     * @param requestBody
-     * @returns OutBase Successful Response
-     * @throws ApiError
-     */
-    public static updateToolsApiToolsUpdatePost(
-        requestBody: ToolsUpdateIn,
-    ): CancelablePromise<OutBase> {
-        return __request(OpenAPI, {
-            method: 'POST',
-            url: '/api/tools/update',
             body: requestBody,
             mediaType: 'application/json',
             errors: {

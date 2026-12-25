@@ -8,13 +8,19 @@ import {
   Service,
   type ComboBoxItem,
   type ComponentHint,
+  type ExecutionSessionOption,
   type OptionHint,
   type OutBase,
 } from '@/api'
 import { request } from '@/api/core/request'
 import { apiErrorMessage, requestApi } from '@/utils/apiResult'
+import { executionSessionOptionLabel } from '@/utils/executionSessionOptions'
 
 export type DeclarativeOption = OptionHint
+type DisplayOption = Required<OptionHint> & {
+  disabled?: boolean
+  disabled_reason?: ExecutionSessionOption['disabled_reason']
+}
 export type DeclarativeHint = ComponentHint
 export type DeclarativeOptions = ReturnType<typeof useDeclarativeOptions>
 
@@ -26,6 +32,7 @@ interface OptionsTarget {
 }
 
 function dependency(target: OptionsTarget, path: string) {
+  if (path === '$uid') return target.uid
   const [group, field] = path.split('.')
   const hint = target.ui.hints?.[group]?.find(item => item.field === field)
   if (!hint || hint.secret || hint.masked) return undefined
@@ -36,15 +43,17 @@ const missing = (value: unknown) => value == null
 /** 查询按配置、来源和草稿依赖隔离，旧请求只能更新自己的缓存。 */
 export function useDeclarativeOptions(target: ComputedRef<OptionsTarget>) {
   const { t, locale } = useI18n()
-  function hostOptions(hint: DeclarativeHint, gameId: unknown) {
+  function hostOptions(hint: DeclarativeHint, gameId: unknown, scriptId?: string) {
     switch (hint.endpoint) {
       case '/api/execution-session/options?scope=script':
         return ExecutionSessionService.executionSessionOptionsApiExecutionSessionOptionsGet(
-          'script'
+          'script',
+          scriptId
         )
       case '/api/execution-session/options?scope=queue_item':
         return ExecutionSessionService.executionSessionOptionsApiExecutionSessionOptionsGet(
-          'queue_item'
+          'queue_item',
+          scriptId
         )
       case '/api/plugin/options/games':
         return Service.pluginGameOptionsApiPluginOptionsGamesPost()
@@ -74,6 +83,13 @@ export function useDeclarativeOptions(target: ComputedRef<OptionsTarget>) {
       ])
     )
     const deps = (hint.deps ?? []).map(path => dependency(target.value, path))
+    const scriptId =
+      hint.endpoint === '/api/execution-session/options?scope=script'
+        ? uid
+        : hint.endpoint === '/api/execution-session/options?scope=queue_item'
+          ? (target.value.Info as { ScriptId?: string } | undefined)?.ScriptId
+          : undefined
+    const sessionOptions = hint.endpoint?.startsWith('/api/execution-session/options?')
     const language = locale.value
     const ready = source
       ? !!pluginName && !Object.values(params).some(missing)
@@ -85,11 +101,18 @@ export function useDeclarativeOptions(target: ComputedRef<OptionsTarget>) {
       uid,
       ...(source
         ? [pluginName, source, params, language]
-        : [hint.endpoint, deps, ...(hint.plan_type ? [hint.plan_type] : [])]),
+        : [
+            hint.endpoint,
+            deps,
+            ...(sessionOptions ? [scriptId] : []),
+            ...(hint.plan_type ? [hint.plan_type] : []),
+          ]),
     ]
-    async function load(): Promise<Required<DeclarativeOption>[]> {
+    async function load(): Promise<DisplayOption[]> {
       // 插件网关不在 OpenAPI 中，沿用生成客户端的地址、鉴权和查询参数编码。
-      const response = await requestApi<OutBase & { data?: Array<OptionHint | ComboBoxItem> }>(
+      const response = await requestApi<
+        OutBase & { data?: Array<OptionHint | ComboBoxItem | ExecutionSessionOption> }
+      >(
         () =>
           source
             ? request(OpenAPI, {
@@ -97,14 +120,26 @@ export function useDeclarativeOptions(target: ComputedRef<OptionsTarget>) {
                 url: `/api/plugin/${encodeURIComponent(pluginName!)}/options/${encodeURIComponent(source)}`,
                 query: { ...params, locale: language },
               })
-            : hostOptions(hint, deps[0]),
+            : hostOptions(hint, deps[0], scriptId === '-' ? undefined : scriptId),
         t('core.scripts.optionsLoadFailed')
       )
-      return (response.data ?? []).flatMap(({ value, label }) =>
-        value == null || (!source && value === '-')
+      return (response.data ?? []).flatMap(option => {
+        const { value } = option
+        const label = option.label ?? String(value)
+        const disabled = sessionOptions && 'disabled' in option && option.disabled
+        const reason =
+          sessionOptions && 'disabled_reason' in option ? option.disabled_reason : undefined
+        return value == null || (!source && value === '-')
           ? []
-          : [{ value, label: label ?? String(value) }]
-      )
+          : [
+              {
+                value,
+                label,
+                ...(disabled && { disabled: true }),
+                ...(reason != null && { disabled_reason: reason }),
+              },
+            ]
+      })
     }
     return { group, hint, key: `${group}.${hint.field}`, queryKey, ready, load }
   }
@@ -130,6 +165,7 @@ export function useDeclarativeOptions(target: ComputedRef<OptionsTarget>) {
   }
   function stateFor(group: string, hint: DeclarativeHint) {
     const query = queryFor(group, hint)
+    const sessionOptions = hint.endpoint?.startsWith('/api/execution-session/options?')
     return (
       query && {
         error: {
@@ -137,12 +173,23 @@ export function useDeclarativeOptions(target: ComputedRef<OptionsTarget>) {
             ? apiErrorMessage(query.error, t('core.scripts.optionsLoadFailed'))
             : null,
         },
-        loading: { value: query.isFetching },
+        // Keep an already-open select usable during a background admission refresh.
+        loading: { value: sessionOptions ? query.isPending : query.isFetching },
+        refreshOnOpen: sessionOptions
+          ? () => {
+              void query.refetch({ cancelRefetch: false })
+            }
+          : undefined,
         execute: () => query.refetch(),
       }
     )
   }
-  function optionsFor(group: string, hint: DeclarativeHint): Required<DeclarativeOption>[] {
+  function optionsFor(group: string, hint: DeclarativeHint): DisplayOption[] {
+    if (hint.endpoint?.startsWith('/api/execution-session/options?'))
+      return (queryFor(group, hint)?.data ?? []).map(({ disabled_reason, ...option }) => ({
+        ...option,
+        label: executionSessionOptionLabel(option.label, { ...option, disabled_reason }, t),
+      }))
     if (hint.option_source) return queryFor(group, hint)?.data ?? []
     if (hint.endpoint)
       return [

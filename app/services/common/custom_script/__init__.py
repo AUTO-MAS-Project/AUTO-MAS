@@ -24,6 +24,7 @@ from __future__ import annotations
 import asyncio
 import inspect
 import re
+import sys
 import time
 from collections import deque
 from collections.abc import Awaitable, Callable
@@ -226,8 +227,7 @@ def _runner_accepts_on_output(run_process: ScriptProcessRunner) -> bool:
     except (TypeError, ValueError):
         return False
     return "on_output" in sig.parameters or any(
-        param.kind == inspect.Parameter.VAR_KEYWORD
-        for param in sig.parameters.values()
+        param.kind == inspect.Parameter.VAR_KEYWORD for param in sig.parameters.values()
     )
 
 
@@ -248,7 +248,9 @@ class CustomScriptExecutor:
     async def execute(self, script_path: Path | None, task_name: str) -> bool:
         """执行脚本并等待结束；普通失败返回 False，取消继续上抛。"""
         task = current_task_info.get()
-        label = _format_dispatch_label(task, task_name) if task is not None else task_name
+        label = (
+            _format_dispatch_label(task, task_name) if task is not None else task_name
+        )
         buffer = _ScriptStreamBuffer()
         session_id = task.begin_custom_script_log() if task is not None else None
 
@@ -273,8 +275,11 @@ class CustomScriptExecutor:
                     task, level="warning", message=f"{label}脚本不存在，无法执行"
                 )
                 return False
+            if sys.platform == "darwin":
+                # 无后缀程序也必须从选中的文件启动，不能让 PATH 选择同名命令。
+                script_path = script_path.absolute()
 
-            if not script_path.suffix:
+            if not script_path.suffix and sys.platform != "darwin":
                 logger.warning(f"{task_name}脚本没有指定后缀名, 无法执行")
                 buffer.append_line(
                     f"[{label}] 脚本缺少后缀名，无法执行: {script_path.name}"
@@ -359,9 +364,7 @@ class CustomScriptExecutor:
                     f"[{label}] 执行成功（返回码: 0，用时 {elapsed:.1f} 秒）"
                 )
                 await push_log()
-                await _send_task_notice(
-                    task, level="info", message=f"{label}执行成功"
-                )
+                await _send_task_notice(task, level="info", message=f"{label}执行成功")
                 return True
 
             logger.warning(f"{task_name}执行失败({result.returncode}):")
@@ -381,9 +384,7 @@ class CustomScriptExecutor:
         except asyncio.CancelledError as cancelled:
             buffer.flush_active()
             unconfirmed = is_process_cleanup_unconfirmed(cancelled)
-            status_text = (
-                "已取消（进程未确认停止）" if unconfirmed else "已取消"
-            )
+            status_text = "已取消（进程未确认停止）" if unconfirmed else "已取消"
             buffer.append_line(f"[{label}] {status_text}")
             await push_log()
             await _send_task_notice(

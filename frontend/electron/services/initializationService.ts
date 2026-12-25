@@ -3,9 +3,11 @@
  * 协调 Runtime 准备与后端启动
  */
 
+import { app } from 'electron'
 import { BackendService, BackendStartResult } from './backendService'
 import { getBackendOwnership } from './instanceConfig'
 import type { ApplicationExitReason, OwnedAutomaticApplicationExit } from './applicationExit'
+import type { DesktopSessionQuitPolicy } from './desktopSessionProtocol'
 import { RUNTIME_KILL_WAIT_MS, RUNTIME_STOP_TIMEOUT_MS, waitForSettle } from './runtime/shutdown'
 import {
   type RuntimeProgressEvent,
@@ -77,6 +79,7 @@ export type InitializationProgressCallback = (progress: InitializationProgress) 
 
 export interface InitializationResult {
   installCheckFailed?: boolean
+  installLaunchFailed?: boolean
   recoveryMessage?: string
   recoveryKind?: 'hot' | 'plugins'
   success: boolean
@@ -150,7 +153,8 @@ export class InitializationService {
     this.startupPreferences = preferences
     const config = resolveRuntimeLaunchConfig(this.appRoot)
     const runtimeMode = config.mode
-    const takeover = runtimeMode === 'managed' && hasStartupOperation(config.appRoot)
+    const takeover =
+      runtimeMode === 'managed' && hasStartupOperation(config.appRoot, app?.isPackaged)
     const fullInitialization =
       runtimeMode === 'managed' &&
       (takeover || preferences.autoUpdate || preferences.initializedVersion !== preferences.version)
@@ -179,6 +183,7 @@ export class InitializationService {
       .then(async () => {
         if (this.closing) return this.cancelledStartup()
         if (runtimeMode === 'managed') {
+          let currentHandoff: StartupHandoff | undefined
           try {
             checkStartupVersion(preferences.version, preferences.initializedVersion)
             if (takeover) {
@@ -223,6 +228,7 @@ export class InitializationService {
                   })
                 }
               )
+              currentHandoff = handoff
               this.handoff = handoff
               const startedAt = performance.now()
               // 只有完成结案尝试并放行业务后才通知页面成功。
@@ -248,6 +254,7 @@ export class InitializationService {
               completedStages: [],
               failedStage: 'python',
               code: 'STARTUP_BLOCKED',
+              ...currentHandoff?.installNotice,
               error: this.startupInstallBlock,
               retryable: false,
             }
@@ -429,14 +436,15 @@ export class InitializationService {
     shutdown = false,
     reason?: ApplicationExitReason,
     automatic?: OwnedAutomaticApplicationExit,
-    allowUncleanExit = false
+    allowUncleanExit = false,
+    sessionPolicy: DesktopSessionQuitPolicy = 'default'
   ): Promise<void> {
     if (!this.ownsBackend) return Promise.resolve()
     if (this.stopFlight) {
       // 日常停止不能给应用退出提供成功凭证；等它完成后重新核验本次退出。
       if (reason || allowUncleanExit)
         return this.stopFlight.then(() =>
-          this.stopDesktopStartup(shutdown, reason, automatic, allowUncleanExit)
+          this.stopDesktopStartup(shutdown, reason, automatic, allowUncleanExit, sessionPolicy)
         )
       this.shutdownRequested ||= shutdown
       return this.stopFlight
@@ -449,7 +457,11 @@ export class InitializationService {
     this.stopFlight = (async () => {
       const stop = async () => {
         if (reason) {
-          const result = await this.backendService.stopBackendForApplicationExit(reason, automatic)
+          const result = await this.backendService.stopBackendForApplicationExit(
+            reason,
+            automatic,
+            sessionPolicy
+          )
           if (!result.success) throw new Error(result.error || '无法停止后端')
           await this.runtimeService?.shutdown()
           return result

@@ -119,12 +119,40 @@ def _managed_record(data_root: Path) -> dict | None:
         record = _record(path)
     except FileNotFoundError:
         return None
-    if record.get("status") not in ("in_progress", "waiting_handoff"):
-        return None
     operation_id = os.getenv("AUTO_MAS_OPERATION_ID")
+    if record.get("status") not in ("in_progress", "waiting_handoff"):
+        if not (
+            operation_id
+            and record.get("stage") == "completed"
+            and record.get("activationPending") is True
+            and record.get("status") in ("ready", "rolled_back")
+        ):
+            return None
+        # 已提交的重试只验证现役环境，不消费旧重载语境或再次提交变更。
+        record = {
+            **record,
+            "stage": "rolling_back"
+            if record["status"] == "rolled_back"
+            else "verifying_boot",
+            "activation_retry": True,
+        }
     if operation_id and operation_id != record["operationId"]:
         raise ValueError("Managed operation does not match active record")
     return record
+
+
+def verifying_plugin_batch(data_root: Path, *, rollback: bool = False) -> dict | None:
+    """按启动阶段分别核对新候选和旧环境，回退时不消费重载语境。"""
+    if not os.getenv("AUTO_MAS_OPERATION_ID"):
+        return None
+    record = _managed_record(data_root)
+    if (
+        record is not None
+        and record.get("kind") == "online_plugin_batch"
+        and record.get("stage") == ("rolling_back" if rollback else "verifying_boot")
+    ):
+        return record
+    return None
 
 
 def managed_startup(data_root: Path) -> bool:

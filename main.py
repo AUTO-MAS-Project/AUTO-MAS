@@ -71,34 +71,11 @@ get_application_environment = _utils_environment.get_application_environment
 
 logger = get_logger("主程序")
 
-# 清理启动链路（Runtime → uv run → 后端）注入的 Python/uv 环境变量。MAS 自身
-# 不消费它们，但进程环境会原样传给所有被 MAS 拉起的子进程（专项脚本启动器、
-# 提权 ShellExecute 等）：外部脚本自己的 uv/pip 会把环境解析到 MAS 的 runtime
-# venv 上、甚至尝试删除该目录（曾导致 ZzzOd 启动器报「运行环境同步失败」并
-# 损坏 venv）。uv run 实际注入 VIRTUAL_ENV、UV_PROJECT_ENVIRONMENT、UV、
-# UV_RUN_RECURSION_DEPTH 与 PATH 前置 <venv>/Scripts 五样，逐一摘除
-_leaked_venv = os.environ.pop("VIRTUAL_ENV", None)
-for _leaked_env in ("UV", "UV_PROJECT_ENVIRONMENT", "UV_RUN_RECURSION_DEPTH"):
-    os.environ.pop(_leaked_env, None)
-if _leaked_venv is not None:
-    logger.info(f"已清理启动链路注入的环境变量: VIRTUAL_ENV={_leaked_venv}")
-    # <venv>/Scripts（内含 python.exe/pip.exe）插在 PATH 里不摘的话，任何经
-    # PATH 裸调 python/pip 的子进程都会命中 MAS 的 runtime venv；按该值精确
-    # 摘除对应段，PATH 其余内容不动
-    _venv_scripts = os.path.normcase(
-        os.path.join(_leaked_venv, "Scripts" if os.name == "nt" else "bin").rstrip(
-            "\\/"
-        )
-    )
-    _path_entries = os.environ.get("PATH", "").split(os.pathsep)
-    _kept_entries = [
-        _entry
-        for _entry in _path_entries
-        if os.path.normcase(_entry.rstrip("\\/")) != _venv_scripts
-    ]
-    if _kept_entries != _path_entries:
-        os.environ["PATH"] = os.pathsep.join(_kept_entries)
-        logger.info(f"已从 PATH 摘除启动链路注入的段: {_venv_scripts}")
+from app.utils.common.process_env import (  # noqa: E402
+    sanitize_startup_environment,
+)
+
+sanitize_startup_environment(logger=logger)
 
 # 正式版固定端口；开发环境错开一位，避免与用户已装正式版抢占同一端口
 DEFAULT_HTTP_PORT = 36163
@@ -325,6 +302,13 @@ def main():
     startup_mark("后端/环境与权限检查完成")
     with startup_stage("后端/临时目录"):
         configure_temporary_directory(Path.cwd())
+        from app.utils.common.temp_cleanup import (
+            start_pyinstaller_temp_cleanup,
+        )
+
+        # 占用判定依赖 Windows 的目录改名语义，其他平台不启用
+        if sys.platform == "win32":
+            start_pyinstaller_temp_cleanup(Path(tempfile.gettempdir()))
         from app.core.operation_restore import managed_startup
 
     with startup_stage("后端/配置组件导入与构造"):
@@ -720,6 +704,9 @@ def main():
                 )
             if session_error is not None:
                 raise session_error
+            from app.core.plugin.batch_lifecycle import finalize_batch
+
+            await asyncio.to_thread(finalize_batch, Config.work_path)
             logger.info("AUTO-MAS 后端服务清理完成")
 
         from app.core import ShutdownCoordinator
@@ -746,7 +733,6 @@ def main():
 
         from app.api import (
             background_tasks_router,
-            community_router,
             core_router,
             dispatch_router,
             downloads_router,
@@ -852,7 +838,6 @@ def main():
         app.include_router(dispatch_router)
         app.include_router(history_router)
         app.include_router(i18n_router)
-        app.include_router(community_router)
         app.include_router(setting_router)
         app.include_router(share_router)
         app.include_router(update_router)
@@ -893,7 +878,10 @@ def main():
             app,
             host=(
                 "127.0.0.1"
-                if remote_web_enabled or (supervised and sys.platform == "darwin")
+                if remote_web_enabled
+                or (
+                    sys.platform == "darwin" and (supervised or development_environment)
+                )
                 else "0.0.0.0"
             ),
             port=http_port,

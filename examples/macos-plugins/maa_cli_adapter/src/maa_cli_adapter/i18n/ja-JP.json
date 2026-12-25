@@ -1,0 +1,14 @@
+{
+  "plugins.maa_cli_adapter.config.info.label": "基本情報",
+  "plugins.maa_cli_adapter.config.info.name.label": "名前",
+  "plugins.maa_cli_adapter.config.info.enabled.label": "アカウントを有効化",
+  "plugins.maa_cli_adapter.config.cli.label": "maa-cli",
+  "plugins.maa_cli_adapter.config.cli.executable.label": "maa 実行ファイル（空欄で自動検出）",
+  "plugins.maa_cli_adapter.config.cli.directory.label": "maa-cli 設定フォルダー（空欄でこの管理設定の PlayCover プリセットを使用）",
+  "plugins.maa_cli_adapter.config.cli.timeout_minutes.label": "タイムアウト（分）",
+  "plugins.maa_cli_adapter.config.task.label": "maa-cli タスク",
+  "plugins.maa_cli_adapter.config.task.name.label": "タスク",
+  "plugins.maa_cli_adapter.config.task.profile.label": "接続プロファイル",
+  "plugins.maa_cli_adapter.config.task.dry_run.label": "設定の検証のみ",
+  "plugins.maa_cli_adapter.config.cli.open_directory.label": "設定フォルダーを Finder で開く"
+}

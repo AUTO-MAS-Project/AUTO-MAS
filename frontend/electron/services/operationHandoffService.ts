@@ -1,4 +1,5 @@
 import * as path from 'node:path'
+import type { ReleaseQueryIssue } from './runtime/pluginConflictReport'
 import type { RuntimeClient } from './runtime/client'
 import type { OperationCommand } from './runtime/protocol'
 
@@ -55,7 +56,8 @@ export class OperationFailure extends Error {
     readonly failedStage: string,
     readonly retryable: boolean,
     message: string,
-    readonly canSafelyResume = false
+    readonly canSafelyResume = false,
+    readonly queryIssues?: readonly ReleaseQueryIssue[]
   ) {
     super(message)
   }
@@ -80,7 +82,9 @@ export async function onlineBackup(
       detail.canSafelyResume === true
     )
   }
-  return checkedBackup(payload.backup, request.operationId, 'online_plugin_batch', true)
+  const result = checkedBackup(payload.backup, request.operationId, 'online_plugin_batch', true)
+  if (typeof payload.sourceDigest === 'string') result.beforeDigest = payload.sourceDigest
+  return result
 }
 
 /** The caller persists checkpoints between these primitives and owns the operation lock. */

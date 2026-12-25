@@ -14,19 +14,22 @@ from app.core import ChangeGate, Config, Notify, Publisher
 from app.core.background_tasks import wait_until_settled
 from app.core.ws import protocol
 from app.execution_session import WorkerLaunchSpec, run_remote_script, sessions
+from app.execution_session.admission import (
+    check_declared_reason,
+    query_task_reason,
+    reason_message,
+)
 from app.execution_session.errors import SessionCleanupUnconfirmed
 from app.models.config import ScriptEntry
-from app.models.schema import WSTaskCompletedData, WSTaskNoticeData
+from app.models.schema import WSTaskCompletedData, WSTaskNoticeData, scheduler_tree
 from app.models.script_access import script_users
 from app.models.task import (
     TaskItem,
     TaskMode,
     TaskScriptItem,
-    TaskTriggerReason,
     current_task_info,
 )
 from app.plugin.base.game import DeviceHandle
-from app.plugin.base.script import ExecutionSessionCheckContext
 from app.services import execute_script_task
 from app.services.common.custom_script import custom_script_scope
 from app.task.context import TaskContext
@@ -36,14 +39,15 @@ from app.task.lifecycle import TaskBase
 from app.task.script_update import ScriptRecoverySession
 from app.utils import get_logger
 from app.utils.common.fluxdown_cli import FluxdownCancelUnconfirmed
+from app.utils.common.power import task_idle_hold
 from app.utils.contracts.power import PowerSignal
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Iterator
 
-    from app.core.community.scheduling import CommunityTriggerSource
     from app.core.notify.coordinator import TaskReportCoordinator
     from app.core.task_manager import _TaskManager
+    from app.execution_session.manager import SessionWorkPlan
     from app.models.config import ScriptConfigType
     from app.models.task import TaskExecuteBase
     from app.task.user_expander import UserExpander
@@ -76,23 +80,35 @@ class ScriptExpander(TaskBase):
         self.report_coordinator: TaskReportCoordinator | None = None
         self._callback_failed = False
         self._queue_accounts_unavailable = False
-        self._release_session_work: Callable[[], None] | None = None
+        self._release_session_work: SessionWorkPlan | None = None
         from app.task.prefetch import PrefetchSession
 
         self._prefetch = PrefetchSession(info, dispatcher.manager_factories)
 
-    def reserve_session_work(self) -> None:
-        self._release_session_work = sessions.reserve_work(
-            script.info.execution_session
+    def session_scripts(self) -> Iterator[TaskScriptItem]:
+        return (
+            script
             for script in self.task_info.script_list
             if self.task_info.scheduled_this_run(script)
             and not (script._missing_queue_users and not script.users)
+        )
+
+    def reserve_session_work(self) -> None:
+        self._release_session_work = sessions.reserve_work(
+            script.info.execution_session for script in self.session_scripts()
         )
 
     def release_session_work(self) -> None:
         if self._release_session_work is not None:
             self._release_session_work()
             self._release_session_work = None
+
+    async def run(self) -> None:
+        if self.task_info.info.mode == TaskMode.AUTO_PROXY:
+            with task_idle_hold():
+                await super().run()
+        else:
+            await super().run()
 
     async def stop(self) -> None:
         """先确认插件更新停写及原生配置保存，再取消任务并等待级联收尾。"""
@@ -156,25 +172,9 @@ class ScriptExpander(TaskBase):
                         message="队列前后脚本仍在主桌面运行，请确认设置。",
                     ),
                 )
-            from app.core.notify.task_report import receive_task_community_results
-            from app.core.timer import MainTimer
 
             coordinator = Notify.create_task_report_coordinator(info)
             self.report_coordinator = coordinator
-            community_source: CommunityTriggerSource = (
-                "task_scheduled"
-                if info.info.trigger
-                in (TaskTriggerReason.TIMED, TaskTriggerReason.CYCLE)
-                else "task_startup"
-                if info.info.trigger == TaskTriggerReason.STARTUP
-                else "task_manual"
-            )
-            MainTimer.schedule_community_for_task(
-                source=community_source,
-                on_completed=lambda results: receive_task_community_results(
-                    coordinator, results
-                ),
-            )
         await self._run_extra_script(info.execution.script_before, "队列运行前脚本")
         await self._prefetch.start()
         skipped_invalid_scope = False
@@ -226,6 +226,27 @@ class ScriptExpander(TaskBase):
             else "success"
         )
 
+    @staticmethod
+    def _check_accounts_after_device_failure(
+        script: TaskScriptItem, config: ScriptConfigType, expander: type[UserExpander]
+    ) -> None:
+        """设备准备失败时 L3 尚未启动，在托管锁内按插件规则复核指定账号。"""
+        if not script._queue_user_scope or script._plugin_has_admitted_user is not None:
+            return
+        try:
+            probe = expander(script, config, device=None)
+            probe.report_account_admission(
+                any(
+                    (account := probe.resolve_user(user)) is not None
+                    and probe.can_run_user(account)
+                    for user in script.users.values()
+                )
+            )
+        except Exception:
+            # 保留原设备异常，无法确认有可执行账号时不触发电源操作。
+            logger.exception("设备准备失败后无法复核指定账号")
+            script._plugin_has_admitted_user = False
+
     def _has_runnable_accounts(self, script: TaskScriptItem) -> bool:
         """结算本轮托管账号；未上报准入的指定名单按当前配置复核。"""
         admission = script._plugin_has_admitted_user
@@ -272,6 +293,15 @@ class ScriptExpander(TaskBase):
         # 插件路径从解析执行对象起、到进入 L3 为止都还没有账号开始；这段失败按托管级检查失败处理。
         pre_dispatch_failed = False
         resource_preparation_failed = False
+        pending_plan = self._release_session_work
+        target = script.info.execution_session
+
+        def leave_pending() -> None:
+            nonlocal pending_plan
+            if pending_plan is not None:
+                pending_plan.dequeue(target)
+                pending_plan = None
+
         lease = None
         try:
             candidate: ScriptConfigType | None = Config.ScriptConfig.get(
@@ -293,29 +323,26 @@ class ScriptExpander(TaskBase):
             ):
                 # 插件接入位置：真实解析器在托管锁内接收当前配置，提供 L3 与模式能力。
                 plugin = None
-                target = script.info.execution_session
                 if target.kind != "main":
-                    from app.core import Plugin
-
                     pre_dispatch_failed = True
                     if (
                         not isinstance(entry, ScriptEntry)
                         or self.dispatcher.plugin_expander is None
                     ):
                         raise ValueError("该托管仅支持主桌面")
-                    check = ExecutionSessionCheckContext(target)
-                    with _automatic_task_config(
-                        entry, self.task_info.mode, read_only=True
-                    ):
-                        with Plugin.execution_adapter(entry) as (decl, _):
-                            if reason := await decl.execution_session_reason(
-                                entry, check
-                            ):
-                                raise ValueError(
-                                    f"当前配置不支持目标执行会话（{reason}）"
-                                )
+                    if reason := await query_task_reason(entry, target):
+                        raise ValueError(reason_message(reason))
                     # 会话登录可能需人工确认，等待期间不持托管 X 锁。
-                    lease = await sessions.acquire_session_lease(target)
+                    try:
+                        lease = await sessions.acquire_session_lease(
+                            target,
+                            task_name=script.info.name,
+                            on_task_reserved=leave_pending,
+                        )
+                    except SessionCleanupUnconfirmed as error:
+                        raise ValueError(
+                            f"执行会话的上一次收尾未确认（{error}），未派发任务。请检查会话状态后重试。"
+                        ) from error
                 if self.dispatcher.plugin_expander is not None:
                     last_wait_message = None
                     while True:
@@ -359,12 +386,10 @@ class ScriptExpander(TaskBase):
 
                     if lease is not None:
                         with Plugin.execution_adapter(entry) as (decl, module):
-                            if reason := await decl.execution_session_reason(
-                                entry, check
+                            if reason := await check_declared_reason(
+                                entry, target, decl
                             ):
-                                raise ValueError(
-                                    f"当前配置不支持目标执行会话（{reason}）"
-                                )
+                                raise ValueError(reason_message(reason))
                             paths = await self._prefetch.prepare(script, entry)
                             spec = WorkerLaunchSpec(
                                 python=Path(sys.executable),
@@ -407,6 +432,9 @@ class ScriptExpander(TaskBase):
                                 await self._subscribe_device(script, entry)
                             except Exception:
                                 resource_preparation_failed = True
+                                self._check_accounts_after_device_failure(
+                                    script, entry, declaration.expander_class
+                                )
                                 raise
                     plugin = self.dispatcher.plugin_expander(
                         script, entry, device=self._device
@@ -518,6 +546,8 @@ class ScriptExpander(TaskBase):
                     try:
                         if lease is not None:
                             lease.release()
+                        # 预检失败也离开等待；取得占用后失败不再减少后续同目标项。
+                        leave_pending()
                     finally:
                         config_scope.close()
             self._manager = None
@@ -696,7 +726,7 @@ class ScriptExpander(TaskBase):
                     "result": info.info.result,
                     "outcome": info.status,
                     "error": str(self.error) if self.error else None,
-                    "task": info.get_update(),
+                    "task": scheduler_tree(info, info.get_update()),
                 }
             ),
         )

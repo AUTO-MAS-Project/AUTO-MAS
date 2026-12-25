@@ -2,11 +2,17 @@ import { observePreference } from '@/utils/preferenceAnalytics'
 import { observeFeature } from '@/utils/featureAnalytics'
 import { computed, ref, shallowRef, watch } from 'vue'
 import { theme } from 'ant-design-vue'
+import { ptilopsisColors, themeColors, type ThemeColor } from './themeColors'
 import { getConfig, saveConfig, type FrontendConfig } from '@/utils/config'
 import { createAppearanceCursorApplier, normalizeCursorSize } from '@/components/appearanceCursor'
 import { createAppearanceBackgroundApplier } from './appearanceBackground'
 import { createAppearanceSurfaceColor, getAppearanceSurfaceOpacity } from './appearanceSurfaces'
-import type { InstalledAppearance, OnlineAppearanceInstallResult } from '@/types/appearance'
+import {
+  supportsBothModes,
+  type AppearanceSummary,
+  type InstalledAppearance,
+  type OnlineAppearanceInstallResult,
+} from '@/types/appearance'
 import {
   clampCustomSurfaceOpacity,
   createCustomBackgroundDataUrl,
@@ -18,20 +24,7 @@ type AntTokens = ReturnType<typeof theme.useToken>['token']['value']
 const resolvedAntTokens = shallowRef<AntTokens>()
 
 export type ThemeMode = 'system' | 'light' | 'dark'
-export type ThemeColor =
-  | 'blue'
-  | 'purple'
-  | 'cyan'
-  | 'green'
-  | 'magenta'
-  | 'pink'
-  | 'red'
-  | 'orange'
-  | 'yellow'
-  | 'volcano'
-  | 'geekblue'
-  | 'lime'
-  | 'gold'
+export type { ThemeColor } from './themeColors'
 
 const themeMode = ref<ThemeMode>('system')
 const themeColor = ref<ThemeColor>('blue')
@@ -40,8 +33,27 @@ const persistedAppearance = ref<InstalledAppearance | null>(null)
 // 试穿沙盒纯内存态：绝不写入配置或磁盘，重启/崩溃自动回到 persistedAppearance。
 const tryOnAppearance = ref<InstalledAppearance | null>(null)
 const tryOnComparing = ref(false)
-const activeAppearance = computed<InstalledAppearance | null>(() =>
-  tryOnAppearance.value && !tryOnComparing.value ? tryOnAppearance.value : persistedAppearance.value
+const mediaQuery = window.matchMedia('(prefers-color-scheme: dark)')
+const systemDark = ref(mediaQuery.matches)
+const preferredMode = computed(() =>
+  themeMode.value === 'system' ? (systemDark.value ? 'dark' : 'light') : themeMode.value
+)
+
+function resolveAppearance(pack: InstalledAppearance | null): InstalledAppearance | null {
+  if (!pack?.variants) return pack
+  const mode = preferredMode.value
+  const variant = pack.variants[mode]
+  if (!variant || mode === pack.mode) return pack
+  // 从目标模式独立构建，避免沿用另一模式的背景、图标或光标。
+  const { id, name, description, formatVersion, preview, previewUrl, variants } = pack
+  return { ...variant, id, name, description, formatVersion, preview, previewUrl, variants, mode }
+}
+
+const selectedAppearance = computed(() => resolveAppearance(persistedAppearance.value))
+const activeAppearance = computed(() =>
+  tryOnAppearance.value && !tryOnComparing.value
+    ? resolveAppearance(tryOnAppearance.value)
+    : selectedAppearance.value
 )
 const cursorSizePx = ref<number | null>(null)
 let savedCursorSizePx: number | null = null
@@ -75,7 +87,20 @@ const previewCursorSize = (value: number | null, onError: () => void) => {
   }, 300)
 }
 
-const appearances = ref<InstalledAppearance[]>([])
+const appearances = ref<AppearanceSummary[]>([])
+// 完整资源不进入列表。已读的包可直接用于明暗切换、试穿和保存失败后的回滚。
+const appearanceCache = new Map<string, InstalledAppearance>()
+
+async function loadAppearance(id: string): Promise<InstalledAppearance | null> {
+  const cached = appearanceCache.get(id)
+  if (cached) return cached
+  const revision = appearanceLoadRevision
+  const pack = await window.electronAPI.getAppearance?.(id)
+  if (revision !== appearanceLoadRevision || !pack || pack.id !== id) return null
+  appearanceCache.set(id, pack)
+  return pack
+}
+
 const customBackgroundPath = ref('')
 const customBackgroundUrl = ref('')
 const customBackgroundLoadFailed = ref(false)
@@ -85,6 +110,11 @@ const displayedCustomSurfaceOpacity = computed(
   () => customSurfaceOpacityPreview.value ?? customSurfaceOpacity.value
 )
 const isDark = ref(false)
+const ptilopsis = computed(() =>
+  activeAppearance.value?.id === 'builtin:ptilopsis'
+    ? ptilopsisColors[isDark.value ? 'dark' : 'light']
+    : undefined
+)
 
 const logger = window.electronAPI.getLogger('主题')
 const applyAppearanceBackground = createAppearanceBackgroundApplier({ logger })
@@ -118,39 +148,9 @@ let persistedThemeSnapshot: ThemeSnapshot = {
   appearanceId: null,
 }
 
-// 预设主题色
-const themeColors: Record<ThemeColor, string> = {
-  blue: '#1677ff',
-  purple: '#722ed1',
-  cyan: '#13c2c2',
-  green: '#52c41a',
-  magenta: '#eb2f96',
-  pink: '#eb2f96',
-  red: '#ff4d4f',
-  orange: '#fa8c16',
-  yellow: '#fadb14',
-  volcano: '#fa541c',
-  geekblue: '#2f54eb',
-  lime: '#a0d911',
-  gold: '#faad14',
-}
-
-// 检测系统主题
-const getSystemTheme = () => {
-  return window.matchMedia('(prefers-color-scheme: dark)').matches
-}
-
 // 更新主题
 const updateTheme = () => {
-  let shouldBeDark: boolean
-
-  if (activeAppearance.value) {
-    shouldBeDark = activeAppearance.value.mode === 'dark'
-  } else if (themeMode.value === 'system') {
-    shouldBeDark = getSystemTheme()
-  } else {
-    shouldBeDark = themeMode.value === 'dark'
-  }
+  const shouldBeDark = (activeAppearance.value?.mode ?? preferredMode.value) === 'dark'
 
   // 首次挂载前只恢复主题；后续明暗切换才启用颜色过渡。
   if (resolvedAntTokens.value && isDark.value !== shouldBeDark) {
@@ -190,7 +190,7 @@ const restorePersistedThemeSnapshot = () => {
   themeColor.value = persistedThemeSnapshot.themeColor
   appearanceId.value = persistedThemeSnapshot.appearanceId
   persistedAppearance.value = persistedThemeSnapshot.appearanceId
-    ? (appearances.value.find(item => item.id === persistedThemeSnapshot.appearanceId) ?? null)
+    ? (appearanceCache.get(persistedThemeSnapshot.appearanceId) ?? null)
     : null
   updateTheme()
 }
@@ -204,6 +204,12 @@ const clearTryOnState = () => {
 const updateCSSVariables = () => {
   const root = document.documentElement
   root.classList.toggle('appearance-custom', Boolean(activeAppearance.value))
+  root.classList.toggle('appearance-ptilopsis', Boolean(ptilopsis.value))
+  if (ptilopsis.value) {
+    root.style.setProperty('--app-on-primary', ptilopsis.value.onPrimary)
+  } else {
+    root.style.removeProperty('--app-on-primary')
+  }
   const backgroundSource =
     activeAppearance.value?.backgroundUrl ?? (customBackgroundUrl.value || undefined)
   const surfaceOpacity =
@@ -536,9 +542,12 @@ const pickAccessibleColor = (c1: string, c2: string, bg: string, minRatio = 4.5)
 }
 
 // 监听系统主题变化
-const mediaQuery = window.matchMedia('(prefers-color-scheme: dark)')
 const handleSystemThemeChange = () => {
-  if (themeMode.value === 'system' && !activeAppearance.value) updateTheme()
+  systemDark.value = mediaQuery.matches
+  if (themeMode.value === 'system') {
+    updateTheme()
+    void loadCustomBackgroundIfNeeded()
+  }
 }
 mediaQuery.addEventListener('change', handleSystemThemeChange)
 
@@ -565,6 +574,7 @@ function getThemeConfig() {
   const primaryColor = activeAppearance.value?.tokens.colorPrimary ?? themeColors[themeColor.value]
   const token = {
     colorPrimary: primaryColor,
+    ...ptilopsis.value?.tokens,
     // 中浅灰画布 + 纯白卡片：层次交给边线与阴影，页面底不再靠压暗撑出来；
     // 底色压到 #e9e9e9 时整块画布发灰，而侧栏又比画布更亮，导航反而成了最高平面。
     ...(!isDark.value
@@ -650,6 +660,13 @@ function getThemeConfig() {
       colorLinkActive: linkActive,
     },
     components: {
+      ...(ptilopsis.value && {
+        Radio: {
+          colorWhite: ptilopsis.value.onPrimary,
+          colorTextLightSolid: ptilopsis.value.onPrimary,
+        },
+        Checkbox: { colorWhite: ptilopsis.value.onPrimary },
+      }),
       Slider: {
         colorPrimaryBorder: sliderColor,
         colorPrimaryBorderHover: sliderColor,
@@ -658,8 +675,8 @@ function getThemeConfig() {
         colorFillSecondary: colorTokens.colorTextTertiary,
       },
       Segmented: {
-        // 视图选中是低强调状态，与主操作按钮保持层级。
-        colorBgElevated: colorTokens.colorPrimaryBg,
+        colorBgElevated: ptilopsis.value ? colorTokens.colorPrimary : colorTokens.colorPrimaryBg,
+        ...(ptilopsis.value && { colorTextLabel: token.colorTextSecondary }),
         boxShadow: 'none',
       },
       InputNumber: {
@@ -737,19 +754,18 @@ export function useTheme() {
       queueThemeChange(async () => {
         const revision = ++themeRevision
         const savedConfigRevision = configRevision
+        const pack = persistedAppearance.value
+        if (pack && !supportsBothModes(pack)) return
         themeMode.value = mode
-        persistedAppearance.value = null
-        appearanceId.value = null
         clearTryOnState()
         updateTheme()
         await loadCustomBackgroundIfNeeded()
         try {
-          await saveConfig({ themeMode: mode, appearanceId: null })
+          await saveConfig({ themeMode: mode })
           if (configRevision === savedConfigRevision) {
             setPersistedThemeSnapshot({
               ...persistedThemeSnapshot,
               themeMode: mode,
-              appearanceId: null,
             })
           }
         } catch (error) {
@@ -784,28 +800,36 @@ export function useTheme() {
 
   const loadAppearances = async (): Promise<void> => {
     const loadRevision = ++appearanceLoadRevision
-    let list: InstalledAppearance[] = []
-    let listFailed = false
     try {
-      list = (await window.electronAPI.listAppearances?.()) ?? []
+      const list = (await window.electronAPI.listAppearances?.()) ?? []
+      if (loadRevision !== appearanceLoadRevision) return
+      appearances.value = list
+      // 包变更可能是同一 ID 覆盖安装，旧的图片不能跨刷新复用。
+      appearanceCache.clear()
     } catch (error) {
-      listFailed = true
-      logger.warn(
-        `读取外观包失败，回落默认外观: ${error instanceof Error ? error.message : String(error)}`
-      )
+      if (loadRevision !== appearanceLoadRevision) return
+      logger.warn(`读取外观列表失败: ${error instanceof Error ? error.message : String(error)}`)
     }
-    if (loadRevision !== appearanceLoadRevision) return
-    appearances.value = list
-    if (listFailed) {
-      persistedAppearance.value = null
-      updateTheme()
-      await loadCustomBackgroundIfNeeded()
-      return
-    }
-    if (appearanceId.value) {
-      const loaded = appearances.value.find(item => item.id === appearanceId.value)
+    await restoreSelectedAppearance(loadRevision)
+  }
+
+  const restoreSelectedAppearance = async (loadRevision: number): Promise<void> => {
+    const expectedId = appearanceId.value
+    if (expectedId) {
+      let loaded: InstalledAppearance | null
+      try {
+        loaded = await loadAppearance(expectedId)
+      } catch (error) {
+        // IPC 暂时失败不能作为删除已保存选择的依据。
+        if (loadRevision !== appearanceLoadRevision || appearanceId.value !== expectedId) return
+        logger.warn(`读取外观包失败: ${error instanceof Error ? error.message : String(error)}`)
+        persistedAppearance.value = null
+        updateTheme()
+        await loadCustomBackgroundIfNeeded()
+        return
+      }
+      if (loadRevision !== appearanceLoadRevision || appearanceId.value !== expectedId) return
       if (!loaded) {
-        const expectedId = appearanceId.value
         const savedThemeRevision = themeRevision
         persistedAppearance.value = null
         updateTheme()
@@ -814,8 +838,7 @@ export function useTheme() {
           const result = await window.electronAPI.clearInvalidAppearance?.(expectedId)
           if (result?.success && result.appearanceId !== undefined) {
             const currentAppearance = result.appearanceId
-              ? (appearances.value.find(item => item.id === result.appearanceId) ??
-                (await window.electronAPI.getAppearance?.(result.appearanceId)))
+              ? await loadAppearance(result.appearanceId)
               : null
             if (
               loadRevision !== appearanceLoadRevision ||
@@ -879,11 +902,9 @@ export function useTheme() {
             }
             return
           }
-          const appearance =
-            appearances.value.find(item => item.id === id) ??
-            (await window.electronAPI.getAppearance?.(id))
-          if (!appearance) throw new Error('外观不存在或已损坏')
+          const appearance = await loadAppearance(id)
           if (revision !== themeRevision) return
+          if (!appearance) throw new Error('外观不存在或已损坏')
           persistedAppearance.value = appearance
           appearanceId.value = appearance.id
           clearTryOnState()
@@ -987,9 +1008,11 @@ export function useTheme() {
     })
 
   const upsertAppearance = (appearance: InstalledAppearance): void => {
-    const existingIndex = appearances.value.findIndex(item => item.id === appearance.id)
-    if (existingIndex === -1) appearances.value.push(appearance)
-    else appearances.value[existingIndex] = appearance
+    const { id, name } = appearance
+    appearanceCache.set(id, appearance)
+    const existingIndex = appearances.value.findIndex(item => item.id === id)
+    if (existingIndex === -1) appearances.value.push({ id, name })
+    else appearances.value[existingIndex] = { id, name }
   }
 
   const importAppearance = async (
@@ -1029,6 +1052,7 @@ export function useTheme() {
     const result = await window.electronAPI.removeAppearance?.(id)
     if (!result) return { success: false, error: '当前环境不支持移除外观包' }
     if (result.success) {
+      appearanceCache.delete(id)
       appearances.value = appearances.value.filter(item => item.id !== id)
       // 主进程删除时同步清理当前选择；这里只刷新，不排入会覆盖新选择的 null 写入。
       await loadAppearances()
@@ -1077,9 +1101,7 @@ export function useTheme() {
         themeColor.value = config.themeColor
       }
       appearanceId.value = typeof config.appearanceId === 'string' ? config.appearanceId : null
-      const cached = appearanceId.value
-        ? appearances.value.find(item => item.id === appearanceId.value)
-        : null
+      const cached = appearanceId.value ? appearanceCache.get(appearanceId.value) : null
       if (config.customBackgroundPath !== undefined) {
         const nextPath =
           typeof config.customBackgroundPath === 'string' ? config.customBackgroundPath : ''
@@ -1094,16 +1116,15 @@ export function useTheme() {
         customSurfaceOpacity.value = clampCustomSurfaceOpacity(config.customSurfaceOpacity)
       }
       commitPersistedThemeSnapshot()
-      // 回声只换选择：缓存里有就直接用，全量重读留给 appearance-changed，
-      // 否则每切一次主题色，每个窗口都要把所有包的素材经 IPC 重传一遍。
+      // 配置回声优先复用本窗口的完整外观，不把列表摘要当作已加载的资源。
       if (cached === undefined) {
         persistedAppearance.value = null
-        void loadAppearances()
+        void restoreSelectedAppearance(appearanceLoadRevision)
         return
       }
       persistedAppearance.value = cached
       updateTheme()
-      if (!cached?.backgroundUrl) {
+      if (!activeAppearance.value?.backgroundUrl) {
         void loadCustomBackgroundIfNeeded()
       }
     })
@@ -1171,7 +1192,7 @@ export function useTheme() {
     appearances: computed(() => appearances.value),
     appearanceId: computed(() => appearanceId.value),
     activeAppearance: computed(() => activeAppearance.value),
-    persistedAppearance: computed(() => persistedAppearance.value),
+    persistedAppearance: selectedAppearance,
     tryOnAppearance: computed(() => tryOnAppearance.value),
     tryOnComparing: computed(() => tryOnComparing.value),
     startAppearanceTryOn,
@@ -1195,6 +1216,7 @@ export function useTheme() {
     previewCustomSurfaceOpacity,
     setCustomSurfaceOpacity,
     loadAppearances,
+    loadAppearance,
     importAppearance,
     installOnlineAppearance,
     removeAppearance,

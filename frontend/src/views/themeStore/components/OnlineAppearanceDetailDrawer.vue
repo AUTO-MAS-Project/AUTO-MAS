@@ -13,6 +13,7 @@ import { useTheme } from '@/composables/useTheme'
 import { useAppearanceTryOnStore } from '@/stores/appearanceTryOn'
 import { formatDownloadCount } from '../storeFiltering'
 import {
+  formatAppearanceModes,
   formatAppearanceFileSize,
   formatOnlineAppearanceTime,
   getOnlineAppearanceStatus,
@@ -245,11 +246,7 @@ const handleTryOn = (): void => {
         <template v-if="prepared.appearance.mode">
           <dt>{{ t('core.themeStore.mode') }}</dt>
           <dd>
-            {{
-              prepared.appearance.mode === 'dark'
-                ? t('core.setting.themeMode.dark')
-                : t('core.setting.themeMode.light')
-            }}
+            {{ formatAppearanceModes(prepared.appearance) }}
           </dd>
         </template>
         <template v-if="prepared.existing">

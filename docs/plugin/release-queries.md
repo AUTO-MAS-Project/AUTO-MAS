@@ -1,6 +1,8 @@
 # 发行插件查询
 
-安装器、发行 CI 和桌面端可以读取目标标签的 `res/version-plugins.json`。需要选择跨版本节点或核对撤包时，在宿主 Python 环境运行以下命令即可，业务后端可以关闭。以下命令均将一个 JSON 对象写到标准输出，`status=ok` 时退出码为 0。重启或重试时，调用方从同一操作记录读取原始目标、升级起点及已确认的排除项，分别传给 `--target`、`--origin` 和 `--excluded`。
+发行构建用目标标签的 `res/version-plugins.json` 制作随包副本。桌面端优先读取数据站字典。启动预检、接管和恢复时，Electron 直接按原升级区间选取补装节点，并按已装插件和候选锁中的确切版本向 PyPI 查询撤包状态。任一查询未完成时，保留已确认的排除项并进入修复页。整个过程不运行旧版或目标版本的 Python 入口。
+
+以下 Python 命令供构建校验和独立诊断使用。命令将一个 JSON 对象写到标准输出，`status=ok` 时退出码为 0。复现时从同一操作记录读取原始目标、升级起点及已确认的排除项，分别传给 `--target`、`--origin` 和 `--excluded`。
 
 ## 预置插件和跨版本补装
 
@@ -8,9 +10,9 @@
 python -m app.plugin.release_query catalog --target $target --origin $installed
 ```
 
-目标和起点均使用发行标签。新装省略 `--origin`，读取完整的 `presets`。升级按原始起点之后、直至目标版本的顺序返回 `migrations` 的全部适用节点。节点中的 ID 对应同份表中的插件，是本次升级的必装约束。`adapters[].configTypes` 对应托管和计划类型，`companions` 包含旧设备用到的 Mod AVD 及 HSR 引擎。每项的 `packageName` 和 `minVersion` 提供发行包名和可选的版本下限。
+目标和起点均使用发行标签。新装省略 `--origin`，读取完整的 `presets`。升级按原始起点之后、直至目标版本的顺序返回 `migrations` 的全部适用节点。节点中的 ID 对应同份表中的插件，是本次升级的必装约束。`adapters[].configTypes` 对应托管和计划类型，SRA 和 M7A 分别对应 `SRAConfig` 和 `M7AConfig`。`companions` 包含 Mod AVD、鹰角启动器和配套工具。鹰角启动器只随升级节点补装，首装仍使用原有四个适配器。每项的 `packageName` 和 `minVersion` 提供发行包名和可选的版本下限。
 
-查询并发读取 GitHub 和 CNB 的同一目标标签，采用首份通过校验的清单。可用 `--prefer github` 或 `--prefer cnb` 优先查询设置中的来源，失败后切换到另一来源。仅构建或离线校验可单独指定 `--manifest <本地文件>`。兼容参数 `--fallback` 强制从发行源查询。首装和跨版本接管在每次启动和重试时直接查询发行源，查询失败不使用旧缓存。所有来源均返回 404 或本地文件不存在时返回 `missing`。网络失败、文件损坏或表内目标标签不符时返回 `incomplete`。失败结果中的 `reason` 用于展示原因，`attempts` 逐源返回地址、原因及适用的 HTTP 状态码。两种结果都保留 `originVersion` 和 `targetVersion`。
+桌面端每次启动和整包预检都查询[数据站全版本字典](https://data.auto-mas.top/api/v1/files/auto-mas/Client/version-plugins/download)。仅使用已发布的适用节点，跳过未来节点和 `pending`。同版本只补装成功初始化后追加的要求。连接失败、超时或服务端暂不可用时读取随包副本。副本未覆盖目标版本、元数据损坏或撤包查询未完成时阻断求解。显式指定 `--manifest` 用于构建校验，配合 `--fallback` 时先查数据站。旧参数 `--prefer` 不改变字典来源。
 
 维护者将新迁移涉及的插件 ID 加入 `pending`。准备发版时，`scripts/changelog.py release` 将其归入实际发行标签，更新 `targetVersion`，保留全部历史节点。以后查询更新的版本仍能跨过这些节点。
 
@@ -19,19 +21,23 @@ python -m app.plugin.release_query catalog --target $target --origin $installed
 在已完成发行版本同步的目标提交上，使用与发行工作流相同的已签名主程序和随包 Runtime 验证。先在隔离的打包目录下放好 `AUTO-MAS.exe` 和 `resources/auto-mas-runtime.exe`，再运行下列命令。命令不会发布制品。
 
 ~~~powershell
-uv run --no-sync --with pyinstaller==6.16.0 python scripts/build_release_preset.py --app frontend/dist/win-unpacked --version $versionTag
+uv run --no-sync python scripts/build_release_preset.py --app frontend/dist/win-unpacked --version $versionTag
 ~~~
 
-发行工作流的 `include_verified_preset` 默认关闭，待随包 Runtime 提供 T07 且配套 wheel 可取得后选用。开启时签名后、封包前依次执行本地发行表查询、空数据根求解输入构造、Runtime 求解、预置包撤包查询、候选准备与摘要重验。任何一步失败都停止打包。开发提交、未绑定目标的清单和不支持候选校验的 Runtime 不能出具该组合的验收证据。
+发行前一次性固定支持进程身份查询和已有暂存复核的 Runtime 版本及配套 Setup 提交。发行工作流在签名后、封包前依次执行本地发行表查询、空数据根求解输入构造、Runtime 求解、预置包撤包查询、候选准备与摘要重验。任何一步失败都停止打包。开发提交、未绑定目标的清单和不支持候选校验的 Runtime 不能出具该组合的验收证据。
 
-`resources/preset/` 交付 `startup_preflight/startup_preflight.exe` 及其目录依赖、发行表、求解输入和 `release.json`。安装器和桌面端核对清单列出的文件摘要。原生锁和尝试证据留在构建验证目录，用户端每轮按本机要求求解。`environment ensure` 提供固定版本的 uv，候选命令按精确 Python 版本经受管镜像准备解释器。确认后才暂存待换入的源码和候选。
+`resources/preset/` 交付发行表、求解输入和 `release.json`。安装器和桌面端核对清单列出的文件摘要。原生锁和尝试证据留在构建验证目录，首装时 Electron 使用随包宿主约束和数据站预置要求，由 Runtime 在本机求解，无需独立预检程序。`environment ensure` 提供固定版本的 uv，候选命令按精确 Python 版本经受管镜像准备解释器。确认后才暂存待换入的源码和候选。
 
-首装和跨版本接管通过一次 `snapshot --target <版本> --registry <注册表>` 并发取得 `catalog` 和 `yanks`。原升级起点通过 `--origin` 传入。两项均为 `ok` 时外层返回 `ok` 并退出 0。否则退出 1，优先返回清单的非 `ok` 状态，清单成功时返回撤包状态。调用方分别检查两个子结果，查询失败也合并已确认的排除项。无现装插件时不发起已安装包索引请求。已初始化的同版启动跳过静态补装表查询，每次仍核验撤包。新锁的插件版本须再次复查。
+已有安装启动时并发查询数据站字典和现役环境中的插件撤包状态。首装只在生成候选锁后查询确切版本。重装时如仅保留插件登记和用户数据，按原升级区间重建并保留已装版本下限，停用的插件也计入。若源码仍在，须先由 Runtime 确认与目标发行提交一致。无法核实登记时保留现场并提示恢复备份。
+
+运行中由业务后端提供本轮已装插件、配置引用和求解输入。桌面端按这些实际版本检查撤包，锁定版本须再次复查，任一查询失败都保留已有排除项。热更先核对 Runtime 暂存的提交、SDK 和直接依赖，再使用同一份源码的项目声明和锁文件。重试通过 `workspace stage --verify-existing` 复核已有暂存。确认后暂存目录丢失时，重新暂存同一提交并要求再次核对方案。
+
+单独排查时可用 `snapshot --target <版本> --registry <注册表>` 并发取得 `catalog` 和 `yanks`。原升级起点通过 `--origin` 传入。两项均为 `ok` 时返回 `ok` 并退出 0，否则退出 1，优先返回清单的非 `ok` 状态，清单成功时返回撤包状态。
 
 - T13 在排空、刷盘和确认退出后，以 `/OPERATION_ID=<ULID>` 交接。Rust 安装器复核同一目录的待接管记录、安装包和用户锁，保留操作记录及候选。直接运行不认领用户候选。等待旧进程退出后复读已装版本并复核严格升版。同目标未完成安装可续装。拒绝时将原因记录在安装目录的 `.auto-mas-install-<操作号或 manual>.json`，保留交接记录。
 - 安装器提交文件前核验主程序、Runtime 和预置文件的摘要。版本变化时，桌面端复核安装版本、发行清单和预置文件。Runtime 可能在首次初始化完成前自行更新，重试时不再拿随包摘要校验可执行文件。
-- 直接安装缺少有效交接记录，或用户候选、用户锁与实际目标不匹配时，保留原记录，按上次成功版本到实际版本的区间重新准备。首次启动省略起点。预置清单或随包文件损坏、版本降级、操作协议无法识别时仍阻止启动。
-- 带校验预置、已有受管插件环境或存在交接记录的受管安装走 T10。启动时先阻断版本回退，按实际安装版本与上次成功版本核对原升级区间，按实际源码提交核对热更。只有环境、插件和撤包检查通过才复用，用户候选还须经 `RuntimeClient.verifyCandidate` 重验。业务就绪后才记录成功版本。未启用预置且没有受管插件或交接记录的旧包沿用原路径。
+- 直接安装缺少有效交接记录，或用户候选、用户锁与实际目标不匹配时，在确认旧进程已退出、目录尚未换入、候选归属明确后，清理旧候选并归档原记录，按上次成功版本到实际版本的区间重新准备。无法核实的现场保留并进入修复。首次启动省略起点。预置清单或随包文件损坏、版本降级、操作协议无法识别时仍阻止启动。
+- 打包托管模式统一走 T10，源码开发沿用原有入口。启动时先阻断版本回退，按实际安装版本与上次成功版本核对原升级区间，按实际源码提交核对热更。只有环境、插件和撤包检查通过才复用，用户候选还须经 `RuntimeClient.verifyCandidate` 重验。业务就绪后才记录成功版本。缺少必要发行材料时阻止换入并提示修复。
 - 在 `frontend` 下运行 `yarn vp test run electron/services/startupHandoff.test.ts src/views/Initialization/`，用临时安装目录验证分流、重试、换入中断和业务失败恢复。测试替代了 Runtime、发行查询和后端进程，实包仍需单独验收。
 - 在 [AUTO-MAS-Setup](https://github.com/AUTO-MAS-Project/AUTO-MAS-Setup) 的打包固定提交上运行 `cargo test --locked`，使用真实打包器和安装器入口文件在临时目录验证样例载荷。正式验收还需记录实际目标提交、主程序与 Runtime 版本、平台、SDK、锁和 wheel 摘要，并验证签名安装包与实际接管。
 

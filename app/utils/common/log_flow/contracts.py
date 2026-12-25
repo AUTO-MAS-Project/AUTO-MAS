@@ -91,6 +91,17 @@ class WorkerPluginPackage(BaseModel, frozen=True):
 ProcessorFactorySpec = WorkerFactorySpec
 
 
+class PluginSourceRoot(BaseModel, frozen=True):
+    name: str
+    import_root: str
+
+
+class WorkerImportPlan(BaseModel, frozen=True):
+    sdk_root: str
+    dependency_root: str
+    sources: tuple[PluginSourceRoot, ...] = ()
+
+
 class PipelineSpec(BaseModel, frozen=True):
     file: FileInput | None = None
     rules: tuple[LineRule, ...] = ()
@@ -108,6 +119,7 @@ class PipelineSpec(BaseModel, frozen=True):
     source: WorkerFactorySpec | None = None
     sink: WorkerFactorySpec | None = None
     plugin_package: WorkerPluginPackage | None = None
+    import_plan: WorkerImportPlan | None = None
 
     @model_validator(mode="after")
     def check_sources(self) -> Self:

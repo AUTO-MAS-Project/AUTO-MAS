@@ -11,6 +11,7 @@ import jaJP from './bootstrap/ja-JP.json'
 import zhCN from './bootstrap/zh-CN.json'
 import zhTW from './bootstrap/zh-TW.json'
 import desktopSessionMessages from '../../electron/services/desktopSessionMessages.json'
+import localRdpMessages from '../../electron/services/localRdpMessages.json'
 
 import {
   normalizeLocale,
@@ -30,12 +31,36 @@ export type LocaleMessages = { [key: string]: string | LocaleMessages }
 
 /** 初始化词表由前端独立维护，不依赖后端资源或业务词表缓存。 */
 export const bootstrapMessages: Record<AppLocale, LocaleMessages> = {
-  'zh-TW': { ...zhTW, desktopSession: desktopSessionMessages['zh-TW'] },
-  'zh-CN': { ...zhCN, desktopSession: desktopSessionMessages['zh-CN'] },
-  'en-US': { ...enUS, desktopSession: desktopSessionMessages['en-US'] },
-  'ja-JP': { ...jaJP, desktopSession: desktopSessionMessages['ja-JP'] },
-  'de-DE': { ...deDE, desktopSession: desktopSessionMessages['de-DE'] },
-  'sv-SE': { ...svSE, desktopSession: desktopSessionMessages['sv-SE'] },
+  'zh-TW': {
+    ...zhTW,
+    desktopSession: desktopSessionMessages['zh-TW'],
+    localRdp: localRdpMessages['zh-CN'],
+  },
+  'zh-CN': {
+    ...zhCN,
+    desktopSession: desktopSessionMessages['zh-CN'],
+    localRdp: localRdpMessages['zh-CN'],
+  },
+  'en-US': {
+    ...enUS,
+    desktopSession: desktopSessionMessages['en-US'],
+    localRdp: localRdpMessages['en-US'],
+  },
+  'ja-JP': {
+    ...jaJP,
+    desktopSession: desktopSessionMessages['ja-JP'],
+    localRdp: localRdpMessages['ja-JP'],
+  },
+  'de-DE': {
+    ...deDE,
+    desktopSession: desktopSessionMessages['de-DE'],
+    localRdp: localRdpMessages['en-US'],
+  },
+  'sv-SE': {
+    ...svSE,
+    desktopSession: desktopSessionMessages['sv-SE'],
+    localRdp: localRdpMessages['en-US'],
+  },
 }
 
 // 同一张直接回退表用于 Vue 和资源加载。繁中先查简中，其他语言使用英文。

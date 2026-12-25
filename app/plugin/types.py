@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import json
+import os
 import re
 from contextvars import ContextVar
 from dataclasses import dataclass
 from enum import Enum
+from pathlib import Path
 
 CORE_PLUGIN_NAME = "auto_mas_core"
 CORE_DISTRIBUTION_NAME = "auto_mas_core"
@@ -18,9 +21,44 @@ PLUGIN_ID_PATTERN = re.compile(r'(?!\.{1,2}$)[^/\\:*?"<>|\s\x00-\x1f]+')
 # 包顶层 ``__init__.py`` 固定入口符号（取代 entry-points）
 PLUGIN_ATTR = "PLUGIN"
 PLUGIN_API_VERSION = "6"
-# 受控插件：神秘入口未解锁时不进入市场、不可安装，解锁后行为与普通插件一致。
-# 第三方插件按发行时的插件名登记；SignFlow 的 Token 获取插件名为 signflow_token。
-RESTRICTED_PLUGIN_NAMES = frozenset({"token_adapter", "signflow_token"})
+# 受控插件：神秘入口未解锁时不进入市场、不可安装、不可首次启用，解锁后行为与普通插件一致。
+# 名单属于发行策略，默认随仓库的 res/plugin_restricted.json 分发；环境变量
+# AUTO_MAS_RESTRICTED_PLUGINS（逗号分隔）可在运行期整体覆盖，留空表示没有受控插件。
+RESTRICTED_PLUGIN_POLICY = (
+    Path(__file__).resolve().parents[2] / "res" / "plugin_restricted.json"
+)
+RESTRICTED_PLUGIN_NAMES_ENV = "AUTO_MAS_RESTRICTED_PLUGINS"
+
+
+def _load_restricted_plugin_names(path: Path) -> frozenset[str]:
+    """读取受控插件策略；文件缺失、格式错误或名单无效时明确报错，不静默回退。"""
+    try:
+        document = json.loads(path.read_text(encoding="utf-8"))
+    except OSError as error:
+        raise RuntimeError(f"无法读取受控插件策略文件 {path}: {error}") from error
+    except json.JSONDecodeError as error:
+        raise RuntimeError(f"受控插件策略文件不是有效 JSON {path}: {error}") from error
+    names = document.get("restrictedPlugins") if isinstance(document, dict) else None
+    if not isinstance(names, list) or any(
+        not isinstance(name, str) or not name.strip() for name in names
+    ):
+        raise RuntimeError(
+            f"受控插件策略文件 {path} 的 restrictedPlugins 必须是插件名字符串列表"
+        )
+    return frozenset(name.strip() for name in names)
+
+
+RESTRICTED_PLUGIN_NAMES = _load_restricted_plugin_names(RESTRICTED_PLUGIN_POLICY)
+
+
+def restricted_plugin_names() -> frozenset[str]:
+    """返回当前生效的受控插件名单；环境变量存在时以其逗号分隔值为准。"""
+    override = os.environ.get(RESTRICTED_PLUGIN_NAMES_ENV)
+    if override is None:
+        return RESTRICTED_PLUGIN_NAMES
+    return frozenset(name.strip() for name in override.split(",") if name.strip())
+
+
 plugin_locale: ContextVar[str] = ContextVar("plugin_locale", default="zh-CN")
 
 

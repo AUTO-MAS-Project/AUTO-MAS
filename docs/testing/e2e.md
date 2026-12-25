@@ -17,7 +17,7 @@ yarn e2e:plugins:check
 
 该命令沿用普通浏览器隔离档案的真实插件准备、求解和启用入口，验证历史种子及 MAA、SRC、BetterGI、奇想盒等插件的注册，也验证显式提供 wheel 或源码的来源。失败仍返回非零；它不属于框架 PR 的必需项。它不会运行真实账号或游戏，也不代替完整插件发行验收。
 
-合并后的自动化入口是 `.github/workflows/plugin-acceptance.yml`。默认 `wheel_source=artifact` 输入已合入且完成 SDK 分号的 `host_sha`、整组配套 wheel 的 `wheel_artifact_name` 和来源 `wheel_run_id`；工作流在 Linux 和 Windows 上记录实际 SDK 与各 wheel 的 SHA-256，核对插件的精确 SDK 依赖并执行专项集成测试。Windows 还会审计该批词表并执行上述插件 E2E。`wheel_source=release` 从实际发行源验收配套预发布包，支持可选 `stage`（`candidate`/`release`）、`expected_digest_artifact` 和 `upgrade_baseline`，存在待验收包时跳过安装与测试并上传报告；口径见[发行件验收](../plugin/acceptance/README.md)。
+合并后的自动化入口是 `.github/workflows/plugin-acceptance.yml`。默认 `wheel_source=artifact` 输入已合入且完成 SDK 分号的 `host_sha`、整组配套 wheel 的 `wheel_artifact_name` 和来源 `wheel_run_id`；工作流在 Linux 和 Windows 上记录实际 SDK 与各 wheel 的 SHA-256，核对插件声明的版本范围是否包含该 SDK并执行专项集成测试。Windows 还会审计该批词表并执行上述插件 E2E。`wheel_source=release` 从实际发行源验收配套预发布包，支持可选 `stage`（`candidate`/`release`）、`expected_digest_artifact` 和 `upgrade_baseline`，存在待验收包时跳过安装与测试并上传报告；口径见[发行件验收](../plugin/acceptance/README.md)。
 
 [配套验收清单](../../tests/plugin_acceptance/packages.toml) 在 `plugins` 中登记发行名与预期插件 ID，在 `libraries` 中列出共享库。整批验收时，缺包、插件标记缺失、ID 不符或共享库被声明为插件都会在安装前报错。E2E 逐个核对插件已启用、发行名与版本一致、来源为 `installed`。共享库只参与安装。
 
@@ -239,5 +239,5 @@ test.describe('@my-feature', () => {
 - 页面与路由：[`frontend/src/router/index.ts`](../../frontend/src/router/index.ts)、[`useHomeQuickStart.ts`](../../frontend/src/views/home/useHomeQuickStart.ts)
 - 队列配置：[`queue/index.vue`](../../frontend/src/views/queue/index.vue)、[`app/api/queue.py`](../../app/api/queue.py)
 - 调度与运行态：[`useSchedulerLogic.ts`](../../frontend/src/views/scheduler/useSchedulerLogic.ts)、[`useTaskRuntimeState.ts`](../../frontend/src/composables/useTaskRuntimeState.ts)、[`app/api/dispatch.py`](../../app/api/dispatch.py)、[`app/core/task_manager.py`](../../app/core/task_manager.py)
-- 模拟器与账号：[`app/api/games.py`](../../app/api/games.py)、[`app/api/scripts/`](../../app/api/scripts/)、[`index.vue`](../../frontend/src/views/gamesign/index.vue)
+- 模拟器与账号：[`app/api/games.py`](../../app/api/games.py)、[`app/api/scripts/`](../../app/api/scripts/)
 - 历史与设置：[`useHistoryLogic.ts`](../../frontend/src/views/history/useHistoryLogic.ts)、[`app/api/history.py`](../../app/api/history.py)、[`setting/index.vue`](../../frontend/src/views/setting/index.vue)、[`app/api/setting.py`](../../app/api/setting.py)

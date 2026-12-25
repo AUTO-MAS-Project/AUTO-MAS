@@ -12,10 +12,14 @@ from app.config import ConfigCollection
 from app.core import Config, TaskManager
 from app.core.notify.channels.openclaw_qq import transport
 from app.core.notify.commands import execute_notification_command
-from app.models.config import GeneralConfig, QueueConfig, ScriptConfigType
+from app.models.config import GeneralConfig, QueueConfig, ScriptConfigType, ScriptEntry
 from app.models.notification.channel import QQSessionDependencies
 from app.models.schema import TaskSelectionNode
 from app.models.task import TaskMode, TaskTriggerReason
+
+
+class PluginScript(ScriptEntry):
+    pass
 
 
 def message(content, *, group=False, author="owner", age=0, message_id=None):
@@ -30,7 +34,7 @@ def message(content, *, group=False, author="owner", age=0, message_id=None):
 
 @pytest_asyncio.fixture
 async def commands(monkeypatch):
-    scripts = ConfigCollection[ScriptConfigType].build([GeneralConfig])
+    scripts = ConfigCollection[ScriptConfigType].build([GeneralConfig, PluginScript])
     queues = ConfigCollection[QueueConfig].build([QueueConfig])
     await scripts.activate()
     await queues.activate()
@@ -76,8 +80,8 @@ async def test_empty_lists_and_duplicate_names_do_not_schedule(commands):
     assert "尚未配置托管" in commands.request.await_args.kwargs["body"]["content"]
     await commands.sender._handle_command(message("start list"))
     assert "尚未配置队列" in commands.request.await_args.kwargs["body"]["content"]
-    for _ in range(2):
-        commands.scripts.add(GeneralConfig, payload={"Info": {"Name": "duplicate"}})
+    commands.scripts.add(GeneralConfig, payload={"Info": {"Name": "duplicate"}})
+    commands.scripts.add(PluginScript, payload={"info": {"name": "duplicate"}})
     await commands.scripts.commit()
 
     await commands.sender._handle_command(message("retry list"))
@@ -87,6 +91,21 @@ async def test_empty_lists_and_duplicate_names_do_not_schedule(commands):
     await commands.sender._handle_command(message("retry duplicate"))
     assert "同名" in commands.request.await_args.kwargs["body"]["content"]
     commands.start.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_retry_lists_mixed_scripts_and_starts_exact_plugin(commands):
+    commands.scripts.add(GeneralConfig, payload={"Info": {"Name": "Daily Extra"}})
+    uid = commands.scripts.add(PluginScript, payload={"info": {"name": "Daily"}})
+    await commands.scripts.commit()
+
+    await commands.sender._handle_command(message("retry list"))
+    lines = commands.request.await_args.kwargs["body"]["content"].splitlines()
+    assert "- Daily Extra" in lines and "- Daily" in lines
+    await commands.sender._handle_command(message("retry Daily"))
+    commands.start.assert_awaited_once_with(
+        TaskMode.AUTO_PROXY, {0: {"uid": "-", "children": {0: {"uid": str(uid)}}}}
+    )
 
 
 @pytest.mark.asyncio
