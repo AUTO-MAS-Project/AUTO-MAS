@@ -2120,21 +2120,8 @@ class _PluginManager:
             return frontend
         return None
 
-    @staticmethod
-    def _builtin_adapter(config):
-        # 内置适配器随宿主发布，没有可卸载的插件记录和调用门。
-        from app.models.config import GeneralConfig
-
-        if type(config) is GeneralConfig:
-            from app.task.general.adapter import GeneralAdapter
-
-            return GeneralAdapter
-        return None
-
     def script_decl(self, config):
         """从当前插件类型目录查找配置的专项声明，不向宿主暴露具体插件模块。"""
-        if builtin := self._builtin_adapter(config):
-            return builtin.decl
         return next(
             (
                 decl
@@ -2147,9 +2134,6 @@ class _PluginManager:
     @contextlib.contextmanager
     def execution_adapter(self, config):
         """只允许已启用的托管适配器进入子执行器，保持插件调用门至收尾结束。"""
-        if builtin := self._builtin_adapter(config):
-            yield builtin.decl, f"{builtin.__module__}:{builtin.__name__}"
-            return
         for record in self.list_plugins():
             registration = self.registered_script(record)
             if registration is None or registration[1].script_type is not type(config):
@@ -2187,10 +2171,8 @@ class _PluginManager:
                 classes[key] = decl.script_type
         return classes
 
-    def active_script(self, config):
-        """内置适配器没有卸载生命周期，外置适配器必须处于启用状态。"""
-        if builtin := self._builtin_adapter(config):
-            return builtin.decl, None
+    async def check_prefetch(self, config):
+        """只读取当前声明，公开调用门防止与插件卸载并发。"""
         for record in self.list_plugins():
             decl = self.script_types.get(record.uid)
             if (
@@ -2198,20 +2180,10 @@ class _PluginManager:
                 and decl is not None
                 and type(config) is decl.script_type
             ):
-                return decl, record
-        return None, None
-
-    async def check_prefetch(self, config):
-        """只读取当前声明，公开调用门防止与插件卸载并发。"""
-        decl, record = self.active_script(config)
-        if decl is None:
-            raise PluginPrecheckError("托管所属插件当前不可用")
-        if decl.prefetch_check is None:
-            return []
-        check = decl.prefetch_check
-        if record is not None:
-            check = self._calls[record.uid].wrap(check)
-        return await check(config)
+                if decl.prefetch_check is None:
+                    return []
+                return await self._calls[record.uid].wrap(decl.prefetch_check)(config)
+        raise PluginPrecheckError("托管所属插件当前不可用")
 
     def registered_tool(self, record: PluginRecord) -> ToolRegistration | None:
         if record.info.state != PluginState.ENABLED:
@@ -2277,9 +2249,6 @@ class _PluginManager:
     @contextlib.contextmanager
     def use_script_restore_pools(self, config):
         """在插件调用门内使用该托管的备份池，包含读写与字段回填。"""
-        if builtin := self._builtin_adapter(config):
-            yield builtin.decl.restore_pools
-            return
         decl, gate = self._script_decl_gate(config)
         if decl is None or gate is None:
             raise PluginBusyError("托管所属插件当前不可用")
@@ -2287,13 +2256,20 @@ class _PluginManager:
             yield decl.restore_pools
 
     def resolve_script_expander(self, script, config, *, device=None):
-        """托管锁内按内置或已启用的插件声明分派。"""
-        decl, _ = self.active_script(config)
-        if decl is None:
-            raise PluginPrecheckError("托管所属插件当前不可用")
-        if script.task_info.info.mode not in decl.supported_modes:
-            raise PluginPrecheckError("该插件不支持当前执行模式")
-        return decl.expander_class(script, config, device=device)
+        """托管锁内按实际启用声明分派；旧类型由调用方继续走旧工厂。"""
+        from app.models.config import ScriptEntry
+
+        if not isinstance(config, ScriptEntry):
+            return None
+        for record in self.list_plugins():
+            decl = self.script_types.get(record.uid)
+            if record.info.state != PluginState.ENABLED or decl is None:
+                continue
+            if type(config) is decl.script_type:
+                if script.task_info.info.mode not in decl.supported_modes:
+                    raise PluginPrecheckError("该插件不支持当前执行模式")
+                return decl.expander_class(script, config, device=device)
+        raise PluginPrecheckError("托管所属插件当前不可用")
 
     # ==================== 失败分支 ====================
 

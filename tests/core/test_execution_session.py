@@ -567,7 +567,7 @@ async def test_close_drains_before_reopening():
 
 
 @pytest.mark.asyncio
-async def test_general_migration_preserves_child_session_once(scheduler, monkeypatch):
+async def test_general_migration_moves_to_main_once(scheduler, monkeypatch):
     from uuid import uuid4
 
     from app.core import Config
@@ -588,14 +588,14 @@ async def test_general_migration_preserves_child_session_once(scheduler, monkeyp
     old = items.add(QueueItem, payload={"Info": {"ScriptId": str(sid)}})
     await items.commit()
     await migrate_execution_sessions(Config)
-    assert items[old].Info.ExecutionSession == "child_session"
+    assert items[old].Info.ExecutionSession == "main"
     assert setting.DesktopSession.Targets == [missing]
-    assert Config.ScriptConfig[sid].execution_session.target == "child_session"
+    assert "script" in Config.startup_notices[0]["lines"]
     new = items.add(QueueItem, payload={"Info": {"ScriptId": str(sid)}})
     await items.commit()
     await migrate_execution_sessions(Config)
     assert items[new].Info.ExecutionSession == "inherit"
-    assert Config.startup_notices == []
+    assert len(Config.startup_notices) == 1
 
 
 @pytest.mark.asyncio
@@ -666,11 +666,6 @@ class SamplePlugin(ScriptAdapterPlugin):
         expander_class=SampleExpander,
     )
 
-from app.task.general.adapter import GeneralAdapter
-from app.task.general import AutoProxy
-assert GeneralAdapter().script_type_key == "General"
-assert AutoProxy.History is services.history
-assert AutoProxy.Config is services.config
 assert issubclass(SamplePlugin.decl.script_type, ScriptEntry)
 assert auto_mas_core.Config is services.config is app.core.Config
 assert auto_mas_core.Publisher is services.publisher is app.core.Publisher
@@ -1405,15 +1400,8 @@ async def test_temporary_child_is_per_item_and_never_changes_defaults(
         )
     await items.commit()
     decl = SimpleNamespace(execution_session_reason=AsyncMock(return_value=None))
-    real_adapter = Plugin.execution_adapter
     monkeypatch.setattr(
-        Plugin,
-        "execution_adapter",
-        lambda entry: (
-            real_adapter(entry)
-            if isinstance(entry, GeneralConfig)
-            else nullcontext((decl, "test"))
-        ),
+        Plugin, "execution_adapter", lambda entry: nullcontext((decl, "test"))
     )
     monkeypatch.setattr(ScriptExpander, "_run_script", AsyncMock())
     rows = await preview(qid)
@@ -2940,88 +2928,3 @@ async def test_worker_spawn_retries_when_task_exits_before_pipe(monkeypatch, tmp
     assert attempts == 2
     assert pipes[0].closed is True
     assert pipes[1].closed is False
-
-
-@pytest.mark.asyncio
-async def test_general_adapter_can_be_loaded_by_child_session(
-    scheduler, tmp_path, monkeypatch
-):
-    from app.config import ConfigCollection, config_manager
-    from app.core import Config, Plugin
-    from app.execution_session.worker_entry import _import_plugin_class
-    from app.models.config.game import GameDeviceEntry, GameEntry
-    from app.plugin.base.script import ExecutionSessionCheckContext
-
-    _, scripts, _, sid = scheduler
-    script = scripts[sid]
-    (tmp_path / "run.exe").touch()
-    script.Script.ScriptPath = tmp_path / "run.exe"
-    script.Script.ConfigPath = tmp_path / "config"
-    script.Script.LogPath = tmp_path / "run.log"
-    await script.commit()
-    with Plugin.execution_adapter(script) as (decl, module):
-        adapter = _import_plugin_class(module)
-        assert adapter().decl is decl
-        assert adapter.script_type_key == "General"
-        ctx = ExecutionSessionCheckContext(
-            session=ExecutionSessionSpec.resolve("child_session")
-        )
-        assert await decl.execution_session_reason(script, ctx) is None
-        script.Game.Enabled = True
-        for kind in ("URL", "Emulator", "Client"):
-            script.Game.Type = kind
-            await script.commit()
-            assert (
-                await decl.execution_session_reason(script, ctx) == "unsupported_config"
-            )
-
-        games = ConfigCollection.build([GameEntry])
-        await games.activate()
-        client = games.add(GameEntry, payload={"info": {"type": "client"}})
-        emulator = games.add(GameEntry)
-        await games.commit()
-        monkeypatch.setitem(config_manager._collections, "games", games)
-        monkeypatch.setattr(Config, "GameConfig", games)
-        for target, owner, reason in (
-            (client, script, None),
-            (emulator, next(iter(script.users.values())), "unsupported_config"),
-        ):
-            device = games[target].devices.add(GameDeviceEntry)
-            await games[target].devices.commit()
-            owner.game.game_id = target
-            owner.game.device_id = device
-            await owner.commit()
-            assert await decl.execution_session_reason(script, ctx) == reason
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("mode", ["ScriptConfig", "ScriptView"])
-async def test_native_editor_never_acquires_child_session(scheduler, monkeypatch, mode):
-    from unittest.mock import AsyncMock
-
-    from app.models.task import TaskMode
-    from app.task.script_expander import ScriptExpander
-    from tests.support.scheduler import create_runtime_tree
-
-    manager, scripts, _, sid = scheduler
-    root, row, _ = await create_runtime_tree(
-        script_id=str(sid), user_id=str(next(iter(scripts[sid].users.keys())))
-    )
-    root.info.mode = TaskMode(mode)
-    await root.commit()
-    row.info.execution_session = ExecutionSessionSpec(kind="child_session")
-    await row.commit()
-    acquire = AsyncMock()
-    monkeypatch.setattr(
-        "app.task.script_expander.sessions.acquire_session_lease", acquire
-    )
-    probe = AsyncMock(return_value=None)
-    monkeypatch.setattr("app.task.script_expander.query_task_reason", probe)
-    run = ScriptExpander(root, manager)
-    try:
-        await run._run_script(row)
-    finally:
-        await run._prefetch.close()
-    acquire.assert_not_awaited()
-    probe.assert_not_awaited()
-    assert row.status == "异常" and "仅支持主桌面" in row.log

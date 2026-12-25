@@ -18,6 +18,7 @@ from app.core import Config, Plugin
 from app.models.config import GeneralConfig, ScriptEntry, UserEntry
 from app.models.config.game import GameDeviceEntry, GameEntry
 from app.models.config.game_binding import AccountGameBinding
+from app.task.general.registration import build_config_handler
 from app.utils import BASE_NATIVE, BASE_SHARED
 
 
@@ -78,6 +79,9 @@ async def game_host(monkeypatch):
     scripts = ConfigCollection.build([LegacyScript, HiddenGameScript, GeneralConfig])
     await scripts.activate()
     monkeypatch.setattr(Config, "ScriptConfig", scripts)
+    monkeypatch.setattr(
+        Config, "_script_config_handlers", {GeneralConfig: build_config_handler()}
+    )
     monkeypatch.setattr(Plugin, "script_classes", lambda: {"OkNte": LegacyScript})
     monkeypatch.setattr(Plugin, "script_types", {})
     return scripts, games[first], second

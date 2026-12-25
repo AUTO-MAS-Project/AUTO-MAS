@@ -269,8 +269,11 @@ from app.core import Config, Plugin
 from app.core.business_readiness import BusinessStartupError
 from app.plugin import uv
 from app.plugin.runtime import discover
+from app.models.config import GeneralConfig
+from app.task.general.registration import build_config_handler
 from app.utils import io
 
+Config.bind_script_config_handler(GeneralConfig, build_config_handler())
 version = "v1.11"
 script = "7f2b1f31-9a44-4d13-8b9e-19f7d2c3a201"
 plan = "7f2b1f31-9a44-4d13-8b9e-19f7d2c3a202"

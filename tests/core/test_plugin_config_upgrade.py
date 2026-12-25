@@ -266,8 +266,7 @@ def test_maafw_backup_preserves_first_original(tmp_path, filename, config_type):
     assert (tmp_path / "legacy-maafw-plugin" / filename).read_bytes() == original
 
 
-@pytest.mark.parametrize("legacy", [{}, {"UserData": {}}])
-def test_zzzod_backup_only_archives_pre_plugin_index(tmp_path, legacy):
+def test_zzzod_backup_only_archives_pre_plugin_index(tmp_path):
     path = tmp_path / "scripts.yaml"
     backup = tmp_path / "legacy-zzzod-plugin" / path.name
     sid = str(uuid4())
@@ -276,7 +275,7 @@ def test_zzzod_backup_only_archives_pre_plugin_index(tmp_path, legacy):
     backup_legacy_zzzod_users(tmp_path)
     assert not backup.exists()
 
-    config_io.write_file(path, {"order": order, "data": {sid: legacy}})
+    config_io.write_file(path, {"order": order, "data": {sid: {"UserData": {}}}})
     original = path.read_bytes()
     backup_legacy_zzzod_users(tmp_path)
     assert backup.read_bytes() == original
@@ -325,9 +324,12 @@ from unittest.mock import patch
 
 from app.core import Config
 from app.core.business_readiness import BusinessStartupError
+from app.models.config import GeneralConfig
 from app.plugin.errors import PluginPrecheckError
+from app.task.general.registration import build_config_handler
 from app.utils import io
 
+Config.bind_script_config_handler(GeneralConfig, build_config_handler())
 sid, uid = str(uuid4()), str(uuid4())
 general = str(uuid4())
 queue, queued = str(uuid4()), str(uuid4())
@@ -551,8 +553,11 @@ from app.core import Config, Plugin
 from app.core.business_readiness import BusinessStartupError
 from app.plugin import uv
 from app.plugin.runtime import discover
+from app.models.config import GeneralConfig
+from app.task.general.registration import build_config_handler
 from app.utils import io
 
+Config.bind_script_config_handler(GeneralConfig, build_config_handler())
 version = "v2.2"
 script = "6f2b1f31-9a44-4d13-8b9e-19f7d2c3a101"
 plan = "6f2b1f31-9a44-4d13-8b9e-19f7d2c3a102"
@@ -672,14 +677,3 @@ def test_interrupted_plan_write_does_not_leave_migration_marker(tmp_path, monkey
     with pytest.raises(OSError, match="interrupted"):
         retire_baah_plans(config)
     assert "BAAHPlanConfig" in plans.read_text(encoding="utf8")
-
-
-@pytest.mark.parametrize("config_type", ["GeneralConfig", "ZzzOdConfig"])
-def test_legacy_backup_reports_invalid_script(tmp_path, config_type):
-    sid = str(uuid4())
-    config_io.write_file(
-        tmp_path / "scripts.yaml",
-        {"order": [{"uid": sid, "type": config_type}], "data": {sid: None}},
-    )
-    with pytest.raises(ValueError, match=config_type):
-        backup_legacy_adapter_users(tmp_path, "test", config_type, legacy_only=True)

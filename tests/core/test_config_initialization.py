@@ -180,6 +180,7 @@ from app.config import config_manager
 from app.core import Config
 
 # 专项配置回调由 main.py 绑定，这里只走配置启动链。
+Config._get_script_config_handler = lambda script: None
 g1, bad, g2, qid = json.loads((Config.work_path / "ids.json").read_text())
 
 async def run():
@@ -242,6 +243,7 @@ import asyncio, json
 from app.config import config_manager
 from app.core import Config
 
+Config._get_script_config_handler = lambda script: None
 (bad,) = json.loads((Config.work_path / "ids.json").read_text())
 SECRET = __SECRET__
 

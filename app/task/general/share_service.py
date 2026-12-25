@@ -15,17 +15,6 @@ from app.models.config import GeneralConfig
 from app.services import ConfigCenterError
 from app.utils import IS_WINDOWS, get_logger
 
-_LOCAL_FIELDS = {
-    "SubConfigsInfo",
-    "UserData",
-    "Notify_CustomWebhooks",
-    "ui",
-    "users",
-    "custom_webhooks",
-    "execution_session",
-    "info",
-}
-
 logger = get_logger("通用脚本分享")
 
 
@@ -77,7 +66,11 @@ class GeneralShareService:
             raise ConfigCenterError("配置文件不是通用托管配置, 无法导入")
 
         # 网页端手工上传的模板也可能携带账号数据；这些内容不参与导入。
-        data = {key: value for key, value in data.items() if key not in _LOCAL_FIELDS}
+        data = {
+            key: value
+            for key, value in data.items()
+            if key not in {"SubConfigsInfo", "UserData", "Notify_CustomWebhooks", "ui"}
+        }
         config = GeneralConfig.model_validate(GeneralConfig.normalize_payload(data))
         # 只更新 MAS 面板字段，不覆盖原生文件或账号 ConfigFile，归档池保持原职责。
         await self._scripts.update_script(UUID(script_id), config)
@@ -89,8 +82,9 @@ class GeneralShareService:
         """从独立导出整理分享内容，不修改原配置；风险项交由用户确认。"""
         script = self._get_script(script_id)
         config = script.model_dump(context={"audience": "persist"})
-        for key in _LOCAL_FIELDS:
-            config.pop(key, None)
+        config.pop("UserData", None)
+        config.pop("Notify_CustomWebhooks", None)
+        config.pop("ui", None)
         config = remove_privacy_info(config, config_name)
         return config, scan_privacy_risks(config)
 

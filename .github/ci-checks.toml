@@ -299,7 +299,7 @@ globs = [
   "scripts/sdk_version.py",
   ".github/workflows/check-sdk.yml",
 ]
-forbid = "普通 PR 改动 SDK 版本必须打 sdk-change 标签，且不得绕过版本契约检查。"
+forbid = "SDK 修订须声明 sdk-change，恢复上一开发修订须声明 sdk-rollback 并还原契约。"
 fix = "确认 plugins/auto_mas_core 版本与 PR 标签一致，或运行 python scripts/sdk_version.py check-pr --base origin/dev --head HEAD 复核。"
 
 [[checks]]

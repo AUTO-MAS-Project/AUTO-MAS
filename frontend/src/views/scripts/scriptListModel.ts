@@ -86,13 +86,9 @@ export function toScriptListUser(
       provided?.hasAccountField !== false && Object.prototype.hasOwnProperty.call(info, 'id'),
     namespace: provided?.i18nNamespace,
     hints,
-    // 通用账号的 info.enabled 只用于展示，写回仍使用持久化字段。
-    statusBinding:
-      index.type === 'GeneralUserConfig'
-        ? { group: 'Info', field: 'Status' }
-        : Object.prototype.hasOwnProperty.call(info, 'enabled')
-          ? { group: 'info', field: 'enabled' }
-          : undefined,
+    statusBinding: Object.prototype.hasOwnProperty.call(info, 'enabled')
+      ? { group: 'info', field: 'enabled' }
+      : undefined,
     info: {
       name,
       enabled: (info.enabled ?? true) as boolean,

@@ -118,7 +118,7 @@ async def test_main_confirmation_expires_when_plan_changes(
     monkeypatch.setattr("app.core.TaskManager", manager)
     start = AsyncMock()
     monkeypatch.setattr(manager, "start", start)
-    u1, u2 = scripts[sid].users.keys()
+    u1, u2 = scripts[sid].UserData.keys()
     qid = queues.add(QueueConfig)
     await queues.commit()
     items = queues[qid].QueueItem
@@ -310,7 +310,7 @@ async def test_l1_rejects_account_swap_after_launch_preflight_before_allocating_
 
     manager, scripts, queues, sid = scheduler
     monkeypatch.setattr("app.core.TaskManager", manager)
-    u1, u2 = scripts[sid].users.keys()
+    u1, u2 = scripts[sid].UserData.keys()
     qid = queues.add(QueueConfig)
     await queues.commit()
     items = queues[qid].QueueItem
@@ -373,7 +373,7 @@ async def test_main_confirmation_expires_when_same_account_is_enabled(
             AsyncMock(return_value="unsupported_config"),
         )
     else:
-        users = scripts[sid].users
+        users = scripts[sid].UserData
         account = next(users.keys())
         users[account].Info.Status = False
         await users[account].commit()
