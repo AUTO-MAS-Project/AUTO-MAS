@@ -117,6 +117,10 @@ def check_target(
         to_pep440,
     )
 
+    # 回退只改变宿主当前使用的契约。已写回过的修订仍占号，即使扫描指针已越过回退提交。
+    receipts = development_receipts(root, base, limit=1)
+    if receipts:
+        current = max(current, receipts[0][1], key=lambda version: version.order_key)
     candidate = next_revision(current, target)
     latest = latest_version(reachable_tags(base, root))
     existing = set(all_tags(root))
@@ -198,6 +202,78 @@ def git(root: Path, *args: str, input: str | None = None, env=None) -> str:
     ).strip()
 
 
+def development_receipts(
+    root: Path, ref: str, *, limit: int | None = None
+) -> list[tuple[str, SdkVersion]]:
+    """只认第一父链的 SDK 机器人回执，普通 PR 中声明的版本不占号。"""
+    commits = git(
+        root,
+        "log",
+        "--first-parent",
+        "--committer=auto-mas-sdk-bot\\[bot\\]@users.noreply.github.com",
+        "--grep=^SDK-Version-Checkpoint:",
+        "--format=%H",
+        *([f"--max-count={limit}"] if limit else []),
+        ref,
+    )
+    result = []
+    for commit in commits.splitlines():
+        subject, *body = git(root, "show", "-s", "--format=%B", commit).splitlines()
+        if not subject.startswith("ci(sdk): assign "):
+            raise ValueError(f"{commit} 的 SDK 回写标题无效")
+        version = parse_version(subject.removeprefix("ci(sdk): assign "))
+        if (
+            version.dev is None
+            or f"SDK-Version-Checkpoint: {version.value}" not in body
+        ):
+            raise ValueError(f"{commit} 的 SDK 回执与开发版本不符")
+        result.append((commit, version))
+    return result
+
+
+def check_rollback(root: Path, *, base: str, head: str) -> None:
+    """只允许撤回最近一次单 PR 开发修订，不重建、移动或删除 SDK 标签。"""
+    receipts = development_receipts(root, base, limit=2)
+    if len(receipts) != 2:
+        raise ValueError("SDK 回退需要两笔相邻的开发修订回执")
+    (latest, current), (_, previous) = receipts
+    if (
+        current.prefix != previous.prefix
+        or not previous.dev
+        or current.dev != previous.dev + 1
+        or read_core_version(root, ref=base) != current
+        or read_core_version(root, ref=head) != previous
+    ):
+        raise ValueError("只能回退到同一前缀的上一个开发修订")
+    for receipt, version in receipts:
+        tag = f"sdk/v{version.value}"
+        if (
+            git(root, "tag", "--points-at", receipt, "--list", tag) != tag
+            or read_core_version(root, ref=receipt) != version
+        ):
+            raise ValueError(f"SDK 回执与历史标签不符或缺少标签：{tag}")
+
+    # 批量分配或写回时已夹入其他提交，无法用父提交精确定位旧契约，拒绝猜测。
+    source = git(root, "rev-parse", f"{latest}^")
+    message = git(root, "show", "-s", "--format=%B", latest)
+    entries = re.findall(r"^SDK-Allocation: (.*)$", message, re.MULTILINE)
+    if len(entries) != 1 or not re.fullmatch(
+        rf"#\d+ {source} {re.escape(current.value)}", entries[0]
+    ):
+        raise ValueError("SDK 回退只支持单笔分配且回执紧随对应 PR")
+    surfaces = (
+        "plugins/auto_mas_core",
+        "app/plugin/base",
+        "frontend/src/host",
+        "docs/plugin/panel-sdk.d.ts",
+    )
+    if git(root, "diff", "--name-only", latest, base, "--", *surfaces):
+        raise ValueError("SDK 分配后契约目录又有改动，不能直接回退")
+    if git(root, "diff", "--name-only", f"{source}^", head, "--", *surfaces):
+        raise ValueError("必须完整恢复分配前的 SDK 与面板契约，不能只改版本号")
+    print(f"SDK 回退校验通过：{current.value} → {previous.value}，保留历史分配记录")
+
+
 def check_pr(
     root: Path,
     *,
@@ -205,7 +281,19 @@ def check_pr(
     head: str,
     sdk_change: bool,
     kind: str,
+    sdk_rollback: bool = False,
 ) -> None:
+    if sdk_rollback:
+        if (
+            sdk_change
+            or kind != "normal"
+            or base not in ("origin/dev", "refs/remotes/origin/dev")
+        ):
+            raise ValueError(
+                "sdk-rollback 仅用于合入 dev 的普通 PR，不能与 sdk-change 或 release 同用"
+            )
+        check_rollback(root, base=base, head=head)
+        return
     if sdk_change and (kind != "normal" or not base.endswith("/dev")):
         raise ValueError("sdk-change 仅用于合入 dev 的普通 PR，不能与 release 同用")
     if kind == "release":
@@ -302,6 +390,7 @@ def check_queue(root: Path, *, base: str, head: str, head_ref: str, repo: str) -
         base=base,
         head=head,
         sdk_change="sdk-change" in labels,
+        sdk_rollback="sdk-rollback" in labels,
         kind=kind,
     )
 
@@ -387,7 +476,13 @@ def pending_allocations(
         pr = merged_pull_request(repo, commit)
         if pr is not None:
             labels = {label["name"] for label in pr["labels"]}
-            if "release" in labels or pr["title"].startswith("Release v"):
+            release = "release" in labels or pr["title"].startswith("Release v")
+            if "sdk-rollback" in labels:
+                if pending or release or "sdk-change" in labels:
+                    raise ValueError("SDK 回退不能与待分配修订、新修订或发行混用")
+                check_rollback(root, base=f"{commit}^", head=commit)
+                current = read_core_version(root, ref=commit)
+            elif release:
                 if pending:
                     details = "\n".join(
                         f"- #{number} `{sha}`" for number, sha in pending
@@ -518,6 +613,7 @@ def main() -> int:
     check.add_argument("--base", required=True)
     check.add_argument("--head", default="HEAD")
     check.add_argument("--sdk-change", action="store_true")
+    check.add_argument("--sdk-rollback", action="store_true")
     check.add_argument(
         "--kind", choices=["normal", "release", "sync"], default="normal"
     )
@@ -551,6 +647,7 @@ def main() -> int:
             base=args.base,
             head=args.head,
             sdk_change=args.sdk_change,
+            sdk_rollback=args.sdk_rollback,
             kind=args.kind,
         )
     return 0
