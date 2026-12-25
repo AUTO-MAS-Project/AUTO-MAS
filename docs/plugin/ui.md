@@ -2,19 +2,22 @@
 
 AUTO-MAS 插件前端采用**宿主原生 Vue 3 模块挂载**（无 `iframe`、无 `MessageChannel` 沙箱）。托管、首次设置、账号、计划、独立子页与插件设置统一由宿主外壳（[ConfigEditor.vue](../../frontend/src/modules/scripts/configEditor/ConfigEditor.vue)）承载，主仓库不存放任何专项静态前端页面。
 
-> 相关规范见 [frontend-architecture.md](frontend-architecture.md)。
+> 相关规范见 [frontend-architecture.md](frontend-architecture.md)（不确定改动属于宿主还是插件时，直接查其中 [§3.0 改哪边？先查这张表](frontend-architecture.md#30-改哪边先查这张表)）。
 > 核心原则：宿主产生页面，专项写出页面。配置只走 `panel`，保存只走 `useSaveQueue`。专项页面可以有自有部分，但不能自建外壳、写队列或自己请求配置。
 
 ---
 
-## 1. 架构分层：宿主外壳 + `@auto-mas/host` + 插件整页
+## 1. 架构分层：宿主外壳 + `@auto-mas/host` + 插件页面
 
-一个插件的任意编辑页（托管 / 账号 / 计划 / 独立子页）只需二选一：
+一个插件的任意编辑页（托管 / 账号 / 计划 / 独立子页）按复杂度选一种即可：
 
 1. **纯声明式（零前端代码）**
    - 插件不提供对应页面脚本时，宿主自动用 `DeclarativeForm` 渲染整个配置 Schema。
    - 当插件页面加载失败或渲染抛出异常时，宿主同样自动整页降级为 `DeclarativeForm`，保障配置始终可编辑。
-2. **原生 Vue 整页组合（推荐用于有定制交互的专项）**
+2. **蓝图拼装（`components` + `blueprint`，推荐用于混合宿主块与专项块的页面）**
+   - 插件在 `ui/manifest.json` 中省略 `entry`，把自有块/控件按 `<plugin_name>:<name>` 登记到 `components`，再在 `blueprint` 数组里和宿主预设块（如 `declarative-group`、`game-binding`、`notify`、`webhooks`、`config-restore`）一起按顺序编排。
+   - 宿主为每次挂载创建隔离的子注册表并逐节点渲染，不区分组件来自宿主还是插件；蓝图只放静态结构（`use` / `key` / `group` / `field` / `showWhen` / `span` / `props`），不放表达式或事件逻辑。
+3. **原生 Vue 整页组合（用于高度定制的完整页面或独立子页）**
    - 插件 Python 配置模型**不再声明 `ui_blocks`**，只描述纯数据结构与业务校验。
    - 插件在 `ui/manifest.json` 登记 `panelApi: 2` 页面（输出 `.js` + `.css`，不含 `.html`）。
    - 宿主负责外框壳（路由、顶栏返回 / 文档、大图标标题、配置锁、保存队列、离页守卫、账号底部 `WebhookManager` 与页面末尾配置恢复分组）；插件导出标准 Vue 3 整页组件，像写普通页面一样自由组合宿主 `@auto-mas/blocks`、`@auto-mas/ui` 与自有业务组件。
