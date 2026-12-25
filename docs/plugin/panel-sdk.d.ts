@@ -649,9 +649,7 @@ declare module '@auto-mas/blocks' {
 }
 
 /**
- * createCustomControl 等可选接口的类型。
- * 这不是与 @auto-mas/ui、@auto-mas/blocks 并列的第三层零件，也不是地基。
- * 插件常规页面不要依赖本模块作为分层基础。
+ * createCustomControl、组件池与蓝图等可选接口的类型。
  */
 declare module '@auto-mas/controls' {
   import type { Component, InjectionKey } from 'vue'

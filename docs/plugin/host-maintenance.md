@@ -45,7 +45,7 @@ L2 选择执行器时交接 L3/L4 运行树，负责运行状态、日志与结�
 | 宿主标准业务块（`@auto-mas/blocks`） | `frontend/src/plugin-host/blocks/`（`BasicInfoBlock`、`ConfigSourceBlock`、`GameBindingBlock`、`ScriptHooksBlock`、`NotifyBlock`、`WebhooksBlock`、`DeclarativeGroup`） |
 | 通用编辑器外壳 | `frontend/src/modules/scripts/configEditor/{ConfigEditor.vue,useDeclarativeConfigEditor.ts,PluginUserAdd.vue}`（`ConfigBlockList.vue` 为未迁整页的存量面板兼容入口） |
 | 插件中心 | `frontend/src/modules/plugin-center/{PluginsView.vue,PluginSettingsPage.vue,installed/,market/,updates/,settings/,components/}` |
-| 声明式引擎 | `frontend/src/plugin-plugin-host/declarative/{DeclarativeForm,DeclarativeField,DeclarativeControl,DeclarativeOrderedSelect,DeclarativeTable}.vue`、`declarativeI18n.ts`、`useDeclarativeOptions.ts`、`useDeclarativeActions.ts` |
+| 声明式引擎 | `frontend/src/plugin-host/declarative/{DeclarativeForm,DeclarativeField,DeclarativeControl,DeclarativeOrderedSelect,DeclarativeTable}.vue`、`declarativeI18n.ts`、`useDeclarativeOptions.ts`、`useDeclarativeActions.ts` |
 | 路由解析与独立子页 | `frontend/src/modules/scripts/scriptEditorRoutes.ts::{resolveScriptPanelRoute,genericEditorRoutes,pluginEditorRedirects}`（含 `GenericScriptSubPage` 与 `GenericUserSubPage`） |
 | 外置专项元数据 | `frontend/src/platform/plugins/usePluginScriptTypes.ts` 读取注册表，`frontend/src/platform/plugins/pluginScriptTypes.ts` 使用 `frontend.bindings[].scriptType` / `planType`、`providedScript` 和 `iconPng`（包内 `auto_mas_icon.png`）。Web 面板要求 `panelApi === 2`。 |
 | 计划类型接入 | `frontend/src/modules/plan/planTypeRegistry.ts::{getPlanTypeOption,getAvailablePlanTypes}`、`frontend/src/modules/plan/components/PlanEditorBody.vue` |

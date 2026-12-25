@@ -3,14 +3,13 @@
 > 状态：**现行规范**
 > 配套唯一规范：[frontend-architecture.md](frontend-architecture.md)。与架构文冲突时以架构文为准。
 > **类型签名唯一真源**：[panel-sdk.d.ts](panel-sdk.d.ts)（运行时导出集合与之一致，由 `frontend/scripts/check-boundaries.mjs` 在 `yarn typecheck` 时自动校验）。本文只记录语义规则、约束与非显式不变量，不再重复维护完整 props 镜像表。
-> `createCustomControl` 是可选接口，见 §4；不与 ui/blocks 并列成第三层，也不作为地基。
+> `createCustomControl` 是可选接口，见 §4。
 
 ---
 
 ## 0. 为什么需要这份文档
 
-宿主既然"不关心组件来自谁"，就必须让下游能被"认出来"。
-认出来的方式不是名字，是**契约**：`props` 名、事件名、双向绑定的键名。
+宿主按 `props` 名、事件名和双向绑定键名识别组件，不按组件来源或名字判断。
 
 ---
 
@@ -72,35 +71,33 @@
 
 ---
 
-## 4. `createCustomControl`（可选接口，不是第三层，不是地基）
+## 4. `createCustomControl`（可选接口）
 
 ### 4.1 `createCustomControl(spec)`
 
 `frontend/src/plugin-host/pluginControls.ts`。
 
-传入：「name」（须匹配 `/^[a-z0-9][a-z0-9_-]{1,63}$/`）· `component: Component` · `valueType`（string / number / boolean / array / object / any）· 可选 `validateValue`。
+传入：`name`（须匹配 `/^[a-z0-9][a-z0-9_-]{1,63}$/`）· `component: Component` · `valueType`（`string` / `number` / `boolean` / `array` / `object` / `any`）· 可选 `validateValue`。
 
 返回的包装组件 props：**`panel`（必填）· `group`（必填）· `field`（必填）· `disabled` · `controlProps`**。
 内部组件收到的 props：`modelValue` · `disabled` · `getPopupContainer` · `listHeight`；事件：`update:modelValue`（→ draft）· `commit`（→ commit）。
 
-### 4.2 包装器接管什么 / 不接管什么
+### 4.2 包装器接管范围
 
 | 接管 | 不接管 |
 | :--- | :--- |
-| `modelValue` 双向绑定 | **布局**：`.declarative-field-grid` 决定 2 列 / `wide` 跨列 / `@container 640px` 降单列 |
-| `commit` 时机（:367-373） | **标签**：`DeclarativeField.vue:110` 的 `FieldLabelWithHint`，词条按「组名.字段名.label」查 |
-| 值类型契约（`spec.valueType`，:248-255） | **校验提示渲染**（`DeclarativeField.vue:149-151`） |
-| 自定义校验（:256-263） | — |
-| **只能写当前已声明字段**（:191-200，未声明抛 `UI_CONTROL_UNDECLARED_FIELD`） | — |
-| 强制合并 editable=false / masked / locked / busy 到 `disabled`（:213-223） | — |
+| `modelValue` 双向绑定 | 布局（24 格栅格、`@container 640px` 降单列） |
+| `commit` 时机 | 字段标签（`DeclarativeField.vue` 的 `FieldLabelWithHint`，词条按 `组名.字段名.label` 查） |
+| 值类型契约（`spec.valueType`） | 校验提示渲染（`DeclarativeField.vue`） |
+| 自定义校验 | — |
+| 只能写当前已声明字段（未声明抛 `UI_CONTROL_UNDECLARED_FIELD`） | — |
+| 强制合并 `editable=false` / `masked` / `locked` / `busy` 到 `disabled` | — |
 
-**自由度在"怎么画这个格子"，不在"画在哪、叫什么、什么时候存"。**
+包装器只负责组件本身的渲染和写入校验；位置、标签、报错展示和保存时机仍由宿主负责。
 
 ### 4.3 错误码全集
 
 `UI_CONTROL_INVALID_NAME` · `UI_CONTROL_INVALID_COMPONENT` · `UI_CONTROL_INVALID_VALUE_TYPE` · `UI_CONTROL_INVALID_VALIDATOR` · `UI_CONTROL_MISSING_PANEL` · `UI_CONTROL_MISSING_TARGET` · `UI_CONTROL_UNDECLARED_FIELD` · `UI_CONTROL_FIELD_READ_ONLY` · `UI_CONTROL_VALUE_TYPE_MISMATCH` · `UI_CONTROL_VALIDATION_FAILED`
-
-> 定位：声明式表单要嵌专项控件时的可选接口，不与 `@auto-mas/ui`、`@auto-mas/blocks` 并列成第三层。
 
 ### 4.4 统一拼装与现状说明
 

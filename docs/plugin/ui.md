@@ -158,7 +158,7 @@ Checkpoint 编辑页的 `draft` 同步更新宿主草稿，不等待持久化队
 | `src/shared/ui/` | 宿主与插件共享视觉与表单原语（`@auto-mas/ui`） | 纯展示/受控控件，禁止反向 import `modules/` 或 `app/` |
 | `src/plugin-host/blocks/` | 宿主标准业务块（`@auto-mas/blocks`），每个组件只接收 `:panel="panel"` | 仅依赖 `shared/ui/`、`plugin-host/declarative/` 与 `host/`，内部实现放在 `internal/`，不进入公共导出表 |
 | `src/app/layout/` | 标题栏、总布局、关闭与更新弹层等窗口壳 | 仅供宿主使用 |
-| `src/plugin-plugin-host/declarative/` | 通用声明式表单与表格引擎 | 纯通用，禁止任何专项名称或业务特判 |
+| `src/plugin-host/declarative/` | 通用声明式表单与表格引擎 | 纯通用，禁止任何专项名称或业务特判 |
 | `src/modules/scripts/configEditor/` | 通用配置编辑器外壳与状态编排（托管 / 账号 / 计划 / 独立子页） | 组合 `host/`、`shared/ui/`、`plugin-host/declarative/` |
 | `src/modules/plugin-center/` | 插件中心管理页（`installed/`、`market/`、`updates/`、`settings/`、`components/`） | 独立业务视图 |
 
