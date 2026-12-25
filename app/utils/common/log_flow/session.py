@@ -6,7 +6,7 @@ import asyncio
 import os
 import subprocess
 import sys
-from collections.abc import Callable, Iterator
+from collections.abc import Awaitable, Callable, Iterator
 from contextlib import contextmanager, suppress
 from pathlib import Path
 from typing import ClassVar
@@ -100,10 +100,40 @@ class _SessionReporter:
         return self._enqueue(record)
 
 
+class EnvironmentReader:
+    """退出未确认时由宿主保留复查入口，不能按执行协程的生命周期释放。"""
+
+    def __init__(self) -> None:
+        self._retry: Callable[[], Awaitable[None]] | None = None
+        self._lock = asyncio.Lock()
+        self._released = False
+
+    def defer(self, retry: Callable[[], Awaitable[None]]) -> None:
+        self._retry = retry
+        LogFlowSession._pending_readers.add(self)
+
+    def release(self) -> None:
+        if not self._released:
+            self._released = True
+            LogFlowSession._pending_readers.discard(self)
+            LogFlowSession._shared_environment_readers -= 1
+
+    async def retry(self) -> None:
+        async with self._lock:
+            if self._released or self._retry is None:
+                return
+            try:
+                await self._retry()
+            except Exception:
+                return
+            self.release()
+
+
 class LogFlowSession:
     """每个进程服务一次会话，宿主上报走有界待发队列。"""
 
     _unconfirmed_workers: ClassVar[set[LogFlowSession]] = set()
+    _pending_readers: ClassVar[set[EnvironmentReader]] = set()
     _shared_environment_readers: ClassVar[int] = 0
     _shared_environment_write_depth: ClassVar[int] = 0
 
@@ -120,7 +150,7 @@ class LogFlowSession:
     ) -> None:
         self._process = process
         self._job = job
-        self._reads_shared_environment = False
+        self._reader: EnvironmentReader | None = None
         self._accept_push = accept_push
         self._accept_mas = accept_mas
         self._outbox: asyncio.Queue[bytes | None] | None = (
@@ -154,7 +184,12 @@ class LogFlowSession:
         observation: NodeObservation | None = None,
     ) -> LogFlowSession:
         """启动子进程；只有规则编译完并记录文件偏移后才返回。"""
-        payload = config.model_dump_json().encode("utf-8") + b"\n"
+        payload = (
+            config.model_dump_json(
+                exclude={"import_plan"} if config.import_plan is None else None
+            ).encode("utf-8")
+            + b"\n"
+        )
         if len(payload) > MAX_FRAME_BYTES:
             raise SessionOpenError("采集会话配置超过启动消息容量")
         creation_flags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
@@ -168,15 +203,21 @@ class LogFlowSession:
                 else (str(_SOURCE_ROOT),)
             ),
         }
-        reads_shared_environment = config.plugin_package is not None
-        if reads_shared_environment:
-            if cls._shared_environment_write_depth:
-                raise SessionOpenError("插件环境正在变更，暂时无法启动日志分析")
-            cls._shared_environment_readers += 1
+        reader = (
+            cls.acquire_environment_reader()
+            if config.import_plan is not None or config.plugin_package is not None
+            else None
+        )
         session: LogFlowSession | None = None
         job: TaskProcessJob | None = None
         try:
-            job = process_platform.platform_process.create_task_job(kill_on_close=True)
+            try:
+                job = process_platform.platform_process.create_task_job(
+                    kill_on_close=True
+                )
+            except Exception as exc:
+                # Windows 的 pywintypes.error 不继承 OSError。
+                raise SessionOpenError("无法创建日志采集进程组") from exc
             if job is not None:
                 creation_flags |= job.creation_flags
             async with asyncio.timeout(timeout):
@@ -203,10 +244,14 @@ class LogFlowSession:
                     if observation is not None
                     else NodeObservation(),
                 )
-                session._reads_shared_environment = reads_shared_environment
+                session._reader = reader
                 if job is not None:
                     # 先加入 Job 再恢复；Windows venv 启动器派生的解释器也由 Job 持有。
-                    job.assign(process.pid, suspended=True, breakaway=False)
+                    try:
+                        job.assign(process.pid, suspended=True, breakaway=False)
+                    except Exception as exc:
+                        # 交由下方启动失败路径回收尚未恢复的进程。
+                        raise OSError("无法加入日志采集进程组") from exc
                 assert process.stdin is not None
                 process.stdin.write(payload)
                 await process.stdin.drain()
@@ -227,8 +272,8 @@ class LogFlowSession:
             raise
         finally:
             if session is None:
-                if reads_shared_environment:
-                    cls._shared_environment_readers -= 1
+                if reader is not None:
+                    reader.release()
                 if job is not None:
                     job.close()
         if session._outbox is not None:
@@ -387,7 +432,14 @@ class LogFlowSession:
     @classmethod
     def has_unconfirmed_workers(cls) -> bool:
         """退出待确认的 worker 仍可能读取共享插件环境。"""
-        return bool(cls._unconfirmed_workers)
+        return bool(cls._unconfirmed_workers or cls._pending_readers)
+
+    @classmethod
+    def acquire_environment_reader(cls) -> EnvironmentReader:
+        if cls._shared_environment_write_depth:
+            raise SessionOpenError("插件环境正在变更，暂时无法启动日志分析")
+        cls._shared_environment_readers += 1
+        return EnvironmentReader()
 
     @classmethod
     @contextmanager
@@ -407,10 +459,11 @@ class LogFlowSession:
     async def retry_unconfirmed_workers(cls) -> None:
         """环境变更前并行复查一次，保留仍无法确认的进程。"""
         await asyncio.gather(
+            *(reader.retry() for reader in tuple(cls._pending_readers)),
             *(
                 session._stop_worker(retry=True)
                 for session in tuple(cls._unconfirmed_workers)
-            )
+            ),
         )
 
     async def _stop_worker(self, *, retry: bool = False) -> bool:
@@ -453,9 +506,9 @@ class LogFlowSession:
         return True
 
     def _release_job(self) -> None:
-        if self._reads_shared_environment:
-            self._reads_shared_environment = False
-            type(self)._shared_environment_readers -= 1
+        if self._reader is not None:
+            self._reader.release()
+            self._reader = None
         if self._job is not None:
             job, self._job = self._job, None
             try:

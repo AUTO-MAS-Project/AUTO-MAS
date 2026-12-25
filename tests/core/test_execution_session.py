@@ -692,7 +692,9 @@ for name in ("MainTimer", "TaskManager", "ChangeGate", "Power"):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("stage", ["script", "user", "derived", "host_derived"])
+@pytest.mark.parametrize(
+    "stage", ["script", "user", "derived", "host_derived", "logflow"]
+)
 async def test_real_l3_replays_validation_and_derived_result(
     scheduler, tmp_path, monkeypatch, stage
 ):
@@ -778,6 +780,9 @@ class SyntheticWorker(AutoProxyWorker):
         return None
 
     async def main_logic(self) -> None:
+        if (Path(self.expander.script_config.Info.RootPath) / "logflow").exists():
+            from tests.support.log_flow_functions import exercise_remote_analysis
+            await exercise_remote_analysis(self)
         result = self.user_config.result
         assert result.host_multiplier == 0
         result.checkpoint = 7
@@ -843,8 +848,11 @@ class PLUGIN(ScriptAdapterPlugin):
     adapter_module = importlib.import_module(module_name)
     PLUGIN = adapter_module.PLUGIN
 
+    from app.utils.common.log_flow.session import LogFlowSession
+
     class LocalWorker(Child):
         async def spawn_worker(self, session, *, worker_spec):
+            assert LogFlowSession.has_shared_environment_readers()
             env = os.environ.copy()
             root = worker_spec.source_root
             env["PYTHONPATH"] = os.pathsep.join(
@@ -892,7 +900,27 @@ class PLUGIN(ScriptAdapterPlugin):
         monkeypatch.setattr(Plugin, "check_prefetch", decl.prefetch_check)
         (tmp_path / "work").mkdir()
         (tmp_path / "game").mkdir()
-        if stage in {"derived", "host_derived"}:
+        if stage == "logflow":
+            from app.execution_session import remote_runner
+
+            (tmp_path / "game" / "logflow").touch()
+            roots = []
+            for name in ("remote_flow_a", "remote_flow_b"):
+                root = tmp_path / name / "src"
+                package = root / name
+                package.mkdir(parents=True)
+                (package / "__init__.py").write_text(
+                    "from tests.support.log_flow_functions import *\n"
+                    "def extract(text, args): return 'remote:' + text\n",
+                    encoding="utf-8",
+                )
+                roots.append({"name": name, "import_root": str(root)})
+            monkeypatch.setattr(
+                remote_runner,
+                "collect_worker_local_plugins",
+                lambda *args, **kwargs: roots,
+            )
+        if stage in {"derived", "host_derived", "logflow"}:
             # 存在性检查的占位文件，测试不会启动它。
             (tmp_path / "game" / "synthetic_app.exe").touch()
         payload = (
@@ -961,7 +989,13 @@ class PLUGIN(ScriptAdapterPlugin):
         if stage != "script":
             assert not entry.users[account].is_locked
             assert not entry.users[disabled].is_locked
-        if stage == "derived":
+        assert not LogFlowSession.has_shared_environment_readers()
+        if stage == "logflow":
+            analysis = script.users[uid].log_analysis
+            assert script.status == "完成", script.current.log
+            assert analysis.close_reason == "complete"
+            assert [node.text for node in analysis.nodes] == ["remote:done"]
+        elif stage == "derived":
             assert script.status == script.users[uid].status == "完成"
             persisted = entry.users[account].result
             assert (persisted.checkpoint, persisted.derived_result) == (7, 21)
@@ -1588,6 +1622,56 @@ async def test_worker_identity_psutil_error_cleans_up(
     writer.close.assert_called_once()
     process.wait.assert_awaited_once()
     release.assert_awaited_once_with("script")
+
+
+@pytest.mark.asyncio
+async def test_remote_environment_reader_survives_unconfirmed_exit(
+    tmp_path, monkeypatch
+):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock, Mock
+
+    from app.execution_session import WorkerLaunchSpec, remote_runner
+    from app.models.task import TaskItem
+    from app.utils.common.log_flow.session import LogFlowSession
+
+    root = TaskItem.build()
+    await root.activate()
+    sid = root.scripts.add(
+        TaskScriptItem, payload={"info": {"execution_session": child}}
+    )
+    await root.scripts.commit()
+    entry = ScriptEntry.build()
+    await entry.activate()
+    runner = remote_runner.RemoteL3Runner(root.scripts[sid], entry)
+    session = ReadySession(child, 7, "test", 1)
+    process = SimpleNamespace(
+        session=session,
+        stdin=Mock(),
+        terminate=AsyncMock(),
+        wait=AsyncMock(side_effect=[TimeoutError(), TimeoutError(), TimeoutError(), 0]),
+    )
+    lease = SimpleNamespace(
+        session=session, spawn_worker=AsyncMock(return_value=process)
+    )
+    spec = WorkerLaunchSpec(tmp_path / "python", tmp_path, tmp_path, tmp_path, tmp_path)
+
+    async def drive(*args):
+        assert LogFlowSession.has_shared_environment_readers()
+
+    monkeypatch.setattr(runner, "drive", drive)
+    with LogFlowSession.block_new_shared_environment_readers():
+        with pytest.raises(SessionUnavailable, match="插件环境正在变更"):
+            await runner._run_worker(lease, "test_worker", spec, None)
+        lease.spawn_worker.assert_not_awaited()
+    with pytest.raises(TimeoutError):
+        await runner._run_worker(lease, "test_worker", spec, None)
+    assert LogFlowSession.has_unconfirmed_workers()
+    await LogFlowSession.retry_unconfirmed_workers()
+    assert LogFlowSession.has_shared_environment_readers()
+    await LogFlowSession.retry_unconfirmed_workers()
+    assert not LogFlowSession.has_unconfirmed_workers()
+    assert not LogFlowSession.has_shared_environment_readers()
 
 
 @pytest.mark.asyncio
@@ -2400,9 +2484,12 @@ def test_collect_worker_local_plugins_scopes_to_used_plugins_and_blocks_needs_re
     )
 
     # 无关插件即使处于待重载也不拦截，且不进入 local_plugins 或 import_roots。
+    installed = set()
     local_plugins = collect_worker_local_plugins(
-        ["script-plugin", "svc-plugin", "wheel-plugin", "core-plugin"]
+        ["script-plugin", "svc-plugin", "wheel-plugin", "core-plugin"],
+        installed=installed,
     )
+    assert installed == {"wheel_pkg"}
     assert local_plugins == [
         {"name": "script_pkg", "import_root": str(script_src.resolve())},
         {"name": "svc_pkg", "import_root": str(svc_src.resolve())},

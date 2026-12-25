@@ -134,6 +134,8 @@ def collect_worker_game_modules(
 def collect_worker_local_plugins(
     plugin_names: Iterable[str],
     import_names: Iterable[str] = (),
+    *,
+    installed: set[str] | None = None,
 ) -> list[Frame]:
     """核对并收集本次子执行器实际用到的本地源码插件入口。
 
@@ -165,6 +167,8 @@ def collect_worker_local_plugins(
                 f"插件 `{record.info.plugin_name}` 已变动但尚未重载，请先重载插件后再使用桌面分身"
             )
         if record.info.source != "local":
+            if installed is not None and import_name:
+                installed.add(import_name)
             continue
         if not import_name or record._project_dir is None:
             continue
@@ -854,7 +858,13 @@ class RemoteL3Runner:
         game: Frame | None,
     ) -> None:
         from app.core import Config
+        from app.core.background_tasks import wait_until_settled
+        from app.utils.common.log_flow.contracts import PluginSourceRoot
+        from app.utils.common.log_flow.runtime_env import capture_catalog
+        from app.utils.common.log_flow.session import LogFlowSession, SessionOpenError
 
+        config_snapshot = project_worker_script(self.entry)
+        plans = await self._referenced_plans(self.entry, config_snapshot)
         plugin_name, service_plugins = collect_service_plugins(self.entry)
         used_plugins = [
             name
@@ -862,7 +872,14 @@ class RemoteL3Runner:
             if name
         ]
         game_modules = collect_worker_game_modules(self.entry, self.script, game)
-        local_plugins = collect_worker_local_plugins(used_plugins, game_modules)
+        installed: set[str] = set()
+        local_plugins = collect_worker_local_plugins(
+            used_plugins, game_modules, installed=installed
+        )
+        catalog = capture_catalog(
+            tuple(PluginSourceRoot.model_validate(item) for item in local_plugins),
+            tuple(sorted(installed)),
+        )
         setting_snapshot = (
             sanitize_global_setting(Config.setting)
             if hasattr(Config, "setting")
@@ -873,12 +890,12 @@ class RemoteL3Runner:
             if hasattr(Config, "setting")
             else None
         )
-        config_snapshot = project_worker_script(self.entry)
         request: Frame = {
+            "plugin_imports": catalog.model_dump(mode="json") if catalog else None,
             "game": game,
             "global_statistics": report_view.global_statistics_enabled(Config.setting),
             "type": "run",
-            "plans": await self._referenced_plans(self.entry, config_snapshot),
+            "plans": plans,
             "module": module,
             "plugin_name": plugin_name,
             "service_plugins": service_plugins,
@@ -905,40 +922,52 @@ class RemoteL3Runner:
             "report_policy": report_view.task_policy(self.entry),
         }
         self._script_paths = runtime_paths(self.entry, request["config"])
-        process = await lease.spawn_worker(spec)
-        if process.session != lease.session:
-            process.stdin.close()
-            await process.terminate()
-            await process.wait()
-            raise SessionUnavailable("执行器登录代次不符")
+        # 从快照到取得读租约之间没有 await。远端可能随时再派生分析进程。
+        try:
+            reader = LogFlowSession.acquire_environment_reader()
+        except SessionOpenError as exc:
+            raise SessionUnavailable("插件环境正在变更，暂时无法启动执行器") from exc
+        try:
+            process = await lease.spawn_worker(spec)
+        except BaseException:
+            reader.release()
+            raise
+
+        async def close_worker() -> None:
+            try:
+                try:
+                    if process.stdin:
+                        process.stdin.close()
+                    async with asyncio.timeout(5):
+                        await process.wait()
+                except Exception:
+                    await self._force_stop_worker(process)
+            except BaseException:
+                reader.defer(lambda: RemoteL3Runner._force_stop_worker(process))
+                raise
+            else:
+                reader.release()
+
+        try:
+            if process.session != lease.session:
+                raise SessionUnavailable("执行器登录代次不符")
+            await self._drive_worker(process, request)
+        finally:
+            # 重复取消也要等到有界回收结束，或将读租约交给环境变更前的复查。
+            await wait_until_settled(asyncio.create_task(close_worker()))
+
+    async def _drive_worker(self, process: WorkerHandle, request: Frame) -> None:
         task = asyncio.create_task(self.drive(process, request))
         try:
-            try:
-                await asyncio.shield(task)
-            except asyncio.CancelledError:
-                self.stop.set()
-                async with asyncio.timeout(15):
-                    await task
-                raise
-        finally:
-            if process.stdin:
-                process.stdin.close()
-            try:
-                async with asyncio.timeout(5):
-                    await process.wait()
-            except TimeoutError:
-                await process.terminate()
-                await process.wait()
-            except asyncio.CancelledError:
-                cleanup = asyncio.create_task(self._force_stop_worker(process))
-                while not cleanup.done():
-                    try:
-                        await asyncio.shield(cleanup)
-                    except asyncio.CancelledError:
-                        pass
-                raise
+            await asyncio.shield(task)
+        except asyncio.CancelledError:
+            self.stop.set()
+            async with asyncio.timeout(15):
+                await task
+            raise
 
     @staticmethod
     async def _force_stop_worker(process: WorkerHandle) -> None:
-        await process.terminate()
-        await process.wait()
+        async with asyncio.timeout(5):
+            await process.terminate()
+            await process.wait()

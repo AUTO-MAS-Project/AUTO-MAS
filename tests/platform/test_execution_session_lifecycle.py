@@ -458,8 +458,10 @@ async def test_change_gate_waits_for_session_shutdown(monkeypatch):
 
 @windows
 @pytest.mark.asyncio
+@pytest.mark.parametrize("normal_exit", [False, True])
 async def test_worker_cancelled_wait_retains_job_and_terminates_descendants(
     monkeypatch,
+    normal_exit,
 ):
     monkeypatch.setattr(
         "app.execution_session.child_session.worker.PipeStream", lambda pipe: pipe
@@ -469,7 +471,7 @@ async def test_worker_cancelled_wait_retains_job_and_terminates_descendants(
     from app.execution_session.child_session.worker import Worker, supervised_workers
 
     exe = getattr(sys, "_base_executable", sys.executable)
-    code = "import sys,subprocess,time;input();p=subprocess.Popen([sys.executable,'-c','import time;time.sleep(20)']);print(p.pid,flush=True);time.sleep(20)"
+    code = "import sys,subprocess,time;input();p=subprocess.Popen([sys.executable,'-c','import time;time.sleep(20)']);print(p.pid,flush=True);input()"
     proc = await asyncio.create_subprocess_exec(exe, "-c", code, stdin=-1, stdout=-1)
     worker = None
     try:
@@ -480,9 +482,14 @@ async def test_worker_cancelled_wait_retains_job_and_terminates_descendants(
         assert {pid, proc.pid} <= supervised_workers(ready.session_id)
         with pytest.raises(TimeoutError):
             await asyncio.wait_for(worker.wait(), 0.02)
-        await worker.terminate()
-        assert await asyncio.wait_for(worker.wait(), 5) == 1
-        assert await worker.wait() == 1
+        if normal_exit:
+            proc.stdin.write(b"exit\n")
+            await proc.stdin.drain()
+        else:
+            await worker.terminate()
+        expected = 0 if normal_exit else 1
+        assert await asyncio.wait_for(worker.wait(), 5) == expected
+        assert await worker.wait() == expected
         assert not supervised_workers(ready.session_id)
         for _ in range(100):
             if not psutil.pid_exists(pid):
@@ -898,3 +905,73 @@ def test_inventory_checks_baseline_before_windows_shell_access(monkeypatch):
 
     monkeypatch.setattr(inventory, "_windows_shell", shell_check)
     assert inventory.unmanaged_processes(7, {12: 99}) == ("notepad.exe",)
+
+
+@windows
+@pytest.mark.asyncio
+async def test_spawn_local_worker_closes_job_on_delete_and_wait_failure(
+    tmp_path, monkeypatch
+):
+    from unittest.mock import AsyncMock, Mock
+
+    from app.execution_session import windows_session
+    from app.execution_session.child_session import worker as worker_mod
+    from app.execution_session.errors import SessionCleanupUnconfirmed
+    from app.execution_session.types import WorkerLaunchSpec
+
+    pipe = SimpleNamespace(Close=Mock())
+    job_handle = SimpleNamespace(Close=Mock())
+    proc_handle = SimpleNamespace(Close=Mock())
+    created: list[worker_mod.Worker] = []
+    real_close = worker_mod.Worker._close_handles
+
+    class FakeWorker:
+        def __init__(self, session, pid, handle_pipe, *, log=None):
+            self.session = session
+            self.pid = pid
+            self.job = job_handle
+            self.handle = proc_handle
+            self._closed = False
+            with worker_mod._workers_lock:
+                worker_mod._workers.add(self)
+            created.append(self)
+
+        terminate = AsyncMock()
+        wait = AsyncMock(side_effect=TimeoutError("still running"))
+
+        def _close_handles(self):
+            real_close(self)
+
+    folder = SimpleNamespace(DeleteTask=Mock(side_effect=RuntimeError("delete failed")))
+    monkeypatch.setattr(windows_session, "verify_local_login", lambda *a, **kw: None)
+    monkeypatch.setattr(
+        worker_mod, "create_executor_pipe", lambda *a, **kw: ("pipe", pipe)
+    )
+    monkeypatch.setattr(
+        worker_mod,
+        "run_executor",
+        lambda *a, **kw: (folder, "task-reg"),
+    )
+    monkeypatch.setattr(worker_mod, "_try_connect_pipe", lambda _: True)
+    monkeypatch.setattr(worker_mod, "client_pid", lambda *a, **kw: 4321)
+    monkeypatch.setattr(worker_mod, "Worker", FakeWorker)
+    monkeypatch.setattr(worker_mod.pythoncom, "CoInitialize", lambda: None)
+    monkeypatch.setattr(worker_mod.pythoncom, "CoUninitialize", lambda: None)
+
+    spec = WorkerLaunchSpec(
+        python=tmp_path / "python.exe",
+        source_root=tmp_path,
+        work_path=tmp_path,
+        data_path=tmp_path,
+        cwd=tmp_path,
+    )
+    with pytest.raises(
+        SessionCleanupUnconfirmed, match="local_worker_start_cleanup_unverified"
+    ):
+        await worker_mod.spawn(ready, spec, local_worker_sid="S-1-5-21-test")
+
+    assert len(created) == 1
+    assert created[0] not in worker_mod._workers
+    job_handle.Close.assert_called_once()
+    proc_handle.Close.assert_called_once()
+    pipe.Close.assert_called_once()
