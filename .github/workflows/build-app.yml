@@ -238,6 +238,7 @@ jobs:
 
       - name: 用随包 Runtime 验证预置 wheel 并写入发行锁
         env:
+          PYTHONUTF8: "1"
           VERSION_TAG: ${{ steps.generate_version_info.outputs.version_tag }}
         run: |
           uv sync --locked --no-dev
