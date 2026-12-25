@@ -10,9 +10,7 @@ import { useAppInitialization } from '@/composables/useAppInitialization'
 import { getInitializationDecision } from '@/utils/initializationDecision'
 import { startSkippedInitializationStartup } from '@/utils/skippedInitializationStartup'
 import {
-  buildScriptEditorRoutes,
   genericEditorRoutes,
-  hasBuiltinScriptEditor,
   pluginEditorRedirects,
   resolveScriptPanelRoute,
 } from './scriptEditorRoutes'
@@ -119,7 +117,6 @@ const routes: RouteRecordRaw[] = [
     component: () => import('../views/Scripts.vue'),
     meta: { title: '脚本管理' },
   },
-  ...buildScriptEditorRoutes(),
   ...genericEditorRoutes,
   ...pluginEditorRedirects,
   {
@@ -317,8 +314,6 @@ router.beforeEach(async to => {
   } catch (error) {
     logger.warn(`读取 ${type} 插件面板失败: ${String(error)}`)
   }
-  // 随宿主提供的编辑器可以直接打开；独立插件路由检查当前能力。
-  if (hasBuiltinScriptEditor(type)) return
   try {
     const types = await fetchScriptCapabilities()
     if (types.includes(type)) return

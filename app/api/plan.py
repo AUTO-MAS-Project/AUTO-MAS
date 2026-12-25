@@ -17,7 +17,6 @@
 from typing import (
     Dict,
     List,
-    Literal,
     Optional,
     cast,
 )
@@ -54,59 +53,24 @@ from app.utils import get_logger
 OkNtePlanConfig = ConfigPayload[_config_models.OkNtePlanConfig]
 OkNtePlanConfigInput = StrictConfigInput[_config_models.OkNtePlanConfig]
 
-UniversalPlanConfig = ConfigPayload[_config_models.UniversalPlanConfig]
-UniversalPlanConfigInput = StrictConfigInput[_config_models.UniversalPlanConfig]
-
 MaaEndPlanConfig = ConfigPayload[_config_models.MaaEndPlanConfig]
 MaaEndPlanConfigInput = StrictConfigInput[_config_models.MaaEndPlanConfig]
-
-PlanConfigType = str
 
 
 class PlanIndexItem(BaseModel):
     uid: str = Field(..., description="唯一标识符")
-    type: PlanConfigType = Field(
-        json_schema_extra={
-            "enum": [
-                *list(_config_models.PLAN_BOOK),
-                "MaaEndPlanConfig",
-                "OkNtePlanConfig",
-            ]
-        },
-        default=...,
-        description="配置类型",
-    )
+    type: str = Field(..., description="插件注册的计划配置类型")
 
 
-PlanCreateType = Literal[
-    "MaaEndPlan",
-    "UniversalPlan",
-    "OkNtePlan",
-    "OkwwPlan",
-]
-
-
-type PlanConfigData = (
-    SerializeAsAny[BaseModel] | MaaEndPlanConfig | UniversalPlanConfig | OkNtePlanConfig
-)
+type PlanConfigData = SerializeAsAny[BaseModel] | MaaEndPlanConfig | OkNtePlanConfig
 type PlanConfigDataInput = SkipValidation[
-    SerializeAsAny[BaseModel]
-    | MaaEndPlanConfigInput
-    | UniversalPlanConfigInput
-    | OkNtePlanConfigInput
+    SerializeAsAny[BaseModel] | MaaEndPlanConfigInput | OkNtePlanConfigInput
 ]
 
 
 class PlanCreateIn(BaseModel):
-    type: str = Field(
-        json_schema_extra={
-            "enum": [
-                *(item["create_type"] for item in _config_models.PLAN_BOOK.values()),
-                "MaaEndPlan",
-                "OkNtePlan",
-            ]
-        }
-    )
+    # 实际可用类型来自已启用插件，旧客户端的短名称由配置管理器兼容。
+    type: str = Field(..., description="插件注册的计划配置类型或兼容别名")
     scriptId: str | None = None
 
 
@@ -139,16 +103,6 @@ class PlanReorderIn(BaseModel):
     indexList: List[str] = Field(..., description="计划ID列表, 按新顺序排列")
 
 
-class UniversalPlanStateIn(BaseModel):
-    planId: str
-
-
-class UniversalPlanStateOut(OutBase):
-    configuredDays: list[str] = Field(
-        default_factory=list, description="已保存完整配置的日期分组"
-    )
-
-
 router = APIRouter(prefix="/api/plan", tags=["计划管理"])
 logger = get_logger("计划管理 API")
 
@@ -168,7 +122,7 @@ async def add_plan(plan: PlanCreateIn = Body(...)) -> PlanCreateOut:
         data = cast(PlanConfigData, config_contract(type(config))(**document))
     except Exception as e:
         logger.opt(exception=True).warning(f"add_plan失败: {type(e).__name__}: {e}")
-        plan_contract = ConfigPayload[_config_models.UniversalPlanConfig]
+        plan_contract = ConfigPayload[_config_models.PlanEntry]
         return PlanCreateOut(
             code=500,
             status="error",
@@ -295,20 +249,3 @@ async def reorder_plan(plan: PlanReorderIn = Body(...)) -> OutBase:
             code=500, status="error", message=f"{type(e).__name__}: {str(e)}"
         )
     return OutBase()
-
-
-@router.post(
-    "/universal-state",
-    tags=["Get"],
-    summary="查询通用脚本计划表已配置的日期",
-    response_model=UniversalPlanStateOut,
-)
-async def get_universal_plan_state(
-    plan: UniversalPlanStateIn = Body(...),
-) -> UniversalPlanStateOut:
-    try:
-        return UniversalPlanStateOut(
-            configuredDays=Config.get_universal_plan_days(plan.planId)
-        )
-    except (KeyError, ValueError, TypeError) as error:
-        return UniversalPlanStateOut(code=400, status="error", message=str(error))

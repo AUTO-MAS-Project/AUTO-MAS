@@ -10,8 +10,10 @@ from uuid import uuid4
 import pytest
 
 from app.core.config.upgrade import (
+    _prepare_active_documents,
     backup_legacy_adapter_users,
     backup_legacy_baah,
+    backup_legacy_general_documents,
     backup_legacy_maafw_documents,
     backup_legacy_zzzod_users,
     legacy_tool_settings,
@@ -156,6 +158,8 @@ def test_account_webhook_upgrade_only_removes_empty_shadow(tmp_path, kind):
 @pytest.mark.parametrize(
     ("config_type", "name", "package"),
     [
+        ("GeneralConfig", "general_adapter", "auto-mas-general-adapter"),
+        ("UniversalPlanConfig", "general_adapter", "auto-mas-general-adapter"),
         ("WhimboxConfig", "whimbox_adapter", "auto-mas-whimbox-adapter"),
         ("BetterGIConfig", "bettergi_adapter", "auto-mas-bettergi-adapter"),
         ("SrcConfig", "src_adapter", "auto-mas-src-adapter"),
@@ -187,6 +191,71 @@ def test_upgrade_detects_only_collection_types(tmp_path, config_type, name, pack
         assert required_host_libraries(tmp_path) == []
     config_io.write_file(path, {"order": [], "notes": config_type})
     assert required_adapter_plugins(tmp_path) == {}
+
+
+def test_general_directory_upgrade_needs_adapter_before_creating_entries(tmp_path):
+    """旧分目录还没有集合索引，转换时就要有插件类型。"""
+    script = tmp_path / "GeneralConfig" / "demo" / "config.json"
+    script.parent.mkdir(parents=True)
+    script.write_text("{}", encoding="utf-8")
+    assert required_adapter_plugins(tmp_path) == {
+        "general_adapter": "auto-mas-general-adapter"
+    }
+
+
+@pytest.mark.parametrize(
+    ("stem", "kind"),
+    [
+        ("scripts", "GeneralConfig"),
+        ("plans", "UniversalPlanConfig"),
+    ],
+)
+def test_general_backup_follows_current_documents_and_preserves_first_original(
+    tmp_path, stem, kind
+):
+    uid = str(uuid4())
+    index = [{"uid": uid, "type": kind}]
+    active = tmp_path / f"{stem}.yaml"
+    old = tmp_path / ("ScriptConfig.json" if stem == "scripts" else "PlanConfig.json")
+    # 已经写入新版配置，旧 JSON 副本和兼容分身字段都不应触发再次安装。
+    config_io.write_file(old, {"instances": index, uid: {"Info": {"Name": "旧存档"}}})
+    current = {"info": {"name": "已接手"}}
+    if stem == "scripts":
+        current.update(
+            {"Run": {"ExecutionSession": "main"}, "run": {"proxy_times_limit": 0}}
+        )
+    config_io.write_file(active, {"order": index, "data": {uid: current}})
+    assert not backup_legacy_general_documents(tmp_path)
+    assert not (tmp_path / "legacy-general-plugin").exists()
+    original = {
+        "order": index,
+        "data": {uid: {"Info": {"Name": "首次升级"}, "info": {}}},
+    }
+    config_io.write_file(active, original)
+    raw = active.read_bytes()
+    assert backup_legacy_general_documents(tmp_path)
+    assert not (tmp_path / "legacy-general-plugin" / old.name).exists()
+    config_io.write_file(
+        active, {"order": index, "data": {uid: {"Info": {"Name": "失败后重试"}}}}
+    )
+    assert backup_legacy_general_documents(tmp_path)
+    assert (tmp_path / "legacy-general-plugin" / active.name).read_bytes() == raw
+
+
+def test_general_legacy_json_backup_needs_no_yaml(tmp_path):
+    uid = str(uuid4())
+    path = tmp_path / "ScriptConfig.json"
+    config_io.write_file(
+        path,
+        {
+            "instances": [{"uid": uid, "type": "GeneralConfig"}],
+            uid: {"Info": {"Name": "旧托管"}},
+        },
+    )
+    assert backup_legacy_general_documents(tmp_path)
+    assert (
+        tmp_path / "legacy-general-plugin" / path.name
+    ).read_bytes() == path.read_bytes()
 
 
 def test_legacy_hsr_paths_do_not_request_retired_engines(tmp_path):
@@ -266,7 +335,8 @@ def test_maafw_backup_preserves_first_original(tmp_path, filename, config_type):
     assert (tmp_path / "legacy-maafw-plugin" / filename).read_bytes() == original
 
 
-def test_zzzod_backup_only_archives_pre_plugin_index(tmp_path):
+@pytest.mark.parametrize("legacy", [{}, {"UserData": {}}])
+def test_zzzod_backup_only_archives_pre_plugin_index(tmp_path, legacy):
     path = tmp_path / "scripts.yaml"
     backup = tmp_path / "legacy-zzzod-plugin" / path.name
     sid = str(uuid4())
@@ -275,7 +345,7 @@ def test_zzzod_backup_only_archives_pre_plugin_index(tmp_path):
     backup_legacy_zzzod_users(tmp_path)
     assert not backup.exists()
 
-    config_io.write_file(path, {"order": order, "data": {sid: {"UserData": {}}}})
+    config_io.write_file(path, {"order": order, "data": {sid: legacy}})
     original = path.read_bytes()
     backup_legacy_zzzod_users(tmp_path)
     assert backup.read_bytes() == original
@@ -324,12 +394,9 @@ from unittest.mock import patch
 
 from app.core import Config
 from app.core.business_readiness import BusinessStartupError
-from app.models.config import GeneralConfig
 from app.plugin.errors import PluginPrecheckError
-from app.task.general.registration import build_config_handler
 from app.utils import io
 
-Config.bind_script_config_handler(GeneralConfig, build_config_handler())
 sid, uid = str(uuid4()), str(uuid4())
 general = str(uuid4())
 queue, queued = str(uuid4()), str(uuid4())
@@ -373,7 +440,7 @@ with patch("app.core.config.upgrade.install_adapter_plugin", side_effect=PluginP
         assert isinstance(error.__cause__, PluginPrecheckError), repr(error.__cause__)
         assert str(error.__cause__) == "包源不可用"
         assert [(item.plugin_name, item.reason) for item in error.missing] == [
-            ("okww_adapter", "not_installed")
+            ("okww_adapter", "not_installed"), ("general_adapter", "not_installed")
         ], error.missing
     else:
         raise AssertionError("插件安装失败未中止启动")
@@ -553,11 +620,8 @@ from app.core import Config, Plugin
 from app.core.business_readiness import BusinessStartupError
 from app.plugin import uv
 from app.plugin.runtime import discover
-from app.models.config import GeneralConfig
-from app.task.general.registration import build_config_handler
 from app.utils import io
 
-Config.bind_script_config_handler(GeneralConfig, build_config_handler())
 version = "v2.2"
 script = "6f2b1f31-9a44-4d13-8b9e-19f7d2c3a101"
 plan = "6f2b1f31-9a44-4d13-8b9e-19f7d2c3a102"
@@ -621,13 +685,13 @@ async def run():
                 await Config.check_data(prepare_plugins=Plugin.initialize)
             except BusinessStartupError as error:
                 # 补装失败并入缺包清单，原异常留在原因链里。
-                assert version != "v2.3", error
+                assert "general_adapter" in {missing.plugin_name for missing in error.missing}, error
                 assert str(error.__cause__) == "installation unavailable"
             except ConfigAggregateError:
                 assert version == "v2.3"
             else:
                 raise AssertionError("缺少配置依赖却完成了启动")
-        assert attempted == ([] if version == "v2.3" else ["auto-mas-maaend-adapter"])
+        assert attempted == (["auto-mas-general-adapter"] if version == "v2.3" else ["auto-mas-maaend-adapter", "auto-mas-general-adapter"])
         assert not Config.managed_configs_loaded()
     finally:
         await Plugin.shutdown()
@@ -677,3 +741,45 @@ def test_interrupted_plan_write_does_not_leave_migration_marker(tmp_path, monkey
     with pytest.raises(OSError, match="interrupted"):
         retire_baah_plans(config)
     assert "BAAHPlanConfig" in plans.read_text(encoding="utf8")
+
+
+@pytest.mark.parametrize("config_type", ["GeneralConfig", "ZzzOdConfig"])
+def test_legacy_backup_reports_invalid_script(tmp_path, config_type):
+    sid = str(uuid4())
+    config_io.write_file(
+        tmp_path / "scripts.yaml",
+        {"order": [{"uid": sid, "type": config_type}], "data": {sid: None}},
+    )
+    with pytest.raises(ValueError, match=config_type):
+        backup_legacy_adapter_users(tmp_path, "test", config_type, legacy_only=True)
+
+
+@pytest.mark.parametrize("builtin", [False, True])
+def test_general_upgrade_reuses_retirement_documents(tmp_path, monkeypatch, builtin):
+    uid = str(uuid4())
+    payload = {"Info": {"Name": "旧托管"}} if builtin else {"info": {"name": "已迁移"}}
+    config_io.write_file(
+        tmp_path / "scripts.yaml",
+        {"order": [{"uid": uid, "type": "GeneralConfig"}], "data": {uid: payload}},
+    )
+    config_io.write_file(tmp_path / "plans.yaml", {"order": [], "data": {}})
+    config_io.write_file(tmp_path / "queues.yaml", {"order": [], "data": {}})
+    (tmp_path / "ScriptConfig.json").write_text("{}", encoding="utf-8")
+    read = config_io.read_dict_file
+    reads = []
+
+    def record(path, **kwargs):
+        reads.append(path.name)
+        return read(path, **kwargs)
+
+    monkeypatch.setattr(config_io, "read_dict_file", record)
+    assert _prepare_active_documents(tmp_path, check_general=True) == ([], builtin)
+    assert sorted(reads) == ["plans.yaml", "scripts.yaml"]
+    backup = tmp_path / "legacy-general-plugin"
+    assert backup.exists() == builtin
+    if builtin:
+        assert {file.name for file in backup.iterdir()} == {
+            "scripts.yaml",
+            "plans.yaml",
+            "queues.yaml",
+        }

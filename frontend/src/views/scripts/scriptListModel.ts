@@ -3,7 +3,7 @@ import {
   supportsSharedConfig,
   type ConfigOperation,
 } from '@/composables/scriptConfig'
-import type { ComponentHint, GeneralUserConfig, PluginProvidedScriptType, UserGetOut } from '@/api'
+import type { ComponentHint, PluginProvidedScriptType, UserGetOut } from '@/api'
 import { parseStatusTagList } from '@/composables/useStatusTag'
 import type { ScriptDetail, ScriptType } from '@/types/script'
 import { isMaaFWFamily } from '@/plugins/maafwFamily'
@@ -59,22 +59,6 @@ export function toScriptListUser(
   provided?: Provided
 ): ScriptListUser | null {
   if (!document) return null
-  const general =
-    index.type === 'GeneralUserConfig' && !document.info
-      ? (document as GeneralUserConfig).Info
-      : undefined
-  if (general) {
-    const { Name, Status, Base, Tag } = general
-    const name = Name ?? `账号${index.uid}`
-    return {
-      id: index.uid,
-      scriptId,
-      name,
-      showAccount: false,
-      statusBinding: { group: 'Info', field: 'Status' },
-      info: { name, enabled: Status ?? true, mode: Base, tags: parseStatusTagList(Tag) },
-    }
-  }
   const info = document.info ?? {}
   const name = (info.name ?? `账号${index.uid}`) as string
   const hints = document.ui?.hints?.info ?? []

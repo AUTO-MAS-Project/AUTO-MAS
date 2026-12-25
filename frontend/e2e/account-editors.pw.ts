@@ -20,35 +20,44 @@ test.describe('@account-editors', () => {
       try {
         const { userId } = await post('/api/scripts/user/add', { scriptId })
         const target = { scriptId, userId }
-        await post('/api/scripts/user/update', {
-          ...target,
-          data: { Info: { Status: true, RemainedDay: 7, Notes: 'Temporary account note' } },
-        })
-        const saved = async () => (await post('/api/scripts/user/get', target)).data[userId].Info
+        const initial = { enabled: true, remained_day: 7, notes: 'Temporary account note' }
+        await post('/api/scripts/user/update', { ...target, data: { info: initial } })
+        const saved = async () => (await post('/api/scripts/user/get', target)).data[userId].info
+        expect(await saved()).toMatchObject(initial)
         await app.goto(`/scripts/${scriptId}/users/${userId}/edit/${segment}`)
-        const fields = page.locator('.user-basic-info-fields')
-        const name = fields.getByRole('textbox', { name: /Account name/ })
+        const name = page.getByRole('textbox', { name: 'Account name', exact: true })
+        const fields = page.locator('.ui-section-card').filter({ has: name })
+        const enabled = (pressed: boolean) =>
+          fields.getByRole('button', { name: /^(Enabled|Enable account)$/, pressed })
+        const days = fields.getByRole('spinbutton', { name: /^Days (left|remaining)$/ })
+        const notes = fields.getByRole('textbox', { name: /^Notes?$/ })
+        // SRC 与奇想盒使用整页草稿，通用脚本在字段失焦时提交。
+        const saveDraft = async () => {
+          if (type === 'General') return
+          await page.keyboard.press('Control+s')
+          await expect(page.locator('.save-status .saved')).toBeVisible()
+        }
+        await expect(days).toHaveValue('7')
+        await expect(notes).toHaveValue(initial.notes)
         const accountName = `${type} account`
         await name.fill(accountName)
         await name.blur()
-        await expect.poll(async () => (await saved()).Name).toBe(accountName)
-        await fields.getByText('Enabled', { exact: true }).last().click()
-        await page
-          .locator('.ant-select-dropdown:visible')
-          .getByText('Disabled', { exact: true })
-          .click()
-        await expect.poll(async () => (await saved()).Status).toBe(false)
-        const days = fields.getByRole('spinbutton')
+        await saveDraft()
+        await expect.poll(async () => (await saved()).name).toBe(accountName)
+        await enabled(true).click()
+        await saveDraft()
+        await expect.poll(async () => (await saved()).enabled).toBe(false)
         await days.fill('-1')
         await days.blur()
-        await expect.poll(async () => (await saved()).RemainedDay).toBe(-1)
-        const notes = fields.getByPlaceholder('Enter a note')
+        await saveDraft()
+        await expect.poll(async () => (await saved()).remained_day).toBe(-1)
         await notes.clear()
         await notes.blur()
-        await expect.poll(async () => (await saved()).Notes).toBe('')
+        await saveDraft()
+        await expect.poll(async () => (await saved()).notes).toBe('')
         await page.reload()
         await expect(name).toHaveValue(accountName)
-        await expect(fields.getByText('Disabled', { exact: true })).toBeVisible()
+        await expect(enabled(false)).toBeVisible()
         await expect(days).toHaveValue('-1')
         await expect(notes).toHaveValue('')
       } finally {

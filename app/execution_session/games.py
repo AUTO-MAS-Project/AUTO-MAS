@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from collections.abc import Awaitable, Callable
+from contextlib import AsyncExitStack
 from importlib import import_module
 from typing import TYPE_CHECKING, cast
 from uuid import UUID
@@ -62,6 +64,17 @@ class GameReservations:
             raise
         self.tickets[key] = ticket
         return frame
+
+    def detach(self, retry: Callable[[], Awaitable[None]]) -> AsyncExitStack:
+        """仅转交仍在使用的设备票，原执行器的收尾回调不再持有它们。"""
+        from app.core import GameManager
+
+        cleanup = AsyncExitStack()
+        for ticket in self.tickets.values():
+            GameManager.mark_pending_release(ticket, retry)
+            cleanup.push_async_callback(GameManager.unsubscribe, ticket)
+        self.tickets.clear()
+        return cleanup
 
     async def release(self, key: str) -> None:
         from app.core import GameManager

@@ -175,6 +175,10 @@ export function useDeclarativeConfigEditor(
       return {
         selected,
         operations: configOperations(info),
+        planScriptId:
+          selected.mode === 'plan' && typeof info?.script_id === 'string'
+            ? info.script_id
+            : undefined,
         source: info?.mode,
         readback,
         planType:
@@ -206,6 +210,10 @@ export function useDeclarativeConfigEditor(
   const ui = computed(() => currentDetail.value?.ui)
   const nativeActions = computed(() => {
     const mode = target.value.mode
+    if (mode === 'plan') {
+      const plan = currentDetail.value
+      return plan?.planScriptId ? plan.operations.filter(op => op === 'config') : []
+    }
     if (mode !== 'user' && !(mode === 'script' && sharedConfig?.value)) return []
     return currentDetail.value?.operations ?? []
   })
@@ -537,10 +545,20 @@ export function useDeclarativeConfigEditor(
     unregisterAppClose?.()
   })
 
-  async function startNative(operation: ConfigOperation) {
+  async function startNative(operation: ConfigOperation, day?: string) {
     const selected = target.value
-    if (selected.mode === 'plan' || !nativeActions.value.includes(operation)) return false
-    if (!(await readyForAction()) || !nativeActions.value.includes(operation)) return false
+    const sameSession = captureSession()
+    if (!nativeActions.value.includes(operation)) return false
+    if (selected.mode === 'plan' ? !day : day !== undefined) return false
+    if (!(await readyForAction()) || !sameSession() || !nativeActions.value.includes(operation))
+      return false
+    // 计划归属取自当前配置回读，面板只指定日期，不能传入任意脚本、账号或本机路径。
+    if (selected.mode === 'plan') {
+      const owner = currentDetail.value?.planScriptId
+      if (!owner || !day || operation !== 'config') return false
+      nativeStopError.value = null
+      return native.startConfig(owner, 'default', operation, { id: selected.id, day })
+    }
     const source = currentDetail.value?.source
     const scriptId = selected.mode === 'user' ? selected.scriptId : selected.id
     const userId = selected.mode === 'user' && source !== 'shared' ? selected.id : 'default'

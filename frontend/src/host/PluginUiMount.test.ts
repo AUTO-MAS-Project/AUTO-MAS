@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vite-plus/test'
 import { defineComponent, h, nextTick, shallowRef, type Component, type PropType } from 'vue'
 import { createI18n } from 'vue-i18n'
 import { QueryClient, VueQueryPlugin } from '@tanstack/vue-query'
-import { OpenAPI, TriggerUiState } from '@/api'
+import { OpenAPI, Service, ShareAuthStatusOut, TriggerUiState } from '@/api'
 import { useSaveQueue } from '@/composables/useSaveQueue'
 import BasicInfoBlock from '@/components/blocks/BasicInfoBlock.vue'
 import type {
@@ -550,6 +550,7 @@ describe('PluginUiMount 原生 Vue 挂载', () => {
           hints: [
             { field: 'name', editable: true },
             { field: 'id', editable: true },
+            { field: 'notes', editable: true, component: 'textarea' },
           ],
         },
       ],
@@ -557,6 +558,7 @@ describe('PluginUiMount 原生 Vue 挂载', () => {
         info: {
           name: 'Test Account',
           id: 'old-id',
+          notes: 'Previous note',
           status_badges: [{ text: 'Ready', color: 'green' }],
         },
       },
@@ -586,12 +588,22 @@ describe('PluginUiMount 原生 Vue 挂载', () => {
       await vi.waitFor(() =>
         expect(save).toHaveBeenCalledWith([{ group: 'info', field: 'id', value: 'new-id' }], true)
       )
+      // 账号 ID 的保存回读在清空备注之后、失焦之前到达，不能把旧备注写回输入框。
+      const notes = view.find('textarea')
+      if (!notes) throw new Error('Expected editable notes')
+      await fire(notes, 'onUpdate:value', '')
       editor.value = {
         ...editor.value,
-        values: { info: { ...editor.value.values.info, status_badges: [] } },
+        values: { info: { ...editor.value.values.info, id: 'new-id', status_badges: [] } },
       }
       await nextTick()
       expect(view.find('tag', '-')?.props.color).toBe('default')
+
+      expect(notes.props.value).toBe('')
+      await fire(notes, 'onBlur')
+      await vi.waitFor(() =>
+        expect(save).toHaveBeenCalledWith([{ group: 'info', field: 'notes', value: '' }], true)
+      )
 
       save.mockResolvedValueOnce({ ok: false, code: '422', message: '账号 ID 无效' })
       await fire(input, 'onUpdate:value', 'invalid-id')
@@ -1176,6 +1188,153 @@ describe('PluginUiMount 原生 Vue 挂载', () => {
       expect(view.text(view.find('output'))).toBe('99')
     } finally {
       view.app.unmount()
+    }
+  })
+})
+
+describe('模板分享授权', () => {
+  it('其他插件和非托管页均未获授权，公开 SDK 不提供全局入口', async () => {
+    installPluginHostRuntime()
+    expect(globalThis.__AUTO_MAS_HOST__?.host).not.toHaveProperty('useShareAuthorization')
+    const { view, target, getPanel, mount } = mountWheel({ initialMount: { pageId: 'script' } })
+    try {
+      target.value = { ...target.value, kind: 'script', scriptId: 'script' }
+      await vi.waitFor(() => expect(getPanel()?.target.kind).toBe('script'))
+      expect(getPanel()?.shareAuthorization).toBeUndefined()
+      target.value = { ...target.value, kind: 'tools' }
+      mount.value = { ...mount.value, pluginName: 'general_adapter' }
+      await vi.waitFor(() => expect(getPanel()?.target.kind).toBe('tools'))
+      expect(getPanel()?.shareAuthorization).toBeUndefined()
+    } finally {
+      view.app.unmount()
+    }
+  })
+
+  it('排队、切换只读状态及卸载后，旧面板不能操作共享授权会话', async () => {
+    const { view, target, getPanel, editor } = mountWheel({
+      initialMount: { pluginName: 'general_adapter', pageId: 'script' },
+    })
+    const pending = deferred<ShareAuthStatusOut>()
+    const start = vi
+      .spyOn(Service, 'startShareAuthApiShareAuthStartPost')
+      .mockResolvedValue({ code: 200, authStatus: ShareAuthStatusOut.authStatus.IDLE })
+    const cancel = vi
+      .spyOn(Service, 'cancelShareAuthApiShareAuthCancelPost')
+      .mockResolvedValue({ code: 200, authStatus: ShareAuthStatusOut.authStatus.IDLE })
+    try {
+      target.value = { ...target.value, kind: 'script', scriptId: 'script' }
+      await vi.waitFor(() => expect(getPanel()?.shareAuthorization).toBeDefined())
+      const auth = getPanel()!.shareAuthorization!
+      editor.value = { ...editor.value, locked: true }
+      await nextTick()
+      expect(getPanel()!.locked.value).toBe(true)
+      const lockedRequest = auth.startShareAuth()
+      editor.value = { ...editor.value, locked: false }
+      expect(await lockedRequest).toBeNull()
+      expect(start).not.toHaveBeenCalled()
+      start.mockReturnValueOnce(pending.promise)
+      const request = auth.startShareAuth()
+      await vi.waitFor(() => expect(start).toHaveBeenCalledTimes(1))
+      const queued = auth.cancelShareAuth()
+      editor.value = { ...editor.value, busy: true }
+      pending.resolve({ code: 200, authStatus: ShareAuthStatusOut.authStatus.PENDING })
+      expect(await request).toBeNull()
+      expect(await queued).toBeNull()
+      expect(cancel).not.toHaveBeenCalled()
+      editor.value = { ...editor.value, busy: false }
+      await nextTick()
+      await auth.cancelShareAuth()
+      expect(cancel).toHaveBeenCalledTimes(1)
+      target.value = { ...target.value, scriptId: 'other' }
+      await vi.waitFor(() => expect(getPanel()?.target.scriptId).toBe('other'))
+      expect(await auth.cancelShareAuth()).toBeNull()
+      expect(cancel).toHaveBeenCalledTimes(1)
+    } finally {
+      pending.resolve({ code: 200, authStatus: ShareAuthStatusOut.authStatus.IDLE })
+      view.app.unmount()
+      start.mockRestore()
+      cancel.mockRestore()
+    }
+  })
+
+  it('切换托管会等旧授权启动后撤销，再允许新托管启动；卸载不依赖插件回调', async () => {
+    const { view, target, getPanel } = mountWheel({
+      initialMount: { pluginName: 'general_adapter', pageId: 'script' },
+    })
+    const starting = deferred<ShareAuthStatusOut>()
+    const cancelling = deferred<ShareAuthStatusOut>()
+    const waiting = { code: 200, authStatus: ShareAuthStatusOut.authStatus.PENDING }
+    const idle = { code: 200, authStatus: ShareAuthStatusOut.authStatus.IDLE }
+    const start = vi
+      .spyOn(Service, 'startShareAuthApiShareAuthStartPost')
+      .mockResolvedValue(waiting)
+      .mockReturnValueOnce(starting.promise)
+    const cancel = vi
+      .spyOn(Service, 'cancelShareAuthApiShareAuthCancelPost')
+      .mockResolvedValue(idle)
+      .mockReturnValueOnce(cancelling.promise)
+    let mounted = true
+    try {
+      target.value = { ...target.value, kind: 'script', scriptId: 'first' }
+      await vi.waitFor(() => expect(getPanel()?.shareAuthorization).toBeDefined())
+      const first = getPanel()!.shareAuthorization!
+      const oldRequest = first.startShareAuth()
+      await vi.waitFor(() => expect(start).toHaveBeenCalledTimes(1))
+      const owner = start.mock.calls[0][0]
+      expect(owner?.ownerId).toBeTruthy()
+      target.value = { ...target.value, scriptId: 'second' }
+      await vi.waitFor(() => expect(getPanel()?.target.scriptId).toBe('second'))
+      const nextRequest = getPanel()!.shareAuthorization!.startShareAuth()
+      starting.resolve(waiting)
+      expect(await oldRequest).toBeNull()
+      await vi.waitFor(() => expect(cancel).toHaveBeenCalledWith(owner))
+      expect(start).toHaveBeenCalledTimes(1)
+      cancelling.resolve(idle)
+      expect((await nextRequest)?.status).toBe('pending')
+      const second = start.mock.calls[1][0]
+      expect(second?.ownerId).not.toBe(owner?.ownerId)
+      expect(await first.cancelShareAuth()).toBeNull()
+      expect(cancel).toHaveBeenCalledTimes(1)
+      view.app.unmount()
+      mounted = false
+      await vi.waitFor(() => expect(cancel).toHaveBeenCalledTimes(2))
+      expect(cancel).toHaveBeenLastCalledWith(second)
+    } finally {
+      starting.resolve(idle)
+      cancelling.resolve(idle)
+      if (mounted) view.app.unmount()
+      start.mockRestore()
+      cancel.mockRestore()
+    }
+  })
+
+  it('授权已完成时离开页面不会再发撤销请求', async () => {
+    const { view, target, getPanel } = mountWheel({
+      initialMount: { pluginName: 'general_adapter', pageId: 'script' },
+    })
+    const start = vi
+      .spyOn(Service, 'startShareAuthApiShareAuthStartPost')
+      .mockResolvedValue({ code: 200, authStatus: ShareAuthStatusOut.authStatus.PENDING })
+    const poll = vi
+      .spyOn(Service, 'pollShareAuthApiShareAuthPollPost')
+      .mockResolvedValue({ code: 200, authStatus: ShareAuthStatusOut.authStatus.AUTHORIZED })
+    const cancel = vi
+      .spyOn(Service, 'cancelShareAuthApiShareAuthCancelPost')
+      .mockResolvedValue({ code: 200, authStatus: ShareAuthStatusOut.authStatus.IDLE })
+    try {
+      target.value = { ...target.value, kind: 'script', scriptId: 'first' }
+      await vi.waitFor(() => expect(getPanel()?.shareAuthorization).toBeDefined())
+      const auth = getPanel()!.shareAuthorization!
+      await auth.startShareAuth()
+      expect((await auth.pollShareAuth())?.status).toBe('authorized')
+      target.value = { ...target.value, scriptId: 'second' }
+      await vi.waitFor(() => expect(getPanel()?.target.scriptId).toBe('second'))
+      expect(cancel).not.toHaveBeenCalled()
+    } finally {
+      view.app.unmount()
+      start.mockRestore()
+      poll.mockRestore()
+      cancel.mockRestore()
     }
   })
 })

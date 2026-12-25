@@ -32,6 +32,7 @@ import type { ConfirmOptions } from '@/composables/useConfirm'
 import * as confirmation from '@/composables/useConfirm'
 import { cancelAppClose, prepareAppClose } from '@/composables/appCloseGuards'
 import * as taskApi from '@/composables/useTaskApi'
+import { configEditorTaskIds } from '@/composables/configEditorTaskOwnership'
 import { disposeTaskRuntimeState } from '@/composables/useTaskRuntimeState'
 import { genericEditorRoutes } from '@/router/scriptEditorRoutes'
 import ConfigEditor from './ConfigEditor.vue'
@@ -2345,6 +2346,57 @@ describe('Demo15 配置编辑器', () => {
     }
   )
 
+  it('计划原生配置只允许当前托管的指定日期，明确保存时关闭原会话', async () => {
+    const panelMock = mockPanelComponent()
+    const state = detail(
+      'p',
+      {
+        info: { script_id: 's', supported_modes: [TaskMode.SCRIPT_CONFIG] },
+      },
+      { info: [{ field: 'script_id', editable: false }] }
+    )
+    vi.spyOn(Service, 'getPlanApiPlanGetPost').mockResolvedValue({
+      ...state,
+      editor: { ...state.editor, frontendSurfaces: { plan: wheel } },
+    })
+    const start = mockNativeTask('plan-session')
+    const stop = vi.spyOn(taskApi, 'stopNativeConfig').mockResolvedValue({ code: 200 })
+    const view = await editorView('/plan', client)
+    view.mount()
+    try {
+      await vi.waitFor(() => expect(panelMock.getPanel()).not.toBeNull())
+      const panel = panelMock.getPanel()!
+      await panel.startNativeSession('config')
+      await panel.startNativeSession('view', 'Monday')
+      expect(start).not.toHaveBeenCalled()
+      await panel.startNativeSession('config', 'Monday')
+      expect(configEditorTaskIds.has('plan-session')).toBe(true)
+      expect(start).toHaveBeenCalledWith({
+        mode: TaskMode.SCRIPT_CONFIG,
+        fromConfigEditor: true,
+        tasks: {
+          0: {
+            uid: 's',
+            children: {
+              0: {
+                uid: 'default',
+                params: { plan_id: 'p', plan_day: 'Monday' },
+              },
+            },
+          },
+        },
+      })
+      await vi.waitFor(() =>
+        expect(view.find('button', 'core.scripts.mask.saveConfig')).toBeDefined()
+      )
+      await view.click('core.scripts.mask.saveConfig')
+      await vi.waitFor(() => expect(stop).toHaveBeenCalledWith('plan-session', 'save'))
+      await vi.waitFor(() => expect(configEditorTaskIds.has('plan-session')).toBe(false))
+    } finally {
+      view.app.unmount()
+    }
+  })
+
   it('Demo15 计划用当前激活标识保存单字段，保留失败草稿并阻止锁定写入', async () => {
     const panelMock = mockPanelComponent()
     const state = detail(
@@ -2865,6 +2917,44 @@ describe('Demo15 配置编辑器', () => {
         expect(view.all().find(node => node.props.role === 'dialog')).toBeUndefined()
       } finally {
         view.app.unmount()
+      }
+    }
+  )
+
+  it.each([false, true])(
+    'generic account editor unmount releases native session ownership (stop failure: %s)',
+    async fail => {
+      vi.spyOn(Service, 'getUserApiScriptsUserGetPost').mockResolvedValue(
+        nativeDetail('u', 'config')
+      )
+      const late = deferred<TaskCreateOut>()
+      const start = mockNativeTask('account-native').mockReturnValueOnce(late.promise)
+      const stop = vi.spyOn(taskApi, 'stopNativeConfig')
+      if (fail) stop.mockRejectedValueOnce(new Error('fixture stop failure'))
+      else stop.mockResolvedValueOnce({ code: 200 })
+      const view = await editorView(userPath, client)
+      view.mount()
+      let unmounted = false
+      try {
+        const launch = 'core.edit.accountScriptConfig'
+        await vi.waitFor(() => expect(view.find('button', launch)).toBeDefined())
+        const opening = view.click(launch)
+        await vi.waitFor(() => expect(start).toHaveBeenCalledOnce())
+        expect(configEditorTaskIds.has('account-native')).toBe(false)
+        late.resolve({ code: 200, taskId: 'account-native' })
+        await opening
+        await vi.waitFor(() => expect(configEditorTaskIds.has('account-native')).toBe(true))
+        expect(start).toHaveBeenCalledWith({
+          mode: TaskMode.SCRIPT_CONFIG,
+          fromConfigEditor: true,
+          tasks: { 0: { uid: 's', children: { 0: { uid: 'u' } } } },
+        })
+        view.app.unmount()
+        unmounted = true
+        await vi.waitFor(() => expect(stop).toHaveBeenCalledWith('account-native', 'close'))
+        await vi.waitFor(() => expect(configEditorTaskIds.has('account-native')).toBe(false))
+      } finally {
+        if (!unmounted) view.app.unmount()
       }
     }
   )

@@ -19,10 +19,6 @@
 #   Contact: DLmaster_361@163.com
 
 
-from typing import TypedDict
-
-from app.utils import PLAN_CONSUMER_VALUES
-
 from .emulator import *
 from .game import *
 from .plan import *
@@ -38,29 +34,3 @@ from .shared import (
     _normalize_maaend_sanity_task_type as _normalize_maaend_sanity_task_type,
 )
 from .tools import *
-
-CLASS_BOOK: dict[str, type[ScriptConfigType]] = {
-    "General": GeneralConfig,
-}
-
-
-class _PlanRegistration(TypedDict):
-    create_type: str
-    config_class: type[PlanConfigType]
-    consumer: str
-    script_class: type[ScriptConfigType]
-    field_group: str
-    field_name: str
-
-
-PLAN_BOOK: dict[str, _PlanRegistration] = {
-    "UniversalPlanConfig": {
-        "create_type": "UniversalPlan",
-        "config_class": UniversalPlanConfig,
-        "consumer": PLAN_CONSUMER_VALUES[2],
-        # 只服务通用脚本：专项各自的整份配置由各自计划承载
-        "script_class": GeneralConfig,
-        "field_group": "Info",
-        "field_name": "PlanMode",
-    },
-}

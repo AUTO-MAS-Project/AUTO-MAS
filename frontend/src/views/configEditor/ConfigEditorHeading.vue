@@ -32,7 +32,7 @@ const docUrl = computed(() =>
       @error="fallbackToMaaFWLogo($event, SCRIPT_METADATA.General.logo)"
     />
     <div class="editor-hero-meta">
-      <h1>{{ title }}</h1>
+      <h1 :title="title">{{ title }}</h1>
       <a-tag color="blue" class="editor-hero-tag">{{ scriptType }}</a-tag>
     </div>
     <DocLink v-if="docUrl" :url="docUrl" entry-source="script" />
@@ -70,7 +70,10 @@ const docUrl = computed(() =>
   font-weight: 600;
   line-height: 24px;
   color: var(--ant-color-text-heading);
-  overflow-wrap: anywhere;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .editor-hero-tag {

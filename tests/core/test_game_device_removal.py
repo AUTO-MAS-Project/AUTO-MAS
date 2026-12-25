@@ -12,17 +12,16 @@ from app.config.errors import ConfigAggregateError, DeletedNodeError
 from app.core import Config, GameManager, Plugin
 from app.core.config.upgrade import migrate_game_documents
 from app.core.game_manager import _GameManager
-from app.models.config import GeneralConfig, GeneralUserConfig
 from app.models.config.game import DEVICE_DELETED_REASON
 from app.models.config.managed_emulator import (
     ManagedEmulatorDevice,
     ManagedEmulatorEntry,
 )
 from app.task.game import acquire_configured_device
-from app.task.general.registration import build_config_handler
 from app.utils import io
 from tests.config_support import activate_config
 from tests.support.emulator import ProbeControl, VendorBoundary, run_trigger
+from tests.support.script_adapter import SampleConfig, SampleUserConfig
 
 
 # 旧存档按配置类名定位游戏与设备，保留这两个序列化名称。
@@ -47,8 +46,8 @@ class World:
     game: LDPlayerGame
     kept: object
     removed: object
-    script: GeneralConfig
-    user: GeneralUserConfig
+    script: SampleConfig
+    user: SampleUserConfig
     vendor: VendorBoundary
 
 
@@ -85,14 +84,11 @@ def adapter_for(vendor):
 
 def install_collections(monkeypatch):
     games = ConfigCollection.build([LDPlayerGame])
-    scripts = ConfigCollection.build([GeneralConfig])
+    scripts = ConfigCollection.build([SampleConfig])
     monkeypatch.setitem(config_manager._collections, "games", games)
     monkeypatch.setattr(Config, "GameConfig", games)
     monkeypatch.setattr(Config, "ScriptConfig", scripts)
     monkeypatch.setattr(Config, "PlanConfig", ConfigCollection.build())
-    monkeypatch.setattr(
-        Config, "_script_config_handlers", {GeneralConfig: build_config_handler()}
-    )
     monkeypatch.setattr(Plugin, "script_types", {})
     return games, scripts
 
@@ -137,12 +133,12 @@ async def world(isolated_app_paths, tmp_path, monkeypatch):
     await scripts.activate()
     binding = {"game": {"game_id": str(game_uid), "device_id": str(removed)}}
     script_id = scripts.add(
-        GeneralConfig, payload={**binding, "Game": {"Enabled": True}}
+        SampleConfig, payload={**binding, "Game": {"Enabled": True}}
     )
     await scripts.commit()
     script = scripts[script_id]
-    user_id = script.UserData.add(GeneralUserConfig, payload=binding)
-    await script.UserData.commit()
+    user_id = script.users.add(SampleUserConfig, payload=binding)
+    await script.users.commit()
 
     yield World(
         games,
@@ -150,7 +146,7 @@ async def world(isolated_app_paths, tmp_path, monkeypatch):
         game.devices[kept],
         game.devices[removed],
         script,
-        script.UserData[user_id],
+        script.users[user_id],
         vendor,
     )
 
@@ -182,14 +178,14 @@ async def test_deleting_instance_keeps_tombstone_and_clears_bindings(world):
 
     # 重新选定设备即视为已处理，原因随之消失
     await world.script.update(
-        GeneralConfig.model_validate({"game": {"device_id": str(world.kept.uid)}})
+        SampleConfig.model_validate({"game": {"device_id": str(world.kept.uid)}})
     )
     assert world.script.game.device_id == world.kept.uid
     assert world.script.game.unavailable_reason == ""
     # 删掉的设备不再出现在设备列表里，也不能被选回来
     with pytest.raises(ConfigAggregateError):
         await world.user.update(
-            GeneralUserConfig.model_validate({"game": {"device_id": str(removed_uid)}})
+            SampleUserConfig.model_validate({"game": {"device_id": str(removed_uid)}})
         )
 
 
@@ -326,12 +322,12 @@ async def test_delete_while_target_subscribed_marks_tombstone_and_clears_idle_bi
 async def test_run_refuses_deleted_device(world):
     """运行前检查：墓碑设备报「设备实例已删除」，规整后继承托管的账号同样如此。"""
     script, game = world.script, world.game
-    await script.update(GeneralConfig.model_validate({"Game": {"Enabled": True}}))
-    inherited_id = script.UserData.add(
-        GeneralUserConfig, payload={"game": {"game_id": "@parent"}}
+    await script.update(SampleConfig.model_validate({"Game": {"Enabled": True}}))
+    inherited_id = script.users.add(
+        SampleUserConfig, payload={"game": {"game_id": "@parent"}}
     )
-    await script.UserData.commit()
-    inherited = script.UserData[inherited_id]
+    await script.users.commit()
+    inherited = script.users[inherited_id]
     world.vendor.instances.pop("1")
     game.devices.remove(world.removed.uid)
     await game.devices.commit()
@@ -387,13 +383,13 @@ async def test_upgraded_tombstone_binding_becomes_device_deleted_on_startup(
     io.write_file(
         root / "scripts.yaml",
         {
-            "order": [{"uid": script_id, "type": "GeneralConfig"}],
+            "order": [{"uid": script_id, "type": "SampleConfig"}],
             "data": {
                 script_id: {
                     "Game": {"Enabled": True},
                     "Emulator": {"Id": emulator, "Index": "2"},
                     "UserData": {
-                        "order": [{"uid": user_id, "type": "GeneralUserConfig"}],
+                        "order": [{"uid": user_id, "type": "SampleUserConfig"}],
                         "data": {user_id: {}},
                     },
                 }
@@ -419,7 +415,7 @@ async def test_upgraded_tombstone_binding_becomes_device_deleted_on_startup(
     assert (await game.devices.to_dict())["data"][str(deleted)]["info"]["tombstone"]
     assert len(game.devices) == 1
     assert_cleared(script, game)
-    assert script.UserData[user_id].game.game_id == "-"
+    assert script.users[user_id].game.game_id == "-"
 
 
 def write_scripts(path, binding):
@@ -428,15 +424,15 @@ def write_scripts(path, binding):
     io.write_file(
         path,
         {
-            "order": [{"uid": script_id, "type": "GeneralConfig"}],
+            "order": [{"uid": script_id, "type": "SampleConfig"}],
             "data": {
                 script_id: {
                     "Game": {"Enabled": True},
                     "game": binding,
                     "UserData": {
                         "order": [
-                            {"uid": own_id, "type": "GeneralUserConfig"},
-                            {"uid": inherited_id, "type": "GeneralUserConfig"},
+                            {"uid": own_id, "type": "SampleUserConfig"},
+                            {"uid": inherited_id, "type": "SampleUserConfig"},
                         ],
                         "data": {own_id: {"game": binding}, inherited_id: {}},
                     },
@@ -449,7 +445,7 @@ def write_scripts(path, binding):
 
 async def load_on_startup(monkeypatch, path):
     """与正式启动一样：托管集合完整激活，随后执行启动维护。"""
-    scripts = ConfigCollection.build([GeneralConfig])
+    scripts = ConfigCollection.build([SampleConfig])
     monkeypatch.setattr(Config, "ScriptConfig", scripts)
     await activate_config(scripts, path)
     await GameManager.startup_maintenance()
@@ -470,7 +466,7 @@ async def assert_loaded_as_device_deleted(scripts, path, ids, game):
     """托管照常读进来，绑定在内存与盘上都是「设备已删除」，运行被拒；再跑一遍不改动。"""
     script_id, own_id, inherited_id = ids
     script = scripts[script_id]
-    own, inherited = script.UserData[own_id], script.UserData[inherited_id]
+    own, inherited = script.users[own_id], script.users[inherited_id]
     assert_cleared(script, game)
     assert_cleared(own, game)
     assert inherited.game.game_id == "-"
@@ -526,7 +522,7 @@ async def test_binding_to_missing_game_target_still_loads_unbound(
     scripts = await load_on_startup(monkeypatch, path)
 
     script = scripts[script_id]
-    for owner in (script, script.UserData[own_id]):
+    for owner in (script, script.users[own_id]):
         assert owner.game.game_id == "-"
         assert owner.game.device_id == "-"
         assert owner.game.unavailable_reason == ""
@@ -541,7 +537,7 @@ async def test_user_save_still_rejects_missing_device_or_target(world):
     script, game = world.script, world.game
     with pytest.raises(ConfigAggregateError):
         await script.update(
-            GeneralConfig.model_validate(
+            SampleConfig.model_validate(
                 {"game": {"game_id": str(game.uid), "device_id": str(uuid4())}}
             )
         )
@@ -549,7 +545,7 @@ async def test_user_save_still_rejects_missing_device_or_target(world):
     assert script.game.device_id == world.removed.uid
     with pytest.raises(ConfigAggregateError):
         await script.update(
-            GeneralConfig.model_validate(
+            SampleConfig.model_validate(
                 {"game": {"game_id": str(uuid4()), "device_id": str(world.kept.uid)}}
             )
         )
@@ -566,7 +562,7 @@ async def test_dangling_binding_of_running_script_waits(world, tmp_path, monkeyp
     script_id, own_id, _ = write_scripts(
         path, {"game_id": str(game.uid), "device_id": str(removed_uid)}
     )
-    scripts = ConfigCollection.build([GeneralConfig])
+    scripts = ConfigCollection.build([SampleConfig])
     monkeypatch.setattr(Config, "ScriptConfig", scripts)
     await activate_config(scripts, path)
     script = scripts[script_id]
@@ -585,14 +581,14 @@ async def test_dangling_binding_of_running_script_waits(world, tmp_path, monkeyp
         await asyncio.wait_for(locked.wait(), timeout=2)
         await GameManager.startup_maintenance()
         assert script.game.device_id == removed_uid
-        assert script.UserData[own_id].game.device_id == removed_uid
+        assert script.users[own_id].game.device_id == removed_uid
     finally:
         finish.set()
         await asyncio.wait_for(runner, timeout=2)
 
     await GameManager.startup_maintenance()
     assert_cleared(script, game)
-    assert_cleared(script.UserData[own_id], game)
+    assert_cleared(script.users[own_id], game)
 
 
 @pytest.mark.asyncio
@@ -620,7 +616,7 @@ async def test_rebuild_refresh_keeps_target_locked_without_blocking_other_config
     )
 
     async def edit_other():
-        world.script.Info.Name = "saved while device discovery waits"
+        world.script.info.name = "saved while device discovery waits"
         await world.script.commit()
 
     try:
@@ -631,7 +627,7 @@ async def test_rebuild_refresh_keeps_target_locked_without_blocking_other_config
         with pytest.raises(ValueError):
             await _GameManager().subscribe(game.uid, subscriber_id=uuid4())
         await asyncio.wait_for(asyncio.create_task(edit_other()), timeout=2)
-        assert world.script.Info.Name == "saved while device discovery waits"
+        assert world.script.info.name == "saved while device discovery waits"
     finally:
         release.set()
         await asyncio.wait_for(saving, timeout=2)

@@ -26,6 +26,8 @@ import json
 import os
 import shutil
 import stat
+import sys
+import tempfile
 import threading
 import tomllib
 from contextlib import suppress
@@ -363,6 +365,58 @@ def clear_native_config_snapshot(snapshot_path: Path) -> None:
         os.unlink(native_path(_snapshot_ready_path(snapshot_path), force=True))
 
 
+def _file_digest(path: Path) -> str:
+    with open(native_path(path, force=True), "rb") as stream:
+        return "file:" + hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+def copy_native_file(source: Path, target: Path, *, expected: str | None = None) -> str:
+    """在写锁内分块复制并计算源内容摘要，校验通过后才原子替换。"""
+    source = Path(native_path(source, force=True))
+    target = Path(native_path(target, force=True))
+    target.parent.mkdir(parents=True, exist_ok=True)
+    with _WRITE_LOCK, tempfile.TemporaryDirectory(dir=target.parent) as directory:
+        staging = Path(directory) / "config.tmp"
+        hasher = hashlib.sha256()
+        with source.open("rb") as stream, staging.open("wb") as output:
+            while chunk := stream.read(shutil.COPY_BUFSIZE):
+                output.write(chunk)
+                hasher.update(chunk)
+            output.flush()
+            os.fsync(output.fileno())
+        digest = "file:" + hasher.hexdigest()
+        if expected is not None and digest != expected:
+            raise ValueError("原生配置文件快照摘要不匹配，已保留快照")
+        _replace_file(staging, target)
+        return digest
+
+
+def commit_native_file_snapshot(
+    snapshot_path: Path, source: Path, *, script_id: str
+) -> None:
+    """单文件也提交归属和内容摘要。重拍前不清理上次完整副本。"""
+    snapshot_path = Path(native_path(snapshot_path, force=True))
+    snapshot_path.mkdir(parents=True, exist_ok=True)
+    exists = os.path.exists(native_path(source, force=True))
+    baseline = "file:absent"
+    if exists:
+        baseline = copy_native_file(source, snapshot_path / "config.temp")
+    write_native_config_snapshot(
+        snapshot_path, script_id=script_id, original_exists=exists, baseline=baseline
+    )
+    if not exists:
+        (snapshot_path / "config.temp").unlink(missing_ok=True)
+
+
+def restore_native_file(
+    snapshot_path: Path, live_path: Path, state: NativeConfigSnapshot
+) -> None:
+    if not state.original_exists:
+        Path(native_path(live_path, force=True)).unlink(missing_ok=True)
+        return
+    copy_native_file(snapshot_path / "config.temp", live_path, expected=state.baseline)
+
+
 def mark_native_config_injected(
     snapshot_path: Path,
     live_path: Path,
@@ -389,7 +443,9 @@ def mark_native_config_injected(
         script_id=state.script_id,
         original_exists=state.original_exists,
         baseline=state.baseline,
-        injected=dir_fingerprint(live_path),
+        injected=_file_digest(live_path)
+        if state.baseline.startswith("file:")
+        else dir_fingerprint(live_path),
     )
 
 
@@ -506,6 +562,7 @@ def recover_native_config(
     *,
     expected_script_id: str | None = None,
     preserve_on_mismatch: bool = False,
+    file_mode: bool = False,
 ) -> str:
     """
     任务开始时处置上次运行残留的原生配置快照
@@ -524,7 +581,8 @@ def recover_native_config(
         snapshot_path: 快照目录(与提交标记配套)。
         live_path: 脚本原生配置目录。
         expected_script_id: 期望归属的脚本, 不符则只清理不恢复。
-        preserve_on_mismatch: 现场归属不明时另存原始快照，供人工核对恢复。
+        preserve_on_mismatch: 目录现场归属不明时另存原始快照，供人工核对恢复。
+        file_mode: 单文件按内容摘要恢复，无法确认归属时一律另存快照。
 
     Returns:
         处置结果: restored / intact / skipped / cleared / legacy。
@@ -533,6 +591,32 @@ def recover_native_config(
     state = read_native_config_snapshot(
         snapshot_path, expected_script_id=expected_script_id
     )
+    # 老版本单文件快照没有标记，不能判断现场归属，改名留存供手动恢复。
+    if state is None and file_mode and (snapshot_path / "config.temp").is_file():
+        _preserve_native_snapshot(snapshot_path)
+        return "legacy"
+    if state is not None and (state.baseline.startswith("file:") or file_mode):
+        if (
+            not file_mode
+            or not state.baseline.startswith("file:")
+            or state.fingerprint_version != NATIVE_CONFIG_FINGERPRINT_VERSION
+        ):
+            _preserve_native_snapshot(snapshot_path)
+            return "legacy"
+        live = _file_digest(live_path) if live_path.exists() else "file:absent"
+        if live == state.baseline:
+            result = "intact"
+        elif not live_path.exists() or state.matches_injected(live):
+            restore_native_file(snapshot_path, live_path, state)
+            result = "restored"
+        else:
+            _preserve_native_snapshot(snapshot_path, kind="unresolved")
+            return "skipped"
+        clear_native_config_snapshot(snapshot_path)
+        return result
+    if file_mode:
+        clear_native_config_snapshot(snapshot_path)
+        return "cleared"
     staging_path, backup_path = _snapshot_swap_paths(live_path)
     # 若中断发生在两次改名之间，先取回现场，再判断它是否属于 MAS。
     if (
@@ -636,6 +720,14 @@ def _replace_file(source: Path, target: Path) -> None:
             # 原调用方负责异常上报，诊断用 INFO 避免额外生成一条 Sentry Issue。
             logger.info(diagnostic)
             raise
+        # Linux 需另行同步目录项。普通文件对象不能打开目录，使用目录描述符。
+        if sys.platform == "linux":
+            with suppress(OSError):
+                directory = os.open(target.parent, os.O_RDONLY | os.O_DIRECTORY)
+                try:
+                    os.fsync(directory)
+                finally:
+                    os.close(directory)
         if attempt:
             logger.info(
                 f"文件替换重试后成功: file={target.name}, attempts={attempt + 1}, "
@@ -664,11 +756,6 @@ def atomic_write(path: Path, data: bytes) -> None:
                 os.fsync(fh.fileno())
             # 原子替换
             _replace_file(tmp_path, path)
-            # 目录项落盘, 仅在 Linux 下有效
-            with suppress(OSError):
-                with path.parent.open("rb") as dfh:
-                    dfh.flush()
-                    os.fsync(dfh.fileno())
         except BaseException as error:
             # 清理失败不能覆盖最初的保存错误，保留两处信息供后续定位。
             try:

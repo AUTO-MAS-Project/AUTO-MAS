@@ -18,7 +18,7 @@ import httpx
 from app.config import config_manager
 from app.core.config import Config
 from app.models.config import PluginMeta
-from app.plugin.runtime.metadata import parse_to_plugin_meta
+from app.plugin.runtime.metadata import license_expression, parse_to_plugin_meta
 from app.plugin.uv.ops import candidates
 from app.utils import get_logger
 
@@ -136,6 +136,7 @@ async def refresh() -> None:
                 PluginMeta.build(
                     info={
                         **{key: entry[key] for key in ENTRY_FIELDS},
+                        "license": license_expression(entry["license"]),
                         "icon_png": entry.get("icon_png"),
                         "publisher_organization": entry.get("publisher_organization")
                         if official
