@@ -61,6 +61,83 @@ function visit(name, stack) {
   done.add(name)
 }
 for (const name of dependencies.keys()) visit(name, [])
+
+// 校验插件公开包运行时导出与 docs/plugin/panel-sdk.d.ts 的声明集合 1:1 一致，防止契约静默漂移。
+function collectRuntimeValueExports(relPath) {
+  const source = readFileSync(fileURLToPath(new URL(`../${relPath}`, import.meta.url)), 'utf8')
+  const sf = ts.createSourceFile(relPath, source, ts.ScriptTarget.Latest, true)
+  const names = new Set()
+  for (const stmt of sf.statements) {
+    if (ts.isExportDeclaration(stmt) && !stmt.isTypeOnly && stmt.exportClause && ts.isNamedExports(stmt.exportClause)) {
+      for (const el of stmt.exportClause.elements) {
+        if (!el.isTypeOnly) names.add(el.name.text)
+      }
+      continue
+    }
+    const isExported = stmt.modifiers?.some(m => m.kind === ts.SyntaxKind.ExportKeyword)
+    if (!isExported) continue
+    if (
+      (ts.isFunctionDeclaration(stmt) || ts.isClassDeclaration(stmt)) &&
+      stmt.name
+    ) {
+      names.add(stmt.name.text)
+    } else if (ts.isVariableStatement(stmt)) {
+      for (const decl of stmt.declarationList.declarations) {
+        if (ts.isIdentifier(decl.name)) names.add(decl.name.text)
+      }
+    }
+  }
+  return names
+}
+
+function collectSdkModuleExports(sf, moduleName) {
+  const names = new Set()
+  let found = false
+  for (const stmt of sf.statements) {
+    if (!ts.isModuleDeclaration(stmt) || stmt.name.text !== moduleName || !stmt.body || !ts.isModuleBlock(stmt.body)) {
+      continue
+    }
+    found = true
+    for (const item of stmt.body.statements) {
+      const isExported = item.modifiers?.some(m => m.kind === ts.SyntaxKind.ExportKeyword)
+      if (!isExported) continue
+      if (
+        (ts.isFunctionDeclaration(item) || ts.isClassDeclaration(item)) &&
+        item.name
+      ) {
+        names.add(item.name.text)
+      } else if (ts.isVariableStatement(item)) {
+        for (const decl of item.declarationList.declarations) {
+          if (ts.isIdentifier(decl.name)) names.add(decl.name.text)
+        }
+      }
+    }
+  }
+  return found ? names : null
+}
+
+const sdkPath = fileURLToPath(new URL('../../docs/plugin/panel-sdk.d.ts', import.meta.url))
+const sdkSource = readFileSync(sdkPath, 'utf8')
+const sdkSf = ts.createSourceFile('panel-sdk.d.ts', sdkSource, ts.ScriptTarget.Latest, true)
+for (const [moduleName, entryFile] of [
+  ['@auto-mas/ui', 'src/shared/ui/index.ts'],
+  ['@auto-mas/blocks', 'src/host/blocks/index.ts'],
+  ['@auto-mas/controls', 'src/host/pluginControls.ts'],
+]) {
+  const runtimeExports = collectRuntimeValueExports(entryFile)
+  const sdkExports = collectSdkModuleExports(sdkSf, moduleName)
+  if (!sdkExports) {
+    errors.add(`panel-sdk.d.ts 缺少模块声明 ${moduleName}`)
+    continue
+  }
+  for (const name of runtimeExports) {
+    if (!sdkExports.has(name)) errors.add(`${moduleName} 运行时导出 ${name}（${entryFile}）未在 docs/plugin/panel-sdk.d.ts 声明`)
+  }
+  for (const name of sdkExports) {
+    if (!runtimeExports.has(name)) errors.add(`${moduleName} 在 docs/plugin/panel-sdk.d.ts 声明了 ${name}，但 ${entryFile} 未导出`)
+  }
+}
+
 if (errors.size) {
   console.error('前端依赖越界\n' + [...errors].join('\n'))
   process.exitCode = 1

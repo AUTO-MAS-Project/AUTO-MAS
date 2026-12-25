@@ -112,6 +112,8 @@ globs = [
   "frontend/src/**/*.ts",
   "frontend/src/**/*.tsx",
   "frontend/src/**/*.vue",
+  "frontend/scripts/check-boundaries.mjs",
+  "docs/plugin/panel-sdk.d.ts",
   "frontend/vite.config.ts",
   "frontend/tsconfig.app.json",
   "frontend/package.json",

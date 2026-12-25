@@ -639,6 +639,7 @@ declare module '@auto-mas/blocks' {
   >
   /** 账号面的 info 分组使用宿主默认账号布局；其他分组保留声明式布局。 */
   export const DeclarativeGroup: DefineSetupFnComponent<PanelProps & { groups: string[] }>
+  export const ExecutionSessionBlock: DefineSetupFnComponent<PanelProps>
   export const GameBindingBlock: DefineSetupFnComponent<PanelProps>
   export const NotifyBlock: DefineSetupFnComponent<PanelProps>
   export const ScriptHooksBlock: DefineSetupFnComponent<PanelProps>
@@ -658,6 +659,12 @@ declare module '@auto-mas/controls' {
     component: Component
     valueType: PluginControlValueType
     validateValue?: (value: unknown) => boolean
+  }
+  export class PluginControlContractError extends Error {
+    readonly code: string
+    readonly controlName: string
+    readonly expected: string
+    constructor(code: string, controlName: string, message: string, expected: string)
   }
   export const DEFAULT_DROPDOWN_LIST_HEIGHT: number
   export const DEFAULT_DROPDOWN_OVERLAY_STYLE: Readonly<{ maxHeight: string; overflowY: string }>

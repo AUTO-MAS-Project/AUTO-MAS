@@ -2,7 +2,7 @@
 
 > 状态：**现行规范**
 > 配套唯一规范：[frontend-architecture.md](frontend-architecture.md)。与架构文冲突时以架构文为准。
-> 本文是「组件字面量」的唯一真源，`panel-sdk.d.ts` 中的公开类型与本表逐条一致。
+> **类型签名唯一真源**：[panel-sdk.d.ts](panel-sdk.d.ts)（运行时导出集合与之一致，由 `frontend/scripts/check-boundaries.mjs` 在 `yarn typecheck` 时自动校验）。本文只记录语义规则、约束与非显式不变量，不再重复维护完整 props 镜像表。
 > `createCustomControl` 是可选接口，见 §4；不与 ui/blocks 并列成第三层，也不作为地基。
 
 ---
@@ -25,48 +25,48 @@
 
 ---
 
-## 2. `@auto-mas/ui`（21 个导出，不认 `panel`）
+## 2. `@auto-mas/ui`（22 个导出，不认 `panel`）
 
-构成：以 `frontend/src/shared/ui/index.ts` 的公开导出为准，共 21 个（`ProgramUpdateSettings`、`ScriptHardTimeoutField`、`ScriptRunLimitField`、`UpdatePackageMode` 与 `MirrorCdkStatusHint` 已全部归位到 `frontend/src/shared/ui/`）。`SettingToggleButton` 在 `frontend/src/host/ui/SettingToggleButton.vue`，只给宿主内部使用，**不是** `@auto-mas/ui` 的公开导出，不要写进插件契约。
+构成：以 `frontend/src/shared/ui/index.ts` 的公开导出为准，共 22 个（与 `panel-sdk.d.ts` 自动对账）。`frontend/src/host/ui/`（如 `SettingToggleButton.vue`、`ExecutionSessionSelect.vue`）只给宿主内部使用，**不是** `@auto-mas/ui` 的公开导出，不要写进插件契约。
 
-### 2.1 写入型控件（有状态）
+### 2.1 写入型与选择型控件（有状态）
 
-| 组件 | 双向绑定 | 其他 props | 事件 | 备注 |
-| :--- | :--- | :--- | :--- | :--- |
-| **`SwitchTile`** | `v-model:checked`（`defineModel<boolean>('checked', {required:true})`） | `title`(必) `description` `icon` `variant`(tile/card) `disabled` `loading` | `update:checked` · **`change: [checked: boolean]`** | `v-model:checked` 对应 `update:checked`，`@change` 是显式声明的额外事件 |
-| **`ScriptRunLimitField`** | `v-model`（默认 `modelValue`，`defineModel<T>({required:true})`） | `kind`(daily/…) `label` `hint` `enhanced` | `save: [value: T]` · `change: [value: number \| string \| null]` | 落盘用 `@save` |
-| **`ScriptHardTimeoutField`** | `v-model:value`（`defineModel<number>('value', {required:true})`） | `fullWidth` | `save: []`（**无参**） | 落盘用 `@save`，读值走 `v-model:value` |
-| **`NumberStepper`** | `v-model` | `min/max/step/precision/unit/valueLabel` `zeroLabel`（兼容，即将移除） `disabled` `ariaLabel` | `change: [number \| null]` `blur` `step` | — |
-| **`PathPickerField`** | `v-model` | `mode`(file/folder) `placeholder` `pickLabel`（以上必填）`size` `disabled` `pickDisabled` | `pick` | 选路径由宿主弹窗 |
-| **`FieldLabelWithHint`** | — | `text` `hint` `variant`(secondary/form) | — | 纯展示 |
-| `ConfirmActionButton` | — | `title`、`confirm` 回调必填，可传 `description`、`okText`、`cancelText` 等 | — | 二次确认 |
-
-### 2.2 容器（4 个）与展示型（9 个）
-
-| 组件 | props | 说明 |
+| 组件 | 双向绑定 | 事件与关键语义 |
 | :--- | :--- | :--- |
-| **`SectionCard`** | `title` `subtitle` `icon` `variant`(card/plain/sub) `density`(default/compact) `collapsible`（`true` 点击左侧箭头，`"header"` 点击标题行、箭头居右） `anchorId`；插槽 leading/default/title/actions/footer | ⚠️ **`container-type: inline-size` 不能关**。`DeclarativeForm.vue:260` 的 `@container (max-width: 640px)` 依赖 plain 卡作为查询容器 |
-| **`AppPage`** | `layout`(scroll/fill) `maxWidth` | 页面根骨架（44 行） |
-| **`AppModal`** | `open`(v-model) `size` `layer` `footer` | 事件 `ok`、`cancel`，可调用 `requestClose()` |
-| **`ConfigEditShell`** | — | 配置编辑外壳（74 行） |
-| `PipelineRow` / `StateView` / `StatusChip` / `NoData` / `PageHeader` / `PageSurface` / `SettingRow` | 见源码 | 展示型，无写入通道 |
-| **`MirrorCdkStatusHint`** | 见源码 | 展示型，已归位至 `shared/ui/` 并由 `ui/index.ts` 导出 |
+| **`SwitchTile`** | `v-model:checked`（必） | `update:checked` · `change: [checked: boolean]`（显式额外事件） |
+| **`ScriptRunLimitField`** | `v-model`（默认 `modelValue`，必） | 落盘用 `@save: [value: T]`，变化通知 `@change` |
+| **`ScriptHardTimeoutField`** | `v-model:value`（必） | 落盘用 `@save: []`（无参），读值走 `v-model:value` |
+| **`NumberStepper`** | `v-model` | 支持 `valueLabel`（`zeroLabel` 即将移除）；事件 `change` / `blur` / `step` |
+| **`OptionCapsule`** | `v-model:value` | 分段胶囊单选；事件 `update:value` · `change` |
+| **`PathPickerField`** | `v-model` | `mode` / `placeholder` / `pickLabel` 必填；选路径由宿主弹窗（`@pick`） |
+| **`UpdatePackageMode`** | `v-model` | `full` / `incremental` 切换；事件 `update:modelValue` · `change` |
+| **`ProgramUpdateSettings`** | 事件驱动（`enabled` / `channel` / `cdk` / `saveCdk`） | 提供 `package-mode` 与 `cdk-status` 插槽 |
+| **`FieldLabelWithHint`** / **`ConfirmActionButton`** | — | 标签提示（纯展示）/ 二次确认按钮（`title`、`confirm` 必填） |
+
+### 2.2 容器（4 个）与展示型（8 个）
+
+| 组件 | 关键约束与语义 |
+| :--- | :--- |
+| **`SectionCard`** | `collapsible`（`true` 点左侧箭头 / `"header"` 点标题行）。⚠️ **`container-type: inline-size` 不能关**：`DeclarativeForm.vue` 的 `@container (max-width: 640px)` 依赖 plain 卡作为查询容器 |
+| **`AppPage`** | 页面根骨架，`layout` 支持 `scroll` / `fill` |
+| **`AppModal`** | `open` 双向绑定，支持 `size` / `layer` / `footer`；暴露 `requestClose()` |
+| **`ConfigEditShell`** | 配置编辑外壳；事件 `retry` |
+| 展示型 | `PipelineRow` / `StateView` / `StatusChip` / `NoData` / `PageHeader` / `PageSurface` / `SettingRow` / `MirrorCdkStatusHint`（无写入通道，具体 props 见 `panel-sdk.d.ts`） |
 
 ---
 
-## 3. `@auto-mas/blocks`（7 个导出，认 `panel`）
+## 3. `@auto-mas/blocks`（8 个导出，认 `panel`）
 
 所有 block 的公共 props：**`panel: PluginPanelContext`（必填）**。
 
-| 组件 | 额外 props | 自己写盘？ | 说明 |
-| :--- | :--- | :-: | :--- |
-| **`BasicInfoBlock`** | `heading?`、`extraFields?: Array<string \| BasicInfoExtraField>` | 有（`Info` 编辑字段失焦或选择时提交） | `heading` 在分区标题前显示账号名、图标和调用方提供的保存状态。`type: 'tag'` 只读展示状态标签 JSON，空值显示 `-`。`tooltip` 按字符串列表显示多行提示，`grid.xs` 和 `grid.md` 覆盖列跨度，`grid.startRow` 从新行开始。 |
-| **`ConfigSourceBlock`** | `baseBinding?: ConfigFieldBinding` `quickConfigBinding?: ConfigFieldBinding` `options` `alertMessage` `showActions` `showQuickConfig` `quickConfigReadonly` `compact` `embedded` | 有（由绑定决定） | 使用方通过 `baseBinding` 和 `quickConfigBinding` 分别绑定配置来源与快速配置字段（`{ group, field }`）。缺失 `baseBinding` 时不读写配置来源。缺失 `quickConfigBinding` 或 `showQuickConfig=false` 时不读写快速配置。字段存在性由 `panel.values` 或 `panel.groups` hints 判定。导入原生配置由专项声明触发器。 |
-| **`DeclarativeGroup`** | `groups: string[]` | 有（×2） | 薄包装，转给 `DeclarativeForm blockMode` |
-| `GameBindingBlock` | — | 无 | 15 行 |
-| `NotifyBlock` | — | 无 | 11 行，用 `DeclarativeGroup` |
-| `ScriptHooksBlock` | — | 有（×2） | 35 行 |
-| `WebhooksBlock` | — | 无 | 17 行 |
+| 组件 | 自己写盘？ | 关键约束与语义 |
+| :--- | :-: | :--- |
+| **`BasicInfoBlock`** | 有（失焦或选择时提交） | 支持 `heading` 与 `extraFields`（`text`/`password`/`select`/`tag`）。`select` 按单值字符串保存；`type: 'tag'` 只读解析状态标签 JSON，空值显示 `-`。 |
+| **`ConfigSourceBlock`** | 有（由绑定决定） | 通过 `baseBinding` / `quickConfigBinding`（`{ group, field }`）绑定配置来源与快速配置字段；缺失绑定时不读写。字段存在性由 `panel.values` 或 `panel.groups` hints 判定。 |
+| **`DeclarativeGroup`** | 有 | 薄包装，转给 `DeclarativeForm blockMode`；账号面 `info` 分组使用宿主默认账号布局。 |
+| **`ExecutionSessionBlock`** | 有（`execution_session.target`） | 仅在 `panel.values.value.execution_session` 存在且 `!panel.target.userId` 时展示；也被 `GameBindingBlock` 内部复用。 |
+| `GameBindingBlock` / `ScriptHooksBlock` | 有（含内部子块） | 托管游戏绑定 + 执行会话 / 前后置脚本钩子。 |
+| `NotifyBlock` / `WebhooksBlock` | 无 / 子块管理 | 通知分组（基于 `DeclarativeGroup`）/ Webhook 列表。 |
 
 **blocks 纪律**：可以认 `panel`，**不得认 `pluginId`**。任何 block 内出现具体 pluginId / 游戏名 / 该插件专属字段名的假定，即违规。
 
@@ -104,7 +104,7 @@
 
 ### 4.4 现状说明
 
-当前声明式渲染器（`DeclarativeControl.vue`）只认固定 `kind` 枚举，尚未接入 `createCustomControl` 注册表；包装器本身在宿主单测中保留覆盖。
+当前声明式渲染器（`DeclarativeControl.vue`）只认固定 `kind` 枚举，尚未接入 `createCustomControl` 注册表；包装器本身及错误类 `PluginControlContractError` 仍可在插件自有页面中直接使用，并在宿主单测中保留覆盖。
 
 ---
 

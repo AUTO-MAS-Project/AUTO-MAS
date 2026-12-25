@@ -157,6 +157,17 @@ onUnmounted(off)
 - `GameEntry.ui.tag` 是可选虚拟字段。覆写带 `@virtual_field("ui.tag")` 的 `compute_tag`，返回 `TagItem` 或 `None`。文本可直接显示，也可以填写插件自身的完整 i18n 词条键。操作中、异常、待恢复和使用中优先显示。
 - 额外配置分组接在 `info` 后面，按声明顺序独立保存和取消。新建游戏仍使用 `info` 模板，新建模拟器实例使用 `creation`。
 
+### 4.6 其余 `PluginPanelContext` 宿主能力
+
+以下能力均已在 `panel-sdk.d.ts` 声明，插件按需调用（旧容器或非对应挂载面可能为 `undefined`）：
+
+| 成员 | 用途与边界 |
+| :--- | :--- |
+| `requestLocal` / `showDesktopSession` / `onDesktopSessionChange` | 仅在 `tools` 挂载面提供；调用本机工具接口前宿主校验窗口可见性并申请一次性授权凭证，不透出桌面 IPC。 |
+| `openScriptSettings` / `startNativeSession` / `openRestoreModal` | 托管配置编辑页提供的宿主动作（打开脚本设置、启动原生配置/只读会话、定位配置恢复入口）。 |
+| `hasBackupTargets` | 当前编辑目标是否存在可恢复的配置备份，用于控制恢复入口可用性。 |
+| `pickPath` / `confirm` / `notify` / `openExternal` / `openPage` / `back` | 通用宿主交互入口；`openExternal` 仅放行 `http(s)` 与 `mailto:`。 |
+
 ---
 
 ## 5. 两层零件、准入、组件裁定、命名与目录
@@ -219,7 +230,7 @@ onUnmounted(off)
 1. **配置只从宿主注入的 `props.panel` 读**（`values` + `configRevision`）。带构建链插件经 `usePanel(props.panel)` 取得同一份配置，零构建插件可直连 `props.panel`。禁止 `fetch` 配置、禁止前端写死默认值兜底。
 2. **不自己实现 `usePanel`**。`shared/` 里出现 `saveConfig` / `update` 的本地实现即违规（把 `panel-sdk.d.ts` 复制到 `env.d.ts` 除外）。
 3. **不新建写队列**。除 `useSaveQueue` 外任何模块出现 promise 链串行配置写入，即违规。
-4. **宿主不出现下游名字**。`frontend/src/{host,shared}/` 下不得新增 `pluginId` / `scriptType` / `planType` / 游戏名硬编码（`modules/home/satellite*` 彩蛋与 `modules/plugin-center/` 除外）。
+4. **宿主不新增下游名字**。`frontend/src/{host,shared}/` 下不得新增 `pluginId` / `scriptType` / `planType` / 游戏名硬编码（`modules/home/satellite*` 彩蛋与 `modules/plugin-center/` 除外）。本条目前靠评审把关、尚未接入静态拦截；存量兼容白名单为：`host/usePluginUiRuntime.ts`（`hsr_adapter` 历史授权与遥测分支）、`host/services/useMaaEndIssueReport.ts`、`host/runtime/openExternal.ts`、`host/scripts/{scriptMetadata,useScriptApi,maafwFamily,script}.ts`、`host/plans/usePlanApi.ts`、`host/telemetry/analytics*` 与 `host/i18n/` 预置文案，随对应迁移逐项清理。
 5. **词表键集保持一致**：基础词表为 `i18n/{zh-CN,en-US,ja-JP}.json`，可选的 `i18n/{zh-TW,de-DE,sv-SE}.json` 可以只提供已翻译的键；已有词条应沿用基础词表键名和插值。宿主也接受下划线兼容名及旧名（如 `zh_TW.json`、`de.json`），新文件请用推荐名。
 6. **词表分阶段审计**。`yarn audit:i18n --check` 只检查宿主。合并后 `yarn audit:i18n:plugins --check` 使用本批 wheel 的词表、代码与面板资源，按发行元数据声明的插件 ID 检查命名空间。不得用本地源码、额外词表或宿主 `res/i18n` 中的副本补齐插件缺译。
 7. **样式不出作用域**：非 SFC scoped 的 CSS 必须包在 `@scope (.mas-plugin-root[data-plugin-id='<id>'])` 内。
