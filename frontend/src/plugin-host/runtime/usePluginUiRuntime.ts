@@ -454,8 +454,12 @@ export function usePluginUiRuntime(
     const registry = defaultHostRegistry.extend()
     const componentEntries = Object.entries(mount.components ?? {})
     const loadPanel = async () => {
+      const compPrefix = `${pluginName}:`
       await Promise.all(
         componentEntries.map(async ([name, artifact]) => {
+          if (!name.startsWith(compPrefix) || name.length === compPrefix.length) {
+            throw new Error(`Plugin component name must start with "${compPrefix}": ${name}`)
+          }
           const component = await loader(buildAssetUrl(mount, artifact.entry))
           if (!active || generation !== currentGen) return
           if (artifact.kind === PanelComponentArtifact.kind.BLOCK) {

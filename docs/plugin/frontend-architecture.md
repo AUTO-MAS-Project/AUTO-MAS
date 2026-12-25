@@ -54,7 +54,7 @@
 
 ### 3.1 宿主负责
 
-1. **解释指令**：读 `manifest.json` 的 `bindings` + `pages`，加载 `pages.<id>.web.components` 注册到 `defaultHostRegistry.extend()` 子注册表，再挂载 `web.entry` 页面或纯 `web.blueprint` 蓝图，注入 `panel` 并提供 `PANEL_CONTEXT_KEY` / `PANEL_REGISTRY_KEY`。
+1. **解释指令**：读 `manifest.json` 的 `bindings` + `pages`，校验并加载 `pages.<id>.web.components`（键名必须带 `<plugin_name>:` 前缀）注册到 `defaultHostRegistry.extend()` 子注册表，再挂载 `web.entry` 页面或纯 `web.blueprint` 蓝图，注入 `panel` 并提供 `PANEL_CONTEXT_KEY` / `PANEL_REGISTRY_KEY`。
 2. **唯一的写队列**：`frontend/src/platform/config/useSaveQueue.ts` 是全前端共享的模块级 FIFO 单例。所有正式提交都从它走。Checkpoint 编辑页的普通输入同步更新宿主内存草稿。
 3. **统一拼装层（组件池 + 蓝图）**：`plugin-host/composition/` 提供 `PanelRegistry`（`createPanelRegistry` / `createHostRegistry`）与 `BlueprintRenderer.vue`；蓝图是纯数据指令，只描述摆什么、绑哪组/哪字段、静态 `showWhen` 与 `span`，不含逻辑，宿主与插件组件按名统一调度。
 4. **声明式渲染器**：`plugin-host/declarative/` 下的 `DeclarativeForm` / `DeclarativeField` / `DeclarativeControl` / `declarativeLayout.ts`。`DeclarativeField` 在 `hint.widget` 命中 `PANEL_REGISTRY_KEY` 注册的自定义控件时直接渲染该控件并保留标签、报错、显隐与 24 格布局。

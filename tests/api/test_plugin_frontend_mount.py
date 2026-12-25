@@ -604,9 +604,9 @@ async def test_blueprint_user_page_projects_and_authorizes_owning_user(
         "web": {
             "panelApi": 2,
             "styles": ["plan.css"],
-            "components": {"demo-user": {"kind": "block", "entry": "plan.js"}},
+            "components": {"demo15:user": {"kind": "block", "entry": "plan.js"}},
             "blueprint": [
-                {"use": "demo-user"},
+                {"use": "demo15:user"},
                 {"use": "game-binding"},
                 {"use": "notify"},
                 {"use": "config-restore"},
@@ -634,10 +634,10 @@ async def test_blueprint_user_page_projects_and_authorizes_owning_user(
     assert surface["pageId"] == "user"
     assert surface["artifacts"]["web"]["entry"] is None
     assert surface["artifacts"]["web"]["components"] == {
-        "demo-user": {"kind": "block", "entry": "plan.js"}
+        "demo15:user": {"kind": "block", "entry": "plan.js"}
     }
     assert [node["use"] for node in surface["artifacts"]["web"]["blueprint"]] == [
-        "demo-user",
+        "demo15:user",
         "game-binding",
         "notify",
         "config-restore",
@@ -969,13 +969,13 @@ async def test_blueprint_and_components_manifest_validation_and_serving(
                 "panelApi": 2,
                 "styles": ["plan.css"],
                 "components": {
-                    "demo:picker": {"kind": "control", "entry": "picker.js"},
-                    "demo:card": {"kind": "block", "entry": "card.js"},
+                    "demo15:picker": {"kind": "control", "entry": "picker.js"},
+                    "demo15:card": {"kind": "block", "entry": "card.js"},
                 },
                 "blueprint": [
                     {"use": "basic-info"},
                     {
-                        "use": "demo:picker",
+                        "use": "demo15:picker",
                         "key": "count-picker",
                         "group": "First",
                         "field": "Count",
@@ -983,7 +983,7 @@ async def test_blueprint_and_components_manifest_validation_and_serving(
                         "span": 12,
                         "props": {"compact": True},
                     },
-                    {"use": "demo:card"},
+                    {"use": "demo15:card"},
                 ],
             }
         },
@@ -992,7 +992,7 @@ async def test_blueprint_and_components_manifest_validation_and_serving(
                 "entry": "plan.js",
                 "panelApi": 2,
                 "components": {
-                    "demo:picker": {"kind": "control", "entry": "picker.js"}
+                    "demo15:picker": {"kind": "control", "entry": "picker.js"}
                 },
             }
         },
@@ -1004,17 +1004,38 @@ async def test_blueprint_and_components_manifest_validation_and_serving(
                 "blueprint": [{"use": "basic-info"}],
             }
         },
+        "bad_comp_no_prefix": {
+            "web": {
+                "panelApi": 2,
+                "components": {"notify": {"kind": "block", "entry": "card.js"}},
+                "blueprint": [{"use": "notify"}],
+            }
+        },
+        "bad_comp_other_prefix": {
+            "web": {
+                "panelApi": 2,
+                "components": {"other:card": {"kind": "block", "entry": "card.js"}},
+                "blueprint": [{"use": "other:card"}],
+            }
+        },
+        "bad_comp_empty_suffix": {
+            "web": {
+                "panelApi": 2,
+                "components": {"demo15:": {"kind": "block", "entry": "card.js"}},
+                "blueprint": [{"use": "basic-info"}],
+            }
+        },
         "bad_comp_asset": {
             "web": {
                 "panelApi": 2,
-                "components": {"demo:missing": {"kind": "block", "entry": "nope.js"}},
+                "components": {"demo15:missing": {"kind": "block", "entry": "nope.js"}},
                 "blueprint": [{"use": "basic-info"}],
             }
         },
         "bad_comp_suffix": {
             "web": {
                 "panelApi": 2,
-                "components": {"demo:css": {"kind": "block", "entry": "plan.css"}},
+                "components": {"demo15:css": {"kind": "block", "entry": "plan.css"}},
                 "blueprint": [{"use": "basic-info"}],
             }
         },
@@ -1038,12 +1059,12 @@ async def test_blueprint_and_components_manifest_validation_and_serving(
     plan_web = frontend["pages"]["plan"]["web"]
     assert plan_web["entry"] is None
     assert plan_web["components"] == {
-        "demo:picker": {"kind": "control", "entry": "picker.js"},
-        "demo:card": {"kind": "block", "entry": "card.js"},
+        "demo15:picker": {"kind": "control", "entry": "picker.js"},
+        "demo15:card": {"kind": "block", "entry": "card.js"},
     }
     assert len(plan_web["blueprint"]) == 3
     assert plan_web["blueprint"][1] == {
-        "use": "demo:picker",
+        "use": "demo15:picker",
         "key": "count-picker",
         "group": "First",
         "field": "Count",
@@ -1056,6 +1077,9 @@ async def test_blueprint_and_components_manifest_validation_and_serving(
     for invalid in (
         "pages.empty_page.web",
         "pages.bad_comp_name.web",
+        "pages.bad_comp_no_prefix.web",
+        "pages.bad_comp_other_prefix.web",
+        "pages.bad_comp_empty_suffix.web",
         "pages.bad_comp_asset.web",
         "pages.bad_comp_suffix.web",
         "pages.bad_bp_use.web",

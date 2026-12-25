@@ -102,7 +102,7 @@
 
 ### 4.4 统一拼装与现状说明
 
-`DeclarativeGroup` 与 `BlueprintRenderer` 均支持传入 `registry?: PanelRegistry`（由 `createPanelRegistry` / `createHostRegistry` 创建）；`DeclarativeField` 在 `hint.widget` 命中注册表中的自定义控件时直接渲染该包装组件，并保留标签、提示、报错、显隐与 24 格布局。`PluginControlContractError` 也在 `@auto-mas/controls` 中导出。后端 `ui/manifest.json` 的 `pages.<id>.web` 支持声明可选 `entry`、`components`（`{ kind: "control" | "block", entry: "*.js" }`）和 `blueprint`（`BlueprintNode[]`）；`usePluginUiRuntime.ts` 为每次挂载创建 `defaultHostRegistry.extend()` 子注册表并加载 `components` 资源，`PluginUiMount.vue` 提供 `PANEL_CONTEXT_KEY` 与 `PANEL_REGISTRY_KEY`，在无 `entry` 时直接通过 `BlueprintRenderer` 渲染蓝图。
+`DeclarativeGroup` 与 `BlueprintRenderer` 均支持传入 `registry?: PanelRegistry`（由 `createPanelRegistry` / `createHostRegistry` 创建）；`DeclarativeField` 在 `hint.widget` 命中注册表中的自定义控件时直接渲染该包装组件，并保留标签、提示、报错、显隐与 24 格布局。`PluginControlContractError` 也在 `@auto-mas/controls` 中导出。后端 `ui/manifest.json` 的 `pages.<id>.web` 支持声明可选 `entry`、`components`（`{ kind: "control" | "block", entry: "*.js" }`，键名必须以 `<plugin_name>:` 为前缀且后缀非空，与宿主块区分身份并防止覆写）和 `blueprint`（`BlueprintNode[]`）；`usePluginUiRuntime.ts` 为每次挂载创建 `defaultHostRegistry.extend()` 子注册表并校验、加载 `components` 资源，`PluginUiMount.vue` 提供 `PANEL_CONTEXT_KEY` 与 `PANEL_REGISTRY_KEY`，在无 `entry` 时直接通过 `BlueprintRenderer` 渲染蓝图。
 
 ---
 

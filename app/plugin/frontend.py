@@ -92,7 +92,7 @@ class MountedFrontend:
             ):
                 raise ValueError("不支持的 manifestVersion")
             self._read_assets(root)
-            self._read_pages(data.get("pages"))
+            self._read_pages(data.get("pages"), name)
             self._read_bindings(
                 data.get("bindings"), name, script_key, plan_type, game, tool
             )
@@ -135,7 +135,8 @@ class MountedFrontend:
                 except OSError as error:
                     unavailable(error)
 
-    def _read_pages(self, pages: object) -> None:
+    def _read_pages(self, pages: object, name: str) -> None:
+        comp_prefix = f"{name}:"
         if not isinstance(pages, dict):
             raise ValueError("pages 必须是对象")
         for page, clients in pages.items():
@@ -160,6 +161,19 @@ class MountedFrontend:
                         for comp_name, comp in artifact.components.items():
                             if not _COMPONENT_NAME_RE.fullmatch(comp_name):
                                 raise ValueError(f"非法组件名: {comp_name}")
+                            if not comp_name.startswith(comp_prefix) or len(
+                                comp_name
+                            ) == len(comp_prefix):
+                                raise ValueError(
+                                    f"组件名必须以 {comp_prefix} 开头: {comp_name}"
+                                )
+                            if (
+                                not comp_name.startswith(comp_prefix)
+                                or len(comp_name) == len(comp_prefix)
+                            ):
+                                raise ValueError(
+                                    f"组件名必须以 {comp_prefix} 开头: {comp_name}"
+                                )
                             if (
                                 not comp.entry.endswith(".js")
                                 or comp.entry not in self._assets
