@@ -269,8 +269,11 @@ from app.core import Config, Plugin
 from app.core.business_readiness import BusinessStartupError
 from app.plugin import uv
 from app.plugin.runtime import discover
+from app.models.config import GeneralConfig
+from app.task.general.registration import build_config_handler
 from app.utils import io
 
+Config.bind_script_config_handler(GeneralConfig, build_config_handler())
 version = "v1.11"
 script = "7f2b1f31-9a44-4d13-8b9e-19f7d2c3a201"
 plan = "7f2b1f31-9a44-4d13-8b9e-19f7d2c3a202"
@@ -280,14 +283,10 @@ queue = "7f2b1f31-9a44-4d13-8b9e-19f7d2c3a205"
 first = "7f2b1f31-9a44-4d13-8b9e-19f7d2c3a206"
 second = "7f2b1f31-9a44-4d13-8b9e-19f7d2c3a207"
 fixture = Path(sys.argv[1])
-packages = {
-    "auto-mas-oknte-adapter": "oknte_adapter",
-    "auto-mas-general-adapter": "general_adapter",
-}
-distributions = {
-    item.metadata["Name"]: item for item in metadata.distributions(path=[str(fixture)])
-    if item.metadata["Name"] in packages
-}
+distribution = next(
+    item for item in metadata.distributions(path=[str(fixture)])
+    if item.metadata["Name"] == "auto-mas-oknte-adapter"
+)
 
 async def recover():
     # 只模拟装包传输。宿主发现、身份检查、启用和旧配置接手使用配套 wheel。
@@ -295,14 +294,12 @@ async def recover():
     calls = []
 
     async def install(spec, *, plugin_name, **kwargs):
-        assert packages[spec] == plugin_name
-        distribution = distributions[spec]
-        module = spec.replace("-", "_")
+        assert (spec, plugin_name) == ("auto-mas-oknte-adapter", "oknte_adapter")
         calls.append(spec)
         site = uv.site_dir()
         for name in (
-            module,
-            f"{module}-{distribution.version}.dist-info",
+            "auto_mas_oknte_adapter",
+            f"auto_mas_oknte_adapter-{distribution.version}.dist-info",
         ):
             shutil.copytree(fixture / name, site / name)
         return False
@@ -314,11 +311,10 @@ async def recover():
     ):
         try:
             await Config.check_data(prepare_plugins=Plugin.initialize)
-            assert sorted(calls) == sorted(packages)
-            for package, name in packages.items():
-                record = Config.plugin_registry.by_name(name)
-                assert record.info.version == distributions[package].version
-            assert Config.ScriptConfig[general].info.name == "原通用托管"
+            assert calls == ["auto-mas-oknte-adapter"]
+            record = Config.plugin_registry.by_name("oknte_adapter")
+            assert record.info.version == distribution.version
+            assert Config.ScriptConfig[general].Info.Name == "原通用托管"
             adapter = Config.ScriptConfig[script]
             account = adapter.users[user]
             assert type(adapter).__module__.startswith("auto_mas_oknte_adapter.")
@@ -405,7 +401,7 @@ async def run():
     except BusinessStartupError as error:
         # 补装失败并入缺包清单，原异常留在原因链里。
         assert "installation unavailable" in str(error.__cause__), repr(error.__cause__)
-        assert sorted(attempted) == sorted(packages)
+        assert attempted == ["auto-mas-oknte-adapter"]
         assert {name: (Config.config_path / name).read_bytes() for name in originals} == originals
         with sqlite3.connect(Config.database_path) as db:
             assert db.execute("SELECT v FROM version").fetchone()[0] == version

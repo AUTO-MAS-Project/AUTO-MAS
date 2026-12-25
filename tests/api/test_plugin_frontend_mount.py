@@ -38,6 +38,7 @@ from app.config import (
 from app.core import Config, Plugin
 from app.core.i18n import I18n
 from app.models.config import (
+    GeneralConfig,
     PluginRegistryCollection,
     ScriptEntry,
     ToolEntry,
@@ -48,6 +49,7 @@ from app.plugin.errors import PluginOperationError, PluginPrecheckError
 from app.plugin.http import HttpRegistry
 from app.plugin.runtime import discover
 from app.plugin.types import PluginState
+from app.task.general.registration import build_config_handler
 
 if TYPE_CHECKING:
     from demo15 import Demo15Config, Demo15PlanConfig, Demo15UserConfig
@@ -62,7 +64,7 @@ async def host(monkeypatch, isolated_app_paths):
     monkeypatch.setattr(I18n, "_package_roots", {})
     monkeypatch.setattr(I18n, "_snapshot", None)
     scripts = ConfigCollection.build(
-        [ScriptEntry],
+        [GeneralConfig],
         file=Config.config_path / "scripts.yaml",
     )
     plans = ConfigCollection.build()
@@ -353,7 +355,7 @@ async def test_panel_event_never_follows_a_replaced_plugin_or_target(demo, monke
         },
     }
     with pytest.raises(ValueError):
-        await relay.emit("progress", {}, target=ScriptEntry())
+        await relay.emit("progress", {}, target=GeneralConfig())
     with pytest.raises(ValueError):
         await relay.emit("progress", {}, target=target.model_copy())
     with pytest.raises(ValueError):
@@ -547,8 +549,10 @@ async def test_script_and_user_bindings_authorize_actual_targets(
     assert cast("Demo15Config", script).Run.Retries == 4
     assert cast("Demo15UserConfig", user).Info.Id == "demo"
 
-    foreign_id = Config.ScriptConfig.add(ScriptEntry)
-    await Config.ScriptConfig.commit()
+    monkeypatch.setitem(
+        Config._script_config_handlers, GeneralConfig, build_config_handler()
+    )
+    foreign_id, _ = await Config.add_script("General")
     foreign_user, _ = await Config.add_user(str(foreign_id))
     for path, target in (
         ("update", {"scriptId": str(foreign_id)}),

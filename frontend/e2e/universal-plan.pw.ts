@@ -20,14 +20,14 @@ test.describe('@universal-plan', () => {
     const script = await post('/api/scripts/add', { type: 'General' })
     await post('/api/scripts/update', {
       scriptId: script.scriptId,
-      data: { info: { name: 'Shared script' } },
+      data: { Info: { Name: 'Shared script' } },
     })
     const user = await post('/api/scripts/user/add', { scriptId: script.scriptId })
     await app.goto('/plans')
     await page.locator('.header-actions .ant-dropdown-trigger').click()
     await page
       .getByRole('menuitem')
-      .filter({ hasText: /general scripts/i })
+      .filter({ hasText: /universal script plan/i })
       .click()
     const dialog = page.getByRole('dialog')
     await expect(dialog).toBeVisible()
@@ -45,33 +45,11 @@ test.describe('@universal-plan', () => {
     const plans = await post('/api/plan/get', {})
     const plan = plans.index.find((item: { type: string }) => item.type === 'UniversalPlanConfig')
     expect(plan).toBeTruthy()
-    expect(plans.data[plan.uid].info.script_id).toBe(script.scriptId)
-    expect(plans.data[plan.uid].info.user_id).toBeUndefined()
-    await expect(page.getByRole('button', { name: 'Mon · Go to configure' })).toBeEnabled()
-    const hour = page.getByRole('spinbutton', { name: 'Reset hour' })
-    const changed = page.waitForResponse(response => response.url().endsWith('/api/plan/update'))
-    await hour.fill('0')
-    await hour.blur()
-    expect((await (await changed).json()).code).toBe(200)
-    await page.reload()
-    await expect(hour).toHaveValue('0')
-    const selectedMode = page
-      .locator('.ant-segmented-item-selected')
-      .filter({ hasText: /Weekly|Rotation|Global/ })
-    await expect(selectedMode).toHaveText('Weekly')
-    await page.getByText('Rotation', { exact: true }).click()
-    await expect(page.getByRole('button', { name: 'Day 1 · Go to configure' })).toBeEnabled()
-    const rotateDays = page.locator('.rotate-days-input input')
-    await rotateDays.fill('11')
-    const lastDay = page.getByRole('button', { name: 'Day 11 · Go to configure' })
-    await expect(lastDay).toBeEnabled()
-    await page.reload()
-    await expect(selectedMode).toHaveText('Rotation')
-    await expect(rotateDays).toHaveValue('11')
-    await expect(lastDay).toBeEnabled()
+    expect(plans.data[plan.uid].Info.ScriptId).toBe(script.scriptId)
+    expect(plans.data[plan.uid].Info.UserId).toBeUndefined()
     await post('/api/plan/update', {
       planId: plan.uid,
-      data: { info: { name: 'Shared universal plan' } },
+      data: { Info: { Name: 'Shared universal plan' } },
     })
     await app.goto(`/scripts/${script.scriptId}/users/${user.userId}/edit/general`)
     // 通用脚本计划表使用一个「固定配置 / 计划名」选择框，并提供跳转入口
@@ -89,9 +67,6 @@ test.describe('@universal-plan', () => {
     await page.getByRole('button', { name: /Go to the plan$/ }).click()
     await expect(page).toHaveURL(new RegExp(`planId=${plan.uid}`))
     await expect(page.getByText('Daily reset', { exact: true })).toBeVisible()
-    await expect(selectedMode).toHaveText('Rotation')
-    await expect(rotateDays).toHaveValue('11')
-    await expect(page.getByRole('button', { name: 'Day 1 · Go to configure' })).toBeEnabled()
     await app.evidence('universal-plan-table')
     await app.goto(`/scripts/${script.scriptId}/users/${user.userId}/edit/general`)
     await planSelect.click()

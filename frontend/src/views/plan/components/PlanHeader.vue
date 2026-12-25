@@ -5,7 +5,7 @@
     </template>
     <template #actions>
       <a-space class="header-actions" size="middle">
-        <a-dropdown v-if="availablePlanTypes.length" :trigger="['click']">
+        <a-dropdown :trigger="['click']">
           <template #overlay>
             <a-menu @click="onAddPlanMenu">
               <a-menu-item v-for="planType in availablePlanTypes" :key="planType.configType">
@@ -36,21 +36,25 @@
       </a-space>
     </template>
   </PageHeader>
-  <ScriptPlanCreateDialog
-    ref="scriptDialog"
+  <UniversalPlanCreateDialog
+    ref="universalDialog"
     :active-plan-id="activePlanId"
     :creating="creating"
-    @create="addPlan(pendingType, { scriptId: $event })"
+    @create="addPlan(PLAN_CONFIG_TYPES.UNIVERSAL, { scriptId: $event })"
   />
 </template>
 
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import { useScriptCapabilities } from '@/composables/useScriptCapabilities'
-import ScriptPlanCreateDialog from './ScriptPlanCreateDialog.vue'
+import UniversalPlanCreateDialog from './UniversalPlanCreateDialog.vue'
 import { useI18n } from 'vue-i18n'
 import { DeleteOutlined, DownOutlined } from '@ant-design/icons-vue'
-import { getAvailablePlanTypes, type PlanTypeOption } from '@/utils/planTypeRegistry'
+import {
+  PLAN_CONFIG_TYPES,
+  getAvailablePlanTypes,
+  type PlanTypeOption,
+} from '@/utils/planTypeRegistry'
 import type { PlanListItem } from '../planList'
 import { ConfirmActionButton, PageHeader } from '@/components/ui'
 import DocLink from '@/components/DocLink.vue'
@@ -74,17 +78,14 @@ const emit = defineEmits<{
   'add-plan': [plan: PlanTypeOption, owner?: { scriptId: string }]
 }>()
 
-const pendingType = ref('')
-const scriptDialog = ref<InstanceType<typeof ScriptPlanCreateDialog> | null>(null)
+const universalDialog = ref<InstanceType<typeof UniversalPlanCreateDialog> | null>(null)
 const addPlan = (key: string, owner?: { scriptId: string }) => {
   const plan = availablePlanTypes.value.find(option => option.configType === key)
   if (plan) emit('add-plan', plan, owner)
 }
 const onAddPlanMenu = ({ key }: { key: string }) => {
-  const plan = availablePlanTypes.value.find(option => option.configType === key)
-  if (plan?.ownerType) {
-    pendingType.value = key
-    void scriptDialog.value?.show(plan.ownerType)
+  if (key === PLAN_CONFIG_TYPES.UNIVERSAL) {
+    void universalDialog.value?.show()
     return
   }
   addPlan(key)

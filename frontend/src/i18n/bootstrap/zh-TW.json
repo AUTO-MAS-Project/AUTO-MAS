@@ -94,7 +94,6 @@
     "plugins": {
       "baah_adapter": "BAAH 專項",
       "bettergi_adapter": "BetterGI 專項",
-      "general_adapter": "通用腳本外掛",
       "general_emulator_adapter": "通用模擬器適配",
       "hypergryph_launcher": "鷹角啟動器",
       "ldplayer_adapter": "雷電模擬器適配",

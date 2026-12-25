@@ -19,13 +19,7 @@ test('固定 SDK 的真实配套插件与历史种子可以初始化', async () 
     const enabledPlugins = Object.values(pluginRegistry.data)
       .map(({ info }) => info)
       .filter(({ enabled }) => enabled)
-    for (const name of [
-      'general_adapter',
-      'maa_adapter',
-      'src_adapter',
-      'bettergi_adapter',
-      'whimbox_adapter',
-    ]) {
+    for (const name of ['maa_adapter', 'src_adapter', 'bettergi_adapter', 'whimbox_adapter']) {
       assert.ok(enabledPlugins.some(({ plugin_name }) => plugin_name === name))
     }
     const okww = enabledPlugins.find(({ plugin_name }) => plugin_name === 'okww_adapter')
@@ -106,7 +100,6 @@ test('固定 SDK 的真实配套插件与历史种子可以初始化', async () 
           [
             'maaend_adapter',
             'oknte_adapter',
-            'general_adapter',
             'okww_adapter',
             'mumu_adapter',
             'ldplayer_adapter',

@@ -1,13 +1,14 @@
 # 插件开发、联调与维护
 
-AUTO-MAS 主程序仓库维护**宿主运行时与核心 SDK（`plugins/auto_mas_core`）**。各专项及其计划表在独立插件仓库中开发，通过插件中心安装并在运行期动态注册。
+AUTO-MAS 主程序仓库维护**宿主运行时、核心 SDK（`plugins/auto_mas_core`）及少量存量内置专项**；所有新专项与已外迁专项都在独立插件仓库中开发，通过插件中心安装并在运行期动态注册。
 
-## 插件边界
+## 内置与外置边界
 
 | 归属 | 专项 / 计划 | 维护方式 |
 | --- | --- | --- |
-| **外置插件（默认路径）** | `MAA`、`SRC`、`Whimbox`、`BetterGI`、`MaaFW`、`M9A`、`MSS`、`MaaEnd`、`ZzzOd`、`BAAH`、`Okww`、`OkNte`、`HSR`、`General`（含各插件计划表） | 独立仓库开发，通过 `ScriptAdapterPlugin` + `ScriptTypeDecl` 动态注册，通用编辑器渲染 |
+| **外置插件（默认路径）** | `MAA`、`SRC`、`Whimbox`、`BetterGI`、`MaaFW`、`M9A`、`MSS`、`MaaEnd`、`ZzzOd`、`BAAH`、`Okww`、`OkNte`、`HSR`（含各插件计划表） | 独立仓库开发，通过 `ScriptAdapterPlugin` + `ScriptTypeDecl` 动态注册，通用编辑器渲染 |
 | **工具插件** | [计数器示例](../examples/tool-plugin-template)及外置工具 | 通过 `ToolPlugin` 和 `ToolDecl` 声明独立工具配置，支持声明式表单或自定义面板。 |
+| **存量内置（仅维护）** | `CLASS_BOOK`：`General`；`PLAN_BOOK`：`UniversalPlanConfig` | 保留在主仓 `app/models/config/`、`app/task/`、`frontend/src/views/EditView/`，**不再新增内置专项** |
 
 ## 目录结构
 

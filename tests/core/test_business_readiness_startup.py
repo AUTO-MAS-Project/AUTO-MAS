@@ -225,7 +225,7 @@ def forget_plugin(root: Path, plugin_id: str) -> None:
 
 @MODES
 def test_t05_legacy_without_maaend_fails_as_plugin_load(tmp_path, managed):
-    """T05 v2.2 缺少 MaaEnd 与通用脚本插件时按插件加载失败，三份配置与数据版本原样。
+    """T05 v2.2 旧档、MaaEnd 不在环境：按插件加载失败，三份配置与数据版本原样。
 
     受管启动不在进程内装包，直接列出缺的专项；普通启动仍走旧档升级的进程内补装，
     装不上时同样列出缺的专项。
@@ -235,18 +235,12 @@ def test_t05_legacy_without_maaend_fails_as_plugin_load(tmp_path, managed):
     site = tmp_path / "managed-site"
     site.mkdir()
     body = r"""
-from app.plugin.runtime import discover
-
-require_absent("auto-mas-maaend-adapter", "auto-mas-general-adapter")
+require_absent("auto-mas-maaend-adapter")
 managed = bool(os.getenv("AUTO_MAS_OPERATION_ID"))
-# 缺包用例只保留宿主 SDK，避免开发机上同名源码接管旧档。
-sdk = (Config.source_path / "plugins" / "auto_mas_core").resolve()
 
 async def run():
     try:
-        with no_install(unavailable=not managed), patch.object(
-            discover, "_source_projects", return_value={sdk}
-        ):
+        with no_install(unavailable=not managed):
             await Config.check_data(prepare_plugins=Plugin.initialize)
         raise AssertionError("缺必需插件未中止启动")
     except AssertionError:
@@ -257,10 +251,9 @@ async def run():
             "plugin_load", "BUSINESS_REQUIRED_PLUGIN_MISSING"
         ), (failure, repr(error))
         assert missing_of(error) == [
-            ("maaend_adapter", "auto-mas-maaend-adapter", "not_installed"),
-            ("general_adapter", "auto-mas-general-adapter", "not_installed"),
+            ("maaend_adapter", "auto-mas-maaend-adapter", "not_installed")
         ], failure.missing
-        assert installs == ([] if managed else ["install", "install"]), installs
+        assert installs == ([] if managed else ["install"]), installs
 
 asyncio.run(main(run))
 """

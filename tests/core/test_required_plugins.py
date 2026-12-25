@@ -144,8 +144,7 @@ def test_collects_core_and_config_requirements(tmp_path):
     _write_scripts(config_path, "MaaConfig", "GeneralConfig")
     required = collect_required_plugins(config_path)
     by_key = {item.plugin_name: item for item in required}
-    assert set(by_key) == {CORE_PLUGIN_NAME, "maa_adapter", "general_adapter"}
-    assert by_key["general_adapter"].package_name == "auto-mas-general-adapter"
+    assert set(by_key) == {CORE_PLUGIN_NAME, "maa_adapter"}
     assert by_key[CORE_PLUGIN_NAME].specifier is None
     maa = by_key["maa_adapter"]
     assert maa.package_name == "auto-mas-maa-adapter"

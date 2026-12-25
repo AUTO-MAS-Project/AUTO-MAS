@@ -673,7 +673,7 @@ async def test_stop_drains_cleanup_and_keeps_barrier_on_abort(scheduler, monkeyp
         finishing.set()
         await release.wait()
 
-    manager.plugin_expander = Waiting
+    manager.manager_factories = {type(scripts[sid]): Waiting}
     manager.task_ended.connect(hold_finalizer, sender=manager)
     try:
         async with asyncio.timeout(6):
@@ -801,7 +801,7 @@ async def test_power_countdown_and_signal_suppression(scheduler, monkeypatch):
             await release.wait()
             await super().main_task()
 
-    manager.plugin_expander = Waiting
+    manager.manager_factories = {type(scripts[sid]): Waiting}
     qid, queue = await make_queue(
         queues, sid, now=datetime.now().astimezone(), cycle=False
     )

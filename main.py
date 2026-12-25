@@ -317,10 +317,20 @@ def main():
         from app.core import GameManager
     with startup_stage("后端/通知组件导入与构造"):
         from app.core import Notify
+    with startup_stage("后端/专项能力导入"):
+        from app.services import telemetry as _service_telemetry
+        from app.task.builtin_registration import build_builtin_script_capabilities
+
+    with startup_stage("后端/专项能力绑定"):
+        with startup_stage("后端/专项能力绑定/构建能力注册表"):
+            script_capabilities = build_builtin_script_capabilities()
+
+        for entry_type, handler in script_capabilities.config_handlers:
+            Config.bind_script_config_handler(entry_type, handler)
+        Config.set_restore_pool_resolver(script_capabilities.resolve_restore_pools)
+
     # 开发环境不上报遥测数据
     with startup_stage("后端/遥测初始化"):
-        from app.services import telemetry as _service_telemetry
-
         _service_telemetry.init_sentry(
             release=Config.VERSION,
             development=development_environment,
@@ -355,6 +365,8 @@ def main():
 
         with startup_stage("后端/任务与定时器组件导入"):
             from app.core import Config, MainTimer, TaskManager
+
+        TaskManager.bind_manager_factories(script_capabilities.manager_factories)
 
         async def warm_ssl() -> None:
             with startup_stage("后端/SSL 上下文预热（后台）"):

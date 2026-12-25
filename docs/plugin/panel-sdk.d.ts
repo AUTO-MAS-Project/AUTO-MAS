@@ -16,40 +16,6 @@ declare module '@auto-mas/host' {
   export type PluginPanelConfig = Record<string, PluginPanelFields>
   export type PluginPanelSeverity = 'info' | 'success' | 'warning' | 'error'
 
-  /** 桌面能力只在脚本面板可用。日志来源固定为当前托管已保存的路径。 */
-  export function scriptDesktop(panel: PluginPanelContext): {
-    remote: boolean
-    macOS: boolean
-    appData: () => Promise<string>
-    checkLocalFile: (path: string) => Promise<boolean | null>
-    previewLog: (mode: 'head' | 'tail', lines: number, logPathFormat?: string) => Promise<{
-      code?: number
-      message?: string
-      data?: { fileName: string; lines: string[]; truncated: boolean } | null
-    }>
-  }
-  export interface ShareAuthState {
-    status: 'idle' | 'pending' | 'authorized' | 'denied' | 'expired'
-    username: string
-    displayName: string
-    userCode: string
-    verificationUri: string
-    interval: number
-    message: string
-  }
-  export interface PanelShareAuthorization {
-    idle: ShareAuthState
-    error: import('vue').Ref<string | null>
-    getShareAuthStatus: () => Promise<ShareAuthState | null>
-    startShareAuth: () => Promise<ShareAuthState | null>
-    pollShareAuth: () => Promise<ShareAuthState | null>
-    cancelShareAuth: () => Promise<ShareAuthState | null>
-  }
-  export function useScriptNavigation(): {
-    openSetup: (scriptType: string, scriptId: string) => boolean
-    openPlans: (planId?: string) => Promise<void>
-  }
-
   export interface PluginPanelChange {
     group: string
     field: string
@@ -174,8 +140,6 @@ declare module '@auto-mas/host' {
   ) => Promise<boolean> | boolean
 
   export interface PluginPanelContext {
-    /** 仅在允许上传模板的托管编辑页提供。只读、忙碌或卸载时操作返回 null。 */
-    readonly shareAuthorization?: PanelShareAuthorization
     /** 运行时已有。挂载元信息。 */
     readonly mount: PluginPanelMount
     readonly target: PluginPanelTarget
@@ -243,8 +207,7 @@ declare module '@auto-mas/host' {
     /** 使用系统默认应用打开 HTTP(S) 或邮件链接。 */
     openExternal: (url: string) => void
     openScriptSettings?: () => void
-    /** 绑定托管的计划面板传入 config 和日期键，宿主填入所属托管及计划 ID。 */
-    startNativeSession?: (operation?: 'config' | 'view', day?: string) => Promise<void>
+    startNativeSession?: (operation?: 'config' | 'view') => Promise<void>
     /** 定位配置页末尾的恢复分组；插件子页沿用恢复弹窗。 */
     openRestoreModal?: () => void
     /** 仅订阅当前启用实例的同名事件。指定了目标的消息只投递给对应配置。 */

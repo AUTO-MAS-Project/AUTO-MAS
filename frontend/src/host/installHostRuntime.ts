@@ -8,7 +8,6 @@ import * as HostUi from '@/components/ui'
 import * as HostBlocks from '@/components/blocks'
 import * as PluginControls from './pluginControls'
 import { usePanel } from './panelRuntime'
-import * as ScriptTools from './scriptTools'
 
 const vuedraggableCompat = Object.assign({}, draggable, { default: draggable })
 const dayjsCompat = Object.assign((...args: Parameters<typeof dayjs>) => dayjs(...args), dayjs, {
@@ -23,7 +22,7 @@ export interface AutoMasPluginHost {
   ui: typeof HostUi
   blocks: typeof HostBlocks
   controls: typeof PluginControls
-  host: { usePanel: typeof usePanel } & typeof ScriptTools
+  host: { usePanel: typeof usePanel }
   vuedraggable: typeof vuedraggableCompat
   dayjs: typeof dayjsCompat
 }
@@ -41,7 +40,7 @@ export function installPluginHostRuntime() {
     ui: HostUi,
     blocks: HostBlocks,
     controls: PluginControls,
-    host: { usePanel, ...ScriptTools },
+    host: { usePanel },
     vuedraggable: vuedraggableCompat,
     dayjs: dayjsCompat,
   }
