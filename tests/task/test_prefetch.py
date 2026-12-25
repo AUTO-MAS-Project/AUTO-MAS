@@ -58,7 +58,7 @@ async def test_recheck_retains_old_urls_and_updates_identity_under_lock(
         assert config is entry
         return list(requirements)
 
-    session = PrefetchSession(root, {}, downloads=downloads, check=check)
+    session = PrefetchSession(root, downloads=downloads, check=check)
     try:
         await session.start()
         await writing.wait()
@@ -131,7 +131,7 @@ async def test_failed_download_publishes_no_path(monkeypatch, tmp_path):
         """返回一个固定失败文件需求，供验证路径映射的失败隔离。"""
         return [DownloadRequest(url="https://example.test/fails")]
 
-    session = PrefetchSession(root, {}, downloads=downloads, check=check)
+    session = PrefetchSession(root, downloads=downloads, check=check)
     try:
         await session.start()
         assert await session.prepare(script, entry) == {}
@@ -158,7 +158,7 @@ async def test_prefetch_keeps_admission_day_during_cancel(monkeypatch, tmp_path)
             raise asyncio.CancelledError
         return []
 
-    session = PrefetchSession(root, {}, check=check)
+    session = PrefetchSession(root, check=check)
     try:
         await session.start()
         with pytest.raises(asyncio.CancelledError):

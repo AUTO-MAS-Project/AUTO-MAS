@@ -13,7 +13,6 @@ from app.core import Config, Plugin
 from app.models.config import GeneralConfig, GeneralUserConfig
 from app.models.config.game import GameDeviceEntry, GameEntry
 from app.task.game import acquire_configured_device
-from app.task.general.registration import build_config_handler
 
 
 @pytest_asyncio.fixture
@@ -24,9 +23,6 @@ async def binding_host(isolated_app_paths, monkeypatch):
     monkeypatch.setattr(Config, "GameConfig", games)
     monkeypatch.setattr(Config, "ScriptConfig", scripts)
     monkeypatch.setattr(Config, "PlanConfig", ConfigCollection.build())
-    monkeypatch.setattr(
-        Config, "_script_config_handlers", {GeneralConfig: build_config_handler()}
-    )
     monkeypatch.setattr(Plugin, "script_types", {})
     await games.activate()
     for kind in ("emulator", "client"):
@@ -39,15 +35,15 @@ async def binding_host(isolated_app_paths, monkeypatch):
     script_uid = scripts.add(GeneralConfig, payload={"Game": {"Enabled": True}})
     await scripts.commit()
     script = scripts[script_uid]
-    user_uid = script.UserData.add(GeneralUserConfig)
-    await script.UserData.commit()
+    user_uid = script.users.add(GeneralUserConfig)
+    await script.users.commit()
     app = FastAPI()
     app.include_router(games_router)
     app.include_router(scripts_router)
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app), base_url="http://test"
     ) as client:
-        yield client, script, script.UserData[user_uid], tuple(games.values())
+        yield client, script, script.users[user_uid], tuple(games.values())
 
 
 async def binding_options(client, script, account=None):

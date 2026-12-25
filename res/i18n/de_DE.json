@@ -628,7 +628,7 @@
   "core.edit.gameUpdateTimeoutMinutes": "Spiel-Update-Timeout (Minuten)",
   "core.edit.generalConfigRestoreScriptDesc": "Backups des Skript-Config-Pfads; die Wiederherstellung gilt direkt für das Skript selbst. Beim Öffnen dieser Bearbeitungsseite oder vor dem Ausführen automatisch erstellt (dedup), zuletzt 10 gespeichert",
   "core.edit.generalConfigRestoreUserDesc": "Backups der Skript-Konfiguration dieses Kontos; Wiederherstellung gilt direkt für die MAS-Konfigurationsseite. Automatisch erstellt (dedup) vor dem Ausführen oder Öffnen der Konfigurationsoberfläche, aktuell 10 gehalten",
-  "core.edit.generalConfigSourceHint": "Diese Integration unterstützt Independent und Native, ohne eine gemeinsame Basiskonfiguration. Legacy Shared-Auswahlen verwenden die unabhängige Konfiguration dieses Kontos. Native verwendet die eigene Konfiguration des externen Skripts.",
+  "core.edit.generalConfigSourceHint": "Diese Integration unterstützt Independent und Native, ohne eine gemeinsame Basiskonfiguration. Legacy Shared-Auswahlen verwenden die unabhängige Konfiguration dieses Kontos. Native verwendet die eigene Konfiguration des externen Skripts. Bei Zeitüberschreitung, Fehler oder Abbruch wird die vorherige native Konfiguration wiederhergestellt. Anmeldedaten oder Fortschritte können verloren gehen.",
   "core.edit.generalConfiguration": "Allgemeine Konfiguration",
   "core.edit.generalConfigurationFailedP0": "Allgemeine Konfiguration fehlgeschlagen: {p0}",
   "core.edit.generalConfigurationProgress": "Allgemeine Konfiguration in Bearbeitung",

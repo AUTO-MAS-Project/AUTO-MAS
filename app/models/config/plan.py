@@ -32,8 +32,11 @@ from app.config import (
     ConfigEntry,
     ConfigGroup,
     UiVisibility,
+    Virtual,
     ui,
+    virtual_field,
 )
+from app.config.task_fields import _TaskField
 from app.utils import constants as _utils_constants
 
 from .base import DomainEntry
@@ -211,8 +214,17 @@ class MaaEndPlanConfig(WeeklyKeyPlan):
         return normalized_data
 
 
-class UniversalPlanConfig(PlanDaysConfig):
+class UniversalPlanConfig(PlanDaysConfig, PlanEntry):
     """通用脚本完整原生配置的按日轮换。"""
+
+    class PlanInfo(ConfigGroup):
+        name: Virtual[str] = None
+
+    info: PlanInfo = Field(default_factory=PlanInfo)
+
+    @virtual_field("info.name")
+    def _plan_name(self):
+        return self.Info.Name
 
     class InfoFields(ConfigGroup):
         Name: str = Field(default="新通用脚本计划表", description="计划表名称")
@@ -232,7 +244,7 @@ class UniversalPlanConfig(PlanDaysConfig):
             default=None, description="所属脚本"
         )
 
-    Info: InfoFields = Field(default_factory=InfoFields)
+    Info: Annotated[InfoFields, _TaskField.INPUT] = Field(default_factory=InfoFields)
 
     def current_group(self, now: datetime) -> str:
         shifted = now - timedelta(

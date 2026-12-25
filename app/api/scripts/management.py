@@ -212,19 +212,11 @@ def _plugin_available(config: object) -> bool:
     """插件托管：有处于已启用状态、类型命中的声明才算可用（同运行时的分派判法）。"""
     from app.core.plugin import Plugin
     from app.models.config import ScriptEntry
-    from app.plugin.types import PluginState
 
     if not isinstance(config, ScriptEntry):
         return True
-    for record in Plugin.list_plugins():
-        decl = Plugin.script_types.get(record.uid)
-        if (
-            decl is not None
-            and record.info.state == PluginState.ENABLED
-            and isinstance(config, decl.script_type)
-        ):
-            return True
-    return False
+    decl, _ = Plugin.active_script(config)
+    return decl is not None
 
 
 @router.post(

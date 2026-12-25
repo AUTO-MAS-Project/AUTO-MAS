@@ -628,7 +628,7 @@
   "core.edit.gameUpdateTimeoutMinutes": "Tidsgräns för speluppdatering (minuter)",
   "core.edit.generalConfigRestoreScriptDesc": "Säkerhetskopior av script config-vägen; återställning gäller direkt på själva skriptet. Skapad automatiskt (dedup) när du öppnar denna redigeringssida eller innan du kör, senast 10 hålls",
   "core.edit.generalConfigRestoreUserDesc": "Säkerhetskopior av detta kontos skriptkonfig; återställande gäller direkt på MAS konfig sida. Skapad automatiskt (dedup) innan du kör eller öppnar konfig UI, senaste 10 hålls",
-  "core.edit.generalConfigSourceHint": "Denna integration stöder Oberoende och Native, utan en gemensam baskonfiguration. Legacy Shared-val använder detta konto oberoende konfiguration. Native använder det externa skriptets egen konfigurering.",
+  "core.edit.generalConfigSourceHint": "Denna integration stöder Oberoende och Native, utan en gemensam baskonfiguration. Legacy Shared-val använder detta konto oberoende konfiguration. Native använder det externa skriptets egen konfigurering. Om körningen avbryts, misslyckas med ett fel eller överskrider tidsgränsen återställs den ursprungliga konfigurationen. Inloggningsstatus eller framsteg kan gå förlorade.",
   "core.edit.generalConfiguration": "Allmän konfiguration",
   "core.edit.generalConfigurationFailedP0": "Allmän konfiguration misslyckades: {p0}",
   "core.edit.generalConfigurationProgress": "Allmän konfiguration pågår",

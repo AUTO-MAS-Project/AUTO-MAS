@@ -5,6 +5,7 @@ import pytest
 
 from app.config import ConfigCollection
 from app.models.config import GeneralConfig, GeneralUserConfig, ScriptEntry, UserEntry
+from app.models.config.script import MaaEndConfig, MaaEndUserConfig
 from app.utils.common.config.archive import write_backup_base
 from app.utils.common.config.restore import (
     ConfigRestorePool,
@@ -13,15 +14,16 @@ from app.utils.common.config.restore import (
 )
 
 
-async def restore_context(*, legacy=False):
-    model = GeneralConfig if legacy else ScriptEntry
+async def restore_context(model=ScriptEntry):
     scripts = ConfigCollection.build([model])
     await scripts.activate()
     sid = scripts.add(model)
     await scripts.commit()
     script = scripts[sid]
-    users = script.UserData if legacy else script.users
-    if legacy:
+    users = script.UserData if model is MaaEndConfig else script.users
+    if model is MaaEndConfig:
+        uid = users.add(MaaEndUserConfig, payload={"Info": {"Base": "native"}})
+    elif model is GeneralConfig:
         uid = users.add(GeneralUserConfig, payload={"Info": {"Base": "native"}})
     else:
         uid = users.add(UserEntry, payload={"info": {"mode": "independent"}})
@@ -33,10 +35,11 @@ async def restore_context(*, legacy=False):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("legacy", "expected"), [(False, "independent"), (True, "native")]
+    ("model", "expected"),
+    [(ScriptEntry, "independent"), (MaaEndConfig, "native"), (GeneralConfig, "native")],
 )
-async def test_restore_source_and_explicit_override(legacy, expected):
-    ctx = await restore_context(legacy=legacy)
+async def test_restore_source_and_explicit_override(model, expected):
+    ctx = await restore_context(model)
     pool = ConfigRestorePool(key="mas", kind="user", mas_base="tri_state")
     custom = ConfigRestorePool(
         key="custom",

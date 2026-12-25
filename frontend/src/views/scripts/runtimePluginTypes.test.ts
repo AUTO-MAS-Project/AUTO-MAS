@@ -354,12 +354,15 @@ describe('运行时专项', () => {
     expect(toScriptListItem(script!, [])).toMatchObject({ type: 'General', name: '日常托管' })
   })
 
-  it('通用账号列表显示名称、启用状态、配置来源与标签', () => {
+  it.each([true, false])('通用账号列表展示与开关写入（含只读投影 %s）', projection => {
     const tags = [{ text: '已完成', color: 'green' }]
     const user = toScriptListUser(
       's',
       { uid: 'u', type: 'GeneralUserConfig' },
-      { Info: { Name: '夜间方案', Status: false, Base: 'native', Tag: JSON.stringify(tags) } }
+      {
+        Info: { Name: '夜间方案', Status: false, Base: 'native', Tag: JSON.stringify(tags) },
+        ...(projection ? { info: { name: '夜间方案', enabled: false, mode: 'native', tags } } : {}),
+      }
     )
     expect(user).toMatchObject({
       name: '夜间方案',

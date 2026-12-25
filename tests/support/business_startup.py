@@ -47,13 +47,10 @@ if os.getenv("T11_MANAGED_SITE"):
 
 from app.core import Config, Plugin
 from app.core.business_readiness import BusinessStartupError, settle_business_failure
-from app.models.config import GeneralConfig
 from app.plugin import uv
 from app.plugin.types import PluginState
-from app.task.general.registration import build_config_handler
 from app.utils import io
 
-Config.bind_script_config_handler(GeneralConfig, build_config_handler())
 installs = []
 
 
