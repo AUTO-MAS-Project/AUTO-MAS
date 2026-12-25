@@ -67,3 +67,46 @@ async def test_debug_reaps_blocked_process(monkeypatch, case):
             if process.returncode is None:
                 process.kill()
                 await process.communicate()
+
+
+@pytest.mark.asyncio
+async def test_debug_keeps_slot_until_worker_is_reaped(monkeypatch):
+    # 暂停回收，观察排队的下一个请求能否提前进入进程创建阶段。
+    slots = asyncio.Semaphore(1)
+    stopping = asyncio.Event()
+    release = asyncio.Event()
+    launch = asyncio.create_subprocess_exec
+    stop = debug._stop_worker
+    starts = 0
+
+    async def start(*args, **kwargs):
+        nonlocal starts
+        starts += 1
+        if starts == 1:
+            return await launch(
+                sys.executable, "-c", "import time; time.sleep(30)", **kwargs
+            )
+        return await launch(*args, **kwargs)
+
+    async def blocked_stop(process):
+        stopping.set()
+        await release.wait()
+        await stop(process)
+
+    monkeypatch.setattr(debug, "_DEBUG_SLOTS", slots)
+    monkeypatch.setattr(debug, "_stop_worker", blocked_stop)
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", start)
+    monkeypatch.setattr(debug, "_TIMEOUT", 1)
+    pattern = {"type": "split", "match": "ok"}
+    first = asyncio.create_task(debug.debug_pattern_isolated(pattern, "ok"))
+    await asyncio.wait_for(stopping.wait(), timeout=5)
+    monkeypatch.setattr(debug, "_TIMEOUT", 5)
+    second = asyncio.create_task(debug.debug_pattern_isolated(pattern, "ok"))
+    try:
+        await asyncio.sleep(0)
+        assert starts == 1
+    finally:
+        release.set()
+        results = await asyncio.gather(first, second, return_exceptions=True)
+    assert isinstance(results[0], TimeoutError)
+    assert results[1] == patterns.debug_pattern(pattern, "ok")

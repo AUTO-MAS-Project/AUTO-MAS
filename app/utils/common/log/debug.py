@@ -5,8 +5,10 @@ import json
 import os
 import subprocess
 import sys
-from contextlib import suppress
+from contextlib import AsyncExitStack, suppress
 from pathlib import Path
+
+from app.utils import process_platform
 
 _DEBUG_SLOTS = asyncio.Semaphore(2)
 _TIMEOUT = 5
@@ -45,10 +47,23 @@ async def debug_pattern_isolated(
     payload = json.dumps([config, log_text], ensure_ascii=False).encode()
     source = str(Path(__file__).resolve().parents[4])
     python_path = os.environ.get("PYTHONPATH")
+    # 获取名额计入超时预算，只有进程和管道都回收后才把名额还给下一次调试。
+    resources = AsyncExitStack()
     process = None
+    job = None
     try:
         # Python re 在回溯时可能持续持有 GIL。线程超时无法停止这种匹配。
-        async with asyncio.timeout(_TIMEOUT), _DEBUG_SLOTS:
+        async with asyncio.timeout(_TIMEOUT):
+            await resources.enter_async_context(_DEBUG_SLOTS)
+            flags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
+            try:
+                job = process_platform.platform_process.create_task_job(
+                    kill_on_close=True
+                )
+            except Exception as exc:
+                raise RuntimeError("无法创建日志调试进程组") from exc
+            if job is not None:
+                flags |= job.creation_flags
             process = await asyncio.create_subprocess_exec(
                 sys.executable,
                 "-P",
@@ -61,11 +76,17 @@ async def debug_pattern_isolated(
                     if python_path
                     else source,
                 },
-                creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
+                creationflags=flags,
                 stdin=asyncio.subprocess.PIPE,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.DEVNULL,
             )
+            if job is not None:
+                # Windows 先挂起加入 Job 再恢复，覆盖 venv 启动器派生的解释器。
+                try:
+                    job.assign(process.pid, suspended=True, breakaway=False)
+                except Exception as exc:
+                    raise RuntimeError("无法加入日志调试进程组") from exc
             assert process.stdin is not None and process.stdout is not None
             # 子进程先读到 EOF 才开始匹配。
             process.stdin.write(payload)
@@ -73,11 +94,14 @@ async def debug_pattern_isolated(
             output = await _read_output(process.stdout)
             if await process.wait():
                 raise RuntimeError("日志调试进程异常退出")
-    except BaseException:
-        # 退出超时上下文后再清理，调用方取消也不能让仍在运行的匹配失去监管。
+    finally:
+        # 退出超时上下文后逆序清理。先关闭 Job，再排空管道，最后释放名额。
+        # 即使调用方再次取消，整段回收仍在同一个受保护的任务中继续。
         if process is not None:
-            await asyncio.shield(_stop_worker(process))
-        raise
+            resources.push_async_callback(_stop_worker, process)
+        if job is not None:
+            resources.callback(job.close)
+        await asyncio.shield(resources.aclose())
     error, multiline, results = json.loads(output)
     return error, multiline, results
 
