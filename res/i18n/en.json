@@ -2307,7 +2307,7 @@
   "core.setting.others.pauseUpdatesTip": "Pick an end date to pause automatic update checks (1-35 days); checking for updates manually resumes immediately.",
   "core.setting.others.proxy": "Network proxy",
   "core.setting.others.proxyPlaceholder": "Enter the proxy address",
-  "core.setting.others.proxyTip": "If you use a proxy and run into connection problems, set the proxy address here. It applies everywhere.",
+  "core.setting.others.proxyTip": "Used for MAS updates, downloads and related network requests. Not passed to games or scripts launched by MAS.",
   "core.setting.others.qq": "QQ group",
   "core.setting.others.qqDesc": "Join the community for help and discussion",
   "core.setting.others.repo": "GitHub repository",

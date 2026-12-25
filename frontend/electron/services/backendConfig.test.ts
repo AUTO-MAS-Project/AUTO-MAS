@@ -9,7 +9,7 @@ import { buildRuntimeEnv } from './runtime/runtimeEnv'
 // 纯配置读取测试不应启动/下载 Electron。按安装版环境验证 YAML 遥测开关，
 // 避免开发态默认禁用遥测掩盖配置优先级问题。
 vi.mock('electron', () => ({ app: { isPackaged: true } }))
-vi.mock('./logger', () => ({ getLogger: () => ({ warn: vi.fn() }) }))
+vi.mock('./logger', () => ({ getLogger: () => ({ info: vi.fn(), warn: vi.fn() }) }))
 
 let root: string
 
@@ -25,6 +25,27 @@ beforeEach(() => {
 afterEach(() => fs.rmSync(root, { recursive: true, force: true }))
 
 describe('配置升级前后的 Electron 文件读取', () => {
+  it('更新代理传入 Runtime，并记录被覆盖的用户环境供后端恢复', () => {
+    const ambient = 'http://ambient.example:9999'
+    vi.stubEnv('HTTP_PROXY', ambient)
+    try {
+      write('setting.yaml', 'Update:\n  ProxyAddress: 127.0.0.1:12450\n')
+      const overrides = buildRuntimeEnv(root)
+      expect(overrides.HTTP_PROXY).toBe('http://127.0.0.1:12450')
+      expect(overrides.HTTPS_PROXY).toBe('http://127.0.0.1:12450')
+      expect(overrides.NO_PROXY).toBe('127.0.0.1,localhost,::1')
+      const baseline = Object.entries(JSON.parse(overrides.AUTO_MAS_UPDATE_PROXY_BASELINE ?? '{}'))
+      expect(
+        baseline.some(([key, value]) => key.toUpperCase() === 'HTTP_PROXY' && value === ambient)
+      ).toBe(true)
+      expect(process.env.HTTP_PROXY).toBe(ambient)
+      write('setting.yaml', 'Update:\n  ProxyAddress: ""\n')
+      expect(buildRuntimeEnv(root)).not.toHaveProperty('AUTO_MAS_UPDATE_PROXY_BASELINE')
+    } finally {
+      vi.unstubAllEnvs()
+    }
+  })
+
   it('YAML 优先于旧 JSON，遥测设置传入 Runtime', () => {
     write(
       'ScriptConfig.json',

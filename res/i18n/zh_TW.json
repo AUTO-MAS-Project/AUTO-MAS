@@ -2307,7 +2307,7 @@
   "core.setting.others.pauseUpdatesTip": "選擇截止日期後暫停自動更新檢查，最短 1 天、最長 35 天；期間手動檢查更新會立即恢復。",
   "core.setting.others.proxy": "網路代理地址",
   "core.setting.others.proxyPlaceholder": "請輸入網路代理地址",
-  "core.setting.others.proxyTip": "使用網路代理軟體時，若出現網路連線問題，請嘗試設定代理地址，此設定全域性生效",
+  "core.setting.others.proxyTip": "用於 MAS 自身的更新、下載和相關連線請求，不會傳給 MAS 啟動的遊戲和腳本。",
   "core.setting.others.qq": "使用者QQ群",
   "core.setting.others.qqDesc": "加入社群，獲取幫助和交流",
   "core.setting.others.repo": "GitHub倉庫",

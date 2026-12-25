@@ -2307,7 +2307,7 @@
   "core.setting.others.pauseUpdatesTip": "Wählen Sie ein Enddatum aus, um automatische Aktualisierungsüberprüfungen (1-35 Tage) anzuhalten; die Überprüfung auf Updates wird sofort manuell fortgesetzt.",
   "core.setting.others.proxy": "Netzwerk-Proxy",
   "core.setting.others.proxyPlaceholder": "Die Proxy-Adresse eingeben",
-  "core.setting.others.proxyTip": "Wenn Sie einen Proxy verwenden und in Verbindungsprobleme laufen, setzen Sie hier die Proxy-Adresse. Sie gilt überall.",
+  "core.setting.others.proxyTip": "Gilt für Updates, Downloads und zugehörige Netzwerkanfragen von MAS. Wird nicht an von MAS gestartete Spiele oder Skripte weitergegeben.",
   "core.setting.others.qq": "QQ Gruppe",
   "core.setting.others.qqDesc": "Begleiten Sie die Gemeinschaft für Hilfe und Diskussion",
   "core.setting.others.repo": "GitHub Speicher",

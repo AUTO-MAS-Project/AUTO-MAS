@@ -291,7 +291,13 @@ async def _run_plan(
         # 补丁工具只在确实要打增量时才取：没装过游戏、拿不到差分的轮次都用不上它，
         # 更早地失败会把一轮本不需要它的任务白白拦下
         try:
-            hpatchz = str(await _utils_hpatchz.ensure_hpatchz(on_progress=on_progress))
+            from app.core import Config
+
+            hpatchz = str(
+                await _utils_hpatchz.ensure_hpatchz(
+                    on_progress=on_progress, proxy=Config.proxy
+                )
+            )
         except Exception as error:  # noqa: BLE001
             # 没有补丁工具就打不出增量，只能整文件重下——那是要用户付流量的事，停手问一句
             reason = f"获取增量补丁工具失败：{error}"
