@@ -106,6 +106,10 @@ import {
 import { writeMasLogBundle } from './services/masLogBundle'
 import { resolveRuntimeDirectories } from './services/runtime/launchConfig'
 import { createInstallationIssueReport } from './services/installationIssueReportService'
+import {
+  createIssueReportVolumeFolder,
+  moveIssueReportVolumes,
+} from './services/issueReportVolumeFiles'
 import { openSegmentedIssueReport } from './services/maaEndIssueReportService'
 import { resolveFrameworkIssueReport } from './services/maafwIssueReportService'
 import { fetchInstalledIssueReportRules } from './services/specialtyIssueReportRules'
@@ -1654,22 +1658,13 @@ ipcMain.handle(
         }
         const report = await createInstallationIssueReport(appRoot, result.filePath, rule)
         if (!report.success || report.volumes.length <= 1) return report
-        // 自动分卷会生成多个 ZIP，放进与所选路径同名的文件夹后一并打开。
-        const folder = path.join(
-          path.dirname(result.filePath),
-          path.basename(result.filePath, path.extname(result.filePath))
-        )
-        fs.mkdirSync(folder, { recursive: true })
-        const moved: string[] = []
-        for (const volume of report.volumes) {
-          const target = path.join(folder, path.basename(volume))
-          fs.renameSync(volume, target)
-          moved.push(target)
-        }
+        // 自动分卷会生成多个 ZIP，放进本次专用的独立文件夹后一并打开。
+        const folder = createIssueReportVolumeFolder(result.filePath)
+        const moved = moveIssueReportVolumes(report.volumes, folder)
         await shell.openPath(folder)
         return {
           ...report,
-          message: `已自动分卷为 ${moved.length} 个 ZIP（单卷不超过 25 MB），请将文件夹中的全部分卷一并发送`,
+          message: `已自动分卷为 ${moved.length} 个 ZIP（单卷不超过 25 MB），已放入 ${path.basename(folder)} 文件夹，请将其中全部分卷一并发送`,
           zipPath: moved[0],
           volumes: moved,
           directoryPaths: [folder],

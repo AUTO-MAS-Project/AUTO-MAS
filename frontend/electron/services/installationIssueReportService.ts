@@ -329,7 +329,6 @@ export async function createInstallationIssueReport(
   }
 
   const collectedCount = state.entries.filter(entry => entry.status !== 'skipped').length
-  const incompleteCount = state.entries.filter(entry => entry.status !== 'included').length
   if (rule.requireInstallation && !collectedCount)
     return { success: false, errorCode: 'no-files' } as const
   const volumes = await writeReportArchive(state, zipPath, {
@@ -343,10 +342,11 @@ export async function createInstallationIssueReport(
         }
       : undefined,
   })
+  // 分卷时可能跳过单条目超限的文件，按最终清单重新统计
   return {
     success: true,
-    collectedCount,
-    incompleteCount,
+    collectedCount: state.entries.filter(entry => entry.status !== 'skipped').length,
+    incompleteCount: state.entries.filter(entry => entry.status !== 'included').length,
     zipPath: volumes[0] ?? zipPath,
     volumes,
   } as const

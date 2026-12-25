@@ -794,6 +794,43 @@ describe('问题包自动分卷与多截图目录', () => {
     expect(fs.readdirSync(root).filter(name => name.startsWith('report'))).toEqual([])
   })
 
+  it('单条超限大文件被记录并跳过，其余小文件照常导出', async () => {
+    const state: CollectorState = {
+      zip: new AdmZip(),
+      entries: [],
+      archiveBytes: 0,
+      maxVolumeBytes: 2000,
+    }
+    addDiagnosticText(state, 'password=keep-secret\n', 'logs/auto-mas/core.log')
+    const dumpPath = path.join(root, 'huge.dmp')
+    fs.writeFileSync(dumpPath, randomBytes(4000))
+    addDiagnosticFile(state, dumpPath, 'maa/maa-1/dumps/crash.dmp')
+
+    const output = path.join(root, 'report.zip')
+    await expect(
+      writeReportArchive(state, output, {
+        splitVolumes: true,
+        manifest: { report: 'installation', configType: 'MaaConfig' },
+      })
+    ).resolves.toEqual([output])
+
+    const zip = new AdmZip(output)
+    const names = pathsOf(zip.getEntries())
+    expect(names).toContain('logs/auto-mas/core.log')
+    expect(names).not.toContain('maa/maa-1/dumps/crash.dmp')
+    expect(zip.readAsText('logs/auto-mas/core.log')).toBe('password=***\n')
+    const manifest = JSON.parse(zip.readAsText('manifest.json'))
+    expect(manifest.volumeCount).toBe(1)
+    expect(manifest.volumes[0].entries).toEqual(['logs/auto-mas/core.log'])
+    expect(manifest.entries).toContainEqual(
+      expect.objectContaining({
+        path: 'maa/maa-1/dumps/crash.dmp',
+        status: 'skipped',
+        reason: '文件超过单卷大小上限，已跳过',
+      })
+    )
+  })
+
   it('滚动日志规则只允许保留一份崩溃转储', () => {
     const recentInstallationFiles = (limit: number) => [
       {

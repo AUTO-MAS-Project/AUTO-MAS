@@ -1073,6 +1073,24 @@ function writeArchiveVolumes(files: string[], buffers: Buffer[]): void {
 }
 
 /**
+ * 单个条目即便独占一卷也超过单卷上限（例如难以压缩的大转储）时，
+ * 明确记为跳过并从打包内容中移除，让其余有效文件照常导出。
+ */
+function dropOversizedMember(state: CollectorState, member: ArchiveMember): void {
+  const reason = '文件超过单卷大小上限，已跳过'
+  const entry = state.entries.find(item => item.path === member.name)
+  if (entry) {
+    entry.status = 'skipped'
+    entry.storedSize = 0
+    entry.reason = reason
+  } else {
+    addSkippedEntry(state, member.name, member.data.byteLength, reason)
+  }
+  state.zip.deleteEntry(member.name)
+  state.archiveBytes = Math.max(0, state.archiveBytes - member.data.byteLength)
+}
+
+/**
  * 把已收集并脱敏的条目写入磁盘。未开启分卷时写单个 zipPath；
  * 开启分卷且压缩后超过单卷上限时按条目顺序切成 `<name>-part01.zip`、`-part02.zip`…，
  * manifest.json 放在第一卷并记录各卷清单。返回实际写入的卷路径（单卷为 `[zipPath]`）。
@@ -1082,7 +1100,7 @@ export async function writeReportArchive(
   zipPath: string,
   options: ReportArchiveOptions = {}
 ): Promise<string[]> {
-  const members = archiveMembers(state)
+  let members = archiveMembers(state)
   if (options.splitVolumes !== true) {
     const buffer = options.manifest
       ? buildVolumeBuffers(
@@ -1130,6 +1148,19 @@ export async function writeReportArchive(
     if (overflow <= 0) {
       writeArchiveVolumes(names, buffers)
       return names
+    }
+    // 单条目独占一卷仍超限：记录并跳过该条目，其余文件继续导出
+    const oversized = new Set<ArchiveMember>()
+    for (const [index, group] of groups.entries()) {
+      if (group.length === 1 && buffers[index]!.byteLength > volumeLimit) {
+        oversized.add(group[0]!)
+      }
+    }
+    if (oversized.size > 0) {
+      for (const member of oversized) dropOversizedMember(state, member)
+      members = members.filter(member => !oversized.has(member))
+      capacity = volumeLimit
+      continue
     }
     // 估算偏差兜底：收紧每卷容量后重新切分
     capacity = Math.max(1, capacity - overflow - 4096)
