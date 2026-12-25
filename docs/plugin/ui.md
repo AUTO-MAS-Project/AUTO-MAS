@@ -217,7 +217,7 @@ Checkpoint 编辑页的 `draft` 同步更新宿主草稿，不等待持久化队
 }
 ```
 
-- **入口校验**：`web` 入口必须以 `.js` 结尾且 `panelApi === 2`；`styles` 中每一项必须为包内存在的 `.css` 文件。
+- **入口校验**：`web` 端 `panelApi` 必须为 `2`，且须声明 `entry`（以 `.js` 结尾）或非空 `blueprint`（`BlueprintNode[]`）；可选 `components` 中每项名须匹配 `^[a-z0-9][a-z0-9:._-]{0,95}$`、`kind` 为 `"control"` 或 `"block"`、`entry` 为包内存在的 `.js` 文件；`styles` 中每一项必须为包内存在的 `.css` 文件。
 - **模块导出约定**：每个页面 `.js` 以 IIFE 执行并将根 Vue 组件挂到 `globalThis.__AUTO_MAS_PLUGIN_MODULE__`（支持组件对象或 `{ default: Component }`），组件接收 `props.panel: PluginPanelContext`。
 - **DOM 与样式边界**：宿主 [PluginUiMount.vue](../../frontend/src/plugin-host/runtime/PluginUiMount.vue) 将组件挂载在 `<div class="mas-plugin-root" :data-plugin-id="mount.pluginName" :data-plugin-page="mount.pageId">` 内，同时将 `styles` 通过 `<link>` 插入主文档。插件与 MAS 共用同一份 DOM，**所有样式必须严格限制在插件作用域内**。
 - **独立全屏子页**：在 `bindings` 中声明 `surface: "extra"`，宿主经 `ConfigEditorContext.extraPages` 下发并通过通用路由按需加载挂载（不阻塞主编辑页首屏）：
@@ -275,11 +275,7 @@ globalThis.__AUTO_MAS_HOST__ = {
 | `openScriptSettings()` / `startNativeSession(operation)` / `openRestoreModal()` | 跳托管设置、启动原生配置会话、定位页末恢复分组（插件子页沿用恢复弹窗） |
 | `onConfigReloaded(fn)` | 订阅宿主回读最新配置事件 |
 
-其中 `groups` / `mount` / `translate` 的声明见 [panel-sdk.d.ts](panel-sdk.d.ts)。`groups` 的字段提示可从 `@auto-mas/host` 导入 `DeclarativeHint`。当前 SDK 类型与运行时存在以下细节差异：
-
-- `PluginPanelChange.value`：SDK 是 `PluginPanelValue`（`string | number | boolean | null`），运行时 `PluginUiChange.value` 是 `unknown`。
-- `saveConfig` 返回值：SDK 是 `{ ok: boolean; code?: string; message?: string }`，运行时是判别联合——成功为 `{ ok: true; readbackRevision?: number }`，失败为 `{ ok: false; code: string; message: string; fieldErrors?: Record<string, string> }`。
-- `scriptName` / `scriptType` / `hasBackupTargets` / `nativeSessionActive` / `nativeSessionLoading`：SDK 为可选，运行时为必填 `ComputedRef`。
+其中 `groups` / `mount` / `translate` 的声明见 [panel-sdk.d.ts](panel-sdk.d.ts)。`groups` 的字段提示可从 `@auto-mas/host` 导入 `DeclarativeHint`。`PluginPanelChange.value` 为 `unknown`，`saveConfig` 返回判别联合（成功为 `{ ok: true; readbackRevision?: number }`，失败为 `{ ok: false; code: string; message: string; fieldErrors?: Record<string, string> }`），`PluginPanelMount` 的 `artifacts` 与顶层均已包含可选 `entry`、`components`、`blueprint`。当前 `scriptName` / `scriptType` / `hasBackupTargets` / `nativeSessionActive` / `nativeSessionLoading` 在 SDK 中仍暂保留可选以兼容既有插件（运行时为必填 `ComputedRef`）。
 
 `registerBeforeLeave` 返回手动注销函数，面板卸载、重载或降级时宿主也会自动清理；守卫回调会收到本次执行专属的 `{ signal, confirm }`，守卫内确认请使用 `context.confirm` 并配合 `context.signal`（不要在迟到的守卫回调里调用面板级 `panel.confirm`）。单次离页或关窗中所有插件守卫共用 10 秒。守卫抛错或超时时，宿主中止本次离开，关闭守卫弹窗并保留草稿。旧宿主和未接入离页守卫的容器中该方法为 `undefined`，插件应使用可选链或 `typeof panel.registerBeforeLeave === 'function'` 检测，且 `saveConfig` 沿用原有契约。
 

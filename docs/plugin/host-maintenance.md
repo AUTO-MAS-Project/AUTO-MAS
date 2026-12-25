@@ -16,7 +16,7 @@
 | 专项运行时注册 | `app/core/plugin/extensions.py::ScriptAdapterRuntime`（`register_initial_type` / `add_type` / `reload_type` / 停用与回滚） |
 | 公共 CRUD 与 UI 投影 | `app/api/scripts/{management,users}.py`、`app/api/plan.py`、`app/api/_config_editors.py`（`config_detail_ui`、`config_update_data`、`config_editor_context`、`frontend_session`、`require_frontend_activation`） |
 | 插件中心与选项 | `app/api/plugin.py`：`/api/plugin_registry/get`（兼容别名 `/api/plugin/registry/get`）、`/api/plugin_catalog/*`、`/api/plugin_config/*`、`/api/plugin/options/{games,devices,plans}` |
-| 网关与静态资源 | `app/api/plugin.py::{dispatch_plugin_http,dispatch_plugin_ui}`、`app/plugin/frontend.py::MountedFrontend`（仅接受 `web` 端 `panelApi === 2` 的 `.js`/`.css` 与 `qt-quick` 端 `.qml`） |
+| 网关与静态资源 | `app/api/plugin.py::{dispatch_plugin_http,dispatch_plugin_ui}`、`app/plugin/frontend.py::MountedFrontend`（接受 `web` 端 `panelApi === 2` 的 `entry` 或非空 `blueprint`、`components` `.js` 与 `styles` `.css`，以及 `qt-quick` 端 `.qml`） |
 | 实时 OpenAPI 扩展 | `app/plugin/openapi.py::{bind_openapi,extend_script_contracts,extend_game_contracts}` |
 | 大型数据升级 | `app/core/config/upgrade.py::upgrade_data`（历史版本段、配置格式转换、专项与游戏插件接手、备份和迁移通知）；`AppConfig.check_data()` 只负责调用 |
 
@@ -40,10 +40,10 @@ L2 选择执行器时交接 L3/L4 运行树，负责运行状态、日志与结�
 
 | 职责 | 关键文件与符号 |
 | --- | --- |
-| 原生挂载运行时（`src/plugin-host/`） | `frontend/src/plugin-host/installHostRuntime.ts`（注入 `globalThis.__AUTO_MAS_HOST__`，含 `host` 键）、`hostRuntime.ts`（DOM 脚本加载与样式引用计数）、`usePluginUiRuntime.ts`（`PluginPanelContext` 与 `saveConfig` 排队入口）、`panelRuntime.ts`（导出 `usePanel`）、`PluginUiMount.vue`（异常捕获与自动降级） |
+| 原生挂载运行时（`src/plugin-host/`） | `frontend/src/plugin-host/installHostRuntime.ts`（注入 `globalThis.__AUTO_MAS_HOST__`，含 `host` 键）、`hostRuntime.ts`（DOM 脚本加载与样式引用计数）、`composition/hostBlocks.ts`（预置 8 个公开 Block 的 `defaultHostRegistry`）、`usePluginUiRuntime.ts`（`PluginPanelContext`、`saveConfig` 排队入口、组件加载与蓝图状态）、`panelRuntime.ts`（导出 `usePanel`）、`PluginUiMount.vue`（提供 `PANEL_CONTEXT_KEY` / `PANEL_REGISTRY_KEY`、渲染入口页或 `BlueprintRenderer`、异常捕获与自动降级） |
 | 宿主共享原语（`@auto-mas/ui`） | `frontend/src/shared/ui/index.ts`（`SectionCard`、`PipelineRow`、`AppModal`、`PathPickerField`、`FieldLabelWithHint`、`ScriptHardTimeoutField`、`ScriptRunLimitField`、`ProgramUpdateSettings`、`UpdatePackageMode`、`MirrorCdkStatusHint` 等） |
-| 宿主标准业务块（`@auto-mas/blocks`） | `frontend/src/plugin-host/blocks/`（`BasicInfoBlock`、`ConfigSourceBlock`、`GameBindingBlock`、`ScriptHooksBlock`、`NotifyBlock`、`WebhooksBlock`、`DeclarativeGroup`） |
-| 通用编辑器外壳 | `frontend/src/modules/scripts/configEditor/{ConfigEditor.vue,useDeclarativeConfigEditor.ts,PluginUserAdd.vue}`（`ConfigBlockList.vue` 为未迁整页的存量面板兼容入口） |
+| 宿主标准业务块（`@auto-mas/blocks`） | `frontend/src/plugin-host/blocks/`（`BasicInfoBlock`、`ConfigSourceBlock`、`DeclarativeGroup`、`ExecutionSessionBlock`、`GameBindingBlock`、`NotifyBlock`、`ScriptHooksBlock`、`WebhooksBlock`） |
+| 通用编辑器外壳 | `frontend/src/modules/scripts/configEditor/{ConfigEditor.vue,useDeclarativeConfigEditor.ts,PluginUserAdd.vue}`（`ConfigBlockList.vue` 为存量 `ui_blocks` 插件兼容入口，当前 `BAAH` / `HSR` / `MaaEnd` / `SRC` / `Whimbox` 仍在使用） |
 | 插件中心 | `frontend/src/modules/plugin-center/{PluginsView.vue,PluginSettingsPage.vue,installed/,market/,updates/,settings/,components/}` |
 | 声明式引擎 | `frontend/src/plugin-host/declarative/{DeclarativeForm,DeclarativeField,DeclarativeControl,DeclarativeOrderedSelect,DeclarativeTable}.vue`、`declarativeI18n.ts`、`useDeclarativeOptions.ts`、`useDeclarativeActions.ts` |
 | 路由解析与独立子页 | `frontend/src/modules/scripts/scriptEditorRoutes.ts::{resolveScriptPanelRoute,genericEditorRoutes,pluginEditorRedirects}`（含 `GenericScriptSubPage` 与 `GenericUserSubPage`） |

@@ -605,7 +605,12 @@ async def _verify_plugin(
                         if web_art is None:
                             continue
                         mounted_frontend.surface_mount(name=plugin_id, page=page_id)
-                        for asset in (web_art.entry, *web_art.styles):
+                        assets = [
+                            *([web_art.entry] if web_art.entry is not None else []),
+                            *(comp.entry for comp in web_art.components.values()),
+                            *web_art.styles,
+                        ]
+                        for asset in assets:
                             req = _make_fake_request(
                                 f"{prefix}/ui/{mounted_frontend.revision}/{asset}"
                             )
@@ -624,7 +629,7 @@ async def _verify_plugin(
                                         (package_dir / "ui" / asset).as_posix(),
                                         1,
                                         f"面板资源 `{asset}` 在挂载态返回 HTTP {resp.status_code}",
-                                        "所有已声明 web.entry 与 web.styles 资源在启用态必须返回 HTTP 200",
+                                        "所有已声明 web.entry、web.components 与 web.styles 资源在启用态必须返回 HTTP 200",
                                         severity="BLOCKER",
                                         actual=str(resp.status_code),
                                         plugin_id=plugin_id,

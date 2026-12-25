@@ -1,8 +1,24 @@
 <script setup lang="ts">
-import { onErrorCaptured, onMounted, onScopeDispose, watch } from 'vue'
+import {
+  defineComponent,
+  onErrorCaptured,
+  onMounted,
+  onScopeDispose,
+  provide,
+  ref,
+  watch,
+  type PropType,
+} from 'vue'
 import { StateView } from '@/shared/ui'
+import BlueprintRenderer from '@/plugin-host/composition/BlueprintRenderer.vue'
+import {
+  PANEL_CONTEXT_KEY,
+  PANEL_REGISTRY_KEY,
+  type PanelRegistry,
+} from '@/plugin-host/composition/registry'
 import {
   usePluginUiRuntime,
+  type PluginPanelContext,
   type PluginUiEditor,
   type PluginUiTarget,
   type WheelMount,
@@ -18,8 +34,28 @@ const props = defineProps<{
   refresh: () => Promise<boolean>
 }>()
 
-const { status, loadedComponent, panelContext, start, stop, fail } = usePluginUiRuntime(
-  () => props.editor
+const PanelScope = defineComponent({
+  name: 'PluginPanelScope',
+  props: {
+    panel: { type: Object as PropType<PluginPanelContext>, required: true },
+    registry: { type: Object as PropType<PanelRegistry>, required: true },
+  },
+  setup(scopeProps, { slots }) {
+    provide(PANEL_CONTEXT_KEY, scopeProps.panel)
+    provide(PANEL_REGISTRY_KEY, scopeProps.registry)
+    return () => slots.default?.()
+  },
+})
+
+const { status, loadedComponent, blueprintNodes, panelRegistry, panelContext, start, stop, fail } =
+  usePluginUiRuntime(() => props.editor)
+const scopeKey = ref(0)
+watch(
+  [panelContext, panelRegistry],
+  () => {
+    scopeKey.value++
+  },
+  { flush: 'sync' }
 )
 let cleanup: (() => void) | undefined
 
@@ -44,9 +80,11 @@ onMounted(() => {
       props.mount.pluginName,
       props.mount.pageId,
       props.mount.revision,
-      props.mount.entry,
+      props.mount.entry ?? '',
       props.mount.activationId,
       (props.mount.styles ?? []).join(','),
+      JSON.stringify(props.mount.components ?? {}),
+      JSON.stringify(props.mount.blueprint ?? []),
     ].join('|')
 
   const remount = () => {
@@ -75,9 +113,11 @@ onMounted(() => {
       () => props.mount.pluginName,
       () => props.mount.pageId,
       () => props.mount.revision,
-      () => props.mount.entry,
+      () => props.mount.entry ?? '',
       () => props.mount.activationId,
       () => (props.mount.styles ?? []).join(','),
+      () => JSON.stringify(props.mount.components ?? {}),
+      () => JSON.stringify(props.mount.blueprint ?? []),
       () => props.target.kind,
       () => props.target.scriptId,
       () => props.target.userId,
@@ -115,16 +155,28 @@ onScopeDispose(() => cleanup?.())
 
 <template>
   <template v-if="status !== 'error'">
-    <StateView :loading="status === 'loading'" :empty="!loadedComponent" overlay-loading>
+    <StateView
+      :loading="status === 'loading'"
+      :empty="!loadedComponent && !blueprintNodes?.length"
+      overlay-loading
+    >
       <div
-        v-if="loadedComponent && panelContext"
+        v-if="(loadedComponent || blueprintNodes?.length) && panelContext && panelRegistry"
         class="mas-plugin-root"
         :data-plugin-id="mount.pluginName"
         :data-plugin-page="mount.pageId"
       >
         <!-- 正文与弹层宿主分槽承载，避免插件切换根节点时与 Portal 兄弟节点冲突。 -->
         <div class="mas-plugin-content">
-          <component :is="loadedComponent" :panel="panelContext" />
+          <PanelScope :key="scopeKey" :panel="panelContext" :registry="panelRegistry">
+            <component :is="loadedComponent" v-if="loadedComponent" :panel="panelContext" />
+            <BlueprintRenderer
+              v-else-if="blueprintNodes?.length"
+              :panel="panelContext"
+              :nodes="blueprintNodes"
+              :registry="panelRegistry"
+            />
+          </PanelScope>
         </div>
         <div class="mas-plugin-popup-host" data-mas-popup-host />
       </div>

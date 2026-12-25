@@ -54,7 +54,7 @@
 
 ### 3.1 宿主负责
 
-1. **解释指令**：读 `manifest.json` 的 `bindings` + `pages`，加载 `pages.<id>.web.entry`，挂载，注入 `panel`。
+1. **解释指令**：读 `manifest.json` 的 `bindings` + `pages`，加载 `pages.<id>.web.components` 注册到 `defaultHostRegistry.extend()` 子注册表，再挂载 `web.entry` 页面或纯 `web.blueprint` 蓝图，注入 `panel` 并提供 `PANEL_CONTEXT_KEY` / `PANEL_REGISTRY_KEY`。
 2. **唯一的写队列**：`frontend/src/platform/config/useSaveQueue.ts` 是全前端共享的模块级 FIFO 单例。所有正式提交都从它走。Checkpoint 编辑页的普通输入同步更新宿主内存草稿。
 3. **统一拼装层（组件池 + 蓝图）**：`plugin-host/composition/` 提供 `PanelRegistry`（`createPanelRegistry` / `createHostRegistry`）与 `BlueprintRenderer.vue`；蓝图是纯数据指令，只描述摆什么、绑哪组/哪字段、静态 `showWhen` 与 `span`，不含逻辑，宿主与插件组件按名统一调度。
 4. **声明式渲染器**：`plugin-host/declarative/` 下的 `DeclarativeForm` / `DeclarativeField` / `DeclarativeControl` / `declarativeLayout.ts`。`DeclarativeField` 在 `hint.widget` 命中 `PANEL_REGISTRY_KEY` 注册的自定义控件时直接渲染该控件并保留标签、报错、显隐与 24 格布局。
@@ -243,6 +243,6 @@ onUnmounted(off)
 
 ## 7. 现行兼容边界与待收尾项
 
-- **旧 `blocks` 兼容路径**：`ConfigEditor.vue` 与 `useDeclarativeConfigEditor.ts` 仍保留 `context?.blocks != null` 分支及 `ConfigBlockList.vue`。确认所有存量外置插件均已迁至整页后，先切断 `ConfigEditor` 引用再删除 `ConfigBlockList.vue` 并同步更新 [host-maintenance.md](host-maintenance.md)。
+- **旧 `blocks` 兼容路径**：`ConfigEditor.vue` 与 `useDeclarativeConfigEditor.ts` 仍保留 `context?.blocks != null` 分支及 `ConfigBlockList.vue`，后端保留 `ui_blocks` / `frontend_block_pages`。当前 `BAAH`、`HSR`、`MaaEnd`、`SRC`、`Whimbox` 仍在使用（`HSR` 与 `MaaEnd` 直接调用 `Plugin.frontend_block_pages`），待全部迁移至整页或蓝图后再清理。
 - **宿主侧接口兼容模型**：创建、编辑与插件调用已迁到通用门面，宿主仍暂时保留少量 MaaFW 接口类型与 HSR 旧 wheel 兼容模型（#2377），待对应发行线淘汰后清理。
 - **下游插件收敛**：各带构建链插件仓仍需确保移除 `shared/bridge.ts`、改走 `usePanel(props.panel)`，并按 §5.3 收敛 `BasicInfoBlock`、`StageConfig` 命名与 MaaFW 家族组件。

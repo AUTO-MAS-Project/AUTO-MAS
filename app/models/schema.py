@@ -421,12 +421,33 @@ class BackupTargetHint(BaseModel):
     kind: Literal["user", "script"]
 
 
+class PanelComponentArtifact(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True, frozen=True)
+
+    kind: Literal["control", "block"]
+    entry: str
+
+
+class BlueprintNodeOut(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True, frozen=True)
+
+    use: str = Field(min_length=1)
+    key: str | None = None
+    group: str | None = None
+    field: str | None = None
+    showWhen: dict[str, list[str | int | float | bool]] | None = None
+    span: int | None = Field(default=None, ge=1, le=24)
+    props: dict[str, Any] | None = None
+
+
 class PanelArtifactInfo(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True, frozen=True)
 
-    entry: str
+    entry: str | None = None
     panelApi: int = Field(gt=0)
     styles: list[str] = Field(default_factory=list)
+    components: dict[str, PanelComponentArtifact] = Field(default_factory=dict)
+    blueprint: list[BlueprintNodeOut] = Field(default_factory=list)
 
 
 class PanelBinding(BaseModel):

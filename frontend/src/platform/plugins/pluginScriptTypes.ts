@@ -44,8 +44,23 @@ type PluginScriptType = PluginProvidedScriptType & {
 
 export function compatibleWheel(mount?: FrontendSurfaceMount | null) {
   const web = mount?.artifacts.web
-  if (mount && web?.panelApi === 2) {
-    return { ...mount, entry: web.entry, styles: web.styles ?? [] }
+  if (mount && web?.panelApi === 2 && (web.entry || web.blueprint?.length)) {
+    const blueprint = web.blueprint?.map(node => ({
+      use: node.use,
+      ...(node.key != null && { key: node.key }),
+      ...(node.group != null && { group: node.group }),
+      ...(node.field != null && { field: node.field }),
+      ...(node.showWhen != null && { showWhen: node.showWhen }),
+      ...(node.span != null && { span: node.span }),
+      ...(node.props != null && { props: node.props }),
+    }))
+    return {
+      ...mount,
+      ...(web.entry && { entry: web.entry }),
+      styles: web.styles ?? [],
+      ...(web.components && Object.keys(web.components).length && { components: web.components }),
+      ...(blueprint?.length && { blueprint }),
+    }
   }
 }
 

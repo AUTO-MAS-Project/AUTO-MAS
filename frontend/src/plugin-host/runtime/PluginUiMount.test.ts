@@ -3,9 +3,10 @@ import { afterEach, describe, expect, it, vi } from 'vite-plus/test'
 import { defineComponent, h, nextTick, shallowRef, type Component, type PropType } from 'vue'
 import { createI18n } from 'vue-i18n'
 import { QueryClient, VueQueryPlugin } from '@tanstack/vue-query'
-import { OpenAPI, TriggerUiState } from '@/api'
+import { PanelComponentArtifact, OpenAPI, TriggerUiState } from '@/api'
 import { useSaveQueue } from '@/platform/config/useSaveQueue'
 import BasicInfoBlock from '@/plugin-host/blocks/BasicInfoBlock.vue'
+import { defaultHostRegistry } from '@/plugin-host/composition/hostBlocks'
 import type {
   PluginPanelContext,
   PluginUiEditor,
@@ -49,8 +50,21 @@ vi.mock('@/plugin-host/runtime/hostRuntime', () => ({
   loadPluginPanelComponent: runtimeLoader.load,
   acquirePluginStyles: runtimeLoader.acquireStyles,
 }))
-// 宿主整块组件依赖 Electron，挂载探针只使用插件上下文。
-vi.mock('@/plugin-host/blocks', () => ({}))
+// 宿主整块组件依赖 Electron，挂载探针只使用插件上下文；蓝图链路按需挂载真实 DeclarativeGroup。
+vi.mock('@/plugin-host/blocks', async () => {
+  const { default: DeclarativeGroup } = await import('@/plugin-host/blocks/DeclarativeGroup.vue')
+  const stub = { render: () => null }
+  return {
+    BasicInfoBlock: stub,
+    ConfigSourceBlock: stub,
+    DeclarativeGroup,
+    ExecutionSessionBlock: stub,
+    GameBindingBlock: stub,
+    NotifyBlock: stub,
+    ScriptHooksBlock: stub,
+    WebhooksBlock: stub,
+  }
+})
 const confirm = vi.hoisted(() => vi.fn())
 vi.mock('@/shared/composables/useConfirm', () => ({ useConfirm: () => ({ confirm }) }))
 
@@ -1164,6 +1178,168 @@ describe('PluginUiMount 原生 Vue 挂载', () => {
       expect(savedEvents[0]).toMatchObject({ ok: false, code: 'stale_config' })
       expect(saveSpy).not.toHaveBeenCalled()
       expect(view.text(view.find('output'))).toBe('99')
+    } finally {
+      view.app.unmount()
+    }
+  })
+
+  it('蓝图+组件清单免 entry 挂载宿主块、插件区块与 DeclarativeGroup 自定义控件并走 useSaveQueue', async () => {
+    expect(defaultHostRegistry.names().sort()).toEqual([
+      'basic-info',
+      'config-source',
+      'declarative-group',
+      'execution-session',
+      'game-binding',
+      'notify',
+      'script-hooks',
+      'webhooks',
+    ])
+
+    const bridge: { emitUpdate?: (val: unknown) => void; emitCommit?: (val?: unknown) => void } = {}
+    const PluginBannerBlock = defineComponent({
+      name: 'PluginBannerBlock',
+      props: {
+        panel: { type: Object as PropType<PluginPanelContext>, required: true },
+        label: { type: String, default: '' },
+      },
+      setup(props) {
+        return () =>
+          h('div', { 'data-plugin-banner': '1' }, `${props.label}:${props.panel.mount.pluginName}`)
+      },
+    })
+    const InnerStageWidget = defineComponent({
+      name: 'InnerStageWidget',
+      props: {
+        modelValue: { type: String, default: '' },
+        disabled: { type: Boolean, default: false },
+      },
+      emits: ['update:modelValue', 'commit'],
+      setup(props, { emit }) {
+        bridge.emitUpdate = (val: unknown) => emit('update:modelValue', val)
+        bridge.emitCommit = (val?: unknown) => emit('commit', val)
+        return () => h('output', { 'data-blueprint-widget': '1' }, props.modelValue)
+      },
+    })
+    const StageWidgetControl = createCustomControl({
+      name: 'demo_stage_widget',
+      component: InnerStageWidget,
+      valueType: 'string',
+    })
+
+    const { view, editor } = mountWheel({
+      initialMount: {
+        entry: undefined,
+        styles: [],
+        components: {
+          'demo15:banner': { kind: PanelComponentArtifact.kind.BLOCK, entry: 'blocks/banner.js' },
+          'demo15:stage-widget': {
+            kind: PanelComponentArtifact.kind.CONTROL,
+            entry: 'controls/stage.js',
+          },
+        },
+        blueprint: [
+          { use: 'demo15:banner', props: { label: 'BANNER' } },
+          { use: 'declarative-group', props: { groups: ['Second'] } },
+        ],
+        artifacts: {
+          web: {
+            panelApi: 2,
+            components: {
+              'demo15:banner': {
+                kind: PanelComponentArtifact.kind.BLOCK,
+                entry: 'blocks/banner.js',
+              },
+              'demo15:stage-widget': {
+                kind: PanelComponentArtifact.kind.CONTROL,
+                entry: 'controls/stage.js',
+              },
+            },
+            blueprint: [
+              { use: 'demo15:banner', props: { label: 'BANNER' } },
+              { use: 'declarative-group', props: { groups: ['Second'] } },
+            ],
+          },
+        },
+      },
+      onLoad: async scriptUrl => {
+        if (scriptUrl.endsWith('/blocks/banner.js')) return PluginBannerBlock
+        if (scriptUrl.endsWith('/controls/stage.js')) return StageWidgetControl
+        throw new Error(`Unexpected loader URL: ${scriptUrl}`)
+      },
+    })
+    view.stub({
+      AForm: 'form',
+      ARow: 'row',
+      ACol: 'col',
+      ASpace: 'div',
+      AInput: 'input',
+      AButton: 'button',
+      ATooltip: 'span',
+    })
+    view.app.component(
+      'AFormItem',
+      defineComponent((_, { slots }) => () => h('div', [slots.label?.(), slots.default?.()]))
+    )
+
+    const recorded: Array<{ changes: unknown[]; immediate: boolean }> = []
+    editor.value = {
+      ...editor.value,
+      groups: [
+        {
+          name: 'Second',
+          hints: [
+            {
+              field: 'Stage',
+              component: 'input',
+              widget: 'demo15:stage-widget',
+              editable: true,
+            },
+          ],
+        },
+      ],
+      values: { Second: { Stage: '0-1' } },
+      save: vi.fn((changes, immediate) => {
+        recorded.push({ changes, immediate })
+        if (immediate) {
+          const nextStage = (changes as Array<{ value: string }>)[0].value
+          editor.value = {
+            ...editor.value,
+            configRevision: editor.value.configRevision + 1,
+            values: { Second: { Stage: nextStage } },
+          }
+          return Promise.resolve({
+            ok: true as const,
+            readbackRevision: editor.value.configRevision,
+          })
+        }
+        return Promise.resolve({ ok: true as const })
+      }),
+    }
+
+    try {
+      await vi.waitFor(() => expect(view.find('output')).toBeDefined())
+      expect(view.text()).toContain('BANNER:demo15')
+      expect(view.text(view.find('output'))).toBe('0-1')
+      expect(runtimeLoader.load).toHaveBeenCalledTimes(2)
+      // 子注册表不得污染宿主默认注册表
+      expect(defaultHostRegistry.has('demo15:banner')).toBe(false)
+      expect(defaultHostRegistry.has('demo15:stage-widget')).toBe(false)
+
+      // 草稿与提交与编辑器保存共用同一 useSaveQueue，按调用顺序执行
+      bridge.emitUpdate?.('1-7')
+      const editorSave = useSaveQueue().enqueue(() =>
+        editor.value.save([{ group: 'Second', field: 'Stage', value: '1-6' }], false)
+      )
+      bridge.emitCommit?.()
+      await editorSave
+      await vi.waitFor(() => expect(recorded).toHaveLength(3))
+      expect(recorded).toEqual([
+        { changes: [{ group: 'Second', field: 'Stage', value: '1-7' }], immediate: false },
+        { changes: [{ group: 'Second', field: 'Stage', value: '1-6' }], immediate: false },
+        { changes: [{ group: 'Second', field: 'Stage', value: '1-7' }], immediate: true },
+      ])
+      await nextTick()
+      expect(view.text(view.find('output'))).toBe('1-7')
     } finally {
       view.app.unmount()
     }

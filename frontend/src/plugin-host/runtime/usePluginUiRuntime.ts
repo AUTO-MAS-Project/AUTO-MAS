@@ -18,9 +18,12 @@ import { registerPanelWriter } from './panelWriter'
 import { createDeclarativeI18n } from '@/plugin-host/declarative/declarativeI18n'
 import { i18nRevision } from '@/platform/i18n'
 import { isBrowserDevelopment } from '@/platform/runtime/environment'
-import { OpenAPI, TriggerUiState } from '@/api'
+import { OpenAPI, PanelComponentArtifact, TriggerUiState } from '@/api'
 import { sameValue } from '@/platform/plugins/usePluginSettingsDraft'
 import { openExternalUrl } from '@/platform/runtime/openExternal'
+import type { BlueprintNode } from '../composition/blueprint'
+import { defaultHostRegistry } from '../composition/hostBlocks'
+import type { PanelRegistry } from '../composition/registry'
 import { acquirePluginStyles, loadPluginPanelComponent } from './hostRuntime'
 import { createPanelGuardRunner } from './panelGuards'
 import { createPanelRequester } from './panelRequests'
@@ -88,6 +91,8 @@ export function usePluginUiRuntime(
   const { getLocaleMessage, t, te } = useI18n()
   const status = ref<'loading' | 'ready' | 'error'>('loading')
   const loadedComponent = shallowRef<Component | null>(null)
+  const blueprintNodes = shallowRef<BlueprintNode[] | null>(null)
+  const panelRegistry = shallowRef<PanelRegistry | null>(null)
   const panelContext = shallowRef<PluginPanelContext | null>(null)
   let teardown: (() => void) | undefined
   let generation = 0
@@ -97,6 +102,8 @@ export function usePluginUiRuntime(
     teardown?.()
     teardown = undefined
     loadedComponent.value = null
+    blueprintNodes.value = null
+    panelRegistry.value = null
     panelContext.value = null
   }
 
@@ -444,23 +451,49 @@ export function usePluginUiRuntime(
         ? (changes, phase) => writeConfig(changes, phase === 'draft' ? 'draft' : 'checkpoint')
         : undefined
     )
-    const scriptUrl = buildAssetUrl(mount, entry)
-    void loader(scriptUrl).then(
-      component => {
+    const registry = defaultHostRegistry.extend()
+    const componentEntries = Object.entries(mount.components ?? {})
+    const loadPanel = async () => {
+      await Promise.all(
+        componentEntries.map(async ([name, artifact]) => {
+          const component = await loader(buildAssetUrl(mount, artifact.entry))
+          if (!active || generation !== currentGen) return
+          if (artifact.kind === PanelComponentArtifact.kind.BLOCK) {
+            registry.registerBlock(name, component)
+          } else {
+            registry.registerControl(name, component)
+          }
+        })
+      )
+      if (!active || generation !== currentGen) return
+      if (entry) {
+        const component = await loader(buildAssetUrl(mount, entry))
         if (!active || generation !== currentGen) return
+        panelRegistry.value = registry
         panelContext.value = context
+        blueprintNodes.value = null
         loadedComponent.value = component
         status.value = 'ready'
         opened?.finish({ outcome: 'success' })
-      },
-      err => {
-        if (!active || generation !== currentGen) return
-        console.error('[usePluginUiRuntime] 插件面板脚本加载失败:', scriptUrl, err)
-        fail()
+        return
       }
-    )
+      if (!mount.blueprint?.length) {
+        throw new Error('Plugin panel manifest must declare entry or non-empty blueprint')
+      }
+      panelRegistry.value = registry
+      panelContext.value = context
+      loadedComponent.value = null
+      blueprintNodes.value = mount.blueprint
+      status.value = 'ready'
+      opened?.finish({ outcome: 'success' })
+    }
+    void loadPanel().catch(err => {
+      if (!active || generation !== currentGen) return
+      console.error('[usePluginUiRuntime] 插件面板脚本加载失败:', entry ?? mount.pageId, err)
+      fail()
+    })
   }
 
   onScopeDispose(stop)
-  return { status, loadedComponent, panelContext, start, stop, fail }
+  return { status, loadedComponent, blueprintNodes, panelRegistry, panelContext, start, stop, fail }
 }

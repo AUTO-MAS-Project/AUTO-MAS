@@ -1,7 +1,8 @@
 import type { ComputedRef } from 'vue'
 import type { ConfigOperation } from '@/platform/config/scriptConfig'
 import type { SettingsValues } from '@/platform/plugins/usePluginSettingsDraft'
-import type { ComponentHint, FrontendSurfaceMount } from '@/api'
+import type { ComponentHint, FrontendSurfaceMount, PanelComponentArtifact } from '@/api'
+import type { BlueprintNode } from './composition/blueprint'
 import type { EnqueuePanelWrite } from './runtime/panelWriter'
 
 export interface PluginUiTarget {
@@ -23,7 +24,12 @@ export interface PluginUiChange {
 
 export const PLUGIN_UI_SEVERITIES = ['info', 'success', 'warning', 'error'] as const
 export type PluginUiSeverity = (typeof PLUGIN_UI_SEVERITIES)[number]
-export type WheelMount = FrontendSurfaceMount & { entry: string; styles?: string[] }
+export type WheelMount = FrontendSurfaceMount & {
+  entry?: string
+  styles?: string[]
+  components?: Record<string, PanelComponentArtifact>
+  blueprint?: BlueprintNode[]
+}
 
 export interface PluginPanelLeaveContext {
   readonly signal: AbortSignal

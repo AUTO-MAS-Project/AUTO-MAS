@@ -21,8 +21,8 @@
 
 ## 统一拼装模型（组件池 + 蓝图）
 
-- 宿主与插件的组件平等注册到 `PanelRegistry`（`plugin-host/composition/registry.ts`），宿主预置 8 个公开 Block，插件可按 `<pluginId>:<name>` 注册自己的区块或字段级控件。
-- 页面蓝图（`BlueprintNode[]`）是纯数据指令，只描述“摆什么、什么顺序、绑哪组/哪字段、静态 `showWhen` 与 `span`”，禁止在蓝图中写逻辑；`BlueprintRenderer.vue` 与 `DeclarativeField.vue`（经 `PANEL_REGISTRY_KEY`）统一按名调度宿主与插件组件。
+- 宿主与插件的组件平等注册到 `PanelRegistry`（`plugin-host/composition/registry.ts`）；`composition/hostBlocks.ts` 导出预置 8 个公开 Block 的 `defaultHostRegistry`，插件可按 `<pluginId>:<name>` 注册自己的区块或字段级控件。
+- 页面蓝图（`BlueprintNode[]`）是纯数据指令，只描述“摆什么、什么顺序、绑哪组/哪字段、静态 `showWhen` 与 `span`”，禁止在蓝图中写逻辑；`usePluginUiRuntime.ts` 为每次挂载创建 `defaultHostRegistry.extend()` 子注册表并加载清单声明的 `components` `.js` 资源，`PluginUiMount.vue` 向页面提供 `PANEL_CONTEXT_KEY` / `PANEL_REGISTRY_KEY`，支持挂载 `entry` 页面或纯 `blueprint` 页面（经 `BlueprintRenderer.vue` 与 `DeclarativeField.vue` 统一按名调度）。
 
 ## 检查
 

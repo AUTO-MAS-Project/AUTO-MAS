@@ -35,6 +35,9 @@ _MIME_TYPES = {
 }
 
 
+_COMPONENT_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9:._-]{0,95}$")
+
+
 def _relative_path(path: str) -> bool:
     return not re.search(r'[\\:%?#*"<>|\x00-\x1f\x7f]', path) and all(
         part not in ("", ".", "..") and not part.endswith((" ", "."))
@@ -149,21 +152,41 @@ class MountedFrontend:
                 continue
             for client, raw in clients.items():
                 try:
+                    if not client:
+                        raise ValueError("入口不可用")
                     artifact = PanelArtifactInfo.model_validate(raw)
                     entry = artifact.entry
-                    suffix = {"web": ".js", "qt-quick": ".qml"}.get(client)
-                    if (
-                        not client
-                        or entry not in self._assets
-                        or (suffix and not entry.endswith(suffix))
-                    ):
-                        raise ValueError("入口不可用")
                     if client == "web":
                         if artifact.panelApi != 2:
                             raise ValueError("web 面板仅支持 panelApi=2")
+                        if entry is None and not artifact.blueprint:
+                            raise ValueError("web 面板须声明 entry 或非空 blueprint")
+                        if entry is not None and (
+                            not entry.endswith(".js") or entry not in self._assets
+                        ):
+                            raise ValueError("入口不可用")
+                        for comp_name, comp in artifact.components.items():
+                            if not _COMPONENT_NAME_RE.fullmatch(comp_name):
+                                raise ValueError(f"非法组件名: {comp_name}")
+                            if (
+                                not comp.entry.endswith(".js")
+                                or comp.entry not in self._assets
+                            ):
+                                raise ValueError(f"组件资源不可用: {comp.entry}")
+                        for node in artifact.blueprint:
+                            if not _COMPONENT_NAME_RE.fullmatch(node.use):
+                                raise ValueError(f"非法蓝图组件名: {node.use}")
                         for style in artifact.styles:
                             if not style.endswith(".css") or style not in self._assets:
                                 raise ValueError(f"样式资源不可用: {style}")
+                    else:
+                        suffix = {"qt-quick": ".qml"}.get(client)
+                        if (
+                            not entry
+                            or entry not in self._assets
+                            or (suffix and not entry.endswith(suffix))
+                        ):
+                            raise ValueError("入口不可用")
                 except ValueError as error:
                     self.diagnostics.append(f"pages.{page}.{client}: {error}")
                     continue

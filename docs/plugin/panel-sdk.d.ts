@@ -19,8 +19,7 @@ declare module '@auto-mas/host' {
   export interface PluginPanelChange {
     group: string
     field: string
-    /** 运行时为 unknown；SDK 暂保留 PluginPanelValue 以兼容既有插件。 */
-    value: PluginPanelValue
+    value: unknown
   }
 
   export interface PluginPanelTarget {
@@ -40,17 +39,9 @@ declare module '@auto-mas/host' {
     data: T & { code?: number; message?: string; detail?: string }
   }
 
-  /**
-   * 运行时返回判别联合：
-   *   成功：{ ok: true; readbackRevision?: number }
-   *   失败：{ ok: false; code: string; message: string; fieldErrors?: Record<string, string> }
-   * SDK 暂保留当前结构以兼容既有插件。
-   */
-  export interface PluginPanelSaveResult {
-    ok: boolean
-    code?: string
-    message?: string
-  }
+  export type PluginPanelSaveResult =
+    | { ok: true; readbackRevision?: number }
+    | { ok: false; code: string; message: string; fieldErrors?: Record<string, string> }
 
   export interface PluginPanelPickPathOptions {
     mode: 'file' | 'folder'
@@ -74,15 +65,31 @@ declare module '@auto-mas/host' {
     danger?: boolean
   }
 
-  /** 页面挂载信息，与宿主 FrontendSurfaceMount 及已解析的入口对齐。 */
+  export interface PluginPanelComponentArtifact {
+    kind: 'control' | 'block'
+    entry: string
+  }
+
+  /** 页面挂载信息，与宿主 FrontendSurfaceMount 及已解析的入口或蓝图对齐。 */
   export interface PluginPanelMount {
     pageId: string
     pluginName: string
     revision: string
     activationId: string
-    artifacts: Record<string, { entry: string; panelApi: number; styles?: string[] }>
-    entry: string
+    artifacts: Record<
+      string,
+      {
+        entry?: string | null
+        panelApi: number
+        styles?: string[]
+        components?: Record<string, PluginPanelComponentArtifact>
+        blueprint?: Array<import('@auto-mas/controls').BlueprintNode>
+      }
+    >
+    entry?: string
     styles?: string[]
+    components?: Record<string, PluginPanelComponentArtifact>
+    blueprint?: Array<import('@auto-mas/controls').BlueprintNode>
   }
 
   /** 运行时已有。translate() 的入参。 */

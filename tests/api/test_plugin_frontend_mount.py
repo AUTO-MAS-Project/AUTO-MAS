@@ -208,7 +208,15 @@ async def test_demo_assets_and_csp(host, demo_package):
     frontend = (await registry_document(client, record))["frontend"]
     assert frontend["manifestVersion"] == 1
     assert frontend["pages"] == {
-        "plan": {"web": {"entry": "plan.js", "panelApi": 2, "styles": ["plan.css"]}}
+        "plan": {
+            "web": {
+                "entry": "plan.js",
+                "panelApi": 2,
+                "styles": ["plan.css"],
+                "components": {},
+                "blueprint": [],
+            }
+        }
     }
     assert frontend["diagnostics"] == []
     (binding,) = frontend["bindings"]
@@ -302,8 +310,20 @@ async def test_partial_manifest_and_ownership(host, demo_package):
     frontend = (await registry_document(host, record))["frontend"]
     assert frontend["pages"] == {
         "plan": {
-            "web": {"entry": "plan.js", "panelApi": 2, "styles": ["plan.css"]},
-            "qt-quick": {"entry": "Plan.qml", "panelApi": 2, "styles": []},
+            "web": {
+                "entry": "plan.js",
+                "panelApi": 2,
+                "styles": ["plan.css"],
+                "components": {},
+                "blueprint": [],
+            },
+            "qt-quick": {
+                "entry": "Plan.qml",
+                "panelApi": 2,
+                "styles": [],
+                "components": {},
+                "blueprint": [],
+            },
         }
     }
     assert [binding["surface"] for binding in frontend["bindings"]] == [
@@ -439,7 +459,13 @@ async def test_stale_activation_rejects_config_and_trigger_writes(demo):
         "plan": {
             "pageId": "plan",
             "artifacts": {
-                "web": {"entry": "plan.js", "panelApi": 2, "styles": ["plan.css"]}
+                "web": {
+                    "entry": "plan.js",
+                    "panelApi": 2,
+                    "styles": ["plan.css"],
+                    "components": {},
+                    "blueprint": [],
+                }
             },
             "pluginName": record.info.plugin_name,
             "revision": frontend["revision"],
@@ -630,7 +656,13 @@ async def test_block_only_page_projects_and_authorizes_owning_user(
                 "revision": frontend["revision"],
                 "activationId": frontend["activationId"],
                 "artifacts": {
-                    "web": {"entry": "plan.js", "panelApi": 2, "styles": ["plan.css"]}
+                    "web": {
+                        "entry": "plan.js",
+                        "panelApi": 2,
+                        "styles": ["plan.css"],
+                        "components": {},
+                        "blueprint": [],
+                    }
                 },
             },
         },
@@ -1002,3 +1034,121 @@ async def test_failed_tool_mount_rolls_back_tool_entry(host, demo_package, monke
     assert not list(Config.ToolConfig.values())
     assert record.uid not in Plugin.tool_types
     assert (await host.get("/api/tool_config/list")).json()["data"] == []
+
+
+async def test_blueprint_and_components_manifest_validation_and_serving(
+    host, demo_package
+):
+    record, ui = demo_package
+    (ui / "picker.js").write_text(
+        "export default { name: 'Picker' }\n", encoding="utf8"
+    )
+    (ui / "card.js").write_text("export default { name: 'Card' }\n", encoding="utf8")
+    manifest = ui / "manifest.json"
+    data = json.loads(manifest.read_bytes())
+    data["pages"] = {
+        "plan": {
+            "web": {
+                "panelApi": 2,
+                "styles": ["plan.css"],
+                "components": {
+                    "demo:picker": {"kind": "control", "entry": "picker.js"},
+                    "demo:card": {"kind": "block", "entry": "card.js"},
+                },
+                "blueprint": [
+                    {"use": "basic-info"},
+                    {
+                        "use": "demo:picker",
+                        "key": "count-picker",
+                        "group": "First",
+                        "field": "Count",
+                        "showWhen": {"First.Count": [1, 1.5, True, "auto"]},
+                        "span": 12,
+                        "props": {"compact": True},
+                    },
+                    {"use": "demo:card"},
+                ],
+            }
+        },
+        "hybrid": {
+            "web": {
+                "entry": "plan.js",
+                "panelApi": 2,
+                "components": {
+                    "demo:picker": {"kind": "control", "entry": "picker.js"}
+                },
+            }
+        },
+        "empty_page": {"web": {"panelApi": 2}},
+        "bad_comp_name": {
+            "web": {
+                "panelApi": 2,
+                "components": {"Bad Name": {"kind": "control", "entry": "picker.js"}},
+                "blueprint": [{"use": "basic-info"}],
+            }
+        },
+        "bad_comp_asset": {
+            "web": {
+                "panelApi": 2,
+                "components": {"demo:missing": {"kind": "block", "entry": "nope.js"}},
+                "blueprint": [{"use": "basic-info"}],
+            }
+        },
+        "bad_comp_suffix": {
+            "web": {
+                "panelApi": 2,
+                "components": {"demo:css": {"kind": "block", "entry": "plan.css"}},
+                "blueprint": [{"use": "basic-info"}],
+            }
+        },
+        "bad_bp_use": {"web": {"panelApi": 2, "blueprint": [{"use": "Bad Name"}]}},
+        "bad_bp_span": {
+            "web": {"panelApi": 2, "blueprint": [{"use": "basic-info", "span": 25}]}
+        },
+        "qt_no_entry": {
+            "qt-quick": {"panelApi": 2, "blueprint": [{"use": "basic-info"}]}
+        },
+    }
+    data["bindings"] = [
+        {"surface": "plan", "planType": "Demo15PlanConfig", "page": "plan"},
+        {"surface": "extra", "planType": "Demo15PlanConfig", "page": "hybrid"},
+    ]
+    manifest.write_text(json.dumps(data), encoding="utf8")
+    await Plugin.enable(record)
+
+    frontend = (await registry_document(host, record))["frontend"]
+    assert set(frontend["pages"]) == {"plan", "hybrid"}
+    plan_web = frontend["pages"]["plan"]["web"]
+    assert plan_web["entry"] is None
+    assert plan_web["components"] == {
+        "demo:picker": {"kind": "control", "entry": "picker.js"},
+        "demo:card": {"kind": "block", "entry": "card.js"},
+    }
+    assert len(plan_web["blueprint"]) == 3
+    assert plan_web["blueprint"][1] == {
+        "use": "demo:picker",
+        "key": "count-picker",
+        "group": "First",
+        "field": "Count",
+        "showWhen": {"First.Count": [1, 1.5, True, "auto"]},
+        "span": 12,
+        "props": {"compact": True},
+    }
+
+    diagnostics = "\n".join(frontend["diagnostics"])
+    for invalid in (
+        "pages.empty_page.web",
+        "pages.bad_comp_name.web",
+        "pages.bad_comp_asset.web",
+        "pages.bad_comp_suffix.web",
+        "pages.bad_bp_use.web",
+        "pages.bad_bp_span.web",
+        "pages.qt_no_entry.qt-quick",
+    ):
+        assert invalid in diagnostics
+
+    revision = frontend["revision"]
+    for asset in ("picker.js", "card.js", "plan.js", "plan.css"):
+        resp = await host.get(asset_url(record, revision, asset))
+        assert resp.status_code == 200
+        assert resp.content == (ui / asset).read_bytes()
