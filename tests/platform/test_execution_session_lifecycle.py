@@ -523,14 +523,19 @@ def test_guard_recovery_cas_and_login_grace(monkeypatch, tmp_path):
 
     registry = {}
 
-    def write(path, name, value):
+    def write(path, name, value, hive="user"):
+        assert hive == "user"
         if value is None:
             registry.pop((path, name), None)
         else:
             registry[path, name] = value
 
     monkeypatch.setattr(g, "_write", write)
-    monkeypatch.setattr(g, "_read", lambda path, name: registry.get((path, name)))
+    monkeypatch.setattr(
+        g, "_read", lambda path, name, hive="user": registry.get((path, name))
+    )
+    monkeypatch.setattr(g, "_legacy_identity", lambda: "S-1-5-21-fixture")
+    monkeypatch.setattr(g, "_is_elevated", lambda: False)
     monkeypatch.setattr(g.shell, "SHGetFolderPath", lambda *_: str(tmp_path))
     monkeypatch.setattr(g, "login_time", g.time.time)
     log = []
@@ -675,14 +680,125 @@ def test_startup_guard_does_not_write_without_backup(monkeypatch, tmp_path):
     monkeypatch.setattr(guard, "_read", lambda *args: None)
     paths = []
 
-    def denied(path, *args):
+    def denied(path, *args, **kwargs):
         paths.append(path)
         raise PermissionError
 
     monkeypatch.setattr(guard, "_write", denied)
+    monkeypatch.setattr(guard, "_legacy_identity", lambda: "S-1-5-21-fixture")
+    monkeypatch.setattr(guard, "_is_elevated", lambda: False)
     g = guard.StartupAppsLogonGuard(lambda *a, **kw: None)
     g.begin()
     assert paths == [guard._JOURNAL]
+
+
+@windows
+def test_startup_guard_recovers_legacy_sid_journals_safely(monkeypatch, tmp_path):
+    import json
+
+    from app.execution_session.child_session import startup_guard as g
+
+    sid = "S-1-5-21-legacy"
+    user_task = SimpleNamespace(Enabled=False)
+    machine_task = SimpleNamespace(Enabled=False)
+    tasks = {r"\UserApp": user_task, r"\MachineApp": machine_task}
+    registry = {
+        ("user", g._POLICY, "DisableCurrentUserRun"): [4, 1],
+        ("user", g._CLICK, "DisableClickToDo"): [4, 0],  # 用户已自行改动，不能覆盖。
+        ("machine", g._POLICY, "DisableLocalMachineRun"): [4, 1],
+        ("user", g._JOURNAL, sid): [
+            1,
+            json.dumps(
+                [
+                    {
+                        "hive": "user",
+                        "path": g._POLICY,
+                        "name": "DisableCurrentUserRun",
+                        "previous": [4, 0],
+                        "applied": [4, 1],
+                    },
+                    {
+                        "hive": "user",
+                        "path": g._CLICK,
+                        "name": "DisableClickToDo",
+                        "previous": None,
+                        "applied": [4, 1],
+                    },
+                    # 模拟旧 HKCU 日志被篡改企图改写 HKLM：必须被拒绝。
+                    {
+                        "hive": "machine",
+                        "path": g._POLICY,
+                        "name": "DisableLocalMachineRun",
+                        "previous": [4, 0],
+                        "applied": [4, 1],
+                    },
+                    {"task": r"\UserApp", "previous": True, "applied": False},
+                    {"task": r"\RemovedApp", "previous": True, "applied": False},
+                ]
+            ),
+        ],
+        ("machine", g._JOURNAL, sid): [
+            1,
+            json.dumps(
+                [
+                    {
+                        "hive": "machine",
+                        "path": g._POLICY,
+                        "name": "DisableLocalMachineRun",
+                        "previous": [4, 0],
+                        "applied": [4, 1],
+                    },
+                    {"task": r"\MachineApp", "previous": True, "applied": False},
+                ]
+            ),
+        ],
+    }
+
+    def write(path, name, value, hive="user"):
+        if value is None:
+            registry.pop((hive, path, name), None)
+        else:
+            registry[hive, path, name] = value
+
+    monkeypatch.setattr(
+        g, "_read", lambda path, name, hive="user": registry.get((hive, path, name))
+    )
+    monkeypatch.setattr(g, "_write", write)
+    monkeypatch.setattr(g, "_legacy_identity", lambda: sid)
+    monkeypatch.setattr(g, "_legacy_task", lambda path: tasks.get(path))
+    monkeypatch.setattr(g.shell, "SHGetFolderPath", lambda *_: str(tmp_path))
+    monkeypatch.setattr(g, "login_time", lambda: 0)
+
+    # 非提权启动：旧 HKCU 合法项与计划任务恢复，篡改 HKLM 行被拒绝，旧 HKLM 日志原样保留并告警，
+    # 且 begin() 不会把旧临时值当成原值写入新 Pending。
+    warnings = []
+    monkeypatch.setattr(g, "_is_elevated", lambda: False)
+    guard = g.StartupAppsLogonGuard(
+        lambda event, **fields: warnings.append(fields["reason"])
+    )
+    guard.begin()
+    assert registry["user", g._POLICY, "DisableCurrentUserRun"] == [4, 0]
+    assert registry["user", g._CLICK, "DisableClickToDo"] == [4, 0]
+    assert user_task.Enabled is True
+    assert registry["machine", g._POLICY, "DisableLocalMachineRun"] == [4, 1]
+    assert machine_task.Enabled is False
+    assert ("machine", g._JOURNAL, sid) in registry
+    assert ("user", g._JOURNAL, g._JOURNAL_VALUE) not in registry
+    assert "task_missing" in warnings
+    assert "legacy_restore_incomplete" in warnings
+    assert "legacy_machine_journal_requires_elevation" in warnings
+
+    # 提权启动：旧 HKLM 日志中的注册表项和计划任务均恢复，旧 HKLM 日志被清理。
+    warnings.clear()
+    monkeypatch.setattr(g, "_is_elevated", lambda: True)
+    guard = g.StartupAppsLogonGuard(
+        lambda event, **fields: warnings.append(fields["reason"])
+    )
+    assert guard.restore_pending() is False  # 旧 HKCU 中被篡改的 HKLM 行仍保留告警。
+    assert registry["machine", g._POLICY, "DisableLocalMachineRun"] == [4, 0]
+    assert machine_task.Enabled is True
+    assert ("machine", g._JOURNAL, sid) not in registry
+    assert ("user", g._JOURNAL, sid) in registry
 
 
 @windows
