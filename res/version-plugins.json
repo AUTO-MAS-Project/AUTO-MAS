@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "targetVersion": "v5.10.0-beta.3",
+  "targetVersion": "v5.10.0-beta.4",
   "presets": [
     {
       "pluginName": "mumu_adapter",
