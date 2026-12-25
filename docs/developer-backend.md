@@ -49,29 +49,26 @@ git config --local automas.backendAppRoot $testApp
 
 `-AppRoot` 可单次覆盖登记路径，`Check`、`Prepare` 与 `Start` 须指向同一个专用测试包。预检同时核对现有 Python 环境和该包 Runtime 固定使用的 uv，系统 PATH 里的 uv 只用于核对锁定依赖，不能替代包内版本。`Check` 和 `Start` 都不会补下载；`Prepare` 由该包的 Runtime 补齐固定版本 uv，各工作树共用这一份，不改变 PATH、日常安装或现有 Python 环境。仅 `Start` 需要管理员 PowerShell；工具不会自行提权、复制日常配置或打开自动任务开关。启动时才把 `AUTO_MAS_BACKEND_REPO` 传给子进程，Electron 在当前工作树的 `.automas-dev-electron/` 内取桌面锁并保存会话，不导入或回退到旧 `frontend-dev` 目录；后端使用该工作树的配置与数据库。不要将这些目录链接到其他工作树或日常安装，也不要把指向真实脚本的日常配置当作测试数据。开发后端使用 36164，`Start` 同一时间只允许一个实例；关闭前一个开发实例后再换工作树。若解释器或锁定的运行依赖不匹配，请另准备匹配的专用测试包；不要在现有包里同步依赖。
 
-### 用独立共享环境运行 pytest
+### 运行 Python 测试（默认与多 worktree）
 
-`AUTO_MAS_DEV_ENV_ROOT` 指向所有工作树和测试包之外的绝对目录（以下命令使用当前终端显式选定的值，不自动修改用户或系统设置；Windows 登记未继承时会明确提示，不使用本地环境替代）。`Check -Target Test` 会先输出由平台、架构、Python 版本和锁文件哈希生成的虚拟环境路径；没准备好会以非零退出。只有首次使用这个路径时，才由开发者显式同步依赖，不要把路径设为测试包中的运行环境：
+常规开发直接在仓库根目录建 `.venv` 即可：
 
 ```powershell
-$env:AUTO_MAS_DEV_ENV_ROOT = 'D:\MAS-Test-Python'
-./scripts/dev-backend.ps1 Check -Target Test
-
-$previous = $env:UV_PROJECT_ENVIRONMENT
-try {
-    $env:UV_PROJECT_ENVIRONMENT = '<上一步输出的共享测试环境绝对路径>'
-    uv sync --locked --group dev
-    if ($LASTEXITCODE -ne 0) { throw '共享测试环境准备失败' }
-} finally {
-    $env:UV_PROJECT_ENVIRONMENT = $previous
-}
-
-./scripts/dev-backend.ps1 Test -PytestArgs @('tests/models/test_queue_config.py', '-q')
+uv sync --locked --group dev
+uv run --no-sync pytest tests/models/test_queue_config.py -q
 ```
 
-两个兼容工作树可复用上面同一解释器，`Test` 仍在当前工作树内运行；专项需要的插件 wheel 按 [测试文档](../tests/AGENTS.md) 使用该共享解释器准备，各工作树的 `.test-plugins` 不共用。锁文件变化后使用新的池路径，不迁移、不自动删除旧环境。不要把 `uv sync` 放进 worktree 初始化脚本。
+如果同时开多个 `uv.lock` 相同的 git worktree，不想每个目录都留一份 `.venv`，用 `uv` 自带的 `UV_PROJECT_ENVIRONMENT` 指向仓库外一个固定目录即可（同盘下 `uv` 缓存本身也是硬链接）：
 
-已设置共享池时，可直接用 `python scripts/dev_doctor.py` 诊断；`python scripts/dev_doctor.py --init-vscode` 将同一预检确认的共享解释器写入调试配置。不兼容时不改配置、不建 `.venv`。该配置只启动独立开发后端；要用专用桌面测试包请走上面的 `Start`。
+```powershell
+$env:UV_PROJECT_ENVIRONMENT = 'D:\MAS-Test-Python'
+uv sync --locked --group dev
+uv run --no-sync pytest tests/models/test_queue_config.py -q
+```
+
+- 分支改了 `uv.lock` 时，换一个目录或回到各自 `.venv`，避免互相覆盖。
+- 仓库现有的 `scripts/dev-backend.ps1` 和 `scripts/dev_doctor.py` 只是按锁文件哈希管理这个路径的辅助脚本（通过 `AUTO_MAS_DEV_ENV_ROOT`），按需使用即可，不是必选项。
+- 清理时直接删掉对应目录即可。
 
 ## 可选前端工具包
 
