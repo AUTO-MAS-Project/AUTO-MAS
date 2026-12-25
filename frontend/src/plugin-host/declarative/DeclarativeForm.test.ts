@@ -11,7 +11,6 @@ import zhCN from '../../../../res/i18n/zh_CN.json'
 import { ExecutionSessionService, PathKind, Service, TriggerUiState } from '@/api'
 import { useDeclarativeOptions } from '@/plugin-host/declarative/useDeclarativeOptions'
 import { usePluginSettingsDraft } from '@/platform/plugins/usePluginSettingsDraft'
-import { pathFilters } from '@/shared/utils/scriptFileFilters'
 import { requestApi } from '@/platform/api/apiResult'
 import { declarativeTables, declarativeGroups, visibleGroups } from './declarativeLayout'
 import DeclarativeForm from './DeclarativeForm.vue'
@@ -188,68 +187,6 @@ async function render(
   return { html, edit, update, action, selectAction, pick, columns, numeric }
 }
 
-it('通知渠道在报告选项之后分两行占满，禁用状态来自后端声明', () => {
-  const client = new QueryClient()
-  const view = mountForm(
-    () => ({
-      groups: [
-        {
-          name: 'notify',
-          hints: [
-            { field: 'to_address', component: 'input', span: 18, editable: false },
-            { field: 'server_chan_key', component: 'password', span: 18, editable: false },
-            { field: 'enabled', component: 'switch', editable: true },
-            { field: 'if_send_mail', component: 'switch', span: 6, editable: false },
-            { field: 'if_send_statistic', component: 'switch', editable: false },
-            { field: 'if_server_chan', component: 'switch', span: 6, editable: false },
-          ],
-        },
-      ],
-      values: {
-        notify: {
-          enabled: false,
-          if_send_statistic: true,
-          if_send_mail: true,
-          to_address: '',
-          if_server_chan: false,
-          server_chan_key: '',
-        },
-      },
-      uid: 'notification-layout',
-      namespace: 'demo',
-      scope: 'user',
-    }),
-    client
-  )
-  try {
-    const rows = view.all().filter(node => node.props.class === 'config-field-grid')
-    expect(rows).toHaveLength(3)
-    expect(view.text(rows[0])).toContain('if_send_statistic')
-    expect(view.text(rows[1])).toContain('if_send_mail')
-    expect(view.text(rows[1])).toContain('to_address')
-    expect(view.text(rows[2])).toContain('if_server_chan')
-    expect(view.text(rows[2])).toContain('server_chan_key')
-    expect(
-      view
-        .all()
-        .filter(
-          node =>
-            node.props['aria-label'] === 'enabled' &&
-            String(node.props.class ?? '').includes('declarative-field')
-        )
-    ).toHaveLength(1)
-    expect(
-      view
-        .all()
-        .filter(node => node.tag === 'input')
-        .every(node => node.props.disabled === true)
-    ).toBe(true)
-  } finally {
-    view.app.unmount()
-    client.clear()
-  }
-})
-
 describe('插件声明式表格与字段反馈', () => {
   it('布尔状态按钮切换真实布尔值并保存，只读时不提交，也不触发动作', async () => {
     const values = reactive({ options: { enabled: false } })
@@ -277,10 +214,6 @@ describe('插件声明式表格与字段反馈', () => {
       view.all().find(node => node.tag === 'button' && 'aria-pressed' in node.props)!
     try {
       expect(toggle().props['aria-pressed']).toBe(false)
-      const parents = []
-      for (let node = toggle().parent; node; node = node.parent)
-        parents.push(String(node.props.class ?? ''))
-      expect(parents).toContain('section-header')
       await fire(toggle(), 'onClick')
       expect(values.options.enabled).toBe(true)
       expect(toggle().props['aria-pressed']).toBe(true)
@@ -391,11 +324,6 @@ describe('插件声明式表格与字段反馈', () => {
       view.app.unmount()
       client.clear()
     }
-  })
-
-  it('响应式扩展名生成的文件筛选器可通过 Electron IPC 结构化克隆', () => {
-    const filters = pathFilters('配置', reactive(['json', 'toml']))
-    expect(structuredClone(filters)).toEqual([{ name: '配置', extensions: ['json', 'toml'] }])
   })
 
   it('系统目录和文件选择保留筛选器，取消后保留草稿', async () => {

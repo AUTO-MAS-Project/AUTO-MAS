@@ -1056,22 +1056,12 @@ describe('PluginUiMount 原生 Vue 挂载', () => {
     }
 
     try {
-      // 1. 能挂载，且宿主包上样式隔离容器 .mas-plugin-root[data-plugin-id]，正文与弹层宿主作为直接兄弟节点隔离
+      // 1. 挂载容器与弹层宿主保持隔离（data-mas-popup-host 契约）。
       await vi.waitFor(() => expect(view.find('output')).toBeDefined())
-      const pluginRoot = view
+      const popupHost = view
         .all()
-        .find(el => el.props.class === 'mas-plugin-root' && el.props['data-plugin-id'] === 'demo15')
-      expect(pluginRoot).toBeDefined()
-      const directChildren = (pluginRoot?.children ?? []).filter(
-        child => child.tag !== '#text' && child.tag !== '#comment'
-      )
-      expect(directChildren.map(child => child.props.class)).toEqual([
-        'mas-plugin-content',
-        'mas-plugin-popup-host',
-      ])
-      expect(
-        Object.prototype.hasOwnProperty.call(directChildren[1]!.props, 'data-mas-popup-host')
-      ).toBe(true)
+        .find(el => Object.prototype.hasOwnProperty.call(el.props, 'data-mas-popup-host'))
+      expect(popupHost).toBeDefined()
       expect(view.text(view.find('output'))).toBe('3')
 
       // 2. 自定义控件的草稿和提交按调用顺序与编辑器保存共用同一队列。

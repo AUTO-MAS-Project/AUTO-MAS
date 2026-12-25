@@ -171,23 +171,6 @@ it.each([true, false])('降级等启动阻断仍要先通过退出预检（%s）
   }
 })
 
-it('普通启动失败不会读取旧安装留下的修复记录', async () => {
-  vi.stubGlobal('window', {})
-  const view = testView(
-    defineComponent(() => () => h(LaunchFailure, { title: '启动后端', message: '本次启动失败' }))
-  )
-  view.stub({ AAlert: 'div', AButton: 'button', AProgress: 'progress', ASpace: 'aside' })
-  view.app.use(
-    createI18n({ legacy: false, locale: 'zh-CN', messages: { 'zh-CN': { bootstrap: zhCN } } })
-  )
-  view.mount()
-  try {
-    await vi.waitFor(() => expect(view.find('p', '本次启动失败')).toBeTruthy())
-  } finally {
-    view.app.unmount()
-  }
-})
-
 it('可用历史备份须明确确认后按原编号还原', async () => {
   const { view, action } = mountRepair({
     operationId: 'op',

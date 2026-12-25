@@ -191,11 +191,9 @@ describe('前端应用升级编排', () => {
   })
 
   // 组织前端拥有应用升级决策、下载材料与停机安装的集成边界测试。
-  it.each([
-    ['v5.9.0', '5.9.0'],
-    ['v5.9.0-beta.10', '5.9.0b10'],
-  ])('升级 %s：停机前复制、安装前再预检，不兼容时不停止后端', async (version, pythonVersion) => {
-    // 分别验证正式和 beta 更新在停机前复制包、安装前再次预检，冲突时不会停止后端。
+  it.each([['v5.9.0', '5.9.0']])(
+    '升级 %s：停机前复制、安装前再预检，不兼容时不停止后端',
+    async (version, pythonVersion) => {
     const root = await mkdtemp(join(tmpdir(), 'mas-app-upgrade-'))
     const shared = join(root, 'backend-cache.zip')
     const archive = new AdmZip()

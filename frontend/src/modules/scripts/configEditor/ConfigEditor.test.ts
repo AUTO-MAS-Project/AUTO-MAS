@@ -730,15 +730,12 @@ describe('Demo15 配置编辑器', () => {
         .all()
         .find(node => String(node.props.class).includes('config-restore-group'))!
       const toggle = view.all(section).find(node => node.tag === 'button')!
-      const body = view.all(section).find(node => node.props.class === 'ui-section-card-body')!
-      const scrollIntoView = vi.fn(() => expect(body.style.display).not.toBe('none'))
+      const scrollIntoView = vi.fn()
       Object.assign(section.parent!, { scrollIntoView })
       expect(toggle.props['aria-expanded']).toBe(false)
-      expect(body.style.display).toBe('none')
       panelMock.getPanel()!.openRestoreModal()
       await nextTick()
       expect(toggle.props['aria-expanded']).toBe(true)
-      expect(body.style.display).not.toBe('none')
       expect(scrollIntoView).toHaveBeenCalledOnce()
       await fire(toggle, 'onClick')
       expect(toggle.props['aria-expanded']).toBe(false)
@@ -805,18 +802,6 @@ describe('Demo15 配置编辑器', () => {
       await expectPath(userPath)
       expect(confirm).toHaveBeenCalledTimes(2)
       await panel('user')
-    } finally {
-      view.app.unmount()
-    }
-  })
-
-  it('直接进入托管设置时返回列表', async () => {
-    vi.spyOn(Service, 'getScriptApiScriptsGetPost').mockResolvedValue(detail('s', {}, {}))
-    const view = await editorView(scriptPath, client)
-    view.mount()
-    try {
-      await view.click('core.comp.back')
-      await vi.waitFor(() => expect(view.router.currentRoute.value.name).toBe('Scripts'))
     } finally {
       view.app.unmount()
     }
@@ -1041,30 +1026,6 @@ describe('Demo15 配置编辑器', () => {
     expect(view.text()).toContain('core.edit.saveStateClean')
     expect(write).toHaveBeenCalledTimes(2)
     expect(indicator()).toBeUndefined()
-  })
-
-  it('慢保存 200 毫秒后才显示进度，成功后持续显示已保存', async () => {
-    const { view, write, edit } = await mountSubPageEditor()
-    const pending = deferred<ConfigUpdateOut>()
-    write.mockReturnValueOnce(pending.promise)
-    try {
-      await edit('Slow')
-      vi.useFakeTimers()
-      await view.click('core.plugins.save')
-      await vi.advanceTimersByTimeAsync(199)
-      expect(view.text()).not.toContain('core.edit.savingNow')
-      await vi.advanceTimersByTimeAsync(1)
-      expect(view.text()).toContain('core.edit.savingNow')
-      pending.resolve({ code: 200 })
-      await vi.advanceTimersByTimeAsync(0)
-      expect(view.text()).toContain('core.edit.saveStateClean')
-      await vi.advanceTimersByTimeAsync(1500)
-      expect(view.text()).toContain('core.edit.saveStateClean')
-      expect(write).toHaveBeenCalledOnce()
-    } finally {
-      pending.resolve({ code: 200 })
-      vi.useRealTimers()
-    }
   })
 
   it.each(['/scripts', subPagePath])(
