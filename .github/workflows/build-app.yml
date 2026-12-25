@@ -359,12 +359,12 @@ jobs:
         run: |
           gh workflow run sync-cnb.yml --ref "release/${{ needs.build.outputs.version_tag }}"
 
-      - name: 发布发行版
-        uses: softprops/action-gh-release@3d0d9888cb7fd7b750713d6e236d1fcb99157228 # v3.0.2
-        with:
-          token: ${{ secrets.GITHUB_TOKEN }}
-          tag_name: ${{ needs.build.outputs.version_tag }}
-          body: |
+      - name: 发布 GitHub 发行版
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION_TAG: ${{ needs.build.outputs.version_tag }}
+          IS_PRERELEASE: ${{ needs.build.outputs.is_prerelease }}
+          RELEASE_BODY: |
             ${{ needs.build.outputs.version_changelog }}
             ## 代码签名策略 / Code Signing Policy
 
@@ -395,8 +395,13 @@ jobs:
             AUTO-MAS respects and protects user privacy. This information is redacted on the client before being sent to Sentry SaaS (US region) for error and performance analysis. User identity, cookies, request headers, request bodies, URL query parameters, local variables, and absolute local paths are not sent. Anonymous telemetry is enabled by default and can be disabled under 「Settings -> Function Settings」; once disabled, neither the frontend nor backend sends telemetry data.
 
             [已有 Mirror酱 CDK ？前往 Mirror酱 高速下载](https://mirrorchyan.com/zh/projects?rid=AUTO_MAS&source=auto-mas-release)
-          files: artifacts/*
-          prerelease: ${{ needs.build.outputs.is_prerelease }}
+        run: |
+          # 带附件时 gh 会先创建草稿，全部上传成功后再公开，避免不可变发行版缺件。
+          gh release create "$VERSION_TAG" --verify-tag --title "$VERSION_TAG" \
+            --prerelease="$IS_PRERELEASE" --notes "$RELEASE_BODY" \
+            "artifacts/AUTO-MAS-Setup-$VERSION_TAG-x64.zip" \
+            "artifacts/AUTO-MAS-Setup-$VERSION_TAG-x64.zip.json" \
+            "artifacts/AUTO-MAS-$VERSION_TAG-x64.zip"
 
       - name: 通知 dev 上的 SDK 机器人补齐发行标签
         # 已发布的软件包不因通知失败重发。后续 dev 构建或手动同步可补齐。
