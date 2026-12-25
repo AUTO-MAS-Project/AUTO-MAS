@@ -1,3 +1,5 @@
+from app.config.task_fields import _TaskField
+from app.models.config.plan import ScriptPlanEntry
 from app.plugin.base.script import (
     ExecutionSessionCheckContext,
     ExecutionSessionCheckReason,
@@ -24,7 +26,12 @@ from app.task.run_flow import (
 )
 from app.task.user_expander import ScriptSkip
 
+# 仅开放将字段标记为输入的能力。结果写回和锁的裁决仍由宿主管理。
+TASK_INPUT = _TaskField.INPUT
+
 __all__ = [
+    "ScriptPlanEntry",
+    "TASK_INPUT",
     "ExecutionSessionCheckContext",
     "ExecutionSessionCheckReason",
     "ExecutionSessionProbe",

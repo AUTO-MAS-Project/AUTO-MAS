@@ -43,7 +43,7 @@ from app.api._config_editors import (
 from app.api._error_codes import config_error_code
 from app.config.errors import ConfigAggregateError
 from app.config.wire import ConfigPayload, StrictConfigInput, config_contract
-from app.core import Config
+from app.core import Config, Plugin
 from app.models.schema import (
     ConfigUpdateOut,
     DeclarativeConfigGetOut,
@@ -53,9 +53,6 @@ from app.utils import get_logger
 
 OkNtePlanConfig = ConfigPayload[_config_models.OkNtePlanConfig]
 OkNtePlanConfigInput = StrictConfigInput[_config_models.OkNtePlanConfig]
-
-UniversalPlanConfig = ConfigPayload[_config_models.UniversalPlanConfig]
-UniversalPlanConfigInput = StrictConfigInput[_config_models.UniversalPlanConfig]
 
 MaaEndPlanConfig = ConfigPayload[_config_models.MaaEndPlanConfig]
 MaaEndPlanConfigInput = StrictConfigInput[_config_models.MaaEndPlanConfig]
@@ -68,7 +65,7 @@ class PlanIndexItem(BaseModel):
     type: PlanConfigType = Field(
         json_schema_extra={
             "enum": [
-                *list(_config_models.PLAN_BOOK),
+                "UniversalPlanConfig",
                 "MaaEndPlanConfig",
                 "OkNtePlanConfig",
             ]
@@ -86,14 +83,9 @@ PlanCreateType = Literal[
 ]
 
 
-type PlanConfigData = (
-    SerializeAsAny[BaseModel] | MaaEndPlanConfig | UniversalPlanConfig | OkNtePlanConfig
-)
+type PlanConfigData = SerializeAsAny[BaseModel] | MaaEndPlanConfig | OkNtePlanConfig
 type PlanConfigDataInput = SkipValidation[
-    SerializeAsAny[BaseModel]
-    | MaaEndPlanConfigInput
-    | UniversalPlanConfigInput
-    | OkNtePlanConfigInput
+    SerializeAsAny[BaseModel] | MaaEndPlanConfigInput | OkNtePlanConfigInput
 ]
 
 
@@ -101,7 +93,7 @@ class PlanCreateIn(BaseModel):
     type: str = Field(
         json_schema_extra={
             "enum": [
-                *(item["create_type"] for item in _config_models.PLAN_BOOK.values()),
+                "UniversalPlan",
                 "MaaEndPlan",
                 "OkNtePlan",
             ]
@@ -168,7 +160,7 @@ async def add_plan(plan: PlanCreateIn = Body(...)) -> PlanCreateOut:
         data = cast(PlanConfigData, config_contract(type(config))(**document))
     except Exception as e:
         logger.opt(exception=True).warning(f"add_plan失败: {type(e).__name__}: {e}")
-        plan_contract = ConfigPayload[_config_models.UniversalPlanConfig]
+        plan_contract = ConfigPayload[_config_models.PlanEntry]
         return PlanCreateOut(
             code=500,
             status="error",
@@ -307,8 +299,9 @@ async def get_universal_plan_state(
     plan: UniversalPlanStateIn = Body(...),
 ) -> UniversalPlanStateOut:
     try:
-        return UniversalPlanStateOut(
-            configuredDays=Config.get_universal_plan_days(plan.planId)
-        )
+        service = Plugin.services.get("general.plan.v1.configured_days")
+        if service is None:
+            raise ValueError("请安装并启用通用脚本插件")
+        return UniversalPlanStateOut(configuredDays=await service(plan.planId))
     except (KeyError, ValueError, TypeError) as error:
         return UniversalPlanStateOut(code=400, status="error", message=str(error))

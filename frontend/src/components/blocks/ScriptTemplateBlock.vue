@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import type { PluginPanelContext } from '@/host/usePluginUiRuntime'
 import { onUnmounted, reactive, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { message, type FormInstance } from 'ant-design-vue'
@@ -11,8 +12,8 @@ import {
   type ShareAuthState,
   type ShareRiskItem,
 } from '@/composables/useShareApi'
-const props = defineProps<{ scriptId: string; scriptName: string }>()
-const { scriptId } = props
+const props = defineProps<{ panel: PluginPanelContext }>()
+const scriptId = props.panel.target.scriptId!
 const { t } = useI18n()
 const logger = window.electronAPI.getLogger('通用脚本模板上传')
 const uploadFormRef = ref<FormInstance>()
@@ -92,6 +93,8 @@ const refreshShareRisks = async (name: string, dialog: number): Promise<boolean>
   return true
 }
 const showUploadModal = async () => {
+  if (!scriptId || props.panel.locked.value || props.panel.busy.value) return
+  if (props.panel.checkpoint && !(await props.panel.checkpoint())) return
   dialogOpen = true
   const dialog = ++dialogVersion
   const authorization = ++authVersion
@@ -100,7 +103,7 @@ const showUploadModal = async () => {
   uploadLoading.value = false
   dialogLoading.value = true
   shareAuthLoading.value = false
-  if (!uploadForm.config_name) uploadForm.config_name = props.scriptName || ''
+  if (!uploadForm.config_name) uploadForm.config_name = props.panel.scriptName?.value || ''
   // 开启新弹窗前完成上次撤销，避免迟到的撤销把新授权一并取消。
   try {
     const status = await getShareAuthStatus()

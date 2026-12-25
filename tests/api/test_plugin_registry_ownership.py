@@ -109,6 +109,7 @@ async def test_registry_provided_script(monkeypatch, with_plan):
                 if with_plan
                 else "Demo15UserConfig",
                 "planConfigType": "Demo15PlanConfig" if with_plan else None,
+                "planRequiresScript": False,
                 "supportsDesktopSession": not with_plan,
                 "hasAccountField": with_plan,
                 "hasPasswordField": with_plan,

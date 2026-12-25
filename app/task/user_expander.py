@@ -58,7 +58,7 @@ def can_run_task_user(entry: UserConfigType | UserEntry, mode: TaskMode) -> bool
         legacy_info = entry.Info
         if isinstance(legacy_info, AccountNameFields):
             return legacy_info.Status and legacy_info.RemainedDay != 0
-        return entry.info.enabled
+        return entry.can_auto_proxy()
     return entry.Info.Status and entry.Info.RemainedDay != 0
 
 

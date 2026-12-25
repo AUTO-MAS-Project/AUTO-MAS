@@ -31,6 +31,7 @@
 </template>
 
 <script setup lang="ts">
+import type { PluginPanelContext } from '@/host/usePluginUiRuntime'
 import { computed, onBeforeUnmount, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { message } from 'ant-design-vue'
@@ -46,7 +47,7 @@ import {
   isMfwAvailable,
   rootDir,
   type MfwProjectHint,
-} from '../composables/useMfwProjectHint'
+} from '@/composables/useMfwProjectHint'
 
 /**
  * 通用脚本选的根目录是 MaaFramework 项目时提示转 MFW（自带检测与转换，编辑页只需挂上它）。
@@ -54,10 +55,7 @@ import {
  * 这一次的检测有结果、且这一次保存成功才弹出。每次选目录编辑页都先调 `cancel()` 作废还没返回的检测。
  * 打开页面不查，已设过根目录的脚本改目录也不查。
  */
-const props = defineProps<{
-  scriptId: string
-  scriptName: string
-}>()
+const props = defineProps<{ panel: PluginPanelContext }>()
 
 const { t } = useI18n()
 const { locale } = useLocale()
@@ -125,11 +123,11 @@ const convert = async () => {
     // 和引导页导入一样写项目标签；名字沿用这个通用脚本，还是默认名时改用项目名。改不成不影响转换
     const info: Record<string, string> = {}
     if (current.name) info.ProjectLabel = current.name
-    const keepName = props.scriptName && !DEFAULT_GENERAL_NAMES.has(props.scriptName)
-    if (keepName) info.Name = props.scriptName
+    const name = props.panel.scriptName?.value
+    if (name && !DEFAULT_GENERAL_NAMES.has(name)) info.Name = name
     else if (current.name) info.Name = current.name
     if (Object.keys(info).length) await updateScript(created.scriptId, { Info: info })
-    logger.info(`通用脚本 ${props.scriptId} 已转为 MFW 脚本 ${created.scriptId}`)
+    logger.info(`通用脚本 ${props.panel.target.scriptId} 已转为 MFW 脚本 ${created.scriptId}`)
     message.success(t('core.edit.mfwHintConverted'))
     hint.value = null
     if (alive) openEditor('MaaFW', 'setup', { id: created.scriptId })

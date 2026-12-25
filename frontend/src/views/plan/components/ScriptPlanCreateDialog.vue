@@ -28,8 +28,6 @@ import { useI18n } from 'vue-i18n'
 import { AppModal } from '@/components/ui'
 import { useScriptApi } from '@/composables/useScriptApi'
 const { t } = useI18n()
-// 通用脚本计划表仅供 General 使用
-const UNIVERSAL_PLAN_SCRIPT_TYPE = 'General'
 const props = defineProps<{ activePlanId: string; creating?: boolean }>()
 const emit = defineEmits<{ create: [scriptId: string] }>()
 const { getScripts } = useScriptApi()
@@ -38,7 +36,7 @@ const busy = ref(false)
 const selected = ref<string>()
 const options = ref<{ label: string; value: string }[]>([])
 const error = ref('')
-async function show() {
+async function show(scriptType: string) {
   open.value = true
   selected.value = undefined
   busy.value = true
@@ -46,7 +44,7 @@ async function show() {
   try {
     const scripts = await getScripts()
     options.value = scripts
-      .filter(script => script.type === UNIVERSAL_PLAN_SCRIPT_TYPE)
+      .filter(script => script.type === scriptType)
       .map(script => ({ label: script.name, value: script.uid }))
     if (!options.value.length) error.value = t('core.plan.universal.noScripts')
   } catch (reason) {

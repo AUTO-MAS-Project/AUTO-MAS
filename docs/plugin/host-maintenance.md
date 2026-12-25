@@ -1,6 +1,6 @@
 # 插件宿主维护指南
 
-本篇面向主程序维护者，说明宿主后端与宿主前端承接外置插件的关键模块、契约边界和存量内置专项兼容点。
+本篇面向主程序维护者，说明宿主后端与宿主前端承接外置插件的关键模块、契约边界和旧配置兼容点。
 
 插件前端唯一规范见 [frontend-architecture.md](frontend-architecture.md)；与本文冲突时以架构文为准。宿主从注册表读取插件 manifest 的 `bindings` 和包图标，局部面板专项仍可使用 Python 注册的托管和计划类型；宿主通过 `host` 键为 `@auto-mas/host` 注入 `usePanel`。
 
@@ -42,7 +42,7 @@ L2 选择执行器时交接 L3/L4 运行树，负责运行状态、日志与结�
 | --- | --- |
 | 原生挂载运行时（`src/host/`） | `frontend/src/host/installHostRuntime.ts`（注入 `globalThis.__AUTO_MAS_HOST__`，含 `host` 键）、`hostRuntime.ts`（DOM 脚本加载与样式引用计数）、`usePluginUiRuntime.ts`（`PluginPanelContext` 与 `saveConfig` 排队入口）、`panelRuntime.ts`（导出 `usePanel`）、`PluginUiMount.vue`（异常捕获与自动降级） |
 | 宿主共享原语（`@auto-mas/ui`） | `frontend/src/components/ui/index.ts`（`SectionCard`、`PipelineRow`、`AppModal`、`PathPickerField`、`FieldLabelWithHint`、`ScriptHardTimeoutField`、`ScriptRunLimitField`、`ProgramUpdateSettings`、`UpdatePackageMode`、`MirrorCdkStatusHint` 等） |
-| 宿主标准业务块（`@auto-mas/blocks`） | `frontend/src/components/blocks/`（`BasicInfoBlock`、`ConfigSourceBlock`、`GameBindingBlock`、`ScriptHooksBlock`、`NotifyBlock`、`WebhooksBlock`、`DeclarativeGroup`） |
+| 宿主标准业务块（`@auto-mas/blocks`） | `frontend/src/components/blocks/`（`BasicInfoBlock`、`ConfigSourceBlock`、`GameBindingBlock`、`ScriptHooksBlock`、`NotifyBlock`、`WebhooksBlock`、`ScriptTemplateBlock`、`ProjectHintBlock`、`DeclarativeGroup`） |
 | 通用编辑器外壳 | `frontend/src/views/configEditor/{ConfigEditor.vue,useDeclarativeConfigEditor.ts,PluginUserAdd.vue}`（`ConfigBlockList.vue` 为未迁整页的存量面板兼容入口） |
 | 插件中心 | `frontend/src/views/pluginCenter/{PluginsView.vue,PluginSettingsPage.vue,installed/,market/,updates/,settings/,components/}` |
 | 声明式引擎 | `frontend/src/components/declarative/{DeclarativeForm,DeclarativeField,DeclarativeControl,DeclarativeOrderedSelect,DeclarativeTable}.vue`、`declarativeI18n.ts`、`useDeclarativeOptions.ts`、`useDeclarativeActions.ts` |
@@ -50,11 +50,12 @@ L2 选择执行器时交接 L3/L4 运行树，负责运行状态、日志与结�
 | 外置专项元数据 | `frontend/src/composables/usePluginScriptTypes.ts` 读取注册表，`frontend/src/utils/pluginScriptTypes.ts` 使用 `frontend.bindings[].scriptType` / `planType`、`providedScript` 和 `iconPng`（包内 `auto_mas_icon.png`）。Web 面板要求 `panelApi === 2`。 |
 | 计划类型接入 | `frontend/src/utils/planTypeRegistry.ts::{getPlanTypeOption,getAvailablePlanTypes}`、`frontend/src/views/plan/components/PlanEditorBody.vue` |
 
-## 3. 存量内置专项兼容边界
+## 3. 通用脚本与存量配置
 
-以下内置路径仍在生产运行，维护时保持向后兼容，但**不再接受新增专项**：
+通用脚本由 `general_adapter` 注册。托管、账号、计划面板分别绑定到 `General` 的托管与账号入口和 `UniversalPlanConfig` 计划入口。宿主通过插件注册表发现这些入口。插件停用时保留原始配置，旧编辑地址仍转到通用编辑器。
 
-- 后端配置与计划：`app/models/config/__init__.py::{CLASS_BOOK,PLAN_BOOK}`（内置 `General` 专项与 `UniversalPlanConfig` 计划）。
-- 后端任务：`app/task/general/`。
-- 前端编辑页与表格：`frontend/src/views/EditView/{Script,User}/`、`frontend/src/views/plan/tables/`。
-- 问题包诊断目录白名单：`frontend/electron/services/issueReportCore.ts::ADAPTER_DEBUG_SUBDIRS`（目前仍由宿主侧统一维护）。
+- `res/version-plugins.json` 登记包名 `auto-mas-general-adapter`、配置类型 `GeneralConfig` 和 `UniversalPlanConfig` 及版本补装项。`tests/plugin_acceptance/packages.toml` 同步登记真实包。
+- `app/core/config/upgrade.py` 在迁移旧格式前备份原始文档。配置字段转换、运行和计划轮换由插件负责。
+- 需要绑定托管的计划继承 SDK 的 `ScriptPlanEntry`。宿主通过 `providedScript.planRequiresScript` 提示前端选择同类型托管，后端校验所属托管并保护正在使用的计划。
+- 计划面板需要编辑某一天的原生配置时，在 `info.supported_modes` 提供 `ScriptConfig`，调用 `panel.startNativeSession('config', day)`。宿主取回读的所属托管，按 `default` 用户派发，把 `plan_id` 和 `plan_day` 写入该用户的 `params`。插件在下发前校验归属、日期和锁，只在明确保存时更新对应模板。
+- 本机日志预览仍由宿主校验来源和短期凭据，读取与格式判定交给插件。问题包诊断目录白名单由 `frontend/electron/services/issueReportCore.ts` 维护。

@@ -567,7 +567,7 @@ async def test_close_drains_before_reopening():
 
 
 @pytest.mark.asyncio
-async def test_general_migration_preserves_child_session_once(scheduler, monkeypatch):
+async def test_adapter_migration_preserves_child_session_once(scheduler, monkeypatch):
     from uuid import uuid4
 
     from app.core import Config
@@ -631,7 +631,7 @@ async def test_migration_materializes_both_queue_defaults(monkeypatch):
     assert setting.DesktopSession.Targets == []
 
 
-def test_worker_services_before_real_adapter_import(tmp_path):
+def test_worker_services_before_adapter_import(tmp_path):
     import os
     import subprocess
     import sys
@@ -666,11 +666,6 @@ class SamplePlugin(ScriptAdapterPlugin):
         expander_class=SampleExpander,
     )
 
-from app.task.general.adapter import GeneralAdapter
-from app.task.general import AutoProxy
-assert GeneralAdapter().script_type_key == "General"
-assert AutoProxy.History is services.history
-assert AutoProxy.Config is services.config
 assert issubclass(SamplePlugin.decl.script_type, ScriptEntry)
 assert auto_mas_core.Config is services.config is app.core.Config
 assert auto_mas_core.Publisher is services.publisher is app.core.Publisher
@@ -1380,20 +1375,21 @@ async def test_temporary_child_is_per_item_and_never_changes_defaults(
     from app.core import Config, Plugin
     from app.execution_session import temporary
     from app.execution_session.temporary import launch, preview
-    from app.models.config import GeneralConfig, QueueConfig
+    from app.models.config import QueueConfig
     from app.models.task import TaskMode
     from app.task.script_expander import ScriptExpander
+    from tests.support.script_adapter import SampleConfig
     from tests.support.session_admission import mock_session_catalog
 
     mock_session_catalog(monkeypatch)
     manager, _, queues, _ = scheduler
     monkeypatch.setattr("app.core.TaskManager", manager)
-    scripts = ConfigCollection.build([ScriptEntry, GeneralConfig])
+    scripts = ConfigCollection.build([ScriptEntry, SampleConfig])
     monkeypatch.setitem(config_manager._collections, "ScriptConfig", scripts)
     monkeypatch.setattr(Config, "ScriptConfig", scripts)
     await scripts.activate()
     supported = scripts.add(ScriptEntry)
-    general = scripts.add(GeneralConfig)
+    general = scripts.add(SampleConfig)
     await scripts.commit()
     qid = queues.add(QueueConfig)
     await queues.commit()
@@ -1411,7 +1407,7 @@ async def test_temporary_child_is_per_item_and_never_changes_defaults(
         "execution_adapter",
         lambda entry: (
             real_adapter(entry)
-            if isinstance(entry, GeneralConfig)
+            if isinstance(entry, SampleConfig)
             else nullcontext((decl, "test"))
         ),
     )
@@ -2940,58 +2936,6 @@ async def test_worker_spawn_retries_when_task_exits_before_pipe(monkeypatch, tmp
     assert attempts == 2
     assert pipes[0].closed is True
     assert pipes[1].closed is False
-
-
-@pytest.mark.asyncio
-async def test_general_adapter_can_be_loaded_by_child_session(
-    scheduler, tmp_path, monkeypatch
-):
-    from app.config import ConfigCollection, config_manager
-    from app.core import Config, Plugin
-    from app.execution_session.worker_entry import _import_plugin_class
-    from app.models.config.game import GameDeviceEntry, GameEntry
-    from app.plugin.base.script import ExecutionSessionCheckContext
-
-    _, scripts, _, sid = scheduler
-    script = scripts[sid]
-    (tmp_path / "run.exe").touch()
-    script.Script.ScriptPath = tmp_path / "run.exe"
-    script.Script.ConfigPath = tmp_path / "config"
-    script.Script.LogPath = tmp_path / "run.log"
-    await script.commit()
-    with Plugin.execution_adapter(script) as (decl, module):
-        adapter = _import_plugin_class(module)
-        assert adapter().decl is decl
-        assert adapter.script_type_key == "General"
-        ctx = ExecutionSessionCheckContext(
-            session=ExecutionSessionSpec.resolve("child_session")
-        )
-        assert await decl.execution_session_reason(script, ctx) is None
-        script.Game.Enabled = True
-        for kind in ("URL", "Emulator", "Client"):
-            script.Game.Type = kind
-            await script.commit()
-            assert (
-                await decl.execution_session_reason(script, ctx) == "unsupported_config"
-            )
-
-        games = ConfigCollection.build([GameEntry])
-        await games.activate()
-        client = games.add(GameEntry, payload={"info": {"type": "client"}})
-        emulator = games.add(GameEntry)
-        await games.commit()
-        monkeypatch.setitem(config_manager._collections, "games", games)
-        monkeypatch.setattr(Config, "GameConfig", games)
-        for target, owner, reason in (
-            (client, script, None),
-            (emulator, next(iter(script.users.values())), "unsupported_config"),
-        ):
-            device = games[target].devices.add(GameDeviceEntry)
-            await games[target].devices.commit()
-            owner.game.game_id = target
-            owner.game.device_id = device
-            await owner.commit()
-            assert await decl.execution_session_reason(script, ctx) == reason
 
 
 @pytest.mark.asyncio

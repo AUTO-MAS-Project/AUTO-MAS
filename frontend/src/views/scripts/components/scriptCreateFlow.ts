@@ -52,9 +52,9 @@ export type ScriptCreateRequest =
   | { kind: 'general-template'; template: ShareTemplateItem }
 
 // 尚未插件化的类型继续沿用宿主资料；已登记插件的卡片完全取注册表。
-const builtinOptions = (
-  Object.entries(SCRIPT_METADATA) as Array<[string, Omit<ScriptMetadata, 'routeTitles'>]>
-).sort(([, left], [, right]) => (left.createOrder ?? Infinity) - (right.createOrder ?? Infinity))
+const builtinOptions = (Object.entries(SCRIPT_METADATA) as Array<[string, ScriptMetadata]>).sort(
+  ([, left], [, right]) => (left.createOrder ?? Infinity) - (right.createOrder ?? Infinity)
+)
 
 export function getScriptTypeOptions(
   enabled: readonly string[],
@@ -92,7 +92,7 @@ export function getScriptTypeOptions(
       title: displayName,
       description,
       keywords: keywords ?? [scriptKey],
-      group: 'specialized',
+      group: scriptKey === 'General' || isMfwFamily(scriptKey) ? 'general' : 'specialized',
       icon: iconSrc ?? SCRIPT_METADATA.General.logo,
     })
   }

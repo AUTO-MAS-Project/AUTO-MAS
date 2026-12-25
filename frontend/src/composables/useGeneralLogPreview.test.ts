@@ -3,7 +3,6 @@ import { expect, it, vi } from 'vite-plus/test'
 import { defineComponent, h, reactive, ref } from 'vue'
 import { testView } from '../../tests/vueRenderer'
 import { provideLogPreview, useGeneralLogPreview } from './useGeneralLogPreview'
-import { useLogPatternDebug } from '@/views/EditView/Script/composables/useLogPatternDebug'
 
 const read = vi.hoisted(() => vi.fn())
 vi.mock('@/api', () => ({
@@ -26,12 +25,16 @@ function editor(barrier: () => Promise<void> = async () => {}) {
   const rows = ref<string[]>([])
   let preview!: ReturnType<typeof provideLogPreview>
   let selector!: ReturnType<typeof useGeneralLogPreview>
-  let debug!: ReturnType<typeof useLogPatternDebug>
+  const input = ref('')
+  let debug!: { input: typeof input; loadLog: () => Promise<void> }
   const child = defineComponent(() => {
     selector = useGeneralLogPreview('head', value => {
       rows.value = value
     })
-    debug = useLogPatternDebug()
+    const tail = useGeneralLogPreview('tail', lines => {
+      input.value = lines.join('\n')
+    })
+    debug = { input, loadLog: () => tail.load(500) }
     return () => null
   })
   const view = testView(

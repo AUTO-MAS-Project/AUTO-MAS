@@ -11,12 +11,11 @@ from app.core import Config
 from app.core.background_tasks import BackgroundTaskRegistry
 from app.core.task_manager import _TaskManager
 from app.models.config import (
-    GeneralConfig,
-    GeneralUserConfig,
     QueueConfig,
     ScriptConfigType,
 )
 from app.task.user_expander import UserExpander
+from tests.support.script_adapter import SampleConfig, SampleUserConfig
 
 
 async def create_runtime_tree(*, script_id="script", user_id="user"):
@@ -56,15 +55,41 @@ class Builtin(UserExpander):
 
 @pytest_asyncio.fixture
 async def scheduler(monkeypatch):
-    scripts = ConfigCollection[ScriptConfigType].build([GeneralConfig])
+    from app.core import Plugin
+    from app.models.config import PluginRecord, PluginRegistryCollection
+    from app.plugin.base.script import ScriptAdapterPlugin, ScriptTypeDecl
+    from app.plugin.calls import CallGate
+    from app.plugin.types import PluginState
+
+    class SampleAdapter(ScriptAdapterPlugin):
+        script_type_key = "Sample"
+        decl = ScriptTypeDecl(
+            script_type=SampleConfig, user_type=SampleUserConfig, expander_class=Builtin
+        )
+
+    registry = PluginRegistryCollection.build()
+    await registry.activate()
+    uid = registry.add(
+        PluginRecord,
+        payload={
+            "info": {"plugin_name": "sample_adapter", "state": PluginState.ENABLED}
+        },
+    )
+    await registry.commit()
+    record = registry[uid]
+    monkeypatch.setattr(Config, "plugin_registry", registry)
+    record._plugin_cls = SampleAdapter
+    monkeypatch.setattr(Plugin, "script_types", {record.uid: SampleAdapter.decl})
+    monkeypatch.setattr(Plugin, "_calls", {record.uid: CallGate()})
+    scripts = ConfigCollection[ScriptConfigType].build([SampleConfig])
     queues = ConfigCollection[QueueConfig].build([QueueConfig])
     await scripts.activate()
     await queues.activate()
-    sid = scripts.add(GeneralConfig, payload={"Info": {"Name": "script"}})
+    sid = scripts.add(SampleConfig, payload={"Info": {"Name": "script"}})
     await scripts.commit()
     for name in ("first", "second"):
         scripts[sid].users.add(
-            GeneralUserConfig,
+            SampleUserConfig,
             payload={"Info": {"Name": name, "Status": True, "RemainedDay": -1}},
         )
     await scripts[sid].users.commit()

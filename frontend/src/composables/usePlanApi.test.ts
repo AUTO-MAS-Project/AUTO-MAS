@@ -1,6 +1,4 @@
 import { Service } from '@/api'
-import { indexPluginScriptTypes } from '@/utils/pluginScriptTypes'
-import { PLAN_CONFIG_TYPES, getPlanTypeOption } from '@/utils/planTypeRegistry'
 import { message } from 'ant-design-vue'
 import { afterEach, expect, it, vi } from 'vite-plus/test'
 import { usePlanApi } from './usePlanApi'
@@ -24,8 +22,18 @@ it('拒绝 HTTP 成功的计划写入失败，且不播放成功音效', async (
   vi.spyOn(Service, 'reorderPlanApiPlanOrderPost').mockResolvedValue(failure)
 
   const api = usePlanApi()
-  const plan = getPlanTypeOption(PLAN_CONFIG_TYPES.UNIVERSAL, indexPluginScriptTypes())!
-  await expect(api.createPlan(plan)).rejects.toMatchObject({ code: 500, message: failure.message })
+  const plan = {
+    configType: 'UniversalPlanConfig',
+    createType: 'UniversalPlanConfig',
+    ownerType: 'General',
+    defaultName: '通用',
+    selectorTag: '通用',
+    displayName: '通用',
+  }
+  await expect(api.createPlan(plan, { scriptId: 's' })).rejects.toMatchObject({
+    code: 500,
+    message: failure.message,
+  })
   await expect(api.deletePlan('plan')).rejects.toMatchObject({
     code: 500,
     message: failure.message,

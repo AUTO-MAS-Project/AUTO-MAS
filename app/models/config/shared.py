@@ -35,14 +35,11 @@ from app.config.types import FilePath, WindowsNameString
 if TYPE_CHECKING:
     from .script import (
         BAAHUserConfig,
-        GeneralUserConfig,
         MaaEndUserConfig,
         OkNteUserConfig,
     )
 
-    type _TaggedUserConfig = (
-        BAAHUserConfig | GeneralUserConfig | MaaEndUserConfig | OkNteUserConfig
-    )
+    type _TaggedUserConfig = BAAHUserConfig | MaaEndUserConfig | OkNteUserConfig
 from app.utils import (
     MAAEND_AUTO_ESSENCE_MENUS,
     MAAEND_SANITY_TASK_DEFAULTS,

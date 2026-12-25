@@ -81,6 +81,7 @@ from app.core.plugin.solver_input import (
     build_online_solver_input as build_online_solver_input_snapshot,
 )
 from app.models.config import PluginMeta, PluginRecord
+from app.models.config.plan import ScriptPlanEntry
 from app.models.schema import (
     ComboBoxItem,
     ComboBoxOut,
@@ -165,6 +166,9 @@ class PluginProvidedScriptType(BaseModel):
     scriptConfigType: str
     userConfigType: str
     planConfigType: str | None = None
+    planRequiresScript: bool = Field(
+        default=False, description="创建计划时必须选择所属托管"
+    )
     activityGame: str | None = Field(
         default=None, description="专项声明的游戏标识，供首页活动与卫星展示使用"
     )
@@ -336,6 +340,8 @@ def _provided_script(record: PluginRecord) -> PluginProvidedScriptType | None:
         scriptConfigType=decl.script_type.__name__,
         userConfigType=decl.user_type.__name__,
         planConfigType=decl.plan_type.__name__ if decl.plan_type else None,
+        planRequiresScript=decl.plan_type is not None
+        and issubclass(decl.plan_type, ScriptPlanEntry),
         supportsDesktopSession=TaskMode.AUTO_PROXY in decl.supported_modes
         and decl.execution_session_check is not None,
         hasAccountField="id" in info_fields,

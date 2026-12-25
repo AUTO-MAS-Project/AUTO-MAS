@@ -550,6 +550,7 @@ describe('PluginUiMount 原生 Vue 挂载', () => {
           hints: [
             { field: 'name', editable: true },
             { field: 'id', editable: true },
+            { field: 'notes', editable: true, component: 'textarea' },
           ],
         },
       ],
@@ -557,6 +558,7 @@ describe('PluginUiMount 原生 Vue 挂载', () => {
         info: {
           name: 'Test Account',
           id: 'old-id',
+          notes: 'Previous note',
           status_badges: [{ text: 'Ready', color: 'green' }],
         },
       },
@@ -586,12 +588,22 @@ describe('PluginUiMount 原生 Vue 挂载', () => {
       await vi.waitFor(() =>
         expect(save).toHaveBeenCalledWith([{ group: 'info', field: 'id', value: 'new-id' }], true)
       )
+      // 账号 ID 的保存回读在清空备注之后、失焦之前到达，不能把旧备注写回输入框。
+      const notes = view.find('textarea')
+      if (!notes) throw new Error('Expected editable notes')
+      await fire(notes, 'onUpdate:value', '')
       editor.value = {
         ...editor.value,
-        values: { info: { ...editor.value.values.info, status_badges: [] } },
+        values: { info: { ...editor.value.values.info, id: 'new-id', status_badges: [] } },
       }
       await nextTick()
       expect(view.find('tag', '-')?.props.color).toBe('default')
+
+      expect(notes.props.value).toBe('')
+      await fire(notes, 'onBlur')
+      await vi.waitFor(() =>
+        expect(save).toHaveBeenCalledWith([{ group: 'info', field: 'notes', value: '' }], true)
+      )
 
       save.mockResolvedValueOnce({ ok: false, code: '422', message: '账号 ID 无效' })
       await fire(input, 'onUpdate:value', 'invalid-id')

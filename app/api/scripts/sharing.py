@@ -28,11 +28,11 @@ from pydantic import (
     Field,
 )
 
+from app.core import Plugin
 from app.models.schema import (
     OutBase,
 )
 from app.services import ConfigCenterError
-from app.task.general.sharing import general_share_service
 from app.utils import get_logger
 
 
@@ -83,7 +83,7 @@ logger = get_logger("托管管理 API")
 async def import_script_from_web(script: ScriptTemplateImportIn = Body(...)) -> OutBase:
 
     try:
-        await general_share_service.import_script_from_share(
+        await Plugin.services.require("general.template.v1.import")(
             script.scriptId, config_key=script.configKey, version_no=script.versionNo
         )
     except ConfigCenterError as e:
@@ -110,7 +110,7 @@ async def inspect_script_share(
 ) -> ShareInspectOut:
 
     try:
-        _, risks = general_share_service.build_share_config(
+        risks = await Plugin.services.require("general.template.v1.inspect")(
             script.scriptId, config_name=script.config_name
         )
     except Exception as e:
@@ -130,7 +130,7 @@ async def inspect_script_share(
 async def upload_script_to_web(script: ScriptUploadIn = Body(...)) -> OutBase:
 
     try:
-        await general_share_service.upload_script_to_share(
+        await Plugin.services.require("general.template.v1.upload")(
             script.scriptId,
             config_name=script.config_name,
             description=script.description,

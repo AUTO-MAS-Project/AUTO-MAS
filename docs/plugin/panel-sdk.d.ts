@@ -16,6 +16,30 @@ declare module '@auto-mas/host' {
   export type PluginPanelConfig = Record<string, PluginPanelFields>
   export type PluginPanelSeverity = 'info' | 'success' | 'warning' | 'error'
 
+  /** 脚本编辑辅助能力。仅在本机连接可预览已保存到当前托管的日志。 */
+  export const isRemoteWeb: boolean
+  export function executableFilters(t: (key: string) => string, extensions: string[]): Array<{name: string; extensions: string[]}>
+  export function scriptAppDataPath(): Promise<string>
+  export function checkLocalLogFile(path: string): Promise<boolean | null>
+  export function openPlans(planId?: string): Promise<void>
+  export function provideScriptLogPreview(
+    panel: PluginPanelContext,
+    source: () => { path?: string | null; root?: string | null; format?: string | null }
+  ): {
+    trackPathSave: (save: Promise<boolean>, fields?: 'root' | 'log' | 'both') => Promise<boolean>
+    applyNormalizedPath: (write: () => void) => void
+  }
+  export function useScriptLogPreview(mode: 'head' | 'tail', apply: (rows: string[]) => void): {
+    loading: import('vue').Ref<boolean>
+    load: (lines: number) => Promise<void>
+  }
+  export function debugLogPattern(pattern: object, logText: string): Promise<{
+    code?: number
+    message?: string
+    configError?: string | null
+    results?: Array<{ idx: number; hit: boolean; extracted?: string; line?: string; error?: string | null }>
+  }>
+
   export interface PluginPanelChange {
     group: string
     field: string
@@ -207,7 +231,8 @@ declare module '@auto-mas/host' {
     /** 使用系统默认应用打开 HTTP(S) 或邮件链接。 */
     openExternal: (url: string) => void
     openScriptSettings?: () => void
-    startNativeSession?: (operation?: 'config' | 'view') => Promise<void>
+    /** 绑定托管的计划面板传入 config 和日期键，宿主填入所属托管及计划 ID。 */
+    startNativeSession?: (operation?: 'config' | 'view', day?: string) => Promise<void>
     /** 定位配置页末尾的恢复分组；插件子页沿用恢复弹窗。 */
     openRestoreModal?: () => void
     /** 仅订阅当前启用实例的同名事件。指定了目标的消息只投递给对应配置。 */
@@ -641,6 +666,8 @@ declare module '@auto-mas/blocks' {
   export const DeclarativeGroup: DefineSetupFnComponent<PanelProps & { groups: string[] }>
   export const GameBindingBlock: DefineSetupFnComponent<PanelProps>
   export const NotifyBlock: DefineSetupFnComponent<PanelProps>
+  export const ScriptTemplateBlock: DefineSetupFnComponent<PanelProps>
+  export const ProjectHintBlock: DefineSetupFnComponent<PanelProps>
   export const ScriptHooksBlock: DefineSetupFnComponent<PanelProps>
   export const WebhooksBlock: DefineSetupFnComponent<PanelProps>
 }

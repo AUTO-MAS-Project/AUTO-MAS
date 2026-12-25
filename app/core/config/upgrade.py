@@ -172,15 +172,13 @@ async def upgrade_data(
         await asyncio.to_thread(
             preserve_pre_upgrade, config.config_path, database_path=config.database_path
         )
-    # General 随宿主升级，已有 v2.4 档案也可能仍用 UserData。
-    await asyncio.to_thread(
-        backup_legacy_adapter_users,
+    # 统一执行链路已写过 v2.5 的托管也可能仍由内置 General 保存。按原字段
+    # 识别首次接手，不把常规启动变成对已卸载、缺包或停用插件的自动重装。
+    legacy_general = await asyncio.to_thread(
+        backup_legacy_general_documents,
         config.config_path,
-        "general",
-        "GeneralConfig",
-        legacy_only=True,
+        prefer_json=version.startswith("v1."),
     )
-    # 插件化升级一次性补齐存量配置所需实现，正常启动不自动补装。
     required = (
         required_adapter_plugins(config.config_path) if needs_plugin_upgrade else {}
     )
@@ -256,6 +254,11 @@ async def upgrade_data(
                 await prepare_runtime()
             if version in {"v2.1", "v2.2"}:
                 required.update(_legacy_community_plugins(config))
+            if (
+                legacy_general
+                and config.plugin_registry.by_name(GENERAL_ADAPTER_NAME) is None
+            ):
+                required[GENERAL_ADAPTER_NAME] = GENERAL_PACKAGE
             await install_adapter_plugins(required)
             if (
                 "hypergryph_launcher" in required
@@ -1733,6 +1736,8 @@ def upgrade_json_configs(
 
 # ── 内置专项插件化升级 ──
 
+GENERAL_ADAPTER_NAME = "general_adapter"
+GENERAL_PACKAGE = "auto-mas-general-adapter"
 MAAEND_ADAPTER_NAME = "maaend_adapter"
 OKNTE_ADAPTER_NAME = "oknte_adapter"
 
@@ -1818,6 +1823,8 @@ def required_adapter_plugins(config_path: Path) -> dict[str, str]:
         config_path.glob("MaaPlanConfig/*/config.json")
     ):
         required["maa_adapter"] = "auto-mas-maa-adapter"
+    if any(config_path.glob("GeneralConfig/*/config.json")):
+        required[GENERAL_ADAPTER_NAME] = GENERAL_PACKAGE
     if any(config_path.glob("WhimboxConfig/*/config.json")):
         required["whimbox_adapter"] = "auto-mas-whimbox-adapter"
     if any(config_path.glob("BetterGIConfig/*/config.json")):
@@ -1938,7 +1945,7 @@ async def install_adapter_plugin(name: str, package: str) -> None:
     )
     from app.models.config import PluginMeta
 
-    if name in {MAAEND_ADAPTER_NAME, OKNTE_ADAPTER_NAME}:
+    if name in {GENERAL_ADAPTER_NAME, MAAEND_ADAPTER_NAME, OKNTE_ADAPTER_NAME}:
         from app.plugin.runtime import discover
 
         # 开发目录里的专项插件可能还没进旧注册表，先发现本地插件，再决定是否下载。
@@ -2158,6 +2165,62 @@ def backup_legacy_maafw_documents(config_path: Path) -> None:
 def backup_legacy_zzzod_users(config_path: Path) -> None:
     """在插件接手旧结构前保留索引原件，供回退旧版宿主时还原。"""
     backup_legacy_adapter_users(config_path, "zzzod", "ZzzOdConfig", legacy_only=True)
+
+
+def backup_legacy_general_documents(
+    config_path: Path, *, prefer_json: bool = False
+) -> bool:
+    """识别内置版最后写入的托管或计划。先备份原件，重试不覆盖首次副本。"""
+
+    def has_legacy_entry(yaml: str, old: str, kind: str) -> bool:
+        # v1 的完整 JSON 可能被重新导入。已迁移的宿主以当前 YAML 为准，
+        # 不让残留的旧 JSON 或仅用于分身迁移的 Run 字段触发重复安装。
+        candidates = (old, yaml) if prefer_json else (yaml, old)
+        path = next(
+            (
+                config_path / name
+                for name in candidates
+                if (config_path / name).is_file()
+            ),
+            None,
+        )
+        if path is None or is_blank_file(path):
+            return False
+        document = _utils_io.read_dict_file(path)
+        entries = document.get("data", document)
+        order = document.get("order", document.get("instances", []))
+        if not isinstance(order, list) or not isinstance(entries, dict):
+            raise ValueError(f"{path.name} 集合索引或数据无效")
+        for item in order:
+            if not isinstance(item, dict) or item.get("type") != kind:
+                continue
+            body = entries.get(item.get("uid"))
+            if not isinstance(body, dict):
+                raise ValueError(f"{path.name} 中的 {kind} 成员缺失或无效")
+            if any(key in body for key in ("Info", "Script", "Game", "UserData")) or (
+                "Run" in body and "run" not in body
+            ):
+                return True
+        return False
+
+    if not (
+        has_legacy_entry("scripts.yaml", "ScriptConfig.json", "GeneralConfig")
+        or has_legacy_entry("plans.yaml", "PlanConfig.json", "UniversalPlanConfig")
+    ):
+        return False
+    for name in (
+        "scripts.yaml",
+        "ScriptConfig.json",
+        "plans.yaml",
+        "PlanConfig.json",
+        "queues.yaml",
+        "QueueConfig.json",
+    ):
+        path = config_path / name
+        backup = config_path / "legacy-general-plugin" / name
+        if path.is_file() and not backup.exists():
+            _utils_io.atomic_write(backup, path.read_bytes())
+    return True
 
 
 def backup_legacy_maaend_documents(config_path: Path) -> None:

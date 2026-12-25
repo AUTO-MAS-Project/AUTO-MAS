@@ -28,11 +28,11 @@ test.describe('@script-navigation', () => {
       const editors = [
         {
           edit: card.getByRole('button', { name: /Edit managed script$/ }),
-          header: '.script-edit-header',
+          header: '.config-editor-header',
         },
         {
           edit: card.locator('.user-item').getByRole('button', { name: /Edit$/ }),
-          header: '.user-edit-header',
+          header: '.config-editor-header',
         },
       ] as const
       for (const [{ edit, header }, failFirst] of [
@@ -44,7 +44,7 @@ test.describe('@script-navigation', () => {
         const before = await scroller.evaluate(element => element.scrollTop)
         expect(before).toBeGreaterThan(0)
         await edit.click()
-        await expect(page).toHaveURL(/\/edit\/general$/)
+        await expect(page).toHaveURL(/\/edit\/plugin\/General$/)
         await expect.poll(() => scroller.evaluate(element => element.scrollTop)).toBe(0)
         if (failFirst) {
           await page.route(
@@ -107,7 +107,7 @@ test.describe('@script-navigation', () => {
       expect(created.code).toBe(200)
       scriptId = created.scriptId
       expect(scriptId).toBeTruthy()
-      await expect(page).toHaveURL(new RegExp(`#/scripts/${scriptId}/edit/general$`))
+      await expect(page).toHaveURL(new RegExp(`#/scripts/${scriptId}/edit/plugin/General$`))
       const scriptNameInput = page.getByPlaceholder('Enter a managed script name', { exact: true })
       await expect(scriptNameInput).toBeEnabled()
       await scriptNameInput.fill(scriptName)
@@ -115,7 +115,7 @@ test.describe('@script-navigation', () => {
       await scriptNameInput.blur()
       expect((await (await renaming).json()).code).toBe(200)
 
-      await page.locator('.script-edit-header').getByRole('button', { name: /Back$/ }).click()
+      await page.locator('.config-editor-header').getByRole('button', { name: /Back$/ }).click()
       await expect(page).toHaveURL(/#\/scripts$/)
       const card = page.locator('.script-card').filter({
         has: page.getByRole('heading', { name: scriptName, exact: true }),
@@ -134,27 +134,27 @@ test.describe('@script-navigation', () => {
       await expect(card.locator('.user-item')).toHaveCount(1)
       await app.evidence('script-automatic-first-account')
       await card.getByRole('button', { name: /Edit managed script$/ }).click()
-      await expect(page).toHaveURL(new RegExp(`#/scripts/${scriptId}/edit/general$`))
+      await expect(page).toHaveURL(new RegExp(`#/scripts/${scriptId}/edit/plugin/General$`))
       await expect(scriptNameInput).toHaveValue(scriptName)
-      await page.locator('.script-edit-header').getByRole('button', { name: /Back$/ }).click()
+      await page.locator('.config-editor-header').getByRole('button', { name: /Back$/ }).click()
       await expect(page).toHaveURL(/#\/scripts$/)
 
       const addingAccount = responseFor('/api/scripts/user/add')
       await card.getByRole('button', { name: /Add an account$/ }).click()
-      await expect(page).toHaveURL(new RegExp(`#/scripts/${scriptId}/users/add/general$`))
+      await expect(page).toHaveURL(new RegExp(`#/scripts/${scriptId}/users/add/plugin/General$`))
       const account = await (await addingAccount).json()
       expect(account.code).toBe(200)
-      expect(account.data.Info.Base).toBe('native')
+      expect(account.data.info.mode).toBe('native')
       const userId: string = account.userId
       expect(userId).toBeTruthy()
-      const accountNameInput = page.getByPlaceholder('Enter the account name', { exact: true })
+      const accountNameInput = page.getByRole('textbox', { name: 'Account name', exact: true })
       await expect(accountNameInput).toBeEnabled()
       await accountNameInput.fill(accountName)
       const namingAccount = responseFor('/api/scripts/user/update')
       await accountNameInput.blur()
       expect((await (await namingAccount).json()).code).toBe(200)
 
-      await page.locator('.user-edit-header').getByRole('button', { name: /Back$/ }).click()
+      await page.locator('.config-editor-header').getByRole('button', { name: /Back$/ }).click()
       await expect(page).toHaveURL(/#\/scripts$/)
       const row = card.locator('.user-item').filter({
         has: page.getByText(accountName, { exact: true }),
@@ -162,10 +162,10 @@ test.describe('@script-navigation', () => {
       await expect(row).toBeVisible()
       await row.getByRole('button', { name: /Edit$/ }).click()
       await expect(page).toHaveURL(
-        new RegExp(`#/scripts/${scriptId}/users/${userId}/edit/general$`)
+        new RegExp(`#/scripts/${scriptId}/users/${userId}/edit/plugin/General$`)
       )
       await expect(accountNameInput).toHaveValue(accountName)
-      const notes = page.getByPlaceholder('Enter a note', { exact: true })
+      const notes = page.getByRole('textbox', { name: 'Notes', exact: true })
       await notes.fill(note)
       const savingNote = responseFor('/api/scripts/user/update')
       await notes.blur()
@@ -174,17 +174,17 @@ test.describe('@script-navigation', () => {
       await expect(accountNameInput).toHaveValue(accountName)
       await expect(notes).toHaveValue(note)
       await app.evidence('script-account-navigation')
-      const scriptLink = page.locator('.user-edit-header').getByRole('link', { name: scriptName })
+      const scriptLink = page.getByRole('link', { name: scriptName })
       await scriptLink.click()
-      await expect(page).toHaveURL(new RegExp(`#/scripts/${scriptId}/edit/general$`))
-      const scriptHeader = page.locator('.script-edit-header')
+      await expect(page).toHaveURL(new RegExp(`#/scripts/${scriptId}/edit/plugin/General$`))
+      const scriptHeader = page.locator('.config-editor-header')
       await scriptHeader.getByRole('button', { name: /Back$/ }).click()
       await expect(page).toHaveURL(
-        new RegExp(`#/scripts/${scriptId}/users/${userId}/edit/general$`)
+        new RegExp(`#/scripts/${scriptId}/users/${userId}/edit/plugin/General$`)
       )
       await scriptLink.click()
-      await expect(page).toHaveURL(new RegExp(`#/scripts/${scriptId}/edit/general$`))
-      await scriptHeader.locator('.breadcrumb-link').click()
+      await expect(page).toHaveURL(new RegExp(`#/scripts/${scriptId}/edit/plugin/General$`))
+      await page.getByRole('menuitem', { name: /Managed scripts$/ }).click()
       await expect(page).toHaveURL(/#\/scripts$/)
     } finally {
       if (scriptId) {

@@ -2120,21 +2120,8 @@ class _PluginManager:
             return frontend
         return None
 
-    @staticmethod
-    def _builtin_adapter(config):
-        # 内置适配器随宿主发布，没有可卸载的插件记录和调用门。
-        from app.models.config import GeneralConfig
-
-        if type(config) is GeneralConfig:
-            from app.task.general.adapter import GeneralAdapter
-
-            return GeneralAdapter
-        return None
-
     def script_decl(self, config):
         """从当前插件类型目录查找配置的专项声明，不向宿主暴露具体插件模块。"""
-        if builtin := self._builtin_adapter(config):
-            return builtin.decl
         return next(
             (
                 decl
@@ -2147,9 +2134,6 @@ class _PluginManager:
     @contextlib.contextmanager
     def execution_adapter(self, config):
         """只允许已启用的托管适配器进入子执行器，保持插件调用门至收尾结束。"""
-        if builtin := self._builtin_adapter(config):
-            yield builtin.decl, f"{builtin.__module__}:{builtin.__name__}"
-            return
         for record in self.list_plugins():
             registration = self.registered_script(record)
             if registration is None or registration[1].script_type is not type(config):
@@ -2188,9 +2172,7 @@ class _PluginManager:
         return classes
 
     def active_script(self, config):
-        """内置适配器没有卸载生命周期，外置适配器必须处于启用状态。"""
-        if builtin := self._builtin_adapter(config):
-            return builtin.decl, None
+        """仅返回当前处于启用状态的专项声明与插件记录。"""
         for record in self.list_plugins():
             decl = self.script_types.get(record.uid)
             if (
@@ -2277,9 +2259,6 @@ class _PluginManager:
     @contextlib.contextmanager
     def use_script_restore_pools(self, config):
         """在插件调用门内使用该托管的备份池，包含读写与字段回填。"""
-        if builtin := self._builtin_adapter(config):
-            yield builtin.decl.restore_pools
-            return
         decl, gate = self._script_decl_gate(config)
         if decl is None or gate is None:
             raise PluginBusyError("托管所属插件当前不可用")
@@ -2287,7 +2266,7 @@ class _PluginManager:
             yield decl.restore_pools
 
     def resolve_script_expander(self, script, config, *, device=None):
-        """托管锁内按内置或已启用的插件声明分派。"""
+        """托管锁内按已启用的插件声明分派。"""
         decl, _ = self.active_script(config)
         if decl is None:
             raise PluginPrecheckError("托管所属插件当前不可用")

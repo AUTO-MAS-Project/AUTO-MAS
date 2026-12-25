@@ -150,6 +150,10 @@ class UserEntry(GameBindingOwner):
     def _legacy_task_json_result(self, model: type[ConfigGroup]) -> bool:
         return _unmigrated_task_json_result(self, UserEntry, model)
 
+    def can_auto_proxy(self) -> bool:
+        """自动代理准入。尚未取得设备时的队列收尾与实际执行共用此判断。"""
+        return self.info.enabled
+
     @virtual_field("info.supported_modes")
     def _supported_modes(self) -> list[str]:
         """账号沿用所属托管的专项能力。"""

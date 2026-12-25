@@ -96,7 +96,7 @@ export interface PluginUiEditor {
   openPage?: (pageId: string, query?: Record<string, string>) => void
   back?: () => void
   openScriptSettings?: () => void
-  startNativeSession?: (operation?: ConfigOperation) => Promise<void> | void
+  startNativeSession?: (operation?: ConfigOperation, day?: string) => Promise<void> | void
   openRestoreModal?: () => void
 }
 
@@ -158,7 +158,7 @@ export interface PluginPanelContext {
   back: () => void
   openExternal: (url: string) => void
   openScriptSettings: () => void
-  startNativeSession: (operation?: ConfigOperation) => Promise<void>
+  startNativeSession: (operation?: ConfigOperation, day?: string) => Promise<void>
   openRestoreModal: () => void
   /** 仅订阅当前启用实例的同名事件。指定了目标的消息只投递给对应配置。 */
   onEvent<T extends object>(event: string, listener: (payload: T) => void): () => void
@@ -752,8 +752,9 @@ export function usePluginUiRuntime(
       openScriptSettings() {
         editor().openScriptSettings?.()
       },
-      async startNativeSession(operation: ConfigOperation = 'config') {
-        await editor().startNativeSession?.(operation)
+      async startNativeSession(operation: ConfigOperation = 'config', day?: string) {
+        if (!writable()) throw new Error('read_only')
+        await editor().startNativeSession?.(operation, day)
       },
       openRestoreModal() {
         editor().openRestoreModal?.()

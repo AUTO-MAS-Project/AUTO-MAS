@@ -12,6 +12,7 @@ import pytest
 from app.core.config.upgrade import (
     backup_legacy_adapter_users,
     backup_legacy_baah,
+    backup_legacy_general_documents,
     backup_legacy_maafw_documents,
     backup_legacy_zzzod_users,
     legacy_tool_settings,
@@ -156,6 +157,8 @@ def test_account_webhook_upgrade_only_removes_empty_shadow(tmp_path, kind):
 @pytest.mark.parametrize(
     ("config_type", "name", "package"),
     [
+        ("GeneralConfig", "general_adapter", "auto-mas-general-adapter"),
+        ("UniversalPlanConfig", "general_adapter", "auto-mas-general-adapter"),
         ("WhimboxConfig", "whimbox_adapter", "auto-mas-whimbox-adapter"),
         ("BetterGIConfig", "bettergi_adapter", "auto-mas-bettergi-adapter"),
         ("SrcConfig", "src_adapter", "auto-mas-src-adapter"),
@@ -187,6 +190,70 @@ def test_upgrade_detects_only_collection_types(tmp_path, config_type, name, pack
         assert required_host_libraries(tmp_path) == []
     config_io.write_file(path, {"order": [], "notes": config_type})
     assert required_adapter_plugins(tmp_path) == {}
+
+
+def test_general_directory_upgrade_needs_adapter_before_creating_entries(tmp_path):
+    """旧分目录还没有集合索引，转换时就要有插件类型。"""
+    script = tmp_path / "GeneralConfig" / "demo" / "config.json"
+    script.parent.mkdir(parents=True)
+    script.write_text("{}", encoding="utf-8")
+    assert required_adapter_plugins(tmp_path) == {
+        "general_adapter": "auto-mas-general-adapter"
+    }
+
+
+@pytest.mark.parametrize(
+    ("stem", "kind"),
+    [
+        ("scripts", "GeneralConfig"),
+        ("plans", "UniversalPlanConfig"),
+    ],
+)
+def test_general_backup_follows_current_documents_and_preserves_first_original(
+    tmp_path, stem, kind
+):
+    uid = str(uuid4())
+    index = [{"uid": uid, "type": kind}]
+    active = tmp_path / f"{stem}.yaml"
+    old = tmp_path / ("ScriptConfig.json" if stem == "scripts" else "PlanConfig.json")
+    # 已经写入新版配置，旧 JSON 副本和兼容分身字段都不应触发再次安装。
+    config_io.write_file(old, {"instances": index, uid: {"Info": {"Name": "旧存档"}}})
+    current = {"info": {"name": "已接手"}}
+    if stem == "scripts":
+        current.update(
+            {"Run": {"ExecutionSession": "main"}, "run": {"proxy_times_limit": 0}}
+        )
+    config_io.write_file(active, {"order": index, "data": {uid: current}})
+    assert not backup_legacy_general_documents(tmp_path)
+    assert not (tmp_path / "legacy-general-plugin").exists()
+    original = {
+        "order": index,
+        "data": {uid: {"Info": {"Name": "首次升级"}, "info": {}}},
+    }
+    config_io.write_file(active, original)
+    raw = active.read_bytes()
+    assert backup_legacy_general_documents(tmp_path)
+    config_io.write_file(
+        active, {"order": index, "data": {uid: {"Info": {"Name": "失败后重试"}}}}
+    )
+    assert backup_legacy_general_documents(tmp_path)
+    assert (tmp_path / "legacy-general-plugin" / active.name).read_bytes() == raw
+
+
+def test_general_legacy_json_backup_needs_no_yaml(tmp_path):
+    uid = str(uuid4())
+    path = tmp_path / "ScriptConfig.json"
+    config_io.write_file(
+        path,
+        {
+            "instances": [{"uid": uid, "type": "GeneralConfig"}],
+            uid: {"Info": {"Name": "旧托管"}},
+        },
+    )
+    assert backup_legacy_general_documents(tmp_path)
+    assert (
+        tmp_path / "legacy-general-plugin" / path.name
+    ).read_bytes() == path.read_bytes()
 
 
 def test_legacy_hsr_paths_do_not_request_retired_engines(tmp_path):
@@ -371,7 +438,7 @@ with patch("app.core.config.upgrade.install_adapter_plugin", side_effect=PluginP
         assert isinstance(error.__cause__, PluginPrecheckError), repr(error.__cause__)
         assert str(error.__cause__) == "包源不可用"
         assert [(item.plugin_name, item.reason) for item in error.missing] == [
-            ("okww_adapter", "not_installed")
+            ("okww_adapter", "not_installed"), ("general_adapter", "not_installed")
         ], error.missing
     else:
         raise AssertionError("插件安装失败未中止启动")
@@ -616,13 +683,13 @@ async def run():
                 await Config.check_data(prepare_plugins=Plugin.initialize)
             except BusinessStartupError as error:
                 # 补装失败并入缺包清单，原异常留在原因链里。
-                assert version != "v2.3", error
+                assert "general_adapter" in {missing.plugin_name for missing in error.missing}, error
                 assert str(error.__cause__) == "installation unavailable"
             except ConfigAggregateError:
                 assert version == "v2.3"
             else:
                 raise AssertionError("缺少配置依赖却完成了启动")
-        assert attempted == ([] if version == "v2.3" else ["auto-mas-maaend-adapter"])
+        assert attempted == (["auto-mas-general-adapter"] if version == "v2.3" else ["auto-mas-maaend-adapter", "auto-mas-general-adapter"])
         assert not Config.managed_configs_loaded()
     finally:
         await Plugin.shutdown()
