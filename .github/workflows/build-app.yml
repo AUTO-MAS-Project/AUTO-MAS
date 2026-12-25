@@ -248,7 +248,7 @@ jobs:
         shell: pwsh
 
       - name: 构建安装包
-        uses: AUTO-MAS-Project/AUTO-MAS-Setup@6e3a1544b1ff54c560942a00db766231a1cb27d8
+        uses: AUTO-MAS-Project/AUTO-MAS-Setup@4ba1eda5016af67b3be85e5fb5fc5d962e0bc0c7 # AUTO-MAS-Setup PR #3
         with:
           version-tag: ${{ steps.generate_version_info.outputs.version_tag }}
           source-dir: frontend/dist/win-unpacked
