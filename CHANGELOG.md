@@ -30,6 +30,12 @@
   - 开发流程：只影响贡献者、用户看不见的改动，不进公告。
 -->
 
+## [v5.10.0-beta.3] - 2026-12-26
+
+### 修复
+
+- 【更新】修复 GitHub 公测版发布后无法下载安装包和便携包的问题。（仅公测） (#2785) by @DLmaster361
+
 ## [v5.10.0-beta.2] - 2026-12-25
 
 ### 破坏性变更
@@ -1121,6 +1127,7 @@
 - OK-NTE专项 修复任务结束后异环启动器进程残留并持续占用内存的问题 by @qiyinxi by @HarcoChen
 - MAA专项 修复开启活动关优先后普通理智作战的理智药额度被静默清零的问题，两个作战任务各自使用独立理智药额度 by @qiyinxi by @HarcoChen
 
+[v5.10.0-beta.3]: https://github.com/AUTO-MAS-Project/AUTO-MAS/compare/v5.10.0-beta.2...v5.10.0-beta.3
 [v5.10.0-beta.2]: https://github.com/AUTO-MAS-Project/AUTO-MAS/compare/v5.10.0-beta.1...v5.10.0-beta.2
 [v5.10.0-beta.1]: https://github.com/AUTO-MAS-Project/AUTO-MAS/compare/v5.9.0-beta.1...v5.10.0-beta.1
 [v5.9.0-beta.1]: https://github.com/AUTO-MAS-Project/AUTO-MAS/compare/v5.8.0...v5.9.0-beta.1

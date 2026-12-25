@@ -93,7 +93,7 @@ wheels = [
 
 [[package]]
 name = "auto-mas"
-version = "5.10.0b2"
+version = "5.10.0b3"
 source = { virtual = "." }
 dependencies = [
     { name = "aiofiles" },
