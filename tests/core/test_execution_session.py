@@ -23,6 +23,7 @@ from app.execution_session.types import (
 from app.models.config import ScriptEntry
 from app.models.config.queue import QueueItem
 from app.models.task import TaskScriptItem
+from tests.core.test_game_resource_waits import world as world
 from tests.support.scheduler import scheduler as scheduler
 
 
@@ -1665,11 +1666,113 @@ async def test_remote_environment_reader_survives_unconfirmed_exit(
             await runner._run_worker(lease, "test_worker", spec, None)
         lease.spawn_worker.assert_not_awaited()
     with pytest.raises(TimeoutError):
-        await runner._run_worker(lease, "test_worker", spec, None)
+        await runner.run(lease, "test_worker", spec)
     assert LogFlowSession.has_unconfirmed_workers()
     await LogFlowSession.retry_unconfirmed_workers()
     assert LogFlowSession.has_shared_environment_readers()
     await LogFlowSession.retry_unconfirmed_workers()
+    assert not LogFlowSession.has_unconfirmed_workers()
+    assert not LogFlowSession.has_shared_environment_readers()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "outcome", ["normal", "spawn_error", "timeout", "unsubscribe_error"]
+)
+async def test_remote_devices_follow_confirmed_worker_exit(
+    world, tmp_path, monkeypatch, outcome
+):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock, Mock
+    from uuid import uuid4
+
+    from app import core
+    from app.config import config_manager
+    from app.execution_session import WorkerLaunchSpec, remote_runner
+    from app.models.config import UserEntry
+    from app.models.task import TaskItem, TaskUserItem
+    from app.utils.common.log_flow.session import LogFlowSession
+
+    monkeypatch.setattr(core, "GameManager", world.manager)
+    monkeypatch.setitem(config_manager._collections, "games", world.games)
+    game = next(iter(world.games.values()))
+    game.info.type = "client"
+    await game.commit()
+    devices = list(game.devices.values())
+
+    def binding(index):
+        return {
+            "game": {"game_id": str(game.uid), "device_id": str(devices[index].uid)}
+        }
+
+    entry = ScriptEntry.build(payload=binding(0))
+    await entry.activate()
+    account = entry.users.add(UserEntry, payload=binding(1))
+    await entry.users.commit()
+
+    root = TaskItem.build()
+    await root.activate()
+    sid = root.scripts.add(
+        TaskScriptItem, payload={"info": {"execution_session": child}}
+    )
+    await root.scripts.commit()
+    script = root.scripts[sid]
+    uid = script.users.add(TaskUserItem, payload={"info": {"user_id": str(account)}})
+    await script.users.commit()
+    runner = remote_runner.RemoteL3Runner(script, entry)
+    session = ReadySession(child, 7, "test", 1)
+    process = SimpleNamespace(
+        session=session,
+        stdin=Mock(),
+        terminate=AsyncMock(),
+        wait=AsyncMock(
+            side_effect=[TimeoutError(), TimeoutError(), TimeoutError(), 0]
+            if outcome != "normal"
+            else [0]
+        ),
+    )
+    lease = SimpleNamespace(
+        session=session, spawn_worker=AsyncMock(return_value=process)
+    )
+    spec = WorkerLaunchSpec(tmp_path / "python", tmp_path, tmp_path, tmp_path, tmp_path)
+    released = []
+    unsubscribe = world.manager.unsubscribe
+
+    async def release(ticket):
+        released.append(ticket)
+        await unsubscribe(ticket)
+        if outcome == "unsubscribe_error" and len(released) == 1:
+            raise OSError("设备已解锁，后续修复失败")
+
+    async def drive(*args):
+        assert await runner.dispatch("try_user", {"uid": str(uid)})
+        assert (await runner.dispatch("acquire_user_game", {"uid": str(uid)}))["game"]
+
+    monkeypatch.setattr(world.manager, "unsubscribe", release)
+    monkeypatch.setattr(runner, "drive", drive)
+    if outcome == "spawn_error":
+        lease.spawn_worker.side_effect = SessionUnavailable("启动失败")
+        with pytest.raises(SessionUnavailable, match="启动失败"):
+            await runner.run(lease, "test_worker", spec)
+        assert len(released) == 1
+    elif outcome == "normal":
+        await runner.run(lease, "test_worker", spec)
+        assert len(released) == len(set(released)) == 2
+    else:
+        with pytest.raises(TimeoutError):
+            await runner.run(lease, "test_worker", spec)
+        assert not entry.users[account].is_locked
+        waiting = [await world.enqueue(uuid4(), device_index=i) for i in range(2)]
+        await LogFlowSession.retry_unconfirmed_workers()
+        assert not released
+        assert all(not task.done() for task in waiting)
+        assert LogFlowSession.has_unconfirmed_workers()
+        await asyncio.gather(
+            *(LogFlowSession.retry_unconfirmed_workers() for _ in range(2))
+        )
+        await asyncio.wait_for(asyncio.gather(*waiting), 2)
+        assert len(released) == len(set(released)) == 2
+        assert process.terminate.await_count == 3
     assert not LogFlowSession.has_unconfirmed_workers()
     assert not LogFlowSession.has_shared_environment_readers()
 

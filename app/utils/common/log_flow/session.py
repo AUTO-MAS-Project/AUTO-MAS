@@ -105,11 +105,18 @@ class EnvironmentReader:
 
     def __init__(self) -> None:
         self._retry: Callable[[], Awaitable[None]] | None = None
+        self._after_exit: Callable[[], Awaitable[None]] | None = None
         self._lock = asyncio.Lock()
         self._released = False
 
-    def defer(self, retry: Callable[[], Awaitable[None]]) -> None:
+    def defer(
+        self,
+        retry: Callable[[], Awaitable[None]],
+        *,
+        after_exit: Callable[[], Awaitable[None]],
+    ) -> None:
         self._retry = retry
+        self._after_exit = after_exit
         LogFlowSession._pending_readers.add(self)
 
     def release(self) -> None:
@@ -126,7 +133,14 @@ class EnvironmentReader:
                 await self._retry()
             except Exception:
                 return
-            self.release()
+            # 已确认退出。即使资源归还报错，也不能再次终止同一进程。
+            try:
+                if self._after_exit is not None:
+                    await self._after_exit()
+            except Exception:
+                logger.exception("执行器退出后的资源归还失败")
+            finally:
+                self.release()
 
 
 class LogFlowSession:

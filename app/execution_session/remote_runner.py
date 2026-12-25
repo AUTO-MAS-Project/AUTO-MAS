@@ -943,7 +943,24 @@ class RemoteL3Runner:
                 except Exception:
                     await self._force_stop_worker(process)
             except BaseException:
-                reader.defer(lambda: RemoteL3Runner._force_stop_worker(process))
+                # 管道和账号授权随本轮结束，设备互斥必须持续到进程树退出。
+                # 只保留票据与进程，不让延迟回调持有整个任务树。
+                devices = self.games.detach()
+                self._game_leases.clear()
+
+                async def release_devices() -> None:
+                    await wait_until_settled(asyncio.create_task(devices.aclose()))
+
+                # TODO(execution-session): 目前仅插件环境变更入口会主动调用
+                # LogFlowSession.retry_unconfirmed_workers()（见 plugin/manager.py 与
+                # plugin/batch_lifecycle.py）。若远端执行器在两次 5s 有界关闭均超时后
+                # 实际退出，但后续一直未触发插件变更，此处移交的设备互斥票会保守保持占用，
+                # 直到下一次复查确认退出才退订。后续如需设备自恢复，应把未确认进程复查抽成
+                # 统一入口，并在设备等待/调度侧按需触发一次复查，不要在执行器层另起后台轮询。
+                reader.defer(
+                    lambda: RemoteL3Runner._force_stop_worker(process),
+                    after_exit=release_devices,
+                )
                 raise
             else:
                 reader.release()
