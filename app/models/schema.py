@@ -37,7 +37,6 @@ from pydantic import (
 )
 
 from app.config.errors import ConfigAggregateError
-from app.config.fields.hints import HostBlockName
 from app.config.wire import ConfigPayload, config_contract
 
 # 这是已发布 wheel 的兼容导出。锁表随正式发版升上、新 wheel 不再导入这些符号之后才能删。
@@ -478,29 +477,6 @@ class FrontendSurfaceMount(BaseModel):
     artifacts: dict[str, PanelArtifactInfo]
 
 
-class HostBlockOut(BaseModel):
-    kind: Literal["host"] = "host"
-    name: HostBlockName
-
-
-class DeclarativeBlockOut(BaseModel):
-    kind: Literal["declarative"] = "declarative"
-    groups: list[str]
-
-
-class PluginBlockOut(BaseModel):
-    kind: Literal["plugin"] = "plugin"
-    pageId: str
-    fallbackGroups: list[str]
-    mount: FrontendSurfaceMount | None = None
-
-
-ConfigBlockOut = Annotated[
-    HostBlockOut | DeclarativeBlockOut | PluginBlockOut,
-    Field(discriminator="kind"),
-]
-
-
 class ConfigEditorContext(BaseModel):
     """单项编辑的身份及宿主能力；字段提示由配置节点的 ui 提供。"""
 
@@ -517,7 +493,6 @@ class ConfigEditorContext(BaseModel):
     backupTargets: list[BackupTargetHint] = Field(default_factory=list)
     frontendSurfaces: dict[str, FrontendSurfaceMount] = Field(default_factory=dict)
     extraPages: dict[str, FrontendSurfaceMount] = Field(default_factory=dict)
-    blocks: list[ConfigBlockOut] | None = None
 
 
 class ConfigSnapshotOut(OutBase):

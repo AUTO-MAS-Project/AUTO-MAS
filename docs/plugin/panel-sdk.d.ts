@@ -630,6 +630,7 @@ declare module '@auto-mas/blocks' {
     {},
     SlotsType<{ default?: {} }>
   >
+  export const ConfigRestoreBlock: DefineSetupFnComponent<PanelProps & { embedded?: boolean }>
   export const ConfigSourceBlock: DefineSetupFnComponent<
     PanelProps & {
       baseBinding?: ConfigFieldBinding

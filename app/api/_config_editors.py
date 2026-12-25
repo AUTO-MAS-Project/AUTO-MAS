@@ -7,9 +7,6 @@ from fastapi import Depends, HTTPException, Request
 
 from app.config import (
     ConfigEntry,
-    DeclarativeBlock,
-    HostBlock,
-    PluginBlock,
     config_manager,
 )
 from app.config.core.manager import TriggerChangePending, TriggerUnavailable
@@ -19,37 +16,10 @@ from app.core import Plugin
 from app.models.config import ScriptEntry, UserEntry
 from app.models.schema import (
     BackupTargetHint,
-    ConfigBlockOut,
     ConfigEditorContext,
     ConfigUpdateOut,
-    DeclarativeBlockOut,
-    HostBlockOut,
-    PluginBlockOut,
 )
 from app.plugin.frontend import MountedFrontend
-
-
-def _config_blocks(entry: ConfigEntry) -> list[ConfigBlockOut] | None:
-    blocks = type(entry).ui_blocks
-    if blocks is None:
-        return None
-    pages = Plugin.frontend_block_pages(entry)
-    projected: list[ConfigBlockOut] = []
-    for block in blocks:
-        match block:
-            case HostBlock(name):
-                projected.append(HostBlockOut(name=name))
-            case DeclarativeBlock(groups):
-                projected.append(DeclarativeBlockOut(groups=list(groups)))
-            case PluginBlock(page_id, fallback_groups):
-                projected.append(
-                    PluginBlockOut(
-                        pageId=page_id,
-                        fallbackGroups=list(fallback_groups),
-                        mount=pages.get(page_id),
-                    )
-                )
-    return projected
 
 
 def config_editor_context(entry: ConfigEntry) -> ConfigEditorContext:
@@ -69,7 +39,6 @@ def config_editor_context(entry: ConfigEntry) -> ConfigEditorContext:
         ),
         frontendSurfaces=Plugin.resolve_frontend_surfaces(entry),
         extraPages=Plugin.resolve_extra_frontend_pages(entry),
-        blocks=_config_blocks(entry),
         locked=entry.is_locked,
     )
     registration = Plugin.registered_script(record) if record is not None else None
@@ -124,13 +93,6 @@ async def require_frontend_activation(
         if any(
             mount is frontend and binding.page == page
             for _, mount, binding in Plugin.frontend_bindings(entry)
-        ):
-            return
-        block = Plugin.frontend_block_pages(entry).get(page)
-        if (
-            block is not None
-            and block.pluginName == provider
-            and block.activationId == frontend.activation_id
         ):
             return
         raise HTTPException(status_code=403, detail="页面未绑定到此配置")

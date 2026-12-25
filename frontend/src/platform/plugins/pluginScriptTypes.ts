@@ -74,8 +74,6 @@ export function indexPluginScriptTypes(documents: Record<string, PluginRegistryD
     Partial<Record<PanelBinding['surface'], FrontendSurfaceMount>>
   >()
   const frontendByPlanConfigType = new Map<string, FrontendSurfaceMount>()
-  const blockSurfacesByScriptKey = new Map<string, Set<string>>()
-  const blockPlanConfigTypes = new Set<string>()
 
   const gamePanels = new Map<string, FrontendSurfaceMount>()
   const settingsPanels = new Map<string, FrontendSurfaceMount>()
@@ -106,12 +104,6 @@ export function indexPluginScriptTypes(documents: Record<string, PluginRegistryD
       }
     }
     if (!providedScript) continue
-    if (info?.state === PluginState.ENABLED && providedScript.blockSurfaces?.length) {
-      const surfaces = new Set(providedScript.blockSurfaces)
-      blockSurfacesByScriptKey.set(providedScript.scriptKey, surfaces)
-      if (surfaces.has('plan') && providedScript.planConfigType)
-        blockPlanConfigTypes.add(providedScript.planConfigType)
-    }
     const adapter = getPluginAdapterBinding(document)
     const script = {
       ...providedScript,
@@ -140,8 +132,6 @@ export function indexPluginScriptTypes(documents: Record<string, PluginRegistryD
     notificationPanels,
     frontendByScriptKey,
     frontendByPlanConfigType,
-    blockSurfacesByScriptKey,
-    blockPlanConfigTypes,
   }
 }
 

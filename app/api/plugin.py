@@ -178,9 +178,6 @@ class PluginProvidedScriptType(BaseModel):
         description="账号配置的字段定义底板；空账号列表也可查询可选来源",
     )
     firstAccountMode: FirstAccountMode = "direct"
-    blockSurfaces: list[Literal["script", "setup", "user", "plan"]] = Field(
-        default_factory=list
-    )
 
 
 class PluginFrontendInfo(BaseModel):
@@ -322,13 +319,6 @@ def _provided_script(record: PluginRecord) -> PluginProvidedScriptType | None:
     script_key, decl = registration
     info = decl.user_type.model_fields.get("info")
     info_fields = getattr(info.annotation, "model_fields", {}) if info else {}
-    block_surfaces: list[Literal["script", "setup", "user", "plan"]] = []
-    if decl.script_type.ui_blocks:
-        block_surfaces.extend(("script", "setup"))
-    if decl.user_type.ui_blocks:
-        block_surfaces.append("user")
-    if decl.plan_type and decl.plan_type.ui_blocks:
-        block_surfaces.append("plan")
     return PluginProvidedScriptType(
         scriptKey=script_key,
         activityGame=plugin_activity_game(decl),
@@ -350,7 +340,6 @@ def _provided_script(record: PluginRecord) -> PluginProvidedScriptType | None:
             for group, hints in decl.user_type._cfg_ui_hints.items()
             if decl.user_type._cfg_ui_visibility.get((group, None)) != UiVisibility.HIDE
         },
-        blockSurfaces=block_surfaces,
     )
 
 

@@ -115,7 +115,7 @@ const registry = usePluginRegistry()
 const currentPlanHasPanel = computed(() => {
   const type = currentPlan.value?.type ?? ''
   const index = indexPluginScriptTypes(registry.data.value?.data)
-  return index.blockPlanConfigTypes.has(type) || index.frontendByPlanConfigType.has(type)
+  return index.frontendByPlanConfigType.has(type)
 })
 const currentPlanDescriptor = computed(() => getPlanTypeDescriptor(currentPlan.value?.type))
 const schedule = computed(() => scheduleFields(currentPlanData.value))

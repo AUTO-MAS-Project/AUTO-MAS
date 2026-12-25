@@ -29,7 +29,7 @@ from blinker import Namespace
 from packaging.utils import canonicalize_name
 from packaging.version import InvalidVersion, Version
 
-from app.config import NodeState, PluginBlock, config_manager
+from app.config import NodeState, config_manager
 from app.core.ws import Publisher
 from app.core.ws.protocol import ID_PLUGIN, PLUGIN_CAPABILITIES_UPDATED
 from app.mystery.gate import is_unlocked
@@ -1063,17 +1063,6 @@ class _PluginManager:
             from app.core.i18n import PluginResources
 
             decl = self.script_types.get(record.uid)
-            block_pages = (
-                {
-                    block.page_id
-                    for entry_type in (decl.script_type, decl.user_type, decl.plan_type)
-                    if entry_type is not None
-                    for block in entry_type.ui_blocks or ()
-                    if isinstance(block, PluginBlock)
-                }
-                if decl is not None
-                else set()
-            )
             frontend = PluginResources.load_frontend(
                 name,
                 script_key=plugin.script_type_key
@@ -1081,7 +1070,6 @@ class _PluginManager:
                 else None,
                 plan_type=decl.plan_type.__name__ if decl and decl.plan_type else None,
                 gate=gate,
-                block_pages=block_pages,
                 game=record.uid in self.game_types,
                 tool=record.uid in self.tool_types,
             )
@@ -2091,20 +2079,6 @@ class _PluginManager:
             binding.page: frontend.surface_mount(name=name, page=binding.page)
             for name, frontend, binding in self.frontend_bindings(entry)
             if binding.surface == "extra"
-        }
-
-    def frontend_block_pages(
-        self, entry: ConfigEntry
-    ) -> dict[str, FrontendSurfaceMount]:
-        """返回当前配置类型声明且已通过清单校验的区块页面。"""
-        blocks = type(entry).ui_blocks
-        if blocks is None or (target := self._frontend_target(entry)) is None:
-            return {}
-        name, frontend, _ = target
-        return {
-            block.page_id: frontend.surface_mount(name=name, page=block.page_id)
-            for block in blocks
-            if isinstance(block, PluginBlock) and block.page_id in frontend.block_pages
         }
 
     def validate_frontend_activation(

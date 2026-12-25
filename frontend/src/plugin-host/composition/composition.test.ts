@@ -112,6 +112,28 @@ describe('组件池与蓝图统一拼装', () => {
     expect(() => child.registerBlock('Bad Name!', PluginControl)).toThrow()
   })
 
+  it('defaultHostRegistry 包含 config-restore 等全部 9 个宿主区块', async () => {
+    vi.stubGlobal('window', {
+      electronAPI: { getLogger: () => ({ info: vi.fn(), warn: vi.fn(), error: vi.fn() }) },
+    })
+    try {
+      const { defaultHostRegistry } = await import('./hostBlocks')
+      expect(defaultHostRegistry.names().sort()).toEqual([
+        'basic-info',
+        'config-restore',
+        'config-source',
+        'declarative-group',
+        'execution-session',
+        'game-binding',
+        'notify',
+        'script-hooks',
+        'webhooks',
+      ])
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
   it('BlueprintRenderer 同页混装宿主区块、插件控件并遵守 showWhen', async () => {
     const HostSection = defineComponent({
       props: { panel: { type: Object, required: true } },

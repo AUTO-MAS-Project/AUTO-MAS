@@ -12,7 +12,6 @@ import {
   BackupTargetHint,
   CancelablePromise,
   GetService,
-  HostBlockName,
   Service,
   TaskMode,
   TaskStatusOut,
@@ -208,14 +207,7 @@ function nativeDetail(id: string, mode: 'config' | 'view', source = 'independent
   )
 }
 
-it.each([
-  ['fallback', false],
-  ['blocks', false],
-  ['explicit', false],
-  ['fallback', true],
-  ['blocks', true],
-  ['explicit', true],
-] as const)('游戏绑定按分组声明的位置渲染且只显示一次：%s，倒序 %s', async (mode, reversed) => {
+it.each([false, true])('游戏绑定按分组声明的位置渲染且只显示一次（倒序 %s）', async reversed => {
   const hints: NonNullable<ConfigEntry_ui['hints']> = {
     info: [{ field: 'name', component: 'input', editable: true }],
     game: [{ field: 'game_id', component: 'ref-select', editable: true }],
@@ -227,19 +219,9 @@ it.each([
     reversed ? { notify: hints.notify!, game: hints.game!, info: hints.info! } : hints
   )
   const orderedGroups = reversed ? ['notify', 'game', 'info'] : ['info', 'game', 'notify']
-  const blocks =
-    mode === 'explicit'
-      ? [
-          { kind: 'declarative' as const, groups: [orderedGroups[0]!] },
-          { kind: 'host' as const, name: HostBlockName.GAME_BINDING },
-          { kind: 'declarative' as const, groups: [orderedGroups[2]!] },
-        ]
-      : mode === 'blocks'
-        ? [{ kind: 'declarative' as const, groups: orderedGroups }]
-        : undefined
   vi.spyOn(Service, 'getUserApiScriptsUserGetPost').mockResolvedValue({
     ...state,
-    editor: { ...state.editor, ...(blocks && { blocks }) },
+    editor: { ...state.editor },
   })
   const view = await editorView('/scripts/s/users/u/edit/plugin/Demo15', client)
   view.mount()
@@ -572,7 +554,7 @@ describe('Demo15 配置编辑器', () => {
     },
   }
 
-  it.each(['form', 'blocks', 'panel'])(
+  it.each(['form', 'panel'])(
     '账号通知开关立即保存整页，回读后更新渠道权限（%s）',
     async mode => {
       const state = detail(
@@ -615,9 +597,6 @@ describe('Demo15 配置编辑器', () => {
               editor: {
                 ...doc.editor,
                 ...(mode === 'panel' && { frontendSurfaces: { user: wheel } }),
-                ...(mode === 'blocks' && {
-                  blocks: [{ kind: 'declarative' as const, groups: ['info', 'notify'] }],
-                }),
               },
             })
           })
@@ -1415,15 +1394,14 @@ describe('Demo15 配置编辑器', () => {
   })
 
   it.each([
-    ['user', true, true],
-    ['user', false, false],
-    ['script', true, undefined],
-    ['script', false, false],
-    ['setup', true, false],
-    ['setup', false, undefined],
+    ['user', undefined],
+    ['user', false],
+    ['script', undefined],
+    ['script', false],
+    ['setup', false],
   ] as const)(
-    '%s 字段（区块模式 %s）失焦只改草稿，保存后原页回读，离开时归档',
-    async (mode, blocks, autoSave) => {
+    '%s 字段（autoSave=%s）失焦只改草稿，保存后原页回读，离开时归档',
+    async (mode, autoSave) => {
       const id = mode === 'user' ? 'u' : 's'
       const state = detail(
         id,
@@ -1435,7 +1413,6 @@ describe('Demo15 配置编辑器', () => {
         editor: {
           ...state.editor,
           ...(autoSave !== undefined && { autoSave }),
-          ...(blocks && { blocks: [{ kind: 'declarative', groups: ['info'] }] }),
           backupTargets: [
             { key: 'native', kind: BackupTargetHint.kind.SCRIPT, editorEvents: ['enter'] },
             { key: 'mas', kind: BackupTargetHint.kind.USER, editorEvents: ['leave'] },
@@ -1504,7 +1481,7 @@ describe('Demo15 配置编辑器', () => {
     }
   )
 
-  it('跨区块更新联动选项，其中一个字段失效时禁用整页保存', async () => {
+  it('跨分组更新联动选项，其中一个字段失效时禁用整页保存', async () => {
     const state = detail(
       's',
       { info: { Region: 'cn' }, run: { Profile: 'cn-profile' }, updates: { channel: 'stable' } },
@@ -1526,11 +1503,6 @@ describe('Demo15 配置编辑器', () => {
       editor: {
         ...state.editor,
         pluginName: 'demo15',
-        blocks: [
-          { kind: 'declarative', groups: ['info'] },
-          { kind: 'declarative', groups: ['run'] },
-          { kind: 'declarative', groups: ['updates'] },
-        ],
       },
     })
     vi.spyOn(axios, 'request').mockImplementation(async config => {
@@ -1574,10 +1546,7 @@ describe('Demo15 配置编辑器', () => {
       ...state,
       editor: {
         ...state.editor,
-        blocks: [
-          { kind: 'declarative', groups: ['info'] },
-          { kind: 'plugin', pageId: 'stage', fallbackGroups: ['run'], mount },
-        ],
+        ...(mount && { frontendSurfaces: { script: mount } }),
       },
     })
   }
@@ -1910,13 +1879,13 @@ describe('Demo15 配置编辑器', () => {
         },
       })
       .mockResolvedValue({ status: 200, data: { code: 200 } })
-    const { view, panel: raw, read } = await mountStageBlock()
+    const { panel: raw, read } = await mountStageBlock()
 
     const candidates = deferred<string>()
     try {
       const panel = usePanel(raw, { checkpoint: true })
       const change = { group: 'run', field: 'name', value: '' }
-      await fire(view.find('input')!, 'onUpdate:value', 'draft')
+      await panel.saveConfig([{ group: 'info', field: 'name', value: 'draft' }], panel.editPhase)
       const flush = vi.fn(
         async () =>
           (await panel.saveConfig([{ ...change, value: await candidates.promise }], 'draft')).ok
@@ -1955,12 +1924,12 @@ describe('Demo15 配置编辑器', () => {
     const request = deferred<{ status: number; data: { code: number } }>()
     const commit = vi.spyOn(axios, 'request').mockReturnValueOnce(request.promise)
     const write = mockScriptWrite()
-    const { view, panel } = await mountStageBlock()
+    const { panel } = await mountStageBlock()
 
     try {
       const guard = vi.fn(() => true)
       panel.registerBeforeLeave!(guard, { checkpoint: true })
-      await fire(view.find('input')!, 'onUpdate:value', 'draft')
+      await panel.saveConfig([{ group: 'info', field: 'name', value: 'draft' }], 'draft')
       const change = { group: 'run', field: 'name', value: 'new' }
       const saving = panel.saveConfig([change], 'commit')
       await vi.waitFor(() => expect(commit).toHaveBeenCalledOnce())
@@ -2108,7 +2077,7 @@ describe('Demo15 配置编辑器', () => {
       guard.mockReturnValue(true)
       await expect(prepareAppClose()).resolves.toBe(true)
       expect(focus).not.toHaveBeenCalled()
-      await fire(view.find('input')!, 'onUpdate:value', 'draft')
+      await panel.saveConfig([{ group: 'info', field: 'name', value: 'draft' }], 'draft')
       const confirming = prepareAppClose()
       await vi.waitFor(() => expect(modal).toHaveBeenCalledOnce())
       expect(focus).toHaveBeenCalledBefore(modal)
@@ -2120,14 +2089,16 @@ describe('Demo15 配置编辑器', () => {
       await expect(repeatedClose).resolves.toBe(false)
       expect(destroy).toHaveBeenCalledOnce()
 
-      await fire(view.find('input')!, 'onBlur')
       expect(explicitWrite).toHaveBeenCalledOnce()
       await view.click('core.plugins.save')
       await vi.waitFor(() => expect(explicitWrite).toHaveBeenCalledTimes(2))
-      await vi.waitFor(() => expect(view.find('input')?.props.disabled).toBe(false))
+      await vi.waitFor(() => expect(panel.locked.value).toBe(false))
       expect(message.success).not.toHaveBeenCalled()
-      await fire(view.find('input')!, 'onUpdate:value', 'draft before unmount')
-      expect(view.find('input')?.props.value).toBe('draft before unmount')
+      await panel.saveConfig(
+        [{ group: 'info', field: 'name', value: 'draft before unmount' }],
+        'draft'
+      )
+      expect(panel.values.value.info?.name).toBe('draft before unmount')
     } finally {
       cancelAppClose()
       view.app.unmount()
@@ -2139,52 +2110,37 @@ describe('Demo15 配置编辑器', () => {
     expect(focus).toHaveBeenCalledOnce()
   })
 
-  it('同面板 3 个挂起守卫与多插件区块共用 10 秒总预算，超时阻止关窗', async () => {
+  it('同面板 3 个挂起守卫共用 10 秒总预算，超时阻止关窗', async () => {
     const hanging1 = vi.fn(() => deferred<boolean>().promise)
     const hanging2 = vi.fn(() => deferred<boolean>().promise)
     const hanging3 = vi.fn(() => deferred<boolean>().promise)
-    const secondBlockGuard = vi.fn(() => false)
     const mountedPages = new Set<string>()
     mockPanelComponent(panel => {
       mountedPages.add(panel.mount.pageId)
-      if (panel.mount.pageId === 'stage') {
-        panel.registerBeforeLeave!(hanging1)
-        panel.registerBeforeLeave!(hanging2)
-        panel.registerBeforeLeave!(hanging3)
-      } else {
-        panel.registerBeforeLeave!(secondBlockGuard)
-      }
+      panel.registerBeforeLeave!(hanging1)
+      panel.registerBeforeLeave!(hanging2)
+      panel.registerBeforeLeave!(hanging3)
     })
     const state = detail(
       's',
-      { info: { name: 'before' }, run: { name: 'run' }, Extra: { name: 'extra' } },
+      { info: { name: 'before' }, run: { name: 'run' } },
       {
         info: [{ field: 'name', editable: true }],
         run: [{ field: 'name', editable: true }],
-        Extra: [{ field: 'name', editable: true }],
       }
     )
-    const extraMount: FrontendSurfaceMount = {
-      ...stageMount,
-      pageId: 'extra-stage',
-      artifacts: { web: { entry: 'extra-stage.js', panelApi: 2 } },
-    }
     vi.spyOn(Service, 'getScriptApiScriptsGetPost').mockResolvedValue({
       ...state,
       editor: {
         ...state.editor,
-        blocks: [
-          { kind: 'declarative', groups: ['info'] },
-          { kind: 'plugin', pageId: 'stage', fallbackGroups: ['run'], mount: stageMount },
-          { kind: 'plugin', pageId: 'extra-stage', fallbackGroups: ['Extra'], mount: extraMount },
-        ],
+        frontendSurfaces: { script: stageMount },
       },
     })
     const error = vi.spyOn(console, 'error').mockImplementation(() => {})
     const view = await editorView(scriptPath, client)
     view.mount()
     try {
-      await vi.waitFor(() => expect(mountedPages).toEqual(new Set(['stage', 'extra-stage'])))
+      await vi.waitFor(() => expect(mountedPages).toEqual(new Set(['stage'])))
       vi.useFakeTimers()
       let settled = false
       const closing = prepareAppClose().then(result => {
@@ -2195,7 +2151,6 @@ describe('Demo15 配置编辑器', () => {
       expect(hanging1).toHaveBeenCalledOnce()
       expect(hanging2).not.toHaveBeenCalled()
       expect(hanging3).not.toHaveBeenCalled()
-      expect(secondBlockGuard).not.toHaveBeenCalled()
 
       await vi.advanceTimersByTimeAsync(9_999)
       expect(settled).toBe(false)
@@ -2205,7 +2160,6 @@ describe('Demo15 配置编辑器', () => {
       expect(message.error).toHaveBeenCalledExactlyOnceWith('core.plugins.editorGuardTimeout')
       expect(hanging2).not.toHaveBeenCalled()
       expect(hanging3).not.toHaveBeenCalled()
-      expect(secondBlockGuard).not.toHaveBeenCalled()
       expect(vi.getTimerCount()).toBe(0)
     } finally {
       cancelAppClose()
@@ -2215,7 +2169,7 @@ describe('Demo15 配置编辑器', () => {
     }
   })
 
-  it('宿主保存的校验错误只推给对应插件卡，卡片失效后在原处用草稿回退', async () => {
+  it('蓝图页保存的校验错误保留草稿，插件失效后回退到预设界面', async () => {
     const panelMock = mockPanelComponent()
     mockBlockScript(stageMount)
     vi.spyOn(Service, 'updateScriptApiScriptsUpdatePost').mockResolvedValue({
@@ -2227,14 +2181,21 @@ describe('Demo15 配置编辑器', () => {
     await vi.waitFor(() => expect(panelMock.getPanel()).not.toBeNull())
     const panel = panelMock.getPanel()!
     try {
-      await fire(view.find('input')!, 'onUpdate:value', 'draft script name')
       expect(
-        await panel.saveConfig([{ group: 'run', field: 'name', value: 'draft run name' }], 'draft')
+        await panel.saveConfig(
+          [
+            { group: 'info', field: 'name', value: 'draft script name' },
+            { group: 'run', field: 'name', value: 'draft run name' },
+          ],
+          'draft'
+        )
       ).toEqual({ ok: true })
-      await fire(view.find('input')!, 'onBlur')
       await view.click('core.plugins.save')
       await vi.waitFor(() =>
-        expect(panel.fieldErrors.value).toEqual({ 'run.name': 'Invalid run name' })
+        expect(panel.fieldErrors.value).toEqual({
+          'info.name': 'Invalid script name',
+          'run.name': 'Invalid run name',
+        })
       )
       await panelMock.crash()
       expect(view.find('article')).toBeUndefined()
@@ -2684,29 +2645,57 @@ describe('Demo15 配置编辑器', () => {
     }
   })
 
-  it.each([false, true])('只有归档池的配置仍有恢复入口（区块模式：%s）', async blockMode => {
-    const state = detail('s', {}, {})
-    vi.spyOn(Service, 'getScriptApiScriptsGetPost').mockResolvedValue({
-      ...state,
-      editor: {
-        ...state.editor,
-        backupTargets: [{ key: 'archive', kind: BackupTargetHint.kind.SCRIPT }],
-        blocks: blockMode ? [{ kind: 'host', name: HostBlockName.CONFIG_RESTORE }] : undefined,
-      },
-    })
-    vi.spyOn(Service, 'ensureConfigBackupApiApiScriptsBackupEnsurePost').mockResolvedValue({
-      code: 200,
-      created: false,
-      time: '',
-    })
-    const { html } = await render(scriptPath)
-    const buttons = html.match(/<button\b[^>]*>[\s\S]*?<\/button>/g) ?? []
-    expect(buttons.filter(button => button.includes('core.edit.configRestoreTitle'))).toHaveLength(
-      0
-    )
-    expect(html.match(/class="[^"]*config-restore-group[^"]*"/g)).toHaveLength(1)
-    expect(html).not.toContain('core.plugins.noConfigFields')
-  })
+  it.each([false, true])(
+    '只有归档池的配置仍有恢复入口，且蓝图包含 config-restore 时不重复渲染（blueprint=%s）',
+    async blueprintMode => {
+      const state = detail('s', {}, {})
+      vi.spyOn(Service, 'getScriptApiScriptsGetPost').mockResolvedValue({
+        ...state,
+        editor: {
+          ...state.editor,
+          backupTargets: [{ key: 'archive', kind: BackupTargetHint.kind.SCRIPT }],
+          ...(blueprintMode && {
+            frontendSurfaces: {
+              script: {
+                ...wheel,
+                artifacts: {
+                  web: { panelApi: 2, blueprint: [{ use: 'config-restore' }] },
+                },
+              },
+            },
+          }),
+        },
+      })
+      vi.spyOn(Service, 'ensureConfigBackupApiApiScriptsBackupEnsurePost').mockResolvedValue({
+        code: 200,
+        created: false,
+        time: '',
+      })
+      if (!blueprintMode) {
+        const { html } = await render(scriptPath)
+        const buttons = html.match(/<button\b[^>]*>[\s\S]*?<\/button>/g) ?? []
+        expect(
+          buttons.filter(button => button.includes('core.edit.configRestoreTitle'))
+        ).toHaveLength(0)
+        expect(html.match(/class="[^"]*config-restore-group[^"]*"/g)).toHaveLength(1)
+        expect(html).not.toContain('core.plugins.noConfigFields')
+        return
+      }
+      const view = await editorView(scriptPath, client)
+      view.mount()
+      try {
+        await vi.waitFor(() => {
+          const restoreGroups = view
+            .all()
+            .filter(node => String(node.props.class ?? '').includes('config-restore-group'))
+          expect(restoreGroups).toHaveLength(1)
+        })
+        expect(view.text()).not.toContain('core.plugins.noConfigFields')
+      } finally {
+        view.app.unmount()
+      }
+    }
+  )
 
   it.each([
     ['script', 's', 'default', 'core.edit.openConfigWindow', 'core.scheduler.mode.scriptView'],

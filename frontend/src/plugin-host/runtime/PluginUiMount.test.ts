@@ -56,6 +56,7 @@ vi.mock('@/plugin-host/blocks', async () => {
   const stub = { render: () => null }
   return {
     BasicInfoBlock: stub,
+    ConfigRestoreBlock: stub,
     ConfigSourceBlock: stub,
     DeclarativeGroup,
     ExecutionSessionBlock: stub,
@@ -1186,6 +1187,7 @@ describe('PluginUiMount 原生 Vue 挂载', () => {
   it('蓝图+组件清单免 entry 挂载宿主块、插件区块与 DeclarativeGroup 自定义控件并走 useSaveQueue', async () => {
     expect(defaultHostRegistry.names().sort()).toEqual([
       'basic-info',
+      'config-restore',
       'config-source',
       'declarative-group',
       'execution-session',

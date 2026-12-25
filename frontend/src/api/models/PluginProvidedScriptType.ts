@@ -35,7 +35,6 @@ export type PluginProvidedScriptType = {
      */
     userConfigHints?: UiHintsMap;
     firstAccountMode?: PluginProvidedScriptType.firstAccountMode;
-    blockSurfaces?: Array<'script' | 'setup' | 'user' | 'plan'>;
 };
 export namespace PluginProvidedScriptType {
     export enum firstAccountMode {

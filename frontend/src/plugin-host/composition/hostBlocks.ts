@@ -1,5 +1,6 @@
 import {
   BasicInfoBlock,
+  ConfigRestoreBlock,
   ConfigSourceBlock,
   DeclarativeGroup,
   ExecutionSessionBlock,
@@ -10,9 +11,10 @@ import {
 } from '../blocks'
 import { createHostRegistry } from './registry'
 
-/** 预置宿主全部 8 个公开 Block 的默认组件池。 */
+/** 预置宿主全部公开 Block 的默认组件池。 */
 export const defaultHostRegistry = createHostRegistry({
   'basic-info': BasicInfoBlock,
+  'config-restore': ConfigRestoreBlock,
   'config-source': ConfigSourceBlock,
   'declarative-group': DeclarativeGroup,
   'execution-session': ExecutionSessionBlock,

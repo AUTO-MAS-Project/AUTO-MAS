@@ -131,7 +131,7 @@ Checkpoint 开始时宿主立即暂停用户交互。注册了 `{ checkpoint: tr
 
 1. `panel.values` 是**原地变更**，浅层 `watch` 不触发。必须同时监听 `() => panel.configRevision.value` 与显式字段 getter。
 2. 写操作走队列，**禁止** `if (working) return` 布尔锁（会吞并发保存与 `onConfigReloaded`）。重载独立于写锁并带版本号防乱序。
-3. 后端面板鉴权须校验请求的 `pageId` 已绑定到当前配置。编辑器内的面走 `Plugin.resolve_frontend_surfaces(entry)`（以 `binding.surface` 为键）；独立子页（`binding.surface == "extra"`）走 `Plugin.resolve_extra_frontend_pages(entry)`（以 `binding.page` 为键）；`frontend_block_pages()` 仅用于旧 `ui_blocks` 兼容路径。
+3. 后端面板鉴权须校验请求的 `pageId` 已绑定到当前配置。编辑器内的面走 `Plugin.resolve_frontend_surfaces(entry)`（以 `binding.surface` 为键）；独立子页（`binding.surface == "extra"`）走 `Plugin.resolve_extra_frontend_pages(entry)`（以 `binding.page` 为键）。
 
 ### 4.4 面板业务事件
 
@@ -236,13 +236,12 @@ onUnmounted(off)
 5. **词表键集保持一致**：基础词表为 `i18n/{zh-CN,en-US,ja-JP}.json`，可选的 `i18n/{zh-TW,de-DE,sv-SE}.json` 可以只提供已翻译的键；已有词条应沿用基础词表键名和插值。宿主也接受下划线兼容名及旧名（如 `zh_TW.json`、`de.json`），新文件请用推荐名。
 6. **词表分阶段审计**。`yarn audit:i18n --check` 只检查宿主。合并后 `yarn audit:i18n:plugins --check` 使用本批 wheel 的词表、代码与面板资源，按发行元数据声明的插件 ID 检查命名空间。不得用本地源码、额外词表或宿主 `res/i18n` 中的副本补齐插件缺译。
 7. **样式不出作用域**：非 SFC scoped 的 CSS 必须包在 `@scope (.mas-plugin-root[data-plugin-id='<id>'])` 内。
-8. **不新增 `ui_blocks`**。新页面一律走 `pages` + `bindings`。
+8. **一律走 `pages` + `bindings`**：`ui_blocks`、`frontend_block_pages` 与 `ConfigBlockList.vue` 已移除；纯组件编排页面直接通过 `blueprint` + `components` 声明。
 9. **`entries/` 与 `pages/` 必须和 `manifest.json` 的 `pages` 一一对应**（数量相同、文件名相同）。
 
 ---
 
 ## 7. 现行兼容边界与待收尾项
 
-- **旧 `blocks` 兼容路径**：`ConfigEditor.vue` 与 `useDeclarativeConfigEditor.ts` 仍保留 `context?.blocks != null` 分支及 `ConfigBlockList.vue`，后端保留 `ui_blocks` / `frontend_block_pages`。当前 `BAAH`、`HSR`、`MaaEnd`、`SRC`、`Whimbox` 仍在使用（`HSR` 与 `MaaEnd` 直接调用 `Plugin.frontend_block_pages`），待全部迁移至整页或蓝图后再清理。
 - **宿主侧接口兼容模型**：创建、编辑与插件调用已迁到通用门面，宿主仍暂时保留少量 MaaFW 接口类型与 HSR 旧 wheel 兼容模型（#2377），待对应发行线淘汰后清理。
 - **下游插件收敛**：各带构建链插件仓仍需确保移除 `shared/bridge.ts`、改走 `usePanel(props.panel)`，并按 §5.3 收敛 `BasicInfoBlock`、`StageConfig` 命名与 MaaFW 家族组件。

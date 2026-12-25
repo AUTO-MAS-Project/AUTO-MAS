@@ -32,7 +32,6 @@ import type { GameBindingDraft } from '@/platform/games/useGameBinding'
 import { useScriptConfigLock } from '@/platform/scripts/useScriptConfigLock'
 import { useSaveQueue } from '@/platform/config/useSaveQueue'
 import { useDeclarativeActions } from '@/plugin-host/declarative/useDeclarativeActions'
-import { useDeclarativeOptions } from '@/plugin-host/declarative/useDeclarativeOptions'
 import { configOperations, type ConfigOperation } from '@/platform/config/scriptConfig'
 import { useConfigQuery } from '@/platform/config/configUiSync'
 import { ApiResponseError, apiErrorMessage, requestApi } from '@/platform/api/apiResult'
@@ -264,29 +263,6 @@ export function useDeclarativeConfigEditor(
     target.value.mode === 'plan' ? panelGroups.value : visibleGroups(formGroups.value, draft.values)
   )
   const tables = computed(() => declarativeTables(ui.value))
-  const blockOptions = useDeclarativeOptions(
-    computed(() => {
-      const blockGroups = new Set(
-        (context.value?.blocks ?? []).flatMap(block => {
-          if (block.kind === 'declarative') return block.groups
-          if (block.kind === 'plugin') return block.fallbackGroups
-          return []
-        })
-      )
-      return {
-        ...draft.values,
-        uid: configUid.value,
-        pluginName: context.value?.pluginName,
-        ui: {
-          hints: Object.fromEntries(
-            groups.value
-              .filter(({ name }) => blockGroups.has(name))
-              .map(({ name, hints }) => [name, hints])
-          ),
-        },
-      }
-    })
-  )
   const backupTargets = computed(() => context.value?.backupTargets ?? [])
   type BackupEvent = 'enter' | 'save' | 'leave'
   function archiveFor(event: BackupEvent, selected = target.value, pools = backupTargets.value) {
@@ -355,9 +331,7 @@ export function useDeclarativeConfigEditor(
   // 回读期间可发起保存。Checkpoint 等回读完成后再检查权限和差量。
   const canRequestSave = computed(() => canEdit.value && !draft.review.size)
   const canWriteNow = () => canRequestSave.value && !detail.isFetching.value
-  const invalidOptions = computed(() =>
-    context.value?.blocks != null ? blockOptions.optionsInvalid.value : optionsInvalid.value
-  )
+  const invalidOptions = computed(() => optionsInvalid.value)
   const gameHint = (field: string) => ui.value?.hints?.game?.find(hint => hint.field === field)
   function canSelectDevice(targetId: string) {
     if (targetId === '@parent' || targetId === '-') return false
@@ -1016,7 +990,6 @@ export function useDeclarativeConfigEditor(
     canSubmit,
     creatingUser,
     optionsInvalid,
-    blockOptions,
     finishSetup,
     backupTargets,
     restoreApi,

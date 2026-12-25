@@ -12,6 +12,7 @@ import WebhookManager from '@/plugin-host/widgets/WebhookManager.vue'
 import ConfigRestoreSection from '@/platform/ui/ConfigRestoreSection.vue'
 import GameBindingFields from '@/plugin-host/widgets/GameBindingFields.vue'
 import { gameBindingDraftKey } from '@/platform/games/useGameBinding'
+import { configRestoreContextKey } from '@/plugin-host/blocks/configRestoreContext'
 import { commitAccountFieldKey } from '@/plugin-host/widgets/saveBlockField'
 import { usePluginRegistry } from '@/platform/plugins/usePluginScriptTypes'
 import { indexPluginScriptTypes } from '@/platform/plugins/pluginScriptTypes'
@@ -23,7 +24,6 @@ import {
   useScriptEditorReturn,
 } from '@/modules/scripts/scriptEditorRoutes'
 import type { PluginUiActivation } from '@/platform/plugins/pluginUiRequests'
-import ConfigBlockList from './ConfigBlockList.vue'
 import { isPageAction, pageActionsKey } from '@/plugin-host/declarative/declarativeLayout'
 import { createDeclarativeI18n } from '@/plugin-host/declarative/declarativeI18n'
 import ConfigEditorHeader from './ConfigEditorHeader.vue'
@@ -178,6 +178,25 @@ const [DefineRestore, RestoreModal] = createReusableTemplate<{
 }>()
 const restoreGroup = ref<HTMLElement | null>(null)
 const restoreOpen = ref(false)
+const blueprintUses = (name: string) =>
+  Boolean(wheel.value?.blueprint?.some(node => node.use === name))
+const restoreDisabled = computed(
+  () => !!context.value?.locked || busy.value || loading.value || saving.value
+)
+const restoreOnNativeView = computed(() =>
+  nativeActions.value.includes('view') ? () => startNative('view') : undefined
+)
+provide(configRestoreContextKey, {
+  targets: backupTargets,
+  api: restoreApi,
+  open: restoreOpen,
+  onNativeView: restoreOnNativeView,
+  dirty: computed(() => draft.dirtyCount.value > 0),
+  disabled: restoreDisabled,
+  scriptName: scriptType,
+  scriptId,
+  userId: computed(() => (props.mode === 'user' ? userId.value : null)),
+})
 watch([configUid, userId, scriptId, () => props.subPage], () => {
   restoreOpen.value = false
 })
@@ -259,7 +278,8 @@ function makePanelEditor(locked: boolean, resolveMount = () => wheel.value) {
       restoreOpen.value = true
       if (!subPageId.value) {
         await nextTick()
-        restoreGroup.value?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+        const targetEl = restoreGroup.value ?? document.querySelector('.config-restore-group')
+        targetEl?.scrollIntoView({ behavior: 'smooth', block: 'start' })
       }
     },
   })
@@ -413,8 +433,7 @@ defineExpose({
       :error="error"
       :empty="
         !configUid ||
-        (context?.blocks == null &&
-          !surface &&
+        (!surface &&
           !$slots.fallback &&
           !groups.length &&
           !setupMode &&
@@ -426,18 +445,8 @@ defineExpose({
       overlay-loading
       @retry="reload"
     >
-      <ConfigBlockList
-        v-if="context?.blocks != null"
-        :editor="editor"
-        :mode="mode"
-        :script-id="scriptId"
-        :user-id="userId"
-        :locked="locked"
-        :setup-mode="setupMode"
-        @finish="finish()"
-      />
       <PluginUiMount
-        v-else-if="wheel"
+        v-if="wheel"
         :mount="wheel"
         :target="wheelTarget"
         :editor="makePanelEditor(locked)"
@@ -569,13 +578,16 @@ defineExpose({
     >
       <EditorForm :locked="locked || !!context?.locked" />
       <WebhookManager
-        v-if="context?.blocks == null && hasWebhooks"
+        v-if="hasWebhooks && !blueprintUses('webhooks')"
         :key="userId"
         mode="user"
         :script-id="scriptId"
         :user-id="userId"
       />
-      <div v-if="backupTargets.length" ref="restoreGroup">
+      <div
+        v-if="backupTargets.length && !blueprintUses('config-restore')"
+        ref="restoreGroup"
+      >
         <RestoreModal :locked="locked || !!context?.locked" :embedded="true" />
       </div>
     </ConfigLockPanel>

@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test'
 import { defineComponent, h } from 'vue'
 import { createMemoryHistory, createRouter, RouterView } from 'vue-router'
 import { testView } from '../../../tests/vueRenderer'
-import { GetService, Service, PluginState, type PluginProvidedScriptType } from '@/api'
+import { GetService, Service, PluginState } from '@/api'
 import { PanelBinding } from '@/api/models/PanelBinding'
 import {
   resolveScriptEditorAccountReturn,
@@ -30,7 +30,6 @@ const pluginRecord = (scriptType: string, surface = PanelBinding.surface.SCRIPT)
     hasPasswordField: false,
     hasAccountField: false,
     supportsDesktopSession: false,
-    blockSurfaces: [] as NonNullable<PluginProvidedScriptType['blockSurfaces']>,
   },
   frontend: {
     diagnostics: [],
@@ -276,81 +275,71 @@ describe('应用路由', () => {
     expect(resolveScriptEditorAccountReturn(router, 'id')).toEqual(account)
   })
 
-  it.each(['wheel', 'blocks'] as const)(
-    '新增账号在插件接管账号界面时跳过旧页面（%s）',
-    async kind => {
-      const { default: router } = await import('./index')
-      const { genericEditorRoutes } = await import('../../modules/scripts/scriptEditorRoutes')
-      const component = { render: () => null }
-      const add = genericEditorRoutes.find(route => route.name === 'GenericUserAdd')!
-      router.addRoute({ ...add, meta: { ...add.meta, skipGuard: true } })
-      router.addRoute({
-        path: '/whimbox-add/:scriptId',
-        name: 'WhimboxUserAdd',
-        component,
-        meta: { skipGuard: true, scriptPage: 'userAdd', scriptType: 'Whimbox' },
-      })
-      router.addRoute({
-        path: '/whimbox-edit/:scriptId/:scriptType/:userId',
-        name: 'GenericUserEdit',
-        component,
-        meta: { skipGuard: true, scriptPage: 'userEdit' },
-      })
-      const record = pluginRecord('Whimbox', PanelBinding.surface.USER)
-      if (kind === 'blocks') {
-        record.frontend.bindings = []
-        record.providedScript.blockSurfaces = ['user']
+  it('新增账号在插件接管账号界面时跳过旧页面', async () => {
+    const { default: router } = await import('./index')
+    const { genericEditorRoutes } = await import('../../modules/scripts/scriptEditorRoutes')
+    const component = { render: () => null }
+    const add = genericEditorRoutes.find(route => route.name === 'GenericUserAdd')!
+    router.addRoute({ ...add, meta: { ...add.meta, skipGuard: true } })
+    router.addRoute({
+      path: '/whimbox-add/:scriptId',
+      name: 'WhimboxUserAdd',
+      component,
+      meta: { skipGuard: true, scriptPage: 'userAdd', scriptType: 'Whimbox' },
+    })
+    router.addRoute({
+      path: '/whimbox-edit/:scriptId/:scriptType/:userId',
+      name: 'GenericUserEdit',
+      component,
+      meta: { skipGuard: true, scriptPage: 'userEdit' },
+    })
+    const record = pluginRecord('Whimbox', PanelBinding.surface.USER)
+    vi.spyOn(Service, 'getPluginRegistryApiPluginRegistryGetPost').mockResolvedValue({
+      code: 200,
+      data: { record },
+    })
+    const create = vi.spyOn(Service, 'addUserApiScriptsUserAddPost').mockResolvedValue({
+      code: 200,
+      userId: 'new-user',
+      data: {},
+    })
+    vi.spyOn(GetService, 'getScriptTypesApiScriptsTypesGet').mockResolvedValue({
+      code: 200,
+      types: ['Whimbox'],
+    })
+    const view = testView(defineComponent(() => () => h(RouterView)))
+    view.app.use(router)
+    view.stub({ ASpin: 'div' })
+    view.mount()
+    try {
+      for (const [state, version] of [
+        [PluginState.DISABLED, 2],
+        [PluginState.ENABLED, 1],
+      ] as const) {
+        record.info.state = state
+        record.frontend.pages.edit.web.panelApi = version
+        await router.push({
+          name: 'WhimboxUserAdd',
+          params: { scriptId: 's' },
+          query: { v: version },
+        })
+        expect(router.currentRoute.value.name).toBe('WhimboxUserAdd')
+        expect(create).not.toHaveBeenCalled()
       }
-      vi.spyOn(Service, 'getPluginRegistryApiPluginRegistryGetPost').mockResolvedValue({
-        code: 200,
-        data: { record },
-      })
-      const create = vi.spyOn(Service, 'addUserApiScriptsUserAddPost').mockResolvedValue({
-        code: 200,
-        userId: 'new-user',
-        data: {},
-      })
-      vi.spyOn(GetService, 'getScriptTypesApiScriptsTypesGet').mockResolvedValue({
-        code: 200,
-        types: ['Whimbox'],
-      })
-      const view = testView(defineComponent(() => () => h(RouterView)))
-      view.app.use(router)
-      view.stub({ ASpin: 'div' })
-      view.mount()
-      try {
-        for (const [state, version] of [
-          [PluginState.DISABLED, 2],
-          [PluginState.ENABLED, 1],
-        ] as const) {
-          record.info.state = state
-          record.frontend.pages.edit.web.panelApi = version
-          if (kind === 'blocks' && state === PluginState.ENABLED)
-            record.providedScript.blockSurfaces = ['plan']
-          await router.push({
-            name: 'WhimboxUserAdd',
-            params: { scriptId: 's' },
-            query: { v: version },
-          })
-          expect(router.currentRoute.value.name).toBe('WhimboxUserAdd')
-          expect(create).not.toHaveBeenCalled()
-        }
-        record.frontend.pages.edit.web.panelApi = 2
-        if (kind === 'blocks') record.providedScript.blockSurfaces = ['user']
-        await router.push({ name: 'WhimboxUserAdd', params: { scriptId: 's' }, hash: '#account' })
-        await vi.waitFor(() =>
-          expect(router.currentRoute.value).toMatchObject({
-            name: 'GenericUserEdit',
-            params: { scriptId: 's', scriptType: 'Whimbox', userId: 'new-user' },
-            hash: '#account',
-          })
-        )
-        expect(create).toHaveBeenCalledExactlyOnceWith({ scriptId: 's', firstOnly: undefined })
-      } finally {
-        view.app.unmount()
-      }
+      record.frontend.pages.edit.web.panelApi = 2
+      await router.push({ name: 'WhimboxUserAdd', params: { scriptId: 's' }, hash: '#account' })
+      await vi.waitFor(() =>
+        expect(router.currentRoute.value).toMatchObject({
+          name: 'GenericUserEdit',
+          params: { scriptId: 's', scriptType: 'Whimbox', userId: 'new-user' },
+          hash: '#account',
+        })
+      )
+      expect(create).toHaveBeenCalledExactlyOnceWith({ scriptId: 's', firstOnly: undefined })
+    } finally {
+      view.app.unmount()
     }
-  )
+  })
 
   it('按后端当前能力放行插件直达地址', async () => {
     const { default: router } = await import('./index')

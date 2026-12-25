@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import json
 import re
-from collections.abc import Collection
 from hashlib import sha256
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -59,7 +58,6 @@ class MountedFrontend:
         self.activation_id = uuid4().hex
         self.pages: dict[str, dict[str, PanelArtifactInfo]] = {}
         self.bindings: list[PanelBinding] = []
-        self.block_pages: frozenset[str] = frozenset()
         self.diagnostics: list[str] = []
         self._assets: dict[str, tuple[str, bytes]] = {}
 
@@ -71,7 +69,6 @@ class MountedFrontend:
         script_key: str | None,
         plan_type: str | None,
         gate: CallGate,
-        block_pages: Collection[str] = (),
         game: bool = False,
         tool: bool = False,
     ) -> MountedFrontend | None:
@@ -82,7 +79,7 @@ class MountedFrontend:
         try:
             if _linked(package) or _linked(root) or _linked(manifest):
                 raise ValueError("UI 目录和清单不能使用链接")
-            if not manifest.exists() and not block_pages:
+            if not manifest.exists():
                 return None
             raw = manifest.read_bytes()
             digest.update(len(raw).to_bytes(8, "big"))
@@ -101,11 +98,6 @@ class MountedFrontend:
             )
         except (OSError, ValueError, RecursionError) as error:
             self.diagnostics.append(f"manifest.json: {error}")
-
-        requested_pages = frozenset(block_pages)
-        self.block_pages = requested_pages.intersection(self.pages)
-        for page in sorted(requested_pages - self.block_pages):
-            self.diagnostics.append(f"block_pages.{page}: 引用了不可用页面")
 
         for path, (_, content) in sorted(self._assets.items()):
             encoded = path.encode()
@@ -264,11 +256,7 @@ class MountedFrontend:
         self, *, revision: str, asset: str, prefix: str, request: Request
     ) -> Response:
         """仅返回当前修订的规范 URL，按资源类型附加隔离策略。"""
-        if (
-            not (self.bindings or self.block_pages)
-            or revision != self.revision
-            or asset not in self._assets
-        ):
+        if not self.bindings or revision != self.revision or asset not in self._assets:
             return Response(status_code=404)
         raw_path = request.scope.get("raw_path")
         canonical = f"{quote(prefix)}/ui/{revision}/{quote(asset)}".encode("ascii")

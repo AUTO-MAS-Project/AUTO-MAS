@@ -1,4 +1,5 @@
 export { default as BasicInfoBlock } from './BasicInfoBlock.vue'
+export { default as ConfigRestoreBlock } from './ConfigRestoreBlock.vue'
 export { default as ConfigSourceBlock } from './ConfigSourceBlock.vue'
 export { default as DeclarativeGroup } from './DeclarativeGroup.vue'
 export { default as GameBindingBlock } from './GameBindingBlock.vue'

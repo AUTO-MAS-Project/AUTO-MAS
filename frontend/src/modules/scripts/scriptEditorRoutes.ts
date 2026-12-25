@@ -95,12 +95,9 @@ export async function resolveScriptPanelRoute(
   const custom = routeNameOf(type, page)
   const generic = page === 'userAdd' ? 'GenericUserAdd' : genericPanelRoute[kind]
   if (!router.hasRoute(custom)) return
-  const { frontendByScriptKey, blockSurfacesByScriptKey } = indexPluginScriptTypes(
-    (await getPluginRegistry()).data
-  )
+  const { frontendByScriptKey } = indexPluginScriptTypes((await getPluginRegistry()).data)
   const surface = frontendByScriptKey.get(type)?.[kind]
-  const name =
-    blockSurfacesByScriptKey.get(type)?.has(kind) || compatibleWheel(surface) ? generic : custom
+  const name = compatibleWheel(surface) ? generic : custom
   if (name === to.name) {
     if (page === 'userAdd' && name === custom) return
     return true

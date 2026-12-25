@@ -11,7 +11,6 @@ from auto_mas_core import (
     Config,
     ConfigCollection,
     ConfigGroup,
-    DeclarativeBlock,
     FilePath,
     FolderPath,
     ScriptEntry,
@@ -44,8 +43,6 @@ def config_name(value: str) -> str:
 
 
 class MaaCliUserConfig(UserEntry):
-    ui_blocks = (DeclarativeBlock(("info", "task")),)
-
     class Task(ConfigGroup):
         name: Annotated[
             str, select(option_source="tasks", depends_on={"configUid": "$uid"})
@@ -59,8 +56,6 @@ class MaaCliUserConfig(UserEntry):
 
 
 class MaaCliConfig(ScriptEntry):
-    ui_blocks = (DeclarativeBlock(("info", "cli")),)
-
     class Cli(ConfigGroup):
         executable: FilePath = Field(
             default=None, description="maa 可执行文件（留空自动查找）"

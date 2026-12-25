@@ -6,7 +6,7 @@ import os
 import sys
 from dataclasses import replace
 from shutil import copytree, ignore_patterns
-from typing import TYPE_CHECKING, Annotated, cast
+from typing import TYPE_CHECKING, cast
 from unittest.mock import AsyncMock
 from uuid import uuid4
 
@@ -26,13 +26,7 @@ from app.api import (
 from app.config import (
     ConfigCollection,
     ConfigGroup,
-    DeclarativeBlock,
-    HostBlock,
-    PluginBlock,
-    UiVisibility,
-    collection,
     config_manager,
-    ui,
     virtual_field,
 )
 from app.core import Config, Plugin
@@ -40,9 +34,7 @@ from app.core.i18n import I18n
 from app.models.config import (
     GeneralConfig,
     PluginRegistryCollection,
-    ScriptEntry,
     ToolEntry,
-    UserEntry,
 )
 from app.plugin.base.tool import ToolDecl, ToolPlugin
 from app.plugin.errors import PluginOperationError, PluginPrecheckError
@@ -586,128 +578,7 @@ async def test_script_and_user_bindings_authorize_actual_targets(
         assert response.status_code == 403
 
 
-async def test_block_only_page_projects_and_authorizes_owning_user(
-    host, demo_package, monkeypatch
-):
-    record, ui_dir = demo_package
-    plugin = record._plugin_cls
-    decl = plugin.decl
-
-    class HiddenFields(ConfigGroup):
-        Value: str = ""
-
-    class BlockUser(UserEntry):
-        ui_blocks = (
-            HostBlock("game_binding"),
-            DeclarativeBlock(("Hidden",)),
-            PluginBlock("stage", ("info",)),
-            PluginBlock("missing", ("notify",)),
-        )
-        Hidden: Annotated[HiddenFields, ui(visibility=UiVisibility.HIDE)] = Field(
-            default_factory=HiddenFields
-        )
-
-    class BlockScript(ScriptEntry):
-        users: ConfigCollection[BlockUser] = collection(BlockUser)  # pyright: ignore[reportIncompatibleVariableOverride]
-
-    class BlockPlan(decl.plan_type):
-        ui_blocks = (DeclarativeBlock(("First",)),)
-
-    monkeypatch.setattr(
-        plugin,
-        "decl",
-        replace(
-            decl, script_type=BlockScript, user_type=BlockUser, plan_type=BlockPlan
-        ),
-    )
-    manifest = ui_dir / "manifest.json"
-    data = json.loads(manifest.read_bytes())
-    data["pages"]["stage"] = data["pages"]["plan"]
-    data["pages"]["missing"] = {"web": {"entry": "missing.html", "panelApi": 1}}
-    data["bindings"] = []
-    manifest.write_text(json.dumps(data), encoding="utf8")
-    await Plugin.enable(record)
-
-    document = await registry_document(host, record)
-    assert document["providedScript"]["blockSurfaces"] == ["user", "plan"]
-    frontend = document["frontend"]
-    assert frontend["bindings"] == []
-    assert any("block_pages.missing" in message for message in frontend["diagnostics"])
-    assert (
-        await host.get(asset_url(record, frontend["revision"], "plan.js"))
-    ).status_code == 200
-
-    script_id, script = await Config.add_script("Demo15")
-    user_id, user = await Config.add_user(str(script_id))
-    ids = {"scriptId": str(script_id), "userId": str(user_id)}
-    response = (await host.post("/api/scripts/user/get", json=ids)).json()
-    detail = response["editor"]
-    assert "Hidden" not in response["data"][str(user_id)]["ui"]["hints"]
-    assert detail["blocks"] == [
-        {"kind": "host", "name": "game_binding"},
-        {"kind": "declarative", "groups": ["Hidden"]},
-        {
-            "kind": "plugin",
-            "pageId": "stage",
-            "fallbackGroups": ["info"],
-            "mount": {
-                "pageId": "stage",
-                "pluginName": "demo15",
-                "revision": frontend["revision"],
-                "activationId": frontend["activationId"],
-                "artifacts": {
-                    "web": {
-                        "entry": "plan.js",
-                        "panelApi": 2,
-                        "styles": ["plan.css"],
-                        "components": {},
-                        "blueprint": [],
-                    }
-                },
-            },
-        },
-        {
-            "kind": "plugin",
-            "pageId": "missing",
-            "fallbackGroups": ["notify"],
-            "mount": None,
-        },
-    ]
-
-    headers = {
-        "X-Plugin-Ui-Provider": "demo15",
-        "X-Plugin-Ui-Activation": frontend["activationId"],
-        "X-Plugin-Ui-Page": "stage",
-    }
-    update = {**ids, "data": {"info": {"name": "from-block"}}}
-    response = await host.post("/api/scripts/user/update", json=update, headers=headers)
-    assert response.status_code == 200 and response.json()["code"] == 200
-    assert isinstance(user, BlockUser)
-    assert user.info.name == "from-block"
-    response = await host.post(
-        "/api/scripts/update",
-        json={"scriptId": str(script_id), "data": {"info": {"name": "denied"}}},
-        headers=headers,
-    )
-    assert isinstance(script, BlockScript)
-    assert response.status_code == 403 and script.info.name != "denied"
-    update["data"]["info"]["name"] = "denied"
-    for override, status in (
-        ({"X-Plugin-Ui-Page": "plan"}, 403),
-        ({"X-Plugin-Ui-Page": "missing"}, 403),
-        ({"X-Plugin-Ui-Activation": "stale"}, 409),
-    ):
-        response = await host.post(
-            "/api/scripts/user/update", json=update, headers={**headers, **override}
-        )
-        assert response.status_code == status
-    assert isinstance(user, BlockUser)
-    assert user.info.name == "from-block"
-
-
-async def test_manifest_without_bindings_or_declared_pages_does_not_serve_assets(
-    host, demo_package
-):
+async def test_manifest_without_bindings_does_not_serve_assets(host, demo_package):
     record, ui_dir = demo_package
     manifest = ui_dir / "manifest.json"
     data = json.loads(manifest.read_bytes())
@@ -716,7 +587,6 @@ async def test_manifest_without_bindings_or_declared_pages_does_not_serve_assets
     await Plugin.enable(record)
 
     document = await registry_document(host, record)
-    assert document["providedScript"]["blockSurfaces"] == []
     frontend = document["frontend"]
     assert "plan" in frontend["pages"]
     assert (
@@ -724,25 +594,72 @@ async def test_manifest_without_bindings_or_declared_pages_does_not_serve_assets
     ).status_code == 404
 
 
-async def test_host_and_declarative_blocks_enable_without_ui_directory(
-    host, demo_package, monkeypatch
+async def test_blueprint_user_page_projects_and_authorizes_owning_user(
+    host, demo_package
 ):
     record, ui_dir = demo_package
-    ui_dir.rename(ui_dir.with_name("unused-ui"))
-    plugin = record._plugin_cls
-    decl = plugin.decl
-
-    class BlockScript(decl.script_type):
-        ui_steps = ()
-        ui_sections = {}
-        ui_blocks = (HostBlock("config_restore"), DeclarativeBlock(("Info", "Setup")))
-
-    monkeypatch.setattr(plugin, "decl", replace(decl, script_type=BlockScript))
+    manifest = ui_dir / "manifest.json"
+    data = json.loads(manifest.read_bytes())
+    data["pages"]["user"] = {
+        "web": {
+            "panelApi": 2,
+            "styles": ["plan.css"],
+            "components": {"demo-user": {"kind": "block", "entry": "plan.js"}},
+            "blueprint": [
+                {"use": "demo-user"},
+                {"use": "game-binding"},
+                {"use": "notify"},
+                {"use": "config-restore"},
+            ],
+        }
+    }
+    data["bindings"] = [
+        {"surface": "user", "scriptType": "Demo15", "page": "user"},
+    ]
+    manifest.write_text(json.dumps(data), encoding="utf8")
     await Plugin.enable(record)
 
     document = await registry_document(host, record)
-    assert document["frontend"] is None
-    assert document["providedScript"]["blockSurfaces"] == ["script", "setup"]
+    frontend = document["frontend"]
+    assert frontend["diagnostics"] == []
+    assert (
+        await host.get(asset_url(record, frontend["revision"], "plan.js"))
+    ).status_code == 200
+
+    script_id, _ = await Config.add_script("Demo15")
+    user_id, user = await Config.add_user(str(script_id))
+    ids = {"scriptId": str(script_id), "userId": str(user_id)}
+    response = (await host.post("/api/scripts/user/get", json=ids)).json()
+    surface = response["editor"]["frontendSurfaces"]["user"]
+    assert surface["pageId"] == "user"
+    assert surface["artifacts"]["web"]["entry"] is None
+    assert surface["artifacts"]["web"]["components"] == {
+        "demo-user": {"kind": "block", "entry": "plan.js"}
+    }
+    assert [node["use"] for node in surface["artifacts"]["web"]["blueprint"]] == [
+        "demo-user",
+        "game-binding",
+        "notify",
+        "config-restore",
+    ]
+
+    headers = {
+        "X-Plugin-Ui-Provider": "demo15",
+        "X-Plugin-Ui-Activation": frontend["activationId"],
+        "X-Plugin-Ui-Page": "user",
+    }
+    update = {**ids, "data": {"info": {"name": "from-blueprint"}}}
+    res = await host.post("/api/scripts/user/update", json=update, headers=headers)
+    assert res.status_code == 200 and res.json()["code"] == 200
+    assert user.info.name == "from-blueprint"
+    for override, status in (
+        ({"X-Plugin-Ui-Page": "plan"}, 403),
+        ({"X-Plugin-Ui-Activation": "stale"}, 409),
+    ):
+        res = await host.post(
+            "/api/scripts/user/update", json=update, headers={**headers, **override}
+        )
+        assert res.status_code == status
 
 
 async def test_manifest_only_reload_revokes_session(demo):
