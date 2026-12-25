@@ -1677,7 +1677,19 @@ async def test_remote_environment_reader_survives_unconfirmed_exit(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "outcome", ["normal", "spawn_error", "timeout", "unsubscribe_error"]
+    "outcome",
+    [
+        "normal",
+        "spawn_error",
+        "recover",
+        "timeout",
+        "serial",
+        "serial_timeout",
+        "queued",
+        "queued_timeout",
+        "cancel",
+        "unsubscribe_error",
+    ],
 )
 async def test_remote_devices_follow_confirmed_worker_exit(
     world, tmp_path, monkeypatch, outcome
@@ -1691,11 +1703,17 @@ async def test_remote_devices_follow_confirmed_worker_exit(
     from app.execution_session import WorkerLaunchSpec, remote_runner
     from app.models.config import UserEntry
     from app.models.task import TaskItem, TaskUserItem
+    from app.plugin.base.game import DeviceSubscribeError
     from app.utils.common.log_flow.session import LogFlowSession
 
+    serial = outcome.startswith("serial")
+    failed_retry = outcome.endswith("timeout")
+    retry_started = asyncio.Event()
+    resume = asyncio.Event()
+    waiting = []
     monkeypatch.setattr(core, "GameManager", world.manager)
     monkeypatch.setitem(config_manager._collections, "games", world.games)
-    game = next(iter(world.games.values()))
+    game = tuple(world.games.values())[1 if serial else 0]
     game.info.type = "client"
     await game.commit()
     devices = list(game.devices.values())
@@ -1721,15 +1739,23 @@ async def test_remote_devices_follow_confirmed_worker_exit(
     await script.users.commit()
     runner = remote_runner.RemoteL3Runner(script, entry)
     session = ReadySession(child, 7, "test", 1)
+
+    async def wait():
+        if outcome == "normal":
+            return 0
+        if process.wait.await_count <= 2:
+            raise TimeoutError
+        retry_started.set()
+        await resume.wait()
+        if failed_retry and process.wait.await_count == 3:
+            raise TimeoutError
+        return 0
+
     process = SimpleNamespace(
         session=session,
         stdin=Mock(),
         terminate=AsyncMock(),
-        wait=AsyncMock(
-            side_effect=[TimeoutError(), TimeoutError(), TimeoutError(), 0]
-            if outcome != "normal"
-            else [0]
-        ),
+        wait=AsyncMock(side_effect=wait),
     )
     lease = SimpleNamespace(
         session=session, spawn_worker=AsyncMock(return_value=process)
@@ -1744,9 +1770,21 @@ async def test_remote_devices_follow_confirmed_worker_exit(
         if outcome == "unsubscribe_error" and len(released) == 1:
             raise OSError("设备已解锁，后续修复失败")
 
+    async def enqueue():
+        if serial:
+            # 另一款串行游戏与旧订阅只共享全局串行闸门。
+            return [await world.enqueue(uuid4(), game_index=2)]
+        return [await world.enqueue(uuid4(), device_index=i) for i in range(2)]
+
     async def drive(*args):
-        assert await runner.dispatch("try_user", {"uid": str(uid)})
-        assert (await runner.dispatch("acquire_user_game", {"uid": str(uid)}))["game"]
+        if not serial:
+            assert await runner.dispatch("try_user", {"uid": str(uid)})
+            assert (await runner.dispatch("acquire_user_game", {"uid": str(uid)}))[
+                "game"
+            ]
+        if outcome.startswith("queued"):
+            waiting.extend(await enqueue())
+            assert all(not task.done() for task in waiting)
 
     monkeypatch.setattr(world.manager, "unsubscribe", release)
     monkeypatch.setattr(runner, "drive", drive)
@@ -1762,17 +1800,36 @@ async def test_remote_devices_follow_confirmed_worker_exit(
         with pytest.raises(TimeoutError):
             await runner.run(lease, "test_worker", spec)
         assert not entry.users[account].is_locked
-        waiting = [await world.enqueue(uuid4(), device_index=i) for i in range(2)]
-        await LogFlowSession.retry_unconfirmed_workers()
+        if not waiting:
+            waiting = await enqueue()
+        await asyncio.wait_for(retry_started.wait(), 2)
         assert not released
         assert all(not task.done() for task in waiting)
         assert LogFlowSession.has_unconfirmed_workers()
-        await asyncio.gather(
-            *(LogFlowSession.retry_unconfirmed_workers() for _ in range(2))
-        )
+        if outcome == "cancel":
+            waiting[0].cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await waiting[0]
+            waiting[0] = await world.enqueue(uuid4())
+        follower = await world.enqueue(uuid4()) if outcome == "recover" else None
+        resume.set()
+        if failed_retry:
+            for task in waiting:
+                with pytest.raises(DeviceSubscribeError) as failed:
+                    await asyncio.wait_for(task, 2)
+                assert failed.value.reason == "unconfirmed_worker"
+            assert not released
+            assert LogFlowSession.has_unconfirmed_workers()
+            waiting = await enqueue()
         await asyncio.wait_for(asyncio.gather(*waiting), 2)
-        assert len(released) == len(set(released)) == 2
-        assert process.terminate.await_count == 3
+        assert len(released) == len(set(released)) == (1 if serial else 2)
+        if follower is not None:
+            # 队首接手后，后续请求应继续按原顺序等待正常设备释放。
+            assert not follower.done()
+            _, handle = waiting[0].result()
+            await handle.release()
+            await asyncio.wait_for(follower, 2)
+        assert process.terminate.await_count == (3 if failed_retry else 2)
     assert not LogFlowSession.has_unconfirmed_workers()
     assert not LogFlowSession.has_shared_environment_readers()
 
