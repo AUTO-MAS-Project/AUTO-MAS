@@ -523,37 +523,38 @@ def test_guard_recovery_cas_and_login_grace(monkeypatch, tmp_path):
 
     registry = {}
 
-    def write(hive, path, name, value):
-        assert hive == "user"
+    def write(path, name, value):
         if value is None:
             registry.pop((path, name), None)
         else:
             registry[path, name] = value
 
-    monkeypatch.setattr(g, "current_identity", lambda: ("fixture", "sid"))
     monkeypatch.setattr(g, "_write", write)
-    monkeypatch.setattr(g, "_read", lambda hive, path, name: registry.get((path, name)))
+    monkeypatch.setattr(g, "_read", lambda path, name: registry.get((path, name)))
     monkeypatch.setattr(g.shell, "SHGetFolderPath", lambda *_: str(tmp_path))
     monkeypatch.setattr(g, "login_time", g.time.time)
     log = []
     guard = g.StartupAppsLogonGuard(
-        False, lambda event, **fields: log.append(fields["reason"])
+        lambda event, **fields: log.append(fields["reason"])
     )
     guard.begin()
     assert not registry and log == ["primary_logon_grace"]
     monkeypatch.setattr(g, "login_time", lambda: 0)
     (tmp_path / "launch.lnk").touch()
+    (tmp_path / "disabled.lnk").touch()
     (tmp_path / "desktop.ini").touch()
-    task = SimpleNamespace(Enabled=True)
-    monkeypatch.setattr(g, "_tasks", lambda: {"fixture": task})
+    disabled_value = [3, g.base64.b64encode(b"\x03" + b"\x00" * 11).decode()]
+    registry[g._FOLDER, "disabled.lnk"] = disabled_value
     guard.begin()
-    assert not task.Enabled
     assert len(g.base64.b64decode(registry[g._FOLDER, "launch.lnk"][1])) == 12
+    assert registry[g._FOLDER, "disabled.lnk"] == disabled_value
     assert (g._FOLDER, "desktop.ini") not in registry
     registry[g._CLICK, "DisableClickToDo"] = [4, 0]
-    g.StartupAppsLogonGuard(False, lambda *a, **kw: None).restore_pending()
-    assert task.Enabled
-    assert registry == {(g._CLICK, "DisableClickToDo"): [4, 0]}
+    g.StartupAppsLogonGuard(lambda *a, **kw: None).restore_pending()
+    assert registry == {
+        (g._CLICK, "DisableClickToDo"): [4, 0],
+        (g._FOLDER, "disabled.lnk"): disabled_value,
+    }
 
 
 @pytest.mark.asyncio
@@ -670,19 +671,18 @@ def test_startup_guard_does_not_write_without_backup(monkeypatch, tmp_path):
     from app.execution_session.child_session import startup_guard as guard
 
     monkeypatch.setattr(guard, "login_time", lambda: 0)
-    monkeypatch.setattr(guard, "current_identity", lambda: ("fixture", "sid"))
     monkeypatch.setattr(guard.shell, "SHGetFolderPath", lambda *_: str(tmp_path))
     monkeypatch.setattr(guard, "_read", lambda *args: None)
     paths = []
 
-    def denied(hive, path, *args):
-        paths.append((hive, path))
+    def denied(path, *args):
+        paths.append(path)
         raise PermissionError
 
     monkeypatch.setattr(guard, "_write", denied)
-    g = guard.StartupAppsLogonGuard(True, lambda *a, **kw: None)
+    g = guard.StartupAppsLogonGuard(lambda *a, **kw: None)
     g.begin()
-    assert set(paths) == {("machine", guard._JOURNAL)}
+    assert paths == [guard._JOURNAL]
 
 
 @windows
@@ -876,67 +876,6 @@ def test_host_eof_releases_viewer_without_logging_off(monkeypatch):
     logoff.assert_not_called()
     assert instance.viewer is None and instance.session_id is None
     instance.report.assert_called_with("state", state="idle")
-
-
-@windows
-def test_startup_guard_elevated_recovers_user_journal_safely_and_drops_missing_task(
-    monkeypatch,
-):
-    import json
-
-    from app.execution_session.child_session import startup_guard as g
-
-    registry = {
-        ("user", g._POLICY, "DisableCurrentUserRun"): [4, 1],
-        ("machine", g._POLICY, "DisableLocalMachineRun"): [4, 1],
-        ("user", g._JOURNAL, "sid"): [
-            1,
-            json.dumps(
-                [
-                    {
-                        "hive": "user",
-                        "path": g._POLICY,
-                        "name": "DisableCurrentUserRun",
-                        "previous": None,
-                        "applied": [4, 1],
-                    },
-                    # 模拟非提权 HKCU 日志被篡改企图改写 HKLM：必须被拒绝。
-                    {
-                        "hive": "machine",
-                        "path": g._POLICY,
-                        "name": "DisableLocalMachineRun",
-                        "previous": None,
-                        "applied": [4, 1],
-                    },
-                    # 已卸载的计划任务不再无限阻塞恢复。
-                    {"task": r"\RemovedApp", "previous": True, "applied": False},
-                ]
-            ),
-        ],
-    }
-
-    def write(hive, path, name, value):
-        if value is None:
-            registry.pop((hive, path, name), None)
-        else:
-            registry[hive, path, name] = value
-
-    monkeypatch.setattr(g, "current_identity", lambda: ("fixture", "sid"))
-    monkeypatch.setattr(g, "_write", write)
-    monkeypatch.setattr(
-        g, "_read", lambda hive, path, name: registry.get((hive, path, name))
-    )
-    monkeypatch.setattr(g, "_tasks", lambda: {})
-    warnings = []
-    guard = g.StartupAppsLogonGuard(
-        True, lambda event, **fields: warnings.append(fields["reason"])
-    )
-    assert guard.restore_pending() is False
-    # 合法的 HKCU 项已恢复，被篡改的 HKLM 项未被写入，缺失任务已丢弃。
-    assert ("user", g._POLICY, "DisableCurrentUserRun") not in registry
-    assert registry["machine", g._POLICY, "DisableLocalMachineRun"] == [4, 1]
-    assert "task_missing" in warnings
-    assert "restore_incomplete" in warnings
 
 
 @windows
