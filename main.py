@@ -71,34 +71,11 @@ get_application_environment = _utils_environment.get_application_environment
 
 logger = get_logger("主程序")
 
-# 清理启动链路（Runtime → uv run → 后端）注入的 Python/uv 环境变量。MAS 自身
-# 不消费它们，但进程环境会原样传给所有被 MAS 拉起的子进程（专项脚本启动器、
-# 提权 ShellExecute 等）：外部脚本自己的 uv/pip 会把环境解析到 MAS 的 runtime
-# venv 上、甚至尝试删除该目录（曾导致 ZzzOd 启动器报「运行环境同步失败」并
-# 损坏 venv）。uv run 实际注入 VIRTUAL_ENV、UV_PROJECT_ENVIRONMENT、UV、
-# UV_RUN_RECURSION_DEPTH 与 PATH 前置 <venv>/Scripts 五样，逐一摘除
-_leaked_venv = os.environ.pop("VIRTUAL_ENV", None)
-for _leaked_env in ("UV", "UV_PROJECT_ENVIRONMENT", "UV_RUN_RECURSION_DEPTH"):
-    os.environ.pop(_leaked_env, None)
-if _leaked_venv is not None:
-    logger.info(f"已清理启动链路注入的环境变量: VIRTUAL_ENV={_leaked_venv}")
-    # <venv>/Scripts（内含 python.exe/pip.exe）插在 PATH 里不摘的话，任何经
-    # PATH 裸调 python/pip 的子进程都会命中 MAS 的 runtime venv；按该值精确
-    # 摘除对应段，PATH 其余内容不动
-    _venv_scripts = os.path.normcase(
-        os.path.join(_leaked_venv, "Scripts" if os.name == "nt" else "bin").rstrip(
-            "\\/"
-        )
-    )
-    _path_entries = os.environ.get("PATH", "").split(os.pathsep)
-    _kept_entries = [
-        _entry
-        for _entry in _path_entries
-        if os.path.normcase(_entry.rstrip("\\/")) != _venv_scripts
-    ]
-    if _kept_entries != _path_entries:
-        os.environ["PATH"] = os.pathsep.join(_kept_entries)
-        logger.info(f"已从 PATH 摘除启动链路注入的段: {_venv_scripts}")
+from app.utils.common.process.environment import (  # noqa: E402
+    sanitize_startup_environment,
+)
+
+sanitize_startup_environment(logger=logger)
 
 # 正式版固定端口；开发环境错开一位，避免与用户已装正式版抢占同一端口
 DEFAULT_HTTP_PORT = 36163

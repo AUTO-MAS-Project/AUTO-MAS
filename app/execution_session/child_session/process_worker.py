@@ -171,6 +171,7 @@ def run_window_action(action: str, arguments: dict) -> int:
 
 
 def run_process(pipe, launch: dict, stdout, stderr) -> None:
+    from app.utils.common.process.environment import strip_compat_layer_env
     from app.utils.windows.process import WindowsTaskProcessJob
 
     owned = launch.get("owned", True)
@@ -198,7 +199,7 @@ def run_process(pipe, launch: dict, stdout, stderr) -> None:
             else subprocess.DEVNULL,
             stdout=stdout,
             stderr=subprocess.STDOUT if launch["merge"] else stderr,
-            env=launch["env"],
+            env=strip_compat_layer_env(launch["env"]),
             creationflags=job.creation_flags | subprocess.CREATE_NO_WINDOW,
         )
         try:
@@ -418,6 +419,9 @@ def main(handle_request: Callable = run) -> None:
     parser.add_argument("--diagnostics", type=Path, required=True)
     parser.add_argument("--handler-module")
     args = parser.parse_args()
+    from app.utils.common.process.environment import sanitize_child_runtime_environment
+
+    sanitize_child_runtime_environment()
     if sys.stderr is None:
         sys.stderr = open(os.devnull, "w", encoding="utf-8")
     if sys.stdout is None:
