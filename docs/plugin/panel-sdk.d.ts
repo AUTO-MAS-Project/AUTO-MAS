@@ -37,7 +37,7 @@ declare module '@auto-mas/host' {
     interval: number
     message: string
   }
-  export function useShareAuthorization(): {
+  export interface PanelShareAuthorization {
     idle: ShareAuthState
     error: import('vue').Ref<string | null>
     getShareAuthStatus: () => Promise<ShareAuthState | null>
@@ -174,6 +174,8 @@ declare module '@auto-mas/host' {
   ) => Promise<boolean> | boolean
 
   export interface PluginPanelContext {
+    /** 仅在允许上传模板的托管编辑页提供。只读、忙碌或卸载时操作返回 null。 */
+    readonly shareAuthorization?: PanelShareAuthorization
     /** 运行时已有。挂载元信息。 */
     readonly mount: PluginPanelMount
     readonly target: PluginPanelTarget

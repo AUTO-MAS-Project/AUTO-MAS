@@ -1,5 +1,4 @@
 import { LogPreviewIn, OpenAPI, Service } from '@/api'
-export { useShareAuthorization } from '@/composables/useShareAuthorization'
 import { useScriptEditorNavigation } from '@/router/scriptEditorRoutes'
 import { isRemoteWeb } from '@/utils/environment'
 import type { PluginPanelContext } from './usePluginUiRuntime'

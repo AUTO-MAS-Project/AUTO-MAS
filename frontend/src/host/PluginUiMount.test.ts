@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vite-plus/test'
 import { defineComponent, h, nextTick, shallowRef, type Component, type PropType } from 'vue'
 import { createI18n } from 'vue-i18n'
 import { QueryClient, VueQueryPlugin } from '@tanstack/vue-query'
-import { OpenAPI, TriggerUiState } from '@/api'
+import { OpenAPI, Service, ShareAuthStatusOut, TriggerUiState } from '@/api'
 import { useSaveQueue } from '@/composables/useSaveQueue'
 import BasicInfoBlock from '@/components/blocks/BasicInfoBlock.vue'
 import type {
@@ -1188,6 +1188,72 @@ describe('PluginUiMount 原生 Vue 挂载', () => {
       expect(view.text(view.find('output'))).toBe('99')
     } finally {
       view.app.unmount()
+    }
+  })
+})
+
+describe('模板分享授权', () => {
+  it('其他插件和非托管页均未获授权，公开 SDK 不提供全局入口', async () => {
+    installPluginHostRuntime()
+    expect(globalThis.__AUTO_MAS_HOST__?.host).not.toHaveProperty('useShareAuthorization')
+    const { view, target, getPanel, mount } = mountWheel({ initialMount: { pageId: 'script' } })
+    try {
+      target.value = { ...target.value, kind: 'script', scriptId: 'script' }
+      await vi.waitFor(() => expect(getPanel()?.target.kind).toBe('script'))
+      expect(getPanel()?.shareAuthorization).toBeUndefined()
+      target.value = { ...target.value, kind: 'tools' }
+      mount.value = { ...mount.value, pluginName: 'general_adapter' }
+      await vi.waitFor(() => expect(getPanel()?.target.kind).toBe('tools'))
+      expect(getPanel()?.shareAuthorization).toBeUndefined()
+    } finally {
+      view.app.unmount()
+    }
+  })
+
+  it('排队、切换只读状态及卸载后，旧面板不能操作共享授权会话', async () => {
+    const { view, target, getPanel, editor } = mountWheel({
+      initialMount: { pluginName: 'general_adapter', pageId: 'script' },
+    })
+    const pending = deferred<ShareAuthStatusOut>()
+    const start = vi
+      .spyOn(Service, 'startShareAuthApiShareAuthStartPost')
+      .mockResolvedValue({ code: 200, authStatus: ShareAuthStatusOut.authStatus.IDLE })
+    const cancel = vi
+      .spyOn(Service, 'cancelShareAuthApiShareAuthCancelPost')
+      .mockResolvedValue({ code: 200, authStatus: ShareAuthStatusOut.authStatus.IDLE })
+    try {
+      target.value = { ...target.value, kind: 'script', scriptId: 'script' }
+      await vi.waitFor(() => expect(getPanel()?.shareAuthorization).toBeDefined())
+      const auth = getPanel()!.shareAuthorization!
+      editor.value = { ...editor.value, locked: true }
+      await nextTick()
+      expect(getPanel()!.locked.value).toBe(true)
+      const lockedRequest = auth.startShareAuth()
+      editor.value = { ...editor.value, locked: false }
+      expect(await lockedRequest).toBeNull()
+      expect(start).not.toHaveBeenCalled()
+      start.mockReturnValueOnce(pending.promise)
+      const request = auth.startShareAuth()
+      await vi.waitFor(() => expect(start).toHaveBeenCalledTimes(1))
+      const queued = auth.cancelShareAuth()
+      editor.value = { ...editor.value, busy: true }
+      pending.resolve({ code: 200, authStatus: ShareAuthStatusOut.authStatus.PENDING })
+      expect(await request).toBeNull()
+      expect(await queued).toBeNull()
+      expect(cancel).not.toHaveBeenCalled()
+      editor.value = { ...editor.value, busy: false }
+      await nextTick()
+      await auth.cancelShareAuth()
+      expect(cancel).toHaveBeenCalledTimes(1)
+      target.value = { ...target.value, scriptId: 'other' }
+      await vi.waitFor(() => expect(getPanel()?.target.scriptId).toBe('other'))
+      expect(await auth.cancelShareAuth()).toBeNull()
+      expect(cancel).toHaveBeenCalledTimes(1)
+    } finally {
+      pending.resolve({ code: 200, authStatus: ShareAuthStatusOut.authStatus.IDLE })
+      view.app.unmount()
+      start.mockRestore()
+      cancel.mockRestore()
     }
   })
 })

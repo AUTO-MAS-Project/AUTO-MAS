@@ -49,33 +49,39 @@ const queueShareAuthAction = <T>(action: () => Promise<T>): Promise<T> => {
   return run
 }
 
-export function useShareAuthorization() {
+export function useShareAuthorization(canAccess: () => boolean = () => true) {
   const loading = ref(false)
   const error = ref<string | null>(null)
 
   const runAuthCall = async (
     call: () => Promise<ShareAuthStatusOut>
   ): Promise<ShareAuthState | null> => {
+    // 设备授权操作可能排在其他窗口的撤销之后，实际发请求时再确认面板仍可写。
+    if (!canAccess()) return null
     error.value = null
     try {
       const response = await call()
+      if (!canAccess()) return null
       if (response.code !== 200) {
         error.value = response.message || t('core.edit.share.startFailed')
         return null
       }
       return toAuthState(response)
     } catch (err) {
+      if (!canAccess()) return null
       error.value = err instanceof Error ? err.message : t('core.edit.share.startFailed')
       return null
     }
   }
 
   const getShareAuthStatus = async () => {
+    if (!canAccess()) return null
     await shareAuthTail
     return runAuthCall(() => Service.getShareAuthStatusApiShareAuthStatusPost())
   }
 
   const startShareAuth = async () => {
+    if (!canAccess()) return null
     loading.value = true
     try {
       return await queueShareAuthAction(() =>
@@ -89,8 +95,12 @@ export function useShareAuthorization() {
   // 轮询不占用变更队列，慢轮询期间仍可取消；后端会丢弃过期设备会话的结果。
   const pollShareAuth = () => runAuthCall(() => Service.pollShareAuthApiShareAuthPollPost())
 
-  const cancelShareAuth = () =>
-    queueShareAuthAction(() => runAuthCall(() => Service.cancelShareAuthApiShareAuthCancelPost()))
+  const cancelShareAuth = async () => {
+    if (!canAccess()) return null
+    return queueShareAuthAction(() =>
+      runAuthCall(() => Service.cancelShareAuthApiShareAuthCancelPost())
+    )
+  }
 
   return {
     idle: { ...IDLE_SHARE_AUTH },

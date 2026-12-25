@@ -20,6 +20,7 @@ import {
   getAnalyticsScriptType,
 } from '@/utils/analytics'
 import { apiOutcome } from '@/utils/featureAnalytics'
+import { useShareAuthorization } from '@/composables/useShareAuthorization'
 import { useConfirm } from '@/composables/useConfirm'
 import { registerPanelWriter, type EnqueuePanelWrite } from './panelWriter'
 import { createDeclarativeI18n } from '@/components/declarative/declarativeI18n'
@@ -109,6 +110,7 @@ export interface PluginPanelRequestResult {
 }
 
 export interface PluginPanelContext {
+  readonly shareAuthorization?: ReturnType<typeof useShareAuthorization>
   readonly mount: WheelMount
   readonly target: PluginUiTarget
   readonly surface: PluginUiTarget['kind']
@@ -627,7 +629,18 @@ export function usePluginUiRuntime(
       return result
     }
 
+    // 授权能力只发给宿主确认的通用脚本编辑页，不接受插件自行构造的面板身份。
+    const canShare =
+      pluginName === 'general_adapter' &&
+      pageId === 'script' &&
+      target.kind === 'script' &&
+      !!target.scriptId
     const context: PluginPanelContext = {
+      ...(canShare && {
+        shareAuthorization: useShareAuthorization(
+          () => writable() && !editor().busy && generation === currentGen
+        ),
+      }),
       mount,
       target,
       surface: target.kind,
