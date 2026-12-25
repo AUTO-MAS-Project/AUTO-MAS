@@ -8,7 +8,7 @@ AUTO-MAS 主程序仓库维护**宿主运行时、核心 SDK（`plugins/auto_mas
 | --- | --- | --- |
 | **外置插件（默认路径）** | `MAA`、`SRC`、`Whimbox`、`BetterGI`、`MaaFW`、`M9A`、`MSS`、`MaaEnd`、`ZzzOd`、`BAAH`、`Okww`、`OkNte`、`HSR`（含各插件计划表） | 独立仓库开发，通过 `ScriptAdapterPlugin` + `ScriptTypeDecl` 动态注册，通用编辑器渲染 |
 | **工具插件** | [计数器示例](../examples/tool-plugin-template)及外置工具 | 通过 `ToolPlugin` 和 `ToolDecl` 声明独立工具配置，支持声明式表单或自定义面板。 |
-| **存量内置（仅维护）** | `CLASS_BOOK`：`General`；`PLAN_BOOK`：`UniversalPlanConfig` | 保留在主仓 `app/models/config/`、`app/task/`、`frontend/src/views/EditView/`，**不再新增内置专项** |
+| **存量内置（仅维护）** | `CLASS_BOOK`：`General`；`PLAN_BOOK`：`UniversalPlanConfig` | 保留在主仓 `app/models/config/`、`app/task/`、`frontend/src/modules/scripts/edit/`，**不再新增内置专项** |
 
 ## 目录结构
 
@@ -31,7 +31,7 @@ AUTO-MAS/
 
 ## 插件界面：宿主外壳 + 原生 Vue 整页组合（`panelApi: 2`）
 
-托管、首次设置、账号、计划、独立子页及插件设置统一由宿主外壳（`frontend/src/views/configEditor/ConfigEditor.vue`）承载（新插件统一使用整页或声明式挂载，旧面板仍有 `ConfigBlockList.vue` 兼容入口）：
+托管、首次设置、账号、计划、独立子页及插件设置统一由宿主外壳（`frontend/src/modules/scripts/configEditor/ConfigEditor.vue`）承载（新插件统一使用整页或声明式挂载，旧面板仍有 `ConfigBlockList.vue` 兼容入口）：
 
 1. **纯声明式（零前端代码）**：插件不提供页面脚本时，宿主自动按配置 Schema 渲染 `DeclarativeForm`，同时作为插件脚本异常时的整页兜底。
 2. **原生 Vue 页面 + 宿主两层零件**：插件在 `ui/manifest.json` 注册 `panelApi: 2` 页面（`.js` + `.css`），组合 `@auto-mas/ui` 原语（`SectionCard`、`PipelineRow`、`AppModal` 等）与 `@auto-mas/blocks` 标准业务块（`BasicInfoBlock`、`ConfigSourceBlock`、`GameBindingBlock`、`ScriptHooksBlock`、`NotifyBlock`、`WebhooksBlock`、`DeclarativeGroup`），也可以写只属于自己的专项部分，并可通过 `surface: "extra"` + `panel.openPage(pageId)` 挂载独立全屏子页。插件不能自建外壳、写队列或自己请求配置。

@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import { desktopSessionBlock } from './desktopSessionBlock'
 import { getLocalApiEndpoint } from '../ipc/initializationHandlers'
 import { beginMainFeature } from './featureAnalytics'
@@ -52,11 +53,16 @@ export class DesktopSessionService {
     executing: false,
   }
   logFolder?: string
+  private previewRetiring = false
   private starting?: Promise<DesktopSessionStartResult>
   private views = Promise.resolve()
   private startAbort?: AbortController
   private statusTimer?: NodeJS.Timeout
   private applicationExiting = false
+  private previewRevision = 0
+  private previewToken?: string
+  private attachmentCandidates = new Set<string>()
+  private detaching?: Promise<void>
   private statusRevision = 0
   private diagnosticsRevision = 0
   private changingEnvironment = false
@@ -244,6 +250,7 @@ export class DesktopSessionService {
     prompts?: StartPrompts,
     forTask = false
   ): Promise<DesktopSessionStartResult> {
+    if (this.previewRetiring) return Promise.resolve({ code: 'preview_unavailable', queues: [] })
     if (this.applicationExiting || this.starting || this.snapshot.busy) {
       const reason = this.applicationExiting
         ? 'quit'
@@ -365,8 +372,14 @@ export class DesktopSessionService {
         const previousSession = this.snapshot.sessionId
         connecting = true
         if (!previousSession) operation = beginMainFeature('desktop_session_connection_finished')
+        const attachmentId = randomUUID().replaceAll('-', '')
+        const generation = this.previewRevision
+        // A new attempt is not the current attachment until native attach is
+        // acknowledged. Keep ambiguous attempts for exact, non-destructive detach.
+        this.attachmentCandidates.add(attachmentId)
         const view = await command<{
           sessionId: number
+          attachmentId?: string
           size: [number, number]
           controlMode: DesktopSessionControlMode
           code?: string
@@ -374,6 +387,7 @@ export class DesktopSessionService {
           'attach',
           {
             ...options,
+            attachmentId,
             owner: owner.toString(),
             bounds,
             forTask,
@@ -387,11 +401,21 @@ export class DesktopSessionService {
           },
           signal
         )
-        if (signal.aborted) {
-          if (!this.applicationExiting && !view.code && view.sessionId !== previousSession)
-            await this.view({ action: 'detach' })
-          throw signal.reason
+        if (generation !== this.previewRevision) throw new Error('session_changed')
+        // These admission rejections precede native attach. They do not
+        // replace an already attached A when a temporary B is rejected.
+        if (
+          [
+            'temporary_plan_changed',
+            'session_app_transition',
+            'session_preview_closing',
+            'session_mode_unavailable',
+            'busy',
+          ].includes(view.code ?? '')
+        ) {
+          this.attachmentCandidates.delete(attachmentId)
         }
+        if (signal.aborted) throw signal.reason
         if (view.code === 'temporary_plan_changed') {
           operation?.finish({ outcome: 'failure', reason_kind: 'connection' })
           return {
@@ -412,6 +436,11 @@ export class DesktopSessionService {
           if (entry) desktopSessionBlock('host', entry[1])
           throw new Error(view.code)
         }
+        if (view.attachmentId !== undefined && view.attachmentId !== attachmentId)
+          throw new Error('session_unverified')
+        this.previewToken = attachmentId
+        this.attachmentCandidates.clear()
+        this.attachmentCandidates.add(attachmentId)
         attached = true
         this.patch({
           state: 'connected',
@@ -463,6 +492,25 @@ export class DesktopSessionService {
     this.statusRevision++
   }
 
+  forgetPreview() {
+    // Leave the service reusable if Runtime restarts. Discard old async view ACKs.
+    this.cancelPreviewStart()
+    this.previewRevision++
+    this.attachmentCandidates.clear()
+    this.previewRetiring = false
+    this.previewToken = undefined
+    this.detaching = undefined
+    this.statusRevision++
+    this.views = Promise.resolve()
+    this.patch({
+      state: 'idle',
+      sessionId: undefined,
+      controlMode: undefined,
+      executing: false,
+      windowState: 'hidden',
+    })
+  }
+
   cancelPreviewStart() {
     this.startAbort?.abort()
   }
@@ -479,16 +527,56 @@ export class DesktopSessionService {
       }
     >(scope === 'app' ? 'risk?scope=app' : 'risk')
   }
-  private view(body: object) {
-    const result = this.views.then(() => {
-      if (!this.applicationExiting) return command<void>('view', body)
+  private view(body: { action: string; attachmentId?: string; [key: string]: unknown }) {
+    const revision = this.previewRevision
+    const attachmentId = body.attachmentId ?? this.previewToken
+    const result = this.views.then(async () => {
+      if (this.applicationExiting || revision !== this.previewRevision) return
+      const result = await command<{ outcome?: string; attachmentId?: string }>('view', {
+        ...body,
+        attachmentId,
+      })
+      if (
+        !result ||
+        result.attachmentId !== attachmentId ||
+        !['applied', 'absent', 'stale'].includes(result.outcome ?? '')
+      )
+        throw new Error('session_unverified')
+      if (body.action !== 'detach' && result.outcome !== 'applied')
+        throw new Error('session_changed')
     })
-    this.views = result.catch(() => this.patch({ code: 'host_unavailable' }))
+    this.views = result.catch(() => {
+      if (revision === this.previewRevision) this.patch({ code: 'host_unavailable' })
+    })
     return result
   }
-  async detach() {
+  detachRetiringPreview() {
+    this.previewRetiring = true
+    this.cancelPreviewStart()
+    return this.detach()
+  }
+
+  detach(): Promise<void> {
+    if (this.detaching) return this.detaching
+    const flight = this.detachCurrent().finally(() => {
+      if (this.detaching === flight) this.detaching = undefined
+    })
+    this.detaching = flight
+    return flight
+  }
+
+  private async detachCurrent() {
+    const revision = this.previewRevision
     await this.waitForStart()
-    await this.view({ action: 'detach' })
+    if (revision !== this.previewRevision) return
+    // Absence/staleness is authoritative for this ID only. Account for
+    // every ambiguous attach belonging to this shell before destroying it.
+    for (const token of [...this.attachmentCandidates].reverse()) {
+      await this.view({ action: 'detach', attachmentId: token })
+      if (revision !== this.previewRevision) return
+      this.attachmentCandidates.delete(token)
+    }
+    this.previewToken = undefined
     this.patch({
       state: 'idle',
       sessionId: undefined,
@@ -503,15 +591,17 @@ export class DesktopSessionService {
   async close(
     options?:
       | { logoff?: boolean; source?: never; sessionToken?: never }
-      | { logoff: true; source: 'window'; sessionToken: string }
+      | { logoff: true; source: 'window' | 'manual'; sessionToken: string }
   ): Promise<DesktopSessionCloseOutcome> {
+    const revision = this.previewRevision
     const query = new URLSearchParams({ logoff: String(Boolean(options?.logoff)) })
-    if (options?.source === 'window') {
-      query.set('source', 'window')
+    if (options?.source) {
+      query.set('source', options.source)
       query.set('sessionToken', options.sessionToken)
     }
     const result = await command<{ closed: boolean }>(`shutdown?${query}`)
     if (!result.closed) throw new Error('close_failed')
+    if (revision !== this.previewRevision) return 'closed'
     this.patch({
       state: 'idle',
       sessionId: undefined,

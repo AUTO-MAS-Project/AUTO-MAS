@@ -33,8 +33,8 @@ export function useNativeGuiSession(options: {
     viewStartFailed?: string
     /** WS 错误通知的正文词条（{p0} 为后端错误消息） */
     setupFailed: string
-    opened: string
-    viewOpened: string
+    opening: string
+    viewOpening: string
     timeoutWarn: string
     saved: string
     saveFailed: string
@@ -250,7 +250,8 @@ export function useNativeGuiSession(options: {
             clearSession(keepDiscardFrames)
           })
           .catch(error => logger.warn(`读取原生配置会话状态失败: ${String(error)}`))
-        message.success(viewOnly ? t(keys.viewOpened) : t(keys.opened))
+        // 请求受理仅表示会话已排入调度，此时原生窗口可能尚未出现。
+        message.info(viewOnly ? t(keys.viewOpening) : t(keys.opening))
         const remaining = Math.max(0, SESSION_TIMEOUT_MS - (Date.now() - requestedAt))
         if (viewOnly) {
           // 查看会话：超时静默关闭，不提示也不触发「保存」
@@ -334,8 +335,8 @@ export function usePluginNativeGuiSession() {
       stopFailed: 'core.plan.universal.stopFailed',
       startFailed: 'core.plan.universal.startFailed',
       setupFailed: 'core.plan.universal.setupFailed',
-      opened: 'core.plan.universal.sessionOpened',
-      viewOpened: 'core.plan.universal.sessionOpened',
+      opening: 'core.plan.universal.sessionOpening',
+      viewOpening: 'core.plan.universal.sessionOpening',
       timeoutWarn: 'core.edit.nativeSessionClosingSoon',
       saved: 'core.plan.universal.sessionSaved',
       saveFailed: 'core.plan.universal.saveFailed',

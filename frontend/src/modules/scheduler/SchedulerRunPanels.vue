@@ -17,7 +17,10 @@ const firstLine = computed(() => (resultShown.value ? 1 : (props.runtime?.logFir
 <template>
   <div class="status-container">
     <div class="overview-panel-container">
-      <TaskOverviewPanel :task-info="runtime?.taskInfo ?? []" />
+      <TaskOverviewPanel
+        :task-info="runtime?.taskInfo ?? []"
+        :running="runtime?.phase === 'active'"
+      />
     </div>
     <div class="log-panel-container">
       <SchedulerLogPanel

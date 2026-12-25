@@ -1,6 +1,6 @@
 # 插件界面与原生前端挂载契约（`panelApi: 2`）
 
-AUTO-MAS 插件前端采用**宿主原生 Vue 3 模块挂载**（无 `iframe`、无 `MessageChannel` 沙箱）。托管、首次设置、账号、计划、独立子页与插件设置统一由宿主外壳（[ConfigEditor.vue](../../frontend/src/views/configEditor/ConfigEditor.vue)）承载，主仓库不存放任何专项静态前端页面。
+AUTO-MAS 插件前端采用**宿主原生 Vue 3 模块挂载**（无 `iframe`、无 `MessageChannel` 沙箱）。托管、首次设置、账号、计划、独立子页与插件设置统一由宿主外壳（[ConfigEditor.vue](../../frontend/src/modules/scripts/configEditor/ConfigEditor.vue)）承载，主仓库不存放任何专项静态前端页面。
 
 > 与 [frontend-architecture.md](frontend-architecture.md) 冲突时以**架构文为准**。架构文是插件前端唯一规范。
 > 核心原则：宿主产生页面，专项写出页面。配置只走 `panel`，保存只走 `useSaveQueue`。专项页面可以有自有部分，但不能自建外壳、写队列或自己请求配置。
@@ -155,12 +155,12 @@ Checkpoint 编辑页的 `draft` 同步更新宿主草稿，不等待持久化队
 | 目录 | 职责 | 依赖方向 |
 | --- | --- | --- |
 | `src/host/` | 原生插件挂载底座：`hostRuntime.ts`（DOM 脚本/样式加载器）、`installHostRuntime.ts`（注入 `__AUTO_MAS_HOST__`）、`usePluginUiRuntime.ts`（`PluginPanelContext`）、`PluginUiMount.vue` | 仅依赖 `components/ui/`、`components/blocks/` 与 `services/`，不依赖 `views/` |
-| `src/components/ui/` | 宿主与插件共享视觉与表单原语（`@auto-mas/ui`） | 纯展示/受控控件，禁止反向 import `views/` |
-| `src/components/blocks/` | 宿主标准业务块（`@auto-mas/blocks`），每个组件只接收 `:panel="panel"` | 仅依赖 `components/ui/`、`components/declarative/` 与 `host/`，内部实现放在 `internal/`，不进入公共导出表 |
-| `src/components/app/` | 标题栏、总布局、关闭与更新弹层等窗口壳 | 仅供宿主使用 |
-| `src/components/declarative/` | 通用声明式表单与表格引擎 | 纯通用，禁止任何专项名称或业务特判 |
-| `src/views/configEditor/` | 通用配置编辑器外壳与状态编排（托管 / 账号 / 计划 / 独立子页） | 组合 `host/`、`components/ui/`、`components/declarative/` |
-| `src/views/pluginCenter/` | 插件中心管理页（`installed/`、`market/`、`updates/`、`settings/`、`components/`） | 独立业务视图 |
+| `src/shared/ui/` | 宿主与插件共享视觉与表单原语（`@auto-mas/ui`） | 纯展示/受控控件，禁止反向 import `modules/` 或 `app/` |
+| `src/host/blocks/` | 宿主标准业务块（`@auto-mas/blocks`），每个组件只接收 `:panel="panel"` | 仅依赖 `shared/ui/`、`host/declarative/` 与 `host/`，内部实现放在 `internal/`，不进入公共导出表 |
+| `src/app/layout/` | 标题栏、总布局、关闭与更新弹层等窗口壳 | 仅供宿主使用 |
+| `src/host/declarative/` | 通用声明式表单与表格引擎 | 纯通用，禁止任何专项名称或业务特判 |
+| `src/modules/scripts/configEditor/` | 通用配置编辑器外壳与状态编排（托管 / 账号 / 计划 / 独立子页） | 组合 `host/`、`shared/ui/`、`host/declarative/` |
+| `src/modules/plugin-center/` | 插件中心管理页（`installed/`、`market/`、`updates/`、`settings/`、`components/`） | 独立业务视图 |
 
 > **单向依赖红线**：分层遵循 `views/` → `components/blocks/` → `components/ui/`。`yarn lint` 检查 UI、业务块、声明式渲染器与插件运行时对 `views/` 和窗口壳的反向导入。主仓库前端禁止硬编码专项插件逻辑。
 
@@ -320,7 +320,7 @@ const globals = {
 
 1. **禁止静态打包词表 JSON**：插件前端严禁 `import locale from '.../zh-CN.json'` 或兼容名 `zh_CN.json`（会导致每个 bundle 膨胀 40~50 KB 且丧失实时切换语言能力），必须通过宿主 `vue-i18n`（`useI18n()` / `panel.t()`）动态读取多语词表。包内推荐文件名为 `i18n/{zh-CN,en-US,ja-JP}.json`，可另提供 `zh-TW.json`、`de-DE.json`、`sv-SE.json`。后端也接受旧命名。
 2. **禁止在 `setup()` 同级先 `provide` 再 `inject`**：Vue 3 的 `inject()` 只向父级查找。顶层页面统一写 `const panel = usePanel(props.panel)`（从 `@auto-mas/host` 导入），再把这份 `panel` 传给子组件；不要使用仓库里并不存在的 `usePanelContext()`，也不要各仓自己实现一份 `usePanel`。
-3. **禁止在账号页重复挂载 `<WebhooksBlock>`**：当 `context.blocks == null`（整页模式）且账号含 Webhook 时，宿主 [ConfigEditor.vue](../../frontend/src/views/configEditor/ConfigEditor.vue) 已在底部统一渲染 `WebhookManager`，避免页面出现两份 Webhook。
+3. **禁止在账号页重复挂载 `<WebhooksBlock>`**：当 `context.blocks == null`（整页模式）且账号含 Webhook 时，宿主 [ConfigEditor.vue](../../frontend/src/modules/scripts/configEditor/ConfigEditor.vue) 已在底部统一渲染 `WebhookManager`，避免页面出现两份 Webhook。
 4. **禁止在 `src/<package>/ui/` 残留旧版文件**：严禁保留 `.html`、`panel-sdk.js`、`panel-base.css` 或未引用的旧 bundle。
 5. **严禁样式污染主文档**：插件样式文件严禁出现 `:root`、`html`、`body`、`*`、裸元素选择器（`button`、`input`、`h2`、`fieldset` 等）以及未限定作用域的 `.ant-*` 覆盖；所有非 SFC scoped 样式必须包在 `@scope (.mas-plugin-root[data-plugin-id='<id>'])` 或插件唯一根类名内。
 6. **保持单文件与功能域清晰**：单页不要堆砌超过 500 行的超级 composable；按业务域拆分 `features/<domain>/`，让 `UserPage` 与 `extra` 子页只加载各自需要的状态与接口。配置只从宿主注入的 `props.panel` 读（`values` + `configRevision`），带构建链的插件经 `usePanel(props.panel)` 取得同一份配置，零构建插件可直连 `props.panel`；写入共用 `panel.saveConfig`，正式提交由宿主送入 `useSaveQueue`，避免在每个插件重复手写状态同步胶水或自建 `submitted` 链。

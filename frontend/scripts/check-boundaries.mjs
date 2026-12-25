@@ -6,12 +6,19 @@ import ts from 'typescript'
 import { parse } from 'vue/compiler-sfc'
 
 const src = fileURLToPath(new URL('../src/', import.meta.url))
+const allowedLayers = new Set(['api', 'app', 'shared', 'host', 'modules'])
 const dependencies = new Map()
 const errors = new Set()
 for (const raw of readdirSync(src, { recursive: true })) {
   const file = raw.replaceAll('\\', '/')
   if (!/\.(vue|tsx?)$/.test(file) || /\.(test|spec)\.tsx?$/.test(file)) continue
-  const [layer, owner] = file.split('/')
+  const parts = file.split('/')
+  const [layer, owner] = parts
+  // 顶层未知目录（如合入旧路径的 views/、components/）直接报错，避免静默绕过检查。
+  if (parts.length > 1 && !allowedLayers.has(layer)) {
+    errors.add(file + ' 位于未允许的顶层目录 ' + layer + '/')
+    continue
+  }
   if (!['shared', 'host', 'modules'].includes(layer)) continue
 
   let code = readFileSync(src + file, 'utf8')

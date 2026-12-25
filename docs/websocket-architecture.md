@@ -34,7 +34,7 @@
 - `id` 标识任务、请求或业务会话（如 `Main`、`TaskManager`、任务 UUID）
 - `type` 标识消息类别，点分小写命名
 - 请求与响应（如有）使用相同 `id`，通过 `data.requestId` 关联
-- Python 模型见 `app/models/schema.py`（`WSEnvelope` 与 `WS*Data`），TypeScript 类型见 `frontend/src/services/websocket/types.ts`，两侧保持一致
+- Python 模型见 `app/models/schema.py`（`WSEnvelope` 与 `WS*Data`），TypeScript 类型见 `frontend/src/host/websocket/types.ts`，两侧保持一致
 
 ## 消息类别总览
 

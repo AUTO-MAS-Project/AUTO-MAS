@@ -68,7 +68,7 @@ uv run --no-sync python -m pytest plugins/src_adapter/tests/ -v
 
 ### 2.3 宿主面板与保存队列回归
 
-在 `frontend/` 运行 `yarn test src/host src/composables/useSaveQueue.test.ts`。`src/host/PluginUiMount.test.ts` 覆盖以下契约：
+在 `frontend/` 运行 `yarn test src/host src/host/config/useSaveQueue.test.ts`。`src/host/PluginUiMount.test.ts` 覆盖以下契约：
 
 - 安装宿主运行时后，`globalThis.__AUTO_MAS_HOST__.host.usePanel` 可调用，原有注入键仍可用。
 - 宿主注入的 `panel.saveConfig` 与 `usePanel(panel).saveConfig` 都经过同一条 `useSaveQueue`。

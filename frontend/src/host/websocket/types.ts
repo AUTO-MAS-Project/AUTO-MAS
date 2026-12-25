@@ -1,5 +1,5 @@
 export type { WSTaskPrefetchData } from '@/api'
-import type { PowerSignal, TaskItemDocument, TaskTriggerReason } from '@/api'
+import type { PowerSignal, SchedulerTaskTree, TaskTriggerReason } from '@/api'
 // WebSocket 统一消息协议类型
 import type { FrontendCloseRequest } from '../lifecycle/appLifecycle'
 // 与后端 app/core/ws/protocol.py、app/models/schema.py 保持一致
@@ -130,6 +130,16 @@ export interface WSTaskUserInfoData {
   status: string
 }
 
+export interface TaskSessionView {
+  target: 'main' | 'child_session' | 'local_user'
+  username?: string
+  temporary: boolean
+  fallback?: {
+    requested: 'main' | 'child_session' | 'local_user'
+    reason: 'mode_changed' | 'unsupported_config' | 'unknown'
+  }
+}
+
 /** 任务树在前端的展示投影；不作为后端传输载荷。 */
 export interface WSTaskScriptInfoData {
   config_id?: string
@@ -137,6 +147,9 @@ export interface WSTaskScriptInfoData {
   name: string
   status: string
   userList: WSTaskUserInfoData[]
+  session?: TaskSessionView
+  current?: boolean
+  currentUserName?: string
 }
 
 export type WSTaskMode = 'AutoProxy' | 'ScriptConfig' | 'ScriptView'
@@ -147,7 +160,7 @@ export interface WSTaskScriptIdentityData {
 }
 
 /** 任务信息快照 (type=task.info.updated) */
-export type WSTaskInfoUpdatedData = TaskItemDocument
+export type WSTaskInfoUpdatedData = SchedulerTaskTree
 
 /** 当前日志全文，每条消息整体替换。 */
 export interface WSTaskLogUpdatedData {
@@ -159,7 +172,7 @@ export interface WSTaskLogUpdatedData {
 
 /** 任务完成消息数据 (type=task.completed) */
 export interface WSTaskCompletedData {
-  task: TaskItemDocument
+  task: SchedulerTaskTree
   result: string
   outcome: 'success' | 'error' | 'cancelled'
   error?: string | null

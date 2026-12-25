@@ -55,7 +55,7 @@
 ### 3.1 宿主负责
 
 1. **解释指令**：读 `manifest.json` 的 `bindings` + `pages`，加载 `pages.<id>.web.entry`，挂载，注入 `panel`。
-2. **唯一的写队列**：`frontend/src/composables/useSaveQueue.ts` 是全前端共享的模块级 FIFO 单例。所有正式提交都从它走。Checkpoint 编辑页的普通输入同步更新宿主内存草稿。
+2. **唯一的写队列**：`frontend/src/host/config/useSaveQueue.ts` 是全前端共享的模块级 FIFO 单例。所有正式提交都从它走。Checkpoint 编辑页的普通输入同步更新宿主内存草稿。
 3. **声明式渲染器**：`components/declarative/` 下的 `DeclarativeForm` / `DeclarativeField` / `DeclarativeControl` / `declarativeLayout.ts`。
 4. **两层零件的契约**：`@auto-mas/ui` 与 `@auto-mas/blocks` 导出的每一个名字，都必须有明确契约（见 [component-contracts.md](component-contracts.md)）。
 
@@ -106,7 +106,7 @@ export function usePanel(panel: PluginPanelContext, options?: { checkpoint?: boo
 
 ### 4.1 唯一的队列是 `useSaveQueue`
 
-`frontend/src/composables/useSaveQueue.ts` 导出模块级单例 `useSaveQueue()`：
+`frontend/src/host/config/useSaveQueue.ts` 导出模块级单例 `useSaveQueue()`：
 
 - 全前端共享同一条 FIFO；
 - `enqueue(run, key)`：同 owner 同 `key` 的未开始任务合并为最后一次；`key === undefined` 作为顺序屏障，阻断跨屏障合并；
@@ -193,14 +193,14 @@ onUnmounted(off)
 
 ### 5.5 命名与目录
 
+完整宿主目录分层和依赖规则见 [frontend/ARCHITECTURE.md](../../frontend/ARCHITECTURE.md)；本文档只约束插件 UI 契约与公开包边界：
+
 | 目录 | 放什么 | 不放什么 |
 | :--- | :--- | :--- |
-| `frontend/src/host/` | 产生页面的运行时：挂载、`panel`、`usePanel` | 页面和控件 |
-| `frontend/src/components/ui/` | `@auto-mas/ui` 的全部零件，文件名与导出同名 | 认 `panel` 的整块；宿主外壳；`views/` 里的实现 |
-| `frontend/src/components/blocks/` | `@auto-mas/blocks` 的全部整块，一律认 `panel` | 不认 `panel` 的零件；和某个 Block 并列对外的 Section |
-| `frontend/src/components/declarative/` | 宿主声明式渲染器 | 导出给插件的字面量 |
-| `frontend/src/components/app/` | 只属于宿主壳的东西：标题栏、总布局、关窗和更新弹层 | 会给插件用的 ui 或 blocks |
-| `frontend/src/views/` | 宿主自己的页面，如插件中心、设置、队列 | 被 `ui` 或 `blocks` 反向导入的实现 |
+| `frontend/src/host/` | 宿主共享运行时、挂载、`panel`、`usePanel`、`blocks`（`@auto-mas/blocks`）、`declarative`、配置保存队列、通信与服务 | 业务页面（`modules/`）或通用基础 UI 原语（`shared/ui/`） |
+| `frontend/src/shared/ui/` | `@auto-mas/ui` 的全部零件，文件名与导出同名 | 认 `panel` 的整块；宿主外壳；`modules/` 里的实现 |
+| `frontend/src/app/` | 宿主壳与组合根：总布局、标题栏、关窗与初始化流程、路由实例 | 会给插件用的 `ui` 或 `blocks` |
+| `frontend/src/modules/` | 20 个业务模块（如插件中心、设置、队列、通用配置编辑器 `modules/scripts/configEditor/`） | 被 `host/` 或 `shared/` 反向导入的实现 |
 | 插件包的 `ui/` | 与 manifest 的 pages 一一对应的页面入口，以及只属于该插件的零件 | 再实现 `usePanel`、自建保存队伍，或摆进宿主目录 |
 
 | 对象 | 怎么命名 | 不要做什么 |
@@ -210,7 +210,7 @@ onUnmounted(off)
 | 专项页面和专项组件 | 用专项域名前缀消歧（如 `HSRStageConfig`、`MaaStageConfig`、`SrcAscensionMaterials`） | 不要用通用名 `StageConfigSection`，也不要用宿主的 `Block` 后缀 |
 | 事件 | 双向绑定优先 `defineModel`；该落盘用 `save`，值变了用 `change`，控件必须透传 `disabled` | 不要同时暴露 `change` 和 `update:X` 表示同一件事 |
 
-插件只从 `@auto-mas/ui`、`@auto-mas/blocks`、`@auto-mas/host` 取值；宿主 `ui` 与 `blocks` 不得反向依赖 `views/`。
+插件只从 `@auto-mas/ui`、`@auto-mas/blocks`、`@auto-mas/host` 取值；宿主 `host/` 与 `shared/` 不得反向依赖 `modules/` 或 `app/`。
 
 ---
 
@@ -219,7 +219,7 @@ onUnmounted(off)
 1. **配置只从宿主注入的 `props.panel` 读**（`values` + `configRevision`）。带构建链插件经 `usePanel(props.panel)` 取得同一份配置，零构建插件可直连 `props.panel`。禁止 `fetch` 配置、禁止前端写死默认值兜底。
 2. **不自己实现 `usePanel`**。`shared/` 里出现 `saveConfig` / `update` 的本地实现即违规（把 `panel-sdk.d.ts` 复制到 `env.d.ts` 除外）。
 3. **不新建写队列**。除 `useSaveQueue` 外任何模块出现 promise 链串行配置写入，即违规。
-4. **宿主不出现下游名字**。`frontend/src/{host,components,utils,plugins}/` 下不得新增 `pluginId` / `scriptType` / `planType` / 游戏名硬编码（`components/satellite/` 彩蛋与 `views/` 内插件中心除外）。
+4. **宿主不出现下游名字**。`frontend/src/{host,shared}/` 下不得新增 `pluginId` / `scriptType` / `planType` / 游戏名硬编码（`modules/home/satellite*` 彩蛋与 `modules/plugin-center/` 除外）。
 5. **词表键集保持一致**：基础词表为 `i18n/{zh-CN,en-US,ja-JP}.json`，可选的 `i18n/{zh-TW,de-DE,sv-SE}.json` 可以只提供已翻译的键；已有词条应沿用基础词表键名和插值。宿主也接受下划线兼容名及旧名（如 `zh_TW.json`、`de.json`），新文件请用推荐名。
 6. **词表分阶段审计**。`yarn audit:i18n --check` 只检查宿主。合并后 `yarn audit:i18n:plugins --check` 使用本批 wheel 的词表、代码与面板资源，按发行元数据声明的插件 ID 检查命名空间。不得用本地源码、额外词表或宿主 `res/i18n` 中的副本补齐插件缺译。
 7. **样式不出作用域**：非 SFC scoped 的 CSS 必须包在 `@scope (.mas-plugin-root[data-plugin-id='<id>'])` 内。

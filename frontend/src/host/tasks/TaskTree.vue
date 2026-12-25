@@ -12,6 +12,7 @@
               <CaretDownOutlined v-if="expandedScripts.has(script.script_id)" class="expand-icon" />
               <CaretRightOutlined v-else class="expand-icon" />
               <span class="script-name">{{ script.name }}</span>
+              <TaskSessionTag v-if="script.session" :session="script.session" />
               <span v-if="script.user_list && script.user_list.length > 0" class="user-count">
                 {{ t('core.comp.scriptUserCount', { n: script.user_list.length }) }}
               </span>
@@ -61,6 +62,8 @@ import { useI18n } from 'vue-i18n'
 import { CaretDownOutlined, CaretRightOutlined } from '@ant-design/icons-vue'
 import { ref, watch } from 'vue'
 
+import type { TaskSessionView } from '@/host/websocket/types'
+import TaskSessionTag from './TaskSessionTag.vue'
 import { useStatusLabel } from '@/host/i18n/status'
 import { isWaitingWithoutUsers } from './taskTreePresentation'
 
@@ -81,6 +84,7 @@ interface Script {
   status: string
   name: string
   user_list: User[]
+  session?: TaskSessionView
 }
 
 interface Props {
@@ -241,6 +245,9 @@ defineExpose({
 
 .script-info {
   display: flex;
+  flex-wrap: wrap;
+  min-width: 0;
+  overflow-wrap: anywhere;
   align-items: center;
   gap: 8px;
   flex: 1;

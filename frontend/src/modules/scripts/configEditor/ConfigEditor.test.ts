@@ -119,6 +119,7 @@ beforeEach(() => {
   vi.spyOn(GetService, 'getTaskFinishedSnapshotApiDispatchFinishedSnapshotGet').mockResolvedValue({
     tasks: [],
   })
+  vi.spyOn(message, 'info').mockImplementation(vi.fn())
   vi.spyOn(message, 'success').mockImplementation(vi.fn())
   vi.spyOn(message, 'warning').mockImplementation(vi.fn())
   vi.spyOn(message, 'error').mockImplementation(vi.fn())

@@ -44,6 +44,6 @@ L1  TaskManager.start(mode, tasks, trigger=...)
 | `app/task/user_expander.py` | L3 插件托管执行骨架 |
 | `app/task/mode_worker.py` | L4 三种模式的抽象执行骨架 |
 | `app/task/manager_base.py` | 旧内建专项共用的账号筛选、跳过与报告逻辑 |
-| `frontend/src/composables/useTaskApi.ts` | 前端任务提交、停止与错误转译 |
-| `frontend/src/composables/useTaskRuntimeState.ts` | HTTP 快照与 WebSocket 增量运行态缓存 |
-| `frontend/src/views/scheduler/` | 调度台界面、实时日志与恢复入口 |
+| `frontend/src/host/tasks/useTaskApi.ts` | 前端任务提交、停止与错误转译 |
+| `frontend/src/host/tasks/useTaskRuntimeState.ts` | HTTP 快照与 WebSocket 增量运行态缓存 |
+| `frontend/src/modules/scheduler/` | 调度台界面、实时日志与恢复入口 |
