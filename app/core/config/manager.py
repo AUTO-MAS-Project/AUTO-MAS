@@ -1206,7 +1206,7 @@ class AppConfig:
                     continue
                 if user.is_locked:
                     raise RuntimeError(
-                        f"账号 {user.Info.Name} 正在使用此计划表且被锁定, 无法完成删除"
+                        f"账号 {entry_name(user)} 正在使用此计划表且被锁定, 无法完成删除"
                     )
                 user_list.append(user)
 
