@@ -781,3 +781,23 @@ async def test_general_status_survives_reload(tmp_path, monkeypatch):
         user = scripts[sid].users[uid]
         assert user.Info.Status is enabled
         assert user.info.enabled is enabled
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("info", [{"PlanMode": None}, "not a group"])
+async def test_general_invalid_plan_update_uses_field_validation(info, monkeypatch):
+    from pydantic import ValidationError
+
+    from app.core import Config
+
+    scripts = ConfigCollection.build([GeneralConfig])
+    await scripts.activate()
+    sid = scripts.add(GeneralConfig)
+    await scripts.commit()
+    users = scripts[sid].users
+    uid = users.add(GeneralUserConfig)
+    await users.commit()
+    monkeypatch.setattr(Config, "ScriptConfig", scripts)
+    with pytest.raises(ValidationError, match="Info"):
+        await Config.update_user(str(sid), str(uid), {"Info": info})
+    assert users[uid].Info.PlanMode == "Fixed"

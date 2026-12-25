@@ -446,6 +446,8 @@ async def test_interrupted_native_account_keeps_original_config(
             with pytest.raises(RuntimeError, match="interrupted") as caught:
                 await expander.spawn(worker)
         assert isinstance(caught.value.__cause__, OSError)
+        await expander.on_crash(caught.value)
+        assert "interrupted" in row.log and "快照已保留" in row.log
     elif failure == "cancel":
         with pytest.raises(asyncio.CancelledError):
             await expander.spawn(worker)
@@ -468,15 +470,30 @@ async def test_interrupted_native_account_keeps_original_config(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("parent", ["Client", "Emulator"])
-async def test_general_account_uses_subscribed_emulator(scheduler, tmp_path, parent):
-    from uuid import uuid4
-
+async def test_general_account_uses_subscribed_emulator(
+    scheduler, tmp_path, parent, monkeypatch
+):
+    from app.core import Config
+    from app.models.config.game import GameDeviceEntry, GameEntry
     from app.plugin.base.emulator import EmulatorControl
     from app.plugin.base.game import DeviceHandle
 
     _, scripts, _, sid = scheduler
     script = scripts[sid]
     account = next(iter(script.users.values()))
+    games = ConfigCollection.build([GameEntry])
+    await games.activate()
+    owner = games.add(GameEntry, payload={"info": {"type": parent.lower()}})
+    target = games.add(GameEntry)
+    await games.commit()
+    uid = games[target].devices.add(GameDeviceEntry)
+    await games[target].devices.commit()
+    monkeypatch.setitem(config_manager._collections, "games", games)
+    monkeypatch.setattr(Config, "GameConfig", games)
+    owner_device = games[owner].devices.add(GameDeviceEntry)
+    await games[owner].devices.commit()
+    script.game.game_id = owner
+    script.game.device_id = owner_device
     script.Script.ConfigPath = tmp_path / "config"
     script.Game.Enabled = True
     script.Game.Type = parent
@@ -484,9 +501,21 @@ async def test_general_account_uses_subscribed_emulator(scheduler, tmp_path, par
     _, row, user = await create_runtime_tree(
         script_id=str(sid), user_id=str(account.uid)
     )
+    unbound = AutoProxy.AutoProxyTask(GeneralExpander(row, script), user, account)
+    assert account.game.game_id == "-"
+    await unbound.prepare()
+    assert unbound.game_manager is None and unbound.game_path is None
+
+    account.game.game_id = target
+    account.game.device_id = uid
+    await account.commit()
+    with pytest.raises(ValueError, match="未取得游戏设备"):
+        await AutoProxy.AutoProxyTask(
+            GeneralExpander(row, script), user, account
+        ).prepare()
     control = Mock(spec=EmulatorControl)
-    control.config = Mock(uid=uuid4())
-    device = DeviceHandle(control=control, ticket=Mock(), device_uid=uuid4())
+    control.config = games[target]
+    device = DeviceHandle(control=control, ticket=Mock(), device_uid=uid)
     worker = AutoProxy.AutoProxyTask(
         GeneralExpander(row, script), user, account, device=device
     )
@@ -547,3 +576,33 @@ def test_file_snapshot_survives_failed_refresh_and_manual_edit(tmp_path, monkeyp
     )
     assert live.read_text() == "manual edit"
     assert (tmp_path / "Temp.unresolved" / "config.temp").read_text() == "original"
+
+
+@pytest.mark.asyncio
+async def test_missing_account_copy_does_not_claim_external_edit(
+    scheduler, isolated_app_paths, tmp_path, monkeypatch
+):
+    _, scripts, _, sid = scheduler
+    script = scripts[sid]
+    user = next(iter(script.users.values()))
+    live = tmp_path / "config.ini"
+    live.write_text("original")
+    script.Script.ConfigPath = live
+    await script.commit()
+    _, row, account = await create_runtime_tree(
+        script_id=str(sid), user_id=str(user.uid)
+    )
+    expander = GeneralExpander(row, script)
+    await expander.prepare()
+    worker = expander.build_worker(account, user, device=None)
+
+    async def external_edit():
+        assert not expander.inject_config(tmp_path / "missing")
+        live.write_text("manual edit")
+        raise RuntimeError("failed before launch")
+
+    monkeypatch.setattr(worker, "main_logic", external_edit)
+    monkeypatch.setattr("app.task.general.manager.Notify", AsyncMock())
+    await expander.spawn(worker)
+    await expander.finish()
+    assert live.read_text() == "manual edit"

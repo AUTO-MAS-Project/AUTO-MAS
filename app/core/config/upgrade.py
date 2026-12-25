@@ -2094,12 +2094,17 @@ def _backup_legacy_adapter(
             return
 
 
-def _has_legacy_users(script: dict) -> bool:
+def _has_legacy_users(script: object, config_type: str) -> bool:
+    if not isinstance(script, dict):
+        raise ValueError(f"{config_type} 托管配置必须是对象")
+    # ZzzOd 旧版即使没有账号也需要备份，插件接手后仅以 users 是否存在为准。
+    if config_type == "ZzzOdConfig":
+        return "users" not in script
     if "UserData" in script:
         return True
     users = script.get("users", {})
     if not isinstance(users, dict) or not isinstance(users.get("data", {}), dict):
-        raise ValueError("通用托管账号集合 users 或 users.data 必须是对象")
+        raise ValueError(f"{config_type} 账号集合 users 或 users.data 必须是对象")
     # 手工迁移的档案可能仅改过外层集合，账号通知仍使用旧键。
     return any(
         "Notify_CustomWebhooks" in user
@@ -2122,7 +2127,10 @@ def backup_legacy_adapter_users(
         entries = document.get("data", document)
         if any(
             item["type"] == config_type
-            and (not legacy_only or _has_legacy_users(entries.get(item["uid"], {})))
+            and (
+                not legacy_only
+                or _has_legacy_users(entries.get(item["uid"], {}), config_type)
+            )
             for item in index
         ):
             backup.parent.mkdir(parents=True, exist_ok=True)

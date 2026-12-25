@@ -44,6 +44,7 @@ class GeneralExpander(UserExpander[GeneralConfig]):
     def __init__(self, script, config, *, device=None):
         super().__init__(script, config, device=device)
         self.restore_pending = False
+        self._injected = False
         self.external_config_snapshot_ready = False
         self.push_logs = {}
         self.begin_time = ""
@@ -113,11 +114,12 @@ class GeneralExpander(UserExpander[GeneralConfig]):
             source = directory / live.name
             if not source.is_file():
                 return False
-            _utils_io.atomic_write(live, source.read_bytes())
+            _utils_io.copy_native_file(source, live)
         elif directory.is_dir():
             _utils_io.swap_in_dir(directory, live)
         else:
             return False
+        self._injected = True
         _utils_io.mark_native_config_injected(
             self.temp_path, live, script_id=self.script_info.script_id
         )
@@ -137,7 +139,7 @@ class GeneralExpander(UserExpander[GeneralConfig]):
             logger.info("已恢复上次中断前的通用脚本原始配置")
         elif result == "legacy":
             logger.warning(
-                "检测到上次中断残留的 通用脚本 原生配置快照由旧版本生成, 已改名保留以便手动恢复"
+                "无法验证上次原生配置快照的版本或归属，已改名保留以便手动恢复"
             )
         elif result == "skipped":
             logger.warning(
@@ -166,10 +168,10 @@ class GeneralExpander(UserExpander[GeneralConfig]):
             )
         self.external_config_snapshot_ready = True
 
-    def _restore_external_config(self) -> None:
+    def _restore_external_config(self, *, mark_injected: bool) -> None:
         """记录运行后的现场指纹，恢复被占用时下一轮仍能判定归属。"""
         live = self.script_config_path
-        if live.exists():
+        if mark_injected and live.exists():
             _utils_io.mark_native_config_injected(
                 self.temp_path, live, script_id=self.script_info.script_id
             )
@@ -228,7 +230,10 @@ class GeneralExpander(UserExpander[GeneralConfig]):
         return worker(self, user, config, device=device)
 
     def _settle_native_config(self, child):
-        # 保存也通过 stop 触发。只有明确保存或代理正常完成，才接受原生配置改动。
+        # 自动代理正常结束即保留原生进度，即便游戏目标未达成。编辑则须明确保存。
+        # 独立账号未下发时，现场可能由用户在外部修改，不能认作本轮注入或覆盖它。
+        if child.use_mas_config and not self._injected and not child.launched:
+            return
         self.restore_pending = True
         if (
             not child.use_mas_config
@@ -237,7 +242,11 @@ class GeneralExpander(UserExpander[GeneralConfig]):
         ):
             self._snapshot_external_config()
         else:
-            self._restore_external_config()
+            # 无副本时脚本也可能写入临时配置，需要隔离账号，但不能认领外部修改。
+            self._restore_external_config(
+                mark_injected=self._injected or not child.use_mas_config
+            )
+        self._injected = False
         self.restore_pending = False
 
     async def spawn(self, child):
@@ -254,13 +263,16 @@ class GeneralExpander(UserExpander[GeneralConfig]):
             self._settle_native_config(child)
         except Exception as recovery_error:
             # L4 已记录的业务异常与恢复异常都应可追溯，并阻止下一个账号接手残留现场。
-            message = "原生配置恢复失败，快照已保留"
-            logger.exception(message)
-            with suppress(Exception):
-                await self.script_info.set_log(message)
+            logger.exception("原生配置恢复失败，快照已保留")
             if child.error is not None:
                 raise child.error from recovery_error
             raise
+
+    async def on_crash(self, exc: BaseException) -> None:
+        await super().on_crash(exc)
+        if self.restore_pending:
+            with suppress(Exception):
+                await self.script_info.append_log("\n原生配置恢复失败，快照已保留")
 
     async def finish(self):
         if not self.external_config_snapshot_ready:

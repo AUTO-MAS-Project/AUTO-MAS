@@ -42,7 +42,7 @@ class ScriptConfigTask(ScriptConfigWorker):
     @property
     def keep_native_changes(self):
         return (
-            self._launched
+            self.launched
             and not self.task_info.view_only
             and self.task_info.native_config_action == "save"
         )
@@ -55,7 +55,7 @@ class ScriptConfigTask(ScriptConfigWorker):
             CONFIG_BASE_SHARED if config is None else read_config_base(config)
         )
         self.use_mas_config = self.config_base != CONFIG_BASE_NATIVE
-        self._launched = False
+        self.launched = False
 
     async def prepare(self):
         from .tools.backup_archive import mas_config_dir
@@ -117,7 +117,7 @@ class ScriptConfigTask(ScriptConfigWorker):
         )
 
         # 等待用户完成配置
-        self._launched = True
+        self.launched = True
         await self.wait_event.wait()
 
     async def set_general(self) -> None:
@@ -149,14 +149,16 @@ class ScriptConfigTask(ScriptConfigWorker):
                 self.mas_dir,
             )
 
-        self.expander.inject_config(self.mas_dir)
+        if not self.expander.inject_config(self.mas_dir):
+            logger.warning("MAS 中尚无该账号的配置，跳过配置下发")
+            return
 
         logger.success(
             f"通用脚本运行参数配置完成: 设置账号 {self.cur_user_item.user_id}"
         )
 
     async def finish(self):
-        if not self._launched:
+        if not self.launched:
             if self.error is None:
                 await self.cur_user_item.set_state(status="已取消")
             return

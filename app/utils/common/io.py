@@ -26,6 +26,7 @@ import json
 import os
 import shutil
 import stat
+import tempfile
 import threading
 import tomllib
 from contextlib import suppress
@@ -364,7 +365,24 @@ def clear_native_config_snapshot(snapshot_path: Path) -> None:
 
 
 def _file_digest(path: Path) -> str:
-    return "file:" + hashlib.sha256(path.read_bytes()).hexdigest()
+    with path.open("rb") as stream:
+        return "file:" + hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+def copy_native_file(source: Path, target: Path, *, expected: str | None = None) -> str:
+    """分块复制并验证实际写入的内容，成功后才替换旧文件。"""
+    target.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=target.parent) as directory:
+        staging = Path(directory) / "config.tmp"
+        with source.open("rb") as stream, staging.open("wb") as output:
+            shutil.copyfileobj(stream, output)
+            output.flush()
+            os.fsync(output.fileno())
+        digest = _file_digest(staging)
+        if expected is not None and digest != expected:
+            raise ValueError("原生配置文件快照摘要不匹配，已保留快照")
+        _replace_file(staging, target)
+        return digest
 
 
 def commit_native_file_snapshot(
@@ -375,12 +393,12 @@ def commit_native_file_snapshot(
     exists = source.exists()
     baseline = "file:absent"
     if exists:
-        data = source.read_bytes()
-        baseline = "file:" + hashlib.sha256(data).hexdigest()
-        atomic_write(snapshot_path / "config.temp", data)
+        baseline = copy_native_file(source, snapshot_path / "config.temp")
     write_native_config_snapshot(
         snapshot_path, script_id=script_id, original_exists=exists, baseline=baseline
     )
+    if not exists:
+        (snapshot_path / "config.temp").unlink(missing_ok=True)
 
 
 def restore_native_file(
@@ -389,10 +407,7 @@ def restore_native_file(
     if not state.original_exists:
         live_path.unlink(missing_ok=True)
         return
-    data = (snapshot_path / "config.temp").read_bytes()
-    if "file:" + hashlib.sha256(data).hexdigest() != state.baseline:
-        raise ValueError("原生配置文件快照摘要不匹配，已保留快照")
-    atomic_write(live_path, data)
+    copy_native_file(snapshot_path / "config.temp", live_path, expected=state.baseline)
 
 
 def mark_native_config_injected(

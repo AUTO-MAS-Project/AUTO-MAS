@@ -897,14 +897,15 @@ class AppConfig:
         user_config = script_users(script_config)[user_uid]
 
         with _script_config_access(type(script_config)):
-            plan_id = (
-                (data.get("Info") or {}).get("PlanMode", "Fixed")
-                if isinstance(script_config, GeneralConfig)
-                else "Fixed"
+            info = data.get("Info")
+            check_plan = (
+                isinstance(user_config, GeneralUserConfig)
+                and isinstance(info, dict)
+                and info.get("PlanMode", "Fixed") != "Fixed"
             )
             if (
                 isinstance(user_config, UserEntry)
-                and plan_id == "Fixed"
+                and not check_plan
                 and precondition is None
             ):
                 await _update_config_entry(user_config, data)
@@ -912,14 +913,15 @@ class AppConfig:
             async with config_manager.execution_gate():
                 if precondition is not None and not precondition():
                     return False
-                if plan_id != "Fixed":
+                if check_plan:
                     from app.core.config.universal_plan import plan_directory
 
+                    plan_id = user_config.validate_update(data).Info.PlanMode
                     plan_directory(
                         data_path=self.data_path,
                         plan=cast(
                             UniversalPlanConfig,
-                            self.PlanConfig[uuid.UUID(str(plan_id))],
+                            self.PlanConfig[plan_id],
                         ),
                         script_id=script_id,
                         user_id=user_id,

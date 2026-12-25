@@ -266,7 +266,8 @@ def test_maafw_backup_preserves_first_original(tmp_path, filename, config_type):
     assert (tmp_path / "legacy-maafw-plugin" / filename).read_bytes() == original
 
 
-def test_zzzod_backup_only_archives_pre_plugin_index(tmp_path):
+@pytest.mark.parametrize("legacy", [{}, {"UserData": {}}])
+def test_zzzod_backup_only_archives_pre_plugin_index(tmp_path, legacy):
     path = tmp_path / "scripts.yaml"
     backup = tmp_path / "legacy-zzzod-plugin" / path.name
     sid = str(uuid4())
@@ -275,7 +276,7 @@ def test_zzzod_backup_only_archives_pre_plugin_index(tmp_path):
     backup_legacy_zzzod_users(tmp_path)
     assert not backup.exists()
 
-    config_io.write_file(path, {"order": order, "data": {sid: {"UserData": {}}}})
+    config_io.write_file(path, {"order": order, "data": {sid: legacy}})
     original = path.read_bytes()
     backup_legacy_zzzod_users(tmp_path)
     assert backup.read_bytes() == original
@@ -671,3 +672,14 @@ def test_interrupted_plan_write_does_not_leave_migration_marker(tmp_path, monkey
     with pytest.raises(OSError, match="interrupted"):
         retire_baah_plans(config)
     assert "BAAHPlanConfig" in plans.read_text(encoding="utf8")
+
+
+@pytest.mark.parametrize("config_type", ["GeneralConfig", "ZzzOdConfig"])
+def test_legacy_backup_reports_invalid_script(tmp_path, config_type):
+    sid = str(uuid4())
+    config_io.write_file(
+        tmp_path / "scripts.yaml",
+        {"order": [{"uid": sid, "type": config_type}], "data": {sid: None}},
+    )
+    with pytest.raises(ValueError, match=config_type):
+        backup_legacy_adapter_users(tmp_path, "test", config_type, legacy_only=True)

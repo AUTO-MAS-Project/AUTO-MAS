@@ -127,6 +127,7 @@ class AutoProxyTask(AutoProxyWorker):
         self.cur_user_uid = uuid.UUID(user.user_id)
         self.cur_user_config = config
         self.game_manager = None
+        self.launched = False
         self._attempts_finished = False
         self._attempt_started = False
         self._replay = None
@@ -140,16 +141,24 @@ class AutoProxyTask(AutoProxyWorker):
 
     async def prepare(self):
         game = self.script_config.Game
-        self.use_url = game.Type == "URL" and self.cur_user_config.game.game_id in (
-            "-",
-            "@parent",
+        binding = self.cur_user_config.game.game_id
+        self.game_manager = None
+        self.game_path = None
+        # URL 是独立的协议启动入口，不从托管回退查找游戏设备或客户端路径。
+        self.use_url = (
+            game.Enabled and game.Type == "URL" and binding in ("-", "@parent")
         )
-        if game.Enabled:
-            # L3 已按账号覆盖解析并订阅设备，以同一份句柄决定启动和关闭目标。
+        if self.use_url:
+            self.game_manager = ClientProcess()
+        elif game.Enabled and binding != "-":
+            # “-”明确解绑。继承与账号覆盖都只能使用 L3 实际持有的设备。
+            if self.device is None:
+                raise ValueError("未取得游戏设备，请检查游戏与设备绑定")
             self.game_manager = self.emulator
             if self.game_manager is None:
-                if self.device is None and game.Type == "Emulator":
-                    raise ValueError("未取得模拟器设备，请检查游戏与设备绑定")
+                self.game_path = client_executable_path(
+                    self.cur_user_config, device=self.device
+                )
                 self.game_manager = ClientProcess(self.device)
         script_config_path = self.script_config.Script.ConfigPath
         if script_config_path is None:
@@ -295,7 +304,6 @@ class AutoProxyTask(AutoProxyWorker):
                 f"LogPathFormat 与 LogPath 不匹配: {fmt} vs {script_log_path}"
             )
 
-        self.game_path = client_executable_path(self.script_config, device=self.device)
         self.game_url = self.script_config.Game.URL
         self.game_process_name = self.script_config.Game.ProcessName
         self.log_time_range = (
@@ -420,9 +428,8 @@ class AutoProxyTask(AutoProxyWorker):
                 if _reset is not None:
                     _reset()
 
-            await self.script_info.set_log("正在启动游戏 / 模拟器")
-            # 启动游戏/模拟器
             if self.game_manager is not None:
+                await self.script_info.set_log("正在启动游戏 / 模拟器")
                 try:
                     if isinstance(self.game_manager, ProcessManager):
                         if self.use_url:
@@ -499,6 +506,7 @@ class AutoProxyTask(AutoProxyWorker):
                     self.script_target_process_info,
                 )
 
+            self.launched = True
             self._attempt_started = True
             # 等待日志文件生成
             await self.script_info.set_log("正在等待脚本日志文件生成")
