@@ -13,6 +13,7 @@ import {
   addSkippedEntry,
   discoverInstallations,
   resolveDataRoots,
+  writeIssueReportZip,
   type CollectorState,
 } from './issueReportCore'
 import { addRecentInstallationFiles } from './issueReportFileSelection'
@@ -307,7 +308,6 @@ export async function createInstallationIssueReport(
   const incompleteCount = state.entries.filter(entry => entry.status !== 'included').length
   if (rule.requireInstallation && !collectedCount)
     return { success: false, errorCode: 'no-files' } as const
-  fs.mkdirSync(path.dirname(zipPath), { recursive: true })
-  await state.zip.writeZipPromise(zipPath)
+  await writeIssueReportZip(state.zip, zipPath)
   return { success: true, collectedCount, incompleteCount, zipPath } as const
 }

@@ -14,7 +14,12 @@ from app.plugin.runtime.discover import (
     _parse_installed_package,
     _parse_source_package,
 )
-from app.plugin.runtime.metadata import parse_to_plugin_meta, parse_to_plugin_record
+from app.plugin.runtime.markers import PluginMarker, detect_plugin_marker
+from app.plugin.runtime.metadata import (
+    parse_plugin_keywords,
+    parse_to_plugin_meta,
+    parse_to_plugin_record,
+)
 
 
 @pytest.fixture
@@ -86,7 +91,9 @@ async def test_readme_i18n_matches_across_discovery_sources(
             }
         )
     elif origin == "local":
-        item = await _parse_source_package(source)
+        marker = detect_plugin_marker(source)
+        assert marker is not None
+        item = await _parse_source_package(source, marker)
     else:
         installed = tmp_path / "site"
         dist_info = installed / "auto_mas_demo-0.1.0.dist-info"
@@ -107,7 +114,9 @@ async def test_readme_i18n_matches_across_discovery_sources(
             encoding="utf-8",
         )
         dist = next(iter(importlib.metadata.distributions(path=[str(installed)])))
-        item = await _parse_installed_package(dist)
+        marker = detect_plugin_marker(dist_info)
+        assert marker is not None
+        item = await _parse_installed_package(dist, marker)
     assert item is not None
     assert item.info.package_name == "auto-mas-demo"
     assert item.info.plugin_name == "demo_adapter"
@@ -145,7 +154,9 @@ def test_invalid_readme_is_excluded_from_market_without_hiding_installed_plugin(
     }
     assert parse_to_plugin_meta(metadata) is None
     record = parse_to_plugin_record(
-        metadata, import_name="demo_adapter", source="installed"
+        metadata,
+        import_name="demo_adapter",
+        marker=PluginMarker("installed", Path("demo.dist-info"), "demo_adapter"),
     )
     assert record is not None
     assert record.info.display_name_i18n == {"en": "demo_adapter"}
@@ -232,21 +243,12 @@ async def test_read_issue_report_rules_without_importing_plugin(
     ["../outside", "..\\outside", "drive:name", "auto_mas_core", "AUTO_MAS_CORE"],
 )
 def test_unsafe_plugin_identity_is_rejected_in_metadata_and_catalog(identity):
-    """发行元数据和目录都拒绝越界路径、Windows 路径及普通发行包冒充 core。"""
+    """标记判定和目录都拒绝越界路径、Windows 路径及普通发行包冒充 core。"""
     from app.plugin.runtime.catalog_protocol import validate_entries
-    from app.plugin.runtime.metadata import parse_to_plugin_record
 
     assert (
-        parse_to_plugin_record(
-            {
-                "info": {
-                    "name": "demo-package",
-                    "version": "1",
-                    "keywords": f"auto-mas-plugin, auto-mas-id:{identity}",
-                }
-            },
-            import_name="demo",
-            source="installed",
+        parse_plugin_keywords(
+            f"auto-mas-plugin, auto-mas-id:{identity}", package_name="demo-package"
         )
         is None
     )

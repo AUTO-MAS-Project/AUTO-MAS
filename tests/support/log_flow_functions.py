@@ -149,3 +149,93 @@ def strip_sample_span(line: str) -> str:
 
 def disabled_report(_entries):
     raise AssertionError("关闭通知时不得执行报告归并")
+
+
+async def exercise_remote_analysis(worker):
+    """由真实 L4 执行，两个本地包均不在分析进程继承的 PYTHONPATH 中。"""
+    from auto_mas_core.log_flow import (
+        FunctionRef,
+        LineRule,
+        LogFlow,
+        LogMonitor,
+        SimpleFlowDeclaration,
+        SubmitResult,
+        WorkerFactorySpec,
+        WorkerPluginPackage,
+        analyze_logs,
+    )
+
+    def ref(attribute, module="remote_flow_a"):
+        return FunctionRef(
+            name="probe:" + attribute, module=module, attribute=attribute
+        )
+
+    def factory(attribute, **options):
+        return WorkerFactorySpec(
+            factory=ref(attribute, "remote_flow_b"), options=options
+        )
+
+    sink = Path.cwd() / "sample.txt"
+    async with analyze_logs(
+        SimpleFlowDeclaration(
+            processor=factory("prefix_processor", prefix="seen:"),
+            postprocess=ref("disabled_report", "not_authorized"),
+        ),
+        source=factory("sample_source"),
+        sink=factory("sample_sink", path=str(sink), mode="ok"),
+        prepare_report=False,
+        accept_push=True,
+    ) as analysis:
+        assert analysis.reporter.text("done:push") == SubmitResult.ACCEPTED
+    assert analysis.result.complete and not analysis.result.sink_error
+    assert "seen:push" in sink.read_text(encoding="utf-8")
+    assert any(node.text == "source tail" for node in analysis.result.nodes)
+
+    async with analyze_logs(SimpleFlowDeclaration(), accept_push=True) as pure:
+        assert pure.reporter.node("step", "plain") == SubmitResult.ACCEPTED
+    assert pure.result.complete
+
+    async with analyze_logs(
+        SimpleFlowDeclaration(preprocess=ref("strip_sample_span", "not_authorized")),
+        accept_push=True,
+    ) as denied:
+        assert denied.reporter.text("ignored") == SubmitResult.CLOSED
+    assert denied.result.reason == "worker_error"
+
+    root = Path.cwd().parent / "remote_flow_a" / "src"
+    async with analyze_logs(
+        SimpleFlowDeclaration(postprocess=ref("identity_report")),
+        accept_push=True,
+        plugin_package=WorkerPluginPackage(
+            name="remote_flow_a",
+            import_root=str(root),
+            sdk_root=str(root),
+            dependency_root=str(root),
+        ),
+    ) as explicit:
+        assert explicit.reporter.node("step", "legacy") == SubmitResult.ACCEPTED
+    assert explicit.result.complete
+
+    async def display(lines, timestamp):
+        pass
+
+    async def source(monitor):
+        assert flow.reporter.text("<span>done</span>") == SubmitResult.ACCEPTED
+
+    flow = LogFlow(
+        LogMonitor((0, 0), "", display, source_runner=source),
+        worker.user_info,
+        SimpleFlowDeclaration(
+            functions=(ref("extract"),),
+            preprocess=ref("strip_sample_span", "remote_flow_b"),
+            postprocess=ref("identity_report"),
+            rules=(
+                LineRule(
+                    match="^done", extract="$().probe:extract()", node_type="step"
+                ),
+            ),
+        ),
+        accept_push=True,
+    )
+    await worker.spawn(flow)
+    assert flow.result.complete

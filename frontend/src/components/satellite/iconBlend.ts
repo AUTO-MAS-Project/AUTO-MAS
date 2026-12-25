@@ -1,4 +1,4 @@
-import type { MeshBasicMaterial } from 'three'
+import type { CanvasTexture, MeshBasicMaterial } from 'three'
 
 /** 同一张卡片在一次绘制内混合两张贴图，不叠第二张半透明平面。 */
 export function enableIconBlend(material: MeshBasicMaterial) {
@@ -25,4 +25,25 @@ export function enableIconBlend(material: MeshBasicMaterial) {
     )
   }
   return { secondaryMap, secondaryWeight }
+}
+
+/** 不混合时次通道也可能指向主图，按实际贴图引用替换。 */
+export function replaceCardTexture(
+  icon: { texture: CanvasTexture },
+  satellites: readonly {
+    card: { material: MeshBasicMaterial }
+    blend: ReturnType<typeof enableIconBlend> | null
+  }[],
+  texture: CanvasTexture
+) {
+  const previous = icon.texture
+  icon.texture = texture
+  for (const { card, blend } of satellites) {
+    if (card.material.map === previous) {
+      card.material.map = texture
+      card.material.needsUpdate = true
+    }
+    if (blend?.secondaryMap.value === previous) blend.secondaryMap.value = texture
+  }
+  previous.dispose()
 }

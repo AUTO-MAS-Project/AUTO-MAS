@@ -61,12 +61,16 @@ from app.plugin.runtime.legacy_game_config import (
     legacy_users as _users,
 )
 from app.plugin.runtime.registry_read import game_config_owners, registry_infos
-from app.plugin.runtime.version_plugins import bundled_plugins
+from app.plugin.runtime.version_plugins import (
+    bundled_plugins,
+    config_signal_adapter_minimum,
+)
 from app.plugin.types import PluginCodeDrift, PluginState
 from app.utils import UTC4, get_logger, io, looks_like_dpapi_blob
 from app.utils import constants as _utils_constants
 from app.utils import environment as _utils_environment
 from app.utils import io as _utils_io
+from app.utils.common.security import normalize_stored_secret
 from app.utils.common.startup_timing import startup_stage
 
 if TYPE_CHECKING:
@@ -95,6 +99,44 @@ def _clear_legacy_history() -> None:
         (Path.cwd() / name).unlink(missing_ok=True)
 
 
+def _legacy_community_plugins(config: AppConfig) -> dict[str, str]:
+    """只在旧版交接时按原开关恢复服务，尊重已手动停用的记录。"""
+    legacy = config.ToolsConfig.GameSign
+    if legacy is None:
+        return {}
+
+    def allowed(name: str) -> bool:
+        record = config.plugin_registry.by_name(name)
+        return record is None or record.info.enabled or record.info.auto_registered
+
+    if not allowed("signflow"):
+        return {}
+
+    def has_notes_account() -> bool:
+        for _, entry in config.ToolsConfig.GameSign_Accounts.items():
+            account = entry.GameSignAccount
+            if not account.Enabled:
+                continue
+            for key in ("MiyousheToken", "SklandToken"):
+                try:
+                    if getattr(account, key, "").strip():
+                        return True
+                except ValueError:
+                    # 本地无法解密的凭据不能作为启用便笺的依据。
+                    continue
+        return False
+
+    notes = legacy.ActivityEnabled and allowed("signflow_notes") and has_notes_account()
+    if not legacy.Enabled and not notes:
+        return {}
+    names = {"signflow", "signflow_notes"} if notes else {"signflow"}
+    return {
+        item.pluginName: item.packageName
+        for item in bundled_plugins().companions
+        if item.pluginName in names
+    }
+
+
 async def upgrade_data(
     config: AppConfig, *, prepare_plugins: Callable[[], Awaitable[None]] | None = None
 ) -> None:
@@ -120,9 +162,10 @@ async def upgrade_data(
         "v2.2",
         "v2.3",
         "v2.4",
+        "v2.5",
     }:
         raise ValueError(f"不支持的数据版本：{version}，配置文件未迁移")
-    needs_plugin_upgrade = version not in {"v2.3", "v2.4"}
+    needs_plugin_upgrade = version not in {"v2.3", "v2.4", "v2.5"}
     # 升级前置：先保留原始数据，再准备各版本转换所需的插件类型。
     if needs_plugin_upgrade:
         # 在任何配置框架或插件化转换前保留完整旧数据，重试沿用首次备份。
@@ -133,10 +176,6 @@ async def upgrade_data(
     required = (
         required_adapter_plugins(config.config_path) if needs_plugin_upgrade else {}
     )
-    if "hsr_adapter" in required and version == "v2.2":
-        await asyncio.to_thread(
-            backup_legacy_hsr, config.config_path, config.database_path
-        )
     if "baah_adapter" in required and version == "v2.2":
         # 首次由插件接手前保留该专项的原始文件。
         await asyncio.to_thread(
@@ -168,18 +207,36 @@ async def upgrade_data(
         required_game_plugins(config.config_path) if needs_plugin_upgrade else {}
     )
     required.update(required_games)
+    # 旧设置根激活后会丢弃已移出的字段。先保存本次升级的输入，供失败重试。
+    legacy_tools = (
+        await asyncio.to_thread(legacy_tool_settings, config.config_path)
+        if version in {"v2.1", "v2.2"}
+        else {}
+    )
+    if legacy_tools:
+        packages = {p.pluginName: p.packageName for p in bundled_plugins().companions}
+        required.update({name: packages[name] for name in legacy_tools})
+    # beta.1 的通用游戏迁移可能早已完成，桌面目标仍须由本次升级单独接手。
+    if version != "v2.5":
+        required.update(
+            await asyncio.to_thread(required_desktop_plugins, config.config_path)
+        )
     prepare_runtime = prepare_plugins
 
-    async def migrate_games() -> None:
+    def game_resolvers():
         from app.core import Plugin
 
-        resolvers = {
+        return {
             declaration.game_class.__name__: declaration.resolve_installation
             for declaration in Plugin.game_types.values()
             if declaration.resolve_installation is not None
         }
+
+    async def migrate_games() -> None:
         await asyncio.to_thread(
-            migrate_game_documents, config.config_path, resolve_installation=resolvers
+            migrate_game_documents,
+            config.config_path,
+            resolve_installation=game_resolvers(),
         )
 
     async def prepare_plugin_upgrade() -> None:
@@ -189,7 +246,16 @@ async def upgrade_data(
         with business_stage("plugin_load"):
             if prepare_runtime is not None:
                 await prepare_runtime()
+            if version in {"v2.1", "v2.2"}:
+                required.update(_legacy_community_plugins(config))
             await install_adapter_plugins(required)
+            if (
+                "hypergryph_launcher" in required
+                and "EndfieldGame" not in game_resolvers()
+            ):
+                raise RuntimeError(
+                    "鹰角启动器未登记安装定位器，不能判定旧游戏是否可迁移"
+                )
             if prepare_runtime is not None:
                 from app.core.plugin.required import (
                     enable_discovered_required_plugins,
@@ -211,7 +277,7 @@ async def upgrade_data(
     prepare_plugins = prepare_plugin_upgrade
 
     # v1.7 → v1.11：历史分目录格式，每个版本段在成功后独立提交。
-    if version not in {"v2.0", "v2.1", "v2.2", "v2.3", "v2.4"}:
+    if version not in {"v2.0", "v2.1", "v2.2", "v2.3", "v2.4", "v2.5"}:
         prepared_early = version != "v1.11"
         if prepared_early:
             # 最老的分目录配置升级也会创建专项成员，须先登记插件的冷类型。
@@ -252,7 +318,6 @@ async def upgrade_data(
 
         # 早期分目录升级刚生成聚合 JSON，须在插件就绪、转换 YAML 前补齐迁移标记。
         prepare_plugin_documents(config.config_path)
-        entry_migrations: LegacyEntryMigrations = {}
         script_path = config.config_path / "ScriptConfig.json"
         if script_path.exists() and "M9AConfig" in config.ScriptConfig.entry_types:
             m9a_migration = await asyncio.to_thread(
@@ -270,17 +335,6 @@ async def upgrade_data(
                 script_path,
                 registered_types=config.ScriptConfig.entry_types,
             )
-        if (
-            "HSRConfig" in config.ScriptConfig.entry_types
-            and script_path.exists()
-            and await asyncio.to_thread(contains_legacy_type, script_path, "HSRConfig")
-        ):
-            from app.core.plugin import Plugin
-
-            migrate = Plugin.services.require("hsr.adapter.v1.prepare_legacy")
-            entry_migrations, notice = await migrate(script_path)
-            if notice is not None:
-                config.startup_notices.append(notice)
         prepared = {
             key: await node.to_dict()
             for key, node in config._config_nodes.items()
@@ -307,12 +361,24 @@ async def upgrade_data(
             config.config_path,
             migration_nodes,
             prepared_documents=prepared,
-            entry_migrations=entry_migrations,
         )
     # v2.1 → v2.2、v2.2 → v2.3：专项插件接手及旧设备转换。
     # 上面的旧 JSON 转换也需要这些类型；YAML 存量在激活前完成同样的准备。
     # 中断的 JSON→YAML 迁移已按原摘要结账，旧计划退役必须早于集合激活。
     await asyncio.to_thread(retire_baah_plans, config.config_path)
+    retired_hsr = await asyncio.to_thread(retire_legacy_hsr_configs, config.config_path)
+    if retired_hsr:
+        config.startup_notices.append(
+            {
+                "level": "warning",
+                "title": "旧版星铁托管已移除",
+                "lines": [
+                    "旧星铁托管及其账号、关联队列项已移除。",
+                    "请在插件中心安装 SRA / 三月七插件后重新创建托管。",
+                    f"原配置已备份：本次从 scripts.yaml / queues.yaml 移除的配置保存在 config/retired-hsr-configs（{', '.join(retired_hsr)}）；仅从旧 JSON 升级的原始文件保留在 config/legacy-json/ScriptConfig.json。",
+                ],
+            }
+        )
     for _old, new, key in CONFIG_FILES:
         if key == "EmulatorConfig":
             continue
@@ -347,11 +413,34 @@ async def upgrade_data(
     if needs_plugin_upgrade:
         await migrate_games()
 
-    # v2.3 游戏继承语义升级：独立迁移记录只转换一次，不改变已有数据版本号。
+    # 先结算旧版隐式继承。此后账号迁移产生的未选择不能再变成继承托管。
     await asyncio.to_thread(migrate_game_parent_bindings, config.config_path)
+    # v2.4 → v2.5：已完成通用游戏迁移的旧档也要在激活前转换桌面启动方式。
+    if version != "v2.5":
+        await asyncio.to_thread(
+            migrate_desktop_targets,
+            config.config_path,
+            game_resolvers().get("EndfieldGame"),
+            legacy_inheritance=needs_plugin_upgrade,
+        )
     # v2.3 → v2.4：旧专项与基类同时持久化的 Webhook 必须在账号激活前处理。
-    if version != "v2.4":
+    if version not in {"v2.4", "v2.5"}:
         await asyncio.to_thread(migrate_account_webhooks, config.config_path)
+    if legacy_tools:
+        from app.core.plugin import Plugin
+
+        # 旧凭据仅交给发行表指定的工具，不能仅凭同名配置类型接手。
+        for name, tool in legacy_tools.items():
+            record = config.plugin_registry.by_name(name)
+            registered = Plugin.registered_tool(record) if record else None
+            if (
+                record is None
+                or record.info.package_name != required[name]
+                or registered is None
+                or registered.tool_class.__name__ != tool.kind
+            ):
+                raise RuntimeError(f"工具插件未按预期登记，无法迁移旧设置：{name}")
+        await asyncio.to_thread(migrate_tool_settings, config.config_path, legacy_tools)
     from app.core.game_manager import GameManager
 
     # 当前配置统一激活与保存；该阶段失败不得提前推进 v2 的任何检查点。
@@ -410,6 +499,12 @@ async def upgrade_data(
     if version == "v2.3":
         with closing(sqlite3.connect(config.database_path)) as database:
             database.execute("UPDATE version SET v = ?", ("v2.4",))
+            database.commit()
+        version = "v2.4"
+    # v2.4 → v2.5：游戏与托管都已激活并持久化。
+    if version == "v2.4":
+        with closing(sqlite3.connect(config.database_path)) as database:
+            database.execute("UPDATE version SET v = ?", ("v2.5",))
             database.commit()
 
     if m9a_migration is not None and (m9a_migration.changed or m9a_migration.failure):
@@ -916,14 +1011,6 @@ CONFIG_FILES = (
 LegacyEntryMigrations = Mapping[type[ConfigEntry], Callable[[dict[str, Any]], None]]
 
 
-def contains_legacy_type(path: Path, entry_type: str) -> bool:
-    """按类型标签轻量筛选旧文档，避免无对应配置时加载专项。"""
-    try:
-        return f'"{entry_type}"'.encode() in path.read_bytes()
-    except OSError:
-        return False
-
-
 def migrate_game_parent_bindings(config_path: Path) -> None:
     """激活前一次性转换旧账号隐式继承，沿现有迁移记录恢复中断换入。"""
     record_path = config_path / MIGRATION_RECORD
@@ -957,6 +1044,12 @@ def migrate_game_parent_bindings(config_path: Path) -> None:
         for account_index in accounts.get("order", []):
             account = accounts["data"][str(account_index["uid"])]
             binding = account.setdefault("game", {})
+            if (
+                item["type"] == "MaaEndConfig"
+                and script.get("Game", {}).get("ControllerType") == "Win32-Front"
+                and not _endfield_cn_account(account)
+            ):
+                continue
             if binding.get("game_id", "-") == "-":
                 binding["game_id"] = "@parent"
                 changed = True
@@ -985,15 +1078,120 @@ def migrate_game_parent_bindings(config_path: Path) -> None:
     _utils_io.write_file(record_path, record)
 
 
+@dataclass(frozen=True)
+class LegacyToolSettings:
+    kind: str
+    group: str
+    values: dict[str, Any] = dataclass_field(repr=False)
+
+
+def legacy_tool_settings(root: Path) -> dict[str, LegacyToolSettings]:
+    """只接手有实际设置的工具。beta.1 可能已有更早的 pre-upgrade 备份。"""
+    source = root / "setting.yaml"
+    backup = root / "legacy-json" / "v2.2-tools" / "setting.yaml"
+    if backup.exists():
+        source = backup
+    if not source.is_file() or is_blank_file(source):
+        return {}
+    settings = io.read_dict_file(source)
+    replay = settings.get("Replay", {})
+    display = settings.get("Display", {})
+    tools = {}
+    enabled = replay.get("Enabled", False)
+    port = replay.get("Port", 4455)
+    password = replay.get("Password", "")
+    if enabled or port != 4455 or password:
+        tools["obs_replay"] = LegacyToolSettings(
+            "ObsReplayTool",
+            "replay",
+            {
+                "enabled": enabled,
+                "port": port,
+                "password": normalize_stored_secret(password),
+            },
+        )
+    attach = display.get("IfEnableVirtualDisplay", False)
+    low_refresh = display.get("VirtualDisplayMode") == "1920x1080@30"
+    if attach or low_refresh:
+        tools["virtual_display"] = LegacyToolSettings(
+            "VirtualDisplayTool",
+            "display",
+            {
+                "auto_attach": attach,
+                "refresh": "30 Hz" if low_refresh else "60 Hz",
+            },
+        )
+    if tools and source != backup:
+        backup.parent.mkdir(parents=True, exist_ok=True)
+        io.atomic_write(backup, source.read_bytes())
+    return tools
+
+
+def migrate_tool_settings(root: Path, tools: dict[str, LegacyToolSettings]) -> None:
+    """在工具和托管激活前填入缺失值，保留已有条目、显式关闭和重试时的身份。"""
+    path = root / "plugin_tools.yaml"
+    document = io.read_dict_file(path, allow_empty=True) if path.exists() else {}
+    entries = {kind: body for _, kind, body in _entries(document)}
+    for tool in tools.values():
+        if tool.kind not in entries:
+            uid = str(uuid.uuid4())
+            document.setdefault("order", []).append({"uid": uid, "type": tool.kind})
+            entries[tool.kind] = document.setdefault("data", {})[uid] = {}
+        group = entries[tool.kind].setdefault(tool.group, {})
+        for field, value in tool.values.items():
+            group.setdefault(field, value)
+    io.write_file(path, document)
+
+    replay = tools.get("obs_replay")
+    scripts_path = root / "scripts.yaml"
+    if not replay or not replay.values["enabled"] or not scripts_path.is_file():
+        return
+    scripts = io.read_dict_file(scripts_path, allow_empty=True)
+    changed = False
+    replay_scripts = {
+        "MaaConfig",
+        "SrcConfig",
+        "WhimboxConfig",
+        "BetterGIConfig",
+        "OkwwConfig",
+        "OkNteConfig",
+        "BAAHConfig",
+        "ZzzOdConfig",
+        "SRAConfig",
+        "M7AConfig",
+    }
+    for _, kind, script in _entries(scripts):
+        if kind not in replay_scripts:
+            continue
+        # 插件激活时才会迁移旧 Run 分组，不能用全局默认值覆盖显式关闭。
+        if "failure_replay_enabled" in script.get("Run", {}):
+            continue
+        run = script.setdefault("run", {})
+        if "failure_replay_enabled" not in run:
+            run["failure_replay_enabled"] = True
+            changed = True
+    if changed:
+        io.write_file(scripts_path, scripts)
+
+
 def migrate_account_webhooks(config_path: Path) -> None:
-    """仅移除旧 MAA、SRC 账号上遮蔽专项 Webhook 的空基类集合。"""
+    """仅移除旧账号上遮蔽专项 Webhook 的空基类集合。"""
     path = config_path / "scripts.yaml"
     if not path.is_file() or is_blank_file(path):
         return
     document = _utils_io.read_dict_file(path)
     changed = False
     for _, kind, script in _entries(document):
-        if kind not in {"MaaConfig", "SrcConfig"}:
+        if kind not in {
+            "MaaConfig",
+            "SrcConfig",
+            "WhimboxConfig",
+            "BetterGIConfig",
+            "OkwwConfig",
+            "OkNteConfig",
+            "BAAHConfig",
+            "ZzzOdConfig",
+        }:
             continue
         for _, _, account in _entries(_users(script)):
             old = account.get("Notify_CustomWebhooks")
@@ -1032,11 +1230,138 @@ def retire_baah_plans(config_path: Path) -> None:
     _utils_io.write_file(path, document)
 
 
+def retire_legacy_hsr_configs(config_path: Path) -> list[str]:
+    """归档并移除已退役的旧统一星铁托管及其队列引用。
+
+    返回值是被移除或清理引用的托管名称；没有可移除项且无残留引用时返回空列表，
+    不改写任何文件。原 ``scripts.yaml`` / ``queues.yaml`` 按字节归档到
+    ``config/retired-hsr-configs/<sha256>/``，备份失败时不修改活动配置。
+    """
+    scripts_path = config_path / "scripts.yaml"
+    queues_path = config_path / "queues.yaml"
+    setting_path = config_path / "setting.yaml"
+    scripts: dict[str, Any] = {}
+    if scripts_path.is_file() and not is_blank_file(scripts_path):
+        scripts = _utils_io.read_dict_file(scripts_path, allow_empty=True)
+    active = {str(item["uid"]) for item in scripts.get("order", [])}
+    retired = {
+        str(item["uid"]): scripts.get("data", {}).get(str(item["uid"]), {})
+        for item in scripts.get("order", [])
+        if item.get("type") == "HSRConfig"
+    }
+    # 历史 JSON 只用于补齐已不在活动配置里的旧 UID 的残留引用；
+    # 已转换为 SRAConfig/M7AConfig 的同一 UID 仍在使用，不能按历史快照移除。
+    bodies: dict[str, Any] = dict(retired)
+    legacy_json = config_path / "legacy-json" / "ScriptConfig.json"
+    if legacy_json.is_file() and not is_blank_file(legacy_json):
+        legacy = _utils_io.read_dict_file(legacy_json, allow_empty=True)
+        for item in legacy.get("instances", []):
+            if item.get("type") != "HSRConfig":
+                continue
+            uid = str(item["uid"])
+            if uid in active:
+                continue
+            bodies.setdefault(uid, legacy.get(uid, {}))
+    cleanup_ids = set(bodies)
+    if not cleanup_ids:
+        return []
+
+    queues_update: dict[str, Any] | None = None
+    if queues_path.is_file() and not is_blank_file(queues_path):
+        queues = _utils_io.read_dict_file(queues_path, allow_empty=True)
+        changed = False
+        for _, _, queue in _entries(queues):
+            items = queue.get("QueueItem")
+            if not isinstance(items, dict):
+                continue
+            kept = []
+            queue_changed = False
+            for ref in items.get("order", []):
+                uid = str(ref.get("uid"))
+                body = items.get("data", {}).get(uid, {})
+                script_id = str((body.get("Info") or {}).get("ScriptId", "-"))
+                if script_id in cleanup_ids:
+                    items.get("data", {}).pop(uid, None)
+                    queue_changed = True
+                    continue
+                kept.append(ref)
+            if queue_changed:
+                items["order"] = kept
+                changed = True
+        if changed:
+            queues_update = queues
+
+    setting_update: dict[str, Any] | None = None
+    if setting_path.is_file() and not is_blank_file(setting_path):
+        setting = _utils_io.read_dict_file(setting_path, allow_empty=True)
+        desktop = setting.get("DesktopSession")
+        changed = False
+        if isinstance(desktop, dict):
+            for key in ("StartOnOpen", "Targets"):
+                values = desktop.get(key)
+                if isinstance(values, list):
+                    kept = [v for v in values if str(v) not in cleanup_ids]
+                    if kept != values:
+                        desktop[key] = kept
+                        changed = True
+        if changed:
+            setting_update = setting
+
+    if not retired and queues_update is None and setting_update is None:
+        return []
+
+    original_scripts = (
+        scripts_path.read_bytes()
+        if scripts_path.is_file() and not is_blank_file(scripts_path)
+        else None
+    )
+    original_queues = (
+        queues_path.read_bytes()
+        if queues_path.is_file() and not is_blank_file(queues_path)
+        else None
+    )
+    digest = hashlib.sha256()
+    digest.update(original_scripts or b"")
+    digest.update(b"\0")
+    digest.update(original_queues or b"")
+    backup_dir = config_path / "retired-hsr-configs" / digest.hexdigest()
+
+    def archive_if_needed(path: Path, data: bytes | None) -> None:
+        if data is None:
+            return
+        target = backup_dir / path.name
+        if not target.exists():
+            _utils_io.atomic_write(target, data)
+
+    archive_if_needed(scripts_path, original_scripts)
+    archive_if_needed(queues_path, original_queues)
+
+    # 先清引用、最后移除托管，中断后重启仍能凭 scripts.yaml 里的旧类型继续清理。
+    if queues_update is not None:
+        _utils_io.write_file(queues_path, queues_update)
+    if setting_update is not None:
+        _utils_io.write_file(setting_path, setting_update)
+    if retired:
+        scripts["order"] = [
+            item
+            for item in scripts.get("order", [])
+            if str(item.get("uid")) not in retired
+        ]
+        for uid in retired:
+            scripts.get("data", {}).pop(uid, None)
+        _utils_io.write_file(scripts_path, scripts)
+
+    return [
+        str((body.get("Info") or {}).get("Name") or uid) for uid, body in bodies.items()
+    ]
+
+
 def convert_legacy(
     document: dict[str, Any],
     node: ConfigEntry | ConfigCollection,
     *,
     entry_migrations: LegacyEntryMigrations | None = None,
+    script_collection: bool = False,
 ) -> dict[str, Any]:
     """转换旧分组和 instances/SubConfigsInfo，不推断或重建成员身份。"""
     if not isinstance(document, dict):
@@ -1050,6 +1375,9 @@ def convert_legacy(
         for item in instances:
             # 旧 JSON 会由升级管道完整归档；不再导入重复的 BAAH 计划。
             if item["type"] == "BAAHPlanConfig":
+                continue
+            # 旧统一星铁托管已退役，升级时直接丢弃，旧文件留在归档中。
+            if script_collection and item["type"] == "HSRConfig":
                 continue
             uid = str(UUID(item["uid"]))
             if uid in data or not isinstance(document.get(uid), dict):
@@ -1375,6 +1703,7 @@ def upgrade_json_configs(
                 _utils_io.read_dict_file(source),
                 node,
                 entry_migrations=entry_migrations,
+                script_collection=key == "ScriptConfig",
             )
         elif key == "GameSignAccounts" and embedded_accounts:
             # 空白的账号文件没有可迁数据，优先沿用 ToolsConfig 内嵌账号。
@@ -1426,23 +1755,6 @@ MAAFW_FAMILY_PLUGINS = frozenset({"maafw_adapter", "m9a_adapter", "mss_adapter"}
 # 准备装进插件环境；只写下限，和依赖同一个库的插件按各自范围共存。
 _HOST_LIBRARIES: dict[str, str] = {}
 
-# 按 HSR 托管里填的路径推断的引擎插件：不接手托管类型，缺了不妨碍配置激活。
-HSR_ENGINE_PLUGINS = frozenset({"hsr_m7a", "hsr_sra"})
-# [迁移期，后续移除] 旧配置钩子切换为模型信号期间的额外版本下限。
-# 配套插件迁移及支持基线切换完成后，与专用查询、检查及下限合并逻辑一起移除。
-_CONFIG_SIGNAL_ADAPTER_VERSIONS = {
-    "maa_adapter": Version("0.1.10"),
-    "whimbox_adapter": Version("0.1.3"),
-    "bettergi_adapter": Version("0.1.2"),
-    MAAEND_ADAPTER_NAME: Version("0.1.2"),
-    "okww_adapter": Version("0.1.2"),
-    OKNTE_ADAPTER_NAME: Version("0.1.1"),
-    "maafw_adapter": Version("0.3.5"),
-    "m9a_adapter": Version("0.3.4"),
-    "mss_adapter": Version("0.3.4"),
-    "zzzod_adapter": Version("0.1.2"),
-}
-
 
 def _minimum_version(name: str) -> Version | None:
     # MFW 0.2.x 直接导入同族插件的模块，与 0.3 的服务接口不能混装。
@@ -1450,14 +1762,9 @@ def _minimum_version(name: str) -> Version | None:
     for entry in (*table.adapters, *table.presets, *table.companions):
         if entry.pluginName == name and entry.minVersion is not None:
             minimum = Version(entry.minVersion)
-            signal_minimum = _CONFIG_SIGNAL_ADAPTER_VERSIONS.get(name)
+            signal_minimum = config_signal_adapter_minimum(name)
             return max(minimum, signal_minimum) if signal_minimum else minimum
-    return _CONFIG_SIGNAL_ADAPTER_VERSIONS.get(name)
-
-
-def config_signal_adapter_minimum(name: str) -> Version | None:
-    """[迁移期，后续移除] 查询配置钩子迁移要求的专项版本。"""
-    return _CONFIG_SIGNAL_ADAPTER_VERSIONS.get(name)
+    return config_signal_adapter_minimum(name)
 
 
 def adapter_package(config_type: str) -> str | None:
@@ -1476,7 +1783,7 @@ def automatic_plugin_packages(
     required: dict[str, str], registry: PluginRegistryCollection, uninstalled: list[str]
 ) -> dict[str, str]:
     """已升级的数据只补装首次接手或仍希望启用的插件；发现新包前读取持久意图。"""
-    packages = {
+    return {
         name: package
         for name, package in required.items()
         if (
@@ -1485,11 +1792,6 @@ def automatic_plugin_packages(
             else name not in uninstalled
         )
     }
-    # 引擎依赖 HSR 托管的服务；用户停用托管后不能经引擎依赖把它重新启用。
-    if "hsr_adapter" in required and "hsr_adapter" not in packages:
-        packages.pop("hsr_m7a", None)
-        packages.pop("hsr_sra", None)
-    return packages
 
 
 def adapter_plugin_types(name: str) -> set[str]:
@@ -1502,19 +1804,15 @@ def adapter_plugin_types(name: str) -> set[str]:
     }
 
 
-def _indexed_entries(config_path: Path) -> Iterator[tuple[str, Any]]:
-    """只遍历活动集合索引。HSR 的引擎路径从同一索引对应的托管读取。"""
+def _indexed_types(config_path: Path) -> Iterator[str]:
+    """按活动集合登记类型匹配；已退役的旧星铁托管不再要求任何插件。"""
     for name in ("ScriptConfig.json", "PlanConfig.json", "scripts.yaml", "plans.yaml"):
         path = config_path / name
         if not path.is_file() or is_blank_file(path):
             continue
         document = _utils_io.read_dict_file(path, allow_empty=True)
-        entries = document.get("data", document)
         for item in document.get("order", document.get("instances", [])):
-            yield (
-                item["type"],
-                entries.get(item.get("uid")) if isinstance(entries, dict) else None,
-            )
+            yield item["type"]
 
 
 def required_adapter_plugins(config_path: Path) -> dict[str, str]:
@@ -1522,18 +1820,9 @@ def required_adapter_plugins(config_path: Path) -> dict[str, str]:
     table = bundled_plugins()
     by_type = {kind: p for p in table.adapters for kind in p.configTypes}
     required = {}
-    for kind, entry in _indexed_entries(config_path):
+    for kind in _indexed_types(config_path):
         if target := by_type.get(kind):
             required[target.pluginName] = target.packageName
-        if kind == "HSRConfig" and isinstance(entry, dict):
-            info = entry.get("Info", {})
-            if isinstance(info, dict):
-                for engine in ("M7A", "SRA"):
-                    path = info.get(f"{engine}Path")
-                    if isinstance(path, str) and path.strip():
-                        required[f"hsr_{engine.lower()}"] = (
-                            f"auto-mas-hsr-{engine.lower()}"
-                        )
     # v1.8 之前仍按目录保存专项，尚无聚合集合索引。
     if any(config_path.glob("MaaConfig/*/config.json")) or any(
         config_path.glob("MaaPlanConfig/*/config.json")
@@ -1566,7 +1855,7 @@ def required_minimum_versions(config_path: Path) -> dict[str, Version]:
 
 def required_host_libraries(config_path: Path) -> list[str]:
     """配置里的宿主内置托管要装进插件环境的库（需求串）；没有这类托管时为空。"""
-    types = {kind for kind, _ in _indexed_entries(config_path)}
+    types = set(_indexed_types(config_path))
     return sorted(
         {requirement for kind, requirement in _HOST_LIBRARIES.items() if kind in types}
     )
@@ -1589,18 +1878,14 @@ class RequiredPluginUnavailable(Exception):
 async def install_adapter_plugins(required: dict[str, str]) -> None:
     """在领域集合激活前复用插件安装及启用入口，失败时中止配置升级。
 
-    受管启动不在进程内装包：缺的插件全部列出后按插件加载阶段一次失败；按托管路径推断
-    的 HSR 引擎不算必需插件，缺了只记警告。
+    受管启动不在进程内装包，缺的插件全部列出后按插件加载阶段一次失败。
     已装好的插件加载或启用失败时，按插件 ID 记为 load_failed / not_enabled（errorType
     只带异常类型名），汇总后一次失败，修复页能拿到具体插件。
     普通启动仍在进程内补装：装包失败、专项旧版本装好但要重启（BELOW_MINIMUM_*）或装后
     仍未登记时，同样按插件记为 not_installed / version_mismatch 并入同一份清单，不丢掉
     已核对出的其他插件。
     """
-    from app.core.plugin.required import (
-        managed_plugin_environment,
-        missing_plugins_error,
-    )
+    from app.core.plugin.required import missing_plugins_error
 
     missing = []
     cause: BaseException | None = None
@@ -1609,10 +1894,6 @@ async def install_adapter_plugins(required: dict[str, str]) -> None:
         try:
             await install_adapter_plugin(name, package)
         except RequiredPluginUnavailable as error:
-            if name in HSR_ENGINE_PLUGINS and managed_plugin_environment():
-                # 受管启动不补装引擎；它不接手托管类型，与必需插件核对一致，不拦启动。
-                logger.warning(f"HSR 引擎插件 {package} 未就绪，可在插件中心补装")
-                continue
             if error.__cause__ is not None:
                 logger.opt(exception=error.__cause__).warning(
                     f"补装必需插件 {package} 未就绪：{error.missing.reason}"
@@ -1693,6 +1974,13 @@ async def install_adapter_plugin(name: str, package: str) -> None:
             note=note,
         )
 
+    if (
+        record is not None
+        and not record.info.enabled
+        and not record.info.auto_registered
+    ):
+        # 只有自动发现的新记录可以代用户启用，旧档明确停用的插件交给修复页。
+        raise unavailable("disabled")
     installed = installed_version(record)
     try:
         needs_upgrade = bool(
@@ -1750,7 +2038,7 @@ def _has_legacy_adapter_entry(collection: dict[str, Any], kind: str) -> bool:
     """内置托管和账号只有 Info，插件保存后还会写入 SDK 的 info。"""
     order = collection.get("order", collection.get("instances"))
     if not isinstance(order, list):
-        return kind in {"BAAHUserConfig", "OkwwUserConfig", "HSRUserConfig"}
+        return kind in {"BAAHUserConfig", "OkwwUserConfig"}
     entries = collection.get("data", collection)
     for item in order:
         if not isinstance(item, dict) or "type" not in item:
@@ -1762,7 +2050,7 @@ def _has_legacy_adapter_entry(collection: dict[str, Any], kind: str) -> bool:
             isinstance(body.get(key), dict) for key in ("Info", "info")
         ):
             return True
-        if kind in {"BAAHConfig", "OkwwConfig", "HSRConfig"}:
+        if kind in {"BAAHConfig", "OkwwConfig"}:
             users = body.get("UserData", body.get("users"))
             if not isinstance(users, dict) or _has_legacy_adapter_entry(
                 users, kind.removesuffix("Config") + "UserConfig"
@@ -1778,16 +2066,6 @@ def backup_legacy_baah(config_path: Path, database_path: Path) -> None:
         database_path,
         "legacy-baah-plugin",
         {"scripts.yaml": "BAAHConfig", "ScriptConfig.json": "BAAHConfig"},
-    )
-
-
-def backup_legacy_hsr(config_path: Path, database_path: Path) -> None:
-    """首次由 HSR 插件接管时保存原托管、账号和同一时点的数据库。"""
-    _backup_legacy_adapter(
-        config_path,
-        database_path,
-        "legacy-hsr-plugin",
-        {"scripts.yaml": "HSRConfig", "ScriptConfig.json": "HSRConfig"},
     )
 
 
@@ -2153,9 +2431,7 @@ def _client_info(kind, script, path):
     if executable is None:
         raise ValueError("原游戏路径无法解析，请重新选择游戏目标")
     launcher = game.get("LauncherPath")
-    if kind == "HSRConfig" and executable.suffix.casefold() != ".exe":
-        executable /= "StarRail.exe"
-    elif kind == "OkwwConfig":
+    if kind == "OkwwConfig":
         launcher = game.get("Path")
         if not game.get("ClientPath") and launcher:
             from app.services import wuthering_waves
@@ -2213,6 +2489,268 @@ def _client_launch_identity(info: dict) -> tuple[list[str], bool | None, str | N
 
 def _hash(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def _endfield_cn_account(account):
+    server = account.get("info", {}).get(
+        "server", account.get("Info", {}).get("Resource", "官服")
+    )
+    return server in ("官服", "CN")
+
+
+def _desktop_game(games, sid, title, path, *, replace_uid):
+    """复用已识别的安装。仅转换当前托管独占的旧进程，不能改动共享目标。"""
+    tag = "EndfieldGame" if path else "WinProcessGame"
+    identity = _identity(path) if path else sid
+    uid = str(uuid5(NAMESPACE_URL, f"auto-mas:{tag}:{identity}"))
+    if path:
+        for existing, kind, entry in _entries(games):
+            saved = entry.get("info", {}).get("path")
+            if kind == tag and saved and _identity(saved) == identity:
+                uid = existing
+                break
+    data = games.setdefault("data", {})
+    if uid not in data:
+        if replace_uid:
+            uid = replace_uid
+            item = next(row for row in games["order"] if str(row["uid"]) == uid)
+            item["type"] = tag
+        else:
+            games.setdefault("order", []).append({"uid": uid, "type": tag})
+        data[uid] = {"info": {"name": title}}
+        if path:
+            data[uid]["info"].update(path=path, channel="CN")
+    if not path:
+        return {"game_id": "-", "device_id": "-"}
+    devices = data[uid].setdefault("devices", {"order": [], "data": {}})
+    for device, _, item in _entries(devices):
+        if item.get("info", {}).get("index") == "client":
+            return {"game_id": uid, "device_id": device}
+    device = str(uuid5(UUID(uid), "client"))
+    devices["order"].append({"uid": device, "type": "EndfieldDevice"})
+    devices["data"][device] = {
+        "info": {"name": data[uid]["info"]["name"], "index": "client"}
+    }
+    return {"game_id": uid, "device_id": device}
+
+
+def _desktop_targets(scripts, games):
+    """预备插件与正式转换共用同一组旧绑定，含 beta.1 已转成游戏的路径。"""
+    targets = {uid: (kind, row.get("info", {})) for uid, kind, row in _entries(games)}
+    for sid, kind, script in _entries(scripts):
+        game = script.get("Game", {})
+        maaend = kind == "MaaEndConfig"
+        protocol = (
+            kind in {"MaaFWConfig", "M9AConfig", "MSSConfig"}
+            and game.get("LaunchMode") == "URL"
+        )
+        if not (maaend or protocol):
+            continue
+        binding = script.get("game", {})
+        previous = str(binding.get("game_id", "-"))
+        old_type, old = targets.get(previous, (None, {}))
+        # 先前已写入游戏但托管尚未换入时，重新关联实际设备。
+        converted = old_type == "EndfieldGame"
+        if converted and not (protocol or game.get("Path") or game.get("LauncherPath")):
+            continue
+        if previous != "-" and old_type not in ("WinProcessGame", "EndfieldGame"):
+            continue
+        # beta.1 实际运行优先使用所选游戏，旧托管里可能仍有改选前的路径。
+        source = (
+            old.get("path")
+            or old.get("launch_path")
+            or game.get("Path" if maaend else "LaunchPath")
+            or game.get("LauncherPath")
+        )
+        if maaend and previous == "-" and not source:
+            continue
+        yield sid, script, protocol, old_type, old, source
+
+
+def _desktop_accounts(scripts, games):
+    """beta.1 账号可以独立选择客户端，即使托管本身没有目标。"""
+    targets = {uid: (kind, row) for uid, kind, row in _entries(games)}
+    for _, kind, script in _entries(scripts):
+        if (
+            kind != "MaaEndConfig"
+            or script.get("Game", {}).get("ControllerType") != "Win32-Front"
+        ):
+            continue
+        for uid, _, account in _entries(_users(script)):
+            binding = account.get("game", {})
+            previous = str(binding.get("game_id", "-"))
+            old_type, row = targets.get(previous, (None, {}))
+            if old_type == "EndfieldGame":
+                # 游戏文件已换入但账号还指向旧设备时，重启后复用已转换的设备。
+                if str(binding.get("device_id")) in row.get("devices", {}).get(
+                    "data", {}
+                ):
+                    continue
+            elif old_type != "WinProcessGame":
+                continue
+            yield uid, account, previous, old_type, row.get("info", {})
+
+
+def required_desktop_plugins(root: Path) -> dict[str, str]:
+    """新建的游戏尚未进入游戏索引，须在写入旧档前准备定位器与回退类型。"""
+    scripts = _document(root, "scripts", "ScriptConfig")
+    games = _document(root, "games", "games")
+    required = {}
+    name, package, _, _ = PLUGINS["client"]
+    needs_launcher = False
+    for _, script, protocol, old_type, _, source in _desktop_targets(scripts, games):
+        if not protocol and script.get("Game", {}).get("ControllerType") not in (
+            None,
+            "",
+            "Win32-Front",
+        ):
+            continue
+        required[name] = package
+        if source or old_type == "EndfieldGame":
+            needs_launcher = True
+            break
+    for _, _, _, old_type, old in _desktop_accounts(scripts, games):
+        required[name] = package
+        if old.get("path") or old.get("launch_path") or old_type == "EndfieldGame":
+            needs_launcher = True
+            break
+    if needs_launcher:
+        launcher = next(
+            item
+            for item in bundled_plugins().companions
+            if item.pluginName == "hypergryph_launcher"
+        )
+        required[launcher.pluginName] = launcher.packageName
+    return required
+
+
+_MAAEND_GAME_NAME = "明日方舟：终末地"
+# 自动生成的旧名称：脚本默认名与进程名。用户自己起的名称不替换。
+_MAAEND_DEFAULT_NAMES = {None, "", "新 MaaEnd 脚本", "新 MaaEnd 托管", "Endfield"}
+
+
+def _game_references(scripts):
+    references: Counter[str] = Counter()
+    for _, _, script in _entries(scripts):
+        references[str(script.get("game", {}).get("game_id", "-"))] += 1
+        for _, _, account in _entries(_users(script)):
+            references[str(account.get("game", {}).get("game_id", "-"))] += 1
+    return references
+
+
+def _convert_desktop_targets(
+    scripts, games, resolve_endfield, *, legacy_inheritance=False
+):
+    changed = False
+    references = _game_references(scripts)
+
+    for sid, script, protocol, old_type, old, source in _desktop_targets(
+        scripts, games
+    ):
+        game = script.get("Game", {})
+        previous = str(script.get("game", {}).get("game_id", "-"))
+        maaend = not protocol
+        # 安卓和云端不使用 PC 客户端，保留原模拟器绑定。
+        if maaend and game.get("ControllerType") not in (None, "", "Win32-Front"):
+            game.pop("Path", None)
+            game.pop("LauncherPath", None)
+            changed = True
+            continue
+        if old_type == "EndfieldGame":
+            path = old.get("path")
+        else:
+            path = (
+                resolve_endfield(str(source)) if source and resolve_endfield else None
+            )
+        title = (
+            old.get("name")
+            or script.get("info", {}).get("name")
+            or script.get("Info", {}).get("Name")
+        )
+        if maaend and path and title in _MAAEND_DEFAULT_NAMES:
+            title = _MAAEND_GAME_NAME
+        title = title or "未命名游戏"
+        exclusive = old_type == "WinProcessGame" and references[previous] == 1
+        script["game"] = _desktop_game(
+            games, sid, title, path, replace_uid=previous if exclusive else None
+        )
+        if protocol:
+            # 选择设备后即可按设备方式启动，不再进入已经退役的协议分支。
+            game["LaunchMode"] = "DirectExe"
+            game.pop("URL", None)
+            game.pop("LaunchPath", None)
+            game.pop("Arguments", None)
+        else:
+            game.pop("Path", None)
+            if path and not game.get("ControllerType"):
+                game["ControllerType"] = "Win32-Front"
+        game.pop("LauncherPath", None)
+        for _, _, user in _entries(_users(script)):
+            target = user.get("game", {}).get("game_id")
+            if target not in (None, "@parent") and not (
+                legacy_inheritance and target == "-"
+            ):
+                continue
+            inherit = path and (not maaend or _endfield_cn_account(user))
+            user["game"] = {"game_id": "@parent" if inherit else "-", "device_id": "-"}
+        changed = True
+    return changed
+
+
+def migrate_desktop_targets(
+    root: Path,
+    resolve_endfield: Callable[[str], str | None] | None,
+    *,
+    legacy_inheritance=False,
+):
+    """v2.5 在插件激活前替换旧协议配置。先写游戏，重试沿用已有身份。"""
+    script_path = root / "scripts.yaml"
+    if not script_path.is_file() or is_blank_file(script_path):
+        return
+    game_path = root / "games.yaml"
+    scripts = io.read_dict_file(script_path)
+    games = io.read_dict_file(game_path, allow_empty=True)
+    changed = _convert_desktop_targets(
+        scripts, games, resolve_endfield, legacy_inheritance=legacy_inheritance
+    )
+    overrides = list(_desktop_accounts(scripts, games))
+    if not changed and not overrides:
+        return
+    if overrides:
+        references = _game_references(scripts)
+        for uid, account, previous, old_type, old in overrides:
+            source = old.get("path") or old.get("launch_path")
+            path = (
+                old.get("path")
+                if old_type == "EndfieldGame"
+                else (
+                    resolve_endfield(str(source))
+                    if source and resolve_endfield
+                    else None
+                )
+            )
+            title = old.get("name")
+            if path and title in _MAAEND_DEFAULT_NAMES:
+                title = _MAAEND_GAME_NAME
+            target = _desktop_game(
+                games,
+                uid,
+                title or "未命名游戏",
+                path,
+                replace_uid=previous if references[previous] == 1 else None,
+            )
+            account["game"] = (
+                target
+                if _endfield_cn_account(account)
+                else {"game_id": "-", "device_id": "-"}
+            )
+    backup = root / "legacy-json" / "v2.4-desktop"
+    for path in (script_path, game_path):
+        original = backup / path.name
+        if path.is_file() and not original.exists():
+            io.atomic_write(original, path.read_bytes())
+    io.write_file(game_path, games)
+    io.write_file(script_path, scripts)
 
 
 def migrate_game_documents(
@@ -2456,6 +2994,10 @@ def migrate_game_documents(
             owner["Game"].pop("EmulatorId", None)
             owner["Game"].pop("EmulatorIndex", None)
 
+    # JSON 在转换为当前模型时会丢弃旧启动字段，须在通用路径绑定之前处理。
+    _convert_desktop_targets(
+        scripts, games, (resolve_installation or {}).get("EndfieldGame")
+    )
     for sid, script_type, script in _entries(scripts):
         old_info = script.get("info", {})
         if old_info.get("game_id") not in {None, "-"}:

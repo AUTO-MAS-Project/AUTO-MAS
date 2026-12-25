@@ -2,6 +2,7 @@ import { observePreference } from '@/utils/preferenceAnalytics'
 import { observeFeature } from '@/utils/featureAnalytics'
 import { computed, ref, shallowRef, watch } from 'vue'
 import { theme } from 'ant-design-vue'
+import { ptilopsisColors, themeColors, type ThemeColor } from './themeColors'
 import { getConfig, saveConfig, type FrontendConfig } from '@/utils/config'
 import { createAppearanceCursorApplier, normalizeCursorSize } from '@/components/appearanceCursor'
 import { createAppearanceBackgroundApplier } from './appearanceBackground'
@@ -23,20 +24,7 @@ type AntTokens = ReturnType<typeof theme.useToken>['token']['value']
 const resolvedAntTokens = shallowRef<AntTokens>()
 
 export type ThemeMode = 'system' | 'light' | 'dark'
-export type ThemeColor =
-  | 'blue'
-  | 'purple'
-  | 'cyan'
-  | 'green'
-  | 'magenta'
-  | 'pink'
-  | 'red'
-  | 'orange'
-  | 'yellow'
-  | 'volcano'
-  | 'geekblue'
-  | 'lime'
-  | 'gold'
+export type { ThemeColor } from './themeColors'
 
 const themeMode = ref<ThemeMode>('system')
 const themeColor = ref<ThemeColor>('blue')
@@ -122,6 +110,11 @@ const displayedCustomSurfaceOpacity = computed(
   () => customSurfaceOpacityPreview.value ?? customSurfaceOpacity.value
 )
 const isDark = ref(false)
+const ptilopsis = computed(() =>
+  activeAppearance.value?.id === 'builtin:ptilopsis'
+    ? ptilopsisColors[isDark.value ? 'dark' : 'light']
+    : undefined
+)
 
 const logger = window.electronAPI.getLogger('主题')
 const applyAppearanceBackground = createAppearanceBackgroundApplier({ logger })
@@ -153,23 +146,6 @@ let persistedThemeSnapshot: ThemeSnapshot = {
   themeMode: 'system',
   themeColor: 'blue',
   appearanceId: null,
-}
-
-// 预设主题色
-const themeColors: Record<ThemeColor, string> = {
-  blue: '#1677ff',
-  purple: '#722ed1',
-  cyan: '#13c2c2',
-  green: '#52c41a',
-  magenta: '#eb2f96',
-  pink: '#eb2f96',
-  red: '#ff4d4f',
-  orange: '#fa8c16',
-  yellow: '#fadb14',
-  volcano: '#fa541c',
-  geekblue: '#2f54eb',
-  lime: '#a0d911',
-  gold: '#faad14',
 }
 
 // 更新主题
@@ -228,6 +204,12 @@ const clearTryOnState = () => {
 const updateCSSVariables = () => {
   const root = document.documentElement
   root.classList.toggle('appearance-custom', Boolean(activeAppearance.value))
+  root.classList.toggle('appearance-ptilopsis', Boolean(ptilopsis.value))
+  if (ptilopsis.value) {
+    root.style.setProperty('--app-on-primary', ptilopsis.value.onPrimary)
+  } else {
+    root.style.removeProperty('--app-on-primary')
+  }
   const backgroundSource =
     activeAppearance.value?.backgroundUrl ?? (customBackgroundUrl.value || undefined)
   const surfaceOpacity =
@@ -592,6 +574,7 @@ function getThemeConfig() {
   const primaryColor = activeAppearance.value?.tokens.colorPrimary ?? themeColors[themeColor.value]
   const token = {
     colorPrimary: primaryColor,
+    ...ptilopsis.value?.tokens,
     // 中浅灰画布 + 纯白卡片：层次交给边线与阴影，页面底不再靠压暗撑出来；
     // 底色压到 #e9e9e9 时整块画布发灰，而侧栏又比画布更亮，导航反而成了最高平面。
     ...(!isDark.value
@@ -677,6 +660,13 @@ function getThemeConfig() {
       colorLinkActive: linkActive,
     },
     components: {
+      ...(ptilopsis.value && {
+        Radio: {
+          colorWhite: ptilopsis.value.onPrimary,
+          colorTextLightSolid: ptilopsis.value.onPrimary,
+        },
+        Checkbox: { colorWhite: ptilopsis.value.onPrimary },
+      }),
       Slider: {
         colorPrimaryBorder: sliderColor,
         colorPrimaryBorderHover: sliderColor,
@@ -685,8 +675,8 @@ function getThemeConfig() {
         colorFillSecondary: colorTokens.colorTextTertiary,
       },
       Segmented: {
-        // 视图选中是低强调状态，与主操作按钮保持层级。
-        colorBgElevated: colorTokens.colorPrimaryBg,
+        colorBgElevated: ptilopsis.value ? colorTokens.colorPrimary : colorTokens.colorPrimaryBg,
+        ...(ptilopsis.value && { colorTextLabel: token.colorTextSecondary }),
         boxShadow: 'none',
       },
       InputNumber: {

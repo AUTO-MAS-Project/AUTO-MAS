@@ -58,6 +58,8 @@ import type { I18nLocalesOut } from '../models/I18nLocalesOut';
 import type { I18nMessagesOut } from '../models/I18nMessagesOut';
 import type { ImportProjectIn } from '../models/ImportProjectIn';
 import type { InfoOut } from '../models/InfoOut';
+import type { LogPreviewIn } from '../models/LogPreviewIn';
+import type { LogPreviewOut } from '../models/LogPreviewOut';
 import type { NoticeOut } from '../models/NoticeOut';
 import type { NotifyChannelsOut } from '../models/NotifyChannelsOut';
 import type { OutBase } from '../models/OutBase';
@@ -1157,15 +1159,11 @@ export class Service {
         });
     }
     /**
-     * 获取星塔旅人活动数据（官网公告）
+     * 获取星塔旅人活动数据（StellaBase）
      * 取回星塔旅人的活动一览。
      *
-     * 数据取自国服官网的活动公告：官网 CMS 不放开跨域、也认 Referer，所以由后端
-     * 取回并按公告正文里的开放时间整理成与其它游戏一致的形状。
-     *
-     * 官网取不到、或者这一次一篇活动公告都没识别出来时，改用 SRA 托管的那份顶上：
-     * 对方的抓取在它自己的服务器上完成，用户本机到不了官网也能看到活动。那份数据没有
-     * 分类，按本模块给星塔旅人定的判据补一个，否则前端的横幅与常驻分组会全落空。
+     * 使用 StellaBase 中文日历中的活动时间和对应封面；取不到时使用 SRA 备用数据。
+     * 同时返回实际来源名称与链接，供主页标注。
      *
      * Returns:
      * InfoOut: ``{"activities": [...]}``；两处都取不到时返回 ``code=500`` 的错误信封。
@@ -1316,6 +1314,30 @@ export class Service {
         return __request(OpenAPI, {
             method: 'POST',
             url: '/api/scripts/order',
+            body: requestBody,
+            mediaType: 'application/json',
+            errors: {
+                422: `Validation Error`,
+            },
+        });
+    }
+    /**
+     * Preview General Log
+     * @param requestBody
+     * @param xMasLocalTool
+     * @returns LogPreviewOut Successful Response
+     * @throws ApiError
+     */
+    public static previewGeneralLogApiScriptsGeneralLogPreviewPost(
+        requestBody: LogPreviewIn,
+        xMasLocalTool?: (string | null),
+    ): CancelablePromise<LogPreviewOut> {
+        return __request(OpenAPI, {
+            method: 'POST',
+            url: '/api/scripts/general/log-preview',
+            headers: {
+                'X-MAS-Local-Tool': xMasLocalTool,
+            },
             body: requestBody,
             mediaType: 'application/json',
             errors: {

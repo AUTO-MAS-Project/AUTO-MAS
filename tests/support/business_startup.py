@@ -1,7 +1,6 @@
 """业务就绪用例共用的子进程启动桩：在独立进程里跑真实启动链，读回结算。
 
-两个入口共用同一套子进程环境：源码插件只留 core（``AUTO_MAS_DEV_PLUGINS``），
-已装插件只来自用例给的目录，不在进程内装包。
+两个入口共用同一套子进程环境，已装插件只来自用例给的目录，不在进程内装包。
 
 - ``run_startup``：在 ``PRELUDE`` 之后执行一段用例代码，走 ``Config.check_data`` /
   ``init_config``；
@@ -34,6 +33,7 @@ import sys
 import sysconfig
 from contextlib import ExitStack, closing
 from unittest.mock import AsyncMock, patch
+from tests.support.windows_startup import isolated_windows_startup
 
 if os.getenv("T11_MANAGED_SITE"):
     # 受管 venv 只发现它自己的 site-packages；这里换成给定目录，不拼回宿主目录。
@@ -108,11 +108,12 @@ async def main(run):
     # 与 main.py 的正常退出一致：失败也照常停插件、把配置与注册表刷盘。
     from app.config import config_manager
 
-    try:
-        await run()
-    finally:
-        await Plugin.shutdown()
-        await config_manager.flush()
+    with isolated_windows_startup():
+        try:
+            await run()
+        finally:
+            await Plugin.shutdown()
+            await config_manager.flush()
 """
 
 # start_main 的子进程：服务器换成直接进入应用 lifespan，经 ASGI 读健康接口，不监听端口；
@@ -121,6 +122,7 @@ _MAIN = r"""
 import asyncio, json, os, sys, time
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
+from tests.support.windows_startup import isolated_windows_startup
 
 out, wait = Path(sys.argv[1]), float(sys.argv[2])
 progress = out.with_suffix(".progress.json")
@@ -184,7 +186,8 @@ async def serve(self, sockets=None):
 uvicorn.Server.serve = serve
 import main
 
-main.main()
+with isolated_windows_startup():
+    main.main()
 """
 
 
@@ -205,8 +208,6 @@ def _env(
         PYTHONIOENCODING="utf-8",
         AUTO_MAS_ENV=sdk,
     )
-    if sdk == "development":
-        env["AUTO_MAS_DEV_PLUGINS"] = "auto_mas_core"
     if managed:
         env["AUTO_MAS_OPERATION_ID"] = OPERATION_ID
         env["AUTO_MAS_APP_ROOT"] = str(app_root)

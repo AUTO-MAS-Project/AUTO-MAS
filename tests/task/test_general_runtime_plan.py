@@ -72,12 +72,18 @@ async def test_plan_retry_and_next_account_read_their_own_config(
     native.write_text("native")
     exe = tmp_path / "script.exe"
     exe.touch()
-    log = tmp_path / "script.log"
+    # 日志可位于独立目录；选中旧日期的文件时仍应监控本轮生成的同目录日志。
+    log_dir = tmp_path / "redirected-local" / "logs"
+    log_dir.mkdir(parents=True)
+    daily = mode == "Folder"
+    log = log_dir / (datetime.now().strftime("%Y-%m-%d.log") if daily else "script.log")
+    selected_log = log_dir / "2000-01-01.log" if daily else log
+    selected_log.touch()
     script.Script.ScriptPath = exe
     script.Script.ConfigPathMode = mode
     script.Script.ConfigPath = native if mode == "File" else native.parent
-    script.Script.LogPath = log
-    script.Script.LogPathFormat = ""
+    script.Script.LogPath = selected_log
+    script.Script.LogPathFormat = "%Y-%m-%d" if daily else ""
     script.Script.LogTimeFormat = "%Y-%m-%d %H:%M:%S.%f"
     script.Script.LogTimeEnd = 26
     script.Script.SuccessLog = "DONE"

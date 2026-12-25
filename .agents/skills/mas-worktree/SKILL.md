@@ -1,6 +1,6 @@
 ---
 name: mas-worktree
-description: Use before an AI creates or starts using an AUTO-MAS worktree, runs Python checks or tests there, prepares dependencies, or investigates a duplicate .venv. Verify existing development environments before any dependency download, reuse compatible environments, and only clean up a confirmed duplicate.
+description: "Use when creating an AUTO-MAS worktree, preparing dependencies, diagnosing an unknown or broken Python environment, or handling duplicate virtual environments. Skip read-only inspection, dependency-free checks, and routine commands in a verified environment."
 ---
 
 # AUTO-MAS worktree：先查，再复用

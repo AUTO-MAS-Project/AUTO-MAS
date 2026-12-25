@@ -4,6 +4,7 @@ import asyncio
 import os
 import secrets
 import sys
+from collections.abc import Iterable
 from contextlib import AsyncExitStack
 from dataclasses import asdict
 from typing import TYPE_CHECKING
@@ -88,6 +89,119 @@ def sanitize_global_setting(setting: "GlobalConfig") -> Frame:
     if isinstance(data, dict):
         data.pop("ShareAppearanceUploads", None)
     return payload
+
+
+def collect_worker_game_modules(
+    entry: "ScriptEntry",
+    script: "TaskScriptItem",
+    reserved_game: Frame | None = None,
+) -> set[str]:
+    """收集本次任务（托管及本次账号）实际绑定的客户端游戏适配器顶层模块名。"""
+    from app.config import UiVisibility
+    from app.core import Config
+
+    modules: set[str] = set()
+    if reserved_game is not None:
+        for key in ("config", "control"):
+            pair = reserved_game.get(key)
+            if isinstance(pair, (list, tuple)) and pair and pair[0]:
+                modules.add(str(pair[0]).split(".", 1)[0])
+
+    # 独立账号可能在运行期通过 acquire_user_game 绑定不同的客户端游戏适配器。
+    game_config = getattr(Config, "GameConfig", None)
+    if game_config is None:
+        return modules
+    for user in script.users.values():
+        owner = entry.users.get(user.info.user_id)
+        if (
+            owner is None
+            or owner._ui_visibility("game", "game_id") == UiVisibility.HIDE
+        ):
+            continue
+        binding = getattr(owner, "game", None)
+        if binding is None or binding.game_id in ("-", "@parent"):
+            continue
+        game = game_config.get(binding.game_id)
+        if game is None or game.info.type != "client":
+            continue
+        modules.add(type(game).__module__.split(".", 1)[0])
+        control = getattr(game, "_control", None)
+        if control is not None:
+            modules.add(type(control).__module__.split(".", 1)[0])
+    return modules
+
+
+def collect_worker_local_plugins(
+    plugin_names: Iterable[str],
+    import_names: Iterable[str] = (),
+    *,
+    installed: set[str] | None = None,
+) -> list[Frame]:
+    """核对并收集本次子执行器实际用到的本地源码插件入口。
+
+    仅检查本次任务依赖的插件（专项、依赖服务及实际绑定的游戏适配器）；
+    先检查待重载状态再判断来源，避免移走本地覆盖或修改源码后，
+    宿主与分身运行不同版本的插件。
+    """
+    from app.core import Plugin
+    from app.plugin.types import PluginCodeDrift, PluginState
+
+    wanted_names = {name for name in plugin_names if name}
+    wanted_imports = {name for name in import_names if name}
+    if not wanted_names and not wanted_imports:
+        return []
+    entries: list[Frame] = []
+    seen: set[tuple[str, str]] = set()
+    for record in Plugin.list_plugins():
+        if record.info.state != PluginState.ENABLED or record.info.is_core:
+            continue
+        import_name = str(record.info.import_name or "").strip()
+        if record.info.plugin_name not in wanted_names and (
+            not import_name or import_name not in wanted_imports
+        ):
+            continue
+        # 必须在过滤 source == "local" 之前检查：移走本地覆盖目录后，
+        # 发现流程会把来源切回安装包并标为 NEEDS_RELOAD，此时宿主仍跑旧代码。
+        if record.info.code_drift == PluginCodeDrift.NEEDS_RELOAD:
+            raise SessionUnavailable(
+                f"插件 `{record.info.plugin_name}` 已变动但尚未重载，请先重载插件后再使用桌面分身"
+            )
+        if record.info.source != "local":
+            if installed is not None and import_name:
+                installed.add(import_name)
+            continue
+        if not import_name or record._project_dir is None:
+            continue
+        project_dir = record._project_dir.resolve()
+        if not project_dir.is_dir():
+            continue
+        key = (import_name, os.path.normcase(str(project_dir)))
+        if key in seen:
+            continue
+        seen.add(key)
+        entries.append({"name": import_name, "import_root": str(project_dir)})
+    return entries
+
+
+def collect_worker_import_roots(local_plugins: Iterable[Frame] = ()) -> list[str]:
+    """收集子执行器导入根目录，仅前置本次实际用到的本地源码插件目录。"""
+    roots: list[str] = []
+    seen: set[str] = set()
+
+    def add(raw: str) -> None:
+        if not raw:
+            return
+        resolved = os.path.abspath(raw)
+        key = os.path.normcase(resolved)
+        if key not in seen:
+            seen.add(key)
+            roots.append(resolved)
+
+    for item in local_plugins:
+        add(str(item["import_root"]))
+    for path in sys.path:
+        add(path)
+    return roots
 
 
 def collect_service_plugins(entry: "ScriptEntry") -> tuple[str | None, list[Frame]]:
@@ -252,10 +366,10 @@ class RemoteL3Runner:
 
     async def _release(self, uid: str) -> None:
         entry, ticket = self._held[uid]
+        # 账号授权立即撤销。L3 独立持有设备到本段派发结束，不保留账号锁或路径。
         try:
-            await self._release_user_game(uid)
-        finally:
             await entry.unlock(ticket)
+        finally:
             self._user_paths.pop(uid, None)
             del self._held[uid]
 
@@ -426,7 +540,7 @@ class RemoteL3Runner:
             return await self._acquire_user_game(data["uid"])
         if method == "release_user_game":
             uid = data["uid"]
-            if uid not in self._held or uid not in self._game_leases:
+            if uid not in self._game_leases:
                 raise SessionUnavailable("设备租约已失效")
             await self._release_user_game(uid)
             return None
@@ -610,10 +724,20 @@ class RemoteL3Runner:
                                 ),
                             )
                         )
+                    elif target["scope"] == "failure":
+                        targets.extend(Notify.failure_targets())
+                    elif target["scope"] == "user_statistic":
+                        targets.extend(
+                            Notify.user_statistic_targets(held_account(target["uid"]))
+                        )
                     elif target["scope"] == "user":
                         targets.append(Notify.user_target(held_account(target["uid"])))
                     else:
                         raise SessionUnavailable("未授权的通知目标")
+                if not targets:
+                    from app.models.notification.channel import DispatchResult
+
+                    return asdict(DispatchResult())
                 result = await Notify.dispatch_task_notification(
                     unpack_payload(data["payload"]), targets, task_info=task
                 )
@@ -728,6 +852,9 @@ class RemoteL3Runner:
             finally:
                 for uid in self._held:
                     self._cleanup.push_async_callback(self._release, uid)
+                # 分身断开时仍需回收已经结束账号留下的设备预约。
+                for uid in self._game_leases:
+                    self._cleanup.push_async_callback(self._release_user_game, uid)
 
     async def _run_worker(
         self,
@@ -737,8 +864,28 @@ class RemoteL3Runner:
         game: Frame | None,
     ) -> None:
         from app.core import Config
+        from app.core.background_tasks import wait_until_settled
+        from app.utils.common.log_flow.contracts import PluginSourceRoot
+        from app.utils.common.log_flow.runtime_env import capture_catalog
+        from app.utils.common.log_flow.session import LogFlowSession, SessionOpenError
 
+        config_snapshot = project_worker_script(self.entry)
+        plans = await self._referenced_plans(self.entry, config_snapshot)
         plugin_name, service_plugins = collect_service_plugins(self.entry)
+        used_plugins = [
+            name
+            for name in (plugin_name, *(item["name"] for item in service_plugins))
+            if name
+        ]
+        game_modules = collect_worker_game_modules(self.entry, self.script, game)
+        installed: set[str] = set()
+        local_plugins = collect_worker_local_plugins(
+            used_plugins, game_modules, installed=installed
+        )
+        catalog = capture_catalog(
+            tuple(PluginSourceRoot.model_validate(item) for item in local_plugins),
+            tuple(sorted(installed)),
+        )
         setting_snapshot = (
             sanitize_global_setting(Config.setting)
             if hasattr(Config, "setting")
@@ -749,20 +896,21 @@ class RemoteL3Runner:
             if hasattr(Config, "setting")
             else None
         )
-        config_snapshot = project_worker_script(self.entry)
         request: Frame = {
+            "plugin_imports": catalog.model_dump(mode="json") if catalog else None,
             "game": game,
             "global_statistics": report_view.global_statistics_enabled(Config.setting),
             "type": "run",
-            "plans": await self._referenced_plans(self.entry, config_snapshot),
+            "plans": plans,
             "module": module,
             "plugin_name": plugin_name,
             "service_plugins": service_plugins,
             "version": getattr(Config, "VERSION", ""),
             "proxy": proxy,
             "setting": setting_snapshot,
-            # 任务计划程序启动的解释器不会继承宿主挂载的 SDK 与插件库。
-            "import_roots": [os.path.abspath(path) for path in sys.path if path],
+            "local_plugins": local_plugins,
+            # 任务计划程序启动的解释器不会继承宿主挂载的 SDK、插件库与本地源码插件目录。
+            "import_roots": collect_worker_import_roots(local_plugins),
             "tree": mirror.snapshot(self.script),
             "paths": {
                 **{
@@ -780,40 +928,63 @@ class RemoteL3Runner:
             "report_policy": report_view.task_policy(self.entry),
         }
         self._script_paths = runtime_paths(self.entry, request["config"])
-        process = await lease.spawn_worker(spec)
-        if process.session != lease.session:
-            process.stdin.close()
-            await process.terminate()
-            await process.wait()
-            raise SessionUnavailable("执行器登录代次不符")
+        # 从快照到取得读租约之间没有 await。远端可能随时再派生分析进程。
+        try:
+            reader = LogFlowSession.acquire_environment_reader()
+        except SessionOpenError as exc:
+            raise SessionUnavailable("插件环境正在变更，暂时无法启动执行器") from exc
+        try:
+            process = await lease.spawn_worker(spec)
+        except BaseException:
+            reader.release()
+            raise
+
+        async def close_worker() -> None:
+            try:
+                try:
+                    if process.stdin:
+                        process.stdin.close()
+                    async with asyncio.timeout(5):
+                        await process.wait()
+                except Exception:
+                    await self._force_stop_worker(process)
+            except BaseException:
+                # 管道和账号授权随本轮结束，设备互斥必须持续到进程树退出。
+                # 只保留票据与进程，不让延迟回调持有整个任务树。
+                devices = self.games.detach(reader.retry)
+                self._game_leases.clear()
+
+                async def release_devices() -> None:
+                    await wait_until_settled(asyncio.create_task(devices.aclose()))
+
+                reader.defer(
+                    lambda: RemoteL3Runner._force_stop_worker(process),
+                    after_exit=release_devices,
+                )
+                raise
+            else:
+                reader.release()
+
+        try:
+            if process.session != lease.session:
+                raise SessionUnavailable("执行器登录代次不符")
+            await self._drive_worker(process, request)
+        finally:
+            # 重复取消也要等到有界回收结束，或将读租约交给环境变更前的复查。
+            await wait_until_settled(asyncio.create_task(close_worker()))
+
+    async def _drive_worker(self, process: WorkerHandle, request: Frame) -> None:
         task = asyncio.create_task(self.drive(process, request))
         try:
-            try:
-                await asyncio.shield(task)
-            except asyncio.CancelledError:
-                self.stop.set()
-                async with asyncio.timeout(15):
-                    await task
-                raise
-        finally:
-            if process.stdin:
-                process.stdin.close()
-            try:
-                async with asyncio.timeout(5):
-                    await process.wait()
-            except TimeoutError:
-                await process.terminate()
-                await process.wait()
-            except asyncio.CancelledError:
-                cleanup = asyncio.create_task(self._force_stop_worker(process))
-                while not cleanup.done():
-                    try:
-                        await asyncio.shield(cleanup)
-                    except asyncio.CancelledError:
-                        pass
-                raise
+            await asyncio.shield(task)
+        except asyncio.CancelledError:
+            self.stop.set()
+            async with asyncio.timeout(15):
+                await task
+            raise
 
     @staticmethod
     async def _force_stop_worker(process: WorkerHandle) -> None:
-        await process.terminate()
-        await process.wait()
+        async with asyncio.timeout(5):
+            await process.terminate()
+            await process.wait()

@@ -66,6 +66,14 @@ export function createHologramIcon(canvas: HTMLCanvasElement) {
 
 type HologramIcon = ReturnType<typeof createHologramIcon>
 
+/** 两个混合通道可能同时引用此对象，原位替换也能更新不参与轮换的卫星。 */
+export function replaceHologramIcon(image: HologramIcon, canvas: HTMLCanvasElement) {
+  const { textureMap, contour } = image
+  Object.assign(image, createHologramIcon(canvas))
+  textureMap.dispose()
+  contour.dispose()
+}
+
 export function createHologramGeometry() {
   const size = C.satelliteSize * PADDING
   return new THREE.PlaneGeometry(size, size)

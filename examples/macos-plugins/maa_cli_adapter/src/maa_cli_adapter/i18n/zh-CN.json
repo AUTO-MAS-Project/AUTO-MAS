@@ -1,0 +1,14 @@
+{
+  "plugins.maa_cli_adapter.config.info.label": "基本信息",
+  "plugins.maa_cli_adapter.config.info.name.label": "名称",
+  "plugins.maa_cli_adapter.config.info.enabled.label": "启用账号",
+  "plugins.maa_cli_adapter.config.cli.label": "maa-cli",
+  "plugins.maa_cli_adapter.config.cli.executable.label": "maa 可执行文件（留空自动查找）",
+  "plugins.maa_cli_adapter.config.cli.directory.label": "maa-cli 配置目录（留空使用此托管的 PlayCover 预设）",
+  "plugins.maa_cli_adapter.config.cli.timeout_minutes.label": "运行时限（分钟）",
+  "plugins.maa_cli_adapter.config.task.label": "maa-cli 任务",
+  "plugins.maa_cli_adapter.config.task.name.label": "任务",
+  "plugins.maa_cli_adapter.config.task.profile.label": "连接配置",
+  "plugins.maa_cli_adapter.config.task.dry_run.label": "仅校验配置",
+  "plugins.maa_cli_adapter.config.cli.open_directory.label": "在访达中打开配置目录"
+}

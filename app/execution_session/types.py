@@ -45,13 +45,23 @@ class ExecutionSessionSpec(BaseModel, frozen=True, extra="forbid"):
         return cls(kind="child_session") if ref == "child_session" else cls()
 
 
+class ExecutionSessionFallback(BaseModel, frozen=True, extra="forbid"):
+    requested: ExecutionSessionSpec
+    reason: Literal["mode_changed"] = "mode_changed"
+
+
 ExecutionSessionTarget = ExecutionSessionSpec
+
+
+ExecutionSessionDisabledReason = Literal["mode_mismatch", "unsupported", "unavailable"]
 
 
 @dataclass(frozen=True)
 class ExecutionSessionOption:
     value: str
     label: str
+    disabled: bool = False
+    disabled_reason: ExecutionSessionDisabledReason | None = None
 
 
 @dataclass(frozen=True)

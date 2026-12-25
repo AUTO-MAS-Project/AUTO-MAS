@@ -1,0 +1,5 @@
+; Modified by Yomori: match the DLL name.
+LIBRARY rdpwrap
+EXPORTS
+   ServiceMain
+   SvchostPushServiceGlobals

@@ -3,7 +3,7 @@
 
 仅使用 Python 3.11+ 标准库，同时服务两条链路：
 - GitHub Actions：`python scripts/ci_checks.py run <ID>` / `run --suite <suite>`
-- 本地检查与 pre-push：`python scripts/ci_checks.py check [--fast] [--all]`
+- 本地检查：`python scripts/ci_checks.py check [--fast] [--all]`
 """
 
 from __future__ import annotations
@@ -43,6 +43,7 @@ class CheckSpec:
     pass_changed_files: bool = False
     globs: tuple[str, ...] = ()
     exclude_globs: tuple[str, ...] = ()
+    fallback_exclude_globs: tuple[str, ...] = ()
     local_args: tuple[str, ...] = ()
     forbid: str = ""
     fix: str = ""
@@ -121,6 +122,8 @@ def load_manifest(manifest_path: Path = MANIFEST_PATH) -> Manifest:
             raise ValueError("检查项缺少有效 id")
         if check_id in seen_ids:
             raise ValueError(f"检查项 id 重复：{check_id}")
+        if "fallback_exclude_globs" in entry and check_id != "BACKEND-TEST":
+            raise ValueError(f"{check_id} 不支持 fallback_exclude_globs")
         seen_ids.add(check_id)
 
         title = entry.get("title")
@@ -166,6 +169,11 @@ def load_manifest(manifest_path: Path = MANIFEST_PATH) -> Manifest:
                 ),
                 exclude_globs=_as_str_tuple(
                     entry.get("exclude_globs"), field="exclude_globs", check_id=check_id
+                ),
+                fallback_exclude_globs=_as_str_tuple(
+                    entry.get("fallback_exclude_globs"),
+                    field="fallback_exclude_globs",
+                    check_id=check_id,
                 ),
                 local_args=_as_str_tuple(
                     entry.get("local_args"), field="local_args", check_id=check_id
@@ -214,12 +222,17 @@ def match_glob(path: str, pattern: str) -> bool:
 
 
 def _matching_paths(check: CheckSpec, changed_files: list[str]) -> list[str]:
-    return [
-        path
-        for path in changed_files
-        if any(match_glob(path, pattern) for pattern in check.globs)
-        and not any(match_glob(path, pattern) for pattern in check.exclude_globs)
-    ]
+    def matches(path: str) -> bool:
+        if any(match_glob(path, pattern) for pattern in check.exclude_globs):
+            return False
+        if any(match_glob(path, pattern) for pattern in check.globs):
+            return True
+        # 显式启用保守兜底的检查还覆盖未命中排除列表的其余文件。
+        return bool(check.fallback_exclude_globs) and not any(
+            match_glob(path, pattern) for pattern in check.fallback_exclude_globs
+        )
+
+    return [path for path in changed_files if matches(path)]
 
 
 def matches_check(
@@ -237,6 +250,61 @@ def matches_check(
     ):
         return True
     return bool(_matching_paths(check, changed_files))
+
+
+def workflow_paths(
+    event: str, head: str, base: str, repo_root: Path = REPO_ROOT
+) -> list[str]:
+    """按实际合并结果计算差异。基线不可靠时返回空列表，让调用方全量检查。"""
+
+    def git(*args: str) -> bytes:
+        return subprocess.check_output(["git", *args], cwd=repo_root)
+
+    try:
+        if event == "pull_request":
+            # 排队期间目标分支可能前进。确认合并提交的第二父节点属于本次 PR。
+            parents = git("show", "-s", "--format=%P", "HEAD").decode("ascii").split()
+            if len(parents) != 2 or parents[1] != head:
+                return []
+            base = parents[0]
+        elif event == "merge_group" and re.fullmatch(r"[a-f0-9]{40}", base):
+            if git("rev-parse", "HEAD").decode("ascii").strip() != head:
+                return []
+            # 队列可能包含多个 PR，必须覆盖整个队列的差异。
+            git("fetch", "--no-tags", "--depth=1", "origin", base)
+        else:
+            return []
+
+        raw = git("diff", "--name-only", "--no-renames", "-z", base, "HEAD", "--")
+        paths = raw.decode("utf-8").split("\0")
+        if paths.pop() or any(
+            not p or p != p.strip() or "\n" in p or "\r" in p or "\\" in p
+            for p in paths
+        ):
+            return []
+        return paths
+    except (OSError, subprocess.CalledProcessError, UnicodeError):
+        return []
+
+
+def workflow_scope(paths: list[str], manifest: Manifest) -> dict[str, bool]:
+    """按本地预检的同一份清单选择整组检查，空差异保留完整验证。"""
+
+    def selected(check: CheckSpec) -> bool:
+        return not paths or matches_check(
+            check, paths, manifest_trigger_files=manifest.manifest_trigger_files
+        )
+
+    return {
+        "run_python": any(map(selected, manifest.by_suite("format-python"))),
+        "run_frontend": any(
+            selected(check)
+            for check in manifest.by_suite("frontend")
+            if check.id != "VUE-TYPECHECK"
+        ),
+        "run_vue_typecheck": selected(manifest.get("VUE-TYPECHECK")),
+        "run_backend": any(map(selected, manifest.by_suite("backend"))),
+    }
 
 
 def resolve_executable(command: tuple[str, ...]) -> tuple[str, ...]:
@@ -562,7 +630,7 @@ def _add_check_arguments(parser: argparse.ArgumentParser) -> None:
         "--fast",
         action="store_true",
         dest="fast_only",
-        help="仅执行 tier = fast 的秒级检查（供 pre-push 或快速复核使用）",
+        help="仅执行 tier = fast 的秒级检查（用于快速复核）",
     )
     parser.add_argument(
         "--all",
@@ -665,6 +733,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     _add_check_arguments(check_parser)
 
+    sub.add_parser("scope", help="计算 PR 或合并队列的检查范围")
     sub.add_parser("list", help="列出 .github/ci-checks.toml 中所有检查项")
 
     args = parser.parse_args(argv)
@@ -673,6 +742,21 @@ def main(argv: list[str] | None = None) -> int:
         return _execute_check_args(args)
 
     manifest = load_manifest()
+
+    if args.action == "scope":
+        paths = workflow_paths(
+            os.environ["GITHUB_EVENT_NAME"],
+            os.environ.get("EXPECTED_HEAD_SHA", ""),
+            os.environ.get("QUEUE_BASE_SHA", ""),
+        )
+        if not paths:
+            print("无法确认非空差异，运行完整检查。")
+        with Path(os.environ["GITHUB_OUTPUT"]).open("a", encoding="utf-8") as out:
+            for key, enabled in workflow_scope(paths, manifest).items():
+                line = f"{key}={str(enabled).lower()}"
+                print(line)
+                print(line, file=out)
+        return 0
 
     if args.action == "list":
         for check in manifest.checks:

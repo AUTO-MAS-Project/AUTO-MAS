@@ -62,7 +62,7 @@ export function providePluginCenter(): PluginCenterContext {
       )
     )
   )
-  const batch = usePluginBatch(data.reload)
+  const batch = usePluginBatch(data.reload, () => data.installed.value)
   const lock = createPluginOperationLock(() =>
     batch.running.value || batch.state.value.phase === 'confirm'
       ? { uid: batch.draft.value.installs[0]?.uid ?? '', action: 'install' }
