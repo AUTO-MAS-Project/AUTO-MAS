@@ -37,6 +37,9 @@ from app.plugin.runtime.solver_input import (
 )
 
 ROOT = Path(__file__).resolve().parents[2]
+HOST_APP_VERSION: str = json.loads(
+    (ROOT / "res" / "version.json").read_text(encoding="utf-8")
+)["version"]
 
 
 @pytest.fixture
@@ -99,7 +102,7 @@ def _snapshot_tree(root: Path) -> dict[str, tuple[int, str]]:
 
 
 def _build_fixture_data_root(
-    base: Path, *, sdk_version: str = "5.10.0b1"
+    base: Path, *, sdk_version: str = "5.10.0b1", app_version: str = "v5.10.0-beta.1"
 ) -> tuple[Path, dict[str, Any]]:
     """构造同时包含启用/停用发行插件、本地开发插件、已移除项、配置引用与站点元数据的目录。"""
     data_root = base / "data-root"
@@ -297,7 +300,7 @@ def _build_fixture_data_root(
 
     t02_catalog = {
         "originVersion": "v5.9.0",
-        "targetVersion": "v5.10.0-beta.1",
+        "targetVersion": app_version,
         "presets": [
             {
                 "pluginName": "mumu_adapter",
@@ -346,7 +349,9 @@ async def test_online_and_offline_produce_equivalent_solver_input(
 ):
     """AC1：相同平台、源、目标 SDK 和插件集合下，在线 HTTP 与离线只读 CLI 产出完全等价。"""
     sdk_version = str(source_core_version(ROOT))
-    data_root, t02_catalog = _build_fixture_data_root(tmp_path, sdk_version=sdk_version)
+    data_root, t02_catalog = _build_fixture_data_root(
+        tmp_path, sdk_version=sdk_version, app_version=HOST_APP_VERSION
+    )
     # 设置开发态覆写环境变量，验证两条入口都使用实际 auto-mas-core 版本而不受覆写干扰
     monkeypatch.setenv("AUTO_MAS_DEV_CORE_VERSION", "9.9.9")
 
@@ -364,7 +369,7 @@ async def test_online_and_offline_produce_equivalent_solver_input(
         "operationKind": "full_upgrade",
         "operationId": "01K9T1S000B2C3D4E5F6G7H8J9",
         "target": {
-            "appVersion": "v5.10.0-beta.1",
+            "appVersion": HOST_APP_VERSION,
             "originAppVersion": "v5.9.0",
             "pythonVersion": "3.12.13",
             "platform": "win32-x64",
@@ -528,7 +533,7 @@ async def test_online_and_offline_produce_equivalent_solver_input(
         "schemaVersion": 1,
         "operationId": request_payload["operationId"],
         "target": {
-            "appVersion": "v5.10.0-beta.1",
+            "appVersion": HOST_APP_VERSION,
             "sdkVersion": sdk_version,
             "pythonVersion": "3.12.13",
             "platform": "win32-x64",
@@ -926,7 +931,7 @@ def test_uninstall_reference_conflicts_and_reselection_preserves_constraints(
     )
     catalog = {
         "originVersion": "v5.9.0",
-        "targetVersion": "v5.10.0-beta.1",
+        "targetVersion": HOST_APP_VERSION,
         "presets": [],
         "adapters": [
             {
@@ -1037,7 +1042,9 @@ def test_uninstall_reference_conflicts_and_reselection_preserves_constraints(
 
 def test_offline_readonly_zero_plugin_load_and_zero_disk_mutation(tmp_path: Path):
     """AC3：业务后端停机后只读预检与重算不加载业务插件、不导入 app.core、零改动插件/配置/任务数据。"""
-    data_root, t02_catalog = _build_fixture_data_root(tmp_path)
+    data_root, t02_catalog = _build_fixture_data_root(
+        tmp_path, app_version=HOST_APP_VERSION
+    )
     plugins_site = data_root / "plugins" / "pypi" / "site-packages"
     poison_sentinel = tmp_path / "poison_was_imported.flag"
 
@@ -1100,7 +1107,7 @@ catalog = json.loads(Path(sys.argv[3]).read_text(encoding="utf-8"))
 out1 = build_offline_solver_input(
     SolverInputRequest(
         operationKind="existing_install_repair",
-        target={"appVersion": "v5.10.0-beta.1", "originAppVersion": "v5.9.0", "pythonVersion": "3.12.13", "platform": "win32-x64"},
+        target={"appVersion": catalog["targetVersion"], "originAppVersion": "v5.9.0", "pythonVersion": "3.12.13", "platform": "win32-x64"},
         catalog=catalog,
         excludedVersions={"auto-mas-mumu-adapter": ["0.1.3"]},
     ),
@@ -1110,7 +1117,7 @@ out1 = build_offline_solver_input(
 out2 = build_offline_solver_input(
     SolverInputRequest(
         operationKind="existing_install_repair",
-        target={"appVersion": "v5.10.0-beta.1", "originAppVersion": "v5.9.0", "pythonVersion": "3.12.13", "platform": "win32-x64"},
+        target={"appVersion": catalog["targetVersion"], "originAppVersion": "v5.9.0", "pythonVersion": "3.12.13", "platform": "win32-x64"},
         catalog=catalog,
         excludedVersions={"auto-mas-mumu-adapter": ["0.1.3"]},
         confirmedUninstalls=["poison_plugin"],
@@ -1543,7 +1550,9 @@ def test_repair_requires_catalog_for_original_upgrade_range(tmp_path, catalog, c
 
 @pytest.mark.parametrize("invalid_document", ["order: [", "[]", "order: {}"])
 def test_repair_rejects_unreadable_configuration(tmp_path, invalid_document):
-    data_root, catalog = _build_fixture_data_root(tmp_path)
+    data_root, catalog = _build_fixture_data_root(
+        tmp_path, app_version=HOST_APP_VERSION
+    )
     path = data_root / "config/scripts.yaml"
     path.write_text(invalid_document, encoding="utf-8")
     with pytest.raises(SolverInputError) as error:
@@ -1904,10 +1913,7 @@ def test_solver_rejects_platforms_unsupported_by_t07(tmp_path, platform):
 
 
 def test_equivalent_target_release_label_can_use_current_host_lock(tmp_path):
-    tag = json.loads((ROOT / "res" / "version.json").read_text(encoding="utf-8"))[
-        "version"
-    ]
-    equivalent_tag = "v0" + tag[1:]
+    equivalent_tag = "v0" + HOST_APP_VERSION[1:]
     result = build_offline_solver_input(
         SolverInputRequest(target={"appVersion": equivalent_tag}),
         data_root=tmp_path,
@@ -2461,7 +2467,7 @@ def test_staged_source_is_read_without_system_git(
 
 
 def test_all_interval_nodes_are_required_even_without_references(tmp_path):
-    data, catalog = _build_fixture_data_root(tmp_path)
+    data, catalog = _build_fixture_data_root(tmp_path, app_version=HOST_APP_VERSION)
     catalog["migrations"] = {
         "v5.9.1": ["baah_adapter"],
         "v5.10.0-beta.1": ["mumu_adapter"],
@@ -2509,7 +2515,7 @@ def test_default_sources_use_runtime_speed_ranking(tmp_path):
         == custom
     )
     assert len(resolve_sources([custom])) == 1
-    data, catalog = _build_fixture_data_root(tmp_path)
+    data, catalog = _build_fixture_data_root(tmp_path, app_version=HOST_APP_VERSION)
     (data / "config/setting.yaml").unlink()
     result = build_offline_solver_input(
         SolverInputRequest(
