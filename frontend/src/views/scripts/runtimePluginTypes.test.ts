@@ -13,6 +13,7 @@ import { queryClient } from '@/services/queryClient'
 import { indexPluginScriptTypes } from '@/utils/pluginScriptTypes'
 import { getAvailablePlanTypes } from '@/utils/planTypeRegistry'
 import { projectPlanList } from '../plan/planList'
+import { getScriptTypeOptions } from './components/scriptCreateFlow'
 import { toScriptListItem, toScriptListUser } from './scriptListModel'
 
 vi.mock('@/composables/useAudioPlayer', () => ({ useAudioPlayer: () => ({ playSound: vi.fn() }) }))
@@ -432,4 +433,12 @@ it('通用计划只在插件启用时创建，创建表单限定为该插件声�
   ])
   expect(getAvailablePlanTypes([], plugins)).toEqual([])
   expect(getAvailablePlanTypes(['General'], indexPluginScriptTypes())).toEqual([])
+})
+
+it('新建托管按插件声明分组，未声明的普通插件保持专项分组', () => {
+  const declared = indexPluginScriptTypes({
+    demo: { ...demo, providedScript: { ...demo.providedScript, creationGroup: 'general' } },
+  })
+  expect(getScriptTypeOptions(['Demo15'], declared, key => key)[0]?.group).toBe('general')
+  expect(getScriptTypeOptions(['Demo15'], types, key => key)[0]?.group).toBe('specialized')
 })

@@ -16,29 +16,39 @@ declare module '@auto-mas/host' {
   export type PluginPanelConfig = Record<string, PluginPanelFields>
   export type PluginPanelSeverity = 'info' | 'success' | 'warning' | 'error'
 
-  /** 脚本编辑辅助能力。仅在本机连接可预览已保存到当前托管的日志。 */
-  export const isRemoteWeb: boolean
-  export function executableFilters(t: (key: string) => string, extensions: string[]): Array<{name: string; extensions: string[]}>
-  export function scriptAppDataPath(): Promise<string>
-  export function checkLocalLogFile(path: string): Promise<boolean | null>
-  export function openPlans(planId?: string): Promise<void>
-  export function provideScriptLogPreview(
-    panel: PluginPanelContext,
-    source: () => { path?: string | null; root?: string | null; format?: string | null }
-  ): {
-    trackPathSave: (save: Promise<boolean>, fields?: 'root' | 'log' | 'both') => Promise<boolean>
-    applyNormalizedPath: (write: () => void) => void
+  /** 桌面能力只在脚本面板可用。日志来源固定为当前托管已保存的路径。 */
+  export function scriptDesktop(panel: PluginPanelContext): {
+    remote: boolean
+    macOS: boolean
+    appData: () => Promise<string>
+    checkLocalFile: (path: string) => Promise<boolean | null>
+    previewLog: (mode: 'head' | 'tail', lines: number, logPathFormat?: string) => Promise<{
+      code?: number
+      message?: string
+      data?: { fileName: string; lines: string[]; truncated: boolean } | null
+    }>
   }
-  export function useScriptLogPreview(mode: 'head' | 'tail', apply: (rows: string[]) => void): {
-    loading: import('vue').Ref<boolean>
-    load: (lines: number) => Promise<void>
+  export interface ShareAuthState {
+    status: 'idle' | 'pending' | 'authorized' | 'denied' | 'expired'
+    username: string
+    displayName: string
+    userCode: string
+    verificationUri: string
+    interval: number
+    message: string
   }
-  export function debugLogPattern(pattern: object, logText: string): Promise<{
-    code?: number
-    message?: string
-    configError?: string | null
-    results?: Array<{ idx: number; hit: boolean; extracted?: string; line?: string; error?: string | null }>
-  }>
+  export function useShareAuthorization(): {
+    idle: ShareAuthState
+    error: import('vue').Ref<string | null>
+    getShareAuthStatus: () => Promise<ShareAuthState | null>
+    startShareAuth: () => Promise<ShareAuthState | null>
+    pollShareAuth: () => Promise<ShareAuthState | null>
+    cancelShareAuth: () => Promise<ShareAuthState | null>
+  }
+  export function useScriptNavigation(): {
+    openSetup: (scriptType: string, scriptId: string) => boolean
+    openPlans: (planId?: string) => Promise<void>
+  }
 
   export interface PluginPanelChange {
     group: string
@@ -666,8 +676,6 @@ declare module '@auto-mas/blocks' {
   export const DeclarativeGroup: DefineSetupFnComponent<PanelProps & { groups: string[] }>
   export const GameBindingBlock: DefineSetupFnComponent<PanelProps>
   export const NotifyBlock: DefineSetupFnComponent<PanelProps>
-  export const ScriptTemplateBlock: DefineSetupFnComponent<PanelProps>
-  export const ProjectHintBlock: DefineSetupFnComponent<PanelProps>
   export const ScriptHooksBlock: DefineSetupFnComponent<PanelProps>
   export const WebhooksBlock: DefineSetupFnComponent<PanelProps>
 }

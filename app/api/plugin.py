@@ -166,6 +166,9 @@ class PluginProvidedScriptType(BaseModel):
     scriptConfigType: str
     userConfigType: str
     planConfigType: str | None = None
+    creationGroup: Literal["general", "specialized"] | None = Field(
+        default=None, description="新建托管时的展示分组"
+    )
     planRequiresScript: bool = Field(
         default=False, description="创建计划时必须选择所属托管"
     )
@@ -337,6 +340,7 @@ def _provided_script(record: PluginRecord) -> PluginProvidedScriptType | None:
         scriptKey=script_key,
         activityGame=plugin_activity_game(decl),
         firstAccountMode=decl.first_account_mode,
+        creationGroup=decl.creation_group,
         scriptConfigType=decl.script_type.__name__,
         userConfigType=decl.user_type.__name__,
         planConfigType=decl.plan_type.__name__ if decl.plan_type else None,

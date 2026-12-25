@@ -42,7 +42,7 @@ L2 选择执行器时交接 L3/L4 运行树，负责运行状态、日志与结�
 | --- | --- |
 | 原生挂载运行时（`src/host/`） | `frontend/src/host/installHostRuntime.ts`（注入 `globalThis.__AUTO_MAS_HOST__`，含 `host` 键）、`hostRuntime.ts`（DOM 脚本加载与样式引用计数）、`usePluginUiRuntime.ts`（`PluginPanelContext` 与 `saveConfig` 排队入口）、`panelRuntime.ts`（导出 `usePanel`）、`PluginUiMount.vue`（异常捕获与自动降级） |
 | 宿主共享原语（`@auto-mas/ui`） | `frontend/src/components/ui/index.ts`（`SectionCard`、`PipelineRow`、`AppModal`、`PathPickerField`、`FieldLabelWithHint`、`ScriptHardTimeoutField`、`ScriptRunLimitField`、`ProgramUpdateSettings`、`UpdatePackageMode`、`MirrorCdkStatusHint` 等） |
-| 宿主标准业务块（`@auto-mas/blocks`） | `frontend/src/components/blocks/`（`BasicInfoBlock`、`ConfigSourceBlock`、`GameBindingBlock`、`ScriptHooksBlock`、`NotifyBlock`、`WebhooksBlock`、`ScriptTemplateBlock`、`ProjectHintBlock`、`DeclarativeGroup`） |
+| 宿主标准业务块（`@auto-mas/blocks`） | `frontend/src/components/blocks/`（`BasicInfoBlock`、`ConfigSourceBlock`、`GameBindingBlock`、`ScriptHooksBlock`、`NotifyBlock`、`WebhooksBlock`、`DeclarativeGroup`） |
 | 通用编辑器外壳 | `frontend/src/views/configEditor/{ConfigEditor.vue,useDeclarativeConfigEditor.ts,PluginUserAdd.vue}`（`ConfigBlockList.vue` 为未迁整页的存量面板兼容入口） |
 | 插件中心 | `frontend/src/views/pluginCenter/{PluginsView.vue,PluginSettingsPage.vue,installed/,market/,updates/,settings/,components/}` |
 | 声明式引擎 | `frontend/src/components/declarative/{DeclarativeForm,DeclarativeField,DeclarativeControl,DeclarativeOrderedSelect,DeclarativeTable}.vue`、`declarativeI18n.ts`、`useDeclarativeOptions.ts`、`useDeclarativeActions.ts` |
@@ -58,4 +58,8 @@ L2 选择执行器时交接 L3/L4 运行树，负责运行状态、日志与结�
 - `app/core/config/upgrade.py` 在迁移旧格式前备份原始文档。配置字段转换、运行和计划轮换由插件负责。
 - 需要绑定托管的计划继承 SDK 的 `ScriptPlanEntry`。宿主通过 `providedScript.planRequiresScript` 提示前端选择同类型托管，后端校验所属托管并保护正在使用的计划。
 - 计划面板需要编辑某一天的原生配置时，在 `info.supported_modes` 提供 `ScriptConfig`，调用 `panel.startNativeSession('config', day)`。宿主取回读的所属托管，按 `default` 用户派发，把 `plan_id` 和 `plan_day` 写入该用户的 `params`。插件在下发前校验归属、日期和锁，只在明确保存时更新对应模板。
-- 本机日志预览仍由宿主校验来源和短期凭据，读取与格式判定交给插件。问题包诊断目录白名单由 `frontend/electron/services/issueReportCore.ts` 维护。
+- 本机日志预览仍由宿主校验来源和短期凭据，读取与格式判定交给插件。插件通过包根目录的 `issue-report.json` 声明问题包诊断目录，由 `app/plugin/runtime/issue_report.py` 校验。通用脚本没有固定诊断目录，无需声明。
+- 通用脚本与其他脚本专项一样按需安装，不列入新装预置项 `presets`。升级时按托管或计划表类型补装，尊重用户的停用选择。
+- 新建面板的分组由 `ScriptTypeDecl.creation_group` 声明，宿主透传 `providedScript.creationGroup`。未声明的旧插件沿用 MFW 家族判断，其余放入专项分组。
+- `UniversalPlanConfig` 是存档类型名，继续保留。`UniversalPlan` 和 `consumer=universal` 仅兼容旧客户端。待支持范围内的客户端全部改用注册表中的计划类型和所属托管、旧请求回归用例可退役时，移除管理器中的兼容分支。
+- 创建向导导入配置中心模板、校验本机日志预览凭据仍由宿主发起。模板检查与上传、目录探测与项目转换、日志规则调试、计划日期状态只走插件面板接口，校验面板挂载和目标。授权会话与主题商店共用宿主队列。

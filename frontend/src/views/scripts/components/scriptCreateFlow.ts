@@ -85,6 +85,7 @@ export function getScriptTypeOptions(
     description,
     iconSrc,
     keywords,
+    creationGroup,
   } of plugins.byScriptKey.values()) {
     if (!enabled.includes(scriptKey)) continue
     options.push({
@@ -92,7 +93,7 @@ export function getScriptTypeOptions(
       title: displayName,
       description,
       keywords: keywords ?? [scriptKey],
-      group: scriptKey === 'General' || isMfwFamily(scriptKey) ? 'general' : 'specialized',
+      group: creationGroup ?? (isMfwFamily(scriptKey) ? 'general' : 'specialized'),
       icon: iconSrc ?? SCRIPT_METADATA.General.logo,
     })
   }

@@ -58,7 +58,6 @@ import type { ScriptGetIn } from '../models/ScriptGetIn';
 import type { ScriptGetOut } from '../models/ScriptGetOut';
 import type { ScriptLockIn } from '../models/ScriptLockIn';
 import type { ScriptLockOut } from '../models/ScriptLockOut';
-import type { ScriptShareInspectIn } from '../models/ScriptShareInspectIn';
 import type { ScriptStatusOverviewOut } from '../models/ScriptStatusOverviewOut';
 import type { ScriptTypesOut } from '../models/ScriptTypesOut';
 import type { SettingGetOut } from '../models/SettingGetOut';
@@ -70,7 +69,6 @@ import type { ShareAppearanceCoverOut } from '../models/ShareAppearanceCoverOut'
 import type { ShareAppearanceMineOut } from '../models/ShareAppearanceMineOut';
 import type { ShareAppearanceUploadsOut } from '../models/ShareAppearanceUploadsOut';
 import type { ShareAuthStatusOut } from '../models/ShareAuthStatusOut';
-import type { ShareInspectOut } from '../models/ShareInspectOut';
 import type { ShareTemplateListIn } from '../models/ShareTemplateListIn';
 import type { ShareTemplateListOut } from '../models/ShareTemplateListOut';
 import type { TaskboardStateOut } from '../models/TaskboardStateOut';
@@ -84,8 +82,6 @@ import type { TimeSetGetOut } from '../models/TimeSetGetOut';
 import type { ToolGetIn } from '../models/ToolGetIn';
 import type { ToolGetOut } from '../models/ToolGetOut';
 import type { ToolListOut } from '../models/ToolListOut';
-import type { UniversalPlanStateIn } from '../models/UniversalPlanStateIn';
-import type { UniversalPlanStateOut } from '../models/UniversalPlanStateOut';
 import type { UserConfigDirIn } from '../models/UserConfigDirIn';
 import type { UserConfigDirOut } from '../models/UserConfigDirOut';
 import type { UserGetIn } from '../models/UserGetIn';
@@ -660,25 +656,6 @@ export class GetService {
         });
     }
     /**
-     * 分享前检查托管配置中的隐私风险
-     * @param requestBody
-     * @returns ShareInspectOut Successful Response
-     * @throws ApiError
-     */
-    public static inspectScriptShareApiScriptsShareInspectPost(
-        requestBody: ScriptShareInspectIn,
-    ): CancelablePromise<ShareInspectOut> {
-        return __request(OpenAPI, {
-            method: 'POST',
-            url: '/api/scripts/share/inspect',
-            body: requestBody,
-            mediaType: 'application/json',
-            errors: {
-                422: `Validation Error`,
-            },
-        });
-    }
-    /**
      * 查询计划表
      * @param requestBody
      * @returns PlanGetOut Successful Response
@@ -690,25 +667,6 @@ export class GetService {
         return __request(OpenAPI, {
             method: 'POST',
             url: '/api/plan/get',
-            body: requestBody,
-            mediaType: 'application/json',
-            errors: {
-                422: `Validation Error`,
-            },
-        });
-    }
-    /**
-     * 查询通用脚本计划表已配置的日期
-     * @param requestBody
-     * @returns UniversalPlanStateOut Successful Response
-     * @throws ApiError
-     */
-    public static getUniversalPlanStateApiPlanUniversalStatePost(
-        requestBody: UniversalPlanStateIn,
-    ): CancelablePromise<UniversalPlanStateOut> {
-        return __request(OpenAPI, {
-            method: 'POST',
-            url: '/api/plan/universal-state',
             body: requestBody,
             mediaType: 'application/json',
             errors: {

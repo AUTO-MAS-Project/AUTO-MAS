@@ -13,13 +13,10 @@ import type { GameIdIn } from '../models/GameIdIn';
 import type { GameSearchOut } from '../models/GameSearchOut';
 import type { GameSettingsOut } from '../models/GameSettingsOut';
 import type { OutBase } from '../models/OutBase';
-import type { PatternDebugIn } from '../models/PatternDebugIn';
-import type { PatternDebugOut } from '../models/PatternDebugOut';
 import type { PluginCatalogRefreshIn } from '../models/PluginCatalogRefreshIn';
 import type { PluginInstallationOut } from '../models/PluginInstallationOut';
 import type { PluginInstallationRestartIn } from '../models/PluginInstallationRestartIn';
 import type { PowerIn } from '../models/PowerIn';
-import type { ScriptUploadIn } from '../models/ScriptUploadIn';
 import type { ShareAppearanceDescriptionIn } from '../models/ShareAppearanceDescriptionIn';
 import type { ShareAppearanceDescriptionOut } from '../models/ShareAppearanceDescriptionOut';
 import type { ShareAppearanceUploadIn } from '../models/ShareAppearanceUploadIn';
@@ -116,25 +113,6 @@ export class ActionService {
         return __request(OpenAPI, {
             method: 'POST',
             url: '/api/info/notice/confirm',
-        });
-    }
-    /**
-     * 分享托管配置到配置中心
-     * @param requestBody
-     * @returns OutBase Successful Response
-     * @throws ApiError
-     */
-    public static uploadScriptToWebApiScriptsUploadWebPost(
-        requestBody: ScriptUploadIn,
-    ): CancelablePromise<OutBase> {
-        return __request(OpenAPI, {
-            method: 'POST',
-            url: '/api/scripts/Upload/web',
-            body: requestBody,
-            mediaType: 'application/json',
-            errors: {
-                422: `Validation Error`,
-            },
         });
     }
     /**
@@ -302,29 +280,6 @@ export class ActionService {
         return __request(OpenAPI, {
             method: 'POST',
             url: '/api/setting/test_notify',
-        });
-    }
-    /**
-     * 调试日志模式
-     * 调试单条日志模式配置，返回逐行/逐窗口匹配结果
-     *
-     * 前端调试弹窗调用此接口，由后端统一执行模式匹配，
-     * 确保调试结果与实际推送日志采集逻辑完全一致。
-     * @param requestBody
-     * @returns PatternDebugOut Successful Response
-     * @throws ApiError
-     */
-    public static debugPatternApiApiSettingDebugPatternPost(
-        requestBody: PatternDebugIn,
-    ): CancelablePromise<PatternDebugOut> {
-        return __request(OpenAPI, {
-            method: 'POST',
-            url: '/api/setting/debug_pattern',
-            body: requestBody,
-            mediaType: 'application/json',
-            errors: {
-                422: `Validation Error`,
-            },
         });
     }
     /**

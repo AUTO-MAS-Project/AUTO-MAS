@@ -10,6 +10,7 @@ from uuid import uuid4
 import pytest
 
 from app.core.config.upgrade import (
+    _prepare_active_documents,
     backup_legacy_adapter_users,
     backup_legacy_baah,
     backup_legacy_general_documents,
@@ -233,6 +234,7 @@ def test_general_backup_follows_current_documents_and_preserves_first_original(
     config_io.write_file(active, original)
     raw = active.read_bytes()
     assert backup_legacy_general_documents(tmp_path)
+    assert not (tmp_path / "legacy-general-plugin" / old.name).exists()
     config_io.write_file(
         active, {"order": index, "data": {uid: {"Info": {"Name": "失败后重试"}}}}
     )
@@ -750,3 +752,34 @@ def test_legacy_backup_reports_invalid_script(tmp_path, config_type):
     )
     with pytest.raises(ValueError, match=config_type):
         backup_legacy_adapter_users(tmp_path, "test", config_type, legacy_only=True)
+
+
+@pytest.mark.parametrize("builtin", [False, True])
+def test_general_upgrade_reuses_retirement_documents(tmp_path, monkeypatch, builtin):
+    uid = str(uuid4())
+    payload = {"Info": {"Name": "旧托管"}} if builtin else {"info": {"name": "已迁移"}}
+    config_io.write_file(
+        tmp_path / "scripts.yaml",
+        {"order": [{"uid": uid, "type": "GeneralConfig"}], "data": {uid: payload}},
+    )
+    config_io.write_file(tmp_path / "plans.yaml", {"order": [], "data": {}})
+    config_io.write_file(tmp_path / "queues.yaml", {"order": [], "data": {}})
+    (tmp_path / "ScriptConfig.json").write_text("{}", encoding="utf-8")
+    read = config_io.read_dict_file
+    reads = []
+
+    def record(path, **kwargs):
+        reads.append(path.name)
+        return read(path, **kwargs)
+
+    monkeypatch.setattr(config_io, "read_dict_file", record)
+    assert _prepare_active_documents(tmp_path, check_general=True) == ([], builtin)
+    assert sorted(reads) == ["plans.yaml", "scripts.yaml"]
+    backup = tmp_path / "legacy-general-plugin"
+    assert backup.exists() == builtin
+    if builtin:
+        assert {file.name for file in backup.iterdir()} == {
+            "scripts.yaml",
+            "plans.yaml",
+            "queues.yaml",
+        }

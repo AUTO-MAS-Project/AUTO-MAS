@@ -481,6 +481,7 @@ defineExpose({
     </div>
     <NativeGuiSessionModal
       :mode="nativeSessionMode"
+      :subtitle="nativeSessionSubtitle"
       :stopping="native.stopping.value"
       :error="nativeStopError"
       @finish="stopNative"
