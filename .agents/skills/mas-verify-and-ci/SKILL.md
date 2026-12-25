@@ -7,7 +7,7 @@ description: "Use for test design, test changes or review, CI failure diagnosis,
 
 ## 选择验证
 
-- 前端（含 Electron）按[前端测试指南](../../../frontend/TESTING.md)的目录准入表和 6 条禁止项逐条判定。`modules/` 下默认不交单测（仅限无 `.vue` 挂载的纯函数/composable 回归），挂载组件做的页面验收只在 PR 正文记录命令和结果，提交前必须删文件。
+- 前端（含 Electron）按[前端测试指南](../../../frontend/TESTING.md)的目录归属、禁止项与淘汰条件逐条判定。`modules/` 下默认优先测纯函数/composable 回归（配置编辑器外壳等核心契约除外），临时挂载组件做的页面验收只在 PR 正文记录命令和结果，提交前删除。
 - 后端先查旧测试与已有检查。公共契约、迁移、并发保存、配置损坏或取消收尾等高损失回归，优先保留稳定可重复的代表用例。纯文档、样式和静态检查能覆盖的改动使用现有工具。
 - 从真实路由、配置类、组件或调度入口复现，断言可观察终态。外部依赖可用边界替身，保留被测领域逻辑，避免私有调用计数、伪造模型和源码文本断言。
 - 测试改删须对照覆盖清单或前端准入/禁止条款写明依据与覆盖变化。保留失败证明，CI 红灯本身不足以删用例或降低断言。见 [测试目录](../../../tests/AGENTS.md) 与 [开发规范](https://doc.auto-mas.top/developer/getting-start/development-specifications.html#测试的修改、删除与治理)。
