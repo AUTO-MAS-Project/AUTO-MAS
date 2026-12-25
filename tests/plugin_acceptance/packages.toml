@@ -6,6 +6,7 @@ libraries = [
 [plugins]
 auto-mas-baah-adapter = "baah_adapter"
 auto-mas-bettergi-adapter = "bettergi_adapter"
+auto-mas-general-adapter = "general_adapter"
 auto-mas-general-emulator-adapter = "general_emulator_adapter"
 auto-mas-hypergryph-launcher = "hypergryph_launcher"
 auto-mas-ldplayer-adapter = "ldplayer_adapter"

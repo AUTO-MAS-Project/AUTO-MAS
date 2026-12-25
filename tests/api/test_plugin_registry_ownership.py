@@ -58,6 +58,7 @@ async def test_registry_provided_script(monkeypatch, with_plan):
             expander_class=Demo15Expander,
             plan_type=Demo15PlanConfig if with_plan else None,
             activity_game="arknights" if with_plan else None,
+            creation_group="general" if with_plan else None,
             execution_session_check=None
             if with_plan
             else lambda config, context: "unsupported_config",
@@ -109,6 +110,8 @@ async def test_registry_provided_script(monkeypatch, with_plan):
                 if with_plan
                 else "Demo15UserConfig",
                 "planConfigType": "Demo15PlanConfig" if with_plan else None,
+                "planRequiresScript": False,
+                "creationGroup": "general" if with_plan else None,
                 "supportsDesktopSession": not with_plan,
                 "hasAccountField": with_plan,
                 "hasPasswordField": with_plan,

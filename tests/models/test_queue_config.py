@@ -9,7 +9,7 @@ from uuid import uuid4
 from pydantic import ValidationError
 
 from app.config import ConfigCollection, config_manager
-from app.models.config import GeneralConfig, QueueConfig
+from app.models.config import QueueConfig, ScriptEntry
 from app.utils import io as _utils_io
 from app.utils.contracts.power import PowerSignal
 from tests.config_support import activate_config
@@ -35,7 +35,7 @@ class QueueConfigStartupModeMigrationTest(unittest.IsolatedAsyncioTestCase):
         self,
     ) -> None:
         ids = [str(uuid4()) for _ in range(4)]
-        scripts = ConfigCollection[GeneralConfig].build([GeneralConfig])
+        scripts = ConfigCollection[ScriptEntry].build([ScriptEntry])
         await scripts.activate()
         references = patch.dict(config_manager._collections, {"ScriptConfig": scripts})
         references.start()

@@ -4,7 +4,6 @@
 /* eslint-disable */
 import type { BAAHUserConfig } from './BAAHUserConfig';
 import type { ConfigEditorContext } from './ConfigEditorContext';
-import type { GeneralUserConfig } from './GeneralUserConfig';
 import type { MaaEndUserConfig } from './MaaEndUserConfig';
 import type { OkNteUserConfig } from './OkNteUserConfig';
 import type { UserEntry } from './UserEntry';
@@ -31,5 +30,5 @@ export type UserGetOut = {
     /**
      * 账号数据字典, key来自于index列表的uid
      */
-    data: Record<string, (GeneralUserConfig | OkNteUserConfig | MaaEndUserConfig | BAAHUserConfig | UserEntry)>;
+    data: Record<string, (OkNteUserConfig | MaaEndUserConfig | BAAHUserConfig | UserEntry)>;
 };

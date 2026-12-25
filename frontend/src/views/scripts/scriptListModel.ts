@@ -3,7 +3,7 @@ import {
   supportsSharedConfig,
   type ConfigOperation,
 } from '@/composables/scriptConfig'
-import type { ComponentHint, GeneralUserConfig, PluginProvidedScriptType, UserGetOut } from '@/api'
+import type { ComponentHint, PluginProvidedScriptType, UserGetOut } from '@/api'
 import { parseStatusTagList } from '@/composables/useStatusTag'
 import type { ScriptDetail, ScriptType } from '@/types/script'
 import { isMaaFWFamily } from '@/plugins/maafwFamily'
@@ -59,22 +59,6 @@ export function toScriptListUser(
   provided?: Provided
 ): ScriptListUser | null {
   if (!document) return null
-  const general =
-    index.type === 'GeneralUserConfig' && !document.info
-      ? (document as GeneralUserConfig).Info
-      : undefined
-  if (general) {
-    const { Name, Status, Base, Tag } = general
-    const name = Name ?? `账号${index.uid}`
-    return {
-      id: index.uid,
-      scriptId,
-      name,
-      showAccount: false,
-      statusBinding: { group: 'Info', field: 'Status' },
-      info: { name, enabled: Status ?? true, mode: Base, tags: parseStatusTagList(Tag) },
-    }
-  }
   const info = document.info ?? {}
   const name = (info.name ?? `账号${index.uid}`) as string
   const hints = document.ui?.hints?.info ?? []
@@ -86,13 +70,9 @@ export function toScriptListUser(
       provided?.hasAccountField !== false && Object.prototype.hasOwnProperty.call(info, 'id'),
     namespace: provided?.i18nNamespace,
     hints,
-    // 通用账号的 info.enabled 只用于展示，写回仍使用持久化字段。
-    statusBinding:
-      index.type === 'GeneralUserConfig'
-        ? { group: 'Info', field: 'Status' }
-        : Object.prototype.hasOwnProperty.call(info, 'enabled')
-          ? { group: 'info', field: 'enabled' }
-          : undefined,
+    statusBinding: Object.prototype.hasOwnProperty.call(info, 'enabled')
+      ? { group: 'info', field: 'enabled' }
+      : undefined,
     info: {
       name,
       enabled: (info.enabled ?? true) as boolean,

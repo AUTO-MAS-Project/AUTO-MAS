@@ -61,7 +61,7 @@
 
 ### 3.2 宿主不负责（也不许知道）
 
-以下内容禁止再进入宿主前端（除内置 `General` 专项与 `UniversalPlanConfig` 存量兼容外）：
+宿主前端遵循以下约束：
 
 - **不认识 `pluginId` / `scriptType` / `planType`**：专项与外置计划元数据统一由插件 `manifest.json` 的 `bindings` 与包图标提供。
 - **不按专项分支写遥测、HTTP 路由或业务特判**：私有接口全部由插件提供并经 `panel.request` 转发。

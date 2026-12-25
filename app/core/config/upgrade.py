@@ -172,15 +172,11 @@ async def upgrade_data(
         await asyncio.to_thread(
             preserve_pre_upgrade, config.config_path, database_path=config.database_path
         )
-    # General 随宿主升级，已有 v2.4 档案也可能仍用 UserData。
-    await asyncio.to_thread(
-        backup_legacy_adapter_users,
-        config.config_path,
-        "general",
-        "GeneralConfig",
-        legacy_only=True,
-    )
-    # 插件化升级一次性补齐存量配置所需实现，正常启动不自动补装。
+        # v1 聚合 JSON 必须在转换成 YAML 之前留存。后续版本复用下方退役检查的读取。
+        if version.startswith("v1."):
+            await asyncio.to_thread(
+                backup_legacy_general_documents, config.config_path, prefer_json=True
+            )
     required = (
         required_adapter_plugins(config.config_path) if needs_plugin_upgrade else {}
     )
@@ -373,8 +369,15 @@ async def upgrade_data(
     # v2.1 → v2.2、v2.2 → v2.3：专项插件接手及旧设备转换。
     # 上面的旧 JSON 转换也需要这些类型；YAML 存量在激活前完成同样的准备。
     # 中断的 JSON→YAML 迁移已按原摘要结账，旧计划退役必须早于集合激活。
-    await asyncio.to_thread(retire_baah_plans, config.config_path)
-    retired_hsr = await asyncio.to_thread(retire_legacy_hsr_configs, config.config_path)
+    retired_hsr, legacy_general = await asyncio.to_thread(
+        _prepare_active_documents,
+        config.config_path,
+        check_general=prepare_plugins is not None,
+    )
+    # v2.5 也可能仍是内置版。只对旧载荷补装，统一由 install_adapter_plugin
+    # 处理已有记录、显式停用和本地开发插件。
+    if legacy_general:
+        required[GENERAL_ADAPTER_NAME] = GENERAL_PACKAGE
     if retired_hsr:
         config.startup_notices.append(
             {
@@ -1197,12 +1200,32 @@ def migrate_account_webhooks(config_path: Path) -> None:
         _utils_io.write_file(path, document)
 
 
-def retire_baah_plans(config_path: Path) -> None:
+def _read_collection(path: Path) -> dict[str, Any]:
+    if not path.is_file() or is_blank_file(path):
+        return {}
+    return _utils_io.read_dict_file(path, allow_empty=True)
+
+
+def _prepare_active_documents(
+    config_path: Path, *, check_general: bool
+) -> tuple[list[str], bool]:
+    """共用退役检查所需的活动文档，首次接手前留存原件，普通启动不额外读取。"""
+    scripts = _read_collection(config_path / "scripts.yaml")
+    plans = _read_collection(config_path / "plans.yaml")
+    legacy = check_general and backup_legacy_general_documents(
+        config_path, active_yaml=(scripts, plans)
+    )
+    retire_baah_plans(config_path, document=plans)
+    return retire_legacy_hsr_configs(config_path, scripts=scripts), legacy
+
+
+def retire_baah_plans(
+    config_path: Path, *, document: dict[str, Any] | None = None
+) -> None:
     """归档并移除已停用的 MAS 计划，不接触 BAAH 原生配置。"""
     path = config_path / "plans.yaml"
-    if not path.is_file() or is_blank_file(path):
-        return
-    document = _utils_io.read_dict_file(path, allow_empty=True)
+    if document is None:
+        document = _read_collection(path)
     order = document.get("order", [])
     retired = {item["uid"] for item in order if item["type"] == "BAAHPlanConfig"}
     if not retired:
@@ -1220,7 +1243,9 @@ def retire_baah_plans(config_path: Path) -> None:
     _utils_io.write_file(path, document)
 
 
-def retire_legacy_hsr_configs(config_path: Path) -> list[str]:
+def retire_legacy_hsr_configs(
+    config_path: Path, *, scripts: dict[str, Any] | None = None
+) -> list[str]:
     """归档并移除已退役的旧统一星铁托管及其队列引用。
 
     返回值是被移除或清理引用的托管名称；没有可移除项且无残留引用时返回空列表，
@@ -1230,9 +1255,8 @@ def retire_legacy_hsr_configs(config_path: Path) -> list[str]:
     scripts_path = config_path / "scripts.yaml"
     queues_path = config_path / "queues.yaml"
     setting_path = config_path / "setting.yaml"
-    scripts: dict[str, Any] = {}
-    if scripts_path.is_file() and not is_blank_file(scripts_path):
-        scripts = _utils_io.read_dict_file(scripts_path, allow_empty=True)
+    if scripts is None:
+        scripts = _read_collection(scripts_path)
     active = {str(item["uid"]) for item in scripts.get("order", [])}
     retired = {
         str(item["uid"]): scripts.get("data", {}).get(str(item["uid"]), {})
@@ -1733,6 +1757,8 @@ def upgrade_json_configs(
 
 # ── 内置专项插件化升级 ──
 
+GENERAL_ADAPTER_NAME = "general_adapter"
+GENERAL_PACKAGE = "auto-mas-general-adapter"
 MAAEND_ADAPTER_NAME = "maaend_adapter"
 OKNTE_ADAPTER_NAME = "oknte_adapter"
 
@@ -1818,6 +1844,8 @@ def required_adapter_plugins(config_path: Path) -> dict[str, str]:
         config_path.glob("MaaPlanConfig/*/config.json")
     ):
         required["maa_adapter"] = "auto-mas-maa-adapter"
+    if any(config_path.glob("GeneralConfig/*/config.json")):
+        required[GENERAL_ADAPTER_NAME] = GENERAL_PACKAGE
     if any(config_path.glob("WhimboxConfig/*/config.json")):
         required["whimbox_adapter"] = "auto-mas-whimbox-adapter"
     if any(config_path.glob("BetterGIConfig/*/config.json")):
@@ -1938,7 +1966,7 @@ async def install_adapter_plugin(name: str, package: str) -> None:
     )
     from app.models.config import PluginMeta
 
-    if name in {MAAEND_ADAPTER_NAME, OKNTE_ADAPTER_NAME}:
+    if name in {GENERAL_ADAPTER_NAME, MAAEND_ADAPTER_NAME, OKNTE_ADAPTER_NAME}:
         from app.plugin.runtime import discover
 
         # 开发目录里的专项插件可能还没进旧注册表，先发现本地插件，再决定是否下载。
@@ -2158,6 +2186,54 @@ def backup_legacy_maafw_documents(config_path: Path) -> None:
 def backup_legacy_zzzod_users(config_path: Path) -> None:
     """在插件接手旧结构前保留索引原件，供回退旧版宿主时还原。"""
     backup_legacy_adapter_users(config_path, "zzzod", "ZzzOdConfig", legacy_only=True)
+
+
+def _has_builtin_general(document: dict[str, Any], kind: str) -> bool:
+    """只认活动成员的内置字段，分身兼容键 Run.ExecutionSession 不能触发补装。"""
+    entries = document.get("data", document)
+    order = document.get("order", document.get("instances", []))
+    if not isinstance(order, list) or not isinstance(entries, dict):
+        raise ValueError(f"{kind} 集合索引或数据无效")
+    for item in order:
+        if not isinstance(item, dict) or item.get("type") != kind:
+            continue
+        body = entries.get(item.get("uid"))
+        if not isinstance(body, dict):
+            raise ValueError(f"{kind} 成员缺失或无效")
+        if any(key in body for key in ("Info", "Script", "Game", "UserData")) or (
+            "Run" in body and "run" not in body
+        ):
+            return True
+    return False
+
+
+def backup_legacy_general_documents(
+    config_path: Path,
+    *,
+    prefer_json: bool = False,
+    active_yaml: tuple[dict[str, Any], dict[str, Any]] | None = None,
+) -> bool:
+    """留存内置版原件。v1 转换前读聚合 JSON，v2 复用退役检查已读的活动 YAML。"""
+    names = ("scripts.yaml", "plans.yaml", "queues.yaml")
+    if active_yaml is not None:
+        scripts, plans = active_yaml
+    else:
+        if prefer_json or not any((config_path / name).is_file() for name in names[:2]):
+            names = ("ScriptConfig.json", "PlanConfig.json", "QueueConfig.json")
+        scripts = _read_collection(config_path / names[0])
+        plans = _read_collection(config_path / names[1])
+    if not (
+        _has_builtin_general(scripts, "GeneralConfig")
+        or _has_builtin_general(plans, "UniversalPlanConfig")
+    ):
+        return False
+    # 托管、计划和队列相互引用，只备份当前格式的整组文件，重试沿用首次副本。
+    for name in names:
+        path = config_path / name
+        backup = config_path / "legacy-general-plugin" / name
+        if path.is_file() and not backup.exists():
+            _utils_io.atomic_write(backup, path.read_bytes())
+    return True
 
 
 def backup_legacy_maaend_documents(config_path: Path) -> None:

@@ -10,15 +10,14 @@ from fastapi import FastAPI
 from app.api import games_router, scripts_router
 from app.config import ConfigCollection, config_manager
 from app.core import Config, Plugin
-from app.models.config import GeneralConfig, GeneralUserConfig
 from app.models.config.game import GameDeviceEntry, GameEntry
-from app.task.game import acquire_configured_device
+from tests.support.script_adapter import SampleConfig, SampleUserConfig
 
 
 @pytest_asyncio.fixture
 async def binding_host(isolated_app_paths, monkeypatch):
     games = ConfigCollection.build([GameEntry])
-    scripts = ConfigCollection.build([GeneralConfig])
+    scripts = ConfigCollection.build([SampleConfig])
     monkeypatch.setitem(config_manager._collections, "games", games)
     monkeypatch.setattr(Config, "GameConfig", games)
     monkeypatch.setattr(Config, "ScriptConfig", scripts)
@@ -32,10 +31,10 @@ async def binding_host(isolated_app_paths, monkeypatch):
         game.devices.add(GameDeviceEntry)
         await game.devices.commit()
     await scripts.activate()
-    script_uid = scripts.add(GeneralConfig, payload={"Game": {"Enabled": True}})
+    script_uid = scripts.add(SampleConfig, payload={"Game": {"Enabled": True}})
     await scripts.commit()
     script = scripts[script_uid]
-    user_uid = script.users.add(GeneralUserConfig)
+    user_uid = script.users.add(SampleUserConfig)
     await script.users.commit()
     app = FastAPI()
     app.include_router(games_router)
@@ -78,28 +77,6 @@ async def test_binding_options_follow_current_config_visibility(binding_host):
         options = await binding_options(client, script, owner)
         assert not options["supported"]
         assert options["data"] == []
-
-
-@pytest.mark.asyncio
-async def test_same_patch_enables_binding_and_missing_device_remains_unselected(
-    binding_host,
-):
-    client, script, _, games = binding_host
-    script.Game.Enabled = False
-    await script.commit()
-    response = await client.post(
-        "/api/scripts/update",
-        json={
-            "scriptId": str(script.uid),
-            "data": {"Game": {"Enabled": True}, "game": {"game_id": str(games[1].uid)}},
-        },
-    )
-    assert response.json()["code"] == 200, response.json()
-    assert script.game.game_id == games[1].uid
-    assert script.game.device_id == "-"
-    assert await acquire_configured_device(
-        script, subscriber_id=uuid4(), usage="test"
-    ) == (None, None)
 
 
 @pytest.mark.asyncio

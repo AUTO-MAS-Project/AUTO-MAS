@@ -2345,6 +2345,54 @@ describe('Demo15 配置编辑器', () => {
     }
   )
 
+  it('计划原生配置只允许当前托管的指定日期，明确保存时关闭原会话', async () => {
+    const panelMock = mockPanelComponent()
+    const state = detail(
+      'p',
+      {
+        info: { script_id: 's', supported_modes: [TaskMode.SCRIPT_CONFIG] },
+      },
+      { info: [{ field: 'script_id', editable: false }] }
+    )
+    vi.spyOn(Service, 'getPlanApiPlanGetPost').mockResolvedValue({
+      ...state,
+      editor: { ...state.editor, frontendSurfaces: { plan: wheel } },
+    })
+    const start = mockNativeTask('plan-session')
+    const stop = vi.spyOn(taskApi, 'stopNativeConfig').mockResolvedValue({ code: 200 })
+    const view = await editorView('/plan', client)
+    view.mount()
+    try {
+      await vi.waitFor(() => expect(panelMock.getPanel()).not.toBeNull())
+      const panel = panelMock.getPanel()!
+      await panel.startNativeSession('config')
+      await panel.startNativeSession('view', 'Monday')
+      expect(start).not.toHaveBeenCalled()
+      await panel.startNativeSession('config', 'Monday')
+      expect(start).toHaveBeenCalledWith({
+        mode: TaskMode.SCRIPT_CONFIG,
+        tasks: {
+          0: {
+            uid: 's',
+            children: {
+              0: {
+                uid: 'default',
+                params: { plan_id: 'p', plan_day: 'Monday' },
+              },
+            },
+          },
+        },
+      })
+      await vi.waitFor(() =>
+        expect(view.find('button', 'core.scripts.mask.saveConfig')).toBeDefined()
+      )
+      await view.click('core.scripts.mask.saveConfig')
+      await vi.waitFor(() => expect(stop).toHaveBeenCalledWith('plan-session', 'save'))
+    } finally {
+      view.app.unmount()
+    }
+  })
+
   it('Demo15 计划用当前激活标识保存单字段，保留失败草稿并阻止锁定写入', async () => {
     const panelMock = mockPanelComponent()
     const state = detail(

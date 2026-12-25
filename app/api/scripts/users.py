@@ -62,12 +62,6 @@ BAAHUserConfig = ConfigPayload[_config_models.BAAHUserConfig]
 BAAHUserConfigInput = ConfigInput[_config_models.BAAHUserConfig]
 
 
-GeneralUserConfig = ConfigPayload[_config_models.GeneralUserConfig]
-
-
-GeneralUserConfigInput = ConfigInput[_config_models.GeneralUserConfig]
-
-
 MaaEndUserConfig = ConfigPayload[_config_models.MaaEndUserConfig]
 
 
@@ -118,7 +112,6 @@ class UserGetOut(DeclarativeConfigGetOut):
         str,
         Union[
             SerializeAsAny[BaseModel],
-            GeneralUserConfig,
             OkNteUserConfig,
             MaaEndUserConfig,
             BAAHUserConfig,
@@ -134,7 +127,6 @@ class UserCreateOut(OutBase):
     userId: str = Field(..., description="账号ID")
     data: Union[
         SerializeAsAny[BaseModel],
-        GeneralUserConfig,
         OkNteUserConfig,
         MaaEndUserConfig,
         BAAHUserConfig,
@@ -146,7 +138,6 @@ class UserUpdateIn(UserInBase):
     data: SkipValidation[
         Union[
             SerializeAsAny[BaseModel],
-            GeneralUserConfigInput,
             OkNteUserConfigInput,
             MaaEndUserConfigInput,
             BAAHUserConfigInput,
@@ -249,7 +240,7 @@ async def add_user(user: UserCreateIn = Body(...)) -> UserCreateOut:
             status="error",
             message=str(e),
             userId="",
-            data=GeneralUserConfig(**{}),
+            data=ConfigPayload[_config_models.UserEntry](**{}),
         )
     except Exception as e:
         logger.opt(exception=True).warning(f"add_user失败: {type(e).__name__}: {e}")
@@ -258,7 +249,7 @@ async def add_user(user: UserCreateIn = Body(...)) -> UserCreateOut:
             status="error",
             message=f"{type(e).__name__}: {str(e)}",
             userId="",
-            data=GeneralUserConfig(**{}),
+            data=ConfigPayload[_config_models.UserEntry](**{}),
         )
     return UserCreateOut(userId=str(uid), data=data)
 

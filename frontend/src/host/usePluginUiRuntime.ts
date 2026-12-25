@@ -20,6 +20,7 @@ import {
   getAnalyticsScriptType,
 } from '@/utils/analytics'
 import { apiOutcome } from '@/utils/featureAnalytics'
+import { useShareAuthorization } from '@/composables/useShareAuthorization'
 import { useConfirm } from '@/composables/useConfirm'
 import { registerPanelWriter, type EnqueuePanelWrite } from './panelWriter'
 import { createDeclarativeI18n } from '@/components/declarative/declarativeI18n'
@@ -96,7 +97,7 @@ export interface PluginUiEditor {
   openPage?: (pageId: string, query?: Record<string, string>) => void
   back?: () => void
   openScriptSettings?: () => void
-  startNativeSession?: (operation?: ConfigOperation) => Promise<void> | void
+  startNativeSession?: (operation?: ConfigOperation, day?: string) => Promise<void> | void
   openRestoreModal?: () => void
 }
 
@@ -109,6 +110,7 @@ export interface PluginPanelRequestResult {
 }
 
 export interface PluginPanelContext {
+  readonly shareAuthorization?: ReturnType<typeof useShareAuthorization>
   readonly mount: WheelMount
   readonly target: PluginUiTarget
   readonly surface: PluginUiTarget['kind']
@@ -158,7 +160,7 @@ export interface PluginPanelContext {
   back: () => void
   openExternal: (url: string) => void
   openScriptSettings: () => void
-  startNativeSession: (operation?: ConfigOperation) => Promise<void>
+  startNativeSession: (operation?: ConfigOperation, day?: string) => Promise<void>
   openRestoreModal: () => void
   /** 仅订阅当前启用实例的同名事件。指定了目标的消息只投递给对应配置。 */
   onEvent<T extends object>(event: string, listener: (payload: T) => void): () => void
@@ -627,7 +629,19 @@ export function usePluginUiRuntime(
       return result
     }
 
+    // 授权能力只发给宿主确认的通用脚本编辑页，不接受插件自行构造的面板身份。
+    const canShare =
+      pluginName === 'general_adapter' &&
+      pageId === 'script' &&
+      target.kind === 'script' &&
+      !!target.scriptId
     const context: PluginPanelContext = {
+      ...(canShare && {
+        shareAuthorization: useShareAuthorization({
+          canAccess: () => writable() && !editor().busy && generation === currentGen,
+          signal: requests.signal,
+        }),
+      }),
       mount,
       target,
       surface: target.kind,
@@ -752,8 +766,9 @@ export function usePluginUiRuntime(
       openScriptSettings() {
         editor().openScriptSettings?.()
       },
-      async startNativeSession(operation: ConfigOperation = 'config') {
-        await editor().startNativeSession?.(operation)
+      async startNativeSession(operation: ConfigOperation = 'config', day?: string) {
+        if (!writable()) throw new Error('read_only')
+        await editor().startNativeSession?.(operation, day)
       },
       openRestoreModal() {
         editor().openRestoreModal?.()

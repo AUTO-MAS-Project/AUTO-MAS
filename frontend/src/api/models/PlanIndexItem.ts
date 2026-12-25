@@ -8,7 +8,7 @@ export type PlanIndexItem = {
      */
     uid: string;
     /**
-     * 配置类型
+     * 插件注册的计划配置类型
      */
     type: string;
 };

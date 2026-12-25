@@ -156,12 +156,14 @@ def test_unreadable_managed_blocks_startup_without_overwriting_config(tmp_path):
 import asyncio, json
 from app.config import config_manager
 from app.core import Config
-from app.models.config import GeneralConfig, QueueItem
+from tests.support.script_adapter import SampleConfig
+Config.ScriptConfig.register_initial_type(SampleConfig)
+from app.models.config import QueueItem
 
 async def run():
     await Config.check_data()
     ids = [
-        Config.ScriptConfig.add(GeneralConfig, payload={"Info": {"Name": name}})
+        Config.ScriptConfig.add(SampleConfig, payload={"Info": {"Name": name}})
         for name in ("G1", "BAD", "G2")
     ]
     await Config.ScriptConfig.commit()
@@ -178,6 +180,8 @@ asyncio.run(run())
 import asyncio, json
 from app.config import config_manager
 from app.core import Config
+from tests.support.script_adapter import SampleConfig
+Config.ScriptConfig.register_initial_type(SampleConfig)
 
 # 专项配置回调由 main.py 绑定，这里只走配置启动链。
 g1, bad, g2, qid = json.loads((Config.work_path / "ids.json").read_text())
@@ -197,7 +201,7 @@ asyncio.run(run())
     ids = json.loads((tmp_path / "ids.json").read_text())
     config = tmp_path / "config"
     scripts = config_io.read_dict_file(config / "scripts.yaml")
-    # 类型照旧是已登记的 GeneralConfig，只是这一条的值读不进来。
+    # 类型照旧是已登记的 SampleConfig，只是这一条的值读不进来。
     scripts["data"][ids[1]]["Game"]["WaitTime"] = "oops"
     config_io.write_file(config / "scripts.yaml", scripts)
     files = ("scripts.yaml", "queues.yaml")
@@ -226,11 +230,12 @@ def test_unreadable_managed_summary_omits_config_values(tmp_path):
 import asyncio, json
 from app.config import config_manager
 from app.core import Config
-from app.models.config import GeneralConfig
+from tests.support.script_adapter import SampleConfig
+Config.ScriptConfig.register_initial_type(SampleConfig)
 
 async def run():
     await Config.check_data()
-    uid = Config.ScriptConfig.add(GeneralConfig, payload={"Info": {"Name": "BAD"}})
+    uid = Config.ScriptConfig.add(SampleConfig, payload={"Info": {"Name": "BAD"}})
     await Config.ScriptConfig.commit()
     await config_manager.flush()
     (Config.work_path / "ids.json").write_text(json.dumps([str(uid)]))
@@ -241,6 +246,8 @@ asyncio.run(run())
 import asyncio, json
 from app.config import config_manager
 from app.core import Config
+from tests.support.script_adapter import SampleConfig
+Config.ScriptConfig.register_initial_type(SampleConfig)
 
 (bad,) = json.loads((Config.work_path / "ids.json").read_text())
 SECRET = __SECRET__
