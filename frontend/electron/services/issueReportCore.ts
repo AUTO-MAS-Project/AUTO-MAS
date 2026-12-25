@@ -17,6 +17,13 @@ import { getLogger } from './logger'
 
 const logger = getLogger('问题包')
 
+export async function writeIssueReportZip(zip: AdmZip, zipPath: string): Promise<void> {
+  const parent = path.dirname(zipPath)
+  // Windows 即使指定 recursive，也不允许对已有盘根执行 mkdir。
+  if (!fs.existsSync(parent)) fs.mkdirSync(parent, { recursive: true })
+  await fs.promises.writeFile(zipPath, await zip.toBufferPromise())
+}
+
 const MAX_ENTRY_BYTES = 25 * 1024 * 1024
 const MAX_ARCHIVE_BYTES = 95 * 1024 * 1024
 /** 分卷导出时的单卷上限：略低于 25 MB，保证压缩包可直接上传 GitHub Issue。 */
@@ -1073,7 +1080,8 @@ function writeArchiveVolumes(files: string[], buffers: Buffer[]): void {
   try {
     for (const [index, buffer] of buffers.entries()) {
       const target = files[index]!
-      fs.mkdirSync(path.dirname(target), { recursive: true })
+      const parent = path.dirname(target)
+      if (!fs.existsSync(parent)) fs.mkdirSync(parent, { recursive: true })
       const temporary = `${target}.tmp`
       fs.writeFileSync(temporary, buffer)
       fs.renameSync(temporary, target)
@@ -1131,8 +1139,7 @@ export async function writeReportArchive(
       )[0]!
       writeArchiveVolumes([zipPath], [buffer])
     } else {
-      fs.mkdirSync(path.dirname(zipPath), { recursive: true })
-      await state.zip.writeZipPromise(zipPath, { overwrite: true })
+      await writeIssueReportZip(state.zip, zipPath)
     }
     return [zipPath]
   }
