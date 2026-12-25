@@ -128,6 +128,7 @@ import type { ShareAppearanceMineOut } from '../models/ShareAppearanceMineOut';
 import type { ShareAppearanceUploadIn } from '../models/ShareAppearanceUploadIn';
 import type { ShareAppearanceUploadOut } from '../models/ShareAppearanceUploadOut';
 import type { ShareAppearanceUploadsOut } from '../models/ShareAppearanceUploadsOut';
+import type { ShareAuthScopeIn } from '../models/ShareAuthScopeIn';
 import type { ShareAuthStatusOut } from '../models/ShareAuthStatusOut';
 import type { ShareTemplateListIn } from '../models/ShareTemplateListIn';
 import type { ShareTemplateListOut } from '../models/ShareTemplateListOut';
@@ -2790,46 +2791,78 @@ export class Service {
     }
     /**
      * 获取配置中心授权状态
+     * @param requestBody
      * @returns ShareAuthStatusOut Successful Response
      * @throws ApiError
      */
-    public static getShareAuthStatusApiShareAuthStatusPost(): CancelablePromise<ShareAuthStatusOut> {
+    public static getShareAuthStatusApiShareAuthStatusPost(
+        requestBody?: (ShareAuthScopeIn | null),
+    ): CancelablePromise<ShareAuthStatusOut> {
         return __request(OpenAPI, {
             method: 'POST',
             url: '/api/share/auth/status',
+            body: requestBody,
+            mediaType: 'application/json',
+            errors: {
+                422: `Validation Error`,
+            },
         });
     }
     /**
      * 发起配置中心浏览器授权
+     * @param requestBody
      * @returns ShareAuthStatusOut Successful Response
      * @throws ApiError
      */
-    public static startShareAuthApiShareAuthStartPost(): CancelablePromise<ShareAuthStatusOut> {
+    public static startShareAuthApiShareAuthStartPost(
+        requestBody?: (ShareAuthScopeIn | null),
+    ): CancelablePromise<ShareAuthStatusOut> {
         return __request(OpenAPI, {
             method: 'POST',
             url: '/api/share/auth/start',
+            body: requestBody,
+            mediaType: 'application/json',
+            errors: {
+                422: `Validation Error`,
+            },
         });
     }
     /**
      * 轮询配置中心授权结果
+     * @param requestBody
      * @returns ShareAuthStatusOut Successful Response
      * @throws ApiError
      */
-    public static pollShareAuthApiShareAuthPollPost(): CancelablePromise<ShareAuthStatusOut> {
+    public static pollShareAuthApiShareAuthPollPost(
+        requestBody?: (ShareAuthScopeIn | null),
+    ): CancelablePromise<ShareAuthStatusOut> {
         return __request(OpenAPI, {
             method: 'POST',
             url: '/api/share/auth/poll',
+            body: requestBody,
+            mediaType: 'application/json',
+            errors: {
+                422: `Validation Error`,
+            },
         });
     }
     /**
      * 取消等待中的配置中心授权
+     * @param requestBody
      * @returns ShareAuthStatusOut Successful Response
      * @throws ApiError
      */
-    public static cancelShareAuthApiShareAuthCancelPost(): CancelablePromise<ShareAuthStatusOut> {
+    public static cancelShareAuthApiShareAuthCancelPost(
+        requestBody?: (ShareAuthScopeIn | null),
+    ): CancelablePromise<ShareAuthStatusOut> {
         return __request(OpenAPI, {
             method: 'POST',
             url: '/api/share/auth/cancel',
+            body: requestBody,
+            mediaType: 'application/json',
+            errors: {
+                422: `Validation Error`,
+            },
         });
     }
     /**

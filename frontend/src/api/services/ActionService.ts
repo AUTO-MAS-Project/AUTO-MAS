@@ -21,6 +21,7 @@ import type { ShareAppearanceDescriptionIn } from '../models/ShareAppearanceDesc
 import type { ShareAppearanceDescriptionOut } from '../models/ShareAppearanceDescriptionOut';
 import type { ShareAppearanceUploadIn } from '../models/ShareAppearanceUploadIn';
 import type { ShareAppearanceUploadOut } from '../models/ShareAppearanceUploadOut';
+import type { ShareAuthScopeIn } from '../models/ShareAuthScopeIn';
 import type { ShareAuthStatusOut } from '../models/ShareAuthStatusOut';
 import type { TaskCreateIn } from '../models/TaskCreateIn';
 import type { TaskCreateOut } from '../models/TaskCreateOut';
@@ -304,24 +305,40 @@ export class ActionService {
     }
     /**
      * 发起配置中心浏览器授权
+     * @param requestBody
      * @returns ShareAuthStatusOut Successful Response
      * @throws ApiError
      */
-    public static startShareAuthApiShareAuthStartPost(): CancelablePromise<ShareAuthStatusOut> {
+    public static startShareAuthApiShareAuthStartPost(
+        requestBody?: (ShareAuthScopeIn | null),
+    ): CancelablePromise<ShareAuthStatusOut> {
         return __request(OpenAPI, {
             method: 'POST',
             url: '/api/share/auth/start',
+            body: requestBody,
+            mediaType: 'application/json',
+            errors: {
+                422: `Validation Error`,
+            },
         });
     }
     /**
      * 取消等待中的配置中心授权
+     * @param requestBody
      * @returns ShareAuthStatusOut Successful Response
      * @throws ApiError
      */
-    public static cancelShareAuthApiShareAuthCancelPost(): CancelablePromise<ShareAuthStatusOut> {
+    public static cancelShareAuthApiShareAuthCancelPost(
+        requestBody?: (ShareAuthScopeIn | null),
+    ): CancelablePromise<ShareAuthStatusOut> {
         return __request(OpenAPI, {
             method: 'POST',
             url: '/api/share/auth/cancel',
+            body: requestBody,
+            mediaType: 'application/json',
+            errors: {
+                422: `Validation Error`,
+            },
         });
     }
     /**

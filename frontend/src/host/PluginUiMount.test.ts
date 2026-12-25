@@ -1256,4 +1256,85 @@ describe('模板分享授权', () => {
       cancel.mockRestore()
     }
   })
+
+  it('切换托管会等旧授权启动后撤销，再允许新托管启动；卸载不依赖插件回调', async () => {
+    const { view, target, getPanel } = mountWheel({
+      initialMount: { pluginName: 'general_adapter', pageId: 'script' },
+    })
+    const starting = deferred<ShareAuthStatusOut>()
+    const cancelling = deferred<ShareAuthStatusOut>()
+    const waiting = { code: 200, authStatus: ShareAuthStatusOut.authStatus.PENDING }
+    const idle = { code: 200, authStatus: ShareAuthStatusOut.authStatus.IDLE }
+    const start = vi
+      .spyOn(Service, 'startShareAuthApiShareAuthStartPost')
+      .mockResolvedValue(waiting)
+      .mockReturnValueOnce(starting.promise)
+    const cancel = vi
+      .spyOn(Service, 'cancelShareAuthApiShareAuthCancelPost')
+      .mockResolvedValue(idle)
+      .mockReturnValueOnce(cancelling.promise)
+    let mounted = true
+    try {
+      target.value = { ...target.value, kind: 'script', scriptId: 'first' }
+      await vi.waitFor(() => expect(getPanel()?.shareAuthorization).toBeDefined())
+      const first = getPanel()!.shareAuthorization!
+      const oldRequest = first.startShareAuth()
+      await vi.waitFor(() => expect(start).toHaveBeenCalledTimes(1))
+      const owner = start.mock.calls[0][0]
+      expect(owner?.ownerId).toBeTruthy()
+      target.value = { ...target.value, scriptId: 'second' }
+      await vi.waitFor(() => expect(getPanel()?.target.scriptId).toBe('second'))
+      const nextRequest = getPanel()!.shareAuthorization!.startShareAuth()
+      starting.resolve(waiting)
+      expect(await oldRequest).toBeNull()
+      await vi.waitFor(() => expect(cancel).toHaveBeenCalledWith(owner))
+      expect(start).toHaveBeenCalledTimes(1)
+      cancelling.resolve(idle)
+      expect((await nextRequest)?.status).toBe('pending')
+      const second = start.mock.calls[1][0]
+      expect(second?.ownerId).not.toBe(owner?.ownerId)
+      expect(await first.cancelShareAuth()).toBeNull()
+      expect(cancel).toHaveBeenCalledTimes(1)
+      view.app.unmount()
+      mounted = false
+      await vi.waitFor(() => expect(cancel).toHaveBeenCalledTimes(2))
+      expect(cancel).toHaveBeenLastCalledWith(second)
+    } finally {
+      starting.resolve(idle)
+      cancelling.resolve(idle)
+      if (mounted) view.app.unmount()
+      start.mockRestore()
+      cancel.mockRestore()
+    }
+  })
+
+  it('授权已完成时离开页面不会再发撤销请求', async () => {
+    const { view, target, getPanel } = mountWheel({
+      initialMount: { pluginName: 'general_adapter', pageId: 'script' },
+    })
+    const start = vi
+      .spyOn(Service, 'startShareAuthApiShareAuthStartPost')
+      .mockResolvedValue({ code: 200, authStatus: ShareAuthStatusOut.authStatus.PENDING })
+    const poll = vi
+      .spyOn(Service, 'pollShareAuthApiShareAuthPollPost')
+      .mockResolvedValue({ code: 200, authStatus: ShareAuthStatusOut.authStatus.AUTHORIZED })
+    const cancel = vi
+      .spyOn(Service, 'cancelShareAuthApiShareAuthCancelPost')
+      .mockResolvedValue({ code: 200, authStatus: ShareAuthStatusOut.authStatus.IDLE })
+    try {
+      target.value = { ...target.value, kind: 'script', scriptId: 'first' }
+      await vi.waitFor(() => expect(getPanel()?.shareAuthorization).toBeDefined())
+      const auth = getPanel()!.shareAuthorization!
+      await auth.startShareAuth()
+      expect((await auth.pollShareAuth())?.status).toBe('authorized')
+      target.value = { ...target.value, scriptId: 'second' }
+      await vi.waitFor(() => expect(getPanel()?.target.scriptId).toBe('second'))
+      expect(cancel).not.toHaveBeenCalled()
+    } finally {
+      view.app.unmount()
+      start.mockRestore()
+      poll.mockRestore()
+      cancel.mockRestore()
+    }
+  })
 })

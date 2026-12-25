@@ -637,9 +637,10 @@ export function usePluginUiRuntime(
       !!target.scriptId
     const context: PluginPanelContext = {
       ...(canShare && {
-        shareAuthorization: useShareAuthorization(
-          () => writable() && !editor().busy && generation === currentGen
-        ),
+        shareAuthorization: useShareAuthorization({
+          canAccess: () => writable() && !editor().busy && generation === currentGen,
+          signal: requests.signal,
+        }),
       }),
       mount,
       target,

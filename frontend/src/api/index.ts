@@ -558,6 +558,7 @@ export { ShareAppearanceUploadIn } from './models/ShareAppearanceUploadIn';
 export type { ShareAppearanceUploadItem } from './models/ShareAppearanceUploadItem';
 export { ShareAppearanceUploadOut } from './models/ShareAppearanceUploadOut';
 export type { ShareAppearanceUploadsOut } from './models/ShareAppearanceUploadsOut';
+export type { ShareAuthScopeIn } from './models/ShareAuthScopeIn';
 export { ShareAuthStatusOut } from './models/ShareAuthStatusOut';
 export type { ShareTemplateItem } from './models/ShareTemplateItem';
 export type { ShareTemplateListIn } from './models/ShareTemplateListIn';
