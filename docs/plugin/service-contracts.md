@@ -10,7 +10,7 @@
 - `services.json`：服务名、方法、协议名、是否 `async`/`overload`、签名、源码行；
 - `py.typed`：PEP 561 标记。
 
-运行期永远不 import `api.pyi`；消费方只通过 `self.services.require(...)` 调用。生成器只读源码 AST，不导入候选插件，因此能在不可信源码的静态阶段使用。
+运行期不 import `api.pyi`；消费方只通过 `self.services.require(...)` 调用。生成器只读源码 AST，不导入候选插件，因此能在不可信源码的静态阶段使用。
 
 ## 生成与检查
 

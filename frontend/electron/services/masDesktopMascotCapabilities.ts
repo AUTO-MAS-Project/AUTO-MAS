@@ -6,7 +6,7 @@ import type {
   DesktopMascotMenuCapability,
   DesktopMascotTaskAction,
   DesktopMascotTaskMenu,
-} from '../../src/types/desktopMascot'
+} from '../../src/platform/types/desktopMascot'
 import { registerDesktopMascotHandlers } from '../ipc/mascotHandlers'
 import type {
   DesktopMascotCapabilities,

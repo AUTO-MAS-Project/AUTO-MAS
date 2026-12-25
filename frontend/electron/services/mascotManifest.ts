@@ -1,5 +1,5 @@
 import * as path from 'path'
-import type { MascotDefinition } from '../../src/types/mascotPack'
+import type { MascotDefinition } from '../../src/platform/types/mascotPack'
 import { normalizeMascotMenu } from './mascotMenuDefinition'
 import {
   AssetPackageError,

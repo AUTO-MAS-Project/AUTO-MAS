@@ -5,7 +5,7 @@ import type {
   AnalyticsEvent,
   AnalyticsEventName,
   AnalyticsEventProps,
-} from '../../src/types/analytics'
+} from '../../src/platform/telemetry/analyticsTypes'
 import { validateAnalyticsEvent } from './analyticsPolicy'
 
 const REQUEST_TIMEOUT_MS = 5_000

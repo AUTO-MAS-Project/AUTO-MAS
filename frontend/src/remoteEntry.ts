@@ -1,7 +1,7 @@
-import '@/utils/browserDevElectronAPI'
-import '@/styles/remoteWeb.css'
-import { applyHostMeta } from '@/utils/hostTime'
-import { installRemoteSessionGuard } from '@/utils/remoteSession'
+import '@/platform/runtime/browserDevElectronAPI'
+import '@/shared/styles/remoteWeb.css'
+import { applyHostMeta } from '@/platform/runtime/hostTime'
+import { installRemoteSessionGuard } from '@/platform/runtime/remoteSession'
 
 type IdleWindow = Window & {
   requestIdleCallback?: (callback: () => void, options?: { timeout: number }) => number
@@ -22,7 +22,7 @@ function whenIdle(): Promise<void> {
 // every lazily imported page in the background so switching pages later only waits
 // for its API calls instead of a chain of chunk downloads.
 async function prefetchRoutePages(): Promise<void> {
-  const { default: router } = await import('./router/index.ts')
+  const { default: router } = await import('./app/router/index.ts')
   await router.isReady()
   await whenIdle()
 

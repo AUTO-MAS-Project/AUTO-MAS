@@ -89,7 +89,7 @@ test('@queue persists account selections independently for repeated tasks', asyn
 
     await page.setViewportSize({ width: 710, height: 630 })
     await page.evaluate(async () => {
-      const themeModule = '/src/composables/useTheme.ts'
+      const themeModule = '/src/platform/appearance/useTheme.ts'
       const { useTheme } = await import(themeModule)
       await useTheme().setThemeMode('dark')
     })

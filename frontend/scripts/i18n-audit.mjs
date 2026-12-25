@@ -21,7 +21,7 @@ import { parse as parseToml } from 'smol-toml'
 
 const FRONTEND = dirname(dirname(fileURLToPath(import.meta.url)))
 const SRC_DIR = join(FRONTEND, 'src')
-const BOOTSTRAP_DIR = join(SRC_DIR, 'i18n', 'bootstrap')
+const BOOTSTRAP_DIR = join(SRC_DIR, 'platform', 'i18n', 'bootstrap')
 const RUNTIME_DIR = join(FRONTEND, '..', 'res', 'i18n')
 // 统一维护各语言的运行时文件名及插件兼容别名。
 const LOCALE_CATALOGS = {
@@ -162,7 +162,7 @@ const loadLocale = async locale => {
     bootstrap: {
       ...JSON.parse(readFileSync(join(BOOTSTRAP_DIR, locale + '.json'), 'utf8')),
       desktopSession,
-      // 与 src/i18n/index.ts 一致：本地多用户词表独立维护，繁中回退简中，德语和瑞典语回退英文。
+      // 与 src/platform/i18n/index.ts 一致：本地多用户词表独立维护，繁中回退简中，德语和瑞典语回退英文。
       localRdp: localRdpMessages[LOCALE_CATALOGS[locale].localRdp ?? locale],
     },
     core: {},

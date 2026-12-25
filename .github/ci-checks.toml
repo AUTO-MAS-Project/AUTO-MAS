@@ -112,6 +112,8 @@ globs = [
   "frontend/src/**/*.ts",
   "frontend/src/**/*.tsx",
   "frontend/src/**/*.vue",
+  "frontend/scripts/check-boundaries.mjs",
+  "docs/plugin/panel-sdk.d.ts",
   "frontend/vite.config.ts",
   "frontend/tsconfig.app.json",
   "frontend/package.json",
@@ -206,8 +208,10 @@ env = "python"
 tier = "full"
 # 宿主契约和插件包元数据是显式输入。其余路径默认执行，仅跳过下列文档和配置。
 # 工作流与清单的双向契约由 tests/scripts/test_pr_check.py 校验，工作流变更不得跳过。
-globs = ["frontend/src/host/**", "plugins/*/README.md"]
-exclude_globs = ["frontend/src/host/**/*.test.ts"]
+globs = ["frontend/src/plugin-host/**", "plugins/*/README.md"]
+exclude_globs = [
+  "frontend/src/plugin-host/**/*.test.ts",
+]
 fallback_exclude_globs = [
   "**/*.md",
   "frontend/**",

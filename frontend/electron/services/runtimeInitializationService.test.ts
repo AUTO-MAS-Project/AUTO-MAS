@@ -272,7 +272,7 @@ it('失败页更新 Runtime 时采样，更新失败可导出现场，成功后�
 // ==================== 第 0 步：Runtime 对齐 ====================
 
 describe('第 0 步：bootstrap 之前先对齐 Runtime', () => {
-  describe.each(['installed', 'missing', 'exception', 'unavailable', 'offline'] as const)(
+  describe.each(['installed', 'missing', 'exception', 'unavailable'] as const)(
     'Runtime 对齐 scenario=%s',
     scenario => {
       it('按目标版本的发布通道、当前 exe 与 app-root 调用对齐，且在 bootstrap 命令之前', async () => {

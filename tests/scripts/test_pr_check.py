@@ -319,8 +319,8 @@ def test_scope_boundaries() -> None:
         "run_vue_typecheck",
         "run_backend",
     }
-    assert enabled("frontend/src/host/foo.test.ts") == {"run_frontend"}
-    assert enabled("frontend/src/host/目录/foo.ts") == {
+    assert enabled("frontend/src/plugin-host/foo.test.ts") == {"run_frontend"}
+    assert enabled("frontend/src/plugin-host/目录/foo.ts") == {
         "run_frontend",
         "run_vue_typecheck",
         "run_backend",
@@ -341,7 +341,7 @@ def test_markdown_in_backend_directories() -> None:
     manifest = ci_checks.load_manifest()
     docs = ["plugins/auto_mas_core/notes.md", "app/README.md", "tests/AGENTS.md"]
     assert not any(ci_checks.workflow_scope(docs, manifest).values())
-    with_ui_test = docs + ["frontend/src/host/a.test.ts"]
+    with_ui_test = docs + ["frontend/src/plugin-host/a.test.ts"]
     assert not ci_checks.workflow_scope(with_ui_test, manifest)["run_backend"]
     assert ci_checks.workflow_scope(docs + ["app/a.py"], manifest)["run_backend"]
 
@@ -353,8 +353,8 @@ def test_manifest_controls_local_and_workflow_selection() -> None:
         "plugins/auto_mas_core/README.md": True,
         "plugins/auto_mas_core/docs/README.md": False,
         "tests/platform/README.md": False,
-        "frontend/src/host/foo.test.ts": False,
-        "frontend/src/host/README.md": True,
+        "frontend/src/plugin-host/foo.test.ts": False,
+        "frontend/src/plugin-host/README.md": True,
         "app/foo.py": True,
         "unclassified.txt": True,
     }

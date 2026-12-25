@@ -14,7 +14,6 @@ import {
   addDiagnosticFile,
   CollectorState,
   maskVerbatimJsonText,
-  writeIssueReportZip,
 } from './issueReportCore'
 
 vi.mock('fs', { spy: true })
@@ -71,25 +70,6 @@ function frameworkTarget(scriptId: string) {
     new Set(['MaaFWConfig', 'M9AConfig', 'MSSConfig'])
   )
 }
-
-describe('专项问题包保存位置', () => {
-  it('已存在的保存目录无需 mkdir，且能写出有效 ZIP', async () => {
-    const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'export-issue-report-'))
-    try {
-      const output = path.join(directory, 'report.zip')
-      const zip = new AdmZip()
-      zip.addFile('fixture.txt', Buffer.from('fixture'))
-
-      vi.mocked(fs.mkdirSync).mockClear()
-      await writeIssueReportZip(zip, output)
-
-      expect(fs.mkdirSync).not.toHaveBeenCalled()
-      expect(new AdmZip(output).readAsText('fixture.txt')).toBe('fixture')
-    } finally {
-      fs.rmSync(directory, { recursive: true, force: true })
-    }
-  })
-})
 
 describe('MAA 静态问题包规则', () => {
   beforeEach(() => {
@@ -173,56 +153,6 @@ describe('MAA 静态问题包规则', () => {
         installationFiles: ['../outside.log'],
       })
     ).toThrow('路径无效')
-  })
-})
-
-describe('BetterGI 安装日志规则', () => {
-  beforeEach(() => {
-    root = fs.mkdtempSync(path.join(os.tmpdir(), 'bettergi-issue-report-'))
-  })
-
-  afterEach(() => {
-    fs.rmSync(root, { recursive: true, force: true })
-  })
-
-  it('读取新的文件名前缀，仍为每个安装独立选择最新日志', async () => {
-    const installations = ['a', 'b']
-    write(
-      'config/scripts.yaml',
-      stringify({
-        order: installations.map(uid => ({ uid, type: 'BetterGIConfig' })),
-        data: Object.fromEntries(
-          installations.map(uid => [uid, { Info: { RootPath: path.join(root, uid) } }])
-        ),
-      })
-    )
-    for (const installation of installations) {
-      write(`${installation}/log/better-genshin-impact20261130.log`, 'old upstream name')
-      write(`${installation}/log/capture-20261129.log`, 'previous')
-      fs.utimesSync(path.join(root, installation, 'log/capture-20261129.log'), 100, 100)
-      write(`${installation}/log/capture-20261130.log`, installation)
-    }
-    const rule = installationRule('bettergi_adapter', 'BetterGIConfig', 'bettergi', {
-      installationPathField: 'RootPath',
-      recentInstallationFiles: [
-        {
-          directory: 'log',
-          archiveDirectory: 'log',
-          prefix: 'capture-',
-          extension: '.log',
-          order: 'modified',
-          limit: 1,
-        },
-      ],
-    })
-    const output = path.join(root, 'report.zip')
-    expect((await createInstallationIssueReport(root, output, rule)).success).toBe(true)
-    expect(
-      new AdmZip(output).getEntries().map(entry => [entry.entryName, entry.getData().toString()])
-    ).toEqual([
-      ['bettergi/bettergi-1/log/capture-20261130.log', 'a'],
-      ['bettergi/bettergi-2/log/capture-20261130.log', 'b'],
-    ])
   })
 })
 

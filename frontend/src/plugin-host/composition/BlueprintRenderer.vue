@@ -1,0 +1,78 @@
+<script setup lang="ts">
+import { computed, inject, provide } from 'vue'
+import type { PluginPanelContext } from '../contract'
+import { evaluateShowWhen, type BlueprintNode } from './blueprint'
+import { PANEL_CONTEXT_KEY, PANEL_REGISTRY_KEY, type PanelRegistry } from './registry'
+
+const props = defineProps<{
+  panel: PluginPanelContext
+  nodes: BlueprintNode[]
+  registry?: PanelRegistry
+}>()
+
+const inheritedRegistry = inject(PANEL_REGISTRY_KEY, null)
+const activeRegistry = computed(() => props.registry ?? inheritedRegistry)
+
+provide(PANEL_CONTEXT_KEY, props.panel)
+if (props.registry) provide(PANEL_REGISTRY_KEY, props.registry)
+
+const visibleNodes = computed(() =>
+  props.nodes.flatMap((node, index) => {
+    if (!evaluateShowWhen(node.showWhen, props.panel.values.value as Record<string, Record<string, unknown>>)) {
+      return []
+    }
+    const entry = activeRegistry.value?.resolve(node.use)
+    return [
+      {
+        key: node.key ?? `${node.use}:${index}`,
+        node,
+        entry,
+      },
+    ]
+  })
+)
+</script>
+
+<template>
+  <div class="mas-blueprint-root">
+    <template v-for="item in visibleNodes" :key="item.key">
+      <div
+        class="mas-blueprint-node"
+        :style="item.node.span ? { '--config-field-span': item.node.span } : undefined"
+      >
+        <component
+          :is="item.entry.component"
+          v-if="item.entry?.kind === 'block'"
+          v-bind="item.node.props"
+          :panel="panel"
+        />
+        <component
+          :is="item.entry.component"
+          v-else-if="item.entry?.kind === 'control'"
+          v-bind="item.node.props"
+          :panel="panel"
+          :group="item.node.group"
+          :field="item.node.field"
+        />
+        <a-alert
+          v-else
+          type="warning"
+          show-icon
+          :message="`未找到组件：${item.node.use}`"
+        />
+      </div>
+    </template>
+  </div>
+</template>
+
+<style scoped>
+.mas-blueprint-root {
+  display: flex;
+  flex-direction: column;
+  gap: 24px;
+  min-width: 0;
+}
+.mas-blueprint-node {
+  min-width: 0;
+}
+</style>

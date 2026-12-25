@@ -27,7 +27,7 @@
     "lint:md:fix": "markdownlint-cli2 --fix \"**/*.md\"",
     "format": "vp fmt . --write",
     "format:check": "vp fmt . --check",
-    "typecheck": "vue-tsc -p tsconfig.app.json --noEmit",
+    "typecheck": "node scripts/check-boundaries.mjs && vue-tsc -p tsconfig.app.json --noEmit",
     "openapi": "node scripts/generate-openapi.mjs && node scripts/postprocess-openapi.mjs",
     "test": "vp test run",
     "e2e": "node e2e/run.mjs",
@@ -87,7 +87,7 @@
     ],
     "extraResources": [
       {
-        "from": "src/assets",
+        "from": "src/shared/assets",
         "to": "assets",
         "filter": [
           "**/*"

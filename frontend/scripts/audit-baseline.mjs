@@ -96,7 +96,7 @@ for (const file of new Set(files)) {
     continue
   const group = file.startsWith('frontend/src/api/')
     ? 'generatedApi'
-    : file.startsWith('frontend/src/i18n/')
+    : file.startsWith('frontend/src/platform/i18n/')
       ? 'i18n'
       : file.startsWith('frontend/electron/')
         ? 'electron'

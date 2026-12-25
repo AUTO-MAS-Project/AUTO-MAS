@@ -1,6 +1,6 @@
 import { contextBridge, ipcRenderer } from 'electron'
 
-import type { DesktopMascotMenuAPI, DesktopMascotMenuData } from '../src/types/desktopMascot'
+import type { DesktopMascotMenuAPI, DesktopMascotMenuData } from '../src/platform/types/desktopMascot'
 
 // 环境在页面执行前可用；沙箱 preload 只读取主进程传入的启动参数。
 contextBridge.exposeInMainWorld(

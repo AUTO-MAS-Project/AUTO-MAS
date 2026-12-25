@@ -1,4 +1,4 @@
-import type { ResourcePackageFailureCode } from '../../src/types/mascotPack'
+import type { ResourcePackageFailureCode } from '../../src/platform/types/mascotPack'
 import * as fs from 'fs'
 import * as path from 'path'
 import * as os from 'os'

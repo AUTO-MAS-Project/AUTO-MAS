@@ -37,7 +37,7 @@ test.describe('@scheduler runtime ownership', () => {
       const dispatch = (type: string, data: unknown, id = taskId) =>
         page.evaluate(
           async ({ type, data, id }) => {
-            const module = '/src/services/websocket/subscriptions.ts'
+            const module = '/src/platform/websocket/subscriptions.ts'
             const { dispatchMessage } = await import(module)
             dispatchMessage({ id, type, data })
           },
@@ -174,7 +174,7 @@ test.describe('@scheduler runtime ownership', () => {
         await expect(logPanel).toContainText('RECOVERED_GAP')
         await app.evidence(`scheduler-runtime-${order}`)
         await page.evaluate(async () => {
-          const module = '/src/composables/useTheme.ts'
+          const module = '/src/platform/appearance/useTheme.ts'
           await (await import(module)).useTheme().setThemeMode('dark')
           await Promise.allSettled(
             document

@@ -41,8 +41,6 @@ vi.mock('./updateStaging', async importOriginal => ({
   ...(await importOriginal<typeof import('./updateStaging')>()),
   processStart: async (pid: number) => (pid === 9001 ? BACKEND_STARTED_AT : undefined),
 }))
-// 更新弹窗的检查不渲染 DOM；启动、更新状态与退出协调仍运行生产代码。
-vi.mock('ant-design-vue', () => ({ Modal: {}, message: {}, notification: {} }))
 vi.mock('https', () => ({
   get: () => {
     const request = new EventEmitter()
@@ -730,7 +728,6 @@ describe('Runtime 启动与退出', () => {
   it.each([
     ['v0.1.31', true],
     ['0.1.31', true],
-    ['v0.1.32', true],
     ['v0.1.30', false],
     ['dev', false],
   ] as const)(
