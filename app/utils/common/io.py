@@ -26,6 +26,7 @@ import json
 import os
 import shutil
 import stat
+import sys
 import tempfile
 import threading
 import tomllib
@@ -365,20 +366,25 @@ def clear_native_config_snapshot(snapshot_path: Path) -> None:
 
 
 def _file_digest(path: Path) -> str:
-    with path.open("rb") as stream:
+    with open(native_path(path, force=True), "rb") as stream:
         return "file:" + hashlib.file_digest(stream, "sha256").hexdigest()
 
 
 def copy_native_file(source: Path, target: Path, *, expected: str | None = None) -> str:
-    """分块复制并验证实际写入的内容，成功后才替换旧文件。"""
+    """在写锁内分块复制并计算源内容摘要，校验通过后才原子替换。"""
+    source = Path(native_path(source, force=True))
+    target = Path(native_path(target, force=True))
     target.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(dir=target.parent) as directory:
+    with _WRITE_LOCK, tempfile.TemporaryDirectory(dir=target.parent) as directory:
         staging = Path(directory) / "config.tmp"
+        hasher = hashlib.sha256()
         with source.open("rb") as stream, staging.open("wb") as output:
-            shutil.copyfileobj(stream, output)
+            while chunk := stream.read(shutil.COPY_BUFSIZE):
+                output.write(chunk)
+                hasher.update(chunk)
             output.flush()
             os.fsync(output.fileno())
-        digest = _file_digest(staging)
+        digest = "file:" + hasher.hexdigest()
         if expected is not None and digest != expected:
             raise ValueError("原生配置文件快照摘要不匹配，已保留快照")
         _replace_file(staging, target)
@@ -389,8 +395,9 @@ def commit_native_file_snapshot(
     snapshot_path: Path, source: Path, *, script_id: str
 ) -> None:
     """单文件也提交归属和内容摘要。重拍前不清理上次完整副本。"""
+    snapshot_path = Path(native_path(snapshot_path, force=True))
     snapshot_path.mkdir(parents=True, exist_ok=True)
-    exists = source.exists()
+    exists = os.path.exists(native_path(source, force=True))
     baseline = "file:absent"
     if exists:
         baseline = copy_native_file(source, snapshot_path / "config.temp")
@@ -405,7 +412,7 @@ def restore_native_file(
     snapshot_path: Path, live_path: Path, state: NativeConfigSnapshot
 ) -> None:
     if not state.original_exists:
-        live_path.unlink(missing_ok=True)
+        Path(native_path(live_path, force=True)).unlink(missing_ok=True)
         return
     copy_native_file(snapshot_path / "config.temp", live_path, expected=state.baseline)
 
@@ -713,6 +720,14 @@ def _replace_file(source: Path, target: Path) -> None:
             # 原调用方负责异常上报，诊断用 INFO 避免额外生成一条 Sentry Issue。
             logger.info(diagnostic)
             raise
+        # Linux 需另行同步目录项。普通文件对象不能打开目录，使用目录描述符。
+        if sys.platform == "linux":
+            with suppress(OSError):
+                directory = os.open(target.parent, os.O_RDONLY | os.O_DIRECTORY)
+                try:
+                    os.fsync(directory)
+                finally:
+                    os.close(directory)
         if attempt:
             logger.info(
                 f"文件替换重试后成功: file={target.name}, attempts={attempt + 1}, "
@@ -741,11 +756,6 @@ def atomic_write(path: Path, data: bytes) -> None:
                 os.fsync(fh.fileno())
             # 原子替换
             _replace_file(tmp_path, path)
-            # 目录项落盘, 仅在 Linux 下有效
-            with suppress(OSError):
-                with path.parent.open("rb") as dfh:
-                    dfh.flush()
-                    os.fsync(dfh.fileno())
         except BaseException as error:
             # 清理失败不能覆盖最初的保存错误，保留两处信息供后续定位。
             try:

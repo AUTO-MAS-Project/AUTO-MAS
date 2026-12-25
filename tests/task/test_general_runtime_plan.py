@@ -26,9 +26,10 @@ async def plan(scheduler, isolated_app_paths, monkeypatch):
     monkeypatch.setattr(isolated_app_paths, "PlanConfig", plans)
     pid, plan = await isolated_app_paths.add_plan("UniversalPlan", script_id=str(sid))
     first = next(iter(scripts[sid].users.values()))
-    first.Info.PlanMode = pid
-    first.Info.Base = "native"
-    await first.commit()
+    await isolated_app_paths.update_user(
+        str(sid), str(first.uid), {"Info": {"PlanMode": str(pid), "Base": "native"}}
+    )
+    assert first.Info.PlanMode == pid and first.Info.Base == "native"
     history = HistoryStore()
     await history.initialize(video_limit_bytes=0)
     monkeypatch.setattr("app.task.general.AutoProxy.History", history)
@@ -398,7 +399,9 @@ async def test_general_child_session_data_paths(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("mode", [TaskMode.AUTO_PROXY, TaskMode.SCRIPT_CONFIG])
-@pytest.mark.parametrize("failure", ["error", "cancel", "restore_failed"])
+@pytest.mark.parametrize(
+    "failure", ["error", "cancel", "restore_failed", "cancel_restore_failed"]
+)
 async def test_interrupted_native_account_keeps_original_config(
     scheduler, isolated_app_paths, tmp_path_factory, monkeypatch, mode, failure
 ):
@@ -425,9 +428,12 @@ async def test_interrupted_native_account_keeps_original_config(
     assert snapshot.read_text() == "original"
     worker = expander.build_worker(user, account, device=None)
 
+    cancelled = failure in ("cancel", "cancel_restore_failed")
+    restore_failed = failure in ("restore_failed", "cancel_restore_failed")
+
     async def interrupt():
         native.write_text("partial")
-        if failure == "cancel":
+        if cancelled:
             raise asyncio.CancelledError
         raise RuntimeError("interrupted")
 
@@ -437,27 +443,29 @@ async def test_interrupted_native_account_keeps_original_config(
         interrupt,
     )
     monkeypatch.setattr("app.task.general.manager.Notify", AsyncMock())
-    if failure == "restore_failed":
-        with monkeypatch.context() as busy:
+    with monkeypatch.context() as busy:
+        if restore_failed:
             busy.setattr(
                 "app.task.general.manager._utils_io.restore_native_file",
                 Mock(side_effect=OSError("busy")),
             )
+        if cancelled:
+            with pytest.raises(asyncio.CancelledError):
+                await expander.spawn(worker)
+        elif restore_failed:
             with pytest.raises(RuntimeError, match="interrupted") as caught:
                 await expander.spawn(worker)
-        assert isinstance(caught.value.__cause__, OSError)
-        await expander.on_crash(caught.value)
-        assert "interrupted" in row.log and "快照已保留" in row.log
-    elif failure == "cancel":
-        with pytest.raises(asyncio.CancelledError):
+            assert isinstance(caught.value.__cause__, OSError)
+            await expander.on_crash(caught.value)
+            assert "interrupted" in row.log
+        else:
             await expander.spawn(worker)
-    else:
-        await expander.spawn(worker)
     assert snapshot.read_text() == "original"
-    if failure != "cancel":
+    if not cancelled:
         assert str(worker.error) == "interrupted"
     await expander.finish()
-    if failure == "restore_failed":
+    if restore_failed:
+        assert row.log.count("快照已保留") == 1
         assert expander.restore_pending and snapshot.read_text() == "original"
         retry = GeneralExpander(row, script)
         await retry.prepare()
@@ -473,7 +481,7 @@ async def test_interrupted_native_account_keeps_original_config(
 async def test_general_account_uses_subscribed_emulator(
     scheduler, tmp_path, parent, monkeypatch
 ):
-    from app.core import Config
+    from app.core import Config, GameManager
     from app.models.config.game import GameDeviceEntry, GameEntry
     from app.plugin.base.emulator import EmulatorControl
     from app.plugin.base.game import DeviceHandle
@@ -515,13 +523,27 @@ async def test_general_account_uses_subscribed_emulator(
         ).prepare()
     control = Mock(spec=EmulatorControl)
     control.config = games[target]
+    control.resolve_device = Mock(return_value=Mock(emulator_type="test"))
+    control.device_info = AsyncMock(return_value=Mock(status="stopped"))
     device = DeviceHandle(control=control, ticket=Mock(), device_uid=uid)
-    worker = AutoProxy.AutoProxyTask(
-        GeneralExpander(row, script), user, account, device=device
+
+    monkeypatch.setattr(
+        GameManager, "subscribe", AsyncMock(return_value=(control, device.ticket))
     )
-    await worker.prepare()
-    assert worker.game_manager.control is control
-    assert worker.game_manager.device_uid == str(device.device_uid)
+    monkeypatch.setattr(GameManager, "unsubscribe", AsyncMock())
+    control.subscribe_device.return_value = device
+
+    async def run_device(worker):
+        await worker.game_manager.open(worker.game_manager.device_uid)
+        await worker.game_manager.close(worker.game_manager.device_uid)
+
+    monkeypatch.setattr(AutoProxy.AutoProxyTask, "main_logic", run_device)
+    await GeneralExpander(row, script).dispatch_users((user,))
+    assert GameManager.subscribe.await_args.args[0] == target
+    assert control.subscribe_device.await_args.args[1] == uid
+    control.open.assert_awaited_once_with(uid, None, ticket=device.ticket)
+    control.close.assert_awaited_once_with(uid, ticket=device.ticket)
+    GameManager.unsubscribe.assert_awaited_once_with(device.ticket)
 
 
 @pytest.mark.asyncio

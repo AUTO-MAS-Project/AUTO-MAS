@@ -156,3 +156,22 @@ def test_legacy_fingerprint_snapshot_is_preserved_aside(tmp_path: Path) -> None:
 
 if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__, "-q"]))
+
+
+def test_native_file_long_path_and_digest_mismatch(tmp_path: Path) -> None:
+    import hashlib
+
+    from app.utils.common.update_files import native_path
+
+    folder = tmp_path.joinpath(*(["nested-directory"] * 16))
+    source = folder / "original.ini"
+    target = folder / "saved.ini"
+    payload = bytes(range(256)) * 8193
+    Path(native_path(folder, force=True)).mkdir(parents=True)
+    Path(native_path(source, force=True)).write_bytes(payload)
+    digest = _utils_io.copy_native_file(source, target)
+    assert digest == "file:" + hashlib.sha256(payload).hexdigest()
+    Path(native_path(source, force=True)).write_bytes(b"changed")
+    with pytest.raises(ValueError, match="摘要不匹配"):
+        _utils_io.copy_native_file(source, target, expected=digest)
+    assert Path(native_path(target, force=True)).read_bytes() == payload

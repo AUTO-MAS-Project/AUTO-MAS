@@ -159,19 +159,25 @@ def _should_inherit_parent_game(
     return ref_spec is not None and "@parent" in ref_spec.allow_values
 
 
-async def _update_config_entry(entry: ConfigEntry, data: dict[str, Any]) -> None:
+async def _update_config_entry(
+    entry: ConfigEntry, data: dict[str, Any] | ConfigEntry
+) -> None:
     """按目标类型解析更新输入，任一字段热校验失败时撤回整次编辑。"""
+
+    def validated():
+        return data if isinstance(data, ConfigEntry) else entry.validate_update(data)
+
     if (
         isinstance(entry, UserEntry)
         and type(entry).update is not UserEntry.update
         and not config_manager.in_transaction
     ):
         # 覆写账号更新的专项自行包裹提交，文件读取等异步准备可在事务外执行。
-        await entry.update(entry.validate_update(data))
+        await entry.update(validated())
         return
     # 调用方可能捕获校验错误后继续提交其余工作，编辑失败必须独立回滚。
     async with config_manager.transaction(new_boundary=True):
-        await entry.update(entry.validate_update(data))
+        await entry.update(validated())
 
 
 class QueueNotFoundError(LookupError):
@@ -916,17 +922,19 @@ class AppConfig:
                 if check_plan:
                     from app.core.config.universal_plan import plan_directory
 
-                    plan_id = user_config.validate_update(data).Info.PlanMode
+                    validated = user_config.validate_update(data)
                     plan_directory(
                         data_path=self.data_path,
                         plan=cast(
                             UniversalPlanConfig,
-                            self.PlanConfig[plan_id],
+                            self.PlanConfig[validated.Info.PlanMode],
                         ),
                         script_id=script_id,
                         user_id=user_id,
                     )
-                await _update_config_entry(user_config, data)
+                    await _update_config_entry(user_config, validated)
+                else:
+                    await _update_config_entry(user_config, data)
         return True
 
     def script_supports_mod_avd(self, script: ConfigEntry) -> bool:

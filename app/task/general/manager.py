@@ -258,6 +258,8 @@ class GeneralExpander(UserExpander[GeneralConfig]):
                 self._settle_native_config(child)
             except Exception:
                 logger.exception("中断后处理原生配置失败，保留快照")
+                # 取消不经过 on_crash，仍须提示用户存在待恢复的快照。
+                await self._report_pending_restore()
             raise
         try:
             self._settle_native_config(child)
@@ -270,6 +272,9 @@ class GeneralExpander(UserExpander[GeneralConfig]):
 
     async def on_crash(self, exc: BaseException) -> None:
         await super().on_crash(exc)
+        await self._report_pending_restore()
+
+    async def _report_pending_restore(self) -> None:
         if self.restore_pending:
             with suppress(Exception):
                 await self.script_info.append_log("\n原生配置恢复失败，快照已保留")
