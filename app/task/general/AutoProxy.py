@@ -143,6 +143,8 @@ class AutoProxyTask(ScriptAutoProxyBase[GeneralConfig, GeneralUserConfig]):
         self.game_manager = game_manager
         # 收尾可能早于 prepare：URL 收尾目标按进程名确认，这里先给空值。
         self.game_process_name = ""
+        # 已经确认并关闭过游戏后，最终收尾不再重新认领同名进程，避免误关用户重开的实例。
+        self._game_closed = False
         self.cur_user_item = self.script_info.user_list[self.script_info.current_index]
         self.cur_user_uid = uuid.UUID(self.cur_user_item.user_id)
         self.cur_user_config = self.user_config[self.cur_user_uid]
@@ -546,7 +548,9 @@ class AutoProxyTask(ScriptAutoProxyBase[GeneralConfig, GeneralUserConfig]):
                     "检测到通用脚本进程完成代理任务\n正在等待相关程序结束"
                 )
 
-                await self.kill_managed_process()
+                await self.kill_managed_process(
+                    close_game=self.script_config.Game.Enabled
+                )
 
                 await asyncio.sleep(10)
 
@@ -691,8 +695,15 @@ class AutoProxyTask(ScriptAutoProxyBase[GeneralConfig, GeneralUserConfig]):
                     if (
                         self.script_config.Game.Type == "URL"
                         and self.game_manager.target_process is None
+                        and not self._game_closed
                     ):
                         await self._adopt_running_url_target()
+                    if (
+                        self.script_config.Game.Type == "URL"
+                        and self.game_manager.target_process is not None
+                    ):
+                        # 已经确认并关闭过游戏，最终收尾不再重新认领同名进程。
+                        self._game_closed = True
                     await self.game_manager.kill()
                     if (
                         self.script_config.Game.Type == "Client"
