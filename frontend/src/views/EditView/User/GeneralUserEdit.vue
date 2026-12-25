@@ -202,6 +202,7 @@ const showGeneralConfigMask = ref(false)
 const generalSessionViewOnly = ref(false) // 当前会话是否为查看（只读）会话
 const configTimedOut = ref(false) // 新增：标记是否已超时
 let generalConfigTimeout: number | null = null
+let generalConfigDisposed = false
 
 // 通用脚本默认用户数据。
 // 字段与默认值以 app/models/config/script.py 的 GeneralUserConfig 为准，后端改字段时需同步这里。
@@ -437,7 +438,7 @@ const loadUserData = async () => {
 }
 
 const handleGeneralConfig = async (viewOnly = false, target = 'mas') => {
-  if (configLocked.value) return
+  if (configLocked.value || generalConfigDisposed) return
   try {
     generalConfigLoading.value = true
     generalSessionViewOnly.value = viewOnly
@@ -468,6 +469,20 @@ const handleGeneralConfig = async (viewOnly = false, target = 'mas') => {
       viewOnly,
       target === 'mas' ? 'user' : target === 'native' ? 'script' : 'unknown'
     )
+
+    // 请求可能在页面卸载后才受理：只关闭迟到的会话，不再认领或创建订阅、计时器。
+    if (generalConfigDisposed) {
+      if (response?.code === 200 && response.taskId) {
+        try {
+          const stopped = await stopNativeConfig(response.taskId)
+          if (stopped.code !== 200)
+            throw new Error(stopped.message || t('core.plan.universal.stopFailed'))
+        } catch (e) {
+          logger.error(e instanceof Error ? e.message : String(e))
+        }
+      }
+      return
+    }
 
     logger.debug(`通用配置 start 接口返回: ${response}`)
     if (response && response.taskId) {
@@ -553,6 +568,7 @@ const handleGeneralConfig = async (viewOnly = false, target = 'mas') => {
   } catch (error) {
     const errorMsg = error instanceof Error ? error.message : String(error)
     logger.error(`启动通用配置失败: ${errorMsg}`)
+    if (generalConfigDisposed) return
     message.error(t('core.edit.couldNotStartGeneral'))
     showGeneralConfigMask.value = false
   } finally {
@@ -725,6 +741,7 @@ onMounted(async () => {
 })
 
 onUnmounted(() => {
+  generalConfigDisposed = true
   // 退出编辑页：先停会话（避免会话仍在下发/回写时归档到半程状态）再归档
   // 该用户 ConfigFile 副本终态——顺序化与后端任务收尾闭环
   void (async () => {

@@ -129,3 +129,44 @@ it.each([false, true])('实际通用账号编辑卸载（停止失败=%s）释�
   expect(mocks.stop).toHaveBeenCalledWith('general-config')
   expect(configEditorTaskIds.has('general-config')).toBe(false)
 })
+
+it.each([false, true])(
+  'unmount before the General config start response leaves late sessions unclaimed (stop fails: %s)',
+  async fail => {
+    const taskId = `general-late-${fail}`
+    let resolveStart!: (value: unknown) => void
+    mocks.start.mockImplementationOnce(
+      () =>
+        new Promise(resolve => {
+          resolveStart = resolve
+        })
+    )
+    mocks.stop.mockReset()
+    if (fail) mocks.stop.mockRejectedValueOnce(new Error('fixture stop failure'))
+    else mocks.stop.mockResolvedValueOnce({ code: 200 })
+    const view = testView(GeneralUserEdit)
+    view.mount()
+    await vi.advanceTimersByTimeAsync(0)
+    await fire(view.find('button', 'open-config')!, 'onClick')
+    expect(mocks.start).toHaveBeenCalledWith('user', false, 'user')
+    view.app.unmount()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(mocks.stop).not.toHaveBeenCalled()
+    const timersBeforeResponse = vi.getTimerCount()
+    resolveStart({ code: 200, taskId })
+    await vi.advanceTimersByTimeAsync(0)
+    expect({
+      stop: mocks.stop.mock.calls,
+      claimed: configEditorTaskIds.has(taskId),
+      subscriptions: mocks.subscribe.mock.calls.length,
+      extraTimers: vi.getTimerCount() - timersBeforeResponse,
+      startedNotice: mocks.message.success.mock.calls.length,
+    }).toEqual({
+      stop: [[taskId]],
+      claimed: false,
+      subscriptions: 0,
+      extraTimers: 0,
+      startedNotice: 0,
+    })
+  }
+)
