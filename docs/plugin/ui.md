@@ -154,7 +154,7 @@ Checkpoint 编辑页的 `draft` 同步更新宿主草稿，不等待持久化队
 
 | 目录 | 职责 | 依赖方向 |
 | --- | --- | --- |
-| `src/host/` | 原生插件挂载底座：`hostRuntime.ts`（DOM 脚本/样式加载器）、`installHostRuntime.ts`（注入 `__AUTO_MAS_HOST__`）、`usePluginUiRuntime.ts`（`PluginPanelContext`）、`PluginUiMount.vue` | 仅依赖 `components/ui/`、`components/blocks/` 与 `services/`，不依赖 `views/` |
+| `src/host/` | 原生插件挂载底座：`hostRuntime.ts`（DOM 脚本/样式加载器）、`installHostRuntime.ts`（注入 `__AUTO_MAS_HOST__`）、`usePluginUiRuntime.ts`（`PluginPanelContext`）、`PluginUiMount.vue` | 仅依赖 `host/`、`shared/` 与 `api/`，不依赖 `modules/` 或 `app/` |
 | `src/shared/ui/` | 宿主与插件共享视觉与表单原语（`@auto-mas/ui`） | 纯展示/受控控件，禁止反向 import `modules/` 或 `app/` |
 | `src/host/blocks/` | 宿主标准业务块（`@auto-mas/blocks`），每个组件只接收 `:panel="panel"` | 仅依赖 `shared/ui/`、`host/declarative/` 与 `host/`，内部实现放在 `internal/`，不进入公共导出表 |
 | `src/app/layout/` | 标题栏、总布局、关闭与更新弹层等窗口壳 | 仅供宿主使用 |
@@ -162,7 +162,7 @@ Checkpoint 编辑页的 `draft` 同步更新宿主草稿，不等待持久化队
 | `src/modules/scripts/configEditor/` | 通用配置编辑器外壳与状态编排（托管 / 账号 / 计划 / 独立子页） | 组合 `host/`、`shared/ui/`、`host/declarative/` |
 | `src/modules/plugin-center/` | 插件中心管理页（`installed/`、`market/`、`updates/`、`settings/`、`components/`） | 独立业务视图 |
 
-> **单向依赖红线**：分层遵循 `views/` → `components/blocks/` → `components/ui/`。`yarn lint` 检查 UI、业务块、声明式渲染器与插件运行时对 `views/` 和窗口壳的反向导入。主仓库前端禁止硬编码专项插件逻辑。
+> **单向依赖红线**：分层遵循 `app/` → `modules/` → `host/` → `shared/`（详情见 `frontend/ARCHITECTURE.md`）。`yarn typecheck` 会执行 `frontend/scripts/check-boundaries.mjs` 检查依赖方向、私有路径、模块循环和未知顶层目录。主仓库前端禁止硬编码专项插件逻辑。
 
 ### 2.2 插件仓库前端标准模板（以 `AUTO-MAS-MAA-Adapter` 为黄金样板）
 

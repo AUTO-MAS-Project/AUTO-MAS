@@ -9,7 +9,7 @@ description: "Use for changes to host Vue or Electron UI, startup preflight, upd
 
 - 插件前端唯一规范是 [插件前端架构](../../../docs/plugin/frontend-architecture.md)。与 `docs/plugin/ui.md` 或本技能冲突时以架构文为准。
 - 主仓库插件相关前端按架构文 §5.5 分层：`frontend/src/host/`（挂载、`panel`、`usePanel`、`blocks/`、`declarative/` 及共享服务）、`frontend/src/shared/ui/`（`@auto-mas/ui`，不认 `panel`）、`frontend/src/app/`（只属于宿主壳与组合根）、`frontend/src/modules/scripts/configEditor/` 与 `frontend/src/modules/plugin-center/`（完整目录分层见 [frontend/ARCHITECTURE.md](../../../frontend/ARCHITECTURE.md)）。
-- 依赖方向保持单向：`views/` → `components/blocks/` → `components/ui/`；禁止在 `components/`、`host/` 中新增反向导入 `views/` 的代码，禁止在主仓库前端写入专项插件静态页面或专项特判。
+- 依赖方向保持单向：`app/` → `modules/` → `host/` → `shared/`（由 `yarn typecheck` 运行 `frontend/scripts/check-boundaries.mjs` 检查）；禁止在 `shared/`、`host/` 中新增反向导入 `modules/` 或 `app/` 的代码，禁止在主仓库前端写入专项插件静态页面或专项特判。
 - 给 `@auto-mas/ui`、`@auto-mas/blocks` 或 `PluginPanelContext` 新增导出/能力时，必须同步更新 `frontend/src/host/installHostRuntime.ts` 与标准类型真源 `docs/plugin/panel-sdk.d.ts`。不要借机改 `saveConfig` 签名。宿主已注入 `host` 键，供 `@auto-mas/host` 导出 `usePanel`。不要把 `@auto-mas/host` 仅仅理解成 ui+blocks 的总称。
 - `createCustomControl` 是可选接口，不与 ui/blocks 并列成第三层，不是地基。
 - 动态配置仅为宿主配置基类已声明的字段提供语义兜底。专项扩展字段的控件、约束、显隐与可编辑性读取后端 UI 声明，文案、选项译文、单位和零值说明读取插件 i18n；不要按字段名补业务语义。既定账号布局槽位和前后置脚本分组只负责位置，不补造控件类型或禁用规则。

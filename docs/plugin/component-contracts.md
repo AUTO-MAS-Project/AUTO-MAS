@@ -50,7 +50,7 @@
 | **`AppModal`** | `open`(v-model) `size` `layer` `footer` | 事件 `ok`、`cancel`，可调用 `requestClose()` |
 | **`ConfigEditShell`** | — | 配置编辑外壳（74 行） |
 | `PipelineRow` / `StateView` / `StatusChip` / `NoData` / `PageHeader` / `PageSurface` / `SettingRow` | 见源码 | 展示型，无写入通道 |
-| **`MirrorCdkStatusHint`** | 见源码 | 展示型，已归位至 `components/ui/` 并由 `ui/index.ts` 导出 |
+| **`MirrorCdkStatusHint`** | 见源码 | 展示型，已归位至 `shared/ui/` 并由 `ui/index.ts` 导出 |
 
 ---
 

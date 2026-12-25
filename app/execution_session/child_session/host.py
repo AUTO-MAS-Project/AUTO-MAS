@@ -49,6 +49,7 @@ from app.execution_session.child_session.session_identity import (
     identity,
     logoff_ready_session,
 )
+from app.execution_session.child_session.startup_guard import StartupAppsLogonGuard
 from app.execution_session.child_session.system_diagnostics import SystemDiagnostics
 from app.execution_session.child_session.target import DesktopProcessTarget
 from app.execution_session.child_session.viewer import (
@@ -596,15 +597,16 @@ class Host:
         )
         self.rdp_logon = (datetime.now(UTC), account, sid)
         if approved is None:
-            from .startup_guard import StartupAppsLogonGuard
-
-            self.startup_guard = StartupAppsLogonGuard(IS_ELEVATED, self.log)
+            self.startup_guard = StartupAppsLogonGuard(self.log)
             self.startup_guard.begin()
         self.log("viewer_open")
         try:
             self.viewer.open(credential)
-        except comtypes.COMError as exc:
-            if choice.mode == "credssp":
+        except BaseException as exc:
+            if self.startup_guard is not None:
+                self.startup_guard.restore_pending()
+                self.startup_guard = None
+            if isinstance(exc, comtypes.COMError) and choice.mode == "credssp":
                 raise credentials.CredentialError(
                     "credssp_login_failed", native_code=exc.hresult
                 ) from None

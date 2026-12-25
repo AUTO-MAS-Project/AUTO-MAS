@@ -573,7 +573,7 @@ async def test_cross_base_restore_keeps_original_files_on_failure(
     await Config.ScriptConfig.commit()
     script = Config.ScriptConfig[script_uid]
     assert isinstance(script, GeneralConfig)
-    users = script.UserData
+    users = script.users
     user_uid = users.add(GeneralUserConfig, payload={"Info": {"Base": "independent"}})
     await users.commit()
     user = users[user_uid]
@@ -625,7 +625,13 @@ async def test_cross_base_restore_keeps_original_files_on_failure(
         set_base=set_base,
         restore=restore,
     )
-    monkeypatch.setattr(Config, "_restore_pool_resolver", lambda _: [pool])
+    from dataclasses import replace
+
+    from app.task.general.adapter import GeneralAdapter
+
+    monkeypatch.setattr(
+        GeneralAdapter, "decl", replace(GeneralAdapter.decl, restore_pools=(pool,))
+    )
     response = await post(
         "scripts/backup/restore",
         scriptId=str(script_uid),

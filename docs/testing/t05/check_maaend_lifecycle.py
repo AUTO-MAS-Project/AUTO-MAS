@@ -68,11 +68,8 @@ async def verify(version: str | None) -> None:
 
     from app.config import config_manager
     from app.core import Config, Plugin
-    from app.models.config import GeneralConfig
     from app.plugin import uv
-    from app.task.general.registration import build_config_handler
 
-    Config.bind_script_config_handler(GeneralConfig, build_config_handler())
     try:
         with patch.object(uv, "prepare_environment", AsyncMock()):
             if version is None:

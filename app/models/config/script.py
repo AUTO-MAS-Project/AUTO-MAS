@@ -40,6 +40,7 @@ from app.config import (
     ConfigCollection,
     ConfigGroup,
     UiVisibility,
+    Virtual,
     collection,
     config_manager,
     encrypted,
@@ -48,6 +49,8 @@ from app.config import (
     ui,
     virtual_field,
 )
+from app.config.fields.hints import migrate_legacy_collections
+from app.config.task_fields import _TaskField
 from app.config.types import (
     STANDARD_BLOCKED_DIRS,
     CliArgumentListString,
@@ -87,6 +90,7 @@ from .shared import (
     none_as,
     normalize_maaend_plan_key,
 )
+from .tag import TagItem
 
 
 class DomainEntry(_DomainEntry, GameBindingOwner):
@@ -684,8 +688,56 @@ class MaaEndConfig(DomainEntry):
         return data
 
 
-class GeneralUserConfig(DomainEntry):
+class GeneralUserConfig(_DomainEntry, UserEntry):
     "通用脚本账号配置"
+
+    # 专用面板仍编辑原字段，统一列表和执行会话读取同一份数据的只读投影。
+    class AccountInfo(ConfigGroup):
+        name: Virtual[str] = None
+        enabled: Virtual[bool] = None
+        mode: Virtual[str] = None
+        plan_id: Virtual[UUID | str] = None
+        supported_modes: Virtual[list[str]] = None
+        tags: Virtual[list[TagItem]] = None
+
+    info: AccountInfo = Field(default_factory=AccountInfo)
+    # 通知渠道按实际的 Notify 组读取，禁止继承的 notify 重复消费同一组旧字段。
+    notify: ClassVar = None
+
+    @virtual_field("info.name")
+    def _account_name(self):
+        return self.Info.Name
+
+    @virtual_field("info.enabled")
+    def _account_enabled(self):
+        return self.Info.Status
+
+    @virtual_field("info.mode")
+    def _account_mode(self):
+        return self.Info.Base
+
+    @virtual_field("info.plan_id")
+    def _account_plan(self):
+        return "-" if self.Info.PlanMode == "Fixed" else self.Info.PlanMode
+
+    @virtual_field("info.tags")
+    def compute_tags(self):
+        return [_tag_proxy(self, "任务"), _tag_remained_days(self), _tag_notes(self)]
+
+    custom_webhooks: Annotated[
+        ConfigCollection[Webhook], legacy(group="", name="Notify_CustomWebhooks")
+    ] = collection(Webhook)
+
+    # TargetConfigView 仍按旧 Notify 分组读渠道；渠道改用 custom_webhooks 后移除。
+    @property
+    def Notify_CustomWebhooks(self):
+        return self.custom_webhooks
+
+    @classmethod
+    def normalize_payload(cls, data):
+        return migrate_legacy_collections(
+            cls, super().normalize_payload(data), strict=True
+        )
 
     def _game_visibility(self) -> UiVisibility:
         script = self.parent.parent if self.parent is not None else None
@@ -706,6 +758,7 @@ class GeneralUserConfig(DomainEntry):
     class InfoFields(AccountNameFields, AccountScriptHookFields):
         PlanMode: Annotated[
             UUID | Literal["Fixed"],
+            _TaskField.INPUT,
             ref(
                 "PlanConfig",
                 default="Fixed",
@@ -716,6 +769,7 @@ class GeneralUserConfig(DomainEntry):
 
         Base: Annotated[
             Literal["shared", "independent", "native"],
+            _TaskField.INPUT,
             legacy(
                 group="Info",
                 name="Mode",
@@ -750,15 +804,10 @@ class GeneralUserConfig(DomainEntry):
         ToAddress: str = Field(default_factory=lambda: "", description="收件地址")
 
     Notify: NotifyFields = Field(default_factory=NotifyFields)
-    Notify_CustomWebhooks: ConfigCollection[Webhook] = collection(Webhook)
 
     def getTags(self) -> str:
         """生成通用账号标签列表"""
-        tags = []
-        tags.append(_tag_proxy(self, "任务"))
-        tags.append(_tag_remained_days(self))
-        tags.append(_tag_notes(self))
-        return json.dumps(tags, ensure_ascii=False)
+        return json.dumps(self.compute_tags(), ensure_ascii=False)
 
     @virtual_field("Info.Tag")
     def compute_Info_Tag(self):
@@ -960,7 +1009,17 @@ def reject_invalid_log_formats(data: dict[str, Any]) -> str | None:
     return None
 
 
-class GeneralConfig(DomainEntry):
+class GeneralConfig(_DomainEntry, ScriptEntry):
+    class ScriptInfo(ConfigGroup):
+        name: Virtual[str] = None
+        supported_modes: Virtual[list[str]] = None
+
+    info: ScriptInfo = Field(default_factory=ScriptInfo)
+
+    @virtual_field("info.name")
+    def _script_name(self):
+        return self.Info.Name
+
     game: Annotated[
         GameBinding, ui(visibility=lambda entry: entry._game_visibility())
     ] = Field(default_factory=GameBinding, description="游戏与设备")
@@ -1005,7 +1064,7 @@ class GeneralConfig(DomainEntry):
             default_factory=lambda: 0, description="等待时间（秒）"
         )
 
-    Game: GameFields = Field(default_factory=GameFields)
+    Game: Annotated[GameFields, _TaskField.INPUT] = Field(default_factory=GameFields)
 
     class InfoFields(ConfigGroup):
         Name: str = Field(default_factory=lambda: "新通用托管", description="托管名称")
@@ -1014,12 +1073,14 @@ class GeneralConfig(DomainEntry):
             default_factory=lambda: None, description="根目录路径"
         )
 
-    Info: InfoFields = Field(default_factory=InfoFields)
+    Info: Annotated[InfoFields, _TaskField.INPUT] = Field(default_factory=InfoFields)
 
     class RunFields(ConfigGroup):
-        # 仅供升级旧版配置时识别需要提示的通用托管。
+        # 仅供 _absorb_legacy_execution_session 读取，停止支持迁移前版本时移除。
         ExecutionSession: Annotated[
-            Literal["main", "desktop"], ui(visibility=UiVisibility.HIDE)
+            Literal["main", "desktop"],
+            _TaskField.HOST,
+            ui(visibility=UiVisibility.HIDE),
         ] = "main"
 
         HardTimeLimit: Annotated[int, Field(ge=1, le=9999), none_as(1)] = Field(
@@ -1040,7 +1101,7 @@ class GeneralConfig(DomainEntry):
             default_factory=lambda: 3, description="运行次数限制"
         )
 
-    Run: RunFields = Field(default_factory=RunFields)
+    Run: Annotated[RunFields, _TaskField.INPUT] = Field(default_factory=RunFields)
 
     class ScriptFields(ConfigGroup):
         Arguments: CliArgumentListString = Field(
@@ -1138,12 +1199,18 @@ class GeneralConfig(DomainEntry):
             default_factory=lambda: "Never", description="更新配置模式"
         )
 
-    Script: ScriptFields = Field(default_factory=ScriptFields)
-    UserData: ConfigCollection[GeneralUserConfig] = collection(GeneralUserConfig)
+    Script: Annotated[ScriptFields, _TaskField.INPUT] = Field(
+        default_factory=ScriptFields
+    )
+    users: Annotated[
+        ConfigCollection[GeneralUserConfig], legacy(group="", name="UserData")
+    ] = collection(GeneralUserConfig)
 
     @classmethod
     def normalize_payload(cls, data: dict[str, Any]) -> dict[str, Any]:
-        data = super().normalize_payload(data)
+        data = migrate_legacy_collections(
+            cls, super().normalize_payload(data), strict=True
+        )
         script = data.get("Script")
         if isinstance(script, dict):
             # 保留旧文件选择器文案的变体兼容，无关未知值仍交给字段校验拒绝。
@@ -1495,8 +1562,8 @@ __all__ = [
 ]
 
 
-type ScriptConfigType = ScriptEntry | MaaEndConfig | GeneralConfig | OkNteConfig
-type UserConfigType = UserEntry | MaaEndUserConfig | GeneralUserConfig | OkNteUserConfig
+type ScriptConfigType = ScriptEntry | MaaEndConfig | OkNteConfig
+type UserConfigType = UserEntry | MaaEndUserConfig | OkNteUserConfig
 
 
 logger = get_logger("托管数据")
@@ -1595,12 +1662,11 @@ async def _copy_script_data(
     entry = cast(ScriptConfigType, event.entry)
     # MaaEnd 等插件运行时使用 users，持久化副本仍可能沿用 UserData。
     # 按复制快照取原账号顺序，不能用另一份集合掩盖损坏或歧义。
-    if "users" in args.payload and "UserData" in args.payload:
+    snapshot = migrate_legacy_collections(type(entry), args.payload, strict=True)
+    if "users" in snapshot and "UserData" in snapshot:
         raise ValueError("复制托管时账号集合同时包含 users 和 UserData")
-    collection_key = "users" if "users" in args.payload else "UserData"
-    old_users = [
-        UUID(str(item["uid"])) for item in args.payload[collection_key]["order"]
-    ]
+    collection_key = "users" if "users" in snapshot else "UserData"
+    old_users = [UUID(str(item["uid"])) for item in snapshot[collection_key]["order"]]
     user_uids = tuple(zip(old_users, script_users(entry).keys(), strict=True))
     target = data_path / str(event.uid)
     target.mkdir()

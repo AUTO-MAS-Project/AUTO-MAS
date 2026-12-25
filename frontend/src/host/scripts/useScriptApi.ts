@@ -217,6 +217,8 @@ export function useScriptApi() {
     try {
       // 脚本保存只提交字段，嵌套用户和通知配置由各自接口维护。
       const dataToSend: Record<string, unknown> = { ...data }
+      delete dataToSend.users
+      delete dataToSend.custom_webhooks
       delete dataToSend.UserData
       delete dataToSend.Notify_CustomWebhooks
       delete dataToSend.ui

@@ -71,34 +71,11 @@ get_application_environment = _utils_environment.get_application_environment
 
 logger = get_logger("主程序")
 
-# 清理启动链路（Runtime → uv run → 后端）注入的 Python/uv 环境变量。MAS 自身
-# 不消费它们，但进程环境会原样传给所有被 MAS 拉起的子进程（专项脚本启动器、
-# 提权 ShellExecute 等）：外部脚本自己的 uv/pip 会把环境解析到 MAS 的 runtime
-# venv 上、甚至尝试删除该目录（曾导致 ZzzOd 启动器报「运行环境同步失败」并
-# 损坏 venv）。uv run 实际注入 VIRTUAL_ENV、UV_PROJECT_ENVIRONMENT、UV、
-# UV_RUN_RECURSION_DEPTH 与 PATH 前置 <venv>/Scripts 五样，逐一摘除
-_leaked_venv = os.environ.pop("VIRTUAL_ENV", None)
-for _leaked_env in ("UV", "UV_PROJECT_ENVIRONMENT", "UV_RUN_RECURSION_DEPTH"):
-    os.environ.pop(_leaked_env, None)
-if _leaked_venv is not None:
-    logger.info(f"已清理启动链路注入的环境变量: VIRTUAL_ENV={_leaked_venv}")
-    # <venv>/Scripts（内含 python.exe/pip.exe）插在 PATH 里不摘的话，任何经
-    # PATH 裸调 python/pip 的子进程都会命中 MAS 的 runtime venv；按该值精确
-    # 摘除对应段，PATH 其余内容不动
-    _venv_scripts = os.path.normcase(
-        os.path.join(_leaked_venv, "Scripts" if os.name == "nt" else "bin").rstrip(
-            "\\/"
-        )
-    )
-    _path_entries = os.environ.get("PATH", "").split(os.pathsep)
-    _kept_entries = [
-        _entry
-        for _entry in _path_entries
-        if os.path.normcase(_entry.rstrip("\\/")) != _venv_scripts
-    ]
-    if _kept_entries != _path_entries:
-        os.environ["PATH"] = os.pathsep.join(_kept_entries)
-        logger.info(f"已从 PATH 摘除启动链路注入的段: {_venv_scripts}")
+from app.utils.common.process_env import (  # noqa: E402
+    sanitize_startup_environment,
+)
+
+sanitize_startup_environment(logger=logger)
 
 # 正式版固定端口；开发环境错开一位，避免与用户已装正式版抢占同一端口
 DEFAULT_HTTP_PORT = 36163
@@ -340,20 +317,10 @@ def main():
         from app.core import GameManager
     with startup_stage("后端/通知组件导入与构造"):
         from app.core import Notify
-    with startup_stage("后端/专项能力导入"):
-        from app.services import telemetry as _service_telemetry
-        from app.task.builtin_registration import build_builtin_script_capabilities
-
-    with startup_stage("后端/专项能力绑定"):
-        with startup_stage("后端/专项能力绑定/构建能力注册表"):
-            script_capabilities = build_builtin_script_capabilities()
-
-        for entry_type, handler in script_capabilities.config_handlers:
-            Config.bind_script_config_handler(entry_type, handler)
-        Config.set_restore_pool_resolver(script_capabilities.resolve_restore_pools)
-
     # 开发环境不上报遥测数据
     with startup_stage("后端/遥测初始化"):
+        from app.services import telemetry as _service_telemetry
+
         _service_telemetry.init_sentry(
             release=Config.VERSION,
             development=development_environment,
@@ -388,8 +355,6 @@ def main():
 
         with startup_stage("后端/任务与定时器组件导入"):
             from app.core import Config, MainTimer, TaskManager
-
-        TaskManager.bind_manager_factories(script_capabilities.manager_factories)
 
         async def warm_ssl() -> None:
             with startup_stage("后端/SSL 上下文预热（后台）"):

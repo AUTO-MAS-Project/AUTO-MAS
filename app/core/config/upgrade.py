@@ -172,6 +172,14 @@ async def upgrade_data(
         await asyncio.to_thread(
             preserve_pre_upgrade, config.config_path, database_path=config.database_path
         )
+    # General 随宿主升级，已有 v2.4 档案也可能仍用 UserData。
+    await asyncio.to_thread(
+        backup_legacy_adapter_users,
+        config.config_path,
+        "general",
+        "GeneralConfig",
+        legacy_only=True,
+    )
     # 插件化升级一次性补齐存量配置所需实现，正常启动不自动补装。
     required = (
         required_adapter_plugins(config.config_path) if needs_plugin_upgrade else {}
@@ -871,23 +879,18 @@ async def upgrade_legacy_data(config: AppConfig) -> None:
 
 async def migrate_execution_sessions(config: AppConfig) -> None:
     """切换到逐项派发时调用。旧调度仍读取队列设置期间不能提前消费迁移。"""
-    from app.models.config import GeneralConfig, QueueItem
+    from app.models.config import QueueItem
 
     group = config.setting.DesktopSession
     if group.QueueSessionsMigrated and not group.Targets:
         return
-    changed: set[str] = set()
     pending: list[str] = []
     async with config_manager.transaction():
         if not group.QueueSessionsMigrated:
             for queue in config.QueueConfig.values():
                 desktop = queue.Info.ExecutionSession == "desktop"
                 for item in queue.QueueItem.values():
-                    script = config.ScriptConfig.get(item.Info.ScriptId)
                     target = "child_session" if desktop else "main"
-                    if desktop and isinstance(script, GeneralConfig):
-                        changed.add(script.Info.Name)
-                        target = "main"
                     await item.update(
                         QueueItem.model_validate(
                             {"Info": {"ExecutionSession": target}}
@@ -896,9 +899,7 @@ async def migrate_execution_sessions(config: AppConfig) -> None:
                     )
         for uid in group.Targets:
             entry = config.ScriptConfig.get(uid)
-            if isinstance(entry, GeneralConfig):
-                changed.add(entry.Info.Name)
-            elif isinstance(entry, ScriptEntry):
+            if isinstance(entry, ScriptEntry):
                 await entry.update(
                     type(entry).model_validate(
                         {"execution_session": {"target": "child_session"}}
@@ -921,17 +922,6 @@ async def migrate_execution_sessions(config: AppConfig) -> None:
         ),
         check_visibility=False,
     )
-    if changed:
-        config.startup_notices.append(
-            {
-                "level": "warning",
-                "title": "通用托管已改为在主桌面运行",
-                "lines": [
-                    "通用托管暂不支持桌面分身，单独启动和队列执行都将使用主桌面。",
-                    *sorted(changed),
-                ],
-            }
-        )
 
 
 async def _absorb_legacy_execution_session(config: AppConfig) -> None:
@@ -2104,8 +2094,27 @@ def _backup_legacy_adapter(
             return
 
 
+def _has_legacy_users(script: object, config_type: str) -> bool:
+    if not isinstance(script, dict):
+        raise ValueError(f"{config_type} 托管配置必须是对象")
+    # ZzzOd 旧版即使没有账号也需要备份，插件接手后仅以 users 是否存在为准。
+    if config_type == "ZzzOdConfig":
+        return "users" not in script
+    if "UserData" in script:
+        return True
+    users = script.get("users", {})
+    if not isinstance(users, dict) or not isinstance(users.get("data", {}), dict):
+        raise ValueError(f"{config_type} 账号集合 users 或 users.data 必须是对象")
+    # 手工迁移的档案可能仅改过外层集合，账号通知仍使用旧键。
+    return any(
+        "Notify_CustomWebhooks" in user
+        for user in users.get("data", {}).values()
+        if isinstance(user, dict)
+    )
+
+
 def backup_legacy_adapter_users(
-    config_path: Path, adapter: str, config_type: str
+    config_path: Path, adapter: str, config_type: str, *, legacy_only: bool = False
 ) -> None:
     """首次接手内置托管索引时备份原文件，正文的加载和校验交给配置集合。"""
     for name in ("scripts.yaml", "ScriptConfig.json"):
@@ -2115,7 +2124,15 @@ def backup_legacy_adapter_users(
             continue
         document = _utils_io.read_dict_file(path)
         index = document.get("order", document.get("instances", []))
-        if any(item["type"] == config_type for item in index):
+        entries = document.get("data", document)
+        if any(
+            item["type"] == config_type
+            and (
+                not legacy_only
+                or _has_legacy_users(entries.get(item["uid"], {}), config_type)
+            )
+            for item in index
+        ):
             backup.parent.mkdir(parents=True, exist_ok=True)
             _utils_io.atomic_write(backup, path.read_bytes())
 
@@ -2140,21 +2157,7 @@ def backup_legacy_maafw_documents(config_path: Path) -> None:
 
 def backup_legacy_zzzod_users(config_path: Path) -> None:
     """在插件接手旧结构前保留索引原件，供回退旧版宿主时还原。"""
-    for name in ("scripts.yaml", "ScriptConfig.json"):
-        path = config_path / name
-        backup = config_path / "legacy-zzzod-plugin" / name
-        if backup.exists() or not path.is_file() or is_blank_file(path):
-            continue
-        document = _utils_io.read_dict_file(path)
-        index = document.get("order", document.get("instances", []))
-        entries = document.get("data", document)
-        if any(
-            item["type"] == "ZzzOdConfig"
-            and "users" not in entries.get(item["uid"], {})
-            for item in index
-        ):
-            backup.parent.mkdir(parents=True, exist_ok=True)
-            _utils_io.atomic_write(backup, path.read_bytes())
+    backup_legacy_adapter_users(config_path, "zzzod", "ZzzOdConfig", legacy_only=True)
 
 
 def backup_legacy_maaend_documents(config_path: Path) -> None:
@@ -2624,6 +2627,11 @@ def required_desktop_plugins(root: Path) -> dict[str, str]:
     return required
 
 
+_MAAEND_GAME_NAME = "明日方舟：终末地"
+# 自动生成的旧名称：脚本默认名与进程名。用户自己起的名称不替换。
+_MAAEND_DEFAULT_NAMES = {None, "", "新 MaaEnd 脚本", "新 MaaEnd 托管", "Endfield"}
+
+
 def _game_references(scripts):
     references: Counter[str] = Counter()
     for _, _, script in _entries(scripts):
@@ -2661,8 +2669,10 @@ def _convert_desktop_targets(
             old.get("name")
             or script.get("info", {}).get("name")
             or script.get("Info", {}).get("Name")
-            or "未命名游戏"
         )
+        if maaend and path and title in _MAAEND_DEFAULT_NAMES:
+            title = _MAAEND_GAME_NAME
+        title = title or "未命名游戏"
         exclusive = old_type == "WinProcessGame" and references[previous] == 1
         script["game"] = _desktop_game(
             games, sid, title, path, replace_uid=previous if exclusive else None
@@ -2722,10 +2732,13 @@ def migrate_desktop_targets(
                     else None
                 )
             )
+            title = old.get("name")
+            if path and title in _MAAEND_DEFAULT_NAMES:
+                title = _MAAEND_GAME_NAME
             target = _desktop_game(
                 games,
                 uid,
-                old.get("name") or "未命名游戏",
+                title or "未命名游戏",
                 path,
                 replace_uid=previous if references[previous] == 1 else None,
             )

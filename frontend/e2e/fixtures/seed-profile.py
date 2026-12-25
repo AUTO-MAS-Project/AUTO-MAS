@@ -124,15 +124,6 @@ def install_fixture_wheels(sources: dict[str, Path], site_packages: Path) -> Non
     )
 
 
-def bind_script_handlers() -> None:
-    """有托管的隔离副本和后端启动使用相同的专项初始化入口。"""
-    from app.task.builtin_registration import build_builtin_script_capabilities
-
-    capabilities = build_builtin_script_capabilities()
-    for entry_type, handler in capabilities.config_handlers:
-        Config.bind_script_config_handler(entry_type, handler)
-
-
 async def main() -> None:
     """从隔离测试发行包装配浏览器环境，保留正常插件初始化、启用和配置写盘流程。"""
     test_plugins = Path(__file__).resolve().parents[3] / ".test-plugins"
@@ -209,7 +200,6 @@ async def main() -> None:
         if name in local or not plugins_only:
             names.append(name)
     # 首次配置升级会清理旧历史，先走正式迁移，再写入现行格式的种子。
-    bind_script_handlers()
     await Config.check_data(prepare_plugins=Plugin.initialize)
     for name in names:
         record = Config.plugin_registry.by_name(name)
@@ -229,4 +219,7 @@ async def main() -> None:
 
 
 if __name__ == "__main__":
-    asyncio.run(main())
+    from tests.support.windows_startup import isolated_windows_startup
+
+    with isolated_windows_startup():
+        asyncio.run(main())
