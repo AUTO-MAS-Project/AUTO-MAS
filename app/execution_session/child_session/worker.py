@@ -212,9 +212,18 @@ class Worker:
                 state = win32event.WaitForSingleObject(self.handle, 0)
                 if state != win32event.WAIT_TIMEOUT:
                     # 取消等待不能释放句柄，调用方还需要终止并再次等待。
-                    self.exit_code = int(win32process.GetExitCodeProcess(self.handle))
-                    code = self.exit_code
-                    break
+                    # 执行器退出后仍可能有采集进程或 venv 启动器。保留 Job
+                    # 句柄直到组内进程归零，超时后的复查仍能终止同一组。
+                    active = win32job.QueryInformationJobObject(
+                        self.job, win32job.JobObjectBasicAccountingInformation
+                    )["ActiveProcesses"]
+                    if not active:
+                        self.exit_code = int(
+                            win32process.GetExitCodeProcess(self.handle)
+                        )
+                        code = self.exit_code
+                        break
+                    win32job.TerminateJobObject(self.job, 1)
             await asyncio.sleep(0.05)
         self._close_handles()
         if self.log is not None:
@@ -397,10 +406,20 @@ async def spawn(
                     await asyncio.sleep(_COLD_RETRY_DELAY_SECONDS)
                     continue
                 raise
-            except BaseException:
+            except BaseException as error:
                 if handed_off and worker is not None:
-                    await worker.terminate()
-                    await worker.wait()
+                    try:
+                        async with asyncio.timeout(5):
+                            await worker.terminate()
+                            await worker.wait()
+                    except Exception as cleanup_error:
+                        if local_worker_sid is not None:
+                            raise SessionCleanupUnconfirmed(
+                                "local_worker_start_cleanup_unverified"
+                            ) from (error or cleanup_error)
+                        raise
+                    finally:
+                        worker._close_handles()
                 raise
             finally:
                 running.clear()

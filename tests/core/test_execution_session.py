@@ -23,6 +23,7 @@ from app.execution_session.types import (
 from app.models.config import ScriptEntry
 from app.models.config.queue import QueueItem
 from app.models.task import TaskScriptItem
+from tests.core.test_game_resource_waits import world as world
 from tests.support.scheduler import scheduler as scheduler
 
 
@@ -692,7 +693,9 @@ for name in ("MainTimer", "TaskManager", "ChangeGate", "Power"):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("stage", ["script", "user", "derived", "host_derived"])
+@pytest.mark.parametrize(
+    "stage", ["script", "user", "derived", "host_derived", "logflow"]
+)
 async def test_real_l3_replays_validation_and_derived_result(
     scheduler, tmp_path, monkeypatch, stage
 ):
@@ -778,6 +781,9 @@ class SyntheticWorker(AutoProxyWorker):
         return None
 
     async def main_logic(self) -> None:
+        if (Path(self.expander.script_config.Info.RootPath) / "logflow").exists():
+            from tests.support.log_flow_functions import exercise_remote_analysis
+            await exercise_remote_analysis(self)
         result = self.user_config.result
         assert result.host_multiplier == 0
         result.checkpoint = 7
@@ -843,8 +849,11 @@ class PLUGIN(ScriptAdapterPlugin):
     adapter_module = importlib.import_module(module_name)
     PLUGIN = adapter_module.PLUGIN
 
+    from app.utils.common.log_flow.session import LogFlowSession
+
     class LocalWorker(Child):
         async def spawn_worker(self, session, *, worker_spec):
+            assert LogFlowSession.has_shared_environment_readers()
             env = os.environ.copy()
             root = worker_spec.source_root
             env["PYTHONPATH"] = os.pathsep.join(
@@ -892,7 +901,27 @@ class PLUGIN(ScriptAdapterPlugin):
         monkeypatch.setattr(Plugin, "check_prefetch", decl.prefetch_check)
         (tmp_path / "work").mkdir()
         (tmp_path / "game").mkdir()
-        if stage in {"derived", "host_derived"}:
+        if stage == "logflow":
+            from app.execution_session import remote_runner
+
+            (tmp_path / "game" / "logflow").touch()
+            roots = []
+            for name in ("remote_flow_a", "remote_flow_b"):
+                root = tmp_path / name / "src"
+                package = root / name
+                package.mkdir(parents=True)
+                (package / "__init__.py").write_text(
+                    "from tests.support.log_flow_functions import *\n"
+                    "def extract(text, args): return 'remote:' + text\n",
+                    encoding="utf-8",
+                )
+                roots.append({"name": name, "import_root": str(root)})
+            monkeypatch.setattr(
+                remote_runner,
+                "collect_worker_local_plugins",
+                lambda *args, **kwargs: roots,
+            )
+        if stage in {"derived", "host_derived", "logflow"}:
             # 存在性检查的占位文件，测试不会启动它。
             (tmp_path / "game" / "synthetic_app.exe").touch()
         payload = (
@@ -961,7 +990,13 @@ class PLUGIN(ScriptAdapterPlugin):
         if stage != "script":
             assert not entry.users[account].is_locked
             assert not entry.users[disabled].is_locked
-        if stage == "derived":
+        assert not LogFlowSession.has_shared_environment_readers()
+        if stage == "logflow":
+            analysis = script.users[uid].log_analysis
+            assert script.status == "完成", script.current.log
+            assert analysis.close_reason == "complete"
+            assert [node.text for node in analysis.nodes] == ["remote:done"]
+        elif stage == "derived":
             assert script.status == script.users[uid].status == "完成"
             persisted = entry.users[account].result
             assert (persisted.checkpoint, persisted.derived_result) == (7, 21)
@@ -1588,6 +1623,215 @@ async def test_worker_identity_psutil_error_cleans_up(
     writer.close.assert_called_once()
     process.wait.assert_awaited_once()
     release.assert_awaited_once_with("script")
+
+
+@pytest.mark.asyncio
+async def test_remote_environment_reader_survives_unconfirmed_exit(
+    tmp_path, monkeypatch
+):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock, Mock
+
+    from app.execution_session import WorkerLaunchSpec, remote_runner
+    from app.models.task import TaskItem
+    from app.utils.common.log_flow.session import LogFlowSession
+
+    root = TaskItem.build()
+    await root.activate()
+    sid = root.scripts.add(
+        TaskScriptItem, payload={"info": {"execution_session": child}}
+    )
+    await root.scripts.commit()
+    entry = ScriptEntry.build()
+    await entry.activate()
+    runner = remote_runner.RemoteL3Runner(root.scripts[sid], entry)
+    session = ReadySession(child, 7, "test", 1)
+    process = SimpleNamespace(
+        session=session,
+        stdin=Mock(),
+        terminate=AsyncMock(),
+        wait=AsyncMock(side_effect=[TimeoutError(), TimeoutError(), TimeoutError(), 0]),
+    )
+    lease = SimpleNamespace(
+        session=session, spawn_worker=AsyncMock(return_value=process)
+    )
+    spec = WorkerLaunchSpec(tmp_path / "python", tmp_path, tmp_path, tmp_path, tmp_path)
+
+    async def drive(*args):
+        assert LogFlowSession.has_shared_environment_readers()
+
+    monkeypatch.setattr(runner, "drive", drive)
+    with LogFlowSession.block_new_shared_environment_readers():
+        with pytest.raises(SessionUnavailable, match="插件环境正在变更"):
+            await runner._run_worker(lease, "test_worker", spec, None)
+        lease.spawn_worker.assert_not_awaited()
+    with pytest.raises(TimeoutError):
+        await runner.run(lease, "test_worker", spec)
+    assert LogFlowSession.has_unconfirmed_workers()
+    await LogFlowSession.retry_unconfirmed_workers()
+    assert LogFlowSession.has_shared_environment_readers()
+    await LogFlowSession.retry_unconfirmed_workers()
+    assert not LogFlowSession.has_unconfirmed_workers()
+    assert not LogFlowSession.has_shared_environment_readers()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "outcome",
+    [
+        "normal",
+        "spawn_error",
+        "recover",
+        "timeout",
+        "serial",
+        "serial_timeout",
+        "queued",
+        "queued_timeout",
+        "cancel",
+        "unsubscribe_error",
+    ],
+)
+async def test_remote_devices_follow_confirmed_worker_exit(
+    world, tmp_path, monkeypatch, outcome
+):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock, Mock
+    from uuid import uuid4
+
+    from app import core
+    from app.config import config_manager
+    from app.execution_session import WorkerLaunchSpec, remote_runner
+    from app.models.config import UserEntry
+    from app.models.task import TaskItem, TaskUserItem
+    from app.plugin.base.game import DeviceSubscribeError
+    from app.utils.common.log_flow.session import LogFlowSession
+
+    serial = outcome.startswith("serial")
+    failed_retry = outcome.endswith("timeout")
+    retry_started = asyncio.Event()
+    resume = asyncio.Event()
+    waiting = []
+    monkeypatch.setattr(core, "GameManager", world.manager)
+    monkeypatch.setitem(config_manager._collections, "games", world.games)
+    game = tuple(world.games.values())[1 if serial else 0]
+    game.info.type = "client"
+    await game.commit()
+    devices = list(game.devices.values())
+
+    def binding(index):
+        return {
+            "game": {"game_id": str(game.uid), "device_id": str(devices[index].uid)}
+        }
+
+    entry = ScriptEntry.build(payload=binding(0))
+    await entry.activate()
+    account = entry.users.add(UserEntry, payload=binding(1))
+    await entry.users.commit()
+
+    root = TaskItem.build()
+    await root.activate()
+    sid = root.scripts.add(
+        TaskScriptItem, payload={"info": {"execution_session": child}}
+    )
+    await root.scripts.commit()
+    script = root.scripts[sid]
+    uid = script.users.add(TaskUserItem, payload={"info": {"user_id": str(account)}})
+    await script.users.commit()
+    runner = remote_runner.RemoteL3Runner(script, entry)
+    session = ReadySession(child, 7, "test", 1)
+
+    async def wait():
+        if outcome == "normal":
+            return 0
+        if process.wait.await_count <= 2:
+            raise TimeoutError
+        retry_started.set()
+        await resume.wait()
+        if failed_retry and process.wait.await_count == 3:
+            raise TimeoutError
+        return 0
+
+    process = SimpleNamespace(
+        session=session,
+        stdin=Mock(),
+        terminate=AsyncMock(),
+        wait=AsyncMock(side_effect=wait),
+    )
+    lease = SimpleNamespace(
+        session=session, spawn_worker=AsyncMock(return_value=process)
+    )
+    spec = WorkerLaunchSpec(tmp_path / "python", tmp_path, tmp_path, tmp_path, tmp_path)
+    released = []
+    unsubscribe = world.manager.unsubscribe
+
+    async def release(ticket):
+        released.append(ticket)
+        await unsubscribe(ticket)
+        if outcome == "unsubscribe_error" and len(released) == 1:
+            raise OSError("设备已解锁，后续修复失败")
+
+    async def enqueue():
+        if serial:
+            # 另一款串行游戏与旧订阅只共享全局串行闸门。
+            return [await world.enqueue(uuid4(), game_index=2)]
+        return [await world.enqueue(uuid4(), device_index=i) for i in range(2)]
+
+    async def drive(*args):
+        if not serial:
+            assert await runner.dispatch("try_user", {"uid": str(uid)})
+            assert (await runner.dispatch("acquire_user_game", {"uid": str(uid)}))[
+                "game"
+            ]
+        if outcome.startswith("queued"):
+            waiting.extend(await enqueue())
+            assert all(not task.done() for task in waiting)
+
+    monkeypatch.setattr(world.manager, "unsubscribe", release)
+    monkeypatch.setattr(runner, "drive", drive)
+    if outcome == "spawn_error":
+        lease.spawn_worker.side_effect = SessionUnavailable("启动失败")
+        with pytest.raises(SessionUnavailable, match="启动失败"):
+            await runner.run(lease, "test_worker", spec)
+        assert len(released) == 1
+    elif outcome == "normal":
+        await runner.run(lease, "test_worker", spec)
+        assert len(released) == len(set(released)) == 2
+    else:
+        with pytest.raises(TimeoutError):
+            await runner.run(lease, "test_worker", spec)
+        assert not entry.users[account].is_locked
+        if not waiting:
+            waiting = await enqueue()
+        await asyncio.wait_for(retry_started.wait(), 2)
+        assert not released
+        assert all(not task.done() for task in waiting)
+        assert LogFlowSession.has_unconfirmed_workers()
+        if outcome == "cancel":
+            waiting[0].cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await waiting[0]
+            waiting[0] = await world.enqueue(uuid4())
+        follower = await world.enqueue(uuid4()) if outcome == "recover" else None
+        resume.set()
+        if failed_retry:
+            for task in waiting:
+                with pytest.raises(DeviceSubscribeError) as failed:
+                    await asyncio.wait_for(task, 2)
+                assert failed.value.reason == "unconfirmed_worker"
+            assert not released
+            assert LogFlowSession.has_unconfirmed_workers()
+            waiting = await enqueue()
+        await asyncio.wait_for(asyncio.gather(*waiting), 2)
+        assert len(released) == len(set(released)) == (1 if serial else 2)
+        if follower is not None:
+            # 队首接手后，后续请求应继续按原顺序等待正常设备释放。
+            assert not follower.done()
+            _, handle = waiting[0].result()
+            await handle.release()
+            await asyncio.wait_for(follower, 2)
+        assert process.terminate.await_count == (3 if failed_retry else 2)
+    assert not LogFlowSession.has_unconfirmed_workers()
+    assert not LogFlowSession.has_shared_environment_readers()
 
 
 @pytest.mark.asyncio
@@ -2400,9 +2644,12 @@ def test_collect_worker_local_plugins_scopes_to_used_plugins_and_blocks_needs_re
     )
 
     # 无关插件即使处于待重载也不拦截，且不进入 local_plugins 或 import_roots。
+    installed = set()
     local_plugins = collect_worker_local_plugins(
-        ["script-plugin", "svc-plugin", "wheel-plugin", "core-plugin"]
+        ["script-plugin", "svc-plugin", "wheel-plugin", "core-plugin"],
+        installed=installed,
     )
+    assert installed == {"wheel_pkg"}
     assert local_plugins == [
         {"name": "script_pkg", "import_root": str(script_src.resolve())},
         {"name": "svc_pkg", "import_root": str(svc_src.resolve())},
