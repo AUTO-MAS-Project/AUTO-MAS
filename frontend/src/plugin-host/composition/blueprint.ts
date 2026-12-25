@@ -30,17 +30,3 @@ export function evaluateShowWhen(
     return allowed.some(value => value === current)
   })
 }
-
-/** 把传统声明式分组列表转换成等价的默认蓝图指令。 */
-export function buildDefaultBlueprint(groupNames: string[]): BlueprintNode[] {
-  return groupNames.map(name => ({
-    use: 'declarative-group',
-    key: `group:${name}`,
-    props: { groups: [name] },
-  }))
-}
-
-/** 把传统整页插件组件表达为单节点蓝图指令。 */
-export function singlePageBlueprint(use: string, props?: Record<string, unknown>): BlueprintNode[] {
-  return [{ use, key: `page:${use}`, ...(props && { props }) }]
-}

@@ -9,7 +9,6 @@ import { createCustomControl } from '../pluginControls'
 import { registerPanelWriter } from '../runtime/panelWriter'
 import DeclarativeGroup from '../blocks/DeclarativeGroup.vue'
 import BlueprintRenderer from './BlueprintRenderer.vue'
-import { buildDefaultBlueprint, singlePageBlueprint } from './blueprint'
 import { createHostRegistry, createPanelRegistry } from './registry'
 
 vi.mock('@/platform/ui/DocLink.vue', () => ({ default: { render: () => null } }))
@@ -111,16 +110,6 @@ describe('组件池与蓝图统一拼装', () => {
     expect(child.resolveControl('demo:picker')).toBe(PluginControl)
     expect(host.has('demo:picker')).toBe(false)
     expect(() => child.registerBlock('Bad Name!', PluginControl)).toThrow()
-  })
-
-  it('蓝图辅助函数统一表达传统声明式与整页模式', () => {
-    expect(buildDefaultBlueprint(['info', 'stage'])).toEqual([
-      { use: 'declarative-group', key: 'group:info', props: { groups: ['info'] } },
-      { use: 'declarative-group', key: 'group:stage', props: { groups: ['stage'] } },
-    ])
-    expect(singlePageBlueprint('demo:user-page')).toEqual([
-      { use: 'demo:user-page', key: 'page:demo:user-page' },
-    ])
   })
 
   it('BlueprintRenderer 同页混装宿主区块、插件控件并遵守 showWhen', async () => {
