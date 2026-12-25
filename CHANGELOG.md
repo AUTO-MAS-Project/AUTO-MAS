@@ -30,6 +30,13 @@
   - 开发流程：只影响贡献者、用户看不见的改动，不进公告。
 -->
 
+## [v5.10.0-beta.4] - 2026-12-26
+
+### 修复
+
+- 【更新】修复 MAS 更新代理导致启动的游戏或脚本网络异常的问题。 (#2717) by @youngslin
+- 【更新】修复从安装目录启动更新向导时可能白屏或提权后无法继续安装的问题。（仅公测） (#2787) by @DLmaster361
+
 ## [v5.10.0-beta.3] - 2026-12-26
 
 ### 修复
@@ -1127,6 +1134,7 @@
 - OK-NTE专项 修复任务结束后异环启动器进程残留并持续占用内存的问题 by @qiyinxi by @HarcoChen
 - MAA专项 修复开启活动关优先后普通理智作战的理智药额度被静默清零的问题，两个作战任务各自使用独立理智药额度 by @qiyinxi by @HarcoChen
 
+[v5.10.0-beta.4]: https://github.com/AUTO-MAS-Project/AUTO-MAS/compare/v5.10.0-beta.3...v5.10.0-beta.4
 [v5.10.0-beta.3]: https://github.com/AUTO-MAS-Project/AUTO-MAS/compare/v5.10.0-beta.2...v5.10.0-beta.3
 [v5.10.0-beta.2]: https://github.com/AUTO-MAS-Project/AUTO-MAS/compare/v5.10.0-beta.1...v5.10.0-beta.2
 [v5.10.0-beta.1]: https://github.com/AUTO-MAS-Project/AUTO-MAS/compare/v5.9.0-beta.1...v5.10.0-beta.1
