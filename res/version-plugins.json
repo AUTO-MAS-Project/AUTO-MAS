@@ -170,11 +170,11 @@
     },
     {
       "pluginName": "signflow",
-      "packageName": "signflow"
+      "packageName": "auto-mas-signflow"
     },
     {
       "pluginName": "signflow_notes",
-      "packageName": "signflow-notes"
+      "packageName": "auto-mas-signflow-notes"
     }
   ],
   "migrations": {
@@ -200,6 +200,8 @@
     "mss_adapter",
     "maaend_adapter",
     "oknte_adapter",
+    "sra_adapter",
+    "m7a_adapter",
     "hypergryph_launcher",
     "running_overview",
     "virtual_display",
