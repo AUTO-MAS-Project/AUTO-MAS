@@ -19,7 +19,10 @@ export const buildNestedObject = (path: string, value: any): Record<string, any>
 }
 
 /** 字段持久化与批次上下文由同一入口传递，页面继续拥有回读和草稿。 */
-export function usePlanFieldSave(update: ReturnType<typeof usePlanApi>['updatePlan']) {
+export function usePlanFieldSave(
+  update: ReturnType<typeof usePlanApi>['updatePlan'],
+  viewKind: () => 'simple' | 'complex'
+) {
   const logger = window.electronAPI.getLogger('计划管理')
   return async (
     planId: string,
@@ -28,7 +31,7 @@ export function usePlanFieldSave(update: ReturnType<typeof usePlanApi>['updatePl
   ): Promise<boolean> => {
     if (!planId) return false
     try {
-      await update(planId, changes, 'complex', options?.analyticsBatch)
+      await update(planId, changes, viewKind(), options?.analyticsBatch)
       return true
     } catch (error) {
       const reason = error instanceof Error ? error.message : String(error)

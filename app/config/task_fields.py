@@ -41,10 +41,6 @@ class _TaskField(Enum):
     LEGACY_RESULT = auto()  # 仅保留迁移前的 JSON 字符串记录。
 
 
-# SDK 只公开输入标记，角色枚举及锁判定保留在宿主。
-TASK_INPUT = _TaskField.INPUT
-
-
 @dataclass
 class _TaskWrites:
     root: ConfigEntry

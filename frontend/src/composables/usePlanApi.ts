@@ -220,3 +220,10 @@ export function usePlanApi() {
     reorderPlans,
   }
 }
+
+export async function readUniversalPlanState(planId: string): Promise<string[]> {
+  const response = await Service.getUniversalPlanStateApiPlanUniversalStatePost({ planId })
+  if (response.code !== 200)
+    throw new Error(response.message || t('core.plan.universal.stateFailed'))
+  return response.configuredDays ?? []
+}

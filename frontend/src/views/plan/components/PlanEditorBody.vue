@@ -1,8 +1,9 @@
 <script setup lang="ts">
 import { nextTick, ref } from 'vue'
 import type { RouteLocationNormalized } from 'vue-router'
-import { useElementSize } from '@vueuse/core'
+import { createReusableTemplate, useElementSize } from '@vueuse/core'
 import ConfigEditor from '@/views/configEditor/ConfigEditor.vue'
+import { type getPlanTypeDescriptor, type PlanChangeHandler } from '@/utils/planTypeRegistry'
 import type { PlanMode } from '@/utils/planDays'
 import type { PlanListItem } from '../planList'
 import PlanConfig from './PlanConfig.vue'
@@ -12,13 +13,18 @@ const props = defineProps<{
   planList: PlanListItem[]
   plan: PlanListItem | null
   planId: string
+  descriptor: ReturnType<typeof getPlanTypeDescriptor>
+  hasPanel: boolean
   supportsSchedule: boolean
+  tableData: Record<string, unknown>
   mode: PlanMode
   rotateDays: number
   pending: boolean
   rename: (planId: string, name: string) => Promise<boolean>
+  changeField: PlanChangeHandler
 }>()
 const name = defineModel<string>('name', { required: true })
+const viewMode = defineModel<'config' | 'simple'>('viewMode', { required: true })
 const editingName = defineModel<boolean>('editingName', { required: true })
 const emit = defineEmits<{
   select: [id: string]
@@ -27,6 +33,8 @@ const emit = defineEmits<{
   rotateDays: [days: number]
 }>()
 
+const [DefineTable, EditorTable] = createReusableTemplate()
+const planTable = ref<{ beforeLeave?: () => boolean | Promise<boolean> } | null>(null)
 const pluginEditor = ref<InstanceType<typeof ConfigEditor> | null>(null)
 const saveTarget = ref<HTMLElement | null>(null)
 // 窄窗口的模式选择会换到第二行，错误提示紧贴实际页头下沿。
@@ -37,8 +45,13 @@ const { height: headerHeight } = useElementSize(
 )
 defineExpose({
   beforeLeave: async (to?: RouteLocationNormalized) =>
-    await (pluginEditor.value?.beforeLeave(to) ?? true),
+    (await (planTable.value?.beforeLeave?.() ?? true)) &&
+    (await (pluginEditor.value?.beforeLeave(to) ?? true)),
 })
+
+async function selectViewMode(next: 'config' | 'simple') {
+  if (!props.hasPanel || (await (pluginEditor.value?.beforeLeave() ?? true))) viewMode.value = next
+}
 
 async function startEditName() {
   editingName.value = true
@@ -60,6 +73,18 @@ async function finishEditName() {
 </script>
 
 <template>
+  <DefineTable>
+    <component
+      v-if="descriptor"
+      :is="descriptor.tableComponent"
+      ref="planTable"
+      :table-data="tableData"
+      :current-mode="mode"
+      :view-mode="viewMode"
+      :plan-id="planId"
+      :handle-plan-change="changeField"
+    />
+  </DefineTable>
   <div class="plans-content">
     <PlanSelector
       :plan-list="planList"
@@ -71,18 +96,30 @@ async function finishEditName() {
     <PlanConfig
       v-model:current-plan-name="name"
       :style="{ '--plan-editor-header-height': headerHeight + 'px' }"
+      :view-mode="viewMode"
       :current-mode="mode"
       :rotate-days="rotateDays"
       :supports-schedule="supportsSchedule"
+      :supports-simple-view="descriptor?.supportsSimpleView ?? false"
       :is-editing-plan-name="editingName"
       :disabled="pending"
       @update:current-mode="emit('mode', $event)"
       @update:rotate-days="emit('rotateDays', $event)"
+      @update:view-mode="selectViewMode"
       @start-edit-plan-name="startEditName"
       @finish-edit-plan-name="finishEditName"
     >
       <template #status><span ref="saveTarget" /></template>
-      <ConfigEditor ref="pluginEditor" mode="plan" :plan-id="planId" :save-target="saveTarget" />
+      <ConfigEditor
+        v-if="!descriptor || (hasPanel && viewMode === 'config')"
+        ref="pluginEditor"
+        mode="plan"
+        :plan-id="planId"
+        :save-target="saveTarget"
+      >
+        <template v-if="descriptor" #fallback><EditorTable /></template>
+      </ConfigEditor>
+      <EditorTable v-else />
     </PlanConfig>
   </div>
 </template>

@@ -140,14 +140,6 @@
       "configTypes": [
         "OkApConfig"
       ]
-    },
-    {
-      "pluginName": "general_adapter",
-      "packageName": "auto-mas-general-adapter",
-      "configTypes": [
-        "GeneralConfig",
-        "UniversalPlanConfig"
-      ]
     }
   ],
   "companions": [
@@ -213,7 +205,6 @@
     "virtual_display",
     "obs_replay",
     "signflow",
-    "signflow_notes",
-    "general_adapter"
+    "signflow_notes"
   ]
 }

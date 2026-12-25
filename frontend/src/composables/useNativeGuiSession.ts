@@ -193,8 +193,7 @@ export function useNativeGuiSession(options: {
   function startConfig(
     scriptId: string,
     userId: string,
-    operation: ConfigOperation,
-    plan?: { id: string; day: string }
+    operation: ConfigOperation
   ): Promise<boolean> {
     const viewOnly = operation === 'view'
     // 同一页面只持有一条会话；收尾帧窗口结束前也不覆盖旧订阅。
@@ -213,17 +212,7 @@ export function useNativeGuiSession(options: {
           requestTaskStart(
             {
               mode: viewOnly ? TaskMode.SCRIPT_VIEW : TaskMode.SCRIPT_CONFIG,
-              tasks: {
-                0: {
-                  uid: scriptId,
-                  children: {
-                    0: {
-                      uid: userId,
-                      ...(plan && { params: { plan_id: plan.id, plan_day: plan.day } }),
-                    },
-                  },
-                },
-              },
+              tasks: { 0: { uid: scriptId, children: { 0: { uid: userId } } } },
             },
             { source: 'script_config', target_kind: userId === 'default' ? 'script' : 'user' }
           )

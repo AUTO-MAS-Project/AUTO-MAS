@@ -15,14 +15,6 @@ export type PluginProvidedScriptType = {
     userConfigType: string;
     planConfigType?: (string | null);
     /**
-     * 新建托管时的展示分组
-     */
-    creationGroup?: ('general' | 'specialized' | null);
-    /**
-     * 创建计划时必须选择所属托管
-     */
-    planRequiresScript?: boolean;
-    /**
      * 专项声明的游戏标识，供首页活动与卫星展示使用
      */
     activityGame?: (string | null);

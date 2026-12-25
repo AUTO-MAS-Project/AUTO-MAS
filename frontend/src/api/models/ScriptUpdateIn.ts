@@ -3,6 +3,7 @@
 /* tslint:disable */
 /* eslint-disable */
 import type { BAAHConfigInput } from './BAAHConfigInput';
+import type { GeneralConfigInput } from './GeneralConfigInput';
 import type { MaaEndConfigInput } from './MaaEndConfigInput';
 import type { OkNteConfigInput } from './OkNteConfigInput';
 import type { ScriptEntryInput } from './ScriptEntryInput';
@@ -14,5 +15,5 @@ export type ScriptUpdateIn = {
     /**
      * 托管更新数据
      */
-    data: (OkNteConfigInput | MaaEndConfigInput | BAAHConfigInput | ScriptEntryInput);
+    data: (GeneralConfigInput | OkNteConfigInput | MaaEndConfigInput | BAAHConfigInput | ScriptEntryInput);
 };

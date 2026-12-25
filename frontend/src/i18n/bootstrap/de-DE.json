@@ -94,7 +94,6 @@
     "plugins": {
       "baah_adapter": "BAAH-Adapter",
       "bettergi_adapter": "BetterGI-Adapter",
-      "general_adapter": "Adapter für allgemeine Skripte",
       "general_emulator_adapter": "Allgemeiner Emulatoradapter",
       "hypergryph_launcher": "Hypergryph Launcher",
       "ldplayer_adapter": "LDPlayer-Emulatoradapter",
