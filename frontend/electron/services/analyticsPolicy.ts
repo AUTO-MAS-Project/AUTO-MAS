@@ -39,9 +39,6 @@ const screens = [
   'queue',
   'scheduler',
   'history',
-  'gamesign',
-  'community_sign',
-  'community_activity',
   'theme_store',
   'settings',
   'taskboard',
@@ -293,24 +290,6 @@ const schemas: Record<AnalyticsEventName, Record<string, readonly string[]>> = {
     target_kind: ['mas', 'native', 'unknown'],
     forced: ['yes', 'no'],
     outcome: ['success', 'failure', 'confirmation_required'],
-    duration_bucket: duration,
-  },
-  community_login_finished: {
-    // 库街区短信登录与塔吉多账密登录并入同一事件：都是「社区凭据获取」的终态，
-    // 只是拿凭据的方式不同，用 provider/stage 区分即可，不必再建三个近乎相同的事件。
-    provider: ['miyoushe', 'skland', 'kuro', 'taygedo'],
-    stage: ['create', 'scan', 'save', 'sms', 'password'],
-    outcome: [
-      'saved',
-      'confirmed_unsaved',
-      'failure',
-      'expired',
-      'cancelled',
-      'replaced',
-      'unmounted',
-      // 插件未启用 / 未解锁时不是登录失败，用户根本没走到验证环节
-      'unsupported',
-    ],
     duration_bucket: duration,
   },
   notification_test_finished: {

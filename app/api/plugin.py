@@ -69,6 +69,7 @@ from app.config.wire import (
     config_group_contract,
 )
 from app.core import Config
+from app.core.game_calendar import plugin_activity_game
 from app.core.i18n import AppLocale, PluginResources
 from app.core.local_control_auth import (
     CONTROL_HEADER,
@@ -101,9 +102,9 @@ from app.plugin.runtime.solver_input import (
     SolverInputRequest,
 )
 from app.plugin.types import (
-    RESTRICTED_PLUGIN_NAMES,
     PluginState,
     plugin_locale,
+    restricted_plugin_names,
 )
 from app.services.maaend_issue_report import (
     parse_segmented_issue_report_rule,
@@ -330,7 +331,7 @@ def _provided_script(record: PluginRecord) -> PluginProvidedScriptType | None:
         block_surfaces.append("plan")
     return PluginProvidedScriptType(
         scriptKey=script_key,
-        activityGame=decl.activity_game,
+        activityGame=plugin_activity_game(decl),
         firstAccountMode=decl.first_account_mode,
         scriptConfigType=decl.script_type.__name__,
         userConfigType=decl.user_type.__name__,
@@ -447,7 +448,7 @@ async def update_plugin_registry(
 def _market_visible(meta: PluginMeta) -> bool:
     """受控插件仅在神秘入口当日已解锁时进入市场，其余插件始终可见。"""
     info = meta.effective.info
-    if info.plugin_name not in RESTRICTED_PLUGIN_NAMES:
+    if info.plugin_name not in restricted_plugin_names():
         return True
     return is_unlocked()
 

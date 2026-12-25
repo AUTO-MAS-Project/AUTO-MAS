@@ -1,7 +1,8 @@
 import * as THREE from 'three'
 import type { SatelliteModuleStatus } from '@/composables/useSatelliteStatus'
 
-import { createRainbowIcon, type RainbowIcon } from './centerRainbow'
+import { loadSceneImages } from './iconLoader'
+import type { RainbowIcon } from './centerRainbow'
 import {
   CENTER_PRESS_SCALE_X,
   CENTER_PRESS_SCALE_Y,
@@ -10,7 +11,12 @@ import {
   SATELLITE_CONFIG as C,
 } from './config'
 import { getOrbitIcon, getGalaxyLayout, ORBIT_PERIOD_MS, type OrbitSlot } from './orbitLayout'
-import { createHologram, createHologramIcon, createHologramGeometry } from './hologram'
+import {
+  createHologram,
+  createHologramIcon,
+  replaceHologramIcon,
+  createHologramGeometry,
+} from './hologram'
 import { StatusGlows } from './statusGlows'
 import { isAprilFools } from './eggs'
 import { OrbitPulses } from './orbitPulses'
@@ -42,7 +48,7 @@ import {
   createOrbitLine,
   createPointCloud,
   disposeObject,
-  loadSceneImages,
+  replaceCenterTexture,
   resizeRenderer,
   RENDER_ORDER,
   type PointCloud,
@@ -225,6 +231,13 @@ export class SatelliteScene {
   private readonly tmpQuaternion = new THREE.Quaternion()
   private readonly tmpColor = new THREE.Color()
 
+  private readonly loading = new AbortController()
+  private initialFallback = false
+
+  get initialFrameHasFallback(): boolean {
+    return this.initialFallback
+  }
+
   constructor(host: HTMLElement, options: { isDark: boolean }) {
     this.host = host
     this.isDark = options.isDark
@@ -256,21 +269,27 @@ export class SatelliteScene {
     this.resize()
   }
 
-  /** 加载中心图标和各卫星的图片；加载期间 isCancelled 变真就返回 false，场景交给调用方销毁 */
+  /** 加载中心图标和各卫星的图片；加载期间销毁场景会取消请求并返回 false */
   async load(
     centerIconUrl: string,
     modules: readonly SatelliteSceneModule[],
-    isCancelled: () => boolean
+    {
+      onTextureRecovered,
+      enableRecovery = true,
+    }: { onTextureRecovered?: () => void; enableRecovery?: boolean } = {}
   ): Promise<boolean> {
-    const [centerCanvas, ...iconCanvases] = await loadSceneImages(centerIconUrl, modules, 256)
-    if (isCancelled()) {
-      return false
-    }
+    const loaded = await loadSceneImages(centerIconUrl, modules, 256, {
+      signal: this.loading.signal,
+      enableRecovery,
+    })
+    if (!loaded || this.disposed) return false
+    const [core, ...icons] = loaded
+    this.initialFallback = loaded.some(slot => slot.isFallback)
 
     const center = new THREE.Mesh(
       new THREE.PlaneGeometry(C.centerCardSize, C.centerCardSize),
       new THREE.MeshBasicMaterial({
-        map: createCanvasTexture(centerCanvas),
+        map: createCanvasTexture(core.canvas),
         transparent: true,
         opacity: 0,
         // 图标外围全透明的地方不写深度，绕到背后的卫星和轨道按图标轮廓被挡住；
@@ -281,7 +300,7 @@ export class SatelliteScene {
     center.renderOrder = RENDER_ORDER.coreIcon
     center.scale.setScalar(0.001)
     this.centerCard = center
-    this.centerIconCanvas = centerCanvas
+    this.centerIconCanvas = core.canvas
     this.scene.add(center)
 
     const { ringCount, slots } = getGalaxyLayout(modules.length)
@@ -289,7 +308,7 @@ export class SatelliteScene {
       // 没有第二组卫星时只显示第一条轨道。
       line.visible = i < ringCount
     })
-    this.icons = iconCanvases.map((canvas, i) => ({
+    this.icons = icons.map(({ canvas }, i) => ({
       module: modules[i],
       kind: 'idle',
       image: createHologramIcon(canvas),
@@ -311,6 +330,23 @@ export class SatelliteScene {
       return satellite
     })
 
+    core.onRecovered = canvas => {
+      if (this.disposed || !this.centerCard) return
+      this.centerIconCanvas = canvas
+      this.centerRainbow = replaceCenterTexture(
+        this.centerCard.material,
+        canvas,
+        this.isCenterRainbow
+      )
+      onTextureRecovered?.()
+    }
+    icons.forEach((slot, i) => {
+      slot.onRecovered = canvas => {
+        if (this.disposed) return
+        replaceHologramIcon(this.icons[i].image, canvas)
+        onTextureRecovered?.()
+      }
+    })
     return true
   }
 
@@ -363,23 +399,7 @@ export class SatelliteScene {
       return
     }
 
-    let texture: THREE.CanvasTexture
-    if (rainbow) {
-      const icon = createRainbowIcon(this.centerIconCanvas, performance.now())
-      if (!icon) {
-        return
-      }
-      this.centerRainbow = icon
-      texture = createCanvasTexture(icon.canvas)
-    } else {
-      // 炫彩用的画布随贴图一起丢掉，下次触发再建
-      this.centerRainbow = null
-      texture = createCanvasTexture(this.centerIconCanvas)
-    }
-
-    material.map.dispose()
-    material.map = texture
-    material.needsUpdate = true
+    this.centerRainbow = replaceCenterTexture(material, this.centerIconCanvas, rainbow)
   }
 
   /** 背景流星开关（脚本运行暂停动效时由组件关掉） */
@@ -807,7 +827,9 @@ export class SatelliteScene {
   }
 
   dispose(): void {
+    if (this.disposed) return
     this.disposed = true
+    this.loading.abort()
     this.pulses = null
     this.fx.clear()
     this.reveal?.effect.dispose()

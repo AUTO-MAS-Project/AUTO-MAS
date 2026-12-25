@@ -2,7 +2,7 @@
 /* istanbul ignore file */
 /* tslint:disable */
 /* eslint-disable */
-import type { TaskItemDocument } from './TaskItemDocument';
+import type { SchedulerTaskTree } from './SchedulerTaskTree';
 import type { TaskMode } from './TaskMode';
 import type { TaskTriggerReason } from './TaskTriggerReason';
 import type { WSTaskScriptIdentityData } from './WSTaskScriptIdentityData';
@@ -10,7 +10,7 @@ import type { WSTaskScriptIdentityData } from './WSTaskScriptIdentityData';
  * 一个运行中任务的 HTTP 初始快照。
  */
 export type TaskRuntimeSnapshotItem = {
-    task: TaskItemDocument;
+    task: SchedulerTaskTree;
     /**
      * 任务 ID
      */

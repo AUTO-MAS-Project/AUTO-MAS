@@ -38,6 +38,7 @@ class ActiveChange:
     source: ChangeSource = "change"
     lease_id: str = field(default_factory=lambda: str(uuid4()))
     update_exit_prepared: bool = False
+    lifecycle_committed: bool = False
 
 
 class _ChangeGate:
@@ -46,8 +47,8 @@ class _ChangeGate:
         self._active: ActiveChange | None = None
         self._stop_task: asyncio.Task[None] | None = None
         self._stop_error: str | None = None
-        self._manual_community_sign_count = 0
         self._session_operations = 0
+        self._plugin_operations = 0
         self._draining_sessions: asyncio.Task[None] | None = None
         self._quitting = False
         self.backup_in_progress = False
@@ -91,6 +92,10 @@ class _ChangeGate:
     @asynccontextmanager
     async def session_operation(self) -> AsyncIterator[None]:
         """独立诊断和手动预览不计入队列，排空时仍需等当前操作结束。"""
+        from app.core import ShutdownCoordinator
+
+        if ShutdownCoordinator.exit_reason is not None:
+            raise TaskAdmissionClosed()
         self.check_accepting()
         self._session_operations += 1
         try:
@@ -98,20 +103,20 @@ class _ChangeGate:
         finally:
             self._session_operations -= 1
 
+    async def wait_session_operations(self) -> None:
+        """已受理的会话/系统操作结算后再继续退出或清理。"""
+        while self._session_operations:
+            await asyncio.sleep(0.02)
+
     @asynccontextmanager
-    async def manual_community_sign(self) -> AsyncIterator[None]:
+    async def plugin_operation(self) -> AsyncIterator[None]:
+        """登记插件正在执行的一轮真实业务；常驻循环和等待下一轮不计数。"""
         self.check_accepting()
-        self._manual_community_sign_count += 1
+        self._plugin_operations += 1
         try:
             yield
         finally:
-            self._manual_community_sign_count -= 1
-
-    @property
-    def active_community_sign_count(self) -> int:
-        from app.core import MainTimer
-
-        return self._manual_community_sign_count + int(MainTimer.community_sign_active)
+            self._plugin_operations -= 1
 
     @property
     def _work_drained(self) -> bool:
@@ -120,9 +125,9 @@ class _ChangeGate:
         return (
             TaskManager.idle
             and not self._session_operations
+            and not self._plugin_operations
             and not TaskManager.finishing_count
             and not config_manager.active_trigger_count
-            and not self.active_community_sign_count
         )
 
     @property
@@ -176,7 +181,6 @@ class _ChangeGate:
             "runningCount": TaskManager.running_count,
             "finishingCount": TaskManager.finishing_count,
             "activeTriggerCount": config_manager.active_trigger_count,
-            "activeCommunitySignCount": self.active_community_sign_count,
             "stoppingAll": TaskManager.stopping_all,
             "stopError": self._stop_error,
             "exitReason": ShutdownCoordinator.exit_reason,
@@ -246,6 +250,8 @@ class _ChangeGate:
 
         self._check_exit()
         current = self._owned(owner_id, source)
+        if current.lifecycle_committed:
+            raise ChangeConflict("lifecycle_committed", "插件已开始拆卸，不能撤销封口")
         if self.backup_in_progress:
             raise ChangeConflict("backup_in_progress", "正在备份操作数据")
         # 重试先清除上次失败并取消登录等待，空闲或已在停止时也必须执行。
@@ -315,6 +321,13 @@ class _ChangeGate:
         assert self.active is not None
         self._active = replace(self.active, update_exit_prepared=True)
 
+    def commit_lifecycle(self, owner_id: str, lease_id: str) -> None:
+        """一旦授权执行，当前实例只能受控退出，禁止恢复接单。"""
+        current = self._owned(owner_id, "change")
+        if current.lease_id != lease_id:
+            raise ChangeConflict("change_in_progress", "变更租约已变化")
+        self._active = replace(current, lifecycle_committed=True)
+
     async def abort_online(self, owner_id: str, lease_id: str | None) -> None:
         """先等已经发出的停止和会话关闭请求收尾，不能带着旧关闭请求重新接单。"""
         self._check_exit()
@@ -340,6 +353,8 @@ class _ChangeGate:
     ) -> None:
         self._check_exit()
         current = self._owned(owner_id, source)
+        if current.lifecycle_committed:
+            raise ChangeConflict("lifecycle_committed", "插件已开始拆卸，不能撤销封口")
         if self.backup_in_progress:
             raise ChangeConflict("backup_in_progress", "正在备份操作数据")
         if lease_id is not None and current.lease_id != lease_id:

@@ -1,7 +1,7 @@
 import type { BuiltinScriptType, PluginEditorScriptType } from '@/types/script'
 import generalIcon from '@/assets/AUTO-MAS.ico'
 import hsrIcon from '@/assets/hsr.png'
-import m9aIcon from '@/assets/M9A.png'
+import m9aIcon from '@/assets/M9A.ico'
 import maafwIcon from '@/assets/maafw.png'
 import mssIcon from '@/assets/mss.png'
 

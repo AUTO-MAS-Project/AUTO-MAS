@@ -1,10 +1,8 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
 import { message } from 'ant-design-vue'
-import { BlockOutlined } from '@ant-design/icons-vue'
 import { useI18n } from 'vue-i18n'
 import type { GlobalConfig } from '@/api'
-import SectionCard from '@/components/ui/SectionCard.vue'
 import SettingRow from '@/components/ui/SettingRow.vue'
 import { getConfig, saveConfig } from '@/utils/config'
 import type { SettingGroupChangeHandler } from '@/views/setting/settingTypes'
@@ -144,8 +142,7 @@ onMounted(async () => {
 </script>
 
 <template>
-  <SectionCard :title="text('title')" :icon="BlockOutlined">
-    <a-alert type="warning" show-icon class="card-alert" :message="text('experimental')" />
+  <div>
     <a-alert
       v-if="supported === false"
       type="info"
@@ -235,39 +232,37 @@ onMounted(async () => {
       </div>
     </SettingRow>
 
-    <template #footer>
-      <div class="footer-actions">
-        <a-button
-          :disabled="supported !== true"
-          :loading="clearingCredentials"
-          @click="clearCredentials"
-          >{{ text('clearCredentials') }}</a-button
-        >
-        <a-button
-          danger
-          :disabled="supported !== true || starting !== null || loggingOut"
-          :loading="loggingOut"
-          @click="logout"
-          >{{ text('closeLogoff') }}</a-button
-        >
-        <a-button
-          :disabled="supported !== true || starting !== null"
-          :loading="starting === 'open'"
-          @click="open([], 'open')"
-        >
-          {{ text('open') }}
-        </a-button>
-        <a-button
-          type="primary"
-          :disabled="supported !== true || starting !== null || !launchIds.length"
-          :loading="starting === 'all'"
-          @click="open(launchIds, 'all')"
-        >
-          {{ text('openWithTasks') }}
-        </a-button>
-      </div>
-    </template>
-  </SectionCard>
+    <footer class="footer-actions">
+      <a-button
+        :disabled="supported !== true"
+        :loading="clearingCredentials"
+        @click="clearCredentials"
+        >{{ text('clearCredentials') }}</a-button
+      >
+      <a-button
+        danger
+        :disabled="supported !== true || starting !== null || loggingOut"
+        :loading="loggingOut"
+        @click="logout"
+        >{{ text('closeLogoff') }}</a-button
+      >
+      <a-button
+        :disabled="supported !== true || starting !== null"
+        :loading="starting === 'open'"
+        @click="open([], 'open')"
+      >
+        {{ text('open') }}
+      </a-button>
+      <a-button
+        type="primary"
+        :disabled="supported !== true || starting !== null || !launchIds.length"
+        :loading="starting === 'all'"
+        @click="open(launchIds, 'all')"
+      >
+        {{ text('openWithTasks') }}
+      </a-button>
+    </footer>
+  </div>
 </template>
 
 <style scoped>

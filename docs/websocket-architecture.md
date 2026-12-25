@@ -44,7 +44,6 @@
 | `TaskManager` | `task.created` | — |
 | `Main` | `backend.shutdown.ready` / `frontend.close.requested` / `frontend.restart.requested` / `power.countdown.updated` / `power.countdown.cancelled` / `power.sign.updated` | `desktop-session.login.finished`（桌面分身登录结束） |
 | `Update` | `update.progress` / `update.completed` / `update.failed` / `update.cancelled` | — |
-| `GameSign` | `gamesign.result.updated` | — |
 | `EmulatorManager` | `emulator.notice` | — |
 
 完整常量定义：`app/core/ws/protocol.py`。

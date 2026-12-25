@@ -13,7 +13,9 @@ from ..types import CloseResult, ExecutionSessionTarget, ReadySession
 
 _NOT_FOUND = frozenset({2, 1168, 7022})
 _LOGOFF_CONFIRM_SECONDS = 2.0
+_LOGOFF_DOWN_CONFIRM_SECONDS = 10.0
 _LOGOFF_POLL_SECONDS = 0.1
+_WTS_DOWN_STATE = 8
 
 
 class _WTSInfo(C.Structure):
@@ -178,11 +180,25 @@ def _winerror(error: BaseException | None) -> int | None:
     return native if isinstance(native, int) else None
 
 
+def login_ended(session: ReadySession) -> bool:
+    """只读核查原登录代次是否已结束；不发注销，查询失败时返回 False。"""
+    try:
+        info = _read_session_info(session.session_id)
+    except (OSError, RuntimeError):
+        return False
+    if info is None:
+        return True
+    number, logon, _ = info
+    return number == session.session_id and logon > 0 and logon != session.logon_id
+
+
 def _wait_for_logoff(
     session: ReadySession, logoff_error: Exception | None
 ) -> CloseResult:
     """只复查原登录，不重新发注销，也不依赖注销中的用户名、域或 SID。"""
-    deadline = time.monotonic() + _LOGOFF_CONFIRM_SECONDS
+    started = time.monotonic()
+    deadline = started + _LOGOFF_CONFIRM_SECONDS
+    down_deadline = started + _LOGOFF_DOWN_CONFIRM_SECONDS
     lifecycle_event(
         "wts_logoff_reply",
         sessionId=session.session_id,
@@ -221,6 +237,9 @@ def _wait_for_logoff(
                 observation = "same_login"
                 if logoff_error is None:
                     reason = "logoff_unconfirmed"
+                    # WTSDown(8) 表示 Windows 正在销毁原登录，允许有界等待其完成收尾。
+                    if state == _WTS_DOWN_STATE:
+                        deadline = max(deadline, down_deadline)
             else:
                 observation = "identity_incomplete"
         except (OSError, RuntimeError) as error:
@@ -300,8 +319,17 @@ def logoff_ready_session(session: ReadySession) -> CloseResult:
         return CloseResult(False, "close_unverified")
 
     logoff_error = None
+    if current is not None and current.state == _WTS_DOWN_STATE:
+        # Windows 已在销毁该会话，不重复下发 WTSLogoffSession，只等待原登录消失。
+        return _wait_for_logoff(session, None)
     try:
         _logoff(number)
     except (OSError, RuntimeError) as error:
         logoff_error = error
     return _wait_for_logoff(session, logoff_error)
+
+
+# Shared WTS primitives, not child-session ownership decisions.
+read_session_login = _read_login
+issue_logoff = _logoff
+confirm_logoff = _wait_for_logoff

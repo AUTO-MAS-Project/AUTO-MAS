@@ -1,6 +1,6 @@
 # 配套 wheel 验收支持表
 
-逐项登记实际执行过的记录。只有 `plugin_release_acceptance.py` 输出 `passed`（证据摘要匹配、精确 SDK、升级实测和整批依赖均通过）才在结果填「通过」；缺包、缺证据或缺升级基线时保持「待验收」。各阶段分开记录，口径见 [README.md](README.md)。
+逐项登记实际执行过的记录。只有 `plugin_release_acceptance.py` 输出 `passed`（证据摘要匹配、SDK 兼容性、升级实测和整批依赖均通过）才在结果填「通过」；缺包、缺证据或缺升级基线时保持「待验收」。各阶段分开记录，口径见 [README.md](README.md)。
 
 ## A 合入前（测试构建 wheel）
 
@@ -44,7 +44,7 @@
 | `2a49b6fff6` | 3.12.13-windows-amd64 | 5.10.0b2.dev5 | auto-mas-maafw-adapter-kit | 0.3.1 | 4557fee0f32df65ee111446388a8a3c45eccae54fbfd4a49463a94e42993e4a7 | missing | not_applicable | pending / awaiting_evidence |
 | `2a49b6fff6` | 3.12.13-windows-amd64 | 5.10.0b2.dev5 | auto-mas-maafw-interface | 0.3.1 | 8ae2724a2ac700f0b258205444cca596e022d5b316355e5bf5efb7f99ab26e1b | missing | not_applicable | pending / awaiting_evidence |
 | `2a49b6fff6` | 3.12.13-windows-amd64 | 5.10.0b2.dev5 | auto-mas-maafw-native | 0.3.0 | 44a91f81369efea9265ad690320cab377e5e22b37654c34aa791ab404f0b42be | missing | not_applicable | pending / awaiting_evidence |
-| 待验收 | - | - | 第三方插件样本 | - | - | - | - | 待验收：以 `--package <发行名>` 验收，须声明 `auto-mas-plugin` 与 `auto-mas-id` 并精确依赖目标 SDK |
+| 待验收 | - | - | 第三方插件样本 | - | - | - | - | 待验收：以 `--package <发行名>` 验收，须声明 `auto-mas-plugin` 与 `auto-mas-id` 并声明兼容目标 SDK 的版本要求 |
 
 ## C 准备发版
 

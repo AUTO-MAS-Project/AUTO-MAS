@@ -2,7 +2,6 @@
 #
 # - GitHub Actions 工作流通过 `scripts/ci_checks.py run <ID>` 执行本表中的检查项。
 # - 本地检查通过 `scripts/ci_checks.py check`（或兼容入口 `scripts/pr_check.py`）读取本表。
-# - `.githooks/pre-push` 默认执行 `scripts/ci_checks.py check --fast`（仅跑 tier = "fast" 的秒级检查，失败阻断推送）。
 # - `tests/scripts/test_pr_check.py` 校验本表与 `.github/workflows/*.yml` 的双向一致性：
 #   新增或修改 PR 检查时，先更新本表，再在对应工作流中调用 `scripts/ci_checks.py run <ID>`。
 
@@ -205,19 +204,18 @@ command = [
 ]
 env = "python"
 tier = "full"
-globs = [
-  "app/**",
-  "tests/**",
-  "scripts/**",
-  "plugins/**",
-  "main.py",
-  "pyproject.toml",
-  "uv.lock",
-  "frontend/src/host/**",
-  ".github/workflows/python-tests.yml",
-]
-exclude_globs = [
-  "frontend/src/host/**/*.test.ts",
+# 宿主契约和插件包元数据是显式输入。其余路径默认执行，仅跳过下列文档和配置。
+# 工作流与清单的双向契约由 tests/scripts/test_pr_check.py 校验，工作流变更不得跳过。
+globs = ["frontend/src/host/**", "plugins/*/README.md"]
+exclude_globs = ["frontend/src/host/**/*.test.ts"]
+fallback_exclude_globs = [
+  "**/*.md",
+  "frontend/**",
+  "docs/**",
+  "changelog.d/**",
+  ".agents/**",
+  ".vscode/**",
+  ".github/ISSUE_TEMPLATE/**",
 ]
 forbid = "禁止用 -k 只跑自己关心的用例充当全量结论，也不要改动无关测试来消错。"
 fix = "按失败用例修复实现后在仓库根目录重跑上述命令。"
@@ -239,6 +237,7 @@ globs = [
   "uv.lock",
   ".github/workflows/python-tests.yml",
 ]
+exclude_globs = ["**/*.md"]
 forbid = "禁止用 type: ignore 掩盖跨平台契约类型不兼容。"
 fix = "修复报错处的平台类型声明后重跑 uv run --no-sync mypy --config-file mypy-platform.ini --platform win32。"
 
@@ -259,6 +258,7 @@ globs = [
   "uv.lock",
   ".github/workflows/python-tests.yml",
 ]
+exclude_globs = ["**/*.md"]
 forbid = "禁止用 type: ignore 掩盖跨平台契约类型不兼容。"
 fix = "修复报错处的平台类型声明后重跑 uv run --no-sync mypy --config-file mypy-platform.ini --platform linux。"
 
@@ -279,6 +279,7 @@ globs = [
   "uv.lock",
   ".github/workflows/python-tests.yml",
 ]
+exclude_globs = ["**/*.md"]
 forbid = "禁止用 type: ignore 掩盖跨平台契约类型不兼容。"
 fix = "修复报错处的平台类型声明后重跑 uv run --no-sync mypy --config-file mypy-platform.ini --platform darwin。"
 

@@ -5,7 +5,13 @@ from uuid import uuid4
 
 import pytest
 
-from app.core.config.upgrade import RECORD, migrate_game_documents
+from app.core.config.upgrade import (
+    RECORD,
+    migrate_desktop_targets,
+    migrate_game_documents,
+    migrate_game_parent_bindings,
+    required_desktop_plugins,
+)
 from app.utils import io
 
 
@@ -233,3 +239,239 @@ def test_shared_client_with_different_launch_settings_migrates_separately(
     assert first_info["launch_with_launcher"] is True
     assert first_info["launch_path"] == str(launcher)
     assert games[second_id]["info"][target_field] == expected
+
+
+@pytest.mark.parametrize("old_game_migration_done", [False, True])
+def test_protocol_placeholder_and_endfield_bindings_survive_retry(
+    tmp_path, old_game_migration_done
+):
+    url, end, cn, other, mfw, manual = (str(uuid4()) for _ in range(6))
+    client = str(tmp_path / "Endfield.exe")
+    scripts = collection(
+        (
+            url,
+            "MaaFWConfig",
+            {
+                "Info": {"Name": "旧协议"},
+                "Game": {
+                    "LaunchMode": "URL",
+                    "URL": "steam://example",
+                    "LaunchPath": "example.exe",
+                },
+                "users": collection(
+                    (manual, "MaaFWUserConfig", {"game": {"game_id": "@parent"}})
+                ),
+            },
+        ),
+        (
+            end,
+            "MaaEndConfig",
+            {
+                "Game": {"Path": client, "ControllerType": "Win32-Front"},
+                "users": collection(
+                    (cn, "MaaEndUserConfig", {"Info": {"Resource": "官服"}}),
+                    (other, "MaaEndUserConfig", {"info": {"server": "US"}}),
+                ),
+            },
+        ),
+        (mfw, "MSSConfig", {"Game": {"LaunchMode": "URL", "LaunchPath": client}}),
+    )
+    original = tmp_path / "scripts.yaml"
+    io.write_file(original, scripts)
+    before = original.read_bytes()
+
+    def resolve(path):
+        return client if path == client else None
+
+    if old_game_migration_done:
+        io.write_file(tmp_path / RECORD, {"complete": True})
+    assert required_desktop_plugins(tmp_path) == {
+        "hypergryph_launcher": "auto-mas-hypergryph-launcher",
+        "win_process_adapter": "auto-mas-win-process-adapter",
+    }
+    if not old_game_migration_done:
+        migrate_game_documents(tmp_path, resolve_installation={"EndfieldGame": resolve})
+    migrate_desktop_targets(tmp_path, resolve)
+    migrate_game_parent_bindings(tmp_path)
+    games_path = tmp_path / "games.yaml"
+    first = original.read_bytes(), games_path.read_bytes()
+    migrate_desktop_targets(tmp_path, resolve)
+    assert first == (original.read_bytes(), games_path.read_bytes())
+    backup = "legacy-json/v2.4-desktop" if old_game_migration_done else "legacy-game"
+    assert (tmp_path / backup / original.name).read_bytes() == before
+    games = io.read_dict_file(games_path)
+    rows = io.read_dict_file(original)["data"]
+    assert [item["type"] for item in games["order"]] == [
+        "WinProcessGame",
+        "EndfieldGame",
+    ]
+    assert games["data"][games["order"][0]["uid"]] == {"info": {"name": "旧协议"}}
+    assert rows[url]["game"] == {"game_id": "-", "device_id": "-"}
+    assert rows[url]["users"]["data"][manual]["game"]["game_id"] == "-"
+    assert rows[url]["Game"] == {"LaunchMode": "DirectExe"}
+    target = rows[end]["game"]
+    assert rows[mfw]["game"] == target
+    game = games["data"][target["game_id"]]
+    assert game["info"]["path"] == client
+    assert game["devices"]["data"][target["device_id"]]["info"]["index"] == "client"
+    accounts = rows[end]["users"]["data"]
+    assert accounts[cn]["game"]["game_id"] == "@parent"
+    assert accounts[other]["game"]["game_id"] == "-"
+
+
+@pytest.mark.parametrize(
+    ("kind", "game", "expected"),
+    [
+        ("MaaEndConfig", {"ControllerType": "ADB", "Path": "old.exe"}, set()),
+        ("MaaEndConfig", {"ControllerType": "Win32-Front"}, set()),
+        ("M9AConfig", {"LaunchMode": "AttachOnly"}, set()),
+        ("MSSConfig", {"LaunchMode": "URL"}, {"win_process_adapter"}),
+        (
+            "MaaEndConfig",
+            {"LauncherPath": "Launcher.exe"},
+            {"win_process_adapter", "hypergryph_launcher"},
+        ),
+    ],
+)
+def test_desktop_upgrade_only_requires_plugins_for_pending_targets(
+    tmp_path, kind, game, expected
+):
+    """旧版完成通用迁移后新建的托管也要预备目标，安卓与空托管不触发。"""
+    io.write_file(tmp_path / RECORD, {"complete": True})
+    io.write_file(
+        tmp_path / "scripts.yaml", collection((str(uuid4()), kind, {"Game": game}))
+    )
+    assert set(required_desktop_plugins(tmp_path)) == expected
+
+
+@pytest.mark.parametrize("shared", [False, True])
+def test_protocol_migration_only_replaces_exclusive_process(tmp_path, shared):
+    sid, game, other = (str(uuid4()) for _ in range(3))
+    old = {"info": {"name": "原进程", "path": "old.exe", "arguments": ["-launch"]}}
+    io.write_file(tmp_path / "games.yaml", collection((game, "WinProcessGame", old)))
+    rows = [
+        (sid, "M9AConfig", {"Game": {"LaunchMode": "URL"}, "game": {"game_id": game}})
+    ]
+    if shared:
+        rows.append((other, "GeneralConfig", {"game": {"game_id": game}}))
+    io.write_file(tmp_path / "scripts.yaml", collection(*rows))
+    assert set(required_desktop_plugins(tmp_path)) == {
+        "win_process_adapter",
+        "hypergryph_launcher",
+    }
+    migrate_desktop_targets(tmp_path, lambda _: None)
+    saved = io.read_dict_file(tmp_path / "scripts.yaml")["data"]
+    games = io.read_dict_file(tmp_path / "games.yaml")["data"]
+    assert saved[sid]["game"]["game_id"] == "-"
+    if shared:
+        assert saved[other]["game"]["game_id"] == game
+        assert games.pop(game) == old
+    assert list(games.values()) == [{"info": {"name": "原进程"}}]
+
+
+def test_beta1_maaend_account_targets_survive_parent_migration(tmp_path):
+    """账号独立目标必须单独转换，不能因托管已成功迁移就继承另一份安装。"""
+    sid, parent, own, unsupported, cn, other, lost, inherited = (
+        str(uuid4()) for _ in range(8)
+    )
+    first, second = (str(tmp_path / name / "Endfield.exe") for name in ("a", "b"))
+    io.write_file(
+        tmp_path / "games.yaml",
+        collection(
+            (parent, "WinProcessGame", {"info": {"name": "托管", "path": first}}),
+            (own, "WinProcessGame", {"info": {"name": "账号", "path": second}}),
+            (
+                unsupported,
+                "WinProcessGame",
+                {"info": {"name": "未知", "path": "old.exe"}},
+            ),
+        ),
+    )
+
+    def account(uid, target, server="官服"):
+        return (
+            uid,
+            "MaaEndUserConfig",
+            {
+                "Info": {"Resource": server},
+                "game": {
+                    "game_id": target,
+                    "device_id": str(uuid4()) if target != "-" else "-",
+                },
+            },
+        )
+
+    script = {
+        "Game": {"ControllerType": "Win32-Front", "Path": "stale.exe"},
+        "game": {"game_id": parent},
+        "UserData": collection(
+            account(cn, own),
+            account(other, own, "US"),
+            account(lost, unsupported),
+            account(inherited, "-"),
+        ),
+    }
+    path = tmp_path / "scripts.yaml"
+    io.write_file(path, collection((sid, "MaaEndConfig", script)))
+    migrate_game_parent_bindings(tmp_path)
+    migrate_desktop_targets(
+        tmp_path,
+        lambda raw: raw if raw in (first, second) else None,
+        legacy_inheritance=True,
+    )
+    saved = io.read_dict_file(path)["data"][sid]
+    users = saved["UserData"]["data"]
+    games = io.read_dict_file(tmp_path / "games.yaml")["data"]
+    assert games[saved["game"]["game_id"]]["info"]["path"] == first
+    binding = users[cn]["game"]
+    target = games[binding["game_id"]]
+    assert target["info"]["path"] == second
+    assert binding["device_id"] in target["devices"]["data"]
+    assert users[inherited]["game"]["game_id"] == "@parent"
+    assert users[other]["game"]["game_id"] == users[lost]["game"]["game_id"] == "-"
+    assert games[unsupported] == {"info": {"name": "未知"}}
+    before = path.read_bytes()
+    migrate_game_parent_bindings(tmp_path)
+    migrate_desktop_targets(tmp_path, lambda _: None, legacy_inheritance=True)
+    assert path.read_bytes() == before
+
+
+def test_desktop_migration_resumes_after_games_are_replaced(tmp_path, monkeypatch):
+    sid, gid, device = (str(uuid4()) for _ in range(3))
+    client = str(tmp_path / "Endfield.exe")
+    io.write_file(
+        tmp_path / "games.yaml",
+        collection(
+            (gid, "WinProcessGame", {"info": {"name": "终末地", "path": client}})
+        ),
+    )
+    io.write_file(
+        tmp_path / "scripts.yaml",
+        collection(
+            (
+                sid,
+                "MaaEndConfig",
+                {
+                    "Game": {"Path": client, "ControllerType": "Win32-Front"},
+                    "game": {"game_id": gid, "device_id": device},
+                },
+            )
+        ),
+    )
+    write = io.write_file
+
+    def interrupted(path, payload):
+        if path.name == "scripts.yaml":
+            raise OSError("write failed")
+        write(path, payload)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(io, "write_file", interrupted)
+        with pytest.raises(OSError, match="write failed"):
+            migrate_desktop_targets(tmp_path, lambda path: path)
+    migrate_desktop_targets(tmp_path, lambda _: None)
+    target = io.read_dict_file(tmp_path / "scripts.yaml")["data"][sid]["game"]
+    games = io.read_dict_file(tmp_path / "games.yaml")
+    assert games["order"] == [{"uid": gid, "type": "EndfieldGame"}]
+    assert target["game_id"] == gid
+    assert target["device_id"] in games["data"][gid]["devices"]["data"]

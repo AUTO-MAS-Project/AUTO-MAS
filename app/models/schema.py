@@ -860,7 +860,29 @@ class WSEmulatorOperationData(BaseModel):
     message: str = Field(default="", description="失败原因; 成功时为空")
 
 
-WSTaskInfoUpdatedData = TaskTreeData
+class SchedulerSessionHint(BaseModel, frozen=True):
+    """宿主调度界面的补充信息。实际执行目标和模式切换回退仍只读取运行树。"""
+
+    username: str | None = None
+    temporaryKind: Literal["main", "child_session", "local_user"] | None = None
+
+
+class SchedulerTaskTree(TaskTreeData):
+    """只扩展调度 HTTP/WS 的输出，不扩展插件可以读取或构造的 TaskScriptItem。"""
+
+    sessionHints: dict[str, SchedulerSessionHint] = Field(default_factory=dict)
+
+
+def scheduler_tree(task: TaskItem, tree: dict[str, Any]) -> dict[str, Any]:
+    """用本轮托管运行 UUID 附加稀疏提示，普通主桌面任务保留原始载荷。"""
+    return (
+        {**tree, "sessionHints": task._scheduler_session_hints}
+        if task._scheduler_session_hints
+        else tree
+    )
+
+
+WSTaskInfoUpdatedData = SchedulerTaskTree
 
 
 class WSTaskLogUpdatedData(BaseModel):
@@ -882,7 +904,7 @@ class WSTaskScriptIdentityData(BaseModel):
 class TaskRuntimeSnapshotItem(BaseModel):
     """一个运行中任务的 HTTP 初始快照。"""
 
-    task: TaskTreeData
+    task: SchedulerTaskTree
     taskId: str = Field(..., description="任务 ID")
     backgroundTaskId: str | None = Field(
         default=None, description="发起本任务的配置触发器后台任务 UUID"
@@ -964,7 +986,7 @@ class TaskStatusOut(OutBase):
 class WSTaskCompletedData(BaseModel):
     """任务完成消息数据 (type=task.completed)"""
 
-    task: TaskTreeData
+    task: SchedulerTaskTree
     result: str = Field(..., description="任务结果描述")
     outcome: Literal["success", "error", "cancelled"] = Field(
         ..., description="机器可读的任务结果"
@@ -1033,15 +1055,6 @@ class WSPowerSignData(BaseModel):
     """电源标志更新数据 (id=Main, type=power.sign.updated)"""
 
     signal: PowerSignal = Field(..., description="电源操作信号")
-
-
-class WSGameSignResultData(BaseModel):
-    """游戏签到结果广播数据 (id=GameSign, type=gamesign.result.updated)
-
-    result 为 JSON 序列化后的签到结果合并数据, 与 GET 快照接口返回一致。
-    """
-
-    result: str = Field(..., description="JSON 序列化的签到结果数据")
 
 
 class WSUpdateProgressData(BaseModel):
@@ -1747,7 +1760,6 @@ __all__ = [
     "WSFrontendCloseRequestedData",
     "PowerCountdownSnapshot",
     "WSPowerSignData",
-    "WSGameSignResultData",
     "WSUpdateProgressData",
     "WSMaaFWEnvPrepareProgressData",
     "WSMaaFWProjectUpdateProgressData",

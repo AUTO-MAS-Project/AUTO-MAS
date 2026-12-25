@@ -13,8 +13,7 @@
 - 开工就从最新的 `origin/dev` 拉分支（先 `git fetch`；fork 里是上游 `dev`），不要在旧的本地 `dev` 或旧分支上接着改——分支越旧，同步时越容易把这期间别人合入的改动整份盖掉。
 - 应用环境不再读取 `.env`：源码 Electron 与独立后端默认开发环境；打包 Electron 显式传入 `AUTO_MAS_ENV=production`。独立验证生产行为时也必须显式设置该变量；Runtime 托管状态与应用环境分别判断。
 - 本地开发边界：生产端固定 `36163`、开发端默认 `36164`（两者隔离共存，禁止触碰生产端进程）；AI 助手验证改动应走 `scripts/pr_check.py`、单元测试或自带临时端口与数据目录的隔离 `yarn e2e`，除非用户明确要求，不要在后台拉起常驻开发后端以免遗留幽灵进程（排查/清理当前仓库开发后端见 `scripts/dev_doctor.py`）。
-- AI 使用 worktree（包括宿主已建立的 worktree）时，装依赖、运行项目命令或清理环境前必须读 [mas-worktree](.agents/skills/mas-worktree/SKILL.md)。开工只做只读检查，先确认环境变量和现有环境；不明确时不得自动下载。
-- 按下方任务场景直接加载对应技能。选择验证方式或设计、修改、审查测试前读 `mas-verify-and-ci`，仅运行已选测试可直接执行。
+- 运行依赖项目环境的命令前，先只读确认环境变量和已有环境。环境不明时不得自动下载依赖或新建虚拟环境。
 - 专项适配先降低配置门槛，游戏内操作、任务成败和上游配置语义复用上游公开入口，私有格式只透传。临时补位条件见 [专项黑箱边界](.agents/skills/mas-script-adapter/references/blackbox-boundary.md)。
 - 测试目录见 [tests/AGENTS.md](tests/AGENTS.md)，提交和维护见[开发文档站](https://doc.auto-mas.top/developer/getting-start/development-specifications.html#测试提交与维护规范)。
 - 除非用户明确要求，不要创建提交、推送分支、发布 Issue/PR，或切换到会丢失当前工作的分支。
@@ -26,19 +25,21 @@
 - 发版分支的 cherry-pick 只允许小型纯后端修复。第三方仓库 Action 固定完整提交 SHA，容器引用固定镜像 digest。
 - 提交或发 PR 前用 `uv run --no-sync python scripts/pr_check.py` 执行对应预检。
 
-## 按场景加载技能
+## 按需加载技能
 
-社区业务 PR 无需修改 `.agents/skills/`。技能健康检查可本地独立运行。
-
-- [mas-worktree](.agents/skills/mas-worktree/SKILL.md) — 工作树环境只读检查、兼容解释器复用和重复环境清理。
-- [mas-host-config-api](.agents/skills/mas-host-config-api/SKILL.md) — 宿主配置、迁移、HTTP、WebSocket 和 MCP。
-- [mas-host-frontend](.agents/skills/mas-host-frontend/SKILL.md) — 宿主前端、面板桥和匿名遥测。
-- [mas-script-adapter](.agents/skills/mas-script-adapter/SKILL.md) — 专项插件、私有面板、计划声明与配置恢复。
-- [mas-task-dispatch](.agents/skills/mas-task-dispatch/SKILL.md) — 运行树、队列触发、锁、取消和分身派发。
-- [mas-community](.agents/skills/mas-community/SKILL.md) — 社区签到、便笺、凭据和通知。
-- [mas-verify-and-ci](.agents/skills/mas-verify-and-ci/SKILL.md) — 选测、CI 复现、E2E 和教程截图。
+- 根据实际操作选择[项目技能](.agents/skills/README.md)，跨领域时只补充涉及的技能。单纯阅读、解释、讨论或常规检查无需预加载。用户明确指定的技能按要求使用。
+- 创建工作树、准备依赖、排查环境不明或异常、清理重复环境前读 `mas-worktree`。已确认环境中的常规命令可直接执行。
+- 设计、修改或审查测试，排查 CI 失败，开展 E2E、发行验收或教程取证时读 `mas-verify-and-ci`。常规选测、运行已有单测、静态检查和 PR 预检无需加载。
 
 ## 分支与 PR
+
+### 分支与 PR 命名
+
+- 新建开发分支用 `feat/`、`fix/`、`docs/`、`refactor/`、`test/`、`chore/`、`ci/` 等语义化前缀，禁止使用 `codex/`。后接简短的英文描述，单词以连字符分隔，例如 `fix/task-cancellation`。
+- 普通 PR 标题采用 `<type>(<scope>): <subject>`，类型和范围遵循[项目 Git 提交信息规范](https://doc.auto-mas.top/developer/getting-start/development-specifications.html#git-提交信息)。摘要默认用中文写明具体改动，专业术语、产品名、模块名、API 名称和缩写可保留原文。例如 `fix(task): 修复任务取消后状态未更新的问题`，避免只写“修复问题”或“优化一下”。
+- 创建和更新 PR 时按[仓库模板](.github/pull_request_template.md)填写正文，核对标题、正文与实际改动是否一致。发版 PR 保留 `Release vX.Y.Z`，其他自动化 PR 沿用对应工作流的命名规则。
+
+### 分支用途与发版
 
 - `main`：禁止协助 push / force push；禁止以 `main` 为 base 创建 PR。仅维护者将 `dev` 合入 `main` 用于发布。`.github`文件夹，从`dev`合并到`main`是允许的。
 - `dev`：上游社区贡献的合并目标。外部贡献者应在自己的 fork 中从上游 `dev` 拉出开发分支，再向 `AUTO-MAS-Project/AUTO-MAS:dev` 提 PR。维护者直推 `dev` 的小修复同样适用碎片规则：用户可见的改动带一个 `changelog.d/` 碎片（格式同下），且不改 `CHANGELOG.md` 与版本号；碎片保留在分支上，由「准备发版」统一编译进新版本段并删除，不再定时入账。

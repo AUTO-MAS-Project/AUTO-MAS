@@ -14,6 +14,7 @@ import {
   addDiagnosticFile,
   CollectorState,
   maskVerbatimJsonText,
+  writeIssueReportZip,
 } from './issueReportCore'
 
 vi.mock('fs', { spy: true })
@@ -70,6 +71,25 @@ function frameworkTarget(scriptId: string) {
     new Set(['MaaFWConfig', 'M9AConfig', 'MSSConfig'])
   )
 }
+
+describe('专项问题包保存位置', () => {
+  it('已存在的保存目录无需 mkdir，且能写出有效 ZIP', async () => {
+    const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'export-issue-report-'))
+    try {
+      const output = path.join(directory, 'report.zip')
+      const zip = new AdmZip()
+      zip.addFile('fixture.txt', Buffer.from('fixture'))
+
+      vi.mocked(fs.mkdirSync).mockClear()
+      await writeIssueReportZip(zip, output)
+
+      expect(fs.mkdirSync).not.toHaveBeenCalled()
+      expect(new AdmZip(output).readAsText('fixture.txt')).toBe('fixture')
+    } finally {
+      fs.rmSync(directory, { recursive: true, force: true })
+    }
+  })
+})
 
 describe('MAA 静态问题包规则', () => {
   beforeEach(() => {
@@ -441,7 +461,7 @@ describe('OK-WW 启动器日志问题包', () => {
       'config/scripts.yaml',
       JSON.stringify({
         order: [{ uid: '1', type: 'OkwwConfig' }],
-        data: { '1': { Info: { RootPath: installation } } },
+        data: { '1': { info: { root_path: installation }, Info: { RootPath: 'ignored' } } },
       })
     )
     write('installation/logs/app.2026-11-05', `Python: ${os.homedir()}${path.sep}python.exe\n`)

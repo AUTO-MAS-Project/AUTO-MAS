@@ -33,6 +33,7 @@ from pathlib import Path
 from typing import Any
 
 from packaging.specifiers import SpecifierSet
+from packaging.utils import canonicalize_name
 from packaging.version import InvalidVersion, Version
 
 from app.core.business_readiness import (
@@ -54,6 +55,90 @@ class RequiredPlugin:
     plugin_name: str
     package_name: str | None
     specifier: SpecifierSet | None
+    batch_version: Version | None = None
+    require_enabled: bool = True
+
+
+def _selected_plugins(config_path: Path) -> list[RequiredPlugin]:
+    """本次明确安装或升级的插件须按目标锁加载，市场展示版本仅标识原选择。"""
+    from app.core import Config
+    from app.core.operation_restore import verifying_plugin_batch
+
+    operation = verifying_plugin_batch(config_path.parent)
+    if not operation:
+        rollback = verifying_plugin_batch(config_path.parent, rollback=True)
+        running = (
+            (rollback or {})
+            .get("pluginBatch", {})
+            .get("lifecycle", {})
+            .get("running", {})
+        )
+        restored = []
+        for name, prior in running.items():
+            if prior.get("uid"):
+                record = Config.plugin_registry.by_name(name)
+                if record is None or str(record.uid) != prior["uid"]:
+                    raise ValueError(f"回退后原插件身份已变 {name}")
+            restored.append(
+                RequiredPlugin(name, prior["package"], None, Version(prior["version"]))
+            )
+        return restored
+    if not operation.get("pluginBatch"):
+        return []
+    selected = operation["pluginBatch"]["selection"]["installs"]
+    lifecycle = operation["pluginBatch"].get("lifecycle", {})
+    if not selected and not lifecycle:
+        return []
+    pins = {
+        canonicalize_name(pin["packageName"]): Version(pin["version"])
+        for pin in operation["candidate"]["pluginPins"]
+    }
+    enabled = {
+        item["pluginName"]
+        for item in operation["failureEvidence"]["choices"]
+        if item.get("enabled")
+    }
+    if lifecycle:
+        enabled.update(name for name, wanted in lifecycle["enabled"].items() if wanted)
+        selected = list(selected)
+        names = {item["pluginName"] for item in selected}
+        changed = {
+            item["name"] for item in lifecycle["items"] if item["action"] != "unload"
+        }
+        for entry in operation["failureEvidence"]["choices"]:
+            name = entry["pluginName"]
+            if (
+                name not in names
+                and (name in enabled or name in changed)
+                and canonicalize_name(entry["packageName"]) in pins
+            ):
+                selected.append(entry)
+        for name in lifecycle.get("disabled", []):
+            record = Config.plugin_registry.by_name(name)
+            if record and (
+                record.info.enabled or record.info.state == PluginState.ENABLED
+            ):
+                raise ValueError(f"用户停用的插件被意外启用 {name}")
+        for action in lifecycle["items"]:
+            record = Config.plugin_registry.by_name(action["name"])
+            if action["action"] == "unload" and record is not None:
+                raise ValueError(f"卸载项仍有登记 {action['name']}")
+            if (
+                action["action"] in ("restore", "reload", "cascade")
+                and record
+                and str(record.uid) != action["uid"]
+            ):
+                raise ValueError(f"批次插件身份已变 {action['name']}")
+    return [
+        RequiredPlugin(
+            item["pluginName"],
+            item["packageName"],
+            None,
+            batch_version=pins[canonicalize_name(item["packageName"])],
+            require_enabled=item["pluginName"] in enabled,
+        )
+        for item in selected
+    ]
 
 
 def managed_plugin_environment() -> bool:
@@ -99,7 +184,7 @@ def collect_required_plugins(config_path: Path) -> list[RequiredPlugin]:
         referenced = {}
     for name, package in referenced.items():
         if not adapter_plugin_types(name):
-            # HSR 引擎按托管里填的路径推断，不接手托管类型，缺了也不妨碍配置激活。
+            # 只有接手配置类型的插件才是激活该配置的前置条件。
             continue
         add(name, package)
 
@@ -113,8 +198,8 @@ def collect_required_plugins(config_path: Path) -> list[RequiredPlugin]:
         except Exception:
             logger.opt(exception=True).debug(f"读取已配置{label}的插件失败，跳过核对")
             continue
-        for name, package in owners.items():
-            add(name, package)
+        for name, owner_package in owners.items():
+            add(name, owner_package)
     return required
 
 
@@ -197,8 +282,22 @@ def _check(
         return build_missing_plugin(
             item.plugin_name, item.package_name, "version_mismatch", record=record
         )
+    if item.batch_version is not None:
+        try:
+            current = Version(info.version or "")
+        except InvalidVersion:
+            current = None
+        if (
+            info.source != "installed"
+            or canonicalize_name(info.package_name or "")
+            != canonicalize_name(item.package_name or "")
+            or current != item.batch_version
+        ):
+            return build_missing_plugin(
+                name, item.package_name, "version_mismatch", record=record
+            )
     error_type = load_errors.get(name)
-    if record._plugin_cls is None:
+    if record._plugin_cls is None or (item.batch_version is not None and error_type):
         return build_missing_plugin(
             item.plugin_name,
             item.package_name,
@@ -206,6 +305,12 @@ def _check(
             record=record,
             error_type=error_type,
         )
+    if (
+        not item.require_enabled
+        and not info.enabled
+        and info.state == PluginState.DISABLED
+    ):
+        return None
     if info.state != PluginState.ENABLED:
         # 自动登记且尚未接手成功的记录没有用户停用意图，启用失败归 not_enabled；
         # 只有用户明确停用的记录才报 disabled。
@@ -346,7 +451,7 @@ def ensure_required_plugins(config_path: Path) -> None:
         # 调用方注入的运行时准备没有初始化插件管理器（初始化失败会先抛出），无从核对。
         return
     missing = evaluate_required_plugins(
-        collect_required_plugins(config_path),
+        [*collect_required_plugins(config_path), *_selected_plugins(config_path)],
         Config.plugin_registry.values(),
         load_errors=Plugin.startup_errors,
     )

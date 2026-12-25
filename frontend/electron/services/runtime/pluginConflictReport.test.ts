@@ -167,6 +167,105 @@ describe('联合求解冲突报告', () => {
     )
   })
 
+  it('部分来源失败时只用本轮官方完整结果，忽略未同步的镜像缺包和失败输出', () => {
+    const report = candidateConflictReport(
+      failure,
+      operationId,
+      {
+        ...evidence,
+        sourceAttempts: [
+          {
+            ...attempt,
+            source: 'aliyun',
+            stderr: 'Because auto-mas-adapter-b was not found in the package registry.',
+          },
+          {
+            ...attempt,
+            source: 'pypi',
+            indexUrl: 'https://pypi.org/simple/',
+            stderr: 'Because auto-mas-adapter-a requires something incompatible.',
+          },
+          {
+            ...attempt,
+            source: 'ustc',
+            queryIncomplete: true,
+            status: 'tool_error',
+            httpStatus: 403,
+            stderr: 'private auto-mas-adapter-b',
+          },
+        ],
+      },
+      plugins
+    )
+    expect(report?.conflicts.map(row => row.displayName)).toEqual(['Adapter A'])
+    expect(report?.diagnostics).toBeUndefined()
+    expect(JSON.stringify(report)).not.toContain('private')
+  })
+
+  it('官方索引不可用时保留其他来源完整的插件冲突', () => {
+    const report = candidateConflictReport(
+      failure,
+      operationId,
+      {
+        ...evidence,
+        sourceAttempts: [
+          {
+            ...attempt,
+            source: 'pypi',
+            indexUrl: 'https://pypi.org/simple',
+            queryIncomplete: true,
+            status: 'tool_error',
+            httpStatus: 403,
+            stderr: 'auto-mas-adapter-b',
+          },
+          {
+            ...attempt,
+            source: 'aliyun',
+            stderr: 'auto-mas-adapter-a conflicts with auto-mas-adapter-b',
+          },
+        ],
+      },
+      plugins
+    )
+    expect(report?.conflicts.map(row => row.displayName)).toEqual(['Adapter A', 'Adapter B'])
+    expect(report?.diagnostics).toBeUndefined()
+  })
+
+  it('全部查询失败才显示来源分类，原始地址不送到界面', () => {
+    const result = {
+      ...failure,
+      code: 'UV_METADATA_READ_FAILED',
+      details: { operationId, outcome: 'query_incomplete' },
+    }
+    const report = candidateConflictReport(
+      result,
+      operationId,
+      {
+        ...evidence,
+        outcome: 'query_incomplete',
+        sourceAttempts: [
+          {
+            tool: 'uv',
+            source: 'ustc',
+            status: 'tool_error',
+            queryIncomplete: true,
+            httpStatus: 403,
+            indexUrl: 'private address',
+          },
+          { tool: 'uv', source: 'private mirror', status: 'network_error', queryIncomplete: true },
+        ],
+      },
+      plugins
+    )
+    expect(report?.outcome).toBe('query_incomplete')
+    expect(report?.conflicts).toEqual([])
+    expect(report?.diagnostics?.sources).toEqual([
+      { source: 'ustc', reason: 'access', httpStatus: 403 },
+      { source: 'other', reason: 'network' },
+    ])
+    expect(JSON.stringify(report)).not.toContain('private')
+  })
+
   it('查询未完成只提示重试，忽略同一操作留下的旧无解证据', () => {
     const result = {
       ...failure,
@@ -200,11 +299,11 @@ describe('联合求解冲突报告', () => {
     ).toBeUndefined()
   })
 
-  it('证据编号不一致或含查询失败来源时不展示包明细', () => {
+  it('证据编号不一致或没有完整来源时不展示包明细', () => {
     const differentOperation = { ...evidence, operationId: 'another-operation' }
     const incomplete = {
       ...evidence,
-      sourceAttempts: [attempt, { ...attempt, queryIncomplete: true }],
+      sourceAttempts: [{ ...attempt, queryIncomplete: true }],
     }
     expect(
       candidateConflictReport(failure, operationId, differentOperation, plugins)?.conflicts
@@ -213,4 +312,19 @@ describe('联合求解冲突报告', () => {
       []
     )
   })
+})
+
+it('单一下游要求已排除的缺失包时保留来源，证据没有提及的排除项不推断', () => {
+  const report = candidateConflictReport(
+    failure,
+    operationId,
+    evidence,
+    [plugins[1]],
+    [],
+    ['auto-mas-adapter-a', 'unknown']
+  )
+  expect(report?.conflicts).toContainEqual(
+    expect.objectContaining({ packageName: 'auto-mas-adapter-a', dependents: ['Adapter B'] })
+  )
+  expect(report?.conflicts.some(row => row.packageName === 'unknown')).toBe(false)
 })

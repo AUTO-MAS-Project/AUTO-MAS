@@ -254,11 +254,12 @@ const electronAPI = {
   // 文件系统操作
   openFile: (filePath: string) => ipcRenderer.invoke('open-file', filePath),
   showItemInFolder: (filePath: string) => ipcRenderer.invoke('show-item-in-folder', filePath),
-  readFile: (filePath: string) => ipcRenderer.invoke('read-file', filePath),
   readFileBase64: (filePath: string, maxBytes?: number) =>
     ipcRenderer.invoke('read-file-base64', filePath, maxBytes),
   fileExists: (filePath: string) => ipcRenderer.invoke('file-exists', filePath),
 
+  checkGeneralLocalLogFile: (target: string) =>
+    ipcRenderer.invoke('check-general-local-log-file', target),
   getAppPath: (name: string) => ipcRenderer.invoke('get-app-path', name),
 
   // 自定义外观包：主进程完成 ZIP 校验后只返回已声明素材的 data URL。
@@ -334,8 +335,12 @@ const electronAPI = {
     selection: import('./services/runtime/pluginConflictReport').PluginBatchSelection,
     operationId?: string
   ) => ipcRenderer.invoke('plugin-batch:preview', selection, operationId),
-  pluginBatchConfirm: (operationId: string, lockSha256: string, policy: 'wait' | 'stop') =>
-    ipcRenderer.invoke('plugin-batch:confirm', operationId, lockSha256, policy),
+  pluginBatchConfirm: (
+    operationId: string,
+    lockSha256: string,
+    policy: 'wait' | 'stop',
+    planDigest?: string
+  ) => ipcRenderer.invoke('plugin-batch:confirm', operationId, lockSha256, policy, planDigest),
   pluginBatchCancel: (operationId?: string) =>
     ipcRenderer.invoke('plugin-batch:cancel', operationId),
   onPluginBatch: (
@@ -356,8 +361,8 @@ const electronAPI = {
   pluginPreviewCancel: () => ipcRenderer.invoke('plugin-preview:cancel'),
   appUpdateCancelPreview: (operationId: string) =>
     ipcRenderer.invoke('app-update:cancel-preview', operationId),
-  appUpdateRecalculate: (operationId: string, uninstalls?: readonly string[]) =>
-    ipcRenderer.invoke('app-update:recalculate', operationId, uninstalls),
+  appUpdateRecalculate: (operationId: string) =>
+    ipcRenderer.invoke('app-update:recalculate', operationId),
   appUpdateStart: (
     version: string,
     input: import('./services/appUpdateTypes').AppUpdateSettings,
@@ -403,9 +408,21 @@ const electronAPI = {
 
   // API 端点获取
   getApiEndpoint: (key: string) => ipcRenderer.invoke('get-api-endpoint', key),
+  localRdp: ((action, ...input) =>
+    ipcRenderer.invoke(
+      'local-rdp:invoke',
+      action,
+      input[0]
+    )) as import('./services/localRdpProtocol').LocalRdpInvoke,
+  localRdpWaitIdle: () => ipcRenderer.invoke('local-rdp:wait-idle'),
+  localRdpOpenForTask: (channelId: string, options?: { silent?: boolean }) =>
+    ipcRenderer.invoke('local-rdp:open-for-task', channelId, options),
   desktopSessionSupported: () => ipcRenderer.invoke('desktop-session:supported'),
+  desktopReadRdpStatus: () => ipcRenderer.invoke('desktop-session:rdp-status'),
   desktopSessionOpen: (input: import('./services/desktopSessionProtocol').DesktopSessionRequest) =>
     ipcRenderer.invoke('desktop-session:open', input),
+  desktopSessionAttachForTask: (options?: { silent?: boolean }) =>
+    ipcRenderer.invoke('desktop-session:attach-for-task', options),
   desktopSessionLogout: () => ipcRenderer.invoke('desktop-session:logout'),
   desktopSessionConnectForTask: () => ipcRenderer.invoke('desktop-session:connect-for-task'),
   desktopSessionCancelTaskConnect: (id: number) =>

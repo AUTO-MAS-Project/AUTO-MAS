@@ -7,6 +7,7 @@
       </h2>
 
       <PluginConflictPanel
+        temporary
         v-if="conflictReport"
         :report="conflictReport"
         :uninstall-choices="storedReport?.choices"
@@ -196,9 +197,14 @@ const availableActions = computed(() =>
             (storedReport.value?.outcome !== 'unsolvable' || !storedReport.value.choices?.length))
       )
 )
-function submitSelection(uninstalls: string[]) {
+function submitSelection(uninstalls: string[], allowedCascade?: string[]) {
   const id = storedReport.value?.operationId
-  if (id) emit('action', 'retry', { operationId: id, uninstalls })
+  if (id)
+    emit('action', 'retry', {
+      operationId: id,
+      uninstalls,
+      ...(allowedCascade?.length && { allowedCascade }),
+    })
 }
 function restoreBackup() {
   const { operationId, backup } = storedReport.value ?? {}
