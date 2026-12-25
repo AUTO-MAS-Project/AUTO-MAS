@@ -424,6 +424,7 @@
   "core.edit.clearPath": "清空路径",
   "core.edit.clickDebugSeeMatches": "点击「调试」查看匹配结果",
   "core.edit.clickSaveConfigurationWhen2": "配置完成后，请点击「保存配置」按钮来结束配置会话。",
+  "core.edit.closeGameOnFinish": "任务结束后关闭游戏",
   "core.edit.collapseRulesArea": "点击以折叠规则编辑区",
   "core.edit.collectNodeDetails": "是否采集节点详情",
   "core.edit.collectsKeyMomentsFrom": "选择该账号关键节点在任务报告中的呈现方式：关闭 = 不采集；逐条 = 每条带上采集时间，一行一条；汇总 = 按成功/失败/跳过各合并为一行",

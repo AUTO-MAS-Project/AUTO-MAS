@@ -424,6 +424,7 @@
   "core.edit.clearPath": "パスをクリア",
   "core.edit.clickDebugSeeMatches": "「デバッグ」を押すと一致結果を確認できます",
   "core.edit.clickSaveConfigurationWhen2": "設定が終わったら「設定を保存」を押してセッションを終了してください。",
+  "core.edit.closeGameOnFinish": "タスク終了後にゲームを閉じる",
   "core.edit.collapseRulesArea": "クリックしてルール編集エリアを折りたたみ",
   "core.edit.collectNodeDetails": "ノードの詳細を収集する",
   "core.edit.collectsKeyMomentsFrom": "このアカウントの要所をタスクレポートでどう表示するかを選択します：オフ = 収集しない；リスト = 各行に収集時刻を付けて 1 行ずつ表示；要約 = 成功・失敗・スキップごとに 1 行にまとめる",

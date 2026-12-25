@@ -75,13 +75,28 @@ async def test_binding_options_follow_current_config_visibility(binding_host):
 
     disabled = await client.post(
         "/api/scripts/update",
-        json={"scriptId": str(script.uid), "data": {"Game": {"Enabled": False}}},
+        json={
+            "scriptId": str(script.uid),
+            "data": {"Game": {"Enabled": False, "CloseOnFinish": False}},
+        },
     )
     assert disabled.json()["code"] == 200, disabled.json()
     for owner in (None, account):
         options = await binding_options(client, script, owner)
         assert not options["supported"]
         assert options["data"] == []
+
+    close_only = await client.post(
+        "/api/scripts/update",
+        json={
+            "scriptId": str(script.uid),
+            "data": {"Game": {"Enabled": False, "CloseOnFinish": True}},
+        },
+    )
+    assert close_only.json()["code"] == 200, close_only.json()
+    for owner in (None, account):
+        options = await binding_options(client, script, owner)
+        assert options["supported"]
 
 
 @pytest.mark.asyncio

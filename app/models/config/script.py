@@ -691,7 +691,8 @@ class GeneralUserConfig(DomainEntry):
         script = self.parent.parent if self.parent is not None else None
         return (
             UiVisibility.SHOW
-            if isinstance(script, GeneralConfig) and script.Game.Enabled
+            if isinstance(script, GeneralConfig)
+            and (script.Game.Enabled or script.Game.CloseOnFinish)
             else UiVisibility.HIDE
         )
 
@@ -969,7 +970,11 @@ class GeneralConfig(DomainEntry):
     related_config: ClassVar = {}
 
     def _game_visibility(self) -> UiVisibility:
-        return UiVisibility.SHOW if self.Game.Enabled else UiVisibility.HIDE
+        return (
+            UiVisibility.SHOW
+            if self.Game.Enabled or self.Game.CloseOnFinish
+            else UiVisibility.HIDE
+        )
 
     async def update(self, other: Self, *, check_visibility: bool = True) -> None:
         async with config_manager.transaction():
@@ -983,6 +988,10 @@ class GeneralConfig(DomainEntry):
     class GameFields(ConfigGroup):
         Arguments: CliArgumentString = Field(
             default_factory=lambda: "", description="游戏启动参数"
+        )
+
+        CloseOnFinish: bool = Field(
+            default_factory=lambda: False, description="任务结束后是否关闭游戏"
         )
 
         Enabled: bool = Field(default_factory=lambda: False, description="是否启用游戏")
@@ -1152,6 +1161,12 @@ class GeneralConfig(DomainEntry):
                 script["ConfigPathMode"] = "File"
             elif mode == "文件夹":
                 script["ConfigPathMode"] = "Folder"
+        game = data.get("Game")
+        if isinstance(game, dict) and "CloseOnFinish" not in game:
+            # 旧版任务结束后是否关闭游戏完全跟随托管总开关，升级时沿用原行为。
+            # 原值交给同名字段解析，手写配置里的 "false" 等字符串才不会被 bool()
+            # 误判为开启。
+            game["CloseOnFinish"] = game.get("Enabled", False)
         return data
 
 
