@@ -1,67 +1,40 @@
 # 前端测试指南
 
-PR 验证记录与通用要求见[开发规范](https://doc.auto-mas.top/developer/getting-start/development-specifications.html#测试提交与维护规范)。本文件规定前端（含 Electron）提交与清理单测的目录归属和准入标准。
+**默认原则：新增前端测试默认不入库。** 单次功能跑通测试、AI 自验测试、单模块孤立 mock 测试跑完把命令和结果贴到 PR 正文，提交前删除文件；真实页面交互优先用 Playwright E2E 验证。
 
-## 允许提交的前端测试
+PR 验证记录与通用要求见[开发规范](https://doc.auto-mas.top/developer/getting-start/development-specifications.html#测试提交与维护规范)。
 
-命中以下任一目录类别，且未触发下一节禁止项时，可以入库：
+## 入库三问（全部答“是”才允许长期入库）
 
-### 1. `frontend/electron/`
+1. **守的是具体高损失故障吗？** 改坏后会悄悄导致权限越界、凭据/路径泄露、数据损坏/丢改、退出/升级卡死、并发串写/覆盖、时区算错或插件契约破裂。单纯验证“功能能跑通”“页面能渲染”“分支有覆盖”一律答“否”。
+2. **其他检查挡不住吗？** `yarn typecheck`、`check-boundaries.mjs`、`yarn audit:i18n`、`yarn lint` 和已有 E2E 都挡不住，才需要单测。
+3. **贴近真实边界吗？** 走真实模块入口和状态流转，不靠 mock 掉关键链路拼出“绿灯”；涉及多步用户操作的交互流程交给 E2E，不用单测假装验证了交互。
 
-- **`preload` / IPC 权限**：子页面或远端页面拿不到哪些 API，IPC 信任边界校验。
-- **文件安全**：路径越界、符号链接跟随、导出文件脱敏（凭据、Token、本机路径、日志）。
-- **进程 / 窗口 / 升级生命周期**：退出与重启状态切换、多窗关闭与迟到回执匹配、升级备份、安装互斥、文件哈希校验、损坏配置拒写保原件。
-- **Runtime 协议解析与依赖 / 撤包计算**（含发行字典校验）。
+## 按目录归属（通过三问后放这里）
 
-### 2. `frontend/src/plugin-host/`
+- **`frontend/electron/`**：`preload`/IPC 权限边界、路径越界与脱敏、退出/重启/多窗关闭与升级回滚生命周期、Runtime 协议与依赖/撤包计算。
+- **`frontend/src/plugin-host/`**：插件对外契约（`PluginUiMount`、`pluginControls`、`popupContainer`、`@auto-mas/blocks`、`Declarative*`、`composition`）、`widgets/` 中的保存/校验核心逻辑。
+- **`frontend/src/platform/`**：`useSaveQueue` / `configUiSync` 串行写与防覆盖、WS 连接/重连/快照对账、远程主机时区换算、日志预览越界保护、插件冲突/失败分类、任务树投影。
+- **`frontend/src/app/` / `shared/` / `scripts/`**：路由安全边界、启动/恢复编排、共享弹窗关闭保护与确认锁、Runtime 校验和与 OpenAPI 后处理。
+- **`frontend/src/modules/`**：默认不留单测。只收两类例外——① 真实已修复 Bug 的纯逻辑回归（PR 正文写清修复前错成什么）；② 宿主核心配置编辑器外壳（如 `scripts/configEditor/ConfigEditor.test.ts`）的契约回归。
 
-- **插件对外契约**：`PluginUiMount`、`pluginControls`、`popupContainer`、`@auto-mas/blocks`、`Declarative*`、`composition`（`PanelRegistry` / `BlueprintRenderer`）的入参、保存、路径选择与混装渲染。
-- **共享配置控件**：`widgets/` 中承载保存、校验或绑定的核心逻辑。
+## 直接拒收 / 淘汰（命中任意一条就不入库）
 
-### 3. `frontend/src/platform/`
-
-- **写队列与防覆盖**：`config/useSaveQueue`、`config/configUiSync` 等串行写、失败不卡死、切换目标不串写、并发请求去重、迟到结果不覆盖新状态。
-- **连接与时间**：WS 连接/重连/轮询/快照对账、远程主机时区与时差换算、日志预览边界。
-- **插件管理与任务运行态**：依赖冲突面板、失败分类、任务树投影与选项解析、设置草稿对比、全局词表静态审计。
-
-### 4. `frontend/src/app/`、`frontend/src/shared/`、`frontend/scripts/`
-
-- `app/`：路由安全边界与启动/恢复编排（防提前启动后端、在线批次冲突重算）。
-- `shared/`：共享弹窗关闭保护、异步确认锁等公共交互原语。
-- `scripts/`：开发 Runtime 校验和、OpenAPI 生成后处理。
-
-### 5. `frontend/src/modules/`
-
-默认优先测纯函数或 composable，且对应 PR 修复具体 Bug（PR 正文写明修复前现象与修复后结果）或守住迁移、脱敏、并发防重入、取消收尾逻辑。配置编辑器外壳（如 `scripts/configEditor/ConfigEditor.test.ts`）属于核心契约回归，允许保留组件挂载测试。
-
-## 不允许提交的前端测试
-
-1. **没调真代码**：`vi.mock` 掉被测目标模块本身，或手写假 router / 假 store / 假 model 自测。
-2. **UI 外观与 DOM 结构**：断言 CSS 类名、颜色、宽高、间距、图标名、DOM 层级（含 `style.get`、`classList`）。
-3. **静态文案与纯透传**：断言页面显示了哪句固定翻译文案（交给 `yarn audit:i18n`），或只断言“点击调用了 mock 函数且参数原样传入”。
-4. **同分支重复堆叠参数**：同一等价分支无差异地堆多组输入。`0`、`false`、`null`、省略等语义不同的边界各自保留。
+1. **单次功能跑通测试**：开发某个功能时写来证明“这次能跑通”的脚本，不守上面列的高损失故障。
+2. **脱离真实交互的 mock 单测**：`vi.mock` 掉被测目标本身，或手写假 router / 假 store / 假 model 自测“调用了某个函数”。
+3. **外观、DOM 与静态文案**：断言 CSS 类名、颜色、尺寸、图标、DOM 层级，或固定翻译文案（文案交给 `yarn audit:i18n`）。
+4. **无差异重复堆输入**：同一等价分支反复塞多组相似输入（`0`、`false`、`null`、省略等语义不同的边界各自保留）。
 5. **读源码做正则断言**：用 `readFileSync` 匹配 `.ts` / `.vue` 源码文本（词表和边界检查脚本除外）。
-6. **临时页面验收测试**：改表单、加按钮、调弹窗时在 `modules/` 下临时挂载 `.vue` 做的验收测试，只在 PR 正文记录命令和结果，提交前删除。
+6. **临时 `.vue` 页面验收测试**：在 `modules/` 下为改表单、加按钮、调弹窗临时写的组件挂载测试，提交前删除。
 
-## 清理与淘汰已有单测
+## 清理已有单测
 
-- **可以删除的情况**：对应功能或分支已移除、已被等价的新契约测试替代、或命中上面禁止项的测试。含核心契约但混入外观断言或重复参数的超大文件，保留核心契约用例并拆瘦。
-- **不能删除的情况**：当前测试失败时先查明原因，不得靠删除或 `skip` 让 CI 通过；守着真实已修复 Bug 或安全边界的回归测试不要因“近期未被定向选测”而删除。
-- **说明义务**：删除测试时在 PR 中列出文件、删除原因及覆盖变化（或替代保障），同步清理无引用夹具。
+- **直接删**：对应功能/分支已移除；属于单次跑通、纯外观或假 mock 测试；或已被 `typecheck` / `check-boundaries` / `audit:i18n` / E2E 完全替代。混入噪音但仍守核心契约的超大文件，删掉噪音保留核心用例。
+- **不直接删**：当前 CI 跑红的测试（先查明原因，不得靠删或 `skip` 过关）；以及仍然通过“入库三问”的回归测试（即使近期没有人工单独选测它，CI 每次仍会运行它）。
+- **PR 说明**：删除测试时列出文件、命中条款与覆盖变化，顺手清理无引用夹具。
 
-## E2E 与桌宠窗口测试
+## E2E 与常用命令
 
-- **框架与配套包自检**：`yarn e2e:check` 验证框架隔离、历史与启动/停止契约；`yarn e2e:plugins:check` 在 SDK 分号和配套包准备完成后验证真实插件初始化，后者不属于框架 PR 门禁。
-- **渲染层 E2E**：从 `frontend/` 先跑 `yarn e2e:check` 再跑 `yarn e2e`（可按需 `--grep '@queue|@scheduler|@history|@settings|@recovery'` 或 `--grep '@i18n|@webhook'`）。所有流程均开启页面未捕获异常与 Vue 全局错误检查；完整指南见 [docs/testing/e2e.md](../docs/testing/e2e.md)。
-- **桌宠窗口 E2E**：在 Windows 图形会话下运行 `yarn e2e --grep '@mascot'`。流程会编译主进程、导入临时 v1 桌宠包并验证点击、拖拽、播放与资源释放（使用临时目录，不读取本机配置；测试期间勿手动拖动弹窗）。
-
-## 常用验证命令
-
-在 `frontend/` 下使用 PowerShell 7 执行：
-
-```powershell
-yarn test useSaveQueue       # 定向验证共享保存队列
-yarn test                    # 单元测试（需限并发时加 --maxWorkers=4）
-yarn lint --max-warnings 1   # 静态检查
-yarn typecheck               # Vue 渲染层类型检查与依赖边界检查
-```
+- 框架自检：`yarn e2e:check`（隔离、历史种子与启停契约）；插件初始化自检：`yarn e2e:plugins:check`（配套 wheel 备好后运行）。
+- 渲染层 E2E：`yarn e2e`（可加 `--grep '@queue|@scheduler|@history|@settings|@recovery'`）；桌宠窗口 E2E：`yarn e2e --grep '@mascot'`。完整指南见 [docs/testing/e2e.md](../docs/testing/e2e.md)。
+- 单测与检查（`frontend/` 下 PowerShell 7）：`yarn test useSaveQueue`、`yarn test --maxWorkers=4`、`yarn lint --max-warnings 1`、`yarn typecheck`。
