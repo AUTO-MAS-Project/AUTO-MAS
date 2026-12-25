@@ -530,7 +530,7 @@ def test_guard_recovery_cas_and_login_grace(monkeypatch, tmp_path):
         else:
             registry[path, name] = value
 
-    monkeypatch.setattr(g, "current_identity", lambda: ("fixture", "sid"))
+    monkeypatch.setattr(g, "current_identity", lambda: ("fixture", "S-1-5-21-fixture"))
     monkeypatch.setattr(g, "_write", write)
     monkeypatch.setattr(g, "_read", lambda hive, path, name: registry.get((path, name)))
     monkeypatch.setattr(g.shell, "SHGetFolderPath", lambda *_: str(tmp_path))
@@ -670,7 +670,9 @@ def test_startup_guard_does_not_write_without_backup(monkeypatch, tmp_path):
     from app.execution_session.child_session import startup_guard as guard
 
     monkeypatch.setattr(guard, "login_time", lambda: 0)
-    monkeypatch.setattr(guard, "current_identity", lambda: ("fixture", "sid"))
+    monkeypatch.setattr(
+        guard, "current_identity", lambda: ("fixture", "S-1-5-21-fixture")
+    )
     monkeypatch.setattr(guard.shell, "SHGetFolderPath", lambda *_: str(tmp_path))
     monkeypatch.setattr(guard, "_read", lambda *args: None)
     paths = []
@@ -683,6 +685,46 @@ def test_startup_guard_does_not_write_without_backup(monkeypatch, tmp_path):
     g = guard.StartupAppsLogonGuard(True, lambda *a, **kw: None)
     g.begin()
     assert set(paths) == {("machine", guard._JOURNAL)}
+
+
+@windows
+def test_startup_guard_rejects_invalid_sid_and_warns_on_machine_journal(
+    monkeypatch, tmp_path
+):
+    from app.execution_session.child_session import startup_guard as g
+
+    writes = []
+    warnings = []
+    monkeypatch.setattr(g, "login_time", lambda: 0)
+    monkeypatch.setattr(g.shell, "SHGetFolderPath", lambda *_: str(tmp_path))
+    monkeypatch.setattr(g, "_tasks", lambda: {})
+    monkeypatch.setattr(g, "_write", lambda *args: writes.append(args))
+    monkeypatch.setattr(g, "_read", lambda *args: None)
+    monkeypatch.setattr(g, "current_identity", lambda: ("fixture", "sid"))
+    guard = g.StartupAppsLogonGuard(
+        True, lambda event, **fields: warnings.append(fields["reason"])
+    )
+    guard.begin()
+    assert not writes
+    assert "suppression_incomplete" in warnings
+
+    warnings.clear()
+    monkeypatch.setattr(g, "current_identity", lambda: ("fixture", "S-1-5-21-fixture"))
+    monkeypatch.setattr(
+        g,
+        "_read",
+        lambda hive, path, name: (
+            [1, "[]"]
+            if (hive, path, name) == ("machine", g._JOURNAL, "S-1-5-21-fixture")
+            else None
+        ),
+    )
+    guard = g.StartupAppsLogonGuard(
+        False, lambda event, **fields: warnings.append(fields["reason"])
+    )
+    assert guard.restore_pending() is False
+    assert warnings == ["machine_journal_requires_elevation"]
+    assert not writes
 
 
 @windows
@@ -889,7 +931,7 @@ def test_startup_guard_elevated_recovers_user_journal_safely_and_drops_missing_t
     registry = {
         ("user", g._POLICY, "DisableCurrentUserRun"): [4, 1],
         ("machine", g._POLICY, "DisableLocalMachineRun"): [4, 1],
-        ("user", g._JOURNAL, "sid"): [
+        ("user", g._JOURNAL, "S-1-5-21-fixture"): [
             1,
             json.dumps(
                 [
@@ -921,7 +963,7 @@ def test_startup_guard_elevated_recovers_user_journal_safely_and_drops_missing_t
         else:
             registry[hive, path, name] = value
 
-    monkeypatch.setattr(g, "current_identity", lambda: ("fixture", "sid"))
+    monkeypatch.setattr(g, "current_identity", lambda: ("fixture", "S-1-5-21-fixture"))
     monkeypatch.setattr(g, "_write", write)
     monkeypatch.setattr(
         g, "_read", lambda hive, path, name: registry.get((hive, path, name))

@@ -1,4 +1,4 @@
-"""分身登录期间临时抑制自启。只恢复本次写入且仍未改变的值。"""
+"""分身登录期间临时抑制开机自启动项，并在退出或下次启动时恢复。"""
 
 import base64
 import json
@@ -20,6 +20,7 @@ from .credentials import current_identity
 from .native import process_session
 
 _GRACE = 180
+_ENABLED = [winreg.REG_DWORD, 1]
 _POLICY = r"Software\Microsoft\Windows\CurrentVersion\Policies\Explorer"
 _CLICK = r"Software\Microsoft\Windows\Shell\ClickToDo"
 _FOLDER = (
@@ -30,6 +31,7 @@ _HIVES = {"user": winreg.HKEY_CURRENT_USER, "machine": winreg.HKEY_LOCAL_MACHINE
 
 
 def login_time() -> float:
+    """返回当前会话的登录时间，以同一会话最早启动的 Explorer 为准。"""
     session = process_session(os.getpid())
     times = []
     for proc in psutil.process_iter(["name"]):
@@ -51,6 +53,7 @@ def _sid(account: str) -> str:
 
 
 def _tasks() -> dict[str, Any]:
+    """返回当前用户由登录/解锁触发的计划任务，跳过 AUTO-MAS 自己的任务。"""
     sid = current_identity()[1]
     scheduler = win32com.client.Dispatch("Schedule.Service")
     scheduler.Connect()
@@ -114,14 +117,34 @@ def _write(hive: str, path: str, name: str, data: list[Any] | None) -> None:
                 winreg.DeleteValue(key, name)
             except FileNotFoundError:
                 pass
-        else:
-            kind, value = data
-            if kind == winreg.REG_BINARY:
-                value = base64.b64decode(value, validate=True)
-            winreg.SetValueEx(key, name, 0, kind, value)
+            return
+        kind, value = data
+        if kind == winreg.REG_BINARY:
+            value = base64.b64decode(value, validate=True)
+        winreg.SetValueEx(key, name, 0, kind, value)
+
+
+def _row(
+    hive: str, path: str, name: str, previous: Any, applied: Any
+) -> dict[str, Any]:
+    return dict(hive=hive, path=path, name=name, previous=previous, applied=applied)
+
+
+def _is_folder_enabled(value: list[Any]) -> bool:
+    """StartupApproved 二进制值首字节为 2 或 6 时，启动项当前是启用的。"""
+    return value[0] == winreg.REG_BINARY and base64.b64decode(value[1])[:1] in (
+        b"\x02",
+        b"\x06",
+    )
 
 
 class StartupAppsLogonGuard:
+    """分身登录期间临时关停开机自启，退出或超时后恢复原状。
+
+    每次抑制都是一次事务：先收集要改的项并记录原值 → 一次写入恢复日志 → 逐项应用。
+    日志写不进去就一个值都不改；恢复失败的行留在日志里，下次启动继续。
+    """
+
     def __init__(self, elevated: bool, log: Any):
         self.elevated = elevated
         self.hive = "machine" if elevated else "user"
@@ -132,74 +155,103 @@ class StartupAppsLogonGuard:
     def _warn(self, reason: str) -> None:
         self.log("startup_guard", level="warning", reason=reason)
 
-    def _save(self) -> None:
-        data = [winreg.REG_SZ, json.dumps(self.pending)] if self.pending else None
-        _write(self.hive, _JOURNAL, current_identity()[1], data)
+    def _save_journal(self, hive: str, rows: list[dict[str, Any]]) -> None:
+        sid = current_identity()[1]
+        if not sid.startswith("S-1-"):
+            raise ValueError("invalid_sid")
+        data = [winreg.REG_SZ, json.dumps(rows)] if rows else None
+        _write(hive, _JOURNAL, sid, data)
 
-    def _backup(self, item: dict[str, Any]) -> None:
-        self.pending.append(item)
+    def _collect(self) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+        """只读收集需要修改的注册表值、启动文件夹审批项和计划任务。"""
+        changes: list[dict[str, Any]] = []
+        targets = [
+            ("user", _POLICY, "DisableCurrentUserRun"),
+            ("user", _CLICK, "DisableClickToDo"),
+        ]
+        if self.elevated:
+            targets.append(("machine", _POLICY, "DisableLocalMachineRun"))
+        for hive, path, name in targets:
+            before = _read(hive, path, name)
+            if before != _ENABLED:
+                changes.append(_row(hive, path, name, before, _ENABLED))
+
+        folders = [("user", shellcon.CSIDL_STARTUP)]
+        if self.elevated:
+            folders.append(("machine", shellcon.CSIDL_COMMON_STARTUP))
+        stamp = int((time.time() + 11644473600) * 10_000_000)
+        approved = [
+            winreg.REG_BINARY,
+            base64.b64encode(struct.pack("<IQ", 3, stamp)).decode(),
+        ]
+        for hive, folder in folders:
+            try:
+                path = Path(shell.SHGetFolderPath(0, folder, 0, 0))
+                for item in path.iterdir():
+                    if item.name.lower() == "desktop.ini" or not item.is_file():
+                        continue
+                    before = _read(hive, _FOLDER, item.name)
+                    if before is not None and not _is_folder_enabled(before):
+                        continue
+                    if before != approved:
+                        changes.append(_row(hive, _FOLDER, item.name, before, approved))
+            except Exception:
+                self._warn("startup_folder_unavailable")
+
+        tasks: dict[str, Any] = {}
         try:
-            self._save()
+            tasks = _tasks()
         except Exception:
-            self.pending.pop()
-            raise
+            self._warn("task_enumeration_failed")
+        for name, task in tasks.items():
+            try:
+                if task.Enabled:
+                    changes.append(dict(task=name, previous=True, applied=False))
+            except Exception:
+                continue
+        return changes, tasks
 
-    def _apply(self, hive: str, path: str, name: str, applied: list[Any]) -> None:
-        try:
-            previous = _read(hive, path, name)
-            if previous == applied:
-                return
-            if path == _FOLDER and previous:
-                if previous[0] != winreg.REG_BINARY or base64.b64decode(previous[1])[
-                    :1
-                ] not in (b"\x02", b"\x06"):
-                    return
-            self._backup(
-                dict(
-                    hive=hive, path=path, name=name, previous=previous, applied=applied
+    def _apply(self, changes: list[dict[str, Any]], tasks: dict[str, Any]) -> None:
+        for change in changes:
+            try:
+                if "task" in change:
+                    tasks[change["task"]].Enabled = False
+                else:
+                    _write(
+                        change["hive"],
+                        change["path"],
+                        change["name"],
+                        change["applied"],
+                    )
+            except Exception:
+                self._warn(
+                    "task_disable_failed"
+                    if "task" in change
+                    else "registry_write_failed"
                 )
-            )
-            _write(hive, path, name, applied)
-        except Exception:
-            self._warn("registry_write_failed")
-
-    def _folders(self, hive: str, folder: int) -> None:
-        try:
-            path = Path(shell.SHGetFolderPath(0, folder, 0, 0))
-            stamp = int((time.time() + 11644473600) * 10_000_000)
-            data = base64.b64encode(struct.pack("<IQ", 3, stamp)).decode()
-            for item in path.iterdir():
-                if item.name.lower() != "desktop.ini" and item.is_file():
-                    self._apply(hive, _FOLDER, item.name, [winreg.REG_BINARY, data])
-        except Exception:
-            self._warn("startup_folder_unavailable")
 
     def begin(self) -> None:
         if not self.restore_pending():
-            return
-        if self.pending:
             return
         try:
             if time.time() - login_time() < _GRACE:
                 self._warn("primary_logon_grace")
                 return
-            self.deadline = time.monotonic() + _GRACE
-            on = [winreg.REG_DWORD, 1]
-            self._apply("user", _POLICY, "DisableCurrentUserRun", on)
-            self._apply("user", _CLICK, "DisableClickToDo", on)
-            self._folders("user", shellcon.CSIDL_STARTUP)
-            if self.elevated:
-                self._apply("machine", _POLICY, "DisableLocalMachineRun", on)
-                self._folders("machine", shellcon.CSIDL_COMMON_STARTUP)
-            for name, task in _tasks().items():
-                if task.Enabled:
-                    try:
-                        self._backup(dict(task=name, previous=True, applied=False))
-                        task.Enabled = False
-                    except Exception:
-                        self._warn("task_disable_failed")
+            changes, tasks = self._collect()
         except Exception:
             self._warn("suppression_incomplete")
+            return
+        if not changes:
+            return
+        try:
+            # 先把原值写进日志，再动系统；日志写不进去就一个值都不改。
+            self._save_journal(self.hive, changes)
+        except Exception:
+            self._warn("suppression_incomplete")
+            return
+        self.pending = changes
+        self.deadline = time.monotonic() + _GRACE
+        self._apply(changes, tasks)
 
     def tick(self) -> None:
         if self.deadline is not None and time.monotonic() >= self.deadline:
@@ -222,14 +274,13 @@ class StartupAppsLogonGuard:
                             tasks = _tasks()
                         task = tasks.get(row["task"])
                         if task is None:
-                            # 计划任务已被卸载或删除，记录告警后不再阻塞后续恢复。
                             self._warn("task_missing")
                             continue
                         if bool(task.Enabled) == row["applied"]:
                             task.Enabled = row["previous"]
                     else:
                         hive, path, name = row["hive"], row["path"], row["name"]
-                        # 非提权备份的 HKCU 日志绝不允许在提权恢复时写 HKLM。
+                        # 非提权写的 HKCU 日志，绝不能在提权恢复时写 HKLM。
                         if hive != "user" and (
                             journal_hive != "machine" or not self.elevated
                         ):
@@ -241,8 +292,7 @@ class StartupAppsLogonGuard:
                 except Exception:
                     remaining.append(row)
                     self._warn("restore_incomplete")
-            data = [winreg.REG_SZ, json.dumps(remaining)] if remaining else None
-            _write(journal_hive, _JOURNAL, current_identity()[1], data)
+            self._save_journal(journal_hive, remaining)
             return not remaining, remaining
         except Exception:
             self._warn("journal_unavailable")
@@ -255,6 +305,13 @@ class StartupAppsLogonGuard:
         if self.elevated:
             user_ok, _ = self._restore_journal("user")
             ok = ok and user_ok
+        else:
+            try:
+                if _read("machine", _JOURNAL, current_identity()[1]):
+                    self._warn("machine_journal_requires_elevation")
+                    ok = False
+            except Exception:
+                pass
         return ok
 
 
