@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test'
-import { ref } from 'vue'
+import { nextTick, ref } from 'vue'
 import { TaskMode, TaskTriggerReason, type TaskItemDocument } from '@/api'
 
 // ==================== 全局桩 ====================
@@ -390,6 +390,102 @@ describe('远程网页补看已结束运行', () => {
     }
   })
 
+  it.each([
+    ['http', 'main'],
+    ['http', 'second'],
+    ['ws', 'main'],
+    ['ws', 'second'],
+  ])(
+    'config editor temporary tab keeps the selected tab and storage (%s first, %s selected)',
+    async (order, selected) => {
+      const runtime = await loadRuntimeState()
+      const { createPinia, setActivePinia } = await import('pinia')
+      vi.doMock('@/i18n', () => ({ translate: (key: string) => key, te: () => false }))
+      vi.doMock('@/utils/analytics', () => ({
+        beginAnalyticsOperation: () => ({ finish: vi.fn() }),
+        analyticsScriptType: () => 'unknown',
+        getAnalyticsScriptType: () => 'unknown',
+      }))
+      vi.doMock('@/composables/useTaskOptions', () => ({ configSessionRequest: vi.fn() }))
+      let stored: string | null = null
+      const savedSelections: string[] = []
+      vi.stubGlobal('sessionStorage', {
+        getItem: () => stored,
+        setItem: (_key: string, value: string) => {
+          stored = value
+          savedSelections.push(JSON.parse(value).activeTab)
+        },
+      })
+      const { configEditorTaskRef } = await import('@/composables/configEditorTaskOwnership')
+      const { requestTaskStart } = await import('@/composables/useTaskApi')
+      const { useSchedulerStore } = await import('@/stores/scheduler')
+      const { Service, CancelablePromise } = await import('@/api')
+      setActivePinia(createPinia())
+      const scheduler = useSchedulerStore()
+      const owner = configEditorTaskRef()
+      let accept!: (value: { code: number; taskId: string }) => void
+      const start = vi.spyOn(Service, 'addTaskApiDispatchStartPost').mockReturnValue(
+        new CancelablePromise(resolve => {
+          accept = resolve
+        })
+      )
+      try {
+        scheduler.bootstrap()
+        const second = scheduler.addTab()
+        scheduler.addTab()
+        const original = selected === 'main' ? 'main' : second.key
+        scheduler.activeTab = original
+        await nextTick()
+        savedSelections.length = 0
+        const ids = () => scheduler.tabs.map(tab => tab.taskId)
+        const observe = () => ({
+          active: scheduler.activeTab,
+          persisted: JSON.parse(stored!).activeTab,
+        })
+        const create = subscriptionHandlers.get('TaskManager:task.created')!
+        const native = {
+          taskId: 'native-editor',
+          mode: TaskMode.SCRIPT_CONFIG,
+          trigger: TaskTriggerReason.CONFIG_EDITOR,
+          scripts: [],
+        }
+        const request = requestTaskStart({
+          mode: native.mode,
+          fromConfigEditor: true,
+          tasks: { 0: { uid: 'script', children: { 0: { uid: 'default' } } } },
+        })
+        if (order === 'ws') create({ id: 'TaskManager', type: 'task.created', data: native })
+        accept({ code: 200, taskId: native.taskId })
+        const result = await request
+        expect(start).toHaveBeenCalledOnce()
+        expect(ids()).toEqual([null, null, null, native.taskId])
+        const during = observe()
+        owner.value = result.taskId!
+        if (order === 'http') create({ id: 'TaskManager', type: 'task.created', data: native })
+        await nextTick()
+        expect(ids()).toEqual([null, null, null])
+        expect({ during, after: observe() }).toEqual({
+          during: { active: original, persisted: original },
+          after: { active: original, persisted: original },
+        })
+        expect(savedSelections.length).toBeGreaterThan(0)
+        expect([...new Set(savedSelections)]).toEqual([original])
+        // If there is no tab left to keep selected, a recovered editor still gets an active stop entry.
+        for (const tab of [...scheduler.tabs]) scheduler.removeTab(tab.key)
+        create({ id: 'TaskManager', type: 'task.created', data: { ...native, taskId: 'orphan' } })
+        expect(scheduler.activeTab).toBe(scheduler.tabs.find(tab => tab.taskId === 'orphan')?.key)
+      } finally {
+        scheduler.$dispose()
+        owner.value = null
+        runtime.disposeTaskRuntimeState()
+        start.mockRestore()
+        vi.doUnmock('@/i18n')
+        vi.doUnmock('@/utils/analytics')
+        vi.doUnmock('@/composables/useTaskOptions')
+      }
+    }
+  )
+
   it('仅实际持有的原生会话隐藏临时标签：两种到达顺序、重连及释放', async () => {
     const runtime = await loadRuntimeState()
     const { createPinia, setActivePinia } = await import('pinia')
@@ -440,6 +536,7 @@ describe('远程网页补看已结束运行', () => {
       expect(ids()).toEqual([null])
       created({ id: 'TaskManager', type: 'task.created', data: manual })
       runtime.registerAcceptedTask('manual', TaskMode.SCRIPT_CONFIG)
+      expect(scheduler.activeTab).toBe(scheduler.tabs.find(tab => tab.taskId === 'manual')?.key)
       // 快速结束且已经被用户改选成草稿的自动页签不能被迟到的认领删掉。
       created({ id: 'TaskManager', type: 'task.created', data: draft })
       subscriptionHandlers.get('draft:task.completed')!({
@@ -450,8 +547,10 @@ describe('远程网页补看已结束运行', () => {
       const draftTab = scheduler.tabs.find(tab => tab.taskId === 'draft')!
       expect(scheduler.statusFor(draftTab)).toBe('结束')
       draftTab.selectedTaskId = 'draft-queue'
+      scheduler.activeTab = draftTab.key
       draftRef.value = 'draft'
       expect(ids()).toEqual([null, 'manual', 'draft'])
+      expect(scheduler.activeTab).toBe(draftTab.key)
       const old = {
         ...preview,
         taskId: 'finished-offline',
@@ -463,6 +562,7 @@ describe('远程网页补看已结束运行', () => {
       getFinishedTasks.mockResolvedValue({ tasks: [old] })
       await runtime.refreshTaskRuntimeSnapshot()
       expect(ids()).toEqual([null, 'manual', 'draft', 'scheduled'])
+      expect(scheduler.activeTab).toBe(scheduler.tabs.find(tab => tab.taskId === 'scheduled')?.key)
       expect(runtime.getTaskRuntimeState('finished-offline')?.phase).toBe('completed')
 
       // 正常关闭：HTTP 已确认，暂未收到完成帧；实际快照不再运行，不补幽灵页。

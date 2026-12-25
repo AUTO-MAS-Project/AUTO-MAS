@@ -149,7 +149,7 @@ export const useSchedulerStore = defineStore('scheduler', () => {
 
   watch(activeTab, persist)
 
-  function addTab(): SchedulerTab {
+  function addTab(activate = true): SchedulerTab {
     const tab: SchedulerTab = {
       key: `tab-${++counter}`,
       title: '',
@@ -160,7 +160,7 @@ export const useSchedulerStore = defineStore('scheduler', () => {
       taskId: null,
     }
     tabs.value.push(tab)
-    activeTab.value = tab.key
+    if (activate) activeTab.value = tab.key
     persist()
     return tabs.value[tabs.value.length - 1]
   }
@@ -171,12 +171,12 @@ export const useSchedulerStore = defineStore('scheduler', () => {
     if (activeTab.value === key) activeTab.value = tabs.value[Math.max(0, index - 1)]?.key ?? 'main'
     persist()
   }
-  function bindRun(tab: SchedulerTab, taskId: string) {
+  function bindRun(tab: SchedulerTab, taskId: string, activate = true) {
     // WS 可能先创建了展示页；只调整绑定，运行对象及其日志不发生迁移。
     const extra = tabs.value.find(item => item.taskId === taskId && item.key !== tab.key)
     if (extra) removeTab(extra.key)
     tab.taskId = taskId
-    activeTab.value = tab.key
+    if (activate) activeTab.value = tab.key
     persist()
   }
   function trackStartedTask(task: {
@@ -216,10 +216,12 @@ export const useSchedulerStore = defineStore('scheduler', () => {
         existing.selectedTaskId = targetId
       return
     }
-    const tab = addTab()
+    // 配置页尚未认领的临时页签不抢走当前选中页，但没有其他页签时仍需要选中它。
+    const activate = state.trigger !== TaskTriggerReason.CONFIG_EDITOR || tabs.value.length === 0
+    const tab = addTab(activate)
     tab.selectedTaskId = targetId
     tab.automatic = true
-    bindRun(tab, state.taskId)
+    bindRun(tab, state.taskId, activate)
   }
   watch(
     () => [...configEditorTaskIds],
