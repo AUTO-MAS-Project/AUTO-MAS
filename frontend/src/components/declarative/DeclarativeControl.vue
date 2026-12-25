@@ -163,7 +163,6 @@ const updateTime = (value: string | null) => {
       v-else-if="kind === 'input' || kind === 'textarea'"
       :size="size"
       :value="inputValue"
-      :aria-label="label"
       :disabled="disabled"
       :bordered="bordered"
       @update:value="update"

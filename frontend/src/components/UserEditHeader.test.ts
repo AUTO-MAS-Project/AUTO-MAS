@@ -6,15 +6,15 @@ import { createMemoryHistory, createRouter, RouterView, type RouteLocationRaw } 
 import { fire, testView } from '../../tests/vueRenderer'
 import UserEditHeader from './UserEditHeader.vue'
 import {
-  genericEditorRoutes,
+  buildScriptEditorRoutes,
   resolveScriptEditorAccountReturn,
   useScriptEditorReturn,
 } from '@/router/scriptEditorRoutes'
 
 vi.mock('@/components/OpenUserConfigFolderButton.vue', () => ({ default: { render: () => null } }))
 
-const scriptPath = '/scripts/s/edit/plugin/General'
-const accountPath = '/scripts/s/users/u/edit/plugin/General'
+const scriptPath = '/scripts/s/edit/general'
+const accountPath = '/scripts/s/users/u/edit/general'
 
 async function mountEditors(path: string, scriptRoute?: RouteLocationRaw) {
   const accountHeader = defineComponent(
@@ -24,7 +24,7 @@ async function mountEditors(path: string, scriptRoute?: RouteLocationRaw) {
         scriptName: 'Script',
         isEdit: true,
         userId: 'u',
-        scriptEditSegment: 'plugin/General',
+        scriptEditSegment: 'general',
         scriptRoute,
       })
   )
@@ -35,11 +35,11 @@ async function mountEditors(path: string, scriptRoute?: RouteLocationRaw) {
   const router = createRouter({
     history: createMemoryHistory(),
     routes: [
-      ...genericEditorRoutes.map(({ name, path, meta }) => ({
+      ...buildScriptEditorRoutes().map(({ name, path, meta }) => ({
         name,
         path,
         meta,
-        component: name === 'GenericScriptEdit' ? scriptHeader : accountHeader,
+        component: name === 'GeneralScriptEdit' ? scriptHeader : accountHeader,
       })),
       { path: '/scripts', name: 'Scripts', component: { render: () => null } },
     ],
@@ -57,11 +57,7 @@ it.each([
   ['path', `${scriptPath}?from=account#heading`, `${scriptPath}?from=account#heading`],
   [
     'named route',
-    {
-      name: 'GenericScriptEdit',
-      params: { scriptType: 'General', scriptId: 's' },
-      state: { other: true },
-    },
+    { name: 'GeneralScriptEdit', params: { id: 's' }, state: { other: true } },
     scriptPath,
   ],
 ] as const)('通用账号通过 %s 面包屑编辑托管并返回', async (_, scriptRoute, destination) => {

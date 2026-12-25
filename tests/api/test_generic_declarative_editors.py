@@ -28,6 +28,8 @@ from app.config import (
 from app.core import Config, Plugin
 from app.core.background_tasks import BackgroundTaskRegistry
 from app.models.config import (
+    GeneralConfig,
+    GeneralUserConfig,
     PluginRecord,
     PluginRegistryCollection,
 )
@@ -59,7 +61,7 @@ async def editors(monkeypatch, editor_client, isolated_app_paths):
     from demo15 import PLUGIN
 
     scripts = ConfigCollection.build(
-        [],
+        [GeneralConfig],
         file=Config.config_path / "scripts.yaml",
     )
     plans = ConfigCollection.build()
@@ -566,12 +568,15 @@ async def test_backup_account_scope(
 async def test_cross_base_restore_keeps_original_files_on_failure(
     editors, monkeypatch, tmp_path, failure
 ):
-    post, targets = editors
-    _, script = targets["scripts"]
-    _, user = targets["scripts/user"]
-    script_uid, user_uid = script.uid, user.uid
-    user.info.mode = "independent"
-    await user.commit()
+    post, _ = editors
+    script_uid = Config.ScriptConfig.add(GeneralConfig)
+    await Config.ScriptConfig.commit()
+    script = Config.ScriptConfig[script_uid]
+    assert isinstance(script, GeneralConfig)
+    users = script.UserData
+    user_uid = users.add(GeneralUserConfig, payload={"Info": {"Base": "independent"}})
+    await users.commit()
+    user = users[user_uid]
     root, live = tmp_path / "snapshots", tmp_path / "live"
     snapshot = archive.archive_files(
         {"engine/settings/run": "saved", "root.txt": "saved"}, root
@@ -593,11 +598,11 @@ async def test_cross_base_restore_keeps_original_files_on_failure(
         return root
 
     async def set_base(ctx, base):
-        user.info.mode = base
+        user.Info.Base = base
         await user.commit()
 
     async def restore(ctx, ts):
-        assert user.info.mode == "shared"
+        assert user.Info.Base == "shared"
         archive.restore_dir(root, ts, live / "whole")
         if failure == "copy":
             copyfile = archive.shutil.copyfile
@@ -620,12 +625,7 @@ async def test_cross_base_restore_keeps_original_files_on_failure(
         set_base=set_base,
         restore=restore,
     )
-    owner = Plugin.trigger_owner(script)
-    assert owner is not None
-    decl = Plugin.script_types[owner]
-    monkeypatch.setitem(
-        Plugin.script_types, owner, replace(decl, restore_pools=(pool,))
-    )
+    monkeypatch.setattr(Config, "_restore_pool_resolver", lambda _: [pool])
     response = await post(
         "scripts/backup/restore",
         scriptId=str(script_uid),
@@ -635,10 +635,10 @@ async def test_cross_base_restore_keeps_original_files_on_failure(
     )
     files = {key: path.read_bytes() for key, path in archive.dir_files(live).items()}
     if failure:
-        assert response["status"] == "error" and user.info.mode == "independent"
+        assert response["status"] == "error" and user.Info.Base == "independent"
         assert files == original
     else:
-        assert response["code"] == 200 and user.info.mode == "shared"
+        assert response["code"] == 200 and user.Info.Base == "shared"
         assert files == {
             "engine/settings/run": b"saved",
             "engine/unmanaged": b"keep",

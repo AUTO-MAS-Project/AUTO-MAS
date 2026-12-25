@@ -3,6 +3,7 @@
 /* tslint:disable */
 /* eslint-disable */
 import type { BAAHConfig } from './BAAHConfig';
+import type { GeneralConfig } from './GeneralConfig';
 import type { MaaEndConfig } from './MaaEndConfig';
 import type { OkNteConfig } from './OkNteConfig';
 import type { ScriptEntry } from './ScriptEntry';
@@ -26,5 +27,5 @@ export type ScriptCreateOut = {
     /**
      * 托管配置数据
      */
-    data: (OkNteConfig | MaaEndConfig | BAAHConfig | ScriptEntry);
+    data: (GeneralConfig | OkNteConfig | MaaEndConfig | BAAHConfig | ScriptEntry);
 };

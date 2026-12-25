@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "targetVersion": null,
+  "targetVersion": "v5.10.0-beta.2",
   "presets": [
     {
       "pluginName": "mumu_adapter",
@@ -140,14 +140,6 @@
       "configTypes": [
         "OkApConfig"
       ]
-    },
-    {
-      "pluginName": "general_adapter",
-      "packageName": "auto-mas-general-adapter",
-      "configTypes": [
-        "GeneralConfig",
-        "UniversalPlanConfig"
-      ]
     }
   ],
   "companions": [
@@ -178,11 +170,11 @@
     },
     {
       "pluginName": "signflow",
-      "packageName": "signflow"
+      "packageName": "auto-mas-signflow"
     },
     {
       "pluginName": "signflow_notes",
-      "packageName": "signflow-notes"
+      "packageName": "auto-mas-signflow-notes"
     }
   ],
   "migrations": {
@@ -195,25 +187,27 @@
       "maa_adapter",
       "src_adapter",
       "whimbox_adapter"
+    ],
+    "v5.10.0-beta.2": [
+      "bettergi_adapter",
+      "okww_adapter",
+      "baah_adapter",
+      "zzzod_adapter",
+      "maafw_project_update",
+      "maafw_adapter",
+      "m9a_adapter",
+      "mss_adapter",
+      "maaend_adapter",
+      "oknte_adapter",
+      "sra_adapter",
+      "m7a_adapter",
+      "hypergryph_launcher",
+      "running_overview",
+      "virtual_display",
+      "obs_replay",
+      "signflow",
+      "signflow_notes"
     ]
   },
-  "pending": [
-    "bettergi_adapter",
-    "okww_adapter",
-    "baah_adapter",
-    "zzzod_adapter",
-    "maafw_project_update",
-    "maafw_adapter",
-    "m9a_adapter",
-    "mss_adapter",
-    "maaend_adapter",
-    "oknte_adapter",
-    "hypergryph_launcher",
-    "running_overview",
-    "virtual_display",
-    "obs_replay",
-    "signflow",
-    "signflow_notes",
-    "general_adapter"
-  ]
+  "pending": []
 }

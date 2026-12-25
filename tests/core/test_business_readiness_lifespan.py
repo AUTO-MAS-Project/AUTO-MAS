@@ -12,14 +12,17 @@ from app.core.business_readiness import BUSINESS_FAILURE_MESSAGE_MAX, STAGE_CODE
 from app.core.operation_backup import publish_backup
 from tests.support.business_startup import OPERATION_ID, expect, start_main
 
+GENERAL = "6f2b1f31-9a44-4d13-8b9e-19f7d2c3a401"
 MAA = "6f2b1f31-9a44-4d13-8b9e-19f7d2c3a402"
 
 
 def _scripts(*, maa: bool = False) -> str:
-    if not maa:
-        return "order: []\ndata: {}\n"
-    text = f"order:\n  - uid: {MAA}\n    type: MaaConfig\n"
-    text += f"data:\n  {MAA}:\n    Info:\n      Name: MAA\n"
+    text = f"order:\n  - uid: {GENERAL}\n    type: GeneralConfig\n"
+    if maa:
+        text += f"  - uid: {MAA}\n    type: MaaConfig\n"
+    text += f"data:\n  {GENERAL}:\n    Info:\n      Name: T11 就绪对照\n"
+    if maa:
+        text += f"  {MAA}:\n    Info:\n      Name: MAA\n"
     return text
 
 

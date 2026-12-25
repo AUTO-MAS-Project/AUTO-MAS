@@ -1,14 +1,17 @@
 """通用脚本编辑器的本机日志预览。"""
 
+import asyncio
 from typing import Literal
 
 from fastapi import APIRouter, Header, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field
 
 from app.config.errors import DeletedNodeError
-from app.core import Plugin
+from app.core import Config
 from app.core.local_control_auth import authenticated_local_tool
+from app.models.config.script import GeneralConfig
 from app.models.schema import OutBase
+from app.task.general.log_preview import preview_log
 from app.utils.remote_origin import is_remote_request
 
 router = APIRouter()
@@ -57,20 +60,25 @@ async def preview_general_log(
     def error(reason: str) -> LogPreviewOut:
         return LogPreviewOut(code=400, status="error", message=reason)
 
-    service = Plugin.services.get("general.logs.v1.preview")
-    if service is None:
+    try:
+        entry = Config.ScriptConfig[body.scriptId]
+    except (KeyError, ValueError, DeletedNodeError):
         return error("missing")
-    if "logPathFormat" in body.model_fields_set and body.logPathFormat is None:
+    if not isinstance(entry, GeneralConfig) or entry.Script.LogPath is None:
+        return error("missing")
+    fmt = (
+        body.logPathFormat
+        if "logPathFormat" in body.model_fields_set
+        else entry.Script.LogPathFormat
+    )
+    if fmt is None:
         return error("format")
     try:
-        result = await service(
-            body.scriptId, body.mode, body.lines, fmt=body.logPathFormat
+        name, rows, truncated = await asyncio.to_thread(
+            preview_log, entry.Script.LogPath, fmt, body.mode, body.lines
         )
-        if result is None:
-            return error("noMatch")
-        name, rows, truncated = result
-    except (KeyError, DeletedNodeError, FileNotFoundError):
-        return error("missing")
+    except FileNotFoundError:
+        return error("noMatch" if fmt else "missing")
     except OverflowError:
         return error("limit")
     except (ValueError, IndexError):

@@ -1016,11 +1016,11 @@ LIBRARY = "auto-mas-maafw-interface>=0.2.0"
 
 def _add_builtin_library_requirement(config, monkeypatch):
     """模拟一个仍由宿主提供的托管需要额外库。"""
-    monkeypatch.setitem(upgrade._HOST_LIBRARIES, "SampleConfig", LIBRARY)
+    monkeypatch.setitem(upgrade._HOST_LIBRARIES, "GeneralConfig", LIBRARY)
     config_path = config.config_path
     config_path.mkdir(parents=True, exist_ok=True)
     (config_path / "scripts.yaml").write_text(
-        "order:\n- uid: 6f1c1d56-6a3e-4c53-9d1e-1e0f4f7f1a01\n  type: SampleConfig\n",
+        "order:\n- uid: 6f1c1d56-6a3e-4c53-9d1e-1e0f4f7f1a01\n  type: GeneralConfig\n",
         encoding="utf-8",
     )
 

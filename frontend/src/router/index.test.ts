@@ -48,7 +48,7 @@ afterEach(() => {
 describe('应用路由', () => {
   it.each([
     ['Demo15', 'GenericScriptEdit'],
-    ['General', 'GenericScriptEdit'],
+    ['General', 'GeneralScriptEdit'],
   ])('%s 编辑器导航透传账号来源', async (scriptType, name) => {
     const component = { render: () => null }
     const router = createRouter({
@@ -56,6 +56,7 @@ describe('应用路由', () => {
       routes: [
         { path: '/', component },
         { path: '/:scriptType/:scriptId/edit', name: 'GenericScriptEdit', component },
+        { path: '/:id/edit/general', name: 'GeneralScriptEdit', component },
       ],
     })
     const view = testView(component)
@@ -154,7 +155,6 @@ describe('应用路由', () => {
   )
 
   it.each([
-    ['General', 'general', false],
     ['MAA', 'maa', false],
     ['MaaFW', 'maafw', true],
   ] as const)(
@@ -368,8 +368,8 @@ describe('应用路由', () => {
     const capabilities = vi.spyOn(GetService, 'getScriptTypesApiScriptsTypesGet')
     capabilities.mockResolvedValue({ code: 200, types: [] })
     await router.push('/general-probe')
-    expect(router.currentRoute.value.path).toBe('/plugins/market')
-    expect(capabilities).toHaveBeenCalled()
+    expect(router.currentRoute.value.path).toBe('/general-probe')
+    expect(capabilities).not.toHaveBeenCalled()
     await router.push('/demo15')
     expect(router.currentRoute.value.path).toBe('/plugins/market')
     capabilities.mockResolvedValue({ code: 200, types: ['Demo15'] })

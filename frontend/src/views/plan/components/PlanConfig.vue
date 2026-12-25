@@ -54,6 +54,18 @@
             />
           </template>
         </template>
+        <!-- 只给提供了简化视图的类型显示这个切换，避免出现点了没反应的控件 -->
+        <template v-if="supportsSimpleView">
+          <span class="view-label">{{ t('core.plan.viewLabel') }}</span>
+          <a-segmented
+            :value="viewMode"
+            :options="[
+              { label: t('core.plan.viewConfig'), value: 'config' },
+              { label: t('core.plan.viewSimple'), value: 'simple' },
+            ]"
+            @change="$emit('update:view-mode', $event)"
+          />
+        </template>
       </a-space>
     </template>
 
@@ -82,7 +94,10 @@ interface Props {
   currentMode: PlanMode
   /** 多天轮换的天数，只影响 Rotate 模式的列数 */
   rotateDays: number
+  viewMode: 'config' | 'simple'
   supportsSchedule: boolean
+  /** 该类型是否提供简化视图；为 false 时隐藏视图切换 */
+  supportsSimpleView: boolean
   isEditingPlanName: boolean
   /** 摘要表使用紧凑标题，窄窗口允许执行模式换行。 */
   compact?: boolean
@@ -96,6 +111,8 @@ interface Emits {
   (e: 'update:current-mode', value: PlanMode): void
 
   (e: 'update:rotate-days', value: number): void
+
+  (e: 'update:view-mode', value: 'config' | 'simple'): void
 
   (e: 'start-edit-plan-name'): void
 
@@ -118,7 +135,8 @@ const handleRotateDaysChange = (value: number | string | null) => {
 </script>
 
 <style scoped>
-.mode-label {
+.mode-label,
+.view-label {
   color: var(--ant-color-text-secondary);
   font-size: 14px;
   font-weight: 500;

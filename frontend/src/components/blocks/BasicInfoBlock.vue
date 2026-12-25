@@ -37,7 +37,7 @@ const props = withDefaults(
     heading?: UserAccountHeadingOptions
     extraFields?: Array<string | BasicInfoExtraField>
   }>(),
-  { heading: undefined, extraFields: () => [] }
+  { extraFields: () => [] }
 )
 
 const { t, te, locale } = useI18n()
@@ -62,22 +62,7 @@ const primaryHints = computed(() =>
 const enabledHint = computed(() => infoHints.value.find(hint => hint.field === 'enabled'))
 const notesHint = computed(() => infoHints.value.find(hint => hint.field === 'notes'))
 const basicValues = reactive<Record<string, unknown>>({})
-// 未采用整页草稿的面板在失焦时才提交。宿主原地回读 info 时只同步发生变化的
-// 字段，不能用上一项的保存响应覆盖下一项尚在编辑的内容（包括刚清空的备注）。
-watch(
-  [() => props.panel.target.configUid, () => ({ ...info.value })],
-  ([uid, next], [previousUid, previous]) => {
-    for (const field of Object.keys(basicValues)) {
-      if (!Object.prototype.hasOwnProperty.call(next, field)) delete basicValues[field]
-    }
-    for (const [field, value] of Object.entries(next)) {
-      if (uid !== previousUid || !previous || !Object.is(previous[field], value)) {
-        basicValues[field] = value
-      }
-    }
-  },
-  { immediate: true }
-)
+watch(info, value => Object.assign(basicValues, value), { immediate: true, deep: true })
 const options = useDeclarativeOptions(
   computed(() => ({
     uid: props.panel.target.configUid,

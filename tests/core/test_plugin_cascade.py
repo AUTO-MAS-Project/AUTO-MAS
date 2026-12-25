@@ -218,7 +218,7 @@ async def test_autoproxy_worker_explicitly_records_analysis_for_its_account(
     from auto_mas_core import AutoProxyWorker, UserExpander
     from auto_mas_core.log_flow import LineRule, LogFlow, LogFlowTaskReport
 
-    from app.models.config import ScriptEntry
+    from app.models.config import GeneralConfig
 
     _, script, account = await create_runtime_tree(user_id="default")
     report = LogFlowTaskReport(script)
@@ -258,7 +258,7 @@ async def test_autoproxy_worker_explicitly_records_analysis_for_its_account(
         def build_worker(self, user, config, *, device=None):
             return Worker(self, user, config, device=device)
 
-    worker = Expander(script, ScriptEntry.build()).build_worker(account, None)
+    worker = Expander(script, GeneralConfig.build()).build_worker(account, None)
     worker.start()
     try:
         async with asyncio.timeout(5):

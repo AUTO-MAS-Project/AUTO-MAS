@@ -259,9 +259,9 @@ def legacy(
 
 
 def migrate_legacy_collections(
-    entry_type: type, payload: dict[str, Any], *, strict: bool = False
+    entry_type: type, payload: dict[str, Any]
 ) -> dict[str, Any]:
-    """集合整体改名，默认新集合优先。严格迁移拒绝同时出现的新旧集合。"""
+    """集合整体改名，已提供的新集合优先，保留成员身份与顺序。"""
     result = dict(payload)
     for name in entry_type._cfg_collection_fields:
         for marker in entry_type.model_fields[name].metadata:
@@ -271,8 +271,6 @@ def migrate_legacy_collections(
                 or marker.name not in payload
             ):
                 continue
-            if strict and name in result and name != marker.name:
-                raise ValueError(f"配置同时包含 {marker.name} 和 {name}")
             if name not in result:
                 value = payload[marker.name]
                 result[name] = marker.convert(value) if marker.convert else value

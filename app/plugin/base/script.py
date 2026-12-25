@@ -80,9 +80,6 @@ class ScriptTypeDecl:
         Callable[[TaskScriptItem, ScriptEntry], Awaitable[None]] | None
     ) = None
 
-    # 未声明时沿用旧版 MFW 家族和专项分组。
-    creation_group: Literal["general", "specialized"] | None = None
-
     async def execution_session_reason(
         self, config: ScriptEntry, context: ExecutionSessionCheckContext
     ) -> ExecutionSessionCheckReason | None:

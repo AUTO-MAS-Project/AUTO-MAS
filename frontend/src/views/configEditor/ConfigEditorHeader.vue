@@ -80,17 +80,13 @@ const nativeDisabled = computed(() => locked.value || !!activeFields.value.lengt
   gap: 12px;
   flex-shrink: 0;
 }
-@media (max-width: 900px) {
+@media (max-width: 600px) {
   .config-editor-header {
     flex-wrap: wrap;
-    gap: 8px;
-    margin-bottom: 12px;
     padding-inline: 0;
   }
   .config-editor-header-actions {
     margin-left: auto;
-    max-width: 100%;
-    gap: 8px;
   }
 }
 </style>
