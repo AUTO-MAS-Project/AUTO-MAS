@@ -429,6 +429,63 @@ def test_sdk_tags_follow_receipts_and_published_releases(sdk, tmp_path, monkeypa
         tags.sdk_targets(root, "dev", ["v5.10.0-beta.3"])
 
 
+def test_early_sdk_tag_binds_build_to_merged_release(sdk, tmp_path, monkeypatch):
+    tags = importlib.import_module("sdk_tags")
+    root = tmp_path / "source"
+    init_repo(root)
+    write_sdk(root, sdk, "5.10.0b2")
+    tag = "v5.10.0-beta.2"
+    (root / "res").mkdir()
+    (root / "res/version.json").write_text(
+        json.dumps({"version": tag}), encoding="utf8"
+    )
+    release = commit(root, f"Release {tag}")
+    (root / "scripts").mkdir()
+    (root / "scripts/sdk_tags.py").write_text("# CI only", encoding="utf8")
+    tip = commit(root, "ci: support early SDK tags")
+    assert tags.build_ref(root, tag) == tip
+    pr = {
+        "title": f"Release {tag}",
+        "head": {
+            "ref": f"chore/release-dev-{tag}",
+            "repo": {"full_name": "AUTO-MAS-Project/AUTO-MAS"},
+        },
+        "user": {"login": "github-actions[bot]"},
+    }
+    monkeypatch.setattr(
+        tags, "merged_pull_request", lambda repo, sha: pr if sha == release else None
+    )
+    ref, sha = tags.prepared_target(root, "dev", tag)
+    assert (ref, sha) == ("refs/tags/sdk/v5.10.0b2", release)
+    pr["head"]["ref"] = "unrelated"
+    with pytest.raises(ValueError, match="发行 PR"):
+        tags.prepared_target(root, "dev", tag)
+    with pytest.raises(ValueError, match="快照不符"):
+        tags.prepared_target(root, "dev", "v5.10.0-beta.3")
+    git(root, "update-ref", ref, release)
+    assert tags.build_ref(root, tag) == release
+    (root / "main.py").write_text("# changed", encoding="utf8")
+    commit(root, "change application")
+    with pytest.raises(ValueError, match="其他改动"):
+        tags.build_ref(root, tag)
+
+
+def test_build_rejects_mismatched_sdk_tag(sdk, tmp_path):
+    tags = importlib.import_module("sdk_tags")
+    root = tmp_path / "source"
+    init_repo(root)
+    write_sdk(root, sdk, "5.10.0b2")
+    tag = "v5.10.0-beta.2"
+    (root / "res").mkdir()
+    (root / "res/version.json").write_text(
+        json.dumps({"version": tag}), encoding="utf8"
+    )
+    commit(root, f"Release {tag}")
+    git(root, "update-ref", "refs/tags/sdk/v5.10.0b2", "HEAD^")
+    with pytest.raises(ValueError, match="SDK 标签不一致"):
+        tags.build_ref(root, tag)
+
+
 def test_release_stops_unwritten_sdk_allocations(sdk, tmp_path, monkeypatch):
     root = tmp_path / "source"
     init_repo(root)

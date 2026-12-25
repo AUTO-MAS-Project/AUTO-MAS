@@ -46,6 +46,7 @@ jobs:
     if: github.repository == 'AUTO-MAS-Project/AUTO-MAS' && (github.ref_name == 'main' || github.ref_name == 'dev' || startsWith(github.ref_name, 'release/'))
 
     outputs:
+      source_sha: ${{ steps.generate_version_info.outputs.source_sha }}
       version_tag: ${{ steps.generate_version_info.outputs.version_tag }}
       is_prerelease: ${{ steps.generate_version_info.outputs.is_prerelease }}
       version_changelog: ${{ steps.generate_version_info.outputs.version_changelog }}
@@ -70,6 +71,11 @@ jobs:
         run: |
           $versionTag = (python scripts/changelog.py current).Trim()
           if ($LASTEXITCODE -ne 0 -or -not $versionTag) { throw "读不到当前版本号" }
+          $source = python scripts/sdk_tags.py --build-ref $versionTag
+          if ($LASTEXITCODE -ne 0 -or $source -notmatch '^[0-9a-f]{40}$') { throw "无法确认发行提交" }
+          git checkout --detach $source
+          if ($LASTEXITCODE -ne 0) { throw "无法签出发行提交" }
+          Add-Content -LiteralPath $env:GITHUB_OUTPUT -Value "source_sha=$source" -Encoding utf8
           $notePath = Join-Path $env:RUNNER_TEMP 'release-note.md'
           $runUrl = "$env:GITHUB_SERVER_URL/$env:GITHUB_REPOSITORY/actions/runs/$env:GITHUB_RUN_ID"
           python scripts/changelog.py release-note --version $versionTag --output $notePath --github-output $env:GITHUB_OUTPUT --run-url $runUrl
@@ -324,6 +330,7 @@ jobs:
       - name: 签出代码
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ needs.build.outputs.source_sha }}
           persist-credentials: false
 
       - name: 下载构建产物

@@ -11,6 +11,10 @@ on:
         description: 仅补办 dev 上缺失的 SDK 版本分配，不构建软件包
         type: boolean
         default: false
+      prepare_release_sdk:
+        description: 仅为已合并发行 PR 提前同步 SDK 标签（填写主程序版本，如 v5.10.0-beta.2）
+        type: string
+        default: ''
       sync_sdk_tags:
         description: 仅补齐已确认的 sdk/v* 标签，不分配版本或构建软件包
         type: boolean
@@ -59,7 +63,7 @@ jobs:
     runs-on: ubuntu-latest
     if: >-
       github.ref == 'refs/heads/dev' && github.repository == 'AUTO-MAS-Project/AUTO-MAS' &&
-      ((github.event_name == 'workflow_dispatch' && (inputs.repair_sdk || inputs.sync_sdk_tags)) ||
+      ((github.event_name == 'workflow_dispatch' && (inputs.repair_sdk || inputs.sync_sdk_tags || inputs.prepare_release_sdk != '')) ||
        (github.event_name == 'push' && !(github.event.sender.type == 'Bot' && github.event.sender.login == github.event.head_commit.committer.name &&
         startsWith(github.event.head_commit.message, 'ci(sdk): assign ') && contains(github.event.head_commit.message, 'SDK-Version-Checkpoint:'))))
     concurrency:
@@ -96,7 +100,7 @@ jobs:
 
       - name: 分配并推送 SDK 开发修订
         id: assign
-        if: ${{ !inputs.sync_sdk_tags }}
+        if: ${{ !inputs.sync_sdk_tags && !inputs.prepare_release_sdk }}
         env:
           GH_TOKEN: ${{ steps.app-token.outputs.token }}
           SDK_VERSION_BOT_NAME: ${{ steps.app-token.outputs.app-slug }}[bot]
@@ -109,7 +113,19 @@ jobs:
             python scripts/sdk_version.py assign --repo "$GITHUB_REPOSITORY" --event "$GITHUB_SHA" --github-output "$GITHUB_OUTPUT"
           fi
 
+      - name: 提前同步已合并发行 PR 的 SDK 标签
+        if: inputs.prepare_release_sdk != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.prepare_release_sdk }}
+        run: |
+          git fetch --no-tags origin dev
+          test "$(git rev-parse origin/dev)" = "$GITHUB_SHA"
+          python scripts/changelog.py guard
+          python scripts/sdk_tags.py --prepare-release "$RELEASE_TAG" --push
+
       - name: 补齐开发回执与已发布版本的 SDK 标签
+        if: ${{ !inputs.prepare_release_sdk }}
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -124,7 +140,7 @@ jobs:
     if: >-
       !cancelled() &&
       !inputs.repair_sdk &&
-      !inputs.sync_sdk_tags &&
+      !inputs.sync_sdk_tags && !inputs.prepare_release_sdk &&
       ((needs.sdk-version.result == 'success' && needs.sdk-version.outputs.commit != '') ||
        (needs.sdk-version.result == 'skipped' && !(github.event_name == 'push' &&
         github.ref == 'refs/heads/dev' && github.repository == 'AUTO-MAS-Project/AUTO-MAS')))
