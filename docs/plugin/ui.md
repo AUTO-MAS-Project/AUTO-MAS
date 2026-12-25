@@ -217,7 +217,7 @@ Checkpoint 编辑页的 `draft` 同步更新宿主草稿，不等待持久化队
 }
 ```
 
-- **入口校验**：`web` 端 `panelApi` 必须为 `2`，且须声明 `entry`（以 `.js` 结尾）或非空 `blueprint`（`BlueprintNode[]`）；可选 `components` 中每项名须匹配 `^[a-z0-9][a-z0-9:._-]{0,95}$`、`kind` 为 `"control"` 或 `"block"`、`entry` 为包内存在的 `.js` 文件；`styles` 中每一项必须为包内存在的 `.css` 文件。
+- **入口校验**：`web` 端 `panelApi` 必须为 `2`，且须声明 `entry`（以 `.js` 结尾）或非空 `blueprint`（`BlueprintNode[]`）；可选 `components` 中每项名须以 `<plugin_name>:` 为前缀（冒号后非空）且匹配 `^[a-z0-9][a-z0-9:._-]{0,95}$`、`kind` 为 `"control"` 或 `"block"`、`entry` 为包内存在的 `.js` 文件；`styles` 中每一项必须为包内存在的 `.css` 文件。
 - **模块导出约定**：每个页面 `.js` 以 IIFE 执行并将根 Vue 组件挂到 `globalThis.__AUTO_MAS_PLUGIN_MODULE__`（支持组件对象或 `{ default: Component }`），组件接收 `props.panel: PluginPanelContext`。
 - **DOM 与样式边界**：宿主 [PluginUiMount.vue](../../frontend/src/plugin-host/runtime/PluginUiMount.vue) 将组件挂载在 `<div class="mas-plugin-root" :data-plugin-id="mount.pluginName" :data-plugin-page="mount.pageId">` 内，同时将 `styles` 通过 `<link>` 插入主文档。插件与 MAS 共用同一份 DOM，**所有样式必须严格限制在插件作用域内**。
 - **独立全屏子页**：在 `bindings` 中声明 `surface: "extra"`，宿主经 `ConfigEditorContext.extraPages` 下发并通过通用路由按需加载挂载（不阻塞主编辑页首屏）：
@@ -241,7 +241,7 @@ globalThis.__AUTO_MAS_HOST__ = {
   antd,         // Ant Design Vue 4
   icons,        // @ant-design/icons-vue
   ui,           // @auto-mas/ui（SectionCard / PipelineRow / AppModal / SwitchTile / FieldLabelWithHint / PathPickerField / ScriptHardTimeoutField / ScriptRunLimitField / ProgramUpdateSettings / UpdatePackageMode / MirrorCdkStatusHint / ...）
-  blocks,       // @auto-mas/blocks（BasicInfoBlock / ConfigSourceBlock / GameBindingBlock / ScriptHooksBlock / NotifyBlock / WebhooksBlock / DeclarativeGroup）
+  blocks,       // @auto-mas/blocks（BasicInfoBlock / ConfigRestoreBlock / ConfigSourceBlock / DeclarativeGroup / ExecutionSessionBlock / GameBindingBlock / NotifyBlock / ScriptHooksBlock / WebhooksBlock）
   controls,     // 现有运行时键，仅承载 createCustomControl 等可选接口；不是与 ui/blocks 并列的第三层
   host,         // @auto-mas/host，至少导出 usePanel
   vuedraggable, // 兼容 .default 互操作
