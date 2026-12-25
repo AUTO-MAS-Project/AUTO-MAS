@@ -1306,6 +1306,7 @@
   "core.misc.specialtyIssueReportNoFiles": "沒有可匯出的日誌或截圖",
   "core.misc.specialtyIssueReportNoInstallation": "未找到已配置安裝路徑的託管，請檢查託管配置",
   "core.misc.specialtyIssueReportSuccess": "{label} 問題包匯出成功，已收集 {count} 個檔案",
+  "core.misc.specialtyIssueReportSplit": "{label} 問題包已自動分卷為 {count} 個 ZIP（單卷不超過 25 MB），請將資料夾中的全部分卷一併傳送",
   "core.misc.specialtyIssueReportRulesUnavailable": "請在外掛中心安裝或更新介面卡，也可在高階設定匯出通用日誌。",
   "core.misc.specialtyLogFoldersOpened": "{label} 日誌儲存目錄已開啟",
   "core.misc.monthGroup": "{y}年{mo}月",

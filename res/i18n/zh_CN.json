@@ -1306,6 +1306,7 @@
   "core.misc.specialtyIssueReportNoFiles": "没有可导出的日志或截图",
   "core.misc.specialtyIssueReportNoInstallation": "未找到已配置安装路径的托管，请检查托管配置",
   "core.misc.specialtyIssueReportSuccess": "{label} 问题包导出成功，已收集 {count} 个文件",
+  "core.misc.specialtyIssueReportSplit": "{label} 问题包已自动分卷为 {count} 个 ZIP（单卷不超过 25 MB），请将文件夹中的全部分卷一并发送",
   "core.misc.specialtyIssueReportRulesUnavailable": "请在插件中心安装或更新适配器，也可在高级设置导出通用日志。",
   "core.misc.specialtyLogFoldersOpened": "{label} 日志保存目录已打开",
   "core.misc.monthGroup": "{y}年{mo}月",

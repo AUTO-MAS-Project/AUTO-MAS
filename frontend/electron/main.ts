@@ -106,6 +106,11 @@ import {
 import { writeMasLogBundle } from './services/masLogBundle'
 import { resolveRuntimeDirectories } from './services/runtime/launchConfig'
 import { createInstallationIssueReport } from './services/installationIssueReportService'
+import {
+  discardIssueReportOutput,
+  finalizeSingleIssueReport,
+  prepareIssueReportOutput,
+} from './services/issueReportVolumeFiles'
 import { openSegmentedIssueReport } from './services/maaEndIssueReportService'
 import { resolveFrameworkIssueReport } from './services/maafwIssueReportService'
 import { fetchInstalledIssueReportRules } from './services/specialtyIssueReportRules'
@@ -1652,7 +1657,31 @@ ipcMain.handle(
             ? await current.save(result.filePath)
             : { success: false, errorCode: 'no-script' }
         }
-        return await createInstallationIssueReport(appRoot, result.filePath, rule)
+        // 先建本次专用的独立输出目录再写入：单卷移回所选路径，多卷留在目录里一并打开，
+        // 不会覆盖所选 ZIP 旁已有的同名分卷，失败也只清理本次目录。
+        const output = prepareIssueReportOutput(result.filePath)
+        try {
+          const report = await createInstallationIssueReport(appRoot, output.stagedZip, rule)
+          if (!report.success) {
+            discardIssueReportOutput(output.folder)
+            return report
+          }
+          if (report.volumes.length <= 1) {
+            const finalZip = finalizeSingleIssueReport(output, result.filePath)
+            return { ...report, zipPath: finalZip, volumes: [finalZip] }
+          }
+          await shell.openPath(output.folder)
+          return {
+            ...report,
+            message: `已自动分卷为 ${report.volumes.length} 个 ZIP（单卷不超过 25 MB），已放入 ${path.basename(output.folder)} 文件夹，请将其中全部分卷一并发送`,
+            zipPath: report.volumes[0],
+            volumes: report.volumes,
+            directoryPaths: [output.folder],
+          }
+        } catch (error) {
+          discardIssueReportOutput(output.folder)
+          throw error
+        }
       } catch (error) {
         logger.error('导出专项问题包失败:', error)
         return {

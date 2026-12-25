@@ -1306,6 +1306,7 @@
   "core.misc.specialtyIssueReportNoFiles": "Keine Protokolle oder Screenshots zum Export verfügbar",
   "core.misc.specialtyIssueReportNoInstallation": "Kein konfigurierter Installationspfad gefunden. Überprüfen Sie die verwalteten Skripteinstellungen.",
   "core.misc.specialtyIssueReportSuccess": "{label} Ausgabepaket exportiert mit {count} Dateien",
+  "core.misc.specialtyIssueReportSplit": "{label} Ausgabepaket wurde in {count} ZIP-Dateien aufgeteilt (je höchstens 25 MB). Bitte alle Dateien im Ordner zusammen senden.",
   "core.misc.specialtyIssueReportRulesUnavailable": "Installieren oder aktualisieren Sie den Adapter in Plugin Center oder exportieren Sie allgemeine Protokolle aus Advanced Settings.",
   "core.misc.specialtyLogFoldersOpened": "{label} Protokollordner geöffnet",
   "core.misc.monthGroup": "{y}-{mo}",

@@ -70,8 +70,11 @@ export function addRecentInstallationFiles(
     files.sort((left, right) => (left.name < right.name ? -1 : left.name > right.name ? 1 : 0))
   }
   const selected = rule.order === 'modified' ? files.slice(0, rule.limit) : files.slice(-rule.limit)
-  for (const { name } of selected)
-    addDiagnosticFile(state, path.join(directory, name), path.posix.join(archiveDirectory, name), {
-      text: true,
+  for (const { name } of selected) {
+    // 崩溃转储这样的二进制文件按原字节收集，不能被当作文本重写或截尾
+    const archivePath = path.posix.join(archiveDirectory, name)
+    addDiagnosticFile(state, path.join(directory, name), archivePath, {
+      text: rule.extension !== '.dmp',
     })
+  }
 }

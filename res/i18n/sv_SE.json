@@ -1306,6 +1306,7 @@
   "core.misc.specialtyIssueReportNoFiles": "Inga loggar eller skärmdumpar tillgängliga för export",
   "core.misc.specialtyIssueReportNoInstallation": "Ingen konfigurerad installationsväg hittades. Kontrollera de hanterade skriptinställningarna.",
   "core.misc.specialtyIssueReportSuccess": "{label} emission bunt exporteras med {count} filer",
+  "core.misc.specialtyIssueReportSplit": "{label} emissionspaket delades automatiskt upp i {count} ZIP-filer (högst 25 MB per fil). Skicka alla filer i mappen tillsammans.",
   "core.misc.specialtyIssueReportRulesUnavailable": "Installera eller uppdatera adaptern i Plugin Center, eller exportera allmänna loggar från avancerade inställningar.",
   "core.misc.specialtyLogFoldersOpened": "{label} log mappar öppnade",
   "core.misc.monthGroup": "{y}-{mo}",

@@ -405,6 +405,7 @@ export interface ElectronAPI extends DesktopMascotHostAPI, DesktopMascotTaskHost
     message?: string
     zipPath?: string
     directoryPaths?: string[]
+    volumes?: string[]
     error?: string
     errorCode?:
       | 'no-script'

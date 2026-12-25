@@ -9,10 +9,13 @@ type InstallationReport = StandardIssueReportRule & {
   kind: 'installation'
   preserveInstallationPaths: boolean
   requireInstallation: boolean
-  installationImageDirectories: string[]
+  /** 各安装下按目录收集的截图，每个目录最多保留 limit 张 */
+  installationImageDirectories: Array<{ directory: string; limit: number }>
   diagnosticImageDirectory?: string
   history: 'latest' | 'recent-failures' | 'recent-failures-with-json'
   logOnly: boolean
+  /** 是否在超过单卷上限时自动分卷；单卷上限由宿主固定 */
+  splitVolumes: boolean
   conditionalInstallationFile?: { directMarkers: string[]; nestedRoot: string; file: string }
   engineSources: Array<{
     installationPathField: 'M7APath' | 'SRAPath'
@@ -52,6 +55,28 @@ function parsePathList(value: unknown): string[] {
   if (!Array.isArray(value) || value.length > 32 || !value.every(safePath))
     throw new Error('专项问题包路径无效')
   return value
+}
+
+/** 截图目录兼容旧的字符串写法（只留最新 1 张）和 { directory, limit } 写法。 */
+function parseImageDirectories(value: unknown): InstallationReport['installationImageDirectories'] {
+  if (value === undefined) return []
+  if (!Array.isArray(value) || value.length > 32) throw new Error('专项问题包截图目录规则无效')
+  return value.map(entry => {
+    if (typeof entry === 'string') {
+      if (!safePath(entry)) throw new Error('专项问题包截图目录规则无效')
+      return { directory: entry, limit: 1 }
+    }
+    if (
+      !isRecord(entry) ||
+      !safePath(entry.directory) ||
+      typeof entry.limit !== 'number' ||
+      !Number.isInteger(entry.limit) ||
+      entry.limit < 1 ||
+      entry.limit > 20
+    )
+      throw new Error('专项问题包截图目录规则无效')
+    return { directory: entry.directory, limit: entry.limit }
+  })
 }
 
 // 现有 MAS 数据目录的只读权限。新插件默认只能收自己命名空间里的诊断目录。
@@ -123,6 +148,7 @@ function parseInstallationReport(
     preserveInstallationPaths,
     requireInstallation,
     logOnly,
+    splitVolumes,
     hostHistory,
   } = rule
   if (
@@ -131,7 +157,7 @@ function parseInstallationReport(
       (safeIdentifier(diagnosticImageDirectory) &&
         diagnosticImageDirectory.startsWith(diagnosticPrefix + '-'))
     ) ||
-    ![preserveInstallationPaths, requireInstallation, logOnly].every(
+    ![preserveInstallationPaths, requireInstallation, logOnly, splitVolumes].every(
       value => value === undefined || typeof value === 'boolean'
     ) ||
     !(
@@ -157,10 +183,11 @@ function parseInstallationReport(
     ...commonRule,
     kind: 'installation',
     diagnosticImageDirectory,
-    installationImageDirectories: parsePathList(rule.installationImageDirectories),
+    installationImageDirectories: parseImageDirectories(rule.installationImageDirectories),
     preserveInstallationPaths: preserveInstallationPaths === true,
     requireInstallation: requireInstallation === true,
     logOnly: logOnly === true,
+    splitVolumes: splitVolumes === true,
     history: hostHistory ?? 'latest',
     conditionalInstallationFile,
     engineSources,
