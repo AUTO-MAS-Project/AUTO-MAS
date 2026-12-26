@@ -1,4 +1,4 @@
-import { app, BrowserWindow, dialog, ipcMain } from 'electron'
+import { app, BrowserWindow, dialog, ipcMain, net } from 'electron'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import type { AppConfirmation } from '../services/desktopSessionProtocol'
@@ -17,7 +17,15 @@ import {
 } from '../services/sessionPreviewClose'
 import { desktopSessionControlToken } from '../services/desktopSessionControl'
 import { startTemporaryChannelTask } from '../services/temporarySessionTasks'
-import { getBackendOwnership, getDevelopmentServerUrl } from '../services/instanceConfig'
+import {
+  getBackendOwnership,
+  getDevelopmentServerUrl,
+  isPackagedApplication,
+} from '../services/instanceConfig'
+import { getAppRoot } from '../services/environmentService'
+import { resolveRuntimeDirectories } from '../services/runtime/launchConfig'
+import { createNetRequestFetch } from '../services/onlineAppearanceFetch'
+import { createLocalRdpComponentService } from '../services/localRdpComponentService'
 import type {
   PreviewPrompt,
   PreviewAnswer,
@@ -79,7 +87,8 @@ export function registerLocalRdp(
   quitPending: () => boolean = () => false,
   preferences: () => LocalRdpPreviewPreferences = () => ({}),
   icon?: string,
-  confirmInApp?: (owner: BrowserWindow, copy: AppConfirmation) => Promise<boolean | null>
+  confirmInApp?: (owner: BrowserWindow, copy: AppConfirmation) => Promise<boolean | null>,
+  componentService?: ReturnType<typeof createLocalRdpComponentService>
 ): {
   readonly pendingSystemOperations: boolean
   waitForSystemOperations: () => Promise<void>
@@ -93,6 +102,51 @@ export function registerLocalRdp(
   let statusTimer: NodeJS.Timeout | undefined
   let appQuitting = false
   const nativePromptAbort = new AbortController()
+  let components = componentService
+
+  function getComponentService(): ReturnType<typeof createLocalRdpComponentService> {
+    if (components) return components
+    components = createLocalRdpComponentService({
+      fetch: createNetRequestFetch(net),
+      targetBaseDir: () => {
+        const appRoot = getAppRoot()
+        if (isPackagedApplication() || process.env.AUTO_MAS_ENV === 'production') {
+          return join(appRoot, 'resources')
+        }
+        const repoRoot = resolveRuntimeDirectories(appRoot).repo ?? appRoot
+        return join(repoRoot, 'frontend', 'build-native')
+      },
+      versionFilePaths: () => {
+        const appRoot = getAppRoot()
+        const repoRoot = resolveRuntimeDirectories(appRoot).repo ?? join(appRoot, 'repo')
+        return [
+          join(repoRoot, 'res', 'local-rdp-version.txt'),
+          join(appRoot, 'repo', 'res', 'local-rdp-version.txt'),
+          join(appRoot, 'res', 'local-rdp-version.txt'),
+          ...(process.resourcesPath ? [join(process.resourcesPath, 'local-rdp-version.txt')] : []),
+        ]
+      },
+      assertIdle: async () => {
+        if (appQuitting || quitPending()) throw new Error('session_app_transition')
+        if (previews.size > 0) throw new Error('local_session_mode_busy')
+        try {
+          const snapshot = await host<LocalRdpState>('local-preview/state')
+          if (
+            snapshot.busy ||
+            snapshot.channels.some(channel => channel.phase !== 'idle' && channel.phase !== 'error')
+          ) {
+            throw new Error('local_session_mode_busy')
+          }
+        } catch (error) {
+          if (error instanceof Error && error.message === 'local_session_mode_busy') {
+            throw error
+          }
+          // 后端暂不可达时仍允许从主进程完成组件补齐。
+        }
+      },
+    })
+    return components
+  }
 
   // 系统设置类操作已受理后必须结算，关闭/重启应用不能提前强杀宿主或释放互斥占用。
   function trackSystem<T>(task: Promise<T>): Promise<T> {
@@ -139,6 +193,7 @@ export function registerLocalRdp(
   function finalizePreviewForQuit(): void {
     appQuitting = true
     nativePromptAbort.abort()
+    components?.cancelDownload()
     if (statusTimer) clearTimeout(statusTimer)
     statusTimer = undefined
     // The backend has already finished its session policy. Never ask it again.
@@ -551,7 +606,19 @@ export function registerLocalRdp(
       const { mode } = await host<Pick<LocalRdpState, 'mode'>>('local-mode')
       return { supported: true, mode }
     }
+    if (action === 'componentStatus') return getComponentService().getStatus()
     if (!supported) throw new Error('local_preview_unavailable')
+    if (action === 'downloadComponent') {
+      if (appQuitting || quitPending()) throw new Error('session_app_transition')
+      return trackSystem(
+        getComponentService().downloadComponent(progress => {
+          if (!owner.isDestroyed() && !owner.webContents.isDestroyed()) {
+            owner.webContents.send('local-rdp:component-progress', progress)
+          }
+        })
+      )
+    }
+    if (action === 'cancelComponentDownload') return getComponentService().cancelDownload()
     const input = payload && typeof payload === 'object' ? payload : {}
     if (action === 'childState') {
       if (getBackendOwnership() !== 'owned') throw new Error('host_unavailable')

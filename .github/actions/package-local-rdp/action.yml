@@ -1,0 +1,62 @@
+name: 打包独立本地 RDP 组件包
+description: 编译 local-rdp 预览客户端与 rdp-wrapper，合并打成带清单和 SHA256SUMS.txt 的 ZIP 组件包。
+
+inputs:
+  version:
+    description: 本地 RDP 组件版本号（与 res/local-rdp-version.txt 一致）。
+    required: true
+  output-directory:
+    description: 压缩包与校验清单输出目录。
+    required: false
+    default: 'dist/local-rdp-bundle'
+
+outputs:
+  archive-name:
+    description: 生成的组件压缩包文件名。
+    value: ${{ steps.package.outputs.archive_name }}
+  archive-path:
+    description: 生成的组件压缩包完整路径。
+    value: ${{ steps.package.outputs.archive_path }}
+
+runs:
+  using: composite
+  steps:
+    - name: 构建 RDP Wrapper
+      uses: ./.github/actions/build-local-rdp
+      with:
+        output-directory: ${{ runner.temp }}/local-rdp-stage/rdp-wrapper
+
+    - name: 构建本地 RDP 预览客户端
+      uses: ./.github/actions/stage-local-rdp-client
+      with:
+        output-directory: ${{ runner.temp }}/local-rdp-stage/local-rdp
+
+    - name: 合并并校验本地 RDP 组件包
+      id: package
+      shell: pwsh
+      env:
+        LOCAL_RDP_VERSION: ${{ inputs.version }}
+        BUNDLE_OUTPUT_DIR: ${{ inputs.output-directory }}
+      run: |
+        $ErrorActionPreference = 'Stop'
+        $outDir = if ([IO.Path]::IsPathRooted($env:BUNDLE_OUTPUT_DIR)) {
+          $env:BUNDLE_OUTPUT_DIR
+        } else {
+          Join-Path $env:GITHUB_WORKSPACE $env:BUNDLE_OUTPUT_DIR
+        }
+        if (Test-Path -LiteralPath $outDir) { Remove-Item -LiteralPath $outDir -Recurse -Force }
+        python native/local-rdp/package-bundle.py `
+          --version $env:LOCAL_RDP_VERSION `
+          --local-rdp (Join-Path $env:RUNNER_TEMP 'local-rdp-stage/local-rdp') `
+          --rdp-wrapper (Join-Path $env:RUNNER_TEMP 'local-rdp-stage/rdp-wrapper') `
+          --output $outDir `
+          --app-sha $env:GITHUB_SHA `
+          --run-id $env:GITHUB_RUN_ID
+        if ($LASTEXITCODE -ne 0) { throw '合并打包本地 RDP 组件失败' }
+        $archiveName = "AUTO-MAS-Local-RDP-$($env:LOCAL_RDP_VERSION)-win-x64.zip"
+        $archivePath = Join-Path $outDir $archiveName
+        if (-not (Test-Path -LiteralPath $archivePath -PathType Leaf)) {
+          throw "未生成预期的组件压缩包：$archivePath"
+        }
+        Add-Content -LiteralPath $env:GITHUB_OUTPUT -Value "archive_name=$archiveName" -Encoding utf8
+        Add-Content -LiteralPath $env:GITHUB_OUTPUT -Value "archive_path=$archivePath" -Encoding utf8

@@ -235,6 +235,30 @@ def test_cleanup_uses_recorded_hashes_when_bundled_build_changed(tmp_path, monke
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows RDP 组件适配")
+def test_cleanup_works_without_local_package_when_recorded_hashes_exist(
+    tmp_path, monkeypatch
+):
+    from app.utils.windows.local_rdp import bundled
+
+    root = tmp_path / "wrapper-root"
+    monkeypatch.setattr(bundled, "root_directory", lambda: root)
+    transaction = uuid4()
+    directory = bundled.deployment_directory(transaction)
+    directory.mkdir(parents=True)
+    dll = directory / "rdpwrap.dll"
+    ini = directory / "rdpwrap.ini"
+    dll.write_bytes(b"deployed dll")
+    ini.write_bytes(b"deployed ini")
+    bundled.cleanup(
+        transaction,
+        None,
+        dll_sha256=sha256(dll.read_bytes()).hexdigest(),
+        ini_sha256=sha256(ini.read_bytes()).hexdigest(),
+    )
+    assert not directory.exists()
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows RDP 组件适配")
 def test_bundled_transaction_snapshot_does_not_require_installed_before():
     from app.utils.windows.local_rdp.snapshot import Snapshot
 

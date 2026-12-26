@@ -528,6 +528,11 @@ export interface ElectronAPI extends DesktopMascotHostAPI, DesktopMascotTaskHost
   // API 端点获取
   getApiEndpoint: (key: ElectronApiEndpointKey) => Promise<string>
   localRdp?: import('../../electron/services/localRdpProtocol').LocalRdpInvoke
+  onLocalRdpComponentProgress?: (
+    callback: (
+      progress: import('../../electron/services/localRdpProtocol').LocalRdpComponentProgress
+    ) => void
+  ) => () => void
   localRdpWaitIdle?: () => Promise<void>
   localRdpOpenForTask?: (channelId: string, options?: { silent?: boolean }) => Promise<void>
   desktopSessionSupported?: () => Promise<boolean>

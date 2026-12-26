@@ -201,9 +201,6 @@ jobs:
           Move-Item -Path "dist\win-unpacked\AUTO-MAS.exe" -Destination "..\AUTO-MAS.exe"
         shell: pwsh
 
-      - name: 放入本地 RDP 预览客户端
-        uses: ./.github/actions/stage-local-rdp-client
-
       - name: 放入 Runtime 可执行文件
         run: |
           $target = 'frontend\dist\win-unpacked\resources'
@@ -316,7 +313,7 @@ jobs:
   release:
     name: 发布 GitHub 发行版
     runs-on: ubuntu-latest
-    needs: build
+    needs: [build, local-rdp]
     permissions:
       contents: write
       actions: write
@@ -629,3 +626,12 @@ jobs:
           release_note: ${{ needs.build.outputs.version_changelog }}
           mirrorchyan_rid: AUTO_MAS
           upload_token: ${{ secrets.MirrorChyanUploadToken }}
+
+  local-rdp:
+    name: 检查并同步发布本地 RDP 组件
+    needs: [build]
+    uses: ./.github/workflows/build-local-rdp.yml
+    with:
+      datacenter_upload_mode: ${{ inputs.datacenter_upload_mode }}
+      skip_if_exists: true
+    secrets: inherit

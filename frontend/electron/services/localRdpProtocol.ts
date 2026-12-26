@@ -65,6 +65,36 @@ export interface LocalRdpDetection {
   pendingRecovery?: LocalRdpRecovery | null
 }
 
+export type LocalRdpComponentPhase =
+  | 'metadata'
+  | 'downloading'
+  | 'verifying'
+  | 'extracting'
+  | 'installing'
+
+export interface LocalRdpComponentProgress {
+  phase: LocalRdpComponentPhase
+  version: string
+  loadedBytes: number
+  totalBytes: number
+  percent: number
+  bytesPerSecond?: number
+}
+
+export interface LocalRdpComponentStatus {
+  status: 'ready' | 'missing' | 'outdated' | 'dev' | 'unsupported'
+  requiredVersion: string | null
+  installedVersion: string | null
+  devLocked: boolean
+  devReason?: 'env' | 'file'
+  filesReady: boolean
+  localRdpReady: boolean
+  rdpWrapperReady: boolean
+  downloading: boolean
+  progress?: LocalRdpComponentProgress
+  error?: string
+}
+
 export type LocalRdpRecovery =
   | { state: 'manual_review'; reason: string; count?: number }
   | {
@@ -95,6 +125,9 @@ export interface LocalRdpRequest {
   enableChild: [{ expectedMode: 'desktop-session' }, { enabled: boolean }]
   disableChildForSwitch: [{ expectedMode: 'desktop-session' }, { disabled: boolean }]
   detect: [undefined, LocalRdpDetection]
+  componentStatus: [undefined, LocalRdpComponentStatus]
+  downloadComponent: [undefined, LocalRdpComponentStatus]
+  cancelComponentDownload: [undefined, LocalRdpComponentStatus]
   saveIni: [{ content: string }, LocalRdpDetection]
   unlock: [
     undefined,

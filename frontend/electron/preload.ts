@@ -417,6 +417,16 @@ const electronAPI = {
       action,
       input[0]
     )) as import('./services/localRdpProtocol').LocalRdpInvoke,
+  onLocalRdpComponentProgress: (
+    callback: (progress: import('./services/localRdpProtocol').LocalRdpComponentProgress) => void
+  ) => {
+    const listener = (
+      _event: Electron.IpcRendererEvent,
+      progress: import('./services/localRdpProtocol').LocalRdpComponentProgress
+    ) => callback(progress)
+    ipcRenderer.on('local-rdp:component-progress', listener)
+    return () => ipcRenderer.removeListener('local-rdp:component-progress', listener)
+  },
   localRdpWaitIdle: () => ipcRenderer.invoke('local-rdp:wait-idle'),
   localRdpOpenForTask: (channelId: string, options?: { silent?: boolean }) =>
     ipcRenderer.invoke('local-rdp:open-for-task', channelId, options),

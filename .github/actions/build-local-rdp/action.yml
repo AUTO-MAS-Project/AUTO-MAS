@@ -1,5 +1,11 @@
 name: 构建现有的 RDP Wrapper 资源
-description: 保留验证包原有的独立资源步骤，不负责预览客户端。
+description: 编译 x64 rdpwrap.dll 并校验、打包 RDP Wrapper 组件目录。
+
+inputs:
+  output-directory:
+    description: 输出目录，默认写入 frontend/build-native/rdp-wrapper。
+    required: false
+    default: 'frontend/build-native/rdp-wrapper'
 
 runs:
   using: composite
@@ -9,11 +15,18 @@ runs:
       with:
         python-version: '3.12'
 
-    - name: 构建并打包随包 RDP Wrapper
+    - name: 构建并打包 RDP Wrapper
       shell: pwsh
+      env:
+        WRAPPER_OUTPUT_DIR: ${{ inputs.output-directory }}
       run: |
+        $ErrorActionPreference = 'Stop'
         $wrapperBuild = Join-Path $env:RUNNER_TEMP 'rdp-wrapper-build'
-        $wrapperOutput = Join-Path $env:GITHUB_WORKSPACE 'frontend/build-native/rdp-wrapper'
+        $wrapperOutput = if ([IO.Path]::IsPathRooted($env:WRAPPER_OUTPUT_DIR)) {
+          $env:WRAPPER_OUTPUT_DIR
+        } else {
+          Join-Path $env:GITHUB_WORKSPACE $env:WRAPPER_OUTPUT_DIR
+        }
         if (Test-Path -LiteralPath $wrapperBuild) { Remove-Item -LiteralPath $wrapperBuild -Recurse -Force }
         if (Test-Path -LiteralPath $wrapperOutput) { Remove-Item -LiteralPath $wrapperOutput -Recurse -Force }
         cmake -S native/local-rdp/rdpwrap -B $wrapperBuild -A x64
