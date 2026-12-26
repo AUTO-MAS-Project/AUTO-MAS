@@ -106,7 +106,7 @@ class GeneralManager(ScriptManagerBase):
         # 在任务开始前拦下; 目录不存在不在这里拦, 有的脚本首次运行才创建日志目录
         if not script.LogPath:
             return "未填写日志路径, 请检查托管配置中的日志路径设置！"
-        if game.Enabled:
+        if game.Enabled or game.CloseOnFinish:
             if game.Type == "Emulator" and (
                 game_target_id(config) == "-" or game_device_id(config) in ["", "-"]
             ):
@@ -232,7 +232,7 @@ class GeneralManager(ScriptManagerBase):
         self.script_config_path = script_config_path
         self.temp_path = Path.cwd() / f"data/{self.script_info.script_id}/Temp"
 
-        if self.script_config.Game.Enabled:
+        if self.script_config.Game.Enabled or self.script_config.Game.CloseOnFinish:
             if self.script_config.Game.Type == "Emulator":
                 if self._device_provider is not None:
                     self.emulator_manager = await self._device_provider(
@@ -322,7 +322,7 @@ class GeneralManager(ScriptManagerBase):
                     if script_config.Game.Type == "Emulator"
                     else self.game_process_manager
                 )
-                if script_config.Game.Enabled
+                if script_config.Game.Enabled or script_config.Game.CloseOnFinish
                 else None,
             )
             logger.info(

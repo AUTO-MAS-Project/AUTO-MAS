@@ -426,6 +426,7 @@
   "core.edit.clearPath": "Den Weg frei machen",
   "core.edit.clickDebugSeeMatches": "Klicken Sie auf Debug, um die Übereinstimmungen zu sehen",
   "core.edit.clickSaveConfigurationWhen2": "Klicken Sie auf \"Konfiguration speichern\", wenn Sie fertig sind, um die Sitzung zu beenden.",
+  "core.edit.closeGameOnFinish": "Spiel nach Aufgabenende schließen",
   "core.edit.collapseRulesArea": "Klicken Sie zum Einklappen des Regelbearbeitungsbereichs",
   "core.edit.collectNodeDetails": "Details des Knotens sammeln",
   "core.edit.collectsKeyMomentsFrom": "Wählen Sie, wie die Schlüsselmomente dieses Kontos im Task-Bericht erscheinen: Off = nicht gesammelt; List = eine Zeile jeweils mit seiner Sammlungszeit; Zusammenfassung = eine Zeile pro Erfolg/Verfall/übersprungener Status",

@@ -73,6 +73,7 @@ from app.utils.common.process.manager import (
     has_process_window,
     wait_process_window_ready,
 )
+from app.utils.common.process.operations import iter_scoped_process_info
 
 from .launch import launch_script, stop_previous_script
 from .log_locator import LogLocator
@@ -140,6 +141,10 @@ class AutoProxyTask(ScriptAutoProxyBase[GeneralConfig, GeneralUserConfig]):
         self.script_config = script_config
         self.user_config = user_config
         self.game_manager = game_manager
+        # 收尾可能早于 prepare：URL 收尾目标按进程名确认，这里先给空值。
+        self.game_process_name = ""
+        # 已经确认并关闭过游戏后，最终收尾不再重新认领同名进程，避免误关用户重开的实例。
+        self._game_closed = False
         self.cur_user_item = self.script_info.user_list[self.script_info.current_index]
         self.cur_user_uid = uuid.UUID(self.cur_user_item.user_id)
         self.cur_user_config = self.user_config[self.cur_user_uid]
@@ -410,9 +415,9 @@ class AutoProxyTask(ScriptAutoProxyBase[GeneralConfig, GeneralUserConfig]):
                 if _reset is not None:
                     _reset()
 
-            await self.script_info.set_log("正在启动游戏 / 模拟器")
-            # 启动游戏/模拟器
-            if self.game_manager is not None:
+            # 启动游戏/模拟器（关闭游戏由 Game.CloseOnFinish 独立控制）
+            if self.game_manager is not None and self.script_config.Game.Enabled:
+                await self.script_info.set_log("正在启动游戏 / 模拟器")
                 try:
                     if isinstance(self.game_manager, ProcessManager):
                         if self.script_config.Game.Type == "URL":
@@ -543,7 +548,9 @@ class AutoProxyTask(ScriptAutoProxyBase[GeneralConfig, GeneralUserConfig]):
                     "检测到通用脚本进程完成代理任务\n正在等待相关程序结束"
                 )
 
-                await self.kill_managed_process()
+                await self.kill_managed_process(
+                    close_game=self.script_config.Game.Enabled
+                )
 
                 await asyncio.sleep(10)
 
@@ -563,7 +570,11 @@ class AutoProxyTask(ScriptAutoProxyBase[GeneralConfig, GeneralUserConfig]):
                 async with asyncio.TaskGroup() as tasks:
                     if i + 1 == self.script_config.Run.RunTimesLimit:
                         await self._request_replay(tasks)
-                    await self.kill_managed_process()
+                    # 旧自动启动模式每轮都关闭游戏；仅关闭模式留到任务真正结束再关，
+                    # 否则下一轮不会重新启动游戏。
+                    await self.kill_managed_process(
+                        close_game=self.script_config.Game.Enabled
+                    )
 
                 await Notify.send_notice(
                     LocalNotice(
@@ -607,7 +618,7 @@ class AutoProxyTask(ScriptAutoProxyBase[GeneralConfig, GeneralUserConfig]):
         async with asyncio.TaskGroup() as tasks:
             # 日志缺失时脚本已经启动，游戏或模拟器启动失败时不采集。
             await self._request_replay(tasks)
-            await self.kill_managed_process()
+            await self.kill_managed_process(close_game=self.script_config.Game.Enabled)
 
         await Notify.send_notice(
             LocalNotice(
@@ -657,8 +668,11 @@ class AutoProxyTask(ScriptAutoProxyBase[GeneralConfig, GeneralUserConfig]):
             )
         logger.success("通用脚本配置文件已更新")
 
-    async def kill_managed_process(self):
-        """中止关联进程"""
+    async def kill_managed_process(self, *, close_game: bool = True):
+        """中止关联进程
+
+        close_game 为 False 时只清理本轮脚本进程，游戏/模拟器留到任务真正结束再关。
+        """
 
         try:
             logger.info(f"中止通用脚本进程: {self.script_exe_path}")
@@ -667,11 +681,29 @@ class AutoProxyTask(ScriptAutoProxyBase[GeneralConfig, GeneralUserConfig]):
             await stop_previous_script(self.script_exe_path)
         except Exception as e:
             logger.opt(exception=True).warning(f"中止通用脚本进程失败: {e}")
-        if self.game_manager is not None:
+        if (
+            close_game
+            and self.game_manager is not None
+            and self.script_config.Game.CloseOnFinish
+        ):
             logger.info("中止游戏/模拟器进程")
             point(self, "stop_game")
             try:
                 if isinstance(self.game_manager, ProcessManager):
+                    # 仅关闭模式不会经过协议启动，ProcessManager 里没有跟踪到进程；
+                    # 直接 kill 是空操作，先按当前会话唯一的同名目标补上绑定。
+                    if (
+                        self.script_config.Game.Type == "URL"
+                        and self.game_manager.target_process is None
+                        and not self._game_closed
+                    ):
+                        await self._adopt_running_url_target()
+                    if (
+                        self.script_config.Game.Type == "URL"
+                        and self.game_manager.target_process is not None
+                    ):
+                        # 已经确认并关闭过游戏，最终收尾不再重新认领同名进程。
+                        self._game_closed = True
                     await self.game_manager.kill()
                     if (
                         self.script_config.Game.Type == "Client"
@@ -685,6 +717,48 @@ class AutoProxyTask(ScriptAutoProxyBase[GeneralConfig, GeneralUserConfig]):
                     )
             except Exception as e:
                 logger.opt(exception=True).warning(f"关闭游戏/模拟器失败: {e}")
+
+    async def _adopt_running_url_target(self) -> None:
+        """收尾前绑定已在运行的同名 URL 目标进程。
+
+        仅关闭模式不会经过协议启动，ProcessManager 里没有跟踪到任何进程，直接 kill
+        是空操作。这里只认当前执行会话里唯一的同名进程；同名歧义时不猜、不强杀。
+        """
+
+        process_name = self.game_process_name
+        if not process_name:
+            logger.info("未配置游戏进程名称，跳过关闭已有 URL 游戏进程")
+            return
+
+        def _scan() -> list[tuple[int, float]]:
+            candidates: list[tuple[int, float]] = []
+            for proc, info in iter_scoped_process_info(
+                ["name", "create_time"], current_session_only=True
+            ):
+                if info.get("name") != process_name:
+                    continue
+                create_time = info.get("create_time")
+                if create_time is None:
+                    continue
+                candidates.append((proc.pid, create_time))
+            return candidates
+
+        candidates = await asyncio.to_thread(_scan)
+        if not candidates:
+            logger.info(f"未找到正在运行的游戏进程: {process_name}")
+            return
+        if len(candidates) > 1:
+            logger.warning(
+                f"当前会话内发现多个同名游戏进程: {process_name}，无法确认应关闭的目标，跳过关闭"
+            )
+            return
+        pid, create_time = candidates[0]
+        await self.game_manager.search_process(
+            ProcessInfo(pid=pid, name=process_name),
+            timeout_seconds=1,
+            min_create_time=create_time,
+            owned=False,
+        )
 
     async def _wait_game_window_ready(self, target: ProcessInfo) -> None:
         """等游戏窗口真正画出客户区再交给脚本。
