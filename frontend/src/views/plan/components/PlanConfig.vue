@@ -52,50 +52,59 @@
           ]"
           @change="handleModeChange"
         />
-        <span class="mode-desc">{{ modeDescription }}</span>
       </div>
 
-      <div v-if="supportsSchedule && currentMode === 'Rotate'" class="plan-rotate-bar">
-        <div class="rotate-stepper-group">
-          <span class="rotate-text">{{ t('core.plan.rotateEvery') }}</span>
-          <div class="rotate-stepper">
-            <a-button
-              type="text"
-              size="small"
-              class="rotate-step-btn"
-              :aria-label="t('core.plan.rotateDecrease')"
-              :disabled="disabled || rotateDays <= PLAN_ROTATE_DAYS_MIN"
-              @click="stepRotateDays(-1)"
-            >
-              −
-            </a-button>
-            <span class="rotate-step-value">{{ rotateDays }}</span>
-            <a-button
-              type="text"
-              size="small"
-              class="rotate-step-btn"
-              :aria-label="t('core.plan.rotateIncrease')"
-              :disabled="disabled || rotateDays >= PLAN_ROTATE_DAYS_UI_MAX"
-              @click="stepRotateDays(1)"
-            >
-              +
-            </a-button>
+      <!-- 固定高度日程带：三模式原位切换，避免内容区上下跳动 -->
+      <div v-if="supportsSchedule" class="plan-schedule-band">
+        <Transition name="plan-band" mode="out-in">
+          <div v-if="currentMode === 'Rotate'" key="rotate" class="plan-band-inner">
+            <div class="rotate-stepper-group">
+              <span class="rotate-text">{{ t('core.plan.rotateEvery') }}</span>
+              <div class="rotate-stepper">
+                <a-button
+                  type="text"
+                  size="small"
+                  class="rotate-step-btn"
+                  :aria-label="t('core.plan.rotateDecrease')"
+                  :disabled="disabled || rotateDays <= PLAN_ROTATE_DAYS_MIN"
+                  @click="stepRotateDays(-1)"
+                >
+                  −
+                </a-button>
+                <span class="rotate-step-value">{{ rotateDays }}</span>
+                <a-button
+                  type="text"
+                  size="small"
+                  class="rotate-step-btn"
+                  :aria-label="t('core.plan.rotateIncrease')"
+                  :disabled="disabled || rotateDays >= PLAN_ROTATE_DAYS_UI_MAX"
+                  @click="stepRotateDays(1)"
+                >
+                  +
+                </a-button>
+              </div>
+              <span class="rotate-text">{{ t('core.plan.rotateCycleUnit') }}</span>
+            </div>
+
+            <div class="rotate-day-pills">
+              <span v-for="day in rotateDays" :key="day" class="rotate-day-pill">
+                {{ t('core.plan.rotateDay', { n: day }) }}
+              </span>
+            </div>
+
+            <span class="rotate-range">{{
+              t('core.plan.rotateRange', {
+                min: PLAN_ROTATE_DAYS_MIN,
+                max: PLAN_ROTATE_DAYS_UI_MAX,
+              })
+            }}</span>
           </div>
-          <span class="rotate-text">{{ t('core.plan.rotateCycleUnit') }}</span>
-        </div>
 
-        <div class="rotate-day-pills">
-          <span v-for="day in rotateDays" :key="day" class="rotate-day-pill">
-            {{ t('core.plan.rotateDay', { n: day }) }}
-          </span>
-        </div>
-
-        <span class="rotate-range">{{
-          t('core.plan.rotateRange', {
-            min: PLAN_ROTATE_DAYS_MIN,
-            max: PLAN_ROTATE_DAYS_UI_MAX,
-          })
-        }}</span>
+          <div v-else :key="currentMode" class="plan-band-inner">
+            <span class="band-dot" />
+            <span class="mode-desc">{{ modeDescription }}</span>
+          </div>
+        </Transition>
       </div>
 
       <!-- 配置表格容器 -->
@@ -192,7 +201,7 @@ const stepRotateDays = (delta: number) => {
 .plan-config-body {
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  gap: 12px;
 }
 
 .plan-mode-bar {
@@ -202,20 +211,55 @@ const stepRotateDays = (delta: number) => {
   gap: 12px;
 }
 
-.mode-desc {
-  color: var(--ant-color-text-tertiary);
-  font-size: 12px;
-}
-
-.plan-rotate-bar {
+.plan-schedule-band {
+  min-height: 46px;
   display: flex;
   align-items: center;
-  flex-wrap: wrap;
-  gap: 12px;
-  padding: 10px 14px;
+  padding: 8px 14px;
   border-radius: 10px;
   background: var(--ant-color-fill-quaternary);
   border: 1px solid var(--ant-color-border-secondary);
+  overflow: hidden;
+}
+
+.plan-band-inner {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px 12px;
+  width: 100%;
+  min-height: 28px;
+}
+
+.band-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--ant-color-primary);
+  opacity: 0.75;
+  flex-shrink: 0;
+}
+
+.mode-desc {
+  color: var(--ant-color-text-secondary);
+  font-size: 12px;
+}
+
+.plan-band-enter-active,
+.plan-band-leave-active {
+  transition:
+    opacity 0.14s cubic-bezier(0.22, 1, 0.36, 1),
+    transform 0.14s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.plan-band-enter-from {
+  opacity: 0;
+  transform: translateY(3px);
+}
+
+.plan-band-leave-to {
+  opacity: 0;
+  transform: translateY(-3px);
 }
 
 .rotate-stepper-group {
@@ -271,9 +315,10 @@ const stepRotateDays = (delta: number) => {
 }
 
 .rotate-day-pill {
-  padding: 2px 10px;
+  padding: 2px 9px;
   border-radius: 6px;
   font-size: 12px;
+  line-height: 20px;
   font-variant-numeric: tabular-nums;
   color: var(--ant-color-text-secondary);
   background: var(--ant-color-bg-container);
@@ -291,6 +336,11 @@ const stepRotateDays = (delta: number) => {
   align-items: center;
   gap: 8px;
   min-width: 0;
+}
+
+/* 计划表头仅保留「保存中 / 待保存 / 失败」提示，隐藏常驻的「已保存」绿标。 */
+.plan-config-card > :deep(.section-header .save-status .pill.saved) {
+  display: none;
 }
 
 .plan-title-text {
