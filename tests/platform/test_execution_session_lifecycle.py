@@ -26,7 +26,9 @@ windows = pytest.mark.skipif(sys.platform != "win32", reason="Windows 会话")
 
 
 @windows
-@pytest.mark.parametrize("completion", ["event", "connected", "com_error", "timeout"])
+@pytest.mark.parametrize(
+    "completion", ["event", "connected", "com_error", "timeout", "command"]
+)
 def test_viewer_timer_closes_outside_wndproc_and_waits_for_activex(
     monkeypatch, completion
 ):
@@ -40,6 +42,7 @@ def test_viewer_timer_closes_outside_wndproc_and_waits_for_activex(
     viewer = object.__new__(module.RdpViewer)
     viewer.preview, viewer.host, viewer.instance = 1, 2, 3
     viewer.thread_timer = 7
+    viewer.embedded = False
     viewer.closing = viewer._tick_due = viewer._disconnect_seen = False
     viewer.active_object = None
     viewer.event_queue = queue.SimpleQueue()
@@ -70,8 +73,12 @@ def test_viewer_timer_closes_outside_wndproc_and_waits_for_activex(
     viewer.events = SimpleNamespace(disconnect=detach_events)
 
     def get_message(pointer, *args):
-        pointer._obj.message = module.WM_TIMER
-        pointer._obj.wParam = viewer.thread_timer
+        assert not pointer._obj.message, "应在下一条消息前处理本次唤醒"
+        if completion == "command":
+            pointer._obj.message = module.WM_HOST_COMMAND
+        else:
+            pointer._obj.message = module.WM_TIMER
+            pointer._obj.wParam = viewer.thread_timer
         return 1
 
     def peek_message(pointer, *args):
@@ -85,7 +92,7 @@ def test_viewer_timer_closes_outside_wndproc_and_waits_for_activex(
         nonlocal inside
         inside = True
         try:
-            if pointer._obj.message == module.WM_TIMER:
+            if pointer._obj.message in (module.WM_TIMER, module.WM_HOST_COMMAND):
                 assert (
                     not pointer._obj.hWnd
                 )  # real thread timer survives HWND destruction
@@ -875,7 +882,7 @@ def test_host_eof_releases_viewer_without_logging_off(monkeypatch):
     instance.tick = lambda: instance.command({"action": "eof"})
     logoff = Mock()
     monkeypatch.setattr(host_mod, "logoff_ready_session", logoff)
-    monkeypatch.setattr(host_mod, "threading", SimpleNamespace(Thread=Mock()))
+    monkeypatch.setattr(host_mod.threading, "Thread", Mock())
 
     instance.run()
 

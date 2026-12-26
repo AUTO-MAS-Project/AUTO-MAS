@@ -621,6 +621,58 @@ def test_security_event_matches_current_local_rdp_attempt():
     )
 
 
+def test_preview_recovers_behind_chromium_without_pointer_input(monkeypatch):
+    from app.execution_session.child_session import viewer as module
+
+    viewer = module.RdpViewer(
+        port=0,
+        size=(1920, 1080),
+        owner=None,
+        bounds=(0, 0, 800, 450),
+        report=lambda *args, **kwargs: None,
+        tick=lambda: None,
+        on_connected=lambda: None,
+    )
+    viewer.owner, viewer.preview, viewer.host = 10, 11, 12
+    viewer.embedded = True
+    viewer.window_state = "visible"
+    viewer.phase = "connected"
+    order = [13, 11]
+    redraws = []
+
+    def window_class(hwnd, name, size):
+        name.value = "Chrome_RenderWidgetHostHWND"
+        return len(name.value)
+
+    def move(hwnd, after, x, y, width, height, flags):
+        assert flags & module.SWP_NOACTIVATE
+        order.remove(hwnd)
+        order.insert(0, hwnd)
+        return True
+
+    def get_message(pointer, *args):
+        pointer._obj.message = module.WM_TIMER
+        pointer._obj.wParam = viewer.thread_timer
+        return 1
+
+    functions = {
+        "GetMessageW": get_message,
+        "GetWindow": lambda hwnd, _: 13 if order[0] == 13 else None,
+        "GetClassNameW": window_class,
+        "GetForegroundWindow": lambda: 99,
+        "RedrawWindow": lambda hwnd, *_: redraws.append(hwnd) or True,
+    }
+    monkeypatch.setattr(
+        module, "bind", lambda dll, name, *args: functions.get(name, lambda *args: 0)
+    )
+    viewer.move = move
+    viewer.tick = lambda: viewer.sample_input()
+    ticks = iter([False, False, True])
+    viewer.pump_until(lambda: next(ticks))
+    assert order == [11, 13]
+    assert redraws == [viewer.host]
+
+
 def test_parked_preview_can_change_windows_without_reconnecting(monkeypatch):
     from unittest.mock import Mock
 
