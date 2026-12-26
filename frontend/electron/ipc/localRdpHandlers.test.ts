@@ -901,3 +901,71 @@ it('settings can retry only the exact hidden preview after four failed detaches,
     service.finalizePreviewForQuit()
   }
 })
+
+it.skipIf(process.platform !== 'win32' || process.arch !== 'x64')(
+  '组件状态、按需下载进度转发与取消仅允许主窗口调用',
+  async () => {
+    const send = vi.fn()
+    const owner = {
+      isDestroyed: () => false,
+      webContents: { isDestroyed: () => false, send },
+    } as unknown as Electron.BrowserWindow
+    const missing = {
+      status: 'missing' as const,
+      requiredVersion: 'v0.1.0',
+      installedVersion: null,
+      devLocked: false,
+      filesReady: false,
+      localRdpReady: false,
+      rdpWrapperReady: false,
+      downloading: false,
+    }
+    const ready = {
+      ...missing,
+      status: 'ready' as const,
+      installedVersion: 'v0.1.0',
+      filesReady: true,
+      localRdpReady: true,
+      rdpWrapperReady: true,
+    }
+    const componentService = {
+      getStatus: vi.fn(() => missing),
+      downloadComponent: vi.fn(async (onProgress?: (p: unknown) => void) => {
+        onProgress?.({
+          phase: 'downloading',
+          version: 'v0.1.0',
+          loadedBytes: 50,
+          totalBytes: 100,
+          percent: 50,
+        })
+        return ready
+      }),
+      cancelDownload: vi.fn(() => missing),
+    }
+    registerLocalRdp(
+      () => owner,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      componentService as never
+    )
+    const invoke = handle.mock.calls[0][1]
+
+    authorize.mockReturnValue(false)
+    await expect(invoke({}, 'componentStatus')).rejects.toThrow('local_preview_unavailable')
+    authorize.mockReturnValue(true)
+
+    await expect(invoke({}, 'componentStatus')).resolves.toEqual(missing)
+    await expect(invoke({}, 'downloadComponent')).resolves.toEqual(ready)
+    expect(send).toHaveBeenCalledWith('local-rdp:component-progress', {
+      phase: 'downloading',
+      version: 'v0.1.0',
+      loadedBytes: 50,
+      totalBytes: 100,
+      percent: 50,
+    })
+    await expect(invoke({}, 'cancelComponentDownload')).resolves.toEqual(missing)
+    expect(componentService.cancelDownload).toHaveBeenCalledTimes(1)
+  }
+)

@@ -6,15 +6,15 @@ import {
   AimOutlined,
   DeleteOutlined,
   FileTextOutlined,
-  LinkOutlined,
   ScanOutlined,
   UnlockOutlined,
   UserAddOutlined,
 } from '@ant-design/icons-vue'
 import { AppModal, SettingRow } from '@/components/ui'
 import { getConfig, saveConfig } from '@/utils/config'
-import { openExternalUrl } from '@/utils/openExternal'
 import LocalRdpAccountModal from './LocalRdpAccountModal.vue'
+import LocalRdpComponentCard from './LocalRdpComponentCard.vue'
+import LocalRdpIniModal from './LocalRdpIniModal.vue'
 import LocalRdpRecovery from './LocalRdpRecovery.vue'
 import LocalRdpTaskActions from './LocalRdpTaskActions.vue'
 import { localRdpErrorText } from './localRdpErrorText'
@@ -23,6 +23,7 @@ import { localRdpConnectionAction } from '../../../electron/services/localRdpPro
 import type {
   LocalRdpAccount,
   LocalRdpCheck,
+  LocalRdpComponentStatus,
   LocalRdpDetection,
   LocalRdpMode,
   LocalRdpResolution,
@@ -35,6 +36,7 @@ const text = (key: string) => t(`bootstrap.localRdp.${key}`)
 const state = ref<LocalRdpState>()
 const mode = computed<LocalRdpMode>(() => state.value?.mode ?? 'desktop-session')
 const detection = ref<LocalRdpDetection>()
+const componentStatus = ref<LocalRdpComponentStatus>()
 const accounts = ref<LocalRdpAccount[] | null>(null)
 const detecting = ref(false)
 const unlocking = ref(false)
@@ -45,9 +47,6 @@ const forModeSwitch = ref(false)
 let finishUninstall: ((removed: boolean) => void) | undefined
 const resolution = ref<LocalRdpResolution>('1080p')
 const iniOpen = ref(false)
-const iniContent = ref('')
-const savingIni = ref(false)
-const iniError = ref('')
 const scanning = ref(false)
 const acting = ref(new Set<string>())
 const accountModalOpen = ref(false)
@@ -65,11 +64,17 @@ const channels = computed(() => state.value?.channels ?? [])
 const systemBusy = computed(
   () => state.value?.busy === true && channels.value.every(channel => phaseIdle(channel))
 )
+const componentBusy = computed(() => componentStatus.value?.downloading === true)
+const componentMissing = computed(
+  () => componentStatus.value !== undefined && !componentStatus.value.filesReady
+)
 const canUnlock = computed(
   () =>
     supported.value &&
     localMode.value &&
     !unlocking.value &&
+    !componentBusy.value &&
+    !componentMissing.value &&
     !detection.value?.pendingRecovery &&
     !systemBusy.value &&
     detection.value?.checks.some(check => check.key === 'wrapper' && check.status === 'warning')
@@ -130,6 +135,10 @@ function applyState(next: LocalRdpState) {
   if (disposed) return
   state.value = next
 }
+function onComponentInstalled() {
+  void refreshState(false)
+  void runAction('detect')
+}
 function errorText(error: unknown, fallback: string) {
   return localRdpErrorText(error, fallback, t)
 }
@@ -160,28 +169,7 @@ async function runAction(kind: 'detect' | 'scan') {
 }
 function openIniDialog() {
   if (addLocked.value) return
-  iniError.value = ''
   iniOpen.value = true
-}
-function openIniSource() {
-  void openExternalUrl('https://github.com/stascorp/rdpwrap/issues')
-}
-async function saveIni() {
-  const invoke = window.electronAPI?.localRdp
-  const content = iniContent.value
-  if (!invoke || !content.trim() || savingIni.value) return
-  savingIni.value = true
-  iniError.value = ''
-  try {
-    detection.value = await invoke('saveIni', { content })
-    iniOpen.value = false
-    iniContent.value = ''
-    message.success(text('iniSucceeded'))
-  } catch (error) {
-    iniError.value = errorText(error, text('iniFailed'))
-  } finally {
-    savingIni.value = false
-  }
 }
 async function loadResolution() {
   if (resolutionLoaded) return
@@ -396,6 +384,15 @@ onBeforeUnmount(() => {
       :message="text('busy')"
     />
 
+    <LocalRdpComponentCard
+      :active="active"
+      :supported="supported"
+      :local-mode="localMode"
+      :busy="systemBusy || unlocking || uninstalling || !channelsIdle"
+      @updated="componentStatus = $event"
+      @installed="onComponentInstalled"
+    />
+
     <SettingRow :label="text('resolution')" :hint="text('resolutionHint')">
       <a-select
         :value="resolution"
@@ -482,35 +479,7 @@ onBeforeUnmount(() => {
       <p v-if="forModeSwitch">{{ text('switchNotice') }}</p>
     </AppModal>
 
-    <AppModal
-      v-model:open="iniOpen"
-      size="lg"
-      :title="text('iniTitle')"
-      :ok-text="savingIni ? text('iniSaving') : text('iniSave')"
-      :submitting="savingIni"
-      :ok-disabled="!iniContent.trim() || savingIni"
-      @ok="saveIni"
-    >
-      <template #header>
-        <div class="ini-modal-header">
-          <span class="ini-modal-title">{{ text('iniTitle') }}</span>
-          <a-button size="small" :disabled="savingIni" @click="openIniSource">
-            <template #icon><LinkOutlined /></template>
-            {{ text('getIni') }}
-          </a-button>
-        </div>
-      </template>
-      <p class="form-detail">{{ text('iniHint') }}</p>
-      <a-textarea
-        v-model:value="iniContent"
-        class="ini-input"
-        :rows="12"
-        :disabled="savingIni"
-        :placeholder="text('iniPlaceholder')"
-        spellcheck="false"
-      />
-      <a-alert v-if="iniError" type="error" show-icon class="ini-alert" :message="iniError" />
-    </AppModal>
+    <LocalRdpIniModal v-model:open="iniOpen" @saved="detection = $event" />
 
     <SettingRow v-if="accounts !== null" stacked :label="text('scanTitle')">
       <div v-if="!availableAccounts.length" class="empty-hint">{{ text('noAccounts') }}</div>
@@ -547,7 +516,15 @@ onBeforeUnmount(() => {
               <LocalRdpTaskActions
                 :key="item.id"
                 :channel="item"
-                :available="active && supported && localMode && !unlocking && !uninstalling"
+                :available="
+                  active &&
+                  supported &&
+                  localMode &&
+                  !unlocking &&
+                  !uninstalling &&
+                  !componentBusy &&
+                  !componentMissing
+                "
                 :acting="acting.has(item.id)"
                 :system-busy="systemBusy || !!detection?.rebootStatus"
                 @preview="channelAction(item, 'show')"

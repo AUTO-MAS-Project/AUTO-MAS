@@ -10,13 +10,16 @@
 
 ## 云端验证
 
-所有原生与打包验证均在 GitHub Actions 完成，不执行本地编译。验证包必须包含：
+所有原生与打包验证均在 GitHub Actions 完成，不执行本地编译。主程序安装包与验证包不再随包携带本地 RDP 组件；由独立的 `build-local-rdp.yml` 工作流按 `res/local-rdp-version.txt` 合并打包并发布至 data 站（`auto-mas/Resource/local-rdp`），压缩包内包含：
 
-- `resources/local-rdp/auto-mas-local-rdp.exe` 及 FreeRDP 运行时。
-- `resources/rdp-wrapper/rdpwrap.dll`。
-- `resources/rdp-wrapper/rdpwrap.ini`。
-- `resources/rdp-wrapper/LICENSE.txt`。
-- `resources/rdp-wrapper/manifest.json`。
+- `manifest.json`（组件包版本与全量文件 SHA-256 清单）。
+- `local-rdp/auto-mas-local-rdp.exe` 及 FreeRDP 运行时。
+- `rdp-wrapper/rdpwrap.dll`。
+- `rdp-wrapper/rdpwrap.ini`。
+- `rdp-wrapper/LICENSE.txt`。
+- `rdp-wrapper/manifest.json`。
+
+用户切换至「本地多用户」后按需下载并校验落地到 `resources/local-rdp/` 与 `resources/rdp-wrapper/`（开发态为 `frontend/build-native/`）。如需避免开发版被远端覆盖，可设置环境变量 `AUTO_MAS_LOCAL_RDP_DEV=1` 或在组件目录放置 `.local-rdp-dev` 标记文件。
 
 ## 实机复核
 

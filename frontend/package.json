@@ -96,6 +96,10 @@
       {
         "from": "electron/resources/worktree-profile-isolation.json",
         "to": "worktree-profile-isolation.json"
+      },
+      {
+        "from": "../res/local-rdp-version.txt",
+        "to": "local-rdp-version.txt"
       }
     ],
     "win": {
