@@ -91,58 +91,24 @@ jobs:
           Add-Content -LiteralPath $env:GITHUB_OUTPUT -Value "local_rdp_version=$version" -Encoding utf8
           Add-Content -LiteralPath $env:GITHUB_OUTPUT -Value "upload_mode=$($env:UPLOAD_MODE)" -Encoding utf8
 
-          $checkScript = @'
-          import json, os, sys, urllib.error, urllib.request
-
-          version = os.environ["LOCAL_RDP_VERSION"].strip()
-          urls = [
-              "https://data2.auto-mas.top/api/v1/files/auto-mas/Resource/local-rdp/versions",
-              "https://data.auto-mas.top/api/v1/files/auto-mas/Resource/local-rdp/versions",
-          ]
-          last_error = None
-          for url in urls:
-              req = urllib.request.Request(
-                  url,
-                  headers={
-                      "Accept": "application/json",
-                      "User-Agent": "AUTO-MAS-Release/1.0 (+https://github.com/AUTO-MAS-Project/AUTO-MAS)",
-                  },
-              )
-              try:
-                  with urllib.request.urlopen(req, timeout=20) as resp:
-                      payload = json.loads(resp.read().decode("utf-8"))
-                  if not isinstance(payload, dict) or payload.get("code") != 0 or not isinstance(payload.get("data"), list):
-                      raise ValueError(f"响应结构无效: {payload!r}")
-                  exists = any(
-                      isinstance(item, dict) and str(item.get("change_note") or "").strip() == version
-                      for item in payload["data"]
-                  )
-                  print("exists" if exists else "missing")
-                  sys.exit(0)
-              except urllib.error.HTTPError as err:
-                  if err.code == 404:
-                      print("missing")
-                      sys.exit(0)
-                  last_error = f"{url}: HTTP {err.code}"
-              except Exception as err:
-                  last_error = f"{url}: {err}"
-          print(f"查询 data 站本地 RDP 版本列表失败: {last_error}", file=sys.stderr)
-          sys.exit(1)
-          '@
-          $env:LOCAL_RDP_VERSION = $version
-          $status = ($checkScript | python -).Trim()
+          # 按与客户端一致的元数据校验并从实际下载入口读回，只有真正可下载完整的版本才允许跳过。
+          $verifyScript = Join-Path $env:GITHUB_WORKSPACE 'native/local-rdp/verify-remote-bundle.py'
+          $status = (python $verifyScript check --version $version).Trim()
           if ($LASTEXITCODE -ne 0) {
-            throw '查询 data 站本地 RDP 版本列表失败'
+            throw '查询或核验 data 站本地 RDP 版本失败'
           }
-          Write-Host "本地 RDP 组件目标版本：$version，data 站状态：$status"
+          Write-Host "本地 RDP 组件目标版本：$version，data 站核验状态：$status"
 
-          if ($status -eq 'exists' -and $env:FORCE_UPLOAD -ne 'true') {
+          if ($status -eq 'ready' -and $env:FORCE_UPLOAD -ne 'true') {
             if ($env:SKIP_IF_EXISTS -eq 'true') {
-              Write-Host "data 站已发布本地 RDP 组件 $version，本次无需重复构建与上传"
+              Write-Host "data 站已存在完整可下载的本地 RDP 组件 $version，本次无需重复构建与上传"
               Add-Content -LiteralPath $env:GITHUB_OUTPUT -Value 'should_publish=false' -Encoding utf8
               exit 0
             }
-            throw "data 站已存在本地 RDP 组件 $version；如需覆盖请勾选 force_upload"
+            throw "data 站已存在完整可下载的本地 RDP 组件 $version；如需覆盖请勾选 force_upload"
+          }
+          if ($status -eq 'unusable') {
+            Write-Warning "data 站存在同版本 $version 记录，但元数据或下载校验未通过客户端要求，将重新构建并上传新版本"
           }
 
           if ([string]::IsNullOrWhiteSpace($env:DATACENTER_LOCALRDP_FILE_ID)) {
@@ -192,6 +158,11 @@ jobs:
     needs: [check, build]
     if: needs.check.outputs.should_publish == 'true'
     steps:
+      - name: 签出代码
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
       - name: 设置上传用 Python
         uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
         with:
@@ -201,7 +172,7 @@ jobs:
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
           name: local-rdp-${{ needs.check.outputs.local_rdp_version }}-x64
-          path: .
+          path: dist/local-rdp-bundle
 
       - name: 下载并验签自建源发布客户端
         shell: pwsh
@@ -276,7 +247,7 @@ jobs:
           R2_ENDPOINT: ${{ vars.R2_ENDPOINT }}
           R2_BUCKET: ${{ vars.R2_BUCKET }}
         run: |
-          $package = "AUTO-MAS-Local-RDP-${env:LOCAL_RDP_VERSION}-win-x64.zip"
+          $package = Join-Path 'dist/local-rdp-bundle' "AUTO-MAS-Local-RDP-${env:LOCAL_RDP_VERSION}-win-x64.zip"
           if (-not (Test-Path -LiteralPath $package -PathType Leaf)) {
             throw "缺少待上传的本地 RDP 组件包：$package"
           }
@@ -291,3 +262,17 @@ jobs:
             --file-id $env:DATACENTER_LOCALRDP_FILE_ID `
             --change-note $env:LOCAL_RDP_VERSION
           if ($LASTEXITCODE -ne 0) { throw '推送本地 RDP 组件到 data 站失败' }
+
+      - name: 从客户端下载入口读回核验已发布组件
+        shell: pwsh
+        env:
+          LOCAL_RDP_VERSION: ${{ needs.check.outputs.local_rdp_version }}
+        run: |
+          $package = Join-Path 'dist/local-rdp-bundle' "AUTO-MAS-Local-RDP-${env:LOCAL_RDP_VERSION}-win-x64.zip"
+          $verifyScript = Join-Path $env:GITHUB_WORKSPACE 'native/local-rdp/verify-remote-bundle.py'
+          python $verifyScript verify `
+            --version $env:LOCAL_RDP_VERSION `
+            --expected-file $package `
+            --retries 3 `
+            --retry-delay 5
+          if ($LASTEXITCODE -ne 0) { throw '上传后从客户端下载入口读回核验本地 RDP 组件失败' }
