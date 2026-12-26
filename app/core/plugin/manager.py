@@ -2147,6 +2147,15 @@ class _PluginManager:
             return
         raise PluginPrecheckError("托管所属插件当前不可用")
 
+    def is_adapter(self, record: PluginRecord) -> bool | None:
+        """按已解析的插件自身类型判断是否为适配器，不依赖启停状态。"""
+        cls = record._plugin_cls
+        return (
+            None
+            if cls is None
+            else issubclass(cls, (ScriptAdapterPlugin, GameAdapterPlugin))
+        )
+
     def registered_script(
         self, record: PluginRecord
     ) -> tuple[str, ScriptTypeDecl] | None:

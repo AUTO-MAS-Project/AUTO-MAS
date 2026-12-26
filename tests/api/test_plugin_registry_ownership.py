@@ -17,7 +17,10 @@ from app.models.config import (
     ScriptEntry,
     UserEntry,
 )
+from app.plugin.base.extension import ExtensionPlugin
+from app.plugin.base.game import GameAdapterPlugin
 from app.plugin.base.script import ScriptAdapterPlugin, ScriptTypeDecl
+from app.plugin.base.tool import ToolPlugin
 from app.task.user_expander import UserExpander
 
 
@@ -87,8 +90,11 @@ async def test_registry_provided_script(monkeypatch, with_plan):
             response.raise_for_status()
             body = response.json()
             assert body["code"] == 200, body
-            return body["data"][str(uid)]["providedScript"]
+            document = body["data"][str(uid)]
+            assert document["isAdapter"] is True
+            return document["providedScript"]
 
+        assert await ownership("/api/plugin/registry/get") is None
         await Plugin.enable(record)
         try:
             provided = await ownership("/api/plugin/registry/get")
@@ -122,3 +128,53 @@ async def test_registry_provided_script(monkeypatch, with_plan):
         finally:
             await Plugin.disable(record)
         assert await ownership("/api/plugin/registry/get") is None
+
+
+@pytest.mark.asyncio
+async def test_registry_category_describes_own_class_not_impact(monkeypatch):
+    class Provider(ExtensionPlugin):
+        provides_services = {"demo-service": object}
+
+    registry = PluginRegistryCollection.build()
+    await registry.activate()
+    cases = [
+        ("game_adapter", GameAdapterPlugin, "disabled", [], True, []),
+        ("tool", ToolPlugin, "enabled", [], False, ["tools"]),
+        ("provider", Provider, "enabled", [], False, ["games"]),
+        (
+            "dependent_game",
+            GameAdapterPlugin,
+            "enabled",
+            ["demo-service"],
+            True,
+            ["games"],
+        ),
+        ("unknown", None, "disabled", [], None, []),
+    ]
+    entries = []
+    for name, cls, state, requires, expected, impact in cases:
+        uid = registry.add(
+            PluginRecord,
+            payload={
+                "info": {"plugin_name": name, "state": state, "requires": requires}
+            },
+        )
+        entries.append((uid, cls, expected, impact))
+    await registry.commit()
+    for uid, cls, _, _ in entries:
+        registry[uid]._plugin_cls = cls
+    monkeypatch.setattr(Config, "plugin_registry", registry)
+
+    app = FastAPI()
+    app.include_router(router)
+    async with AsyncClient(
+        transport=ASGITransport(app=app), base_url="http://test"
+    ) as client:
+        for path in ("/api/plugin/registry/get", "/api/plugin_registry/get"):
+            response = await client.post(path, json={})
+            response.raise_for_status()
+            body = response.json()
+            assert body["code"] == 200, body
+            for uid, _, expected, impact in entries:
+                assert body["data"][str(uid)]["disableImpact"] == impact
+                assert body["data"][str(uid)]["isAdapter"] is expected

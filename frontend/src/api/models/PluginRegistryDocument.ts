@@ -20,6 +20,10 @@ export type PluginRegistryDocument = {
      * 已安装插件的 PNG 头像
      */
     iconPng?: (string | null);
+    /**
+     * 已加载插件自身是否为专项适配器；未加载时未知
+     */
+    isAdapter?: (boolean | null);
     providedScript?: (PluginProvidedScriptType | null);
     frontend?: (PluginFrontendInfo | null);
     /**
