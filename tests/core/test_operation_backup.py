@@ -80,6 +80,26 @@ async def test_managed_environment_keeps_previous_and_pending(operation, monkeyp
     )
 
 
+def test_online_backup_skips_recompressing_assets(operation):
+    root, manifest = operation
+    assets = [
+        "data/assets.zip",
+        "data/client.APK",
+        "history/frame.PnG",
+        "history/replay.mp4",
+    ]
+    others = ["config/settings.yaml", "history/task.log", "data/unknown.bin"]
+    for name in assets + others:
+        (root / name).write_bytes(name.encode() * 100)
+    result = publish(root, manifest)
+    with zipfile.ZipFile(root / result["backup"]["archivePath"]) as archive:
+        assert archive.comment == result["sourceDigest"].encode("ascii")
+        for name in assets + others:
+            assert archive.read(name) == (root / name).read_bytes()
+            expected = zipfile.ZIP_STORED if name in assets else zipfile.ZIP_DEFLATED
+            assert archive.getinfo(name).compress_type == expected
+
+
 def test_online_backup_contains_committed_wal_and_attachments(operation):
     root, manifest = operation
     (root / "history/empty").mkdir()
@@ -96,6 +116,7 @@ def test_online_backup_contains_committed_wal_and_attachments(operation):
     with zipfile.ZipFile(root / result["backup"]["archivePath"]) as archive:
         assert archive.read("history/attachment") == b"previous"
         assert "history/empty/" in archive.namelist()
+        assert archive.getinfo("data/history.db").compress_type == zipfile.ZIP_DEFLATED
         snapshot = root / "snapshot.db"
         snapshot.write_bytes(archive.read("data/history.db"))
         with closing(sqlite3.connect(snapshot)) as restored:
