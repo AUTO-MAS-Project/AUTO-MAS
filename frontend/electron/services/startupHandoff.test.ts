@@ -403,6 +403,45 @@ it('v5.9 无后端预检入口，按跨版本字典补装并在换入后首次�
   expect(fetch.mock.calls.map(([url]) => new URL(url).hostname)).not.toContain('127.0.0.1')
 })
 
+it.each([
+  ['基线一致', {}, sdk],
+  ['版本变化', { appVersion: origin }, undefined],
+  ['提交变化', { sourceCommit: oldCommit }, undefined],
+  ['环境变化', { environmentDigest: candidateDigest }, undefined],
+])('在线批次仅传递匹配当前基线的 SDK（%s）', async (_, change, expected) => {
+  current = { version, commit }
+  const launch = {
+    mode: 'managed',
+    appRoot: root,
+    dataRoot: root,
+    runtimePath: 'runtime.exe',
+  } as const
+  const op = newOperation(version, version, undefined, false, {})
+  op.kind = 'online_plugin_batch'
+  op.target.platform = identity.platform
+  await planCandidate(
+    launch,
+    boundary.create(launch),
+    op,
+    undefined,
+    {
+      appVersion: version,
+      sourceCommit: commit,
+      environmentDigest,
+      sdkVersion: sdk,
+      excludedVersions: {},
+      ...change,
+    },
+    new AbortController().signal,
+    vi.fn(),
+    async () => true,
+    { baseUrl: 'http://127.0.0.1:8240', requestedInstalls: [], revalidate: vi.fn() }
+  )
+  const request = boundary.input.mock.calls[0][1]
+  expect(request.target.targetSourceCommit).toBe(commit)
+  expect(request.target.sdkVersion).toBe(expected)
+})
+
 it('T15 同锁重验不比较市场文案，但仍比较版本、SDK、配置影响和真实锁字节', async () => {
   current = { version, commit }
   const launch = {
