@@ -535,7 +535,7 @@ export interface ElectronAPI extends DesktopMascotHostAPI, DesktopMascotTaskHost
   ) => () => void
   onLocalRdpComponentStatus?: (
     callback: (
-      status: import('../../electron/services/localRdpProtocol').LocalRdpComponentStatus
+      status: import('../../electron/services/localRdpProtocol').LocalRdpComponentResult
     ) => void
   ) => () => void
   localRdpWaitIdle?: () => Promise<void>

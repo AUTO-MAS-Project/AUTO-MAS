@@ -25,7 +25,10 @@ import {
 import { getAppRoot } from '../services/environmentService'
 import { resolveRuntimeDirectories } from '../services/runtime/launchConfig'
 import { createNetRequestFetch } from '../services/onlineAppearanceFetch'
-import { createLocalRdpComponentService } from '../services/localRdpComponentService'
+import {
+  createLocalRdpComponentService,
+  LocalRdpComponentError,
+} from '../services/localRdpComponentService'
 import type {
   PreviewPrompt,
   PreviewAnswer,
@@ -34,6 +37,7 @@ import type {
 } from '../services/localRdpPreviewProtocol'
 import type {
   LocalRdpChannel,
+  LocalRdpComponentResult,
   LocalRdpResolution,
   LocalRdpState,
 } from '../services/localRdpProtocol'
@@ -610,13 +614,7 @@ export function registerLocalRdp(
     if (!supported) throw new Error('local_preview_unavailable')
     if (action === 'downloadComponent') {
       if (appQuitting || quitPending()) throw new Error('session_app_transition')
-      const notifyStatus = (
-        status: ReturnType<typeof getComponentService> extends {
-          getStatus: () => infer S
-        }
-          ? S
-          : never
-      ) => {
+      const notifyStatus = (status: LocalRdpComponentResult) => {
         const currentOwner = mainWindow()
         if (
           currentOwner &&
@@ -640,11 +638,17 @@ export function registerLocalRdp(
           })
           .then(
             status => {
-              notifyStatus(status)
+              notifyStatus({ ...status, outcome: 'installed' })
               return status
             },
             error => {
-              notifyStatus(getComponentService().getStatus())
+              const cancelled =
+                error instanceof LocalRdpComponentError &&
+                error.code === 'local_rdp_component_cancelled'
+              notifyStatus({
+                ...getComponentService().getStatus(),
+                outcome: cancelled ? 'cancelled' : 'failed',
+              })
               throw error
             }
           )

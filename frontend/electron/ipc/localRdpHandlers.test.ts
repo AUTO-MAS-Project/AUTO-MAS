@@ -1,6 +1,8 @@
 import { EventEmitter } from 'node:events'
 import { afterEach, expect, it, vi } from 'vite-plus/test'
 import { registerLocalRdp } from './localRdpHandlers'
+import type { LocalRdpComponentStatus } from '../services/localRdpProtocol'
+import { LocalRdpComponentError } from '../services/localRdpComponentService'
 
 const { handle, authorize, windows, showMessageBox, electronApp } = vi.hoisted(() => ({
   electronApp: { on: vi.fn(), getLocale: () => 'zh-CN', isPackaged: false },
@@ -929,7 +931,7 @@ it.skipIf(process.platform !== 'win32' || process.arch !== 'x64')(
       rdpWrapperReady: true,
     }
     const componentService = {
-      getStatus: vi.fn(() => missing),
+      getStatus: vi.fn((): LocalRdpComponentStatus => missing),
       downloadComponent: vi.fn(async (onProgress?: (p: unknown) => void) => {
         onProgress?.({
           phase: 'downloading',
@@ -965,7 +967,10 @@ it.skipIf(process.platform !== 'win32' || process.arch !== 'x64')(
       totalBytes: 100,
       percent: 50,
     })
-    expect(send).toHaveBeenCalledWith('local-rdp:component-status', ready)
+    expect(send).toHaveBeenCalledWith('local-rdp:component-status', {
+      ...ready,
+      outcome: 'installed',
+    })
 
     componentService.downloadComponent.mockRejectedValueOnce(
       new Error('local_rdp_component_network_error')
@@ -975,7 +980,20 @@ it.skipIf(process.platform !== 'win32' || process.arch !== 'x64')(
     await expect(invoke({}, 'downloadComponent')).rejects.toThrow(
       'local_rdp_component_network_error'
     )
-    expect(send).toHaveBeenCalledWith('local-rdp:component-status', failedStatus)
+    expect(send).toHaveBeenCalledWith('local-rdp:component-status', {
+      ...failedStatus,
+      outcome: 'failed',
+    })
+
+    componentService.downloadComponent.mockRejectedValueOnce(
+      new LocalRdpComponentError('local_rdp_component_cancelled')
+    )
+    componentService.getStatus.mockReturnValueOnce(ready)
+    await expect(invoke({}, 'downloadComponent')).rejects.toThrow('local_rdp_component_cancelled')
+    expect(send).toHaveBeenCalledWith('local-rdp:component-status', {
+      ...ready,
+      outcome: 'cancelled',
+    })
 
     await expect(invoke({}, 'cancelComponentDownload')).resolves.toEqual(missing)
     expect(componentService.cancelDownload).toHaveBeenCalledTimes(1)

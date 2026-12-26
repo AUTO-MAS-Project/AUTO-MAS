@@ -216,7 +216,7 @@ it('下载期间卸载并重新挂载卡片时，收到终态广播后收敛为�
 
     currentStatus = ready
     resolveDownload(ready)
-    for (const listener of statusListeners) listener(ready)
+    for (const listener of statusListeners) listener({ ...ready, outcome: 'installed' })
 
     await vi.waitFor(() => expect(newView.find('button', '重新下载')).toBeDefined())
     expect(newView.find('button', '取消下载')).toBeUndefined()
@@ -226,6 +226,37 @@ it('下载期间卸载并重新挂载卡片时，收到终态广播后收敛为�
     expect(onInstalledOld).not.toHaveBeenCalled()
   } finally {
     newView.app.unmount()
+    vi.unstubAllGlobals()
+  }
+})
+
+it('重挂后取消重新下载时保留已就绪状态，不触发安装复检', async () => {
+  const ready = {
+    status: 'ready',
+    requiredVersion: 'v0.1.0',
+    installedVersion: 'v0.1.0',
+    filesReady: true,
+    localRdpReady: true,
+    rdpWrapperReady: true,
+    devLocked: false,
+    downloading: false,
+  }
+  const invoke = vi.fn(async () => ({ ...ready, downloading: true }))
+  const installed = vi.fn()
+  let notify!: (event: unknown) => void
+  const view = mountCard(invoke, installed, undefined, callback => {
+    notify = callback
+    return () => {}
+  })
+  try {
+    await vi.waitFor(() => expect(view.find('button', '取消下载')).toBeDefined())
+    await fire(view.find('button', '取消下载')!, 'onClick')
+    notify({ ...ready, outcome: 'cancelled' })
+    await vi.waitFor(() => expect(view.find('button', '重新下载')).toBeDefined())
+    expect(view.find('button', '取消下载')).toBeUndefined()
+    expect(installed).not.toHaveBeenCalled()
+  } finally {
+    view.app.unmount()
     vi.unstubAllGlobals()
   }
 })

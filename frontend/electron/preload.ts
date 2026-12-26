@@ -428,11 +428,11 @@ const electronAPI = {
     return () => ipcRenderer.removeListener('local-rdp:component-progress', listener)
   },
   onLocalRdpComponentStatus: (
-    callback: (status: import('./services/localRdpProtocol').LocalRdpComponentStatus) => void
+    callback: (status: import('./services/localRdpProtocol').LocalRdpComponentResult) => void
   ) => {
     const listener = (
       _event: Electron.IpcRendererEvent,
-      status: import('./services/localRdpProtocol').LocalRdpComponentStatus
+      status: import('./services/localRdpProtocol').LocalRdpComponentResult
     ) => callback(status)
     ipcRenderer.on('local-rdp:component-status', listener)
     return () => ipcRenderer.removeListener('local-rdp:component-status', listener)

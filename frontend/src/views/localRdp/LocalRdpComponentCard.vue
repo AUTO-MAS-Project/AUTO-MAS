@@ -253,9 +253,13 @@ if (typeof window !== 'undefined' && window.electronAPI?.onLocalRdpComponentStat
     const wasDownloading = downloading.value
     applyStatus(next)
     if (initiatedHere || !wasDownloading || next.downloading) return
-    if (next.error) {
-      downloadError.value = localRdpErrorText(new Error(next.error), ct('downloadFailed'), t)
-    } else if (next.status === 'ready') {
+    if (next.outcome === 'failed') {
+      downloadError.value = localRdpErrorText(
+        new Error(next.error ?? 'local_rdp_component_install_failed'),
+        ct('downloadFailed'),
+        t
+      )
+    } else if (next.outcome === 'installed' && next.status === 'ready') {
       downloadError.value = ''
       emit('installed')
     }

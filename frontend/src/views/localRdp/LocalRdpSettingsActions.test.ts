@@ -694,3 +694,45 @@ it('未确认的隐藏画面在设置里提供只针对原请求的重试，不�
     vi.unstubAllGlobals()
   }
 })
+
+it('安装完成时若旧检测尚未返回，随后复检并显示新组件的检测结果', async () => {
+  let finish!: (value: LocalRdpDetection) => void
+  const pending = new Promise<LocalRdpDetection>(resolve => {
+    finish = resolve
+  })
+  const ready = {
+    status: 'ready',
+    requiredVersion: 'v0.1.0',
+    installedVersion: 'v0.1.0',
+    filesReady: true,
+    localRdpReady: true,
+    rdpWrapperReady: true,
+    devLocked: false,
+    downloading: false,
+  }
+  const detect = vi
+    .fn()
+    .mockResolvedValue({
+      checks: [{ key: 'version', status: 'ok', detail: '新组件已覆盖当前版本' }],
+    })
+    .mockReturnValueOnce(pending)
+  const invoke = vi.fn(async (action: string) => {
+    if (action === 'state') return { supported: true, mode: 'local-rdp', busy: false, channels: [] }
+    if (action === 'detect') return detect()
+    if (action === 'componentStatus' || action === 'downloadComponent') return ready
+    throw new Error(action)
+  })
+  const view = mountSettings(invoke)
+  try {
+    await vi.waitFor(() => expect(view.find('button', '重新下载')?.props.disabled).toBe(false))
+    await fire(view.find('button', '重新下载')!, 'onClick')
+    expect(invoke).toHaveBeenCalledWith('downloadComponent')
+    expect(detect).toHaveBeenCalledTimes(1)
+    finish({ checks: [{ key: 'version', status: 'warning', detail: '旧组件未覆盖当前版本' }] })
+    await vi.waitFor(() => expect(view.text()).toContain('新组件已覆盖当前版本'))
+    expect(detect).toHaveBeenCalledTimes(2)
+  } finally {
+    view.app.unmount()
+    vi.unstubAllGlobals()
+  }
+})
