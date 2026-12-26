@@ -94,75 +94,49 @@ it('分身连接后可在工具栏切换控制方式，保留音量并通过关�
   }
 })
 
-it.each(['cancel', 'main-only', 'split'] as const)(
-  '收到队列请求并完成 %s 后结束加载，不额外连接分身',
-  async variant => {
-    const idle: DesktopSessionSnapshot = {
-      state: 'idle',
-      windowState: 'visible',
-      checks: [{ code: 'ready', required: true, ok: true, value: null }],
-      busy: false,
-      executing: false,
-    }
-    const request = { queueIds: ['queue'], resolution: '1080p', forTask: false }
-    const pending = vi.fn().mockResolvedValueOnce(request).mockResolvedValue(null)
-    const result = {
-      queueId: 'queue',
-      taskId: 'task',
-      targetKind: 'queue',
-      code: '',
-      label: 'selected queue',
-      ...(variant === 'main-only' ? { executionSession: 'main' } : {}),
-    }
-    let listener: ((value: DesktopSessionSnapshot) => void) | undefined
-    const start = vi.fn(async () => {
-      if (variant === 'split') {
-        listener?.({ ...idle, state: 'connected', sessionId: 3, controlMode: 'mas' })
-      }
-      return { queues: variant === 'cancel' ? [] : [result] }
-    })
-    vi.stubGlobal('window', {
-      electronAPI: {
-        desktopSessionCheck: async () => idle,
-        desktopSessionPending: pending,
-        desktopSessionStart: start,
-        onDesktopSessionState: (cb: typeof listener) => {
-          listener = cb
-          return () => {}
-        },
-      },
-    })
-    const view = mountWindow()
-    try {
-      // 快速取消或仅派发主桌面也允许在 check() 恢复前消费 pending。
-      await vi.waitFor(() => {
-        expect(pending).toHaveBeenCalledTimes(2)
-        expect(view.find('badge')?.props.text).toBe(
-          variant === 'split'
-            ? 'bootstrap.desktopSession.connected'
-            : 'bootstrap.desktopSession.idle'
-        )
-      })
-      expect(start).toHaveBeenCalledExactlyOnceWith({
-        queueIds: ['queue'],
-        resolution: '1080p',
-        taskConnectId: undefined,
-      })
-      if (variant !== 'split') {
-        const connect = view.find('button', 'bootstrap.desktopSession.start')!
-        expect(connect.props.loading).toBe(false)
-        expect(connect.props.disabled).toBe(false)
-      } else {
-        expect(view.find('button', 'bootstrap.desktopSession.closeLogoff')).toBeUndefined()
-        expect(view.find('button', 'bootstrap.desktopSession.viewLogs')).toBeDefined()
-      }
-      if (variant !== 'cancel') expect(view.text(view.find('main')!)).toContain('selected queue')
-    } finally {
-      view.app.unmount()
-      vi.unstubAllGlobals()
-    }
+it('打开预览只连接一次，不派发任务', async () => {
+  const idle: DesktopSessionSnapshot = {
+    state: 'idle',
+    windowState: 'visible',
+    checks: [{ code: 'ready', required: true, ok: true, value: null }],
+    busy: false,
+    executing: false,
   }
-)
+  const request = { resolution: '1080p', forTask: false }
+  const pending = vi.fn().mockResolvedValueOnce(request).mockResolvedValue(null)
+  let listener: ((value: DesktopSessionSnapshot) => void) | undefined
+  const start = vi.fn(async () => {
+    listener?.({ ...idle, state: 'connected', sessionId: 3, controlMode: 'mas' })
+    return {}
+  })
+  vi.stubGlobal('window', {
+    electronAPI: {
+      desktopSessionCheck: async () => idle,
+      desktopSessionPending: pending,
+      desktopSessionStart: start,
+      onDesktopSessionState: (cb: typeof listener) => {
+        listener = cb
+        return () => {}
+      },
+    },
+  })
+  const view = mountWindow()
+  try {
+    await vi.waitFor(() => {
+      expect(pending).toHaveBeenCalledTimes(2)
+      expect(view.find('badge')?.props.text).toBe('bootstrap.desktopSession.connected')
+    })
+    expect(start).toHaveBeenCalledExactlyOnceWith({
+      resolution: '1080p',
+      taskConnectId: undefined,
+    })
+    expect(view.find('button', 'bootstrap.desktopSession.closeLogoff')).toBeUndefined()
+    expect(view.find('button', 'bootstrap.desktopSession.viewLogs')).toBeDefined()
+  } finally {
+    view.app.unmount()
+    vi.unstubAllGlobals()
+  }
+})
 
 it.each(['pending_reboot', 'reboot_recheck_failed'] as const)(
   '%s 阻止当前预览自动启动，即使单项检测都通过',

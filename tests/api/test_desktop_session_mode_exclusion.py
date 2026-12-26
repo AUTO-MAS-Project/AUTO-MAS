@@ -3,12 +3,15 @@
 import asyncio
 from contextlib import asynccontextmanager
 from threading import Event
+from types import SimpleNamespace
+from unittest.mock import Mock
 from uuid import uuid4
 
 import pytest
 
 from app.api import desktop_session as api
 from app.core.change_drain import TaskAdmissionClosed
+from app.execution_session.child_session import session_identity, unmanaged
 from app.execution_session.local_user_session.settings import LocalSessionConfig
 from app.execution_session.manager import ExecutionSessionManager
 
@@ -153,3 +156,162 @@ async def test_app_transition_declines_diagnostic_mutation(admission, monkeypatc
         "code": "session_app_transition"
     }
     assert not admission.local_mode_busy()
+
+
+@pytest.fixture
+def child_login(admission, monkeypatch):
+    monkeypatch.setattr(api, "_manual_confirmation", None)
+    monkeypatch.setattr(api, "sys", SimpleNamespace(platform="win32"))
+    monkeypatch.setattr(api, "_read_child_state", lambda: (True, 7))
+    monkeypatch.setattr(session_identity, "_context", lambda: (1, 7, "owner"))
+    login = session_identity._Login(7, "owner", 42, 4)
+    monkeypatch.setattr(session_identity, "_read_login", lambda _: login)
+    monkeypatch.setattr(session_identity, "_read_session_info", lambda _: None)
+    logoff = Mock()
+    monkeypatch.setattr(session_identity, "_logoff", logoff)
+    return logoff
+
+
+@pytest.fixture
+def simulated_child(child_login, monkeypatch):
+    before = unmanaged.ProcessSnapshot(("editor.exe",), frozenset({(12, 42.0)}))
+    monkeypatch.setattr(unmanaged, "_programs", lambda _: before)
+    return child_login
+
+
+@pytest.mark.asyncio
+async def test_child_switch_and_session_are_independent(
+    admission, simulated_child, monkeypatch
+):
+    assert await api.child_session_state() == {"enabled": True, "session": "unmanaged"}
+    with admission.rdp_environment_operation():
+        assert (await api.child_session_state())["session"] == "busy"
+    monkeypatch.setattr(api.provider, "session", SimpleNamespace(session_id=7))
+    monkeypatch.setattr(api.provider, "is_active", lambda: True)
+    monkeypatch.setattr(admission, "close_token", lambda _: "managed")
+    assert (await api.child_session_state())["session"] == "connected"
+    monkeypatch.setattr(api.provider, "session", None)
+    monkeypatch.setattr(admission, "close_token", lambda _: None)
+    for enabled in (True, False):
+        monkeypatch.setattr(
+            api, "_read_child_state", lambda enabled=enabled: (enabled, None)
+        )
+        assert await api.child_session_state() == {
+            "enabled": enabled,
+            "session": "none",
+        }
+    simulated_child.assert_not_called()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("source", ["manual", "disable"])
+async def test_only_manual_confirmation_can_close_disconnected_child(
+    simulated_child, monkeypatch, source
+):
+    async def empty():
+        return ()
+
+    monkeypatch.setattr(api.provider, "unmanaged", empty)
+    assert not (await api.risk())["active"]
+    assert not (await api.risk("app"))["active"]
+    risk = await api.risk("manual")
+    assert risk["active"] and risk["unmanagedProcesses"] == ("editor.exe",)
+    token = risk["sessionToken"]
+    assert not (await api.shutdown(True, "window", token)).closed
+    assert not (await api.shutdown(True, "manual", "invalid")).closed
+    simulated_child.assert_not_called()
+    assert (await api.shutdown(True, source, token)).closed
+    assert not (await api.shutdown(True, source, token)).closed
+    simulated_child.assert_called_once_with(7)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "changed", ["login", "owner", "parent", "program", "unknown", "busy", "expired"]
+)
+async def test_unmanaged_confirmation_rechecks_before_logoff(
+    changed, admission, simulated_child, monkeypatch
+):
+    token = (await api.risk("manual"))["sessionToken"]
+    if changed == "login":
+        login = session_identity._Login(7, "owner", 43, 4)
+        monkeypatch.setattr(session_identity, "_read_login", lambda _: login)
+    if changed == "owner":
+        monkeypatch.setattr(session_identity, "_context", lambda: (1, 7, "other"))
+    if changed == "parent":
+        monkeypatch.setattr(session_identity, "_context", lambda: (7, 7, "owner"))
+    if changed == "program":
+        after = unmanaged.ProcessSnapshot(("new.exe",), frozenset({(13, 45.0)}))
+        monkeypatch.setattr(unmanaged, "_programs", lambda _: after)
+    if changed == "unknown":
+        monkeypatch.setattr(
+            unmanaged,
+            "_programs",
+            lambda _: unmanaged.ProcessSnapshot(None, frozenset()),
+        )
+    if changed == "busy":
+        monkeypatch.setattr(admission, "local_mode_busy", lambda: True)
+    if changed == "expired":
+        monkeypatch.setattr(
+            unmanaged, "time", SimpleNamespace(monotonic=lambda: float("inf"))
+        )
+    assert not (await api.shutdown(True, "manual", token)).closed
+    simulated_child.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_disable_rejects_work_admitted_after_prompt(admission, monkeypatch):
+    monkeypatch.setattr(admission, "has_work", lambda _: True)
+    result = await api.shutdown(True, "disable", "managed-confirmation")
+    assert not result.closed and result.reason == "session_in_use"
+
+
+@pytest.mark.asyncio
+async def test_manual_risk_preserves_mode_conflict(admission, monkeypatch):
+    monkeypatch.setattr(admission, "local_mode", lambda: "local-rdp")
+    with pytest.raises(api.HTTPException) as caught:
+        await api.risk("manual")
+    assert (caught.value.status_code, caught.value.detail) == (
+        409,
+        "local_session_mode_busy",
+    )
+
+
+@pytest.mark.skipif(api.sys.platform != "win32", reason="使用 Windows 进程清单")
+@pytest.mark.asyncio
+@pytest.mark.parametrize("change", ["same_name", "reused_pid", "exited"])
+async def test_manual_confirmation_compares_process_instances(
+    change, child_login, monkeypatch
+):
+    from app.execution_session.child_session import inventory, worker
+
+    started = {12: 42.0, 13: 44.0}
+    monkeypatch.setattr(
+        inventory.win32ts,
+        "WTSEnumerateProcesses",
+        lambda *_: [(7, pid, "Editor.exe", None) for pid in started],
+    )
+    monkeypatch.setattr(inventory, "supervised_processes", lambda _: set())
+    monkeypatch.setattr(worker, "supervised_workers", lambda _: set())
+    monkeypatch.setattr(inventory, "process_session", lambda _: 7)
+    monkeypatch.setattr(
+        inventory.psutil,
+        "Process",
+        lambda pid: SimpleNamespace(create_time=lambda: started[pid]),
+    )
+
+    risk = await api.risk("manual")
+    assert risk["unmanagedProcesses"] == ("editor.exe",)
+    if change == "same_name":
+        started[14] = 46.0
+    elif change == "reused_pid":
+        started[12] = 46.0
+    else:
+        del started[12]
+    result = await api.shutdown(True, "disable", risk["sessionToken"])
+    if change == "exited":
+        assert result.closed
+        child_login.assert_called_once_with(7)
+    else:
+        assert not result.closed and result.reason == "session_changed"
+        child_login.assert_not_called()

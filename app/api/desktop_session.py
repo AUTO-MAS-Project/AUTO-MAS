@@ -16,6 +16,7 @@ from app.core.local_control_auth import CONTROL_HEADER, authenticated
 from app.execution_session import child_provider as provider
 from app.execution_session import sessions
 from app.execution_session.child_session.provider import ChildSessionProvider
+from app.execution_session.child_session.unmanaged import LogoffConfirmation
 from app.execution_session.errors import SessionConflict, SessionUnavailable
 from app.execution_session.lifecycle_log import lifecycle_scope
 from app.execution_session.local_user_session.settings import LocalSessionMode
@@ -193,18 +194,36 @@ async def set_local_mode(update: LocalModeUpdate) -> dict[str, Any]:
     return await local_mode()
 
 
+def _read_child_state() -> tuple[bool, int | None]:
+    from app.execution_session.child_session import native
+
+    return native.child_sessions_enabled(), native.child_session()
+
+
 @router.get("/local-mode/child")
 async def child_session_state() -> dict[str, bool | str]:
-    """仅查询 Windows 子会话开关，不能从 RDP 服务或监听状态推断。"""
+    """Windows 功能开关、实际子会话与 MAS 持有的登录分别核对。"""
     if sys.platform != "win32":
         return {"code": "unsupported_environment"}
     try:
-        enabled = await asyncio.to_thread(_mode_feature_enabled, "desktop-session")
+        enabled, child = await asyncio.to_thread(_read_child_state)
     except (ImportError, AttributeError, OSError, RuntimeError):
         return {"code": "session_mode_unknown"}
     if not isinstance(enabled, bool):
         return {"code": "session_mode_unknown"}
-    return {"enabled": enabled}
+    current = provider.session
+    if (
+        current is not None
+        and current.session_id == child
+        and provider.is_active()
+        and sessions.close_token(CHILD)
+    ):
+        state = "connected"
+    elif sessions.local_mode_busy():
+        state = "busy"
+    else:
+        state = "unmanaged" if child is not None else "none"
+    return {"enabled": enabled, "session": state}
 
 
 class ChildSessionMode(BaseModel):
@@ -674,10 +693,52 @@ async def _inspect(
         await inspector._shutdown()
 
 
+# 主进程串行展示注销确认。只保留最近一次手动检查，令牌不进入渲染进程。
+_manual_confirmation: LogoffConfirmation | None = None
+
+
+async def _unmanaged_risk() -> dict[str, Any]:
+    global _manual_confirmation
+    with sessions.rdp_environment_operation(expected_mode="desktop-session"):
+        check = await asyncio.to_thread(LogoffConfirmation.inspect, CHILD)
+    _manual_confirmation = check
+    if check is None:
+        return {"active": False}
+    programs = check.processes.names
+    return {
+        "active": True,
+        "activeTasks": False,
+        "controlMode": None,
+        "sessionToken": check.token,
+        "unmanagedPrograms": None if programs is None else bool(programs),
+        "unmanagedProcesses": programs or (),
+    }
+
+
+async def _logoff_unmanaged(check: LogoffConfirmation) -> CloseResult:
+    async with ChangeGate.session_operation():
+        with sessions.rdp_environment_operation(expected_mode="desktop-session"):
+            return await asyncio.to_thread(check.logoff)
+
+
 @router.post("/risk")
-async def risk(scope: Literal["preview", "app"] = "preview") -> dict[str, Any]:
+async def risk(
+    scope: Literal["preview", "app", "manual"] = "preview",
+) -> dict[str, Any]:
     from app.core import TaskManager
 
+    global _manual_confirmation
+    if scope == "manual":
+        _manual_confirmation = None
+        if not sessions.close_token(CHILD):
+            if sessions.local_mode_busy():
+                raise HTTPException(409, "local_session_mode_busy")
+            try:
+                return await _unmanaged_risk()
+            except SessionConflict as error:
+                raise HTTPException(409, "local_session_mode_busy") from error
+            except (ImportError, AttributeError, OSError, RuntimeError) as error:
+                raise HTTPException(409, "close_unverified") from error
     if scope == "app":
         occupied, active_tasks = sessions.quit_activity("local_user")
         if occupied:
@@ -718,17 +779,30 @@ async def risk(scope: Literal["preview", "app"] = "preview") -> dict[str, Any]:
 @router.post("/shutdown")
 async def shutdown(
     logoff: bool = False,
-    source: Literal["manual", "window"] = "manual",
+    source: Literal["manual", "window", "disable"] = "manual",
     sessionToken: str | None = None,
     attachmentId: str | None = None,
 ) -> CloseResult:
     with lifecycle_scope(
         "preview_close" if source == "window" else "manual_close"
     ) as trace:
+        global _manual_confirmation
         trace.emit("session_close_requested", logoff=logoff)
         try:
+            check = _manual_confirmation
+            if (
+                logoff
+                and source in ("manual", "disable")
+                and check
+                and sessionToken == check.token
+            ):
+                _manual_confirmation = None
+                # 调用端断开时仍持有互斥占位，直至 Windows 确认原登录已结束。
+                return await asyncio.shield(_logoff_unmanaged(check))
             async with ChangeGate.session_operation():
                 if logoff:
+                    if source == "disable" and sessions.has_work(CHILD):
+                        return CloseResult(False, "session_in_use")
                     # 设置页与预览均须绑定确认时的登录，不能顺带停止一个队列。
                     return await sessions.manual_logoff(CHILD, sessionToken, force=True)
                 # 仅离开画面，保留后台任务和原有 MAS / 手动管理策略。
