@@ -2503,14 +2503,28 @@ def _client_info(kind, script, path):
                 if launcher_file is not None and launcher_file.is_file():
                     from app.services import wuthering_waves
 
-                    try:
-                        selected = (
-                            wuthering_waves.read_wuthering_waves_launcher_selection(
-                                launcher_file
-                            )
+                    has_explicit_client = bool(game.get("ClientPath"))
+                    selected = (
+                        wuthering_waves.read_wuthering_waves_bundle_for_client(
+                            launcher_file, executable
                         )
-                    except ValueError:
-                        selected = None
+                        if has_explicit_client
+                        else None
+                    )
+                    if not selected:
+                        try:
+                            selected = (
+                                wuthering_waves.read_wuthering_waves_launcher_selection(
+                                    launcher_file
+                                )
+                            )
+                        except ValueError:
+                            selected = None
+                        if has_explicit_client:
+                            logger.warning(
+                                f"鸣潮旧直启客户端路径未匹配到启动器资源记录档位，"
+                                f"已回退为 -krqlv={selected or quality}：{executable}"
+                            )
                     if selected:
                         quality = selected
             parsed_arguments.insert(0, f"-krqlv={quality}")

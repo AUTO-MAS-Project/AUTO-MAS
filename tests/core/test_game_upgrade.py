@@ -559,6 +559,93 @@ def test_okww_direct_launch_migration_adds_quality_arg_and_splits_quoted_args(tm
     assert launcher_info["arguments"] == []
 
 
+def test_okww_direct_launch_migration_matches_explicit_client_bundle_before_launcher_selection(
+    tmp_path,
+):
+    """旧直启显式保存的客户端路径应优先匹配启动器资源记录对应档位，而非当前选中档位。"""
+    import base64
+    import json
+
+    def _encode_bin(payload: dict) -> bytes:
+        raw = json.dumps(payload).encode("utf-8")
+        return base64.b64encode(bytes(b ^ 0x63 for b in raw))
+
+    launcher = tmp_path / "launcher.exe"
+    rel_client = "Client/Binaries/Win64/Client-Win64-Shipping.exe"
+    sd_root = tmp_path / "Wuthering Waves SD"
+    uhd_root = tmp_path / "Wuthering Waves UHD"
+    sd_client = sd_root / rel_client
+    uhd_client = uhd_root / rel_client
+    sd_client.parent.mkdir(parents=True)
+    uhd_client.parent.mkdir(parents=True)
+    launcher.touch()
+    sd_client.touch()
+    uhd_client.touch()
+
+    cache_dir = tmp_path / "kr_game_cache"
+    cache_dir.mkdir(parents=True)
+    (cache_dir / "kr_game_temp.bin").write_bytes(
+        _encode_bin(
+            {
+                "resources": json.dumps(
+                    [
+                        {"bundleName": "SD", "installDirPath": str(sd_root)},
+                        {"bundleName": "UHD", "installDirPath": str(uhd_root)},
+                    ]
+                )
+            }
+        )
+    )
+    # 启动器当前选中 UHD，但旧直启绑定的是 SD 客户端
+    (cache_dir / "platform_ui_state.bin").write_bytes(
+        _encode_bin({"activeGameScope": {"gameIdentity": "Aki", "bundleName": "uhd"}})
+    )
+
+    inferred_uid, explicit_arg_uid = str(uuid4()), str(uuid4())
+    script_path = tmp_path / "scripts.yaml"
+    io.write_file(
+        script_path,
+        collection(
+            (
+                inferred_uid,
+                "OkwwConfig",
+                {
+                    "Game": {
+                        "ClientPath": str(sd_client),
+                        "Path": str(launcher),
+                        "Type": "Client",
+                        "Arguments": "-fullscreen",
+                    }
+                },
+            ),
+            (
+                explicit_arg_uid,
+                "OkwwConfig",
+                {
+                    "Game": {
+                        "ClientPath": str(sd_client),
+                        "Path": str(launcher),
+                        "Type": "Client",
+                        "Arguments": "-krqlv=hd -fullscreen",
+                    }
+                },
+            ),
+        ),
+    )
+
+    migrate_game_documents(tmp_path)
+
+    bindings = io.read_dict_file(script_path)["data"]
+    games = io.read_dict_file(tmp_path / "games.yaml")["data"]
+    inferred_info = games[bindings[inferred_uid]["game"]["game_id"]]["info"]
+    explicit_arg_info = games[bindings[explicit_arg_uid]["game"]["game_id"]]["info"]
+
+    assert inferred_info["path"] == str(sd_client)
+    assert inferred_info["arguments"] == ["-krqlv=sd", "-fullscreen"]
+    assert explicit_arg_info["path"] == str(sd_client)
+    assert explicit_arg_info["arguments"] == ["-krqlv=hd", "-fullscreen"]
+
+
 def test_oknte_migration_resolves_global_launcher_autoplay_and_skips_url_mode(tmp_path):
     """异环迁移支持国际服目录与客户端反推启动器、Autoplay 补 /autoplay，且排除 URL 模式。"""
     # 国际服：启动器路径 -> 找 HTGame.exe，且 Autoplay 补 /autoplay
