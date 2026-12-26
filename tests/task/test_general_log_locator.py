@@ -6,6 +6,20 @@ from app.task.general.log_locator import LogLocator
 from app.task.general.log_preview import preview_log
 
 
+def test_log_directory_created_after_script_start(tmp_path):
+    now = datetime(2026, 11, 25)
+    log = tmp_path / "logs" / "2026-11-25.log"
+    locator = LogLocator(log, "%Y-%m-%d")
+
+    assert locator.running_candidate(now) is None
+    assert locator.latest(now) is None
+
+    log.parent.mkdir()
+    log.touch()
+    assert locator.running_candidate(now).path == log
+    assert locator.latest(now) == log
+
+
 def test_sequence_filters_bad_dates_and_preserves_runtime_scope(tmp_path):
     now = datetime(2026, 11, 25, 12)
     for name in (
