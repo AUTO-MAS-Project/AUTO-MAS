@@ -13,19 +13,18 @@ const indexes = new Map([
 ])
 
 export async function pypiSources(userData?: string) {
-  let preferred: string | undefined
-  if (userData && isAbsolute(userData)) {
-    try {
-      const record = JSON.parse(await readFile(join(userData, 'pypi-source.json'), 'utf8'))
-      preferred = record.lastSuccessfulSource
-    } catch {
-      // 首次运行、文件损坏或不可读时使用官方源起步。
-    }
+  if (!userData || !isAbsolute(userData)) return indexes
+  try {
+    const { lastSuccessfulSource: key } = JSON.parse(
+      await readFile(join(userData, 'pypi-source.json'), 'utf8')
+    )
+    const url = indexes.get(key)
+    // Map 再次写入相同键时保留首次插入的位置。
+    if (url) return new Map<string, string>([[key, url], ...indexes])
+  } catch {
+    // 首次运行、文件损坏或不可读时使用官方源起步。
   }
-  const ordered = new Map<string, string>()
-  if (preferred && indexes.has(preferred)) ordered.set(preferred, indexes.get(preferred)!)
-  for (const [key, url] of indexes) ordered.set(key, url)
-  return ordered
+  return indexes
 }
 
 export async function rememberPypiSource(userData: string | undefined, key: string) {

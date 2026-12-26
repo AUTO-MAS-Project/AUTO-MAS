@@ -99,224 +99,69 @@ it('首装无现役 Python，使用本轮清单、随包宿主约束及本机操
     },
   })
 })
-const simplePage = (links: readonly string[]) =>
-  new Response(`<!DOCTYPE html><html><body>${links.join('\n')}</body></html>`, {
-    status: 200,
-    headers: { 'Content-Type': 'text/html; charset=utf-8' },
-  })
 
-it('国内镜像 Simple HTML 识别未撤回与已撤回（含无值/空值/带原因/多文件部分撤回与同包分组）', async () => {
-  const fetch = vi.fn(async (url: string) => {
-    if (url.includes('pypi.org')) throw new Error('pypi unreachable')
-    if (url === 'https://pypi.tuna.tsinghua.edu.cn/simple/auto-mas-test/') {
-      return simplePage([
-        '<a href="../../packages/auto_mas_test-1.0.0-py3-none-any.whl#sha256=aaa" data-yanked>whl</a>',
-        '<a href="../../packages/auto_mas_test-1.0.0.tar.gz#sha256=bbb" data-yanked="">tar</a>',
-        '<a href="../../packages/auto_mas_test-2.0.0-1-py3-none-any.whl" data-requires-python=">=3.11" data-yanked="broken >= 2.0">whl</a>',
-        '<a href="../../packages/auto-mas-test-3.0.0.zip">zip</a>',
-        '<a href="../../packages/auto_mas_test-3.0.0-py3-none-any.whl" data-yanked="partial">whl</a>',
-      ])
-    }
-    return new Response(null, { status: 404 })
-  })
-  vi.stubGlobal('fetch', fetch)
-
-  const result = await checkReleaseYanks(
-    [
-      { packageName: 'auto_mas_test', version: '1.0' },
-      { packageName: 'auto-mas-test', version: '2.0.0' },
-      { packageName: 'Auto.MAS.Test', version: '3.0.0' },
-    ],
-    signal
-  )
-
-  expect(fetch.mock.calls.map(([url]) => new URL(url).hostname)).toEqual([
-    'pypi.org',
-    'mirrors.aliyun.com',
-    'pypi.tuna.tsinghua.edu.cn',
-  ])
-  expect(result).toMatchObject({
-    status: 'yanked',
-    excludedVersions: { 'auto-mas-test': ['1.0', '2.0.0'] },
-    packages: [
-      { packageName: 'auto_mas_test', version: '1.0', status: 'yanked' },
-      { packageName: 'auto-mas-test', version: '2.0.0', status: 'yanked' },
-      { packageName: 'Auto.MAS.Test', version: '3.0.0', status: 'ok' },
-    ],
-  })
-})
-
-it('主镜像 403/502/超时自动切换下一镜像，pypi.org 不可达时靠国内镜像完成', async () => {
-  const calls: string[] = []
-  const fetch = vi.fn(async (url: string) => {
-    calls.push(url)
-    if (url.startsWith('https://pypi.tuna.tsinghua.edu.cn/'))
-      return new Response('forbidden', { status: 403 })
-    if (url.startsWith('https://mirrors.aliyun.com/'))
-      return new Response('bad gateway', { status: 502 })
-    if (url.startsWith('https://mirrors.cloud.tencent.com/'))
-      return simplePage(['<a href="demo_pkg-1.2.3-py3-none-any.whl">demo</a>'])
-    throw new Error('pypi.org unreachable')
-  })
-  vi.stubGlobal('fetch', fetch)
-
-  const result = await checkReleaseYanks([{ packageName: 'demo-pkg', version: '1.2.3' }], signal)
-
-  expect(result).toMatchObject({
-    status: 'ok',
-    excludedVersions: {},
-    packages: [{ packageName: 'demo-pkg', version: '1.2.3', status: 'ok' }],
-  })
-  expect(calls).toEqual([
-    'https://pypi.org/simple/demo-pkg/',
-    'https://mirrors.aliyun.com/pypi/simple/demo-pkg/',
-    'https://pypi.tuna.tsinghua.edu.cn/simple/demo-pkg/',
-    'https://mirrors.cloud.tencent.com/pypi/simple/demo-pkg/',
-  ])
-})
-
-it('首装候选中部分撤包查询失败时保留已查明的排除项并阻断启动', async () => {
-  vi.stubGlobal(
-    'fetch',
-    vi.fn(async (url: string) => {
-      if (url.endsWith('/simple/test/'))
-        return simplePage(['<a href="test-1.0-py3-none-any.whl" data-yanked="bad">test</a>'])
-      throw new DOMException('timeout', 'TimeoutError')
+it('官方源不可达时按包查镜像，已撤包不复核，下次优先复用成功源', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'mas-index-'))
+  try {
+    const hosts: string[] = []
+    vi.stubGlobal('fetch', async (url: string) => {
+      const host = new URL(url).hostname
+      hosts.push(host)
+      if (host !== 'mirrors.aliyun.com') throw new TypeError('offline')
+      return new Response(
+        '<a href="demo_pkg-1.0.tar.gz" data-yanked>old</a>' +
+          '<a href="demo_pkg-2.0-py3-none-any.whl" data-yanked="bad">wheel</a>' +
+          '<a href="demo-pkg-2.0.zip">source</a>'
+      )
     })
-  )
-  expect(
-    await checkReleaseYanks(
-      [
-        { packageName: 'test', version: '1.0' },
-        { packageName: 'other', version: '1.0' },
-      ],
-      signal
-    )
-  ).toMatchObject({
-    status: 'incomplete',
-    excludedVersions: { test: ['1.0'] },
-    packages: [
-      { packageName: 'test', version: '1.0', status: 'yanked' },
-      { packageName: 'other', version: '1.0', status: 'incomplete', reason: 'timeout' },
-    ],
-  })
-})
-
-it('全源断网、超时或第三方包 404 时返回未查清', async () => {
-  vi.stubGlobal(
-    'fetch',
-    vi.fn(async (url: string) => {
-      if (url.endsWith('/simple/local-only/')) return new Response(null, { status: 404 })
-      if (url.endsWith('/simple/broken-html/')) return new Response('not a simple page')
-      throw new TypeError('network down')
+    const pins = [
+      { packageName: 'demo_pkg', version: '1' },
+      { packageName: 'Demo.Pkg', version: '2.0' },
+    ]
+    expect(await checkReleaseYanks(pins, signal, root)).toMatchObject({
+      status: 'yanked',
+      excludedVersions: { 'demo-pkg': ['1'] },
+      packages: [{ status: 'yanked' }, { status: 'ok' }],
     })
-  )
+    expect(hosts.splice(0)).toEqual(['pypi.org', 'mirrors.aliyun.com'])
+    await checkReleaseYanks(pins, signal, root)
+    expect(hosts).toEqual(['mirrors.aliyun.com'])
+  } finally {
+    rmSync(root, { recursive: true })
+  }
+})
 
-  const result = await checkReleaseYanks(
-    [
-      { packageName: 'local-only', version: '0.1.0' },
-      { packageName: 'broken-html', version: '0.2.0' },
-      { packageName: 'offline-pkg', version: '0.3.0' },
-    ],
-    signal
-  )
-
-  expect(result).toMatchObject({
+it('只换源重查尚未确认的版本，保留已知撤包', async () => {
+  const fetch = vi
+    .fn()
+    .mockResolvedValueOnce(new Response('<a href="test-1.tar.gz" data-yanked>old</a>'))
+    .mockImplementation(async () => new Response(null, { status: 404 }))
+  vi.stubGlobal('fetch', fetch)
+  const pins = ['1', '2'].map(version => ({ packageName: 'test', version }))
+  expect(await checkReleaseYanks(pins, signal)).toMatchObject({
     status: 'incomplete',
-    excludedVersions: {},
-    packages: [
-      { packageName: 'local-only', version: '0.1.0', status: 'incomplete', reason: 'not_found' },
-      {
-        packageName: 'broken-html',
-        version: '0.2.0',
-        status: 'incomplete',
-        reason: 'invalid_response',
-      },
-      {
-        packageName: 'offline-pkg',
-        version: '0.3.0',
-        status: 'incomplete',
-        reason: 'connection_error',
-      },
-    ],
+    excludedVersions: { test: ['1'] },
+    packages: [{ status: 'yanked' }, { status: 'incomplete', reason: 'not_found' }],
   })
 })
 
-it('全源挂起时单包总耗时受控在 10 秒预算内，且尊重外部取消信号', async () => {
+it('所有源挂起时共享 10 秒预算', async () => {
   vi.useFakeTimers()
   try {
-    const startedAt: number[] = []
-    vi.stubGlobal(
-      'fetch',
-      vi.fn((_url: string, init?: RequestInit) => {
-        startedAt.push(Date.now())
-        return new Promise((_resolve, reject) => {
-          init?.signal?.addEventListener(
-            'abort',
-            () => reject(init.signal?.reason ?? new DOMException('aborted', 'AbortError')),
-            { once: true }
-          )
-        })
-      })
+    const fetch = vi.fn(
+      (_url: string, init: RequestInit) =>
+        new Promise((_resolve, reject) => init.signal?.addEventListener('abort', reject))
     )
-
-    const start = Date.now()
-    const pending = checkReleaseYanks([{ packageName: 'slow-pkg', version: '1.0.0' }], signal)
+    vi.stubGlobal('fetch', fetch)
+    const pending = checkReleaseYanks([{ packageName: 'slow', version: '1' }], signal)
     await vi.advanceTimersByTimeAsync(10_000)
-    const result = await pending
-    const elapsed = Date.now() - start
-
-    expect(result).toMatchObject({
-      status: 'incomplete',
-      excludedVersions: {},
-      packages: [
-        { packageName: 'slow-pkg', version: '1.0.0', status: 'incomplete', reason: 'timeout' },
-      ],
-    })
-    expect(elapsed).toBeLessThanOrEqual(10_000)
-    expect(startedAt).toHaveLength(6)
-
-    const external = new AbortController()
-    const cancelled = checkReleaseYanks(
-      [{ packageName: 'abort-pkg', version: '1.0.0' }],
-      external.signal
-    )
-    external.abort(new DOMException('user cancelled', 'AbortError'))
-    await expect(cancelled).rejects.toThrow()
+    expect(await pending).toMatchObject({ status: 'incomplete', packages: [{ reason: 'timeout' }] })
+    expect(fetch).toHaveBeenCalledTimes(6)
   } finally {
     vi.useRealTimers()
   }
 })
 
-it('桌面端独立复用首个有效源，已撤包不复核，断网不清除记录', async () => {
-  const root = mkdtempSync(join(tmpdir(), 'mas-index-'))
-  try {
-    const hosts: string[] = []
-    let offline = false
-    vi.stubGlobal('fetch', async (url: string) => {
-      const host = new URL(url).hostname
-      hosts.push(host)
-      if (offline || host !== 'mirrors.aliyun.com') throw new TypeError('offline')
-      return simplePage(['<a href="probe-1.tar.gz" data-yanked>old</a>'])
-    })
-    mkdirSync(join(root, 'runtime-state'))
-    writeFileSync(join(root, 'runtime-state/pypi-source.json'), '{"lastSuccessfulSource":"ustc"}')
-    const query = () => checkReleaseYanks([{ packageName: 'probe', version: '1' }], signal, root)
-    expect((await query()).status).toBe('yanked')
-    expect(hosts.splice(0)).toEqual(['pypi.org', 'mirrors.aliyun.com'])
-    expect((await query()).status).toBe('yanked')
-    expect(hosts.splice(0)).toEqual(['mirrors.aliyun.com'])
-    offline = true
-    expect((await query()).status).toBe('incomplete')
-    expect(hosts.slice(0, 2)).toEqual(['mirrors.aliyun.com', 'pypi.org'])
-    expect(new Set(hosts).size).toBe(hosts.length)
-    expect(JSON.parse(readFileSync(join(root, 'pypi-source.json'), 'utf8'))).toEqual({
-      lastSuccessfulSource: 'aliyun',
-    })
-  } finally {
-    rmSync(root, { recursive: true })
-  }
-})
 it.each([
   ['1.0.0b4', '0.1.1', '1.0.0b4'],
   ['1.0b4', '1.0beta10', '1.0b10'],

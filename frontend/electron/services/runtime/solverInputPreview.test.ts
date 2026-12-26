@@ -73,9 +73,14 @@ it('部分撤包查询失败时保留已确认的排除项并返回 YANK_QUERY_I
   )
   expect(error).toMatchObject({
     code: 'YANK_QUERY_INCOMPLETE',
+    queryIncomplete: true,
     retryable: true,
-    queryIssues: [{ packageName: 'plugin-x', reason: 'http_error', httpStatus: 503 }],
+    message: expect.stringMatching(/撤包.*plugin-x.*503/),
+    queryIssues: [
+      { packageName: 'plugin-x', version: '2.0', reason: 'http_error', httpStatus: 503 },
+    ],
   })
+  expect(error?.message).not.toContain('secret')
   expect(state).toMatchObject({
     excludedVersions: { installed: ['0.9', '1.0'] },
     yanksStatus: 'incomplete',

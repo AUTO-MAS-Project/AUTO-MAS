@@ -136,8 +136,6 @@ async def query_package_yanks(
                     for package, rows in pending.items():
                         group.create_task(check(source, package, rows))
                 pending = {name: rows for name, rows in pending.items() if rows}
-                if not pending:
-                    break
     except TimeoutError:
         reason = "deadline"
     if any(row["status"] == "incomplete" for row in results):

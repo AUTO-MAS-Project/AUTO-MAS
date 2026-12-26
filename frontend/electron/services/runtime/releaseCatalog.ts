@@ -299,32 +299,28 @@ export function releasePreview(
 }
 
 const YANK_SOURCE_TIMEOUT_MS = 3_000
-const YANK_PACKAGE_TIMEOUT_MS = 10_000
+const YANK_TOTAL_TIMEOUT_MS = 10_000
 
 const HTML_COMMENT = /<!--[\s\S]*?-->/g
 const SIMPLE_LINK = /<a(?=[\s/])((?:"[^"]*"|'[^']*'|[^>"'])*)>/gi
 const HTML_ATTR = /([a-zA-Z_:][-a-zA-Z0-9_:.]*)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+)))?/g
 
 function parseSimpleDist(filename: string): { packageName: string; version: string } | undefined {
+  let dist: string
+  let version: string
   if (filename.endsWith('.whl')) {
     const parts = filename.slice(0, -4).split('-')
     if (parts.length !== 5 && (parts.length !== 6 || !/^\d/.test(parts[2]))) return
-    const [dist, ver] = parts
-    if (!packageName.test(dist) || !validVersion(ver)) return
-    return { packageName: canonicalPackage(dist), version: ver }
+    dist = parts[0]
+    version = parts[1]
+  } else {
+    const source = /^(.+)-([^-]+)\.(?:tar\.gz|zip)$/.exec(filename)
+    if (!source) return
+    dist = source[1]
+    version = source[2]
   }
-  const stem = filename.endsWith('.tar.gz')
-    ? filename.slice(0, -7)
-    : filename.endsWith('.zip')
-      ? filename.slice(0, -4)
-      : undefined
-  if (!stem) return
-  const dash = stem.lastIndexOf('-')
-  if (dash <= 0) return
-  const dist = stem.slice(0, dash)
-  const ver = stem.slice(dash + 1)
-  if (!packageName.test(dist) || !validVersion(ver)) return
-  return { packageName: canonicalPackage(dist), version: ver }
+  if (packageName.test(dist) && validVersion(version))
+    return { packageName: canonicalPackage(dist), version }
 }
 
 function parseSimpleLinks(
@@ -387,9 +383,8 @@ export async function checkReleaseYanks(
     groups.set(name, group)
   }
   const sources = await pypiSources(userData)
-  const deadline = Date.now() + YANK_PACKAGE_TIMEOUT_MS
+  const deadline = Date.now() + YANK_TOTAL_TIMEOUT_MS
   let left = sources.size
-  let lastSuccess: string | undefined
   for (const [key, index] of sources) {
     signal.throwIfAborted()
     if (!groups.size) break
@@ -428,7 +423,6 @@ export async function checkReleaseYanks(
               const yanked = matches.every(file => file.yanked)
               if (yanked) (excludedVersions[name] ??= []).push(pin.version)
               outcomes.set(pin, { ...pin, status: yanked ? 'yanked' : 'ok' })
-              lastSuccess = key
             }
             if (remaining.length) groups.set(name, remaining)
             else groups.delete(name)
@@ -445,9 +439,13 @@ export async function checkReleaseYanks(
     } finally {
       clearTimeout(timer)
     }
+    signal.throwIfAborted()
+    if (!groups.size) {
+      await rememberPypiSource(userData, key)
+      break
+    }
   }
   signal.throwIfAborted()
-  if (lastSuccess && !groups.size) await rememberPypiSource(userData, lastSuccess)
   const packages = [...unique.values()].map(
     pin => outcomes.get(pin) ?? { ...pin, status: 'incomplete', reason: 'timeout' }
   )

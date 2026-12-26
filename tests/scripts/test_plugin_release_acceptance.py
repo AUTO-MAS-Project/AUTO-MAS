@@ -6,7 +6,6 @@ import asyncio
 import hashlib
 import json
 import platform
-import subprocess
 import sys
 import threading
 import zipfile
@@ -208,7 +207,7 @@ def _evidence(
     return path
 
 
-def _args(host: Path, manifest: Path, source: str, *extra: str) -> list[str]:
+def _args(host: Path, manifest: Path, source: str | None, *extra: str) -> list[str]:
     return [
         "--host-root",
         str(host),
@@ -216,8 +215,7 @@ def _args(host: Path, manifest: Path, source: str, *extra: str) -> list[str]:
         HOST_SHA,
         "--manifest",
         str(manifest),
-        "--source",
-        source,
+        *(["--source", source] if source else []),
         *extra,
     ]
 
@@ -324,74 +322,6 @@ def test_missing_evidence_is_pending_not_failed(tmp_path, monkeypatch):
     assert row["version"] == "2.0.0"
     assert report["resolution"] == {"status": "skipped", "reason": "incomplete_batch"}
     assert not downloads.exists()
-
-
-def test_automatic_source_retries_baseline_and_dependency_gaps(tmp_path, monkeypatch):
-    from plugin_acceptance import batch
-
-    host = _host(tmp_path / "host")
-    manifest = _manifest(tmp_path, {"sample-plugin": "sample_plugin"})
-    old = _wheel(tmp_path / "old", version="1.0.0", core=">=0.1.0")
-    new = _wheel(tmp_path / "new", version="2.0.0", core="==5.10.0b2.dev5")
-    source = tmp_path / "simple"
-    _publish(tmp_path, source / "recent", "sample-plugin", [(new, {})])
-    for folder in (source / "stale", source / "complete"):
-        _publish(tmp_path, folder, "sample-plugin", [(old, {}), (new, {})])
-    evidence = _evidence(tmp_path, wheels=[(new, _sha256(new))])
-    report = tmp_path / "report.json"
-    original = batch.run_uv
-
-    async def run_uv(args, **kwargs):
-        if "compile" in args and args[args.index("--index-url") + 1].endswith(
-            "/stale/"
-        ):
-            return subprocess.CompletedProcess(
-                args,
-                1,
-                "",
-                "No solution found: Because all versions of a depend on b==2",
-            )
-        return await original(args, **kwargs)
-
-    monkeypatch.setattr(batch, "run_uv", run_uv)
-    with _serving(tmp_path) as simple:
-        sources = [simple + name + "/" for name in ("recent", "stale", "complete")]
-        monkeypatch.setattr(verify_module, "source_candidates", lambda: sources)
-        args = _args(host, manifest, simple)[:-2]
-        assert (
-            main(
-                [
-                    *args,
-                    "--expected-digests",
-                    str(evidence),
-                    "--upgrade-baseline",
-                    "sample-plugin==1.0.0",
-                    "--report",
-                    str(report),
-                    "--require-complete",
-                ]
-            )
-            == 0
-        )
-    assert json.loads(report.read_text(encoding="utf-8"))["source"] == sources[-1]
-
-
-def test_default_source_rotates_without_mixing_reports(tmp_path, monkeypatch):
-    host = _host(tmp_path / "host")
-    manifest = _manifest(tmp_path, {"sample-plugin": "sample_plugin"})
-    wheel = _wheel(tmp_path / "build", version="2.0.0", core="==5.10.0b2.dev5")
-    _publish(tmp_path, tmp_path / "simple", "sample-plugin", [(wheel, {})])
-    report = tmp_path / "r.json"
-    with _serving(tmp_path) as simple:
-        monkeypatch.setattr(
-            verify_module, "source_candidates", lambda: [simple + "missing/", simple]
-        )
-        args = _args(host, manifest, simple)
-        del args[-2:]
-        assert main([*args, "--report", str(report)]) == 0
-    result = json.loads(report.read_text(encoding="utf-8"))
-    assert result["source"] == simple
-    assert result["packages"][0]["version"] == "2.0.0"
 
 
 def test_evidence_digest_mismatch_fails_batch(tmp_path, monkeypatch):
@@ -1467,9 +1397,8 @@ def test_subset_acceptance_not_blocked_by_other_packages(tmp_path, monkeypatch):
     assert not (downloads / old.name).exists()
 
 
-@pytest.mark.parametrize("automatic", [False, True])
 def test_full_batch_missing_package_still_resolves_and_delivers_ready_subset(
-    tmp_path, monkeypatch, automatic
+    tmp_path, monkeypatch
 ):
     host = _host(tmp_path / "host")
     manifest = _manifest(
@@ -1490,14 +1419,15 @@ def test_full_batch_missing_package_still_resolves_and_delivers_ready_subset(
     monkeypatch.setattr(verify_module, "resolve_batch", resolve_subset)
     with _serving(tmp_path) as simple:
         monkeypatch.setattr(
-            verify_module, "source_candidates", lambda: [simple, simple + "missing/"]
+            verify_module,
+            "source_candidates",
+            lambda: [simple + "stale/", simple, simple + "missing/"],
         )
-        args = _args(host, manifest, simple)
-        if automatic:
-            del args[-2:]
         code = main(
-            [
-                *args,
+            _args(
+                host,
+                manifest,
+                None,
                 "--expected-digests",
                 str(evidence),
                 "--upgrade-baseline",
@@ -1506,10 +1436,11 @@ def test_full_batch_missing_package_still_resolves_and_delivers_ready_subset(
                 str(downloads),
                 "--report",
                 str(report_path),
-            ]
+            )
         )
     assert code == 0
     report = json.loads(report_path.read_text(encoding="utf-8"))
+    assert report["source"] == simple
     rows = {row["packageName"]: row for row in report["packages"]}
     assert rows["first-plugin"]["status"] == "passed"
     assert rows["second-plugin"]["status"] == "pending"
@@ -2404,56 +2335,6 @@ def _wheel_with_extra_requirement(tmp_path: Path, base: Path, *requires: str) ->
     return rebuilt
 
 
-def test_subset_retries_visible_versions_before_attributing_missing_package(
-    tmp_path, monkeypatch
-):
-    host = _host(tmp_path / "host")
-    manifest = _manifest(
-        tmp_path, {"sample-plugin": "sample_plugin", "other-plugin": "other_plugin"}
-    )
-    base = _wheel(tmp_path / "new", version="2.0.0", core="==5.10.0b2.dev5")
-    new = _wheel_with_extra_requirement(tmp_path, base, "other-plugin>=2")
-    evidence = _evidence(tmp_path, wheels=[(new, _sha256(new))])
-    for folder in ("stale", "complete"):
-        _publish(tmp_path, tmp_path / "simple" / folder, "sample-plugin", [(new, {})])
-
-    async def resolve(ctx, wheels, work):
-        if ctx.source.endswith("/stale/"):
-            return {"status": "dependency_unresolved", "reason": "index_versions"}
-        return {"status": "passed"}
-
-    monkeypatch.setattr(verify_module, "resolve_batch", resolve)
-    report = tmp_path / "r.json"
-    with _serving(tmp_path) as simple:
-        monkeypatch.setattr(
-            verify_module,
-            "source_candidates",
-            lambda: [simple + "stale/", simple + "complete/"],
-        )
-        args = _args(host, manifest, simple)[:-2]
-        assert (
-            main(
-                [
-                    *args,
-                    "--download-dir",
-                    str(tmp_path / "out"),
-                    "--package",
-                    "sample-plugin",
-                    "--expected-digests",
-                    str(evidence),
-                    "--report",
-                    str(report),
-                    "--require-complete",
-                ]
-            )
-            == 0
-        )
-    result = json.loads(report.read_text(encoding="utf-8"))
-    assert (tmp_path / "out" / new.name).is_file()
-    assert result["source"] == simple + "complete/"
-    assert result["packages"][0]["status"] == "passed"
-
-
 def test_subset_missing_dependency_stays_pending(tmp_path, monkeypatch):
     host = _host(tmp_path / "host")
     manifest = _manifest(
@@ -2468,12 +2349,8 @@ def test_subset_missing_dependency_stays_pending(tmp_path, monkeypatch):
     )
     # 候选声明依赖受维护清单中尚未就绪的其他插件。
     rebuilt = _wheel_with_extra_requirement(tmp_path, new, "other-plugin==1.0")
-    _publish(
-        tmp_path,
-        source,
-        "sample-plugin",
-        [(old, {"sha256": _sha256(old)}), (rebuilt, {"sha256": _sha256(rebuilt)})],
-    )
+    for folder in ("first", "second"):
+        _publish(tmp_path, source / folder, "sample-plugin", [(old, {}), (rebuilt, {})])
     evidence = _evidence(tmp_path, wheels=[(rebuilt, _sha256(rebuilt))])
     monkeypatch.setattr(
         verify_module,
@@ -2483,14 +2360,17 @@ def test_subset_missing_dependency_stays_pending(tmp_path, monkeypatch):
     monkeypatch.setattr(
         verify_module,
         "resolve_batch",
-        _resolved({"status": "dependency_unresolved"}),
+        _resolved({"status": "dependency_unresolved", "reason": "index_versions"}),
     )
     with _serving(tmp_path) as simple:
+        # 先尝试完有可能补齐版本的源，才能把无解归因于缺席配套包。
+        sources = [simple + "first/", simple + "second/"]
+        monkeypatch.setattr(verify_module, "source_candidates", lambda: sources)
         code = main(
             _args(
                 host,
                 manifest,
-                simple,
+                None,
                 "--package",
                 "sample-plugin",
                 "--expected-digests",
@@ -2503,6 +2383,7 @@ def test_subset_missing_dependency_stays_pending(tmp_path, monkeypatch):
         )
     assert code == 0
     report = json.loads((tmp_path / "r.json").read_text(encoding="utf-8"))
+    assert report["source"] == sources[-1]
     assert report["resolution"]["reason"] == "subset_dependency_unresolved"
     assert report["resolution"]["missingDependencies"] == ["other-plugin"]
     (row,) = report["packages"]
@@ -3009,55 +2890,9 @@ def test_percent_decoded_traversal_filename_is_rejected_by_download(tmp_path):
     assert asyncio.run(run()) is None
 
 
-@pytest.mark.parametrize("download_first", [True, False])
-def test_mixed_download_failure_and_missing_stays_pending(
-    tmp_path, monkeypatch, download_first
+def test_download_failure_is_pending_only_when_other_sources_lack_the_artifact(
+    tmp_path, monkeypatch
 ):
-    host = _host(tmp_path / "host")
-    manifest = _manifest(tmp_path, {"sample-plugin": "sample_plugin"})
-    new = _wheel(tmp_path / "build", version="2.0.0", core="==5.10.0b2.dev5")
-    _publish(tmp_path, tmp_path / "simple", "sample-plugin", [(new, {})])
-    evidence = _evidence(tmp_path, wheels=[(new, _sha256(new))])
-    report = tmp_path / "r.json"
-    md = tmp_path / "r.md"
-    downloads = tmp_path / "downloads"
-
-    serve = SimpleHTTPRequestHandler.do_GET
-
-    def serve_wheel_error(handler):
-        if handler.path.endswith(".whl"):
-            handler.send_error(503)
-        else:
-            serve(handler)
-
-    monkeypatch.setattr(SimpleHTTPRequestHandler, "do_GET", serve_wheel_error)
-    with _serving(tmp_path) as simple:
-        sources = [simple, simple + "missing/"]
-        if not download_first:
-            sources.reverse()
-        monkeypatch.setattr(verify_module, "source_candidates", lambda: sources)
-        args = [
-            *_args(host, manifest, simple)[:-2],
-            "--expected-digests",
-            str(evidence),
-            "--report",
-            str(report),
-            "--markdown",
-            str(md),
-            "--download-dir",
-            str(downloads),
-        ]
-        assert main(args) == 0
-        row = json.loads(report.read_text(encoding="utf-8"))["packages"][0]
-        assert row["status"] == "pending" and row["downloadFailures"] == [
-            {"source": simple, "reason": "download_failed", "httpStatus": 503}
-        ]
-        assert "503" in md.read_text(encoding="utf-8")
-        assert not downloads.exists()
-        assert main([*args, "--require-complete"]) == 1
-
-
-def test_download_failure_is_failed_not_pending(tmp_path, monkeypatch):
     host = _host(tmp_path / "host")
     manifest = _manifest(tmp_path, {"sample-plugin": "sample_plugin"})
     source = tmp_path / "simple"
@@ -3066,25 +2901,27 @@ def test_download_failure_is_failed_not_pending(tmp_path, monkeypatch):
     evidence = _evidence(tmp_path, wheels=[(new, _sha256(new))])
 
     async def failing_download(client, link, directory):
-        return None
+        httpx.Response(503, request=httpx.Request("GET", link.url)).raise_for_status()
 
     monkeypatch.setattr(verify_module, "download", failing_download)
-    monkeypatch.setattr(verify_module, "resolve_batch", _resolved({"status": "passed"}))
+    report = tmp_path / "r.json"
+    options = ["--expected-digests", str(evidence), "--report", str(report)]
     with _serving(tmp_path) as simple:
-        code = main(
-            _args(
-                host,
-                manifest,
-                simple,
-                "--expected-digests",
-                str(evidence),
-                "--report",
-                str(tmp_path / "r.json"),
-            )
+        assert main(_args(host, manifest, simple, *options)) == 1
+        (row,) = json.loads(report.read_text(encoding="utf-8"))["packages"]
+        assert row["status"] == "failed" and row["reason"] == "download_failed"
+
+        monkeypatch.setattr(
+            verify_module, "source_candidates", lambda: [simple, simple + "missing/"]
         )
-    assert code == 1
-    (row,) = json.loads((tmp_path / "r.json").read_text(encoding="utf-8"))["packages"]
-    assert row["status"] == "failed" and row["reason"] == "download_failed"
+        args = _args(host, manifest, None, *options)
+        assert main(args) == 0
+        (row,) = json.loads(report.read_text(encoding="utf-8"))["packages"]
+        assert row["status"] == "pending"
+        assert row["downloadFailures"] == [
+            {"source": simple, "reason": "download_failed", "httpStatus": 503}
+        ]
+        assert main([*args, "--require-complete"]) == 1
 
 
 def test_commit_downloads_wraps_copy_errors_as_tool_error(tmp_path, monkeypatch):

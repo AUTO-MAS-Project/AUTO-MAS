@@ -6,7 +6,7 @@ import json
 import shutil
 import ssl
 import tempfile
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
@@ -52,16 +52,14 @@ PENDING_REASONS = frozenset(
 MAX_HISTORY_SCANS = 10
 
 
-def _result(
-    row: dict[str, Any],
-    status: str,
-    reason: str | None,
-    *,
-    ready: bool = False,
-) -> tuple[dict[str, Any], Path | None, bool]:
-    row["status"] = status
-    row["reason"] = reason
-    return row, None, ready
+@dataclass
+class _Batch:
+    """一次验收只使用同一源的报告行和已就绪制品。"""
+
+    ctx: Context
+    work: Path
+    rows: dict[str, dict[str, Any]]
+    ready: dict[str, Path]
 
 
 def _new_row(ctx: Context, package: str) -> dict[str, Any]:
@@ -287,24 +285,6 @@ async def _settle_upgrade(
     return True, None
 
 
-def _finalize_row(
-    row: dict[str, Any], *, has_evidence: bool, pending_reason: str | None
-) -> bool:
-    """写回依赖求解前的行状态；返回是否进入就绪子集。"""
-    if not has_evidence:
-        row["status"] = "pending"
-        row["reason"] = "awaiting_evidence"
-        return False
-    if pending_reason is not None:
-        # 升级待验收的包不进入依赖求解的就绪子集。
-        row["status"] = "pending"
-        row["reason"] = pending_reason
-        return False
-    row["status"] = "pending"
-    row["reason"] = "dependencies_not_run"
-    return True
-
-
 async def _check_package(
     ctx: Context,
     package: str,
@@ -312,14 +292,15 @@ async def _check_package(
     client: httpx.AsyncClient,
     staging: Path,
     work: Path,
-) -> tuple[dict[str, Any], Path | None, bool]:
+) -> tuple[dict[str, Any], Path | None]:
     """核对单个受维护包的发行源制品、证据、升级与候选状态。"""
     row = _new_row(ctx, package)
     meta, path, links, status, reason = await _select_candidate(
         ctx, row, package, rank, client, staging
     )
     if reason is not None:
-        return _result(row, status, reason)
+        row.update(status=status, reason=reason)
+        return row, None
     assert meta is not None and path is not None
     row.update(
         version=meta.version,
@@ -330,7 +311,7 @@ async def _check_package(
     has_evidence = row["evidence"] == "matched"
     pending_reason: str | None = None
     if package not in ctx.selection.libraries:
-        terminal, upgrade_pending = await _settle_upgrade(
+        terminal, pending_reason = await _settle_upgrade(
             ctx,
             row,
             package,
@@ -343,23 +324,20 @@ async def _check_package(
             has_evidence=has_evidence,
         )
         if terminal:
-            return row, path, False
-        pending_reason = upgrade_pending
-    return (
-        row,
-        path,
-        _finalize_row(row, has_evidence=has_evidence, pending_reason=pending_reason),
-    )
+            return row, None
+    if not has_evidence:
+        row["reason"] = "awaiting_evidence"
+        return row, None
+    if pending_reason is not None:
+        row["reason"] = pending_reason
+        return row, None
+    row["reason"] = "dependencies_not_run"
+    return row, path
 
 
-async def _collect(
-    ctx: Context,
-    rank: dict[Any, int],
-    work: Path,
-) -> tuple[dict[str, dict[str, Any]], dict[str, Path], set[str]]:
+async def _collect(ctx: Context, rank: dict[Any, int], work: Path) -> _Batch:
     rows: dict[str, dict[str, Any]] = {}
-    selected: dict[str, Path] = {}
-    ready: set[str] = set()
+    ready: dict[str, Path] = {}
     staging = work / "wheels"
     staging.mkdir()
     options: dict[str, Any] = {}
@@ -375,20 +353,21 @@ async def _collect(
     ) as client:
         for package in ctx.selection.packages:
             try:
-                row, path, is_ready = await _check_package(
+                row, path = await _check_package(
                     ctx, package, rank, client, staging, work
                 )
             except httpx.HTTPStatusError as error:
-                row, path, is_ready = _result(
-                    _new_row(ctx, package), "failed", "download_failed"
+                row = _new_row(ctx, package)
+                row.update(
+                    status="failed",
+                    reason="download_failed",
+                    httpStatus=error.response.status_code,
                 )
-                row["httpStatus"] = error.response.status_code
+                path = None
             rows[package] = row
             if path is not None:
-                selected[package] = path
-            if is_ready:
-                ready.add(package)
-    return rows, selected, ready
+                ready[package] = path
+    return _Batch(ctx, work, rows, ready)
 
 
 def _declared_dependencies(path: Path) -> set[str] | None:
@@ -403,26 +382,24 @@ def _declared_dependencies(path: Path) -> set[str] | None:
     }
 
 
-async def _explained_by_missing_packages(
-    ctx: Context, selected: dict[str, Path], ready: set[str], work: Path
-) -> tuple[list[str], str | None]:
+async def _explained_by_missing_packages(batch: _Batch) -> tuple[list[str], str | None]:
     """返回已就绪 wheel 声明的、属于受维护清单但未就绪且不在宿主锁定依赖中的包名。
 
     只有维护清单内未就绪的包（缺席配套包/共享库）才算子集缺依赖；普通 PyPI
     第三方依赖不会把真实宿主冲突降级为待验收。宿主锁定依赖读取失败时返回
     (空缺失, 失败原因)，由调用方在报告中保留，不把工具故障静默当作「无缺席依赖」。
     """
-    host_names, lock_error = await host_dependency_names(ctx, work)
+    host_names, lock_error = await host_dependency_names(batch.ctx, batch.work)
     if host_names is None:
         return [], lock_error
     unavailable = {
         canonicalize_name(name)
-        for name in ctx.selection.inventory_packages
-        if name not in ready
+        for name in batch.ctx.selection.inventory_packages
+        if name not in batch.ready
     }
     missing: set[str] = set()
-    for package in ready:
-        declared = _declared_dependencies(selected[package])
+    for package, path in batch.ready.items():
+        declared = _declared_dependencies(path)
         if declared is None:
             continue
         missing.update(
@@ -433,17 +410,11 @@ async def _explained_by_missing_packages(
     return sorted(missing), None
 
 
-def _apply_resolution(
-    rows: dict[str, dict[str, Any]],
-    selected: dict[str, Path],
-    ready: set[str],
-    resolution: dict[str, Any],
-) -> None:
-    """按求解结果结算已就绪的子集；不覆盖已失败或已有待验收原因的包。"""
+def _apply_resolution(batch: _Batch, resolution: dict[str, Any]) -> None:
+    """只结算已就绪的包，不覆盖其他包的失败或待验收原因。"""
     status = resolution["status"]
-    for package, row in rows.items():
-        if package not in selected or package not in ready:
-            continue
+    for package in batch.ready:
+        row = batch.rows[package]
         if status == "passed":
             row["dependencies"] = "passed"
             row["status"] = "passed"
@@ -463,18 +434,15 @@ def _apply_resolution(
             row["dependencies"] = "not_run"
 
 
-def _commit_downloads(
-    download_dir: Path | None,
-    rows: dict[str, dict[str, Any]],
-    selected: dict[str, Path],
-) -> None:
-    """只把已通过验收的制品放入输出目录，待验收与失败制品不冒充通过。"""
+def _commit_downloads(batch: _Batch) -> None:
+    """只把已通过验收的制品放入输出目录。"""
+    download_dir = batch.ctx.download_dir
     if download_dir is None:
         return
     accepted = [
         path
-        for package, path in selected.items()
-        if rows[package]["status"] == "passed"
+        for package, path in batch.ready.items()
+        if batch.rows[package]["status"] == "passed"
     ]
     if not accepted:
         return
@@ -539,89 +507,91 @@ _RETRY = (
 )
 
 
-async def verify(ctx: Context) -> dict[str, Any]:
-    """执行一次配套验收并返回机器可读报告。"""
+async def _verify_sources(ctx: Context, root: Path) -> tuple[_Batch, dict[str, Any]]:
+    """逐源验收，保留最佳可交付子集。跨源只汇总故障，不拼接制品。"""
     rank = {tag: index for index, tag in enumerate(sys_tags())}
-    with tempfile.TemporaryDirectory(prefix="auto-mas-acceptance-") as temporary:
-        # 一份验收报告只引用一个源。换源时隔离暂存目录，避免串用不同轮的制品。
-        sources = source_candidates() if ctx.automatic_source else [ctx.source]
-        partial = None
-        missing_packages: set[str] = set()
-        download_failures: dict[str, list[dict[str, Any]]] = {}
-        for index, source in enumerate(sources):
-            ctx = replace(ctx, source=source)
-            work = Path(temporary) / str(index)
-            work.mkdir()
-            rows, selected, ready = await _collect(ctx, rank, work)
-            unavailable = any(row["reason"] in _RETRY for row in rows.values())
-            definitive = any(
-                row["reason"] == "yanked"
-                or (row["status"] == "failed" and row["reason"] not in _RETRY)
-                for row in rows.values()
-            )
+    sources = source_candidates() if ctx.automatic_source else [ctx.source]
+    partial = None
+    missing_packages: set[str] = set()
+    download_failures: dict[str, list[dict[str, Any]]] = {}
+    for index, source in enumerate(sources):
+        work = root / str(index)
+        work.mkdir()
+        batch = await _collect(replace(ctx, source=source), rank, work)
+        rows = batch.rows
+        definitive = any(
+            row["reason"] == "yanked"
+            or (row["status"] == "failed" and row["reason"] not in _RETRY)
+            for row in rows.values()
+        )
+        can_retry = not definitive and index + 1 < len(sources)
+        if not definitive and any(row["reason"] in _RETRY for row in rows.values()):
             for package, row in rows.items():
                 if row["reason"] in _ABSENT:
                     missing_packages.add(package)
-                if row["reason"] in _DOWNLOAD:
+                elif row["reason"] in _DOWNLOAD:
                     failure = {"source": source, "reason": row["reason"]}
                     if "httpStatus" in row:
                         failure["httpStatus"] = row["httpStatus"]
                     download_failures.setdefault(package, []).append(failure)
-            if unavailable and not definitive:
-                # 非严格验收允许交付已就绪的子集。仅缺包时保留整轮结果，不拼接不同来源。
-                if (
-                    not ctx.strict
-                    and ready
-                    and all(row["status"] != "failed" for row in rows.values())
-                    and (partial is None or len(ready) > len(partial[-1]))
-                ):
-                    partial = ctx, work, rows, selected, ready
-                if index + 1 < len(sources):
-                    continue
-                if partial is not None:
-                    ctx, work, rows, selected, ready = partial
-                # 下载遇阻且其他索引尚未同步时，按待验收结算。严格模式仍要求全部通过。
-                for package in missing_packages & download_failures.keys():
-                    row = rows[package]
-                    if row["reason"] in _ABSENT | _DOWNLOAD:
-                        row.update(
-                            status="pending",
-                            reason="download_failed",
-                            downloadFailures=download_failures[package],
-                        )
-            full_ready = (
-                ctx.selection.full_batch and len(ready) == len(rows) and bool(rows)
-            )
-            if ready:
-                wheels = [(package, selected[package]) for package in sorted(ready)]
-                resolution = await resolve_batch(ctx, wheels, work)
-                # 先按原始求解结果换源，耗尽后再判断是否由未选中的配套包引起。
-                if (
-                    not definitive
-                    and index + 1 < len(sources)
-                    and resolution.get("reason")
-                    in {"index_versions", "source_unavailable"}
-                ):
-                    continue
-                if resolution["status"] == "dependency_unresolved" and not full_ready:
-                    missing, lock_error = await _explained_by_missing_packages(
-                        ctx, selected, ready, work
+            if (
+                not ctx.strict
+                and batch.ready
+                and all(row["status"] != "failed" for row in rows.values())
+                and (partial is None or len(batch.ready) > len(partial.ready))
+            ):
+                partial = batch
+            if can_retry:
+                continue
+            batch = partial or batch
+            # 下载遇阻且其他索引尚未同步时保留故障证据。严格模式仍要求全部通过。
+            for package in missing_packages & download_failures.keys():
+                row = batch.rows[package]
+                if row["reason"] in _ABSENT | _DOWNLOAD:
+                    row.update(
+                        status="pending",
+                        reason="download_failed",
+                        downloadFailures=download_failures[package],
                     )
-                    if missing:
-                        resolution = {
-                            "status": "skipped",
-                            "reason": "subset_dependency_unresolved",
-                            "missingDependencies": missing,
-                        }
-                    elif lock_error is not None:
-                        # 宿主锁定依赖读不出时保留工具故障原因，不静默归为缺席依赖。
-                        resolution = dict(resolution, attributionError=lock_error)
-            elif any(row["status"] == "failed" for row in rows.values()):
-                resolution = {"status": "skipped", "reason": "existing_failures"}
-            else:
-                resolution = {"status": "skipped", "reason": "incomplete_batch"}
-            break
-        _apply_resolution(rows, selected, ready, resolution)
+
+        if not batch.ready:
+            failed = any(row["status"] == "failed" for row in batch.rows.values())
+            return batch, {
+                "status": "skipped",
+                "reason": "existing_failures" if failed else "incomplete_batch",
+            }
+
+        resolution = await resolve_batch(
+            batch.ctx, sorted(batch.ready.items()), batch.work
+        )
+        # 原始求解结果依赖索引时优先换源，耗尽后再判断是否缺少配套包。
+        if can_retry and resolution.get("reason") in {
+            "index_versions",
+            "source_unavailable",
+        }:
+            continue
+        break
+
+    full_ready = ctx.selection.full_batch and len(batch.ready) == len(batch.rows)
+    if resolution["status"] == "dependency_unresolved" and not full_ready:
+        missing, lock_error = await _explained_by_missing_packages(batch)
+        if missing:
+            resolution = {
+                "status": "skipped",
+                "reason": "subset_dependency_unresolved",
+                "missingDependencies": missing,
+            }
+        elif lock_error is not None:
+            resolution["attributionError"] = lock_error
+    return batch, resolution
+
+
+async def verify(ctx: Context) -> dict[str, Any]:
+    """执行一次配套验收并返回机器可读报告。"""
+    with tempfile.TemporaryDirectory(prefix="auto-mas-acceptance-") as temporary:
+        batch, resolution = await _verify_sources(ctx, Path(temporary))
+        _apply_resolution(batch, resolution)
+        ctx, rows = batch.ctx, batch.rows
         summary = {
             status: sum(1 for row in rows.values() if row["status"] == status)
             for status in ("passed", "pending", "failed")
@@ -670,5 +640,5 @@ async def verify(ctx: Context) -> dict[str, Any]:
                 raise ToolError(
                     f"无法写入支持表 {ctx.markdown_path}：{error}"
                 ) from error
-        _commit_downloads(ctx.download_dir, rows, selected)
+        _commit_downloads(batch)
     return report

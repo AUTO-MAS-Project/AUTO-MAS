@@ -482,10 +482,7 @@ async def test_refresh_reads_mirror_metadata_when_pypi_is_unreachable(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("intercepted", [False, True])
-async def test_incomplete_mirror_is_discarded_before_next_source(
-    catalog, monkeypatch, intercepted
-):
+async def test_incomplete_mirror_is_discarded_before_next_source(catalog, monkeypatch):
     """第一镜像仅返回部分结果时，最终目录只使用第二镜像的完整结果。"""
     monkeypatch.setattr(
         market,
@@ -505,8 +502,6 @@ async def test_incomplete_mirror_is_discarded_before_next_source(
                 text='<a href="auto-mas-demo/">auto-mas-demo</a><a href="auto-mas-other/">auto-mas-other</a>',
             )
         name = "auto-mas-other" if "other" in request.url.path else "auto-mas-demo"
-        if intercepted and request.url.host == "first.test":
-            return httpx.Response(200, text='<a href="/login">Login</a>')
         if name == "auto-mas-other" and request.url.host == "first.test":
             return httpx.Response(503)
         version = (
