@@ -1343,6 +1343,25 @@ async def test_t15_online_batch_checks_current_market_and_config(tmp_path, monke
         assert not requirement.specifier
         assert reply.json()["solverInput"]["allowSdkRanges"] is True
 
+        commit = subprocess.check_output(
+            ["git", "rev-parse", "HEAD"], cwd=ROOT, text=True
+        ).strip()
+        with monkeypatch.context() as managed:
+            managed.setenv("AUTO_MAS_SUPERVISED", "1")
+            managed.setenv("AUTO_MAS_EXPECTED_COMMIT", commit)
+            managed.setenv("PATH", "")
+            target = {"appVersion": HOST_APP_VERSION, "targetSourceCommit": commit}
+            pinned = await client.post(path, json={**payload, "target": target})
+            assert pinned.status_code == 200, pinned.text
+            assert (
+                pinned.json()["solverInput"]["target"]["sdkVersion"] == initialized_sdk
+            )
+            assert pinned.json()["solverInput"]["hostConstraints"]
+            target["targetSourceCommit"] = "f" * 40
+            stale = await client.post(path, json={**payload, "target": target})
+            assert stale.status_code == 422
+            assert stale.json()["detail"]["code"] == "SOURCE_MISMATCH"
+
         old_preview = await client.post(
             path, json={**payload, "onlineBatchApply": False}
         )
@@ -2434,6 +2453,92 @@ def test_baseline_sdk_uses_explicit_installation(tmp_path, monkeypatch):
     assert cli._baseline_sdk_version([site], tmp_path) == "5.10.0b1"
     assert cli._baseline_sdk_version([], tmp_path) == "5.10.0b2"
     assert cli._baseline_sdk_version(None, None) == "5.10.0b3"
+
+
+@pytest.mark.parametrize("layout", ["local", "shared", "relative"])
+def test_online_batch_reads_pinned_commit_without_system_git(
+    tmp_path, monkeypatch, layout
+):
+    """旧客户端仅发送提交号。工作树中的版本和锁均不能替代该提交。"""
+    repo = tmp_path / "AUTO-MAS [beta]"
+    _write_minimal_repo(repo)
+
+    def git(*args):
+        return subprocess.check_output(["git", *args], cwd=repo, text=True).strip()
+
+    git("init", "-q")
+    git("add", ".")
+    git(
+        "-c",
+        "user.name=Test",
+        "-c",
+        "user.email=test@example.org",
+        "commit",
+        "-qm",
+        "fixture",
+    )
+    commit = git("rev-parse", "HEAD")
+    git("repack", "-ad")
+    pack_dir = repo / ".git/objects/pack"
+    if layout != "local":
+        shared = tmp_path / "shared"
+        git("clone", "--shared", "-q", ".", str(shared))
+        if layout == "relative":
+            # 从当前对象目录相对寻址，经过中间库；回指自身不能妨碍后续查找。
+            objects = shared / ".git/objects"
+            alternate = tmp_path / "alternate"
+            (alternate / "info").mkdir(parents=True)
+            (objects / "info/alternates").write_text(
+                "../../../alternate\n", encoding="utf-8", newline="\n"
+            )
+            (alternate / "info/alternates").write_text(
+                "../shared/.git/objects\n../AUTO-MAS [beta]/.git/objects\n",
+                encoding="utf-8",
+                newline="\n",
+            )
+        repo = shared
+        assert git("cat-file", "-t", commit) == "commit"
+    target = {"appVersion": "v5.10.0-beta.1", "targetSourceCommit": commit}
+    request = SolverInputRequest(
+        operationKind="online_plugin_batch", onlineBatchApply=True, target=target
+    )
+    expected = build_offline_solver_input(
+        request, data_root=tmp_path, staged_source_root=repo
+    )
+    _write_minimal_repo(repo, app_version="v99.0.0", sdk_version="99.0.0")
+
+    def no_git(*args, **kwargs):
+        raise FileNotFoundError("git")
+
+    monkeypatch.setattr(subprocess, "run", no_git)
+    monkeypatch.setattr(subprocess, "check_output", no_git)
+    result = build_offline_solver_input(request, data_root=tmp_path, repo_root=repo)
+    assert result["inputDigest"] == expected["inputDigest"]
+    assert result["solverInput"]["target"]["targetSourceCommit"] == commit
+    assert result["sdk"]["source"] == "source_commit"
+
+    request.target.sdkVersion = "99.0.0"
+    with pytest.raises(SolverInputError) as mismatch:
+        build_offline_solver_input(request, data_root=tmp_path, repo_root=repo)
+    assert mismatch.value.code == "SDK_VERSION_MISMATCH"
+
+    # 损坏的 pack 也必须在 Windows 换入源码前释放，不能回退到工作树。
+    pack = next(pack_dir.glob("*.pack"))
+    pack.chmod(0o600)
+    with pack.open("r+b") as stream:
+        stream.write(b"BAD!")
+    with pytest.raises(SolverInputError) as damaged:
+        build_offline_solver_input(request, data_root=tmp_path, repo_root=repo)
+    assert damaged.value.code == "READ_ERROR"
+    for file in pack_dir.iterdir():
+        file.rename(tmp_path / file.name)
+    request.target.sdkVersion = "5.10.0b1"
+    request.hostDependencies = ["example>=1"]
+    request.hostConstraints = ["example==1.0.0"]
+    with pytest.raises(SolverInputError) as missing:
+        build_offline_solver_input(request, data_root=tmp_path, repo_root=repo)
+    assert missing.value.code == "TARGET_HOST_METADATA_MISSING"
+    assert missing.value.query_incomplete
 
 
 def test_staged_source_is_read_without_system_git(
