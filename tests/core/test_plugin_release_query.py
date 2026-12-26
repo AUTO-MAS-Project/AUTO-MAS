@@ -11,6 +11,7 @@ import httpx
 import pytest
 from packaging.version import Version
 
+from app.plugin.package_indexes import DEFAULT_MIRRORS
 from app.plugin.release_query import main as release_query
 from app.plugin.runtime.version_plugins import MANIFEST, query_version_plugins
 from app.plugin.runtime.yank_query import query_package_yanks, query_yanks
@@ -93,10 +94,10 @@ def test_release_and_resume_across_versions(tmp_path):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("code", "reason", "expected_calls"),
-    [(404, "not_found", 1), (206, "http_error", 1), (503, "http_error", 2)],
+    ("code", "reason"),
+    [(404, "not_found"), (206, "http_error"), (503, "http_error")],
 )
-async def test_yank_http_failure_contract(code, reason, expected_calls):
+async def test_yank_http_failure_contract(code, reason):
     calls = []
 
     def serve(request):
@@ -107,14 +108,15 @@ async def test_yank_http_failure_contract(code, reason, expected_calls):
         result = await query_package_yanks(
             client, {("Probe", Version("1")), ("probe", Version("2"))}, {"old": ["2"]}
         )
-    assert len(calls) == expected_calls
+    assert [str(r.url) for r in calls] == [url + "probe/" for url in DEFAULT_MIRRORS]
     assert result["reason"] == reason and result["status"] == "incomplete"
     assert result["excludedVersions"] == {"old": ["2"]}
     assert [row["version"] for row in result["packages"]] == ["1", "2"]
     for row in result["packages"]:
         assert row["status"] == "incomplete"
         assert row["attempts"] == [
-            {"source": "https://pypi.org/simple/", "reason": reason, "httpStatus": code}
+            {"source": url, "reason": reason, "httpStatus": code}
+            for url in DEFAULT_MIRRORS
         ]
 
 
@@ -152,7 +154,9 @@ async def test_yank_cli_shares_index_within_round_and_refetches_next_round(
 
     def serve(request):
         calls.append(str(request.url))
-        return httpx.Response(200, text=next(pages))
+        return httpx.Response(
+            200, text=next(pages, '<a href="probe_pkg-1.tar.gz">old</a>')
+        )
 
     client = httpx.AsyncClient
     monkeypatch.setattr(
@@ -191,12 +195,12 @@ async def test_yank_cli_shares_index_within_round_and_refetches_next_round(
         ("2", "incomplete"),
     ]
     assert second["excludedVersions"] == first["excludedVersions"]
-    assert calls == ["https://pypi.org/simple/probe-pkg/"] * 2
+    assert calls[1:] == [url + "probe-pkg/" for url in DEFAULT_MIRRORS]
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("disconnect", [httpx.RemoteProtocolError, httpx.ReadError])
-async def test_yank_retries_transient_disconnect(disconnect):
+async def test_yank_switches_on_transient_disconnect(disconnect):
     calls = []
 
     def serve(request):
@@ -209,7 +213,8 @@ async def test_yank_retries_transient_disconnect(disconnect):
 
     async with httpx.AsyncClient(transport=httpx.MockTransport(serve)) as client:
         result = await query_package_yanks(client, {("probe", Version("1"))}, {})
-    assert len(calls) == 2 and result["status"] == "yanked"
+    assert [r.url.host for r in calls] == ["pypi.org", "mirrors.aliyun.com"]
+    assert result["status"] == "yanked"
     assert result["excludedVersions"] == {"probe": ["1"]}
 
 
@@ -465,6 +470,15 @@ async def test_checked_files_and_exclusions_survive_retry(tmp_path):
         raise httpx.ReadTimeout("timeout", request=request)
 
     async with httpx.AsyncClient(transport=httpx.MockTransport(timeout)) as client:
+        retry = await query_yanks(client, registry, result["excludedVersions"])
+        assert retry["status"] == "yanked"
+        assert all(p["status"] == "ok" for p in retry["packages"])
+        assert retry["excludedVersions"] == result["excludedVersions"]
+
+    def unavailable(request):
+        raise httpx.ReadTimeout("timeout", request=request)
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(unavailable)) as client:
         retry = await query_yanks(client, registry, result["excludedVersions"])
         assert retry["status"] == "incomplete"
         assert retry["reason"] == "timeout"

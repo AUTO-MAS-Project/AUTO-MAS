@@ -12,10 +12,9 @@ import yaml
 from packaging.utils import canonicalize_name
 from packaging.version import Version
 
+from ..package_indexes import source_candidates
 from .market_index import release_yanked
 from .registry_read import installed_release, registry_infos
-
-_PYPI_INDEX = "https://pypi.org/simple/"
 
 
 def _installed(registry: Path) -> set[tuple[str, Version]]:
@@ -28,10 +27,10 @@ def _installed(registry: Path) -> set[tuple[str, Version]]:
 
 
 async def _query_package(
-    client: httpx.AsyncClient, package: str, versions: Collection[Version]
+    client: httpx.AsyncClient, source: str, package: str, versions: Collection[Version]
 ) -> dict[Version, dict]:
     """同一轮只取一次包索引，按版本核对现装及候选的撤回状态。"""
-    failure: dict = {"source": _PYPI_INDEX}
+    failure: dict = {"source": source}
 
     def incomplete(reason: str) -> dict:
         return {
@@ -40,35 +39,20 @@ async def _query_package(
         }
 
     try:
-        async with asyncio.timeout(10):
-            for attempt in range(2):
-                if attempt:
-                    await asyncio.sleep(0.1)
-                try:
-                    response = await client.get(
-                        f"{_PYPI_INDEX}{package}/",
-                        headers={"Accept": "application/vnd.pypi.simple.v1+html"},
-                        timeout=5,
-                        follow_redirects=False,
-                    )
-                except (
-                    httpx.TimeoutException,
-                    httpx.ConnectError,
-                    httpx.ReadError,
-                    httpx.RemoteProtocolError,
-                ):
-                    if attempt:
-                        raise
-                    continue
-                if response.status_code not in (502, 503, 504) or attempt:
-                    break
+        async with asyncio.timeout(6):
+            response = await client.get(
+                f"{source}{package}/",
+                headers={"Accept": "application/vnd.pypi.simple.v1+html"},
+                timeout=5,
+                follow_redirects=False,
+            )
         if response.status_code == 200:
             page = response.text
             return {
                 version: (
                     incomplete("version_missing")
                     if (yanked := release_yanked(page, package, version)) is None
-                    else {"status": "yanked" if yanked else "ok", "source": _PYPI_INDEX}
+                    else {"status": "yanked" if yanked else "ok", "source": source}
                 )
                 for version in versions
             }
@@ -117,27 +101,41 @@ async def query_package_yanks(
     reason = None
     slots = asyncio.Semaphore(8)
 
-    async def check(package: str, rows: dict[Version, dict]) -> None:
+    pending: dict[str, dict[Version, dict]] = {}
+    for package, pins in groupby(sorted(packages), key=lambda pin: pin[0]):
+        rows = {
+            version: {
+                "packageName": package,
+                "version": str(version),
+                "status": "incomplete",
+            }
+            for _, version in pins
+        }
+        pending[package] = rows
+        results.extend(rows.values())
+
+    async def check(source: str, package: str, rows: dict[Version, dict]) -> None:
         async with slots:
-            found = await _query_package(client, package, rows)
+            found = await _query_package(client, source, package, rows)
             for version, result in found.items():
-                rows[version].update(result)
+                if result["status"] == "incomplete":
+                    rows[version].setdefault("attempts", []).extend(result["attempts"])
+                    continue
+                row = rows.pop(version)
+                row.pop("attempts", None)
+                row.update(result)
                 if result["status"] == "yanked":
                     excluded.setdefault(package, set()).add(version)
 
     try:
-        async with asyncio.timeout(60), asyncio.TaskGroup() as group:
-            for package, pins in groupby(sorted(packages), key=lambda pin: pin[0]):
-                rows = {
-                    version: {
-                        "packageName": package,
-                        "version": str(version),
-                        "status": "incomplete",
-                    }
-                    for _, version in pins
-                }
-                results.extend(rows.values())
-                group.create_task(check(package, rows))
+        async with asyncio.timeout(60):
+            for source in source_candidates():
+                if not pending:
+                    break
+                async with asyncio.TaskGroup() as group:
+                    for package, rows in pending.items():
+                        group.create_task(check(source, package, rows))
+                pending = {name: rows for name, rows in pending.items() if rows}
     except TimeoutError:
         reason = "deadline"
     if any(row["status"] == "incomplete" for row in results):

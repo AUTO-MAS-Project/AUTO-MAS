@@ -357,7 +357,7 @@ async def test_refresh_discovers_pypi_plugin_independently_of_install_mirror(
     catalog, monkeypatch
 ):
     """安装镜像没有新包或 JSON API 时，首次刷新仍能发现官方发布的插件。"""
-    preferred = market.Config.setting.uv.preferred_mirror
+    await market.mark_ok("https://mirrors.aliyun.com/pypi/simple/")
 
     def handler(request):
         if request.url.host != "pypi.org":
@@ -373,7 +373,6 @@ async def test_refresh_discovers_pypi_plugin_independently_of_install_mirror(
     assert [
         (item.info.package_name, item.info.version) for item in catalog.values()
     ] == [("auto-mas-demo", "0.1.1")]
-    assert market.Config.setting.uv.preferred_mirror == preferred
 
 
 @pytest.mark.asyncio
@@ -425,9 +424,11 @@ async def test_refresh_reads_mirror_metadata_when_pypi_is_unreachable(
         archive.writestr("demo_adapter/data.bin", b"x" * 100_000)
     wheel = buffer.getvalue()
     transferred = 0
+    hosts = []
 
     def handler(request):
         nonlocal transferred
+        hosts.append(request.url.host)
         if request.url.host == "pypi.org":
             raise httpx.ConnectError("TLS connection interrupted", request=request)
         if request.url.path.endswith("/simple/"):
@@ -459,13 +460,12 @@ async def test_refresh_reads_mirror_metadata_when_pypi_is_unreachable(
             headers={"Content-Range": f"bytes {start}-{end}/{len(wheel)}"},
         )
 
-    preferred = market.Config.setting.uv.preferred_mirror
     serve(monkeypatch, handler)
     await market.refresh()
     assert [
         (item.info.package_name, item.info.version) for item in catalog.values()
     ] == [("auto-mas-demo", "0.1.1")]
-    assert market.Config.setting.uv.preferred_mirror == preferred
+    assert market.candidates()[0] == "https://mirrors.aliyun.com/pypi/simple/"
     if format == "range":
         assert transferred < len(wheel)
     assert next(iter(catalog.values())).info.display_name_i18n["zh_CN"] == "示例专项"
@@ -476,6 +476,9 @@ async def test_refresh_reads_mirror_metadata_when_pypi_is_unreachable(
     assert saved.author == "Demo Team"
     assert saved.license == "AGPL-3.0-or-later"
     assert saved.requires_dist == ["auto-mas-core>=5.8,<5.9"]
+    hosts.clear()
+    await market.refresh()
+    assert set(hosts) == {"mirrors.aliyun.com"}
 
 
 @pytest.mark.asyncio

@@ -147,14 +147,22 @@ async def installation(isolated_app_paths, monkeypatch, tmp_path):
     monkeypatch.setattr(
         uv,
         "candidates",
-        lambda: ["https://first.test/simple", "https://second.test/simple"],
+        lambda: [
+            "https://first.test/simple",
+            "https://pypi.org/simple/" if state.sdist else "https://second.test/simple",
+        ],
     )
 
     def response(request):
         """首镜像未同步，次镜像同时包含新旧版本，安装必须取得目录指定的旧版本。"""
         if request.url.host == "first.test":
+            if getattr(state, "yanked", False):
+                return httpx.Response(
+                    200,
+                    text='<a href="auto_mas_install_probe-1.0.tar.gz" data-yanked>撤回</a>',
+                )
             return httpx.Response(404)
-        if request.url.host == "pypi.org":
+        if request.url.host == "pypi.org" and request.url.path.startswith("/pypi/"):
             return httpx.Response(
                 200,
                 json={
@@ -233,6 +241,23 @@ async def test_install_checks_real_distribution_before_loading(installation, mod
     assert state.calls == [
         "auto-mas-install-probe" if automatic else "auto-mas-install-probe==1.0"
     ]
+
+
+@pytest.mark.asyncio
+async def test_install_stops_on_yanked_version_even_when_next_source_has_a_wheel(
+    installation,
+):
+    installation.yanked = True
+    meta = PluginMeta.build(
+        info={
+            "package_name": "auto-mas-install-probe",
+            "plugin_name": "install_probe",
+            "version": "1.0",
+        }
+    )
+    with pytest.raises(PluginPrecheckError, match="撤回"):
+        await _PluginManager().install(meta)
+    assert not installation.calls
 
 
 @pytest.mark.asyncio

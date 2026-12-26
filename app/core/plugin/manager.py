@@ -52,6 +52,7 @@ from app.plugin.errors import (
     PluginStateError,
 )
 from app.plugin.http import HttpRegistry, collect_route_decls
+from app.plugin.package_indexes import OFFICIAL_MIRROR
 from app.plugin.runtime import discover, loader, market_index
 from app.plugin.runtime import market as plugin_market
 from app.plugin.runtime.metadata import validate_install_metadata
@@ -1745,6 +1746,23 @@ class _PluginManager:
                                 proxy=Config.proxy,
                                 version=version,
                             )
+                            # 仅在官方源这一轮用精确版本 JSON 核验纯源码发行包。
+                            if metadata is None and source == OFFICIAL_MIRROR:
+                                response = await client.get(
+                                    f"https://pypi.org/pypi/{package}/{version}/json"
+                                )
+                                response.raise_for_status()
+                                metadata = response.json()
+                                if not isinstance(metadata, dict) or not isinstance(
+                                    metadata.get("info"), dict
+                                ):
+                                    raise ValueError("发行元数据必须包含 info 对象")
+                                if metadata.get("info", {}).get("yanked") is True:
+                                    raise market_index.YankedReleaseError(version)
+                        except market_index.YankedReleaseError as error:
+                            raise PluginPrecheckError(
+                                f"插件版本已撤回：{package}=={version}"
+                            ) from error
                         except (httpx.HTTPError, OSError, ValueError) as error:
                             last_error = error
                             continue
@@ -1758,25 +1776,9 @@ class _PluginManager:
                             await uv_tool.mark_ok(source)
                             break
                     else:
-                        # 源码包也可安装；Simple 没有 wheel 时从官方精确版本 JSON 核验声明。
-                        try:
-                            response = await client.get(
-                                f"https://pypi.org/pypi/{package}/{version}/json"
-                            )
-                            response.raise_for_status()
-                            payload = response.json()
-                            if not isinstance(payload, dict):
-                                raise ValueError("发行元数据必须是对象")
-                        except (httpx.HTTPError, ValueError) as error:
-                            raise PluginPrecheckError(
-                                f"无法取得插件目标版本的发行元数据：{package}=={version}"
-                            ) from (last_error or error)
-                        validate_install_metadata(
-                            payload,
-                            package_name=package,
-                            plugin_name=plugin_id,
-                            version=version,
-                        )
+                        raise PluginPrecheckError(
+                            f"无法取得插件目标版本的发行元数据：{package}=={version}"
+                        ) from last_error
             elif meta.activation_state != NodeState.INACTIVE:
                 raise PluginPrecheckError("市场条目缺少版本，请刷新目录后重试")
             # 主程序升级可从内部声明自动求解版本；同样须通过装包后的实际元数据校验。

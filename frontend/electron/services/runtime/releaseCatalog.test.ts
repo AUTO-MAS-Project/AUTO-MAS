@@ -99,25 +99,67 @@ it('首装无现役 Python，使用本轮清单、随包宿主约束及本机操
     },
   })
 })
-it('首装候选中部分撤包查询失败时保留已查明的排除项', async () => {
-  vi.stubGlobal(
-    'fetch',
-    vi
-      .fn()
-      .mockResolvedValueOnce(
-        Response.json({ info: { name: 'test', version: '1.0' }, urls: [{ yanked: true }] })
+
+it('官方源不可达时按包查镜像，已撤包不复核，下次优先复用成功源', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'mas-index-'))
+  try {
+    const hosts: string[] = []
+    vi.stubGlobal('fetch', async (url: string) => {
+      const host = new URL(url).hostname
+      hosts.push(host)
+      if (host !== 'mirrors.aliyun.com') throw new TypeError('offline')
+      return new Response(
+        '<a href="demo_pkg-1.0.tar.gz" data-yanked>old</a>' +
+          '<a href="demo_pkg-2.0-py3-none-any.whl" data-yanked="bad">wheel</a>' +
+          '<a href="demo-pkg-2.0.zip">source</a>'
       )
-      .mockRejectedValueOnce(new Error('timeout'))
-  )
-  expect(
-    await checkReleaseYanks(
-      [
-        { packageName: 'test', version: '1.0' },
-        { packageName: 'other', version: '1.0' },
-      ],
-      signal
+    })
+    const pins = [
+      { packageName: 'demo_pkg', version: '1' },
+      { packageName: 'Demo.Pkg', version: '2.0' },
+    ]
+    expect(await checkReleaseYanks(pins, signal, root)).toMatchObject({
+      status: 'yanked',
+      excludedVersions: { 'demo-pkg': ['1'] },
+      packages: [{ status: 'yanked' }, { status: 'ok' }],
+    })
+    expect(hosts.splice(0)).toEqual(['pypi.org', 'mirrors.aliyun.com'])
+    await checkReleaseYanks(pins, signal, root)
+    expect(hosts).toEqual(['mirrors.aliyun.com'])
+  } finally {
+    rmSync(root, { recursive: true })
+  }
+})
+
+it('只换源重查尚未确认的版本，保留已知撤包', async () => {
+  const fetch = vi
+    .fn()
+    .mockResolvedValueOnce(new Response('<a href="test-1.tar.gz" data-yanked>old</a>'))
+    .mockImplementation(async () => new Response(null, { status: 404 }))
+  vi.stubGlobal('fetch', fetch)
+  const pins = ['1', '2'].map(version => ({ packageName: 'test', version }))
+  expect(await checkReleaseYanks(pins, signal)).toMatchObject({
+    status: 'incomplete',
+    excludedVersions: { test: ['1'] },
+    packages: [{ status: 'yanked' }, { status: 'incomplete', reason: 'not_found' }],
+  })
+})
+
+it('所有源挂起时共享 10 秒预算', async () => {
+  vi.useFakeTimers()
+  try {
+    const fetch = vi.fn(
+      (_url: string, init: RequestInit) =>
+        new Promise((_resolve, reject) => init.signal?.addEventListener('abort', reject))
     )
-  ).toMatchObject({ status: 'incomplete', excludedVersions: { test: ['1.0'] } })
+    vi.stubGlobal('fetch', fetch)
+    const pending = checkReleaseYanks([{ packageName: 'slow', version: '1' }], signal)
+    await vi.advanceTimersByTimeAsync(10_000)
+    expect(await pending).toMatchObject({ status: 'incomplete', packages: [{ reason: 'timeout' }] })
+    expect(fetch).toHaveBeenCalledTimes(6)
+  } finally {
+    vi.useRealTimers()
+  }
 })
 
 it.each([

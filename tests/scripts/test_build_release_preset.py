@@ -87,11 +87,11 @@ def test_release_input_from_target_commit(preset, tmp_path, monkeypatch, local_c
     )
 
     origin = "v5.9.0"
+    assert "sources" not in solver
     upgrade = dict(
         operationId=solver["operationId"],
         operationKind="full_upgrade",
         target={**solver["target"], "originAppVersion": origin},
-        sources=solver["sources"],
         catalog={
             **catalog,
             "originVersion": origin,
