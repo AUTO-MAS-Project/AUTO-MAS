@@ -1,6 +1,7 @@
 import { app, powerSaveBlocker } from 'electron'
 
 const WAKEUP_ARGUMENT = '--scheduled-wakeup'
+const RESTART_ARGUMENT = '--mas-restart'
 const KEEP_AWAKE_MS = 10 * 60 * 1000
 let blocker: number | undefined
 let deadline: ReturnType<typeof setTimeout> | undefined
@@ -54,14 +55,22 @@ export function finishScheduledWakeupQuit({ restart }: { restart: boolean }): vo
     (quitContext.wakeReceived ||
       (quitContext.nextWakeAt !== undefined && Date.now() >= quitContext.nextWakeAt))
   if (restart || wakeup) {
-    const args = process.argv.slice(1).filter(arg => arg !== WAKEUP_ARGUMENT)
+    // 唤醒和主动重启都只描述下一次启动，不能沿用上一次进程的标记。
+    const args = process.argv
+      .slice(1)
+      .filter(arg => arg !== WAKEUP_ARGUMENT && arg !== RESTART_ARGUMENT)
+    if (restart) args.push(RESTART_ARGUMENT)
     if (wakeup) args.push(WAKEUP_ARGUMENT)
     app.relaunch({ args })
   }
 }
 
 export function isScheduledWakeupLaunch(argv: readonly string[]): boolean {
-  return argv.includes(WAKEUP_ARGUMENT)
+  return process.platform !== 'darwin' && argv.includes(WAKEUP_ARGUMENT)
+}
+
+export function isRestartLaunch(argv: readonly string[]): boolean {
+  return argv.includes(RESTART_ARGUMENT)
 }
 
 /** 客户端准备开始后，保留来源供失败重试，直到后端真正就绪。 */

@@ -24,10 +24,6 @@ name: 构建并发布应用程序
 on:
   workflow_dispatch:
     inputs:
-      include_verified_preset:
-        description: 用随包 Runtime 求解并验收目标 SDK 的预置插件锁（需支持 candidate）
-        type: boolean
-        default: false
       datacenter_upload_mode:
         description: 自建源上传方式
         type: choice
@@ -232,25 +228,24 @@ jobs:
           output-artifact-directory: 'frontend\dist\win-unpacked'
 
       - name: 准备发行预置锁工具
-        if: inputs.include_verified_preset
         uses: astral-sh/setup-uv@20cfd1bf945f4377ade1205e4dbc17946fc9a30d # v10.0.1
         with:
           version: "0.13.13"
           python-version: "3.12"
 
       - name: 用随包 Runtime 验证预置 wheel 并写入发行锁
-        if: inputs.include_verified_preset
         env:
+          PYTHONUTF8: "1"
           VERSION_TAG: ${{ steps.generate_version_info.outputs.version_tag }}
         run: |
           uv sync --locked --no-dev
           if ($LASTEXITCODE -ne 0) { throw "准备发行查询环境失败" }
-          uv run --no-sync --with pyinstaller==6.16.0 python scripts/build_release_preset.py --app frontend/dist/win-unpacked --version $env:VERSION_TAG
+          uv run --no-sync python scripts/build_release_preset.py --app frontend/dist/win-unpacked --version $env:VERSION_TAG
           if ($LASTEXITCODE -ne 0) { throw "预置锁核验失败，停止打包" }
         shell: pwsh
 
       - name: 构建安装包
-        uses: AUTO-MAS-Project/AUTO-MAS-Setup@822de462a17d35a4bb5385a609f129c91ccb02c6
+        uses: AUTO-MAS-Project/AUTO-MAS-Setup@4ba1eda5016af67b3be85e5fb5fc5d962e0bc0c7 # AUTO-MAS-Setup PR #3
         with:
           version-tag: ${{ steps.generate_version_info.outputs.version_tag }}
           source-dir: frontend/dist/win-unpacked
@@ -295,7 +290,6 @@ jobs:
         shell: pwsh
 
       - name: 将已核验的发行预置绑定到最终安装包
-        if: inputs.include_verified_preset
         shell: pwsh
         env:
           VERSION_TAG: ${{ steps.generate_version_info.outputs.version_tag }}
@@ -319,7 +313,7 @@ jobs:
   release:
     name: 发布 GitHub 发行版
     runs-on: ubuntu-latest
-    needs: build
+    needs: [build, local-rdp]
     permissions:
       contents: write
       actions: write
@@ -362,12 +356,12 @@ jobs:
         run: |
           gh workflow run sync-cnb.yml --ref "release/${{ needs.build.outputs.version_tag }}"
 
-      - name: 发布发行版
-        uses: softprops/action-gh-release@3d0d9888cb7fd7b750713d6e236d1fcb99157228 # v3.0.2
-        with:
-          token: ${{ secrets.GITHUB_TOKEN }}
-          tag_name: ${{ needs.build.outputs.version_tag }}
-          body: |
+      - name: 发布 GitHub 发行版
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION_TAG: ${{ needs.build.outputs.version_tag }}
+          IS_PRERELEASE: ${{ needs.build.outputs.is_prerelease }}
+          RELEASE_BODY: |
             ${{ needs.build.outputs.version_changelog }}
             ## 代码签名策略 / Code Signing Policy
 
@@ -398,8 +392,13 @@ jobs:
             AUTO-MAS respects and protects user privacy. This information is redacted on the client before being sent to Sentry SaaS (US region) for error and performance analysis. User identity, cookies, request headers, request bodies, URL query parameters, local variables, and absolute local paths are not sent. Anonymous telemetry is enabled by default and can be disabled under 「Settings -> Function Settings」; once disabled, neither the frontend nor backend sends telemetry data.
 
             [已有 Mirror酱 CDK ？前往 Mirror酱 高速下载](https://mirrorchyan.com/zh/projects?rid=AUTO_MAS&source=auto-mas-release)
-          files: artifacts/*
-          prerelease: ${{ needs.build.outputs.is_prerelease }}
+        run: |
+          # 带附件时 gh 会先创建草稿，全部上传成功后再公开，避免不可变发行版缺件。
+          gh release create "$VERSION_TAG" --verify-tag --title "$VERSION_TAG" \
+            --prerelease="$IS_PRERELEASE" --notes "$RELEASE_BODY" \
+            "artifacts/AUTO-MAS-Setup-$VERSION_TAG-x64.zip" \
+            "artifacts/AUTO-MAS-Setup-$VERSION_TAG-x64.zip.json" \
+            "artifacts/AUTO-MAS-$VERSION_TAG-x64.zip"
 
       - name: 通知 dev 上的 SDK 机器人补齐发行标签
         # 已发布的软件包不因通知失败重发。后续 dev 构建或手动同步可补齐。
@@ -502,7 +501,7 @@ jobs:
 
   mirror:
     name: 推送镜像版本
-    runs-on: macos-latest
+    runs-on: ubuntu-latest
     needs: [build, release, cnb]
     permissions:
       contents: read
@@ -610,7 +609,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw '推送自建源更新失败' }
 
       - name: 上传安装包
-        uses: MirrorChyan/uploading-action@ea9a0f6f516fafb6b0a3046a1fe4b0dccb29eca8 # v1
+        uses: MirrorChyan/uploading-action@65d6a715a242c8c37216347e238b99a4928717f4 # v1
         with:
           filetype: local
           filename: AUTO-MAS-Setup-${{ needs.build.outputs.version_tag }}-x64.zip
@@ -621,9 +620,18 @@ jobs:
           arch: x64
 
       - name: 上传版本说明
-        uses: MirrorChyan/release-note-action@f392b50c411981ee6d33c8ed5e91d66d84d56202 # v1
+        uses: MirrorChyan/release-note-action@5bf59f3b46948f2cfd10d55996110834c33cdee0 # v1
         with:
           version_name: ${{ needs.build.outputs.version_tag }}
           release_note: ${{ needs.build.outputs.version_changelog }}
           mirrorchyan_rid: AUTO_MAS
           upload_token: ${{ secrets.MirrorChyanUploadToken }}
+
+  local-rdp:
+    name: 检查并同步发布本地 RDP 组件
+    needs: [build]
+    uses: ./.github/workflows/build-local-rdp.yml
+    with:
+      datacenter_upload_mode: ${{ inputs.datacenter_upload_mode }}
+      skip_if_exists: true
+    secrets: inherit

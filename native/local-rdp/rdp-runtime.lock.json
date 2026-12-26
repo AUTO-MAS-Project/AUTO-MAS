@@ -1,0 +1,16 @@
+{
+  "version": "v0.1.0-rc.2",
+  "bundle": {
+    "url": "https://github.com/Yomori-core/rdp-runtime/releases/download/v0.1.0-rc.2/rdp-runtime-0.1.0-rc.2-win-x64.zip",
+    "sha256": "23283331df470fe7b1726982d000fc3cb6b554691642632e304e695535f5de1b"
+  },
+  "tool": {
+    "url": "https://raw.githubusercontent.com/Yomori-core/rdp-runtime/c0be353d4fd85c9eb0af880a74038f5ab278b9f0/runtime.py",
+    "sha256": "0782ae08e92d721528769a5e762772441bdb8676b0d15bd26e484bf6d539dbb4"
+  },
+  "abiLock": {
+    "url": "https://raw.githubusercontent.com/Yomori-core/rdp-runtime/c0be353d4fd85c9eb0af880a74038f5ab278b9f0/abi-lock.json",
+    "sha256": "4c10def7a77194b5b8d5151a8501f9af649ca98444b1c181f6ce0f25e3489c15",
+    "releaseSha256": "4a152aeffb6f4dd26b7dada6ad94d1b80fb1e9d77fb0e293e4170a2a1e073946"
+  }
+}

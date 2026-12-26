@@ -1,0 +1,36 @@
+name: 放入 Windows x64 本地 RDP 预览客户端
+description: 仅构建 AUTO-MAS 预览宿主，并校验、放入锁定版本的客户端文件。
+
+inputs:
+  output-directory:
+    description: 输出目录，默认写入 frontend/dist/win-unpacked/resources/local-rdp。
+    required: false
+    default: 'frontend/dist/win-unpacked/resources/local-rdp'
+
+runs:
+  using: composite
+  steps:
+    - name: 设置客户端校验工具所需 Python
+      uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+      with:
+        python-version: '3.12'
+
+    - name: 构建并放入预览客户端
+      shell: pwsh
+      env:
+        CLIENT_OUTPUT_DIR: ${{ inputs.output-directory }}
+      run: |
+        $ErrorActionPreference = 'Stop'
+        $target = if ([IO.Path]::IsPathRooted($env:CLIENT_OUTPUT_DIR)) {
+          $env:CLIENT_OUTPUT_DIR
+        } else {
+          Join-Path $env:GITHUB_WORKSPACE $env:CLIENT_OUTPUT_DIR
+        }
+        $parent = Split-Path -Parent $target
+        if (-not (Test-Path -LiteralPath $parent -PathType Container)) {
+          New-Item -ItemType Directory -Force -Path $parent | Out-Null
+        }
+        if (Test-Path -LiteralPath $target) {
+          Remove-Item -LiteralPath $target -Recurse -Force
+        }
+        & (Join-Path $env:GITHUB_WORKSPACE 'native/local-rdp/build.ps1') -OutputDirectory $target -WorkDirectory $env:RUNNER_TEMP

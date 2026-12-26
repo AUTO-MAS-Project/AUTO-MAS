@@ -378,6 +378,14 @@ class ProcessManager:
 
         await self.clear()
 
+        compat_layers = process_platform.platform_process.app_compat_layers(program)
+        if compat_layers:
+            formatted = ", ".join(f"{scope}={value}" for scope, value in compat_layers)
+            logger.warning(
+                f"检测到目标程序配置了 Windows 兼容层（可能影响高 DPI 缩放、渲染或子进程行为）: "
+                f"{program} [{formatted}]"
+            )
+
         if elevated and process_platform.platform_process.supports_elevation:
             # 以管理员权限启动进程（触发 UAC），ShellExecute 不返回子进程句柄，
             # 因此无法直接持有 process，仅支持通过 target_process 追踪。

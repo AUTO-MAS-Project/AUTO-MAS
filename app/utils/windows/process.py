@@ -428,5 +428,11 @@ class WindowsProcessPlatform:
 
         return open_elevated
 
+    @staticmethod
+    def app_compat_layers(program: Path | str) -> tuple[tuple[str, str], ...]:
+        from .registry import app_compat_layers
+
+        return app_compat_layers(program)
+
 
 platform_process = WindowsProcessPlatform()

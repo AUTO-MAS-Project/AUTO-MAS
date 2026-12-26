@@ -62,8 +62,10 @@ vi.mock('@/components/ui/AppModal.vue', async () => {
 vi.mock('@/views/pluginCenter/installed/InstalledPane.vue', () => ({ default: {} }))
 vi.mock('@/views/pluginCenter/market/MarketPane.vue', () => ({ default: {} }))
 vi.mock('@/views/pluginCenter/updates/UpdatesPane.vue', () => ({ default: {} }))
+vi.mock('@/views/pluginCenter/components/PluginBatchDialog.vue', () => ({ default: {} }))
 vi.mock('@/views/pluginCenter/usePluginCenter', () => ({
   providePluginCenter: () => ({
+    batch: { available: ref(false) },
     data: {
       registry: { loaded: ref(true) },
       installed: ref([]),
@@ -99,7 +101,7 @@ vi.mock('@/composables/useUpdateDownload', () => ({
     conflictReport: ref(report),
     conflictPreview: ref({ operationId: report.operationId, choices, report }),
     previewBusy: ref(false),
-    previewUninstalls: submit,
+    retryPreflight: submit,
     reset: vi.fn(),
   }),
 }))
@@ -109,7 +111,7 @@ beforeEach(() => submit.mockClear())
 it.each([
   ['插件中心', PluginsView],
   ['整包升级', UpdateDownloadModal],
-])('%s 在卸载名单非空且零勾选时可以按原选择重试', async (_name, component) => {
+])('%s 可以按原选择重试，只有插件中心可以改选卸载', async (_name, component) => {
   const view = testView(component)
   view.stub({ AAlert: 'div', AButton: 'button', ASegmented: 'div' })
   view.app.use(
@@ -125,11 +127,13 @@ it.each([
   try {
     const checkbox = view.find('input')!
     const retry = view.find('button', '按原选择重新预检')
-    expect(checkbox.props.checked).toBe(false)
+    if (component === UpdateDownloadModal) expect(checkbox).toBeFalsy()
+    else expect(checkbox.props.checked).toBe(false)
     expect(retry?.props.disabled).toBe(false)
     await fire(retry!, 'onClick')
     expect(submit).toHaveBeenCalledExactlyOnceWith()
 
+    if (component === UpdateDownloadModal) return
     await fire(checkbox, 'onChange', { target: { checked: true } })
     await fire(checkbox, 'onChange', { target: { checked: false } })
     await fire(view.find('button', '重新预检')!, 'onClick')

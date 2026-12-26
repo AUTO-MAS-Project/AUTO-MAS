@@ -7,6 +7,7 @@ import { finishInitializationEntry } from './finishInitializationEntry'
 import { beginAnalyticsOperation, beginInitializationAnalytics } from '@/utils/analytics'
 import type { AnalyticsEventProps } from '@/types/analytics'
 import { getBackendVersion } from '@/composables/useVersionService'
+import { useBackendI18nStore } from '@/stores/backendI18n'
 import { canRestoreWorkspace, decideFailureActions } from '@/utils/initializationDecision'
 import {
   getInitializationStageKey,
@@ -41,7 +42,7 @@ import type {
   NetworkDetailLabels,
 } from './networkActivity'
 
-export function useInitializationFlow() {
+export function useInitializationFlow(pluginBatchRepair?: string) {
   const { t } = useI18n()
   const logger = window.electronAPI.getLogger('初始化流程')
 
@@ -148,7 +149,12 @@ export function useInitializationFlow() {
   const currentStep = computed(() => steps[currentStepIndex.value])
   const currentState = computed(() => stepStates.value[currentStep.value.key])
   const activeStageKey = computed(() => getInitializationStageKey(currentStep.value.key))
-  const isBackendStep = computed(() => currentStep.value.key === 'backend')
+  const resources = useBackendI18nStore()
+  const enteringApp = ref(false)
+  // 词表就绪到首页接管之间不能重新挂载启动面板。用户返回修复时 cancelEntry 会清除 requested。
+  const isBackendStep = computed(
+    () => currentStep.value.key === 'backend' && !(enteringApp.value && resources.requested)
+  )
   const hasFailed = computed(() => currentState.value.status === 'failed')
 
   const presentationStages = computed(() => {
@@ -356,10 +362,13 @@ export function useInitializationFlow() {
   const showRecovery = (
     result?: {
       installCheckFailed?: boolean
+      installLaunchFailed?: boolean
       recoveryKind?: 'hot' | 'plugins'
       recoveryMessage?: string
     } | null
   ) => {
+    if (result?.installLaunchFailed)
+      message.warning(t('bootstrap.pluginConflict.recovered.launch'), 8)
     if (result?.installCheckFailed)
       message.warning(t('bootstrap.pluginConflict.recovered.install'), 8)
     if (result?.recoveryKind)
@@ -695,13 +704,13 @@ export function useInitializationFlow() {
           stepStates.value.python.status = 'processing'
           try {
             const result = await window.electronAPI.backendStart(true, repair)
+            showRecovery(result)
             if (!result.success) {
               const step = result.runtimeFailure?.conflictReport ? 'backend' : 'python'
               currentStepIndex.value = steps.findIndex(item => item.key === step)
               markStepFailed(step, result.error || t('bootstrap.init.msg.initFailed'), result)
               return
             }
-            showRecovery(result)
             markStepsBefore(steps.length - 1)
             currentStepIndex.value = steps.length - 1
           } catch (error) {
@@ -756,6 +765,7 @@ export function useInitializationFlow() {
   }
 
   async function handleLocalEnterApp(resourcesOnly = false) {
+    enteringApp.value = true
     ensureAnalyticsAttempt()
     const operation = analyticsAttempt
     analyticsAttempt = null
@@ -844,6 +854,7 @@ export function useInitializationFlow() {
       startup.progress.forEach(handleRuntimeInitializationProgress)
       const result = await api.waitDesktopStartup()
       if (disposed) return
+      showRecovery(result)
       if (result && !result.success) {
         if (handleMissingRuntimeFailure(result.error || t('bootstrap.init.msg.initFailed'), result))
           return
@@ -852,9 +863,24 @@ export function useInitializationFlow() {
         markStepFailed(failedStep, result.error || t('bootstrap.init.msg.initFailed'), result)
         return
       }
-      showRecovery(result)
       markStepsBefore(steps.length - 1)
       currentStepIndex.value = steps.length - 1
+      return
+    }
+
+    if (pluginBatchRepair) {
+      // 在线失败后的“进入修复”只展示原操作的报告，不能挂载会自动启动后端的面板。
+      const batch = (await api.pluginBatchStatus()).snapshot
+      const current =
+        batch.phase === 'repair' && batch.operationId === pluginBatchRepair && batch.canEnterRepair
+      flowKind.value = 'startup'
+      currentStepIndex.value = steps.length - 1
+      markStepFailed('backend', (current && batch.message) || t('bootstrap.init.msg.initFailed'), {
+        code: 'STARTUP_BLOCKED',
+        retryable: !!current,
+        remediation: current ? ['retry', 'open-log'] : ['open-log'],
+        runtimeFailure: { conflictReport: current ? batch.report : undefined },
+      })
       return
     }
 

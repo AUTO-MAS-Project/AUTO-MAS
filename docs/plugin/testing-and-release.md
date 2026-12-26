@@ -4,8 +4,8 @@
 
 ## 1. 本地源码联调
 
-1. **统一放在主仓 `plugins/` 下**（不配置外部多路径）：单包插件仓库直接克隆或复制到 `plugins/<插件目录>`（例如 `plugins/maa_adapter`、`plugins/src_adapter`）；多包仓库（Monorepo，如 `AUTO-MAS-HSR-Adapter`、`AUTO-MAS-MaaFW`、`AUTO-MAS-SignFlow`）直接整仓克隆或复制到 `plugins/<仓库目录>`，宿主发现、源码监视与 `plugin_compliance_check.py --dev` 预检会自动展开 `plugins/<仓库目录>/packages/<子包>`，无需为子包逐个建目录联接。新建专项也可直接复制模板 `examples/script-adapter-template/` 到 `plugins/example_adapter/`。
-2. 同 ID 本地源码包自动优先覆盖 `plugins/pypi/` 中已安装的发行包；启动宿主后在插件中心启用即可。需要只启用部分本地源码时，可通过 `AUTO_MAS_DEV_PLUGINS` 或 `.automas-dev-plugins.toml` 的 `plugins = [...]` 按子包目录名、`auto-mas-id` 或多包仓库目录名筛选（核心 SDK `auto_mas_core` 始终保留）。
+1. **统一放在主仓 `plugins/` 下**（不配置外部多路径）：单包插件仓库直接克隆或复制到 `plugins/<插件目录>`（例如 `plugins/maa_adapter`、`plugins/src_adapter`）；多包仓库（Monorepo，如 `auto-mas-plugin-script-maafw`、`auto-mas-plugin-suite-signflow`）直接整仓克隆或复制到 `plugins/<仓库目录>`，宿主发现、源码监视与 `plugin_compliance_check.py --dev` 预检会自动展开 `plugins/<仓库目录>/packages/<子包>`，无需为子包逐个建目录联接。新建专项也可直接复制模板 `examples/script-adapter-template/` 到 `plugins/example_adapter/`。
+2. 同 ID 本地源码包自动优先覆盖 `plugins/pypi/` 中已安装的发行包；启动宿主后在插件中心启用即可。
 3. **实际 SDK 版本**：源码宿主读取 `plugins/auto_mas_core/pyproject.toml` 的 `[project].version`，wheel 使用发行元数据。开发契约修订采用 `.devN`；不再从主程序版本推算，也不读取 `AUTO_MAS_DEV_CORE_VERSION`。登记、求解、环境记录和合规检查使用同一实际身份。合并修订分配与发行同步分别由 T20 #2520、T21 #2521 跟进，见[插件环境变更](environment-changes.md)。
 4. 修改插件前端后只需在插件 `frontend/` 运行 `node build.mjs` 生成 `src/<pkg>/ui/*.{js,css}` 并重启开发后端即可生效，**开发期无需打包 Python wheel 或推送 PyPI**。
 5. 未发布的共用库同样直接放在 `plugins/<库目录>` 或多包仓库的 `plugins/<仓库目录>/packages/<库目录>`（`pyproject.toml` 的 `keywords` 含 `auto-mas-library`）；需先卸载共享环境里的同名发行包，修改后重启后端生效。
@@ -23,7 +23,7 @@ yarn audit:i18n --check
 yarn e2e:check
 ```
 
-宿主合并并完成 SDK 分号后，使用[配套验收工作流](../testing/e2e.md)固定宿主提交和同一批 wheel。[验收清单](../../tests/plugin_acceptance/packages.toml) 将插件发行名映射到预期插件 ID，另列只需安装的共享库。实际版本和摘要从本批文件读取。插件须声明与清单一致的 ID，并精确依赖宿主 SDK。准备脚本离线安装，不会拉取历史源码、改写依赖或从索引补包。若工作树有旧版脚本留下的 `.test-plugins`，先移走旧目录。
+宿主合并并完成 SDK 分号后，使用[配套验收工作流](../testing/e2e.md)固定宿主提交和同一批 wheel。[验收清单](../../tests/plugin_acceptance/packages.toml) 将插件发行名映射到预期插件 ID，另列只需安装的共享库。实际版本和摘要从本批文件读取。插件须声明与清单一致的 ID，并声明包含宿主 SDK 版本的有效依赖范围。准备脚本离线安装，不会拉取历史源码、改写依赖或从索引补包。若工作树有旧版脚本留下的 `.test-plugins`，先移走旧目录。
 
 从仓库根目录执行以下命令可复核配套验收。Linux 和 Windows 均运行 pytest，Windows 还检查真实词表和插件初始化。
 
@@ -100,7 +100,7 @@ SDK 契约变更合入 `dev` 并完成分号后，按宿主实际 SDK 版本验�
 
 准备发版时，按与主程序版本对应的发行 SDK 重新验证配套包。覆盖预置和迁移插件及旧档，在实际宿主检查面板保存回读、配置升级、任务和排序、账号引用与宿主消息。
 
-将通过验收的宿主、Runtime、安装程序和 wheel 列入[支持表](acceptance/support-table.md)，附平台、版本、提交及各阶段制品摘要。阶段命令与状态口径见[发行件验收](acceptance/README.md)：`scripts/plugin_release_acceptance.py` 从 Simple 发行源核对精确 SDK、T04 `provenance` 摘要与已装版本升级，缺包归「待验收」。用这组发行件执行[四条路径和故障恢复验收](environment-changes.md#发行验收)后再启用新入口。
+将通过验收的宿主、Runtime、安装程序和 wheel 列入[支持表](acceptance/support-table.md)，附平台、版本、提交及各阶段制品摘要。阶段命令与状态口径见[发行件验收](acceptance/README.md)：`scripts/plugin_release_acceptance.py` 从 Simple 发行源核对 SDK 兼容性、T04 `provenance` 摘要与已装版本升级，缺包归「待验收」。用这组发行件执行[四条路径和故障恢复验收](environment-changes.md#发行验收)后再启用新入口。
 
 ## 3. 打包与发布
 

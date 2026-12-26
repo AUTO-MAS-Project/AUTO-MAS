@@ -42,7 +42,10 @@ async def test_runtime_activation_is_idempotent_and_hidden_from_openapi(
 
 
 @pytest.mark.asyncio
-async def test_health_reports_structured_business_failure() -> None:
+@pytest.mark.parametrize("deferred", [False, True])
+async def test_health_reports_structured_business_failure(
+    startup: StartupActivation, deferred: bool
+) -> None:
     """失败阶段、错误码和有上限的缺包清单随健康响应上报。"""
     import json
     from pathlib import Path
@@ -56,6 +59,7 @@ async def test_health_reports_structured_business_failure() -> None:
     app = FastAPI()
     app.include_router(core_api.router)
     app.state.background_status = "failed"
+    startup.prepare(deferred=deferred)
     app.state.background_error = "缺少必需插件：maa_adapter"
     app.state.background_warnings = [
         "通知渠道（RuntimeError: " + "中" * 300 + "…）"
@@ -81,7 +85,17 @@ async def test_health_reports_structured_business_failure() -> None:
         transport=httpx.ASGITransport(app=app), base_url="http://test"
     ) as client:
         response = await client.get("/api/core/health")
+        assert (await client.post("/api/core/startup/activate")).status_code == 409
     health = response.json()
+    assert health["businessStatus"] == "failed"
+    if deferred:
+        # Runtime 首次探活前插件就已失败时，桌面仍须能取到业务证据，不能放行任务。
+        assert health["backgroundStatus"] == "ready"
+        assert health["backgroundError"] is None
+        assert health["startupActivation"] == "pending"
+    else:
+        assert health["backgroundStatus"] == "failed"
+        assert health["backgroundError"] == app.state.background_error
     assert len(response.content) < 64 * 1024
     failure = health["businessFailure"]
     assert failure["stage"] == "plugin_load"

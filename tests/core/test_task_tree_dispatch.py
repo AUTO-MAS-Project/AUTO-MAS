@@ -853,6 +853,8 @@ async def test_desktop_queue_rechecks_plugin_before_admission(
         UserExpander,
         collection,
     )
+    from auto_mas_core.adapters.script import ExecutionSessionCheckContext
+    from auto_mas_core.execution_session import ExecutionSessionSpec
     from pydantic import Field
 
     from app.api.queue import QueueSetInBase, add_item
@@ -949,12 +951,39 @@ async def test_desktop_queue_rechecks_plugin_before_admission(
         Plugin.script_types, record.uid, replace(decl, execution_session_check=None)
     )
     assert (await preview(qid))[0].reason == "unsupported_config"
+
+    def probe_error(*_):
+        raise OSError("private probe diagnostic")
+
+    def cancelled(*_):
+        raise asyncio.CancelledError
+
+    # SDK 仍拒绝非法返回；在宿主预览边界，插件异常只禁用这项，不外泄诊断。
+    def invalid_check(*_):
+        return asyncio.sleep(0)
+
+    with pytest.raises(ValueError, match="同步"):
+        await replace(
+            decl, execution_session_check=invalid_check
+        ).execution_session_reason(
+            scripts[sid],
+            ExecutionSessionCheckContext(ExecutionSessionSpec.resolve("child_session")),
+        )
+    for check in (invalid_check, probe_error, lambda *_: probe_error):
+        monkeypatch.setitem(
+            Plugin.script_types,
+            record.uid,
+            replace(decl, execution_session_check=check),
+        )
+        assert (await preview(qid))[0].reason == "plugin_unavailable"
+        await asyncio.wait_for(gate.drain(), 1)
+
     monkeypatch.setitem(
         Plugin.script_types,
         record.uid,
-        replace(decl, execution_session_check=lambda *_: asyncio.sleep(0)),
+        replace(decl, execution_session_check=cancelled),
     )
-    with pytest.raises(ValueError, match="同步"):
+    with pytest.raises(asyncio.CancelledError):
         await preview(qid)
     await asyncio.wait_for(gate.drain(), 1)
     gate.accepting = False

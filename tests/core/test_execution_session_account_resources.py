@@ -1,6 +1,6 @@
 """远端账号配置和逐人设备票的生命周期。"""
 
-from contextlib import contextmanager, nullcontext
+from contextlib import ExitStack, contextmanager, nullcontext
 from datetime import datetime, timezone
 from types import SimpleNamespace
 from typing import Annotated, Any, Literal
@@ -15,24 +15,34 @@ from app.config import (
     ConfigAggregateError,
     ConfigCollection,
     ConfigGroup,
+    DualKeyCollection,
     UiVisibility,
     collection,
     config_manager,
     ui,
     ui_visibility,
+    virtual_field,
 )
 from app.core.game_manager import _GameManager
+from app.core.plugin.extensions import GameAdapterRuntime
 from app.execution_session.errors import SessionUnavailable, SessionUnsupported
 from app.execution_session.games import mount_client
 from app.execution_session.remote_runner import RemoteL3Runner
 from app.execution_session.rpc_bridge import Accounts
+from app.execution_session.services import WorkerPlugin
 from app.execution_session.types import WorkerLaunchSpec
 from app.models.config import ScriptEntry, UserEntry
 from app.models.config.game import GameDeviceEntry, GameEntry
 from app.models.config.game_binding import GameBinding
+from app.models.config.plugin import PluginRecord, PluginRegistryCollection
 from app.models.config.queue import Webhook
 from app.models.task import TaskItem, TaskScriptItem, TaskUserItem
-from app.plugin.base.game import DeviceSubscribeError, GameControl
+from app.plugin.base.game import (
+    DeviceSubscribeError,
+    GameAdapterPlugin,
+    GameControl,
+    GameTypeDecl,
+)
 from app.task.game import acquire_configured_device
 from app.task.user_expander import UserExpander, _run_with_task_config
 from tests.support.history import store as store
@@ -41,12 +51,17 @@ from tests.support.history import store as store
 class LeaseUser(UserEntry):
     class Options(ConfigGroup):
         show_game: bool = True
+        width: int = 1280
 
     options: Options = Field(default_factory=Options)
 
     @ui_visibility("game.game_id")
     def _game_visibility(self):
         return UiVisibility.SHOW if self.options.show_game else UiVisibility.HIDE
+
+    @virtual_field("game.expect")
+    def _get_game_expect(self):
+        return {"width": self.options.width} if self.options.width else None
 
 
 class LeaseScript(ScriptEntry):
@@ -56,6 +71,20 @@ class LeaseScript(ScriptEntry):
 class HiddenGameScript(LeaseScript):
     game: Annotated[GameBinding, ui(visibility=UiVisibility.HIDE)] = Field(
         default_factory=GameBinding
+    )
+
+
+class ClientDevice(GameDeviceEntry):
+    pass
+
+
+class LeaseClient(GameEntry):
+    class Info(GameEntry.Info):
+        arguments: list[str] = Field(default_factory=list)
+
+    info: Info = Field(default_factory=Info)
+    devices: DualKeyCollection[ClientDevice] = collection(
+        ClientDevice, collection_type=DualKeyCollection
     )
 
 
@@ -71,6 +100,25 @@ class ClientBoundary(GameControl):
     close = show = hide = minimize = maximize = open
 
 
+async def register_client(monkeypatch):
+    async def search():
+        return []
+
+    class ClientAdapter(GameAdapterPlugin):
+        game_type_key = "lease_client"
+        decl = GameTypeDecl(LeaseClient, ClientDevice, ClientBoundary, search)
+
+    registry = PluginRegistryCollection.build()
+    await registry.activate()
+    uid = registry.add(PluginRecord, payload={"info": {"plugin_name": "lease_client"}})
+    await registry.commit()
+    record = registry[uid]
+    record._plugin_cls = ClientAdapter
+    monkeypatch.setattr(core.Config, "plugin_registry", registry)
+    monkeypatch.setattr(core.Plugin, "game_types", {})
+    await GameAdapterRuntime(ClientAdapter(record=record)).system_enable()
+
+
 def install_games(monkeypatch, games, manager):
     monkeypatch.setitem(config_manager._collections, "games", games)
     monkeypatch.setattr(core.Config, "GameConfig", games)
@@ -79,11 +127,12 @@ def install_games(monkeypatch, games, manager):
 
 async def add_game(games, *, kind="client"):
     key = games.add(
-        GameEntry, payload={"info": {"type": kind, "concurrent_execution": True}}
+        LeaseClient if kind == "client" else GameEntry,
+        payload={"info": {"type": kind, "concurrent_execution": True}},
     )
     await games.commit()
     game = games[key]
-    device = game.devices.add(GameDeviceEntry)
+    device = game.devices.add(ClientDevice if kind == "client" else GameDeviceEntry)
     await game.devices.commit()
     _GameManager.create_control(config=game, control_class=ClientBoundary)
     return game, device
@@ -150,11 +199,43 @@ async def test_script_runner_ignores_hidden_game_binding(monkeypatch, tmp_path):
 
 
 @pytest.mark.asyncio
+async def test_game_reservations_do_not_leak_ticket_when_expect_raises(monkeypatch):
+    from app.execution_session.games import GameReservations
+
+    class BrokenExpectScript(LeaseScript):
+        @virtual_field("game.expect")
+        def _get_game_expect(self):
+            raise RuntimeError("broken expect")
+
+    games = ConfigCollection.build([LeaseClient])
+    await games.activate()
+    install_games(monkeypatch, games, _GameManager())
+    game, device = await add_game(games)
+    entry = BrokenExpectScript.build(uid=uuid4())
+    await entry.activate()
+    entry.game.game_id = game.uid
+    entry.game.device_id = device
+    await entry.commit()
+    reservations = GameReservations()
+    with pytest.raises(RuntimeError, match="broken expect"):
+        await reservations.reserve("script", entry, subscriber=uuid4(), usage="测试")
+    assert not game.is_locked
+    assert not reservations.tickets
+    assert reservations._script_target is None
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("grouped", "bindings", "write_status", "different_device"),
     [
+        pytest.param(True, ("same", "@parent"), False, False, id="same-parent-client"),
         pytest.param(False, ("client",), False, False, id="single-no-parent-device"),
         pytest.param(True, ("client", "client"), False, False, id="serial-same-client"),
+        pytest.param(
+            False, ("client", "client"), False, False, id="serial-fresh-authority"
+        ),
+        pytest.param(False, ("client", "wide"), False, False, id="changed-expect"),
+        pytest.param(False, ("busy", "hidden"), False, False, id="local-failure"),
         pytest.param(
             True, ("@parent", "client"), False, False, id="parent-inheritance"
         ),
@@ -174,14 +255,22 @@ async def test_worker_dispatch_passes_leased_client_device(
     await child_games.activate()
     host_manager, child_manager = _GameManager(), _GameManager()
     install_games(monkeypatch, host_games, host_manager)
+    await register_client(monkeypatch)
     monkeypatch.setattr(core.Config, "ScriptConfig", {})
     task, entry, script, runner = await make_runner()
     users = tuple(script.users.values())[: len(bindings)]
     client, client_device = await add_game(host_games)
+    subscribed = AsyncMock()
+    if "busy" in bindings:
+        subscribed.side_effect = DeviceSubscribeError("客户端安装目录被占用")
+        monkeypatch.setattr("app.task.history_core.History.record", AsyncMock())
+    monkeypatch.setattr(ClientBoundary, "_on_device_subscribed", subscribed)
+    type_key = host_manager.game_type_key(client)
+    assert type_key == "lease_client"
     resolved_device = client_device
     if different_device:
         resolved_device = client.devices.add(
-            GameDeviceEntry, payload={"info": {"index": "alternate"}}
+            ClientDevice, payload={"info": {"index": "alternate"}}
         )
         await client.devices.commit()
         reserve = runner.games.reserve
@@ -200,6 +289,9 @@ async def test_worker_dispatch_passes_leased_client_device(
     parent_frame = None
     if grouped:
         parent, parent_device = await add_game(host_games)
+        if "same" in bindings:
+            parent.info.concurrent_execution = False
+            await parent.commit()
         entry.game.game_id = parent.uid
         entry.game.device_id = parent_device
         await entry.commit()
@@ -208,21 +300,33 @@ async def test_worker_dispatch_passes_leased_client_device(
         )
     for user, binding in zip(users, bindings, strict=True):
         account = entry.users[user.info.user_id]
-        account.game.game_id = "@parent" if binding == "@parent" else client.uid
-        if binding != "@parent":
+        if binding == "@parent":
+            account.game.game_id = "@parent"
+        elif binding == "same":
+            account.game.game_id = parent.uid
+            account.game.device_id = parent_device
+            account.options.width = 0
+        else:
+            account.game.game_id = client.uid
             account.game.device_id = client_device
         if binding == "hidden":
             account.options.show_game = False
+        elif binding == "wide":
+            account.options.width = 1920
         elif binding == "disabled":
             account.info.enabled = False
         await account.commit()
     before = entry.model_dump(context={"audience": "export"})
     calls = []
+    launch_arguments = []
+    # 回环共用一个解释器，只有主机处理 RPC 时可访问完整插件注册表。
+    host_plugin = core.Plugin
 
     @contextmanager
     def host_context():
         with monkeypatch.context() as patch:
             install_games(patch, host_games, host_manager)
+            patch.setattr(core, "Plugin", host_plugin)
             yield
 
     class GameLoopback(Loopback):
@@ -231,10 +335,18 @@ async def test_worker_dispatch_passes_leased_client_device(
             if method == "patch_user":
                 assert data["patch"] == {"info": {"proxy_status": "完成"}}
             with host_context():
+                if method == "acquire_user_game" and bindings == ("client", "client"):
+                    # 同一段占用只取一次快照，不能在两个账号之间释放设备。
+                    argument = "first" if data["uid"] == str(users[0].uid) else "second"
+                    await host_manager.update(
+                        client.uid, {"info": {"arguments": [argument]}}
+                    )
                 return await super().call(method, **data)
 
     install_games(monkeypatch, child_games, child_manager)
-    await mount_client(parent_frame)
+    monkeypatch.setattr(core, "Plugin", WorkerPlugin())
+    scope = ExitStack()
+    await mount_client(parent_frame, scope=scope)
     worker_entry = LeaseScript.build(uid=entry.uid, payload={"game": before["game"]})
     await worker_entry.activate()
     parent_ticket, inherited = await acquire_configured_device(
@@ -256,9 +368,16 @@ async def test_worker_dispatch_passes_leased_client_device(
     class GroupExpander(UserExpander):
         def build_worker(self, user, config, *, device=None):
             assert entry.users[user.info.user_id].is_locked
+            if not grouped and bindings == ("client", "client") and user is users[1]:
+                assert not entry.users[users[0].info.user_id].is_locked
+                assert ("release_user", str(users[0].uid)) in calls
+                assert ("release_user_game", str(users[0].uid)) not in calls
+                assert client.is_locked
             binding = by_user[user.uid]
             assert binding != "disabled"
-            if binding == "@parent":
+            if device is not None:
+                assert child_manager.game_type_key(device.control.config) == type_key
+            if binding in ("@parent", "same"):
                 assert inherited is not None and device is inherited
             elif binding == "hidden":
                 assert device is None and not client.is_locked
@@ -266,6 +385,7 @@ async def test_worker_dispatch_passes_leased_client_device(
                 assert device is not None and device.device_uid == resolved_device
                 assert config.game.device_id == resolved_device
                 assert device.control.config is child_games[client.uid]
+                launch_arguments.append(device.control.config.info.arguments)
                 assert config.game.game_id == client.uid
                 assert client.is_locked
             return SimpleNamespace(expander=self, user_info=user, user_config=config)
@@ -289,35 +409,54 @@ async def test_worker_dispatch_passes_leased_client_device(
     try:
         async with accounts.group(users) if grouped else nullcontext({}) as snapshots:
             assert not client.is_locked and client.uid not in child_games
+            if "same" in bindings:
+                # 非标准派发也可能显式请求同一个账号设备。
+                with host_context():
+                    uid = str(users[0].uid)
+                    assert await runner._acquire_user_game(uid) == {"game": None}
+                    await runner._release_user_game(uid)
+                    assert parent.is_locked
             expander.group_entries = snapshots
             await _run_with_task_config(
                 expander, lambda: expander.dispatch_users(users)
             )
             assert [user.status for user in users] == [
-                "跳过" if b == "disabled" else "完成" for b in bindings
+                {"disabled": "跳过", "busy": "异常"}.get(b, "完成") for b in bindings
             ]
             assert not client.is_locked
-            if "client" in bindings:
+            if "client" in bindings or "busy" in bindings:
                 assert not child_games[client.uid].is_locked
+                assert child_manager.game_type_key(child_games[client.uid]) is None
             else:
                 assert client.uid not in child_games
             if grouped:
+                assert child_manager.game_type_key(child_games[parent.uid]) == type_key
                 assert all(account.is_locked for account in entry.users.values())
     finally:
         if parent_ticket is not None:
             await child_manager.unsubscribe(parent_ticket)
+        scope.close()
         with host_context():
             await runner.games.release("script")
 
+    if grouped:
+        assert child_manager.game_type_key(child_games[parent.uid]) is None
+    if bindings == ("client", "client"):
+        assert launch_arguments == [["first"], ["first"]]
+    if "wide" in bindings:
+        assert [call.args[1] for call in subscribed.await_args_list] == [
+            {"width": 1280},
+            {"width": 1920},
+        ]
     lease_methods = ("acquire_user_game", "release_user_game")
     assert [call for call in calls if call[0] in lease_methods] == [
         (method, str(user.uid))
-        for user in users
-        if by_user[user.uid] == "client"
+        for user in (users[:1] if bindings == ("client", "client") else users)
+        if by_user[user.uid] in ("client", "wide", "busy")
         for method in lease_methods
     ]
     assert [uid for method, uid in calls if method == "release_user"] == [
-        str(user.uid) for user in reversed(users)
+        str(user.uid) for user in (reversed(users) if grouped else users)
     ]
     assert sum(method == "patch_user" for method, _ in calls) == int(write_status)
     if write_status:
@@ -325,6 +464,8 @@ async def test_worker_dispatch_passes_leased_client_device(
         row["info"]["proxy_status"] = "完成"
     assert entry.model_dump(context={"audience": "export"}) == before
     assert not any(account.is_locked for account in entry.users.values())
+    assert not any(game.is_locked for game in host_games.values())
+    assert not any(game.is_locked for game in child_games.values())
     assert not worker_entry.users and not runner.games.tickets
 
 
@@ -486,6 +627,72 @@ async def test_worker_report_flags_survive_without_notification_channels(as_grou
                 },
             )
     assert account.notify.if_send_inventory
+
+
+@pytest.mark.asyncio
+async def test_worker_signal_targets_follow_policy_and_account_lease(monkeypatch):
+    from app.core.notify.manager import NotificationManager
+    from app.execution_session.rpc_bridge import Notifications
+    from app.models.config import GlobalConfig
+    from app.models.notification import NotifyPayload
+    from app.models.notification.channel import DispatchResult, NotifyTarget
+
+    class Reports(UserEntry.Notify):
+        if_send_statistic: bool = True
+
+    class ReportUser(UserEntry):
+        notify: Reports = Field(default_factory=Reports)
+
+    class ReportScript(ScriptEntry):
+        users: ConfigCollection[ReportUser] = collection(ReportUser)
+
+    task, entry, script, runner = await make_runner(ReportScript, ReportUser)
+    first, second = script.users.values()
+    account = entry.users[first.info.user_id]
+    account.notify.enabled = True
+    await account.commit()
+    setting = GlobalConfig.build()
+    await setting.activate()
+    monkeypatch.setattr(core.Config, "setting", setting)
+    host = NotificationManager()
+    monkeypatch.setattr(core, "Notify", host)
+    personal = NotifyTarget()
+    global_target = NotifyTarget()
+    monkeypatch.setattr(host, "user_target", Mock(return_value=personal))
+    monkeypatch.setattr(host, "global_target", Mock(return_value=global_target))
+    delivery = AsyncMock(return_value=DispatchResult(queued=True))
+    monkeypatch.setattr(host, "dispatch_task_notification", delivery)
+    bridge = Loopback(runner)
+    accounts = Accounts(bridge, ReportUser)
+    notify = Notifications(bridge, global_statistics=False)
+    payload = NotifyPayload(title="维护", text="跳过")
+    setting.Notify.SendTaskResultTime = "不推送"
+    await setting.commit()
+    assert not notify.failure_targets()
+    async with accounts.open(first) as mounted:
+        targets = notify.user_statistic_targets(mounted)
+        assert targets
+        assert (await notify.dispatch_task_notification(payload, targets)).queued
+        delivery.assert_awaited_once_with(payload, [personal], task_info=task)
+        host.user_target.assert_called_with(account)
+    assert not notify.user_statistic_targets(mounted)
+    async with accounts.open(second) as other:
+        assert not notify.user_statistic_targets(other)
+        with pytest.raises(SessionUnavailable, match="账号租约已失效"):
+            await notify.dispatch_task_notification(payload, targets)
+    setting.Notify.SendTaskResultTime = "仅失败时"
+    await setting.commit()
+    failure = notify.failure_targets()
+    assert failure
+    await notify.dispatch_task_notification(payload, failure)
+    host.global_target.assert_called_once_with(
+        include_system=True, system_timeout_seconds=10
+    )
+    delivery.assert_awaited_with(payload, [global_target], task_info=task)
+    setting.Notify.SendTaskResultTime = "不推送"
+    await setting.commit()
+    assert await notify.dispatch_task_notification(payload, failure) == DispatchResult()
+    assert delivery.await_count == 2
 
 
 class ProjectionScript(LeaseScript):

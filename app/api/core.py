@@ -32,6 +32,7 @@ from typing import (
 from fastapi import APIRouter, Depends, HTTPException, Request, WebSocket
 from pydantic import (
     BaseModel,
+    ConfigDict,
     Field,
 )
 
@@ -159,17 +160,23 @@ async def get_health(request: Request) -> BackendHealthOut:
     status = getattr(request.app.state, "background_status", "starting")
     # deferred 模式先确认核心接口身份，再由桌面等待业务准备并放行；下载插件不占
     # Runtime 的核心健康期限，业务状态单独报告，不能据此提前启动任务。
-    core_ready = Startup.status == "pending" and status in ("starting", "running")
+    failure = getattr(request.app.state, "business_failure", None)
+    # 业务可能早于首次探活失败。此时核心接口仍可用，桌面需读到失败阶段和缺包清单。
+    core_ready = Startup.status == "pending" and (
+        status in ("starting", "running")
+        or (status == "failed" and failure is not None)
+    )
     return BackendHealthOut(
         ready=True,
         backgroundStatus="ready" if core_ready else status,
         businessStatus=status,
         businessMessage=getattr(request.app.state, "business_message", None),
-        backgroundError=getattr(request.app.state, "background_error", None),
+        backgroundError=(
+            None if core_ready else getattr(request.app.state, "background_error", None)
+        ),
         businessFailure=(
             BusinessFailureOut.model_validate(failure.to_health())
-            if (failure := getattr(request.app.state, "business_failure", None))
-            is not None
+            if failure is not None
             else None
         ),
         backgroundWarnings=list(
@@ -251,6 +258,8 @@ class ChangeOwnerIn(BaseModel):
 class ChangeBeginIn(ChangeOwnerIn):
     policy: ChangePolicy
     instanceId: str | None = None
+    leaseId: str | None = None
+    deferSessionClose: bool = False
 
 
 class ChangeAbortIn(ChangeOwnerIn):
@@ -294,8 +303,13 @@ async def begin_change(body: ChangeBeginIn) -> dict[str, object]:
     with _change_conflicts():
         if body.instanceId is not None and body.instanceId != ChangeGate.instance_id:
             raise ChangeConflict("instance_changed", "后端已重新启动，请重新预检")
+        current = ChangeGate.active
+        if body.leaseId is not None and (
+            current is None or current.lease_id != body.leaseId
+        ):
+            raise ChangeConflict("change_in_progress", "本轮升级的封口已失效")
         ChangeGate.begin(body.ownerId, body.policy)
-    return ChangeGate.snapshot()
+    return ChangeGate.snapshot(close_sessions=not body.deferSessionClose)
 
 
 @change_router.post("/stop", dependencies=[Depends(_require_change_control_token)])
@@ -307,20 +321,25 @@ async def stop_change(body: ChangeOwnerIn) -> dict[str, object]:
 
 @change_router.post("/abort", dependencies=[Depends(_require_change_control_token)])
 async def abort_change(body: ChangeAbortIn) -> dict[str, object]:
+    from app.core.plugin.batch_lifecycle import cancel_reserved
+
+    if body.instanceId == ChangeGate.instance_id:
+        await cancel_reserved(body.ownerId, body.leaseId)
     with _change_conflicts():
         if body.instanceId is not None:
             if body.instanceId != ChangeGate.instance_id:
                 raise ChangeConflict("instance_changed", "后端已重新启动")
             # begin 回执可能丢失。只撤销这次封口，不查询会推进分身关闭的排空快照。
-            current = ChangeGate.active
-            if (
-                current
-                and current.source == "change"
-                and current.owner_id == body.ownerId
-                and (body.leaseId is None or body.leaseId == current.lease_id)
-            ):
+            if ChangeGate.active is not None:
+                # 由持有者和租约校验拒绝过期取消。无活动租约时允许重放已成功的取消。
                 await ChangeGate.abort_online(body.ownerId, body.leaseId)
-            return {"instanceId": body.instanceId, "releasedOwnerId": body.ownerId}
+            if not ChangeGate.accepting:
+                raise ChangeConflict("admission_closed", "后端尚未恢复接单")
+            return {
+                "instanceId": body.instanceId,
+                "releasedOwnerId": body.ownerId,
+                "accepting": True,
+            }
         await ChangeGate.abort_online(body.ownerId, body.leaseId)
     return ChangeGate.snapshot()
 
@@ -351,8 +370,151 @@ def _backup_conflicts() -> Iterator[None]:
 
 
 class ChangeBackupIn(ChangeOwnerIn):
+    leaseId: str | None = None
+    planDigest: str | None = None
     operationId: str = Field(pattern=f"^{ULID.pattern}$")
     instanceId: str = Field(min_length=1)
+
+
+class BatchLifecycleIn(ChangeBackupIn):
+    action: Literal["preview", "check", "execute"]
+    lock: str = Field(pattern=r"^[0-9a-f]{64}$")
+    targets: dict[str, str]
+    removals: list[str]
+    installs: dict[str, str]
+    digest: str | None = None
+
+
+class BatchCheckOut(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    digest: str
+
+
+class BatchCleanupOut(BaseModel):
+    type: str
+    uid: str
+    digest: str
+
+
+class BatchStepOut(BaseModel):
+    name: str
+    action: Literal["install", "restore", "unload", "reload", "cascade"]
+    mounted: bool
+    uid: str | None
+    enabled: bool
+    state: str | None
+    version: str | None
+    cleanup: list[BatchCleanupOut]
+
+
+class BatchPlanOut(BatchCheckOut):
+    operationId: str
+    instanceId: str
+    lock: str
+    targets: dict[str, str]
+    installs: dict[str, str]
+    removals: list[str]
+    items: list[BatchStepOut]
+    enabled: dict[str, bool]
+    running: dict[str, dict[str, str]]
+    disabled: list[str]
+    blockers: list[dict[str, str]] = Field(default_factory=list)
+
+
+class BatchResultItemOut(BaseModel):
+    name: str
+    action: Literal["unload", "cascade", "reload"]
+    status: Literal["pending", "checking", "started", "done", "failed"]
+    unloadHook: Literal["not_mounted"] | None = None
+
+
+class BatchResultOut(BatchCheckOut):
+    operationId: str
+    success: bool
+    items: list[BatchResultItemOut]
+    error: str | None = None
+    cleanupErrors: list[str] = Field(default_factory=list)
+    postDigest: str | None = None
+
+
+def _batch_conflict(code: str, message: str) -> HTTPException:
+    return HTTPException(
+        409, detail={"code": code, "status": "failed", "message": message}
+    )
+
+
+@change_router.post(
+    "/lifecycle",
+    dependencies=[Depends(_require_change_control_token)],
+    response_model=BatchPlanOut | BatchResultOut | BatchCheckOut,
+    response_model_exclude_unset=True,
+)
+async def batch_lifecycle(body: BatchLifecycleIn) -> dict:
+    """预览、核对与执行由同一受监督实例处理，普通前端不能跳过确认直接拆卸。"""
+    from app.core.plugin.batch_lifecycle import (
+        decide_batch,
+        plan_batch,
+        preview_blockers,
+    )
+
+    if (
+        body.ownerId != f"operation:{body.operationId}"
+        or body.instanceId != ChangeGate.instance_id
+    ):
+        raise _batch_conflict("INSTANCE_CHANGED", "插件变更后端已更换")
+    try:
+        current = ChangeGate.active
+        if body.action != "preview" and (
+            not current
+            or current.owner_id != body.ownerId
+            or current.lease_id != body.leaseId
+            or not body.leaseId
+            or not body.digest
+        ):
+            raise _batch_conflict("LEASE_CHANGED", "执行租约已变化")
+        if body.action == "execute" and body.leaseId and body.digest:
+            return await decide_batch(
+                Config.work_path,
+                body.operationId,
+                body.leaseId,
+                body.ownerId,
+                body.digest,
+            )
+        plan = plan_batch(
+            body.operationId,
+            body.instanceId,
+            body.lock,
+            body.targets,
+            body.removals,
+            body.installs,
+        )
+        if body.action == "preview":
+            if blockers := await preview_blockers(plan):
+                plan["blockers"] = blockers
+            return plan
+        current = ChangeGate.active
+        if (
+            not current
+            or current.owner_id != body.ownerId
+            or current.lease_id != body.leaseId
+            or plan["digest"] != body.digest
+        ):
+            raise _batch_conflict(
+                "PLAN_CHANGED", "插件变更方案或租约已变化，请重新预览"
+            )
+        return {"digest": plan["digest"]}
+    except HTTPException:
+        raise
+    except Exception as error:
+        code = (
+            "LIFECYCLE_EXECUTION_FAILED"
+            if body.action == "execute"
+            else "PLAN_REJECTED"
+        )
+        raise _batch_conflict(
+            code,
+            str(error) if isinstance(error, ValueError) else "无法确认插件生命周期状态",
+        ) from error
 
 
 @change_router.post("/backup", dependencies=[Depends(_require_change_control_token)])
@@ -364,6 +526,49 @@ async def backup_change(body: ChangeBackupIn) -> dict[str, object]:
         raise HTTPException(
             409, detail={"code": "BACKUP_OWNER_MISMATCH", "canSafelyResume": False}
         )
+    if body.planDigest is not None:
+        from app.core.plugin.batch_lifecycle import BatchFlushError, reserve_batch
+        from app.plugin.errors import PluginPrecheckError
+
+        current = ChangeGate.active
+        if (
+            not current
+            or not body.leaseId
+            or current.lease_id != body.leaseId
+            or current.owner_id != body.ownerId
+        ):
+            raise _batch_conflict("LEASE_CHANGED", "备份租约无效")
+        try:
+            return await reserve_batch(
+                Config.work_path,
+                body.operationId,
+                body.ownerId,
+                body.leaseId,
+                body.planDigest,
+                body.instanceId,
+            )
+        except Exception as exc:
+            raise HTTPException(
+                409,
+                detail={
+                    "code": "CONFIG_FLUSH_FAILED"
+                    if isinstance(exc, BatchFlushError)
+                    else "PLUGIN_BLOCKED"
+                    if isinstance(exc, PluginPrecheckError)
+                    else "PLAN_CHANGED"
+                    if isinstance(exc, ValueError)
+                    else "BATCH_BACKUP_FAILED",
+                    "status": "failed",
+                    "message": str(exc)
+                    if isinstance(
+                        exc, (ValueError, PluginPrecheckError, BatchFlushError)
+                    )
+                    else "无法确认插件备份状态",
+                    "canSafelyResume": isinstance(
+                        exc, (ValueError, PluginPrecheckError)
+                    ),
+                },
+            ) from exc
     with _backup_conflicts(), ChangeGate.backup_window(body.ownerId):
         async with config_manager.execution_gate():
             try:

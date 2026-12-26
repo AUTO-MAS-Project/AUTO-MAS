@@ -9,6 +9,7 @@ import zipfile
 from contextlib import closing
 from datetime import UTC, datetime
 from pathlib import Path
+from time import perf_counter
 
 from app.core.operation_restore import (
     ROOTS,
@@ -17,6 +18,15 @@ from app.core.operation_restore import (
     hexdigest,
     validate_entries,
     validate_name,
+)
+from app.utils import get_logger
+
+logger = get_logger("操作备份")
+
+# 资源包和常见媒体本身已经压缩，直接写入 ZIP，仍参与完整性校验和还原。
+_STORED_SUFFIXES = frozenset(
+    ".7z .apk .bz2 .gz .jar .rar .whl .xz .zip .zst "
+    ".avif .gif .jpeg .jpg .png .webp .aac .flac .m4a .mkv .mov .mp3 .mp4 .ogg .webm".split()
 )
 
 DATABASES = {
@@ -66,11 +76,7 @@ def _backup_progress(status: int, remaining: int, total: int) -> None:
         raise sqlite3.OperationalError("Database still locked after drain")
 
 
-def publish_backup(root: Path, operation_id: str) -> dict:
-    relative = archive_name(operation_id)
-    final = root / relative
-    check_location(final)
-    final.parent.mkdir(exist_ok=True)
+def checkpoint_databases(root: Path) -> None:
     for name in sorted(DATABASES):
         source_path = root / name
         wal = source_path.with_name(source_path.name + "-wal")
@@ -90,6 +96,15 @@ def publish_backup(root: Path, operation_id: str) -> dict:
                     raise sqlite3.OperationalError(
                         "Database checkpoint still busy after drain"
                     )
+
+
+def publish_backup(root: Path, operation_id: str) -> dict:
+    relative = archive_name(operation_id)
+    final = root / relative
+    check_location(final)
+    final.parent.mkdir(exist_ok=True)
+    started = perf_counter()
+    checkpoint_databases(root)
     before = inventory(root)
     with (
         tempfile.TemporaryDirectory(dir=final.parent) as scratch,
@@ -103,6 +118,7 @@ def publish_backup(root: Path, operation_id: str) -> dict:
                 temporary, "w", compression=zipfile.ZIP_DEFLATED
             ) as archive:
                 expected = {}
+                pack_started = perf_counter()
                 for name, value in before.items():
                     if value is None:
                         archive.mkdir(name + "/")
@@ -119,9 +135,14 @@ def publish_backup(root: Path, operation_id: str) -> dict:
                         if name.rsplit("-", 1)[0] not in before:
                             raise ValueError(f"Orphaned database sidecar: {name}")
                         continue
+                    elif Path(name).suffix.lower() in _STORED_SUFFIXES:
+                        archive.write(
+                            root / name, name, compress_type=zipfile.ZIP_STORED
+                        )
                     else:
                         archive.write(root / name, name)
                     expected[name] = value is None
+                pack_time = perf_counter() - pack_started
                 # A clean last close discards empty WALs and their transient indexes.
                 after = inventory(root)
                 reusable = all(
@@ -157,6 +178,9 @@ def publish_backup(root: Path, operation_id: str) -> dict:
         finally:
             temporary.close()
             path.unlink(missing_ok=True)
+    logger.info(
+        "在线备份耗时 {:.2f}s，其中打包 {:.2f}s", perf_counter() - started, pack_time
+    )
     return {
         "backup": {
             "executor": "python_online",

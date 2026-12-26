@@ -1,8 +1,83 @@
 const fs = require('node:fs')
 const path = require('node:path')
 const { createHash, randomUUID } = require('node:crypto')
-const { spawn } = require('node:child_process')
+const { spawn, spawnSync } = require('node:child_process')
 const DEV_SERVER_URL = 'http://127.0.0.1:5173/'
+
+// 仅复用开发者指定的便携包，不扫描下载目录，也不覆盖本地原生构建。
+async function ensureDevelopmentRdp(root, env = process.env, platform = process.platform) {
+  if (platform !== 'win32') return
+  const output = path.join(root, 'build-native')
+  const devFlag = (env.AUTO_MAS_LOCAL_RDP_DEV ?? '').trim().toLowerCase()
+  if (
+    devFlag === '1' ||
+    devFlag === 'true' ||
+    devFlag === 'yes' ||
+    fs.existsSync(path.join(output, '.local-rdp-dev')) ||
+    fs.existsSync(path.join(output, 'local-rdp', '.dev'))
+  ) {
+    console.log('[dev] 检测到本地 RDP 开发端标记，跳过自动复制与远端覆盖')
+    return
+  }
+  const missing = ['rdp-wrapper', 'local-rdp'].filter(
+    name => !fs.statSync(path.join(output, name), { throwIfNoEntry: false })?.isDirectory()
+  )
+  if (!missing.length) return
+
+  const resources =
+    env.AUTO_MAS_RDP_RESOURCES?.trim() ||
+    spawnSync('git', ['config', '--local', '--get', 'automas.rdpResources'], {
+      cwd: root,
+      encoding: 'utf8',
+      windowsHide: true,
+    }).stdout?.trim()
+  if (!resources || !path.isAbsolute(resources)) {
+    console.warn(
+      '[dev] 缺少 ' +
+        missing.join(', ') +
+        '，可用 git config --local automas.rdpResources 指定便携包 resources 绝对路径'
+    )
+    return
+  }
+
+  for (const name of missing) {
+    const source = path.join(resources, name)
+    const target = path.join(output, name)
+    const staging = path.join(output, '.' + name + '-' + randomUUID())
+    try {
+      const files =
+        name === 'rdp-wrapper'
+          ? ['manifest.json', 'rdpwrap.dll', 'rdpwrap.ini', 'LICENSE.txt']
+          : ['auto-mas-local-rdp.exe', 'ycn_rdp.dll']
+      for (const file of files) {
+        if (!fs.statSync(path.join(source, file)).isFile()) throw new Error('无效文件：' + file)
+      }
+      // 整份复制成功后才发布，避免中断后留下半个目录，导致下次启动跳过。
+      fs.mkdirSync(output, { recursive: true })
+      fs.cpSync(source, staging, { recursive: true, force: false, errorOnExist: true })
+      // Windows 刚复制的 DLL 可能短暂被占用，等文件释放后再重命名。
+      for (let attempt = 0; ; attempt++) {
+        try {
+          await fs.promises.rename(staging, target)
+          break
+        } catch (error) {
+          if (
+            fs.existsSync(target) ||
+            attempt >= 4 ||
+            !['EPERM', 'EBUSY', 'EACCES'].includes(error.code)
+          )
+            throw error
+          await new Promise(resolve => setTimeout(resolve, 100 * (attempt + 1)))
+        }
+      }
+      console.log('[dev] 已复制 ' + source + ' 到 ' + target)
+    } catch (error) {
+      console.warn('[dev] 无法准备 ' + name + '：', error.message)
+    } finally {
+      await fs.promises.rm(staging, { recursive: true, force: true, maxRetries: 3 })
+    }
+  }
+}
 
 async function ensureDevelopmentRuntime(
   root,
@@ -95,7 +170,7 @@ function buildDesktopEnvironment(baseEnv = process.env, preloadFile = __filename
 }
 
 if (typeof module !== 'undefined')
-  module.exports = { ensureDevelopmentRuntime, buildDesktopEnvironment }
+  module.exports = { ensureDevelopmentRdp, ensureDevelopmentRuntime, buildDesktopEnvironment }
 
 if (process.versions.electron && process.type === 'browser') {
   let electron
@@ -169,6 +244,7 @@ if (process.versions.electron && process.type === 'browser') {
   let server
   let watcher
   let desktop
+  let backend
   let typechecker
   let closing = false
   let resourcesClosed = false
@@ -186,6 +262,7 @@ if (process.versions.electron && process.type === 'browser') {
     }
     if (resourcesClosed) return
     resourcesClosed = true
+    if (backend) await require('./mac-worktree.cjs').stopWorktreeBackend(backend)
     await serverStart?.catch(() => {})
     await Promise.allSettled([server?.close(), watcher?.close()])
   }
@@ -194,7 +271,15 @@ if (process.versions.electron && process.type === 'browser') {
   process.on('SIGTERM', () => void close())
 
   async function main() {
-    if (!process.argv.includes('--connect-existing-backend')) {
+    await ensureDevelopmentRdp(root)
+    const repo = path.dirname(root)
+    const sharedPython =
+      process.platform === 'darwin' && !process.argv.includes('--connect-existing-backend')
+        ? require('./mac-worktree.cjs').worktreePython(repo, process.env)
+        : undefined
+    if (sharedPython) {
+      process.argv.push('--connect-existing-backend')
+    } else if (!process.argv.includes('--connect-existing-backend')) {
       try {
         await ensureDevelopmentRuntime(root, process.env, process.platform, runtimeDownload.signal)
       } catch (error) {
@@ -239,7 +324,7 @@ if (process.versions.electron && process.type === 'browser') {
           },
         },
       ],
-      external: id => !id.startsWith('.') && !path.isAbsolute(id),
+      external: id => id.endsWith('.node') || (!id.startsWith('.') && !path.isAbsolute(id)),
       platform: 'node',
       treeshake: false,
       preserveEntrySignatures: 'strict',
@@ -306,6 +391,26 @@ if (process.versions.electron && process.type === 'browser') {
           child.send('auto-mas-dev-relaunch-accepted')
         }
       })
+    }
+    if (sharedPython) {
+      const worktree = require('./mac-worktree.cjs')
+      const port = worktree.validateWorktreePort(Number(process.env.AUTO_MAS_HTTP_PORT || 36164))
+      const probe = require('node:net').createServer()
+      await new Promise((resolve, reject) => {
+        probe.once('error', reject)
+        probe.listen(port, '127.0.0.1', () => probe.close(resolve))
+      })
+      if (closing) return
+      backend = worktree.startWorktreeBackend(repo, sharedPython, port)
+      backend.once('error', error => {
+        console.error(error)
+        void close(1)
+      })
+      backend.once('exit', () => {
+        if (!closing) void close(1)
+      })
+      await worktree.waitWorktreeBackend(backend, port, runtimeDownload.signal)
+      if (closing) return
     }
     launchDesktop()
     serverStart = import('vite')

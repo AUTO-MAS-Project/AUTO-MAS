@@ -43,12 +43,13 @@ from app.config import (
 )
 from app.config.shortcuts import ui_visibility
 from app.plugin.base.plugin import BasePlugin
+from app.plugin.runtime.version_plugins import config_signal_adapter_minimum
 from app.plugin.types import (
-    RESTRICTED_PLUGIN_NAMES,
     LifecycleContext,
     PluginCodeDrift,
     PluginState,
     plugin_locale,
+    restricted_plugin_names,
 )
 
 
@@ -131,6 +132,11 @@ class PluginRecord(ConfigEntry):
         lifecycle_context: Annotated[str, ui(visibility=UiVisibility.DISABLE)] = Field(
             default=LifecycleContext.IDLE,
             description="生命周期语境（LifecycleContext；Manager 写入，非 Trigger）",
+        )
+        pending_context: Annotated[dict[str, str], ui(visibility=UiVisibility.HIDE)] = (
+            Field(
+                default_factory=dict, description="仅同一批次验证启动可消费的重载语境"
+            )
         )
         enabled: Annotated[bool, ui(visibility=UiVisibility.DISABLE)] = Field(
             default=False, description="是否启用（意图；Manager 回写）"
@@ -280,8 +286,10 @@ class PluginRecord(ConfigEntry):
 
     @ui_visibility("info.uninstall")
     def _vis_uninstall(self) -> UiVisibility:
-        """已加载项可卸载；核心 / 本地 / ××中不可。"""
+        """受保护、核心、本地和过渡态的插件不可卸载。"""
         info = self.effective.info
+        if info.plugin_name in restricted_plugin_names():
+            return UiVisibility.DISABLE
         if info.is_core or info.is_local or self._lifecycle_busy():
             return UiVisibility.DISABLE
         if info.state in {
@@ -516,7 +524,11 @@ class PluginMeta(ConfigEntry):
         if installed is None:
             return False
         try:
-            return Version(self.effective.info.version) > installed
+            info = self.effective.info
+            minimum = config_signal_adapter_minimum(info.plugin_name)
+            return Version(info.version) > installed or (
+                minimum is not None and installed < minimum
+            )
         except InvalidVersion:
             return False
 
@@ -544,7 +556,7 @@ class PluginMeta(ConfigEntry):
         if self._vis_install() != UiVisibility.SHOW:
             raise PluginPrecheckError("当前插件不可安装或升级，请刷新市场后重试")
         # 受控插件与市场可见性同源，绕过市场的直接安装请求同样被拒。
-        if self.effective.info.plugin_name in RESTRICTED_PLUGIN_NAMES:
+        if self.effective.info.plugin_name in restricted_plugin_names():
             if not is_unlocked():
                 raise PluginPrecheckError("该插件需要先在神秘入口解锁后才能安装")
         await Plugin.install(self)

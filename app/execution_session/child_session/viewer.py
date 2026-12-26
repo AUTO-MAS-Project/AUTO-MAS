@@ -9,6 +9,12 @@ import time
 from collections.abc import Callable
 from ctypes import wintypes as W
 from pathlib import Path
+from typing import Any
+
+import win32api
+import win32con
+import win32event
+import win32process
 
 from ..types import AuthMode
 from .credentials import Credential
@@ -96,7 +102,28 @@ class RdpEvents:
         return False
 
 
+def _preview_owner(window: int):
+    # Only wait on the process that owns the verified preview HWND; never open
+    # it with termination rights or resolve the same PID again on each tick.
+    _, pid = win32process.GetWindowThreadProcessId(window)
+    handle = win32api.OpenProcess(win32con.SYNCHRONIZE, False, pid)
+    try:
+        if win32process.GetWindowThreadProcessId(window)[1] != pid:
+            raise RuntimeError("preview_owner_changed")
+    except BaseException:
+        handle.Close()
+        raise
+    return handle
+
+
+class PreviewReparentUnconfirmed(RuntimeError):
+    """The native child has not been proven to be back on its committed owner."""
+
+
 class RdpViewer:
+    # Retain both original process witnesses after a partial native reparent.
+    _unconfirmed_owner: tuple[int, Any] | None = None
+
     def __init__(
         self,
         *,
@@ -115,6 +142,9 @@ class RdpViewer:
         self.port = port
         self.size = size
         self.owner = owner
+        self.owner_process = _preview_owner(owner) if owner else None
+        self.thread_timer = 0
+        self.attachment_id: str | None = None
         self.bounds = bounds
         self.report = report
         self.tick = tick
@@ -159,8 +189,8 @@ class RdpViewer:
         self.visible = bind(user32, "IsWindowVisible", W.BOOL, W.HWND)
         self.embedded = owner is not None
 
-    def _embed(self, embedded: bool) -> None:
-        if self.embedded == embedded:
+    def _embed(self, embedded: bool, *, force: bool = False) -> None:
+        if not force and self.embedded == embedded:
             return
         set_parent = bind(user32, "SetParent", W.HWND, W.HWND, W.HWND)
         set_style = bind(user32, "SetWindowLongW", W.LONG, W.HWND, C.c_int, W.LONG)
@@ -190,6 +220,14 @@ class RdpViewer:
         else:
             change_parent(None)
             change_style(WS_POPUP)
+        if force:
+            expected = self.owner if embedded else None
+            if (
+                not bind(user32, "IsWindow", W.BOOL, W.HWND)(self.preview)
+                or (bind(user32, "GetParent", W.HWND, W.HWND)(self.preview) or None)
+                != expected
+            ):
+                raise PreviewReparentUnconfirmed("session_unverified")
         self.embedded = embedded
 
     def open(self, credential: Credential | None) -> None:
@@ -270,7 +308,9 @@ class RdpViewer:
         timer = bind(
             user32, "SetTimer", C.c_size_t, W.HWND, C.c_size_t, W.UINT, C.c_void_p
         )
-        checked(timer(self.preview, 1, 100, None), "SetTimer")
+        # A window timer disappears with Electron’s embedded HWND. The thread
+        # timer keeps EOF/owner checks alive even after the window tree is gone.
+        self.thread_timer = checked(timer(None, 0, 100, None), "SetTimer")
 
     def set_input_enabled(self, enabled: bool) -> None:
         previous = self.input_enabled
@@ -285,25 +325,75 @@ class RdpViewer:
                 raise RuntimeError("无法切换 ActiveX 输入状态")
 
     def attach(self, owner: int, bounds: tuple[int, int, int, int]) -> None:
-        previous = self.owner, self.bounds, self.window_state
-        if self.owner is not None and self.owner != owner:
-            self.detach()
-        self.owner = owner
-        self.bounds = bounds
+        self.reconcile_attachment()
+        next_process = _preview_owner(owner)
+        previous = self.owner, self.bounds, self.window_state, self.owner_process
         try:
+            if self.owner is not None and self.owner != owner:
+                self.detach()
+            self.owner = owner
+            self.bounds = bounds
             if self.window_state == "visible":
                 self.position(bounds)
             else:
                 self.set_window_state("visible")
         except BaseException:
-            self.owner, self.bounds, state = previous
-            if self.window_state != state:
-                self.set_window_state(state)
+            self.owner, self.bounds, self.window_state, self.owner_process = previous
+            self._unconfirmed_owner = (owner, next_process)
+            self.reconcile_attachment()
             raise
+        self.owner_process = next_process
+
+    @staticmethod
+    def _owner_gone(owner, process) -> bool:
+        return process is not None and (
+            win32event.WaitForSingleObject(process, 0) == win32event.WAIT_OBJECT_0
+            or not bind(user32, "IsWindow", W.BOOL, W.HWND)(owner)
+        )
+
+    def reconcile_attachment(self) -> None:
+        pending = self._unconfirmed_owner
+        if pending is None:
+            return
+        try:
+            # SetParent(B) may have succeeded before positioning B failed.
+            # Reapply and verify the real HWND parent irrespective of the cached bit.
+            old_gone = self._owner_gone(self.owner, self.owner_process)
+            visible = (
+                not old_gone
+                and self.owner is not None
+                and self.window_state == "visible"
+            )
+            self._embed(visible, force=True)
+            if visible:
+                self.position(self.bounds)
+                self.show(self.preview, SW_SHOW_NOACTIVATE)
+            else:
+                self._park()
+        except (OSError, RuntimeError) as error:
+            raise PreviewReparentUnconfirmed("session_unverified") from error
+        if old_gone:
+            self.owner = self.owner_process = self.attachment_id = None
+            self.window_state = "hidden"
+        self._unconfirmed_owner = None
+        pending[1].Close()
+
+    def owner_exited(self) -> bool:
+        if pending := self._unconfirmed_owner:
+            # The transport may itself have been destroyed with its parent.
+            if not bind(user32, "IsWindow", W.BOOL, W.HWND)(self.preview):
+                return True
+            # One owner's death is not proof that the uncertain native carrier died.
+            return (
+                self.owner_process is None
+                or self._owner_gone(self.owner, self.owner_process)
+            ) and self._owner_gone(*pending)
+        return self._owner_gone(self.owner, self.owner_process)
 
     def detach(self) -> None:
         self.set_window_state("hidden")
         self.owner = None
+        self.owner_process = None
 
     def position(self, bounds: tuple[int, int, int, int]) -> None:
         self.bounds = bounds
@@ -783,6 +873,12 @@ class RdpViewer:
                 except COMError:
                     # ActiveX 可拒绝此条快捷键，继续按普通消息分发。
                     pass
+            if (
+                not message.hWnd
+                and message.message == WM_TIMER
+                and message.wParam == self.thread_timer
+            ):
+                self._tick_due = True
             translate(C.byref(message))
             dispatch(C.byref(message))
             if self._tick_due and not self.closing:
@@ -842,8 +938,15 @@ class RdpViewer:
         self.closing = True
         self._tick_due = False
         self.report("viewer_step", step="close_start")
-        if self.preview:
-            bind(user32, "KillTimer", W.BOOL, W.HWND, C.c_size_t)(self.preview, 1)
+        if self.thread_timer:
+            bind(user32, "KillTimer", W.BOOL, W.HWND, C.c_size_t)(
+                None, self.thread_timer
+            )
+            self.thread_timer = 0
+        if self._unconfirmed_owner is not None:
+            self._unconfirmed_owner[1].Close()
+            self._unconfirmed_owner = None
+        self.owner_process = None
         try:
             if self.rdp is not None:
                 try:

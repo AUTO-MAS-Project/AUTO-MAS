@@ -1,5 +1,17 @@
+import sys
+from contextlib import AbstractContextManager, nullcontext
+
 from app.utils import UnsupportedPlatformError
 from app.utils.contracts.power import PowerSignal
+
+
+def task_idle_hold() -> AbstractContextManager[None]:
+    """自动托管只防止系统空闲睡眠，不保持显示器点亮。"""
+    if sys.platform == "darwin":
+        from app.utils.macos.power import prevent_idle_sleep
+
+        return prevent_idle_sleep()
+    return nullcontext()
 
 
 class CommonDisplayHold:

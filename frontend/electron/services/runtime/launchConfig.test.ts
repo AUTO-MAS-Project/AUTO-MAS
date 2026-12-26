@@ -39,13 +39,14 @@ let appRoot: string
 
 beforeEach(() => {
   warn.mockClear()
+  vi.stubEnv('AUTO_MAS_BACKEND_REPO', undefined)
   delete process.env[RUNTIME_MODE_ENV]
   delete process.env[RUNTIME_EXE_ENV]
   appRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'auto-mas-launch-config-'))
 })
 
 afterEach(() => {
-  delete process.env.AUTO_MAS_BACKEND_REPO
+  vi.unstubAllEnvs()
   delete process.env.AUTO_MAS_BACKEND_RUNTIME_ROOT
   delete process.env.VITE_DEV_SERVER_URL
   Object.defineProperty(app, 'isPackaged', { value: false, configurable: true })
@@ -65,6 +66,7 @@ describe('安装版使用开发后端', () => {
       configurable: true,
     })
     process.env.AUTO_MAS_BACKEND_REPO = source
+    process.env[RUNTIME_EXE_ENV] = process.execPath
     process.env[RUNTIME_MODE_ENV] = 'managed'
     process.env.VITE_DEV_SERVER_URL = 'http://127.0.0.1:5173'
     const config = resolveRuntimeLaunchConfig(installed)
@@ -74,6 +76,7 @@ describe('安装版使用开发后端', () => {
       dataRoot: source,
       appRoot: installed,
       reuseManagedEnvironment: true,
+      runtimePath: process.execPath,
     })
     expect(getAppRoot()).toBe(source)
     expect(getApplicationEnvironment()).toBe('development')
@@ -101,8 +104,10 @@ describe('源码启动判定', () => {
     Object.defineProperty(app, 'isPackaged', { value: true, configurable: true })
     Object.defineProperty(process, 'defaultApp', { value: true, configurable: true })
     process.env.VITE_DEV_SERVER_URL = 'http://127.0.0.1:5173'
+    process.env[RUNTIME_EXE_ENV] = process.execPath
 
     expect(getApplicationEnvironment()).toBe('development')
+    expect(resolveRuntimeExecutable()).toBe(process.execPath)
     expect(getDevelopmentServerUrl()).toBe('http://127.0.0.1:5173')
     // 源码启动的安装目录是开发工作区，任一情况下都不能用于正式安装。
     expect(resolveDesktopUpdateTarget()).toBe('disabled')
@@ -156,8 +161,17 @@ describe('resolveRuntimeExecutable', () => {
       }
     })
 
+    it('安装版缺少随包 Runtime 时不借用开发构建，本地验证包仍可指定路径', () => {
+      process.env[RUNTIME_EXE_ENV] = process.execPath
+      expect(resolveRuntimeLaunchConfig(appRoot).runtimePath).toBeNull()
+
+      fs.writeFileSync(path.join(appRoot, 'resources', 'auto-mas-backend-dev'), '')
+      expect(resolveRuntimeLaunchConfig(appRoot).runtimePath).toBe(process.execPath)
+    })
+
     // 恢复真实备份后，后端启动使用的配置也必须能重新定位它。
     it('exe 缺失但上次更新 Runtime 留下的备份还在时，先把备份改回来再用', () => {
+      process.env[RUNTIME_EXE_ENV] = process.execPath
       const bundled = path.join(appRoot, 'resources', RUNTIME_EXECUTABLE_NAME)
       fs.writeFileSync(`${bundled}${RUNTIME_BACKUP_SUFFIX}`, 'previous', 'utf8')
       expect(fs.existsSync(bundled)).toBe(false)

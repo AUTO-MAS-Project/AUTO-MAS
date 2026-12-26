@@ -9,7 +9,6 @@ from uuid import UUID
 
 from app.models.notification import DeferredContent, NotifyPayload
 from app.models.notification.channel import DispatchResult, NotifyTarget
-from app.models.notification.community import CommunityNotificationResult
 
 
 class ReportScreenshot(TypedDict):
@@ -82,7 +81,6 @@ class TaskResultReport:
 
 @dataclass
 class TaskNotificationState:
-    results: tuple[CommunityNotificationResult, ...] = field(default=(), repr=False)
     summary_consumed: bool = False
     delivered: set[str] = field(default_factory=set)
     log_flow_reports: set[UUID] = field(default_factory=set, repr=False)
@@ -91,7 +89,6 @@ class TaskNotificationState:
 @dataclass(frozen=True)
 class TaskReportPolicy:
     result_time: Literal["不推送", "任何时刻", "仅失败时"]
-    community_enabled: bool
     wait_seconds: float
 
 
@@ -103,14 +100,6 @@ class TaskReportSummary:
 
 class ReportRenderer(Protocol):
     """编排只消费内容端口，模板、字体和图片由实现管理。"""
-
-    def community_summary(
-        self, results: tuple[CommunityNotificationResult, ...]
-    ) -> TaskReportSummary: ...
-
-    def community_payload(
-        self, results: tuple[CommunityNotificationResult, ...]
-    ) -> NotifyPayload: ...
 
     def append_summary(
         self, payload: NotifyPayload, summary: TaskReportSummary

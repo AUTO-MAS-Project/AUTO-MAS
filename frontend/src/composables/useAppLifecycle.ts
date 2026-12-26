@@ -4,6 +4,7 @@
 // 连接层（services/websocket）只负责连接与分发，后端进程管理与退出决策集中在这里。
 
 import { translate as t } from '@/i18n'
+import { pluginBatchHandoff } from '@/services/pluginHandoff'
 import { ref, type Ref } from 'vue'
 import { Modal, notification } from 'ant-design-vue'
 import { Service } from '@/api'
@@ -133,7 +134,7 @@ const delay = (ms: number): Promise<void> => new Promise(resolve => window.setTi
 const isClosing = (): boolean => backendClosing
 
 // 计划内的后端重启窗口期：断开是预期的，既不提示也不自行恢复
-const isIntentionalRestart = (): boolean => intentionalRestartActive
+const isIntentionalRestart = (): boolean => intentionalRestartActive || !!pluginBatchHandoff.value
 
 // ==================== 常驻订阅 ====================
 
@@ -303,10 +304,16 @@ const queryBackendRunning = async (): Promise<boolean | null> => {
  * 只请求 Electron 核验本次退出再经 Runtime 停止。renderer 不直接请求 /close，
  * 也不用连接断开作为成功信号。
  */
-const stopBackendViaRuntime = async (): Promise<void> => {
+const stopBackendViaRuntime = async (): Promise<boolean> => {
   const result = await window.electronAPI?.appStopBackendForQuit?.()
+  if (result?.stoppedWaiting) {
+    if (result.stoppedWaiting === 'timeout')
+      notification.warning({ message: t('bootstrap.comp.backupWaitTimeout') })
+    return false
+  }
   if (!result?.success) throw new Error(result?.error ?? '受控退出 IPC 不可用')
   logger.info('Runtime 已确认后端关闭')
+  return true
 }
 
 const restoreFailedClose = async (sequence: number, error?: unknown): Promise<void> => {
@@ -384,13 +391,13 @@ const beginCloseFlow = (): void => {
   dismissDisconnectIncident()
 }
 
-const runCloseFlow = async (): Promise<void> => {
+const runCloseFlow = async (sequence: number): Promise<void> => {
   beginCloseFlow()
   if (!managesBackendProcess()) {
     await finishRendererExit('前端退出，保留外部后端')
     return
   }
-  await stopBackendViaRuntime()
+  if (!(await stopBackendViaRuntime())) return restoreFailedClose(sequence)
   await finishRendererExit('应用关闭')
 }
 
@@ -430,7 +437,7 @@ export function closeApp(): Promise<void> {
       await restoreFailedClose(sequence)
       return
     }
-    await runCloseFlow()
+    await runCloseFlow(sequence)
   })().catch(error => restoreFailedClose(sequence, error))
   return closePromise
 }
@@ -821,6 +828,34 @@ export function initializeAppLifecycle(): void {
       void handleReconnectCycleFailed()
     }),
   ]
+
+  const observePluginBatch = (state: { phase: string; operationId?: string }) => {
+    if (!state.operationId) return
+    if (state.phase === 'handoff' || state.phase === 'repair') {
+      pluginBatchHandoff.value = state.operationId
+      return
+    }
+    if (pluginBatchHandoff.value !== state.operationId) return
+    pluginBatchHandoff.value = undefined
+    if (!isClosing() && connectionState().value !== 'open') void reconnectNow('插件变更交接结束')
+  }
+  let receivedPluginBatchEvent = false
+  const disposePluginBatch = window.electronAPI?.onPluginBatch?.(state => {
+    receivedPluginBatchEvent = true
+    observePluginBatch(state)
+  })
+  if (disposePluginBatch) {
+    void window.electronAPI
+      ?.pluginBatchStatus?.()
+      .then(result => {
+        if (!receivedPluginBatchEvent) observePluginBatch(result.snapshot)
+      })
+      .catch(() => {})
+    lifecycleDisposers.push(() => {
+      disposePluginBatch()
+      pluginBatchHandoff.value = undefined
+    })
+  }
 
   const disposeSystemResume = window.electronAPI?.onSystemResume?.(() => {
     void handleSystemResume()

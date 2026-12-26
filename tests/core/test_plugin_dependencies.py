@@ -4,6 +4,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 from zipfile import ZipFile
 
+import httpx
 import pytest
 from packaging.requirements import Requirement
 
@@ -52,10 +53,22 @@ source={registry="https://pypi.org/simple"}
 @pytest.mark.asyncio
 async def test_joint_solver_uses_one_environment_for_all_plugins(monkeypatch):
     """验证依赖预检在同一次解析中联合考虑全部插件与目标 core，防止逐包检查漏掉交叉冲突。"""
+    from app.core import Config
+
     invocations = []
+    proxy_url = "http://127.0.0.1:12450"
+    monkeypatch.setattr(
+        type(Config), "proxy", property(lambda _: httpx.Proxy(proxy_url))
+    )
 
     async def execute(*args, **kwargs):
         """核对临时 core 元数据和两个插件共同进入解析命令，再返回共享依赖冲突结果。"""
+        nonlocal proxy_url
+        env = kwargs["env"]
+        assert env["https_proxy"] == proxy_url
+        assert "127.0.0.1" in env["no_proxy"].split(",")
+        # 第二个镜像在下一次调用读取当前设置，不复用旧地址。
+        proxy_url = "http://127.0.0.1:12451"
         invocations.append(args)
         links = precheck.Path(args[args.index("--find-links") + 1])
         wheel = next(links.glob("*.whl"))

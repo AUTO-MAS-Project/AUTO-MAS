@@ -5,7 +5,8 @@ from __future__ import annotations
 import asyncio
 import os
 from collections import deque
-from collections.abc import Iterable
+from collections.abc import Awaitable, Callable, Iterable
+from contextvars import Context
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, cast, overload
@@ -35,6 +36,7 @@ if TYPE_CHECKING:
 logger = get_logger("游戏管理")
 
 
+type _ReleaseRetry = Callable[[], Awaitable[None]]
 type _ResourceKey = tuple[str, UUID | None, UUID | None]
 
 
@@ -56,6 +58,62 @@ class _GameManager:
         self._gate_tokens: dict[UUID, _ResourceRequest] = {}
         self._resource_owners: dict[_ResourceKey, _ResourceRequest] = {}
         self._resource_waiters: dict[_ResourceKey, deque[_ResourceRequest]] = {}
+
+        self._pending_releases: dict[_ResourceRequest, _ReleaseRetry] = {}
+        self._release_retries: dict[_ReleaseRetry, asyncio.Task[None]] = {}
+
+    def mark_pending_release(self, ticket: LockTicket, retry: _ReleaseRetry) -> None:
+        """只标记该远端票实际占用的设备和串行闸门；已有排队者也能触发复查。"""
+        entry = self._subs.get(ticket)
+        if entry is None:
+            return
+        resources = [
+            sub.resource
+            for sub in entry._control._subs.values()
+            if sub.ticket == ticket
+        ]
+        if gate := self._gate_tokens.get(ticket.token):
+            resources.append(gate)
+        for owner in resources:
+            if self._resource_owners.get(owner.resource) is owner:
+                self._pending_releases[owner] = retry
+                if self._resource_waiters.get(owner.resource):
+                    self._retry_release(retry)
+
+    def _retry_release(self, retry: _ReleaseRetry) -> asyncio.Task[None]:
+        """同一执行器的多张设备票共享一次复查，不继承申请方的配置事务。"""
+        if task := self._release_retries.get(retry):
+            return task
+
+        async def check() -> None:
+            try:
+                # 即使用立即执行的任务工厂，也要先完成整批票据移交和复查登记。
+                await asyncio.sleep(0)
+                await retry()
+            except Exception:
+                logger.exception("复查上次执行器退出状态失败")
+            finally:
+                self._release_retries.pop(retry, None)
+                # 已归还的资源由正常 FIFO 交接；只唤醒还被原票阻塞的等待者。
+                for owner, callback in tuple(self._pending_releases.items()):
+                    if (
+                        callback != retry
+                        or self._resource_owners.get(owner.resource) is not owner
+                    ):
+                        continue
+                    kind = "串行游戏资源" if owner.resource[0] == "serial" else "设备"
+                    for pending in self._resource_waiters.pop(owner.resource, ()):
+                        if not pending.ready.done():
+                            pending.ready.set_exception(
+                                DeviceSubscribeError(
+                                    f"上一次执行器退出未确认，{kind}仍锁定，请稍后重试",
+                                    reason="unconfirmed_worker",
+                                )
+                            )
+
+        task = asyncio.create_task(check(), context=Context())
+        self._release_retries[retry] = task
+        return task
 
     def _wait_path(
         self, start: UUID, target: UUID
@@ -127,8 +185,16 @@ class _GameManager:
                 )
         self._resource_waiters.setdefault(resource, deque()).append(request)
         try:
+            if retry := self._pending_releases.get(owner):
+                await asyncio.wait(
+                    (request.ready, asyncio.shield(self._retry_release(retry))),
+                    return_when=asyncio.FIRST_COMPLETED,
+                )
             await request.ready
         except BaseException:
+            # 取消等待与复查失败可能在同一轮事件循环内发生。
+            if request.ready.done() and not request.ready.cancelled():
+                request.ready.exception()
             self._release_resource(request)
             raise
         return request
@@ -143,6 +209,7 @@ class _GameManager:
                 if not waiting:
                     del self._resource_waiters[resource]
             return
+        self._pending_releases.pop(request, None)
         del self._resource_owners[resource]
         if waiting is None:
             return
@@ -182,16 +249,10 @@ class _GameManager:
 
     @staticmethod
     def game_type_key(entry: GameEntry) -> str | None:
-        """从拥有该配置类型的插件登记读取唯一类型键，不重复维护控制器品牌。"""
-        from app.core import Config, Plugin
+        """主机按插件登记查询，分身只读本轮授权的游戏类型键。"""
+        from app.core import Plugin
 
-        for owner, declaration in Plugin.game_types.items():
-            if type(entry) is not declaration.game_class:
-                continue
-            record = Config.plugin_registry.get(owner)
-            if record is not None and record._plugin_cls is not None:
-                return cast(type[GameAdapterPlugin], record._plugin_cls).game_type_key
-        return None
+        return Plugin.game_type_key(entry)
 
     @staticmethod
     def existing_installation(

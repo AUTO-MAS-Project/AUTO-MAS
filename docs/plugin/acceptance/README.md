@@ -7,8 +7,8 @@
 | 阶段 | 时机 | 验收内容 | 入口 |
 | --- | --- | --- | --- |
 | A 合入前 | 宿主 PR / 合并后 | 用测试构建的 wheel 验证契约、安装、升级和失败回滚；不要求新 SDK 的真实配套包已上架 | `scripts/prepare_test_plugins.py` + `pytest tests/plugin_acceptance`；`plugin-acceptance.yml`（`wheel_source=artifact`） |
-| B 开发修订 | SDK 契约变更合入 `dev` 且 CI 写入最终 `.devN` 后 | 从实际发行源下载配套预发布 wheel，核对精确 SDK 依赖、T04 证据摘要并实测从已装版本升级；缺包或缺证据记「待验收」 | `scripts/plugin_release_acceptance.py`；`plugin-acceptance.yml`（`stage=candidate, wheel_source=release`） |
-| C 准备发版 | 发版前 | 用实际发行宿主和精确配套的真实 wheel 启动应用，复验预置插件、迁移所需插件、旧档升级，以及面板保存回读、任务排序、账号引用、宿主消息 | 发行宿主人工实测并写入支持表 C1；`plugin-acceptance.yml`（`stage=release, wheel_source=release`）只作 C2 源码宿主前置回归 |
+| B 开发修订 | SDK 契约变更合入 `dev` 且 CI 写入最终 `.devN` 后 | 从实际发行源下载配套预发布 wheel，核对 SDK 兼容范围、T04 证据摘要并实测从已装版本升级；缺包或缺证据记「待验收」 | `scripts/plugin_release_acceptance.py`；`plugin-acceptance.yml`（`stage=candidate, wheel_source=release`） |
+| C 准备发版 | 发版前 | 用实际发行宿主和兼容目标 SDK 的真实 wheel 启动应用，复验预置插件、迁移所需插件、旧档升级，以及面板保存回读、任务排序、账号引用、宿主消息 | 发行宿主人工实测并写入支持表 C1；`plugin-acceptance.yml`（`stage=release, wheel_source=release`）只作 C2 源码宿主前置回归 |
 
 开发修订的通过记录只适用于对应开发版本，不能当作发行 SDK 验收；C2 通过也不等于 C1 完成。
 
@@ -24,7 +24,7 @@ uv run --no-sync python scripts/plugin_release_acceptance.py `
   --markdown acceptance-support.md `
   --expected-digests acceptance-evidence
 # 只验收子集或第三方样本（可重复或逗号分隔；未在清单中的名称按第三方插件处理，
-# 须声明 auto-mas-plugin 与唯一 auto-mas-id 并精确依赖目标 SDK）
+# 须声明 auto-mas-plugin 与唯一 auto-mas-id 并声明兼容目标 SDK 的依赖）
 uv run --no-sync python scripts/plugin_release_acceptance.py --package auto-mas-maa-adapter,third-party-plugin
 ```
 
@@ -47,15 +47,15 @@ uv run --no-sync python -m pytest tests/plugin_acceptance -q
 
 | 状态 | 含义 | 退出码 |
 | --- | --- | --- |
-| `passed`（通过） | 从发行源下载、身份/精确 SDK/证据摘要一致、升级实测通过、整批依赖可解 | 0 |
-| `pending`（待验收） | 未发布、无当前平台 wheel、无可精确匹配目标 SDK 的 wheel、历史扫描超过上限、缺证据或证据仅含其他平台、证据非严格档或当前阶段未 PASS、升级基线不可用、子集依赖无解（`subset_dependency_unresolved`）等 | 非严格 0；严格非零 |
+| `passed`（通过） | 从发行源下载、身份及证据摘要一致、SDK 满足声明、升级实测通过、整批依赖可解 | 0 |
+| `pending`（待验收） | 未发布、无当前平台 wheel、无兼容目标 SDK 的 wheel、历史扫描超过上限、缺证据或证据仅含其他平台、证据非严格档或当前阶段未 PASS、升级基线不可用、子集依赖无解（`subset_dependency_unresolved`）等 | 非严格 0；严格非零 |
 | `failed`（失败） | 身份或元数据无效、SDK 不符、证据冲突或摘要不一致、升级替换失败或版本未升高、整批依赖无解 | 非零 |
 | 输入错误 | 参数、宿主、清单、证据输入无效（如宿主/SDK/平台与证据不符、报告含 FAIL 或 `tool_error`/`blocked`） | 2 |
 | 依赖求解工具错误 | uv 不可用、索引或缓存异常等非明确无解故障；已就绪的单包行降为 `pending / dependencies_not_run` 并保留子结果 | 非零 |
 
 证据只接受 T04 `plugin-compliance.json` 的 `provenance[]`（实际受检制品），不把 `skipped_wheels[]` 或验收自身输出当作通过证据；同一平台优先级出现摘要冲突记 `evidence_conflict`。有效证据须同时满足：当前平台、`host_commit` 与宿主一致、`host_core_version` 等于实际 SDK、`blocked=false`、`tool_error=false`、`enforcement_mode=enforce-strict`、`stage_status.static/install` 为 `PASS`、`runtime` 不为 `FAIL/tool_error`，且 `artifact_coverage[path]` 非空并至少一项 `PASS`：`RUNTIME_RULES` 允许 `PASS/NOT_RUN/NOT_VERIFIED/NOT_APPLICABLE/SKIPPED_DEFERRED_PHASE`（社区候选跳过动态检查、纯原生共享库），其余静态规则允许 `PASS/NOT_APPLICABLE/NOT_RUN/SKIPPED_DEFERRED_PHASE`，出现 `FAIL/tool_error/NOT_VERIFIED` 记覆盖不全。`--expected-digests` 传目录时按报告归类而不中断整批：其它平台跳过，旧宿主/旧 SDK 报告记对应包 `evidence_stale`，当前平台失败报告记 `evidence_check_failed`，`shadow`/非严格档记 `evidence_not_strict`，缺失阶段记 `evidence_incomplete`，覆盖不全记 `evidence_coverage_incomplete`，损坏或非 T04 文件记入 `skippedReports`；显式传入单个文件时上述问题直接报输入错误（退出码 2）。发行源查询失败记 `failed / query_failed`，不复用旧缓存。空配套清单或含用户名密码的 `--source` 按输入错误拒绝。
 
-有证据时只验收证据指定的文件名与摘要；没有证据时按当前平台 `sys_tags()` 优先级从新到旧选择第一个 `Requires-Dist auto-mas-core==<SDK>` 精确匹配的 wheel，先校验 SDK 依赖再校验插件身份，历史旧版不会误报 `metadata_invalid`；最多扫描 `MAX_HISTORY_SCANS`（10）个版本，超出记 `history_scan_exhausted`。
+有证据时只验收证据指定的文件名与摘要；没有证据时按当前平台 `sys_tags()` 优先级从新到旧选择第一个 `Requires-Dist` 声明兼容目标 SDK 的 wheel，先校验 SDK 依赖再校验插件身份，历史旧版不会误报 `metadata_invalid`；最多扫描 `MAX_HISTORY_SCANS`（10）个版本，超出记 `history_scan_exhausted`。
 
 升级实测从同一发行源下载基线 wheel，在临时目标目录离线铺入基线旧 wheel（`uv pip install --no-deps --offline`）再以 `--upgrade` 替换为候选并回读版本与 `Requires-Dist`；不套用新版宿主的 `constraints.txt`，也不把求解用的纯元数据合成 wheel 交给 `uv pip install`，历史基线的 SDK 区间依赖与新版宿主差异不会误杀，共享求解目录只写入目标 SDK 的 core 合成 wheel。仅当候选通过 T04 证据匹配时，才复用宿主解释器环境并仅向隔离目录安装候选新增的非宿主依赖（不含 `auto-mas-core` 与宿主 `uv.lock` 锁定依赖，按传递依赖逐层展开，模块名经参数传递，不拼进代码）做一次隔离进程导入冒烟；缺证据的候选与第三方未审查包只做替换与元数据核对，不导入执行。依赖兼容性统一由整批求解按宿主锁定约束校验。uv 不可用/超时记 `upgrade_tool_error`（非零退出），基线下载失败记 `baseline_download_failed`；非宿主依赖无解记 `upgrade_import_failed`，直接 URL 依赖不按索引名解析而记 `upgrade_import_url_dependency`。该步骤证明 wheel 替换、依赖声明与导入成功，不覆盖旧档迁移；旧档迁移沿用 T05/T11 样本脚本。
 

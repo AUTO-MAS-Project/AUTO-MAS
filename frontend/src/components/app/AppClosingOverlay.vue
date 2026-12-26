@@ -5,8 +5,14 @@
         <div class="closing-spinner">
           <a-spin size="large" />
         </div>
-        <div class="closing-text">{{ t('bootstrap.comp.closingBackend') }}</div>
-        <div class="closing-subtitle">{{ t('bootstrap.comp.pleaseWaitAppClosing') }}</div>
+        <div class="closing-text">
+          {{ t(waiting ? 'bootstrap.comp.backupClosing' : 'bootstrap.comp.closingBackend') }}
+        </div>
+        <div class="closing-subtitle">
+          {{
+            t(waiting ? 'bootstrap.comp.cancelBackupWait' : 'bootstrap.comp.pleaseWaitAppClosing')
+          }}
+        </div>
       </div>
     </div>
   </Teleport>
@@ -14,12 +20,37 @@
 
 <script setup lang="ts">
 import { useI18n } from 'vue-i18n'
+import { ref, watch } from 'vue'
 
 const { t } = useI18n()
 
-defineProps<{
+const props = defineProps<{
   visible: boolean
 }>()
+
+const waiting = ref(false)
+watch(
+  () => props.visible,
+  (visible, _, onCleanup) => {
+    if (!visible) return
+    const unsubscribe = window.electronAPI?.onWaitingForBackup?.(active => {
+      waiting.value = active
+    })
+    const cancel = (event: KeyboardEvent) => {
+      if (waiting.value && event.key === 'Escape') {
+        event.stopPropagation()
+        void window.electronAPI?.appCancelQuit?.()
+      }
+    }
+    window.addEventListener('keydown', cancel, true)
+    onCleanup(() => {
+      waiting.value = false
+      unsubscribe?.()
+      window.removeEventListener('keydown', cancel, true)
+    })
+  },
+  { immediate: true }
+)
 </script>
 
 <style scoped>

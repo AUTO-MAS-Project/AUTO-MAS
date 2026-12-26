@@ -1,4 +1,6 @@
 import { i18n } from '@/i18n'
+import { useBackendI18nStore } from '@/stores/backendI18n'
+import { createPinia } from 'pinia'
 import { renderToString } from '@vue/server-renderer'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test'
 import { createSSRApp, defineComponent } from 'vue'
@@ -22,6 +24,8 @@ vi.mock('@/utils/analytics', () => ({
   beginAnalyticsOperation: () => ({ finish: vi.fn() }),
   beginInitializationAnalytics: () => ({ finish: vi.fn() }),
 }))
+vi.mock('@/services/websocket/subscriptions', () => ({ subscribe: vi.fn(), unsubscribe: vi.fn() }))
+vi.mock('@/services/websocket/connection', () => ({ connectionState: vi.fn() }))
 vi.mock('./finishInitializationEntry', () => ({ finishInitializationEntry: vi.fn() }))
 vi.mock('@/composables/useVersionService', () => ({ getBackendVersion: vi.fn() }))
 
@@ -30,16 +34,17 @@ let receive: (payload: Payload) => void
 let flow: ReturnType<typeof useInitializationFlow>
 const logger = { info: vi.fn(), warn: vi.fn(), error: vi.fn() }
 
-async function initialize() {
+async function initialize(pluginBatchRepair?: string) {
   const app = createSSRApp(
     defineComponent({
       setup() {
-        flow = useInitializationFlow()
+        flow = useInitializationFlow(pluginBatchRepair)
         return () => null
       },
     })
   )
   app.use(i18n)
+  app.use(createPinia())
   await renderToString(app)
   for (const callback of lifecycle.mounted) await callback()
 }
@@ -67,6 +72,18 @@ afterEach(() => {
 })
 
 describe('managed recovery routing', () => {
+  it('进入应用加载词表时不再启动后端，用户取消进入后才恢复启动步骤', async () => {
+    await initialize()
+    receive({ stage: 'backend', status: 'running', progress: 0 })
+    const resources = useBackendI18nStore()
+    expect(flow.isBackendStep.value).toBe(true)
+    await flow.handleBackendComplete()
+    resources.requested = true
+    expect(flow.isBackendStep.value).toBe(false)
+    resources.cancelEntry()
+    expect(flow.isBackendStep.value).toBe(true)
+  })
+
   it('下载完成时依赖步骤仍在处理，直到收到步骤完成事件', async () => {
     await initialize()
     const state = () => flow.launchSteps.value.find(step => step.key === 'dependency')?.state
@@ -110,6 +127,43 @@ describe('managed recovery routing', () => {
     expect(window.electronAPI.respondStartupPlan).toHaveBeenCalledWith(plan.operationId, true)
     expect(flow.startupPlan.value).toBeUndefined()
   })
+
+  it.each([true, false])(
+    '进入在线修复只展示本批报告，显式重试才启动 (autoUpdate=%s)',
+    async autoUpdate => {
+      const api = window.electronAPI
+      const id = 'same-batch'
+      const report = {
+        operationId: id,
+        stage: 'rolling_back',
+        code: 'BUSINESS_START_FAILED',
+        outcome: 'failed',
+        startupOutcome: 'startup_failed',
+        recovery: 'restored_previous',
+        retryable: true,
+        message: '旧环境已恢复但未通过启动验证',
+        conflicts: [],
+      }
+      api.pluginBatchStatus = vi.fn().mockResolvedValue({
+        available: true,
+        snapshot: { phase: 'repair', operationId: id, canEnterRepair: true, report },
+      })
+      api.loadConfig = vi.fn().mockResolvedValue({ Update: { IfAutoUpdate: autoUpdate } })
+      api.backendStart = vi.fn().mockResolvedValue({ success: true })
+      api.initialize = vi.fn()
+      await initialize(id)
+      await vi.runAllTimersAsync()
+      expect(flow.failureProps.value).toMatchObject({
+        startupBlocked: true,
+        conflictReport: report,
+      })
+      expect(flow.hasFailed.value).toBe(true)
+      expect(api.backendStart).not.toHaveBeenCalled()
+      expect(api.initialize).not.toHaveBeenCalled()
+      await flow.handleFailureAction('retry')
+      expect(api.backendStart).toHaveBeenCalledExactlyOnceWith(true, undefined)
+    }
+  )
 
   it('离线修复重试把预览选择交还主进程，失败时仍停在修复页', async () => {
     const api = window.electronAPI

@@ -1,0 +1,22 @@
+.desktop-window {
+  display: flex;
+  flex-direction: column;
+  height: 100vh;
+  padding: 12px;
+  gap: 8px;
+  box-sizing: border-box;
+}
+.desktop-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.desktop-viewport {
+  display: grid;
+  min-height: 180px;
+  flex: 1;
+  overflow: auto;
+  background: var(--app-color-bg-container, var(--ant-color-bg-container));
+}

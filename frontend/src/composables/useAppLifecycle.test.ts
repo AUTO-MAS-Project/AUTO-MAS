@@ -125,6 +125,36 @@ describe('useAppLifecycle 关闭流程', () => {
     vi.unstubAllGlobals()
   })
 
+  it('只由同号修复终态结束计划内断线，迟到快照不会掩盖之后的真实断线', async () => {
+    type BatchState = { phase: string; operationId: string }
+    const onPluginBatch = vi.fn((_observe: (state: BatchState) => void) => () => undefined)
+    let respond!: (result: { snapshot: BatchState }) => void
+    const initial = new Promise<{ snapshot: BatchState }>(resolve => {
+      respond = resolve
+    })
+    Object.assign(window.electronAPI, { onPluginBatch, pluginBatchStatus: () => initial })
+    backendStatus.mockResolvedValue({ isRunning: true })
+    await loadLifecycle()
+    const observe = onPluginBatch.mock.calls[0][0]
+    const disconnect = connectionMocks.onDisconnected.mock.calls[0][0]
+    const operationId = 'batch-this-window'
+    observe({ phase: 'repair', operationId })
+    observe({ phase: 'done', operationId: 'another-batch' })
+    disconnect({ code: 1006, reason: '' })
+    expect(backendStatus).not.toHaveBeenCalled()
+
+    connectionMocks.connectionState.mockReturnValue({ value: 'closed' })
+    observe({ phase: 'rolled_back', operationId })
+    expect(connectionMocks.reconnectNow).toHaveBeenCalledOnce()
+    expect(backendRestart).not.toHaveBeenCalled()
+    respond({ snapshot: { phase: 'repair', operationId } })
+    await initial
+
+    disconnect({ code: 1006, reason: '' })
+    await vi.waitFor(() => expect(backendStatus).toHaveBeenCalledOnce())
+    expect(backendRestart).not.toHaveBeenCalled()
+  })
+
   describe('Runtime 监督链路', () => {
     const publish = (type: string, data: WSJsonObject = {}) =>
       subscriptionHandlers.get(type)?.({ id: 'Main', type, data })
@@ -193,6 +223,20 @@ describe('useAppLifecycle 关闭流程', () => {
       expect(showClosingOverlay).not.toHaveBeenCalled()
       expect(prepareAndStop).not.toHaveBeenCalled()
     })
+
+    it.each(['cancelled', 'timeout'])(
+      '等待备份结束时 %s 保持连接，允许重新退出',
+      async stoppedWaiting => {
+        const { closeApp } = await loadLifecycle()
+        prepareAndStop.mockResolvedValueOnce({ success: false, stoppedWaiting })
+        await closeApp()
+        expect(appQuit).not.toHaveBeenCalled()
+        expect(connectionMocks.shutdown).not.toHaveBeenCalled()
+        expect(hideClosingOverlay).toHaveBeenCalled()
+        await closeApp()
+        expect(appQuit).toHaveBeenCalledOnce()
+      }
+    )
 
     it('预检失败保留主连接和订阅，恢复界面并可重试', async () => {
       const { closeApp } = await loadLifecycle()

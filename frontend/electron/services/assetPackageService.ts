@@ -230,8 +230,8 @@ function assertNoReparsePoint(base: string, target: string): void {
   }
 }
 
-export interface PackageManifest {
-  formatVersion: 1
+export interface PackageManifest<Version extends 1 | 2 = 1> {
+  formatVersion: Version
   id: string
   name: string
   description?: string
@@ -259,7 +259,8 @@ export interface PackageInstallResult<T> {
 interface AssetPackageFormat<T> {
   directoryName: 'appearances' | 'mascots'
   manifestName: 'theme.json' | 'mascot.json'
-  normalize(value: unknown): T
+  /** 记录已声明但当前版本不使用的可选资源，路径按小写匹配。 */
+  normalize(value: unknown, ignoredPaths: Set<string>): T
   referencedPaths(manifest: T): string[]
   validateAssets(manifest: T, read: (assetPath: string) => Buffer): void
 }
@@ -282,7 +283,7 @@ export function normalizePackageInfo(value: unknown, manifestName: string): Pack
 }
 
 /** 外观与桌宠共用 ZIP 校验和原子安装，清单与资源语义由各自模块负责。 */
-export class AssetPackageStore<T extends PackageManifest> {
+export class AssetPackageStore<T extends PackageManifest<1 | 2>> {
   constructor(private readonly format: AssetPackageFormat<T>) {}
 
   private get limits() {
@@ -303,7 +304,7 @@ export class AssetPackageStore<T extends PackageManifest> {
     return directory
   }
 
-  private readManifest(directory: string): T {
+  private readManifest(directory: string, ignoredPaths = new Set<string>()): T {
     const filePath = path.join(directory, this.format.manifestName)
     const stat = fs.lstatSync(filePath)
     if (!stat.isFile() || stat.isSymbolicLink()) fail(`${this.format.manifestName} 不是普通文件`)
@@ -312,7 +313,7 @@ export class AssetPackageStore<T extends PackageManifest> {
     if (Buffer.byteLength(raw, 'utf8') > ASSET_PACKAGE_LIMITS.manifestBytes)
       fail(`${this.format.manifestName} 过大`)
     try {
-      return this.format.normalize(JSON.parse(raw.replace(/^\uFEFF/, '')))
+      return this.format.normalize(JSON.parse(raw.replace(/^\uFEFF/, '')), ignoredPaths)
     } catch (error) {
       if (error instanceof AssetPackageError) throw error
       fail(
@@ -346,7 +347,8 @@ export class AssetPackageStore<T extends PackageManifest> {
   }
 
   private validateDirectory(directory: string): T {
-    const manifest = this.readManifest(directory)
+    const ignoredPaths = new Set<string>()
+    const manifest = this.readManifest(directory, ignoredPaths)
     const files = new Set<string>()
     let totalBytes = 0
     const visit = (current: string, relative = ''): void => {
@@ -359,19 +361,21 @@ export class AssetPackageStore<T extends PackageManifest> {
           visit(entryPath, entryRelative)
           continue
         }
-        if (!entry.isFile() || files.has(entryRelative.toLowerCase()))
-          fail('已安装资源包包含重复或特殊文件')
-        files.add(entryRelative.toLowerCase())
+        const key = entryRelative.toLowerCase()
+        if (!entry.isFile() || files.has(key)) fail('已安装资源包包含重复或特殊文件')
+        files.add(key)
         const stat = fs.statSync(entryPath)
         totalBytes += stat.size
         if (totalBytes > this.limits.extractedBytes)
           throw new AssetPackageError('EXTRACTION_LIMIT', '资源总大小超限')
+        if (ignoredPaths.has(key)) imageMimeAndMagic(entryRelative, readImageHeader(entryPath))
       }
     }
     visit(directory)
     if (!files.has(this.format.manifestName)) fail(`缺少 ${this.format.manifestName}`)
     const allowed = new Set([
       this.format.manifestName,
+      ...ignoredPaths,
       ...this.format.referencedPaths(manifest).map(value => value.toLowerCase()),
     ])
     for (const file of files) {
@@ -424,10 +428,12 @@ export class AssetPackageStore<T extends PackageManifest> {
         'INVALID_MANIFEST',
         `${this.format.manifestName} 必须在 ZIP 根目录`
       )
+    const ignoredPaths = new Set<string>()
     let manifest: T
     try {
       manifest = this.format.normalize(
-        JSON.parse(manifestData.toString('utf8').replace(/^\uFEFF/, ''))
+        JSON.parse(manifestData.toString('utf8').replace(/^\uFEFF/, '')),
+        ignoredPaths
       )
     } catch (error) {
       if (error instanceof AssetPackageError) throw error
@@ -456,7 +462,8 @@ export class AssetPackageStore<T extends PackageManifest> {
         if (entry.fileName.endsWith('/')) continue
         const key = name.toLowerCase()
         if (seen.has(key)) fail('ZIP 中包含重复文件名')
-        if (name !== this.format.manifestName && !expected.has(key)) fail(`包含未声明文件: ${name}`)
+        if (name !== this.format.manifestName && !expected.has(key) && !ignoredPaths.has(key))
+          fail(`包含未声明文件: ${name}`)
         seen.add(key)
         if (
           name === this.format.manifestName &&
@@ -490,11 +497,10 @@ export class AssetPackageStore<T extends PackageManifest> {
           if (!(await fs.promises.readFile(destination)).equals(manifestData))
             throw new AssetPackageError('PACKAGE_CHANGED', '资源包清单在读取期间发生变化')
         } else {
-          files.push({
-            path: name,
-            source: destination,
-            mime: imageMimeAndMagic(name, readImageHeader(destination)),
-          })
+          const mime = imageMimeAndMagic(name, readImageHeader(destination))
+          // 安装会复用解压目录并写回规范化清单，仅移除没有被其他字段共用的忽略项。
+          if (expected.has(key)) files.push({ path: name, source: destination, mime })
+          else await fs.promises.unlink(destination)
         }
       }
       for (const name of expected) if (!seen.has(name)) fail(`缺少资源: ${name}`)
@@ -595,7 +601,10 @@ export class AssetPackageStore<T extends PackageManifest> {
     }
   }
 
-  list(userDataPath: string, assetMode: 'all' | 'preview' = 'all'): LoadedAssetPackage<T>[] {
+  list(
+    userDataPath: string,
+    assetMode: 'all' | 'preview' | 'manifest' = 'all'
+  ): LoadedAssetPackage<T>[] {
     let root: string
     try {
       root = this.root(userDataPath)
@@ -614,7 +623,11 @@ export class AssetPackageStore<T extends PackageManifest> {
       if (!entry.isDirectory() || entry.name.startsWith('.')) continue
       try {
         const directory = this.directory(userDataPath, entry.name)
-        const item = this.loadDirectory(directory, assetMode)
+        // 摘要列表仅读取并规范化清单。完整目录、文件头和资源校验仍在 get 和安装时执行。
+        const item =
+          assetMode === 'manifest'
+            ? { manifest: this.readManifest(directory), assets: {} }
+            : this.loadDirectory(directory, assetMode)
         const manifest = item.manifest
         if (manifest.id !== entry.name) continue
         results.push(item)
@@ -629,7 +642,8 @@ export class AssetPackageStore<T extends PackageManifest> {
     try {
       const directory = this.directory(userDataPath, id)
       if (!fs.existsSync(directory)) return null
-      return this.loadDirectory(directory)
+      const item = this.loadDirectory(directory)
+      return item.manifest.id === id ? item : null
     } catch {
       return null
     }
