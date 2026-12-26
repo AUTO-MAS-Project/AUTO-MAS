@@ -61,7 +61,7 @@ class LeaseUser(UserEntry):
 
     @virtual_field("game.expect")
     def _get_game_expect(self):
-        return {"width": self.options.width}
+        return {"width": self.options.width} if self.options.width else None
 
 
 class LeaseScript(ScriptEntry):
@@ -199,9 +199,36 @@ async def test_script_runner_ignores_hidden_game_binding(monkeypatch, tmp_path):
 
 
 @pytest.mark.asyncio
+async def test_game_reservations_do_not_leak_ticket_when_expect_raises(monkeypatch):
+    from app.execution_session.games import GameReservations
+
+    class BrokenExpectScript(LeaseScript):
+        @virtual_field("game.expect")
+        def _get_game_expect(self):
+            raise RuntimeError("broken expect")
+
+    games = ConfigCollection.build([LeaseClient])
+    await games.activate()
+    install_games(monkeypatch, games, _GameManager())
+    game, device = await add_game(games)
+    entry = BrokenExpectScript.build(uid=uuid4())
+    await entry.activate()
+    entry.game.game_id = game.uid
+    entry.game.device_id = device
+    await entry.commit()
+    reservations = GameReservations()
+    with pytest.raises(RuntimeError, match="broken expect"):
+        await reservations.reserve("script", entry, subscriber=uuid4(), usage="测试")
+    assert not game.is_locked
+    assert not reservations.tickets
+    assert reservations._script_target is None
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("grouped", "bindings", "write_status", "different_device"),
     [
+        pytest.param(True, ("same", "@parent"), False, False, id="same-parent-client"),
         pytest.param(False, ("client",), False, False, id="single-no-parent-device"),
         pytest.param(True, ("client", "client"), False, False, id="serial-same-client"),
         pytest.param(
@@ -262,6 +289,9 @@ async def test_worker_dispatch_passes_leased_client_device(
     parent_frame = None
     if grouped:
         parent, parent_device = await add_game(host_games)
+        if "same" in bindings:
+            parent.info.concurrent_execution = False
+            await parent.commit()
         entry.game.game_id = parent.uid
         entry.game.device_id = parent_device
         await entry.commit()
@@ -270,8 +300,14 @@ async def test_worker_dispatch_passes_leased_client_device(
         )
     for user, binding in zip(users, bindings, strict=True):
         account = entry.users[user.info.user_id]
-        account.game.game_id = "@parent" if binding == "@parent" else client.uid
-        if binding != "@parent":
+        if binding == "@parent":
+            account.game.game_id = "@parent"
+        elif binding == "same":
+            account.game.game_id = parent.uid
+            account.game.device_id = parent_device
+            account.options.width = 0
+        else:
+            account.game.game_id = client.uid
             account.game.device_id = client_device
         if binding == "hidden":
             account.options.show_game = False
@@ -341,7 +377,7 @@ async def test_worker_dispatch_passes_leased_client_device(
             assert binding != "disabled"
             if device is not None:
                 assert child_manager.game_type_key(device.control.config) == type_key
-            if binding == "@parent":
+            if binding in ("@parent", "same"):
                 assert inherited is not None and device is inherited
             elif binding == "hidden":
                 assert device is None and not client.is_locked
@@ -373,6 +409,13 @@ async def test_worker_dispatch_passes_leased_client_device(
     try:
         async with accounts.group(users) if grouped else nullcontext({}) as snapshots:
             assert not client.is_locked and client.uid not in child_games
+            if "same" in bindings:
+                # 非标准派发也可能显式请求同一个账号设备。
+                with host_context():
+                    uid = str(users[0].uid)
+                    assert await runner._acquire_user_game(uid) == {"game": None}
+                    await runner._release_user_game(uid)
+                    assert parent.is_locked
             expander.group_entries = snapshots
             await _run_with_task_config(
                 expander, lambda: expander.dispatch_users(users)
