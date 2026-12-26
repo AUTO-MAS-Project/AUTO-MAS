@@ -52,7 +52,7 @@ Repository = "https://github.com/AUTO-MAS-Project/AUTO-MAS"
 
 [dependency-groups]
 # 首装和覆盖安装时，仅为发行查询与离线求解准备目标版本的工具。
-startup = ["httpx[socks]", "packaging", "pydantic", "pyyaml"]
+startup = ["gitdb", "httpx[socks]", "packaging", "pydantic", "pyyaml", "tomli_w"]
 # 仅开发/回归测试使用，生产安装不需要
 dev = [
     "mypy==2.4.1",
