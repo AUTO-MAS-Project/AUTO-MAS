@@ -95,6 +95,11 @@ export interface LocalRdpComponentStatus {
   error?: string
 }
 
+// 取消重新下载后，旧组件仍可能处于 ready，不能从磁盘状态推断本次结果。
+export interface LocalRdpComponentResult extends LocalRdpComponentStatus {
+  outcome: 'installed' | 'cancelled' | 'failed'
+}
+
 export type LocalRdpRecovery =
   | { state: 'manual_review'; reason: string; count?: number }
   | {

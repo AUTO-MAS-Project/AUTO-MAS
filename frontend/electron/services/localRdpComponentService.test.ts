@@ -266,6 +266,84 @@ describe('localRdpComponentService', () => {
     )
   })
 
+  it('按安装清单核验全部依赖 DLL，缺失依赖文件时不再误报 Ready 且可重新下载修复', async () => {
+    const root = makeTempDir('auto-mas-rdp-manifest-deps-')
+    const targetBase = path.join(root, 'resources')
+    const versionFile = path.join(root, 'local-rdp-version.txt')
+    fs.writeFileSync(versionFile, 'v0.1.0\n')
+
+    const files: Record<string, Buffer> = {
+      'local-rdp/auto-mas-local-rdp.exe': Buffer.from('exe'),
+      'local-rdp/ycn_rdp.dll': Buffer.from('bridge'),
+      'local-rdp/freerdp3.dll': Buffer.from('freerdp'),
+      'rdp-wrapper/rdpwrap.dll': Buffer.from('wrap'),
+      'rdp-wrapper/rdpwrap.ini': Buffer.from('[Main]\r\n'),
+      'rdp-wrapper/LICENSE.txt': Buffer.from('MIT\n'),
+      'rdp-wrapper/manifest.json': Buffer.from('{"architecture":"x64"}\n'),
+    }
+    const manifest = {
+      schemaVersion: 1,
+      version: 'v0.1.0',
+      architecture: 'x64',
+      platform: 'win32',
+      files: Object.fromEntries(Object.entries(files).map(([k, v]) => [k, sha256Hex(v)])),
+    }
+    const zipBytes = await createZipBuffer({
+      'manifest.json': `${JSON.stringify(manifest, null, 2)}\n`,
+      ...files,
+    })
+    const zipHash = sha256Hex(zipBytes)
+
+    const fetchMock = vi.fn<OnlineFetch>(async url => {
+      if (url.endsWith('/versions')) {
+        return bufferResponse(
+          200,
+          JSON.stringify({
+            code: 0,
+            data: [
+              {
+                version_no: 1,
+                file_size: zipBytes.length,
+                sha256: zipHash,
+                change_note: 'v0.1.0',
+              },
+            ],
+          })
+        )
+      }
+      return bufferResponse(200, zipBytes, { 'content-length': String(zipBytes.length) })
+    })
+
+    const service = createLocalRdpComponentService({
+      targetBaseDir: () => targetBase,
+      versionFilePaths: () => [versionFile],
+      fetch: fetchMock,
+      env: () => ({}),
+      platform: 'win32',
+      arch: 'x64',
+    })
+
+    await service.downloadComponent()
+    expect(service.getStatus()).toMatchObject({
+      status: 'ready',
+      localRdpReady: true,
+      filesReady: true,
+    })
+
+    // 删除清单声明的运行依赖 freerdp3.dll -> 不再返回 ready，允许重新下载修复。
+    fs.unlinkSync(path.join(targetBase, 'local-rdp', 'freerdp3.dll'))
+    expect(service.getStatus()).toMatchObject({
+      status: 'missing',
+      localRdpReady: false,
+      rdpWrapperReady: true,
+      filesReady: false,
+    })
+
+    const repaired = await service.downloadComponent()
+    expect(repaired).toMatchObject({ status: 'ready', localRdpReady: true, filesReady: true })
+    expect(fs.existsSync(path.join(targetBase, 'local-rdp', 'freerdp3.dll'))).toBe(true)
+  })
+
   it('开发端标记生效时拒绝远端下载并保护本地开发文件', async () => {
     const root = makeTempDir('auto-mas-rdp-dev-lock-')
     const targetBase = path.join(root, 'build-native')

@@ -342,25 +342,29 @@ export function createLocalRdpComponentService(options: LocalRdpComponentService
     const dev = detectLocalRdpDevLock(targetBaseDir, envProvider())
     const localRdpDir = path.join(targetBaseDir, 'local-rdp')
     const wrapperDir = path.join(targetBaseDir, 'rdp-wrapper')
-    const localRdpReady = REQUIRED_LOCAL_RDP_FILES.every(file =>
-      isRegularFile(path.join(localRdpDir, file))
-    )
-    const rdpWrapperReady = REQUIRED_WRAPPER_FILES.every(file =>
-      isRegularFile(path.join(wrapperDir, file))
-    )
-    let installedVersion: string | null = null
+    let manifest: BundleManifest | null = null
     const manifestPath = path.join(targetBaseDir, LOCAL_RDP_MANIFEST_FILE)
     if (isRegularFile(manifestPath)) {
       try {
         const stat = fs.statSync(manifestPath)
         if (stat.size <= LOCAL_RDP_DATA_DEFAULTS.maxManifestBytes) {
-          const parsed = parseBundleManifest(fs.readFileSync(manifestPath, 'utf8'))
-          if (parsed) installedVersion = parsed.version
+          manifest = parseBundleManifest(fs.readFileSync(manifestPath, 'utf8'))
         }
       } catch {
-        installedVersion = null
+        manifest = null
       }
     }
+    const manifestFiles = manifest ? Object.keys(manifest.files) : []
+    const localRdpManifestFiles = manifestFiles.filter(rel => rel.startsWith('local-rdp/'))
+    const wrapperManifestFiles = manifestFiles.filter(rel => rel.startsWith('rdp-wrapper/'))
+    // 除核心入口外，还按安装清单核验全部依赖文件（如 freerdp3.dll），避免缺 DLL 时仍误报就绪。
+    const localRdpReady =
+      REQUIRED_LOCAL_RDP_FILES.every(file => isRegularFile(path.join(localRdpDir, file))) &&
+      localRdpManifestFiles.every(rel => isRegularFile(path.join(targetBaseDir, ...rel.split('/'))))
+    const rdpWrapperReady =
+      REQUIRED_WRAPPER_FILES.every(file => isRegularFile(path.join(wrapperDir, file))) &&
+      wrapperManifestFiles.every(rel => isRegularFile(path.join(targetBaseDir, ...rel.split('/'))))
+    const installedVersion = manifest ? manifest.version : null
     return {
       requiredVersion,
       installedVersion,

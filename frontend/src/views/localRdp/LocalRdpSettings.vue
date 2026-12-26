@@ -39,6 +39,7 @@ const detection = ref<LocalRdpDetection>()
 const componentStatus = ref<LocalRdpComponentStatus>()
 const accounts = ref<LocalRdpAccount[] | null>(null)
 const detecting = ref(false)
+let pendingComponentRecheck = false
 const unlocking = ref(false)
 const unlockOpen = ref(false)
 const uninstalling = ref(false)
@@ -137,7 +138,9 @@ function applyState(next: LocalRdpState) {
 }
 function onComponentInstalled() {
   void refreshState(false)
-  void runAction('detect')
+  // 重新进入设置时的检测可能仍在读取旧组件，完成后再检查新文件。
+  if (detecting.value) pendingComponentRecheck = true
+  else void runAction('detect')
 }
 function errorText(error: unknown, fallback: string) {
   return localRdpErrorText(error, fallback, t)
@@ -165,6 +168,10 @@ async function runAction(kind: 'detect' | 'scan') {
     message.error(errorText(error, text(`${kind}Failed`)))
   } finally {
     busy.value = false
+    if (kind === 'detect' && pendingComponentRecheck && !disposed) {
+      pendingComponentRecheck = false
+      void runAction('detect')
+    }
   }
 }
 function openIniDialog() {

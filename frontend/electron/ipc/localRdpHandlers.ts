@@ -17,15 +17,17 @@ import {
 } from '../services/sessionPreviewClose'
 import { desktopSessionControlToken } from '../services/desktopSessionControl'
 import { startTemporaryChannelTask } from '../services/temporarySessionTasks'
-import {
-  getBackendOwnership,
-  getDevelopmentServerUrl,
-  isPackagedApplication,
-} from '../services/instanceConfig'
+import { getBackendOwnership, getDevelopmentServerUrl } from '../services/instanceConfig'
 import { getAppRoot } from '../services/environmentService'
-import { resolveRuntimeDirectories } from '../services/runtime/launchConfig'
+import {
+  resolveLocalRdpComponentRoot,
+  resolveRuntimeDirectories,
+} from '../services/runtime/launchConfig'
 import { createNetRequestFetch } from '../services/onlineAppearanceFetch'
-import { createLocalRdpComponentService } from '../services/localRdpComponentService'
+import {
+  createLocalRdpComponentService,
+  LocalRdpComponentError,
+} from '../services/localRdpComponentService'
 import type {
   PreviewPrompt,
   PreviewAnswer,
@@ -34,6 +36,7 @@ import type {
 } from '../services/localRdpPreviewProtocol'
 import type {
   LocalRdpChannel,
+  LocalRdpComponentResult,
   LocalRdpResolution,
   LocalRdpState,
 } from '../services/localRdpProtocol'
@@ -108,14 +111,7 @@ export function registerLocalRdp(
     if (components) return components
     components = createLocalRdpComponentService({
       fetch: createNetRequestFetch(net),
-      targetBaseDir: () => {
-        const appRoot = getAppRoot()
-        if (isPackagedApplication() || process.env.AUTO_MAS_ENV === 'production') {
-          return join(appRoot, 'resources')
-        }
-        const repoRoot = resolveRuntimeDirectories(appRoot).repo ?? appRoot
-        return join(repoRoot, 'frontend', 'build-native')
-      },
+      targetBaseDir: () => resolveLocalRdpComponentRoot(getAppRoot()),
       versionFilePaths: () => {
         const appRoot = getAppRoot()
         const repoRoot = resolveRuntimeDirectories(appRoot).repo ?? join(appRoot, 'repo')
@@ -610,12 +606,44 @@ export function registerLocalRdp(
     if (!supported) throw new Error('local_preview_unavailable')
     if (action === 'downloadComponent') {
       if (appQuitting || quitPending()) throw new Error('session_app_transition')
+      const notifyStatus = (status: LocalRdpComponentResult) => {
+        const currentOwner = mainWindow()
+        if (
+          currentOwner &&
+          !currentOwner.isDestroyed() &&
+          !currentOwner.webContents.isDestroyed()
+        ) {
+          currentOwner.webContents.send('local-rdp:component-status', status)
+        }
+      }
       return trackSystem(
-        getComponentService().downloadComponent(progress => {
-          if (!owner.isDestroyed() && !owner.webContents.isDestroyed()) {
-            owner.webContents.send('local-rdp:component-progress', progress)
-          }
-        })
+        getComponentService()
+          .downloadComponent(progress => {
+            const currentOwner = mainWindow()
+            if (
+              currentOwner &&
+              !currentOwner.isDestroyed() &&
+              !currentOwner.webContents.isDestroyed()
+            ) {
+              currentOwner.webContents.send('local-rdp:component-progress', progress)
+            }
+          })
+          .then(
+            status => {
+              notifyStatus({ ...status, outcome: 'installed' })
+              return status
+            },
+            error => {
+              const cancelled =
+                error instanceof LocalRdpComponentError &&
+                error.code === 'local_rdp_component_cancelled'
+              notifyStatus({
+                ...getComponentService().getStatus(),
+                outcome: cancelled ? 'cancelled' : 'failed',
+              })
+              throw error
+            }
+          )
       )
     }
     if (action === 'cancelComponentDownload') return getComponentService().cancelDownload()
