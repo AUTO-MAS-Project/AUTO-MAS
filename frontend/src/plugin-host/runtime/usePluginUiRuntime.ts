@@ -21,7 +21,7 @@ import { isBrowserDevelopment } from '@/platform/runtime/environment'
 import { OpenAPI, PanelComponentArtifact, TriggerUiState } from '@/api'
 import { sameValue } from '@/platform/plugins/usePluginSettingsDraft'
 import { openExternalUrl } from '@/platform/runtime/openExternal'
-import type { BlueprintNode } from '../composition/blueprint'
+import type { LayoutNode } from '../composition/layout'
 import { defaultHostRegistry } from '../composition/hostBlocks'
 import type { PanelRegistry } from '../composition/registry'
 import { acquirePluginStyles, loadPluginPanelComponent } from './hostRuntime'
@@ -91,7 +91,7 @@ export function usePluginUiRuntime(
   const { getLocaleMessage, t, te } = useI18n()
   const status = ref<'loading' | 'ready' | 'error'>('loading')
   const loadedComponent = shallowRef<Component | null>(null)
-  const blueprintNodes = shallowRef<BlueprintNode[] | null>(null)
+  const layoutNodes = shallowRef<LayoutNode[] | null>(null)
   const panelRegistry = shallowRef<PanelRegistry | null>(null)
   const panelContext = shallowRef<PluginPanelContext | null>(null)
   let teardown: (() => void) | undefined
@@ -102,7 +102,7 @@ export function usePluginUiRuntime(
     teardown?.()
     teardown = undefined
     loadedComponent.value = null
-    blueprintNodes.value = null
+    layoutNodes.value = null
     panelRegistry.value = null
     panelContext.value = null
   }
@@ -475,19 +475,19 @@ export function usePluginUiRuntime(
         if (!active || generation !== currentGen) return
         panelRegistry.value = registry
         panelContext.value = context
-        blueprintNodes.value = null
+        layoutNodes.value = null
         loadedComponent.value = component
         status.value = 'ready'
         opened?.finish({ outcome: 'success' })
         return
       }
-      if (!mount.blueprint?.length) {
-        throw new Error('Plugin panel manifest must declare entry or non-empty blueprint')
+      if (!mount.layout?.length) {
+        throw new Error('Plugin panel manifest must declare entry or non-empty layout')
       }
       panelRegistry.value = registry
       panelContext.value = context
       loadedComponent.value = null
-      blueprintNodes.value = mount.blueprint
+      layoutNodes.value = mount.layout
       status.value = 'ready'
       opened?.finish({ outcome: 'success' })
     }
@@ -499,5 +499,5 @@ export function usePluginUiRuntime(
   }
 
   onScopeDispose(stop)
-  return { status, loadedComponent, blueprintNodes, panelRegistry, panelContext, start, stop, fail }
+  return { status, loadedComponent, layoutNodes, panelRegistry, panelContext, start, stop, fail }
 }

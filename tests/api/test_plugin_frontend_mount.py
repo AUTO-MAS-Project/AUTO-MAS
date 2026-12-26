@@ -206,7 +206,7 @@ async def test_demo_assets_and_csp(host, demo_package):
                 "panelApi": 2,
                 "styles": ["plan.css"],
                 "components": {},
-                "blueprint": [],
+                "layout": [],
             }
         }
     }
@@ -307,14 +307,14 @@ async def test_partial_manifest_and_ownership(host, demo_package):
                 "panelApi": 2,
                 "styles": ["plan.css"],
                 "components": {},
-                "blueprint": [],
+                "layout": [],
             },
             "qt-quick": {
                 "entry": "Plan.qml",
                 "panelApi": 2,
                 "styles": [],
                 "components": {},
-                "blueprint": [],
+                "layout": [],
             },
         }
     }
@@ -456,7 +456,7 @@ async def test_stale_activation_rejects_config_and_trigger_writes(demo):
                     "panelApi": 2,
                     "styles": ["plan.css"],
                     "components": {},
-                    "blueprint": [],
+                    "layout": [],
                 }
             },
             "pluginName": record.info.plugin_name,
@@ -594,7 +594,7 @@ async def test_manifest_without_bindings_does_not_serve_assets(host, demo_packag
     ).status_code == 404
 
 
-async def test_blueprint_user_page_projects_and_authorizes_owning_user(
+async def test_layout_user_page_projects_and_authorizes_owning_user(
     host, demo_package
 ):
     record, ui_dir = demo_package
@@ -605,7 +605,7 @@ async def test_blueprint_user_page_projects_and_authorizes_owning_user(
             "panelApi": 2,
             "styles": ["plan.css"],
             "components": {"demo15:user": {"kind": "block", "entry": "plan.js"}},
-            "blueprint": [
+            "layout": [
                 {"use": "demo15:user"},
                 {"use": "game-binding"},
                 {"use": "notify"},
@@ -636,7 +636,7 @@ async def test_blueprint_user_page_projects_and_authorizes_owning_user(
     assert surface["artifacts"]["web"]["components"] == {
         "demo15:user": {"kind": "block", "entry": "plan.js"}
     }
-    assert [node["use"] for node in surface["artifacts"]["web"]["blueprint"]] == [
+    assert [node["use"] for node in surface["artifacts"]["web"]["layout"]] == [
         "demo15:user",
         "game-binding",
         "notify",
@@ -648,10 +648,10 @@ async def test_blueprint_user_page_projects_and_authorizes_owning_user(
         "X-Plugin-Ui-Activation": frontend["activationId"],
         "X-Plugin-Ui-Page": "user",
     }
-    update = {**ids, "data": {"info": {"name": "from-blueprint"}}}
+    update = {**ids, "data": {"info": {"name": "from-layout"}}}
     res = await host.post("/api/scripts/user/update", json=update, headers=headers)
     assert res.status_code == 200 and res.json()["code"] == 200
-    assert user.info.name == "from-blueprint"
+    assert user.info.name == "from-layout"
     for override, status in (
         ({"X-Plugin-Ui-Page": "plan"}, 403),
         ({"X-Plugin-Ui-Activation": "stale"}, 409),
@@ -953,7 +953,7 @@ async def test_failed_tool_mount_rolls_back_tool_entry(host, demo_package, monke
     assert (await host.get("/api/tool_config/list")).json()["data"] == []
 
 
-async def test_blueprint_and_components_manifest_validation_and_serving(
+async def test_layout_and_components_manifest_validation_and_serving(
     host, demo_package
 ):
     record, ui = demo_package
@@ -972,7 +972,7 @@ async def test_blueprint_and_components_manifest_validation_and_serving(
                     "demo15:picker": {"kind": "control", "entry": "picker.js"},
                     "demo15:card": {"kind": "block", "entry": "card.js"},
                 },
-                "blueprint": [
+                "layout": [
                     {"use": "basic-info"},
                     {
                         "use": "demo15:picker",
@@ -1001,50 +1001,50 @@ async def test_blueprint_and_components_manifest_validation_and_serving(
             "web": {
                 "panelApi": 2,
                 "components": {"Bad Name": {"kind": "control", "entry": "picker.js"}},
-                "blueprint": [{"use": "basic-info"}],
+                "layout": [{"use": "basic-info"}],
             }
         },
         "bad_comp_no_prefix": {
             "web": {
                 "panelApi": 2,
                 "components": {"notify": {"kind": "block", "entry": "card.js"}},
-                "blueprint": [{"use": "notify"}],
+                "layout": [{"use": "notify"}],
             }
         },
         "bad_comp_other_prefix": {
             "web": {
                 "panelApi": 2,
                 "components": {"other:card": {"kind": "block", "entry": "card.js"}},
-                "blueprint": [{"use": "other:card"}],
+                "layout": [{"use": "other:card"}],
             }
         },
         "bad_comp_empty_suffix": {
             "web": {
                 "panelApi": 2,
                 "components": {"demo15:": {"kind": "block", "entry": "card.js"}},
-                "blueprint": [{"use": "basic-info"}],
+                "layout": [{"use": "basic-info"}],
             }
         },
         "bad_comp_asset": {
             "web": {
                 "panelApi": 2,
                 "components": {"demo15:missing": {"kind": "block", "entry": "nope.js"}},
-                "blueprint": [{"use": "basic-info"}],
+                "layout": [{"use": "basic-info"}],
             }
         },
         "bad_comp_suffix": {
             "web": {
                 "panelApi": 2,
                 "components": {"demo15:css": {"kind": "block", "entry": "plan.css"}},
-                "blueprint": [{"use": "basic-info"}],
+                "layout": [{"use": "basic-info"}],
             }
         },
-        "bad_bp_use": {"web": {"panelApi": 2, "blueprint": [{"use": "Bad Name"}]}},
+        "bad_bp_use": {"web": {"panelApi": 2, "layout": [{"use": "Bad Name"}]}},
         "bad_bp_span": {
-            "web": {"panelApi": 2, "blueprint": [{"use": "basic-info", "span": 25}]}
+            "web": {"panelApi": 2, "layout": [{"use": "basic-info", "span": 25}]}
         },
         "qt_no_entry": {
-            "qt-quick": {"panelApi": 2, "blueprint": [{"use": "basic-info"}]}
+            "qt-quick": {"panelApi": 2, "layout": [{"use": "basic-info"}]}
         },
     }
     data["bindings"] = [
@@ -1062,8 +1062,8 @@ async def test_blueprint_and_components_manifest_validation_and_serving(
         "demo15:picker": {"kind": "control", "entry": "picker.js"},
         "demo15:card": {"kind": "block", "entry": "card.js"},
     }
-    assert len(plan_web["blueprint"]) == 3
-    assert plan_web["blueprint"][1] == {
+    assert len(plan_web["layout"]) == 3
+    assert plan_web["layout"][1] == {
         "use": "demo15:picker",
         "key": "count-picker",
         "group": "First",

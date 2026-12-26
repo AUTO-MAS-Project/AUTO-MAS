@@ -6,7 +6,7 @@
 | --- | --- | --- |
 | `app/` | 组装应用、注册路由、初始化、窗口布局与常驻订阅 | 各层，包括按需加载的页面 |
 | `modules/` | 业务页面、各自的状态和操作 | 当前模块、其他模块公开入口、`plugin-host/`、`platform/`、`shared/`、`api/` |
-| `plugin-host/` | 插件契约层：契约类型、挂载运行时、组件池与蓝图、9 个公开 Block、声明式表单、共享配置控件（`widgets/`） | `plugin-host/`、`platform/`、`shared/`、`api/` |
+| `plugin-host/` | 插件契约层：契约类型、挂载运行时、组件注册表与页面组装（`composition/`）、9 个公开 Block、声明式表单、共享配置控件（`widgets/`） | `plugin-host/`、`platform/`、`shared/`、`api/` |
 | `platform/` | 宿主基础设施与共享数据层（`config/` 保存队列、`i18n/`、`websocket/`、`logs/`、`telemetry/`、`appearance/`、`games/`、`scripts/`、`tasks/`、`plugins/`、`update/` 及宿主内部共用 `ui/`） | `platform/`、`shared/`、`api/` |
 | `shared/` | 纯通用工具、基础 UI（`shared/ui/` = 对外 `@auto-mas/ui`）、通用组件（`shared/components/`）、样式和静态资源 | 仅 `shared/` 和外部依赖 |
 | `api/` | OpenAPI 自动生成的客户端 | 通过现有生成脚本维护 |
@@ -19,10 +19,14 @@
 - 跨进程边界：`modules/` 仅可从 `electron/` 导入跨进程协议定义（类型或纯常量），真实 IPC 调用走 `platform/` 或 `window.electronAPI`。
 - 插件契约集中在 `plugin-host/`，内部类型从 `plugin-host/contract.ts` 导入；`.github/ci-checks.toml` 只在 `frontend/src/plugin-host/**` 变动时触发后端全量测试。
 
-## 统一拼装模型（组件池 + 蓝图）
+## 组件注册表与页面组装
 
-- 宿主与插件的组件平等注册到 `PanelRegistry`（`plugin-host/composition/registry.ts`）；`composition/hostBlocks.ts` 导出预置 9 个公开 Block 的 `defaultHostRegistry`，插件可按 `<plugin_name>:<name>` 注册自己的区块或字段级控件。
-- 页面蓝图（`BlueprintNode[]`）是纯数据指令，只描述“摆什么、什么顺序、绑哪组/哪字段、静态 `showWhen` 与 `span`”，禁止在蓝图中写逻辑；`usePluginUiRuntime.ts` 为每次挂载创建 `defaultHostRegistry.extend()` 子注册表，校验 `components` 键名带 `<plugin_name>:` 前缀并加载对应 `.js` 资源，`PluginUiMount.vue` 向页面提供 `PANEL_CONTEXT_KEY` / `PANEL_REGISTRY_KEY`，支持挂载 `entry` 页面或纯 `blueprint` 页面（经 `BlueprintRenderer.vue` 与 `DeclarativeField.vue` 统一按名调度）。
+下层是组件注册表，上层是页面组装方式（插件可二选一）：
+
+- **组件注册表（`PanelRegistry`）**：`plugin-host/composition/registry.ts` 提供注册表；`composition/hostBlocks.ts` 导出预置 9 个公开 Block 的 `defaultHostRegistry`。插件可按 `<plugin_name>:<name>` 注册自己的区块或字段级控件，与宿主组件平等按名取用。`usePluginUiRuntime.ts` 为每次挂载创建 `defaultHostRegistry.extend()` 子注册表，校验 `components` 键名带 `<plugin_name>:` 前缀并加载对应 `.js` 资源。
+- **页面组装**：`PluginUiMount.vue` 向页面提供 `PANEL_CONTEXT_KEY` / `PANEL_REGISTRY_KEY`，支持两种组装方式：
+  - **入口组件（`entry`）**：插件自行编写 Vue 页面并按需调用注册表或共享块；
+  - **声明式布局（`layout: LayoutNode[]`）**：纯数据列表，只描述“摆什么、什么顺序、绑哪组/哪字段、静态 `showWhen` 与 `span`”，禁止写逻辑，由 `LayoutRenderer.vue` 与 `DeclarativeField.vue` 按名调度渲染。
 
 ## 检查
 

@@ -14,9 +14,9 @@ AUTO-MAS 插件前端采用**宿主原生 Vue 3 模块挂载**（无 `iframe`、
 1. **纯声明式（零前端代码）**
    - 插件不提供对应页面脚本时，宿主自动用 `DeclarativeForm` 渲染整个配置 Schema。
    - 当插件页面加载失败或渲染抛出异常时，宿主同样自动整页降级为 `DeclarativeForm`，保障配置始终可编辑。
-2. **蓝图拼装（`components` + `blueprint`，推荐用于混合宿主块与专项块的页面）**
-   - 插件在 `ui/manifest.json` 中省略 `entry`，把自有块/控件按 `<plugin_name>:<name>` 登记到 `components`，再在 `blueprint` 数组里和宿主预设块（如 `declarative-group`、`game-binding`、`notify`、`webhooks`、`config-restore`）一起按顺序编排。
-   - 宿主为每次挂载创建隔离的子注册表并逐节点渲染，不区分组件来自宿主还是插件；蓝图只放静态结构（`use` / `key` / `group` / `field` / `showWhen` / `span` / `props`），不放表达式或事件逻辑。
+2. **声明式布局组装（`components` + `layout`，推荐用于混合宿主块与专项块的页面）**
+   - 插件在 `ui/manifest.json` 中省略 `entry`，把自有块/控件按 `<plugin_name>:<name>` 登记到 `components`，再在 `layout` 数组里和宿主预设块（如 `declarative-group`、`game-binding`、`notify`、`webhooks`、`config-restore`）一起按顺序编排。
+   - 宿主为每次挂载创建隔离的子注册表并逐节点渲染，不区分组件来自宿主还是插件；声明式布局只放静态结构（`use` / `key` / `group` / `field` / `showWhen` / `span` / `props`），不放表达式或事件逻辑。
 3. **原生 Vue 整页组合（用于高度定制的完整页面或独立子页）**
    - 插件 Python 配置模型**不再声明 `ui_blocks`**，只描述纯数据结构与业务校验。
    - 插件在 `ui/manifest.json` 登记 `panelApi: 2` 页面（输出 `.js` + `.css`，不含 `.html`）。
@@ -220,7 +220,7 @@ Checkpoint 编辑页的 `draft` 同步更新宿主草稿，不等待持久化队
 }
 ```
 
-- **入口校验**：`web` 端 `panelApi` 必须为 `2`，且须声明 `entry`（以 `.js` 结尾）或非空 `blueprint`（`BlueprintNode[]`）；可选 `components` 中每项名须以 `<plugin_name>:` 为前缀（冒号后非空）且匹配 `^[a-z0-9][a-z0-9:._-]{0,95}$`、`kind` 为 `"control"` 或 `"block"`、`entry` 为包内存在的 `.js` 文件；`styles` 中每一项必须为包内存在的 `.css` 文件。
+- **入口校验**：`web` 端 `panelApi` 必须为 `2`，且须声明 `entry`（以 `.js` 结尾）或非空 `layout`（`LayoutNode[]`）；可选 `components` 中每项名须以 `<plugin_name>:` 为前缀（冒号后非空）且匹配 `^[a-z0-9][a-z0-9:._-]{0,95}$`、`kind` 为 `"control"` 或 `"block"`、`entry` 为包内存在的 `.js` 文件；`styles` 中每一项必须为包内存在的 `.css` 文件。
 - **模块导出约定**：每个页面 `.js` 以 IIFE 执行并将根 Vue 组件挂到 `globalThis.__AUTO_MAS_PLUGIN_MODULE__`（支持组件对象或 `{ default: Component }`），组件接收 `props.panel: PluginPanelContext`。
 - **DOM 与样式边界**：宿主 [PluginUiMount.vue](../../frontend/src/plugin-host/runtime/PluginUiMount.vue) 将组件挂载在 `<div class="mas-plugin-root" :data-plugin-id="mount.pluginName" :data-plugin-page="mount.pageId">` 内，同时将 `styles` 通过 `<link>` 插入主文档。插件与 MAS 共用同一份 DOM，**所有样式必须严格限制在插件作用域内**。
 - **独立全屏子页**：在 `bindings` 中声明 `surface: "extra"`，宿主经 `ConfigEditorContext.extraPages` 下发并通过通用路由按需加载挂载（不阻塞主编辑页首屏）：
@@ -278,7 +278,7 @@ globalThis.__AUTO_MAS_HOST__ = {
 | `openScriptSettings()` / `startNativeSession(operation)` / `openRestoreModal()` | 跳托管设置、启动原生配置会话、定位页末恢复分组（插件子页沿用恢复弹窗） |
 | `onConfigReloaded(fn)` | 订阅宿主回读最新配置事件 |
 
-其中 `groups` / `mount` / `translate` 的声明见 [panel-sdk.d.ts](panel-sdk.d.ts)。`groups` 的字段提示可从 `@auto-mas/host` 导入 `DeclarativeHint`。`PluginPanelChange.value` 为 `unknown`，`saveConfig` 返回判别联合（成功为 `{ ok: true; readbackRevision?: number }`，失败为 `{ ok: false; code: string; message: string; fieldErrors?: Record<string, string> }`），`PluginPanelMount` 的 `artifacts` 与顶层均已包含可选 `entry`、`components`、`blueprint`。当前 `scriptName` / `scriptType` / `hasBackupTargets` / `nativeSessionActive` / `nativeSessionLoading` 在 SDK 中仍暂保留可选以兼容既有插件（运行时为必填 `ComputedRef`）。
+其中 `groups` / `mount` / `translate` 的声明见 [panel-sdk.d.ts](panel-sdk.d.ts)。`groups` 的字段提示可从 `@auto-mas/host` 导入 `DeclarativeHint`。`PluginPanelChange.value` 为 `unknown`，`saveConfig` 返回判别联合（成功为 `{ ok: true; readbackRevision?: number }`，失败为 `{ ok: false; code: string; message: string; fieldErrors?: Record<string, string> }`），`PluginPanelMount` 的 `artifacts` 与顶层均已包含可选 `entry`、`components`、`layout`。当前 `scriptName` / `scriptType` / `hasBackupTargets` / `nativeSessionActive` / `nativeSessionLoading` 在 SDK 中仍暂保留可选以兼容既有插件（运行时为必填 `ComputedRef`）。
 
 `registerBeforeLeave` 返回手动注销函数，面板卸载、重载或降级时宿主也会自动清理；守卫回调会收到本次执行专属的 `{ signal, confirm }`，守卫内确认请使用 `context.confirm` 并配合 `context.signal`（不要在迟到的守卫回调里调用面板级 `panel.confirm`）。单次离页或关窗中所有插件守卫共用 10 秒。守卫抛错或超时时，宿主中止本次离开，关闭守卫弹窗并保留草稿。旧宿主和未接入离页守卫的容器中该方法为 `undefined`，插件应使用可选链或 `typeof panel.registerBeforeLeave === 'function'` 检测，且 `saveConfig` 沿用原有契约。
 

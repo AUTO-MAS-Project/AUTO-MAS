@@ -2,7 +2,7 @@ import type { ComputedRef } from 'vue'
 import type { ConfigOperation } from '@/platform/config/scriptConfig'
 import type { SettingsValues } from '@/platform/plugins/usePluginSettingsDraft'
 import type { ComponentHint, FrontendSurfaceMount, PanelComponentArtifact } from '@/api'
-import type { BlueprintNode } from './composition/blueprint'
+import type { LayoutNode } from './composition/layout'
 import type { EnqueuePanelWrite } from './runtime/panelWriter'
 
 export interface PluginUiTarget {
@@ -28,7 +28,7 @@ export type WheelMount = FrontendSurfaceMount & {
   entry?: string
   styles?: string[]
   components?: Record<string, PanelComponentArtifact>
-  blueprint?: BlueprintNode[]
+  layout?: LayoutNode[]
 }
 
 export interface PluginPanelLeaveContext {

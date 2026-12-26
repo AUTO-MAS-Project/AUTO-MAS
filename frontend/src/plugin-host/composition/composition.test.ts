@@ -8,7 +8,7 @@ import type { PluginPanelContext } from '../contract'
 import { createCustomControl } from '../pluginControls'
 import { registerPanelWriter } from '../runtime/panelWriter'
 import DeclarativeGroup from '../blocks/DeclarativeGroup.vue'
-import BlueprintRenderer from './BlueprintRenderer.vue'
+import LayoutRenderer from './LayoutRenderer.vue'
 import { createHostRegistry, createPanelRegistry } from './registry'
 
 vi.mock('@/platform/ui/DocLink.vue', () => ({ default: { render: () => null } }))
@@ -98,7 +98,7 @@ async function renderApp(root: ReturnType<typeof defineComponent>) {
   return renderToString(app)
 }
 
-describe('组件池与蓝图统一拼装', () => {
+describe('组件注册表与页面组装', () => {
   it('子注册表继承宿主组件且不污染父级', () => {
     const HostBlock = defineComponent({ render: () => h('div', 'host') })
     const PluginControl = defineComponent({ render: () => h('div', 'plugin') })
@@ -134,7 +134,7 @@ describe('组件池与蓝图统一拼装', () => {
     }
   })
 
-  it('BlueprintRenderer 同页混装宿主区块、插件控件并遵守 showWhen', async () => {
+  it('LayoutRenderer 同页混装宿主区块、插件控件并遵守 showWhen', async () => {
     const HostSection = defineComponent({
       props: { panel: { type: Object, required: true } },
       setup() {
@@ -179,7 +179,7 @@ describe('组件池与蓝图统一拼装', () => {
     ]
 
     const hiddenHtml = await renderApp(
-      defineComponent({ setup: () => () => h(BlueprintRenderer, { panel, registry, nodes }) })
+      defineComponent({ setup: () => () => h(LayoutRenderer, { panel, registry, nodes }) })
     )
     expect(hiddenHtml).toContain('HOST_BLOCK')
     expect(hiddenHtml).not.toContain('PICK:')
@@ -187,7 +187,7 @@ describe('组件池与蓝图统一拼装', () => {
 
     state.value = { stage: { enabled: true, target: '0-1' } }
     const shownHtml = await renderApp(
-      defineComponent({ setup: () => () => h(BlueprintRenderer, { panel, registry, nodes }) })
+      defineComponent({ setup: () => () => h(LayoutRenderer, { panel, registry, nodes }) })
     )
     expect(shownHtml).toContain('PICK:0-1')
 

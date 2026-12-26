@@ -1,12 +1,12 @@
 <script setup lang="ts">
 import { computed, inject, provide } from 'vue'
 import type { PluginPanelContext } from '../contract'
-import { evaluateShowWhen, type BlueprintNode } from './blueprint'
+import { evaluateShowWhen, type LayoutNode } from './layout'
 import { PANEL_CONTEXT_KEY, PANEL_REGISTRY_KEY, type PanelRegistry } from './registry'
 
 const props = defineProps<{
   panel: PluginPanelContext
-  nodes: BlueprintNode[]
+  nodes: LayoutNode[]
   registry?: PanelRegistry
 }>()
 
@@ -34,10 +34,10 @@ const visibleNodes = computed(() =>
 </script>
 
 <template>
-  <div class="mas-blueprint-root">
+  <div class="mas-layout-root">
     <template v-for="item in visibleNodes" :key="item.key">
       <div
-        class="mas-blueprint-node"
+        class="mas-layout-node"
         :style="item.node.span ? { '--config-field-span': item.node.span } : undefined"
       >
         <component
@@ -66,13 +66,13 @@ const visibleNodes = computed(() =>
 </template>
 
 <style scoped>
-.mas-blueprint-root {
+.mas-layout-root {
   display: flex;
   flex-direction: column;
   gap: 24px;
   min-width: 0;
 }
-.mas-blueprint-node {
+.mas-layout-node {
   min-width: 0;
 }
 </style>

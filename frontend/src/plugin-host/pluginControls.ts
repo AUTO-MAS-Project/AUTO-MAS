@@ -16,7 +16,7 @@ import {
   DEFAULT_DROPDOWN_OVERLAY_STYLE,
   resolvePluginPopupContainer,
 } from './runtime/popupContainer'
-import BlueprintRenderer from './composition/BlueprintRenderer.vue'
+import LayoutRenderer from './composition/LayoutRenderer.vue'
 import {
   createHostRegistry,
   createPanelRegistry,
@@ -25,7 +25,7 @@ import {
 } from './composition/registry'
 
 export {
-  BlueprintRenderer,
+  LayoutRenderer,
   createHostRegistry,
   createPanelRegistry,
   DEFAULT_DROPDOWN_LIST_HEIGHT,

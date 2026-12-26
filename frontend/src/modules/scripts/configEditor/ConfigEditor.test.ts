@@ -2169,7 +2169,7 @@ describe('Demo15 配置编辑器', () => {
     }
   })
 
-  it('蓝图页保存的校验错误保留草稿，插件失效后回退到预设界面', async () => {
+  it('声明式布局页保存的校验错误保留草稿，插件失效后回退到预设界面', async () => {
     const panelMock = mockPanelComponent()
     mockBlockScript(stageMount)
     vi.spyOn(Service, 'updateScriptApiScriptsUpdatePost').mockResolvedValue({
@@ -2646,20 +2646,20 @@ describe('Demo15 配置编辑器', () => {
   })
 
   it.each([false, true])(
-    '只有归档池的配置仍有恢复入口，且蓝图包含 config-restore 时不重复渲染（blueprint=%s）',
-    async blueprintMode => {
+    '只有归档池的配置仍有恢复入口，且布局包含 config-restore 时不重复渲染（layout=%s）',
+    async layoutMode => {
       const state = detail('s', {}, {})
       vi.spyOn(Service, 'getScriptApiScriptsGetPost').mockResolvedValue({
         ...state,
         editor: {
           ...state.editor,
           backupTargets: [{ key: 'archive', kind: BackupTargetHint.kind.SCRIPT }],
-          ...(blueprintMode && {
+          ...(layoutMode && {
             frontendSurfaces: {
               script: {
                 ...wheel,
                 artifacts: {
-                  web: { panelApi: 2, blueprint: [{ use: 'config-restore' }] },
+                  web: { panelApi: 2, layout: [{ use: 'config-restore' }] },
                 },
               },
             },
@@ -2671,7 +2671,7 @@ describe('Demo15 配置编辑器', () => {
         created: false,
         time: '',
       })
-      if (!blueprintMode) {
+      if (!layoutMode) {
         const { html } = await render(scriptPath)
         const buttons = html.match(/<button\b[^>]*>[\s\S]*?<\/button>/g) ?? []
         expect(

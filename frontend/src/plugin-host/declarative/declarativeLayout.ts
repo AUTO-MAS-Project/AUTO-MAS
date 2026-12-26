@@ -4,7 +4,7 @@ import { computed, reactive, ref, watch, type ComputedRef, type InjectionKey } f
 import type DeclarativeControl from './DeclarativeControl.vue'
 import type { DeclarativeHint } from '@/plugin-host/declarative/useDeclarativeOptions'
 import type { DeclarativeTableHint } from './DeclarativeTable.vue'
-import { evaluateShowWhen } from '../composition/blueprint'
+import { evaluateShowWhen } from '../composition/layout'
 
 export const declarativeGroups = (ui?: ConfigEntry_ui | null) =>
   Object.entries(ui?.hints ?? {}).flatMap(([name, hints]) =>

@@ -61,7 +61,7 @@
 | 组件 | 自己写盘？ | 关键约束与语义 |
 | :--- | :-: | :--- |
 | **`BasicInfoBlock`** | 有（失焦或选择时提交） | 支持 `heading` 与 `extraFields`（`text`/`password`/`select`/`tag`）。`select` 按单值字符串保存；`type: 'tag'` 只读解析状态标签 JSON，空值显示 `-`。 |
-| **`ConfigRestoreBlock`** | 有（通过配置恢复 API） | 复用宿主 `ConfigRestoreSection`，通过编辑页注入上下文读写备份池；蓝图包含 `config-restore` 时宿主自动隐藏页尾重复实例。默认 `embedded: true`。 |
+| **`ConfigRestoreBlock`** | 有（通过配置恢复 API） | 复用宿主 `ConfigRestoreSection`，通过编辑页注入上下文读写备份池；声明式布局包含 `config-restore` 时宿主自动隐藏页尾重复实例。默认 `embedded: true`。 |
 | **`ConfigSourceBlock`** | 有（由绑定决定） | 通过 `baseBinding` / `quickConfigBinding`（`{ group, field }`）绑定配置来源与快速配置字段；缺失绑定时不读写。字段存在性由 `panel.values` 或 `panel.groups` hints 判定。 |
 | **`DeclarativeGroup`** | 有 | 薄包装，转给 `DeclarativeForm blockMode`；账号面 `info` 分组使用宿主默认账号布局。 |
 | **`ExecutionSessionBlock`** | 有（`execution_session.target`） | 仅在 `panel.values.value.execution_session` 存在且 `!panel.target.userId` 时展示；也被 `GameBindingBlock` 内部复用。 |
@@ -102,7 +102,7 @@
 
 ### 4.4 统一拼装与现状说明
 
-`DeclarativeGroup` 与 `BlueprintRenderer` 均支持传入 `registry?: PanelRegistry`（由 `createPanelRegistry` / `createHostRegistry` 创建）；`DeclarativeField` 在 `hint.widget` 命中注册表中的自定义控件时直接渲染该包装组件，并保留标签、提示、报错、显隐与 24 格布局。`PluginControlContractError` 也在 `@auto-mas/controls` 中导出。后端 `ui/manifest.json` 的 `pages.<id>.web` 支持声明可选 `entry`、`components`（`{ kind: "control" | "block", entry: "*.js" }`，键名必须以 `<plugin_name>:` 为前缀且后缀非空，与宿主块区分身份并防止覆写）和 `blueprint`（`BlueprintNode[]`）；`usePluginUiRuntime.ts` 为每次挂载创建 `defaultHostRegistry.extend()` 子注册表并校验、加载 `components` 资源，`PluginUiMount.vue` 提供 `PANEL_CONTEXT_KEY` 与 `PANEL_REGISTRY_KEY`，在无 `entry` 时直接通过 `BlueprintRenderer` 渲染蓝图。
+`DeclarativeGroup` 与 `LayoutRenderer` 均支持传入 `registry?: PanelRegistry`（由 `createPanelRegistry` / `createHostRegistry` 创建）；`DeclarativeField` 在 `hint.widget` 命中注册表中的自定义控件时直接渲染该包装组件，并保留标签、提示、报错、显隐与 24 格布局。`PluginControlContractError` 也在 `@auto-mas/controls` 中导出。后端 `ui/manifest.json` 的 `pages.<id>.web` 支持声明可选 `entry`、`components`（`{ kind: "control" | "block", entry: "*.js" }`，键名必须以 `<plugin_name>:` 为前缀且后缀非空，与宿主块区分身份并防止覆写）和 `layout`（`LayoutNode[]`）；`usePluginUiRuntime.ts` 为每次挂载创建 `defaultHostRegistry.extend()` 子注册表并校验、加载 `components` 资源，`PluginUiMount.vue` 提供 `PANEL_CONTEXT_KEY` 与 `PANEL_REGISTRY_KEY`，在无 `entry` 时直接通过 `LayoutRenderer` 渲染声明式布局。
 
 ---
 

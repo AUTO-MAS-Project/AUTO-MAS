@@ -50,7 +50,7 @@ vi.mock('@/plugin-host/runtime/hostRuntime', () => ({
   loadPluginPanelComponent: runtimeLoader.load,
   acquirePluginStyles: runtimeLoader.acquireStyles,
 }))
-// 宿主整块组件依赖 Electron，挂载探针只使用插件上下文；蓝图链路按需挂载真实 DeclarativeGroup。
+// 宿主整块组件依赖 Electron，挂载探针只使用插件上下文；声明式布局链路按需挂载真实 DeclarativeGroup。
 vi.mock('@/plugin-host/blocks', async () => {
   const { default: DeclarativeGroup } = await import('@/plugin-host/blocks/DeclarativeGroup.vue')
   const stub = { render: () => null }
@@ -1184,7 +1184,7 @@ describe('PluginUiMount 原生 Vue 挂载', () => {
     }
   })
 
-  it('蓝图+组件清单免 entry 挂载宿主块、插件区块与 DeclarativeGroup 自定义控件并走 useSaveQueue', async () => {
+  it('声明式布局+组件清单免 entry 挂载宿主块、插件区块与 DeclarativeGroup 自定义控件并走 useSaveQueue', async () => {
     expect(defaultHostRegistry.names().sort()).toEqual([
       'basic-info',
       'config-restore',
@@ -1219,7 +1219,7 @@ describe('PluginUiMount 原生 Vue 挂载', () => {
       setup(props, { emit }) {
         bridge.emitUpdate = (val: unknown) => emit('update:modelValue', val)
         bridge.emitCommit = (val?: unknown) => emit('commit', val)
-        return () => h('output', { 'data-blueprint-widget': '1' }, props.modelValue)
+        return () => h('output', { 'data-layout-widget': '1' }, props.modelValue)
       },
     })
     const StageWidgetControl = createCustomControl({
@@ -1239,7 +1239,7 @@ describe('PluginUiMount 原生 Vue 挂载', () => {
             entry: 'controls/stage.js',
           },
         },
-        blueprint: [
+        layout: [
           { use: 'demo15:banner', props: { label: 'BANNER' } },
           { use: 'declarative-group', props: { groups: ['Second'] } },
         ],
@@ -1256,7 +1256,7 @@ describe('PluginUiMount 原生 Vue 挂载', () => {
                 entry: 'controls/stage.js',
               },
             },
-            blueprint: [
+            layout: [
               { use: 'demo15:banner', props: { label: 'BANNER' } },
               { use: 'declarative-group', props: { groups: ['Second'] } },
             ],

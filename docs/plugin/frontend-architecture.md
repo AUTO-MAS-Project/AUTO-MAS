@@ -44,7 +44,7 @@
 | 宿主 → 页面 | `props.panel` | `docs/plugin/panel-sdk.d.ts` 的 `PluginPanelContext` | 宿主 |
 | 插件 → 宿主 | `globalThis.__AUTO_MAS_PLUGIN_MODULE__` | `src/<pkg>/ui/<page>.js` | 插件 |
 
-宿主注入的十个键为：`vue / vueI18n / antd / icons / ui / blocks / controls / host / vuedraggable / dayjs`。其中 `controls` 承载可选的控件包装与组件池接口；`host` 供插件从 `@auto-mas/host` 取用 `usePanel`（标准 `build.mjs` 映射 `'@auto-mas/host': '__AUTO_MAS_HOST__.host'`）。
+宿主注入的十个键为：`vue / vueI18n / antd / icons / ui / blocks / controls / host / vuedraggable / dayjs`。其中 `controls` 承载可选的控件包装与组件注册表接口；`host` 供插件从 `@auto-mas/host` 取用 `usePanel`（标准 `build.mjs` 映射 `'@auto-mas/host': '__AUTO_MAS_HOST__.host'`）。
 
 绕过上述三个边界直接读取对方内部实现（含只读类型），即视为越界。
 
@@ -54,9 +54,9 @@
 
 ### 3.1 宿主负责
 
-1. **解释指令**：读 `manifest.json` 的 `bindings` + `pages`，校验并加载 `pages.<id>.web.components`（键名必须带 `<plugin_name>:` 前缀）注册到 `defaultHostRegistry.extend()` 子注册表，再挂载 `web.entry` 页面或纯 `web.blueprint` 蓝图，注入 `panel` 并提供 `PANEL_CONTEXT_KEY` / `PANEL_REGISTRY_KEY`。
+1. **解释指令**：读 `manifest.json` 的 `bindings` + `pages`，校验并加载 `pages.<id>.web.components`（键名必须带 `<plugin_name>:` 前缀）注册到 `defaultHostRegistry.extend()` 子注册表，再挂载 `web.entry` 入口组件或 `web.layout` 声明式布局，注入 `panel` 并提供 `PANEL_CONTEXT_KEY` / `PANEL_REGISTRY_KEY`。
 2. **唯一的写队列**：`frontend/src/platform/config/useSaveQueue.ts` 是全前端共享的模块级 FIFO 单例。所有正式提交都从它走。Checkpoint 编辑页的普通输入同步更新宿主内存草稿。
-3. **统一拼装层（组件池 + 蓝图）**：`plugin-host/composition/` 提供 `PanelRegistry`（`createPanelRegistry` / `createHostRegistry`）与 `BlueprintRenderer.vue`；蓝图是纯数据指令，只描述摆什么、绑哪组/哪字段、静态 `showWhen` 与 `span`，不含逻辑，宿主与插件组件按名统一调度。
+3. **组件注册表与页面组装**：`plugin-host/composition/` 提供 `PanelRegistry`（`createPanelRegistry` / `createHostRegistry`）与 `LayoutRenderer.vue`。下层注册表平等存放宿主与插件组件；上层支持 `entry`（插件自写 Vue 页面）或 `layout`（纯数据 `LayoutNode[]`，只描述摆什么、绑哪组/哪字段、静态 `showWhen` 与 `span`，不含逻辑），按名统一调度。
 4. **声明式渲染器**：`plugin-host/declarative/` 下的 `DeclarativeForm` / `DeclarativeField` / `DeclarativeControl` / `declarativeLayout.ts`。`DeclarativeField` 在 `hint.widget` 命中 `PANEL_REGISTRY_KEY` 注册的自定义控件时直接渲染该控件并保留标签、报错、显隐与 24 格布局。
 5. **两层零件的契约**：`@auto-mas/ui` 与 `@auto-mas/blocks` 导出的每一个名字，都必须有明确契约（见 [component-contracts.md](component-contracts.md)）。
 
@@ -70,7 +70,7 @@
 
 ### 3.3 插件负责
 
-1. 在 `ui/manifest.json` 声明页面：纯组件编排用 `components`（键名必须带 `<plugin_name>:` 前缀）+ `blueprint`；完整自定义页用 `entry` 导出到 `__AUTO_MAS_PLUGIN_MODULE__`。
+1. 在 `ui/manifest.json` 声明页面：纯组件编排用 `components`（键名必须带 `<plugin_name>:` 前缀）+ `layout`；完整自定义页用 `entry` 导出到 `__AUTO_MAS_PLUGIN_MODULE__`。
 2. 写出页面：常规部分用 ui / blocks 拼；专项特有部分可以写在自己的页面里。
 3. 用 `panel` 读写配置。带 `frontend/` 构建链的插件统一写：
 
@@ -209,7 +209,7 @@ onUnmounted(off)
 
 | 目录 | 放什么 | 不放什么 |
 | :--- | :--- | :--- |
-| `frontend/src/plugin-host/` | **唯一对外的插件契约层**：`contract.ts`（按能力组合的类型真源）、`runtime/`（挂载、守卫、请求、`usePanel`）、`composition/`（组件池与蓝图）、`blocks/`（`@auto-mas/blocks`）、`declarative/`、`widgets/`（多处共享的配置控件） | 业务页面（`modules/`）或通用基础 UI 原语（`shared/ui/`） |
+| `frontend/src/plugin-host/` | **唯一对外的插件契约层**：`contract.ts`（按能力组合的类型真源）、`runtime/`（挂载、守卫、请求、`usePanel`）、`composition/`（组件注册表与声明式布局）、`blocks/`（`@auto-mas/blocks`）、`declarative/`、`widgets/`（多处共享的配置控件） | 业务页面（`modules/`）或通用基础 UI 原语（`shared/ui/`） |
 | `frontend/src/platform/` | 宿主基础设施与共享数据层（`config/` 保存队列、`i18n/`、`websocket/`、`logs/`、`telemetry/`、`appearance/`、`ui/` 宿主内部共用组件） | 反向依赖 `plugin-host/`、`modules/` 或 `app/` |
 | `frontend/src/shared/ui/` | `@auto-mas/ui` 的全部零件，文件名与导出同名 | 认 `panel` 的整块；宿主外壳；`modules/` 里的实现 |
 | `frontend/src/app/` | 宿主壳与组合根：总布局、标题栏、关窗与初始化流程、路由实例 | 会给插件用的 `ui` 或 `blocks` |
@@ -236,7 +236,7 @@ onUnmounted(off)
 5. **词表键集保持一致**：基础词表为 `i18n/{zh-CN,en-US,ja-JP}.json`，可选的 `i18n/{zh-TW,de-DE,sv-SE}.json` 可以只提供已翻译的键；已有词条应沿用基础词表键名和插值。宿主也接受下划线兼容名及旧名（如 `zh_TW.json`、`de.json`），新文件请用推荐名。
 6. **词表分阶段审计**。`yarn audit:i18n --check` 只检查宿主。合并后 `yarn audit:i18n:plugins --check` 使用本批 wheel 的词表、代码与面板资源，按发行元数据声明的插件 ID 检查命名空间。不得用本地源码、额外词表或宿主 `res/i18n` 中的副本补齐插件缺译。
 7. **样式不出作用域**：非 SFC scoped 的 CSS 必须包在 `@scope (.mas-plugin-root[data-plugin-id='<id>'])` 内。
-8. **一律走 `pages` + `bindings`**：`ui_blocks`、`frontend_block_pages` 与 `ConfigBlockList.vue` 已移除；纯组件编排页面直接通过 `blueprint` + `components` 声明。
+8. **一律走 `pages` + `bindings`**：`ui_blocks`、`frontend_block_pages` 与 `ConfigBlockList.vue` 已移除；纯组件编排页面直接通过 `layout` + `components` 声明。
 9. **`entries/` 与 `pages/` 必须和 `manifest.json` 的 `pages` 一一对应**（数量相同、文件名相同）。
 
 ---

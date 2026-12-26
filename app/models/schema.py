@@ -427,7 +427,7 @@ class PanelComponentArtifact(BaseModel):
     entry: str
 
 
-class BlueprintNodeOut(BaseModel):
+class LayoutNodeOut(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True, frozen=True)
 
     use: str = Field(min_length=1)
@@ -446,7 +446,7 @@ class PanelArtifactInfo(BaseModel):
     panelApi: int = Field(gt=0)
     styles: list[str] = Field(default_factory=list)
     components: dict[str, PanelComponentArtifact] = Field(default_factory=dict)
-    blueprint: list[BlueprintNodeOut] = Field(default_factory=list)
+    layout: list[LayoutNodeOut] = Field(default_factory=list)
 
 
 class PanelBinding(BaseModel):

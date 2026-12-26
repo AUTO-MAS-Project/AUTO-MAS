@@ -70,7 +70,7 @@ export function createPanelRegistry(parent?: PanelRegistry): PanelRegistry {
   return registry
 }
 
-/** 预置宿主全部公开 Block 的默认组件池（宿主与插件平等注册、按名调度）。 */
+/** 预置宿主全部公开 Block 的默认组件注册表（宿主与插件平等注册、按名调度）。 */
 export function createHostRegistry(blocks: Record<string, Component>): PanelRegistry {
   const registry = createPanelRegistry()
   for (const [name, component] of Object.entries(blocks)) {

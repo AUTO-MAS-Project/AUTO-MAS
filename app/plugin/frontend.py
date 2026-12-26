@@ -152,8 +152,8 @@ class MountedFrontend:
                     if client == "web":
                         if artifact.panelApi != 2:
                             raise ValueError("web 面板仅支持 panelApi=2")
-                        if entry is None and not artifact.blueprint:
-                            raise ValueError("web 面板须声明 entry 或非空 blueprint")
+                        if entry is None and not artifact.layout:
+                            raise ValueError("web 面板须声明 entry 或非空 layout")
                         if entry is not None and (
                             not entry.endswith(".js") or entry not in self._assets
                         ):
@@ -179,9 +179,9 @@ class MountedFrontend:
                                 or comp.entry not in self._assets
                             ):
                                 raise ValueError(f"组件资源不可用: {comp.entry}")
-                        for node in artifact.blueprint:
+                        for node in artifact.layout:
                             if not _COMPONENT_NAME_RE.fullmatch(node.use):
-                                raise ValueError(f"非法蓝图组件名: {node.use}")
+                                raise ValueError(f"非法布局组件名: {node.use}")
                         for style in artifact.styles:
                             if not style.endswith(".css") or style not in self._assets:
                                 raise ValueError(f"样式资源不可用: {style}")

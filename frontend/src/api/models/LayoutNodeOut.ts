@@ -2,7 +2,7 @@
 /* istanbul ignore file */
 /* tslint:disable */
 /* eslint-disable */
-export type BlueprintNodeOut = {
+export type LayoutNodeOut = {
     use: string;
     key?: (string | null);
     group?: (string | null);

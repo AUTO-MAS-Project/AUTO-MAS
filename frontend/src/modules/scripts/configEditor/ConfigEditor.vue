@@ -178,8 +178,8 @@ const [DefineRestore, RestoreModal] = createReusableTemplate<{
 }>()
 const restoreGroup = ref<HTMLElement | null>(null)
 const restoreOpen = ref(false)
-const blueprintUses = (name: string) =>
-  Boolean(wheel.value?.blueprint?.some(node => node.use === name))
+const layoutUses = (name: string) =>
+  Boolean(wheel.value?.layout?.some(node => node.use === name))
 const restoreDisabled = computed(
   () => !!context.value?.locked || busy.value || loading.value || saving.value
 )
@@ -578,14 +578,14 @@ defineExpose({
     >
       <EditorForm :locked="locked || !!context?.locked" />
       <WebhookManager
-        v-if="hasWebhooks && !blueprintUses('webhooks')"
+        v-if="hasWebhooks && !layoutUses('webhooks')"
         :key="userId"
         mode="user"
         :script-id="scriptId"
         :user-id="userId"
       />
       <div
-        v-if="backupTargets.length && !blueprintUses('config-restore')"
+        v-if="backupTargets.length && !layoutUses('config-restore')"
         ref="restoreGroup"
       >
         <RestoreModal :locked="locked || !!context?.locked" :embedded="true" />

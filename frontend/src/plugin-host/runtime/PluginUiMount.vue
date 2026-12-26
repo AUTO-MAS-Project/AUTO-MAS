@@ -10,7 +10,7 @@ import {
   type PropType,
 } from 'vue'
 import { StateView } from '@/shared/ui'
-import BlueprintRenderer from '@/plugin-host/composition/BlueprintRenderer.vue'
+import LayoutRenderer from '@/plugin-host/composition/LayoutRenderer.vue'
 import {
   PANEL_CONTEXT_KEY,
   PANEL_REGISTRY_KEY,
@@ -47,7 +47,7 @@ const PanelScope = defineComponent({
   },
 })
 
-const { status, loadedComponent, blueprintNodes, panelRegistry, panelContext, start, stop, fail } =
+const { status, loadedComponent, layoutNodes, panelRegistry, panelContext, start, stop, fail } =
   usePluginUiRuntime(() => props.editor)
 const scopeKey = ref(0)
 watch(
@@ -84,7 +84,7 @@ onMounted(() => {
       props.mount.activationId,
       (props.mount.styles ?? []).join(','),
       JSON.stringify(props.mount.components ?? {}),
-      JSON.stringify(props.mount.blueprint ?? []),
+      JSON.stringify(props.mount.layout ?? []),
     ].join('|')
 
   const remount = () => {
@@ -117,7 +117,7 @@ onMounted(() => {
       () => props.mount.activationId,
       () => (props.mount.styles ?? []).join(','),
       () => JSON.stringify(props.mount.components ?? {}),
-      () => JSON.stringify(props.mount.blueprint ?? []),
+      () => JSON.stringify(props.mount.layout ?? []),
       () => props.target.kind,
       () => props.target.scriptId,
       () => props.target.userId,
@@ -157,11 +157,11 @@ onScopeDispose(() => cleanup?.())
   <template v-if="status !== 'error'">
     <StateView
       :loading="status === 'loading'"
-      :empty="!loadedComponent && !blueprintNodes?.length"
+      :empty="!loadedComponent && !layoutNodes?.length"
       overlay-loading
     >
       <div
-        v-if="(loadedComponent || blueprintNodes?.length) && panelContext && panelRegistry"
+        v-if="(loadedComponent || layoutNodes?.length) && panelContext && panelRegistry"
         class="mas-plugin-root"
         :data-plugin-id="mount.pluginName"
         :data-plugin-page="mount.pageId"
@@ -170,10 +170,10 @@ onScopeDispose(() => cleanup?.())
         <div class="mas-plugin-content">
           <PanelScope :key="scopeKey" :panel="panelContext" :registry="panelRegistry">
             <component :is="loadedComponent" v-if="loadedComponent" :panel="panelContext" />
-            <BlueprintRenderer
-              v-else-if="blueprintNodes?.length"
+            <LayoutRenderer
+              v-else-if="layoutNodes?.length"
               :panel="panelContext"
-              :nodes="blueprintNodes"
+              :nodes="layoutNodes"
               :registry="panelRegistry"
             />
           </PanelScope>

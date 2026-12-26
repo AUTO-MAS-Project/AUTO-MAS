@@ -70,7 +70,7 @@ declare module '@auto-mas/host' {
     entry: string
   }
 
-  /** 页面挂载信息，与宿主 FrontendSurfaceMount 及已解析的入口或蓝图对齐。 */
+  /** 页面挂载信息，与宿主 FrontendSurfaceMount 及已解析的入口或声明式布局对齐。 */
   export interface PluginPanelMount {
     pageId: string
     pluginName: string
@@ -83,13 +83,13 @@ declare module '@auto-mas/host' {
         panelApi: number
         styles?: string[]
         components?: Record<string, PluginPanelComponentArtifact>
-        blueprint?: Array<import('@auto-mas/controls').BlueprintNode>
+        layout?: Array<import('@auto-mas/controls').LayoutNode>
       }
     >
     entry?: string
     styles?: string[]
     components?: Record<string, PluginPanelComponentArtifact>
-    blueprint?: Array<import('@auto-mas/controls').BlueprintNode>
+    layout?: Array<import('@auto-mas/controls').LayoutNode>
   }
 
   /** 运行时已有。translate() 的入参。 */
@@ -656,7 +656,7 @@ declare module '@auto-mas/blocks' {
 }
 
 /**
- * createCustomControl、组件池与蓝图等可选接口的类型。
+ * createCustomControl、组件注册表与声明式布局等可选接口的类型。
  */
 declare module '@auto-mas/controls' {
   import type { Component, InjectionKey } from 'vue'
@@ -682,7 +682,7 @@ declare module '@auto-mas/controls' {
     names(): string[]
     extend(): PanelRegistry
   }
-  export interface BlueprintNode {
+  export interface LayoutNode {
     use: string
     key?: string
     group?: string
@@ -700,7 +700,7 @@ declare module '@auto-mas/controls' {
   export const DEFAULT_DROPDOWN_LIST_HEIGHT: number
   export const DEFAULT_DROPDOWN_OVERLAY_STYLE: Readonly<{ maxHeight: string; overflowY: string }>
   export const DeclarativeControl: Component
-  export const BlueprintRenderer: Component
+  export const LayoutRenderer: Component
   export const PANEL_REGISTRY_KEY: InjectionKey<PanelRegistry>
   export const PANEL_CONTEXT_KEY: InjectionKey<PluginPanelContext>
   export function createPanelRegistry(parent?: PanelRegistry): PanelRegistry
