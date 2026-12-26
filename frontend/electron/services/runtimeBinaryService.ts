@@ -45,6 +45,7 @@ import {
   RUNTIME_EXECUTABLE_NAME,
   RUNTIME_EXE_ENV,
   createRuntimeClient,
+  getRuntimeExecutableOverride,
   recoverRuntimeBackup,
   type RuntimeRunControl,
 } from './runtime'
@@ -600,7 +601,7 @@ export function syncRuntimeBinary(
 
 /** 开发者用 `AUTO_MAS_RUNTIME_EXE` 指到自己编译的那份时，绝不跟着线上最新版换。 */
 export function isDeveloperRuntime(runtimePath: string): boolean {
-  const configured = process.env[RUNTIME_EXE_ENV]?.trim()
+  const configured = getRuntimeExecutableOverride()
   if (!configured || path.resolve(configured) !== path.resolve(runtimePath)) return false
 
   // 缺失的内置文件仍由受管初始化补齐，不能仅因环境变量指向它就跳过下载。

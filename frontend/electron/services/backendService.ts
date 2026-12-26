@@ -621,11 +621,13 @@ export class BackendService {
     if (!runtimePath) {
       // 缺失时显式失败，不能启动安装根目录残留的旧后端。
       const definition = RUNTIME_CLIENT_ERROR_DEFINITIONS.RUNTIME_NOT_FOUND
-      const message =
-        `找不到 Runtime 可执行文件，无法以 ${config.mode} 模式启动后端` +
-        (config.mode === 'development' && !config.reuseManagedEnvironment
-          ? '；请设置 AUTO_MAS_RUNTIME_EXE 指向 Runtime，并先运行 uv sync --locked 准备 .venv'
-          : '')
+      let message = `找不到 Runtime 可执行文件，无法以 ${config.mode} 模式启动后端`
+      if (!isDevelopmentEnvironment()) {
+        message += '，请重新安装完整程序。'
+      } else if (config.mode === 'development' && !config.reuseManagedEnvironment) {
+        message +=
+          '，请设置 AUTO_MAS_RUNTIME_EXE 指向 Runtime，并先运行 uv sync --locked 准备 .venv'
+      }
       logger.error(message)
       return {
         success: false,
