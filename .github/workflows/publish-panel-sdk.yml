@@ -1,0 +1,124 @@
+#   AUTO-MAS: A Multi-Script, Multi-Config Management and Automation Software
+#   Copyright © 2025-2026 AUTO-MAS Team
+
+name: Publish Panel SDK Types
+
+on:
+  push:
+    tags:
+      - 'sdk/v*'
+  workflow_dispatch:
+    inputs:
+      sdk_tag:
+        description: 要发布的 sdk/v* 标签（例如 sdk/v5.10.0b4）
+        required: true
+        type: string
+      package_name:
+        description: npm 包名（须与 npmjs Trusted Publishing 绑定的包名一致）
+        required: false
+        default: '@auto-mas/panel-sdk'
+        type: string
+      dry_run:
+        description: 仅执行打包与 npm publish --dry-run，不实际发布
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  group: publish-panel-sdk-${{ inputs.sdk_tag || github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    name: 发布面板类型包到 npmjs
+    runs-on: ubuntu-latest
+    # 仅允许正式仓库运行，防止 fork 或异常触发尝试签发 OIDC 令牌。
+    if: github.repository == 'AUTO-MAS-Project/AUTO-MAS'
+    steps:
+      - name: 解析目标标签与包名
+        id: meta
+        env:
+          INPUT_TAG: ${{ inputs.sdk_tag }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_PACKAGE_NAME: ${{ inputs.package_name }}
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          SDK_TAG="${INPUT_TAG:-$REF_NAME}"
+          PACKAGE_NAME="${INPUT_PACKAGE_NAME:-@auto-mas/panel-sdk}"
+          if ! [[ "$SDK_TAG" =~ ^sdk/v[0-9]+\.[0-9]+\.[0-9]+([abrc][0-9]+)?(\.dev[0-9]+)?$ ]]; then
+            echo "无效的 SDK 标签：$SDK_TAG" >&2
+            exit 2
+          fi
+          {
+            echo "sdk_tag=$SDK_TAG"
+            echo "package_name=$PACKAGE_NAME"
+            echo "dry_run=${DRY_RUN:-false}"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: 检出打包脚本（当前工作流提交）
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: tool
+          persist-credentials: false
+
+      - name: 检出目标 SDK 标签源码
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/tags/${{ steps.meta.outputs.sdk_tag }}
+          path: sdk
+          persist-credentials: false
+
+      - name: 设置 Python 环境
+        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: '3.12'
+
+      - name: 打包纯类型 npm 包
+        id: pack
+        env:
+          SDK_TAG: ${{ steps.meta.outputs.sdk_tag }}
+          PACKAGE_NAME: ${{ steps.meta.outputs.package_name }}
+        run: |
+          python3 tool/scripts/pack_panel_sdk.py \
+            --tag "$SDK_TAG" \
+            --source sdk \
+            --out dist \
+            --package-name "$PACKAGE_NAME" \
+            --github-output "$GITHUB_OUTPUT"
+
+      - name: 设置 Node.js 与 npm（支持 Trusted Publishing OIDC）
+        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: '22'
+          registry-url: 'https://registry.npmjs.org'
+
+      - name: 升级 npm 以支持原生 Trusted Publishing
+        run: npm install -g npm@latest && npm --version
+
+      - name: 检查是否已发布（幂等跳过）
+        id: exists
+        if: steps.meta.outputs.dry_run != 'true'
+        env:
+          PACKAGE_NAME: ${{ steps.pack.outputs.package_name }}
+          VERSION: ${{ steps.pack.outputs.version }}
+        run: |
+          if npm view "${PACKAGE_NAME}@${VERSION}" version >/dev/null 2>&1; then
+            echo "already_published=true" >> "$GITHUB_OUTPUT"
+            echo "${PACKAGE_NAME}@${VERSION} 已存在于 npmjs，跳过发布。"
+          else
+            echo "already_published=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: 预演打包（dry-run）
+        if: steps.meta.outputs.dry_run == 'true'
+        working-directory: dist
+        run: npm publish --dry-run --access public
+
+      - name: 发布到 npmjs（OIDC Trusted Publishing）
+        if: steps.meta.outputs.dry_run != 'true' && steps.exists.outputs.already_published != 'true'
+        working-directory: dist
+        run: npm publish --access public --provenance
