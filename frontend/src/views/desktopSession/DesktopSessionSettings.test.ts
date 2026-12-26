@@ -25,7 +25,7 @@ vi.mock('./useDesktopSessionTargets', () => ({
   }),
 }))
 
-it('不再提供分身空闲策略，保留分辨率和队列设置', () => {
+it('保留分辨率和队列设置，自启抑制默认关闭且可单独开启', async () => {
   const save = vi.fn(async () => true)
   const view = testView(
     defineComponent(
@@ -55,13 +55,24 @@ it('不再提供分身空闲策略，保留分辨率和队列设置', () => {
     expect(labels).not.toContain('bootstrap.desktopSession.idlePolicy')
     const footer = view.find('footer')
     expect(footer).toBeDefined()
-    expect(view.all(footer).filter(el => el.tag === 'button').map(el => view.text(el))).toEqual([
+    expect(
+      view
+        .all(footer)
+        .filter(el => el.tag === 'button')
+        .map(el => view.text(el))
+    ).toEqual([
       'bootstrap.desktopSession.clearCredentials',
       'bootstrap.desktopSession.closeLogoff',
       'bootstrap.desktopSession.open',
       'bootstrap.desktopSession.openWithTasks',
     ])
     expect(save).not.toHaveBeenCalled()
+    const toggle = view
+      .all()
+      .find(el => el.props['aria-label'] === 'bootstrap.desktopSession.suppressStartupApps')!
+    expect(toggle.props.checked).toBe(false)
+    await fire(toggle, 'onChange', true)
+    expect(save).toHaveBeenCalledWith('DesktopSession', { SuppressStartupApps: true })
   } finally {
     view.app.unmount()
   }

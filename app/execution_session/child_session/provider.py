@@ -390,6 +390,8 @@ class ChildSessionProvider:
     async def _connect(
         self, target: ExecutionSessionTarget, deadline: float, mode: SessionControlMode
     ) -> ReadySession:
+        from app.core import Config
+
         from .inventory import login_baseline
 
         preview = self._preview.get()
@@ -400,6 +402,7 @@ class ChildSessionProvider:
             "resolution": "1080p",
             "interactive": True,
             "controlMode": mode,
+            "suppressStartupApps": Config.setting.DesktopSession.SuppressStartupApps,
             **preview,
         }
         while True:

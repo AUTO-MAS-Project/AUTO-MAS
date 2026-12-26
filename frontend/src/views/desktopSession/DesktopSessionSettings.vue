@@ -174,6 +174,14 @@ onMounted(async () => {
       />
     </SettingRow>
 
+    <SettingRow :label="text('suppressStartupApps')" :hint="text('suppressStartupAppsHint')">
+      <a-switch
+        :checked="settings.DesktopSession?.SuppressStartupApps === true"
+        :aria-label="text('suppressStartupApps')"
+        @change="handleSettingGroupChange('DesktopSession', { SuppressStartupApps: $event })"
+      />
+    </SettingRow>
+
     <SettingRow stacked>
       <div class="targets">
         <a-select
