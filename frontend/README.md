@@ -60,7 +60,7 @@ Set-Location frontend
 yarn dev
 ```
 
-- 如需使用本地编译的 Runtime，再显式设置 `$env:AUTO_MAS_RUNTIME_EXE = '<path/to/auto-mas-runtime.exe>'` 覆盖默认缓存。
+- 如需使用本地编译的 Runtime，在开发终端设置 `$env:AUTO_MAS_RUNTIME_EXE = '<path/to/auto-mas-runtime.exe>'` 覆盖默认缓存。该变量仅在源码启动、显式选择开发后端或使用本地验证包时生效。日常安装版使用随包 Runtime。
 - `yarn dev`（与 `yarn dev:fullstack` 相同）会自动屏蔽宿主 IDE 可能注入的 `ELECTRON_RUN_AS_NODE`，使用 Rolldown 编译主进程并并行启动 Vite 与 Electron，后台持续运行 Electron 类型检查。
 - 渲染层支持 Vite HMR；修改 Electron 主进程代码后需重启 Electron 生效。
 - 默认通过 `AUTO_MAS_HTTP_PORT` 指定端口（1024–65535，默认 `36164`）；退出 Electron 时会经 Runtime 一并关闭后端进程树。如需多 worktree 并行预览，因 `yarn dev` 固定监听 Vite `5173`，请对第二个 worktree 使用 `yarn backend` + `yarn web -- --port <其他端口>`。
