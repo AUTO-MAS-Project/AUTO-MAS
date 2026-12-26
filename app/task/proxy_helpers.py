@@ -75,6 +75,7 @@ def split_args(raw: object) -> list[str]:
 
     lexer = shlex.shlex(value, posix=True)
     lexer.whitespace_split = True
+    lexer.commenters = ""
     lexer.escape = ""
     return list(lexer)
 

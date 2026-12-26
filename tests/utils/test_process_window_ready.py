@@ -104,3 +104,35 @@ async def test_zero_client_area_is_not_ready(monkeypatch):
 
     assert ready is True
     assert fake.calls >= 3
+
+
+@pytest.mark.asyncio
+async def test_open_process_and_protocol_forward_target_timeout(monkeypatch, tmp_path):
+    """open_process 与 open_protocol 将 target_timeout 透传给 search_process。"""
+
+    recorded: list[float] = []
+    pm = manager.ProcessManager()
+
+    async def fake_create_subprocess(*args, **kwargs):
+        return Mock(pid=100, returncode=0)
+
+    async def fake_open_protocol(url: str):
+        return None
+
+    async def fake_search_process(target, timeout_seconds=60.0, **kwargs):
+        recorded.append(timeout_seconds)
+
+    monkeypatch.setattr(manager, "create_subprocess", fake_create_subprocess)
+    monkeypatch.setattr(
+        manager.process_platform.platform_process, "open_protocol", fake_open_protocol
+    )
+    monkeypatch.setattr(pm, "search_process", fake_search_process)
+
+    launcher = tmp_path / "launcher.exe"
+    launcher.touch()
+    target = manager.ProcessInfo(exe=str(tmp_path / "game.exe"))
+
+    await pm.open_process(launcher, target_process=target, target_timeout=180.0)
+    await pm.open_protocol("game://start", target, target_timeout=150.0)
+
+    assert recorded == [180.0, 150.0]
