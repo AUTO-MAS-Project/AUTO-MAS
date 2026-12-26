@@ -103,6 +103,56 @@ def test_install_path_resolves_bundled_wrapper_without_sibling_repo(
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows RDP 组件适配")
+def test_dev_mode_prefers_build_native_over_stale_resources(tmp_path, monkeypatch):
+    from app.core import Config
+    from app.execution_session import _local_rdp_executable
+    from app.utils.windows.local_rdp import bundled
+
+    repo = tmp_path / "repo"
+    app_root = tmp_path / "install"
+    fake_bundled_py = repo / "app" / "utils" / "windows" / "local_rdp" / "bundled.py"
+    fake_bundled_py.parent.mkdir(parents=True)
+    fake_bundled_py.write_text("", encoding="utf-8")
+
+    old_exe = app_root / "resources" / "local-rdp" / "auto-mas-local-rdp.exe"
+    new_exe = (
+        repo / "frontend" / "build-native" / "local-rdp" / "auto-mas-local-rdp.exe"
+    )
+    old_exe.parent.mkdir(parents=True)
+    new_exe.parent.mkdir(parents=True)
+    old_exe.write_bytes(b"old")
+    new_exe.write_bytes(b"new")
+
+    old_wrap = app_root / "resources" / "rdp-wrapper"
+    new_wrap = repo / "frontend" / "build-native" / "rdp-wrapper"
+    old_wrap.mkdir(parents=True)
+    new_wrap.mkdir(parents=True)
+    (old_wrap / "manifest.json").write_text('{"v":1}', encoding="utf-8")
+    (new_wrap / "manifest.json").write_text('{"v":2}', encoding="utf-8")
+
+    monkeypatch.setenv("AUTO_MAS_APP_ROOT", str(app_root))
+    monkeypatch.delenv("AUTO_MAS_ENV", raising=False)
+    monkeypatch.delenv("AUTO_MAS_BACKEND_REPO", raising=False)
+    monkeypatch.setattr(Config, "source_path", repo)
+    monkeypatch.setattr(Config, "install_path", app_root)
+    monkeypatch.setattr(bundled, "__file__", str(fake_bundled_py))
+
+    # 源码开发态：Electron 下载落盘在 frontend/build-native，后端必须优先选用新文件。
+    assert _local_rdp_executable() == new_exe
+    assert bundled.package_directory() == new_wrap.resolve()
+
+    # 生产态与安装版挂载开发后端：Electron 落盘在 resources，后端优先选用 resources。
+    monkeypatch.setenv("AUTO_MAS_ENV", "production")
+    assert _local_rdp_executable() == old_exe
+    assert bundled.package_directory() == old_wrap
+
+    monkeypatch.delenv("AUTO_MAS_ENV", raising=False)
+    monkeypatch.setenv("AUTO_MAS_BACKEND_REPO", str(repo))
+    assert _local_rdp_executable() == old_exe
+    assert bundled.package_directory() == old_wrap
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows RDP 组件适配")
 def test_custom_ini_overrides_matching_sections_and_appends_new_version():
     from app.utils.windows.local_rdp import bundled
 

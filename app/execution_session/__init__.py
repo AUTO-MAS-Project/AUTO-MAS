@@ -67,9 +67,17 @@ def _local_rdp_executable() -> Path:
 
     root = Path(os.getenv("AUTO_MAS_APP_ROOT") or Config.install_path)
     bundled = root / "resources" / "local-rdp" / "auto-mas-local-rdp.exe"
-    if bundled.is_file() or os.getenv("AUTO_MAS_ENV") == "production":
+    dev_native = (
+        Config.source_path / "frontend" / "build-native" / "local-rdp" / bundled.name
+    )
+    if os.getenv("AUTO_MAS_ENV") == "production":
         return bundled
-    return Config.source_path / "frontend" / "build-native" / "local-rdp" / bundled.name
+    # 源码开发态 Electron 按需下载到 frontend/build-native；仅安装版挂载开发后端时落盘在 resources。
+    if not os.getenv("AUTO_MAS_BACKEND_REPO", "").strip() and dev_native.is_file():
+        return dev_native
+    if bundled.is_file():
+        return bundled
+    return dev_native
 
 
 _LOCAL_SUPPORTED = sys.platform == "win32" and platform.machine().lower() in {

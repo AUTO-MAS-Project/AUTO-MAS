@@ -150,12 +150,16 @@ def test_local_rdp_version_file_and_workflows_contract():
     on_config = rdp_workflow.get("on", rdp_workflow.get(True))
     assert "workflow_dispatch" in on_config
     assert "workflow_call" in on_config
+    assert on_config["workflow_call"]["inputs"]["skip_if_exists"]["default"] is False
     assert set(rdp_workflow["jobs"]) == {"check", "build", "publish"}
     check_step = next(
         step
         for step in rdp_workflow["jobs"]["check"]["steps"]
         if step.get("id") == "check_version"
     )
+    skip_expr = str(check_step["env"]["SKIP_IF_EXISTS"])
+    assert "github.event_name" not in skip_expr
+    assert "inputs.skip_if_exists" in skip_expr
     check_script = check_step["run"]
     assert check_script.index("/api/v1/files/auto-mas/Resource/local-rdp/versions") < (
         check_script.index("缺少 GitHub Actions variable: DATACENTER_LOCALRDP_FILE_ID")

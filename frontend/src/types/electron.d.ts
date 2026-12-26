@@ -533,6 +533,11 @@ export interface ElectronAPI extends DesktopMascotHostAPI, DesktopMascotTaskHost
       progress: import('../../electron/services/localRdpProtocol').LocalRdpComponentProgress
     ) => void
   ) => () => void
+  onLocalRdpComponentStatus?: (
+    callback: (
+      status: import('../../electron/services/localRdpProtocol').LocalRdpComponentStatus
+    ) => void
+  ) => () => void
   localRdpWaitIdle?: () => Promise<void>
   localRdpOpenForTask?: (channelId: string, options?: { silent?: boolean }) => Promise<void>
   desktopSessionSupported?: () => Promise<boolean>

@@ -29,7 +29,7 @@ on:
         description: data 站已存在当前版本号时跳过构建与发布
         required: false
         type: boolean
-        default: true
+        default: false
       force_upload:
         description: 若 data 站已存在同版本号记录，强制重新上传覆盖
         required: false
@@ -73,7 +73,7 @@ jobs:
           HAS_DATACENTER_R2_CONFIG: ${{ vars.R2_ENDPOINT != '' && vars.R2_BUCKET != '' && secrets.R2_ACCESS_KEY_ID != '' && secrets.R2_SECRET_ACCESS_KEY != '' }}
           HAS_DATACENTER_ACCESS_KEY: ${{ secrets.DATACENTER_ACCESS_KEY != '' }}
           UPLOAD_MODE: ${{ inputs.datacenter_upload_mode || 'r2' }}
-          SKIP_IF_EXISTS: ${{ github.event_name == 'workflow_call' && inputs.skip_if_exists || false }}
+          SKIP_IF_EXISTS: ${{ inputs.skip_if_exists == true }}
           FORCE_UPLOAD: ${{ inputs.force_upload || false }}
         run: |
           $ErrorActionPreference = 'Stop'

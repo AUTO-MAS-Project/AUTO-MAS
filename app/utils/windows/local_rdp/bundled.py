@@ -56,24 +56,37 @@ def root_directory() -> Path:
 def package_directory() -> Path:
     from app.core import Config
 
-    candidates = []
-    app_root = os.getenv("AUTO_MAS_APP_ROOT")
-    if app_root:
-        candidates.append(Path(app_root) / "resources" / "rdp-wrapper")
-    candidates.append(Path(Config.install_path) / "resources" / "rdp-wrapper")
-    # 安装布局中源码位于 <安装目录>/repo，资源与 repo 同级放在 <安装目录>/resources。
-    candidates.append(Path(__file__).resolve().parents[5] / "resources" / "rdp-wrapper")
-    # 源码运行时原生组件由 CI/本地构建输出到 frontend/build-native。
-    candidates.append(
+    # 源码运行时原生组件由 CI/本地构建或按需下载输出到 frontend/build-native。
+    dev_native = (
         Path(__file__).resolve().parents[4]
         / "frontend"
         / "build-native"
         / "rdp-wrapper"
     )
+    resource_candidates: list[Path] = []
+    app_root = os.getenv("AUTO_MAS_APP_ROOT")
+    if app_root:
+        resource_candidates.append(Path(app_root) / "resources" / "rdp-wrapper")
+    resource_candidates.append(Path(Config.install_path) / "resources" / "rdp-wrapper")
+    # 安装布局中源码位于 <安装目录>/repo，资源与 repo 同级放在 <安装目录>/resources。
+    resource_candidates.append(
+        Path(__file__).resolve().parents[5] / "resources" / "rdp-wrapper"
+    )
+    if os.getenv("AUTO_MAS_ENV") == "production":
+        candidates = resource_candidates
+    elif not os.getenv("AUTO_MAS_BACKEND_REPO", "").strip():
+        # 源码开发态 Electron 下载落盘在 frontend/build-native，须优先于残留 resources。
+        candidates = [dev_native, *resource_candidates]
+    else:
+        candidates = [*resource_candidates, dev_native]
     for candidate in candidates:
         if (candidate / "manifest.json").is_file():
             return candidate
-    return candidates[-1]
+    return (
+        resource_candidates[0]
+        if os.getenv("AUTO_MAS_ENV") == "production"
+        else dev_native
+    )
 
 
 def custom_ini_path() -> Path:

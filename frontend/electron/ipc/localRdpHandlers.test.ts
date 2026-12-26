@@ -965,6 +965,18 @@ it.skipIf(process.platform !== 'win32' || process.arch !== 'x64')(
       totalBytes: 100,
       percent: 50,
     })
+    expect(send).toHaveBeenCalledWith('local-rdp:component-status', ready)
+
+    componentService.downloadComponent.mockRejectedValueOnce(
+      new Error('local_rdp_component_network_error')
+    )
+    const failedStatus = { ...missing, error: 'local_rdp_component_network_error' }
+    componentService.getStatus.mockReturnValueOnce(failedStatus)
+    await expect(invoke({}, 'downloadComponent')).rejects.toThrow(
+      'local_rdp_component_network_error'
+    )
+    expect(send).toHaveBeenCalledWith('local-rdp:component-status', failedStatus)
+
     await expect(invoke({}, 'cancelComponentDownload')).resolves.toEqual(missing)
     expect(componentService.cancelDownload).toHaveBeenCalledTimes(1)
   }

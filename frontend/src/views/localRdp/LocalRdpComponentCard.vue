@@ -33,7 +33,9 @@ const progress = ref<LocalRdpComponentProgress>()
 const downloading = ref(false)
 const downloadError = ref('')
 let disposed = false
+let initiatedHere = false
 let unsubscribeProgress: (() => void) | undefined
+let unsubscribeStatus: (() => void) | undefined
 
 function isComponentStatus(value: unknown): value is LocalRdpComponentStatus {
   return (
@@ -137,12 +139,20 @@ const canDownload = computed(() => {
   const current = status.value
   if (!current || !props.supported || !props.localMode) return false
   if (current.devLocked || downloading.value || props.busy) return false
-  return current.status === 'missing' || current.status === 'outdated'
+  return current.status === 'missing' || current.status === 'outdated' || current.status === 'ready'
+})
+
+const showDownloadButton = computed(() => {
+  const current = status.value
+  if (!current || current.devLocked) return false
+  return current.status === 'missing' || current.status === 'outdated' || current.status === 'ready'
 })
 
 const downloadLabel = computed(() => {
   if (downloading.value) return ct('downloading')
-  return status.value?.status === 'outdated' ? ct('update') : ct('download')
+  if (status.value?.status === 'outdated') return ct('update')
+  if (status.value?.status === 'ready') return ct('redownload')
+  return ct('download')
 })
 
 function formatSize(bytes: number): string {
@@ -181,14 +191,17 @@ const progressText = computed(() => {
 async function startDownload() {
   const invoke = window.electronAPI?.localRdp
   if (!invoke || !canDownload.value) return
+  initiatedHere = true
   downloading.value = true
   downloadError.value = ''
   try {
     const next = await invoke('downloadComponent')
+    if (disposed) return
     if (isComponentStatus(next)) applyStatus(next)
     message.success(ct('downloadSucceeded'))
     emit('installed')
   } catch (error) {
+    if (disposed) return
     const raw = error instanceof Error ? error.message : String(error)
     if (raw.includes('local_rdp_component_cancelled')) {
       message.warning(ct('downloadCancelled'))
@@ -199,8 +212,11 @@ async function startDownload() {
     }
     await refresh()
   } finally {
-    downloading.value = false
-    progress.value = undefined
+    initiatedHere = false
+    if (!disposed) {
+      downloading.value = false
+      progress.value = undefined
+    }
   }
 }
 
@@ -231,9 +247,25 @@ if (typeof window !== 'undefined' && window.electronAPI?.onLocalRdpComponentProg
   })
 }
 
+if (typeof window !== 'undefined' && window.electronAPI?.onLocalRdpComponentStatus) {
+  unsubscribeStatus = window.electronAPI.onLocalRdpComponentStatus(next => {
+    if (disposed || !isComponentStatus(next)) return
+    const wasDownloading = downloading.value
+    applyStatus(next)
+    if (initiatedHere || !wasDownloading || next.downloading) return
+    if (next.error) {
+      downloadError.value = localRdpErrorText(new Error(next.error), ct('downloadFailed'), t)
+    } else if (next.status === 'ready') {
+      downloadError.value = ''
+      emit('installed')
+    }
+  })
+}
+
 onBeforeUnmount(() => {
   disposed = true
   unsubscribeProgress?.()
+  unsubscribeStatus?.()
 })
 
 defineExpose({ refresh })
@@ -245,8 +277,8 @@ defineExpose({ refresh })
       <a-tag v-if="tagLabel" :color="tagColor">{{ tagLabel }}</a-tag>
       <span v-if="versionSummary" class="component-version">{{ versionSummary }}</span>
       <a-button
-        v-if="status.status === 'missing' || status.status === 'outdated'"
-        type="primary"
+        v-if="showDownloadButton"
+        :type="status.status === 'ready' ? 'default' : 'primary'"
         size="small"
         :loading="downloading"
         :disabled="!canDownload"

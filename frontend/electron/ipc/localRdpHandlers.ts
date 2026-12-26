@@ -610,12 +610,44 @@ export function registerLocalRdp(
     if (!supported) throw new Error('local_preview_unavailable')
     if (action === 'downloadComponent') {
       if (appQuitting || quitPending()) throw new Error('session_app_transition')
+      const notifyStatus = (
+        status: ReturnType<typeof getComponentService> extends {
+          getStatus: () => infer S
+        }
+          ? S
+          : never
+      ) => {
+        const currentOwner = mainWindow()
+        if (
+          currentOwner &&
+          !currentOwner.isDestroyed() &&
+          !currentOwner.webContents.isDestroyed()
+        ) {
+          currentOwner.webContents.send('local-rdp:component-status', status)
+        }
+      }
       return trackSystem(
-        getComponentService().downloadComponent(progress => {
-          if (!owner.isDestroyed() && !owner.webContents.isDestroyed()) {
-            owner.webContents.send('local-rdp:component-progress', progress)
-          }
-        })
+        getComponentService()
+          .downloadComponent(progress => {
+            const currentOwner = mainWindow()
+            if (
+              currentOwner &&
+              !currentOwner.isDestroyed() &&
+              !currentOwner.webContents.isDestroyed()
+            ) {
+              currentOwner.webContents.send('local-rdp:component-progress', progress)
+            }
+          })
+          .then(
+            status => {
+              notifyStatus(status)
+              return status
+            },
+            error => {
+              notifyStatus(getComponentService().getStatus())
+              throw error
+            }
+          )
       )
     }
     if (action === 'cancelComponentDownload') return getComponentService().cancelDownload()
