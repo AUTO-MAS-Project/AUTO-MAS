@@ -1,6 +1,7 @@
 """存量专项的客户端调用借用当前游戏插件，不再各自创建游戏进程管理器。"""
 
 import asyncio
+import time
 from pathlib import Path
 from typing import Any
 
@@ -79,7 +80,55 @@ class ClientProcess(ProcessManager):
         device.control.check_subscription(device.device_uid, device.ticket)
         return device.control, device.device_uid, device.ticket
 
-    async def open_launcher(self, program: Path, *args: str) -> None:
+    async def open_configured_launcher(
+        self,
+        owner: GameBindingOwner,
+        executable: Path,
+        *,
+        deadline: float,
+    ) -> bool:
+        """旧通用托管借用游戏目标的启动器，同时跟踪本轮拉起的游戏。"""
+        control = _bound_client(owner, device=self._device)
+        if control is None:
+            return False
+        info = control.config.info
+        launcher = getattr(info, "launch_path", None)
+        if (
+            not getattr(info, "launch_with_launcher", False)
+            or launcher is None
+            or launcher.resolve() == executable.resolve()
+        ):
+            return False
+
+        started_at = time.time()
+        logger.info(f"通过启动器启动游戏: {launcher}")
+        try:
+            await self.open_launcher(
+                launcher,
+                *getattr(info, "arguments", ()),
+                cwd=getattr(info, "working_directory", None),
+            )
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise RuntimeError("未能在限定时间内启动目标进程")
+            await self.search_process(
+                ProcessInfo(exe=str(executable)),
+                timeout_seconds=remaining,
+                min_create_time=started_at,
+            )
+        except (asyncio.CancelledError, Exception):
+            # 尚未登记本轮游戏 PID 时也可能已由启动器拉起游戏。只收当前
+            # 会话、本次启动之后的目标客户端，不关闭启动器或残留实例。
+            try:
+                await self.stop_launcher_client(executable, started_at)
+            except Exception as e:
+                logger.opt(exception=True).warning(f"关闭本轮启动的游戏失败: {e}")
+            raise
+        return True
+
+    async def open_launcher(
+        self, program: Path, *args: str, cwd: Path | None = None
+    ) -> None:
         """拉起启动器，交由专项完成后续交互与游戏就绪检查。"""
         if binding := self._binding():
             control, device_uid, ticket = binding
@@ -88,7 +137,9 @@ class ClientProcess(ProcessManager):
         # 这样交互中止时插件仍能按已绑定的客户端路径发现并关闭游戏。
         launcher = ProcessManager()
         try:
-            await launcher.open_process(program, *args, breakaway=True, owned=False)
+            await launcher.open_process(
+                program, *args, cwd=cwd, breakaway=True, owned=False
+            )
         finally:
             await launcher.clear()
 
