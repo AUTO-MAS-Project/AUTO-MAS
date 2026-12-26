@@ -99,15 +99,86 @@ it('首装无现役 Python，使用本轮清单、随包宿主约束及本机操
     },
   })
 })
-it('首装候选中部分撤包查询失败时保留已查明的排除项', async () => {
+const simplePage = (links: readonly string[]) =>
+  new Response(`<!DOCTYPE html><html><body>${links.join('\n')}</body></html>`, {
+    status: 200,
+    headers: { 'Content-Type': 'text/html; charset=utf-8' },
+  })
+
+it('国内镜像 Simple HTML 识别未撤回与已撤回（含无值/空值/带原因/多文件部分撤回与同包分组）', async () => {
+  const fetch = vi.fn(async (url: string) => {
+    if (url.includes('pypi.org')) throw new Error('pypi unreachable')
+    if (url === 'https://pypi.tuna.tsinghua.edu.cn/simple/auto-mas-test/') {
+      return simplePage([
+        '<a href="../../packages/auto_mas_test-1.0.0-py3-none-any.whl#sha256=aaa" data-yanked>whl</a>',
+        '<a href="../../packages/auto_mas_test-1.0.0.tar.gz#sha256=bbb" data-yanked="">tar</a>',
+        '<a href="../../packages/auto_mas_test-2.0.0-1-py3-none-any.whl" data-requires-python=">=3.11" data-yanked="broken >= 2.0">whl</a>',
+        '<a href="../../packages/auto-mas-test-3.0.0.zip">zip</a>',
+        '<a href="../../packages/auto_mas_test-3.0.0-py3-none-any.whl" data-yanked="partial">whl</a>',
+      ])
+    }
+    return new Response(null, { status: 404 })
+  })
+  vi.stubGlobal('fetch', fetch)
+
+  const result = await checkReleaseYanks(
+    [
+      { packageName: 'auto_mas_test', version: '1.0' },
+      { packageName: 'auto-mas-test', version: '2.0.0' },
+      { packageName: 'Auto.MAS.Test', version: '3.0.0' },
+    ],
+    signal
+  )
+
+  expect(fetch).toHaveBeenCalledTimes(1)
+  expect(fetch.mock.calls[0][0]).toBe('https://pypi.tuna.tsinghua.edu.cn/simple/auto-mas-test/')
+  expect(result).toMatchObject({
+    status: 'yanked',
+    excludedVersions: { 'auto-mas-test': ['1.0', '2.0.0'] },
+    packages: [
+      { packageName: 'auto_mas_test', version: '1.0', status: 'yanked' },
+      { packageName: 'auto-mas-test', version: '2.0.0', status: 'yanked' },
+      { packageName: 'Auto.MAS.Test', version: '3.0.0', status: 'ok' },
+    ],
+  })
+})
+
+it('主镜像 403/502/超时自动切换下一镜像，pypi.org 不可达时靠国内镜像完成', async () => {
+  const calls: string[] = []
+  const fetch = vi.fn(async (url: string) => {
+    calls.push(url)
+    if (url.startsWith('https://pypi.tuna.tsinghua.edu.cn/'))
+      return new Response('forbidden', { status: 403 })
+    if (url.startsWith('https://mirrors.aliyun.com/'))
+      return new Response('bad gateway', { status: 502 })
+    if (url.startsWith('https://mirrors.cloud.tencent.com/'))
+      return simplePage(['<a href="demo_pkg-1.2.3-py3-none-any.whl">demo</a>'])
+    throw new Error('pypi.org unreachable')
+  })
+  vi.stubGlobal('fetch', fetch)
+
+  const result = await checkReleaseYanks([{ packageName: 'demo-pkg', version: '1.2.3' }], signal)
+
+  expect(result).toMatchObject({
+    status: 'ok',
+    excludedVersions: {},
+    packages: [{ packageName: 'demo-pkg', version: '1.2.3', status: 'ok' }],
+  })
+  expect(calls).toEqual([
+    'https://pypi.tuna.tsinghua.edu.cn/simple/demo-pkg/',
+    'https://mirrors.aliyun.com/pypi/simple/demo-pkg/',
+    'https://mirrors.cloud.tencent.com/pypi/simple/demo-pkg/',
+  ])
+})
+
+it('首装候选中部分撤包查询失败时保留已查明的排除项且不阻塞启动', async () => {
   vi.stubGlobal(
     'fetch',
-    vi
-      .fn()
-      .mockResolvedValueOnce(
-        Response.json({ info: { name: 'test', version: '1.0' }, urls: [{ yanked: true }] })
-      )
-      .mockRejectedValueOnce(new Error('timeout'))
+    vi.fn(async (url: string) => {
+      if (url.endsWith('/simple/test/'))
+        return simplePage(['<a href="test-1.0-py3-none-any.whl" data-yanked="bad">test</a>'])
+      throw new DOMException('timeout', 'TimeoutError')
+    })
   )
   expect(
     await checkReleaseYanks(
@@ -117,7 +188,101 @@ it('首装候选中部分撤包查询失败时保留已查明的排除项', asyn
       ],
       signal
     )
-  ).toMatchObject({ status: 'incomplete', excludedVersions: { test: ['1.0'] } })
+  ).toMatchObject({
+    status: 'yanked',
+    excludedVersions: { test: ['1.0'] },
+    packages: [
+      { packageName: 'test', version: '1.0', status: 'yanked' },
+      { packageName: 'other', version: '1.0', status: 'skipped', reason: 'timeout' },
+    ],
+  })
+})
+
+it('全源断网、超时或第三方包 404 时放行不阻塞启动', async () => {
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async (url: string) => {
+      if (url.endsWith('/simple/local-only/')) return new Response(null, { status: 404 })
+      if (url.endsWith('/simple/broken-html/')) return new Response('not a simple page')
+      throw new TypeError('network down')
+    })
+  )
+
+  const result = await checkReleaseYanks(
+    [
+      { packageName: 'local-only', version: '0.1.0' },
+      { packageName: 'broken-html', version: '0.2.0' },
+      { packageName: 'offline-pkg', version: '0.3.0' },
+    ],
+    signal
+  )
+
+  expect(result).toMatchObject({
+    status: 'ok',
+    excludedVersions: {},
+    packages: [
+      { packageName: 'local-only', version: '0.1.0', status: 'skipped', reason: 'not_found' },
+      {
+        packageName: 'broken-html',
+        version: '0.2.0',
+        status: 'skipped',
+        reason: 'invalid_response',
+      },
+      {
+        packageName: 'offline-pkg',
+        version: '0.3.0',
+        status: 'skipped',
+        reason: 'connection_error',
+      },
+    ],
+  })
+})
+
+it('全源挂起时单包总耗时受控在 10 秒预算内并放行，且尊重外部取消信号', async () => {
+  vi.useFakeTimers()
+  try {
+    const startedAt: number[] = []
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((_url: string, init?: RequestInit) => {
+        startedAt.push(Date.now())
+        return new Promise((_resolve, reject) => {
+          init?.signal?.addEventListener(
+            'abort',
+            () => reject(init.signal?.reason ?? new DOMException('aborted', 'AbortError')),
+            { once: true }
+          )
+        })
+      })
+    )
+
+    const start = Date.now()
+    const pending = checkReleaseYanks([{ packageName: 'slow-pkg', version: '1.0.0' }], signal)
+    await vi.advanceTimersByTimeAsync(10_000)
+    const result = await pending
+    const elapsed = Date.now() - start
+
+    expect(result).toMatchObject({
+      status: 'ok',
+      excludedVersions: {},
+      packages: [
+        { packageName: 'slow-pkg', version: '1.0.0', status: 'skipped', reason: 'timeout' },
+      ],
+    })
+    expect(elapsed).toBeLessThanOrEqual(10_000)
+    expect(startedAt).toHaveLength(4)
+    expect(startedAt[1] - startedAt[0]).toBe(3_000)
+
+    const external = new AbortController()
+    const cancelled = checkReleaseYanks(
+      [{ packageName: 'abort-pkg', version: '1.0.0' }],
+      external.signal
+    )
+    external.abort(new DOMException('user cancelled', 'AbortError'))
+    await expect(cancelled).rejects.toThrow()
+  } finally {
+    vi.useRealTimers()
+  }
 })
 
 it.each([

@@ -4,11 +4,13 @@ import { join } from 'node:path'
 import {
   validPackage as packageName,
   validVersion,
+  sameVersion,
   versionFloor,
   validPlugin,
   retainedImpact,
   type InstalledReleasePlugin,
 } from './releaseRegistry'
+import { getLogger } from '../logger'
 import { compareVersions } from '../updateVersion'
 import type { RuntimeSolverInput } from './client'
 import { canonicalPackage, REQUIREMENT_PACKAGE, type ConflictPlugin } from './pluginConflictReport'
@@ -296,74 +298,196 @@ export function releasePreview(
   }
 }
 
-// 启动与在线快照都按发行源中的确切版本检查文件撤包状态。
+const logger = getLogger('发行目录')
+
+const YANK_SIMPLE_INDEXES = [
+  'https://pypi.tuna.tsinghua.edu.cn/simple/',
+  'https://mirrors.aliyun.com/pypi/simple/',
+  'https://mirrors.cloud.tencent.com/pypi/simple/',
+  'https://pypi.org/simple/',
+] as const
+const YANK_SOURCE_TIMEOUT_MS = 3_000
+const YANK_PACKAGE_TIMEOUT_MS = 10_000
+
+const HTML_COMMENT = /<!--[\s\S]*?-->/g
+const SIMPLE_LINK = /<a(?=[\s/])((?:"[^"]*"|'[^']*'|[^>"'])*)>/gi
+const HTML_ATTR = /([a-zA-Z_:][-a-zA-Z0-9_:.]*)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+)))?/g
+
+function parseSimpleDist(filename: string): { packageName: string; version: string } | undefined {
+  if (filename.endsWith('.whl')) {
+    const parts = filename.slice(0, -4).split('-')
+    if (parts.length !== 5 && (parts.length !== 6 || !/^\d/.test(parts[2]))) return
+    const [dist, ver] = parts
+    if (!packageName.test(dist) || !validVersion(ver)) return
+    return { packageName: canonicalPackage(dist), version: ver }
+  }
+  const stem = filename.endsWith('.tar.gz')
+    ? filename.slice(0, -7)
+    : filename.endsWith('.zip')
+      ? filename.slice(0, -4)
+      : undefined
+  if (!stem) return
+  const dash = stem.lastIndexOf('-')
+  if (dash <= 0) return
+  const dist = stem.slice(0, dash)
+  const ver = stem.slice(dash + 1)
+  if (!packageName.test(dist) || !validVersion(ver)) return
+  return { packageName: canonicalPackage(dist), version: ver }
+}
+
+function parseSimpleLinks(
+  html: string,
+  expectedPackage: string
+): { version: string; yanked: boolean }[] {
+  const files: { version: string; yanked: boolean }[] = []
+  const cleaned = html.replace(HTML_COMMENT, '')
+  for (const link of cleaned.matchAll(SIMPLE_LINK)) {
+    let href: string | undefined
+    let yanked = false
+    for (const attr of link[1].matchAll(HTML_ATTR)) {
+      const attrName = attr[1].toLowerCase()
+      if (attrName === 'href') href = attr[2] ?? attr[3] ?? attr[4]
+      else if (attrName === 'data-yanked') yanked = true
+    }
+    if (!href) continue
+    const path = href.split(/[?#]/, 1)[0]
+    const segment = path.slice(path.lastIndexOf('/') + 1)
+    let filename = segment
+    try {
+      filename = decodeURIComponent(segment)
+    } catch {
+      // 保留原始文件名段，交给发行文件名解析决定是否忽略。
+    }
+    const parsed = parseSimpleDist(filename)
+    if (!parsed || parsed.packageName !== expectedPackage) continue
+    files.push({ version: parsed.version, yanked })
+  }
+  return files
+}
+
+// 启动与在线快照优先查国内镜像 PEP 503/592 Simple HTML，PyPI 仅作兜底；查不清时放行不阻断启动。
 export async function checkReleaseYanks(
   pins: readonly { packageName: string; version: string }[],
   signal: AbortSignal
 ): Promise<Record<string, unknown>> {
   const excludedVersions: Record<string, string[]> = Object.create(null)
-  const unique = new Map(
-    pins.map(({ packageName, version }) => [
-      canonicalPackage(packageName) + '==' + version,
-      { packageName, version },
-    ])
-  )
-  const packages = await Promise.all(
-    [...unique.values()].map(async pin => {
-      const name = canonicalPackage(pin.packageName)
-      if (!packageName.test(name) || !validVersion(pin.version))
-        return { ...pin, status: 'incomplete', reason: 'invalid_input' }
-      const timeout = AbortSignal.timeout(10000)
-      try {
-        const response = await fetch(
-          'https://pypi.org/pypi/' + name + '/' + encodeURIComponent(pin.version) + '/json',
-          {
-            signal: AbortSignal.any([signal, timeout]),
-            redirect: 'error',
-          }
-        )
-        if (!response.ok)
-          return {
-            ...pin,
-            status: 'incomplete',
-            reason: response.status === 404 ? 'not_found' : 'http_error',
-            httpStatus: response.status,
-          }
-        const { urls, info } = ((await response.json()) ?? {}) as {
-          urls: { yanked: boolean }[]
-          info: { name: string; version: string }
-        }
-        if (
-          typeof info?.name !== 'string' ||
-          canonicalPackage(info.name) !== name ||
-          info.version !== pin.version ||
-          !Array.isArray(urls) ||
-          !urls.length ||
-          urls.some(file => typeof file?.yanked !== 'boolean')
-        )
-          return { ...pin, status: 'incomplete', reason: 'invalid_response' }
-        const yanked = urls.every(file => file.yanked)
-        if (yanked) (excludedVersions[name] ??= []).push(pin.version)
-        return { ...pin, status: yanked ? 'yanked' : 'ok' }
-      } catch (error) {
+  type Pin = { packageName: string; version: string }
+  type PackageOutcome = Pin & {
+    status: 'ok' | 'yanked' | 'skipped'
+    reason?: string
+    httpStatus?: number
+  }
+  const unique = new Map<string, Pin>()
+  for (const { packageName: rawName, version } of pins) {
+    const key = canonicalPackage(rawName) + '==' + version
+    if (!unique.has(key)) unique.set(key, { packageName: rawName, version })
+  }
+  const uniquePins = [...unique.values()]
+  const outcomes = new Map<Pin, PackageOutcome>()
+  const groups = new Map<string, Pin[]>()
+  for (const pin of uniquePins) {
+    const name = canonicalPackage(pin.packageName)
+    if (!packageName.test(name) || !validVersion(pin.version)) {
+      logger.warn?.(`撤包检查跳过无效输入（${pin.packageName}==${pin.version}）`)
+      outcomes.set(pin, { ...pin, status: 'skipped', reason: 'invalid_input' })
+      continue
+    }
+    const list = groups.get(name)
+    if (list) list.push(pin)
+    else groups.set(name, [pin])
+  }
+
+  await Promise.all(
+    [...groups.entries()].map(async ([name, group]) => {
+      const unresolved = new Set(group)
+      const resolved = new Map<Pin, boolean>()
+      let lastReason = 'connection_error'
+      let lastHttpStatus: number | undefined
+      const deadline = Date.now() + YANK_PACKAGE_TIMEOUT_MS
+
+      for (const index of YANK_SIMPLE_INDEXES) {
         signal.throwIfAborted()
-        const reason =
-          timeout.aborted || (error instanceof Error && error.name === 'TimeoutError')
-            ? 'timeout'
-            : error instanceof SyntaxError
-              ? 'invalid_response'
+        const remaining = deadline - Date.now()
+        if (remaining <= 0) {
+          lastReason = 'timeout'
+          lastHttpStatus = undefined
+          break
+        }
+        const sourceController = new AbortController()
+        const timer = setTimeout(
+          () =>
+            sourceController.abort(
+              new DOMException('The operation was aborted due to timeout', 'TimeoutError')
+            ),
+          Math.min(YANK_SOURCE_TIMEOUT_MS, remaining)
+        )
+        try {
+          const response = await fetch(index + name + '/', {
+            headers: { Accept: 'application/vnd.pypi.simple.v1+html, text/html;q=0.9' },
+            signal: AbortSignal.any([signal, sourceController.signal]),
+          })
+          if (!response.ok) {
+            lastReason = response.status === 404 ? 'not_found' : 'http_error'
+            lastHttpStatus = response.status
+            continue
+          }
+          const html = await response.text()
+          const files = parseSimpleLinks(html, name)
+          if (!files.length) {
+            lastReason = 'invalid_response'
+            lastHttpStatus = undefined
+            continue
+          }
+          for (const pin of [...unresolved]) {
+            const matches = files.filter(file => sameVersion(file.version, pin.version))
+            if (!matches.length) continue
+            resolved.set(
+              pin,
+              matches.every(file => file.yanked)
+            )
+            unresolved.delete(pin)
+          }
+          if (!unresolved.size) break
+          lastReason = 'not_found'
+          lastHttpStatus = undefined
+        } catch (error) {
+          signal.throwIfAborted()
+          lastReason =
+            sourceController.signal.aborted ||
+            (error instanceof Error && error.name === 'TimeoutError')
+              ? 'timeout'
               : 'connection_error'
-        return { ...pin, status: 'incomplete', reason }
+          lastHttpStatus = undefined
+        } finally {
+          clearTimeout(timer)
+        }
+      }
+
+      for (const pin of group) {
+        if (resolved.has(pin)) {
+          const yanked = resolved.get(pin)!
+          if (yanked) (excludedVersions[name] ??= []).push(pin.version)
+          outcomes.set(pin, { ...pin, status: yanked ? 'yanked' : 'ok' })
+        } else {
+          logger.warn?.(
+            `撤包检查未完成，按放行处理（${name}==${pin.version}，原因：${lastReason}${
+              lastHttpStatus !== undefined ? ` HTTP ${lastHttpStatus}` : ''
+            }）`
+          )
+          outcomes.set(pin, {
+            ...pin,
+            status: 'skipped',
+            reason: lastReason,
+            ...(lastHttpStatus !== undefined ? { httpStatus: lastHttpStatus } : {}),
+          })
+        }
       }
     })
   )
+
   return {
-    packages,
+    packages: uniquePins.map(pin => outcomes.get(pin)!),
     excludedVersions,
-    status: packages.some(p => p.status === 'incomplete')
-      ? 'incomplete'
-      : Object.keys(excludedVersions).length
-        ? 'yanked'
-        : 'ok',
+    status: Object.keys(excludedVersions).length ? 'yanked' : 'ok',
   }
 }
