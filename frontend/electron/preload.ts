@@ -48,6 +48,8 @@ const electronAPI = {
   windowClose: () => ipcRenderer.invoke('window-close'),
   windowHideToTray: () => ipcRenderer.invoke('window-hide-to-tray'),
   notifyRendererReady: () => ipcRenderer.send('renderer-ready'),
+  desktopStartupDuration: (visible: boolean): Promise<string | null> =>
+    ipcRenderer.invoke('desktop-startup-duration', visible),
   notifyNativeCloseHandlerReady: () => ipcRenderer.send('native-window-close-handler-ready'),
   windowIsMaximized: () => ipcRenderer.invoke('window-is-maximized'),
   onWindowMaximizedChange: (callback: (maximized: boolean) => void) => {

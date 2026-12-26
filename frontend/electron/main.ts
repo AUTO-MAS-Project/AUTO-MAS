@@ -132,7 +132,11 @@ import { BackupQuitWait, type OwnedAutomaticApplicationExit } from './services/a
 import { setupStartupHardware, localStartupAttempt } from './services/startupHardware/monitor'
 import { startupProbeConfig, flushStartupHardwareLog } from './services/startupHardware/config'
 import { migrateUserData, selectUserDataLock } from './services/userDataMigration'
-import { recordDesktopStartup } from './services/startupTiming'
+import {
+  beginDesktopLaunch,
+  isDesktopLaunchLocalUrl,
+  recordDesktopStartup,
+} from './services/startupTiming'
 
 // 开发版目录必须在 app ready 之前确定。
 const hasExplicitDeveloperHome = applyInstanceIdentity()
@@ -147,21 +151,24 @@ const targetUserDataPath = app.getPath('userData')
 const legacyUserDataPath = hasExplicitDeveloperHome
   ? undefined
   : path.join(app.getPath('appData'), isDevelopmentEnvironment() ? 'frontend-dev' : 'frontend')
-let lockPath: string
-try {
-  lockPath = selectUserDataLock(legacyUserDataPath, targetUserDataPath)
-} catch (error) {
+const desktopLaunch = beginDesktopLaunch(
+  () => selectUserDataLock(legacyUserDataPath, targetUserDataPath),
+  pathToLock => {
+    if (pathToLock !== targetUserDataPath) app.setPath('userData', pathToLock)
+    return app.requestSingleInstanceLock()
+  }
+)
+if (desktopLaunch.kind === 'lock-selection-failed') {
   // 标记不可读时无法确定另一实例持有哪把锁，停止启动以免并发写入。
-  logger.error('读取用户数据迁移标记失败', error)
+  logger.error('读取用户数据迁移标记失败', desktopLaunch.error)
   app.quit()
   process.exit(1)
 }
-if (lockPath !== targetUserDataPath) app.setPath('userData', lockPath)
-const gotTheLock = app.requestSingleInstanceLock()
-if (!gotTheLock) {
+if (desktopLaunch.kind === 'duplicate') {
   app.quit()
   process.exit(0)
 }
+const { lockPath, timing: desktopLaunchTiming } = desktopLaunch
 
 const userDataMigration = migrateUserData(legacyUserDataPath, targetUserDataPath, lockPath)
 if (userDataMigration.path !== app.getPath('userData')) {
@@ -172,6 +179,7 @@ app.setPath('sessionData', userDataMigration.path)
 if (userDataMigration.error) {
   logger.warn(`用户数据迁移失败: ${userDataMigration.error}`)
   if (lockPath === targetUserDataPath) {
+    desktopLaunchTiming.finishStartup({ success: false, error: userDataMigration.error }, false)
     app.quit()
     process.exit(1)
   }
@@ -505,8 +513,6 @@ function createTray(): boolean {
 
   return true
 }
-
-let startupPlanRequested = false
 
 // 显示主窗口
 function showMainWindow(): void {
@@ -1144,6 +1150,9 @@ function createWindow() {
       // 首次加载失败仍按启动偏好恢复；加载后进入托盘的窗口继续保持隐藏。
       keepHiddenAfterRecovery = hasLoadedMainWindow && !win.isVisible()
     },
+    onGiveUp: () => {
+      if (mainWindow === win) desktopLaunchTiming.rendererRecoveryGaveUp()
+    },
   })
 
   let responseIncident: ReturnType<
@@ -1201,7 +1210,7 @@ function createWindow() {
       isAutoStart &&
       isInitialStartup &&
       config.Start.IfMinimizeDirectly &&
-      !startupPlanRequested &&
+      !desktopLaunchTiming.startupPlanRequested &&
       hideMainWindowToTray()
     ) {
       notifyWindowActivity('background')
@@ -1776,6 +1785,20 @@ ipcMain.on('renderer-ready', event => {
   if (!isApplicationWindowSender(event, mainWindow, { allowDevelopment: true })) return
   recordDesktopStartup('Vue 根组件就绪')
   if (event.senderFrame) mainRendererRecovery?.rendererReady(event.senderFrame)
+})
+
+ipcMain.handle('desktop-startup-duration', (event, visible: boolean) => {
+  const fromMainWindow = () =>
+    isDesktopLaunchLocalUrl(event.senderFrame?.url) &&
+    isApplicationWindowSender(event, mainWindow, { allowDevelopment: true })
+  if (!fromMainWindow()) return null
+  desktopLaunchTiming.markWindowUsable()
+  // 在托盘启动时仍按实际就绪时间结算，等第一次显示主窗口再交付。
+  return visible
+    ? desktopLaunchTiming.takeForWindow(
+        () => fromMainWindow() && !!mainWindow?.isVisible() && !mainWindow.isMinimized()
+      )
+    : null
 })
 
 ipcMain.on('native-window-close-handler-ready', event => {
@@ -2427,6 +2450,7 @@ app.on('child-process-gone', (_event, details) => {
 })
 
 app.on('will-quit', () => {
+  desktopLaunchTiming.cancelIfPending()
   finishScheduledWakeupQuit({ restart: relaunchAfterQuit })
   disposeAnalytics()
   desktopMascot.dispose()
@@ -2493,7 +2517,8 @@ app.whenReady().then(async () => {
   const updateRoot = path.dirname(app.getPath('exe'))
   startAnalytics()
   setupStartupHardware(startupProbeConfig, () => analyticsService.getContext())
-  if (getBackendOwnership() === 'owned') {
+  const ownsStartupBackend = getBackendOwnership() === 'owned'
+  if (ownsStartupBackend) {
     getBackendService().setPreviewOwnerExitObserver(() => {
       desktopSession?.backendExited()
       localRdp?.backendExited()
@@ -2511,10 +2536,12 @@ app.whenReady().then(async () => {
     },
     () => {
       // 确认可能早于窗口加载结束，页面就绪后也不能再次藏到托盘。
-      startupPlanRequested = true
+      desktopLaunchTiming.markStartupPlanRequested()
       showMainWindow()
     }
   ).then(result => {
+    // 自动重试和窗口接入都复用同一次启动；只在进程拥有的首条启动链结案时写总计。
+    desktopLaunchTiming.finishStartup(result, ownsStartupBackend)
     if (result.success && desktopUpdatesEnabled) void recoverUpdateMaterials(updateRoot)
     if (!result.success) {
       const attempt = localStartupAttempt()
@@ -2524,7 +2551,6 @@ app.whenReady().then(async () => {
         result.code?.match(/^[A-Z_]{1,64}$/) ? result.code : 'unknown'
       )
       attempt?.stop()
-      logger.warn(`桌面启动未完成: ${result.error ?? result.code}`)
     }
   })
   const handlersStartedAt = performance.now()

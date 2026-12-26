@@ -18,6 +18,7 @@
   "core.apiErrors.userLoadRetry": "アカウントの読み込みに失敗しました：{reason}",
   "core.apiErrors.userOrderFailed": "アカウントの並べ替えに失敗しました",
   "core.apiErrors.userSaveFailed": "アカウントの保存に失敗しました",
+  "core.app.startupDuration": "起動に {seconds} 秒かかりました",
   "core.common.cancel": "キャンセル",
   "core.common.close": "閉じる",
   "core.common.confirm": "OK",

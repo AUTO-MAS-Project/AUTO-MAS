@@ -18,6 +18,7 @@
   "core.apiErrors.userLoadRetry": "Could not load accounts: {reason}",
   "core.apiErrors.userOrderFailed": "Failed to reorder accounts",
   "core.apiErrors.userSaveFailed": "Failed to save the account",
+  "core.app.startupDuration": "Startup took {seconds} s",
   "core.common.cancel": "Cancel",
   "core.common.close": "Close",
   "core.common.confirm": "OK",

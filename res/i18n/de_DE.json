@@ -18,6 +18,7 @@
   "core.apiErrors.userLoadRetry": "Konten können nicht geladen werden: {reason}",
   "core.apiErrors.userOrderFailed": "Die Reihenfolge der Konten konnte nicht geändert werden.",
   "core.apiErrors.userSaveFailed": "Fehler beim Speichern des Kontos",
+  "core.app.startupDuration": "Startdauer: {seconds} s",
   "core.common.cancel": "Abbrechen",
   "core.common.close": "Schließen",
   "core.common.confirm": "OK",
