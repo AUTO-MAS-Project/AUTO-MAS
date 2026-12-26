@@ -409,4 +409,105 @@ describe('localRdpComponentService', () => {
     await expect(service.downloadComponent()).rejects.toThrow('local_rdp_component_invalid_package')
     expect(fs.existsSync(path.join(targetBase, 'local-rdp'))).toBe(false)
   })
+
+  it('assertIdle 异步空窗期间的并发下载复用同一任务，并支持等待期取消', async () => {
+    const root = makeTempDir('auto-mas-rdp-singleflight-')
+    const targetBase = path.join(root, 'resources')
+    const versionFile = path.join(root, 'local-rdp-version.txt')
+    fs.writeFileSync(versionFile, 'v0.1.0\n')
+
+    const zipBytes = await createValidBundleZip('v0.1.0')
+    const zipHash = sha256Hex(zipBytes)
+
+    let releaseFirstIdle!: () => void
+    let idleCalls = 0
+    const assertIdle = vi.fn(async () => {
+      idleCalls += 1
+      if (idleCalls === 1) {
+        await new Promise<void>(resolve => {
+          releaseFirstIdle = resolve
+        })
+      }
+    })
+
+    const fetchMock = vi.fn<OnlineFetch>(async url => {
+      if (url.endsWith('/versions')) {
+        return bufferResponse(
+          200,
+          JSON.stringify({
+            code: 0,
+            data: [
+              {
+                version_no: 1,
+                file_size: zipBytes.length,
+                sha256: zipHash,
+                change_note: 'v0.1.0',
+              },
+            ],
+          })
+        )
+      }
+      return bufferResponse(200, zipBytes, { 'content-length': String(zipBytes.length) })
+    })
+
+    const service = createLocalRdpComponentService({
+      targetBaseDir: () => targetBase,
+      versionFilePaths: () => [versionFile],
+      fetch: fetchMock,
+      assertIdle,
+      env: () => ({}),
+      platform: 'win32',
+      arch: 'x64',
+    })
+
+    const phases1: string[] = []
+    const phases2: string[] = []
+    const first = service.downloadComponent(p => {
+      if (!phases1.includes(p.phase)) phases1.push(p.phase)
+    })
+    const second = service.downloadComponent(p => {
+      if (!phases2.includes(p.phase)) phases2.push(p.phase)
+    })
+    expect(second).toBe(first)
+    expect(service.getStatus().downloading).toBe(true)
+
+    // 放行首次 assertIdle 后只发起一次版本查询与一次归档下载
+    await Promise.resolve()
+    releaseFirstIdle()
+    const [status1, status2] = await Promise.all([first, second])
+    expect(status1).toMatchObject({
+      status: 'ready',
+      installedVersion: 'v0.1.0',
+      downloading: false,
+    })
+    expect(status2).toEqual(status1)
+    expect(assertIdle).toHaveBeenCalledTimes(2)
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+    expect(phases1).toEqual(['metadata', 'downloading', 'verifying', 'extracting', 'installing'])
+    expect(phases2).toEqual(phases1)
+
+    // 等待 assertIdle 期间触发取消时不会发起任何网络请求
+    let releaseCancelIdle!: () => void
+    const cancelFetchMock = vi.fn<OnlineFetch>()
+    const cancelService = createLocalRdpComponentService({
+      targetBaseDir: () => path.join(root, 'resources-cancel'),
+      versionFilePaths: () => [versionFile],
+      fetch: cancelFetchMock,
+      assertIdle: async () => {
+        await new Promise<void>(resolve => {
+          releaseCancelIdle = resolve
+        })
+      },
+      env: () => ({}),
+      platform: 'win32',
+      arch: 'x64',
+    })
+    const pending = cancelService.downloadComponent()
+    await Promise.resolve()
+    cancelService.cancelDownload()
+    releaseCancelIdle()
+    await expect(pending).rejects.toThrow('local_rdp_component_cancelled')
+    expect(cancelFetchMock).not.toHaveBeenCalled()
+    expect(cancelService.getStatus().downloading).toBe(false)
+  })
 })

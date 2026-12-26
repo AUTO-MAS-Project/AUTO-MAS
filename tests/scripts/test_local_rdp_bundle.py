@@ -128,6 +128,10 @@ def test_local_rdp_version_file_and_workflows_contract():
         build_app["jobs"]["local-rdp"]["uses"]
         == "./.github/workflows/build-local-rdp.yml"
     )
+    release_needs = build_app["jobs"]["release"]["needs"]
+    if isinstance(release_needs, str):
+        release_needs = [release_needs]
+    assert set(release_needs) >= {"build", "local-rdp"}
 
     unpacked = yaml.safe_load(
         (
@@ -147,3 +151,13 @@ def test_local_rdp_version_file_and_workflows_contract():
     assert "workflow_dispatch" in on_config
     assert "workflow_call" in on_config
     assert set(rdp_workflow["jobs"]) == {"check", "build", "publish"}
+    check_step = next(
+        step
+        for step in rdp_workflow["jobs"]["check"]["steps"]
+        if step.get("id") == "check_version"
+    )
+    check_script = check_step["run"]
+    assert check_script.index("/api/v1/files/auto-mas/Resource/local-rdp/versions") < (
+        check_script.index("缺少 GitHub Actions variable: DATACENTER_LOCALRDP_FILE_ID")
+    )
+    assert "跳过本地 RDP 组件自动发布" not in check_script

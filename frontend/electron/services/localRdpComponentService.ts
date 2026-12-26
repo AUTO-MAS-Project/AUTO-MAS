@@ -290,12 +290,16 @@ export function createLocalRdpComponentService(options: LocalRdpComponentService
     promise: Promise<LocalRdpComponentStatus>
     abort: AbortController
     progress?: LocalRdpComponentProgress
+    listeners: Set<(progress: LocalRdpComponentProgress) => void>
   } | null = null
   let lastError: string | undefined
 
   const setActiveProgress = (abort: AbortController, progress: LocalRdpComponentProgress): void => {
     if (activeDownload && activeDownload.abort === abort) {
       activeDownload.progress = progress
+      for (const listener of activeDownload.listeners) {
+        listener(progress)
+      }
     }
   }
 
@@ -855,38 +859,62 @@ export function createLocalRdpComponentService(options: LocalRdpComponentService
     }
   }
 
-  const downloadComponent = async (
+  const downloadComponent = (
     onProgress?: (progress: LocalRdpComponentProgress) => void
   ): Promise<LocalRdpComponentStatus> => {
     if (!supported) {
-      throw new LocalRdpComponentError('local_preview_unavailable')
+      return Promise.reject(new LocalRdpComponentError('local_preview_unavailable'))
+    }
+    if (activeDownload) {
+      if (onProgress) activeDownload.listeners.add(onProgress)
+      return activeDownload.promise
     }
     const initial = inspectDisk()
     if (initial.devLocked) {
-      throw new LocalRdpComponentError('local_rdp_dev_locked')
+      return Promise.reject(new LocalRdpComponentError('local_rdp_dev_locked'))
     }
     if (!initial.requiredVersion) {
-      throw new LocalRdpComponentError('local_rdp_version_unavailable')
+      return Promise.reject(new LocalRdpComponentError('local_rdp_version_unavailable'))
     }
-    if (activeDownload) {
-      return activeDownload.promise
-    }
-    await options.assertIdle?.()
 
     const requiredVersion = initial.requiredVersion
     const targetBaseDir = options.targetBaseDir()
     const abort = new AbortController()
+    const listeners = new Set<(progress: LocalRdpComponentProgress) => void>()
+    if (onProgress) listeners.add(onProgress)
     const report = (progress: LocalRdpComponentProgress): void => {
       setActiveProgress(abort, progress)
-      onProgress?.(progress)
+    }
+
+    const runAssertIdle = async (): Promise<void> => {
+      if (abort.signal.aborted) {
+        throw new LocalRdpComponentError('local_rdp_component_cancelled')
+      }
+      try {
+        await options.assertIdle?.()
+      } catch (error) {
+        if (error instanceof LocalRdpComponentError) {
+          throw error
+        }
+        const message = error instanceof Error ? error.message : ''
+        if (/^[a-z][a-z0-9_]+$/.test(message)) {
+          throw new LocalRdpComponentError(message)
+        }
+        throw error
+      }
+      if (abort.signal.aborted) {
+        throw new LocalRdpComponentError('local_rdp_component_cancelled')
+      }
     }
 
     lastError = undefined
-    const run = (async (): Promise<LocalRdpComponentStatus> => {
+    // 在首次 await 之前同步占用单飞槽位，避免 assertIdle 异步空窗期间并发触发多份下载与覆盖安装。
+    const run = Promise.resolve().then(async (): Promise<LocalRdpComponentStatus> => {
       const stagingRoot = path.join(targetBaseDir, `.local-rdp-staging-${crypto.randomUUID()}`)
       const partPath = path.join(stagingRoot, 'bundle.zip.part')
       const extractDir = path.join(stagingRoot, 'extract')
       try {
+        await runAssertIdle()
         const baseUrl = getBaseUrl()
         report({
           phase: 'metadata',
@@ -932,7 +960,7 @@ export function createLocalRdpComponentService(options: LocalRdpComponentService
           percent: 100,
         })
         await extractAndVerifyArchive(partPath, extractDir, requiredVersion, abort.signal)
-        await options.assertIdle?.()
+        await runAssertIdle()
         report({
           phase: 'installing',
           version: requiredVersion,
@@ -961,9 +989,9 @@ export function createLocalRdpComponentService(options: LocalRdpComponentService
         removeQuietly(stagingRoot)
         clearActiveDownload(abort)
       }
-    })()
+    })
 
-    activeDownload = { promise: run, abort }
+    activeDownload = { promise: run, abort, listeners }
     return run
   }
 

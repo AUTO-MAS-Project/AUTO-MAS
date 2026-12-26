@@ -313,7 +313,7 @@ jobs:
   release:
     name: 发布 GitHub 发行版
     runs-on: ubuntu-latest
-    needs: build
+    needs: [build, local-rdp]
     permissions:
       contents: write
       actions: write

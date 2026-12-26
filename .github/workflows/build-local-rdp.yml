@@ -26,7 +26,7 @@ on:
         type: string
         default: r2
       skip_if_exists:
-        description: data 站已存在当前版本号（或未配置目标文件 ID）时跳过构建与发布
+        description: data 站已存在当前版本号时跳过构建与发布
         required: false
         type: boolean
         default: true
@@ -91,15 +91,6 @@ jobs:
           Add-Content -LiteralPath $env:GITHUB_OUTPUT -Value "local_rdp_version=$version" -Encoding utf8
           Add-Content -LiteralPath $env:GITHUB_OUTPUT -Value "upload_mode=$($env:UPLOAD_MODE)" -Encoding utf8
 
-          if ([string]::IsNullOrWhiteSpace($env:DATACENTER_LOCALRDP_FILE_ID)) {
-            if ($env:SKIP_IF_EXISTS -eq 'true') {
-              Write-Warning '未配置 GitHub Actions variable: DATACENTER_LOCALRDP_FILE_ID，跳过本地 RDP 组件自动发布'
-              Add-Content -LiteralPath $env:GITHUB_OUTPUT -Value 'should_publish=false' -Encoding utf8
-              exit 0
-            }
-            throw '缺少 GitHub Actions variable: DATACENTER_LOCALRDP_FILE_ID'
-          }
-
           $checkScript = @'
           import json, os, sys, urllib.error, urllib.request
 
@@ -154,6 +145,9 @@ jobs:
             throw "data 站已存在本地 RDP 组件 $version；如需覆盖请勾选 force_upload"
           }
 
+          if ([string]::IsNullOrWhiteSpace($env:DATACENTER_LOCALRDP_FILE_ID)) {
+            throw '缺少 GitHub Actions variable: DATACENTER_LOCALRDP_FILE_ID'
+          }
           if ($env:HAS_DATACENTER_PUBLIC_KEY -ne 'true') {
             throw '缺少 GitHub Actions variable: DATACENTER_RELEASE_TOOL_PUBLIC_KEY'
           }
