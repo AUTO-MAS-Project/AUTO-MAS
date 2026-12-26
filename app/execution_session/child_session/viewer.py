@@ -33,6 +33,7 @@ CLSID = "{A0C63C30-F08D-4AB4-907C-34905D770C7D}"
 WINDOW_CLASS = "AutoMasDesktopSession"
 WM_SIZE, WM_CLOSE, WM_SETFOCUS = 5, 0x10, 7
 WM_DISPLAYCHANGE, WM_TIMER, WM_RDP_EVENT = 0x7E, 0x113, 0x8002
+WM_HOST_COMMAND = 0x8003
 SW_SHOW_NOACTIVATE, SW_RESTORE = 4, 9
 SWP_NOSIZE, SWP_NOMOVE, SWP_NOZORDER, SWP_NOACTIVATE = 1, 2, 4, 16
 GW_HWNDPREV = 3
@@ -285,7 +286,7 @@ class RdpViewer:
                 0,
                 "STATIC",
                 "",
-                WS_CHILD | WS_VISIBLE,
+                WS_CHILD | WS_VISIBLE | WS_CLIPCHILDREN,
                 0,
                 0,
                 *self.bounds[2:],
@@ -323,6 +324,22 @@ class RdpViewer:
             if bool(is_enabled(self.host)) != enabled:
                 self.input_enabled = previous
                 raise RuntimeError("无法切换 ActiveX 输入状态")
+            if previous != enabled and self.window_state == "visible":
+                self._redraw_host()
+
+    def _redraw_host(self) -> None:
+        if not self.host:
+            return
+        # 只让 ActiveX 子树异步重绘，避免同步刷背景造成闪白或重入。
+        redraw = bind(
+            user32, "RedrawWindow", W.BOOL, W.HWND, C.POINTER(W.RECT), W.HANDLE, W.UINT
+        )
+        redraw(
+            self.host,
+            None,
+            None,
+            win32con.RDW_INVALIDATE | win32con.RDW_ALLCHILDREN | win32con.RDW_NOERASE,
+        )
 
     def attach(self, owner: int, bounds: tuple[int, int, int, int]) -> None:
         self.reconcile_attachment()
@@ -461,6 +478,7 @@ class RdpViewer:
                 self._embed(True)
                 self.position(self.bounds)
                 self.show(self.preview, SW_SHOW_NOACTIVATE)
+                self._redraw_host()
             else:
                 self._park()
         except (OSError, RuntimeError):
@@ -491,9 +509,6 @@ class RdpViewer:
         hit = hit_test(cursor)
         is_child = bind(user32, "IsChild", W.BOOL, W.HWND, W.HWND)
 
-        if not info.capture and self._restore_input_order(hit, cursor):
-            hit = hit_test(cursor)
-
         def region(hwnd: int | None) -> str:
             if not hwnd:
                 return "none"
@@ -510,32 +525,31 @@ class RdpViewer:
             self.last_input_state = state
             self.report("viewer_input", focus=state[0], capture=state[1], hit=state[2])
 
-    def _restore_input_order(self, hit: int | None, cursor: W.POINT) -> bool:
-        """仅当 Chromium 挡住前台预览的可点击区域时恢复分身的层级。"""
-        if not hit or not self.embedded:
-            return False
+    def _restore_preview_order(self) -> None:
+        """Chromium 可在后台重新置顶渲染子窗，恢复画面不应依赖鼠标命中。"""
+        if (
+            not self.embedded
+            or self.window_state != "visible"
+            or self._unconfirmed_owner
+        ):
+            return
         previous = bind(user32, "GetWindow", W.HWND, W.HWND, W.UINT)
         sibling = previous(self.preview, GW_HWNDPREV)
-        if hit != sibling:
-            return False
+        if not sibling:
+            return
         name = C.create_unicode_buffer(64)
         get_class = bind(user32, "GetClassNameW", C.c_int, W.HWND, W.LPWSTR, C.c_int)
         if (
-            not get_class(hit, name, len(name))
+            not get_class(sibling, name, len(name))
             or name.value != "Chrome_RenderWidgetHostHWND"
         ):
-            return False
-        rect = W.RECT()
-        get_rect = bind(user32, "GetWindowRect", W.BOOL, W.HWND, C.POINTER(W.RECT))
-        if not get_rect(self.preview, C.byref(rect)) or not (
-            rect.left <= cursor.x < rect.right and rect.top <= cursor.y < rect.bottom
-        ):
-            return False
+            return
         moved = self.move(
             self.preview, None, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE
         )
+        if moved:
+            self._redraw_host()
         self.report("viewer_input_order", restored=bool(moved))
-        return bool(moved)
 
     def queue_event(self, name: str, *args: int) -> None:
         if name == "disconnected":
@@ -873,11 +887,12 @@ class RdpViewer:
                 except COMError:
                     # ActiveX 可拒绝此条快捷键，继续按普通消息分发。
                     pass
-            if (
+            timer = (
                 not message.hWnd
                 and message.message == WM_TIMER
                 and message.wParam == self.thread_timer
-            ):
+            )
+            if timer or (not message.hWnd and message.message == WM_HOST_COMMAND):
                 self._tick_due = True
             translate(C.byref(message))
             dispatch(C.byref(message))
@@ -885,6 +900,8 @@ class RdpViewer:
                 self._tick_due = False
                 # tick 可关闭 ActiveX；必须在窗口过程返回后执行，避免同步销毁重入。
                 try:
+                    if timer:
+                        self._restore_preview_order()
                     self.tick()
                 except Exception as exc:
                     self.report(

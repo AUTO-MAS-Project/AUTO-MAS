@@ -157,6 +157,47 @@ it.each(['split', 'desktop', 'cancel', null, 'abort'] as const)(
   }
 )
 
+it('拖动窗口时只保留最新尺寸，隐藏和恢复前后的尺寸按顺序应用', async () => {
+  const entered = Promise.withResolvers<void>()
+  const release = Promise.withResolvers<void>()
+  const updates: unknown[] = []
+  vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
+    const { attachmentId, action, bounds, state } = JSON.parse(String(init.body))
+    if (url.endsWith('/attach'))
+      return Response.json({ attachmentId, sessionId: 7, controlMode: 'manual', size: [960, 540] })
+    updates.push(bounds ?? state ?? action)
+    if (updates.length === 1) {
+      entered.resolve()
+      await release.promise
+    }
+    return Response.json({ attachmentId, outcome: 'applied' })
+  })
+  const service = new DesktopSessionService(vi.fn(), vi.fn())
+  try {
+    await service.start({ queueIds: [], resolution: '1080p' }, 42n, [0, 0, 960, 540])
+    service.position([0, 0, 960, 540])
+    service.position([0, 0, 961, 540])
+    await entered.promise
+    for (let width = 962; width <= 1200; width++) service.position([0, 0, width, 540])
+    service.changeWindow('hidden')
+    service.position([0, 0, 800, 450])
+    service.changeWindow('visible')
+    release.resolve()
+    await service.detach()
+    expect(updates).toEqual([
+      [0, 0, 961, 540],
+      [0, 0, 1200, 540],
+      'hidden',
+      [0, 0, 800, 450],
+      'visible',
+      'detach',
+    ])
+  } finally {
+    release.resolve()
+    service.finalizeForApplicationExit()
+  }
+})
+
 it('同步宿主控制方式，并在宿主自动注销后清除预览状态', async () => {
   vi.useFakeTimers()
   const connected = { sessionId: 7, size: [1920, 1080], activeTasks: false }

@@ -18,6 +18,8 @@ import {
 } from './desktopSessionProtocol'
 
 export type DesktopSessionCloseOutcome = 'closed' | 'blocked' | 'unverified'
+type PreviewBounds = [number, number, number, number]
+type BoundsUpdate = { action: 'bounds'; bounds: PreviewBounds }
 type StartPrompts = {
   confirmTaskDispatch: (targets: {
     desktop: DesktopQueueResult[]
@@ -56,6 +58,8 @@ export class DesktopSessionService {
   private previewRetiring = false
   private starting?: Promise<DesktopSessionStartResult>
   private views = Promise.resolve()
+  private queuedBounds?: BoundsUpdate
+  private appliedBounds?: PreviewBounds
   private startAbort?: AbortController
   private statusTimer?: NodeJS.Timeout
   private applicationExiting = false
@@ -439,6 +443,8 @@ export class DesktopSessionService {
         if (view.attachmentId !== undefined && view.attachmentId !== attachmentId)
           throw new Error('session_unverified')
         this.previewToken = attachmentId
+        this.queuedBounds = undefined
+        this.appliedBounds = bounds
         this.attachmentCandidates.clear()
         this.attachmentCandidates.add(attachmentId)
         attached = true
@@ -502,6 +508,8 @@ export class DesktopSessionService {
     this.detaching = undefined
     this.statusRevision++
     this.views = Promise.resolve()
+    this.queuedBounds = undefined
+    this.appliedBounds = undefined
     this.patch({
       state: 'idle',
       sessionId: undefined,
@@ -527,11 +535,25 @@ export class DesktopSessionService {
       }
     >(scope === 'app' ? 'risk?scope=app' : 'risk')
   }
-  private view(body: { action: string; attachmentId?: string; [key: string]: unknown }) {
+  private view(
+    body:
+      | BoundsUpdate
+      | { action: 'window'; state: DesktopSessionSnapshot['windowState'] }
+      | { action: 'volume'; volume: number }
+      | { action: 'detach'; attachmentId: string }
+  ) {
     const revision = this.previewRevision
-    const attachmentId = body.attachmentId ?? this.previewToken
+    const attachmentId = body.action === 'detach' ? body.attachmentId : this.previewToken
+    // 仅合并尚未发出的连续位置请求，不能跨过隐藏、恢复或解绑操作。
+    this.queuedBounds = body.action === 'bounds' ? body : undefined
     const result = this.views.then(async () => {
       if (this.applicationExiting || revision !== this.previewRevision) return
+      if (body.action === 'bounds') {
+        if (this.queuedBounds === body) this.queuedBounds = undefined
+        if (attachmentId !== this.previewToken) return
+        if (body.bounds.every((value, i) => value === this.appliedBounds?.[i])) return
+        this.appliedBounds = undefined
+      }
       const result = await command<{ outcome?: string; attachmentId?: string }>('view', {
         ...body,
         attachmentId,
@@ -544,6 +566,8 @@ export class DesktopSessionService {
         throw new Error('session_unverified')
       if (body.action !== 'detach' && result.outcome !== 'applied')
         throw new Error('session_changed')
+      if (body.action === 'bounds' && attachmentId === this.previewToken)
+        this.appliedBounds = body.bounds
     })
     this.views = result.catch(() => {
       if (revision === this.previewRevision) this.patch({ code: 'host_unavailable' })
@@ -610,8 +634,10 @@ export class DesktopSessionService {
     })
     return 'closed'
   }
-  position(bounds: [number, number, number, number]) {
-    if (this.snapshot.sessionId) void this.view({ action: 'bounds', bounds })
+  position(bounds: PreviewBounds) {
+    if (!this.snapshot.sessionId) return
+    if (this.queuedBounds) this.queuedBounds.bounds = bounds
+    else void this.view({ action: 'bounds', bounds })
   }
   changeWindow(state: DesktopSessionSnapshot['windowState']) {
     if (!this.snapshot.sessionId || this.snapshot.windowState === state) return
