@@ -525,6 +525,58 @@ def test_inventory_excludes_login_and_supervised_processes(monkeypatch):
 
 
 @windows
+@pytest.mark.parametrize(
+    ("options", "suppressed"),
+    [
+        ({}, False),
+        ({"suppressStartupApps": False}, False),
+        ({"suppressStartupApps": True}, True),
+        ({"suppressStartupApps": True, "adoptSessionId": 42}, False),
+    ],
+)
+def test_startup_suppression_only_for_opted_in_new_session(
+    monkeypatch, tmp_path, options, suppressed
+):
+    from app.execution_session.child_session import host, startup_guard
+
+    registry = {}
+    monkeypatch.setattr(
+        host, "StartupAppsLogonGuard", startup_guard.StartupAppsLogonGuard
+    )
+    monkeypatch.setattr(startup_guard, "login_time", lambda: 0)
+    monkeypatch.setattr(
+        startup_guard.shell, "SHGetFolderPath", lambda *_: str(tmp_path)
+    )
+    monkeypatch.setattr(startup_guard, "_read", lambda path, name: registry.get(name))
+    monkeypatch.setattr(
+        startup_guard,
+        "_write",
+        lambda path, name, value: registry.update({name: value}),
+    )
+    monkeypatch.setattr(
+        host.credentials, "current_identity", lambda: ("account", "sid")
+    )
+    monkeypatch.setattr(host, "child_session", lambda: options.get("adoptSessionId"))
+
+    def open_viewer(credential):
+        assert ("DisableCurrentUserRun" in registry) is suppressed
+
+    monkeypatch.setattr(
+        host,
+        "RdpViewer",
+        lambda **kw: SimpleNamespace(parent_session=1, open=open_viewer),
+    )
+    instance = host.Host(tmp_path)
+    instance.report = lambda *args, **kwargs: None
+    instance.connect(
+        {"resolution": "1080p", "bounds": [0, 0, 100, 100], **options},
+        None,
+        3389,
+        auth_mode="passwordless",
+    )
+
+
+@windows
 def test_guard_recovery_cas_and_login_grace(monkeypatch, tmp_path):
     from app.execution_session.child_session import startup_guard as g
 

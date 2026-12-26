@@ -596,7 +596,7 @@ class Host:
             parentSessionId=self.viewer.parent_session,
         )
         self.rdp_logon = (datetime.now(UTC), account, sid)
-        if approved is None:
+        if approved is None and command.get("suppressStartupApps") is True:
             self.startup_guard = StartupAppsLogonGuard(self.log)
             self.startup_guard.begin()
         self.log("viewer_open")
