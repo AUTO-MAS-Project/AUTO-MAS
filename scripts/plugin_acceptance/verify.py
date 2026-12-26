@@ -522,6 +522,7 @@ async def verify(ctx: Context) -> dict[str, Any]:
     with tempfile.TemporaryDirectory(prefix="auto-mas-acceptance-") as temporary:
         # 一份验收报告只引用一个源。换源时隔离暂存目录，避免串用不同轮的制品。
         sources = source_candidates() if ctx.automatic_source else [ctx.source]
+        partial = None
         for index, source in enumerate(sources):
             ctx = replace(ctx, source=source)
             work = Path(temporary) / str(index)
@@ -532,6 +533,7 @@ async def verify(ctx: Context) -> dict[str, Any]:
                 in {
                     "query_failed",
                     "not_published",
+                    "no_platform_wheel",
                     "download_failed",
                     "evidence_artifact_not_published",
                 }
@@ -545,8 +547,19 @@ async def verify(ctx: Context) -> dict[str, Any]:
                 )
                 for row in rows.values()
             )
-            if unavailable and not definitive and index + 1 < len(sources):
-                continue
+            if unavailable and not definitive:
+                # 非严格验收允许交付已就绪的子集。仅缺包时保留整轮结果，不拼接不同来源。
+                if (
+                    not ctx.strict
+                    and ready
+                    and all(row["status"] != "failed" for row in rows.values())
+                    and (partial is None or len(ready) > len(partial[-1]))
+                ):
+                    partial = ctx, work, rows, selected, ready
+                if index + 1 < len(sources):
+                    continue
+                if partial is not None:
+                    ctx, work, rows, selected, ready = partial
             full_ready = (
                 ctx.selection.full_batch and len(ready) == len(rows) and bool(rows)
             )

@@ -116,7 +116,17 @@ async def test_joint_solver_uses_one_environment_for_all_plugins(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_solver_tries_next_source_when_release_is_not_mirrored(monkeypatch):
+@pytest.mark.parametrize(
+    "diagnostic",
+    [
+        "there is no version of plugin-a==1.0",
+        "Because only plugin-a<=0.9 is available and you require plugin-a==1.0",
+        "An index (https://mirror.test/simple) returned a 403 Forbidden error.",
+    ],
+)
+async def test_solver_tries_next_source_when_release_is_not_mirrored(
+    monkeypatch, diagnostic
+):
     """首源尚未收录已发布版本时继续解析，不能把缺包误判为永久依赖冲突。"""
     mirrors = ["https://mirror.test/simple", "https://official.test/simple"]
     attempted = []
@@ -135,9 +145,7 @@ async def test_solver_tries_next_source_when_release_is_not_mirrored(monkeypatch
         assert list(requirement.specifier.filter(["0.9", "1.0", "1.1"])) == ["1.0"]
         return SimpleNamespace(
             returncode=1 if mirror == mirrors[0] else 0,
-            stderr="No solution found: there is no version of plugin-a==1.0"
-            if mirror == mirrors[0]
-            else "",
+            stderr=f"No solution found: {diagnostic}" if mirror == mirrors[0] else "",
             stdout="",
         )
 
@@ -166,7 +174,12 @@ async def test_source_order_is_shared_across_operations(monkeypatch, tmp_path):
     mirror = "https://mirrors.aliyun.com/pypi/simple/"
     monkeypatch.setattr(Config.setting.uv, "preferred_mirror", mirror)
     assert ops.candidates()[:2] == [mirror, OFFICIAL_MIRROR]
+    private = "https://private.test/simple/"
+    monkeypatch.setattr(Config.setting.uv, "preferred_mirror", private)
+    assert ops.candidates() == [private]
     await ops.mark_ok(OFFICIAL_MIRROR)
+    assert ops.candidates() == [private]
+    monkeypatch.setattr(Config.setting.uv, "preferred_mirror", mirror)
     assert ops.candidates() == list(DEFAULT_MIRRORS)
     assert Config.setting.uv.preferred_mirror == mirror
     record = tmp_path / "runtime-state/pypi-source.json"

@@ -278,6 +278,56 @@ def _write_install_requirements(resolved: Path) -> Path:
     return install_file
 
 
+def _uv_failure(
+    code: int, detail: str
+) -> Literal["unavailable", "missing", "conflict"]:
+    """网络诊断优先于同次的无解提示。参数等工具错误不能靠换源修复。"""
+    diagnostic = " ".join(detail.lower().split())
+    if any(
+        hint in diagnostic
+        for hint in (
+            "failed to fetch",
+            "failed to download",
+            "failed to connect",
+            "timed out",
+            "http status",
+            "forbidden",
+            "unauthorized",
+            "invalid metadata",
+            "failed to read metadata",
+            "certificate verify failed",
+            "dns error",
+            "connection refused",
+            "connection reset",
+            "network is unreachable",
+            "error sending request",
+        )
+    ) or re.search(r"an index \(.+?\) returned (?:an? )?[45]\d\d\b", diagnostic):
+        return "unavailable"
+    if code == 2:
+        raise PluginPrecheckError("依赖解析工具执行失败，请检查环境或参数")
+    if code != 1 or "no solution found" not in diagnostic:
+        return "unavailable"
+    if any(
+        hint in diagnostic
+        for hint in (
+            "not found",
+            "no version",
+            "missing version",
+            "no matching distribution",
+            "only the following versions",
+            "only versions",
+            "no wheels",
+        )
+    ) or re.search(r"\bonly \S+ is available\b", diagnostic):
+        return "missing"
+    return "conflict"
+
+
+class _LockedConflict(PluginPrecheckError):
+    """锁定版本已不可安装；若来自缓存，仍可用原始要求重新求解。"""
+
+
 async def _install_resolved(
     resolved: Path,
     destination: Path,
@@ -315,11 +365,10 @@ async def _install_resolved(
         shutil.rmtree(destination, ignore_errors=True)
         return False, True
     if result.returncode != 0:
-        logger.warning(
-            "插件依赖安装失败（{}）：{}",
-            mirror,
-            str(result.stderr or result.stdout or "")[-2000:],
-        )
+        detail = str(result.stderr or result.stdout or "")
+        logger.warning("插件依赖安装失败（{}）：{}", mirror, detail[-2000:])
+        if _uv_failure(result.returncode, detail) == "conflict":
+            raise _LockedConflict("锁定的插件依赖无法同时满足，请重新检查版本")
         return False, False
     installed = {
         name: dist.version
@@ -868,6 +917,7 @@ async def resolve_environment(
             host_metadata=host_metadata,
             only_binary=only_binary,
         )
+        mirrors = list(candidates())
         cached_requirements = _read_resolution_cache(cache_key)
         if cached_requirements is not None:
             cached = root / "cached-requirements.txt"
@@ -880,17 +930,18 @@ async def resolve_environment(
             if not cached_names:
                 logger.info("插件依赖解析命中缓存")
                 return CoreCompat(ok=True, resolved=())
-            installed = False
-            # 全部发行源都无法安装缓存版本时，再用原始输入重新解析。
-            for mirror in candidates():
-                installed, _ = await _install_resolved(
-                    cached, destination, mirror=mirror, only_binary=only_binary
-                )
-                if installed:
+            for mirror in mirrors:
+                try:
+                    installed, _ = await _install_resolved(
+                        cached, destination, mirror=mirror, only_binary=only_binary
+                    )
+                except _LockedConflict:
+                    # 当前源已确认缓存锁失效（如撤包），只在该源重新求解，避免旧镜像复活撤包。
+                    mirrors = [mirror]
                     break
-            if installed:
-                logger.info("插件依赖解析命中缓存")
-                return CoreCompat(ok=True, resolved=cached_names)
+                if installed:
+                    logger.info("插件依赖解析命中缓存")
+                    return CoreCompat(ok=True, resolved=cached_names)
             logger.warning("缓存的依赖解析结果安装失败，重新解析依赖")
             shutil.rmtree(destination, ignore_errors=True)
             _drop_resolution_cache(cache_key)
@@ -965,7 +1016,6 @@ async def resolve_environment(
         unsolvable = ""
         # 超时没给出结论的镜像，全部镜像都没结论时写进提示。
         timed_out: list[str] = []
-        mirrors = list(candidates())
 
         def record_timeout(mirror: str) -> None:
             if mirror not in timed_out:
@@ -1027,34 +1077,18 @@ async def resolve_environment(
                     )
                 else:
                     logger.warning("插件依赖解析失败（{}）：{}", mirror, detail[-2000:])
-                if no_solution:
-                    unsolvable = detail
-                    # 缺包或缺版本可能是镜像未同步，明确的依赖冲突则沿用首个结论。
-                    if not any(
-                        hint in detail.lower()
-                        for hint in (
-                            "not found",
-                            "no version",
-                            "missing version",
-                            "no matching distribution",
-                            "only the following versions",
-                            "only versions",
-                            "no wheels",
-                            "failed to fetch",
-                            "failed to download",
-                            "failed to connect",
-                            "timed out",
-                            "http status",
-                            "forbidden",
-                            "unauthorized",
-                        )
-                    ):
-                        incomplete = False
-                        await mark_ok(mirror)
-                        break
-                else:
+                failure = _uv_failure(result.returncode, detail)
+                if failure == "unavailable":
                     incomplete = True
-                continue
+                    continue
+                if failure == "missing":
+                    # 所有源均缺版本时保留首个提示，查询未完成时不据此移除插件。
+                    unsolvable = unsolvable or detail
+                    continue
+                unsolvable = detail
+                incomplete = False
+                await mark_ok(mirror)
+                break
             resolved_names = _resolved_names(resolved)
             resolved_text = (
                 resolved.read_text(encoding="utf-8") if resolved.is_file() else ""

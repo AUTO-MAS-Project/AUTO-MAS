@@ -309,16 +309,14 @@ function confirmedOutput(evidence: unknown, operationId: string): string[] {
     !record.sourceAttempts.length
   )
     return []
-  // Runtime 在首个确定冲突处停止，前面的缺包记录可能源于镜像同步延迟。
+  // 缺版本和查询失败的尝试由 Runtime 标为未完成，只消费确认的诊断。
   const complete = record.sourceAttempts.filter(
     a =>
       a?.tool === 'uv' && a.status === 'unsolvable' && a.queryIncomplete === false && !a.httpStatus
   )
-  return complete
-    .slice(-1)
-    .map(attempt =>
-      [attempt.stdout, attempt.stderr].filter(value => typeof value === 'string').join('\n')
-    )
+  return complete.map(attempt =>
+    [attempt.stdout, attempt.stderr].filter(value => typeof value === 'string').join('\n')
+  )
 }
 
 /** 原始 uv 输出只用于匹配包名；对用户展示的是本地条目与求解结果。 */

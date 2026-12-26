@@ -250,7 +250,6 @@ async def _refresh_pypi(
             for attempt in range(_ATTEMPTS):
                 names.clear()
                 seen.clear()
-                has_links = False
                 try:
                     async with client.stream(
                         "GET",
@@ -263,7 +262,6 @@ async def _refresh_pypi(
                         response.raise_for_status()
                         async for line in response.aiter_lines():
                             for match in _SIMPLE_ANCHOR.finditer(line):
-                                has_links = True
                                 name = html.unescape(match.group("name")).strip()
                                 name = name.rstrip("/").split("/")[-1]
                                 key = package_key(name)
@@ -275,8 +273,8 @@ async def _refresh_pypi(
                                     continue
                                 seen.add(key)
                                 names.append(name)
-                    if not has_links:
-                        raise ValueError("发行源总索引缺少项目链接")
+                    if not names:
+                        raise ValueError("发行源总索引未找到候选项目")
                     break
                 except httpx.TransportError:
                     if attempt == _ATTEMPTS - 1:

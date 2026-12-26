@@ -237,19 +237,29 @@ async def fetch_metadata(
     parser = _Links()
     parser.feed(page.text)
     parser.close()
-    if requested is None and not parser.files:
-        raise ValueError("发行源项目索引缺少文件链接")
+    canonical = canonicalize_name(package)
+    has_distribution = False
     wheels: list[tuple[Version, str, dict[str, str | None]]] = []
     for attributes in parser.files:
         url, _ = urldefrag(urljoin(str(page.url), attributes["href"] or ""))
         filename = unquote(urlsplit(url).path.rsplit("/", 1)[-1])
-        if not filename.endswith(".whl") or "data-yanked" in attributes:
+        if not filename.endswith(".whl"):
+            try:
+                name, _ = parse_sdist_filename(filename)
+            except ValueError:
+                continue
+            has_distribution |= name == canonical
             continue
         name, candidate_version, _, _ = parse_wheel_filename(filename)
-        if name == canonicalize_name(package) and (
+        if name != canonical:
+            continue
+        has_distribution = True
+        if "data-yanked" not in attributes and (
             requested is None or candidate_version == requested
         ):
             wheels.append((candidate_version, url, attributes))
+    if requested is None and not has_distribution:
+        raise ValueError("发行源项目索引缺少对应包的发行文件")
     if not wheels:
         if requested is not None and release_yanked(page.text, package, requested):
             raise YankedReleaseError(f"{package}=={version}")

@@ -5,6 +5,7 @@ import os
 import sys
 import tempfile
 from pathlib import Path
+from urllib.parse import urlsplit
 
 OFFICIAL_MIRROR = "https://pypi.org/simple/"
 DEFAULT_MIRRORS = {
@@ -28,17 +29,29 @@ def _source_path(root: Path | None) -> Path | None:
 
 
 def source_candidates(root: Path | None = None, legacy: str = "") -> list[str]:
-    """共享文件只接受内置键，旧设置仅在文件尚不存在时生效。"""
+    """显式私有源独占；内置源只在共享记录缺失时沿用旧偏好。"""
+    configured = (legacy or "").strip()
+    builtin = DEFAULT_MIRRORS.get(configured.rstrip("/") + "/")
+    if configured and not builtin:
+        parsed = urlsplit(configured)
+        if (
+            parsed.scheme not in ("http", "https")
+            or not parsed.hostname
+            or parsed.username is not None
+        ):
+            raise ValueError("自定义发行源须为不含凭据的 HTTP(S) 地址")
+        return [configured]
     path = _source_path(root)
     preferred = None
     if path is not None:
         try:
             with path.open("rb") as stream:
-                record = json.loads(stream.read(1025))
+                raw = stream.read(1025)
+                record = json.loads(raw) if len(raw) <= 1024 else None
             if isinstance(record, dict):
                 preferred = record.get("lastSuccessfulSource")
         except FileNotFoundError:
-            preferred = DEFAULT_MIRRORS.get((legacy or "").rstrip("/") + "/")
+            preferred = builtin
         except (OSError, ValueError, RecursionError):
             pass
     return sorted(DEFAULT_MIRRORS, key=lambda url: DEFAULT_MIRRORS[url] != preferred)

@@ -169,7 +169,7 @@ T02（`python -m app.plugin.release_query`）提供 `catalog`、`yanks` 及并�
 - **退出码严格分离（`sourceAttempts[].tool`）**：
   - `tool = "t02_cli"`：按 `release_query.py` 实码，仅 `t02JsonStatus == "ok"` 退 `0`，`yanked`/`missing`/`incomplete` 均退 `1`，调用方按 `t02JsonStatus` 分支。
   - `tool = "uv"`（固定 `uv 0.12.3`）：`0` 表示成功；**单源已由求解诊断证明无解且该源 `queryIncomplete == false`时退出码应为 `1`（`Failure`），但绝不得只看到 `1` 就反推无解**——`uv` 读取发行物或元数据失败同样退 `1`，该源须标 `queryIncomplete = true`（对照 `cases.uvExitOneArtifactReadFailed`）；`2`（`Error`）表示工具错误，同样禁判无解。
-  - PyPI 操作共用 [发行源顺序](plugin/release-queries.md#撤包)，逐源求解，得到有效锁或明确依赖冲突后停止。源缺包、缺版本或查询未完成时继续尝试。没有任何完整诊断且未生成有效锁时才返回 `query_incomplete`。不改变清单、撤包核验和连带移除授权要求。
+  - PyPI 操作共用 [发行源顺序](plugin/release-queries.md#撤包)，逐源求解，得到有效锁或明确依赖冲突后停止。源缺包、缺版本或查询未完成时继续尝试。所有源均缺版本时采纳首个缺版本提示。只有缺版本提示且有源未查清时按 `query_incomplete` 处理。不改变清单、撤包核验和连带移除授权要求。
 - **运行中预检失败与启动期 `needs_repair` 边界**：运行中发起的升级预检或在线插件求解失败（`unsolvable` / `query_incomplete`）在界面展示原因后应归档或移除 `active.json`（`persistAsActiveNeedsRepair = false`），用户继续使用当前应用，**不阻塞下次启动**；仅启动接管或恢复受阻时保留 `status = "needs_repair"` 活跃记录。
 
 ---

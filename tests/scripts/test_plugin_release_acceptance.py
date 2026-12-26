@@ -1416,8 +1416,9 @@ def test_subset_acceptance_not_blocked_by_other_packages(tmp_path, monkeypatch):
     assert not (downloads / old.name).exists()
 
 
+@pytest.mark.parametrize("automatic", [False, True])
 def test_full_batch_missing_package_still_resolves_and_delivers_ready_subset(
-    tmp_path, monkeypatch
+    tmp_path, monkeypatch, automatic
 ):
     host = _host(tmp_path / "host")
     manifest = _manifest(
@@ -1437,11 +1438,15 @@ def test_full_batch_missing_package_still_resolves_and_delivers_ready_subset(
 
     monkeypatch.setattr(verify_module, "resolve_batch", resolve_subset)
     with _serving(tmp_path) as simple:
+        monkeypatch.setattr(
+            verify_module, "source_candidates", lambda: [simple, simple + "missing/"]
+        )
+        args = _args(host, manifest, simple)
+        if automatic:
+            del args[-2:]
         code = main(
-            _args(
-                host,
-                manifest,
-                simple,
+            [
+                *args,
                 "--expected-digests",
                 str(evidence),
                 "--upgrade-baseline",
@@ -1450,7 +1455,7 @@ def test_full_batch_missing_package_still_resolves_and_delivers_ready_subset(
                 str(downloads),
                 "--report",
                 str(report_path),
-            )
+            ]
         )
     assert code == 0
     report = json.loads(report_path.read_text(encoding="utf-8"))

@@ -176,6 +176,7 @@ describe('联合求解冲突报告', () => {
         sourceAttempts: [
           {
             ...attempt,
+            queryIncomplete: true,
             source: source === 'pypi' ? 'aliyun' : 'pypi',
             indexUrl:
               source === 'pypi'
