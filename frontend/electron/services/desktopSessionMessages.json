@@ -129,7 +129,7 @@
     "closeFailedTitle": "关闭桌面分身失败",
     "acknowledge": "知道了",
     "closeFailed": "未能确认任务收尾或注销，请查看分身日志后重试。",
-    "localQuitQuestion": "后端进程已停止。分身是否已安全收尾尚未确认。仅退出本地窗口不会注销分身，未保存的内容可能丢失。",
+    "localQuitQuestion": "无法确认后端是否已停止。仅退出本地窗口不会重启应用或注销分身，未保存的内容可能丢失。",
     "localQuitButton": "仅退出本地窗口",
     "errors": {
       "session_app_transition": "应用暂不接受新的会话请求，请在当前操作结束后重试。",
@@ -405,7 +405,7 @@
     "closeFailedTitle": "Could not close Desktop Session",
     "acknowledge": "OK",
     "closeFailed": "Could not confirm task shutdown or sign-out. Check the logs and try again.",
-    "localQuitQuestion": "The backend process has stopped. Desktop session cleanup could not be confirmed. Closing the local windows does not sign out the desktop session, and unsaved changes may be lost.",
+    "localQuitQuestion": "The backend may still be running. Closing only the local windows will not restart the app or sign out the desktop session. Unsaved changes may be lost.",
     "localQuitButton": "Close local windows only",
     "errors": {
       "session_app_transition": "The app is not accepting new sessions right now. Retry after the current operation finishes.",
@@ -681,7 +681,7 @@
     "closeFailedTitle": "デスクトップ分身を閉じられませんでした",
     "acknowledge": "了解",
     "closeFailed": "タスクの終了またはサインアウトを確認できませんでした。ログを確認して再試行してください。",
-    "localQuitQuestion": "バックエンドプロセスは終了しましたが、分身の終了処理は確認できていません。ローカルウィンドウを閉じても分身からはサインアウトせず、未保存の変更は失われる可能性があります。",
+    "localQuitQuestion": "バックエンドが停止したか確認できません。ローカルウィンドウだけを閉じると、アプリは再起動せず、デスクトップセッションからもサインアウトしません。未保存の変更は失われる可能性があります。",
     "localQuitButton": "ローカルウィンドウのみ閉じる",
     "errors": {
       "session_app_transition": "現在、新しいセッションを受け付けていません。処理が終わってから再試行してください。",
@@ -957,7 +957,7 @@
     "closeFailedTitle": "關閉桌面分身失敗",
     "acknowledge": "知道了",
     "closeFailed": "未能確認任務收尾或登出，請檢視分身日誌後重試。",
-    "localQuitQuestion": "後端程序已停止。尚未確認分身是否安全收尾。只退出本機視窗不會登出分身，未儲存的內容可能遺失。",
+    "localQuitQuestion": "無法確認後端是否已停止。僅退出本機視窗不會重新啟動應用程式或登出分身，未儲存的內容可能遺失。",
     "localQuitButton": "僅退出本機視窗",
     "errors": {
       "session_app_transition": "應用程式暫不接受新的工作階段，請在目前操作完成後重試。",
@@ -1233,7 +1233,7 @@
     "closeFailedTitle": "Desktop-Sitzung kann nicht geschlossen werden",
     "acknowledge": "OK",
     "closeFailed": "Die Aufgabe Herunterfahren oder Sign-out kann nicht bestätigt werden. Prüfen Sie die Protokolle und versuchen Sie es erneut.",
-    "localQuitQuestion": "Der Backend-Prozess wurde beendet. Ob die Desktop-Sitzung ordnungsgemäß beendet wurde, ist nicht bestätigt. Beim Schließen der lokalen Fenster wird die Desktop-Sitzung nicht abgemeldet. Ungespeicherte Änderungen können verloren gehen.",
+    "localQuitQuestion": "Der Backend-Prozess läuft möglicherweise noch. Wenn Sie nur die lokalen Fenster schließen, wird die App nicht neu gestartet und die Desktop-Sitzung nicht abgemeldet. Ungespeicherte Änderungen können verloren gehen.",
     "localQuitButton": "Nur lokale Fenster schließen",
     "errors": {
       "session_app_transition": "Die App nimmt derzeit keine neuen Sitzungen an. Versuchen Sie es nach dem laufenden Vorgang erneut.",
@@ -1509,7 +1509,7 @@
     "closeFailedTitle": "Kunde inte stänga Desktop Session",
     "acknowledge": "OK",
     "closeFailed": "Kunde inte bekräfta uppgiftsstängning eller utloggning. Kontrollera loggar och försök igen.",
-    "localQuitQuestion": "Backendprocessen har avslutats. Det gick inte att bekräfta att skrivbordssessionen avslutades korrekt. Om du bara stänger de lokala fönstren loggas skrivbordssessionen inte ut. Osparade ändringar kan gå förlorade.",
+    "localQuitQuestion": "Backendprocessen kan fortfarande köras. Om du bara stänger de lokala fönstren startas inte appen om och skrivbordssessionen loggas inte ut. Osparade ändringar kan gå förlorade.",
     "localQuitButton": "Stäng endast lokala fönster",
     "errors": {
       "session_app_transition": "Appen tar inte emot nya sessioner just nu. Försök igen när åtgärden är klar.",

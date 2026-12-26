@@ -790,6 +790,9 @@ it.each(['ready', 'rolled_back'] as const)(
         .filter(action => /^(change-drain\/begin|stop:|boot:|prepare|swap)/.test(action))
     ).toEqual([])
     expect(backend.stopForUpgrade).toHaveBeenCalledOnce()
+    expect(backend.stopForUpgrade).toHaveBeenCalledWith(expect.any(Number), expect.any(String), {
+      shutdownTimeoutSeconds: 120,
+    })
     expect(backend.startForHandoff).toHaveBeenCalledTimes(status === 'ready' ? 1 : 2)
     await invoke('cancel', next.operationId)
   }

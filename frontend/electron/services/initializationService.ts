@@ -393,7 +393,7 @@ export class InitializationService {
     return this.environmentOperation !== null || this.runtimeService?.isBusy === true
   }
 
-  localWindowExitProof(): symbol | undefined {
+  localWindowExitProof(allowUnknown = false): symbol | undefined {
     if (
       !this.ownsBackend ||
       this.closing ||
@@ -403,11 +403,14 @@ export class InitializationService {
       this.desktopState?.state === 'running'
     )
       return undefined
-    return this.backendService.localWindowExitProof()
+    return this.backendService.localWindowExitProof(allowUnknown)
   }
 
   reserveLocalWindowExit(proof: symbol): boolean {
-    if (this.localWindowExitProof() !== proof || !this.backendService.reserveLocalWindowExit(proof))
+    if (
+      this.localWindowExitProof(true) !== proof ||
+      !this.backendService.reserveLocalWindowExit(proof)
+    )
       return false
     this.closing = true
     this.shutdownRequested = true
@@ -453,14 +456,14 @@ export class InitializationService {
     this.shutdownRequested ||= shutdown
     this.closing = true
     this.handoff?.cancel()
-    const deadline = Date.now() + RUNTIME_STOP_TIMEOUT_MS + RUNTIME_KILL_WAIT_MS
     this.stopFlight = (async () => {
       const stop = async () => {
         if (reason) {
           const result = await this.backendService.stopBackendForApplicationExit(
             reason,
             automatic,
-            sessionPolicy
+            sessionPolicy,
+            shutdown && allowUncleanExit
           )
           if (!result.success) throw new Error(result.error || '无法停止后端')
           await this.runtimeService?.shutdown()
@@ -479,11 +482,12 @@ export class InitializationService {
           this.handoffCompletion,
           this.environmentOperation,
         ]),
-        Math.max(0, deadline - Date.now())
+        // 停止后端有独立时限，不能消耗其余环境操作的清理预算。
+        RUNTIME_STOP_TIMEOUT_MS + RUNTIME_KILL_WAIT_MS
       )
       if (!settled) throw new Error('无法确认运行环境操作已结束，请重试退出。')
       if (!result.success) {
-        // 只有最终强退可以接受已证实退出但未正常落盘的实例。安装、重启和正常停止仍返回失败。
+        // 无退出原因的最终清理只负责结束本地窗口。
         if (!shutdown || !allowUncleanExit || !result.processExited)
           throw new Error(result.error || '无法停止后端')
         logger.warn('后端已异常退出，仅结束前端，未确认数据落盘', result.termination)
