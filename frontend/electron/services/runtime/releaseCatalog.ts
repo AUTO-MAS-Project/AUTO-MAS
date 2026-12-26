@@ -1,3 +1,4 @@
+import { net } from 'electron'
 import { createHash } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
@@ -383,6 +384,8 @@ export async function checkReleaseYanks(
     groups.set(name, group)
   }
   const sources = await pypiSources(userData)
+  // 默认随系统代理请求，保留显式开启的 Node 环境变量代理。
+  const request = process.env.NODE_USE_ENV_PROXY === '1' ? fetch : net.fetch
   const deadline = Date.now() + YANK_TOTAL_TIMEOUT_MS
   let left = sources.size
   for (const [key, index] of sources) {
@@ -402,8 +405,10 @@ export async function checkReleaseYanks(
               outcomes.set(pin, { ...pin, status: 'incomplete', reason, httpStatus })
           }
           try {
-            const response = await fetch(index + name + '/', {
+            const response = await request(index + name + '/', {
               headers: { Accept: 'application/vnd.pypi.simple.v1+html, text/html;q=0.9' },
+              credentials: 'omit',
+              cache: 'no-store',
               signal: requestSignal,
             })
             if (response.status !== 200) {

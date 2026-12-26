@@ -8,6 +8,9 @@ import { readReleaseRegistry, retainedImpact } from './releaseRegistry'
 import { readSolverInputPreview } from './solverInputPreview'
 import type { RuntimeSolverInput } from './client'
 
+const electronFetch = vi.hoisted(() => vi.fn<typeof fetch>())
+vi.mock('electron', () => ({ net: { fetch: electronFetch } }))
+
 const table = {
   schema: 1,
   targetVersion: null,
@@ -19,7 +22,11 @@ const table = {
 }
 const target = { appVersion: 'v5.10.0-beta.10', originAppVersion: 'v5.10.0-beta.2' }
 const signal = new AbortController().signal
-afterEach(() => vi.unstubAllGlobals())
+afterEach(() => {
+  vi.unstubAllGlobals()
+  vi.unstubAllEnvs()
+  electronFetch.mockReset()
+})
 it('滚动字典按真实版本取区间，忽略未来及未发布节点', async () => {
   const fetch = vi.fn().mockResolvedValue(Response.json(table))
   vi.stubGlobal('fetch', fetch)
@@ -100,12 +107,14 @@ it('首装无现役 Python，使用本轮清单、随包宿主约束及本机操
   })
 })
 
-it('官方源不可达时按包查镜像，已撤包不复核，下次优先复用成功源', async () => {
+it('通过 Electron 系统代理查撤包，官方源不可达时切换镜像', async () => {
   const root = mkdtempSync(join(tmpdir(), 'mas-index-'))
   try {
     const hosts: string[] = []
-    vi.stubGlobal('fetch', async (url: string) => {
-      const host = new URL(url).hostname
+    vi.stubEnv('NODE_USE_ENV_PROXY', undefined)
+    vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new TypeError('Node route unavailable')))
+    electronFetch.mockImplementation(async url => {
+      const host = new URL(String(url)).hostname
       hosts.push(host)
       if (host !== 'mirrors.aliyun.com') throw new TypeError('offline')
       return new Response(
@@ -123,6 +132,10 @@ it('官方源不可达时按包查镜像，已撤包不复核，下次优先复�
       excludedVersions: { 'demo-pkg': ['1'] },
       packages: [{ status: 'yanked' }, { status: 'ok' }],
     })
+    expect(electronFetch).toHaveBeenCalledWith(
+      'https://pypi.org/simple/demo-pkg/',
+      expect.objectContaining({ credentials: 'omit', cache: 'no-store' })
+    )
     expect(hosts.splice(0)).toEqual(['pypi.org', 'mirrors.aliyun.com'])
     await checkReleaseYanks(pins, signal, root)
     expect(hosts).toEqual(['mirrors.aliyun.com'])
@@ -131,12 +144,24 @@ it('官方源不可达时按包查镜像，已撤包不复核，下次优先复�
   }
 })
 
+it('显式启用 Node 环境变量代理时使用 Node 网络栈', async () => {
+  vi.stubEnv('NODE_USE_ENV_PROXY', '1')
+  vi.stubGlobal(
+    'fetch',
+    vi.fn().mockResolvedValue(new Response('<a href="test-1.tar.gz">source</a>'))
+  )
+  electronFetch.mockRejectedValue(new TypeError('System route unavailable'))
+  expect(await checkReleaseYanks([{ packageName: 'test', version: '1' }], signal)).toMatchObject({
+    status: 'ok',
+    packages: [{ status: 'ok' }],
+  })
+})
+
 it('只换源重查尚未确认的版本，保留已知撤包', async () => {
-  const fetch = vi
-    .fn()
+  vi.stubEnv('NODE_USE_ENV_PROXY', undefined)
+  electronFetch
     .mockResolvedValueOnce(new Response('<a href="test-1.tar.gz" data-yanked>old</a>'))
     .mockImplementation(async () => new Response(null, { status: 404 }))
-  vi.stubGlobal('fetch', fetch)
   const pins = ['1', '2'].map(version => ({ packageName: 'test', version }))
   expect(await checkReleaseYanks(pins, signal)).toMatchObject({
     status: 'incomplete',
@@ -148,15 +173,15 @@ it('只换源重查尚未确认的版本，保留已知撤包', async () => {
 it('所有源挂起时共享 10 秒预算', async () => {
   vi.useFakeTimers()
   try {
-    const fetch = vi.fn(
-      (_url: string, init: RequestInit) =>
-        new Promise((_resolve, reject) => init.signal?.addEventListener('abort', reject))
+    vi.stubEnv('NODE_USE_ENV_PROXY', undefined)
+    electronFetch.mockImplementation(
+      (_url, init) =>
+        new Promise((_resolve, reject) => init?.signal?.addEventListener('abort', reject))
     )
-    vi.stubGlobal('fetch', fetch)
     const pending = checkReleaseYanks([{ packageName: 'slow', version: '1' }], signal)
     await vi.advanceTimersByTimeAsync(10_000)
     expect(await pending).toMatchObject({ status: 'incomplete', packages: [{ reason: 'timeout' }] })
-    expect(fetch).toHaveBeenCalledTimes(6)
+    expect(electronFetch).toHaveBeenCalledTimes(6)
   } finally {
     vi.useRealTimers()
   }
