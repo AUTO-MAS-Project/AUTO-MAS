@@ -702,3 +702,170 @@ async def test_restart_preserves_staged_files_when_script_index_is_incomplete(
     assert staged.read_text(encoding="utf-8") == "only copy"
     assert not (tmp_path / uid).exists()
     assert json.loads(scripts_file.read_text(encoding="utf-8")) == document
+
+
+async def test_failed_restore_only_blocks_affected_script_until_restart(
+    tmp_path, monkeypatch
+):
+    from app.api.scripts.backup import (
+        ensure_config_backup_api,
+        list_config_backups_api,
+    )
+    from app.api.scripts.users import UserConfigDirIn, get_user_config_dir
+    from app.models.schema import ConfigBackupEnsureIn
+    from app.task.general.tools.restore_service import RESTORE_POOLS
+
+    blocked, healthy, account = uuid4(), uuid4(), uuid4()
+    app_dir = tmp_path / "app"
+    app_dir.mkdir()
+    data_path = app_dir / "data"
+    native_config = tmp_path / "external.ini"
+    native_config.write_text("original native config", encoding="utf-8")
+    store = tmp_path / "scripts.yaml"
+    store.write_text(
+        json.dumps(
+            {
+                "order": [
+                    {"uid": str(uid), "type": "GeneralConfig"}
+                    for uid in (blocked, healthy)
+                ],
+                "data": {
+                    str(blocked): {
+                        "Script": {"ConfigPath": str(native_config)},
+                        "UserData": {
+                            "order": [
+                                {"uid": str(account), "type": "GeneralUserConfig"}
+                            ],
+                            "data": {str(account): {}},
+                        },
+                    },
+                    str(healthy): {},
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.chdir(app_dir)
+    monkeypatch.setattr(Config, "data_path", data_path)
+    monkeypatch.setattr(Config, "_restore_pool_resolver", lambda _: RESTORE_POOLS)
+    monkeypatch.setattr(Config, "startup_notices", [])
+    staging = data_path / ".script-removals"
+    for uid in (blocked, healthy):
+        directory = staging / str(uid)
+        directory.mkdir(parents=True)
+        (directory / "save.txt").write_text("saved", encoding="utf-8")
+
+    rename = Path.rename
+
+    def deny_one(directory, target):
+        if directory == staging / str(blocked):
+            raise PermissionError("占用中")
+        return rename(directory, target)
+
+    scripts = ScriptConfigCollection.build(GeneralConfig, file=store)
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "rename", deny_one)
+        async with config_manager.transaction():
+            await scripts.activate(fast_init=True)
+
+    assert (data_path / str(healthy) / "save.txt").is_file()
+    assert not scripts[healthy].is_locked
+    assert scripts[blocked].is_locked
+    monkeypatch.setattr(Config, "ScriptConfig", scripts)
+    monkeypatch.setitem(Config._script_config_handlers, GeneralConfig, None)
+    assert account in scripts[blocked].UserData
+    request = UserConfigDirIn(scriptId=str(blocked), userId=str(account))
+    result = await get_user_config_dir(request)
+    assert result.status == "error"
+    assert "尚未恢复" in result.message
+    assert result.path == ""
+    assert str(blocked) in Config.startup_notices[-1]["lines"]
+    backup = ConfigBackupEnsureIn(
+        scriptId=str(blocked), userId=str(account), target="native"
+    )
+    result_list = await list_config_backups_api(str(blocked), "native", str(account))
+    assert result_list.status == "success"
+    assert not result_list.data
+    result_backup = await ensure_config_backup_api(backup)
+    assert not (data_path / str(blocked)).exists()
+    assert result_backup.status == "error"
+    assert "尚未恢复" in result_backup.message
+    assert not result_backup.created
+    assert (staging / str(blocked) / "save.txt").is_file()
+
+    await config_manager.flush()
+    config_manager.unregister_root(scripts)
+    restarted = ScriptConfigCollection.build(GeneralConfig, file=store)
+    await restarted.activate()
+    assert not restarted[blocked].is_locked
+    monkeypatch.setattr(Config, "ScriptConfig", restarted)
+    result = await get_user_config_dir(request)
+    assert result.status == "success"
+    assert Path(result.path) == data_path / str(blocked) / str(account)
+    assert (data_path / str(blocked) / "save.txt").read_text(
+        encoding="utf-8"
+    ) == "saved"
+    assert not staging.exists()
+    result_backup = await ensure_config_backup_api(backup)
+    assert result_backup.status == "success"
+    assert result_backup.created
+    assert any(
+        path.read_text(encoding="utf-8") == "original native config"
+        for path in (data_path / str(blocked) / "GeneralBackups").rglob("external.ini")
+    )
+
+
+@pytest.mark.parametrize("failure", ["flush", "cleanup", None])
+async def test_delete_reports_pending_data_and_retries_from_persisted_state(
+    isolated_app_paths, monkeypatch, failure
+):
+    from app.api.scripts.management import delete_script
+    from app.models.config import QueueConfig
+    from app.models.schema import ScriptDeleteIn
+
+    store = Config.config_path / "scripts.yaml"
+    scripts = ScriptConfigCollection.build(GeneralConfig, file=store)
+    queues = ConfigCollection.build(QueueConfig)
+    monkeypatch.setattr(Config, "ScriptConfig", scripts)
+    monkeypatch.setattr(Config, "QueueConfig", queues)
+    await scripts.activate()
+    await queues.activate()
+    uid = scripts.add(GeneralConfig)
+    await scripts.commit()
+    await config_manager.flush()
+    directory = Config.data_path / str(uid)
+    directory.mkdir()
+    (directory / "save.txt").write_text("original", encoding="utf-8")
+    staged = Config.data_path / ".script-removals" / str(uid)
+
+    write_file = config_io.write_file
+
+    def deny_save(path, payload):
+        if path == store:
+            raise PermissionError("无法保存")
+        write_file(path, payload)
+
+    with monkeypatch.context() as patch:
+        if failure == "flush":
+            patch.setattr(config_io, "write_file", deny_save)
+        elif failure == "cleanup":
+            patch.setattr(script_models, "force_rmtree", lambda path: None)
+        result = await delete_script(ScriptDeleteIn(scriptId=str(uid)))
+        if failure is None:
+            assert result.status == "success"
+            assert not staged.exists()
+        else:
+            assert result.status == "error"
+            assert "删除尚未完成" in result.message
+            assert (staged / "save.txt").is_file()
+        config_manager.unregister_root(scripts)
+
+    restarted = ScriptConfigCollection.build(GeneralConfig, file=store)
+    await restarted.activate()
+    if failure == "flush":
+        assert uid in restarted
+        assert (directory / "save.txt").read_text(encoding="utf-8") == "original"
+    else:
+        assert uid not in restarted
+        assert not directory.exists()
+    assert not staged.exists()
