@@ -8,7 +8,10 @@ from pydantic import ValidationError
 
 from app.config import ConfigCollection, config_manager
 from app.config.errors import ConfigAggregateError
-from app.core.config.upgrade import migrate_game_parent_bindings
+from app.core.config.upgrade import (
+    migrate_duplicate_parent_bindings,
+    migrate_game_parent_bindings,
+)
 from app.models.config import ScriptEntry, UserEntry
 from app.models.config.game import GameDeviceEntry, GameEntry
 from app.utils import io
@@ -151,13 +154,64 @@ async def test_old_inheritance_migrates_once_and_keeps_new_unselected(
     assert io.read_dict_file(tmp_path / "scripts.yaml") == document
 
 
+def test_duplicate_parent_binding_only_repairs_exact_available_targets(tmp_path):
+    game, other, device = (str(uuid4()) for _ in range(3))
+    parent = {"game_id": game, "device_id": device}
+    bindings = [
+        parent,
+        {**parent, "device_id": str(uuid4())},
+        {**parent, "game_id": other},
+        {"game_id": "-", "device_id": "-"},
+        {**parent, "unavailable_reason": "不可用"},
+    ]
+    users = {
+        "order": [{"uid": str(i), "type": "UserEntry"} for i in range(len(bindings))],
+        "data": {str(i): {"game": b} for i, b in enumerate(bindings)},
+    }
+    scripts = {
+        "order": [{"uid": "s", "type": "ScriptEntry"}],
+        "data": {"s": {"game": parent, "users": users}},
+    }
+    path = tmp_path / "scripts.yaml"
+    io.write_file(path, scripts)
+    io.write_file(
+        tmp_path / "games.yaml",
+        {
+            "order": [{"uid": uid, "type": "GameEntry"} for uid in (game, other)],
+            "data": {game: {}, other: {}},
+        },
+    )
+    io.write_file(
+        tmp_path / ".config-migration-v2.json",
+        {"version": 2, "steps": {"game_parent_binding": {"state": "complete"}}},
+    )
+    migrate_duplicate_parent_bindings(tmp_path)
+    backup = tmp_path / "legacy-json/game-duplicate-parent-binding/scripts.yaml"
+    assert io.read_dict_file(backup) == scripts
+    users["data"]["0"]["game"] = {"game_id": "@parent", "device_id": "-"}
+    assert io.read_dict_file(path) == scripts
+    users["data"]["0"]["game"] = parent
+    io.write_file(path, scripts)
+    migrate_duplicate_parent_bindings(tmp_path)
+    assert io.read_dict_file(path) == scripts
+
+
+@pytest.mark.parametrize(
+    "migrate,step",
+    [
+        (migrate_game_parent_bindings, "game_parent_binding"),
+        (migrate_duplicate_parent_bindings, "game_duplicate_parent_binding"),
+    ],
+)
 @pytest.mark.parametrize("interruption", ["before_replace", "after_replace"])
 def test_inheritance_migration_resumes_prepared_checkpoint(
-    tmp_path, monkeypatch, interruption
+    tmp_path, monkeypatch, interruption, migrate, step
 ):
     from pathlib import Path
 
     game, script, user = map(str, (uuid4(), uuid4(), uuid4()))
+    parent = {"game_id": game, "device_id": str(uuid4())}
+    binding = {"game_id": "-"} if migrate is migrate_game_parent_bindings else parent
     io.write_file(
         tmp_path / "games.yaml",
         {"order": [{"uid": game, "type": "GameEntry"}], "data": {game: {}}},
@@ -168,10 +222,10 @@ def test_inheritance_migration_resumes_prepared_checkpoint(
             "order": [{"uid": script, "type": "ScriptEntry"}],
             "data": {
                 script: {
-                    "game": {"game_id": game},
+                    "game": parent,
                     "users": {
                         "order": [{"uid": user, "type": "UserEntry"}],
-                        "data": {user: {"game": {"game_id": "-"}}},
+                        "data": {user: {"game": binding}},
                     },
                 }
             },
@@ -189,11 +243,11 @@ def test_inheritance_migration_resumes_prepared_checkpoint(
     with monkeypatch.context() as patch:
         patch.setattr(Path, "replace", interrupted_replace)
         with pytest.raises(OSError, match="interrupted migration"):
-            migrate_game_parent_bindings(tmp_path)
-    migrate_game_parent_bindings(tmp_path)
+            migrate(tmp_path)
+    migrate(tmp_path)
     document = io.read_dict_file(tmp_path / "scripts.yaml")
     assert (
         document["data"][script]["users"]["data"][user]["game"]["game_id"] == "@parent"
     )
     marker = io.read_dict_file(tmp_path / ".config-migration-v2.json")
-    assert marker["steps"]["game_parent_binding"]["state"] == "complete"
+    assert marker["steps"][step]["state"] == "complete"

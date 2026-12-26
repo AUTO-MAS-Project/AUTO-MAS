@@ -151,3 +151,31 @@ async def test_save_rejects_missing_game_and_foreign_device(binding_host):
         assert response.json()["code"] != 200
     assert script.game.game_id == "-"
     assert script.game.device_id == "-"
+
+
+@pytest.mark.asyncio
+async def test_account_options_warn_about_parent_conflicts(binding_host):
+    client, script, account, (other, parent) = binding_host
+    for game in (other, parent):
+        game.info.concurrent_execution = False
+        await game.commit()
+    script.game.game_id = parent.uid
+    await script.commit()
+    options = await binding_options(client, script, account)
+    items = {item["value"]: item for item in options["data"]}
+    assert not items[str(parent.uid)].get("warning")
+    assert not items[str(other.uid)].get("warning")
+    script.game.device_id = next(iter(parent.devices.keys()))
+    await script.commit()
+    options = await binding_options(client, script, account)
+    items = {item["value"]: item for item in options["data"]}
+    assert items[str(parent.uid)]["warning"] == "与托管目标相同，建议直接选择继承托管"
+    assert items[str(other.uid)]["warning"] == (
+        "与托管目标均未开启并发运行，独立绑定会产生资源冲突，建议继承托管或取消托管绑定"
+    )
+    assert all(not item.get("disabledReason") for item in items.values())
+    other.info.concurrent_execution = True
+    await other.commit()
+    options = await binding_options(client, script, account)
+    items = {item["value"]: item for item in options["data"]}
+    assert not items[str(other.uid)].get("warning")

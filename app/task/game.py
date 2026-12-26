@@ -61,6 +61,21 @@ def game_is_emulator(owner: GameBindingOwner) -> bool:
     return entry is not None and entry.info.type == "emulator"
 
 
+def matches_device_binding(handle: DeviceHandle | None, binding) -> bool:
+    if (
+        handle is None
+        or handle._released
+        or str(handle.control.config.uid) != str(binding.game_id)
+        or str(handle.device_uid) != str(binding.device_id)
+    ):
+        return False
+    try:
+        return bool(handle.control._matches_device_expect(handle, binding.expect))
+    except Exception:
+        # 插件期望可能不支持值比较，交给正常订阅流程重新校验。
+        return False
+
+
 async def acquire_configured_device(
     config: GameBindingOwner, *, subscriber_id: UUID, usage: str
 ) -> tuple[LockTicket | None, DeviceHandle | None]:

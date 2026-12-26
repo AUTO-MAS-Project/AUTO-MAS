@@ -533,8 +533,68 @@ async def test_account_handle_is_none_inherited_or_independent_until_full_cleanu
 
 
 @pytest.mark.asyncio
-async def test_account_duplicate_reports_history_without_releasing_parent_device(
+async def test_account_matching_parent_binding_reuses_parent_device_without_releasing_it(
     scheduler, monkeypatch
+):
+    from unittest.mock import AsyncMock
+
+    from app.core import Config, History
+    from app.models.config import UserEntry
+    from app.models.task import TaskMode
+    from app.task.mode_worker import AutoProxyWorker
+    from app.task.user_expander import UserExpander
+
+    entered = []
+
+    class Worker(AutoProxyWorker):
+        async def main_logic(self):
+            if self.user_info.info.name != "account":
+                assert self.device is self.expander.device
+            entered.append(self.user_info.info.name)
+            if self.device is not None:
+                await self.device.open()
+            await self.user_info.set_state(status="完成")
+
+    class Expander(UserExpander):
+        def build_worker(self, user, config, *, device=None):
+            return Worker(self, user, config, device=device)
+
+    manager, scripts, _, _ = scheduler
+    monkeypatch.setattr("app.core.GameManager", _GameManager())
+    record = AsyncMock()
+    monkeypatch.setattr(History, "record", record)
+    sid, gid = await _plugin_script_world(scheduler, monkeypatch, Expander, None)
+    game = Config.GameConfig[gid]
+    game.info.type = "client"
+    await game.commit()
+    script = scripts[sid]
+    script.users.add(
+        UserEntry,
+        payload={
+            "info": {"name": "duplicate"},
+            "game": {"game_id": str(gid), "device_id": str(script.game.device_id)},
+        },
+    )
+    script.users.add(
+        UserEntry,
+        payload={"info": {"name": "inherited"}, "game": {"game_id": "@parent"}},
+    )
+    await script.users.commit()
+    uid = await manager.start(
+        TaskMode.AUTO_PROXY, {0: {"uid": "-", "children": {0: {"uid": str(sid)}}}}
+    )
+    run = manager.task_handler[uid]
+    await asyncio.wait_for(run.accomplish.wait(), 3)
+    assert entered == ["account", "duplicate", "inherited"]
+    assert run.task_info.script_list[0].status == "完成"
+    assert not game.is_locked
+    record.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("scenario", ["different_game", "different_expect"])
+async def test_account_conflicting_binding_reports_history_without_releasing_parent_device(
+    scheduler, monkeypatch, scenario
 ):
     from unittest.mock import AsyncMock
 
@@ -563,14 +623,26 @@ async def test_account_duplicate_reports_history_without_releasing_parent_device
     monkeypatch.setattr(History, "record", record)
     sid, gid = await _plugin_script_world(scheduler, monkeypatch, Expander, None)
     game = Config.GameConfig[gid]
-    game.info.concurrent_execution = True
+    game.info.type = "client"
     await game.commit()
     script = scripts[sid]
+    device = script.game.device_id
+    if scenario == "different_game":
+        games = Config.GameConfig
+        gid = games.add(GameEntry, payload={"info": {"concurrent_execution": False}})
+        await games.commit()
+        _GameManager.create_control(
+            config=games[gid], control_class=type(game._control)
+        )
+        device = games[gid].devices.add(GameDeviceEntry)
+        await games[gid].devices.commit()
+    else:
+        monkeypatch.setattr(UserEntry, "_get_game_expect", lambda self: {"width": 1920})
     script.users.add(
         UserEntry,
         payload={
-            "info": {"name": "duplicate"},
-            "game": {"game_id": str(gid), "device_id": str(script.game.device_id)},
+            "info": {"name": "conflict"},
+            "game": {"game_id": str(gid), "device_id": str(device)},
         },
     )
     script.users.add(
@@ -591,7 +663,7 @@ async def test_account_duplicate_reports_history_without_releasing_parent_device
     ]
     assert record.await_count == 1
     history = record.call_args.args[0]
-    assert history.username == "duplicate" and history.status == "error"
+    assert history.username == "conflict" and history.status == "error"
     assert "账号游戏资源准备失败" in history.message and "同一订阅者" in history.message
     assert not history.attachments and not game.is_locked
 

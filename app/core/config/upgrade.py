@@ -423,6 +423,7 @@ async def upgrade_data(
             game_resolvers().get("EndfieldGame"),
             legacy_inheritance=needs_plugin_upgrade,
         )
+    await asyncio.to_thread(migrate_duplicate_parent_bindings, config.config_path)
     # v2.3 → v2.4：旧专项与基类同时持久化的 Webhook 必须在账号激活前处理。
     if version not in {"v2.4", "v2.5"}:
         await asyncio.to_thread(migrate_account_webhooks, config.config_path)
@@ -1013,20 +1014,45 @@ LegacyEntryMigrations = Mapping[type[ConfigEntry], Callable[[dict[str, Any]], No
 
 def migrate_game_parent_bindings(config_path: Path) -> None:
     """激活前一次性转换旧账号隐式继承，沿现有迁移记录恢复中断换入。"""
+    _migrate_parent_bindings(config_path, "game_parent_binding")
+
+
+def migrate_duplicate_parent_bindings(config_path: Path) -> None:
+    """已结算隐式继承的配置也需单独修复重复绑定。"""
+    _migrate_parent_bindings(config_path, "game_duplicate_parent_binding")
+
+
+def _inherit_duplicate_binding(parent: dict, account: dict) -> bool:
+    binding = account.get("game")
+    if (
+        not isinstance(binding, dict)
+        or binding.get("unavailable_reason")
+        or parent.get("unavailable_reason")
+    ):
+        return False
+    for field in ("game_id", "device_id"):
+        value = parent.get(field)
+        if value in (None, "", "-") or str(binding.get(field)) != str(value):
+            return False
+    account["game"] = {"game_id": "@parent", "device_id": "-"}
+    return True
+
+
+def _migrate_parent_bindings(config_path: Path, step: str) -> None:
     record_path = config_path / MIGRATION_RECORD
     record = _utils_io.read_dict_file(record_path)
     if record and record.get("version") != 2:
         raise ValueError("配置迁移记录版本无效")
     record.setdefault("version", 2)
     steps = record.setdefault("steps", {})
-    progress = steps.get("game_parent_binding", {})
+    progress = steps.get(step, {})
     if progress.get("state") == "complete":
         return
     path = config_path / "scripts.yaml"
     if progress.get("state") == "prepared":
         digest = _digest(path)
         if digest == progress["target_sha256"]:
-            steps["game_parent_binding"] = {**progress, "state": "complete"}
+            steps[step] = {**progress, "state": "complete"}
             _utils_io.write_file(record_path, record)
             return
         if digest != progress["source_sha256"]:
@@ -1037,12 +1063,16 @@ def migrate_game_parent_bindings(config_path: Path) -> None:
     available_games = {str(item["uid"]) for item in games.get("order", [])}
     for item in document.get("order", []):
         script = document["data"][str(item["uid"])]
-        selected = str(script.get("game", {}).get("game_id", "-")) in available_games
-        if not selected:
+        parent = script.get("game", {})
+        if str(parent.get("game_id", "-")) not in available_games:
             continue
         accounts = script.get("users", script.get("UserData", {}))
         for account_index in accounts.get("order", []):
             account = accounts["data"][str(account_index["uid"])]
+            if step == "game_duplicate_parent_binding":
+                if _inherit_duplicate_binding(parent, account):
+                    changed = True
+                continue
             binding = account.setdefault("game", {})
             if (
                 item["type"] == "MaaEndConfig"
@@ -1055,7 +1085,7 @@ def migrate_game_parent_bindings(config_path: Path) -> None:
                 changed = True
     if changed:
         source_digest = _digest(path)
-        backup = config_path / "legacy-json" / "game-parent-binding" / path.name
+        backup = config_path / "legacy-json" / step.replace("_", "-") / path.name
         backup.parent.mkdir(parents=True, exist_ok=True)
         if backup.exists():
             if _digest(backup) != source_digest:
@@ -1071,10 +1101,10 @@ def migrate_game_parent_bindings(config_path: Path) -> None:
             "source_sha256": source_digest,
             "target_sha256": _digest(temporary),
         }
-        steps["game_parent_binding"] = progress
+        steps[step] = progress
         _utils_io.write_file(record_path, record)
         temporary.replace(path)
-    steps["game_parent_binding"] = {**progress, "state": "complete"}
+    steps[step] = {**progress, "state": "complete"}
     _utils_io.write_file(record_path, record)
 
 
@@ -3008,6 +3038,7 @@ def migrate_game_documents(
         bind(script, script, script_type, sid)
         for uid, _, user in _entries(_users(script)):
             bind(user, script, script_type, f"{sid}/{uid}")
+            _inherit_duplicate_binding(script.get("game", {}), user)
 
     # 配置守卫基准随稳定设备 UID 转换，不能丢掉用户明确保存的设置。
     for old_uid, _, raw in _entries(emulators):

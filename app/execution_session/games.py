@@ -22,6 +22,7 @@ if TYPE_CHECKING:
 class GameReservations:
     def __init__(self) -> None:
         self.tickets: dict[str, LockTicket] = {}
+        self._script_target: tuple[UUID, UUID, object] | None = None
 
     async def reserve(
         self, key: str, owner: GameBindingOwner, *, subscriber: UUID, usage: str
@@ -40,6 +41,17 @@ class GameReservations:
         if binding.device_id == "-":
             raise SessionUnsupported("未选择客户端设备")
         device_id = UUID(str(binding.device_id))
+        # 实际 handle 在分身内，宿主只按托管预约时的目标和期望判断。
+        if key != "script" and self._script_target is not None:
+            game_id, device, expect = self._script_target
+            if (game.uid, device_id) == (game_id, device):
+                try:
+                    if expect == binding.expect:
+                        return None
+                except Exception:
+                    # 插件期望不可比较时仍走正常预约。
+                    pass
+        script_expect = binding.expect if key == "script" else None
         entry, ticket = await GameManager.reserve_remote_client(
             game.uid,
             device_id,
@@ -62,6 +74,8 @@ class GameReservations:
             # 授权快照未交付，调用方尚未登记释放回调。
             await GameManager.unsubscribe(ticket)
             raise
+        if key == "script":
+            self._script_target = (entry.uid, device_id, script_expect)
         self.tickets[key] = ticket
         return frame
 
@@ -73,12 +87,15 @@ class GameReservations:
         for ticket in self.tickets.values():
             GameManager.mark_pending_release(ticket, retry)
             cleanup.push_async_callback(GameManager.unsubscribe, ticket)
+        self._script_target = None
         self.tickets.clear()
         return cleanup
 
     async def release(self, key: str) -> None:
         from app.core import GameManager
 
+        if key == "script":
+            self._script_target = None
         if ticket := self.tickets.pop(key, None):
             await GameManager.unsubscribe(ticket)
 
