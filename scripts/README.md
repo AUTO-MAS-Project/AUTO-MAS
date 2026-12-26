@@ -45,6 +45,14 @@ pwsh -NoProfile -File scripts/build-local-package.ps1
 - **完整初始化时的版本决策**：首次安装、本体更新及初始化重试时，应用会在 `bootstrap` 之前解析线上最新 Runtime（CNB 优先、GitHub 兜底；哈希校验只取官方 `SHA256SUMS.txt`）。仅当线上版本高于本地时替换，日常启动不检查 Runtime 更新。
 - **后端自动更新（managed 模式）**：启动后首次检查当前后端分支，之后每 10 分钟检查一次。发现新提交后后台下载并在标题栏提示「下次启动生效」，下次启动时再替换仓库并同步依赖。
 
+## 本地 RDP 组件版本与开发联调
+
+主程序正式安装包与 PR/CI 验证包均不再随包携带本地 RDP 预览客户端与 RDP Wrapper：
+
+- **精确钉扎版本**：记录在 `res/local-rdp-version.txt`（如 `v0.1.0`）。客户端切换到「本地多用户」时，按该文件精确匹配 `data.auto-mas.top` 上的 `auto-mas/Resource/local-rdp` 版本并按需下载校验，落地到 `resources/`（打包态）或 `frontend/build-native/`（开发态）。
+- **独立打包与发版**：由 `.github/workflows/build-local-rdp.yml` 将 `local-rdp/` 与 `rdp-wrapper/` 合并打包为 `AUTO-MAS-Local-RDP-<版本>-win-x64.zip`（含 `manifest.json` 校验清单）并上传到数据分享中心（仓库变量 `DATACENTER_LOCALRDP_FILE_ID`）。支持手动 `workflow_dispatch` 触发；`build-app.yml` 发版时也会自动检查当前 `res/local-rdp-version.txt` 是否已发布，若未发布则自动补发。
+- **开发端锁定标记（防远端覆盖）**：本地联调自编译组件时，可设置环境变量 `AUTO_MAS_LOCAL_RDP_DEV=1`（或 `true` / `yes`），或在组件目录（开发态 `frontend/build-native/`、打包态 `resources/`）放置 `.local-rdp-dev` 或 `local-rdp/.dev` 标记文件。生效后设置页会显示「开发模式（已锁定）」，同时阻止远端下载覆盖与 `frontend/scripts/dev.cjs` 启动时自动覆写本地组件。
+
 ## 联调本地编译的 Runtime
 
 可以先编译本地 Runtime 并做快速校验，无需等待官方 Release：
