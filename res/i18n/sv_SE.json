@@ -1679,6 +1679,7 @@
   "core.queue.toast.loadQueueFailed": "Kunde inte ladda kö detaljer",
   "core.queue.toast.queueIdEmpty": "Köen är ofullständig, så schemat kan inte läggas till",
   "core.queue.toast.reorderFailed": "Kunde inte beställa uppgifterna: {error}",
+  "core.queue.toast.queueReorderFailed": "Kunde inte ordna om köerna: {error}",
   "core.queue.toast.reorderTimeFailed": "Kan inte ombesörja scheman: {error}",
   "core.queue.toast.saveFailed": "Spara misslyckades",
   "core.queue.toast.saveQueueFailed": "Kunde inte spara kö: {error}",

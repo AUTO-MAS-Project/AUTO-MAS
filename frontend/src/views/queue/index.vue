@@ -50,45 +50,13 @@
           </a-tag>
         </template>
 
-        <div class="queue-selection-container">
-          <!-- 队列按钮组：拖手柄换位置，点按钮切队列 -->
-          <div class="queue-buttons-container">
-            <draggable
-              :model-value="queueList"
-              item-key="id"
-              :animation="180"
-              handle=".queue-drag-handle"
-              ghost-class="queue-ghost"
-              chosen-class="queue-chosen"
-              class="queue-button-list"
-              @update:model-value="onQueueReorder"
-            >
-              <template #item="{ element: queue }">
-                <div
-                  class="queue-button"
-                  :class="{ 'queue-button-active': activeQueueId === queue.id }"
-                  role="button"
-                  tabindex="0"
-                  @click="onQueueChange(queue.id)"
-                  @keydown.enter.prevent="onQueueChange(queue.id)"
-                  @keydown.space.prevent="onQueueChange(queue.id)"
-                >
-                  <span
-                    class="queue-drag-handle"
-                    role="button"
-                    tabindex="0"
-                    :aria-label="t('core.queue.drag')"
-                    :title="t('core.queue.drag')"
-                    @click.stop
-                  >
-                    <span class="queue-drag-dots" aria-hidden="true"></span>
-                  </span>
-                  <span class="queue-name">{{ queue.name }}</span>
-                </div>
-              </template>
-            </draggable>
-          </div>
-        </div>
+        <QueueSelector
+          :queues="queueList"
+          :active-id="activeQueueId"
+          :pending="queueReorderPending"
+          @select="onQueueChange"
+          @reorder="onQueueReorder"
+        />
       </SectionCard>
 
       <!-- 队列配置卡片 -->
@@ -181,6 +149,7 @@ import { useQueueItems } from './useQueueItems'
 import { nextQueuePageInstance } from './useQueueScopedList'
 import { queueApi } from '@/composables/useQueueApi'
 import QueueItemManager from '@/views/queue/components/QueueItemManager.vue'
+import QueueSelector from './components/QueueSelector.vue'
 import QueueDeleteButton from './components/QueueDeleteButton.vue'
 import QueueTriggerSettings from './components/QueueTriggerSettings.vue'
 import QueueCycleSettings from './components/QueueCycleSettings.vue'
@@ -188,7 +157,6 @@ import TimeSetManager from '@/views/queue/components/TimeSetManager.vue'
 import ExtraScriptSection from '@/components/ExtraScriptSection.vue'
 import { PageHeader, SectionCard } from '@/components/ui'
 import { EditOutlined, PlusOutlined } from '@ant-design/icons-vue'
-import draggable from 'vuedraggable'
 import { message } from 'ant-design-vue'
 import { nextTick, onMounted, onUnmounted, ref } from 'vue'
 
@@ -533,7 +501,7 @@ const onQueueReorder = async (queues: Array<{ id: string; name: string }>) => {
     })
     if (response.code !== 200) {
       message.error(
-        t('core.queue.toast.reorderFailed', {
+        t('core.queue.toast.queueReorderFailed', {
           error: response.message || t('core.queue.toast.unknownError'),
         })
       )
@@ -546,7 +514,7 @@ const onQueueReorder = async (queues: Array<{ id: string; name: string }>) => {
   } catch (error) {
     const errorMsg = error instanceof Error ? error.message : String(error)
     logger.error(`队列排序失败: ${errorMsg}`)
-    message.error(t('core.queue.toast.reorderFailed', { error: errorMsg }))
+    message.error(t('core.queue.toast.queueReorderFailed', { error: errorMsg }))
     await fetchQueues()
   } finally {
     queueReorderPending.value = false
@@ -679,99 +647,6 @@ onUnmounted(() => {
 
 .queue-content > .ui-section-card {
   margin-bottom: 0;
-}
-
-/* 队列按钮组：拖手柄换位置，点按钮切队列 */
-.queue-buttons-container {
-  margin-bottom: 16px;
-}
-
-.queue-button-list {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 12px;
-  width: 100%;
-}
-
-.queue-button {
-  flex: 1 1 120px;
-  min-height: 40px;
-  padding: 0 12px 0 4px;
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  color: var(--ant-color-text);
-  background: var(--ant-color-bg-container);
-  border: 1px solid var(--ant-color-border);
-  border-radius: 8px;
-  cursor: pointer;
-  transition: all 0.2s ease;
-}
-
-.queue-button:hover {
-  color: var(--ant-color-primary-hover);
-  border-color: var(--ant-color-primary-hover);
-}
-
-.queue-button:focus-visible {
-  outline: none;
-  border-color: var(--ant-color-primary);
-  box-shadow: 0 0 0 2px var(--ant-color-primary-bg);
-}
-
-.queue-button-active {
-  color: var(--ant-color-primary);
-  background: var(--ant-color-primary-bg);
-  border-color: var(--ant-color-primary);
-  font-weight: 600;
-}
-
-.queue-name {
-  flex: 1;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.queue-drag-handle {
-  width: 20px;
-  height: 20px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  color: var(--ant-color-text-tertiary);
-  border-radius: 4px;
-  cursor: grab;
-  user-select: none;
-}
-
-.queue-drag-handle:focus-visible {
-  color: var(--ant-color-primary);
-  outline: none;
-}
-
-.queue-drag-handle:active,
-.queue-chosen .queue-drag-handle {
-  cursor: grabbing;
-}
-
-.queue-drag-dots {
-  width: 10px;
-  height: 16px;
-  display: block;
-  background-image: radial-gradient(currentColor 1.2px, transparent 1.2px);
-  background-size: 5px 5px;
-  opacity: 0.65;
-}
-
-.queue-drag-handle:hover .queue-drag-dots,
-.queue-drag-handle:focus-visible .queue-drag-dots {
-  opacity: 0.85;
-}
-
-.queue-ghost {
-  opacity: 0.35;
 }
 
 /* 队列配置卡片 */
