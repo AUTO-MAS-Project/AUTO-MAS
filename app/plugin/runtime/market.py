@@ -19,7 +19,7 @@ from app.config import config_manager
 from app.core.config import Config
 from app.models.config import PluginMeta
 from app.plugin.runtime.metadata import license_expression, parse_to_plugin_meta
-from app.plugin.uv.ops import candidates
+from app.plugin.uv.ops import candidates, mark_ok
 from app.utils import get_logger
 
 from . import catalog, market_index
@@ -65,7 +65,7 @@ def _pypi_payload(response: httpx.Response, package: str) -> dict[str, Any]:
 
 
 async def _extra_drafts(present: set[str]) -> list[PluginMeta]:
-    """按包名从 PyPI 补充插件，访问失败记日志，格式无效中止刷新。"""
+    """按包名从 PyPI 补充插件，从首个可用源获取元数据。"""
     names = [name for name in _extra_packages() if name not in present]
     if not names:
         return []
@@ -74,20 +74,30 @@ async def _extra_drafts(present: set[str]) -> list[PluginMeta]:
         timeout=httpx.Timeout(15.0), follow_redirects=True, proxy=Config.proxy
     ) as client:
         for name in names:
-            try:
-                response = await client.get(
-                    f"{_PYPI}/pypi/{name}/json",
-                    headers={"User-Agent": "AUTO-MAS-PluginMarket/2.0"},
-                )
-                response.raise_for_status()
-            except httpx.HTTPError as error:
-                logger.warning(f"按包名补充插件目录失败：{name}: {error}")
-                continue
-            draft = parse_to_plugin_meta(_pypi_payload(response, name))
-            if draft is None:
-                logger.warning(f"按包名补充插件目录跳过：{name} 不是插件发行包")
-                continue
-            drafts.append(draft)
+            for source in candidates():
+                try:
+                    if source == f"{_PYPI}/simple/":
+                        response = await client.get(
+                            f"{_PYPI}/pypi/{name}/json",
+                            headers={"User-Agent": "AUTO-MAS-PluginMarket/2.0"},
+                        )
+                        response.raise_for_status()
+                        payload = _pypi_payload(response, name)
+                    else:
+                        payload = await market_index.fetch_metadata(
+                            client, source, name, proxy=Config.proxy
+                        )
+                        if payload is None:
+                            continue
+                    draft = parse_to_plugin_meta(payload)
+                except (httpx.HTTPError, ValueError, BadZipFile, EOFError, OSError):
+                    continue
+                await mark_ok(source)
+                if draft is not None:
+                    drafts.append(draft)
+                break
+            else:
+                logger.warning(f"按包名补充插件目录失败：{name}")
     if drafts:
         logger.info(
             f"按包名从 PyPI 补充插件目录：{', '.join(d.info.package_name for d in drafts)}"
@@ -96,7 +106,7 @@ async def _extra_drafts(present: set[str]) -> list[PluginMeta]:
 
 
 async def refresh() -> None:
-    """依次读取数据站、官方源和镜像源，首个完整结果作为本次目录的唯一依据。"""
+    """先读数据站，失败时按共享顺序查询发行源，首个完整结果作为本次目录的唯一依据。"""
     official = "AUTO_MAS_PLUGIN_INDEX_URL" not in os.environ
     url = os.environ.get("AUTO_MAS_PLUGIN_INDEX_URL", _CATALOG_URL).strip()
     last_organizations: dict[tuple[str, str], str] = {}
@@ -206,7 +216,7 @@ async def _replace_catalog(
 async def _refresh_pypi(
     *, last_organizations: dict[tuple[str, str], str] | None = None
 ) -> None:
-    """逐级读取官方源及候选镜像，任一候选读取失败便放弃本级结果。
+    """按上次成功源、官方源、其余镜像依次读取，任一候选读取失败便放弃本级结果。
 
     总索引只补充新包名；失败后仍独立查询已知包。全部来源失败才保留旧目录，
     首个查询完整的来源直接替换目录，包括空结果，不与其他来源或旧版本混合。
@@ -228,7 +238,6 @@ async def _refresh_pypi(
 
     timeout = httpx.Timeout(_SIMPLE_TIMEOUT)
     proxy = Config.proxy
-    mirrors = [url for url in candidates() if url.rstrip("/") != f"{_PYPI}/simple"]
 
     async with httpx.AsyncClient(
         timeout=timeout, follow_redirects=True, proxy=proxy
@@ -241,6 +250,7 @@ async def _refresh_pypi(
             for attempt in range(_ATTEMPTS):
                 names.clear()
                 seen.clear()
+                has_links = False
                 try:
                     async with client.stream(
                         "GET",
@@ -253,6 +263,7 @@ async def _refresh_pypi(
                         response.raise_for_status()
                         async for line in response.aiter_lines():
                             for match in _SIMPLE_ANCHOR.finditer(line):
+                                has_links = True
                                 name = html.unescape(match.group("name")).strip()
                                 name = name.rstrip("/").split("/")[-1]
                                 key = package_key(name)
@@ -264,6 +275,8 @@ async def _refresh_pypi(
                                     continue
                                 seen.add(key)
                                 names.append(name)
+                    if not has_links:
+                        raise ValueError("发行源总索引缺少项目链接")
                     break
                 except httpx.TransportError:
                     if attempt == _ATTEMPTS - 1:
@@ -291,7 +304,7 @@ async def _refresh_pypi(
             return None
 
         last_error: Exception | None = None
-        for source in [f"{_PYPI}/simple/", *mirrors]:
+        for source in candidates():
             try:
                 try:
                     hinted = await list_simple(source)
@@ -349,6 +362,7 @@ async def _refresh_pypi(
 
             # 来源读取与提交分开：提交失败直接上抛，不能伪装成来源不可用再覆盖一次。
             await _replace_catalog(drafts, last_organizations=last_organizations)
+            await mark_ok(source)
             logger.info(f"插件市场刷新完成：{len(drafts)} 个插件，来源：{source}")
             return
 

@@ -161,7 +161,7 @@ T02（`python -m app.plugin.release_query`）提供 `catalog`、`yanks` 及并�
 | **`catalog`** | `incomplete` | `1` | 上游查询未完整（含网络错、文件损坏或 `invalid_input`）：记 `outcome = "query_incomplete"`、`retryable = true` |
 | **`yanks`** | `ok` | `0` | 撤包查询**完整**且无命中，保留既有 `excludedVersions` 继续求解 |
 | **`yanks`** | `yanked` | `1` | **完整查询下的有效撤包事实**：合并 `既往 ∪ 本轮新确认` 至 `excludedVersions` 作为 `!=` 排除约束（新候选与回退目标同受门禁）；带入排除约束求解仍无可行解时判定为确定 **`outcome = "unsolvable"`**（`retryable = false`，对照 `unsolvable.json`） |
-| **`yanks`** | `incomplete` | `1` | 注册表损坏或官方索引未查清：强制保留 `既往 ∪ 本轮新确认` 至 `excludedVersions`（对照 `query-incomplete.json`），阻断求解/启动/恢复，记 `outcome = "query_incomplete"`、`retryable = true` |
+| **`yanks`** | `incomplete` | `1` | 注册表损坏或所有可用源均未查清：强制保留 `既往 ∪ 本轮新确认` 至 `excludedVersions`（对照 `query-incomplete.json`），阻断求解/启动/恢复，记 `outcome = "query_incomplete"`、`retryable = true` |
 | **`snapshot`** | `ok` | `0` | 仅当 `catalog` 和 `yanks` 均为 `ok` |
 | **`snapshot`** | `missing` / `incomplete` / `yanked` | `1` | 优先返回清单的非 `ok` 状态，否则返回撤包状态。分别处理两个子结果，保留已确认的排除项。 |
 
@@ -169,7 +169,7 @@ T02（`python -m app.plugin.release_query`）提供 `catalog`、`yanks` 及并�
 - **退出码严格分离（`sourceAttempts[].tool`）**：
   - `tool = "t02_cli"`：按 `release_query.py` 实码，仅 `t02JsonStatus == "ok"` 退 `0`，`yanked`/`missing`/`incomplete` 均退 `1`，调用方按 `t02JsonStatus` 分支。
   - `tool = "uv"`（固定 `uv 0.12.3`）：`0` 表示成功；**单源已由求解诊断证明无解且该源 `queryIncomplete == false`时退出码应为 `1`（`Failure`），但绝不得只看到 `1` 就反推无解**——`uv` 读取发行物或元数据失败同样退 `1`，该源须标 `queryIncomplete = true`（对照 `cases.uvExitOneArtifactReadFailed`）；`2`（`Error`）表示工具错误，同样禁判无解。
-  - 多来源求解以通过校验的锁为先。未获得有效锁时，有完整的无解诊断即返回 `unsolvable`。优先使用本次 PyPI 官方索引的完整诊断，否则只综合本次其他完整诊断，忽略未查清的来源。没有任何完整诊断时才返回 `query_incomplete`。不改变清单、撤包核验和连带移除授权要求。
+  - PyPI 操作共用 [发行源顺序](plugin/release-queries.md#撤包)，逐源求解，得到有效锁或明确依赖冲突后停止。源缺包、缺版本或查询未完成时继续尝试。没有任何完整诊断且未生成有效锁时才返回 `query_incomplete`。不改变清单、撤包核验和连带移除授权要求。
 - **运行中预检失败与启动期 `needs_repair` 边界**：运行中发起的升级预检或在线插件求解失败（`unsolvable` / `query_incomplete`）在界面展示原因后应归档或移除 `active.json`（`persistAsActiveNeedsRepair = false`），用户继续使用当前应用，**不阻塞下次启动**；仅启动接管或恢复受阻时保留 `status = "needs_repair"` 活跃记录。
 
 ---

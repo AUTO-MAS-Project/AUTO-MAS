@@ -309,17 +309,16 @@ function confirmedOutput(evidence: unknown, operationId: string): string[] {
     !record.sourceAttempts.length
   )
     return []
-  // 只采用本轮完整的无解诊断。官方索引可用时，避免把尚未同步的镜像误报为缺包。
+  // Runtime 在首个确定冲突处停止，前面的缺包记录可能源于镜像同步延迟。
   const complete = record.sourceAttempts.filter(
     a =>
       a?.tool === 'uv' && a.status === 'unsolvable' && a.queryIncomplete === false && !a.httpStatus
   )
-  const official = complete
-    .reverse()
-    .find(a => a.source === 'pypi' && /^https:\/\/pypi\.org\/simple\/?$/.test(a.indexUrl))
-  return (official ? [official] : complete).map(attempt =>
-    [attempt.stdout, attempt.stderr].filter(value => typeof value === 'string').join('\n')
-  )
+  return complete
+    .slice(-1)
+    .map(attempt =>
+      [attempt.stdout, attempt.stderr].filter(value => typeof value === 'string').join('\n')
+    )
 }
 
 /** 原始 uv 输出只用于匹配包名；对用户展示的是本地条目与求解结果。 */

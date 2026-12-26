@@ -651,7 +651,7 @@ def resolve_sources(
     """保留尝试顺序，旧 URL 使用 Runtime 的镜像键或按地址生成稳定键。"""
     if explicit_sources is None:
         if not preferred_mirror or not preferred_mirror.strip():
-            # 未指定源时由 Runtime 按本机测速结果排序。
+            # 未指定源时由 Runtime 读取共享的上次成功源。
             return []
         # 旧插件安装器自动记住上次成功源，不代表用户要求固定候选源顺序。
         preferred = _normalize_source_url(preferred_mirror)

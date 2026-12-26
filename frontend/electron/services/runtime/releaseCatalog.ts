@@ -10,7 +10,7 @@ import {
   retainedImpact,
   type InstalledReleasePlugin,
 } from './releaseRegistry'
-import { getLogger } from '../logger'
+import { pypiSources, rememberPypiSource } from './pypiSource'
 import { compareVersions } from '../updateVersion'
 import type { RuntimeSolverInput } from './client'
 import { canonicalPackage, REQUIREMENT_PACKAGE, type ConflictPlugin } from './pluginConflictReport'
@@ -298,14 +298,6 @@ export function releasePreview(
   }
 }
 
-const logger = getLogger('发行目录')
-
-const YANK_SIMPLE_INDEXES = [
-  'https://pypi.tuna.tsinghua.edu.cn/simple/',
-  'https://mirrors.aliyun.com/pypi/simple/',
-  'https://mirrors.cloud.tencent.com/pypi/simple/',
-  'https://pypi.org/simple/',
-] as const
 const YANK_SOURCE_TIMEOUT_MS = 3_000
 const YANK_PACKAGE_TIMEOUT_MS = 10_000
 
@@ -365,129 +357,108 @@ function parseSimpleLinks(
   return files
 }
 
-// 启动与在线快照优先查国内镜像 PEP 503/592 Simple HTML，PyPI 仅作兜底；查不清时放行不阻断启动。
+// 一轮只访问一个源，同源不同包并发。只为尚未查清的版本切源。
 export async function checkReleaseYanks(
   pins: readonly { packageName: string; version: string }[],
-  signal: AbortSignal
+  signal: AbortSignal,
+  appRoot?: string,
+  dataRoot?: string
 ): Promise<Record<string, unknown>> {
-  const excludedVersions: Record<string, string[]> = Object.create(null)
   type Pin = { packageName: string; version: string }
-  type PackageOutcome = Pin & {
-    status: 'ok' | 'yanked' | 'skipped'
+  type Outcome = Pin & {
+    status: 'ok' | 'yanked' | 'incomplete'
     reason?: string
     httpStatus?: number
   }
   const unique = new Map<string, Pin>()
-  for (const { packageName: rawName, version } of pins) {
-    const key = canonicalPackage(rawName) + '==' + version
-    if (!unique.has(key)) unique.set(key, { packageName: rawName, version })
-  }
-  const uniquePins = [...unique.values()]
-  const outcomes = new Map<Pin, PackageOutcome>()
   const groups = new Map<string, Pin[]>()
-  for (const pin of uniquePins) {
+  const outcomes = new Map<Pin, Outcome>()
+  const excludedVersions: Record<string, string[]> = Object.create(null)
+  for (const pin of pins) {
     const name = canonicalPackage(pin.packageName)
+    const key = name + '==' + pin.version
+    if (unique.has(key)) continue
+    unique.set(key, pin)
     if (!packageName.test(name) || !validVersion(pin.version)) {
-      logger.warn?.(`撤包检查跳过无效输入（${pin.packageName}==${pin.version}）`)
-      outcomes.set(pin, { ...pin, status: 'skipped', reason: 'invalid_input' })
+      outcomes.set(pin, { ...pin, status: 'incomplete', reason: 'invalid_input' })
       continue
     }
-    const list = groups.get(name)
-    if (list) list.push(pin)
-    else groups.set(name, [pin])
+    const group = groups.get(name) ?? []
+    group.push(pin)
+    groups.set(name, group)
   }
-
-  await Promise.all(
-    [...groups.entries()].map(async ([name, group]) => {
-      const unresolved = new Set(group)
-      const resolved = new Map<Pin, boolean>()
-      let lastReason = 'connection_error'
-      let lastHttpStatus: number | undefined
-      const deadline = Date.now() + YANK_PACKAGE_TIMEOUT_MS
-
-      for (const index of YANK_SIMPLE_INDEXES) {
-        signal.throwIfAborted()
-        const remaining = deadline - Date.now()
-        if (remaining <= 0) {
-          lastReason = 'timeout'
-          lastHttpStatus = undefined
-          break
-        }
-        const sourceController = new AbortController()
-        const timer = setTimeout(
-          () =>
-            sourceController.abort(
-              new DOMException('The operation was aborted due to timeout', 'TimeoutError')
-            ),
-          Math.min(YANK_SOURCE_TIMEOUT_MS, remaining)
-        )
-        try {
-          const response = await fetch(index + name + '/', {
-            headers: { Accept: 'application/vnd.pypi.simple.v1+html, text/html;q=0.9' },
-            signal: AbortSignal.any([signal, sourceController.signal]),
-          })
-          if (!response.ok) {
-            lastReason = response.status === 404 ? 'not_found' : 'http_error'
-            lastHttpStatus = response.status
-            continue
+  const sources = await pypiSources(appRoot, dataRoot)
+  const deadline = Date.now() + YANK_PACKAGE_TIMEOUT_MS
+  let left = sources.size
+  let lastSuccess: string | undefined
+  for (const [key, index] of sources) {
+    signal.throwIfAborted()
+    if (!groups.size) break
+    // 保留余下各源的尝试机会，避免前几个超时吃完全部预算。
+    const budget = Math.min(YANK_SOURCE_TIMEOUT_MS, Math.floor((deadline - Date.now()) / left--))
+    if (budget <= 0) break
+    const controller = new AbortController()
+    const timer = setTimeout(() => controller.abort(), budget)
+    const requestSignal = AbortSignal.any([signal, controller.signal])
+    try {
+      await Promise.all(
+        [...groups].map(async ([name, group]) => {
+          const fail = (reason: string, httpStatus?: number) => {
+            for (const pin of group)
+              outcomes.set(pin, { ...pin, status: 'incomplete', reason, httpStatus })
           }
-          const html = await response.text()
-          const files = parseSimpleLinks(html, name)
-          if (!files.length) {
-            lastReason = 'invalid_response'
-            lastHttpStatus = undefined
-            continue
-          }
-          for (const pin of [...unresolved]) {
-            const matches = files.filter(file => sameVersion(file.version, pin.version))
-            if (!matches.length) continue
-            resolved.set(
-              pin,
-              matches.every(file => file.yanked)
+          try {
+            const response = await fetch(index + name + '/', {
+              headers: { Accept: 'application/vnd.pypi.simple.v1+html, text/html;q=0.9' },
+              signal: requestSignal,
+            })
+            if (response.status !== 200) {
+              await response.body?.cancel()
+              return fail(response.status === 404 ? 'not_found' : 'http_error', response.status)
+            }
+            const files = parseSimpleLinks(await response.text(), name)
+            if (!files.length) return fail('invalid_response')
+            const remaining: Pin[] = []
+            for (const pin of group) {
+              const matches = files.filter(file => sameVersion(file.version, pin.version))
+              if (!matches.length) {
+                remaining.push(pin)
+                outcomes.set(pin, { ...pin, status: 'incomplete', reason: 'not_found' })
+                continue
+              }
+              const yanked = matches.every(file => file.yanked)
+              if (yanked) (excludedVersions[name] ??= []).push(pin.version)
+              outcomes.set(pin, { ...pin, status: yanked ? 'yanked' : 'ok' })
+              lastSuccess = key
+            }
+            if (remaining.length) groups.set(name, remaining)
+            else groups.delete(name)
+          } catch (error) {
+            signal.throwIfAborted()
+            fail(
+              controller.signal.aborted || (error instanceof Error && error.name === 'TimeoutError')
+                ? 'timeout'
+                : 'connection_error'
             )
-            unresolved.delete(pin)
           }
-          if (!unresolved.size) break
-          lastReason = 'not_found'
-          lastHttpStatus = undefined
-        } catch (error) {
-          signal.throwIfAborted()
-          lastReason =
-            sourceController.signal.aborted ||
-            (error instanceof Error && error.name === 'TimeoutError')
-              ? 'timeout'
-              : 'connection_error'
-          lastHttpStatus = undefined
-        } finally {
-          clearTimeout(timer)
-        }
-      }
-
-      for (const pin of group) {
-        if (resolved.has(pin)) {
-          const yanked = resolved.get(pin)!
-          if (yanked) (excludedVersions[name] ??= []).push(pin.version)
-          outcomes.set(pin, { ...pin, status: yanked ? 'yanked' : 'ok' })
-        } else {
-          logger.warn?.(
-            `撤包检查未完成，按放行处理（${name}==${pin.version}，原因：${lastReason}${
-              lastHttpStatus !== undefined ? ` HTTP ${lastHttpStatus}` : ''
-            }）`
-          )
-          outcomes.set(pin, {
-            ...pin,
-            status: 'skipped',
-            reason: lastReason,
-            ...(lastHttpStatus !== undefined ? { httpStatus: lastHttpStatus } : {}),
-          })
-        }
-      }
-    })
+        })
+      )
+    } finally {
+      clearTimeout(timer)
+    }
+  }
+  signal.throwIfAborted()
+  if (lastSuccess && !groups.size) await rememberPypiSource(appRoot, lastSuccess)
+  const packages = [...unique.values()].map(
+    pin => outcomes.get(pin) ?? { ...pin, status: 'incomplete', reason: 'timeout' }
   )
-
   return {
-    packages: uniquePins.map(pin => outcomes.get(pin)!),
+    packages,
     excludedVersions,
-    status: Object.keys(excludedVersions).length ? 'yanked' : 'ok',
+    status: packages.some(p => p.status === 'incomplete')
+      ? 'incomplete'
+      : Object.keys(excludedVersions).length
+        ? 'yanked'
+        : 'ok',
   }
 }

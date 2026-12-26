@@ -425,9 +425,11 @@ async def test_refresh_reads_mirror_metadata_when_pypi_is_unreachable(
         archive.writestr("demo_adapter/data.bin", b"x" * 100_000)
     wheel = buffer.getvalue()
     transferred = 0
+    hosts = []
 
     def handler(request):
         nonlocal transferred
+        hosts.append(request.url.host)
         if request.url.host == "pypi.org":
             raise httpx.ConnectError("TLS connection interrupted", request=request)
         if request.url.path.endswith("/simple/"):
@@ -476,6 +478,9 @@ async def test_refresh_reads_mirror_metadata_when_pypi_is_unreachable(
     assert saved.author == "Demo Team"
     assert saved.license == "AGPL-3.0-or-later"
     assert saved.requires_dist == ["auto-mas-core>=5.8,<5.9"]
+    hosts.clear()
+    await market.refresh()
+    assert set(hosts) == {"mirrors.aliyun.com"}
 
 
 @pytest.mark.asyncio

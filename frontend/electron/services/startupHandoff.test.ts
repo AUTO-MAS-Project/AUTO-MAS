@@ -2323,7 +2323,9 @@ it.each(['auto', 'custom', 'digest-mismatch', 'changed-index'] as const)(
     })
     expect(await service.run(version, origin, vi.fn())).toMatchObject({ success: true })
     const input = join(dirname(file), op.operationId, 'solver-input.json')
-    expect(readJson<{ sources?: unknown }>(input)?.sources).toEqual(reuse ? sources : preset)
+    expect(readJson<{ sources?: unknown }>(input)?.sources).toEqual(
+      mode === 'changed-index' ? preset : reuse ? sources : undefined
+    )
     expect(actions).toContain('solve')
     expect(actions.includes('verify')).toBe(reuse)
     expect(actions.includes('prepare')).toBe(!reuse)

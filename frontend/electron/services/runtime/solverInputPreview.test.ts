@@ -60,7 +60,7 @@ it.each([{ pins: [] }, { pins: [{ packageName: 'chosen', version: '2.0' }] }])(
   }
 )
 
-it('部分撤包查询失败时保留已确认的排除项且不返回 YANK_QUERY_INCOMPLETE 阻断启动', async () => {
+it('部分撤包查询失败时保留已确认的排除项并返回 YANK_QUERY_INCOMPLETE', async () => {
   vi.stubGlobal('fetch', async (url: string) =>
     url.includes('/simple/plugin-x/') ? new Response('secret', { status: 503 }) : revoked(url)
   )
@@ -71,15 +71,18 @@ it('部分撤包查询失败时保留已确认的排除项且不返回 YANK_QUER
     { checkYanks: true, requestedInstalls: [{ packageName: 'plugin-x', version: '2.0' }] },
     new AbortController().signal
   )
-  expect(error).toBeUndefined()
+  expect(error).toMatchObject({
+    code: 'YANK_QUERY_INCOMPLETE',
+    retryable: true,
+    queryIssues: [{ packageName: 'plugin-x', reason: 'http_error', httpStatus: 503 }],
+  })
   expect(state).toMatchObject({
     excludedVersions: { installed: ['0.9', '1.0'] },
-    yanksStatus: 'yanked',
-    yanksChecked: true,
+    yanksStatus: 'incomplete',
   })
 })
 
-it('撤包超时、断网、404 与无效响应均放行不阻断启动', async () => {
+it('撤包超时、断网、404 与无效响应均返回未查清', async () => {
   vi.stubGlobal(
     'fetch',
     vi.fn(async (url: string) => {
@@ -102,11 +105,17 @@ it('撤包超时、断网、404 与无效响应均放行不阻断启动', async 
     { checkYanks: true, pinsOnly: true, requestedInstalls },
     new AbortController().signal
   )
-  expect(error).toBeUndefined()
+  expect(error?.code).toBe('YANK_QUERY_INCOMPLETE')
+  expect(error?.queryIssues?.map(issue => issue.reason)).toEqual([
+    'timeout',
+    'connection_error',
+    'not_found',
+    'invalid_response',
+  ])
+  expect(JSON.stringify(error)).not.toContain('secret')
   expect(state).toMatchObject({
     excludedVersions: {},
-    yanksStatus: 'ok',
-    yanksChecked: true,
+    yanksStatus: 'incomplete',
   })
 })
 

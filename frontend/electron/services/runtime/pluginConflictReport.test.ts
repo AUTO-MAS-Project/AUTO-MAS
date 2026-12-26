@@ -167,7 +167,7 @@ describe('联合求解冲突报告', () => {
     )
   })
 
-  it('部分来源失败时只用本轮官方完整结果，忽略未同步的镜像缺包和失败输出', () => {
+  it.each(['aliyun', 'pypi'])('以最终确认的 %s 冲突为准，忽略此前的缺包提示和失败输出', source => {
     const report = candidateConflictReport(
       failure,
       operationId,
@@ -176,13 +176,20 @@ describe('联合求解冲突报告', () => {
         sourceAttempts: [
           {
             ...attempt,
-            source: 'aliyun',
+            source: source === 'pypi' ? 'aliyun' : 'pypi',
+            indexUrl:
+              source === 'pypi'
+                ? 'https://mirrors.aliyun.com/pypi/simple/'
+                : 'https://pypi.org/simple/',
             stderr: 'Because auto-mas-adapter-b was not found in the package registry.',
           },
           {
             ...attempt,
-            source: 'pypi',
-            indexUrl: 'https://pypi.org/simple/',
+            source,
+            indexUrl:
+              source === 'pypi'
+                ? 'https://pypi.org/simple/'
+                : 'https://mirrors.aliyun.com/pypi/simple/',
             stderr: 'Because auto-mas-adapter-a requires something incompatible.',
           },
           {

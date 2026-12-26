@@ -6,6 +6,7 @@ import json
 import shutil
 import ssl
 import tempfile
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -13,6 +14,7 @@ import httpx
 from packaging.tags import sys_tags
 from packaging.utils import canonicalize_name
 
+from app.plugin.package_indexes import remember_source, source_candidates
 from plugin_acceptance.batch import (
     check_upgrade,
     host_dependency_names,
@@ -518,29 +520,71 @@ async def verify(ctx: Context) -> dict[str, Any]:
     """执行一次配套验收并返回机器可读报告。"""
     rank = {tag: index for index, tag in enumerate(sys_tags())}
     with tempfile.TemporaryDirectory(prefix="auto-mas-acceptance-") as temporary:
-        work = Path(temporary)
-        rows, selected, ready = await _collect(ctx, rank, work)
-        full_ready = ctx.selection.full_batch and len(ready) == len(rows) and bool(rows)
-        if ready:
-            wheels = [(package, selected[package]) for package in sorted(ready)]
-            resolution = await resolve_batch(ctx, wheels, work)
-            if resolution["status"] == "dependency_unresolved" and not full_ready:
-                missing, lock_error = await _explained_by_missing_packages(
-                    ctx, selected, ready, work
+        # 一份验收报告只引用一个源。换源时隔离暂存目录，避免串用不同轮的制品。
+        sources = source_candidates() if ctx.automatic_source else [ctx.source]
+        for index, source in enumerate(sources):
+            ctx = replace(ctx, source=source)
+            work = Path(temporary) / str(index)
+            work.mkdir()
+            rows, selected, ready = await _collect(ctx, rank, work)
+            unavailable = any(
+                row["reason"]
+                in {
+                    "query_failed",
+                    "not_published",
+                    "download_failed",
+                    "evidence_artifact_not_published",
+                }
+                for row in rows.values()
+            )
+            definitive = any(
+                row["reason"] == "yanked"
+                or (
+                    row["status"] == "failed"
+                    and row["reason"] not in {"query_failed", "download_failed"}
                 )
-                if missing:
-                    resolution = {
-                        "status": "skipped",
-                        "reason": "subset_dependency_unresolved",
-                        "missingDependencies": missing,
-                    }
-                elif lock_error is not None:
-                    # 宿主锁定依赖读不出时保留工具故障原因，不静默归为缺席依赖。
-                    resolution = dict(resolution, attributionError=lock_error)
-        elif any(row["status"] == "failed" for row in rows.values()):
-            resolution = {"status": "skipped", "reason": "existing_failures"}
-        else:
-            resolution = {"status": "skipped", "reason": "incomplete_batch"}
+                for row in rows.values()
+            )
+            if unavailable and not definitive and index + 1 < len(sources):
+                continue
+            full_ready = (
+                ctx.selection.full_batch and len(ready) == len(rows) and bool(rows)
+            )
+            if ready:
+                wheels = [(package, selected[package]) for package in sorted(ready)]
+                resolution = await resolve_batch(ctx, wheels, work)
+                if resolution["status"] == "dependency_unresolved" and not full_ready:
+                    missing, lock_error = await _explained_by_missing_packages(
+                        ctx, selected, ready, work
+                    )
+                    if missing:
+                        resolution = {
+                            "status": "skipped",
+                            "reason": "subset_dependency_unresolved",
+                            "missingDependencies": missing,
+                        }
+                    elif lock_error is not None:
+                        # 宿主锁定依赖读不出时保留工具故障原因，不静默归为缺席依赖。
+                        resolution = dict(resolution, attributionError=lock_error)
+            elif any(row["status"] == "failed" for row in rows.values()):
+                resolution = {"status": "skipped", "reason": "existing_failures"}
+            else:
+                resolution = {"status": "skipped", "reason": "incomplete_batch"}
+            if resolution["status"] == "tool_error" and any(
+                hint in str(resolution.get("reason", "")).lower()
+                for hint in (
+                    "failed to fetch",
+                    "failed to connect",
+                    "failed to download",
+                    "timed out",
+                    "http status",
+                )
+            ):
+                if not definitive and index + 1 < len(sources):
+                    continue
+            elif not unavailable and selected:
+                remember_source(source)
+            break
         _apply_resolution(rows, selected, ready, resolution)
         summary = {
             status: sum(1 for row in rows.values() if row["status"] == status)

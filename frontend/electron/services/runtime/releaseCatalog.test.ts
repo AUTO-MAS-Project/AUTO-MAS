@@ -130,8 +130,11 @@ it('国内镜像 Simple HTML 识别未撤回与已撤回（含无值/空值/带�
     signal
   )
 
-  expect(fetch).toHaveBeenCalledTimes(1)
-  expect(fetch.mock.calls[0][0]).toBe('https://pypi.tuna.tsinghua.edu.cn/simple/auto-mas-test/')
+  expect(fetch.mock.calls.map(([url]) => new URL(url).hostname)).toEqual([
+    'pypi.org',
+    'mirrors.aliyun.com',
+    'pypi.tuna.tsinghua.edu.cn',
+  ])
   expect(result).toMatchObject({
     status: 'yanked',
     excludedVersions: { 'auto-mas-test': ['1.0', '2.0.0'] },
@@ -165,13 +168,14 @@ it('主镜像 403/502/超时自动切换下一镜像，pypi.org 不可达时靠�
     packages: [{ packageName: 'demo-pkg', version: '1.2.3', status: 'ok' }],
   })
   expect(calls).toEqual([
-    'https://pypi.tuna.tsinghua.edu.cn/simple/demo-pkg/',
+    'https://pypi.org/simple/demo-pkg/',
     'https://mirrors.aliyun.com/pypi/simple/demo-pkg/',
+    'https://pypi.tuna.tsinghua.edu.cn/simple/demo-pkg/',
     'https://mirrors.cloud.tencent.com/pypi/simple/demo-pkg/',
   ])
 })
 
-it('首装候选中部分撤包查询失败时保留已查明的排除项且不阻塞启动', async () => {
+it('首装候选中部分撤包查询失败时保留已查明的排除项并阻断启动', async () => {
   vi.stubGlobal(
     'fetch',
     vi.fn(async (url: string) => {
@@ -189,16 +193,16 @@ it('首装候选中部分撤包查询失败时保留已查明的排除项且不�
       signal
     )
   ).toMatchObject({
-    status: 'yanked',
+    status: 'incomplete',
     excludedVersions: { test: ['1.0'] },
     packages: [
       { packageName: 'test', version: '1.0', status: 'yanked' },
-      { packageName: 'other', version: '1.0', status: 'skipped', reason: 'timeout' },
+      { packageName: 'other', version: '1.0', status: 'incomplete', reason: 'timeout' },
     ],
   })
 })
 
-it('全源断网、超时或第三方包 404 时放行不阻塞启动', async () => {
+it('全源断网、超时或第三方包 404 时返回未查清', async () => {
   vi.stubGlobal(
     'fetch',
     vi.fn(async (url: string) => {
@@ -218,27 +222,27 @@ it('全源断网、超时或第三方包 404 时放行不阻塞启动', async ()
   )
 
   expect(result).toMatchObject({
-    status: 'ok',
+    status: 'incomplete',
     excludedVersions: {},
     packages: [
-      { packageName: 'local-only', version: '0.1.0', status: 'skipped', reason: 'not_found' },
+      { packageName: 'local-only', version: '0.1.0', status: 'incomplete', reason: 'not_found' },
       {
         packageName: 'broken-html',
         version: '0.2.0',
-        status: 'skipped',
+        status: 'incomplete',
         reason: 'invalid_response',
       },
       {
         packageName: 'offline-pkg',
         version: '0.3.0',
-        status: 'skipped',
+        status: 'incomplete',
         reason: 'connection_error',
       },
     ],
   })
 })
 
-it('全源挂起时单包总耗时受控在 10 秒预算内并放行，且尊重外部取消信号', async () => {
+it('全源挂起时单包总耗时受控在 10 秒预算内，且尊重外部取消信号', async () => {
   vi.useFakeTimers()
   try {
     const startedAt: number[] = []
@@ -263,15 +267,14 @@ it('全源挂起时单包总耗时受控在 10 秒预算内并放行，且尊重
     const elapsed = Date.now() - start
 
     expect(result).toMatchObject({
-      status: 'ok',
+      status: 'incomplete',
       excludedVersions: {},
       packages: [
-        { packageName: 'slow-pkg', version: '1.0.0', status: 'skipped', reason: 'timeout' },
+        { packageName: 'slow-pkg', version: '1.0.0', status: 'incomplete', reason: 'timeout' },
       ],
     })
     expect(elapsed).toBeLessThanOrEqual(10_000)
-    expect(startedAt).toHaveLength(4)
-    expect(startedAt[1] - startedAt[0]).toBe(3_000)
+    expect(startedAt).toHaveLength(6)
 
     const external = new AbortController()
     const cancelled = checkReleaseYanks(
@@ -285,6 +288,33 @@ it('全源挂起时单包总耗时受控在 10 秒预算内并放行，且尊重
   }
 })
 
+it('跨进程复用首个有效源，已撤包不复核，断网不清除记录', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'mas-index-'))
+  try {
+    const hosts: string[] = []
+    let offline = false
+    vi.stubGlobal('fetch', async (url: string) => {
+      const host = new URL(url).hostname
+      hosts.push(host)
+      if (offline || host !== 'mirrors.aliyun.com') throw new TypeError('offline')
+      return simplePage(['<a href="probe-1.tar.gz" data-yanked>old</a>'])
+    })
+    const query = () => checkReleaseYanks([{ packageName: 'probe', version: '1' }], signal, root)
+    expect((await query()).status).toBe('yanked')
+    expect(hosts.splice(0)).toEqual(['pypi.org', 'mirrors.aliyun.com'])
+    expect((await query()).status).toBe('yanked')
+    expect(hosts.splice(0)).toEqual(['mirrors.aliyun.com'])
+    offline = true
+    expect((await query()).status).toBe('incomplete')
+    expect(hosts.slice(0, 2)).toEqual(['mirrors.aliyun.com', 'pypi.org'])
+    expect(new Set(hosts).size).toBe(hosts.length)
+    expect(JSON.parse(readFileSync(join(root, 'runtime-state/pypi-source.json'), 'utf8'))).toEqual({
+      lastSuccessfulSource: 'aliyun',
+    })
+  } finally {
+    rmSync(root, { recursive: true })
+  }
+})
 it.each([
   ['1.0.0b4', '0.1.1', '1.0.0b4'],
   ['1.0b4', '1.0beta10', '1.0b10'],

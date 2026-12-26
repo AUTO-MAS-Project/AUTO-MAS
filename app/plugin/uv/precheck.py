@@ -881,9 +881,8 @@ async def resolve_environment(
                 logger.info("插件依赖解析命中缓存")
                 return CoreCompat(ok=True, resolved=())
             installed = False
-            # 同一锁定方案最多快速重试一次；缓存版本若已撤回或缺文件，
-            # 仍失败就删掉该条缓存，继续用原始输入重新解析。
-            for mirror in list(candidates())[:2]:
+            # 全部发行源都无法安装缓存版本时，再用原始输入重新解析。
+            for mirror in candidates():
                 installed, _ = await _install_resolved(
                     cached, destination, mirror=mirror, only_binary=only_binary
                 )
@@ -1028,9 +1027,31 @@ async def resolve_environment(
                     )
                 else:
                     logger.warning("插件依赖解析失败（{}）：{}", mirror, detail[-2000:])
-                # uv 的无解诊断与执行错误分开；任一来源未完成时不能确认全体来源均无解。
                 if no_solution:
                     unsolvable = detail
+                    # 缺包或缺版本可能是镜像未同步，明确的依赖冲突则沿用首个结论。
+                    if not any(
+                        hint in detail.lower()
+                        for hint in (
+                            "not found",
+                            "no version",
+                            "missing version",
+                            "no matching distribution",
+                            "only the following versions",
+                            "only versions",
+                            "no wheels",
+                            "failed to fetch",
+                            "failed to download",
+                            "failed to connect",
+                            "timed out",
+                            "http status",
+                            "forbidden",
+                            "unauthorized",
+                        )
+                    ):
+                        incomplete = False
+                        await mark_ok(mirror)
+                        break
                 else:
                     incomplete = True
                 continue
@@ -1105,7 +1126,7 @@ async def resolve_environment(
             incomplete=incomplete,
         )
         if incomplete and not partial:
-            # 镜像可能只是还没同步；只有全部镜像都判定无解才算确定无解。
+            # 只得到缺包提示且部分源未查清，不能判定为确定冲突。
             raise PluginPrecheckError(incomplete_message(result))
         return result
 
