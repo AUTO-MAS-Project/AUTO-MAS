@@ -58,12 +58,16 @@ def inventory(root: Path, *, check_space: bool = False) -> dict[str, str | None]
 
     size = scratch = 0
 
-    def visit(path: Path) -> None:
+    def visit(path: Path, *, optional: bool = False) -> None:
         nonlocal size, scratch
         name = path.relative_to(root).as_posix()
         validate_name(name)
-        check_location(path)
-        info = path.lstat()
+        info = check_location(path)
+        if info is None:
+            if optional:
+                entries[name] = None
+                return
+            raise FileNotFoundError(path)
         mode = info.st_mode
         if check_space:
             size += 4096 + info.st_size
@@ -79,12 +83,7 @@ def inventory(root: Path, *, check_space: bool = False) -> dict[str, str | None]
             raise ValueError(f"Unsupported operation backup entry: {name}")
 
     for directory in ROOTS:
-        path = root / directory
-        check_location(path)
-        if path.exists():
-            visit(path)
-        else:
-            entries[directory] = None
+        visit(root / directory, optional=True)
     if check_space:
         _require_space(root, size, scratch=scratch)
     return entries

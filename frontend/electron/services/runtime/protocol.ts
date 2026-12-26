@@ -183,6 +183,7 @@ export type RuntimeKnownCapability =
   | 'state.v1'
   | 'log.stream'
   | 'stdin.shutdown'
+  | 'stdin.shutdown.timeout'
   | 'stdin.status'
   | 'stdin.activate'
   | 'startup.resources.v1'
@@ -198,6 +199,7 @@ export const RUNTIME_CAPABILITIES: readonly RuntimeKnownCapability[] = [
   'state.v1',
   'log.stream',
   'stdin.shutdown',
+  'stdin.shutdown.timeout',
   'stdin.status',
   'stdin.activate',
   'startup.resources.v1',
@@ -936,13 +938,13 @@ export type RuntimeControlKind = 'cancel' | 'shutdown' | 'status' | 'activate'
 /**
  * 一条 stdin 控制命令。
  *
- * Runtime 的解码器拒绝未知字段，因此这三个字段既是全部必填项也是全部允许项
- * （control.go: decodeControlFields）。`commandId` 必须是规范 ULID。
+ * 三个必填字段之外，仅在监督器声明 stdin.shutdown.timeout 时为 shutdown 传入秒数。
  */
 export interface RuntimeControlCommand {
   protocol: number
   command: RuntimeControlKind
   commandId: string
+  shutdownTimeoutSeconds?: number
 }
 
 // ==================== 类型守卫 ====================

@@ -6,6 +6,7 @@ import os
 import re
 import stat
 import struct
+import sys
 import unicodedata
 import zipfile
 from pathlib import Path, PureWindowsPath
@@ -25,17 +26,29 @@ def hexdigest(path: Path) -> str:
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
-def check_location(path: Path) -> None:
-    # Reject symlinks and Windows junctions on the target or any existing ancestor,
-    # while allowing legitimate Windows 8.3 short-path aliases of real directories.
-    cur = Path(os.path.normpath(str(path.absolute())))
+def check_location(path: Path) -> os.stat_result | None:
+    """Check every component without following links and return the target's attributes."""
+    target = os.path.abspath(path)
+    current = target
+    result = None
     while True:
-        if cur.is_symlink() or (hasattr(cur, "is_junction") and cur.is_junction()):
-            raise ValueError(f"Redirected operation path: {path}")
-        parent = cur.parent
-        if parent == cur:
-            break
-        cur = parent
+        try:
+            info = os.lstat(current)
+        except FileNotFoundError:
+            # A missing target can still sit below a redirected parent.
+            pass
+        else:
+            if stat.S_ISLNK(info.st_mode) or (
+                sys.platform == "win32"
+                and info.st_reparse_tag == stat.IO_REPARSE_TAG_MOUNT_POINT
+            ):
+                raise ValueError(f"Redirected operation path: {path}")
+            if current == target:
+                result = info
+        parent = os.path.dirname(current)
+        if parent == current:
+            return result
+        current = parent
 
 
 def validate_name(name: str) -> None:

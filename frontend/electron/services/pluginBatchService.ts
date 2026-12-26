@@ -761,7 +761,8 @@ export class PluginBatchService {
       }
       progress('正在受控停止旧后端')
       op.failureEvidence.lastSuccessfulStage = 'change_drain_backup'
-      await backend.stopForUpgrade(pid, leaseId)
+      // 后端在退出时还需对完整数据目录计算执行后摘要。
+      await backend.stopForUpgrade(pid, leaseId, { shutdownTimeoutSeconds: 120 })
       signal.throwIfAborted()
       await handoff.verifyTakeover()
       op.processHandoff.oldBackend.exitedAt = new Date().toISOString()

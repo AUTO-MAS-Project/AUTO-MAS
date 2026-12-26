@@ -671,7 +671,7 @@ it('只关本地窗口的原生确认默认取消，不查询预览或结束远�
       defaultId: 0,
       cancelId: 0,
       buttons: ['Cancel', 'Close local windows only'],
-      message: expect.stringContaining('cleanup could not be confirmed'),
+      message: expect.stringContaining('backend may still be running'),
     })
   )
   await expect(bridge.confirmLocalWindowExit()).resolves.toBe(true)

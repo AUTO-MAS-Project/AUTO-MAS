@@ -1,4 +1,5 @@
 import json
+import os
 import shutil
 import sqlite3
 import sys
@@ -8,10 +9,52 @@ from pathlib import Path
 
 import pytest
 
-from app.core.operation_backup import publish_backup
-from app.core.operation_restore import ROOTS, managed_startup, validate_entries
+from app.core.operation_backup import inventory, publish_backup, source_digest
+from app.core.operation_restore import (
+    ROOTS,
+    check_location,
+    managed_startup,
+    validate_entries,
+)
 
 ID = "01K9T1B000A1B2C3D4E5F6G7H8"
+
+
+def test_inventory_tracks_contents_and_paths_with_missing_roots(tmp_path):
+    data = tmp_path / "data"
+    data.mkdir()
+    file = data / "file"
+    file.write_bytes(b"abc")
+    original = inventory(tmp_path)
+    assert original == {
+        "config": None,
+        "history": None,
+        "data": None,
+        "data/file": "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+    }
+    stamp = file.stat()
+    file.write_bytes(b"xyz")
+    os.utime(file, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
+    assert source_digest(inventory(tmp_path)) != source_digest(original)
+    file.write_bytes(b"abc")
+    file.rename(data / "renamed")
+    assert source_digest(inventory(tmp_path)) != source_digest(original)
+
+
+def test_inventory_rejects_redirected_parent_even_when_leaf_is_missing(tmp_path):
+    target = tmp_path / "elsewhere"
+    target.mkdir()
+    link = tmp_path / "data"
+    if sys.platform == "win32":
+        import _winapi
+
+        _winapi.CreateJunction(str(target), str(link))
+    else:
+        link.symlink_to(target, target_is_directory=True)
+    with pytest.raises(ValueError, match="Redirected"):
+        check_location(link / "missing")
+    with pytest.raises(ValueError, match="Redirected"):
+        inventory(tmp_path)
 
 
 @pytest.fixture
