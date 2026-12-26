@@ -136,11 +136,10 @@ def test_mixed_emulators_and_account_paths_survive_upgrade_and_retry(
         assert games == partial_games
     assert len(games["order"]) == 4
     users = migrated["data"][script_id]["UserData"]["data"]
-    assert users[second]["game"] == {"game_id": "@parent", "device_id": "-"}
+    assert users[second]["game"] == migrated["data"][script_id]["game"]
     assert "game" not in users[inherited]
     assert users[first]["game"] == users[same_path]["game"]
-    parent = migrated["data"][script_id]["game"]
-    assert users[first]["game"]["game_id"] != parent["game_id"]
+    assert users[first]["game"]["game_id"] != users[second]["game"]["game_id"]
     assert [users[uid]["Data"]["ProxyTimes"] for uid in (first, second, same_path)] == [
         4,
         7,
