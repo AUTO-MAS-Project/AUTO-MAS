@@ -59,7 +59,7 @@
     dirty-description=""
     :mask-closable="false"
     @ok="save"
-    @cancel="emit('close')"
+    @cancel="closeCreate"
   >
     <div class="plugin-form config-adapter">
       <FieldLabelWithHint :text="t('core.games.adapter')" variant="form" />
@@ -78,6 +78,21 @@
       v-bind="form"
       @update:value="changeField"
       @update:options-invalid="optionsInvalid = $event"
+    >
+      <template v-if="pathAdapter" #field-action-info-path>
+        <a-button :disabled="saving" :loading="searchingPath" @click="findPaths">
+          {{ t('core.games.autoFindPath') }}
+        </a-button>
+      </template>
+    </DeclarativeForm>
+    <a-select
+      v-if="pathOptions.length > 1"
+      class="discovered-paths"
+      :aria-label="t('core.games.selectDiscoveredPath')"
+      :placeholder="t('core.games.selectDiscoveredPath')"
+      :options="pathOptions.map(path => ({ value: path, label: path }))"
+      :disabled="saving"
+      @update:value="choosePath"
     />
   </AppModal>
 </template>
@@ -176,6 +191,70 @@ const dirty = computed(
   () => edited.value || (!props.row && selectedType.value !== (props.types[0]?.type ?? ''))
 )
 
+const pathAdapter = computed(() => {
+  const type = adapter.value?.type
+  return props.open &&
+    !props.row &&
+    props.group === 'info' &&
+    (type === 'mumu' || type === 'ldplayer' || type === 'avd')
+    ? type
+    : undefined
+})
+const searchingPath = ref(false)
+const pathOptions = ref<string[]>([])
+let pathLookup: AbortController | undefined
+
+function clearPathLookup() {
+  pathLookup?.abort()
+  pathLookup = undefined
+  searchingPath.value = false
+  pathOptions.value = []
+}
+
+// UI 切到另一个适配器或手动改路径时，不允许较早的发现结果覆盖新输入。
+watch([pathAdapter, () => form.value.values.info?.path, saving], clearPathLookup, { flush: 'sync' })
+
+function closeCreate() {
+  clearPathLookup()
+  emit('close')
+}
+
+function choosePath(path: unknown) {
+  if (
+    !pathAdapter.value ||
+    saving.value ||
+    typeof path !== 'string' ||
+    !pathOptions.value.includes(path)
+  )
+    return
+  clearPathLookup()
+  changeField('info', 'path', path)
+}
+
+async function findPaths() {
+  const type = pathAdapter.value
+  if (!type || saving.value || pathLookup) return
+  const lookup = new AbortController()
+  pathLookup = lookup
+  searchingPath.value = true
+  pathOptions.value = []
+  try {
+    const { data: paths = [] } = await api.searchPaths(type, lookup.signal)
+    if (pathLookup !== lookup) return
+    const [only] = paths
+    if (paths.length === 1 && only) changeField('info', 'path', only)
+    else if (paths.length > 1) pathOptions.value = paths
+    else message.info(t('core.games.noPathFound'))
+  } catch {
+    if (pathLookup === lookup) message.error(t('core.games.pathDiscoveryFailed'))
+  } finally {
+    if (pathLookup === lookup) {
+      pathLookup = undefined
+      searchingPath.value = false
+    }
+  }
+}
+
 function toggleExpanded() {
   expanded.value = !expanded.value
 }
@@ -207,6 +286,7 @@ watch(
   { immediate: true }
 )
 onBeforeUnmount(() => {
+  clearPathLookup()
   if (props.row) emit('dirtyChange', props.row.uid, false)
 })
 
@@ -243,7 +323,7 @@ async function save() {
       const result = await api.create({ type: type.type, data: { info: data } })
       const uid = result.order?.[0]?.uid
       if (uid) emit('created', uid)
-      emit('close')
+      closeCreate()
     }
   } catch (error) {
     message.error(String(error))
@@ -257,6 +337,11 @@ async function save() {
 /* 栅格两侧留出的半个列间距不能让弹窗正文产生横向滚动。 */
 .create-game-fields {
   overflow-x: clip;
+}
+
+.discovered-paths {
+  width: 100%;
+  margin-top: 8px;
 }
 
 .config-adapter {

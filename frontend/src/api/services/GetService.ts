@@ -24,6 +24,8 @@ import type { GameCalendarActivitiesOut } from '../models/GameCalendarActivities
 import type { GameDeviceIn } from '../models/GameDeviceIn';
 import type { GameGetIn } from '../models/GameGetIn';
 import type { GameGetOut } from '../models/GameGetOut';
+import type { GamePathSearchIn } from '../models/GamePathSearchIn';
+import type { GamePathSearchOut } from '../models/GamePathSearchOut';
 import type { GameSettingsOut } from '../models/GameSettingsOut';
 import type { GameTypesOut } from '../models/GameTypesOut';
 import type { HistoryDetailGetIn } from '../models/HistoryDetailGetIn';
@@ -758,6 +760,25 @@ export class GetService {
         return __request(OpenAPI, {
             method: 'POST',
             url: '/api/games/get',
+            body: requestBody,
+            mediaType: 'application/json',
+            errors: {
+                422: `Validation Error`,
+            },
+        });
+    }
+    /**
+     * Search Game Paths
+     * @param requestBody
+     * @returns GamePathSearchOut Successful Response
+     * @throws ApiError
+     */
+    public static searchGamePathsApiGamesSearchPathsPost(
+        requestBody: GamePathSearchIn,
+    ): CancelablePromise<GamePathSearchOut> {
+        return __request(OpenAPI, {
+            method: 'POST',
+            url: '/api/games/search/paths',
             body: requestBody,
             mediaType: 'application/json',
             errors: {
