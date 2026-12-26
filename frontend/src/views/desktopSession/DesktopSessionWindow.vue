@@ -9,7 +9,6 @@ import {
   type DesktopSessionPendingRequest,
   type DesktopSessionRequest,
   type DesktopSessionSnapshot,
-  type DesktopQueueResult,
 } from '../../../electron/services/desktopSessionProtocol'
 
 import DesktopSessionDiagnostics from './DesktopSessionDiagnostics.vue'
@@ -21,7 +20,6 @@ const preview = ref<InstanceType<typeof SessionPreviewFrame>>()
 const snapshot = shallowRef<DesktopSessionSnapshot | null>(null)
 const pending = shallowRef<DesktopSessionPendingRequest | null>(null)
 const readingPending = ref(false)
-const results = shallowRef<DesktopQueueResult[]>([])
 const resolution = ref<DesktopSessionRequest['resolution']>('1080p')
 const confirmingRepair = ref(false)
 const repairing = ref(false)
@@ -98,26 +96,6 @@ const authenticationDetail = computed(() => {
     : ''
 })
 
-function queueResultText(result: DesktopQueueResult) {
-  if (result.taskId) {
-    return result.executionSession === 'main'
-      ? t('bootstrap.desktopSession.mainDispatched')
-      : t('bootstrap.desktopSession.dispatched')
-  }
-  const dispatchReasonKey = `bootstrap.desktopSession.dispatchReasons.${result.reason}`
-  if (result.reason && te(dispatchReasonKey)) return t(dispatchReasonKey)
-  const dispatchCodeKey = `bootstrap.desktopSession.dispatchReasons.${result.code}`
-  if (result.code && te(dispatchCodeKey)) return t(dispatchCodeKey)
-  if (result.code === 'target_missing') return t('bootstrap.desktopSession.targetMissing')
-  if (result.code === 'power_action') return t('bootstrap.desktopSession.powerAction')
-  if (result.code === 'unsupported_target') {
-    return result.reason
-      ? t(`bootstrap.desktopSession.reasons.${result.reason}`)
-      : t('bootstrap.desktopSession.unsupportedTarget')
-  }
-  return t('bootstrap.desktopSession.dispatchFailed')
-}
-
 function reportBounds() {
   if (!preview.value?.viewport) return
   const { x, y, width, height } = preview.value.viewport.getBoundingClientRect()
@@ -155,21 +133,15 @@ async function start() {
   if (!canStart.value) return
   const request = pending.value
   starting.value = true
-  results.value = []
   reportBounds()
   try {
     const response = await api?.desktopSessionStart?.({
-      queueIds: request?.queueIds ?? [],
       resolution: resolution.value,
       taskConnectId: request?.taskConnectId,
     })
     if (!response) return
-    results.value = response.queues
-    {
-      if (!response.code || request?.forTask) pending.value = null
-      if (response.code && snapshot.value)
-        snapshot.value = { ...snapshot.value, code: response.code }
-    }
+    if (!response.code || request?.forTask) pending.value = null
+    if (response.code && snapshot.value) snapshot.value = { ...snapshot.value, code: response.code }
   } catch {
     message.error(t('bootstrap.desktopSession.startFailed'))
   } finally {
@@ -287,11 +259,7 @@ onBeforeUnmount(() => {
         type="primary"
         @click="start()"
       >
-        {{
-          pending?.queueIds.length
-            ? t('bootstrap.desktopSession.startSelected')
-            : t('bootstrap.desktopSession.start')
-        }}
+        {{ t('bootstrap.desktopSession.start') }}
       </a-button>
       <a-button @click="api?.desktopSessionLogs?.()">
         {{ t('bootstrap.desktopSession.viewLogs') }}</a-button
@@ -340,15 +308,6 @@ onBeforeUnmount(() => {
       <a-typography-paragraph v-if="authenticationDetail" type="secondary">
         {{ authenticationDetail }}
       </a-typography-paragraph>
-      <a-flex v-if="results.length" vertical class="dispatch-results">
-        <a-typography-text
-          v-for="result in results"
-          :key="result.queueId"
-          :type="result.taskId ? 'success' : 'danger'"
-        >
-          {{ result.label }} · {{ queueResultText(result) }}
-        </a-typography-text>
-      </a-flex>
     </template>
   </SessionPreviewFrame>
 </template>
@@ -362,9 +321,5 @@ onBeforeUnmount(() => {
   justify-self: center;
   padding: 16px;
   max-width: 680px;
-}
-.dispatch-results {
-  max-height: 100px;
-  overflow: auto;
 }
 </style>

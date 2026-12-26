@@ -11,8 +11,6 @@ export interface DesktopRdpStatus {
   listener: 'listening' | 'not-listening' | 'unknown'
 }
 
-export const MAX_DESKTOP_SESSION_TARGETS = 100
-
 export const DESKTOP_SESSION_CREDENTIAL_ERRORS: ReadonlySet<string> = new Set([
   'password_required',
   'password_invalid',
@@ -64,7 +62,6 @@ export function desktopSessionRebootCode(status: DesktopSessionPendingReboot['st
 }
 
 export interface DesktopSessionRequest {
-  queueIds: string[]
   resolution: '1080p' | '1440p' | 'primary'
 }
 
@@ -110,8 +107,6 @@ export interface DesktopQueueResult {
   reason?: 'unsupported_config' | 'plugin_unavailable' | 'environment_change_pending' | null
   executionSession?: 'main'
 }
-
-export type DesktopSessionPromptTarget = Pick<DesktopQueueResult, 'label' | 'targetKind' | 'reason'>
 
 export interface DesktopSessionCloseRisk {
   pendingTasks?: boolean
@@ -186,7 +181,6 @@ export interface AppConfirmation {
 
 export type DesktopSessionPromptContent =
   | ({ kind: 'confirmation' } & AppConfirmation)
-  | { kind: 'dispatch'; main: DesktopSessionPromptTarget[]; desktop: DesktopSessionPromptTarget[] }
   | {
       kind: DesktopSessionCloseKind
       risk: DesktopSessionCloseRisk
@@ -199,8 +193,6 @@ export type DesktopSessionPromptAction =
   | 'confirm'
   | 'cancel'
   | 'acknowledge'
-  | 'split'
-  | 'desktop'
   | 'takeover'
   | 'detach'
   | 'logoff'
@@ -215,5 +207,4 @@ export interface DesktopSessionQuitConsent {
 
 export interface DesktopSessionStartResult {
   code?: string
-  queues: DesktopQueueResult[]
 }

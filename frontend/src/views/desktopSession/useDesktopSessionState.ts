@@ -119,7 +119,7 @@ export function useDesktopSessionState(active: () => boolean) {
     if (!openLabel.value) return
     // 同一入口复用宿主接管确认和登录流程，设置页不派发任务。
     return run('open', async () => {
-      await api.desktopSessionOpen?.({ queueIds: [], resolution })
+      await api.desktopSessionOpen?.({ resolution })
     })
   }
 

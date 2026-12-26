@@ -152,9 +152,7 @@ it.each([
   try {
     await vi.waitFor(() => expect(view.find('button', label)).toBeDefined())
     await fire(view.find('button', label)!, 'onClick')
-    await vi.waitFor(() =>
-      expect(desktopSessionOpen).toHaveBeenCalledWith({ resolution: '1080p', queueIds: [] })
-    )
+    await vi.waitFor(() => expect(desktopSessionOpen).toHaveBeenCalledWith({ resolution: '1080p' }))
     await fire(view.find('button', '注销分身')!, 'onClick')
     await vi.waitFor(() => expect(desktopSessionLogout).toHaveBeenCalledWith())
     expect(invoke.mock.calls.every(([action]) => action === 'childState')).toBe(true)

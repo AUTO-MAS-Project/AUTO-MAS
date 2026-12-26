@@ -20,16 +20,16 @@ it('does not acknowledge parking while an attach can still make its native previ
     url.endsWith('/attach') ? attach.promise : park.promise
   )
   vi.stubGlobal('fetch', fetch)
-  const service = new DesktopSessionService(vi.fn(), vi.fn())
-  const starting = service.start({ queueIds: [], resolution: '1080p' }, 42n, [0, 0, 960, 540])
+  const service = new DesktopSessionService(vi.fn())
+  const starting = service.start({ resolution: '1080p' }, 42n, [0, 0, 960, 540])
   try {
     expect(service.snapshot.sessionId).toBeUndefined()
-    await expect(service.parkForPrompt('confirmation')).resolves.toBe(false)
+    await expect(service.parkForPrompt()).resolves.toBe(false)
     expect(fetch).toHaveBeenCalledOnce()
 
     attach.resolve(Response.json({ sessionId: 7, controlMode: 'manual', size: [960, 540] }))
     await starting
-    const parked = service.parkForPrompt('confirmation')
+    const parked = service.parkForPrompt()
     await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(2))
     expect(service.snapshot.windowState).toBe('visible')
     park.resolve(
@@ -44,118 +44,6 @@ it('does not acknowledge parking while an attach can still make its native previ
     service.finalizeForApplicationExit()
   }
 })
-
-it.each(['split', 'desktop', 'cancel', null, 'abort'] as const)(
-  '按托管确认混合队列，预览关闭只分离 %s',
-  async choice => {
-    const calls: { path: string; body: Record<string, unknown> }[] = []
-    vi.stubGlobal('fetch', async (url: string, options: RequestInit) => {
-      const path = new URL(url).pathname
-      const body = JSON.parse(String(options.body))
-      calls.push({ path, body })
-      if (path.endsWith('/attach'))
-        return Response.json({
-          sessionId: 7,
-          controlMode: 'manual',
-          size: [1920, 1080],
-        })
-      if (path.endsWith('/view'))
-        return Response.json({ outcome: 'applied', attachmentId: body.attachmentId })
-      const queue = { queueId: 'q', targetKind: 'queue', label: 'Queue', code: '', taskId: '' }
-      return Response.json({
-        results: [
-          body.preview
-            ? {
-                ...queue,
-                planRevision: 'rev-q',
-                items: [
-                  { itemId: 'one', scriptId: 's', label: 'supported' },
-                  { itemId: 'two', scriptId: 'g', label: 'general', reason: 'unsupported_config' },
-                  { itemId: 'three', scriptId: 's', label: 'supported' },
-                ],
-              }
-            : { ...queue, taskId: 'accepted' },
-        ],
-      })
-    })
-    const accepted = vi.fn()
-    const service = new DesktopSessionService(vi.fn(), accepted)
-    const keepConnected = choice === 'cancel' || choice === 'abort'
-    if (keepConnected) {
-      service.snapshot = {
-        ...service.snapshot,
-        state: 'connected',
-        sessionId: 7,
-        controlMode: 'manual',
-      }
-    }
-    let confirm!: (value: 'split' | 'desktop' | 'cancel' | null) => void
-    const confirmTaskDispatch = vi.fn(
-      () =>
-        new Promise<'split' | 'desktop' | 'cancel' | null>(resolve => {
-          confirm = resolve
-        })
-    )
-    const started = service.start({ queueIds: ['q'], resolution: '1080p' }, 42n, [0, 0, 960, 540], {
-      confirmTaskDispatch,
-    })
-    await vi.waitFor(() => expect(confirmTaskDispatch).toHaveBeenCalledOnce())
-    expect(calls).toEqual([
-      {
-        path: '/internal/execution-session/temporary',
-        body: { targets: ['q'], preview: true },
-      },
-    ])
-    expect(begin).not.toHaveBeenCalled()
-    expect(accepted).not.toHaveBeenCalled()
-    if (!keepConnected) await expect(service.parkForPrompt('dispatch')).resolves.toBe(true)
-    expect(confirmTaskDispatch).toHaveBeenCalledWith({
-      desktop: [
-        expect.objectContaining({ label: 'supported' }),
-        expect.objectContaining({ label: 'supported' }),
-      ],
-      main: [expect.objectContaining({ label: 'general' })],
-    })
-    if (choice === 'abort') service.cancelPreviewStart()
-    confirm(choice === 'abort' ? 'split' : choice)
-    const result = await started
-    expect(service.snapshot.busy).toBe(false)
-    if (!choice || choice === 'cancel' || choice === 'abort') {
-      expect(result).toEqual({ queues: [] })
-      expect(service.snapshot.sessionId).toBe(keepConnected ? 7 : undefined)
-      expect(service.snapshot.controlMode).toBe(keepConnected ? 'manual' : undefined)
-      expect(calls).toHaveLength(1)
-      expect(begin).not.toHaveBeenCalled()
-      expect(accepted).not.toHaveBeenCalled()
-    } else {
-      expect(calls.map(call => call.path.split('/').at(-1))).toEqual([
-        'temporary',
-        'temporary',
-        'attach',
-        'temporary',
-      ])
-      expect(calls[1].body).toEqual({ targets: ['q'], preview: true })
-      expect(calls[2].body.owner).toBe('42')
-      expect(calls[2].body.expectedRevisions).toEqual({ q: 'rev-q' })
-      expect(calls[3].body).toEqual({
-        targets: ['q'],
-        expectedRevisions: { q: 'rev-q' },
-        confirmedMain: choice === 'split' ? [['two', 'g']] : [],
-      })
-      expect(result.queues[0].taskId).toBe('accepted')
-      expect(accepted).toHaveBeenCalledOnce()
-    }
-    await service.detach()
-    const attach = calls.find(row => row.path.endsWith('/attach'))
-    if (attach)
-      expect(calls.at(-1)?.body).toEqual({
-        action: 'detach',
-        attachmentId: attach.body.attachmentId,
-      })
-    else expect(calls.some(row => row.path.endsWith('/view'))).toBe(false)
-    expect(calls.some(call => call.path.includes('shutdown'))).toBe(false)
-  }
-)
 
 it('同步宿主控制方式，并在宿主自动注销后清除预览状态', async () => {
   vi.useFakeTimers()
@@ -177,8 +65,8 @@ it('同步宿主控制方式，并在宿主自动注销后清除预览状态', a
     throw new Error(route)
   })
   try {
-    const service = new DesktopSessionService(changed, vi.fn())
-    await service.start({ queueIds: [], resolution: '1080p' }, 42n, [0, 0, 960, 540])
+    const service = new DesktopSessionService(changed)
+    await service.start({ resolution: '1080p' }, 42n, [0, 0, 960, 540])
     expect(service.snapshot.controlMode).toBe('manual')
     await expect(service.setControlMode('mas')).resolves.toMatchObject({ controlMode: 'mas' })
     expect(calls[1]).toEqual({ route: 'control-mode', body: { sessionId: 7, mode: 'mas' } })
@@ -191,105 +79,6 @@ it('同步宿主控制方式，并在宿主自动注销后清除预览状态', a
   } finally {
     vi.useRealTimers()
   }
-})
-
-it.each(['split', 'desktop'] as const)(
-  '没有适合分身的项目时 %s 不连接，也不记录连接结果',
-  async choice => {
-    const calls: Record<string, unknown>[] = []
-    const accepted = {
-      queueId: 'main',
-      targetKind: 'script',
-      taskId: 'accepted',
-      executionSession: 'main',
-      label: 'Main',
-      code: '',
-    }
-    const missing = {
-      queueId: 'removed',
-      code: 'target_missing',
-      taskId: '',
-      targetKind: 'unknown',
-    }
-    vi.stubGlobal('fetch', async (url: string, options: RequestInit) => {
-      expect(new URL(url).pathname).toMatch(/\/temporary$/)
-      const body = JSON.parse(String(options.body))
-      calls.push(body)
-      return Response.json({
-        results: body.preview
-          ? [
-              {
-                ...accepted,
-                taskId: '',
-                planRevision: 'rev-main',
-                items: [
-                  {
-                    itemId: 'item',
-                    scriptId: 'script',
-                    label: 'Unsupported',
-                    reason: 'unsupported_config',
-                  },
-                ],
-              },
-              missing,
-            ]
-          : [accepted],
-      })
-    })
-    const tasksStarted = vi.fn()
-    const service = new DesktopSessionService(vi.fn(), tasksStarted)
-    const result = await service.start(
-      { queueIds: ['main', 'removed'], resolution: '1080p' },
-      42n,
-      [0, 0, 960, 540],
-      { confirmTaskDispatch: async () => choice }
-    )
-    expect(service.snapshot).toMatchObject({ state: 'idle', busy: false })
-    expect(calls[0]).toEqual({ targets: ['main', 'removed'], preview: true })
-    if (choice === 'split') {
-      expect(calls[1]).toEqual({
-        targets: ['main'],
-        confirmedMain: [['item', 'script']],
-        expectedRevisions: { main: 'rev-main' },
-        mainOnly: true,
-      })
-      expect(result.queues).toEqual([accepted, missing])
-      expect(tasksStarted).toHaveBeenCalledWith([accepted])
-    } else {
-      expect(calls).toHaveLength(1)
-      expect(result.queues).toEqual([missing])
-      expect(tasksStarted).not.toHaveBeenCalled()
-    }
-    expect(begin).not.toHaveBeenCalledWith('desktop_session_connection_finished')
-  }
-)
-
-it('取消预览请求时，不弹出迟到的确认框', async () => {
-  let complete!: (value: Response) => void
-  const fetch = vi.fn(
-    () =>
-      new Promise<Response>(resolve => {
-        complete = resolve
-      })
-  )
-  vi.stubGlobal('fetch', fetch)
-  const confirmTaskDispatch = vi.fn()
-  const service = new DesktopSessionService(vi.fn(), vi.fn())
-  const started = service.start({ queueIds: ['q'], resolution: '1080p' }, 42n, [0, 0, 960, 540], {
-    confirmTaskDispatch,
-  })
-  service.cancelPreviewStart()
-  complete(
-    Response.json({
-      results: [
-        { queueId: 'q', items: [{ itemId: 'one', scriptId: 's', reason: 'unsupported_config' }] },
-      ],
-    })
-  )
-  await expect(started).resolves.toEqual({ queues: [] })
-  expect(fetch).toHaveBeenCalledOnce()
-  expect(confirmTaskDispatch).not.toHaveBeenCalled()
-  expect(begin).not.toHaveBeenCalled()
 })
 
 it('预览窗手动注销只提交展示的会话令牌，目标变更时保留本地状态', async () => {
@@ -305,7 +94,7 @@ it('预览窗手动注销只提交展示的会话令牌，目标变更时保留�
   })
   vi.stubGlobal('fetch', fetch)
   const changed = vi.fn()
-  const service = new DesktopSessionService(changed, vi.fn())
+  const service = new DesktopSessionService(changed)
   service.snapshot = {
     ...service.snapshot,
     state: 'connected',
@@ -357,7 +146,7 @@ it.each([
   const requests = diagnosticsFetch(body =>
     body.repairs ? result : { checks: [listenerFailure], repairPlan, logFolder }
   )
-  const service = new DesktopSessionService(vi.fn(), vi.fn())
+  const service = new DesktopSessionService(vi.fn())
   await service.check()
   await expect(service.repair([...repairPlan], 'true')).resolves.toBe('environment_changed')
   expect(requests).toEqual([{}])
@@ -377,12 +166,12 @@ it('中断的修复即使实时检测正常也只能撤销，撤销失败后可�
       ? { code: 'environment_undo_failed' }
       : { checks: [ready], repairPlan, logFolder, pendingReboot: record }
   )
-  const service = new DesktopSessionService(vi.fn(), vi.fn())
+  const service = new DesktopSessionService(vi.fn())
   await service.check()
   await expect(service.repair([...repairPlan], true)).resolves.toBe('environment_changed')
-  await expect(
-    service.start({ queueIds: [], resolution: '1080p' }, 42n, [0, 0, 960, 540])
-  ).resolves.toEqual({ code: 'environment_repair_interrupted', queues: [] })
+  await expect(service.start({ resolution: '1080p' }, 42n, [0, 0, 960, 540])).resolves.toEqual({
+    code: 'environment_repair_interrupted',
+  })
   await expect(service.undoRepair(record.recordId)).resolves.toBe('environment_undo_failed')
   expect(requests).toEqual([{}, { undoRepair: record.recordId }, {}])
   expect(service.snapshot).toMatchObject({
@@ -407,7 +196,7 @@ it('保留后重开与重检不重修，重启复查失败与通过按宿主结�
       ...(status ? { pendingReboot: { ...rebootRecord, status } } : {}),
     }
   })
-  const service = new DesktopSessionService(vi.fn(), vi.fn())
+  const service = new DesktopSessionService(vi.fn())
   await service.check()
   await expect(service.repair([...repairPlan], true)).resolves.toBeUndefined()
   expect(requests[1]).toEqual({ repairs: repairPlan, allowPreservePendingReboot: true })
@@ -419,13 +208,13 @@ it('保留后重开与重检不重修，重启复查失败与通过按宿主结�
   expect(begin).toHaveBeenCalledExactlyOnceWith('desktop_session_environment_repair_finished')
   expect(begin.mock.results[0].value.finish).toHaveBeenCalledExactlyOnceWith({ outcome: 'partial' })
 
-  const reopened = new DesktopSessionService(vi.fn(), vi.fn())
+  const reopened = new DesktopSessionService(vi.fn())
   await expect(reopened.check()).resolves.toMatchObject({ pendingReboot: rebootRecord })
   const before = requests.length
   await expect(reopened.repair([...repairPlan], true)).resolves.toBe('environment_changed')
-  await expect(
-    reopened.start({ queueIds: [], resolution: '1080p' }, 42n, [0, 0, 960, 540])
-  ).resolves.toEqual({ code: 'environment_reboot_required', queues: [] })
+  await expect(reopened.start({ resolution: '1080p' }, 42n, [0, 0, 960, 540])).resolves.toEqual({
+    code: 'environment_reboot_required',
+  })
   expect(requests).toHaveLength(before)
 
   status = 'reboot_recheck_failed'
@@ -435,9 +224,9 @@ it('保留后重开与重检不重修，重启复查失败与通过按宿主结�
     repairPlan: [],
     checks: [listenerFailure],
   })
-  await expect(
-    reopened.start({ queueIds: [], resolution: '1080p' }, 42n, [0, 0, 960, 540])
-  ).resolves.toEqual({ code: 'environment_reboot_recheck_failed', queues: [] })
+  await expect(reopened.start({ resolution: '1080p' }, 42n, [0, 0, 960, 540])).resolves.toEqual({
+    code: 'environment_reboot_recheck_failed',
+  })
 
   status = undefined
   rebooted = true
@@ -466,7 +255,7 @@ it('仅撤销当前编号，失败保留记录，成功刷新检查，不伪报�
       ...(active ? { pendingReboot: { ...rebootRecord, canUndo } } : {}),
     }
   })
-  const service = new DesktopSessionService(vi.fn(), vi.fn())
+  const service = new DesktopSessionService(vi.fn())
   await service.check()
   await expect(service.undoRepair(rebootRecord.recordId)).resolves.toBe('environment_changed')
   expect(requests).toEqual([{}])
@@ -505,7 +294,7 @@ it('迟到的修复前检查不能覆盖已经保留的设置', async () => {
       return new Promise(resolve => (complete = resolve))
     return before
   })
-  const service = new DesktopSessionService(vi.fn(), vi.fn())
+  const service = new DesktopSessionService(vi.fn())
   await service.check()
   const stale = service.check()
   await service.repair([...repairPlan], true)
@@ -521,7 +310,7 @@ it('旧记录无法读取时保持阻断和错误提示，不因一般检查通�
     logFolder,
     ...(unavailable ? { code: 'environment_restore_failed' } : { pendingReboot: rebootRecord }),
   }))
-  const service = new DesktopSessionService(vi.fn(), vi.fn())
+  const service = new DesktopSessionService(vi.fn())
   await service.check()
   unavailable = true
   await expect(service.check()).resolves.toMatchObject({
@@ -532,11 +321,11 @@ it('旧记录无法读取时保持阻断和错误提示，不因一般检查通�
 })
 
 it('已受理连接、宿主拒绝和应用退出有不同原因；失败收尾后不遗留 busy', async () => {
-  const service = new DesktopSessionService(vi.fn(), vi.fn())
+  const service = new DesktopSessionService(vi.fn())
   const pending = Promise.withResolvers<Response>()
   const fetch = vi.fn().mockReturnValueOnce(pending.promise)
   vi.stubGlobal('fetch', fetch)
-  const start = () => service.start({ queueIds: [], resolution: 'primary' }, 1n, [0, 0, 100, 100])
+  const start = () => service.start({ resolution: 'primary' }, 1n, [0, 0, 100, 100])
   const first = start()
   expect((await start()).code).toBe('session_start_pending')
   pending.resolve(Response.json({ code: 'session_mode_unavailable' }))
@@ -547,131 +336,6 @@ it('已受理连接、宿主拒绝和应用退出有不同原因；失败收尾�
   service.finalizeForApplicationExit()
   expect((await start()).code).toBe('session_app_transition')
   expect(fetch).toHaveBeenCalledTimes(2)
-})
-
-it.each([
-  { code: 'no_runnable_tasks', items: [] },
-  {
-    code: 'unsupported_target',
-    reason: 'plugin_unavailable',
-    items: [
-      { itemId: 'one', scriptId: 's', label: 'available', reason: null },
-      { itemId: 'two', scriptId: 'g', label: 'unavailable', reason: 'plugin_unavailable' },
-    ],
-  },
-])('拒绝整队时不会弹出主桌面授权、连接或派发：$code', async row => {
-  const queue = {
-    ...row,
-    queueId: 'q',
-    label: 'Queue',
-    targetKind: 'queue',
-    taskId: '',
-    planRevision: 'rev-q',
-  }
-  const fetch = vi.fn().mockResolvedValueOnce(Response.json({ results: [queue] }))
-  vi.stubGlobal('fetch', fetch)
-  const tasksStarted = vi.fn()
-  const confirmTaskDispatch = vi.fn()
-  const service = new DesktopSessionService(vi.fn(), tasksStarted)
-  try {
-    expect(
-      await service.start({ queueIds: ['q'], resolution: '1080p' }, 42n, [0, 0, 960, 540], {
-        confirmTaskDispatch,
-      })
-    ).toEqual({ queues: [queue] })
-    expect(confirmTaskDispatch).not.toHaveBeenCalled()
-    expect(fetch).toHaveBeenCalledTimes(1)
-    expect(tasksStarted).not.toHaveBeenCalled()
-  } finally {
-    service.finalizeForApplicationExit()
-  }
-})
-
-it('无需确认时也携带预览版本，连接前计划过期则不提交', async () => {
-  const calls: string[] = []
-  vi.stubGlobal('fetch', async (url: string, options: RequestInit) => {
-    const action = new URL(url).pathname.split('/').at(-1)!
-    calls.push(action)
-    if (action === 'attach') {
-      expect(JSON.parse(String(options.body)).expectedRevisions).toEqual({ q: 'first' })
-      return Response.json({ code: 'temporary_plan_changed' })
-    }
-    return Response.json({
-      results: [
-        {
-          queueId: 'q',
-          code: '',
-          taskId: '',
-          planRevision: 'first',
-          items: [{ itemId: 'a', scriptId: 's', label: 'Script' }],
-        },
-      ],
-    })
-  })
-  const accepted = vi.fn()
-  const service = new DesktopSessionService(vi.fn(), accepted)
-  try {
-    const result = await service.start(
-      { queueIds: ['q'], resolution: '1080p' },
-      42n,
-      [0, 0, 960, 540]
-    )
-    expect(result.queues).toEqual([
-      expect.objectContaining({ queueId: 'q', code: 'temporary_plan_changed', taskId: '' }),
-    ])
-    expect(calls).toEqual(['temporary', 'attach'])
-    expect(accepted).not.toHaveBeenCalled()
-    expect(service.snapshot.state).toBe('idle')
-  } finally {
-    service.finalizeForApplicationExit()
-  }
-})
-
-it('确认期间目标变化且将要新建分身时重新检查，不连接、不转派', async () => {
-  const queue = {
-    queueId: 'q',
-    label: 'Queue',
-    targetKind: 'queue',
-    taskId: '',
-    code: '',
-    planRevision: 'first',
-    items: [
-      { itemId: 'a', scriptId: 's', label: 'Script' },
-      { itemId: 'b', scriptId: 'other', label: 'Main only', reason: 'unsupported_config' },
-    ],
-  }
-  const calls: { action: string; body: unknown }[] = []
-  vi.stubGlobal('fetch', (url: string, options: RequestInit) => {
-    calls.push({
-      action: new URL(url).pathname.split('/').at(-1)!,
-      body: JSON.parse(String(options.body)),
-    })
-    return Promise.resolve(
-      Response.json({
-        results: [{ ...queue, planRevision: calls.length === 1 ? 'first' : 'changed' }],
-      })
-    )
-  })
-  const tasksStarted = vi.fn()
-  const service = new DesktopSessionService(vi.fn(), tasksStarted)
-  try {
-    const result = await service.start(
-      { queueIds: ['q'], resolution: '1080p' },
-      42n,
-      [0, 0, 960, 540],
-      { confirmTaskDispatch: async () => 'split' }
-    )
-    expect(result.queues).toEqual([
-      expect.objectContaining({ queueId: 'q', code: 'temporary_plan_changed', taskId: '' }),
-    ])
-    expect(calls).toEqual(
-      Array(2).fill({ action: 'temporary', body: { targets: ['q'], preview: true } })
-    )
-    expect(tasksStarted).not.toHaveBeenCalled()
-    expect(service.snapshot.state).toBe('idle')
-  } finally {
-    service.finalizeForApplicationExit()
-  }
 })
 
 it('preserves attached A when a second attach is rejected before the native host, and requires a matching outcome', async () => {
@@ -685,7 +349,7 @@ it('preserves attached A when a second attach is rejected before the native host
     if (path.endsWith('/attach'))
       return Response.json(
         reject
-          ? { code: 'temporary_plan_changed' }
+          ? { code: 'session_preview_closing' }
           : {
               sessionId: 7,
               controlMode: 'manual',
@@ -695,8 +359,8 @@ it('preserves attached A when a second attach is rejected before the native host
       )
     return Response.json(acknowledge ? { outcome: 'applied', attachmentId: body.attachmentId } : {})
   })
-  const service = new DesktopSessionService(vi.fn(), vi.fn())
-  const start = () => service.start({ queueIds: [], resolution: '1080p' }, 42n, [0, 0, 960, 540])
+  const service = new DesktopSessionService(vi.fn())
+  const start = () => service.start({ resolution: '1080p' }, 42n, [0, 0, 960, 540])
   try {
     await start()
     const a = requests[0].body.attachmentId
@@ -729,8 +393,8 @@ it('a retiring HWND cannot attach B during the exact detach of A, even after a s
     entered.resolve()
     return reply.promise
   })
-  const service = new DesktopSessionService(vi.fn(), vi.fn())
-  const start = () => service.start({ queueIds: [], resolution: '1080p' }, 42n, [0, 0, 100, 100])
+  const service = new DesktopSessionService(vi.fn())
+  const start = () => service.start({ resolution: '1080p' }, 42n, [0, 0, 100, 100])
   try {
     await start()
     const retiring = service.detachRetiringPreview()
@@ -755,7 +419,7 @@ it('设置页手动请求注销风险才查询未接管的分身', async () => {
     paths.push(target.pathname.split('/').pop() + target.search)
     return Response.json({ active: false })
   })
-  const service = new DesktopSessionService(vi.fn(), vi.fn())
+  const service = new DesktopSessionService(vi.fn())
   await service.closeRisk()
   await service.closeRisk('manual')
   await service.closeRisk('app')

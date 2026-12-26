@@ -8,7 +8,6 @@ import {
   desktopSessionDetachLabel,
   type DesktopSessionPrompt,
   type DesktopSessionPromptAction,
-  type DesktopSessionPromptTarget,
 } from '../../../electron/services/desktopSessionProtocol'
 
 const { t } = useI18n()
@@ -24,14 +23,12 @@ let unsubscribe: (() => void) | undefined
 
 const text = (key: string) => t(`bootstrap.desktopSession.${key}`)
 const copy = {
-  dispatch: ['mainFallbackTitle', 'mainFallbackConfirm'],
   takeover: ['takeoverTitle', 'takeoverConfirm'],
   'close-failed': ['closeFailedTitle', 'closeFailed'],
 } as const
 // 尺寸档位与图标对齐 useConfirm：带列表或三个按钮的用 md，其余 sm；注销类按危险操作处理。
 const look = {
   confirmation: { size: 'sm', icon: ExclamationCircleOutlined },
-  dispatch: { size: 'md', icon: WarningOutlined },
   takeover: { size: 'sm', icon: WarningOutlined },
   close: { size: 'sm', icon: ExclamationCircleOutlined },
   disable: { size: 'md', icon: WarningOutlined },
@@ -75,11 +72,6 @@ watch(
   },
   { flush: 'post' }
 )
-
-function taskLabel(task: DesktopSessionPromptTarget): string {
-  if (task.targetKind === 'unknown') return task.label
-  return `${text(task.targetKind === 'queue' ? 'queueLabel' : 'scriptLabel')} · ${task.label}${task.reason ? ` — ${text('reasons.' + task.reason)}` : ''}`
-}
 
 async function readPrompt() {
   const id = ++lastRead
@@ -162,18 +154,6 @@ onScopeDispose(() => {
           {{ text('closeUnverifiedPrograms') }}
         </a-typography-text>
       </template>
-      <section v-if="prompt.kind === 'dispatch'">
-        <a-typography-text strong>{{ text('mainFallbackMainGroup') }}</a-typography-text>
-        <ul class="task-list">
-          <li v-for="(task, index) in prompt.main" :key="index">{{ taskLabel(task) }}</li>
-        </ul>
-      </section>
-      <section v-if="prompt.kind === 'dispatch'">
-        <a-typography-text strong>{{ text('mainFallbackDesktopGroup') }}</a-typography-text>
-        <ul class="task-list">
-          <li v-for="(task, index) in prompt.desktop" :key="index">{{ taskLabel(task) }}</li>
-        </ul>
-      </section>
     </a-flex>
     <template #footer>
       <a-space v-if="prompt" wrap>
@@ -188,12 +168,6 @@ onScopeDispose(() => {
         >
           {{ confirmation.confirm }}
         </a-button>
-        <template v-if="prompt.kind === 'dispatch'">
-          <a-button @click="respond('desktop')">{{ text('mainFallbackDesktopOnly') }}</a-button>
-          <a-button type="primary" @click="respond('split')">{{
-            text('mainFallbackContinue')
-          }}</a-button>
-        </template>
         <a-button v-if="prompt.kind === 'takeover'" type="primary" @click="respond('takeover')">
           {{ text('takeoverContinue') }}
         </a-button>
@@ -227,12 +201,6 @@ onScopeDispose(() => {
 </template>
 
 <style scoped>
-.task-list {
-  margin: 4px 0 0;
-  padding-inline-start: 24px;
-  overflow-wrap: anywhere;
-}
-
 :global(body:not(:has(.title-bar)) .desktop-session-prompt .ant-modal-content) {
   display: flex;
   flex-direction: column;

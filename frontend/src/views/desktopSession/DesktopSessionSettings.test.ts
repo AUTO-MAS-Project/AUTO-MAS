@@ -65,7 +65,7 @@ it('旧偏好不再显示，打开分身只传分辨率，不派发历史任务'
     await fire(select, 'onChange', 'primary')
     expect(saveConfig).toHaveBeenCalledWith({ desktopSessionResolution: 'primary' })
     await fire(open(), 'onClick')
-    expect(desktopSessionOpen).toHaveBeenCalledWith({ resolution: 'primary', queueIds: [] })
+    expect(desktopSessionOpen).toHaveBeenCalledWith({ resolution: 'primary' })
     expect(desktopSessionLogout).not.toHaveBeenCalled()
   } finally {
     view.app.unmount()
