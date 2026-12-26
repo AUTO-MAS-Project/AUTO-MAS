@@ -278,9 +278,9 @@ def _write_install_requirements(resolved: Path) -> Path:
     return install_file
 
 
-def _uv_failure(
+def classify_uv_failure(
     code: int, detail: str
-) -> Literal["unavailable", "missing", "conflict"]:
+) -> Literal["unavailable", "missing", "conflict", "tool_error"]:
     """网络诊断优先于同次的无解提示。参数等工具错误不能靠换源修复。"""
     diagnostic = " ".join(detail.lower().split())
     if any(
@@ -304,24 +304,38 @@ def _uv_failure(
         )
     ) or re.search(r"an index \(.+?\) returned (?:an? )?[45]\d\d\b", diagnostic):
         return "unavailable"
-    if code == 2:
-        raise PluginPrecheckError("依赖解析工具执行失败，请检查环境或参数")
-    if code != 1 or "no solution found" not in diagnostic:
+    if code != 1:
+        return "tool_error"
+    if "no solution found" not in diagnostic:
         return "unavailable"
-    if any(
-        hint in diagnostic
-        for hint in (
-            "not found",
-            "no version",
-            "missing version",
-            "no matching distribution",
-            "only the following versions",
-            "only versions",
-            "no wheels",
+    if (
+        any(
+            hint in diagnostic
+            for hint in (
+                "not found",
+                "no version",
+                "missing version",
+                "no matching distribution",
+                "only the following versions",
+                "only versions",
+                "all versions of ",
+                "no wheels",
+            )
         )
-    ) or re.search(r"\bonly \S+ is available\b", diagnostic):
+        or re.search(r"\bonly [^ {}]+(\{[^{}]*\}[^ ]*)? is available\b", diagnostic)
+        or ("all of:" in diagnostic and "depend on one of:" in diagnostic)
+    ):
         return "missing"
     return "conflict"
+
+
+def _uv_failure(
+    code: int, detail: str
+) -> Literal["unavailable", "missing", "conflict"]:
+    failure = classify_uv_failure(code, detail)
+    if failure == "tool_error":
+        raise PluginPrecheckError("依赖解析工具执行失败，请检查环境或参数")
+    return failure
 
 
 class _LockedConflict(PluginPrecheckError):

@@ -1,5 +1,6 @@
 import { lstat, mkdir, realpath, rm } from 'node:fs/promises'
 import { join, relative } from 'node:path'
+import { app } from 'electron'
 import { validVersion, type InstalledReleasePlugin } from './releaseRegistry'
 import { localPreview, readLocalPackages } from './startupPreview'
 import { fetchCatalog, checkReleaseYanks } from './releaseCatalog'
@@ -239,8 +240,7 @@ export async function readReleaseMetadata(
     return checkReleaseYanks(
       [...(options.pinsOnly ? [] : (installed ?? [])), ...pins],
       signal,
-      source.appRoot,
-      source.dataRoot
+      app?.getPath?.('userData')
     )
   }
   const [catalog, yanks] = await Promise.all([

@@ -68,11 +68,6 @@ async def build_online_solver_input(request: SolverInputRequest) -> dict[str, An
         )
         for meta in Config.plugin_catalog.values()
     ]
-    preferred_mirror = (
-        None
-        if request.sources is not None
-        else (Config.setting.uv.preferred_mirror or "")
-    )
     legacy_plugins_site = Config.plugins_path / "pypi" / "site-packages"
     host_sites = tuple(Path(p) for p in std_site.getsitepackages())
 
@@ -85,7 +80,6 @@ async def build_online_solver_input(request: SolverInputRequest) -> dict[str, An
         legacy_plugins_site_dir=legacy_plugins_site,
         repo_root=Config.source_path,
         host_site_dirs=host_sites,
-        preferred_mirror=preferred_mirror,
     )
     if request.onlineBatchApply:
         protected = restricted_plugin_names()

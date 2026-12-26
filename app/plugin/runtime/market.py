@@ -106,7 +106,7 @@ async def _extra_drafts(present: set[str]) -> list[PluginMeta]:
 
 
 async def refresh() -> None:
-    """先读数据站，失败时按共享顺序查询发行源，首个完整结果作为本次目录的唯一依据。"""
+    """先读数据站，失败时按后端成功记录排序查询发行源，首个完整结果作为本次目录的唯一依据。"""
     official = "AUTO_MAS_PLUGIN_INDEX_URL" not in os.environ
     url = os.environ.get("AUTO_MAS_PLUGIN_INDEX_URL", _CATALOG_URL).strip()
     last_organizations: dict[tuple[str, str], str] = {}

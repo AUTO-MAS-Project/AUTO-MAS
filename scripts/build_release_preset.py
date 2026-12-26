@@ -3,7 +3,6 @@
 import argparse
 import hashlib
 import json
-import os
 import shutil
 import subprocess
 import sys
@@ -24,7 +23,7 @@ def digest(path: Path) -> str:
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
-def query(*args: str, app_root: Path | None = None) -> dict[str, Any]:
+def query(*args: str) -> dict[str, Any]:
     result = subprocess.run(
         [sys.executable, "-m", "app.plugin.release_query", *args],
         capture_output=True,
@@ -32,7 +31,6 @@ def query(*args: str, app_root: Path | None = None) -> dict[str, Any]:
         encoding="utf8",
         cwd=ROOT,
         timeout=120,
-        env={**os.environ, "AUTO_MAS_APP_ROOT": str(app_root)} if app_root else None,
     )
     if result.returncode:
         raise ValueError(f"发行查询失败: {result.stdout or result.stderr}")
@@ -185,7 +183,7 @@ def build(app: Path, tag: str, root: Path) -> None:
     if solved["outcome"] != "solved":
         raise ValueError("预置锁未解出")
     pins = preset_pins(catalog, solved)
-    query("yanks", *(arg for pin in pins for arg in ("--package", pin)), app_root=root)
+    query("yanks", *(arg for pin in pins for arg in ("--package", pin)))
     prepared = candidate("prepare")
     verified = candidate("verify", "--expected-digest", prepared["candidateDigest"])
     if (

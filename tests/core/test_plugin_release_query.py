@@ -19,11 +19,6 @@ from app.plugin.runtime.yank_query import query_package_yanks, query_yanks
 ROOT = Path(__file__).resolve().parents[2]
 
 
-@pytest.fixture(autouse=True)
-def isolate_source_history(tmp_path, monkeypatch):
-    monkeypatch.setenv("AUTO_MAS_APP_ROOT", str(tmp_path))
-
-
 def test_release_and_resume_across_versions(tmp_path):
     release = runpy.run_path(str(ROOT / "scripts/changelog.py"))["release_plugin_table"]
     target = "v5.10.0-beta.10"

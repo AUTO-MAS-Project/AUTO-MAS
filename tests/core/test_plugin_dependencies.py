@@ -119,6 +119,9 @@ async def test_joint_solver_uses_one_environment_for_all_plugins(monkeypatch):
 @pytest.mark.parametrize(
     "diagnostic",
     [
+        "Because all versions of plugin-a depend on shared-lib==1 and you require shared-lib==2",
+        "Because only plugin-a{sys_platform != 'win32'}==0.9 is available",
+        "all of:\n a<=1\n a>=3\n depend on one of:\n b==1\n b==3",
         "there is no version of plugin-a==1.0",
         "Because only plugin-a<=0.9 is available and you require plugin-a==1.0",
         "An index (https://mirror.test/simple) returned a 403 Forbidden error.",
@@ -166,23 +169,30 @@ async def test_solver_tries_next_source_when_release_is_not_mirrored(
 
 @pytest.mark.asyncio
 async def test_source_order_is_shared_across_operations(monkeypatch, tmp_path):
-    """旧配置只读，成功源优先，损坏的共享记录回退官方。"""
+    """后端只用自己的成功记录，锁竞争或文件损坏时从官方开始。"""
     from app.core import Config
     from app.plugin.package_indexes import DEFAULT_MIRRORS, OFFICIAL_MIRROR
+    from app.utils import file_lock
 
+    monkeypatch.setattr(Config, "data_path", tmp_path / "data")
     monkeypatch.setenv("AUTO_MAS_APP_ROOT", str(tmp_path))
-    mirror = "https://mirrors.aliyun.com/pypi/simple/"
-    monkeypatch.setattr(Config.setting.uv, "preferred_mirror", mirror)
-    assert ops.candidates()[:2] == [mirror, OFFICIAL_MIRROR]
-    private = "https://private.test/simple/"
-    monkeypatch.setattr(Config.setting.uv, "preferred_mirror", private)
-    assert ops.candidates() == [private]
-    await ops.mark_ok(OFFICIAL_MIRROR)
-    assert ops.candidates() == [private]
-    monkeypatch.setattr(Config.setting.uv, "preferred_mirror", mirror)
+    (tmp_path / "runtime-state").mkdir()
+    (tmp_path / "runtime-state/pypi-source.json").write_text(
+        '{"lastSuccessfulSource":"ustc"}'
+    )
     assert ops.candidates() == list(DEFAULT_MIRRORS)
-    assert Config.setting.uv.preferred_mirror == mirror
-    record = tmp_path / "runtime-state/pypi-source.json"
+    mirror = "https://mirrors.aliyun.com/pypi/simple/"
+    await ops.mark_ok(mirror)
+    assert ops.candidates()[:2] == [mirror, OFFICIAL_MIRROR]
+    with (Config.data_path / "pypi-source.lock").open("a+b") as lock:
+        file_lock.acquire(lock)
+        try:
+            assert ops.candidates() == list(DEFAULT_MIRRORS)
+            await ops.mark_ok(OFFICIAL_MIRROR)
+        finally:
+            file_lock.release(lock)
+    assert ops.candidates()[0] == mirror
+    record = Config.data_path / "pypi-source.json"
     record.write_text('{"lastSuccessfulSource":"ustc"}')
     await ops.mark_ok("https://untrusted.test/")
     assert [DEFAULT_MIRRORS[url] for url in ops.candidates()] == [

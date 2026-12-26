@@ -65,7 +65,7 @@ python -m app.plugin.solver_input --data-root <DATA_ROOT> --repo-root <REPO_ROOT
 ```
 
 - Electron 在 `readyToSolve = true` 时加入实际现役基线 `baseline`。字段为 `appVersion`、`sdkVersion`，以及已有的 `sourceCommit`、`environmentDigest`、`installedPluginsDigest`、`revocationSnapshotDigest`。热更还要加入 Runtime 返回的受管 `stagedSourceDir`，并在 `target.targetSourceCommit` 携带该暂存目录对应的实际提交。CLI 的 `--staged-source` 是只读元数据来源，受管目录由 Electron 从同一操作的 Runtime 回执取得。拼装完成后由 `RuntimeClient.solveCandidate` 原子写入文件并发起求解。
-- 请求可传 `target.sourceChannel`。两条入口都接受带 `key` 和 `simpleUrl` 的源对象以及旧 URL 列表，`--source` 仍可重复传 URL。旧 URL 使用已登记的镜像键或按地址派生的稳定键。显式源顺序保留。未显式指定源时，空偏好及旧安装器自动记录的内置 `uv.preferred_mirror` 均省略 `sources`，由 Runtime 按上次成功源、官方、其余内置镜像的顺序逐源尝试并记录结果。自定义偏好仅传其自身，避免把私有包名发送到公共索引。
+- 请求可传 `target.sourceChannel`。两条入口都接受带 `key` 和 `simpleUrl` 的源对象以及旧 URL 列表，`--source` 仍可重复传 URL。旧 URL 使用已登记的镜像键或按地址派生的稳定键。显式源顺序保留。未显式指定时省略 `sources`，由 Runtime 按自身上次成功源、官方、其余内置镜像的顺序逐源尝试。旧安装器的镜像记录不再使用。
 - `sdkPinnedPackages` 由发行清单与本轮保留、安装及升级的包求交，包含停用但保留的维护插件和本轮补装的维护插件；`allowSdkRanges: true` 表示 Runtime 核验这些 wheel 的有效 `auto-mas-core` 版本要求是否包含本次固定的 SDK。旧输入缺省时仍要求精确依赖。撤包排除保存在 `excludedVersions` 中。
 - 原先的 `solverInput.target.sdk` 诊断迁移到响应外层的 `sdk`。预览用的 `inputDigest`、`operationKind`、`originAppVersion` 和 `confirmedUninstalls` 也在外层。预览摘要不含操作编号，候选证据使用 Runtime 对整份交接输入计算的 `solverInputDigest`。
 - 预检结果外层的 `installedPackages` 保存现装包规范名与版本，对照锁仅展示新增、变更和移除的包及插件数据影响。修复页读取本轮失败证据中的可选插件，将卸载选择交给启动主循环统一重算。

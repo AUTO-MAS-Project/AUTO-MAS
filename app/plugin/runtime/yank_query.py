@@ -12,7 +12,7 @@ import yaml
 from packaging.utils import canonicalize_name
 from packaging.version import Version
 
-from ..package_indexes import remember_source, source_candidates
+from ..package_indexes import source_candidates
 from .market_index import release_yanked
 from .registry_read import installed_release, registry_infos
 
@@ -137,7 +137,6 @@ async def query_package_yanks(
                         group.create_task(check(source, package, rows))
                 pending = {name: rows for name, rows in pending.items() if rows}
                 if not pending:
-                    remember_source(source)
                     break
     except TimeoutError:
         reason = "deadline"

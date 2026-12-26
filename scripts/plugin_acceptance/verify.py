@@ -14,7 +14,7 @@ import httpx
 from packaging.tags import sys_tags
 from packaging.utils import canonicalize_name
 
-from app.plugin.package_indexes import remember_source, source_candidates
+from app.plugin.package_indexes import source_candidates
 from plugin_acceptance.batch import (
     check_upgrade,
     host_dependency_names,
@@ -374,9 +374,15 @@ async def _collect(
         timeout=httpx.Timeout(30.0), follow_redirects=True, **options
     ) as client:
         for package in ctx.selection.packages:
-            row, path, is_ready = await _check_package(
-                ctx, package, rank, client, staging, work
-            )
+            try:
+                row, path, is_ready = await _check_package(
+                    ctx, package, rank, client, staging, work
+                )
+            except httpx.HTTPStatusError as error:
+                row, path, is_ready = _result(
+                    _new_row(ctx, package), "failed", "download_failed"
+                )
+                row["httpStatus"] = error.response.status_code
             rows[package] = row
             if path is not None:
                 selected[package] = path
@@ -491,6 +497,9 @@ def _markdown(report: dict[str, Any]) -> str:
         result = row["status"]
         if row["reason"]:
             result = f"{result} / {row['reason']}"
+        for failure in row.get("downloadFailures", ()):
+            status = f" HTTP {failure['httpStatus']}" if "httpStatus" in failure else ""
+            result += f"；{failure['source']} 下载失败{status}"
         lines.append(
             "| "
             + " | ".join(
@@ -516,6 +525,20 @@ def _markdown(report: dict[str, Any]) -> str:
     return "\n".join(lines) + "\n"
 
 
+_ABSENT = {
+    "not_published",
+    "no_platform_wheel",
+    "evidence_artifact_not_published",
+    "upgrade_baseline_unavailable",
+}
+_DOWNLOAD = {"download_failed", "baseline_download_failed"}
+_RETRY = (
+    _ABSENT
+    | _DOWNLOAD
+    | {"query_failed", "upgrade_dependency_missing", "upgrade_source_unavailable"}
+)
+
+
 async def verify(ctx: Context) -> dict[str, Any]:
     """执行一次配套验收并返回机器可读报告。"""
     rank = {tag: index for index, tag in enumerate(sys_tags())}
@@ -523,30 +546,27 @@ async def verify(ctx: Context) -> dict[str, Any]:
         # 一份验收报告只引用一个源。换源时隔离暂存目录，避免串用不同轮的制品。
         sources = source_candidates() if ctx.automatic_source else [ctx.source]
         partial = None
+        missing_packages: set[str] = set()
+        download_failures: dict[str, list[dict[str, Any]]] = {}
         for index, source in enumerate(sources):
             ctx = replace(ctx, source=source)
             work = Path(temporary) / str(index)
             work.mkdir()
             rows, selected, ready = await _collect(ctx, rank, work)
-            unavailable = any(
-                row["reason"]
-                in {
-                    "query_failed",
-                    "not_published",
-                    "no_platform_wheel",
-                    "download_failed",
-                    "evidence_artifact_not_published",
-                }
-                for row in rows.values()
-            )
+            unavailable = any(row["reason"] in _RETRY for row in rows.values())
             definitive = any(
                 row["reason"] == "yanked"
-                or (
-                    row["status"] == "failed"
-                    and row["reason"] not in {"query_failed", "download_failed"}
-                )
+                or (row["status"] == "failed" and row["reason"] not in _RETRY)
                 for row in rows.values()
             )
+            for package, row in rows.items():
+                if row["reason"] in _ABSENT:
+                    missing_packages.add(package)
+                if row["reason"] in _DOWNLOAD:
+                    failure = {"source": source, "reason": row["reason"]}
+                    if "httpStatus" in row:
+                        failure["httpStatus"] = row["httpStatus"]
+                    download_failures.setdefault(package, []).append(failure)
             if unavailable and not definitive:
                 # 非严格验收允许交付已就绪的子集。仅缺包时保留整轮结果，不拼接不同来源。
                 if (
@@ -560,6 +580,15 @@ async def verify(ctx: Context) -> dict[str, Any]:
                     continue
                 if partial is not None:
                     ctx, work, rows, selected, ready = partial
+                # 下载遇阻且其他索引尚未同步时，按待验收结算。严格模式仍要求全部通过。
+                for package in missing_packages & download_failures.keys():
+                    row = rows[package]
+                    if row["reason"] in _ABSENT | _DOWNLOAD:
+                        row.update(
+                            status="pending",
+                            reason="download_failed",
+                            downloadFailures=download_failures[package],
+                        )
             full_ready = (
                 ctx.selection.full_batch and len(ready) == len(rows) and bool(rows)
             )
@@ -583,20 +612,12 @@ async def verify(ctx: Context) -> dict[str, Any]:
                 resolution = {"status": "skipped", "reason": "existing_failures"}
             else:
                 resolution = {"status": "skipped", "reason": "incomplete_batch"}
-            if resolution["status"] == "tool_error" and any(
-                hint in str(resolution.get("reason", "")).lower()
-                for hint in (
-                    "failed to fetch",
-                    "failed to connect",
-                    "failed to download",
-                    "timed out",
-                    "http status",
-                )
+            if (
+                not definitive
+                and index + 1 < len(sources)
+                and resolution.get("reason") in {"index_versions", "source_unavailable"}
             ):
-                if not definitive and index + 1 < len(sources):
-                    continue
-            elif not unavailable and selected:
-                remember_source(source)
+                continue
             break
         _apply_resolution(rows, selected, ready, resolution)
         summary = {

@@ -1,7 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { isAbsolute, join } from 'node:path'
-import { readBackendDocument } from '../backendConfig'
 
 // 与 Runtime 的 package-index 目录及 Python package_indexes 共用键。缓存不能提供 URL。
 const indexes = new Map([
@@ -13,25 +12,14 @@ const indexes = new Map([
   ['huawei', 'https://mirrors.huaweicloud.com/repository/pypi/simple/'],
 ])
 
-export async function pypiSources(appRoot?: string, dataRoot?: string) {
+export async function pypiSources(userData?: string) {
   let preferred: string | undefined
-  if (appRoot && isAbsolute(appRoot)) {
+  if (userData && isAbsolute(userData)) {
     try {
-      const record = JSON.parse(
-        await readFile(join(appRoot, 'runtime-state/pypi-source.json'), 'utf8')
-      )
+      const record = JSON.parse(await readFile(join(userData, 'pypi-source.json'), 'utf8'))
       preferred = record.lastSuccessfulSource
-    } catch (error) {
-      if (dataRoot && (error as NodeJS.ErrnoException).code === 'ENOENT') {
-        const settings = readBackendDocument(dataRoot, 'setting.yaml', 'Config.json') as
-          | { uv?: { preferred_mirror?: unknown } }
-          | undefined
-        const legacy = settings?.uv?.preferred_mirror
-        if (typeof legacy === 'string')
-          preferred = [...indexes].find(
-            ([, url]) => url.slice(0, -1) === legacy.replace(/\/+$/, '')
-          )?.[0]
-      }
+    } catch {
+      // 首次运行、文件损坏或不可读时使用官方源起步。
     }
   }
   const ordered = new Map<string, string>()
@@ -40,14 +28,13 @@ export async function pypiSources(appRoot?: string, dataRoot?: string) {
   return ordered
 }
 
-export async function rememberPypiSource(appRoot: string | undefined, key: string) {
-  if (!appRoot || !isAbsolute(appRoot) || !indexes.has(key)) return
-  const dir = join(appRoot, 'runtime-state')
-  const temp = join(dir, 'pypi-source.' + randomUUID() + '.tmp')
+export async function rememberPypiSource(userData: string | undefined, key: string) {
+  if (!userData || !isAbsolute(userData) || !indexes.has(key)) return
+  const temp = join(userData, 'pypi-source.' + randomUUID() + '.tmp')
   try {
-    await mkdir(dir, { recursive: true })
+    await mkdir(userData, { recursive: true })
     await writeFile(temp, JSON.stringify({ lastSuccessfulSource: key }), { flag: 'wx' })
-    await rename(temp, join(dir, 'pypi-source.json'))
+    await rename(temp, join(userData, 'pypi-source.json'))
   } catch {
     // 仅优化下次的尝试顺序，保存失败不影响当前业务。
     await rm(temp, { force: true }).catch(() => undefined)

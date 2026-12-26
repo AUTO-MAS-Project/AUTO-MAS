@@ -1,7 +1,7 @@
 """uv 工具链：查找、镜像、装卸包。
 
 uv 安装由 Runtime 负责；后端只查找并用 ``ProcessRunner`` 调用。
-与 Runtime 共用上次成功的内置包源。
+后端只记忆自身验证成功的内置包源。
 升版预检见同包 ``precheck``。
 """
 
@@ -114,14 +114,14 @@ def candidates() -> list[str]:
     """返回本轮去重后的发行源顺序。"""
     from app.core.config import Config
 
-    return source_candidates(Config.install_path, Config.setting.uv.preferred_mirror)
+    return source_candidates(Config.data_path)
 
 
 async def mark_ok(mirror_url: str) -> None:
     """记录已成功的内置发行源。"""
     from app.core.config import Config
 
-    remember_source(mirror_url, Config.install_path)
+    remember_source(mirror_url, Config.data_path)
 
 
 def _pinned_versions(pinned: list[str]) -> dict[str, str]:

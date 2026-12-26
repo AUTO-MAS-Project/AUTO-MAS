@@ -361,8 +361,7 @@ function parseSimpleLinks(
 export async function checkReleaseYanks(
   pins: readonly { packageName: string; version: string }[],
   signal: AbortSignal,
-  appRoot?: string,
-  dataRoot?: string
+  userData?: string
 ): Promise<Record<string, unknown>> {
   type Pin = { packageName: string; version: string }
   type Outcome = Pin & {
@@ -387,7 +386,7 @@ export async function checkReleaseYanks(
     group.push(pin)
     groups.set(name, group)
   }
-  const sources = await pypiSources(appRoot, dataRoot)
+  const sources = await pypiSources(userData)
   const deadline = Date.now() + YANK_PACKAGE_TIMEOUT_MS
   let left = sources.size
   let lastSuccess: string | undefined
@@ -448,7 +447,7 @@ export async function checkReleaseYanks(
     }
   }
   signal.throwIfAborted()
-  if (lastSuccess && !groups.size) await rememberPypiSource(appRoot, lastSuccess)
+  if (lastSuccess && !groups.size) await rememberPypiSource(userData, lastSuccess)
   const packages = [...unique.values()].map(
     pin => outcomes.get(pin) ?? { ...pin, status: 'incomplete', reason: 'timeout' }
   )

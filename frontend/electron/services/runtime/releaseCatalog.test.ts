@@ -288,7 +288,7 @@ it('全源挂起时单包总耗时受控在 10 秒预算内，且尊重外部取
   }
 })
 
-it('跨进程复用首个有效源，已撤包不复核，断网不清除记录', async () => {
+it('桌面端独立复用首个有效源，已撤包不复核，断网不清除记录', async () => {
   const root = mkdtempSync(join(tmpdir(), 'mas-index-'))
   try {
     const hosts: string[] = []
@@ -299,6 +299,8 @@ it('跨进程复用首个有效源，已撤包不复核，断网不清除记录'
       if (offline || host !== 'mirrors.aliyun.com') throw new TypeError('offline')
       return simplePage(['<a href="probe-1.tar.gz" data-yanked>old</a>'])
     })
+    mkdirSync(join(root, 'runtime-state'))
+    writeFileSync(join(root, 'runtime-state/pypi-source.json'), '{"lastSuccessfulSource":"ustc"}')
     const query = () => checkReleaseYanks([{ packageName: 'probe', version: '1' }], signal, root)
     expect((await query()).status).toBe('yanked')
     expect(hosts.splice(0)).toEqual(['pypi.org', 'mirrors.aliyun.com'])
@@ -308,7 +310,7 @@ it('跨进程复用首个有效源，已撤包不复核，断网不清除记录'
     expect((await query()).status).toBe('incomplete')
     expect(hosts.slice(0, 2)).toEqual(['mirrors.aliyun.com', 'pypi.org'])
     expect(new Set(hosts).size).toBe(hosts.length)
-    expect(JSON.parse(readFileSync(join(root, 'runtime-state/pypi-source.json'), 'utf8'))).toEqual({
+    expect(JSON.parse(readFileSync(join(root, 'pypi-source.json'), 'utf8'))).toEqual({
       lastSuccessfulSource: 'aliyun',
     })
   } finally {

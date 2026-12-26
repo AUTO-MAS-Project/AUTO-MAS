@@ -11,7 +11,6 @@ import subprocess
 import sys
 from importlib import metadata
 from pathlib import Path
-from types import SimpleNamespace
 from typing import Any
 
 import httpx
@@ -113,11 +112,9 @@ def _build_fixture_data_root(
     for d in (config_dir, plugins_site, data_dir, history_dir):
         d.mkdir(parents=True, exist_ok=True)
 
-    # 1) setting.yaml 指定首选镜像
+    # 1) 旧设置中的镜像记录不参与选源
     (config_dir / "setting.yaml").write_text(
-        json.dumps(
-            {"uv": {"preferred_mirror": "https://pypi.tuna.tsinghua.edu.cn/simple/"}}
-        ),
+        json.dumps({"uv": {"preferred_mirror": "https://legacy.example/simple/"}}),
         encoding="utf-8",
     )
 
@@ -436,15 +433,8 @@ async def test_online_and_offline_produce_equivalent_solver_input(
         for uid, entry in cat_doc["data"].items()
     }
 
-    class _FakeUv:
-        preferred_mirror = "https://pypi.tuna.tsinghua.edu.cn/simple/"
-
-    class _FakeSetting:
-        uv = _FakeUv()
-
     monkeypatch.setattr(Config, "plugin_registry", fake_registry)
     monkeypatch.setattr(Config, "plugin_catalog", fake_catalog)
-    monkeypatch.setattr(Config, "setting", _FakeSetting())
     monkeypatch.setattr(Config, "config_path", data_root / "config")
     monkeypatch.setattr(Config, "plugins_path", data_root / "plugins")
     monkeypatch.setattr(Config, "source_path", ROOT)
@@ -1192,8 +1182,8 @@ print(json.dumps({"precheck": out1, "recalc": out2}))
     assert _snapshot_tree(data_root) == before_snapshot
 
 
-def test_corrupt_registry_or_setting_fails_closed_without_mutation(tmp_path: Path):
-    """损坏的注册表或设置文件必须失败关闭，不回退默认值且不改动原文件。"""
+def test_corrupt_registry_fails_closed_without_mutation(tmp_path: Path):
+    """损坏的注册表必须失败关闭，不回退默认值且不改动原文件。"""
     data_root = tmp_path / "corrupt"
     config_dir = data_root / "config"
     config_dir.mkdir(parents=True)
@@ -1303,9 +1293,6 @@ async def test_t15_online_batch_checks_current_market_and_config(tmp_path, monke
     monkeypatch.setattr(Config, "config_path", root / "config")
     monkeypatch.setattr(Config, "plugins_path", root / "plugins")
     monkeypatch.setattr(Config, "ToolConfig", {1: type("FixtureTool", (), {})()})
-    monkeypatch.setattr(
-        Config, "setting", SimpleNamespace(uv=SimpleNamespace(preferred_mirror=""))
-    )
     op_id = "01K9T1S000B2C3D4E5F6G7H8J9"
     change = {
         "catalogUid": str(uid),
@@ -2598,30 +2585,13 @@ def test_all_interval_nodes_are_required_even_without_references(tmp_path):
     assert all("maafw-adapter" not in req for req in requirements)
 
 
-def test_default_sources_use_runtime_speed_ranking(tmp_path):
+def test_default_sources_ignore_legacy_mirror(tmp_path):
     from app.plugin.runtime.solver_input import resolve_sources
 
     assert resolve_sources(None) == []
-    assert resolve_sources(None, preferred_mirror=" ") == []
-    for url in (
-        "https://pypi.org/simple",
-        "https://pypi.tuna.tsinghua.edu.cn/simple/",
-        "https://mirrors.aliyun.com/pypi/simple/",
-        "https://pypi.mirrors.ustc.edu.cn/simple/",
-        "https://mirrors.cloud.tencent.com/pypi/simple/",
-        "https://mirrors.huaweicloud.com/repository/pypi/simple/",
-    ):
-        assert resolve_sources(None, preferred_mirror=url) == []
-        assert len(resolve_sources([url])) == 1
-    custom = "https://example.org/simple"
-    assert len(resolve_sources(None, preferred_mirror=custom)) == 1
-    assert (
-        resolve_sources(None, preferred_mirror=custom)[0]["simpleUrl"].rstrip("/")
-        == custom
-    )
-    assert len(resolve_sources([custom])) == 1
+    custom = "https://example.org/simple/"
+    assert resolve_sources([custom])[0]["simpleUrl"] == custom
     data, catalog = _build_fixture_data_root(tmp_path, app_version=HOST_APP_VERSION)
-    (data / "config/setting.yaml").unlink()
     result = build_offline_solver_input(
         SolverInputRequest(
             operationKind="existing_install_repair",
