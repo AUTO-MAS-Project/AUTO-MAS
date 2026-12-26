@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, ref, useId, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { message } from 'ant-design-vue'
 import type { QueueConfig_Info, QueueUpdateIn } from '@/api'
@@ -18,6 +18,8 @@ const { t } = useI18n()
 type QueuePatch = QueueUpdateIn['data']
 type StartupMode = NonNullable<NonNullable<QueuePatch['Info']>['StartUpMode']>
 const startup = ref<StartupMode>('Never')
+const startupDayBoundaryId = useId()
+const startupDayBoundary = computed(() => props.info?.StartUpDayBoundary ?? '00:00')
 const timed = ref(false)
 const cyclic = ref(false)
 const after = ref(PowerSignal.NO_ACTION)
@@ -66,6 +68,11 @@ async function save(data: QueuePatch) {
   }
 }
 
+function saveStartupDayBoundary(value: string | null) {
+  if (value && value !== startupDayBoundary.value)
+    void save({ Info: { StartUpDayBoundary: value } })
+}
+
 function saveDelay() {
   const value = delay.value ?? 1
   delay.value = value
@@ -88,6 +95,23 @@ function saveDelay() {
             <a-select-option value="Always">{{ t('core.queue.always') }}</a-select-option>
             <a-select-option value="DailyFirst">{{ t('core.queue.dailyFirst') }}</a-select-option>
           </a-select>
+        </a-form-item>
+        <a-form-item
+          v-if="startup === 'DailyFirst'"
+          :label="t('core.queue.startupDayBoundary')"
+          :html-for="startupDayBoundaryId"
+          :extra="t('core.queue.startupDayBoundaryHint')"
+        >
+          <a-time-picker
+            :id="startupDayBoundaryId"
+            :value="startupDayBoundary"
+            :allow-clear="false"
+            format="HH:mm"
+            value-format="HH:mm"
+            size="large"
+            class="startup-day-boundary-picker"
+            @change="saveStartupDayBoundary"
+          />
         </a-form-item>
       </a-col>
       <a-col :xs="24" :sm="8">
@@ -161,6 +185,7 @@ function saveDelay() {
   font-weight: 600;
 }
 
+.startup-day-boundary-picker,
 .after-action-select,
 .after-action-delay {
   width: 100%;

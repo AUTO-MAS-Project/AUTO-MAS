@@ -1647,6 +1647,8 @@
   "core.queue.runScriptBefore": "Run a script before the queue",
   "core.queue.scheduled": "Run on schedule",
   "core.queue.selectLabel": "Queue",
+  "core.queue.startupDayBoundary": "Daily cutoff time",
+  "core.queue.startupDayBoundaryHint": "Host local time. This does not trigger a run at the cutoff.",
   "core.queue.time.Friday": "Fri",
   "core.queue.time.Monday": "Mon",
   "core.queue.time.Saturday": "Sat",

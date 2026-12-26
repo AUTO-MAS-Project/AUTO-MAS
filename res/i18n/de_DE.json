@@ -1647,6 +1647,8 @@
   "core.queue.runScriptBefore": "Führen Sie ein Skript vor der Warteschlange aus",
   "core.queue.scheduled": "Nach Plan ausführen",
   "core.queue.selectLabel": "Warteschlange",
+  "core.queue.startupDayBoundary": "Tageswechsel",
+  "core.queue.startupDayBoundaryHint": "Ortszeit des Hosts. Zu dieser Uhrzeit wird kein Lauf ausgelöst.",
   "core.queue.time.Friday": "Fr",
   "core.queue.time.Monday": "Mo",
   "core.queue.time.Saturday": "Sa",

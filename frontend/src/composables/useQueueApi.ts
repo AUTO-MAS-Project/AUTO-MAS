@@ -117,7 +117,7 @@ export const queueApi = {
         { schedule_kind: 'cycle', action: info.CycleEnabled ? 'enable' : 'disable' },
         request
       )
-    if (info?.StartUpMode !== undefined)
+    if (info?.StartUpMode !== undefined || info?.StartUpDayBoundary !== undefined)
       return schedule({ schedule_kind: 'startup', action: 'configure' }, request)
     return manage('update', queueKinds.get(params.queueId) ?? 'unknown', request)
   },

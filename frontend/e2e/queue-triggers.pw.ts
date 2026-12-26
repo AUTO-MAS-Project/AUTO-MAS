@@ -1,6 +1,69 @@
 import { expect, test } from './fixtures'
 
 test.describe('@queue persistence', () => {
+  test('persists a local cutoff only shown for the daily first-launch mode', async ({
+    app,
+    page,
+  }) => {
+    const backend = `http://127.0.0.1:${process.env.AUTO_MAS_E2E_BACKEND_PORT ?? '36174'}`
+    const post = async (path: string, data: object = {}) => {
+      const response = await page.request.post(`${backend}${path}`, { data })
+      const body = await response.json()
+      expect(body.code).toBe(200)
+      return body
+    }
+    const { queueId } = await post('/api/queue/add')
+    try {
+      const name = 'Daily first-launch cutoff'
+      await post('/api/queue/update', { queueId, data: { Info: { Name: name } } })
+      const chooseQueue = () => page.getByRole('button', { name, exact: true }).click()
+      await app.goto('/queue')
+      await chooseQueue()
+
+      const form = page.locator('.queue-trigger-settings')
+      const startup = form.locator('.ant-select-selector').first()
+      const cutoff = form.getByRole('textbox', { name: 'Daily cutoff time' })
+      async function save(field: string, edit: () => Promise<void>) {
+        const [response] = await Promise.all([
+          page.waitForResponse(
+            response =>
+              response.url().endsWith('/api/queue/update') &&
+              response.request().method() === 'POST' &&
+              response.request().postDataJSON()?.data?.Info?.[field] !== undefined
+          ),
+          edit(),
+        ])
+        expect((await response.json()).code).toBe(200)
+      }
+      async function selectMode(label: string) {
+        await startup.click()
+        await save('StartUpMode', () => page.getByText(label, { exact: true }).last().click())
+      }
+
+      await expect(cutoff).toHaveCount(0)
+      await selectMode('On the first launch of each day')
+      await expect(cutoff).toHaveValue('00:00')
+      await cutoff.click()
+      const columns = page.locator('.ant-picker-time-panel-column')
+      await save('StartUpDayBoundary', async () => {
+        await columns.nth(0).getByText('04', { exact: true }).click()
+        await columns.nth(1).getByText('30', { exact: true }).click()
+        await page.locator('.ant-picker-ok button').filter({ visible: true }).click()
+      })
+      await page.reload()
+      await chooseQueue()
+      await expect(cutoff).toHaveValue('04:30')
+      await selectMode('Run every time')
+      await expect(cutoff).toHaveCount(0)
+      await selectMode('On the first launch of each day')
+      await expect(cutoff).toHaveValue('04:30')
+      const snapshot = await post('/api/queue/get', { queueId })
+      expect(snapshot.data[queueId].Info.StartUpDayBoundary).toBe('04:30')
+    } finally {
+      await post('/api/queue/delete', { queueId })
+    }
+  })
+
   test('keeps cycle and schedule settings independent after reload', async ({ app, page }) => {
     const backend = `http://127.0.0.1:${process.env.AUTO_MAS_E2E_BACKEND_PORT ?? '36174'}`
     const post = async (path: string, data: object = {}) => {

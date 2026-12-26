@@ -37,6 +37,10 @@ export type QueueConfig_Info = {
      */
     ScriptBeforeTask?: (string | null);
     /**
+     * 每日首次启动的本地分界时间（HH:mm）
+     */
+    StartUpDayBoundary?: (string | null);
+    /**
      * 是否在启动时自动运行
      */
     StartUpMode?: ('Never' | 'Always' | 'DailyFirst' | null);

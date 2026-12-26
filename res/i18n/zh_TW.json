@@ -1647,6 +1647,8 @@
   "core.queue.runScriptBefore": "佇列執行前執行指令碼",
   "core.queue.scheduled": "定時執行",
   "core.queue.selectLabel": "佇列選擇",
+  "core.queue.startupDayBoundary": "每日分界時間",
+  "core.queue.startupDayBoundaryHint": "本機時間；到點不會自動執行。",
   "core.queue.time.Friday": "週五",
   "core.queue.time.Monday": "週一",
   "core.queue.time.Saturday": "週六",
