@@ -344,6 +344,13 @@ function documentsOf<T>(
   return uids.map(uid => [uid, data[uid]])
 }
 
+function isSpecializedAdapter(
+  document: PluginRegistryDocument | undefined,
+  binding: PluginAdapterBinding | null
+): boolean {
+  return document?.isAdapter ?? Boolean(binding || disableScopes(document?.disableImpact).length)
+}
+
 export function toMarketViews(
   catalog: PluginCatalogGetOut | null | undefined,
   registry: PluginRegistryGetOut | null | undefined,
@@ -387,10 +394,7 @@ export function toMarketViews(
       dependencies: textList(info.requires_dist),
       official,
       publisher: official ? 'official' : organization ? 'thirdParty' : null,
-      category:
-        binding || disableScopes(installedDocument?.disableImpact).length
-          ? 'specialized'
-          : 'extension',
+      category: isSpecializedAdapter(installedDocument, binding) ? 'specialized' : 'extension',
       icon: resolvePluginIcon({
         uid,
         pluginId,
@@ -491,7 +495,7 @@ export function toInstalledViews(
         ? 'core'
         : local
           ? 'local'
-          : binding || disableImpact.length
+          : isSpecializedAdapter(document, binding)
             ? 'specialized'
             : 'extension',
       icon: resolvePluginIcon({
