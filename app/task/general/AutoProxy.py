@@ -749,25 +749,33 @@ class AutoProxyTask(ScriptAutoProxyBase[GeneralConfig, GeneralUserConfig]):
             self._note_launch_arguments_skipped()
         else:
             wait_time = self.script_config.Game.WaitTime or 60
+            deadline: float | None = time.monotonic() + wait_time
             with operation(self, "start_game"):
                 if isinstance(
                     manager, ClientProcess
                 ) and await manager.open_configured_launcher(
-                    self.script_config, self.game_path, timeout_seconds=wait_time
+                    self.script_config, self.game_path, deadline=deadline
                 ):
                     target = ProcessInfo(exe=str(self.game_path))
+                    if str(self.script_config.Game.Arguments).strip():
+                        logger.info("通过启动器启动时使用游戏目标配置的启动参数")
                 else:
                     arguments = str(self.script_config.Game.Arguments)
                     logger.info(f"启动游戏: {self.game_path}, 参数: {arguments}")
                     await manager.open_process(
-                        self.game_path, *arguments.split(" "), breakaway=True
+                        self.game_path, *arguments.split(), breakaway=True
                     )
+                    deadline = None
             await self.script_info.set_log(
                 f"正在等待游戏完成启动\n最多等待{wait_time}秒"
             )
+            await self._wait_game_window_ready(target, deadline=deadline)
+            return
         await self._wait_game_window_ready(target)
 
-    async def _wait_game_window_ready(self, target: ProcessInfo) -> None:
+    async def _wait_game_window_ready(
+        self, target: ProcessInfo, *, deadline: float | None = None
+    ) -> None:
         """等游戏窗口真正画出客户区再交给脚本。
 
         固定等待秒数同样会踩到「窗口已可见、引擎还在初始化」的启动阶段，那时
@@ -778,7 +786,12 @@ class AutoProxyTask(ScriptAutoProxyBase[GeneralConfig, GeneralUserConfig]):
         if not (target.name or target.exe):
             await asyncio.sleep(2)
             return
-        await wait_process_window_ready(target, self.script_config.Game.WaitTime)
+        wait_time: float = self.script_config.Game.WaitTime
+        if deadline is not None:
+            wait_time = deadline - time.monotonic()
+            if wait_time <= 0:
+                raise RuntimeError("未能在限定时间内等待游戏窗口就绪")
+        await wait_process_window_ready(target, wait_time)
 
     async def set_general(self) -> None:
         """配置通用脚本运行参数"""

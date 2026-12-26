@@ -143,12 +143,15 @@ async def test_client_wrapper_rejects_operations_after_its_explicit_ticket_is_re
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "launcher_enabled, has_launcher, game_running",
+    "launcher_enabled, has_launcher, game_running, direct_args, scenario",
     [
-        (True, True, False),
-        (False, True, False),
-        (True, False, False),
-        (True, True, True),
+        (True, True, False, "--direct argument", "normal"),
+        (False, True, False, "--direct argument", "normal"),
+        (True, False, False, "", "normal"),
+        (False, True, False, r"--direct  C:\Games\test.exe", "normal"),
+        (True, True, True, "", "normal"),
+        (True, True, False, "", "cancel"),
+        (True, True, False, "", "deadline"),
     ],
 )
 async def test_general_uses_game_target_launcher(
@@ -159,10 +162,15 @@ async def test_general_uses_game_target_launcher(
     launcher_enabled,
     has_launcher,
     game_running,
+    direct_args,
+    scenario,
 ):
+    from types import SimpleNamespace
+
     from pydantic import Field
 
     from app.models.config import GeneralConfig
+    from app.task import client
     from app.task.general import AutoProxy
     from tests.support.scheduler import create_runtime_tree
 
@@ -214,7 +222,7 @@ async def test_general_uses_game_target_launcher(
     script.Game.Enabled = True
     script.Game.Type = "Client"
     script.Game.WaitTime = 7
-    script.Game.Arguments = "--direct argument"
+    script.Game.Arguments = direct_args
     script.Script.ScriptPath = script_exe
     script.Script.ConfigPath = tmp_path / "config.ini"
     script.Script.LogPath = tmp_path / "script.log"
@@ -226,17 +234,49 @@ async def test_general_uses_game_target_launcher(
     await info.set_current_index(0)
     manager = ClientProcess()
     launches, tracked, windows = [], [], []
+    clock = 100.0
+    # Independent fake clock avoids modifying asyncio's own deadline clock.
+    fake_time = SimpleNamespace(time=lambda: 1000.0, monotonic=lambda: clock)
+    monkeypatch.setattr(client, "time", fake_time)
+    monkeypatch.setattr(AutoProxy, "time", fake_time)
+    discovering = asyncio.Event()
+    stopped = []
 
     async def open_process(self, program, *args, **kwargs):
         if program == script_exe:
             raise ScriptStarted
         launches.append((self, program, args, kwargs))
 
-    async def search_process(self, target, *, timeout_seconds, min_create_time):
+    async def search_process(
+        self, target, *, timeout_seconds, min_create_time, owned=True
+    ):
+        nonlocal clock
         assert self is manager
+        if target.pid is not None:
+            assert scenario == "cancel"
+            assert target.pid == 22 and target.exe == str(game_exe)
+            assert timeout_seconds == 1 and min_create_time == 1001.0
+            stopped.append(target.pid)
+            return
         assert timeout_seconds == 7
-        assert min_create_time > 0
+        assert min_create_time == 1000.0
         tracked.append(target.exe)
+        if scenario == "cancel":
+            discovering.set()
+            await asyncio.Future()
+        clock += 7 if scenario == "deadline" else 5
+
+    def iter_scoped_process_info(attrs, *, current_session_only):
+        assert current_session_only
+        return [
+            (SimpleNamespace(pid=11), {"exe": str(game_exe), "create_time": 999.0}),
+            (SimpleNamespace(pid=22), {"exe": str(game_exe), "create_time": 1001.0}),
+            (SimpleNamespace(pid=33), {"exe": str(launcher), "create_time": 1001.0}),
+        ]
+
+    async def kill(self):
+        assert self is manager
+        stopped.append("kill")
 
     async def has_process_window(name):
         assert name == game_exe.name
@@ -250,6 +290,8 @@ async def test_general_uses_game_target_launcher(
 
     monkeypatch.setattr(ProcessManager, "open_process", open_process)
     monkeypatch.setattr(ProcessManager, "search_process", search_process)
+    monkeypatch.setattr(client, "iter_scoped_process_info", iter_scoped_process_info)
+    monkeypatch.setattr(ProcessManager, "kill", kill)
     monkeypatch.setattr(AutoProxy, "has_process_window", has_process_window)
     monkeypatch.setattr(
         AutoProxy, "wait_process_window_ready", wait_process_window_ready
@@ -257,6 +299,27 @@ async def test_general_uses_game_target_launcher(
     monkeypatch.setattr(AutoProxy.process, "kill_process", kill_process)
 
     task = AutoProxy.AutoProxyTask(info, script, script.UserData, manager)
+    if scenario == "cancel":
+        running = asyncio.create_task(task.main_task())
+        await asyncio.wait_for(discovering.wait(), timeout=1)
+        running.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await running
+        assert stopped == [22, "kill"]
+        assert windows == []
+        return
+    if scenario == "deadline":
+
+        async def raise_start_error(self, message, error):
+            raise error
+
+        monkeypatch.setattr(
+            AutoProxy.AutoProxyTask, "handle_pre_script_error", raise_start_error
+        )
+        with pytest.raises(RuntimeError, match="限定时间"):
+            await task.main_task()
+        assert windows == []
+        return
     with pytest.raises(ScriptStarted):
         await task.main_task()
 
@@ -272,10 +335,10 @@ async def test_general_uses_game_target_launcher(
         assert options["cwd"] == tmp_path
         assert options["owned"] is False
         assert tracked == [str(game_exe)]
-        assert windows == [(str(game_exe), 7)]
+        assert windows == [(str(game_exe), 2)]
     else:
         assert launches == [
-            (manager, game_exe, ("--direct", "argument"), {"breakaway": True})
+            (manager, game_exe, tuple(direct_args.split()), {"breakaway": True})
         ]
         assert tracked == []
         assert windows == [(game_exe.name, 7)]
