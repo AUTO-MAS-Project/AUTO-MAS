@@ -16,6 +16,7 @@ export const PLAN_WEEKDAY_KEYS = [
 export const PLAN_ROTATE_DAYS_DEFAULT = 7
 export const PLAN_ROTATE_DAYS_MIN = 1
 export const PLAN_ROTATE_DAYS_MAX = 31
+export const PLAN_ROTATE_DAYS_UI_MAX = 10
 
 const isWeekdayKey = (day: string): boolean =>
   (PLAN_WEEKDAY_KEYS as readonly string[]).includes(day)
