@@ -24,6 +24,10 @@ from packaging.utils import (
 from packaging.version import Version
 
 
+class YankedReleaseError(ValueError):
+    """指定版本全部文件被撤回，不能再换源安装。"""
+
+
 class _Links(HTMLParser):
     """读取 Simple 页面中每个分发文件的链接及标准元数据属性。"""
 
@@ -232,18 +236,33 @@ async def fetch_metadata(
     page.raise_for_status()
     parser = _Links()
     parser.feed(page.text)
+    parser.close()
+    canonical = canonicalize_name(package)
+    has_distribution = False
     wheels: list[tuple[Version, str, dict[str, str | None]]] = []
     for attributes in parser.files:
         url, _ = urldefrag(urljoin(str(page.url), attributes["href"] or ""))
         filename = unquote(urlsplit(url).path.rsplit("/", 1)[-1])
-        if not filename.endswith(".whl") or "data-yanked" in attributes:
+        if not filename.endswith(".whl"):
+            try:
+                name, _ = parse_sdist_filename(filename)
+            except ValueError:
+                continue
+            has_distribution |= name == canonical
             continue
         name, candidate_version, _, _ = parse_wheel_filename(filename)
-        if name == canonicalize_name(package) and (
+        if name != canonical:
+            continue
+        has_distribution = True
+        if "data-yanked" not in attributes and (
             requested is None or candidate_version == requested
         ):
             wheels.append((candidate_version, url, attributes))
+    if requested is None and not has_distribution:
+        raise ValueError("发行源项目索引缺少对应包的发行文件")
     if not wheels:
+        if requested is not None and release_yanked(page.text, package, requested):
+            raise YankedReleaseError(f"{package}=={version}")
         return None
     stable = [item for item in wheels if not item[0].is_prerelease]
     release_version, url, attributes = max(stable or wheels, key=lambda item: item[0])

@@ -21,9 +21,16 @@ const source = {
 }
 afterEach(() => vi.unstubAllGlobals())
 
-function revoked(url: string) {
-  const [, name, version] = url.split('/').slice(-4)
-  return Response.json({ info: { name, version }, urls: [{ yanked: true }] })
+function revoked(url: string, versions = ['1.0', '2.0']) {
+  const name = url.replace(/\/$/, '').split('/').at(-1)!
+  const dist = name.replace(/-/g, '_')
+  const links = versions
+    .map(v => `<a href="${dist}-${v}-py3-none-any.whl" data-yanked="revoked">${dist}-${v}.whl</a>`)
+    .join('\n')
+  return new Response(`<!DOCTYPE html><html><body>${links}</body></html>`, {
+    status: 200,
+    headers: { 'Content-Type': 'text/html; charset=utf-8' },
+  })
 }
 
 it.each([{ pins: [] }, { pins: [{ packageName: 'chosen', version: '2.0' }] }])(
@@ -53,9 +60,9 @@ it.each([{ pins: [] }, { pins: [{ packageName: 'chosen', version: '2.0' }] }])(
   }
 )
 
-it('部分撤包失败保留已确认的排除项和受影响包名，隐藏地址与原始错误', async () => {
+it('部分撤包查询失败时保留已确认的排除项并返回 YANK_QUERY_INCOMPLETE', async () => {
   vi.stubGlobal('fetch', async (url: string) =>
-    url.includes('plugin-x') ? new Response('secret', { status: 503 }) : revoked(url)
+    url.includes('/simple/plugin-x/') ? new Response('secret', { status: 503 }) : revoked(url)
   )
   const state = { excludedVersions: { installed: ['0.9'] } }
   const error = await readReleaseMetadata(
@@ -66,54 +73,55 @@ it('部分撤包失败保留已确认的排除项和受影响包名，隐藏地�
   )
   expect(error).toMatchObject({
     code: 'YANK_QUERY_INCOMPLETE',
-    queryIncomplete: true,
     retryable: true,
-    message: expect.stringMatching(/撤包.*plugin-x.*503/),
-    queryIssues: [
-      { packageName: 'plugin-x', version: '2.0', reason: 'http_error', httpStatus: 503 },
-    ],
+    queryIssues: [{ packageName: 'plugin-x', reason: 'http_error', httpStatus: 503 }],
   })
-  expect(error?.message).not.toContain('secret')
   expect(state).toMatchObject({
     excludedVersions: { installed: ['0.9', '1.0'] },
     yanksStatus: 'incomplete',
   })
 })
 
-it('撤包超时、无法连接和无效响应分别标识版本，不传递原始异常', async () => {
+it('撤包超时、断网、404 与无效响应均返回未查清', async () => {
   vi.stubGlobal(
     'fetch',
-    vi
-      .fn()
-      .mockRejectedValueOnce(new DOMException('secret', 'TimeoutError'))
-      .mockRejectedValueOnce(new TypeError('secret'))
-      .mockResolvedValueOnce(new Response('secret'))
-      .mockResolvedValueOnce(
-        Response.json({ info: { name: 'other', version: '4' }, urls: [{ yanked: true }] })
-      )
+    vi.fn(async (url: string) => {
+      if (url.includes('/simple/pkg-timeout/')) throw new DOMException('secret', 'TimeoutError')
+      if (url.includes('/simple/pkg-offline/')) throw new TypeError('secret')
+      if (url.includes('/simple/pkg-missing/')) return new Response(null, { status: 404 })
+      return new Response('secret')
+    })
   )
-  const requestedInstalls = ['1.0.0b4', '2', '3', '4'].map(version => ({
-    packageName: 'plugin-x',
-    version,
-  }))
+  const requestedInstalls = [
+    { packageName: 'pkg-timeout', version: '1.0.0b4' },
+    { packageName: 'pkg-offline', version: '2' },
+    { packageName: 'pkg-missing', version: '3' },
+    { packageName: 'pkg-invalid', version: '4' },
+  ]
+  const state = { excludedVersions: {} }
   const error = await readReleaseMetadata(
     source,
-    { excludedVersions: {} },
+    state,
     { checkYanks: true, pinsOnly: true, requestedInstalls },
     new AbortController().signal
   )
-  expect(error?.queryIssues).toEqual(
-    requestedInstalls.map((pin, i) => ({
-      ...pin,
-      reason: ['timeout', 'connection_error', 'invalid_response', 'invalid_response'][i],
-    }))
-  )
+  expect(error?.code).toBe('YANK_QUERY_INCOMPLETE')
+  expect(error?.queryIssues?.map(issue => issue.reason)).toEqual([
+    'timeout',
+    'connection_error',
+    'not_found',
+    'invalid_response',
+  ])
   expect(JSON.stringify(error)).not.toContain('secret')
+  expect(state).toMatchObject({
+    excludedVersions: {},
+    yanksStatus: 'incomplete',
+  })
 })
 
 it('发行预检一次并发查询，清单失败仍保留已知撤包', async () => {
   vi.stubGlobal('fetch', async (url: string) =>
-    url.includes('pypi.org') ? revoked(url) : Response.json({})
+    url.includes('/simple/') ? revoked(url) : Response.json({})
   )
   const state = { excludedVersions: {} }
   const error = await readReleaseMetadata(
@@ -128,15 +136,10 @@ it('发行预检一次并发查询，清单失败仍保留已知撤包', async (
   expect(state.excludedVersions).toEqual({ installed: ['1.0'] })
 })
 
-it('运行中按业务快照和新锁的不同版本同时查撤包，不另起后端', async () => {
+it('运行中按业务快照和新锁的不同版本合并为单次包查询，不另起后端', async () => {
   exec.mockClear()
   try {
-    const fetch = vi.fn(async (url: string) =>
-      Response.json({
-        info: { name: 'auto-mas-test', version: url.split('/').at(-2) },
-        urls: [{ yanked: true }],
-      })
-    )
+    const fetch = vi.fn(async (url: string) => revoked(url, ['1.0', '2.0']))
     vi.stubGlobal('fetch', fetch)
     const state = { excludedVersions: {} }
     const onlinePlugins = [{ packageName: 'auto_mas_test', version: '1.0' }]
@@ -151,7 +154,7 @@ it('运行中按业务快照和新锁的不同版本同时查撤包，不另起�
     )
     expect(error).toBeUndefined()
     expect(exec).not.toHaveBeenCalled()
-    expect(fetch).toHaveBeenCalledTimes(2)
+    expect(fetch).toHaveBeenCalledTimes(1)
     expect(state).toMatchObject({
       yanksStatus: 'yanked',
       excludedVersions: { 'auto-mas-test': expect.arrayContaining(['1.0', '2.0']) },

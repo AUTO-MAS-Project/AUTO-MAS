@@ -86,7 +86,11 @@ async def test_joint_solver_uses_one_environment_for_all_plugins(monkeypatch):
         assert list(requirements["plugin-a"].filter(["0.9", "1", "1.1"])) == ["1"]
         assert list(requirements["plugin-b"].filter(["1.9", "2", "2.1"])) == ["2"]
         return SimpleNamespace(
-            returncode=1, stderr="No solution found: conflicting shared-lib", stdout=""
+            returncode=1,
+            stderr="failed to connect"
+            if len(invocations) == 1
+            else "No solution found: conflicting shared-lib",
+            stdout="",
         )
 
     monkeypatch.setattr(precheck.ProcessRunner, "run_process", execute)
@@ -94,7 +98,11 @@ async def test_joint_solver_uses_one_environment_for_all_plugins(monkeypatch):
     monkeypatch.setattr(
         precheck,
         "candidates",
-        lambda: ["https://first.test/simple", "https://second.test/simple"],
+        lambda: [
+            "https://first.test/simple",
+            "https://second.test/simple",
+            "https://third.test/simple",
+        ],
     )
     result = await precheck.resolve_environment(
         targets=["plugin-a==1", "plugin-b==2"],
@@ -108,7 +116,17 @@ async def test_joint_solver_uses_one_environment_for_all_plugins(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_solver_tries_next_source_when_release_is_not_mirrored(monkeypatch):
+@pytest.mark.parametrize(
+    "diagnostic",
+    [
+        "there is no version of plugin-a==1.0",
+        "Because only plugin-a<=0.9 is available and you require plugin-a==1.0",
+        "An index (https://mirror.test/simple) returned a 403 Forbidden error.",
+    ],
+)
+async def test_solver_tries_next_source_when_release_is_not_mirrored(
+    monkeypatch, diagnostic
+):
     """首源尚未收录已发布版本时继续解析，不能把缺包误判为永久依赖冲突。"""
     mirrors = ["https://mirror.test/simple", "https://official.test/simple"]
     attempted = []
@@ -127,9 +145,7 @@ async def test_solver_tries_next_source_when_release_is_not_mirrored(monkeypatch
         assert list(requirement.specifier.filter(["0.9", "1.0", "1.1"])) == ["1.0"]
         return SimpleNamespace(
             returncode=1 if mirror == mirrors[0] else 0,
-            stderr="No solution found: there is no version of plugin-a==1.0"
-            if mirror == mirrors[0]
-            else "",
+            stderr=f"No solution found: {diagnostic}" if mirror == mirrors[0] else "",
             stdout="",
         )
 
@@ -148,15 +164,37 @@ async def test_solver_tries_next_source_when_release_is_not_mirrored(monkeypatch
     mark_ok.assert_awaited_once_with(mirrors[1])
 
 
-def test_official_pypi_is_always_last_candidate(monkeypatch):
-    """旧配置把官方源记为优先时也要跳过，避免回退到跨境慢源。"""
+@pytest.mark.asyncio
+async def test_source_order_is_shared_across_operations(monkeypatch, tmp_path):
+    """旧配置只读，成功源优先，损坏的共享记录回退官方。"""
     from app.core import Config
+    from app.plugin.package_indexes import DEFAULT_MIRRORS, OFFICIAL_MIRROR
 
-    monkeypatch.setattr(Config.setting.uv, "preferred_mirror", ops._OFFICIAL_MIRROR)
-    candidates = ops.candidates()
-    assert candidates[0] == "https://mirrors.cloud.tencent.com/pypi/simple/"
-    assert candidates[-1] == ops._OFFICIAL_MIRROR
-    assert candidates.count(ops._OFFICIAL_MIRROR) == 1
+    monkeypatch.setenv("AUTO_MAS_APP_ROOT", str(tmp_path))
+    mirror = "https://mirrors.aliyun.com/pypi/simple/"
+    monkeypatch.setattr(Config.setting.uv, "preferred_mirror", mirror)
+    assert ops.candidates()[:2] == [mirror, OFFICIAL_MIRROR]
+    private = "https://private.test/simple/"
+    monkeypatch.setattr(Config.setting.uv, "preferred_mirror", private)
+    assert ops.candidates() == [private]
+    await ops.mark_ok(OFFICIAL_MIRROR)
+    assert ops.candidates() == [private]
+    monkeypatch.setattr(Config.setting.uv, "preferred_mirror", mirror)
+    assert ops.candidates() == list(DEFAULT_MIRRORS)
+    assert Config.setting.uv.preferred_mirror == mirror
+    record = tmp_path / "runtime-state/pypi-source.json"
+    record.write_text('{"lastSuccessfulSource":"ustc"}')
+    await ops.mark_ok("https://untrusted.test/")
+    assert [DEFAULT_MIRRORS[url] for url in ops.candidates()] == [
+        "ustc",
+        "pypi",
+        "aliyun",
+        "tsinghua",
+        "tencent",
+        "huawei",
+    ]
+    record.write_text("{")
+    assert ops.candidates() == list(DEFAULT_MIRRORS)
 
 
 @pytest.mark.asyncio

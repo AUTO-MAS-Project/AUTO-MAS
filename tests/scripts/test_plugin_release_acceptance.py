@@ -325,6 +325,24 @@ def test_missing_evidence_is_pending_not_failed(tmp_path, monkeypatch):
     assert not downloads.exists()
 
 
+def test_default_source_rotates_without_mixing_reports(tmp_path, monkeypatch):
+    host = _host(tmp_path / "host")
+    manifest = _manifest(tmp_path, {"sample-plugin": "sample_plugin"})
+    wheel = _wheel(tmp_path / "build", version="2.0.0", core="==5.10.0b2.dev5")
+    _publish(tmp_path, tmp_path / "simple", "sample-plugin", [(wheel, {})])
+    report = tmp_path / "r.json"
+    with _serving(tmp_path) as simple:
+        monkeypatch.setattr(
+            verify_module, "source_candidates", lambda: [simple + "missing/", simple]
+        )
+        args = _args(host, manifest, simple)
+        del args[-2:]
+        assert main([*args, "--report", str(report)]) == 0
+    result = json.loads(report.read_text(encoding="utf-8"))
+    assert result["source"] == simple
+    assert result["packages"][0]["version"] == "2.0.0"
+
+
 def test_evidence_digest_mismatch_fails_batch(tmp_path, monkeypatch):
     host = _host(tmp_path / "host")
     manifest = _manifest(tmp_path, {"sample-plugin": "sample_plugin"})
@@ -1398,8 +1416,9 @@ def test_subset_acceptance_not_blocked_by_other_packages(tmp_path, monkeypatch):
     assert not (downloads / old.name).exists()
 
 
+@pytest.mark.parametrize("automatic", [False, True])
 def test_full_batch_missing_package_still_resolves_and_delivers_ready_subset(
-    tmp_path, monkeypatch
+    tmp_path, monkeypatch, automatic
 ):
     host = _host(tmp_path / "host")
     manifest = _manifest(
@@ -1419,11 +1438,15 @@ def test_full_batch_missing_package_still_resolves_and_delivers_ready_subset(
 
     monkeypatch.setattr(verify_module, "resolve_batch", resolve_subset)
     with _serving(tmp_path) as simple:
+        monkeypatch.setattr(
+            verify_module, "source_candidates", lambda: [simple, simple + "missing/"]
+        )
+        args = _args(host, manifest, simple)
+        if automatic:
+            del args[-2:]
         code = main(
-            _args(
-                host,
-                manifest,
-                simple,
+            [
+                *args,
                 "--expected-digests",
                 str(evidence),
                 "--upgrade-baseline",
@@ -1432,7 +1455,7 @@ def test_full_batch_missing_package_still_resolves_and_delivers_ready_subset(
                 str(downloads),
                 "--report",
                 str(report_path),
-            )
+            ]
         )
     assert code == 0
     report = json.loads(report_path.read_text(encoding="utf-8"))

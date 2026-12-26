@@ -384,11 +384,11 @@ it('v5.9 无后端预检入口，按跨版本字典补装并在换入后首次�
         companions: [],
         migrations: { [origin]: ['other'], 'v5.10.0-beta.1': ['test'] },
       })
-    if (url === 'https://pypi.org/pypi/auto-mas-test/2.0/json')
-      return Response.json({
-        info: { name: 'auto-mas-test', version: '2.0' },
-        urls: [{ yanked: false }],
-      })
+    if (url.endsWith('/simple/auto-mas-test/'))
+      return new Response(
+        '<!DOCTYPE html><html><body><a href="auto_mas_test-2.0-py3-none-any.whl">whl</a></body></html>',
+        { status: 200, headers: { 'Content-Type': 'text/html; charset=utf-8' } }
+      )
     throw new Error(url)
   })
   vi.stubGlobal('fetch', fetch)
@@ -2323,7 +2323,9 @@ it.each(['auto', 'custom', 'digest-mismatch', 'changed-index'] as const)(
     })
     expect(await service.run(version, origin, vi.fn())).toMatchObject({ success: true })
     const input = join(dirname(file), op.operationId, 'solver-input.json')
-    expect(readJson<{ sources?: unknown }>(input)?.sources).toEqual(reuse ? sources : preset)
+    expect(readJson<{ sources?: unknown }>(input)?.sources).toEqual(
+      mode === 'changed-index' ? preset : reuse ? sources : undefined
+    )
     expect(actions).toContain('solve')
     expect(actions.includes('verify')).toBe(reuse)
     expect(actions.includes('prepare')).toBe(!reuse)

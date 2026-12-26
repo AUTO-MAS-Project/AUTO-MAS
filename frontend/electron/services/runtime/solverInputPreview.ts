@@ -236,7 +236,12 @@ export async function readReleaseMetadata(
         return { status: 'incomplete', reason: 'invalid_registry' }
       }
     }
-    return checkReleaseYanks([...(options.pinsOnly ? [] : (installed ?? [])), ...pins], signal)
+    return checkReleaseYanks(
+      [...(options.pinsOnly ? [] : (installed ?? [])), ...pins],
+      signal,
+      source.appRoot,
+      source.dataRoot
+    )
   }
   const [catalog, yanks] = await Promise.all([
     catalogRequest,

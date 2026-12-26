@@ -65,6 +65,17 @@ function compareParts(left: bigint[], right: bigint[]) {
   return 0n
 }
 
+export function sameVersion(left: string, right: string) {
+  const a = publicVersion(left)
+  const b = publicVersion(right)
+  return (
+    a.epoch === b.epoch &&
+    compareParts(a.release, b.release) === 0n &&
+    compareParts(a.suffix, b.suffix) === 0n &&
+    compareLocal(a.local, b.local) === 0n
+  )
+}
+
 export function versionFloor(versions: (string | null | undefined)[]) {
   let highest: ReturnType<typeof publicVersion> | undefined
   for (const value of versions) {

@@ -908,13 +908,16 @@ export async function planCandidate(
       join(appRoot, 'runtime-state/operations', operationId, 'solver-input.json')
     )
   // 随包的默认 PyPI 是构建预置锁时的源。整包接管沿用本轮已核验的在线选源，
-  // 包括留空让 Runtime 自动测速。宿主约束、插件和撤包结论仍以本轮重读为准。
+  // 包括留空让 Runtime 根据上次成功源选择。宿主约束、插件和撤包结论仍以本轮重读为准。
+  const presetSource =
+    input.sources?.length === 1 &&
+    input.sources[0].key === 'pypi' &&
+    input.sources[0].simpleUrl === 'https://pypi.org/simple/'
+  if (presetSource) delete input.sources
   if (
     !online &&
     kind === 'full_upgrade' &&
-    input.sources?.length === 1 &&
-    input.sources[0].key === 'pypi' &&
-    input.sources[0].simpleUrl === 'https://pypi.org/simple/' &&
+    !input.sources?.length &&
     previous?.operationId === operationId &&
     previous.target?.targetSourceCommit === target.targetSourceCommit &&
     op.hostDigest === hostInputDigest(previous)

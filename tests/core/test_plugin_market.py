@@ -425,9 +425,11 @@ async def test_refresh_reads_mirror_metadata_when_pypi_is_unreachable(
         archive.writestr("demo_adapter/data.bin", b"x" * 100_000)
     wheel = buffer.getvalue()
     transferred = 0
+    hosts = []
 
     def handler(request):
         nonlocal transferred
+        hosts.append(request.url.host)
         if request.url.host == "pypi.org":
             raise httpx.ConnectError("TLS connection interrupted", request=request)
         if request.url.path.endswith("/simple/"):
@@ -476,10 +478,16 @@ async def test_refresh_reads_mirror_metadata_when_pypi_is_unreachable(
     assert saved.author == "Demo Team"
     assert saved.license == "AGPL-3.0-or-later"
     assert saved.requires_dist == ["auto-mas-core>=5.8,<5.9"]
+    hosts.clear()
+    await market.refresh()
+    assert set(hosts) == {"mirrors.aliyun.com"}
 
 
 @pytest.mark.asyncio
-async def test_incomplete_mirror_is_discarded_before_next_source(catalog, monkeypatch):
+@pytest.mark.parametrize("intercepted", [False, True])
+async def test_incomplete_mirror_is_discarded_before_next_source(
+    catalog, monkeypatch, intercepted
+):
     """第一镜像仅返回部分结果时，最终目录只使用第二镜像的完整结果。"""
     monkeypatch.setattr(
         market,
@@ -499,6 +507,8 @@ async def test_incomplete_mirror_is_discarded_before_next_source(catalog, monkey
                 text='<a href="auto-mas-demo/">auto-mas-demo</a><a href="auto-mas-other/">auto-mas-other</a>',
             )
         name = "auto-mas-other" if "other" in request.url.path else "auto-mas-demo"
+        if intercepted and request.url.host == "first.test":
+            return httpx.Response(200, text='<a href="/login">Login</a>')
         if name == "auto-mas-other" and request.url.host == "first.test":
             return httpx.Response(503)
         version = (

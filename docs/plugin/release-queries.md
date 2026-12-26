@@ -49,7 +49,11 @@ python -m app.plugin.release_query yanks --registry config/plugin_registry.yaml 
 python -m app.plugin.release_query yanks --package $lockedPackage --excluded $excludedJson
 ```
 
-首次安装或旧版升级时，尚未创建注册表表示没有登记的已装插件；已有文件损坏返回 `invalid_registry`。已从磁盘删除的记录跳过，已停用的现装插件仍检查。候选锁或回退环境可重复传入 `--package 包名==版本`。插件中心可同时传入 `--registry` 和 `--package`，一次检查已经安装和本次请求安装的版本。用 `--excluded` 传入操作记录内的排除字典。Python 调用方也可向 `query_package_yanks` 传入包名和版本集合。撤包状态以 PyPI 官方 Simple 索引为准，每个包最多等待 10 秒，整批网络查询最多 60 秒。瞬时断连、读取失败、超时及 502/503/504 在单包预算内短暂退避后重试一次；可在子命令前传入 `--proxy URL`，或配置 HTTPS_PROXY。官方索引不可达、响应不完整或缺少对应版本时返回 `incomplete`，保留本次操作已确认的排除项供重试使用。HTTP 异常响应的 `attempts` 条目附带整数 `httpStatus`，404 的原因为 `not_found`，其他异常响应为 `http_error`。
+首次安装或旧版升级时，尚未创建注册表表示没有登记的已装插件；已有文件损坏返回 `invalid_registry`。已从磁盘删除的记录跳过，已停用的现装插件仍检查。候选锁或回退环境可重复传入 `--package 包名==版本`。插件中心可同时传入 `--registry` 和 `--package`，一次检查已经安装和本次请求安装的版本。用 `--excluded` 传入操作记录内的排除字典。Python 调用方也可向 `query_package_yanks` 传入包名和版本集合。可在子命令前传入 `--proxy URL`，或配置 HTTPS_PROXY。
+
+PyPI 操作按上次成功源、官方、阿里云、清华、腾讯云、中科大、华为云的顺序去重尝试。Electron、后端和 Runtime 共用 `<app-root>/runtime-state/pypi-source.json` 中的 `lastSuccessfulSource`，仅保存内置键。文件不可用时从官方开始，旧安装首次可读取原成功镜像偏好。明确指定的私有源、离线和仅镜像限制继续生效。
+
+同一源可并发查不同包。每个确切版本以第一个可识别的 Simple 结果为准，包括已撤回。只对未查清的版本换源，镜像同步延迟可能影响撤回标记的时效。全部源均未查清或用尽预算时返回 `incomplete`，保留本次已确认的排除项，启动进入修复重试，在线预检不打断当前业务。HTTP 异常响应的 `attempts` 条目附带整数 `httpStatus`，404 的原因为 `not_found`，其他异常响应为 `http_error`。
 
 | 状态 | 调用方如何使用 |
 | --- | --- |
