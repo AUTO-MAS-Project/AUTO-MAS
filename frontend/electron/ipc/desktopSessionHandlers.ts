@@ -11,15 +11,14 @@ import {
   type Rectangle,
 } from 'electron'
 import { join } from 'node:path'
-import {
-  DesktopSessionService,
-  type DesktopSessionCloseOutcome,
-} from '../services/desktopSessionService'
+import { DesktopSessionService } from '../services/desktopSessionService'
 import {
   MAX_DESKTOP_SESSION_TARGETS,
+  desktopSessionCloseCopy,
   desktopSessionDetachLabel,
   type DesktopRdpStatus,
   type DesktopSessionCloseRisk,
+  type DesktopSessionLogoutOutcome as CloseOutcome,
   type DesktopSessionConnectResult,
   type DesktopQueueResult,
   type AppConfirmation,
@@ -63,14 +62,13 @@ const promptActions: Record<DesktopSessionPrompt['kind'], readonly DesktopSessio
   dispatch: ['split', 'desktop', 'cancel'],
   takeover: ['takeover', 'cancel'],
   close: ['logoff', 'cancel'],
+  disable: ['logoff', 'cancel'],
   'close-running': ['detach', 'cancel'],
   'close-idle': ['logoff', 'detach', 'cancel'],
   'close-adopted': ['detach', 'logoff', 'cancel'],
   quit: ['exit-only', 'logoff', 'cancel'],
   'close-failed': ['acknowledge'],
 }
-
-type CloseOutcome = DesktopSessionCloseOutcome | 'cancelled' | 'idle'
 
 interface PendingPrompt {
   data: DesktopSessionPrompt
@@ -112,7 +110,6 @@ function supportsDesktopSession(): boolean {
 
 /** 设置页保存的连接参数；单独启动托管时自动打开的分身沿用它们，非法值回退到默认。 */
 export interface DesktopSessionConnectionPreferences {
-  minimizeToTray?: boolean
   resolution?: unknown
 }
 
@@ -163,7 +160,6 @@ export function registerDesktopSession(
     finish: (result: DesktopSessionConnectResult) => void
   } | null = null
   let trayHidden = false
-  let silentHidden = false
   let closeFlight: Promise<CloseOutcome> | null = null
   let quitConsent: Promise<DesktopSessionQuitConsent> | null = null
   let retiring: BrowserWindow | null = null
@@ -303,7 +299,16 @@ export function registerDesktopSession(
           prompt.ready = true
           // Early startup can finish loading HTML before the Vue shell is usable.
           // Limit delivery time only. Once read, the user can take as long as needed.
-          if (['confirmation', 'close-running', 'close-idle'].includes(content.kind))
+          if (
+            [
+              'confirmation',
+              'close-running',
+              'close-idle',
+              'close',
+              'disable',
+              'close-adopted',
+            ].includes(content.kind)
+          )
             prompt.deliveryTimer = setTimeout(fallback, 5000)
           contents.send('desktop-session:prompt')
         } catch {
@@ -378,21 +383,23 @@ export function registerDesktopSession(
     }
   }
 
+  function closeKind(
+    source: 'window' | 'app' | 'manual' | 'disable',
+    risk: DesktopSessionCloseRisk
+  ) {
+    if (source === 'disable') return 'disable'
+    if (source === 'app') return 'quit'
+    if (risk.activeTasks) return 'close-running'
+    if (source === 'window') return 'close-idle'
+    return risk.controlMode === 'manual' ? 'close-adopted' : 'close'
+  }
+
   async function askToClose(
     owner: BrowserWindow | null,
-    source: 'window' | 'app' | 'manual',
+    source: 'window' | 'app' | 'manual' | 'disable',
     risk: DesktopSessionCloseRisk
   ): Promise<DesktopSessionPromptAction> {
-    const kind =
-      source === 'app'
-        ? 'quit'
-        : risk.activeTasks
-          ? 'close-running'
-          : source === 'window'
-            ? 'close-idle'
-            : risk.controlMode === 'manual'
-              ? 'close-adopted'
-              : 'close'
+    const kind = closeKind(source, risk)
     // 会话令牌只留在主进程，不让渲染窗口替换已展示的注销目标。
     const {
       activeTasks,
@@ -420,6 +427,7 @@ export function registerDesktopSession(
     if (previewFinalized || (owner && owner.isDestroyed())) return 'cancel'
     if (action !== null) return action
     const text = labels()
+    const copy = desktopSessionCloseCopy(kind, risk)
     const adoptedPrompt = kind === 'close-adopted'
     const quitting = kind === 'quit'
     const detail = [
@@ -439,28 +447,14 @@ export function registerDesktopSession(
     const actionLabels = {
       detach: adoptedPrompt ? text.disconnectOnly : text[desktopSessionDetachLabel(risk)],
       'exit-only': text.quitOnlyContinue,
-      logoff: quitting
-        ? text.quitWithDesktopContinue
-        : kind === 'close-running'
-          ? text.stopTasksLogoff
-          : text.closeLogoff,
+      logoff: text[copy.confirm],
       cancel: text.cancel,
     }
     const cancelId = actions.indexOf('cancel')
     const { response } = await showNativePrompt(owner, {
       type: 'warning',
-      title: quitting ? text.quitWithDesktopTitle : text.closeTitle,
-      message: quitting
-        ? risk.localSessionsActive
-          ? text.quitWithLocalSessionsQuestion
-          : risk.controlMode !== 'mas'
-            ? text.quitAdoptedQuestion
-            : text.quitWithDesktopQuestion
-        : adoptedPrompt
-          ? text.closeAdoptedQuestion
-          : kind === 'close-running'
-            ? text.closeRunningQuestion
-            : text.closeQuestion,
+      title: text[copy.title],
+      message: text[copy.question],
       detail,
       buttons: actions.map(action => actionLabels[action as keyof typeof actionLabels]),
       defaultId: adoptedPrompt || kind === 'close-running' ? 0 : cancelId,
@@ -573,14 +567,14 @@ export function registerDesktopSession(
     )
   }
 
-  function confirmClose(source: 'window' | 'manual' = 'window'): Promise<CloseOutcome> {
+  function confirmClose(source: 'window' | 'manual' | 'disable' = 'window'): Promise<CloseOutcome> {
     if (previewFinalized) return Promise.resolve('closed')
     if (retiring) {
       retryRetiring?.()
       return Promise.resolve('unverified')
     }
     if (quitConsent) return Promise.resolve('cancelled')
-    if (closeFlight) return closeFlight
+    if (closeFlight) return source === 'window' ? closeFlight : Promise.resolve('blocked')
     const window = preview
     const waitOnHost = <T>(work: Promise<T>) =>
       window
@@ -589,7 +583,7 @@ export function registerDesktopSession(
             work,
             labels().previewClose,
             () => retireWindow(window),
-            source === 'manual' ? (getMainWindow() ?? window) : window
+            source === 'window' ? window : (getMainWindow() ?? window)
           )
         : work
     if (window) prompts.get(window)?.finish('cancel')
@@ -605,7 +599,10 @@ export function registerDesktopSession(
           releasePreviewOnly(window)
           return 'closed'
         }
-        const risk = supportsDesktopSession() ? await waitOnHost(service.closeRisk()) : null
+        const risk = supportsDesktopSession()
+          ? await waitOnHost(service.closeRisk(source === 'window' ? 'preview' : 'manual'))
+          : null
+        if (source === 'disable' && (risk?.activeTasks || risk?.pendingTasks)) return 'in-use'
         if (previewFinalized) return 'closed'
         if (risk?.active) {
           revealPromptOwner(owner)
@@ -618,11 +615,21 @@ export function registerDesktopSession(
             const { sessionToken } = risk
             if (typeof sessionToken !== 'string' || !sessionToken)
               throw new Error('session_changed')
-            await waitOnHost(service.close({ logoff: true, source, sessionToken }))
+            await waitOnHost(
+              service.close({
+                logoff: true,
+                source,
+                sessionToken,
+              })
+            )
+            if (source === 'disable') {
+              releasePreviewOnly(window)
+              return 'logged-off'
+            }
           } else {
             return 'cancelled'
           }
-        } else if (source === 'manual') {
+        } else if (source !== 'window') {
           return 'idle'
         } else if (window) {
           await waitOnHost(service.detach())
@@ -685,34 +692,17 @@ export function registerDesktopSession(
     })
   }
 
-  function hidePreviewToTray(window: BrowserWindow, { fromSilent = false } = {}) {
-    if (window.isDestroyed()) return
-    if (fromSilent) silentHidden = true
+  // 只有静默派发需要把预览留在后台，用户点击最小化时沿用系统任务栏。
+  function hideSilentPreview(window: BrowserWindow) {
     trayHidden = true
+    window.setSkipTaskbar(true)
     try {
-      if (tray.refresh(true)) {
-        window.setSkipTaskbar(true)
-        window.hide()
-        updateWindowState()
-        return
-      }
+      tray.refresh(true)
     } catch {
-      // 托盘暂不可用时：静默模式仍不留在任务栏，普通最小化沿用系统最小化。
+      // 托盘刷新失败不阻断静默隐藏。
     }
-    if (fromSilent) {
-      window.setSkipTaskbar(true)
-      window.hide()
-      updateWindowState()
-      return
-    }
-    window.setSkipTaskbar(false)
-    if (!window.isMinimized()) {
-      window.show()
-      window.minimize()
-    }
-    trayHidden = false
-    silentHidden = false
-    tray.refresh()
+    window.hide()
+    updateWindowState()
   }
 
   function openPreview(options?: { silent?: boolean }) {
@@ -727,13 +717,12 @@ export function registerDesktopSession(
     if (previewFinalized) return
     if (preview && !preview.isDestroyed()) {
       if (silent) {
-        hidePreviewToTray(preview, { fromSilent: true })
+        hideSilentPreview(preview)
         if (previewLoadFailed || !hasRenderer(preview)) loadPreview(preview)
         else if (pending.length) preview.webContents.send('desktop-session:pending')
         return
       }
       trayHidden = false
-      silentHidden = false
       preview.setSkipTaskbar(false)
       if (preview.isMinimized()) preview.restore()
       preview.show()
@@ -746,21 +735,12 @@ export function registerDesktopSession(
       return
     }
     viewport = null
-    trayHidden = silent
-    silentHidden = silent
     const window = createSessionPreviewWindow(`${labels().title} - AUTO-MAS`, icon, {
       preload: join(__dirname, '..', 'preload.js'),
       additionalArguments: getRendererEnvironmentArguments(),
     })
     preview = window
-    if (silent) {
-      window.setSkipTaskbar(true)
-      try {
-        tray.refresh(true)
-      } catch {
-        // 托盘刷新失败不阻断静默隐藏。
-      }
-    }
+    if (silent) hideSilentPreview(window)
     window.on('ready-to-show', () => {
       if (retiring === window || trayHidden) return
       const pendingQuit = quitConsent
@@ -800,7 +780,6 @@ export function registerDesktopSession(
       if (preview === window) {
         preview = null
         trayHidden = false
-        silentHidden = false
         tray.refresh()
         temporaryRequestOffered = false
         pending.length = 0
@@ -811,7 +790,7 @@ export function registerDesktopSession(
     window.on('responsive', () => setRendererResponsive(window, true))
     window.on('move', updateBounds)
     window.on('resize', updateBounds)
-    window.on('minimize', minimizePreview)
+    window.on('minimize', updateWindowState)
     window.on('restore', () => {
       updateBounds()
       updateWindowState()
@@ -835,14 +814,6 @@ export function registerDesktopSession(
       return
     }
     openPreview()
-  }
-
-  function minimizePreview() {
-    const window = preview
-    if (!window || window.isDestroyed()) return
-    updateWindowState()
-    if (trayHidden || getConnectionPreferences().minimizeToTray !== true) return
-    hidePreviewToTray(window)
   }
 
   ipcMain.handle('desktop-session:clear-credentials', event =>
@@ -883,12 +854,11 @@ export function registerDesktopSession(
     const { ownership, service, listener } = status
     return { ownership, service, listener }
   })
-  ipcMain.handle('desktop-session:logout', event =>
-    (!retiring && fromPreview(event)) ||
-    isApplicationWindowSender(event, getMainWindow(), { allowDevelopment: true })
-      ? confirmClose('manual')
-      : 'cancelled'
-  )
+  ipcMain.handle('desktop-session:logout', (event, intent: unknown) => {
+    if (!isApplicationWindowSender(event, getMainWindow(), { allowDevelopment: true }))
+      return 'cancelled'
+    return confirmClose(intent === 'disable' ? 'disable' : 'manual')
+  })
   function attachForTask(options?: { silent?: boolean }) {
     const silent = options?.silent === true
     if (retiring) {
@@ -1134,19 +1104,6 @@ export function registerDesktopSession(
     showPreview,
     attachForTask,
     getPreviewOwner,
-    refreshMinimizePreference() {
-      if (!preview || preview.isDestroyed()) return
-      if (trayHidden && !silentHidden && getConnectionPreferences().minimizeToTray !== true) {
-        preview.setSkipTaskbar(false)
-        preview.show()
-        preview.minimize()
-        trayHidden = false
-        tray.refresh()
-        updateWindowState()
-      } else if (preview.isMinimized()) {
-        minimizePreview()
-      }
-    },
     confirmInApp,
     confirmAppQuit,
     confirmLocalWindowExit,

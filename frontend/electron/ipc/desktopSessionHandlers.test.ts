@@ -24,11 +24,11 @@ const mocks = vi.hoisted(() => ({
   close: vi.fn(async () => {}),
   closeRisk: vi.fn(async () => ({
     adopted: false,
-    controlMode: 'mas' as DesktopSessionControlMode,
+    controlMode: 'mas' as DesktopSessionControlMode | null,
     sessionToken: null as string | null,
     unmanagedProcesses: [] as string[],
     active: false,
-    ...({} as { localSessionsActive?: boolean }),
+    ...({} as { localSessionsActive?: boolean; pendingTasks?: boolean }),
     activeTasks: false,
     unmanagedPrograms: false,
   })),
@@ -167,14 +167,12 @@ function invoke(window: TestWindow, channel: string, ...args: unknown[]) {
   return handler({ sender: window.webContents, senderFrame: window.webContents.mainFrame }, ...args)
 }
 
-function openPreview(preferences = { minimizeToTray: false }, refresh = vi.fn(() => false)) {
+function openPreview() {
   const main = new TestWindow()
   const bridge = registerDesktopSession(
     () => main as unknown as BrowserWindow,
     '',
-    () => 'en-US',
-    () => preferences,
-    { refresh }
+    () => 'en-US'
   )
   invoke(main, 'open', { queueIds: [], resolution: 'primary' })
   return { bridge, main, window: preview! }
@@ -308,27 +306,15 @@ it.runIf(process.platform === 'win32' && process.arch === 'x64')(
 )
 
 it.runIf(process.platform === 'win32' && process.arch === 'x64')(
-  '托盘偏好实时生效，入口创建失败时保留任务栏，创建成功后可恢复预览',
+  '预览最小化保留任务栏，恢复后继续显示画面',
   () => {
-    const preferences = { minimizeToTray: false }
-    const refresh = vi.fn(() => false)
-    const { bridge, main, window } = openPreview(preferences, refresh)
+    const { bridge, main, window } = openPreview()
     window.minimize()
     expect(mocks.changeWindow).toHaveBeenLastCalledWith('minimized')
     expect(window.hide).not.toHaveBeenCalled()
-    preferences.minimizeToTray = true
-    bridge.refreshMinimizePreference()
     expect(bridge.hiddenToTray).toBe(false)
     expect(window.skipTaskbar).toBe(false)
-    refresh.mockReturnValue(true)
-    bridge.refreshMinimizePreference()
-    expect(bridge.hiddenToTray).toBe(true)
-    expect(window.skipTaskbar).toBe(true)
-    expect(window.isVisible()).toBe(false)
-    expect(bridge.canShowPreview).toBe(true)
-    bridge.showPreview()
-    expect(window.skipTaskbar).toBe(false)
-    expect(window.isVisible()).toBe(true)
+    window.restore()
     expect(mocks.changeWindow).toHaveBeenLastCalledWith('visible')
     window.minimize()
     invoke(main, 'open', { queueIds: [], resolution: 'primary' })
@@ -1051,7 +1037,7 @@ it('静默模式启动桌面分身任务时最小化主窗口并隐藏至托盘�
     () => main as unknown as BrowserWindow,
     '',
     () => 'zh-CN',
-    () => ({ minimizeToTray: false, resolution: '1080p' }),
+    () => ({ resolution: '1080p' }),
     { refresh }
   )
   bridge.attachForTask({ silent: true })
@@ -1195,5 +1181,74 @@ it.each([false, true])(
       actualService = undefined
       vi.unstubAllGlobals()
     }
+  }
+)
+
+it
+  .runIf(process.platform === 'win32' && process.arch === 'x64')
+  .each(['cancel', 'logoff'] as const)(
+  '设置页禁用未接管分身必须确认且不暴露令牌 %s',
+  async action => {
+    const main = new TestWindow()
+    registerDesktopSession(
+      () => main as unknown as BrowserWindow,
+      '',
+      () => 'en-US'
+    )
+    mocks.closeRisk.mockResolvedValueOnce({
+      adopted: false,
+      controlMode: null,
+      sessionToken: 'private-token',
+      active: true,
+      activeTasks: false,
+      unmanagedPrograms: true,
+      unmanagedProcesses: ['editor.exe'],
+    })
+    const closing = invoke(main, 'logout', 'disable')
+    await vi.waitFor(() =>
+      expect(invoke(main, 'prompt:get')).toMatchObject({
+        kind: 'disable',
+        risk: { unmanagedProcesses: ['editor.exe'] },
+      })
+    )
+    const prompt = invoke(main, 'prompt:get')
+    expect(mocks.closeRisk).toHaveBeenCalledWith('manual')
+    expect(prompt.risk).not.toHaveProperty('sessionToken')
+    expect(mocks.close).not.toHaveBeenCalled()
+    invoke(main, 'prompt:respond', prompt.id, action)
+    await expect(closing).resolves.toBe(action === 'logoff' ? 'logged-off' : 'cancelled')
+    if (action === 'logoff')
+      expect(mocks.close).toHaveBeenCalledWith({
+        logoff: true,
+        source: 'disable',
+        sessionToken: 'private-token',
+      })
+    else expect(mocks.close).not.toHaveBeenCalled()
+  }
+)
+
+it.runIf(process.platform === 'win32' && process.arch === 'x64').each([true, false])(
+  '有运行或待执行任务时不允许一键禁用，运行中=%s',
+  async activeTasks => {
+    const main = new TestWindow()
+    registerDesktopSession(
+      () => main as unknown as BrowserWindow,
+      '',
+      () => 'en-US'
+    )
+    mocks.closeRisk.mockResolvedValueOnce({
+      active: true,
+      activeTasks,
+      pendingTasks: !activeTasks,
+      controlMode: 'mas',
+      adopted: false,
+      unmanagedPrograms: false,
+      unmanagedProcesses: [],
+      sessionToken: 'managed',
+    })
+    await expect(invoke(main, 'logout', 'disable')).resolves.toBe('in-use')
+    expect(invoke(main, 'prompt:get')).toBeNull()
+    expect(mocks.close).not.toHaveBeenCalled()
+    expect(mocks.detach).not.toHaveBeenCalled()
   }
 )

@@ -336,7 +336,6 @@ const isAutoStart = process.argv.includes('--auto-start') || isScheduledWakeup
 // 配置接口
 interface AppConfig extends DesktopMascotHostPreferences {
   confirmBeforeClose: boolean
-  desktopSessionMinimizeToTray?: boolean
   desktopSessionResolution?: unknown
   upgradeBackup?: { enabled?: boolean; directory?: string | null }
   lastCloseAction: 'quit' | 'tray'
@@ -365,7 +364,6 @@ interface AppConfig extends DesktopMascotHostPreferences {
 // 默认配置
 const defaultConfig: AppConfig = {
   confirmBeforeClose: true,
-  desktopSessionMinimizeToTray: false,
   lastCloseAction: 'quit',
   UI: {
     IfShowTray: false,
@@ -2196,7 +2194,6 @@ ipcMain.handle('save-config', (event, patch, defaults) => {
     desktopMascot.configChanged(patch)
 
     if (patch && typeof patch === 'object') {
-      if ('desktopSessionMinimizeToTray' in patch) desktopSession?.refreshMinimizePreference()
       const themeChanged = [
         'themeMode',
         'themeColor',
@@ -2470,13 +2467,7 @@ app.whenReady().then(async () => {
     () => mainWindow,
     mainWindowIcon,
     () => loadConfig().language,
-    () => {
-      const config = loadConfig()
-      return {
-        minimizeToTray: config.desktopSessionMinimizeToTray,
-        resolution: config.desktopSessionResolution,
-      }
-    },
+    () => ({ resolution: loadConfig().desktopSessionResolution }),
     {
       refresh(ensureVisible = false) {
         try {

@@ -124,6 +124,52 @@ export interface DesktopSessionCloseRisk {
   controlMode: DesktopSessionControlMode | null
 }
 
+export type DesktopSessionLogoutOutcome =
+  | 'closed'
+  | 'blocked'
+  | 'unverified'
+  | 'cancelled'
+  | 'idle'
+  | 'logged-off'
+  | 'in-use'
+
+export type DesktopSessionCloseKind =
+  | 'close'
+  | 'disable'
+  | 'close-running'
+  | 'close-idle'
+  | 'close-adopted'
+  | 'quit'
+
+// 原生回退和 Vue 弹窗必须说明相同的操作与风险。
+export function desktopSessionCloseCopy(
+  kind: DesktopSessionCloseKind,
+  risk: DesktopSessionCloseRisk
+) {
+  if (kind === 'disable') {
+    return {
+      title: 'disableConfirm',
+      question: 'disableQuestion',
+      confirm: 'disableConfirm',
+    } as const
+  }
+  if (kind === 'quit') {
+    const question = risk.localSessionsActive
+      ? 'quitWithLocalSessionsQuestion'
+      : risk.controlMode === 'mas'
+        ? 'quitWithDesktopQuestion'
+        : 'quitAdoptedQuestion'
+    return { title: 'quitWithDesktopTitle', question, confirm: 'quitWithDesktopContinue' } as const
+  }
+  const question = {
+    close: 'closeQuestion',
+    'close-idle': 'closeQuestion',
+    'close-adopted': 'closeAdoptedQuestion',
+    'close-running': 'closeRunningQuestion',
+  } as const
+  return { title: 'closeTitle', question: question[kind], confirm: 'closeLogoff' } as const
+}
+
 export function desktopSessionDetachLabel(risk: DesktopSessionCloseRisk) {
   if (risk.controlMode !== 'mas') return 'closePreviewKeep'
   return risk.activeTasks ? 'closePreviewRunning' : 'closePreviewAutoLogoff'
@@ -142,7 +188,7 @@ export type DesktopSessionPromptContent =
   | ({ kind: 'confirmation' } & AppConfirmation)
   | { kind: 'dispatch'; main: DesktopSessionPromptTarget[]; desktop: DesktopSessionPromptTarget[] }
   | {
-      kind: 'close' | 'close-running' | 'close-idle' | 'close-adopted' | 'quit'
+      kind: DesktopSessionCloseKind
       risk: DesktopSessionCloseRisk
     }
   | { kind: 'takeover' | 'close-failed' }

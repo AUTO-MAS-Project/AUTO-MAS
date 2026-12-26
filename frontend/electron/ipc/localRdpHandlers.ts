@@ -35,6 +35,7 @@ import type {
   LocalRdpPreviewState,
 } from '../services/localRdpPreviewProtocol'
 import type {
+  ChildSessionState,
   LocalRdpChannel,
   LocalRdpComponentResult,
   LocalRdpResolution,
@@ -650,9 +651,14 @@ export function registerLocalRdp(
     const input = payload && typeof payload === 'object' ? payload : {}
     if (action === 'childState') {
       if (getBackendOwnership() !== 'owned') throw new Error('host_unavailable')
-      const result = await host<{ enabled?: boolean }>('local-mode/child')
-      if (typeof result.enabled !== 'boolean') throw new Error('session_mode_unknown')
-      return { enabled: result.enabled }
+      const { enabled, session } = await host<Partial<ChildSessionState>>('local-mode/child')
+      if (
+        typeof enabled !== 'boolean' ||
+        !session ||
+        !['none', 'unmanaged', 'connected', 'busy'].includes(session)
+      )
+        throw new Error('session_mode_unknown')
+      return { enabled, session }
     }
     if (action === 'disableChildForSwitch' || action === 'enableChild') {
       if (!('expectedMode' in input) || input.expectedMode !== 'desktop-session') {

@@ -17,7 +17,6 @@ import {
   type DesktopSessionStartResult,
 } from './desktopSessionProtocol'
 
-export type DesktopSessionCloseOutcome = 'closed' | 'blocked' | 'unverified'
 type StartPrompts = {
   confirmTaskDispatch: (targets: {
     desktop: DesktopQueueResult[]
@@ -518,14 +517,14 @@ export class DesktopSessionService {
   async waitForStart() {
     await this.starting
   }
-  async closeRisk(scope: 'preview' | 'app' = 'preview') {
+  async closeRisk(scope: 'preview' | 'manual' | 'app' = 'preview') {
     return command<
       DesktopSessionCloseRisk & {
         active: boolean
         sessionToken?: string | null
         localSessionsActive?: boolean
       }
-    >(scope === 'app' ? 'risk?scope=app' : 'risk')
+    >(scope === 'preview' ? 'risk' : `risk?scope=${scope}`)
   }
   private view(body: { action: string; attachmentId?: string; [key: string]: unknown }) {
     const revision = this.previewRevision
@@ -591,8 +590,8 @@ export class DesktopSessionService {
   async close(
     options?:
       | { logoff?: boolean; source?: never; sessionToken?: never }
-      | { logoff: true; source: 'window' | 'manual'; sessionToken: string }
-  ): Promise<DesktopSessionCloseOutcome> {
+      | { logoff: true; source: 'window' | 'manual' | 'disable'; sessionToken: string }
+  ): Promise<'closed'> {
     const revision = this.previewRevision
     const query = new URLSearchParams({ logoff: String(Boolean(options?.logoff)) })
     if (options?.source) {

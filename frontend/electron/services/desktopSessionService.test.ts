@@ -747,3 +747,17 @@ it('a retiring HWND cannot attach B during the exact detach of A, even after a s
     service.finalizeForApplicationExit()
   }
 })
+
+it('设置页手动请求注销风险才查询未接管的分身', async () => {
+  const paths: string[] = []
+  vi.stubGlobal('fetch', async (url: string) => {
+    const target = new URL(url)
+    paths.push(target.pathname.split('/').pop() + target.search)
+    return Response.json({ active: false })
+  })
+  const service = new DesktopSessionService(vi.fn(), vi.fn())
+  await service.closeRisk()
+  await service.closeRisk('manual')
+  await service.closeRisk('app')
+  expect(paths).toEqual(['risk', 'risk?scope=manual', 'risk?scope=app'])
+})

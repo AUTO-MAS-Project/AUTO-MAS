@@ -3,12 +3,15 @@
 import asyncio
 from contextlib import asynccontextmanager
 from threading import Event
+from types import SimpleNamespace
+from unittest.mock import Mock
 from uuid import uuid4
 
 import pytest
 
 from app.api import desktop_session as api
 from app.core.change_drain import TaskAdmissionClosed
+from app.execution_session.child_session import session_identity, unmanaged
 from app.execution_session.local_user_session.settings import LocalSessionConfig
 from app.execution_session.manager import ExecutionSessionManager
 
@@ -153,3 +156,98 @@ async def test_app_transition_declines_diagnostic_mutation(admission, monkeypatc
         "code": "session_app_transition"
     }
     assert not admission.local_mode_busy()
+
+
+@pytest.fixture
+def simulated_child(admission, monkeypatch):
+    monkeypatch.setattr(api, "_manual_confirmation", None)
+    monkeypatch.setattr(api, "sys", SimpleNamespace(platform="win32"))
+    monkeypatch.setattr(api, "_read_child_state", lambda: (True, 7))
+    monkeypatch.setattr(session_identity, "_context", lambda: (1, 7, "owner"))
+    login = session_identity._Login(7, "owner", 42, 4)
+    monkeypatch.setattr(session_identity, "_read_login", lambda _: login)
+    monkeypatch.setattr(session_identity, "_read_session_info", lambda _: None)
+    logoff = Mock()
+    monkeypatch.setattr(session_identity, "_logoff", logoff)
+    monkeypatch.setattr(unmanaged, "_programs", lambda _: ("editor.exe",))
+    return logoff
+
+
+@pytest.mark.asyncio
+async def test_child_switch_and_session_are_independent(
+    admission, simulated_child, monkeypatch
+):
+    assert await api.child_session_state() == {"enabled": True, "session": "unmanaged"}
+    with admission.rdp_environment_operation():
+        assert (await api.child_session_state())["session"] == "busy"
+    monkeypatch.setattr(api.provider, "session", SimpleNamespace(session_id=7))
+    monkeypatch.setattr(api.provider, "is_active", lambda: True)
+    monkeypatch.setattr(admission, "close_token", lambda _: "managed")
+    assert (await api.child_session_state())["session"] == "connected"
+    monkeypatch.setattr(api.provider, "session", None)
+    monkeypatch.setattr(admission, "close_token", lambda _: None)
+    for enabled in (True, False):
+        monkeypatch.setattr(
+            api, "_read_child_state", lambda enabled=enabled: (enabled, None)
+        )
+        assert await api.child_session_state() == {
+            "enabled": enabled,
+            "session": "none",
+        }
+    simulated_child.assert_not_called()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("source", ["manual", "disable"])
+async def test_only_manual_confirmation_can_close_disconnected_child(
+    simulated_child, monkeypatch, source
+):
+    async def empty():
+        return ()
+
+    monkeypatch.setattr(api.provider, "unmanaged", empty)
+    assert not (await api.risk())["active"]
+    assert not (await api.risk("app"))["active"]
+    risk = await api.risk("manual")
+    assert risk["active"] and risk["unmanagedProcesses"] == ("editor.exe",)
+    token = risk["sessionToken"]
+    assert not (await api.shutdown(True, "window", token)).closed
+    assert not (await api.shutdown(True, "manual", "invalid")).closed
+    simulated_child.assert_not_called()
+    assert (await api.shutdown(True, source, token)).closed
+    assert not (await api.shutdown(True, source, token)).closed
+    simulated_child.assert_called_once_with(7)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "changed", ["login", "owner", "parent", "program", "busy", "expired"]
+)
+async def test_unmanaged_confirmation_rechecks_before_logoff(
+    changed, admission, simulated_child, monkeypatch
+):
+    token = (await api.risk("manual"))["sessionToken"]
+    if changed == "login":
+        login = session_identity._Login(7, "owner", 43, 4)
+        monkeypatch.setattr(session_identity, "_read_login", lambda _: login)
+    if changed == "owner":
+        monkeypatch.setattr(session_identity, "_context", lambda: (1, 7, "other"))
+    if changed == "parent":
+        monkeypatch.setattr(session_identity, "_context", lambda: (7, 7, "owner"))
+    if changed == "program":
+        monkeypatch.setattr(unmanaged, "_programs", lambda _: ("new.exe",))
+    if changed == "busy":
+        monkeypatch.setattr(admission, "local_mode_busy", lambda: True)
+    if changed == "expired":
+        monkeypatch.setattr(
+            unmanaged, "time", SimpleNamespace(monotonic=lambda: float("inf"))
+        )
+    assert not (await api.shutdown(True, "manual", token)).closed
+    simulated_child.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_disable_rejects_work_admitted_after_prompt(admission, monkeypatch):
+    monkeypatch.setattr(admission, "has_work", lambda _: True)
+    result = await api.shutdown(True, "disable", "managed-confirmation")
+    assert not result.closed and result.reason == "session_in_use"
