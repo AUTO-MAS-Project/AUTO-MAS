@@ -2624,6 +2624,11 @@ def required_desktop_plugins(root: Path) -> dict[str, str]:
     return required
 
 
+_MAAEND_GAME_NAME = "明日方舟：终末地"
+# 自动生成的旧名称：脚本默认名与进程名。用户自己起的名称不替换。
+_MAAEND_DEFAULT_NAMES = {None, "", "新 MaaEnd 脚本", "新 MaaEnd 托管", "Endfield"}
+
+
 def _game_references(scripts):
     references: Counter[str] = Counter()
     for _, _, script in _entries(scripts):
@@ -2661,8 +2666,10 @@ def _convert_desktop_targets(
             old.get("name")
             or script.get("info", {}).get("name")
             or script.get("Info", {}).get("Name")
-            or "未命名游戏"
         )
+        if maaend and path and title in _MAAEND_DEFAULT_NAMES:
+            title = _MAAEND_GAME_NAME
+        title = title or "未命名游戏"
         exclusive = old_type == "WinProcessGame" and references[previous] == 1
         script["game"] = _desktop_game(
             games, sid, title, path, replace_uid=previous if exclusive else None
@@ -2722,10 +2729,13 @@ def migrate_desktop_targets(
                     else None
                 )
             )
+            title = old.get("name")
+            if path and title in _MAAEND_DEFAULT_NAMES:
+                title = _MAAEND_GAME_NAME
             target = _desktop_game(
                 games,
                 uid,
-                old.get("name") or "未命名游戏",
+                title or "未命名游戏",
                 path,
                 replace_uid=previous if references[previous] == 1 else None,
             )

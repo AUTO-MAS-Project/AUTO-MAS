@@ -361,13 +361,17 @@ async def test_log_flow_worker_resolves_dependencies_from_active_layout(
 
     from app.core.config import Config
     from app.models.config import PluginRecord, PluginRegistryCollection
-    from app.task.log_flow.run import _resolve_plugin_package
     from app.utils.common.log_flow.contracts import (
         FunctionRef,
         LineRule,
         PipelineSpec,
     )
     from app.utils.common.log_flow.declaration import SimpleFlowDeclaration
+    from app.utils.common.log_flow.runtime_env import (
+        host_catalog,
+        referenced_packages,
+        resolve_import_plan,
+    )
     from app.utils.common.log_flow.session import LogFlowSession
 
     app_root = tmp_path / "app"
@@ -445,18 +449,23 @@ async def test_log_flow_worker_resolves_dependencies_from_active_layout(
         ),
         functions=(fn,),
     )
-    resolved = _resolve_plugin_package(declaration, None, None, prepare_report=True)
+    config = PipelineSpec(
+        accept_push=True, rules=declaration.rules, functions=declaration.functions
+    )
+    resolved = resolve_import_plan(referenced_packages(config), host_catalog())
     assert resolved is not None
     expected_root = (managed_site if marked else legacy_site).resolve()
     assert resolved.dependency_root == str(expected_root)
+    previous = legacy_site.with_suffix(".previous")
+    legacy_site.rename(previous)
+    try:
+        assert host_catalog().dependency_root == str(expected_root)
+        assert previous.exists() and not legacy_site.exists()
+    finally:
+        previous.rename(legacy_site)
 
     session = await LogFlowSession.open(
-        PipelineSpec(
-            accept_push=True,
-            rules=declaration.rules,
-            functions=declaration.functions,
-            plugin_package=resolved,
-        )
+        config.model_copy(update={"import_plan": resolved})
     )
     try:
         assert session.push_reporter().text("node") is SubmitResult.ACCEPTED

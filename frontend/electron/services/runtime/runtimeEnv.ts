@@ -160,13 +160,8 @@ function readProxyAddress(config: BackendConfigShape): string | null {
  * 没有人设过——国内用户配了代理也照样裸连 github.com，受管工作区首次克隆在 cnb 之后
  * 落到 github 兜底时必挂。
  *
- * **已知副作用**：Runtime 会把自己的环境原样交给 `uv run` 再交给后端
- * （`internal/uv/runner.go` 的 `buildEnvironment` 整份复制 `os.Environ()`，只过滤
- * `UV_*` 与几个 `AUTO_MAS_*`），所以这三个变量会一路漏到 uv 的依赖下载、后端的
- * httpx/requests，以及后端再拉起的脚本子进程。后端此前只在更新检查里显式用代理
- * （大多数客户端显式传 `Config.proxy`，受影响的是没显式传的那些），之后会跟着走。
- * 对「特意配了代理」的用户这多半正是所求，但这是一次行为扩大，`NO_PROXY` 因此是必需项。
- * 彻底的做法是 Runtime 侧加 `--proxy` 只作用于自己的出站，那需要 Runtime 单独发版。
+ * Runtime 仍将更新代理交给 uv。记下 Electron 原本的代理环境供后端恢复；
+ * 不让本应用的更新代理进入它启动的游戏和外部启动器。
  */
 export function buildRuntimeEnv(dataRoot: string): NodeJS.ProcessEnv {
   const config = readBackendConfig(dataRoot)
@@ -176,6 +171,15 @@ export function buildRuntimeEnv(dataRoot: string): NodeJS.ProcessEnv {
   }
   const proxy = readProxyAddress(config)
   if (proxy) {
+    const keys = [RUNTIME_HTTP_PROXY_ENV, RUNTIME_HTTPS_PROXY_ENV, RUNTIME_NO_PROXY_ENV]
+    const baseline: NodeJS.ProcessEnv = {}
+    for (const [key, value] of Object.entries(process.env)) {
+      if (!keys.includes(key.toUpperCase())) continue
+      baseline[key] = value
+      // Windows 的环境变量不区分大小写；Linux 客户端也可能优先读取小写。
+      env[key] = undefined
+    }
+    env.AUTO_MAS_UPDATE_PROXY_BASELINE = JSON.stringify(baseline)
     env[RUNTIME_HTTP_PROXY_ENV] = proxy
     env[RUNTIME_HTTPS_PROXY_ENV] = proxy
     env[RUNTIME_NO_PROXY_ENV] = LOCAL_NO_PROXY

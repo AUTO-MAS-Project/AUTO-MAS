@@ -71,7 +71,7 @@ async def market(isolated_app_paths, monkeypatch):
     for package, identity in (
         ("auto-mas-demo-adapter", "demo_adapter"),
         ("auto-mas-token-adapter", "token_adapter"),
-        ("signflow-token", "signflow_token"),
+        ("auto-mas-signflow-token", "signflow_token"),
     ):
         col.add(
             PluginMeta, payload={"info": _meta(package, identity).info.model_dump()}
@@ -207,7 +207,7 @@ async def _restricted_record(isolated_app_paths, monkeypatch, *, state: str):
         payload={
             "info": {
                 "plugin_name": "signflow_token",
-                "package_name": "signflow-token",
+                "package_name": "auto-mas-signflow-token",
                 "source": "installed",
                 "state": state,
             }

@@ -49,6 +49,7 @@ async def test_same_version_additions_survive_conditional_refresh(catalog, monke
     entry.update(
         icon_png=CATALOG_ICON,
         publisher_organization="auto-mas",
+        license="GNU AFFERO GENERAL PUBLIC LICENSE\nVersion 3",
         install={"label": "Install"},
         changelog=[{**note, "highlights": ["Preview"]}],
     )
@@ -73,6 +74,7 @@ async def test_same_version_additions_survive_conditional_refresh(catalog, monke
     assert info.icon_png == CATALOG_ICON
     assert info.publisher_organization is None
     assert info.install is None
+    assert info.license == ""
     assert [value.model_dump() for value in info.changelog] == [note]
 
 

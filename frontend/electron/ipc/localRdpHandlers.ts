@@ -9,7 +9,12 @@ import { randomUUID } from 'node:crypto'
 import { getLocalApiEndpoint } from './initializationHandlers'
 import { isApplicationWindowSender } from './analyticsHandlers'
 import { createSessionPreviewWindow } from '../services/sessionPreviewWindow'
-import { guardSessionPreviewClose } from '../services/sessionPreviewClose'
+import {
+  guardSessionPreviewClose,
+  previewHostRequest,
+  retirePreviewWindow,
+  PreviewReleased,
+} from '../services/sessionPreviewClose'
 import { desktopSessionControlToken } from '../services/desktopSessionControl'
 import { startTemporaryChannelTask } from '../services/temporarySessionTasks'
 import { getBackendOwnership, getDevelopmentServerUrl } from '../services/instanceConfig'
@@ -38,6 +43,9 @@ type Preview = {
   prompt?: PreviewPrompt & { resolve: (choice: PreviewAnswer) => void }
   finishPicker?: () => void
   connected: boolean
+  retiring?: boolean
+  retryRetiring?: () => void
+  submitted?: boolean
   released: boolean
   detaching?: Promise<void>
 }
@@ -75,10 +83,12 @@ export function registerLocalRdp(
 ): {
   readonly pendingSystemOperations: boolean
   waitForSystemOperations: () => Promise<void>
+  backendExited: () => void
   finalizePreviewForQuit: () => void
 } {
   const supported = process.platform === 'win32' && process.arch === 'x64'
   const previews = new Map<string, Preview>()
+  let observedState: LocalRdpState | undefined
   const pendingSystem = new Set<Promise<void>>()
   let statusTimer: NodeJS.Timeout | undefined
   let appQuitting = false
@@ -135,6 +145,32 @@ export function registerLocalRdp(
     for (const [id, preview] of previews) releaseWindow(id, preview)
   }
 
+  function backendExited(): void {
+    for (const [id, preview] of previews) releaseWindow(id, preview)
+  }
+
+  function retireWindow(id: string, p: Preview) {
+    if (p.retiring || p.released || previews.get(id) !== p) return
+    p.retiring = true
+    p.shown = false
+    cancelPrompt(p)
+    p.retryRetiring = retirePreviewWindow(
+      p.window,
+      () => detach(id, p),
+      () => releaseWindow(id, p)
+    )
+  }
+
+  function waitOnHost<T>(id: string, preview: Preview, work: Promise<T>, owner = preview.window) {
+    return previewHostRequest(
+      preview.window,
+      work,
+      desktopMessages[previewLocale(preferences().language)].previewClose,
+      () => retireWindow(id, preview),
+      owner
+    )
+  }
+
   function releaseWindow(id: string, preview: Preview): void {
     preview.released = true
     preview.abort.abort()
@@ -143,6 +179,7 @@ export function registerLocalRdp(
   }
 
   function withPreviewState(snapshot: LocalRdpState): LocalRdpState {
+    observedState = snapshot
     return {
       ...snapshot,
       channels: snapshot.channels.map(channel => {
@@ -150,9 +187,19 @@ export function registerLocalRdp(
         if (preview) preview.mode = channel.phase === 'connected' ? channel.controlMode : undefined
         let previewState: LocalRdpChannel['previewState'] = 'none'
         if (preview && !preview.released && !preview.window.isDestroyed()) {
-          previewState = preview.detaching ? 'closing' : preview.connected ? 'attached' : 'opening'
+          previewState = preview.retiring
+            ? 'unconfirmed'
+            : preview.detaching
+              ? 'closing'
+              : preview.connected
+                ? 'attached'
+                : 'opening'
         }
-        return { ...channel, previewState }
+        return {
+          ...channel,
+          previewState,
+          ...(previewState === 'unconfirmed' ? { retryRequestId: preview!.requestId } : {}),
+        }
       }),
     }
   }
@@ -160,16 +207,26 @@ export function registerLocalRdp(
   async function state(): Promise<LocalRdpState> {
     if (!supported) return { supported: false, mode: 'desktop-session', busy: false, channels: [] }
     const opened = [...previews].filter(
-      ([, preview]) => preview.connected && !preview.window.isDestroyed()
+      ([, preview]) =>
+        preview.connected &&
+        !preview.retiring &&
+        !preview.detaching &&
+        !preview.window.isDestroyed()
     )
     const snapshot = await host<LocalRdpState>('local-preview/state')
     for (const [id, preview] of opened) {
       if (
         previews.get(id) === preview &&
+        !preview.retiring &&
+        !preview.detaching &&
         !preview.window.isDestroyed() &&
         !snapshot.channels.some(channel => channel.id === id && channel.phase !== 'idle')
       ) {
-        releaseWindow(id, preview)
+        // A polling snapshot is not an acknowledgement for an HWND. A stale
+        // idle snapshot must never destroy a newly attached task transport.
+        void detach(id, preview)
+          .then(() => releaseWindow(id, preview))
+          .catch(() => undefined)
       }
     }
     return withPreviewState(snapshot)
@@ -177,13 +234,21 @@ export function registerLocalRdp(
 
   function detach(id: string, preview: Preview): Promise<void> {
     if (preview.detaching) return preview.detaching
-    preview.abort.abort()
-    const operation = host('local-preview/detach', { id, requestId: preview.requestId }).then(
-      () => {
-        preview.released = true
-        if (previews.get(id) === preview) previews.delete(id)
+    const operation = (async () => {
+      if (!preview.submitted) {
+        preview.abort.abort()
+        return
       }
-    )
+      // /detach cancels an opening attach, then waits for the exact request
+      // and its native detach ACK. Do not destroy/abort its carrier locally.
+      const result = await host<LocalRdpState & { detachedRequestId?: string }>(
+        'local-preview/detach',
+        { id, requestId: preview.requestId }
+      )
+      if (result.detachedRequestId !== preview.requestId)
+        throw new Error('local_preview_view_unconfirmed')
+      observedState = result
+    })()
     preview.detaching = operation
     void operation.catch(() => {
       if (preview.detaching === operation) preview.detaching = undefined
@@ -208,12 +273,16 @@ export function registerLocalRdp(
     )
   }
 
-  function askPreview(p: Preview, kind: PreviewPrompt['kind']): Promise<PreviewAnswer> {
+  function askPreview(
+    p: Preview,
+    kind: PreviewPrompt['kind'],
+    risk?: Pick<PreviewPrompt, 'activeTasks' | 'pendingTasks' | 'activeTaskNames'>
+  ): Promise<PreviewAnswer> {
     if (p.prompt || !p.rendererReady || p.window.isDestroyed()) return Promise.resolve('cancel')
     const id = randomUUID()
     return new Promise(resolve => {
-      p.prompt = { id, kind, resolve }
-      p.window.webContents.send('local-rdp:prompt', { id, kind })
+      p.prompt = { id, kind, ...risk, resolve }
+      p.window.webContents.send('local-rdp:prompt', { id, kind, ...risk })
     })
   }
 
@@ -234,15 +303,20 @@ export function registerLocalRdp(
   async function connect(id: string, resolution: LocalRdpResolution): Promise<LocalRdpState> {
     const existing = previews.get(id)
     if (existing) {
+      if (existing.retiring || existing.detaching) {
+        existing.retryRetiring?.()
+        throw new Error('session_preview_closing')
+      }
       if (!existing.window.isDestroyed()) {
         const snapshot = await host<LocalRdpState>('local-preview/state')
         const active = snapshot.channels.some(
           channel => channel.id === id && channel.phase !== 'idle'
         )
-        if (active) {
+        if (active || !existing.connected) {
           if (existing.connected) reveal(existing)
           return withPreviewState(snapshot)
         }
+        await waitOnHost(id, existing, detach(id, existing))
         releaseWindow(id, existing)
       } else {
         previews.delete(id)
@@ -273,31 +347,67 @@ export function registerLocalRdp(
     window.webContents.on('render-process-gone', () => cancelPrompt(preview))
     window.webContents.on('did-start-loading', () => cancelPrompt(preview))
     window.once('closed', () => cancelPrompt(preview))
+    window.on('unresponsive', () => cancelPrompt(preview))
     guardSessionPreviewClose(
       window,
       () => preview.released || appQuitting,
       async () => {
-        if (quitPending()) return
+        if (quitPending() || preview.retiring) return
         if (!preview.connected) {
-          await detach(id, preview)
+          await waitOnHost(id, preview, detach(id, preview))
             .then(() => releaseWindow(id, preview))
             .catch(() => undefined)
           return
         }
-        if (preview.prompt || preview.toolbarBusy) return
+        if (preview.prompt || preview.toolbarBusy) {
+          // A modal/toolbar operation must not permanently consume × when its host dies.
+          await waitOnHost(id, preview, host<LocalRdpState>('local-preview/state')).catch(
+            () => undefined
+          )
+          return
+        }
         const restore = surface.park()
         try {
-          // Only use a native prompt if the sandboxed preview has not initialized or crashed.
+          const snapshot = await waitOnHost(id, preview, host<LocalRdpState>('local-preview/state'))
+          const row = snapshot.channels.find(channel => channel.id === id)
+          if (previews.get(id) !== preview) return
+          if (!row || row.phase === 'idle') {
+            await waitOnHost(id, preview, detach(id, preview))
+            releaseWindow(id, preview)
+            return
+          }
+          const risk = {
+            activeTasks: row.activeTasks,
+            pendingTasks: row.pendingTasks,
+            activeTaskNames: row.activeTaskNames,
+          }
+          const key = previewLocale(preferences().language)
+          const labels = messages[key]
+          const hints = desktopMessages[key].previewClose
+          const options = risk.activeTasks
+            ? (['cancel', 'detach'] as const)
+            : (['cancel', 'detach', 'logoff'] as const)
           const choice = preview.rendererReady
-            ? await askPreview(preview, 'close')
-            : (['cancel', 'detach', 'logoff'] as const)[
+            ? await askPreview(preview, 'close', risk)
+            : options[
                 (
                   await dialog.showMessageBox(window, {
                     type: 'question',
-                    title: '本地多用户预览',
-                    message:
-                      '手动接管时仅断开预览会保留会话；MAS 接管仍按任务与空闲规则收尾。注销会结束该会话中的程序。',
-                    buttons: ['取消', '仅断开预览', '注销会话'],
+                    title: labels.previewDialog.title,
+                    message: risk.activeTasks ? hints.active : labels.logoffWarning,
+                    detail: [
+                      risk.activeTaskNames?.join(', '),
+                      risk.pendingTasks ? hints.pending : '',
+                    ]
+                      .filter(Boolean)
+                      .join('\n'),
+                    buttons: options.map(action =>
+                      action === 'cancel'
+                        ? labels.cancel
+                        : action === 'detach'
+                          ? labels.disconnect
+                          : labels.logoffChannel
+                    ),
                     cancelId: 0,
                     defaultId: 0,
                     signal: nativePromptAbort.signal,
@@ -305,19 +415,24 @@ export function registerLocalRdp(
                 ).response
               ]
           if (appQuitting || quitPending() || previews.get(id) !== preview) return
-          if (choice === 'detach') await detach(id, preview)
+          if (choice === 'detach') await waitOnHost(id, preview, detach(id, preview))
           else if (choice === 'logoff') {
-            await host('local-preview/close', { id, requestId: preview.requestId, mode: 'logoff' })
+            await waitOnHost(
+              id,
+              preview,
+              host('local-preview/close', { id, requestId: preview.requestId, mode: 'logoff' })
+            )
           } else return
           releaseWindow(id, preview)
-        } catch {
+        } catch (error) {
+          if (error instanceof PreviewReleased) return
           if (!appQuitting && !quitPending() && !window.isDestroyed()) {
             if (preview.rendererReady) await askPreview(preview, 'failure')
             else
               await dialog
                 .showMessageBox(window, {
                   type: 'warning',
-                  message: '未能确认本地会话已收尾；预览保留，请确认没有运行或排队任务后重试。',
+                  message: messages[previewLocale(preferences().language)].previewDialog.failed,
                   signal: nativePromptAbort.signal,
                 })
                 .catch(() => undefined)
@@ -343,6 +458,7 @@ export function registerLocalRdp(
         quitPending()
       )
         throw new Error('session_app_transition')
+      preview.submitted = true
       const snapshot = await host<LocalRdpState & { size?: [number, number] }>(
         'local-preview/attach',
         {
@@ -355,8 +471,14 @@ export function registerLocalRdp(
         preview.abort.signal
       )
       // Detach can own the window even while its acknowledgement is in flight.
-      if (window.isDestroyed() || preview.abort.signal.aborted || previews.get(id) !== preview)
-        return state()
+      if (
+        window.isDestroyed() ||
+        preview.retiring ||
+        preview.detaching ||
+        preview.abort.signal.aborted ||
+        previews.get(id) !== preview
+      )
+        return withPreviewState(snapshot)
       const channel = snapshot.channels.find(item => item.id === id && item.phase === 'connected')
       if (!channel) throw new Error('local_preview_disconnected')
       window.setTitle(
@@ -371,12 +493,15 @@ export function registerLocalRdp(
       watchWindows()
       return withPreviewState(snapshot)
     } catch (error) {
-      const cancelled = preview.abort.signal.aborted
-      preview.abort.abort()
-      preview.released = true
-      if (previews.get(id) === preview) previews.delete(id)
-      if (!window.isDestroyed()) window.destroy()
-      if (cancelled) return state()
+      if (preview.detaching || preview.retiring || preview.released) {
+        if (observedState) return withPreviewState(observedState)
+        throw error
+      }
+      if (preview.submitted) {
+        // Response loss after a native move is ambiguous. The scoped cleanup
+        // owns destruction; an attach exception alone cannot destroy the HWND.
+        retireWindow(id, preview)
+      } else releaseWindow(id, preview)
       throw error
     }
   }
@@ -389,6 +514,10 @@ export function registerLocalRdp(
 
   async function show(id: string): Promise<LocalRdpState> {
     const preview = previews.get(id)
+    if (preview?.retiring || preview?.detaching) {
+      preview.retryRetiring?.()
+      throw new Error('session_preview_closing')
+    }
     if (!preview || preview.window.isDestroyed()) {
       const snapshot = await host<LocalRdpState>('local-preview/state')
       const owner = mainWindow()
@@ -402,7 +531,8 @@ export function registerLocalRdp(
     }
     const snapshot = await host<LocalRdpState>('local-preview/state')
     const active = snapshot.channels.some(channel => channel.id === id && channel.phase !== 'idle')
-    if (!active) {
+    if (!active && preview.connected) {
+      await waitOnHost(id, preview, detach(id, preview))
       releaseWindow(id, preview)
       return withPreviewState(snapshot)
     }
@@ -493,8 +623,20 @@ export function registerLocalRdp(
     }
     if ('id' in input && typeof input.id === 'string' && input.id.length <= 128) {
       const id = input.id
+      if (action === 'retryDetach') {
+        const preview = previews.get(id)
+        if (preview?.retiring && 'requestId' in input && input.requestId === preview.requestId) {
+          preview.retryRetiring?.()
+          if (observedState) return withPreviewState(observedState)
+        }
+        // A stale settings row must never act on a replacement window.
+        return state()
+      }
+      if (previews.get(id)?.retiring && action !== 'show')
+        throw new Error('session_preview_closing')
       if (action === 'logoff') {
         const allowed = () =>
+          !previews.get(id)?.retiring &&
           !appQuitting &&
           !quitPending() &&
           !owner.isDestroyed() &&
@@ -503,17 +645,20 @@ export function registerLocalRdp(
           getBackendOwnership() === 'owned'
         if (!id || !allowed()) throw new Error('local_channel_unavailable')
         // Keep the session token in the main process, including for detached channels.
-        const { username, sessionToken } = await host<{ username: string; sessionToken: string }>(
-          'local-preview/logoff-target',
-          { id }
-        )
+        const { username, sessionToken, pendingTasks } = await host<{
+          username: string
+          sessionToken: string
+          pendingTasks?: boolean
+        }>('local-preview/logoff-target', { id })
         if (!allowed() || !username || !/^[0-9a-f]{32}$/.test(sessionToken))
           throw new Error('session_changed')
         const labels = messages[previewLocale(preferences().language)]
         const copy = {
           title: labels.logoffChannel,
           message: labels.logoffQuestion.replace('{name}', () => username),
-          detail: labels.logoffWarning,
+          detail: pendingTasks
+            ? desktopMessages[previewLocale(preferences().language)].previewClose.pending
+            : labels.logoffWarning,
           cancel: labels.cancel,
           confirm: labels.logoffChannel,
           danger: true,
@@ -553,6 +698,7 @@ export function registerLocalRdp(
           throw new Error('local_preview_input_invalid')
         }
         const stillAllowed = () =>
+          !previews.get(id)?.retiring &&
           !appQuitting &&
           !quitPending() &&
           !owner.isDestroyed() &&
@@ -580,11 +726,15 @@ export function registerLocalRdp(
       const preview = previews.get(id)
       if (action === 'disconnect') {
         if (preview) {
-          await detach(id, preview)
-          if (!preview.window.isDestroyed()) {
-            preview.released = true
-            preview.window.destroy()
+          try {
+            await waitOnHost(id, preview, detach(id, preview), owner)
+            releaseWindow(id, preview)
+          } catch (error) {
+            if (!(error instanceof PreviewReleased)) throw error
+            if (observedState) return withPreviewState(observedState)
+            throw new Error('local_preview_view_unconfirmed')
           }
+          if (observedState) return withPreviewState(observedState)
         }
         return state()
       }
@@ -643,6 +793,7 @@ export function registerLocalRdp(
     const [id, p] = bound
     const allowed = () =>
       previews.get(id) === p &&
+      !p.retiring &&
       !p.released &&
       !p.detaching &&
       !p.window.isDestroyed() &&
@@ -682,6 +833,8 @@ export function registerLocalRdp(
         labels: {
           dialog: messages[key].previewDialog,
           controlFailed: messages[key].controlFailed,
+          activeHint: desktopMessages[key].previewClose.active,
+          pendingHint: desktopMessages[key].previewClose.pending,
           logoffWarning: messages[key].logoffWarning,
           logoffChannel: messages[key].logoffChannel,
           controlMas: previewMas,
@@ -725,7 +878,8 @@ export function registerLocalRdp(
       if (
         !(
           choice === 'cancel' ||
-          (prompt.kind === 'close' && (choice === 'detach' || choice === 'logoff')) ||
+          (prompt.kind === 'close' &&
+            (choice === 'detach' || (choice === 'logoff' && !prompt.activeTasks))) ||
           (prompt.kind === 'takeover' && choice === 'takeover')
         )
       )
@@ -807,8 +961,12 @@ export function registerLocalRdp(
         return p.mode
       }
       if (action === 'detach') {
-        await detach(id, p)
-        releaseWindow(id, p)
+        try {
+          await waitOnHost(id, p, detach(id, p))
+          releaseWindow(id, p)
+        } catch (error) {
+          if (!(error instanceof PreviewReleased)) throw error
+        }
         return
       }
       throw new Error('local_preview_input_invalid')
@@ -822,6 +980,7 @@ export function registerLocalRdp(
       return pendingSystem.size > 0
     },
     waitForSystemOperations,
+    backendExited,
     finalizePreviewForQuit,
   }
 }

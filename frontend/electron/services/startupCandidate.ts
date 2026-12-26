@@ -694,6 +694,16 @@ export async function planCandidate(
     ? digest([metadata.catalog?.presets, metadata.catalog?.adapters, metadata.catalog?.companions])
     : saved?.catalogDigest
   op.catalogDigest = catalogDigest
+  const currentSdk =
+    saved &&
+    saved.appVersion === target.appVersion &&
+    saved.sourceCommit === current?.commit &&
+    saved.environmentDigest === currentDigest &&
+    (!target.sdkVersion || saved.sdkVersion === target.sdkVersion)
+      ? saved.sdkVersion
+      : undefined
+  // 在线批次仍需完整求解；仅在现役基线一致时传入已初始化的 SDK，供后端按提交复核。
+  if (batch && currentSdk) target.sdkVersion = currentSdk
   const matchesBaseline =
     !first &&
     !batch &&
@@ -703,11 +713,7 @@ export async function planCandidate(
     saved &&
     !additions.length &&
     saved.catalogDigest === catalogDigest &&
-    saved.appVersion === target.appVersion &&
-    saved.sourceCommit === current?.commit &&
-    saved.environmentDigest === currentDigest &&
-    saved.sdkVersion &&
-    (!target.sdkVersion || saved.sdkVersion === target.sdkVersion) &&
+    currentSdk &&
     metadata.yanksStatus === 'ok' &&
     metadata.packages &&
     saved.installedPluginsDigest === pluginsDigest(metadata.packages) &&

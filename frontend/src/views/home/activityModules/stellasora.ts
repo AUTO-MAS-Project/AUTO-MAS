@@ -1,7 +1,7 @@
 import { GameCalendarActivityCompletionIn } from '@/api'
 import { useStellaActivitySource } from '../useStellaActivitySource'
 import type { ActivityBannerSource } from '../activityBanner'
-import type { SraActivityOverview } from '@/types/home'
+import type { SraActivityItem, SraActivityOverview } from '@/types/home'
 import {
   activityTimestamp,
   byActivityEnd,
@@ -23,12 +23,17 @@ export const buildStellaActivityPresentation = (
     ...stellaActivityBanner(overview),
   }
   presentation.activities.source = {
-    label: t('core.home.sra.poweredBy', { name: t('core.home.stella.sourceName') }),
-    url: 'https://stellasora.yostar.cn/news',
+    label: t('core.home.sra.poweredBy', { name: overview.sourceName ?? 'StellaBase' }),
+    url: overview.sourceUrl ?? 'https://stella.ennead.cc/events',
   }
+  // 日历保留近期结束的活动，缺图时不能借用其他场次的封面。
+  const toEntry = (item: SraActivityItem) => ({
+    ...sraActivityEntry(item, overview),
+    fallbackImage: '',
+  })
   presentation.activities.items = runningActivities(overview.activities, now)
     .filter(item => item.kind !== PERMANENT_KIND)
-    .map(item => sraActivityEntry(item, overview))
+    .map(toEntry)
   const permanent = overview.activities
     .filter(item => item.kind === PERMANENT_KIND && activityTimestamp(item.endTime) > now)
     .sort(byActivityEnd)
@@ -42,7 +47,7 @@ export const buildStellaActivityPresentation = (
           loading: false,
           available: true,
           emptyText: '',
-          items: permanent.map(item => sraActivityEntry(item, overview)),
+          items: permanent.map(toEntry),
         },
       ]
     : []

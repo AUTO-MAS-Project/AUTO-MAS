@@ -16,7 +16,9 @@ afterEach(() => {
 it('does not acknowledge parking while an attach can still make its native preview visible', async () => {
   const attach = Promise.withResolvers<Response>()
   const park = Promise.withResolvers<Response>()
-  const fetch = vi.fn((url: string) => (url.endsWith('/attach') ? attach.promise : park.promise))
+  const fetch = vi.fn((url: string, _opts: RequestInit) =>
+    url.endsWith('/attach') ? attach.promise : park.promise
+  )
   vi.stubGlobal('fetch', fetch)
   const service = new DesktopSessionService(vi.fn(), vi.fn())
   const starting = service.start({ queueIds: [], resolution: '1080p' }, 42n, [0, 0, 960, 540])
@@ -30,7 +32,12 @@ it('does not acknowledge parking while an attach can still make its native previ
     const parked = service.parkForPrompt('confirmation')
     await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(2))
     expect(service.snapshot.windowState).toBe('visible')
-    park.resolve(Response.json({}))
+    park.resolve(
+      Response.json({
+        outcome: 'applied',
+        attachmentId: JSON.parse(String(fetch.mock.calls[1][1].body)).attachmentId,
+      })
+    )
     await expect(parked).resolves.toBe(true)
     expect(service.snapshot.windowState).toBe('hidden')
   } finally {
@@ -52,7 +59,8 @@ it.each(['split', 'desktop', 'cancel', null, 'abort'] as const)(
           controlMode: 'manual',
           size: [1920, 1080],
         })
-      if (path.endsWith('/view')) return Response.json({})
+      if (path.endsWith('/view'))
+        return Response.json({ outcome: 'applied', attachmentId: body.attachmentId })
       const queue = { queueId: 'q', targetKind: 'queue', label: 'Queue', code: '', taskId: '' }
       return Response.json({
         results: [
@@ -138,7 +146,13 @@ it.each(['split', 'desktop', 'cancel', null, 'abort'] as const)(
       expect(accepted).toHaveBeenCalledOnce()
     }
     await service.detach()
-    expect(calls.at(-1)?.body).toEqual({ action: 'detach' })
+    const attach = calls.find(row => row.path.endsWith('/attach'))
+    if (attach)
+      expect(calls.at(-1)?.body).toEqual({
+        action: 'detach',
+        attachmentId: attach.body.attachmentId,
+      })
+    else expect(calls.some(row => row.path.endsWith('/view'))).toBe(false)
     expect(calls.some(call => call.path.includes('shutdown'))).toBe(false)
   }
 )
@@ -655,6 +669,80 @@ it('确认期间目标变化且将要新建分身时重新检查，不连接、�
     )
     expect(tasksStarted).not.toHaveBeenCalled()
     expect(service.snapshot.state).toBe('idle')
+  } finally {
+    service.finalizeForApplicationExit()
+  }
+})
+
+it('preserves attached A when a second attach is rejected before the native host, and requires a matching outcome', async () => {
+  const requests: { path: string; body: Record<string, unknown> }[] = []
+  let reject = false
+  let acknowledge = false
+  vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
+    const body = JSON.parse(String(init.body))
+    const path = new URL(url).pathname
+    requests.push({ path, body })
+    if (path.endsWith('/attach'))
+      return Response.json(
+        reject
+          ? { code: 'temporary_plan_changed' }
+          : {
+              sessionId: 7,
+              controlMode: 'manual',
+              attachmentId: body.attachmentId,
+              size: [960, 540],
+            }
+      )
+    return Response.json(acknowledge ? { outcome: 'applied', attachmentId: body.attachmentId } : {})
+  })
+  const service = new DesktopSessionService(vi.fn(), vi.fn())
+  const start = () => service.start({ queueIds: [], resolution: '1080p' }, 42n, [0, 0, 960, 540])
+  try {
+    await start()
+    const a = requests[0].body.attachmentId
+    reject = true
+    await start()
+    expect(requests.filter(row => row.path.endsWith('/attach'))).toHaveLength(2)
+    await expect(service.detach()).rejects.toThrow('session_unverified')
+    acknowledge = true
+    await service.detach()
+    expect(
+      requests.filter(row => row.path.endsWith('/view')).map(row => row.body.attachmentId)
+    ).toEqual([a, a])
+  } finally {
+    service.finalizeForApplicationExit()
+  }
+})
+
+it('a retiring HWND cannot attach B during the exact detach of A, even after a stale reply', async () => {
+  const ids: string[] = []
+  const reply = Promise.withResolvers<Response>()
+  const entered = Promise.withResolvers<void>()
+  vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
+    const { attachmentId } = JSON.parse(String(init.body))
+    if (url.endsWith('/attach')) {
+      ids.push(attachmentId)
+      return Response.json({ attachmentId, sessionId: 7, controlMode: 'manual', size: [100, 100] })
+    }
+    expect(url).toMatch(/\/view$/)
+    expect(attachmentId).toBe(ids[0])
+    entered.resolve()
+    return reply.promise
+  })
+  const service = new DesktopSessionService(vi.fn(), vi.fn())
+  const start = () => service.start({ queueIds: [], resolution: '1080p' }, 42n, [0, 0, 100, 100])
+  try {
+    await start()
+    const retiring = service.detachRetiringPreview()
+    await entered.promise
+    await expect(start()).resolves.toMatchObject({ code: 'preview_unavailable' })
+    reply.resolve(Response.json({ outcome: 'stale', attachmentId: ids[0] }))
+    await retiring
+    await expect(start()).resolves.toMatchObject({ code: 'preview_unavailable' })
+    expect(ids).toHaveLength(1)
+    service.forgetPreview()
+    await start()
+    expect(new Set(ids).size).toBe(2)
   } finally {
     service.finalizeForApplicationExit()
   }

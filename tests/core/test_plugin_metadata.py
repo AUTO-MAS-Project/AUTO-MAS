@@ -67,6 +67,38 @@ def plugin_metadata_source(tmp_path):
     return project, readme, display, source
 
 
+@pytest.mark.parametrize(
+    ("expression", "legacy", "expected"),
+    [
+        ("AGPL-3.0-or-later AND GPL-3.0", "MIT", "AGPL-3.0-or-later AND GPL-3.0"),
+        ("invalid", "LicenseRef-MITNC-1.0", "LicenseRef-MITNC-1.0"),
+        (None, "MIT\nCopyright (c) Example", ""),
+    ],
+)
+def test_market_license_from_pypi_and_wheel(
+    plugin_metadata_source, expression, legacy, expected
+):
+    """PyPI 和 wheel 都只展示有效的许可表达式，不能截取正文第一行。"""
+    project, readme, _, source = plugin_metadata_source
+    message = StandardMetadata.from_pyproject(
+        {"project": project}, project_dir=source
+    ).as_rfc822()
+    del message["License-Expression"]
+    if expression:
+        message["License-Expression"] = expression
+    message["License"] = legacy.replace("\n", "\n ")
+    info = {
+        **project,
+        "description": readme,
+        "license_expression": expression,
+        "license": legacy,
+    }
+    for payload in ({"info": info}, message):
+        item = parse_to_plugin_meta(payload)
+        assert item is not None
+        assert item.info.license == expected
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("origin", ["pypi", "installed", "local"])
 async def test_readme_i18n_matches_across_discovery_sources(

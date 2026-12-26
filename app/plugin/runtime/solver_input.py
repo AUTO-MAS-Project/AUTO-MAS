@@ -14,7 +14,6 @@ import os
 import platform as std_platform
 import re
 import site
-import subprocess
 import sys
 import time
 import tomllib
@@ -40,6 +39,7 @@ from pydantic import (
 from app.plugin.compliance.service_declarations import scan_static_plugin_services
 from app.plugin.package_indexes import DEFAULT_MIRRORS
 from app.plugin.requirements import without_yanked_pin_exemption
+from app.plugin.runtime.commit_source import read_commit
 from app.plugin.runtime.core_version import (
     CoreMetadataError,
     CoreVersionConflict,
@@ -409,15 +409,12 @@ def _parse_pep440_version(raw: str, *, field_name: str) -> Version:
 
 def _git_commit_exists(repo_root: Path, commit: str) -> bool:
     try:
-        proc = subprocess.run(
-            ["git", "-C", str(repo_root), "cat-file", "-e", f"{commit}^{{commit}}"],
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            check=False,
-        )
-        return proc.returncode == 0
-    except OSError:
+        read_commit(repo_root, commit)
+        return True
+    except FileNotFoundError:
         return False
+    except OSError as exc:
+        raise SolverInputError("READ_ERROR", "无法核验目标源码提交") from exc
 
 
 def resolve_target_sdk(
@@ -718,19 +715,13 @@ def _read_repo_file(
 ) -> str | None:
     if commit is not None:
         try:
-            raw = subprocess.check_output(
-                [
-                    "git",
-                    "-C",
-                    str(repo_root),
-                    "show",
-                    f"{commit}:{relative.as_posix()}",
-                ],
-                stderr=subprocess.DEVNULL,
-            )
-            return raw.decode("utf-8")
-        except (OSError, subprocess.CalledProcessError, UnicodeError):
+            return read_commit(repo_root, commit, relative).decode("utf-8")
+        except FileNotFoundError:
             return None
+        except (OSError, UnicodeError) as exc:
+            raise SolverInputError(
+                "READ_ERROR", f"无法读取目标提交的 {relative}"
+            ) from exc
     path = repo_root / relative
     if not path.is_file():
         return None
@@ -1673,6 +1664,10 @@ def _resolve_solver_target(
     if source_sha is not None and staged_source_root is None:
         if repo_root is not None and _git_commit_exists(repo_root, source_sha):
             effective_host_commit = source_sha
+        elif request.onlineBatchApply:
+            raise SolverInputError.incomplete(
+                "TARGET_HOST_METADATA_MISSING", "无法读取当前插件批次对应的源码提交"
+            )
         else:
             source_root_for_host = None
 
