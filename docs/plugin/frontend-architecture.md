@@ -187,9 +187,11 @@ onUnmounted(off)
 | `MaaFW*` 三仓组件 | **基准 = `MaaFW-Adapter`**，不新开 `@auto-mas/maafw` 公开包；近档直搬（`MaaFWQueueChips`、`MaaFWQueueGlobalOptionsRow`、`MaaFWOptionCaseLabel`、`MaaFWGlobalOptionsPanel`、`MaaFWQueueCard`），中档对齐签名（`MaaFWTaskWeekdaysField`、`MaaFWQueueEmptyTemplates`、`MaaFWOptionNotes`、`MaaFWQueueTaskRow`），远档逐件对照旧版裁决（`MaaFWDescriptionView`、`MaaFWQueueContextBar`、`MaaFWQueueTemplateModal`、`MaaFWTaskConfigPanel`） |
 | 插件 `shared/bridge.ts` | 带构建链插件统一删除自建 `bridge.ts`，改走 `@auto-mas/host` 的 `usePanel(props.panel)` |
 
-### 5.4 迁移与交互原则
+### 5.4 复用、组装与迁移原则
 
-迁移或收敛组件时以用户已有操作习惯为基准，不借收敛之名顺便视觉改版；区分「搬家造成的偏差（改回旧习惯）」与「历史本就不同的模块（不强行合并）」。
+- **查库优先**：新增或重构 UI 控件前，先查 `frontend/src/components/ui/index.ts`、`frontend/src/components/blocks/index.ts` 与 `docs/plugin/panel-sdk.d.ts`。插件侧同时核对本地 `env.d.ts` 是否滞后于宿主 `panel-sdk.d.ts`，不要因类型副本过期误判宿主缺少对应导出。
+- **声明式组装，按边界上浮**：已有等价控件时直接调用并声明式组装，不在单仓手写私有版（如步进器、胶囊选项、设置行、卡片容器）。确认缺失通用能力时，先扩 `@auto-mas/ui` 或按 §5.2 判据抽 `@auto-mas/blocks` 并同步更新 `panel-sdk.d.ts`；只服务单一专项的布局留在插件仓，避免过度抽象。
+- **迁移与交互基准**：迁移或收敛组件时以用户已有操作习惯为基准，不借收敛之名顺便视觉改版；区分「搬家造成的偏差（改回旧习惯）」与「历史本就不同的模块（不强行合并）」。
 
 ### 5.5 命名与目录
 
