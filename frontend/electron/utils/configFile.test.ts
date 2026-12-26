@@ -4,6 +4,7 @@ import * as path from 'path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test'
 import {
   clearAppearanceConfigIfCurrent,
+  deferTrayPreferenceSave,
   patchConfigFile,
   pauseWindowStateSaves,
   saveWindowState,
@@ -35,6 +36,37 @@ afterEach(() => {
 const readConfig = () => JSON.parse(fs.readFileSync(configPath, 'utf8'))
 
 describe('主进程配置补丁写入', () => {
+  it('只延迟关闭到托盘的偏好，不吞掉其他设置，也不阻塞退出', async () => {
+    const tray = { confirmBeforeClose: true, lastCloseAction: 'tray' }
+    expect(deferTrayPreferenceSave(configPath, tray)).toBeUndefined()
+    const resume = pauseWindowStateSaves(configPath)
+    expect(
+      deferTrayPreferenceSave(configPath, { ...tray, lastCloseAction: 'quit' })
+    ).toBeUndefined()
+    expect(deferTrayPreferenceSave(configPath, { ...tray, language: 'en-US' })).toBeUndefined()
+    const pending = deferTrayPreferenceSave(configPath, tray)
+    expect(fs.existsSync(configPath)).toBe(false)
+    patchConfigFile(configPath, { initializedVersion: 'new', UI: { maximized: true } })
+    resume(true)
+    await expect(pending).resolves.toBeUndefined()
+    expect(readConfig()).toEqual({ initializedVersion: 'new', UI: { maximized: true }, ...tray })
+  })
+
+  it('托盘偏好写入失败会通知调用方并保留原配置', async () => {
+    patchConfigFile(configPath, { lastCloseAction: 'quit' })
+    const resume = pauseWindowStateSaves(configPath)
+    const pending = deferTrayPreferenceSave(configPath, {
+      lastCloseAction: 'tray',
+      confirmBeforeClose: false,
+    })
+    vi.mocked(fs.renameSync).mockImplementationOnce(() => {
+      throw new Error('文件占用')
+    })
+    expect(() => resume(true)).toThrow('文件占用')
+    await expect(pending).rejects.toThrow('文件占用')
+    expect(readConfig()).toEqual({ lastCloseAction: 'quit' })
+  })
+
   it('延迟保存遇到损坏的窗口设置时保留原文件并解除暂停', () => {
     const resume = pauseWindowStateSaves(configPath)
     saveWindowState(configPath, { maximized: true })

@@ -1,6 +1,7 @@
 import { existsSync } from 'node:fs'
 import { join } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
+import { pauseWindowStateSaves } from '../utils/configFile'
 import type { BackendService } from './backendService'
 import type { UpgradePolicy } from './appUpdateTypes'
 import { checkedDrain, drainStatus, preflightFailure, resume, waitForDrain } from './fullUpgrade'
@@ -448,6 +449,7 @@ export class PluginBatchService {
     let gatePolicy: UpgradePolicy = 'wait'
     let revalidate: (() => Promise<void>) | undefined
     let backupUnconfirmed = false
+    let resumeWindowState: ReturnType<typeof pauseWindowStateSaves> | undefined
     let began = false
     let recorded = false
     const checked = (state: Awaited<ReturnType<typeof drainStatus>>) =>
@@ -713,6 +715,8 @@ export class PluginBatchService {
       }
       signal.throwIfAborted()
 
+      // 在线归档、拆卸后的清单和换入前复核都包含前端配置。预览与等待任务期间仍正常保存。
+      resumeWindowState = pauseWindowStateSaves(join(dataRoot, 'config/frontend_config.json'))
       // 发出的归档请求须等到明确结果，期间可登记取消，禁止提前解封。
       backupUnconfirmed = true
       progress('正在刷盘并保存本批数据备份')
@@ -859,6 +863,17 @@ export class PluginBatchService {
         report,
       })
     } finally {
+      try {
+        resumeWindowState?.(
+          !lost &&
+            !signal.aborted &&
+            !op.activationPending &&
+            op.stage === 'completed' &&
+            (op.status === 'ready' || op.status === 'rolled_back')
+        )
+      } catch (error) {
+        logger.warn('在线插件变更完成后保存窗口状态失败', error)
+      }
       if (ownerId) this.excludedVersions = op.failureEvidence.excludedVersions
       signal.removeEventListener('abort', stop)
       await client.stop().finally(unlock)

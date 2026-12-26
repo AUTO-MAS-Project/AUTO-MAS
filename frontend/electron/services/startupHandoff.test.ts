@@ -6,7 +6,7 @@ import { activeManifest } from './operationHandoffService'
 import { prepareOnlineHotUpdate } from './onlineHotUpdate'
 import { cancelScheduledWakeupQuit, finishScheduledWakeupQuit } from './scheduledWakeup'
 import { StartupHandoff } from './startupHandoff'
-import { saveWindowState } from '../utils/configFile'
+import { deferTrayPreferenceSave, saveWindowState } from '../utils/configFile'
 import { planCandidate } from './startupCandidate'
 import { PluginBatchService } from './pluginBatchService'
 import type { InitializationProgress } from './initializationService'
@@ -787,16 +787,23 @@ it.each([true, false])('备份与换入期间推迟窗口写入，交接成功=%
   writeJson(config, { initializedVersion: origin, UI: { IfShowTray: true } })
   const original = readFileSync(config, 'utf8')
   backupFailure = !succeeds
+  const saved = vi.fn()
+  const failed = vi.fn()
   const base = boundary.create.getMockImplementation()!
   boundary.create.mockImplementation(options => ({
     ...base(options),
     operation: async (action: string, id: string) => {
       if (action === 'backup-quiescent') {
+        deferTrayPreferenceSave(config, {
+          confirmBeforeClose: false,
+          lastCloseAction: 'tray',
+        })?.then(saved, failed)
         saveWindowState(config, { location: '20,30', size: '1200,800', maximized: false })
         saveWindowState(config, { location: '40,50', size: '1280,900', maximized: false })
         expect(readFileSync(config, 'utf8')).toBe(original)
       }
       if (action === 'swap') {
+        expect(saved).not.toHaveBeenCalled()
         saveWindowState(config, { maximized: true })
         expect(readFileSync(config, 'utf8')).toBe(original)
       }
@@ -806,12 +813,18 @@ it.each([true, false])('备份与换入期间推迟窗口写入，交接成功=%
   expect(await service.run(version, origin, vi.fn())).toMatchObject({ success: succeeds })
   expect(actions).toContain('backup-quiescent')
   if (succeeds) {
+    expect(saved).toHaveBeenCalledOnce()
+    expect(failed).not.toHaveBeenCalled()
     expect(readJson(config)).toMatchObject({
+      confirmBeforeClose: false,
+      lastCloseAction: 'tray',
       initializedVersion: version,
       initializedEnvironment: { sourceCommit: commit },
       UI: { IfShowTray: true, location: '40,50', size: '1280,900', maximized: true },
     })
   } else {
+    expect(saved).not.toHaveBeenCalled()
+    expect(failed).toHaveBeenCalledOnce()
     expect(readFileSync(config, 'utf8')).toBe(original)
   }
   saveWindowState(config, { maximized: false })

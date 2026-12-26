@@ -94,7 +94,7 @@ import {
 } from './quitCoordinationState'
 import { attachRendererRecovery } from './services/rendererRecoveryService'
 import { promptLowPageZoom } from './services/pageZoomPrompt'
-import { patchConfigFile, saveWindowState } from './utils/configFile'
+import { deferTrayPreferenceSave, patchConfigFile, saveWindowState } from './utils/configFile'
 
 import { getLogger, initializeLogger } from './services/logger'
 import { checkGeneralLocalLogFile } from './services/generalLocalLogFile'
@@ -2152,6 +2152,8 @@ ipcMain.handle('save-config', (event, patch, defaults) => {
     const appRoot = getAppRoot()
     const configDir = path.join(appRoot, 'config')
     const configPath = path.join(configDir, 'frontend_config.json')
+    const deferred = deferTrayPreferenceSave(configPath, patch)
+    if (deferred) return deferred
 
     if (patch?.upgradeBackup) {
       const { enabled } = patch.upgradeBackup

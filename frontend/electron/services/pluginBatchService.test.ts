@@ -3,6 +3,7 @@ import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { afterEach, beforeEach, expect, it, vi } from 'vite-plus/test'
 import { registerAppUpdateHandlers, reportPluginBatchRepair } from '../ipc/appUpdateHandlers'
+import { saveWindowState } from '../utils/configFile'
 import { activeManifest, OperationFailure } from './operationHandoffService'
 import type { PluginBatchSelection, PluginBatchSnapshot } from './runtime/pluginConflictReport'
 import { PluginBatchService } from './pluginBatchService'
@@ -494,6 +495,49 @@ it('无解报告中调整选择会重新编排新批次', async () => {
   expect(trace).not.toContain('change-drain/begin')
   await invoke('cancel', next.operationId)
 })
+
+it.each(['done', 'rolled_back', 'repair'] as const)(
+  '在线备份到换入或回滚结束前不写窗口位置，结果为 %s',
+  async phase => {
+    const file = join(root, 'config/frontend_config.json')
+    const read = () => readJson<{ UI: { location: string } }>(file)?.UI?.location
+    const move = (location: string) => saveWindowState(file, { location, maximized: false })
+    failLifecycle = phase === 'rolled_back'
+    if (phase === 'repair') failCommand = 'swap'
+    const observed: (string | undefined)[] = []
+    const control = backend.requestHandoffControl.getMockImplementation()!
+    backend.requestHandoffControl.mockImplementation(async (action, body, signal) => {
+      if (action === 'change-drain/backup') {
+        move('20,20')
+        observed.push(read())
+      }
+      return control(action, body, signal)
+    })
+    const runtime = io.runtime.getMockImplementation()!
+    io.runtime.mockImplementation(options => {
+      const client = runtime(options)
+      return {
+        ...client,
+        operation: async (command: string, id: string) => {
+          if (['backup-quiescent', 'swap', 'recover'].includes(command)) {
+            move(command === 'backup-quiescent' ? '30,30' : '40,40')
+            observed.push(read())
+          }
+          return client.operation(command, id)
+        },
+      }
+    })
+    const id = await preview()
+    move('10,10')
+    expect(read()).toBe('10,10')
+    await invoke('confirm', id, hash, 'wait')
+    expect(await current()).toMatchObject({ phase })
+    expect(observed).toEqual(['10,10', '10,10', '10,10'])
+    expect(read()).toBe(phase === 'repair' ? '10,10' : '40,40')
+    move('50,50')
+    expect(read()).toBe('50,50')
+  }
+)
 
 it('从 IPC 应用混合批次，先封口、并行，再在线备份、停稳、换入与业务放行', async () => {
   const id = await preview()
@@ -1151,8 +1195,15 @@ it('归档期间登记取消，等确认备份结束才解封，绝不执行拆�
   expect((await current()).phase).toBe('applying')
   const cancelled = invoke('cancel', id)
   expect(trace).not.toContain('change-drain/abort')
+  const file = join(root, 'config/frontend_config.json')
+  saveWindowState(file, { maximized: true })
+  const duringBackup = readJson(file)
   finish()
   await Promise.all([first, cancelled])
+  expect(duringBackup).not.toHaveProperty('UI')
+  expect(readJson(file)).not.toHaveProperty('UI')
+  saveWindowState(file, { maximized: false })
+  expect(readJson(file)).toMatchObject({ UI: { maximized: false } })
   expect((await current()).phase).toBe('cancelled')
   expect(trace).toContain('change-drain/abort')
   expect(
