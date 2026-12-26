@@ -833,6 +833,10 @@ class AutoProxyTask(ScriptAutoProxyBase[GeneralConfig, GeneralUserConfig]):
                     )
         self._push_log_processed = len(log_content)
 
+        # 终态一旦确定并释放日志锁，后续补交回调只同步日志正文与推送采集，不再改写已决结果
+        if self.wait_event.is_set():
+            return
+
         # 成功/失败标志按配置模式（子串包含 / 正则）在日志全文中查找
         if hit := match_log_signs(log, self.log_signs, key="success"):
             status, key = "Success!", hit.key
