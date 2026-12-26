@@ -1,4 +1,5 @@
 import json
+import shutil
 import sqlite3
 import sys
 import zipfile
@@ -78,6 +79,24 @@ async def test_managed_environment_keeps_previous_and_pending(operation, monkeyp
     assert all(
         (base / f"site-packages{s}" / "old").exists() for s in (".pending", ".previous")
     )
+
+
+def test_online_backup_reserves_restore_space(operation, monkeypatch):
+    root, _ = operation
+    source = root / "data/mfw/abc/development-notes/runs/1/frame.png"
+    source.parent.mkdir(parents=True)
+    source.write_bytes(b"x" * 1024**2)
+    usage = shutil.disk_usage(root)
+    with monkeypatch.context() as patch:
+        patch.setattr(
+            shutil, "disk_usage", lambda _: usage._replace(free=513 * 1024**2)
+        )
+        with pytest.raises(OSError, match="空间不足"):
+            publish_backup(root, ID)
+    assert not list((root / "backup").glob("*"))
+    archive = publish_backup(root, ID)["backup"]
+    with zipfile.ZipFile(root / archive["archivePath"]) as z:
+        assert z.read(source.relative_to(root).as_posix()) == source.read_bytes()
 
 
 def test_online_backup_skips_recompressing_assets(operation):

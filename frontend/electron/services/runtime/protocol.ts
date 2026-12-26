@@ -165,6 +165,7 @@ export type RuntimeResultStatus = RuntimeProgressStatus | RuntimeStateStatus
  * stdin 控制命令；调用方按契约只信 hello 宣告的能力，没宣告就不发对应命令。
  */
 export type OperationCommand =
+  | 'prune-backups'
   | 'latest-backup'
   | 'restore-backup'
   | 'discard-candidate'
@@ -177,6 +178,7 @@ export type OperationCommand =
 export type RuntimeKnownCapability =
   | 'operation.handoff.v1'
   | 'operation.lifecycle.v1'
+  | 'operation.rotation.v1'
   | 'stdin.cancel'
   | 'state.v1'
   | 'log.stream'
@@ -191,6 +193,7 @@ export type RuntimeCapability = OpenUnion<RuntimeKnownCapability>
 export const RUNTIME_CAPABILITIES: readonly RuntimeKnownCapability[] = [
   'operation.handoff.v1',
   'operation.lifecycle.v1',
+  'operation.rotation.v1',
   'stdin.cancel',
   'state.v1',
   'log.stream',

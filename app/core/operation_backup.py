@@ -2,6 +2,7 @@
 
 import hashlib
 import os
+import shutil
 import sqlite3
 import stat
 import tempfile
@@ -37,14 +38,37 @@ DATABASES = {
 SIDECARS = {db + suffix for db in DATABASES for suffix in ("-wal", "-shm", "-journal")}
 
 
-def inventory(root: Path) -> dict[str, str | None]:
+class BackupSpaceError(OSError):
+    """备份尚未交付，当前环境可继续接单。"""
+
+
+def _require_space(root: Path, size: int, *, scratch: int) -> None:
+    # 新 ZIP 发布前与原包共存；保留完整展开空间，另计 SQLite 临时快照。
+    required = 2 * size + scratch + max(512 * 1024**2, size // 20)
+    free = shutil.disk_usage(root).free
+    if free < required:
+        raise BackupSpaceError(
+            f"数据目录所在磁盘空间不足，备份和恢复预计需要 {required / 1024**3:.2f} GiB，"
+            f"当前可用 {free / 1024**3:.2f} GiB，请释放空间后重试"
+        )
+
+
+def inventory(root: Path, *, check_space: bool = False) -> dict[str, str | None]:
     entries: dict[str, str | None] = {}
 
+    size = scratch = 0
+
     def visit(path: Path) -> None:
+        nonlocal size, scratch
         name = path.relative_to(root).as_posix()
         validate_name(name)
         check_location(path)
-        mode = path.lstat().st_mode
+        info = path.lstat()
+        mode = info.st_mode
+        if check_space:
+            size += 4096 + info.st_size
+            if name in DATABASES:
+                scratch += info.st_size
         if stat.S_ISDIR(mode):
             entries[name] = None
             for child in path.iterdir():
@@ -61,6 +85,8 @@ def inventory(root: Path) -> dict[str, str | None]:
             visit(path)
         else:
             entries[directory] = None
+    if check_space:
+        _require_space(root, size, scratch=scratch)
     return entries
 
 
@@ -105,7 +131,7 @@ def publish_backup(root: Path, operation_id: str) -> dict:
     final.parent.mkdir(exist_ok=True)
     started = perf_counter()
     checkpoint_databases(root)
-    before = inventory(root)
+    before = inventory(root, check_space=True)
     with (
         tempfile.TemporaryDirectory(dir=final.parent) as scratch,
         tempfile.NamedTemporaryFile(

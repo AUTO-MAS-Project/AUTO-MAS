@@ -1,6 +1,7 @@
 """封口、任务收尾与旧插件重启协议的进程内并发契约。"""
 
 import asyncio
+import shutil
 import sqlite3
 import threading
 from datetime import datetime
@@ -156,6 +157,14 @@ async def test_backup_requires_drained_owner_and_distinguishes_flush_failure(
                     "canSafelyResume": True,
                     "code": "BACKUP_PUBLICATION_FAILED",
                 }
+        with monkeypatch.context() as patch:
+            usage = shutil.disk_usage(tmp_path)
+            patch.setattr(shutil, "disk_usage", lambda _: usage._replace(free=1))
+            failed = await client.post(f"{path}/backup", json=body)
+            assert failed.status_code == 507
+            detail = failed.json()["detail"]
+            assert detail["code"] == "INSUFFICIENT_DISK_SPACE"
+            assert detail["canSafelyResume"] is True
         ok = await client.post(f"{path}/backup", json=body)
         assert ok.status_code == 200, ok.text
         assert ok.json()["backup"]["verifiedAtStop"] == "pending"

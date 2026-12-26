@@ -67,6 +67,7 @@ const FAIL_SETTLE_GRACE_MS = 2_000
 const DIAGNOSTIC_COMMANDS = new Set([
   'operation lease',
   'operation identity',
+  'operation prune-backups',
   'operation latest-backup',
   'operation restore-backup',
   'operation discard-candidate',
