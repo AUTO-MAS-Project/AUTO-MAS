@@ -146,6 +146,7 @@ async def test_client_wrapper_rejects_operations_after_its_explicit_ticket_is_re
     "launcher_enabled, has_launcher, game_running, direct_args, scenario",
     [
         (True, True, False, "--direct argument", "normal"),
+        (True, True, False, "--direct argument", "legacy_launcher_args"),
         (False, True, False, "--direct argument", "normal"),
         (True, False, False, "", "normal"),
         (False, True, False, r"--direct  C:\Games\test.exe", "normal"),
@@ -179,7 +180,7 @@ async def test_general_uses_game_target_launcher(
             path: Path | None = None
             launch_path: Path | None = None
             launch_with_launcher: bool = True
-            arguments: list[str] = Field(default_factory=list)
+            arguments: str | list[str] = ""
             working_directory: Path | None = None
 
         info: Info = Field(default_factory=Info)
@@ -195,7 +196,7 @@ async def test_general_uses_game_target_launcher(
         (tmp_path / filename).touch()
     game_exe = tmp_path / "game.exe"
     launcher = tmp_path / "launcher.exe"
-    game_args = ["--launch", "game with spaces"]
+    game_args = ["--launch", r"C:\My Games\game.exe"]
     script_exe = tmp_path / "script.exe"
 
     games = ConfigCollection.build(ConfiguredClient)
@@ -208,7 +209,9 @@ async def test_general_uses_game_target_launcher(
                 "path": game_exe,
                 "launch_path": launcher if has_launcher else None,
                 "launch_with_launcher": launcher_enabled,
-                "arguments": game_args,
+                "arguments": game_args
+                if scenario == "legacy_launcher_args"
+                else r'--launch "C:\My Games\game.exe"',
                 "working_directory": tmp_path,
             }
         },

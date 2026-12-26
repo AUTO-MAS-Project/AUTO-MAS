@@ -8,6 +8,7 @@ from typing import Any
 from app.models.config.game_binding import GameBindingOwner
 from app.plugin.base.game import DeviceHandle, GameControl
 from app.task.game import game_target_id
+from app.task.proxy_helpers import split_args
 from app.utils import ProcessInfo, ProcessManager, get_logger
 from app.utils.common.process.operations import (
     iter_scoped_process_info,
@@ -100,12 +101,17 @@ class ClientProcess(ProcessManager):
         ):
             return False
 
+        # 旧版 Windows 进程插件已将参数拆为列表，新版提供命令行字符串。
+        arguments = getattr(info, "arguments", ())
+        if isinstance(arguments, str):
+            arguments = split_args(arguments)
+
         started_at = time.time()
         logger.info(f"通过启动器启动游戏: {launcher}")
         try:
             await self.open_launcher(
                 launcher,
-                *getattr(info, "arguments", ()),
+                *arguments,
                 cwd=getattr(info, "working_directory", None),
             )
             remaining = deadline - time.monotonic()
