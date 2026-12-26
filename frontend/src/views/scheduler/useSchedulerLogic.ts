@@ -189,6 +189,7 @@ export function useSchedulerLogic() {
     }
   }
   async function initialize() {
+    store.viewing = viewActive
     store.bootstrap()
     if (!initialized) {
       initialized = true
@@ -206,9 +207,11 @@ export function useSchedulerLogic() {
   async function setSchedulerViewActive(active: boolean) {
     const wasActive = viewActive
     viewActive = active
+    store.viewing = active
     if (active && !wasActive) await loadTaskOptions()
   }
   function cleanup() {
+    store.viewing = false
     optionsRequest = undefined
     window.removeEventListener('power-state-changed', getPowerState)
     if (powerSubscription) unsubscribe(powerSubscription)
