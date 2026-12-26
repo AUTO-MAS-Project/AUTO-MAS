@@ -672,14 +672,21 @@ export class StartupHandoff {
       lostLock = true
       this.cancel()
     })
-    const resumeWindowState = pauseWindowStateSaves(configFile)
-    let committed = false
+    let resumeWindowState: ReturnType<typeof pauseWindowStateSaves> | undefined
     const signal = this.controller.signal
     try {
       const installed = await readInstalledRelease(appRoot, version, initialized)
       const current = tag(version)
       const origin = initialized && tag(initialized)
       const active = readOperation(installed.record)
+      // 续做已开始的换入或恢复时，之前的备份仍须复核。普通预检和下载期间照常保存。
+      if (
+        active &&
+        active.stage !== 'completed' &&
+        (!beforeSwap(active) || active.backup.lifecycle || active.stage === 'backing_up')
+      ) {
+        resumeWindowState = pauseWindowStateSaves(configFile)
+      }
       // op 与 active 是同一对象，换入后会改写 stage；单独留存本轮接管时的阶段。
       const entryStage = active?.stage
       if (active && (await isOperationOwnerAlive(active.processHandoff.owner, client)))
@@ -746,7 +753,6 @@ export class StartupHandoff {
         archive(appRoot, stale)
       }
       const success = async (): Promise<InitializationResult> => {
-        committed = true
         // 多次重试可能已经换了启动操作号。放行成功后也要核对原在线批次的结案记录。
         const pendingId = active?.activationPending
           ? active.operationId
@@ -1132,6 +1138,7 @@ export class StartupHandoff {
             }
             if (!swap) verifiedDigest = op.baseline.environmentDigest
             if (swap) {
+              resumeWindowState ??= pauseWindowStateSaves(configFile)
               checkpoint(appRoot, op, 'backing_up')
               progress('正在确认旧后端已退出并备份数据')
               op.failureEvidence.lastSuccessfulStage = 'candidate_verify'
@@ -1232,11 +1239,7 @@ export class StartupHandoff {
         await client.stop()
       }
     } finally {
-      try {
-        resumeWindowState(committed && !lostLock && !signal.aborted)
-      } catch (error) {
-        getLogger('启动接管').warn('启动完成后保存窗口状态失败', error)
-      }
+      resumeWindowState?.()
       await unlock()
       if (signal.aborted && !lostLock) await this.discardOnExit()
     }

@@ -4,7 +4,7 @@ import * as path from 'path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test'
 import {
   clearAppearanceConfigIfCurrent,
-  deferTrayPreferenceSave,
+  scheduleWindowStateSave,
   patchConfigFile,
   pauseWindowStateSaves,
   saveWindowState,
@@ -36,46 +36,60 @@ afterEach(() => {
 const readConfig = () => JSON.parse(fs.readFileSync(configPath, 'utf8'))
 
 describe('主进程配置补丁写入', () => {
-  it('只延迟关闭到托盘的偏好，不吞掉其他设置，也不阻塞退出', async () => {
-    const tray = { confirmBeforeClose: true, lastCloseAction: 'tray' }
-    expect(deferTrayPreferenceSave(configPath, tray)).toBeUndefined()
+  it('备份期间立即跳过托盘偏好，结束后只保存新的操作', () => {
+    const original = { lastCloseAction: 'quit', confirmBeforeClose: true }
+    const tray = { lastCloseAction: 'tray', confirmBeforeClose: false }
+    patchConfigFile(configPath, original)
     const resume = pauseWindowStateSaves(configPath)
-    expect(
-      deferTrayPreferenceSave(configPath, { ...tray, lastCloseAction: 'quit' })
-    ).toBeUndefined()
-    expect(deferTrayPreferenceSave(configPath, { ...tray, language: 'en-US' })).toBeUndefined()
-    const pending = deferTrayPreferenceSave(configPath, tray)
-    expect(fs.existsSync(configPath)).toBe(false)
-    patchConfigFile(configPath, { initializedVersion: 'new', UI: { maximized: true } })
-    resume(true)
-    await expect(pending).resolves.toBeUndefined()
-    expect(readConfig()).toEqual({ initializedVersion: 'new', UI: { maximized: true }, ...tray })
+    expect(() => patchConfigFile(configPath, tray)).toThrow('未保存关闭偏好')
+    expect(readConfig()).toEqual(original)
+    resume()
+    expect(readConfig()).toEqual(original)
+    patchConfigFile(configPath, tray)
+    expect(readConfig()).toEqual(tray)
   })
 
-  it('托盘偏好写入失败会通知调用方并保留原配置', async () => {
-    patchConfigFile(configPath, { lastCloseAction: 'quit' })
+  it('只跳过独立的托盘选择，退出和其他设置使用原保存路径', () => {
     const resume = pauseWindowStateSaves(configPath)
-    const pending = deferTrayPreferenceSave(configPath, {
-      lastCloseAction: 'tray',
-      confirmBeforeClose: false,
-    })
-    vi.mocked(fs.renameSync).mockImplementationOnce(() => {
-      throw new Error('文件占用')
-    })
-    expect(() => resume(true)).toThrow('文件占用')
-    await expect(pending).rejects.toThrow('文件占用')
-    expect(readConfig()).toEqual({ lastCloseAction: 'quit' })
+    const quit = { lastCloseAction: 'quit', confirmBeforeClose: false }
+    patchConfigFile(configPath, quit)
+    expect(readConfig()).toEqual(quit)
+    const mixed = { ...quit, lastCloseAction: 'tray', language: 'en-US' }
+    patchConfigFile(configPath, mixed)
+    expect(readConfig()).toEqual(mixed)
+    resume()
   })
 
-  it('延迟保存遇到损坏的窗口设置时保留原文件并解除暂停', () => {
+  it('防抖保存跨过备份开始或结束都不补写窗口位置', () => {
+    vi.useFakeTimers()
+    try {
+      const move = (location: string) =>
+        scheduleWindowStateSave(configPath, () =>
+          saveWindowState(configPath, { location, maximized: false })
+        )
+      move('10,10')
+      const resume = pauseWindowStateSaves(configPath)
+      vi.advanceTimersByTime(500)
+      expect(fs.existsSync(configPath)).toBe(false)
+      move('20,20')
+      resume()
+      vi.advanceTimersByTime(500)
+      expect(fs.existsSync(configPath)).toBe(false)
+      move('30,30')
+      vi.advanceTimersByTime(500)
+      expect(readConfig().UI.location).toBe('30,30')
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('恢复正常保存后仍拒绝覆盖损坏的窗口设置', () => {
+    patchConfigFile(configPath, { UI: null })
     const resume = pauseWindowStateSaves(configPath)
     saveWindowState(configPath, { maximized: true })
-    patchConfigFile(configPath, { UI: null })
-    expect(() => resume(true)).toThrow('窗口设置')
+    resume()
+    expect(() => saveWindowState(configPath, { maximized: false })).toThrow('窗口设置')
     expect(readConfig()).toEqual({ UI: null })
-    patchConfigFile(configPath, { UI: { IfShowTray: true } })
-    saveWindowState(configPath, { maximized: false })
-    expect(readConfig()).toEqual({ UI: { IfShowTray: true, maximized: false } })
   })
 
   it('损坏的配置会拒绝写入并保留原文件，修复后可重试', () => {

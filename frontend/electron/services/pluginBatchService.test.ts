@@ -533,7 +533,7 @@ it.each(['done', 'rolled_back', 'repair'] as const)(
     await invoke('confirm', id, hash, 'wait')
     expect(await current()).toMatchObject({ phase })
     expect(observed).toEqual(['10,10', '10,10', '10,10'])
-    expect(read()).toBe(phase === 'repair' ? '10,10' : '40,40')
+    expect(read()).toBe('10,10')
     move('50,50')
     expect(read()).toBe('50,50')
   }

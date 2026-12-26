@@ -863,17 +863,7 @@ export class PluginBatchService {
         report,
       })
     } finally {
-      try {
-        resumeWindowState?.(
-          !lost &&
-            !signal.aborted &&
-            !op.activationPending &&
-            op.stage === 'completed' &&
-            (op.status === 'ready' || op.status === 'rolled_back')
-        )
-      } catch (error) {
-        logger.warn('在线插件变更完成后保存窗口状态失败', error)
-      }
+      resumeWindowState?.()
       if (ownerId) this.excludedVersions = op.failureEvidence.excludedVersions
       signal.removeEventListener('abort', stop)
       await client.stop().finally(unlock)

@@ -23,12 +23,23 @@ function writeConfigFile(configPath: string, config: Record<string, unknown>): v
   }
 }
 
+// 备份和换入前都会核对文件内容。交接期间的窗口变化只影响当前窗口，不排队补写。
+const pausedWindows = new Map<string, symbol>()
+
 // 在主进程中同步读取、合并和写入，期间不让出事件循环给其他配置写入。
 export function patchConfigFile(
   configPath: string,
   patch: Record<string, unknown>,
   defaults: Record<string, unknown> = {}
 ): Record<string, unknown> {
+  // 窗口已隐藏到托盘。立即告知调用方本次偏好没有保存，让它恢复原选择并释放关闭按钮。
+  if (
+    pausedWindows.has(configPath) &&
+    patch?.lastCloseAction === 'tray' &&
+    typeof patch.confirmBeforeClose === 'boolean' &&
+    Object.keys(patch).length === 2
+  )
+    throw new Error('正在备份或切换运行环境，本次未保存关闭偏好')
   const current = readConfigFile(configPath)
   const config = { ...defaults, ...current, ...patch }
   writeConfigFile(configPath, config)
@@ -36,55 +47,19 @@ export function patchConfigFile(
 }
 
 type WindowState = { size?: string; location?: string; maximized: boolean }
-type PendingWindowState = {
-  state?: WindowState
-  defaults?: Record<string, unknown>
-  tray?: {
-    confirmBeforeClose: boolean
-    resolve: () => void
-    reject: (error: unknown) => void
-  }
-}
-const pausedWindows = new Map<string, PendingWindowState>()
 
-// 启动和在线插件批次均在持有独占锁时调用。备份与换入都要核对配置摘要，不能回写整份旧配置。
 export function pauseWindowStateSaves(configPath: string) {
-  const pending: PendingWindowState = {}
-  pausedWindows.get(configPath)?.tray?.reject(new Error('上次交接已失效，未保存关闭偏好'))
-  pausedWindows.set(configPath, pending)
-  return (committed: boolean) => {
-    if (pausedWindows.get(configPath) !== pending) return
-    pausedWindows.delete(configPath)
-    if (!committed) {
-      pending.tray?.reject(new Error('交接未完成，未保存关闭偏好'))
-      return
-    }
-    if (!pending.state && !pending.tray) return
-    try {
-      writeWindowState(configPath, pending)
-      pending.tray?.resolve()
-    } catch (error) {
-      pending.tray?.reject(error)
-      throw error
-    }
+  const owner = Symbol()
+  pausedWindows.set(configPath, owner)
+  return () => {
+    if (pausedWindows.get(configPath) === owner) pausedWindows.delete(configPath)
   }
 }
 
-// 关闭到托盘已隐藏主窗口，偏好保存等落盘后再向渲染端确认。退出操作不能等待交接结束。
-export function deferTrayPreferenceSave(configPath: string, patch: Record<string, unknown>) {
-  const pending = pausedWindows.get(configPath)
-  if (
-    !pending ||
-    patch?.lastCloseAction !== 'tray' ||
-    typeof patch.confirmBeforeClose !== 'boolean' ||
-    Object.keys(patch).length !== 2
-  )
-    return
-  const { confirmBeforeClose } = patch
-  pending.tray?.reject(new Error('关闭偏好已被更新的选择替代'))
-  return new Promise<void>((resolve, reject) => {
-    pending.tray = { confirmBeforeClose, resolve, reject }
-  })
+export function scheduleWindowStateSave(configPath: string, save: () => void) {
+  // 移动发生在备份期间时，即使 500ms 后备份已经结束也不能补写。
+  if (pausedWindows.has(configPath)) return null
+  return setTimeout(save, 500)
 }
 
 export function saveWindowState(
@@ -92,28 +67,13 @@ export function saveWindowState(
   state: WindowState,
   defaults: Record<string, unknown> = {}
 ) {
-  const pending = pausedWindows.get(configPath)
-  if (pending) {
-    pending.state = { ...pending.state, ...state }
-    pending.defaults = defaults
-    return
-  }
-  writeWindowState(configPath, { state, defaults })
-}
-
-function writeWindowState(configPath: string, { state, defaults, tray }: PendingWindowState) {
+  // 备份开始之前也可能已经排好了定时器，实际写入前再检查一次。
+  if (pausedWindows.has(configPath)) return
   const config = { ...defaults, ...readConfigFile(configPath) }
-  if (state) {
-    const ui = config.UI === undefined ? {} : config.UI
-    if (!ui || typeof ui !== 'object' || Array.isArray(ui))
-      throw new Error('窗口设置必须包含 JSON 对象')
-    config.UI = { ...ui, ...state }
-  }
-  if (tray) {
-    config.confirmBeforeClose = tray.confirmBeforeClose
-    config.lastCloseAction = 'tray'
-  }
-  writeConfigFile(configPath, config)
+  const ui = config.UI === undefined ? {} : config.UI
+  if (!ui || typeof ui !== 'object' || Array.isArray(ui))
+    throw new Error('窗口设置必须包含 JSON 对象')
+  writeConfigFile(configPath, { ...config, UI: { ...ui, ...state } })
 }
 
 /** 清理旧外观前同步确认磁盘仍选中它，不覆盖其他窗口刚保存的选择。 */

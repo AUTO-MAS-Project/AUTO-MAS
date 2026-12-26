@@ -94,7 +94,7 @@ import {
 } from './quitCoordinationState'
 import { attachRendererRecovery } from './services/rendererRecoveryService'
 import { promptLowPageZoom } from './services/pageZoomPrompt'
-import { deferTrayPreferenceSave, patchConfigFile, saveWindowState } from './utils/configFile'
+import { patchConfigFile, saveWindowState, scheduleWindowStateSave } from './utils/configFile'
 
 import { getLogger, initializeLogger } from './services/logger'
 import { checkGeneralLocalLogFile } from './services/generalLocalLogFile'
@@ -1055,10 +1055,11 @@ function createWindow() {
     initialBounds.width !== savedBounds.width ||
     initialBounds.height !== savedBounds.height
 
+  const windowConfigPath = path.join(getAppRoot(), 'config', 'frontend_config.json')
   const persistWindowBounds = (bounds: Rectangle, maximized: boolean, saveBounds = !maximized) => {
     try {
       saveWindowState(
-        path.join(getAppRoot(), 'config', 'frontend_config.json'),
+        windowConfigPath,
         {
           maximized,
           ...(saveBounds && {
@@ -1372,7 +1373,7 @@ function createWindow() {
     if (saveWindowStateTimeout) {
       clearTimeout(saveWindowStateTimeout)
     }
-    saveWindowStateTimeout = setTimeout(saveCurrentBounds, 500)
+    saveWindowStateTimeout = scheduleWindowStateSave(windowConfigPath, saveCurrentBounds)
   }
 
   win.on('resize', debounceSaveState)
@@ -2152,8 +2153,6 @@ ipcMain.handle('save-config', (event, patch, defaults) => {
     const appRoot = getAppRoot()
     const configDir = path.join(appRoot, 'config')
     const configPath = path.join(configDir, 'frontend_config.json')
-    const deferred = deferTrayPreferenceSave(configPath, patch)
-    if (deferred) return deferred
 
     if (patch?.upgradeBackup) {
       const { enabled } = patch.upgradeBackup

@@ -6,7 +6,7 @@ import { activeManifest } from './operationHandoffService'
 import { prepareOnlineHotUpdate } from './onlineHotUpdate'
 import { cancelScheduledWakeupQuit, finishScheduledWakeupQuit } from './scheduledWakeup'
 import { StartupHandoff } from './startupHandoff'
-import { deferTrayPreferenceSave, saveWindowState } from '../utils/configFile'
+import { patchConfigFile, saveWindowState } from '../utils/configFile'
 import { planCandidate } from './startupCandidate'
 import { PluginBatchService } from './pluginBatchService'
 import type { InitializationProgress } from './initializationService'
@@ -783,27 +783,28 @@ it('独占锁被拒时不读取或改写交接记录', async () => {
   expect(existsSync(file)).toBe(false)
 })
 
-it.each([true, false])('备份与换入期间推迟窗口写入，交接成功=%s', async succeeds => {
-  writeJson(config, { initializedVersion: origin, UI: { IfShowTray: true } })
+it.each([true, false])('备份与换入期间丢弃窗口和托盘偏好写入，交接成功=%s', async succeeds => {
+  writeJson(config, {
+    initializedVersion: origin,
+    UI: { IfShowTray: true, location: '10,10' },
+    lastCloseAction: 'quit',
+    confirmBeforeClose: true,
+  })
   const original = readFileSync(config, 'utf8')
   backupFailure = !succeeds
-  const saved = vi.fn()
-  const failed = vi.fn()
   const base = boundary.create.getMockImplementation()!
   boundary.create.mockImplementation(options => ({
     ...base(options),
     operation: async (action: string, id: string) => {
       if (action === 'backup-quiescent') {
-        deferTrayPreferenceSave(config, {
-          confirmBeforeClose: false,
-          lastCloseAction: 'tray',
-        })?.then(saved, failed)
+        expect(() =>
+          patchConfigFile(config, { confirmBeforeClose: false, lastCloseAction: 'tray' })
+        ).toThrow('未保存关闭偏好')
         saveWindowState(config, { location: '20,30', size: '1200,800', maximized: false })
         saveWindowState(config, { location: '40,50', size: '1280,900', maximized: false })
         expect(readFileSync(config, 'utf8')).toBe(original)
       }
       if (action === 'swap') {
-        expect(saved).not.toHaveBeenCalled()
         saveWindowState(config, { maximized: true })
         expect(readFileSync(config, 'utf8')).toBe(original)
       }
@@ -813,18 +814,14 @@ it.each([true, false])('备份与换入期间推迟窗口写入，交接成功=%
   expect(await service.run(version, origin, vi.fn())).toMatchObject({ success: succeeds })
   expect(actions).toContain('backup-quiescent')
   if (succeeds) {
-    expect(saved).toHaveBeenCalledOnce()
-    expect(failed).not.toHaveBeenCalled()
     expect(readJson(config)).toMatchObject({
-      confirmBeforeClose: false,
-      lastCloseAction: 'tray',
+      confirmBeforeClose: true,
+      lastCloseAction: 'quit',
       initializedVersion: version,
       initializedEnvironment: { sourceCommit: commit },
-      UI: { IfShowTray: true, location: '40,50', size: '1280,900', maximized: true },
     })
+    expect(readJson<{ UI: object }>(config)?.UI).toEqual({ IfShowTray: true, location: '10,10' })
   } else {
-    expect(saved).not.toHaveBeenCalled()
-    expect(failed).toHaveBeenCalledOnce()
     expect(readFileSync(config, 'utf8')).toBe(original)
   }
   saveWindowState(config, { maximized: false })
