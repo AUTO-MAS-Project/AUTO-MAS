@@ -2424,8 +2424,38 @@ def configured_tool_plugins(root: Path) -> dict[str, str | None]:
     return required
 
 
+_OKNTE_LAUNCHER_PROFILES = (
+    ("NTELauncher.exe", "NTELauncher", "NTEGame.exe"),
+    ("NTEGlobalLauncher.exe", "NTEGlobal", "NTEGlobalGame.exe"),
+    ("NTETWLauncher.exe", "NTETW", "NTETWGame.exe"),
+)
+_OKNTE_LAUNCHER_DIRS = frozenset(
+    subdir.casefold() for _, subdir, _ in _OKNTE_LAUNCHER_PROFILES
+)
+
+
+def _find_oknte_launcher_from_client(client_path: Path) -> str | None:
+    """从异环客户端路径沿安装根目录查找对应的官方启动器。"""
+    for ancestor in client_path.parents:
+        if ancestor.name.casefold() != "client":
+            continue
+        for root in ancestor.parents[:2]:
+            for _, subdir, window in _OKNTE_LAUNCHER_PROFILES:
+                candidate = root / subdir / window
+                if candidate.is_file():
+                    return str(candidate)
+            for shell, _, _ in _OKNTE_LAUNCHER_PROFILES:
+                candidate = root / shell
+                if candidate.is_file():
+                    return str(candidate)
+        break
+    return None
+
+
 def _client_info(kind, script, path):
     """只转换 MAS 保存的路径，复用现有官方启动器定位器。"""
+    from app.task.proxy_helpers import split_args
+
     game = script.get("Game", {})
     executable = normalize_path_input(path)
     if executable is None:
@@ -2439,35 +2469,66 @@ def _client_info(kind, script, path):
             executable = wuthering_waves.resolve_wuthering_waves_process_path(
                 Path(launcher)
             )
-    elif kind == "OkNteConfig" and executable.name.casefold() != "htgame.exe":
-        launcher = str(executable)
-        # 官方安装把 Client 与 NTELauncher 放在同一安装根下，不按全盘或进程名猜测。
-        install = (
-            executable.parent.parent
-            if executable.parent.name.casefold() == "ntelauncher"
-            else executable.parent
-        )
-        candidates = (
-            list((install / "Client").rglob("HTGame.exe"))
-            if (install / "Client").is_dir()
-            else []
-        )
-        if len(candidates) != 1:
-            raise ValueError(
-                "无法从异环启动器确定唯一客户端路径，请在游戏管理中重新选择客户端"
+    elif kind == "OkNteConfig":
+        if executable.name.casefold() != "htgame.exe":
+            launcher = str(executable)
+            # 官方安装把 Client 与启动器目录放在同一安装根下，不按全盘或进程名猜测。
+            install = (
+                executable.parent.parent
+                if executable.parent.name.casefold() in _OKNTE_LAUNCHER_DIRS
+                else executable.parent
             )
-        executable = candidates[0]
+            candidates = (
+                list((install / "Client").rglob("HTGame.exe"))
+                if (install / "Client").is_dir()
+                else []
+            )
+            if len(candidates) != 1:
+                raise ValueError(
+                    "无法从异环启动器确定唯一客户端路径，请在游戏管理中重新选择客户端"
+                )
+            executable = candidates[0]
+        elif not launcher:
+            launcher = _find_oknte_launcher_from_client(executable)
     arguments = game.get("Arguments") or ""
+    parsed_arguments = (
+        list(arguments) if isinstance(arguments, list) else split_args(arguments)
+    )
+    launch_with_launcher = kind != "OkwwConfig" or game.get("Type") == "Launcher"
+    if kind == "OkwwConfig" and not launch_with_launcher:
+        if not any(arg.lower().startswith("-krqlv=") for arg in parsed_arguments):
+            quality = "hd"
+            if launcher:
+                launcher_file = normalize_path_input(launcher)
+                if launcher_file is not None and launcher_file.is_file():
+                    from app.services import wuthering_waves
+
+                    try:
+                        selected = (
+                            wuthering_waves.read_wuthering_waves_launcher_selection(
+                                launcher_file
+                            )
+                        )
+                    except ValueError:
+                        selected = None
+                    if selected:
+                        quality = selected
+            parsed_arguments.insert(0, f"-krqlv={quality}")
+    elif (
+        kind == "OkNteConfig"
+        and launcher
+        and str(game.get("LaunchMode") or "").strip() == "Autoplay"
+        and not any(arg.casefold() == "/autoplay" for arg in parsed_arguments)
+    ):
+        parsed_arguments.append("/autoplay")
     return {
         "name": executable.stem,
         "type": "client",
         "concurrent_execution": False,
         "path": str(executable),
         "launch_path": launcher,
-        "launch_with_launcher": kind != "OkwwConfig" or game.get("Type") == "Launcher",
-        "arguments": arguments
-        if isinstance(arguments, list)
-        else shlex.split(arguments, posix=False),
+        "launch_with_launcher": launch_with_launcher,
+        "arguments": parsed_arguments,
     }
 
 

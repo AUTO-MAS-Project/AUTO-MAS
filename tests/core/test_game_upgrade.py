@@ -479,3 +479,160 @@ def test_desktop_migration_resumes_after_games_are_replaced(tmp_path, monkeypatc
     assert games["data"][gid]["info"]["name"] == "终末地"
     assert target["game_id"] == gid
     assert target["device_id"] in games["data"][gid]["devices"]["data"]
+
+
+def test_okww_direct_launch_migration_adds_quality_arg_and_splits_quoted_args(tmp_path):
+    """鸣潮直启未配档位时自动补画质参数，且参数拆解不保留分组引号。"""
+    import base64
+    import json
+
+    launcher = tmp_path / "launcher.exe"
+    client = (
+        tmp_path
+        / "Wuthering Waves Game"
+        / "Client"
+        / "Binaries"
+        / "Win64"
+        / "Client-Win64-Shipping.exe"
+    )
+    client.parent.mkdir(parents=True)
+    launcher.touch()
+    client.touch()
+
+    # 写入官方启动器当前画质选择（uhd）
+    state_file = tmp_path / "kr_game_cache" / "platform_ui_state.bin"
+    state_file.parent.mkdir(parents=True)
+    raw = json.dumps(
+        {"activeGameScope": {"gameIdentity": "Aki", "bundleName": "uhd"}}
+    ).encode("utf-8")
+    state_file.write_bytes(base64.b64encode(bytes(b ^ 0x63 for b in raw)))
+
+    direct_uid, launcher_uid = str(uuid4()), str(uuid4())
+    script_path = tmp_path / "scripts.yaml"
+    io.write_file(
+        script_path,
+        collection(
+            (
+                direct_uid,
+                "OkwwConfig",
+                {
+                    "Game": {
+                        "ClientPath": str(client),
+                        "Path": str(launcher),
+                        "Type": "Client",
+                        "Arguments": r'-profile "D:\Game Data\Profile A" -tag user#1 -fullscreen',
+                    }
+                },
+            ),
+            (
+                launcher_uid,
+                "OkwwConfig",
+                {
+                    "Game": {
+                        "ClientPath": str(client),
+                        "Path": str(launcher),
+                        "Type": "Launcher",
+                        "Arguments": "",
+                    }
+                },
+            ),
+        ),
+    )
+
+    migrate_game_documents(tmp_path)
+
+    bindings = io.read_dict_file(script_path)["data"]
+    games = io.read_dict_file(tmp_path / "games.yaml")["data"]
+    direct_info = games[bindings[direct_uid]["game"]["game_id"]]["info"]
+    launcher_info = games[bindings[launcher_uid]["game"]["game_id"]]["info"]
+
+    assert direct_info["launch_with_launcher"] is False
+    assert direct_info["arguments"] == [
+        "-krqlv=uhd",
+        "-profile",
+        r"D:\Game Data\Profile A",
+        "-tag",
+        "user#1",
+        "-fullscreen",
+    ]
+    assert launcher_info["launch_with_launcher"] is True
+    assert launcher_info["arguments"] == []
+
+
+def test_oknte_migration_resolves_global_launcher_autoplay_and_skips_url_mode(tmp_path):
+    """异环迁移支持国际服目录与客户端反推启动器、Autoplay 补 /autoplay，且排除 URL 模式。"""
+    # 国际服：启动器路径 -> 找 HTGame.exe，且 Autoplay 补 /autoplay
+    global_root = tmp_path / "global"
+    global_launcher = global_root / "NTEGlobal" / "NTEGlobalGame.exe"
+    global_client = global_root / "Client" / "HTGame.exe"
+    global_launcher.parent.mkdir(parents=True)
+    global_client.parent.mkdir(parents=True)
+    global_launcher.touch()
+    global_client.touch()
+
+    # 国服：旧路径为 HTGame.exe -> 向上反推启动器；LauncherUi 不补 /autoplay
+    cn_root = tmp_path / "cn"
+    cn_launcher = cn_root / "NTELauncher" / "NTEGame.exe"
+    cn_client = cn_root / "hd" / "Client" / "HTGame.exe"
+    cn_launcher.parent.mkdir(parents=True)
+    cn_client.parent.mkdir(parents=True)
+    cn_launcher.touch()
+    cn_client.touch()
+
+    global_uid, cn_uid, url_uid = str(uuid4()), str(uuid4()), str(uuid4())
+    script_path = tmp_path / "scripts.yaml"
+    io.write_file(
+        script_path,
+        collection(
+            (
+                global_uid,
+                "OkNteConfig",
+                {
+                    "Game": {
+                        "Type": "Client",
+                        "Path": str(global_launcher),
+                        "LaunchMode": "Autoplay",
+                    }
+                },
+            ),
+            (
+                cn_uid,
+                "OkNteConfig",
+                {
+                    "Game": {
+                        "Type": "Client",
+                        "Path": str(cn_client),
+                        "LaunchMode": "LauncherUi",
+                    }
+                },
+            ),
+            (
+                url_uid,
+                "OkNteConfig",
+                {
+                    "Game": {
+                        "Type": "URL",
+                        "Path": str(cn_client),
+                    }
+                },
+            ),
+        ),
+    )
+
+    migrate_game_documents(tmp_path)
+
+    bindings = io.read_dict_file(script_path)["data"]
+    games = io.read_dict_file(tmp_path / "games.yaml")["data"]
+
+    global_info = games[bindings[global_uid]["game"]["game_id"]]["info"]
+    assert global_info["path"] == str(global_client)
+    assert global_info["launch_path"] == str(global_launcher)
+    assert global_info["launch_with_launcher"] is True
+    assert global_info["arguments"] == ["/autoplay"]
+
+    cn_info = games[bindings[cn_uid]["game"]["game_id"]]["info"]
+    assert cn_info["path"] == str(cn_client)
+    assert cn_info["launch_path"] == str(cn_launcher)
+    assert cn_info["arguments"] == []
+
+    assert "game" not in bindings[url_uid]
