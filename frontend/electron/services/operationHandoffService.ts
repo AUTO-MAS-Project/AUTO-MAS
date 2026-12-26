@@ -69,8 +69,17 @@ export async function onlineBackup(
   request: BackupRequest,
   control: (endpoint: 'change-drain/backup', body: BackupRequest) => Promise<Response>
 ) {
-  const response = await control('change-drain/backup', request)
-  const payload = object(await response.json())
+  let response: Response
+  let payload: Obj
+  try {
+    response = await control('change-drain/backup', request)
+    payload = object(await response.json())
+  } catch (error) {
+    // 等不到回执不代表归档已停止，更不能据此恢复接单。
+    if (error instanceof Error && error.name === 'TimeoutError')
+      throw new OperationFailure('BACKUP_TIMEOUT', 'backing_up', true, '等待数据备份结果超时')
+    throw error
+  }
   if (!response.ok) {
     const detail =
       typeof payload.detail === 'object' && payload.detail !== null ? object(payload.detail) : {}

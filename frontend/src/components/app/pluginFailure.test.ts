@@ -32,6 +32,9 @@ it('具体错误优先于阶段名，恢复期间不承诺尚未应用', () => {
     startupOutcome: 'prepare_failed',
   } as const
   expect(failureKind(backup)).toBe('backup')
+  expect(failureKind({ ...backup, stage: 'backing_up', code: 'BACKUP_TIMEOUT' })).toBe(
+    'backupTimeout'
+  )
   expect(failureKind({ ...backup, code: 'BACKEND_EXIT_UNCONFIRMED' })).toBe('backendExit')
   expect(failureKind({ ...report, code: 'UNINSTALL_CONFIG_IN_USE' })).toBe('used')
   expect(failureKind({ ...report, recovery: 'repair_required' })).toBe('repair')

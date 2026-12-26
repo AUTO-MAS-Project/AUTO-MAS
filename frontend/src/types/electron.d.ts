@@ -328,7 +328,12 @@ export interface ElectronAPI extends DesktopMascotHostAPI, DesktopMascotTaskHost
   /** 倒计时结束或取消：撤回置顶 */
   powerWarningEnd?: () => Promise<void>
   appQuit: () => Promise<boolean>
-  appStopBackendForQuit?: () => Promise<{ success: boolean; error?: string }>
+  appStopBackendForQuit?: () => Promise<{
+    success: boolean
+    error?: string
+    stoppedWaiting?: 'cancelled' | 'timeout'
+  }>
+  onWaitingForBackup?: (callback: (waiting: boolean) => void) => () => void
   appObserveBackendClose?: (request?: FrontendCloseRequest) => void
   /** 等待用户确认期间暂停退出兜底，保留关闭请求锁。 */
   appWaitForQuitConfirmation?: () => Promise<boolean>

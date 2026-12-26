@@ -52,6 +52,7 @@ import {
 import { registerFileHandlers } from './ipc/fileHandlers'
 import {
   canReserveLocalWindowExit,
+  isPluginBackupRepair,
   registerAppUpdateHandlers,
   reserveLocalWindowUpdateAdmission,
   stopAppUpdateForShutdown,
@@ -127,7 +128,7 @@ import {
 } from './services/instanceConfig'
 import { resolveRuntimeLaunchModeDetail } from './services/runtime'
 import { resolveUpgradeBackupVersion } from './services/backendService'
-import type { OwnedAutomaticApplicationExit } from './services/applicationExit'
+import { BackupQuitWait, type OwnedAutomaticApplicationExit } from './services/applicationExit'
 import { setupStartupHardware, localStartupAttempt } from './services/startupHardware/monitor'
 import { startupProbeConfig, flushStartupHardwareLog } from './services/startupHardware/config'
 import { migrateUserData, selectUserDataLock } from './services/userDataMigration'
@@ -315,6 +316,7 @@ let quitConfirmationPending = false
 let quitPreviewConsent = false
 let quitSessionPolicy: DesktopSessionQuitPolicy = 'default'
 let quitBackendFlight: Promise<void> | null = null
+let backupQuitWait: BackupQuitWait | undefined
 let quitBackendStopped = false
 let relaunchAfterQuit = false
 let quitFallbackTimer: NodeJS.Timeout | null = null
@@ -1901,6 +1903,19 @@ ipcMain.handle('app-stop-backend-for-quit', async event => {
   if (localWindowExitConfirmation || localWindowExitAccepted)
     return { success: false, error: '正在确认仅关闭本地窗口' }
   if (getBackendOwnership() !== 'owned') return { success: true }
+  const backend = getBackendService()
+  const wait = new BackupQuitWait((waiting, first) => {
+    if (event.sender.isDestroyed()) return
+    // 标题栏关闭已经隐藏了窗口。只在首次等待时恢复焦点。
+    if (first) showMainWindow()
+    event.sender.send('app-waiting-for-backup', waiting)
+  })
+  const waitForBackup = async () => {
+    if (!isPluginBackupRepair() || event.sender.isDestroyed()) return false
+    backupQuitWait = wait
+    return wait.retry()
+  }
+  if (!quitBackendFlight) backend.waitForBackupOnQuit = waitForBackup
   quitRequestInFlight = true
   clearQuitFallback()
   try {
@@ -1916,7 +1931,14 @@ ipcMain.handle('app-stop-backend-for-quit', async event => {
   } catch (error) {
     logger.warn('受控退出未完成', error)
     cancelQuitRequest()
-    return { success: false, error: error instanceof Error ? error.message : String(error) }
+    return {
+      success: false,
+      stoppedWaiting: wait.stopped,
+      error: error instanceof Error ? error.message : String(error),
+    }
+  } finally {
+    if (backupQuitWait === wait) backupQuitWait = undefined
+    if (backend.waitForBackupOnQuit === waitForBackup) backend.waitForBackupOnQuit = undefined
   }
 })
 
@@ -1998,8 +2020,9 @@ ipcMain.handle('app-confirm-quit', (event, token: number) => {
 
 // 页面尚未保存时，后端还未进入关闭流程，允许取消主进程发出的退出请求。
 ipcMain.handle('app-cancel-quit', (event, token?: number) => {
-  if (isApplicationWindowSender(event, mainWindow, { allowDevelopment: true }))
-    cancelQuitRequest(token)
+  if (!isApplicationWindowSender(event, mainWindow, { allowDevelopment: true })) return
+  if (backupQuitWait?.cancel && token === undefined) backupQuitWait.cancel()
+  else cancelQuitRequest(token)
 })
 
 // 添加进程管理相关的 IPC 处理器

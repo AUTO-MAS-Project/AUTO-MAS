@@ -12,6 +12,7 @@ import { captureScheduledWakeupContext, scheduledWakeupBackendReady } from './sc
 
 import * as fs from 'fs'
 import { OperationFailure } from './operationHandoffService'
+import { handoffFetch } from './handoffFetch'
 import { installBlockMessage } from './installGuard'
 import { readInstalledRuntimeVersion } from './runtimeBinaryService'
 import { compareVersions } from './updateVersion'
@@ -215,6 +216,7 @@ export class BackendService {
   private latestSuperviseAttempt?: symbol
   private superviseLogSequence = 0
   private previewOwnerExited?: () => void
+  waitForBackupOnQuit?: () => Promise<boolean>
   private reapedBackendAttempt?: symbol
   private localWindowExit = false
   private automaticExitCancellation?: AbortController
@@ -379,23 +381,24 @@ export class BackendService {
     if (url.protocol !== 'http:' || !['localhost', '127.0.0.1', '[::1]'].includes(url.hostname))
       throw new Error('受控后端地址不是本机')
     // 分身可能逐个注销；只延长撤销回执预算，不把超过普通请求的 30 秒误报成取消失败。
+    const longRunning = endpoint === 'change-drain/backup' || endpoint === 'change-drain/lifecycle'
     const timeout = AbortSignal.timeout(
-      endpoint === 'change-drain/backup' || endpoint === 'change-drain/lifecycle'
-        ? 30 * 60_000
-        : endpoint === 'change-drain/abort'
-          ? 5 * 60_000
-          : 30_000
+      longRunning ? 30 * 60_000 : endpoint === 'change-drain/abort' ? 5 * 60_000 : 30_000
     )
-    return fetch(url, {
-      method: endpoint === 'change-drain' ? 'GET' : 'POST',
-      redirect: 'error',
-      signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
-      headers: {
-        'Content-Type': 'application/json',
-        'X-Mas-Desktop-Session': desktopSessionControlToken,
+    return handoffFetch(
+      url,
+      {
+        method: endpoint === 'change-drain' ? 'GET' : 'POST',
+        redirect: 'error',
+        signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Mas-Desktop-Session': desktopSessionControlToken,
+        },
+        body: JSON.stringify(body),
       },
-      body: JSON.stringify(body),
-    })
+      longRunning
+    )
   }
 
   stopForHandoff() {
@@ -1670,7 +1673,14 @@ export class BackendService {
     sessionPolicy: DesktopSessionQuitPolicy = 'default'
   ): Promise<BackendStopResult> {
     try {
-      return await this.shutdownPreparedRuntime(handle, endpoint, reason, automatic, sessionPolicy)
+      return await this.shutdownPreparedRuntime(
+        handle,
+        endpoint,
+        reason,
+        automatic,
+        sessionPolicy,
+        reason === 'normal' ? this.waitForBackupOnQuit : undefined
+      )
     } catch (error) {
       return (
         this.uncleanStop ?? {
@@ -1686,7 +1696,8 @@ export class BackendService {
     endpoint: string,
     reason: ApplicationExitReason,
     automatic?: AutomaticApplicationExit,
-    sessionPolicy: DesktopSessionQuitPolicy = 'default'
+    sessionPolicy: DesktopSessionQuitPolicy = 'default',
+    waitForBackup?: () => Promise<boolean>
   ) {
     if (!handle.capabilities.includes('stdin.shutdown')) throw new Error('Runtime 不支持受控关闭')
     let receipt: ApplicationExitReceipt | undefined
@@ -1703,7 +1714,15 @@ export class BackendService {
           throw new Error('自动退出交接已经失效')
         receipt = { instanceId: automatic.instanceId, preparationId: automatic.preparationId }
       } else {
-        receipt = await prepareApplicationExit(endpoint, reason, sessionPolicy)
+        receipt = await prepareApplicationExit(
+          endpoint,
+          reason,
+          sessionPolicy,
+          async () =>
+            this.runtimeHandle === handle &&
+            !!(await waitForBackup?.()) &&
+            this.runtimeHandle === handle
+        )
       }
       this.runtimeLifecycle.record('exit_preflight_confirmed', {
         runtimePid: handle.pid,
