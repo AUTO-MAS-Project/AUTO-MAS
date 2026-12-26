@@ -1,5 +1,7 @@
 {
   "failure": {
+    "updateState": "无法确认上次更新是否完成",
+    "updateStateNext": "请保留安装目录和备份，导出日志并反馈给开发者。",
     "more": "查看其他可选插件（{count}）",
     "collapse": "收起其他插件",
     "previewBlocked": "未能生成插件变更预览",

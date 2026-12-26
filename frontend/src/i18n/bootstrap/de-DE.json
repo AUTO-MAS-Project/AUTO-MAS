@@ -1,5 +1,7 @@
 {
   "failure": {
+    "updateState": "Der Abschluss des letzten Updates konnte nicht bestätigt werden",
+    "updateStateNext": "Lass den Installationsordner und die Sicherungen unverändert. Exportiere die Protokolle und sende sie an das Entwicklerteam.",
     "more": "Weitere Plugins anzeigen ({count})",
     "collapse": "Weitere Plugins ausblenden",
     "previewBlocked": "Keine Vorschau der Plugin-Änderungen",
