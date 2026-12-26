@@ -2183,6 +2183,8 @@
   "core.setting.notify.recruit": "Send top-tier recruitment alerts",
   "core.setting.notify.recruitTip": "Push an alert when recruitment shows the Senior Operator tag",
   "core.setting.notify.resultTime": "Send task results",
+  "core.setting.notify.taskRetry": "Task retry",
+  "core.setting.notify.taskRetryTip": "Notify via enabled global channels when an automatic task actually retries.",
   "core.setting.notify.resultTimeTip": "Push the result of a task run at the selected moment",
   "core.setting.notify.retryLoad": "Retry",
   "core.setting.notify.sendTest": "Send a test notification",

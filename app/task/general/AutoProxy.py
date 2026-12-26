@@ -32,6 +32,7 @@ from app.core.notify.localization import read_notification_text
 from app.core.notify.task_content import (
     build_script_statistics_payload as build_script_statistics_payload,
 )
+from app.core.notify.task_retry import observe_task_retries
 from app.core.ws import protocol
 from app.models.config import GeneralConfig, GeneralUserConfig
 from app.models.emulator import DeviceBase
@@ -346,6 +347,16 @@ class AutoProxyTask(ScriptAutoProxyBase[GeneralConfig, GeneralUserConfig]):
         if arguments:
             logger.info(f"检测到游戏已在运行，本轮不会应用启动参数（{arguments}）")
 
+    async def _run_main_task(self) -> None:
+        with observe_task_retries(
+            self,
+            self.task_info,
+            self.script_info.name,
+            self.cur_user_item.name,
+            is_cancelled=lambda: self.stopped_manually,
+        ):
+            await super()._run_main_task()
+
     async def main_task(self):
         """自动代理模式主逻辑"""
 
@@ -386,11 +397,12 @@ class AutoProxyTask(ScriptAutoProxyBase[GeneralConfig, GeneralUserConfig]):
         logger.info(f"开始代理账号: {self.cur_user_uid}")
         await self.cur_user_item.set_state(status="运行")
 
-        for i in range(self.script_config.Run.RunTimesLimit):
+        attempt_limit = self.script_config.Run.RunTimesLimit
+        for i in range(attempt_limit):
             if self.run_complete:
                 break
             self._attempt_started = False
-            begin_attempt(self, i + 1)
+            begin_attempt(self, i + 1, limit=attempt_limit)
             logger.info(
                 f"账号 {self.cur_user_item.name} - 尝试次数: {i + 1}/{self.script_config.Run.RunTimesLimit}"
             )

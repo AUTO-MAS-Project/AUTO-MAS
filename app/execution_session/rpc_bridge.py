@@ -151,9 +151,39 @@ def unpack_payload(content: Frame) -> NotifyPayload:
 
 
 class Notifications:
-    def __init__(self, bridge: Bridge, global_statistics: bool):
+    def __init__(
+        self,
+        bridge: Bridge,
+        global_statistics: bool,
+        retry_jobs: asyncio.TaskGroup | None = None,
+    ):
         self.bridge = bridge
         self.global_statistics = global_statistics
+        self._retry_jobs = retry_jobs
+
+    def submit_task_retry(
+        self, payload: NotifyPayload, *, task_info: TaskItem
+    ) -> DispatchResult:
+        """只请求宿主用原有通知渠道投递；分身不需要渠道配置。"""
+        from app.models.notification.channel import DispatchResult
+
+        if self._retry_jobs is None:
+            return DispatchResult()
+
+        async def submit() -> None:
+            try:
+                await self._deliver(
+                    "notify", task_retry=True, payload=pack_payload(payload)
+                )
+            except Exception as exc:
+                from app.utils import get_logger
+
+                get_logger("任务通知").warning(
+                    f"分身重试提醒未提交: {type(exc).__name__}"
+                )
+
+        self._retry_jobs.create_task(submit())
+        return DispatchResult(queued=True)
 
     def global_target(self, **options: object) -> Frame:
         return {"scope": "global", **options}

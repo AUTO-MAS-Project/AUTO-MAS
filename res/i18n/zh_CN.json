@@ -2183,6 +2183,8 @@
   "core.setting.notify.recruit": "推送公招高资喜报",
   "core.setting.notify.recruitTip": "公招出现「高级资深干员」词条时推送喜报",
   "core.setting.notify.resultTime": "推送任务结果时机",
+  "core.setting.notify.taskRetry": "任务重试",
+  "core.setting.notify.taskRetryTip": "自动代理真的开始重试时，向已启用的全局渠道发送提醒。",
   "core.setting.notify.resultTimeTip": "在选定的时机推送任务执行结果",
   "core.setting.notify.retryLoad": "重试",
   "core.setting.notify.sendTest": "发送测试通知",

@@ -120,7 +120,7 @@ export function channelSummary(
 
 /**
  * 描述端点失败时「通知内容」的兜底字段：字段语义固定，只复用既有词表键，
- * 保住三个全局推送策略可改（保存走 handleSettingChange，不依赖描述表）。
+ * 保住全局推送策略可改（保存走 handleSettingChange，不依赖描述表）。
  * 正常态一律以后端描述表为准；下拉选项值是后端配置字面量，不能翻译。
  */
 export const FALLBACK_POLICY_FIELDS: NotifyChannelFieldOut[] = [
@@ -135,6 +135,13 @@ export const FALLBACK_POLICY_FIELDS: NotifyChannelFieldOut[] = [
       { value: '仅失败时', labelKey: 'core.setting.pushTime.failOnly' },
     ],
     tipKey: 'core.setting.notify.resultTimeTip',
+  },
+  {
+    group: 'Notify',
+    name: 'IfSendTaskRetry',
+    labelKey: 'core.setting.notify.taskRetry',
+    control: 'bool',
+    tipKey: 'core.setting.notify.taskRetryTip',
   },
   {
     group: 'Notify',

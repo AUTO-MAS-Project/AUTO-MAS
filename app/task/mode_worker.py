@@ -6,6 +6,7 @@ from abc import ABCMeta, abstractmethod
 from contextlib import nullcontext
 from typing import TYPE_CHECKING, ClassVar
 
+from app.core.notify.task_retry import observe_task_retries
 from app.models.config import UserConfigType, UserEntry
 from app.models.task import TaskMode
 from app.plugin.base.game import DeviceHandle
@@ -116,6 +117,16 @@ class ModeWorker(TaskBase):
 
 class AutoProxyWorker(ModeWorker):
     mode = TaskMode.AUTO_PROXY
+
+    async def main_task(self) -> None:
+        with observe_task_retries(
+            self,
+            self.task_info,
+            self.script_info.name,
+            self.user_info.info.name,
+            is_cancelled=lambda: self.cancelled,
+        ):
+            await super().main_task()
 
     async def final_task(self) -> None:
         try:

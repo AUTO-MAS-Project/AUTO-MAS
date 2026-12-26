@@ -671,6 +671,12 @@ class RemoteL3Runner:
                     compact_summary=data["compact_summary"],
                 )
             elif method == "notify":
+                if data.get("task_retry") is True:
+                    return asdict(
+                        Notify.submit_task_retry(
+                            unpack_payload(data["payload"]), task_info=task
+                        )
+                    )
                 operation = data.get("operation")
                 if operation is not None:
                     payload = unpack_payload(data["payload"])

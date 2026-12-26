@@ -98,7 +98,11 @@ async def _enable_worker_plugin(
 
 
 async def execute(
-    request: Frame, bridge: Bridge, *, log: QueuedWorkerLog | None = None
+    request: Frame,
+    bridge: Bridge,
+    *,
+    log: QueuedWorkerLog | None = None,
+    retry_jobs: asyncio.TaskGroup | None = None,
 ) -> None:
     paths = request["paths"]
     sys.path[:] = request["import_roots"]
@@ -117,7 +121,7 @@ async def execute(
             config=config,
             publisher=bridge,
             history=history_session,
-            notify=Notifications(bridge, request["global_statistics"]),
+            notify=Notifications(bridge, request["global_statistics"], retry_jobs),
             game_manager=None,
             game_maintenance=Maintenance(bridge),
             downloads=WorkerDownloads(bridge),
@@ -350,15 +354,17 @@ async def serve(
         failure_type = None
         if log is not None:
             log("worker_business_started")
-        try:
-            await execute(request, bridge, log=log)
-        except asyncio.CancelledError:
-            result = terminal(None, True)
-        except Exception as error:
-            failure_type = type(error).__name__
-            result = terminal(error, False)
-        else:
-            result = terminal(None, False)
+        # 业务可以继续重试；终帧前等宿主接收已提交请求，实际投递仍由宿主后台拥有。
+        async with asyncio.TaskGroup() as retry_jobs:
+            try:
+                await execute(request, bridge, log=log, retry_jobs=retry_jobs)
+            except asyncio.CancelledError:
+                result = terminal(None, True)
+            except Exception as error:
+                failure_type = type(error).__name__
+                result = terminal(error, False)
+            else:
+                result = terminal(None, False)
         if log is not None:
             log(
                 "worker_business_finished",

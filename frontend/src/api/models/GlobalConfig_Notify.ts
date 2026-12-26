@@ -40,6 +40,10 @@ export type GlobalConfig_Notify = {
      */
     IfSendSixStar?: (boolean | null);
     /**
+     * 是否在自动代理实际重试时推送通知
+     */
+    IfSendTaskRetry?: (boolean | null);
+    /**
      * 是否发送统计信息
      */
     IfSendStatistic?: (boolean | null);

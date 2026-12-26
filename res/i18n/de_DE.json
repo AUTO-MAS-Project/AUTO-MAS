@@ -2183,6 +2183,8 @@
   "core.setting.notify.recruit": "Erstklassige Bewerbungsausschreibungen senden",
   "core.setting.notify.recruitTip": "Drücken Sie eine Warnung, wenn die Rekrutierung das Tag Senior Operator zeigt",
   "core.setting.notify.resultTime": "Aufgabenresultate senden",
+  "core.setting.notify.taskRetry": "Aufgabenwiederholung",
+  "core.setting.notify.taskRetryTip": "Benachrichtigt über aktive globale Kanäle, wenn eine automatische Aufgabe erneut versucht wird.",
   "core.setting.notify.resultTimeTip": "Drücken Sie im ausgewählten Moment das Ergebnis eines Tasks",
   "core.setting.notify.retryLoad": "Erneut versuchen",
   "core.setting.notify.sendTest": "Eine Testmeldung senden",

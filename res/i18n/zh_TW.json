@@ -2183,6 +2183,8 @@
   "core.setting.notify.recruit": "推送公招高資喜報",
   "core.setting.notify.recruitTip": "公招出現「高階資深幹員」詞條時推送喜報",
   "core.setting.notify.resultTime": "推送任務結果時機",
+  "core.setting.notify.taskRetry": "任務重試",
+  "core.setting.notify.taskRetryTip": "自動代理實際開始重試時，向已啟用的全域管道傳送提醒。",
   "core.setting.notify.resultTimeTip": "在選定的時機推送任務執行結果",
   "core.setting.notify.retryLoad": "重試",
   "core.setting.notify.sendTest": "傳送測試通知",
