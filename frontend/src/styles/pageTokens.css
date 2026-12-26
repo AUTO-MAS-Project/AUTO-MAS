@@ -19,6 +19,17 @@
   --app-page-surface-shadow: var(--ant-box-shadow-tertiary);
   /* 表面内部的分隔线。带背景图的外观下会换成不依赖皮肤边框色的线，见 appearanceSurfaces.css。 */
   --app-page-divider-color: var(--ant-color-border-secondary);
+  /* 设置行栅格：SettingRow 与通知策略等复用同一布局的行共用，避免尺寸各写一份。 */
+  --app-setting-row-control-min: 220px;
+  --app-setting-row-control-max: 320px;
+  --app-setting-row-gap: 24px;
+  --app-setting-row-min-height: 64px;
+  --app-setting-row-padding-block: 13px;
+  --app-setting-row-card-control-min: 200px;
+  --app-setting-row-card-control-max: 240px;
+  --app-setting-row-card-gap: 20px;
+  --app-setting-row-card-min-height: 58px;
+  --app-setting-row-card-padding-block: 12px;
   /* 第二主题色：给压在表面上读的字用（页面标题、文档链接），主题色本身常常只够当按钮底色，
      当文字对比度不够。外观包可以用 tokens.colorSecondary 指定（useTheme 写到根元素上），
      没指定时取主题色往正文色靠一半。 */

@@ -13,6 +13,7 @@ withDefaults(
     label?: string
     /** 标签后的补充提示 */
     hint?: string
+    /** 第二行说明；设置页已统一改用 hint，工具页与签到页仍有调用 */
     description?: string
     /** 控件另起一行、左对齐（选项卡片、长输入等） */
     stacked?: boolean
@@ -70,11 +71,13 @@ withDefaults(
 <style scoped>
 .ui-row {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(240px, 320px);
-  gap: 32px;
+  grid-template-columns:
+    minmax(0, 1fr)
+    minmax(var(--app-setting-row-control-min), var(--app-setting-row-control-max));
+  gap: var(--app-setting-row-gap);
   align-items: center;
-  min-height: 64px;
-  padding: 13px 0;
+  min-height: var(--app-setting-row-min-height);
+  padding: var(--app-setting-row-padding-block) 0;
   border-bottom: 1px solid var(--ant-color-border-secondary);
 }
 
@@ -192,10 +195,12 @@ withDefaults(
 }
 
 .settings-card-grid .ui-row:not(.ui-row--stacked) {
-  grid-template-columns: minmax(0, 1fr) minmax(180px, 240px);
-  min-height: 58px;
-  gap: 20px;
-  padding-block: 12px;
+  grid-template-columns:
+    minmax(0, 1fr)
+    minmax(var(--app-setting-row-card-control-min), var(--app-setting-row-card-control-max));
+  min-height: var(--app-setting-row-card-min-height);
+  gap: var(--app-setting-row-card-gap);
+  padding-block: var(--app-setting-row-card-padding-block);
 }
 
 .about-settings .ui-row:not(.ui-row--stacked) {
@@ -205,7 +210,8 @@ withDefaults(
   padding-block: 10px;
 }
 
-@container (max-width: 560px) {
+/* 依赖祖先容器声明 container-type（设置页由 SectionCard 提供）；放到普通容器里窄窗不会折行。 */
+@container (max-width: 500px) {
   .ui-row,
   .settings-card-grid .ui-row:not(.ui-row--stacked),
   .about-settings .ui-row:not(.ui-row--stacked) {
