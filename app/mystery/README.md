@@ -11,9 +11,9 @@
 3. **密钥生成**：拼接 `mystery-v1|<deviceHash>|<backendHash>|<issuedAt>`（`issuedAt` 为十进制 UTC Unix 秒时间戳），计算 UTF-8 SHA-256，取前 6 字节做无填充 Base64URL 编码，得到区分大小写的 8 位密钥。
 4. **有效期与状态复用**：
    - Electron 主进程校验当前秒至前 1799 秒（30 分钟内有效，拒绝未来时间）；解锁成功后将北京时间日期与两项指纹写入 `config/frontend_config.json`，当日零点前有效。
-   - 后端读取同一份 `config/frontend_config.json` 复核解锁状态，使需要授权的附属插件（如 Token 获取）与入口页保持一致，未解锁时既不显示于市场也无法安装。
+   - 后端读取同一份 `config/frontend_config.json` 复核解锁状态，使 SignFlow 的 Token 获取与入口页保持一致，未解锁时既不显示于市场也无法安装。
 
 ## 关联页面与实现位置
 
-- 神秘入口首页是宿主唯一的解锁入口，每日解锁状态同时供受控插件策略使用：受控插件（名单见 `res/plugin_restricted.json`，可由 `AUTO_MAS_RESTRICTED_PLUGINS` 覆盖）未解锁时不进入市场、不可安装、不可首次启用。
+- 神秘入口首页是宿主唯一的解锁入口；SignFlow 的 Token 获取插件（`signflow_token`，旧版为 `token_adapter`）需要先在这里解锁，未解锁时既不进入市场，也不可安装、不可首次启用。
 - 社区登录（扫码 / 账密 / 短信）界面与凭据获取由 SignFlow 插件在「工具」页的 TAG 工作台内提供，宿主不再保留对应页面或接口。

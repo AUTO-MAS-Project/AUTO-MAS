@@ -32,7 +32,7 @@ from packaging.version import InvalidVersion, Version
 from app.config import NodeState, PluginBlock, config_manager
 from app.core.ws import Publisher
 from app.core.ws.protocol import ID_PLUGIN, PLUGIN_CAPABILITIES_UPDATED
-from app.mystery.gate import is_unlocked
+from app.mystery.gate import is_mystery_gated, is_unlocked
 from app.plugin import uv as uv_tool
 from app.plugin.base.extension import ExtensionPlugin
 from app.plugin.base.game import GameAdapterPlugin, GameTypeDecl
@@ -73,7 +73,6 @@ from app.plugin.types import (
     PluginState,
     SourceChange,
     SourcesChangedPayload,
-    restricted_plugin_names,
 )
 from app.plugin.uv.precheck import host_dependencies
 from app.plugin.ws_relay import PluginWsRelay
@@ -876,11 +875,11 @@ class _PluginManager:
             )
         if record.info.source == "installed":
             self._check_config_signal_adapter_version(name, record.info.version)
-        # 受控插件：未通过神秘入口校验时不可启用。已安装并启用的存量不受影响——
+        # 需要神秘入口授权的插件：未解锁时不可首次启用。已安装并启用的存量不受影响——
         # 它的启用请求走上面的早退，重载时拆下游再恢复的那一段由内部语境放行，
         # 因此跨日失效或手动锁定都不会让在用的插件掉线。
         if (
-            name in restricted_plugin_names()
+            is_mystery_gated(name)
             and ctx != LifecycleContext.RELOAD_CASCADE
             and not record.info.enabled
             and not is_unlocked()

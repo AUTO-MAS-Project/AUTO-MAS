@@ -19,6 +19,7 @@ from packaging.utils import canonicalize_name
 from app.config import UiVisibility
 from app.core import Config
 from app.core.plugin import Plugin
+from app.mystery.gate import is_mystery_gated
 from app.plugin.runtime.solver_input import (
     CatalogDisplayRecord,
     InstalledPluginRecord,
@@ -26,7 +27,7 @@ from app.plugin.runtime.solver_input import (
     SolverInputRequest,
     build_solver_input,
 )
-from app.plugin.types import PluginCodeDrift, restricted_plugin_names
+from app.plugin.types import PluginCodeDrift
 from app.utils.common.supervision import is_supervised
 
 
@@ -88,9 +89,8 @@ async def build_online_solver_input(request: SolverInputRequest) -> dict[str, An
         preferred_mirror=preferred_mirror,
     )
     if request.onlineBatchApply:
-        protected = restricted_plugin_names()
         for plugin in result.get("plugins", ()):
-            if plugin["pluginName"] in protected:
+            if is_mystery_gated(plugin["pluginName"]):
                 plugin["protected"] = True
             if plugin.get("action") == "uninstall" and any(
                 plugin["affectedData"].get(key, 0) for key in ("scripts", "plans")
@@ -134,10 +134,7 @@ def _check_batch_selection(request: SolverInputRequest) -> None:
             != canonicalize_name(change.packageName)
             or entry.info.version != change.version
             or entry._vis_install() != UiVisibility.SHOW
-            or (
-                entry.info.plugin_name in restricted_plugin_names()
-                and not is_unlocked()
-            )
+            or (is_mystery_gated(entry.info.plugin_name) and not is_unlocked())
         ):
             raise SolverInputError(
                 "CATALOG_SELECTION_CHANGED",
@@ -150,7 +147,7 @@ def _check_batch_selection(request: SolverInputRequest) -> None:
         record = Config.plugin_registry.by_name(name)
         if (
             record is None
-            or name in restricted_plugin_names()
+            or is_mystery_gated(name)
             or record.info.code_drift == PluginCodeDrift.PACKAGE_REMOVED
             or record._vis_uninstall() != UiVisibility.SHOW
         ):

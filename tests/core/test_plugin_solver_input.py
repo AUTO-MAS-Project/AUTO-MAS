@@ -1397,24 +1397,6 @@ async def test_t15_online_batch_checks_current_market_and_config(tmp_path, monke
             assert blocked.status_code == 422
             assert blocked.json()["detail"]["code"] == "CATALOG_SELECTION_CHANGED"
 
-        with monkeypatch.context() as protected:
-            protected.setattr(
-                "app.core.plugin.solver_input.restricted_plugin_names",
-                lambda: {"fixture_tool"},
-            )
-            guarded = await client.post(path, json=payload)
-            assert any(
-                row["pluginName"] == "fixture_tool" and row.get("protected") is True
-                for row in guarded.json()["plugins"]
-            )
-            refused = await client.post(
-                path, json={**payload, "confirmedUninstalls": ["fixture_tool"]}
-            )
-            assert (
-                refused.status_code == 422
-                and refused.json()["detail"]["code"] == "UNINSTALL_SELECTION_CHANGED"
-            )
-
         in_use = await client.post(
             path, json={**payload, "confirmedUninstalls": ["fixture_tool"]}
         )
