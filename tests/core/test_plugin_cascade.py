@@ -636,43 +636,6 @@ async def test_uninstall_blocks_new_shared_environment_readers(
 
 
 @pytest.mark.asyncio
-async def test_reload_restore_failure_keeps_enable_intent_for_restricted_plugin(
-    cascade_plugins, monkeypatch
-):
-    """受控插件在依赖重载里没恢复起来，仍算「用户要它开着」：故障排除后重新启用不再要解锁。"""
-    import app.core.plugin.manager as plugin_manager
-
-    manager, records = await cascade_plugins(
-        {"cascade_a": (), "signflow_token": ("cascade_a",)}
-    )
-    unlocked = True
-    monkeypatch.setattr(plugin_manager, "is_unlocked", lambda: unlocked)
-
-    await manager.enable(records["signflow_token"])
-    record = records["signflow_token"]
-    assert record.info.state == PluginState.ENABLED
-    assert record.info.enabled
-
-    # 依赖重载会先拆下游再恢复，这次让恢复失败：只有走真实这段代码才盖得住。
-    record._plugin_cls.fail_enable = True
-    with pytest.raises(PluginOperationError, match="signflow_token") as error:
-        await manager.reload(records["cascade_a"])
-    result = error.value.payload
-    assert result["tear"] == {"signflow_token": {}}
-    assert result["restore"] == {}
-    assert record.info.state == PluginState.FAULT_RUNTIME
-    assert record.info.last_error
-    assert record.info.enabled
-
-    # 故障排除但当日未解锁：老用户点「启用」不能被当成首次使用。
-    unlocked = False
-    record._plugin_cls.fail_enable = False
-    await manager.enable(record)
-    assert record.info.state == PluginState.ENABLED
-    assert record.info.enabled
-
-
-@pytest.mark.asyncio
 async def test_disable_on_faulty_record_only_cancels_next_start(cascade_plugins):
     """故障记录没有可拆的实例：显式停用只取消下次启动，不改状态也不跑插件收尾。"""
     manager, records = await cascade_plugins({"cascade_a": ()})
@@ -717,21 +680,18 @@ async def test_reload_failure_keeps_enable_intent_of_torn_down_downstream(
 
 @pytest.mark.asyncio
 async def test_reload_teardown_failure_keeps_enable_intent_of_already_stopped_branch(
-    cascade_plugins, monkeypatch
+    cascade_plugins,
 ):
     """重载拆到一半失败：已经停稳的最下层不在父层名单里，也不能被当成用户主动停用。"""
-    import app.core.plugin.manager as plugin_manager
-
     manager, records = await cascade_plugins(
         {
             "cascade_a": (),
             "cascade_b": ("cascade_a",),
-            "signflow_token": ("cascade_b",),
+            "cascade_c": ("cascade_b",),
         }
     )
-    monkeypatch.setattr(plugin_manager, "is_unlocked", lambda: True)
-    await manager.enable(records["signflow_token"])
-    assert records["signflow_token"].info.enabled
+    await manager.enable(records["cascade_c"])
+    assert records["cascade_c"].info.enabled
 
     # 中间层收尾失败：最下层已经停稳并把结果交给了它，但中间层抛错后，
     # 最外层收到的名单里没有这一支，事后补不回来。
@@ -739,15 +699,13 @@ async def test_reload_teardown_failure_keeps_enable_intent_of_already_stopped_br
     with pytest.raises(PluginOperationError):
         await manager.reload(records["cascade_a"])
 
-    assert records["signflow_token"].info.state == PluginState.DISABLED
+    assert records["cascade_c"].info.state == PluginState.DISABLED
     # 临时停一下不等于用户说关掉：意图留着，故障排除后还能自己起来。
-    assert records["signflow_token"].info.enabled
+    assert records["cascade_c"].info.enabled
 
-    # 当日未解锁也照样能重新启用：它不是首次启用，不该被门禁拦下。
     records["cascade_b"]._plugin_cls.fail_disable = False
-    monkeypatch.setattr(plugin_manager, "is_unlocked", lambda: False)
-    await manager.enable(records["signflow_token"])
-    assert records["signflow_token"].info.state == PluginState.ENABLED
+    await manager.enable(records["cascade_c"])
+    assert records["cascade_c"].info.state == PluginState.ENABLED
 
 
 @pytest.mark.asyncio

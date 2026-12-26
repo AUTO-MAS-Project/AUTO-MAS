@@ -43,14 +43,14 @@ def _dedicated_file(record: Any) -> Path:
 
 def _authorized_entries(record: Any) -> list[dict[str, str]]:
     from app.core import Config
-    from app.plugin.types import restricted_plugin_names
+    from app.mystery.gate import is_mystery_gated
 
     info = record.info
     if (
         info.is_core
         or info.is_local
         or info.source != "installed"
-        or info.plugin_name in restricted_plugin_names()
+        or is_mystery_gated(info.plugin_name)
         or info.code_drift == PluginCodeDrift.PACKAGE_REMOVED
         or record._vis_uninstall() != UiVisibility.SHOW
     ):

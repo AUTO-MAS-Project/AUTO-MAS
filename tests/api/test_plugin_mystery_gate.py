@@ -1,18 +1,14 @@
-"""受控插件只在神秘入口当日解锁后进入市场、可安装并可启用。
+"""SignFlow 的 Token 获取插件需要先在神秘入口解锁。
 
 守的是：
-- 市场目录接口对受控插件按不存在处理，其他插件不受影响；
+- 未解锁时市场目录接口按不存在处理，其余插件不受影响；
 - 直接提交安装触发器同样被拒，前端隐藏不是唯一防线；
 - 直接提交启用触发器同样被拒，且已安装已启用的存量不受解锁状态影响；
-- 解锁与未解锁只在同一个状态源上取反，不依赖请求参数；
-- 名单来自随仓库分发的 res/plugin_restricted.json，可由环境变量整体覆盖。
+- 解锁与未解锁只在同一个状态源上取反，不依赖请求参数。
 
 破坏方式：去掉 get_plugin_catalog 的过滤、把 on_install 的门禁挪到 Plugin.install 之后、
 或把 manager.enable 里的门禁挪到 _is_enabled 早退之前，对应用例随即变红。
 """
-
-import json
-from pathlib import Path
 
 import pytest
 import pytest_asyncio
@@ -30,14 +26,7 @@ from app.models.config import (
 )
 from app.plugin.base import BasePlugin
 from app.plugin.errors import PluginPrecheckError
-from app.plugin.types import (
-    RESTRICTED_PLUGIN_NAMES,
-    RESTRICTED_PLUGIN_NAMES_ENV,
-    RESTRICTED_PLUGIN_POLICY,
-    PluginState,
-    _load_restricted_plugin_names,
-    restricted_plugin_names,
-)
+from app.plugin.types import PluginState
 
 
 def _meta(package: str, identity: str) -> PluginMeta:
@@ -94,11 +83,19 @@ def _use_gate(monkeypatch, unlocked: bool) -> None:
     monkeypatch.setattr(mystery_gate, "is_unlocked", state)
 
 
-@pytest.mark.asyncio
-async def test_restricted_plugin_hidden_until_unlocked(market, monkeypatch):
-    """未解锁时只返回普通条目，解锁后受控条目重新出现。"""
-    assert "token_adapter" in RESTRICTED_PLUGIN_NAMES
+def test_mystery_gated_plugin_names():
+    """只有 SignFlow 的 Token 获取需要神秘入口授权。"""
+    assert mystery_gate.MYSTERY_GATED_PLUGIN_NAMES == frozenset(
+        {"signflow_token", "token_adapter"}
+    )
+    assert mystery_gate.is_mystery_gated("signflow_token") is True
+    assert mystery_gate.is_mystery_gated("signflow") is False
+    assert mystery_gate.is_mystery_gated("demo_adapter") is False
 
+
+@pytest.mark.asyncio
+async def test_mystery_gated_plugin_hidden_until_unlocked(market, monkeypatch):
+    """未解锁时只返回普通条目，解锁后需要授权的条目重新出现。"""
     _use_gate(monkeypatch, unlocked=False)
     locked = await plugin_api.get_plugin_catalog(plugin_api.PluginCatalogGetIn())
     names = {market[item.uid].effective.info.plugin_name for item in locked.order}
@@ -110,78 +107,12 @@ async def test_restricted_plugin_hidden_until_unlocked(market, monkeypatch):
     assert names == {"demo_adapter", "token_adapter", "signflow_token"}
 
 
-def test_restricted_plugin_policy_comes_from_packaged_file():
-    """默认名单随发行策略文件分发，而不是写死在宿主代码里。"""
-    document = json.loads(RESTRICTED_PLUGIN_POLICY.read_text(encoding="utf-8"))
-    assert RESTRICTED_PLUGIN_POLICY == (
-        Path(__file__).resolve().parents[2] / "res" / "plugin_restricted.json"
-    )
-    assert RESTRICTED_PLUGIN_NAMES == frozenset(document["restrictedPlugins"])
-    assert (
-        _load_restricted_plugin_names(RESTRICTED_PLUGIN_POLICY)
-        == RESTRICTED_PLUGIN_NAMES
-    )
-    assert "token_adapter" in RESTRICTED_PLUGIN_NAMES
-
-
-def test_restricted_plugin_names_env_override(monkeypatch):
-    """环境变量可整体替换受控名单，空值表示没有受控插件，移除后回到发行策略。"""
-    monkeypatch.delenv(RESTRICTED_PLUGIN_NAMES_ENV, raising=False)
-    assert restricted_plugin_names() == RESTRICTED_PLUGIN_NAMES
-
-    monkeypatch.setenv(RESTRICTED_PLUGIN_NAMES_ENV, "demo_adapter, token_adapter")
-    assert restricted_plugin_names() == frozenset({"demo_adapter", "token_adapter"})
-
-    monkeypatch.setenv(RESTRICTED_PLUGIN_NAMES_ENV, "")
-    assert restricted_plugin_names() == frozenset()
-
-
 @pytest.mark.asyncio
-async def test_restricted_plugin_env_override_controls_market(market, monkeypatch):
-    """覆盖后的名单同样作用于市场过滤，解锁状态不是唯一决定因素。"""
-    monkeypatch.delenv(RESTRICTED_PLUGIN_NAMES_ENV, raising=False)
-    _use_gate(monkeypatch, unlocked=False)
-    baseline = await plugin_api.get_plugin_catalog(plugin_api.PluginCatalogGetIn())
-    names = {market[item.uid].effective.info.plugin_name for item in baseline.order}
-    assert names == {"demo_adapter"}
-
-    monkeypatch.setenv(RESTRICTED_PLUGIN_NAMES_ENV, "demo_adapter")
-    overridden = await plugin_api.get_plugin_catalog(plugin_api.PluginCatalogGetIn())
-    names = {market[item.uid].effective.info.plugin_name for item in overridden.order}
-    assert names == {"token_adapter", "signflow_token"}
-
-    monkeypatch.setenv(RESTRICTED_PLUGIN_NAMES_ENV, "")
-    cleared = await plugin_api.get_plugin_catalog(plugin_api.PluginCatalogGetIn())
-    names = {market[item.uid].effective.info.plugin_name for item in cleared.order}
-    assert names == {"demo_adapter", "token_adapter", "signflow_token"}
-
-
-def test_restricted_plugin_policy_file_rejects_invalid_documents(tmp_path):
-    """策略文件缺失、非 JSON 或名单类型不符时显式报错，避免静默回退成没有受控插件。"""
-    with pytest.raises(RuntimeError, match="无法读取"):
-        _load_restricted_plugin_names(tmp_path / "missing.json")
-
-    invalid_json = tmp_path / "invalid.json"
-    invalid_json.write_text("{not json", encoding="utf-8")
-    with pytest.raises(RuntimeError, match="不是有效 JSON"):
-        _load_restricted_plugin_names(invalid_json)
-
-    for payload in (
-        "{}",
-        '{"restrictedPlugins": "token_adapter"}',
-        '{"restrictedPlugins": [""]}',
-        '{"restrictedPlugins": [1]}',
-    ):
-        document = tmp_path / "bad.json"
-        document.write_text(payload, encoding="utf-8")
-        with pytest.raises(RuntimeError, match="restrictedPlugins"):
-            _load_restricted_plugin_names(document)
-
-
-@pytest.mark.asyncio
-async def test_restricted_plugin_install_rejected_until_unlocked(market, monkeypatch):
+async def test_mystery_gated_plugin_install_rejected_until_unlocked(
+    market, monkeypatch
+):
     """绕过市场直接提交安装触发器时，未解锁仍旧拒绝且不进入装包流程。"""
-    restricted = next(
+    gated = next(
         item
         for item in market.values()
         if item.effective.info.plugin_name == "signflow_token"
@@ -189,7 +120,7 @@ async def test_restricted_plugin_install_rejected_until_unlocked(market, monkeyp
 
     _use_gate(monkeypatch, unlocked=False)
     with pytest.raises(PluginPrecheckError) as error:
-        await restricted.on_install()
+        await gated.on_install()
     assert "神秘入口" in str(error.value)
 
 
@@ -197,8 +128,8 @@ class _Plain(BasePlugin):
     """无配置、无服务的空插件，用于验证启用门禁本身。"""
 
 
-async def _restricted_record(isolated_app_paths, monkeypatch, *, state: str):
-    """在真实注册表集合里放一条受控插件记录并接上最小插件类。"""
+async def _gated_record(isolated_app_paths, monkeypatch, *, state: str):
+    """在真实注册表集合里放一条需要授权的插件记录并接上最小插件类。"""
     registry = PluginRegistryCollection.build([PluginRecord])
     await registry.activate()
     monkeypatch.setattr(isolated_app_paths, "plugin_registry", registry)
@@ -220,11 +151,11 @@ async def _restricted_record(isolated_app_paths, monkeypatch, *, state: str):
 
 
 @pytest.mark.asyncio
-async def test_restricted_plugin_enable_rejected_until_unlocked(
+async def test_mystery_gated_plugin_enable_rejected_until_unlocked(
     isolated_app_paths, monkeypatch
 ):
     """未解锁时绕过前端直接启用同样被拒，且不会落到 ENABLING 中间态。"""
-    record = await _restricted_record(isolated_app_paths, monkeypatch, state="disabled")
+    record = await _gated_record(isolated_app_paths, monkeypatch, state="disabled")
 
     _use_gate(monkeypatch, unlocked=False)
     with pytest.raises(PluginPrecheckError) as error:
@@ -235,11 +166,11 @@ async def test_restricted_plugin_enable_rejected_until_unlocked(
 
 
 @pytest.mark.asyncio
-async def test_restricted_plugin_enable_allowed_once_unlocked(
+async def test_mystery_gated_plugin_enable_allowed_once_unlocked(
     isolated_app_paths, monkeypatch
 ):
-    """当日已解锁时受控插件与普通插件行为一致，可以正常启用。"""
-    record = await _restricted_record(isolated_app_paths, monkeypatch, state="disabled")
+    """当日已解锁时需要授权的插件与普通插件行为一致，可以正常启用。"""
+    record = await _gated_record(isolated_app_paths, monkeypatch, state="disabled")
 
     _use_gate(monkeypatch, unlocked=True)
     await plugin_core.enable(record)
@@ -248,11 +179,11 @@ async def test_restricted_plugin_enable_allowed_once_unlocked(
 
 
 @pytest.mark.asyncio
-async def test_enabled_restricted_plugin_survives_locking(
+async def test_enabled_mystery_gated_plugin_survives_locking(
     isolated_app_paths, monkeypatch
 ):
     """已安装并启用的存量不受影响：锁回后再次启用直接早退，不报错也不停用。"""
-    record = await _restricted_record(isolated_app_paths, monkeypatch, state="enabled")
+    record = await _gated_record(isolated_app_paths, monkeypatch, state="enabled")
     record.info.enabled = True
     await record.commit()
 
@@ -263,11 +194,11 @@ async def test_enabled_restricted_plugin_survives_locking(
 
 
 @pytest.mark.asyncio
-async def test_restricted_plugin_enable_resumes_after_restart(
+async def test_mystery_gated_plugin_enable_resumes_after_restart(
     isolated_app_paths, monkeypatch
 ):
-    """上次启用过的受控插件在锁定后重启仍能恢复，不会因当日未解锁而掉线。"""
-    record = await _restricted_record(isolated_app_paths, monkeypatch, state="disabled")
+    """上次启用过的插件在锁定后重启仍能恢复，不会因当日未解锁而掉线。"""
+    record = await _gated_record(isolated_app_paths, monkeypatch, state="disabled")
     record.info.enabled = True
     await record.commit()
 
@@ -278,13 +209,11 @@ async def test_restricted_plugin_enable_resumes_after_restart(
 
 
 @pytest.mark.asyncio
-async def test_restricted_plugin_first_enable_after_fault_still_needs_unlock(
+async def test_mystery_gated_plugin_first_enable_after_fault_still_needs_unlock(
     isolated_app_paths, monkeypatch
 ):
     """故障态不等于「用户要它开着」：从未启用过的插件进故障态，启用仍要解锁。"""
-    record = await _restricted_record(
-        isolated_app_paths, monkeypatch, state="fault_runtime"
-    )
+    record = await _gated_record(isolated_app_paths, monkeypatch, state="fault_runtime")
 
     _use_gate(monkeypatch, unlocked=False)
     with pytest.raises(PluginPrecheckError) as error:

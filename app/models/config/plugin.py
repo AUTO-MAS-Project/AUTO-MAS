@@ -42,6 +42,7 @@ from app.config import (
     virtual_field,
 )
 from app.config.shortcuts import ui_visibility
+from app.mystery.gate import is_mystery_gated
 from app.plugin.base.plugin import BasePlugin
 from app.plugin.runtime.version_plugins import config_signal_adapter_minimum
 from app.plugin.types import (
@@ -49,7 +50,6 @@ from app.plugin.types import (
     PluginCodeDrift,
     PluginState,
     plugin_locale,
-    restricted_plugin_names,
 )
 
 
@@ -288,7 +288,7 @@ class PluginRecord(ConfigEntry):
     def _vis_uninstall(self) -> UiVisibility:
         """受保护、核心、本地和过渡态的插件不可卸载。"""
         info = self.effective.info
-        if info.plugin_name in restricted_plugin_names():
+        if is_mystery_gated(info.plugin_name):
             return UiVisibility.DISABLE
         if info.is_core or info.is_local or self._lifecycle_busy():
             return UiVisibility.DISABLE
@@ -555,8 +555,7 @@ class PluginMeta(ConfigEntry):
 
         if self._vis_install() != UiVisibility.SHOW:
             raise PluginPrecheckError("当前插件不可安装或升级，请刷新市场后重试")
-        # 受控插件与市场可见性同源，绕过市场的直接安装请求同样被拒。
-        if self.effective.info.plugin_name in restricted_plugin_names():
-            if not is_unlocked():
-                raise PluginPrecheckError("该插件需要先在神秘入口解锁后才能安装")
+        # 与市场可见性同源，绕过市场的直接安装请求同样被拒。
+        if is_mystery_gated(self.effective.info.plugin_name) and not is_unlocked():
+            raise PluginPrecheckError("该插件需要先在神秘入口解锁后才能安装")
         await Plugin.install(self)
