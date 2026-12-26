@@ -74,7 +74,12 @@ class LogLocator:
                 self.format += sample.suffix
 
     def _files(self, preview: bool) -> Iterator[Path]:
-        with os.scandir(self.sample.parent) as entries:
+        try:
+            entries = os.scandir(self.sample.parent)
+        except FileNotFoundError:
+            # 有些脚本首次写日志时才创建目录，按暂无日志处理。
+            return
+        with entries:
             for index, entry in enumerate(entries):
                 if preview and index >= 10000:
                     raise OverflowError("日志目录文件过多")
