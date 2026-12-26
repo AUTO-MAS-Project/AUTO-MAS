@@ -7,7 +7,7 @@ import type { DesktopSessionRequest } from '../../../electron/services/desktopSe
 
 export function useDesktopSessionState(active: () => boolean) {
   const { t } = useI18n()
-  const text = (key: string) => t('bootstrap.desktopSession.' + key)
+  const text = (key: string) => t(`bootstrap.desktopSession.${key}`)
   const api = window.electronAPI
   const supported = ref<boolean>()
   const state = ref<ChildSessionState>()
