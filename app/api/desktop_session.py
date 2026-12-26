@@ -704,13 +704,14 @@ async def _unmanaged_risk() -> dict[str, Any]:
     _manual_confirmation = check
     if check is None:
         return {"active": False}
+    programs = check.processes.names
     return {
         "active": True,
         "activeTasks": False,
         "controlMode": None,
         "sessionToken": check.token,
-        "unmanagedPrograms": None if check.programs is None else bool(check.programs),
-        "unmanagedProcesses": check.programs or (),
+        "unmanagedPrograms": None if programs is None else bool(programs),
+        "unmanagedProcesses": programs or (),
     }
 
 

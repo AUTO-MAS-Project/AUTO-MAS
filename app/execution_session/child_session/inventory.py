@@ -130,7 +130,10 @@ def login_baseline(session_id: int) -> dict[int, float]:
 
 
 def unmanaged_processes(
-    session_id: int, baseline: dict[int, float] | None = None
+    session_id: int,
+    baseline: dict[int, float] | None = None,
+    *,
+    instances: set[tuple[int, float]] | None = None,
 ) -> tuple[str, ...] | None:
     """只看目标会话。未知时交给用户确认，不能据此自动注销。"""
     from .worker import supervised_workers
@@ -163,13 +166,18 @@ def unmanaged_processes(
                     not _windows_shell(pid, name, token)
                     and process_session(pid) == session_id
                 ):
+                    # 仅手动注销需要复核进程实例。普通状态查询仍只收集名称。
+                    if instances is not None:
+                        instances.add((pid, psutil.Process(pid).create_time()))
                     names.add(Path(name).name)
             except psutil.NoSuchProcess:
                 continue
             except (OSError, Win32Error, psutil.AccessDenied):
                 if psutil.pid_exists(pid):
                     unknown = True
-        return tuple(sorted(names)) if names or not unknown else None
+        if unknown and (instances is not None or not names):
+            return None
+        return tuple(sorted(names))
     except (OSError, Win32Error):
         return None
 
