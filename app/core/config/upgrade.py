@@ -2354,8 +2354,11 @@ def default_game_plugins() -> tuple[tuple[str, str], ...]:
 def _document(root: Path, stem: str, legacy: str):
     for name in (stem + ".yaml", legacy + ".json"):
         path = root / name
-        if path.is_file():
-            return io.read_dict_file(path)
+        if not path.is_file():
+            continue
+        if name.endswith(".json") and is_blank_file(path):
+            break
+        return io.read_dict_file(path)
     return {"order": [], "data": {}}
 
 

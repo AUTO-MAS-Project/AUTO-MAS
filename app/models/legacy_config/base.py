@@ -299,7 +299,7 @@ class ConfigBase(ABC):
 
         if not self.file.exists():
             self.file.parent.mkdir(parents=True, exist_ok=True)
-            self.file.touch()
+            write_file(self.file, {})
 
         data = _load_json_file(self.file)
 
@@ -488,7 +488,7 @@ class MultipleConfig(Generic[T]):
 
         if not self.file.exists():
             self.file.parent.mkdir(parents=True, exist_ok=True)
-            self.file.touch()
+            write_file(self.file, {})
 
         data = _load_json_file(self.file)
 
