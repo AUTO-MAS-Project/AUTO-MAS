@@ -97,7 +97,7 @@
     "start": "启动",
     "viewLogs": "查看分身日志",
     "volume": "分身音量",
-    "closingHint": "正在关闭桌面分身，请等待任务收尾和会话注销。",
+    "closingHint": "正在注销桌面分身，请稍候。",
     "recheck": "重新检测环境",
     "recheckHint": "请手动处理下列问题，再点击「重新检测环境」。",
     "dispatched": "已派发，进度请查看主窗口调度页",
@@ -280,6 +280,8 @@
     "runtimeCheckHint": "启动时复核",
     "previewClose": {
       "unavailable": "无法连接到 MAS 后端",
+      "logoffUnconfirmed": "尚未确认桌面分身注销结果",
+      "logoffDetail": "关闭预览不会取消已提交的注销请求，也不会再次请求注销。",
       "forceDetail": "无法确认会话状态。强制关闭只释放此预览，不会发起 Windows 注销。",
       "wait": "继续等待",
       "force": "强制关闭预览",
@@ -569,6 +571,8 @@
     "runtimeCheckHint": "Checked again at launch",
     "previewClose": {
       "unavailable": "Cannot reach the MAS backend",
+      "logoffUnconfirmed": "Desktop session sign-out is not yet confirmed",
+      "logoffDetail": "Closing the preview will not cancel the sign-out request or send it again.",
       "forceDetail": "The session state is unknown. Force closing releases only this preview; it does not initiate Windows sign-out.",
       "wait": "Keep waiting",
       "force": "Force close preview",
@@ -858,6 +862,8 @@
     "runtimeCheckHint": "開始時に再確認",
     "previewClose": {
       "unavailable": "MAS バックエンドに接続できません",
+      "logoffUnconfirmed": "デスクトップセッションのサインアウトをまだ確認できません",
+      "logoffDetail": "プレビューを閉じても、送信済みのサインアウト要求は取り消されず、再送もされません。",
       "forceDetail": "セッションの状態を確認できません。強制終了はこのプレビューのみを閉じ、Windows のサインアウトは要求しません。",
       "wait": "待機を続ける",
       "force": "プレビューを強制終了",
@@ -1147,6 +1153,8 @@
     "runtimeCheckHint": "啟動時複核",
     "previewClose": {
       "unavailable": "無法連線至 MAS 後端",
+      "logoffUnconfirmed": "尚未確認桌面分身登出結果",
+      "logoffDetail": "關閉預覽不會取消已送出的登出要求，也不會再次要求登出。",
       "forceDetail": "無法確認工作階段狀態。強制關閉僅釋放此預覽，不會發起 Windows 登出。",
       "wait": "繼續等待",
       "force": "強制關閉預覽",
@@ -1436,6 +1444,8 @@
     "runtimeCheckHint": "Beim Start erneut geprüft",
     "previewClose": {
       "unavailable": "MAS-Backend nicht erreichbar",
+      "logoffUnconfirmed": "Abmeldung der Desktop-Sitzung noch nicht bestätigt",
+      "logoffDetail": "Beim Schließen der Vorschau wird die Abmeldeanforderung weder abgebrochen noch erneut gesendet.",
       "forceDetail": "Der Sitzungsstatus ist unbekannt. Das erzwungene Schließen betrifft nur diese Vorschau und meldet den Windows-Benutzer nicht ab.",
       "wait": "Weiter warten",
       "force": "Vorschau schließen erzwingen",
@@ -1725,6 +1735,8 @@
     "runtimeCheckHint": "Kontrolleras igen vid start",
     "previewClose": {
       "unavailable": "MAS-servern kan inte nås",
+      "logoffUnconfirmed": "Utloggningen från skrivbordssessionen har ännu inte bekräftats",
+      "logoffDetail": "Om du stänger förhandsvisningen avbryts inte begäran om utloggning och den skickas inte igen.",
       "forceDetail": "Sessionens tillstånd är okänt. Tvångsstängning stänger bara den här förhandsvisningen och begär ingen utloggning från Windows.",
       "wait": "Fortsätt vänta",
       "force": "Tvångsstäng förhandsvisningen",

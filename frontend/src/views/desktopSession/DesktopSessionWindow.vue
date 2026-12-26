@@ -29,8 +29,15 @@ const starting = ref(false)
 const checking = ref(true)
 const volume = ref(0)
 const changingControl = ref(false)
+const controlNotice = ref<'mas' | 'failed'>()
+let noticeTimer: ReturnType<typeof setTimeout> | undefined
 const disposers: (() => void)[] = []
 const api = window.electronAPI
+
+function clearControlNotice() {
+  clearTimeout(noticeTimer)
+  controlNotice.value = undefined
+}
 
 const statusText = computed(() => {
   if (snapshot.value?.closing) return t('bootstrap.desktopSession.closing')
@@ -180,16 +187,18 @@ async function start() {
 
 async function changeControlMode(mode: DesktopSessionControlMode) {
   if (changingControl.value || snapshot.value?.controlMode === mode) return
+  clearControlNotice()
   changingControl.value = true
   try {
     const result = await api?.desktopSessionSetControlMode?.(mode)
     if (!result || result.code || result.controlMode !== mode) {
-      message.error(t('bootstrap.desktopSession.controlFailed'))
+      controlNotice.value = 'failed'
     } else if (mode === 'mas') {
-      message.info(t('bootstrap.desktopSession.controlMasHintLogoff'))
+      controlNotice.value = 'mas'
+      noticeTimer = setTimeout(clearControlNotice, 6000)
     }
   } catch {
-    message.error(t('bootstrap.desktopSession.controlFailed'))
+    controlNotice.value = 'failed'
   } finally {
     changingControl.value = false
   }
@@ -222,6 +231,13 @@ async function readPending() {
 
 onMounted(async () => {
   const state = api?.onDesktopSessionState?.(value => {
+    if (
+      value.state !== 'connected' ||
+      value.sessionId !== snapshot.value?.sessionId ||
+      (value.controlMode !== snapshot.value?.controlMode &&
+        value.controlMode !== controlNotice.value)
+    )
+      clearControlNotice()
     snapshot.value = value
     // The main process has already failed the automatic task connection.
     if (value.pendingReboot && pending.value?.forTask) pending.value = null
@@ -233,6 +249,7 @@ onMounted(async () => {
   await check()
 })
 onBeforeUnmount(() => {
+  clearControlNotice()
   disposers.forEach(dispose => dispose())
 })
 </script>
@@ -298,6 +315,24 @@ onBeforeUnmount(() => {
       >
     </template>
     <template #alerts>
+      <!-- 原生 ActiveX 会盖住浮层，控制提示参与布局，让预览区域随之调整。 -->
+      <a-alert
+        v-if="running && !snapshot?.closing && controlNotice === 'failed'"
+        type="warning"
+        show-icon
+        :message="t('bootstrap.desktopSession.controlFailed')"
+      />
+      <a-alert
+        v-else-if="
+          running &&
+          !snapshot?.closing &&
+          controlNotice === 'mas' &&
+          snapshot?.controlMode === 'mas'
+        "
+        type="info"
+        show-icon
+        :message="t('bootstrap.desktopSession.controlMasHintLogoff')"
+      />
       <a-alert
         v-if="snapshot?.closing"
         type="info"

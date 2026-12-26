@@ -28,6 +28,7 @@ import {
   type DesktopSessionPromptContent,
   type DesktopSessionQuitConsent,
   type DesktopSessionRequest,
+  type DesktopSessionSnapshot,
 } from '../services/desktopSessionProtocol'
 import {
   getBackendOwnership,
@@ -165,6 +166,7 @@ export function registerDesktopSession(
   let trayHidden = false
   let silentHidden = false
   let closeFlight: Promise<CloseOutcome> | null = null
+  let signingOut: BrowserWindow | null = null
   let quitConsent: Promise<DesktopSessionQuitConsent> | null = null
   let retiring: BrowserWindow | null = null
   let retryRetiring: (() => void) | undefined
@@ -200,6 +202,14 @@ export function registerDesktopSession(
       issued + '.' + createHmac('sha256', desktopSessionControlToken).update(payload).digest('hex')
     )
   })
+  function publishPreviewState(snapshot: DesktopSessionSnapshot) {
+    if (!hasRenderer(preview)) return
+    // 注销期间的状态轮询不能提前撤掉进度提示，也不能影响下一扇预览窗。
+    preview.webContents.send(
+      'desktop-session:state',
+      signingOut === preview ? { ...snapshot, closing: true } : snapshot
+    )
+  }
   const service = new DesktopSessionService(
     snapshot => {
       if (snapshot.pendingReboot && autoConnect?.phase === 'waiting-preview')
@@ -211,7 +221,7 @@ export function registerDesktopSession(
         if (hasRenderer(main)) main.webContents.send('desktop-session:connection-changed', sid)
         tray.refresh()
       }
-      if (hasRenderer(preview)) preview.webContents.send('desktop-session:state', snapshot)
+      publishPreviewState(snapshot)
       // An in-flight attach can finish after a confirmation was opened.
       if (sid !== null && snapshot.windowState === 'visible' && shouldParkPreview())
         updateWindowState()
@@ -582,14 +592,15 @@ export function registerDesktopSession(
     if (quitConsent) return Promise.resolve('cancelled')
     if (closeFlight) return closeFlight
     const window = preview
-    const waitOnHost = <T>(work: Promise<T>) =>
+    const waitOnHost = <T>(work: Promise<T>, operation: 'preview' | 'logoff' = 'preview') =>
       window
         ? previewHostRequest(
             window,
             work,
             labels().previewClose,
             () => retireWindow(window),
-            source === 'manual' ? (getMainWindow() ?? window) : window
+            source === 'manual' ? (getMainWindow() ?? window) : window,
+            operation
           )
         : work
     if (window) prompts.get(window)?.finish('cancel')
@@ -618,7 +629,13 @@ export function registerDesktopSession(
             const { sessionToken } = risk
             if (typeof sessionToken !== 'string' || !sessionToken)
               throw new Error('session_changed')
-            await waitOnHost(service.close({ logoff: true, source, sessionToken }))
+            signingOut = window
+            try {
+              if (window) publishPreviewState(service.snapshot)
+              await waitOnHost(service.close({ logoff: true, source, sessionToken }), 'logoff')
+            } finally {
+              signingOut = null
+            }
           } else {
             return 'cancelled'
           }
@@ -630,6 +647,7 @@ export function registerDesktopSession(
       } catch (error) {
         if (previewFinalized || error instanceof PreviewReleased || (window && window !== preview))
           return 'closed'
+        if (window) publishPreviewState(service.snapshot)
         finishAutoConnect('cancelled')
         await showCloseFailure(owner)
         return 'unverified'
