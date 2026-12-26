@@ -106,8 +106,8 @@ import { useI18n } from 'vue-i18n'
 import { useConfirm } from '@/shared/composables/useConfirm'
 import draggable from 'vuedraggable'
 import type { ScriptListItem, ScriptListUser } from '@/modules/scripts/scriptListModel'
-import { useScriptApi } from '@/platform/scripts/useScriptApi'
-import { useUserApi } from '@/platform/scripts/useUserApi'
+import { useScriptApi } from '@/core/scripts/useScriptApi'
+import { useUserApi } from '@/core/scripts/useUserApi'
 const { t } = useI18n()
 const { confirm } = useConfirm()
 const { reorderScript } = useScriptApi()

@@ -17,7 +17,7 @@
 import { onUnmounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import LaunchStatus from './LaunchStatus.vue'
-import { SLOW_LAUNCH_THRESHOLD_MS, openLaunchLogWindow } from '@/platform/runtime/launch'
+import { SLOW_LAUNCH_THRESHOLD_MS, openLaunchLogWindow } from '@/core/runtime/launch'
 
 defineOptions({ name: 'BackendStartupOverlay' })
 

@@ -2,8 +2,8 @@
 import { message } from 'ant-design-vue'
 import { useI18n } from 'vue-i18n'
 import SettingRow from '@/shared/ui/SettingRow.vue'
-import { CURSOR_SIZE_MAX, CURSOR_SIZE_MIN } from '@/platform/appearance/appearanceCursor'
-import { useTheme } from '@/platform/appearance/useTheme'
+import { CURSOR_SIZE_MAX, CURSOR_SIZE_MIN } from '@/core/appearance/appearanceCursor'
+import { useTheme } from '@/core/appearance/useTheme'
 
 const { t } = useI18n()
 const { cursorSizePx, previewCursorSize } = useTheme()

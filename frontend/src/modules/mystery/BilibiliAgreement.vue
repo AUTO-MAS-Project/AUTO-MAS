@@ -2,8 +2,8 @@
 import { onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { SectionCard } from '@/shared/ui'
-import { useSettingsApi } from '@/platform/config/useSettingsApi'
-import { handleExternalLink } from '@/platform/runtime/openExternal'
+import { useSettingsApi } from '@/core/config/useSettingsApi'
+import { handleExternalLink } from '@/core/runtime/openExternal'
 
 const { t } = useI18n()
 const { loading, error, getSettings, updateSettings } = useSettingsApi()

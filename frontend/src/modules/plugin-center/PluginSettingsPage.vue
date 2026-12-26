@@ -6,21 +6,21 @@ import { message } from 'ant-design-vue'
 import { ArrowLeftOutlined } from '@ant-design/icons-vue'
 
 import { createReusableTemplate } from '@vueuse/core'
-import PluginUiMount from '@/plugin-host/runtime/PluginUiMount.vue'
-import type { PluginUiEditor } from '@/plugin-host/runtime/usePluginUiRuntime'
-import { compatibleWheel, indexPluginScriptTypes } from '@/platform/plugins/pluginScriptTypes'
-import type { PluginUiActivation } from '@/platform/plugins/pluginUiRequests'
-import type { SettingsChange } from '@/platform/plugins/usePluginSettingsDraft'
-import { DeclarativeForm } from '@/plugin-host/declarative'
+import PluginUiMount from '@/plugin-panel/runtime/PluginUiMount.vue'
+import type { PluginUiEditor } from '@/plugin-panel/runtime/usePluginUiRuntime'
+import { compatibleWheel, indexPluginScriptTypes } from '@/core/plugins/pluginScriptTypes'
+import type { PluginUiActivation } from '@/core/plugins/pluginUiRequests'
+import type { SettingsChange } from '@/core/plugins/usePluginSettingsDraft'
+import { DeclarativeForm } from '@/plugin-panel/declarative'
 import {
   declarativeGroups,
   resolveActionOwner,
   declarativeTables,
   declarativeValues,
   visibleGroups,
-} from '@/plugin-host/declarative/declarativeLayout'
+} from '@/plugin-panel/declarative/declarativeLayout'
 import PluginAvatar from './components/PluginAvatar.vue'
-import SettingsDirtyBar from '@/platform/ui/SettingsDirtyBar.vue'
+import SettingsDirtyBar from '@/core/ui/SettingsDirtyBar.vue'
 import SettingsLeaveModal from './settings/SettingsLeaveModal.vue'
 import { AppPage, PageHeader, StateView } from '@/shared/ui'
 import type { ConfigEntry_ui, PluginRegistryGetOut } from '@/api'
@@ -31,10 +31,10 @@ import {
   toInstalledViews,
   toMarketViews,
 } from '@/modules/plugin-center/pluginCenterModel'
-import { usePluginSettingsDraft } from '@/platform/plugins/usePluginSettingsDraft'
-import { useDeclarativeActions } from '@/plugin-host/declarative/useDeclarativeActions'
-import { usePluginApi } from '@/platform/plugins/usePluginApi'
-import { apiErrorMessage } from '@/platform/api/apiResult'
+import { usePluginSettingsDraft } from '@/core/plugins/usePluginSettingsDraft'
+import { useDeclarativeActions } from '@/plugin-panel/declarative/useDeclarativeActions'
+import { usePluginApi } from '@/core/plugins/usePluginApi'
+import { apiErrorMessage } from '@/core/api/apiResult'
 
 const { t, locale } = useI18n()
 const route = useRoute()

@@ -1,11 +1,11 @@
 import { defineStore } from 'pinia'
 import { ref } from 'vue'
-import { getConfig, saveConfig } from '@/platform/config/config'
+import { getConfig, saveConfig } from '@/core/config/config'
 import {
   DEFAULT_HOME_SATELLITE_STYLE,
   normalizeHomeSatelliteStyle,
   type HomeSatelliteStyle,
-} from '@/platform/config/homeSatellite'
+} from '@/core/config/homeSatellite'
 
 export const useHomeSatelliteStore = defineStore('home-satellite', () => {
   const style = ref<HomeSatelliteStyle>(DEFAULT_HOME_SATELLITE_STYLE)

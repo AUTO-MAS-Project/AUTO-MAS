@@ -4,7 +4,7 @@ import { useI18n } from 'vue-i18n'
 import type {
   OnlineAppearanceItem,
   OnlineAppearancePrepareProgress,
-} from '@/platform/appearance/appearance'
+} from '@/core/appearance/appearance'
 import { formatDownloadCount } from '../storeFiltering'
 import {
   formatOnlineAppearanceTime,

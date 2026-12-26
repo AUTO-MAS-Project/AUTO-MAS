@@ -4,8 +4,8 @@ import { useI18n } from 'vue-i18n'
 import { message } from 'ant-design-vue'
 import AppModal from '@/shared/ui/AppModal.vue'
 import SettingRow from '@/shared/ui/SettingRow.vue'
-import { getConfig, saveConfig } from '@/platform/config/config'
-import type { UpgradeBackupDirectory, UpgradeBackupSelection } from '@/platform/types/upgradeBackup'
+import { getConfig, saveConfig } from '@/core/config/config'
+import type { UpgradeBackupDirectory, UpgradeBackupSelection } from '@/core/types/upgradeBackup'
 
 const { t } = useI18n()
 const logger = window.electronAPI.getLogger('升级备份设置')

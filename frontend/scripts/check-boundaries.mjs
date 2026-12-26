@@ -1,6 +1,6 @@
 // 前端架构边界与契约一致性检查（随 yarn typecheck 与 CI 运行）：
 // 1. 顶层目录白名单（防旧路径 views/、components/、host/ 回流）
-// 2. 严格单向层依赖（shared < platform < plugin-host < modules < app）
+// 2. 严格单向层依赖（shared < core < plugin-panel < modules < app）
 // 3. 任何 */internal/* 文件禁止被父目录之外导入（消灭假 internal/）
 // 4. 跨业务模块只能走 public / public/<file>，禁止循环依赖
 // 5. @auto-mas/{ui,blocks,controls} 运行时导出与 docs/plugin/panel-sdk.d.ts 1:1 一致
@@ -11,7 +11,7 @@ import ts from 'typescript'
 import { parse } from 'vue/compiler-sfc'
 
 const src = fileURLToPath(new URL('../src/', import.meta.url))
-const allowedLayers = new Set(['api', 'app', 'shared', 'platform', 'plugin-host', 'modules'])
+const allowedLayers = new Set(['api', 'app', 'shared', 'core', 'plugin-panel', 'modules'])
 const dependencies = new Map()
 const errors = new Set()
 
@@ -34,7 +34,7 @@ for (const raw of readdirSync(src, { recursive: true })) {
     errors.add(`${file} 位于未允许的顶层目录 ${layer}/`)
     continue
   }
-  if (!['shared', 'platform', 'plugin-host', 'modules'].includes(layer)) continue
+  if (!['shared', 'core', 'plugin-panel', 'modules'].includes(layer)) continue
 
   let code = readFileSync(src + file, 'utf8')
   if (file.endsWith('.vue')) {
@@ -55,16 +55,16 @@ for (const raw of readdirSync(src, { recursive: true })) {
       continue
     }
     if (target.startsWith('../electron/')) continue
-    if (layer === 'platform') {
-      if (!['platform', 'shared', 'api'].includes(to)) errors.add(edge)
+    if (layer === 'core') {
+      if (!['core', 'shared', 'api'].includes(to)) errors.add(edge)
       continue
     }
-    if (layer === 'plugin-host') {
-      if (!['plugin-host', 'platform', 'shared', 'api'].includes(to)) errors.add(edge)
+    if (layer === 'plugin-panel') {
+      if (!['plugin-panel', 'core', 'shared', 'api'].includes(to)) errors.add(edge)
       continue
     }
     // layer === 'modules'
-    if (['plugin-host', 'platform', 'shared', 'api'].includes(to)) continue
+    if (['plugin-panel', 'core', 'shared', 'api'].includes(to)) continue
     if (to !== 'modules') {
       errors.add(edge)
       continue
@@ -144,8 +144,8 @@ const sdkSource = readFileSync(sdkPath, 'utf8')
 const sdkSf = ts.createSourceFile('panel-sdk.d.ts', sdkSource, ts.ScriptTarget.Latest, true)
 for (const [moduleName, entryFile] of [
   ['@auto-mas/ui', 'src/shared/ui/index.ts'],
-  ['@auto-mas/blocks', 'src/plugin-host/blocks/index.ts'],
-  ['@auto-mas/controls', 'src/plugin-host/pluginControls.ts'],
+  ['@auto-mas/blocks', 'src/plugin-panel/blocks/index.ts'],
+  ['@auto-mas/controls', 'src/plugin-panel/pluginControls.ts'],
 ]) {
   const runtimeExports = collectRuntimeValueExports(entryFile)
   const sdkExports = collectSdkModuleExports(sdkSf, moduleName)
@@ -185,7 +185,7 @@ function collectInterfaceMembers(sf, moduleName, interfaceNames) {
   return members
 }
 
-const contractPath = fileURLToPath(new URL('../src/plugin-host/contract.ts', import.meta.url))
+const contractPath = fileURLToPath(new URL('../src/plugin-panel/contract.ts', import.meta.url))
 const contractSf = ts.createSourceFile('contract.ts', readFileSync(contractPath, 'utf8'), ts.ScriptTarget.Latest, true)
 const runtimePanelMembers = collectInterfaceMembers(
   contractSf,

@@ -1,5 +1,5 @@
-import { useScriptApi } from '@/platform/scripts/useScriptApi'
-import { fetchPluginScriptTypes } from '@/platform/plugins/usePluginScriptTypes'
+import { useScriptApi } from '@/core/scripts/useScriptApi'
+import { fetchPluginScriptTypes } from '@/core/plugins/usePluginScriptTypes'
 import { buildOrbitModules, orbitKeysByScriptId, type OrbitModule } from '../satellite-config'
 import { useSatelliteStatus } from '../useSatelliteStatus'
 

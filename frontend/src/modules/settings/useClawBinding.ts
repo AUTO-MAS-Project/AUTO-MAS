@@ -2,8 +2,8 @@ import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { message } from 'ant-design-vue'
 import QRCode from 'qrcode'
-import { beginAnalyticsOperation } from '@/platform/telemetry/analytics'
-import type { AnalyticsEventProps } from '@/platform/telemetry/analyticsTypes'
+import { beginAnalyticsOperation } from '@/core/telemetry/analytics'
+import type { AnalyticsEventProps } from '@/core/telemetry/analyticsTypes'
 import {
   QqService,
   OpenClawQQTargetIn,

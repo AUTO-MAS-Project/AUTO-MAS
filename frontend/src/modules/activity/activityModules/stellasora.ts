@@ -1,7 +1,7 @@
 import { GameCalendarActivityCompletionIn } from '@/api'
 import { useStellaActivitySource } from '../useStellaActivitySource'
 import type { ActivityBannerSource } from '../activityBanner'
-import type { SraActivityItem, SraActivityOverview } from '@/platform/config/home'
+import type { SraActivityItem, SraActivityOverview } from '@/core/config/home'
 import {
   activityTimestamp,
   byActivityEnd,

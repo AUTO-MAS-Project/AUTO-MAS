@@ -1,9 +1,9 @@
 import { reactive, ref } from 'vue'
 import { defineStore } from 'pinia'
 import { ApiError, GetService, SetService, type TaskboardArchivedActivity } from '@/api'
-import { analyticsCountBucket } from '@/platform/telemetry/analytics'
+import { analyticsCountBucket } from '@/core/telemetry/analytics'
 import { beijingNowText } from '@/modules/activity/activityTime'
-import { apiOutcome, observeFeature } from '@/platform/telemetry/featureAnalytics'
+import { apiOutcome, observeFeature } from '@/core/telemetry/featureAnalytics'
 import { nextWeekResetAt, weekKeyOf } from '@/modules/activity/taskboardWeek'
 import type {
   TaskboardActivity,

@@ -8,7 +8,7 @@ import type {
   DesktopMascotIdleMessage,
   DesktopMascotUpdate,
   DesktopMascotDragStart,
-} from '../../src/platform/types/desktopMascot'
+} from '../../src/core/types/desktopMascot'
 import { getMascotLayout, getMascotSize, isMascotVisible } from './desktopMascotGeometry'
 import type { DesktopMascotOptions, DesktopMascotRuntime } from './desktopMascotTypes'
 

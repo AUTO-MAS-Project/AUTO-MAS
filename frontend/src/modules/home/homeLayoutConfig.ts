@@ -1,4 +1,4 @@
-import type { HomeLayoutConfig, HomeModuleKey } from '@/platform/config/home'
+import type { HomeLayoutConfig, HomeModuleKey } from '@/core/config/home'
 
 /** 活动轮播容器自身的模块键，既是排序里的一格，也是整组游戏卡的总开关 */
 export const HOME_ACTIVITY_CAROUSEL_KEY: HomeModuleKey = 'activities'

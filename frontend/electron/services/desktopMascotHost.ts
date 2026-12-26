@@ -3,8 +3,8 @@ import type {
   DesktopMascotColors,
   DesktopMascotIdleMessage,
   DesktopMascotMenuData,
-} from '../../src/platform/types/desktopMascot'
-import type { MascotAssets, MascotMenuDefinition } from '../../src/platform/types/mascotPack'
+} from '../../src/core/types/desktopMascot'
+import type { MascotAssets, MascotMenuDefinition } from '../../src/core/types/mascotPack'
 import { broadcastMascotChange } from '../ipc/mascotHandlers'
 import { getLogger } from './logger'
 import type { DesktopMascotMenuOptions, DesktopMascotMenuRuntime } from './desktopMascotMenuService'

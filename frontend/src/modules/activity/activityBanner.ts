@@ -1,4 +1,4 @@
-import type { SraActivityOverview } from '@/platform/config/home'
+import type { SraActivityOverview } from '@/core/config/home'
 
 /** 从各游戏数据源里抽出 banner 需要的几项，屏蔽字段命名差异 */
 export interface ActivityBannerSource {

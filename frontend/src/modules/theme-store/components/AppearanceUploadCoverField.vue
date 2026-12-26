@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { PictureOutlined } from '@ant-design/icons-vue'
 import { useI18n } from 'vue-i18n'
-import type { AppearanceCoverMode } from '@/platform/config/useShareApi'
+import type { AppearanceCoverMode } from '@/core/config/useShareApi'
 
 defineProps<{
   updating: boolean

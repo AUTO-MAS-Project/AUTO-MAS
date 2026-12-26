@@ -4,7 +4,7 @@ import { message } from 'ant-design-vue'
 import { useI18n } from 'vue-i18n'
 
 import { AppModal } from '@/shared/ui'
-import type { MyAppearanceItem } from '@/platform/config/useShareApi'
+import type { MyAppearanceItem } from '@/core/config/useShareApi'
 import type { MyAppearanceStore } from '../useMyAppearances'
 
 const props = defineProps<{

@@ -1,6 +1,6 @@
-import { managesBackendProcess } from '@/platform/runtime/environment'
-import type { RuntimeInitMode } from '@/platform/types/electron'
-import { beginAnalyticsOperation } from '@/platform/telemetry/analytics'
+import { managesBackendProcess } from '@/core/runtime/environment'
+import type { RuntimeInitMode } from '@/core/types/electron'
+import { beginAnalyticsOperation } from '@/core/telemetry/analytics'
 
 type InitializationDecisionMode = 'skip-home' | 'full-init' | 'force-backend-update'
 

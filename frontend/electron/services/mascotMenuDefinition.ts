@@ -1,4 +1,4 @@
-import type { MascotMenuDefinition } from '../../src/platform/types/mascotPack'
+import type { MascotMenuDefinition } from '../../src/core/types/mascotPack'
 import { assertOptionalNumber, assertPlainObject, fail } from './assetPackageService'
 
 /** 旧包使用同一协议的内置布局，不要求重新制作素材包。 */

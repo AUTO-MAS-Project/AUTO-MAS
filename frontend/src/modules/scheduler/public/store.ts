@@ -1,8 +1,8 @@
 import { computed, onScopeDispose, ref, watch } from 'vue'
 import { defineStore } from 'pinia'
 import { TaskMode } from '@/api'
-import { translate as t } from '@/platform/i18n'
-import { persistScope } from '@/platform/tasks/taskSelection'
+import { translate as t } from '@/core/i18n'
+import { persistScope } from '@/core/tasks/taskSelection'
 import {
   getTaskRuntimeState,
   getTaskRuntimeStates,
@@ -11,8 +11,8 @@ import {
   registerAcceptedTask,
   releaseTaskRuntime,
   type TaskRuntimeState,
-} from '@/platform/tasks/useTaskRuntimeState'
-import { resolveTaskCompletionFeedback } from '@/platform/tasks/taskFailures'
+} from '@/core/tasks/useTaskRuntimeState'
+import { resolveTaskCompletionFeedback } from '@/core/tasks/taskFailures'
 import {
   TASK_MODE_LABEL_KEYS,
   type SchedulerTab,

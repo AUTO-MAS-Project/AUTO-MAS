@@ -5,7 +5,7 @@ import type {
   AnalyticsInitializationCode,
   AnalyticsInitializationStage,
   AnalyticsRuntimeMode,
-} from '../../src/platform/telemetry/analyticsTypes'
+} from '../../src/core/telemetry/analyticsTypes'
 
 const codes = new Set<AnalyticsInitializationCode>([
   'RUNTIME_NOT_FOUND',

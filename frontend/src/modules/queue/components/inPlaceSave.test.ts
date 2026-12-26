@@ -8,10 +8,10 @@ import QueueItemManager from './QueueItemManager.vue'
 import TimeSetManager from './TimeSetManager.vue'
 
 const api = vi.hoisted(() => ({ updateSchedule: vi.fn(), updateTimeSet: vi.fn() }))
-vi.mock('@/platform/tasks/useQueueApi', () => ({
+vi.mock('@/core/tasks/useQueueApi', () => ({
   queueApi: { updateSchedule: api.updateSchedule },
 }))
-vi.mock('@/platform/config/useTimeSetApi', () => ({
+vi.mock('@/core/config/useTimeSetApi', () => ({
   Service: { updateTimeSetApiQueueTimeUpdatePost: api.updateTimeSet },
 }))
 vi.mock('vue-i18n', () => ({ useI18n: () => ({ t: (key: string) => key }) }))
@@ -28,10 +28,10 @@ vi.mock('@/shared/ui', () => ({
         h('section', slots.default?.()),
   }),
 }))
-vi.mock('@/platform/ui/ExecutionSessionSelect.vue', () => ({
+vi.mock('@/core/ui/ExecutionSessionSelect.vue', () => ({
   default: defineComponent({ inheritAttrs: false, setup: () => () => h('session') }),
 }))
-vi.mock('@/platform/ui/DragHandle.vue', () => ({
+vi.mock('@/core/ui/DragHandle.vue', () => ({
   default: defineComponent({ inheritAttrs: false, setup: () => () => h('handle') }),
 }))
 vi.mock('./QueueDeleteButton.vue', () => ({

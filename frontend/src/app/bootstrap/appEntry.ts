@@ -1,12 +1,12 @@
 // appEntry.ts - 统一的应用进入逻辑
 import router from '@/app/router/instance'
 import { bootstrapRealtimeResidents } from '@/app/bootstrap/realtimeResidents'
-import { connectWithRetry, initializeAppLifecycle } from '@/platform/lifecycle/useAppLifecycle'
+import { connectWithRetry, initializeAppLifecycle } from '@/core/lifecycle/useAppLifecycle'
 import { startTitlebarVersionCheck } from '@/modules/update/public/useVersionService'
-import { readUpdatePauseState, useUpdateChecker } from '@/platform/update/useUpdateChecker'
-import { markAsInitialized } from '@/platform/lifecycle/useAppInitialization'
-import { useBackendI18nStore } from '@/platform/i18n/backendI18n'
-import { measureStartup } from '@/platform/telemetry/startupTiming'
+import { readUpdatePauseState, useUpdateChecker } from '@/core/update/useUpdateChecker'
+import { markAsInitialized } from '@/core/lifecycle/useAppInitialization'
+import { useBackendI18nStore } from '@/core/i18n/backendI18n'
+import { measureStartup } from '@/core/telemetry/startupTiming'
 
 const logger = window.electronAPI.getLogger('应用入口')
 

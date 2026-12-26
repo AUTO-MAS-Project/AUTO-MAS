@@ -3,7 +3,7 @@ import { DeleteOutlined, EditOutlined } from '@ant-design/icons-vue'
 import { nextTick, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 
-import DragHandle from '@/platform/ui/DragHandle.vue'
+import DragHandle from '@/core/ui/DragHandle.vue'
 
 const { t } = useI18n()
 

@@ -2,8 +2,8 @@
 import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { SearchOutlined } from '@ant-design/icons-vue'
-import SelectableOptionCard from '@/platform/ui/SelectableOptionCard.vue'
-import SelectableOptionList from '@/platform/ui/SelectableOptionList.vue'
+import SelectableOptionCard from '@/core/ui/SelectableOptionCard.vue'
+import SelectableOptionList from '@/core/ui/SelectableOptionList.vue'
 import NoData from '@/shared/ui/NoData.vue'
 import ApiRetryAlert from '@/shared/components/ApiRetryAlert.vue'
 import {

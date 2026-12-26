@@ -1,13 +1,13 @@
-import { beginAnalyticsOperation } from '@/platform/telemetry/analytics'
+import { beginAnalyticsOperation } from '@/core/telemetry/analytics'
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { message, Modal } from 'ant-design-vue'
 import type { SelectValue } from 'ant-design-vue/es/select'
 import { useI18n } from 'vue-i18n'
 import { useConfirm } from '@/shared/composables/useConfirm'
-import { useTheme } from '@/platform/appearance/useTheme'
-import type { MascotSummary } from '@/platform/types/mascotPack'
-import { getConfig } from '@/platform/config/config'
-import { saveMascotPreference as saveConfig } from '@/platform/telemetry/preferenceAnalytics'
+import { useTheme } from '@/core/appearance/useTheme'
+import type { MascotSummary } from '@/core/types/mascotPack'
+import { getConfig } from '@/core/config/config'
+import { saveMascotPreference as saveConfig } from '@/core/telemetry/preferenceAnalytics'
 
 export const MASCOT_MIN_FPS = 1
 export const MASCOT_MAX_FPS = 120

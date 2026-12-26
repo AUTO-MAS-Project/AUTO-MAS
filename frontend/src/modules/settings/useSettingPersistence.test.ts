@@ -10,12 +10,12 @@ import {
   type OutBase,
   type SettingGetOut,
 } from '@/api'
-import { queryClient } from '@/platform/services/queryClient'
+import { queryClient } from '@/core/services/queryClient'
 
 vi.mock('vue-i18n', () => ({ useI18n: () => ({ t: (key: string) => key }) }))
-vi.mock('@/platform/i18n', () => ({ translate: (key: string) => key }))
+vi.mock('@/core/i18n', () => ({ translate: (key: string) => key }))
 vi.mock('ant-design-vue', () => ({ message: { error: vi.fn() } }))
-vi.mock('@/platform/telemetry/sentry', () => ({ setTelemetryEnabled: vi.fn() }))
+vi.mock('@/core/telemetry/sentry', () => ({ setTelemetryEnabled: vi.fn() }))
 vi.mock('@/modules/update/public/useVersionService', async () => {
   const { ref } = await import('vue')
   return { updateInfo: ref(null) }

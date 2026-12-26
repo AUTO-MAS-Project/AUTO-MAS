@@ -1,6 +1,6 @@
-import type { AppearanceCoverMode } from '@/platform/config/useShareApi'
-import type { AppearancePrecheckInfo, ImageDimensions } from '@/platform/appearance/appearance'
-import type { AppearanceCategory } from '@/platform/types/mascotPack'
+import type { AppearanceCoverMode } from '@/core/config/useShareApi'
+import type { AppearancePrecheckInfo, ImageDimensions } from '@/core/appearance/appearance'
+import type { AppearanceCategory } from '@/core/types/mascotPack'
 import type { InheritCoverState } from './myAppearance'
 
 export type UploadSubmissionMode = 'preview' | 'direct'

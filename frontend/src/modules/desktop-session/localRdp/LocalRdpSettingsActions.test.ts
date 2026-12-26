@@ -19,12 +19,12 @@ const mocks = vi.hoisted(() => ({
 }))
 
 vi.mock('ant-design-vue', () => ({ message: mocks.message }))
-vi.mock('@/platform/tasks/useTaskOptions', () => ({
+vi.mock('@/core/tasks/useTaskOptions', () => ({
   fetchTaskTargets: async () => [
     { value: 'selected-script', label: '托管 · Test', kind: 'script' },
   ],
 }))
-vi.mock('@/platform/config/config', () => ({
+vi.mock('@/core/config/config', () => ({
   getConfig: mocks.getConfig,
   saveConfig: mocks.saveConfig,
 }))

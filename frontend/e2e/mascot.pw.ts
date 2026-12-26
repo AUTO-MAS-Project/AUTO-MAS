@@ -3,7 +3,7 @@ import path from 'node:path'
 import { promisify } from 'node:util'
 import { _electron as electron, type ElectronApplication } from '@playwright/test'
 import { test, expect } from './fixtures'
-import type { DesktopMascotData } from '../src/platform/types/desktopMascot'
+import type { DesktopMascotData } from '../src/core/types/desktopMascot'
 
 declare global {
   var mascotE2E: {

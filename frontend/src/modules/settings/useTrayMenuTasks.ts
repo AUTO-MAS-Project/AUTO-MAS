@@ -1,7 +1,7 @@
 import { onScopeDispose, ref } from 'vue'
-import { fetchTaskTargets } from '../../platform/tasks/useTaskOptions'
-import { translate as t } from '@/platform/i18n'
-import { getApiErrorMessage } from '@/platform/api/apiError'
+import { fetchTaskTargets } from '../../core/tasks/useTaskOptions'
+import { translate as t } from '@/core/i18n'
+import { getApiErrorMessage } from '@/core/api/apiError'
 
 /** 读取托盘可启动的队列与脚本，不采集任务标签或标识。 */
 export function useTrayMenuTasks() {

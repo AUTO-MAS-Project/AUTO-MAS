@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import SchedulerLogPanel from '@/modules/scheduler/public/SchedulerLogPanel.vue'
-import type { WSTaskPrefetchData } from '@/platform/websocket/types'
+import type { WSTaskPrefetchData } from '@/core/websocket/types'
 
 const method = ref('FluxDown')
 const elapsed = ref(0)

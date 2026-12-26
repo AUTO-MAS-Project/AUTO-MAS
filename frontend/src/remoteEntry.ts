@@ -1,7 +1,7 @@
-import '@/platform/runtime/browserDevElectronAPI'
+import '@/core/runtime/browserDevElectronAPI'
 import '@/shared/styles/remoteWeb.css'
-import { applyHostMeta } from '@/platform/runtime/hostTime'
-import { installRemoteSessionGuard } from '@/platform/runtime/remoteSession'
+import { applyHostMeta } from '@/core/runtime/hostTime'
+import { installRemoteSessionGuard } from '@/core/runtime/remoteSession'
 
 type IdleWindow = Window & {
   requestIdleCallback?: (callback: () => void, options?: { timeout: number }) => number

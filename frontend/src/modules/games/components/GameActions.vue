@@ -1,11 +1,11 @@
 <script setup lang="ts">
-import { triggerBusy } from '@/platform/services/backgroundTasks'
+import { triggerBusy } from '@/core/services/backgroundTasks'
 import { ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type { ComponentHint } from '@/api'
-import type { PluginUiEditor, WheelMount } from '@/plugin-host/runtime/usePluginUiRuntime'
-import PluginUiMount from '@/plugin-host/runtime/PluginUiMount.vue'
-import type { GameRow } from '@/platform/games/games'
+import type { PluginUiEditor, WheelMount } from '@/plugin-panel/runtime/usePluginUiRuntime'
+import PluginUiMount from '@/plugin-panel/runtime/PluginUiMount.vue'
+import type { GameRow } from '@/core/games/games'
 import { useGameActionText } from '../useGameActionText'
 
 const props = defineProps<{

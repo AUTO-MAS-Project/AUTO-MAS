@@ -1,11 +1,11 @@
-import { beginAnalyticsOperation } from '@/platform/telemetry/analytics'
-import type { AnalyticsEventProps } from '@/platform/telemetry/analyticsTypes'
+import { beginAnalyticsOperation } from '@/core/telemetry/analytics'
+import type { AnalyticsEventProps } from '@/core/telemetry/analyticsTypes'
 import { useI18n } from 'vue-i18n'
 import { computed, onScopeDispose, ref } from 'vue'
-import { getConfig, saveConfig } from '@/platform/config/config'
-import { useScriptApi } from '@/platform/scripts/useScriptApi'
-import { onConnected } from '@/platform/websocket/connection'
-import type { HomeLayoutConfig, HomeModuleDescriptor, HomeModuleKey } from '@/platform/config/home'
+import { getConfig, saveConfig } from '@/core/config/config'
+import { useScriptApi } from '@/core/scripts/useScriptApi'
+import { onConnected } from '@/core/websocket/connection'
+import type { HomeLayoutConfig, HomeModuleDescriptor, HomeModuleKey } from '@/core/config/home'
 import {
   HOME_ACTIVITY_CAROUSEL_KEY,
   defaultHomeModuleOrder,

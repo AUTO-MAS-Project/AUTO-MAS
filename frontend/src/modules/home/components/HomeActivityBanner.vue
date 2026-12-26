@@ -63,8 +63,8 @@
 <script setup lang="ts">
 import { useI18n } from 'vue-i18n'
 import { ref, watch, type CSSProperties } from 'vue'
-import type { ActivityBannerItem } from '@/platform/config/home'
-import { handleExternalLink } from '@/platform/runtime/openExternal'
+import type { ActivityBannerItem } from '@/core/config/home'
+import { handleExternalLink } from '@/core/runtime/openExternal'
 import { formatActivityTime } from '@/modules/home/activityTime'
 
 const props = defineProps<{ item: ActivityBannerItem }>()

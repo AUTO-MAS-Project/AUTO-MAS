@@ -1,7 +1,7 @@
 import { ref } from 'vue'
 import { GetService } from '@/api'
-import { createEmptySraActivityOverview } from '@/platform/config/home'
-import type { SraActivityItem, SraActivityOverview } from '@/platform/config/home'
+import { createEmptySraActivityOverview } from '@/core/config/home'
+import type { SraActivityItem, SraActivityOverview } from '@/core/config/home'
 import { useHomeActivitySource } from './useHomeActivitySource'
 
 /** 后端从 StellaBase 中文日历整理出的条目 */

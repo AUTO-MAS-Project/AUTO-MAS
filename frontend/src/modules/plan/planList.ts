@@ -1,7 +1,7 @@
 import type { PlanGetOut } from '@/api'
 import { generateUniquePlanName } from '@/modules/plan/planNameUtils'
 import { getPlanTypeOption, type PlanConfigData } from '@/modules/plan/planTypeRegistry'
-import type { PluginScriptTypes } from '@/platform/plugins/pluginScriptTypes'
+import type { PluginScriptTypes } from '@/core/plugins/pluginScriptTypes'
 import type { PlanMode } from '@/modules/plan/planDays'
 
 export interface PlanListItem {

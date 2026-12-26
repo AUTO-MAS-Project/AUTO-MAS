@@ -1,10 +1,10 @@
 <script setup lang="ts">
-import { useConfigLoader } from '@/platform/config/configUiSync'
+import { useConfigLoader } from '@/core/config/configUiSync'
 import { computed, onMounted, reactive, ref } from 'vue'
 import { ApiOutlined, BellOutlined, FileTextOutlined } from '@ant-design/icons-vue'
 import { useI18n } from 'vue-i18n'
 import type { GlobalConfig, NotifyChannelOut } from '@/api'
-import type { DynamicSettingChangeHandler, SettingGroupChangeHandler } from '@/platform/config/settings'
+import type { DynamicSettingChangeHandler, SettingGroupChangeHandler } from '@/core/config/settings'
 import { Service } from '@/api'
 import { useClawBinding } from './useClawBinding'
 import NotifyChannelCard from './components/NotifyChannelCard.vue'
@@ -20,8 +20,8 @@ import {
 } from './notifyChannelView'
 import NotifyFieldRenderer from './components/NotifyFieldRenderer.vue'
 import SectionCard from '@/shared/ui/SectionCard.vue'
-import DocLink from '@/platform/ui/DocLink.vue'
-import { MAS_DOC_URLS } from '@/platform/runtime/openExternal'
+import DocLink from '@/core/ui/DocLink.vue'
+import { MAS_DOC_URLS } from '@/core/runtime/openExternal'
 
 const props = defineProps<{
   configUid: string

@@ -1,5 +1,5 @@
 import { GetService, TaskStatusOut } from '@/api'
-import { WS_TASK_NOTICE } from '@/platform/websocket/types'
+import { WS_TASK_NOTICE } from '@/core/websocket/types'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test'
 import { useNativeGuiSession } from './useNativeGuiSession'
 
@@ -14,11 +14,11 @@ const mocks = vi.hoisted(() => ({
 }))
 vi.mock('ant-design-vue', () => ({ message: mocks }))
 vi.mock('vue-i18n', () => ({ useI18n: () => ({ t: (key: string) => key }) }))
-vi.mock('@/platform/tasks/useTaskApi', () => ({
+vi.mock('@/core/tasks/useTaskApi', () => ({
   requestTaskStart: mocks.start,
   stopNativeConfig: mocks.stop,
 }))
-vi.mock('@/platform/websocket/useWebSocket', () => ({
+vi.mock('@/core/websocket/useWebSocket', () => ({
   useWebSocket: () => ({
     subscribe: (request: { type: string }, listener: (frame: unknown) => void) => {
       mocks.listeners.set(request.type, listener)
@@ -27,7 +27,7 @@ vi.mock('@/platform/websocket/useWebSocket', () => ({
     unsubscribe: (type: string) => mocks.listeners.delete(type),
   }),
 }))
-vi.mock('@/platform/config/configSessionDiscard', () => ({ showConfigDiscardWarning: vi.fn() }))
+vi.mock('@/core/config/configSessionDiscard', () => ({ showConfigDiscardWarning: vi.fn() }))
 
 const keys = {
   stopFailed: 'stopFailed',

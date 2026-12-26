@@ -14,7 +14,7 @@ import type {
   AppearanceTokens,
   InstalledAppearance,
   InstalledVariant,
-} from '../../src/platform/types/appearancePackage'
+} from '../../src/core/types/appearancePackage'
 import {
   AssetPackageError as AppearanceError,
   AssetPackageStore,

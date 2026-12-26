@@ -1,6 +1,6 @@
 import { onScopeDispose, ref } from 'vue'
 import { Service, type BackendHealthOut } from '@/api'
-import { translate as t } from '@/platform/i18n'
+import { translate as t } from '@/core/i18n'
 
 const HEALTH_PROBE_TIMEOUT_MS = 10_000
 

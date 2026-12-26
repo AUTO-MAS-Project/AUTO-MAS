@@ -4,13 +4,13 @@ import { useI18n } from 'vue-i18n'
 import { message, type FormInstance } from 'ant-design-vue'
 import { CloudUploadOutlined } from '@ant-design/icons-vue'
 import { AppModal } from '@/shared/ui'
-import { openExternalUrl } from '@/platform/runtime/openExternal'
+import { openExternalUrl } from '@/core/runtime/openExternal'
 import {
   IDLE_SHARE_AUTH,
   useShareApi,
   type ShareAuthState,
   type ShareRiskItem,
-} from '@/platform/config/useShareApi'
+} from '@/core/config/useShareApi'
 const props = defineProps<{ scriptId: string; scriptName: string }>()
 const { scriptId } = props
 const { t } = useI18n()

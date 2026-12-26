@@ -1,9 +1,9 @@
-import { i18n, translate as t } from '@/platform/i18n'
+import { i18n, translate as t } from '@/core/i18n'
 import { Service, type ConfigUpdateOut } from '@/api'
-import { useConfigQuery } from '@/platform/config/configUiSync'
-import { requestApi } from '@/platform/api/apiResult'
-import { pluginUiPost, type PluginUiActivation } from '@/platform/plugins/pluginUiRequests'
-import type { SettingsValues } from '../../platform/plugins/usePluginSettingsDraft'
+import { useConfigQuery } from '@/core/config/configUiSync'
+import { requestApi } from '@/core/api/apiResult'
+import { pluginUiPost, type PluginUiActivation } from '@/core/plugins/pluginUiRequests'
+import type { SettingsValues } from '../../core/plugins/usePluginSettingsDraft'
 
 export function useToolList() {
   const locale = i18n.global.locale

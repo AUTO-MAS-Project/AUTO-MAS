@@ -1,4 +1,4 @@
-import type { ElectronAPI } from '../src/platform/types/electron'
+import type { ElectronAPI } from '../src/core/types/electron'
 import { expect, test } from './fixtures'
 
 test.describe('@resource-store', () => {

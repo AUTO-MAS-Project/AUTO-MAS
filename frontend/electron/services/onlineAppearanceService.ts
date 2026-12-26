@@ -10,10 +10,10 @@ import * as fs from 'fs'
 import * as path from 'path'
 import { AppearanceError, getAppearance, getAppearanceRoot } from './appearanceService'
 
-import type { AppearanceCategory, MascotSummary } from '../../src/platform/types/mascotPack'
+import type { AppearanceCategory, MascotSummary } from '../../src/core/types/mascotPack'
 import { getMascot, getMascotRoot } from './mascotPackageService'
 
-// 与 src/platform/appearance/appearance.ts 的 OnlineAppearance* 同形；主进程不能 import src/，在此自行声明。
+// 与 src/core/appearance/appearance.ts 的 OnlineAppearance* 同形；主进程不能 import src/，在此自行声明。
 type AppearanceMode = 'light' | 'dark'
 type OnlineAppearanceErrorCode =
   | 'NETWORK'

@@ -1,5 +1,5 @@
 import type { PlanChangeOptions } from '@/modules/plan/planTypeRegistry'
-import type { usePlanApi } from '@/platform/plans/usePlanApi'
+import type { usePlanApi } from '@/core/plans/usePlanApi'
 
 // 辅助函数：根据路径构建嵌套对象
 // 例如 "Info.Name" -> { Info: { Name: value } }

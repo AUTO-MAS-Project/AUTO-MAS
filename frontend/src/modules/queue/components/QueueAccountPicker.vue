@@ -62,7 +62,7 @@
 import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { AppModal } from '@/shared/ui'
-import type { TaskScopeUser } from '@/platform/tasks/taskSelection'
+import type { TaskScopeUser } from '@/core/tasks/taskSelection'
 
 const props = defineProps<{
   scriptName?: string

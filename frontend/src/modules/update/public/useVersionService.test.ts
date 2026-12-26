@@ -4,7 +4,7 @@ import zhCN from '../../../../../res/i18n/zh_CN.json'
 
 vi.mock('ant-design-vue', () => ({ message: { warning: vi.fn() } }))
 vi.mock('@/api', () => ({ Service: {} }))
-vi.mock('@/platform/update/useUpdateChecker', () => ({
+vi.mock('@/core/update/useUpdateChecker', () => ({
   readUpdatePauseState: vi.fn(),
   requestUpdateCheck: vi.fn(),
 }))
@@ -37,7 +37,7 @@ it('托管时从 Runtime 状态读取提交，无需业务版本接口', async (
 })
 
 it('预检失败显示原因，同一失败不重复提醒；拒绝即作废就绪提示，成功后允许再次提醒', async () => {
-  const { i18n } = await import('@/platform/i18n')
+  const { i18n } = await import('@/core/i18n')
   i18n.global.mergeLocaleMessage('zh-CN', zhCN)
   i18n.global.locale.value = 'zh-CN'
   const flow = await import('./useVersionService')
@@ -78,10 +78,10 @@ it('预检失败显示原因，同一失败不重复提醒；拒绝即作废就�
 })
 
 it('被拒后重新检查：SDK 变化同时刷新整包版本，求解冲突只重查热更并保留明细', async () => {
-  const { i18n } = await import('@/platform/i18n')
+  const { i18n } = await import('@/core/i18n')
   i18n.global.mergeLocaleMessage('zh-CN', zhCN)
   i18n.global.locale.value = 'zh-CN'
-  const checker = await import('@/platform/update/useUpdateChecker')
+  const checker = await import('@/core/update/useUpdateChecker')
   const flow = await import('./useVersionService')
   const conflictReport = { outcome: 'unsolvable', conflicts: [{ packageName: 'dep' }] }
   check.mockResolvedValue({

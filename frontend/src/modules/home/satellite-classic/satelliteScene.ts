@@ -1,6 +1,6 @@
 import * as THREE from 'three'
 import { watchEffect, type WatchStopHandle } from 'vue'
-import { translate as t } from '@/platform/i18n'
+import { translate as t } from '@/core/i18n'
 import type { SatelliteModuleStatus } from '@/modules/home/useSatelliteStatus'
 
 import { loadSceneImages } from '../satellite/iconLoader'

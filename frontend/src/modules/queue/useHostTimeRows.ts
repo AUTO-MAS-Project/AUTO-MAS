@@ -1,9 +1,9 @@
 import { computed, watch, type Ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type { Dayjs } from 'dayjs'
-import { isRemoteWeb } from '@/platform/runtime/environment'
-import { displayUtcOffset, hostZoneLabel } from '@/platform/runtime/hostTime'
-import { parseConfigTime, serializeConfigTime } from '@/platform/runtime/configDateTime'
+import { isRemoteWeb } from '@/core/runtime/environment'
+import { displayUtcOffset, hostZoneLabel } from '@/core/runtime/hostTime'
+import { parseConfigTime, serializeConfigTime } from '@/core/runtime/configDateTime'
 
 /** 定时行的显示状态：timeOffset 记下 timeValue 按哪个主机 UTC 偏移换算。 */
 export type HostTimeRow = { time: string; timeValue?: Dayjs; timeOffset?: number }

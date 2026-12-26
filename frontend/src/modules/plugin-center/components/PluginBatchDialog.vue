@@ -9,11 +9,11 @@ import {
   RightOutlined,
 } from '@ant-design/icons-vue'
 import AppModal from '@/shared/ui/AppModal.vue'
-import OperationProgress from '@/platform/plugins/OperationProgress.vue'
-import { batchFailureReport, failureKind, isPreviewFailure } from '@/platform/plugins/pluginFailure'
+import OperationProgress from '@/core/plugins/OperationProgress.vue'
+import { batchFailureReport, failureKind, isPreviewFailure } from '@/core/plugins/pluginFailure'
 import { usePluginCenter } from '../usePluginCenter'
-import PluginConflictPanel from '@/platform/plugins/PluginConflictPanel.vue'
-import { useNavigateTo } from '@/platform/navigation/navigateTo'
+import PluginConflictPanel from '@/core/plugins/PluginConflictPanel.vue'
+import { useNavigateTo } from '@/core/navigation/navigateTo'
 import type { PluginBatchController } from '../usePluginBatch'
 import PluginBatchReview from './PluginBatchReview.vue'
 

@@ -4,26 +4,26 @@ import { useI18n } from 'vue-i18n'
 import { createReusableTemplate } from '@vueuse/core'
 import { message } from 'ant-design-vue'
 import type { ToolEntry_ui } from '@/api'
-import { DeclarativeForm } from '@/plugin-host/declarative'
+import { DeclarativeForm } from '@/plugin-panel/declarative'
 import {
   declarativeGroups,
   declarativeTables,
   declarativeValues,
   resolveActionOwner,
   visibleGroups,
-} from '@/plugin-host/declarative/declarativeLayout'
+} from '@/plugin-panel/declarative/declarativeLayout'
 import { StateView } from '@/shared/ui'
 import { useConfirm } from '@/shared/composables/useConfirm'
-import { useDeclarativeActions } from '@/plugin-host/declarative/useDeclarativeActions'
-import { usePluginSettingsDraft, type SettingsChange } from '@/platform/plugins/usePluginSettingsDraft'
-import { useSaveQueue } from '@/platform/config/useSaveQueue'
+import { useDeclarativeActions } from '@/plugin-panel/declarative/useDeclarativeActions'
+import { usePluginSettingsDraft, type SettingsChange } from '@/core/plugins/usePluginSettingsDraft'
+import { useSaveQueue } from '@/core/config/useSaveQueue'
 import { useToolConfig } from '@/modules/tools/useToolConfig'
-import PluginUiMount from '@/plugin-host/runtime/PluginUiMount.vue'
-import type { PluginUiEditor, WheelMount } from '@/plugin-host/runtime/usePluginUiRuntime'
-import { requestApi, apiErrorMessage } from '@/platform/api/apiResult'
-import { compatibleWheel } from '@/platform/plugins/pluginScriptTypes'
-import { beginAnalyticsOperation } from '@/platform/telemetry/analytics'
-import SettingsDirtyBar from '@/platform/ui/SettingsDirtyBar.vue'
+import PluginUiMount from '@/plugin-panel/runtime/PluginUiMount.vue'
+import type { PluginUiEditor, WheelMount } from '@/plugin-panel/runtime/usePluginUiRuntime'
+import { requestApi, apiErrorMessage } from '@/core/api/apiResult'
+import { compatibleWheel } from '@/core/plugins/pluginScriptTypes'
+import { beginAnalyticsOperation } from '@/core/telemetry/analytics'
+import SettingsDirtyBar from '@/core/ui/SettingsDirtyBar.vue'
 
 const props = defineProps<{
   pluginId: string

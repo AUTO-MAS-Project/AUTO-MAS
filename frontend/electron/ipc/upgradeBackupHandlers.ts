@@ -4,7 +4,7 @@ import { isApplicationWindowSender } from './analyticsHandlers'
 import type {
   UpgradeBackupDirectory,
   UpgradeBackupSelection,
-} from '../../src/platform/types/upgradeBackup'
+} from '../../src/core/types/upgradeBackup'
 
 export const upgradeBackupToken = randomUUID()
 

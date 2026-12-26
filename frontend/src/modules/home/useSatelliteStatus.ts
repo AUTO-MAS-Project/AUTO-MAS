@@ -1,7 +1,7 @@
 import { computed, shallowRef } from 'vue'
 import { useQuery } from '@tanstack/vue-query'
 import { GetService, type ScriptStatusOverviewItem } from '@/api'
-import { queryRequest } from '@/platform/api/queryRequest'
+import { queryRequest } from '@/core/api/queryRequest'
 
 export interface SatelliteModuleStatus {
   scheduled: boolean

@@ -1,13 +1,13 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
-import DocLink from '@/platform/ui/DocLink.vue'
-import { SCRIPT_METADATA } from '@/platform/scripts/scriptMetadata'
-import { fallbackToMaaFWLogo } from '@/platform/plugins/maafwProjectIcon'
+import DocLink from '@/core/ui/DocLink.vue'
+import { SCRIPT_METADATA } from '@/core/scripts/scriptMetadata'
+import { fallbackToMaaFWLogo } from '@/core/plugins/maafwProjectIcon'
 import {
   createDeclarativeI18n,
   type DeclarativeI18nScope,
-} from '@/plugin-host/declarative/declarativeI18n'
+} from '@/plugin-panel/declarative/declarativeI18n'
 
 const props = defineProps<{
   title: string

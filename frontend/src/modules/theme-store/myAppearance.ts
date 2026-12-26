@@ -2,8 +2,8 @@ import type {
   AppearanceCoverMode,
   AppearanceUploadRecord,
   MyAppearanceItem,
-} from '@/platform/config/useShareApi'
-import type { OnlineAppearanceItem } from '@/platform/appearance/appearance'
+} from '@/core/config/useShareApi'
+import type { OnlineAppearanceItem } from '@/core/appearance/appearance'
 
 /** 「我的主题」卡片上的状态：一个外观同一时刻只显示一个主状态。 */
 export type MyAppearanceState =

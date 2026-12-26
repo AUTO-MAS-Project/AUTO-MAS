@@ -1,8 +1,8 @@
 import { contextBridge, ipcRenderer, type IpcRendererEvent } from 'electron'
 
-import type { RendererAnalyticsEvent } from '../src/platform/telemetry/analyticsTypes'
-import type { FrontendCloseRequest } from '../src/platform/lifecycle/appLifecycle'
-import type { AppearanceCategory } from '../src/platform/types/mascotPack'
+import type { RendererAnalyticsEvent } from '../src/core/telemetry/analyticsTypes'
+import type { FrontendCloseRequest } from '../src/core/lifecycle/appLifecycle'
+import type { AppearanceCategory } from '../src/core/types/mascotPack'
 import type {
   DesktopMascotColors,
   DesktopMascotIdleMessage,
@@ -11,7 +11,7 @@ import type {
   DesktopMascotSelection,
   DesktopMascotTaskAction,
   DesktopMascotTaskMenu,
-} from '../src/platform/types/desktopMascot'
+} from '../src/core/types/desktopMascot'
 
 const electronAPI = {
   analytics: {

@@ -4,7 +4,7 @@ import type {
   DesktopMascotAPI,
   DesktopMascotData,
   DesktopMascotUpdate,
-} from '../src/platform/types/desktopMascot'
+} from '../src/core/types/desktopMascot'
 
 // 环境在页面执行前可用；沙箱 preload 只读取主进程传入的启动参数。
 contextBridge.exposeInMainWorld(

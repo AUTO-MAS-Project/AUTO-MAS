@@ -5,13 +5,13 @@ import { useI18n } from 'vue-i18n'
 import { message } from 'ant-design-vue'
 import { CopyOutlined, ReloadOutlined } from '@ant-design/icons-vue'
 import { OpenAPI } from '@/api'
-import { useWebSocket } from '@/platform/websocket/useWebSocket'
-import { useAppLifecycle } from '@/platform/lifecycle/useAppLifecycle'
+import { useWebSocket } from '@/core/websocket/useWebSocket'
+import { useAppLifecycle } from '@/core/lifecycle/useAppLifecycle'
 import { useDevtoolsApi } from '@/modules/devtools/useDevtoolsApi'
-import { subscriptionCount } from '@/platform/websocket/subscriptions'
-import type { BackendStatus, RuntimeLaunchModeState } from '@/platform/types/electron'
+import { subscriptionCount } from '@/core/websocket/subscriptions'
+import type { BackendStatus, RuntimeLaunchModeState } from '@/core/types/electron'
 import { copyDevtoolsText } from './helpers'
-import { applicationEnvironment } from '@/platform/runtime/environment'
+import { applicationEnvironment } from '@/core/runtime/environment'
 
 const { t } = useI18n()
 const appVersion = import.meta.env.VITE_APP_VERSION

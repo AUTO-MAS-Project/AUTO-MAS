@@ -151,13 +151,13 @@
 </template>
 
 <script setup lang="ts">
-import { useConfigLoader } from '@/platform/config/configUiSync'
+import { useConfigLoader } from '@/core/config/configUiSync'
 import { useI18n } from 'vue-i18n'
 import type { QueueConfig_Info } from '@/api'
 import { useQueueTimeSets } from './useQueueTimeSets'
 import { useQueueItems } from './useQueueItems'
 import { nextQueuePageInstance } from './useQueueScopedList'
-import { queueApi } from '@/platform/tasks/useQueueApi'
+import { queueApi } from '@/core/tasks/useQueueApi'
 import QueueItemManager from '@/modules/queue/components/QueueItemManager.vue'
 import QueueDeleteButton from './components/QueueDeleteButton.vue'
 import QueueTriggerSettings from './components/QueueTriggerSettings.vue'
@@ -402,7 +402,7 @@ const handleAddQueue = async () => {
 
     if (response.code === 200 && response.queueId) {
       // 播放添加队列成功音频
-      const { useAudioPlayer } = await import('@/platform/services/useAudioPlayer')
+      const { useAudioPlayer } = await import('@/core/services/useAudioPlayer')
       const { playSound } = useAudioPlayer()
       await playSound('add_queue')
 
@@ -443,7 +443,7 @@ const handleRemoveQueue = async (queueId: string) => {
 
     if (response.code === 200) {
       // 播放删除队列成功音频
-      const { useAudioPlayer } = await import('@/platform/services/useAudioPlayer')
+      const { useAudioPlayer } = await import('@/core/services/useAudioPlayer')
       const { playSound } = useAudioPlayer()
       await playSound('delete_queue')
 

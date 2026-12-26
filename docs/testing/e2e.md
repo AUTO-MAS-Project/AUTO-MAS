@@ -238,6 +238,6 @@ test.describe('@my-feature', () => {
 
 - 页面与路由：[`frontend/src/app/router/index.ts`](../../frontend/src/app/router/index.ts)、[`useHomeQuickStart.ts`](../../frontend/src/modules/home/useHomeQuickStart.ts)
 - 队列配置：[`queue/index.vue`](../../frontend/src/modules/queue/index.vue)、[`app/api/queue.py`](../../app/api/queue.py)
-- 调度与运行态：[`useSchedulerLogic.ts`](../../frontend/src/modules/scheduler/useSchedulerLogic.ts)、[`useTaskRuntimeState.ts`](../../frontend/src/platform/tasks/useTaskRuntimeState.ts)、[`app/api/dispatch.py`](../../app/api/dispatch.py)、[`app/core/task_manager.py`](../../app/core/task_manager.py)
+- 调度与运行态：[`useSchedulerLogic.ts`](../../frontend/src/modules/scheduler/useSchedulerLogic.ts)、[`useTaskRuntimeState.ts`](../../frontend/src/core/tasks/useTaskRuntimeState.ts)、[`app/api/dispatch.py`](../../app/api/dispatch.py)、[`app/core/task_manager.py`](../../app/core/task_manager.py)
 - 模拟器与账号：[`app/api/games.py`](../../app/api/games.py)、[`app/api/scripts/`](../../app/api/scripts/)
 - 历史与设置：[`useHistoryLogic.ts`](../../frontend/src/modules/history/useHistoryLogic.ts)、[`app/api/history.py`](../../app/api/history.py)、[`setting/index.vue`](../../frontend/src/modules/settings/index.vue)、[`app/api/setting.py`](../../app/api/setting.py)

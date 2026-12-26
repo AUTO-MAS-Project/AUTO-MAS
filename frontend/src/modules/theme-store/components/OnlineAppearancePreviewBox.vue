@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
-import type { OnlineAppearancePrepareProgress } from '@/platform/appearance/appearance'
+import type { OnlineAppearancePrepareProgress } from '@/core/appearance/appearance'
 import { formatPrepareProgressText, type PreparedOnlineAppearance } from '../useOnlineAppearance'
 
 const props = defineProps<{

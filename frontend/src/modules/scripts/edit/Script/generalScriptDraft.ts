@@ -1,4 +1,4 @@
-import type { GeneralScriptConfig } from '@/platform/scripts/script'
+import type { GeneralScriptConfig } from '@/core/scripts/script'
 
 export const createGeneralScriptDraft = (): GeneralScriptConfig => ({
   Game: {

@@ -3,11 +3,11 @@ import { onScopeDispose, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { QuestionCircleOutlined } from '@ant-design/icons-vue'
 import type { GlobalConfig, SettingMirrorCdkData } from '@/api'
-import type { SettingChangeHandler } from '@/platform/config/settings'
-import { useSettingsApi } from '@/platform/config/useSettingsApi'
+import type { SettingChangeHandler } from '@/core/config/settings'
+import { useSettingsApi } from '@/core/config/useSettingsApi'
 import MirrorCdkStatusHint from '@/shared/ui/MirrorCdkStatusHint.vue'
 import SettingRow from '@/shared/ui/SettingRow.vue'
-import { handleExternalLink } from '@/platform/runtime/openExternal'
+import { handleExternalLink } from '@/core/runtime/openExternal'
 
 const props = defineProps<{
   settings: GlobalConfig

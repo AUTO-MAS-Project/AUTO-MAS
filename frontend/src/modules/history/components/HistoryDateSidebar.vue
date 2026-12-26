@@ -79,7 +79,7 @@ import {
   UserOutlined,
 } from '@ant-design/icons-vue'
 import { computed, ref, watch } from 'vue'
-import { formatHistoryGroupLabel } from '@/platform/i18n/dateDisplay'
+import { formatHistoryGroupLabel } from '@/core/i18n/dateDisplay'
 import type { HistoryDateGroup } from '../useHistoryLogic.ts'
 
 const { t } = useI18n()

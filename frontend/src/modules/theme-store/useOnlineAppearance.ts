@@ -1,15 +1,15 @@
-import { describePackageError } from '@/platform/appearance/resourcePackageError'
-import { beginAnalyticsOperation } from '@/platform/telemetry/analytics'
-import { appearanceCategory } from '@/platform/telemetry/preferenceAnalytics'
+import { describePackageError } from '@/core/appearance/resourcePackageError'
+import { beginAnalyticsOperation } from '@/core/telemetry/analytics'
+import { appearanceCategory } from '@/core/telemetry/preferenceAnalytics'
 import { computed, ref, shallowRef } from 'vue'
 import { message } from 'ant-design-vue'
-import type { AppearanceCategory, AppearanceFilter } from '@/platform/types/mascotPack'
-import { supportsBothModes } from '@/platform/appearance/appearance'
-import { useTheme } from '@/platform/appearance/useTheme'
-import { useAppearanceTryOnStore } from '@/platform/appearance/appearanceTryOn'
+import type { AppearanceCategory, AppearanceFilter } from '@/core/types/mascotPack'
+import { supportsBothModes } from '@/core/appearance/appearance'
+import { useTheme } from '@/core/appearance/useTheme'
+import { useAppearanceTryOnStore } from '@/core/appearance/appearanceTryOn'
 
-import { translate as t } from '@/platform/i18n'
-import { formatBackendDateTime } from '@/platform/i18n/dateDisplay'
+import { translate as t } from '@/core/i18n'
+import { formatBackendDateTime } from '@/core/i18n/dateDisplay'
 import type {
   OnlineAppearanceInstallOptions,
   OnlineAppearanceInstallOutcome,
@@ -17,7 +17,7 @@ import type {
   OnlineAppearancePrepareProgress,
   OnlineAppearancePreview,
   OnlineAppearanceVersion,
-} from '@/platform/appearance/appearance'
+} from '@/core/appearance/appearance'
 import { createCoverLoader, type CoverTask } from './coverLoader'
 import { loadAppearanceCatalog } from './appearanceCatalog'
 

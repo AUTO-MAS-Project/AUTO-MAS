@@ -15,7 +15,7 @@ AUTO-MAS 主程序仓库维护**宿主运行时、核心 SDK（`plugins/auto_mas
 ```text
 AUTO-MAS/
 ├── app/                   # 宿主后端、插件运行时与公共 API
-├── frontend/src/          # 宿主前端：app/、modules/、plugin-host/、platform/、shared/、api/
+├── frontend/src/          # 宿主前端：app/、modules/、plugin-panel/、core/、shared/、api/
 ├── docs/plugin/           # 插件开发专题契约文档与标准类型真源（panel-sdk.d.ts）
 ├── examples/
 │   ├── script-adapter-template/  # 可复制起步的最小专项插件模板

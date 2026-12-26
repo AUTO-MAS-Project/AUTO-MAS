@@ -3,7 +3,7 @@ import {
   declarativeValues,
   resolveActionOwner,
   visibleGroups,
-} from '@/plugin-host/declarative/declarativeLayout'
+} from '@/plugin-panel/declarative/declarativeLayout'
 import type { ComponentHint, DeviceStatus } from '@/api'
 import {
   gameActionHint,
@@ -13,9 +13,9 @@ import {
   type GameDeviceRow,
   type GameRow,
   type GameOperation,
-} from '@/platform/games/games'
+} from '@/core/games/games'
 
-import { activeActions } from '@/platform/services/backgroundTasks'
+import { activeActions } from '@/core/services/backgroundTasks'
 
 const reserved = new Set(['ui', 'action', 'creation', 'devices'])
 

@@ -4,7 +4,7 @@ import type {
   HomeActivitySection,
   SraActivityItem,
   SraActivityOverview,
-} from '@/platform/config/home'
+} from '@/core/config/home'
 
 /** 各来源的单标签或多标签统一成去空、去重的展示列表。 */
 export const activityTags = (...values: (string | undefined)[]) => [

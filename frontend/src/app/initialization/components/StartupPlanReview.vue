@@ -4,7 +4,7 @@ import { useEventListener } from '@vueuse/core'
 import { useI18n } from 'vue-i18n'
 import { ClockCircleOutlined, AppstoreOutlined } from '@ant-design/icons-vue'
 import type { StartupPlan } from '../../../../electron/services/runtime/pluginConflictReport'
-import PluginConflictPanel from '@/platform/plugins/PluginConflictPanel.vue'
+import PluginConflictPanel from '@/core/plugins/PluginConflictPanel.vue'
 import { useStartupConfirmation } from '../useStartupConfirmation'
 
 const props = defineProps<{ plan: StartupPlan; respond: (accepted: boolean) => Promise<void> }>()

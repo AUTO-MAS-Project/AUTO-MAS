@@ -1,11 +1,11 @@
-import { managesBackendProcess } from '@/platform/runtime/environment'
-import { translate as t } from '@/platform/i18n'
+import { managesBackendProcess } from '@/core/runtime/environment'
+import { translate as t } from '@/core/i18n'
 import { message } from 'ant-design-vue'
-import { useAppInitialization } from '@/platform/lifecycle/useAppInitialization'
+import { useAppInitialization } from '@/core/lifecycle/useAppInitialization'
 import { navigateTo } from '@/app/router/instance'
 import { enterApp } from '@/app/bootstrap/appEntry'
-import { beginInitializationAnalytics } from '@/platform/telemetry/analytics'
-import { connectionState } from '@/platform/websocket/connection'
+import { beginInitializationAnalytics } from '@/core/telemetry/analytics'
+import { connectionState } from '@/core/websocket/connection'
 
 const logger = window.electronAPI.getLogger('跳过初始化启动')
 

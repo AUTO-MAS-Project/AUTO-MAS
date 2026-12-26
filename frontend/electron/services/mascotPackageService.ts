@@ -4,7 +4,7 @@ import type {
   MascotImportResult,
   MascotManifest,
   MascotSummary,
-} from '../../src/platform/types/mascotPack'
+} from '../../src/core/types/mascotPack'
 import {
   detectAssetPackageKind,
   type ExtractedPackage,

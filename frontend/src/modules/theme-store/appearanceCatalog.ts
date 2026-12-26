@@ -2,8 +2,8 @@ import type {
   OnlineAppearanceItem,
   OnlineAppearanceListResult,
   OnlineAppearanceQuery,
-} from '@/platform/appearance/appearance'
-import type { AppearanceCategory } from '@/platform/types/mascotPack'
+} from '@/core/appearance/appearance'
+import type { AppearanceCategory } from '@/core/types/mascotPack'
 
 const OUTDATED_SCAN_PAGE_SIZE = 50
 const OUTDATED_SCAN_MAX_PAGES = 20

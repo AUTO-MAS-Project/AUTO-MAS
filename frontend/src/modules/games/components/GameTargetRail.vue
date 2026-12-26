@@ -126,7 +126,7 @@ import {
   SwapOutlined,
 } from '@ant-design/icons-vue'
 import type { SelectValue } from 'ant-design-vue/es/select'
-import type { GameOperation, GameRow } from '@/platform/games/games'
+import type { GameOperation, GameRow } from '@/core/games/games'
 import {
   countActiveDevices,
   countOnlineDevices,

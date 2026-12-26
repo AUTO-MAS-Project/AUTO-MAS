@@ -60,7 +60,7 @@
 import { computed, onMounted, ref, useId, useTemplateRef } from 'vue'
 import { FlagOutlined } from '@ant-design/icons-vue'
 import { useI18n } from 'vue-i18n'
-import type { TaskScopeEntry } from '@/platform/tasks/taskSelection'
+import type { TaskScopeEntry } from '@/core/tasks/taskSelection'
 
 type Row = { entry: TaskScopeEntry; unavailable: boolean }
 const props = defineProps<{ rows: Row[]; disabled?: boolean }>()

@@ -67,10 +67,10 @@
 import { reactive } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { CopyOutlined, FolderOpenOutlined } from '@ant-design/icons-vue'
-import { maafwLabel, maafwUsesProjectIcon } from '@/platform/scripts/maafwFamily'
-import { buildMaaFWScriptIconUrl } from '@/platform/plugins/maafwProjectIcon'
-import SelectableOptionCard from '@/platform/ui/SelectableOptionCard.vue'
-import SelectableOptionList from '@/platform/ui/SelectableOptionList.vue'
+import { maafwLabel, maafwUsesProjectIcon } from '@/core/scripts/maafwFamily'
+import { buildMaaFWScriptIconUrl } from '@/core/plugins/maafwProjectIcon'
+import SelectableOptionCard from '@/core/ui/SelectableOptionCard.vue'
+import SelectableOptionList from '@/core/ui/SelectableOptionList.vue'
 import type {
   MaaFWCreateSourceSectionEmits,
   MaaFWCreateSourceSectionProps,

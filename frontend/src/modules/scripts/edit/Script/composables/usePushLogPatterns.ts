@@ -1,4 +1,4 @@
-import { translate as t } from '@/platform/i18n'
+import { translate as t } from '@/core/i18n'
 import { computed, nextTick, ref, watch, type Ref } from 'vue'
 import { message } from 'ant-design-vue'
 

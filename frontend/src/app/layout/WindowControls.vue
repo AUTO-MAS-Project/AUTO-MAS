@@ -48,10 +48,10 @@ import {
 } from '@ant-design/icons-vue'
 import { message } from 'ant-design-vue'
 import AppClosePrompt from '@/app/layout/AppClosePrompt.vue'
-import { confirmCloseIfRunningTasks } from '@/platform/tasks/useQueueCloseConfirmation'
-import { useTheme } from '@/platform/appearance/useTheme'
-import { useAppClosePreferences } from '@/platform/lifecycle/useAppClosePreferences'
-import type { AppCloseAction } from '@/platform/lifecycle/appClosePreferences'
+import { confirmCloseIfRunningTasks } from '@/core/tasks/useQueueCloseConfirmation'
+import { useTheme } from '@/core/appearance/useTheme'
+import { useAppClosePreferences } from '@/core/lifecycle/useAppClosePreferences'
+import type { AppCloseAction } from '@/core/lifecycle/appClosePreferences'
 
 defineProps<{ showControls: boolean }>()
 

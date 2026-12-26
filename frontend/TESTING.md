@@ -13,8 +13,8 @@ PR 验证记录与通用要求见[开发规范](https://doc.auto-mas.top/develop
 ## 按目录归属（通过三问后放这里）
 
 - **`frontend/electron/`**：`preload`/IPC 权限边界、路径越界与脱敏、退出/重启/多窗关闭与升级回滚生命周期、Runtime 协议与依赖/撤包计算。
-- **`frontend/src/plugin-host/`**：插件对外契约（`PluginUiMount`、`pluginControls`、`popupContainer`、`@auto-mas/blocks`、`Declarative*`、`composition`）、`widgets/` 中的保存/校验核心逻辑。
-- **`frontend/src/platform/`**：`useSaveQueue` / `configUiSync` 串行写与防覆盖、WS 连接/重连/快照对账、远程主机时区换算、日志预览越界保护、插件冲突/失败分类、任务树投影。
+- **`frontend/src/plugin-panel/`**：插件对外契约（`PluginUiMount`、`pluginControls`、`popupContainer`、`@auto-mas/blocks`、`Declarative*`、`composition`）、`widgets/` 中的保存/校验核心逻辑。
+- **`frontend/src/core/`**：`useSaveQueue` / `configUiSync` 串行写与防覆盖、WS 连接/重连/快照对账、远程主机时区换算、日志预览越界保护、插件冲突/失败分类、任务树投影。
 - **`frontend/src/app/` / `shared/` / `scripts/`**：路由安全边界、启动/恢复编排、共享弹窗关闭保护与确认锁、Runtime 校验和与 OpenAPI 后处理。
 - **`frontend/src/modules/`**：默认不留单测。只收两类例外——① 真实已修复 Bug 的纯逻辑回归（PR 正文写清修复前错成什么）；② 宿主核心配置编辑器外壳（如 `scripts/configEditor/ConfigEditor.test.ts`）的契约回归。
 

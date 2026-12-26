@@ -114,8 +114,8 @@
 </template>
 
 <script setup lang="ts">
-import ExecutionSessionSelect from '@/platform/ui/ExecutionSessionSelect.vue'
-import DragHandle from '@/platform/ui/DragHandle.vue'
+import ExecutionSessionSelect from '@/core/ui/ExecutionSessionSelect.vue'
+import DragHandle from '@/core/ui/DragHandle.vue'
 import QueueDeleteButton from './QueueDeleteButton.vue'
 import QueueAccountPicker from './QueueAccountPicker.vue'
 import QueueWeekdaysSelect from './QueueWeekdaysSelect.vue'
@@ -126,7 +126,7 @@ import { computed, onMounted, ref, nextTick, watch } from 'vue'
 import { message } from 'ant-design-vue'
 import { PlusOutlined } from '@ant-design/icons-vue'
 import { Service } from '@/api'
-import { queueApi } from '@/platform/tasks/useQueueApi'
+import { queueApi } from '@/core/tasks/useQueueApi'
 import { sharedScriptOptions } from './queueScriptOptions'
 import { useInPlaceSaves } from '../useInPlaceSaves'
 import type { QueueItemChange, QueueItemRow } from '../useQueueItems'

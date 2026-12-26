@@ -1,7 +1,7 @@
 import { ref } from 'vue'
-import type { AppearanceFilter } from '@/platform/types/mascotPack'
+import type { AppearanceFilter } from '@/core/types/mascotPack'
 
-import { useShareApi, type MyAppearanceItem } from '@/platform/config/useShareApi'
+import { useShareApi, type MyAppearanceItem } from '@/core/config/useShareApi'
 import { createCoverLoader, type CoverTask } from './coverLoader'
 
 export const MY_APPEARANCE_COVER_CACHE_LIMIT = 60

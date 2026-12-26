@@ -3,7 +3,7 @@ import type {
   EndfieldActivityOverview,
   HomeActivityEntry,
   HomeActivitySection,
-} from '@/platform/config/home'
+} from '@/core/config/home'
 import { activityTags } from './activitySections'
 
 /** 终末地的来源差异在此转换，展示组件仅消费统一条目。 */

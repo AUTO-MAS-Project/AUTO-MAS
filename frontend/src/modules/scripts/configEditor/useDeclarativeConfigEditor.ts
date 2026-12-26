@@ -20,27 +20,27 @@ import {
   declarativeValues,
   resolveActionOwner,
   visibleGroups,
-} from '@/plugin-host/declarative/declarativeLayout'
-import { compatibleWheel } from '@/platform/plugins/pluginScriptTypes'
+} from '@/plugin-panel/declarative/declarativeLayout'
+import { compatibleWheel } from '@/core/plugins/pluginScriptTypes'
 import { useConfirm } from '@/shared/composables/useConfirm'
-import { registerAppCloseGuard } from '@/platform/lifecycle/appCloseGuards'
-import { useConfigBackupApi } from '@/platform/config/useConfigBackupApi'
-import { useUserApi } from '@/platform/scripts/useUserApi'
-import { analyticsPlanType } from '@/platform/plans/usePlanApi'
+import { registerAppCloseGuard } from '@/core/lifecycle/appCloseGuards'
+import { useConfigBackupApi } from '@/core/config/useConfigBackupApi'
+import { useUserApi } from '@/core/scripts/useUserApi'
+import { analyticsPlanType } from '@/core/plans/usePlanApi'
 import { usePluginNativeGuiSession } from '@/modules/scripts/public/useNativeGuiSession'
-import type { GameBindingDraft } from '@/platform/games/useGameBinding'
-import { useScriptConfigLock } from '@/platform/scripts/useScriptConfigLock'
-import { useSaveQueue } from '@/platform/config/useSaveQueue'
-import { useDeclarativeActions } from '@/plugin-host/declarative/useDeclarativeActions'
-import { configOperations, type ConfigOperation } from '@/platform/config/scriptConfig'
-import { useConfigQuery } from '@/platform/config/configUiSync'
-import { ApiResponseError, apiErrorMessage, requestApi } from '@/platform/api/apiResult'
+import type { GameBindingDraft } from '@/core/games/useGameBinding'
+import { useScriptConfigLock } from '@/core/scripts/useScriptConfigLock'
+import { useSaveQueue } from '@/core/config/useSaveQueue'
+import { useDeclarativeActions } from '@/plugin-panel/declarative/useDeclarativeActions'
+import { configOperations, type ConfigOperation } from '@/core/config/scriptConfig'
+import { useConfigQuery } from '@/core/config/configUiSync'
+import { ApiResponseError, apiErrorMessage, requestApi } from '@/core/api/apiResult'
 import {
   analyticsConfigSection,
   beginAnalyticsOperation,
   getAnalyticsScriptType,
-} from '@/platform/telemetry/analytics'
-import { pluginUiPost, type PluginUiActivation } from '@/platform/plugins/pluginUiRequests'
+} from '@/core/telemetry/analytics'
+import { pluginUiPost, type PluginUiActivation } from '@/core/plugins/pluginUiRequests'
 import {
   PLUGIN_BEFORE_LEAVE_TIMEOUT_MS,
   type PluginPanelContext,
@@ -50,12 +50,12 @@ import {
   type PluginUiSaveResult,
   type PluginUiTarget,
   type WheelMount,
-} from '@/plugin-host/runtime/usePluginUiRuntime'
+} from '@/plugin-panel/runtime/usePluginUiRuntime'
 import {
   usePluginSettingsDraft,
   type SettingsChange,
   type SettingsValues,
-} from '@/platform/plugins/usePluginSettingsDraft'
+} from '@/core/plugins/usePluginSettingsDraft'
 
 export type ConfigEditorTarget =
   | { mode: 'script' | 'setup'; id: string }

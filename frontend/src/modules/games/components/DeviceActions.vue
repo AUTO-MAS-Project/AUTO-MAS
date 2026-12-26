@@ -53,7 +53,7 @@
 </template>
 
 <script setup lang="ts">
-import { triggerBusy } from '@/platform/services/backgroundTasks'
+import { triggerBusy } from '@/core/services/backgroundTasks'
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { message } from 'ant-design-vue'
@@ -64,10 +64,10 @@ import {
   PlayCircleOutlined,
   PoweroffOutlined,
 } from '@ant-design/icons-vue'
-import type { GameRow, GameDeviceRow } from '@/platform/games/games'
-import { gameActionHint } from '@/platform/games/games'
-import { useGameTriggers } from '@/platform/games/useGameTriggers'
-import { useGamesApi } from '@/platform/games/useGamesApi'
+import type { GameRow, GameDeviceRow } from '@/core/games/games'
+import { gameActionHint } from '@/core/games/games'
+import { useGameTriggers } from '@/core/games/useGameTriggers'
+import { useGamesApi } from '@/core/games/useGamesApi'
 import { useGameActionText } from '../useGameActionText'
 import { resolveEditableDeviceTarget } from '../gamePresentation'
 

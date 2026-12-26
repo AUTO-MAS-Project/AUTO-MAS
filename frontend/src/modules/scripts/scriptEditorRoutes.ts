@@ -5,15 +5,15 @@ import {
   type Router,
   type RouteRecordRaw,
 } from 'vue-router'
-import { getPluginRegistry } from '@/platform/plugins/usePluginScriptTypes'
-import { compatibleWheel, indexPluginScriptTypes } from '@/platform/plugins/pluginScriptTypes'
-import { isMaaFWFamily } from '@/platform/scripts/maafwFamily'
+import { getPluginRegistry } from '@/core/plugins/usePluginScriptTypes'
+import { compatibleWheel, indexPluginScriptTypes } from '@/core/plugins/pluginScriptTypes'
+import { isMaaFWFamily } from '@/core/scripts/maafwFamily'
 import {
   PLUGIN_EDITOR_SCRIPT_TYPES,
   type BuiltinScriptType,
   type PluginEditorScriptType,
-} from '@/platform/scripts/script'
-import { SCRIPT_METADATA } from '@/platform/scripts/scriptMetadata'
+} from '@/core/scripts/script'
+import { SCRIPT_METADATA } from '@/core/scripts/scriptMetadata'
 
 type OrdinaryScriptType = Exclude<BuiltinScriptType, PluginEditorScriptType>
 type LazyPage = Extract<RouteRecordRaw, { component: unknown }>['component']

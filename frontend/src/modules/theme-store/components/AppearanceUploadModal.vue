@@ -10,11 +10,11 @@ import {
   useShareApi,
   type AppearanceCoverMode,
   type AppearanceUploadRecord,
-} from '@/platform/config/useShareApi'
-import { useAppearanceTryOnStore } from '@/platform/appearance/appearanceTryOn'
-import type { ImageDimensions, OnlineAppearancePreview } from '@/platform/appearance/appearance'
-import type { AppearanceCategory } from '@/platform/types/mascotPack'
-import { describePackageError } from '@/platform/appearance/resourcePackageError'
+} from '@/core/config/useShareApi'
+import { useAppearanceTryOnStore } from '@/core/appearance/appearanceTryOn'
+import type { ImageDimensions, OnlineAppearancePreview } from '@/core/appearance/appearance'
+import type { AppearanceCategory } from '@/core/types/mascotPack'
+import { describePackageError } from '@/core/appearance/resourcePackageError'
 import {
   getCoverModes,
   isCoverReady,

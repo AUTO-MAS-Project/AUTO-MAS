@@ -4,7 +4,7 @@ import { useI18n } from 'vue-i18n'
 import { message } from 'ant-design-vue'
 import { WarningOutlined } from '@ant-design/icons-vue'
 import { AppModal } from '@/shared/ui'
-import { useLogExport } from '@/platform/logs/useLogExport'
+import { useLogExport } from '@/core/logs/useLogExport'
 import type {
   DesktopSessionPendingReboot,
   DesktopSessionRepair,

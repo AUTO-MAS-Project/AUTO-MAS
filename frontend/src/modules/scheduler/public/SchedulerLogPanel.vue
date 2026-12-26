@@ -38,12 +38,12 @@
 
 <script setup lang="ts">
 import { useI18n } from 'vue-i18n'
-import { useLogHighlight } from '@/platform/logs/useLogHighlight'
-import { useDownloadLogStyle } from '@/platform/logs/useDownloadLogStyle'
-import type { WSTaskPrefetchData } from '@/platform/websocket/types'
-import { useTheme } from '@/platform/appearance/useTheme'
-import VueMonacoEditor from '@/platform/ui/LocalMonacoEditor'
-import DownloadLogLine from '@/platform/logs/DownloadLogLine.vue'
+import { useLogHighlight } from '@/core/logs/useLogHighlight'
+import { useDownloadLogStyle } from '@/core/logs/useDownloadLogStyle'
+import type { WSTaskPrefetchData } from '@/core/websocket/types'
+import { useTheme } from '@/core/appearance/useTheme'
+import VueMonacoEditor from '@/core/ui/LocalMonacoEditor'
+import DownloadLogLine from '@/core/logs/DownloadLogLine.vue'
 import { computed, nextTick, onUnmounted, ref, shallowRef, watch } from 'vue'
 
 const { t } = useI18n()
@@ -234,7 +234,7 @@ onUnmounted(() => {
 })
 </script>
 
-<style src="@/platform/logs/downloadLog.css"></style>
+<style src="@/core/logs/downloadLog.css"></style>
 <style scoped src="@/shared/styles/schedulerPanel.css"></style>
 
 <style scoped>

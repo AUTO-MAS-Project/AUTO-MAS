@@ -4,9 +4,9 @@ import { useI18n } from 'vue-i18n'
 import { message } from 'ant-design-vue'
 import type { QueueConfig_Info, QueueUpdateIn } from '@/api'
 import { PowerSignal } from '@/api'
-import { queueApi } from '@/platform/tasks/useQueueApi'
-import { restartSelfUnavailable } from '@/platform/runtime/hostTime'
-import SettingToggleButton from '@/platform/ui/SettingToggleButton.vue'
+import { queueApi } from '@/core/tasks/useQueueApi'
+import { restartSelfUnavailable } from '@/core/runtime/hostTime'
+import SettingToggleButton from '@/core/ui/SettingToggleButton.vue'
 import FieldLabelWithHint from '@/shared/ui/FieldLabelWithHint.vue'
 
 const props = defineProps<{

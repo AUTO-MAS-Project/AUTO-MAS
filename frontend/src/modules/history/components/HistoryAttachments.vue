@@ -3,7 +3,7 @@ import { ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type { HistoryAttachment } from '@/api'
 import { OpenAPI } from '@/api'
-import { beginAnalyticsOperation } from '@/platform/telemetry/analytics'
+import { beginAnalyticsOperation } from '@/core/telemetry/analytics'
 
 defineProps<{ attachments: HistoryAttachment[] }>()
 const { t } = useI18n()

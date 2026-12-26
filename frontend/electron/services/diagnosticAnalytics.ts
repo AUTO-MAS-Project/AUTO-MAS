@@ -1,6 +1,6 @@
 import { featureAnalyticsSchemas } from './analyticsFeaturePolicy'
 import { beginMainFeature } from './featureAnalytics'
-import type { AnalyticsScriptType } from '../../src/platform/telemetry/analyticsTypes'
+import type { AnalyticsScriptType } from '../../src/core/telemetry/analyticsTypes'
 
 export function diagnosticScriptType(configType: string): AnalyticsScriptType {
   const type = configType === 'MaaConfig' ? 'MAA' : configType.replace(/Config$/, '')

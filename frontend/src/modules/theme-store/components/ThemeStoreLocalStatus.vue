@@ -2,9 +2,9 @@
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { CloudDownloadOutlined } from '@ant-design/icons-vue'
 import { useI18n } from 'vue-i18n'
-import { useTheme } from '@/platform/appearance/useTheme'
-import type { MascotSummary } from '@/platform/types/mascotPack'
-import { getConfig } from '@/platform/config/config'
+import { useTheme } from '@/core/appearance/useTheme'
+import type { MascotSummary } from '@/core/types/mascotPack'
+import { getConfig } from '@/core/config/config'
 
 defineProps<{
   outdatedCount: number

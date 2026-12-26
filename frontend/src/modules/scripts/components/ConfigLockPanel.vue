@@ -19,8 +19,8 @@ import { computed } from 'vue'
 import { useRoute } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { ConfigProvider } from 'ant-design-vue'
-import { useScriptConfigLock } from '@/platform/scripts/useScriptConfigLock'
-import GameBindingFields from '@/plugin-host/widgets/GameBindingFields.vue'
+import { useScriptConfigLock } from '@/core/scripts/useScriptConfigLock'
+import GameBindingFields from '@/plugin-panel/widgets/GameBindingFields.vue'
 
 const props = withDefaults(
   defineProps<{

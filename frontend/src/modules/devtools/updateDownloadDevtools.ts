@@ -1,6 +1,6 @@
-import { isDevelopmentEnvironment as isDev } from '@/platform/runtime/environment'
+import { isDevelopmentEnvironment as isDev } from '@/core/runtime/environment'
 import { useUpdateDownload, type UpdateDownloadStatus } from '../update/public/useUpdateDownload'
-import { useUpdateModal } from '../../platform/update/useUpdateChecker'
+import { useUpdateModal } from '../../core/update/useUpdateChecker'
 
 const assertDevelopment = () => {
   if (!isDev) {

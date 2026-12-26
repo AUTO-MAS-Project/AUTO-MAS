@@ -3,7 +3,7 @@ import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watchEffect } fr
 import { Alert, Button, ConfigProvider, Select, theme } from 'ant-design-vue'
 import { ExclamationCircleOutlined } from '@ant-design/icons-vue'
 import AppModal from '@/shared/ui/AppModal.vue'
-import { themeColors, type ThemeColor } from '@/platform/appearance/themeColors'
+import { themeColors, type ThemeColor } from '@/core/appearance/themeColors'
 import type {
   PreviewAnswer,
   PreviewPrompt,

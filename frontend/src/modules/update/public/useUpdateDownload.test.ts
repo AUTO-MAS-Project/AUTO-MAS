@@ -13,16 +13,16 @@ const boundary = vi.hoisted(() => ({
   started: vi.fn(),
   finishSwitch: vi.fn(),
 }))
-vi.mock('@/platform/update/updateDownloadApi', () => ({ updateDownloadApi: boundary }))
-vi.mock('@/platform/i18n', () => ({ translate: (key: string) => key }))
-vi.mock('@/platform/websocket/connection', () => ({
+vi.mock('@/core/update/updateDownloadApi', () => ({ updateDownloadApi: boundary }))
+vi.mock('@/core/i18n', () => ({ translate: (key: string) => key }))
+vi.mock('@/core/websocket/connection', () => ({
   connectionState: () => ({ value: 'closed' }),
   onConnected: vi.fn(),
 }))
-vi.mock('@/platform/telemetry/analytics', () => ({
+vi.mock('@/core/telemetry/analytics', () => ({
   beginAnalyticsOperation: () => ({ finish: boundary.finishSwitch }),
 }))
-vi.mock('@/platform/telemetry/updateAnalytics', () => ({
+vi.mock('@/core/telemetry/updateAnalytics', () => ({
   analyticsUpdateSource: (source: string) => source,
   beginDownloadAnalytics: () => ({ started: boundary.started, finish: boundary.finishDownload }),
 }))

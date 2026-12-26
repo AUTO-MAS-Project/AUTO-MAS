@@ -1,6 +1,6 @@
 import { nextTick, onScopeDispose, type Ref } from 'vue'
-import { queueApi } from '@/platform/tasks/useQueueApi'
-import { useConfigLoader } from '@/platform/config/configUiSync'
+import { queueApi } from '@/core/tasks/useQueueApi'
+import { useConfigLoader } from '@/core/config/configUiSync'
 import { useQueueScopedList } from './useQueueScopedList'
 
 export type QueueItemScope = { script: string; userIds: string[] | null }

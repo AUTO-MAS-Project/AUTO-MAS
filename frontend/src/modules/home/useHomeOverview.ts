@@ -1,8 +1,8 @@
 import { ref } from 'vue'
-import { translate as t } from '@/platform/i18n'
+import { translate as t } from '@/core/i18n'
 import { Service } from '@/api/services/Service'
-import type { HomeOverviewResponse, ProxyInfo, ResourceItem } from '@/platform/config/home'
-import { requestApi } from '@/platform/api/apiResult'
+import type { HomeOverviewResponse, ProxyInfo, ResourceItem } from '@/core/config/home'
+import { requestApi } from '@/core/api/apiResult'
 
 const logger = window.electronAPI.getLogger('首页')
 

@@ -2,7 +2,7 @@ import { ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { message } from 'ant-design-vue'
 import { Service } from '@/api'
-import { beginAnalyticsOperation } from '@/platform/telemetry/analytics'
+import { beginAnalyticsOperation } from '@/core/telemetry/analytics'
 
 /** 总体测试响应与逐渠道送达不是同一个口径。 */
 export function useNotificationTest(

@@ -43,15 +43,15 @@
 </template>
 
 <script setup lang="ts">
-import { useConfigLoader } from '@/platform/config/configUiSync'
+import { useConfigLoader } from '@/core/config/configUiSync'
 import { buildNestedObject, usePlanFieldSave } from './usePlanFieldSave'
 import { useI18n } from 'vue-i18n'
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { type RouteLocationNormalized, useRoute, useRouter } from 'vue-router'
 import { message } from 'ant-design-vue'
-import { fetchPluginScriptTypes, usePluginRegistry } from '@/platform/plugins/usePluginScriptTypes'
-import { indexPluginScriptTypes } from '@/platform/plugins/pluginScriptTypes'
-import { usePlanApi } from '@/platform/plans/usePlanApi'
+import { fetchPluginScriptTypes, usePluginRegistry } from '@/core/plugins/usePluginScriptTypes'
+import { indexPluginScriptTypes } from '@/core/plugins/pluginScriptTypes'
+import { usePlanApi } from '@/core/plans/usePlanApi'
 import { nameField, projectPlanList, scheduleFields, type PlanListItem } from './planList'
 import { generateUniquePlanName, validatePlanName } from '@/modules/plan/planNameUtils'
 import {

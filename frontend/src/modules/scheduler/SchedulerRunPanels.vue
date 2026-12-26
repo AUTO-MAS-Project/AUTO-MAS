@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import type { TaskRuntimeState } from '@/platform/tasks/useTaskRuntimeState'
+import type { TaskRuntimeState } from '@/core/tasks/useTaskRuntimeState'
 import TaskOverviewPanel from './TaskOverviewPanel.vue'
 import SchedulerLogPanel from '@/modules/scheduler/public/SchedulerLogPanel.vue'
 

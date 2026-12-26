@@ -35,11 +35,11 @@ import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { CalendarOutlined } from '@ant-design/icons-vue'
 import FieldLabelWithHint from '@/shared/ui/FieldLabelWithHint.vue'
-import { useNavigateTo } from '@/platform/navigation/navigateTo'
-import { usePlanApi } from '@/platform/plans/usePlanApi'
-import { useSaveQueue } from '@/platform/config/useSaveQueue'
-import { useUserApi } from '@/platform/scripts/useUserApi'
-import { PLAN_CONFIG_TYPES } from '@/platform/plans/planTypes'
+import { useNavigateTo } from '@/core/navigation/navigateTo'
+import { usePlanApi } from '@/core/plans/usePlanApi'
+import { useSaveQueue } from '@/core/config/useSaveQueue'
+import { useUserApi } from '@/core/scripts/useUserApi'
+import { PLAN_CONFIG_TYPES } from '@/core/plans/planTypes'
 
 const navigateTo = useNavigateTo()
 

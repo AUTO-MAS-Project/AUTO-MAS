@@ -13,7 +13,7 @@ import { app } from 'electron'
 import type {
   ApplicationEnvironment,
   BackendOwnership,
-} from '../../src/platform/runtime/environmentTypes'
+} from '../../src/core/runtime/environmentTypes'
 
 // ==================== 常量 ====================
 

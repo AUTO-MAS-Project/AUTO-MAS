@@ -220,8 +220,8 @@
 <script setup lang="ts">
 import { useI18n } from 'vue-i18n'
 import ScriptTypeStep from './ScriptTypeStep.vue'
-import { isBuiltinScriptType } from '@/platform/scripts/scriptMetadata'
-import { useScriptCapabilities } from '@/platform/plugins/useScriptCapabilities'
+import { isBuiltinScriptType } from '@/core/scripts/scriptMetadata'
+import { useScriptCapabilities } from '@/core/plugins/useScriptCapabilities'
 import { computed, defineComponent, h, onBeforeUnmount, ref, toRef, watch } from 'vue'
 import {
   ArrowLeftOutlined,
@@ -232,11 +232,11 @@ import {
   UserOutlined,
 } from '@ant-design/icons-vue'
 import type { ShareTemplateItem } from '@/modules/scripts/useTemplateApi'
-import { formatBackendDateTime } from '@/platform/i18n/dateDisplay'
-import type { ProjectSourceItem } from '@/platform/plugins/useMaaFWEmbeddedApi'
-import { maafwTypeOrDefault } from '@/platform/scripts/maafwFamily'
-import SelectableOptionCard from '@/platform/ui/SelectableOptionCard.vue'
-import SelectableOptionList from '@/platform/ui/SelectableOptionList.vue'
+import { formatBackendDateTime } from '@/core/i18n/dateDisplay'
+import type { ProjectSourceItem } from '@/core/plugins/useMaaFWEmbeddedApi'
+import { maafwTypeOrDefault } from '@/core/scripts/maafwFamily'
+import SelectableOptionCard from '@/core/ui/SelectableOptionCard.vue'
+import SelectableOptionList from '@/core/ui/SelectableOptionList.vue'
 import AppModal from '@/shared/ui/AppModal.vue'
 import MaaFWSourceStep from './MaaFWSourceStep.vue'
 import {

@@ -208,9 +208,9 @@ env = "python"
 tier = "full"
 # 宿主契约和插件包元数据是显式输入。其余路径默认执行，仅跳过下列文档和配置。
 # 工作流与清单的双向契约由 tests/scripts/test_pr_check.py 校验，工作流变更不得跳过。
-globs = ["frontend/src/plugin-host/**", "plugins/*/README.md"]
+globs = ["frontend/src/plugin-panel/**", "plugins/*/README.md"]
 exclude_globs = [
-  "frontend/src/plugin-host/**/*.test.ts",
+  "frontend/src/plugin-panel/**/*.test.ts",
 ]
 fallback_exclude_globs = [
   "**/*.md",

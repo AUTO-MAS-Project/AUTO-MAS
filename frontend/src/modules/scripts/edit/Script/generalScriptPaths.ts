@@ -194,7 +194,7 @@ export function generalPathLocation(root: string | null, roaming: string, target
 }
 
 export async function pickGeneralLogFile(
-  api: Pick<import('@/platform/types/electron').ElectronAPI, 'selectFile' | 'checkGeneralLocalLogFile'>,
+  api: Pick<import('@/core/types/electron').ElectronAPI, 'selectFile' | 'checkGeneralLocalLogFile'>,
   root: string | null,
   roaming: string
 ) {

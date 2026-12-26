@@ -8,7 +8,7 @@
  * `development` 模式下 Runtime 只监督开发者自己的检出、不碰源码，入口直接禁用。
  */
 
-import { managesBackendProcess } from '@/platform/runtime/environment'
+import { managesBackendProcess } from '@/core/runtime/environment'
 import { computed, ref } from 'vue'
 
 import type {
@@ -16,14 +16,14 @@ import type {
   RuntimeUpdateOutcome,
   RuntimeUpdateRetryAction,
   RuntimeUpdateStage,
-} from '@/platform/types/electron'
-import { reconnectNow } from '@/platform/websocket/connection'
+} from '@/core/types/electron'
+import { reconnectNow } from '@/core/websocket/connection'
 import {
   beginIntentionalBackendRestart,
   endIntentionalBackendRestart,
-} from '@/platform/lifecycle/useAppLifecycle'
+} from '@/core/lifecycle/useAppLifecycle'
 import { getBackendVersion } from './public/useVersionService'
-import { beginAnalyticsOperation } from '@/platform/telemetry/analytics'
+import { beginAnalyticsOperation } from '@/core/telemetry/analytics'
 
 const logger = window.electronAPI.getLogger('后端更新')
 

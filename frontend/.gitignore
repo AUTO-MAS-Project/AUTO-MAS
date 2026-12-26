@@ -1,6 +1,6 @@
 # Logs
 logs
-!/src/platform/logs/
+!/src/core/logs/
 !/src/modules/logs/
 *.log
 npm-debug.log*

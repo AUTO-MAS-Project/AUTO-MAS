@@ -68,7 +68,7 @@
 
 <script setup lang="ts">
 import TimeSetRow from './TimeSetRow.vue'
-import DragHandle from '@/platform/ui/DragHandle.vue'
+import DragHandle from '@/core/ui/DragHandle.vue'
 import DraggableTableShell from './DraggableTableShell.vue'
 import { SectionCard } from '@/shared/ui'
 import { useI18n } from 'vue-i18n'
@@ -76,8 +76,8 @@ import { computed, ref, nextTick, watch } from 'vue'
 import { message } from 'ant-design-vue'
 import { PlusOutlined } from '@ant-design/icons-vue'
 import type { Dayjs } from 'dayjs'
-import { displayUtcOffset } from '@/platform/runtime/hostTime'
-import { Service } from '@/platform/config/useTimeSetApi'
+import { displayUtcOffset } from '@/core/runtime/hostTime'
+import { Service } from '@/core/config/useTimeSetApi'
 import { useHostTimeRows } from '../useHostTimeRows'
 import { useInPlaceSaves } from '../useInPlaceSaves'
 

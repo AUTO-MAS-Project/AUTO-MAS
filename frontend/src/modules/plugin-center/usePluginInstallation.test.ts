@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vite-plus/test'
 import type { PluginCatalogDocument } from '@/api'
 
 const boundary = vi.hoisted(() => ({ runCommand: vi.fn(), success: vi.fn(), error: vi.fn() }))
-vi.mock('@/platform/plugins/usePluginApi', () => ({
+vi.mock('@/core/plugins/usePluginApi', () => ({
   OperationResultError: class extends Error {
     constructor(
       _outcome: string,
@@ -22,7 +22,7 @@ vi.mock('ant-design-vue', () => ({
 
 import { createPluginOperationLock } from './pluginOperationLock'
 import { usePluginInstallation } from './usePluginInstallation'
-import { OperationResultError } from '@/platform/plugins/usePluginApi'
+import { OperationResultError } from '@/core/plugins/usePluginApi'
 
 const row = (uid: string, editable = true): PluginCatalogDocument =>
   ({

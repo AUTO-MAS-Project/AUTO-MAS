@@ -157,12 +157,12 @@ Checkpoint 编辑页的 `draft` 同步更新宿主草稿，不等待持久化队
 
 | 目录 | 职责 | 依赖方向 |
 | --- | --- | --- |
-| `src/plugin-host/` | 原生插件挂载底座：`hostRuntime.ts`（DOM 脚本/样式加载器）、`installHostRuntime.ts`（注入 `__AUTO_MAS_HOST__`）、`usePluginUiRuntime.ts`（`PluginPanelContext`）、`PluginUiMount.vue` | 仅依赖 `host/`、`shared/` 与 `api/`，不依赖 `modules/` 或 `app/` |
+| `src/plugin-panel/` | 原生插件挂载底座：`hostRuntime.ts`（DOM 脚本/样式加载器）、`installHostRuntime.ts`（注入 `__AUTO_MAS_HOST__`）、`usePluginUiRuntime.ts`（`PluginPanelContext`）、`PluginUiMount.vue` | 仅依赖 `host/`、`shared/` 与 `api/`，不依赖 `modules/` 或 `app/` |
 | `src/shared/ui/` | 宿主与插件共享视觉与表单原语（`@auto-mas/ui`） | 纯展示/受控控件，禁止反向 import `modules/` 或 `app/` |
-| `src/plugin-host/blocks/` | 宿主标准业务块（`@auto-mas/blocks`），每个组件只接收 `:panel="panel"` | 仅依赖 `shared/ui/`、`plugin-host/declarative/` 与 `host/`，内部实现放在 `internal/`，不进入公共导出表 |
+| `src/plugin-panel/blocks/` | 宿主标准业务块（`@auto-mas/blocks`），每个组件只接收 `:panel="panel"` | 仅依赖 `shared/ui/`、`plugin-panel/declarative/` 与 `host/`，内部实现放在 `internal/`，不进入公共导出表 |
 | `src/app/layout/` | 标题栏、总布局、关闭与更新弹层等窗口壳 | 仅供宿主使用 |
-| `src/plugin-host/declarative/` | 通用声明式表单与表格引擎 | 纯通用，禁止任何专项名称或业务特判 |
-| `src/modules/scripts/configEditor/` | 通用配置编辑器外壳与状态编排（托管 / 账号 / 计划 / 独立子页） | 组合 `host/`、`shared/ui/`、`plugin-host/declarative/` |
+| `src/plugin-panel/declarative/` | 通用声明式表单与表格引擎 | 纯通用，禁止任何专项名称或业务特判 |
+| `src/modules/scripts/configEditor/` | 通用配置编辑器外壳与状态编排（托管 / 账号 / 计划 / 独立子页） | 组合 `host/`、`shared/ui/`、`plugin-panel/declarative/` |
 | `src/modules/plugin-center/` | 插件中心管理页（`installed/`、`market/`、`updates/`、`settings/`、`components/`） | 独立业务视图 |
 
 > **单向依赖红线**：分层遵循 `app/` → `modules/` → `host/` → `shared/`（详情见 `frontend/ARCHITECTURE.md`）。`yarn typecheck` 会执行 `frontend/scripts/check-boundaries.mjs` 检查依赖方向、私有路径、模块循环和未知顶层目录。主仓库前端禁止硬编码专项插件逻辑。
@@ -222,7 +222,7 @@ Checkpoint 编辑页的 `draft` 同步更新宿主草稿，不等待持久化队
 
 - **入口校验**：`web` 端 `panelApi` 必须为 `2`，且须声明 `entry`（以 `.js` 结尾）或非空 `layout`（`LayoutNode[]`）；可选 `components` 中每项名须以 `<plugin_name>:` 为前缀（冒号后非空）且匹配 `^[a-z0-9][a-z0-9:._-]{0,95}$`、`kind` 为 `"control"` 或 `"block"`、`entry` 为包内存在的 `.js` 文件；`styles` 中每一项必须为包内存在的 `.css` 文件。
 - **模块导出约定**：每个页面 `.js` 以 IIFE 执行并将根 Vue 组件挂到 `globalThis.__AUTO_MAS_PLUGIN_MODULE__`（支持组件对象或 `{ default: Component }`），组件接收 `props.panel: PluginPanelContext`。
-- **DOM 与样式边界**：宿主 [PluginUiMount.vue](../../frontend/src/plugin-host/runtime/PluginUiMount.vue) 将组件挂载在 `<div class="mas-plugin-root" :data-plugin-id="mount.pluginName" :data-plugin-page="mount.pageId">` 内，同时将 `styles` 通过 `<link>` 插入主文档。插件与 MAS 共用同一份 DOM，**所有样式必须严格限制在插件作用域内**。
+- **DOM 与样式边界**：宿主 [PluginUiMount.vue](../../frontend/src/plugin-panel/runtime/PluginUiMount.vue) 将组件挂载在 `<div class="mas-plugin-root" :data-plugin-id="mount.pluginName" :data-plugin-page="mount.pageId">` 内，同时将 `styles` 通过 `<link>` 插入主文档。插件与 MAS 共用同一份 DOM，**所有样式必须严格限制在插件作用域内**。
 - **独立全屏子页**：在 `bindings` 中声明 `surface: "extra"`，宿主经 `ConfigEditorContext.extraPages` 下发并通过通用路由按需加载挂载（不阻塞主编辑页首屏）：
   - 托管子页：`/scripts/:scriptId/edit/plugin/:scriptType/page/:pageId`
   - 账号子页：`/scripts/:scriptId/users/:userId/edit/plugin/:scriptType/page/:pageId`

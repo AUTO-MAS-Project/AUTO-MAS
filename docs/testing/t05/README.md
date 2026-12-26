@@ -32,5 +32,5 @@ python docs/testing/t05/check_maaend_lifecycle.py $adapter $interface
 
 - 托管面板把运行超时从 10 改为 47 分钟，切到旧计划，再从托管卡片重开并刷新，两次均读到 47。模拟保存成功但不写盘时，重开读到 10。此记录用于对照开发态界面。
 - 用迁移后样本直达 `/scripts/<托管 1>/users/<账号 3>/edit/plugin/MaaEnd`，地址保持在账号页，账号配置与插件编辑接口均返回 HTTP 200，实际挂载 `data-plugin-page="user"`。
-- 过期保存返回 `stale_config`。宿主主连接在线投递 `plugin.message`，离线发送返回 `False`，重连只收到新消息。MaaEnd 自身的任务提示走 `TASK_NOTICE`。[保存回归](../../../frontend/src/plugin-host/runtime/PluginUiMount.test.ts) · [消息转接回归](../../../tests/core/test_plugin_ws_relay.py)
+- 过期保存返回 `stale_config`。宿主主连接在线投递 `plugin.message`，离线发送返回 `False`，重连只收到新消息。MaaEnd 自身的任务提示走 `TASK_NOTICE`。[保存回归](../../../frontend/src/plugin-panel/runtime/PluginUiMount.test.ts) · [消息转接回归](../../../tests/core/test_plugin_ws_relay.py)
 - 此版游戏更新通过私有 HTTP 轮询，约每 1.5 秒读取，失败后约 3 秒重试。重连可回读同一后端进程中的任务，重启会丢失进度快照。此项来自 wheel 检查。候选影子检查静态为 `FAIL`、动态为 `NOT_RUN`，实际游戏更新及正式发行验收留给 T16。

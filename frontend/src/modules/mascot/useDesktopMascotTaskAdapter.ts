@@ -1,16 +1,16 @@
-import { configuredTaskRequest, fetchTaskTargets } from '../../platform/tasks/useTaskOptions'
-import { useTaskApi } from '../../platform/tasks/useTaskApi'
+import { configuredTaskRequest, fetchTaskTargets } from '../../core/tasks/useTaskOptions'
+import { useTaskApi } from '../../core/tasks/useTaskApi'
 import {
   getTaskRuntimeStates,
   onTaskRuntimeEvent,
   type TaskRuntimeState,
-} from '../../platform/tasks/useTaskRuntimeState'
+} from '../../core/tasks/useTaskRuntimeState'
 import type {
   DesktopMascotTaskControl,
   DesktopMascotTaskEvents,
   DesktopMascotTaskSnapshot,
-} from '@/platform/types/desktopMascot'
-import { resolveTaskCompletionFeedback, scriptHasStatus } from '@/platform/tasks/taskFailures'
+} from '@/core/types/desktopMascot'
+import { resolveTaskCompletionFeedback, scriptHasStatus } from '@/core/tasks/taskFailures'
 
 const RUNNING_STATUSES = new Set(['运行', '运行中'])
 

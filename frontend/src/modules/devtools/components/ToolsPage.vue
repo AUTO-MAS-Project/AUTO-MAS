@@ -3,8 +3,8 @@ import { computed, onUnmounted, ref, shallowRef } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { message } from 'ant-design-vue'
 import { CodeOutlined, SelectOutlined, DesktopOutlined, BulbOutlined } from '@ant-design/icons-vue'
-import { useTheme, type ThemeMode } from '@/platform/appearance/useTheme'
-import { queryClient } from '@/platform/services/queryClient'
+import { useTheme, type ThemeMode } from '@/core/appearance/useTheme'
+import { queryClient } from '@/core/services/queryClient'
 import { openVueDevtools } from './vueDevtools'
 
 const emit = defineEmits<{ inspect: [] }>()

@@ -1,7 +1,7 @@
 import { computed, type Ref } from 'vue'
 import { useIsMutating, useMutation } from '@tanstack/vue-query'
-import { useScriptApi } from '@/platform/scripts/useScriptApi'
-import { translate as t } from '@/platform/i18n'
+import { useScriptApi } from '@/core/scripts/useScriptApi'
+import { translate as t } from '@/core/i18n'
 
 interface ScriptSave {
   run: () => Promise<unknown>

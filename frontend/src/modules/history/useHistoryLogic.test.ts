@@ -11,15 +11,15 @@ import { deferred, testView } from '../../../tests/vueRenderer'
 
 vi.mock('vue-i18n', () => ({ useI18n: () => ({ t: (key: string) => key }) }))
 vi.mock('ant-design-vue', () => ({ message: { success: vi.fn(), error: vi.fn() } }))
-vi.mock('@/platform/telemetry/featureAnalytics', () => ({
+vi.mock('@/core/telemetry/featureAnalytics', () => ({
   apiOutcome: () => 'success',
   observeFeature: (_name: string, _props: unknown, run: () => Promise<unknown>) => run(),
 }))
-vi.mock('@/platform/telemetry/analytics', () => ({ analyticsCountBucket: () => '0' }))
-vi.mock('@/platform/services/useAudioPlayer', () => ({
+vi.mock('@/core/telemetry/analytics', () => ({ analyticsCountBucket: () => '0' }))
+vi.mock('@/core/services/useAudioPlayer', () => ({
   useAudioPlayer: () => ({ playSound: vi.fn() }),
 }))
-vi.mock('@/platform/logs/useLogHighlight', async () => {
+vi.mock('@/core/logs/useLogHighlight', async () => {
   const { ref } = await import('vue')
   return {
     useLogHighlight: () => ({

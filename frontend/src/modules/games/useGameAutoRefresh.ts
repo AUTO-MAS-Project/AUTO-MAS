@@ -1,9 +1,9 @@
 import { computed, onActivated, onDeactivated, ref, watch, type Ref } from 'vue'
 import { useDocumentVisibility, useIntervalFn } from '@vueuse/core'
-import { useGameTriggers } from '@/platform/games/useGameTriggers'
-import { triggerBusy } from '@/platform/services/backgroundTasks'
-import { refreshIdleGame } from '@/platform/games/gameOperations'
-import { gameActionHint, gameDevices, type GameRow } from '@/platform/games/games'
+import { useGameTriggers } from '@/core/games/useGameTriggers'
+import { triggerBusy } from '@/core/services/backgroundTasks'
+import { refreshIdleGame } from '@/core/games/gameOperations'
+import { gameActionHint, gameDevices, type GameRow } from '@/core/games/games'
 import { buildTargetOperationsMap, isTargetInUse } from './gamePresentation'
 
 /** 只有游戏管理页需要轮询实际设备。托管配置等页面共用游戏快照，不启动轮询。 */

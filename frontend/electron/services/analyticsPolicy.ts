@@ -1,4 +1,4 @@
-import type { AnalyticsEvent, AnalyticsEventName } from '../../src/platform/telemetry/analyticsTypes'
+import type { AnalyticsEvent, AnalyticsEventName } from '../../src/core/telemetry/analyticsTypes'
 import { featureAnalyticsSchemas, mainOnlyFeatureEvents } from './analyticsFeaturePolicy'
 
 const duration = ['<1s', '1-5s', '5-30s', '30-120s', '>120s']

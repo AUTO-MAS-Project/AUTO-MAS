@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { FileZipOutlined } from '@ant-design/icons-vue'
 import { useI18n } from 'vue-i18n'
-import type { OnlineAppearancePreview } from '@/platform/appearance/appearance'
+import type { OnlineAppearancePreview } from '@/core/appearance/appearance'
 import { formatAppearanceModes, formatAppearanceFileSize } from '../useOnlineAppearance'
 
 defineProps<{

@@ -1,6 +1,6 @@
 // 调度中心调试工具
-import { useWebSocket } from '@/platform/websocket/useWebSocket'
-import { subscriptionCount } from '@/platform/websocket/subscriptions'
+import { useWebSocket } from '@/core/websocket/useWebSocket'
+import { subscriptionCount } from '@/core/websocket/subscriptions'
 
 const logger = window.electronAPI.getLogger('调度器调试')
 

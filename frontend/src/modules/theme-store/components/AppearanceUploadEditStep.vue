@@ -1,9 +1,9 @@
 <script setup lang="ts">
 import type { SelectValue } from 'ant-design-vue/es/select'
 import { useI18n } from 'vue-i18n'
-import type { AppearanceCoverMode } from '@/platform/config/useShareApi'
-import type { OnlineAppearancePreview } from '@/platform/appearance/appearance'
-import type { AppearanceCategory } from '@/platform/types/mascotPack'
+import type { AppearanceCoverMode } from '@/core/config/useShareApi'
+import type { OnlineAppearancePreview } from '@/core/appearance/appearance'
+import type { AppearanceCategory } from '@/core/types/mascotPack'
 import type { UploadPrecheckResult, UploadSubmissionMode } from '../uploadPrecheck'
 import type { ShareAccount } from '../useShareAccount'
 import AppearancePackagePicker from './AppearancePackagePicker.vue'

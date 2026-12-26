@@ -1,7 +1,7 @@
 import {
   createEmptyEndfieldActivityOverview,
   type EndfieldActivityOverview,
-} from '@/platform/config/home'
+} from '@/core/config/home'
 import { normalizeSraActivityTime as time } from './sraActivityTime'
 
 const text = (value: unknown) => (typeof value === 'string' ? value.trim() : '')
