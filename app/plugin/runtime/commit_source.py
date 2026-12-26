@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+from collections.abc import Iterator
 from contextlib import ExitStack
 from pathlib import Path
 from threading import Lock
@@ -29,6 +30,26 @@ def _objects(repo_root: Path) -> Path:
     if common.is_file():
         git = git / common.read_text(encoding="utf-8").strip()
     return git / "objects"
+
+
+def _object_dirs(objects: Path) -> Iterator[Path]:
+    """共享克隆可以逐级借用对象，alternates 的相对路径以所在对象库为基准。"""
+    pending = [objects]
+    seen: set[Path] = set()
+    while pending:
+        directory = pending.pop().resolve()
+        if directory in seen or not directory.is_dir():
+            continue
+        seen.add(directory)
+        yield directory
+        alternates = directory / "info/alternates"
+        if alternates.is_file():
+            paths = alternates.read_text(
+                encoding="utf-8", errors="surrogateescape"
+            ).splitlines()
+            pending.extend(
+                directory / p for p in reversed(paths) if p and not p.startswith("#")
+            )
 
 
 def _object(stores: _Stores, oid: bytes, kind: bytes) -> bytes:
@@ -92,12 +113,14 @@ def read_commit(root: Path, commit: str, relative: Path | None = None) -> bytes:
             raise FileNotFoundError(objects)
         with _read_lock, ExitStack() as cleanup:
             cleanup.callback(mman.collect)
-            stores: _Stores = [LooseObjectDB(str(objects))]
-            # PackedDB 将安装路径当作 glob。仅匹配文件名，且在读取包头前登记清理。
-            for path in (objects / "pack").glob("pack-*.pack"):
-                pack = PackEntity(str(path))
-                cleanup.callback(pack.close)
-                stores.append(pack)
+            stores: _Stores = []
+            for directory in _object_dirs(objects):
+                stores.append(LooseObjectDB(str(directory)))
+                # PackedDB 将安装路径当作 glob。仅匹配文件名，且在读取包头前登记清理。
+                for path in (directory / "pack").glob("pack-*.pack"):
+                    pack = PackEntity(str(path))
+                    cleanup.callback(pack.close)
+                    stores.append(pack)
             return _read(stores, commit, relative)
     except FileNotFoundError:
         raise

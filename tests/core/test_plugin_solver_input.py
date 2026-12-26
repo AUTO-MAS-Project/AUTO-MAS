@@ -2455,7 +2455,10 @@ def test_baseline_sdk_uses_explicit_installation(tmp_path, monkeypatch):
     assert cli._baseline_sdk_version(None, None) == "5.10.0b3"
 
 
-def test_online_batch_reads_pinned_commit_without_system_git(tmp_path, monkeypatch):
+@pytest.mark.parametrize("layout", ["local", "shared", "relative"])
+def test_online_batch_reads_pinned_commit_without_system_git(
+    tmp_path, monkeypatch, layout
+):
     """旧客户端仅发送提交号。工作树中的版本和锁均不能替代该提交。"""
     repo = tmp_path / "AUTO-MAS [beta]"
     _write_minimal_repo(repo)
@@ -2476,6 +2479,25 @@ def test_online_batch_reads_pinned_commit_without_system_git(tmp_path, monkeypat
     )
     commit = git("rev-parse", "HEAD")
     git("repack", "-ad")
+    pack_dir = repo / ".git/objects/pack"
+    if layout != "local":
+        shared = tmp_path / "shared"
+        git("clone", "--shared", "-q", ".", str(shared))
+        if layout == "relative":
+            # 从当前对象目录相对寻址，经过中间库；回指自身不能妨碍后续查找。
+            objects = shared / ".git/objects"
+            alternate = tmp_path / "alternate"
+            (alternate / "info").mkdir(parents=True)
+            (objects / "info/alternates").write_text(
+                "../../../alternate\n", encoding="utf-8", newline="\n"
+            )
+            (alternate / "info/alternates").write_text(
+                "../shared/.git/objects\n../AUTO-MAS [beta]/.git/objects\n",
+                encoding="utf-8",
+                newline="\n",
+            )
+        repo = shared
+        assert git("cat-file", "-t", commit) == "commit"
     target = {"appVersion": "v5.10.0-beta.1", "targetSourceCommit": commit}
     request = SolverInputRequest(
         operationKind="online_plugin_batch", onlineBatchApply=True, target=target
@@ -2501,7 +2523,6 @@ def test_online_batch_reads_pinned_commit_without_system_git(tmp_path, monkeypat
     assert mismatch.value.code == "SDK_VERSION_MISMATCH"
 
     # 损坏的 pack 也必须在 Windows 换入源码前释放，不能回退到工作树。
-    pack_dir = repo / ".git/objects/pack"
     pack = next(pack_dir.glob("*.pack"))
     pack.chmod(0o600)
     with pack.open("r+b") as stream:
