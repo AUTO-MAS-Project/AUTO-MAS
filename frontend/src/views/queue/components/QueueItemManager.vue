@@ -28,7 +28,7 @@
         <div class="header-cell index-cell">{{ t('core.queue.item.colIndex') }}</div>
         <div class="header-cell script-cell">{{ t('core.queue.item.colScript') }}</div>
         <div class="header-cell session-cell">
-          {{ t('bootstrap.desktopSession.executionSession') }}
+          {{ t('bootstrap.desktopSession.actualExecutionSession') }}
         </div>
         <div class="header-cell accounts-cell">{{ t('core.queue.accounts.column') }}</div>
         <div class="header-cell days-cell">
