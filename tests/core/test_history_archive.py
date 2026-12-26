@@ -1,5 +1,6 @@
 """历史附件的文件所有权、故障恢复和取消边界。"""
 
+import asyncio
 import os
 from datetime import datetime, timezone
 from pathlib import Path
@@ -9,6 +10,29 @@ import pytest
 import app.core.history as history_module
 from app.models.schema import HistoryAttachmentInput, HistoryWrite
 from tests.support.history import store as store
+
+
+@pytest.mark.asyncio
+async def test_failed_worker_start_does_not_delay_later_query_or_shutdown(
+    store, monkeypatch
+):
+    start_error = RuntimeError("can't start new thread")
+
+    def reject_start(_thread):
+        raise start_error
+
+    with monkeypatch.context() as fault:
+        fault.setattr(history_module.threading.Thread, "start", reject_start)
+        with pytest.raises(RuntimeError) as failed:
+            await store.get_latest_script_results(script_names=["synthetic-script"])
+    assert failed.value is start_error
+    assert (
+        await store.get_latest_script_results(script_names=["synthetic-script"]) == {}
+    )
+
+    # No live workers remain: shutdown must return without yielding to a deadline.
+    async with asyncio.timeout(0):
+        await store.close()
 
 
 def record_for(path, mode="move", *, kind="image"):
