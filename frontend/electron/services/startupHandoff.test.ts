@@ -6,6 +6,7 @@ import { activeManifest } from './operationHandoffService'
 import { prepareOnlineHotUpdate } from './onlineHotUpdate'
 import { cancelScheduledWakeupQuit, finishScheduledWakeupQuit } from './scheduledWakeup'
 import { StartupHandoff } from './startupHandoff'
+import { saveWindowState } from '../utils/configFile'
 import { planCandidate } from './startupCandidate'
 import { PluginBatchService } from './pluginBatchService'
 import type { InitializationProgress } from './initializationService'
@@ -780,6 +781,41 @@ it('独占锁被拒时不读取或改写交接记录', async () => {
   await expect(service.run(version, origin, vi.fn())).rejects.toThrow('占用')
   expect(actions).toEqual([])
   expect(existsSync(file)).toBe(false)
+})
+
+it.each([true, false])('备份与换入期间推迟窗口写入，交接成功=%s', async succeeds => {
+  writeJson(config, { initializedVersion: origin, UI: { IfShowTray: true } })
+  const original = readFileSync(config, 'utf8')
+  backupFailure = !succeeds
+  const base = boundary.create.getMockImplementation()!
+  boundary.create.mockImplementation(options => ({
+    ...base(options),
+    operation: async (action: string, id: string) => {
+      if (action === 'backup-quiescent') {
+        saveWindowState(config, { location: '20,30', size: '1200,800', maximized: false })
+        saveWindowState(config, { location: '40,50', size: '1280,900', maximized: false })
+        expect(readFileSync(config, 'utf8')).toBe(original)
+      }
+      if (action === 'swap') {
+        saveWindowState(config, { maximized: true })
+        expect(readFileSync(config, 'utf8')).toBe(original)
+      }
+      return operation(action, id)
+    },
+  }))
+  expect(await service.run(version, origin, vi.fn())).toMatchObject({ success: succeeds })
+  expect(actions).toContain('backup-quiescent')
+  if (succeeds) {
+    expect(readJson(config)).toMatchObject({
+      initializedVersion: version,
+      initializedEnvironment: { sourceCommit: commit },
+      UI: { IfShowTray: true, location: '40,50', size: '1280,900', maximized: true },
+    })
+  } else {
+    expect(readFileSync(config, 'utf8')).toBe(original)
+  }
+  saveWindowState(config, { maximized: false })
+  expect(readJson(config)).toMatchObject({ UI: { maximized: false } })
 })
 
 it('首次安装先取得完整预置，业务就绪后才记录版本并放行自动任务', async () => {

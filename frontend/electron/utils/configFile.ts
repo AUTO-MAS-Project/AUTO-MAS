@@ -35,6 +35,39 @@ export function patchConfigFile(
   return config
 }
 
+type WindowState = { size?: string; location?: string; maximized: boolean }
+type PendingWindowState = { state?: WindowState; defaults?: Record<string, unknown> }
+const pausedWindows = new Map<string, PendingWindowState>()
+
+// 启动接管持有独占锁。备份与换入都要核对配置摘要，期间仅合并窗口字段，不能缓存整份旧配置。
+export function pauseWindowStateSaves(configPath: string) {
+  const pending: PendingWindowState = {}
+  pausedWindows.set(configPath, pending)
+  return (committed: boolean) => {
+    if (pausedWindows.get(configPath) !== pending) return
+    pausedWindows.delete(configPath)
+    if (committed && pending.state) saveWindowState(configPath, pending.state, pending.defaults)
+  }
+}
+
+export function saveWindowState(
+  configPath: string,
+  state: WindowState,
+  defaults: Record<string, unknown> = {}
+) {
+  const pending = pausedWindows.get(configPath)
+  if (pending) {
+    pending.state = { ...pending.state, ...state }
+    pending.defaults = defaults
+    return
+  }
+  const config = { ...defaults, ...readConfigFile(configPath) }
+  const ui = config.UI === undefined ? {} : config.UI
+  if (!ui || typeof ui !== 'object' || Array.isArray(ui))
+    throw new Error('窗口设置必须包含 JSON 对象')
+  writeConfigFile(configPath, { ...config, UI: { ...ui, ...state } })
+}
+
 /** 清理旧外观前同步确认磁盘仍选中它，不覆盖其他窗口刚保存的选择。 */
 export function clearAppearanceConfigIfCurrent(
   configPath: string,

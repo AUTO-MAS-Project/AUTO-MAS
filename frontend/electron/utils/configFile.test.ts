@@ -2,7 +2,12 @@ import * as fs from 'fs'
 import * as os from 'os'
 import * as path from 'path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test'
-import { clearAppearanceConfigIfCurrent, patchConfigFile } from './configFile'
+import {
+  clearAppearanceConfigIfCurrent,
+  patchConfigFile,
+  pauseWindowStateSaves,
+  saveWindowState,
+} from './configFile'
 
 vi.mock('fs', async importOriginal => {
   const actual = await importOriginal<typeof import('fs')>()
@@ -30,6 +35,17 @@ afterEach(() => {
 const readConfig = () => JSON.parse(fs.readFileSync(configPath, 'utf8'))
 
 describe('主进程配置补丁写入', () => {
+  it('延迟保存遇到损坏的窗口设置时保留原文件并解除暂停', () => {
+    const resume = pauseWindowStateSaves(configPath)
+    saveWindowState(configPath, { maximized: true })
+    patchConfigFile(configPath, { UI: null })
+    expect(() => resume(true)).toThrow('窗口设置')
+    expect(readConfig()).toEqual({ UI: null })
+    patchConfigFile(configPath, { UI: { IfShowTray: true } })
+    saveWindowState(configPath, { maximized: false })
+    expect(readConfig()).toEqual({ UI: { IfShowTray: true, maximized: false } })
+  })
+
   it('损坏的配置会拒绝写入并保留原文件，修复后可重试', () => {
     const fallback = {
       UI: { location: '100,100', size: '1600,1000' },

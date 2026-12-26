@@ -1,5 +1,7 @@
 {
   "failure": {
+    "updateState": "Det gick inte att bekräfta att den senaste uppdateringen slutfördes",
+    "updateStateNext": "Låt installationsmappen och säkerhetskopiorna vara oförändrade. Exportera loggarna och skicka dem till utvecklarna.",
     "more": "Visa övriga tillägg ({count})",
     "collapse": "Dölj övriga tillägg",
     "previewBlocked": "Kunde inte förhandsvisa ändringarna",

@@ -94,7 +94,7 @@ import {
 } from './quitCoordinationState'
 import { attachRendererRecovery } from './services/rendererRecoveryService'
 import { promptLowPageZoom } from './services/pageZoomPrompt'
-import { patchConfigFile } from './utils/configFile'
+import { patchConfigFile, saveWindowState } from './utils/configFile'
 
 import { getLogger, initializeLogger } from './services/logger'
 import { checkGeneralLocalLogFile } from './services/generalLocalLogFile'
@@ -1055,10 +1055,26 @@ function createWindow() {
     initialBounds.width !== savedBounds.width ||
     initialBounds.height !== savedBounds.height
 
+  const persistWindowBounds = (bounds: Rectangle, maximized: boolean, saveBounds = !maximized) => {
+    try {
+      saveWindowState(
+        path.join(getAppRoot(), 'config', 'frontend_config.json'),
+        {
+          maximized,
+          ...(saveBounds && {
+            size: `${bounds.width},${bounds.height}`,
+            location: `${bounds.x},${bounds.y}`,
+          }),
+        },
+        defaultConfig
+      )
+    } catch (error) {
+      logger.error('保存窗口状态失败', error)
+    }
+  }
+
   if (boundsWereAdjusted) {
-    config.UI.size = `${initialBounds.width},${initialBounds.height}`
-    config.UI.location = `${initialBounds.x},${initialBounds.y}`
-    saveConfig(config)
+    persistWindowBounds(initialBounds, config.UI.maximized, true)
     logger.warn('保存的窗口边界已调整到当前显示器的可见区域')
   }
 
@@ -1245,11 +1261,7 @@ function createWindow() {
       }
     }
 
-    const currentConfig = loadConfig()
-    currentConfig.UI.size = `${safeBounds.width},${safeBounds.height}`
-    currentConfig.UI.location = `${safeBounds.x},${safeBounds.y}`
-    currentConfig.UI.maximized = wasMaximized
-    saveConfig(currentConfig)
+    persistWindowBounds(safeBounds, wasMaximized, true)
     logger.warn('显示器布局发生变化，窗口已恢复到主显示器中央')
   }
 
@@ -1290,6 +1302,15 @@ function createWindow() {
     win.loadFile(indexHtmlPath)
   }
 
+  const saveCurrentBounds = () => {
+    if (win.isDestroyed()) return
+    const minimized = win.isMinimized()
+    persistWindowBounds(
+      minimized ? win.getNormalBounds() : win.getBounds(),
+      !win.isVisible() || minimized ? restoreToMaximized : win.isMaximized()
+    )
+  }
+
   // 窗口事件处理
   win.on('close', (event: Electron.Event) => {
     const quitState = { coordinatedQuit, forceQuitInProgress, quitRequestInFlight }
@@ -1310,27 +1331,8 @@ function createWindow() {
         win.webContents.send('native-window-close-requested')
       }
     } else {
-      // 协调退出和系统会话结束均直接关闭，并立即保存窗口状态。
-      if (!win.isDestroyed()) {
-        try {
-          const config = loadConfig()
-          const isMinimized = win.isMinimized()
-          const bounds = isMinimized ? win.getNormalBounds() : win.getBounds()
-          const isMaximized =
-            !win.isVisible() || isMinimized ? restoreToMaximized : win.isMaximized()
-
-          if (!isMaximized) {
-            config.UI.size = `${bounds.width},${bounds.height}`
-            config.UI.location = `${bounds.x},${bounds.y}`
-          }
-          config.UI.maximized = isMaximized
-
-          saveConfig(config)
-          logger.info('窗口状态已保存')
-        } catch {
-          logger.error('保存窗口状态失败')
-        }
-      }
+      // 协调退出和系统会话结束均直接关闭，交接期间仍遵循备份写入限制。
+      saveCurrentBounds()
     }
   })
 
@@ -1370,28 +1372,7 @@ function createWindow() {
     if (saveWindowStateTimeout) {
       clearTimeout(saveWindowStateTimeout)
     }
-    saveWindowStateTimeout = setTimeout(() => {
-      if (win && !win.isDestroyed()) {
-        try {
-          const config = loadConfig()
-          const isMinimized = win.isMinimized()
-          const bounds = isMinimized ? win.getNormalBounds() : win.getBounds()
-          const isMaximized =
-            !win.isVisible() || isMinimized ? restoreToMaximized : win.isMaximized()
-
-          if (!isMaximized) {
-            config.UI.size = `${bounds.width},${bounds.height}`
-            config.UI.location = `${bounds.x},${bounds.y}`
-          }
-          config.UI.maximized = isMaximized
-
-          saveConfig(config)
-          logger.info('窗口状态已自动保存')
-        } catch {
-          logger.error('保存窗口状态失败')
-        }
-      }
-    }, 500)
+    saveWindowStateTimeout = setTimeout(saveCurrentBounds, 500)
   }
 
   win.on('resize', debounceSaveState)

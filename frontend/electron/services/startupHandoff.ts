@@ -1,5 +1,6 @@
 import { existsSync, lstatSync, readdirSync } from 'node:fs'
 import { dirname, join } from 'node:path'
+import { pauseWindowStateSaves } from '../utils/configFile'
 import { readReleaseRegistry } from './runtime/releaseRegistry'
 import type { BackendService } from './backendService'
 import type { InitializationResult } from './initializationService'
@@ -671,6 +672,8 @@ export class StartupHandoff {
       lostLock = true
       this.cancel()
     })
+    const resumeWindowState = pauseWindowStateSaves(configFile)
+    let committed = false
     const signal = this.controller.signal
     try {
       const installed = await readInstalledRelease(appRoot, version, initialized)
@@ -743,6 +746,7 @@ export class StartupHandoff {
         archive(appRoot, stale)
       }
       const success = async (): Promise<InitializationResult> => {
+        committed = true
         // 多次重试可能已经换了启动操作号。放行成功后也要核对原在线批次的结案记录。
         const pendingId = active?.activationPending
           ? active.operationId
@@ -1228,6 +1232,11 @@ export class StartupHandoff {
         await client.stop()
       }
     } finally {
+      try {
+        resumeWindowState(committed && !lostLock && !signal.aborted)
+      } catch (error) {
+        getLogger('启动接管').warn('启动完成后保存窗口状态失败', error)
+      }
       await unlock()
       if (signal.aborted && !lostLock) await this.discardOnExit()
     }

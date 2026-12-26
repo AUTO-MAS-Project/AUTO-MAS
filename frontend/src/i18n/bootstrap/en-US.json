@@ -1,5 +1,7 @@
 {
   "failure": {
+    "updateState": "Could not confirm whether the last update finished",
+    "updateStateNext": "Keep the installation folder and backups intact. Export the logs and send them to the developers.",
     "more": "Show other plugins ({count})",
     "collapse": "Hide other plugins",
     "previewBlocked": "Could not preview plugin changes",

@@ -37,6 +37,8 @@ export function failureKind(report: PluginConflictReport) {
   const { code, stage, outcome, diagnostics, conflicts } = report
   if (report.recovery === 'repair_required' || report.retryOnly) return 'repair'
   switch (code) {
+    case 'UPDATE_STATE_AMBIGUOUS':
+      return 'updateState'
     case 'BACKEND_EXIT_UNCONFIRMED':
     case 'RESUME_UNCONFIRMED':
       return 'backendExit'

@@ -1,5 +1,7 @@
 {
   "failure": {
+    "updateState": "無法確認上次更新是否完成",
+    "updateStateNext": "請保留安裝目錄和備份，匯出記錄並回報給開發者。",
     "more": "檢視其他可選外掛（{count}）",
     "collapse": "收合其他外掛",
     "previewBlocked": "無法產生外掛變更預覽",
