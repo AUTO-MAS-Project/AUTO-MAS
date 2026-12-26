@@ -21,14 +21,19 @@ export function guardSessionPreviewClose(
 
 export class PreviewReleased extends Error {}
 
+const RECOVERY_DELAY = 5000
+// Windows 注销包括等待用户进程退出和验证会话消失，正常完成也可能超过 5 秒。
+const LOGOFF_DELAY = 30000
+
 /** Time only host I/O, never time spent reading a confirmation. Neither branch
  * resends the operation (especially sign-out). Abort the native dialog when
  * an acknowledgement or an independently verified owner exit wins the race. */
 export function waitForPreviewHost<T>(
   window: BrowserWindow,
   request: Promise<T>,
-  ask: (signal: AbortSignal) => Promise<boolean>,
-  release: () => void
+  ask: (signal: AbortSignal, failure?: Error) => Promise<boolean>,
+  release: () => void,
+  operation: 'preview' | 'logoff' = 'preview'
 ): Promise<T> {
   return new Promise<T>((resolve, reject) => {
     let done = false
@@ -46,12 +51,13 @@ export function waitForPreviewHost<T>(
     function closed() {
       finish(() => reject(new PreviewReleased()))
     }
-    function arm() {
+    const started = Date.now()
+    function arm(delay = operation === 'logoff' ? LOGOFF_DELAY : RECOVERY_DELAY) {
       timer = setTimeout(async () => {
         if (done) return
         prompt = new AbortController()
         try {
-          const force = await ask(prompt.signal)
+          const force = await ask(prompt.signal, disconnected)
           if (done) return
           if (force) {
             finish(() => {
@@ -60,11 +66,14 @@ export function waitForPreviewHost<T>(
             })
           } else if (disconnected) {
             finish(() => reject(disconnected))
-          } else arm()
+          } else {
+            prompt = undefined
+            arm()
+          }
         } catch (error) {
           finish(() => reject(error))
         }
-      }, 5000)
+      }, delay)
     }
     window.once('closed', closed)
     arm()
@@ -84,6 +93,11 @@ export function waitForPreviewHost<T>(
           ].includes(error?.message)
         ) {
           disconnected = error
+          if (operation === 'logoff' && !prompt) {
+            // 请求已经失败时无需等待完整的注销宽限期。
+            clearTimeout(timer)
+            arm(Math.max(0, started + RECOVERY_DELAY - Date.now()))
+          }
         } else finish(() => reject(error))
       }
     )
@@ -93,6 +107,8 @@ export function waitForPreviewHost<T>(
 
 export interface PreviewRecoveryLabels {
   unavailable: string
+  logoffUnconfirmed: string
+  logoffDetail: string
   forceDetail: string
   wait: string
   force: string
@@ -103,17 +119,22 @@ export function previewHostRequest<T>(
   work: Promise<T>,
   labels: PreviewRecoveryLabels,
   release: () => void,
-  dialogOwner = owner
+  dialogOwner = owner,
+  operation: 'preview' | 'logoff' = 'preview'
 ): Promise<T> {
   return waitForPreviewHost(
     owner,
     work,
-    async signal => {
+    async (signal, failure) => {
+      const message =
+        operation === 'logoff' && !(failure instanceof TypeError)
+          ? labels.logoffUnconfirmed
+          : labels.unavailable
       const { response } = await dialog.showMessageBox(dialogOwner, {
         type: 'warning',
-        title: labels.unavailable,
-        message: labels.unavailable,
-        detail: labels.forceDetail,
+        title: message,
+        message,
+        detail: operation === 'logoff' ? labels.logoffDetail : labels.forceDetail,
         buttons: [labels.wait, labels.force],
         defaultId: 0,
         cancelId: 0,
@@ -122,7 +143,8 @@ export function previewHostRequest<T>(
       })
       return response === 1
     },
-    release
+    release,
+    operation
   )
 }
 

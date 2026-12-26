@@ -6,8 +6,7 @@ import DesktopSessionWindow from './DesktopSessionWindow.vue'
 
 vi.mock('vue-i18n', () => ({ useI18n: () => ({ t: (key: string) => key, te: () => false }) }))
 vi.mock('./DesktopSessionDiagnostics.vue', () => ({ default: { render: () => null } }))
-const { messageInfo } = vi.hoisted(() => ({ messageInfo: vi.fn() }))
-vi.mock('ant-design-vue', () => ({ message: { info: messageInfo, error: vi.fn() } }))
+vi.mock('ant-design-vue', () => ({ message: { error: vi.fn() } }))
 
 function mountWindow() {
   vi.stubGlobal(
@@ -82,13 +81,22 @@ it('分身连接后可在工具栏切换控制方式，保留音量并通过关�
     const mas = view.find('button', 'bootstrap.desktopSession.controlMas')!
     const manual = view.find('button', 'bootstrap.desktopSession.controlManual')!
     expect(manual.props['aria-pressed']).toBe(true)
+    vi.useFakeTimers()
     await fire(mas, 'onClick')
     expect(changeControl).toHaveBeenCalledWith('mas')
     await vi.waitFor(() => expect(mas.props['aria-pressed']).toBe(true))
     expect(mas.props.title).toBe('bootstrap.desktopSession.controlMasHintLogoff')
     expect(manual.props['aria-pressed']).toBe(false)
-    expect(messageInfo).toHaveBeenCalledWith('bootstrap.desktopSession.controlMasHintLogoff')
+    expect(view.find('alert')?.props.message).toBe('bootstrap.desktopSession.controlMasHintLogoff')
+    await vi.advanceTimersByTimeAsync(6000)
+    expect(view.find('alert')).toBeUndefined()
+    changeControl.mockRejectedValueOnce(new Error('host_unavailable'))
+    await fire(manual, 'onClick')
+    await vi.waitFor(() =>
+      expect(view.find('alert')?.props.message).toBe('bootstrap.desktopSession.controlFailed')
+    )
   } finally {
+    vi.useRealTimers()
     view.app.unmount()
     vi.unstubAllGlobals()
   }

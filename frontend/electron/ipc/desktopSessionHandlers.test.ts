@@ -216,6 +216,78 @@ it.runIf(process.platform === 'win32' && process.arch === 'x64').each([false, tr
   }
 )
 
+it
+  .runIf(process.platform === 'win32' && process.arch === 'x64')
+  .each(['slow', 'stalled', 'refused', 'unverified'] as const)(
+  '分身注销等待区分慢响应、未确认和网络失败 (%s)',
+  async scenario => {
+    vi.useFakeTimers()
+    const pending = Promise.withResolvers<void>()
+    const answer = Promise.withResolvers<{ response: number }>()
+    try {
+      const { window } = openPreview()
+      snapshot.state = 'connected'
+      mocks.closeRisk.mockResolvedValueOnce({
+        active: true,
+        activeTasks: false,
+        adopted: false,
+        controlMode: 'mas',
+        sessionToken: 'confirmed-slot',
+        unmanagedPrograms: false,
+        unmanagedProcesses: [],
+      })
+      mocks.close.mockReturnValueOnce(pending.promise)
+      if (scenario !== 'slow') mocks.messageBox.mockReturnValueOnce(answer.promise)
+      window.emit('close', { preventDefault() {} })
+      await vi.advanceTimersByTimeAsync(0)
+      invoke(window, 'prompt:respond', invoke(window, 'prompt:get').id, 'logoff')
+      await vi.advanceTimersByTimeAsync(0)
+      expect(mocks.close).toHaveBeenCalledOnce()
+      expect(window.webContents.send).toHaveBeenCalledWith(
+        'desktop-session:state',
+        expect.objectContaining({ closing: true })
+      )
+      window.emit('close', { preventDefault() {} })
+      if (scenario === 'refused') pending.reject(new TypeError('fetch failed'))
+      if (scenario === 'unverified') pending.reject(new Error('session_unverified'))
+      await vi.advanceTimersByTimeAsync(5000)
+      if (scenario === 'refused' || scenario === 'unverified') {
+        expect(mocks.messageBox.mock.calls[0][1].message).toBe(
+          scenario === 'refused'
+            ? 'Cannot reach the MAS backend'
+            : 'Desktop session sign-out is not yet confirmed'
+        )
+        answer.resolve({ response: 1 })
+        await vi.advanceTimersByTimeAsync(0)
+        expect(mocks.exactDetach).toHaveBeenCalledOnce()
+      } else {
+        expect(mocks.messageBox).not.toHaveBeenCalled()
+        emitState?.({ ...snapshot, executing: false })
+        expect(window.webContents.send).toHaveBeenLastCalledWith(
+          'desktop-session:state',
+          expect.objectContaining({ closing: true })
+        )
+        await vi.advanceTimersByTimeAsync(4656)
+        expect(mocks.messageBox).not.toHaveBeenCalled()
+        if (scenario === 'stalled') {
+          await vi.advanceTimersByTimeAsync(30000 - 9656)
+          expect(mocks.messageBox.mock.calls[0][1].message).toContain('sign-out')
+        }
+        pending.resolve()
+        await vi.advanceTimersByTimeAsync(0)
+        expect(window.destroyed).toBe(true)
+        if (scenario === 'stalled')
+          expect(mocks.messageBox.mock.calls[0][1].signal.aborted).toBe(true)
+      }
+      expect(mocks.close).toHaveBeenCalledOnce()
+    } finally {
+      pending.resolve()
+      answer.resolve({ response: 0 })
+      vi.useRealTimers()
+    }
+  }
+)
+
 it.runIf(process.platform === 'win32' && process.arch === 'x64').each([
   { activeTasks: true, controlMode: 'mas', kind: 'close-running', action: 'detach' },
   { activeTasks: true, controlMode: 'manual', kind: 'close-running', action: 'detach' },
@@ -297,6 +369,11 @@ it.runIf(process.platform === 'win32' && process.arch === 'x64')(
     await vi.waitFor(() =>
       expect(invoke(window, 'prompt:get')).toMatchObject({ kind: 'close-failed' })
     )
+    expect(
+      window.webContents.send.mock.calls
+        .filter(([name]) => name === 'desktop-session:state')
+        .at(-1)?.[1].closing
+    ).not.toBe(true)
     expect(mocks.close).toHaveBeenCalledExactlyOnceWith({
       logoff: true,
       source: 'window',
