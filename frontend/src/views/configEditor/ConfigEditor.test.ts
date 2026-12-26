@@ -32,6 +32,7 @@ import type { ConfirmOptions } from '@/composables/useConfirm'
 import * as confirmation from '@/composables/useConfirm'
 import { cancelAppClose, prepareAppClose } from '@/composables/appCloseGuards'
 import * as taskApi from '@/composables/useTaskApi'
+import { configEditorTaskIds } from '@/composables/configEditorTaskOwnership'
 import { disposeTaskRuntimeState } from '@/composables/useTaskRuntimeState'
 import { genericEditorRoutes } from '@/router/scriptEditorRoutes'
 import ConfigEditor from './ConfigEditor.vue'
@@ -2773,6 +2774,7 @@ describe('Demo15 配置编辑器', () => {
         await vi.waitFor(() =>
           expect(start).toHaveBeenCalledWith({
             mode: TaskMode.SCRIPT_VIEW,
+            fromConfigEditor: true,
             tasks: { 0: { uid: 's', children: { 0: { uid: owner } } } },
           })
         )
@@ -2818,6 +2820,7 @@ describe('Demo15 配置编辑器', () => {
         await vi.waitFor(() =>
           expect(start).toHaveBeenCalledWith({
             mode: nativeMode,
+            fromConfigEditor: true,
             tasks: { 0: { uid: 's', children: { 0: { uid: owner } } } },
           })
         )
@@ -2863,6 +2866,44 @@ describe('Demo15 配置编辑器', () => {
         expect(view.all().find(node => node.props.role === 'dialog')).toBeUndefined()
       } finally {
         view.app.unmount()
+      }
+    }
+  )
+
+  it.each([false, true])(
+    'generic account editor unmount releases native session ownership (stop failure: %s)',
+    async fail => {
+      vi.spyOn(Service, 'getUserApiScriptsUserGetPost').mockResolvedValue(
+        nativeDetail('u', 'config')
+      )
+      const late = deferred<TaskCreateOut>()
+      const start = mockNativeTask('account-native').mockReturnValueOnce(late.promise)
+      const stop = vi.spyOn(taskApi, 'stopNativeConfig')
+      if (fail) stop.mockRejectedValueOnce(new Error('fixture stop failure'))
+      else stop.mockResolvedValueOnce({ code: 200 })
+      const view = await editorView(userPath, client)
+      view.mount()
+      let unmounted = false
+      try {
+        const launch = 'core.edit.accountScriptConfig'
+        await vi.waitFor(() => expect(view.find('button', launch)).toBeDefined())
+        const opening = view.click(launch)
+        await vi.waitFor(() => expect(start).toHaveBeenCalledOnce())
+        expect(configEditorTaskIds.has('account-native')).toBe(false)
+        late.resolve({ code: 200, taskId: 'account-native' })
+        await opening
+        await vi.waitFor(() => expect(configEditorTaskIds.has('account-native')).toBe(true))
+        expect(start).toHaveBeenCalledWith({
+          mode: TaskMode.SCRIPT_CONFIG,
+          fromConfigEditor: true,
+          tasks: { 0: { uid: 's', children: { 0: { uid: 'u' } } } },
+        })
+        view.app.unmount()
+        unmounted = true
+        await vi.waitFor(() => expect(stop).toHaveBeenCalledWith('account-native', 'close'))
+        await vi.waitFor(() => expect(configEditorTaskIds.has('account-native')).toBe(false))
+      } finally {
+        if (!unmounted) view.app.unmount()
       }
     }
   )
@@ -3000,6 +3041,7 @@ describe('Demo15 配置编辑器', () => {
       await vi.waitFor(() => expect(start).toHaveBeenCalledTimes(2))
       expect(start).toHaveBeenLastCalledWith({
         mode: TaskMode.SCRIPT_CONFIG,
+        fromConfigEditor: true,
         tasks: { 0: { uid: user ? 's' : 't', children: { 0: { uid: user ? 'v' : 'default' } } } },
       })
       await vi.waitFor(() =>
@@ -3051,6 +3093,7 @@ describe('Demo15 配置编辑器', () => {
       await vi.advanceTimersByTimeAsync(10000)
       expect(start).toHaveBeenCalledExactlyOnceWith({
         mode: TaskMode.SCRIPT_CONFIG,
+        fromConfigEditor: true,
         tasks: { 0: { uid: 's', children: { 0: { uid: 'u' } } } },
       })
       expect(cancelStop).toHaveBeenCalledTimes(1)

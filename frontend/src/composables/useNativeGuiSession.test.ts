@@ -2,6 +2,8 @@ import { GetService, TaskStatusOut } from '@/api'
 import { WS_TASK_NOTICE } from '@/services/websocket/types'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test'
 import { useNativeGuiSession } from './useNativeGuiSession'
+import { configEditorTaskIds } from './configEditorTaskOwnership'
+import { effectScope, onScopeDispose } from 'vue'
 
 const mocks = vi.hoisted(() => ({
   info: vi.fn(),
@@ -67,6 +69,7 @@ describe('native configuration session during scheduler migration', () => {
   it('keeps a failed save from reporting success and resets for the next session', async () => {
     const session = useNativeGuiSession({ loggerName: 'test', keys })
     await session.startConfig('script', 'default', 'config')
+    expect(configEditorTaskIds.has('task')).toBe(true)
     mocks.success.mockClear()
     mocks.stop.mockImplementationOnce(async () => {
       mocks.listeners.get(WS_TASK_NOTICE)?.({
@@ -79,11 +82,47 @@ describe('native configuration session during scheduler migration', () => {
     await failedSave
     expect(mocks.error).toHaveBeenCalledWith('setupFailed')
     expect(mocks.success).not.toHaveBeenCalledWith('saved')
+    expect(configEditorTaskIds.has('task')).toBe(false)
 
     await session.startConfig('script', 'default', 'config')
     const successfulSave = session.saveSession()
     await vi.advanceTimersByTimeAsync(300)
     await successfulSave
     expect(mocks.success).toHaveBeenCalledWith('saved')
+    expect(configEditorTaskIds.has('task')).toBe(false)
+  })
+
+  it('页面仍在时保存失败保留实际会话，卸载合并等待者失败后也释放归属', async () => {
+    const scope = effectScope()
+    let disposal: Promise<void> | undefined
+    const session = scope.run(() => {
+      const session = useNativeGuiSession({ loggerName: 'test', keys })
+      // Declarative editor's actual scope disposal uses precisely this operation.
+      onScopeDispose(() => {
+        disposal = session.dispose()
+      })
+      return session
+    })!
+    await session.startConfig('script', 'default', 'config')
+    expect(configEditorTaskIds.has('task')).toBe(true)
+    mocks.stop.mockRejectedValueOnce(new Error('stop rejected'))
+    expect(await session.stopSession(true)).toBe(false)
+    expect(configEditorTaskIds.has('task')).toBe(true)
+    let rejectStop: ((reason: Error) => void) | undefined
+    mocks.stop.mockImplementationOnce(
+      () =>
+        new Promise((_resolve, reject) => {
+          rejectStop = reject
+        })
+    )
+    const saving = session.stopSession(true)
+    await Promise.resolve()
+    scope.stop()
+    expect(configEditorTaskIds.has('task')).toBe(true)
+    rejectStop!(new Error('unmount failed'))
+    expect(await saving).toBe(false)
+    await disposal
+    expect(session.taskId.value).toBeNull()
+    expect(configEditorTaskIds.has('task')).toBe(false)
   })
 })

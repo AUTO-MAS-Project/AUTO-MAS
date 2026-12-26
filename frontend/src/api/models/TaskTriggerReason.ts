@@ -7,6 +7,7 @@
  */
 export enum TaskTriggerReason {
     MANUAL = 'manual',
+    CONFIG_EDITOR = 'config_editor',
     STARTUP = 'startup',
     TIMED = 'timed',
     CYCLE = 'cycle',
