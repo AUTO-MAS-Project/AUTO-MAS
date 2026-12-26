@@ -14,10 +14,13 @@ import {
   RUNTIME_BACKUP_SUFFIX,
   RUNTIME_EXECUTABLE_NAME,
   RUNTIME_EXE_ENV,
+  RUNTIME_LOCAL_RDP_ROOT_ENV,
   RUNTIME_MODE_ENV,
+  resolveLocalRdpComponentRoot,
   resolveRuntimeExecutable,
   resolveRuntimeLaunchConfig,
 } from './launchConfig'
+import { buildRuntimeEnv } from './runtimeEnv'
 
 const warn = vi.fn()
 
@@ -183,5 +186,61 @@ describe('resolveRuntimeExecutable', () => {
       expect(fs.readdirSync(path.dirname(bundled))).toEqual([RUNTIME_EXECUTABLE_NAME])
       expect(warn).toHaveBeenCalledOnce()
     })
+  })
+})
+
+describe('本地 RDP 组件根目录与 Runtime 环境变量透传一致', () => {
+  afterEach(() => {
+    Reflect.deleteProperty(process, 'defaultApp')
+    delete process.env.AUTO_MAS_BACKEND_REPO
+    delete process.env.AUTO_MAS_BACKEND_RUNTIME_ROOT
+    delete process.env.AUTO_MAS_ENV
+  })
+
+  it('未打包 Electron 显式挂载开发后端并复用发行目录时，下载落点与透传根目录均指向源码 build-native', () => {
+    Object.defineProperty(app, 'isPackaged', { value: true, configurable: true })
+    Object.defineProperty(process, 'defaultApp', { value: true, configurable: true })
+    const source = path.join(appRoot, 'source')
+    const installed = path.join(appRoot, 'installed')
+    fs.mkdirSync(path.join(installed, 'resources', 'local-rdp'), { recursive: true })
+    fs.mkdirSync(path.join(source, 'frontend', 'build-native', 'local-rdp'), { recursive: true })
+
+    process.env.AUTO_MAS_BACKEND_REPO = source
+    process.env.AUTO_MAS_BACKEND_RUNTIME_ROOT = installed
+    const config = resolveRuntimeLaunchConfig(installed)
+    const downloadRoot = resolveLocalRdpComponentRoot(getAppRoot())
+    const runtimeEnv = buildRuntimeEnv(config.dataRoot)
+    const expected = path.join(source, 'frontend', 'build-native')
+
+    expect(config.appRoot).toBe(installed)
+    expect(downloadRoot).toBe(expected)
+    expect(runtimeEnv[RUNTIME_LOCAL_RDP_ROOT_ENV]).toBe(expected)
+  })
+
+  it('打包安装版挂载开发后端时，下载落点与透传根目录均指向安装目录 resources', () => {
+    Object.defineProperty(app, 'isPackaged', { value: true, configurable: true })
+    const source = path.join(appRoot, 'source')
+    const installed = path.join(appRoot, 'installed')
+    Object.defineProperty(app, 'getPath', {
+      value: () => path.join(installed, 'AUTO-MAS.exe'),
+      configurable: true,
+    })
+    const processWithResources = process as NodeJS.Process & { resourcesPath?: string }
+    const previousResources = processWithResources.resourcesPath
+    delete processWithResources.resourcesPath
+    try {
+      process.env.AUTO_MAS_BACKEND_REPO = source
+      const config = resolveRuntimeLaunchConfig(installed)
+      const downloadRoot = resolveLocalRdpComponentRoot(getAppRoot())
+      const runtimeEnv = buildRuntimeEnv(config.dataRoot)
+      const expected = path.join(installed, 'resources')
+
+      expect(downloadRoot).toBe(expected)
+      expect(runtimeEnv[RUNTIME_LOCAL_RDP_ROOT_ENV]).toBe(expected)
+    } finally {
+      if (previousResources !== undefined) {
+        processWithResources.resourcesPath = previousResources
+      }
+    }
   })
 })

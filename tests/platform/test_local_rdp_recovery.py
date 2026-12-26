@@ -133,21 +133,34 @@ def test_dev_mode_prefers_build_native_over_stale_resources(tmp_path, monkeypatc
     monkeypatch.setenv("AUTO_MAS_APP_ROOT", str(app_root))
     monkeypatch.delenv("AUTO_MAS_ENV", raising=False)
     monkeypatch.delenv("AUTO_MAS_BACKEND_REPO", raising=False)
+    monkeypatch.delenv("AUTO_MAS_LOCAL_RDP_ROOT", raising=False)
     monkeypatch.setattr(Config, "source_path", repo)
     monkeypatch.setattr(Config, "install_path", app_root)
     monkeypatch.setattr(bundled, "__file__", str(fake_bundled_py))
 
-    # 源码开发态：Electron 下载落盘在 frontend/build-native，后端必须优先选用新文件。
+    # 源码开发态（含未打包 Electron 显式指定开发后端并复用发行目录）：优先选用 frontend/build-native。
     assert _local_rdp_executable() == new_exe
     assert bundled.package_directory() == new_wrap.resolve()
 
-    # 生产态与安装版挂载开发后端：Electron 落盘在 resources，后端优先选用 resources。
-    monkeypatch.setenv("AUTO_MAS_ENV", "production")
+    monkeypatch.setenv("AUTO_MAS_BACKEND_REPO", str(repo))
+    assert _local_rdp_executable() == new_exe
+    assert bundled.package_directory() == new_wrap.resolve()
+
+    # 未打包 Electron 显式透传组件根目录到 frontend/build-native 时，即使发行目录存在旧文件也指向新文件。
+    monkeypatch.setenv(
+        "AUTO_MAS_LOCAL_RDP_ROOT", str(repo / "frontend" / "build-native")
+    )
+    assert _local_rdp_executable() == new_exe
+    assert bundled.package_directory() == new_wrap
+
+    # 安装版挂载开发后端：桌面端显式透传安装目录 resources，后端与下载落点保持一致。
+    monkeypatch.setenv("AUTO_MAS_LOCAL_RDP_ROOT", str(app_root / "resources"))
     assert _local_rdp_executable() == old_exe
     assert bundled.package_directory() == old_wrap
 
-    monkeypatch.delenv("AUTO_MAS_ENV", raising=False)
-    monkeypatch.setenv("AUTO_MAS_BACKEND_REPO", str(repo))
+    # 生产态兜底（未显式透传时）仍指向 resources。
+    monkeypatch.delenv("AUTO_MAS_LOCAL_RDP_ROOT", raising=False)
+    monkeypatch.setenv("AUTO_MAS_ENV", "production")
     assert _local_rdp_executable() == old_exe
     assert bundled.package_directory() == old_wrap
 

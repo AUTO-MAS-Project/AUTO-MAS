@@ -17,13 +17,12 @@ import {
 } from '../services/sessionPreviewClose'
 import { desktopSessionControlToken } from '../services/desktopSessionControl'
 import { startTemporaryChannelTask } from '../services/temporarySessionTasks'
-import {
-  getBackendOwnership,
-  getDevelopmentServerUrl,
-  isPackagedApplication,
-} from '../services/instanceConfig'
+import { getBackendOwnership, getDevelopmentServerUrl } from '../services/instanceConfig'
 import { getAppRoot } from '../services/environmentService'
-import { resolveRuntimeDirectories } from '../services/runtime/launchConfig'
+import {
+  resolveLocalRdpComponentRoot,
+  resolveRuntimeDirectories,
+} from '../services/runtime/launchConfig'
 import { createNetRequestFetch } from '../services/onlineAppearanceFetch'
 import {
   createLocalRdpComponentService,
@@ -112,14 +111,7 @@ export function registerLocalRdp(
     if (components) return components
     components = createLocalRdpComponentService({
       fetch: createNetRequestFetch(net),
-      targetBaseDir: () => {
-        const appRoot = getAppRoot()
-        if (isPackagedApplication() || process.env.AUTO_MAS_ENV === 'production') {
-          return join(appRoot, 'resources')
-        }
-        const repoRoot = resolveRuntimeDirectories(appRoot).repo ?? appRoot
-        return join(repoRoot, 'frontend', 'build-native')
-      },
+      targetBaseDir: () => resolveLocalRdpComponentRoot(getAppRoot()),
       versionFilePaths: () => {
         const appRoot = getAppRoot()
         const repoRoot = resolveRuntimeDirectories(appRoot).repo ?? join(appRoot, 'repo')

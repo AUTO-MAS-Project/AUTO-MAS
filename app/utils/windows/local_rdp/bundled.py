@@ -56,6 +56,11 @@ def root_directory() -> Path:
 def package_directory() -> Path:
     from app.core import Config
 
+    # 桌面端通过 Runtime 显式透传组件根目录，避免未打包源码复用发行目录时前后端分叉。
+    explicit_root = os.getenv("AUTO_MAS_LOCAL_RDP_ROOT", "").strip()
+    if explicit_root:
+        return Path(explicit_root) / "rdp-wrapper"
+
     # 源码运行时原生组件由 CI/本地构建或按需下载输出到 frontend/build-native。
     dev_native = (
         Path(__file__).resolve().parents[4]
@@ -74,11 +79,8 @@ def package_directory() -> Path:
     )
     if os.getenv("AUTO_MAS_ENV") == "production":
         candidates = resource_candidates
-    elif not os.getenv("AUTO_MAS_BACKEND_REPO", "").strip():
-        # 源码开发态 Electron 下载落盘在 frontend/build-native，须优先于残留 resources。
-        candidates = [dev_native, *resource_candidates]
     else:
-        candidates = [*resource_candidates, dev_native]
+        candidates = [dev_native, *resource_candidates]
     for candidate in candidates:
         if (candidate / "manifest.json").is_file():
             return candidate
