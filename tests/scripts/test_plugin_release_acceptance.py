@@ -2404,6 +2404,56 @@ def _wheel_with_extra_requirement(tmp_path: Path, base: Path, *requires: str) ->
     return rebuilt
 
 
+def test_subset_retries_visible_versions_before_attributing_missing_package(
+    tmp_path, monkeypatch
+):
+    host = _host(tmp_path / "host")
+    manifest = _manifest(
+        tmp_path, {"sample-plugin": "sample_plugin", "other-plugin": "other_plugin"}
+    )
+    base = _wheel(tmp_path / "new", version="2.0.0", core="==5.10.0b2.dev5")
+    new = _wheel_with_extra_requirement(tmp_path, base, "other-plugin>=2")
+    evidence = _evidence(tmp_path, wheels=[(new, _sha256(new))])
+    for folder in ("stale", "complete"):
+        _publish(tmp_path, tmp_path / "simple" / folder, "sample-plugin", [(new, {})])
+
+    async def resolve(ctx, wheels, work):
+        if ctx.source.endswith("/stale/"):
+            return {"status": "dependency_unresolved", "reason": "index_versions"}
+        return {"status": "passed"}
+
+    monkeypatch.setattr(verify_module, "resolve_batch", resolve)
+    report = tmp_path / "r.json"
+    with _serving(tmp_path) as simple:
+        monkeypatch.setattr(
+            verify_module,
+            "source_candidates",
+            lambda: [simple + "stale/", simple + "complete/"],
+        )
+        args = _args(host, manifest, simple)[:-2]
+        assert (
+            main(
+                [
+                    *args,
+                    "--download-dir",
+                    str(tmp_path / "out"),
+                    "--package",
+                    "sample-plugin",
+                    "--expected-digests",
+                    str(evidence),
+                    "--report",
+                    str(report),
+                    "--require-complete",
+                ]
+            )
+            == 0
+        )
+    result = json.loads(report.read_text(encoding="utf-8"))
+    assert (tmp_path / "out" / new.name).is_file()
+    assert result["source"] == simple + "complete/"
+    assert result["packages"][0]["status"] == "passed"
+
+
 def test_subset_missing_dependency_stays_pending(tmp_path, monkeypatch):
     host = _host(tmp_path / "host")
     manifest = _manifest(

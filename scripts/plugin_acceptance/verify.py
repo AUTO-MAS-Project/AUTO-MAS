@@ -595,6 +595,14 @@ async def verify(ctx: Context) -> dict[str, Any]:
             if ready:
                 wheels = [(package, selected[package]) for package in sorted(ready)]
                 resolution = await resolve_batch(ctx, wheels, work)
+                # 先按原始求解结果换源，耗尽后再判断是否由未选中的配套包引起。
+                if (
+                    not definitive
+                    and index + 1 < len(sources)
+                    and resolution.get("reason")
+                    in {"index_versions", "source_unavailable"}
+                ):
+                    continue
                 if resolution["status"] == "dependency_unresolved" and not full_ready:
                     missing, lock_error = await _explained_by_missing_packages(
                         ctx, selected, ready, work
@@ -612,12 +620,6 @@ async def verify(ctx: Context) -> dict[str, Any]:
                 resolution = {"status": "skipped", "reason": "existing_failures"}
             else:
                 resolution = {"status": "skipped", "reason": "incomplete_batch"}
-            if (
-                not definitive
-                and index + 1 < len(sources)
-                and resolution.get("reason") in {"index_versions", "source_unavailable"}
-            ):
-                continue
             break
         _apply_resolution(rows, selected, ready, resolution)
         summary = {
