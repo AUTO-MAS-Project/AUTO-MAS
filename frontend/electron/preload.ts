@@ -115,6 +115,11 @@ const electronAPI = {
   powerWarningEnd: () => ipcRenderer.invoke('power-warning:end'),
   appQuit: () => ipcRenderer.invoke('app-quit'),
   appStopBackendForQuit: () => ipcRenderer.invoke('app-stop-backend-for-quit'),
+  onWaitingForBackup: (callback: (waiting: boolean) => void) => {
+    const listener = (_event: Electron.IpcRendererEvent, waiting: boolean) => callback(waiting)
+    ipcRenderer.on('app-waiting-for-backup', listener)
+    return () => ipcRenderer.removeListener('app-waiting-for-backup', listener)
+  },
   appObserveBackendClose: (request?: FrontendCloseRequest) =>
     ipcRenderer.send('app-backend-close-observed', request),
   appWaitForQuitConfirmation: () => ipcRenderer.invoke('app-wait-for-quit-confirmation'),

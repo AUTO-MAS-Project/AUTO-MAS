@@ -66,6 +66,8 @@ export function failureKind(report: PluginConflictReport) {
     case 'SOLVER_INPUT_HTTP_UNAVAILABLE':
     case 'SOLVER_INPUT_HTTP_ERROR':
       return 'backend'
+    case 'BACKUP_TIMEOUT':
+      return 'backupTimeout'
     case 'BACKUP_INVALID':
       return 'backup'
   }

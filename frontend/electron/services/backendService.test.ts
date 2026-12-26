@@ -913,6 +913,27 @@ describe('Runtime 启动与退出', () => {
     }
   })
 
+  it('备份未结束时等待原后端，取得退出凭证后才关停一次', async () => {
+    const service = createService()
+    mockSpawn()
+    const startup = service.startBackend()
+    const child = await passEnvironmentEnsure()
+    child.stdout.feed(helloLine + runningStateLine.replace(':36163', ':49821'))
+    await startup
+    const wait = Promise.withResolvers<boolean>()
+    service.waitForBackupOnQuit = vi.fn(() => wait.promise)
+    fetchMock.mockResolvedValueOnce(Response.json({ prepared: false, code: 'backup_in_progress' }))
+    const closing = service.stopBackendForApplicationExit('normal')
+    await vi.waitFor(() => expect(service.waitForBackupOnQuit).toHaveBeenCalled())
+    expect(service.stopBackendForApplicationExit('normal')).toBe(closing)
+    expect(child.stdin.chunks).toHaveLength(0)
+    wait.resolve(true)
+    await vi.waitFor(() => expect(child.stdin.chunks).toHaveLength(1))
+    child.stdout.feed(stoppedResultLine)
+    child.close(0)
+    await expect(closing).resolves.toEqual({ success: true })
+  })
+
   it('验证退出凭证后才发 Runtime shutdown；预检失败可重试，同原因只预检一次', async () => {
     const service = createService()
     mockSpawn()

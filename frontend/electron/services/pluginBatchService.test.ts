@@ -1161,6 +1161,26 @@ it('归档期间登记取消，等确认备份结束才解封，绝不执行拆�
   expect(backend.stopForUpgrade).not.toHaveBeenCalled()
 })
 
+it('备份回执超时保留原批次，既不解封也不执行插件变更', async () => {
+  const id = await preview()
+  const control = backend.requestHandoffControl.getMockImplementation()!
+  backend.requestHandoffControl.mockImplementation(async (action, body) => {
+    if (action === 'change-drain/backup') throw new DOMException('timeout', 'TimeoutError')
+    return control(action, body)
+  })
+  await invoke('confirm', id, hash, 'wait')
+  expect(await current()).toMatchObject({
+    phase: 'repair',
+    report: { code: 'BACKUP_TIMEOUT', stage: 'backing_up' },
+  })
+  expect(opfile()).toMatchObject({ status: 'needs_repair', stage: 'backing_up' })
+  expect(trace).not.toContain('change-drain/abort')
+  expect(
+    backend.requestHandoffControl.mock.calls.some(([, body]) => body?.action === 'execute')
+  ).toBe(false)
+  expect(backend.stopForUpgrade).not.toHaveBeenCalled()
+})
+
 it('聚合刷盘失败需要修复，不能以准备失败解封', async () => {
   const id = await preview()
   const control = backend.requestHandoffControl.getMockImplementation()!

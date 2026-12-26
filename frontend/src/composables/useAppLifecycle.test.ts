@@ -224,6 +224,20 @@ describe('useAppLifecycle 关闭流程', () => {
       expect(prepareAndStop).not.toHaveBeenCalled()
     })
 
+    it.each(['cancelled', 'timeout'])(
+      '等待备份结束时 %s 保持连接，允许重新退出',
+      async stoppedWaiting => {
+        const { closeApp } = await loadLifecycle()
+        prepareAndStop.mockResolvedValueOnce({ success: false, stoppedWaiting })
+        await closeApp()
+        expect(appQuit).not.toHaveBeenCalled()
+        expect(connectionMocks.shutdown).not.toHaveBeenCalled()
+        expect(hideClosingOverlay).toHaveBeenCalled()
+        await closeApp()
+        expect(appQuit).toHaveBeenCalledOnce()
+      }
+    )
+
     it('预检失败保留主连接和订阅，恢复界面并可重试', async () => {
       const { closeApp } = await loadLifecycle()
       prepareAndStop.mockResolvedValueOnce({ success: false, error: '无法核验分身' })
