@@ -145,12 +145,10 @@ dev = [
     { name = "ruff" },
 ]
 startup = [
-    { name = "gitdb" },
     { name = "httpx", extra = ["socks"] },
     { name = "packaging" },
     { name = "pydantic" },
     { name = "pyyaml" },
-    { name = "tomli-w" },
 ]
 
 [package.metadata]
@@ -204,12 +202,10 @@ dev = [
     { name = "ruff", specifier = "==0.16.8" },
 ]
 startup = [
-    { name = "gitdb" },
     { name = "httpx", extras = ["socks"] },
     { name = "packaging" },
     { name = "pydantic" },
     { name = "pyyaml" },
-    { name = "tomli-w" },
 ]
 
 [[package]]
