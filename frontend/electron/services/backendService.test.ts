@@ -1088,7 +1088,7 @@ describe('Runtime 启动与退出', () => {
           newer.stdout.feed(stoppedResultLine)
           newer.close(0)
         } else {
-          await vi.advanceTimersByTimeAsync(67_000)
+          await vi.advanceTimersByTimeAsync(127_000)
         }
         await expect(second).resolves.toMatchObject({ success: newerStops })
       } finally {
@@ -1306,7 +1306,8 @@ describe('Runtime 启动与退出', () => {
         await vi.waitFor(() => expect(child.stdin.chunks).toHaveLength(1))
         const request = JSON.parse(child.stdin.chunks[0])
         expect(request.shutdownTimeoutSeconds).toBe(supported ? 120 : undefined)
-        await vi.advanceTimersByTimeAsync(supported ? 154_000 : 64_000)
+        // 两轮清树和后端事务清理都可能耗尽时限，终态抵达前不能杀监督器。
+        await vi.advanceTimersByTimeAsync(supported ? 214_000 : 124_000)
         expect(child.killed).toBe(false)
         child.stdout.feed(forcedWarningLine + stoppedResultLine)
         child.close(0)
@@ -1947,7 +1948,7 @@ describe('Runtime 启动与退出', () => {
         expect(child.killed).toBe(false)
         expect(stopped).toBe(false)
         if (phase === 'shutdown-timeout') {
-          await vi.advanceTimersByTimeAsync(57_000)
+          await vi.advanceTimersByTimeAsync(117_000)
           expect(child.killed).toBe(false)
           await vi.advanceTimersByTimeAsync(1_000)
           expect(child.killed).toBe(true)
@@ -2254,7 +2255,7 @@ describe('关闭时收口仍在运行的 Runtime 命令', () => {
           () => null,
           (error: unknown) => error
         )
-        await vi.advanceTimersByTimeAsync(70_000)
+        await vi.advanceTimersByTimeAsync(phase === 'activation' ? 130_000 : 70_000)
         expect(await stop).toBeInstanceOf(Error)
         expect(() => service.resetDesktopStartup()).toThrow()
         expect(child.exitCode).toBeNull()

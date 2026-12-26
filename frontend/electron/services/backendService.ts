@@ -79,8 +79,11 @@ const RUNTIME_READY_TIMEOUT_MS = 180000
 const BUSINESS_READY_TIMEOUT_MS = 30 * 60 * 1000
 // 监督后端统一保留原有 30 秒清理窗口，覆盖旧 off 生产用户迁入 managed 的情况。
 const BACKEND_SHUTDOWN_SECONDS = 30
-// 优雅关闭后，Runtime 最多再用 30 秒回收进程树，另留 5 秒接收终态。
-const runtimeShutdownTimeoutMs = (seconds = BACKEND_SHUTDOWN_SECONDS) => (seconds + 30 + 5) * 1000
+// Runtime cleanupProcess 的首次清树、失败后复核、清理后端事务各有独立的 30 秒预算。
+const RUNTIME_CLEANUP_SECONDS = 3 * 30
+// 另留 5 秒接收终态。只延长宿主等待，不延后 Runtime 强制终止后端的时点。
+const runtimeShutdownTimeoutMs = (seconds = BACKEND_SHUTDOWN_SECONDS) =>
+  (seconds + RUNTIME_CLEANUP_SECONDS + 5) * 1000
 // 启动阶段每路输出只保留最近这么多行：后端每行 DEBUG 日志都会以 log 事件到达，
 // 失败界面也只需要尾部；无上限累积会在长驻监督期间把内存吃光。
 const RUNTIME_STARTUP_LOG_LINE_LIMIT = 200

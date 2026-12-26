@@ -807,6 +807,8 @@ function finishAfterBackendExit(): Promise<void> | null {
     reserveLocalWindowUpdateAdmission()
     if (!stopped) relaunchAfterQuit = false
     cancelScheduledWakeupQuit()
+    // 后端退出后，本地 RDP 组件仍可能正在换入或回滚，等已受理的写入结束。
+    await localRdp?.waitForSystemOperations()
     closeTelemetry ??= beginMainFeature('app_close_finished')
     closeTelemetry.finish({
       close_kind: closeTelemetryKind,
