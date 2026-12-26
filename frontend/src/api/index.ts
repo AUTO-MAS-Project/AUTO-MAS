@@ -545,6 +545,7 @@ export type { QueueItemIndexItem } from './models/QueueItemIndexItem';
 export type { QueueItemInput } from './models/QueueItemInput';
 export type { QueueItemReorderIn } from './models/QueueItemReorderIn';
 export type { QueueItemUpdateIn } from './models/QueueItemUpdateIn';
+export type { QueueReorderIn } from './models/QueueReorderIn';
 export type { QueueSetInBase } from './models/QueueSetInBase';
 export type { QueueUpdateIn } from './models/QueueUpdateIn';
 export type { ReuseProjectIn } from './models/ReuseProjectIn';

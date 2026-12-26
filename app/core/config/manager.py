@@ -1307,6 +1307,14 @@ class AppConfig:
             for uid, name, script_type in scripts
         ]
 
+    async def reorder_queue(self, index_list: list[str]) -> None:
+        """重新排序调度队列"""
+
+        logger.info(f"重新排序调度队列: {index_list}")
+
+        self.QueueConfig.set_order(list(map(uuid.UUID, index_list)))
+        await self.QueueConfig.commit()
+
     async def get_queue(self, queue_id: Optional[str]) -> tuple[list, dict]:
         """获取调度队列配置"""
 

@@ -99,6 +99,10 @@ class QueueDeleteIn(BaseModel):
     queueId: str = Field(..., description="队列ID")
 
 
+class QueueReorderIn(BaseModel):
+    indexList: List[str] = Field(..., description="队列ID列表, 按新顺序排列")
+
+
 class QueueSetInBase(BaseModel):
     queueId: str = Field(..., description="所属队列ID")
 
@@ -271,6 +275,27 @@ async def delete_queue(queue: QueueDeleteIn = Body(...)) -> OutBase:
         await Config.del_queue(queue.queueId)
     except Exception as e:
         logger.opt(exception=True).warning(f"delete_queue失败: {type(e).__name__}: {e}")
+        return OutBase(
+            code=500, status="error", message=f"{type(e).__name__}: {str(e)}"
+        )
+    return OutBase()
+
+
+@router.post(
+    "/order",
+    tags=["Update"],
+    summary="重新排序调度队列",
+    response_model=OutBase,
+    status_code=200,
+)
+async def reorder_queue(queue: QueueReorderIn = Body(...)) -> OutBase:
+
+    try:
+        await Config.reorder_queue(queue.indexList)
+    except Exception as e:
+        logger.opt(exception=True).warning(
+            f"reorder_queue失败: {type(e).__name__}: {e}"
+        )
         return OutBase(
             code=500, status="error", message=f"{type(e).__name__}: {str(e)}"
         )

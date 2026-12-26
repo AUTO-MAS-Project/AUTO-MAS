@@ -1678,6 +1678,7 @@
   "core.queue.toast.loadQueueFailed": "Could not load the queue details",
   "core.queue.toast.queueIdEmpty": "The queue is incomplete, so the schedule cannot be added",
   "core.queue.toast.reorderFailed": "Could not reorder the tasks: {error}",
+  "core.queue.toast.queueReorderFailed": "Could not reorder the queues: {error}",
   "core.queue.toast.reorderTimeFailed": "Could not reorder the schedules: {error}",
   "core.queue.toast.saveFailed": "Save failed",
   "core.queue.toast.saveQueueFailed": "Could not save the queue: {error}",

@@ -156,4 +156,12 @@ export const queueApi = {
       params.indexList.length
     )
   },
+  async reorderQueues(params: Parameters<typeof Service.reorderQueueApiQueueOrderPost>[0]) {
+    return manage(
+      'reorder',
+      'unknown',
+      () => Service.reorderQueueApiQueueOrderPost(params),
+      params.indexList.length
+    )
+  },
 }

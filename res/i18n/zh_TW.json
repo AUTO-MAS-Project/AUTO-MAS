@@ -1678,6 +1678,7 @@
   "core.queue.toast.loadQueueFailed": "載入佇列詳情失敗",
   "core.queue.toast.queueIdEmpty": "佇列資訊不完整，無法新增定時",
   "core.queue.toast.reorderFailed": "更新任務順序失敗: {error}",
+  "core.queue.toast.queueReorderFailed": "調整佇列順序失敗: {error}",
   "core.queue.toast.reorderTimeFailed": "更新定時順序失敗: {error}",
   "core.queue.toast.saveFailed": "儲存失敗",
   "core.queue.toast.saveQueueFailed": "儲存佇列資料失敗: {error}",

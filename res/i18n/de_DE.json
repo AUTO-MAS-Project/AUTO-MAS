@@ -1678,6 +1678,7 @@
   "core.queue.toast.loadQueueFailed": "Die Warteschlange-Details können nicht geladen werden",
   "core.queue.toast.queueIdEmpty": "Die Warteschlange ist unvollständig, so dass der Zeitplan nicht hinzugefügt werden kann",
   "core.queue.toast.reorderFailed": "Die Aufgaben konnten nicht neu geordnet werden: {error}",
+  "core.queue.toast.queueReorderFailed": "Die Warteschlangen konnten nicht neu geordnet werden: {error}",
   "core.queue.toast.reorderTimeFailed": "Die Zeitpläne konnten nicht neu geordnet werden: {error}",
   "core.queue.toast.saveFailed": "Speichern fehlgeschlagen",
   "core.queue.toast.saveQueueFailed": "Die Warteschlange kann nicht gespeichert werden: {error}",

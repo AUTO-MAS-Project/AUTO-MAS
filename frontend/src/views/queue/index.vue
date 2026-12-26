@@ -50,23 +50,13 @@
           </a-tag>
         </template>
 
-        <div class="queue-selection-container">
-          <!-- 队列按钮组 -->
-          <div class="queue-buttons-container">
-            <a-space wrap size="middle">
-              <a-button
-                v-for="queue in queueList"
-                :key="queue.id"
-                :type="activeQueueId === queue.id ? 'primary' : 'default'"
-                size="large"
-                class="queue-button"
-                @click="onQueueChange(queue.id)"
-              >
-                {{ queue.name }}
-              </a-button>
-            </a-space>
-          </div>
-        </div>
+        <QueueSelector
+          :queues="queueList"
+          :active-id="activeQueueId"
+          :pending="queueReorderPending"
+          @select="onQueueChange"
+          @reorder="onQueueReorder"
+        />
       </SectionCard>
 
       <!-- 队列配置卡片 -->
@@ -159,6 +149,7 @@ import { useQueueItems } from './useQueueItems'
 import { nextQueuePageInstance } from './useQueueScopedList'
 import { queueApi } from '@/composables/useQueueApi'
 import QueueItemManager from '@/views/queue/components/QueueItemManager.vue'
+import QueueSelector from './components/QueueSelector.vue'
 import QueueDeleteButton from './components/QueueDeleteButton.vue'
 import QueueTriggerSettings from './components/QueueTriggerSettings.vue'
 import QueueCycleSettings from './components/QueueCycleSettings.vue'
@@ -180,6 +171,7 @@ let isMounted = true
 // 队列列表和当前选中的队列
 const queueList = ref<Array<{ id: string; name: string }>>([])
 const activeQueueId = ref<string>('')
+const queueReorderPending = ref(false)
 const currentQueueData = ref<Record<string, any> | null>(null)
 
 // 当前队列的名称和状态
@@ -411,7 +403,10 @@ const handleAddQueue = async () => {
         id: response.queueId,
         name: defaultName,
       }
-      queueList.value.push(newQueue)
+      // 等提示音期间排序失败的回读可能已带上新队列，按 ID 幂等插入，避免出现重复按钮
+      if (!queueList.value.some(queue => queue.id === newQueue.id)) {
+        queueList.value.push(newQueue)
+      }
       selectQueue(newQueue.id)
 
       // 设置默认名称到输入框中
@@ -488,6 +483,41 @@ const onQueueChange = async (queueId: string) => {
   } catch (error) {
     const errorMsg = error instanceof Error ? error.message : String(error)
     logger.error(`队列切换失败: ${errorMsg}`)
+  }
+}
+
+/** 拖动排序：确认落盘后更新顺序，失败时重新读取服务端顺序。 */
+const onQueueReorder = async (queues: Array<{ id: string; name: string }>) => {
+  if (queueReorderPending.value) return
+  const order = new Map(queues.map((queue, index) => [queue.id, index]))
+  // 顺序列表必须是全部队列的完整顺序，缺项说明队列列表已变化，放弃本次排序
+  if (order.size !== queueList.value.length || queueList.value.some(queue => !order.has(queue.id)))
+    return
+
+  queueReorderPending.value = true
+  try {
+    const response = await queueApi.reorderQueues({
+      indexList: queues.map(queue => queue.id),
+    })
+    if (response.code !== 200) {
+      message.error(
+        t('core.queue.toast.queueReorderFailed', {
+          error: response.message || t('core.queue.toast.unknownError'),
+        })
+      )
+      await fetchQueues()
+      return
+    }
+    queueList.value = [...queueList.value].sort(
+      (a, b) => (order.get(a.id) ?? queues.length) - (order.get(b.id) ?? queues.length)
+    )
+  } catch (error) {
+    const errorMsg = error instanceof Error ? error.message : String(error)
+    logger.error(`队列排序失败: ${errorMsg}`)
+    message.error(t('core.queue.toast.queueReorderFailed', { error: errorMsg }))
+    await fetchQueues()
+  } finally {
+    queueReorderPending.value = false
   }
 }
 
@@ -617,20 +647,6 @@ onUnmounted(() => {
 
 .queue-content > .ui-section-card {
   margin-bottom: 0;
-}
-
-/* 队列按钮组 */
-.queue-buttons-container {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 12px;
-  margin-bottom: 16px;
-}
-
-.queue-button {
-  flex: 1 1 120px;
-  border-radius: 8px;
-  transition: all 0.2s ease;
 }
 
 /* 队列配置卡片 */

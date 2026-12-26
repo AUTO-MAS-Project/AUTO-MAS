@@ -1678,6 +1678,7 @@
   "core.queue.toast.loadQueueFailed": "加载队列详情失败",
   "core.queue.toast.queueIdEmpty": "队列信息不完整，无法添加定时",
   "core.queue.toast.reorderFailed": "更新任务顺序失败: {error}",
+  "core.queue.toast.queueReorderFailed": "调整队列顺序失败: {error}",
   "core.queue.toast.reorderTimeFailed": "更新定时顺序失败: {error}",
   "core.queue.toast.saveFailed": "保存失败",
   "core.queue.toast.saveQueueFailed": "保存队列数据失败: {error}",
