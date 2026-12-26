@@ -858,13 +858,15 @@ export class PluginBatchService {
                   : undefined,
             }
           : undefined
+      const message = issues instanceof Error ? issues.message : String(issues)
+      if (repair && report?.code === 'INSUFFICIENT_DISK_SPACE') report.message = message
       this.set({
         ...this.snapshot,
         operationId: id,
         phase: repair ? 'repair' : batch.controller.signal.aborted ? 'cancelled' : 'failed',
         canEnterRepair:
           repair && !!op.processHandoff.oldBackend?.exitedAt && !backend.getStatus().isRunning,
-        message: issues instanceof Error ? issues.message : String(issues),
+        message,
         report,
       })
     } finally {

@@ -280,3 +280,33 @@ it('全部查询失败展示访问错误，技术信息折叠，不产生卸载�
     view.app.unmount()
   }
 })
+
+it('备份空间不足时直接显示容量提示，无需展开技术信息', () => {
+  const message = '预计需要 8.00 GiB，当前可用 2.00 GiB，请释放空间后重试'
+  const view = testView(
+    defineComponent(
+      () => () =>
+        h(PluginConflictPanel, {
+          report: {
+            code: 'INSUFFICIENT_DISK_SPACE',
+            outcome: 'failed',
+            stage: 'backup-quiescent',
+            retryable: true,
+            message,
+            conflicts: [],
+          },
+        })
+    )
+  )
+  view.stub({ AButton: 'button' })
+  view.app.use(
+    createI18n({ legacy: false, locale: 'zh-CN', messages: { 'zh-CN': { bootstrap: zhCN } } })
+  )
+  view.mount()
+  try {
+    const alert = view.all().find(node => node.props.role === 'alert')
+    expect(alert && view.text(alert)).toContain(message)
+  } finally {
+    view.app.unmount()
+  }
+})

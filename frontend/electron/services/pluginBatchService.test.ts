@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { afterEach, beforeEach, expect, it, vi } from 'vite-plus/test'
 import { registerAppUpdateHandlers, reportPluginBatchRepair } from '../ipc/appUpdateHandlers'
 import { saveWindowState } from '../utils/configFile'
-import { activeManifest, OperationFailure } from './operationHandoffService'
+import { activeManifest, OperationFailure, OperationHandoff } from './operationHandoffService'
 import type { PluginBatchSelection, PluginBatchSnapshot } from './runtime/pluginConflictReport'
 import { PluginBatchService } from './pluginBatchService'
 import {
@@ -1410,4 +1410,24 @@ it('混合批次合并卸载回执和验证后的实际版本，重新打开仍�
     vi.fn()
   )
   expect(reopened.status()).toMatchObject(expected)
+})
+
+it('旧后端退出后备份空间不足，修复报告保留容量提示并停止换入', async () => {
+  const id = await preview()
+  const message = '预计需要 8.00 GiB，当前可用 2.00 GiB，请释放空间后重试'
+  const backup = vi
+    .spyOn(OperationHandoff.prototype, 'quiescentBackup')
+    .mockRejectedValueOnce(
+      new OperationFailure('INSUFFICIENT_DISK_SPACE', 'backup-quiescent', true, message)
+    )
+  try {
+    await invoke('confirm', id, hash, 'wait')
+    expect(await current()).toMatchObject({
+      phase: 'repair',
+      report: { code: 'INSUFFICIENT_DISK_SPACE', message },
+    })
+    expect(trace).not.toContain('swap')
+  } finally {
+    backup.mockRestore()
+  }
 })
