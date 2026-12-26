@@ -5,6 +5,7 @@ import { ExclamationCircleOutlined, WarningOutlined } from '@ant-design/icons-vu
 import AppModal, { type AppModalSize } from '@/components/ui/AppModal.vue'
 import {
   desktopSessionCloseCopy,
+  closeFailureKeys,
   desktopSessionDetachLabel,
   type DesktopSessionPrompt,
   type DesktopSessionPromptAction,
@@ -22,10 +23,6 @@ let lastRead = 0
 let unsubscribe: (() => void) | undefined
 
 const text = (key: string) => t(`bootstrap.desktopSession.${key}`)
-const copy = {
-  takeover: ['takeoverTitle', 'takeoverConfirm'],
-  'close-failed': ['closeFailedTitle', 'closeFailed'],
-} as const
 // 尺寸档位与图标对齐 useConfirm：带列表或三个按钮的用 md，其余 sm；注销类按危险操作处理。
 const look = {
   confirmation: { size: 'sm', icon: ExclamationCircleOutlined },
@@ -54,8 +51,13 @@ const dialog = computed(() => {
     const keys = desktopSessionCloseCopy(current.kind, current.risk)
     return { title: text(keys.title), message: text(keys.question), confirm: text(keys.confirm) }
   }
-  const [title, message] = copy[current.kind]
-  return { title: text(title), message: text(message) }
+  if (current.kind === 'close-failed') {
+    return {
+      title: text('closeFailedTitle'),
+      message: text(current.reason ? closeFailureKeys[current.reason] : 'closeFailed'),
+    }
+  }
+  return { title: text('takeoverTitle'), message: text('takeoverConfirm') }
 })
 
 // 注销类与 useConfirm 的 danger 一致，默认聚焦取消；先于弹窗自身的聚焦落到按钮上，弹窗就不再抢焦点。

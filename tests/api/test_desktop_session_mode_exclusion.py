@@ -251,3 +251,14 @@ async def test_disable_rejects_work_admitted_after_prompt(admission, monkeypatch
     monkeypatch.setattr(admission, "has_work", lambda _: True)
     result = await api.shutdown(True, "disable", "managed-confirmation")
     assert not result.closed and result.reason == "session_in_use"
+
+
+@pytest.mark.asyncio
+async def test_manual_risk_preserves_mode_conflict(admission, monkeypatch):
+    monkeypatch.setattr(admission, "local_mode", lambda: "local-rdp")
+    with pytest.raises(api.HTTPException) as caught:
+        await api.risk("manual")
+    assert (caught.value.status_code, caught.value.detail) == (
+        409,
+        "local_session_mode_busy",
+    )

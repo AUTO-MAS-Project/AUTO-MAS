@@ -104,7 +104,7 @@ it('预览窗手动注销只提交展示的会话令牌，目标变更时保留�
 
   await expect(
     service.close({ logoff: true, source: 'window', sessionToken: 'original/opaque+token' })
-  ).rejects.toThrow('close_failed')
+  ).rejects.toThrow('session_changed')
   expect(fetch).toHaveBeenCalledOnce()
   expect(changed).not.toHaveBeenCalled()
   expect(service.snapshot).toMatchObject({
@@ -424,4 +424,14 @@ it('设置页手动请求注销风险才查询未接管的分身', async () => {
   await service.closeRisk('manual')
   await service.closeRisk('app')
   expect(paths).toEqual(['risk', 'risk?scope=manual', 'risk?scope=app'])
+})
+
+it.each([
+  ['local_session_mode_busy', 'local_session_mode_busy'],
+  ['close_unverified', 'close_unverified'],
+  ['private provider details', 'host_unavailable'],
+])('风险检查的 409 仅透传已知原因 %s', async (detail, expected) => {
+  vi.stubGlobal('fetch', async () => Response.json({ detail }, { status: 409 }))
+  const service = new DesktopSessionService(vi.fn())
+  await expect(service.closeRisk('manual')).rejects.toThrow(expected)
 })

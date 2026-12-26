@@ -293,7 +293,10 @@ it.runIf(process.platform === 'win32' && process.arch === 'x64')(
     )
     invoke(window, 'prompt:respond', invoke(window, 'prompt:get').id, 'logoff')
     await vi.waitFor(() =>
-      expect(invoke(window, 'prompt:get')).toMatchObject({ kind: 'close-failed' })
+      expect(invoke(window, 'prompt:get')).toMatchObject({
+        kind: 'close-failed',
+        reason: 'session_changed',
+      })
     )
     expect(mocks.close).toHaveBeenCalledExactlyOnceWith({
       logoff: true,
@@ -1239,6 +1242,40 @@ it.runIf(process.platform === 'win32' && process.arch === 'x64').each([true, fal
     await expect(invoke(main, 'logout', 'disable')).resolves.toBe('in-use')
     expect(invoke(main, 'prompt:get')).toBeNull()
     expect(mocks.close).not.toHaveBeenCalled()
+    expect(mocks.detach).not.toHaveBeenCalled()
+  }
+)
+
+it
+  .runIf(process.platform === 'win32' && process.arch === 'x64')
+  .each(['manual', 'disable'] as const)(
+  '打开预览时从设置页发起 %s，确认和失败提示都属于主窗口',
+  async source => {
+    const { main, window } = openPreview()
+    snapshot.state = 'connected'
+    mocks.closeRisk.mockResolvedValueOnce({
+      active: true,
+      activeTasks: false,
+      controlMode: 'mas',
+      adopted: false,
+      unmanagedPrograms: false,
+      unmanagedProcesses: [],
+      sessionToken: 'confirmed',
+    })
+    mocks.close.mockRejectedValueOnce(new Error('session_in_use'))
+    const closing = invoke(main, 'logout', source)
+    await vi.waitFor(() => expect(invoke(main, 'prompt:get')?.risk).toBeDefined())
+    expect(invoke(window, 'prompt:get')).toBeNull()
+    invoke(main, 'prompt:respond', invoke(main, 'prompt:get').id, 'logoff')
+    await vi.waitFor(() =>
+      expect(invoke(main, 'prompt:get')).toMatchObject({
+        kind: 'close-failed',
+        reason: 'session_in_use',
+      })
+    )
+    invoke(main, 'prompt:respond', invoke(main, 'prompt:get').id, 'acknowledge')
+    await expect(closing).resolves.toBe('unverified')
+    expect(window.destroyed).toBe(false)
     expect(mocks.detach).not.toHaveBeenCalled()
   }
 )

@@ -179,13 +179,28 @@ export interface AppConfirmation {
   danger: boolean
 }
 
+export const closeFailureKeys = {
+  session_in_use: 'childSwitch.inUse',
+  session_changed: 'closeChanged',
+  local_session_mode_busy: 'errors.busy',
+  session_closing: 'errors.busy',
+  session_app_transition: 'errors.busy',
+  close_unverified: 'closeUnverified',
+} as const
+
+export type DesktopSessionCloseReason = keyof typeof closeFailureKeys
+export function isCloseReason(reason: unknown): reason is DesktopSessionCloseReason {
+  return typeof reason === 'string' && Object.keys(closeFailureKeys).includes(reason)
+}
+
 export type DesktopSessionPromptContent =
   | ({ kind: 'confirmation' } & AppConfirmation)
   | {
       kind: DesktopSessionCloseKind
       risk: DesktopSessionCloseRisk
     }
-  | { kind: 'takeover' | 'close-failed' }
+  | { kind: 'takeover' }
+  | { kind: 'close-failed'; reason?: DesktopSessionCloseReason }
 
 export type DesktopSessionPrompt = DesktopSessionPromptContent & { id: number }
 

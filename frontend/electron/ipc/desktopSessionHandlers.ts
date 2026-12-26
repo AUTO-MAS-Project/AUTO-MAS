@@ -14,6 +14,8 @@ import { join } from 'node:path'
 import { DesktopSessionService } from '../services/desktopSessionService'
 import {
   desktopSessionCloseCopy,
+  closeFailureKeys,
+  isCloseReason,
   desktopSessionDetachLabel,
   type DesktopRdpStatus,
   type DesktopSessionCloseRisk,
@@ -433,14 +435,22 @@ export function registerDesktopSession(
     return actions[response] ?? 'cancel'
   }
 
-  async function showCloseFailure(owner: BrowserWindow | null) {
+  async function showCloseFailure(owner: BrowserWindow | null, error: unknown) {
     if (previewFinalized) return
-    if ((await showPrompt(owner, { kind: 'close-failed' })) === null && !previewFinalized) {
+    const reason =
+      error instanceof Error && isCloseReason(error.message) ? error.message : undefined
+    if ((await showPrompt(owner, { kind: 'close-failed', reason })) === null && !previewFinalized) {
       const text = labels()
+      const key = reason ? closeFailureKeys[reason] : 'closeFailed'
       await showNativePrompt(owner, {
         type: 'error',
         title: text.closeFailedTitle,
-        message: text.closeFailed,
+        message:
+          key === 'childSwitch.inUse'
+            ? text.childSwitch.inUse
+            : key === 'errors.busy'
+              ? text.errors.busy
+              : text[key],
       })
     }
   }
@@ -473,10 +483,10 @@ export function registerDesktopSession(
         if (action === 'logoff') return { proceed: true, sessionPolicy: 'logoff' }
         if (action === 'exit-only') return { proceed: true, sessionPolicy: 'keep' }
         return cancelled
-      } catch {
+      } catch (error) {
         // 无活跃预览且后端正在启动时，交给权威退出预检判定，且不得当作同意注销。
         if (!service.active) return defaultProceed
-        await showCloseFailure(owner)
+        await showCloseFailure(owner, error)
         return cancelled
       }
     })().finally(() => {
@@ -535,6 +545,8 @@ export function registerDesktopSession(
     if (quitConsent) return Promise.resolve('cancelled')
     if (closeFlight) return source === 'window' ? closeFlight : Promise.resolve('blocked')
     const window = preview
+    const main = getMainWindow()
+    const owner = source === 'window' || !main || main.isDestroyed() ? window : main
     const waitOnHost = <T>(work: Promise<T>) =>
       window
         ? previewHostRequest(
@@ -542,12 +554,11 @@ export function registerDesktopSession(
             work,
             labels().previewClose,
             () => retireWindow(window),
-            source === 'window' ? window : (getMainWindow() ?? window)
+            owner ?? window
           )
         : work
     if (window) prompts.get(window)?.finish('cancel')
     closeFlight = (async (): Promise<CloseOutcome> => {
-      const owner = window && !window.isDestroyed() ? window : getMainWindow()
       try {
         if (source === 'window' && service.snapshot.state !== 'connected') {
           service.cancelPreviewStart()
@@ -597,7 +608,7 @@ export function registerDesktopSession(
         if (previewFinalized || error instanceof PreviewReleased || (window && window !== preview))
           return 'closed'
         finishAutoConnect('cancelled')
-        await showCloseFailure(owner)
+        await showCloseFailure(owner, error)
         return 'unverified'
       }
       releasePreviewOnly(window)

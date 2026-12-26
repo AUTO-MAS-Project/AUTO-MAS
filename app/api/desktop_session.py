@@ -734,6 +734,8 @@ async def risk(
                 raise HTTPException(409, "local_session_mode_busy")
             try:
                 return await _unmanaged_risk()
+            except SessionConflict as error:
+                raise HTTPException(409, "local_session_mode_busy") from error
             except (ImportError, AttributeError, OSError, RuntimeError) as error:
                 raise HTTPException(409, "close_unverified") from error
     if scope == "app":

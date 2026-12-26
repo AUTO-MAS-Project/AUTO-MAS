@@ -5,6 +5,7 @@ import { beginMainFeature } from './featureAnalytics'
 import { desktopSessionControlToken } from './desktopSessionControl'
 import {
   desktopSessionRebootCode,
+  isCloseReason,
   type DesktopSessionCloseRisk,
   type DesktopSessionControlMode,
   type DesktopSessionPendingReboot,
@@ -31,6 +32,10 @@ async function command<T>(action: string, body: object = {}, abort?: AbortSignal
     },
     body: JSON.stringify(body),
   })
+  if (response.status === 409 && (action === 'risk' || action.startsWith('risk?'))) {
+    const body = await response.json().catch(() => null)
+    if (isCloseReason(body?.detail)) throw new Error(body.detail)
+  }
   if (!response.ok) throw new Error('host_unavailable')
   return response.json() as Promise<T>
 }
@@ -467,8 +472,9 @@ export class DesktopSessionService {
       query.set('source', options.source)
       query.set('sessionToken', options.sessionToken)
     }
-    const result = await command<{ closed: boolean }>(`shutdown?${query}`)
-    if (!result.closed) throw new Error('close_failed')
+    const result = await command<{ closed: boolean; reason?: string }>(`shutdown?${query}`)
+    if (!result.closed)
+      throw new Error(isCloseReason(result.reason) ? result.reason : 'close_failed')
     if (revision !== this.previewRevision) return 'closed'
     this.patch({
       state: 'idle',

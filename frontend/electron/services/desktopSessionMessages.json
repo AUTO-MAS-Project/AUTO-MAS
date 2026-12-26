@@ -19,7 +19,7 @@
       "busy": "桌面分身状态：正在处理",
       "takeover": "接管分身",
       "show": "显示分身",
-      "inUse": "有任务正在使用或等待使用桌面分身，请在任务结束后禁用。"
+      "inUse": "有任务正在使用或等待使用桌面分身，请在任务结束后重试。"
     },
     "firstLoginHint": "请选择桌面分身的登录方式。",
     "loginRejected": "登录失败，请检查 Windows 账户密码或切换登录方式。",
@@ -271,7 +271,9 @@
       "pending": "该会话仍有待执行任务，注销后将在任务执行时重新连接。注销会结束该会话中的所有程序。"
     },
     "disableConfirm": "注销并禁用",
-    "disableQuestion": "确认注销当前分身并禁用桌面分身吗？未保存的内容可能丢失。"
+    "disableQuestion": "确认注销当前分身并禁用桌面分身吗？未保存的内容可能丢失。",
+    "closeChanged": "桌面分身状态已变化，请重新确认。",
+    "closeUnverified": "无法确认桌面分身是否已注销，请检查后重试。"
   },
   "en-US": {
     "optionDisabledReason": {
@@ -293,7 +295,7 @@
       "busy": "Desktop session: Busy",
       "takeover": "Take over session",
       "show": "Show session",
-      "inUse": "Tasks are running or waiting to use the desktop session. Disable it after they finish."
+      "inUse": "Tasks are running or waiting to use the desktop session. Try again after they finish."
     },
     "firstLoginHint": "Choose how to sign in to the desktop session.",
     "loginRejected": "Sign-in failed. Check your Windows account password or choose another sign-in method.",
@@ -545,7 +547,9 @@
       "pending": "Tasks are queued for this session. They will reconnect when they start. Signing out ends all programs in this session."
     },
     "disableConfirm": "Sign out and disable",
-    "disableQuestion": "Sign out of the current session and disable desktop sessions? Unsaved work may be lost."
+    "disableQuestion": "Sign out of the current session and disable desktop sessions? Unsaved work may be lost.",
+    "closeChanged": "The desktop session has changed. Review it and confirm again.",
+    "closeUnverified": "Could not confirm sign-out. Check the desktop session and try again."
   },
   "ja-JP": {
     "optionDisabledReason": {
@@ -567,7 +571,7 @@
       "busy": "デスクトップ分身の状態：処理中",
       "takeover": "分身を引き継ぐ",
       "show": "分身を表示",
-      "inUse": "分身で実行中または待機中のタスクがあります。タスク終了後に無効にしてください。"
+      "inUse": "デスクトップ分身を使用中または待機中のタスクがあります。タスク終了後に再試行してください。"
     },
     "firstLoginHint": "デスクトップセッションへのサインイン方法を選択してください。",
     "loginRejected": "サインインに失敗しました。Windows アカウントのパスワードを確認するか、別の方法を選択してください。",
@@ -819,7 +823,9 @@
       "pending": "待機中のタスクは開始時に再接続します。サインアウトすると、このセッション内のすべてのプログラムが終了します。"
     },
     "disableConfirm": "サインアウトして無効化",
-    "disableQuestion": "現在の分身からサインアウトして無効にしますか？未保存の変更は失われる可能性があります。"
+    "disableQuestion": "現在の分身からサインアウトして無効にしますか？未保存の変更は失われる可能性があります。",
+    "closeChanged": "デスクトップ分身の状態が変わりました。もう一度確認してください。",
+    "closeUnverified": "サインアウトを確認できませんでした。デスクトップ分身の状態を確認して再試行してください。"
   },
   "zh-TW": {
     "optionDisabledReason": {
@@ -841,7 +847,7 @@
       "busy": "桌面分身狀態：處理中",
       "takeover": "接管分身",
       "show": "顯示分身",
-      "inUse": "有任務正在使用或等待使用桌面分身，請在任務結束後停用。"
+      "inUse": "有工作正在使用或等待使用桌面分身，請在工作結束後重試。"
     },
     "credssp": "使用 Windows 工作階段認證",
     "passwordlessWarning": "不使用密碼連線時，無法在分身內手動開啟需要系統管理員權限的應用程式。強烈建議設定密碼。",
@@ -1093,7 +1099,9 @@
       "pending": "仍有工作待執行，登出後將於執行時重新連線。登出會結束此工作階段中的所有程式。"
     },
     "disableConfirm": "登出並停用",
-    "disableQuestion": "確定要登出目前的分身並停用桌面分身嗎？未儲存的內容可能會遺失。"
+    "disableQuestion": "確定要登出目前的分身並停用桌面分身嗎？未儲存的內容可能會遺失。",
+    "closeChanged": "桌面分身狀態已變更，請重新確認。",
+    "closeUnverified": "無法確認桌面分身是否已登出，請檢查後重試。"
   },
   "de-DE": {
     "optionDisabledReason": {
@@ -1115,7 +1123,7 @@
       "busy": "Desktopsitzung: beschäftigt",
       "takeover": "Sitzung übernehmen",
       "show": "Sitzung anzeigen",
-      "inUse": "Es gibt laufende oder wartende Aufgaben. Deaktivieren Sie die Desktopsitzung nach deren Abschluss."
+      "inUse": "Aufgaben verwenden die Desktopsitzung oder warten darauf. Versuchen Sie es nach Abschluss erneut."
     },
     "credssp": "Windows-Sitzungsanmeldedaten verwenden",
     "passwordlessWarning": "Bei einer Verbindung ohne Passwort können Sie in der Sitzung keine Anwendungen manuell starten, die Administratorrechte erfordern. Es wird dringend empfohlen, ein Passwort festzulegen.",
@@ -1367,7 +1375,9 @@
       "pending": "Aufgaben warten auf diese Sitzung. Beim Start stellen sie die Verbindung wieder her. Abmelden beendet alle Programme dieser Sitzung."
     },
     "disableConfirm": "Abmelden und deaktivieren",
-    "disableQuestion": "Aktuelle Sitzung abmelden und Desktopsitzungen deaktivieren? Ungespeicherte Änderungen können verloren gehen."
+    "disableQuestion": "Aktuelle Sitzung abmelden und Desktopsitzungen deaktivieren? Ungespeicherte Änderungen können verloren gehen.",
+    "closeChanged": "Die Desktopsitzung hat sich geändert. Bitte prüfen und bestätigen Sie erneut.",
+    "closeUnverified": "Die Abmeldung konnte nicht bestätigt werden. Prüfen Sie die Desktopsitzung und versuchen Sie es erneut."
   },
   "sv-SE": {
     "optionDisabledReason": {
@@ -1389,7 +1399,7 @@
       "busy": "Skrivbordssession: upptagen",
       "takeover": "Ta över sessionen",
       "show": "Visa sessionen",
-      "inUse": "Uppgifter körs eller väntar på skrivbordssessionen. Inaktivera den när uppgifterna är klara."
+      "inUse": "Uppgifter använder eller väntar på skrivbordssessionen. Försök igen när de är klara."
     },
     "credssp": "Använd autentiseringsuppgifterna för Windows-sessionen",
     "passwordlessWarning": "Vid anslutning utan lösenord kan du inte öppna appar som kräver administratörsbehörighet manuellt i sessionen. Vi rekommenderar starkt att du ställer in ett lösenord.",
@@ -1641,6 +1651,8 @@
       "pending": "Uppgifter väntar på sessionen och återansluter när de startar. Utloggning avslutar alla program i sessionen."
     },
     "disableConfirm": "Logga ut och inaktivera",
-    "disableQuestion": "Logga ut från den aktuella sessionen och inaktivera skrivbordssessioner? Osparade ändringar kan gå förlorade."
+    "disableQuestion": "Logga ut från den aktuella sessionen och inaktivera skrivbordssessioner? Osparade ändringar kan gå förlorade.",
+    "closeChanged": "Skrivbordssessionen har ändrats. Kontrollera och bekräfta igen.",
+    "closeUnverified": "Det gick inte att bekräfta utloggningen. Kontrollera skrivbordssessionen och försök igen."
   }
 }
