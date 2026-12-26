@@ -15,4 +15,12 @@ export type QueueItem_Info = {
      * 指定账号 ID，空值表示全部账号
      */
     UserIds?: (Array<string> | null);
+    /**
+     * 时间轴上画在第几条后台行，空值为第一条
+     */
+    BackgroundRow?: (string | null);
+    /**
+     * 时间轴上预计几分钟，只影响画多长
+     */
+    ExpectedMinutes?: (number | null);
 };

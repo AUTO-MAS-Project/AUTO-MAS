@@ -97,6 +97,13 @@ class FluxdownRecord(BaseModel):
     timestamp: str | None = Field(default=None, description="发生时间")
 
 
+class TimelineRow(BaseModel):
+    """时间轴的一行；列表顺序就是显示顺序。"""
+
+    Id: str = Field(min_length=1, max_length=200, description="行标识")
+    Name: str = Field(default="", max_length=64, description="自定义行名，空值用默认名")
+
+
 class GlobalConfig(DomainEntry):
     "全局配置"
 
@@ -404,6 +411,18 @@ class GlobalConfig(DomainEntry):
         )
 
     UI: UIFields = Field(default_factory=UIFields)
+
+    class TimelineFields(ConfigGroup):
+        Enabled: bool = Field(
+            default=False,
+            description="调度队列是否用时间轴界面；用着时，定时和循环撞上同一个桌面的才排队",
+        )
+        Collapsed: bool = Field(default=False, description="时间轴是否收起")
+        Rows: list[TimelineRow] = Field(
+            default_factory=list, description="时间轴的行，按显示顺序排列"
+        )
+
+    Timeline: TimelineFields = Field(default_factory=TimelineFields)
 
     class UpdateFields(ConfigGroup):
         Channel: Literal["stable", "beta"] = Field(

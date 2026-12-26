@@ -10,6 +10,7 @@ import { useSaveQueue } from '@/composables/useSaveQueue'
 import { queueApi } from '@/composables/useQueueApi'
 import { displayUtcOffset } from '@/utils/hostTime'
 import { parseConfigTime, serializeConfigTime } from '@/utils/configDateTime'
+import { nextRunAfter } from '../cycleNextRun'
 
 const props = defineProps<{
   queueId: string
@@ -19,6 +20,12 @@ const props = defineProps<{
 const emit = defineEmits<{ refresh: [] }>()
 const { t } = useI18n()
 const interval = ref<number | null>(480)
+type IntervalAnchor = NonNullable<QueueConfig_Cycle['IntervalAnchor']>
+const anchor = ref<IntervalAnchor>('start')
+const anchors = computed(() => [
+  { value: 'start', label: t('core.queue.cycle.anchorStart') },
+  { value: 'finish', label: t('core.queue.cycle.anchorFinish') },
+])
 const { isSaving: saving, enqueue: enqueueSave } = useSaveQueue()
 const resetting = computed(() =>
   triggerBusy(props.hints?.find(item => item.field === 'ResetTimer'))
@@ -28,6 +35,7 @@ watch(
   () => props.cycle,
   () => {
     interval.value = props.cycle?.IntervalMinutes ?? 480
+    anchor.value = props.cycle?.IntervalAnchor ?? 'start'
   },
   { immediate: true }
 )
@@ -40,6 +48,12 @@ const nextRunOverride = computed(() =>
 const nextRunAuto = computed(() =>
   parseConfigTime(props.cycle?.NextRunAt ?? '', displayUtcOffset())
 )
+// 从跑完算起的，下次也是后端写在这里的，不是用户指定的
+const nextRunManual = computed(() => !!nextRunOverride.value && anchor.value !== 'finish')
+const nextRunHint = computed(() => {
+  if (anchor.value === 'finish') return t('core.queue.cycle.finishHint')
+  return t(nextRunManual.value ? 'core.queue.cycle.manualHint' : 'core.queue.cycle.autoHint')
+})
 const nextRunPlaceholder = computed(
   () => nextRunAuto.value?.format('YYYY-MM-DD HH:mm') ?? t('core.queue.cycle.nextRun')
 )
@@ -48,9 +62,11 @@ function save(data: NonNullable<QueueUpdateIn['data']['Cycle']>) {
   if (data.ResetTimer && resetting.value) return Promise.resolve()
   const key = data.ResetTimer
     ? undefined
-    : data.NextRunAtOverride !== undefined
-      ? 'Cycle.NextRunAtOverride'
-      : 'Cycle.IntervalMinutes'
+    : data.IntervalAnchor
+      ? 'Cycle.IntervalAnchor'
+      : data.IntervalMinutes
+        ? 'Cycle.IntervalMinutes'
+        : 'Cycle.NextRunAtOverride'
   return enqueueSave(async () => {
     try {
       const response = await queueApi.updateQueue({
@@ -82,8 +98,14 @@ function saveInterval() {
     interval.value = props.cycle?.IntervalMinutes ?? 480
     return
   }
-  if (interval.value !== props.cycle?.IntervalMinutes)
-    void save({ IntervalMinutes: interval.value })
+  if (interval.value === props.cycle?.IntervalMinutes) return
+  const change = { IntervalMinutes: interval.value }
+  void save({ ...change, ...nextRunAfter(props.cycle, change) })
+}
+
+function saveAnchor() {
+  const change = { IntervalAnchor: anchor.value }
+  void save({ ...change, ...nextRunAfter(props.cycle, change) })
 }
 
 function saveNextRun(value: Dayjs | null) {
@@ -104,7 +126,7 @@ function saveNextRun(value: Dayjs | null) {
     class="queue-cycle-settings"
   >
     <a-form layout="vertical" :disabled="saving">
-      <a-row :gutter="[24, 0]">
+      <a-row :gutter="[24, 16]">
         <a-col :xs="24" :sm="12" :xl="6">
           <a-form-item :label="t('core.queue.triggers.interval')">
             <a-input-number
@@ -121,14 +143,18 @@ function saveNextRun(value: Dayjs | null) {
           </a-form-item>
         </a-col>
         <a-col :xs="24" :sm="12" :xl="6">
-          <a-form-item
-            :label="t('core.queue.cycle.nextRun')"
-            :extra="
-              cycle?.NextRunAtOverride
-                ? t('core.queue.cycle.manualHint')
-                : t('core.queue.cycle.autoHint')
-            "
-          >
+          <a-form-item :label="t('core.queue.cycle.anchor')">
+            <a-select
+              v-model:value="anchor"
+              size="large"
+              :options="anchors"
+              :aria-label="t('core.queue.cycle.anchor')"
+              @change="saveAnchor"
+            />
+          </a-form-item>
+        </a-col>
+        <a-col :xs="24" :xl="6">
+          <a-form-item :label="t('core.queue.cycle.nextRun')" :extra="nextRunHint">
             <a-date-picker
               size="large"
               show-time
@@ -143,7 +169,7 @@ function saveNextRun(value: Dayjs | null) {
             />
             <div class="cycle-next-run-actions">
               <a-button
-                v-if="cycle?.NextRunAtOverride"
+                v-if="nextRunManual"
                 size="large"
                 :disabled="saving"
                 @click="saveNextRun(null)"
@@ -179,10 +205,5 @@ function saveNextRun(value: Dayjs | null) {
 
 .cycle-next-run-actions > .ant-btn {
   flex: 1;
-}
-@media (max-width: 575px) {
-  .queue-cycle-settings :deep(.ant-form-item) {
-    margin-bottom: 16px;
-  }
 }
 </style>

@@ -27,6 +27,9 @@ import type { ShareAppearanceUploadOut } from '../models/ShareAppearanceUploadOu
 import type { ShareAuthStatusOut } from '../models/ShareAuthStatusOut';
 import type { TaskCreateIn } from '../models/TaskCreateIn';
 import type { TaskCreateOut } from '../models/TaskCreateOut';
+import type { TimelineCancelIn } from '../models/TimelineCancelIn';
+import type { TimelineStartIn } from '../models/TimelineStartIn';
+import type { TimelineStartOut } from '../models/TimelineStartOut';
 import type { WebhookTestIn } from '../models/WebhookTestIn';
 import type { CancelablePromise } from '../core/CancelablePromise';
 import { OpenAPI } from '../core/OpenAPI';
@@ -400,6 +403,44 @@ export class ActionService {
         return __request(OpenAPI, {
             method: 'POST',
             url: '/api/share/appearance/description',
+            body: requestBody,
+            mediaType: 'application/json',
+            errors: {
+                422: `Validation Error`,
+            },
+        });
+    }
+    /**
+     * 马上开始；同一个桌面上有人在跑就排在后面
+     * @param requestBody
+     * @returns TimelineStartOut Successful Response
+     * @throws ApiError
+     */
+    public static startTimelineApiTimelineStartPost(
+        requestBody: TimelineStartIn,
+    ): CancelablePromise<TimelineStartOut> {
+        return __request(OpenAPI, {
+            method: 'POST',
+            url: '/api/timeline/start',
+            body: requestBody,
+            mediaType: 'application/json',
+            errors: {
+                422: `Validation Error`,
+            },
+        });
+    }
+    /**
+     * 在等的这一次不跑了；按星期的定时不变，循环从现在重新数
+     * @param requestBody
+     * @returns OutBase Successful Response
+     * @throws ApiError
+     */
+    public static cancelWaitingApiTimelineCancelPost(
+        requestBody: TimelineCancelIn,
+    ): CancelablePromise<OutBase> {
+        return __request(OpenAPI, {
+            method: 'POST',
+            url: '/api/timeline/cancel',
             body: requestBody,
             mediaType: 'application/json',
             errors: {

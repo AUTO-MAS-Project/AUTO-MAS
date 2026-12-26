@@ -1,4 +1,4 @@
-import { type WSTaskPrefetchData, TaskTriggerReason } from '@/api'
+import { type TaskItemDocument, type WSTaskPrefetchData, TaskTriggerReason } from '@/api'
 import { applyTaskLogUpdate } from './taskLogBuffer'
 import { projectTaskTree } from './taskTreeProjection'
 import { computed, ref } from 'vue'
@@ -48,6 +48,8 @@ export interface TaskRuntimeState {
   trigger: TaskTriggerReason
   scripts: WSTaskScriptIdentityData[]
   taskInfo: WSTaskScriptInfoData[]
+  /** 最近一次的整棵运行树（不含日志正文）；时间轴从这里取每一项、每个账号的状态 */
+  tree?: TaskItemDocument | null
   /** 本轮日志的唯一缓冲与序号；标签页只绑定运行 UUID。 */
   log: string
   prefetch: WSTaskPrefetchData | null
@@ -137,6 +139,7 @@ const createUnknownTaskState = (taskId: string): TaskRuntimeState => ({
   trigger: TaskTriggerReason.MANUAL,
   scripts: [],
   taskInfo: [],
+  tree: null,
   log: '',
   prefetch: null,
   phase: 'created',
@@ -176,6 +179,7 @@ const ensureTaskSubscriptions = (taskId: string): void => {
         mode: message.data.info?.mode ?? null,
         trigger: message.data.info?.trigger ?? current?.trigger ?? TaskTriggerReason.MANUAL,
         taskInfo: projectTaskTree(message.data),
+        tree: message.data,
         prefetch: message.data.current?.prefetch ?? null,
         taskName: message.data.info?.name ?? current?.taskName ?? null,
       }
@@ -220,6 +224,7 @@ const handleTaskCompleted = (taskId: string, data: WSTaskCompletedData): void =>
     phase: 'completed',
     prefetch: null,
     taskInfo: projectTaskTree(data.task),
+    tree: data.task,
     taskName: data.task.info?.name ?? current?.taskName ?? null,
     log: current?.log ?? '',
     result: data.result,
@@ -248,6 +253,7 @@ const stateFromSnapshot = (
     trigger: item.trigger ?? item.task.info?.trigger ?? TaskTriggerReason.MANUAL,
     scripts: cloneScripts(item.scripts),
     taskInfo: projectTaskTree(item.task),
+    tree: item.task,
     prefetch: item.task.current?.prefetch ?? null,
     taskName: item.task.info?.name ?? current?.taskName ?? null,
     phase: 'active',

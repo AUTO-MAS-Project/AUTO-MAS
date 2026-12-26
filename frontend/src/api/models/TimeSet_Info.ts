@@ -12,6 +12,10 @@ export type TimeSet_Info = {
      */
     Enabled?: (boolean | null);
     /**
+     * 只在这一天跑一次；调度照星期触发，跑完或者过期由旁边的清理删掉
+     */
+    OnceDate?: (string | null);
+    /**
      * 执行时间
      */
     Time?: (string | null);

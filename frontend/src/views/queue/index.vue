@@ -10,6 +10,7 @@
     <PageHeader :title="t('core.queue.title')">
       <template #actions>
         <a-space size="middle">
+          <QueueViewSwitch v-if="!onPhone()" to="new" />
           <a-button type="primary" size="large" @click="handleAddQueue">
             <template #icon>
               <PlusOutlined />
@@ -100,6 +101,11 @@
           />
         </template>
 
+        <QueueTimelineNote
+          :queue="currentQueueData?.[activeQueueId]"
+          :queues="currentQueueData"
+          :time-sets="currentTimeSets"
+        />
         <QueueTriggerSettings
           :key="activeQueueId"
           :queue-id="activeQueueId"
@@ -157,10 +163,13 @@ import type { QueueConfig_Info } from '@/api'
 import { useQueueTimeSets } from './useQueueTimeSets'
 import { useQueueItems } from './useQueueItems'
 import { nextQueuePageInstance } from './useQueueScopedList'
+import { onPhone } from './onPhone'
 import { queueApi } from '@/composables/useQueueApi'
 import QueueItemManager from '@/views/queue/components/QueueItemManager.vue'
 import QueueDeleteButton from './components/QueueDeleteButton.vue'
+import QueueTimelineNote from './components/QueueTimelineNote.vue'
 import QueueTriggerSettings from './components/QueueTriggerSettings.vue'
+import QueueViewSwitch from './components/QueueViewSwitch.vue'
 import QueueCycleSettings from './components/QueueCycleSettings.vue'
 import TimeSetManager from '@/views/queue/components/TimeSetManager.vue'
 import ExtraScriptSection from '@/components/ExtraScriptSection.vue'

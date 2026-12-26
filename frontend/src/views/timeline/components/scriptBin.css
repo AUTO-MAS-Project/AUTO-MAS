@@ -1,0 +1,377 @@
+.script-bin {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  overflow: hidden;
+  container: script-bin / inline-size;
+}
+
+.script-bin :where(button:not(.ant-btn)) {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+
+.bin-head {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 12px 8px 18px;
+}
+
+.bin-head h2 {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 600;
+  white-space: nowrap;
+  color: var(--ant-color-text-heading);
+}
+
+.bin-search {
+  flex: 1;
+  min-width: 0;
+  border-radius: 16px;
+}
+
+.bin-add {
+  flex: none;
+}
+
+.bin-filters {
+  display: flex;
+  flex: none;
+  padding: 0 8px 6px;
+}
+
+/* 一行放不下时数字先折到下一行，被裁掉，只剩名字 */
+.script-bin .bin-filters button {
+  display: flex;
+  flex: 0 1 auto;
+  flex-wrap: wrap;
+  justify-content: center;
+  min-width: min-content;
+  height: 26px;
+  padding: 0 5px;
+  overflow: hidden;
+  border-radius: 8px;
+  font-size: 13px;
+  line-height: 26px;
+  color: var(--ant-color-text-secondary);
+  white-space: nowrap;
+}
+
+.bin-filters em {
+  margin-left: 2px;
+  font-size: 12px;
+  font-style: normal;
+  opacity: 0.7;
+}
+
+.script-bin .bin-filters button:hover {
+  color: var(--ant-color-text);
+}
+
+.script-bin .bin-filters button.on {
+  background: var(--ant-color-fill-tertiary);
+  color: var(--ant-color-text);
+  font-weight: 600;
+}
+
+.bin-list {
+  flex: 1;
+  min-height: 0;
+  padding: 0 8px 10px;
+  overflow: auto;
+}
+
+.bin-row,
+.bin-user {
+  position: relative;
+  display: flex;
+  align-items: center;
+  border-radius: 12px;
+  cursor: grab;
+  touch-action: pan-y;
+  user-select: none;
+}
+
+.bin-row {
+  --run-icon-size: 36px;
+  gap: 11px;
+  height: 52px;
+  padding: 0 12px 0 10px;
+}
+
+.bin-row:hover,
+.bin-row.on,
+.bin-user:not(.off):hover {
+  background: var(--ant-color-fill-tertiary);
+}
+
+.bin-row:focus-visible {
+  outline: 2px solid var(--ant-color-primary);
+  outline-offset: -2px;
+}
+
+.bin-text {
+  flex: 1;
+  min-width: 0;
+}
+
+.bin-name,
+.bin-sub {
+  display: flex;
+  align-items: center;
+  white-space: nowrap;
+}
+
+.bin-name {
+  gap: 7px;
+}
+
+.bin-name b {
+  overflow: hidden;
+  font-weight: 600;
+  line-height: 20px;
+  text-overflow: ellipsis;
+}
+
+.bin-type {
+  flex: none;
+  margin: 0;
+  padding: 0 6px;
+  line-height: 16px;
+}
+
+.bin-sub {
+  gap: 6px;
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--ant-color-text-secondary);
+}
+
+.bin-sub > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.bin-sub em {
+  flex: none;
+  font-style: normal;
+  /* 浅色下原来的黄看不清，往正文色靠 */
+  color: color-mix(in srgb, var(--ant-color-warning) 50%, var(--ant-color-text));
+}
+
+.bin-sub button {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 3px;
+}
+
+.script-bin .bin-sub button:hover {
+  color: var(--ant-color-text);
+}
+
+.bin-sub button :deep(.anticon) {
+  font-size: 9px;
+}
+
+.bin-time {
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+  color: var(--ant-color-text-secondary);
+  white-space: nowrap;
+}
+
+.script-bin .bin-run {
+  position: absolute;
+  right: 8px;
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  border-radius: 50%;
+  background: var(--ant-color-primary);
+  color: var(--app-on-primary, var(--ant-color-text-light-solid));
+  font-size: 15px;
+  opacity: 0;
+}
+
+.bin-row:hover .bin-run,
+.bin-user:hover .bin-run,
+.bin-run:focus-visible,
+.script-bin .bin-run[aria-busy='true'] {
+  opacity: 1;
+}
+
+.bin-row:hover .bin-run ~ .bin-time,
+.bin-row:has(.bin-run):hover .bin-time,
+.bin-row:has(.bin-run[aria-busy='true']) .bin-time {
+  visibility: hidden;
+}
+
+/* 能用手指点的屏幕上按钮一直露着，不然看不见却点得到。时长让到它左边，窄了还是盖住 */
+@media (any-pointer: coarse) {
+  .script-bin .bin-run {
+    opacity: 1;
+  }
+
+  .script-bin .bin-row:has(.bin-run) .bin-time {
+    visibility: hidden;
+  }
+
+  @container script-bin (min-width: 263px) {
+    .script-bin .bin-row:has(.bin-run) {
+      padding-right: 46px;
+    }
+
+    .script-bin .bin-row:has(.bin-run) .bin-time {
+      visibility: visible;
+    }
+  }
+}
+
+.bin-users {
+  margin: 0 0 4px 47px;
+}
+
+.bin-user {
+  gap: 8px;
+  height: 32px;
+  padding: 0 10px;
+  font-size: 13px;
+}
+
+.bin-user:has(.bin-run) {
+  padding-right: 40px;
+}
+
+.bin-user.off {
+  color: var(--ant-color-text-disabled);
+  cursor: default;
+}
+
+.bin-user > :deep(.anticon) {
+  opacity: 0.55;
+}
+
+.bin-user > b {
+  overflow: hidden;
+  font-weight: inherit;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.script-bin .bin-user .bin-run {
+  right: 11px;
+  width: 24px;
+  height: 24px;
+  font-size: 12px;
+}
+
+.script-bin .bin-add-file {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  width: calc(100% - 20px);
+  height: 40px;
+  margin: 6px 10px;
+  border: 1.5px dashed var(--ant-color-text-quaternary);
+  border-radius: 12px;
+  color: var(--ant-color-text-secondary);
+  font-size: 13px;
+}
+
+.script-bin .bin-add-file:hover {
+  background: var(--ant-color-fill-quaternary);
+  color: var(--ant-color-text);
+}
+
+.bin-none {
+  display: grid;
+  place-items: center;
+  height: 100%;
+}
+
+.bin-empty {
+  margin: 0;
+  padding: 28px 12px;
+  text-align: center;
+  color: var(--ant-color-text-secondary);
+}
+
+.bin-power {
+  --run-icon-size: 32px;
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 11px;
+  height: 50px;
+  padding: 0 12px 0 18px;
+  border-top: 1px solid var(--app-page-divider-color);
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+}
+
+.bin-power:hover {
+  background: var(--ant-color-fill-quaternary);
+}
+
+.bin-power.off {
+  cursor: default;
+}
+
+.bin-power.off .bin-power-icon {
+  opacity: 0.35;
+}
+
+.bin-power b {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.bin-power-select {
+  width: 116px;
+}
+
+/* 不靠边框显形：有的皮肤边框色和底色一样 */
+.bin-power-select :deep(.ant-select-selector) {
+  background: var(--ant-color-fill-tertiary) !important;
+  border-color: transparent !important;
+}
+
+@container script-bin (max-width: 262px) {
+  .script-bin .bin-filters button {
+    padding: 0 3px;
+    font-size: 12px;
+  }
+
+  /* 运行按钮盖在时长上；没有时长的一直让出它的位置，鼠标移上去名字不会变短 */
+  .bin-row:has(.bin-run):not(:has(.bin-time)) .bin-text {
+    padding-right: 28px;
+  }
+
+  .bin-power {
+    --run-icon-size: 24px;
+    gap: 8px;
+    padding-right: 8px;
+  }
+
+  .bin-power-select {
+    width: auto;
+    min-width: 98px;
+    max-width: 116px;
+  }
+}

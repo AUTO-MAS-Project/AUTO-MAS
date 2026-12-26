@@ -51,6 +51,8 @@ with startup_stage("后端/API 导入/setting"):
     from .setting import router as setting_router
 with startup_stage("后端/API 导入/share"):
     from .share import router as share_router
+with startup_stage("后端/API 导入/timeline"):
+    from .timeline import router as timeline_router
 with startup_stage("后端/API 导入/update"):
     from .update import router as update_router
 from .background_tasks import router as background_tasks_router
@@ -75,6 +77,7 @@ __all__ = [
     "i18n_router",
     "setting_router",
     "share_router",
+    "timeline_router",
     "update_router",
     "ocr_router",
     "openclaw_qq_router",

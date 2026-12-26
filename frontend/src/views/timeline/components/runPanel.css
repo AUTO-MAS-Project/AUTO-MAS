@@ -1,0 +1,140 @@
+.run-panel {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.run-empty {
+  display: grid;
+  flex: 1;
+  place-items: center;
+  color: var(--ant-color-text-secondary);
+}
+
+.run-head {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 12px;
+  height: 54px;
+  padding: 0 12px 0 10px;
+}
+
+.run-tabs {
+  position: relative;
+  display: flex;
+  flex: 1;
+  gap: 4px;
+  min-width: 0;
+  overflow: auto hidden;
+  scrollbar-width: none;
+}
+
+.run-tab {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 8px;
+  height: 38px;
+  padding: 0 12px 0 7px;
+  border: 0;
+  border-radius: 12px;
+  background: none;
+  color: inherit;
+  font: inherit;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.run-tab:hover {
+  background: var(--ant-color-fill-quaternary);
+}
+
+.run-tab.on {
+  background: var(--ant-color-fill-tertiary);
+}
+
+.run-tab b {
+  max-width: 180px;
+  overflow: hidden;
+  font-weight: 500;
+  text-overflow: ellipsis;
+  color: var(--ant-color-text-secondary);
+}
+
+.run-tab.on b {
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--ant-color-text);
+}
+
+.run-tab em {
+  font-size: 12px;
+  font-style: normal;
+  font-variant-numeric: tabular-nums;
+  color: var(--ant-color-text-secondary);
+}
+
+.run-tab :deep(.ant-tag) {
+  margin: 0;
+}
+
+.run-actions {
+  display: flex;
+  flex: none;
+  gap: 8px;
+}
+
+.run-body {
+  display: grid;
+  flex: 1;
+  grid-template: auto minmax(0, 1fr) / 336px minmax(0, 1fr);
+  min-height: 0;
+}
+
+.run-panes {
+  display: flex;
+  grid-area: 1 / 1;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  height: 32px;
+  margin: 2px 14px 8px 16px;
+}
+
+.run-start {
+  margin-left: auto;
+}
+
+.run-side {
+  grid-area: 2 / 1;
+  padding: 0 14px 14px 16px;
+  overflow: auto;
+}
+
+.run-log {
+  grid-area: 1 / 2 / 3 / 3;
+  min-width: 0;
+  min-height: 0;
+  margin: 0 12px 12px 0;
+}
+
+/* 窄了：没选中的页签只留图标，日志和账号、设置轮着看 */
+.narrow .run-tab:not(.on) {
+  padding: 0 6px;
+}
+
+/* 写进 :is() 里不生效 */
+.narrow .run-tab:not(.on) > :is(b, em),
+.narrow .run-tab:not(.on) > :deep(.ant-tag) {
+  display: none;
+}
+
+.narrow .run-body {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.narrow .run-log {
+  grid-area: 2 / 1;
+  margin: 0 12px 12px;
+}

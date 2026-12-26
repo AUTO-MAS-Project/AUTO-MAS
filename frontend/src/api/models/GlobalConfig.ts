@@ -10,6 +10,7 @@ import type { GlobalConfig_Notify } from './GlobalConfig_Notify';
 import type { GlobalConfig_plugin } from './GlobalConfig_plugin';
 import type { GlobalConfig_plugin_ui } from './GlobalConfig_plugin_ui';
 import type { GlobalConfig_Start } from './GlobalConfig_Start';
+import type { GlobalConfig_Timeline } from './GlobalConfig_Timeline';
 import type { GlobalConfig_UI } from './GlobalConfig_UI';
 import type { GlobalConfig_Update } from './GlobalConfig_Update';
 import type { GlobalConfig_Voice } from './GlobalConfig_Voice';
@@ -32,6 +33,7 @@ export type GlobalConfig = {
     History?: (GlobalConfig_History | null);
     Start?: (GlobalConfig_Start | null);
     UI?: (GlobalConfig_UI | null);
+    Timeline?: (GlobalConfig_Timeline | null);
     Update?: (GlobalConfig_Update | null);
     Voice?: (GlobalConfig_Voice | null);
 };
