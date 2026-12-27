@@ -2882,7 +2882,7 @@ def _maaend_recovery_sources(backup: Path):
             or old.get("Info", {}).get("Name")
             or "未命名游戏"
         )
-        yield sid, placeholder, title, source, inherited
+        yield sid, (placeholder, title, source, inherited)
 
 
 def recover_maaend_bindings(
@@ -2890,11 +2890,6 @@ def recover_maaend_bindings(
 ) -> None:
     """国服启动器后来能识别自定义目录时，补回 v2.5 升级丢失的桌面绑定。"""
     if resolve_endfield is None:
-        return
-    backup = root / "legacy-json" / "v2.4-desktop"
-    if not (backup / "scripts.yaml").is_file():
-        backup = root / "legacy-game"
-    if not (backup / "scripts.yaml").is_file() or not (backup / "games.yaml").is_file():
         return
     record_path = root / MIGRATION_RECORD
     record = io.read_dict_file(record_path)
@@ -2904,13 +2899,21 @@ def recover_maaend_bindings(
         return
     pending = progress.get("pending")
 
-    # 备份只用于证明原来的选择，绝不整份回写。备份损坏也不能拖累现有配置启动。
-    try:
-        targets = list(_maaend_recovery_sources(backup))
-    except (OSError, ValueError, TypeError, AttributeError, KeyError):
-        logger.warning(
-            "终末地升级备份不可用，跳过旧绑定恢复，请在托管设置中重新选择游戏"
-        )
+    # 先迁移托管、再单独迁移账号时，后一次备份中的托管已经解绑。
+    # 各批只在内部配对脚本和游戏，只有仍有原始绑定的后批记录才覆盖同一托管。
+    targets = {}
+    for backup in (root / "legacy-game", root / "legacy-json" / "v2.4-desktop"):
+        if not all(
+            (backup / name).is_file() for name in ("scripts.yaml", "games.yaml")
+        ):
+            continue
+        try:
+            batch = dict(_maaend_recovery_sources(backup))
+        except (OSError, ValueError, TypeError, AttributeError, KeyError):
+            logger.warning(f"终末地升级备份 {backup.name} 不可用，跳过本批旧绑定恢复")
+            continue
+        targets.update(batch)
+    if not targets:
         return
 
     script_path, game_path = root / "scripts.yaml", root / "games.yaml"
@@ -2926,7 +2929,7 @@ def recover_maaend_bindings(
     }
     remaining = []
     changed = False
-    for sid, placeholder, title, source, inherited in targets:
+    for sid, (placeholder, title, source, inherited) in targets.items():
         if sid not in current or (pending is not None and sid not in pending):
             continue
         script = current[sid]

@@ -439,8 +439,8 @@ def test_beta1_maaend_account_targets_survive_parent_migration(tmp_path):
     assert path.read_bytes() == before
 
 
-@pytest.mark.parametrize("legacy", [False, True])
-def test_maaend_recovers_lost_desktop_binding_after_launcher_update(tmp_path, legacy):
+@pytest.mark.parametrize("source", ["desktop", "legacy", "both"])
+def test_maaend_recovers_lost_desktop_binding_after_launcher_update(tmp_path, source):
     """先升级宿主再升级定位器，不能因第一次迁移清空路径而永远失去绑定。"""
     sid, gid, uid, other = (str(uuid4()) for _ in range(4))
     client = str(tmp_path / "custom" / "Endfield.exe")
@@ -463,10 +463,17 @@ def test_maaend_recovers_lost_desktop_binding_after_launcher_update(tmp_path, le
     }
     io.write_file(scripts, collection((sid, "MaaEndConfig", script)))
     original = games.read_bytes()
-    if legacy:
+    if source == "legacy":
         migrate_game_documents(
             tmp_path, resolve_installation={"EndfieldGame": lambda _: None}
         )
+    elif source == "both":
+        # 同一托管在两批中都有明确选择时，采用较新的原件。
+        early = tmp_path / "legacy-game"
+        old = io.read_dict_file(games)
+        old["data"][gid]["info"]["path"] = str(tmp_path / "stale" / "Endfield.exe")
+        io.write_file(early / "games.yaml", old)
+        io.write_file(early / "scripts.yaml", io.read_dict_file(scripts))
     migrate_desktop_targets(tmp_path, lambda _: None)
     document = io.read_dict_file(scripts)
     saved = document["data"][sid]
@@ -500,7 +507,7 @@ def test_maaend_recovers_lost_desktop_binding_after_launcher_update(tmp_path, le
     assert owner["info"]["name"] == "升级后改名"
     assert owner["users"]["data"][uid]["game"]["game_id"] == "@parent"
     assert owner["users"]["data"][other]["game"]["game_id"] == "-"
-    backup = "legacy-game" if legacy else "legacy-json/v2.4-desktop"
+    backup = "legacy-game" if source == "legacy" else "legacy-json/v2.4-desktop"
     assert (tmp_path / backup / "games.yaml").read_bytes() == original
 
     # 恢复后主动解除绑定，不能在下次启动时重新选上。
@@ -508,6 +515,59 @@ def test_maaend_recovers_lost_desktop_binding_after_launcher_update(tmp_path, le
     io.write_file(scripts, restored)
     before = scripts.read_bytes(), games.read_bytes()
     recover_maaend_bindings(tmp_path, resolve)
+    assert (scripts.read_bytes(), games.read_bytes()) == before
+
+
+@pytest.mark.parametrize("replaced", [False, True])
+def test_maaend_recovery_uses_earlier_backup_when_account_migrated_later(
+    tmp_path, replaced
+):
+    """第一次转换托管 A，第二次转换独立账号 B，第二份备份中的 A 已为空。"""
+    sid, uid, parent, own = (str(uuid4()) for _ in range(4))
+    first, second = (str(tmp_path / name / "Endfield.exe") for name in ("a", "b"))
+    games, scripts = tmp_path / "games.yaml", tmp_path / "scripts.yaml"
+    io.write_file(
+        games,
+        collection(
+            (parent, "WinProcessGame", {"info": {"name": "托管", "path": first}}),
+            (own, "WinProcessGame", {"info": {"name": "账号", "path": second}}),
+        ),
+    )
+    script = {
+        "Game": {"ControllerType": "Win32-Front"},
+        "game": {"game_id": parent},
+        "UserData": collection((uid, "MaaEndUserConfig", {"game": {"game_id": own}})),
+    }
+    io.write_file(scripts, collection((sid, "MaaEndConfig", script)))
+    migrate_game_documents(
+        tmp_path, resolve_installation={"EndfieldGame": lambda _: None}
+    )
+    migrate_desktop_targets(tmp_path, lambda path: path if path == second else None)
+    early = tmp_path / "legacy-game" / "scripts.yaml"
+    late = tmp_path / "legacy-json" / "v2.4-desktop" / "scripts.yaml"
+    assert io.read_dict_file(early)["data"][sid]["game"]["game_id"] == parent
+    assert io.read_dict_file(late)["data"][sid]["game"]["game_id"] == "-"
+    current = io.read_dict_file(scripts)["data"][sid]
+    independent = current["UserData"]["data"][uid]["game"]
+    saved = io.read_dict_file(games)
+    assert saved["data"][independent["game_id"]]["info"]["path"] == second
+    if replaced:
+        # 新建同名游戏不等于迁移留下的原占位，不能仅按名称选回。
+        new = str(uuid4())
+        next(row for row in saved["order"] if row["uid"] == parent)["uid"] = new
+        saved["data"][new] = saved["data"].pop(parent)
+        io.write_file(games, saved)
+    recover_maaend_bindings(tmp_path, lambda _: None)
+    recover_maaend_bindings(tmp_path, lambda path: path)
+    restored = io.read_dict_file(scripts)["data"][sid]
+    assert restored["UserData"]["data"][uid]["game"] == independent
+    target = restored["game"]["game_id"]
+    if replaced:
+        assert target == "-"
+    else:
+        assert io.read_dict_file(games)["data"][target]["info"]["path"] == first
+    before = scripts.read_bytes(), games.read_bytes()
+    recover_maaend_bindings(tmp_path, lambda path: path)
     assert (scripts.read_bytes(), games.read_bytes()) == before
 
 
