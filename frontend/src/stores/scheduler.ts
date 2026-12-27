@@ -107,6 +107,7 @@ export const useSchedulerStore = defineStore('scheduler', () => {
     key => {
       const tab = tabs.value.find(item => item.key === key)
       if (tab) tab.lastUsed = ++order
+      persist()
     },
     { flush: 'sync' }
   )

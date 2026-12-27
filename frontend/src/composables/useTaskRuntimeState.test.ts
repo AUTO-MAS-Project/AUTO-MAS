@@ -322,7 +322,7 @@ describe('调度台与远程网页补看已结束运行', () => {
       scheduler.$dispose()
       runtime.disposeTaskRuntimeState()
     }
-    return { scheduler, runtime, session: () => JSON.parse(session ?? 'null') }
+    return { scheduler, runtime }
   }
 
   const queueRun = (taskId: string, trigger = TaskTriggerReason.TIMED, targetId = 'queue') => ({
@@ -446,7 +446,7 @@ describe('调度台与远程网页补看已结束运行', () => {
   })
 
   it('用户新建、改目标和改范围都会保留页签，刷新范围不会接管托管台', async () => {
-    const { scheduler, runtime, session } = await loadScheduler()
+    const { scheduler, runtime } = await loadScheduler()
     const user = scheduler.addTab()
     scheduler.editDraft(user, 'B')
     scheduler.trackStartedTask({
@@ -487,9 +487,11 @@ describe('调度台与远程网页补看已结束运行', () => {
       ['user', 'B2'],
       ['managed', 'B3'],
     ])
+    // 切换后立刻刷新，不能依赖 800ms 草稿防抖计时器。
+    scheduler.activeTab = user.key
     const { loadWorkspace } = await import('@/stores/schedulerWorkspace')
     const restored = loadWorkspace()
-    expect(restored.activeTab).toBe(session().activeTab)
+    expect(restored.activeTab).toBe(user.key)
     expect(restored.tabs.map(tab => tab.kind)).toEqual(['main', 'user', 'user', 'user', 'managed'])
   })
 
