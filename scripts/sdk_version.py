@@ -13,6 +13,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+from packaging.version import Version
+
 CORE_PROJECT = Path("plugins/auto_mas_core/pyproject.toml")
 SCAN_REF = "refs/ci/sdk-scan/dev"
 LEGACY_VERSION = Path("plugins/auto_mas_core/src/auto_mas_core/_version.py")
@@ -32,18 +34,8 @@ class SdkVersion:
         return f"{self.prefix}.dev{self.dev}" if self.dev is not None else self.prefix
 
     @property
-    def order_key(self) -> tuple:
-        """按 PEP 440 排序本仓支持的 release/pre/dev 子集，维护脚本保持标准库运行。"""
-        release, *pre = re.split(r"(a|b|rc)", self.prefix)
-        numbers = tuple(int(part) for part in release.split("."))
-        # 不带预发布段的 X.Y.Z.devN 早于 aN，正式 X.Y.Z 晚于 rcN。
-        phase = (
-            {"a": 0, "b": 1, "rc": 2}[pre[0]]
-            if pre
-            else (-1 if self.dev is not None else 3)
-        )
-        serial = int(pre[1]) if pre else 0
-        return (*numbers, phase, serial, (self.dev is None, self.dev or 0))
+    def order_key(self) -> Version:
+        return Version(self.value)
 
 
 def parse_version(raw: str) -> SdkVersion:
@@ -114,7 +106,6 @@ def check_target(
         latest_version,
         next_version,
         reachable_tags,
-        to_pep440,
     )
 
     # 回退只改变宿主当前使用的契约。已写回过的修订仍占号，即使扫描指针已越过回退提交。
@@ -131,7 +122,7 @@ def check_target(
         except ChangelogError:
             continue
         if tag not in existing:
-            allowed.append(to_pep440(tag))
+            allowed.append(str(Version(tag)))
     if target.prefix not in allowed:
         raise ValueError(
             f"SDK 前缀 {target.prefix} 不在正常一次发版目标中：{allowed}（基准 {latest}）"
