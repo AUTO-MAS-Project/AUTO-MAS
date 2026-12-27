@@ -584,7 +584,7 @@ async def test_manual_start_uses_scheduler_without_legacy_desktop_retry(monkeypa
     from pydantic import ValidationError
 
     from app.api import dispatch
-    from app.models.task import TaskMode, TaskTriggerReason
+    from app.models.task import TaskMode
 
     start = AsyncMock(return_value=uuid4())
     monkeypatch.setattr(dispatch.TaskManager, "start", start)
@@ -592,9 +592,7 @@ async def test_manual_start_uses_scheduler_without_legacy_desktop_retry(monkeypa
     task = dispatch.TaskCreateIn.model_validate(body)
     result = await dispatch.add_task(task)
     assert result.taskId == str(start.return_value)
-    start.assert_awaited_once_with(
-        TaskMode.AUTO_PROXY, task.tasks, trigger=TaskTriggerReason.MANUAL
-    )
+    start.assert_awaited_once_with(TaskMode.AUTO_PROXY, task.tasks)
     with pytest.raises(ValidationError):
         dispatch.TaskCreateIn.model_validate({**body, "requireDesktopSession": True})
 

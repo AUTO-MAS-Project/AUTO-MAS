@@ -596,7 +596,7 @@ def task_trigger_category(
     """在统计边界将触发原因归入既有分类，保持统计口径。"""
     from app.models.task import TaskTriggerReason
 
-    if trigger in (TaskTriggerReason.MANUAL, TaskTriggerReason.CONFIG_EDITOR):
+    if trigger == TaskTriggerReason.MANUAL:
         return "manual_task"
     if trigger == TaskTriggerReason.STARTUP:
         return "startup_task"

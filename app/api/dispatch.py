@@ -45,7 +45,7 @@ from app.models.schema import (
     TaskStatusOut,
     TaskTreeData,
 )
-from app.models.task import NativeConfigStopAction, TaskMode, TaskTriggerReason
+from app.models.task import NativeConfigStopAction, TaskMode
 from app.utils import get_logger
 from app.utils.contracts.power import PowerSignal
 from app.utils.remote_origin import (
@@ -67,9 +67,6 @@ class DispatchIn(BaseModel):
 class TaskCreateIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
     mode: TaskMode
-    fromConfigEditor: bool = Field(
-        default=False, description="由配置页打开的原生编辑或预览窗口"
-    )
     tasks: dict[int, TaskSelectionNode] = Field(
         ...,
         min_length=1,
@@ -265,13 +262,7 @@ async def add_task(task: TaskCreateIn = Body(...)) -> TaskCreateOut:
 
     try:
         ChangeGate.check_accepting()
-        trigger = (
-            TaskTriggerReason.CONFIG_EDITOR
-            if task.fromConfigEditor
-            and task.mode in (TaskMode.SCRIPT_CONFIG, TaskMode.SCRIPT_VIEW)
-            else TaskTriggerReason.MANUAL
-        )
-        task_id = await TaskManager.start(task.mode, task.tasks, trigger=trigger)
+        task_id = await TaskManager.start(task.mode, task.tasks)
     except TaskAdmissionClosed as error:
         return TaskCreateOut(
             code=409, status="error", message=str(error), taskId="", reason=error.reason

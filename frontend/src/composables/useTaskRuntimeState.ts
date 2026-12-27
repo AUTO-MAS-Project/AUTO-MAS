@@ -487,13 +487,9 @@ export function useTaskRuntimeState() {
 }
 
 /** HTTP 受理只补齐订阅；早到的创建、日志、终态保持原对象数据。 */
-export function registerAcceptedTask(
-  taskId: string,
-  mode: WSTaskMode,
-  trigger = TaskTriggerReason.MANUAL
-): void {
+export function registerAcceptedTask(taskId: string, mode: WSTaskMode): void {
   if (taskStates.value.has(taskId)) return
-  const state = { ...createUnknownTaskState(taskId), mode, trigger }
+  const state = { ...createUnknownTaskState(taskId), mode }
   setTaskState(state)
   ensureTaskSubscriptions(taskId)
   emitRuntimeEvent({ type: 'created', state })

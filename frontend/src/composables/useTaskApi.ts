@@ -1,6 +1,6 @@
 import { te, translate as t } from '@/i18n'
 import { configSessionRequest } from './useTaskOptions'
-import { TaskMode, TaskTriggerReason } from '@/api'
+import { TaskMode } from '@/api'
 import { requestWithTimeout } from '@/utils/apiResult'
 import {
   ApiError,
@@ -164,15 +164,7 @@ export async function requestTaskStart(
     ...dimensions,
     outcome: response.code === 200 && response.taskId ? 'accepted' : 'failure',
   })
-  if (response.code === 200 && response.taskId) {
-    registerAcceptedTask(
-      response.taskId,
-      request.mode,
-      request.fromConfigEditor && !executable
-        ? TaskTriggerReason.CONFIG_EDITOR
-        : TaskTriggerReason.MANUAL
-    )
-  }
+  if (response.code === 200 && response.taskId) registerAcceptedTask(response.taskId, request.mode)
   if (response.reason) {
     const key = `bootstrap.desktopSession.reasons.${response.reason}`
     if (te(key)) return { ...response, message: t(key) }
@@ -189,10 +181,7 @@ export async function requestScriptConfigStart(
 ): Promise<TaskCreateOut> {
   const mode = viewOnly ? TaskMode.SCRIPT_VIEW : TaskMode.SCRIPT_CONFIG
   const request = await configSessionRequest(taskId, mode, targetKind, params)
-  return requestTaskStart(
-    { ...request, fromConfigEditor: true },
-    { source: 'script_config', target_kind: targetKind }
-  )
+  return requestTaskStart(request, { source: 'script_config', target_kind: targetKind })
 }
 
 /** 共用任务操作只处理请求结果；缺少后端说明时，提示文案由入口负责。 */

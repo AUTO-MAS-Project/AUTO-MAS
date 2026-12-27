@@ -92,7 +92,6 @@ class TaskTriggerReason(StrEnum):
     """一次创建对应一个独立触发原因。"""
 
     MANUAL = "manual"
-    CONFIG_EDITOR = "config_editor"
     STARTUP = "startup"
     TIMED = "timed"
     CYCLE = "cycle"
