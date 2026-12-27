@@ -1667,6 +1667,7 @@
   "core.queue.toast.addTaskFailed": "任務新增失敗: {error}",
   "core.queue.toast.addTaskFailed2": "新增任務失敗: {error}",
   "core.queue.toast.addTimeFailed": "新增定時項失敗: {error}",
+  "core.queue.toast.alreadyDeleted": "此佇列已不存在。",
   "core.queue.toast.createFailed": "佇列建立失敗: {error}",
   "core.queue.toast.createTimeFailed": "建立定時項失敗: {error}",
   "core.queue.toast.created": "已建立新的排程佇列，建議你修改為更有意義的名稱",

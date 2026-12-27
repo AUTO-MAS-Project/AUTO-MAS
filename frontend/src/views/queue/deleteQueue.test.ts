@@ -1,0 +1,152 @@
+// @vitest-environment vue-client
+import { afterEach, expect, it, vi } from 'vite-plus/test'
+import { defineComponent, h, nextTick } from 'vue'
+import { VueQueryPlugin } from '@tanstack/vue-query'
+import { queryClient } from '@/services/queryClient'
+import { deferred, fire, testView } from '../../../tests/vueRenderer'
+
+const { api, message, playSound } = vi.hoisted(() => ({
+  api: { getQueues: vi.fn(), deleteQueue: vi.fn(), getItems: vi.fn() },
+  message: { warning: vi.fn(), success: vi.fn(), error: vi.fn() },
+  playSound: vi.fn(),
+}))
+vi.mock('@/i18n', () => ({ translate: (key: string) => key }))
+vi.mock('@/services/websocket/connection', () => ({}))
+vi.mock('@/services/websocket/subscriptions', () => ({}))
+vi.mock('@/composables/useAudioPlayer', () => ({ useAudioPlayer: () => ({ playSound }) }))
+vi.mock('@/api', () => ({
+  Service: {
+    deleteQueueApiQueueDeletePost: api.deleteQueue,
+    getQueuesApiQueueGetPost: api.getQueues,
+    getTimeSetApiQueueTimeGetPost: api.getItems,
+    getItemApiQueueItemGetPost: api.getItems,
+  },
+}))
+vi.mock('vue-i18n', () => ({ useI18n: () => ({ t: (key: string) => key }) }))
+vi.mock('ant-design-vue', () => ({ message }))
+vi.mock('@ant-design/icons-vue', () => ({
+  EditOutlined: () => null,
+  PlusOutlined: () => null,
+  DeleteOutlined: () => null,
+}))
+vi.mock('@/components/ui', () => ({
+  PageHeader: defineComponent(
+    (_, { slots }) =>
+      () =>
+        h('header', slots.actions?.())
+  ),
+  SectionCard: defineComponent(
+    (_, { slots }) =>
+      () =>
+        h('section', slots.default?.())
+  ),
+  ConfirmActionButton: { render: () => h('delete') },
+}))
+vi.mock('./components/QueueItemManager.vue', () => ({ default: () => null }))
+vi.mock('./components/QueueCycleSettings.vue', () => ({ default: () => null }))
+vi.mock('./components/QueueTriggerSettings.vue', () => ({ default: () => null }))
+vi.mock('./components/TimeSetManager.vue', () => ({ default: () => null }))
+vi.mock('@/components/ExtraScriptSection.vue', () => ({ default: () => null }))
+
+afterEach(() => {
+  queryClient.clear()
+  vi.unstubAllGlobals()
+  vi.clearAllMocks()
+})
+
+async function mountQueues() {
+  vi.stubGlobal('window', {
+    electronAPI: { getLogger: () => ({ debug: vi.fn(), error: vi.fn() }) },
+  })
+  api.getItems.mockResolvedValue({ code: 200, index: [], data: {} })
+  const queues = ['A', 'B', 'C']
+  api.getQueues.mockImplementation(async () => ({
+    code: 200,
+    index: queues.map(uid => ({ uid })),
+    data: Object.fromEntries(queues.map(id => [id, { Info: { Name: id } }])),
+  }))
+  const { default: QueueManager } = await import('./index.vue')
+  const view = testView(QueueManager)
+  view.stub({
+    AButton: 'button',
+    ASpace: 'span',
+    ATag: 'span',
+    ASpin: 'spin',
+    AForm: 'form',
+    AInput: 'input',
+    NoData: 'empty',
+  })
+  view.app.use(VueQueryPlugin, { queryClient })
+  view.mount()
+  await vi.waitFor(() => expect(view.find('button', 'A')?.props.type).toBe('primary'))
+  const remove = () => (view.find('delete')!.props.confirm as () => Promise<void>)()
+  return { view, remove, queues }
+}
+
+it('keeps a queue on save failure and clears a stale selection without reporting success', async () => {
+  const { view, remove, queues } = await mountQueues()
+  try {
+    api.deleteQueue.mockResolvedValueOnce({ code: 500, message: 'save failed' })
+    await remove()
+    expect(message.error).toHaveBeenCalledOnce()
+    expect(view.find('button', 'A')?.props.type).toBe('primary')
+
+    queues.shift()
+    api.deleteQueue.mockResolvedValueOnce({ code: 404 })
+    await remove()
+    await nextTick()
+    expect(view.find('button', 'A')?.props.type).toBeUndefined()
+    expect(view.find('button', 'B')?.props.type).toBe('primary')
+    expect(message.warning).toHaveBeenCalledWith('core.queue.toast.alreadyDeleted')
+    expect(message.success).not.toHaveBeenCalled()
+    expect(playSound).not.toHaveBeenCalled()
+
+    queues.shift()
+    api.deleteQueue.mockResolvedValueOnce({ code: 200 })
+    await remove()
+    expect(api.deleteQueue).toHaveBeenLastCalledWith({ queueId: 'B' })
+    expect(view.find('button', 'C')?.props.type).toBe('primary')
+    expect(message.success).toHaveBeenCalledOnce()
+    expect(playSound).toHaveBeenCalledWith('delete_queue')
+  } finally {
+    view.app.unmount()
+  }
+})
+
+it('preserves the new selection when a missing queue response arrives late', async () => {
+  const { view, remove, queues } = await mountQueues()
+  try {
+    const request = deferred<{ code: number }>()
+    api.deleteQueue.mockReturnValueOnce(request.promise)
+    const pending = remove()
+    await fire(view.find('button', 'C')!, 'onClick')
+    queues.shift()
+    request.resolve({ code: 404 })
+    await pending
+    await nextTick()
+    expect(view.find('button', 'A')?.props.type).toBeUndefined()
+    expect(view.find('button', 'C')?.props.type).toBe('primary')
+  } finally {
+    view.app.unmount()
+  }
+})
+
+it('only selects queues still on the server and clears the page when the last one is gone', async () => {
+  const { view, remove, queues } = await mountQueues()
+  try {
+    api.deleteQueue.mockResolvedValue({ code: 404 })
+    queues.splice(0, 2)
+    await remove()
+    await nextTick()
+    expect(view.find('button', 'C')?.props.type).toBe('primary')
+    expect(view.find('button', 'B')?.props.type).toBeUndefined()
+
+    queues.pop()
+    await remove()
+    await nextTick()
+    expect(view.find('empty')).toBeDefined()
+    expect(view.find('delete')).toBeUndefined()
+  } finally {
+    view.app.unmount()
+  }
+})

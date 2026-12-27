@@ -439,36 +439,36 @@ const handleAddQueue = async () => {
 // 删除队列
 const handleRemoveQueue = async (queueId: string) => {
   try {
-    const response = await queueApi.deleteQueue({ queueId })
-
-    if (response.code === 200) {
-      // 播放删除队列成功音频
-      const { useAudioPlayer } = await import('@/composables/useAudioPlayer')
-      const { playSound } = useAudioPlayer()
-      await playSound('delete_queue')
-
-      queueItemList.forget(queueId)
-      timeSetList.forget(queueId)
-      const index = queueList.value.findIndex(queue => queue.id === queueId)
-      if (index > -1) {
-        queueList.value.splice(index, 1)
-        if (activeQueueId.value === queueId) {
-          selectQueue(queueList.value[0]?.id || '')
-          if (activeQueueId.value) {
-            await loadQueueData(activeQueueId.value)
-          } else {
-            currentQueueData.value = null
-          }
-        }
-      }
-      message.success(t('core.queue.toast.deleted'))
-    } else {
-      message.error(
-        t('core.queue.toast.deleteFailed', {
-          error: response.message || t('core.queue.toast.unknownError'),
-        })
-      )
+    const { code, message: reason } = await queueApi.deleteQueue({ queueId })
+    if (!isMounted) return
+    if (code !== 200 && code !== 404) {
+      const error = reason || t('core.queue.toast.unknownError')
+      message.error(t('core.queue.toast.deleteFailed', { error }))
+      return
     }
+
+    queueItemList.forget(queueId)
+    timeSetList.forget(queueId)
+    queueList.value = queueList.value.filter(queue => queue.id !== queueId)
+    if (code === 404) {
+      message.warning(t('core.queue.toast.alreadyDeleted'))
+      // 本地列表可能还有其他失效项，重新取数时保留用户已切换到的队列。
+      if (activeQueueId.value === queueId) {
+        selectQueue('')
+        loading.value = true
+        await fetchQueues()
+      }
+      return
+    }
+    if (activeQueueId.value === queueId) {
+      selectQueue(queueList.value[0]?.id || '')
+      if (activeQueueId.value) await loadQueueData(activeQueueId.value)
+      else currentQueueData.value = null
+    }
+    if (!isMounted) return
+    const { useAudioPlayer } = await import('@/composables/useAudioPlayer')
+    await useAudioPlayer().playSound('delete_queue')
+    message.success(t('core.queue.toast.deleted'))
   } catch (error) {
     const errorMsg = error instanceof Error ? error.message : String(error)
     logger.error(`删除队列失败: ${errorMsg}`)

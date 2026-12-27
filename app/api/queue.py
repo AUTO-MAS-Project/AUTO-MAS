@@ -269,6 +269,8 @@ async def delete_queue(queue: QueueDeleteIn = Body(...)) -> OutBase:
 
     try:
         await Config.del_queue(queue.queueId)
+    except QueueNotFoundError as e:
+        return OutBase(code=404, status="error", message=str(e))
     except Exception as e:
         logger.opt(exception=True).warning(f"delete_queue失败: {type(e).__name__}: {e}")
         return OutBase(

@@ -1667,6 +1667,7 @@
   "core.queue.toast.addTaskFailed": "タスクを追加できませんでした: {error}",
   "core.queue.toast.addTaskFailed2": "タスクを追加できませんでした: {error}",
   "core.queue.toast.addTimeFailed": "スケジュールを追加できませんでした: {error}",
+  "core.queue.toast.alreadyDeleted": "このキューはすでに削除されています。",
   "core.queue.toast.createFailed": "キューを作成できませんでした: {error}",
   "core.queue.toast.createTimeFailed": "スケジュールを作成できませんでした: {error}",
   "core.queue.toast.created": "新しいスケジュールキューを作成しました。分かりやすい名前に変更することをおすすめします。",

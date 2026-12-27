@@ -1667,6 +1667,7 @@
   "core.queue.toast.addTaskFailed": "Die Aufgabe kann nicht hinzugefügt werden: {error}",
   "core.queue.toast.addTaskFailed2": "Die Aufgabe kann nicht hinzugefügt werden: {error}",
   "core.queue.toast.addTimeFailed": "Der Zeitplan kann nicht hinzugefügt werden: {error}",
+  "core.queue.toast.alreadyDeleted": "Diese Warteschlange existiert nicht mehr.",
   "core.queue.toast.createFailed": "Die Warteschlange kann nicht erstellt werden: {error}",
   "core.queue.toast.createTimeFailed": "Der Zeitplan kann nicht erstellt werden: {error}",
   "core.queue.toast.created": "Neue Warteschlange erstellt — überlegen Sie, ihm einen klareren Namen zu geben.",

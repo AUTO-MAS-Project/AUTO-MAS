@@ -84,7 +84,7 @@ export const queueApi = {
     const response = await manage('delete', queueKinds.get(params.queueId) ?? 'unknown', () =>
       Service.deleteQueueApiQueueDeletePost(params)
     )
-    if (response.code === 200) queueKinds.delete(params.queueId)
+    if (response.code === 200 || response.code === 404) queueKinds.delete(params.queueId)
     return response
   },
   async updateQueue(params: Parameters<typeof Service.updateQueueApiQueueUpdatePost>[0]) {
