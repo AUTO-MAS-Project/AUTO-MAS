@@ -9,12 +9,9 @@ import re
 import shutil
 from pathlib import Path
 
+from sdk_version import SdkVersion, read_core_version
+
 SDK_TAG_PREFIX = "sdk/v"
-_PEP440_RE = re.compile(
-    r"^(?P<release>\d+\.\d+\.\d+)"
-    r"(?:(?P<pre_l>a|b|rc)(?P<pre_n>\d+))?"
-    r"(?:\.dev(?P<dev>\d+))?$"
-)
 _PRE_LABELS = {"a": "alpha", "b": "beta", "rc": "rc"}
 _PKG_NAME_RE = re.compile(r"^(?:@[a-z0-9-~][a-z0-9-._~]*/)?[a-z0-9-~][a-z0-9-._~]*$")
 
@@ -24,36 +21,19 @@ HOMEPAGE_URL = "https://doc.auto-mas.top/developer/"
 PANEL_SDK_REL = Path("docs/plugin/panel-sdk.d.ts")
 
 
-def pep440_to_semver(version: str) -> str:
-    """将 AUTO-MAS 的 PEP 440 SDK 版本号转为等序 npm semver。
-
-    示例：
-      5.10.0        -> 5.10.0
-      5.10.0b4      -> 5.10.0-beta.4
-      5.10.0b2.dev7 -> 5.10.0-beta.2.dev.7
-      5.10.0.dev3   -> 5.10.0-dev.3
-    """
-    match = _PEP440_RE.fullmatch(version.strip())
-    if match is None:
-        raise ValueError(f"不支持的 SDK 版本格式：{version!r}")
-    prerelease: list[str] = []
-    if match.group("pre_l"):
-        prerelease.extend([_PRE_LABELS[match.group("pre_l")], match.group("pre_n")])
-    if match.group("dev"):
-        prerelease.extend(["dev", match.group("dev")])
-    release = match.group("release")
-    return f"{release}-{'.'.join(prerelease)}" if prerelease else release
-
-
-def tag_to_semver(tag: str) -> tuple[str, str]:
-    """从 sdk/v* 标签提取 (pep440_version, semver_version)。"""
-    cleaned = tag.strip()
-    if cleaned.startswith("refs/tags/"):
-        cleaned = cleaned.removeprefix("refs/tags/")
-    if not cleaned.startswith(SDK_TAG_PREFIX):
-        raise ValueError(f"SDK 标签必须以 {SDK_TAG_PREFIX!r} 开头：{tag!r}")
-    pep440 = cleaned.removeprefix(SDK_TAG_PREFIX)
-    return pep440, pep440_to_semver(pep440)
+def npm_version(core: SdkVersion) -> tuple[str, str]:
+    """插件精确锁定 semver，开发修订始终使用 dev 渠道，避免覆盖 beta 等预发布版。"""
+    release, *pre = re.split(r"(a|b|rc)", core.prefix)
+    dist_tag = "latest"
+    suffix = []
+    if pre:
+        dist_tag = _PRE_LABELS[pre[0]]
+        suffix.extend([dist_tag, pre[1]])
+    if core.dev is not None:
+        dist_tag = "dev"
+        suffix.extend([dist_tag, str(core.dev)])
+    version = f"{release}-{'.'.join(suffix)}" if suffix else release
+    return version, dist_tag
 
 
 def pack_panel_sdk(
@@ -66,14 +46,18 @@ def pack_panel_sdk(
     """生成可直接执行 npm publish 的纯类型包目录。"""
     if not _PKG_NAME_RE.fullmatch(package_name):
         raise ValueError(f"非法的 npm 包名：{package_name!r}")
-    pep440, semver = tag_to_semver(tag)
+    core = read_core_version(source)
+    pep440 = core.value
+    if tag.removeprefix("refs/tags/") != f"{SDK_TAG_PREFIX}{pep440}":
+        raise ValueError(f"SDK 标签 {tag} 与源码 Core 版本 {pep440} 不符")
+    semver, dist_tag = npm_version(core)
     dts_src = source / PANEL_SDK_REL
     if not dts_src.is_file():
         raise FileNotFoundError(f"未找到类型真源文件：{dts_src}")
 
-    if out.exists():
-        shutil.rmtree(out)
     out.mkdir(parents=True, exist_ok=True)
+    if any(out.iterdir()):
+        raise ValueError(f"输出目录必须为空：{out}")
 
     shutil.copyfile(dts_src, out / "index.d.ts")
 
@@ -118,6 +102,7 @@ def pack_panel_sdk(
         f"AUTO-MAS `panelApi: 2` 插件前端纯 TypeScript 类型定义包，对应宿主 SDK `{SDK_TAG_PREFIX}{pep440}`。\n\n"
         "本包由主仓 `docs/plugin/panel-sdk.d.ts` 自动生成，不包含运行时代码；"
         "运行时模块由宿主通过 `globalThis.__AUTO_MAS_HOST__` 注入。\n\n"
+        f"请在插件前端执行 `npm install -D -E {package_name}@{semver}`，并在 tsconfig.json 中配置：\n\n"
         "```json\n"
         "{\n"
         '  "compilerOptions": {\n'
@@ -127,7 +112,12 @@ def pack_panel_sdk(
         "```\n"
     )
     (out / "README.md").write_text(readme, encoding="utf-8")
-    return {"package_name": package_name, "pep440": pep440, "semver": semver}
+    return {
+        "package_name": package_name,
+        "pep440": pep440,
+        "semver": semver,
+        "dist_tag": dist_tag,
+    }
 
 
 def main() -> int:
@@ -144,7 +134,7 @@ def main() -> int:
         "--github-output",
         type=Path,
         default=None,
-        help="可选：将 version / package_name 写入 GITHUB_OUTPUT",
+        help="可选：将发布版本、渠道和包名写入 GITHUB_OUTPUT",
     )
     args = parser.parse_args()
 
@@ -157,9 +147,11 @@ def main() -> int:
     if args.github_output is not None:
         with args.github_output.open("a", encoding="utf-8") as handle:
             handle.write(f"version={result['semver']}\n")
+            handle.write(f"dist_tag={result['dist_tag']}\n")
             handle.write(f"package_name={result['package_name']}\n")
     print(
-        f"packed {result['package_name']}@{result['semver']} (from {args.tag}) -> {args.out}"
+        f"packed {result['package_name']}@{result['semver']} "
+        f"(from {args.tag}, --tag {result['dist_tag']}) -> {args.out}"
     )
     return 0
 
