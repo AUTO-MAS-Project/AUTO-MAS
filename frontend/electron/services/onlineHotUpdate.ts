@@ -1,4 +1,5 @@
 import { join } from 'node:path'
+import { acquireOperationWriter } from './runtime/operationWriter'
 import { getLogger } from './logger'
 import { activeManifest, OperationFailure, OperationHandoff } from './operationHandoffService'
 import type { RuntimeClient, RuntimeLaunchConfig } from './runtime'
@@ -181,7 +182,7 @@ export async function prepareOnlineHotUpdate(
     : controller.signal
   let unlock: () => Promise<void>
   try {
-    unlock = await client.acquireOperationLock(() => controller.abort())
+    unlock = await acquireOperationWriter(client, appRoot, version, () => controller.abort())
   } catch (error) {
     return { status: 'busy', message: error instanceof Error ? error.message : String(error) }
   }

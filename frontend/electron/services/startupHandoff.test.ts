@@ -1,4 +1,13 @@
-import { mkdtempSync, mkdirSync, existsSync, writeFileSync, readFileSync, rmSync } from 'node:fs'
+import {
+  mkdtempSync,
+  mkdirSync,
+  existsSync,
+  writeFileSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+} from 'node:fs'
+import AdmZip from 'adm-zip'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test'
@@ -31,6 +40,8 @@ const boundary = vi.hoisted(() => ({
   query: vi.fn(),
   input: vi.fn(),
   confirm: vi.fn(),
+  messageBox: vi.fn(),
+  saveDialog: vi.fn(),
 }))
 vi.mock('./backendService', () => ({
   BackendService: class {
@@ -45,7 +56,7 @@ vi.mock('./backendService', () => ({
 }))
 vi.mock('electron', () => ({
   app: { releaseSingleInstanceLock: vi.fn(), relaunch: boundary.relaunch },
-  dialog: {},
+  dialog: { showMessageBox: boundary.messageBox, showSaveDialog: boundary.saveDialog },
   net: { fetch: (...args: Parameters<typeof fetch>) => globalThis.fetch(...args) },
 }))
 vi.mock('./runtime', async importOriginal => ({
@@ -180,7 +191,8 @@ const operation = vi.fn(async (action: string, id: string) => {
       })
   }
   if (action === 'discard-candidate') {
-    expect(op.status).toBe('needs_repair')
+    expect(['in_progress', 'needs_repair']).toContain(op.status)
+    rmSync(join(root, 'runtime/candidates', id), { recursive: true, force: true })
     details.cleanupPending = false
   }
   if (action === 'settle') {
@@ -257,7 +269,7 @@ beforeEach(async () => {
     runtimePath: 'runtime.exe',
     operation,
     stop: async () => {},
-    acquireOperationLock: async () => async () => {},
+    acquireOperationLock: async () => Object.assign(async () => {}, { installGuard: true }),
     baselineDigest: async ({ onState }) => {
       actions.push('baseline-digest')
       onState({ stage: 'workspace.check', details: { workspace: { healthy: true, ...current } } })
@@ -527,6 +539,115 @@ it('优先阻断降级，即使记录无法解析也显示两个版本且不改�
   await expect(service.run(origin, version, vi.fn())).rejects.toThrow(/v5\.9\.0.*v5\.10\.0-beta\.2/)
   expect(readFileSync(file, 'utf8')).toBe('{')
   expect(actions).toEqual([])
+})
+
+function healthyInstall() {
+  current = { version, commit }
+  writeFileSync(path('runtime/environment/venv/auto-mas-managed-plugins.marker'), '')
+  writeJson(config, {
+    initializedVersion: version,
+    initializedEnvironment: {
+      appVersion: version,
+      sourceCommit: commit,
+      environmentDigest,
+      sdkVersion: sdk,
+      catalogDigest: catalogHash,
+      installedPluginsDigest: digest([['auto-mas-test', '1.0']]),
+      excludedVersions: {},
+    },
+  })
+  boundary.query.mockImplementation(async (_, state, options) => {
+    if (options.catalogTarget) catalog(state)
+    state.yanksChecked = true
+    state.yanksStatus = 'ok'
+    state.packages = [{ packageName: 'auto-mas-test', version: '1.0' }]
+  })
+}
+
+it('安装标记存在时写前退出，原交接和候选不变', async () => {
+  const op = newOperation(version, origin, release, false, {})
+  writeJson(file, op)
+  writeFileSync(path('.auto-mas-installing'), '')
+  await expect(service.run(version, origin, vi.fn())).rejects.toThrow(/安装/)
+  expect(readJson(file)).toEqual(op)
+  expect(actions).toEqual([])
+  expect(existsSync(join(dirname(file), op.operationId))).toBe(false)
+})
+
+it('旧 Runtime 可接管旧安装，存在独立更新器时必须先补齐双锁能力', async () => {
+  healthyInstall()
+  const create = boundary.create.getMockImplementation()!
+  const release = vi.fn(async () => {})
+  boundary.create.mockImplementation(options => ({
+    ...create(options),
+    acquireOperationLock: async () => Object.assign(release, { installGuard: false }),
+  }))
+  const updater = path('updater/auto-mas-updater.exe')
+  writeFileSync(updater, 'updater')
+  await expect(service.run(version, version, vi.fn())).rejects.toThrow(/互斥/)
+  expect(existsSync(file)).toBe(false)
+  expect(release).toHaveBeenCalledOnce()
+  rmSync(updater)
+  expect(await service.run(version, version, vi.fn())).toMatchObject({ success: true })
+})
+
+it('同版健康环境上的未提交初始化中断，原件留证，丢弃未用候选后启动', async () => {
+  healthyInstall()
+  const op = newOperation(version, undefined, release, true, {})
+  const raw = JSON.stringify(op) + '\n'
+  writeFileSync(path('runtime-state/operations/active.json'), raw)
+  const candidate = path('runtime/candidates/' + op.operationId + '/venv/file')
+  writeFileSync(candidate, 'unused')
+  expect(await service.run(version, version, vi.fn())).toMatchObject({ success: true })
+  expect(
+    readFileSync(join(dirname(file), 'history', op.operationId + '.aborted.json'), 'utf8')
+  ).toBe(raw)
+  expect(existsSync(candidate)).toBe(false)
+  expect(actions).toContain('boot')
+  expect(actions).not.toContain('swap')
+  expect(boundary.messageBox).not.toHaveBeenCalled()
+})
+
+it('阶段误填在换入前但旧副本仍存在，不能自动抛弃', async () => {
+  healthyInstall()
+  const op = newOperation(version, undefined, release, true, {})
+  writeJson(file, op)
+  writeFileSync(path('runtime/previous/' + op.operationId + '/venv/file'), 'keep')
+  await expect(service.run(version, version, vi.fn())).rejects.toThrow(/已保留/)
+  expect(readJson(file)).toEqual(op)
+  expect(actions).not.toContain('discard-candidate')
+  expect(boundary.messageBox).not.toHaveBeenCalled()
+})
+
+it('坏记录先核验健康环境，导出诊断不带原文，明确确认后才隔离启动', async () => {
+  healthyInstall()
+  const raw = '{"url":"https://example.invalid/?cdk=synthetic-secret"'
+  writeFileSync(path('runtime-state/operations/active.json'), raw)
+  const id = newOperation(version, undefined, release, true, {}).operationId
+  const event = {
+    at: new Date().toISOString(),
+    stage: 'preparing',
+    status: 'in_progress',
+    initiator: 'first_run',
+    writerPid: 123,
+  }
+  writeFileSync(path('runtime-state/operations/' + id + '/trace.ndjson'), JSON.stringify(event))
+  const output = join(root, 'report.zip')
+  boundary.messageBox.mockResolvedValueOnce({ response: 2 }).mockImplementationOnce(async () => {
+    expect(readFileSync(file, 'utf8')).toBe(raw)
+    return { response: 1 }
+  })
+  boundary.saveDialog.mockResolvedValueOnce({ filePath: output })
+  expect(await service.run(version, version, vi.fn())).toMatchObject({ success: true })
+  const report = new AdmZip(output).readAsText('handoff.json')
+  expect(report).not.toContain('synthetic-secret')
+  expect(JSON.parse(report)).toMatchObject({
+    provenance: { initiator: 'first_run' },
+    trace: [{ stage: 'preparing', pid: 123 }],
+  })
+  const quarantine = join(dirname(file), 'quarantine')
+  expect(readFileSync(join(quarantine, readdirSync(quarantine)[0]), 'utf8')).toBe(raw)
+  expect(actions).toContain('boot')
 })
 
 async function pendingUpgrade() {

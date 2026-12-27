@@ -7,13 +7,13 @@ import { saveWindowState } from '../utils/configFile'
 import { activeManifest, OperationFailure, OperationHandoff } from './operationHandoffService'
 import type { PluginBatchSelection, PluginBatchSnapshot } from './runtime/pluginConflictReport'
 import { PluginBatchService } from './pluginBatchService'
-import {
-  archive,
-  newOperation,
-  readJson,
-  writeJson,
-  type StartupOperation,
-} from './startupOperation'
+import { newOperation, readJson, writeJson, type StartupOperation } from './startupOperation'
+
+// 此处模拟另一进程已完成的启动修复，不持有它已经释放的操作租约。
+function archive(root: string, op: StartupOperation) {
+  writeJson(join(root, 'runtime-state/operations/history', op.operationId + '.json'), op)
+  rmSync(activeManifest(root))
+}
 
 const io = vi.hoisted(() => ({
   commands: new Map<string, (...args: unknown[]) => unknown>(),

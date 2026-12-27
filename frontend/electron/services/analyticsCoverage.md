@@ -45,8 +45,8 @@
 | T037 | `plan_manage_finished`：各类计划创建、重命名、删除与排序 | 已接入（含 `UniversalPlanConfig`）；BAAH 使用原生轮换，不再提供 MAS 计划入口 |
 | T038 | `plan_edit_finished`：简单/复杂视图与轮换计划编辑 | 已接入（整批汇总记录） |
 | T039 | `update_check_finished`：手动/首次自动检查更新 | 已接入 |
-| T040 | `update_download_started`：用户选择更新后的下载进入率 | 已接入 |
-| T041 | `update_download_finished`：本体下载成功、失败与取消 | 已接入（换源不中断整次观察） |
+| T040 | `update_download_started`：主进程开始请求整包 | 只观察桌面端直接下载的安装包。独立更新器接管后下载发生在退出之后，交接不计下载 |
+| T041 | `update_download_finished`：本体下载成功、失败与取消 | 只观察桌面端直接下载的安装包，换源不中断整次观察。更新器自身的对齐不计本体更新 |
 | T042 | `update_source_changed`：换源结果 | 已接入 |
 | T043 | `update_install_requested`：立即或稍后安装选择 | 已接入（仅记录请求受理） |
 | T044 | `emulator_discovery_finished`：模拟器搜索与导入 | 已接入 |

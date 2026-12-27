@@ -23,6 +23,8 @@ import {
 import type { FullUpgrade } from './fullUpgrade'
 import { OperationFailure } from './operationHandoffService'
 import type { BackendService } from './backendService'
+import type { RuntimeLaunchConfig } from './runtime'
+import { refreshIdleUpdater } from './updaterBinary'
 import { UpdateMaterial } from './updateStaging'
 import { PluginConflictError, upgradeConflictReport } from './runtime/pluginConflictReport'
 import type { OnlinePluginPreview } from './runtime/pluginConflictReport'
@@ -90,19 +92,34 @@ async function queryRelease(
     channel: settings.Channel ?? 'stable',
   }))
     url.searchParams.set(key, value)
-  if (purpose === 'download' && settings.Source === 'MirrorChyan' && settings.MirrorChyanCDK) {
-    url.searchParams.set('cdk', settings.MirrorChyanCDK)
+  if (
+    purpose === 'download' &&
+    settings.Source === 'MirrorChyan' &&
+    settings.MirrorChyanCDK?.trim()
+  ) {
+    url.searchParams.set('cdk', settings.MirrorChyanCDK.trim())
   }
   const network = session.fromPartition(`app-update:${randomUUID()}`)
   if (settings.ProxyAddress) await network.setProxy({ proxyRules: settings.ProxyAddress })
-  const response = await network.fetch(url.toString(), { signal: AbortSignal.timeout(15_000) })
-  const payload = (await response.json()) as {
-    code?: unknown
-    data?: Record<string, unknown>
-    msg?: unknown
-  }
-  if (!response.ok || payload.code !== 0 || !payload.data)
-    throw new Error(`查询应用发行版本失败 (${response.status}, ${String(payload.code)})`)
+  // 网络异常和非 JSON 响应可能回显带凭据的原始请求，不能直接上抛。
+  const response = await network
+    .fetch(url.toString(), {
+      signal: AbortSignal.timeout(15_000),
+      redirect: 'error',
+    })
+    .catch(() => {
+      throw new Error('无法连接应用发行服务，请检查网络后重试')
+    })
+  const payload = (await response.json().catch(() => undefined)) as
+    | {
+        code?: unknown
+        data?: Record<string, unknown>
+      }
+    | undefined
+  if (!response.ok || payload?.code !== 0 || !payload.data)
+    throw new Error(
+      `查询应用发行版本失败 (${response.status}, ${Number.isSafeInteger(payload?.code) ? payload?.code : '未知'})`
+    )
   return payload.data
 }
 
@@ -325,6 +342,8 @@ export class AppUpdateService {
   private installing = false
   private installation: Promise<void> | null = null
   private closing = false
+  private component?: { abort: AbortController; done: Promise<void> }
+  private checkedUpdaterAt = 0
   private originVersion?: string
   private fullUpgrade?: FullUpgrade
   private pending?: { operationId: string; finish: (policy: UpgradePolicy) => void }
@@ -340,6 +359,32 @@ export class AppUpdateService {
     }
   ) {
     // 绑定应用根目录、后端地址提供方和更新事件发布回调。
+  }
+  refreshUpdater(launch: () => RuntimeLaunchConfig, input: AppUpdateSettings) {
+    if (
+      this.closing ||
+      this.running ||
+      this.installing ||
+      this.component ||
+      Date.now() - this.checkedUpdaterAt < 3_600_000
+    )
+      return
+    this.checkedUpdaterAt = Date.now()
+    const abort = new AbortController()
+    const done = Promise.resolve()
+      .then(() => refreshIdleUpdater(launch(), input, this.backendUrl(), abort.signal))
+      .catch(() => {
+        // 独立维护失败不干扰应用查更，实际 OTA 交接仍强制核验最低版本和签名。
+      })
+      .finally(() => {
+        this.component = undefined
+      })
+    this.component = { abort, done }
+  }
+
+  private async stopUpdaterRefresh() {
+    this.component?.abort.abort()
+    await this.component?.done
   }
   private precheck(version: string, signal?: AbortSignal) {
     const controller = this.upgradePreview
@@ -428,6 +473,7 @@ export class AppUpdateService {
     this.emit('progress')
     const signal = this.abort.signal
     this.running = (async () => {
+      await this.stopUpdaterRefresh()
       await this.upgradePreview?.cancel()
       // 旧会话的完整材料不再复用时先释放，再进入本次下载。
       await this.material?.dispose()
@@ -497,6 +543,7 @@ export class AppUpdateService {
       this.emit('progress')
     }
     this.running = (async () => {
+      await this.stopUpdaterRefresh()
       await this.material?.dispose()
       this.material = null
       await upgrade.run(
@@ -531,11 +578,12 @@ export class AppUpdateService {
             }
             this.emit('progress')
           },
-          launch: async (installer, id) => {
+          launch: async (installer, id, target) => {
+            if (target) return this.launchInstaller(installer, { operationId: id, target })
             const material = this.material!
             await material.setPhase('handoff')
             try {
-              await this.launchInstaller(installer, material, id)
+              await this.launchInstaller(installer, { material, operationId: id })
             } catch (error) {
               await material.setPhase('ready')
               throw error
@@ -819,8 +867,11 @@ export class AppUpdateService {
       let installerLaunched = false
       try {
         if (this.closing) throw new Error('应用正在退出，已停止安装准备')
-        await this.launchInstaller(installer, material, undefined, () => {
-          installerLaunched = true
+        await this.launchInstaller(installer, {
+          material,
+          onLaunched: () => {
+            installerLaunched = true
+          },
         })
       } catch (error) {
         if (!installerLaunched) {
@@ -863,22 +914,31 @@ export class AppUpdateService {
 
   private async launchInstaller(
     installer: string,
-    material: UpdateMaterial,
-    operationId?: string,
-    onLaunched?: () => void
+    options:
+      | { target: string; operationId: string }
+      | { material: UpdateMaterial; operationId?: string; onLaunched?: () => void }
   ) {
+    const { operationId } = options
     const child = spawn(
       installer,
-      [
-        '/SP-',
-        '/SILENT',
-        '/NOCANCEL',
-        ...(operationId
-          ? ['/WAITFOREXIT', `/OPERATION_ID=${operationId}`]
-          : ['/FORCECLOSEAPPLICATIONS']),
-        '/LANG=Chinese',
-        `/DIR=${this.root}`,
-      ],
+      'target' in options
+        ? [
+            '/UPDATE',
+            `/DIR=${this.root}`,
+            `/TARGET=${options.target}`,
+            `/OPERATION_ID=${operationId}`,
+            '/SILENT',
+          ]
+        : [
+            '/SP-',
+            '/SILENT',
+            '/NOCANCEL',
+            ...(operationId
+              ? ['/WAITFOREXIT', `/OPERATION_ID=${operationId}`]
+              : ['/FORCECLOSEAPPLICATIONS']),
+            '/LANG=Chinese',
+            `/DIR=${this.root}`,
+          ],
       { detached: true, windowsHide: true, stdio: 'ignore' }
     )
     const exited = new Promise<void>(resolve => child.once('exit', () => resolve()))
@@ -887,8 +947,10 @@ export class AppUpdateService {
       child.once('spawn', resolve)
       child.once('error', reject)
     })
-    onLaunched?.()
     child.unref()
+    if ('target' in options) return
+    const { material, onLaunched } = options
+    onLaunched?.()
     await material.recordInstaller(child.pid!)
     // 交接记录写完后才允许清理，避免安装器很快退出时与身份落盘竞争。
     void exited.then(() => material.installerExited())
@@ -898,6 +960,7 @@ export class AppUpdateService {
     // 先阻止新操作并等待下载和安装准备退出，再释放尚未交给安装器的材料。
     this.closing = true
     try {
+      await this.stopUpdaterRefresh()
       await this.cancel()
     } finally {
       await this.installation?.catch(() => {})

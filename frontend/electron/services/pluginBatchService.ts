@@ -44,6 +44,7 @@ import {
 } from './startupOperation'
 import { readStartupConflictReport } from './startupRecovery'
 import { processStart } from './updateStaging'
+import { acquireOperationWriter } from './runtime/operationWriter'
 
 const logger = getLogger('在线插件变更')
 
@@ -425,7 +426,7 @@ export class PluginBatchService {
     )
       throw new Error('当前 Runtime 不支持插件批次交接，未改动原环境')
     signal.throwIfAborted()
-    const unlock = await client.acquireOperationLock(() => {
+    const unlock = await acquireOperationWriter(client, appRoot, version, () => {
       lost = true
       startup.cancel()
       branchAbort.abort(new Error('本批操作锁已释放'))
