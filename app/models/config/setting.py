@@ -115,9 +115,6 @@ class GlobalConfig(DomainEntry):
         retry_delay: float = Field(default=1, ge=0, description="下载重试退避初始秒数")
 
     class UvFields(ConfigGroup):
-        preferred_mirror: Annotated[str, ui(visibility=UiVisibility.HIDE)] = Field(
-            default="", description="插件安装最近成功的 PyPI 镜像"
-        )
         resolution_cache: Annotated[bool, ui(visibility=UiVisibility.HIDE)] = Field(
             default=True,
             description="缓存插件依赖解析结果，关闭后每次安装都会重新解析",

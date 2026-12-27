@@ -5,6 +5,7 @@ import asyncio
 from app.config import LockTicket
 from app.core import Config
 from app.models.config import ScriptConfigType
+from app.models.script_access import entry_name
 from app.models.task import ScriptItem, TaskExecuteBase, TaskItem
 
 
@@ -31,7 +32,7 @@ class NotificationTaskBase(TaskExecuteBase):
             await self.script_info.set_state(status="等待")
             holders = TaskManager.describe_lock_holders(config, cascade=True)
             message = (
-                f"等待托管配置「{config.Info.Name}」的 X 锁，当前占用：{holders}。"
+                f"等待托管配置「{entry_name(config)}」的 X 锁，当前占用：{holders}。"
             )
             if message != last_wait_message:
                 self.script_info.current.log = (

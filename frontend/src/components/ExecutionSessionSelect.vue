@@ -25,7 +25,13 @@ function refreshOnOpen(open: boolean) {
   // 配置页保存路径或控制器后不触发全局查询失效，展开下拉框时重新核对当前托管能力。
   if (open && !query.isFetching.value) void query.refetch()
 }
-const label = computed(() => t('bootstrap.desktopSession.executionSession'))
+const label = computed(() =>
+  t(
+    props.scope === 'queue_item'
+      ? 'bootstrap.desktopSession.actualExecutionSession'
+      : 'bootstrap.desktopSession.defaultExecutionSession'
+  )
+)
 const options = computed(() =>
   (query.data.value?.data ?? []).map(option => {
     const label =

@@ -1,16 +1,139 @@
+import hashlib
 import json
+import os
+import random
+import shutil
 import sqlite3
 import sys
 import zipfile
-from contextlib import closing
+from contextlib import closing, contextmanager
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
-from app.core.operation_backup import publish_backup
-from app.core.operation_restore import ROOTS, managed_startup, validate_entries
+from app.core.operation_backup import inventory, publish_backup, source_digest
+from app.core.operation_restore import (
+    ROOTS,
+    check_location,
+    managed_startup,
+    validate_entries,
+)
 
 ID = "01K9T1B000A1B2C3D4E5F6G7H8"
+
+
+def test_inventory_tracks_contents_and_paths_with_missing_roots(tmp_path):
+    data = tmp_path / "data"
+    data.mkdir()
+    file = data / "file"
+    file.write_bytes(b"abc")
+    original = inventory(tmp_path)
+    assert original == {
+        "config": None,
+        "history": None,
+        "data": None,
+        "data/file": "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+    }
+    stamp = file.stat()
+    file.write_bytes(b"xyz")
+    os.utime(file, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
+    assert source_digest(inventory(tmp_path)) != source_digest(original)
+    file.write_bytes(b"abc")
+    file.rename(data / "renamed")
+    assert source_digest(inventory(tmp_path)) != source_digest(original)
+
+
+@pytest.mark.parametrize("relative", ["data", "data/assets/images"])
+def test_inventory_rejects_redirected_parent_even_when_leaf_is_missing(
+    tmp_path, relative
+):
+    target = tmp_path / "elsewhere"
+    target.mkdir()
+    link = tmp_path / relative
+    link.parent.mkdir(parents=True, exist_ok=True)
+    if sys.platform == "win32":
+        import _winapi
+
+        _winapi.CreateJunction(str(target), str(link))
+    else:
+        link.symlink_to(target, target_is_directory=True)
+    with pytest.raises(ValueError, match="Redirected"):
+        check_location(link / "missing")
+    with pytest.raises(ValueError, match="Redirected"):
+        inventory(tmp_path)
+
+
+def test_inventory_combines_wide_and_nested_directories(tmp_path):
+    expected: dict[str, str | None] = dict.fromkeys(ROOTS)
+    # 子目录和文件各跨过一次扫描窗口，后续批次不能被截断。
+    for index in range(525):
+        directory = f"data/资源-{index}"
+        (tmp_path / directory).mkdir(parents=True)
+        expected[directory] = None
+        name = f"{directory}/frame.png"
+        content = str(index).encode()
+        (tmp_path / name).write_bytes(content)
+        expected[name] = hashlib.sha256(content).hexdigest()
+    assert inventory(tmp_path) == expected
+
+
+def test_inventory_hashes_only_bytes_read_across_files_and_blocks(tmp_path):
+    data = tmp_path / "data"
+    data.mkdir()
+    files = {
+        "large": b"abc" * 200_000,
+        "small": b"x",
+        "empty": b"",
+        "exact": b"z" * 262_144,
+    }
+    for name, content in files.items():
+        (data / name).write_bytes(content)
+    actual = inventory(tmp_path)
+    for name, content in files.items():
+        assert actual[f"data/{name}"] == hashlib.sha256(content).hexdigest()
+
+
+def test_inventory_rejects_directory_replaced_during_read(tmp_path, monkeypatch):
+    from app.core import operation_backup
+
+    directory = tmp_path / "data" / "assets"
+    directory.mkdir(parents=True)
+    if not directory.stat().st_ino:
+        pytest.skip("File system does not expose directory identity")
+    (directory / "frame.png").write_bytes(b"old")
+    original = operation_backup.hexdigest
+
+    def read(path, buffer):
+        digest = original(path, buffer)
+        directory.rename(tmp_path / "previous")
+        directory.mkdir()
+        (directory / "frame.png").write_bytes(b"new")
+        return digest
+
+    monkeypatch.setattr(operation_backup, "hexdigest", read)
+    with pytest.raises(ValueError, match="changed"):
+        inventory(tmp_path)
+
+
+def test_backup_does_not_publish_partial_inventory(tmp_path, monkeypatch):
+    from app.core import operation_backup
+
+    data = tmp_path / "data"
+    data.mkdir()
+    for index in range(100):
+        (data / str(index)).touch()
+    original = operation_backup.hexdigest
+
+    def read(path, buffer):
+        if path == data / "80":
+            raise PermissionError(path)
+        return original(path, buffer)
+
+    monkeypatch.setattr(operation_backup, "hexdigest", read)
+    with pytest.raises(PermissionError):
+        publish_backup(tmp_path, ID)
+    assert not list((tmp_path / "backup").iterdir())
 
 
 @pytest.fixture
@@ -80,6 +203,133 @@ async def test_managed_environment_keeps_previous_and_pending(operation, monkeyp
     )
 
 
+def test_online_backup_reserves_restore_space(operation, monkeypatch):
+    root, _ = operation
+    source = root / "data/mfw/abc/development-notes/runs/1/frame.png"
+    source.parent.mkdir(parents=True)
+    source.write_bytes(b"x" * 1024**2)
+    usage = shutil.disk_usage(root)
+    with monkeypatch.context() as patch:
+        patch.setattr(
+            shutil, "disk_usage", lambda _: usage._replace(free=513 * 1024**2)
+        )
+        with pytest.raises(OSError, match="空间不足"):
+            publish_backup(root, ID)
+    assert not list((root / "backup").glob("*"))
+    archive = publish_backup(root, ID)["backup"]
+    with zipfile.ZipFile(root / archive["archivePath"]) as z:
+        assert z.read(source.relative_to(root).as_posix()) == source.read_bytes()
+
+
+def test_online_backup_skips_recompressing_assets(operation):
+    root, manifest = operation
+    assets = [
+        "data/assets.zip",
+        "data/client.APK",
+        "history/frame.PnG",
+        "history/replay.mp4",
+    ]
+    others = ["config/settings.yaml", "history/task.log", "data/unknown.bin"]
+    for name in assets + others:
+        (root / name).write_bytes(name.encode() * 100)
+    result = publish(root, manifest)
+    with zipfile.ZipFile(root / result["backup"]["archivePath"]) as archive:
+        assert archive.comment == result["sourceDigest"].encode("ascii")
+        for name in assets + others:
+            assert archive.read(name) == (root / name).read_bytes()
+            expected = zipfile.ZIP_STORED if name in assets else zipfile.ZIP_DEFLATED
+            assert archive.getinfo(name).compress_type == expected
+
+
+@pytest.mark.parametrize("available, workers", [(2, 1), (4, 2), (6, 3), (24, 4)])
+def test_online_backup_round_trips_large_entries(
+    operation, monkeypatch, available, workers
+):
+    from app.core import operation_backup
+
+    # 模拟同一台机器上进程受限的情况，不能直接按整机逻辑处理器数开线程。
+    monkeypatch.setattr(os, "cpu_count", lambda: 24)
+    monkeypatch.setattr(
+        operation_backup.psutil.Process,
+        "cpu_affinity",
+        lambda self: list(range(available)),
+        raising=False,
+    )
+    assert operation_backup._worker_budget() == workers
+    root, manifest = operation
+    # 不可压缩数据、跨块重复数据、恰好整块和非整块结尾。
+    block = random.Random(42).randbytes(256 * 1024)
+    files = {
+        "data/exact.bin": block * 4,
+        "history/large.log": (block + block[-16384:]) * 8 + b"last",
+        "data/later.json": b"{}",
+    }
+    for name, content in files.items():
+        (root / name).write_bytes(content)
+    result = publish(root, manifest)
+    with zipfile.ZipFile(root / result["backup"]["archivePath"]) as archive:
+        assert archive.testzip() is None
+        for name, content in files.items():
+            assert archive.getinfo(name).compress_type == zipfile.ZIP_DEFLATED
+            assert archive.read(name) == content
+
+
+def test_large_backup_works_with_public_zip_writer_only(operation, monkeypatch):
+    from app.core import operation_backup
+
+    root, manifest = operation
+    payload = b"large file" * 120_000
+    (root / "history/task.log").write_bytes(payload)
+    original = zipfile.ZipFile.open
+
+    @contextmanager
+    def public_open(self, name, mode="r", *args, **kwargs):
+        with original(self, name, mode, *args, **kwargs) as stream:
+            # 继续使用真实的 ZIP 写入器，只暴露公开的流写入方法。
+            yield SimpleNamespace(write=stream.write) if mode == "w" else stream
+
+    with monkeypatch.context() as patch:
+        patch.setattr(operation_backup, "_worker_budget", lambda: 2)
+        patch.setattr(zipfile.ZipFile, "open", public_open)
+        result = publish(root, manifest)
+    with zipfile.ZipFile(root / result["backup"]["archivePath"]) as archive:
+        assert archive.read("history/task.log") == payload
+
+
+@pytest.mark.parametrize("reported, workers", [(None, 1), (4, 2)])
+def test_backup_falls_back_when_affinity_unavailable(monkeypatch, reported, workers):
+    from app.core import operation_backup
+
+    def denied(self):
+        raise operation_backup.psutil.AccessDenied()
+
+    monkeypatch.setattr(os, "cpu_count", lambda: reported)
+    monkeypatch.setattr(
+        operation_backup.psutil.Process, "cpu_affinity", denied, raising=False
+    )
+    assert operation_backup._worker_budget() == workers
+
+
+def test_failed_compression_preserves_previous_backup(operation, monkeypatch):
+    from app.core import operation_backup
+
+    # 单核环境默认走串行压缩，这里固定覆盖工作线程异常的清理路径。
+    monkeypatch.setattr(operation_backup, "_worker_budget", lambda: 2)
+    root, manifest = operation
+    previous = root / publish(root, manifest)["backup"]["archivePath"]
+    saved = previous.read_bytes()
+    (root / "history/large.log").write_bytes(b"x" * (2 * 1024**2))
+
+    def fail(data, dictionary):
+        raise OSError("compression failed")
+
+    monkeypatch.setattr(operation_backup, "_deflate_chunk", fail)
+    with pytest.raises(OSError, match="compression failed"):
+        publish_backup(root, ID)
+    assert previous.read_bytes() == saved
+    assert list(previous.parent.iterdir()) == [previous]
+
+
 def test_online_backup_contains_committed_wal_and_attachments(operation):
     root, manifest = operation
     (root / "history/empty").mkdir()
@@ -96,6 +346,7 @@ def test_online_backup_contains_committed_wal_and_attachments(operation):
     with zipfile.ZipFile(root / result["backup"]["archivePath"]) as archive:
         assert archive.read("history/attachment") == b"previous"
         assert "history/empty/" in archive.namelist()
+        assert archive.getinfo("data/history.db").compress_type == zipfile.ZIP_DEFLATED
         snapshot = root / "snapshot.db"
         snapshot.write_bytes(archive.read("data/history.db"))
         with closing(sqlite3.connect(snapshot)) as restored:
@@ -361,13 +612,17 @@ async def test_log_flow_worker_resolves_dependencies_from_active_layout(
 
     from app.core.config import Config
     from app.models.config import PluginRecord, PluginRegistryCollection
-    from app.task.log_flow.run import _resolve_plugin_package
     from app.utils.common.log_flow.contracts import (
         FunctionRef,
         LineRule,
         PipelineSpec,
     )
     from app.utils.common.log_flow.declaration import SimpleFlowDeclaration
+    from app.utils.common.log_flow.runtime_env import (
+        host_catalog,
+        referenced_packages,
+        resolve_import_plan,
+    )
     from app.utils.common.log_flow.session import LogFlowSession
 
     app_root = tmp_path / "app"
@@ -445,18 +700,23 @@ async def test_log_flow_worker_resolves_dependencies_from_active_layout(
         ),
         functions=(fn,),
     )
-    resolved = _resolve_plugin_package(declaration, None, None, prepare_report=True)
+    config = PipelineSpec(
+        accept_push=True, rules=declaration.rules, functions=declaration.functions
+    )
+    resolved = resolve_import_plan(referenced_packages(config), host_catalog())
     assert resolved is not None
     expected_root = (managed_site if marked else legacy_site).resolve()
     assert resolved.dependency_root == str(expected_root)
+    previous = legacy_site.with_suffix(".previous")
+    legacy_site.rename(previous)
+    try:
+        assert host_catalog().dependency_root == str(expected_root)
+        assert previous.exists() and not legacy_site.exists()
+    finally:
+        previous.rename(legacy_site)
 
     session = await LogFlowSession.open(
-        PipelineSpec(
-            accept_push=True,
-            rules=declaration.rules,
-            functions=declaration.functions,
-            plugin_package=resolved,
-        )
+        config.model_copy(update={"import_plan": resolved})
     )
     try:
         assert session.push_reporter().text("node") is SubmitResult.ACCEPTED

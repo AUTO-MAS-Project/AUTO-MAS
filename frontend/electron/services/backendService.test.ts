@@ -12,7 +12,7 @@ import type { OwnedAutomaticApplicationExit } from './applicationExit'
 import { getFluxdownInstallEnvironment } from './fluxdownInstallService'
 import { InitializationService } from './initializationService'
 import { activeManifest } from './operationHandoffService'
-import { RUNTIME_EXE_ENV, RUNTIME_MODE_ENV } from './runtime'
+import { RUNTIME_EXECUTABLE_NAME, RUNTIME_EXE_ENV, RUNTIME_MODE_ENV } from './runtime'
 import { prepareSystemResumeRecovery } from './scheduledWakeup'
 
 // 更新准备本身由下载/预检集成测试守护；这里继续覆盖 Runtime 提交后的关闭协议。
@@ -201,7 +201,7 @@ function mockSpawn(): void {
 let appRoot: string
 /** 模拟 Electron 的仓外 userData，隔离开发模式的 Runtime 根目录。 */
 let runtimeRoot: string
-// Runtime 可执行文件的存在性都用 fs 判断，借用一定存在的 node 自身路径。
+// 用 node 自身路径模拟环境变量指定的开发版 Runtime。
 const EXISTING_EXE = process.execPath
 
 function createService(): BackendService {
@@ -233,6 +233,18 @@ const runningStateLine = line({
   status: 'running',
   message: '后端运行中',
   details: { baseUrl: 'http://127.0.0.1:36163', pid: 9001 },
+})
+
+const forcedWarningLine = line({
+  ...base,
+  type: 'warning',
+  sequence: 8,
+  stage: 'backend.shutdown',
+  code: 'BACKEND_FORCE_TERMINATED',
+  message: 'forced',
+  retryable: false,
+  remediation: [],
+  details: {},
 })
 
 const stoppedResultLine = line({
@@ -331,6 +343,7 @@ beforeEach(() => {
   installGuard.check.mockResolvedValue(null)
   killAllMock.mockClear()
   vi.stubEnv('AUTO_MAS_HTTP_PORT', undefined)
+  vi.stubEnv('AUTO_MAS_BACKEND_REPO', undefined)
   fetchMock.mockReset()
   logWarning.mockClear()
   lifecycleAppend.mockReset().mockResolvedValue(undefined)
@@ -367,8 +380,21 @@ afterEach(() => {
 
 describe('Runtime 启动与退出', () => {
   beforeEach(() => {
+    const resourcesPath = join(appRoot, 'resources')
+    mkdirSync(resourcesPath)
+    writeFileSync(join(resourcesPath, RUNTIME_EXECUTABLE_NAME), 'bundled')
+    vi.stubGlobal('process', Object.create(process, { resourcesPath: { value: resourcesPath } }))
     process.env[RUNTIME_MODE_ENV] = 'development'
     process.env[RUNTIME_EXE_ENV] = EXISTING_EXE
+  })
+
+  it('安装版仅切换监督模式时，缺失随包 Runtime 不提示设置开发路径', async () => {
+    appState.isPackaged = true
+    rmSync(join(appRoot, 'resources', RUNTIME_EXECUTABLE_NAME))
+    const result = await createService().startBackend()
+    expect(result).toMatchObject({ success: false, code: 'RUNTIME_NOT_FOUND' })
+    expect(result.error).not.toContain(RUNTIME_EXE_ENV)
+    expect(spawnMock).not.toHaveBeenCalled()
   })
 
   it.each([
@@ -482,6 +508,7 @@ describe('Runtime 启动与退出', () => {
 
   it.each([
     'proof',
+    'current',
     'unknown',
     'wrong-pid',
     'wrong-version',
@@ -490,15 +517,15 @@ describe('Runtime 启动与退出', () => {
     'same-handle-B',
     'stale-A-terminal',
     'replacement-PID-missing',
-  ] as const)('仅安装版且有本代后端退出凭证才允许只关本地窗口（%s）', async scenario => {
-    vi.stubEnv('AUTO_MAS_BACKEND_REPO', undefined)
+  ] as const)('仅确认本代后端退出后才可直接退出或重启（%s）', async scenario => {
     appState.isPackaged = scenario !== 'developer-managed'
     process.env[RUNTIME_MODE_ENV] = 'managed'
     mockSpawn()
     const service = createService()
     const startup = service.startBackend()
     const child = await passManagedPreparation()
-    const version = scenario === 'wrong-version' ? 'v0.1.30' : 'v0.1.31'
+    const version =
+      scenario === 'wrong-version' ? 'v0.1.30' : scenario === 'current' ? 'v0.1.32' : 'v0.1.31'
     child.stdout.feed(helloLine.replace('"dev"', JSON.stringify(version)) + runningStateLine)
     expect(await startup).toEqual({ success: true })
     expect(spawnedArgs(2)).toEqual(expect.arrayContaining(['--mode', 'managed']))
@@ -564,11 +591,27 @@ describe('Runtime 启动与退出', () => {
       expect(service.localWindowExitProof()).toBeUndefined()
     }
     child.close(50)
+    if (scenario === 'current' || scenario === 'developer-managed') {
+      await vi.waitFor(() => expect(typeof service.localWindowExitProof()).toBe('symbol'))
+      fetchMock.mockClear()
+      expect(
+        (await service.stopBackendForApplicationExit('restart', undefined, 'default', true)).success
+      ).toBe(true)
+      expect(fetchMock).not.toHaveBeenCalled()
+      return
+    }
     if (scenario === 'proof' || scenario === 'replacement' || scenario === 'same-handle-B') {
       await vi.waitFor(() => expect(typeof service.localWindowExitProof()).toBe('symbol'))
     } else {
       await new Promise<void>(resolve => setImmediate(resolve))
       expect(service.localWindowExitProof()).toBeUndefined()
+      if (scenario === 'unknown') {
+        expect(typeof service.localWindowExitProof(true)).toBe('symbol')
+        expect(
+          (await service.stopBackendForApplicationExit('restart', undefined, 'default', true))
+            .success
+        ).toBe(false)
+      }
       return
     }
     const proof = service.localWindowExitProof()!
@@ -611,7 +654,6 @@ describe('Runtime 启动与退出', () => {
     'correlated-result',
     'wrong-terminal-status',
   ] as const)('同一 Runtime 重启前检失败只接受可验证的旧进程退出事实（%s）', async scenario => {
-    vi.stubEnv('AUTO_MAS_BACKEND_REPO', undefined)
     appState.isPackaged = true
     process.env[RUNTIME_MODE_ENV] = 'managed'
     mockSpawn()
@@ -736,7 +778,6 @@ describe('Runtime 启动与退出', () => {
   ] as const)(
     'Runtime %s 自发重启时按最低版本要求释放预览窗口（%s）',
     async (version, expected) => {
-      vi.stubEnv('AUTO_MAS_BACKEND_REPO', undefined)
       appState.isPackaged = true
       process.env[RUNTIME_MODE_ENV] = 'managed'
       mockSpawn()
@@ -773,7 +814,6 @@ describe('Runtime 启动与退出', () => {
     'contradictory-preflight',
     'unknown-supervisor',
   ] as const)('仅有可核实的未启动事实才保留前次退出凭证（%s）', async scenario => {
-    vi.stubEnv('AUTO_MAS_BACKEND_REPO', undefined)
     appState.isPackaged = true
     process.env[RUNTIME_MODE_ENV] = 'managed'
     const pinnedHello = helloLine.replace('"dev"', '"v0.1.31"')
@@ -903,6 +943,27 @@ describe('Runtime 启动与退出', () => {
     }
   })
 
+  it('备份未结束时等待原后端，取得退出凭证后才关停一次', async () => {
+    const service = createService()
+    mockSpawn()
+    const startup = service.startBackend()
+    const child = await passEnvironmentEnsure()
+    child.stdout.feed(helloLine + runningStateLine.replace(':36163', ':49821'))
+    await startup
+    const wait = Promise.withResolvers<boolean>()
+    service.waitForBackupOnQuit = vi.fn(() => wait.promise)
+    fetchMock.mockResolvedValueOnce(Response.json({ prepared: false, code: 'backup_in_progress' }))
+    const closing = service.stopBackendForApplicationExit('normal')
+    await vi.waitFor(() => expect(service.waitForBackupOnQuit).toHaveBeenCalled())
+    expect(service.stopBackendForApplicationExit('normal')).toBe(closing)
+    expect(child.stdin.chunks).toHaveLength(0)
+    wait.resolve(true)
+    await vi.waitFor(() => expect(child.stdin.chunks).toHaveLength(1))
+    child.stdout.feed(stoppedResultLine)
+    child.close(0)
+    await expect(closing).resolves.toEqual({ success: true })
+  })
+
   it('验证退出凭证后才发 Runtime shutdown；预检失败可重试，同原因只预检一次', async () => {
     const service = createService()
     mockSpawn()
@@ -1027,7 +1088,7 @@ describe('Runtime 启动与退出', () => {
           newer.stdout.feed(stoppedResultLine)
           newer.close(0)
         } else {
-          await vi.advanceTimersByTimeAsync(60000)
+          await vi.advanceTimersByTimeAsync(127_000)
         }
         await expect(second).resolves.toMatchObject({ success: newerStops })
       } finally {
@@ -1225,6 +1286,68 @@ describe('Runtime 启动与退出', () => {
     }
   )
 
+  it.each([true, false])(
+    '在线变更按声明的能力发送单次关闭时限，强杀后允许首次重启（扩展 %s）',
+    async supported => {
+      const service = createService()
+      mockSpawn()
+      const startup = service.startBackend()
+      const child = await passEnvironmentEnsure()
+      const hello = JSON.parse(helloLine)
+      if (supported) hello.capabilities.push('stdin.shutdown.timeout')
+      child.stdout.feed(line(hello) + runningStateLine)
+      expect(await startup).toEqual({ success: true })
+      fetchMock.mockResolvedValueOnce(Response.json({ code: 200, status: 'success' }))
+      vi.useFakeTimers()
+      try {
+        const stopped = expect(
+          service.stopForUpgrade(9001, 'lease-1', { shutdownTimeoutSeconds: 120 })
+        ).rejects.toMatchObject({ code: 'BACKEND_FORCE_TERMINATED' })
+        await vi.waitFor(() => expect(child.stdin.chunks).toHaveLength(1))
+        const request = JSON.parse(child.stdin.chunks[0])
+        expect(request.shutdownTimeoutSeconds).toBe(supported ? 120 : undefined)
+        // 两轮清树和后端事务清理都可能耗尽时限，终态抵达前不能杀监督器。
+        await vi.advanceTimersByTimeAsync(supported ? 214_000 : 124_000)
+        expect(child.killed).toBe(false)
+        child.stdout.feed(forcedWarningLine + stoppedResultLine)
+        child.close(0)
+        await stopped
+      } finally {
+        vi.useRealTimers()
+      }
+      expect(typeof service.localWindowExitProof()).toBe('symbol')
+      fetchMock.mockClear()
+      // 同一实例不能再给安装器提供正常停机凭证。
+      expect((await service.stopBackendForApplicationExit('normal')).success).toBe(false)
+      expect(
+        (await service.stopBackendForApplicationExit('restart', undefined, 'default', true)).success
+      ).toBe(true)
+      expect(fetchMock).not.toHaveBeenCalled()
+      expect(child.stdin.chunks).toHaveLength(1)
+    }
+  )
+
+  it.each(['normal', 'restart'] as const)(
+    '首次主动 %s 时发生强杀，直接完成用户请求',
+    async reason => {
+      const desktop = new InitializationService(appRoot)
+      const service = desktop.getBackendService()
+      mockSpawn()
+      const startup = service.startBackend()
+      const child = await passEnvironmentEnsure()
+      child.stdout.feed(helloLine + runningStateLine)
+      expect(await startup).toEqual({ success: true })
+      const quit = desktop.stopDesktopStartup(true, reason, undefined, true)
+      await vi.waitFor(() => expect(child.stdin.chunks).toHaveLength(1))
+      expect((await service.stopBackendForApplicationExit(reason)).success).toBe(false)
+      expect(JSON.parse(child.stdin.chunks[0])).not.toHaveProperty('shutdownTimeoutSeconds')
+      child.stdout.feed(forcedWarningLine + stoppedResultLine)
+      child.close(0)
+      await expect(quit).resolves.toBeUndefined()
+      expect(child.stdin.chunks).toHaveLength(1)
+    }
+  )
+
   it('rejects forced termination as a handoff shutdown even with a successful Runtime result', async () => {
     const service = createService()
     mockSpawn()
@@ -1237,19 +1360,7 @@ describe('Runtime 启动与退出', () => {
       failedStage: 'backend.shutdown',
     })
     await vi.waitFor(() => expect(backend.stdin.chunks).toHaveLength(1))
-    backend.stdout.feed(
-      line({
-        ...base,
-        type: 'warning',
-        sequence: 8,
-        stage: 'backend.shutdown',
-        code: 'BACKEND_FORCE_TERMINATED',
-        message: 'forced shutdown',
-        retryable: false,
-        remediation: [],
-        details: {},
-      }) + stoppedResultLine
-    )
+    backend.stdout.feed(forcedWarningLine + stoppedResultLine)
     backend.close(0)
     await stopped
   })
@@ -1551,7 +1662,9 @@ describe('Runtime 启动与退出', () => {
 
       // 端口与身份由 Runtime 注入，应用环境随两次 spawn 传入，保持开发态遥测隔离。
       for (let index = 0; index <= superviseIndex; index += 1) {
-        expect(spawnMock.mock.calls[index][0]).toBe(EXISTING_EXE)
+        expect(spawnMock.mock.calls[index][0]).toBe(
+          isPackaged ? join(appRoot, 'resources', RUNTIME_EXECUTABLE_NAME) : EXISTING_EXE
+        )
         expect(spawnedEnv(index).AUTO_MAS_HTTP_PORT).toBe(port)
         expect(spawnedEnv(index).AUTO_MAS_DEV).toBeUndefined()
         expect(spawnedEnv(index).AUTO_MAS_ENV).toBe(isPackaged ? 'production' : 'development')
@@ -1835,7 +1948,9 @@ describe('Runtime 启动与退出', () => {
         expect(child.killed).toBe(false)
         expect(stopped).toBe(false)
         if (phase === 'shutdown-timeout') {
-          await vi.advanceTimersByTimeAsync(28000)
+          await vi.advanceTimersByTimeAsync(117_000)
+          expect(child.killed).toBe(false)
+          await vi.advanceTimersByTimeAsync(1_000)
           expect(child.killed).toBe(true)
         } else {
           child.stdout.feed(stoppedResultLine)
@@ -2140,7 +2255,7 @@ describe('关闭时收口仍在运行的 Runtime 命令', () => {
           () => null,
           (error: unknown) => error
         )
-        await vi.advanceTimersByTimeAsync(70_000)
+        await vi.advanceTimersByTimeAsync(phase === 'activation' ? 130_000 : 70_000)
         expect(await stop).toBeInstanceOf(Error)
         expect(() => service.resetDesktopStartup()).toThrow()
         expect(child.exitCode).toBeNull()

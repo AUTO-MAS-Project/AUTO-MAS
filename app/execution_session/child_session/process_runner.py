@@ -8,6 +8,7 @@ import time
 from collections.abc import Awaitable, Callable, Mapping
 from contextlib import closing, suppress
 from contextvars import ContextVar
+from functools import partial
 from pathlib import Path
 from typing import NamedTuple
 from uuid import uuid4
@@ -33,6 +34,7 @@ from .launcher import (
     run_executor,
     write_chunk,
 )
+from .scheduler import ScheduledExecutor
 
 _action_lock = asyncio.Lock()
 _action_callback = ContextVar("desktop_action_callback", default=False)
@@ -513,6 +515,10 @@ async def launch_desktop_process(
     stream_stderr: bool = True,
     stop_root_only: bool = False,
 ) -> DesktopProcess:
+    from app.utils.common.process_env import strip_compat_layer_env
+
+    # env=None 表示在分身执行器侧继承分身用户自己的环境，控制端只过滤显式 env
+    sanitized_env = strip_compat_layer_env(env) if env is not None else None
     return await _launch(
         desktop,
         {
@@ -523,7 +529,7 @@ async def launch_desktop_process(
             "retain": retain,
             "owned": owned,
             "drain": drain,
-            "env": dict(env) if env is not None else None,
+            "env": dict(sanitized_env) if sanitized_env is not None else None,
             "stream": stream_limit is not None,
             "stream_stdout": stream_stdout,
             "stream_stderr": stream_stderr,
@@ -611,21 +617,24 @@ async def _launch(
     stop_root_only = request.get("stop_root_only", False)
     owned = False
     request_sent = False
-    pythoncom.CoInitialize()
+    scheduler = ScheduledExecutor(log)
     stage = "schedule"
     try:
         log("schedule_start")
-        folder, registration = run_executor(
-            desktop.session_id,
-            source=desktop.source,
-            root=desktop.root,
-            account=current_identity()[0],
-            pipe_name=name,
-            worker_module=worker_module,
-            log=log,
-        )
-        deadline = time.monotonic() + 30
         try:
+            await scheduler.start(
+                partial(
+                    run_executor,
+                    desktop.session_id,
+                    source=desktop.source,
+                    root=desktop.root,
+                    account=current_identity()[0],
+                    pipe_name=name,
+                    worker_module=worker_module,
+                    log=log,
+                )
+            )
+            deadline = time.monotonic() + 30
             stage = "pipe_connect"
             log("pipe_wait")
             while True:
@@ -705,9 +714,7 @@ async def _launch(
                 await _write(pipe, {"rootHandleReceived": True}, deadline=deadline)
         finally:
             with suppress(pythoncom.com_error):
-                folder.DeleteTask(registration, 0)
-                log("scheduled_task_removed")
-            del folder
+                await scheduler.close()
         process = DesktopProcess(
             int(result["pid"]),
             pipe,
@@ -733,7 +740,6 @@ async def _launch(
         log("launch_failed", stage=stage, **error_fields(exc))
         raise
     finally:
-        pythoncom.CoUninitialize()
         if not owned:
             try:
                 if (

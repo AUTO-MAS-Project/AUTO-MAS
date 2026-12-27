@@ -167,9 +167,9 @@ class ConfigRestorePool:
     """
 
     current_base: Callable[[RestoreContext], Awaitable[str | None]] | None = None
-    """读当前配置来源 base（如 ``UserData.Info.Base``）。
+    """读当前配置来源 base。
 
-    缺省用基座默认读取（统一字段 ``Info.Base``，读不到返回 ``None``）；
+    默认读取 ``users[uid].info.mode`` 或存量 ``UserData[uid].Info.Base``，读不到返回 ``None``；
     ``tri_state`` / ``sidecar_only`` 标注备份时点 base 用。
     """
 
@@ -382,16 +382,20 @@ def _bind_context(
 
 
 async def _default_current_base(ctx: RestoreContext) -> str | None:
-    """基座默认读取当前配置来源 base（统一字段 ``UserData.Info.Base``）。
+    """读取插件账号的 ``info.mode`` 或存量账号的 ``Info.Base``。
 
-    读不到（UserData 结构不匹配 / 账号不存在）返回 ``None``（不标注不校验，
-    降级为现状）。专项 UserData 结构特殊时可用 :attr:`ConfigRestorePool.current_base`
+    读不到（账号结构不匹配 / 账号不存在）返回 ``None``（不标注不校验，
+    降级为现状）。专项账号结构特殊时可用 :attr:`ConfigRestorePool.current_base`
     覆盖。
     """
 
     try:
-        user = ctx.script_config.UserData[uuid.UUID(ctx.user_id)]
-        base = user.Info.Base
+        users = getattr(ctx.script_config, "users", None)
+        if users is None:
+            users = ctx.script_config.UserData
+        user = users[uuid.UUID(ctx.user_id)]
+        info = getattr(user, "info", None)
+        base = info.mode if info is not None else user.Info.Base
         return str(base) if base else None
     except Exception:
         return None

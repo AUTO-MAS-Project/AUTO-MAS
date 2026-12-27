@@ -134,6 +134,78 @@ def test_docs_only_sdk_label_is_rejected_before_merge(sdk, tmp_path):
         )
 
 
+def test_rollback_restores_contract_without_reusing_allocated_revision(
+    sdk, tmp_path, monkeypatch
+):
+    root = tmp_path / "source"
+    init_repo(root)
+    bot = "auto-mas-sdk-bot[bot]@users.noreply.github.com"
+
+    def receipt(number, version, source):
+        write_sdk(root, sdk, version)
+        with monkeypatch.context() as context:
+            context.setenv("GIT_COMMITTER_EMAIL", bot)
+            sha = commit(
+                root,
+                f"ci(sdk): assign {version}\n\nSDK-Allocation: #{number} {source} {version}"
+                f"\nSDK-Build-Source: {source}\nSDK-Version-Checkpoint: {version}",
+            )
+        git(root, "-c", "tag.gpgSign=false", "tag", f"sdk/v{version}")
+        return sha
+
+    old, new = "5.10.0b2.dev6", "5.10.0b2.dev7"
+    first = receipt(1, old, git(root, "rev-parse", "HEAD"))
+    public = root / "plugins/auto_mas_core/api.py"
+    public.write_text("new_capability = True\n")
+    previous = receipt(2, new, commit(root, "new capability"))
+    remote = tmp_path / "origin.git"
+    git(tmp_path, "init", "--bare", "-q", str(remote))
+    git(root, "remote", "add", "origin", str(remote))
+    git(root, "push", "-u", "origin", "dev", "--tags")
+    git(root, "push", "origin", f"{previous}:{sdk.SCAN_REF}")
+    args = dict(base="origin/dev", kind="normal", sdk_change=False)
+    git(root, "checkout", "-qb", "version-only")
+    write_sdk(root, sdk, old)
+    version_only = commit(root, "change only version")
+    with pytest.raises(ValueError, match="完整恢复"):
+        sdk.check_pr(root, head=version_only, sdk_rollback=True, **args)
+    git(root, "checkout", "-q", "dev")
+    write_sdk(root, sdk, old)
+    public.unlink()
+    rollback = commit(root, "restore contract")
+    with pytest.raises(ValueError, match="sdk-change"):
+        sdk.check_pr(root, head=rollback, **args)
+    for flags in ({"sdk_change": True}, {"kind": "release"}, {"base": "origin/main"}):
+        with pytest.raises(ValueError, match="sdk-rollback"):
+            sdk.check_pr(root, head=rollback, sdk_rollback=True, **(args | flags))
+    sdk.check_pr(root, head=rollback, sdk_rollback=True, **args)
+
+    prs = {
+        rollback: {
+            "title": "restore",
+            "labels": [{"name": "sdk-rollback"}],
+            "number": 3,
+        },
+    }
+    monkeypatch.setattr(sdk, "merged_pull_request", lambda repo, sha: prs.get(sha))
+    git(root, "push", "origin", "dev")
+    assert sdk.assign(root, repo="fixture/repo", event=rollback) == rollback
+    assert git(remote, "rev-parse", sdk.SCAN_REF) == rollback
+    assert sdk.read_core_version(root, ref="origin/dev").value == old
+    # 扫描指针已指向恢复后的 dev6，下一笔仍须跳过历史 dev7。
+    public.write_text("different_capability = True\n")
+    next_pr = commit(root, "different capability")
+    prs[next_pr] = {"title": "new", "labels": [{"name": "sdk-change"}], "number": 4}
+    git(root, "push", "origin", "dev")
+    assigned = sdk.assign(root, repo="fixture/repo", event=next_pr)
+    assert sdk.read_core_version(root, ref=assigned).value == "5.10.0b2.dev8"
+    assert git(remote, "rev-parse", f"refs/tags/sdk/v{old}") == first
+    assert git(remote, "rev-parse", f"refs/tags/sdk/v{new}") == previous
+    git(root, "tag", "-d", f"sdk/v{old}")
+    with pytest.raises(ValueError, match="历史标签"):
+        sdk.check_rollback(root, base=previous, head=rollback)
+
+
 def test_regression_cannot_reuse_a_released_or_previous_target(sdk):
     for current, proposed in (
         ("5.10.0b2", "5.10.0b2.dev1"),

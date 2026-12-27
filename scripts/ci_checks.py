@@ -413,6 +413,8 @@ def plan_gates(
     fast_only: bool = False,
     skip_changelog: bool = False,
     sdk_change: bool = False,
+    sdk_rollback: bool = False,
+    changelog_maintenance: bool = False,
     repo_root: Path = REPO_ROOT,
     manifest_path: Path = MANIFEST_PATH,
 ) -> list[Gate]:
@@ -450,6 +452,10 @@ def plan_gates(
             cmd.append("--skip-changelog")
         if check.id == "SDK-CONTRACT" and sdk_change:
             cmd.append("--sdk-change")
+        if check.id == "SDK-CONTRACT" and sdk_rollback:
+            cmd.append("--sdk-rollback")
+        if check.id == "CHANGELOG" and changelog_maintenance:
+            cmd.append("--maintenance")
 
         work_dir = repo_root if check.cwd == "." else repo_root / check.cwd
         gates.append(
@@ -649,9 +655,19 @@ def _add_check_arguments(parser: argparse.ArgumentParser) -> None:
         help="本次 PR 带有 sdk-change 标签时传入该开关",
     )
     parser.add_argument(
+        "--sdk-rollback",
+        action="store_true",
+        help="按 sdk-rollback 标签校验上一开发修订",
+    )
+    parser.add_argument(
+        "--changelog-maintenance",
+        action="store_true",
+        help="按 changelog-maintenance 标签检查更新日志",
+    )
+    parser.add_argument(
         "--detect-pr-labels",
         action="store_true",
-        help="自动通过 gh 读取当前分支关联 PR 的 skip-changelog / sdk-change 标签",
+        help="自动通过 gh 读取当前分支关联 PR 的更新日志和 SDK 标签",
     )
     parser.add_argument(
         "--dry-run",
@@ -663,7 +679,9 @@ def _add_check_arguments(parser: argparse.ArgumentParser) -> None:
 def _execute_check_args(args: argparse.Namespace) -> int:
     skip_changelog = args.skip_changelog
     sdk_change = args.sdk_change
-    if args.detect_pr_labels and (not skip_changelog or not sdk_change):
+    sdk_rollback = args.sdk_rollback
+    changelog_maintenance = args.changelog_maintenance
+    if args.detect_pr_labels:
         labels = detect_pr_labels(REPO_ROOT)
         matched: list[str] = []
         if not skip_changelog and "skip-changelog" in labels:
@@ -672,6 +690,12 @@ def _execute_check_args(args: argparse.Namespace) -> int:
         if not sdk_change and "sdk-change" in labels:
             sdk_change = True
             matched.append("sdk-change")
+        if not sdk_rollback and "sdk-rollback" in labels:
+            sdk_rollback = True
+            matched.append("sdk-rollback")
+        if not changelog_maintenance and "changelog-maintenance" in labels:
+            changelog_maintenance = True
+            matched.append("changelog-maintenance")
         if matched:
             print(f"[ci_checks] 已从关联 PR 读取标签：{', '.join(matched)}")
 
@@ -687,6 +711,8 @@ def _execute_check_args(args: argparse.Namespace) -> int:
         fast_only=args.fast_only,
         skip_changelog=skip_changelog,
         sdk_change=sdk_change,
+        sdk_rollback=sdk_rollback,
+        changelog_maintenance=changelog_maintenance,
     )
     return run_gates(gates, dry_run=args.dry_run)
 

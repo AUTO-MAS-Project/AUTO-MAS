@@ -17,6 +17,11 @@ import type {
 let updateService: AppUpdateService | null = null
 let pluginPreview: PluginPreviewService | null = null
 let pluginBatch: PluginBatchService | null = null
+
+export function isPluginBackupRepair(): boolean {
+  const state = pluginBatch?.snapshot
+  return state?.phase === 'repair' && state.report?.stage === 'backing_up'
+}
 let runningUpdateRequests = 0
 let localWindowExitReserved = false
 
