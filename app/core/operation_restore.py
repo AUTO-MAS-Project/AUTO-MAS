@@ -21,9 +21,24 @@ def archive_name(operation_id: str) -> str:
     return f"backup/AUTO-MAS-op-{operation_id}.zip"
 
 
-def hexdigest(path: Path) -> str:
-    with path.open("rb") as stream:
-        return hashlib.file_digest(stream, "sha256").hexdigest()
+def hexdigest(path: Path, buffer: memoryview | None = None) -> str:
+    with path.open("rb", buffering=0) as stream:
+        if buffer is None:
+            return hashlib.file_digest(stream, "sha256").hexdigest()
+        digest = hashlib.sha256()
+        while size := stream.readinto(buffer):
+            digest.update(buffer[:size])
+        return digest.hexdigest()
+
+
+def checked_lstat(path: str | Path) -> os.stat_result:
+    info = os.lstat(path)
+    if stat.S_ISLNK(info.st_mode) or (
+        sys.platform == "win32"
+        and info.st_reparse_tag == stat.IO_REPARSE_TAG_MOUNT_POINT
+    ):
+        raise ValueError(f"Redirected operation path: {path}")
+    return info
 
 
 def check_location(path: Path) -> os.stat_result | None:
@@ -33,16 +48,11 @@ def check_location(path: Path) -> os.stat_result | None:
     result = None
     while True:
         try:
-            info = os.lstat(current)
+            info = checked_lstat(current)
         except FileNotFoundError:
             # A missing target can still sit below a redirected parent.
             pass
         else:
-            if stat.S_ISLNK(info.st_mode) or (
-                sys.platform == "win32"
-                and info.st_reparse_tag == stat.IO_REPARSE_TAG_MOUNT_POINT
-            ):
-                raise ValueError(f"Redirected operation path: {path}")
             if current == target:
                 result = info
         parent = os.path.dirname(current)
@@ -51,16 +61,22 @@ def check_location(path: Path) -> os.stat_result | None:
         current = parent
 
 
-def validate_name(name: str) -> None:
-    parts = name.split("/")
-    if parts[0] not in ROOTS or any(
+def validate_component(part: str) -> None:
+    if (
         not part
         or part.endswith((" ", "."))
-        or any(unicodedata.category(ch) == "Cc" or ch in '<>:"\\|?*' for ch in part)
+        or any(unicodedata.category(ch) == "Cc" or ch in '<>:"/\\|?*' for ch in part)
         or PureWindowsPath(part).is_reserved()
-        for part in parts
     ):
+        raise ValueError(f"Unsafe archive path: {part!r}")
+
+
+def validate_name(name: str) -> None:
+    parts = name.split("/")
+    if parts[0] not in ROOTS:
         raise ValueError(f"Unsafe archive path: {name!r}")
+    for part in parts:
+        validate_component(part)
 
 
 def validate_entries(archive: zipfile.ZipFile) -> dict[str, bool]:
