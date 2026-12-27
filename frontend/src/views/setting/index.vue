@@ -81,6 +81,7 @@ const cursorEffectOptions = computed<{ label: string; value: CursorEffect }[]>((
   { label: t('core.setting.cursor.none'), value: 'none' },
   { label: t('core.setting.cursor.sleekLine'), value: 'sleek-line' },
   { label: t('core.setting.cursor.fluid'), value: 'fluid' },
+  { label: t('core.setting.cursor.azure'), value: 'azure' },
 ])
 
 // 这几类配置 Electron 主进程也要用（托盘、自启、更新源等），保存后同步过去；
