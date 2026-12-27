@@ -10,6 +10,7 @@ from app.core.config.upgrade import (
     migrate_desktop_targets,
     migrate_game_documents,
     migrate_game_parent_bindings,
+    recover_maaend_bindings,
     required_desktop_plugins,
 )
 from app.utils import io
@@ -436,6 +437,145 @@ def test_beta1_maaend_account_targets_survive_parent_migration(tmp_path):
     migrate_game_parent_bindings(tmp_path)
     migrate_desktop_targets(tmp_path, lambda _: None, legacy_inheritance=True)
     assert path.read_bytes() == before
+
+
+@pytest.mark.parametrize("legacy", [False, True])
+def test_maaend_recovers_lost_desktop_binding_after_launcher_update(tmp_path, legacy):
+    """先升级宿主再升级定位器，不能因第一次迁移清空路径而永远失去绑定。"""
+    sid, gid, uid, other = (str(uuid4()) for _ in range(4))
+    client = str(tmp_path / "custom" / "Endfield.exe")
+    games = tmp_path / "games.yaml"
+    scripts = tmp_path / "scripts.yaml"
+    io.write_file(
+        games,
+        collection(
+            (gid, "WinProcessGame", {"info": {"name": "Endfield", "path": client}})
+        ),
+    )
+    users = collection(
+        (uid, "MaaEndUserConfig", {"game": {"game_id": "@parent"}}),
+        (other, "MaaEndUserConfig", {"game": {"game_id": "-"}}),
+    )
+    script = {
+        "Game": {"ControllerType": "Win32-Front"},
+        "game": {"game_id": gid, "device_id": str(uuid4())},
+        "UserData": users,
+    }
+    io.write_file(scripts, collection((sid, "MaaEndConfig", script)))
+    original = games.read_bytes()
+    if legacy:
+        migrate_game_documents(
+            tmp_path, resolve_installation={"EndfieldGame": lambda _: None}
+        )
+    migrate_desktop_targets(tmp_path, lambda _: None)
+    document = io.read_dict_file(scripts)
+    saved = document["data"][sid]
+    assert saved["game"]["game_id"] == "-"
+    # 插件在首次激活时将旧字段转为当前字段。
+    saved.pop("Game")
+    saved["game_settings"] = {"controller_type": "Win32-Front"}
+    saved["users"] = saved.pop("UserData")
+    saved["info"] = {"name": "升级后改名"}
+    io.write_file(scripts, document)
+    before = scripts.read_bytes(), games.read_bytes()
+    recover_maaend_bindings(tmp_path, lambda _: None)
+    assert (scripts.read_bytes(), games.read_bytes()) == before
+
+    def unavailable(raw):
+        raise OSError("旧安装所在的磁盘暂时离线")
+
+    recover_maaend_bindings(tmp_path, unavailable)
+    assert (scripts.read_bytes(), games.read_bytes()) == before
+
+    def resolve(raw):
+        return raw if raw == client else None
+
+    recover_maaend_bindings(tmp_path, resolve)
+    restored = io.read_dict_file(scripts)
+    owner = restored["data"][sid]
+    binding = owner["game"]
+    target = io.read_dict_file(games)["data"][binding["game_id"]]
+    assert target["info"]["path"] == client
+    assert binding["device_id"] in target["devices"]["data"]
+    assert owner["info"]["name"] == "升级后改名"
+    assert owner["users"]["data"][uid]["game"]["game_id"] == "@parent"
+    assert owner["users"]["data"][other]["game"]["game_id"] == "-"
+    backup = "legacy-game" if legacy else "legacy-json/v2.4-desktop"
+    assert (tmp_path / backup / "games.yaml").read_bytes() == original
+
+    # 恢复后主动解除绑定，不能在下次启动时重新选上。
+    owner["game"] = {"game_id": "-", "device_id": "-"}
+    io.write_file(scripts, restored)
+    before = scripts.read_bytes(), games.read_bytes()
+    recover_maaend_bindings(tmp_path, resolve)
+    assert (scripts.read_bytes(), games.read_bytes()) == before
+
+
+@pytest.mark.parametrize("repurposed", [False, True])
+def test_maaend_recovery_preserves_edits_and_resumes_shared_installation(
+    tmp_path, monkeypatch, repurposed
+):
+    client = str(tmp_path / "custom" / "Endfield.exe")
+    gid, first, second, edited, android = (str(uuid4()) for _ in range(5))
+    games, scripts = tmp_path / "games.yaml", tmp_path / "scripts.yaml"
+    io.write_file(
+        games,
+        collection((gid, "WinProcessGame", {"info": {"name": "共享", "path": client}})),
+    )
+    io.write_file(
+        scripts,
+        collection(
+            *(
+                (
+                    sid,
+                    "MaaEndConfig",
+                    {
+                        "game": {"game_id": gid},
+                        "Game": {"ControllerType": "Win32-Front"},
+                    },
+                )
+                for sid in (first, second, edited, android)
+            )
+        ),
+    )
+    migrate_desktop_targets(tmp_path, lambda _: None)
+    document = io.read_dict_file(scripts)
+    manual = {"game_id": str(uuid4()), "device_id": str(uuid4())}
+    document["data"][edited]["game"] = manual
+    document["data"][android]["Game"]["ControllerType"] = "ADB"
+    io.write_file(scripts, document)
+    original = io.write_file
+
+    def interrupt(path, *args, **kwargs):
+        if path == scripts:
+            raise OSError("中断写入")
+        return original(path, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(io, "write_file", interrupt)
+        with pytest.raises(OSError, match="中断写入"):
+            recover_maaend_bindings(tmp_path, lambda path: path)
+    if repurposed:
+        # 游戏已落盘后被改指其他客户端。重试时不可按确定性 ID 误选。
+        saved = io.read_dict_file(games)
+        target = next(
+            row["uid"] for row in saved["order"] if row["type"] == "EndfieldGame"
+        )
+        saved["data"][target]["info"]["path"] = str(tmp_path / "other" / "Endfield.exe")
+        io.write_file(games, saved)
+        before = scripts.read_bytes(), games.read_bytes()
+        recover_maaend_bindings(tmp_path, lambda path: path)
+        assert (scripts.read_bytes(), games.read_bytes()) == before
+        return
+    recover_maaend_bindings(tmp_path, lambda path: path)
+    rows = io.read_dict_file(scripts)["data"]
+    targets = io.read_dict_file(games)
+    assert sum(item["type"] == "EndfieldGame" for item in targets["order"]) == 1
+    assert targets["data"][gid]["info"]["path"] == client
+    assert rows[first]["game"] == rows[second]["game"]
+    assert rows[first]["game"]["game_id"] != "-"
+    assert rows[edited]["game"] == manual
+    assert rows[android]["game"]["game_id"] == "-"
 
 
 def test_desktop_migration_resumes_after_games_are_replaced(tmp_path, monkeypatch):
