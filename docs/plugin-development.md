@@ -82,7 +82,7 @@ PLUGIN = Plugin
 
 ## 执行会话
 
-宿主支持三类执行位置引用：`main`（主桌面）、`child_session`（桌面分身）和 `local_user:<channel_id>`（Windows 本地多用户会话）。托管的 `execution_session.target`（`ExecutionSessionRef`）默认为 `main`；队列项的 `Info.ExecutionSession`（`QueueSessionRef`）默认为 `inherit`（跟随托管设置），也可显式指定上述任意位置。非临时派发时，若已保存的目标与当前本机模式不符（`mode_stale`），宿主回退到 `main` 并记录 `execution_session_fallback`（`reason="mode_changed"`）。`DesktopSession.StartOnOpen` 保存「打开分身并启动任务」时一并派发的队列和托管（按顺序排列），`DesktopSession.Targets` 仅用于旧配置迁移。原生配置编辑与查看模式（`SCRIPT_CONFIG` / `SCRIPT_VIEW`）始终仅在主桌面打开。
+宿主支持三类执行位置引用：`main`（主桌面）、`child_session`（桌面分身）和 `local_user:<channel_id>`（Windows 本地多用户会话）。托管的 `execution_session.target`（`ExecutionSessionRef`）默认为 `main`；队列项的 `Info.ExecutionSession`（`QueueSessionRef`）默认为 `inherit`（跟随托管设置），也可显式指定上述任意位置。非临时派发时，若已保存的目标与当前本机模式不符（`mode_stale`），宿主回退到 `main` 并记录 `execution_session_fallback`（`reason="mode_changed"`）。设置页的「打开桌面分身」只建立会话，旧配置中的 `DesktopSession.StartOnOpen` 和 `DesktopSession.Targets` 不会触发任务。原生配置编辑与查看模式（`SCRIPT_CONFIG` / `SCRIPT_VIEW`）始终仅在主桌面打开。
 
 手动通过临时派发入口（`app/execution_session/temporary.py`）启动时，宿主逐项检查能力且不写回常规配置：
 

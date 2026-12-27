@@ -446,7 +446,8 @@ const electronAPI = {
     ipcRenderer.invoke('desktop-session:open', input),
   desktopSessionAttachForTask: (options?: { silent?: boolean }) =>
     ipcRenderer.invoke('desktop-session:attach-for-task', options),
-  desktopSessionLogout: () => ipcRenderer.invoke('desktop-session:logout'),
+  desktopSessionLogout: (intent?: 'disable') =>
+    ipcRenderer.invoke('desktop-session:logout', intent),
   desktopSessionConnectForTask: () => ipcRenderer.invoke('desktop-session:connect-for-task'),
   desktopSessionCancelTaskConnect: (id: number) =>
     ipcRenderer.invoke('desktop-session:cancel-task-connect', id),

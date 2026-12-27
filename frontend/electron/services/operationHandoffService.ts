@@ -178,6 +178,11 @@ export class OperationHandoff {
       throw new Error('未确认历史数据备份还原完成')
   }
 
+  async pruneBackups() {
+    const result = await this.run('prune-backups')
+    if (result.rotationFailed) throw new Error('部分历史操作备份未能清理')
+  }
+
   async discardCandidate() {
     const result = await this.run('discard-candidate')
     if (result.cleanupPending !== false) throw new Error('候选仍被占用，请稍后重试')

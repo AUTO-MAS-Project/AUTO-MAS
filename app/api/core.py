@@ -50,7 +50,7 @@ from app.core import (
 from app.core.change_drain import ChangeConflict, ChangePolicy
 from app.core.lifecycle import ExitReason
 from app.core.local_control_auth import CONTROL_HEADER, authenticated
-from app.core.operation_backup import publish_backup
+from app.core.operation_backup import BackupSpaceError, publish_backup
 from app.core.operation_restore import ULID
 from app.models.schema import OutBase
 from app.utils import get_logger, is_supervised, should_preserve_backend
@@ -547,6 +547,8 @@ async def backup_change(body: ChangeBackupIn) -> dict[str, object]:
                 body.planDigest,
                 body.instanceId,
             )
+        except BackupSpaceError as exc:
+            raise _backup_space_failure(exc) from exc
         except Exception as exc:
             raise HTTPException(
                 409,
@@ -583,6 +585,8 @@ async def backup_change(body: ChangeBackupIn) -> dict[str, object]:
             )
             try:
                 return await asyncio.shield(snapshot)
+            except BackupSpaceError as exc:
+                raise _backup_space_failure(exc) from exc
             except asyncio.CancelledError:
                 # Keep the gate held until the file worker has stopped using the roots.
                 await snapshot
@@ -595,6 +599,17 @@ async def backup_change(body: ChangeBackupIn) -> dict[str, object]:
                         "canSafelyResume": True,
                     },
                 ) from error
+
+
+def _backup_space_failure(error: BackupSpaceError) -> HTTPException:
+    return HTTPException(
+        507,
+        detail={
+            "code": "INSUFFICIENT_DISK_SPACE",
+            "message": str(error),
+            "canSafelyResume": True,
+        },
+    )
 
 
 router.include_router(change_router)

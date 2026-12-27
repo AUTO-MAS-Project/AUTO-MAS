@@ -451,7 +451,7 @@ it.skipIf(process.platform !== 'win32' || process.arch !== 'x64')(
 it.skipIf(process.platform !== 'win32' || process.arch !== 'x64')(
   '桌面分身开关只允许主窗口读写，保留未启用状态并验证启用结果',
   async () => {
-    const fetch = vi.fn(async () => Response.json({ enabled: false }))
+    const fetch = vi.fn(async () => Response.json({ enabled: false, session: 'none' }))
     vi.stubGlobal('fetch', fetch)
     let quitting = false
     registerLocalRdp(
@@ -468,12 +468,14 @@ it.skipIf(process.platform !== 'win32' || process.arch !== 'x64')(
     await expect(enable()).rejects.toThrow('session_app_transition')
     quitting = false
     expect(fetch).not.toHaveBeenCalled()
-    await expect(invoke({}, 'childState')).resolves.toEqual({ enabled: false })
+    await expect(invoke({}, 'childState')).resolves.toEqual({ enabled: false, session: 'none' })
     expect(fetch).toHaveBeenLastCalledWith(
       expect.stringMatching(/local-mode\/child$/),
       expect.objectContaining({ method: 'GET' })
     )
-    fetch.mockResolvedValueOnce(Response.json({}))
+    fetch.mockResolvedValueOnce(Response.json({ enabled: true, session: 'unmanaged', id: 7 }))
+    await expect(invoke({}, 'childState')).resolves.toEqual({ enabled: true, session: 'unmanaged' })
+    fetch.mockResolvedValueOnce(Response.json({ enabled: true, session: 'invalid' }))
     await expect(invoke({}, 'childState')).rejects.toThrow('session_mode_unknown')
     await expect(enable()).rejects.toThrow('child_session_enable_failed')
     fetch.mockResolvedValueOnce(Response.json({ enabled: true }))

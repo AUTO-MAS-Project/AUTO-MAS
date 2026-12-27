@@ -9,6 +9,7 @@ import type {
   DesktopSessionPromptAction,
   DesktopSessionRequest,
   DesktopSessionStartRequest,
+  DesktopSessionLogoutOutcome,
   DesktopSessionConnectResult,
   DesktopSessionControlMode,
   DesktopSessionRepair,
@@ -544,7 +545,7 @@ export interface ElectronAPI extends DesktopMascotHostAPI, DesktopMascotTaskHost
   desktopReadRdpStatus?: () => Promise<DesktopRdpStatus>
   desktopSessionOpen?: (input: DesktopSessionRequest) => Promise<void>
   desktopSessionAttachForTask?: (options?: { silent?: boolean }) => Promise<void>
-  desktopSessionLogout?: () => Promise<string>
+  desktopSessionLogout?: (intent?: 'disable') => Promise<DesktopSessionLogoutOutcome>
   desktopSessionConnectForTask?: () => Promise<DesktopSessionConnectResult>
   desktopSessionCancelTaskConnect?: (id: number) => Promise<void>
   desktopSessionCheck?: () => Promise<DesktopSessionSnapshot | null>
