@@ -185,6 +185,7 @@ jobs:
         uses: ./.github/actions/build-windows-unpacked
 
       - name: 为 alpha 包准备 Runtime 与源码说明
+        id: alpha_runtime
         if: inputs.alpha
         env:
           GH_TOKEN: ${{ github.token }}
@@ -210,6 +211,7 @@ jobs:
           if (-not $result.success -or $result.details.runtimeVersion -ne $runtimeVersion -or $result.details.alphaBackend -ne 'dev') {
             throw 'Runtime 未提供预期的 alpha/dev 启动能力'
           }
+          "install_guard=$(($result.details.operationInstallGuard -eq $true).ToString().ToLowerInvariant())" >> $env:GITHUB_OUTPUT
           $packageRoot = Join-Path $env:GITHUB_WORKSPACE 'frontend/dist/win-unpacked'
           Copy-Item -LiteralPath $runtimePath -Destination (Join-Path $packageRoot 'resources/auto-mas-runtime.exe')
           @{
@@ -273,12 +275,13 @@ jobs:
 
       - name: 使用与发版相同的源码构建未签名安装程序
         id: setup
-        uses: AUTO-MAS-Project/AUTO-MAS-Setup@e62a4b21088d42d2aaf3dfd7675442877a05ec4b # AUTO-MAS-Setup issue #4
+        uses: AUTO-MAS-Project/AUTO-MAS-Setup@b0d5b01c28c47f469f243bfe1b8eecc21a1ae9af # AUTO-MAS-Setup issue #4
         with:
           version-tag: ${{ steps.metadata.outputs.version_tag }}
           source-dir: frontend/dist/win-unpacked
           output-path: AUTO-MAS-Setup.exe
           zstd-level: '9'
+          bundle-updater: ${{ !inputs.alpha || steps.alpha_runtime.outputs.install_guard == 'true' }}
 
       - name: 生成便携包
         env:
@@ -286,8 +289,10 @@ jobs:
           PORTABLE_NAME: AUTO-MAS-${{ steps.metadata.outputs.version_tag }}-${{ steps.metadata.outputs.short_sha }}-x64.zip
         shell: pwsh
         run: |
-          $updaterDir = New-Item -ItemType Directory -Path frontend/dist/win-unpacked/updater
-          Copy-Item -LiteralPath $env:MAS_UPDATER -Destination $updaterDir.FullName
+          if ($env:MAS_UPDATER) {
+            $updaterDir = New-Item -ItemType Directory -Path frontend/dist/win-unpacked/updater
+            Copy-Item -LiteralPath $env:MAS_UPDATER -Destination $updaterDir.FullName
+          }
           Add-Type -AssemblyName System.IO.Compression.FileSystem
           [System.IO.Compression.ZipFile]::CreateFromDirectory(
             (Resolve-Path 'frontend/dist/win-unpacked').Path,
@@ -309,10 +314,12 @@ jobs:
 
           # 1. 使用同一份未签名载荷另打低版测试包，真正执行低版到本次目标的覆盖。
           $oldSetup = Join-Path $env:RUNNER_TEMP 'mas-smoke-previous.exe'
+          $optional = @()
+          if (!$env:MAS_UPDATER) { $optional += '--without-updater' }
           & $env:MAS_PACKER `
             --stub $env:MAS_SETUP_STUB `
             --source frontend/dist/win-unpacked --output $oldSetup `
-            --version v0.0.1 --mode full --zstd-level 1
+            --version v0.0.1 --mode full --zstd-level 1 @optional
           if ($LASTEXITCODE -ne 0) { throw '旧版测试包生成失败' }
           $p1 = Start-Process -FilePath $oldSetup `
             -ArgumentList @('/SP-', '/VERYSILENT', '/NOCANCEL', ('/DIR="' + $smokeDir + '"')) `
@@ -322,7 +329,10 @@ jobs:
             throw '安装后缺少 AUTO-MAS.exe'
           }
           $updater = Join-Path $smokeDir 'updater/auto-mas-updater.exe'
-          if ((Get-FileHash -LiteralPath $updater).Hash -ne (Get-FileHash -LiteralPath $env:MAS_UPDATER).Hash) {
+          if (!$env:MAS_UPDATER -and (Test-Path -LiteralPath $updater)) {
+            throw '不支持安装互斥的旧 Runtime 不应附带更新器'
+          }
+          if ($env:MAS_UPDATER -and (Get-FileHash -LiteralPath $updater).Hash -ne (Get-FileHash -LiteralPath $env:MAS_UPDATER).Hash) {
             throw '首次安装未交付正确的独立更新器'
           }
 

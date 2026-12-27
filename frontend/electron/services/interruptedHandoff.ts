@@ -215,7 +215,12 @@ export async function inspectHandoff(
     return { installed, active }
   }
   if (hasPendingMutation(appRoot, directory, active?.operationId)) throw new Error(retained)
-  if (!(await matchesInitialized(client, current, saved))) throw new Error(retained)
+  if (!(await matchesInitialized(client, current, saved))) {
+    // 同版环境修复正是由旧摘要失配触发，修复准备期间中断应继续求解，不能归档或拦截。
+    if (active?.kind === 'existing_install_repair' && active.target.appVersion === current)
+      return { installed, active }
+    throw new Error(retained)
+  }
   signal.throwIfAborted()
   const evidence = diagnostics(directory, raw, record)
   if (evidence.trace.some(step => !beforeSwap.has(step.stage))) throw new Error(retained)
@@ -236,5 +241,9 @@ export async function inspectHandoff(
   const destination = join(folder, name)
   if (existsSync(destination)) throw new Error(retained)
   renameSync(file, destination)
-  return { installed, active: undefined }
+  return {
+    installed,
+    active: undefined,
+    receiptId: stale && active?.kind === 'full_upgrade' ? active.operationId : undefined,
+  }
 }

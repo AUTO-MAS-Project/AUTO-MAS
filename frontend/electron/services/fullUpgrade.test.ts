@@ -414,18 +414,34 @@ async function preview() {
   return { id: plan!.operationId, plan: plan!, done }
 }
 
-it.each(['签名无效', '版本过低', '无安装版本记录', '日常查更', '正常'])(
+it.each(['签名无效', '版本过低', '无安装版本记录', '旧 Runtime', '仅 CNB', '日常查更', '正常'])(
   '独立更新器 %s：只在校验完整后交接，旧版本可回退',
   async mode => {
     const updater = join(root, 'updater', 'auto-mas-updater.exe')
     if (mode === '无安装版本记录') rmSync(join(root, '.auto-mas-version'))
     mkdirSync(join(root, 'updater'))
-    writeFileSync(updater, 'old updater')
+    if (mode === '旧 Runtime') {
+      const client = io.runtime()
+      io.runtime.mockReturnValue({
+        ...client,
+        acquireOperationLock: async () => Object.assign(async () => {}, { installGuard: false }),
+      })
+    } else writeFileSync(updater, 'old updater')
     const replacement = Buffer.from('signed updater fixture')
     const sha = (bytes: Buffer) => createHash('sha256').update(bytes).digest('hex')
     const name = `AUTO-MAS-Update-Manifest-${version}-x64.json`
+    if (mode === '仅 CNB') writeFileSync(updater, replacement)
     const manifest = Buffer.from(
       JSON.stringify({
+        updater:
+          mode === '仅 CNB'
+            ? {
+                asset: 'auto-mas-updater.exe',
+                updaterVersion: 'v0.1.1',
+                size: replacement.length,
+                sha256: sha(replacement),
+              }
+            : undefined,
         version,
         minUpdaterVersion: mode === '版本过低' ? 'v0.2.0' : 'v0.1.1',
         full: { asset: `AUTO-MAS-Full-${version}-x64.maspkg`, sha256: 'c'.repeat(64), size: 10 },
@@ -434,6 +450,7 @@ it.each(['签名无效', '版本过低', '无安装版本记录', '日常查更'
     )
     const fetch = io.fetch.getMockImplementation()!
     io.fetch.mockImplementation(async (url: string) => {
+      if (mode === '仅 CNB' && new URL(url).hostname !== 'cnb.cool') throw new Error('仅 CNB 可用')
       if (url.startsWith('https://mirrorchyan.com/')) {
         expect(new URL(url).searchParams.has('cdk')).toBe(false)
         return Response.json({ code: 0, data: { version_name: origin } })
@@ -474,7 +491,7 @@ it.each(['签名无效', '版本过低', '无安装版本记录', '日常查更'
       return Response.json({ code: 200 })
     })
     io.inspect.mockImplementation(path => ({
-      version: path === updater ? '0.1.0' : '0.1.1',
+      version: path === updater && mode !== '仅 CNB' ? '0.1.0' : '0.1.1',
       busy: false,
       signed: path === updater || mode !== '签名无效',
     }))
@@ -495,7 +512,13 @@ it.each(['签名无效', '版本过低', '无安装版本记录', '日常查更'
     const { id, done } = await preview()
     gate.isDrained = true
     await invoke('confirm', id, 'wait')
-    if (mode === '无安装版本记录') {
+    if (mode === '仅 CNB') {
+      expect(await done).toEqual({ code: 200 })
+      expect(io.spawn.mock.calls[0][1]).toContain('/UPDATE')
+      expect(active()?.candidate?.updateManifestSha256).toBe('sha256:' + sha(manifest))
+      return
+    }
+    if (mode === '无安装版本记录' || mode === '旧 Runtime') {
       expect(await done).toEqual({ code: 200 })
       expect(trace).toContain('download')
       expect(io.spawn.mock.calls[0][1]).toContain('/WAITFOREXIT')

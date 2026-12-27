@@ -650,6 +650,80 @@ it('坏记录先核验健康环境，导出诊断不带原文，明确确认后�
   expect(actions).toContain('boot')
 })
 
+it('归档未完成的整包交接后仍按原编号消费一次安装失败提示', async () => {
+  healthyInstall()
+  const target = 'v5.10.0-beta.3'
+  const op = newOperation(target, version, { ...release, appVersion: target }, false, {})
+  op.stage = 'handoff_pending'
+  op.status = 'waiting_handoff'
+  op.processHandoff.oldBackend = {
+    pid: 123,
+    startedAt: new Date().toISOString(),
+    exitReason: 'update_restart',
+    exitedAt: new Date().toISOString(),
+  }
+  op.baseline.sdkVersion = sdk
+  op.baseline.sourceCommit = commit
+  op.baseline.environmentDigest = environmentDigest
+  op.candidate = {
+    candidateDigest,
+    venvDir: 'runtime/candidates/' + op.operationId + '/venv',
+    verifiedAt: new Date().toISOString(),
+    installerPath: 'setup.exe',
+    installerSha256: digest('setup'),
+  }
+  op.lock = {
+    path: 'runtime-state/operations/' + op.operationId + '/native.uv.lock',
+    sha256: digest('abc').slice(7),
+    sizeBytes: 3,
+    generatedAt: new Date().toISOString(),
+    uvVersion: '0.12.3',
+    preservedVerbatim: true,
+  }
+  writeJson(file, op)
+  const receipt = path('.auto-mas-install-' + op.operationId + '.json')
+  writeJson(receipt, {
+    operationId: op.operationId,
+    targetVersion: target,
+    installedVersion: version,
+    stage: 'version_check',
+    success: false,
+    reason: 'test',
+  })
+  const status = await service.run(version, version, vi.fn())
+  expect(status).toMatchObject({ success: true, installCheckFailed: true })
+  expect(existsSync(receipt)).toBe(false)
+  expect(existsSync(join(dirname(file), 'history', op.operationId + '.aborted.json'))).toBe(true)
+})
+
+it('同版环境摘要已变化，修复准备阶段中断后继续求解并启动', async () => {
+  healthyInstall()
+  const saved = JSON.parse(readFileSync(config, 'utf8'))
+  saved.initializedEnvironment!.environmentDigest = digest('previous-install-before-venv-changed')
+  writeJson(config, saved)
+  let interrupted: Buffer | undefined
+  boundary.input.mockImplementationOnce(async () => {
+    interrupted = readFileSync(file)
+    throw new Error('interrupt')
+  })
+  await service.run(version, version, vi.fn()).catch(() => undefined)
+  expect(interrupted).toBeDefined()
+  const op = JSON.parse(interrupted!.toString())
+  expect(op).toMatchObject({
+    kind: 'existing_install_repair',
+    stage: 'preparing',
+    status: 'in_progress',
+    lock: null,
+    candidate: null,
+  })
+  writeFileSync(file, interrupted!)
+  actions.length = 0
+  expect(await service.run(version, version, vi.fn())).toMatchObject({ success: true })
+  expect(actions).toContain('solve')
+  expect(actions).toContain('boot')
+  expect(existsSync(join(dirname(file), 'history', op.operationId + '.aborted.json'))).toBe(false)
+})
+
 async function pendingUpgrade() {
   const op = newOperation(version, origin, release, false, {})
   const id = op.operationId

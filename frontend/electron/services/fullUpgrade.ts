@@ -25,7 +25,7 @@ import {
 } from './startupOperation'
 import { processStart } from './updateStaging'
 import { acquireOperationWriter } from './runtime/operationWriter'
-import { hasInstalledVersion, prepareUpdater } from './updaterBinary'
+import { hasInstalledVersion, prepareUpdater, type UpdaterRelease } from './updaterBinary'
 
 const logger = getLogger('整包升级')
 
@@ -50,7 +50,7 @@ async function readUpgradeTarget(version: string, input: AppUpdateSettings, sign
     await network.setProxy({ proxyRules: input.settings.ProxyAddress })
   const repo = 'AUTO-MAS-Project/AUTO-MAS'
   let verified: (InstalledRelease & { archiveSha256: string }) | undefined
-  let update: { minimum: string; digest: string } | undefined
+  let update: { minimum: string; digest: string; bundled?: UpdaterRelease } | undefined
   for (const source of officialUpdateSources(input.settings.Source, 'CNB', 'GitHub')) {
     const cnb = `https://cnb.cool/${repo}/-/releases`
     const listingUrl =
@@ -120,6 +120,9 @@ async function readUpgradeTarget(version: string, input: AppUpdateSettings, sign
         typeof payload.minUpdaterVersion !== 'string' ||
         !releaseVersion.test(payload.minUpdaterVersion) ||
         !validPackage(payload.full, `AUTO-MAS-Full-${version}-x64.maspkg`) ||
+        (payload.updater !== undefined &&
+          (!validPackage(payload.updater, 'auto-mas-updater.exe') ||
+            payload.updater.updaterVersion !== payload.minUpdaterVersion)) ||
         !Array.isArray(payload.deltas) ||
         payload.deltas.length > 2 ||
         payload.deltas.some(
@@ -130,7 +133,7 @@ async function readUpgradeTarget(version: string, input: AppUpdateSettings, sign
         )
       )
         throw new Error('更新清单版本或包信息不正确')
-      update = { minimum: payload.minUpdaterVersion, digest }
+      update = { minimum: payload.minUpdaterVersion, digest, bundled: payload.updater }
     }
     verified = release
     break
@@ -343,9 +346,11 @@ export class FullUpgrade {
               )
         throw preflightFailure(prior, failure, 'query_incomplete')
       })
-      const update = hasInstalledVersion(appRoot, input.currentVersion) ? manifest : undefined
-      if (update && !unlock.installGuard)
-        throw new Error('当前 Runtime 不支持安装互斥，请先更新 Runtime 或使用完整安装包')
+      // 没有双锁的旧安装只能走原来的整包迁移。已装独立更新器时，写入租约会拒绝旧 Runtime。
+      const update =
+        hasInstalledVersion(appRoot, input.currentVersion) && unlock.installGuard
+          ? manifest
+          : undefined
       const op = newOperation(
         version,
         input.currentVersion,
@@ -405,7 +410,8 @@ export class FullUpgrade {
           this.backendUrl(),
           input.settings.ProxyAddress,
           signal,
-          actions.progress
+          actions.progress,
+          update.bundled
         ))
       const ownerId = 'operation:' + op.operationId
       const policy = op.userDecisions.inFlightTaskPolicy

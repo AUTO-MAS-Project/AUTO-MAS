@@ -124,7 +124,9 @@
 
 Runtime 声明 `operation.installGuard.v1` 时，`operation lease` 先取 `.auto-mas-install.lock` 共享锁，确认没有 `.auto-mas-installing`，再非阻塞取得 `operation.lock` 独占锁。Electron 在租约内写入操作记录，每次迁移先向 `trace.ndjson` 追加本次写者和拟写阶段，再将临时文件刷盘、同目录原子替换 `active.json`。租约失效立即停止写入。追踪文件只用于归因，不能证明换入成功。
 
-存在 `.auto-mas-version` 且目标发行版带有 `AUTO-MAS-Update-Manifest-<tag>-x64.json` 时，Electron 以官方资产摘要核对清单原文。通过下载中心维护 `updater/auto-mas-updater.exe`，核对独立发布的大小、SHA-256、Authenticode 和产品版本，满足 `minUpdaterVersion` 后才可交接。空闲时在同目录原子换入，保留 `.bak`。打包安装版日常查更未发现新主程序时也可独立维护更新器。缺少安装版本标记的旧安装和无 OTA 清单的历史发行版仍走完整安装器。已有独立更新器时，若 Runtime 未声明安装锁能力则停止写入并提示修复。
+存在 `.auto-mas-version` 且目标发行版带有 `AUTO-MAS-Update-Manifest-<tag>-x64.json` 时，Electron 以官方资产摘要核对清单原文。通过下载中心维护 `updater/auto-mas-updater.exe`，核对独立发布的大小、SHA-256、Authenticode 和产品版本，满足 `minUpdaterVersion` 后才可交接。空闲时在同目录原子换入，保留 `.bak`。打包安装版日常查更未发现新主程序时也可独立维护更新器。缺少安装版本标记、没有安装互斥能力的旧安装和无 OTA 清单的历史发行版仍走完整安装器。已有独立更新器时，若 Runtime 未声明安装锁能力则停止写入并提示修复。
+
+过渡期固定的 Runtime `v0.1.33` 只发行完整安装器和便携包，不附带常驻更新器。先在 Setup 发布签名的 `v0.1.1`，再将随包 Runtime 升级到声明 `operationInstallGuard` 的版本，发行工作流就会生成 OTA 清单和载荷。清单记录随包更新器的版本、大小和 SHA-256。即使无法访问 GitHub，已验签且与该清单完全匹配的本地更新器仍可通过 CNB 交接。Mirror 酱纯载荷使用单独的 `MIRRORCHYAN_OTA_RID` 和 `MIRRORCHYAN_OTA_UPLOAD_TOKEN`，需成对配置。
 
 `candidate.installerSha256` 绑定本地可执行文件，`candidate.updateManifestSha256` 绑定 OTA 清单原始字节。交接只传 `/UPDATE /DIR=<app-root> /TARGET=<tag> /OPERATION_ID=<id> /SILENT`。Mirror 酱查更不带 CDK，下载凭据由更新器按需从配置中读取。更新器只读交接记录，独占安装锁期间 Electron 不得写入。
 

@@ -56,7 +56,7 @@ export async function refreshIdleUpdater(
   }
 }
 
-interface UpdaterRelease {
+export interface UpdaterRelease {
   updaterVersion: string
   asset: string
   size: number
@@ -152,7 +152,8 @@ export async function prepareUpdater(
   backendUrl: string,
   proxy: string | null | undefined,
   signal: AbortSignal,
-  progress?: (message: string) => void
+  progress?: (message: string) => void,
+  bundled?: UpdaterRelease
 ) {
   const directory = join(root, 'updater')
   const installer = join(directory, executable)
@@ -165,6 +166,18 @@ export async function prepareUpdater(
     await mkdir(directory, { recursive: true })
     if (!(await lstat(directory)).isDirectory()) throw new Error('更新器目录无效')
     const local = await inspect(installer)
+    // 主程序已用官方发行资产摘要核验清单。命中同一签名二进制时，CNB 用户无需再访问 GitHub。
+    if (
+      minimum &&
+      bundled?.updaterVersion === minimum &&
+      bundled.asset === executable &&
+      local?.version === minimum &&
+      bundled.size === local.size &&
+      (await sha256(installer)) === bundled.sha256
+    ) {
+      signal.throwIfAborted()
+      return { installer, hash: bundled.sha256 }
+    }
     const release = await releaseInfo(proxy, signal, local?.version)
     const { updaterVersion, size, sha256: hash } = release
     if (

@@ -678,7 +678,7 @@ export class StartupHandoff {
     try {
       const current = tag(version)
       const origin = initialized && tag(initialized)
-      const { installed, active } = await inspectHandoff(
+      const { installed, active, receiptId } = await inspectHandoff(
         client,
         this.config,
         current,
@@ -733,11 +733,11 @@ export class StartupHandoff {
       )
         throw new Error('修复记录已变化，请重新打开应用')
       signal.throwIfAborted()
-      // 提示属于安装交接，与后续是否进入修复无关。必须在换号或归档之前按原编号消费。
+      // 提示属于安装交接，与后续是否进入修复无关。即使旧记录已归档也要按原编号消费。
       const notice = await consumeInstallFailure(
         appRoot,
         version,
-        active?.operationId,
+        active?.operationId ?? receiptId,
         active?.kind === 'full_upgrade' ? active.target.appVersion : undefined
       )
       if (notice === 'launch') this.installNotice.installLaunchFailed = true

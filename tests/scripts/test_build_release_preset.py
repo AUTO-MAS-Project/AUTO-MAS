@@ -196,3 +196,12 @@ def test_cnb_upload_includes_only_manifests_paired_with_setup_zip(
         legacy,
         *update_files,
     }
+
+
+def test_legacy_runtime_only_allows_installer_without_resident_updater(preset):
+    assert not preset.supports_ota({"runtimeVersion": "v0.1.33"})
+    assert preset.supports_ota(
+        {"runtimeVersion": "v0.1.34", "operationInstallGuard": True}
+    )
+    with pytest.raises(ValueError, match="安装期写前互斥"):
+        preset.supports_ota({"runtimeVersion": "v0.1.34"})

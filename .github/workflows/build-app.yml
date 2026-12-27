@@ -249,6 +249,7 @@ jobs:
           python-version: "3.12"
 
       - name: 用随包 Runtime 验证预置 wheel 并写入发行锁
+        id: preset
         env:
           PYTHONUTF8: "1"
           VERSION_TAG: ${{ steps.generate_version_info.outputs.version_tag }}
@@ -260,6 +261,7 @@ jobs:
         shell: pwsh
 
       - name: 核对独立 Updater 的版本、摘要和签名
+        if: steps.preset.outputs.ota == 'true'
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
@@ -279,17 +281,19 @@ jobs:
 
       - name: 构建安装包
         id: setup
-        uses: AUTO-MAS-Project/AUTO-MAS-Setup@e62a4b21088d42d2aaf3dfd7675442877a05ec4b # AUTO-MAS-Setup issue #4
+        uses: AUTO-MAS-Project/AUTO-MAS-Setup@b0d5b01c28c47f469f243bfe1b8eecc21a1ae9af # AUTO-MAS-Setup issue #4
         with:
           version-tag: ${{ steps.generate_version_info.outputs.version_tag }}
           source-dir: frontend/dist/win-unpacked
-          updater-path: updater/auto-mas-updater.exe
+          bundle-updater: ${{ steps.preset.outputs.ota }}
+          updater-path: ${{ steps.preset.outputs.ota == 'true' && 'updater/auto-mas-updater.exe' || '' }}
           output-path: AUTO-MAS-Setup.exe
           install-mode: full
           zstd-level: '19'
 
       - name: 构建完整载荷、同通道前两版增量和更新清单
         id: ota
+        if: steps.preset.outputs.ota == 'true'
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
@@ -298,13 +302,15 @@ jobs:
         run: |
           uv run --no-sync python scripts/build_update_assets.py --packer $env:MAS_PACKER `
             --source frontend/dist/win-unpacked --output ota --version $env:VERSION_TAG `
-            --min-updater-version $env:UPDATER_TAG --mirror-rid="$env:MIRRORCHYAN_OTA_RID"
+            --updater updater/auto-mas-updater.exe --min-updater-version $env:UPDATER_TAG --mirror-rid="$env:MIRRORCHYAN_OTA_RID"
           if ($LASTEXITCODE -ne 0) { throw 'OTA 打包失败' }
 
       - name: 创建便携包压缩包
         run: |
           # 最后再加入 Updater，主程序 OTA 不携带或替换这个独立组件。
-          Copy-Item -LiteralPath updater -Destination frontend/dist/win-unpacked/updater -Recurse
+          if ('${{ steps.preset.outputs.ota }}' -eq 'true') {
+            Copy-Item -LiteralPath updater -Destination frontend/dist/win-unpacked/updater -Recurse
+          }
           Compress-Archive -Path .\frontend\dist\win-unpacked\* -DestinationPath AUTO-MAS-${{ steps.generate_version_info.outputs.version_tag }}-x64.zip -Force
         shell: pwsh
 
@@ -413,6 +419,7 @@ jobs:
 
       - name: 发布 GitHub 发行版
         env:
+          HAS_OTA: ${{ needs.build.outputs.ota_packages != '' }}
           GH_TOKEN: ${{ github.token }}
           VERSION_TAG: ${{ needs.build.outputs.version_tag }}
           IS_PRERELEASE: ${{ needs.build.outputs.is_prerelease }}
@@ -449,13 +456,16 @@ jobs:
             [已有 Mirror酱 CDK ？前往 Mirror酱 高速下载](https://mirrorchyan.com/zh/projects?rid=AUTO_MAS&source=auto-mas-release)
         run: |
           # 带附件时 gh 会先创建草稿，全部上传成功后再公开，避免不可变发行版缺件。
+          ota=()
+          if [[ "$HAS_OTA" == true ]]; then
+            ota=("artifacts/ota/AUTO-MAS-Update-Manifest-$VERSION_TAG-x64.json" artifacts/ota/*.maspkg)
+          fi
           gh release create "$VERSION_TAG" --verify-tag --title "$VERSION_TAG" \
             --prerelease="$IS_PRERELEASE" --notes "$RELEASE_BODY" \
             "artifacts/AUTO-MAS-Setup-$VERSION_TAG-x64.zip" \
             "artifacts/AUTO-MAS-Setup-$VERSION_TAG-x64.zip.json" \
             "artifacts/AUTO-MAS-$VERSION_TAG-x64.zip" \
-            "artifacts/ota/AUTO-MAS-Update-Manifest-$VERSION_TAG-x64.json" \
-            artifacts/ota/*.maspkg
+            "${ota[@]}"
 
       - name: 通知 dev 上的 SDK 机器人补齐发行标签
         # 已发布的软件包不因通知失败重发。后续 dev 构建或手动同步可补齐。
@@ -521,7 +531,7 @@ jobs:
   mirror-ota:
     name: 同步 Mirror 酱更新包 ${{ matrix.package.asset }}
     needs: [build, release]
-    if: vars.MIRRORCHYAN_OTA_RID != ''
+    if: vars.MIRRORCHYAN_OTA_RID != '' && needs.build.outputs.ota_packages != ''
     runs-on: ubuntu-latest
     permissions:
       contents: read

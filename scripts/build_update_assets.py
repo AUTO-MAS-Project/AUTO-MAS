@@ -112,6 +112,7 @@ def build(
     version: str,
     min_updater_version: str,
     mirror_rid: str,
+    updater: Path,
 ) -> None:
     match = PRE_RELEASE_PATTERN.fullmatch(version)
     if not match or match[4] not in (None, "beta"):
@@ -193,6 +194,15 @@ def build(
         mirror_rid=mirror_rid,
         min_updater_version=min_updater_version,
     )
+    # 发行工作流已核验独立更新器的签名和版本。只绑定其身份，载荷中不存放更新器。
+    data = json.loads(manifest.read_text(encoding="utf8"))
+    data["updater"] = {
+        "updaterVersion": min_updater_version,
+        "asset": updater.name,
+        "size": updater.stat().st_size,
+        "sha256": sha256(updater),
+    }
+    manifest.write_text(json.dumps(data, indent=2), encoding="utf8")
     if path := os.getenv("GITHUB_OUTPUT"):
         with open(path, "a", encoding="utf8") as stream:
             print("packages=" + json.dumps(packages), file=stream)
@@ -206,4 +216,5 @@ if __name__ == "__main__":
     parser.add_argument("--version", required=True)
     parser.add_argument("--min-updater-version", required=True)
     parser.add_argument("--mirror-rid", default="")
+    parser.add_argument("--updater", required=True, type=Path)
     build(**vars(parser.parse_args()))
