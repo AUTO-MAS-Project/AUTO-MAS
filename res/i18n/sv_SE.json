@@ -1938,7 +1938,7 @@
   "core.setting.basic.cursorSizeHint": "Gäller endast egna muspekare. Bildens ursprungliga storlek används som standard.",
   "core.setting.basic.cursorSizeReset": "Återställ standard",
   "core.setting.basic.cursorSizeSaveFailed": "Kunde inte spara markör storlek",
-  "core.setting.basic.cursorTip": "Välj en global pekareffekt. Azur ger ett ljusblått spår och ringar vid klick. Resurssparläget pausar effekterna. Vätskeeffekten behöver bekräftas.",
+  "core.setting.basic.cursorTip": "Välj en global pekareffekt. Azur visar en ring av ljus när du klickar och ett blått ljusspår när du drar. Resurssparläget pausar effekterna. Vätskeeffekten behöver bekräftas.",
   "core.setting.basic.customBackground": "Bakgrundsbild",
   "core.setting.basic.customBackgroundClear": "Ta bort bakgrund",
   "core.setting.basic.customBackgroundDimensionsUnsupported": "Bakgrundsbild dimensioner för stora eller filen är ogiltig",

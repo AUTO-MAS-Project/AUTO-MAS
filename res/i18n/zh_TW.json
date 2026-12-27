@@ -1938,7 +1938,7 @@
   "core.setting.basic.cursorSizeHint": "僅對自訂游標生效，預設使用外觀包原始尺寸",
   "core.setting.basic.cursorSizeReset": "恢復預設",
   "core.setting.basic.cursorSizeSaveFailed": "儲存游標大小失敗",
-  "core.setting.basic.cursorTip": "選擇全域游標動畫。蔚藍游標帶有淺藍色拖尾與點擊波紋；低效能模式下暫停動畫。開啟流體游標前會再次確認。",
+  "core.setting.basic.cursorTip": "選擇全域游標動畫。蔚藍游標在點擊時綻開光圈，按住拖曳時留下藍色光帶。低效能模式下暫停動畫。開啟流體游標前會再次確認。",
   "core.setting.basic.customBackground": "背景圖片",
   "core.setting.basic.customBackgroundClear": "移除背景",
   "core.setting.basic.customBackgroundDimensionsUnsupported": "背景圖片尺寸過大或檔案無效",

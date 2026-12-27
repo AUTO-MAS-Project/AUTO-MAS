@@ -1938,7 +1938,7 @@
   "core.setting.basic.cursorSizeHint": "仅对自定义光标生效，默认使用外观包原始尺寸",
   "core.setting.basic.cursorSizeReset": "恢复默认",
   "core.setting.basic.cursorSizeSaveFailed": "保存光标大小失败",
-  "core.setting.basic.cursorTip": "选择全局光标动效。蔚蓝光标带浅蓝拖尾和点击波纹；低性能模式下暂停动效。开启流体光标前会二次确认。",
+  "core.setting.basic.cursorTip": "选择全局光标动效。蔚蓝光标在点击时绽开光圈，按住拖动时留下蓝色光带。低性能模式下暂停动效。开启流体光标前会再次确认。",
   "core.setting.basic.customBackground": "背景图片",
   "core.setting.basic.customBackgroundClear": "移除背景",
   "core.setting.basic.customBackgroundDimensionsUnsupported": "背景图片尺寸过大或文件无效",
