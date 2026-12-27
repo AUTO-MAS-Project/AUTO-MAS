@@ -178,6 +178,8 @@ T02（`python -m app.plugin.release_query`）提供 `catalog`、`yanks` 及并�
 
 ### 4.1 备份分工与现网 `UpgradeBackup` 衔接
 
+三目录全量备份。Runtime 声明 `operation.rotation.v1` 时，在线变更在 `backing_up` 请求 `operation prune-backups`，保留最近两份可用历史恢复点以及活动、修复和引用中的备份。写包预留完整恢复与临时快照空间，恢复按 ZIP 展开体积检查。容量不足返回 `INSUFFICIENT_DISK_SPACE`，只有在线备份明确在拆卸前拒绝时才允许解封接单。
+
 - **纯 Go Runtime 零 SQLite 引擎绑定**：T01 只冻结三目录备份的公共接口字段（`executor`、`completedAt`、`verifiedAtStop`、`archivePath`/`archiveSha256`、`restoreRequiredBeforeConfigLoad`）与停稳复核语义（「确认在线备份覆盖旧后端最后一次写入则 `reused`，否则在停稳状态重备 `rebacked_up`」）；具体如何做停稳复核及处理业务数据目录内 SQLite WAL 快照，交由 T08 结合主仓与纯 Go Runtime 实码验证定型，**契约不强制纯 Go Runtime 内嵌 SQLite 引擎，也不在 T01 提前写死跨语言字节水印公式**。
 - **与现网 `UpgradeBackup` 衔接**：操作级归档（`<data-root>/backup/AUTO-MAS-op-<operationId>.zip`）与现网 `app/core/config/upgrade_backup.py`（`UpgradeBackup`）分阶段过渡——T08/T11 实施期间以 `active.json` 协调避免同一升级重复备份，T18 启用新架构后由新链路承接并退场旧入口。
 

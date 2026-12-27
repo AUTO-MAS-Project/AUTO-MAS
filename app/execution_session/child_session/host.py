@@ -479,6 +479,26 @@ class Host:
         EnvironmentRepair(self._repair_log).undo(record_id)
         self.report("undo_repair_finished")
 
+    def _matches_child(self, approved: int | None) -> bool:
+        current = child_session()
+        self.log(
+            "session_check",
+            existing=current,
+            adopt=approved is not None,
+            matches=current == approved,
+        )
+        if current != approved:
+            self.report(
+                "state",
+                state="idle",
+                code="existing_child_session"
+                if approved is None
+                else "session_changed",
+                existingSessionId=current,
+            )
+            return False
+        return True
+
     def connect(
         self,
         command: dict,
@@ -487,6 +507,10 @@ class Host:
         *,
         auth_mode: AuthMode | None = None,
     ) -> None:
+        # 先询问是否接管，再请求登录方式。验证凭据后仍须复查目标。
+        approved = command.get("adoptSessionId")
+        if not self._matches_child(approved):
+            return
         account, sid = credentials.current_identity()
         path = credentials.credential_path(self.root)
         explicit = auth_mode is not None or password is not None
@@ -527,23 +551,7 @@ class Host:
                             self.report("authentication_failure", **failure)
                     raise
 
-        approved = command.get("adoptSessionId")
-        current = child_session()
-        self.log(
-            "session_check",
-            existing=current,
-            adopt=approved is not None,
-            matches=current == approved,
-        )
-        if current != approved:
-            self.report(
-                "state",
-                state="idle",
-                code="existing_child_session"
-                if approved is None
-                else "session_changed",
-                existingSessionId=current,
-            )
+        if not self._matches_child(approved):
             return
 
         if choice.mode == "credssp":

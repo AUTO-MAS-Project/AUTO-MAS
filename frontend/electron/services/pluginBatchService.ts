@@ -717,10 +717,15 @@ export class PluginBatchService {
 
       // 在线归档、拆卸后的清单和换入前复核都包含前端配置。预览与等待任务期间仍正常保存。
       resumeWindowState = pauseWindowStateSaves(join(dataRoot, 'config/frontend_config.json'))
+      checkpoint(appRoot, op, 'backing_up')
+      if (capabilities.hello.capabilities.includes('operation.rotation.v1')) {
+        progress('正在检查历史操作备份')
+        await handoff.pruneBackups().catch(error => logger.warn('历史操作备份轮换未完成', error))
+        signal.throwIfAborted()
+      }
       // 发出的归档请求须等到明确结果，期间可登记取消，禁止提前解封。
       backupUnconfirmed = true
       progress('正在刷盘并保存本批数据备份')
-      checkpoint(appRoot, op, 'backing_up')
       op.failureEvidence.lastSuccessfulStage = 'candidate_verify'
       op.backup = await onlineBackup({ operationId: id, ownerId, instanceId }, (endpoint, body) =>
         backend.requestHandoffControl(endpoint, {
@@ -756,7 +761,8 @@ export class PluginBatchService {
       }
       progress('正在受控停止旧后端')
       op.failureEvidence.lastSuccessfulStage = 'change_drain_backup'
-      await backend.stopForUpgrade(pid, leaseId)
+      // 后端在退出时还需对完整数据目录计算执行后摘要。
+      await backend.stopForUpgrade(pid, leaseId, { shutdownTimeoutSeconds: 120 })
       signal.throwIfAborted()
       await handoff.verifyTakeover()
       op.processHandoff.oldBackend.exitedAt = new Date().toISOString()
@@ -853,13 +859,15 @@ export class PluginBatchService {
                   : undefined,
             }
           : undefined
+      const message = issues instanceof Error ? issues.message : String(issues)
+      if (repair && report?.code === 'INSUFFICIENT_DISK_SPACE') report.message = message
       this.set({
         ...this.snapshot,
         operationId: id,
         phase: repair ? 'repair' : batch.controller.signal.aborted ? 'cancelled' : 'failed',
         canEnterRepair:
           repair && !!op.processHandoff.oldBackend?.exitedAt && !backend.getStatus().isRunning,
-        message: issues instanceof Error ? issues.message : String(issues),
+        message,
         report,
       })
     } finally {

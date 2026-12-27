@@ -336,7 +336,6 @@ const isAutoStart = process.argv.includes('--auto-start') || isScheduledWakeup
 // 配置接口
 interface AppConfig extends DesktopMascotHostPreferences {
   confirmBeforeClose: boolean
-  desktopSessionMinimizeToTray?: boolean
   desktopSessionResolution?: unknown
   upgradeBackup?: { enabled?: boolean; directory?: string | null }
   lastCloseAction: 'quit' | 'tray'
@@ -365,7 +364,6 @@ interface AppConfig extends DesktopMascotHostPreferences {
 // 默认配置
 const defaultConfig: AppConfig = {
   confirmBeforeClose: true,
-  desktopSessionMinimizeToTray: false,
   lastCloseAction: 'quit',
   UI: {
     IfShowTray: false,
@@ -697,7 +695,7 @@ function stopOwnedBackendForQuit(automatic?: OwnedAutomaticApplicationExit): Pro
   if (quitBackendFlight) return quitBackendFlight
   const reason = automatic?.receipt.reason ?? (relaunchAfterQuit ? 'restart' : 'normal')
   const sessionPolicy: DesktopSessionQuitPolicy = automatic ? 'default' : quitSessionPolicy
-  quitBackendFlight = stopDesktopStartup(true, reason, automatic, false, sessionPolicy)
+  quitBackendFlight = stopDesktopStartup(true, reason, automatic, !automatic, sessionPolicy)
     .then(() => {
       if (automatic) {
         relaunchAfterQuit = reason === 'restart'
@@ -789,33 +787,37 @@ async function forceQuitAfterRendererTimeout(reason: string): Promise<void> {
   }
 }
 
-// 非正常停机只可确认关闭本地 UI；绝不冒用正常退出的分身凭证。
-function offerProvenLocalWindowExit(): Promise<void> | null {
+// 后端已终止时直接完成原退出或重启请求。仅监督器失联时需另行确认只关窗口。
+function finishAfterBackendExit(): Promise<void> | null {
   if (localWindowExitConfirmation) return localWindowExitConfirmation
-  if (
-    !desktopSession ||
-    getBackendOwnership() !== 'owned' ||
-    relaunchAfterQuit ||
-    quitBackendFlight
-  )
-    return null
-  const proof = localWindowExitProof()
+  if (!desktopSession || getBackendOwnership() !== 'owned' || quitBackendFlight) return null
+  const stopped = localWindowExitProof()
+  const proof = stopped ?? localWindowExitProof(true)
   if (!proof || !canReserveLocalWindowExit()) return null
   const windows = desktopSession
   clearQuitFallback()
   quitRequestInFlight = true
   localWindowExitConfirmation = (async () => {
-    const confirmed = await windows.confirmLocalWindowExit()
+    const confirmed = stopped !== undefined || (await windows.confirmLocalWindowExit())
     if (!confirmed || !canReserveLocalWindowExit() || !reserveLocalWindowExit(proof)) {
       cancelQuitRequest()
       return
     }
     localWindowExitAccepted = true
     reserveLocalWindowUpdateAdmission()
+    if (!stopped) relaunchAfterQuit = false
     cancelScheduledWakeupQuit()
-    closeTelemetry?.finish({ close_kind: closeTelemetryKind, outcome: 'failure' })
+    // 后端退出后，本地 RDP 组件仍可能正在换入或回滚，等已受理的写入结束。
+    await localRdp?.waitForSystemOperations()
+    closeTelemetry ??= beginMainFeature('app_close_finished')
+    closeTelemetry.finish({
+      close_kind: closeTelemetryKind,
+      outcome: stopped ? 'accepted' : 'failure',
+    })
     closeTelemetry = null
-    logger.warn('后端进程已停止，仅关闭本地窗口；未核实分身状态')
+    logger.warn(
+      stopped ? '后端已异常停止，按用户请求退出或重启' : '无法确认后端状态，用户选择仅关闭本地窗口'
+    )
     // 本地资源写入可以收束；不再尝试下载释放、后端停止或分身风险查询。
     await finishAssetPackageJobs()
     finalizeElectronWindows()
@@ -837,7 +839,7 @@ function requestRendererClose(
 ): void {
   if (!canRequestRendererClose({ coordinatedQuit, forceQuitInProgress, quitRequestInFlight }))
     return
-  if (!checkedSession && offerProvenLocalWindowExit()) return
+  if (!checkedSession && finishAfterBackendExit()) return
   if (desktopSession && !checkedSession) {
     quitRequestInFlight = true
     void desktopSession.confirmAppQuit().then(consent => {
@@ -1949,7 +1951,7 @@ ipcMain.handle('app-prepare-quit', async event => {
   if (!isApplicationWindowSender(event, mainWindow, { allowDevelopment: true })) return null
   if (coordinatedQuit || forceQuitInProgress || quitBackendFlight) return null
   if (activeQuitPreparation !== null) return activeQuitPreparation
-  const localOnly = offerProvenLocalWindowExit()
+  const localOnly = finishAfterBackendExit()
   if (localOnly) {
     await localOnly
     return null
@@ -2196,7 +2198,6 @@ ipcMain.handle('save-config', (event, patch, defaults) => {
     desktopMascot.configChanged(patch)
 
     if (patch && typeof patch === 'object') {
-      if ('desktopSessionMinimizeToTray' in patch) desktopSession?.refreshMinimizePreference()
       const themeChanged = [
         'themeMode',
         'themeColor',
@@ -2470,13 +2471,7 @@ app.whenReady().then(async () => {
     () => mainWindow,
     mainWindowIcon,
     () => loadConfig().language,
-    () => {
-      const config = loadConfig()
-      return {
-        minimizeToTray: config.desktopSessionMinimizeToTray,
-        resolution: config.desktopSessionResolution,
-      }
-    },
+    () => ({ resolution: loadConfig().desktopSessionResolution }),
     {
       refresh(ensureVisible = false) {
         try {

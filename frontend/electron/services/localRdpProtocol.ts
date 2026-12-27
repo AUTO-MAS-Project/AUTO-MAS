@@ -4,6 +4,11 @@ export type LocalRdpMode = 'desktop-session' | 'local-rdp'
 export type LocalRdpControlMode = 'manual' | 'mas'
 export type LocalRdpResolution = '1080p' | '1440p' | 'primary'
 
+export interface ChildSessionState {
+  enabled: boolean
+  session: 'none' | 'unmanaged' | 'connected' | 'busy'
+}
+
 export interface LocalRdpAccount {
   username: string
   sid: string
@@ -126,7 +131,7 @@ export interface LocalRdpRequest {
     { mode: LocalRdpMode; expectedMode: LocalRdpMode; checkOnly: boolean },
     { mode: LocalRdpMode },
   ]
-  childState: [undefined, { enabled: boolean }]
+  childState: [undefined, ChildSessionState]
   enableChild: [{ expectedMode: 'desktop-session' }, { enabled: boolean }]
   disableChildForSwitch: [{ expectedMode: 'desktop-session' }, { disabled: boolean }]
   detect: [undefined, LocalRdpDetection]

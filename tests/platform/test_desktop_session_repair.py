@@ -776,3 +776,24 @@ def test_late_detach_from_old_window_preserves_current_view(monkeypatch):
     instance.command({"action": "detach", "attachmentId": "new-window"})
     instance.viewer.detach.assert_called_once()
     assert instance.viewer.attachment_id is None
+
+
+def test_takeover_precedes_auth_and_rechecks_child(tmp_path, monkeypatch):
+    from app.execution_session.child_session import host
+
+    children = iter([7, 7, 8])
+    checked = []
+    reports = []
+    monkeypatch.setattr(host, "child_session", lambda: next(children))
+    monkeypatch.setattr(host.credentials, "current_identity", lambda: ("user", "sid"))
+    monkeypatch.setattr(host.credentials, "validate", lambda _: checked.append(True))
+    instance = host.Host(tmp_path)
+    instance.report = lambda event, **fields: reports.append(fields)
+    instance.connect({}, "test-only", 3389)
+    assert reports[-1]["code"] == "existing_child_session"
+    assert reports[-1]["existingSessionId"] == 7
+    assert not checked
+    instance.connect({"adoptSessionId": 7}, "test-only", 3389)
+    assert checked == [True]
+    assert reports[-1]["code"] == "session_changed"
+    assert instance.viewer is None
