@@ -200,7 +200,8 @@ export const useSchedulerStore = defineStore('scheduler', () => {
     return tab
   }
   function ensureRun(state: TaskRuntimeState) {
-    const targetId = state.mode === TaskMode.AUTO_PROXY ? state.targetId : null
+    if (state.mode !== TaskMode.AUTO_PROXY) return
+    const { targetId } = state
     const existing = tabs.value.find(tab => tab.taskId === state.taskId)
     if (existing) {
       if (existing.automatic && existing.selectedTaskId === null && targetId)

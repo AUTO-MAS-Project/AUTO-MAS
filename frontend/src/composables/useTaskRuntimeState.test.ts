@@ -300,6 +300,51 @@ describe('远程网页补看已结束运行', () => {
     vi.unstubAllGlobals()
   })
 
+  it('调度台只为自动代理建页签，配置和查看会话仍可从运行与结束快照查到', async () => {
+    vi.stubGlobal('sessionStorage', { getItem: () => null, setItem: vi.fn() })
+    const runtime = await loadRuntimeState()
+    const { createPinia } = await import('pinia')
+    const { useSchedulerStore } = await import('@/stores/scheduler')
+    const scheduler = useSchedulerStore(createPinia())
+    scheduler.bootstrap()
+    try {
+      const snapshot = (taskId: string, mode: TaskMode) => ({
+        taskId,
+        mode,
+        scripts: [{ scriptId: 's1', scriptType: 'MAA' }],
+        task: { info: { mode } },
+      })
+      const edit = snapshot('edit', TaskMode.SCRIPT_CONFIG)
+      const view = snapshot('view', TaskMode.SCRIPT_VIEW)
+      getRuntimeTasks.mockResolvedValue({ tasks: [edit] })
+      getFinishedTasks.mockResolvedValue(EMPTY_SNAPSHOT)
+      runtime.registerAcceptedTask(edit.taskId, edit.mode)
+      subscriptionHandlers.get('TaskManager:task.created')!({
+        id: 'TaskManager',
+        type: 'task.created',
+        data: view,
+      })
+      expect(scheduler.tabs).toHaveLength(1)
+      expect(scheduler.activeTab).toBe('main')
+
+      const run = { ...snapshot('run', TaskMode.AUTO_PROXY), targetId: 'queue' }
+      getRuntimeTasks.mockResolvedValue({ tasks: [edit, run] })
+      getFinishedTasks.mockResolvedValue({
+        tasks: [
+          { ...view, taskId: 'offline-view', log: '预览已结束' },
+          { ...run, taskId: 'offline-run', log: '代理已结束' },
+        ],
+      })
+      await runtime.refreshTaskRuntimeSnapshot()
+      expect(runtime.getTaskRuntimeState('edit')?.phase).toBe('active')
+      expect(runtime.getTaskRuntimeState('offline-view')?.log).toBe('预览已结束')
+      expect(scheduler.tabs.map(tab => tab.taskId)).toEqual([null, 'run', 'offline-run'])
+    } finally {
+      scheduler.$dispose()
+      runtime.disposeTaskRuntimeState()
+    }
+  })
+
   it('首次快照补回运行结束后才连上时错过的最终日志，再次快照不重复补回', async () => {
     getRuntimeTasks.mockResolvedValue(EMPTY_SNAPSHOT)
     getFinishedTasks.mockResolvedValue({
