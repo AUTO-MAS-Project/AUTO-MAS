@@ -1,4 +1,6 @@
+import hashlib
 import json
+import os
 import sqlite3
 import sys
 import zipfile
@@ -7,10 +9,142 @@ from pathlib import Path
 
 import pytest
 
-from app.core.operation_backup import publish_backup
-from app.core.operation_restore import ROOTS, managed_startup, validate_entries
+from app.core.operation_backup import inventory, publish_backup, source_digest
+from app.core.operation_restore import (
+    ROOTS,
+    check_location,
+    managed_startup,
+    validate_entries,
+)
 
 ID = "01K9T1B000A1B2C3D4E5F6G7H8"
+
+
+def test_inventory_tracks_contents_and_paths_with_missing_roots(tmp_path):
+    data = tmp_path / "data"
+    data.mkdir()
+    file = data / "file"
+    file.write_bytes(b"abc")
+    original = inventory(tmp_path)
+    assert original == {
+        "config": None,
+        "history": None,
+        "data": None,
+        "data/file": "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+    }
+    stamp = file.stat()
+    file.write_bytes(b"xyz")
+    os.utime(file, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
+    assert source_digest(inventory(tmp_path)) != source_digest(original)
+    file.write_bytes(b"abc")
+    file.rename(data / "renamed")
+    assert source_digest(inventory(tmp_path)) != source_digest(original)
+
+
+@pytest.mark.parametrize("relative", ["data", "data/assets/images"])
+def test_inventory_rejects_redirected_parent_even_when_leaf_is_missing(
+    tmp_path, relative
+):
+    target = tmp_path / "elsewhere"
+    target.mkdir()
+    link = tmp_path / relative
+    link.parent.mkdir(parents=True, exist_ok=True)
+    if sys.platform == "win32":
+        import _winapi
+
+        _winapi.CreateJunction(str(target), str(link))
+    else:
+        link.symlink_to(target, target_is_directory=True)
+    with pytest.raises(ValueError, match="Redirected"):
+        check_location(link / "missing")
+    with pytest.raises(ValueError, match="Redirected"):
+        inventory(tmp_path)
+
+
+def test_inventory_combines_wide_and_nested_directories(tmp_path):
+    expected: dict[str, str | None] = dict.fromkeys(ROOTS)
+    # 子目录和文件各跨过一次扫描窗口，后续批次不能被截断。
+    for index in range(525):
+        directory = f"data/资源-{index}"
+        (tmp_path / directory).mkdir(parents=True)
+        expected[directory] = None
+        name = f"{directory}/frame.png"
+        content = str(index).encode()
+        (tmp_path / name).write_bytes(content)
+        expected[name] = hashlib.sha256(content).hexdigest()
+    assert inventory(tmp_path) == expected
+
+
+def test_inventory_hashes_only_bytes_read_across_files_and_blocks(tmp_path):
+    data = tmp_path / "data"
+    data.mkdir()
+    files = {
+        "large": b"abc" * 200_000,
+        "small": b"x",
+        "empty": b"",
+        "exact": b"z" * 262_144,
+    }
+    for name, content in files.items():
+        (data / name).write_bytes(content)
+    actual = inventory(tmp_path)
+    for name, content in files.items():
+        assert actual[f"data/{name}"] == hashlib.sha256(content).hexdigest()
+
+
+def test_inventory_rejects_directory_replaced_during_read(tmp_path, monkeypatch):
+    from app.core import operation_backup
+
+    directory = tmp_path / "data" / "assets"
+    directory.mkdir(parents=True)
+    if not directory.stat().st_ino:
+        pytest.skip("File system does not expose directory identity")
+    (directory / "frame.png").write_bytes(b"old")
+    original = operation_backup.hexdigest
+
+    def read(path, *args):
+        digest = original(path, *args)
+        directory.rename(tmp_path / "previous")
+        directory.mkdir()
+        (directory / "frame.png").write_bytes(b"new")
+        return digest
+
+    monkeypatch.setattr(operation_backup, "hexdigest", read)
+    with pytest.raises(ValueError, match="changed"):
+        inventory(tmp_path)
+
+
+def test_backup_does_not_publish_partial_inventory(tmp_path, monkeypatch):
+    from app.core import operation_backup
+
+    data = tmp_path / "data"
+    data.mkdir()
+    for index in range(100):
+        (data / str(index)).touch()
+    original = operation_backup.hexdigest
+
+    def read(path, *args):
+        if path == data / "80":
+            raise PermissionError(path)
+        return original(path, *args)
+
+    monkeypatch.setattr(operation_backup, "hexdigest", read)
+    with pytest.raises(PermissionError):
+        publish_backup(tmp_path, ID)
+    assert not list((tmp_path / "backup").iterdir())
+
+
+@pytest.mark.parametrize("reported, workers", [(None, 1), (4, 2)])
+def test_backup_falls_back_when_affinity_unavailable(monkeypatch, reported, workers):
+    from app.core import operation_backup
+
+    def denied(self):
+        raise operation_backup.psutil.AccessDenied()
+
+    monkeypatch.setattr(os, "cpu_count", lambda: reported)
+    monkeypatch.setattr(
+        operation_backup.psutil.Process, "cpu_affinity", denied, raising=False
+    )
+    assert operation_backup._scan_workers() == workers
 
 
 @pytest.fixture
