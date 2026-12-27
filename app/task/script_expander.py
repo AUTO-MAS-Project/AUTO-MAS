@@ -13,12 +13,7 @@ from app.config import LockTicket
 from app.core import ChangeGate, Config, Notify, Publisher
 from app.core.background_tasks import wait_until_settled
 from app.core.ws import protocol
-from app.execution_session import WorkerLaunchSpec, run_remote_script, sessions
-from app.execution_session.admission import (
-    query_task_reason,
-    reason_message,
-    remote_reason,
-)
+from app.execution_session import WorkerLaunchSpec, sessions
 from app.execution_session.errors import SessionCleanupUnconfirmed
 from app.models.config import ScriptEntry
 from app.models.schema import WSTaskCompletedData, WSTaskNoticeData, scheduler_tree
@@ -36,6 +31,12 @@ from app.task.context import TaskContext
 from app.task.game import acquire_configured_device
 from app.task.history_core import TaskHistorySession, record_resource_failure
 from app.task.lifecycle import TaskBase
+from app.task.runtime.admission import (
+    query_task_reason,
+    reason_message,
+    remote_reason,
+)
+from app.task.runtime.host import run_remote_script
 from app.task.script_update import ScriptRecoverySession
 from app.utils import get_logger
 from app.utils.common.fluxdown_cli import FluxdownCancelUnconfirmed

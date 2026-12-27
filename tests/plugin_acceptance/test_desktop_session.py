@@ -2,7 +2,7 @@
 
 from whimbox_adapter.config import WhimboxConfig
 
-from app.execution_session.admission import query_task_reason
+from app.task.runtime.admission import query_task_reason
 
 
 def test_unregistered_whimbox_is_unavailable():

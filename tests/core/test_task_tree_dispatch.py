@@ -928,8 +928,8 @@ async def test_desktop_queue_rechecks_plugin_before_admission(
     queue_item.Info.ScriptId = sid
     await queue_item.commit()
 
-    from app.execution_session.temporary import preview
     from app.plugin.base.script import ScriptAdapterPlugin
+    from app.task.runtime.temporary import preview
 
     class Adapter(ScriptAdapterPlugin):
         script_type_key = "ProbeAdapter"

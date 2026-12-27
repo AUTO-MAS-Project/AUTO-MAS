@@ -18,9 +18,6 @@ from pydantic_core import to_jsonable_python
 from app.config.fields.exposure import can_project_field
 from app.config.task_fields import _is_task_result, _same_task_value
 
-from .errors import SessionUnavailable
-from .protocol import Frame
-
 if TYPE_CHECKING:
     from app.models.config import ScriptEntry, UserEntry
 
@@ -38,6 +35,8 @@ def _worker_value(value, *, complete: bool = False):
         return _UNPROJECTABLE
     if value is None or type(value) in (bool, int, float, str):
         return value
+    if isinstance(value, bytes) and not complete:
+        return value
     if isinstance(value, (UUID, PurePath, date, datetime, time, timedelta, Decimal)):
         return to_jsonable_python(value)
     if isinstance(value, Enum):
@@ -48,15 +47,20 @@ def _worker_value(value, *, complete: bool = False):
         values = [_worker_value(item, complete=complete) for item in value]
         if any(x is _UNPROJECTABLE for x in values):
             return _UNPROJECTABLE
-        return sorted(values, key=_dump) if type(value) in (set, frozenset) else values
+        if type(value) in (set, frozenset):
+            # 输入可以包含非 UTF-8 字节串，不能用 JSON 文本给它们排序。
+            return sorted(values, key=_dump if complete else repr)
+        return values
     if type(value) is dict:
         out = {}
         for key, item in value.items():
             k = _worker_value(key, complete=complete)
             v = _worker_value(item, complete=complete)
-            if type(k) not in (str, int) or v is _UNPROJECTABLE or str(k) in out:
+            if complete and type(k) is int:
+                k = str(k)
+            if type(k) not in (str, int) or v is _UNPROJECTABLE or k in out:
                 return _UNPROJECTABLE
-            out[str(k)] = v
+            out[k] = v
         return out
     if isinstance(value, BaseModel):
         fields = worker_fields(value, complete=complete)
@@ -68,15 +72,18 @@ def _worker_value(value, *, complete: bool = False):
 
 def worker_fields(
     model: BaseModel, *, complete: bool = False, excluded: Collection[str] = ()
-) -> Frame:
+) -> dict:
     payload = {}
     values = object.__getattribute__(model, "__dict__")
     for name, field in type(model).model_fields.items():
         if name in excluded or name not in values or not can_project_field(field):
             continue
         value = _worker_value(values[name], complete=complete)
-        if value is not _UNPROJECTABLE:
-            payload[name] = value
+        if value is _UNPROJECTABLE:
+            if complete:
+                continue
+            raise ValueError(f"任务字段无法无损传输：{type(model).__name__}.{name}")
+        payload[name] = value
     return payload
 
 
@@ -120,10 +127,10 @@ def _wire_matches(value: object, wire: object) -> bool:
 def parse_runtime_value(field: FieldInfo, wire: object) -> object:
     """严格验证线型，拒绝未提供或多提供的嵌套列及被丢弃的元素。"""
     if not _round_trips(field.annotation, field.metadata):
-        raise SessionUnavailable("运行结果字段没有可用的线型")
+        raise ValueError("运行结果字段没有可用的线型")
     value = TypeAdapter(field.annotation).validate_json(_dump(wire), strict=True)
     if not _wire_matches(value, wire):
-        raise SessionUnavailable("运行结果字段无法无损同步")
+        raise ValueError("运行结果字段无法无损同步")
     return value
 
 
@@ -144,7 +151,7 @@ def runtime_value(field: FieldInfo, value: object):
             return result
     except (TypeError, ValueError):
         pass
-    raise SessionUnavailable("运行结果字段无法无损同步")
+    raise ValueError("运行结果字段无法无损同步")
 
 
 def _round_trips(annotation, metadata=(), parents=()) -> bool:
@@ -204,7 +211,7 @@ def _round_trips(annotation, metadata=(), parents=()) -> bool:
     )
 
 
-def runtime_paths(entry: "ScriptEntry | UserEntry", payload: Frame) -> RuntimePaths:
+def runtime_paths(entry: "ScriptEntry | UserEntry", payload: dict) -> RuntimePaths:
     """只留本次完整下发的结果键；具体字段用途由配置层解释。"""
     paths = set()
     for group in type(entry)._cfg_group_fields:
@@ -218,7 +225,7 @@ def runtime_paths(entry: "ScriptEntry | UserEntry", payload: Frame) -> RuntimePa
             try:
                 if runtime_matches(field, model.__dict__[name], projected[name]):
                     paths.add((group, name))
-            except (TypeError, ValueError, SessionUnavailable):
+            except (TypeError, ValueError):
                 # 读取投影保留原路径；真正尝试持久化不完整结果时明确拒绝。
                 continue
     return frozenset(paths)

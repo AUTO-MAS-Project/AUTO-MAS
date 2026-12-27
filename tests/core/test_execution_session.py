@@ -164,8 +164,8 @@ async def test_queue_snapshot_falls_back_only_for_persisted_other_mode(
     path.write_text(path.read_text().replace('"user1"', '"renamed"'))
     from app.core import Publisher
     from app.core.ws import protocol
-    from app.execution_session.mirror import snapshot
     from app.models.schema import WSTaskCompletedData
+    from app.task.runtime.mirror import snapshot
 
     finished = manager.get_finished_snapshot().tasks[-1].task.model_dump(mode="json")
     ws = [
@@ -639,7 +639,7 @@ def test_worker_services_before_real_adapter_import(tmp_path):
     root = Path(__file__).resolve().parents[2]
     paths = [root, root / "plugins/auto_mas_core/src"]
     code = """
-from app.execution_session.services import WorkerServices, install_worker_services
+from app.task.runtime.services import WorkerServices, install_worker_services
 services = WorkerServices(*(object() for _ in range(7)))
 install_worker_services(services)
 import auto_mas_core
@@ -1001,10 +1001,10 @@ async def test_user_patch_after_commit_uses_host_ticket_and_rejects_late_write()
         config_manager,
         legacy,
     )
-    from app.execution_session.remote_runner import RemoteL3Runner
-    from app.execution_session.rpc_bridge import Accounts
     from app.models.config import UserEntry
     from app.models.task import TaskUserItem
+    from app.task.runtime.clients import Accounts
+    from app.task.runtime.host import RemoteL3Runner
 
     class PatchUserConfig(UserEntry):
         class CurrentInfo(UserEntry.Info):
@@ -1101,10 +1101,10 @@ async def test_group_lock_rolls_back_busy_prefix_and_releases_after_failure():
     from uuid import uuid4
 
     from app.config import ConfigCollection, collection
-    from app.execution_session.remote_runner import RemoteL3Runner
-    from app.execution_session.rpc_bridge import Accounts
     from app.models.config import UserEntry
     from app.models.task import TaskUserItem
+    from app.task.runtime.clients import Accounts
+    from app.task.runtime.host import RemoteL3Runner
 
     class GroupUserConfig(UserEntry):
         pass
@@ -1158,9 +1158,9 @@ async def test_worker_download_keeps_one_reference_until_l3_exit(monkeypatch):
     from unittest.mock import AsyncMock, Mock
 
     from app.core import Downloads
-    from app.execution_session.remote_runner import RemoteL3Runner
-    from app.execution_session.rpc_bridge import WorkerDownloads
     from app.models.schema import DownloadRequest, DownloadSnapshot
+    from app.task.runtime.clients import WorkerDownloads
+    from app.task.runtime.host import RemoteL3Runner
 
     script = TaskScriptItem.build()
     await script.activate()
@@ -1201,11 +1201,10 @@ def test_fatal_download_cancellation_keeps_its_type():
     from io import BytesIO
 
     from app.execution_session.protocol import (
-        check_terminal,
         encode,
         read_frame,
-        terminal,
     )
+    from app.task.runtime.outcome import check_terminal, terminal
     from app.utils.common.fluxdown_cli import FluxdownCancelUnconfirmed
 
     stream = BytesIO(encode(terminal(FluxdownCancelUnconfirmed("未停写"), True)))
@@ -1217,8 +1216,8 @@ def test_fatal_download_cancellation_keeps_its_type():
 async def test_disconnect_during_account_cleanup_does_not_wait_for_reply(monkeypatch):
     from io import BytesIO
 
-    from app.execution_session import worker_entry
-    from app.execution_session.rpc_bridge import Bridge
+    from app.task.runtime import worker
+    from app.task.runtime.clients import Bridge
 
     bridge = Bridge(BytesIO(), BytesIO())
     running = asyncio.Event()
@@ -1237,9 +1236,9 @@ async def test_disconnect_during_account_cleanup_does_not_wait_for_reply(monkeyp
                 await connection.call("release")
             cleaned.set()
 
-    monkeypatch.setattr(worker_entry, "execute", execute)
+    monkeypatch.setattr(worker, "execute", execute)
     monkeypatch.setattr(bridge, "read", eof)
-    await asyncio.wait_for(worker_entry.serve({}, bridge), 3)
+    await asyncio.wait_for(worker.serve({}, bridge), 3)
     assert cleaned.is_set()
 
 
@@ -1282,6 +1281,7 @@ async def test_worker_diagnostics_distinguish_ready_run_and_business_failure(
 
     from app.execution_session import worker_entry
     from app.execution_session.protocol import VERSION, encode, read_frame
+    from app.task.runtime import worker
 
     marker = "synthetic value must not enter local diagnostics"
     reader = asyncio.StreamReader()
@@ -1301,7 +1301,7 @@ async def test_worker_diagnostics_distinguish_ready_run_and_business_failure(
     def record(event, **fields):
         observed.append((event, fields))
 
-    monkeypatch.setattr(worker_entry, "execute", fail)
+    monkeypatch.setattr(worker, "execute", fail)
     wire = Writer()
     await asyncio.wait_for(worker_entry.start(reader, wire, log=record), 3)
     wire.seek(0)
@@ -1336,10 +1336,10 @@ async def test_temporary_child_is_per_item_and_never_changes_defaults(
     from app.api.desktop_session import TemporaryStart, temporary_start
     from app.config import ConfigCollection, config_manager
     from app.core import Config, Plugin
-    from app.execution_session import temporary
-    from app.execution_session.temporary import launch, preview
     from app.models.config import GeneralConfig, QueueConfig
     from app.models.task import TaskMode
+    from app.task.runtime import temporary
+    from app.task.runtime.temporary import launch, preview
     from app.task.script_expander import ScriptExpander
     from tests.support.session_admission import mock_session_catalog
 
@@ -1473,12 +1473,12 @@ async def test_child_prompt_has_one_owner_and_rejects_late_answers(monkeypatch, 
 def test_notification_content_roundtrip_without_channel_configuration():
     import json
 
-    from app.execution_session.rpc_bridge import pack_payload, unpack_payload
     from app.models.notification import (
         NotificationImage,
         NotificationSummary,
         NotifyPayload,
     )
+    from app.task.runtime.clients import pack_payload, unpack_payload
 
     payload = NotifyPayload(
         title="任务",
@@ -1534,9 +1534,10 @@ async def test_worker_identity_psutil_error_cleans_up(
 
     import psutil
 
-    from app.execution_session import WorkerLaunchSpec, remote_runner
+    from app.execution_session import WorkerLaunchSpec, transport
     from app.execution_session.protocol import encode, read_frame
     from app.models.task import TaskItem
+    from app.task.runtime import host as remote_runner
 
     root = TaskItem.build()
     await root.activate()
@@ -1571,14 +1572,14 @@ async def test_worker_identity_psutil_error_cleans_up(
     monkeypatch.setattr(runner.games, "reserve", AsyncMock(return_value=None))
     release = AsyncMock()
     monkeypatch.setattr(runner.games, "release", release)
-    monkeypatch.setattr(remote_runner, "os", SimpleNamespace(name="nt", path=os.path))
+    monkeypatch.setattr(transport, "os", SimpleNamespace(name="nt", path=os.path))
     error = psutil.AccessDenied(42) if denied else psutil.NoSuchProcess(42)
     probe = (
         Mock(side_effect=error)
         if not at_ppid
         else Mock(return_value=SimpleNamespace(ppid=Mock(side_effect=error)))
     )
-    monkeypatch.setattr(remote_runner.psutil, "Process", probe)
+    monkeypatch.setattr(transport.psutil, "Process", probe)
     spec = WorkerLaunchSpec(tmp_path / "python", tmp_path, tmp_path, tmp_path, tmp_path)
 
     with pytest.raises(SessionUnavailable, match="子进程身份或协议版本不符"):
@@ -1596,12 +1597,12 @@ async def test_worker_accounts_mount_and_unmount_on_script_users(monkeypatch):
 
     from app.config import ConfigCollection, ConfigGroup, collection, config_manager
     from app.core import Config
-    from app.execution_session.remote_runner import RemoteL3Runner
-    from app.execution_session.rpc_bridge import Accounts
     from app.models.config import UserEntry
     from app.models.config.game import GameDeviceEntry, GameEntry
     from app.models.task import TaskUserItem
     from app.task.game import game_device_id, game_target_id
+    from app.task.runtime.clients import Accounts
+    from app.task.runtime.host import RemoteL3Runner
 
     games = ConfigCollection.build([GameEntry])
     await games.activate()
@@ -1705,12 +1706,12 @@ async def test_worker_config_exposes_readonly_globals_and_strips_secrets(
     import sys
     from pathlib import Path
 
-    from app.execution_session.remote_runner import (
+    from app.models.config import GlobalConfig
+    from app.models.config.queue import Webhook
+    from app.task.runtime.host import (
         sanitize_global_setting,
         sanitize_proxy_address,
     )
-    from app.models.config import GlobalConfig
-    from app.models.config.queue import Webhook
 
     setting = GlobalConfig.build(
         payload={
@@ -1785,8 +1786,8 @@ async def test_worker_config_exposes_readonly_globals_and_strips_secrets(
     code = f"""
 import asyncio
 from pathlib import Path
-from app.execution_session.worker_entry import _build_worker_config
-from app.execution_session.services import WorkerServices, install_worker_services
+from app.task.runtime.worker import _build_worker_config
+from app.task.runtime.services import WorkerServices, install_worker_services
 from app.models.config import GlobalConfig
 
 request = {{
@@ -1859,11 +1860,11 @@ async def test_worker_plugin_services_assembly_and_host_guard(
     from uuid import uuid4
 
     from app.core import Plugin
-    from app.execution_session import mirror
-    from app.execution_session.remote_runner import collect_service_plugins
     from app.models.config import PluginRecord
     from app.models.task import TaskItem
     from app.plugin.types import PluginState
+    from app.task.runtime import mirror
+    from app.task.runtime.plugins import collect_service_plugins
 
     plugin_mod = tmp_path / "demo_service_plugins.py"
     plugin_mod.write_text(
@@ -2135,8 +2136,8 @@ class DemoScriptPlugin(ScriptAdapterPlugin):
     code = f"""
 import asyncio
 from io import BytesIO
-from app.execution_session import worker_entry
-from app.execution_session.rpc_bridge import Bridge
+from app.task.runtime import worker
+from app.task.runtime.clients import Bridge
 
 request = {{
     "type": "run",
@@ -2163,7 +2164,7 @@ request = {{
 
 async def run():
     bridge = Bridge(BytesIO(), BytesIO())
-    await worker_entry.execute(request, bridge)
+    await worker.execute(request, bridge)
     import demo_service_plugins
     assert demo_service_plugins.TEARDOWN_LOG == ["engine", "script", "upstream"]
 
@@ -2184,10 +2185,10 @@ async def test_slot_idx_patch_follows_declared_range_and_strict_wire_type():
     from pydantic import Field
 
     from app.config import ConfigCollection, collection, config_manager
-    from app.execution_session.remote_runner import RemoteL3Runner
-    from app.execution_session.rpc_bridge import Accounts
     from app.models.config import UserEntry
     from app.models.task import TaskUserItem
+    from app.task.runtime.clients import Accounts
+    from app.task.runtime.host import RemoteL3Runner
 
     class SlotUser(UserEntry):
         class InfoFields(UserEntry.Info):
@@ -2267,11 +2268,11 @@ async def test_record_resource_failure_uses_user_history_rpc_in_worker(monkeypat
     from uuid import uuid4
 
     from app.core import History
-    from app.execution_session.remote_runner import RemoteL3Runner
-    from app.execution_session.rpc_bridge import Accounts, HistorySession
     from app.models.config import UserEntry
     from app.models.task import TaskUserItem
     from app.task import history_core
+    from app.task.runtime.clients import Accounts, HistorySession
+    from app.task.runtime.host import RemoteL3Runner
 
     host_script = ScriptEntry.build(uid=uuid4())
     await host_script.activate()
@@ -2350,11 +2351,11 @@ def test_collect_worker_local_plugins_scopes_to_used_plugins_and_blocks_needs_re
     from types import SimpleNamespace
 
     from app.core import Plugin
-    from app.execution_session.remote_runner import (
+    from app.plugin.types import PluginCodeDrift, PluginState
+    from app.task.runtime.plugins import (
         collect_worker_import_roots,
         collect_worker_local_plugins,
     )
-    from app.plugin.types import PluginCodeDrift, PluginState
 
     script_src = tmp_path / "script" / "src"
     svc_src = tmp_path / "svc" / "src"
@@ -2447,11 +2448,11 @@ def test_collect_worker_game_modules_includes_script_and_account_bindings(
 
     from app.config import UiVisibility
     from app.core import Config, Plugin
-    from app.execution_session.remote_runner import (
+    from app.plugin.types import PluginCodeDrift, PluginState
+    from app.task.runtime.plugins import (
         collect_worker_game_modules,
         collect_worker_local_plugins,
     )
-    from app.plugin.types import PluginCodeDrift, PluginState
 
     game_src = tmp_path / "game_adapter" / "src"
     game_src.mkdir(parents=True)

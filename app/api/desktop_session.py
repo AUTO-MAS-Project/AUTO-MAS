@@ -20,7 +20,12 @@ from app.execution_session.errors import SessionConflict, SessionUnavailable
 from app.execution_session.lifecycle_log import lifecycle_scope
 from app.execution_session.local_user_session.settings import LocalSessionMode
 from app.execution_session.preview_requests import RetiredPreviewRequests
-from app.execution_session.temporary import (
+from app.execution_session.types import (
+    CloseResult,
+    ExecutionSessionSpec,
+    SessionControlMode,
+)
+from app.task.runtime.temporary import (
     CHILD,
     TemporaryPlanChanged,
     blocking_reason,
@@ -29,11 +34,6 @@ from app.execution_session.temporary import (
     plan_revision,
     preview,
     structure_matches,
-)
-from app.execution_session.types import (
-    CloseResult,
-    ExecutionSessionSpec,
-    SessionControlMode,
 )
 from app.utils.windows.rdp_status import RdpStatus, read_rdp_status
 

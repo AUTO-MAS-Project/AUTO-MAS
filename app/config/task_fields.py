@@ -7,7 +7,6 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
 from decimal import Decimal
-from enum import Enum, auto
 from functools import lru_cache
 from typing import TYPE_CHECKING, Any, get_args
 
@@ -21,6 +20,7 @@ from .fields import (
     unwrap_ann,
 )
 from .fields.exposure import _has_opaque_type, is_secret_field
+from .task_roles import TaskField as _TaskField
 
 if TYPE_CHECKING:
     from pydantic.fields import FieldInfo
@@ -28,17 +28,6 @@ if TYPE_CHECKING:
     from .core.entry import ConfigEntry
     from .core.group import ConfigGroup
     from .core.node import ConfigNode
-
-
-class _TaskField(Enum):
-    """由配置拥有者声明用途；任何声明都不能放宽既有锁与对象约束。"""
-
-    INPUT = auto()
-    RESULT = auto()
-    PREPARED = auto()
-    HOST = auto()
-    BINDING = auto()
-    LEGACY_RESULT = auto()  # 仅保留迁移前的 JSON 字符串记录。
 
 
 @dataclass
@@ -255,6 +244,7 @@ def _contains_restricted_member(
                 isinstance(marker, (PathPolicy, RefField, EncryptedMarker))
                 or isinstance(marker, _TaskField)
                 and marker is not _TaskField.RESULT
+                and (marker is not _TaskField.DOCUMENT or bool(parents))
             )
         ):
             return True
@@ -287,17 +277,9 @@ def _contains_restricted_member(
     )
 
 
-def _has_legacy_json_codec(field: FieldInfo) -> bool:
-    from .types import JsonDictString, JsonListString
-
-    markers = (*get_args(JsonDictString)[1:], *get_args(JsonListString)[1:])
-    return any(marker in markers for marker in field.metadata)
-
-
 def _task_field(entry: ConfigEntry, group: str, name: str) -> _TaskField:
     cls = type(entry)
     model = type(entry.__dict__[group])
-    field = model.model_fields[name]
     if group in cls._task_host_private_groups:
         return _TaskField.HOST
     roles = _group_roles(cls, group) | _field_roles(cls, model, group, name)
@@ -328,20 +310,13 @@ def _task_field(entry: ConfigEntry, group: str, name: str) -> _TaskField:
         or entry._ui_visibility(group, name) == UiVisibility.MASKED
     ):
         return _TaskField.INPUT
-    if _TaskField.RESULT not in roles and _has_legacy_json_codec(field):
-        return (
-            _TaskField.LEGACY_RESULT
-            if entry._legacy_task_json_result(model)
-            else _TaskField.PREPARED
-        )
+    if _TaskField.DOCUMENT in roles and _TaskField.RESULT not in roles:
+        return getattr(model, "_task_document_role", _TaskField.PREPARED)
     return _TaskField.RESULT
 
 
 def _is_task_result(entry: ConfigEntry, group: str, name: str) -> bool:
-    return _task_field(entry, group, name) in (
-        _TaskField.RESULT,
-        _TaskField.LEGACY_RESULT,
-    )
+    return _task_field(entry, group, name) is _TaskField.RESULT
 
 
 def _private_task_inputs(entry: ConfigEntry, *, masked: bool = False) -> dict[str, Any]:
@@ -366,7 +341,7 @@ def _private_task_inputs(entry: ConfigEntry, *, masked: bool = False) -> dict[st
                 for name, field in model.model_fields.items()
                 if _TaskField.HOST in _field_roles(cls, model, group, name)
                 or _contains_restricted_member(field.annotation, private=True)
-                or (group, name) in cls._cfg_ref_specs
+                or (masked or (group, name) in cls._cfg_ref_specs)
                 and any(
                     spec.exclude or is_secret_field(spec)
                     for spec in _field_specs(cls, model, group, name)
@@ -422,7 +397,7 @@ def _checked_task_changes(
             if binding is not None:
                 if entry is not binding or role is not _TaskField.BINDING:
                     raise ValueError(f"临时设备绑定不能修改其它配置：{group}.{name}")
-            elif role not in (_TaskField.RESULT, _TaskField.LEGACY_RESULT):
+            elif role is not _TaskField.RESULT:
                 raise ValueError(f"此项不是自动任务结果：{group}.{name}")
             changed[group, name] = value
     return changed

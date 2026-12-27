@@ -28,7 +28,6 @@ if TYPE_CHECKING:
     from .background_tasks import BackgroundTaskManager as BackgroundTaskManager
     from .change_drain import ChangeGate as ChangeGate
     from .change_drain import TaskAdmissionClosed as TaskAdmissionClosed
-
     from .config import Config as Config
     from .downloads import Downloads as Downloads
     from .game_calendar import GameCalendar as GameCalendar
@@ -82,7 +81,7 @@ _LAZY_EXPORTS = {
 def __getattr__(name: str):
     if name not in _LAZY_EXPORTS:
         raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
-    from app.execution_session.services import require_service
+    from app.task.runtime.services import require_service
 
     require_service(name)
     module_name, attribute_name = _LAZY_EXPORTS[name]

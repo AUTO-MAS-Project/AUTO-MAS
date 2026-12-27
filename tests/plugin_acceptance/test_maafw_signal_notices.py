@@ -10,11 +10,11 @@ import pytest
 
 import app.core as core
 from app.core.notify.manager import NotificationManager
-from app.execution_session.remote_runner import RemoteL3Runner, project_worker_script
-from app.execution_session.rpc_bridge import Accounts, Notifications
 from app.models.config import GlobalConfig
 from app.models.notification.channel import DispatchResult
 from app.models.task import TaskItem, TaskScriptItem, TaskUserItem
+from app.task.runtime.clients import Accounts, Notifications
+from app.task.runtime.host import RemoteL3Runner, project_worker_script
 
 
 @pytest.mark.asyncio

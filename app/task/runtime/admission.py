@@ -5,11 +5,11 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Literal
 
 from app.execution_session.errors import SessionUnsupported
-from app.execution_session.games import remote_binding
 from app.execution_session.types import ExecutionSessionSpec
 from app.models.config import ScriptEntry
 from app.models.task import TaskMode
 from app.plugin.errors import PluginBusyError, PluginPrecheckError
+from app.task.runtime.games import remote_binding
 from app.task.user_expander import _automatic_task_config
 from app.utils import get_logger
 

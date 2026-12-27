@@ -634,10 +634,6 @@ class ConfigEntry(ConfigNode):
             if col.parent is None:
                 col._parent_ref = weakref.ref(self)
 
-    def _legacy_task_json_result(self, model: type[ConfigGroup]) -> bool:
-        """默认不把未说明用途的字符串化文档作为任务结果。"""
-        return False
-
     async def _commit_op(self, op: StagedOp) -> None:
         if op.kind == StageKind.FIELD_SET:
             assert op.group is not None and op.field is not None

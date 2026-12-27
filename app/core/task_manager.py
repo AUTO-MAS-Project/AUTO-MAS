@@ -252,7 +252,7 @@ class _TaskManager:
                 day = original_day or current_schedule_day()
                 prepared = None
                 if temporary_sessions is not None:
-                    from app.execution_session.temporary import (
+                    from app.task.runtime.temporary import (
                         PreparedTemporarySessions,
                     )
 
@@ -476,7 +476,7 @@ class _TaskManager:
                         queue.Info.AfterAccomplishDelay
                     )
                 # 仅复核本轮要运行的项；过期名单或今天不运行的项不能挡住其他托管。
-                from app.execution_session.admission import (
+                from app.task.runtime.admission import (
                     query_task_reason,
                     reason_message,
                 )
@@ -496,14 +496,14 @@ class _TaskManager:
                         # 插件卸载或检查异常都不能沿用这个授权。
                         reason = query_task_reason(entry, confirmed_from)
                         if reason != "unsupported_config":
-                            from app.execution_session.temporary import (
+                            from app.task.runtime.temporary import (
                                 TemporaryPlanChanged,
                             )
 
                             raise TemporaryPlanChanged()
                     elif reason := query_task_reason(entry, target):
                         if confirmed_from is not None:
-                            from app.execution_session.temporary import (
+                            from app.task.runtime.temporary import (
                                 TemporaryPlanChanged,
                             )
 

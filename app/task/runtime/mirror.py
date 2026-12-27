@@ -4,9 +4,8 @@ from collections.abc import Callable
 
 from app.config import ConfigCollection, config_manager
 from app.config.signals import ConfigEvent, FieldChangeEvent
+from app.execution_session.protocol import Frame
 from app.models.task import LogRecord, TaskItem, TaskScriptItem, TaskUserItem
-
-from .protocol import Frame
 
 
 def snapshot(script: TaskScriptItem) -> Frame:

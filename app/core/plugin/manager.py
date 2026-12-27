@@ -1035,7 +1035,14 @@ class _PluginManager:
                 record._config = None
 
             # ── 用户段 ──
-            await plugin.on_enable()
+            from app.plugin.execution import enable_services
+
+            await enable_services(
+                plugin,
+                self.services,
+                owner=name,
+                wrap=lambda method: gate.wrap(method, service=True),
+            )
 
             # ── 系统段：服务/HTTP/类型表 + system_enable ──
             record._degraded_wants = [
@@ -1046,13 +1053,6 @@ class _PluginManager:
                     or not self._is_enabled(prov, ctx=ctx)
                 )
             ]
-
-            for svc_name, method_name in plugin.provides_services.items():
-                method = getattr(plugin, method_name, None)
-                if callable(method):
-                    self.services.register(
-                        svc_name, gate.wrap(method, service=True), owner=name
-                    )
 
             routes = [
                 replace(route, handler=gate.wrap(route.handler))
@@ -2266,9 +2266,9 @@ class _PluginManager:
             if record.info.state != PluginState.ENABLED or decl is None:
                 continue
             if type(config) is decl.script_type:
-                if script.task_info.info.mode not in decl.supported_modes:
-                    raise PluginPrecheckError("该插件不支持当前执行模式")
-                return decl.expander_class(script, config, device=device)
+                from app.plugin.execution import build_expander
+
+                return build_expander(decl, script, config, device=device)
         raise PluginPrecheckError("托管所属插件当前不可用")
 
     # ==================== 失败分支 ====================

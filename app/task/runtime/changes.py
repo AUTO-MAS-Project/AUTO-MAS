@@ -16,10 +16,7 @@ from app.config.task_fields import (
     _is_task_result,
     _task_writes,
 )
-from app.models.config import ScriptEntry, UserEntry
-
-from .errors import SessionUnavailable
-from .projection import (
+from app.config.task_values import (
     RuntimePaths,
     parse_runtime_value,
     runtime_matches,
@@ -27,8 +24,11 @@ from .projection import (
     runtime_value,
     same_wire,
 )
-from .protocol import Frame
-from .rpc_bridge import Bridge
+from app.execution_session.errors import SessionUnavailable
+from app.execution_session.protocol import Frame
+from app.models.config import ScriptEntry, UserEntry
+
+from .clients import Bridge
 
 type _Batch = dict[tuple[str, str], tuple[object, object]]
 

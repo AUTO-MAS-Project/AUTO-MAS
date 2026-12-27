@@ -29,11 +29,11 @@ from app.core.download_diagnostics import (
     redact_history_error,
     safe_origin,
 )
-from app.execution_session.services import service as _runtime_service
 from app.models.config.setting import FluxdownRecord
 from app.models.schema import DownloadRequest, DownloadSnapshot
 from app.services.common.update import fluxdown as _service_update_fluxdown
 from app.services.common.update import transport as _service_update_transport
+from app.task.runtime.services import service as _runtime_service
 from app.utils import fluxdown_cli as _utils_fluxdown_cli
 from app.utils import get_logger
 from app.utils.common.fluxdown_cli import FluxdownCancelUnconfirmed

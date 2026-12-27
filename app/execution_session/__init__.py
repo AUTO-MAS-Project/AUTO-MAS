@@ -4,11 +4,6 @@ import asyncio
 import platform
 import sys
 from pathlib import Path
-from typing import TYPE_CHECKING
-
-if TYPE_CHECKING:
-    from app.models.config import ScriptEntry
-    from app.models.task import TaskScriptItem
 
 from .child_session.provider import ChildSessionProvider
 from .local_user_session.preview import LocalPreviewService
@@ -101,17 +96,4 @@ __all__ = [
     "QueueSessionRef",
     "sessions",
     "child_provider",
-    "run_remote_script",
 ]
-
-
-async def run_remote_script(
-    lease: SessionLease,
-    script: "TaskScriptItem",
-    entry: "ScriptEntry",
-    module: str,
-    spec: WorkerLaunchSpec,
-) -> None:
-    from .remote_runner import RemoteL3Runner
-
-    await RemoteL3Runner(script, entry).run(lease, module, spec)

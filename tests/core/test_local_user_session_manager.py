@@ -286,6 +286,7 @@ class LocalUserManagerTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_unconfirmed_worker_quarantines_only_this_generation(self):
         from unittest.mock import AsyncMock, patch
+
         from app.execution_session.errors import SessionUnavailable
 
         async with await self.manager.acquire_session_lease(
@@ -315,7 +316,8 @@ class LocalUserManagerTests(unittest.IsolatedAsyncioTestCase):
     async def test_stop_timeout_rechecks_exact_worker_before_close(self):
         from types import SimpleNamespace
         from unittest.mock import AsyncMock, Mock
-        from app.execution_session import remote_runner
+
+        from app.execution_session import transport
 
         async with await self.manager.acquire_session_lease(
             self.a, for_task=True
@@ -329,7 +331,7 @@ class LocalUserManagerTests(unittest.IsolatedAsyncioTestCase):
                 ),
             )
             with self.assertRaises(SessionCleanupUnconfirmed):
-                await remote_runner.RemoteL3Runner._close_worker(lease, worker)
+                await transport.WorkerChannel._close_worker(lease, worker)
             worker.terminate.assert_awaited_once()
         self.assertFalse((await self.manager.request_close(self.a)).closed)
         with self.assertRaises(SessionCleanupUnconfirmed):

@@ -1,118 +1,103 @@
-"""按实际配置声明筛选既有导出；不改变插件序列化器收到的输入形状。"""
+"""自动任务只传声明内的配置值，权限由持有快照的宿主授予。"""
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any, Literal
+from typing import Literal
 from uuid import UUID
 
-from .core.collection import ConfigCollection
 from .core.entry import ConfigEntry
-from .fields import LegacyMarker
+from .fields.exposure import _is_secret_type, is_secret_field
 from .task_fields import _legacy_aliases, _private_task_inputs
+from .task_values import worker_fields
 
-if TYPE_CHECKING:
-    from collections.abc import Collection
-
-
-def _blocked(excluded: dict[str, Any], group: str, name: str | None = None) -> bool:
-    rule = excluded.get(group)
-    return rule is True or isinstance(rule, set) and name in rule
+type Scope = Literal["script", "account", "plan", "service", "device", "global"]
 
 
-def _collection_input(collection: ConfigCollection, payload: dict) -> dict:
-    raw = payload.get("data")
-    if not isinstance(raw, dict):
-        return {"order": [], "data": {}}
-    order = []
-    data = {}
-    # 只保留实际声明的成员、类型及顺序，绝不接受序列化器添上的陌生节点。
-    for row in collection.order:
-        uid = str(row.uid)
-        value = raw.get(uid)
-        item = collection.data.get(row.uid)
-        if (
-            isinstance(value, dict)
-            and isinstance(item, ConfigEntry)
-            and not item.deleted
-        ):
-            order.append({"uid": uid, "type": row.type})
-            data[uid] = _projected_input(item, value)
-    return {"order": order, "data": data}
+def task_snapshot(
+    entry: ConfigEntry, scope: Scope, *, excluded_groups: frozenset[str] = frozenset()
+) -> dict:
+    """从已提交的声明字段取值。托管启动时绝不序列化账号集合。
+
+    有租约的资源还要尊重拥有者在公开导出中主动省略的字段。
+    只有账号和设备的授权导出可以携带其运行凭据。
+    """
+    exported = (
+        entry.model_dump(mode="python", context={"audience": "export"})
+        if scope in ("account", "plan", "device")
+        else None
+    )
+    return _snapshot(entry, scope, excluded_groups, exported)
 
 
-def _projected_input(
-    entry: ConfigEntry, payload: dict, extra_groups: Collection[str] = ()
+def _snapshot(
+    entry: ConfigEntry, scope: Scope, denied: frozenset[str], exported: dict | None
 ) -> dict:
     cls = type(entry)
-    excluded = _private_task_inputs(entry)
-    excluded.update(dict.fromkeys(extra_groups, True))
-    aliases = _legacy_aliases(cls)
-    groups = {
-        group: set(type(entry.__dict__[group]).model_fields)
-        for group in cls._cfg_group_fields
-    }
-    for group, name in aliases:
-        groups.setdefault(group, set()).add(name)
-    collections = dict.fromkeys(cls._cfg_collection_fields)
-    for name in cls._cfg_collection_fields:
-        collections[name] = name
-        for marker in cls.model_fields[name].metadata:
-            if isinstance(marker, LegacyMarker) and marker.group == "":
-                collections[marker.name] = name
-
+    credentials = scope in ("account", "device")
+    excluded = _private_task_inputs(entry, masked=not credentials)
+    storage = object.__getattribute__(entry, "__dict__")
     result = {}
-    for group, value in payload.items():
-        if _blocked(excluded, group) or not isinstance(value, dict):
+    # 旧版自定义导出可以收窄授权，不能借改名增加列或用其它账号替换内容。
+    aliases = _legacy_aliases(cls)
+    for group in cls._cfg_group_fields:
+        rule = excluded.get(group)
+        if group in denied or rule is True:
             continue
-        if (canonical := collections.get(group)) is not None:
-            if not _blocked(excluded, canonical):
-                result[group] = _collection_input(entry.__dict__[canonical], value)
-        elif (fields := groups.get(group)) is not None:
-            result[group] = {
-                key: field_value
-                for key, field_value in value.items()
-                if key in fields
-                and not _blocked(excluded, group, key)
-                and not any(
-                    _blocked(excluded, g, n) for g, n in aliases.get((group, key), ())
-                )
-            }
+        model = storage[group]
+        values = worker_fields(model, excluded=rule or ())
+        if exported is not None:
+            raw = exported.get(group)
+            raw = raw if isinstance(raw, dict) else {}
+            visible = set(raw)
+            for (old_group, old_name), targets in aliases.items():
+                old = exported.get(old_group)
+                if isinstance(old, dict) and old_name in old:
+                    visible.update(name for g, name in targets if g == group)
+            values = {name: value for name, value in values.items() if name in visible}
+            if credentials:
+                for name, field in type(model).model_fields.items():
+                    if (
+                        name in raw
+                        and not field.exclude
+                        and name not in (rule or ())
+                        and is_secret_field(field)
+                        and not _is_secret_type(field.annotation)
+                    ):
+                        values[name] = raw[name]
+        result[group] = values
+
+    for name in cls._cfg_collection_fields:
+        if (
+            (scope == "script" and name == "users")
+            or name in denied
+            or excluded.get(name) is True
+        ):
+            continue
+        collection = storage[name]
+        rows = None
+        if exported is not None:
+            raw = exported.get(name)
+            if not isinstance(raw, dict) or not isinstance(raw.get("data"), dict):
+                continue
+            rows = raw["data"]
+        order, data = [], {}
+        for row in collection.order:
+            uid = str(row.uid)
+            item = collection.data.get(row.uid)
+            payload = rows.get(uid) if rows is not None else None
+            if (
+                not isinstance(item, ConfigEntry)
+                or item.deleted
+                or rows is not None
+                and not isinstance(payload, dict)
+            ):
+                continue
+            order.append({"uid": uid, "type": row.type})
+            data[uid] = _snapshot(item, scope, denied, payload)
+        result[name] = {"order": order, "data": data}
     return result
 
 
-def _export_task_input(
-    entry: ConfigEntry,
-    *,
-    audience: Literal["export", "persist"] = "export",
-    extra_groups: Collection[str] = (),
-) -> dict:
-    """保持专项自定义导出契约，按真实组、列和已声明旧键筛选后才进消息。"""
-    return _projected_input(
-        entry,
-        entry.model_dump(mode="json", context={"audience": audience}),
-        extra_groups,
-    )
-
-
-def _has_projected_reference(
-    entry: ConfigEntry, payload: dict, group: str, field: str, key: UUID
-) -> bool:
-    """只有确实投影了当前引用才查询额外资源；不再猜测权限或暴露私有 UUID。"""
-    canonical = group, field
-    locations = [
-        canonical,
-        *(
-            alias
-            for alias, targets in _legacy_aliases(type(entry)).items()
-            if canonical in targets
-        ),
-    ]
-    for name, column in locations:
-        row = payload.get(name)
-        if isinstance(row, dict) and isinstance(value := row.get(column), str):
-            try:
-                if UUID(value) == key:
-                    return True
-            except ValueError:
-                pass
-    return False
+def _has_projected_reference(payload: dict, group: str, field: str, key: UUID) -> bool:
+    """仅给实际下发的引用预约计划。"""
+    return payload.get(group, {}).get(field) == str(key)

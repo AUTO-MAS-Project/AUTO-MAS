@@ -11,10 +11,10 @@ import pytest
 from app.config import ConfigCollection, config_manager
 from app.core import Config, Plugin
 from app.execution_session import ExecutionSessionSpec
-from app.execution_session.admission import query_task_reason
 from app.models.config import ScriptEntry, UserEntry
 from app.plugin.base.script import ScriptTypeDecl
 from app.plugin.calls import CallGate
+from app.task.runtime.admission import query_task_reason
 from app.task.script_expander import ScriptExpander
 from app.task.user_expander import UserExpander
 from tests.support.scheduler import create_runtime_tree
@@ -88,7 +88,7 @@ async def test_locked_remote_binding_controls_prepare_and_holds_gate(
     )
     await scripts.commit()
     entry = scripts[sid]
-    from app.execution_session.temporary import (
+    from app.task.runtime.temporary import (
         CHILD,
         can_connect,
         plan_revision,

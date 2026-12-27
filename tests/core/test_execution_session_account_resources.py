@@ -26,10 +26,6 @@ from app.config import (
 from app.core.game_manager import _GameManager
 from app.core.plugin.extensions import GameAdapterRuntime
 from app.execution_session.errors import SessionUnavailable, SessionUnsupported
-from app.execution_session.games import mount_client
-from app.execution_session.remote_runner import RemoteL3Runner
-from app.execution_session.rpc_bridge import Accounts
-from app.execution_session.services import WorkerPlugin
 from app.execution_session.types import WorkerLaunchSpec
 from app.models.config import ScriptEntry, UserEntry
 from app.models.config.game import GameDeviceEntry, GameEntry
@@ -44,6 +40,10 @@ from app.plugin.base.game import (
     GameTypeDecl,
 )
 from app.task.game import acquire_configured_device
+from app.task.runtime.clients import Accounts
+from app.task.runtime.games import mount_client
+from app.task.runtime.host import RemoteL3Runner
+from app.task.runtime.services import WorkerPlugin
 from app.task.user_expander import UserExpander, _run_with_task_config
 from tests.support.history import store as store
 
@@ -494,11 +494,12 @@ async def test_first_resource_failure_persists_once_before_release(
 async def test_worker_report_flags_survive_without_notification_channels(as_group):
     import json
 
-    from app.execution_session.remote_runner import project_worker_script
     from app.models.notification import report_view
+    from app.task.runtime.host import project_worker_script
 
     class Reports(UserEntry.Notify):
         if_send_statistic: bool = False
+        plugin_defined_toggle: bool = True
         if_send_drop_statistics: bool = True
         if_send_inventory: bool = False
         if_send_six_star: bool = False
@@ -547,6 +548,7 @@ async def test_worker_report_flags_survive_without_notification_channels(as_grou
     expected = {
         "enabled": True,
         "if_send_statistic": False,
+        "plugin_defined_toggle": True,
         "if_send_drop_statistics": False,
         "if_send_inventory": True,
         "if_send_six_star": True,
@@ -589,10 +591,10 @@ async def test_worker_report_flags_survive_without_notification_channels(as_grou
 @pytest.mark.asyncio
 async def test_worker_signal_targets_follow_policy_and_account_lease(monkeypatch):
     from app.core.notify.manager import NotificationManager
-    from app.execution_session.rpc_bridge import Notifications
     from app.models.config import GlobalConfig
     from app.models.notification import NotifyPayload
     from app.models.notification.channel import DispatchResult, NotifyTarget
+    from app.task.runtime.clients import Notifications
 
     class Reports(UserEntry.Notify):
         if_send_statistic: bool = True
@@ -692,8 +694,8 @@ async def test_startup_projection_only_exposes_account_after_lease(
     import json
 
     from app.core import Config
-    from app.execution_session import remote_runner as host
     from app.execution_session.types import WorkerLaunchSpec
+    from app.task.runtime import host
 
     _, entry, script, runner = await make_runner(ProjectionScript)
     first, second = tuple(script.users.values())
@@ -764,9 +766,9 @@ async def test_worker_commits_only_projected_changes_on_the_original_lease(
     from pydantic import BaseModel, field_validator
 
     from app.config import Trigger
-    from app.execution_session import remote_runner as host
-    from app.execution_session.changes import RuntimeChanges
     from app.execution_session.protocol import encode, read_frame
+    from app.task.runtime import host
+    from app.task.runtime.changes import RuntimeChanges
 
     class Record(BaseModel):
         count: int = 0
@@ -846,6 +848,8 @@ async def test_worker_commits_only_projected_changes_on_the_original_lease(
             return result
 
     async def verify(local, locked, method, uid):
+        assert local.progress.mixed == {1: 2, "1": 3}
+        assert local.progress.attachment.blob == b"original"
         original = locked.progress
         with pytest.raises(RuntimeError):
             async with config_manager.transaction():
@@ -1098,9 +1102,9 @@ async def test_real_l3_shares_task_results_without_using_editor_rules(tmp_path):
     from app.config import ConfigEntry, JsonDictString, legacy
     from app.config.task_fields import _TaskField
     from app.core.task_manager import _TaskManager
-    from app.execution_session.remote_runner import project_worker_script
     from app.models.task import TaskMode
     from app.task.mode_worker import AutoProxyWorker
+    from app.task.runtime.host import project_worker_script
     from app.task.script_expander import ScriptExpander
     from app.utils import io as config_io
 
@@ -1465,9 +1469,9 @@ async def test_account_patch_signal_does_not_shadow_parent_task_settings():
 async def test_history_record_is_bound_to_leased_runtime_user(
     store, monkeypatch, tmp_path
 ):
-    from app.execution_session.rpc_bridge import HistorySession
-    from app.execution_session.services import history_user_uid
     from app.models.schema import HistoryAttachmentInput, HistoryWrite
+    from app.task.runtime.clients import HistorySession
+    from app.task.runtime.services import history_user_uid
 
     task, entry, script, runner = await make_runner()
     assert script.task_info is task
@@ -1574,7 +1578,7 @@ async def test_public_group_uses_host_leases_and_releases_after_cancellation():
 
 @pytest.mark.asyncio
 async def test_visibility_invalidates_only_selected_account_scope():
-    from app.execution_session.temporary import candidate_scope
+    from app.task.runtime.temporary import candidate_scope
 
     task, entry, script, runner = await make_runner()
     x, y = entry.users.values()
@@ -1593,7 +1597,8 @@ async def test_visibility_invalidates_only_selected_account_scope():
 async def test_worker_initial_write_has_a_deadline(monkeypatch, stall):
     import asyncio
     from io import BytesIO
-    from app.execution_session import remote_runner
+
+    from app.execution_session import transport
     from app.execution_session.protocol import encode, read_frame
 
     _, _, _, runner = await make_runner()
@@ -1610,7 +1615,7 @@ async def test_worker_initial_write_has_a_deadline(monkeypatch, stall):
         if sent[-1] == stall:
             await asyncio.Event().wait()
 
-    monkeypatch.setattr(remote_runner, "_WRITE_TIMEOUT", 0.02)
+    monkeypatch.setattr(transport, "_WRITE_TIMEOUT", 0.02)
     process = SimpleNamespace(
         pid=42, stdout=reader, stdin=SimpleNamespace(write=write, drain=drain)
     )

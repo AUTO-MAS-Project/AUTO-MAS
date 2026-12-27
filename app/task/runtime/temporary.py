@@ -7,16 +7,16 @@ from dataclasses import dataclass
 from uuid import UUID
 
 from app.execution_session import ExecutionSessionSpec, sessions
-from app.execution_session.admission import CHILD as CHILD
-from app.execution_session.admission import ExecutionSessionReason, query_task_reason
 from app.models.config import QueueItem, ScriptConfigType, UserConfigType, UserEntry
 from app.models.config.game_binding import AccountGameBinding, GameBinding
 from app.models.config.shared import AccountNameFields
 from app.models.schema import TaskSelectionNode
 from app.models.script_access import script_users
 from app.models.task import TaskMode
-from app.task.user_expander import _automatic_task_config
+from app.task.runtime.admission import CHILD as CHILD
+from app.task.runtime.admission import ExecutionSessionReason, query_task_reason
 from app.task.selection import current_schedule_day, effective_queue_entries
+from app.task.user_expander import _automatic_task_config
 from app.utils.contracts.power import PowerSignal
 
 type Structure = tuple[tuple[UUID, UUID, str], ...]

@@ -6,9 +6,10 @@ from importlib import import_module
 from typing import TYPE_CHECKING, cast
 from uuid import UUID
 
-from .errors import SessionUnsupported
-from .protocol import Frame
-from .services import WorkerPlugin
+from app.config.task_projection import task_snapshot
+from app.execution_session.errors import SessionUnsupported
+from app.execution_session.protocol import Frame
+from app.task.runtime.services import WorkerPlugin
 
 if TYPE_CHECKING:
     from contextlib import ExitStack
@@ -65,9 +66,7 @@ class GameReservations:
                 "device_id": str(device_id),
                 "config": [type(entry).__module__, type(entry).__name__],
                 "control": [control.__module__, control.__name__],
-                "snapshot": entry.model_dump(
-                    mode="json", context={"audience": "export"}
-                ),
+                "snapshot": task_snapshot(entry, "device"),
             }
         except BaseException:
             # 授权快照未交付，调用方尚未登记释放回调。

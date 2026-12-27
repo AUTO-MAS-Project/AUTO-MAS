@@ -23,14 +23,27 @@ SOURCE_GROUPS = frozenset(
 )
 
 _TOGGLE = TypeAdapter(bool)
-_TASK: dict[str, TypeAdapter[Any]] = {
-    "enabled": _TOGGLE,
-    "if_send_statistic": _TOGGLE,
-    "if_send_drop_statistics": _TOGGLE,
-    "if_send_inventory": _TOGGLE,
-    "if_send_six_star": _TOGGLE,
-    "push_log_mode": TypeAdapter(ReportMode),
-}
+
+
+def _task_schema(owner: type["ConfigEntry"]) -> dict[str, TypeAdapter[Any]]:
+    """通知目标留在宿主，插件新增的布尔报告选项不要求会话层登记。"""
+    from app.models.config.plugin_script import UserEntry
+
+    group = owner.model_fields.get("notify")
+    fields = getattr(group.annotation, "model_fields", {}) if group else {}
+    delivery = UserEntry.Notify.model_fields.keys() - {"enabled"}
+    schema = {
+        name: _TOGGLE
+        for name, field in fields.items()
+        if name not in delivery
+        and field.annotation is bool
+        and can_project_field(field)
+    }
+    if "push_log_mode" in fields and can_project_field(fields["push_log_mode"]):
+        schema["push_log_mode"] = TypeAdapter(ReportMode)
+    return schema
+
+
 _GLOBAL: dict[str, TypeAdapter[Any]] = {
     "IfSendStatistic": _TOGGLE,
     "IfSendSixStar": _TOGGLE,
@@ -76,17 +89,19 @@ def _read(
 
 def task_policy(entry: "ConfigEntry") -> dict[str, Any] | None:
     """只取专项实际声明且可见明文的报告选项；不运行自定义序列化。"""
-    return _read(entry, "notify", _TASK)
+    return _read(entry, "notify", _task_schema(type(entry)))
 
 
-def mount_task_policy(snapshot: dict, policy: object) -> dict:
+def mount_task_policy(
+    owner: type["ConfigEntry"], snapshot: dict, policy: object
+) -> dict:
     """挂成插件原来读取的配置形状；范围外的值不能借报告视图写进模型。"""
     mounted = without_sources(snapshot)
     if policy is None:
         # 原有内部帧可能直接携带只读选项；仍按通知类型收窄。
         policy = snapshot.get("notify")
     if isinstance(policy, dict):
-        mounted["notify"] = _bounded(policy, _TASK)
+        mounted["notify"] = _bounded(policy, _task_schema(owner))
     return mounted
 
 

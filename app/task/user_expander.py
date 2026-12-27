@@ -353,7 +353,7 @@ class UserExpander[ScriptConfigT: ScriptConfigType | ScriptEntry](TaskBase):
             or worker.user_config is not self._user_config
         ):
             raise ValueError("插件执行器未绑定当前用户及已锁配置")
-        from app.execution_session.services import history_user_uid
+        from app.task.runtime.services import history_user_uid
 
         token = history_user_uid.set(str(user.uid))
         try:
