@@ -68,6 +68,8 @@ export type TaskRuntimeEvent =
       type: 'snapshot'
       states: TaskRuntimeState[]
       activeTaskIds: ReadonlySet<string>
+      /** 本次快照内的全部结束记录，按服务端结束顺序排列，包含本机已见过的运行。 */
+      finishedTaskIds: ReadonlySet<string>
       /** 远程网页连接或重连时补回的、此前未见过的已结束运行，按结束先后排列。 */
       restored?: TaskRuntimeState[]
     }
@@ -383,7 +385,13 @@ const loadTaskRuntimeSnapshot = async (
     })
 
     taskStates.value = next
-    emitRuntimeEvent({ type: 'snapshot', states: activeStates, activeTaskIds, restored })
+    emitRuntimeEvent({
+      type: 'snapshot',
+      states: activeStates,
+      activeTaskIds,
+      finishedTaskIds: finishedIds,
+      restored,
+    })
     removedTaskIds.forEach(taskId => emitRuntimeEvent({ type: 'removed', taskId }))
     // 事务过程态可能已推送、尚未提交；复用已有重试以取得可追加的日志基线。
     if (

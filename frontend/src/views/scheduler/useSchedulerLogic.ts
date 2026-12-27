@@ -122,6 +122,14 @@ export function useSchedulerLogic() {
       message.error(error instanceof Error ? error.message : String(error))
     }
   }
+  // 等待确认时，同一页签可能已被下一轮复用，甚至再次空闲。
+  function removeIfStillIdle(key: string, taskId: string | null) {
+    const tab = schedulerTabs.value.find(tab => tab.key === key)
+    if (!tab || tab.taskId !== taskId || tab.starting || store.statusFor(tab) === '运行')
+      return false
+    store.removeTab(key)
+    return true
+  }
   function removeSchedulerTab(key: string) {
     const tab = schedulerTabs.value.find(tab => tab.key === key)
     if (!tab) return
@@ -138,6 +146,7 @@ export function useSchedulerLogic() {
       message.warning(t('core.scheduler.toast.mainTabUndeletable'))
       return
     }
+    const { taskId } = tab
     void openConfirm({
       tone: 'danger',
       title: t('core.scheduler.modal.deleteTitle'),
@@ -145,14 +154,14 @@ export function useSchedulerLogic() {
       okText: t('core.scheduler.modal.deleteOk'),
       cancelText: t('core.common.cancel'),
       onOk() {
-        store.removeTab(key)
+        removeIfStillIdle(key, taskId)
       },
     })
   }
   function removeAllNonRunningTabs() {
-    const idle = schedulerTabs.value.filter(
-      tab => tab.key !== 'main' && !tab.starting && store.statusFor(tab) !== '运行'
-    )
+    const idle = schedulerTabs.value
+      .filter(tab => tab.key !== 'main' && !tab.starting && store.statusFor(tab) !== '运行')
+      .map(({ key, taskId }) => ({ key, taskId }))
     if (!idle.length) {
       message.info(t('core.scheduler.toast.noIdleTabs'))
       return
@@ -164,8 +173,12 @@ export function useSchedulerLogic() {
       okText: t('core.scheduler.modal.deleteOk'),
       cancelText: t('core.common.cancel'),
       onOk() {
-        idle.forEach(tab => store.removeTab(tab.key))
-        message.success(t('core.scheduler.toast.batchDeleted', { count: idle.length }))
+        let count = 0
+        for (const { key, taskId } of idle) {
+          if (removeIfStillIdle(key, taskId)) count++
+        }
+        if (count) message.success(t('core.scheduler.toast.batchDeleted', { count }))
+        else message.info(t('core.scheduler.toast.noIdleTabs'))
       },
     })
   }

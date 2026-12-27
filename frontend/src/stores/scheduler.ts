@@ -1,8 +1,8 @@
 import { computed, onScopeDispose, ref, watch } from 'vue'
 import { defineStore } from 'pinia'
-import { TaskMode } from '@/api'
+import { TaskMode, TaskTriggerReason } from '@/api'
 import { translate as t } from '@/i18n'
-import { persistScope } from '@/composables/taskSelection'
+import { persistScope, usesDefaultScopeEntries } from '@/composables/taskSelection'
 import {
   getTaskRuntimeState,
   getTaskRuntimeStates,
@@ -22,6 +22,12 @@ import {
 const STORAGE_KEY = 'scheduler-tabs-session'
 const MAX_AUTOMATIC_COMPLETED_TABS = 20
 const logger = window.electronAPI.getLogger('调度台')
+
+function scheduledQueue(state: TaskRuntimeState | undefined) {
+  return state?.mode === TaskMode.AUTO_PROXY && state.trigger !== TaskTriggerReason.MANUAL
+    ? state.targetId
+    : null
+}
 
 function draft(tab: SchedulerTab): SchedulerTab {
   return {
@@ -177,6 +183,22 @@ export const useSchedulerStore = defineStore('scheduler', () => {
     activeTab.value = tab.key
     persist()
   }
+  function hasDraft(tab: SchedulerTab) {
+    const previousTarget = runFor(tab)?.targetId
+    if (previousTarget && tab.selectedTaskId && tab.selectedTaskId !== previousTarget) return true
+    if (!tab.scope) return false
+    return !usesDefaultScopeEntries(tab.scope) || Object.keys(tab.scope.params).length > 0
+  }
+  function idleTabFor(targetId: string) {
+    return tabs.value.find(
+      tab =>
+        tab.key !== 'main' &&
+        tab.selectedTaskId === targetId &&
+        !tab.starting &&
+        (!tab.taskId || runFor(tab)?.phase === 'completed') &&
+        !hasDraft(tab)
+    )
+  }
   function trackStartedTask(task: {
     taskId: string
     selectedTaskId: string
@@ -186,14 +208,8 @@ export const useSchedulerStore = defineStore('scheduler', () => {
   }) {
     registerAcceptedTask(task.taskId, task.selectedMode)
     const existing = tabs.value.find(tab => tab.taskId === task.taskId)
-    const reusable = tabs.value.find(
-      tab =>
-        tab.key !== 'main' &&
-        !tab.starting &&
-        statusFor(tab) !== '运行' &&
-        tab.selectedTaskId === task.selectedTaskId
-    )
-    const tab = reusable ?? existing ?? addTab()
+    // HTTP 先到时可能已经有一个尚无目标的临时页签，仍优先复用同目标的空闲台。
+    const tab = idleTabFor(task.selectedTaskId) ?? existing ?? addTab()
     tab.selectedTaskId = task.selectedTaskId
     tab.selectedMode = task.selectedMode
     bindRun(tab, task.taskId)
@@ -208,14 +224,22 @@ export const useSchedulerStore = defineStore('scheduler', () => {
         existing.selectedTaskId = targetId
       return
     }
-    const tab = addTab()
+    // 手动任务由原启动入口绑定；WS 抢先占用旧台会导致 bindRun 把旧台当临时页删除。
+    const queue = scheduledQueue(state)
+    const reusable = queue ? idleTabFor(queue) : undefined
+    const tab = reusable ?? addTab()
     tab.selectedTaskId = targetId
-    tab.automatic = true
+    if (!reusable) tab.automatic = true
     bindRun(tab, state.taskId)
   }
   function pruneAutomaticTabs() {
     const completed = tabs.value.filter(
-      tab => tab.automatic && tab.closable && !tab.starting && runFor(tab)?.phase === 'completed'
+      tab =>
+        tab.automatic &&
+        tab.closable &&
+        !tab.starting &&
+        runFor(tab)?.phase === 'completed' &&
+        !hasDraft(tab)
     )
     let excess = completed.length - MAX_AUTOMATIC_COMPLETED_TABS
     for (const tab of completed) {
@@ -239,7 +263,19 @@ export const useSchedulerStore = defineStore('scheduler', () => {
       if (event.type === 'completed') pruneAutomaticTabs()
       if (event.type === 'snapshot') {
         event.states.forEach(ensureRun)
-        event.restored?.forEach(ensureRun)
+        if (event.restored?.length) {
+          // 手动运行也参与排序，避免补回的旧自动任务覆盖较新的手动结果。运行中优先。
+          const latest = new Map<string, string>()
+          for (const id of [...event.finishedTaskIds, ...event.activeTaskIds]) {
+            const state = getTaskRuntimeState(id)
+            if (state?.mode === TaskMode.AUTO_PROXY && state.targetId)
+              latest.set(state.targetId, id)
+          }
+          for (const state of event.restored) {
+            const queue = scheduledQueue(state)
+            if (!queue || latest.get(queue) === state.taskId) ensureRun(state)
+          }
+        }
         tabs.value.forEach(tab => {
           if (
             tab.taskId &&
