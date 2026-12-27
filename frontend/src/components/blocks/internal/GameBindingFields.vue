@@ -38,12 +38,13 @@
               class="binding-form-item"
             >
               <a-select
-                :value="binding.game_id"
+                label-in-value
+                :value="targetValue"
                 :loading="loading"
                 :disabled="controlsDisabled"
                 show-search
                 option-filter-prop="label"
-                @change="selectTarget"
+                @change="changeTarget"
               >
                 <a-select-option value="-">{{ t('core.games.noTarget') }}</a-select-option>
                 <a-select-option
@@ -76,6 +77,7 @@
                 :value="binding.device_id"
                 :disabled="
                   controlsDisabled ||
+                  excludedTarget ||
                   draft?.deviceDisabled ||
                   !bindingSupported ||
                   binding.game_id === '-'
@@ -146,6 +148,7 @@ const {
   binding,
   loading,
   targetOptions,
+  selected,
   bindingSupported,
   hasBinding,
   bindingProblem,
@@ -158,6 +161,25 @@ const {
   selectDevice,
   reload,
 } = useGameBinding({ scriptId: () => props.scriptId, userId, enabled: routeVisible, draft })
+
+// 旧独立绑定只回显名称，不把已排除的目标加回候选。
+const excludedTarget = computed(
+  () =>
+    !!userId.value &&
+    binding.value.game_id !== '-' &&
+    binding.value.game_id !== '@parent' &&
+    !targetOptions.value.some(option => option.value === binding.value.game_id)
+)
+const targetValue = computed(() => ({
+  value: binding.value.game_id,
+  label: excludedTarget.value
+    ? selected.value?.document.info?.name || t('core.games.bindingUnsupported')
+    : undefined,
+}))
+
+function changeTarget(option: unknown) {
+  if (option && typeof option === 'object' && 'value' in option) return selectTarget(option.value)
+}
 </script>
 
 <style scoped>

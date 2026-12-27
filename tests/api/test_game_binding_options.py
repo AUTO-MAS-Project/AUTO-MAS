@@ -154,28 +154,42 @@ async def test_save_rejects_missing_game_and_foreign_device(binding_host):
 
 
 @pytest.mark.asyncio
-async def test_account_options_warn_about_parent_conflicts(binding_host):
+async def test_account_options_exclude_parent_client_and_conflicting_targets(
+    binding_host,
+):
     client, script, account, (other, parent) = binding_host
+
+    async def values(owner):
+        options = await binding_options(client, script, owner)
+        return {item["value"] for item in options["data"]}
+
     for game in (other, parent):
         game.info.concurrent_execution = False
         await game.commit()
     script.game.game_id = parent.uid
     await script.commit()
-    options = await binding_options(client, script, account)
-    items = {item["value"]: item for item in options["data"]}
-    assert not items[str(parent.uid)].get("warning")
-    assert not items[str(other.uid)].get("warning")
+    assert await values(account) == {"@parent", str(parent.uid), str(other.uid)}
+
+    account.game.game_id = parent.uid
+    await account.commit()
     script.game.device_id = next(iter(parent.devices.keys()))
     await script.commit()
-    options = await binding_options(client, script, account)
-    items = {item["value"]: item for item in options["data"]}
-    assert items[str(parent.uid)]["warning"] == "与托管目标相同，建议直接选择继承托管"
-    assert items[str(other.uid)]["warning"] == (
-        "与托管目标均未开启并发运行，独立绑定会产生资源冲突，建议继承托管或取消托管绑定"
-    )
-    assert all(not item.get("disabledReason") for item in items.values())
+    assert await values(account) == {"@parent"}
+    assert account.game.game_id == parent.uid
+    assert await values(None) == {str(parent.uid), str(other.uid)}
+
     other.info.concurrent_execution = True
     await other.commit()
-    options = await binding_options(client, script, account)
-    items = {item["value"]: item for item in options["data"]}
-    assert not items[str(other.uid)].get("warning")
+    assert await values(account) == {"@parent", str(other.uid)}
+    other.info.concurrent_execution = False
+    await other.commit()
+    parent.info.concurrent_execution = True
+    await parent.commit()
+    assert await values(account) == {"@parent", str(other.uid)}
+
+    script.game.game_id = other.uid
+    script.game.device_id = next(iter(other.devices.keys()))
+    await script.commit()
+    other.info.concurrent_execution = True
+    await other.commit()
+    assert await values(account) == {"@parent", str(parent.uid), str(other.uid)}
