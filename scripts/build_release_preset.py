@@ -160,6 +160,8 @@ def build(app: Path, tag: str, root: Path) -> None:
     op = solver["operationId"]
     work = root / "runtime-state/operations" / op
     runtime = run_runtime(binary, root, "version")
+    if runtime.get("operationInstallGuard") is not True:
+        raise ValueError("随包 Runtime 不支持安装期写前互斥，请先升级 Runtime")
     runtime_version = (ROOT / "res/runtime-version.txt").read_text().strip()
     if runtime.get("candidateSolve") is not True or runtime["runtimeVersion"].lstrip(
         "v"

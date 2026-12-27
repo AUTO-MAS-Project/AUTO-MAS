@@ -171,6 +171,15 @@ def test_cnb_upload_includes_only_manifests_paired_with_setup_zip(
     setup = "AUTO-MAS-Setup-v5.10.0-x64.zip"
     portable = "AUTO-MAS-Portable-v5.10.0-x64.zip"
     legacy = "AUTO-MAS-Setup-v5.9.0-x64.zip"
+    ota = tmp_path / "ota"
+    ota.mkdir()
+    update_files = {
+        "AUTO-MAS-Update-Manifest-v5.10.0-x64.json",
+        "AUTO-MAS-Full-v5.10.0-x64.maspkg",
+        "AUTO-MAS-Delta-v5.9.0-to-v5.10.0-x64.maspkg",
+    }
+    for name in update_files | {"unrelated.json"}:
+        (ota / name).touch()
     for name in (
         setup,
         setup + ".json",
@@ -185,4 +194,5 @@ def test_cnb_upload_includes_only_manifests_paired_with_setup_zip(
         setup + ".json",
         portable,
         legacy,
+        *update_files,
     }

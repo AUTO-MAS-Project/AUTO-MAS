@@ -271,11 +271,23 @@ jobs:
           Move-Item -LiteralPath $backendRepo -Destination $target
           Write-Host "已预置后端源码：$branch@$($env:SOURCE_SHA.Substring(0, 7))"
 
+      - name: 使用与发版相同的源码构建未签名安装程序
+        id: setup
+        uses: AUTO-MAS-Project/AUTO-MAS-Setup@4ba1eda5016af67b3be85e5fb5fc5d962e0bc0c7 # AUTO-MAS-Setup PR #3
+        with:
+          version-tag: ${{ steps.metadata.outputs.version_tag }}
+          source-dir: frontend/dist/win-unpacked
+          output-path: AUTO-MAS-Setup.exe
+          zstd-level: '9'
+
       - name: 生成便携包
         env:
+          MAS_UPDATER: ${{ steps.setup.outputs.updater }}
           PORTABLE_NAME: AUTO-MAS-${{ steps.metadata.outputs.version_tag }}-${{ steps.metadata.outputs.short_sha }}-x64.zip
         shell: pwsh
         run: |
+          $updaterDir = New-Item -ItemType Directory -Path frontend/dist/win-unpacked/updater
+          Copy-Item -LiteralPath $env:MAS_UPDATER -Destination $updaterDir.FullName
           Add-Type -AssemblyName System.IO.Compression.FileSystem
           [System.IO.Compression.ZipFile]::CreateFromDirectory(
             (Resolve-Path 'frontend/dist/win-unpacked').Path,
@@ -284,41 +296,12 @@ jobs:
             $false
           )
 
-      - name: 构建未签名安装程序
-        id: setup
-        shell: pwsh
-        env:
-          VERSION_TAG: ${{ steps.metadata.outputs.version_tag }}
-          # 同时更新 Release 标签与该版本 SHA256SUMS.txt 中记录的 ZIP 摘要。
-          TOOLKIT_TAG: v0.1.0
-          TOOLKIT_SHA256: e18dbfdc359039ea49be823b8410c988ab5e54f5ebb61fb683a5a3ff9887bb29
-        run: |
-          $ErrorActionPreference = 'Stop'
-          if ($env:RUNNER_ARCH -cne 'X64') { throw 'Setup 工具包仅支持 Windows x64' }
-          $name = 'AUTO-MAS-Setup-Toolkit-windows-x64.zip'
-          $url = "https://github.com/AUTO-MAS-Project/AUTO-MAS-Setup/releases/download/$env:TOOLKIT_TAG/$name"
-          $zip = Join-Path $env:RUNNER_TEMP $name
-          $dir = Join-Path $env:RUNNER_TEMP 'setup-toolkit'
-          Invoke-WebRequest -Uri $url -OutFile $zip -TimeoutSec 60 -MaximumRetryCount 2
-          $digest = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash.ToLowerInvariant()
-          if ($digest -cne $env:TOOLKIT_SHA256) { throw 'Setup 工具包 SHA-256 不匹配' }
-          Write-Host "Verified Setup $env:TOOLKIT_TAG SHA-256 $digest"
-          Expand-Archive -LiteralPath $zip -DestinationPath $dir -Force
-          $packer = Join-Path $dir 'mas-pack.exe'
-          $stub = Join-Path $dir 'auto-mas-setup.exe'
-          & $packer --stub $stub --source frontend/dist/win-unpacked --output AUTO-MAS-Setup.exe `
-            --version $env:VERSION_TAG --mode full --zstd-level 9
-          if ($LASTEXITCODE -ne 0 -or !(Test-Path -LiteralPath 'AUTO-MAS-Setup.exe' -PathType Leaf)) {
-            throw 'Setup 打包失败'
-          }
-          "packer=$packer" >> $env:GITHUB_OUTPUT
-          "stub=$stub" >> $env:GITHUB_OUTPUT
-
       - name: 验证安装程序静默安装、覆盖更新与卸载
         shell: pwsh
         env:
           MAS_PACKER: ${{ steps.setup.outputs.packer }}
           MAS_SETUP_STUB: ${{ steps.setup.outputs.stub }}
+          MAS_UPDATER: ${{ steps.setup.outputs.updater }}
         run: |
           $ErrorActionPreference = 'Stop'
           $smokeDir = Join-Path $env:RUNNER_TEMP 'mas-installer-smoke'
@@ -337,6 +320,10 @@ jobs:
           if ($p1.ExitCode -ne 0) { throw "首次静默安装失败（exit=$($p1.ExitCode)）" }
           if (-not (Test-Path -LiteralPath (Join-Path $smokeDir 'AUTO-MAS.exe') -PathType Leaf)) {
             throw '安装后缺少 AUTO-MAS.exe'
+          }
+          $updater = Join-Path $smokeDir 'updater/auto-mas-updater.exe'
+          if ((Get-FileHash -LiteralPath $updater).Hash -ne (Get-FileHash -LiteralPath $env:MAS_UPDATER).Hash) {
+            throw '首次安装未交付正确的独立更新器'
           }
 
           # 2. 模拟旧版用户数据与旧 Inno 残留，验证覆盖更新保留用户数据并清理旧 Inno 卸载器
@@ -382,6 +369,15 @@ jobs:
           Set-Content -LiteralPath $marker -Value $installed -Encoding utf8NoBOM
           $repair = Start-Process -FilePath $currentSetup -ArgumentList $flags -Wait -PassThru
           if ($repair.ExitCode -ne 0 -or (Test-Path -LiteralPath $marker)) { throw '中断安装未成功修复' }
+          $app = Join-Path $smokeDir 'AUTO-MAS.exe'
+          Set-Content -LiteralPath $app -Value 'corrupt' -Encoding ascii
+          $repair = Start-Process -FilePath $currentSetup -ArgumentList ($flags + '/REPAIR') -Wait -PassThru
+          if ($repair.ExitCode -ne 0 -or (Get-FileHash $app).Hash -ne (Get-FileHash 'frontend/dist/win-unpacked/AUTO-MAS.exe').Hash) {
+            throw '同版修复未恢复主程序'
+          }
+          if ((Get-Content -LiteralPath (Join-Path $smokeDir 'data/user.txt') -Raw).Trim() -ne 'preserve-me') {
+            throw '同版修复破坏了用户数据'
+          }
 
           # 3. Run the exact Apps & Features command, not the setup EXE's CLI shortcut.
           $subkey = 'Software\Microsoft\Windows\CurrentVersion\Uninstall\AUTO-MAS'
