@@ -343,15 +343,10 @@ export async function createInstallationIssueReport(
   if (rule.requireInstallation && !collectedCount)
     return { success: false, errorCode: 'no-files' } as const
   const volumes = await writeReportArchive(state, zipPath, {
-    splitVolumes: rule.splitVolumes,
-    manifest: rule.splitVolumes
-      ? {
-          report: 'installation',
-          configType: rule.configType,
-          archivePrefix: rule.archivePrefix,
-          displayName: rule.displayName,
-        }
-      : undefined,
+    report: 'installation',
+    configType: rule.configType,
+    archivePrefix: rule.archivePrefix,
+    displayName: rule.displayName,
   })
   // 分卷时可能跳过单条目超限的文件，按最终清单重新统计
   return {

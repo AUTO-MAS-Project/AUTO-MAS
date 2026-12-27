@@ -5,6 +5,11 @@ function pad(value: number): string {
   return String(value).padStart(2, '0')
 }
 
+export function ensureIssueReportDirectory(directory: string): void {
+  // Windows 即使指定 recursive，对已有盘根调用 mkdir 也可能报 EPERM。
+  if (!fs.existsSync(directory)) fs.mkdirSync(directory, { recursive: true })
+}
+
 /**
  * 为本次导出创建独立输出文件夹，后续所有卷都直接写进这里，
  * 既不覆盖用户所选 ZIP 旁已有的同名分卷，也避免多次同名导出混入旧分卷。
@@ -15,7 +20,7 @@ export function createIssueReportVolumeFolder(zipPath: string, now: Date = new D
   const directory = path.dirname(zipPath)
   const base = path.join(directory, path.basename(zipPath, path.extname(zipPath)))
   const stamp = `${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}-${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}`
-  fs.mkdirSync(directory, { recursive: true })
+  ensureIssueReportDirectory(directory)
   for (let index = 1; ; index++) {
     const folder = index === 1 ? `${base}-${stamp}` : `${base}-${stamp}-${index}`
     try {

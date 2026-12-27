@@ -169,6 +169,7 @@ describe('MAA 静态问题包规则', () => {
       ['maa/maa-1/debug/interface/current.png', 'latest'],
       ['maa/maa-2/debug/gui.log', 'password=***\n'],
       ['maa/maa-2/debug/interface/current.png', 'latest'],
+      ['manifest.json', expect.any(String)],
     ])
     expect(() =>
       installationRule('maa_adapter', 'MaaConfig', 'maa', {
@@ -225,6 +226,7 @@ describe('BetterGI 安装日志规则', () => {
     ).toEqual([
       ['bettergi/bettergi-1/log/capture-20261130.log', 'a'],
       ['bettergi/bettergi-2/log/capture-20261130.log', 'b'],
+      ['manifest.json', expect.any(String)],
     ])
   })
 })
@@ -686,7 +688,7 @@ describe('问题包自动分卷与多截图目录', () => {
     expect(names).not.toContain('maa/maa-1/debug/on_error/error-old.png')
   })
 
-  it('校验截图目录与分卷规则，字符串目录默认为一张', () => {
+  it('校验截图目录规则，字符串目录默认为一张', () => {
     expect(() =>
       installationRule('maa_adapter', 'MaaConfig', 'maa', {
         installationPathField: 'Path',
@@ -699,22 +701,14 @@ describe('问题包自动分卷与多截图目录', () => {
         installationImageDirectories: [{ directory: 'debug/interface', limit: 21 }],
       })
     ).toThrow('截图目录规则无效')
-    expect(() =>
-      installationRule('maa_adapter', 'MaaConfig', 'maa', {
-        installationPathField: 'Path',
-        splitVolumes: 'yes',
-      })
-    ).toThrow('收集选项无效')
     const rule = installationRule('maa_adapter', 'MaaConfig', 'maa', {
       installationPathField: 'Path',
       installationImageDirectories: ['debug/interface'],
-      splitVolumes: true,
     })
     expect(rule.installationImageDirectories).toEqual([{ directory: 'debug/interface', limit: 1 }])
-    expect(rule.splitVolumes).toBe(true)
   })
 
-  it('开启分卷但未超限时写单个 ZIP 并由 manifest 记录卷清单', async () => {
+  it('普通安装目录规则未超限时写单个 ZIP 并由 manifest 记录卷清单', async () => {
     write(
       'config/scripts.yaml',
       stringify({
@@ -727,7 +721,6 @@ describe('问题包自动分卷与多截图目录', () => {
     const rule = installationRule('maa_adapter', 'MaaConfig', 'maa', {
       installationPathField: 'Path',
       installationFiles: ['debug/gui.log'],
-      splitVolumes: true,
     })
     await expect(createInstallationIssueReport(root, output, rule)).resolves.toMatchObject({
       success: true,
@@ -747,7 +740,7 @@ describe('问题包自动分卷与多截图目录', () => {
     expect(log).not.toContain('split-private')
   })
 
-  it('按收集顺序分卷时文字与脱敏配置优先落入第一卷', async () => {
+  it('超过上限时自动分卷，文字与脱敏配置优先落入第一卷', async () => {
     const state: CollectorState = {
       zip: new AdmZip(),
       entries: [],
@@ -761,8 +754,8 @@ describe('问题包自动分卷与多截图目录', () => {
 
     const output = path.join(root, 'report.zip')
     const volumes = await writeReportArchive(state, output, {
-      splitVolumes: true,
-      manifest: { report: 'installation', configType: 'MaaConfig' },
+      report: 'installation',
+      configType: 'MaaConfig',
     })
     expect(volumes).toEqual([
       path.join(root, 'report-part01.zip'),
@@ -808,9 +801,7 @@ describe('问题包自动分卷与多截图目录', () => {
       return Reflect.apply(nativeRename, fs, args)
     })
     const output = path.join(root, 'report.zip')
-    await expect(writeReportArchive(state, output, { splitVolumes: true })).rejects.toThrow(
-      'rename failed'
-    )
+    await expect(writeReportArchive(state, output)).rejects.toThrow('rename failed')
     expect(fs.readdirSync(root).filter(name => name.startsWith('report'))).toEqual([])
   })
 
@@ -829,8 +820,8 @@ describe('问题包自动分卷与多截图目录', () => {
     const output = path.join(root, 'report.zip')
     await expect(
       writeReportArchive(state, output, {
-        splitVolumes: true,
-        manifest: { report: 'installation', configType: 'MaaConfig' },
+        report: 'installation',
+        configType: 'MaaConfig',
       })
     ).resolves.toEqual([output])
 
@@ -890,8 +881,8 @@ describe('问题包自动分卷与多截图目录', () => {
     addDiagnosticText(state, content, 'logs/auto-mas/core.log')
     const output = path.join(root, 'report.zip')
     const volumes = await writeReportArchive(state, output, {
-      splitVolumes: true,
-      manifest: { report: 'installation', configType: 'MaaConfig' },
+      report: 'installation',
+      configType: 'MaaConfig',
     })
     expect(volumes).toEqual([
       path.join(root, 'report-part01.zip'),
@@ -926,8 +917,8 @@ describe('问题包自动分卷与多截图目录', () => {
     const output = path.join(root, 'report.zip')
     await expect(
       writeReportArchive(state, output, {
-        splitVolumes: true,
-        manifest: { report: 'installation', configType: 'MaaConfig' },
+        report: 'installation',
+        configType: 'MaaConfig',
       })
     ).resolves.toEqual([output])
     const zip = new AdmZip(output)

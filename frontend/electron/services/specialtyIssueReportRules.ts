@@ -14,8 +14,6 @@ type InstallationReport = StandardIssueReportRule & {
   diagnosticImageDirectory?: string
   history: 'latest' | 'recent-failures' | 'recent-failures-with-json'
   logOnly: boolean
-  /** 是否在超过单卷上限时自动分卷；单卷上限由宿主固定 */
-  splitVolumes: boolean
   conditionalInstallationFile?: { directMarkers: string[]; nestedRoot: string; file: string }
   engineSources: Array<{
     installationPathField: 'M7APath' | 'SRAPath'
@@ -148,7 +146,6 @@ function parseInstallationReport(
     preserveInstallationPaths,
     requireInstallation,
     logOnly,
-    splitVolumes,
     hostHistory,
   } = rule
   if (
@@ -157,7 +154,7 @@ function parseInstallationReport(
       (safeIdentifier(diagnosticImageDirectory) &&
         diagnosticImageDirectory.startsWith(diagnosticPrefix + '-'))
     ) ||
-    ![preserveInstallationPaths, requireInstallation, logOnly, splitVolumes].every(
+    ![preserveInstallationPaths, requireInstallation, logOnly].every(
       value => value === undefined || typeof value === 'boolean'
     ) ||
     !(
@@ -187,7 +184,6 @@ function parseInstallationReport(
     preserveInstallationPaths: preserveInstallationPaths === true,
     requireInstallation: requireInstallation === true,
     logOnly: logOnly === true,
-    splitVolumes: splitVolumes === true,
     history: hostHistory ?? 'latest',
     conditionalInstallationFile,
     engineSources,

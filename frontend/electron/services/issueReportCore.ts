@@ -7,20 +7,21 @@ import {
 } from './historyReader'
 import { readBackendDocument } from './backendConfig'
 import { resolveReportSource } from './issueReportRules'
+import { ensureIssueReportDirectory } from './issueReportVolumeFiles'
 import * as fs from 'fs'
 import * as os from 'os'
 import * as path from 'path'
-import * as zlib from 'zlib'
+import { promisify } from 'node:util'
+import { deflateRaw } from 'node:zlib'
 import AdmZip = require('adm-zip')
 
 import { getLogger } from './logger'
 
 const logger = getLogger('问题包')
+const compressManifest = promisify(deflateRaw)
 
 export async function writeIssueReportZip(zip: AdmZip, zipPath: string): Promise<void> {
-  const parent = path.dirname(zipPath)
-  // Windows 即使指定 recursive，也不允许对已有盘根执行 mkdir。
-  if (!fs.existsSync(parent)) fs.mkdirSync(parent, { recursive: true })
+  ensureIssueReportDirectory(path.dirname(zipPath))
   await fs.promises.writeFile(zipPath, await zip.toBufferPromise())
 }
 
@@ -108,7 +109,7 @@ export interface CollectorState {
   /** 单个文件、整包的原始字节上限，不填按 25 MB / 95 MB */
   maxEntryBytes?: number
   maxArchiveBytes?: number
-  /** 开启分卷时单个分卷 ZIP 的字节上限，不填按 24.5 MB */
+  /** 安装目录型问题包单卷 ZIP 的字节上限，不填按 24.5 MB */
   maxVolumeBytes?: number
 }
 
@@ -952,26 +953,18 @@ export function addReportManifest(
 interface ArchiveMember {
   name: string
   data: Buffer
-  /** 压缩体积上界（缓存，避免分卷重试时反复压缩同一份数据） */
-  bound?: number
-}
-
-export interface ReportArchiveOptions {
-  /** 压缩后超过单卷上限时按条目顺序拆成多个分卷 */
-  splitVolumes?: boolean
-  /** 写入 manifest.json 的附加字段（清单会记录总卷数、各卷条目与跳过/截断说明） */
-  manifest?: Record<string, unknown>
+  compressedSize?: number
 }
 
 /** 估算一个 ZIP 条目实际的字节上界：压缩后数据 + 头、目录与文件名开销。 */
-function zipMemberSizeBound(name: string, data: Buffer): number {
+function zipMemberSizeBound(name: string, compressedSize: number): number {
   const nameBytes = Buffer.byteLength(name, 'utf8')
-  return zlib.deflateRawSync(data).byteLength + 30 + nameBytes + 46 + nameBytes + 22 + 64
+  return compressedSize + 30 + nameBytes + 46 + nameBytes + 22 + 64
 }
 
-function memberSizeBound(member: ArchiveMember): number {
-  if (member.bound === undefined) member.bound = zipMemberSizeBound(member.name, member.data)
-  return member.bound
+async function manifestSizeBound(data: Buffer): Promise<number> {
+  const compressed = await compressManifest(data)
+  return zipMemberSizeBound(REPORT_MANIFEST_FILE, compressed.byteLength)
 }
 
 function archiveMembers(state: CollectorState): ArchiveMember[] {
@@ -1043,7 +1036,7 @@ function packArchiveMembers(
   let used = 0
   let capacity = Math.max(1, volumeLimit - firstReserve)
   for (const member of members) {
-    const bound = memberSizeBound(member)
+    const bound = zipMemberSizeBound(member.name, member.compressedSize ?? member.data.byteLength)
     if (used + bound > capacity) {
       if (current.length) {
         groups.push(current)
@@ -1070,20 +1063,22 @@ async function buildVolumeBuffers(groups: ArchiveMember[][], manifest?: Buffer):
     for (const member of group) zip.addFile(member.name, member.data)
     if (index === 0 && manifest) zip.addFile(REPORT_MANIFEST_FILE, manifest)
     buffers.push(await zip.toBufferPromise())
+    // 复用首次异步打包得到的实际压缩大小，避免分卷估算时在主进程同步重压大文件。
+    for (const member of group)
+      member.compressedSize ??= zip.getEntry(member.name)?.header.compressedSize
   }
   return buffers
 }
 
 /** 逐卷先写 `.tmp` 再原子重命名；任一卷失败时清理本次写出的分卷与临时文件。 */
-function writeArchiveVolumes(files: string[], buffers: Buffer[]): void {
+async function writeArchiveVolumes(files: string[], buffers: Buffer[]): Promise<void> {
   const written: string[] = []
   try {
     for (const [index, buffer] of buffers.entries()) {
       const target = files[index]!
-      const parent = path.dirname(target)
-      if (!fs.existsSync(parent)) fs.mkdirSync(parent, { recursive: true })
+      ensureIssueReportDirectory(path.dirname(target))
       const temporary = `${target}.tmp`
-      fs.writeFileSync(temporary, buffer)
+      await fs.promises.writeFile(temporary, buffer)
       fs.renameSync(temporary, target)
       written.push(target)
     }
@@ -1118,41 +1113,23 @@ function dropOversizedMember(state: CollectorState, member: ArchiveMember): void
 }
 
 /**
- * 把已收集并脱敏的条目写入磁盘。未开启分卷时写单个 zipPath；
- * 开启分卷且压缩后超过单卷上限时按条目顺序切成 `<name>-part01.zip`、`-part02.zip`…，
+ * 把已收集并脱敏的条目写入磁盘。压缩后未超限时写单个 zipPath，
+ * 超限时按收集顺序拆分成多个 ZIP，文件名依次加上 -part01、-part02 等后缀。
  * manifest.json 放在第一卷并记录各卷清单。返回实际写入的卷路径（单卷为 `[zipPath]`）。
  * 单个条目独占一卷仍超限时记为 skipped 并跳过；全部条目都被跳过时写只含清单的单卷 ZIP。
  */
 export async function writeReportArchive(
   state: CollectorState,
   zipPath: string,
-  options: ReportArchiveOptions = {}
+  details: Record<string, unknown> = {}
 ): Promise<string[]> {
   let members = archiveMembers(state)
-  if (options.splitVolumes !== true) {
-    if (options.manifest) {
-      const buffer = (
-        await buildVolumeBuffers(
-          [members],
-          buildReportManifest(state, options.manifest, [zipPath], [members])
-        )
-      )[0]!
-      writeArchiveVolumes([zipPath], [buffer])
-    } else {
-      await writeIssueReportZip(state.zip, zipPath)
-    }
-    return [zipPath]
-  }
-
   const volumeLimit = Math.max(1, state.maxVolumeBytes ?? MAX_VOLUME_BYTES)
   const singleBuffer = (
-    await buildVolumeBuffers(
-      [members],
-      buildReportManifest(state, options.manifest ?? {}, [zipPath], [members])
-    )
+    await buildVolumeBuffers([members], buildReportManifest(state, details, [zipPath], [members]))
   )[0]!
   if (singleBuffer.byteLength <= volumeLimit) {
-    writeArchiveVolumes([zipPath], [singleBuffer])
+    await writeArchiveVolumes([zipPath], [singleBuffer])
     return [zipPath]
   }
 
@@ -1160,19 +1137,18 @@ export async function writeReportArchive(
   for (let attempt = 0; attempt < 6; attempt++) {
     const initialGroups = packArchiveMembers(members, capacity, 0)
     const initialNames = volumeFileNames(zipPath, initialGroups.length)
-    let reserve = zipMemberSizeBound(
-      REPORT_MANIFEST_FILE,
-      buildReportManifest(state, options.manifest ?? {}, initialNames, initialGroups)
+    let reserve = await manifestSizeBound(
+      buildReportManifest(state, details, initialNames, initialGroups)
     )
     let groups = packArchiveMembers(members, capacity, reserve)
     let names = volumeFileNames(zipPath, groups.length)
-    let manifest = buildReportManifest(state, options.manifest ?? {}, names, groups)
-    const manifestBound = zipMemberSizeBound(REPORT_MANIFEST_FILE, manifest)
+    let manifest = buildReportManifest(state, details, names, groups)
+    const manifestBound = await manifestSizeBound(manifest)
     if (manifestBound > reserve) {
       reserve = manifestBound
       groups = packArchiveMembers(members, capacity, reserve)
       names = volumeFileNames(zipPath, groups.length)
-      manifest = buildReportManifest(state, options.manifest ?? {}, names, groups)
+      manifest = buildReportManifest(state, details, names, groups)
     }
     const buffers = await buildVolumeBuffers(groups, manifest)
     const overflow = buffers.reduce(
@@ -1180,7 +1156,7 @@ export async function writeReportArchive(
       0
     )
     if (overflow <= 0) {
-      writeArchiveVolumes(names, buffers)
+      await writeArchiveVolumes(names, buffers)
       return names
     }
     // 单条目独占一卷仍超限：按不含清单的独立 ZIP 判断成员本身，

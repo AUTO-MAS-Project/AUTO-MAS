@@ -1,13 +1,15 @@
 import * as fs from 'fs'
 import * as os from 'os'
 import * as path from 'path'
-import { afterEach, beforeEach, describe, expect, it } from 'vite-plus/test'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test'
 import {
   createIssueReportVolumeFolder,
   discardIssueReportOutput,
   finalizeSingleIssueReport,
   prepareIssueReportOutput,
 } from './issueReportVolumeFiles'
+
+vi.mock('fs', { spy: true })
 
 const NOW = new Date(2026, 11, 25, 9, 5, 3)
 
@@ -20,6 +22,21 @@ describe('专项问题包分卷输出目录', () => {
 
   afterEach(() => {
     fs.rmSync(root, { recursive: true, force: true })
+  })
+
+  it('父目录已存在时只新建本次输出目录，避免 Windows 盘根报 EPERM', () => {
+    vi.mocked(fs.mkdirSync).mockClear()
+    const output = prepareIssueReportOutput(path.join(root, 'report.zip'), NOW)
+    expect(fs.mkdirSync).not.toHaveBeenCalledWith(root, { recursive: true })
+    expect(fs.statSync(output.folder).isDirectory()).toBe(true)
+  })
+
+  it('父目录尚不存在时能逐层创建并完成导出', () => {
+    const zipPath = path.join(root, 'missing', 'nested', 'report.zip')
+    const output = prepareIssueReportOutput(zipPath, NOW)
+    fs.writeFileSync(output.stagedZip, 'archive')
+    finalizeSingleIssueReport(output, zipPath)
+    expect(fs.readFileSync(zipPath, 'utf-8')).toBe('archive')
   })
 
   it('分卷直接写进本次独立文件夹，已有同级同名分卷保持不变', () => {
