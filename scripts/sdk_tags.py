@@ -6,7 +6,8 @@ import argparse
 import subprocess
 from pathlib import Path
 
-from changelog import PRE_RELEASE_PATTERN, to_pep440
+from changelog import PRE_RELEASE_PATTERN
+from packaging.version import Version
 from sdk_version import development_receipts, git, parse_version, read_core_version
 
 PREFIX = "refs/tags/sdk/v"
@@ -31,7 +32,7 @@ def sdk_targets(root: Path, dev: str, releases: list[str]) -> dict[str, str]:
     for tag in releases:
         if not PRE_RELEASE_PATTERN.fullmatch(tag):
             continue
-        version = parse_version(to_pep440(tag))
+        version = parse_version(str(Version(tag)))
         if version.order_key < FIRST_RELEASE.order_key:
             continue
         commit = git(root, "rev-parse", "--verify", f"refs/tags/{tag}^{{commit}}")

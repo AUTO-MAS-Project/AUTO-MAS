@@ -106,7 +106,6 @@ def check_target(
         latest_version,
         next_version,
         reachable_tags,
-        to_pep440,
     )
 
     # 回退只改变宿主当前使用的契约。已写回过的修订仍占号，即使扫描指针已越过回退提交。
@@ -123,7 +122,7 @@ def check_target(
         except ChangelogError:
             continue
         if tag not in existing:
-            allowed.append(to_pep440(tag))
+            allowed.append(str(Version(tag)))
     if target.prefix not in allowed:
         raise ValueError(
             f"SDK 前缀 {target.prefix} 不在正常一次发版目标中：{allowed}（基准 {latest}）"

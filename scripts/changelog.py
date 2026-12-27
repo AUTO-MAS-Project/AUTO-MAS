@@ -526,17 +526,6 @@ def render_version_json(current_version: str, sections: Sections) -> str:
 # ---------------------------------------------------------------------------
 
 
-def to_pep440(version: str) -> str:
-    """校验发行标签形态后，交由 packaging.version.Version 规范化为 PEP 440。"""
-
-    if PRE_RELEASE_PATTERN.match(version) is None:
-        raise ChangelogError(
-            f"版本号 {version} 无法转换成 PEP 440 写法，"
-            "只支持 vX.Y.Z 与 vX.Y.Z-(alpha|beta|rc).N"
-        )
-    return str(Version(version))
-
-
 def version_key(version: str) -> Optional[Version]:
     """校验 tag 为 vX.Y.Z[-phase.N] 后返回 PEP 440 Version；不合形态返回 None。"""
 
@@ -1154,7 +1143,13 @@ def build_expected() -> Dict[Path, str]:
     """算出每个生成物应有的完整内容。"""
 
     current_version, sections, dates = parse_changelog(read_text(CHANGELOG_PATH))
-    pep440_version = to_pep440(current_version)
+    parsed_version = version_key(current_version)
+    if parsed_version is None:
+        raise ChangelogError(
+            f"版本号 {current_version} 无法转换成 PEP 440 写法，"
+            "只支持 vX.Y.Z 与 vX.Y.Z-(alpha|beta|rc).N"
+        )
+    pep440_version = str(parsed_version)
 
     return {
         REPO_ROOT / "plugins/auto_mas_core/host-dependencies.txt": (
@@ -1422,7 +1417,13 @@ def check_pull_request(
 
 def check_release_sdk(target: str, actual: str) -> None:
     """发行 SDK 必须与主程序目标的 PEP 440 版本一致。"""
-    expected = to_pep440(target)
+    parsed = version_key(target)
+    if parsed is None:
+        raise ChangelogError(
+            f"版本号 {target} 无法转换成 PEP 440 写法，"
+            "只支持 vX.Y.Z 与 vX.Y.Z-(alpha|beta|rc).N"
+        )
+    expected = str(parsed)
     if actual != expected:
         raise ChangelogError(
             f"发行 SDK {actual} 与主程序目标 {expected} 不一致，请重新运行「准备发版」"
@@ -1450,7 +1451,7 @@ def command_check(arguments: argparse.Namespace) -> int:
         if arguments.pr_kind == "release" and arguments.pr_base:
             check_release_version(
                 read_core_version(REPO_ROOT, ref=arguments.pr_base),
-                parse_version(to_pep440(current_version)),
+                parse_version(str(Version(current_version))),
             )
     read_plugin_table(
         REPO_ROOT / "res/version-plugins.json",
@@ -2037,7 +2038,7 @@ def command_release(arguments: argparse.Namespace) -> int:
         raise ChangelogError(f"tag {target} 已经存在，请换一个版本号")
 
     check_release_version(
-        read_core_version(REPO_ROOT), parse_version(to_pep440(target))
+        read_core_version(REPO_ROOT), parse_version(str(Version(target)))
     )
     date = arguments.date or datetime.now(RELEASE_TIMEZONE).strftime("%Y-%m-%d")
     authors, prs = resolve_origins(fragments, arguments.repo, arguments.offline)
@@ -2063,7 +2064,7 @@ def command_release(arguments: argparse.Namespace) -> int:
         return 0
 
     write_text(CHANGELOG_PATH, render_changelog(new_sections, new_dates))
-    core_path = update_core_version(REPO_ROOT, to_pep440(target))
+    core_path = update_core_version(REPO_ROOT, str(Version(target)))
     for fragment in fragments:
         fragment.path.unlink()
     changed = [core_path.relative_to(REPO_ROOT).as_posix(), *sync_generated()]

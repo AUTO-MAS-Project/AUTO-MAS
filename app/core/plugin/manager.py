@@ -81,7 +81,6 @@ from app.plugin.ws_relay import PluginWsRelay
 from app.utils import get_logger
 from app.utils.common.environment import is_development_environment
 from app.utils.common.log_flow.session import LogFlowSession
-from app.utils.common.tools import to_pep440
 
 from .extensions import (
     GameAdapterRuntime,
@@ -399,7 +398,7 @@ class _PluginManager:
             # ── 登记合成 auto-mas-core ──
             from app.plugin.uv.environment import effective_core_version
 
-            pep = to_pep440(effective_core_version())
+            pep = str(Version(effective_core_version()))
             self._core_pep440 = pep
             if not managed:
                 safe_name = CORE_DISTRIBUTION_NAME.replace("-", "_")
