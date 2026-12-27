@@ -62,8 +62,6 @@ _STOP_DRAIN_SECONDS = 1.0
 _MAX_PENDING_RAW_BYTES = 64 * 1024
 # 路径临时切换时最多保留的未闭合半行路径数（支持日期回拨重访旧文件拼回完整行）
 _MAX_STASHED_PATH_BUFFERS = 4
-# 文件监控连续无新增达到该轮次后，在不关闭当前条目的前提下结算已变短的待比对正文
-_IDLE_SETTLE_POLLS = 3
 # 多行正文指纹前缀上限：前 64 行保留逐行 128-bit 摘要以支持即时差异检测，
 # 超出部分转为流式摘要，保证任意长度无时间戳输出的内存占用恒为 O(1)
 _BODY_PREFIX_DIGEST_LIMIT = 64
@@ -79,17 +77,36 @@ def _digest_body_line(line: str, tail_digest: bytes | None = None) -> bytes:
     return hasher.digest()
 
 
-def _normalize_oversized_line(raw: bytes) -> tuple[str, bytes | None]:
-    """剥离行尾 CR/LF，并在单行超过 64 KiB 时拆为前缀文本与一致的尾部摘要。"""
+def _encode_except_patterns(except_logs: list[str]) -> tuple[bytes, ...]:
+    """按正式编码表预编码排除词，供超 64 KiB 物理行全量与跨块流式匹配。"""
+    patterns: list[bytes] = []
+    for pat in except_logs:
+        if not pat:
+            continue
+        for encoding in ENCODINGS:
+            try:
+                encoded = pat.encode(encoding)
+            except (UnicodeEncodeError, LookupError):
+                continue
+            if encoded and encoded not in patterns:
+                patterns.append(encoded)
+    return tuple(patterns)
+
+
+def _normalize_oversized_line(
+    raw: bytes, except_patterns: tuple[bytes, ...] = ()
+) -> tuple[str, bytes | None, bool]:
+    """剥离行尾 CR/LF，并在单行超过 64 KiB 时拆为前缀文本、尾部摘要与全行排除标记。"""
     if raw.endswith(b"\n"):
         raw = raw[:-1]
     if raw.endswith(b"\r"):
         raw = raw[:-1]
     if len(raw) <= _MAX_PENDING_RAW_BYTES:
-        return decode_bytes(raw), None
+        return decode_bytes(raw), None, False
     head = decode_bytes(raw[:_MAX_PENDING_RAW_BYTES])
     tail_digest = hashlib.blake2b(raw[_MAX_PENDING_RAW_BYTES:], digest_size=16).digest()
-    return head, tail_digest
+    tail_excluded = bool(except_patterns) and any(pat in raw for pat in except_patterns)
+    return head, tail_digest, tail_excluded
 
 
 def _decode_partial_candidates(data: bytes) -> list[str]:
@@ -112,10 +129,14 @@ def _decode_partial_candidates(data: bytes) -> list[str]:
 class _RawLineBuffer:
     """跨轮询未闭合物理行的有界字节缓冲，与整行读取共用同一 64 KiB + 尾部流式摘要口径。"""
 
-    def __init__(self) -> None:
+    def __init__(self, except_patterns: tuple[bytes, ...] = ()) -> None:
         self.head_bytes = bytearray()
         self._tail_hasher: Any = None
         self._trailing_cr = False
+        self._except_patterns = except_patterns
+        self._max_except_len = max((len(p) for p in except_patterns), default=0)
+        self._exclude_window = bytearray()
+        self._tail_excluded = False
 
     @property
     def has_data(self) -> bool:
@@ -137,7 +158,20 @@ class _RawLineBuffer:
         if data:
             if self._tail_hasher is None:
                 self._tail_hasher = hashlib.blake2b(digest_size=16)
+                if self._except_patterns and self._max_except_len > 1:
+                    self._exclude_window = bytearray(
+                        self.head_bytes[-(self._max_except_len - 1) :]
+                    )
             self._tail_hasher.update(data)
+            if self._except_patterns and not self._tail_excluded:
+                window = bytes(self._exclude_window) + data
+                if any(pat in window for pat in self._except_patterns):
+                    self._tail_excluded = True
+                    self._exclude_window.clear()
+                elif self._max_except_len > 1:
+                    self._exclude_window = bytearray(
+                        window[-(self._max_except_len - 1) :]
+                    )
 
     def feed(self, chunk: bytes, *, final: bool) -> None:
         if not chunk and not final:
@@ -156,7 +190,7 @@ class _RawLineBuffer:
 
         self._append_content(chunk)
 
-    def take(self) -> tuple[str, bytes | None]:
+    def take(self) -> tuple[str, bytes | None, bool]:
         raw_head = bytes(self.head_bytes)
         if self._tail_hasher is None and raw_head.endswith(b"\r"):
             raw_head = raw_head[:-1]
@@ -164,13 +198,16 @@ class _RawLineBuffer:
         tail_digest = (
             self._tail_hasher.digest() if self._tail_hasher is not None else None
         )
+        tail_excluded = self._tail_excluded
         self.clear()
-        return head, tail_digest
+        return head, tail_digest, tail_excluded
 
     def clear(self) -> None:
         self.head_bytes.clear()
         self._tail_hasher = None
         self._trailing_cr = False
+        self._exclude_window.clear()
+        self._tail_excluded = False
 
 
 class _BodyFingerprint:
@@ -330,7 +367,8 @@ class LogMonitor:
         self._pending_time: datetime | None = None
         self._precommitted_unterminated = False
         self._current_entry_had_ignored_body = False
-        self._raw_line = _RawLineBuffer()
+        self._except_byte_patterns = _encode_except_patterns(self.except_logs)
+        self._raw_line = _RawLineBuffer(self._except_byte_patterns)
         self._path_raw_lines: dict[Path, _RawLineBuffer] = {}
 
     async def monitor_file(
@@ -373,7 +411,6 @@ class LogMonitor:
             current_path: (offset, log_stat)
         }
         drain_failures = 0
-        idle_polls = 0
         stop_requested = stop_event if stop_event is not None else asyncio.Event()
 
         async def pause(seconds: float) -> None:
@@ -446,7 +483,6 @@ class LogMonitor:
                 if_mtime_checked = False
                 warned_mtime_date = None
                 offset, log_stat = read_positions.get(current_path, (0, None))
-                idle_polls = 0
 
             # 尝试读取文件
             try:
@@ -491,7 +527,6 @@ class LogMonitor:
                     self.finalize_latest_timestamp()
                     await self._sync_and_callback(log_contents, notify=not final_poll)
                     offset = 0
-                    idle_polls = 0
                     # 与上面路径切换分支同理：排空可能一行未得（旧文件在轮转
                     # 前一轮已读空），无行触发回调时 last_callback_time 仍停在
                     # 轮转前；无日期时间格式的跨零点首行会被补到 24 小时前，
@@ -513,7 +548,6 @@ class LogMonitor:
                     self.finalize_latest_timestamp()
                     await self._sync_and_callback(log_contents, notify=not final_poll)
                     offset = 0
-                    idle_polls = 0
                     if not final_poll:
                         continue
 
@@ -522,17 +556,13 @@ class LogMonitor:
                         self.finalize_latest_timestamp()
                         await self._sync_and_callback(log_contents, notify=False)
                         continue
-                    idle_polls += 1
-                    if idle_polls >= _IDLE_SETTLE_POLLS and self._settle_idle_pending():
-                        await self._sync_and_callback(log_contents, notify=True)
                     # 日志无变化超时调用回调
-                    elif time.monotonic() - self.last_callback_at > 60:
+                    if time.monotonic() - self.last_callback_at > 60:
                         await self.do_callback()
 
                     await pause(1)
                     continue
 
-                idle_polls = 0
                 offset, if_log_start, read_error = await self._consume_new_lines(
                     current_path,
                     offset,
@@ -696,8 +726,10 @@ class LogMonitor:
     def _flush_pending_raw_bytes(self) -> None:
         if not self._raw_line.has_data:
             return
-        head, tail_digest = self._raw_line.take()
-        self._process_timestamp_line(head, tail_digest=tail_digest)
+        head, tail_digest, tail_excluded = self._raw_line.take()
+        self._process_timestamp_line(
+            head, tail_digest=tail_digest, tail_excluded=tail_excluded
+        )
 
     def _try_precommit_unterminated_header(
         self, head_bytes: bytes, *, has_overflow: bool = False
@@ -731,21 +763,6 @@ class LogMonitor:
         self.latest_time = entry_time
         self._precommitted_unterminated = True
 
-    def _settle_idle_pending(self) -> bool:
-        """文件连续多轮无新增时，在不关闭当前条目的前提下结算已变短的待比对正文。"""
-        if (
-            not self._entry_open
-            or self._pending_time is None
-            or self._raw_line.has_data
-            or not self._current_body.has_content
-        ):
-            return False
-        if self._current_body.total_lines < self._last_body.total_lines:
-            self.latest_time = self._pending_time
-            self._pending_time = None
-            return True
-        return False
-
     def _settle_path_switch(
         self,
         leaving_path: Path,
@@ -766,7 +783,9 @@ class LogMonitor:
             while len(self._path_raw_lines) > _MAX_STASHED_PATH_BUFFERS:
                 oldest = next(iter(self._path_raw_lines))
                 self._path_raw_lines.pop(oldest, None)
-        self._raw_line = self._path_raw_lines.pop(entering_path, _RawLineBuffer())
+        self._raw_line = self._path_raw_lines.pop(
+            entering_path, _RawLineBuffer(self._except_byte_patterns)
+        )
         self._precommitted_unterminated = False
 
     async def _feed_timestamp_bytes(
@@ -790,14 +809,24 @@ class LogMonitor:
             return
         if self._raw_line.has_data:
             self._raw_line.feed(bline, final=True)
-            head, tail_digest = self._raw_line.take()
-            self._process_timestamp_line(head, tail_digest=tail_digest)
+            head, tail_digest, tail_excluded = self._raw_line.take()
+            self._process_timestamp_line(
+                head, tail_digest=tail_digest, tail_excluded=tail_excluded
+            )
             return
-        head, tail_digest = _normalize_oversized_line(bline)
-        self._process_timestamp_line(head, tail_digest=tail_digest)
+        head, tail_digest, tail_excluded = _normalize_oversized_line(
+            bline, self._except_byte_patterns
+        )
+        self._process_timestamp_line(
+            head, tail_digest=tail_digest, tail_excluded=tail_excluded
+        )
 
     def _process_timestamp_line(
-        self, log: str, *, tail_digest: bytes | None = None
+        self,
+        log: str,
+        *,
+        tail_digest: bytes | None = None,
+        tail_excluded: bool = False,
     ) -> None:
         self._precommitted_unterminated = False
 
@@ -814,7 +843,7 @@ class LogMonitor:
             return
 
         entry_time = self._parse_line_timestamp(log)
-        is_excluded = any(_ in log for _ in self.except_logs)
+        is_excluded = tail_excluded or any(_ in log for _ in self.except_logs)
 
         if entry_time is not None:
             self._finalize_open_entry()
@@ -890,8 +919,11 @@ class LogMonitor:
         if len(log) > _MAX_PENDING_RAW_BYTES // 4:
             encoded = log.rstrip("\r\n").encode("utf-8")
             if len(encoded) > _MAX_PENDING_RAW_BYTES:
-                head, tail_digest = _normalize_oversized_line(encoded)
-                self._process_timestamp_line(head, tail_digest=tail_digest)
+                tail_excluded = any(_ in log for _ in self.except_logs)
+                head, tail_digest, _ = _normalize_oversized_line(encoded)
+                self._process_timestamp_line(
+                    head, tail_digest=tail_digest, tail_excluded=tail_excluded
+                )
                 return
         self._process_timestamp_line(log)
 

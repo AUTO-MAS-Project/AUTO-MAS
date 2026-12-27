@@ -383,6 +383,45 @@ async def test_oversized_physical_line_fingerprint_is_chunk_boundary_invariant(
     offset, started = await poll(offset, started)
     assert monitor.latest_time == t3
 
+    # 第 4 条：超过 64 KiB 的单行尾部含 except_logs（整写与跨块拆分），均须正常排除不推进
+    t4 = base + timedelta(seconds=4)
+    t5 = base + timedelta(seconds=5)
+    s4, s5 = (t.strftime("%H:%M:%S.%f")[:-3] for t in (t4, t5))
+    exc_path = tmp_path / "oversized_except.log"
+    exc_path.write_bytes(f"[{s1}] [INF] Worker\r\n".encode("utf-8"))
+    exc_buf: list[str] = []
+    exc_mon = monitor_cls(
+        (1, 13), "%H:%M:%S.%f", _noop_callback, except_logs=["Heartbeat"]
+    )
+    exc_mon.last_callback_time = base
+    await exc_mon.update_latest_timestamp("", if_init=True)
+    exc_off, exc_started = await _poll_file_once(
+        exc_mon, exc_path, 0, False, exc_buf, base
+    )
+    assert exc_mon.latest_time == t1
+
+    long_hb_whole = f"[{s4}] [INF] ".encode("utf-8") + b"a" * 66000 + b"Heartbeat\r\n"
+    with exc_path.open("ab") as handle:
+        handle.write(long_hb_whole)
+    exc_off, exc_started = await _poll_file_once(
+        exc_mon, exc_path, exc_off, exc_started, exc_buf, base
+    )
+    assert exc_mon.latest_time == t1
+
+    long_hb_split = f"[{s5}] [INF] ".encode("utf-8") + b"a" * 66000 + b"Heartbeat\r\n"
+    split_at = len(long_hb_split) - len(b"beat\r\n")
+    with exc_path.open("ab") as handle:
+        handle.write(long_hb_split[:split_at])
+    exc_off, exc_started = await _poll_file_once(
+        exc_mon, exc_path, exc_off, exc_started, exc_buf, base
+    )
+    with exc_path.open("ab") as handle:
+        handle.write(long_hb_split[split_at:])
+    exc_off, exc_started = await _poll_file_once(
+        exc_mon, exc_path, exc_off, exc_started, exc_buf, base
+    )
+    assert exc_mon.latest_time == t1
+
 
 @pytest.mark.asyncio
 async def test_temporary_path_switch_and_revisit_preserves_incomplete_raw_line(
@@ -604,23 +643,19 @@ async def _poll_file_once(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("monitor_cls", [LogMonitor, LogFlowMonitor])
-async def test_monitor_file_shortened_body_updates_live_with_and_without_blank(
+async def test_monitor_file_blank_line_shortening_and_slow_duplicate_dedup(
     tmp_path, monitor_cls
 ):
-    """文件入口完整空行首轮即推进；无结尾空行的缩短正文仅在静默满轮次后推进且保持条目开放。"""
+    """文件入口完整空行首轮即推进；同头重复正文跨多轮缓慢补齐不得误推进。"""
     log_path = tmp_path / "shortened.log"
     base = datetime.now().replace(hour=12, minute=0, second=0, microsecond=0)
     t1 = base + timedelta(seconds=1)
     t2 = base + timedelta(seconds=361)
     t3 = base + timedelta(seconds=370)
-    t3b = base + timedelta(seconds=375)
-    t4 = base + timedelta(seconds=730)
-    t5 = base + timedelta(seconds=740)
-    s1, s2, s3, s3b, s4, s5 = (
-        t.strftime("%H:%M:%S.%f")[:-3] for t in (t1, t2, t3, t3b, t4, t5)
-    )
+    t4 = base + timedelta(seconds=425)
+    s1, s2, s3, s4 = (t.strftime("%H:%M:%S.%f")[:-3] for t in (t1, t2, t3, t4))
 
-    # 1. 带结尾空行的缩短正文：首次包含 s2 完整记录的回调就必须是 t2（不等静默补偿）
+    # 1. 带结尾空行的缩短正文：首次包含 s2 完整记录的回调就必须是 t2
     log_path.write_bytes(
         (
             f"[{s1}] [ERR] Worker\r\nA\r\nB\r\n\r\n[{s2}] [ERR] Worker\r\nA\r\n\r\n"
@@ -628,36 +663,22 @@ async def test_monitor_file_shortened_body_updates_live_with_and_without_blank(
     )
 
     saw_s2_first = asyncio.Event()
-    saw_s3b_first = asyncio.Event()
-    saw_s3b_complete = asyncio.Event()
     saw_s4_first = asyncio.Event()
-    saw_t4 = asyncio.Event()
-    saw_t5_line = asyncio.Event()
+    saw_s4_complete = asyncio.Event()
     first_s2_time: datetime | None = None
-    first_s3b_time: datetime | None = None
-    first_s4_time: datetime | None = None
-    latest_observed: list[datetime] = []
+    observed_after_s3: list[datetime] = []
 
     async def on_log(lines: list[str], latest_time: datetime) -> None:
-        nonlocal first_s2_time, first_s3b_time, first_s4_time
-        latest_observed.append(latest_time)
+        nonlocal first_s2_time
         if first_s2_time is None and any(line.startswith(f"[{s2}]") for line in lines):
             first_s2_time = latest_time
             saw_s2_first.set()
-        if first_s3b_time is None and any(
-            line.startswith(f"[{s3b}]") for line in lines
-        ):
-            first_s3b_time = latest_time
-            saw_s3b_first.set()
-        if sum(line.strip() == "Y" for line in lines) >= 2:
-            saw_s3b_complete.set()
-        if first_s4_time is None and any(line.startswith(f"[{s4}]") for line in lines):
-            first_s4_time = latest_time
+        if any(line.startswith(f"[{s3}]") for line in lines):
+            observed_after_s3.append(latest_time)
+        if any(line.startswith(f"[{s4}]") for line in lines):
             saw_s4_first.set()
-        if latest_time == t4:
-            saw_t4.set()
-        if any(line.startswith(f"[{s5}]") for line in lines):
-            saw_t5_line.set()
+        if sum(line.strip() == "Y" for line in lines) >= 2:
+            saw_s4_complete.set()
 
     monitor = monitor_cls((1, 13), "%H:%M:%S.%f", on_log)
     await monitor.start_monitor_file(lambda: log_path, base)
@@ -665,33 +686,19 @@ async def test_monitor_file_shortened_body_updates_live_with_and_without_blank(
         await asyncio.wait_for(saw_s2_first.wait(), timeout=3)
         assert first_s2_time == t2
 
-        # 2. 同头正文分两轮补齐（X 后在静默阈值内补 Y）：首轮不得提前推进，补齐后保持去重
+        # 2. 同头重复正文（X + Y）在 X 后静默超过 3 轮再补 Y：全程保持去重，不得误推进到 t4
         with log_path.open("ab") as handle:
             handle.write(
                 (
-                    f"[{s3}] [ERR] Worker\r\nX\r\nY\r\n[{s3b}] [ERR] Worker\r\nX\r\n"
+                    f"[{s3}] [ERR] Worker\r\nX\r\nY\r\n[{s4}] [ERR] Worker\r\nX\r\n"
                 ).encode("utf-8")
             )
-        await asyncio.wait_for(saw_s3b_first.wait(), timeout=5)
-        assert first_s3b_time == t3
+        await asyncio.wait_for(saw_s4_first.wait(), timeout=5)
+        await asyncio.sleep(3.2)
         with log_path.open("ab") as handle:
             handle.write(b"Y\r\n")
-        await asyncio.wait_for(saw_s3b_complete.wait(), timeout=5)
-        assert latest_observed[-1] == t3
-
-        # 3. 真正缩短的无结尾空行正文（X, Y -> X）：首轮不推，静默满轮次后推进到 t4 且条目仍开放
-        with log_path.open("ab") as handle:
-            handle.write(f"[{s4}] [ERR] Worker\r\nX\r\n".encode("utf-8"))
-        await asyncio.wait_for(saw_s4_first.wait(), timeout=5)
-        assert first_s4_time == t3
-        await asyncio.wait_for(saw_t4.wait(), timeout=7)
-        assert latest_observed[-1] == t4
-
-        # t4 后续补写 Z 后，下一条相同正文 [X, Z] 仍按 [X, Z] 基线去重不推进
-        with log_path.open("ab") as handle:
-            handle.write(f"Z\r\n[{s5}] [ERR] Worker\r\nX\r\nZ\r\n".encode("utf-8"))
-        await asyncio.wait_for(saw_t5_line.wait(), timeout=5)
-        assert latest_observed[-1] == t4
+        await asyncio.wait_for(saw_s4_complete.wait(), timeout=5)
+        assert observed_after_s3 and all(t == t3 for t in observed_after_s3)
     finally:
         await monitor.stop()
 
@@ -813,7 +820,6 @@ async def test_unterminated_header_gbk_and_except_logs_consistency(
     await _poll_file_once(
         sec_mon, sec_path, offset, started, sec_buf, base - timedelta(seconds=5)
     )
-    assert not sec_mon._settle_idle_pending()
     assert sec_mon.latest_time == first_precommitted
 
 

@@ -36,7 +36,6 @@ from app.utils.common.tools import decode_bytes
 from .flow_file import LOG_READ_OPENER, file_identity
 from .monitor import (
     _DRAIN_RETRY_LIMIT,
-    _IDLE_SETTLE_POLLS,
     _MAX_PENDING_RAW_BYTES,
     LogMonitor,
     _decode_partial_candidates,
@@ -159,7 +158,6 @@ class LogFlowMonitor(LogMonitor):
 
         final_poll = False
         incomplete = False
-        idle_polls = 0
 
         async def sync_logs() -> None:
             await self._sync_and_callback(
@@ -256,7 +254,6 @@ class LogFlowMonitor(LogMonitor):
                 if_mtime_checked = False
                 warned_mtime_date = None
                 offset, log_stat = read_positions.get(current_path, (0, None))
-                idle_polls = 0
 
             # 尝试读取文件
             try:
@@ -305,7 +302,6 @@ class LogFlowMonitor(LogMonitor):
                     self.finalize_latest_timestamp()
                     await sync_logs()
                     offset = 0
-                    idle_polls = 0
                     # 与上面路径切换分支同理：排空可能一行未得（旧文件在轮转
                     # 前一轮已读空），无行触发回调时 last_callback_time 仍停在
                     # 轮转前；无日期时间格式的跨零点首行会被补到 24 小时前，
@@ -323,7 +319,6 @@ class LogFlowMonitor(LogMonitor):
                     self.finalize_latest_timestamp()
                     await sync_logs()
                     offset = 0
-                    idle_polls = 0
                     if not final_poll:
                         continue
 
@@ -332,17 +327,13 @@ class LogFlowMonitor(LogMonitor):
                         self.finalize_latest_timestamp()
                         await sync_logs()
                         continue
-                    idle_polls += 1
-                    if idle_polls >= _IDLE_SETTLE_POLLS and self._settle_idle_pending():
-                        await sync_logs()
                     # 日志无变化超时调用回调
-                    elif time.monotonic() - self.last_callback_at > 60:
+                    if time.monotonic() - self.last_callback_at > 60:
                         await self.do_callback()
 
                     await pause(1)
                     continue
 
-                idle_polls = 0
                 offset, if_log_start, read_error = await self._consume_stream_lines(
                     current_path,
                     offset,
