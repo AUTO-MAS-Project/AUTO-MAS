@@ -4,6 +4,7 @@
 /* eslint-disable */
 import type { ADBScreenshotIn } from '../models/ADBScreenshotIn';
 import type { ADBScreenshotOut } from '../models/ADBScreenshotOut';
+import type { AutoStartCountdownSnapshot } from '../models/AutoStartCountdownSnapshot';
 import type { BackgroundTaskIn } from '../models/BackgroundTaskIn';
 import type { BackgroundTaskOut } from '../models/BackgroundTaskOut';
 import type { BlueArchiveActivityIn } from '../models/BlueArchiveActivityIn';
@@ -906,6 +907,17 @@ export class GetService {
                 404: `账号运行没有可查询的日志分析`,
                 422: `Validation Error`,
             },
+        });
+    }
+    /**
+     * 获取自动启动倒计时
+     * @returns AutoStartCountdownSnapshot Successful Response
+     * @throws ApiError
+     */
+    public static getAutoStartCountdownApiDispatchAutoStartCountdownGet(): CancelablePromise<AutoStartCountdownSnapshot> {
+        return __request(OpenAPI, {
+            method: 'GET',
+            url: '/api/dispatch/auto-start/countdown',
         });
     }
     /**

@@ -34,9 +34,10 @@ from pydantic import (
     field_validator,
 )
 
-from app.core import Power, TaskManager
+from app.core import MainTimer, Power, TaskManager
 from app.core.change_drain import ChangeGate, TaskAdmissionClosed
 from app.models.schema import (
+    AutoStartCountdownSnapshot,
     OutBase,
     PowerCountdownSnapshot,
     TaskFinishedSnapshot,
@@ -236,6 +237,25 @@ async def get_tasks(
     if body.taskId and not data:
         return TaskGetOut(code=404, status="error", message="任务不存在")
     return TaskGetOut(index=[TaskIndexItem(uid=uid) for uid in data], data=data)
+
+
+class AutoStartDecision(BaseModel):
+    token: str
+    action: Literal["run", "skip"]
+
+
+@router.get("/auto-start/countdown", tags=["Get"], summary="获取自动启动倒计时")
+async def get_auto_start_countdown() -> AutoStartCountdownSnapshot:
+    return MainTimer.countdowns.snapshot()
+
+
+@router.post(
+    "/auto-start/decide", tags=["Action"], summary="立即运行或跳过本次自动启动"
+)
+async def decide_auto_start(body: AutoStartDecision) -> OutBase:
+    if not MainTimer.countdowns.decide(body.token, body.action):
+        return OutBase(code=409, status="error", message="本次自动启动倒计时已结束")
+    return OutBase()
 
 
 @router.get(

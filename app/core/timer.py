@@ -28,7 +28,9 @@ from functools import partial
 from pathlib import Path
 from typing import Any
 
+from app.config import config_manager
 from app.core import Startup
+from app.core.auto_start_countdown import AutoStartCountdowns, TriggerKey
 from app.core.change_drain import ChangeGate, TaskAdmissionClosed
 from app.models.schema import TaskSelectionNode
 from app.models.task import TaskMode, TaskTriggerReason
@@ -93,6 +95,7 @@ class _MainTimer:
         self._wakeup_notice_sent = False
         self._resume_wakeup: bool | None = None
         self.startup_task: asyncio.Task[None] | None = None
+        self.countdowns = AutoStartCountdowns()
         self._startup_dispatched = False
         self._startup_scan_pending = False
         self._startup_attempted: set[str] = set()
@@ -316,6 +319,7 @@ class _MainTimer:
                 await self._run_loop_step("定时唤醒同步", final_wakeup_sync)
         finally:
             self.started = False
+            await self.countdowns.publish(set())
 
     async def second_task(self):
         """每秒定期任务"""
@@ -467,7 +471,11 @@ class _MainTimer:
             startup and Startup.start_reason != "update_restart"
         )
         if not ChangeGate.accepting or TaskManager.stopping_all:
+            await self.countdowns.publish(set())
             return
+
+        waiting: set[TriggerKey] = set()
+        seconds = Config.setting.Function.AutoStartCountdown
 
         # 已触发记录只需覆盖秋季回拨的重复钟点，保留前一天即可
         self._timed_fired = {
@@ -501,15 +509,42 @@ class _MainTimer:
                     next_cycle is None or next_cycle <= now
                 )
                 # 各触发条件独立创建普通任务；每项任务只有一个原因，不合并派发。
-                for reason, matched in (
-                    (TaskTriggerReason.STARTUP, startup_due),
-                    (TaskTriggerReason.TIMED, bool(due)),
-                    (TaskTriggerReason.CYCLE, cycle_due),
-                ):
-                    if not matched:
-                        continue
+                keys: list[TriggerKey] = []
+                if startup_due:
+                    keys.append(
+                        (str(uid), TaskTriggerReason.STARTUP, queue.Info.StartUpMode)
+                    )
+                for batch in self.countdowns.timed_batches(str(uid), due):
+                    keys.append((str(uid), TaskTriggerReason.TIMED, tuple(batch)))
+                if cycle_due:
+                    keys.append((str(uid), TaskTriggerReason.CYCLE, next_cycle))
+                for key in keys:
                     if not ChangeGate.accepting or TaskManager.stopping_all:
                         return
+                    _, reason, schedule = key
+                    slots = schedule if isinstance(schedule, tuple) else ()
+                    decision = self.countdowns.check(key, queue.Info.Name, seconds)
+                    if decision is None:
+                        waiting.add(key)
+                        continue
+                    if decision == "skip":
+                        if reason == TaskTriggerReason.CYCLE:
+                            # 只消费仍然到期的这轮，不覆盖用户刚设的新时间。
+                            async with config_manager.transaction():
+                                if (
+                                    Config.QueueConfig.get(uid) is queue
+                                    and queue.Info.CycleEnabled
+                                    and queue.Cycle.NextRunAt == next_cycle
+                                ):
+                                    queue.advance_cycle_timer(now)
+                                    await queue.commit()
+                        elif reason == TaskTriggerReason.TIMED:
+                            for time_set_id, planned in slots:
+                                self._timed_fired.add((str(uid), time_set_id, planned))
+                        else:
+                            self._startup_attempted.add(str(uid))
+                        logger.info(f"已跳过本次队列自动启动：{uid} ({reason.value})")
+                        continue
                     try:
                         await TaskManager.start(
                             TaskMode.AUTO_PROXY,
@@ -530,7 +565,7 @@ class _MainTimer:
                         )
                     else:
                         if reason == TaskTriggerReason.TIMED:
-                            for time_set_id, planned in due:
+                            for time_set_id, planned in slots:
                                 self._timed_fired.add((str(uid), time_set_id, planned))
                     # 一般失败都已尝试启动；封口拒绝在上面返回，保留重试资格。
                     if reason == TaskTriggerReason.STARTUP:
@@ -540,8 +575,12 @@ class _MainTimer:
 
         if not ChangeGate.accepting or TaskManager.stopping_all:
             return
-        self._timed_cursor = now
-        self._startup_scan_pending = False
+        # 倒计时可跨分钟，保留未处理的扫描区间；已派发的定时仍由 _timed_fired 去重。
+        pending_reasons = {reason for _, reason, _ in waiting}
+        if TaskTriggerReason.TIMED not in pending_reasons:
+            self._timed_cursor = now
+        self._startup_scan_pending = TaskTriggerReason.STARTUP in pending_reasons
+        await self.countdowns.publish(waiting)
 
     def _due_timed_slots(
         self,
@@ -572,7 +611,12 @@ class _MainTimer:
                 key = (str(uid), str(time_set_id), planned)
                 # 避免重复调起任务：本次运行内按时间槽与计划时刻去重（当天改了时间的
                 # 槽按新时刻照常触发），重启后由专属 LastTimedStart 去重，其他原因不占用定时槽。
-                if key in self._timed_fired or planned <= last_timed_start:
+                if key in self._timed_fired:
+                    continue
+                # 上一轮延迟受理的时间可能晚于下一轮计划，已开始倒计时的下一轮仍有效。
+                if planned <= last_timed_start and not self.countdowns.has_timed_slot(
+                    str(uid), (str(time_set_id), planned)
+                ):
                     continue
 
                 # 迟到时长按真实流逝时间封顶：春季跳表时墙钟跨过一小时，真实只过了一瞬

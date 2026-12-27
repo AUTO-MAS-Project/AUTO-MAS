@@ -1036,6 +1036,18 @@ class WSFrontendCloseRequestedData(BaseModel):
     )
 
 
+class AutoStartCountdownItem(BaseModel):
+    token: str
+    name: str
+    trigger: TaskTriggerReason
+    remaining: int
+    duration: int
+
+
+class AutoStartCountdownSnapshot(BaseModel):
+    items: list[AutoStartCountdownItem]
+
+
 class WSPowerCountdownData(BaseModel):
     """电源倒计时更新数据 (id=Main, type=power.countdown.updated)"""
 

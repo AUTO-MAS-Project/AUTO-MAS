@@ -78,6 +78,7 @@ EXECUTION_SESSION_PREVIEW = "execution_session.preview"
 FRONTEND_CLOSE_REQUESTED = "frontend.close.requested"
 # 与上一条同理，只是收尾后由 Electron 重新拉起：队列的「完成后操作」选了重启软件
 FRONTEND_RESTART_REQUESTED = "frontend.restart.requested"
+AUTO_START_COUNTDOWN = "dispatch.auto-start.countdown"
 POWER_COUNTDOWN_UPDATED = "power.countdown.updated"
 POWER_COUNTDOWN_CANCELLED = "power.countdown.cancelled"
 POWER_SIGN_UPDATED = "power.sign.updated"

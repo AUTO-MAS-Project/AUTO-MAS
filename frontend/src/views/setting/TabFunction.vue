@@ -61,6 +61,17 @@ const saveLimit = async () => {
     await handleSettingChange('History', 'VideoStorageLimitMiB', limit.value)
 }
 
+const countdownOptions = computed(() =>
+  ([0, 5, 10, 15, 30, 60] as const).map(value => ({
+    value,
+    label: value ? t('core.autoStart.seconds', { count: value }) : t('core.autoStart.off'),
+  }))
+)
+const changeCountdown = (value: unknown) => {
+  const option = countdownOptions.value.find(item => item.value === value)
+  if (option) void handleSettingChange('Function', 'AutoStartCountdown', option.value)
+}
+
 type HistoryOrder = NonNullable<NonNullable<GlobalConfig['Function']>['HistoryOrder']>
 const historyOrderOptions = computed<{ label: string; value: HistoryOrder }[]>(() => [
   { label: t('core.setting.func.historyOrderDesc'), value: 'desc' },
@@ -119,6 +130,16 @@ const handleHistoryOrderChange = (value: unknown) => {
           class="retention-select"
           :aria-label="t('core.setting.func.historyOrder')"
           @change="handleHistoryOrderChange"
+        />
+      </SettingRow>
+
+      <SettingRow :label="t('core.autoStart.setting')" :description="t('core.autoStart.hint')">
+        <a-select
+          :value="settings.Function?.AutoStartCountdown ?? 0"
+          :options="countdownOptions"
+          class="retention-select"
+          :aria-label="t('core.autoStart.setting')"
+          @change="changeCountdown"
         />
       </SettingRow>
 

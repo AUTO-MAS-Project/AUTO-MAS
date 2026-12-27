@@ -2,6 +2,8 @@
 /* istanbul ignore file */
 /* tslint:disable */
 /* eslint-disable */
+import type { AutoStartCountdownSnapshot } from '../models/AutoStartCountdownSnapshot';
+import type { AutoStartDecision } from '../models/AutoStartDecision';
 import type { BackendHealthOut } from '../models/BackendHealthOut';
 import type { BackgroundTaskIn } from '../models/BackgroundTaskIn';
 import type { BackgroundTaskOut } from '../models/BackgroundTaskOut';
@@ -2508,6 +2510,36 @@ export class Service {
                 400: `任务运行 ID 格式错误`,
                 403: `日志分析查询仅限本机`,
                 404: `账号运行没有可查询的日志分析`,
+                422: `Validation Error`,
+            },
+        });
+    }
+    /**
+     * 获取自动启动倒计时
+     * @returns AutoStartCountdownSnapshot Successful Response
+     * @throws ApiError
+     */
+    public static getAutoStartCountdownApiDispatchAutoStartCountdownGet(): CancelablePromise<AutoStartCountdownSnapshot> {
+        return __request(OpenAPI, {
+            method: 'GET',
+            url: '/api/dispatch/auto-start/countdown',
+        });
+    }
+    /**
+     * 立即运行或跳过本次自动启动
+     * @param requestBody
+     * @returns OutBase Successful Response
+     * @throws ApiError
+     */
+    public static decideAutoStartApiDispatchAutoStartDecidePost(
+        requestBody: AutoStartDecision,
+    ): CancelablePromise<OutBase> {
+        return __request(OpenAPI, {
+            method: 'POST',
+            url: '/api/dispatch/auto-start/decide',
+            body: requestBody,
+            mediaType: 'application/json',
+            errors: {
                 422: `Validation Error`,
             },
         });

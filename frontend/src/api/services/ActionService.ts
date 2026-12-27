@@ -2,6 +2,7 @@
 /* istanbul ignore file */
 /* tslint:disable */
 /* eslint-disable */
+import type { AutoStartDecision } from '../models/AutoStartDecision';
 import type { ClickImageIn } from '../models/ClickImageIn';
 import type { ClickOut } from '../models/ClickOut';
 import type { ClickTextIn } from '../models/ClickTextIn';
@@ -217,6 +218,25 @@ export class ActionService {
         return __request(OpenAPI, {
             method: 'POST',
             url: '/api/games/guard/capture',
+            body: requestBody,
+            mediaType: 'application/json',
+            errors: {
+                422: `Validation Error`,
+            },
+        });
+    }
+    /**
+     * 立即运行或跳过本次自动启动
+     * @param requestBody
+     * @returns OutBase Successful Response
+     * @throws ApiError
+     */
+    public static decideAutoStartApiDispatchAutoStartDecidePost(
+        requestBody: AutoStartDecision,
+    ): CancelablePromise<OutBase> {
+        return __request(OpenAPI, {
+            method: 'POST',
+            url: '/api/dispatch/auto-start/decide',
             body: requestBody,
             mediaType: 'application/json',
             errors: {
