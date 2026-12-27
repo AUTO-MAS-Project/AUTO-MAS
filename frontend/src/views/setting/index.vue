@@ -250,7 +250,6 @@ onMounted(() => {
           :active="activeKey === 'function'"
           :settings="settings"
           :handle-setting-change="handleSettingChange"
-          :handle-setting-group-change="handleSettingGroupChange"
         />
       </template>
       <template #notify>

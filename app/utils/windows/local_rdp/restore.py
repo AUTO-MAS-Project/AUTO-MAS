@@ -765,10 +765,18 @@ def _restore_bundled(
     if snapshot.service_state not in (scm.SERVICE_RUNNING, scm.SERVICE_STOPPED):
         raise StepBlocked("service_snapshot_transitional")
     raw.update(schemaVersion=4, transactionId=str(transaction))
-    package = bundled.read_package()
     deployed = bundled.deployed_dll(transaction)
     recorded_dll_sha256 = raw.get("packageDllSha256")
     recorded_ini_sha256 = raw.get("packageIniSha256")
+    # 事务记录已保存部署摘要时不再强依赖本地组件目录，避免升级后未下载组件前无法卸载或恢复。
+    package = (
+        None
+        if isinstance(recorded_dll_sha256, str)
+        and recorded_dll_sha256
+        and isinstance(recorded_ini_sha256, str)
+        and recorded_ini_sha256
+        else bundled.read_package()
+    )
 
     with system._service(
         scm.SERVICE_QUERY_CONFIG

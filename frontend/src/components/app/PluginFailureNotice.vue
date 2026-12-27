@@ -13,7 +13,9 @@ const props = defineProps<{
 const { t, te } = useI18n()
 const kind = computed(() => failureKind(props.report))
 const severe = computed(() =>
-  ['repair', 'lifecycle', 'startup', 'swap', 'backup', 'verify'].includes(kind.value)
+  ['repair', 'lifecycle', 'startup', 'swap', 'backup', 'backupTimeout', 'verify'].includes(
+    kind.value
+  )
 )
 const sources = computed(() => props.report.diagnostics?.sources ?? [])
 const label = (name: string) => {
@@ -27,6 +29,7 @@ const label = (name: string) => {
 const preflight = computed(() => props.batch && isPreviewFailure(props.report))
 const showMessage = computed(
   () =>
+    props.report.code === 'INSUFFICIENT_DISK_SPACE' ||
     ['used', 'changed', 'missing', 'lifecycle', 'other', 'protected'].includes(kind.value) ||
     (kind.value === 'linked' && !props.report.diagnostics?.references.length)
 )

@@ -1,8 +1,9 @@
 import { computed, onScopeDispose, ref, watch } from 'vue'
 import { defineStore } from 'pinia'
-import { TaskMode } from '@/api'
+import { TaskMode, TaskTriggerReason } from '@/api'
 import { translate as t } from '@/i18n'
-import { persistScope } from '@/composables/taskSelection'
+import type { TaskScopeDraft } from '@/composables/taskSelection'
+import { excessIdleTabs, loadWorkspace, savedTab, saveWorkspace } from './schedulerWorkspace'
 import {
   getTaskRuntimeState,
   getTaskRuntimeStates,
@@ -10,6 +11,7 @@ import {
   retainTaskRuntime,
   registerAcceptedTask,
   releaseTaskRuntime,
+  type TaskRuntimeEvent,
   type TaskRuntimeState,
 } from '@/composables/useTaskRuntimeState'
 import { resolveTaskCompletionFeedback } from '@/utils/taskFailures'
@@ -19,60 +21,15 @@ import {
   type SchedulerStatus,
 } from '@/views/scheduler/schedulerConstants'
 
-const STORAGE_KEY = 'scheduler-tabs-session'
-const MAX_AUTOMATIC_COMPLETED_TABS = 20
 const logger = window.electronAPI.getLogger('调度台')
 
-function draft(tab: SchedulerTab): SchedulerTab {
-  return {
-    key: tab.key,
-    title: tab.titleNumber === undefined ? tab.title : '',
-    titleNumber: tab.titleNumber,
-    closable: tab.closable,
-    selectedTaskId: tab.selectedTaskId,
-    selectedMode: tab.selectedMode,
-    scope: tab.scope && Array.isArray(tab.scope.entries) ? persistScope(tab.scope) : undefined,
-    taskId: tab.taskId,
-    automatic: tab.automatic === true,
-  }
-}
-
-function restoreTabs(): SchedulerTab[] {
-  try {
-    const workspace = JSON.parse(sessionStorage.getItem(STORAGE_KEY) ?? 'null')
-    const saved = Array.isArray(workspace) ? workspace : workspace?.tabs
-    if (Array.isArray(saved) && saved.length && saved.every(tab => typeof tab?.key === 'string')) {
-      return saved.map(draft)
-    }
-  } catch (error) {
-    logger.warn(`读取调度台草稿失败: ${String(error)}`)
-  }
-  return [
-    {
-      key: 'main',
-      title: '',
-      closable: false,
-      selectedTaskId: null,
-      selectedMode: TaskMode.AUTO_PROXY,
-      taskId: null,
-    },
-  ]
-}
-
-/** 标签及草稿的唯一所有者；运行信息和日志只通过运行 UUID 引用。 */
+/** 页签只保存归属、草稿与运行 UUID。运行状态与日志由任务运行管理器持有。 */
 export const useSchedulerStore = defineStore('scheduler', () => {
-  const tabs = ref<SchedulerTab[]>(restoreTabs())
-  const savedActive = (() => {
-    try {
-      return JSON.parse(sessionStorage.getItem(STORAGE_KEY) ?? 'null')?.activeTab
-    } catch {
-      return null
-    }
-  })()
-  const activeTab = ref(
-    tabs.value.find(tab => tab.key === savedActive)?.key ?? tabs.value[0]?.key ?? 'main'
-  )
+  const workspace = loadWorkspace()
+  const tabs = ref<SchedulerTab[]>(workspace.tabs)
+  const activeTab = ref(workspace.activeTab)
   let counter = Math.max(1, ...tabs.value.map(tab => Number(tab.key.replace('tab-', '')) || 0))
+  let order = Math.max(0, ...tabs.value.map(tab => Math.max(tab.boundOrder, tab.lastUsed)))
   let saveTimer: number | undefined
   let disposeRuntime: (() => void) | undefined
   let retained = new Set<string>()
@@ -105,6 +62,7 @@ export const useSchedulerStore = defineStore('scheduler', () => {
         runtime,
         title: titleFor(tab),
         status: statusFor(tab),
+        closable: canClose(tab),
         taskLabel: runtime?.taskName ?? t('core.scheduler.scope.task'),
         modeLabel:
           runtime?.taskType ?? t(TASK_MODE_LABEL_KEYS[runtime?.mode ?? TaskMode.AUTO_PROXY]),
@@ -114,16 +72,13 @@ export const useSchedulerStore = defineStore('scheduler', () => {
 
   function persist() {
     try {
-      sessionStorage.setItem(
-        STORAGE_KEY,
-        JSON.stringify({ tabs: tabs.value.map(draft), activeTab: activeTab.value })
-      )
+      saveWorkspace(tabs.value, activeTab.value)
     } catch (error) {
       logger.warn(`保存调度台草稿失败: ${String(error)}`)
     }
   }
   watch(
-    () => tabs.value.map(draft),
+    () => tabs.value.map(savedTab),
     () => {
       if (saveTimer !== undefined) window.clearTimeout(saveTimer)
       saveTimer = window.setTimeout(() => {
@@ -139,44 +94,151 @@ export const useSchedulerStore = defineStore('scheduler', () => {
       retained.forEach(id => {
         if (!next.has(id)) releaseTaskRuntime(id)
       })
-      next.forEach(id => retainTaskRuntime(id))
+      next.forEach(id => {
+        if (!retained.has(id)) retainTaskRuntime(id)
+      })
       retained = next
     },
     { immediate: true, flush: 'sync' }
   )
 
-  watch(activeTab, persist)
+  watch(
+    activeTab,
+    key => {
+      const tab = tabs.value.find(item => item.key === key)
+      if (tab) tab.lastUsed = ++order
+      persist()
+    },
+    { flush: 'sync' }
+  )
 
-  function addTab(): SchedulerTab {
+  function createTab(kind: 'user' | 'managed') {
     const tab: SchedulerTab = {
       key: `tab-${++counter}`,
+      kind,
       title: '',
       titleNumber: counter,
-      closable: true,
       selectedTaskId: null,
-      selectedMode: TaskMode.AUTO_PROXY,
       taskId: null,
+      boundOrder: 0,
+      lastUsed: ++order,
     }
     tabs.value.push(tab)
-    activeTab.value = tab.key
-    persist()
     return tabs.value[tabs.value.length - 1]
   }
-  function removeTab(key: string) {
-    const index = tabs.value.findIndex(tab => tab.key === key)
-    if (index < 0) return
-    tabs.value.splice(index, 1)
-    if (activeTab.value === key) activeTab.value = tabs.value[Math.max(0, index - 1)]?.key ?? 'main'
-    persist()
-  }
-  function bindRun(tab: SchedulerTab, taskId: string) {
-    // WS 可能先创建了展示页；只调整绑定，运行对象及其日志不发生迁移。
-    const extra = tabs.value.find(item => item.taskId === taskId && item.key !== tab.key)
-    if (extra) removeTab(extra.key)
-    tab.taskId = taskId
+
+  function addTab() {
+    const tab = createTab('user')
     activeTab.value = tab.key
     persist()
+    return tab
   }
+
+  function isIdle(tab: SchedulerTab) {
+    return !tab.starting && !tab.provisional && (!tab.taskId || runFor(tab)?.phase === 'completed')
+  }
+  const canClose = (tab: SchedulerTab) => tab.kind !== 'main' && isIdle(tab)
+  const idleManaged = (tab: SchedulerTab) => tab.kind === 'managed' && isIdle(tab)
+
+  // 只有用户操作能接管托管台；后台刷新名单不改变归属。
+  function editDraft(tab: SchedulerTab, targetId: string | null, scope?: TaskScopeDraft) {
+    if (!isIdle(tab)) return
+    if (tab.kind === 'managed') tab.kind = 'user'
+    tab.selectedTaskId = targetId
+    tab.scope = scope
+    persist()
+    return true
+  }
+
+  function detach(closing: Set<SchedulerTab>) {
+    const current = tabs.value.find(tab => tab.key === activeTab.value)
+    const remaining = tabs.value.filter(tab => !closing.has(tab))
+    if (current && closing.has(current)) {
+      const replacement =
+        current.kind === 'managed' && current.selectedTaskId
+          ? remaining.find(
+              other => other.kind === 'managed' && other.selectedTaskId === current.selectedTaskId
+            )
+          : undefined
+      const previous = tabs.value
+        .slice(0, tabs.value.indexOf(current))
+        .reverse()
+        .find(tab => !closing.has(tab))
+      activeTab.value = replacement?.key ?? previous?.key ?? 'main'
+    }
+    tabs.value = remaining
+  }
+
+  /** 只删除请求时的那一轮。确认期间换绑后，即便新一轮已结束也要保留。 */
+  function closeTabs(requests: Pick<SchedulerTab, 'key' | 'taskId'>[], managedOnly = false) {
+    const expected = new Map(requests.map(({ key, taskId }) => [key, taskId]))
+    const closing = tabs.value.filter(
+      tab =>
+        expected.get(tab.key) === tab.taskId &&
+        canClose(tab) &&
+        (!managedOnly || tab.kind === 'managed')
+    )
+    if (closing.length) {
+      detach(new Set(closing))
+      persist()
+    }
+    return closing.length
+  }
+
+  function prune() {
+    const excess = excessIdleTabs(tabs.value.filter(idleManaged))
+    if (excess.length) closeTabs(excess, true)
+  }
+
+  function hasPendingStart(targetId: string | null) {
+    return tabs.value.some(tab => tab.starting && (!targetId || tab.selectedTaskId === targetId))
+  }
+
+  /** 所有入口按运行 UUID 绑定。只有请求返回的 UUID 才能确认手动启动的来源台。 */
+  function assignRun(state: TaskRuntimeState, origin?: SchedulerTab) {
+    if (state.mode !== TaskMode.AUTO_PROXY) return
+    const { taskId, targetId } = state
+    const existing = tabs.value.find(tab => tab.taskId === taskId)
+    // 受理时目标未知的占位页，等拿到目标后再参与分配。已确定的绑定不随重复事件变化。
+    const identified = existing?.kind === 'managed' && !existing.selectedTaskId && targetId
+    if (existing && !identified && !(origin && existing.provisional)) return existing
+    const provisional =
+      !origin && state.trigger === TaskTriggerReason.MANUAL && hasPendingStart(targetId)
+    const idle =
+      !origin && !provisional && targetId
+        ? tabs.value.find(tab => idleManaged(tab) && tab.selectedTaskId === targetId)
+        : undefined
+    const tab = origin ?? idle ?? existing ?? createTab('managed')
+    if (existing && existing !== tab) detach(new Set([existing]))
+    if (!origin) tab.selectedTaskId = targetId
+    tab.provisional = provisional
+    tab.taskId = taskId
+    // 从临时页转回发起台只改变位置，回执到达时间不能改变两轮的先后。
+    tab.lastUsed = ++order
+    tab.boundOrder = existing?.boundOrder ?? tab.lastUsed
+    activeTab.value = tab.key
+    persist()
+    return tab
+  }
+
+  async function startOnTab(tab: SchedulerTab, submit: () => Promise<{ taskId: string }>) {
+    if (!isIdle(tab)) return false
+    tab.starting = true
+    try {
+      const { taskId } = await submit()
+      const state = registerAcceptedTask(taskId, TaskMode.AUTO_PROXY, tab.selectedTaskId)
+      assignRun(state, tab)
+      return true
+    } finally {
+      tab.starting = false
+      // 并行发起的其他手动运行可能来自别的窗口；没有待确认来源时保留为普通托管台。
+      for (const other of tabs.value) {
+        if (other.provisional && !hasPendingStart(other.selectedTaskId)) other.provisional = false
+      }
+      prune()
+    }
+  }
+
   function trackStartedTask(task: {
     taskId: string
     selectedTaskId: string
@@ -184,71 +246,45 @@ export const useSchedulerStore = defineStore('scheduler', () => {
     taskLabel?: string
     modeLabel?: string
   }) {
-    registerAcceptedTask(task.taskId, task.selectedMode)
-    const existing = tabs.value.find(tab => tab.taskId === task.taskId)
-    const reusable = tabs.value.find(
-      tab =>
-        tab.key !== 'main' &&
-        !tab.starting &&
-        statusFor(tab) !== '运行' &&
-        tab.selectedTaskId === task.selectedTaskId
-    )
-    const tab = reusable ?? existing ?? addTab()
-    tab.selectedTaskId = task.selectedTaskId
-    tab.selectedMode = task.selectedMode
-    bindRun(tab, task.taskId)
+    if (task.selectedMode !== TaskMode.AUTO_PROXY) return
+    const state = registerAcceptedTask(task.taskId, task.selectedMode, task.selectedTaskId)
+    // WS 或快照已经处理过这轮结束，迟到的快捷启动回执不能再分配页签。
+    if (state.phase === 'completed') return
+    const tab = assignRun(state)
+    prune()
     return tab
   }
-  function ensureRun(state: TaskRuntimeState) {
-    const targetId = state.mode === TaskMode.AUTO_PROXY ? state.targetId : null
-    const existing = tabs.value.find(tab => tab.taskId === state.taskId)
-    if (existing) {
-      if (existing.automatic && existing.selectedTaskId === null && targetId)
-        existing.selectedTaskId = targetId
-      return
+
+  function restoreRuns(event: Extract<TaskRuntimeEvent, { type: 'snapshot' }>) {
+    // 受理时只有 UUID，重连后才知道目标的已结束运行也要参与同目标复用。
+    for (const tab of tabs.value) {
+      if (tab.kind === 'managed' && !tab.selectedTaskId) {
+        const run = runFor(tab)
+        if (run?.phase === 'completed') tab.selectedTaskId = run.targetId
+      }
     }
-    const tab = addTab()
-    tab.selectedTaskId = targetId
-    tab.automatic = true
-    bindRun(tab, state.taskId)
-  }
-  function pruneAutomaticTabs() {
-    const completed = tabs.value.filter(
-      tab => tab.automatic && tab.closable && !tab.starting && runFor(tab)?.phase === 'completed'
-    )
-    let excess = completed.length - MAX_AUTOMATIC_COMPLETED_TABS
-    for (const tab of completed) {
-      if (excess <= 0) break
-      if (tab.key === activeTab.value) continue
-      removeTab(tab.key)
-      excess--
+    // 同一快照里结束的任务按服务端顺序去重，活跃运行优先。只补回此前没见过的结果。
+    const latest = new Map<string, string>()
+    for (const { taskId, targetId, mode } of [...event.finishedTasks, ...event.states]) {
+      if (mode === TaskMode.AUTO_PROXY && targetId) latest.set(targetId, taskId)
     }
+    for (const state of event.restored ?? []) {
+      if (!state.targetId || latest.get(state.targetId) === state.taskId) assignRun(state)
+    }
+    for (const state of event.states) assignRun(state)
   }
+
   function bootstrap() {
     if (disposeRuntime) return
-    getTaskRuntimeStates()
-      .filter(state => state.phase !== 'completed')
-      .forEach(ensureRun)
-    pruneAutomaticTabs()
+    for (const state of getTaskRuntimeStates()) {
+      if (state.phase !== 'completed') assignRun(state)
+    }
+    prune()
     disposeRuntime = onTaskRuntimeEvent(event => {
-      if (event.type === 'created') {
-        ensureRun(event.state)
-        pruneAutomaticTabs()
-      }
-      if (event.type === 'completed') pruneAutomaticTabs()
-      if (event.type === 'snapshot') {
-        event.states.forEach(ensureRun)
-        event.restored?.forEach(ensureRun)
-        tabs.value.forEach(tab => {
-          if (
-            tab.taskId &&
-            !event.activeTaskIds.has(tab.taskId) &&
-            !getTaskRuntimeState(tab.taskId)
-          )
-            tab.taskId = null
-        })
-        pruneAutomaticTabs()
-      }
+      if (event.type === 'created') assignRun(event.state)
+      else if (event.type === 'snapshot') restoreRuns(event)
+      else if (event.type !== 'completed') return
+      prune()
     })
   }
   function shutdown() {
@@ -267,8 +303,11 @@ export const useSchedulerStore = defineStore('scheduler', () => {
     activeTab,
     panels,
     addTab,
-    removeTab,
-    bindRun,
+    closeTabs,
+    isIdle,
+    canClose,
+    editDraft,
+    startOnTab,
     trackStartedTask,
     statusFor,
     titleFor,

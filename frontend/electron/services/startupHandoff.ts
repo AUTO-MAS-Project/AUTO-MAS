@@ -1,5 +1,6 @@
 import { existsSync, lstatSync, readdirSync } from 'node:fs'
 import { dirname, join } from 'node:path'
+import { pauseWindowStateSaves } from '../utils/configFile'
 import { readReleaseRegistry } from './runtime/releaseRegistry'
 import type { BackendService } from './backendService'
 import type { InitializationResult } from './initializationService'
@@ -671,14 +672,39 @@ export class StartupHandoff {
       lostLock = true
       this.cancel()
     })
+    let resumeWindowState: ReturnType<typeof pauseWindowStateSaves> | undefined
     const signal = this.controller.signal
     try {
       const installed = await readInstalledRelease(appRoot, version, initialized)
       const current = tag(version)
       const origin = initialized && tag(initialized)
       const active = readOperation(installed.record)
+      // 续做已开始的换入或恢复时，之前的备份仍须复核。普通预检和下载期间照常保存。
+      if (
+        active &&
+        active.stage !== 'completed' &&
+        (!beforeSwap(active) || active.backup.lifecycle || active.stage === 'backing_up')
+      ) {
+        resumeWindowState = pauseWindowStateSaves(configFile)
+      }
       // op 与 active 是同一对象，换入后会改写 stage；单独留存本轮接管时的阶段。
       const entryStage = active?.stage
+      // 后台热更在联机预检完成前被中断时，只有已验证源的准备记录，没有可接管的求解材料。
+      // 已准备过的记录（含旧版仅凭锁恢复的记录）仍需按原校验失败处理。
+      const interruptedHotPreparation =
+        active?.kind === 'same_sdk_hot_update' &&
+        entryStage === 'preparing' &&
+        (active.status === 'waiting_handoff' ||
+          (active.status === 'needs_repair' &&
+            active.failureEvidence.code === 'TARGET_HOST_METADATA_MISSING' &&
+            active.failureEvidence.failedStage === 'candidate.input')) &&
+        active.hostDigest === undefined &&
+        active.lock === null &&
+        active.candidate === null &&
+        active.preservedPrevious === null &&
+        active.backup.executor === 'none' &&
+        active.backup.verifiedAtStop === 'pending' &&
+        !active.backup.lifecycle
       if (active && (await isOperationOwnerAlive(active.processHandoff.owner, client)))
         throw new Error('上次操作仍由另一个进程持有，请退出旧版后重试')
       if (
@@ -1128,6 +1154,7 @@ export class StartupHandoff {
             }
             if (!swap) verifiedDigest = op.baseline.environmentDigest
             if (swap) {
+              resumeWindowState ??= pauseWindowStateSaves(configFile)
               checkpoint(appRoot, op, 'backing_up')
               progress('正在确认旧后端已退出并备份数据')
               op.failureEvidence.lastSuccessfulStage = 'candidate_verify'
@@ -1165,7 +1192,11 @@ export class StartupHandoff {
           if (
             op.kind === 'same_sdk_hot_update' &&
             error instanceof OperationFailure &&
-            (error.code === 'SDK_VERSION_MISMATCH' || error.code === 'OPERATION_CANCELLED') &&
+            (error.code === 'SDK_VERSION_MISMATCH' ||
+              error.code === 'OPERATION_CANCELLED' ||
+              (interruptedHotPreparation &&
+                error.code === 'TARGET_HOST_METADATA_MISSING' &&
+                error.failedStage === 'candidate.input')) &&
             op.stage === 'preparing' &&
             (entryStage === 'preparing' || entryStage === 'handoff_pending') &&
             !op.previousParked &&
@@ -1228,6 +1259,7 @@ export class StartupHandoff {
         await client.stop()
       }
     } finally {
+      resumeWindowState?.()
       await unlock()
       if (signal.aborted && !lostLock) await this.discardOnExit()
     }

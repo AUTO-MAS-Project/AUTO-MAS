@@ -73,6 +73,9 @@ def test_operation_backup_boundary(tmp_path, scenario):
         conn.commit()
     frontend = root / "config/frontend_config.json"
     frontend.write_text('{"epoch":1}')
+    attachment = root / "history/large.log"
+    payload = bytes(range(256)) * 8192 + b"end"
+    attachment.write_bytes(payload)
     if lifecycle:
         # 真实拆卸删除专属配置，回调轨迹放在三目录之外，不能被恢复动作覆盖。
         package = root / "handoff_probe"
@@ -363,11 +366,13 @@ assert ShutdownCoordinator.exit_reason == "update_restart"
     else:
         assert not registry.exists()
     frontend.write_text("damaged")
+    attachment.write_bytes(b"damaged")
     (root / "history/partial-migration").touch()
     db.write_bytes(b"damaged")
     restored = run("recover")
     assert restored["recoveryResult"] == expected
     assert restored["dataRestored"] is True
+    assert attachment.read_bytes() == payload
     assert not (root / "history/partial-migration").exists()
     with closing(sqlite3.connect(db)) as conn:
         rows = [r[0] for r in conn.execute("SELECT value FROM events ORDER BY rowid")]

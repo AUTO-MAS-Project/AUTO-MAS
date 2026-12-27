@@ -37,6 +37,7 @@ const hostKeys: Partial<Record<DeclarativeI18nScope, Record<string, string>>> = 
     'info.mode.options.native': 'core.edit.directControl',
     'info.if_quick_config.label': 'core.edit.enableQuickConfiguration',
     'info.name.label': 'core.edit.username',
+    'info.name.tip': 'core.edit.usernameTip',
     'info.id.label': 'core.edit.accountId',
     'info.password.label': 'core.edit.password',
     'info.notes.label': 'core.edit.note',
@@ -54,11 +55,15 @@ const hostKeys: Partial<Record<DeclarativeI18nScope, Record<string, string>>> = 
     'notify.label': 'core.edit.notificationSettings',
     'notify.enabled.label': 'core.edit.enableNotifications',
     'notify.if_send_mail.label': 'core.edit.emailNotification',
+    'notify.if_send_mail.tip': 'core.edit.emailNotificationTip',
     'notify.if_send_statistic.label': 'core.edit.statistics',
+    'notify.if_send_statistic.tip': 'core.edit.statisticsTip',
     'notify.if_server_chan.label': 'core.edit.serverchan',
+    'notify.if_server_chan.tip': 'core.edit.serverchanTip',
     'notify.server_chan_key.label': 'core.setting.notify.serverChanKey',
     'notify.server_chan_key.tip': 'core.setting.notify.serverChanKeyTip',
     'notify.to_address.label': 'core.edit.recipient',
+    'notify.to_address.tip': 'core.edit.recipientTip',
   },
 }
 

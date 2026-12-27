@@ -1,8 +1,35 @@
 """Windows 注册表窄读取接口。"""
 
+import os
 import winreg
 from collections.abc import Iterable, Iterator
 from contextlib import suppress
+from pathlib import Path
+
+_APP_COMPAT_LAYERS_PATH = (
+    r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\AppCompatFlags\Layers"
+)
+
+
+def app_compat_layers(executable: Path | str) -> tuple[tuple[str, str], ...]:
+    """只读查询目标程序在 HKCU / HKLM 下配置的 Windows 兼容层标记。"""
+    raw = os.fspath(executable)
+    path = Path(raw)
+    if not path.is_absolute() and not path.is_file():
+        return ()
+    target = os.path.abspath(raw)
+    access = winreg.KEY_READ | getattr(winreg, "KEY_WOW64_64KEY", 0)
+    found: list[tuple[str, str]] = []
+    for scope, hive in (
+        ("HKCU", winreg.HKEY_CURRENT_USER),
+        ("HKLM", winreg.HKEY_LOCAL_MACHINE),
+    ):
+        with suppress(OSError):
+            with winreg.OpenKey(hive, _APP_COMPAT_LAYERS_PATH, 0, access) as key:
+                value, _ = winreg.QueryValueEx(key, target)
+                if isinstance(value, str) and value.strip():
+                    found.append((scope, value.strip()))
+    return tuple(found)
 
 
 def user_subkey_values(path: str, value_name: str) -> Iterator[tuple[str, str]]:

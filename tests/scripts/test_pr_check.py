@@ -198,6 +198,19 @@ def test_pr_check_triggers_tiers_and_flags(tmp_path: Path) -> None:
     assert "--skip-changelog" in flagged["CHANGELOG"]
     assert "--sdk-change" in flagged["SDK-CONTRACT"]
 
+    rollback = {
+        gate.id: gate.command
+        for gate in pr_check.plan_gates(
+            ["plugins/auto_mas_core/pyproject.toml", "app/main.py"],
+            sdk_rollback=True,
+            changelog_maintenance=True,
+            repo_root=tmp_path,
+        )
+    }
+    assert "--sdk-rollback" in rollback["SDK-CONTRACT"]
+    assert "--sdk-change" not in rollback["SDK-CONTRACT"]
+    assert "--maintenance" in rollback["CHANGELOG"]
+
     fast_ids = {
         gate.id
         for gate in ci_checks.plan_gates(

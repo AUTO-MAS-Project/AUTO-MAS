@@ -1,5 +1,6 @@
-"""仅供普通隔离 E2E 验证待发布 b2 的宿主与插件组合。"""
+"""E2E 后端统一隔离系统自启。只有普通隔离用例使用预览版宿主。"""
 
+import os
 import runpy
 import sys
 from pathlib import Path
@@ -20,5 +21,9 @@ def prepare_preview_host() -> None:
 
 
 if __name__ == "__main__":
-    prepare_preview_host()
-    runpy.run_path(str(ROOT / "main.py"), run_name="__main__")
+    from tests.support.windows_startup import isolated_windows_startup
+
+    with isolated_windows_startup():
+        if os.environ.get("AUTO_MAS_E2E_PREVIEW") == "1":
+            prepare_preview_host()
+        runpy.run_path(str(ROOT / "main.py"), run_name="__main__")

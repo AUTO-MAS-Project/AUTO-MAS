@@ -68,6 +68,8 @@ export type TaskRuntimeEvent =
       type: 'snapshot'
       states: TaskRuntimeState[]
       activeTaskIds: ReadonlySet<string>
+      /** 按服务端结束顺序保留所有运行的身份，包括本机已收到完成消息的运行。 */
+      finishedTasks: readonly Pick<TaskFinishedSnapshotItem, 'taskId' | 'targetId' | 'mode'>[]
       /** 远程网页连接或重连时补回的、此前未见过的已结束运行，按结束先后排列。 */
       restored?: TaskRuntimeState[]
     }
@@ -173,7 +175,7 @@ const ensureTaskSubscriptions = (taskId: string): void => {
       const state: TaskRuntimeState = {
         ...(current ?? createUnknownTaskState(taskId)),
         phase: 'active',
-        mode: message.data.info?.mode ?? null,
+        mode: message.data.info?.mode ?? current?.mode ?? null,
         trigger: message.data.info?.trigger ?? current?.trigger ?? TaskTriggerReason.MANUAL,
         taskInfo: projectTaskTree(message.data),
         prefetch: message.data.current?.prefetch ?? null,
@@ -191,17 +193,22 @@ const ensureTaskSubscriptions = (taskId: string): void => {
 const handleTaskCreated = (data: WSTaskCreatedData): void => {
   mutationSequence++
   const current = taskStates.value.get(data.taskId)
+  // 迟到的创建消息只能补齐身份，不能重开已结束的运行或清空结果。
+  if (current?.phase === 'completed' && current.outcome !== null) {
+    if (!current.targetId && data.targetId) setTaskState({ ...current, targetId: data.targetId })
+    return
+  }
   const state: TaskRuntimeState = {
     ...(current ?? createUnknownTaskState(data.taskId)),
     mode: data.mode,
     backgroundTaskId: data.backgroundTaskId ?? current?.backgroundTaskId ?? null,
     targetId: data.targetId ?? current?.targetId ?? null,
-    trigger: data.trigger ?? TaskTriggerReason.MANUAL,
+    trigger: data.trigger ?? current?.trigger ?? TaskTriggerReason.MANUAL,
     scriptId: data.scripts[0]?.scriptId ?? null,
     scripts: cloneScripts(data.scripts),
-    phase: 'created',
-    taskName: data.taskName ?? null,
-    taskType: data.taskType ?? null,
+    phase: current?.phase === 'active' ? 'active' : 'created',
+    taskName: data.taskName ?? current?.taskName ?? null,
+    taskType: data.taskType ?? current?.taskType ?? null,
     result: null,
     outcome: null,
     error: null,
@@ -328,7 +335,8 @@ const loadTaskRuntimeSnapshot = async (
 
     // 两份快照都有的运行在两次请求之间已经结束（taskId 是单次运行的身份），以后取到的
     // 结束状态为准；否则首次打开时还没订阅它的完成消息，会一直显示在跑
-    const finishedIds = new Set((finished?.tasks ?? []).map(item => item.taskId))
+    const finishedTasks = finished?.tasks ?? []
+    const finishedIds = new Set(finishedTasks.map(item => item.taskId))
     const running = (snapshot.tasks ?? []).filter(item => !finishedIds.has(item.taskId))
     const activeTaskIds = new Set(running.map(item => item.taskId))
     const next = new Map(taskStates.value)
@@ -351,7 +359,7 @@ const loadTaskRuntimeSnapshot = async (
     }
 
     const restored: TaskRuntimeState[] = []
-    for (const item of finished?.tasks ?? []) {
+    for (const item of finishedTasks) {
       if (restoredFinished.has(item.taskId)) continue
       restoredFinished.add(item.taskId)
       const known = next.get(item.taskId)
@@ -365,6 +373,9 @@ const loadTaskRuntimeSnapshot = async (
           ...stateFromFinished(item),
           completedAt: known.completedAt ?? Date.now(),
         })
+      } else if (!known.targetId && item.targetId) {
+        // 只收到了完成消息时，补齐目标，不覆盖本地日志、结果和完成时间。
+        next.set(item.taskId, { ...known, targetId: item.targetId })
       }
     }
     while (restoredFinished.size > RESTORED_FINISHED_LIMIT) {
@@ -383,7 +394,13 @@ const loadTaskRuntimeSnapshot = async (
     })
 
     taskStates.value = next
-    emitRuntimeEvent({ type: 'snapshot', states: activeStates, activeTaskIds, restored })
+    emitRuntimeEvent({
+      type: 'snapshot',
+      states: activeStates,
+      activeTaskIds,
+      finishedTasks,
+      restored,
+    })
     removedTaskIds.forEach(taskId => emitRuntimeEvent({ type: 'removed', taskId }))
     // 事务过程态可能已推送、尚未提交；复用已有重试以取得可追加的日志基线。
     if (
@@ -486,14 +503,25 @@ export function useTaskRuntimeState() {
   }
 }
 
-/** HTTP 受理只补齐订阅；早到的创建、日志、终态保持原对象数据。 */
-export function registerAcceptedTask(taskId: string, mode: WSTaskMode): void {
-  if (taskStates.value.has(taskId)) return
-  const state = { ...createUnknownTaskState(taskId), mode }
+/** HTTP 受理与 WS 共用运行 UUID，只补齐缺失的目标和订阅。 */
+export function registerAcceptedTask(
+  taskId: string,
+  mode: WSTaskMode,
+  targetId?: string | null
+): TaskRuntimeState {
+  const current = taskStates.value.get(taskId)
+  if (current) {
+    if (current.targetId || !targetId) return current
+    const updated = { ...current, targetId }
+    setTaskState(updated)
+    return updated
+  }
+  const state = { ...createUnknownTaskState(taskId), mode, targetId: targetId || null }
   setTaskState(state)
   ensureTaskSubscriptions(taskId)
   emitRuntimeEvent({ type: 'created', state })
   void refreshTaskRuntimeSnapshot()
+  return state
 }
 
 export function retainTaskRuntime(taskId: string): void {

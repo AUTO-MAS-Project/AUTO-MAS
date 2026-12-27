@@ -11,6 +11,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Literal
 from uuid import UUID
 
+from app.config import UiVisibility
 from app.core import BackgroundTaskManager, Publisher
 from app.core.background_tasks import (
     BackgroundTaskGroup,
@@ -472,7 +473,11 @@ class TaskExecuteBase(ABC):
         self._active_child = child
         from app.plugin.base.emulator import EmulatorControl
         from app.task.client import ClientProcess
-        from app.task.game import BoundEmulator, acquire_configured_device
+        from app.task.game import (
+            BoundEmulator,
+            acquire_configured_device,
+            matches_device_binding,
+        )
 
         game_ticket = None
         device = self.device
@@ -492,8 +497,14 @@ class TaskExecuteBase(ABC):
                 )
                 try:
                     device = None
-                    if self.task_info.mode == TaskMode.AUTO_PROXY and owner is not None:
-                        if owner.game.game_id == "@parent":
+                    if (
+                        self.task_info.mode == TaskMode.AUTO_PROXY
+                        and owner is not None
+                        and owner._ui_visibility("game", "game_id") != UiVisibility.HIDE
+                    ):
+                        if owner.game.game_id == "@parent" or matches_device_binding(
+                            self.device, owner.game
+                        ):
                             device = self.device
                         else:
                             game_ticket, device = await acquire_configured_device(

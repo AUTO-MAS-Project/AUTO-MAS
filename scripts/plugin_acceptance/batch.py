@@ -363,7 +363,12 @@ async def _install_dependency(
     if result.returncode == 0:
         return "passed", None
     detail = f"{result.stderr}\n{result.stdout}".strip()
-    if result.returncode == 1 and "No solution found" in detail:
+    failure = precheck.classify_uv_failure(result.returncode, detail)
+    if failure == "missing":
+        return "failed", "upgrade_dependency_missing"
+    if failure == "unavailable":
+        return "failed", "upgrade_source_unavailable"
+    if failure == "conflict":
         return "failed", "upgrade_import_failed"
     return "tool_error", detail[-300:]
 
@@ -693,6 +698,15 @@ async def resolve_batch(
     if result.returncode == 0:
         return {"status": "passed"}
     detail = f"{result.stderr}\n{result.stdout}".strip()
-    if result.returncode == 1 and "No solution found" in detail:
+    failure = precheck.classify_uv_failure(result.returncode, detail)
+    if failure == "conflict":
         return {"status": "dependency_unresolved"}
+    if failure == "missing":
+        return {"status": "dependency_unresolved", "reason": "index_versions"}
+    if failure == "unavailable":
+        return {
+            "status": "tool_error",
+            "reason": "source_unavailable",
+            "detail": detail[-500:],
+        }
     return {"status": "tool_error", "reason": detail[-500:]}

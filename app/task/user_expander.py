@@ -23,7 +23,11 @@ from app.models.config.shared import AccountNameFields
 from app.models.task import LogRecord, TaskMode, TaskScriptItem, TaskUserItem
 from app.plugin.base.game import DeviceHandle
 from app.task.context import TaskContext
-from app.task.game import BoundEmulator, acquire_configured_device
+from app.task.game import (
+    BoundEmulator,
+    acquire_configured_device,
+    matches_device_binding,
+)
 from app.task.history_core import record_resource_failure
 from app.task.lifecycle import TaskBase
 from app.utils.common.process.scope import process_finalizer_scope
@@ -301,7 +305,7 @@ class UserExpander[ScriptConfigT: ScriptConfigType | ScriptEntry](TaskBase):
             return True
 
         binding = self._user_config.game
-        if binding.game_id == "@parent":
+        if binding.game_id == "@parent" or matches_device_binding(self.device, binding):
             if self._user_device is not self.device:
                 await self._finish_dispatch_device()
             self._user_device = self.device
@@ -364,20 +368,11 @@ class UserExpander[ScriptConfigT: ScriptConfigType | ScriptEntry](TaskBase):
     def _matches_dispatch_device(self, binding) -> bool:
         """仅复用本轮仍持有的独立实例。继承设备始终由托管持有。"""
         handle = self._user_device
-        if (
-            self._user_game_ticket is None
-            or handle is None
-            or handle is self.device
-            or handle._released
-            or str(handle.control.config.uid) != str(binding.game_id)
-            or str(handle.device_uid) != str(binding.device_id)
-        ):
-            return False
-        try:
-            return bool(handle.control._matches_device_expect(handle, binding.expect))
-        except Exception:
-            # 插件期望可能不支持值比较，交给正常订阅流程重新校验。
-            return False
+        return (
+            self._user_game_ticket is not None
+            and handle is not self.device
+            and matches_device_binding(handle, binding)
+        )
 
     @asynccontextmanager
     async def lock_user_group(

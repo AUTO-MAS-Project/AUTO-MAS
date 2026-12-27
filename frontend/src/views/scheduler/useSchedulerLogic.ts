@@ -7,7 +7,7 @@ import { Service, PowerSignal } from '@/api'
 import { useSchedulerStore } from '@/stores/scheduler'
 import { TaskStartCancelled, useTaskApi } from '@/composables/useTaskApi'
 import { useAudioPlayer } from '@/composables/useAudioPlayer'
-import { scopeRequest, reconcileScope } from '@/composables/taskSelection'
+import { scopeRequest, reconcileScope, type TaskScopeDraft } from '@/composables/taskSelection'
 import { fetchTaskTargets, fetchTaskScope, type TaskTarget } from '@/composables/useTaskOptions'
 import { onTaskRuntimeEvent } from '@/composables/useTaskRuntimeState'
 import { subscribe, unsubscribe } from '@/services/websocket/subscriptions'
@@ -58,10 +58,11 @@ export function useSchedulerLogic() {
     }
   }
   async function handleTaskSelectionChange(tab: SchedulerTab, taskId: string | null) {
-    if (store.statusFor(tab) === '运行' || tab.starting) return
-    if (tab.selectedTaskId !== taskId) tab.scope = undefined
-    tab.selectedTaskId = taskId
-    await loadTaskScope(tab)
+    if (tab.selectedTaskId === taskId) return
+    if (store.editDraft(tab, taskId)) await loadTaskScope(tab)
+  }
+  function handleScopeChange(tab: SchedulerTab, scope: TaskScopeDraft) {
+    if (tab.selectedTaskId === scope.uid) store.editDraft(tab, scope.uid, scope)
   }
   const loadTaskOptions = useConfigLoader(['config', 'scheduler-targets'], async read => {
     const request = (optionsRequest = {})
@@ -71,7 +72,7 @@ export function useSchedulerLogic() {
       if (optionsRequest !== request) return
       taskOptions.value = options
       for (const tab of schedulerTabs.value) {
-        if (store.statusFor(tab) === '运行' || tab.starting) continue
+        if (!store.isIdle(tab)) continue
         if (!options.some(option => option.value === tab.selectedTaskId)) {
           tab.selectedTaskId = null
           tab.scope = undefined
@@ -87,21 +88,22 @@ export function useSchedulerLogic() {
     }
   })
   async function startTask(tab: SchedulerTab) {
-    if (tab.starting || store.statusFor(tab) === '运行') return
+    if (!store.isIdle(tab)) return
     const target = taskOptions.value.find(item => item.value === tab.selectedTaskId)
     if (!target || !tab.scope || tab.scopeLoading || tab.scopeError) {
       message.error(tab.scopeError || t('core.scheduler.control.runScopeLoadFailed'))
       return
     }
-    tab.starting = true
     try {
-      const response = await taskApi.startTask(scopeRequest(tab.scope), {
-        source: 'scheduler',
-        target_kind: target.kind,
-      })
-      if (target.kind === 'queue') tab.scope = undefined
-      store.bindRun(tab, response.taskId)
-      if (target.kind === 'queue') void loadTaskScope(tab)
+      const request = scopeRequest(tab.scope)
+      const started = await store.startOnTab(tab, () =>
+        taskApi.startTask(request, { source: 'scheduler', target_kind: target.kind })
+      )
+      if (!started) return
+      if (target.kind === 'queue') {
+        tab.scope = undefined
+        void loadTaskScope(tab)
+      }
       await useAudioPlayer().playSound('task_started')
       message.success(t('core.scheduler.toast.taskStarted'))
     } catch (error) {
@@ -109,8 +111,6 @@ export function useSchedulerLogic() {
       message.error(
         error instanceof Error ? error.message : t('core.scheduler.toast.startTaskFailed')
       )
-    } finally {
-      tab.starting = false
     }
   }
   async function stopTask(tab: SchedulerTab) {
@@ -125,7 +125,7 @@ export function useSchedulerLogic() {
   function removeSchedulerTab(key: string) {
     const tab = schedulerTabs.value.find(tab => tab.key === key)
     if (!tab) return
-    if (store.statusFor(tab) === '运行' || tab.starting) {
+    if (!store.isIdle(tab)) {
       void openAlert({
         tone: 'warning',
         title: t('core.scheduler.modal.cannotDeleteTitle'),
@@ -134,10 +134,11 @@ export function useSchedulerLogic() {
       })
       return
     }
-    if (key === 'main') {
+    if (tab.kind === 'main') {
       message.warning(t('core.scheduler.toast.mainTabUndeletable'))
       return
     }
+    const { taskId } = tab
     void openConfirm({
       tone: 'danger',
       title: t('core.scheduler.modal.deleteTitle'),
@@ -145,14 +146,14 @@ export function useSchedulerLogic() {
       okText: t('core.scheduler.modal.deleteOk'),
       cancelText: t('core.common.cancel'),
       onOk() {
-        store.removeTab(key)
+        store.closeTabs([{ key, taskId }])
       },
     })
   }
   function removeAllNonRunningTabs() {
-    const idle = schedulerTabs.value.filter(
-      tab => tab.key !== 'main' && !tab.starting && store.statusFor(tab) !== '运行'
-    )
+    const idle = schedulerTabs.value
+      .filter(store.canClose)
+      .map(({ key, taskId }) => ({ key, taskId }))
     if (!idle.length) {
       message.info(t('core.scheduler.toast.noIdleTabs'))
       return
@@ -164,8 +165,9 @@ export function useSchedulerLogic() {
       okText: t('core.scheduler.modal.deleteOk'),
       cancelText: t('core.common.cancel'),
       onOk() {
-        idle.forEach(tab => store.removeTab(tab.key))
-        message.success(t('core.scheduler.toast.batchDeleted', { count: idle.length }))
+        const count = store.closeTabs(idle)
+        if (count) message.success(t('core.scheduler.toast.batchDeleted', { count }))
+        else message.info(t('core.scheduler.toast.noIdleTabs'))
       },
     })
   }
@@ -228,6 +230,7 @@ export function useSchedulerLogic() {
     startTask,
     stopTask,
     handleTaskSelectionChange,
+    handleScopeChange,
     loadTaskScope,
     loadTaskOptions,
     onPowerActionChange,

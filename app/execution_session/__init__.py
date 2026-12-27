@@ -65,11 +65,24 @@ def _local_rdp_executable() -> Path:
 
     from app.core import Config
 
+    exe_name = "auto-mas-local-rdp.exe"
+    # 桌面端通过 Runtime 显式透传组件根目录，避免未打包源码复用发行目录时前后端分叉。
+    explicit_root = os.getenv("AUTO_MAS_LOCAL_RDP_ROOT", "").strip()
+    if explicit_root:
+        return Path(explicit_root) / "local-rdp" / exe_name
+
     root = Path(os.getenv("AUTO_MAS_APP_ROOT") or Config.install_path)
-    bundled = root / "resources" / "local-rdp" / "auto-mas-local-rdp.exe"
-    if bundled.is_file() or os.getenv("AUTO_MAS_ENV") == "production":
+    bundled = root / "resources" / "local-rdp" / exe_name
+    dev_native = (
+        Config.source_path / "frontend" / "build-native" / "local-rdp" / exe_name
+    )
+    if os.getenv("AUTO_MAS_ENV") == "production":
         return bundled
-    return Config.source_path / "frontend" / "build-native" / "local-rdp" / bundled.name
+    if dev_native.is_file():
+        return dev_native
+    if bundled.is_file():
+        return bundled
+    return dev_native
 
 
 _LOCAL_SUPPORTED = sys.platform == "win32" and platform.machine().lower() in {

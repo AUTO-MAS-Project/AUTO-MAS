@@ -206,6 +206,8 @@ def _trigger_error_text(error: BaseException | None) -> str:
         raw = str(cause)
         if raw and raw in text:
             return text.replace(raw, _trigger_error_text(cause))
+    if not text and error is not None:
+        return type(error).__name__
     return text
 
 

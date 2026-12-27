@@ -9,6 +9,7 @@ import type {
   DesktopSessionPromptAction,
   DesktopSessionRequest,
   DesktopSessionStartRequest,
+  DesktopSessionLogoutOutcome,
   DesktopSessionConnectResult,
   DesktopSessionControlMode,
   DesktopSessionRepair,
@@ -328,7 +329,12 @@ export interface ElectronAPI extends DesktopMascotHostAPI, DesktopMascotTaskHost
   /** 倒计时结束或取消：撤回置顶 */
   powerWarningEnd?: () => Promise<void>
   appQuit: () => Promise<boolean>
-  appStopBackendForQuit?: () => Promise<{ success: boolean; error?: string }>
+  appStopBackendForQuit?: () => Promise<{
+    success: boolean
+    error?: string
+    stoppedWaiting?: 'cancelled' | 'timeout'
+  }>
+  onWaitingForBackup?: (callback: (waiting: boolean) => void) => () => void
   appObserveBackendClose?: (request?: FrontendCloseRequest) => void
   /** 等待用户确认期间暂停退出兜底，保留关闭请求锁。 */
   appWaitForQuitConfirmation?: () => Promise<boolean>
@@ -524,13 +530,23 @@ export interface ElectronAPI extends DesktopMascotHostAPI, DesktopMascotTaskHost
   // API 端点获取
   getApiEndpoint: (key: ElectronApiEndpointKey) => Promise<string>
   localRdp?: import('../../electron/services/localRdpProtocol').LocalRdpInvoke
+  onLocalRdpComponentProgress?: (
+    callback: (
+      progress: import('../../electron/services/localRdpProtocol').LocalRdpComponentProgress
+    ) => void
+  ) => () => void
+  onLocalRdpComponentStatus?: (
+    callback: (
+      status: import('../../electron/services/localRdpProtocol').LocalRdpComponentResult
+    ) => void
+  ) => () => void
   localRdpWaitIdle?: () => Promise<void>
   localRdpOpenForTask?: (channelId: string, options?: { silent?: boolean }) => Promise<void>
   desktopSessionSupported?: () => Promise<boolean>
   desktopReadRdpStatus?: () => Promise<DesktopRdpStatus>
   desktopSessionOpen?: (input: DesktopSessionRequest) => Promise<void>
   desktopSessionAttachForTask?: (options?: { silent?: boolean }) => Promise<void>
-  desktopSessionLogout?: () => Promise<string>
+  desktopSessionLogout?: (intent?: 'disable') => Promise<DesktopSessionLogoutOutcome>
   desktopSessionConnectForTask?: () => Promise<DesktopSessionConnectResult>
   desktopSessionCancelTaskConnect?: (id: number) => Promise<void>
   desktopSessionCheck?: () => Promise<DesktopSessionSnapshot | null>

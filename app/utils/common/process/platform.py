@@ -1,5 +1,6 @@
 import asyncio
 from contextlib import suppress
+from pathlib import Path
 
 import psutil
 
@@ -40,6 +41,10 @@ class CommonProcessPlatform:
     @staticmethod
     def prepare_elevated() -> ElevatedProcess:
         raise UnsupportedPlatformError("elevated_process")
+
+    @staticmethod
+    def app_compat_layers(program: Path | str) -> tuple[tuple[str, str], ...]:
+        return ()
 
     async def open_protocol(self, protocol_url: str) -> None:
         raise UnsupportedPlatformError("open_protocol")

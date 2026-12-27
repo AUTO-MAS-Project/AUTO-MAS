@@ -229,4 +229,7 @@ async def main() -> None:
 
 
 if __name__ == "__main__":
-    asyncio.run(main())
+    from tests.support.windows_startup import isolated_windows_startup
+
+    with isolated_windows_startup():
+        asyncio.run(main())

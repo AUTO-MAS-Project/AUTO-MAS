@@ -24,7 +24,6 @@ from plugin_acceptance.wheel_manifest import (
     load_inventory,
 )
 
-DEFAULT_SOURCE = "https://pypi.org/simple/"
 FAILED_STAGE_STATUS = frozenset({"FAIL", "tool_error"})
 REQUIRED_PASS_STAGES = ("static", "install")
 ALLOWED_RUNTIME_STATUS = frozenset(
@@ -103,6 +102,7 @@ class Context:
     platform_key: tuple[str, str, str]
     platform_tag: str
     source: str
+    automatic_source: bool
     manifest: Path
     selection: Selection
     evidence: dict[str, list[Evidence]]
@@ -611,7 +611,11 @@ def load_context(args: argparse.Namespace) -> Context:
     host_sha = _resolve_host_sha(host_root, args)
     if args.stage == "release":
         _check_release(host_root, sdk)
-    source = _validated_source(args.source)
+    from app.plugin.package_indexes import OFFICIAL_MIRROR
+
+    source = (
+        _validated_source(args.source) if args.source is not None else OFFICIAL_MIRROR
+    )
     platform_key, current_tag = _current_platform()
     evidence, issues, skipped = _load_evidence(
         list(args.expected_digests), host_sha, sdk, platform_key, selection
@@ -627,6 +631,7 @@ def load_context(args: argparse.Namespace) -> Context:
         platform_key=platform_key,
         platform_tag=current_tag,
         source=source,
+        automatic_source=args.source is None,
         manifest=args.manifest,
         selection=selection,
         evidence=evidence,

@@ -5,13 +5,14 @@ from __future__ import annotations
 import ast
 import importlib.metadata as metadata
 import re
-import subprocess
 import tomllib
 from email.parser import Parser
 from pathlib import Path
 
 from packaging.utils import canonicalize_name
 from packaging.version import Version
+
+from app.plugin.runtime.commit_source import read_commit
 
 CORE_PROJECT = Path("plugins/auto_mas_core/pyproject.toml")
 
@@ -30,10 +31,7 @@ def source_core_version(repo_root: Path, *, commit: str | None = None) -> Versio
     def read(relative: Path) -> bytes:
         if commit is None:
             return (repo_root / relative).read_bytes()
-        return subprocess.check_output(
-            ["git", "-C", str(repo_root), "show", f"{commit}:{relative.as_posix()}"],
-            stderr=subprocess.DEVNULL,
-        )
+        return read_commit(repo_root, commit, relative)
 
     try:
         document = tomllib.loads(read(CORE_PROJECT).decode("utf-8"))
@@ -73,7 +71,6 @@ def source_core_version(repo_root: Path, *, commit: str | None = None) -> Versio
         raise ValueError("缺少有效的 SDK 版本声明")
     except (
         OSError,
-        subprocess.CalledProcessError,
         SyntaxError,
         ValueError,
         KeyError,

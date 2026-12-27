@@ -197,6 +197,9 @@ class PluginRegistryDocument(ConfigPayload[PluginRecord]):
 
     uid: UUID
     iconPng: str | None = Field(default=None, description="已安装插件的 PNG 头像")
+    isAdapter: bool | None = Field(
+        default=None, description="已加载插件自身是否为专项适配器；未加载时未知"
+    )
     providedScript: PluginProvidedScriptType | None = None
     frontend: PluginFrontendInfo | None = None
     disableImpact: list[Literal["scripts", "games", "plans", "tools"]] = Field(
@@ -390,6 +393,7 @@ async def get_plugin_registry(
         documents = [
             {
                 "uid": uid,
+                "isAdapter": Plugin.is_adapter(col[uid]),
                 "providedScript": _provided_script(col[uid]),
                 "frontend": _plugin_frontend(col[uid]),
                 "disableImpact": Plugin.disable_impact(col[uid]),
