@@ -29,7 +29,6 @@ from app.plugin.requirements import without_yanked_pin_exemption
 from app.utils import ProcessRunner, get_logger
 from app.utils.common.environment import is_development_environment
 from app.utils.common.proxy_env import proxy_environment
-from app.utils.common.tools import to_pep440
 
 from ..errors import PluginError, PluginPrecheckError, VersionConflict
 from ..types import (
@@ -895,7 +894,7 @@ async def resolve_environment(
     ``retry_note``：调用方预期可能无解、无解后会换一组目标再求解时给出（写进日志）；
     这时镜像判定无解只记 INFO，别的失败照旧 WARNING。
     """
-    version = to_pep440(core_version)
+    version = str(Version(core_version))
     only_binary = not is_development_environment()
     with tempfile.TemporaryDirectory(prefix="auto-mas-resolve-") as temporary:
         root = Path(temporary)
@@ -1338,7 +1337,7 @@ def audit_installed_package(
         host_pins[canonicalize_name(pin.name)] = pin.specifier
 
     try:
-        core_pep = Version(to_pep440(core_version))
+        core_pep = Version(core_version)
         py_ver = Version(platform.python_version())
     except InvalidVersion as error:
         return InstalledPackageAudit(

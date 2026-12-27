@@ -62,6 +62,9 @@ jobs:
         with:
           python-version: '3.12'
 
+      - name: 安装版本解析依赖
+        run: python -m pip install --disable-pip-version-check --quiet packaging==25.0
+
       - name: 判断 PR 类型
         id: kind
         env:

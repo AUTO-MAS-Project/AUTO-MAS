@@ -92,6 +92,9 @@ jobs:
         with:
           python-version: '3.12'
 
+      - name: 安装版本解析依赖
+        run: python -m pip install --disable-pip-version-check --quiet packaging==25.0
+
       # 分支名把目标分支也编进去：dev 与 release/* 在同一个 tag 之后各自准备同一个版本号时，
       # 否则会共用 chore/release-vX 这一个 head，后跑的那次会改写先开的 PR。
       - name: 计算发版分支名

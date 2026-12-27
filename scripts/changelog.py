@@ -74,6 +74,8 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Dict, Iterable, List, Optional, Sequence, Tuple, Union
 
+from packaging.version import Version
+
 # CLI、相邻脚本和 runpy 均从本目录加载维护工具，避免第三方 scripts 包同名遮蔽。
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 try:
@@ -246,8 +248,6 @@ CONTRIBUTOR_ONLY_CATEGORIES = (DEV_CATEGORY,)
 
 VERSION_PATTERN = re.compile(r"^v\d+\.\d+\.\d+(?:-[0-9A-Za-z.]+)?$")
 PRE_RELEASE_PATTERN = re.compile(r"^v(\d+)\.(\d+)\.(\d+)(?:-(alpha|beta|rc)\.(\d+))?$")
-PRE_RELEASE_ABBR = {"alpha": "a", "beta": "b", "rc": "rc"}
-PHASE_RANK = {"alpha": 0, "beta": 1, "rc": 2, None: 3}
 
 RELEASE_HEADING = re.compile(
     rf"^## \[(?P<version>[^\]]+)\] - (?P<date>{UNRELEASED}|\d{{4}}-\d{{2}}-\d{{2}})$"
@@ -527,37 +527,27 @@ def render_version_json(current_version: str, sections: Sections) -> str:
 
 
 def to_pep440(version: str) -> str:
-    """v5.5.0-beta.3 -> 5.5.0b3；正式版 v5.4.0 -> 5.4.0。"""
+    """校验发行标签形态后，交由 packaging.version.Version 规范化为 PEP 440。"""
 
-    matched = PRE_RELEASE_PATTERN.match(version)
-    if matched is None:
+    if PRE_RELEASE_PATTERN.match(version) is None:
         raise ChangelogError(
             f"版本号 {version} 无法转换成 PEP 440 写法，"
             "只支持 vX.Y.Z 与 vX.Y.Z-(alpha|beta|rc).N"
         )
-    major, minor, patch, phase, ordinal = matched.groups()
-    base = f"{major}.{minor}.{patch}"
-    if phase is None:
-        return base
-    return f"{base}{PRE_RELEASE_ABBR[phase]}{ordinal}"
+    return str(Version(version))
 
 
-def version_key(version: str) -> Optional[Tuple[int, int, int, int, int]]:
-    """把 tag 变成可排序的元组；不是 vX.Y.Z[-phase.N] 形态的 tag 返回 None，调用方跳过。
+def version_key(version: str) -> Optional[Version]:
+    """校验 tag 为 vX.Y.Z[-phase.N] 后返回 PEP 440 Version；不合形态返回 None。"""
 
-    排序与 SemVer / PEP 440 一致：alpha < beta < rc < 正式版，同级按数值比。
-    """
-
-    matched = PRE_RELEASE_PATTERN.match(version)
-    if matched is None:
+    if PRE_RELEASE_PATTERN.match(version) is None:
         return None
-    major, minor, patch, phase, ordinal = matched.groups()
-    return (int(major), int(minor), int(patch), PHASE_RANK[phase], int(ordinal or 0))
+    return Version(version)
 
 
 def is_prerelease(version: str) -> bool:
-    key = version_key(version)
-    return key is not None and key[3] != PHASE_RANK[None]
+    parsed = version_key(version)
+    return parsed is not None and parsed.is_prerelease
 
 
 def latest_version(versions: Iterable[str]) -> Optional[str]:
@@ -600,9 +590,14 @@ def next_version(
             "找不到任何形如 vX.Y.Z 的 tag，请用 --kind explicit 指定版本号"
         )
 
-    major, minor, patch, phase_rank, ordinal = version_key(latest)  # type: ignore[misc]
-    latest_is_final = phase_rank == PHASE_RANK[None]
-    latest_is_beta = phase_rank == PHASE_RANK["beta"]
+    latest_version_obj = version_key(latest)
+    assert latest_version_obj is not None
+    major, minor, patch = latest_version_obj.release
+    latest_is_final = not latest_version_obj.is_prerelease
+    latest_is_beta = (
+        latest_version_obj.pre is not None and latest_version_obj.pre[0] == "b"
+    )
+    ordinal = latest_version_obj.pre[1] if latest_version_obj.pre is not None else 0
 
     if kind == "beta":
         if latest_is_beta:
@@ -1708,8 +1703,8 @@ def compile_release(
             v
             for v in sections
             if (key := version_key(v)) is not None
-            and key[:3] == target_key[:3]
-            and key[3] != PHASE_RANK[None]
+            and key.release == target_key.release
+            and key.is_prerelease
         ]
         rolled: Dict[str, List[str]] = {}
         for v in reversed(cycle):
@@ -2158,15 +2153,19 @@ def select_note_versions(sections: Sections, version: str) -> List[str]:
         selected = [
             v
             for v in older
-            if is_prerelease(v) and version_key(v)[:3] == key[:3]  # type: ignore[index]
+            if (parsed := version_key(v)) is not None
+            and parsed.is_prerelease
+            and parsed.release == key.release
         ]
-    elif key[2] == 0:
+    elif key.micro == 0:
         selected = [version]
     else:
         selected = [
             v
             for v in older
-            if not is_prerelease(v) and version_key(v)[:2] == key[:2]  # type: ignore[index]
+            if (parsed := version_key(v)) is not None
+            and not parsed.is_prerelease
+            and parsed.release[:2] == key.release[:2]
         ]
     if version not in selected:
         selected.insert(0, version)
@@ -2346,7 +2345,7 @@ def render_release_note(
 
     ordered = [v for v in sections if version_key(v) is not None]
     key = version_key(version)
-    if is_prerelease(version) or key[2] != 0:  # type: ignore[index]
+    if key is not None and (key.is_prerelease or key.micro != 0):
         previous = next((v for v in ordered if version_key(v) < key), None)  # type: ignore[operator]
     else:
         previous = next(

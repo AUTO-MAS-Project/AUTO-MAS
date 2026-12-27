@@ -19,7 +19,6 @@ from app.plugin.compliance.models import (
     platform_tag,
 )
 from app.plugin.runtime.core_version import CoreMetadataError, source_core_version
-from app.utils.common.tools import to_pep440
 from plugin_acceptance.wheel_manifest import (
     load_inventory,
 )
@@ -548,7 +547,7 @@ def _check_release(host_root: Path, sdk: Version) -> None:
     version_file = host_root / "res/version.json"
     try:
         raw_version = json.loads(version_file.read_text(encoding="utf-8"))["version"]
-        release_version = Version(to_pep440(str(raw_version)))
+        release_version = Version(str(raw_version))
     except (OSError, ValueError, KeyError, TypeError) as error:
         raise InputError(f"无法读取宿主发行版本 {version_file}：{error}") from error
     if release_version.is_devrelease:
