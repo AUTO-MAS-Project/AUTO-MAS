@@ -62,7 +62,7 @@ onMounted(() => {
   <SettingRow
     child
     :label="t('core.setting.basic.closeConfirmation')"
-    :description="t('core.setting.basic.closeConfirmationTip')"
+    :hint="t('core.setting.basic.closeConfirmationTip')"
   >
     <a-checkbox
       :checked="confirmBeforeClose"

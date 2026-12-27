@@ -51,7 +51,7 @@ const silentAvailable = computed(
         :disabled="!silentAvailable"
         v-if="!isMac"
         :label="t('core.setting.func.silentStart')"
-        :description="t('core.setting.func.silentStartTip')"
+        :hint="t('core.setting.func.silentStartTip')"
       >
         <a-switch
           :checked="startValue('IfMinimizeDirectly')"

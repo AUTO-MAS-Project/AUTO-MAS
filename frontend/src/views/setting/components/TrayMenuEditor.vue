@@ -67,21 +67,21 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <SettingRow :aria-busy="loading">
+  <SettingRow
+    :aria-busy="loading"
+    :error="loadFailed ? t('core.setting.tray.loadFailed') : undefined"
+  >
     <template #label>
       <span class="tray-menu-label">
         {{ t('core.setting.tray.section') }}
-        <a-tooltip :title="t('core.setting.tray.sectionTip')" :trigger="['hover', 'focus']">
+        <a-tooltip :trigger="['hover', 'focus']">
+          <template #title>
+            <div>{{ t('core.setting.tray.sectionTip') }}</div>
+            <div v-if="!loading && preview">{{ preview }}</div>
+          </template>
           <QuestionCircleOutlined class="tray-menu-hint" tabindex="0" />
         </a-tooltip>
       </span>
-      <p
-        class="tray-menu-description"
-        :class="{ 'tray-menu-description--error': loadFailed }"
-        :role="loadFailed ? 'alert' : undefined"
-      >
-        {{ loadFailed ? t('core.setting.tray.loadFailed') : loading ? '' : preview }}
-      </p>
     </template>
 
     <a-button v-if="loadFailed" size="small" @click="load">
@@ -120,21 +120,5 @@ onBeforeUnmount(() => {
 .tray-menu-hint:hover,
 .tray-menu-hint:focus-visible {
   color: var(--ant-color-primary);
-}
-
-.tray-menu-description {
-  flex-basis: 100%;
-  margin: 2px 0 0;
-  overflow: hidden;
-  color: var(--ant-color-text-secondary);
-  font-size: 12px;
-  font-weight: 400;
-  line-height: 19px;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.tray-menu-description--error {
-  color: var(--ant-color-error);
 }
 </style>
