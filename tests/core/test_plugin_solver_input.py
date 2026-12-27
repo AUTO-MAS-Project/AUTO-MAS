@@ -1384,23 +1384,64 @@ async def test_t15_online_batch_checks_current_market_and_config(tmp_path, monke
             assert blocked.status_code == 422
             assert blocked.json()["detail"]["code"] == "CATALOG_SELECTION_CHANGED"
 
-        with monkeypatch.context() as protected:
-            protected.setattr(
-                "app.core.plugin.solver_input.restricted_plugin_names",
-                lambda: {"fixture_tool"},
+        signflow_uid = catalog.add(
+            PluginMeta,
+            payload={
+                "info": {
+                    "package_name": "auto-mas-signflow-token",
+                    "plugin_name": "signflow_token",
+                    "version": "1.0",
+                }
+            },
+        )
+        await catalog.commit()
+        signflow_change = {
+            "catalogUid": str(signflow_uid),
+            "pluginName": "signflow_token",
+            "packageName": "auto-mas-signflow-token",
+            "version": "1.0",
+        }
+        with monkeypatch.context() as locked:
+            locked.setattr("app.mystery.gate.is_unlocked", lambda: False)
+            denied = await client.post(
+                path, json={**payload, "requestedInstalls": [signflow_change]}
             )
-            guarded = await client.post(path, json=payload)
-            assert any(
-                row["pluginName"] == "fixture_tool" and row.get("protected") is True
-                for row in guarded.json()["plugins"]
+            assert denied.status_code == 422
+            assert denied.json()["detail"]["code"] == "CATALOG_SELECTION_CHANGED"
+        monkeypatch.setattr("app.mystery.gate.is_unlocked", lambda: True)
+        allowed = await client.post(
+            path, json={**payload, "requestedInstalls": [signflow_change]}
+        )
+        assert allowed.status_code == 200, allowed.text
+
+        registry.add(
+            PluginRecord,
+            payload={
+                "info": {
+                    "plugin_name": "signflow_token",
+                    "package_name": "auto-mas-signflow-token",
+                    "version": "1.0",
+                    "state": "disabled",
+                    "source": "installed",
+                }
+            },
+        )
+        await registry.commit()
+        with monkeypatch.context() as locked:
+            locked.setattr("app.mystery.gate.is_unlocked", lambda: False)
+            uninstall = await client.post(
+                path,
+                json={
+                    **payload,
+                    "requestedInstalls": [],
+                    "confirmedUninstalls": ["signflow_token"],
+                },
             )
-            refused = await client.post(
-                path, json={**payload, "confirmedUninstalls": ["fixture_tool"]}
-            )
-            assert (
-                refused.status_code == 422
-                and refused.json()["detail"]["code"] == "UNINSTALL_SELECTION_CHANGED"
-            )
+        assert uninstall.status_code == 200, uninstall.text
+        assert any(
+            item["pluginName"] == "signflow_token" and item["action"] == "uninstall"
+            for item in uninstall.json()["plugins"]
+        )
 
         in_use = await client.post(
             path, json={**payload, "confirmedUninstalls": ["fixture_tool"]}
