@@ -14,7 +14,6 @@ import os
 import platform as std_platform
 import re
 import site
-import subprocess
 import sys
 import time
 import tomllib
@@ -40,6 +39,7 @@ from pydantic import (
 from app.plugin.compliance.service_declarations import scan_static_plugin_services
 from app.plugin.package_indexes import DEFAULT_MIRRORS
 from app.plugin.requirements import without_yanked_pin_exemption
+from app.plugin.runtime.commit_source import read_commit
 from app.plugin.runtime.core_version import (
     CoreMetadataError,
     CoreVersionConflict,
@@ -409,15 +409,12 @@ def _parse_pep440_version(raw: str, *, field_name: str) -> Version:
 
 def _git_commit_exists(repo_root: Path, commit: str) -> bool:
     try:
-        proc = subprocess.run(
-            ["git", "-C", str(repo_root), "cat-file", "-e", f"{commit}^{{commit}}"],
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            check=False,
-        )
-        return proc.returncode == 0
-    except OSError:
+        read_commit(repo_root, commit)
+        return True
+    except FileNotFoundError:
         return False
+    except OSError as exc:
+        raise SolverInputError("READ_ERROR", "无法核验目标源码提交") from exc
 
 
 def resolve_target_sdk(
@@ -648,19 +645,10 @@ def _normalize_source_url(url: str) -> str:
 
 def resolve_sources(
     explicit_sources: Sequence[str | SolverSource] | None,
-    *,
-    preferred_mirror: str | None = None,
 ) -> list[dict[str, str]]:
-    """保留尝试顺序，旧 URL 使用 Runtime 的镜像键或按地址生成稳定键。"""
+    """显式源保留顺序，默认选源交给 Runtime。"""
     if explicit_sources is None:
-        if not preferred_mirror or not preferred_mirror.strip():
-            # 未指定源时由 Runtime 按本机测速结果排序。
-            return []
-        # 旧插件安装器自动记住上次成功源，不代表用户要求固定候选源顺序。
-        preferred = _normalize_source_url(preferred_mirror)
-        if preferred in DEFAULT_MIRRORS:
-            return []
-        explicit_sources = [preferred]
+        return []
     if not explicit_sources:
         raise SolverInputError("INVALID_SOURCE", "发行源列表不能为空")
 
@@ -685,52 +673,18 @@ def resolve_sources(
     return [{"key": key, "simpleUrl": url} for url, key in by_url.items()]
 
 
-def read_preferred_mirror_from_setting(config_dir: Path) -> str:
-    """只读读取 setting.yaml 中的 uv.preferred_mirror；文件损坏时失败关闭。"""
-    path = config_dir / "setting.yaml"
-    if not path.is_file():
-        return ""
-    try:
-        raw = path.read_text(encoding="utf-8-sig")
-    except (OSError, UnicodeError) as exc:
-        raise SolverInputError(
-            "CORRUPT_SETTING", f"无法读取 setting.yaml：{exc}"
-        ) from exc
-    if not raw.strip():
-        return ""
-    try:
-        doc = yaml.safe_load(raw)
-    except yaml.YAMLError as exc:
-        raise SolverInputError("CORRUPT_SETTING", f"setting.yaml 损坏：{exc}") from exc
-    if not isinstance(doc, dict):
-        raise SolverInputError("CORRUPT_SETTING", "setting.yaml 格式无效")
-    uv_cfg = doc.get("uv")
-    if uv_cfg is None:
-        return ""
-    if not isinstance(uv_cfg, dict):
-        raise SolverInputError("CORRUPT_SETTING", "setting.yaml 的 uv 配置段无效")
-    mirror = uv_cfg.get("preferred_mirror")
-    return mirror.strip() if isinstance(mirror, str) else ""
-
-
 def _read_repo_file(
     repo_root: Path, relative: Path, *, commit: str | None = None
 ) -> str | None:
     if commit is not None:
         try:
-            raw = subprocess.check_output(
-                [
-                    "git",
-                    "-C",
-                    str(repo_root),
-                    "show",
-                    f"{commit}:{relative.as_posix()}",
-                ],
-                stderr=subprocess.DEVNULL,
-            )
-            return raw.decode("utf-8")
-        except (OSError, subprocess.CalledProcessError, UnicodeError):
+            return read_commit(repo_root, commit, relative).decode("utf-8")
+        except FileNotFoundError:
             return None
+        except (OSError, UnicodeError) as exc:
+            raise SolverInputError(
+                "READ_ERROR", f"无法读取目标提交的 {relative}"
+            ) from exc
     path = repo_root / relative
     if not path.is_file():
         return None
@@ -1644,7 +1598,6 @@ def _resolve_solver_target(
     staged_source_root: Path | None,
     target_core_site: Path | None,
     host_site_dirs: Sequence[Path],
-    preferred_mirror: str | None,
 ) -> _ResolvedTarget:
     """确定目标载体、宿主锁和适用发行清单。"""
     target = request.target
@@ -1673,6 +1626,10 @@ def _resolve_solver_target(
     if source_sha is not None and staged_source_root is None:
         if repo_root is not None and _git_commit_exists(repo_root, source_sha):
             effective_host_commit = source_sha
+        elif request.onlineBatchApply:
+            raise SolverInputError.incomplete(
+                "TARGET_HOST_METADATA_MISSING", "无法读取当前插件批次对应的源码提交"
+            )
         else:
             source_root_for_host = None
 
@@ -1779,7 +1736,7 @@ def _resolve_solver_target(
         host_site_dirs=() if external_target else host_site_dirs,
     )
 
-    sources = resolve_sources(request.sources, preferred_mirror=preferred_mirror)
+    sources = resolve_sources(request.sources)
     host_deps, host_constraints = resolve_host_dependencies_and_constraints(
         explicit_dependencies=request.hostDependencies,
         explicit_constraints=request.hostConstraints,
@@ -2542,7 +2499,6 @@ def build_solver_input(
     staged_source_root: Path | None = None,
     target_core_site: Path | None = None,
     host_site_dirs: Sequence[Path] = (),
-    preferred_mirror: str | None = None,
 ) -> dict[str, Any]:
     """统一核心构造器：在线后端与离线只读入口共用，产出等价求解输入、展示条目与卸载引用冲突。"""
     if request.operationId is not None and not _ULID_RE.fullmatch(request.operationId):
@@ -2557,7 +2513,6 @@ def build_solver_input(
         staged_source_root=staged_source_root,
         target_core_site=target_core_site,
         host_site_dirs=host_site_dirs,
-        preferred_mirror=preferred_mirror,
     )
     excluded_versions = _normalize_excluded_versions(request.excludedVersions)
     catalog_by_id, catalog_by_pkg, affected_by_plugin = _index_catalog(
@@ -2705,11 +2660,6 @@ def build_offline_solver_input(
     )
     installed = read_registry_records_from_file(config_dir / "plugin_registry.yaml")
     catalog_display = read_catalog_display_from_file(config_dir / "plugin_catalog.yaml")
-    preferred_mirror = (
-        None
-        if request.sources is not None
-        else read_preferred_mirror_from_setting(config_dir)
-    )
     return build_solver_input(
         request,
         installed_records=installed,
@@ -2721,7 +2671,6 @@ def build_offline_solver_input(
         staged_source_root=staged_source_root,
         target_core_site=target_core_site,
         host_site_dirs=effective_host_sites,
-        preferred_mirror=preferred_mirror,
     )
 
 
@@ -2750,7 +2699,6 @@ __all__ = [
     "normalize_platform",
     "normalize_python_version",
     "read_catalog_display_from_file",
-    "read_preferred_mirror_from_setting",
     "read_registry_records_from_file",
     "resolve_host_dependencies_and_constraints",
     "resolve_sources",

@@ -2905,8 +2905,6 @@ async def test_worker_spawn_retries_when_task_exits_before_pipe(monkeypatch, tmp
     monkeypatch.setattr(worker_mod.win32pipe, "ConnectNamedPipe", fake_connect_pipe)
     monkeypatch.setattr(worker_mod, "client_pid", lambda *_args: 43210)
     monkeypatch.setattr(worker_mod, "Worker", FakeWorker)
-    monkeypatch.setattr(worker_mod.pythoncom, "CoInitialize", lambda: None)
-    monkeypatch.setattr(worker_mod.pythoncom, "CoUninitialize", lambda: None)
     monkeypatch.setattr(windows_session, "verify_local_login", lambda *_args: None)
 
     ready = ReadySession(

@@ -9,9 +9,6 @@ import ExecutionSessionSettings from './ExecutionSessionSettings.vue'
 vi.mock('../../desktopSession/DesktopSessionSettings.vue', () => ({
   default: defineComponent(() => () => h('desktop-pane')),
 }))
-vi.mock('../../desktopSession/RdpStatusSettings.vue', () => ({
-  default: defineComponent(() => () => h('status-pane')),
-}))
 vi.mock('../../localRdp/LocalRdpSettings.vue', () => ({
   default: defineComponent(() => () => h('local-pane')),
 }))
@@ -29,8 +26,8 @@ vi.mock('@/components/ui', () => {
         open: Boolean,
         footer: { type: String, default: 'confirm' },
         okDisabled: Boolean,
-        okText: String,
-        layer: String,
+        okText: { type: String, default: '' },
+        layer: { type: String, default: '' },
       },
       emits: ['ok', 'update:open'],
       setup:
@@ -58,17 +55,8 @@ vi.mock('@/components/ui', () => {
     }),
   }
 })
-function mountView(updateSettings = vi.fn(async () => true)) {
-  const view = testView(
-    defineComponent(
-      () => () =>
-        h(ExecutionSessionSettings, {
-          active: true,
-          settings: {},
-          handleSettingGroupChange: updateSettings,
-        })
-    )
-  )
+function mountView() {
+  const view = testView(defineComponent(() => () => h(ExecutionSessionSettings, { active: true })))
   view.app.use(
     createI18n({
       legacy: false,
@@ -158,8 +146,7 @@ it.each(['success', 'cancel', 'busy', 'failed', 'changed', 'still-enabled', 'unv
       }
     )
     vi.stubGlobal('window', { electronAPI: { localRdp: invoke } })
-    const updateSettings = vi.fn(async () => true)
-    const view = mountView(updateSettings)
+    const view = mountView()
     try {
       await vi.waitFor(() => expect(view.find('desktop-pane')).toBeDefined())
       await fire(view.find('segmented')!, 'onChange', 'local-rdp')
@@ -197,7 +184,6 @@ it.each(['success', 'cancel', 'busy', 'failed', 'changed', 'still-enabled', 'unv
         expect(invoke).not.toHaveBeenCalledWith('mode', write)
         expect(view.find('desktop-pane')).toBeDefined()
       }
-      expect(updateSettings).not.toHaveBeenCalled()
     } finally {
       view.app.unmount()
       vi.unstubAllGlobals()

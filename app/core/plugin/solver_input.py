@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import asyncio
+import os
 import site as std_site
 from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
@@ -26,6 +27,7 @@ from app.plugin.runtime.solver_input import (
     build_solver_input,
 )
 from app.plugin.types import PluginCodeDrift, restricted_plugin_names
+from app.utils.common.supervision import is_supervised
 
 
 async def build_online_solver_input(request: SolverInputRequest) -> dict[str, Any]:
@@ -66,11 +68,6 @@ async def build_online_solver_input(request: SolverInputRequest) -> dict[str, An
         )
         for meta in Config.plugin_catalog.values()
     ]
-    preferred_mirror = (
-        None
-        if request.sources is not None
-        else (Config.setting.uv.preferred_mirror or "")
-    )
     legacy_plugins_site = Config.plugins_path / "pypi" / "site-packages"
     host_sites = tuple(Path(p) for p in std_site.getsitepackages())
 
@@ -83,7 +80,6 @@ async def build_online_solver_input(request: SolverInputRequest) -> dict[str, An
         legacy_plugins_site_dir=legacy_plugins_site,
         repo_root=Config.source_path,
         host_site_dirs=host_sites,
-        preferred_mirror=preferred_mirror,
     )
     if request.onlineBatchApply:
         protected = restricted_plugin_names()
@@ -116,6 +112,10 @@ def _check_batch_selection(request: SolverInputRequest) -> None:
 
     if request.operationKind != "online_plugin_batch":
         raise SolverInputError("INVALID_REQUEST", "仅在线插件批次可使用市场选择")
+    # 插件批次不切换源码，不能用另一提交的 SDK 和宿主锁变更现役环境。
+    expected = os.getenv("AUTO_MAS_EXPECTED_COMMIT") if is_supervised() else None
+    if expected and request.target.targetSourceCommit != expected:
+        raise SolverInputError("SOURCE_MISMATCH", "当前源码已变化，请重启后重新预览")
     for change in request.requestedInstalls:
         entry = (
             Config.plugin_catalog.get(change.catalogUid) if change.catalogUid else None

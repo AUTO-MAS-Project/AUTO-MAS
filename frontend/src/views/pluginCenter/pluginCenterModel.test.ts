@@ -12,6 +12,7 @@ import {
   lifecycleCascadeUsage,
   lifecycleDecision,
   matchesMarketFilter,
+  matchesMarketTag,
   pluginUsage,
   toggleState,
   toInstalledViews,
@@ -130,7 +131,6 @@ describe('插件中心缺声明回落', () => {
     )
     expect(installed.map(entry => entry.publisher)).toEqual([null, 'thirdParty', null])
   })
-
 })
 
 describe('插件中心用量与拦截', () => {
@@ -302,7 +302,6 @@ describe('插件中心用量与拦截', () => {
       pluginUsage(view, { state: 'ready', scripts: scripts(['MaaFW']), planCounts: {} })
     expect(lifecycleCascadeUsage('disable', views[1], views, usageOf)).toEqual([])
   })
-
 })
 
 describe('插件中心版本与更新', () => {
@@ -393,5 +392,79 @@ describe('插件中心按钮只读界面提示', () => {
     expect(toggleState(busy)).toMatchObject({ visible: true, checked: true, editable: false })
     expect(actionVisible(busy, 'uninstall')).toBe(false)
   })
+})
 
+describe('插件自身分类独立于启用状态及停用影响', () => {
+  it.each([false, true])(
+    '已加载的专项与扩展保持分类，市场保留真实作者标签（启用：%s）',
+    enabled => {
+      const c = catalog({
+        script: { plugin_name: 'script', tags: ['专项'], installed_version: '1.0' },
+        game: { plugin_name: 'game', tags: ['模拟器'], installed_version: '1.0' },
+        tool: { plugin_name: 'tool', tags: ['工具'], installed_version: '1.0' },
+        provider: { plugin_name: 'provider', tags: ['服务'], installed_version: '1.0' },
+        uninstalled: { plugin_name: 'uninstalled', tags: ['专项'] },
+      })
+      const state = enabled ? 'enabled' : 'disabled'
+      const r = registry({
+        script: {
+          info: { plugin_name: 'script', enabled, state },
+          isAdapter: true,
+          providedScript: enabled ? providedScript('MSS', 'MSSPlanConfig') : null,
+          disableImpact: enabled ? ['scripts', 'plans'] : [],
+        },
+        game: {
+          info: { plugin_name: 'game', enabled, state },
+          isAdapter: true,
+          disableImpact: enabled ? ['games'] : [],
+        },
+        tool: {
+          info: { plugin_name: 'tool', enabled, state },
+          isAdapter: false,
+          disableImpact: enabled ? ['tools'] : [],
+        },
+        provider: {
+          info: { plugin_name: 'provider', enabled, state },
+          isAdapter: false,
+          disableImpact: enabled ? ['scripts', 'plans'] : [],
+          disableCascade: ['script'],
+        },
+      })
+      const market = toMarketViews(c, r, context())
+      const installed = toInstalledViews(r, market, context())
+      expect(installed.map(view => view.category)).toEqual([
+        'specialized',
+        'specialized',
+        'extension',
+        'extension',
+      ])
+      expect(market.map(view => view.category)).toEqual([
+        'specialized',
+        'specialized',
+        'extension',
+        'extension',
+        'extension',
+      ])
+      expect(
+        market.filter(view => matchesMarketTag(view, '专项')).map(view => view.pluginId)
+      ).toEqual(['script', 'uninstalled'])
+      expect(installed[0].binding?.scriptType ?? null).toBe(enabled ? 'MSS' : null)
+      expect(installed[2].disableImpact).toEqual(enabled ? ['tools'] : [])
+      expect(installed[3].disableImpact).toEqual(enabled ? ['scripts', 'plans'] : [])
+    }
+  )
+
+  it('未知分类兼容旧响应且核心、本地分组优先', () => {
+    const views = toInstalledViews(
+      registry({
+        unknown: { info: { plugin_name: 'unknown' }, isAdapter: null },
+        legacy: { info: { plugin_name: 'legacy' }, disableImpact: ['games'] },
+        core: { info: { plugin_name: 'core', is_core: true }, isAdapter: true },
+        local: { info: { plugin_name: 'local', source: 'local' }, isAdapter: true },
+      }),
+      [],
+      context()
+    )
+    expect(views.map(view => view.category)).toEqual(['extension', 'specialized', 'core', 'local'])
+  })
 })

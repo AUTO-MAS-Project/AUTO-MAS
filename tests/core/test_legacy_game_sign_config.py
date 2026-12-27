@@ -293,18 +293,18 @@ def test_community_handoff_only_enables_requested_features():
     assert _legacy_community_plugins(config) == {}
     account.SklandToken = "fixture"
     assert _legacy_community_plugins(config) == {
-        "signflow": "signflow",
-        "signflow_notes": "signflow-notes",
+        "signflow": "auto-mas-signflow",
+        "signflow_notes": "auto-mas-signflow-notes",
     }
     account.Enabled = False
     assert _legacy_community_plugins(config) == {}
     old.Enabled = True
-    assert _legacy_community_plugins(config) == {"signflow": "signflow"}
+    assert _legacy_community_plugins(config) == {"signflow": "auto-mas-signflow"}
     account.Enabled = True
     opted_out = SimpleNamespace(
         info=SimpleNamespace(enabled=False, auto_registered=False)
     )
     disabled["signflow_notes"] = opted_out
-    assert _legacy_community_plugins(config) == {"signflow": "signflow"}
+    assert _legacy_community_plugins(config) == {"signflow": "auto-mas-signflow"}
     disabled["signflow"] = opted_out
     assert _legacy_community_plugins(config) == {}

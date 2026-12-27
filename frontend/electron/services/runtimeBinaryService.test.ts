@@ -1,4 +1,5 @@
 import * as crypto from 'crypto'
+import { app } from 'electron'
 import * as fs from 'fs'
 import * as os from 'os'
 import * as path from 'path'
@@ -155,6 +156,7 @@ beforeEach(() => {
 })
 
 afterEach(() => {
+  vi.unstubAllEnvs()
   delete process.env[RUNTIME_EXE_ENV]
   renameHook.before = null
   renameHook.calls.length = 0
@@ -165,6 +167,20 @@ afterEach(() => {
 // ==================== 同步 ====================
 
 describe('syncRuntimeBinary', () => {
+  it('开发环境跳过指定文件的更新检查，普通安装版仍会检查同一文件', async () => {
+    vi.stubEnv('AUTO_MAS_BACKEND_REPO', undefined)
+    process.env[RUNTIME_EXE_ENV] = runtimePath
+    const options = syncOptions({ target: { version: INSTALLED_VERSION } })
+    expect((await syncRuntimeBinary(options)).status).toBe('skipped')
+
+    Object.defineProperty(app, 'isPackaged', { value: true, configurable: true })
+    try {
+      expect((await syncRuntimeBinary(options)).status).toBe('current')
+    } finally {
+      Object.defineProperty(app, 'isPackaged', { value: false, configurable: true })
+    }
+  })
+
   // 清单不可用时禁止下载，拒绝篡改后仍可重试可信升级。
   it('代理源给出一套互相匹配的文件与哈希也装不上：清单从不问代理，exe 按可信哈希丢弃', async () => {
     const evil = 'evil-runtime-binary'

@@ -14,7 +14,7 @@ from app.api._config_editors import (
     config_update_result,
     require_frontend_activation,
 )
-from app.config import CollectionOrderItem, ComponentHint, ConfigError
+from app.config import CollectionOrderItem, ComponentHint, ConfigError, UiVisibility
 from app.config.core.manager import TriggerChangePending
 from app.config.wire import config_contract
 from app.core import Config, GameManager, Plugin
@@ -155,13 +155,21 @@ async def game_binding_options(body: GameBindingOptionsIn) -> GameBindingOptions
         ),
         None,
     )
+    parent_game = None
+    if (
+        owner is not None
+        and script._ui_visibility("game", "game_id") != UiVisibility.HIDE
+        and script.game.game_id != "-"
+        and script.game.device_id != "-"
+    ):
+        parent_game = Config.GameConfig.get(script.game.game_id)
     options = []
     if hint is not None:
         for item in hint.get("options") or []:
             value = str(item["value"])
             if value == "-":
                 continue
-            reason = None
+            reason = warning = None
             if value == "@parent":
                 if script.game.game_id == "-":
                     reason = "托管未选择游戏，账号不能继承"
@@ -171,11 +179,20 @@ async def game_binding_options(body: GameBindingOptionsIn) -> GameBindingOptions
                     entry
                 ) == "avd" and not Config.script_supports_mod_avd(script):
                     reason = "当前专项不支持 ModAVD"
+                if reason is None and parent_game is not None:
+                    if entry.uid == parent_game.uid and entry.info.type == "client":
+                        warning = "与托管目标相同，建议直接选择继承托管"
+                    elif (
+                        not parent_game.info.concurrent_execution
+                        and not entry.info.concurrent_execution
+                    ):
+                        warning = "与托管目标均未开启并发运行，独立绑定会产生资源冲突，建议继承托管或取消托管绑定"
             options.append(
                 GameBindingOption(
                     value="@parent" if value == "@parent" else UUID(value),
                     label=item.get("label", "") or value,
                     disabledReason=reason,
+                    warning=warning,
                 )
             )
     return GameBindingOptionsOut(
