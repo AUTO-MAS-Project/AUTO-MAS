@@ -118,7 +118,8 @@ def run_executor(
     correlation: str | None = None,
     local_session: ReadySession | None = None,
     record_running: Callable[[Any], None] | None = None,
-):
+) -> tuple[Any, str]:
+    """仅在计划任务线程中调用，返回的文件夹和运行实例必须在该线程释放。"""
     import pythoncom
     import win32com.client
 

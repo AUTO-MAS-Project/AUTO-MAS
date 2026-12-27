@@ -955,8 +955,6 @@ async def test_spawn_local_worker_closes_job_on_delete_and_wait_failure(
     monkeypatch.setattr(worker_mod, "_try_connect_pipe", lambda _: True)
     monkeypatch.setattr(worker_mod, "client_pid", lambda *a, **kw: 4321)
     monkeypatch.setattr(worker_mod, "Worker", FakeWorker)
-    monkeypatch.setattr(worker_mod.pythoncom, "CoInitialize", lambda: None)
-    monkeypatch.setattr(worker_mod.pythoncom, "CoUninitialize", lambda: None)
 
     spec = WorkerLaunchSpec(
         python=tmp_path / "python.exe",
