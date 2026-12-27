@@ -6,17 +6,22 @@ import sqlite3
 import stat
 import tempfile
 import zipfile
-from contextlib import closing
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing, nullcontext
 from datetime import UTC, datetime
+from itertools import batched
 from pathlib import Path
+
+import psutil
 
 from app.core.operation_restore import (
     ROOTS,
     archive_name,
     check_location,
+    checked_lstat,
     hexdigest,
+    validate_component,
     validate_entries,
-    validate_name,
 )
 
 DATABASES = {
@@ -27,30 +32,90 @@ DATABASES = {
 SIDECARS = {db + suffix for db in DATABASES for suffix in ("-wal", "-shm", "-journal")}
 
 
+_CHUNK_SIZE = 256 * 1024
+_SCAN_BATCH_SIZE = 32
+_SCAN_WINDOW = 16
+
+
+def _scan_workers() -> int:
+    """最多使用进程可用逻辑处理器的一半，给桌面和模拟器留出余量。"""
+    cpus = os.cpu_count() or 1
+    if hasattr(psutil.Process, "cpu_affinity"):
+        try:
+            cpus = len(psutil.Process().cpu_affinity()) or cpus
+        except (psutil.Error, OSError, NotImplementedError):
+            # 无法查询亲和性时按系统报告的逻辑处理器数量估算。
+            pass
+    return max(1, min(2, cpus // 2))
+
+
+type _Entry = tuple[str, os.stat_result | None]
+
+
+def _check_entry(
+    path: Path, parent: os.stat_result | None, recheck: dict[Path, os.stat_result]
+) -> os.stat_result | None:
+    # 只有顶层目录允许缺失。文件系统不提供文件编号时仍逐项检查整条路径。
+    if parent is None or not parent.st_ino:
+        info = check_location(path)
+        if info is None and parent is not None:
+            raise FileNotFoundError(path)
+        return info
+
+    # 读取前逐项检查叶节点和父目录身份，记录同批兄弟节点共用的路径，读完再复查。
+    info = checked_lstat(path)
+    directory = path.parent
+    if not os.path.samestat(parent, checked_lstat(directory)):
+        raise ValueError(f"Backup directory changed: {directory}")
+    recheck[directory] = parent
+    return info
+
+
 def inventory(root: Path) -> dict[str, str | None]:
+    def scan(
+        batch: tuple[_Entry, ...],
+    ) -> tuple[dict[str, str | None], list[_Entry]]:
+        entries: dict[str, str | None] = {}
+        children: list[_Entry] = []
+        recheck: dict[Path, os.stat_result] = {}
+        # 每批只分配一次读缓冲区，避免为成千上万个小文件反复分配和清零。
+        buffer = memoryview(bytearray(_CHUNK_SIZE))
+        for name, parent in batch:
+            path = root / name
+            info = _check_entry(path, parent, recheck)
+            if info is None:
+                entries[name] = None
+                continue
+            if stat.S_ISDIR(info.st_mode):
+                entries[name] = None
+                for child in os.listdir(path):
+                    validate_component(child)
+                    children.append((f"{name}/{child}", info))
+            elif stat.S_ISREG(info.st_mode):
+                entries[name] = hexdigest(path, buffer)
+            else:
+                raise ValueError(f"Unsupported operation backup entry: {name}")
+        for directory, parent_info in recheck.items():
+            final = check_location(directory)
+            if final is None or not os.path.samestat(parent_info, final):
+                raise ValueError(f"Backup directory changed: {directory}")
+        return entries, children
+
+    # 同层按批并行读取，避免为每个小文件单独调度。由调用线程汇总，失败时不交付部分清单。
     entries: dict[str, str | None] = {}
-
-    def visit(path: Path) -> None:
-        name = path.relative_to(root).as_posix()
-        validate_name(name)
-        check_location(path)
-        mode = path.lstat().st_mode
-        if stat.S_ISDIR(mode):
-            entries[name] = None
-            for child in path.iterdir():
-                visit(child)
-        elif stat.S_ISREG(mode):
-            entries[name] = hexdigest(path)
-        else:
-            raise ValueError(f"Unsupported operation backup entry: {name}")
-
-    for directory in ROOTS:
-        path = root / directory
-        check_location(path)
-        if path.exists():
-            visit(path)
-        else:
-            entries[directory] = None
+    level: list[_Entry] = [(name, None) for name in ROOTS]
+    workers = _scan_workers()
+    with ThreadPoolExecutor(workers) if workers > 1 else nullcontext() as pool:
+        while level:
+            # Python 3.12 的 Executor.map 会立即提交整个输入。限制在途批次，
+            # 避免宽目录一次性创建大量 Future 和系统句柄。
+            batches = batched(level, _SCAN_BATCH_SIZE)
+            level = []
+            for window in batched(batches, _SCAN_WINDOW):
+                results = pool.map(scan, window) if pool else map(scan, window)
+                for part, children in results:
+                    entries.update(part)
+                    level.extend(children)
     return entries
 
 
@@ -133,20 +198,14 @@ def publish_backup(root: Path, operation_id: str) -> dict:
                     for name in SIDECARS
                     if not name.endswith("-shm")
                 )
-                durable_before = {
-                    name: value
-                    for name, value in before.items()
-                    if name not in SIDECARS
-                }
-                durable_after = {
-                    name: value for name, value in after.items() if name not in SIDECARS
-                }
-                digest = (
-                    source_digest(durable_before)
-                    if reusable and durable_before == durable_after
-                    else ""
-                )
+                # 两份清单仅在这里比较，移除临时文件后直接复用，避免再复制整张表。
+                for name in SIDECARS:
+                    before.pop(name, None)
+                    after.pop(name, None)
+                digest = source_digest(before) if reusable and before == after else ""
                 archive.comment = digest.encode("ascii")
+            # ZipFile 关闭后仍持有完整目录。读回校验前释放写入目录和扫描清单。
+            del archive, before, after
             temporary.flush()
             os.fsync(temporary.fileno())
             temporary.close()
