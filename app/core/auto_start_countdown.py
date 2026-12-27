@@ -50,14 +50,17 @@ class AutoStartCountdowns:
             batches.append(due)
         return batches
 
-    def has_timed_slot(self, uid: str, slot: TimedSlot) -> bool:
-        return any(
-            owner == uid
-            and reason == TaskTriggerReason.TIMED
-            and isinstance(schedule, tuple)
-            and slot in schedule
-            for owner, reason, schedule in self._pending
-        )
+    def timed_slot_duration(self, uid: str, slot: TimedSlot) -> int:
+        """只返回该时段已启动的倒计时秒数，后续设置变更不影响本轮。"""
+        for (owner, reason, schedule), entry in self._pending.items():
+            if (
+                owner == uid
+                and reason == TaskTriggerReason.TIMED
+                and isinstance(schedule, tuple)
+                and slot in schedule
+            ):
+                return entry.item.duration
+        return 0
 
     def decide(self, token: str, action: Decision) -> bool:
         # 只受理本次尚未到期的第一次点击，重连前的旧弹窗不得操作下一轮。

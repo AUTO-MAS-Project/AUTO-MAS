@@ -439,7 +439,8 @@ class _MainTimer:
         卡顿错过的定时都会在下一次检查时补上。区间左端始终不晚于当前分钟的零秒，
         与逐分钟精确匹配一致：这一分钟中途才设好的定时仍在本分钟内触发，同一分钟
         的重复命中由已触发记录挡住。补跑只在迟到不超过 ``TIMED_START_GRACE``
-        时进行，超出的记日志放弃。星期按计划时刻所在的本地日期判定。
+        时进行。本轮倒计时不占用补跑窗口。超过窗口的时段记日志放弃。
+        星期按计划时刻所在的本地日期判定。
         """
 
         from app.core import TaskManager
@@ -614,14 +615,16 @@ class _MainTimer:
                 if key in self._timed_fired:
                     continue
                 # 上一轮延迟受理的时间可能晚于下一轮计划，已开始倒计时的下一轮仍有效。
-                if planned <= last_timed_start and not self.countdowns.has_timed_slot(
+                countdown_seconds = self.countdowns.timed_slot_duration(
                     str(uid), (str(time_set_id), planned)
-                ):
+                )
+                if planned <= last_timed_start and not countdown_seconds:
                     continue
 
                 # 迟到时长按真实流逝时间封顶：春季跳表时墙钟跨过一小时，真实只过了一瞬
                 lateness = min(now_wall - planned, real_elapsed)
-                if lateness > TIMED_START_GRACE:
+                # 只扣除本轮主动等待的时长，不能让倒计时期间的长时间休眠绕过补跑上限。
+                if lateness > TIMED_START_GRACE + timedelta(seconds=countdown_seconds):
                     self._timed_fired.add(key)
                     logger.info(
                         f"定时 {planned:%Y-%m-%d %H:%M} 已错过 {lateness}，"

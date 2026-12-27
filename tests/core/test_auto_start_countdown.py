@@ -73,6 +73,30 @@ async def test_timed_countdown_crosses_minute_and_expires_once(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "grace_offset,elapsed,expected",
+    [(-2, 5, 1), (1, 5, 0), (-2, 3600, 0)],
+)
+async def test_only_pending_countdown_time_is_excluded_from_timed_lateness(
+    clock, scheduler, monkeypatch, grace_offset, elapsed, expected
+):
+    manager, _, queues, sid = scheduler
+    planned = datetime.now().astimezone().replace(second=0, microsecond=0)
+    await make_queue(queues, sid, now=planned, timed=True, cycle=False)
+    clock.ensure_timed_cursor(planned)
+    now = planned + timer.TIMED_START_GRACE + timedelta(seconds=grace_offset)
+    monkeypatch.setattr(timer, "_local_now", lambda: now)
+    monkeypatch.setattr(auto_start_countdown, "monotonic", lambda: now.timestamp())
+    await clock.timed_start()
+    assert bool(clock.countdowns.snapshot().items) == (grace_offset <= 0)
+    now += timedelta(seconds=elapsed)
+    await clock.timed_start()
+    await clock.timed_start()
+    assert not clock.countdowns.snapshot().items
+    assert len(manager.task_info) == expected
+
+
+@pytest.mark.asyncio
 async def test_moving_cycle_and_skipping_timed_does_not_create_task(clock, scheduler):
     manager, _, queues, sid = scheduler
     now = datetime.now().astimezone()
