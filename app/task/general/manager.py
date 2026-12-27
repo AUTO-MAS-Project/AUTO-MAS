@@ -124,8 +124,11 @@ class GeneralManager(ScriptManagerBase):
                     )
                 if game_path is None or not game_path.exists():
                     return "未完成游戏配置, 请检查托管配置中的游戏设置！"
-            elif game.Type == "URL" and not (game.URL and game.ProcessName):
-                return "未完成URL配置, 请检查托管配置中的URL和进程名称设置！"
+            elif game.Type == "URL":
+                if not game.ProcessName.strip():
+                    return "未填写游戏进程名称, 请检查托管配置中的进程名称设置！"
+                if game.Enabled and not game.URL.strip():
+                    return "未填写启动 URL, 请检查托管配置中的 URL 设置！"
 
         return "Pass"
 

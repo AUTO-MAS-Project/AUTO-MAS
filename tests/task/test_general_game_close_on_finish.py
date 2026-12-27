@@ -65,7 +65,7 @@ async def _build_url_task(
     script.Script.UpdateConfigMode = "Never"
     script.Run.RunTimesLimit = run_times
     script.Game.Type = "URL"
-    script.Game.URL = "game://launch"
+    script.Game.URL = "game://launch" if enabled else ""
     script.Game.ProcessName = GAME_NAME
     script.Game.Enabled = enabled
     script.Game.CloseOnFinish = close_on_finish
@@ -77,6 +77,7 @@ async def _build_url_task(
     )
     monkeypatch.chdir(isolated_app_paths.work_path)
     manager = GeneralManager(script_item)
+    assert await manager.check() == "Pass"
     config = await manager.prepare()
     await script_item.set_current_index(0)
     proxy = AutoProxyTask(
@@ -153,6 +154,34 @@ def _install_process_fakes(monkeypatch, log_path, *, lines, reopen_pid=None):
     monkeypatch.setattr(AutoProxy, "stop_previous_script", AsyncMock())
     monkeypatch.setattr(AutoProxy.process, "kill_process", AsyncMock())
     return killed, search_calls, started, closed_pids
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("enabled", "url", "process_name", "passes"),
+    [
+        (False, "", GAME_NAME, True),
+        (False, "", "", False),
+        (True, "", GAME_NAME, False),
+        (True, "game://launch", "", False),
+        (True, "game://launch", GAME_NAME, True),
+    ],
+)
+async def test_url_check_requires_launch_link_only_for_startup(
+    scheduler, tmp_path, enabled, url, process_name, passes
+):
+    _, scripts, _, sid = scheduler
+    script = scripts[sid]
+    _prepare_script_paths(tmp_path, script)
+    script.Game.Type = "URL"
+    script.Game.Enabled = enabled
+    script.Game.CloseOnFinish = True
+    script.Game.URL = url
+    script.Game.ProcessName = process_name
+    await script.commit()
+    _root, script_item, _user = await create_runtime_tree(script_id=str(sid))
+    result = await GeneralManager(script_item).check()
+    assert (result == "Pass") is passes, result
 
 
 @pytest.mark.asyncio
