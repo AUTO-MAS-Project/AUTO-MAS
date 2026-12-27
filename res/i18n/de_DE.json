@@ -20,7 +20,7 @@
   "core.apiErrors.userSaveFailed": "Fehler beim Speichern des Kontos",
   "core.autoStart.expired": "Der Countdown ist abgelaufen.",
   "core.autoStart.failed": "Auswahl konnte nicht bestätigt werden. Bitte Verbindung prüfen.",
-  "core.autoStart.hint": "Countdown beim Programmstart und vor geplanten oder wiederkehrenden Läufen anzeigen. Manuelle Läufe starten sofort.",
+  "core.autoStart.hint": "Countdown beim Programmstart und vor geplanten oder wiederkehrenden Läufen anzeigen. Manuelle Läufe bleiben davon unberührt.",
   "core.autoStart.off": "Aus",
   "core.autoStart.remaining": "Start in {count} s. Beim Überspringen bleiben spätere Läufe geplant.",
   "core.autoStart.run": "Jetzt starten",

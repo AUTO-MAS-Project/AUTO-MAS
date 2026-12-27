@@ -20,7 +20,7 @@
   "core.apiErrors.userSaveFailed": "Failed to save the account",
   "core.autoStart.expired": "This countdown has ended.",
   "core.autoStart.failed": "Could not confirm your choice. Check your connection.",
-  "core.autoStart.hint": "Show a countdown before startup, scheduled and recurring runs. Manual runs start immediately.",
+  "core.autoStart.hint": "Show a countdown before startup, scheduled and recurring runs. Manual runs are unaffected.",
   "core.autoStart.off": "Off",
   "core.autoStart.remaining": "Starting in {count} s. Skipping this run keeps future runs scheduled.",
   "core.autoStart.run": "Run now",

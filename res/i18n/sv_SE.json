@@ -20,7 +20,7 @@
   "core.apiErrors.userSaveFailed": "Misslyckades med att spara kontot",
   "core.autoStart.expired": "Nedräkningen är slut.",
   "core.autoStart.failed": "Det gick inte att bekräfta valet. Kontrollera anslutningen.",
-  "core.autoStart.hint": "Visa en nedräkning vid programstart och före schemalagda eller återkommande körningar. Manuella körningar startar direkt.",
+  "core.autoStart.hint": "Visa en nedräkning vid programstart och före schemalagda eller återkommande körningar. Manuella körningar påverkas inte.",
   "core.autoStart.off": "Av",
   "core.autoStart.remaining": "Startar om {count} s. Om du hoppar över den här körningen ligger kommande körningar kvar.",
   "core.autoStart.run": "Kör nu",
