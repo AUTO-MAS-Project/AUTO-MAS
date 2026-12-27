@@ -422,6 +422,29 @@ describe('调度台与远程网页补看已结束运行', () => {
     }
   )
 
+  it.each(['快捷入口', '调度台'])('%s 回执迟于下一轮结束时，保留新一轮的结果', async source => {
+    const { scheduler, runtime } = await loadScheduler()
+    push('TaskManager', 'task.created', queueRun('prior'))
+    push('prior', 'task.completed', { task: {}, outcome: 'success' })
+    const submit = async () => {
+      push('TaskManager', 'task.created', queueRun('manual', TaskTriggerReason.MANUAL))
+      push('manual', 'task.completed', { task: {}, outcome: 'success' })
+      push('TaskManager', 'task.created', queueRun('next'))
+      push('next', 'task.completed', { task: {}, outcome: 'error', result: '新一轮失败' })
+      runtime.registerAcceptedTask('manual', TaskMode.AUTO_PROXY, 'queue')
+      return { taskId: 'manual' }
+    }
+    if (source === '调度台') await scheduler.startOnTab(scheduler.tabs[1], submit)
+    else
+      scheduler.trackStartedTask({
+        ...(await submit()),
+        selectedTaskId: 'queue',
+        selectedMode: TaskMode.AUTO_PROXY,
+      })
+    expect(scheduler.tabs.map(tab => tab.taskId)).toEqual([null, 'next'])
+    expect(scheduler.panels[1].runtime?.result).toBe('新一轮失败')
+  })
+
   it('用户新建、改目标和改范围都会保留页签，刷新范围不会接管托管台', async () => {
     const { scheduler, runtime, session } = await loadScheduler()
     const user = scheduler.addTab()

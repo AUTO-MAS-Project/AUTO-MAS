@@ -212,7 +212,9 @@ export const useSchedulerStore = defineStore('scheduler', () => {
     if (!origin) tab.selectedTaskId = targetId
     tab.provisional = provisional
     tab.taskId = taskId
-    tab.boundOrder = tab.lastUsed = ++order
+    // 从临时页转回发起台只改变位置，回执到达时间不能改变两轮的先后。
+    tab.lastUsed = ++order
+    tab.boundOrder = existing?.boundOrder ?? tab.lastUsed
     activeTab.value = tab.key
     persist()
     return tab
@@ -245,6 +247,8 @@ export const useSchedulerStore = defineStore('scheduler', () => {
   }) {
     if (task.selectedMode !== TaskMode.AUTO_PROXY) return
     const state = registerAcceptedTask(task.taskId, task.selectedMode, task.selectedTaskId)
+    // WS 或快照已经处理过这轮结束，迟到的快捷启动回执不能再分配页签。
+    if (state.phase === 'completed') return
     const tab = assignRun(state)
     prune()
     return tab
