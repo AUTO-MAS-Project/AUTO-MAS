@@ -1,6 +1,6 @@
 import { computed, onScopeDispose, ref, watch } from 'vue'
 import { defineStore } from 'pinia'
-import { TaskMode } from '@/api'
+import { TaskMode, TaskTriggerReason } from '@/api'
 import { translate as t } from '@/i18n'
 import { persistScope } from '@/composables/taskSelection'
 import {
@@ -13,6 +13,7 @@ import {
   type TaskRuntimeState,
 } from '@/composables/useTaskRuntimeState'
 import { resolveTaskCompletionFeedback } from '@/utils/taskFailures'
+import { findReusableSchedulerTab } from '@/views/scheduler/schedulerTabReuse'
 import {
   TASK_MODE_LABEL_KEYS,
   type SchedulerTab,
@@ -186,13 +187,8 @@ export const useSchedulerStore = defineStore('scheduler', () => {
   }) {
     registerAcceptedTask(task.taskId, task.selectedMode)
     const existing = tabs.value.find(tab => tab.taskId === task.taskId)
-    const reusable = tabs.value.find(
-      tab =>
-        tab.key !== 'main' &&
-        !tab.starting &&
-        statusFor(tab) !== '运行' &&
-        tab.selectedTaskId === task.selectedTaskId
-    )
+    // 先找能接着用的同目标标签；HTTP 先到的临时标签由 bindRun 收掉。
+    const reusable = findReusableSchedulerTab(tabs.value, task.selectedTaskId, { statusFor })
     const tab = reusable ?? existing ?? addTab()
     tab.selectedTaskId = task.selectedTaskId
     tab.selectedMode = task.selectedMode
@@ -207,9 +203,14 @@ export const useSchedulerStore = defineStore('scheduler', () => {
         existing.selectedTaskId = targetId
       return
     }
-    const tab = addTab()
+    // 只有自动触发复用上次调度台；手动触发的台由 bindRun 自己接管，不抢占别人。
+    const reusable =
+      state.trigger !== TaskTriggerReason.MANUAL
+        ? findReusableSchedulerTab(tabs.value, targetId, { statusFor })
+        : undefined
+    const tab = reusable ?? addTab()
     tab.selectedTaskId = targetId
-    tab.automatic = true
+    if (!reusable) tab.automatic = true
     bindRun(tab, state.taskId)
   }
   function pruneAutomaticTabs() {
