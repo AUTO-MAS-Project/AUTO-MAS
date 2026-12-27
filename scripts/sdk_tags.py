@@ -6,9 +6,9 @@ import argparse
 import subprocess
 from pathlib import Path
 
-from changelog import PRE_RELEASE_PATTERN
 from packaging.version import Version
 from sdk_version import development_receipts, git, parse_version, read_core_version
+from version_tags import PRE_RELEASE_PATTERN
 
 PREFIX = "refs/tags/sdk/v"
 FIRST_RELEASE = parse_version("5.10.0b1")

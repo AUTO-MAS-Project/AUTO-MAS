@@ -14,6 +14,13 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from packaging.version import Version
+from version_tags import (
+    all_tags,
+    latest_version,
+    next_version,
+    reachable_tags,
+    read_release_version,
+)
 
 CORE_PROJECT = Path("plugins/auto_mas_core/pyproject.toml")
 SCAN_REF = "refs/ci/sdk-scan/dev"
@@ -96,18 +103,16 @@ def read_core_version(root: Path, *, ref: str | None = None) -> SdkVersion:
     return parse_version(_legacy_version(legacy_text))
 
 
+def default_target(root: Path, *, base: str) -> SdkVersion:
+    """PR 未手改 Core 版本时，默认取基线可达最新 tag 的下一个 beta 前缀。"""
+    latest = latest_version(reachable_tags(base, root))
+    return SdkVersion(str(Version(next_version("beta", latest))), 1)
+
+
 def check_target(
     root: Path, *, base: str, current: SdkVersion, target: SdkVersion
 ) -> SdkVersion:
     """与准备发版共用可达 tag、正常发版类型和目标计算；不接受手填跳号。"""
-    from changelog import (
-        ChangelogError,
-        all_tags,
-        latest_version,
-        next_version,
-        reachable_tags,
-    )
-
     # 回退只改变宿主当前使用的契约。已写回过的修订仍占号，即使扫描指针已越过回退提交。
     receipts = development_receipts(root, base, limit=1)
     if receipts:
@@ -119,7 +124,7 @@ def check_target(
     for kind in ("beta", "stable", "patch"):
         try:
             tag = next_version(kind, latest)
-        except ChangelogError:
+        except ValueError:
             continue
         if tag not in existing:
             allowed.append(str(Version(tag)))
@@ -150,18 +155,7 @@ def update_core_version(root: Path, value: str) -> Path:
             newline="\n",
         )
         return project
-    # 待静态 SDK 来源切换合入后移除写入旧 _version.py 的兼容分支。
-    legacy = root / LEGACY_VERSION
-    text = legacy.read_text(encoding="utf-8")
-    pattern = re.compile(r"(?m)^(__version__\s*=\s*)['\"][^'\"]+['\"]$")
-    if pattern.search(text) is None:
-        raise ValueError("旧 Core 缺少 __version__")
-    legacy.write_text(
-        pattern.sub(lambda match: f'{match.group(1)}"{value}"', text, count=1),
-        encoding="utf-8",
-        newline="\n",
-    )
-    return legacy
+    raise ValueError("Core 缺少静态 version 字段")
 
 
 def check_release_version(current: SdkVersion, target: SdkVersion) -> None:
@@ -288,12 +282,16 @@ def check_pr(
     if sdk_change and (kind != "normal" or not base.endswith("/dev")):
         raise ValueError("sdk-change 仅用于合入 dev 的普通 PR，不能与 release 同用")
     if kind == "release":
-        from changelog import check_release_sdk, parse_changelog
-
         target = read_core_version(root, ref=head)
         check_release_version(read_core_version(root, ref=base), target)
-        app_version, _, _ = parse_changelog(git(root, "show", f"{head}:CHANGELOG.md"))
-        check_release_sdk(app_version, target.value)
+        app_version = read_release_version(
+            git(root, "show", f"{head}:res/version.json")
+        )
+        expected = str(Version(app_version))
+        if target.value != expected:
+            raise ValueError(
+                f"发行 SDK {target.value} 与主程序目标 {expected} 不一致，请重新运行「准备发版」"
+            )
     if kind != "normal":
         return
     ancestor = git(root, "merge-base", base, head)
@@ -314,8 +312,9 @@ def check_pr(
             ":(top,exclude)docs/**",
         ):
             raise ValueError("没有文档范围以外的改动，请移除 sdk-change 标签")
+        target = proposed if before != proposed else default_target(root, base=base)
         preview = check_target(
-            root, base=base, current=read_core_version(root, ref=base), target=proposed
+            root, base=base, current=read_core_version(root, ref=base), target=target
         )
         print(f"SDK 分配预览：{preview.value}；合并后按最新 dev 重新计算")
     elif before != proposed:
@@ -498,11 +497,16 @@ def pending_allocations(
     # 确认未跨发行提交后才计算开发号；后建的发行标签不能掩盖待办。
     allocations = []
     for number, commit in pending:
+        before = read_core_version(root, ref=f"{commit}^")
+        proposed = read_core_version(root, ref=commit)
+        target = (
+            proposed if before != proposed else default_target(root, base=f"{commit}^")
+        )
         current = check_target(
             root,
             base=f"{commit}^",
             current=current,
-            target=read_core_version(root, ref=commit),
+            target=target,
         )
         allocations.append(f"SDK-Allocation: #{number} {commit} {current.value}")
     return current, allocations
