@@ -61,7 +61,7 @@
         <a-tab-pane
           v-for="view in schedulerPanels"
           :key="view.tab.key"
-          :closable="view.tab.closable && !view.tab.starting && view.status !== '运行'"
+          :closable="view.closable"
           :data-tab-key="view.tab.key"
         >
           <template #tab>
@@ -78,7 +78,8 @@
             <!-- 任务控制栏 -->
             <SchedulerTaskControl
               :selected-task-id="view.tab.selectedTaskId"
-              v-model:scope="view.tab.scope"
+              :scope="view.tab.scope"
+              @update:scope="handleScopeChange(view.tab, $event)"
               :running-task-label="view.taskLabel"
               :running-mode-label="view.modeLabel"
               :task-options="taskOptions"
@@ -86,7 +87,7 @@
               :status="view.status"
               :scope-loading="view.tab.scopeLoading"
               :scope-error="view.tab.scopeError"
-              :starting="view.tab.starting"
+              :starting="view.tab.starting || view.tab.provisional"
               @task-changed="(taskId: string | null) => handleTaskSelectionChange(view.tab, taskId)"
               @refresh-scope="() => loadTaskScope(view.tab)"
               @start="onStartTaskClick(view.tab)"
@@ -164,6 +165,7 @@ const {
   startTask,
   stopTask,
   handleTaskSelectionChange,
+  handleScopeChange,
   loadTaskScope,
 
   // keep-alive 激活/停用
@@ -228,11 +230,7 @@ const onAprilFoolsStopped = () => {
 }
 
 // 计算属性：检查是否有可删除的调度台
-const hasNonRunningTabs = computed(() => {
-  return schedulerPanels.value.some(
-    view => view.tab.key !== 'main' && !view.tab.starting && view.status !== '运行'
-  )
-})
+const hasNonRunningTabs = computed(() => schedulerPanels.value.some(view => view.closable))
 
 // Tab 操作
 const onSchedulerTabEdit = (targetKey: string | MouseEvent, action: 'add' | 'remove') => {
