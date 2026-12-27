@@ -3,6 +3,10 @@ import { readReleaseMetadata } from './solverInputPreview'
 
 const exec = vi.hoisted(() => vi.fn())
 vi.mock('node:child_process', () => ({ execFile: exec }))
+vi.mock('electron', () => ({
+  app: undefined,
+  net: { fetch: (...args: Parameters<typeof fetch>) => globalThis.fetch(...args) },
+}))
 vi.mock('../logger', () => ({ getLogger: () => ({}) }))
 const source = {
   kind: 'offline' as const,

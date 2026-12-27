@@ -46,6 +46,7 @@ vi.mock('./backendService', () => ({
 vi.mock('electron', () => ({
   app: { releaseSingleInstanceLock: vi.fn(), relaunch: boundary.relaunch },
   dialog: {},
+  net: { fetch: (...args: Parameters<typeof fetch>) => globalThis.fetch(...args) },
 }))
 vi.mock('./runtime', async importOriginal => ({
   ...(await importOriginal<typeof import('./runtime')>()),
