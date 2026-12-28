@@ -16,6 +16,43 @@ pytestmark = pytest.mark.skipif(sys.platform != "win32", reason="Windows 任务 
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("exit_after", [2, 10])
+async def test_task_tree_slow_exit(monkeypatch, exit_after):
+    """模拟系统延迟确认终止，允许短暂滞后，超时仍要报告失败。"""
+    import psutil
+
+    from app.utils.common.process.manager import ProcessManager
+    from app.utils.common.process.scope import TaskProcessScope, current_process_scope
+
+    scope = TaskProcessScope()
+    token = current_process_scope.set(scope)
+    manager = ProcessManager()
+    try:
+        await manager.open_process(
+            sys._base_executable, "-I", "-c", "import time; time.sleep(60)"
+        )
+        child = manager.process
+
+        def wait_procs(procs, timeout=None):
+            assert child.pid in {proc.pid for proc in procs}
+            if timeout is None or timeout >= exit_after:
+                return procs, []
+            return [], procs
+
+        with monkeypatch.context() as patch:
+            patch.setattr(psutil, "wait_procs", wait_procs)
+            if exit_after == 2:
+                assert await asyncio.to_thread(scope.kill_process_tree, child.pid)
+            else:
+                with pytest.raises(TimeoutError):
+                    await asyncio.to_thread(scope.kill_process_tree, child.pid)
+        await asyncio.wait_for(child.wait(), timeout=5)
+    finally:
+        current_process_scope.reset(token)
+        await scope.force_close()
+
+
+@pytest.mark.asyncio
 async def test_script_restart_releases_exited_process_before_scope_closes():
     """同一托管任务切换账号时释放旧实例，仍在运行的实例继续由任务回收。"""
     import gc

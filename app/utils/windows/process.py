@@ -250,7 +250,8 @@ class WindowsTaskProcessJob:
                     except (psutil.NoSuchProcess, pywintypes.error):
                         if target.is_running():
                             raise
-                _, alive = psutil.wait_procs(stopped, timeout=1)
+                # TerminateProcess 异步退出，游戏窗口消失后进程仍可能需要数秒收尾。
+                _, alive = psutil.wait_procs(stopped, timeout=5)
                 if alive:
                     raise TimeoutError("任务进程树强制终止后仍有进程存活")
             except psutil.NoSuchProcess:
