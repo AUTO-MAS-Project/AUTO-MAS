@@ -1,15 +1,15 @@
-"""仅桌面分身使用的当前 Windows 用户凭据。"""
+"""桌面分身与本地 RDP 通道使用的当前 Windows 用户凭据。"""
 
 import base64
 import ctypes as C
 import json
-from contextlib import contextmanager
 from ctypes import wintypes as W
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import cast
 
-from app.utils.common.io import atomic_write
+from app.utils.common.io import write_file
+from app.utils.common.login_store import KEY, locked_settings
+from app.utils.common.login_store import CredentialError as CredentialError
 
 from ..types import AuthMode
 from .native import SYSTEM32, bind, handle_scope
@@ -24,35 +24,8 @@ class LoginChoice:
 _CREDSSP = {"mode": "credssp"}
 
 
-@contextmanager
-def _locked_store():
-    import win32event
-    from pywintypes import error
-
-    try:
-        with handle_scope(
-            win32event.CreateMutex(None, False, r"Global\AUTO-MAS-desktop-credentials")
-        ) as mutex:
-            acquired = win32event.WaitForSingleObject(mutex, 5000)
-            if acquired not in (win32event.WAIT_OBJECT_0, win32event.WAIT_ABANDONED_0):
-                raise CredentialError("credential_save_failed")
-            try:
-                yield
-            finally:
-                win32event.ReleaseMutex(mutex)
-    except error:
-        raise CredentialError("credential_save_failed") from None
-
-
 def credential_path(root: Path) -> Path:
-    return root / "config" / "desktop-session" / "credentials.json"
-
-
-class CredentialError(RuntimeError):
-    def __init__(self, code: str, *, native_code: int | None = None) -> None:
-        self.code = code
-        self.native_code = native_code
-        super().__init__(code)
+    return root / "config" / "setting.yaml"
 
 
 @dataclass(frozen=True, slots=True)
@@ -218,25 +191,16 @@ def protect(data: bytearray, *, decrypt: bool = False) -> bytes | bytearray:
             )
 
 
-def _read_store(path: Path) -> dict[str, object]:
+def load(path: Path, account: str, *, store: str = "desktop-session") -> LoginChoice:
     try:
-        with path.open("rb") as stream:
-            data = stream.read(65537)
-        if len(data) > 65536:
-            raise ValueError
-        payload = json.loads(data)
-        if not isinstance(payload, dict):
-            raise ValueError
-        return cast(dict[str, object], payload)
-    except FileNotFoundError:
-        return {}
-    except (OSError, ValueError):
-        raise CredentialError("credential_unreadable") from None
-
-
-def load(path: Path, account: str) -> LoginChoice:
-    try:
-        encoded = _read_store(path)[account]
+        with locked_settings(path) as settings:
+            accounts = settings.get(KEY, {}).get(store, {})
+            if account not in accounts and any(
+                isinstance(v, str) for v in accounts.values()
+            ):
+                # 跨 Windows 用户还原后不能把另一账户的密文当成空密码。
+                raise CredentialError("credential_unreadable")
+            encoded = accounts[account]
         if encoded is None:
             return LoginChoice("passwordless")
         if encoded == _CREDSSP:
@@ -265,17 +229,9 @@ def encode(credential: Credential) -> str:
         clear[:] = b"\0" * len(clear)
 
 
-def _write_store(path: Path, payload: dict[str, object]) -> None:
-    try:
-        data = json.dumps(payload).encode("utf-8")
-        if len(data) > 65536:
-            raise ValueError
-        atomic_write(path, data)
-    except (OSError, ValueError):
-        raise CredentialError("credential_save_failed") from None
-
-
-def save(path: Path, account: str, choice: LoginChoice) -> None:
+def save(
+    path: Path, account: str, choice: LoginChoice, *, store: str = "desktop-session"
+) -> None:
     value: object = None
     if choice.mode == "credssp":
         value = _CREDSSP
@@ -284,17 +240,25 @@ def save(path: Path, account: str, choice: LoginChoice) -> None:
             raise CredentialError("password_invalid")
         value = encode(Credential(account, choice.password))
 
-    with _locked_store():
-        payload = _read_store(path)
-        payload[account] = value
-        _write_store(path, payload)
+    try:
+        with locked_settings(path) as settings:
+            payload = settings.setdefault(KEY, {}).setdefault(store, {})
+            payload[account] = value
+            if len(json.dumps(payload).encode()) > 65536:
+                raise ValueError
+            write_file(path, settings)
+    except (OSError, ValueError):
+        raise CredentialError("credential_save_failed") from None
 
 
 def clear(path: Path, account: str) -> bool:
-    with _locked_store():
-        payload = _read_store(path)
-        if account not in payload:
-            return False
-        del payload[account]
-        _write_store(path, payload)
-        return True
+    try:
+        with locked_settings(path) as settings:
+            payload = settings.get(KEY, {}).get("desktop-session", {})
+            if account not in payload:
+                return False
+            del payload[account]
+            write_file(path, settings)
+            return True
+    except (OSError, ValueError):
+        raise CredentialError("credential_save_failed") from None

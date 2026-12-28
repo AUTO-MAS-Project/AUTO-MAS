@@ -260,7 +260,7 @@ describe('MaaFW 托管卡片的问题包', () => {
       })
     )
     for (const { uid, project } of entries)
-      write(`data/mfw/${uid.slice(0, 12)}/interface.json`, JSON.stringify({ name: project }))
+      write(`cache/mfw/${uid.slice(0, 12)}/interface.json`, JSON.stringify({ name: project }))
     write('history/deleted.log', 'MaaFW 运行总览: project=MaaYuan; deleted')
     write('history/reimported.log', 'old log from the previous import')
     write(
@@ -269,6 +269,7 @@ describe('MaaFW 托管卡片的问题包', () => {
     )
     write('history/current.log', 'current managed script log')
     write('history/current.worker.log', '使用视图 C:/test/mfw/000000000001/resource')
+    fs.mkdirSync(path.join(root, 'data'), { recursive: true })
     const database = new DatabaseSync(path.join(root, 'data/history.db'))
     try {
       database.exec(`
@@ -338,7 +339,7 @@ describe('MaaFW 托管卡片的问题包', () => {
         ),
       })
     )
-    write('data/mfw/000000000001/interface.json', '{"name":"MaaYuan"}')
+    write('cache/mfw/000000000001/interface.json', '{"name":"MaaYuan"}')
     write('source-only/interface.json', '{"name":"MaaYuan"}')
 
     const targets = snapshots.map(([uid]) => frameworkTarget(uid)!)

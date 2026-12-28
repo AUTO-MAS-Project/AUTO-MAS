@@ -40,6 +40,7 @@ from app.config.fields.encrypted import EncryptedValue
 from app.config.fields.hints import migrate_legacy_collections, migrate_legacy_fields
 from app.config.types import TzMarker, normalize_path_input
 from app.core.business_readiness import business_stage
+from app.core.config.layout import finish_layout, migrate_layout
 from app.models.config import BAAHConfig, GlobalConfig, ScriptEntry
 from app.models.config.setting import DESKTOP_SESSION_TARGET_LIMIT
 from app.models.config.shared import local_timezone
@@ -83,20 +84,20 @@ if TYPE_CHECKING:
 logger = get_logger("数据升级")
 
 
-def _clear_legacy_history() -> None:
+def _clear_legacy_history(config: AppConfig) -> None:
     """清理旧版历史存储的目录、升级标记和整数主键数据库。"""
 
-    for path in (Path.cwd() / "history", Path.cwd() / "data/replays"):
+    for path in (config.history_path, config.data_path / "replays"):
         if path.exists():
             shutil.rmtree(path)
-    (Path.cwd() / "data/history-storage.json").unlink(missing_ok=True)
+    (config.data_path / "history-storage.json").unlink(missing_ok=True)
     for name in (
-        "data/history.db",
-        "data/history.db-journal",
-        "data/history.db-shm",
-        "data/history.db-wal",
+        "history.db",
+        "history.db-journal",
+        "history.db-shm",
+        "history.db-wal",
     ):
-        (Path.cwd() / name).unlink(missing_ok=True)
+        (config.data_path / name).unlink(missing_ok=True)
 
 
 def _legacy_community_plugins(config: AppConfig) -> dict[str, str]:
@@ -333,6 +334,7 @@ async def upgrade_data(
             m9a_managed = await asyncio.to_thread(
                 normalize_m9a_managed_entries,
                 script_path,
+                backup_dir=config.backup_path / "migrations",
                 registered_types=config.ScriptConfig.entry_types,
             )
         prepared = {
@@ -362,6 +364,9 @@ async def upgrade_data(
             migration_nodes,
             prepared_documents=prepared,
         )
+    await asyncio.to_thread(
+        migrate_layout, config, config.config_path / MIGRATION_RECORD
+    )
     # v2.1 → v2.2、v2.2 → v2.3：专项插件接手及旧设备转换。
     # 上面的旧 JSON 转换也需要这些类型；YAML 存量在激活前完成同样的准备。
     # 中断的 JSON→YAML 迁移已按原摘要结账，旧计划退役必须早于集合激活。
@@ -375,7 +380,7 @@ async def upgrade_data(
                 "lines": [
                     "旧星铁托管及其账号、关联队列项已移除。",
                     "请在插件中心安装 SRA / 三月七插件后重新创建托管。",
-                    f"原配置已备份：本次从 scripts.yaml / queues.yaml 移除的配置保存在 config/retired-hsr-configs（{', '.join(retired_hsr)}）；仅从旧 JSON 升级的原始文件保留在 config/legacy-json/ScriptConfig.json。",
+                    f"原配置已备份：本次从 scripts.yaml / queues.yaml 移除的配置保存在 backup/migrations/retired-hsr-configs（{', '.join(retired_hsr)}）；仅从旧 JSON 升级的原始文件保留在 backup/migrations/legacy-json/ScriptConfig.json。",
                 ],
             }
         )
@@ -408,6 +413,7 @@ async def upgrade_data(
         m9a_managed = await asyncio.to_thread(
             normalize_m9a_managed_entries,
             config.config_path / "scripts.yaml",
+            backup_dir=config.backup_path / "migrations",
             registered_types=config.ScriptConfig.entry_types,
         )
     if needs_plugin_upgrade:
@@ -478,7 +484,7 @@ async def upgrade_data(
         version = "v2.0"
     # v2.0 → v2.1：清除旧历史存储，清理失败不推进该段版本。
     if version == "v2.0":
-        await asyncio.to_thread(_clear_legacy_history)
+        await asyncio.to_thread(_clear_legacy_history, config)
         with closing(sqlite3.connect(config.database_path)) as database:
             database.execute("UPDATE version SET v = ?", ("v2.1",))
             database.commit()
@@ -507,6 +513,9 @@ async def upgrade_data(
             database.execute("UPDATE version SET v = ?", ("v2.5",))
             database.commit()
 
+    await asyncio.to_thread(
+        finish_layout, config, config.config_path / MIGRATION_RECORD
+    )
     if m9a_migration is not None and (m9a_migration.changed or m9a_migration.failure):
         await _settle_m9a_migration(config, m9a_migration)
     for result in (m9a_repair, m9a_managed):
@@ -652,8 +661,7 @@ async def upgrade_legacy_data(config: AppConfig) -> None:
                             )
                             shutil.copy(
                                 MaaConfig / "Default/gui.json",
-                                config.work_path
-                                / f"data/{uid}/Default/ConfigFile/gui.json",
+                                config.data_path / f"{uid}/Default/ConfigFile/gui.json",
                             )
 
                         for user in (MaaConfig / "UserData").iterdir():
@@ -693,25 +701,25 @@ async def upgrade_legacy_data(config: AppConfig) -> None:
 
                                 if (user / "Routine/gui.json").exists():
                                     (
-                                        config.work_path
-                                        / f"data/{uid}/{user_uid}/ConfigFile"
+                                        config.data_path
+                                        / f"{uid}/{user_uid}/ConfigFile"
                                     ).mkdir(parents=True, exist_ok=True)
                                     shutil.copy(
                                         user / "Routine/gui.json",
-                                        config.work_path
-                                        / f"data/{uid}/{user_uid}/ConfigFile/gui.json",
+                                        config.data_path
+                                        / f"{uid}/{user_uid}/ConfigFile/gui.json",
                                     )
                                 if (
                                     user / "Infrastructure/infrastructure.json"
                                 ).exists():
                                     (
-                                        config.work_path
-                                        / f"data/{uid}/{user_uid}/Infrastructure"
+                                        config.data_path
+                                        / f"{uid}/{user_uid}/Infrastructure"
                                     ).mkdir(parents=True, exist_ok=True)
                                     shutil.copy(
                                         user / "Infrastructure/infrastructure.json",
-                                        config.work_path
-                                        / f"data/{uid}/{user_uid}/Infrastructure/infrastructure.json",
+                                        config.data_path
+                                        / f"{uid}/{user_uid}/Infrastructure/infrastructure.json",
                                     )
 
             if (config.config_path / "GeneralConfig").exists():
@@ -757,8 +765,8 @@ async def upgrade_legacy_data(config: AppConfig) -> None:
                                     )
                                     shutil.move(
                                         user / "ConfigFiles",
-                                        config.work_path
-                                        / f"data/{uid}/{user_uid}/ConfigFile",
+                                        config.data_path
+                                        / f"{uid}/{user_uid}/ConfigFile",
                                     )
 
             if (config.config_path / "QueueConfig").exists():
@@ -3678,8 +3686,13 @@ def _project_root_for_detection(
 
     candidates: list[Path] = []
     try:
-        # 视图目录 data/mfw/<托管 uuid 前 12 位>，与项目更新插件的约定一致
-        candidates.append(Path.cwd() / "data" / "mfw" / uuid.UUID(uid).hex[:12])
+        from app.core import Config
+
+        # 视图目录 cache/mfw/<托管 uuid 前 12 位>，与项目更新插件的约定一致
+        candidates.extend(
+            root / "mfw" / uuid.UUID(uid).hex[:12]
+            for root in (Config.cache_path, Config.data_path)
+        )
     except Exception:  # noqa: BLE001 - uid 不合法就只看来源目录
         pass
     info = payload.get("Info") or {}
@@ -4322,9 +4335,11 @@ def _instance_file_items(
     )
     source_path = str((script_payload.get("Info") or {}).get("Path") or "").strip()
     candidates: list[Path] = []
+    from app.core import Config
+
     if base == _utils_constants.BASE_SHARED and script_uid:
         candidates.append(
-            Path.cwd() / "data" / script_uid / "Default" / "ConfigFile" / "default.json"
+            Config.data_path / script_uid / "Default" / "ConfigFile" / "default.json"
         )
     elif base == _utils_constants.BASE_NATIVE and source_path:
         instances_dir = Path(source_path) / "config" / "instances"
@@ -4335,7 +4350,7 @@ def _instance_file_items(
                 candidates.append(only[0])
     elif script_uid:
         candidates.append(
-            Path.cwd() / "data" / script_uid / user_uid / "ConfigFile" / "default.json"
+            Config.data_path / script_uid / user_uid / "ConfigFile" / "default.json"
         )
     for candidate in candidates:
         if not candidate.is_file():
@@ -5021,6 +5036,7 @@ def normalize_m9a_managed_entries(
     script_config_path: Path,
     *,
     registered_types: Collection[str],
+    backup_dir: Path,
     now: datetime | None = None,
 ) -> ManagedEntriesReport:
     """启动期入口：全部 M9A 用户按 ``managed.py`` 的规则整理一遍，幂等，改了才写盘。
@@ -5048,10 +5064,11 @@ def normalize_m9a_managed_entries(
         ):
             return report
         stamp = (now or datetime.now()).strftime("%Y%m%d%H%M%S")
-        backup = path.with_name(f"{path.name}{MANAGED_BACKUP_SUFFIX}{stamp}.bak")
+        backup = backup_dir / f"{path.name}{MANAGED_BACKUP_SUFFIX}{stamp}.bak"
+        backup_dir.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(path, backup)
         report.backup_path = backup
-        _prune_managed_backups(path)
+        _prune_managed_backups(backup.parent / path.name)
         _utils_io.write_file(tmp, data, format=path.suffix)
         os.replace(tmp, path)
     except Exception as exc:  # noqa: BLE001 - 整理失败不该挡住启动，运行期照样按规则跑

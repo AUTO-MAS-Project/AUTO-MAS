@@ -440,6 +440,7 @@ class LegacyPayloadScript(ScriptEntry):
 @pytest.mark.parametrize("directory", ["missing", "empty", "populated"])
 async def test_copy_script_with_legacy_user_data(tmp_path, monkeypatch, directory):
     monkeypatch.setattr(Config, "data_path", tmp_path)
+    monkeypatch.setattr(Config, "temp_path", tmp_path / "temp")
     scripts = ScriptConfigCollection.build(LegacyPayloadScript)
     await scripts.activate()
     source_uid = scripts.add(LegacyPayloadScript)
@@ -483,6 +484,7 @@ async def test_copy_script_with_legacy_user_data(tmp_path, monkeypatch, director
 @pytest.mark.parametrize("ambiguous", [False, True])
 async def test_copy_rejects_invalid_user_collection(tmp_path, monkeypatch, ambiguous):
     monkeypatch.setattr(Config, "data_path", tmp_path)
+    monkeypatch.setattr(Config, "temp_path", tmp_path / "temp")
     scripts = ScriptConfigCollection.build(LegacyPayloadScript)
     await scripts.activate()
     source_uid = scripts.add(LegacyPayloadScript)
@@ -515,6 +517,7 @@ async def test_script_copy_and_remove_restore_data_on_rollback(
     tmp_path, monkeypatch, entry_type
 ):
     monkeypatch.setattr(Config, "data_path", tmp_path)
+    monkeypatch.setattr(Config, "temp_path", tmp_path / "temp")
     scripts = ScriptConfigCollection.build(entry_type)
     await scripts.activate()
     source_uid = scripts.add(entry_type)
@@ -591,7 +594,8 @@ async def test_script_copy_and_remove_restore_data_on_rollback(
         await scripts.commit()
     assert uid not in scripts
     assert not new_dir.exists()
-    assert list(tmp_path.iterdir()) == [tmp_path / str(source_uid)]
+    assert set(tmp_path.iterdir()) == {tmp_path / str(source_uid), Config.temp_path}
+    assert not list(Config.temp_path.iterdir())
 
 
 @pytest.mark.parametrize("entry_type", [GeneralConfig, ScriptEntry])
@@ -651,6 +655,7 @@ async def test_hourly_cleanup_retries_only_confirmed_script_removals(
     scripts = ScriptConfigCollection.build(GeneralConfig, file=store)
     monkeypatch.setattr(Config, "ScriptConfig", scripts)
     monkeypatch.setattr(Config, "data_path", tmp_path)
+    monkeypatch.setattr(Config, "temp_path", tmp_path / "temp")
     await scripts.activate()
     monkeypatch.setattr(Config, "_script_configs_loaded", True)
     deleted, retained = scripts.add(GeneralConfig), scripts.add(GeneralConfig)
@@ -666,7 +671,7 @@ async def test_hourly_cleanup_retries_only_confirmed_script_removals(
         scripts.remove(deleted)
         await scripts.commit()
 
-    staging = tmp_path / ".script-removals"
+    staging = tmp_path / "temp" / ".script-removals"
     pending = staging / str(deleted)
     assert (pending / "save.txt").is_file()
     protected = staging / str(retained)
@@ -711,13 +716,14 @@ async def test_restart_recovers_only_staged_data_still_referenced_by_config(
         ),
         encoding="utf-8",
     )
-    staging = tmp_path / ".script-removals"
+    staging = tmp_path / "temp" / ".script-removals"
     for uid in (retained, deleted):
         directory = staging / str(uid)
         directory.mkdir(parents=True)
         (directory / "data.txt").write_text("saved", encoding="utf-8")
 
     monkeypatch.setattr(Config, "data_path", tmp_path)
+    monkeypatch.setattr(Config, "temp_path", tmp_path / "temp")
     scripts = ScriptConfigCollection.build(GeneralConfig, file=scripts_file)
     await scripts.activate()
 
@@ -746,11 +752,12 @@ async def test_restart_preserves_staged_files_when_script_index_is_incomplete(
     }[invalid]
     scripts_file = tmp_path / "scripts.yaml"
     scripts_file.write_text(json.dumps(document), encoding="utf-8")
-    staged = tmp_path / ".script-removals" / uid / "save.txt"
+    staged = tmp_path / "temp" / ".script-removals" / uid / "save.txt"
     staged.parent.mkdir(parents=True)
     staged.write_text("only copy", encoding="utf-8")
 
     monkeypatch.setattr(Config, "data_path", tmp_path)
+    monkeypatch.setattr(Config, "temp_path", tmp_path / "temp")
     scripts = ScriptConfigCollection.build(GeneralConfig, file=scripts_file)
     with pytest.raises(ConfigAggregateError):
         async with config_manager.transaction():

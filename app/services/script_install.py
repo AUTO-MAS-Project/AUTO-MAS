@@ -325,7 +325,7 @@ def workspace(root: Path) -> Path:
 
 def record_directory(root: Path) -> Path:
     """安装记录归 MAS 数据目录，不随脚本安装目录切换。"""
-    return Config.data_path / "script_update" / _key(root)[:24]
+    return Config.cache_path / "script_update" / _key(root)[:24]
 
 
 def record_path(root: Path, filename: str) -> Path:

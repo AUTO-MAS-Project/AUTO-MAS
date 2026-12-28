@@ -243,8 +243,9 @@ async def run():
     assert Config.PlanConfig[retained].Info.Name == 'keep universal plan'
     record = io.read_dict_file(Config.config_path / MIGRATION_RECORD)
     assert record['complete'] and record['files']['PlanConfig.json']['state'] == 'complete'
-    assert source.read_bytes() == original_json
-    backups = list((Config.config_path / 'retired-baah-plans').glob('*/plans.yaml'))
+    archived = Config.backup_path / 'migrations'
+    assert (archived / 'legacy-json' / source.name).read_bytes() == original_json
+    backups = list((archived / 'retired-baah-plans').glob('*/plans.yaml'))
     assert len(backups) == 1 and backups[0].read_bytes() == original_yaml
     await config_manager.flush()
 

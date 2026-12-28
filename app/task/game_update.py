@@ -6,9 +6,9 @@
 
 import asyncio
 from collections.abc import Awaitable, Callable
-from pathlib import Path
 from typing import Any
 
+from app.core import Config
 from app.models.emulator import DeviceStatus
 from app.models.task import ScriptItem, TaskExecuteBase
 from app.task.emulator_core import (
@@ -89,7 +89,7 @@ class EmulatorGameUpdateTask(TaskExecuteBase):
                     adb_address=info.adb_address,
                     server=self.server,
                     package_name=self.package_name,
-                    apk_dir=Path.cwd() / "data/GameApk",
+                    apk_dir=Config.cache_path / "downloads" / "GameApk",
                     if_auto_install=self.if_auto_install,
                     time_limit=self.time_limit,
                     progress=self._report,

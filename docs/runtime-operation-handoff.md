@@ -13,8 +13,8 @@
 对齐 Electron `frontend/electron/services/runtime/launchConfig.ts`：
 
 - **`<app-root>`（Runtime 托管根）**：存放受管运行时、候选环境、旧副本及操作状态（`runtime/`、`runtime-state/`、`repo/`）。
-- **`<data-root>`（用户数据根）**：存放用户业务配置、数据、历史、备份与开发/运行插件（`config/`、`data/`、`history/`、`backup/`、`plugins/`）。
-- **生产部署中 `<app-root>` 与 `<data-root>` 相同**；开发态允许分离。跨进程操作记录与锁始终落在 `<app-root>/runtime-state/operations/`，用户业务数据与三目录备份归档始终落在 `<data-root>`（包括 Electron 的 `<data-root>/config/frontend_config.json`）。
+- **`<data-root>`（用户数据根）**：存放用户业务配置、数据、历史、备份与开发/运行插件（`config/`、`data/`、`history/`、`cache/`、`state/`、`temp/`、`backup/`、`plugins/`）。
+- **生产部署中 `<app-root>` 与 `<data-root>` 相同**；开发态允许分离。跨进程操作记录与锁始终落在 `<app-root>/runtime-state/operations/`，用户业务数据与两目录备份归档始终落在 `<data-root>`（包括 Electron 的 `<data-root>/config/frontend_config.json`）。
 
 ### 1.2 四方职责与数据读写权限矩阵
 
@@ -22,7 +22,7 @@
 | --- | --- | --- |
 | **Electron 主进程** | 唯一主控编排与 `active.json` 唯一写者；启动降级与交接检查；调用 T02 发行查询（`catalog` / `yanks`）；呈现影响预览与离线修复页；发送带令牌的受控关闭；交接安装程序；业务就绪后推进成功版本与结算归档 | 不直接执行 `uv` 求解；不绕过 Runtime 强杀后端进程树 |
 | **AUTO-MAS-Runtime（纯 Go）** | 本机环境与受管 `uv` 联合求解（原样输出 `native.uv.lock` 与 `uv` 尝试证据 `evidence.json`）；准备/校验/换入/回退独立候选环境与暂存源码；停启与监督后端；确认旧后端退出后执行停稳复核、兜底备份及停稳态归档还原 | 不代理业务 HTTP/WS；不解读插件业务语义或市场规则；不替用户决定卸载；**不内嵌 SQLite 引擎**；不调用业务 Python 执行 T02 |
-| **Python 后端** | 提供在线求解输入与插件要求；用户确认后通过 `ChangeGate` 停接单并处理在途任务；在线批次排空后刷盘并备份同批三目录；启动后加载必需插件、执行配置迁移并上报业务就绪/失败阶段 | 不写 `active.json`；不抢占跨进程操作锁；不执行环境换入 |
+| **Python 后端** | 提供在线求解输入与插件要求；用户确认后通过 `ChangeGate` 停接单并处理在途任务；在线批次排空后刷盘并备份同批两目录；启动后加载必需插件、执行配置迁移并上报业务就绪/失败阶段 | 不写 `active.json`；不抢占跨进程操作锁；不执行环境换入 |
 | **Windows 安装程序** | 校验目标版本严格高于已装版本并确认旧进程退出；覆盖安装时保留用户数据、操作记录和候选目录；完成后拉起新版 Electron（直接运行无记录时同样保留数据并拉起新版） | 不修改或删除 `runtime-state/operations/` 与 `runtime/candidates/`；不决定业务回滚 |
 
 | 路径 | Electron | Runtime | Python | 安装程序 | 归属根与不变量 |
@@ -36,7 +36,7 @@
 | `<app-root>/runtime-state/operations/history/<id>.json` | **W（结案归档）** | R | 只读诊断 | **禁删改** | 终态归档记录，保留可追溯操作号 |
 | `<app-root>/runtime/candidates/<id>/{venv,repo,installer}/` | 写 `installer/` 暂存包 | **W**（`venv/`、`repo/`） | 只读诊断 | **禁删改** | 独立隔离候选空间，不与旧 `repo.update-*` / `.frontend-updates/*` 碰撞 |
 | `<app-root>/runtime/previous/<id>/{venv,repo}/` | R | **W（换入前保留）** | 只读诊断 | **禁删改** | 换入前保留的旧环境与旧源码副本，仅在业务就绪结算后清理 |
-| `<data-root>/backup/AUTO-MAS-op-<id>.zip` | R（核对摘要） | W*（停稳兜底）/ R（停稳复核与还原） | W*（在线批次） | **禁删改** | 同批 `config/`、`data/`、`history/` 三目录归档 |
+| `<data-root>/backup/AUTO-MAS-op-<id>.zip` | R（核对摘要） | W*（停稳兜底）/ R（停稳复核与还原） | W*（在线批次） | **禁删改** | 同批 `config/`、`data/` 两目录归档 |
 
 ### 1.3 版本与兼容口径
 
@@ -92,7 +92,7 @@
 | `candidate` | `object \| null` | `{ venvDir, pluginPins?, stagedSourceDir, installerPath, installerSha256, candidateDigest, verifiedAt }` |
 | `preservedPrevious` | `object \| null` | `{ venvDir, sourceDir, capturedAt }`；换入前保留的旧环境与旧源码副本，就绪结算后清理 |
 | `userDecisions` | `object` | `{ inFlightTaskPolicy ("wait"\|"stop"\|null), confirmedUninstalls (默认 []), confirmedAt, confirmedPlan? }` |
-| `backup` | `object` | `{ executor ("python_online"\|"runtime_startup"\|"none"), backupId, archivePath, archiveSha256, directories: ["config","data","history"], completedAt, verifiedAtStop ("pending"\|"reused"\|"rebacked_up"\|"created_quiescent"\|"not_needed"), restoreRequiredBeforeConfigLoad }` |
+| `backup` | `object` | `{ executor ("python_online"\|"runtime_startup"\|"none"), backupId, archivePath, archiveSha256, directories: ["config","data"] 或旧版 ["config","data","history"], completedAt, verifiedAtStop ("pending"\|"reused"\|"rebacked_up"\|"created_quiescent"\|"not_needed"), restoreRequiredBeforeConfigLoad }` |
 | `processHandoff` | `object` | `{ changeGateOwnerId, owner: { pid, startedAt, executable }, oldBackend: { pid, startedAt, exitReason ("normal"\|"restart"\|"update_restart"), timedResumeFrom, exitedAt } \| null }` |
 | `failureEvidence` | `object` | `{ outcome, failedStage, code, retryable, persistAsActiveNeedsRepair?, evidencePath, t02CatalogStatus?, t02YanksStatus?, t02QueryCommand?, t02QueryStatus?, sourceAttempts[], missingPackages[], conflicts[], revokedPackages[], excludedVersions, recoveryResult, swapState?, dataRestored?, backup? }` |
 
@@ -108,7 +108,7 @@
    - **跨进程操作锁（`<app-root>/runtime-state/operations/operation.lock`）**：保证同一 `<app-root>` 任意时刻至多一个编排实例写 `active.json`，须满足**同根目录互斥、子进程不继承、进程退出或崩溃由操作系统自动释放**；具体跨端落盘原语由 T10 与 Runtime 协同实现（T01 不强制 Electron 引入 Win32 原生绑定，也不依赖现网 Electron 未创建的 `AppMutex`）。
 2. **安装程序三条精简契约（含覆盖期互斥、完成校验与直接运行路径）**：
    - **版本、退出与覆盖期互斥**：校验安装目标版本严格高于当前已装版本、确认旧主程序与旧后端已退出后再覆盖文件；**覆盖应用文件期间须与 Electron 启动接管互斥**（具体互斥原语由 T10 / T12 协同落地，不在 T01 绑定 Win32 API 或多回执文件），避免旧 Electron 退出释放 `operation.lock` 后用户在覆盖中途再次打开应用触发抢跑。
-   - **目录保留保证**：覆盖安装时保留 `<data-root>` 用户数据（`config/`、`data/`、`history/`、`plugins/`、`backup/`）以及 `<app-root>` 操作记录（`runtime-state/operations/`）和独立候选目录（`runtime/candidates/<operationId>/`）。
+   - **目录保留保证**：覆盖安装时保留 `<data-root>` 用户数据（`config/`、`data/`、`history/`、`cache/`、`state/`、`temp/`、`plugins/`、`backup/`）以及 `<app-root>` 操作记录（`runtime-state/operations/`）和独立候选目录（`runtime/candidates/<operationId>/`）。
    - **覆盖完成后接管与完整性前置门禁**：
      - 仅当**确认安装已完成（无活跃安装/覆盖互斥已释放）且目标安装关键文件完整齐全**（新版主程序、随包 Runtime 与版本清单均匹配 `target.appVersion`）时，新版 Electron 才允许接管 `kind == "full_upgrade"` 的 `active.json` 进入 `preparing` 重新求解并复核确认（**无需安装器写额外多份回执**）；
      - 若新版入口已可启动但安装仍在覆盖中或因中断导致目标文件不完整（对照 `cases.installerIncompleteBlocksTakeover`），**严禁进入备份/换入或启动后端**，只能有界等待（覆盖中）或进入修复页（不完整）；
@@ -124,7 +124,7 @@
 - **`stage`（8 项粗粒度检查点）**：
   1. `preparing`：元数据/撤包核验、联合求解、预览确认；
   2. `draining_and_preparing`：在线停接单排空与独立候选并行准备；
-  3. `backing_up`：同批三目录备份与旧环境保留准备；
+  3. `backing_up`：同批两目录备份与旧环境保留准备；
   4. `handoff_pending`：关停旧后端、等待下次启动（热更）或交接安装程序；
   5. `swapping`：确认旧后端退出、候选与备份有效后原子换入（热更同步换入匹配源码）；
   6. `verifying_boot`：启动新后端、加载必需插件、执行配置迁移并验证业务就绪；
@@ -183,27 +183,29 @@ T02（`python -m app.plugin.release_query`）提供 `catalog`、`yanks` 及并�
 - **`<data-root>` 目标分层（与 `<app-root>/runtime/` 严格隔离）**：
   - **纳入操作备份**：`config/`（用户配置、插件配置、注册表，以及经 `NCryptProtectSecret` `LOCAL=user` 保护后收归 `config/setting.yaml` 的 `desktop-session` / `local-rdp` 账号凭据）、`data/`（`data.db`、`history.db` 及各脚本 `ConfigFile` / `Plans` 数据）。
   - **不纳入操作备份**：
-    - `cache/`：`maafw_runtime_pool`、`maafw_agent_venvs`、`mfw`、`maafw_blobs`、`maafw_update_cache`、`replays`、`history-capture`、`downloads`（含 `GameApk`）、`hpatchz`、`fluxdown/bin`、插件市场缓存、uv 解析缓存、`script_update`；
+    - `cache/`：`maafw_runtime_pool`、`maafw_agent_venvs`、`mfw`、`maafw_blobs`、`maafw_update_cache`、`maafw_env_cache`、`maafw_agent_constraints`、`maafw_interface_loader`、`replays`、`history-capture`、`downloads`（含 `GameApk`）、`hpatchz`、`fluxdown/bin`、插件市场缓存、uv 解析缓存、`script_update`；
     - `state/`：`upgrade-backup-state.json`、`taskboard_state.json`、`desktop-session/pending_reboot_resolved.json`、`maafw_resolution_journal`、`maafw_notifications/delivery.sqlite3`、`fluxdown/{server,local}`；
-    - `backup/`（操作备份、升级备份、`GeneralBackups`、`migrations/` 旧档）、`history/`（运行附件日志/截图/录像）、`debug/`、`temp/`（含脚本 `Temp`、`fluxdown/install_tmp`、`_removal_staging`）。
+    - `backup/`（操作备份、升级备份、`GeneralBackups`、`MaaFWBackups`、`migrations/` 旧档）、`history/`（运行附件日志/截图/录像）、`debug/`、`temp/`（含脚本 `Temp`、`fluxdown/install_tmp`、`.script-removals`）。
   - **一次性迁移**：通过主仓 `app/core/config/upgrade.py` 的 `.config-migration-v2.json`（`MIGRATION_RECORD`）新增迁移步骤一次性完成存量路径与凭据迁移，并收口各处 `Path.cwd()` 直拼路径到 `Config` 统一属性。迁入 `setting.yaml` 的 `LOCAL=user` 密文凭据跨机器/跨用户还原无法解密时须显式报错提示重新录入，不得静默回退。
+  - **启动迁移** 以 `.config-migration-v2.json` 的 `steps.data_directory_layout` 为检查点。运行池同卷改名，目标已存在时保留本机版本并把旧件移到 `backup/migrations/conflicts/`。凭据按通道和账号合入 `setting.yaml` 的 `WindowsCredentials`，新旧密文冲突时保留原件并报错。换机或更换 Windows 用户后无法解密时提示重新录入。
+  - **升级状态** 本机归档登记与清理记录留在 `state/upgrade-backup-state.json`，`data/.upgrade-backup-version` 随 `data.db` 一起恢复，启动时按数据版本判断升级。这里的两目录范围只适用于操作备份，手动导出与升级快照仍按各自规则处理附件。
   - **两目录语义说明**：`data/history.db` 保留在 `data/` 随操作备份回滚（确保索引库结构可回退）；`history/` 不再回滚，回滚期间新产生的附件孤儿文件或已被 prune 的旧附件缺失属可接受的非致命状态。
 - **跨仓协商、旧包兼容与样例同步**：
-  - 实施两目录备份时，Runtime 在 `hello.capabilities` 宣告 `operation.two_dir_backup.v1` 后，主仓与 Runtime 统一切换为 `directories: ["config", "data"]`（新备份不再包含或扫描 `history/`，也无需维护排除表或恢复期排除保留逻辑）；未宣告该能力时保持原 `["config", "data", "history"]` 契约口径。
+  - Runtime 在 `hello.capabilities` 宣告 `operation.two_dir_backup.v1` 后，主仓与 Runtime 统一切换为 `directories: ["config", "data"]`（新备份不再包含或扫描 `history/`，也无需维护排除表或恢复期排除保留逻辑）；未宣告该能力时保持原 `["config", "data", "history"]` 契约口径。
   - 升级前生成的旧版三目录 ZIP（`directories: ["config", "data", "history"]`）在 `Restore` 时继续兼容校验与恢复。
-  - 双仓共享样例（`docs/fixtures/operation-handoff/` ↔ `testdata/handoff/`）在代码实现 PR 中原子更新，避免契约先改导致既有测试失配。
+  - 双仓共享样例（`docs/fixtures/operation-handoff/` ↔ `testdata/handoff/`）按两目录生成，改动时两仓同步更新。
 - **容量预检与轮换**：Runtime 声明 `operation.rotation.v1` 时，在线变更在 `backing_up` 请求 `operation prune-backups`，保留最近两份可用历史恢复点以及活动、修复和引用中的备份。写包预留完整恢复与临时快照空间，恢复按 ZIP 展开体积检查。容量不足返回 `INSUFFICIENT_DISK_SPACE`，只有在线备份明确在拆卸前拒绝时才允许解封接单。
 
-- **纯 Go Runtime 零 SQLite 引擎绑定**：T01 只冻结三目录备份的公共接口字段（`executor`、`completedAt`、`verifiedAtStop`、`archivePath`/`archiveSha256`、`restoreRequiredBeforeConfigLoad`）与停稳复核语义（「确认在线备份覆盖旧后端最后一次写入则 `reused`，否则在停稳状态重备 `rebacked_up`」）；具体如何做停稳复核及处理业务数据目录内 SQLite WAL 快照，交由 T08 结合主仓与纯 Go Runtime 实码验证定型，**契约不强制纯 Go Runtime 内嵌 SQLite 引擎，也不在 T01 提前写死跨语言字节水印公式**。
+- **纯 Go Runtime 零 SQLite 引擎绑定**：T01 只冻结两目录备份的公共接口字段（`executor`、`completedAt`、`verifiedAtStop`、`archivePath`/`archiveSha256`、`restoreRequiredBeforeConfigLoad`）与停稳复核语义（「确认在线备份覆盖旧后端最后一次写入则 `reused`，否则在停稳状态重备 `rebacked_up`」）；具体如何做停稳复核及处理业务数据目录内 SQLite WAL 快照，交由 T08 结合主仓与纯 Go Runtime 实码验证定型，**契约不强制纯 Go Runtime 内嵌 SQLite 引擎，也不在 T01 提前写死跨语言字节水印公式**。
 - **与现网 `UpgradeBackup` 衔接**：操作级归档（`<data-root>/backup/AUTO-MAS-op-<operationId>.zip`）与现网 `app/core/config/upgrade_backup.py`（`UpgradeBackup`）分阶段过渡——T08/T11 实施期间以 `active.json` 协调避免同一升级重复备份，T18 启用新架构后由新链路承接并退场旧入口。
 
 ### 4.2 路径 A：在线插件批次（`online-batch-success.json`）
 
-> **在线生命周期（`operation.lifecycle.v1`）** 参见[逐项操作与整批恢复](plugin/environment-changes.md#在线插件批次)。以下记录描述现有 v1 交接。旧实例执行卸载或重载前须固定原始回滚备份，停稳核验另用执行后清单，不能以 `rebacked_up` 覆盖执行前数据。逐项回执单独保存，宿主和 Runtime 的恢复范围仅限 `config/`、`data/`、`history/`。其余资源由插件通过生命周期回调管理。
+> **在线生命周期（`operation.lifecycle.v1`）** 参见[逐项操作与整批恢复](plugin/environment-changes.md#在线插件批次)。以下记录描述现有 v1 交接。旧实例执行卸载或重载前须固定原始回滚备份，停稳核验另用执行后清单，不能以 `rebacked_up` 覆盖执行前数据。逐项回执单独保存，宿主和 Runtime 的恢复范围仅限 `config/`、`data/`。其余资源由插件通过生命周期回调管理。
 
-- **备份执行者**：`backup.executor = "python_online"`（仍在运行的旧后端在排空后刷盘并备份 `config/`、`data/`、`history/`）。
+- **备份执行者**：`backup.executor = "python_online"`（仍在运行的旧后端在排空后刷盘并备份 `config/`、`data/`）。
 - **关键双时点**：**`backup.completedAt` (`2026-12-07T02:01:10Z`) `<` `oldBackend.exitedAt` (`2026-12-07T02:01:14Z`)**；停稳后 Runtime 核对确认备份有效（`verifiedAtStop = "reused"`，只有未执行生命周期变更且没有受保护外部资源的旧流程才可停稳重备为 `"rebacked_up"`）。
-- **普通在线批次失败** Runtime 停止失败实例并确认退出。Electron 确认拟恢复的旧包撤包查询完整且安全后，由 Runtime 保留或换回旧环境，恢复拆卸前同批 `config/`、`data/`、`history/` 备份。Electron 收到 `dataRestored=true` 后按还原后的注册表复查撤包，通过后才启动旧后端并重新验证业务就绪。恢复失败或无法确认旧版本可用时进入无后端修复页。
+- **普通在线批次失败** Runtime 停止失败实例并确认退出。Electron 确认拟恢复的旧包撤包查询完整且安全后，由 Runtime 保留或换回旧环境，恢复拆卸前同批 `config/`、`data/` 备份。Electron 收到 `dataRestored=true` 后按还原后的注册表复查撤包，通过后才启动旧后端并重新验证业务就绪。恢复失败或无法确认旧版本可用时进入无后端修复页。
 - **同 SDK 热更失败** Electron 记录并跳过失败提交。确认停稳且旧包安全后，由 Runtime 换回匹配的源码和环境并还原同批数据。Electron 收到 `dataRestored=true` 后复查撤包，确认旧版本可用后启动旧后端。
 
 ### 4.3 路径 B：启动接管 / 整包升级（`startup-handoff-success.json`）
@@ -213,7 +215,7 @@ T02（`python -m app.plugin.release_query`）提供 `catalog`、`yanks` 及并�
 - **整包升级失败恢复与数据读取顺序（严格对齐 `#2435` 流程图 1 与故障处置表）**：
   1. Runtime 停止启动失败的新后端实例并确认进程退出；
   2. 保留新版主程序与新 SDK（严禁降级主程序）；
-  3. 在打开无后端修复页之前由 **Runtime** 在停稳态校验并解压同批归档（纯 Go 解压覆盖，不内嵌 SQLite 引擎）还原 `config/`、`data/`、`history/` 三个数据目录；
+  3. 在打开无后端修复页之前由 **Runtime** 在停稳态校验并解压同批归档（纯 Go 解压覆盖，不内嵌 SQLite 引擎）还原 `config/`、`data/` 两个数据目录；
   4. 打开无后端修复页，按新 SDK 重新求解兼容插件组合或供用户临时移出可选插件或导出日志。
 
 ---
@@ -223,7 +225,7 @@ T02（`python -m app.plugin.release_query`）提供 `catalog`、`yanks` 及并�
 - Electron 以独立的 `operation lease` 子进程持有同根 `operation.lock`。收到 `state.details.locked=true` 才可接管，关闭标准输入或进程退出即释放。磁盘文件存在本身不能说明锁被持有。
 - 首装与跨版本接管查询预置和补装清单，同版暖启动只复查撤包和实际基线。换入前重解，在线批次按原批次锁接管。确认页展示包差异及数据影响，输入、基线与锁未变时复核候选，暂存路径不参与语义指纹。正式准备时仍强制校验源码提交与 SDK。同 SDK 热更没有新增契约拦截。
 - 查询、求解和备份等可重试失败保留候选。用户退出启动时，`discard-candidate` 只清理换入前同编号候选，包含在线批次。正常退出保留待接管热更。换入中断时先核对现场，通常只续做原方案。若新旧环境均已撤包，Runtime 隔离两者并返回 `previousParked=true`、`nextStage=preparing`，允许在无后端修复页临时移出可选包后重新求解。
-- 撤包优先于普通回退。整包升级、命中撤包或旧包撤回状态未查明时，禁止换回旧包。进入[保留现有环境的恢复分支](https://github.com/AUTO-MAS-Project/AUTO-MAS-Runtime/blob/616ddd1c4e21bde693a6e585ab436bf12dfefaf6/internal/handoff/repair.go#L20-L41)后，Runtime 校验同批归档并完整还原三个目录，校验失败转入修复。返回 `retained_current` 或 `retained_new_sdk_restored_data` 及 `dataRestored`。仅业务成功的 `completed/ready` 操作可清理承接的旧副本。
+- 撤包优先于普通回退。整包升级、命中撤包或旧包撤回状态未查明时，禁止换回旧包。进入[保留现有环境的恢复分支](https://github.com/AUTO-MAS-Project/AUTO-MAS-Runtime/blob/616ddd1c4e21bde693a6e585ab436bf12dfefaf6/internal/handoff/repair.go#L20-L41)后，Runtime 校验同批归档并完整还原归档声明的目录，校验失败转入修复。返回 `retained_current` 或 `retained_new_sdk_restored_data` 及 `dataRestored`。仅业务成功的 `completed/ready` 操作可清理承接的旧副本。
 - 无旧环境的启动失败可用 latest-backup 按完成时间从新到旧查询首个校验通过的归档，用户指定该编号后 restore-backup 在停稳状态重新校验并恢复。业务就绪后先写成功版本和完成记录，等待 settle 返回或保留重试记录，再放行业务。强制停止或终态缺失不证明正常退出。安装器等旧进程退出后复读安装版本，版本检查失败写独立回执，成功安装清理同编号回执。桌面端成功启动后消费匹配当前版本和操作编号或手工安装的失败回执并提示用户。
 - 暖启动的 `operation baseline-digest` 可先发 `workspace.check` 状态事件，`details.workspace` 与本地源码检查结果一致。收到后可并行查询撤包，仍须等待完整摘要成功。旧 Runtime 未提供该事件时单独执行 `workspace check`。
 - 换入失败后按实际保留、隔离或还原的环境读取 T06 本地插件快照，更新修复页插件及版本。只回显仍可选的已确认临时移出项，重新预检提交完整选择，空数组表示清空。换入现场未核清时只允许重试原方案。退出修复与关闭窗口均等待启动清理。
@@ -269,7 +271,7 @@ T02（`python -m app.plugin.release_query`）提供 `catalog`、`yanks` 及并�
 | `handoff_pending` | `preparing` | 核实实际安装和原始区间，重解后仅复用匹配同一锁且核验通过的材料 |
 | `swapping` | `preparing` / `swapping` / `verifying_boot` | 核对环境、源码、同批备份和排除项。未移动可重算，部分移动仅续做原方案，已完成则核实发布状态 |
 | `verifying_boot` | `rolling_back` / 修复重检 | 无旧环境时保留诊断，可确认还原历史备份。有旧环境时按撤包、整包、普通恢复分流 |
-| `rolling_back` | `rolling_back` / 新修复操作 | 普通恢复成套回退。撤包替换或整包保留现役，完整恢复同批三个数据目录，保留原副本至业务就绪 |
+| `rolling_back` | `rolling_back` / 新修复操作 | 普通恢复成套回退。撤包替换或整包保留现役，完整恢复同批两个数据目录，保留原副本至业务就绪 |
 | `completed` | 清理归档 | 幂等完成 `preservedPrevious`/候选清理并将 `active.json` 归档至 `history/` |
 
 ---

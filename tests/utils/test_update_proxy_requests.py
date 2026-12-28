@@ -21,7 +21,9 @@ async def test_cold_hpatchz_fetch_uses_proxy_and_warm_cache_is_local(
     with ZipFile(archive, "w") as zip_file:
         zip_file.writestr(hpatchz._HPATCHZ_MEMBER, b"fixture, not an executable")
     payload = archive.getvalue()
-    monkeypatch.setattr(hpatchz, "_HPATCHZ_CACHE_DIR", tmp_path)
+    from app.core import Config
+
+    monkeypatch.setattr(Config, "cache_path", tmp_path)
     monkeypatch.setattr(hpatchz.update_native, "HPATCHZ_FILENAME", "hpatchz.exe")
     monkeypatch.setattr(
         hpatchz, "_HPATCHZ_ZIP_SHA256", hashlib.sha256(payload).hexdigest()

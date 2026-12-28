@@ -1530,7 +1530,12 @@ class ScriptConfigCollection(ConfigCollection[ScriptConfigType]):
             from app.core.background_tasks import run_in_worker
 
             await run_in_worker(
-                partial(self._process_staged_removals, Config.data_path, payload)
+                partial(
+                    self._process_staged_removals,
+                    Config.data_path,
+                    Config.temp_path,
+                    payload,
+                )
             )
         await super()._activate_from_payload(payload, regenerate_uuids=regenerate_uuids)
 
@@ -1540,7 +1545,7 @@ class ScriptConfigCollection(ConfigCollection[ScriptConfigType]):
         from app.core.background_tasks import run_in_worker
 
         data_path = Config.data_path
-        if not (data_path / _REMOVAL_STAGING).is_dir():
+        if not (Config.temp_path / _REMOVAL_STAGING).is_dir():
             return
         async with config_manager.execution_gate():
             path = self.persist_path
@@ -1554,7 +1559,7 @@ class ScriptConfigCollection(ConfigCollection[ScriptConfigType]):
 
             def clean() -> None:
                 self._process_staged_removals(
-                    data_path, read_dict_file(path), live=live
+                    data_path, Config.temp_path, read_dict_file(path), live=live
                 )
 
             await run_in_worker(clean)
@@ -1562,12 +1567,13 @@ class ScriptConfigCollection(ConfigCollection[ScriptConfigType]):
     @staticmethod
     def _process_staged_removals(
         data_path: NativePath,
+        temp_path: NativePath,
         document: dict[str, Any],
         *,
         live: set[UUID] | None = None,
     ) -> None:
         """启动时恢复仍引用的目录；运行期间只清理两边都不再引用的目录。"""
-        staging = data_path / _REMOVAL_STAGING
+        staging = temp_path / _REMOVAL_STAGING
         if not staging.is_dir() or staging.is_symlink() or staging.is_junction():
             return
         try:
@@ -1670,7 +1676,7 @@ async def _remove_script_data(
     if not _script_data_exists(directory):
         return
 
-    staging = data_path / _REMOVAL_STAGING
+    staging = Config.temp_path / _REMOVAL_STAGING
     if staging.is_symlink() or staging.is_junction():
         raise OSError(f"托管删除暂存目录不能是链接: {staging}")
     staged = staging / directory.name
@@ -1678,7 +1684,7 @@ async def _remove_script_data(
         raise OSError(f"托管数据目录已有待处理的删除记录: {directory}")
 
     def move() -> None:
-        staging.mkdir(exist_ok=True)
+        staging.mkdir(parents=True, exist_ok=True)
         try:
             # Windows 上仍被句柄阻止删除的目录在这一步即拒绝。
             directory.rename(staged)

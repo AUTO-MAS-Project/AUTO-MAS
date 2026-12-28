@@ -38,7 +38,7 @@ function success(details: Record<string, unknown> = {}): RuntimeRunResult {
       type: 'hello',
       command: 'operation',
       runtimeVersion: 'test',
-      capabilities: ['operation.handoff.v1'],
+      capabilities: ['operation.handoff.v1', 'operation.two_dir_backup.v1'],
     },
     result: {
       ...common,
@@ -61,7 +61,8 @@ it('keeps online backup scoped to the confirmed owner and instance', async () =>
   const request = { operationId: id, ownerId: 'operation:' + id, instanceId: 'drained' }
   const backup = { ...fixture.backup, verifiedAtStop: 'pending' }
   const control = vi.fn(async () => Response.json({ backup }))
-  await expect(onlineBackup(request, control)).resolves.toEqual(backup)
+  await expect(onlineBackup(request, control, true)).resolves.toEqual(backup)
+  await expect(onlineBackup(request, control)).rejects.toThrow('备份目录清单无效')
   expect(control).toHaveBeenCalledWith('change-drain/backup', request)
   await expect(
     onlineBackup(request, async () =>

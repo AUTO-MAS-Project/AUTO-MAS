@@ -569,7 +569,7 @@ def test_failed_snapshot_does_not_relabel_migrated_data_or_remove_existing_zip(
     config = tmp_path / "config" / "Config.json"
     config.write_bytes(b"beta")
 
-    def fail_to_capture(_root: Path, _snapshot: Path) -> None:
+    def fail_to_capture(_root: Path, _snapshot: Path, _version: str) -> None:
         raise PermissionError("old config is locked")
 
     with monkeypatch.context() as patch:
@@ -603,7 +603,7 @@ def test_interruption_before_migration_can_capture_unchanged_old_data(
     _install(tmp_path, "5.8.0")
     (tmp_path / "config" / "setting.yaml").write_bytes(b"old")
 
-    def interrupt(_root: Path, _snapshot: Path) -> None:
+    def interrupt(_root: Path, _snapshot: Path, _version: str) -> None:
         raise InterruptedError("capture did not complete")
 
     with monkeypatch.context() as patch:
@@ -663,3 +663,39 @@ def test_upgrading_after_failed_startup_preserves_last_working_backup(tmp_path):
     assert _archives(tmp_path) == retained
     with zipfile.ZipFile(retained[0]) as archive:
         assert archive.read("config/setting.yaml") == b"last good"
+
+
+def test_legacy_state_moves_before_snapshot_and_data_rollback_restores_version(
+    tmp_path,
+):
+    _install(tmp_path, "5.7.0")
+    old = tmp_path / "config/upgrade-backup-state.json"
+    old.write_text(json.dumps({"data_version": "v5.8.0", "ready_version": "v5.8.0"}))
+    first = _start(tmp_path, "5.9.0")
+    first.finish()
+    assert (
+        not old.exists()
+        and first.state_path == tmp_path / "state/upgrade-backup-state.json"
+    )
+    with zipfile.ZipFile(_archives(tmp_path)[0]) as archive:
+        assert "config/upgrade-backup-state.json" not in archive.namelist()
+        archive.extractall(tmp_path)
+    restored = UpgradeBackup(root=tmp_path, desktop_version="5.9.1")
+    assert restored.prepare() is None
+    assert restored.attempt and restored.attempt.source == "v5.8.0"
+    assert len(restored.state.attempts) == 2
+
+
+def test_legacy_operation_rollback_keeps_local_archive_registry(tmp_path):
+    _install(tmp_path, "5.7.0")
+    first = _start(tmp_path, "5.9.0")
+    first.finish()
+    first.version_path.unlink()  # 旧操作备份恢复整个 data/，没有新布局的版本文件
+    old = tmp_path / "config/upgrade-backup-state.json"
+    old.write_text(json.dumps({"data_version": "v5.8.0", "ready_version": "v5.8.0"}))
+
+    restored = UpgradeBackup(root=tmp_path, desktop_version="5.9.1")
+    assert restored.prepare() is None
+    assert restored.attempt and restored.attempt.source == "v5.8.0"
+    assert restored.state.attempts[0].id == first.state.attempts[0].id
+    assert not old.exists()

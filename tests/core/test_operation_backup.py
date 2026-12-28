@@ -31,7 +31,6 @@ def test_inventory_tracks_contents_and_paths_with_missing_roots(tmp_path):
     original = inventory(tmp_path)
     assert original == {
         "config": None,
-        "history": None,
         "data": None,
         "data/file": "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
     }
@@ -275,7 +274,7 @@ def test_source_changed_during_pack(operation, monkeypatch, change):
         elif change == "delete":
             source.unlink()
         elif change == "missing_root":
-            (root / "history").rmdir()
+            (root / "config").rmdir()
         elif change == "replace":
             directory.rename(root / "old")
             directory.mkdir()
@@ -351,10 +350,10 @@ def test_online_backup_skips_recompressing_assets(operation):
     assets = [
         "data/assets.zip",
         "data/client.APK",
-        "history/frame.PnG",
-        "history/replay.mp4",
+        "data/frame.PnG",
+        "data/replay.mp4",
     ]
-    others = ["config/settings.yaml", "history/task.log", "data/unknown.bin"]
+    others = ["config/settings.yaml", "data/task.log", "data/unknown.bin"]
     for name in assets + others:
         (root / name).write_bytes(name.encode() * 100)
     result = publish(root, manifest)
@@ -386,7 +385,7 @@ def test_online_backup_round_trips_large_entries(
     block = random.Random(42).randbytes(256 * 1024)
     files = {
         "data/exact.bin": block * 4,
-        "history/large.log": (block + block[-16384:]) * 8 + b"last",
+        "data/large.log": (block + block[-16384:]) * 8 + b"last",
         "data/later.json": b"{}",
     }
     for name, content in files.items():
@@ -405,7 +404,7 @@ def test_large_backup_works_with_public_zip_writer_only(operation, monkeypatch):
 
     root, manifest = operation
     payload = b"large file" * 120_000
-    (root / "history/task.log").write_bytes(payload)
+    (root / "data/task.log").write_bytes(payload)
     original = zipfile.ZipFile.open
 
     @contextmanager
@@ -419,7 +418,7 @@ def test_large_backup_works_with_public_zip_writer_only(operation, monkeypatch):
         patch.setattr(zipfile.ZipFile, "open", public_open)
         result = publish(root, manifest)
     with zipfile.ZipFile(root / result["backup"]["archivePath"]) as archive:
-        assert archive.read("history/task.log") == payload
+        assert archive.read("data/task.log") == payload
 
 
 @pytest.mark.parametrize("reported, workers", [(None, 1), (4, 2)])
@@ -444,7 +443,7 @@ def test_failed_compression_preserves_previous_backup(operation, monkeypatch):
     root, manifest = operation
     previous = root / publish(root, manifest)["backup"]["archivePath"]
     saved = previous.read_bytes()
-    (root / "history/large.log").write_bytes(b"x" * (2 * 1024**2))
+    (root / "data/large.log").write_bytes(b"x" * (2 * 1024**2))
 
     def fail(data, dictionary):
         raise OSError("compression failed")
@@ -456,9 +455,9 @@ def test_failed_compression_preserves_previous_backup(operation, monkeypatch):
     assert list(previous.parent.iterdir()) == [previous]
 
 
-def test_online_backup_contains_committed_wal_and_attachments(operation):
+def test_online_backup_contains_committed_wal_without_attachments(operation):
     root, manifest = operation
-    (root / "history/empty").mkdir()
+    (root / "history/empty").mkdir(parents=True)
     (root / "history/attachment").write_text("previous")
     db_path = root / "data/history.db"
     with closing(sqlite3.connect(db_path)) as db:
@@ -470,8 +469,8 @@ def test_online_backup_contains_committed_wal_and_attachments(operation):
         result = publish(root, manifest)
         assert db_path.with_suffix(".db-wal").stat().st_size == 0
     with zipfile.ZipFile(root / result["backup"]["archivePath"]) as archive:
-        assert archive.read("history/attachment") == b"previous"
-        assert "history/empty/" in archive.namelist()
+        assert result["backup"]["directories"] == ["config", "data"]
+        assert not any(name.startswith("history/") for name in archive.namelist())
         assert archive.getinfo("data/history.db").compress_type == zipfile.ZIP_DEFLATED
         snapshot = root / "snapshot.db"
         snapshot.write_bytes(archive.read("data/history.db"))
@@ -851,3 +850,23 @@ async def test_log_flow_worker_resolves_dependencies_from_active_layout(
         assert [node.text for node in summary.nodes] == [f"node:{expected_version}"]
     finally:
         await session.close()
+
+
+def test_online_backup_honors_legacy_manifest_and_rejects_arbitrary_roots(tmp_path):
+    from app.core.operation_backup import BackupSnapshot, batch_digest
+
+    (tmp_path / "history").mkdir()
+    attachment = tmp_path / "history/file"
+    attachment.write_bytes(b"before")
+    legacy = BackupSnapshot.from_operation(
+        {"backup": {"directories": ["config", "data", "history"]}}
+    )
+    result = publish_backup(tmp_path, ID, snapshot=legacy)
+    with zipfile.ZipFile(tmp_path / result["backup"]["archivePath"]) as archive:
+        assert archive.read("history/file") == b"before"
+    attachment.write_bytes(b"after")
+    assert batch_digest(tmp_path, legacy) != result["sourceDigest"]
+    with pytest.raises(ValueError):
+        BackupSnapshot.from_operation(
+            {"backup": {"directories": ["config", "data", "../outside"]}}
+        )

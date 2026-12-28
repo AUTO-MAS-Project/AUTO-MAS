@@ -27,6 +27,8 @@ from app.core.config.backup import (
     backup_database,
     backup_includes,
 )
+from app.core.config.layout import move_legacy_path
+from app.core.operation_restore import check_location
 from app.utils import get_logger
 from app.utils.common.io import atomic_write, force_rmtree
 from app.utils.common.zip_delta import file_digest
@@ -121,7 +123,28 @@ def _installation_owner(root: Path) -> str:
     return sha256(os.fsencode(os.path.normcase(str(root)))).hexdigest()
 
 
-def _make_snapshot(root: Path, snapshot: Path) -> None:
+_VERSION_FILE = ".upgrade-backup-version"
+
+
+def move_upgrade_state(root: Path) -> None:
+    """准备升级备份早于配置激活。旧操作归档中的版本仍属于同批 data.db。"""
+    source = root / "config" / UPGRADE_BACKUP_STATE
+    if check_location(source) is None:
+        return
+    target = root / "state" / UPGRADE_BACKUP_STATE
+    marker = root / "data" / _VERSION_FILE
+    if check_location(target) is not None and check_location(marker) is None:
+        # 旧三目录归档没有独立版本标记，只取回数据版本，保留本机归档登记和偏好。
+        old = _BackupState.model_validate_json(source.read_bytes())
+        if old.data_version:
+            if old.data_version != old.ready_version:
+                marker = root / "data" / UPGRADE_MIGRATION_MARK
+            if check_location(marker) is None:
+                atomic_write(marker, old.data_version.encode("ascii"))
+    move_legacy_path(source, target, root / "backup/migrations")
+
+
+def _make_snapshot(root: Path, snapshot: Path, version: str) -> None:
     """抓取迁移前磁盘内容，完成后发布整个暂存目录。"""
 
     partial = snapshot.with_suffix(".partial")
@@ -173,6 +196,7 @@ def _make_snapshot(root: Path, snapshot: Path) -> None:
                     if pending_table:
                         database.execute("DELETE FROM pending_files")
                         database.commit()
+        atomic_write(partial / "data" / _VERSION_FILE, version.encode("ascii"))
         partial.rename(snapshot)
     finally:
         with suppress(OSError):
@@ -283,7 +307,9 @@ class UpgradeBackup:
         self.directory = self.default_directory
         self.owner = _installation_owner(self.root)
         self.enabled = True
-        self.state_path = root / "config" / UPGRADE_BACKUP_STATE
+        self.state_path = self.root / "state" / UPGRADE_BACKUP_STATE
+        # 随 data.db 回滚的只有数据所属发行版；归档登记、目录偏好和清理任务留在本机。
+        self.version_path = self.root / "data" / _VERSION_FILE
         self.migration_mark = root / "data" / UPGRADE_MIGRATION_MARK
         self.state = _BackupState()
         self.attempt: _BackupAttempt | None = None
@@ -412,6 +438,7 @@ class UpgradeBackup:
 
         if _is_redirected(self.state_path.parent) or _is_redirected(self.state_path):
             raise ValueError("升级备份状态路径被重定向")
+        move_upgrade_state(self.root)
         config = self._frontend_config()
         preferences = _BackupPreferences.model_validate(config.get("upgradeBackup", {}))
         self.enabled = preferences.enabled
@@ -420,6 +447,19 @@ class UpgradeBackup:
         except FileNotFoundError:
             self.state.data_version = _release_version(config.get("initializedVersion"))
             self.state.ready_version = self.state.data_version
+        if _is_redirected(self.version_path) or _is_redirected(
+            self.version_path.parent
+        ):
+            raise ValueError("升级备份数据版本路径被重定向")
+        try:
+            saved = _release_version(self.version_path.read_text(encoding="ascii"))
+        except FileNotFoundError:
+            pass
+        else:
+            if saved is None:
+                raise ValueError("升级备份数据版本无效")
+            if self.state.data_version != saved:
+                self.state.data_version = self.state.ready_version = saved
         try:
             marked_version = self.migration_mark.read_text(encoding="ascii")
         except FileNotFoundError:
@@ -515,7 +555,7 @@ class UpgradeBackup:
                 if on_backup is not None and (creates_snapshot or snapshot.is_dir()):
                     on_backup()
                 if creates_snapshot and not snapshot.is_dir():
-                    _make_snapshot(self.root, snapshot)
+                    _make_snapshot(self.root, snapshot, source)
                     attempt.snapshot_ready = True
                     self._save()
                 if _is_redirected(snapshot):
@@ -550,6 +590,7 @@ class UpgradeBackup:
             self.state.data_version = self.version
             try:
                 self._save()
+                atomic_write(self.version_path, self.version.encode("ascii"))
             except OSError as error:
                 self.error = error
             else:
@@ -573,11 +614,14 @@ class UpgradeBackup:
             or self.using_migration_mark
             or not self.state_path.is_file()
         ):
+            atomic_write(self.version_path, self.version.encode("ascii"))
             self.state.data_version = self.version
             self.state.ready_version = self.version
             self._save()
             if self.using_migration_mark:
                 self.migration_mark.unlink(missing_ok=True)
+        if not self.version_path.exists():
+            atomic_write(self.version_path, self.version.encode("ascii"))
         self._finish_directory_cleanup()
         if (
             not self.enabled
@@ -625,7 +669,7 @@ class UpgradeBackup:
             self._save()
 
     def _load_registered_archives(self) -> None:
-        # 用户恢复 config 时可能替换升级记录。归档登记随 ZIP 一起留在 backup。
+        # 用户恢复旧归档时可能缺少本机升级记录。归档登记随 ZIP 一起留在 backup。
         known = {item.id for item in self.state.attempts}
         for path in self.directory.glob(".*.archive.json"):
             if _is_redirected(path):

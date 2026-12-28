@@ -780,12 +780,12 @@ def fluxdown_detect(
 # ---------------------------------------------------------------------------
 # Server 模式：常驻 fluxdown-agent --server + fluxdownd，跨进程断点续传
 #
-# 与 --local 单次调用的区别：任务持久化在 MAS 私有数据根 data\fluxdown_server
+# 与 --local 单次调用的区别：任务持久化在 MAS 私有数据根 state\fluxdown\server
 # 下的 server 数据库，断网/失败后可经 ``fluxdown resume <task_id>`` 从已下载
 # 分段续传，不从头。
 #
 # 与用户全量版 FluxDown 的关系（v0.5.9 实测）：
-#   - 数据目录经 FLUXDOWN_DATA_DIR 强制指向 MAS 私有 data\fluxdown_server，
+#   - 数据目录经 FLUXDOWN_DATA_DIR 强制指向 MAS 私有 state\fluxdown\server，
 #     与用户主程序及其便携版数据库完全隔离；
 #   - 自选 gateway/daemon 端口对且 spawn 前先验空闲，agent 的 terminate_stale
 #     （按进程名全杀）路径只在"自己的 daemon 端口被异己占用"时触发，不会触碰
@@ -881,12 +881,15 @@ def _server_data_dir(cli_exe: Path, *, data_root: Path | None = None) -> Path:
 
     ``cli_exe`` 仅为保持调用方签名稳定而保留，数据根与 CLI 位置无关。
     """
-    # 无应用级配置依赖：调用方可传入数据根，旧调用使用工作目录兼容路径。
-    root = Path(data_root) if data_root is not None else Path.cwd() / "data"
-    legacy = root / "fluxdown_server"
-    if legacy.exists():
-        return legacy  # 保留热更前的任务记录、token 和续传状态
-    return root / "fluxdown" / "server"
+    return _state_root(data_root) / "fluxdown" / "server"
+
+
+def _state_root(data_root: Path | None) -> Path:
+    if data_root is not None:
+        return Path(data_root)
+    from app.utils.common import work_paths
+
+    return work_paths.current().state_path
 
 
 def _server_daemon_data_dir(cli_exe: Path) -> Path:
@@ -922,17 +925,12 @@ def _local_cli_exe(cli_exe: Path, *, data_root: Path | None = None) -> Path:
     既没有 ``--data-dir`` 参数，也不读 ``FLUXDOWN_DATA_DIR``。因此直接跑用户 CLI
     会把 MAS 的任务记录写进用户自己的数据库。复制一份到私有目录并放置便携标记
     后，exe 同目录即私有根，数据目录随之变成
-    ``data/fluxdown_local/portable_data``，与用户本体完全隔离。
+    ``state/fluxdown/local/portable_data``，与用户本体完全隔离。
 
     复制失败（磁盘/权限）抛 :class:`RuntimeError`，由上层回退 httpx；绝不退回
     使用用户 CLI，以免污染用户数据。
     """
-    base = Path(data_root) if data_root is not None else Path.cwd() / "data"
-    legacy = base / "fluxdown_local"
-    if (legacy / "portable_data").exists():
-        root = legacy  # 不能丢弃旧版 --local 断点数据
-    else:
-        root = base / "fluxdown" / "local"
+    root = _state_root(data_root) / "fluxdown" / "local"
     try:
         with _LOCAL_CLI_LOCK:
             root.mkdir(parents=True, exist_ok=True)

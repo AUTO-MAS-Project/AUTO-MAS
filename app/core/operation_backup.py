@@ -22,7 +22,10 @@ from typing import BinaryIO
 import psutil
 
 from app.core.operation_restore import (
+    LEGACY_ROOTS,
     ROOTS,
+    _active_path,
+    _record,
     archive_name,
     check_location,
     checked_lstat,
@@ -61,7 +64,6 @@ _STORED_SUFFIXES = frozenset(
 DATABASES = {
     "data/data.db",
     "data/history.db",
-    "data/maafw_notifications/delivery.sqlite3",
 }
 SIDECARS = {db + suffix for db in DATABASES for suffix in ("-wal", "-shm", "-journal")}
 
@@ -112,6 +114,16 @@ type _Stamp = tuple[int, int, int, int]
 
 @dataclass
 class BackupSnapshot:
+    roots: tuple[str, ...] = ROOTS
+
+    @classmethod
+    def from_operation(cls, active: dict) -> "BackupSnapshot":
+        # 旧 Electron 未声明范围时沿用三目录。禁止把清单内任意路径交给扫描器。
+        roots = active.get("backup", {}).get("directories", list(LEGACY_ROOTS))
+        if roots not in (list(ROOTS), list(LEGACY_ROOTS)):
+            raise ValueError("操作备份目录清单无效")
+        return cls(roots=tuple(roots))
+
     # 两秒窗口覆盖粗粒度时间戳。若外部原地等长改写旧文件并恢复原 mtime，
     # 仅凭这些元数据无法识别，Windows 上的 st_ctime 也只是创建时间。
     cutoff: int = field(default_factory=lambda: time_ns() - 2_000_000_000)
@@ -127,10 +139,12 @@ def _scan(
     root: Path,
     *,
     check_space: bool = False,
+    roots: tuple[str, ...] = ROOTS,
     capture: BackupSnapshot | None = None,
     reuse: BackupSnapshot | None = None,
     written: set[Path] | None = None,
 ) -> dict[str, str | None]:
+
     def scan(
         batch: tuple[_Entry, ...],
     ) -> tuple[dict[str, str | None], list[_Entry], dict[str, _Stamp | None], int, int]:
@@ -154,7 +168,7 @@ def _scan(
             # 水印把缺失的根编码为空目录，仍须辨别两次遍历之间的增删。
             if (
                 reuse
-                and name in ROOTS
+                and name in roots
                 and (reuse.metadata[name] is None) != (info is None)
             ):
                 raise _SnapshotDirectoryChanged(f"Backup directory changed: {path}")
@@ -203,7 +217,7 @@ def _scan(
     # 同层按批并行读取，避免为每个小文件单独调度。由调用线程汇总，失败时不交付部分清单。
     entries: dict[str, str | None] = {}
     size = scratch = 0
-    level: list[_Entry] = [(name, None) for name in ROOTS]
+    level: list[_Entry] = [(name, None) for name in roots]
     workers = min(2, _worker_budget())
     with ThreadPoolExecutor(workers) if workers > 1 else nullcontext() as pool:
         while level:
@@ -234,19 +248,20 @@ def batch_digest(
 ) -> str:
     # 只规范化一次根目录和本轮写入的路径。WindowsPath 比较时会忽略大小写。
     root = Path(os.path.abspath(root))
+    roots = snapshot.roots if snapshot else ROOTS
     if written:
         written = {Path(os.path.abspath(path)) for path in written}
     try:
         entries = (
-            _scan(root, reuse=snapshot, written=written)
-            if snapshot
-            else inventory(root)
+            _scan(root, roots=roots, reuse=snapshot, written=written)
+            if snapshot and snapshot.metadata
+            else _scan(root, roots=roots)
         )
     except _SnapshotDirectoryChanged:
         if unchanged:
             raise
         # 拆卸钩子可以重建目录。退出回执描述当前目录树，不再复用拆卸前的摘要。
-        entries = inventory(root)
+        entries = _scan(root, roots=roots)
     for name in SIDECARS:
         entries.pop(name, None)
         if (
@@ -255,7 +270,7 @@ def batch_digest(
             and info.st_size
         ):
             return ""
-    if unchanged and snapshot and entries != snapshot.entries:
+    if unchanged and snapshot and snapshot.metadata and entries != snapshot.entries:
         return ""
     return source_digest(entries)
 
@@ -418,6 +433,19 @@ def _pack_files(
     return expected
 
 
+def publish_online_backup(root: Path, operation_id: str) -> dict:
+    """无生命周期计划的旧入口也遵循 Electron 已协商的目录范围。"""
+    path = _active_path(root)
+    if check_location(path) is None:
+        snapshot = BackupSnapshot(roots=LEGACY_ROOTS)
+    else:
+        active = _record(path)
+        if active["operationId"] != operation_id:
+            raise ValueError("操作备份编号与当前批次不一致")
+        snapshot = BackupSnapshot.from_operation(active)
+    return publish_backup(root, operation_id, snapshot=snapshot)
+
+
 def publish_backup(
     root: Path, operation_id: str, *, snapshot: BackupSnapshot | None = None
 ) -> dict:
@@ -428,7 +456,9 @@ def publish_backup(
     started = perf_counter()
     checkpoint_databases(root)
     snapshot = snapshot or BackupSnapshot()
-    snapshot.entries = before = _scan(root, check_space=True, capture=snapshot)
+    snapshot.entries = before = _scan(
+        root, roots=snapshot.roots, check_space=True, capture=snapshot
+    )
     with (
         tempfile.TemporaryDirectory(dir=final.parent) as scratch,
         tempfile.NamedTemporaryFile(
@@ -458,7 +488,7 @@ def publish_backup(
             temporary.close()
             with zipfile.ZipFile(path) as archive:
                 if (
-                    validate_entries(archive) != expected
+                    validate_entries(archive, snapshot.roots) != expected
                     or archive.testzip() is not None
                 ):
                     raise ValueError("Invalid operation backup ZIP")
@@ -476,7 +506,7 @@ def publish_backup(
             "backupId": operation_id,
             "archivePath": relative,
             "archiveSha256": archive_hash,
-            "directories": list(ROOTS),
+            "directories": list(snapshot.roots),
             "completedAt": datetime.now(UTC).isoformat(),
             "verifiedAtStop": "pending",
             "restoreRequiredBeforeConfigLoad": True,

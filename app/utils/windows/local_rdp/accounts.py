@@ -216,17 +216,17 @@ def add(request: dict) -> dict:
 def _credential_store(target_sid: str) -> tuple[Path, str]:
     from app.core import Config
 
-    # Share protection, not the desktop-clone file or its account namespace.
-    return Config.config_path / "local-rdp" / "credentials.json", (
-        f"{_current_sid()}/{target_sid}"
-    )
+    return Config.config_path / "setting.yaml", (f"{_current_sid()}/{target_sid}")
 
 
 def _save_password(target_sid: str, password: str) -> None:
     try:
         path, key = _credential_store(target_sid)
         credentials.save(
-            path, key, credentials.LoginChoice("password", f"{key}\0{password}")
+            path,
+            key,
+            credentials.LoginChoice("password", f"{key}\0{password}"),
+            store="local-rdp",
         )
     except (credentials.CredentialError, OSError, ValueError):
         raise RuntimeError("无法保存 Windows 登录凭据，请重试") from None
@@ -235,7 +235,7 @@ def _save_password(target_sid: str, password: str) -> None:
 def _load_password(target_sid: str) -> str:
     path, key = _credential_store(target_sid)
     try:
-        choice = credentials.load(path, key)
+        choice = credentials.load(path, key, store="local-rdp")
     except credentials.CredentialError as exc:
         if exc.code == "password_required":
             raise RuntimeError("通道缺少 Windows 登录凭据，请重新绑定账户") from None

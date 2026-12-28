@@ -315,9 +315,7 @@ def test_environment_repair_finishes_before_connection(
             }
         )
         assert reports[-1] == ("state", {"state": "connected", "sessionId": 42})
-        assert not (
-            tmp_path / "config" / "desktop-session" / "credentials.json"
-        ).exists()
+        assert not (tmp_path / "config" / "setting.yaml").exists()
     else:
         with pytest.raises(host.RepairError, match="environment_recheck_failed"):
             instance.command({"action": "repair", "approvedRepairs": ["child_enabled"]})
@@ -526,10 +524,13 @@ def test_automatic_connection_keeps_password_prompt_available(
 
     from app.execution_session.child_session import host
 
-    credential_path = tmp_path / "config" / "desktop-session" / "credentials.json"
+    credential_path = tmp_path / "config" / "setting.yaml"
     if saved_password:
         credential_path.parent.mkdir(parents=True)
-        credential_path.write_text('{"account": "AA=="}', encoding="utf-8")
+        credential_path.write_text(
+            '{"WindowsCredentials": {"desktop-session": {"account": "AA=="}}}',
+            encoding="utf-8",
+        )
 
     def reject_outdated_password(*_):
         assert saved_password
@@ -575,7 +576,10 @@ def test_automatic_connection_keeps_password_prompt_available(
 
     assert reports[-1][1]["code"] == "rdp_authentication_failed"
     if saved_password:
-        assert credential_path.read_text() == '{"account": "AA=="}'
+        assert (
+            credential_path.read_text()
+            == '{"WindowsCredentials": {"desktop-session": {"account": "AA=="}}}'
+        )
     else:
         assert not credential_path.exists()
 

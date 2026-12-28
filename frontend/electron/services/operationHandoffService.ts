@@ -10,9 +10,12 @@ function object(value: unknown): Obj {
   return Object.fromEntries(Object.entries(value))
 }
 
-function checkedBackup(value: unknown, id: string, kind: string, online: boolean) {
+function checkedBackup(value: unknown, id: string, kind: string, online: boolean, twoDir: boolean) {
   const b = object(value)
-  if (JSON.stringify(b.directories) !== JSON.stringify(['config', 'data', 'history']))
+  if (
+    JSON.stringify(b.directories) !==
+    JSON.stringify(twoDir ? ['config', 'data'] : ['config', 'data', 'history'])
+  )
     throw new Error('备份目录清单无效')
   if (
     kind === 'first_run' &&
@@ -67,7 +70,8 @@ type BackupRequest = { operationId: string; ownerId: string; instanceId: string 
 
 export async function onlineBackup(
   request: BackupRequest,
-  control: (endpoint: 'change-drain/backup', body: BackupRequest) => Promise<Response>
+  control: (endpoint: 'change-drain/backup', body: BackupRequest) => Promise<Response>,
+  twoDir = false
 ) {
   let response: Response
   let payload: Obj
@@ -91,7 +95,13 @@ export async function onlineBackup(
       detail.canSafelyResume === true
     )
   }
-  const result = checkedBackup(payload.backup, request.operationId, 'online_plugin_batch', true)
+  const result = checkedBackup(
+    payload.backup,
+    request.operationId,
+    'online_plugin_batch',
+    true,
+    twoDir
+  )
   if (typeof payload.sourceDigest === 'string') result.beforeDigest = payload.sourceDigest
   return result
 }
@@ -105,6 +115,10 @@ export class OperationHandoff {
   ) {}
 
   private async run(command: OperationCommand) {
+    return (await this.checkedRun(command)).result.details
+  }
+
+  private async checkedRun(command: OperationCommand) {
     const r = await this.runtime.operation(command, this.id, this.dataRoot)
     if (
       r.protocolErrors.length ||
@@ -121,7 +135,7 @@ export class OperationHandoff {
         typeof details.retryable === 'boolean' ? details.retryable : r.result.retryable,
         r.result.message
       )
-    return details
+    return r
   }
 
   async verifyTakeover() {
@@ -131,9 +145,16 @@ export class OperationHandoff {
   }
 
   async quiescentBackup(kind: string) {
-    const result = await this.run('backup-quiescent')
+    const run = await this.checkedRun('backup-quiescent')
+    const result = run.result.details
     if (result.oldBackendExited !== true) throw new Error('Runtime 未确认旧后端退出')
-    return checkedBackup(result.backup, this.id, kind, false)
+    return checkedBackup(
+      result.backup,
+      this.id,
+      kind,
+      false,
+      run.hello.capabilities.includes('operation.two_dir_backup.v1')
+    )
   }
 
   async swap() {

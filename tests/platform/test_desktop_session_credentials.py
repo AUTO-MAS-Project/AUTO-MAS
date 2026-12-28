@@ -11,19 +11,30 @@ import pytest
 pytestmark = pytest.mark.skipif(sys.platform != "win32", reason="需要 Windows")
 
 
-def test_credentials_accept_legacy_entries_and_clear_only_current_account(tmp_path):
+def test_credentials_accept_legacy_entries_and_clear_only_current_account(
+    tmp_path, isolated_app_paths
+):
+    from app.core.config.layout import migrate_layout
+    from app.core.config.upgrade import MIGRATION_RECORD
     from app.execution_session.child_session import credentials
+    from app.utils.common.io import read_dict_file
+    from app.utils.common.login_store import KEY
 
     path = credentials.credential_path(tmp_path)
-    path.parent.mkdir(parents=True)
+    legacy = path.parent / "desktop-session/credentials.json"
+    legacy.parent.mkdir(parents=True)
     password = credentials.LoginChoice("password", "example-password")
     encoded = credentials.encode(credentials.Credential("local-a", "example-password"))
-    path.write_text(json.dumps({"local-a": encoded, "local-b": None}), encoding="utf-8")
+    legacy.write_text(
+        json.dumps({"local-a": encoded, "local-b": None}), encoding="utf-8"
+    )
+    migrate_layout(isolated_app_paths, path.parent / MIGRATION_RECORD)
+    assert not legacy.exists()
     assert credentials.load(path, "local-a") == password
     assert credentials.load(path, "local-b") == credentials.LoginChoice("passwordless")
 
     credentials.save(path, "local-a", credentials.LoginChoice("credssp"))
-    assert json.loads(path.read_text(encoding="utf-8")) == {
+    assert read_dict_file(path)[KEY]["desktop-session"] == {
         "local-a": {"mode": "credssp"},
         "local-b": None,
     }
@@ -38,6 +49,17 @@ def test_credentials_accept_legacy_entries_and_clear_only_current_account(tmp_pa
     assert credentials.load(path, "local-a") == password
     credentials.save(path, "local-a", credentials.LoginChoice("passwordless"))
     assert credentials.load(path, "local-a") == credentials.LoginChoice("passwordless")
+
+
+def test_credentials_foreign_or_unreadable_never_selects_passwordless(tmp_path):
+    from app.execution_session.child_session import credentials
+
+    path = credentials.credential_path(tmp_path)
+    path.parent.mkdir()
+    path.write_text('WindowsCredentials: {desktop-session: {local: "AQID"}}')
+    for user in ("foreign", "local"):
+        with pytest.raises(credentials.CredentialError, match="credential_unreadable"):
+            credentials.load(path, user)
 
 
 @pytest.fixture

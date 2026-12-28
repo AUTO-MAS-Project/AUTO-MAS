@@ -434,6 +434,8 @@ export class PluginBatchService {
     const op = newOperation(version, saved.initializedVersion, undefined, false, {
       ...saved.initializedEnvironment?.excludedVersions,
     })
+    const twoDir = capabilities.hello.capabilities.includes('operation.two_dir_backup.v1')
+    if (twoDir) op.backup.directories = ['config', 'data']
     op.kind = 'online_plugin_batch'
     const newId = op.operationId
     let id = existingId ?? newId
@@ -727,12 +729,15 @@ export class PluginBatchService {
       backupUnconfirmed = true
       progress('正在刷盘并保存本批数据备份')
       op.failureEvidence.lastSuccessfulStage = 'candidate_verify'
-      op.backup = await onlineBackup({ operationId: id, ownerId, instanceId }, (endpoint, body) =>
-        backend.requestHandoffControl(endpoint, {
-          ...body,
-          leaseId,
-          planDigest: confirmed?.lifecycle?.digest,
-        })
+      op.backup = await onlineBackup(
+        { operationId: id, ownerId, instanceId },
+        (endpoint, body) =>
+          backend.requestHandoffControl(endpoint, {
+            ...body,
+            leaseId,
+            planDigest: confirmed?.lifecycle?.digest,
+          }),
+        twoDir
       )
       backupUnconfirmed = false
       signal.throwIfAborted()

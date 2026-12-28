@@ -5,6 +5,7 @@ import os
 import sqlite3
 import subprocess
 import sys
+from contextlib import closing
 from pathlib import Path
 
 import pytest
@@ -54,6 +55,7 @@ assert Config.resource_path == Config.source_path / "res"
 assert (Config.resource_path / "version.json").is_file()
 for name, directory in {
     "config_path": "config", "data_path": "data", "debug_path": "debug", "temp_path": "temp",
+    "cache_path": "cache", "state_path": "state", "backup_path": "backup",
     "history_path": "history", "script_path": "script", "plugins_path": "plugins",
 }.items():
     assert getattr(Config, name) == root / directory, name
@@ -340,3 +342,119 @@ async def run():
 asyncio.run(run())
 """
     _run_config_startup(tmp_path, code)
+
+
+def test_layout_upgrade_preserves_settings_hardlinks_and_ledger(tmp_path):
+    """启动写回不泄露或覆盖密文。旧数据回放不能回退已投递的通知。"""
+    (tmp_path / "data").mkdir()
+    with closing(sqlite3.connect(tmp_path / "data/data.db")) as db, db:
+        db.execute("CREATE TABLE version(v text)")
+        db.execute("INSERT INTO version VALUES ('v2.5')")
+    config = tmp_path / "config"
+    config_io.write_file(
+        config / "setting.yaml",
+        {"Update": {"FluxdownPath": str(tmp_path / "data/fluxdown/bin/fluxdown.exe")}},
+    )
+    config_io.write_file(
+        config / "desktop-session/credentials.json", {"user": {"mode": "credssp"}}
+    )
+    config_io.write_file(config / "local-rdp/credentials.json", {"host/target": "AQID"})
+    fixtures = {
+        "data/maafw_runner_jobs/job": "temp/maafw_runner_jobs/job",
+        "data/maafw_project_locks/lock": "state/maafw_project_locks/lock",
+        "data/mfw/abc/project": "cache/mfw/abc/project",
+        "data/maafw_blobs/aa/file": "cache/maafw_blobs/aa/file",
+        "data/maafw_update_cache/pkg": "cache/maafw_update_cache/pkg",
+        "data/cache/maafw_interface_loader/item": "cache/maafw_interface_loader/item",
+        "data/maafw_agent_constraints/agent": "cache/maafw_agent_constraints/agent",
+        "config/maafw_env_cache/probe": "cache/maafw_env_cache/probe",
+        "config/maafw_agent_venvs/python": "cache/maafw_agent_venvs/python",
+        "data/script/MaaFWBackups/original": "backup/script/MaaFWBackups/original",
+        "config/maafw_runtime_pool/library": "cache/maafw_runtime_pool/library",
+        "config/desktop-session/pending_reboot_resolved.json": "state/desktop-session/pending_reboot_resolved.json",
+        "config/legacy-json/old.json": "backup/migrations/legacy-json/old.json",
+        "config/scripts.yaml.m9a-managed-20260101.bak": "backup/migrations/scripts.yaml.m9a-managed-20260101.bak",
+        "data/maafw_notifications/delivery.sqlite3": "state/maafw_notifications/delivery.sqlite3",
+        "data/fluxdown/bin/fluxdown.exe": "cache/fluxdown/bin/fluxdown.exe",
+        "data/fluxdown_server/token": "state/fluxdown/server/token",
+        "data/GameApk/game.apk": "cache/downloads/GameApk/game.apk",
+        "data/script/GeneralBackups/save": "backup/script/GeneralBackups/save",
+        "data/script/Temp/config.temp": "temp/script/Temp/config.temp",
+        "data/plugin-market-official-v2-cache.json": "cache/plugin-market-official-v2-cache.json",
+    }
+    for name in fixtures:
+        path = tmp_path / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(name.encode())
+    link = tmp_path / "link"
+    link.hardlink_to(tmp_path / "config/maafw_runtime_pool/library")
+    startup = """
+import asyncio
+from app.core import Config
+from app.config import config_manager
+async def run():
+    await Config.check_data()
+    await config_manager.flush()
+    assert 'WindowsCredentials' not in Config.setting.model_dump(mode='json', context={'audience':'api'})
+asyncio.run(run())
+"""
+    _run_config_startup(tmp_path, startup)
+    for old, new in fixtures.items():
+        assert not (tmp_path / old).exists()
+        assert (tmp_path / new).read_bytes() == old.encode()
+    assert link.samefile(tmp_path / "cache/maafw_runtime_pool/library")
+    settings = config_io.read_dict_file(config / "setting.yaml")
+    assert settings["WindowsCredentials"] == {
+        "desktop-session": {"user": {"mode": "credssp"}},
+        "local-rdp": {"host/target": "AQID"},
+    }
+    assert settings["Update"]["FluxdownPath"] == str(
+        tmp_path / "cache/fluxdown/bin/fluxdown.exe"
+    )
+    for name in ("desktop-session", "local-rdp"):
+        assert not (config / name / "credentials.json").exists()
+    record = config / ".config-migration-v2.json"
+    assert (
+        config_io.read_dict_file(record)["steps"]["data_directory_layout"]["state"]
+        == "complete"
+    )
+    # 模拟恢复迁移前的操作归档。
+    record.unlink()
+    old = tmp_path / "data/maafw_notifications/delivery.sqlite3"
+    old.parent.mkdir()
+    old.write_bytes(b"stale")
+    _run_config_startup(tmp_path, startup)
+    assert not old.exists()
+    assert (
+        tmp_path / "state/maafw_notifications/delivery.sqlite3"
+    ).read_bytes() != b"stale"
+    assert [
+        p.read_bytes()
+        for p in (tmp_path / "backup/migrations/conflicts").rglob("delivery.sqlite3")
+    ] == [b"stale"]
+
+
+def test_layout_invalid_credentials_do_not_commit_partial_settings(isolated_app_paths):
+    from app.core.config.layout import finish_layout, migrate_layout
+
+    config = isolated_app_paths
+    record = config.config_path / ".config-migration-v2.json"
+    desktop = config.config_path / "desktop-session/credentials.json"
+    rdp = config.config_path / "local-rdp/credentials.json"
+    settings = config.config_path / "setting.yaml"
+    config_io.write_file(desktop, {"user": "AQID"})
+    config_io.write_file(rdp, {"host": "!!"})
+    with pytest.raises(ValueError, match="重新录入"):
+        migrate_layout(config, record)
+    assert desktop.exists() and rdp.exists()
+    assert not settings.exists() and not record.exists()
+
+    config_io.write_file(rdp, {"host": "BAUG"})
+    migrate_layout(config, record)
+    migrate_layout(config, record)  # 上次已合并，写入迁移检查点前中断
+    finish_layout(config, record)
+    assert config_io.read_dict_file(settings)["WindowsCredentials"] == {
+        "desktop-session": {"user": "AQID"},
+        "local-rdp": {"host": "BAUG"},
+    }
+    assert not desktop.exists() and not rdp.exists()

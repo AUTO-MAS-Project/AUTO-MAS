@@ -17,7 +17,6 @@ import shutil
 import uuid
 from contextlib import suppress
 from datetime import datetime
-from pathlib import Path
 
 import app.core.notify.report as _node_report
 from app.config import LockTicket, config_manager
@@ -230,7 +229,7 @@ class GeneralManager(ScriptManagerBase):
         if script_config_path is None:
             raise ValueError("ConfigPath未配置，请检查路径设置")
         self.script_config_path = script_config_path
-        self.temp_path = Path.cwd() / f"data/{self.script_info.script_id}/Temp"
+        self.temp_path = Config.temp_path / self.script_info.script_id / "Temp"
 
         if self.script_config.Game.Enabled:
             if self.script_config.Game.Type == "Emulator":

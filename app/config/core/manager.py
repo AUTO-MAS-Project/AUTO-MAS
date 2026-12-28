@@ -1310,15 +1310,8 @@ class ConfigManager:
                 if self._roots.get(root.uid) is not record:
                     continue
                 phase = "write"
-                # 激活、还原也会推进修订号，内容相同就保留原文件。
-                if (
-                    not record.path.is_file()
-                    or _utils_io.read_dict_file(record.path, allow_empty=True)
-                    != payload
-                ):
-                    _utils_io.write_file(record.path, payload)
-                    if written is not None:
-                        written.add(record.path.absolute())
+                if root.write_if_changed(record.path, payload) and written is not None:
+                    written.add(record.path.absolute())
             except Exception as exc:
                 if self._roots.get(root.uid) is not record:
                     continue

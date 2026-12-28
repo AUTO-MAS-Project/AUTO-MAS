@@ -169,7 +169,7 @@ async def _report_install_progress(
 
 def _install_dir() -> Path:
     """安装目录：MAS 用户数据目录，跟随 MAS 本体而不是 repo/ 资源目录。"""
-    return Config.data_path / "fluxdown" / "bin"
+    return Config.cache_path / "fluxdown" / "bin"
 
 
 def _platform_asset() -> tuple[str, str, str]:
@@ -901,7 +901,7 @@ async def _install_locked(
     if need_server and not release.server_sha256:
         raise RuntimeError("Server 包缺少可信 SHA-256 摘要")
 
-    temp = Config.data_path / "fluxdown" / "install_tmp"
+    temp = Config.temp_path / "fluxdown" / "install_tmp"
     work, extracted = temp / "download", temp / "extract"
     _clear_managed_dir(temp)
     os.makedirs(native_path(work, force=True), exist_ok=True)

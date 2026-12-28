@@ -49,7 +49,6 @@ _HPATCHZ_URL = (
 )
 _HPATCHZ_ZIP_SHA256 = "77f141386e5d8f785c1c846e10fbbc19b6c05aa00e3f59cc44670fb3f0e2ae94"
 _HPATCHZ_MEMBER = update_native.HPATCHZ_MEMBER
-_HPATCHZ_CACHE_DIR = Path.cwd() / "data" / "cache" / "hpatchz"
 
 
 def _install_hpatchz(zip_path: Path, exe: Path) -> None:
@@ -85,7 +84,10 @@ async def ensure_hpatchz(
 
     if update_native.HPATCHZ_FILENAME is None:
         raise UnsupportedPlatformError("hpatchz")
-    exe = _HPATCHZ_CACHE_DIR / update_native.HPATCHZ_FILENAME
+    from app.utils.common import work_paths
+
+    cache = work_paths.current().cache_path / "hpatchz"
+    exe = cache / update_native.HPATCHZ_FILENAME
     # 敢只看文件在不在，是因为落位走原子改名：中途被杀只会留下 .tmp
     if exe.is_file():
         return exe
@@ -93,7 +95,7 @@ async def ensure_hpatchz(
     if on_progress is not None:
         await on_progress(f"正在获取增量补丁工具 hpatchz {_HPATCHZ_VERSION}...")
     logger.info("正在获取增量补丁工具 hpatchz {}", _HPATCHZ_VERSION)
-    zip_path = _HPATCHZ_CACHE_DIR / "hpatchz.zip"
+    zip_path = cache / "hpatchz.zip"
     async with httpx.AsyncClient(
         timeout=timeout, follow_redirects=True, proxy=proxy
     ) as client:
