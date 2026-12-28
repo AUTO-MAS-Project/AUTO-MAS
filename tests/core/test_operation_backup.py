@@ -117,20 +117,18 @@ def test_inventory_rejects_directory_replaced_during_read(tmp_path, monkeypatch)
 
 
 def test_backup_does_not_publish_partial_inventory(tmp_path, monkeypatch):
-    from app.core import operation_backup
-
     data = tmp_path / "data"
     data.mkdir()
     for index in range(100):
         (data / str(index)).touch()
-    original = operation_backup.hexdigest
+    original = Path.open
 
-    def read(path, buffer):
+    def read(path, *args, **kwargs):
         if path == data / "80":
             raise PermissionError(path)
-        return original(path, buffer)
+        return original(path, *args, **kwargs)
 
-    monkeypatch.setattr(operation_backup, "hexdigest", read)
+    monkeypatch.setattr(Path, "open", read)
     with pytest.raises(PermissionError):
         publish_backup(tmp_path, ID)
     assert not list((tmp_path / "backup").iterdir())
@@ -166,6 +164,133 @@ def publish(root, manifest):
         )
     )
     return result
+
+
+def test_written_paths_match_relative_root(operation, monkeypatch):
+    from app.core.operation_backup import BackupSnapshot, batch_digest
+
+    root, _ = operation
+    path = root / "config/settings.yaml"
+    path.write_bytes(b"one")
+    os.utime(path, (1600000000, 1600000000))
+    snapshot = BackupSnapshot()
+    original = publish_backup(root, ID, snapshot=snapshot)["sourceDigest"]
+    path.write_bytes(b"two")
+    os.utime(path, (1600000000, 1600000000))
+    monkeypatch.chdir(root)
+    expected = source_digest(inventory(root))
+    assert expected != original
+    assert batch_digest(Path("."), snapshot, {path}) == expected
+    assert (
+        batch_digest(root, snapshot, {root / "data/../config/settings.yaml"})
+        == expected
+    )
+
+
+def test_backup_checks_opened_file_identity(operation, monkeypatch):
+    root, _ = operation
+    path = root / "data/file"
+    path.write_bytes(b"one")
+    if not path.stat().st_ino:
+        pytest.skip("File system does not expose file identity")
+    original = Path.open
+
+    def replace(path_to_open, mode="r", *args, **kwargs):
+        if path_to_open == path and mode == "rb" and not (root / "old").exists():
+            path.rename(root / "old")
+            path.write_bytes(b"one")
+        return original(path_to_open, mode, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", replace)
+    with pytest.raises(ValueError, match="changed"):
+        publish_backup(root, ID)
+    assert not list((root / "backup").iterdir())
+
+
+def test_zip_writer_is_append_only(operation, monkeypatch):
+    root, _ = operation
+    original = zipfile.ZipFile.__init__
+
+    def check_stream(self, file, mode="r", *args, **kwargs):
+        if mode == "w":
+            assert file.writable() and not file.seekable()
+        original(self, file, mode, *args, **kwargs)
+
+    monkeypatch.setattr(zipfile.ZipFile, "__init__", check_stream)
+    publish_backup(root, ID)
+
+
+def test_backup_reads_stable_source_once_and_hashes_final_zip(operation, monkeypatch):
+    root, _ = operation
+    source = root / "data/asset.png"
+    source.write_bytes(b"image")
+    os.utime(source, (1600000000, 1600000000))
+    with closing(sqlite3.connect(root / "data/data.db")) as db:
+        db.execute("CREATE TABLE example(id)")
+        db.execute("INSERT INTO example VALUES (1)")
+        db.commit()
+    expected = source_digest(inventory(root))
+    reads = []
+    original = Path.open
+
+    def observe(path, mode="r", *args, **kwargs):
+        if mode == "rb" and (path == source or path.suffix == ".tmp"):
+            reads.append(path)
+        return original(path, mode, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", observe)
+    result = publish_backup(root, ID)
+    assert set(result) == {"backup", "sourceDigest"}
+    assert result["sourceDigest"] == expected
+    archive = root / result["backup"]["archivePath"]
+    assert (
+        result["backup"]["archiveSha256"]
+        == "sha256:" + hashlib.sha256(archive.read_bytes()).hexdigest()
+    )
+    # 只统计源文件和单独计算临时 ZIP 摘要的读取。testzip() 仍通过 io.open 解压校验。
+    assert reads == [source]
+
+
+@pytest.mark.parametrize(
+    "change", ["same_tick", "add", "delete", "replace", "journal", "missing_root"]
+)
+def test_source_changed_during_pack(operation, monkeypatch, change):
+    root, _ = operation
+    directory = root / "data/assets"
+    directory.mkdir()
+    source = directory / "file"
+    source.write_bytes(b"one")
+    stamp = source.stat()
+    from app.core import operation_backup
+
+    original = operation_backup._pack_files
+
+    def mutate(*args, **kwargs):
+        result = original(*args, **kwargs)
+        if change == "same_tick":
+            source.write_bytes(b"two")
+            os.utime(source, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
+        elif change == "add":
+            (directory / "new").mkdir()
+        elif change == "delete":
+            source.unlink()
+        elif change == "missing_root":
+            (root / "history").rmdir()
+        elif change == "replace":
+            directory.rename(root / "old")
+            directory.mkdir()
+            source.write_bytes(b"one")
+        else:
+            (root / "data/data.db-journal").write_bytes(b"dirty")
+
+        return result
+
+    monkeypatch.setattr(operation_backup, "_pack_files", mutate)
+    if change in {"replace", "missing_root"}:
+        with pytest.raises(ValueError, match="changed"):
+            publish_backup(root, ID)
+    else:
+        assert publish_backup(root, ID)["sourceDigest"] == ""
 
 
 def test_managed_start_skips_legacy_upgrade_backup(operation, monkeypatch):
@@ -267,6 +392,7 @@ def test_online_backup_round_trips_large_entries(
     for name, content in files.items():
         (root / name).write_bytes(content)
     result = publish(root, manifest)
+    assert result["sourceDigest"] == source_digest(inventory(root))
     with zipfile.ZipFile(root / result["backup"]["archivePath"]) as archive:
         assert archive.testzip() is None
         for name, content in files.items():
