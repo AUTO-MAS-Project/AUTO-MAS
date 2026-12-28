@@ -45,7 +45,7 @@
             :records="selectedRecords"
             :selected-record-index="selectedRecordIndex"
             :recruit-statistics="selectedStatistics.recruit"
-            :drop-statistics="selectedStatistics.drops"
+            :drop-summary="selectedStatistics.dropSummary"
             :matrix-statistics="selectedStatistics.matrix"
             :pull-count-statistics="selectedStatistics.pulls"
             @select-record="handleSelectRecord"
@@ -64,7 +64,7 @@
       :record-status="currentRecordStatus"
       :error-message="currentErrorMessage"
       :recruit-statistics="detailStatistics.recruit"
-      :drop-statistics="detailStatistics.drops"
+      :drop-summary="detailStatistics.dropSummary"
       :matrix-statistics="detailStatistics.matrix"
       :pull-count-statistics="detailStatistics.pulls"
       :attachments="currentDetail?.attachments ?? []"
@@ -139,8 +139,8 @@ const currentRecordDate = ref('')
 const currentRecordStatus = ref('')
 const currentErrorMessage = ref('')
 
-const selectedStatistics = computed(() => historyStatistics(selectedUserData.value?.data))
-const detailStatistics = computed(() => historyStatistics(currentDetail.value?.data))
+const selectedStatistics = computed(() => historyStatistics(selectedUserData.value))
+const detailStatistics = computed(() => historyStatistics(currentDetail.value))
 
 const handleModeUpdate = (mode: string) => {
   searchForm.mode = mode as typeof searchForm.mode

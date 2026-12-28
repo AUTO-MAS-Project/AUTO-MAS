@@ -178,6 +178,7 @@ export type { HistoryCounterStatistic } from './models/HistoryCounterStatistic';
 export { HistoryDetail } from './models/HistoryDetail';
 export type { HistoryDetailGetIn } from './models/HistoryDetailGetIn';
 export type { HistoryDetailGetOut } from './models/HistoryDetailGetOut';
+export type { HistoryDropSummary } from './models/HistoryDropSummary';
 export { HistoryIndexItem } from './models/HistoryIndexItem';
 export type { HistoryKeyedSnapshotStatistic } from './models/HistoryKeyedSnapshotStatistic';
 export { HistorySearchIn } from './models/HistorySearchIn';

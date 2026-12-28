@@ -42,21 +42,12 @@
             </div>
             <!-- 掉落统计 -->
             <a-popover
-              v-if="dropStatistics && Object.keys(dropStatistics).length > 0"
+              v-if="dropSummary.length > 0"
               placement="bottomLeft"
               trigger="hover"
             >
               <template #content>
-                <div class="drop-popover">
-                  <div v-for="(drops, stage) in dropStatistics" :key="stage" class="drop-stage">
-                    <div class="stage-name">{{ stage }}</div>
-                    <div class="stage-items">
-                      <span v-for="(count, item) in drops" :key="item" class="drop-item">
-                        {{ item }} ×{{ count }}
-                      </span>
-                    </div>
-                  </div>
-                </div>
+                <DropSummaryList :summary="dropSummary" variant="popover" />
               </template>
               <a-button size="small" class="drop-btn">
                 <GiftOutlined /> {{ t('core.history.log.viewDrops') }}
@@ -210,7 +201,8 @@ import { AppModal, StateView } from '@/components/ui'
 import VueMonacoEditor from '@/components/LocalMonacoEditor'
 import { computed, ref } from 'vue'
 import type { PullCountStatistics } from '@/types/history'
-import type { HistoryAttachment, HistoryStorageIssue } from '@/api'
+import type { HistoryAttachment, HistoryDropSummary, HistoryStorageIssue } from '@/api'
+import DropSummaryList from './DropSummaryList.vue'
 import HistoryAttachments from './HistoryAttachments.vue'
 import { statusLabelKey, statusTagColor } from '../historyStatus'
 
@@ -225,7 +217,7 @@ interface Props {
   recordStatus: string
   errorMessage?: string
   recruitStatistics: Record<string, number> | null
-  dropStatistics: Record<string, Record<string, number>> | null
+  dropSummary: HistoryDropSummary[]
   matrixStatistics: Record<string, string> | null
   pullCountStatistics: PullCountStatistics | null
   attachments: HistoryAttachment[]
