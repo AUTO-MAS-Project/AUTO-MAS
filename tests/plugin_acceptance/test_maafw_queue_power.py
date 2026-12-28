@@ -24,6 +24,7 @@ from tests.support.scheduler import scheduler as scheduler
         "failed",
         "host_device_expired",
         "host_device_valid",
+        "host_device_check_failed",
     ],
 )
 async def test_maafw_queue_power_after_embedded_manager_filters_accounts(
@@ -40,8 +41,8 @@ async def test_maafw_queue_power_after_embedded_manager_filters_accounts(
     sid = scripts.add(MaaFWConfig)
     await scripts.commit()
     users = scripts[sid].users
-    selected = users.add(MaaFWUserConfig, payload={"Info": {"Name": "指定账号"}})
-    users.add(MaaFWUserConfig, payload={"Info": {"Name": "未指定账号"}})
+    selected = users.add(MaaFWUserConfig, payload={"info": {"name": "指定账号"}})
+    users.add(MaaFWUserConfig, payload={"info": {"name": "未指定账号"}})
     await users.commit()
 
     declaration = ScriptTypeDecl(
@@ -72,11 +73,17 @@ async def test_maafw_queue_power_after_embedded_manager_filters_accounts(
         monkeypatch.setattr(
             "app.task.user_expander.acquire_configured_device", select_device
         )
-    if scenario in {"host_device_expired", "host_device_valid"}:
+    if scenario.startswith("host_device_"):
         subscribe_device = AsyncMock(side_effect=RuntimeError("模拟器已被占用"))
         monkeypatch.setattr(
             "app.task.script_expander.acquire_configured_device", subscribe_device
         )
+    if scenario == "host_device_check_failed":
+
+        def fail_admission(self, entry):
+            raise RuntimeError("账号状态读取失败")
+
+        monkeypatch.setattr(MaaFWExpander, "can_run_user", fail_admission)
     if scenario == "failed":
         monkeypatch.setattr(
             MaaFWPluginAutoProxyTask, "check_account", AsyncMock(return_value="Pass")
@@ -117,7 +124,7 @@ async def test_maafw_queue_power_after_embedded_manager_filters_accounts(
             await users.commit()
             assert selected not in users
         elif scenario in {"expired", "host_device_expired"}:
-            users[selected].Info.RemainedDay = 0
+            users[selected].info.remained_day = 0
             await users[selected].commit()
 
     monkeypatch.setattr("app.task.script_expander.execute_script_task", run_pre_script)
@@ -132,10 +139,10 @@ async def test_maafw_queue_power_after_embedded_manager_filters_accounts(
     (user_run,) = script_run.user_list
     assert user_run.user_id == str(selected)
     assert user_run.status == ("跳过" if scenario == "expired" else "异常")
-    if scenario in {"host_device_expired", "host_device_valid"}:
+    if scenario.startswith("host_device_"):
         subscribe_device.assert_awaited_once()
         assert "模拟器已被占用" in script_run.log
-        if scenario == "host_device_expired":
+        if scenario in {"host_device_expired", "host_device_check_failed"}:
             set_signal.assert_not_awaited()
         else:
             set_signal.assert_awaited_once_with(

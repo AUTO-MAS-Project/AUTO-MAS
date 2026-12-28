@@ -25,8 +25,11 @@ export const RUNTIME_EXECUTABLE_NAME = 'auto-mas-runtime.exe'
 /** 启动模式的环境变量名。 */
 export const RUNTIME_MODE_ENV = 'AUTO_MAS_RUNTIME_MODE'
 
-/** 手动指定 Runtime 可执行文件路径的环境变量名。 */
+/** 开发环境和本地验证包手动指定 Runtime 可执行文件路径的环境变量名。 */
 export const RUNTIME_EXE_ENV = 'AUTO_MAS_RUNTIME_EXE'
+
+/** 透传给 Runtime（再到后端）的本地 RDP 组件根目录环境变量名。 */
+export const RUNTIME_LOCAL_RDP_ROOT_ENV = 'AUTO_MAS_LOCAL_RDP_ROOT'
 
 /**
  * 后端启动链路。
@@ -143,15 +146,24 @@ export function recoverRuntimeBackup(runtimePath: string): boolean {
   }
 }
 
-/**
- * 定位 `auto-mas-runtime.exe`。
- *
- * 优先用环境变量显式指定的路径，其次查安装包捆绑位置 `process.resourcesPath`；捆绑位置
- * 缺失但留有上次更新 Runtime 的备份时先把备份改回来（见 {@link recoverRuntimeBackup}）。
- * 尚未捆绑时返回 null，由调用方转成 `RUNTIME_NOT_FOUND`。
- */
+/** build-local-package.ps1 标记的验证包跟踪 dev 后端，也允许验证本地 Runtime。 */
+export function isLocalDevelopmentPackage(): boolean {
+  return (
+    isPackagedApplication() &&
+    !!process.resourcesPath &&
+    fs.existsSync(path.join(process.resourcesPath, 'auto-mas-backend-dev'))
+  )
+}
+
+/** 启动与更新共用同一覆盖规则，避免安装版继承开发者的旧构建或跳过更新。 */
+export function getRuntimeExecutableOverride(): string | undefined {
+  if (!isDevelopmentEnvironment() && !isLocalDevelopmentPackage()) return undefined
+  return process.env[RUNTIME_EXE_ENV]?.trim()
+}
+
+/** 日常安装版只使用随包 Runtime，缺失时先尝试恢复上次更新的备份。 */
 export function resolveRuntimeExecutable(): string | null {
-  const configured = process.env[RUNTIME_EXE_ENV]?.trim()
+  const configured = getRuntimeExecutableOverride()
   if (configured) {
     if (isExistingFile(configured)) {
       return path.resolve(configured)
@@ -241,4 +253,30 @@ export function resolveRuntimeDirectories(
 
 export function resolveRuntimeLaunchConfig(appRoot: string): RuntimeLaunchConfig {
   return { ...resolveRuntimeDirectories(appRoot), runtimePath: resolveRuntimeExecutable() }
+}
+
+/**
+ * 计算本地 RDP 组件（`local-rdp/` 与 `rdp-wrapper/`）的唯一落盘与读取根目录。
+ *
+ * - 打包安装版或显式 `AUTO_MAS_ENV=production`：落在安装目录的 `resources/`
+ *   （安装版挂载 `AUTO_MAS_BACKEND_REPO` 时也固定指向安装目录 `resources/`，避免误写进源码仓）；
+ * - 未打包源码 Electron（无论是否指定 `AUTO_MAS_BACKEND_REPO` / 复用发行版目录）：
+ *   统一落在目标源码仓的 `frontend/build-native/`。
+ */
+export function resolveLocalRdpComponentRoot(appRoot: string): string {
+  if (isPackagedApplication() || process.env.AUTO_MAS_ENV === 'production') {
+    if (isPackagedApplication()) {
+      const resourcesPath =
+        typeof process.resourcesPath === 'string' && process.resourcesPath.trim()
+          ? process.resourcesPath.trim()
+          : ''
+      if (resourcesPath) return path.resolve(resourcesPath)
+      if (typeof app?.getPath === 'function') {
+        return path.join(path.dirname(app.getPath('exe')), 'resources')
+      }
+    }
+    return path.join(path.resolve(appRoot), 'resources')
+  }
+  const repoRoot = resolveRuntimeDirectories(appRoot).repo ?? appRoot
+  return path.join(path.resolve(repoRoot), 'frontend', 'build-native')
 }

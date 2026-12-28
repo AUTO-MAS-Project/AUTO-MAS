@@ -38,6 +38,14 @@ jobs:
           persist-credentials: false
           fetch-depth: 0
 
+      - name: 设置 Python 环境
+        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: '3.12'
+
+      - name: 安装版本解析依赖
+        run: python3 -m pip install --disable-pip-version-check --quiet packaging==25.0
+
       - name: 核对 SDK 变更声明
         if: github.event_name == 'pull_request'
         env:
@@ -45,12 +53,16 @@ jobs:
           PR_HEAD: ${{ github.event.pull_request.head.sha }}
           PR_TITLE: ${{ github.event.pull_request.title }}
           SDK_CHANGE: ${{ contains(github.event.pull_request.labels.*.name, 'sdk-change') }}
+          SDK_ROLLBACK: ${{ contains(github.event.pull_request.labels.*.name, 'sdk-rollback') }}
           RELEASE: ${{ contains(github.event.pull_request.labels.*.name, 'release') }}
         run: |
           git fetch --no-tags origin "+refs/heads/${BASE_REF}:refs/remotes/origin/${BASE_REF}"
           args=(--base "origin/${BASE_REF}" --head "$PR_HEAD")
           if [ "$SDK_CHANGE" = true ]; then
             args+=(--sdk-change)
+          fi
+          if [ "$SDK_ROLLBACK" = true ]; then
+            args+=(--sdk-rollback)
           fi
           if [ "$RELEASE" = true ] || [[ "$PR_TITLE" == Release\ v* ]]; then
             args+=(--kind release)

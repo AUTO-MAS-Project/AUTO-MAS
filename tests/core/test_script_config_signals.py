@@ -2,7 +2,9 @@
 
 import asyncio
 import json
+from datetime import date
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Annotated
 from uuid import uuid4
 
@@ -638,6 +640,61 @@ async def test_account_data_removed_only_after_configuration_persists(
         assert not account_dir.exists()
     finally:
         config_manager.unregister_root(scripts)
+
+
+async def test_hourly_cleanup_retries_only_confirmed_script_removals(
+    tmp_path, monkeypatch
+):
+    from app.core import timer
+
+    store = tmp_path / "scripts.yaml"
+    scripts = ScriptConfigCollection.build(GeneralConfig, file=store)
+    monkeypatch.setattr(Config, "ScriptConfig", scripts)
+    monkeypatch.setattr(Config, "data_path", tmp_path)
+    await scripts.activate()
+    monkeypatch.setattr(Config, "_script_configs_loaded", True)
+    deleted, retained = scripts.add(GeneralConfig), scripts.add(GeneralConfig)
+    await scripts.commit()
+    await config_manager.flush()
+    original = store.read_bytes()
+    directory = tmp_path / str(deleted)
+    directory.mkdir()
+    (directory / "save.txt").write_text("saved", encoding="utf-8")
+    with monkeypatch.context() as patch:
+        # 模拟文件占用，首次回收后目录仍在。
+        patch.setattr(script_models, "force_rmtree", lambda path: None)
+        scripts.remove(deleted)
+        await scripts.commit()
+
+    staging = tmp_path / ".script-removals"
+    pending = staging / str(deleted)
+    assert (pending / "save.txt").is_file()
+    protected = staging / str(retained)
+    protected.mkdir()
+    saved = store.read_bytes()
+    store.write_bytes(original)
+
+    clock = timer._MainTimer()
+    clock._last_cleanup_date = date.today().isoformat()
+    monkeypatch.setattr(timer._service_telemetry, "record_daily_active", lambda: False)
+
+    async def next_hour(seconds):
+        if store.read_bytes() == original:
+            # 内存虽已删除，磁盘仍引用时必须保留。
+            assert (pending / "save.txt").is_file()
+            store.write_bytes(saved)
+            return
+        raise asyncio.CancelledError
+
+    monkeypatch.setattr(
+        timer,
+        "asyncio",
+        SimpleNamespace(sleep=next_hour, CancelledError=asyncio.CancelledError),
+    )
+    with pytest.raises(asyncio.CancelledError):
+        await clock.hour_task()
+    assert not pending.exists()
+    assert protected.is_dir()
 
 
 async def test_restart_recovers_only_staged_data_still_referenced_by_config(

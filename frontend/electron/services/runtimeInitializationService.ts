@@ -9,13 +9,11 @@
  * 本模块负责 Runtime 命令映射与初始化、重试和诊断编排；后端生命周期由 backendService 管理。
  */
 
-import { existsSync } from 'node:fs'
 import { join } from 'node:path'
 
 import { app } from 'electron'
 
 import { getLogger } from './logger'
-import { isPackagedApplication } from './instanceConfig'
 import { observeInitializationStage } from './initializationAnalytics'
 import {
   claimStartupAttempt,
@@ -48,6 +46,7 @@ import {
   RuntimeLaunchConfig,
   createRuntimeClient,
   formatStartupLogs,
+  isLocalDevelopmentPackage,
   isRuntimeClientError,
 } from './runtime'
 
@@ -142,11 +141,7 @@ export function toRuntimeVersion(raw: string): string {
 
 /** 本地打包通过 alpha 目标跟踪 dev，其余包沿用调用方目标或应用版本。 */
 export function resolveRuntimeTargetVersion(targetVersion?: string): string {
-  if (
-    isPackagedApplication() &&
-    process.resourcesPath &&
-    existsSync(join(process.resourcesPath, 'auto-mas-backend-dev'))
-  ) {
+  if (isLocalDevelopmentPackage()) {
     const [baseVersion] = app.getVersion().split(/[-+]/)
     return `${toRuntimeVersion(baseVersion)}-alpha.1`
   }

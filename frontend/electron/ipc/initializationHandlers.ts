@@ -125,8 +125,8 @@ export function startDesktopStartup(
   )
 }
 
-export function localWindowExitProof(): symbol | undefined {
-  return runtimeBinaryUpdating ? undefined : getInitService().localWindowExitProof()
+export function localWindowExitProof(allowUnknown = false): symbol | undefined {
+  return runtimeBinaryUpdating ? undefined : getInitService().localWindowExitProof(allowUnknown)
 }
 
 export function reserveLocalWindowExit(proof: symbol): boolean {

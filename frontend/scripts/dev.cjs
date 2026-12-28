@@ -8,6 +8,17 @@ const DEV_SERVER_URL = 'http://127.0.0.1:5173/'
 async function ensureDevelopmentRdp(root, env = process.env, platform = process.platform) {
   if (platform !== 'win32') return
   const output = path.join(root, 'build-native')
+  const devFlag = (env.AUTO_MAS_LOCAL_RDP_DEV ?? '').trim().toLowerCase()
+  if (
+    devFlag === '1' ||
+    devFlag === 'true' ||
+    devFlag === 'yes' ||
+    fs.existsSync(path.join(output, '.local-rdp-dev')) ||
+    fs.existsSync(path.join(output, 'local-rdp', '.dev'))
+  ) {
+    console.log('[dev] 检测到本地 RDP 开发端标记，跳过自动复制与远端覆盖')
+    return
+  }
   const missing = ['rdp-wrapper', 'local-rdp'].filter(
     name => !fs.statSync(path.join(output, name), { throwIfNoEntry: false })?.isDirectory()
   )

@@ -46,6 +46,11 @@ async function render({
   const client = new QueryClient({ defaultOptions: { queries: { staleTime: Infinity } } })
   if (options) client.setQueryData(['game-binding-options', 'script', userId], options)
   client.setQueryData(['game-binding', 'script', userId], { binding })
+  client.setQueryData(['game-types'], { data: [{ configType: 'client' }] })
+  client.setQueryData(['games'], {
+    order: [{ uid: 'parent-client', type: 'client' }],
+    data: { 'parent-client': { info: { name: '旧客户端' } } },
+  })
   const route = { component: GameBindingFields }
   const router = createRouter({
     history: createMemoryHistory(),
@@ -92,7 +97,10 @@ async function render({
     defineComponent({
       inheritAttrs: false,
       setup(_, { attrs, emit, slots }) {
-        selects.push({ attrs, change: value => emit('change', value) })
+        selects.push({
+          attrs,
+          change: value => emit('change', 'label-in-value' in attrs ? { value } : value),
+        })
         return () => h('select', slots.default?.())
       },
     })
@@ -149,7 +157,7 @@ describe('游戏绑定显示和清理', () => {
     }
     const options = { supported: true, data: [{ value: 'new', label: 'new' }] }
     const editor = await render({ draft, options })
-    expect(editor.selects[0]!.attrs.value).toBe('old')
+    expect(editor.selects[0]!.attrs.value).toMatchObject({ value: 'old' })
     editor.selects[0]!.change('new')
     expect(draft.update).toHaveBeenCalledExactlyOnceWith({ game_id: 'new', device_id: '-' })
     expect(updateScript).not.toHaveBeenCalled()
@@ -202,6 +210,24 @@ describe('游戏绑定显示和清理', () => {
     await vi.waitFor(() =>
       expect(updateUser).toHaveBeenCalledWith('script', 'user', {
         game: { game_id: value, device_id: '-' },
+      })
+    )
+  })
+
+  it('已排除的账号目标只回显名称，仍可改为继承托管', async () => {
+    const { html, selects } = await render({
+      userId: 'user',
+      binding: { game_id: 'parent-client', device_id: '-' },
+      options: { supported: true, data: [{ value: '@parent', label: '@parent' }] },
+    })
+    expect(selects[0]!.attrs.value).toEqual({ value: 'parent-client', label: '旧客户端' })
+    expect(html).not.toContain('旧客户端')
+    expect(selects[1]!.attrs.disabled).toBe(true)
+    expect(updateUser).not.toHaveBeenCalled()
+    selects[0]!.change('@parent')
+    await vi.waitFor(() =>
+      expect(updateUser).toHaveBeenCalledWith('script', 'user', {
+        game: { game_id: '@parent', device_id: '-' },
       })
     )
   })

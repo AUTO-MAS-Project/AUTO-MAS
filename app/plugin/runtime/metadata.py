@@ -13,6 +13,7 @@ from email.message import Message
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, TypedDict
 
+from packaging.licenses import InvalidLicenseExpression, canonicalize_license_expression
 from packaging.requirements import Requirement
 from packaging.utils import canonicalize_name
 from packaging.version import Version
@@ -143,6 +144,21 @@ def parse_plugin_keywords(raw_kw: Any, *, package_name: str) -> str | None:
     return plugin_name
 
 
+def license_expression(*candidates: object) -> str:
+    """按优先级读取完整的 SPDX 表达式，旧 License 字段可能包含整份协议。"""
+    for value in candidates:
+        if not isinstance(value, str):
+            continue
+        text = value.strip()
+        if not text or len(text.splitlines()) != 1:
+            continue
+        try:
+            return canonicalize_license_expression(text)
+        except InvalidLicenseExpression:
+            continue
+    return ""
+
+
 def _flatten_metadata(
     meta: Message[Any, Any] | importlib_metadata.PackageMetadata | dict[str, Any],
 ) -> dict[str, Any]:
@@ -157,7 +173,9 @@ def _flatten_metadata(
             "summary": str(info.get("summary") or ""),
             "readme": str(info.get("description") or ""),
             "author": str(info.get("author") or info.get("author_email") or ""),
-            "license": str(info.get("license_expression") or info.get("license") or ""),
+            "license": license_expression(
+                info.get("license_expression"), info.get("license")
+            ),
             "raw_kw": info.get("keywords"),
             "raw_urls": info.get("project_urls") or {},
             "requires": (
@@ -177,7 +195,9 @@ def _flatten_metadata(
         "summary": str(meta.get("Summary") or ""),
         "readme": description if isinstance(description, str) else "",
         "author": str(meta.get("Author") or meta.get("Author-email") or ""),
-        "license": str(meta.get("License-Expression") or meta.get("License") or ""),
+        "license": license_expression(
+            meta.get("License-Expression"), meta.get("License")
+        ),
         "raw_kw": meta.get("Keywords"),
         "raw_urls": (get_all("Project-URL") if callable(get_all) else None) or [],
         "requires": (

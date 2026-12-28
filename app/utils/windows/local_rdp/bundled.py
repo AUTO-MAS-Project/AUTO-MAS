@@ -56,24 +56,39 @@ def root_directory() -> Path:
 def package_directory() -> Path:
     from app.core import Config
 
-    candidates = []
-    app_root = os.getenv("AUTO_MAS_APP_ROOT")
-    if app_root:
-        candidates.append(Path(app_root) / "resources" / "rdp-wrapper")
-    candidates.append(Path(Config.install_path) / "resources" / "rdp-wrapper")
-    # 安装布局中源码位于 <安装目录>/repo，资源与 repo 同级放在 <安装目录>/resources。
-    candidates.append(Path(__file__).resolve().parents[5] / "resources" / "rdp-wrapper")
-    # 源码运行时原生组件由 CI/本地构建输出到 frontend/build-native。
-    candidates.append(
+    # 桌面端通过 Runtime 显式透传组件根目录，避免未打包源码复用发行目录时前后端分叉。
+    explicit_root = os.getenv("AUTO_MAS_LOCAL_RDP_ROOT", "").strip()
+    if explicit_root:
+        return Path(explicit_root) / "rdp-wrapper"
+
+    # 源码运行时原生组件由 CI/本地构建或按需下载输出到 frontend/build-native。
+    dev_native = (
         Path(__file__).resolve().parents[4]
         / "frontend"
         / "build-native"
         / "rdp-wrapper"
     )
+    resource_candidates: list[Path] = []
+    app_root = os.getenv("AUTO_MAS_APP_ROOT")
+    if app_root:
+        resource_candidates.append(Path(app_root) / "resources" / "rdp-wrapper")
+    resource_candidates.append(Path(Config.install_path) / "resources" / "rdp-wrapper")
+    # 安装布局中源码位于 <安装目录>/repo，资源与 repo 同级放在 <安装目录>/resources。
+    resource_candidates.append(
+        Path(__file__).resolve().parents[5] / "resources" / "rdp-wrapper"
+    )
+    if os.getenv("AUTO_MAS_ENV") == "production":
+        candidates = resource_candidates
+    else:
+        candidates = [dev_native, *resource_candidates]
     for candidate in candidates:
         if (candidate / "manifest.json").is_file():
             return candidate
-    return candidates[-1]
+    return (
+        resource_candidates[0]
+        if os.getenv("AUTO_MAS_ENV") == "production"
+        else dev_native
+    )
 
 
 def custom_ini_path() -> Path:
@@ -445,7 +460,7 @@ def restart_service(work, *, start_after: bool) -> list[str]:
 
 def cleanup(
     transaction: UUID,
-    package: WrapperPackage,
+    package: WrapperPackage | None = None,
     *,
     dll_sha256: str | None = None,
     ini_sha256: str | None = None,
@@ -456,13 +471,14 @@ def cleanup(
     if directory.is_symlink() or not directory.is_dir():
         raise StepBlocked("deployment_path_invalid")
     for name, expected in (
-        ("rdpwrap.dll", dll_sha256 or package.dll_sha256),
-        ("rdpwrap.ini", ini_sha256 or package.ini_sha256),
+        ("rdpwrap.dll", dll_sha256 or (package.dll_sha256 if package else None)),
+        ("rdpwrap.ini", ini_sha256 or (package.ini_sha256 if package else None)),
     ):
         path = directory / name
         if path.exists():
             if (
-                path.is_symlink()
+                not expected
+                or path.is_symlink()
                 or not path.is_file()
                 or _hash(path) != expected.casefold()
             ):

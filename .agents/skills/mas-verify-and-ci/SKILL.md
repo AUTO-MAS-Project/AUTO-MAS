@@ -7,13 +7,14 @@ description: "Use for test design, test changes or review, CI failure diagnosis,
 
 ## 选择验证
 
-- 先查旧测试与已有检查。公共契约、迁移、并发保存、配置损坏或取消收尾等高损失回归，优先保留稳定可重复的代表用例。纯文档、样式和静态检查能覆盖的改动使用现有工具。
+- 前端和 Electron 测试按[前端测试指南](../../../frontend/TESTING.md)判断去留：能防严重问题、静态检查和 E2E 覆盖不到、并且走真实边界的用例才留进仓库。开发时验证跑通的一次性测试和 `views/` 下的临时 `.vue` 挂载测试，在 PR 正文贴命令和结果，提交前删掉。多步交互优先写 Playwright E2E。
+- 后端先查旧测试和已有检查。公共契约、迁移、并发保存、配置损坏或取消收尾等高损失回归，优先保留稳定可重复的代表用例。纯文档、样式和静态检查能覆盖的改动使用现有工具。
 - 从真实路由、配置类、组件或调度入口复现，断言可观察终态。外部依赖可用边界替身，保留被测领域逻辑，避免私有调用计数、伪造模型和源码文本断言。
-- 测试改删先确认生产路径、失效原因和替代保障。保留失败证明，在 PR 说明覆盖变化。CI 红灯本身不足以删用例或降低断言。见 [测试目录](../../../tests/AGENTS.md) 与 [开发规范](https://doc.auto-mas.top/developer/getting-start/development-specifications.html#测试的修改、删除与治理)。
+- 修改、删除或合并测试时，说明依据和覆盖变化，保留失败证明。CI 红灯本身不足以删用例或降低断言。见 [测试目录](../../../tests/AGENTS.md) 与 [开发规范](https://doc.auto-mas.top/developer/getting-start/development-specifications.html#测试的修改、删除与治理)。
 
 ## SDK 契约与配套包验收
 
-- 变更 SDK 导出、宿主服务、生命周期、配置语义或专项归属时，核对插件实际依赖的契约。普通开发沿用当前 SDK。改变契约的普通 `dev` PR 按 [SDK 开发修订与发行 CI](../../../docs/plugin/sdk-version-ci.md) 标记 `sdk-change`，在 `plugins/auto_mas_core/pyproject.toml` 声明可达的目标开发版本。纯文档、发行 PR 和 `release/*` 不使用该标签。
+- 变更 SDK 导出、宿主服务、生命周期、配置语义或专项归属时，核对插件实际依赖的契约。普通开发沿用当前 SDK。改变契约的普通 `dev` PR 按 [SDK 开发修订与发行 CI](../../../docs/plugin/sdk-version-ci.md) 标记 `sdk-change`，合并后由机器人按下一版 beta 自动分配 `.devN`。仅在需要其他可达目标前缀时才修改 `plugins/auto_mas_core/pyproject.toml` 的版本。纯文档、发行 PR 和 `release/*` 不使用该标签。
 - **合入前**验证宿主契约和安装升级流程，可用测试 wheel 联调。**合入后**按 CI 实际写入的最终 `.devN` 和 `sdk/v<SDK 版本>` 指向的提交验收，发布配套预发布包，再从发行源下载同一份 wheel，核对 SHA-256、`Requires-Dist` 和从已装版本升级的结果。
 - **准备发版时**按同步后的发行 SDK 复验真实配套包、预置插件、迁移插件和旧配置。按平台记录主程序、SDK、源码提交、Runtime、安装程序、制品摘要及结果。开发修订与发行结果分开记录，缺实际包时保留待验收项。
 
