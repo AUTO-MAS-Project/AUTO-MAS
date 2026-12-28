@@ -30,11 +30,17 @@
     </PageHeader>
 
     <!-- 空状态 -->
-    <div v-if="!queueList.length || !currentQueueData" class="empty-state">
+    <div v-if="!queueList.length" class="empty-state">
       <NoData :image-style="{ height: '200px' }">
         <template #description>
-          <div class="empty-title">{{ t('core.queue.emptyTitle') }}</div>
-          <div class="empty-description">{{ t('core.queue.emptyDesc') }}</div>
+          <template v-if="queueLoadFailed">
+            <div class="empty-title">{{ t('core.scheduler.toast.loadQueueScriptsFailed') }}</div>
+            <a-button @click="fetchQueues()">{{ t('core.common.retry') }}</a-button>
+          </template>
+          <template v-else>
+            <div class="empty-title">{{ t('core.queue.emptyTitle') }}</div>
+            <div class="empty-description">{{ t('core.queue.emptyDesc') }}</div>
+          </template>
         </template>
       </NoData>
     </div>
@@ -70,7 +76,14 @@
       </SectionCard>
 
       <!-- 队列配置卡片 -->
-      <SectionCard class="queue-config-card">
+      <div v-if="!activeQueueInfo" class="empty-state">
+        <a-spin v-if="queueConfigLoading" :tip="t('core.queue.loading')" />
+        <template v-else>
+          <div class="empty-title">{{ t('core.queue.toast.loadQueueFailed') }}</div>
+          <a-button @click="loadQueueData(activeQueueId)">{{ t('core.common.retry') }}</a-button>
+        </template>
+      </div>
+      <SectionCard v-else class="queue-config-card">
         <template #title>
           <span v-if="!isEditingQueueName" class="queue-title-display">
             <span class="queue-title-text">{{
@@ -103,11 +116,11 @@
         <QueueTriggerSettings
           :key="activeQueueId"
           :queue-id="activeQueueId"
-          :info="currentQueueData?.[activeQueueId]?.Info"
+          :info="activeQueueInfo"
           @refresh="refreshQueueConfig()"
         />
         <TimeSetManager
-          v-if="activeQueueId && currentQueueData?.[activeQueueId]?.Info?.TimeEnabled"
+          v-if="activeQueueInfo.TimeEnabled"
           :key="`time-${activeQueueId}`"
           :queue-id="timeSetsQueueId"
           :time-sets="currentTimeSets"
@@ -117,7 +130,7 @@
           @saved="onTimeSetSaved"
         />
         <QueueCycleSettings
-          v-if="activeQueueId && currentQueueData?.[activeQueueId]?.Info?.CycleEnabled"
+          v-if="activeQueueInfo.CycleEnabled"
           :key="`cycle-${activeQueueId}`"
           :queue-id="activeQueueId"
           :cycle="currentQueueData?.[activeQueueId]?.Cycle"
@@ -167,7 +180,7 @@ import ExtraScriptSection from '@/components/ExtraScriptSection.vue'
 import { PageHeader, SectionCard } from '@/components/ui'
 import { EditOutlined, PlusOutlined } from '@ant-design/icons-vue'
 import { message } from 'ant-design-vue'
-import { nextTick, onMounted, onUnmounted, ref } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, ref } from 'vue'
 
 const { t } = useI18n()
 
@@ -181,6 +194,9 @@ let isMounted = true
 const queueList = ref<Array<{ id: string; name: string }>>([])
 const activeQueueId = ref<string>('')
 const currentQueueData = ref<Record<string, any> | null>(null)
+const activeQueueInfo = computed<QueueConfig_Info | undefined>(
+  () => currentQueueData.value?.[activeQueueId.value]?.Info
+)
 
 // 当前队列的名称和状态
 const currentQueueName = ref<string>('')
@@ -227,7 +243,11 @@ const {
 const selectQueue = (queueId: string) => {
   // 重复点当前队列不算切换，保留正在编辑的内容
   if (activeQueueId.value === queueId) return
+  isEditingQueueName.value = false
   activeQueueId.value = queueId
+  // 切换时立即对齐标题和脚本配置，不能让上一队列的可编辑内容留到回读结束。
+  currentQueueName.value = activeQueueInfo.value?.Name || ''
+  if (activeQueueInfo.value) loadExtraScriptConfig(activeQueueInfo.value)
   // 队列删光时两张表不再显示，不用锁（否则禁用样式会带到下一个新建的队列）
   if (!queueId) return
   queueItemList.select(queueId)
@@ -241,99 +261,102 @@ const failQueueLists = (queueId: string) => {
 }
 
 const loading = ref(true)
+const queueLoadFailed = ref(false)
+
+// 旧请求不能覆盖更新的完整快照，也不能把已确认删除的队列重新加回列表。
+let queueReadSequence = 0
+let appliedSequence = 0
+const readQueueSnapshot = async () => {
+  const sequence = ++queueReadSequence
+  const response = await queueApi.getQueues({})
+  return { sequence, response }
+}
+
+// getQueues({}) 总是读取完整列表。只有成功快照能确认某个队列已消失。
+const applyQueueSnapshot = ({
+  sequence,
+  response,
+}: Awaited<ReturnType<typeof readQueueSnapshot>>) => {
+  if (sequence < appliedSequence) return
+  if (response.code !== 200) throw new Error(response.message)
+  const queues = response.index.map(item => ({
+    id: item.uid,
+    name: response.data[item.uid]?.Info?.Name || t('core.queue.newQueueName'),
+  }))
+  const ids = new Set(queues.map(queue => queue.id))
+  for (const queue of queueList.value) {
+    if (!ids.has(queue.id)) {
+      queueItemList.forget(queue.id)
+      timeSetList.forget(queue.id)
+    }
+  }
+  appliedSequence = sequence
+  queueLoadFailed.value = false
+  queueList.value = queues
+  currentQueueData.value = queues.length ? response.data : null
+  if (!ids.has(activeQueueId.value)) {
+    selectQueue(queues[0]?.id || '')
+  } else if (activeQueueInfo.value) {
+    if (!isEditingQueueName.value) currentQueueName.value = activeQueueInfo.value.Name || ''
+    loadExtraScriptConfig(activeQueueInfo.value)
+  }
+}
 
 // 获取队列列表
 const fetchQueues = useConfigLoader(['config', 'queues', pageInstance], async read => {
   if (!queueList.value.length) loading.value = true
   try {
-    const response = await queueApi.getQueues({})
-    read(response)
+    const snapshot = await readQueueSnapshot()
+    read(snapshot.response)
     if (!isMounted) return
-    if (response.code === 200) {
-      // 处理队列数据
-      logger.debug(`API Response: ${JSON.stringify(response)}`) // 调试日志
-
-      if (response.index && response.index.length > 0) {
-        // API响应格式: {"uid": "xxx", "type": "QueueConfig"}
-        queueList.value = response.index.map((item: any) => ({
-          id: item.uid,
-          name: response.data[item.uid]?.Info?.Name || t('core.queue.newQueueName'),
-        }))
-
-        if (!queueList.value.some(queue => queue.id === activeQueueId.value)) {
-          selectQueue(queueList.value[0].id)
-          nextTick(() =>
-            loadQueueData(activeQueueId.value, response.data).catch(error =>
-              logger.error(`加载队列数据失败: ${String(error)}`)
-            )
-          )
-        } else {
-          currentQueueData.value = response.data
-        }
-      } else {
-        logger.debug('队列列表为空') // 调试日志
-        queueList.value = []
-        currentQueueData.value = null
-      }
-    } else {
-      logger.error(`API响应错误: ${response.message}`)
-      queueList.value = []
-      currentQueueData.value = null
+    const previous = activeQueueId.value
+    applyQueueSnapshot(snapshot)
+    if (previous !== activeQueueId.value) {
+      await loadQueueData(activeQueueId.value, true)
     }
   } catch (error) {
-    const errorMsg = error instanceof Error ? error.message : String(error)
-    logger.error(`获取队列列表失败: ${errorMsg}`)
-    queueList.value = []
-    currentQueueData.value = null
+    if (!isMounted) return
+    logger.error(`获取队列列表失败: ${String(error)}`)
+    queueLoadFailed.value = true
+    message.error(t('core.scheduler.toast.loadQueueScriptsFailed'))
+    // 404 只确认被删的队列不存在。回读失败时仍可切换其余已知队列。
+    if (!activeQueueId.value && queueList.value.length) {
+      selectQueue(queueList.value[0].id)
+      await loadQueueData(activeQueueId.value, true)
+    }
   } finally {
     loading.value = false
   }
 })
 
-// 加载队列数据；调用方手里已有整份队列数据时直接传入，省一次请求
-const loadQueueData = async (queueId: string, queuesData?: Record<string, any>) => {
+// 已应用完整快照或回退到可信缓存时，只刷新选中队列的两张明细表。
+const loadQueueData = async (queueId: string, useSnapshot = false) => {
   if (!queueId) return
 
   queueConfigLoading.value = true
   let listsRequested = false
   try {
-    const data = queuesData ?? (await queueApi.getQueues({})).data
-    if (!isMounted || queueId !== activeQueueId.value) return
-    currentQueueData.value = data
-
-    // 根据API响应数据更新队列信息
-    if (data && data[queueId]) {
-      const queueData = data[queueId]
-
-      // 更新队列名称和状态
-      const currentQueue = queueList.value.find(queue => queue.id === queueId)
-      if (currentQueue) {
-        currentQueueName.value = currentQueue.name
-      }
-
-      // 使用nextTick确保DOM更新后再加载数据
-      await nextTick()
+    if (!useSnapshot) {
+      const snapshot = await readQueueSnapshot()
       if (!isMounted || queueId !== activeQueueId.value) return
-
-      loadExtraScriptConfig(queueData.Info)
-
-      // 定时项和队列项互不依赖，并行拉取
-      listsRequested = true
-      await Promise.all([
-        refreshTimeSets().catch(timeError => {
-          const errorMsg = timeError instanceof Error ? timeError.message : String(timeError)
-          logger.error(`刷新定时项失败: ${errorMsg}`)
-        }),
-        refreshQueueItems().catch(itemError => {
-          const errorMsg = itemError instanceof Error ? itemError.message : String(itemError)
-          logger.error(`刷新队列项失败: ${errorMsg}`)
-        }),
-      ])
+      applyQueueSnapshot(snapshot)
+      queueId = activeQueueId.value
+      if (!queueId) return
     }
+    if (!activeQueueInfo.value) throw new Error('队列详情缺失')
+
+    await nextTick()
+    if (!isMounted || queueId !== activeQueueId.value) return
+    listsRequested = true
+    await Promise.all([
+      refreshTimeSets().catch(error => logger.error(`刷新定时项失败: ${String(error)}`)),
+      refreshQueueItems().catch(error => logger.error(`刷新队列项失败: ${String(error)}`)),
+    ])
   } catch (error) {
+    if (!isMounted || queueId !== activeQueueId.value) return
     const errorMsg = error instanceof Error ? error.message : String(error)
     logger.error(`加载队列数据失败: ${errorMsg}`)
-    if (isMounted) message.error(t('core.queue.toast.loadQueueFailed'))
+    message.error(t('core.queue.toast.loadQueueFailed'))
   } finally {
     if (queueId === activeQueueId.value) queueConfigLoading.value = false
     if (!listsRequested && isMounted && queueId === activeQueueId.value) failQueueLists(queueId)
@@ -370,6 +393,7 @@ const startEditQueueName = () => {
 
 // 完成编辑队列名称
 const finishEditQueueName = () => {
+  if (!isEditingQueueName.value || !activeQueueInfo.value) return
   isEditingQueueName.value = false
   onQueueNameBlur()
 }
@@ -411,6 +435,7 @@ const handleAddQueue = async () => {
         id: response.queueId,
         name: defaultName,
       }
+      appliedSequence = ++queueReadSequence
       queueList.value.push(newQueue)
       selectQueue(newQueue.id)
 
@@ -439,36 +464,37 @@ const handleAddQueue = async () => {
 // 删除队列
 const handleRemoveQueue = async (queueId: string) => {
   try {
-    const response = await queueApi.deleteQueue({ queueId })
-
-    if (response.code === 200) {
-      // 播放删除队列成功音频
-      const { useAudioPlayer } = await import('@/composables/useAudioPlayer')
-      const { playSound } = useAudioPlayer()
-      await playSound('delete_queue')
-
-      queueItemList.forget(queueId)
-      timeSetList.forget(queueId)
-      const index = queueList.value.findIndex(queue => queue.id === queueId)
-      if (index > -1) {
-        queueList.value.splice(index, 1)
-        if (activeQueueId.value === queueId) {
-          selectQueue(queueList.value[0]?.id || '')
-          if (activeQueueId.value) {
-            await loadQueueData(activeQueueId.value)
-          } else {
-            currentQueueData.value = null
-          }
-        }
-      }
-      message.success(t('core.queue.toast.deleted'))
-    } else {
-      message.error(
-        t('core.queue.toast.deleteFailed', {
-          error: response.message || t('core.queue.toast.unknownError'),
-        })
-      )
+    const { code, message: reason } = await queueApi.deleteQueue({ queueId })
+    if (!isMounted) return
+    if (code !== 200 && code !== 404) {
+      const error = reason || t('core.queue.toast.unknownError')
+      message.error(t('core.queue.toast.deleteFailed', { error }))
+      return
     }
+
+    appliedSequence = ++queueReadSequence
+    queueItemList.forget(queueId)
+    timeSetList.forget(queueId)
+    queueList.value = queueList.value.filter(queue => queue.id !== queueId)
+    if (code === 404) {
+      message.warning(t('core.queue.toast.alreadyDeleted'))
+      // 本地列表可能还有其他失效项，重新取数时保留用户已切换到的队列。
+      if (activeQueueId.value === queueId) {
+        selectQueue('')
+        loading.value = true
+        await fetchQueues()
+      }
+      return
+    }
+    if (activeQueueId.value === queueId) {
+      selectQueue(queueList.value[0]?.id || '')
+      if (activeQueueId.value) await loadQueueData(activeQueueId.value)
+      else currentQueueData.value = null
+    }
+    if (!isMounted) return
+    const { useAudioPlayer } = await import('@/composables/useAudioPlayer')
+    await useAudioPlayer().playSound('delete_queue')
+    message.success(t('core.queue.toast.deleted'))
   } catch (error) {
     const errorMsg = error instanceof Error ? error.message : String(error)
     logger.error(`删除队列失败: ${errorMsg}`)
@@ -496,24 +522,10 @@ const refreshQueueConfig = async (queueId = activeQueueId.value) => {
   if (!queueId) return
 
   try {
-    const response = await queueApi.getQueues({})
+    const snapshot = await readQueueSnapshot()
     if (!isMounted || queueId !== activeQueueId.value) return
-    if (response.code === 200 && response.data && response.data[activeQueueId.value]) {
-      currentQueueData.value = response.data
-      const queueData = response.data[activeQueueId.value]
-
-      // 更新本地状态
-      if (queueData.Info) {
-        currentQueueName.value = queueData.Info.Name || ''
-        loadExtraScriptConfig(queueData.Info)
-
-        // 更新队列列表中的名称
-        const currentQueue = queueList.value.find(queue => queue.id === activeQueueId.value)
-        if (currentQueue) {
-          currentQueue.name = queueData.Info.Name || currentQueue.name
-        }
-      }
-    }
+    applyQueueSnapshot(snapshot)
+    if (queueId !== activeQueueId.value) await loadQueueData(activeQueueId.value, true)
   } catch (error) {
     const errorMsg = error instanceof Error ? error.message : String(error)
     logger.error(`刷新队列配置失败: ${errorMsg}`)

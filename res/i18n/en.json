@@ -1672,6 +1672,7 @@
   "core.queue.toast.addTaskFailed": "Could not add the task: {error}",
   "core.queue.toast.addTaskFailed2": "Could not add the task: {error}",
   "core.queue.toast.addTimeFailed": "Could not add the schedule: {error}",
+  "core.queue.toast.alreadyDeleted": "This queue no longer exists.",
   "core.queue.toast.createFailed": "Could not create the queue: {error}",
   "core.queue.toast.createTimeFailed": "Could not create the schedule: {error}",
   "core.queue.toast.created": "New queue created — consider giving it a clearer name.",

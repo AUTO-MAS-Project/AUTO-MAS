@@ -1672,6 +1672,7 @@
   "core.queue.toast.addTaskFailed": "任务添加失败: {error}",
   "core.queue.toast.addTaskFailed2": "添加任务失败: {error}",
   "core.queue.toast.addTimeFailed": "添加定时项失败: {error}",
+  "core.queue.toast.alreadyDeleted": "该队列已不存在。",
   "core.queue.toast.createFailed": "队列创建失败: {error}",
   "core.queue.toast.createTimeFailed": "创建定时项失败: {error}",
   "core.queue.toast.created": "已创建新的调度队列，建议你修改为更有意义的名称",

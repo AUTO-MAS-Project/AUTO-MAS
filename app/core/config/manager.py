@@ -177,7 +177,7 @@ async def _update_config_entry(entry: ConfigEntry, data: dict[str, Any]) -> None
 
 
 class QueueNotFoundError(LookupError):
-    """查询的调度队列已不存在。"""
+    """目标调度队列已不存在。"""
 
 
 class QueueItemNotFoundError(LookupError):
@@ -1358,6 +1358,8 @@ class AppConfig:
         logger.info(f"删除调度队列配置: {queue_id}")
 
         queue_uid = uuid.UUID(queue_id)
+        if queue_uid not in self.QueueConfig:
+            raise QueueNotFoundError("队列不存在或已删除，请重新选择")
 
         self.QueueConfig.remove(queue_uid)
         await self.QueueConfig.commit()

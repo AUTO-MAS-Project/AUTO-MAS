@@ -1672,6 +1672,7 @@
   "core.queue.toast.addTaskFailed": "Kunde inte lägga till uppgiften: {error}",
   "core.queue.toast.addTaskFailed2": "Kunde inte lägga till uppgiften: {error}",
   "core.queue.toast.addTimeFailed": "Kan inte lägga till schemat: {error}",
+  "core.queue.toast.alreadyDeleted": "Den här kön finns inte längre.",
   "core.queue.toast.createFailed": "Kunde inte skapa kö: {error}",
   "core.queue.toast.createTimeFailed": "Kan inte skapa tidsplanen: {error}",
   "core.queue.toast.created": "Ny kö skapad - överväga att ge det ett tydligare namn.",
