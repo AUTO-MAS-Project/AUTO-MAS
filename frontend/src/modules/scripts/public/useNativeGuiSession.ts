@@ -10,7 +10,7 @@ import { ref } from 'vue'
 import { message } from 'ant-design-vue'
 import { useI18n } from 'vue-i18n'
 import { useWebSocket } from '@/core/websocket/useWebSocket'
-import { suppressTaskCompletionFeedback } from '@/modules/tasks/public/taskFeedbackSuppression'
+import { suppressTaskCompletionFeedback } from '@/core/tasks/taskFeedbackSuppression'
 import { showConfigDiscardWarning } from '@/core/config/configSessionDiscard'
 import { WS_TASK_COMPLETED, WS_TASK_CONFIG_DISCARDED, WS_TASK_NOTICE } from '@/core/websocket/types'
 

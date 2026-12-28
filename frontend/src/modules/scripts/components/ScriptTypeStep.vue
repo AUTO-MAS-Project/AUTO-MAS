@@ -5,7 +5,7 @@ import { SearchOutlined } from '@ant-design/icons-vue'
 import SelectableOptionCard from '@/core/ui/SelectableOptionCard.vue'
 import SelectableOptionList from '@/core/ui/SelectableOptionList.vue'
 import NoData from '@/shared/ui/NoData.vue'
-import ApiRetryAlert from '@/shared/components/ApiRetryAlert.vue'
+import ApiRetryAlert from '@/shared/ui/ApiRetryAlert.vue'
 import {
   filterScriptTypeOptions,
   splitScriptTypeOptions,

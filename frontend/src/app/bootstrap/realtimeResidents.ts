@@ -11,9 +11,9 @@ import {
   disposeTaskRuntimeState,
 } from '@/core/tasks/useTaskRuntimeState'
 import { bootstrapSchedulerTabs, disposeSchedulerTabs } from '@/modules/scheduler/public/store'
-import { bootstrapTaskFeedback, disposeTaskFeedback } from '@/modules/tasks/useTaskFeedback'
+import { bootstrapTaskFeedback, disposeTaskFeedback } from '@/core/tasks/useTaskFeedback'
 import { bootstrapSystemNotices, disposeSystemNotices } from '@/core/services/systemNotices'
-import { bootstrapTaskAnalytics, disposeTaskAnalytics } from '@/modules/tasks/taskAnalytics'
+import { bootstrapTaskAnalytics, disposeTaskAnalytics } from '@/core/tasks/taskAnalytics'
 import { useBackendI18nStore } from '@/core/i18n/backendI18n'
 import { bootstrapConfigUiSync, disposeConfigUiSync } from '@/core/config/configUiSync'
 
