@@ -939,6 +939,9 @@ export async function planCandidate(
     const previousExclusions = digest(input.excludedVersions ?? {})
     const run = await client.solveCandidate({
       operationId,
+      ...(op.pluginBatch?.selection.preferredPackageSource && {
+        preferredPackageSource: op.pluginBatch.selection.preferredPackageSource,
+      }),
       solverInput: input,
       plugins,
       onProgress: transferProgress(progress),
@@ -1036,6 +1039,8 @@ export async function planCandidate(
       : metadata
     if (!pins.some(p => checkedPins.excludedVersions[p.packageName]?.includes(p.version))) {
       op.lock = lock
+      if (op.pluginBatch && typeof solved.selectedSource === 'string')
+        op.pluginBatch.solverSource = solved.selectedSource
       resolved = Array.from(versions, ([packageName, version]) => ({ packageName, version }))
       break
     }
@@ -1182,7 +1187,13 @@ async function prepareConfirmed(
   const { operationId } = op
   if (!op.lock || !op.userDecisions.confirmedAt) throw new Error('缺少已确认的原生锁')
   const prepared = checked(
-    await client.prepareCandidate({ operationId, onProgress: transferProgress(progress) }),
+    await client.prepareCandidate({
+      operationId,
+      ...(op.pluginBatch?.selection.preferredPackageSource && {
+        preferredPackageSource: op.pluginBatch.selection.preferredPackageSource,
+      }),
+      onProgress: transferProgress(progress),
+    }),
     'candidate.prepare',
     operationId
   )

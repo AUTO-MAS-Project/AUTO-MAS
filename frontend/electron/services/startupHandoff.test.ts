@@ -7,7 +7,7 @@ import { prepareOnlineHotUpdate } from './onlineHotUpdate'
 import { cancelScheduledWakeupQuit, finishScheduledWakeupQuit } from './scheduledWakeup'
 import { StartupHandoff } from './startupHandoff'
 import { patchConfigFile, saveWindowState } from '../utils/configFile'
-import { planCandidate } from './startupCandidate'
+import { planCandidate, resumeCandidate } from './startupCandidate'
 import { PluginBatchService } from './pluginBatchService'
 import type { InitializationProgress } from './initializationService'
 import {
@@ -3376,3 +3376,32 @@ it.each(['retain', 'cascade', 'unauthorized', 'missing'] as const)(
     }
   }
 )
+
+it('resuming an approved lock without a candidate preserves the preferred package source', async () => {
+  const op = await pendingUpgrade()
+  current = { version, commit }
+  op.stage = 'draining_and_preparing'
+  op.kind = 'online_plugin_batch'
+  op.target.originAppVersion = op.baseline.appVersion = version
+  op.baseline.sourceCommit = commit
+  op.candidate = null
+  op.pluginBatch = { selection: { installs: [], uninstalls: [], preferredPackageSource: 'aliyun' } }
+  writeJson(config, { initializedVersion: version })
+  writeJson(file, op)
+  const launch = {
+    mode: 'managed',
+    appRoot: root,
+    dataRoot: root,
+    runtimePath: 'runtime.exe',
+  } as const
+  const client = boundary.create(launch)
+  const prepare = vi.spyOn(client, 'prepareCandidate')
+  await resumeCandidate(launch, client, op, new AbortController().signal, vi.fn())
+  expect(prepare).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({
+      operationId: op.operationId,
+      preferredPackageSource: 'aliyun',
+    })
+  )
+  expect(actions).not.toContain('solve')
+})

@@ -1,5 +1,6 @@
 import { solveDiagnostics, type SolveDiagnostics } from './solveDiagnostics'
 import type { RuntimeResultEvent } from './protocol'
+import type { PackageIndexSource } from './packageSourcePreference'
 
 export interface StartupRetry {
   allowedCascade?: string[]
@@ -125,13 +126,15 @@ export interface LifecyclePlan {
 }
 
 export interface PluginBatchSelection {
+  preferredPackageSource?: PackageIndexSource
   allowedCascade?: readonly string[]
   installs: readonly (PluginPreviewTarget & { uid: string })[]
   uninstalls: readonly string[]
 }
 
 export interface PluginBatchSnapshot {
-  transfer?: { item: string; percent?: number }
+  transfer?: { item: string; percent?: number; source?: string; bytesPerSecond?: number }
+  solverSource?: string
   results?: LifecycleResult[]
   cleanupPending?: boolean
   cleanupErrors?: string[]

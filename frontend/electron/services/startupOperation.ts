@@ -106,6 +106,7 @@ export interface StartupOperation {
   rebuildFromRegistry?: string
   pluginBatch?: {
     selection: PluginBatchSelection
+    solverSource?: string
     lifecycle?: LifecyclePlan
     results?: LifecycleResult[]
     lifecycleError?: string

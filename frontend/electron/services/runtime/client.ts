@@ -156,6 +156,8 @@ export interface RuntimeRunControl {
 }
 
 export interface RuntimeRunOptions {
+  /** Preferred built-in package index for this candidate command, with Runtime fallback. */
+  preferredPackageSource?: import('./packageSourcePreference').PackageIndexSource
   onEvent?: (event: RuntimeEvent) => void
   onProgress?: (event: RuntimeProgressEvent) => void
   onState?: (event: RuntimeStateEvent) => void
@@ -1210,7 +1212,16 @@ export class RuntimeClient extends EventEmitter {
    */
   async run(command: string[], options: RuntimeRunOptions = {}): Promise<RuntimeRunResult> {
     if (this.stopping) throw new Error('Runtime 客户端正在关闭')
-    const session = new RuntimeSession(this.options, command, options, this)
+    const launchOptions: RuntimeClientOptions = options.preferredPackageSource
+      ? {
+          ...this.options,
+          mirrors: [
+            ...(this.options.mirrors ?? []).filter(mirror => mirror.kind !== 'package-index'),
+            { kind: 'package-index', key: options.preferredPackageSource },
+          ],
+        }
+      : this.options
+    const session = new RuntimeSession(launchOptions, command, options, this)
     this.sessions.add(session)
     void session.closed.then(() => this.sessions.delete(session))
 

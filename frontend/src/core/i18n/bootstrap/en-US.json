@@ -134,6 +134,19 @@
     "failed": "Could not confirm startup changes. Please try again."
   },
   "pluginBatch": {
+    "preferredSource": "Preferred package source",
+    "preferredSourceHint": "Try this source first, then other built-in mirrors if unavailable. The resolution source is not necessarily the download source for every file.",
+    "actualSolverSource": "Actual dependency resolution source: {source}",
+    "currentDownloadSource": "Current download source: {source}",
+    "sourceNames": {
+      "auto": "Automatic",
+      "pypi": "Official PyPI",
+      "aliyun": "Alibaba Cloud",
+      "tsinghua": "Tsinghua University",
+      "tencent": "Tencent Cloud",
+      "ustc": "USTC",
+      "huawei": "Huawei Cloud"
+    },
     "upgradeConflict": "Resolve the conflict in the plugin center before checking for updates again.",
     "restricted": "Protected from removal",
     "resultAction": {

@@ -8,6 +8,10 @@ import {
   RightOutlined,
 } from '@ant-design/icons-vue'
 import type { ConflictPlugin } from '../../../../electron/services/runtime/pluginConflictReport'
+import {
+  packageIndexSources,
+  isPackageIndexSource,
+} from '../../../../electron/services/runtime/packageSourcePreference'
 import { pluginBatchRows, type BatchRow } from '../pluginBatchModel'
 import { usePluginCenter } from '../usePluginCenter'
 import type { PluginBatchController } from '../usePluginBatch'
@@ -19,6 +23,18 @@ const { t } = useI18n()
 const { data } = usePluginCenter()
 const state = batch.state
 const confirming = computed(() => state.value.phase === 'confirm')
+const sourceLabel = (source?: string) =>
+  !source || source === 'auto'
+    ? t('bootstrap.pluginBatch.sourceNames.auto')
+    : isPackageIndexSource(source)
+      ? t(`bootstrap.pluginBatch.sourceNames.${source}`)
+      : source
+const sourceOptions = computed(() =>
+  ['auto', ...packageIndexSources].map(value => ({ value, label: sourceLabel(value) }))
+)
+function selectSource(value: unknown) {
+  batch.setPreferredPackageSource(isPackageIndexSource(value) ? value : undefined)
+}
 const rows = computed(() =>
   pluginBatchRows(
     [...data.market.value, ...data.installed.value],
@@ -91,6 +107,26 @@ function toggleRemoval(name: string, checked: boolean) {
 }
 </script>
 <template>
+  <div v-if="batch.count.value" class="notice">
+    <label for="plugin-batch-package-source">{{
+      t('bootstrap.pluginBatch.preferredSource')
+    }}</label>
+    <a-select
+      v-if="!confirming"
+      id="plugin-batch-package-source"
+      :value="batch.draft.value.preferredPackageSource ?? 'auto'"
+      :options="sourceOptions"
+      style="min-width: 170px; margin-inline-start: 12px"
+      @change="selectSource"
+    />
+    <b v-else>{{ ' · ' + sourceLabel(state.selection?.preferredPackageSource) }}</b>
+    <p class="hint">{{ t('bootstrap.pluginBatch.preferredSourceHint') }}</p>
+    <p v-if="confirming && state.solverSource" class="hint">
+      {{
+        t('bootstrap.pluginBatch.actualSolverSource', { source: sourceLabel(state.solverSource) })
+      }}
+    </p>
+  </div>
   <div v-if="rows.items.length" class="line">
     <b
       >{{ t('bootstrap.pluginBatch.changes') }}<span class="num">{{ rows.items.length }}</span></b

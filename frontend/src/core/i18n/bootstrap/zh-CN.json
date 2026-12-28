@@ -134,6 +134,19 @@
     "failed": "未能确认启动方案，请重试。"
   },
   "pluginBatch": {
+    "preferredSource": "首选包下载源",
+    "preferredSourceHint": "优先尝试此源；不可用时继续尝试其他内置镜像。求解源不代表所有文件的下载源。",
+    "actualSolverSource": "实际依赖求解源：{source}",
+    "currentDownloadSource": "当前下载源：{source}",
+    "sourceNames": {
+      "auto": "自动",
+      "pypi": "PyPI 官方",
+      "aliyun": "阿里云",
+      "tsinghua": "清华大学",
+      "tencent": "腾讯云",
+      "ustc": "中国科学技术大学",
+      "huawei": "华为云"
+    },
     "upgradeConflict": "请先在插件中心处理冲突，再重新检查更新。",
     "restricted": "受保护，不能卸载",
     "resultAction": {
