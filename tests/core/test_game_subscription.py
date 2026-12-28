@@ -478,6 +478,10 @@ async def test_prefetch_releases_default_device_before_dispatch(
     prepared = []
     delivered = []
 
+    async def select_device(script, entry):
+        assert entry is scripts[script.script_id] and entry.is_locked
+        return lambda device: prepare(script, device)
+
     async def prepare(script, device):
         prepared.append(device)
         assert scripts[script.script_id].is_locked
@@ -511,9 +515,7 @@ async def test_prefetch_releases_default_device_before_dispatch(
         info={"plugin_name": "device_probe", "state": "enabled"}
     )
     record._plugin_cls = Adapter
-    decl = replace(
-        Plugin.script_decl(scripts[sid]), device_prefetch=lambda entry: prepare
-    )
+    decl = replace(Plugin.script_decl(scripts[sid]), device_prefetch=select_device)
     monkeypatch.setattr(Plugin, "script_types", {record.uid: decl})
     monkeypatch.setattr(Plugin, "_calls", {record.uid: CallGate()})
     monkeypatch.setattr(Plugin, "list_plugins", lambda: [record])

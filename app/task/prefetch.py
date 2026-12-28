@@ -173,8 +173,8 @@ class PrefetchSession:
                 ):
                     if decl.device_prefetch is None:
                         return None
-                    prepare = decl.device_prefetch(entry)
-                    if prepare is None:
+                    prepare = await decl.device_prefetch(script, entry)
+                    if prepare is None or self._stopping:
                         return None
                     try:
                         # 预处理和队列正在执行的托管可能竞争同一设备，不能阻挡后者。
@@ -200,7 +200,7 @@ class PrefetchSession:
                     try:
                         if self._stopping or device is None:
                             return None
-                        return await prepare(script, device)
+                        return await prepare(device)
                     finally:
                         try:
                             await wait_until_settled(
