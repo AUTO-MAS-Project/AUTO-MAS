@@ -38,7 +38,7 @@ uv run --no-sync python scripts/build_release_preset.py --app frontend/dist/win-
 - 安装器提交文件前核验主程序、Runtime 和预置文件的摘要。版本变化时，桌面端复核安装版本、发行清单和预置文件。Runtime 可能在首次初始化完成前自行更新，重试时不再拿随包摘要校验可执行文件。
 - 直接安装缺少有效交接记录，或用户候选、用户锁与实际目标不匹配时，在确认旧进程已退出、目录尚未换入、候选归属明确后，清理旧候选并归档原记录，按上次成功版本到实际版本的区间重新准备。无法核实的现场保留并进入修复。首次启动省略起点。预置清单或随包文件损坏、版本降级、操作协议无法识别时仍阻止启动。
 - 打包托管模式统一走 T10，源码开发沿用原有入口。启动时先阻断版本回退，按实际安装版本与上次成功版本核对原升级区间，按实际源码提交核对热更。只有环境、插件和撤包检查通过才复用，用户候选还须经 `RuntimeClient.verifyCandidate` 重验。业务就绪后才记录成功版本。缺少必要发行材料时阻止换入并提示修复。
-- 在 `frontend` 下运行 `yarn vp test run electron/services/startupHandoff.test.ts src/views/Initialization/`，用临时安装目录验证分流、重试、换入中断和业务失败恢复。测试替代了 Runtime、发行查询和后端进程，实包仍需单独验收。
+- 在 `frontend` 下运行 `yarn vp test run electron/services/startupHandoff.test.ts src/app/initialization/`，用临时安装目录验证分流、重试、换入中断和业务失败恢复。测试替代了 Runtime、发行查询和后端进程，实包仍需单独验收。
 - 在 [AUTO-MAS-Setup](https://github.com/AUTO-MAS-Project/AUTO-MAS-Setup) 的打包固定提交上运行 `cargo test --locked`，使用真实打包器和安装器入口文件在临时目录验证样例载荷。正式验收还需记录实际目标提交、主程序与 Runtime 版本、平台、SDK、锁和 wheel 摘要，并验证签名安装包与实际接管。
 
 ## 撤包

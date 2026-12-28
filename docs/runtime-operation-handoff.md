@@ -86,7 +86,7 @@
 | `status` | `enum(6)` | `in_progress` \| `waiting_handoff` \| `ready` \| `needs_repair` \| `rolled_back` \| `cancelled`（`cancelled` 同时涵盖用户主动取消及不阻塞下次启动的运行中预检终止） |
 | `writer` | `string` | 固定 `"electron"` |
 | `createdAt` / `updatedAt` | `RFC3339` | UTC 时间戳 |
-| `target` | `object` | `appVersion`、`originAppVersion`、`lastSuccessfulAppVersion`、`sdkVersion`、`pythonVersion`、`platform`、`targetSourceCommit`、`sourceChannel` |
+| `target` | `object` | `appVersion`、`originAppVersion`、`lastSuccessfulAppVersion`、`sdkVersion`、`pythonVersion`、`core`、`targetSourceCommit`、`sourceChannel` |
 | `baseline` | `object` | 6 项基线指纹：`appVersion`、`sdkVersion`、`sourceCommit`、`environmentDigest`、`installedPluginsDigest`、`revocationSnapshotDigest`、`capturedAt` |
 | `lock` | `object \| null` | `{ path, sha256(裸64hex), sizeBytes, uvVersion, preservedVerbatim: true, generatedAt }`；无解/未完成为 `null` |
 | `candidate` | `object \| null` | `{ venvDir, pluginPins?, stagedSourceDir, installerPath, installerSha256, candidateDigest, verifiedAt }` |
