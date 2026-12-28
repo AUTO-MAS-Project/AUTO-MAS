@@ -137,12 +137,14 @@ defineOptions({
 
 const { isBootstrapping } = useAppInitialization()
 const pluginRegistry = usePluginRegistry(computed(() => !isBootstrapping.value))
-// 复用注册表的配置更新通知；启停改变游戏声明时重建现有卫星组件。
+// 复用注册表的配置更新通知；专项启停、升级或图标可用性改变时重建现有卫星组件。
 const satelliteDeclarationsKey = computed(() =>
   Object.values(pluginRegistry.data.value?.data ?? {})
-    .flatMap(({ providedScript }) =>
+    .flatMap(({ providedScript, info, iconPng }) =>
       providedScript?.activityGame
-        ? [`${providedScript.scriptKey}:${providedScript.activityGame}`]
+        ? [
+            `${providedScript.scriptKey}:${providedScript.activityGame}:${info?.version ?? ''}:${Boolean(iconPng)}`,
+          ]
         : []
     )
     .sort()
