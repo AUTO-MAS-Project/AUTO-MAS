@@ -13,13 +13,78 @@
 
 ```text
 src/
-├── api/            # OpenAPI 自动生成的后端客户端（勿手改）
-├── shared/         # 最底层通用积木（ui/ 对外对应 @auto-mas/ui）
-├── core/           # 宿主基础设施与跨模块共享数据（config、websocket、i18n、logs、tasks 等）
-├── plugin-panel/   # 插件边界层（blocks、declarative、runtime、widgets）
-├── modules/        # 按业务功能收拢的页面与模块，跨模块只走 public 入口
-├── app/            # 组装层（App.vue、bootstrap、initialization、layout、router）
-└── main.ts         # 渲染进程入口（另有 remoteEntry / desktopMascot / localRdpPreview）
+├── api/                 # OpenAPI 自动生成的后端客户端（勿手改）
+│   ├── core/
+│   ├── models/
+│   └── services/
+├── app/                 # 组装层：可引下面所有层
+│   ├── bootstrap/
+│   ├── initialization/
+│   ├── layout/
+│   ├── lifecycle/
+│   ├── router/
+│   └── App.vue
+├── core/                # 宿主基础设施与跨模块共享数据（不对插件公开）
+│   ├── api/
+│   ├── appearance/
+│   ├── config/
+│   ├── games/
+│   ├── i18n/
+│   ├── lifecycle/
+│   ├── logs/
+│   ├── navigation/
+│   ├── notifications/
+│   ├── plans/
+│   ├── plugins/
+│   ├── runtime/
+│   ├── scripts/
+│   ├── services/
+│   ├── tasks/
+│   ├── telemetry/
+│   ├── types/
+│   ├── ui/
+│   ├── update/
+│   └── websocket/
+├── modules/             # 业务功能模块，跨模块只走 public 入口
+│   ├── activity/
+│   ├── desktop-session/
+│   ├── devtools/
+│   ├── games/
+│   ├── history/
+│   ├── home/
+│   ├── logs/
+│   ├── mascot/
+│   ├── mystery/
+│   ├── plan/
+│   ├── plugin-center/
+│   ├── queue/
+│   ├── scheduler/
+│   ├── scripts/
+│   ├── settings/
+│   ├── taskboard/
+│   ├── theme-store/
+│   ├── tools/
+│   └── update/
+├── plugin-panel/        # 插件边界层
+│   ├── blocks/
+│   ├── declarative/
+│   ├── runtime/
+│   ├── widgets/
+│   ├── installHostRuntime.ts
+│   ├── pluginControls.test.ts
+│   └── pluginControls.ts
+├── shared/              # 最底层通用积木（ui/ 对外对应 @auto-mas/ui）
+│   ├── assets/
+│   ├── composables/
+│   ├── styles/
+│   ├── ui/
+│   └── utils/
+├── desktopMascot.ts
+├── desktopMascotMenu.ts
+├── env.d.ts
+├── localRdpPreview.ts
+├── main.ts
+└── remoteEntry.ts
 ```
 
 完整分层与依赖边界见 [`ARCHITECTURE.md`](ARCHITECTURE.md)；插件前端接入见 [`docs/plugin/frontend-architecture.md`](../docs/plugin/frontend-architecture.md)。宿主通过 `host` 键注入 `@auto-mas/host`（导出 `usePanel`），`@auto-mas/ui` 与 `@auto-mas/blocks` 分别位于 `shared/ui/` 与 `plugin-panel/blocks/`。
