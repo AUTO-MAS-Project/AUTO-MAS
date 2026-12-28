@@ -34,7 +34,6 @@
 
 - `res/version.json`   —— 发版时写入 `version`，`version_info` 由本脚本生成
 - `frontend/package.json`
-- `app/core/config/manager.py`
 - `pyproject.toml`     —— PEP 440 写法，如 5.5.0b3
 - `uv.lock`            —— 其中 auto-mas 包自身的版本，同样是 PEP 440 写法
 
@@ -115,7 +114,6 @@ DEVELOPMENT_BRANCH = "dev"
 CHANGELOG_PATH = REPO_ROOT / "CHANGELOG.md"
 VERSION_JSON_PATH = REPO_ROOT / "res" / "version.json"
 PACKAGE_JSON_PATH = REPO_ROOT / "frontend" / "package.json"
-APP_CONFIG_PATH = REPO_ROOT / "app" / "core" / "config" / "manager.py"
 PYPROJECT_PATH = REPO_ROOT / "pyproject.toml"
 UV_LOCK_PATH = REPO_ROOT / "uv.lock"
 FRAGMENT_DIR = REPO_ROOT / "changelog.d"
@@ -424,8 +422,7 @@ def parse_changelog(text: str) -> Tuple[str, Sections, Dates]:
             entry = stripped[2:].strip()
             if not entry:
                 raise ChangelogError(f"第 {number} 行：条目内容为空")
-            # 解析时就归一署名写法，sync 会把旧的带链接署名一次性改写成 ` by @x`
-            entry = normalize_entry(entry)
+            entry = split_entry(entry).render()
             items = sections[current_version][current_category]
             if entry in items:
                 raise ChangelogError(
@@ -876,12 +873,6 @@ def split_entry(entry: str) -> Entry:
     return Entry(head, project, prs, logins, beta_only)
 
 
-def normalize_entry(entry: str) -> str:
-    """把条目归一成当前写法：旧的带链接署名改成 ` by @x`，多人署名每个都带 by。"""
-
-    return split_entry(entry).render()
-
-
 def public_categories(categories: Dict[str, List[str]]) -> Dict[str, List[str]]:
     """给用户看的分类：按固定顺序排、去掉只给贡献者看的分类，条目去掉 `（仅公测）` 标记。"""
 
@@ -989,17 +980,6 @@ def fragment_origin(
     return ([name] if LOGIN_PATTERN.match(name) else []), pr
 
 
-def fragment_author(
-    fragment: Fragment,
-    repo: str = GITHUB_REPO,
-    token: Optional[str] = None,
-    root: Path = REPO_ROOT,
-    resolve_online: bool = True,
-) -> Optional[str]:
-    logins = fragment_origin(fragment, repo, token, root, resolve_online)[0]
-    return logins[0] if logins else None
-
-
 # ---------------------------------------------------------------------------
 # 生成物同步
 # ---------------------------------------------------------------------------
@@ -1017,16 +997,14 @@ def substitute_once(text: str, pattern: re.Pattern[str], value: str, where: str)
 
 
 PACKAGE_JSON_VERSION = re.compile(r'(?m)^(\s*"version"\s*:\s*)"[^"]*"')
-APP_CONFIG_VERSION = re.compile(r'(?m)^(\s*VERSION\s*=\s*)"[^"]*"')
 PYPROJECT_VERSION = re.compile(r'(?m)^(version\s*=\s*)"[^"]*"')
 CORE_PYPROJECT_PATH = REPO_ROOT / "plugins/auto_mas_core/pyproject.toml"
 UV_LOCK_VERSION = re.compile(
     r'(?m)^(\[\[package\]\]\nname = "auto-mas"\nversion = )"[^"]*"'
 )
-# (相对路径, 正则)：普通 PR 不许改动这四处的版本号取值
+# (相对路径, 正则)：普通 PR 不许改动这三处的版本号取值
 VERSION_FIELDS = (
     ("frontend/package.json", PACKAGE_JSON_VERSION),
-    ("app/core/config/manager.py", APP_CONFIG_VERSION),
     ("pyproject.toml", PYPROJECT_VERSION),
     ("uv.lock", UV_LOCK_VERSION),
 )
@@ -1099,12 +1077,6 @@ def build_expected() -> Dict[Path, str]:
             PACKAGE_JSON_VERSION,
             current_version,
             "frontend/package.json",
-        ),
-        APP_CONFIG_PATH: substitute_once(
-            read_text(APP_CONFIG_PATH),
-            APP_CONFIG_VERSION,
-            current_version,
-            "app/core/config/manager.py",
         ),
         PYPROJECT_PATH: substitute_once(
             read_text(PYPROJECT_PATH),
