@@ -418,6 +418,8 @@ describe('资源商店全量待更新扫描与批量更新边界', () => {
     })
     expect(directOutcome).toBe('cancelled')
     expect(modalConfirmMock).toHaveBeenCalledTimes(1)
+    // 使用 Ant 默认弹层，避免替换确认框被详情抽屉的遮罩拦截。
+    expect(modalConfirmMock).toHaveBeenCalledWith(expect.objectContaining({ zIndex: undefined }))
     expect(installOnlineThemeMock).toHaveBeenCalledTimes(1)
     expect(installOnlineThemeMock).toHaveBeenCalledWith('tok:theme-b:2', false)
   })

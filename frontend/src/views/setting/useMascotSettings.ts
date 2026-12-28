@@ -18,7 +18,6 @@ export function useMascotSettings() {
   const { persistedAppearance } = useTheme()
   const [modal, modalContextHolder] = Modal.useModal()
   const { confirm } = useConfirm(modal)
-  const modalOptions = { zIndex: 100 }
   const logger = window.electronAPI.getLogger('桌宠设置')
   const mascots = ref<MascotSummary[]>([])
   const selectedId = ref<string | null>(null)
@@ -184,7 +183,6 @@ export function useMascotSettings() {
       let result = await window.electronAPI.importMascot(paths[0])
       if (result.code === 'DUPLICATE_ID') {
         const confirmed = await confirm({
-          ...modalOptions,
           title: t('core.setting.basic.mascotReplaceTitle'),
           description: t('core.setting.basic.mascotReplaceContent', {
             name: result.existing?.name ?? t('core.setting.basic.mascotSection'),
@@ -226,7 +224,6 @@ export function useMascotSettings() {
     if (busy.value || selecting.value || !selectedId.value) return
     const id = selectedId.value
     void confirm({
-      ...modalOptions,
       tone: 'danger',
       title: t('core.setting.basic.mascotRemoveTitle'),
       description: t('core.setting.basic.mascotRemoveContent', {

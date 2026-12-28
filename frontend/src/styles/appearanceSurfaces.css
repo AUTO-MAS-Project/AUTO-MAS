@@ -57,8 +57,12 @@ html.appearance-background-custom
   :is(.app-page-surface, .app-page-header):not(:where(.ant-modal *, .ant-drawer *)) {
   --app-page-surface-border-color: color-mix(in srgb, #fff 55%, transparent);
   --app-page-surface-shadow: 0 6px 24px rgba(0, 0, 0, 0.1);
-  -webkit-backdrop-filter: blur(20px) saturate(1.2);
-  backdrop-filter: blur(20px) saturate(1.2);
+
+  /* 毛玻璃会让 fixed 弹层随正文滚动。Ant 关闭后用 display: none 保留节点，此时恢复毛玻璃。 */
+  &:not(:has(.ant-modal-wrap:not([style*='display: none']))) {
+    -webkit-backdrop-filter: blur(20px) saturate(1.2);
+    backdrop-filter: blur(20px) saturate(1.2);
+  }
 }
 
 html.dark.appearance-background-custom
