@@ -14,9 +14,9 @@ import pytest
 from auto_mas_core.log_flow import SubmitResult
 
 from app.models.task import TaskUserItem
-from app.utils.common.log_flow.analysis import analyze_logs
 from app.utils.common.log.flow_file import FlowFileSource
 from app.utils.common.log.flow_monitor import LogFlowMonitor as LogMonitor
+from app.utils.common.log_flow.analysis import analyze_logs
 from app.utils.common.log_flow.contracts import (
     MAX_NATIVE_PENDING_RECORDS,
     MAX_NODE_FRAMES,
@@ -44,7 +44,6 @@ from app.utils.common.log_flow.observation import (
 )
 from app.utils.common.log_flow.report import render_node_details
 from app.utils.common.log_flow.session import LogFlowSession
-
 
 WORKER_TEST_TIMEOUT = 10
 
@@ -618,33 +617,56 @@ async def test_native_file_flow_keeps_incomplete_lines_until_they_are_written(tm
 
 
 @pytest.mark.asyncio
-async def test_native_file_lost_rotation_marks_gap_and_still_reads_new_file(tmp_path):
+async def test_native_file_lost_rotation_marks_gap_and_still_reads_new_file(
+    tmp_path, monkeypatch
+):
     path = tmp_path / "script.log"
     replacement = tmp_path / "replacement.log"
     now = datetime.now()
     stamp = now.strftime("%Y-%m-%d %H:%M:%S")
     append(path, f"{stamp} first\n")
-    replaced = asyncio.Event()
+    rotated = False
     gaps = []
 
     async def display(lines, _latest_time):
-        if len(lines) == 1 and not replacement.exists():
+        nonlocal rotated
+        if len(lines) == 1 and not rotated:
             append(path, f"{stamp} lost\n")
             append(replacement, f"{stamp} next\n")
             os.replace(replacement, path)
-        elif len(lines) == 2:
-            replaced.set()
+            rotated = True
 
     raw = []
     monitor = LogMonitor((0, 19), "%Y-%m-%d %H:%M:%S", display, on_raw_line=raw.append)
     monitor.on_raw_incomplete = gaps.append
     await monitor.start_monitor_file(lambda: path, now - timedelta(seconds=10))
+    stop_event = monitor._file_stop
+    task = monitor.task
+    assert stop_event is not None and task is not None
+    live_polls = 0
+    live_lines = []
+
+    async def advance_poll():
+        nonlocal live_polls, live_lines
+        # Run the first read and the rotation read without relying on wall time.
+        # Snapshot the live reads before the shutdown drain can supply new lines.
+        if not stop_event.is_set():
+            live_polls += 1
+            if live_polls == 2:
+                live_lines = raw.copy()
+                stop_event.set()
+        return stop_event.is_set()
+
+    monkeypatch.setattr(stop_event, "wait", advance_poll)
     try:
-        await asyncio.wait_for(replaced.wait(), 4)
-        assert [line.split()[-1] for line in raw] == ["first", "next"]
+        async with asyncio.timeout(WORKER_TEST_TIMEOUT):
+            await task
     finally:
         await monitor.stop()
-    assert gaps
+
+    assert [line.split()[-1] for line in live_lines] == ["first", "next"]
+    assert raw == live_lines
+    assert gaps == ["原生文件日志未能完成末次读取"]
 
 
 @pytest.mark.asyncio

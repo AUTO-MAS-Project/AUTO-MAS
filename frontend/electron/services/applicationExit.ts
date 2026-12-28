@@ -1,10 +1,43 @@
 import { desktopSessionControlToken } from './desktopSessionControl'
+import type { DesktopSessionQuitPolicy } from './desktopSessionProtocol'
 
 export type ApplicationExitReason = 'normal' | 'restart' | 'update_restart'
 
 export interface ApplicationExitReceipt {
   instanceId: string
   preparationId: string
+}
+
+/** 仅在两次退出预检之间允许取消等待，不打断已经发出的预检或备份。 */
+export class BackupQuitWait {
+  private deadline?: number
+  stopped?: 'cancelled' | 'timeout'
+  cancel?: () => void
+
+  constructor(private readonly notify: (waiting: boolean, first: boolean) => void) {}
+
+  async retry(): Promise<boolean> {
+    const first = this.deadline === undefined
+    this.deadline ??= performance.now() + 5 * 60_000
+    if (performance.now() >= this.deadline) {
+      this.stopped = 'timeout'
+      return false
+    }
+    this.notify(true, first)
+    try {
+      return await new Promise<boolean>(resolve => {
+        const timer = setTimeout(() => resolve(true), 2000)
+        this.cancel = () => {
+          clearTimeout(timer)
+          this.stopped = 'cancelled'
+          resolve(false)
+        }
+      })
+    } finally {
+      this.cancel = undefined
+      this.notify(false, false)
+    }
+  }
 }
 
 async function control(
@@ -35,13 +68,27 @@ async function control(
 
 export async function prepareApplicationExit(
   endpoint: string,
-  reason: ApplicationExitReason
+  reason: ApplicationExitReason,
+  sessionPolicy: DesktopSessionQuitPolicy = 'default',
+  waitForBackup?: () => Promise<boolean>
 ): Promise<ApplicationExitReceipt> {
-  const result = (await control(endpoint, 'prepare', { reason }, 135000)) as {
-    prepared?: unknown
-    instanceId?: unknown
-    preparationId?: unknown
-  } | null
+  const payload =
+    sessionPolicy === 'keep'
+      ? { reason, logoffSessions: false, keepSessions: true }
+      : { reason, logoffSessions: sessionPolicy === 'logoff' }
+  const prepare = () =>
+    control(endpoint, 'prepare', payload, 135000) as Promise<{
+      prepared?: unknown
+      code?: unknown
+      instanceId?: unknown
+      preparationId?: unknown
+    } | null>
+  let result = await prepare()
+  // 仅在后端明确拒绝且未签发凭证时重试。断线、凭证不全和其他拒绝仍立即停止。
+  while (result?.prepared === false && result.code === 'backup_in_progress') {
+    if (!(await waitForBackup?.())) throw new Error('正在备份操作数据，尚未退出')
+    result = await prepare()
+  }
   if (
     result?.prepared !== true ||
     typeof result.instanceId !== 'string' ||

@@ -17,7 +17,7 @@ yarn e2e:plugins:check
 
 该命令沿用普通浏览器隔离档案的真实插件准备、求解和启用入口，验证历史种子及 MAA、SRC、BetterGI、奇想盒等插件的注册，也验证显式提供 wheel 或源码的来源。失败仍返回非零；它不属于框架 PR 的必需项。它不会运行真实账号或游戏，也不代替完整插件发行验收。
 
-合并后的自动化入口是 `.github/workflows/plugin-acceptance.yml`。默认 `wheel_source=artifact` 输入已合入且完成 SDK 分号的 `host_sha`、整组配套 wheel 的 `wheel_artifact_name` 和来源 `wheel_run_id`；工作流在 Linux 和 Windows 上记录实际 SDK 与各 wheel 的 SHA-256，核对插件的精确 SDK 依赖并执行专项集成测试。Windows 还会审计该批词表并执行上述插件 E2E。`wheel_source=release` 从实际发行源验收配套预发布包，支持可选 `stage`（`candidate`/`release`）、`expected_digest_artifact` 和 `upgrade_baseline`，存在待验收包时跳过安装与测试并上传报告；口径见[发行件验收](../plugin/acceptance/README.md)。
+合并后的自动化入口是 `.github/workflows/plugin-acceptance.yml`。默认 `wheel_source=artifact` 输入已合入且完成 SDK 分号的 `host_sha`、整组配套 wheel 的 `wheel_artifact_name` 和来源 `wheel_run_id`；工作流在 Linux 和 Windows 上记录实际 SDK 与各 wheel 的 SHA-256，核对插件声明的版本范围是否包含该 SDK并执行专项集成测试。Windows 还会审计该批词表并执行上述插件 E2E。`wheel_source=release` 从实际发行源验收配套预发布包，支持可选 `stage`（`candidate`/`release`）、`expected_digest_artifact` 和 `upgrade_baseline`，存在待验收包时跳过安装与测试并上传报告；口径见[发行件验收](../plugin/acceptance/README.md)。
 
 [配套验收清单](../../tests/plugin_acceptance/packages.toml) 在 `plugins` 中登记发行名与预期插件 ID，在 `libraries` 中列出共享库。整批验收时，缺包、插件标记缺失、ID 不符或共享库被声明为插件都会在安装前报错。E2E 逐个核对插件已启用、发行名与版本一致、来源为 `installed`。共享库只参与安装。
 
@@ -176,7 +176,7 @@ yarn e2e:real:all --only MaaConfig,SrcConfig  # 仅运行指定专项
 
 - 在 `frontend/e2e/<场景>.pw.ts` 中从 `./fixtures` 导入 `test` 与 `expect`，通过 `app.goto()`、`app.evidence()` 按真实用户路径操作，避免直接篡改内部状态。
 - 用 `test.describe('@标签', ...)` 命名；有真实游戏副作用的必须带 `@real`。
-- **用例准入原则（改坏必须变红）**：新增或修改用例后，先临时把被测行为改坏、确认用例会失败，再还原代码确认通过。永远不红的用例不应保留。
+- **用例准入原则（改坏必须变红）**：新增或修改用例后，先临时把被测行为改坏、确认用例会失败，再还原代码确认通过。改坏行为仍通过的用例不应保留。
 - 一次性浏览器探针跑完取证后在合并前删除；稳定、可复用的用户路径转为长期用例。
 
 最小示例：
@@ -204,7 +204,7 @@ test.describe('@my-feature', () => {
 - 用可见状态、API 响应、公开任务终态或带超时轮询等待，不用固定长 `sleep`。
 - 绑定模拟器时，`POST /api/emulator/operate` 返回 200 只表示已排队，须等待 `EmulatorManager:emulator.operation.finished` 再确认设备状态。
 - 调度初始状态读 `GET /api/dispatch/runtime-snapshot`，增量走 WebSocket，终态查 `GET /api/dispatch/task/{task_id}`。
-- 严禁将密码、Cookie、Token 或未检查的完整 `real/` 报告直接贴入 PR；真实模式只分享经过人工检查的精选截图与 `real-e2e-summary.json` 关键字段。
+- 禁止将密码、Cookie、Token 或未检查的完整 `real/` 报告直接贴入 PR；真实模式只分享经过人工检查的精选截图与 `real-e2e-summary.json` 关键字段。
 
 ### PR 验证记录模板
 
@@ -236,8 +236,8 @@ test.describe('@my-feature', () => {
 
 ## 核心源码入口
 
-- 页面与路由：[`frontend/src/router/index.ts`](../../frontend/src/router/index.ts)、[`useHomeQuickStart.ts`](../../frontend/src/views/home/useHomeQuickStart.ts)
-- 队列配置：[`queue/index.vue`](../../frontend/src/views/queue/index.vue)、[`app/api/queue.py`](../../app/api/queue.py)
-- 调度与运行态：[`useSchedulerLogic.ts`](../../frontend/src/views/scheduler/useSchedulerLogic.ts)、[`useTaskRuntimeState.ts`](../../frontend/src/composables/useTaskRuntimeState.ts)、[`app/api/dispatch.py`](../../app/api/dispatch.py)、[`app/core/task_manager.py`](../../app/core/task_manager.py)
+- 页面与路由：[`frontend/src/app/router/index.ts`](../../frontend/src/app/router/index.ts)、[`useHomeQuickStart.ts`](../../frontend/src/modules/home/useHomeQuickStart.ts)
+- 队列配置：[`queue/index.vue`](../../frontend/src/modules/queue/index.vue)、[`app/api/queue.py`](../../app/api/queue.py)
+- 调度与运行态：[`useSchedulerLogic.ts`](../../frontend/src/modules/scheduler/useSchedulerLogic.ts)、[`useTaskRuntimeState.ts`](../../frontend/src/core/tasks/useTaskRuntimeState.ts)、[`app/api/dispatch.py`](../../app/api/dispatch.py)、[`app/core/task_manager.py`](../../app/core/task_manager.py)
 - 模拟器与账号：[`app/api/games.py`](../../app/api/games.py)、[`app/api/scripts/`](../../app/api/scripts/)
-- 历史与设置：[`useHistoryLogic.ts`](../../frontend/src/views/history/useHistoryLogic.ts)、[`app/api/history.py`](../../app/api/history.py)、[`setting/index.vue`](../../frontend/src/views/setting/index.vue)、[`app/api/setting.py`](../../app/api/setting.py)
+- 历史与设置：[`useHistoryLogic.ts`](../../frontend/src/modules/history/useHistoryLogic.ts)、[`app/api/history.py`](../../app/api/history.py)、[`setting/index.vue`](../../frontend/src/modules/settings/index.vue)、[`app/api/setting.py`](../../app/api/setting.py)

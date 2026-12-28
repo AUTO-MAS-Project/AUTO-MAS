@@ -19,6 +19,13 @@ from tests.support.scheduler import scheduler as scheduler
 async def test_child_queue_runs_extra_scripts_in_order(
     scheduler, monkeypatch, tmp_path, extra
 ):
+    from tests.support.session_admission import (
+        mock_adapter_capability,
+        mock_session_catalog,
+    )
+
+    mock_session_catalog(monkeypatch)
+    mock_adapter_capability(monkeypatch)
     manager, _, queues, _ = scheduler
     monkeypatch.setattr("app.core.TaskManager", manager)
     scripts = ConfigCollection.build([ScriptEntry])

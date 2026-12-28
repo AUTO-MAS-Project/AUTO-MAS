@@ -2,10 +2,12 @@
 /* istanbul ignore file */
 /* tslint:disable */
 /* eslint-disable */
+import type { ExecutionSessionFallback } from './ExecutionSessionFallback';
 import type { ExecutionSessionSpec } from './ExecutionSessionSpec';
 import type { TaskParamValue_Output } from './TaskParamValue_Output';
 export type TaskScriptItem_info = {
     execution_session?: (ExecutionSessionSpec | null);
+    execution_session_fallback?: (ExecutionSessionFallback | null);
     script_id?: (string | null);
     script_type?: (string | null);
     name?: (string | null);

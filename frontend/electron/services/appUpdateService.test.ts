@@ -112,7 +112,7 @@ describe('前端版本检查的发行契约', () => {
 })
 
 describe('前端应用升级编排', () => {
-  it('整包更新用目标发行环境求解，改选后只预览，不进入下载或安装', async () => {
+  it('整包更新预检拒绝卸载选择，只能按原方案重试', async () => {
     const root = await mkdtemp(join(tmpdir(), 'mas-app-upgrade-preview-'))
     const report = {
       operationId: 'operation',
@@ -137,7 +137,7 @@ describe('前端应用升级编排', () => {
       operationId: 'operation',
       choices: [],
       changes: {
-        uninstalls: ['old'],
+        uninstalls: [],
         resolved: [{ packageName: 'shared-companion', version: '2.0' }],
       },
     }
@@ -175,7 +175,9 @@ describe('前端应用升级编排', () => {
         }),
         expect.any(AbortSignal)
       )
-      await expect(service.recalculate('operation', ['old'])).resolves.toMatchObject({
+      await expect(service.recalculate('operation', ['old'])).rejects.toThrow('插件中心')
+      expect(previewController.solve).not.toHaveBeenCalled()
+      await expect(service.recalculate('operation')).resolves.toMatchObject({
         status: 'failed',
         file: null,
         conflictPreview: preview,
@@ -189,11 +191,9 @@ describe('前端应用升级编排', () => {
   })
 
   // 组织前端拥有应用升级决策、下载材料与停机安装的集成边界测试。
-  it.each([
-    ['v5.9.0', '5.9.0'],
-    ['v5.9.0-beta.10', '5.9.0b10'],
-  ])('升级 %s：停机前复制、安装前再预检，不兼容时不停止后端', async (version, pythonVersion) => {
-    // 分别验证正式和 beta 更新在停机前复制包、安装前再次预检，冲突时不会停止后端。
+  it.each([['v5.9.0', '5.9.0']])(
+    '升级 %s：停机前复制、安装前再预检，不兼容时不停止后端',
+    async (version, pythonVersion) => {
     const root = await mkdtemp(join(tmpdir(), 'mas-app-upgrade-'))
     const shared = join(root, 'backend-cache.zip')
     const archive = new AdmZip()

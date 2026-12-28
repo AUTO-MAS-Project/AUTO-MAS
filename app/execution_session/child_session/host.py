@@ -49,9 +49,14 @@ from app.execution_session.child_session.session_identity import (
     identity,
     logoff_ready_session,
 )
+from app.execution_session.child_session.startup_guard import StartupAppsLogonGuard
 from app.execution_session.child_session.system_diagnostics import SystemDiagnostics
 from app.execution_session.child_session.target import DesktopProcessTarget
-from app.execution_session.child_session.viewer import RdpViewer
+from app.execution_session.child_session.viewer import (
+    WM_HOST_COMMAND,
+    PreviewReparentUnconfirmed,
+    RdpViewer,
+)
 from app.execution_session.errors import SessionUnavailable
 from app.execution_session.lifecycle_log import (
     LifecycleFile,
@@ -207,12 +212,22 @@ class Host:
             self.dead = True
 
     def read_commands(self) -> None:
+        post = bind(
+            user32, "PostThreadMessageW", W.BOOL, W.DWORD, W.UINT, W.WPARAM, W.LPARAM
+        )
+
+        def enqueue(command: dict) -> None:
+            self.commands.put(command)
+            if self.viewer is not None:
+                # 只唤醒 STA，命令仍由消息循环按入队顺序处理。队列尚未就绪时由定时器兜底。
+                post(self._pump_thread_id, WM_HOST_COMMAND, 0, 0)
+
         for line in sys.stdin.buffer:
             try:
-                self.commands.put(json.loads(line))
+                enqueue(json.loads(line))
             except ValueError:
-                self.commands.put({"action": "invalid"})
-        self.commands.put({"action": "eof"})
+                enqueue({"action": "invalid"})
+        enqueue({"action": "eof"})
 
     def report_environment(self, action: str) -> None:
         self.log.environment()
@@ -475,6 +490,26 @@ class Host:
         EnvironmentRepair(self._repair_log).undo(record_id)
         self.report("undo_repair_finished")
 
+    def _matches_child(self, approved: int | None) -> bool:
+        current = child_session()
+        self.log(
+            "session_check",
+            existing=current,
+            adopt=approved is not None,
+            matches=current == approved,
+        )
+        if current != approved:
+            self.report(
+                "state",
+                state="idle",
+                code="existing_child_session"
+                if approved is None
+                else "session_changed",
+                existingSessionId=current,
+            )
+            return False
+        return True
+
     def connect(
         self,
         command: dict,
@@ -483,6 +518,10 @@ class Host:
         *,
         auth_mode: AuthMode | None = None,
     ) -> None:
+        # 先询问是否接管，再请求登录方式。验证凭据后仍须复查目标。
+        approved = command.get("adoptSessionId")
+        if not self._matches_child(approved):
+            return
         account, sid = credentials.current_identity()
         path = credentials.credential_path(self.root)
         explicit = auth_mode is not None or password is not None
@@ -523,23 +562,7 @@ class Host:
                             self.report("authentication_failure", **failure)
                     raise
 
-        approved = command.get("adoptSessionId")
-        current = child_session()
-        self.log(
-            "session_check",
-            existing=current,
-            adopt=approved is not None,
-            matches=current == approved,
-        )
-        if current != approved:
-            self.report(
-                "state",
-                state="idle",
-                code="existing_child_session"
-                if approved is None
-                else "session_changed",
-                existingSessionId=current,
-            )
+        if not self._matches_child(approved):
             return
 
         if choice.mode == "credssp":
@@ -593,15 +616,16 @@ class Host:
         )
         self.rdp_logon = (datetime.now(UTC), account, sid)
         if approved is None:
-            from .startup_guard import StartupAppsLogonGuard
-
-            self.startup_guard = StartupAppsLogonGuard(IS_ELEVATED, self.log)
+            self.startup_guard = StartupAppsLogonGuard(self.log)
             self.startup_guard.begin()
         self.log("viewer_open")
         try:
             self.viewer.open(credential)
-        except comtypes.COMError as exc:
-            if choice.mode == "credssp":
+        except BaseException as exc:
+            if self.startup_guard is not None:
+                self.startup_guard.restore_pending()
+                self.startup_guard = None
+            if isinstance(exc, comtypes.COMError) and choice.mode == "credssp":
                 raise credentials.CredentialError(
                     "credssp_login_failed", native_code=exc.hresult
                 ) from None
@@ -685,16 +709,31 @@ class Host:
             self.close()
         elif action == "park_for_prompt":
             if self.viewer is not None:
+                self.viewer.reconcile_attachment()
                 self.viewer.set_window_state("hidden")
             self.report("prompt_parked", promptId=command.get("promptId"))
         elif action == "eof":
             self.dead = True
         elif self.viewer is not None:
+            # A stale ACK authorizes HWND destruction. Prove the committed parent first.
+            self.viewer.reconcile_attachment()
+            # Renderer operations are scoped to an attachment; an old client
+            # without an id can affect only an unbound legacy attachment.
+            if action in {
+                "detach",
+                "window",
+                "volume",
+                "bounds",
+            } and self.viewer.attachment_id != command.get("attachmentId"):
+                self.report("view_ok", applied=False)
+                return
             if action == "attach":
                 self.viewer.attach(int(command["owner"]), tuple(command["bounds"]))
+                self.viewer.attachment_id = command.get("attachmentId")
 
             elif action == "detach":
                 self.viewer.detach()
+                self.viewer.attachment_id = None
 
             elif action == "bounds":
                 self.viewer.position(tuple(command["bounds"]))
@@ -768,7 +807,9 @@ class Host:
                         if action == "park_for_prompt"
                         else {}
                     ),
-                    code="connection_failed"
+                    code="session_unverified"
+                    if isinstance(exc, PreviewReparentUnconfirmed)
+                    else "connection_failed"
                     if action == "connect"
                     else "logoff_failed"
                     if action in ("abort", "close")
@@ -797,6 +838,9 @@ class Host:
                     )
         if self.startup_guard:
             self.startup_guard.tick()
+        if self.viewer is not None and self.viewer.owner_exited():
+            # run() releases the RDP viewer only; never call abort(logoff=True).
+            self.dead = True
         if self.dead:
             bind(user32, "PostQuitMessage", None, C.c_int)(0)
             return
@@ -823,6 +867,7 @@ class Host:
                 self.report("audio", volume=current[0], sessions=current[1])
 
     def run(self) -> None:
+        self._pump_thread_id = threading.get_native_id()
         threading.Thread(target=self.read_commands, daemon=True).start()
         self.report("ready", pid=os.getpid())
         while not self.dead:

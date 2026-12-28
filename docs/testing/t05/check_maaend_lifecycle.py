@@ -97,7 +97,7 @@ def run_sample(root: Path, version: str | None) -> None:
     for key in list(os.environ):
         if key.startswith("AUTO_MAS_"):
             del os.environ[key]
-    os.environ.update(AUTO_MAS_ENV="development", AUTO_MAS_DEV_PLUGINS="auto_mas_core")
+    os.environ.update(AUTO_MAS_ENV="development")
     sys.path.insert(0, str(HERE.parents[2]))
     with chdir(root):
         asyncio.run(verify(version))

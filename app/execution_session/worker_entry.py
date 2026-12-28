@@ -102,6 +102,12 @@ async def execute(
 ) -> None:
     paths = request["paths"]
     sys.path[:] = request["import_roots"]
+    from app.utils.common.log_flow.runtime_env import restore_catalog
+    from app.utils.common.source_import import prefer_package_source
+
+    # 对本次实际用到的本地源码插件复用源码优先查找器，避免捡到上一代旧字节码缓存。
+    for local_plugin in request.get("local_plugins") or ():
+        prefer_package_source(local_plugin["name"], Path(local_plugin["import_root"]))
     os.chdir(paths["cwd"])
     config = _build_worker_config(request)
     history_session = HistorySession(bridge)
@@ -116,6 +122,7 @@ async def execute(
             game_maintenance=Maintenance(bridge),
             downloads=WorkerDownloads(bridge),
             plugin=worker_plugin,
+            plugin_imports=restore_catalog(request.get("plugin_imports")),
         )
     )
     from app.config import ConfigCollection, config_manager
@@ -443,6 +450,9 @@ class Stdio:
 def main() -> None:
     import argparse
 
+    from app.utils.common.process_env import sanitize_child_runtime_environment
+
+    sanitize_child_runtime_environment()
     parser = argparse.ArgumentParser()
     parser.add_argument("--execution-worker", action="store_true", required=True)
     parser.add_argument("--pipe")

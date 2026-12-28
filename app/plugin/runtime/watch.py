@@ -10,10 +10,18 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from watchdog.events import FileSystemEvent, FileSystemEventHandler
+from watchdog.events import (
+    EVENT_TYPE_ATTRIB,
+    EVENT_TYPE_CLOSED,
+    EVENT_TYPE_CLOSED_NO_WRITE,
+    EVENT_TYPE_OPENED,
+    FileSystemEvent,
+    FileSystemEventHandler,
+)
 from watchdog.observers import Observer
 from watchdog.observers.api import BaseObserver
 
@@ -21,21 +29,43 @@ from app.utils import get_logger
 
 from ..signals import sources_changed
 from ..types import SourceChange, SourcesChangedPayload
+from .dev_selection import is_ignored_plugin_dir
 
 logger = get_logger("插件源码监视")
 
-_IGNORED_DIRS = {
-    ".git",
-    "__pycache__",
-    "build",
-    "dist",
-    "node_modules",
-    "pypi",
-    "site-packages",
-}
 _IGNORED_SUFFIXES = (".egg-info", ".dist-info", ".data")
+_IGNORED_EVENT_TYPES = frozenset(
+    {
+        EVENT_TYPE_OPENED,
+        EVENT_TYPE_CLOSED,
+        EVENT_TYPE_CLOSED_NO_WRITE,
+        EVENT_TYPE_ATTRIB,
+    }
+)
 _CODE_SUFFIXES = {".py", ".pyi"}
 _METADATA_SUFFIXES = {".toml", ".json"}
+
+
+def _create_observer() -> BaseObserver:
+    """Windows 下收窄 ReadDirectoryChangesW 通知掩码，避免订阅访问时间、属性与安全描述符。"""
+    if sys.platform == "win32":
+        from watchdog.observers.read_directory_changes import WindowsApiObserver
+        from watchdog.observers.winapi import (
+            FILE_NOTIFY_CHANGE_DIR_NAME,
+            FILE_NOTIFY_CHANGE_FILE_NAME,
+            FILE_NOTIFY_CHANGE_LAST_WRITE,
+            FILE_NOTIFY_CHANGE_SIZE,
+        )
+
+        return WindowsApiObserver(
+            notify_filter=(
+                FILE_NOTIFY_CHANGE_FILE_NAME
+                | FILE_NOTIFY_CHANGE_DIR_NAME
+                | FILE_NOTIFY_CHANGE_SIZE
+                | FILE_NOTIFY_CHANGE_LAST_WRITE
+            ),
+        )
+    return Observer()
 
 
 @dataclass
@@ -55,15 +85,19 @@ class _Handler(FileSystemEventHandler):
         self.watcher = watcher
 
     def on_any_event(self, event: FileSystemEvent) -> None:
-        """忽略纯打开关闭事件，将文件变更及移动目标路径提交给源码观察器合并。"""
-        if event.event_type in {"opened", "closed", "closed_no_write"}:
+        """忽略纯打开关闭与属性事件，将文件变更及移动目标路径提交给源码观察器合并。"""
+        if event.event_type in _IGNORED_EVENT_TYPES:
             return
         paths = [(Path(str(event.src_path)), event.is_directory)]
         dest_path = getattr(event, "dest_path", "")
         if dest_path:
             paths.append((Path(dest_path), event.is_directory))
         for path, is_directory in paths:
-            self.watcher.enqueue(path, is_directory=is_directory)
+            self.watcher.enqueue(
+                path,
+                is_directory=is_directory,
+                event_type=str(event.event_type),
+            )
 
 
 class SourceWatcher:
@@ -99,7 +133,7 @@ class SourceWatcher:
         self._running = True
         self._loop = loop
         self._event = asyncio.Event()
-        observer = Observer()
+        observer = _create_observer()
         observer.schedule(_Handler(self), str(self.plugins_dir), recursive=True)
         observer.start()
         self._observer = observer
@@ -134,21 +168,28 @@ class SourceWatcher:
         observer.stop()
         observer.join(timeout=5.0)
 
-    def enqueue(self, path: Path, *, is_directory: bool = False) -> None:
+    def enqueue(
+        self,
+        path: Path,
+        *,
+        is_directory: bool = False,
+        event_type: str | None = None,
+    ) -> None:
         """观察者线程入口：映射工程根后经 ``call_soon_threadsafe`` 回环入队。"""
         if not self._running:
             return
         local_dir = self._local_dir(path, is_directory=is_directory)
         if local_dir is None:
             return
+        is_code = not is_directory and path.suffix.lower() in _CODE_SUFFIXES
+        if event_type is not None:
+            logger.debug(
+                f"记录插件变更 ({event_type}, code={is_code}): {path} -> {local_dir}"
+            )
         loop = self._loop
         if loop is None or loop.is_closed():
             return
-        loop.call_soon_threadsafe(
-            self._add_pending,
-            local_dir,
-            not is_directory and path.suffix.lower() in _CODE_SUFFIXES,
-        )
+        loop.call_soon_threadsafe(self._add_pending, local_dir, is_code)
 
     def _local_dir(self, path: Path, *, is_directory: bool = False) -> Path | None:
         """映射到工程根 ``plugins/<dir>``；忽略目录/后缀；顶层文件无归属 → None。"""
@@ -163,7 +204,7 @@ class SourceWatcher:
         ignored_parts = parts if is_directory else parts[:-1]
         for part in ignored_parts:
             low = part.lower()
-            if low in _IGNORED_DIRS or low.endswith(_IGNORED_SUFFIXES):
+            if is_ignored_plugin_dir(part) or low.endswith(_IGNORED_SUFFIXES):
                 return None
         if is_directory:
             return self._resolve_project_dir(parts)
@@ -230,6 +271,13 @@ class SourceWatcher:
         """取走当前累计的目录变更，发布统一源码变化信号并开始下一批累计。"""
         pending = self._pending
         self._pending = _Pending()
+        logger.debug(
+            "发布源码变更信号: "
+            + ", ".join(
+                f"{local_dir} (code_touched={code_touched})"
+                for local_dir, code_touched in sorted(pending.changes.items())
+            )
+        )
         sources_changed.send(
             self,
             payload=SourcesChangedPayload(

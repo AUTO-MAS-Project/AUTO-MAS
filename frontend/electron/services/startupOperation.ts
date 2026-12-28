@@ -3,7 +3,12 @@ import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from '
 import { dirname, join } from 'node:path'
 import { activeManifest } from './operationHandoffService'
 import { createCommandId, type RuntimeSolverInput } from './runtime'
-import type { PluginBatchSelection, PluginConflictReport } from './runtime/pluginConflictReport'
+import type {
+  LifecyclePlan,
+  LifecycleResult,
+  PluginBatchSelection,
+  PluginConflictReport,
+} from './runtime/pluginConflictReport'
 import type { InstalledRelease } from './installedRelease'
 
 export const tag = (s: string) => 'v' + s.replace(/^v/i, '')
@@ -96,7 +101,19 @@ export interface StartupOperation {
     pluginPins?: { packageName: string; version: string }[]
   } | null
   catalogDigest?: string
-  pluginBatch?: { selection: PluginBatchSelection }
+  hostDigest?: string
+  appliedNode?: string[]
+  rebuildFromRegistry?: string
+  pluginBatch?: {
+    selection: PluginBatchSelection
+    lifecycle?: LifecyclePlan
+    results?: LifecycleResult[]
+    lifecycleError?: string
+    cleanupErrors?: string[]
+    cleanupPending?: boolean
+  }
+  rollbackPins?: { packageName: string; version: string }[]
+  activationPending?: boolean
   replacedRevoked?: boolean
   previousParked?: boolean
   retainedOperations?: string[]
@@ -116,6 +133,8 @@ export interface StartupOperation {
     changeGateOwnerId: string | null
   }
   userDecisions: {
+    allowedCascade?: string[]
+    explicitUninstalls?: string[]
     confirmedUninstalls: string[]
     confirmedAt: string | null
     confirmedPlan?: string
@@ -129,10 +148,13 @@ export interface StartupOperation {
     backup?: { id: string; completedAt: string; sha256: string }
     t02YanksStatus?: string
     recoveryResult?: PluginConflictReport['recovery']
+    lastSuccessfulStage?: string
+    initialFailure?: { stage: string; code: string }
     failedStage?: string
     code?: string
     retryable?: boolean
     choices?: PluginConflictReport['choices']
+    diagnostics?: PluginConflictReport['diagnostics']
     conflicts?: PluginConflictReport['conflicts']
     missingPackages?: unknown[]
     revokedPackages?: { packageName: string; version: string }[]
@@ -153,6 +175,11 @@ export function readOperation(value: unknown): StartupOperation | undefined {
     !kinds.includes(r.kind) ||
     typeof r.target?.appVersion !== 'string' ||
     typeof r.baseline?.appVersion !== 'string' ||
+    (r.rollbackPins !== undefined &&
+      (!Array.isArray(r.rollbackPins) ||
+        !r.rollbackPins.every(
+          p => typeof p?.packageName === 'string' && typeof p.version === 'string'
+        ))) ||
     (r.candidate?.pluginPins !== undefined &&
       (!Array.isArray(r.candidate.pluginPins) ||
         !r.candidate.pluginPins.every(
@@ -178,7 +205,9 @@ export function digest(value: unknown) {
   return 'sha256:' + createHash('sha256').update(JSON.stringify(value)).digest('hex')
 }
 
-export function hasStartupOperation(root: string) {
+export function hasStartupOperation(root: string, packaged = false) {
+  // 新版托管包必须进入统一接管。缺失或损坏的预置只能由接管流程报告，不能回落旧 bootstrap。
+  if (packaged) return true
   if (
     existsSync(activeManifest(root)) ||
     existsSync(join(root, 'runtime/environment/venv/auto-mas-managed-plugins.marker'))
@@ -230,7 +259,10 @@ export interface StartupConfig {
   lastOnlinePluginBatch?: { operationId: string; repreview?: true }
   initializedEnvironment?: Baseline & {
     operationId?: string
+    hostOperationId?: string
     catalogDigest?: string
+    hostDigest?: string
+    appliedNode?: string[]
     excludedVersions: Record<string, string[]>
   }
 }
@@ -309,4 +341,50 @@ export function archive(root: string, op: StartupOperation) {
   const history = join(dirname(file), 'history')
   mkdirSync(history, { recursive: true })
   renameSync(file, join(history, op.operationId + '.json'))
+}
+
+/** 预备回执原子替换后才允许调用钩子，未知状态不可当作未执行。 */
+export function readLifecycleReceipt(root: string, op: StartupOperation) {
+  const plan = op.pluginBatch?.lifecycle
+  const value = readJson<{
+    operationId: string
+    digest: string
+    phase?: string
+    success: boolean
+    postDigest?: string
+    items: LifecycleResult[]
+    error?: string
+    cleanupErrors?: string[]
+  }>(join(root, 'runtime-state', 'operations', op.operationId, 'lifecycle.json'))
+  if (!plan || !value || value.operationId !== op.operationId || value.digest !== plan.digest)
+    throw new Error('本批生命周期记录缺失或身份不符，请保留现场并修复')
+  if (
+    value.phase === 'prepared' &&
+    Object.keys(value).length === 3 &&
+    !op.backup.postDigest &&
+    op.stage === 'handoff_pending'
+  )
+    return { phase: 'prepared' as const }
+  const expected = plan.items.filter(item => !['install', 'restore'].includes(item.action))
+  if (
+    value.phase !== undefined ||
+    typeof value.success !== 'boolean' ||
+    !Array.isArray(value.items) ||
+    expected.length !== value.items.length ||
+    value.items.some(
+      (item, i) =>
+        !item ||
+        item.name !== expected[i].name ||
+        item.action !== expected[i].action ||
+        !['pending', 'checking', 'started', 'failed', 'done'].includes(item.status) ||
+        (value.success && item.status !== 'done')
+    ) ||
+    (value.error !== undefined && typeof value.error !== 'string') ||
+    (op.backup.postDigest && value.postDigest !== op.backup.postDigest) ||
+    (value.postDigest !== undefined && !/^sha256:[a-f0-9]{64}$/.test(value.postDigest)) ||
+    (value.cleanupErrors !== undefined &&
+      (!Array.isArray(value.cleanupErrors) || value.cleanupErrors.some(e => typeof e !== 'string')))
+  )
+    throw new Error('插件拆卸进度与预览不一致，请保留现场并修复')
+  return { ...value, phase: 'executing' as const }
 }

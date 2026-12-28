@@ -42,11 +42,11 @@ AUTO-MAS 插件基类、配置骨架与开发 SDK。运行时由宿主提供真�
 
 ## 执行会话迁移（5.10.0b2.dev3）
 
-从 `auto_mas_core.execution_session` 导入 `is_worker()` 可判断是否正在子执行器内运行；复用宿主统一判断，不依赖私有模块或环境变量自行推断。
+从 `auto_mas_core.execution_session` 导入 `is_worker()` 可判断是否正在子执行器内运行；复用宿主统一判断，不依赖私有模块或环境变量自行推断。`is_worker()` 严格限定于两类场景：工具／服务插件跳过仅主桌面资源（如 `instances()`），以及专项插件配合 `execution_session_prepare` 跳过已在主进程完成的本机安装更新或恢复。不鼓励专项插件在执行路径中用 `is_worker()` 对上游程序做会话差异预检或分叉常规业务语义。
 
-`ScriptTypeDecl`（由 `auto_mas_core` 和 `auto_mas_core.adapters.script` 导出）支持可选异步 `execution_session_prepare(TaskScriptItem, ScriptEntry) -> None`：非主会话启动前，在主进程托管锁及进程作用域内完成安装准备；失败或取消阻止子执行器启动。主会话沿用原准备流程。安装占用须在准备完成后释放，由子执行器重新取得并复核；预下载不承担安装。
+`ScriptTypeDecl`（由 `auto_mas_core` 和 `auto_mas_core.adapters.script` 导出）支持可选异步 `execution_session_prepare(TaskScriptItem, ScriptEntry) -> None`：非主会话启动前，宿主在取得会话租约、托管 X 锁、复核能力并完成预下载后，于主进程插件进程作用域内调用（期间可通过 `prefetch_paths` 读取本轮预下载副本）；失败或取消阻止子执行器启动。主会话沿用原准备流程。安装占用须在准备完成后释放，由子执行器重新取得并复核；预下载不承担安装。
 
-`auto_mas_core.desktop_session`、旧声明 `desktop_session` / `desktop_session_check`、`DesktopSessionRunFields`、`DesktopSessionCheckReason` 与跨会话 `desktop_actions` 透传模块已移除。插件统一使用 `auto_mas_core.execution_session`，通过 `ScriptTypeDecl.execution_session_check(script, context)` 声明执行会话检查，需要报告占用槽位时可选用 `execution_session_used_slots`。L3/L4 在目标会话内调用本地进程接口。
+`auto_mas_core.desktop_session`、旧声明 `desktop_session` / `desktop_session_check`、`DesktopSessionRunFields`、`DesktopSessionCheckReason` 与跨会话 `desktop_actions` 透传模块已移除。插件统一使用 `auto_mas_core.execution_session`，通过 `ScriptTypeDecl.execution_session_check(script, context)` 声明执行会话检查（须同步返回 `None`、`unsupported_config` 或无参同步探测函数；异常、非法值或插件不可用记为 `plugin_unavailable`），需要由主进程按所选账号集合计算共享安装槽位时可选用 `execution_session_used_slots(script, selected)`。L3/L4 在目标会话内调用本地进程接口。
 
 ## 最小插件入口
 
@@ -107,7 +107,7 @@ point(self, "special", state="matched", key="daily")  # 在现有检测命中处
 
 - **游戏绑定与期望**：由托管和账号配置的 `GameBinding`、`AccountGameBinding` 字段定义、校验器及 UI 显隐表达。游戏相关 decl 仅保留 `supports_mod_avd`。托管可选游戏 UUID 或 `"-"`，账号另可选 `"@parent"`。未选择不隐式继承，设备选择不完整传 `None`；`game.expect` 是各级配置的只读虚拟字段。
 - **显式设备传参**：L2 构造 L3 时传 `device=`，L3 通过 `build_worker(user, config, *, device=None)` 构造 L4。任务直接使用 `self.device.open()` 等薄转发；借用者不释放父句柄。独立订阅沿用 `self.task_info.uid`，在哪层取得就在哪层必要收尾中释放，不使用全局当前游戏或票据。
-- **执行会话** 使用 `execution_session_check(script, context)` 判断当前托管是否允许在目标会话运行。通过时返回 `None`，否则返回 `unsupported_config`。需要读取资源时可返回只读探测函数。未声明检查的插件仅在主桌面运行。L3 和 L4 在目标会话内使用本地进程接口。
+- **执行会话** 使用 `execution_session_check(script, context)` 判断当前托管是否允许在目标会话运行（须同时在 `supported_modes` 中包含 `TaskMode.AUTO_PROXY`，且非主会话仅支持客户端游戏）。通过时返回 `None`，否则返回 `unsupported_config`；异常、非法值或插件不可用记为 `plugin_unavailable`。需要读取资源时可返回无参同步探测函数，由宿主在工作线程执行。未声明检查的插件仅在主桌面运行。需要主进程计算共享槽位时声明 `execution_session_used_slots(script, selected)`；需要主进程完成安装准备时声明 `execution_session_prepare(task, script)`。L3 和 L4 在目标会话内使用 `ProcessRunner` / `ProcessManager` 等本地进程接口，业务编排只写一套逻辑。完整契约与 `is_worker()` 边界见[执行会话](../../docs/plugin-development.md#执行会话)。
 - **托管级检查与良性跳过**：`UserExpander.check()` 返回字符串时整个托管记「异常」；返回 `ScriptSkip(reason)`（从 `auto_mas_core` 或 `auto_mas_core.adapters.script` 导入）表示这次不是故障、只是暂时不能跑（例如项目正在更新或被占用）：托管和尚未开始的账号记「跳过」，任务收到一条 warning 提示，不派发任何账号。返回 `None` 照常运行。
 - **手动游戏更新**：使用普通 `SCRIPT_CONFIG`，由专项参数选择其自身执行器。框架不保留维护专用声明、隐藏 Update 派发或维护路由；配置和查看模式始终传入 `None`。
 - **控制器归属**：`EmulatorControl` 仅提供普通模拟器操作，`ManagedEmulatorControl` 承担设置与基准；品牌查询、预览和 ADB 扩展归品牌插件。资源通过 `game_control_created`、配置删除信号与插件生命周期配对释放，运行通知用 `config_manager.runtime_committed()`。
@@ -167,7 +167,7 @@ result = await Notify.send_global(
 )
 ```
 
-主桌面和桌面分身均支持 `send_global()`、`send_user()`、`send_statistics()`、`push_proxy_result()` 和 `send_notice()`。前四项返回 `DispatchResult`，`attempted == 0` 不代表已投递；`send_notice()` 无返回值。分身通知只能引用本轮持有租约的账号，不能传入自定义通知配置；代理结果使用宿主任务与默认模板，`on_accepted` 在 RPC 返回后通知调用方。测试通知、测试 Webhook、自定义结果模板和签名分隔符仅主桌面支持。
+主桌面和非主执行会话（桌面分身／本地多用户）均支持 `send_global()`、`send_user()`、`send_statistics()`、`push_proxy_result()` 和 `send_notice()`。前四项返回 `DispatchResult`，`attempted == 0` 不代表已投递；`send_notice()` 无返回值。子执行器通知只能引用本轮持有租约的账号，不能传入自定义通知配置；代理结果使用宿主任务与默认模板，`on_accepted` 在 RPC 返回后通知调用方。测试通知、测试 Webhook、自定义结果模板和签名分隔符仅主桌面支持。
 
 ## LogFlow 日志节点
 
@@ -203,4 +203,4 @@ L4 账号执行器传入本轮日志监视器、当前账号运行节点与规�
 
 专项通过 `wants = ("obs.save_replay",)` 请求可选服务。每次最终失败时从 `Plugin.services.get` 查询，成功时把结果的 `path` 和 `archive_mode` 填入 `HistoryAttachmentInput`。服务缺失、返回 `None` 或失败时仍应正常写入日志与统计，取消保持传播。`HistorySaveError.record_saved` 为真时不要重写。旧专项的自动回放已停止。
 
-分身只代理当前账号的历史数据，忽略附件路径。工具插件应先检查 `auto_mas_core.execution_session.is_worker()`。本机外部程序的 WebSocket 可通过 `auto_mas_core.local_socket.connect_local(port)` 连接，限本机根路径，调用结束必须关闭。宿主页面消息仍走 `ws_relay`。
+非主执行会话只代理当前账号的历史数据，忽略附件路径。工具与服务插件访问仅主桌面资源前应检查 `auto_mas_core.execution_session.is_worker()`，专项插件仅在配合 `execution_session_prepare` 跳过本机安装更新或恢复时使用它；不鼓励在执行路径里用它对上游程序做会话差异预检。本机外部程序的 WebSocket 可通过 `auto_mas_core.local_socket.connect_local(port)` 连接，限本机根路径，调用结束必须关闭。宿主页面消息仍走 `ws_relay`。

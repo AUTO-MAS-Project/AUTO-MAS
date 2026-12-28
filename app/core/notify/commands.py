@@ -25,13 +25,9 @@
 from __future__ import annotations
 
 from collections import Counter
-from typing import TYPE_CHECKING
 
 from app.models.notification.channel import NotificationCommandAction
-
-if TYPE_CHECKING:
-    from app.config import ConfigCollection
-    from app.models.config import QueueConfig, ScriptConfigType
+from app.models.script_access import entry_name
 
 
 async def execute_notification_command(
@@ -42,19 +38,22 @@ async def execute_notification_command(
 
     from app.core import Config
 
-    targets: ConfigCollection[ScriptConfigType] | ConfigCollection[QueueConfig]
     if action in {"retry_script", "list_scripts"}:
-        targets = Config.ScriptConfig
+        targets = [
+            (uid, entry_name(target)) for uid, target in Config.ScriptConfig.items()
+        ]
         label = "托管"
         command = "retry"
     elif action in {"start_queue", "list_queues"}:
-        targets = Config.QueueConfig
+        targets = [
+            (uid, target.Info.Name) for uid, target in Config.QueueConfig.items()
+        ]
         label = "队列"
         command = "start"
     else:
         return "不支持该指令。"
     if action in {"list_scripts", "list_queues"}:
-        names = [target.Info.Name for target in targets.values()]
+        names = [target_name for _, target_name in targets]
         if not names:
             return f"尚未配置{label}，请先在 MAS 中添加。"
         counts = Counter(names)
@@ -70,7 +69,7 @@ async def execute_notification_command(
             f"名称为 -- help 时用 {command} -- -- help。"
         )
         return "\n".join(lines)
-    matches = [uid for uid, target in targets.items() if target.Info.Name == name]
+    matches = [uid for uid, target_name in targets if target_name == name]
     if not matches:
         return (
             f"未找到该{label}，请使用 MAS 中显示的完整{label}名称。"

@@ -19,10 +19,20 @@ from .native import primary_size, process_session, session_state
 
 def error_fields(error: BaseException) -> dict:
     code = getattr(error, "winerror", None) or getattr(error, "hresult", None)
-    return {
+    fields: dict[str, str | int | None] = {
         "error": type(error).__name__,
         "nativeCode": code if type(code) is int else None,
     }
+    excepinfo = getattr(error, "excepinfo", None)
+    if (
+        code == -2147352567
+        and isinstance(excepinfo, tuple)
+        and len(excepinfo) >= 6
+        and type(excepinfo[5]) is int
+        and excepinfo[5] != 0
+    ):
+        fields["comScode"] = excepinfo[5]
+    return fields
 
 
 class DesktopLog:

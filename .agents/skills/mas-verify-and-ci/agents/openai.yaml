@@ -1,4 +1,4 @@
 interface:
   display_name: "MAS Verify and CI"
-  short_description: "Select tests, reproduce CI, and capture tutorials"
+  short_description: "Design and review tests, diagnose CI failures, and run E2E"
   default_prompt: "Use $mas-verify-and-ci for this AUTO-MAS task."

@@ -69,12 +69,18 @@ async def test_plan_retry_and_next_account_read_their_own_config(
     native.write_text("native")
     exe = tmp_path / "script.exe"
     exe.touch()
-    log = tmp_path / "script.log"
+    # 日志可位于独立目录；选中旧日期的文件时仍应监控本轮生成的同目录日志。
+    log_dir = tmp_path / "redirected-local" / "logs"
+    log_dir.mkdir(parents=True)
+    daily = mode == "Folder"
+    log = log_dir / (datetime.now().strftime("%Y-%m-%d.log") if daily else "script.log")
+    selected_log = log_dir / "2000-01-01.log" if daily else log
+    selected_log.touch()
     script.Script.ScriptPath = exe
     script.Script.ConfigPathMode = mode
     script.Script.ConfigPath = native if mode == "File" else native.parent
-    script.Script.LogPath = log
-    script.Script.LogPathFormat = ""
+    script.Script.LogPath = selected_log
+    script.Script.LogPathFormat = "%Y-%m-%d" if daily else ""
     script.Script.LogTimeFormat = "%Y-%m-%d %H:%M:%S.%f"
     script.Script.LogTimeEnd = 26
     script.Script.SuccessLog = "DONE"
@@ -105,6 +111,7 @@ async def test_plan_retry_and_next_account_read_their_own_config(
     observed = []
     events = []
     replay_started = asyncio.Event()
+    pending_save = None
 
     async def replay():
         events.append("replay")
@@ -113,6 +120,8 @@ async def test_plan_retry_and_next_account_read_their_own_config(
             await asyncio.Event().wait()
 
     async def stop(*args, **kwargs):
+        nonlocal pending_save
+        pending_save = None
         events.append("stop")
 
     from app.core import Plugin
@@ -121,17 +130,35 @@ async def test_plan_retry_and_next_account_read_their_own_config(
     monkeypatch.setattr(Plugin.services, "get", services.get)
 
     async def launch(*args, **kwargs):
+        nonlocal pending_save
         observed.append(native.read_text())
-        native.write_text(f"{observed[-1]} edited")
         clock.now.return_value = datetime(2026, 11, 3, 4, 1)
         events.append("launch")
         lines = ["FAIL"] if len(observed) == 1 else ["running", "DONE"]
         if len(observed) == 2 and outcome != "success":
             lines = ["retry started", "FAIL"]
+        if lines[-1] == "DONE":
+            pending_save = f"{observed[-1]} edited"
+        else:
+            native.write_text(f"{observed[-1]} edited")
         stamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S.%f")
         log.write_text("".join(f"{stamp} {line}\n" for line in lines))
 
+    # 成功日志出现在脚本退出前；用可控时钟模拟最后一次配置写入，强制停止会丢掉它。
+    async def advance(delay):
+        nonlocal pending_save
+        if pending_save is not None and delay:
+            native.write_text(pending_save)
+            pending_save = None
+        await asyncio.sleep(delay)
+
     monkeypatch.chdir(isolated_app_paths.work_path)
+    monkeypatch.setattr(AutoProxy, "asyncio", Mock(wraps=asyncio, sleep=advance))
+    monkeypatch.setattr(
+        AutoProxy.ProcessManager,
+        "is_running",
+        AsyncMock(side_effect=lambda: pending_save is not None),
+    )
     monkeypatch.setattr(AutoProxy.ProcessManager, "open_process", launch)
     monkeypatch.setattr(AutoProxy.ProcessManager, "kill", stop)
     monkeypatch.setattr(AutoProxy.process, "kill_process", AsyncMock())

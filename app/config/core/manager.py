@@ -206,6 +206,8 @@ def _trigger_error_text(error: BaseException | None) -> str:
         raw = str(cause)
         if raw and raw in text:
             return text.replace(raw, _trigger_error_text(cause))
+    if not text and error is not None:
+        return type(error).__name__
     return text
 
 
@@ -1262,7 +1264,11 @@ class ConfigManager:
             logger.error(f"配置保存自动重试已耗尽：{record.path}")
 
     async def _debounced_save_impl(
-        self, *, full: bool = True, force: bool = False
+        self,
+        *,
+        full: bool = True,
+        force: bool = False,
+        written: set[Path] | None = None,
     ) -> list[ConfigPersistenceError]:
         """调用方持执行入口；逐根隔离失败，同步原子写入期间不让出稳定状态。"""
         errors: list[ConfigPersistenceError] = []
@@ -1311,6 +1317,8 @@ class ConfigManager:
                     != payload
                 ):
                     _utils_io.write_file(record.path, payload)
+                    if written is not None:
+                        written.add(record.path.absolute())
             except Exception as exc:
                 if self._roots.get(root.uid) is not record:
                     continue
@@ -1325,7 +1333,7 @@ class ConfigManager:
                     logger.info(f"配置保存已恢复：{record.path}")
         return errors
 
-    async def flush(self) -> None:
+    async def flush(self, *, written: set[Path] | None = None) -> None:
         """跳过防抖并尝试全部根；成功代表本轮已写盘，区别于内存 commit。"""
         if self.in_transaction:
             raise RuntimeError("事务或信号回调内不能 flush，请在事务结束后保存")
@@ -1334,7 +1342,9 @@ class ConfigManager:
                 with self._execution_condition:
                     self._save_requested = False
                 try:
-                    errors = await self._debounced_save_impl(force=True)
+                    errors = await self._debounced_save_impl(
+                        force=True, written=written
+                    )
                 except BaseException:
                     with self._execution_condition:
                         self._save_requested = True

@@ -197,9 +197,7 @@ def load_sdk_manifest(
     elif core_version is None:
         host_core_version = resolve_host_core_version(repo_root, production=production)
     else:
-        from app.utils.common.tools import to_pep440
-
-        host_core_version = to_pep440(core_version)
+        host_core_version = str(Version(core_version))
 
     return SdkManifest(
         root_exports=root_exports,

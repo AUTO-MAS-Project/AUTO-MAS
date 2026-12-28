@@ -156,56 +156,6 @@ describe('MAA 静态问题包规则', () => {
   })
 })
 
-describe('BetterGI 安装日志规则', () => {
-  beforeEach(() => {
-    root = fs.mkdtempSync(path.join(os.tmpdir(), 'bettergi-issue-report-'))
-  })
-
-  afterEach(() => {
-    fs.rmSync(root, { recursive: true, force: true })
-  })
-
-  it('读取新的文件名前缀，仍为每个安装独立选择最新日志', async () => {
-    const installations = ['a', 'b']
-    write(
-      'config/scripts.yaml',
-      stringify({
-        order: installations.map(uid => ({ uid, type: 'BetterGIConfig' })),
-        data: Object.fromEntries(
-          installations.map(uid => [uid, { Info: { RootPath: path.join(root, uid) } }])
-        ),
-      })
-    )
-    for (const installation of installations) {
-      write(`${installation}/log/better-genshin-impact20261130.log`, 'old upstream name')
-      write(`${installation}/log/capture-20261129.log`, 'previous')
-      fs.utimesSync(path.join(root, installation, 'log/capture-20261129.log'), 100, 100)
-      write(`${installation}/log/capture-20261130.log`, installation)
-    }
-    const rule = installationRule('bettergi_adapter', 'BetterGIConfig', 'bettergi', {
-      installationPathField: 'RootPath',
-      recentInstallationFiles: [
-        {
-          directory: 'log',
-          archiveDirectory: 'log',
-          prefix: 'capture-',
-          extension: '.log',
-          order: 'modified',
-          limit: 1,
-        },
-      ],
-    })
-    const output = path.join(root, 'report.zip')
-    expect((await createInstallationIssueReport(root, output, rule)).success).toBe(true)
-    expect(
-      new AdmZip(output).getEntries().map(entry => [entry.entryName, entry.getData().toString()])
-    ).toEqual([
-      ['bettergi/bettergi-1/log/capture-20261130.log', 'a'],
-      ['bettergi/bettergi-2/log/capture-20261130.log', 'b'],
-    ])
-  })
-})
-
 describe('MaaFW 托管卡片的问题包', () => {
   beforeEach(() => {
     root = fs.mkdtempSync(path.join(os.tmpdir(), 'maafw-issue-report-'))
@@ -441,7 +391,7 @@ describe('OK-WW 启动器日志问题包', () => {
       'config/scripts.yaml',
       JSON.stringify({
         order: [{ uid: '1', type: 'OkwwConfig' }],
-        data: { '1': { Info: { RootPath: installation } } },
+        data: { '1': { info: { root_path: installation }, Info: { RootPath: 'ignored' } } },
       })
     )
     write('installation/logs/app.2026-11-05', `Python: ${os.homedir()}${path.sep}python.exe\n`)

@@ -301,7 +301,7 @@ class UnityGameResolutionOverride:
 
             try:
                 if not self._key_exists(registry):
-                    raise RuntimeError(
+                    raise FileNotFoundError(
                         f"未找到注册表键 HKCU\\{self.registry_path}，"
                         "游戏可能尚未首次运行过"
                     )

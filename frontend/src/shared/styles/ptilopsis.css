@@ -1,0 +1,60 @@
+/* 只为内置白面鸮的实色控件换前景色。危险、幽灵和禁用按钮保留各自的语义。 */
+html.appearance-ptilopsis {
+  .ant-btn-primary:not(.ant-btn-dangerous, .ant-btn-background-ghost, :disabled, .ant-btn-disabled),
+  .ant-segmented:not(.ant-segmented-disabled)
+    .ant-segmented-item-selected:not(.ant-segmented-item-disabled),
+  .ant-switch-checked:not(.ant-switch-disabled) .ant-switch-inner-checked,
+  .plugin-center-tab-badge.is-accent {
+    color: var(--app-on-primary);
+  }
+
+  .ant-segmented-item-selected {
+    font-weight: 600;
+
+    .plugin-center-tab-badge {
+      color: inherit;
+      background: color-mix(in srgb, currentColor 10%, transparent);
+    }
+  }
+
+  .plugin-filter-pill:not(.is-active) {
+    border-color: var(--ant-color-border);
+    background: var(--ant-color-bg-container);
+    color: var(--ant-color-text-secondary);
+  }
+
+  .plugin-filter-pill.is-active {
+    border-color: var(--ant-color-primary);
+    background: var(--ant-color-primary);
+    color: var(--app-on-primary);
+    font-weight: 600;
+  }
+
+  .plugin-filter-pill:is(:hover, :focus-visible) {
+    border-color: var(--ant-color-primary-hover);
+  }
+
+  .plugin-filter-pill-count {
+    opacity: 1;
+  }
+
+  .ant-switch-checked:not(.ant-switch-disabled) .ant-switch-handle::before {
+    background: var(--app-on-primary);
+  }
+
+  .config-mode-option.selected:not(.disabled) {
+    box-shadow:
+      0 0 0 1px var(--ant-color-primary),
+      inset 3px 0 0 var(--ant-color-primary);
+
+    .config-mode-title {
+      color: var(--ant-color-primary);
+      font-weight: 700;
+    }
+
+    .config-mode-icon {
+      background: var(--ant-color-primary);
+      color: var(--app-on-primary);
+    }
+  }
+}

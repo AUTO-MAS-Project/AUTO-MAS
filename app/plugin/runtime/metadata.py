@@ -11,8 +11,9 @@ import re
 import string
 from email.message import Message
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Literal, TypedDict
+from typing import TYPE_CHECKING, Any, TypedDict
 
+from packaging.licenses import InvalidLicenseExpression, canonicalize_license_expression
 from packaging.requirements import Requirement
 from packaging.utils import canonicalize_name
 from packaging.version import Version
@@ -28,6 +29,8 @@ from app.plugin.types import (
 
 if TYPE_CHECKING:
     from app.models.config import PluginMeta, PluginRecord
+
+    from .markers import PluginMarker
 
 
 # README 开头的专用声明同时进入 PyPI 描述和发行包 METADATA 正文。
@@ -112,63 +115,18 @@ def distribution_import_name(dist: importlib_metadata.Distribution) -> str:
     return tops.pop()
 
 
-def read_plugin_metadata(
-    meta: Message[Any, Any] | importlib_metadata.PackageMetadata | dict[str, Any],
-    *,
-    allow_partial_display: bool = False,
-) -> dict[str, Any] | None:
-    """统一中间视图；门禁失败返回 None。供 meta / record 两路复用。"""
-    # ── 展平 Name / Version / Summary / Keywords / URLs / Requires-Dist ──
-    if isinstance(meta, dict):
-        info = meta.get("info") if isinstance(meta.get("info"), dict) else meta
-        assert isinstance(info, dict)
-        name = str(info.get("name") or "")
-        version = str(info.get("version") or "")
-        summary = str(info.get("summary") or "")
-        readme = str(info.get("description") or "")
-        author = str(info.get("author") or info.get("author_email") or "")
-        license_text = str(info.get("license_expression") or info.get("license") or "")
-        raw_kw = info.get("keywords")
-        raw_urls: object = info.get("project_urls") or {}
-        raw_requires = info.get("requires_dist") or []
-        requires = (
-            [str(item) for item in raw_requires if item]
-            if isinstance(raw_requires, list)
-            else []
-        )
-    else:
-        name = str(meta.get("Name") or "")
-        version = str(meta.get("Version") or "")
-        summary = str(meta.get("Summary") or "")
-        description = meta.get("Description")
-        if not description and isinstance(meta, Message):
-            description = meta.get_payload()
-        readme = description if isinstance(description, str) else ""
-        author = str(meta.get("Author") or meta.get("Author-email") or "")
-        license_text = str(meta.get("License-Expression") or meta.get("License") or "")
-        raw_kw = meta.get("Keywords")
-        get_all = getattr(meta, "get_all", None)
-        raw_urls = (get_all("Project-URL") if callable(get_all) else None) or []
-        raw_requires = get_all("Requires-Dist") if callable(get_all) else None
-        requires = (
-            [str(item) for item in raw_requires if item]
-            if isinstance(raw_requires, list)
-            else []
-        )
-
-    # Keywords 只承载普通关键词与插件身份门禁，不再编码语言映射。
+def parse_plugin_keywords(raw_kw: Any, *, package_name: str) -> str | None:
+    """从 Keywords 解析插件身份；缺 auto-mas-plugin 或唯一合法 auto-mas-id 返回 None。"""
     if isinstance(raw_kw, list) and all(isinstance(item, str) for item in raw_kw):
         kw_text = ", ".join(item.strip() for item in raw_kw if item.strip())
     elif isinstance(raw_kw, str) or raw_kw is None:
         kw_text = (raw_kw or "").strip()
     else:
-        raise ValueError(f"{name}: keywords 必须是字符串或字符串列表")
+        raise ValueError(f"{package_name}: keywords 必须是字符串或字符串列表")
     if "," in kw_text:
         tokens = [item.strip() for item in kw_text.split(",") if item.strip()]
     else:
         tokens = [item.strip() for item in kw_text.split() if item.strip()]
-
-    # ── 门禁：auto-mas-plugin + 唯一合法 auto-mas-id: ──
     if MARKET_GATE_TAG not in tokens:
         return None
     ids = [
@@ -180,13 +138,87 @@ def read_plugin_metadata(
         return None
     plugin_name = ids[0]
     if plugin_name.casefold() == CORE_PLUGIN_NAME.casefold() and canonicalize_name(
-        name
+        package_name
     ) != canonicalize_name(CORE_DISTRIBUTION_NAME):
         return None
+    return plugin_name
 
+
+def license_expression(*candidates: object) -> str:
+    """按优先级读取完整的 SPDX 表达式，旧 License 字段可能包含整份协议。"""
+    for value in candidates:
+        if not isinstance(value, str):
+            continue
+        text = value.strip()
+        if not text or len(text.splitlines()) != 1:
+            continue
+        try:
+            return canonicalize_license_expression(text)
+        except InvalidLicenseExpression:
+            continue
+    return ""
+
+
+def _flatten_metadata(
+    meta: Message[Any, Any] | importlib_metadata.PackageMetadata | dict[str, Any],
+) -> dict[str, Any]:
+    """展平 Name / Version / Summary / Keywords / URLs / Requires-Dist。"""
+    if isinstance(meta, dict):
+        info = meta.get("info") if isinstance(meta.get("info"), dict) else meta
+        assert isinstance(info, dict)
+        raw_requires = info.get("requires_dist") or []
+        return {
+            "name": str(info.get("name") or ""),
+            "version": str(info.get("version") or ""),
+            "summary": str(info.get("summary") or ""),
+            "readme": str(info.get("description") or ""),
+            "author": str(info.get("author") or info.get("author_email") or ""),
+            "license": license_expression(
+                info.get("license_expression"), info.get("license")
+            ),
+            "raw_kw": info.get("keywords"),
+            "raw_urls": info.get("project_urls") or {},
+            "requires": (
+                [str(item) for item in raw_requires if item]
+                if isinstance(raw_requires, list)
+                else []
+            ),
+        }
+    description = meta.get("Description")
+    if not description and isinstance(meta, Message):
+        description = meta.get_payload()
+    get_all = getattr(meta, "get_all", None)
+    raw_requires = get_all("Requires-Dist") if callable(get_all) else None
+    return {
+        "name": str(meta.get("Name") or ""),
+        "version": str(meta.get("Version") or ""),
+        "summary": str(meta.get("Summary") or ""),
+        "readme": description if isinstance(description, str) else "",
+        "author": str(meta.get("Author") or meta.get("Author-email") or ""),
+        "license": license_expression(
+            meta.get("License-Expression"), meta.get("License")
+        ),
+        "raw_kw": meta.get("Keywords"),
+        "raw_urls": (get_all("Project-URL") if callable(get_all) else None) or [],
+        "requires": (
+            [str(item) for item in raw_requires if item]
+            if isinstance(raw_requires, list)
+            else []
+        ),
+    }
+
+
+def _metadata_view(
+    flat: dict[str, Any],
+    *,
+    plugin_id: str,
+    allow_partial_display: bool,
+) -> dict[str, Any]:
+    """在已确定插件身份的前提下组装统一中间视图。"""
     # Project-URL 标签按 PyPA 规范移除 ASCII 标点、空白后转小写，三种来源共用。
     urls: dict[str, str] = {}
     removal = str.maketrans("", "", string.punctuation + string.whitespace)
+    raw_urls = flat["raw_urls"]
     if isinstance(raw_urls, dict):
         for label, url in raw_urls.items():
             if label and url:
@@ -209,12 +241,11 @@ def read_plugin_metadata(
         (str(urls[key]) for key in ("homepage", "home") if urls.get(key)),
         "",
     )
-
     return {
-        "package_name": name,
-        "plugin_name": plugin_name,
-        "version": version,
-        "summary": summary,
+        "package_name": flat["name"],
+        "plugin_name": plugin_id,
+        "version": flat["version"],
+        "summary": flat["summary"],
         "docs_url": docs_url,
         "homepage": homepage,
         "repository": next(
@@ -225,13 +256,30 @@ def read_plugin_metadata(
             ),
             "",
         ),
-        "requires_dist": requires,
+        "requires_dist": flat["requires"],
         "display_metadata": _read_readme_i18n(
-            readme, allow_partial=allow_partial_display
+            flat["readme"], allow_partial=allow_partial_display
         ),
-        "author": author,
-        "license": license_text,
+        "author": flat["author"],
+        "license": flat["license"],
     }
+
+
+def read_plugin_metadata(
+    meta: Message[Any, Any] | importlib_metadata.PackageMetadata | dict[str, Any],
+    *,
+    allow_partial_display: bool = False,
+) -> dict[str, Any] | None:
+    """统一中间视图；未通过关键词门禁返回 None。供 meta / record 两路复用。"""
+    flat = _flatten_metadata(meta)
+    plugin_id = parse_plugin_keywords(flat["raw_kw"], package_name=flat["name"])
+    if plugin_id is None:
+        return None
+    return _metadata_view(
+        flat,
+        plugin_id=plugin_id,
+        allow_partial_display=allow_partial_display,
+    )
 
 
 def parse_to_plugin_meta(
@@ -281,15 +329,18 @@ def parse_to_plugin_record(
     meta: Message[Any, Any] | importlib_metadata.PackageMetadata | dict[str, Any],
     *,
     import_name: str,
-    source: Literal["installed", "local"],
-) -> PluginRecord | None:
-    """发行版/本地 METADATA → 未激活记录，并保留可用的 README 展示声明。"""
+    marker: PluginMarker,
+) -> PluginRecord:
+    """按最新目录标记 → 未激活记录，并保留可用的 README 展示声明。"""
     from app.models.config import PluginRecord
 
-    view = read_plugin_metadata(meta)
-    if view is None:
-        return None
+    view = _metadata_view(
+        _flatten_metadata(meta),
+        plugin_id=marker.plugin_id,
+        allow_partial_display=False,
+    )
     plugin_name = str(view["plugin_name"])
+    source = marker.source
     return PluginRecord.build(
         info={
             "plugin_name": plugin_name,
@@ -322,19 +373,18 @@ def validate_install_metadata(
     """安装前后核对发行包、插件身份、版本和有效 SDK 依赖，返回确认的发行版本。"""
     from app.plugin.errors import PluginPrecheckError
 
-    record = parse_to_plugin_record(metadata, import_name="", source="installed")
+    view = read_plugin_metadata(metadata)
     if (
-        record is None
-        or canonicalize_name(record.info.package_name)
-        != canonicalize_name(package_name)
-        or record.info.plugin_name != plugin_name
-        or record.info.is_core
+        view is None
+        or canonicalize_name(view["package_name"]) != canonicalize_name(package_name)
+        or view["plugin_name"] != plugin_name
+        or view["plugin_name"] == CORE_PLUGIN_NAME
     ):
         raise PluginPrecheckError("发行元数据与安装目标的包名或插件身份不一致")
-    actual = Version(record.info.version)
+    actual = Version(view["version"])
     if version and actual != Version(version):
         raise PluginPrecheckError("发行元数据与安装目标的版本不一致")
-    dependencies = [Requirement(item) for item in record.info.requires_dist]
+    dependencies = [Requirement(item) for item in view["requires_dist"]]
     if not any(
         canonicalize_name(item.name) == canonicalize_name(CORE_DISTRIBUTION_NAME)
         and (item.marker is None or item.marker.evaluate())
@@ -345,6 +395,7 @@ def validate_install_metadata(
 
 
 __all__ = [
+    "parse_plugin_keywords",
     "parse_to_plugin_meta",
     "parse_to_plugin_record",
     "validate_install_metadata",

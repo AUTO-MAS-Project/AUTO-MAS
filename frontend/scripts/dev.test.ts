@@ -1,5 +1,7 @@
+import { spawn } from 'node:child_process'
+import { once } from 'node:events'
 import { createHash } from 'node:crypto'
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { createRequire } from 'node:module'
@@ -8,7 +10,8 @@ import { expect, test, vi } from 'vite-plus/test'
 
 const require = createRequire(import.meta.url)
 const launcher = fileURLToPath(new URL('./dev.cjs', import.meta.url))
-const { ensureDevelopmentRuntime } = require(launcher) as {
+const { ensureDevelopmentRuntime, ensureDevelopmentRdp } = require(launcher) as {
+  ensureDevelopmentRdp: (root: string, env: NodeJS.ProcessEnv, platform: string) => Promise<void>
   ensureDevelopmentRuntime: (
     root: string,
     env: NodeJS.ProcessEnv,
@@ -91,3 +94,112 @@ test('a Runtime with an incorrect checksum is not cached', async () => {
     rmSync(directory, { recursive: true, force: true })
   }
 })
+
+test('Windows development fills missing RDP directories without replacing local builds', async () => {
+  const root = mkdtempSync(path.join(tmpdir(), 'auto-mas-dev-rdp-'))
+  const resources = path.join(root, 'portable package', 'resources')
+  const env = { AUTO_MAS_RDP_RESOURCES: resources }
+  const output = path.join(root, 'build-native')
+  const wrapper = path.join(output, 'rdp-wrapper', 'rdpwrap.ini')
+  const client = path.join(output, 'local-rdp', 'licenses', 'notice')
+  try {
+    for (const file of [
+      'rdp-wrapper/manifest.json',
+      'rdp-wrapper/rdpwrap.dll',
+      'rdp-wrapper/rdpwrap.ini',
+      'rdp-wrapper/LICENSE.txt',
+      'local-rdp/auto-mas-local-rdp.exe',
+      'local-rdp/ycn_rdp.dll',
+      'local-rdp/licenses/notice',
+    ]) {
+      const source = path.join(resources, file)
+      mkdirSync(path.dirname(source), { recursive: true })
+      writeFileSync(source, 'package')
+    }
+    await ensureDevelopmentRdp(root, env, 'darwin')
+    expect(existsSync(output)).toBe(false)
+    await ensureDevelopmentRdp(root, env, 'win32')
+    expect(readFileSync(wrapper, 'utf8')).toBe('package')
+    expect(readFileSync(client, 'utf8')).toBe('package')
+    writeFileSync(wrapper, 'custom')
+    rmSync(path.join(output, 'local-rdp'), { recursive: true })
+    await ensureDevelopmentRdp(root, env, 'win32')
+    expect(readFileSync(client, 'utf8')).toBe('package')
+    writeFileSync(client, 'local')
+    await ensureDevelopmentRdp(root, env, 'win32')
+    expect(readFileSync(client, 'utf8')).toBe('local')
+    expect(readFileSync(wrapper, 'utf8')).toBe('custom')
+    rmSync(output, { recursive: true, force: true })
+    await ensureDevelopmentRdp(root, { ...env, AUTO_MAS_LOCAL_RDP_DEV: '1' }, 'win32')
+    expect(existsSync(output)).toBe(false)
+    mkdirSync(output, { recursive: true })
+    writeFileSync(path.join(output, '.local-rdp-dev'), '')
+    await ensureDevelopmentRdp(root, env, 'win32')
+    expect(existsSync(path.join(output, 'local-rdp'))).toBe(false)
+    expect(existsSync(path.join(output, 'rdp-wrapper'))).toBe(false)
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('工作树探测端口前拒绝随机、非法和生产端口', () => {
+  const { validateWorktreePort } = require('./mac-worktree.cjs')
+  for (const port of [Number('abc'), 0, 1023, 1234.5, 36163, 65536]) {
+    expect(() => validateWorktreePort(port)).toThrow('端口')
+  }
+  expect(validateWorktreePort(36164)).toBe(36164)
+})
+
+test('Mac 工作树复用现有 Python，显式 Runtime 和本地实体环境优先', () => {
+  const { worktreePython, startWorktreeBackend } = require('./mac-worktree.cjs')
+  const root = mkdtempSync(path.join(tmpdir(), 'mac-worktree-'))
+  try {
+    const shared = path.join(root, 'shared')
+    const python = path.join(shared, 'bin/python')
+    mkdirSync(path.dirname(python), { recursive: true })
+    writeFileSync(python, '', { mode: 0o755 })
+    const env = { UV_PROJECT_ENVIRONMENT: shared }
+    expect(worktreePython(root, env)).toBeUndefined()
+    writeFileSync(path.join(root, '.git'), 'gitdir: test')
+    expect(worktreePython(root, env)).toBe(python)
+    expect(worktreePython(root, { ...env, AUTO_MAS_RUNTIME_EXE: 'runtime' })).toBeUndefined()
+    expect(() => startWorktreeBackend(root, python, 36163)).toThrow('生产端口')
+    mkdirSync(path.join(root, '.venv'))
+    expect(worktreePython(root, env)).toBeUndefined()
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test.skipIf(process.platform === 'win32')(
+  '工作树关闭保留控制管道直到后端异步落盘退出',
+  async () => {
+    const { stopWorktreeBackend } = require('./mac-worktree.cjs')
+    const root = mkdtempSync(path.join(tmpdir(), 'mac-worktree-stop-'))
+    const child = spawn(
+      process.execPath,
+      [
+        '-e',
+        `
+    process.stdin.resume()
+    process.stdin.on('end', () => process.exit(2))
+    process.on('SIGTERM', () => setTimeout(() => {
+      require('node:fs').writeFileSync('saved', 'ok')
+      process.exit(0)
+    }, 80))
+    console.log('ready')
+  `,
+      ],
+      { cwd: root, detached: true }
+    )
+    try {
+      await once(child.stdout, 'data')
+      await stopWorktreeBackend(child, 3000)
+      expect(child.exitCode).toBe(0)
+      expect(readFileSync(path.join(root, 'saved'), 'utf8')).toBe('ok')
+    } finally {
+      if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL')
+      rmSync(root, { recursive: true, force: true })
+    }
+  }
+)

@@ -37,6 +37,33 @@ def session_manager(*, adopted=False):
 
 
 @pytest.mark.asyncio
+async def test_owned_child_transport_eof_never_authorizes_logoff(monkeypatch):
+    from app import execution_session
+
+    manager, provider = session_manager()
+    monkeypatch.setattr(execution_session, "sessions", manager)
+    release = manager.reserve_work([CHILD])
+    try:
+        async with await manager.acquire_session_lease(CHILD, task_name="A") as task:
+            manager.preview(CHILD, True)
+            provider.session = task.session
+            stream = asyncio.StreamReader()
+            stream.feed_eof()
+            await provider._read(stream)
+            assert manager.in_use(CHILD) and manager.control_mode(CHILD) == "mas"
+            provider.request_close.assert_not_awaited()
+            with pytest.raises(SessionUnavailable):
+                await manager.acquire_session_lease(CHILD)
+        await manager.settle_idle()
+        provider.request_close.assert_awaited_once_with(
+            task.session, mode="disconnect", force=True
+        )
+        assert not manager.active and manager.has_work(CHILD)
+    finally:
+        release()
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("ack_lost", [False, True])
 async def test_task_session_switched_manual_remains_manual_after_detach(ack_lost):
     manager, provider = session_manager()
@@ -149,14 +176,17 @@ async def test_control_route_requires_local_auth_and_current_session(monkeypatch
             "sessionId": 7,
             "controlMode": "mas",
             "activeTasks": False,
+            "pendingTasks": False,
+            "activeTaskNames": [],
         }
         assert "/internal/execution-session/control-mode" not in app.openapi()["paths"]
     await manager.shutdown()
 
 
 @pytest.mark.asyncio
-async def test_window_logoff_confirmation_cannot_target_replacement_session(
-    monkeypatch,
+@pytest.mark.parametrize("source", ["window", "manual"])
+async def test_logoff_confirmation_cannot_target_busy_or_replacement_session(
+    monkeypatch, source
 ):
     from fastapi import FastAPI
     from httpx import ASGITransport, AsyncClient
@@ -198,18 +228,34 @@ async def test_window_logoff_confirmation_cannot_target_replacement_session(
             response = (
                 await client.post(
                     close,
-                    params={"logoff": "true", "source": "window", **stale},
+                    params={"logoff": "true", "source": source, **stale},
                 )
             ).json()
             assert not response["closed"] and response["reason"] == "session_changed"
+        async with await manager.acquire_session_lease(CHILD, task_name="current"):
+            busy = (await client.post(risk)).json()
+            assert busy["activeTasks"] and busy["activeTaskNames"] == ["current"]
+            blocked = (
+                await client.post(
+                    close,
+                    params={
+                        "logoff": "true",
+                        "source": source,
+                        "sessionToken": current,
+                    },
+                )
+            ).json()
+            assert not blocked["closed"] and blocked["reason"] == "session_in_use"
+            # /shutdown without logoff must never stop the work.
+            assert (await client.post(close)).json()["closed"]
         provider.request_close.assert_not_awaited()
         stop.assert_not_awaited()
         accepted = await client.post(
             close,
-            params={"logoff": "true", "source": "window", "sessionToken": current},
+            params={"logoff": "true", "source": source, "sessionToken": current},
         )
         assert accepted.json()["closed"]
-    stop.assert_awaited_once_with(CHILD)
+    stop.assert_not_awaited()
     provider.request_close.assert_awaited_once_with(
         successor, mode="logoff", force=True
     )

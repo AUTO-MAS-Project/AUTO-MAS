@@ -1,3 +1,4 @@
+import { desktopSessionBlock } from '../services/desktopSessionBlock'
 import {
   app,
   BrowserWindow,
@@ -10,20 +11,23 @@ import {
   type Rectangle,
 } from 'electron'
 import { join } from 'node:path'
+import { DesktopSessionService } from '../services/desktopSessionService'
 import {
-  DesktopSessionService,
-  type DesktopSessionCloseOutcome,
-} from '../services/desktopSessionService'
-import {
-  MAX_DESKTOP_SESSION_TARGETS,
+  desktopSessionCloseCopy,
+  closeFailureKeys,
+  isCloseReason,
   desktopSessionDetachLabel,
+  type DesktopRdpStatus,
   type DesktopSessionCloseRisk,
+  type DesktopSessionLogoutOutcome as CloseOutcome,
   type DesktopSessionConnectResult,
-  type DesktopQueueResult,
+  type AppConfirmation,
   type DesktopSessionPrompt,
   type DesktopSessionPromptAction,
   type DesktopSessionPromptContent,
+  type DesktopSessionQuitConsent,
   type DesktopSessionRequest,
+  type DesktopSessionSnapshot,
 } from '../services/desktopSessionProtocol'
 import {
   getBackendOwnership,
@@ -34,35 +38,36 @@ import { isApplicationWindowSender } from './analyticsHandlers'
 import { createHmac } from 'node:crypto'
 import { desktopSessionControlToken } from '../services/desktopSessionControl'
 import { getLocalApiEndpoint } from './initializationHandlers'
+import { createSessionPreviewWindow } from '../services/sessionPreviewWindow'
+import {
+  guardSessionPreviewClose,
+  previewHostRequest,
+  retirePreviewWindow,
+  PreviewReleased,
+} from '../services/sessionPreviewClose'
 import { normalizeLocale } from '../utils/appLocale'
 import desktopSessionMessages from '../services/desktopSessionMessages.json'
-
-const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
 const PREVIEW_ACCEPT_TIMEOUT_MS = 300_000
 
 const RESOLUTIONS: readonly DesktopSessionRequest['resolution'][] = ['1080p', '1440p', 'primary']
 
-function promptTarget({ label, targetKind, reason }: DesktopQueueResult) {
-  return { label, targetKind, reason }
-}
-
 const promptActions: Record<DesktopSessionPrompt['kind'], readonly DesktopSessionPromptAction[]> = {
-  dispatch: ['split', 'desktop', 'cancel'],
+  confirmation: ['confirm', 'cancel'],
   takeover: ['takeover', 'cancel'],
   close: ['logoff', 'cancel'],
-  'close-running': ['detach', 'logoff', 'cancel'],
+  disable: ['logoff', 'cancel'],
+  'close-running': ['detach', 'cancel'],
   'close-idle': ['logoff', 'detach', 'cancel'],
-  'close-adopted': ['disconnect', 'logoff', 'cancel'],
-  quit: ['logoff', 'cancel'],
+  'close-adopted': ['detach', 'logoff', 'cancel'],
+  quit: ['exit-only', 'logoff', 'cancel'],
   'close-failed': ['acknowledge'],
 }
-
-type CloseOutcome = DesktopSessionCloseOutcome | 'cancelled' | 'idle'
 
 interface PendingPrompt {
   data: DesktopSessionPrompt
   ready: boolean
+  deliveryTimer?: ReturnType<typeof setTimeout>
   finish: (action: DesktopSessionPromptAction | null) => void
 }
 
@@ -77,20 +82,9 @@ function hasRenderer(window: BrowserWindow | null): window is BrowserWindow {
 
 /** 入口与启动都走同一份校验；区别只在非法请求怎么报告，由调用方决定。 */
 function normalizeRequest(input: unknown): DesktopSessionRequest | null {
-  if (!input || typeof input !== 'object') return null
-  const request = input as Partial<DesktopSessionRequest>
-  if (
-    !Array.isArray(request.queueIds) ||
-    request.queueIds.length > MAX_DESKTOP_SESSION_TARGETS ||
-    request.queueIds.some(id => typeof id !== 'string' || !uuid.test(id)) ||
-    !RESOLUTIONS.includes(request.resolution as DesktopSessionRequest['resolution'])
-  ) {
-    return null
-  }
-  return {
-    queueIds: [...new Set(request.queueIds.map(id => id.toLowerCase()))],
-    resolution: request.resolution as DesktopSessionRequest['resolution'],
-  }
+  if (!input || typeof input !== 'object' || !('resolution' in input)) return null
+  const resolution = RESOLUTIONS.find(value => value === input.resolution)
+  return resolution ? { resolution } : null
 }
 
 function supportsDesktopSession(): boolean {
@@ -99,7 +93,6 @@ function supportsDesktopSession(): boolean {
 
 /** 设置页保存的连接参数；单独启动托管时自动打开的分身沿用它们，非法值回退到默认。 */
 export interface DesktopSessionConnectionPreferences {
-  minimizeToTray?: boolean
   resolution?: unknown
 }
 
@@ -123,7 +116,6 @@ export function registerDesktopSession(
     }
     const { resolution } = preferences
     return {
-      queueIds: [],
       resolution: RESOLUTIONS.includes(resolution as DesktopSessionRequest['resolution'])
         ? (resolution as DesktopSessionRequest['resolution'])
         : '1080p',
@@ -150,11 +142,16 @@ export function registerDesktopSession(
   } | null = null
   let trayHidden = false
   let closeFlight: Promise<CloseOutcome> | null = null
-  let quitConsent: Promise<boolean> | null = null
+  let signingOut: BrowserWindow | null = null
+  let quitConsent: Promise<DesktopSessionQuitConsent> | null = null
+  let retiring: BrowserWindow | null = null
+  let retryRetiring: (() => void) | undefined
+  let retiringNotice: Promise<unknown> | undefined
   let previewFinalized = false
   const nativePromptAbort = new AbortController()
   let promptId = 0
   const prompts = new Map<BrowserWindow, PendingPrompt>()
+  let nativePromptCount = 0
   const unresponsive = new WeakSet<BrowserWindow>()
 
   let connectedId: number | null = null
@@ -181,24 +178,29 @@ export function registerDesktopSession(
       issued + '.' + createHmac('sha256', desktopSessionControlToken).update(payload).digest('hex')
     )
   })
-  const service = new DesktopSessionService(
-    snapshot => {
-      if (snapshot.pendingReboot && autoConnect?.phase === 'waiting-preview')
-        finishAutoConnect('failed')
-      const sid = snapshot.state === 'connected' ? (snapshot.sessionId ?? null) : null
-      if (connectedId !== sid) {
-        connectedId = sid
-        const main = getMainWindow()
-        if (hasRenderer(main)) main.webContents.send('desktop-session:connection-changed', sid)
-        tray.refresh()
-      }
-      if (hasRenderer(preview)) preview.webContents.send('desktop-session:state', snapshot)
-    },
-    tasks => {
+  function publishPreviewState(snapshot: DesktopSessionSnapshot) {
+    if (!hasRenderer(preview)) return
+    // 注销期间的状态轮询不能提前撤掉进度提示，也不能影响下一扇预览窗。
+    preview.webContents.send(
+      'desktop-session:state',
+      signingOut === preview ? { ...snapshot, closing: true } : snapshot
+    )
+  }
+  const service = new DesktopSessionService(snapshot => {
+    if (snapshot.pendingReboot && autoConnect?.phase === 'waiting-preview')
+      finishAutoConnect('failed')
+    const sid = snapshot.state === 'connected' ? (snapshot.sessionId ?? null) : null
+    if (connectedId !== sid) {
+      connectedId = sid
       const main = getMainWindow()
-      if (hasRenderer(main)) main.webContents.send('desktop-session:tasks-started', tasks)
+      if (hasRenderer(main)) main.webContents.send('desktop-session:connection-changed', sid)
+      tray.refresh()
     }
-  )
+    publishPreviewState(snapshot)
+    // An in-flight attach can finish after a confirmation was opened.
+    if (sid !== null && snapshot.windowState === 'visible' && shouldParkPreview())
+      updateWindowState()
+  })
 
   function fromPreview(event: IpcMainInvokeEvent): boolean {
     return (
@@ -208,7 +210,7 @@ export function registerDesktopSession(
   }
 
   function getPreviewOwner(event: IpcMainInvokeEvent): BrowserWindow | null {
-    return fromPreview(event) ? preview : null
+    return !retiring && fromPreview(event) ? preview : null
   }
 
   function promptOwner(event: IpcMainInvokeEvent): BrowserWindow | null {
@@ -242,6 +244,8 @@ export function registerDesktopSession(
       const cancel = () => finish('cancel')
       const fallback = () => finish(null)
       const finish = (action: DesktopSessionPromptAction | null) => {
+        if (prompts.get(window) !== prompt) return
+        clearTimeout(prompt.deliveryTimer)
         prompts.delete(window)
         window.removeListener('closed', cancel)
         window.removeListener('unresponsive', fallback)
@@ -250,20 +254,43 @@ export function registerDesktopSession(
         updateWindowState()
       }
 
-      const prompt = { data: { ...content, id: ++promptId }, ready: false, finish }
+      const prompt: PendingPrompt = { data: { ...content, id: ++promptId }, ready: false, finish }
       prompts.set(window, prompt)
       window.once('closed', cancel)
       window.once('unresponsive', fallback)
       contents.once('render-process-gone', fallback)
       const present = async () => {
-        const parked = window !== preview || (await service.parkForPrompt(prompt.data.id))
-        if (prompts.get(window) !== prompt) return
+        const parked =
+          !preview ||
+          (await (window === preview && ['close-idle', 'close-running'].includes(content.kind)
+            ? previewHostRequest(window, service.parkForPrompt(), labels().previewClose, () =>
+                retireWindow(window)
+              ).catch(() => false)
+            : service.parkForPrompt()))
+        if (prompts.get(window) !== prompt) {
+          // A late acknowledgement must not strand a cancelled prompt's preview off-screen.
+          updateWindowState()
+          return
+        }
         if (!parked) {
           finish(null)
           return
         }
         try {
           prompt.ready = true
+          // Early startup can finish loading HTML before the Vue shell is usable.
+          // Limit delivery time only. Once read, the user can take as long as needed.
+          if (
+            [
+              'confirmation',
+              'close-running',
+              'close-idle',
+              'close',
+              'disable',
+              'close-adopted',
+            ].includes(content.kind)
+          )
+            prompt.deliveryTimer = setTimeout(fallback, 5000)
           contents.send('desktop-session:prompt')
         } catch {
           finish(null)
@@ -276,7 +303,9 @@ export function registerDesktopSession(
   ipcMain.handle('desktop-session:prompt:get', event => {
     const owner = promptOwner(event)
     const prompt = owner && prompts.get(owner)
-    return prompt?.ready ? prompt.data : null
+    if (!prompt?.ready) return null
+    clearTimeout(prompt.deliveryTimer)
+    return prompt.data
   })
   ipcMain.handle('desktop-session:prompt:respond', (event, id: unknown, action: unknown) => {
     const owner = promptOwner(event)
@@ -285,6 +314,12 @@ export function registerDesktopSession(
     const allowed = promptActions[prompt.data.kind].find(candidate => candidate === action)
     if (allowed) prompt.finish(allowed)
   })
+
+  // null means the renderer was unavailable. A dismissal must never trigger a second dialog.
+  async function confirmInApp(owner: BrowserWindow | null, copy: AppConfirmation) {
+    const result = await showPrompt(owner, { kind: 'confirmation', ...copy })
+    return result === null ? null : result === 'confirm'
+  }
 
   function physicalBounds(): [number, number, number, number] {
     if (!preview || !viewport) throw new Error('preview_unavailable')
@@ -302,49 +337,85 @@ export function registerDesktopSession(
     if (preview && viewport) service.position(physicalBounds())
   }
 
+  function shouldParkPreview() {
+    return !!(closeFlight || quitConsent || prompts.size || nativePromptCount || trayHidden)
+  }
+
   function updateWindowState() {
+    if (retiring) return
     if (previewFinalized || !preview || preview.isDestroyed()) return
     // ActiveX 画面在 Web 内容上方，弹窗期间始终移出预览区域。
-    if (closeFlight || prompts.has(preview) || trayHidden) service.changeWindow('hidden')
+    if (shouldParkPreview()) service.changeWindow('hidden')
     else service.changeWindow(preview.isMinimized() ? 'minimized' : 'visible')
   }
 
-  function showNativePrompt(window: BrowserWindow | null, options: MessageBoxOptions) {
+  async function showNativePrompt(window: BrowserWindow | null, options: MessageBoxOptions) {
     const cancellable = { ...options, signal: nativePromptAbort.signal }
-    return window && !window.isDestroyed()
-      ? dialog.showMessageBox(window, cancellable)
-      : dialog.showMessageBox(cancellable)
+    ++nativePromptCount
+    try {
+      // The owned OS dialog remains usable even when the preview cannot acknowledge parking.
+      updateWindowState()
+      return await (window && !window.isDestroyed()
+        ? dialog.showMessageBox(window, cancellable)
+        : dialog.showMessageBox(cancellable))
+    } finally {
+      --nativePromptCount
+      updateWindowState()
+    }
+  }
+
+  function closeKind(
+    source: 'window' | 'app' | 'manual' | 'disable',
+    risk: DesktopSessionCloseRisk
+  ) {
+    if (source === 'disable') return 'disable'
+    if (source === 'app') return 'quit'
+    if (risk.activeTasks) return 'close-running'
+    if (source === 'window') return 'close-idle'
+    return risk.controlMode === 'manual' ? 'close-adopted' : 'close'
   }
 
   async function askToClose(
     owner: BrowserWindow | null,
-    source: 'window' | 'app' | 'manual',
+    source: 'window' | 'app' | 'manual' | 'disable',
     risk: DesktopSessionCloseRisk
   ): Promise<DesktopSessionPromptAction> {
-    const kind =
-      source === 'app'
-        ? 'quit'
-        : source === 'window' && risk.activeTasks
-          ? 'close-running'
-          : source === 'window'
-            ? 'close-idle'
-            : risk.controlMode === 'manual'
-              ? 'close-adopted'
-              : 'close'
+    const kind = closeKind(source, risk)
     // 会话令牌只留在主进程，不让渲染窗口替换已展示的注销目标。
-    const { activeTasks, adopted, controlMode, unmanagedPrograms, unmanagedProcesses } = risk
+    const {
+      activeTasks,
+      pendingTasks,
+      activeTaskNames,
+      adopted,
+      localSessionsActive,
+      controlMode,
+      unmanagedPrograms,
+      unmanagedProcesses,
+    } = risk
     const action = await showPrompt(owner, {
       kind,
-      risk: { activeTasks, adopted, controlMode, unmanagedPrograms, unmanagedProcesses },
+      risk: {
+        activeTasks,
+        pendingTasks,
+        activeTaskNames,
+        adopted,
+        localSessionsActive,
+        controlMode,
+        unmanagedPrograms,
+        unmanagedProcesses,
+      },
     })
-    if (previewFinalized) return 'cancel'
+    if (previewFinalized || (owner && owner.isDestroyed())) return 'cancel'
     if (action !== null) return action
     const text = labels()
+    const copy = desktopSessionCloseCopy(kind, risk)
     const adoptedPrompt = kind === 'close-adopted'
     const quitting = kind === 'quit'
     const detail = [
       risk.unmanagedProcesses?.join(', '),
-      risk.activeTasks ? text.closeActiveTasksHint : '',
+      risk.activeTasks ? (quitting ? text.closeActiveTasksHint : text.previewClose.active) : '',
+      !quitting ? risk.activeTaskNames?.join(', ') : '',
+      !quitting && risk.pendingTasks ? text.previewClose.pending : '',
       risk.unmanagedPrograms === null
         ? text.closeUnverifiedPrograms
         : risk.unmanagedPrograms
@@ -355,30 +426,16 @@ export function registerDesktopSession(
       .join('\n')
     const actions = promptActions[kind]
     const actionLabels = {
-      disconnect: text.disconnectOnly,
-      detach: text[desktopSessionDetachLabel(risk)],
-      logoff: quitting
-        ? risk.controlMode !== 'mas'
-          ? text.quitAdoptedContinue
-          : text.quitWithDesktopContinue
-        : kind === 'close-running'
-          ? text.stopTasksLogoff
-          : text.closeLogoff,
+      detach: adoptedPrompt ? text.disconnectOnly : text[desktopSessionDetachLabel(risk)],
+      'exit-only': text.quitOnlyContinue,
+      logoff: text[copy.confirm],
       cancel: text.cancel,
     }
     const cancelId = actions.indexOf('cancel')
     const { response } = await showNativePrompt(owner, {
       type: 'warning',
-      title: quitting ? text.quitWithDesktopTitle : text.closeTitle,
-      message: quitting
-        ? risk.controlMode !== 'mas'
-          ? text.quitAdoptedQuestion
-          : text.quitWithDesktopQuestion
-        : adoptedPrompt
-          ? text.closeAdoptedQuestion
-          : kind === 'close-running'
-            ? text.closeRunningQuestion
-            : text.closeQuestion,
+      title: text[copy.title],
+      message: text[copy.question],
       detail,
       buttons: actions.map(action => actionLabels[action as keyof typeof actionLabels]),
       defaultId: adoptedPrompt || kind === 'close-running' ? 0 : cancelId,
@@ -388,14 +445,22 @@ export function registerDesktopSession(
     return actions[response] ?? 'cancel'
   }
 
-  async function showCloseFailure(owner: BrowserWindow | null) {
+  async function showCloseFailure(owner: BrowserWindow | null, error: unknown) {
     if (previewFinalized) return
-    if ((await showPrompt(owner, { kind: 'close-failed' })) === null && !previewFinalized) {
+    const reason =
+      error instanceof Error && isCloseReason(error.message) ? error.message : undefined
+    if ((await showPrompt(owner, { kind: 'close-failed', reason })) === null && !previewFinalized) {
       const text = labels()
+      const key = reason ? closeFailureKeys[reason] : 'closeFailed'
       await showNativePrompt(owner, {
         type: 'error',
         title: text.closeFailedTitle,
-        message: text.closeFailed,
+        message:
+          key === 'childSwitch.inUse'
+            ? text.childSwitch.inUse
+            : key === 'errors.busy'
+              ? text.errors.busy
+              : text[key],
       })
     }
   }
@@ -411,26 +476,32 @@ export function registerDesktopSession(
   }
 
   // 应用退出只询问同意，不关闭预览，也不用风险快照决定哪个 Windows 会话注销。
-  function confirmAppQuit(): Promise<boolean> {
-    if (previewFinalized || !supportsDesktopSession()) return Promise.resolve(true)
+  function confirmAppQuit(): Promise<DesktopSessionQuitConsent> {
+    const defaultProceed: DesktopSessionQuitConsent = { proceed: true, sessionPolicy: 'default' }
+    const cancelled: DesktopSessionQuitConsent = { proceed: false, sessionPolicy: 'default' }
+    if (previewFinalized || !supportsDesktopSession()) return Promise.resolve(defaultProceed)
     if (quitConsent) return quitConsent
     const main = getMainWindow()
     const owner = main && !main.isDestroyed() ? main : preview
     if (preview) prompts.get(preview)?.finish('cancel')
-    quitConsent = (async () => {
+    quitConsent = (async (): Promise<DesktopSessionQuitConsent> => {
       try {
-        const risk = await service.closeRisk()
-        if (previewFinalized || (!risk.active && !service.active)) return true
+        const risk = await service.closeRisk('app')
+        if (previewFinalized || (!risk.active && !service.active)) return defaultProceed
         revealPromptOwner(owner)
-        return (await askToClose(owner, 'app', risk)) === 'logoff'
-      } catch {
-        // 无活跃预览且后端正在启动时，交给权威退出预检判定。
-        if (!service.active) return true
-        await showCloseFailure(owner)
-        return false
+        const action = await askToClose(owner, 'app', risk)
+        if (action === 'logoff') return { proceed: true, sessionPolicy: 'logoff' }
+        if (action === 'exit-only') return { proceed: true, sessionPolicy: 'keep' }
+        return cancelled
+      } catch (error) {
+        // 无活跃预览且后端正在启动时，交给权威退出预检判定，且不得当作同意注销。
+        if (!service.active) return defaultProceed
+        await showCloseFailure(owner, error)
+        return cancelled
       }
     })().finally(() => {
       quitConsent = null
+      updateWindowState()
       resumeAutoConnect()
     })
     return quitConsent
@@ -454,21 +525,65 @@ export function registerDesktopSession(
     return response === 1
   }
 
-  function confirmClose(source: 'window' | 'manual' = 'window'): Promise<CloseOutcome> {
+  function releasePreviewOnly(window: BrowserWindow | null) {
+    if (!window || preview !== window) return
+    // This is a local window release, not an instruction to end a Windows session.
+    service.forgetPreview()
+    finishAutoConnect('cancelled')
+    if (!window.isDestroyed()) window.destroy()
+  }
+
+  function retireWindow(window: BrowserWindow) {
+    if (retiring === window || preview !== window) return
+    retiring = window
+    finishAutoConnect('preview_unavailable')
+    pending.length = 0
+    prompts.get(window)?.finish('cancel')
+    retryRetiring = retirePreviewWindow(
+      window,
+      () => service.detachRetiringPreview(),
+      () => releasePreviewOnly(window)
+    )
+  }
+
+  function confirmClose(source: 'window' | 'manual' | 'disable' = 'window'): Promise<CloseOutcome> {
     if (previewFinalized) return Promise.resolve('closed')
+    if (retiring) {
+      retryRetiring?.()
+      return Promise.resolve('unverified')
+    }
     if (quitConsent) return Promise.resolve('cancelled')
-    if (closeFlight) return closeFlight
+    if (closeFlight) return source === 'window' ? closeFlight : Promise.resolve('blocked')
     const window = preview
+    const main = getMainWindow()
+    const owner = source === 'window' || !main || main.isDestroyed() ? window : main
+    const waitOnHost = <T>(work: Promise<T>, operation: 'preview' | 'logoff' = 'preview') =>
+      window
+        ? previewHostRequest(
+            window,
+            work,
+            labels().previewClose,
+            () => retireWindow(window),
+            owner ?? window,
+            operation
+          )
+        : work
     if (window) prompts.get(window)?.finish('cancel')
     closeFlight = (async (): Promise<CloseOutcome> => {
-      const owner = window && !window.isDestroyed() ? window : getMainWindow()
       try {
         if (source === 'window' && service.snapshot.state !== 'connected') {
           service.cancelPreviewStart()
-          if (window && !window.isDestroyed()) window.destroy()
+          // Keep this window's close flight until its outstanding start has unwound.
+          // Otherwise the next preview receives the previous preview's busy flag.
+          await waitOnHost(service.waitForStart())
+          await waitOnHost(service.detach())
+          releasePreviewOnly(window)
           return 'closed'
         }
-        const risk = supportsDesktopSession() ? await service.closeRisk() : null
+        const risk = supportsDesktopSession()
+          ? await waitOnHost(service.closeRisk(source === 'window' ? 'preview' : 'manual'))
+          : null
+        if (source === 'disable' && (risk?.activeTasks || risk?.pendingTasks)) return 'in-use'
         if (previewFinalized) return 'closed'
         if (risk?.active) {
           revealPromptOwner(owner)
@@ -476,27 +591,39 @@ export function registerDesktopSession(
           if (previewFinalized) return 'closed'
           if (quitConsent || (window && preview !== window)) return 'cancelled'
           if (action === 'detach') {
-            await service.detach()
-          } else if (source === 'window' && action === 'logoff') {
+            await waitOnHost(service.detach())
+          } else if (action === 'logoff' && !risk.activeTasks) {
             const { sessionToken } = risk
             if (typeof sessionToken !== 'string' || !sessionToken)
               throw new Error('session_changed')
-            await service.close({ logoff: true, source: 'window', sessionToken })
-          } else if (action === 'disconnect' || action === 'logoff') {
-            await service.close({ logoff: action === 'logoff' })
+            signingOut = window
+            try {
+              if (window) publishPreviewState(service.snapshot)
+              await waitOnHost(service.close({ logoff: true, source, sessionToken }), 'logoff')
+            } finally {
+              signingOut = null
+            }
+            if (source === 'disable') {
+              releasePreviewOnly(window)
+              return 'logged-off'
+            }
           } else {
             return 'cancelled'
           }
-        } else if (source === 'manual') {
+        } else if (source !== 'window') {
           return 'idle'
+        } else if (window) {
+          await waitOnHost(service.detach())
         }
-      } catch {
-        if (previewFinalized) return 'closed'
+      } catch (error) {
+        if (previewFinalized || error instanceof PreviewReleased || (window && window !== preview))
+          return 'closed'
+        if (window) publishPreviewState(service.snapshot)
         finishAutoConnect('cancelled')
-        await showCloseFailure(owner)
+        await showCloseFailure(owner, error)
         return 'unverified'
       }
-      if (window && !window.isDestroyed()) window.destroy()
+      releasePreviewOnly(window)
       return 'closed'
     })().finally(() => {
       closeFlight = null
@@ -547,9 +674,36 @@ export function registerDesktopSession(
     })
   }
 
-  function showPreview() {
+  // 只有静默派发需要把预览留在后台，用户点击最小化时沿用系统任务栏。
+  function hideSilentPreview(window: BrowserWindow) {
+    trayHidden = true
+    window.setSkipTaskbar(true)
+    try {
+      tray.refresh(true)
+    } catch {
+      // 托盘刷新失败不阻断静默隐藏。
+    }
+    window.hide()
+    updateWindowState()
+  }
+
+  function openPreview(options?: { silent?: boolean }) {
+    const silent = options?.silent === true
+    const main = getMainWindow()
+    // A tray request must not raise the preview in front of another window's pending dialog.
+    if (!silent && (previewFinalized || nativePromptCount || (main && prompts.has(main)))) return
+    if (retiring) {
+      retryRetiring?.()
+      return
+    }
     if (previewFinalized) return
     if (preview && !preview.isDestroyed()) {
+      if (silent) {
+        hideSilentPreview(preview)
+        if (previewLoadFailed || !hasRenderer(preview)) loadPreview(preview)
+        else if (pending.length) preview.webContents.send('desktop-session:pending')
+        return
+      }
       trayHidden = false
       preview.setSkipTaskbar(false)
       if (preview.isMinimized()) preview.restore()
@@ -563,37 +717,48 @@ export function registerDesktopSession(
       return
     }
     viewport = null
-    trayHidden = false
-    const window = new BrowserWindow({
-      title: `${labels().title} - AUTO-MAS`,
-      width: 1100,
-      height: 735,
-      minWidth: 720,
-      minHeight: 470,
-      icon,
-      show: false,
-      autoHideMenuBar: true,
-      webPreferences: {
-        preload: join(__dirname, '..', 'preload.js'),
-        contextIsolation: true,
-        nodeIntegration: false,
-        additionalArguments: getRendererEnvironmentArguments(),
-      },
+    const window = createSessionPreviewWindow(`${labels().title} - AUTO-MAS`, icon, {
+      preload: join(__dirname, '..', 'preload.js'),
+      additionalArguments: getRendererEnvironmentArguments(),
     })
     preview = window
-    window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
-    window.webContents.on('will-navigate', event => event.preventDefault())
-    window.on('page-title-updated', event => event.preventDefault())
-    window.on('ready-to-show', () => window.show())
-    window.on('close', event => {
-      if (previewFinalized) return
-      event.preventDefault()
-      void confirmClose()
+    if (silent) hideSilentPreview(window)
+    window.on('ready-to-show', () => {
+      if (retiring === window || trayHidden) return
+      const pendingQuit = quitConsent
+      const main = getMainWindow()
+      if (!pendingQuit || !main || main.isDestroyed()) {
+        window.show()
+        return
+      }
+      // Do not raise a newly ready preview over quit consent owned by the main window.
+      void pendingQuit.then(
+        consent => {
+          if (
+            !consent.proceed &&
+            !quitConsent &&
+            !previewFinalized &&
+            preview === window &&
+            !trayHidden
+          )
+            window.show()
+        },
+        () => {}
+      )
     })
+    guardSessionPreviewClose(
+      window,
+      () => previewFinalized,
+      () => confirmClose()
+    )
     window.webContents.on('render-process-gone', () => {
       if (preview === window) finishAutoConnect('failed')
     })
     window.on('closed', () => {
+      if (retiring === window) {
+        retiring = null
+        retryRetiring = undefined
+      }
       if (preview === window) {
         preview = null
         trayHidden = false
@@ -606,7 +771,7 @@ export function registerDesktopSession(
     window.on('responsive', () => setRendererResponsive(window, true))
     window.on('move', updateBounds)
     window.on('resize', updateBounds)
-    window.on('minimize', minimizePreview)
+    window.on('minimize', updateWindowState)
     window.on('restore', () => {
       updateBounds()
       updateWindowState()
@@ -614,27 +779,22 @@ export function registerDesktopSession(
     loadPreview(window)
   }
 
-  function minimizePreview() {
-    const window = preview
-    if (!window || window.isDestroyed()) return
-    updateWindowState()
-    if (trayHidden || getConnectionPreferences().minimizeToTray !== true) return
-    trayHidden = true
-    try {
-      if (tray.refresh(true)) {
-        window.setSkipTaskbar(true)
-        window.hide()
-        return
-      }
-    } catch {
-      window.setSkipTaskbar(false)
-      if (!window.isMinimized()) {
-        window.show()
-        window.minimize()
-      }
+  function showPreview() {
+    if (retiring) {
+      retryRetiring?.()
+      // The tray has no renderer to display an IPC error. Explain the same
+      // busy state there without reopening the carrier or queuing a task.
+      retiringNotice ??= showNativePrompt(getMainWindow(), {
+        type: 'info',
+        message: labels().errors.session_preview_closing,
+      })
+        .catch(() => undefined)
+        .finally(() => {
+          retiringNotice = undefined
+        })
+      return
     }
-    trayHidden = false
-    tray.refresh()
+    openPreview()
   }
 
   ipcMain.handle('desktop-session:clear-credentials', event =>
@@ -650,12 +810,68 @@ export function registerDesktopSession(
       isApplicationWindowSender(event, getMainWindow(), { allowDevelopment: true }) &&
       supportsDesktopSession()
   )
-  ipcMain.handle('desktop-session:logout', event =>
-    fromPreview(event) ||
-    isApplicationWindowSender(event, getMainWindow(), { allowDevelopment: true })
-      ? confirmClose('manual')
-      : 'cancelled'
-  )
+  ipcMain.handle('desktop-session:rdp-status', async event => {
+    if (
+      !isApplicationWindowSender(event, getMainWindow(), { allowDevelopment: true }) ||
+      !supportsDesktopSession()
+    ) {
+      throw new Error('entry_unavailable')
+    }
+    const response = await fetch(getLocalApiEndpoint() + '/internal/execution-session/rdp-status', {
+      headers: { 'x-mas-desktop-session': desktopSessionControlToken },
+      redirect: 'error',
+      signal: AbortSignal.timeout(5000),
+    })
+    if (!response.ok) throw new Error('rdp_status_unavailable')
+    const status = (await response.json()) as DesktopRdpStatus | null
+    if (
+      !status ||
+      !['windows', 'external', 'unknown'].includes(status.ownership) ||
+      !['running', 'stopped', 'unknown'].includes(status.service) ||
+      !['listening', 'not-listening', 'unknown'].includes(status.listener)
+    ) {
+      throw new Error('rdp_status_unavailable')
+    }
+    const { ownership, service, listener } = status
+    return { ownership, service, listener }
+  })
+  ipcMain.handle('desktop-session:logout', (event, intent: unknown) => {
+    if (!isApplicationWindowSender(event, getMainWindow(), { allowDevelopment: true }))
+      return 'cancelled'
+    return confirmClose(intent === 'disable' ? 'disable' : 'manual')
+  })
+  function attachForTask(options?: { silent?: boolean }) {
+    const silent = options?.silent === true
+    if (retiring) {
+      retryRetiring?.()
+      throw new Error('session_preview_closing')
+    }
+    if (closeFlight || quitConsent || previewFinalized) return
+    if (silent) {
+      const main = getMainWindow()
+      if (main && !main.isDestroyed() && main.isVisible() && !main.isMinimized()) {
+        main.minimize()
+      }
+    }
+    if ((!preview || service.snapshot.state !== 'connected') && !autoConnect) {
+      pending.push(taskConnectRequest())
+    }
+    openPreview({ silent })
+  }
+
+  ipcMain.handle('desktop-session:attach-for-task', (event, options: unknown) => {
+    if (
+      !isApplicationWindowSender(event, getMainWindow(), { allowDevelopment: true }) ||
+      !supportsDesktopSession()
+    ) {
+      return
+    }
+    const silent = Boolean(
+      options && typeof options === 'object' && (options as { silent?: unknown }).silent === true
+    )
+    attachForTask({ silent })
+  })
+
   ipcMain.handle('desktop-session:open', (event, input: unknown) => {
     if (!isApplicationWindowSender(event, getMainWindow(), { allowDevelopment: true })) {
       throw new Error('entry_unavailable')
@@ -665,8 +881,12 @@ export function registerDesktopSession(
     }
     const request = normalizeRequest(input)
     if (!request) throw new Error('invalid_selection')
+    if (retiring) {
+      retryRetiring?.()
+      throw new Error('session_preview_closing')
+    }
     if (closeFlight || quitConsent || previewFinalized) throw new Error('busy')
-    if (!preview || service.snapshot.state !== 'connected' || request.queueIds.length) {
+    if (!preview || service.snapshot.state !== 'connected') {
       pending.push(request)
     }
     showPreview()
@@ -679,6 +899,10 @@ export function registerDesktopSession(
         !supportsDesktopSession()
       ) {
         return Promise.resolve('failed')
+      }
+      if (retiring) {
+        retryRetiring?.()
+        return Promise.resolve('preview_unavailable')
       }
       const request = taskConnectRequest()
       if (closeFlight || quitConsent || previewFinalized) return Promise.resolve('cancelled')
@@ -710,24 +934,27 @@ export function registerDesktopSession(
     }
   )
   ipcMain.handle('desktop-session:cancel-task-connect', (event, id: unknown) => {
-    if (fromPreview(event) && autoConnect && autoConnect.id === id) finishAutoConnect('cancelled')
+    if (!retiring && fromPreview(event) && autoConnect && autoConnect.id === id)
+      finishAutoConnect('cancelled')
   })
-  ipcMain.handle('desktop-session:check', event => (fromPreview(event) ? service.check() : null))
+  ipcMain.handle('desktop-session:check', event =>
+    !retiring && fromPreview(event) ? service.check() : null
+  )
   ipcMain.handle(
     'desktop-session:repair',
     (event, approved: unknown, allowPreservePendingReboot: unknown) => {
       if (!fromPreview(event)) return 'invalid_request'
-      if (closeFlight || quitConsent || previewFinalized) return 'busy'
+      if (retiring || closeFlight || quitConsent || previewFinalized) return 'busy'
       return service.repair(approved, allowPreservePendingReboot)
     }
   )
   ipcMain.handle('desktop-session:undo-repair', (event, recordId: unknown) => {
     if (!fromPreview(event)) return 'invalid_request'
-    if (closeFlight || quitConsent || previewFinalized) return 'busy'
+    if (retiring || closeFlight || quitConsent || previewFinalized) return 'busy'
     return service.undoRepair(recordId)
   })
   ipcMain.handle('desktop-session:pending', event => {
-    if (!fromPreview(event)) return null
+    if (retiring || !fromPreview(event)) return null
     const request = pending.shift()
     if (!request) return null
     return request === autoConnect?.request
@@ -736,40 +963,31 @@ export function registerDesktopSession(
   })
   ipcMain.handle('desktop-session:start', async (event, input: unknown) => {
     // 先确认来源，再做任何解析：fromPreview 之外的调用方拿不到校验细节。
-    if (!fromPreview(event) || !preview) return { code: 'invalid_request', queues: [] }
+    if (!fromPreview(event) || !preview) return { code: 'invalid_request' }
+    if (retiring) return { code: 'preview_unavailable' }
     const id = (input as { taskConnectId?: unknown } | null)?.taskConnectId
     const taskConnect = id === undefined ? null : autoConnect
     if (id !== undefined && (!taskConnect || id !== taskConnect.id)) {
-      return { code: 'preview_unavailable', queues: [] }
+      return { code: 'preview_unavailable' }
     }
     if (closeFlight || quitConsent || previewFinalized) {
       if (taskConnect) {
         // 预览已取走请求，但本次启动没有进入服务，退出取消也无法恢复它。
         finishAutoConnect('cancelled')
-        return { queues: [] }
+        return {}
       }
-      return { code: 'busy', queues: [] }
+      return {
+        code: desktopSessionBlock('preview', quitConsent || previewFinalized ? 'quit' : 'close'),
+      }
     }
     const window = preview
     const request = normalizeRequest(input)
-    if (!request) return { code: 'invalid_request', queues: [] }
+    if (!request) return { code: 'invalid_request' }
     const start = service.start(
       request,
       window.getNativeWindowHandle().readBigUInt64LE(),
       physicalBounds(),
-      {
-        confirmTaskDispatch: async ({ desktop, main }) => {
-          if (closeFlight || quitConsent || previewFinalized) return 'cancel'
-          const action = await showPrompt(window, {
-            kind: 'dispatch',
-            desktop: desktop.map(promptTarget),
-            main: main.map(promptTarget),
-          })
-          if (action === null) return null
-          return action === 'split' || action === 'desktop' ? action : 'cancel'
-        },
-      },
-      Boolean(taskConnect) || request.queueIds.length > 0
+      Boolean(taskConnect)
     )
     if (taskConnect) {
       clearTimeout(taskConnect.acceptTimer)
@@ -793,11 +1011,11 @@ export function registerDesktopSession(
     if (!fromPreview(event) || (mode !== 'mas' && mode !== 'manual')) {
       return { code: 'invalid_request' }
     }
-    if (closeFlight || quitConsent || previewFinalized) return { code: 'busy' }
+    if (retiring || closeFlight || quitConsent || previewFinalized) return { code: 'busy' }
     return service.setControlMode(mode)
   })
   ipcMain.on('desktop-session:bounds', (event, bounds: Rectangle) => {
-    if (!fromPreview(event) || !bounds || !preview) return
+    if (retiring || !fromPreview(event) || !bounds || !preview) return
     if (![bounds.x, bounds.y, bounds.width, bounds.height].every(Number.isSafeInteger)) return
     const { width, height } = preview.getContentBounds()
     if (
@@ -823,6 +1041,7 @@ export function registerDesktopSession(
   })
   ipcMain.on('desktop-session:volume', (event, volume: unknown) => {
     if (
+      !retiring &&
       fromPreview(event) &&
       Number.isInteger(volume) &&
       Number(volume) >= 0 &&
@@ -849,22 +1068,12 @@ export function registerDesktopSession(
       return labels().showPreview
     },
     showPreview,
+    attachForTask,
     getPreviewOwner,
-    refreshMinimizePreference() {
-      if (!preview || preview.isDestroyed()) return
-      if (trayHidden && getConnectionPreferences().minimizeToTray !== true) {
-        preview.setSkipTaskbar(false)
-        preview.show()
-        preview.minimize()
-        trayHidden = false
-        tray.refresh()
-        updateWindowState()
-      } else if (preview.isMinimized()) {
-        minimizePreview()
-      }
-    },
+    confirmInApp,
     confirmAppQuit,
     confirmLocalWindowExit,
+    backendExited: () => releasePreviewOnly(preview),
     finalizePreviewForQuit,
     setRendererResponsive,
   }

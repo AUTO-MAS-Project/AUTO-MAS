@@ -171,6 +171,18 @@ class GameControl(ABC, Generic[TGame, TDevice]):
         sub = self._subs.get(uid)
         return sub.usage if sub is not None else None
 
+    def _matches_device_expect(
+        self, handle: DeviceHandle, expect: object | None
+    ) -> bool:
+        """按当前票据实际提交的期望判断能否交接，不重新读取上一账号配置。"""
+        sub = self._subs.get(handle.device_uid)
+        return (
+            sub is not None
+            and sub.ticket == handle.ticket
+            and not sub.releasing
+            and sub.expect == expect
+        )
+
     @property
     def maintenance_snapshot(self) -> dict:
         return {}

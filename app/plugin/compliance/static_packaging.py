@@ -26,6 +26,7 @@ from email.parser import BytesParser
 from pathlib import Path, PurePosixPath
 from typing import Literal
 
+import tomli_w
 from packaging.requirements import InvalidRequirement, Requirement
 from packaging.specifiers import InvalidSpecifier, SpecifierSet
 from packaging.tags import (
@@ -1441,6 +1442,25 @@ def _uv_failure(
     )
 
 
+def _uv_platform_args(target_platform: str | None) -> list[str]:
+    # uv 显式指定 Windows x64 时会把 platform_machine 改为 x86_64。
+    # 本机检查直接使用真实解释器的 AMD64，让传递依赖也按本机标记求解。
+    if target_platform is None or (
+        target_platform == "win_amd64" and current_runner_platform() == target_platform
+    ):
+        return []
+    return ["--python-platform", TARGET_PLATFORM_UV_TRIPLES[target_platform]]
+
+
+def _active_requirement(req: Requirement) -> str:
+    """已通过目标环境筛选的直接依赖不再交给 uv 重判标记。"""
+    if req.marker is None:
+        return str(req)
+    active = Requirement(str(req))
+    active.marker = None
+    return str(active)
+
+
 def _uv_solve_check(
     artifact: ExtractedArtifact,
     reqs: list[Requirement],
@@ -1469,7 +1489,9 @@ def _uv_solve_check(
         ]
 
     non_core_reqs = [
-        str(r) for r in reqs if canonicalize_name(r.name) != "auto-mas-core"
+        _active_requirement(r)
+        for r in reqs
+        if canonicalize_name(r.name) != "auto-mas-core"
     ]
     if not non_core_reqs:
         return []
@@ -1519,10 +1541,7 @@ def _uv_solve_check(
         ]
         if target_python_version:
             cmd.extend(["--python-version", target_python_version])
-        if target_platform is not None:
-            cmd.extend(
-                ["--python-platform", TARGET_PLATFORM_UV_TRIPLES[target_platform]]
-            )
+        cmd.extend(_uv_platform_args(target_platform))
         if no_index:
             cmd.append("--no-index")
         for extra_link in find_links or ():
@@ -1844,10 +1863,33 @@ def install_wheel_isolated(
         ]
         if target_python_version:
             cmd.extend(["--python-version", target_python_version])
-        if target_platform is not None:
-            cmd.extend(
-                ["--python-platform", TARGET_PLATFORM_UV_TRIPLES[target_platform]]
+        platform_args = _uv_platform_args(target_platform)
+        cmd.extend(platform_args)
+        if (
+            target_platform == "win_amd64"
+            and platform_args
+            and any("platform_machine" in raw for raw in artifact.dependencies)
+        ):
+            # 跨平台仍需目标 wheel 标签。仅为受检包的精确版本提供已按 AMD64
+            # 筛选的依赖元数据，原始 wheel、SDK 约束和传递依赖仍由 uv 安装校验。
+            marker_env = _build_marker_env(target_python_version, target_platform)
+            active = [
+                _active_requirement(req)
+                for req in map(Requirement, artifact.dependencies)
+                if req.marker is None or req.marker.evaluate(marker_env)
+            ]
+            metadata = {
+                "name": artifact.package_name,
+                "version": artifact.version,
+                "requires-dist": active,
+            }
+            if artifact.requires_python:
+                metadata["requires-python"] = artifact.requires_python
+            config = tmp / "uv.toml"
+            config.write_text(
+                tomli_w.dumps({"dependency-metadata": [metadata]}), encoding="utf-8"
             )
+            cmd.extend(["--config-file", str(config)])
         if no_index:
             cmd.append("--no-index")
         for extra_link in find_links or ():

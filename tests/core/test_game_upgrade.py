@@ -5,7 +5,13 @@ from uuid import uuid4
 
 import pytest
 
-from app.core.config.upgrade import RECORD, migrate_game_documents
+from app.core.config.upgrade import (
+    RECORD,
+    migrate_desktop_targets,
+    migrate_game_documents,
+    migrate_game_parent_bindings,
+    required_desktop_plugins,
+)
 from app.utils import io
 
 
@@ -233,3 +239,487 @@ def test_shared_client_with_different_launch_settings_migrates_separately(
     assert first_info["launch_with_launcher"] is True
     assert first_info["launch_path"] == str(launcher)
     assert games[second_id]["info"][target_field] == expected
+
+
+@pytest.mark.parametrize("old_game_migration_done", [False, True])
+def test_protocol_placeholder_and_endfield_bindings_survive_retry(
+    tmp_path, old_game_migration_done
+):
+    url, end, cn, other, mfw, manual = (str(uuid4()) for _ in range(6))
+    client = str(tmp_path / "Endfield.exe")
+    scripts = collection(
+        (
+            url,
+            "MaaFWConfig",
+            {
+                "Info": {"Name": "旧协议"},
+                "Game": {
+                    "LaunchMode": "URL",
+                    "URL": "steam://example",
+                    "LaunchPath": "example.exe",
+                },
+                "users": collection(
+                    (manual, "MaaFWUserConfig", {"game": {"game_id": "@parent"}})
+                ),
+            },
+        ),
+        (
+            end,
+            "MaaEndConfig",
+            {
+                "Game": {"Path": client, "ControllerType": "Win32-Front"},
+                "users": collection(
+                    (cn, "MaaEndUserConfig", {"Info": {"Resource": "官服"}}),
+                    (other, "MaaEndUserConfig", {"info": {"server": "US"}}),
+                ),
+            },
+        ),
+        (mfw, "MSSConfig", {"Game": {"LaunchMode": "URL", "LaunchPath": client}}),
+    )
+    original = tmp_path / "scripts.yaml"
+    io.write_file(original, scripts)
+    before = original.read_bytes()
+
+    def resolve(path):
+        return client if path == client else None
+
+    if old_game_migration_done:
+        io.write_file(tmp_path / RECORD, {"complete": True})
+    assert required_desktop_plugins(tmp_path) == {
+        "hypergryph_launcher": "auto-mas-hypergryph-launcher",
+        "win_process_adapter": "auto-mas-win-process-adapter",
+    }
+    if not old_game_migration_done:
+        migrate_game_documents(tmp_path, resolve_installation={"EndfieldGame": resolve})
+    migrate_desktop_targets(tmp_path, resolve)
+    migrate_game_parent_bindings(tmp_path)
+    games_path = tmp_path / "games.yaml"
+    first = original.read_bytes(), games_path.read_bytes()
+    migrate_desktop_targets(tmp_path, resolve)
+    assert first == (original.read_bytes(), games_path.read_bytes())
+    backup = "legacy-json/v2.4-desktop" if old_game_migration_done else "legacy-game"
+    assert (tmp_path / backup / original.name).read_bytes() == before
+    games = io.read_dict_file(games_path)
+    rows = io.read_dict_file(original)["data"]
+    assert [item["type"] for item in games["order"]] == [
+        "WinProcessGame",
+        "EndfieldGame",
+    ]
+    assert games["data"][games["order"][0]["uid"]] == {"info": {"name": "旧协议"}}
+    assert rows[url]["game"] == {"game_id": "-", "device_id": "-"}
+    assert rows[url]["users"]["data"][manual]["game"]["game_id"] == "-"
+    assert rows[url]["Game"] == {"LaunchMode": "DirectExe"}
+    target = rows[end]["game"]
+    assert rows[mfw]["game"] == target
+    game = games["data"][target["game_id"]]
+    assert game["info"]["path"] == client
+    assert game["info"]["name"] == "明日方舟：终末地"
+    assert game["devices"]["data"][target["device_id"]]["info"]["index"] == "client"
+    accounts = rows[end]["users"]["data"]
+    assert accounts[cn]["game"]["game_id"] == "@parent"
+    assert accounts[other]["game"]["game_id"] == "-"
+
+
+@pytest.mark.parametrize(
+    ("kind", "game", "expected"),
+    [
+        ("MaaEndConfig", {"ControllerType": "ADB", "Path": "old.exe"}, set()),
+        ("MaaEndConfig", {"ControllerType": "Win32-Front"}, set()),
+        ("M9AConfig", {"LaunchMode": "AttachOnly"}, set()),
+        ("MSSConfig", {"LaunchMode": "URL"}, {"win_process_adapter"}),
+        (
+            "MaaEndConfig",
+            {"LauncherPath": "Launcher.exe"},
+            {"win_process_adapter", "hypergryph_launcher"},
+        ),
+    ],
+)
+def test_desktop_upgrade_only_requires_plugins_for_pending_targets(
+    tmp_path, kind, game, expected
+):
+    """旧版完成通用迁移后新建的托管也要预备目标，安卓与空托管不触发。"""
+    io.write_file(tmp_path / RECORD, {"complete": True})
+    io.write_file(
+        tmp_path / "scripts.yaml", collection((str(uuid4()), kind, {"Game": game}))
+    )
+    assert set(required_desktop_plugins(tmp_path)) == expected
+
+
+@pytest.mark.parametrize("shared", [False, True])
+def test_protocol_migration_only_replaces_exclusive_process(tmp_path, shared):
+    sid, game, other = (str(uuid4()) for _ in range(3))
+    old = {"info": {"name": "原进程", "path": "old.exe", "arguments": ["-launch"]}}
+    io.write_file(tmp_path / "games.yaml", collection((game, "WinProcessGame", old)))
+    rows = [
+        (sid, "M9AConfig", {"Game": {"LaunchMode": "URL"}, "game": {"game_id": game}})
+    ]
+    if shared:
+        rows.append((other, "GeneralConfig", {"game": {"game_id": game}}))
+    io.write_file(tmp_path / "scripts.yaml", collection(*rows))
+    assert set(required_desktop_plugins(tmp_path)) == {
+        "win_process_adapter",
+        "hypergryph_launcher",
+    }
+    migrate_desktop_targets(tmp_path, lambda _: None)
+    saved = io.read_dict_file(tmp_path / "scripts.yaml")["data"]
+    games = io.read_dict_file(tmp_path / "games.yaml")["data"]
+    assert saved[sid]["game"]["game_id"] == "-"
+    if shared:
+        assert saved[other]["game"]["game_id"] == game
+        assert games.pop(game) == old
+    assert list(games.values()) == [{"info": {"name": "原进程"}}]
+
+
+def test_beta1_maaend_account_targets_survive_parent_migration(tmp_path):
+    """账号独立目标必须单独转换，不能因托管已成功迁移就继承另一份安装。"""
+    sid, parent, own, unsupported, cn, other, lost, inherited = (
+        str(uuid4()) for _ in range(8)
+    )
+    first, second = (str(tmp_path / name / "Endfield.exe") for name in ("a", "b"))
+    io.write_file(
+        tmp_path / "games.yaml",
+        collection(
+            (parent, "WinProcessGame", {"info": {"name": "托管", "path": first}}),
+            (own, "WinProcessGame", {"info": {"name": "账号", "path": second}}),
+            (
+                unsupported,
+                "WinProcessGame",
+                {"info": {"name": "未知", "path": "old.exe"}},
+            ),
+        ),
+    )
+
+    def account(uid, target, server="官服"):
+        return (
+            uid,
+            "MaaEndUserConfig",
+            {
+                "Info": {"Resource": server},
+                "game": {
+                    "game_id": target,
+                    "device_id": str(uuid4()) if target != "-" else "-",
+                },
+            },
+        )
+
+    script = {
+        "Game": {"ControllerType": "Win32-Front", "Path": "stale.exe"},
+        "game": {"game_id": parent},
+        "UserData": collection(
+            account(cn, own),
+            account(other, own, "US"),
+            account(lost, unsupported),
+            account(inherited, "-"),
+        ),
+    }
+    path = tmp_path / "scripts.yaml"
+    io.write_file(path, collection((sid, "MaaEndConfig", script)))
+    migrate_game_parent_bindings(tmp_path)
+    migrate_desktop_targets(
+        tmp_path,
+        lambda raw: raw if raw in (first, second) else None,
+        legacy_inheritance=True,
+    )
+    saved = io.read_dict_file(path)["data"][sid]
+    users = saved["UserData"]["data"]
+    games = io.read_dict_file(tmp_path / "games.yaml")["data"]
+    assert games[saved["game"]["game_id"]]["info"]["path"] == first
+    binding = users[cn]["game"]
+    target = games[binding["game_id"]]
+    assert target["info"]["path"] == second
+    assert target["info"]["name"] == "账号"
+    assert binding["device_id"] in target["devices"]["data"]
+    assert users[inherited]["game"]["game_id"] == "@parent"
+    assert users[other]["game"]["game_id"] == users[lost]["game"]["game_id"] == "-"
+    assert games[unsupported] == {"info": {"name": "未知"}}
+    before = path.read_bytes()
+    migrate_game_parent_bindings(tmp_path)
+    migrate_desktop_targets(tmp_path, lambda _: None, legacy_inheritance=True)
+    assert path.read_bytes() == before
+
+
+def test_desktop_migration_resumes_after_games_are_replaced(tmp_path, monkeypatch):
+    sid, gid, device = (str(uuid4()) for _ in range(3))
+    client = str(tmp_path / "Endfield.exe")
+    io.write_file(
+        tmp_path / "games.yaml",
+        collection(
+            (gid, "WinProcessGame", {"info": {"name": "终末地", "path": client}})
+        ),
+    )
+    io.write_file(
+        tmp_path / "scripts.yaml",
+        collection(
+            (
+                sid,
+                "MaaEndConfig",
+                {
+                    "Game": {"Path": client, "ControllerType": "Win32-Front"},
+                    "game": {"game_id": gid, "device_id": device},
+                },
+            )
+        ),
+    )
+    write = io.write_file
+
+    def interrupted(path, payload):
+        if path.name == "scripts.yaml":
+            raise OSError("write failed")
+        write(path, payload)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(io, "write_file", interrupted)
+        with pytest.raises(OSError, match="write failed"):
+            migrate_desktop_targets(tmp_path, lambda path: path)
+    migrate_desktop_targets(tmp_path, lambda _: None)
+    target = io.read_dict_file(tmp_path / "scripts.yaml")["data"][sid]["game"]
+    games = io.read_dict_file(tmp_path / "games.yaml")
+    assert games["order"] == [{"uid": gid, "type": "EndfieldGame"}]
+    # 用户起的名称原样保留。
+    assert games["data"][gid]["info"]["name"] == "终末地"
+    assert target["game_id"] == gid
+    assert target["device_id"] in games["data"][gid]["devices"]["data"]
+
+
+def test_okww_direct_launch_migration_adds_quality_arg_and_splits_quoted_args(tmp_path):
+    """鸣潮直启未配档位时自动补画质参数，且参数拆解不保留分组引号。"""
+    import base64
+    import json
+
+    launcher = tmp_path / "launcher.exe"
+    client = (
+        tmp_path
+        / "Wuthering Waves Game"
+        / "Client"
+        / "Binaries"
+        / "Win64"
+        / "Client-Win64-Shipping.exe"
+    )
+    client.parent.mkdir(parents=True)
+    launcher.touch()
+    client.touch()
+
+    # 写入官方启动器当前画质选择（uhd）
+    state_file = tmp_path / "kr_game_cache" / "platform_ui_state.bin"
+    state_file.parent.mkdir(parents=True)
+    raw = json.dumps(
+        {"activeGameScope": {"gameIdentity": "Aki", "bundleName": "uhd"}}
+    ).encode("utf-8")
+    state_file.write_bytes(base64.b64encode(bytes(b ^ 0x63 for b in raw)))
+
+    direct_uid, launcher_uid = str(uuid4()), str(uuid4())
+    script_path = tmp_path / "scripts.yaml"
+    io.write_file(
+        script_path,
+        collection(
+            (
+                direct_uid,
+                "OkwwConfig",
+                {
+                    "Game": {
+                        "ClientPath": str(client),
+                        "Path": str(launcher),
+                        "Type": "Client",
+                        "Arguments": r'-profile "D:\Game Data\Profile A" -tag user#1 -fullscreen',
+                    }
+                },
+            ),
+            (
+                launcher_uid,
+                "OkwwConfig",
+                {
+                    "Game": {
+                        "ClientPath": str(client),
+                        "Path": str(launcher),
+                        "Type": "Launcher",
+                        "Arguments": "",
+                    }
+                },
+            ),
+        ),
+    )
+
+    migrate_game_documents(tmp_path)
+
+    bindings = io.read_dict_file(script_path)["data"]
+    games = io.read_dict_file(tmp_path / "games.yaml")["data"]
+    direct_info = games[bindings[direct_uid]["game"]["game_id"]]["info"]
+    launcher_info = games[bindings[launcher_uid]["game"]["game_id"]]["info"]
+
+    assert direct_info["launch_with_launcher"] is False
+    assert direct_info["arguments"] == [
+        "-krqlv=uhd",
+        "-profile",
+        r"D:\Game Data\Profile A",
+        "-tag",
+        "user#1",
+        "-fullscreen",
+    ]
+    assert launcher_info["launch_with_launcher"] is True
+    assert launcher_info["arguments"] == []
+
+
+def test_okww_direct_launch_migration_matches_explicit_client_bundle_before_launcher_selection(
+    tmp_path,
+):
+    """旧直启显式保存的客户端路径应优先匹配启动器资源记录对应档位，而非当前选中档位。"""
+    import base64
+    import json
+
+    def _encode_bin(payload: dict) -> bytes:
+        raw = json.dumps(payload).encode("utf-8")
+        return base64.b64encode(bytes(b ^ 0x63 for b in raw))
+
+    launcher = tmp_path / "launcher.exe"
+    rel_client = "Client/Binaries/Win64/Client-Win64-Shipping.exe"
+    sd_root = tmp_path / "Wuthering Waves SD"
+    uhd_root = tmp_path / "Wuthering Waves UHD"
+    sd_client = sd_root / rel_client
+    uhd_client = uhd_root / rel_client
+    sd_client.parent.mkdir(parents=True)
+    uhd_client.parent.mkdir(parents=True)
+    launcher.touch()
+    sd_client.touch()
+    uhd_client.touch()
+
+    cache_dir = tmp_path / "kr_game_cache"
+    cache_dir.mkdir(parents=True)
+    (cache_dir / "kr_game_temp.bin").write_bytes(
+        _encode_bin(
+            {
+                "resources": json.dumps(
+                    [
+                        {"bundleName": "SD", "installDirPath": str(sd_root)},
+                        {"bundleName": "UHD", "installDirPath": str(uhd_root)},
+                    ]
+                )
+            }
+        )
+    )
+    # 启动器当前选中 UHD，但旧直启绑定的是 SD 客户端
+    (cache_dir / "platform_ui_state.bin").write_bytes(
+        _encode_bin({"activeGameScope": {"gameIdentity": "Aki", "bundleName": "uhd"}})
+    )
+
+    inferred_uid, explicit_arg_uid = str(uuid4()), str(uuid4())
+    script_path = tmp_path / "scripts.yaml"
+    io.write_file(
+        script_path,
+        collection(
+            (
+                inferred_uid,
+                "OkwwConfig",
+                {
+                    "Game": {
+                        "ClientPath": str(sd_client),
+                        "Path": str(launcher),
+                        "Type": "Client",
+                        "Arguments": "-fullscreen",
+                    }
+                },
+            ),
+            (
+                explicit_arg_uid,
+                "OkwwConfig",
+                {
+                    "Game": {
+                        "ClientPath": str(sd_client),
+                        "Path": str(launcher),
+                        "Type": "Client",
+                        "Arguments": "-krqlv=hd -fullscreen",
+                    }
+                },
+            ),
+        ),
+    )
+
+    migrate_game_documents(tmp_path)
+
+    bindings = io.read_dict_file(script_path)["data"]
+    games = io.read_dict_file(tmp_path / "games.yaml")["data"]
+    inferred_info = games[bindings[inferred_uid]["game"]["game_id"]]["info"]
+    explicit_arg_info = games[bindings[explicit_arg_uid]["game"]["game_id"]]["info"]
+
+    assert inferred_info["path"] == str(sd_client)
+    assert inferred_info["arguments"] == ["-krqlv=sd", "-fullscreen"]
+    assert explicit_arg_info["path"] == str(sd_client)
+    assert explicit_arg_info["arguments"] == ["-krqlv=hd", "-fullscreen"]
+
+
+def test_oknte_migration_resolves_global_launcher_autoplay_and_skips_url_mode(tmp_path):
+    """异环迁移支持国际服目录与客户端反推启动器、Autoplay 补 /autoplay，且排除 URL 模式。"""
+    # 国际服：启动器路径 -> 找 HTGame.exe，且 Autoplay 补 /autoplay
+    global_root = tmp_path / "global"
+    global_launcher = global_root / "NTEGlobal" / "NTEGlobalGame.exe"
+    global_client = global_root / "Client" / "HTGame.exe"
+    global_launcher.parent.mkdir(parents=True)
+    global_client.parent.mkdir(parents=True)
+    global_launcher.touch()
+    global_client.touch()
+
+    # 国服：旧路径为 HTGame.exe -> 向上反推启动器；LauncherUi 不补 /autoplay
+    cn_root = tmp_path / "cn"
+    cn_launcher = cn_root / "NTELauncher" / "NTEGame.exe"
+    cn_client = cn_root / "hd" / "Client" / "HTGame.exe"
+    cn_launcher.parent.mkdir(parents=True)
+    cn_client.parent.mkdir(parents=True)
+    cn_launcher.touch()
+    cn_client.touch()
+
+    global_uid, cn_uid, url_uid = str(uuid4()), str(uuid4()), str(uuid4())
+    script_path = tmp_path / "scripts.yaml"
+    io.write_file(
+        script_path,
+        collection(
+            (
+                global_uid,
+                "OkNteConfig",
+                {
+                    "Game": {
+                        "Type": "Client",
+                        "Path": str(global_launcher),
+                        "LaunchMode": "Autoplay",
+                    }
+                },
+            ),
+            (
+                cn_uid,
+                "OkNteConfig",
+                {
+                    "Game": {
+                        "Type": "Client",
+                        "Path": str(cn_client),
+                        "LaunchMode": "LauncherUi",
+                    }
+                },
+            ),
+            (
+                url_uid,
+                "OkNteConfig",
+                {
+                    "Game": {
+                        "Type": "URL",
+                        "Path": str(cn_client),
+                    }
+                },
+            ),
+        ),
+    )
+
+    migrate_game_documents(tmp_path)
+
+    bindings = io.read_dict_file(script_path)["data"]
+    games = io.read_dict_file(tmp_path / "games.yaml")["data"]
+
+    global_info = games[bindings[global_uid]["game"]["game_id"]]["info"]
+    assert global_info["path"] == str(global_client)
+    assert global_info["launch_path"] == str(global_launcher)
+    assert global_info["launch_with_launcher"] is True
+    assert global_info["arguments"] == ["/autoplay"]
+
+    cn_info = games[bindings[cn_uid]["game"]["game_id"]]["info"]
+    assert cn_info["path"] == str(cn_client)
+    assert cn_info["launch_path"] == str(cn_launcher)
+    assert cn_info["arguments"] == []
+
+    assert "game" not in bindings[url_uid]

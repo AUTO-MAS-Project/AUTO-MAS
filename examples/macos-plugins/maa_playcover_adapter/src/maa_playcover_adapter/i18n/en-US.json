@@ -1,0 +1,15 @@
+{
+  "plugins.maa_playcover_adapter.config.project.label": "PlayCover",
+  "plugins.maa_playcover_adapter.config.project.game.label": "Project",
+  "plugins.maa_playcover_adapter.config.project.game.options.M9A": "M9A",
+  "plugins.maa_playcover_adapter.config.project.game.options.MaaEnd": "MaaEnd",
+  "plugins.maa_playcover_adapter.config.project.directory.label": "Runtime directory or app bundle",
+  "plugins.maa_playcover_adapter.config.project.timeout_minutes.label": "Timeout (minutes)",
+  "plugins.maa_playcover_adapter.config.info.label": "General",
+  "plugins.maa_playcover_adapter.config.info.name.label": "Name",
+  "plugins.maa_playcover_adapter.config.info.enabled.label": "Enable account",
+  "plugins.maa_playcover_adapter.config.task.label": "Task",
+  "plugins.maa_playcover_adapter.config.task.selection.label": "Task or instance",
+  "plugins.maa_playcover_adapter.config.task.dry_run.label": "Validate configuration only",
+  "plugins.maa_playcover_adapter.config.project.open_directory.label": "Open configuration folder in Finder"
+}

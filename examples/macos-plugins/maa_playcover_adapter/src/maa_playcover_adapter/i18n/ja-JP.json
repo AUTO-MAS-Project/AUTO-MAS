@@ -1,0 +1,15 @@
+{
+  "plugins.maa_playcover_adapter.config.project.label": "PlayCover",
+  "plugins.maa_playcover_adapter.config.project.game.label": "プロジェクト",
+  "plugins.maa_playcover_adapter.config.project.game.options.M9A": "M9A",
+  "plugins.maa_playcover_adapter.config.project.game.options.MaaEnd": "MaaEnd",
+  "plugins.maa_playcover_adapter.config.project.directory.label": "実行フォルダーまたはアプリ",
+  "plugins.maa_playcover_adapter.config.project.timeout_minutes.label": "タイムアウト（分）",
+  "plugins.maa_playcover_adapter.config.info.label": "基本情報",
+  "plugins.maa_playcover_adapter.config.info.name.label": "名前",
+  "plugins.maa_playcover_adapter.config.info.enabled.label": "アカウントを有効化",
+  "plugins.maa_playcover_adapter.config.task.label": "タスク",
+  "plugins.maa_playcover_adapter.config.task.selection.label": "タスクまたはインスタンス",
+  "plugins.maa_playcover_adapter.config.task.dry_run.label": "設定の検証のみ",
+  "plugins.maa_playcover_adapter.config.project.open_directory.label": "設定フォルダーを Finder で開く"
+}

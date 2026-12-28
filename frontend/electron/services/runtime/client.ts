@@ -66,6 +66,8 @@ const FAIL_SETTLE_GRACE_MS = 2_000
 /** 诊断只记录命令类型，不把版本、路径或任意参数写入阶段记录。 */
 const DIAGNOSTIC_COMMANDS = new Set([
   'operation lease',
+  'operation identity',
+  'operation prune-backups',
   'operation latest-backup',
   'operation restore-backup',
   'operation discard-candidate',
@@ -224,6 +226,8 @@ export interface RuntimeSuperviseOptions extends RuntimeRunOptions {
 }
 
 export interface RuntimeShutdownOptions {
+  /** 本次优雅关闭预算，只向声明扩展能力的监督器发送。 */
+  shutdownTimeoutSeconds?: number
   /** 等待最终 result 与进程退出的超时，超时才 kill。 */
   timeoutMs?: number
 }
@@ -257,7 +261,9 @@ export interface RuntimeSolverInput {
   hostDependencies: string[]
   hostConstraints?: string[]
   requirements: string[]
+  allowSdkRanges?: boolean
   sdkPinnedPackages?: string[]
+  excludedPackages?: string[]
   excludedVersions?: Record<string, string[]>
   stagedSourceDir?: string
   sources?: RuntimeSolverSource[]
@@ -758,13 +764,15 @@ class RuntimeSession {
     }
   }
 
-  sendControl(command: RuntimeControlKind): string {
+  sendControl(command: RuntimeControlKind, shutdownTimeoutSeconds?: number): string {
     const commandId = createCommandId()
     const payload: RuntimeControlCommand = {
       protocol: RUNTIME_PROTOCOL_VERSION,
       command,
       commandId,
     }
+    if (command === 'shutdown' && this.helloEvent?.capabilities.includes('stdin.shutdown.timeout'))
+      payload.shutdownTimeoutSeconds = shutdownTimeoutSeconds
 
     const stdin = this.child.stdin
     if (!stdin || stdin.destroyed || stdin.writableEnded) {
@@ -789,7 +797,11 @@ class RuntimeSession {
   }
 
   /** 停止本次持有的进程；完成只代表已收到 close，不改写 Runtime 的提交结果。 */
-  stop(command: 'cancel' | 'shutdown' | null, timeoutMs: number): Promise<void> {
+  stop(
+    command: 'cancel' | 'shutdown' | null,
+    timeoutMs: number,
+    shutdownTimeoutSeconds?: number
+  ): Promise<void> {
     if (this.stopFlight) return this.stopFlight
     this.stopFlight = (async () => {
       if (command) {
@@ -798,7 +810,7 @@ class RuntimeSession {
             hello.capabilities.includes(`stdin.${command}`) &&
             !(command === 'cancel' && this.cancelSent)
           ) {
-            this.sendControl(command)
+            this.sendControl(command, shutdownTimeoutSeconds)
           }
         }
         if (this.helloEvent) requestStop(this.helloEvent)
@@ -1235,7 +1247,7 @@ export class RuntimeClient extends EventEmitter {
       options
     )
     const evidence =
-      run.code === 'DEPENDENCY_UNSOLVABLE'
+      run.code === 'DEPENDENCY_UNSOLVABLE' || run.result.details.outcome === 'query_incomplete'
         ? await readSolveEvidence(this.options.appRoot, options.operationId)
         : undefined
     const conflictReport = candidateConflictReport(
@@ -1247,7 +1259,8 @@ export class RuntimeClient extends EventEmitter {
         `auto-mas-core==${options.solverInput.target.sdkVersion}`,
         ...options.solverInput.hostDependencies,
         ...(options.solverInput.hostConstraints ?? []),
-      ]
+      ],
+      options.solverInput?.excludedPackages
     )
     return conflictReport ? { ...run, conflictReport } : run
   }
@@ -1319,7 +1332,10 @@ export class RuntimeClient extends EventEmitter {
       status: () => session.sendControl('status'),
       cancel: () => session.sendControl('cancel'),
       kill: signal => session.kill(signal),
-      shutdown: async ({ timeoutMs = DEFAULT_SHUTDOWN_TIMEOUT_MS } = {}) => {
+      shutdown: async ({
+        timeoutMs = DEFAULT_SHUTDOWN_TIMEOUT_MS,
+        shutdownTimeoutSeconds,
+      } = {}) => {
         if (!canShutdown) {
           // 调用方按契约只信 hello 宣告的能力：没宣告 stdin.shutdown 就不发命令，
           // 也不白等超时，直接走强制结束这条退路。
@@ -1329,7 +1345,7 @@ export class RuntimeClient extends EventEmitter {
           await session.stop(null, 0)
           return session.completion
         }
-        await session.stop('shutdown', timeoutMs)
+        await session.stop('shutdown', timeoutMs, shutdownTimeoutSeconds)
         return session.completion
       },
     }

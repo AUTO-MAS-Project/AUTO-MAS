@@ -113,6 +113,7 @@ declare module '@auto-mas/host' {
     ordered?: boolean
     endpoint?: string | null
     option_source?: string
+    /** 选项请求的参数名到字段路径（组.字段）的映射。$uid 仅表示当前配置的 uid，不是字段路径。 */
     depends_on?: Record<string, string>
     action_ref?: string
     plan_type?: string

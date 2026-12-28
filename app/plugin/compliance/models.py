@@ -282,7 +282,6 @@ class ComplianceReport:
     host_core_version: str | None = None
     platform_tag: str = field(default_factory=platform_tag)
     deferred_slots: dict[str, StageStatus] = field(default_factory=dict)
-    excluded_local_sources: list[str] = field(default_factory=list)
     runtime_note: str | None = None
     market_credential: None = None
 
@@ -312,7 +311,6 @@ class ComplianceReport:
             "host_core_version": self.host_core_version,
             "platform": self.platform_tag,
             "deferred_slots": dict(self.deferred_slots),
-            "excluded_local_sources": list(self.excluded_local_sources),
             "runtime_note": self.runtime_note,
             "market_credential": None,
         }
