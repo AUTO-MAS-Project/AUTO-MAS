@@ -620,6 +620,7 @@
   "core.edit.filterLinesByKeyword": "Filter Linien nach Stichwort, dann trimmen Sie den Kopf und Schwanz",
   "core.edit.folder": "Ordner",
   "core.edit.forceGameClose": "Zwingen Sie das Spiel zu schließen",
+  "core.edit.forceGameCloseLauncherHint": "Bei Verwendung des konfigurierten Launchers werden nur Spiele beendet, die nachweislich von dieser Aufgabe gestartet wurden. Bereits laufende Spiele oder Spiele mit unklarer Zuordnung bleiben auch bei aktivierter Option geöffnet.",
   "core.edit.formatLogFileName": "Format, das verwendet wird, um den Namen der Protokolldatei zu erstellen, z. B. %Y-%m-%d; leer lassen, wenn der Dateiname festgelegt ist",
   "core.edit.gameConfiguration": "Spielkonfiguration",
   "core.edit.gamePath": "Spielpfad",

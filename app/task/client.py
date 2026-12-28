@@ -87,6 +87,8 @@ class ConfiguredClientLaunch:
     _deadline: float = field(default=0, init=False)
     _stop_deadline: float = field(default=float("inf"), init=False)
     _client: psutil.Process | None = field(default=None, init=False)
+    _reused_existing: bool = field(default=False, init=False)
+    _observed_unowned: bool = field(default=False, init=False)
     _termination_sent: bool = field(default=False, init=False)
     _stopped: bool = field(default=False, init=False)
 
@@ -106,15 +108,33 @@ class ConfiguredClientLaunch:
         process, owned = found
         if owned:
             self._client = process
+            logger.info(f"已确认本轮启动的游戏进程: {process.pid}")
+        else:
+            self._observed_unowned = True
+            logger.info("已找到目标游戏进程，但无法确认本轮启动归属，仅借用游戏")
         return ProcessInfo(pid=process.pid, exe=str(self.executable))
+
+    def reuse_existing(self) -> None:
+        """已有游戏窗口只供本轮使用，不转移进程归属。"""
+        self._reused_existing = True
 
     def limit_stop(self, deadline: float) -> None:
         self._stop_deadline = min(self._stop_deadline, deadline)
 
     async def stop(self) -> None:
-        if self._stopped or self._started_at is None:
+        if self._stopped:
+            return
+        if self._reused_existing:
+            logger.warning("游戏在任务前已运行，保留游戏，不执行强制关闭")
+            self._stopped = True
+            return
+        if self._started_at is None:
             return
 
+        if self._observed_unowned:
+            logger.warning(
+                "无法确认借用游戏的进程归属，保留游戏（若仍运行），不执行强制关闭"
+            )
         if self._client is None:
             found = await self._wait_for_client(
                 min(self._deadline, self._stop_deadline), require_owner=True
@@ -123,7 +143,10 @@ class ConfiguredClientLaunch:
                 self._client = found[0]
         process = self._client
         if process is None:
-            logger.warning(f"未能确认本轮启动器拉起的客户端: {self.executable}")
+            if not self._observed_unowned:
+                logger.warning(
+                    f"未能确认本轮启动器拉起的客户端，不执行强制关闭: {self.executable}"
+                )
             self._stopped = True
             return
 

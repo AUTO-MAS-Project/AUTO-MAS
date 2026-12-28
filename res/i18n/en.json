@@ -620,6 +620,7 @@
   "core.edit.filterLinesByKeyword": "Filter lines by keyword, then trim the head and tail",
   "core.edit.folder": "Folder",
   "core.edit.forceGameClose": "Force the game to close",
+  "core.edit.forceGameCloseLauncherHint": "When using the configured game launcher, only games confirmed to have been started by this task are closed. Already running games or games of unknown ownership are kept open even with this option enabled.",
   "core.edit.formatLogFileName": "Format used to build the log file name, for example %Y-%m-%d; leave empty when the file name is fixed",
   "core.edit.gameConfiguration": "Game configuration",
   "core.edit.gamePath": "Game path",

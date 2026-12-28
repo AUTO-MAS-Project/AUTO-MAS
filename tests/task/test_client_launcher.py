@@ -149,6 +149,8 @@ async def test_client_wrapper_rejects_operations_after_its_explicit_ticket_is_re
     [
         (True, True, False, "--direct argument", "normal"),
         (True, True, False, "--direct argument", "legacy_launcher_args"),
+        (True, True, False, "", "normal_unowned"),
+        (True, True, True, "", "cancel_reused"),
         (False, True, False, "--direct argument", "normal"),
         (True, False, False, "", "normal"),
         (False, True, False, r"--direct  C:\Games\test.exe", "normal"),
@@ -276,7 +278,7 @@ async def test_general_uses_game_target_launcher(
             assert not self.alive
             return 0
 
-    launches, windows, stopped = [], [], []
+    launches, windows, stopped, progress = [], [], [], []
     offset = 0.0
     started = time.monotonic()
     fake_time = SimpleNamespace(
@@ -292,6 +294,10 @@ async def test_general_uses_game_target_launcher(
     unreadable_game = Process(13, game_exe, 1001.0)
     shared_launcher = Process(33, launcher, 999.0)
     candidates = [old_game, manual_game, unreadable_game, shared_launcher]
+    if scenario == "normal_unowned":
+        candidates = [old_game, shared_launcher]
+    warnings = []
+    monkeypatch.setattr(client.logger, "warning", warnings.append)
 
     def add_game(pid, *, env=None, session=1):
         candidate = Process(pid, game_exe, 1001.0, env, session=session)
@@ -306,7 +312,9 @@ async def test_general_uses_game_target_launcher(
             env = kwargs["env"]
             add_game(44 + len(launches), env=env, session=2)
             if scenario not in {"cancel_delayed", "cancel_unknown", "cancel_budget"}:
-                add_game(20 + len(launches), env=env)
+                add_game(
+                    20 + len(launches), env={} if scenario == "normal_unowned" else env
+                )
             if scenario == "cancel_ambiguous":
                 add_game(24, env=env)
             launcher_started.set()
@@ -328,7 +336,7 @@ async def test_general_uses_game_target_launcher(
 
     async def wait_process_window_ready(target, seconds):
         windows.append((target.pid, target.exe or target.name, seconds))
-        if scenario == "cancel_window":
+        if scenario in {"cancel_window", "cancel_reused"}:
             window_pending.set()
             await asyncio.Future()
 
@@ -361,7 +369,10 @@ async def test_general_uses_game_target_launcher(
             }
         }
         task_id = await dispatcher.start(TaskMode.AUTO_PROXY, selection)
-        await asyncio.wait_for(launcher_started.wait(), timeout=3)
+        if scenario == "cancel_reused":
+            await asyncio.wait_for(window_pending.wait(), timeout=3)
+        else:
+            await asyncio.wait_for(launcher_started.wait(), timeout=3)
         assert control.device_usage(device_uid) is not None
         if scenario == "cancel_window":
             await asyncio.wait_for(window_pending.wait(), timeout=1)
@@ -383,6 +394,10 @@ async def test_general_uses_game_target_launcher(
         assert control.device_usage(device_uid) is None
         should_stop_client = scenario in {"cancel", "cancel_delayed", "cancel_window"}
         assert stopped == ([21] if should_stop_client else [])
+        if scenario == "cancel_reused":
+            assert any(
+                "已运行" in message and "强制关闭" in message for message in warnings
+            )
         assert all(
             process.alive for process in candidates if process.pid not in stopped
         )
@@ -407,6 +422,13 @@ async def test_general_uses_game_target_launcher(
     await info.set_current_index(0)
     manager = ClientProcess()
     task = AutoProxy.AutoProxyTask(info, script, script.UserData, manager)
+    original_set_log = type(info).set_log
+
+    async def capture_log(self, value):
+        progress.append(value)
+        await original_set_log(self, value)
+
+    monkeypatch.setattr(type(info), "set_log", capture_log)
     if scenario == "deadline":
 
         async def raise_start_error(self, message, error):
@@ -435,8 +457,37 @@ async def test_general_uses_game_target_launcher(
         [(pid, executable, remaining)] = windows
         assert (pid, executable) == (21, str(game_exe))
         assert remaining == pytest.approx(2, abs=0.25)
+        assert "正在等待游戏完成启动\n最多等待2秒" in progress
     else:
         assert launches == [
             (manager, game_exe, tuple(direct_args.split()), {"breakaway": True})
         ]
         assert windows == [(None, game_exe.name, 7)]
+
+    if launcher_enabled and has_launcher:
+        # 正常完成也使用同一收尾入口，强制关闭开关仍开启。
+        await task.kill_managed_process()
+        await task.kill_managed_process()
+        if game_running:
+            assert old_game.alive and stopped == []
+            assert (
+                sum(
+                    "已运行" in message and "强制关闭" in message
+                    for message in warnings
+                )
+                == 1
+            )
+        elif scenario == "normal_unowned":
+            assert stopped == [] and all(item.alive for item in candidates)
+            assert (
+                sum(
+                    "归属" in message
+                    and "保留游戏" in message
+                    and "强制关闭" in message
+                    for message in warnings
+                )
+                == 1
+            )
+        else:
+            assert stopped == [21]
+            assert old_game.alive and shared_launcher.alive

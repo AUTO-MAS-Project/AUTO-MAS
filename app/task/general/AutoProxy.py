@@ -14,6 +14,7 @@
 #   along with AUTO-MAS. If not, see <https://www.gnu.org/licenses/>.
 #   Contact: DLmaster_361@163.com
 import asyncio
+import math
 import re
 import shlex
 import shutil
@@ -762,6 +763,8 @@ class AutoProxyTask(ScriptAutoProxyBase[GeneralConfig, GeneralUserConfig]):
         target = ProcessInfo(name=game_name)
         if game_name and await has_process_window(game_name):
             logger.info(f"检测到游戏进程已在运行，跳过由 MAS 重复启动游戏: {game_name}")
+            if launch is not None:
+                launch.reuse_existing()
             self._note_launch_arguments_skipped()
         else:
             wait_time = self.script_config.Game.WaitTime or 60
@@ -778,8 +781,13 @@ class AutoProxyTask(ScriptAutoProxyBase[GeneralConfig, GeneralUserConfig]):
                         self.game_path, *arguments.split(), breakaway=True
                     )
                     deadline = None
+            remaining = (
+                max(0, math.ceil(deadline - time.monotonic()))
+                if deadline is not None
+                else wait_time
+            )
             await self.script_info.set_log(
-                f"正在等待游戏完成启动\n最多等待{wait_time}秒"
+                f"正在等待游戏完成启动\n最多等待{remaining}秒"
             )
             await self._wait_game_window_ready(target, deadline=deadline)
             return

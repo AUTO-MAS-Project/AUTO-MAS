@@ -620,6 +620,7 @@
   "core.edit.filterLinesByKeyword": "按關鍵字過濾行，再掐頭去尾提取內容",
   "core.edit.folder": "資料夾",
   "core.edit.forceGameClose": "強制關閉遊戲",
+  "core.edit.forceGameCloseLauncherHint": "使用遊戲目標設定的啟動器時，僅關閉能確認由本次任務啟動的遊戲；已執行或歸屬不明的遊戲即使開啟此選項也會保留。",
   "core.edit.formatLogFileName": "生成日誌檔名所用的格式，例如 %Y-%m-%d；檔名固定時留空",
   "core.edit.gameConfiguration": "遊戲配置",
   "core.edit.gamePath": "遊戲路徑",
