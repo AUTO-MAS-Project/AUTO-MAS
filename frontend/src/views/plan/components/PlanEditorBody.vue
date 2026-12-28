@@ -28,6 +28,7 @@ const viewMode = defineModel<'config' | 'simple'>('viewMode', { required: true }
 const editingName = defineModel<boolean>('editingName', { required: true })
 const emit = defineEmits<{
   select: [id: string]
+  planMissing: [planId: string]
   reorder: [ids: string[]]
   mode: [mode: PlanMode]
   rotateDays: [days: number]
@@ -116,6 +117,7 @@ async function finishEditName() {
         mode="plan"
         :plan-id="planId"
         :save-target="saveTarget"
+        @plan-missing="emit('planMissing', $event)"
       >
         <template v-if="descriptor" #fallback><EditorTable /></template>
       </ConfigEditor>
