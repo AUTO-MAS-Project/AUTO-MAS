@@ -53,7 +53,7 @@ def write_sdk(root, sdk, value, *, static=True):
             'version = {attr = "auto_mas_core._version.__version__"}\n',
             encoding="utf-8",
         )
-        legacy = root / sdk.LEGACY_VERSION
+        legacy = root / "plugins/auto_mas_core/src/auto_mas_core/_version.py"
         legacy.parent.mkdir(parents=True, exist_ok=True)
         legacy.write_text(f'__version__ = "{value}"\n', encoding="utf-8")
 
@@ -578,19 +578,18 @@ def test_assignment_replays_backlog_once_and_keeps_other_changes(
         sdk.pending_allocations(root, repo="fixture/repo", tip=release)
 
 
-@pytest.mark.parametrize("kind,target", [("beta", "5.10.0b2"), ("stable", "5.10.0")])
-def test_release_sync_and_guard_use_the_same_sdk(sdk, tmp_path, kind, target):
+@pytest.fixture
+def release_repo(sdk, tmp_path):
     root = tmp_path / "source"
     init_repo(root)
     for name in (
         "scripts/changelog.py",
-        "scripts/sdk_version.py",
+        "scripts/core_version.py",
         "scripts/version_tags.py",
         "CHANGELOG.md",
         "res/version.json",
         "res/version-plugins.json",
         "frontend/package.json",
-        "app/core/config/manager.py",
         "pyproject.toml",
         "uv.lock",
         "plugins/auto_mas_core/host-dependencies.txt",
@@ -621,6 +620,33 @@ def test_release_sync_and_guard_use_the_same_sdk(sdk, tmp_path, kind, target):
             capture_output=True,
         )
 
+    return root, run
+
+
+@pytest.mark.parametrize(
+    "path,content,error",
+    [
+        ("res/version.json", "{}", "无法读取 res/version.json"),
+        ("res/version.json", '{"version": "v5.10.0-beta.2"}', "CHANGELOG.md 顶部版本"),
+        ("frontend/package.json", "{}", "frontend/package.json"),
+    ],
+)
+def test_release_rejects_invalid_version_state_before_writing(
+    release_repo, path, content, error
+):
+    root, run = release_repo
+    (root / path).write_text(content, encoding="utf-8")
+    commit(root, "invalid release version")
+
+    result = run("release", "--kind", "beta", "--offline")
+
+    assert result.returncode != 0 and error in result.stderr
+    assert git(root, "status", "--porcelain", "--untracked-files=no") == ""
+
+
+@pytest.mark.parametrize("kind,target", [("beta", "5.10.0b2"), ("stable", "5.10.0")])
+def test_release_sync_and_guard_use_the_same_sdk(sdk, release_repo, kind, target):
+    root, run = release_repo
     declaration = root / sdk.CORE_PROJECT
     original = declaration.read_bytes()
     assert run("sync").returncode == 0

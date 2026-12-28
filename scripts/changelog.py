@@ -29,7 +29,7 @@
 把碎片编成 `【项目】做了什么 (#PR) by @作者`，与已有未发布条目一起写入新版本段。
 同一分类内按项目表的顺序排列，随后同步版本号与生成物，由工作流开出发版 PR。
 `res/version.json` 的 `version` 是仓库发行版本号的唯一静态真源；`CHANGELOG.md` 保留
-`version_info` 与公告生成来源，不再反写版本号。其余五处版本号与 `res/version.json` 里的
+`version_info` 与公告生成来源，不再反写版本号。其余三处版本号与 `res/version.json` 里的
 `version_info` 全部由本脚本同步生成，不要手改：
 
 - `res/version.json`   —— 发版时写入 `version`，`version_info` 由本脚本生成
@@ -45,7 +45,7 @@ JSON，末尾补一条「还有 N 条未显示」），发版照常，构建工�
 
 用法::
 
-    python scripts/changelog.py add fix maa "修复了什么"  # 新建一个碎片（贡献者用）
+    python scripts/changelog.py add fix adapter "修复了什么"  # 新建一个碎片（贡献者用）
     python scripts/changelog.py check                     # 校验格式、碎片、版本号（CI 用）
     python scripts/changelog.py release --kind beta       # 编译碎片、推进版本号（发版工作流用）
     python scripts/changelog.py release-note              # 渲染 Release 正文（构建工作流用）
@@ -64,7 +64,6 @@ import argparse
 import json
 import os
 import re
-import subprocess
 import sys
 import tomllib
 import urllib.error
@@ -78,26 +77,21 @@ from packaging.version import Version
 # CLI、相邻脚本和 runpy 均从本目录加载共享工具，避免第三方 scripts 包同名遮蔽。
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 try:
-    from version_tags import (
-        all_tags,
-        is_prerelease,
-        latest_version,
-        next_version,
-        reachable_tags,
-        read_release_version,
-        version_key,
+    from core_version import (
+        CORE_PROJECT,
+        check_release_sdk,
+        check_release_version,
+        parse_version,
+        read_core_version,
+        render_core_version,
     )
-finally:
-    sys.path.pop(0)
-
-# CLI、相邻脚本和 runpy 均从本目录加载共享工具，避免第三方 scripts 包同名遮蔽。
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-try:
     from version_tags import (
+        GitError,
         all_tags,
-        is_prerelease,
+        git,
         latest_version,
         next_version,
+        parsed_versions,
         reachable_tags,
         read_release_version,
         version_key,
@@ -492,32 +486,10 @@ def render_version_json(current_version: str, sections: Sections) -> str:
 # ---------------------------------------------------------------------------
 
 
-def git(*args: str, root: Path = REPO_ROOT) -> str:
-    """跑一条 git 命令并返回 stdout；失败抛 ChangelogError。"""
-
-    try:
-        completed = subprocess.run(
-            ["git", *args],
-            cwd=root,
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            check=True,
-        )
-    except FileNotFoundError as error:
-        raise ChangelogError("找不到 git 命令") from error
-    except subprocess.CalledProcessError as error:
-        raise ChangelogError(
-            f"git {' '.join(args)} 失败：{error.stderr.strip() or error.stdout.strip()}"
-        ) from error
-    return completed.stdout
-
-
 def git_available(root: Path = REPO_ROOT) -> bool:
     try:
-        git("rev-parse", "--is-inside-work-tree", root=root)
-    except ChangelogError:
+        git(root, "rev-parse", "--is-inside-work-tree")
+    except GitError:
         return False
     return True
 
@@ -527,7 +499,7 @@ def changed_files(
 ) -> List[Tuple[str, str]]:
     """base...head 之间的 (状态, 路径)。重命名按新路径记为 R。"""
 
-    output = git("diff", "--name-status", "--no-renames", f"{base}...{head}", root=root)
+    output = git(root, "diff", "--name-status", "--no-renames", f"{base}...{head}")
     result: List[Tuple[str, str]] = []
     for line in output.splitlines():
         if not line.strip():
@@ -539,8 +511,8 @@ def changed_files(
 
 def show_file(ref: str, path: str, root: Path = REPO_ROOT) -> Optional[str]:
     try:
-        return git("show", f"{ref}:{path}", root=root)
-    except ChangelogError:
+        return git(root, "show", f"{ref}:{path}")
+    except GitError:
         return None
 
 
@@ -735,8 +707,8 @@ def default_identifier(root: Path = REPO_ROOT) -> str:
     branch = ""
     if git_available(root):
         try:
-            branch = git("rev-parse", "--abbrev-ref", "HEAD", root=root).strip()
-        except ChangelogError:
+            branch = git(root, "rev-parse", "--abbrev-ref", "HEAD").strip()
+        except GitError:
             branch = ""
     if branch in ("", "HEAD", "dev", "main", "master"):
         return datetime.now(RELEASE_TIMEZONE).strftime("%Y%m%d-%H%M%S")
@@ -907,13 +879,13 @@ def fragment_origin(
         return list(fragment.authors), pr_from_name
     relative = fragment.path.resolve().relative_to(root.resolve()).as_posix()
     output = git(
+        root,
         "log",
         "--diff-filter=A",
         "--format=%H%x00%an%x00%ae%x00%s",
         "--",
         relative,
-        root=root,
-    ).strip()
+    )
     if not output:
         return list(fragment.authors), pr_from_name
     # git log 最新在前，取第一行：碎片发版后会被删除，同名文件可能被后来的 PR 再次
@@ -954,7 +926,6 @@ def substitute_once(text: str, pattern: re.Pattern[str], value: str, where: str)
     return pattern.sub(lambda m: f'{m.group(1)}"{value}"', text, count=1)
 
 
-CORE_PYPROJECT_PATH = REPO_ROOT / "plugins/auto_mas_core/pyproject.toml"
 PYPROJECT_VERSION = re.compile(r'(?m)^(version\s*=\s*)"[^"]*"')
 # (相对路径, 正则, 是否写入 PEP 440 写法)：普通 PR 不许改，发版同步时统一派生。
 VERSION_TARGETS = (
@@ -966,7 +937,6 @@ VERSION_TARGETS = (
         True,
     ),
 )
-VERSION_FIELDS = tuple((path, pattern) for path, pattern, _ in VERSION_TARGETS)
 
 
 def extract_version_field(text: str, pattern: re.Pattern[str]) -> Optional[str]:
@@ -976,34 +946,10 @@ def extract_version_field(text: str, pattern: re.Pattern[str]) -> Optional[str]:
     return text[matched.end(1) :].split('"', 2)[1]
 
 
-def read_core_sdk_version(text: Optional[str] = None) -> str:
-    """读取 Core SDK 静态版本声明，不依赖 sdk_version.py。"""
-
-    raw = read_text(CORE_PYPROJECT_PATH) if text is None else text
-    version = tomllib.loads(raw).get("project", {}).get("version")
-    if not isinstance(version, str):
-        raise ChangelogError("plugins/auto_mas_core/pyproject.toml 缺少静态 version")
-    return version
-
-
-def check_release_sdk_not_behind(current_raw: str, target_tag: str) -> None:
-    target = Version(target_tag)
-    if target.is_devrelease or target < Version(current_raw):
-        raise ChangelogError(
-            f"发行 SDK 不能回退或带 .devN：当前 {current_raw}，目标 {target}"
-        )
-
-
-def read_version(text: Optional[str] = None) -> str:
-    """从 res/version.json 读取当前发行版本号（唯一静态真源）。"""
-
-    return read_release_version(read_text(VERSION_JSON_PATH) if text is None else text)
-
-
 def read_state(root: Path = REPO_ROOT) -> Tuple[str, Sections, Dates]:
     """读取唯一发行真源 res/version.json.version 与更新日志内容，并核对标题一致。"""
 
-    current_version = read_version(read_text(root / "res/version.json"))
+    current_version = read_release_version(read_text(root / "res/version.json"))
     changelog_version, sections, dates = parse_changelog(
         read_text(root / "CHANGELOG.md")
     )
@@ -1015,13 +961,14 @@ def read_state(root: Path = REPO_ROOT) -> Tuple[str, Sections, Dates]:
     return current_version, sections, dates
 
 
-def build_expected() -> Dict[Path, str]:
-    """算出每个生成物应有的完整内容。"""
+def generated_changes(
+    current_version: str, sections: Sections, dates: Dates
+) -> Dict[Path, str]:
+    """预检、同步和发版共用生成规则；全部生成成功后才允许写入。"""
 
-    current_version, sections, dates = read_state()
     pep440_version = str(Version(current_version))
 
-    return {
+    expected = {
         REPO_ROOT / "plugins/auto_mas_core/host-dependencies.txt": (
             "# Generated by scripts/changelog.py from host pyproject.toml.\n"
             + "\n".join(
@@ -1041,19 +988,21 @@ def build_expected() -> Dict[Path, str]:
             for relative, pattern, use_pep440 in VERSION_TARGETS
         },
     }
+    return {
+        path: content
+        for path, content in expected.items()
+        if read_text(path) != content
+    }
 
 
-def sync_generated() -> List[str]:
-    changed: List[str] = []
-    for path, expected in build_expected().items():
-        if read_text(path) != expected:
-            write_text(path, expected)
-            changed.append(str(path.relative_to(REPO_ROOT)).replace("\\", "/"))
-    return changed
+def write_changes(changes: Dict[Path, str]) -> List[str]:
+    for path, content in changes.items():
+        write_text(path, content)
+    return [path.relative_to(REPO_ROOT).as_posix() for path in changes]
 
 
 def command_sync() -> int:
-    changed = sync_generated()
+    changed = write_changes(generated_changes(*read_state()))
     if changed:
         print("已更新：")
         for name in changed:
@@ -1066,16 +1015,6 @@ def command_sync() -> int:
 # ---------------------------------------------------------------------------
 # check / guard
 # ---------------------------------------------------------------------------
-
-
-def check_generated() -> List[str]:
-    """返回与 res/version.json 及生成规则不一致的文件列表。"""
-
-    stale: List[str] = []
-    for path, expected in build_expected().items():
-        if read_text(path) != expected:
-            stale.append(str(path.relative_to(REPO_ROOT)).replace("\\", "/"))
-    return stale
 
 
 def pending_unreleased(sections: Sections, dates: Dates) -> int:
@@ -1101,16 +1040,10 @@ def check_version_floor(current_version: str, root: Path = REPO_ROOT) -> Optiona
 
     if not git_available(root):
         return None
-    try:
-        latest = latest_version(reachable_tags("HEAD", root))
-    except ChangelogError:
-        return None
+    latest = latest_version(reachable_tags("HEAD", root))
     if latest is None:
         return None
-    current_key = version_key(current_version)
-    if current_key is None:
-        raise ChangelogError(f"当前版本号 {current_version} 不合形态")
-    if current_key < version_key(latest):  # type: ignore[operator]
+    if Version(current_version) < Version(latest):
         raise ChangelogError(
             f"仓库里的版本号 {current_version} 小于已发布的 tag {latest}。"
             "这通常是合并时把别人的版本提升冲掉了，请以 dev 为准重新解决冲突。"
@@ -1143,6 +1076,7 @@ def check_pull_request(
     skip_changelog: bool,
     maintenance: bool,
     dev_ref: Optional[str],
+    current_version: str,
     root: Path = REPO_ROOT,
 ) -> List[str]:
     """PR 级别的规则，返回违规说明列表。
@@ -1157,8 +1091,8 @@ def check_pull_request(
     if dev_ref:
         # 目标是 release/* 的 PR，不论类型，都不得带入 dev 独有的提交（#673 那种事故的判据）。
         # 放在类型分流之前：发版 PR 被误改目标到 release/* 时同样要拦。
-        pr_commits = set(git("rev-list", f"{base}..HEAD", root=root).split())
-        dev_only = set(git("rev-list", f"{base}..{dev_ref}", root=root).split())
+        pr_commits = set(git(root, "rev-list", f"{base}..HEAD").split())
+        dev_only = set(git(root, "rev-list", f"{base}..{dev_ref}").split())
         leaked = sorted(pr_commits & dev_only)
         if leaked:
             problems.append(
@@ -1171,32 +1105,17 @@ def check_pull_request(
         return problems
 
     if kind == "release":
-        if list_fragments(root / "changelog.d"):
-            problems.append(
-                "发版 PR 合并时 changelog.d/ 必须已经清空，请重新运行「准备发版」"
-            )
-        current_version, sections, dates = read_state(root)
-        pending_count = pending_unreleased(sections, dates)
-        if pending_count:
-            problems.append(UNRELEASED_PENDING_MESSAGE.format(count=pending_count))
         base_version_text = show_file(base, "res/version.json", root)
-        if base_version_text:
+        if base_version_text is not None:
             # 过渡期目标分支顶部可能已经手工预留了同号的「未发布」段，所以只要求不倒退
-            base_version = read_version(base_version_text)
-            if version_key(current_version) < version_key(base_version):  # type: ignore[operator]
+            base_version = read_release_version(base_version_text)
+            if Version(current_version) < Version(base_version):
                 problems.append(
                     f"发版 PR 的版本号 {current_version} 比 {base} 上的 {base_version} 还旧"
                 )
-        latest = latest_version(reachable_tags("HEAD", root))
-        if latest is not None and version_key(current_version) <= version_key(latest):  # type: ignore[operator]
-            problems.append(
-                f"发版 PR 的版本号 {current_version} 没有比最新 tag {latest} 新"
-            )
-        # 超预算不拦：构建时会从本版段末尾熔断并开 issue，发版 PR 正文已预告会丢哪些
-        try:
-            plan_note_json(sections, current_version)
-        except ChangelogError as error:
-            problems.append(str(error))
+        check_release_version(
+            read_core_version(root, ref=base), read_core_version(root)
+        )
         return problems
 
     # normal
@@ -1230,7 +1149,7 @@ def check_pull_request(
                     f"普通 PR 不能改 {protected}，它只由发版 PR 更新；"
                     "更新日志请写成 changelog.d/ 下的碎片"
                 )
-        for relative, pattern in VERSION_FIELDS:
+        for relative, pattern, _ in VERSION_TARGETS:
             if relative not in paths:
                 continue
             before = show_file(base, relative, root)
@@ -1268,27 +1187,42 @@ def check_pull_request(
     return problems
 
 
-def check_release_sdk(target: str, actual: str) -> None:
-    """发行 SDK 必须与主程序目标的 PEP 440 版本一致。"""
-    parsed = version_key(target)
-    if parsed is None:
-        raise ChangelogError(
-            f"版本号 {target} 无法转换成 PEP 440 写法，"
-            "只支持 vX.Y.Z 与 vX.Y.Z-(alpha|beta|rc).N"
+def check_release_ready(
+    current_version: str,
+    sections: Sections,
+    dates: Dates,
+    fragments: List[Fragment],
+    latest: Optional[str],
+) -> NotePlan:
+    """准备发版、发版 PR 和构建发布共用同一套发行条件。"""
+    check_release_sdk(current_version, read_core_version(REPO_ROOT))
+    read_plugin_table(REPO_ROOT / "res/version-plugins.json", current_version)
+    problems = []
+    pending_count = pending_unreleased(sections, dates)
+    if pending_count:
+        problems.append(UNRELEASED_PENDING_MESSAGE.format(count=pending_count))
+    if latest is not None and Version(current_version) <= Version(latest):
+        problems.append(
+            f"仓库版本号 {current_version} 没有比最新 tag {latest} 新，"
+            "请先运行「准备发版」并合并发版 PR"
         )
-    expected = str(parsed)
-    if actual != expected:
-        raise ChangelogError(
-            f"发行 SDK {actual} 与主程序目标 {expected} 不一致，请重新运行「准备发版」"
+    if fragments:
+        problems.append(
+            f"changelog.d/ 里还有 {len(fragments)} 个未编译的碎片，请重新运行「准备发版」"
         )
+    if problems:
+        raise ChangelogError("\n".join(problems))
+    # 超预算时熔断，工作流再开 issue，不因公告过长阻止发布。
+    return plan_note_json(sections, current_version)
 
 
 def command_check(arguments: argparse.Namespace) -> int:
-    stale = check_generated()
+    current_version, sections, dates = read_state()
+    stale = generated_changes(current_version, sections, dates)
     if stale:
         print("以下文件与 res/version.json 或生成规则不一致：", file=sys.stderr)
-        for name in stale:
-            print(f"  - {name}", file=sys.stderr)
+        for path in stale:
+            print(f"  - {path.relative_to(REPO_ROOT).as_posix()}", file=sys.stderr)
         print(
             "\n请运行 `python scripts/changelog.py sync` 重新生成后提交。",
             file=sys.stderr,
@@ -1296,24 +1230,14 @@ def command_check(arguments: argparse.Namespace) -> int:
         return 1
 
     fragments = list_fragments()
-    current_version, sections, _ = read_state()
-    if arguments.pr_kind == "release" or (
-        arguments.pr_base and arguments.pr_base.startswith("origin/release/")
-    ):
-        check_release_sdk(current_version, read_core_sdk_version())
-        if arguments.pr_kind == "release" and arguments.pr_base:
-            base_core = show_file(
-                arguments.pr_base, "plugins/auto_mas_core/pyproject.toml", REPO_ROOT
-            )
-            if base_core is not None:
-                check_release_sdk_not_behind(
-                    read_core_sdk_version(base_core), current_version
-                )
-    read_plugin_table(
-        REPO_ROOT / "res/version-plugins.json",
-        current_version if arguments.pr_kind == "release" else None,
-    )
     floor = check_version_floor(current_version)
+    if arguments.pr_kind == "release":
+        plan = check_release_ready(current_version, sections, dates, fragments, floor)
+    else:
+        if arguments.pr_base and arguments.pr_base.startswith("origin/release/"):
+            check_release_sdk(current_version, read_core_version(REPO_ROOT))
+        read_plugin_table(REPO_ROOT / "res/version-plugins.json")
+        plan = plan_note_json(sections, current_version, strict=False)
 
     problems: List[str] = []
     if arguments.pr_base:
@@ -1323,6 +1247,7 @@ def command_check(arguments: argparse.Namespace) -> int:
             skip_changelog=arguments.skip_changelog,
             maintenance=arguments.maintenance,
             dev_ref=arguments.dev_ref,
+            current_version=current_version,
         )
     if problems:
         print("更新日志检查未通过：", file=sys.stderr)
@@ -1334,7 +1259,7 @@ def command_check(arguments: argparse.Namespace) -> int:
     if floor:
         print(f"最新已发布 tag: {floor}")
     print(f"待发布碎片: {len(fragments)} 个")
-    print(describe_note_plan(plan_note_json(sections, current_version, strict=False)))
+    print(describe_note_plan(plan))
     return 0
 
 
@@ -1345,38 +1270,14 @@ def command_guard() -> int:
     """
 
     current_version, sections, dates = read_state()
-    check_release_sdk(current_version, read_core_sdk_version())
-    read_plugin_table(REPO_ROOT / "res/version-plugins.json", current_version)
-    latest = latest_version(reachable_tags("HEAD")) if git_available() else None
-    problems: List[str] = []
-    pending_count = pending_unreleased(sections, dates)
-    if pending_count:
-        problems.append(UNRELEASED_PENDING_MESSAGE.format(count=pending_count))
-    if latest is not None and version_key(current_version) <= version_key(latest):  # type: ignore[operator]
-        problems.append(
-            f"仓库版本号 {current_version} 没有比最新 tag {latest} 新，"
-            "请先运行「准备发版」并合并发版 PR"
-        )
+    latest = check_version_floor(current_version)
+    plan = check_release_ready(
+        current_version, sections, dates, list_fragments(), latest
+    )
     if latest is not None and current_version in all_tags():
-        problems.append(f"tag {current_version} 已经存在，不能重复发布")
-    fragments = list_fragments()
-    if fragments:
-        problems.append(
-            f"changelog.d/ 里还有 {len(fragments)} 个未编译的碎片，"
-            "说明发版 PR 之后又合并了改动；请重新运行「准备发版」"
-        )
-    try:
-        plan = plan_note_json(sections, current_version)
-    except ChangelogError as error:
-        problems.append(str(error))
-    else:
-        if plan.cut:
-            print(f"注意：{describe_note_plan(plan)}", file=sys.stderr)
-    if problems:
-        print("发布守门未通过：", file=sys.stderr)
-        for problem in problems:
-            print(f"  - {problem}", file=sys.stderr)
-        return 1
+        raise ChangelogError(f"tag {current_version} 已经存在，不能重复发布")
+    if plan.cut:
+        print(f"注意：{describe_note_plan(plan)}", file=sys.stderr)
     print(f"可以发布 {current_version}")
     return 0
 
@@ -1423,22 +1324,22 @@ def unconfirmed_commits(
 
     if since is None or not git_available(root):
         return []
-    shas = git("rev-list", "--no-merges", f"{since}..HEAD", root=root).split()
+    shas = git(root, "rev-list", "--no-merges", f"{since}..HEAD").split()
     result: List[Tuple[str, str]] = []
     for sha in shas:
-        subject = git("log", "-1", "--format=%s", sha, root=root).strip()
+        subject = git(root, "log", "-1", "--format=%s", sha).strip()
         prefix = re.match(r"^([A-Za-z]+)", subject)
         if prefix and prefix.group(1).lower() in NON_USER_FACING_PREFIXES:
             continue
         files = git(
-            "show", "--name-only", "--format=", "--diff-filter=ACMR", sha, root=root
+            root, "show", "--name-only", "--format=", "--diff-filter=ACMR", sha
         ).split("\n")
         files = [f.strip().replace("\\", "/") for f in files if f.strip()]
         if any(f.startswith("changelog.d/") for f in files):
             continue
         # 只动了版本文件的提交（发版 PR、版本修正）不算用户可见改动
         bookkeeping = set(PROTECTED_FILES) | {
-            relative for relative, _ in VERSION_FIELDS
+            relative for relative, _, _ in VERSION_TARGETS
         }
         if set(files) <= bookkeeping:
             continue
@@ -1523,14 +1424,12 @@ def compile_release(
     if target_key is None:
         raise ChangelogError(f"版本号 {target} 不合形态")
 
-    if not is_prerelease(target):
+    if not target_key.is_prerelease:
         # 转正：同号的 beta 段按从旧到新的顺序并入，读起来才是时间顺序
         cycle = [
             v
-            for v in sections
-            if (key := version_key(v)) is not None
-            and key.release == target_key.release
-            and key.is_prerelease
+            for v, key in parsed_versions(sections)
+            if key.release == target_key.release and key.is_prerelease
         ]
         rolled: Dict[str, List[str]] = {}
         for v in reversed(cycle):
@@ -1541,7 +1440,7 @@ def compile_release(
 
     merge_entries(pending, fragment_entries(fragments, authors, prs))
 
-    if not is_prerelease(target):
+    if not target_key.is_prerelease:
         # 先合并再丢：同项目同正文的重复已经并成一条、标记取并集，这时再丢才不会漏
         kept: Dict[str, List[str]] = {}
         for category, items in pending.items():
@@ -1558,8 +1457,8 @@ def compile_release(
             "没有任何可发布的内容：changelog.d/ 为空，顶部也没有未发布条目"
         )
 
-    for older in sections:
-        if version_key(older) is not None and version_key(older) >= target_key:  # type: ignore[operator]
+    for older, key in parsed_versions(sections):
+        if key >= target_key:
             raise ChangelogError(
                 f"CHANGELOG.md 里已经有不小于 {target} 的版本 {older}，版本号不能倒退"
             )
@@ -1802,8 +1701,7 @@ def release_plugin_table(path: Path, target: str) -> Optional[str]:
 
 
 def command_release(arguments: argparse.Namespace) -> int:
-    text = read_text(CHANGELOG_PATH)
-    current_version, sections, dates = parse_changelog(text)
+    _, sections, dates = read_state()
     fragments = list_fragments()
 
     if not git_available():
@@ -1815,7 +1713,8 @@ def command_release(arguments: argparse.Namespace) -> int:
     if target in every:
         raise ChangelogError(f"tag {target} 已经存在，请换一个版本号")
 
-    check_release_sdk_not_behind(read_core_sdk_version(), target)
+    target_sdk = parse_version(str(Version(target)))
+    check_release_version(read_core_version(REPO_ROOT), target_sdk)
     date = arguments.date or datetime.now(RELEASE_TIMEZONE).strftime("%Y-%m-%d")
     authors, prs = resolve_origins(fragments, arguments.repo, arguments.offline)
 
@@ -1829,6 +1728,12 @@ def command_release(arguments: argparse.Namespace) -> int:
 
     table_path = REPO_ROOT / "res" / "version-plugins.json"
     table = release_plugin_table(table_path, target)
+    changes = generated_changes(target, new_sections, new_dates)
+    core_path = REPO_ROOT / CORE_PROJECT
+    changes[core_path] = render_core_version(read_text(core_path), target_sdk.value)
+    if table is not None:
+        changes[table_path] = table
+
     if arguments.dry_run:
         print(f"将发布 {target}（{arguments.kind}），基于 {latest or '无 tag'}")
         print("\n".join(render_section(new_sections[target])))
@@ -1839,28 +1744,9 @@ def command_release(arguments: argparse.Namespace) -> int:
             print(f"待确认: {sha} {subject}")
         return 0
 
-    write_text(CHANGELOG_PATH, render_changelog(new_sections, new_dates))
-    write_text(VERSION_JSON_PATH, render_version_json(target, new_sections))
-    write_text(
-        CORE_PYPROJECT_PATH,
-        substitute_once(
-            read_text(CORE_PYPROJECT_PATH),
-            PYPROJECT_VERSION,
-            str(Version(target)),
-            "plugins/auto_mas_core/pyproject.toml",
-        ),
-    )
+    changed = write_changes(changes)
     for fragment in fragments:
         fragment.path.unlink()
-    changed = [
-        "res/version.json",
-        "plugins/auto_mas_core/pyproject.toml",
-        *sync_generated(),
-    ]
-
-    if table is not None:
-        write_text(table_path, table)
-        changed.append("res/version-plugins.json")
 
     body = render_pr_body(
         target,
@@ -1936,31 +1822,19 @@ def select_note_versions(sections: Sections, version: str) -> List[str]:
     key = version_key(version)
     if key is None:
         raise ChangelogError(f"版本号 {version} 不合形态")
-    ordered = [v for v in sections if version_key(v) is not None]
-    older = [v for v in ordered if version_key(v) <= key]  # type: ignore[operator]
+    if not key.is_prerelease and key.micro == 0:
+        return [version]
 
-    if is_prerelease(version):
-        selected = [
-            v
-            for v in older
-            if (parsed := version_key(v)) is not None
-            and parsed.is_prerelease
-            and parsed.release == key.release
-        ]
-    elif key.micro == 0:
-        selected = [version]
-    else:
-        selected = [
-            v
-            for v in older
-            if (parsed := version_key(v)) is not None
-            and not parsed.is_prerelease
-            and parsed.release[:2] == key.release[:2]
-        ]
-    if version not in selected:
-        selected.insert(0, version)
-    # 保持文件顺序（新在前）
-    return [v for v in ordered if v in selected]
+    selected = []
+    for tag, parsed in parsed_versions(sections):
+        if parsed > key:
+            continue
+        if key.is_prerelease:
+            if parsed.is_prerelease and parsed.release == key.release:
+                selected.append(tag)
+        elif not parsed.is_prerelease and parsed.release[:2] == key.release[:2]:
+            selected.append(tag)
+    return selected
 
 
 class NotePlan:
@@ -2133,15 +2007,17 @@ def render_release_note(
         )
         lines.append("")
 
-    ordered = [v for v in sections if version_key(v) is not None]
-    key = version_key(version)
-    if key is not None and (key.is_prerelease or key.micro != 0):
-        previous = next((v for v in ordered if version_key(v) < key), None)  # type: ignore[operator]
-    else:
-        previous = next(
-            (v for v in ordered if not is_prerelease(v) and version_key(v) < key),  # type: ignore[operator]
-            None,
-        )
+    key = Version(version)
+    # 转正时对比上一个正式版，公测和补丁版对比紧邻的上一版。
+    stable_only = not key.is_prerelease and key.micro == 0
+    previous = next(
+        (
+            tag
+            for tag, other in parsed_versions(sections)
+            if other < key and not (stable_only and other.is_prerelease)
+        ),
+        None,
+    )
     if previous:
         lines.append(
             f"**完整对比**：[{previous}...{version}]({REPO_URL}/compare/{previous}...{version})"
@@ -2282,7 +2158,7 @@ def command_add(arguments: argparse.Namespace) -> int:
 
 
 def command_current(_: argparse.Namespace) -> int:
-    print(read_version())
+    print(read_release_version(read_text(VERSION_JSON_PATH)))
     return 0
 
 

@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import re
 import subprocess
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
 from pathlib import Path
 from typing import Optional
 
@@ -18,14 +18,16 @@ PRE_RELEASE_PATTERN = re.compile(r"^v(\d+)\.(\d+)\.(\d+)(?:-(alpha|beta|rc)\.(\d
 def version_key(version: str) -> Optional[Version]:
     """校验 tag 为 vX.Y.Z[-phase.N] 后返回 PEP 440 Version；不合形态返回 None。"""
 
-    if PRE_RELEASE_PATTERN.match(version) is None:
+    if PRE_RELEASE_PATTERN.fullmatch(version) is None:
         return None
     return Version(version)
 
 
-def is_prerelease(version: str) -> bool:
-    parsed = version_key(version)
-    return parsed is not None and parsed.is_prerelease
+def parsed_versions(tags: Iterable[str]) -> Iterator[tuple[str, Version]]:
+    """按输入顺序返回合法标签及其排序键，跳过未发布段与非发行标签。"""
+    for tag in tags:
+        if (key := version_key(tag)) is not None:
+            yield tag, key
 
 
 def read_release_version(text: str) -> str:
@@ -46,11 +48,25 @@ def read_release_version(text: str) -> str:
 def latest_version(versions: Iterable[str]) -> Optional[str]:
     """一组 tag 里最新的那个；不合形态的（如 v5.4.0-dev-xxx）忽略。"""
 
-    parsed = [(version_key(v), v) for v in versions]
-    valid = [(key, v) for key, v in parsed if key is not None]
-    if not valid:
-        return None
-    return max(valid)[1]
+    valid = ((key, tag) for tag, key in parsed_versions(versions))
+    return max(valid, default=(None, None))[1]
+
+
+def release_targets(latest: str | None) -> dict[str, str]:
+    """准备发版和 SDK 修订分配共用的下一版候选。"""
+    if latest is None:
+        return {}
+    version = Version(latest)
+    major, minor, patch = version.release
+    if not version.is_prerelease:
+        return {
+            "beta": f"v{major}.{minor + 1}.0-beta.1",
+            "patch": f"v{major}.{minor}.{patch + 1}",
+        }
+    targets = {"stable": f"v{major}.{minor}.{patch}"}
+    if version.pre and version.pre[0] == "b":
+        targets["beta"] = f"v{major}.{minor}.{patch}-beta.{version.pre[1] + 1}"
+    return targets
 
 
 def next_version(
@@ -74,7 +90,7 @@ def next_version(
             raise ValueError(
                 f"版本号 {explicit} 不合形态，应为 vX.Y.Z 或 vX.Y.Z-beta.N"
             )
-        if latest is not None and version_key(explicit) <= version_key(latest):  # type: ignore[operator]
+        if latest is not None and Version(explicit) <= Version(latest):
             raise ValueError(f"版本号 {explicit} 没有大于最新 tag {latest}")
         return explicit
 
@@ -83,61 +99,50 @@ def next_version(
             "找不到任何形如 vX.Y.Z 的 tag，请用 --kind explicit 指定版本号"
         )
 
-    latest_version_obj = version_key(latest)
-    assert latest_version_obj is not None
-    major, minor, patch = latest_version_obj.release
-    latest_is_final = not latest_version_obj.is_prerelease
-    latest_is_beta = (
-        latest_version_obj.pre is not None and latest_version_obj.pre[0] == "b"
-    )
-    ordinal = latest_version_obj.pre[1] if latest_version_obj.pre is not None else 0
-
+    targets = release_targets(latest)
+    if kind in targets:
+        return targets[kind]
     if kind == "beta":
-        if latest_is_beta:
-            return f"v{major}.{minor}.{patch}-beta.{ordinal + 1}"
-        if latest_is_final:
-            return f"v{major}.{minor + 1}.0-beta.1"
         raise ValueError(
             f"最新 tag {latest} 既不是 beta 也不是正式版，请用 --kind explicit 指定版本号"
         )
     if kind == "stable":
-        if latest_is_final:
-            raise ValueError(
-                f"最新 tag {latest} 已经是正式版；正式版的热修请用 --kind patch"
-            )
-        return f"v{major}.{minor}.{patch}"
+        raise ValueError(
+            f"最新 tag {latest} 已经是正式版；正式版的热修请用 --kind patch"
+        )
     if kind == "patch":
-        if not latest_is_final:
-            raise ValueError(
-                f"最新 tag {latest} 是预发布版，补丁版只能从正式版出；转正请用 --kind stable"
-            )
-        return f"v{major}.{minor}.{patch + 1}"
+        raise ValueError(
+            f"最新 tag {latest} 是预发布版，补丁版只能从正式版出；转正请用 --kind stable"
+        )
     raise ValueError(f"未知的发版类型 {kind}")
 
 
-def _list_tags(args: tuple[str, ...], root: Path) -> list[str]:
+class GitError(ValueError):
+    """版本脚本无法读取或更新 Git 仓库。"""
+
+
+def git(root: Path, *args: str, input: str | None = None) -> str:
     try:
-        output = subprocess.check_output(
-            ["git", *args],
-            cwd=root,
+        return subprocess.check_output(
+            ["git", "-C", str(root), *args],
+            input=input,
             text=True,
             encoding="utf-8",
             errors="replace",
             stderr=subprocess.PIPE,
-        )
+        ).rstrip("\r\n")
     except FileNotFoundError as error:
-        raise ValueError("找不到 git 命令") from error
+        raise GitError("找不到 git 命令") from error
     except subprocess.CalledProcessError as error:
         detail = (error.stderr or error.stdout or "").strip()
-        raise ValueError(f"git {' '.join(args)} 失败：{detail}") from error
-    return [line.strip() for line in output.splitlines() if line.strip()]
+        raise GitError(f"git {' '.join(args)} 失败：{detail}") from error
 
 
 def reachable_tags(ref: str = "HEAD", root: Path = REPO_ROOT) -> list[str]:
     """从 ref 可达的 v* tag。release 分支上只会看到自己这条线的 tag。"""
 
-    return _list_tags(("tag", "--list", "v*", "--merged", ref), root)
+    return git(root, "tag", "--list", "v*", "--merged", ref).splitlines()
 
 
 def all_tags(root: Path = REPO_ROOT) -> list[str]:
-    return _list_tags(("tag", "--list", "v*"), root)
+    return git(root, "tag", "--list", "v*").splitlines()

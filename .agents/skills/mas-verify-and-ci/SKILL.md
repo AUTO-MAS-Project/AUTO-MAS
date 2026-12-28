@@ -13,7 +13,7 @@ description: "Use for test design, test changes or review, CI failure diagnosis,
 
 ## SDK 契约与配套包验收
 
-- 变更 SDK 导出、宿主服务、生命周期、配置语义或专项归属时，核对插件实际依赖的契约。普通开发沿用当前 SDK。改变契约的普通 `dev` PR 按 [SDK 开发修订与发行 CI](../../../docs/plugin/sdk-version-ci.md) 标记 `sdk-change`，在 `plugins/auto_mas_core/pyproject.toml` 声明可达的目标开发版本。纯文档、发行 PR 和 `release/*` 不使用该标签。
+- 变更 SDK 导出、宿主服务、生命周期、配置语义或专项归属时，核对插件实际依赖的契约。普通开发沿用当前 SDK。改变契约的普通 `dev` PR 按 [SDK 开发修订与发行 CI](../../../docs/plugin/sdk-version-ci.md) 标记 `sdk-change`，合并后由机器人按下一版 beta 自动分配 `.devN`。仅在需要其他可达目标前缀时才修改 `plugins/auto_mas_core/pyproject.toml` 的版本。纯文档、发行 PR 和 `release/*` 不使用该标签。
 - **合入前**验证宿主契约和安装升级流程，可用测试 wheel 联调。**合入后**按 CI 实际写入的最终 `.devN` 和 `sdk/v<SDK 版本>` 指向的提交验收，发布配套预发布包，再从发行源下载同一份 wheel，核对 SHA-256、`Requires-Dist` 和从已装版本升级的结果。
 - **准备发版时**按同步后的发行 SDK 复验真实配套包、预置插件、迁移插件和旧配置。按平台记录主程序、SDK、源码提交、Runtime、安装程序、制品摘要及结果。开发修订与发行结果分开记录，缺实际包时保留待验收项。
 

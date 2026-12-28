@@ -36,5 +36,5 @@ python scripts/changelog.py add fix scheduler "修复理智不足时被误记为
 
 ## 入账与发版流程
 
-- **准备发版**：运行「准备发版」选 `beta` / `stable` / `patch`，生成 `Release vX.Y.Z` PR。版本号以 `res/version.json` 的 `version` 为准；如需手工改号，须同步改 `CHANGELOG.md` 标题再跑 `python scripts/changelog.py sync`。转正会合并同号 beta 段并丢弃 `（仅公测）` 条目。
+- **准备发版**：运行「准备发版」选 `beta` / `stable` / `patch`，生成 `Release vX.Y.Z` PR。需要改号时重新运行「准备发版」，由工作流同步发行号和 Core SDK 版本。转正会合并同号 beta 段并丢弃 `（仅公测）` 条目。
 - **首行 JSON 预算**：Release 正文首行 JSON 供客户端更新提示使用，上限 18,000 字符（Mirror 酱截断上限 20,000 字符），超限时从最老版本段或本段末尾熔断并在发版 PR 中预告；如需手工精简，改完 `CHANGELOG.md` 后执行 `python scripts/changelog.py sync` 同步。
