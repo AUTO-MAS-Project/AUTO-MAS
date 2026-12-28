@@ -16,9 +16,10 @@ _ACTIVE_STATES = {"pending", "running", "retrying", "cancelling"}
 
 
 class PrefetchSession:
-    def __init__(self, task, *, downloads=None, check=None):
-        """绑定本次 L2 及专项检查入口，建立下载使用者身份和待释放资源键记录。"""
+    def __init__(self, task, factories, *, downloads=None, check=None):
+        """绑定本次 L2 及新旧检查入口，建立下载使用者身份和待释放资源键记录。"""
         self.task = task
+        self.factories = factories
         self.downloads = downloads or Downloads
         self.owner = f"task:{task.uid}"
         self.requests: dict[str, DownloadRequest] = {}
@@ -85,7 +86,20 @@ class PrefetchSession:
             await asyncio.sleep(1)
 
     async def _check(self, entry) -> list[DownloadRequest]:
-        return await Plugin.check_prefetch(entry)
+        """按配置类型选择插件声明或旧专项固定方法检查预下载需求，无声明时返回空列表。"""
+        from app.models.config import ScriptEntry
+
+        if isinstance(entry, ScriptEntry):
+            return await Plugin.check_prefetch(entry)
+        factory = self.factories.get(type(entry))
+        if factory is None:
+            return []
+        # 旧登记提供的是构造函数；用真实任务节点构造兼容运行器，再读取固定检查入口。
+        script = next(
+            item for item in self.task.script_list if item.script_id == str(entry.uid)
+        )
+        callback = getattr(factory(script), "check_prefetch", None)
+        return await callback(entry) if callback is not None else []
 
     async def _requirements(self, script, entry) -> list[DownloadRequest] | None:
         """仅为自动代理任务检查预下载需求，普通检查失败时记录原因并允许后续运行自行准备。"""

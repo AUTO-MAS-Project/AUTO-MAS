@@ -2,7 +2,13 @@ import * as fs from 'fs'
 import * as os from 'os'
 import * as path from 'path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test'
-import { clearAppearanceConfigIfCurrent, patchConfigFile } from './configFile'
+import {
+  clearAppearanceConfigIfCurrent,
+  scheduleWindowStateSave,
+  patchConfigFile,
+  pauseWindowStateSaves,
+  saveWindowState,
+} from './configFile'
 
 vi.mock('fs', async importOriginal => {
   const actual = await importOriginal<typeof import('fs')>()
@@ -30,6 +36,62 @@ afterEach(() => {
 const readConfig = () => JSON.parse(fs.readFileSync(configPath, 'utf8'))
 
 describe('主进程配置补丁写入', () => {
+  it('备份期间立即跳过托盘偏好，结束后只保存新的操作', () => {
+    const original = { lastCloseAction: 'quit', confirmBeforeClose: true }
+    const tray = { lastCloseAction: 'tray', confirmBeforeClose: false }
+    patchConfigFile(configPath, original)
+    const resume = pauseWindowStateSaves(configPath)
+    expect(() => patchConfigFile(configPath, tray)).toThrow('未保存关闭偏好')
+    expect(readConfig()).toEqual(original)
+    resume()
+    expect(readConfig()).toEqual(original)
+    patchConfigFile(configPath, tray)
+    expect(readConfig()).toEqual(tray)
+  })
+
+  it('只跳过独立的托盘选择，退出和其他设置使用原保存路径', () => {
+    const resume = pauseWindowStateSaves(configPath)
+    const quit = { lastCloseAction: 'quit', confirmBeforeClose: false }
+    patchConfigFile(configPath, quit)
+    expect(readConfig()).toEqual(quit)
+    const mixed = { ...quit, lastCloseAction: 'tray', language: 'en-US' }
+    patchConfigFile(configPath, mixed)
+    expect(readConfig()).toEqual(mixed)
+    resume()
+  })
+
+  it('防抖保存跨过备份开始或结束都不补写窗口位置', () => {
+    vi.useFakeTimers()
+    try {
+      const move = (location: string) =>
+        scheduleWindowStateSave(configPath, () =>
+          saveWindowState(configPath, { location, maximized: false })
+        )
+      move('10,10')
+      const resume = pauseWindowStateSaves(configPath)
+      vi.advanceTimersByTime(500)
+      expect(fs.existsSync(configPath)).toBe(false)
+      move('20,20')
+      resume()
+      vi.advanceTimersByTime(500)
+      expect(fs.existsSync(configPath)).toBe(false)
+      move('30,30')
+      vi.advanceTimersByTime(500)
+      expect(readConfig().UI.location).toBe('30,30')
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('恢复正常保存后仍拒绝覆盖损坏的窗口设置', () => {
+    patchConfigFile(configPath, { UI: null })
+    const resume = pauseWindowStateSaves(configPath)
+    saveWindowState(configPath, { maximized: true })
+    resume()
+    expect(() => saveWindowState(configPath, { maximized: false })).toThrow('窗口设置')
+    expect(readConfig()).toEqual({ UI: null })
+  })
+
   it('损坏的配置会拒绝写入并保留原文件，修复后可重试', () => {
     const fallback = {
       UI: { location: '100,100', size: '1600,1000' },

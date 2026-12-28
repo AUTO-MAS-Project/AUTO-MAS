@@ -58,6 +58,7 @@ from app.config import config_manager
 from app.core import Config
 
 # 专项配置回调由 main.py 绑定，这里只走配置启动链。
+Config._get_script_config_handler = lambda script: None
 
 async def run():
     await Config.check_data()
@@ -152,6 +153,7 @@ from app.config import config_manager
 from app.core import Config
 from app.models.config import GeneralConfig, GlobalConfig
 
+Config._get_script_config_handler = lambda script: None
 
 async def add_targets():
     sid = Config.ScriptConfig.add(GeneralConfig, payload={"Info": {"Name": "S"}})

@@ -40,7 +40,6 @@ from app.config import (
     ConfigCollection,
     ConfigGroup,
     UiVisibility,
-    Virtual,
     collection,
     config_manager,
     encrypted,
@@ -49,8 +48,6 @@ from app.config import (
     ui,
     virtual_field,
 )
-from app.config.fields.hints import migrate_legacy_collections
-from app.config.task_fields import _TaskField
 from app.config.types import (
     STANDARD_BLOCKED_DIRS,
     CliArgumentListString,
@@ -63,7 +60,8 @@ from app.config.types import (
 )
 from app.utils import constants as _utils_constants
 from app.utils import get_logger
-from app.utils.common.io import force_rmtree
+from app.utils.common.io import force_rmtree, read_dict_file
+from app.utils.common.update_files import remove_tree
 
 from .base import DomainEntry as _DomainEntry
 from .game_binding import AccountGameBinding, GameBinding, GameBindingOwner
@@ -90,7 +88,6 @@ from .shared import (
     none_as,
     normalize_maaend_plan_key,
 )
-from .tag import TagItem
 
 
 class DomainEntry(_DomainEntry, GameBindingOwner):
@@ -688,56 +685,8 @@ class MaaEndConfig(DomainEntry):
         return data
 
 
-class GeneralUserConfig(_DomainEntry, UserEntry):
+class GeneralUserConfig(DomainEntry):
     "通用脚本账号配置"
-
-    # 专用面板仍编辑原字段，统一列表和执行会话读取同一份数据的只读投影。
-    class AccountInfo(ConfigGroup):
-        name: Virtual[str] = None
-        enabled: Virtual[bool] = None
-        mode: Virtual[str] = None
-        plan_id: Virtual[UUID | str] = None
-        supported_modes: Virtual[list[str]] = None
-        tags: Virtual[list[TagItem]] = None
-
-    info: AccountInfo = Field(default_factory=AccountInfo)
-    # 通知渠道按实际的 Notify 组读取，禁止继承的 notify 重复消费同一组旧字段。
-    notify: ClassVar = None
-
-    @virtual_field("info.name")
-    def _account_name(self):
-        return self.Info.Name
-
-    @virtual_field("info.enabled")
-    def _account_enabled(self):
-        return self.Info.Status
-
-    @virtual_field("info.mode")
-    def _account_mode(self):
-        return self.Info.Base
-
-    @virtual_field("info.plan_id")
-    def _account_plan(self):
-        return "-" if self.Info.PlanMode == "Fixed" else self.Info.PlanMode
-
-    @virtual_field("info.tags")
-    def compute_tags(self):
-        return [_tag_proxy(self, "任务"), _tag_remained_days(self), _tag_notes(self)]
-
-    custom_webhooks: Annotated[
-        ConfigCollection[Webhook], legacy(group="", name="Notify_CustomWebhooks")
-    ] = collection(Webhook)
-
-    # TargetConfigView 仍按旧 Notify 分组读渠道；渠道改用 custom_webhooks 后移除。
-    @property
-    def Notify_CustomWebhooks(self):
-        return self.custom_webhooks
-
-    @classmethod
-    def normalize_payload(cls, data):
-        return migrate_legacy_collections(
-            cls, super().normalize_payload(data), strict=True
-        )
 
     def _game_visibility(self) -> UiVisibility:
         script = self.parent.parent if self.parent is not None else None
@@ -758,7 +707,6 @@ class GeneralUserConfig(_DomainEntry, UserEntry):
     class InfoFields(AccountNameFields, AccountScriptHookFields):
         PlanMode: Annotated[
             UUID | Literal["Fixed"],
-            _TaskField.INPUT,
             ref(
                 "PlanConfig",
                 default="Fixed",
@@ -769,7 +717,6 @@ class GeneralUserConfig(_DomainEntry, UserEntry):
 
         Base: Annotated[
             Literal["shared", "independent", "native"],
-            _TaskField.INPUT,
             legacy(
                 group="Info",
                 name="Mode",
@@ -804,10 +751,15 @@ class GeneralUserConfig(_DomainEntry, UserEntry):
         ToAddress: str = Field(default_factory=lambda: "", description="收件地址")
 
     Notify: NotifyFields = Field(default_factory=NotifyFields)
+    Notify_CustomWebhooks: ConfigCollection[Webhook] = collection(Webhook)
 
     def getTags(self) -> str:
         """生成通用账号标签列表"""
-        return json.dumps(self.compute_tags(), ensure_ascii=False)
+        tags = []
+        tags.append(_tag_proxy(self, "任务"))
+        tags.append(_tag_remained_days(self))
+        tags.append(_tag_notes(self))
+        return json.dumps(tags, ensure_ascii=False)
 
     @virtual_field("Info.Tag")
     def compute_Info_Tag(self):
@@ -1009,17 +961,7 @@ def reject_invalid_log_formats(data: dict[str, Any]) -> str | None:
     return None
 
 
-class GeneralConfig(_DomainEntry, ScriptEntry):
-    class ScriptInfo(ConfigGroup):
-        name: Virtual[str] = None
-        supported_modes: Virtual[list[str]] = None
-
-    info: ScriptInfo = Field(default_factory=ScriptInfo)
-
-    @virtual_field("info.name")
-    def _script_name(self):
-        return self.Info.Name
-
+class GeneralConfig(DomainEntry):
     game: Annotated[
         GameBinding, ui(visibility=lambda entry: entry._game_visibility())
     ] = Field(default_factory=GameBinding, description="游戏与设备")
@@ -1064,7 +1006,7 @@ class GeneralConfig(_DomainEntry, ScriptEntry):
             default_factory=lambda: 0, description="等待时间（秒）"
         )
 
-    Game: Annotated[GameFields, _TaskField.INPUT] = Field(default_factory=GameFields)
+    Game: GameFields = Field(default_factory=GameFields)
 
     class InfoFields(ConfigGroup):
         Name: str = Field(default_factory=lambda: "新通用托管", description="托管名称")
@@ -1073,14 +1015,12 @@ class GeneralConfig(_DomainEntry, ScriptEntry):
             default_factory=lambda: None, description="根目录路径"
         )
 
-    Info: Annotated[InfoFields, _TaskField.INPUT] = Field(default_factory=InfoFields)
+    Info: InfoFields = Field(default_factory=InfoFields)
 
     class RunFields(ConfigGroup):
-        # 仅供 _absorb_legacy_execution_session 读取，停止支持迁移前版本时移除。
+        # 仅供升级旧版配置时识别需要提示的通用托管。
         ExecutionSession: Annotated[
-            Literal["main", "desktop"],
-            _TaskField.HOST,
-            ui(visibility=UiVisibility.HIDE),
+            Literal["main", "desktop"], ui(visibility=UiVisibility.HIDE)
         ] = "main"
 
         HardTimeLimit: Annotated[int, Field(ge=1, le=9999), none_as(1)] = Field(
@@ -1101,7 +1041,7 @@ class GeneralConfig(_DomainEntry, ScriptEntry):
             default_factory=lambda: 3, description="运行次数限制"
         )
 
-    Run: Annotated[RunFields, _TaskField.INPUT] = Field(default_factory=RunFields)
+    Run: RunFields = Field(default_factory=RunFields)
 
     class ScriptFields(ConfigGroup):
         Arguments: CliArgumentListString = Field(
@@ -1199,18 +1139,12 @@ class GeneralConfig(_DomainEntry, ScriptEntry):
             default_factory=lambda: "Never", description="更新配置模式"
         )
 
-    Script: Annotated[ScriptFields, _TaskField.INPUT] = Field(
-        default_factory=ScriptFields
-    )
-    users: Annotated[
-        ConfigCollection[GeneralUserConfig], legacy(group="", name="UserData")
-    ] = collection(GeneralUserConfig)
+    Script: ScriptFields = Field(default_factory=ScriptFields)
+    UserData: ConfigCollection[GeneralUserConfig] = collection(GeneralUserConfig)
 
     @classmethod
     def normalize_payload(cls, data: dict[str, Any]) -> dict[str, Any]:
-        data = migrate_legacy_collections(
-            cls, super().normalize_payload(data), strict=True
-        )
+        data = super().normalize_payload(data)
         script = data.get("Script")
         if isinstance(script, dict):
             # 保留旧文件选择器文案的变体兼容，无关未知值仍交给字段校验拒绝。
@@ -1562,8 +1496,8 @@ __all__ = [
 ]
 
 
-type ScriptConfigType = ScriptEntry | MaaEndConfig | OkNteConfig
-type UserConfigType = UserEntry | MaaEndUserConfig | OkNteUserConfig
+type ScriptConfigType = ScriptEntry | MaaEndConfig | GeneralConfig | OkNteConfig
+type UserConfigType = UserEntry | MaaEndUserConfig | GeneralUserConfig | OkNteUserConfig
 
 
 logger = get_logger("托管数据")
@@ -1596,13 +1530,43 @@ class ScriptConfigCollection(ConfigCollection[ScriptConfigType]):
             from app.core.background_tasks import run_in_worker
 
             await run_in_worker(
-                partial(self._recover_removed_data, Config.data_path, payload)
+                partial(self._process_staged_removals, Config.data_path, payload)
             )
         await super()._activate_from_payload(payload, regenerate_uuids=regenerate_uuids)
 
+    async def clean_removed_data(self) -> None:
+        """无暂存目录时不占用配置入口；持锁复核磁盘和内存引用后批量回收。"""
+        from app.core import Config
+        from app.core.background_tasks import run_in_worker
+
+        data_path = Config.data_path
+        if not (data_path / _REMOVAL_STAGING).is_dir():
+            return
+        async with config_manager.execution_gate():
+            path = self.persist_path
+            if (
+                path is None
+                or self.persist_blocked is not None
+                or not Config.managed_configs_loaded()
+            ):
+                return
+            live = set(self.keys())
+
+            def clean() -> None:
+                self._process_staged_removals(
+                    data_path, read_dict_file(path), live=live
+                )
+
+            await run_in_worker(clean)
+
     @staticmethod
-    def _recover_removed_data(data_path: NativePath, document: dict[str, Any]) -> None:
-        """重试未回收目录；磁盘配置仍引用的目录说明上次删除未落盘。"""
+    def _process_staged_removals(
+        data_path: NativePath,
+        document: dict[str, Any],
+        *,
+        live: set[UUID] | None = None,
+    ) -> None:
+        """启动时恢复仍引用的目录；运行期间只清理两边都不再引用的目录。"""
         staging = data_path / _REMOVAL_STAGING
         if not staging.is_dir() or staging.is_symlink() or staging.is_junction():
             return
@@ -1619,7 +1583,7 @@ class ScriptConfigCollection(ConfigCollection[ScriptConfigType]):
             ):
                 raise ValueError("托管索引与数据不一致")
         except (TypeError, ValueError, KeyError):
-            logger.opt(exception=True).warning("无法核对待清理目录的配置，留待下次启动")
+            logger.opt(exception=True).warning("无法核对待清理目录的配置，暂缓回收")
             return
         for staged in staging.iterdir():
             try:
@@ -1628,7 +1592,12 @@ class ScriptConfigCollection(ConfigCollection[ScriptConfigType]):
                 continue
             directory = data_path / staged.name
             try:
-                if uid in script_uids:
+                if live is not None:
+                    if uid in live or uid in script_uids or str(uid) != staged.name:
+                        continue
+                    # 持锁期间只尝试一次，被占用的文件留到下一轮。
+                    remove_tree(staged, missing_ok=True)
+                elif uid in script_uids:
                     if _script_data_exists(directory):
                         raise OSError(f"托管目录及待恢复目录都存在: {directory}")
                     staged.rename(directory)
@@ -1662,11 +1631,12 @@ async def _copy_script_data(
     entry = cast(ScriptConfigType, event.entry)
     # MaaEnd 等插件运行时使用 users，持久化副本仍可能沿用 UserData。
     # 按复制快照取原账号顺序，不能用另一份集合掩盖损坏或歧义。
-    snapshot = migrate_legacy_collections(type(entry), args.payload, strict=True)
-    if "users" in snapshot and "UserData" in snapshot:
+    if "users" in args.payload and "UserData" in args.payload:
         raise ValueError("复制托管时账号集合同时包含 users 和 UserData")
-    collection_key = "users" if "users" in snapshot else "UserData"
-    old_users = [UUID(str(item["uid"])) for item in snapshot[collection_key]["order"]]
+    collection_key = "users" if "users" in args.payload else "UserData"
+    old_users = [
+        UUID(str(item["uid"])) for item in args.payload[collection_key]["order"]
+    ]
     user_uids = tuple(zip(old_users, script_users(entry).keys(), strict=True))
     target = data_path / str(event.uid)
     target.mkdir()
@@ -1728,9 +1698,11 @@ async def _remove_script_data(
         await run_in_worker(restore)
 
     async def finish_remove() -> None:
-        if config_manager.get_file(sender) is not None:
-            await config_manager.flush()
-        await run_in_worker(discard)
+        # 提交回调在事务释放执行入口后才运行，避免与每小时回收并发删除。
+        async with config_manager.execution_gate():
+            if config_manager.get_file(sender) is not None:
+                await config_manager.flush()
+            await run_in_worker(discard)
 
     config_manager.on_rollback(undo_remove)
     config_manager.on_commit(finish_remove)

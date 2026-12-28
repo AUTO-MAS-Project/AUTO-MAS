@@ -280,7 +280,8 @@ describe('运行日志的唯一归属', () => {
   })
 })
 
-describe('远程网页补看已结束运行', () => {
+describe('调度台与远程网页补看已结束运行', () => {
+  let disposeScheduler: (() => void) | undefined
   beforeEach(() => {
     vi.useFakeTimers()
     vi.clearAllMocks()
@@ -295,9 +296,354 @@ describe('远程网页补看已结束运行', () => {
     vi.doMock('@/core/runtime/environment', () => ({ isRemoteWeb: true }))
   })
   afterEach(() => {
+    disposeScheduler?.()
+    disposeScheduler = undefined
     vi.doUnmock('@/core/runtime/environment')
     vi.useRealTimers()
     vi.unstubAllGlobals()
+  })
+
+  async function loadScheduler(saved?: unknown) {
+    let session = saved ? JSON.stringify(saved) : null
+    vi.stubGlobal('sessionStorage', {
+      getItem: () => session,
+      setItem: (_key: string, value: string) => {
+        session = value
+      },
+    })
+    getRuntimeTasks.mockResolvedValue(EMPTY_SNAPSHOT)
+    getFinishedTasks.mockResolvedValue(EMPTY_SNAPSHOT)
+    const runtime = await loadRuntimeState()
+    const { createPinia } = await import('pinia')
+    const { useSchedulerStore } = await import('@/modules/scheduler/public/store')
+    const scheduler = useSchedulerStore(createPinia())
+    scheduler.bootstrap()
+    disposeScheduler = () => {
+      scheduler.$dispose()
+      runtime.disposeTaskRuntimeState()
+    }
+    return { scheduler, runtime }
+  }
+
+  const queueRun = (taskId: string, trigger = TaskTriggerReason.TIMED, targetId = 'queue') => ({
+    taskId,
+    targetId,
+    trigger,
+    mode: TaskMode.AUTO_PROXY,
+    scripts: [],
+    task: { info: { mode: TaskMode.AUTO_PROXY, trigger } },
+  })
+  const push = (id: string, type: string, data: unknown) =>
+    subscriptionHandlers.get(`${id}:${type}`)!({ id, type, data })
+
+  it('定时、循环和启动运行复用同队列的空闲台，上一轮失败和日志不跟到下一轮', async () => {
+    const { scheduler, runtime } = await loadScheduler()
+    scheduler.tabs[0].selectedTaskId = 'queue'
+    push('TaskManager', 'task.created', queueRun('first'))
+    const key = scheduler.activeTab
+    push('first', 'task.log.updated', { log: '上一轮日志', seq: 1, firstLine: 1 })
+    push('first', 'task.completed', { task: {}, result: '失败', outcome: 'error' })
+    for (const trigger of [
+      TaskTriggerReason.CYCLE,
+      TaskTriggerReason.STARTUP,
+      TaskTriggerReason.TIMED,
+    ]) {
+      push('TaskManager', 'task.created', queueRun(trigger, trigger))
+      expect(scheduler.tabs.map(tab => tab.taskId)).toEqual([null, trigger])
+      expect(scheduler.activeTab).toBe(key)
+      expect(scheduler.panels[1].runtime?.log).toBe('')
+      push(trigger, 'task.completed', { task: {}, result: '完成', outcome: 'success' })
+    }
+    expect(runtime.getTaskRuntimeState('first')?.log).toBe('上一轮日志')
+  })
+
+  it('跳过正在启动、正在运行、其他队列和有临时参数的草稿', async () => {
+    const { scheduler } = await loadScheduler()
+    const starting = scheduler.addTab()
+    starting.selectedTaskId = 'queue'
+    starting.starting = true
+    const draft = scheduler.addTab()
+    draft.selectedTaskId = 'queue'
+    draft.scope = {
+      uid: 'queue',
+      kind: 'queue',
+      selection: 'all',
+      params: { custom: true },
+      entries: [],
+    }
+    push('TaskManager', 'task.created', queueRun('other', TaskTriggerReason.TIMED, 'queue-b'))
+    push('other', 'task.completed', { task: {}, outcome: 'success' })
+    push('TaskManager', 'task.created', queueRun('running'))
+    push('TaskManager', 'task.created', queueRun('next'))
+    expect(scheduler.tabs.map(tab => tab.taskId)).toEqual([
+      null,
+      null,
+      null,
+      'other',
+      'running',
+      'next',
+    ])
+  })
+
+  it.each(['HTTP', 'WS'])(
+    '手动启动时 %s 先到，快捷启动复用旧台，调度台启动仍绑定原台',
+    async first => {
+      const { scheduler, runtime } = await loadScheduler()
+      push('TaskManager', 'task.created', queueRun('previous'))
+      const idle = scheduler.tabs[1]
+      push('previous', 'task.completed', { task: {}, outcome: 'success' })
+      const manual = scheduler.tabs[0]
+      manual.selectedTaskId = 'queue'
+      const accept = (id: string) => {
+        const created = () =>
+          push('TaskManager', 'task.created', queueRun(id, TaskTriggerReason.MANUAL))
+        if (first === 'WS') created()
+        runtime.registerAcceptedTask(id, TaskMode.AUTO_PROXY)
+        return () => {
+          if (first === 'HTTP') created()
+        }
+      }
+      let finishManual = () => {}
+      await scheduler.startOnTab(manual, async () => {
+        finishManual = accept('manual')
+        return { taskId: 'manual' }
+      })
+      finishManual()
+      expect(scheduler.tabs.map(tab => tab.key)).toEqual(['main', idle.key])
+      const finishQuick = accept('quick')
+      scheduler.trackStartedTask({
+        taskId: 'quick',
+        selectedTaskId: 'queue',
+        selectedMode: TaskMode.AUTO_PROXY,
+      })
+      finishQuick()
+      expect(scheduler.tabs.map(tab => tab.taskId)).toEqual(['manual', 'quick'])
+      expect(scheduler.activeTab).toBe(idle.key)
+    }
+  )
+
+  it.each(['快捷入口', '调度台'])('%s 回执迟于下一轮结束时，保留新一轮的结果', async source => {
+    const { scheduler, runtime } = await loadScheduler()
+    push('TaskManager', 'task.created', queueRun('prior'))
+    push('prior', 'task.completed', { task: {}, outcome: 'success' })
+    const submit = async () => {
+      push('TaskManager', 'task.created', queueRun('manual', TaskTriggerReason.MANUAL))
+      push('manual', 'task.completed', { task: {}, outcome: 'success' })
+      push('TaskManager', 'task.created', queueRun('next'))
+      push('next', 'task.completed', { task: {}, outcome: 'error', result: '新一轮失败' })
+      runtime.registerAcceptedTask('manual', TaskMode.AUTO_PROXY, 'queue')
+      return { taskId: 'manual' }
+    }
+    if (source === '调度台') await scheduler.startOnTab(scheduler.tabs[1], submit)
+    else
+      scheduler.trackStartedTask({
+        ...(await submit()),
+        selectedTaskId: 'queue',
+        selectedMode: TaskMode.AUTO_PROXY,
+      })
+    expect(scheduler.tabs.map(tab => tab.taskId)).toEqual([null, 'next'])
+    expect(scheduler.panels[1].runtime?.result).toBe('新一轮失败')
+  })
+
+  it('用户新建、改目标和改范围都会保留页签，刷新范围不会接管托管台', async () => {
+    const { scheduler, runtime } = await loadScheduler()
+    const user = scheduler.addTab()
+    scheduler.editDraft(user, 'B')
+    scheduler.trackStartedTask({
+      taskId: 'A1',
+      selectedTaskId: 'A',
+      selectedMode: TaskMode.AUTO_PROXY,
+    })
+    const first = scheduler.tabs[2]
+    const run = queueRun('A1', TaskTriggerReason.MANUAL, 'A')
+    push('A1', 'task.completed', { task: run.task, result: '失败', outcome: 'error' })
+    getFinishedTasks.mockResolvedValue({ tasks: [run] })
+    await runtime.refreshTaskRuntimeSnapshot()
+    expect(runtime.getTaskRuntimeState('A1')?.targetId).toBe('A')
+    scheduler.editDraft(first, 'B')
+    const start = (id: string) =>
+      push('TaskManager', 'task.created', queueRun(id, TaskTriggerReason.TIMED, 'B'))
+    start('B1')
+    push('B1', 'task.completed', { task: {}, outcome: 'success' })
+    const managed = scheduler.tabs[3]
+    const scope = {
+      uid: 'B',
+      kind: 'queue' as const,
+      selection: 'all' as const,
+      entries: [],
+      params: {},
+    }
+    managed.scope = scope
+    start('B2')
+    expect(managed.taskId).toBe('B2')
+    push('B2', 'task.completed', { task: {}, outcome: 'success' })
+    scheduler.editDraft(managed, 'B', { ...scope, selection: 'none' })
+    scheduler.editDraft(managed, 'B', scope)
+    start('B3')
+    expect(scheduler.tabs.map(tab => [tab.kind, tab.taskId])).toEqual([
+      ['main', null],
+      ['user', null],
+      ['user', 'A1'],
+      ['user', 'B2'],
+      ['managed', 'B3'],
+    ])
+    // 切换后立刻刷新，不能依赖 800ms 草稿防抖计时器。
+    scheduler.activeTab = user.key
+    const { loadWorkspace } = await import('@/modules/scheduler/public/schedulerWorkspace')
+    const restored = loadWorkspace()
+    expect(restored.activeTab).toBe(user.key)
+    expect(restored.tabs.map(tab => tab.kind)).toEqual(['main', 'user', 'user', 'user', 'managed'])
+  })
+
+  it('重连补齐只有运行 ID 的结束页签时保留本地结果，后续同目标可复用', async () => {
+    const { scheduler, runtime } = await loadScheduler()
+    runtime.registerAcceptedTask('unidentified', TaskMode.AUTO_PROXY)
+    const key = scheduler.activeTab
+    push('unidentified', 'task.completed', { task: {}, outcome: 'error', result: '本地失败' })
+    getFinishedTasks.mockResolvedValue({ tasks: [queueRun('unidentified')] })
+    await runtime.refreshTaskRuntimeSnapshot()
+    expect(scheduler.panels[1].runtime).toMatchObject({ targetId: 'queue', result: '本地失败' })
+    push('TaskManager', 'task.created', queueRun('next'))
+    expect(scheduler.tabs.map(tab => tab.taskId)).toEqual([null, 'next'])
+    expect(scheduler.activeTab).toBe(key)
+  })
+
+  it('并发任务各有独立页签，旧任务后结束时保留较新一轮，延迟创建不能重开终态', async () => {
+    const { scheduler, runtime } = await loadScheduler()
+    for (const id of ['older', 'newer']) push('TaskManager', 'task.created', queueRun(id))
+    const key = scheduler.activeTab
+    push('newer', 'task.completed', { task: {}, outcome: 'error', result: '新一轮失败' })
+    expect(scheduler.tabs.map(tab => tab.taskId)).toEqual([null, 'older', 'newer'])
+    scheduler.activeTab = scheduler.tabs[1].key
+    push('older', 'task.completed', { task: {}, outcome: 'success' })
+    push('TaskManager', 'task.created', queueRun('newer'))
+    expect(scheduler.tabs.map(tab => tab.taskId)).toEqual([null, 'newer'])
+    expect(scheduler.activeTab).toBe(key)
+    expect(runtime.getTaskRuntimeState('newer')?.result).toBe('新一轮失败')
+  })
+
+  it('只回收最久未使用的空闲托管台，保留用户台、正在启动和运行的任务', async () => {
+    const { scheduler } = await loadScheduler()
+    const user = scheduler.addTab()
+    for (let i = 0; i < 30; i++)
+      push(
+        'TaskManager',
+        'task.created',
+        queueRun('run' + i, TaskTriggerReason.CYCLE, 'target' + i)
+      )
+    expect(scheduler.tabs).toHaveLength(32)
+    for (let i = 0; i < 20; i++) push('run' + i, 'task.completed', { task: {}, outcome: 'success' })
+    const reserved = scheduler.tabs[2]
+    scheduler.activeTab = scheduler.tabs[3].key
+    await expect(
+      scheduler.startOnTab(reserved, async () => {
+        for (let i = 20; i < 29; i++)
+          push('run' + i, 'task.completed', { task: {}, outcome: 'success' })
+        expect(scheduler.tabs).toHaveLength(24)
+        expect(scheduler.tabs).toContain(reserved)
+        throw new Error('未受理')
+      })
+    ).rejects.toThrow('未受理')
+    expect(reserved.starting).toBe(false)
+    expect(scheduler.tabs).toHaveLength(23)
+    expect(scheduler.tabs).toContain(user)
+    expect(scheduler.tabs.map(tab => tab.taskId)).toContain('run1')
+    expect(scheduler.tabs.map(tab => tab.taskId)).not.toContain('run2')
+    expect(scheduler.tabs.map(tab => tab.taskId)).toContain('run29')
+    push('run29', 'task.completed', { task: {}, outcome: 'success' })
+    expect(scheduler.tabs).toHaveLength(22)
+  })
+
+  it('恢复旧会话时保留不明归属的草稿，并按结束快照收拢重复托管台', async () => {
+    const { scheduler, runtime } = await loadScheduler({
+      activeTab: 'tab-2',
+      tabs: [
+        { key: 'main', taskId: null, selectedTaskId: null },
+        { key: 'tab-2', taskId: null, selectedTaskId: 'queue', title: '用户台' },
+        { key: 'tab-3', taskId: 'prior', selectedTaskId: 'queue', automatic: true },
+        { key: 'tab-4', taskId: 'recent', selectedTaskId: 'queue', automatic: true },
+      ],
+    })
+    getFinishedTasks.mockResolvedValue({ tasks: [queueRun('prior'), queueRun('recent')] })
+    await runtime.refreshTaskRuntimeSnapshot()
+    expect(scheduler.tabs.map(tab => tab.kind)).toEqual(['main', 'user', 'managed'])
+    expect(scheduler.activeTab).toBe('tab-2')
+    expect(scheduler.tabs[2].taskId).toBe('recent')
+    push('TaskManager', 'task.created', queueRun('new'))
+    expect(scheduler.tabs.map(tab => tab.taskId)).toEqual([null, null, 'new'])
+  })
+
+  it('漏收创建消息后，重连补回的旧定时结果不会覆盖更新的手动失败或运行中的任务', async () => {
+    const { runtime, scheduler } = await loadScheduler()
+    const known = {
+      ...queueRun('known', TaskTriggerReason.MANUAL),
+      outcome: 'error',
+      result: '手动失败',
+    }
+    // HTTP 已受理，但未收到 task.created，运行快照返回前已收到完成消息。
+    scheduler.trackStartedTask({
+      taskId: known.taskId,
+      selectedTaskId: known.targetId,
+      selectedMode: known.mode,
+    })
+    const key = scheduler.activeTab
+    push(known.taskId, 'task.completed', {
+      task: known.task,
+      outcome: known.outcome,
+      result: known.result,
+    })
+    getFinishedTasks.mockResolvedValue({
+      tasks: [{ ...queueRun('older'), outcome: 'success', result: '定时成功' }, known],
+    })
+    await runtime.refreshTaskRuntimeSnapshot()
+    expect(scheduler.tabs.map(tab => tab.taskId)).toEqual([null, 'known'])
+    expect(scheduler.panels[1].runtime?.result).toBe('手动失败')
+    getFinishedTasks.mockResolvedValue({ tasks: [queueRun('missed'), queueRun('latest')] })
+    await runtime.refreshTaskRuntimeSnapshot()
+    expect(scheduler.tabs.map(tab => tab.taskId)).toEqual([null, 'latest'])
+    expect(runtime.getTaskRuntimeState('missed')?.phase).toBe('completed')
+    getFinishedTasks.mockResolvedValue({ tasks: [queueRun('latest'), queueRun('newer')] })
+    getRuntimeTasks.mockResolvedValue({ tasks: [queueRun('active')] })
+    await runtime.refreshTaskRuntimeSnapshot()
+    expect(scheduler.tabs.map(tab => tab.taskId)).toEqual([null, 'active'])
+    expect(scheduler.activeTab).toBe(key)
+    expect(runtime.getTaskRuntimeState('newer')?.phase).toBe('completed')
+  })
+
+  it('调度台只为自动代理建页签，配置和查看会话仍可从运行与结束快照查到', async () => {
+    const { scheduler, runtime } = await loadScheduler()
+    const snapshot = (taskId: string, mode: TaskMode) => ({
+      taskId,
+      mode,
+      scripts: [{ scriptId: 's1', scriptType: 'MAA' }],
+      task: { info: { mode } },
+    })
+    const edit = snapshot('edit', TaskMode.SCRIPT_CONFIG)
+    const view = snapshot('view', TaskMode.SCRIPT_VIEW)
+    getRuntimeTasks.mockResolvedValue({ tasks: [edit] })
+    getFinishedTasks.mockResolvedValue(EMPTY_SNAPSHOT)
+    runtime.registerAcceptedTask(edit.taskId, edit.mode)
+    subscriptionHandlers.get('TaskManager:task.created')!({
+      id: 'TaskManager',
+      type: 'task.created',
+      data: view,
+    })
+    expect(scheduler.tabs).toHaveLength(1)
+    expect(scheduler.activeTab).toBe('main')
+
+    const run = { ...snapshot('run', TaskMode.AUTO_PROXY), targetId: 'queue' }
+    getRuntimeTasks.mockResolvedValue({ tasks: [edit, run] })
+    getFinishedTasks.mockResolvedValue({
+      tasks: [
+        { ...view, taskId: 'offline-view', log: '预览已结束' },
+        { ...run, taskId: 'offline-run', log: '代理已结束' },
+      ],
+    })
+    await runtime.refreshTaskRuntimeSnapshot()
+    expect(runtime.getTaskRuntimeState('edit')?.phase).toBe('active')
+    expect(runtime.getTaskRuntimeState('offline-view')?.log).toBe('预览已结束')
+    expect(runtime.getTaskRuntimeState('offline-run')?.log).toBe('代理已结束')
+    expect(scheduler.tabs.map(tab => tab.taskId)).toEqual([null, 'run'])
   })
 
   it('首次快照补回运行结束后才连上时错过的最终日志，再次快照不重复补回', async () => {

@@ -164,7 +164,11 @@ export async function requestTaskStart(
     ...dimensions,
     outcome: response.code === 200 && response.taskId ? 'accepted' : 'failure',
   })
-  if (response.code === 200 && response.taskId) registerAcceptedTask(response.taskId, request.mode)
+  if (response.code === 200 && response.taskId) {
+    const singleTarget =
+      executable && Object.keys(request.tasks).length === 1 && (queue || children.length === 1)
+    registerAcceptedTask(response.taskId, request.mode, singleTarget ? targetId : null)
+  }
   if (response.reason) {
     const key = `bootstrap.desktopSession.reasons.${response.reason}`
     if (te(key)) return { ...response, message: t(key) }

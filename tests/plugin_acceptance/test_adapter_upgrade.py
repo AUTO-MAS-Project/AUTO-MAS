@@ -108,7 +108,7 @@ distribution = next(
 )
 signflow = next(
     item for item in metadata.distributions(path=[str(fixtures)])
-    if item.metadata["Name"] == "signflow"
+    if item.metadata["Name"] == "auto-mas-signflow"
 )
 
 async def install(spec, *, plugin_name, meta_id, dry_run=False, minimum=None, has_shared_environment_readers=None):
@@ -119,7 +119,7 @@ async def install(spec, *, plugin_name, meta_id, dry_run=False, minimum=None, ha
     site = uv.site_dir()
     info = f"auto_mas_maa_adapter-{distribution.version}.dist-info"
     # 真实安装会连同 MAA 声明的 SignFlow 服务提供方一起落盘。
-    for name in ("maa_adapter", info, "signflow", f"signflow-{signflow.version}.dist-info"):
+    for name in ("maa_adapter", info, "signflow", f"auto_mas_signflow-{signflow.version}.dist-info"):
         shutil.copytree(
             fixtures / name, site / name, dirs_exist_ok=True,
             ignore=shutil.ignore_patterns("__pycache__"),
@@ -269,8 +269,11 @@ from app.core import Config, Plugin
 from app.core.business_readiness import BusinessStartupError
 from app.plugin import uv
 from app.plugin.runtime import discover
+from app.models.config import GeneralConfig
+from app.task.general.registration import build_config_handler
 from app.utils import io
 
+Config.bind_script_config_handler(GeneralConfig, build_config_handler())
 version = "v1.11"
 script = "7f2b1f31-9a44-4d13-8b9e-19f7d2c3a201"
 plan = "7f2b1f31-9a44-4d13-8b9e-19f7d2c3a202"

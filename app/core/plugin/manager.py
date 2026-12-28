@@ -52,6 +52,7 @@ from app.plugin.errors import (
     PluginStateError,
 )
 from app.plugin.http import HttpRegistry, collect_route_decls
+from app.plugin.package_indexes import OFFICIAL_MIRROR
 from app.plugin.runtime import discover, loader, market_index
 from app.plugin.runtime import market as plugin_market
 from app.plugin.runtime.metadata import validate_install_metadata
@@ -80,7 +81,6 @@ from app.plugin.ws_relay import PluginWsRelay
 from app.utils import get_logger
 from app.utils.common.environment import is_development_environment
 from app.utils.common.log_flow.session import LogFlowSession
-from app.utils.common.tools import to_pep440
 
 from .extensions import (
     GameAdapterRuntime,
@@ -398,7 +398,7 @@ class _PluginManager:
             # ── 登记合成 auto-mas-core ──
             from app.plugin.uv.environment import effective_core_version
 
-            pep = to_pep440(effective_core_version())
+            pep = str(Version(effective_core_version()))
             self._core_pep440 = pep
             if not managed:
                 safe_name = CORE_DISTRIBUTION_NAME.replace("-", "_")
@@ -1733,6 +1733,23 @@ class _PluginManager:
                                 proxy=Config.proxy,
                                 version=version,
                             )
+                            # 仅在官方源这一轮用精确版本 JSON 核验纯源码发行包。
+                            if metadata is None and source == OFFICIAL_MIRROR:
+                                response = await client.get(
+                                    f"https://pypi.org/pypi/{package}/{version}/json"
+                                )
+                                response.raise_for_status()
+                                metadata = response.json()
+                                if not isinstance(metadata, dict) or not isinstance(
+                                    metadata.get("info"), dict
+                                ):
+                                    raise ValueError("发行元数据必须包含 info 对象")
+                                if metadata.get("info", {}).get("yanked") is True:
+                                    raise market_index.YankedReleaseError(version)
+                        except market_index.YankedReleaseError as error:
+                            raise PluginPrecheckError(
+                                f"插件版本已撤回：{package}=={version}"
+                            ) from error
                         except (httpx.HTTPError, OSError, ValueError) as error:
                             last_error = error
                             continue
@@ -1746,25 +1763,9 @@ class _PluginManager:
                             await uv_tool.mark_ok(source)
                             break
                     else:
-                        # 源码包也可安装；Simple 没有 wheel 时从官方精确版本 JSON 核验声明。
-                        try:
-                            response = await client.get(
-                                f"https://pypi.org/pypi/{package}/{version}/json"
-                            )
-                            response.raise_for_status()
-                            payload = response.json()
-                            if not isinstance(payload, dict):
-                                raise ValueError("发行元数据必须是对象")
-                        except (httpx.HTTPError, ValueError) as error:
-                            raise PluginPrecheckError(
-                                f"无法取得插件目标版本的发行元数据：{package}=={version}"
-                            ) from (last_error or error)
-                        validate_install_metadata(
-                            payload,
-                            package_name=package,
-                            plugin_name=plugin_id,
-                            version=version,
-                        )
+                        raise PluginPrecheckError(
+                            f"无法取得插件目标版本的发行元数据：{package}=={version}"
+                        ) from last_error
             elif meta.activation_state != NodeState.INACTIVE:
                 raise PluginPrecheckError("市场条目缺少版本，请刷新目录后重试")
             # 主程序升级可从内部声明自动求解版本；同样须通过装包后的实际元数据校验。
@@ -2094,21 +2095,8 @@ class _PluginManager:
             return frontend
         return None
 
-    @staticmethod
-    def _builtin_adapter(config):
-        # 内置适配器随宿主发布，没有可卸载的插件记录和调用门。
-        from app.models.config import GeneralConfig
-
-        if type(config) is GeneralConfig:
-            from app.task.general.adapter import GeneralAdapter
-
-            return GeneralAdapter
-        return None
-
     def script_decl(self, config):
         """从当前插件类型目录查找配置的专项声明，不向宿主暴露具体插件模块。"""
-        if builtin := self._builtin_adapter(config):
-            return builtin.decl
         return next(
             (
                 decl
@@ -2121,9 +2109,6 @@ class _PluginManager:
     @contextlib.contextmanager
     def execution_adapter(self, config):
         """只允许已启用的托管适配器进入子执行器，保持插件调用门至收尾结束。"""
-        if builtin := self._builtin_adapter(config):
-            yield builtin.decl, f"{builtin.__module__}:{builtin.__name__}"
-            return
         for record in self.list_plugins():
             registration = self.registered_script(record)
             if registration is None or registration[1].script_type is not type(config):
@@ -2136,6 +2121,15 @@ class _PluginManager:
                 yield registration[1], f"{cls.__module__}:{cls.__name__}"
             return
         raise PluginPrecheckError("托管所属插件当前不可用")
+
+    def is_adapter(self, record: PluginRecord) -> bool | None:
+        """按已解析的插件自身类型判断是否为适配器，不依赖启停状态。"""
+        cls = record._plugin_cls
+        return (
+            None
+            if cls is None
+            else issubclass(cls, (ScriptAdapterPlugin, GameAdapterPlugin))
+        )
 
     def registered_script(
         self, record: PluginRecord
@@ -2161,10 +2155,8 @@ class _PluginManager:
                 classes[key] = decl.script_type
         return classes
 
-    def active_script(self, config):
-        """内置适配器没有卸载生命周期，外置适配器必须处于启用状态。"""
-        if builtin := self._builtin_adapter(config):
-            return builtin.decl, None
+    async def check_prefetch(self, config):
+        """只读取当前声明，公开调用门防止与插件卸载并发。"""
         for record in self.list_plugins():
             decl = self.script_types.get(record.uid)
             if (
@@ -2172,20 +2164,10 @@ class _PluginManager:
                 and decl is not None
                 and type(config) is decl.script_type
             ):
-                return decl, record
-        return None, None
-
-    async def check_prefetch(self, config):
-        """只读取当前声明，公开调用门防止与插件卸载并发。"""
-        decl, record = self.active_script(config)
-        if decl is None:
-            raise PluginPrecheckError("托管所属插件当前不可用")
-        if decl.prefetch_check is None:
-            return []
-        check = decl.prefetch_check
-        if record is not None:
-            check = self._calls[record.uid].wrap(check)
-        return await check(config)
+                if decl.prefetch_check is None:
+                    return []
+                return await self._calls[record.uid].wrap(decl.prefetch_check)(config)
+        raise PluginPrecheckError("托管所属插件当前不可用")
 
     def registered_tool(self, record: PluginRecord) -> ToolRegistration | None:
         if record.info.state != PluginState.ENABLED:
@@ -2251,9 +2233,6 @@ class _PluginManager:
     @contextlib.contextmanager
     def use_script_restore_pools(self, config):
         """在插件调用门内使用该托管的备份池，包含读写与字段回填。"""
-        if builtin := self._builtin_adapter(config):
-            yield builtin.decl.restore_pools
-            return
         decl, gate = self._script_decl_gate(config)
         if decl is None or gate is None:
             raise PluginBusyError("托管所属插件当前不可用")
@@ -2261,13 +2240,20 @@ class _PluginManager:
             yield decl.restore_pools
 
     def resolve_script_expander(self, script, config, *, device=None):
-        """托管锁内按内置或已启用的插件声明分派。"""
-        decl, _ = self.active_script(config)
-        if decl is None:
-            raise PluginPrecheckError("托管所属插件当前不可用")
-        if script.task_info.info.mode not in decl.supported_modes:
-            raise PluginPrecheckError("该插件不支持当前执行模式")
-        return decl.expander_class(script, config, device=device)
+        """托管锁内按实际启用声明分派；旧类型由调用方继续走旧工厂。"""
+        from app.models.config import ScriptEntry
+
+        if not isinstance(config, ScriptEntry):
+            return None
+        for record in self.list_plugins():
+            decl = self.script_types.get(record.uid)
+            if record.info.state != PluginState.ENABLED or decl is None:
+                continue
+            if type(config) is decl.script_type:
+                if script.task_info.info.mode not in decl.supported_modes:
+                    raise PluginPrecheckError("该插件不支持当前执行模式")
+                return decl.expander_class(script, config, device=device)
+        raise PluginPrecheckError("托管所属插件当前不可用")
 
     # ==================== 失败分支 ====================
 

@@ -74,23 +74,13 @@ jobs:
           fetch-depth: 0
           fetch-tags: true
 
-      # 旧的「记录版本贡献者」机器人按 pull_request_target 从默认分支取文件，会给发版 PR 里
-      # 的每一条都再签一次 PR 作者。它在默认分支上没删干净之前，绝不能开发版 PR。
-      - name: 确认默认分支上的旧署名机器人已删除
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          default_branch=$(gh api "repos/${GITHUB_REPOSITORY}" --jq .default_branch)
-          if gh api "repos/${GITHUB_REPOSITORY}/contents/.github/workflows/append-version-contributor.yml?ref=${default_branch}" >/dev/null 2>&1; then
-            echo "::error::默认分支 ${default_branch} 上仍有 .github/workflows/append-version-contributor.yml，它会把发版 PR 的全部条目误签成 PR 作者。请先把它从 ${default_branch} 删除再发版。"
-            exit 1
-          fi
-          echo "默认分支 ${default_branch} 上没有旧机器人，可以继续"
-
       - name: 设置 Python 环境
         uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
         with:
           python-version: '3.12'
+
+      - name: 安装版本解析依赖
+        run: python -m pip install --disable-pip-version-check --quiet packaging==25.0
 
       # 分支名把目标分支也编进去：dev 与 release/* 在同一个 tag 之后各自准备同一个版本号时，
       # 否则会共用 chore/release-vX 这一个 head，后跑的那次会改写先开的 PR。

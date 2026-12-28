@@ -15,7 +15,7 @@ from app.plugin.runtime.market_index import (
     parse_simple_wheel_links,
 )
 
-from .inputs import filename_safe
+from .inputs import ToolError, filename_safe
 
 MAX_WHEEL_BYTES = 512 * 1024 * 1024
 MAX_PAGE_BYTES = 16 * 1024 * 1024
@@ -91,7 +91,12 @@ async def download(
                         raise ValueError("wheel 超过下载体积上限")
                     digest.update(chunk)
                     stream.write(chunk)
-    except (httpx.HTTPError, OSError, ValueError):
+    except httpx.HTTPStatusError:
+        # 状态检查发生在创建文件前，交给验收报告保留 HTTP 状态码。
+        raise
+    except OSError as error:
+        raise ToolError(f"无法写入暂存制品 {link.filename}") from error
+    except (httpx.HTTPError, ValueError):
         target.unlink(missing_ok=True)
         return None
     return target, digest.hexdigest()

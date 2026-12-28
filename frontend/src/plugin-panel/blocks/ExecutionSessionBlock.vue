@@ -20,7 +20,7 @@ async function save(value: string) {
   <SectionCard
     v-if="panel.values.value.execution_session && !panel.target.userId"
     variant="plain"
-    :title="t('bootstrap.desktopSession.executionSession')"
+    :title="t('bootstrap.desktopSession.defaultExecutionSession')"
   >
     <ExecutionSessionSelect
       scope="script"

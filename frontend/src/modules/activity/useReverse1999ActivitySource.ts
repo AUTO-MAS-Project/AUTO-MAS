@@ -1,41 +1,20 @@
 import { ref } from 'vue'
 import type { SraActivityItem, SraActivityOverview } from '@/core/config/home'
 import { useHomeActivitySource } from './useHomeActivitySource'
+import {
+  REVERSE1999_CONTENT_URL,
+  REVERSE1999_SCHEDULE_URL,
+  mergeReverse1999Data,
+  reverse1999EventTypeName,
+  type RawActivity,
+  type RawVersion,
+} from './reverse1999Activity'
 
 /** 与后端 Reverse1999ActivityService 对齐的请求超时 */
 const FETCH_TIMEOUT_MS = 20_000
 
-// 活动表由上游 M9A 项目维护（原 api.1999.fan 已失效）
-const SOURCE_URL =
-  'https://raw.githubusercontent.com/MAA1999/M9A/refs/heads/main/data/activity/cn.json'
 const DISPLAY_NAME = '1999'
 const BANNER_URL = 'https://re.bluepoch.com/assets/img/BG.jpg'
-
-const ACTIVITY_KEY_FALLBACK: Record<string, string> = {
-  combat: '版本活动',
-  're-release': '复刻活动',
-  anecdote: '轶事活动',
-}
-
-const EVENT_TYPE_NAME: Record<string, string> = {
-  MainStory: '主线活动',
-  SideStory: '限时活动',
-}
-
-interface RawActivity {
-  event_type?: string
-  name?: string
-  alias?: string
-  start_time?: number
-  end_time?: number
-}
-
-interface RawVersion {
-  version_name?: string
-  start_time?: number
-  end_time?: number
-  activity?: Record<string, RawActivity>
-}
 
 /** 快照里存的是原始数据与当时选中的版本，恢复时重新算一遍概览 */
 interface SnapshotPayload {
@@ -90,13 +69,8 @@ const pickVersionId = (data: Record<string, RawVersion>): string => {
 }
 
 const formatActivity = (activity: RawActivity, key: string): SraActivityItem => ({
-  name:
-    activity.name ||
-    activity.alias ||
-    EVENT_TYPE_NAME[activity.event_type || ''] ||
-    ACTIVITY_KEY_FALLBACK[key] ||
-    key,
-  description: EVENT_TYPE_NAME[activity.event_type || ''] ?? '',
+  name: activity.name || key,
+  description: reverse1999EventTypeName(activity.event_type),
   startTime: formatTime(parseTime(activity.start_time)),
   endTime: formatTime(parseTime(activity.end_time)),
   cover: '',
@@ -170,12 +144,18 @@ export const useReverse1999ActivitySource = () => {
       }
     },
     fetchData: async signal => {
-      const response = await fetch(SOURCE_URL, {
-        signal,
-        headers: { Accept: 'application/json' },
-      })
-      if (!response.ok) throw new Error('HTTP ' + response.status)
-      const data = (await response.json()) as Record<string, RawVersion>
+      const [scheduleResponse, contentResponse] = await Promise.all(
+        [REVERSE1999_SCHEDULE_URL, REVERSE1999_CONTENT_URL].map(url =>
+          fetch(url, { signal, headers: { Accept: 'application/json' } })
+        )
+      )
+      if (!scheduleResponse.ok) throw new Error('HTTP ' + scheduleResponse.status)
+      if (!contentResponse.ok) throw new Error('HTTP ' + contentResponse.status)
+      const [schedule, content] = await Promise.all([
+        scheduleResponse.json(),
+        contentResponse.json(),
+      ])
+      const data = mergeReverse1999Data(schedule, content)
       return { versionId: pickVersionId(data), data }
     },
     applyData: payload => {

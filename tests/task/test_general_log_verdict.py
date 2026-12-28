@@ -34,11 +34,8 @@ async def test_process_exit_only_completes_without_a_configured_success_sign(
         )
     )
     account = await activate_config(GeneralUserConfig())
-    from app.task.general.manager import GeneralExpander
-
-    proxy = AutoProxyTask(GeneralExpander(script, config), user, account)
+    proxy = AutoProxyTask(script, config, {uid: account}, None)
     await proxy.prepare()
-    await proxy._prepare_attempts()
     now = datetime.now().astimezone()
     proxy.cur_user_log = await user.add_log_record(now, LogRecord())
     monkeypatch.setattr(

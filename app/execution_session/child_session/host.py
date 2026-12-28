@@ -53,6 +53,7 @@ from app.execution_session.child_session.startup_guard import StartupAppsLogonGu
 from app.execution_session.child_session.system_diagnostics import SystemDiagnostics
 from app.execution_session.child_session.target import DesktopProcessTarget
 from app.execution_session.child_session.viewer import (
+    WM_HOST_COMMAND,
     PreviewReparentUnconfirmed,
     RdpViewer,
 )
@@ -211,12 +212,22 @@ class Host:
             self.dead = True
 
     def read_commands(self) -> None:
+        post = bind(
+            user32, "PostThreadMessageW", W.BOOL, W.DWORD, W.UINT, W.WPARAM, W.LPARAM
+        )
+
+        def enqueue(command: dict) -> None:
+            self.commands.put(command)
+            if self.viewer is not None:
+                # 只唤醒 STA，命令仍由消息循环按入队顺序处理。队列尚未就绪时由定时器兜底。
+                post(self._pump_thread_id, WM_HOST_COMMAND, 0, 0)
+
         for line in sys.stdin.buffer:
             try:
-                self.commands.put(json.loads(line))
+                enqueue(json.loads(line))
             except ValueError:
-                self.commands.put({"action": "invalid"})
-        self.commands.put({"action": "eof"})
+                enqueue({"action": "invalid"})
+        enqueue({"action": "eof"})
 
     def report_environment(self, action: str) -> None:
         self.log.environment()
@@ -479,6 +490,26 @@ class Host:
         EnvironmentRepair(self._repair_log).undo(record_id)
         self.report("undo_repair_finished")
 
+    def _matches_child(self, approved: int | None) -> bool:
+        current = child_session()
+        self.log(
+            "session_check",
+            existing=current,
+            adopt=approved is not None,
+            matches=current == approved,
+        )
+        if current != approved:
+            self.report(
+                "state",
+                state="idle",
+                code="existing_child_session"
+                if approved is None
+                else "session_changed",
+                existingSessionId=current,
+            )
+            return False
+        return True
+
     def connect(
         self,
         command: dict,
@@ -487,6 +518,10 @@ class Host:
         *,
         auth_mode: AuthMode | None = None,
     ) -> None:
+        # 先询问是否接管，再请求登录方式。验证凭据后仍须复查目标。
+        approved = command.get("adoptSessionId")
+        if not self._matches_child(approved):
+            return
         account, sid = credentials.current_identity()
         path = credentials.credential_path(self.root)
         explicit = auth_mode is not None or password is not None
@@ -527,23 +562,7 @@ class Host:
                             self.report("authentication_failure", **failure)
                     raise
 
-        approved = command.get("adoptSessionId")
-        current = child_session()
-        self.log(
-            "session_check",
-            existing=current,
-            adopt=approved is not None,
-            matches=current == approved,
-        )
-        if current != approved:
-            self.report(
-                "state",
-                state="idle",
-                code="existing_child_session"
-                if approved is None
-                else "session_changed",
-                existingSessionId=current,
-            )
+        if not self._matches_child(approved):
             return
 
         if choice.mode == "credssp":
@@ -848,6 +867,7 @@ class Host:
                 self.report("audio", volume=current[0], sessions=current[1])
 
     def run(self) -> None:
+        self._pump_thread_id = threading.get_native_id()
         threading.Thread(target=self.read_commands, daemon=True).start()
         self.report("ready", pid=os.getpid())
         while not self.dead:

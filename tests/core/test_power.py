@@ -28,7 +28,7 @@ async def test_last_task_starts_countdown_which_blocks_new_work_until_cancelled(
             entered.set()
             await release.wait()
 
-    manager.plugin_expander = Waiting
+    manager.manager_factories = {type(scheduler[1][sid]): Waiting}
     from app.api import dispatch
 
     monkeypatch.setattr(dispatch, "Power", controller)

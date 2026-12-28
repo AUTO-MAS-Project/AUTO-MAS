@@ -25,7 +25,7 @@ from importlib import import_module
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
-    from .general import GeneralExpander as GeneralExpander
+    from .general import GeneralManager as GeneralManager
     from .mode_worker import (
         MODE_WORKERS as MODE_WORKERS,
     )
@@ -52,7 +52,7 @@ _LAZY_EXPORTS = {
     "ScriptConfigWorker": (".mode_worker", "ScriptConfigWorker"),
     "ScriptViewWorker": (".mode_worker", "ScriptViewWorker"),
     "MODE_WORKERS": (".mode_worker", "MODE_WORKERS"),
-    "GeneralExpander": (".general", "GeneralExpander"),
+    "GeneralManager": (".general", "GeneralManager"),
     "ZzzOdManager": (".ZzzOd", "ZzzOdManager"),
 }
 
@@ -77,6 +77,6 @@ __all__ = [
     "ScriptConfigWorker",
     "ScriptViewWorker",
     "MODE_WORKERS",
-    "GeneralExpander",
+    "GeneralManager",
     "ZzzOdManager",
 ]

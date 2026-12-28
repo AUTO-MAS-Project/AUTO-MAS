@@ -151,6 +151,52 @@ async def test_old_inheritance_migrates_once_and_keeps_new_unselected(
     assert io.read_dict_file(tmp_path / "scripts.yaml") == document
 
 
+@pytest.mark.asyncio
+async def test_explicit_same_target_binding_survives_migration_and_parent_changes(
+    bindings, tmp_path
+):
+    games, scripts, script, first, second = bindings
+    first_device = script.game.device_id
+    second_device = next(iter(second.devices.keys()))
+    explicit_same = script.users.add(
+        UserEntry,
+        payload={"game": {"game_id": str(first.uid), "device_id": str(first_device)}},
+    )
+    inherited = script.users.add(UserEntry)
+    await script.users.commit()
+    io.write_file(
+        tmp_path / "games.yaml",
+        games.model_dump(mode="json", context={"audience": "persist"}),
+    )
+    io.write_file(
+        tmp_path / "scripts.yaml",
+        scripts.model_dump(mode="json", context={"audience": "persist"}),
+    )
+    migrate_game_parent_bindings(tmp_path)
+    document = io.read_dict_file(tmp_path / "scripts.yaml")
+    migrated = document["data"][str(script.uid)]["users"]["data"]
+    assert migrated[str(explicit_same)]["game"]["game_id"] == str(first.uid)
+    assert migrated[str(explicit_same)]["game"]["device_id"] == str(first_device)
+    assert migrated[str(inherited)]["game"]["game_id"] == "@parent"
+
+    script.users[inherited].game.game_id = migrated[str(inherited)]["game"]["game_id"]
+    await script.users[inherited].commit()
+    script.game.game_id = second.uid
+    script.game.device_id = second_device
+    await script.commit()
+    assert script.users[explicit_same].game.game_id == first.uid
+    assert script.users[explicit_same].game.device_id == first_device
+    assert script.users[inherited].game.game_id == "@parent"
+
+    script.game.game_id = "-"
+    script.game.device_id = "-"
+    await script.commit()
+    assert script.users[explicit_same].game.game_id == first.uid
+    assert script.users[explicit_same].game.device_id == first_device
+    assert script.users[inherited].game.game_id == "-"
+    assert script.users[inherited].game.device_id == "-"
+
+
 @pytest.mark.parametrize("interruption", ["before_replace", "after_replace"])
 def test_inheritance_migration_resumes_prepared_checkpoint(
     tmp_path, monkeypatch, interruption

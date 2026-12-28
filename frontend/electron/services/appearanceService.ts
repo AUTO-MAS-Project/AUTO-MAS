@@ -90,7 +90,7 @@ function assertHotspot(value: unknown, name: string): number {
   return value
 }
 
-function normalizeManifest(value: unknown): AppearanceManifest {
+function normalizeManifest(value: unknown, ignoredPaths = new Set<string>()): AppearanceManifest {
   const raw = assertPlainObject(value, 'theme.json')
   if (raw.formatVersion !== 1 && raw.formatVersion !== 2) fail('不支持的外观包版本')
 
@@ -110,7 +110,7 @@ function normalizeManifest(value: unknown): AppearanceManifest {
   }
   if (raw.formatVersion === 1) {
     if (raw.mode !== 'light' && raw.mode !== 'dark') fail('mode 必须是 light 或 dark')
-    return { ...info, formatVersion: 1, mode: raw.mode, ...normalizeStyle(raw) }
+    return { ...info, formatVersion: 1, mode: raw.mode, ...normalizeStyle(raw, ignoredPaths) }
   }
 
   const input = assertPlainObject(raw.variants, 'variants')
@@ -119,7 +119,7 @@ function normalizeManifest(value: unknown): AppearanceManifest {
     if (mode !== 'light' && mode !== 'dark') fail('variants 仅支持 light 和 dark')
     const variant = assertPlainObject(value, 'variants.' + mode)
     variants[mode] = {
-      ...normalizeStyle(variant),
+      ...normalizeStyle(variant, ignoredPaths),
       ...(variant.name === undefined
         ? {}
         : { name: assertString(variant.name, 'variants.' + mode + '.name', 80) }),
@@ -129,7 +129,10 @@ function normalizeManifest(value: unknown): AppearanceManifest {
   return { ...info, formatVersion: 2, variants }
 }
 
-function normalizeStyle(raw: Record<string, unknown>): Omit<AppearanceVariant, 'name'> {
+function normalizeStyle(
+  raw: Record<string, unknown>,
+  ignoredPaths: Set<string>
+): Omit<AppearanceVariant, 'name'> {
   const rawTokens = assertPlainObject(raw.tokens, 'tokens')
   const colorPrimary = assertOptionalHex(rawTokens.colorPrimary, 'tokens.colorPrimary')
   if (!colorPrimary) fail('tokens.colorPrimary 是必填项')
@@ -156,7 +159,7 @@ function normalizeStyle(raw: Record<string, unknown>): Omit<AppearanceVariant, '
 
   const background = normalizeBackground(raw.background)
   const mascot = normalizeMascot(raw.mascot)
-  const menuIcons = normalizeMenuIcons(raw.menuIcons)
+  const menuIcons = normalizeMenuIcons(raw.menuIcons, ignoredPaths)
   const cursors = normalizeCursors(raw.cursors)
 
   return {
@@ -168,13 +171,22 @@ function normalizeStyle(raw: Record<string, unknown>): Omit<AppearanceVariant, '
   }
 }
 
-function normalizeMenuIcons(value: unknown): AppearanceMenuIcons | undefined {
+function normalizeMenuIcons(
+  value: unknown,
+  ignoredPaths: Set<string>
+): AppearanceMenuIcons | undefined {
   if (value === undefined) return undefined
   const raw = assertPlainObject(value, 'menuIcons')
   const menuIcons: AppearanceMenuIcons = {}
   for (const [key, assetPath] of Object.entries(raw)) {
-    // 新版外观包可能声明本客户端还没有的菜单项：跳过该键，不拒收整包；该项按 default、内置图标兜底。
+    // 不显示已移除或新版才有的菜单，但其图片仍是清单声明的资源。
     if (key !== 'default' && !(APPEARANCE_MENU_ICON_KEYS as readonly string[]).includes(key)) {
+      try {
+        ignoredPaths.add(assertAssetPath(assetPath, true).toLowerCase())
+      } catch (error) {
+        // 未知菜单的值可能使用新版格式，沿用跳过行为，不为它放行任何文件。
+        if (!(error instanceof AppearanceError)) throw error
+      }
       logger.warn(`外观包 menuIcons 含本版本不认识的菜单键，已忽略: ${key}`)
       continue
     }

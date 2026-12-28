@@ -172,14 +172,6 @@ async def upgrade_data(
         await asyncio.to_thread(
             preserve_pre_upgrade, config.config_path, database_path=config.database_path
         )
-    # General 随宿主升级，已有 v2.4 档案也可能仍用 UserData。
-    await asyncio.to_thread(
-        backup_legacy_adapter_users,
-        config.config_path,
-        "general",
-        "GeneralConfig",
-        legacy_only=True,
-    )
     # 插件化升级一次性补齐存量配置所需实现，正常启动不自动补装。
     required = (
         required_adapter_plugins(config.config_path) if needs_plugin_upgrade else {}
@@ -879,18 +871,23 @@ async def upgrade_legacy_data(config: AppConfig) -> None:
 
 async def migrate_execution_sessions(config: AppConfig) -> None:
     """切换到逐项派发时调用。旧调度仍读取队列设置期间不能提前消费迁移。"""
-    from app.models.config import QueueItem
+    from app.models.config import GeneralConfig, QueueItem
 
     group = config.setting.DesktopSession
     if group.QueueSessionsMigrated and not group.Targets:
         return
+    changed: set[str] = set()
     pending: list[str] = []
     async with config_manager.transaction():
         if not group.QueueSessionsMigrated:
             for queue in config.QueueConfig.values():
                 desktop = queue.Info.ExecutionSession == "desktop"
                 for item in queue.QueueItem.values():
+                    script = config.ScriptConfig.get(item.Info.ScriptId)
                     target = "child_session" if desktop else "main"
+                    if desktop and isinstance(script, GeneralConfig):
+                        changed.add(script.Info.Name)
+                        target = "main"
                     await item.update(
                         QueueItem.model_validate(
                             {"Info": {"ExecutionSession": target}}
@@ -899,7 +896,9 @@ async def migrate_execution_sessions(config: AppConfig) -> None:
                     )
         for uid in group.Targets:
             entry = config.ScriptConfig.get(uid)
-            if isinstance(entry, ScriptEntry):
+            if isinstance(entry, GeneralConfig):
+                changed.add(entry.Info.Name)
+            elif isinstance(entry, ScriptEntry):
                 await entry.update(
                     type(entry).model_validate(
                         {"execution_session": {"target": "child_session"}}
@@ -922,6 +921,17 @@ async def migrate_execution_sessions(config: AppConfig) -> None:
         ),
         check_visibility=False,
     )
+    if changed:
+        config.startup_notices.append(
+            {
+                "level": "warning",
+                "title": "通用托管已改为在主桌面运行",
+                "lines": [
+                    "通用托管暂不支持桌面分身，单独启动和队列执行都将使用主桌面。",
+                    *sorted(changed),
+                ],
+            }
+        )
 
 
 async def _absorb_legacy_execution_session(config: AppConfig) -> None:
@@ -2094,27 +2104,8 @@ def _backup_legacy_adapter(
             return
 
 
-def _has_legacy_users(script: object, config_type: str) -> bool:
-    if not isinstance(script, dict):
-        raise ValueError(f"{config_type} 托管配置必须是对象")
-    # ZzzOd 旧版即使没有账号也需要备份，插件接手后仅以 users 是否存在为准。
-    if config_type == "ZzzOdConfig":
-        return "users" not in script
-    if "UserData" in script:
-        return True
-    users = script.get("users", {})
-    if not isinstance(users, dict) or not isinstance(users.get("data", {}), dict):
-        raise ValueError(f"{config_type} 账号集合 users 或 users.data 必须是对象")
-    # 手工迁移的档案可能仅改过外层集合，账号通知仍使用旧键。
-    return any(
-        "Notify_CustomWebhooks" in user
-        for user in users.get("data", {}).values()
-        if isinstance(user, dict)
-    )
-
-
 def backup_legacy_adapter_users(
-    config_path: Path, adapter: str, config_type: str, *, legacy_only: bool = False
+    config_path: Path, adapter: str, config_type: str
 ) -> None:
     """首次接手内置托管索引时备份原文件，正文的加载和校验交给配置集合。"""
     for name in ("scripts.yaml", "ScriptConfig.json"):
@@ -2124,15 +2115,7 @@ def backup_legacy_adapter_users(
             continue
         document = _utils_io.read_dict_file(path)
         index = document.get("order", document.get("instances", []))
-        entries = document.get("data", document)
-        if any(
-            item["type"] == config_type
-            and (
-                not legacy_only
-                or _has_legacy_users(entries.get(item["uid"], {}), config_type)
-            )
-            for item in index
-        ):
+        if any(item["type"] == config_type for item in index):
             backup.parent.mkdir(parents=True, exist_ok=True)
             _utils_io.atomic_write(backup, path.read_bytes())
 
@@ -2157,7 +2140,21 @@ def backup_legacy_maafw_documents(config_path: Path) -> None:
 
 def backup_legacy_zzzod_users(config_path: Path) -> None:
     """在插件接手旧结构前保留索引原件，供回退旧版宿主时还原。"""
-    backup_legacy_adapter_users(config_path, "zzzod", "ZzzOdConfig", legacy_only=True)
+    for name in ("scripts.yaml", "ScriptConfig.json"):
+        path = config_path / name
+        backup = config_path / "legacy-zzzod-plugin" / name
+        if backup.exists() or not path.is_file() or is_blank_file(path):
+            continue
+        document = _utils_io.read_dict_file(path)
+        index = document.get("order", document.get("instances", []))
+        entries = document.get("data", document)
+        if any(
+            item["type"] == "ZzzOdConfig"
+            and "users" not in entries.get(item["uid"], {})
+            for item in index
+        ):
+            backup.parent.mkdir(parents=True, exist_ok=True)
+            _utils_io.atomic_write(backup, path.read_bytes())
 
 
 def backup_legacy_maaend_documents(config_path: Path) -> None:
@@ -2427,8 +2424,38 @@ def configured_tool_plugins(root: Path) -> dict[str, str | None]:
     return required
 
 
+_OKNTE_LAUNCHER_PROFILES = (
+    ("NTELauncher.exe", "NTELauncher", "NTEGame.exe"),
+    ("NTEGlobalLauncher.exe", "NTEGlobal", "NTEGlobalGame.exe"),
+    ("NTETWLauncher.exe", "NTETW", "NTETWGame.exe"),
+)
+_OKNTE_LAUNCHER_DIRS = frozenset(
+    subdir.casefold() for _, subdir, _ in _OKNTE_LAUNCHER_PROFILES
+)
+
+
+def _find_oknte_launcher_from_client(client_path: Path) -> str | None:
+    """从异环客户端路径沿安装根目录查找对应的官方启动器。"""
+    for ancestor in client_path.parents:
+        if ancestor.name.casefold() != "client":
+            continue
+        for root in ancestor.parents[:2]:
+            for _, subdir, window in _OKNTE_LAUNCHER_PROFILES:
+                candidate = root / subdir / window
+                if candidate.is_file():
+                    return str(candidate)
+            for shell, _, _ in _OKNTE_LAUNCHER_PROFILES:
+                candidate = root / shell
+                if candidate.is_file():
+                    return str(candidate)
+        break
+    return None
+
+
 def _client_info(kind, script, path):
     """只转换 MAS 保存的路径，复用现有官方启动器定位器。"""
+    from app.task.proxy_helpers import split_args
+
     game = script.get("Game", {})
     executable = normalize_path_input(path)
     if executable is None:
@@ -2442,35 +2469,80 @@ def _client_info(kind, script, path):
             executable = wuthering_waves.resolve_wuthering_waves_process_path(
                 Path(launcher)
             )
-    elif kind == "OkNteConfig" and executable.name.casefold() != "htgame.exe":
-        launcher = str(executable)
-        # 官方安装把 Client 与 NTELauncher 放在同一安装根下，不按全盘或进程名猜测。
-        install = (
-            executable.parent.parent
-            if executable.parent.name.casefold() == "ntelauncher"
-            else executable.parent
-        )
-        candidates = (
-            list((install / "Client").rglob("HTGame.exe"))
-            if (install / "Client").is_dir()
-            else []
-        )
-        if len(candidates) != 1:
-            raise ValueError(
-                "无法从异环启动器确定唯一客户端路径，请在游戏管理中重新选择客户端"
+    elif kind == "OkNteConfig":
+        if executable.name.casefold() != "htgame.exe":
+            launcher = str(executable)
+            # 官方安装把 Client 与启动器目录放在同一安装根下，不按全盘或进程名猜测。
+            install = (
+                executable.parent.parent
+                if executable.parent.name.casefold() in _OKNTE_LAUNCHER_DIRS
+                else executable.parent
             )
-        executable = candidates[0]
+            candidates = (
+                list((install / "Client").rglob("HTGame.exe"))
+                if (install / "Client").is_dir()
+                else []
+            )
+            if len(candidates) != 1:
+                raise ValueError(
+                    "无法从异环启动器确定唯一客户端路径，请在游戏管理中重新选择客户端"
+                )
+            executable = candidates[0]
+        elif not launcher:
+            launcher = _find_oknte_launcher_from_client(executable)
     arguments = game.get("Arguments") or ""
+    parsed_arguments = (
+        list(arguments) if isinstance(arguments, list) else split_args(arguments)
+    )
+    launch_with_launcher = kind != "OkwwConfig" or game.get("Type") == "Launcher"
+    if kind == "OkwwConfig" and not launch_with_launcher:
+        if not any(arg.lower().startswith("-krqlv=") for arg in parsed_arguments):
+            quality = "hd"
+            if launcher:
+                launcher_file = normalize_path_input(launcher)
+                if launcher_file is not None and launcher_file.is_file():
+                    from app.services import wuthering_waves
+
+                    has_explicit_client = bool(game.get("ClientPath"))
+                    selected = (
+                        wuthering_waves.read_wuthering_waves_bundle_for_client(
+                            launcher_file, executable
+                        )
+                        if has_explicit_client
+                        else None
+                    )
+                    if not selected:
+                        try:
+                            selected = (
+                                wuthering_waves.read_wuthering_waves_launcher_selection(
+                                    launcher_file
+                                )
+                            )
+                        except ValueError:
+                            selected = None
+                        if has_explicit_client:
+                            logger.warning(
+                                f"鸣潮旧直启客户端路径未匹配到启动器资源记录档位，"
+                                f"已回退为 -krqlv={selected or quality}：{executable}"
+                            )
+                    if selected:
+                        quality = selected
+            parsed_arguments.insert(0, f"-krqlv={quality}")
+    elif (
+        kind == "OkNteConfig"
+        and launcher
+        and str(game.get("LaunchMode") or "").strip() == "Autoplay"
+        and not any(arg.casefold() == "/autoplay" for arg in parsed_arguments)
+    ):
+        parsed_arguments.append("/autoplay")
     return {
         "name": executable.stem,
         "type": "client",
         "concurrent_execution": False,
         "path": str(executable),
         "launch_path": launcher,
-        "launch_with_launcher": kind != "OkwwConfig" or game.get("Type") == "Launcher",
-        "arguments": arguments
-        if isinstance(arguments, list)
-        else shlex.split(arguments, posix=False),
+        "launch_with_launcher": launch_with_launcher,
+        "arguments": parsed_arguments,
     }
 
 

@@ -2,7 +2,9 @@
 
 import asyncio
 import json
+from datetime import date
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Annotated
 from uuid import uuid4
 
@@ -69,10 +71,14 @@ async def test_account_webhooks_roundtrip_current_and_legacy_collections(
     assert values[str(hook_uid)]["Info"]["Name"] == "账号通知"
     await config_manager.flush()
     saved = config_io.read_dict_file(path)["data"][str(script_uid)]
-    user_data = saved["users"]["data"][str(user_uid)]
+    user_data = saved["users" if script_type is ScriptEntry else "UserData"]["data"][
+        str(user_uid)
+    ]
+    collection_name = (
+        "custom_webhooks" if user_type is UserEntry else "Notify_CustomWebhooks"
+    )
     assert (
-        user_data["custom_webhooks"]["data"][str(hook_uid)]["Info"]["Name"]
-        == "账号通知"
+        user_data[collection_name]["data"][str(hook_uid)]["Info"]["Name"] == "账号通知"
     )
     await Config.del_webhook(*ids, str(hook_uid))
     assert await Config.get_webhook(*ids, None) == ([], {})
@@ -514,8 +520,10 @@ async def test_script_copy_and_remove_restore_data_on_rollback(
     source_uid = scripts.add(entry_type)
     await scripts.commit()
     source = scripts[source_uid]
-    users = source.users
-    old_uid = users.add(next(iter(users.entry_types.values())))
+    users = source.users if isinstance(source, ScriptEntry) else source.UserData
+    old_uid = users.add(
+        UserEntry if isinstance(source, ScriptEntry) else GeneralUserConfig
+    )
     await users.commit()
     file = tmp_path / str(source_uid) / str(old_uid) / "save.txt"
     file.parent.mkdir(parents=True)
@@ -599,8 +607,10 @@ async def test_account_data_removed_only_after_configuration_persists(
         sid = scripts.add(entry_type)
         await scripts.commit()
         script = scripts[sid]
-        users = script.users
-        uid = users.add(next(iter(users.entry_types.values())))
+        users = script.users if isinstance(script, ScriptEntry) else script.UserData
+        uid = users.add(
+            UserEntry if isinstance(script, ScriptEntry) else GeneralUserConfig
+        )
         await users.commit()
         await Config.flush()
         account_dir = Config.data_path / str(sid) / str(uid)
@@ -630,6 +640,61 @@ async def test_account_data_removed_only_after_configuration_persists(
         assert not account_dir.exists()
     finally:
         config_manager.unregister_root(scripts)
+
+
+async def test_hourly_cleanup_retries_only_confirmed_script_removals(
+    tmp_path, monkeypatch
+):
+    from app.core import timer
+
+    store = tmp_path / "scripts.yaml"
+    scripts = ScriptConfigCollection.build(GeneralConfig, file=store)
+    monkeypatch.setattr(Config, "ScriptConfig", scripts)
+    monkeypatch.setattr(Config, "data_path", tmp_path)
+    await scripts.activate()
+    monkeypatch.setattr(Config, "_script_configs_loaded", True)
+    deleted, retained = scripts.add(GeneralConfig), scripts.add(GeneralConfig)
+    await scripts.commit()
+    await config_manager.flush()
+    original = store.read_bytes()
+    directory = tmp_path / str(deleted)
+    directory.mkdir()
+    (directory / "save.txt").write_text("saved", encoding="utf-8")
+    with monkeypatch.context() as patch:
+        # 模拟文件占用，首次回收后目录仍在。
+        patch.setattr(script_models, "force_rmtree", lambda path: None)
+        scripts.remove(deleted)
+        await scripts.commit()
+
+    staging = tmp_path / ".script-removals"
+    pending = staging / str(deleted)
+    assert (pending / "save.txt").is_file()
+    protected = staging / str(retained)
+    protected.mkdir()
+    saved = store.read_bytes()
+    store.write_bytes(original)
+
+    clock = timer._MainTimer()
+    clock._last_cleanup_date = date.today().isoformat()
+    monkeypatch.setattr(timer._service_telemetry, "record_daily_active", lambda: False)
+
+    async def next_hour(seconds):
+        if store.read_bytes() == original:
+            # 内存虽已删除，磁盘仍引用时必须保留。
+            assert (pending / "save.txt").is_file()
+            store.write_bytes(saved)
+            return
+        raise asyncio.CancelledError
+
+    monkeypatch.setattr(
+        timer,
+        "asyncio",
+        SimpleNamespace(sleep=next_hour, CancelledError=asyncio.CancelledError),
+    )
+    with pytest.raises(asyncio.CancelledError):
+        await clock.hour_task()
+    assert not pending.exists()
+    assert protected.is_dir()
 
 
 async def test_restart_recovers_only_staged_data_still_referenced_by_config(
@@ -694,110 +759,3 @@ async def test_restart_preserves_staged_files_when_script_index_is_incomplete(
     assert staged.read_text(encoding="utf-8") == "only copy"
     assert not (tmp_path / uid).exists()
     assert json.loads(scripts_file.read_text(encoding="utf-8")) == document
-
-
-async def test_general_legacy_accounts_migrate_without_changing_ids(tmp_path):
-    from unittest.mock import Mock
-
-    from app.core.config.upgrade import backup_legacy_adapter_users
-    from app.task.general.share_service import GeneralShareService
-
-    path = tmp_path / "scripts.yaml"
-    sid, first, second, hook = map(str, [uuid4(), uuid4(), uuid4(), uuid4()])
-
-    def collection(kind, rows):
-        return {"order": [{"uid": uid, "type": kind} for uid in rows], "data": rows}
-
-    legacy = {
-        "Info": {"Name": "原脚本"},
-        "UserData": collection(
-            "GeneralUserConfig",
-            {
-                first: {
-                    "Info": {"Name": "旧账号", "Base": "native", "Status": False},
-                    "Notify": {"Enabled": True, "IfSendStatistic": True},
-                    "Notify_CustomWebhooks": collection(
-                        "Webhook", {hook: {"Info": {"Name": "旧通知"}}}
-                    ),
-                },
-                second: {"Info": {"Name": "另一账号"}},
-            },
-        ),
-    }
-    path.write_text(
-        json.dumps(collection("GeneralConfig", {sid: legacy})), encoding="utf-8"
-    )
-    original = path.read_bytes()
-    backup_legacy_adapter_users(tmp_path, "general", "GeneralConfig", legacy_only=True)
-    scripts = ConfigCollection.build([GeneralConfig], file=path)
-    await scripts.activate()
-    script = scripts[sid]
-    assert script.info.name == "原脚本"
-    assert [str(u.uid) for u in script.users.values()] == [first, second]
-    account = script.users[first]
-    assert account.info.name == "旧账号" and not account.info.enabled
-    assert account.info.mode == "native"
-    assert account.Notify.Enabled and account.Notify.IfSendStatistic
-    assert account.custom_webhooks[hook].Info.Name == "旧通知"
-    share = GeneralShareService(
-        scripts=Mock(get_script=Mock(return_value=script)), config_center=Mock()
-    )
-    template, _ = share.build_share_config(sid, "分享")
-    assert not {"users", "UserData", "execution_session"} & template.keys()
-    script.Info.Name = "更新"
-    await script.commit()
-    await config_manager.flush()
-    saved = config_io.read_dict_file(path)["data"][sid]
-    backup_legacy_adapter_users(tmp_path, "general", "GeneralConfig", legacy_only=True)
-    assert (tmp_path / "legacy-general-plugin" / path.name).read_bytes() == original
-    assert "UserData" not in saved
-    row = saved["users"]["data"][first]
-    assert "Notify_CustomWebhooks" not in row
-    assert row["custom_webhooks"]["data"][hook]["Info"]["Name"] == "旧通知"
-    with pytest.raises(ValueError, match="UserData"):
-        GeneralConfig.normalize_payload({**legacy, "users": {}})
-
-
-@pytest.mark.asyncio
-async def test_general_status_survives_reload(tmp_path, monkeypatch):
-    from app.core import Config
-    from app.models.config import GeneralUserConfig
-
-    path = tmp_path / "scripts.yaml"
-    scripts = ConfigCollection.build([GeneralConfig], file=path)
-    await scripts.activate()
-    sid = scripts.add(GeneralConfig)
-    await scripts.commit()
-    uid = scripts[sid].users.add(GeneralUserConfig, payload={"Info": {"Status": True}})
-    await scripts[sid].users.commit()
-    for enabled in (False, True):
-        monkeypatch.setattr(Config, "ScriptConfig", scripts)
-        assert await Config.update_user(
-            str(sid), str(uid), {"Info": {"Status": enabled}}
-        )
-        await config_manager.flush()
-        scripts = ConfigCollection.build([GeneralConfig], file=path)
-        await scripts.activate()
-        user = scripts[sid].users[uid]
-        assert user.Info.Status is enabled
-        assert user.info.enabled is enabled
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("info", [{"PlanMode": None}, "not a group"])
-async def test_general_invalid_plan_update_uses_field_validation(info, monkeypatch):
-    from pydantic import ValidationError
-
-    from app.core import Config
-
-    scripts = ConfigCollection.build([GeneralConfig])
-    await scripts.activate()
-    sid = scripts.add(GeneralConfig)
-    await scripts.commit()
-    users = scripts[sid].users
-    uid = users.add(GeneralUserConfig)
-    await users.commit()
-    monkeypatch.setattr(Config, "ScriptConfig", scripts)
-    with pytest.raises(ValidationError, match="Info"):
-        await Config.update_user(str(sid), str(uid), {"Info": info})
-    assert users[uid].Info.PlanMode == "Fixed"

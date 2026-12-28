@@ -18,6 +18,7 @@
 
 import base64
 import json
+import os
 from pathlib import Path
 from typing import Any
 
@@ -30,6 +31,7 @@ _CLIENT_RELATIVE_PATH = Path("Client/Binaries/Win64/Client-Win64-Shipping.exe")
 _LAUNCHER_PREFERENCE_RELATIVE_PATH = Path("kr_game_cache/kr_game_temp.bin")
 _LAUNCHER_SELECTION_RELATIVE_PATH = Path("kr_game_cache/platform_ui_state.bin")
 _LAUNCHER_EXECUTABLE = "launcher.exe"
+_VALID_BUNDLES = ("sd", "hd", "uhd")
 # 启动器记录不可用时，在启动器目录树下试的最大嵌套层数（安装目录是它的子目录）
 _CLIENT_SEARCH_MAX_DEPTH = 2
 
@@ -63,9 +65,77 @@ def read_wuthering_waves_launcher_selection(launcher_path: Path) -> str | None:
     if not isinstance(active, dict) or active.get("gameIdentity") != "Aki":
         raise _LauncherSelectionError(message)
     bundle = active.get("bundleName")
-    if not isinstance(bundle, str) or bundle.lower() not in ("sd", "hd", "uhd"):
+    if not isinstance(bundle, str) or bundle.lower() not in _VALID_BUNDLES:
         raise _LauncherSelectionError(message)
     return bundle.lower()
+
+
+def _read_launcher_preference_payload(launcher_path: Path) -> Any:
+    """读取并解码官方启动器的 `kr_game_temp.bin` 元数据。"""
+    preference_path = launcher_path.parent / _LAUNCHER_PREFERENCE_RELATIVE_PATH
+    if not preference_path.is_file():
+        raise FileNotFoundError(
+            "未找到鸣潮启动器的游戏路径记录，请重新导入正确的官方启动器"
+        )
+    try:
+        encoded = preference_path.read_text(encoding="ascii").strip()
+        encrypted = base64.b64decode(encoded, validate=True)
+        return json.loads(bytes(value ^ 0x63 for value in encrypted).decode("utf-8"))
+    except (OSError, UnicodeError, ValueError) as e:
+        raise ValueError("鸣潮启动器游戏路径记录无法解码，请重新导入启动器") from e
+
+
+def _parse_resources(payload: Any) -> list[dict[str, Any]]:
+    """提取启动器记录中的 `resources` 条目列表（兼容字符串形式的嵌套 JSON）。"""
+    if not isinstance(payload, dict):
+        return []
+    value: Any = payload.get("resources")
+    if isinstance(value, str):
+        try:
+            value = json.loads(value)
+        except json.JSONDecodeError:
+            return []
+    if not isinstance(value, list):
+        return []
+    return [item for item in value if isinstance(item, dict)]
+
+
+def read_wuthering_waves_bundle_for_client(
+    launcher_path: Path, client_path: Path
+) -> str | None:
+    """按客户端完整路径反查官方启动器资源记录中唯一匹配的画质档位。"""
+    if launcher_path.name.lower() != _LAUNCHER_EXECUTABLE:
+        return None
+    try:
+        payload = _read_launcher_preference_payload(launcher_path)
+    except (FileNotFoundError, ValueError):
+        return None
+    try:
+        target = os.path.normcase(str(client_path.resolve()))
+    except (OSError, RuntimeError):
+        return None
+    matched: set[str] = set()
+    for item in _parse_resources(payload):
+        bundle = item.get("bundleName")
+        install_dir = item.get("installDirPath")
+        if (
+            not isinstance(bundle, str)
+            or bundle.lower() not in _VALID_BUNDLES
+            or not isinstance(install_dir, str)
+            or not install_dir.strip()
+        ):
+            continue
+        try:
+            candidate = os.path.normcase(
+                str((Path(install_dir.strip()) / _CLIENT_RELATIVE_PATH).resolve())
+            )
+        except (OSError, RuntimeError):
+            continue
+        if candidate == target:
+            matched.add(bundle.lower())
+    if len(matched) == 1:
+        return next(iter(matched))
+    return None
 
 
 def _resources_install_dir(payload: Any, bundle: str | None = None) -> str:
@@ -79,30 +149,21 @@ def _resources_install_dir(payload: Any, bundle: str | None = None) -> str:
     目录 `Path("")` 当成有效游戏安装。
     """
 
-    if not isinstance(payload, dict):
-        return ""
-    value: Any = payload.get("resources")
-    if isinstance(value, str):
-        try:
-            value = json.loads(value)
-        except json.JSONDecodeError:
-            return ""
-    if not isinstance(value, list):
+    value = _parse_resources(payload)
+    if not value:
         return ""
     if bundle is not None:
         bound = [
             item
             for item in value
-            if isinstance(item, dict)
-            and isinstance(item.get("bundleName"), str)
-            and item["bundleName"]
+            if isinstance(item.get("bundleName"), str) and item["bundleName"]
         ]
         if not bound:
             return ""
         value = [item for item in bound if item["bundleName"].lower() == bundle]
     first_install_dir = ""
     for item in value:
-        install_dir = item.get("installDirPath") if isinstance(item, dict) else None
+        install_dir = item.get("installDirPath")
         if isinstance(install_dir, str) and install_dir.strip():
             if not first_install_dir:
                 first_install_dir = install_dir
@@ -123,17 +184,7 @@ def _decode_official_launcher_install_dir(launcher_path: Path) -> Path:
         raise ValueError("请选择鸣潮官方启动器 launcher.exe")
 
     bundle = read_wuthering_waves_launcher_selection(launcher_path)
-    preference_path = launcher_path.parent / _LAUNCHER_PREFERENCE_RELATIVE_PATH
-    if not preference_path.is_file():
-        raise FileNotFoundError(
-            "未找到鸣潮启动器的游戏路径记录，请重新导入正确的官方启动器"
-        )
-    try:
-        encoded = preference_path.read_text(encoding="ascii").strip()
-        encrypted = base64.b64decode(encoded, validate=True)
-        payload = json.loads(bytes(value ^ 0x63 for value in encrypted).decode("utf-8"))
-    except (OSError, UnicodeError, ValueError) as e:
-        raise ValueError("鸣潮启动器游戏路径记录无法解码，请重新导入启动器") from e
+    payload = _read_launcher_preference_payload(launcher_path)
 
     if bundle is not None:
         bound_install_dir = _resources_install_dir(payload, bundle)

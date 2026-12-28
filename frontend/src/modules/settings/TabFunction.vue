@@ -4,7 +4,7 @@ import { useI18n } from 'vue-i18n'
 import { computed, ref, watch } from 'vue'
 import { ControlOutlined } from '@ant-design/icons-vue'
 import type { GlobalConfig } from '@/api'
-import type { SettingChangeHandler, SettingGroupChangeHandler } from '@/core/config/settings'
+import type { SettingChangeHandler } from '@/core/config/settings'
 import { useNavigateTo } from '@/core/navigation/navigateTo'
 import SectionCard from '@/shared/ui/SectionCard.vue'
 import SettingRow from '@/shared/ui/SettingRow.vue'
@@ -16,11 +16,10 @@ const navigateTo = useNavigateTo()
 const { t } = useI18n()
 const taskPreventsIdleSleep = window.electronAPI?.isMacOS === true
 
-const { settings, handleSettingChange, handleSettingGroupChange } = defineProps<{
+const { settings, handleSettingChange } = defineProps<{
   active: boolean
   settings: GlobalConfig
   handleSettingChange: SettingChangeHandler
-  handleSettingGroupChange: SettingGroupChangeHandler
 }>()
 
 type HistoryRetentionTime = NonNullable<
@@ -185,11 +184,7 @@ const handleHistoryOrderChange = (value: unknown) => {
       </SettingRow>
     </SectionCard>
 
-    <ExecutionSessionSettings
-      :active="active"
-      :settings="settings"
-      :handle-setting-group-change="handleSettingGroupChange"
-    />
+    <ExecutionSessionSettings :active="active" />
 
     <VoiceSettings :settings="settings.Voice" :handle-setting-change="handleSettingChange" />
 

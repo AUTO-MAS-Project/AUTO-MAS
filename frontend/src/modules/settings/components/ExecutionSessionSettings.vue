@@ -2,22 +2,12 @@
 import { computed, ref, watch } from 'vue'
 import { BlockOutlined } from '@ant-design/icons-vue'
 import { useI18n } from 'vue-i18n'
-import type { GlobalConfig } from '@/api'
 import { AppModal, SectionCard, SettingRow } from '@/shared/ui'
 import { isRemoteWeb } from '@/core/runtime/environment'
-import {
-  DesktopSessionSettings,
-  RdpStatusSettings,
-  LocalRdpSettings,
-} from '@/modules/desktop-session/public'
+import { DesktopSessionSettings, LocalRdpSettings } from '@/modules/desktop-session/public'
 import type { LocalRdpMode } from '../../../../electron/services/localRdpProtocol'
-import type { SettingGroupChangeHandler } from '@/core/config/settings'
 
-const props = defineProps<{
-  active: boolean
-  settings: GlobalConfig
-  handleSettingGroupChange: SettingGroupChangeHandler
-}>()
+const props = defineProps<{ active: boolean }>()
 const { t, te } = useI18n()
 const text = (key: string) => t(`bootstrap.localRdp.${key}`)
 const invoke = !isRemoteWeb && window.electronAPI?.localRdp
@@ -159,12 +149,12 @@ watch(modal, open => {
 
 <template>
   <SectionCard :title="text('sessionSettings')" :icon="BlockOutlined">
-    <SettingRow v-if="invoke" :label="text('mode')">
+    <SettingRow v-if="invoke && mode" :label="text('mode')">
       <a-segmented
         :key="segmentedKey"
         :value="mode"
         :options="options"
-        :disabled="!supported || !mode || modal"
+        :disabled="!supported || modal"
         :aria-label="text('mode')"
         @change="choose"
       />
@@ -174,14 +164,7 @@ watch(modal, open => {
         ><a-button size="small" @click="refresh">{{ text('retryRead') }}</a-button></template
       >
     </a-alert>
-    <template v-if="mode === 'desktop-session'">
-      <DesktopSessionSettings
-        :active="active"
-        :settings="settings"
-        :handle-setting-group-change="handleSettingGroupChange"
-      />
-      <RdpStatusSettings v-if="!isRemoteWeb" :active="active && !modal" />
-    </template>
+    <DesktopSessionSettings v-if="mode === 'desktop-session'" :active="active && !modal" />
     <LocalRdpSettings v-else-if="mode === 'local-rdp'" ref="localPane" :active="active" />
     <AppModal
       v-model:open="modal"
