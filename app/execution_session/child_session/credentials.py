@@ -191,10 +191,24 @@ def protect(data: bytearray, *, decrypt: bool = False) -> bytes | bytearray:
             )
 
 
-def load(path: Path, account: str, *, store: str = "desktop-session") -> LoginChoice:
+def load(
+    path: Path,
+    account: str,
+    *,
+    store: str = "desktop-session",
+    allow_passwordless: bool = False,
+) -> LoginChoice:
     try:
         with locked_settings(path) as settings:
             accounts = accounts_for(settings, store)
+            # 非交互桌面分身允许未设密码的本机账户启动。还原来的其他账户密文不能当作空密码。
+            if (
+                account not in accounts
+                and allow_passwordless
+                and store == "desktop-session"
+                and not any(isinstance(value, str) for value in accounts.values())
+            ):
+                return LoginChoice("passwordless")
             encoded = accounts[account]
         if encoded is None:
             return LoginChoice("passwordless")

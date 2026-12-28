@@ -308,7 +308,6 @@ def test_environment_repair_finishes_before_connection(
         instance.command(
             {
                 "action": "connect",
-                "authMode": "passwordless",
                 "mode": "proxy",
                 "resolution": "1080p",
                 "owner": "1",
@@ -565,25 +564,24 @@ def test_automatic_connection_keeps_password_prompt_available(
     )
     monkeypatch.setattr(win32security, "LogonUser", reject_outdated_password)
 
-    command = {
-        "action": "connect",
-        "mode": "proxy",
-        "resolution": "1080p",
-        "owner": "1",
-        "bounds": [0, 0, 100, 100],
-    }
-    if not saved_password:
-        with pytest.raises(host.credentials.CredentialError, match="password_required"):
-            instance.command(command)
-        assert instance.viewer is None
-        assert not credential_path.exists()
-        return
-    instance.command(command)
-    assert reports[-1][1]["code"] == "rdp_authentication_failed"
-    assert (
-        credential_path.read_text()
-        == '{"WindowsCredentials": {"desktop-session": {"account": "AA=="}}}'
+    instance.command(
+        {
+            "action": "connect",
+            "mode": "proxy",
+            "resolution": "1080p",
+            "owner": "1",
+            "bounds": [0, 0, 100, 100],
+        }
     )
+
+    assert reports[-1][1]["code"] == "rdp_authentication_failed"
+    if saved_password:
+        assert (
+            credential_path.read_text()
+            == '{"WindowsCredentials": {"desktop-session": {"account": "AA=="}}}'
+        )
+    else:
+        assert not credential_path.exists()
 
 
 def test_security_event_matches_current_local_rdp_attempt():

@@ -200,7 +200,11 @@ function discoverMaaFWScripts(
 }
 
 function viewDirOf(script: MaaFWScript): string {
-  return path.join(script.dataRoot, 'cache', 'mfw', script.viewDirName)
+  const current = path.join(script.dataRoot, 'cache', 'mfw', script.viewDirName)
+  // 旧插件仍在使用原视图时，宿主会推迟迁移。
+  if (fs.existsSync(current)) return current
+  const legacy = path.join(script.dataRoot, 'data', 'mfw', script.viewDirName)
+  return fs.existsSync(legacy) ? legacy : current
 }
 
 /** 视图里 interface.json 顶层的 name 与 label（$ 开头的 i18n 键不算）；读不到返回 undefined。 */

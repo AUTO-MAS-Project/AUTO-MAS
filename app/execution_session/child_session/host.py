@@ -532,8 +532,9 @@ class Host:
                 auth_mode or ("password" if password else "passwordless"), password
             )
         else:
-            # 未录入和明确选择空密码是两种状态，非交互启动也必须保留区别。
-            choice = credentials.load(path, account)
+            choice = credentials.load(
+                path, account, allow_passwordless=not command.get("interactive")
+            )
 
         self.auth_mode = choice.mode
         if choice.mode == "password":

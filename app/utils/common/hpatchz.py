@@ -64,7 +64,7 @@ def _install_hpatchz(zip_path: Path, exe: Path) -> None:
 
 async def ensure_hpatchz(
     *,
-    cache: Path,
+    cache: Path | None = None,
     on_progress: ProgressHook | None = None,
     timeout: float = 120.0,
     proxy: httpx.Proxy | None = None,
@@ -86,6 +86,8 @@ async def ensure_hpatchz(
 
     if update_native.HPATCHZ_FILENAME is None:
         raise UnsupportedPlatformError("hpatchz")
+    if cache is None:
+        cache = Path.cwd() / "cache/hpatchz"
     exe = cache / update_native.HPATCHZ_FILENAME
     # 敢只看文件在不在，是因为落位走原子改名：中途被杀只会留下 .tmp
     if exe.is_file():

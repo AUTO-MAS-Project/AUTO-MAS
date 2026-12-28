@@ -1526,10 +1526,15 @@ def _script_artifacts(temp_path: NativePath, backup_path: NativePath, uid: UUID)
 
 
 def _discard_staged(
-    staged: NativePath, backup_path: NativePath, uid: UUID, *, once: bool = False
+    staged: NativePath,
+    temp_path: NativePath,
+    backup_path: NativePath,
+    uid: UUID,
+    *,
+    once: bool = False,
 ) -> None:
     # 最后移除暂存项，文件占用或中断时留给下次回收重试。
-    for path in _script_artifacts(staged.parent.parent, backup_path, uid):
+    for path in _script_artifacts(temp_path, backup_path, uid):
         remove_tree(path, missing_ok=True)
         with suppress(OSError):
             path.parent.rmdir()
@@ -1635,7 +1640,7 @@ class ScriptConfigCollection(ConfigCollection[ScriptConfigType]):
                     if uid in live or uid in script_uids or str(uid) != staged.name:
                         continue
                     # 持锁期间只尝试一次，被占用的文件留到下一轮。
-                    _discard_staged(staged, backup_path, uid, once=True)
+                    _discard_staged(staged, temp_path, backup_path, uid, once=True)
                 elif uid in script_uids:
                     if staged.is_file() and not staged.is_symlink():
                         staged.unlink()
@@ -1644,7 +1649,7 @@ class ScriptConfigCollection(ConfigCollection[ScriptConfigType]):
                         raise OSError(f"托管目录及待恢复目录都存在: {directory}")
                     staged.rename(directory)
                 else:
-                    _discard_staged(staged, backup_path, uid)
+                    _discard_staged(staged, temp_path, backup_path, uid)
             except OSError:
                 logger.opt(exception=True).warning(f"托管目录清理未完成: {staged}")
         _prune_empty_staging(staging)
@@ -1745,7 +1750,7 @@ async def _remove_script_data(
         _prune_empty_staging(staging)
 
     def discard() -> None:
-        _discard_staged(staged, Config.backup_path, uid)
+        _discard_staged(staged, Config.temp_path, Config.backup_path, uid)
         _prune_empty_staging(staging)
 
     async def undo_remove() -> None:

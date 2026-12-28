@@ -712,3 +712,36 @@ def test_restored_partial_migration_never_inherits_local_ready_version(tmp_path)
     restored = UpgradeBackup(root=tmp_path, desktop_version="5.9.1")
     assert restored.prepare() == "source_not_ready"
     assert restored.attempt is None
+
+
+def test_upgrade_trusts_redirected_work_root_but_not_redirected_data(tmp_path):
+    import sys
+
+    def link(target, path):
+        if sys.platform == "win32":
+            import _winapi
+
+            _winapi.CreateJunction(str(target), str(path))
+        else:
+            path.symlink_to(target, target_is_directory=True)
+
+    disk = tmp_path / "disk"
+    (disk / "profile").mkdir(parents=True)
+    link(disk, tmp_path / "alias")
+    root = tmp_path / "alias/profile"
+    _install(root, "5.8.0")
+    old = root / "config/upgrade-backup-state.json"
+    old.write_text(json.dumps({"data_version": "v5.8.0", "ready_version": "v5.8.0"}))
+    upgrade_backup.move_upgrade_state(root)
+    startup = _start(root, "5.9.0")
+    startup.finish()
+    assert startup.version_path.read_text() == "v5.9.0"
+    outside = tmp_path / "external"
+    outside.mkdir()
+    other = tmp_path / "other"
+    other.mkdir()
+    link(outside, other / "data")
+    blocked = UpgradeBackup(root=other, desktop_version="5.9.0")
+    with pytest.raises(ValueError):
+        blocked.begin_migration()
+    assert not list(outside.iterdir())

@@ -50,9 +50,7 @@ class _MaaFWManager:
 
         self.resource = Resource()
 
-        option_root = Config.cache_path / "maa"
-        (option_root / "config").mkdir(parents=True, exist_ok=True)
-        (option_root / "config/maa_option.json").write_text(
+        (Config.config_path / "maa_option.json").write_text(
             json.dumps(
                 {
                     "logging": False,
@@ -66,7 +64,7 @@ class _MaaFWManager:
             ),
             encoding="utf-8",
         )
-        Toolkit.init_option(option_root)
+        Toolkit.init_option(Config.work_path)
         self.resource.post_bundle(Config.resource_path / "MaaFW").wait()
 
     @staticmethod

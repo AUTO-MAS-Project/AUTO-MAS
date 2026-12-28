@@ -320,7 +320,7 @@ describe('MaaFW 托管卡片的问题包', () => {
     ])
   })
 
-  it('根据导入来源恢复项目名，无法确认项目时隔离各托管', async () => {
+  it.each(['cache', 'data'])('从 %s 视图和导入来源恢复项目名，未知项目隔离', async dir => {
     const snapshots = [
       ['00000000000100000000000000000000', 'copied-view'],
       ['00000000000200000000000000000000', 'source-only'],
@@ -339,7 +339,7 @@ describe('MaaFW 托管卡片的问题包', () => {
         ),
       })
     )
-    write('cache/mfw/000000000001/interface.json', '{"name":"MaaYuan"}')
+    write(`${dir}/mfw/000000000001/interface.json`, '{"name":"MaaYuan"}')
     write('source-only/interface.json', '{"name":"MaaYuan"}')
 
     const targets = snapshots.map(([uid]) => frameworkTarget(uid)!)

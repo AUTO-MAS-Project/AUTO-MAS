@@ -27,8 +27,7 @@ from app.core.config.backup import (
     backup_database,
     backup_includes,
 )
-from app.core.config.layout import move_legacy_path
-from app.core.operation_restore import check_location
+from app.core.config.layout import exists_in_root, move_legacy_path
 from app.utils import get_logger
 from app.utils.common.io import atomic_write, force_rmtree
 from app.utils.common.zip_delta import file_digest
@@ -136,21 +135,21 @@ def move_upgrade_state(root: Path) -> None:
     marker = root / "data" / _VERSION_FILE
     pending = root / "data" / UPGRADE_MIGRATION_MARK
     # 旧归档只导入一次。之后只读与 data.db 一起恢复的版本文件。
-    if check_location(pending) is not None:
+    if exists_in_root(pending, root):
         version = _release_version(pending.read_text(encoding="ascii"))
         if version is None:
             raise ValueError("升级备份迁移标记无效")
-        check_location(marker)
+        exists_in_root(marker, root)
         atomic_write(marker, f"pending:{version}".encode("ascii"))
         pending.unlink()
-    if check_location(source) is None:
+    if not exists_in_root(source, root):
         return
-    if check_location(marker) is None:
+    if not exists_in_root(marker, root):
         old = _LegacyVersions.model_validate_json(source.read_bytes())
         if old.data_version:
             prefix = "" if old.data_version == old.ready_version else "pending:"
             atomic_write(marker, (prefix + old.data_version).encode("ascii"))
-    move_legacy_path(source, target, root / "backup/migrations")
+    move_legacy_path(source, target, root)
 
 
 def _make_snapshot(root: Path, snapshot: Path, version: str) -> None:
@@ -455,7 +454,7 @@ class UpgradeBackup:
             self.state = _BackupState.model_validate_json(self.state_path.read_bytes())
         except FileNotFoundError:
             pass
-        if check_location(self.version_path) is None:
+        if not exists_in_root(self.version_path, self.root):
             self.data_version = _release_version(config.get("initializedVersion"))
         else:
             saved = self.version_path.read_text(encoding="ascii")
@@ -578,7 +577,7 @@ class UpgradeBackup:
     def begin_migration(self) -> bool:
         """迁移开始和业务就绪通过同一文件原子切换，写入失败必须停止迁移。"""
         if not self.prepared or self.data_version != self.version:
-            check_location(self.version_path)
+            exists_in_root(self.version_path, self.root)
             atomic_write(self.version_path, f"pending:{self.version}".encode("ascii"))
             self.data_version = self.version
             self.pending = True

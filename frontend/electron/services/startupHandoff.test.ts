@@ -1505,6 +1505,22 @@ describe('运行中准备同 SDK 热更（T14）', () => {
     expect(actions).not.toContain('solve')
   })
 
+  it('同 SDK 热更按操作锁协商的两目录范围写入交接清单', async () => {
+    installed()
+    wheels = [{ package: 'auto-mas-test', version: '1.0' }]
+    sources()
+    capabilities.push('operation.two_dir_backup.v1')
+    try {
+      expect(await prepare()).toMatchObject({ status: 'ready' })
+      expect(active()).toMatchObject({
+        kind: 'same_sdk_hot_update',
+        backup: { directories: ['config', 'data'] },
+      })
+    } finally {
+      capabilities.pop()
+    }
+  })
+
   it.each(['normal', 'restart'])('下次启动直接换入暂存源码，并保留启动来源 %s', async reason => {
     installed()
     // 包版本不变：后台准备直接接受方案，无需启动时确认。

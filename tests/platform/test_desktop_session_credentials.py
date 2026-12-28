@@ -57,8 +57,9 @@ def test_credentials_foreign_or_unreadable_never_selects_passwordless(tmp_path):
     path = credentials.credential_path(tmp_path)
     path.parent.mkdir()
     path.write_text('WindowsCredentials: {desktop-session: {local: "AQID"}}')
-    with pytest.raises(credentials.CredentialError, match="password_required"):
-        credentials.load(path, "foreign")
+    for automatic in (False, True):
+        with pytest.raises(credentials.CredentialError, match="password_required"):
+            credentials.load(path, "foreign", allow_passwordless=automatic)
     with pytest.raises(credentials.CredentialError, match="credential_unreadable"):
         credentials.load(path, "local")
 

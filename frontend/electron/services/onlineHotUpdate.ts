@@ -179,7 +179,7 @@ export async function prepareOnlineHotUpdate(
   const signal = request.signal
     ? AbortSignal.any([request.signal, controller.signal])
     : controller.signal
-  let unlock: () => Promise<void>
+  let unlock: Awaited<ReturnType<RuntimeClient['acquireOperationLock']>>
   try {
     unlock = await client.acquireOperationLock(() => controller.abort())
   } catch (error) {
@@ -215,7 +215,9 @@ export async function prepareOnlineHotUpdate(
       version,
       undefined,
       false,
-      saved.initializedEnvironment?.excludedVersions ?? {}
+      saved.initializedEnvironment?.excludedVersions ?? {},
+      false,
+      unlock.capabilities
     )
     op.kind = 'same_sdk_hot_update'
     op.target.originAppVersion = version

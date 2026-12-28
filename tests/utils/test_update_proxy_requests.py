@@ -16,6 +16,7 @@ from app.utils.common import hpatchz
 async def test_cold_hpatchz_fetch_uses_proxy_and_warm_cache_is_local(
     tmp_path, monkeypatch
 ):
+    monkeypatch.chdir(tmp_path)
     monkeypatch.setattr(hpatchz, "_HPATCHZ_MEMBER", "windows64/hpatchz.exe")
     archive = BytesIO()
     with ZipFile(archive, "w") as zip_file:
@@ -32,11 +33,12 @@ async def test_cold_hpatchz_fetch_uses_proxy_and_warm_cache_is_local(
     with patch.object(httpx, "AsyncClient") as client:
         get = AsyncMock(return_value=response)
         client.return_value.__aenter__.return_value.get = get
-        result = await hpatchz.ensure_hpatchz(cache=tmp_path, proxy=proxy)
+        result = await hpatchz.ensure_hpatchz(proxy=proxy)
+        assert result.parent == tmp_path / "cache/hpatchz"
         assert client.call_args.kwargs["proxy"] is proxy
         get.assert_awaited_once_with(hpatchz._HPATCHZ_URL)
         assert result.read_bytes() == b"fixture, not an executable"
-        assert await hpatchz.ensure_hpatchz(cache=tmp_path, proxy=proxy) == result
+        assert await hpatchz.ensure_hpatchz(cache=result.parent, proxy=proxy) == result
         assert client.call_count == 1
 
 
