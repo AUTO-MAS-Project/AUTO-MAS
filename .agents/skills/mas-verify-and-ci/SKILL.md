@@ -7,7 +7,7 @@ description: "Use for test design, test changes or review, CI failure diagnosis,
 
 ## 选择验证
 
-- 前端和 Electron 测试按[前端测试指南](../../../frontend/TESTING.md)判断去留：能防严重问题、静态检查和 E2E 覆盖不到、并且走真实边界的用例才留进仓库。开发时验证跑通的一次性测试和 `views/` 下的临时 `.vue` 挂载测试，在 PR 正文贴命令和结果，提交前删掉。多步交互优先写 Playwright E2E。
+- 前端和 Electron 测试按[前端测试指南](../../../frontend/TESTING.md)判断去留：能防严重问题、静态检查和 E2E 覆盖不到、并且走真实边界的用例才留进仓库。开发时验证跑通的一次性测试和 `modules/` 下的临时 `.vue` 挂载测试，在 PR 正文贴命令和结果，提交前删掉。多步交互优先写 Playwright E2E。
 - 后端先查旧测试和已有检查。公共契约、迁移、并发保存、配置损坏或取消收尾等高损失回归，优先保留稳定可重复的代表用例。纯文档、样式和静态检查能覆盖的改动使用现有工具。
 - 从真实路由、配置类、组件或调度入口复现，断言可观察终态。外部依赖可用边界替身，保留被测领域逻辑，避免私有调用计数、伪造模型和源码文本断言。
 - 修改、删除或合并测试时，说明依据和覆盖变化，保留失败证明。CI 红灯本身不足以删用例或降低断言。见 [测试目录](../../../tests/AGENTS.md) 与 [开发规范](https://doc.auto-mas.top/developer/getting-start/development-specifications.html#测试的修改、删除与治理)。
