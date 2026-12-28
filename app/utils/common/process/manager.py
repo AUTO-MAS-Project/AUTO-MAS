@@ -38,8 +38,12 @@ from app.utils import (
 )
 
 from .operations import iter_process_info
-from .runner import create_subprocess
-from .scope import current_process_scope
+from .runner import (
+    ProcessCleanupUnconfirmed,
+    create_subprocess,
+    wait_for_process_cleanup,
+)
+from .scope import OwnedLaunch, current_process_scope, detached_process_context
 from .session import process_in_scope
 
 logger = get_logger("进程管理")
@@ -295,6 +299,14 @@ class ProcessManager:
         self._target_info: ProcessInfo | None = None
         self._target_create_time: float | None = None
         self._drain_tasks: list[asyncio.Task[None]] = []
+        self._owned_launch: OwnedLaunch | None = None
+        self._owned_creation: asyncio.Task[asyncio.subprocess.Process] | None = None
+        self._owned_cleanup: asyncio.Task[None] | None = None
+
+    @property
+    def owned_tree_pending(self) -> bool:
+        """本次专有启动尚未完成确认与清理，调用方不能恢复或切换运行配置。"""
+        return self._owned_launch is not None
 
     @property
     def main_pid(self) -> int | None:
@@ -346,6 +358,7 @@ class ProcessManager:
         owned: bool = True,
         env: dict[str, str] | None = None,
         target_timeout: float = 60.0,
+        owned_tree: bool = False,
     ) -> None:
         """
         启动子进程并跟踪目标进程
@@ -364,8 +377,16 @@ class ProcessManager:
             owned (bool): 是否加入任务清理；游戏由调用方按关闭选项收尾时传 False，进程管理器仍保留跟踪及显式关闭能力。
             env (dict[str, str] | None): 子进程环境变量, 默认 None 表示继承当前进程; 传入时会整体替换, 需要保留现有环境的调用点自行并上 os.environ。elevated 走 ShellExecute, 该分支不支持指定环境。
             target_timeout (float): 指定 ``target_process`` 时等待目标进程出现的超时秒数，默认 60 秒。
+            owned_tree (bool): Windows 普通直属托管进程使用单次启动专有 Job；kill/clear 确认全部成员停止后返回。专有 Job 不允许子进程脱离；需要显式脱离的应用不支持此选项。
         """
 
+        if owned_tree and (
+            not owned or breakaway or elevated or target_process is not None
+        ):
+            raise ValueError("专有进程树只支持当前任务直接拥有的普通进程")
+        scope = current_process_scope.get() if owned_tree else None
+        if owned_tree and scope is None:
+            raise NotImplementedError("专有进程树需要当前任务的进程监管")
         if await self.is_running():
             raise RuntimeError("无法同时管理多个进程")
 
@@ -414,7 +435,10 @@ class ProcessManager:
                 stderr = asyncio.subprocess.PIPE
                 drain_streams.append("stderr")
 
-        self.process = await create_subprocess(
+        ticket = self._owned_launch = (
+            scope.create_owned_launch() if scope is not None else None
+        )
+        creation = create_subprocess(
             program,
             *args,
             breakaway=breakaway,
@@ -424,7 +448,17 @@ class ProcessManager:
             stdout=stdout,
             stderr=stderr,
             env=env,
+            **({"launch_ticket": ticket} if ticket is not None else {}),
         )
+        if ticket is None:
+            self.process = await creation
+        else:
+            # 取消等待不遗失已开始创建的直接进程句柄；收尾先等待创建结算，
+            # 外层也保留 pending，已关闭的 scope 会处理迟到创建的根进程。
+            pending = self._owned_creation = asyncio.create_task(creation)
+            ticket.scope.pending_creations.add(pending)
+            pending.add_done_callback(ticket.scope.pending_creations.discard)
+            self.process = await asyncio.shield(pending)
 
         # 启动协程消费管道流以防止阻塞
         if drain_streams:
@@ -592,8 +626,56 @@ class ProcessManager:
         logger.info(f"原跟踪进程已退出, 改绑后继进程 PID: {self.target_process.pid}")
         return True
 
+    async def _stop_owned_launch(self, launch: OwnedLaunch) -> None:
+        if self._owned_creation is not None:
+            try:
+                await asyncio.shield(self._owned_creation)
+            except (asyncio.CancelledError, Exception):
+                # 创建错误由 open_process 保留；此处仍需确认已得到的句柄。
+                if not self._owned_creation.done():
+                    raise
+        await launch.stop()
+        root = launch.process
+        if root is not None and root.returncode is None:
+            # 登记失败时直接启动的根进程可能尚未归属子 Job；始终只用本次
+            # 创建得到的原句柄，等待真实退出，不用路径或推测 PID。
+            with suppress(ProcessLookupError):
+                root.kill()
+            try:
+                await asyncio.wait_for(root.wait(), timeout=3)
+            except TimeoutError as error:
+                raise ProcessCleanupUnconfirmed("本次启动的根进程未确认退出") from error
+
+    async def _clear_owned_launch(self) -> None:
+        launch = self._owned_launch
+        if launch is None:
+            return
+        task = self._owned_cleanup
+        if task is None or (
+            task.done() and (task.cancelled() or task.exception() is not None)
+        ):
+            task = asyncio.create_task(
+                self._stop_owned_launch(launch), context=detached_process_context()
+            )
+            self._owned_cleanup = task
+            launch.scope.retain_worker(task)
+        try:
+            await wait_for_process_cleanup(task, timeout=8)
+        except asyncio.CancelledError:
+            raise
+        except Exception as error:
+            launch.scope.cleanup_failed = True
+            raise ProcessCleanupUnconfirmed("本次启动进程树未确认停止") from error
+        self._owned_launch = None
+        self._owned_creation = None
+        self._owned_cleanup = None
+
     async def kill(self) -> None:
         """停止监视器并中止所有跟踪的进程"""
+
+        if self._owned_launch is not None:
+            await self.clear()
+            return
 
         if self.target_process is not None and self.target_process.is_running():
             with suppress(psutil.NoSuchProcess, psutil.AccessDenied):
@@ -624,6 +706,9 @@ class ProcessManager:
     async def clear(self) -> None:
         """清空跟踪的进程信息"""
 
+        # 专有进程树的根可能已经退出，不能仅按 returncode 丢弃监管句柄。
+        # 确认所有成员退出后才允许清空或重新启动。
+        await self._clear_owned_launch()
         # 清理残留的排水任务, 避免泄漏
         if self._drain_tasks:
             for task in self._drain_tasks:

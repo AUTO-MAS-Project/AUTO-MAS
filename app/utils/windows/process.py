@@ -25,7 +25,7 @@ from app.utils.common.process.session import (
     restricted_session,
 )
 
-from ..contracts.process import ElevatedProcess
+from ..contracts.process import ElevatedProcess, TaskProcessJob
 
 _query_job = ctypes.WinDLL("kernel32", use_last_error=True).QueryInformationJobObject
 _query_job.argtypes = [
@@ -65,13 +65,15 @@ class WindowsTaskProcessJob:
     # 先挂起创建，加入任务 Job 后再恢复，避免短命包装器抢先派生并退出。
     creation_flags = 0x00000004  # CREATE_SUSPENDED
 
-    def __init__(self, *, kill_on_close: bool = False) -> None:
+    def __init__(
+        self, *, kill_on_close: bool = False, allow_breakaway: bool = True
+    ) -> None:
         self._lock = Lock()
         self._closed = False
         self._stopping = False
-        inherited = self._create_job()
+        inherited = self._create_job(allow_breakaway=allow_breakaway)
         try:
-            detached = self._create_job()
+            detached = self._create_job(allow_breakaway=allow_breakaway)
         except Exception:
             inherited.Close()
             raise
@@ -95,16 +97,17 @@ class WindowsTaskProcessJob:
                 raise
 
     @staticmethod
-    def _create_job() -> Any:
+    def _create_job(*, allow_breakaway: bool = True) -> Any:
         job = win32job.CreateJobObject(None, "")
         try:
             info = win32job.QueryInformationJobObject(
                 job, win32job.JobObjectExtendedLimitInformation
             )
-            # 默认继承任务归属；只有脚本显式申请的新子进程才允许脱离。
-            info["BasicLimitInformation"]["LimitFlags"] |= (
-                win32job.JOB_OBJECT_LIMIT_BREAKAWAY_OK
-            )
+            # 普通 Job 保留显式脱离；专属 Job 必须完整保留本次启动的成员。
+            if allow_breakaway:
+                info["BasicLimitInformation"]["LimitFlags"] |= (
+                    win32job.JOB_OBJECT_LIMIT_BREAKAWAY_OK
+                )
             win32job.SetInformationJobObject(
                 job, win32job.JobObjectExtendedLimitInformation, info
             )
@@ -116,7 +119,14 @@ class WindowsTaskProcessJob:
     def inherited_handle(self) -> int:
         return int(self._handles[False])
 
-    def assign(self, pid: int, *, suspended: bool, breakaway: bool) -> None:
+    def assign(
+        self,
+        pid: int,
+        *,
+        suspended: bool,
+        breakaway: bool,
+        launch_job: "TaskProcessJob | None" = None,
+    ) -> None:
         # 安装线程与任务停止共用这把锁，强杀开始后不得再分配或恢复新进程。
         with self._lock:
             if self._closed or self._stopping:
@@ -134,6 +144,10 @@ class WindowsTaskProcessJob:
                     win32job.AssignProcessToJobObject(job, process)
             finally:
                 process.Close()
+            # 同一次持锁的创建约定：根进程先归属外层 Job，再归属本次启动
+            # 专有子 Job；两者均完成后才恢复线程，后代不会在登记前脱离。
+            if launch_job is not None:
+                launch_job.assign(pid, suspended=False, breakaway=breakaway)
             if suspended:
                 for thread in psutil.Process(pid).threads():
                     handle = win32api.OpenThread(
@@ -346,8 +360,12 @@ class WindowsTaskProcessJob:
 
 class WindowsProcessPlatform:
     @staticmethod
-    def create_task_job(*, kill_on_close: bool = False) -> WindowsTaskProcessJob:
-        return WindowsTaskProcessJob(kill_on_close=kill_on_close)
+    def create_task_job(
+        *, kill_on_close: bool = False, allow_breakaway: bool = True
+    ) -> WindowsTaskProcessJob:
+        return WindowsTaskProcessJob(
+            kill_on_close=kill_on_close, allow_breakaway=allow_breakaway
+        )
 
     supports_elevation = True
     # 后端被 AUTO-MAS-Runtime 用 Job Object 监督（KILL_ON_JOB_CLOSE，且允许

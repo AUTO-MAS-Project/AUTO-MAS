@@ -147,6 +147,9 @@ if TYPE_CHECKING:
     from .common.process.manager import (
         wait_process_window_ready as wait_process_window_ready,
     )
+    from .common.process.runner import (
+        ProcessCleanupUnconfirmed as ProcessCleanupUnconfirmed,
+    )
     from .common.process.runner import ProcessResult as ProcessResult
     from .common.process.runner import ProcessRunner as ProcessRunner
     from .common.security import dpapi_decrypt as dpapi_decrypt
@@ -196,6 +199,10 @@ _LAZY_EXPORTS = {
     "strptime": (".common.log.monitor", "strptime"),
     "ProcessManager": (".common.process.manager", "ProcessManager"),
     "ProcessRunner": (".common.process.runner", "ProcessRunner"),
+    "ProcessCleanupUnconfirmed": (
+        ".common.process.runner",
+        "ProcessCleanupUnconfirmed",
+    ),
     "ProcessInfo": (".common.process.manager", "ProcessInfo"),
     "ProcessResult": (".common.process.runner", "ProcessResult"),
     "is_process_running": (".common.process.manager", "is_process_running"),
@@ -430,6 +437,7 @@ __all__ = [
     "ProcessRunner",
     "ProcessInfo",
     "ProcessResult",
+    "ProcessCleanupUnconfirmed",
     "is_process_running",
     "is_process_alive",
     "wait_process_window_ready",

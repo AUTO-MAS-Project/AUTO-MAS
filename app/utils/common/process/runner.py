@@ -16,7 +16,12 @@ from app.utils import get_logger
 from app.utils.common.process_env import strip_compat_layer_env
 
 from .platform import breakaway_rejected
-from .scope import current_process_scope, current_update_scope, detached_process_context
+from .scope import (
+    OwnedLaunch,
+    current_process_scope,
+    current_update_scope,
+    detached_process_context,
+)
 from .session import restricted_session
 
 logger = get_logger("进程管理")
@@ -309,6 +314,7 @@ async def create_subprocess(
     breakaway: bool = False,
     cleanup: bool = False,
     owned: bool = True,
+    launch_ticket: OwnedLaunch | None = None,
     **kwargs,
 ) -> asyncio.subprocess.Process:
     """按平台标志启动子进程；``breakaway=True`` 时额外脱离监督器的 Job Object。
@@ -335,6 +341,8 @@ async def create_subprocess(
 
     # 仅由明确的收尾命令使用；不加入已关闭的业务任务 Job。
     scope = None if cleanup else current_process_scope.get()
+    if launch_ticket is not None and (scope is not launch_ticket.scope or not owned):
+        raise RuntimeError("本次启动进程树与当前任务不匹配")
     if scope is not None:
         scope.ensure_can_start()
 
@@ -370,6 +378,9 @@ async def create_subprocess(
             creationflags=creation_flags,
             **kwargs,
         )
+    if launch_ticket is not None:
+        # 即使创建后登记失败或外层已关闭，调用方仍能确认直接启动句柄退出。
+        launch_ticket.process = process
     if scope is not None:
         if scope.closed:
             try:
@@ -385,6 +396,9 @@ async def create_subprocess(
                 suspended=bool(scope.creation_flags),
                 writer=current_update_scope.get() is scope,
                 breakaway=bool(creation_flags & platform_process.breakaway_flags),
+                **(
+                    {"owned_launch": launch_ticket} if launch_ticket is not None else {}
+                ),
             )
         except BaseException:
             with suppress(ProcessLookupError):
