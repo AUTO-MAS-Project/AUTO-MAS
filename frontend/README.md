@@ -14,22 +14,15 @@
 ```text
 src/
 ├── api/            # OpenAPI 自动生成的后端客户端（勿手改）
-├── host/           # 插件挂载运行时（installHostRuntime、usePluginUiRuntime、PluginUiMount）
-├── components/
-│   ├── ui/         # @auto-mas/ui 小控件（不认 panel）
-│   ├── blocks/     # @auto-mas/blocks 整块（认 panel）
-│   └── declarative/  # 宿主声明式渲染器
-├── composables/    # 组合式函数（含唯一写队列 useSaveQueue）
-├── i18n/           # 启动期词表与国际化封装
-├── plugins/        # 现行专项辅助入口（声明元数据已由插件 manifest bindings 提供）
-├── router/         # 路由配置
-├── services/       # WebSocket、快照与前端服务
-├── styles/         # 全局样式与外观变量
-├── views/          # 宿主自己的页面（配置编辑器、插件中心、设置、队列等）
-└── main.ts         # 渲染进程入口
+├── shared/         # 最底层通用积木（ui/ 对外对应 @auto-mas/ui）
+├── core/           # 宿主基础设施与跨模块共享数据（config、websocket、i18n、logs、tasks 等）
+├── plugin-panel/   # 插件边界层（blocks、declarative、runtime、widgets）
+├── modules/        # 按业务功能收拢的页面与模块，跨模块只走 public 入口
+├── app/            # 组装层（App.vue、bootstrap、initialization、layout、router）
+└── main.ts         # 渲染进程入口（另有 remoteEntry / desktopMascot / localRdpPreview）
 ```
 
-插件前端唯一规范见 [`docs/plugin/frontend-architecture.md`](../docs/plugin/frontend-architecture.md)。宿主通过 `host` 键注入 `@auto-mas/host`（导出 `usePanel`），`@auto-mas/ui` 与 `@auto-mas/blocks` 控件已归位至 `components/ui/` 与 `components/blocks/`。
+完整分层与依赖边界见 [`ARCHITECTURE.md`](ARCHITECTURE.md)；插件前端接入见 [`docs/plugin/frontend-architecture.md`](../docs/plugin/frontend-architecture.md)。宿主通过 `host` 键注入 `@auto-mas/host`（导出 `usePanel`），`@auto-mas/ui` 与 `@auto-mas/blocks` 分别位于 `shared/ui/` 与 `plugin-panel/blocks/`。
 
 ## 安装依赖
 
