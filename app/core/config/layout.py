@@ -3,14 +3,18 @@
 from __future__ import annotations
 
 import base64
+import errno
+import importlib.util
 import json
 from pathlib import Path
 from typing import TYPE_CHECKING
 from uuid import uuid4
 
-from app.core.operation_restore import check_location
+from app.core.operation_restore import checked_lstat
+from app.models.taskboard import TASKBOARD_STATE_FILENAME
+from app.utils import get_logger
 from app.utils.common.io import read_dict_file, write_file
-from app.utils.common.login_store import KEY, locked_settings
+from app.utils.common.login_store import accounts_for, locked_settings
 
 if TYPE_CHECKING:
     from app.core.config.manager import AppConfig
@@ -18,17 +22,50 @@ if TYPE_CHECKING:
 STEP = "data_directory_layout"
 
 
+logger = get_logger("数据目录迁移")
+
+
+def _exists(path: Path, root: Path) -> bool:
+    """只信任用户指定的工作根；在内部从上到下检查，避免穿过重定向。"""
+    current = root
+    for part in path.relative_to(root).parts:
+        current /= part
+        try:
+            checked_lstat(current)
+        except FileNotFoundError:
+            return False
+    return True
+
+
 def move_legacy_path(source: Path, target: Path, migrations: Path) -> None:
-    # 同卷改名保留运行池的硬链接；拒绝重定向和跨卷复制失败后的半份目录。
-    if check_location(source) is None:
+    root = migrations.parent.parent
+    cache = root / "cache"
+    try:
+        if not _exists(source, root):
+            return
+        # 顶层缓存允许迁盘。内部链接不穿透，避免误搬外部文件。
+        conflict = _exists(target, cache if target.is_relative_to(cache) else root)
+    except ValueError:
+        if not target.is_relative_to(cache):
+            raise
+        logger.warning(
+            f"跳过重定向缓存 source={source.relative_to(root)} target={target.relative_to(root)}"
+        )
         return
-    if check_location(target) is not None:
-        # 旧归档恢复或新旧版交替使用时，现有本机状态（尤其是投递账本）优先。
-        # 不合并 SQLite 主库及边车，不覆盖已有文件，旧副本整份保留。
+    if conflict:
         target = migrations / "conflicts" / uuid4().hex / source.name
-        check_location(target)
+        _exists(target, root)
     target.parent.mkdir(parents=True, exist_ok=True)
-    source.rename(target)
+    try:
+        source.rename(target)
+    except OSError as error:
+        if error.errno != errno.EXDEV or not target.is_relative_to(cache):
+            raise
+        logger.warning(f"缓存跨卷，保留原件 source={source.relative_to(root)}")
+        return
+    logger.info(
+        f"迁移完成 source={source.relative_to(root)} target={target.relative_to(root)} conflict={conflict}"
+    )
 
 
 def _legacy_credentials(path: Path) -> dict:
@@ -54,14 +91,14 @@ def _legacy_credentials(path: Path) -> dict:
 
 def _merge_settings(config: AppConfig) -> None:
     path = config.config_path / "setting.yaml"
-    check_location(path)
+    _exists(path, config.work_path)
     with locked_settings(path) as settings:
         sources = []
         for name in ("desktop-session", "local-rdp"):
             source = config.config_path / name / "credentials.json"
-            if check_location(source) is None:
+            if not _exists(source, config.work_path):
                 continue
-            accounts = settings.setdefault(KEY, {}).setdefault(name, {})
+            accounts = accounts_for(settings, name)
             for account, value in _legacy_credentials(source).items():
                 if account in accounts and accounts[account] != value:
                     raise ValueError(f"{name} 的新旧登录凭据不一致，已保留原件")
@@ -71,14 +108,15 @@ def _merge_settings(config: AppConfig) -> None:
         update = settings.get("Update")
         changed = False
         if isinstance(update, dict) and isinstance(update.get("FluxdownPath"), str):
-            old = Path(update["FluxdownPath"])
+            old = (config.work_path / update["FluxdownPath"]).resolve()
             for folder in ("fluxdown/bin", "fluxdown-cli"):
-                for base in (config.data_path / folder, Path("data") / folder):
-                    if old == base or old.parent == base:
-                        update["FluxdownPath"] = str(
-                            config.cache_path / "fluxdown/bin" / old.relative_to(base)
-                        )
-                        changed = True
+                base = (config.data_path / folder).resolve()
+                if old == base or old.parent == base:
+                    update["FluxdownPath"] = str(
+                        config.cache_path / "fluxdown/bin" / old.relative_to(base)
+                    )
+                    changed = True
+                    break
         if sources or changed:
             write_file(path, settings)
             if read_dict_file(path) != settings:
@@ -87,33 +125,70 @@ def _merge_settings(config: AppConfig) -> None:
                 source.unlink()
 
 
+def _migrate_maafw(config: AppConfig) -> bool:
+    """已加载旧插件时保留其视图和运行池，更新插件后的启动再迁移。"""
+    if importlib.util.find_spec("maafw_interface") is not None:
+        try:
+            from maafw_interface.native.layout import cache_root
+        except ImportError:
+            logger.warning("当前 MaaFW 插件仍使用旧目录，推迟迁移托管视图和运行池")
+            return False
+        if cache_root(config.work_path) != config.cache_path:
+            raise ValueError("MaaFW 缓存目录与宿主不一致")
+    migrations = config.backup_path / "migrations"
+    for name in ("maafw_runtime_pool", "maafw_agent_venvs", "maafw_env_cache"):
+        move_legacy_path(
+            config.config_path / name, config.cache_path / name, migrations
+        )
+    for name in ("mfw", "maafw_blobs", "maafw_agent_constraints", "maafw_update_cache"):
+        move_legacy_path(config.data_path / name, config.cache_path / name, migrations)
+    for name in (
+        "maafw_update_operations",
+        "maafw_project_state",
+        "maafw_project_locks",
+    ):
+        move_legacy_path(config.data_path / name, config.state_path / name, migrations)
+    for backup in config.data_path.glob("*/MaaFWBackups"):
+        if backup.parent.is_symlink() or backup.parent.is_junction():
+            continue
+        move_legacy_path(
+            backup, config.backup_path / backup.parent.name / backup.name, migrations
+        )
+    return True
+
+
 def migrate_layout(config: AppConfig, record_path: Path) -> None:
     """激活脚本前移动删除暂存和运行数据；中断后只处理还存在的来源。"""
     record = read_dict_file(record_path)
     if record and record.get("version") != 2:
         raise ValueError("配置迁移记录版本无效")
-    if record.get("steps", {}).get(STEP, {}).get("state") == "complete":
+    progress = record.get("steps", {}).get(STEP, {})
+    if progress.get("state") == "complete":
+        if progress.get("maafw_pending") and _migrate_maafw(config):
+            del progress["maafw_pending"]
+            write_file(record_path, record)
         return
     cfg, data = config.config_path, config.data_path
     cache, state, temp = config.cache_path, config.state_path, config.temp_path
     migrations = config.backup_path / "migrations"
     _merge_settings(config)
-    for name in ("maafw_runtime_pool", "maafw_agent_venvs", "maafw_env_cache"):
-        move_legacy_path(cfg / name, cache / name, migrations)
+    if not _migrate_maafw(config):
+        record.setdefault("version", 2)
+        record.setdefault("steps", {})[STEP] = {"maafw_pending": True}
+        write_file(record_path, record)
+    move_legacy_path(
+        cfg / "maa_option.json", cache / "maa/config/maa_option.json", migrations
+    )
     for name in (
-        "taskboard_state.json",
+        TASKBOARD_STATE_FILENAME,
         "desktop-session/pending_reboot_resolved.json",
     ):
         move_legacy_path(cfg / name, state / name, migrations)
-    if check_location(cfg / "upgrade-backup-state.json") is not None:
+    if _exists(cfg / "upgrade-backup-state.json", config.work_path):
         from app.core.config.upgrade_backup import move_upgrade_state
 
         move_upgrade_state(config.work_path)
     for name in (
-        "mfw",
-        "maafw_blobs",
-        "maafw_agent_constraints",
-        "maafw_update_cache",
         "history-capture",
         "downloads",
         "script_update",
@@ -130,7 +205,6 @@ def migrate_layout(config: AppConfig, record_path: Path) -> None:
     for name in (
         "maafw_resolution_journal",
         "maafw_notifications",
-        "maafw_project_locks",
     ):
         move_legacy_path(data / name, state / name, migrations)
     for source, target in (
@@ -141,22 +215,29 @@ def migrate_layout(config: AppConfig, record_path: Path) -> None:
         ("fluxdown/bin", cache / "fluxdown/bin"),
         ("fluxdown-cli", cache / "fluxdown/bin"),
         ("fluxdown/install_tmp", temp / "fluxdown/install_tmp"),
-        ("fluxdown/server", state / "fluxdown/server"),
-        ("fluxdown/local", state / "fluxdown/local"),
-        ("fluxdown_server", state / "fluxdown/server"),
-        ("fluxdown_local", state / "fluxdown/local"),
         (".script-removals", temp / ".script-removals"),
         ("_removal_staging", temp / ".script-removals"),
     ):
         move_legacy_path(data / source, target, migrations)
-    for script in data.iterdir():
+    # 顺序与旧版运行时选取活跃目录的规则一致；目标已存在时仅归档其余副本。
+    local = ("fluxdown_local", "fluxdown/local")
+    if not _exists(data / "fluxdown_local/portable_data", config.work_path):
+        local = local[::-1]
+    for name, sources in (
+        ("server", ("fluxdown_server", "fluxdown/server")),
+        ("local", local),
+    ):
+        for source in sources:
+            move_legacy_path(data / source, state / "fluxdown" / name, migrations)
+    for script in data.iterdir() if data.is_dir() else ():
         if not script.is_dir() or script.is_symlink() or script.is_junction():
             continue
         move_legacy_path(script / "Temp", temp / script.name / "Temp", migrations)
-        for name in ("GeneralBackups", "MaaFWBackups"):
-            move_legacy_path(
-                script / name, config.backup_path / script.name / name, migrations
-            )
+        move_legacy_path(
+            script / "GeneralBackups",
+            config.backup_path / script.name / "GeneralBackups",
+            migrations,
+        )
     for folder in (
         cfg / "desktop-session",
         cfg / "local-rdp",
@@ -164,7 +245,7 @@ def migrate_layout(config: AppConfig, record_path: Path) -> None:
         data / "fluxdown",
     ):
         if (
-            check_location(folder) is not None
+            _exists(folder, config.work_path)
             and folder.is_dir()
             and not any(folder.iterdir())
         ):
@@ -182,8 +263,12 @@ def finish_layout(config: AppConfig, record_path: Path) -> None:
     move_legacy_path(
         config.data_path / "replays", config.cache_path / "replays", target
     )
+    legacy = config.config_path / "legacy-json"
+    if _exists(legacy, config.work_path):
+        for source in legacy.iterdir():
+            move_legacy_path(source, target / "legacy-json" / source.name, target)
+        legacy.rmdir()
     for pattern in (
-        "legacy-json",
         "legacy-game",
         "legacy-plugin",
         "legacy-*-plugin",
@@ -193,5 +278,5 @@ def finish_layout(config: AppConfig, record_path: Path) -> None:
         for source in config.config_path.glob(pattern):
             move_legacy_path(source, target / source.name, target)
     record.setdefault("version", 2)
-    steps[STEP] = {"state": "complete"}
+    steps.setdefault(STEP, {})["state"] = "complete"
     write_file(record_path, record)

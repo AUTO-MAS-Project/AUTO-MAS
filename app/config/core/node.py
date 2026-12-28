@@ -941,22 +941,6 @@ class ConfigNode(BaseModel):
             fallback=fallback,
         )
 
-    def write_if_changed(self, path: Path, payload: dict[str, Any]) -> bool:
-        """激活、还原也会推进修订号，内容相同就保留原文件。"""
-        current = (
-            _utils_io.read_dict_file(path, allow_empty=True) if path.is_file() else None
-        )
-        return self._write_payload(path, payload, current)
-
-    @staticmethod
-    def _write_payload(
-        path: Path, payload: dict[str, Any], current: dict[str, Any] | None
-    ) -> bool:
-        if current == payload:
-            return False
-        _utils_io.write_file(path, payload)
-        return True
-
     async def to_dict(self) -> dict[str, Any]:
         """已激活节点导出 / 落盘。
 

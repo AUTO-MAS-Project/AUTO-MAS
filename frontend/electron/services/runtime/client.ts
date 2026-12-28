@@ -1160,11 +1160,16 @@ export class RuntimeClient extends EventEmitter {
       }
     )
     await ready
-    return async () => {
-      closing = true
-      session.child.stdin.end()
-      await ended
-    }
+    // 使用同一租约的 hello，避免暖启动额外拉起 version 进程。
+    const { capabilities } = await session.hello
+    return Object.assign(
+      async () => {
+        closing = true
+        session.child.stdin.end()
+        await ended
+      },
+      { capabilities }
+    )
   }
 
   baselineDigest(options?: RuntimeRunOptions): Promise<RuntimeRunResult> {

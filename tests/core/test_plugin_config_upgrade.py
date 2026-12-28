@@ -73,9 +73,12 @@ def test_tool_upgrade_recovers_from_legacy_settings_after_retry(
             },
         },
     )
-    source = legacy_tool_settings(tmp_path)
+    source = legacy_tool_settings(tmp_path, backup_dir=tmp_path / "backup/migrations")
     config_io.write_file(settings, {"History": {"VideoStorageLimitMiB": 1234}})
-    migrate_tool_settings(tmp_path, legacy_tool_settings(tmp_path))
+    migrate_tool_settings(
+        tmp_path,
+        legacy_tool_settings(tmp_path, backup_dir=tmp_path / "backup/migrations"),
+    )
     doc = config_io.read_dict_file(tools)
     obs, display = [doc["data"][item["uid"]] for item in doc["order"]]
     assert obs["replay"] == {"enabled": enabled, "port": 4477, "password": "DPAPI:old"}
@@ -105,7 +108,9 @@ def test_default_tool_settings_do_not_require_plugins(tmp_path):
             },
         },
     )
-    assert legacy_tool_settings(tmp_path) == {}
+    assert (
+        legacy_tool_settings(tmp_path, backup_dir=tmp_path / "backup/migrations") == {}
+    )
 
 
 @pytest.mark.parametrize(
@@ -141,15 +146,15 @@ def test_account_webhook_upgrade_only_removes_empty_shadow(tmp_path, kind):
         },
     )
     original = path.read_bytes()
-    migrate_account_webhooks(tmp_path)
+    migrate_account_webhooks(tmp_path, backup_dir=tmp_path / "backup/migrations")
     migrated = config_io.read_dict_file(path)["data"][sid]["users"]["data"]
     assert migrated[first] == {"Notify_CustomWebhooks": old}
     assert migrated[second] == users["data"][second]
     once = path.read_bytes()
-    migrate_account_webhooks(tmp_path)
+    migrate_account_webhooks(tmp_path, backup_dir=tmp_path / "backup/migrations")
     assert path.read_bytes() == once
     assert (
-        tmp_path / "legacy-json/v2.3-webhooks/scripts.yaml"
+        tmp_path / "backup/migrations/legacy-json/v2.3-webhooks/scripts.yaml"
     ).read_bytes() == original
 
 
@@ -662,7 +667,7 @@ def test_interrupted_plan_write_does_not_leave_migration_marker(tmp_path, monkey
     config = tmp_path / "config"
     config.mkdir()
     marker = tmp_path / "backup" / (operation + ".migration")
-    retire_baah_plans(config)
+    retire_baah_plans(config, backup_dir=tmp_path / "backup/migrations")
     assert not marker.exists()
     plans = config / "plans.yaml"
     plans.write_text(
@@ -675,5 +680,5 @@ def test_interrupted_plan_write_does_not_leave_migration_marker(tmp_path, monkey
 
     monkeypatch.setattr(config_io, "atomic_write", fail)
     with pytest.raises(OSError, match="interrupted"):
-        retire_baah_plans(config)
+        retire_baah_plans(config, backup_dir=tmp_path / "backup/migrations")
     assert "BAAHPlanConfig" in plans.read_text(encoding="utf8")

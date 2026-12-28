@@ -431,11 +431,18 @@ export class PluginBatchService {
       branchAbort.abort(new Error('本批操作锁已释放'))
     })
     signal.addEventListener('abort', stop)
-    const op = newOperation(version, saved.initializedVersion, undefined, false, {
-      ...saved.initializedEnvironment?.excludedVersions,
-    })
+    const op = newOperation(
+      version,
+      saved.initializedVersion,
+      undefined,
+      false,
+      {
+        ...saved.initializedEnvironment?.excludedVersions,
+      },
+      false,
+      capabilities.hello.capabilities
+    )
     const twoDir = capabilities.hello.capabilities.includes('operation.two_dir_backup.v1')
-    if (twoDir) op.backup.directories = ['config', 'data']
     op.kind = 'online_plugin_batch'
     const newId = op.operationId
     let id = existingId ?? newId
@@ -781,7 +788,7 @@ export class PluginBatchService {
       checkpoint(appRoot, op, 'backing_up')
       progress('正在核对关停前的最后写入与备份')
       op.failureEvidence.lastSuccessfulStage = 'verify_takeover'
-      op.backup = await handoff.quiescentBackup(op.kind)
+      op.backup = await handoff.quiescentBackup(op.kind, op.backup.directories)
       op.failureEvidence.lastSuccessfulStage = 'backup_quiescent'
       if (receipt.success !== true || receipt.items.some(i => i.status !== 'done')) {
         if (!op.pluginBatch!.lifecycleError && lifecycleError instanceof Error)

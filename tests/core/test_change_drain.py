@@ -151,7 +151,7 @@ async def test_backup_requires_drained_owner_and_distinguishes_flush_failure(
                 def occupied(*_, failure=error):
                     raise failure
 
-                patch.setattr(core_api, "publish_online_backup", occupied)
+                patch.setattr(core_api, "publish_backup", occupied)
                 failed = await client.post(f"{path}/backup", json=body)
                 assert failed.json()["detail"] == {
                     "canSafelyResume": True,
@@ -186,7 +186,7 @@ async def test_online_backup_holds_gate_and_config_execution_barrier(
         threading.Event(),
         asyncio.Event(),
     )
-    publish = core_api.publish_online_backup
+    publish = core_api.publish_backup
 
     def snapshot(*args):
         entered.set()
@@ -198,7 +198,7 @@ async def test_online_backup_holds_gate_and_config_execution_barrier(
         async with config_manager.execution_gate():
             (tmp_path / "late-write").touch()
 
-    monkeypatch.setattr(core_api, "publish_online_backup", snapshot)
+    monkeypatch.setattr(core_api, "publish_backup", snapshot)
     monkeypatch.setattr(core_api.Config, "work_path", tmp_path)
     async with change_client(app) as client:
         assert (

@@ -433,23 +433,15 @@ def _pack_files(
     return expected
 
 
-def publish_online_backup(root: Path, operation_id: str) -> dict:
-    """无生命周期计划的旧入口也遵循 Electron 已协商的目录范围。"""
-    path = _active_path(root)
-    if check_location(path) is None:
-        snapshot = BackupSnapshot(roots=LEGACY_ROOTS)
-    else:
-        active = _record(path)
-        if active["operationId"] != operation_id:
-            raise ValueError("操作备份编号与当前批次不一致")
-        snapshot = BackupSnapshot.from_operation(active)
-    return publish_backup(root, operation_id, snapshot=snapshot)
-
-
 def publish_backup(
     root: Path, operation_id: str, *, snapshot: BackupSnapshot | None = None
 ) -> dict:
     relative = archive_name(operation_id)
+    if snapshot is None and check_location(_active_path(root)) is not None:
+        active = _record(_active_path(root))
+        if active["operationId"] != operation_id:
+            raise ValueError("操作备份编号与当前批次不一致")
+        snapshot = BackupSnapshot.from_operation(active)
     final = root / relative
     check_location(final)
     final.parent.mkdir(exist_ok=True)

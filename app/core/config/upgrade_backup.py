@@ -90,9 +90,12 @@ class _DirectoryCleanup(BaseModel):
     digest: str
 
 
-class _BackupState(BaseModel):
+class _LegacyVersions(BaseModel):
     data_version: ReleaseVersion | None = None
     ready_version: ReleaseVersion | None = None
+
+
+class _BackupState(BaseModel):
     attempts: list[_BackupAttempt] = Field(default_factory=list)
     selected_directory: str | None = None
     use_default_directory: bool = False
@@ -129,18 +132,24 @@ _VERSION_FILE = ".upgrade-backup-version"
 def move_upgrade_state(root: Path) -> None:
     """准备升级备份早于配置激活。旧操作归档中的版本仍属于同批 data.db。"""
     source = root / "config" / UPGRADE_BACKUP_STATE
-    if check_location(source) is None:
-        return
     target = root / "state" / UPGRADE_BACKUP_STATE
     marker = root / "data" / _VERSION_FILE
-    if check_location(target) is not None and check_location(marker) is None:
-        # 旧三目录归档没有独立版本标记，只取回数据版本，保留本机归档登记和偏好。
-        old = _BackupState.model_validate_json(source.read_bytes())
+    pending = root / "data" / UPGRADE_MIGRATION_MARK
+    # 旧归档只导入一次。之后只读与 data.db 一起恢复的版本文件。
+    if check_location(pending) is not None:
+        version = _release_version(pending.read_text(encoding="ascii"))
+        if version is None:
+            raise ValueError("升级备份迁移标记无效")
+        check_location(marker)
+        atomic_write(marker, f"pending:{version}".encode("ascii"))
+        pending.unlink()
+    if check_location(source) is None:
+        return
+    if check_location(marker) is None:
+        old = _LegacyVersions.model_validate_json(source.read_bytes())
         if old.data_version:
-            if old.data_version != old.ready_version:
-                marker = root / "data" / UPGRADE_MIGRATION_MARK
-            if check_location(marker) is None:
-                atomic_write(marker, old.data_version.encode("ascii"))
+            prefix = "" if old.data_version == old.ready_version else "pending:"
+            atomic_write(marker, (prefix + old.data_version).encode("ascii"))
     move_legacy_path(source, target, root / "backup/migrations")
 
 
@@ -310,14 +319,14 @@ class UpgradeBackup:
         self.state_path = self.root / "state" / UPGRADE_BACKUP_STATE
         # 随 data.db 回滚的只有数据所属发行版；归档登记、目录偏好和清理任务留在本机。
         self.version_path = self.root / "data" / _VERSION_FILE
-        self.migration_mark = root / "data" / UPGRADE_MIGRATION_MARK
+        self.data_version: str | None = None
+        self.pending = False
         self.state = _BackupState()
         self.attempt: _BackupAttempt | None = None
         self.error: Exception | None = None
         self.outcome: Literal["success", "failure"] | None = None
         self.downgrade = False
         self.prepared = False
-        self.using_migration_mark = False
         self.lock = Lock()
 
     def _save(self) -> None:
@@ -445,30 +454,15 @@ class UpgradeBackup:
         try:
             self.state = _BackupState.model_validate_json(self.state_path.read_bytes())
         except FileNotFoundError:
-            self.state.data_version = _release_version(config.get("initializedVersion"))
-            self.state.ready_version = self.state.data_version
-        if _is_redirected(self.version_path) or _is_redirected(
-            self.version_path.parent
-        ):
-            raise ValueError("升级备份数据版本路径被重定向")
-        try:
-            saved = _release_version(self.version_path.read_text(encoding="ascii"))
-        except FileNotFoundError:
             pass
+        if check_location(self.version_path) is None:
+            self.data_version = _release_version(config.get("initializedVersion"))
         else:
-            if saved is None:
+            saved = self.version_path.read_text(encoding="ascii")
+            self.pending = saved.startswith("pending:")
+            self.data_version = _release_version(saved.removeprefix("pending:"))
+            if self.data_version is None:
                 raise ValueError("升级备份数据版本无效")
-            if self.state.data_version != saved:
-                self.state.data_version = self.state.ready_version = saved
-        try:
-            marked_version = self.migration_mark.read_text(encoding="ascii")
-        except FileNotFoundError:
-            pass
-        else:
-            self.using_migration_mark = True
-            self.state.data_version = _release_version(marked_version)
-            if self.state.data_version is None:
-                raise ValueError("升级备份迁移标记无效")
         try:
             configured = (
                 None
@@ -484,7 +478,7 @@ class UpgradeBackup:
         if not self.enabled:
             self.prepared = True
             return None
-        source = self.state.data_version
+        source = self.data_version
         if source is None:
             self.prepared = True
             if any(
@@ -502,7 +496,7 @@ class UpgradeBackup:
         creates_snapshot = target_version > source_version
         self.downgrade = target_version < source_version
         if creates_snapshot:
-            if self.state.ready_version != source:
+            if self.pending:
                 # 启动失败的版本可能只迁移了一部分，不能替换原有回退点。
                 self.prepared = True
                 return "source_not_ready"
@@ -582,23 +576,13 @@ class UpgradeBackup:
         return None
 
     def begin_migration(self) -> bool:
-        """持久化迁移边界。主状态写入失败时使用数据目录内的独立标记。"""
-
-        if self.prepared and not self.using_migration_mark:
-            if self.state.data_version == self.version:
-                return True
-            self.state.data_version = self.version
-            try:
-                self._save()
-                atomic_write(self.version_path, self.version.encode("ascii"))
-            except OSError as error:
-                self.error = error
-            else:
-                return True
-        # 若连此标记都无法保存，必须阻止迁移，否则无法证明下次读取的是旧数据。
-        atomic_write(self.migration_mark, self.version.encode("ascii"))
-        self.using_migration_mark = True
-        return False
+        """迁移开始和业务就绪通过同一文件原子切换，写入失败必须停止迁移。"""
+        if not self.prepared or self.data_version != self.version:
+            check_location(self.version_path)
+            atomic_write(self.version_path, f"pending:{self.version}".encode("ascii"))
+            self.data_version = self.version
+            self.pending = True
+        return self.prepared
 
     def finish(self) -> None:
         """仅在当前版本业务就绪后确认升级，并轮换已登记的备份。"""
@@ -609,26 +593,13 @@ class UpgradeBackup:
     def _finish(self) -> None:
         if not self.prepared:
             return
-        if (
-            self.state.ready_version != self.version
-            or self.using_migration_mark
-            or not self.state_path.is_file()
-        ):
+        if self.pending or not self.version_path.exists():
             atomic_write(self.version_path, self.version.encode("ascii"))
-            self.state.data_version = self.version
-            self.state.ready_version = self.version
+            self.pending = False
+        if not self.state_path.is_file():
             self._save()
-            if self.using_migration_mark:
-                self.migration_mark.unlink(missing_ok=True)
-        if not self.version_path.exists():
-            atomic_write(self.version_path, self.version.encode("ascii"))
         self._finish_directory_cleanup()
-        if (
-            not self.enabled
-            or self.downgrade
-            or self.error is not None
-            or self.using_migration_mark
-        ):
+        if not self.enabled or self.downgrade or self.error is not None:
             return
 
         if self.attempt is not None:

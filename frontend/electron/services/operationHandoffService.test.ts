@@ -209,3 +209,19 @@ it('requires a verified data restore before starting the previous environment', 
     fs.rmSync(root, { recursive: true, force: true })
   }
 })
+
+it.each(['reused', 'rebacked_up'])(
+  '新版 Runtime 保持旧在线批次声明的三目录范围 %s',
+  async verifiedAtStop => {
+    const directories = ['config', 'data', 'history']
+    const backup = { ...fixture.backup, directories, verifiedAtStop }
+    const operation = vi.fn().mockResolvedValue(success({ oldBackendExited: true, backup }))
+    const handoff = new OperationHandoff({ operation }, '/user', id)
+    await expect(handoff.quiescentBackup('online_plugin_batch', directories)).resolves.toEqual(
+      backup
+    )
+    await expect(
+      handoff.quiescentBackup('online_plugin_batch', ['config', 'data'])
+    ).rejects.toThrow('备份目录清单无效')
+  }
+)

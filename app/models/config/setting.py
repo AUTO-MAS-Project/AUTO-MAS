@@ -22,8 +22,7 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
-from pathlib import Path
-from typing import Annotated, Any, Literal
+from typing import Annotated, Literal
 
 from pydantic import (
     BaseModel,
@@ -100,17 +99,6 @@ class FluxdownRecord(BaseModel):
 
 class GlobalConfig(DomainEntry):
     "全局配置"
-
-    def write_if_changed(self, path: Path, payload: dict[str, Any]) -> bool:
-        # 登录进程也能独立更新密文。只在落盘时合并，避免将凭据暴露给配置 API。
-        from app.utils.common.login_store import KEY, locked_settings
-
-        with locked_settings(path) as current:
-            if KEY in current:
-                payload = {**payload, KEY: current[KEY]}
-            return self._write_payload(
-                path, payload, current if path.is_file() else None
-            )
 
     class PluginHostFields(ConfigGroup):
         max_operations: int = Field(default=32, ge=1, description="插件命令并发上限")

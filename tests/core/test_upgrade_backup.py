@@ -699,3 +699,16 @@ def test_legacy_operation_rollback_keeps_local_archive_registry(tmp_path):
     assert restored.attempt and restored.attempt.source == "v5.8.0"
     assert restored.state.attempts[0].id == first.state.attempts[0].id
     assert not old.exists()
+
+
+def test_restored_partial_migration_never_inherits_local_ready_version(tmp_path):
+    _install(tmp_path, "5.7.0")
+    first = _start(tmp_path, "5.9.0")
+    first.finish()
+    assert "data_version" not in json.loads(first.state_path.read_bytes())
+    first.version_path.unlink()
+    old = tmp_path / "config/upgrade-backup-state.json"
+    old.write_text(json.dumps({"data_version": "v5.9.0", "ready_version": "v5.8.0"}))
+    restored = UpgradeBackup(root=tmp_path, desktop_version="5.9.1")
+    assert restored.prepare() == "source_not_ready"
+    assert restored.attempt is None

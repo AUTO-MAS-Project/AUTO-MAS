@@ -1514,6 +1514,33 @@ def _delete_script_data(directory: NativePath) -> None:
         raise OSError(f"无法清理托管数据目录: {directory}")
 
 
+def _script_artifacts(temp_path: NativePath, backup_path: NativePath, uid: UUID):
+    for parent, names in (
+        (temp_path / str(uid), ("Temp",)),
+        (backup_path / str(uid), ("GeneralBackups", "MaaFWBackups")),
+    ):
+        if parent.is_symlink() or parent.is_junction():
+            continue
+        for name in names:
+            yield parent / name
+
+
+def _discard_staged(
+    staged: NativePath, backup_path: NativePath, uid: UUID, *, once: bool = False
+) -> None:
+    # 最后移除暂存项，文件占用或中断时留给下次回收重试。
+    for path in _script_artifacts(staged.parent.parent, backup_path, uid):
+        remove_tree(path, missing_ok=True)
+        with suppress(OSError):
+            path.parent.rmdir()
+    if staged.is_file() and not staged.is_symlink():
+        staged.unlink()
+    elif once:
+        remove_tree(staged, missing_ok=True)
+    else:
+        _delete_script_data(staged)
+
+
 def _prune_empty_staging(staging: NativePath) -> None:
     with suppress(OSError):
         staging.rmdir()
@@ -1534,6 +1561,7 @@ class ScriptConfigCollection(ConfigCollection[ScriptConfigType]):
                     self._process_staged_removals,
                     Config.data_path,
                     Config.temp_path,
+                    Config.backup_path,
                     payload,
                 )
             )
@@ -1559,7 +1587,11 @@ class ScriptConfigCollection(ConfigCollection[ScriptConfigType]):
 
             def clean() -> None:
                 self._process_staged_removals(
-                    data_path, Config.temp_path, read_dict_file(path), live=live
+                    data_path,
+                    Config.temp_path,
+                    Config.backup_path,
+                    read_dict_file(path),
+                    live=live,
                 )
 
             await run_in_worker(clean)
@@ -1568,6 +1600,7 @@ class ScriptConfigCollection(ConfigCollection[ScriptConfigType]):
     def _process_staged_removals(
         data_path: NativePath,
         temp_path: NativePath,
+        backup_path: NativePath,
         document: dict[str, Any],
         *,
         live: set[UUID] | None = None,
@@ -1602,13 +1635,16 @@ class ScriptConfigCollection(ConfigCollection[ScriptConfigType]):
                     if uid in live or uid in script_uids or str(uid) != staged.name:
                         continue
                     # 持锁期间只尝试一次，被占用的文件留到下一轮。
-                    remove_tree(staged, missing_ok=True)
+                    _discard_staged(staged, backup_path, uid, once=True)
                 elif uid in script_uids:
+                    if staged.is_file() and not staged.is_symlink():
+                        staged.unlink()
+                        continue
                     if _script_data_exists(directory):
                         raise OSError(f"托管目录及待恢复目录都存在: {directory}")
                     staged.rename(directory)
                 else:
-                    _delete_script_data(staged)
+                    _discard_staged(staged, backup_path, uid)
             except OSError:
                 logger.opt(exception=True).warning(f"托管目录清理未完成: {staged}")
         _prune_empty_staging(staging)
@@ -1672,8 +1708,13 @@ async def _remove_script_data(
 
     data_path = Config.data_path
     assert event.uid is not None
-    directory = data_path / str(event.uid)
-    if not _script_data_exists(directory):
+    uid = event.uid
+    directory = data_path / str(uid)
+    has_data = _script_data_exists(directory)
+    if not has_data and not any(
+        _script_data_exists(path)
+        for path in _script_artifacts(Config.temp_path, Config.backup_path, uid)
+    ):
         return
 
     staging = Config.temp_path / _REMOVAL_STAGING
@@ -1687,17 +1728,24 @@ async def _remove_script_data(
         staging.mkdir(parents=True, exist_ok=True)
         try:
             # Windows 上仍被句柄阻止删除的目录在这一步即拒绝。
-            directory.rename(staged)
+            if has_data:
+                directory.rename(staged)
+            else:
+                # 只有临时文件或备份时，以空文件登记待回收的托管。
+                staged.touch(exist_ok=False)
         except OSError as error:
             raise OSError(f"无法清理托管数据目录: {directory}") from error
 
     def restore() -> None:
         if _script_data_exists(staged):
-            staged.rename(directory)
+            if has_data:
+                staged.rename(directory)
+            else:
+                staged.unlink()
         _prune_empty_staging(staging)
 
     def discard() -> None:
-        _delete_script_data(staged)
+        _discard_staged(staged, Config.backup_path, uid)
         _prune_empty_staging(staging)
 
     async def undo_remove() -> None:

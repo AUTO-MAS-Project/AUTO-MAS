@@ -458,3 +458,80 @@ def test_layout_invalid_credentials_do_not_commit_partial_settings(isolated_app_
         "local-rdp": {"host": "BAUG"},
     }
     assert not desktop.exists() and not rdp.exists()
+
+
+@pytest.mark.asyncio
+async def test_taskboard_migrates_before_data_root_exists(isolated_app_paths):
+    from app.core.config.layout import migrate_layout
+    from app.core.taskboard import TaskboardManager
+
+    config = isolated_app_paths
+    config.data_path.rmdir()
+    original = config.config_path / "TaskboardData.json"
+    config_io.write_file(original, {"selected_games": ["a"], "weekly_games": ["b"]})
+    migrate_layout(config, config.config_path / ".config-migration-v2.json")
+    board = TaskboardManager()
+    assert (await board.load_state()).selected_games == ["a"]
+    await board.save_selection(["c"])
+    assert (await board.load_state()).weekly_games == ["b"]
+    assert config_io.read_dict_file(config.state_path / original.name)[
+        "selected_games"
+    ] == ["c"]
+    assert not original.exists()
+
+
+@pytest.mark.parametrize("portable", [True, False])
+def test_fluxdown_preserves_active_directory(isolated_app_paths, portable):
+    from app.core.config.layout import migrate_layout
+
+    config = isolated_app_paths
+    for folder in (
+        "fluxdown/server",
+        "fluxdown/local",
+        "fluxdown_server",
+        "fluxdown_local",
+    ):
+        root = config.data_path / folder
+        root.mkdir(parents=True)
+        (root / "origin").write_text(folder)
+    if portable:
+        (config.data_path / "fluxdown_local/portable_data").mkdir()
+    settings = config.config_path / "setting.yaml"
+    config_io.write_file(
+        settings, {"Update": {"FluxdownPath": "data/bin/../fluxdown/bin/cli.exe"}}
+    )
+    migrate_layout(config, config.config_path / ".config-migration-v2.json")
+    assert (
+        config.state_path / "fluxdown/server/origin"
+    ).read_text() == "fluxdown_server"
+    assert (config.state_path / "fluxdown/local/origin").read_text() == (
+        "fluxdown_local" if portable else "fluxdown/local"
+    )
+    assert config_io.read_dict_file(settings)["Update"]["FluxdownPath"] == str(
+        config.cache_path / "fluxdown/bin/cli.exe"
+    )
+    assert len(list((config.backup_path / "migrations/conflicts").rglob("origin"))) == 2
+
+
+def test_worker_tools_need_no_host_config(tmp_path):
+    _run_config_startup(
+        tmp_path,
+        """
+import asyncio
+import sys
+from pathlib import Path
+from app.utils.common import fluxdown_cli, game_resolution, hpatchz
+state = Path.cwd() / "state"
+exe = Path("dummy.exe")
+exe.touch()
+assert fluxdown_cli._server_data_dir(exe) == state / "fluxdown/server"
+assert fluxdown_cli._local_cli_exe(exe).parent == state / "fluxdown/local"
+assert game_resolution._default_journal_dir() == state / "maafw_resolution_journal"
+cache = Path.cwd() / "cache/hpatchz"
+cache.mkdir(parents=True)
+hpatchz.update_native.HPATCHZ_FILENAME = "fixture"
+(cache / "fixture").touch()
+assert asyncio.run(hpatchz.ensure_hpatchz(cache=cache)) == cache / "fixture"
+assert "app.core.config" not in sys.modules
+""",
+    )

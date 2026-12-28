@@ -217,9 +217,9 @@ class _RegistryValueSnapshot:
 
 
 def _default_journal_dir() -> Path:
-    from app.utils.common import work_paths
+    from .environment import state_directory
 
-    return work_paths.current().state_path / "maafw_resolution_journal"
+    return state_directory() / "maafw_resolution_journal"
 
 
 def resolve_unity_registry_path(exe_path: Path) -> str | None:

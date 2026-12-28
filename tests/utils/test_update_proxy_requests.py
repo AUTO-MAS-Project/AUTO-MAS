@@ -21,9 +21,6 @@ async def test_cold_hpatchz_fetch_uses_proxy_and_warm_cache_is_local(
     with ZipFile(archive, "w") as zip_file:
         zip_file.writestr(hpatchz._HPATCHZ_MEMBER, b"fixture, not an executable")
     payload = archive.getvalue()
-    from app.core import Config
-
-    monkeypatch.setattr(Config, "cache_path", tmp_path)
     monkeypatch.setattr(hpatchz.update_native, "HPATCHZ_FILENAME", "hpatchz.exe")
     monkeypatch.setattr(
         hpatchz, "_HPATCHZ_ZIP_SHA256", hashlib.sha256(payload).hexdigest()
@@ -35,11 +32,11 @@ async def test_cold_hpatchz_fetch_uses_proxy_and_warm_cache_is_local(
     with patch.object(httpx, "AsyncClient") as client:
         get = AsyncMock(return_value=response)
         client.return_value.__aenter__.return_value.get = get
-        result = await hpatchz.ensure_hpatchz(proxy=proxy)
+        result = await hpatchz.ensure_hpatchz(cache=tmp_path, proxy=proxy)
         assert client.call_args.kwargs["proxy"] is proxy
         get.assert_awaited_once_with(hpatchz._HPATCHZ_URL)
         assert result.read_bytes() == b"fixture, not an executable"
-        assert await hpatchz.ensure_hpatchz(proxy=proxy) == result
+        assert await hpatchz.ensure_hpatchz(cache=tmp_path, proxy=proxy) == result
         assert client.call_count == 1
 
 

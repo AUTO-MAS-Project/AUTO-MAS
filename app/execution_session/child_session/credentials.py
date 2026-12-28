@@ -8,8 +8,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from app.utils.common.io import write_file
-from app.utils.common.login_store import KEY, locked_settings
 from app.utils.common.login_store import CredentialError as CredentialError
+from app.utils.common.login_store import accounts_for, locked_settings
 
 from ..types import AuthMode
 from .native import SYSTEM32, bind, handle_scope
@@ -194,12 +194,7 @@ def protect(data: bytearray, *, decrypt: bool = False) -> bytes | bytearray:
 def load(path: Path, account: str, *, store: str = "desktop-session") -> LoginChoice:
     try:
         with locked_settings(path) as settings:
-            accounts = settings.get(KEY, {}).get(store, {})
-            if account not in accounts and any(
-                isinstance(v, str) for v in accounts.values()
-            ):
-                # 跨 Windows 用户还原后不能把另一账户的密文当成空密码。
-                raise CredentialError("credential_unreadable")
+            accounts = accounts_for(settings, store)
             encoded = accounts[account]
         if encoded is None:
             return LoginChoice("passwordless")
@@ -242,7 +237,7 @@ def save(
 
     try:
         with locked_settings(path) as settings:
-            payload = settings.setdefault(KEY, {}).setdefault(store, {})
+            payload = accounts_for(settings, store, replace_invalid=True)
             payload[account] = value
             if len(json.dumps(payload).encode()) > 65536:
                 raise ValueError
@@ -251,10 +246,10 @@ def save(
         raise CredentialError("credential_save_failed") from None
 
 
-def clear(path: Path, account: str) -> bool:
+def clear(path: Path, account: str, *, store: str = "desktop-session") -> bool:
     try:
         with locked_settings(path) as settings:
-            payload = settings.get(KEY, {}).get("desktop-session", {})
+            payload = accounts_for(settings, store)
             if account not in payload:
                 return False
             del payload[account]

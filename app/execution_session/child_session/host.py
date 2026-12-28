@@ -532,12 +532,8 @@ class Host:
                 auth_mode or ("password" if password else "passwordless"), password
             )
         else:
-            try:
-                choice = credentials.load(path, account)
-            except credentials.CredentialError as exc:
-                if command.get("interactive") or exc.code != "password_required":
-                    raise
-                choice = credentials.LoginChoice("passwordless")
+            # 未录入和明确选择空密码是两种状态，非交互启动也必须保留区别。
+            choice = credentials.load(path, account)
 
         self.auth_mode = choice.mode
         if choice.mode == "password":

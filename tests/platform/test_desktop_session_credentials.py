@@ -57,9 +57,35 @@ def test_credentials_foreign_or_unreadable_never_selects_passwordless(tmp_path):
     path = credentials.credential_path(tmp_path)
     path.parent.mkdir()
     path.write_text('WindowsCredentials: {desktop-session: {local: "AQID"}}')
-    for user in ("foreign", "local"):
-        with pytest.raises(credentials.CredentialError, match="credential_unreadable"):
-            credentials.load(path, user)
+    with pytest.raises(credentials.CredentialError, match="password_required"):
+        credentials.load(path, "foreign")
+    with pytest.raises(credentials.CredentialError, match="credential_unreadable"):
+        credentials.load(path, "local")
+
+
+@pytest.mark.parametrize(
+    "broken", [None, [], {"local-rdp": None, "desktop-session": {"a": None}}]
+)
+def test_settings_preserve_invalid_credentials_until_explicit_reentry(tmp_path, broken):
+    from app.execution_session.child_session import credentials
+    from app.utils.common.io import read_dict_file, write_file
+    from app.utils.common.login_store import KEY, write_settings
+
+    path = credentials.credential_path(tmp_path)
+    write_file(path, {KEY: broken})
+    assert write_settings(path, {"Update": {"Enabled": False}})
+    assert read_dict_file(path)[KEY] == broken
+    with pytest.raises(credentials.CredentialError, match="credential_unreadable"):
+        credentials.load(path, "a", store="local-rdp")
+    choice = credentials.LoginChoice("password", "example-password")
+    credentials.save(path, "a", choice, store="local-rdp")
+    assert credentials.load(path, "a", store="local-rdp") == choice
+    with pytest.raises(credentials.CredentialError, match="password_required"):
+        credentials.load(path, "b", store="local-rdp")
+    assert credentials.clear(path, "a", store="local-rdp")
+    assert not read_dict_file(path)["Update"]["Enabled"]
+    if isinstance(broken, dict):
+        assert credentials.load(path, "a").mode == "passwordless"
 
 
 @pytest.fixture

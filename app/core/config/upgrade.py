@@ -71,6 +71,7 @@ from app.utils import UTC4, get_logger, io, looks_like_dpapi_blob
 from app.utils import constants as _utils_constants
 from app.utils import environment as _utils_environment
 from app.utils import io as _utils_io
+from app.utils.common.login_store import write_settings
 from app.utils.common.security import normalize_stored_secret
 from app.utils.common.startup_timing import startup_stage
 
@@ -210,7 +211,11 @@ async def upgrade_data(
     required.update(required_games)
     # 旧设置根激活后会丢弃已移出的字段。先保存本次升级的输入，供失败重试。
     legacy_tools = (
-        await asyncio.to_thread(legacy_tool_settings, config.config_path)
+        await asyncio.to_thread(
+            legacy_tool_settings,
+            config.config_path,
+            backup_dir=config.backup_path / "migrations",
+        )
         if version in {"v2.1", "v2.2"}
         else {}
     )
@@ -370,8 +375,16 @@ async def upgrade_data(
     # v2.1 → v2.2、v2.2 → v2.3：专项插件接手及旧设备转换。
     # 上面的旧 JSON 转换也需要这些类型；YAML 存量在激活前完成同样的准备。
     # 中断的 JSON→YAML 迁移已按原摘要结账，旧计划退役必须早于集合激活。
-    await asyncio.to_thread(retire_baah_plans, config.config_path)
-    retired_hsr = await asyncio.to_thread(retire_legacy_hsr_configs, config.config_path)
+    await asyncio.to_thread(
+        retire_baah_plans,
+        config.config_path,
+        backup_dir=config.backup_path / "migrations",
+    )
+    retired_hsr = await asyncio.to_thread(
+        retire_legacy_hsr_configs,
+        config.config_path,
+        backup_dir=config.backup_path / "migrations",
+    )
     if retired_hsr:
         config.startup_notices.append(
             {
@@ -388,7 +401,9 @@ async def upgrade_data(
         if key == "EmulatorConfig":
             continue
         config_manager.register_root(
-            config._config_nodes[key], config.config_path / new
+            config._config_nodes[key],
+            config.config_path / new,
+            writer=write_settings if key == "setting" else None,
         )
     if config.setting.activation_state == NodeState.INACTIVE:
         await activate_root(config.setting)
@@ -431,7 +446,11 @@ async def upgrade_data(
         )
     # v2.3 → v2.4：旧专项与基类同时持久化的 Webhook 必须在账号激活前处理。
     if version not in {"v2.4", "v2.5"}:
-        await asyncio.to_thread(migrate_account_webhooks, config.config_path)
+        await asyncio.to_thread(
+            migrate_account_webhooks,
+            config.config_path,
+            backup_dir=config.backup_path / "migrations",
+        )
     if legacy_tools:
         from app.core.plugin import Plugin
 
@@ -1093,10 +1112,15 @@ class LegacyToolSettings:
     values: dict[str, Any] = dataclass_field(repr=False)
 
 
-def legacy_tool_settings(root: Path) -> dict[str, LegacyToolSettings]:
+def legacy_tool_settings(
+    root: Path, *, backup_dir: Path
+) -> dict[str, LegacyToolSettings]:
     """只接手有实际设置的工具。beta.1 可能已有更早的 pre-upgrade 备份。"""
     source = root / "setting.yaml"
-    backup = root / "legacy-json" / "v2.2-tools" / "setting.yaml"
+    relative = Path("legacy-json/v2.2-tools/setting.yaml")
+    backup = backup_dir / relative
+    if (root / relative).is_file():
+        source = root / relative
     if backup.exists():
         source = backup
     if not source.is_file() or is_blank_file(source):
@@ -1182,7 +1206,7 @@ def migrate_tool_settings(root: Path, tools: dict[str, LegacyToolSettings]) -> N
         io.write_file(scripts_path, scripts)
 
 
-def migrate_account_webhooks(config_path: Path) -> None:
+def migrate_account_webhooks(config_path: Path, *, backup_dir: Path) -> None:
     """仅移除旧账号上遮蔽专项 Webhook 的空基类集合。"""
     path = config_path / "scripts.yaml"
     if not path.is_file() or is_blank_file(path):
@@ -1209,13 +1233,13 @@ def migrate_account_webhooks(config_path: Path) -> None:
                 del account["custom_webhooks"]
                 changed = True
     if changed:
-        backup = config_path / "legacy-json" / "v2.3-webhooks" / path.name
+        backup = backup_dir / "legacy-json" / "v2.3-webhooks" / path.name
         if not backup.exists():
             _utils_io.atomic_write(backup, path.read_bytes())
         _utils_io.write_file(path, document)
 
 
-def retire_baah_plans(config_path: Path) -> None:
+def retire_baah_plans(config_path: Path, *, backup_dir: Path) -> None:
     """归档并移除已停用的 MAS 计划，不接触 BAAH 原生配置。"""
     path = config_path / "plans.yaml"
     if not path.is_file() or is_blank_file(path):
@@ -1228,7 +1252,7 @@ def retire_baah_plans(config_path: Path) -> None:
 
     # 先保留完整原文件；备份失败就不改有效配置，重试也不覆盖已有备份。
     original = path.read_bytes()
-    backup = config_path / "retired-baah-plans" / hashlib.sha256(original).hexdigest()
+    backup = backup_dir / "retired-baah-plans" / hashlib.sha256(original).hexdigest()
     target = backup / path.name
     if not target.exists():
         _utils_io.atomic_write(target, original)
@@ -1238,12 +1262,12 @@ def retire_baah_plans(config_path: Path) -> None:
     _utils_io.write_file(path, document)
 
 
-def retire_legacy_hsr_configs(config_path: Path) -> list[str]:
+def retire_legacy_hsr_configs(config_path: Path, *, backup_dir: Path) -> list[str]:
     """归档并移除已退役的旧统一星铁托管及其队列引用。
 
     返回值是被移除或清理引用的托管名称；没有可移除项且无残留引用时返回空列表，
     不改写任何文件。原 ``scripts.yaml`` / ``queues.yaml`` 按字节归档到
-    ``config/retired-hsr-configs/<sha256>/``，备份失败时不修改活动配置。
+    ``backup/migrations/retired-hsr-configs/<sha256>/``，备份失败时不修改活动配置。
     """
     scripts_path = config_path / "scripts.yaml"
     queues_path = config_path / "queues.yaml"
@@ -1261,6 +1285,8 @@ def retire_legacy_hsr_configs(config_path: Path) -> list[str]:
     # 已转换为 SRAConfig/M7AConfig 的同一 UID 仍在使用，不能按历史快照移除。
     bodies: dict[str, Any] = dict(retired)
     legacy_json = config_path / "legacy-json" / "ScriptConfig.json"
+    if not legacy_json.is_file():
+        legacy_json = backup_dir / "legacy-json/ScriptConfig.json"
     if legacy_json.is_file() and not is_blank_file(legacy_json):
         legacy = _utils_io.read_dict_file(legacy_json, allow_empty=True)
         for item in legacy.get("instances", []):
@@ -1332,7 +1358,7 @@ def retire_legacy_hsr_configs(config_path: Path) -> list[str]:
     digest.update(original_scripts or b"")
     digest.update(b"\0")
     digest.update(original_queues or b"")
-    backup_dir = config_path / "retired-hsr-configs" / digest.hexdigest()
+    backup_dir = backup_dir / "retired-hsr-configs" / digest.hexdigest()
 
     def archive_if_needed(path: Path, data: bytes | None) -> None:
         if data is None:
@@ -1348,7 +1374,7 @@ def retire_legacy_hsr_configs(config_path: Path) -> list[str]:
     if queues_update is not None:
         _utils_io.write_file(queues_path, queues_update)
     if setting_update is not None:
-        _utils_io.write_file(setting_path, setting_update)
+        write_settings(setting_path, setting_update)
     if retired:
         scripts["order"] = [
             item

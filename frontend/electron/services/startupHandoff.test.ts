@@ -138,7 +138,7 @@ const operation = vi.fn(async (action: string, id: string) => {
       backupId: id,
       archivePath: 'backup/AUTO-MAS-op-' + id + '.zip',
       archiveSha256: digest('zip'),
-      directories: ['config', 'data', 'history'],
+      directories: op.backup.directories ?? ['config', 'data', 'history'],
       completedAt: new Date().toISOString(),
       restoreRequiredBeforeConfigLoad: false,
     }
@@ -257,7 +257,7 @@ beforeEach(async () => {
     runtimePath: 'runtime.exe',
     operation,
     stop: async () => {},
-    acquireOperationLock: async () => async () => {},
+    acquireOperationLock: async () => Object.assign(async () => {}, { capabilities }),
     baselineDigest: async ({ onState }) => {
       actions.push('baseline-digest')
       onState({ stage: 'workspace.check', details: { workspace: { healthy: true, ...current } } })
@@ -866,6 +866,25 @@ it.each([true, false])('备份与换入期间丢弃窗口和托盘偏好写入�
   }
   saveWindowState(config, { maximized: false })
   expect(readJson(config)).toMatchObject({ UI: { maximized: false } })
+})
+
+it('两目录模式仅留历史附件时仍按首装写入操作清单', async () => {
+  capabilities.push('operation.two_dir_backup.v1')
+  try {
+    writeJson(path('history/kept.json'), { keep: true })
+    const boot = Promise.withResolvers<{ success: boolean }>()
+    backend.startForHandoff.mockReturnValueOnce(boot.promise)
+    const pending = service.run(version, undefined, vi.fn())
+    await vi.waitFor(() => expect(backend.startForHandoff).toHaveBeenCalledOnce())
+    const op = active()
+    boot.resolve({ success: true })
+    await pending
+    expect(op.kind).toBe('first_run')
+    expect(op.backup.directories).toEqual(['config', 'data'])
+    expect(readJson(path('history/kept.json'))).toEqual({ keep: true })
+  } finally {
+    capabilities.pop()
+  }
 })
 
 it('首次安装先取得完整预置，业务就绪后才记录版本并放行自动任务', async () => {

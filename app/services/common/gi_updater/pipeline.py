@@ -295,7 +295,9 @@ async def _run_plan(
 
             hpatchz = str(
                 await _utils_hpatchz.ensure_hpatchz(
-                    on_progress=on_progress, proxy=Config.proxy
+                    cache=Config.cache_path / "hpatchz",
+                    on_progress=on_progress,
+                    proxy=Config.proxy,
                 )
             )
         except Exception as error:  # noqa: BLE001

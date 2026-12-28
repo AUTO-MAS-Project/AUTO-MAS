@@ -766,3 +766,35 @@ async def test_restart_preserves_staged_files_when_script_index_is_incomplete(
     assert staged.read_text(encoding="utf-8") == "only copy"
     assert not (tmp_path / uid).exists()
     assert json.loads(scripts_file.read_text(encoding="utf-8")) == document
+
+
+@pytest.mark.parametrize("with_data", [True, False])
+async def test_script_artifacts_follow_committed_removal(isolated_app_paths, with_data):
+    config = isolated_app_paths
+    scripts = ScriptConfigCollection.build(GeneralConfig)
+    await scripts.activate()
+    uid = scripts.add(GeneralConfig)
+    await scripts.commit()
+    if with_data:
+        (config.data_path / str(uid)).mkdir()
+    files = [
+        config.temp_path / str(uid) / "Temp/file",
+        config.backup_path / str(uid) / "MaaFWBackups/file",
+        config.backup_path / str(uid) / "GeneralBackups/file",
+    ]
+    for file in files:
+        file.parent.mkdir(parents=True)
+        file.touch()
+    other = config.backup_path / str(uid) / "unrelated"
+    other.touch()
+    with pytest.raises(RuntimeError, match="abort"):
+        async with config_manager.transaction():
+            scripts.remove(uid)
+            await scripts.commit()
+            raise RuntimeError("abort")
+    assert all(file.exists() for file in files)
+    assert (config.data_path / str(uid)).exists() == with_data
+    scripts.remove(uid)
+    await scripts.commit()
+    assert not any(file.exists() for file in files)
+    assert other.exists()

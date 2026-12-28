@@ -50,7 +50,7 @@ from app.core import (
 from app.core.change_drain import ChangeConflict, ChangePolicy
 from app.core.lifecycle import ExitReason
 from app.core.local_control_auth import CONTROL_HEADER, authenticated
-from app.core.operation_backup import BackupSpaceError, publish_online_backup
+from app.core.operation_backup import BackupSpaceError, publish_backup
 from app.core.operation_restore import ULID
 from app.models.schema import OutBase
 from app.utils import get_logger, is_supervised, should_preserve_backend
@@ -581,9 +581,7 @@ async def backup_change(body: ChangeBackupIn) -> dict[str, object]:
                     detail={"code": "CONFIG_FLUSH_FAILED", "canSafelyResume": False},
                 ) from error
             snapshot = asyncio.create_task(
-                asyncio.to_thread(
-                    publish_online_backup, Config.work_path, body.operationId
-                )
+                asyncio.to_thread(publish_backup, Config.work_path, body.operationId)
             )
             try:
                 return await asyncio.shield(snapshot)

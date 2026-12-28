@@ -887,9 +887,9 @@ def _server_data_dir(cli_exe: Path, *, data_root: Path | None = None) -> Path:
 def _state_root(data_root: Path | None) -> Path:
     if data_root is not None:
         return Path(data_root)
-    from app.utils.common import work_paths
+    from .environment import state_directory
 
-    return work_paths.current().state_path
+    return state_directory()
 
 
 def _server_daemon_data_dir(cli_exe: Path) -> Path:

@@ -3,6 +3,15 @@ import type { ReleaseQueryIssue } from './runtime/pluginConflictReport'
 import type { RuntimeClient } from './runtime/client'
 import type { OperationCommand } from './runtime/protocol'
 
+const currentRoots = ['config', 'data'] as const
+const legacyRoots = [...currentRoots, 'history'] as const
+
+export function backupDirectories(capabilities?: readonly string[]) {
+  return capabilities?.includes('operation.two_dir_backup.v1')
+    ? [...currentRoots]
+    : [...legacyRoots]
+}
+
 type Obj = Record<string, unknown>
 function object(value: unknown): Obj {
   if (!value || typeof value !== 'object' || Array.isArray(value))
@@ -12,10 +21,7 @@ function object(value: unknown): Obj {
 
 function checkedBackup(value: unknown, id: string, kind: string, online: boolean, twoDir: boolean) {
   const b = object(value)
-  if (
-    JSON.stringify(b.directories) !==
-    JSON.stringify(twoDir ? ['config', 'data'] : ['config', 'data', 'history'])
-  )
+  if (JSON.stringify(b.directories) !== JSON.stringify(twoDir ? currentRoots : legacyRoots))
     throw new Error('备份目录清单无效')
   if (
     kind === 'first_run' &&
@@ -144,17 +150,20 @@ export class OperationHandoff {
     return result
   }
 
-  async quiescentBackup(kind: string) {
+  async quiescentBackup(kind: string, requested?: unknown) {
     const run = await this.checkedRun('backup-quiescent')
     const result = run.result.details
     if (result.oldBackendExited !== true) throw new Error('Runtime 未确认旧后端退出')
-    return checkedBackup(
-      result.backup,
-      this.id,
-      kind,
-      false,
-      run.hello.capabilities.includes('operation.two_dir_backup.v1')
+    // 旧批次的完整三目录快照可能由新版 Runtime 复用或重备。以已落盘的范围为准。
+    const roots = requested === undefined ? backupDirectories(run.hello.capabilities) : requested
+    const twoDir = JSON.stringify(roots) === JSON.stringify(currentRoots)
+    if (
+      twoDir
+        ? !run.hello.capabilities.includes('operation.two_dir_backup.v1')
+        : JSON.stringify(roots) !== JSON.stringify(legacyRoots)
     )
+      throw new Error('备份目录清单无效')
+    return checkedBackup(result.backup, this.id, kind, false, twoDir)
   }
 
   async swap() {

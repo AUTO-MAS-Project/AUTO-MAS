@@ -64,6 +64,7 @@ def _install_hpatchz(zip_path: Path, exe: Path) -> None:
 
 async def ensure_hpatchz(
     *,
+    cache: Path,
     on_progress: ProgressHook | None = None,
     timeout: float = 120.0,
     proxy: httpx.Proxy | None = None,
@@ -71,6 +72,7 @@ async def ensure_hpatchz(
     """确保本地有 hpatchz，没有则下载并校验 sha256 后缓存。
 
     Args:
+        cache: 补丁工具缓存目录。
         on_progress: 进度回调，收一行面向用户的文案。
         timeout: 下载超时（秒）。
         proxy: MAS 更新代理，仅供该 GitHub 下载。
@@ -84,9 +86,6 @@ async def ensure_hpatchz(
 
     if update_native.HPATCHZ_FILENAME is None:
         raise UnsupportedPlatformError("hpatchz")
-    from app.utils.common import work_paths
-
-    cache = work_paths.current().cache_path / "hpatchz"
     exe = cache / update_native.HPATCHZ_FILENAME
     # 敢只看文件在不在，是因为落位走原子改名：中途被杀只会留下 .tmp
     if exe.is_file():
