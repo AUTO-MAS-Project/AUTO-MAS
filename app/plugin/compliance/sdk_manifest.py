@@ -99,17 +99,6 @@ def _read_host_pins(path: Path = HOST_DEPENDENCIES_FILE) -> dict[str, Requiremen
     return pins
 
 
-def resolve_host_core_version(
-    repo_root: Path = ROOT, *, production: bool = False
-) -> str:
-    """兼容入口：读取实际源码 SDK 声明。
-
-    新代码应直接调用 ``source_core_version``；待旧合规调用方迁移后移除。
-    ``production`` 仅为兼容既有调用签名保留，不改变版本来源。
-    """
-    return str(source_core_version(repo_root))
-
-
 def load_sdk_manifest(
     repo_root: Path = ROOT,
     *,
@@ -195,7 +184,7 @@ def load_sdk_manifest(
             )
         host_core_version = str(target_version)
     elif core_version is None:
-        host_core_version = resolve_host_core_version(repo_root, production=production)
+        host_core_version = str(source_core_version(repo_root))
     else:
         host_core_version = str(Version(core_version))
 
