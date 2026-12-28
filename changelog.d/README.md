@@ -30,10 +30,9 @@ python scripts/changelog.py add fix scheduler "修复理智不足时被误记为
 - **本周期新增功能的后续修补仅公测**：上一个正式版公告里没有的新功能，其后续所有修复、调整与补充修改均按仅公测处理——同一 beta 内不写碎片（PR 打 `skip-changelog`），跨 beta 标 `beta-only: true`。上一个正式版已有的功能正常写碎片。
 - 纯文档、CI、测试或用户不可见的重构不写碎片，给 PR 打 `skip-changelog` 标签。
 
-## CI 检查与自动标签
+## CI 检查
 
 - **必填检查**：改动 `app/`、`frontend/src/`、`frontend/electron/` 或 `main.py` 的 PR 必须恰好新增一个有效碎片（或带 `skip-changelog`）；禁止普通 PR 修改 `CHANGELOG.md`、`res/version.json` 及各处版本号（维护者整理历史时用 `changelog-maintenance` 放行）。
-- **自动标签**：PR 创建或更新时按碎片自动同步 `类型: ...` 与 `专项: ...` / `模块: ...` 标签，保留人工标签。
 
 ## 入账与发版流程
 
