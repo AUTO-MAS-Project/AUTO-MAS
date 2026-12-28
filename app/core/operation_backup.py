@@ -103,12 +103,17 @@ def _check_entry(
     return info
 
 
+class _SnapshotDirectoryChanged(ValueError):
+    """与上次快照相比目录身份变化，区别于本次遍历期间的目录替换。"""
+
+
 type _Stamp = tuple[int, int, int, int]
 
 
 @dataclass
 class BackupSnapshot:
-    # 文件系统的时间戳可能按整秒取整。整个批次使用打包前的同一条界线。
+    # 两秒窗口覆盖粗粒度时间戳。若外部原地等长改写旧文件并恢复原 mtime，
+    # 仅凭这些元数据无法识别，Windows 上的 st_ctime 也只是创建时间。
     cutoff: int = field(default_factory=lambda: time_ns() - 2_000_000_000)
     metadata: dict[str, _Stamp | None] = field(default_factory=dict)
     entries: dict[str, str | None] = field(default_factory=dict)
@@ -152,7 +157,7 @@ def _scan(
                 and name in ROOTS
                 and (reuse.metadata[name] is None) != (info is None)
             ):
-                raise ValueError(f"Backup directory changed: {path}")
+                raise _SnapshotDirectoryChanged(f"Backup directory changed: {path}")
             if info is None:
                 entries[name] = None
                 continue
@@ -167,7 +172,7 @@ def _scan(
                     and old[1]
                     and old[:2] != (info.st_dev, info.st_ino)
                 ):
-                    raise ValueError(f"Backup directory changed: {path}")
+                    raise _SnapshotDirectoryChanged(f"Backup directory changed: {path}")
                 entries[name] = None
                 for child in os.listdir(path):
                     validate_component(child)
@@ -231,9 +236,17 @@ def batch_digest(
     root = Path(os.path.abspath(root))
     if written:
         written = {Path(os.path.abspath(path)) for path in written}
-    entries = (
-        _scan(root, reuse=snapshot, written=written) if snapshot else inventory(root)
-    )
+    try:
+        entries = (
+            _scan(root, reuse=snapshot, written=written)
+            if snapshot
+            else inventory(root)
+        )
+    except _SnapshotDirectoryChanged:
+        if unchanged:
+            raise
+        # 拆卸钩子可以重建目录。退出回执描述当前目录树，不再复用拆卸前的摘要。
+        entries = inventory(root)
     for name in SIDECARS:
         entries.pop(name, None)
         if (

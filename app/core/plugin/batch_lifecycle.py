@@ -510,7 +510,7 @@ async def run_batch(
                     await config_manager.flush(written=written)
                     snapshot = reservation.snapshot if reservation else None
                     current = await asyncio.to_thread(
-                        batch_digest, root, snapshot, written
+                        batch_digest, root, snapshot, written, unchanged=True
                     )
                     if not current or current != backup["beforeDigest"]:
                         raise ValueError("归档后数据发生变化，请重新预览")

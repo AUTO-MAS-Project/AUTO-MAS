@@ -1639,9 +1639,11 @@ async def test_batch_confirmation_binds_config_and_plugin_identity(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("interrupted", [False, True])
-async def test_rechecks_batch_without_rereading_stable_files(
-    installed_batch, tmp_path, monkeypatch, interrupted
+@pytest.mark.parametrize(
+    "scenario", ["stable", "interrupted", "replace", "missing_root"]
+)
+async def test_batch_exit_digest_reuses_only_valid_snapshot(
+    installed_batch, tmp_path, monkeypatch, scenario
 ):
     import json
     import os
@@ -1664,6 +1666,9 @@ async def test_rechecks_batch_without_rereading_stable_files(
     stable.parent.mkdir(exist_ok=True)
     stable.write_bytes(b"abc")
     os.utime(stable, (1600000000, 1600000000))
+    state = tmp_path / "data/plugin-state"
+    state.mkdir(parents=True)
+    (state / "value").write_bytes(b"before")
     recent = tmp_path / "history/new"
     recent.write_bytes(b"one")
     stamp = recent.stat()
@@ -1671,6 +1676,8 @@ async def test_rechecks_batch_without_rereading_stable_files(
     active.parent.mkdir(parents=True, exist_ok=True)
     job = Confirmed(plan, "owner", "lease")
     published = await asyncio.wait_for(job.ready, timeout=10)
+    archive = tmp_path / published["backup"]["archivePath"]
+    saved_archive = archive.read_bytes()
     active.write_text(
         json.dumps(
             {
@@ -1703,18 +1710,25 @@ async def test_rechecks_batch_without_rereading_stable_files(
         assert (await job.worker)["success"]
         recent.write_bytes(b"two")
         os.utime(recent, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
-        if interrupted:
+        if scenario == "replace":
+            state.rename(tmp_path / "previous")
+            state.mkdir()
+            (state / "value").write_bytes(b"after")
+        elif scenario == "missing_root":
+            state.parent.rename(tmp_path / "previous")
+        elif scenario == "interrupted":
             saved = active.read_bytes()
             active.unlink()
             finalize_batch(tmp_path)
             active.write_bytes(saved)
         monkeypatch.chdir(tmp_path)
         finalize_batch(Path("."))
-        assert reads == ([stable] if interrupted else [])
+        assert reads == ([] if scenario == "stable" else [stable])
         reads.clear()
         first = json.loads((active.parent / op / "lifecycle.json").read_bytes())
         finalize_batch(tmp_path)
         assert reads == [stable]
+    assert archive.read_bytes() == saved_archive
     assert first["postDigest"] == source_digest(inventory(tmp_path))
     receipt = json.loads((active.parent / op / "lifecycle.json").read_bytes())
     assert receipt["postDigest"] == source_digest(inventory(tmp_path))
