@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import inspect
 import weakref
-from collections.abc import Sequence
 from contextlib import nullcontext
 from pathlib import Path
 from typing import (
@@ -14,7 +13,6 @@ from typing import (
     Iterator,
     Self,
     cast,
-    get_args,
     get_origin,
 )
 from uuid import UUID
@@ -35,14 +33,9 @@ from app.utils import get_logger
 
 from ..errors import ConfigAggregateError, DeletedNodeError
 from ..fields import (
-    DeclarativeBlock,
-    HostBlock,
-    HostBlockName,
     NestedCollectionMarker,
-    PluginBlock,
     RefDeleteAction,
     RefField,
-    UiBlock,
     UiHintsMap,
     UiSection,
     UiStep,
@@ -158,7 +151,6 @@ class ConfigEntry(ConfigNode):
     ui_auto_save: ClassVar[bool] = False
     ui_steps: ClassVar[tuple[UiStep, ...]] = ()
     ui_sections: ClassVar[dict[str, UiSection]] = {}
-    ui_blocks: ClassVar[tuple[UiBlock, ...] | None] = None
     _cfg_group_fields: ClassVar[tuple[str, ...]] = ()
     _task_host_private_groups: ClassVar[frozenset[str]] = frozenset()
     _cfg_collection_fields: ClassVar[tuple[str, ...]] = ()
@@ -376,7 +368,6 @@ class ConfigEntry(ConfigNode):
 
     @classmethod
     def _validate_ui_flow(cls) -> None:
-        block_by_group = cls._validate_ui_blocks()
         steps = {step.key for step in cls.ui_steps}
         if len(steps) != len(cls.ui_steps):
             raise ValueError(f"{cls.__name__}: ui_steps 的 key 重复")
@@ -423,62 +414,10 @@ class ConfigEntry(ConfigNode):
                     raise ValueError(
                         f"{cls.__name__}: action_ref {action!r} 须指向 Trigger 字段"
                     )
-                if block_by_group and block_by_group.get(group) != block_by_group.get(
-                    parse_field_path(action)[0]
-                ):
-                    raise ValueError(
-                        f"{cls.__name__}: action_ref {action!r} 须与 {group} 位于同一区块"
-                    )
 
         for rule in cls._cfg_ui_show_when.values():
             for path in rule:
                 declared_field(path)
-
-    @classmethod
-    def _validate_ui_blocks(cls) -> dict[str, int]:
-        blocks = cls.ui_blocks
-        block_by_group: dict[str, int] = {}
-        if blocks is None:
-            return block_by_group
-        if not isinstance(blocks, Sequence) or not blocks:
-            raise ValueError(f"{cls.__name__}: ui_blocks 须为非空序列")
-        if cls.ui_steps or any(
-            section.step is not None for section in cls.ui_sections.values()
-        ):
-            raise ValueError(
-                f"{cls.__name__}: ui_blocks 不能与 ui_steps 或分区步骤共用"
-            )
-
-        host_names = get_args(HostBlockName.__value__)
-        hosts: set[HostBlockName] = set()
-        pages: set[str] = set()
-        for index, block in enumerate(blocks):
-            if isinstance(block, HostBlock):
-                if block.name not in host_names or block.name in hosts:
-                    raise ValueError(
-                        f"{cls.__name__}: 未知或重复的 HostBlock {block.name!r}"
-                    )
-                hosts.add(block.name)
-                continue
-            if isinstance(block, DeclarativeBlock):
-                groups = block.groups
-                if not groups:
-                    raise ValueError(f"{cls.__name__}: DeclarativeBlock 须声明分组")
-            elif isinstance(block, PluginBlock):
-                if not block.page_id.strip() or block.page_id in pages:
-                    raise ValueError(
-                        f"{cls.__name__}: 空白或重复的 PluginBlock.page_id {block.page_id!r}"
-                    )
-                pages.add(block.page_id)
-                groups = block.fallback_groups
-            else:
-                raise ValueError(f"{cls.__name__}: 未知的 ui_blocks 区块 {block!r}")
-
-            for group in groups:
-                if group not in cls._cfg_group_fields or group in block_by_group:
-                    raise ValueError(f"{cls.__name__}: 未知或重复的区块分组 {group!r}")
-                block_by_group[group] = index
-        return block_by_group
 
     @virtual_field("ui.steps")
     def _get_ui_steps(self) -> list[UiStep]:

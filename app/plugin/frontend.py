@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import json
 import re
-from collections.abc import Collection
 from hashlib import sha256
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -35,6 +34,9 @@ _MIME_TYPES = {
 }
 
 
+_COMPONENT_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9:._-]{0,95}$")
+
+
 def _relative_path(path: str) -> bool:
     return not re.search(r'[\\:%?#*"<>|\x00-\x1f\x7f]', path) and all(
         part not in ("", ".", "..") and not part.endswith((" ", "."))
@@ -56,7 +58,6 @@ class MountedFrontend:
         self.activation_id = uuid4().hex
         self.pages: dict[str, dict[str, PanelArtifactInfo]] = {}
         self.bindings: list[PanelBinding] = []
-        self.block_pages: frozenset[str] = frozenset()
         self.diagnostics: list[str] = []
         self._assets: dict[str, tuple[str, bytes]] = {}
 
@@ -68,7 +69,6 @@ class MountedFrontend:
         script_key: str | None,
         plan_type: str | None,
         gate: CallGate,
-        block_pages: Collection[str] = (),
         game: bool = False,
         tool: bool = False,
     ) -> MountedFrontend | None:
@@ -79,7 +79,7 @@ class MountedFrontend:
         try:
             if _linked(package) or _linked(root) or _linked(manifest):
                 raise ValueError("UI 目录和清单不能使用链接")
-            if not manifest.exists() and not block_pages:
+            if not manifest.exists():
                 return None
             raw = manifest.read_bytes()
             digest.update(len(raw).to_bytes(8, "big"))
@@ -92,17 +92,12 @@ class MountedFrontend:
             ):
                 raise ValueError("不支持的 manifestVersion")
             self._read_assets(root)
-            self._read_pages(data.get("pages"))
+            self._read_pages(data.get("pages"), name)
             self._read_bindings(
                 data.get("bindings"), name, script_key, plan_type, game, tool
             )
         except (OSError, ValueError, RecursionError) as error:
             self.diagnostics.append(f"manifest.json: {error}")
-
-        requested_pages = frozenset(block_pages)
-        self.block_pages = requested_pages.intersection(self.pages)
-        for page in sorted(requested_pages - self.block_pages):
-            self.diagnostics.append(f"block_pages.{page}: 引用了不可用页面")
 
         for path, (_, content) in sorted(self._assets.items()):
             encoded = path.encode()
@@ -140,7 +135,8 @@ class MountedFrontend:
                 except OSError as error:
                     unavailable(error)
 
-    def _read_pages(self, pages: object) -> None:
+    def _read_pages(self, pages: object, name: str) -> None:
+        comp_prefix = f"{name}:"
         if not isinstance(pages, dict):
             raise ValueError("pages 必须是对象")
         for page, clients in pages.items():
@@ -149,21 +145,54 @@ class MountedFrontend:
                 continue
             for client, raw in clients.items():
                 try:
+                    if not client:
+                        raise ValueError("入口不可用")
                     artifact = PanelArtifactInfo.model_validate(raw)
                     entry = artifact.entry
-                    suffix = {"web": ".js", "qt-quick": ".qml"}.get(client)
-                    if (
-                        not client
-                        or entry not in self._assets
-                        or (suffix and not entry.endswith(suffix))
-                    ):
-                        raise ValueError("入口不可用")
                     if client == "web":
                         if artifact.panelApi != 2:
                             raise ValueError("web 面板仅支持 panelApi=2")
+                        if entry is None and not artifact.layout:
+                            raise ValueError("web 面板须声明 entry 或非空 layout")
+                        if entry is not None and (
+                            not entry.endswith(".js") or entry not in self._assets
+                        ):
+                            raise ValueError("入口不可用")
+                        for comp_name, comp in artifact.components.items():
+                            if not _COMPONENT_NAME_RE.fullmatch(comp_name):
+                                raise ValueError(f"非法组件名: {comp_name}")
+                            if not comp_name.startswith(comp_prefix) or len(
+                                comp_name
+                            ) == len(comp_prefix):
+                                raise ValueError(
+                                    f"组件名必须以 {comp_prefix} 开头: {comp_name}"
+                                )
+                            if (
+                                not comp_name.startswith(comp_prefix)
+                                or len(comp_name) == len(comp_prefix)
+                            ):
+                                raise ValueError(
+                                    f"组件名必须以 {comp_prefix} 开头: {comp_name}"
+                                )
+                            if (
+                                not comp.entry.endswith(".js")
+                                or comp.entry not in self._assets
+                            ):
+                                raise ValueError(f"组件资源不可用: {comp.entry}")
+                        for node in artifact.layout:
+                            if not _COMPONENT_NAME_RE.fullmatch(node.use):
+                                raise ValueError(f"非法布局组件名: {node.use}")
                         for style in artifact.styles:
                             if not style.endswith(".css") or style not in self._assets:
                                 raise ValueError(f"样式资源不可用: {style}")
+                    else:
+                        suffix = {"qt-quick": ".qml"}.get(client)
+                        if (
+                            not entry
+                            or entry not in self._assets
+                            or (suffix and not entry.endswith(suffix))
+                        ):
+                            raise ValueError("入口不可用")
                 except ValueError as error:
                     self.diagnostics.append(f"pages.{page}.{client}: {error}")
                     continue
@@ -197,7 +226,6 @@ class MountedFrontend:
         if plan_type is not None:
             plan = {"planType": plan_type}
             targets["plan"] = [plan]
-            targets["extra"].append(plan)
 
         seen = set()
         for index, raw in enumerate(bindings):
@@ -241,11 +269,7 @@ class MountedFrontend:
         self, *, revision: str, asset: str, prefix: str, request: Request
     ) -> Response:
         """仅返回当前修订的规范 URL，按资源类型附加隔离策略。"""
-        if (
-            not (self.bindings or self.block_pages)
-            or revision != self.revision
-            or asset not in self._assets
-        ):
+        if not self.bindings or revision != self.revision or asset not in self._assets:
             return Response(status_code=404)
         raw_path = request.scope.get("raw_path")
         canonical = f"{quote(prefix)}/ui/{revision}/{quote(asset)}".encode("ascii")

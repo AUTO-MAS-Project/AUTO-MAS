@@ -49,7 +49,7 @@ PLUGIN = ExampleAdapterPlugin
 
 插件统一从 `auto_mas_core` 导入宿主能力，不直接耦合宿主内部私有模块：
 
-- 顶层导出（`auto_mas_core`）：`BasePlugin`、`ScriptAdapterPlugin`、`ScriptTypeDecl`、`ScriptEntry`、`UserEntry`、`PlanEntry`、`PluginConfig`、`ui`、`select`、`UiVisibility` 等（新插件配置模型不再声明 `ui_blocks` / `HostBlock` / `DeclarativeBlock` / `PluginBlock`）。
+- 顶层导出（`auto_mas_core`）：`BasePlugin`、`ScriptAdapterPlugin`、`ScriptTypeDecl`、`ScriptEntry`、`UserEntry`、`PlanEntry`、`PluginConfig`、`ui`、`select`、`UiVisibility` 等。
 - 配置框架原语（`auto_mas_core.host.config`）：`ConfigEntry`、`ConfigGroup`、`ConfigCollection`、`ConfigTableColumn`、`ref` 等。
 - 执行器基类（`auto_mas_core.adapters.script`）：`UserExpander`、`ModeWorker`、`AutoProxyWorker`、`ScriptConfigWorker`、`ScriptViewWorker`。
 - 宿主单例服务（`auto_mas_core.plugin`）：`Plugin.services`、`Plugin.http`。

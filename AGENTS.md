@@ -25,6 +25,12 @@
 - 发版分支的 cherry-pick 只允许小型纯后端修复。第三方仓库 Action 固定完整提交 SHA，容器引用固定镜像 digest。
 - 提交或发 PR 前用 `uv run --no-sync python scripts/pr_check.py` 执行对应预检。
 
+## 宿主与插件边界
+
+- **改宿主（`AUTO-MAS`）**：所有插件共用的能力——运行时、调度、契约与校验、OpenAPI、`@auto-mas/ui`、`@auto-mas/blocks`、声明式布局字段与保存队列。不写具体游戏名、插件 ID 或专属路由特判（`General` 与 `UniversalPlanConfig` 存量兼容除外）。
+- **改插件（`auto-mas-plugin-*`）**：某个专项自己的配置模型、词条、业务接口、自定义组件（`components` 键名带 `<plugin_name>:` 前缀）和页面组装（`layout` 声明式布局或 `entry` 入口组件）。配置读写只走 `panel`，私有接口走 `panel.request`，样式限定在插件作用域内。
+- **不确定时先停下确认**，不要在宿主里加兼容补丁，也不要在插件里复制宿主组件或自建写队列。
+
 ## 按需加载技能
 
 - 根据实际操作选择[项目技能](.agents/skills/README.md)，跨领域时只补充涉及的技能。单纯阅读、解释、讨论或常规检查无需预加载。用户明确指定的技能按要求使用。

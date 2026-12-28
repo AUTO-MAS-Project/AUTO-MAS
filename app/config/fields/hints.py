@@ -55,30 +55,6 @@ class UiSection:
     default_collapsed: bool = False
 
 
-type HostBlockName = Literal[
-    "game_binding", "config_restore", "native_session", "webhooks", "maintenance"
-]
-
-
-@dataclass(frozen=True)
-class HostBlock:
-    name: HostBlockName
-
-
-@dataclass(frozen=True)
-class DeclarativeBlock:
-    groups: tuple[str, ...]
-
-
-@dataclass(frozen=True)
-class PluginBlock:
-    page_id: str
-    fallback_groups: tuple[str, ...] = ()
-
-
-type UiBlock = HostBlock | DeclarativeBlock | PluginBlock
-
-
 class TriggerUiState(str, Enum):
     IDLE = "idle"
     BUSY = "busy"

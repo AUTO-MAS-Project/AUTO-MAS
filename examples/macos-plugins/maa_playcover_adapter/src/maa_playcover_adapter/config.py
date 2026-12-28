@@ -6,7 +6,6 @@ from typing import Annotated, Literal
 from auto_mas_core import (
     ConfigCollection,
     ConfigGroup,
-    DeclarativeBlock,
     FolderPath,
     ScriptEntry,
     Trigger,
@@ -21,8 +20,6 @@ from pydantic import Field
 
 
 class PlayCoverUserConfig(UserEntry):
-    ui_blocks = (DeclarativeBlock(("info", "task")),)
-
     class Task(ConfigGroup):
         selection: Annotated[
             str, select(option_source="tasks", depends_on={"configUid": "$uid"})
@@ -33,8 +30,6 @@ class PlayCoverUserConfig(UserEntry):
 
 
 class PlayCoverConfig(ScriptEntry):
-    ui_blocks = (DeclarativeBlock(("info", "project")),)
-
     class Project(ConfigGroup):
         game: Annotated[Literal["M9A", "MaaEnd"], select()] = Field(
             default="M9A", description="专项"

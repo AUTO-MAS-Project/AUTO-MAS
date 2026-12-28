@@ -135,25 +135,13 @@ def extend_script_contracts(
 
 
 def base_openapi(app: FastAPI) -> dict:
-    """从给定路由生成基础文档，统一处理动态编辑器的判别联合。"""
-    document = get_openapi(
+    """从给定路由生成基础 OpenAPI 文档。"""
+    return get_openapi(
         title=app.title,
         version=app.version,
         description=app.description,
         routes=app.routes,
     )
-    schemas = document.get("components", {}).get("schemas", {})
-    if "ConfigEditorContext" in schemas:
-        variants = schemas["ConfigEditorContext"]["properties"]["blocks"]["anyOf"]
-        blocks = next(variant for variant in variants if variant["type"] == "array")
-        # TypeScript 生成器只识别数组项的引用和枚举，不解析内联 oneOf 与 const。
-        union = blocks["items"]
-        schemas["ConfigBlockOut"] = union
-        blocks["items"] = {"$ref": "#/components/schemas/ConfigBlockOut"}
-        for ref in union["discriminator"]["mapping"].values():
-            kind = schemas[ref.rsplit("/", 1)[-1]]["properties"]["kind"]
-            kind["enum"] = [kind.pop("const")]
-    return document
 
 
 def bind_openapi(app: FastAPI) -> None:

@@ -29,7 +29,6 @@ from starlette.requests import Request
 from app.config.core.collection import ConfigCollection
 from app.config.core.dual_key import DualKeyCollection
 from app.config.core.node import LockTicket
-from app.config.fields.hints import PluginBlock
 from app.config.wire import config_contract
 from app.core.background_tasks import BackgroundTaskRegistry
 from app.models.config.game import TRIGGER_TICKET, GameDeviceEntry, GameEntry
@@ -84,27 +83,17 @@ def _plugin_owned_tasks(import_name: str, before: set[asyncio.Task[Any]]) -> lis
     return leaked
 
 
-def _extract_frontend_context(
-    instance: BasePlugin,
-) -> tuple[str | None, str | None, set[str]]:
-    """按宿主 manager.py 同一口径提取 script_key、plan_type 与 block_pages（修复 #10）。"""
+def _extract_frontend_context(instance: BasePlugin) -> tuple[str | None, str | None]:
+    """按宿主 manager.py 同一口径提取 script_key 与 plan_type。"""
     script_key: str | None = None
     plan_type: str | None = None
-    block_pages: set[str] = set()
 
     if isinstance(instance, ScriptAdapterPlugin):
         script_key = getattr(instance, "script_type_key", None) or None
         decl = getattr(instance, "decl", None)
-        if decl is not None:
-            if decl.plan_type is not None:
-                plan_type = decl.plan_type.__name__
-            for entry_type in (decl.script_type, decl.user_type, decl.plan_type):
-                if entry_type is None:
-                    continue
-                for block in getattr(entry_type, "ui_blocks", None) or ():
-                    if isinstance(block, PluginBlock):
-                        block_pages.add(block.page_id)
-    return script_key, plan_type, block_pages
+        if decl is not None and decl.plan_type is not None:
+            plan_type = decl.plan_type.__name__
+    return script_key, plan_type
 
 
 def _make_fake_request(path: str) -> Request:
@@ -566,10 +555,10 @@ async def _verify_plugin(
                     {f"GAME-R{i:02}": "NOT_APPLICABLE" for i in range(1, 14)}
                 )
 
-            # UI-R01: 带上真实 script_key / plan_type / block_pages 校验 MountedFrontend（修复 #10）
+            # UI-R01: 带上真实 script_key / plan_type 校验 MountedFrontend
             package_dir = import_root / import_name
-            script_key, plan_type, block_pages = _extract_frontend_context(instance)
-            if (package_dir / "ui").is_dir() or block_pages:
+            script_key, plan_type = _extract_frontend_context(instance)
+            if (package_dir / "ui").is_dir():
                 ui_ok = True
                 mounted_frontend = MountedFrontend.load(
                     package_dir,
@@ -577,7 +566,6 @@ async def _verify_plugin(
                     script_key=script_key,
                     plan_type=plan_type,
                     gate=gate,
-                    block_pages=block_pages,
                     game=isinstance(instance, GameAdapterPlugin),
                     tool=isinstance(instance, ToolPlugin),
                 )
@@ -605,7 +593,12 @@ async def _verify_plugin(
                         if web_art is None:
                             continue
                         mounted_frontend.surface_mount(name=plugin_id, page=page_id)
-                        for asset in (web_art.entry, *web_art.styles):
+                        assets = [
+                            *([web_art.entry] if web_art.entry is not None else []),
+                            *(comp.entry for comp in web_art.components.values()),
+                            *web_art.styles,
+                        ]
+                        for asset in assets:
                             req = _make_fake_request(
                                 f"{prefix}/ui/{mounted_frontend.revision}/{asset}"
                             )
@@ -624,7 +617,7 @@ async def _verify_plugin(
                                         (package_dir / "ui" / asset).as_posix(),
                                         1,
                                         f"面板资源 `{asset}` 在挂载态返回 HTTP {resp.status_code}",
-                                        "所有已声明 web.entry 与 web.styles 资源在启用态必须返回 HTTP 200",
+                                        "所有已声明 web.entry、web.components 与 web.styles 资源在启用态必须返回 HTTP 200",
                                         severity="BLOCKER",
                                         actual=str(resp.status_code),
                                         plugin_id=plugin_id,

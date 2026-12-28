@@ -19,8 +19,7 @@ declare module '@auto-mas/host' {
   export interface PluginPanelChange {
     group: string
     field: string
-    /** SDK 现为 PluginPanelValue；运行时 PluginUiChange.value 是 unknown。差异留给专门类型项，本轮不改签名。 */
-    value: PluginPanelValue
+    value: unknown
   }
 
   export interface PluginPanelTarget {
@@ -40,17 +39,9 @@ declare module '@auto-mas/host' {
     data: T & { code?: number; message?: string; detail?: string }
   }
 
-  /**
-   * SDK 现为本结构。运行时 PluginUiSaveResult 是判别联合：
-   *   成功：{ ok: true; readbackRevision?: number }
-   *   失败：{ ok: false; code: string; message: string; fieldErrors?: Record<string, string> }
-   * 差异留给专门类型项，本轮不改签名。
-   */
-  export interface PluginPanelSaveResult {
-    ok: boolean
-    code?: string
-    message?: string
-  }
+  export type PluginPanelSaveResult =
+    | { ok: true; readbackRevision?: number }
+    | { ok: false; code: string; message: string; fieldErrors?: Record<string, string> }
 
   export interface PluginPanelPickPathOptions {
     mode: 'file' | 'folder'
@@ -74,15 +65,31 @@ declare module '@auto-mas/host' {
     danger?: boolean
   }
 
-  /** 页面挂载信息，与宿主 FrontendSurfaceMount 及已解析的入口对齐。 */
+  export interface PluginPanelComponentArtifact {
+    kind: 'control' | 'block'
+    entry: string
+  }
+
+  /** 页面挂载信息，与宿主 FrontendSurfaceMount 及已解析的入口或声明式布局对齐。 */
   export interface PluginPanelMount {
     pageId: string
     pluginName: string
     revision: string
     activationId: string
-    artifacts: Record<string, { entry: string; panelApi: number; styles?: string[] }>
-    entry: string
+    artifacts: Record<
+      string,
+      {
+        entry?: string | null
+        panelApi: number
+        styles?: string[]
+        components?: Record<string, PluginPanelComponentArtifact>
+        layout?: Array<import('@auto-mas/controls').LayoutNode>
+      }
+    >
+    entry?: string
     styles?: string[]
+    components?: Record<string, PluginPanelComponentArtifact>
+    layout?: Array<import('@auto-mas/controls').LayoutNode>
   }
 
   /** 运行时已有。translate() 的入参。 */
@@ -153,8 +160,7 @@ declare module '@auto-mas/host' {
     readonly groups: ComputedRef<PluginPanelGroup[]>
     readonly configRevision: ComputedRef<number>
     /**
-     * 以下五个字段 SDK 现为可选；运行时均为必填 ComputedRef。
-     * 差异留给专门类型项，本轮不改签名。
+     * 以下五个字段在运行时均为必填 ComputedRef；SDK 暂保留可选以兼容既有插件。
      */
     readonly scriptName?: ComputedRef<string>
     readonly scriptType?: ComputedRef<string>
@@ -218,7 +224,7 @@ declare module '@auto-mas/host' {
   }
 
   /**
-   * 由宿主的 __AUTO_MAS_HOST__.host 提供，与第一刀 CUT 同批交付。
+   * 由宿主的 __AUTO_MAS_HOST__.host 提供。
    *
    * - 入参必须是宿主已经注入的 panel，禁止在内部重新 fetch 配置。
    * - 返回值就是 PluginPanelContext，同一写入口仍是 saveConfig。
@@ -624,6 +630,7 @@ declare module '@auto-mas/blocks' {
     {},
     SlotsType<{ default?: {} }>
   >
+  export const ConfigRestoreBlock: DefineSetupFnComponent<PanelProps & { embedded?: boolean }>
   export const ConfigSourceBlock: DefineSetupFnComponent<
     PanelProps & {
       baseBinding?: ConfigFieldBinding
@@ -638,7 +645,10 @@ declare module '@auto-mas/blocks' {
     }
   >
   /** 账号面的 info 分组使用宿主默认账号布局；其他分组保留声明式布局。 */
-  export const DeclarativeGroup: DefineSetupFnComponent<PanelProps & { groups: string[] }>
+  export const DeclarativeGroup: DefineSetupFnComponent<
+    PanelProps & { groups: string[]; registry?: import('@auto-mas/controls').PanelRegistry }
+  >
+  export const ExecutionSessionBlock: DefineSetupFnComponent<PanelProps>
   export const GameBindingBlock: DefineSetupFnComponent<PanelProps>
   export const NotifyBlock: DefineSetupFnComponent<PanelProps>
   export const ScriptHooksBlock: DefineSetupFnComponent<PanelProps>
@@ -646,12 +656,11 @@ declare module '@auto-mas/blocks' {
 }
 
 /**
- * createCustomControl 等可选接口的类型。
- * 这不是与 @auto-mas/ui、@auto-mas/blocks 并列的第三层零件，也不是地基。
- * 插件常规页面不要依赖本模块作为分层基础。
+ * createCustomControl、组件注册表与声明式布局等可选接口的类型。
  */
 declare module '@auto-mas/controls' {
-  import type { Component } from 'vue'
+  import type { Component, InjectionKey } from 'vue'
+  import type { PluginPanelContext } from '@auto-mas/host'
   export type PluginControlValueType = 'string' | 'number' | 'boolean' | 'array' | 'object' | 'any'
   export interface CustomControlSpec {
     name: string
@@ -659,9 +668,43 @@ declare module '@auto-mas/controls' {
     valueType: PluginControlValueType
     validateValue?: (value: unknown) => boolean
   }
+  export type RegisteredEntry =
+    | { kind: 'control'; component: Component }
+    | { kind: 'block'; component: Component }
+  export interface PanelRegistry {
+    register(name: string, entry: RegisteredEntry): void
+    registerControl(name: string, component: Component): void
+    registerBlock(name: string, component: Component): void
+    resolve(name: string): RegisteredEntry | undefined
+    resolveControl(name: string): Component | undefined
+    resolveBlock(name: string): Component | undefined
+    has(name: string): boolean
+    names(): string[]
+    extend(): PanelRegistry
+  }
+  export interface LayoutNode {
+    use: string
+    key?: string
+    group?: string
+    field?: string
+    showWhen?: Record<string, Array<string | number | boolean>>
+    span?: number
+    props?: Record<string, unknown>
+  }
+  export class PluginControlContractError extends Error {
+    readonly code: string
+    readonly controlName: string
+    readonly expected: string
+    constructor(code: string, controlName: string, message: string, expected: string)
+  }
   export const DEFAULT_DROPDOWN_LIST_HEIGHT: number
   export const DEFAULT_DROPDOWN_OVERLAY_STYLE: Readonly<{ maxHeight: string; overflowY: string }>
   export const DeclarativeControl: Component
+  export const LayoutRenderer: Component
+  export const PANEL_REGISTRY_KEY: InjectionKey<PanelRegistry>
+  export const PANEL_CONTEXT_KEY: InjectionKey<PluginPanelContext>
+  export function createPanelRegistry(parent?: PanelRegistry): PanelRegistry
+  export function createHostRegistry(blocks: Record<string, Component>): PanelRegistry
   export function resolvePluginPopupContainer(triggerNode?: HTMLElement): HTMLElement
   export function createCustomControl(spec: CustomControlSpec): Component
 }

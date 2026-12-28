@@ -97,7 +97,6 @@ class PluginResourceManager:
         script_key: str | None,
         plan_type: str | None,
         gate: CallGate,
-        block_pages: set[str],
         game: bool = False,
         tool: bool = False,
     ) -> MountedFrontend | None:
@@ -113,7 +112,6 @@ class PluginResourceManager:
             script_key=script_key,
             plan_type=plan_type,
             gate=gate,
-            block_pages=block_pages,
             game=game,
             tool=tool,
         )
