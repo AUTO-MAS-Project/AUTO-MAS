@@ -714,7 +714,9 @@ def extract_host_deps_from_lock(
         ) from exc
 
     req_py = lock.get("requires-python")
-    if isinstance(req_py, str) and not SpecifierSet(req_py).contains(python_version):
+    if not isinstance(req_py, str) or not req_py.strip():
+        raise SolverInputError("INVALID_HOST_LOCK", "uv.lock 缺少 requires-python")
+    if not SpecifierSet(req_py).contains(python_version):
         raise SolverInputError(
             "PYTHON_VERSION_MISMATCH",
             f"目标 Python {python_version} 不满足锁文件 requires-python ({req_py})",
@@ -739,6 +741,8 @@ def extract_host_deps_from_lock(
         if canon == proj_name:
             root_pkg = pkg
 
+    if len(by_name.get(proj_name, ())) > 1:
+        raise SolverInputError("INVALID_HOST_LOCK", "uv.lock 主程序条目不唯一")
     if (
         root_pkg is None
         or _parse_pep440_version(
@@ -756,22 +760,30 @@ def extract_host_deps_from_lock(
         req.name = canonicalize_name(req.name)
         declared_reqs.append(req)
 
-    meta_requires = (root_pkg.get("metadata") or {}).get("requires-dist")
-    if isinstance(meta_requires, list):
-        locked_reqs: list[Requirement] = []
-        for item in meta_requires:
-            if not isinstance(item, dict) or not isinstance(item.get("name"), str):
-                continue
-            extras = f"[{','.join(item['extras'])}]" if item.get("extras") else ""
-            spec = item.get("specifier", "")
-            marker_part = f"; {item['marker']}" if item.get("marker") else ""
-            req = Requirement(f"{item['name']}{extras}{spec}{marker_part}")
-            req.name = canonicalize_name(req.name)
-            locked_reqs.append(req)
-        if {str(r) for r in declared_reqs} != {str(r) for r in locked_reqs}:
+    root_meta = root_pkg.get("metadata")
+    meta_requires = (
+        root_meta.get("requires-dist") if isinstance(root_meta, dict) else None
+    )
+    if not isinstance(meta_requires, list):
+        raise SolverInputError(
+            "INVALID_HOST_LOCK", "uv.lock 主程序缺少 metadata.requires-dist"
+        )
+    locked_reqs: list[Requirement] = []
+    for item in meta_requires:
+        if not isinstance(item, dict) or not isinstance(item.get("name"), str):
             raise SolverInputError(
-                "INVALID_HOST_LOCK", "uv.lock 与 pyproject.toml 依赖声明不一致"
+                "INVALID_HOST_LOCK", "uv.lock metadata.requires-dist 条目无效"
             )
+        extras = f"[{','.join(item['extras'])}]" if item.get("extras") else ""
+        spec = item.get("specifier", "")
+        marker_part = f"; {item['marker']}" if item.get("marker") else ""
+        req = Requirement(f"{item['name']}{extras}{spec}{marker_part}")
+        req.name = canonicalize_name(req.name)
+        locked_reqs.append(req)
+    if {str(r) for r in declared_reqs} != {str(r) for r in locked_reqs}:
+        raise SolverInputError(
+            "INVALID_HOST_LOCK", "uv.lock 与 pyproject.toml 依赖声明不一致"
+        )
 
     direct_deps = sorted(
         {
@@ -874,7 +886,9 @@ def extract_host_deps_from_lock(
         visited.add(state)
         pkg = _pick_package(cur_canon, version_hint=ver_hint)
         if pkg is None:
-            continue
+            raise SolverInputError(
+                "INVALID_HOST_LOCK", f"uv.lock 缺少依赖包：{cur_canon}"
+            )
         raw_ver = pkg.get("version")
         if isinstance(raw_ver, str) and cur_canon != _CORE_CANON:
             pinned[cur_canon] = str(Version(raw_ver))
