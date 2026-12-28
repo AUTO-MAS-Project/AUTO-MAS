@@ -22,9 +22,11 @@ import {
   type ConfigUpdateOut,
   type FrontendSurfaceMount,
   type OutBase,
+  type PlanGetOut,
   type TaskCreateOut,
 } from '@/api'
 import { editorView } from '../../../tests/declarativeEditorView'
+import { queryClient } from '@/services/queryClient'
 import { deferred, fire } from '../../../tests/vueRenderer'
 import type { PluginPanelContext } from '@/host/usePluginUiRuntime'
 import { usePanel } from '@/host/panelRuntime'
@@ -50,7 +52,7 @@ vi.hoisted(() => {
       setInterval: (...args: Parameters<typeof setInterval>) => setInterval(...args),
       clearInterval: (...args: Parameters<typeof clearInterval>) => clearInterval(...args),
       electronAPI: {
-        getLogger: () => ({ error: vi.fn(), warn: vi.fn() }),
+        getLogger: () => ({ info: vi.fn(), error: vi.fn(), warn: vi.fn() }),
         openFile: vi.fn(),
         windowFocus: vi.fn(),
       },
@@ -59,6 +61,17 @@ vi.hoisted(() => {
 })
 vi.mock('@/composables/useAudioPlayer', () => ({ useAudioPlayer: () => ({ playSound: vi.fn() }) }))
 vi.mock('@/components/DocLink.vue', () => ({ default: { render: () => null } }))
+vi.mock('@/views/plan/components/PlanHeader.vue', () => ({ default: () => null }))
+vi.mock('@/views/plan/components/PlanSelector.vue', () => ({
+  default: defineComponent(() => () => h('selector')),
+}))
+vi.mock('@/views/plan/components/PlanConfig.vue', () => ({
+  default: defineComponent(
+    (_, { slots }) =>
+      () =>
+        h('section', slots.default?.())
+  ),
+}))
 vi.mock('@/components/blocks/internal/GameBindingFields.vue', () => ({
   default: { render: () => h('section', 'game_binding') },
 }))
@@ -144,6 +157,7 @@ afterEach(() => {
   disposeTaskRuntimeState()
   wsHandlers.clear()
   client.clear()
+  queryClient.clear()
   vi.restoreAllMocks()
 })
 
@@ -374,6 +388,108 @@ async function render(
   }
   return { html, edit, save, editor: currentEditor }
 }
+
+describe('专项计划详情恢复', () => {
+  const type = 'DemoPlanConfig'
+  const plans = (...ids: string[]) => ({
+    code: 200,
+    index: ids.map(uid => ({ uid, type })),
+    data: Object.fromEntries(ids.map(id => [id, { info: { name: id } }])),
+  })
+  const missing = { code: 404, index: [], data: {} }
+  const remaining = detail(
+    'B',
+    { all: { count: 1 } },
+    { all: [{ field: 'count', editable: true, component: 'number' }] }
+  )
+
+  beforeEach(() => {
+    vi.mocked(Service.getPluginRegistryApiPluginRegistryGetPost).mockResolvedValue({
+      code: 200,
+      order: [{ uid: 'demo', type: 'PluginRecord' }],
+      data: {
+        demo: {
+          uid: 'demo',
+          providedScript: {
+            scriptKey: 'Demo',
+            scriptConfigType: 'DemoScript',
+            userConfigType: 'DemoUser',
+            planConfigType: type,
+            supportsDesktopSession: false,
+            hasAccountField: false,
+            hasPasswordField: false,
+          },
+        },
+      },
+    })
+  })
+
+  it('真实编辑器收到 404 时回读列表，打开剩余计划，最后一份失效后展示空态', async () => {
+    const get = vi
+      .spyOn(Service, 'getPlanApiPlanGetPost')
+      .mockResolvedValueOnce(plans('A', 'B'))
+      .mockResolvedValueOnce(missing)
+      .mockResolvedValueOnce(plans('B'))
+      .mockResolvedValueOnce(remaining)
+      .mockResolvedValueOnce(missing)
+      .mockResolvedValueOnce(plans())
+    const view = await editorView('/plans', client)
+    mountedEditor = view
+    view.app.component(
+      'NoData',
+      defineComponent(
+        (_, { slots }) =>
+          () =>
+            h('empty', slots.description?.())
+      )
+    )
+    view.mount()
+    await vi.waitFor(() => expect(view.find('input')).toBeDefined())
+    expect(get.mock.calls.map(([args]) => args)).toEqual([{}, { planId: 'A' }, {}, { planId: 'B' }])
+    expect(view.find('selector')?.props['active-plan-id']).toBe('B')
+    expect(message.warning).toHaveBeenCalledOnce()
+    await client.refetchQueries({ queryKey: ['declarative-config'], type: 'active' })
+    await vi.waitFor(() => expect(view.text()).toContain('core.plan.emptyTitle'))
+    expect(view.find('selector')).toBeUndefined()
+  })
+
+  it('专项详情读取失败时保留原选择，重试确认缺失后再恢复', async () => {
+    const get = vi
+      .spyOn(Service, 'getPlanApiPlanGetPost')
+      .mockResolvedValueOnce(plans('A', 'B'))
+      .mockResolvedValueOnce({ code: 500, index: [], data: {} })
+      .mockResolvedValueOnce(missing)
+      .mockResolvedValueOnce(plans('B'))
+      .mockResolvedValueOnce(remaining)
+    const view = await mountEditor('/plans')
+    await vi.waitFor(() => expect(view.find('button', 'core.common.retry')).toBeDefined())
+    expect(get).toHaveBeenCalledTimes(2)
+    expect(view.find('selector')?.props['active-plan-id']).toBe('A')
+    expect(message.warning).not.toHaveBeenCalled()
+    await view.click('core.common.retry')
+    await vi.waitFor(() => expect(view.find('input')).toBeDefined())
+    expect(view.find('selector')?.props['active-plan-id']).toBe('B')
+  })
+
+  it('切换计划后忽略旧编辑器的迟到 404', async () => {
+    const request = deferred<PlanGetOut>()
+    const get = vi
+      .spyOn(Service, 'getPlanApiPlanGetPost')
+      .mockResolvedValueOnce(plans('A', 'B'))
+      .mockReturnValueOnce(request.promise)
+      .mockResolvedValueOnce(plans('B'))
+      .mockResolvedValueOnce(remaining)
+    const view = await mountEditor('/plans')
+    await vi.waitFor(() => expect(get).toHaveBeenLastCalledWith({ planId: 'A' }))
+    await client.refetchQueries({ queryKey: ['config', 'plans'] })
+    await vi.waitFor(() => expect(view.find('input')).toBeDefined())
+    request.resolve(missing)
+    await vi.waitFor(() => expect(client.isFetching()).toBe(0))
+    expect(get).toHaveBeenCalledTimes(4)
+    expect(view.find('selector')?.props['active-plan-id']).toBe('B')
+    expect(message.warning).not.toHaveBeenCalled()
+  })
+})
 
 describe('Demo15 配置编辑器', () => {
   const scriptPath = '/scripts/s/edit/plugin/Demo15'

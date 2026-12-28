@@ -16,7 +16,7 @@
       <PlanEmptyState
         v-if="!planList.length || !currentPlanData"
         :failed="listFailed"
-        @retry="initPlans"
+        @retry="retryPlans"
       />
 
       <PlanEditorBody
@@ -38,6 +38,7 @@
         :rename="renamePlan"
         :change-field="handlePlanChange"
         @select="onPlanChange"
+        @plan-missing="handleMissingPlan"
         @reorder="handlePlanReorder"
         @mode="onModeChange"
         @rotate-days="handleRotateDaysChange"
@@ -245,15 +246,18 @@ const savePlanField = usePlanFieldSave(updatePlan, () =>
   viewMode.value === 'simple' ? 'simple' : 'complex'
 )
 
+const handleMissingPlan = async (planId: string) => {
+  if (!isActivePlan(planId)) return
+  message.warning(t('core.plan.toast.notFound'))
+  await initPlans()
+  // 回读可能失败或复用删除前已发出的请求，只移除已确认失效的计划。
+  if (planDataMap.value[planId]) forgetPlan(planId)
+}
+
 const fetchPlanData = async (planId: string): Promise<PlanConfigData | null> => {
   const response = await getPlans(planId)
   if (response.code === 404) {
-    if (isActivePlan(planId)) {
-      message.warning(t('core.plan.toast.notFound'))
-      await initPlans()
-      // 回读可能失败或复用删除前已发出的请求，只移除已确认失效的计划。
-      if (planDataMap.value[planId]) forgetPlan(planId)
-    }
+    await handleMissingPlan(planId)
     return null
   }
   const planData = response.data[planId] as PlanConfigData | undefined
@@ -460,12 +464,18 @@ const initPlans = useConfigLoader(['config', 'plans'], async read => {
   } catch (error) {
     const errorMsg = error instanceof Error ? error.message : String(error)
     logger.error(`初始化计划失败: ${errorMsg}`)
+    if (!listFailed.value) message.error(t('core.plan.toast.fetchFailed'))
     listFailed.value = true
-    message.error(t('core.plan.toast.fetchFailed'))
   } finally {
     loading.value = false
   }
 })
+
+const retryPlans = () => {
+  loading.value = true
+  listFailed.value = false
+  return initPlans()
+}
 
 watch(
   () => route.query.planId,
