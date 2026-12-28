@@ -16,20 +16,13 @@ from urllib.parse import quote
 from changelog import (
     FRAGMENT_IGNORED,
     FRAGMENT_NAME,
+    FRAGMENT_TYPES,
     PROJECTS,
     ChangelogError,
     parse_fragment,
 )
 
-TYPE_LABELS = {
-    "breaking": "类型: 破坏性变更",
-    "feat": "类型: 新增",
-    "change": "类型: 变更",
-    "remove": "类型: 移除",
-    "fix": "类型: 修复",
-    "security": "类型: 安全",
-    "dev": "类型: 开发流程",
-}
+TYPE_LABELS = {key: f"类型: {name}" for key, name in FRAGMENT_TYPES.items()}
 # 主程序模块使用「模块:」前缀；下游插件项目不在主仓维护键表。
 PROJECT_LABELS = {key: f"模块: {name}" for key, name in PROJECTS.items()}
 MANAGED_LABELS = set(TYPE_LABELS.values()) | set(PROJECT_LABELS.values())

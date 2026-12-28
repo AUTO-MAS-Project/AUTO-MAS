@@ -113,9 +113,7 @@ DEVELOPMENT_BRANCH = "dev"
 
 CHANGELOG_PATH = REPO_ROOT / "CHANGELOG.md"
 VERSION_JSON_PATH = REPO_ROOT / "res" / "version.json"
-PACKAGE_JSON_PATH = REPO_ROOT / "frontend" / "package.json"
 PYPROJECT_PATH = REPO_ROOT / "pyproject.toml"
-UV_LOCK_PATH = REPO_ROOT / "uv.lock"
 FRAGMENT_DIR = REPO_ROOT / "changelog.d"
 
 UNRELEASED = "未发布"
@@ -956,18 +954,19 @@ def substitute_once(text: str, pattern: re.Pattern[str], value: str, where: str)
     return pattern.sub(lambda m: f'{m.group(1)}"{value}"', text, count=1)
 
 
-PACKAGE_JSON_VERSION = re.compile(r'(?m)^(\s*"version"\s*:\s*)"[^"]*"')
-PYPROJECT_VERSION = re.compile(r'(?m)^(version\s*=\s*)"[^"]*"')
 CORE_PYPROJECT_PATH = REPO_ROOT / "plugins/auto_mas_core/pyproject.toml"
-UV_LOCK_VERSION = re.compile(
-    r'(?m)^(\[\[package\]\]\nname = "auto-mas"\nversion = )"[^"]*"'
+PYPROJECT_VERSION = re.compile(r'(?m)^(version\s*=\s*)"[^"]*"')
+# (相对路径, 正则, 是否写入 PEP 440 写法)：普通 PR 不许改，发版同步时统一派生。
+VERSION_TARGETS = (
+    ("frontend/package.json", re.compile(r'(?m)^(\s*"version"\s*:\s*)"[^"]*"'), False),
+    ("pyproject.toml", PYPROJECT_VERSION, True),
+    (
+        "uv.lock",
+        re.compile(r'(?m)^(\[\[package\]\]\nname = "auto-mas"\nversion = )"[^"]*"'),
+        True,
+    ),
 )
-# (相对路径, 正则)：普通 PR 不许改动这三处的版本号取值
-VERSION_FIELDS = (
-    ("frontend/package.json", PACKAGE_JSON_VERSION),
-    ("pyproject.toml", PYPROJECT_VERSION),
-    ("uv.lock", UV_LOCK_VERSION),
-)
+VERSION_FIELDS = tuple((path, pattern) for path, pattern, _ in VERSION_TARGETS)
 
 
 def extract_version_field(text: str, pattern: re.Pattern[str]) -> Optional[str]:
@@ -1032,24 +1031,15 @@ def build_expected() -> Dict[Path, str]:
         ),
         CHANGELOG_PATH: render_changelog(sections, dates),
         VERSION_JSON_PATH: render_version_json(current_version, sections),
-        PACKAGE_JSON_PATH: substitute_once(
-            read_text(PACKAGE_JSON_PATH),
-            PACKAGE_JSON_VERSION,
-            current_version,
-            "frontend/package.json",
-        ),
-        PYPROJECT_PATH: substitute_once(
-            read_text(PYPROJECT_PATH),
-            PYPROJECT_VERSION,
-            pep440_version,
-            "pyproject.toml",
-        ),
-        UV_LOCK_PATH: substitute_once(
-            read_text(UV_LOCK_PATH),
-            UV_LOCK_VERSION,
-            pep440_version,
-            "uv.lock",
-        ),
+        **{
+            REPO_ROOT / relative: substitute_once(
+                read_text(REPO_ROOT / relative),
+                pattern,
+                pep440_version if use_pep440 else current_version,
+                relative,
+            )
+            for relative, pattern, use_pep440 in VERSION_TARGETS
+        },
     }
 
 
