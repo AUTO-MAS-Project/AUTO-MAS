@@ -57,6 +57,80 @@ def test_current_config_reuses_only_enabled_archives(tmp_path: Path) -> None:
     assert result.needs_directory
 
 
+@pytest.mark.parametrize("custom", [False, True])
+def test_shared_same_project_archives_require_separate_exports(
+    tmp_path: Path, custom: bool
+) -> None:
+    archive_root = tmp_path / ("custom" if custom else "maaend")
+    old = archive_root / "Same-logs-1.0-20261129-220000"
+    old.mkdir(parents=True)
+    with ZipFile(old / f"{old.name}-part01.zip", "w") as bundle:
+        bundle.writestr("app.log", "unknown")
+
+    scripts = []
+    for name in ("first", "second"):
+        install = tmp_path / name
+        (install / "debug").mkdir(parents=True)
+        (install / "interface.json").write_text('{"name":"Same","version":"1.0"}')
+        (install / "debug" / "app.log").write_text(name)
+        scripts.append(
+            {
+                "info": {"path": str(install)},
+                "run": {
+                    "if_save_log_bundle": True,
+                    "log_bundle_path": str(archive_root) if custom else "",
+                },
+            }
+        )
+
+    # 两份配置指向同一物理安装仍可复用。
+    same = resolve_package_log_bundles(
+        _RULE, [scripts[0]] * 2, diagnostic_root=tmp_path
+    )
+    assert same.directories == [str(old)]
+    assert not same.needs_directory
+
+    probe = resolve_package_log_bundles(_RULE, scripts, diagnostic_root=tmp_path)
+    assert probe.needs_directory
+    assert not probe.directories
+    exported = resolve_package_log_bundles(
+        _RULE, scripts, diagnostic_root=tmp_path, output_directory=tmp_path / "output"
+    )
+    assert not exported.needs_directory
+    assert not exported.incomplete_count
+    assert len(set(exported.directories)) == 2
+    for directory, expected in zip(
+        exported.directories, (b"first", b"second"), strict=True
+    ):
+        [volume] = Path(directory).glob("*.zip")
+        with ZipFile(volume) as bundle:
+            assert bundle.namelist() == ["app.log"]
+            assert bundle.read("app.log") == expected
+
+
+def test_ambiguous_latest_archive_does_not_hide_an_exclusive_one(tmp_path: Path):
+    first, second = tmp_path / "first", tmp_path / "second"
+    for install in (first, second):
+        install.mkdir()
+        (install / "interface.json").write_text('{"name":"Same","version":"1.0"}')
+    shared = tmp_path / "shared" / "Same-logs-1.0-20261130-220000"
+    private = tmp_path / "private" / "Same-logs-1.0-20261129-220000"
+    for archive in (shared, private):
+        archive.mkdir(parents=True)
+        with ZipFile(archive / f"{archive.name}-part01.zip", "w") as bundle:
+            bundle.writestr("app.log", archive.parent.name)
+    result = resolve_log_bundles(
+        [
+            MaaEndInstallation(first, (shared.parent,)),
+            MaaEndInstallation(first, (private.parent,)),
+            MaaEndInstallation(second, (shared.parent,)),
+        ],
+        layout=_LAYOUT,
+    )
+    assert result.needs_directory
+    assert result.directories == [str(private)]
+
+
 def test_legacy_snapshot_only_keeps_installation_and_archive_settings(tmp_path: Path):
     from app.models.config.script import MaaEndConfig
 

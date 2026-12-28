@@ -550,23 +550,31 @@ def resolve_log_bundles(
     if not installations:
         raise ValueError("请先配置 MaaEnd 安装路径")
 
-    result = LogBundleSelection()
+    # MXU 目录名没有安装标识。先核对所有候选的归属，再从每个安装独占的候选中选最新一份。
+    candidates_by_root: dict[Path, list[Path]] = {}
+    owners: dict[Path, set[Path]] = {}
     for root_path, saved_roots in installations.items():
         project, _ = read_project_info(root_path, layout.project_identity_file)
-        candidates: list[Path] = []
+        candidates_by_root[root_path] = []
         for saved_root in saved_roots:
             if not saved_root.is_dir():
                 continue
-            candidates.extend(
-                directory
-                for directory in saved_root.iterdir()
-                if directory.is_dir()
-                and not directory.is_symlink()
-                and not directory.is_junction()
-                and directory.name.startswith(f"{project}-logs-")
-                and _parse_export_timestamp(directory.name) is not None
-                and any(directory.glob(f"{directory.name}-part*.zip"))
-            )
+            for directory in saved_root.iterdir():
+                if (
+                    directory.is_dir()
+                    and not directory.is_symlink()
+                    and not directory.is_junction()
+                    and directory.name.startswith(f"{project}-logs-")
+                    and _parse_export_timestamp(directory.name) is not None
+                    and any(directory.glob(f"{directory.name}-part*.zip"))
+                ):
+                    candidate = directory.resolve()
+                    candidates_by_root[root_path].append(candidate)
+                    owners.setdefault(candidate, set()).add(root_path)
+
+    result = LogBundleSelection()
+    for root_path, archives in candidates_by_root.items():
+        candidates = [path for path in archives if len(owners[path]) == 1]
         if candidates:
             latest = max(
                 candidates,
@@ -585,5 +593,4 @@ def resolve_log_bundles(
                 raise ValueError(f"没有可导出的 MaaEnd 日志: {root_path}")
             result.directories.append(str(export.directory))
             result.incomplete_count += export.failed_files
-    result.directories = list(dict.fromkeys(result.directories))
     return result
