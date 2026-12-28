@@ -14,6 +14,7 @@ import {
 import { prepareCoreUpgrade, prepareRuntimeBinary } from './runtimeUpgradePreparation'
 import { resetLatestRuntimeVersionCache } from './runtimeReleaseService'
 import type { BackendService } from './backendService'
+import type { FullUpgrade } from './fullUpgrade'
 import { recoverUpdateMaterials, UpdateMaterial } from './updateStaging'
 
 const native = vi.hoisted(
@@ -781,3 +782,85 @@ it.each([null, false])(
     }
   }
 )
+
+it('整包升级入口在前端重建后恢复已写安装包，并保持原摘要与解压校验', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'mas-app-installer-resume-'))
+  const archive = new AdmZip()
+  archive.addFile('AUTO-MAS-Setup.exe', Buffer.from('installer-fixture'))
+  const bytes = archive.toBuffer()
+  const sha256 = createHash('sha256').update(bytes).digest('hex')
+  const cut = Math.floor(bytes.length / 2)
+  const ranges: (string | null)[] = []
+  let extracted: Buffer | undefined
+  native.fetch.mockImplementation(async (_url: string, init: RequestInit) => {
+    const headers = new Headers(init.headers)
+    ranges.push(headers.get('range'))
+    if (ranges.length === 1) {
+      let sent = false
+      return new Response(
+        new ReadableStream<Uint8Array>({
+          async pull(controller) {
+            if (!sent) {
+              sent = true
+              controller.enqueue(bytes.subarray(0, cut))
+            } else {
+              await new Promise(resolve => setTimeout(resolve, 40))
+              controller.error(new TypeError('connection reset'))
+            }
+          },
+        }),
+        { status: 200, headers: { 'Content-Length': String(bytes.length), ETag: '"archive"' } }
+      )
+    }
+    expect(headers.get('range')).toBe(`bytes=${cut}-`)
+    expect(headers.get('if-range')).toBe('"archive"')
+    return new Response(bytes.subarray(cut), {
+      status: 206,
+      headers: {
+        'Content-Length': String(bytes.length - cut),
+        'Content-Range': `bytes ${cut}-${bytes.length - 1}/${bytes.length}`,
+        ETag: '"archive"',
+      },
+    })
+  })
+  const makeService = () =>
+    new AppUpdateService(root, () => 'http://127.0.0.1:1', vi.fn(), undefined, {
+      version: () => 'v5.8.0',
+      quit: async () => {},
+      upgrade: (version, input) =>
+        ({
+          version,
+          input,
+          run: async (actions: {
+            signal: AbortSignal
+            download: (
+              digest: string,
+              signal: AbortSignal,
+              ownerStartedAt: string
+            ) => Promise<{ installer: string; hash: string }>
+          }) => {
+            const downloaded = await actions.download(sha256, actions.signal, 'frontend-start')
+            extracted = await readFile(downloaded.installer)
+            expect(downloaded.hash).toBe(createHash('sha256').update(extracted).digest('hex'))
+          },
+        }) as unknown as FullUpgrade,
+    })
+  const input = { currentVersion: 'v5.8.0', settings: { Source: 'CNB' as const } }
+  const first = makeService()
+  const second = makeService()
+  try {
+    await expect(first.start('v5.9.0', input)).rejects.toThrow('connection reset')
+    await first.shutdown(true)
+    await recoverUpdateMaterials(root)
+    const partial = join(root, '.frontend-updates', 'installer-resume', 'package.part')
+    expect((await readFile(partial)).length).toBe(cut)
+    await second.start('v5.9.0', input)
+    expect(ranges).toEqual([null, `bytes=${cut}-`])
+    expect(extracted).toEqual(Buffer.from('installer-fixture'))
+    await expect(access(partial)).rejects.toThrow()
+    expect(native.spawn).not.toHaveBeenCalled()
+  } finally {
+    await second.shutdown(true)
+    await rm(root, { recursive: true, force: true })
+  }
+})

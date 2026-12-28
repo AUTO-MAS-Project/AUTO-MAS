@@ -1,4 +1,4 @@
-import { access, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { access, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, expect, it, vi } from 'vite-plus/test'
@@ -155,4 +155,18 @@ it('PID 探测被拒绝时核对创建时间，无法确认则保留旧操作', 
     vi.unstubAllGlobals()
     kill.mockRestore()
   }
+})
+
+it('回收已退出前端的操作材料时保留可信安装包下载断点', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'mas-resume-recovery-'))
+  roots.push(root)
+  native.processes.mockReturnValue([frontend])
+  const material = await UpdateMaterial.create(root, 'package', 'v5.9.0')
+  const cache = join(root, '.frontend-updates', 'installer-resume')
+  await mkdir(cache)
+  const partial = join(cache, 'package.part')
+  await writeFile(partial, 'partial installer')
+  native.processes.mockReturnValue([])
+  await expectReleased(material.directory, () => recoverUpdateMaterials(root))
+  expect(await readFile(partial, 'utf8')).toBe('partial installer')
 })

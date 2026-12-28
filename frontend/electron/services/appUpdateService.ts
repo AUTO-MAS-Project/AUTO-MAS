@@ -24,6 +24,7 @@ import type { FullUpgrade } from './fullUpgrade'
 import { OperationFailure } from './operationHandoffService'
 import type { BackendService } from './backendService'
 import { UpdateMaterial } from './updateStaging'
+import { downloadVerifiedInstaller } from './installerResume'
 import { PluginConflictError, upgradeConflictReport } from './runtime/pluginConflictReport'
 import type { OnlinePluginPreview } from './runtime/pluginConflictReport'
 import type { PluginPreviewService, UpgradePreviewTarget } from './pluginPreviewService'
@@ -279,6 +280,7 @@ const initial = (): AppUpdateSnapshot => /* 创建独立的空更新快照，作
 })
 // 受管升级独立取得并核验发行包，旧后端只负责排空业务。取消时先关闭写入再切换下载源。
 async function downloadInstaller(
+  dataRoot: string,
   url: string,
   destination: string,
   expectedHash: string,
@@ -287,31 +289,15 @@ async function downloadInstaller(
 ) {
   if (new URL(url).protocol !== 'https:') throw new Error('安装包地址无效')
   const network = session.fromPartition('app-installer:' + randomUUID())
-  const response = await network.fetch(url, { signal, credentials: 'omit', cache: 'no-store' })
-  if (!response.ok || !response.body)
-    throw new Error('下载安装包失败（HTTP ' + response.status + '）')
-  const file = await fs.open(destination, 'wx')
-  const hash = createHash('sha256')
-  const started = performance.now()
-  const total = Number(response.headers.get('content-length')) || 0
-  let size = 0
-  const reader = response.body.getReader()
-  try {
-    for (;;) {
-      signal.throwIfAborted()
-      const { done, value } = await reader.read()
-      if (done) break
-      await file.writeFile(value)
-      hash.update(value)
-      size += value.byteLength
-      progress(size, total, Math.round((size * 1000) / Math.max(1, performance.now() - started)))
-    }
-    signal.throwIfAborted()
-    if (hash.digest('hex') !== expectedHash) throw new Error('安装包摘要不匹配，请重新下载')
-  } finally {
-    await reader.cancel().catch(() => {})
-    await file.close()
-  }
+  await downloadVerifiedInstaller(
+    dataRoot,
+    url,
+    destination,
+    expectedHash,
+    signal,
+    progress,
+    (address, init) => network.fetch(address, init)
+  )
 }
 
 export class AppUpdateService {
@@ -649,6 +635,7 @@ export class AppUpdateService {
           this.emit('progress')
           if (expectedHash) {
             await downloadInstaller(
+              this.root,
               url,
               file + '.part',
               expectedHash,
