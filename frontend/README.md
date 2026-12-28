@@ -116,6 +116,8 @@ yarn dev:frontend
 
 ## 常用命令
 
+前端单测准入清单与 6 条禁止项见[前端测试指南](./TESTING.md)。
+
 ```powershell
 yarn build         # 构建桌面端产物
 yarn lint          # Oxlint 静态检查
