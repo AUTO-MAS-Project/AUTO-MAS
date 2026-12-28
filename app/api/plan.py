@@ -189,13 +189,17 @@ async def add_plan(plan: PlanCreateIn = Body(...)) -> PlanCreateOut:
 async def get_plan(plan: PlanGetIn = Body(...)) -> PlanGetOut:
 
     try:
+        entry = None
+        if plan.planId is not None:
+            # 只把当前计划确实缺失视为 404，序列化或编辑器内部的缺键仍报错。
+            entry = Config.PlanConfig.get(UUID(plan.planId))
+            if entry is None:
+                return PlanGetOut(
+                    code=404, status="error", message="计划表不存在", index=[], data={}
+                )
         raw_index, raw_data = await Config.get_plan(plan.planId)
         index = [PlanIndexItem(**_) for _ in raw_index]
-        editor = (
-            config_editor_context(Config.PlanConfig[plan.planId])
-            if plan.planId
-            else None
-        )
+        editor = config_editor_context(entry) if entry is not None else None
         data: dict[str, PlanConfigData] = {}
 
         for item in raw_index:

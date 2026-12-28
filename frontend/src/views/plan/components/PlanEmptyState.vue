@@ -1,15 +1,20 @@
 <template>
   <div class="empty-state">
-    <NoData :image-style="{ height: '200px' }"
-      ><template #description
-        ><div class="empty-title">{{ t('core.plan.emptyTitle') }}</div>
-        <div class="empty-description">{{ t('core.plan.emptyDesc') }}</div></template
-      ></NoData
-    >
+    <NoData :image-style="{ height: '200px' }">
+      <template #description>
+        <div class="empty-title">
+          {{ t(failed ? 'core.plan.toast.fetchFailed' : 'core.plan.emptyTitle') }}
+        </div>
+        <a-button v-if="failed" @click="emit('retry')">{{ t('core.common.retry') }}</a-button>
+        <div v-else class="empty-description">{{ t('core.plan.emptyDesc') }}</div>
+      </template>
+    </NoData>
   </div>
 </template>
 <script setup lang="ts">
 import { useI18n } from 'vue-i18n'
+defineProps<{ failed: boolean }>()
+const emit = defineEmits<{ retry: [] }>()
 const { t } = useI18n()
 </script>
 <style scoped>

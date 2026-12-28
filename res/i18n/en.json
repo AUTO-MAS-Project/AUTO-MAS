@@ -1369,6 +1369,7 @@
   "core.plan.toast.nameEmpty": "The plan name cannot be empty",
   "core.plan.toast.nameInvalid": "Invalid plan name",
   "core.plan.toast.nameTooLong": "The plan name cannot exceed 50 characters",
+  "core.plan.toast.notFound": "This plan no longer exists",
   "core.plan.type.universal": "Universal script plan",
   "core.plan.universal.chooseScript": "Select a managed script",
   "core.plan.universal.configured": "Configured",

@@ -13,7 +13,11 @@
         @add-plan="handleAddPlan"
       />
 
-      <PlanEmptyState v-if="!planList.length || !currentPlanData" />
+      <PlanEmptyState
+        v-if="!planList.length || !currentPlanData"
+        :failed="listFailed"
+        @retry="initPlans"
+      />
 
       <PlanEditorBody
         v-else
@@ -87,6 +91,7 @@ const viewMode = ref<'config' | 'simple'>('config')
 
 const isEditingPlanName = ref<boolean>(false)
 const loading = ref(true)
+const listFailed = ref(false)
 
 const tableData = ref<Record<string, any>>({})
 const editorBody = ref<InstanceType<typeof PlanEditorBody> | null>(null)
@@ -208,28 +213,25 @@ const handleAddPlan = async (plan: PlanTypeOption, owner?: { scriptId: string })
   }
 }
 
+const forgetPlan = (planId: string) => {
+  delete planDataMap.value[planId]
+  planList.value = planList.value.filter(item => item.id !== planId)
+  if (!isActivePlan(planId)) return
+  activePlanId.value = planList.value[0]?.id || ''
+  if (activePlanId.value) syncCurrentPlan(activePlanId.value)
+  else {
+    currentPlanName.value = ''
+    currentMode.value = 'ALL'
+    tableData.value = {}
+  }
+}
+
 const handleRemovePlan = async (planId: string) => {
   if (!(await canChangePlan())) return
   planOperationPending.value = true
   try {
     await deletePlan(planId)
-    const nextPlanData = { ...planDataMap.value }
-    delete nextPlanData[planId]
-    planDataMap.value = nextPlanData
-    const index = planList.value.findIndex(plan => plan.id === planId)
-    if (index > -1) {
-      planList.value.splice(index, 1)
-      if (activePlanId.value === planId) {
-        activePlanId.value = planList.value[0]?.id || ''
-        if (activePlanId.value) {
-          await loadPlanData(activePlanId.value)
-        } else {
-          currentPlanName.value = ''
-          currentMode.value = 'ALL'
-          tableData.value = {}
-        }
-      }
-    }
+    forgetPlan(planId)
   } catch (error) {
     const errorMsg = error instanceof Error ? error.message : String(error)
     logger.error(`删除计划失败: ${errorMsg}`)
@@ -245,16 +247,22 @@ const savePlanField = usePlanFieldSave(updatePlan, () =>
 
 const fetchPlanData = async (planId: string): Promise<PlanConfigData | null> => {
   const response = await getPlans(planId)
+  if (response.code === 404) {
+    if (isActivePlan(planId)) {
+      message.warning(t('core.plan.toast.notFound'))
+      await initPlans()
+      // 回读可能失败或复用删除前已发出的请求，只移除已确认失效的计划。
+      if (planDataMap.value[planId]) forgetPlan(planId)
+    }
+    return null
+  }
   const planData = response.data[planId] as PlanConfigData | undefined
-
-  if (!planData) {
+  if (response.code !== 200 || !planData) {
+    if (isActivePlan(planId)) message.error(t('core.plan.toast.fetchFailed'))
     return null
   }
 
-  planDataMap.value = {
-    ...planDataMap.value,
-    ...response.data,
-  }
+  planDataMap.value = { ...planDataMap.value, ...response.data }
 
   return planData
 }
@@ -398,13 +406,7 @@ const loadPlanData = async (planId: string, force = false, forceCustomStages = f
       return
     }
 
-    const planData = await fetchPlanData(planId)
-    if (!planData) {
-      if (isActivePlan(planId)) {
-        tableData.value = {}
-      }
-      return
-    }
+    if (!(await fetchPlanData(planId))) return
 
     if (!isActivePlan(planId)) {
       logger.info(`计划已切换，跳过界面同步 (${planId})`)
@@ -434,6 +436,7 @@ const initPlans = useConfigLoader(['config', 'plans'], async read => {
       logger.error(message)
     )
 
+    listFailed.value = false
     planDataMap.value = nextPlanDataMap
     planList.value = nextPlanList
 
@@ -448,16 +451,17 @@ const initPlans = useConfigLoader(['config', 'plans'], async read => {
     const current = nextPlanList.find(plan => plan.id === activePlanId.value)
     const selectedPlanId = current?.id ?? target?.id ?? nextPlanList[0].id
 
-    const draftName = isEditingPlanName.value ? currentPlanName.value : undefined
-    syncCurrentPlan(selectedPlanId, selectedPlanId !== activePlanId.value)
-    if (draftName !== undefined && selectedPlanId === activePlanId.value) {
-      currentPlanName.value = draftName
-    }
+    const changed = selectedPlanId !== activePlanId.value
+    const draftName = isEditingPlanName.value && !changed ? currentPlanName.value : undefined
     activePlanId.value = selectedPlanId
+    syncCurrentPlan(selectedPlanId, changed)
+    if (draftName !== undefined) currentPlanName.value = draftName
     logger.info(`初始加载数据 (${selectedPlanId})`)
   } catch (error) {
     const errorMsg = error instanceof Error ? error.message : String(error)
     logger.error(`初始化计划失败: ${errorMsg}`)
+    listFailed.value = true
+    message.error(t('core.plan.toast.fetchFailed'))
   } finally {
     loading.value = false
   }
