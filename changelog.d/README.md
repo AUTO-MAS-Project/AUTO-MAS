@@ -68,5 +68,5 @@ python scripts/changelog.py add fix maa "修复理智不足时剿灭被误记为
 
 ## 入账与发版流程
 
-- **准备发版**：维护者运行「准备发版」选择 `beta` / `stable` / `patch`，将当前分支的碎片和已有「未发布」条目编入新版本，写入 `res/version.json`（发行号唯一静态真源）与 `CHANGELOG.md` 并同步各处生成版本号，生成 `Release vX.Y.Z` PR；转正时合并同号全部 beta 段并丢弃 `（仅公测）` 条目。若发版 PR 开出后确需手工调整版本号，必须同时修改 `res/version.json` 的 `version` 与 `CHANGELOG.md` 顶部标题后再执行 `python scripts/changelog.py sync`（只改日志标题会被检查拒绝）。
+- **准备发版**：运行「准备发版」选 `beta` / `stable` / `patch`，生成 `Release vX.Y.Z` PR。版本号以 `res/version.json` 的 `version` 为准；如需手工改号，须同步改 `CHANGELOG.md` 标题再跑 `python scripts/changelog.py sync`。转正会合并同号 beta 段并丢弃 `（仅公测）` 条目。
 - **首行 JSON 预算**：Release 正文首行 JSON 供客户端更新提示使用，上限 18,000 字符（Mirror 酱截断上限 20,000 字符），超限时从最老版本段或本段末尾熔断并在发版 PR 中预告；如需手工精简，改完 `CHANGELOG.md` 后执行 `python scripts/changelog.py sync` 同步。
