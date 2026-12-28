@@ -44,23 +44,8 @@ type PluginScriptType = PluginProvidedScriptType & {
 
 export function compatibleWheel(mount?: FrontendSurfaceMount | null) {
   const web = mount?.artifacts.web
-  if (mount && web?.panelApi === 2 && (web.entry || web.layout?.length)) {
-    const layout = web.layout?.map(node => ({
-      use: node.use,
-      ...(node.key != null && { key: node.key }),
-      ...(node.group != null && { group: node.group }),
-      ...(node.field != null && { field: node.field }),
-      ...(node.showWhen != null && { showWhen: node.showWhen }),
-      ...(node.span != null && { span: node.span }),
-      ...(node.props != null && { props: node.props }),
-    }))
-    return {
-      ...mount,
-      ...(web.entry && { entry: web.entry }),
-      styles: web.styles ?? [],
-      ...(web.components && Object.keys(web.components).length && { components: web.components }),
-      ...(layout?.length && { layout }),
-    }
+  if (mount && web?.panelApi === 2) {
+    return { ...mount, entry: web.entry, styles: web.styles ?? [] }
   }
 }
 
@@ -74,6 +59,8 @@ export function indexPluginScriptTypes(documents: Record<string, PluginRegistryD
     Partial<Record<PanelBinding['surface'], FrontendSurfaceMount>>
   >()
   const frontendByPlanConfigType = new Map<string, FrontendSurfaceMount>()
+  const blockSurfacesByScriptKey = new Map<string, Set<string>>()
+  const blockPlanConfigTypes = new Set<string>()
 
   const gamePanels = new Map<string, FrontendSurfaceMount>()
   const settingsPanels = new Map<string, FrontendSurfaceMount>()
@@ -104,6 +91,12 @@ export function indexPluginScriptTypes(documents: Record<string, PluginRegistryD
       }
     }
     if (!providedScript) continue
+    if (info?.state === PluginState.ENABLED && providedScript.blockSurfaces?.length) {
+      const surfaces = new Set(providedScript.blockSurfaces)
+      blockSurfacesByScriptKey.set(providedScript.scriptKey, surfaces)
+      if (surfaces.has('plan') && providedScript.planConfigType)
+        blockPlanConfigTypes.add(providedScript.planConfigType)
+    }
     const adapter = getPluginAdapterBinding(document)
     const script = {
       ...providedScript,
@@ -132,6 +125,8 @@ export function indexPluginScriptTypes(documents: Record<string, PluginRegistryD
     notificationPanels,
     frontendByScriptKey,
     frontendByPlanConfigType,
+    blockSurfacesByScriptKey,
+    blockPlanConfigTypes,
   }
 }
 
