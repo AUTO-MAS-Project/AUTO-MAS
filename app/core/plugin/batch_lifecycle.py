@@ -209,12 +209,13 @@ def _save(path: Path, value: dict) -> None:
     os.replace(tmp, path)
 
 
-# 只有确认拆卸的批次才留到退出。取消、超时及预检失败由 reservation 自行释放。
-_pending_snapshots: dict[tuple[Path, str], BackupSnapshot] = {}
+# 同一进程只保留最后一个成功批次。退出时先取走，回执缺失或状态变化也不遗留。
+_pending_snapshots: dict[Path, tuple[str, BackupSnapshot]] = {}
 
 
 def finalize_batch(root: Path) -> None:
     """在最后一次配置刷盘后生成独立退出证据，绝不重写原备份。"""
+    pending = _pending_snapshots.pop(root.resolve(), None)
     path = _active_path(root)
     if not path.exists():
         return
@@ -226,7 +227,7 @@ def finalize_batch(root: Path) -> None:
         return
     if not active.get("backup", {}).get("lifecycle"):
         return
-    snapshot = _pending_snapshots.pop((root, active["operationId"]), None)
+    snapshot = pending[1] if pending and pending[0] == active["operationId"] else None
     receipt = _receipt_path(root, active["operationId"])
     if not receipt.exists():
         return
@@ -531,8 +532,6 @@ async def run_batch(
                         "success": False,
                     }
                     _save(receipt, result)
-                    if snapshot:
-                        _pending_snapshots[root, op] = snapshot
                     try:
                         for record, item, status in zip(
                             records, work, result["items"], strict=True
@@ -567,4 +566,7 @@ async def run_batch(
                             if row["status"] in ("started", "checking"):
                                 row["status"] = "failed"
                     _save(receipt, result)
+                    if snapshot and result["success"]:
+                        _pending_snapshots.clear()
+                        _pending_snapshots[root.resolve()] = (op, snapshot)
                     return result

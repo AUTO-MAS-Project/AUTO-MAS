@@ -1639,8 +1639,9 @@ async def test_batch_confirmation_binds_config_and_plugin_identity(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("interrupted", [False, True])
 async def test_rechecks_batch_without_rereading_stable_files(
-    installed_batch, tmp_path, monkeypatch
+    installed_batch, tmp_path, monkeypatch, interrupted
 ):
     import json
     import os
@@ -1692,8 +1693,8 @@ async def test_rechecks_batch_without_rereading_stable_files(
     reads = []
 
     def observe(path, *args, **kwargs):
-        if path == stable:
-            reads.append(path)
+        if path.absolute() == stable:
+            reads.append(stable)
         return original(path, *args, **kwargs)
 
     with monkeypatch.context() as patch:
@@ -1702,8 +1703,15 @@ async def test_rechecks_batch_without_rereading_stable_files(
         assert (await job.worker)["success"]
         recent.write_bytes(b"two")
         os.utime(recent, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
-        finalize_batch(tmp_path)
-        assert reads == []
+        if interrupted:
+            saved = active.read_bytes()
+            active.unlink()
+            finalize_batch(tmp_path)
+            active.write_bytes(saved)
+        monkeypatch.chdir(tmp_path)
+        finalize_batch(Path("."))
+        assert reads == ([stable] if interrupted else [])
+        reads.clear()
         first = json.loads((active.parent / op / "lifecycle.json").read_bytes())
         finalize_batch(tmp_path)
         assert reads == [stable]

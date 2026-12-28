@@ -227,6 +227,10 @@ def batch_digest(
     *,
     unchanged: bool = False,
 ) -> str:
+    # 只规范化一次根目录和本轮写入的路径。WindowsPath 比较时会忽略大小写。
+    root = Path(os.path.abspath(root))
+    if written:
+        written = {Path(os.path.abspath(path)) for path in written}
     entries = (
         _scan(root, reuse=snapshot, written=written) if snapshot else inventory(root)
     )
@@ -307,11 +311,14 @@ class _ParallelDeflate:
 
 
 class _HashWriter(io.BufferedIOBase):
-    """只追加，让 zipfile 在数据后写 CRC 和大小，不回头改已计入摘要的头。"""
+    """刻意不提供 tell/seek，让 zipfile 用数据描述符追加 CRC 和大小，避免改写已哈希的头。"""
 
     def __init__(self, stream: BinaryIO):
         self.stream = stream
         self.digest = hashlib.sha256()
+
+    def writable(self) -> bool:
+        return True
 
     def write(self, data):
         n = self.stream.write(data)
@@ -327,13 +334,25 @@ def _write_file(
     name: str,
     pool: ThreadPoolExecutor | None,
     workers: int,
+    expected: _Stamp | None = None,
 ) -> str:
+    if expected is not None:
+        if expected[1]:
+            checked_lstat(path)
+        else:
+            # 无可用文件编号时，仍逐项复查所有祖先。
+            check_location(path)
     info = zipfile.ZipInfo.from_file(path, name)
     if path.suffix.lower() not in _STORED_SUFFIXES:
         info.compress_type = zipfile.ZIP_DEFLATED
+        # Python 3.12 传入 ZipInfo 时不会继承 ZipFile 的级别，且尚无公开的 compress_level。
         info._compresslevel = _DEFLATE_LEVEL
     digest = hashlib.sha256()
     with path.open("rb") as source, archive.open(info, "w") as writer:
+        if expected is not None and expected[1]:
+            opened = os.fstat(source.fileno())
+            if (opened.st_dev, opened.st_ino) != expected[:2]:
+                raise ValueError(f"Backup file changed: {path}")
         # 只替换大文件的压缩器，哈希始终按读取顺序更新。
         if (
             pool
@@ -352,18 +371,18 @@ def _pack_files(
     root: Path,
     scratch: Path,
     archive: zipfile.ZipFile,
-    before: dict[str, str | None],
+    capture: BackupSnapshot,
 ) -> dict[str, bool]:
+    before = capture.entries
     expected: dict[str, bool] = {}
     workers = _worker_budget()
     # 打包完成即回收压缩线程，避免与后续清单扫描的线程池重叠。
     with ThreadPoolExecutor(workers) if workers > 1 else nullcontext() as pool:
         for name, value in before.items():
-            if value is not None:
-                check_location(root / name)
             if value is None:
                 archive.mkdir(name + "/")
             elif name in DATABASES:
+                check_location(root / name)
                 # SQLite backup 会改写快照页头。水印必须对应原库字节，不能拿快照代替。
                 before[name] = hexdigest(root / name)
                 source = (root / name).as_uri() + "?mode=ro"
@@ -379,7 +398,9 @@ def _pack_files(
                     raise ValueError(f"Orphaned database sidecar: {name}")
                 continue
             else:
-                before[name] = _write_file(archive, root / name, name, pool, workers)
+                before[name] = _write_file(
+                    archive, root / name, name, pool, workers, capture.metadata[name]
+                )
             expected[name] = value is None
     return expected
 
@@ -404,15 +425,15 @@ def publish_backup(
         path = Path(temporary.name)
         try:
             # 在线备份期间暂停接单，使用较快的 Deflate 级别，保持现有 ZIP 恢复格式。
+            # 包装底层二进制流，关闭和发布仍由临时文件的持有者负责。
             sink = _HashWriter(temporary.file)
             with zipfile.ZipFile(
                 sink,
                 "w",
                 compression=zipfile.ZIP_DEFLATED,
-                compresslevel=_DEFLATE_LEVEL,
             ) as archive:
                 pack_started = perf_counter()
-                expected = _pack_files(root, Path(scratch), archive, before)
+                expected = _pack_files(root, Path(scratch), archive, snapshot)
                 pack_time = perf_counter() - pack_started
                 for name in SIDECARS:
                     before.pop(name, None)
