@@ -16,6 +16,7 @@ from app.task.user_expander import UserExpander
 from .extension import ExtensionPlugin
 
 if TYPE_CHECKING:
+    from app.plugin.base.game import DeviceHandle
     from app.utils.common.config.restore import ConfigRestorePool
 
 
@@ -78,6 +79,16 @@ class ScriptTypeDecl:
     # 非主会话启动前，由持托管锁的主进程完成安装等本机准备；不跨进程传递回调。
     execution_session_prepare: (
         Callable[[TaskScriptItem, ScriptEntry], Awaitable[None]] | None
+    ) = None
+
+    # 主桌面自动托管专用。选择器返回 None 则不订阅。宿主在临时托管锁内
+    # 借出默认设备，收回后只传递本轮结果。分身用目标桌面的正式订阅准备。
+    device_prefetch: (
+        Callable[
+            [ScriptEntry],
+            Callable[[TaskScriptItem, DeviceHandle], Awaitable[object]] | None,
+        ]
+        | None
     ) = None
 
     async def execution_session_reason(

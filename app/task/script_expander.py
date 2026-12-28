@@ -113,6 +113,7 @@ class ScriptExpander(TaskBase):
     async def stop(self) -> None:
         """先确认插件更新停写及原生配置保存，再取消任务并等待级联收尾。"""
         self.stop_requested = True
+        self._prefetch.stop_devices()
         if self.running:
             # 停写检查期间也不再派发下一项。
             self.cancelled = True
@@ -312,6 +313,9 @@ class ScriptExpander(TaskBase):
             ):
                 raise ValueError("托管配置已删除或替换")
             entry = candidate
+            # 预处理会自行短暂持有本托管的 X 锁，等待时不能已经持锁。
+            pre_dispatch_failed = True
+            device_preparation = await self._prefetch.wait_device(script)
             await script.set_current_index(-1)
             await script.set_state(status="等待")
             if Config.ScriptConfig.get(script.script_id) is not entry:
@@ -324,7 +328,6 @@ class ScriptExpander(TaskBase):
                 # 插件接入位置：真实解析器在托管锁内接收当前配置，提供 L3 与模式能力。
                 plugin = None
                 if target.kind != "main":
-                    pre_dispatch_failed = True
                     if (
                         not isinstance(entry, ScriptEntry)
                         or self.dispatcher.plugin_expander is None
@@ -376,7 +379,6 @@ class ScriptExpander(TaskBase):
                         await asyncio.sleep(1)
                     if Config.ScriptConfig.get(script.script_id) is not entry:
                         raise ValueError("托管配置已删除或替换")
-                    pre_dispatch_failed = True
                     # 在锁内先进入配置作用域，覆盖准备、工厂构造以及 L3/L4 收尾。
                     config_scope.enter_context(
                         _automatic_task_config(entry, self.task_info.mode)
@@ -456,6 +458,7 @@ class ScriptExpander(TaskBase):
                         raise PluginPrecheckError("托管所属插件当前不可用")
                     plugin.context = self.context.with_params(script.info.params)
                     plugin.history = self.history
+                    plugin.device_preparation = device_preparation
                     self._plugin = plugin
                     pre_dispatch_failed = False
                     await self._run_plugin(plugin)

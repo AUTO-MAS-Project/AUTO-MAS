@@ -455,6 +455,115 @@ async def _plugin_script_world(scheduler, monkeypatch, expander, game):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "scenario", ["ready", "cancel", "release_error", "prepare_error"]
+)
+async def test_prefetch_releases_default_device_before_dispatch(
+    scheduler, monkeypatch, scenario
+):
+    """独占设备预更新持托管锁。派发重新订阅，取消时也不能留下设备或锁。"""
+    from dataclasses import replace
+
+    from app.core import Config, Plugin
+    from app.models.config import PluginRecord
+    from app.models.task import TaskMode
+    from app.plugin.base.script import ScriptAdapterPlugin
+    from app.plugin.calls import CallGate
+    from app.task.user_expander import UserExpander
+
+    manager, scripts, _, _ = scheduler
+    monkeypatch.setattr("app.core.GameManager", _GameManager())
+    ready = asyncio.Event()
+    release = asyncio.Event()
+    prepared = []
+    delivered = []
+
+    async def prepare(script, device):
+        prepared.append(device)
+        assert scripts[script.script_id].is_locked
+        await device.open()
+        ready.set()
+        await release.wait()
+        if scenario == "release_error":
+            device.control.fail_restore = True
+        if scenario == "prepare_error":
+            raise RuntimeError("无法读取准备配置")
+        return device.device_uid
+
+    class Expander(UserExpander):
+        async def dispatch_users(self, users):
+            with pytest.raises(DeviceSubscribeError):
+                await prepared[0].open()
+            self.device.control.fail_restore = False
+            await self.device.open()
+            delivered.append((self.device_preparation, self.device.device_uid))
+            for user in users:
+                await user.set_state(status="完成")
+
+        def build_worker(self, user, config, *, device=None):
+            raise AssertionError("本用例只验收到 L3 派发")
+
+    class Adapter(ScriptAdapterPlugin):
+        script_type_key = "device_probe"
+
+    sid, gid = await _plugin_script_world(scheduler, monkeypatch, Expander, None)
+    record = PluginRecord.build(
+        info={"plugin_name": "device_probe", "state": "enabled"}
+    )
+    record._plugin_cls = Adapter
+    decl = replace(
+        Plugin.script_decl(scripts[sid]), device_prefetch=lambda entry: prepare
+    )
+    monkeypatch.setattr(Plugin, "script_types", {record.uid: decl})
+    monkeypatch.setattr(Plugin, "_calls", {record.uid: CallGate()})
+    monkeypatch.setattr(Plugin, "list_plugins", lambda: [record])
+    children = {0: {"uid": str(sid)}}
+    if scenario == "cancel":
+        from app.models.config import UserEntry
+
+        other = scripts.add(
+            type(scripts[sid]),
+            payload={
+                "info": {"name": "排队"},
+                "game": {
+                    "game_id": str(gid),
+                    "device_id": str(scripts[sid].game.device_id),
+                },
+            },
+        )
+        await scripts.commit()
+        scripts[other].users.add(UserEntry, payload={"info": {"name": "other"}})
+        await scripts[other].users.commit()
+        children[1] = {"uid": str(other)}
+    uid = await manager.start(
+        TaskMode.AUTO_PROXY, {0: {"uid": "-", "children": children}}
+    )
+    run = manager.task_handler[uid]
+    try:
+        await asyncio.wait_for(ready.wait(), 3)
+        assert (
+            not delivered
+            and scripts[sid].is_locked
+            and Config.GameConfig[gid].is_locked
+        )
+        if scenario == "cancel":
+            await asyncio.wait_for(run.stop(), 3)
+    finally:
+        release.set()
+        await asyncio.wait_for(run.accomplish.wait(), 3)
+    target = prepared[0].device_uid
+    assert len(prepared) == 1
+    assert delivered == (
+        [] if scenario in ("cancel", "prepare_error") else [(target, target)]
+    )
+    if scenario == "prepare_error":
+        assert run.task_info.script_list[0].user_list[0].status == "异常"
+    assert not scripts[sid].is_locked and not Config.GameConfig[gid].is_locked
+    with pytest.raises(DeviceSubscribeError):
+        await prepared[0].open()
+
+
+@pytest.mark.asyncio
 async def test_account_handle_is_none_inherited_or_independent_until_full_cleanup(
     scheduler, monkeypatch
 ):
