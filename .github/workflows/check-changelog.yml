@@ -22,7 +22,7 @@ name: 检查更新日志
 
 # 三类 PR 三套规则，全部由 scripts/changelog.py check 实现：
 #   - 普通 PR：改了用户可见代码就必须恰好新增一个 changelog.d/ 碎片（或带 skip-changelog 标签），
-#     且不得改 CHANGELOG.md、res/version.json 与五处版本号；目标是 release/* 时还不得带入 dev 独有提交。
+#     且不得改 CHANGELOG.md、res/version.json 与各处生成版本号；目标是 release/* 时还不得带入 dev 独有提交。
 #   - 发版 PR（标题 Release vX.Y.Z 或带 release 标签）：碎片必须已清空、版本号必须比目标分支新。
 #   - 同步 PR（目标是 main）：只校验格式与生成物一致。
 # 任何 PR 都会校验：仓库里的版本号不小于当前分支可达的最新 tag，防止合并时把版本提升冲掉。
