@@ -45,6 +45,12 @@ from packaging.version import InvalidVersion, Version
 from app.plugin.requirements import write_core_metadata_wheel
 from app.plugin.runtime.solver_input import SdkIdentity, match_sdk_requirement
 from app.plugin.types import PLUGIN_ID_PATTERN
+from app.plugin.uv_commands import (
+    build_uv_compile_args,
+    build_uv_install_args,
+    is_uv_disk_error,
+    is_uv_environment_error,
+)
 
 from .artifact_policy import binary_artifact_kind, packed_source_kind
 from .models import ArtifactProvenance, Finding, Severity
@@ -1378,9 +1384,7 @@ def _uv_failure(
         "the build backend returned an error" in lower
         or re.search(r"call to .*build_wheel.* failed", lower)
     )
-    if re.search(
-        r"no space left|disk full|read-only file system|winerror 112|errno 28", lower
-    ):
+    if is_uv_disk_error(lower):
         return _tool_failure(
             location,
             "uv 因本地存储环境异常未能完成检查",
@@ -1390,16 +1394,7 @@ def _uv_failure(
         )
     if backend_failed:
         category = "PACKAGING_METADATA_VIOLATION"
-    elif re.search(
-        r"failed to fetch|error sending request|dns (?:error|lookup)|name resolution|"
-        r"failed to resolve host|tls |certificate verify failed|"
-        r"connection (?:refused|reset|aborted)|network is unreachable|"
-        r"permission denied|access is denied|timed out|offline mode|"
-        r"\b(?:http(?: status)?(?: [a-z]+){0,2}[ (:]+(?:429|500|502|503|504)|"
-        r"(?:429|500|502|503|504) (?:too many requests|internal server error|"
-        r"bad gateway|service unavailable|gateway time-?out))\b",
-        lower,
-    ):
+    elif is_uv_environment_error(lower):
         return _tool_failure(
             location,
             "uv 因环境异常未能完成检查",
@@ -1519,34 +1514,20 @@ def _uv_solve_check(
             encoding="utf-8",
         )
         _write_constraints_file(constraints, core_ver, manifest.host_pins)
-        cmd = [
-            uv_bin,
-            "pip",
-            "compile",
-            str(req_in),
-            "--python",
-            sys.executable,
-            "--only-binary",
-            ":all:",
-            "--find-links",
-            str(links),
-            "--constraint",
-            str(constraints),
-            "--prerelease",
-            "allow",
-            "--output-file",
-            str(resolved),
-            "--quiet",
-            "--no-header",
-            "--no-annotate",
-        ]
-        if target_python_version:
-            cmd.extend(["--python-version", target_python_version])
-        cmd.extend(_uv_platform_args(target_platform))
-        if no_index:
-            cmd.append("--no-index")
-        for extra_link in find_links or ():
-            cmd.extend(["--find-links", str(extra_link)])
+        platform_args = _uv_platform_args(target_platform)
+        cmd = build_uv_compile_args(
+            uv_bin=uv_bin,
+            requirements=req_in,
+            output_file=resolved,
+            python=sys.executable,
+            python_version=target_python_version,
+            python_platform=platform_args[1] if platform_args else None,
+            only_binary=True,
+            find_links=[links, *(find_links or ())],
+            constraints=(constraints,),
+            no_index=no_index,
+            quiet=True,
+        )
         try:
             proc = _run_uv(cmd, 60)
         except (OSError, subprocess.SubprocessError) as exc:
@@ -1808,28 +1789,8 @@ def install_wheel_isolated(
         core_whl = write_core_metadata_wheel(links, core_ver)
         constraints = tmp / "constraints.txt"
         _write_constraints_file(constraints, core_ver, manifest.host_pins)
-        cmd = [
-            uv_bin,
-            "pip",
-            "install",
-            "--python",
-            sys.executable,
-            "--target",
-            str(target_site),
-            "--only-binary",
-            ":all:",
-            "--find-links",
-            str(links),
-            "--constraint",
-            str(constraints),
-            "--prerelease",
-            "allow",
-            "--quiet",
-        ]
-        if target_python_version:
-            cmd.extend(["--python-version", target_python_version])
         platform_args = _uv_platform_args(target_platform)
-        cmd.extend(platform_args)
+        config_file: Path | None = None
         if (
             target_platform == "win_amd64"
             and platform_args
@@ -1850,17 +1811,26 @@ def install_wheel_isolated(
             }
             if artifact.requires_python:
                 metadata["requires-python"] = artifact.requires_python
-            config = tmp / "uv.toml"
-            config.write_text(
+            config_file = tmp / "uv.toml"
+            config_file.write_text(
                 tomli_w.dumps({"dependency-metadata": [metadata]}), encoding="utf-8"
             )
-            cmd.extend(["--config-file", str(config)])
-        if no_index:
-            cmd.append("--no-index")
-        for extra_link in find_links or ():
-            cmd.extend(["--find-links", str(extra_link)])
-        cmd.extend(
-            [f"auto-mas-core @ {core_whl.as_uri()}", str(artifact.path.resolve())]
+        cmd = build_uv_install_args(
+            uv_bin=uv_bin,
+            python=sys.executable,
+            target=target_site,
+            packages=(
+                f"auto-mas-core @ {core_whl.as_uri()}",
+                str(artifact.path.resolve()),
+            ),
+            python_version=target_python_version,
+            python_platform=platform_args[1] if platform_args else None,
+            only_binary=True,
+            find_links=[links, *(find_links or ())],
+            constraints=(constraints,),
+            config_file=config_file,
+            no_index=no_index,
+            quiet=True,
         )
         try:
             proc = _run_uv(cmd, 120)

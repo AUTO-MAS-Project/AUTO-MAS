@@ -35,6 +35,13 @@ from app.plugin.requirements import (
     write_core_metadata_wheel as write_core_metadata,
 )
 from app.plugin.runtime.solver_input import extract_host_deps_from_lock
+from app.plugin.uv_commands import (
+    build_uv_compile_args,
+    build_uv_install_args,
+)
+from app.plugin.uv_commands import (
+    classify_uv_failure as classify_uv_failure,
+)
 from app.utils import ProcessRunner, get_logger
 from app.utils.common.environment import is_development_environment
 from app.utils.common.proxy_env import proxy_environment
@@ -286,57 +293,6 @@ def _write_install_requirements(resolved: Path) -> Path:
     return install_file
 
 
-def classify_uv_failure(
-    code: int, detail: str
-) -> Literal["unavailable", "missing", "conflict", "tool_error"]:
-    """网络诊断优先于同次的无解提示。参数等工具错误不能靠换源修复。"""
-    diagnostic = " ".join(detail.lower().split())
-    if any(
-        hint in diagnostic
-        for hint in (
-            "failed to fetch",
-            "failed to download",
-            "failed to connect",
-            "timed out",
-            "http status",
-            "forbidden",
-            "unauthorized",
-            "invalid metadata",
-            "failed to read metadata",
-            "certificate verify failed",
-            "dns error",
-            "connection refused",
-            "connection reset",
-            "network is unreachable",
-            "error sending request",
-        )
-    ) or re.search(r"an index \(.+?\) returned (?:an? )?[45]\d\d\b", diagnostic):
-        return "unavailable"
-    if code != 1:
-        return "tool_error"
-    if "no solution found" not in diagnostic:
-        return "unavailable"
-    if (
-        any(
-            hint in diagnostic
-            for hint in (
-                "not found",
-                "no version",
-                "missing version",
-                "no matching distribution",
-                "only the following versions",
-                "only versions",
-                "all versions of ",
-                "no wheels",
-            )
-        )
-        or re.search(r"\bonly [^ {}]+(\{[^{}]*\}[^ ]*)? is available\b", diagnostic)
-        or ("all of:" in diagnostic and "depend on one of:" in diagnostic)
-    ):
-        return "missing"
-    return "conflict"
-
-
 def _uv_failure(
     code: int, detail: str
 ) -> Literal["unavailable", "missing", "conflict"]:
@@ -363,21 +319,15 @@ async def _install_resolved(
     destination.mkdir(parents=True, exist_ok=True)
     try:
         result = await ProcessRunner.run_process(
-            ensure(),
-            "pip",
-            "install",
-            "--python",
-            sys.executable,
-            "--target",
-            str(destination),
-            "--no-deps",
-            *(("--only-binary", ":all:") if only_binary else ()),
-            "--requirements",
-            str(requirements),
-            "--index-url",
-            mirror,
-            "--prerelease",
-            "allow",
+            *build_uv_install_args(
+                uv_bin=ensure(),
+                python=sys.executable,
+                target=destination,
+                requirements=requirements,
+                no_deps=True,
+                only_binary=only_binary,
+                index_url=mirror,
+            ),
             timeout=600,
             env=_dependency_proxy_environment(),
             kill_tree_on_cancel=True,
@@ -963,32 +913,23 @@ async def resolve_environment(
         for index, mirror in enumerate(mirrors):
             # 每次求解都使用新的输出文件，避免 uv 把旧锁定结果当作版本偏好。
             resolved = root / f"requirements-{index + 1}.txt"
-            args = [
-                ensure(),
-                "pip",
-                "compile",
-                str(requirements),
-                "--refresh",
-                "--python",
-                sys.executable,
-                "--python-version",
-                python_version or platform.python_version(),
-                "--output-file",
-                str(resolved),
-                "--no-header",
-                "--no-annotate",
-                *(("--only-binary", ":all:") if only_binary else ()),
-                "--find-links",
-                str(links),
-                "--index-url",
-                mirror,
-                "--prerelease",
-                "allow",
-            ]
-            if preserved_constraint_file is not None:
-                args.extend(["--constraint", str(preserved_constraint_file)])
-            for package in excluded:
-                args.extend(["--no-emit-package", package])
+            args = build_uv_compile_args(
+                uv_bin=ensure(),
+                requirements=requirements,
+                output_file=resolved,
+                python=sys.executable,
+                python_version=python_version or platform.python_version(),
+                only_binary=only_binary,
+                find_links=(links,),
+                constraints=(
+                    (preserved_constraint_file,)
+                    if preserved_constraint_file is not None
+                    else ()
+                ),
+                index_url=mirror,
+                no_emit_packages=excluded,
+                refresh=True,
+            )
             try:
                 result = await ProcessRunner.run_process(
                     *args,
