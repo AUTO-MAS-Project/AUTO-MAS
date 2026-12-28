@@ -31,6 +31,7 @@ from typing import Annotated
 
 import json5
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
+from pydantic.alias_generators import to_snake
 
 from app.config import FolderPath
 from app.config.types import STANDARD_BLOCKED_DIRS, path_policy
@@ -475,10 +476,13 @@ def resolve_package_log_bundles(
     installations: list[MaaEndInstallation] = []
     skipped_installations = 0
     for script in scripts:
-        info = script.get("Info")
+        info = script.get("info", script.get("Info"))
         if not isinstance(info, Mapping):
             continue
-        saved_installation = info.get(rule.installation_path_field)
+        saved_installation = info.get(
+            to_snake(rule.installation_path_field),
+            info.get(rule.installation_path_field),
+        )
         if saved_installation is None or saved_installation == "":
             continue
         if (
@@ -492,11 +496,18 @@ def resolve_package_log_bundles(
         if root is None:
             skipped_installations += 1
             continue
-        run = script.get("Run")
+        run = script.get("run", script.get("Run"))
         previous = ()
-        if isinstance(run, Mapping) and run.get(rule.reuse_flag_field) is True:
+        if (
+            isinstance(run, Mapping)
+            and run.get(to_snake(rule.reuse_flag_field), run.get(rule.reuse_flag_field))
+            is True
+        ):
             saved = _LOG_BUNDLE_PATH.validate_python(
-                run.get(rule.reuse_directory_field)
+                run.get(
+                    to_snake(rule.reuse_directory_field),
+                    run.get(rule.reuse_directory_field),
+                )
             )
             previous = (saved or diagnostic_root / rule.default_reuse_directory,)
         installations.append(MaaEndInstallation(root, existing_exports=previous))

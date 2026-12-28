@@ -104,3 +104,49 @@ def test_unloaded_installation_cannot_export_host_config(
     with ZipFile(volume) as bundle:
         assert bundle.namelist() == ["runtime.log"]
         assert bundle.read("runtime.log") == b"maaend"
+
+
+@pytest.mark.parametrize(
+    ("info_key", "path_key", "run_key", "flag_key", "directory_key"),
+    [
+        ("info", "path", "run", "if_save_log_bundle", "log_bundle_path"),
+        ("Info", "Path", "Run", "IfSaveLogBundle", "LogBundlePath"),
+    ],
+)
+def test_package_rule_reads_persisted_fields_and_reuses_bundle(
+    tmp_path: Path,
+    info_key: str,
+    path_key: str,
+    run_key: str,
+    flag_key: str,
+    directory_key: str,
+) -> None:
+    installation = tmp_path / "installation"
+    installation.mkdir()
+    (installation / "interface.json").write_text(
+        '{"name":"Project","version":"1.0"}', encoding="utf-8"
+    )
+    existing = tmp_path / "previous"
+    bundle = existing / "Project-logs-1.0-20261129-220000"
+    bundle.mkdir(parents=True)
+    with ZipFile(bundle / f"{bundle.name}-part01.zip", "w") as archive:
+        archive.writestr("before.log", "existing")
+    rule = MaaEndIssueReportRule(
+        installation_path_field="Path",
+        reuse_flag_field="IfSaveLogBundle",
+        reuse_directory_field="LogBundlePath",
+        default_reuse_directory="maaend",
+        layout=_LAYOUT,
+    )
+    result = resolve_package_log_bundles(
+        rule,
+        [
+            {
+                info_key: {path_key: str(installation)},
+                run_key: {flag_key: True, directory_key: str(existing)},
+            }
+        ],
+        diagnostic_root=tmp_path / "debug",
+    )
+    assert result.directories == [str(bundle)]
+    assert not result.needs_directory
