@@ -621,6 +621,7 @@
   "core.edit.filterLinesByKeyword": "キーワードで行を絞り込み、前後を切り取って内容を抽出します",
   "core.edit.folder": "フォルダー",
   "core.edit.forceGameClose": "ゲームを強制終了",
+  "core.edit.forceGameCloseLauncherHint": "ゲームターゲットで設定したランチャーを使う場合、このタスクが起動したと確認できるゲームのみ終了します。この設定が有効でも、起動済みのゲームや帰属を確認できないゲームは終了しません。",
   "core.edit.formatLogFileName": "ログファイル名の生成に使う書式（例: %Y-%m-%d）。ファイル名が固定の場合は空にしてください",
   "core.edit.gameConfiguration": "ゲーム設定",
   "core.edit.gamePath": "ゲームのパス",

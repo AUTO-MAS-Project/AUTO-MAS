@@ -621,6 +621,7 @@
   "core.edit.filterLinesByKeyword": "按关键字过滤行，再掐头去尾提取内容",
   "core.edit.folder": "文件夹",
   "core.edit.forceGameClose": "强制关闭游戏",
+  "core.edit.forceGameCloseLauncherHint": "使用游戏目标配置的启动器时，仅关闭能确认由本次任务启动的游戏；已运行或归属不明的游戏即使开启此选项也会保留。",
   "core.edit.formatLogFileName": "生成日志文件名所用的格式，例如 %Y-%m-%d；文件名固定时留空",
   "core.edit.gameConfiguration": "游戏配置",
   "core.edit.gamePath": "游戏路径",

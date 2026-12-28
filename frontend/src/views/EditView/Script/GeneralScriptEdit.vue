@@ -485,6 +485,7 @@
             <SwitchTile
               v-model:checked="generalConfig.Game.IfForceClose"
               :title="t('core.edit.forceGameClose')"
+              :description="t('core.edit.forceGameCloseLauncherHint')"
               @change="handleChange('Game', 'IfForceClose', $event)"
             />
           </a-col>

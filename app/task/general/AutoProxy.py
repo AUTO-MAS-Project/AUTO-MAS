@@ -14,6 +14,7 @@
 #   along with AUTO-MAS. If not, see <https://www.gnu.org/licenses/>.
 #   Contact: DLmaster_361@163.com
 import asyncio
+import math
 import re
 import shlex
 import shutil
@@ -44,7 +45,11 @@ from app.models.schema import (
 )
 from app.models.task import LogRecord, ScriptItem
 from app.task.base import ScriptAutoProxyBase
-from app.task.client import client_executable_path
+from app.task.client import (
+    ClientProcess,
+    ConfiguredClientLaunch,
+    client_executable_path,
+)
 from app.task.game import game_device_id
 from app.task.proxy_helpers import (
     CONFIG_BASE_NATIVE,
@@ -140,6 +145,7 @@ class AutoProxyTask(ScriptAutoProxyBase[GeneralConfig, GeneralUserConfig]):
         self.script_config = script_config
         self.user_config = user_config
         self.game_manager = game_manager
+        self._client_launch: ConfiguredClientLaunch | None = None
         self.cur_user_item = self.script_info.user_list[self.script_info.current_index]
         self.cur_user_uid = uuid.UUID(self.cur_user_item.user_id)
         self.cur_user_config = self.user_config[self.cur_user_uid]
@@ -285,7 +291,7 @@ class AutoProxyTask(ScriptAutoProxyBase[GeneralConfig, GeneralUserConfig]):
                 f"LogPathFormat 与 LogPath 不匹配: {fmt} vs {script_log_path}"
             )
 
-        self.game_path = client_executable_path(self.script_config)
+        self.game_path = client_executable_path(self.script_config, device=self.device)
         self.game_url = self.script_config.Game.URL
         self.game_process_name = self.script_config.Game.ProcessName
         self.log_time_range = (
@@ -436,35 +442,7 @@ class AutoProxyTask(ScriptAutoProxyBase[GeneralConfig, GeneralUserConfig]):
                                 ProcessInfo(name=self.game_process_name)
                             )
                         else:
-                            if self.game_path is None:
-                                raise ValueError("游戏路径未配置，请检查路径设置")
-                            game_process_name = self.game_path.name
-                            if game_process_name and await has_process_window(
-                                game_process_name
-                            ):
-                                logger.info(
-                                    f"检测到游戏进程已在运行，跳过由 MAS 重复启动游戏: {game_process_name}"
-                                )
-                                self._note_launch_arguments_skipped()
-                            else:
-                                logger.info(
-                                    f"启动游戏: {self.game_path}, 参数: {self.script_config.Game.Arguments}"
-                                )
-                                with operation(self, "start_game"):
-                                    await self.game_manager.open_process(
-                                        self.game_path,
-                                        *str(self.script_config.Game.Arguments).split(
-                                            " "
-                                        ),
-                                        breakaway=True,
-                                    )
-                                await self.script_info.set_log(
-                                    f"正在等待游戏完成启动\n"
-                                    f"最多等待{self.script_config.Game.WaitTime or 60}秒"
-                                )
-                            await self._wait_game_window_ready(
-                                ProcessInfo(name=game_process_name)
-                            )
+                            await self._start_client_game(self.game_manager)
                     elif isinstance(self.game_manager, DeviceBase):
                         device_id = game_device_id(
                             self.script_config, device=self.device
@@ -665,6 +643,9 @@ class AutoProxyTask(ScriptAutoProxyBase[GeneralConfig, GeneralUserConfig]):
     async def kill_managed_process(self):
         """中止关联进程"""
 
+        launch = self._client_launch
+        if launch is not None:
+            launch.limit_stop(time.monotonic() + self.STOP_CHECK_TIMEOUTS["finalize"])
         try:
             logger.info(f"中止通用脚本进程: {self.script_exe_path}")
             point(self, "stop_script")
@@ -676,7 +657,9 @@ class AutoProxyTask(ScriptAutoProxyBase[GeneralConfig, GeneralUserConfig]):
             logger.info("中止游戏/模拟器进程")
             point(self, "stop_game")
             try:
-                if isinstance(self.game_manager, ProcessManager):
+                if launch is not None:
+                    await launch.stop()
+                elif isinstance(self.game_manager, ProcessManager):
                     await self.game_manager.kill()
                     if (
                         self.script_config.Game.Type == "Client"
@@ -691,7 +674,52 @@ class AutoProxyTask(ScriptAutoProxyBase[GeneralConfig, GeneralUserConfig]):
             except Exception as e:
                 logger.opt(exception=True).warning(f"关闭游戏/模拟器失败: {e}")
 
-    async def _wait_game_window_ready(self, target: ProcessInfo) -> None:
+    async def _start_client_game(self, manager: ProcessManager) -> None:
+        if self.game_path is None:
+            raise ValueError("游戏路径未配置，请检查路径设置")
+        launch = (
+            manager.configured_launcher(self.script_config, self.game_path)
+            if isinstance(manager, ClientProcess)
+            else None
+        )
+        self._client_launch = launch
+        game_name = self.game_path.name
+        target = ProcessInfo(name=game_name)
+        if game_name and await has_process_window(game_name):
+            logger.info(f"检测到游戏进程已在运行，跳过由 MAS 重复启动游戏: {game_name}")
+            if launch is not None:
+                launch.reuse_existing()
+            self._note_launch_arguments_skipped()
+        else:
+            wait_time = self.script_config.Game.WaitTime or 60
+            deadline: float | None = time.monotonic() + wait_time
+            with operation(self, "start_game"):
+                if launch is not None:
+                    target = await launch.start(deadline=deadline)
+                    if str(self.script_config.Game.Arguments).strip():
+                        logger.info("通过启动器启动时使用游戏目标配置的启动参数")
+                else:
+                    arguments = str(self.script_config.Game.Arguments)
+                    logger.info(f"启动游戏: {self.game_path}, 参数: {arguments}")
+                    await manager.open_process(
+                        self.game_path, *arguments.split(), breakaway=True
+                    )
+                    deadline = None
+            remaining = (
+                max(0, math.ceil(deadline - time.monotonic()))
+                if deadline is not None
+                else wait_time
+            )
+            await self.script_info.set_log(
+                f"正在等待游戏完成启动\n最多等待{remaining}秒"
+            )
+            await self._wait_game_window_ready(target, deadline=deadline)
+            return
+        await self._wait_game_window_ready(target)
+
+    async def _wait_game_window_ready(
+        self, target: ProcessInfo, *, deadline: float | None = None
+    ) -> None:
         """等游戏窗口真正画出客户区再交给脚本。
 
         固定等待秒数同样会踩到「窗口已可见、引擎还在初始化」的启动阶段，那时
@@ -702,7 +730,12 @@ class AutoProxyTask(ScriptAutoProxyBase[GeneralConfig, GeneralUserConfig]):
         if not (target.name or target.exe):
             await asyncio.sleep(2)
             return
-        await wait_process_window_ready(target, self.script_config.Game.WaitTime)
+        wait_time: float = self.script_config.Game.WaitTime
+        if deadline is not None:
+            wait_time = deadline - time.monotonic()
+            if wait_time <= 0:
+                raise RuntimeError("未能在限定时间内等待游戏窗口就绪")
+        await wait_process_window_ready(target, wait_time)
 
     async def set_general(self) -> None:
         """配置通用脚本运行参数"""

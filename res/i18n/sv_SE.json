@@ -621,6 +621,7 @@
   "core.edit.filterLinesByKeyword": "Filterlinjer med nyckelord, trimma huvudet och svansen",
   "core.edit.folder": "Mamma",
   "core.edit.forceGameClose": "Tvinga spelet att stänga",
+  "core.edit.forceGameCloseLauncherHint": "När den konfigurerade startaren används stängs bara spel som bekräftats ha startats av den här uppgiften. Spel som redan körs eller vars ägarskap inte kan bekräftas lämnas öppna även om alternativet är aktiverat.",
   "core.edit.formatLogFileName": "Format som används för att bygga loggfilnamnet, till exempel %Y-%m-%d, lämna tomt när filnamnet är fastställt",
   "core.edit.gameConfiguration": "Spelkonfiguration",
   "core.edit.gamePath": "Spelbana",
