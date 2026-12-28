@@ -2752,7 +2752,7 @@ describe('Demo15 配置编辑器', () => {
     }
   )
 
-  it('布局插件渲染异常降级时恢复宿主页脚的 config-restore 与 Webhook 入口', async () => {
+  it('布局插件单个组件渲染异常时仅降级该槽位，宿主区块保持挂载且不重复', async () => {
     const panelMock = mockPanelComponent()
     const state = detail('u', {}, {})
     vi.spyOn(Service, 'getUserApiScriptsUserGetPost').mockResolvedValue({
@@ -2793,10 +2793,11 @@ describe('Demo15 配置编辑器', () => {
       await panelMock.crash()
       await vi.waitFor(() => {
         expect(view.find('aside')?.props).toMatchObject({
-          type: 'info',
-          message: '插件界面不可用，已切换到预设界面。',
+          type: 'warning',
+          message: '插件组件不可用：demo15:custom',
         })
       })
+      expect(view.text()).not.toContain('插件界面不可用，已切换到预设界面。')
       const restoreGroups = view
         .all()
         .filter(node => String(node.props.class ?? '').includes('config-restore-group'))

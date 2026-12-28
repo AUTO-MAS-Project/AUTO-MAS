@@ -24,9 +24,9 @@
 下层是组件注册表，上层是页面组装方式（插件可二选一）：
 
 - **组件注册表（`PanelRegistry`）**：`plugin-panel/composition/registry.ts` 提供注册表；`composition/hostBlocks.ts` 导出预置 9 个公开 Block 的 `defaultHostRegistry`。插件可按 `<plugin_name>:<name>` 注册自己的区块或字段级控件，与宿主组件平等按名取用。`usePluginUiRuntime.ts` 为每次挂载创建 `defaultHostRegistry.extend()` 子注册表，校验 `components` 键名带 `<plugin_name>:` 前缀并加载对应 `.js` 资源。
-- **页面组装**：`PluginUiMount.vue` 向页面提供 `PANEL_CONTEXT_KEY` / `PANEL_REGISTRY_KEY`，支持两种组装方式：
-  - **入口组件（`entry`）**：插件自行编写 Vue 页面并按需调用注册表或共享块；
-  - **声明式布局（`layout: LayoutNode[]`）**：纯数据列表，只描述“摆什么、什么顺序、绑哪组/哪字段、静态 `showWhen` 与 `span`”，禁止写逻辑，由 `LayoutRenderer.vue` 与 `DeclarativeField.vue` 按名调度渲染。
+- **页面组装与降级边界**：宿主直接渲染声明式 `layout`（`LayoutRenderer.vue` + `DeclarativeField.vue`），只有 `<plugin_name>:xxx` 插件组件单独套错误边界——挂了只降级它自己那一格；完整自定义 Vue 页面（`entry` / `extra`）由 `PluginUiMount.vue` 整页挂载并负责整页降级回 `DeclarativeForm`。
+  - **声明式布局（`layout: LayoutNode[]`）**：纯数据列表，只描述“摆什么、什么顺序、绑哪组/哪字段、静态 `showWhen` 与 24 列 `span`”，禁止写逻辑；
+  - **入口组件（`entry`）**：插件自行编写 Vue 页面并按需调用注册表或共享块。
 
 ## 检查
 

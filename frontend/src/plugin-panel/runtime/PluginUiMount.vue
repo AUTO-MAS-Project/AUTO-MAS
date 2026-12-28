@@ -48,8 +48,17 @@ const PanelScope = defineComponent({
   },
 })
 
-const { status, loadedComponent, layoutNodes, panelRegistry, panelContext, start, stop, fail } =
-  usePluginUiRuntime(() => props.editor)
+const {
+  status,
+  loadedComponent,
+  layoutNodes,
+  failedComponents,
+  panelRegistry,
+  panelContext,
+  start,
+  stop,
+  fail,
+} = usePluginUiRuntime(() => props.editor)
 watch(status, value => emit('fallback', value === 'error'), { immediate: true })
 const scopeKey = ref(0)
 watch(
@@ -177,6 +186,7 @@ onScopeDispose(() => cleanup?.())
               :panel="panelContext"
               :nodes="layoutNodes"
               :registry="panelRegistry"
+              :failed-components="failedComponents"
             />
           </PanelScope>
         </div>

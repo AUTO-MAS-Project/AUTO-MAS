@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, inject, provide } from 'vue'
+import { computed, defineComponent, inject, onErrorCaptured, provide, ref } from 'vue'
 import type { PluginPanelContext } from '../contract'
 import { evaluateShowWhen, type LayoutNode } from './layout'
 import { PANEL_CONTEXT_KEY, PANEL_REGISTRY_KEY, type PanelRegistry } from './registry'
@@ -8,7 +8,25 @@ const props = defineProps<{
   panel: PluginPanelContext
   nodes: LayoutNode[]
   registry?: PanelRegistry
+  failedComponents?: Record<string, string>
 }>()
+
+// 仅隔离单个插件组件槽位的渲染异常，避免连累同一布局中的宿主组件与页脚入口。
+const LayoutSlotBoundary = defineComponent({
+  name: 'LayoutSlotBoundary',
+  props: {
+    name: { type: String, required: true },
+  },
+  setup(slotProps, { slots }) {
+    const failed = ref(false)
+    onErrorCaptured(err => {
+      console.error(`[LayoutRenderer] 插件组件渲染失败: ${slotProps.name}`, err)
+      failed.value = true
+      return false
+    })
+    return () => (failed.value ? slots.fallback?.() : slots.default?.())
+  },
+})
 
 const inheritedRegistry = inject(PANEL_REGISTRY_KEY, null)
 const activeRegistry = computed(() => props.registry ?? inheritedRegistry)
@@ -40,19 +58,43 @@ const visibleNodes = computed(() =>
         class="mas-layout-node"
         :style="item.node.span ? { '--config-field-span': item.node.span } : undefined"
       >
-        <component
-          :is="item.entry.component"
-          v-if="item.entry?.kind === 'block'"
-          v-bind="item.node.props"
-          :panel="panel"
-        />
-        <component
-          :is="item.entry.component"
-          v-else-if="item.entry?.kind === 'control'"
-          v-bind="item.node.props"
-          :panel="panel"
-          :group="item.node.group"
-          :field="item.node.field"
+        <LayoutSlotBoundary
+          v-if="item.entry?.kind === 'block' && !failedComponents?.[item.node.use]"
+          :name="item.node.use"
+        >
+          <component :is="item.entry.component" v-bind="item.node.props" :panel="panel" />
+          <template #fallback>
+            <a-alert
+              type="warning"
+              show-icon
+              :message="`插件组件不可用：${item.node.use}`"
+            />
+          </template>
+        </LayoutSlotBoundary>
+        <LayoutSlotBoundary
+          v-else-if="item.entry?.kind === 'control' && !failedComponents?.[item.node.use]"
+          :name="item.node.use"
+        >
+          <component
+            :is="item.entry.component"
+            v-bind="item.node.props"
+            :panel="panel"
+            :group="item.node.group"
+            :field="item.node.field"
+          />
+          <template #fallback>
+            <a-alert
+              type="warning"
+              show-icon
+              :message="`插件组件不可用：${item.node.use}`"
+            />
+          </template>
+        </LayoutSlotBoundary>
+        <a-alert
+          v-else-if="failedComponents?.[item.node.use]"
+          type="warning"
+          show-icon
+          :message="`插件组件不可用：${item.node.use}`"
         />
         <a-alert
           v-else

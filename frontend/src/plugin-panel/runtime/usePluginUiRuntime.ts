@@ -92,6 +92,7 @@ export function usePluginUiRuntime(
   const status = ref<'loading' | 'ready' | 'error'>('loading')
   const loadedComponent = shallowRef<Component | null>(null)
   const layoutNodes = shallowRef<LayoutNode[] | null>(null)
+  const failedComponents = shallowRef<Record<string, string>>({})
   const panelRegistry = shallowRef<PanelRegistry | null>(null)
   const panelContext = shallowRef<PluginPanelContext | null>(null)
   let teardown: (() => void) | undefined
@@ -103,6 +104,7 @@ export function usePluginUiRuntime(
     teardown = undefined
     loadedComponent.value = null
     layoutNodes.value = null
+    failedComponents.value = {}
     panelRegistry.value = null
     panelContext.value = null
   }
@@ -455,7 +457,8 @@ export function usePluginUiRuntime(
     const componentEntries = Object.entries(mount.components ?? {})
     const loadPanel = async () => {
       const compPrefix = `${pluginName}:`
-      await Promise.all(
+      const componentErrors: Record<string, string> = {}
+      const results = await Promise.allSettled(
         componentEntries.map(async ([name, artifact]) => {
           if (!name.startsWith(compPrefix) || name.length === compPrefix.length) {
             throw new Error(`Plugin component name must start with "${compPrefix}": ${name}`)
@@ -470,11 +473,20 @@ export function usePluginUiRuntime(
         })
       )
       if (!active || generation !== currentGen) return
+      for (const [index, result] of results.entries()) {
+        if (result.status !== 'rejected') continue
+        const [name] = componentEntries[index]
+        console.error(`[usePluginUiRuntime] 插件组件加载失败: ${name}`, result.reason)
+        // entry 整页模式仍按整体失败降级；layout 模式只隔离失败的单个组件槽位。
+        if (entry) throw result.reason
+        componentErrors[name] = String(result.reason)
+      }
       if (entry) {
         const component = await loader(buildAssetUrl(mount, entry))
         if (!active || generation !== currentGen) return
         panelRegistry.value = registry
         panelContext.value = context
+        failedComponents.value = {}
         layoutNodes.value = null
         loadedComponent.value = component
         status.value = 'ready'
@@ -486,6 +498,7 @@ export function usePluginUiRuntime(
       }
       panelRegistry.value = registry
       panelContext.value = context
+      failedComponents.value = componentErrors
       loadedComponent.value = null
       layoutNodes.value = mount.layout
       status.value = 'ready'
@@ -499,5 +512,15 @@ export function usePluginUiRuntime(
   }
 
   onScopeDispose(stop)
-  return { status, loadedComponent, layoutNodes, panelRegistry, panelContext, start, stop, fail }
+  return {
+    status,
+    loadedComponent,
+    layoutNodes,
+    failedComponents,
+    panelRegistry,
+    panelContext,
+    start,
+    stop,
+    fail,
+  }
 }
