@@ -7,7 +7,7 @@ import os
 from collections import deque
 from collections.abc import Awaitable, Callable, Iterable
 from contextvars import Context
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, cast, overload
 from uuid import UUID
@@ -45,6 +45,7 @@ class _ResourceRequest:
     resource: _ResourceKey
     subscriber_id: UUID
     ready: asyncio.Future[None]
+    serial_games: set[UUID] = field(default_factory=set)
 
 
 class _GameManager:
@@ -148,6 +149,33 @@ class _GameManager:
                 for resource, blocker in edges.get(subscriber_id, ())
             )
         return None
+
+    async def _acquire_serial(
+        self, entry: GameEntry, subscriber_id: UUID
+    ) -> _ResourceRequest:
+        key: _ResourceKey = ("serial", None, None)
+        gate = self._resource_owners.get(key)
+        # 账号只借用本轮默认设备的串行名额。不同任务、同一实例和普通游戏
+        # 仍走原有的排队与冲突检查，不能用重复订阅绕过互斥。
+        if not (
+            gate is not None
+            and gate.subscriber_id == subscriber_id
+            and len(gate.serial_games) == 1
+            and gate not in self._pending_releases
+            and any(
+                self._gate_tokens.get(ticket.token) is gate
+                and parent.can_switch_serial_game(entry)
+                for ticket, parent in self._subs.items()
+            )
+        ):
+            gate = await self._acquire_resource(key, subscriber_id)
+        gate.serial_games.add(entry.uid)
+        return gate
+
+    def _release_serial(self, gate: _ResourceRequest, uid: UUID) -> None:
+        gate.serial_games.remove(uid)
+        if not gate.serial_games:
+            self._release_resource(gate)
 
     async def _acquire_resource(
         self, resource: _ResourceKey, subscriber_id: UUID
@@ -808,7 +836,7 @@ class _GameManager:
         # 不支持并行：先拿全局闸门再订设备（闸门在 subscribe 内、设备在调用方）
         gate = None
         if not entry.info.concurrent_execution:
-            gate = await self._acquire_resource(("serial", None, None), subscriber_id)
+            gate = await self._acquire_serial(entry, subscriber_id)
         try:
             if Config.GameConfig.get(uid) is not entry:
                 raise DeviceSubscribeError(
@@ -818,7 +846,7 @@ class _GameManager:
             ticket = await entry.lock_s(cascade=False)
         except BaseException:
             if gate is not None:
-                self._release_resource(gate)
+                self._release_serial(gate, entry.uid)
             raise
         self._subs[ticket] = entry
         self._release_locks[ticket] = asyncio.Lock()
@@ -864,7 +892,7 @@ class _GameManager:
             finally:
                 gate = self._gate_tokens.pop(ticket.token, None)
                 if gate is not None:
-                    self._release_resource(gate)
+                    self._release_serial(gate, entry.uid)
                 await self.repair_dangling_bindings()
 
     async def search(self) -> dict[str, dict[str, Any]]:
