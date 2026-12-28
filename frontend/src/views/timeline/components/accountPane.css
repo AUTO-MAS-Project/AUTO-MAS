@@ -1,0 +1,143 @@
+.wait-reason {
+  display: flex;
+  gap: 7px;
+  margin: 0 0 8px;
+  font-size: 13px;
+  line-height: 19px;
+  /* 浅色下原来的黄看不清，往正文色靠 */
+  color: color-mix(in srgb, var(--ant-color-warning) 50%, var(--ant-color-text));
+}
+
+.wait-reason :deep(.anticon) {
+  margin-top: 3px;
+}
+
+.account-row,
+.round-row {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  border-radius: 10px;
+  text-align: left;
+}
+
+.account-row {
+  gap: 12px;
+  height: 38px;
+  padding: 0 10px;
+}
+
+.account-row.inner {
+  height: 30px;
+  padding-left: 39px;
+}
+
+.account-row.pick {
+  margin: 0;
+  cursor: pointer;
+}
+
+.account-row.pick:hover,
+.round-row:hover {
+  background: var(--ant-color-fill-quaternary);
+}
+
+.account-row.off {
+  color: var(--ant-color-text-disabled);
+  background: none;
+  cursor: default;
+}
+
+.round-row {
+  --run-icon-size: 24px;
+  gap: 9px;
+  height: 33px;
+  padding: 0 10px 0 6px;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+
+.account-row b,
+.round-row b {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  font-weight: 500;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.round-row.on b {
+  font-weight: 600;
+}
+
+.account-row > span:not([class]),
+.round-row > span:not([class]) {
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.round-row > span:not([class]) {
+  color: var(--ant-color-text-secondary);
+}
+
+.account-row :deep(.ant-tag),
+.round-row :deep(.ant-tag) {
+  flex: none;
+  margin: 0;
+}
+
+.run-facts {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px 12px;
+  margin: 8px 0 0;
+  padding: 9px 10px 0;
+  border-top: 1px solid var(--app-page-divider-color);
+}
+
+.run-facts:first-child {
+  margin-top: 0;
+  border-top: 0;
+}
+
+.run-facts.compact {
+  grid-template-columns: repeat(3, auto);
+  justify-content: start;
+  column-gap: 20px;
+}
+
+.run-facts > div {
+  min-width: 0;
+}
+
+.run-facts dt {
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--ant-color-text-secondary);
+}
+
+.run-facts dd {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0;
+  line-height: 20px;
+  font-variant-numeric: tabular-nums;
+}
+
+.run-facts dd > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.plan-button {
+  height: 20px;
+  padding: 0;
+  line-height: 20px;
+}

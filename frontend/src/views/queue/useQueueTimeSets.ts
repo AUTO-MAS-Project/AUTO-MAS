@@ -8,6 +8,8 @@ export type QueueTimeSet = {
   time: string
   enabled: boolean
   days: NonNullable<TimeSet_Info['Days']>
+  /** 只跑这一次的那天 */
+  once: string | null
 }
 
 export function useQueueTimeSets(activeQueueId: Ref<string>, pageInstance: number) {
@@ -60,6 +62,7 @@ export function useQueueTimeSets(activeQueueId: Ref<string>, pageInstance: numbe
                   time: timeString,
                   enabled: Boolean(timeSetData.Info.Enabled),
                   days: timeSetData.Info.Days || [],
+                  once: timeSetData.Info.OnceDate ?? null,
                 })
               }
             } catch (itemError) {

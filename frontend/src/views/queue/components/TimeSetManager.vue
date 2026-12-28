@@ -98,7 +98,7 @@ interface Props {
   onSaved?: (
     queueId: string,
     timeSetId: string,
-    change: { time?: string; enabled?: boolean; days?: DayOfWeek[] }
+    change: { time?: string; enabled?: boolean; days?: DayOfWeek[]; once?: null }
   ) => void
 }
 
@@ -291,6 +291,7 @@ const updateTimeSetDays = async (timeSet: any) => {
     // 对选中的日期按星期顺序排序
     const sortedDays = sortDays(timeSet.days || [])
     timeSet.days = sortedDays
+    const wasOnce = !!timeSet.once
 
     const queueId = props.queueId
     const response = await Service.updateTimeSetApiQueueTimeUpdatePost({
@@ -299,13 +300,18 @@ const updateTimeSetDays = async (timeSet: any) => {
       data: {
         Info: {
           Days: sortedDays,
+          // 原来只跑一次的，改了星期就是要按星期跑；日期留着，后端会照它把星期改回去
+          ...(wasOnce && { OnceDate: null }),
         },
       },
     })
 
     if (response.code === 200) {
       // 周期更新成功，无需通知
-      props.onSaved?.(queueId, timeSet.id, { days: sortedDays })
+      props.onSaved?.(queueId, timeSet.id, {
+        days: sortedDays,
+        ...(wasOnce && { once: null }),
+      })
     } else {
       message.error(
         t('core.queue.toast.daysUpdateFailed', {

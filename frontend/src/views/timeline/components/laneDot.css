@@ -1,0 +1,7 @@
+/* 行的颜色块，左上和右上都用 */
+.lane-dot {
+  flex: none;
+  width: 9px;
+  height: 9px;
+  border-radius: 3px;
+}

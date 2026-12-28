@@ -1,0 +1,101 @@
+.set-row.wrap {
+  flex-wrap: wrap;
+  row-gap: 5px;
+  padding: 4px 0;
+}
+
+.set-select.join {
+  min-width: 130px;
+}
+
+.set-select.lane,
+.set-select.anchor {
+  min-width: 150px;
+}
+
+.warn {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0 0 4px 64px;
+  font-size: 12px;
+  line-height: 18px;
+  /* 浅色下原来的黄看不清，往正文色靠 */
+  color: color-mix(in srgb, var(--ant-color-warning) 50%, var(--ant-color-text));
+}
+
+.queue-name {
+  text-align: left;
+}
+
+/* 太长时留住文件名那一头 */
+.path {
+  direction: rtl;
+}
+
+.link {
+  height: auto;
+  padding: 0;
+}
+
+.add-row {
+  gap: 10px;
+}
+
+.drop {
+  flex: none;
+  color: var(--ant-color-text-secondary);
+}
+
+.drop :deep(.anticon) {
+  font-size: 11px;
+}
+
+/* 上面是整条队列的，下面只管这一项 */
+.only {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 8px 0 4px;
+  font-size: 12px;
+  color: var(--ant-color-text-secondary);
+}
+
+.only::after {
+  flex: 1;
+  height: 1px;
+  background: var(--app-page-divider-color);
+  content: '';
+}
+
+.locked {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 32px;
+  padding: 0 12px 0 10px;
+  border-radius: var(--ant-border-radius);
+  background: var(--ant-color-fill-tertiary);
+}
+
+.user-chip {
+  height: 28px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 8px;
+  background: var(--ant-color-fill-tertiary);
+  color: var(--ant-color-text-secondary);
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.user-chip.on {
+  background: var(--ant-color-primary-bg);
+  color: var(--ant-color-text);
+  font-weight: 600;
+}
+
+.user-chip:disabled {
+  color: var(--ant-color-text-disabled);
+  cursor: not-allowed;
+}

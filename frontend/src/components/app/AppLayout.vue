@@ -75,7 +75,7 @@
         <!-- 独立承载 RouterView，防止外部直接向 .content-area 追加节点污染路由切换锚点。 -->
         <div class="router-view-host">
           <router-view v-slot="{ Component, route: currentRoute }">
-            <keep-alive :include="['SchedulerPage']">
+            <keep-alive :include="['SchedulerPage', 'QueuePage']">
               <component
                 :is="Component"
                 :key="routeViewKey(currentRoute)"

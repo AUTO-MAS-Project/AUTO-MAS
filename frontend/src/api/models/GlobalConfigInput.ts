@@ -9,6 +9,7 @@ import type { GlobalConfig_HistoryInput } from './GlobalConfig_HistoryInput';
 import type { GlobalConfig_NotifyInput } from './GlobalConfig_NotifyInput';
 import type { GlobalConfig_pluginInput } from './GlobalConfig_pluginInput';
 import type { GlobalConfig_StartInput } from './GlobalConfig_StartInput';
+import type { GlobalConfig_TimelineInput } from './GlobalConfig_TimelineInput';
 import type { GlobalConfig_UIInput } from './GlobalConfig_UIInput';
 import type { GlobalConfig_UpdateInput } from './GlobalConfig_UpdateInput';
 import type { GlobalConfig_VoiceInput } from './GlobalConfig_VoiceInput';
@@ -30,6 +31,7 @@ export type GlobalConfigInput = {
     History?: (GlobalConfig_HistoryInput | null);
     Start?: (GlobalConfig_StartInput | null);
     UI?: (GlobalConfig_UIInput | null);
+    Timeline?: (GlobalConfig_TimelineInput | null);
     Update?: (GlobalConfig_UpdateInput | null);
     Voice?: (GlobalConfig_VoiceInput | null);
 };

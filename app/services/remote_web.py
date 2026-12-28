@@ -71,6 +71,7 @@ REMOTE_API_GROUPS = {
     "plan",
     "games",
     "queue",
+    "timeline",
     "dispatch",
     "history",
     "i18n",

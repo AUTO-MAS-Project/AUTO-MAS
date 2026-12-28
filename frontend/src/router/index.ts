@@ -155,7 +155,8 @@ const routes: RouteRecordRaw[] = [
   {
     path: '/queue',
     name: 'Queue',
-    component: () => import('../views/queue/index.vue'),
+    component: () => import('../views/queue/QueuePage.vue'),
+    props: ({ query }) => ({ classic: query.classic !== undefined }),
     meta: { title: '调度队列' },
   },
   {

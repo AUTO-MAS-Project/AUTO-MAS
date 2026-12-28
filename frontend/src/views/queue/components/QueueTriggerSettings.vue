@@ -53,6 +53,10 @@ watch(
   { immediate: true }
 )
 
+/** 接在别的队列后面的，循环归后端临时开关；自己打开就不接了，和新版一样。 */
+const cycleInfo = (on: boolean): QueueConfig_Info =>
+  on && props.info?.FollowQueueId ? { CycleEnabled: on, FollowQueueId: null } : { CycleEnabled: on }
+
 async function save(data: QueuePatch) {
   saving.value = true
   try {
@@ -106,7 +110,7 @@ function saveDelay() {
             v-model="cyclic"
             :loading="saving"
             style="width: 100%"
-            @change="value => save({ Info: { CycleEnabled: value } })"
+            @change="value => save({ Info: cycleInfo(value) })"
           />
         </a-form-item>
       </a-col>

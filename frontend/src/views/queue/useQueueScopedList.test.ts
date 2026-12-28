@@ -1,8 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test'
 import { effectScope, ref } from 'vue'
-import {
-  useQueueScopedList,
-} from './useQueueScopedList'
+import { useQueueScopedList } from './useQueueScopedList'
 
 type Row = { id: string; v: string }
 const rows = (...vs: string[]): Row[] => vs.map((v, i) => ({ id: `r${i}`, v }))
@@ -83,5 +81,4 @@ describe('useQueueScopedList', () => {
     select('A')
     expect(list.items.value).toEqual(rows('a1-saved'))
   })
-
 })

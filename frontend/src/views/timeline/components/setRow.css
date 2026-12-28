@@ -1,0 +1,52 @@
+/* 一行一项的设置：右键菜单和右上「设置」共用。行高、标签宽由外面给。 */
+.set-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: var(--set-row-height, 38px);
+  font-size: 13px;
+  white-space: nowrap;
+}
+
+/* 有的语言一个词就超，撑开，不压到后面的框上 */
+.set-key {
+  flex: none;
+  min-width: var(--set-key-width, 58px);
+  color: var(--ant-color-text-secondary);
+}
+
+/* 按选中的字撑开，最宽到这一行的头 */
+.set-select {
+  flex: 0 1 auto;
+  min-width: 116px;
+}
+
+/* 不靠边框显形：有的皮肤边框色和底色一样 */
+.set-select :deep(.ant-select-selector) {
+  background: var(--ant-color-fill-tertiary);
+  border-color: transparent;
+}
+
+.sealed {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  margin: 0 0 4px;
+  font-size: 13px;
+  line-height: 19px;
+  color: var(--ant-color-text-secondary);
+}
+
+.hint {
+  min-width: 0;
+  overflow: hidden;
+  font-size: 12px;
+  text-overflow: ellipsis;
+  color: var(--ant-color-text-secondary);
+}
+
+.ellipsis {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}

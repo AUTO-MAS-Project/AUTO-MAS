@@ -1,0 +1,264 @@
+.timeline-board {
+  --raised-shadow:
+    inset 0 2px 0 var(--lane-solid), inset 0 -2px 0 var(--lane-solid), 0 8px 20px rgb(0 0 0 / 0.34),
+    0 -4px 14px rgb(0 0 0 / 0.2);
+  --timeline-power: #39424d;
+
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+  height: 100%;
+  overflow: hidden;
+}
+
+html.dark .timeline-board {
+  --timeline-power: #4d525c;
+}
+
+/* 块上写白字，行的颜色太亮就压暗一些 */
+.lane,
+.lane-blocks,
+.hole,
+.heads :deep(.lane-head) {
+  --lane-solid: oklch(from var(--lane-color) min(l, 0.56) c h);
+}
+
+.board-grid {
+  position: relative;
+  display: grid;
+  flex: 1;
+  grid-template: 28px minmax(0, 1fr) 20px / var(--timeline-head-width) minmax(0, 1fr);
+  min-height: 0;
+}
+
+/* 上面、下面还有没露出来的行 */
+.board-grid.above::before,
+.board-grid.below::after {
+  position: absolute;
+  z-index: 8;
+  right: 0;
+  left: 0;
+  height: 14px;
+  content: '';
+  pointer-events: none;
+}
+
+.board-grid.above::before {
+  top: 28px;
+  background: linear-gradient(rgb(0 0 0 / 0.16), transparent);
+}
+
+.board-grid.below::after {
+  bottom: 20px;
+  background: linear-gradient(transparent, rgb(0 0 0 / 0.16));
+}
+
+.heads {
+  overflow: hidden;
+}
+
+.lanes {
+  position: relative;
+  overflow: auto;
+  background: var(--timeline-bed-bg);
+  cursor: default;
+  touch-action: none;
+}
+
+.lanes::-webkit-scrollbar {
+  width: 10px;
+  height: 0;
+}
+
+.lanes-inner {
+  position: relative;
+  min-height: 100%;
+  overflow: hidden;
+}
+
+.lane {
+  height: var(--lane-height);
+  border-bottom: 3px solid var(--timeline-bed-bg);
+  background: var(--timeline-lane-bg);
+}
+
+.lane.new {
+  position: relative;
+  height: 34px;
+  border: 0;
+  background: none;
+}
+
+.lane,
+.lane-blocks {
+  transition:
+    background-color 0.16s,
+    opacity 0.16s;
+}
+
+.lane.dark {
+  background: var(--timeline-bed-bg);
+}
+
+.lane.target {
+  background: color-mix(in srgb, var(--ant-color-primary) 22%, var(--timeline-lane-bg));
+}
+
+.lane.raised {
+  position: relative;
+  z-index: 0;
+  background: color-mix(in srgb, var(--lane-solid) 22%, var(--timeline-lane-bg));
+  box-shadow: var(--raised-shadow);
+}
+
+.lane.raised.target {
+  background: color-mix(in srgb, var(--lane-solid) 34%, var(--timeline-lane-bg));
+}
+
+.grid-lines,
+.past,
+.asleep,
+.day-line,
+.now-line,
+.guide,
+.wire,
+.hole {
+  position: absolute;
+  pointer-events: none;
+}
+
+.grid-lines {
+  inset: 0;
+  background: repeating-linear-gradient(
+    90deg,
+    var(--timeline-grid-color) 0 1px,
+    transparent 1px var(--grid-step)
+  );
+}
+
+.past {
+  inset: 0 auto 0 0;
+  background: var(--timeline-past-bg);
+}
+
+.asleep {
+  top: 0;
+  bottom: 0;
+  background: color-mix(in srgb, var(--ant-color-text) 14%, transparent);
+}
+
+html.dark .asleep {
+  background: rgb(0 0 0 / 0.45);
+}
+
+.day-line,
+.now-line,
+.guide {
+  top: 0;
+  bottom: 0;
+  width: 2px;
+  margin-left: -1px;
+}
+
+.day-line {
+  background: color-mix(in srgb, var(--ant-color-text) 26%, transparent);
+}
+
+.now-line {
+  z-index: 5;
+  background: var(--timeline-now-color);
+}
+
+.guide {
+  z-index: 6;
+  background: var(--ant-color-text);
+}
+
+.lane-blocks {
+  position: absolute;
+  left: 0;
+  width: 100%;
+  height: var(--lane-height);
+  pointer-events: none;
+}
+
+.lane-blocks > * {
+  pointer-events: auto;
+}
+
+.lane-blocks.dark {
+  opacity: 0.3;
+}
+
+/* 有队列画不出来：垫上底色，「现在」那条线走到这儿时不穿过字 */
+.undrawn {
+  position: absolute;
+  z-index: 6;
+  top: 5px;
+  margin-left: 6px;
+  background: var(--timeline-bed-bg);
+}
+
+/* 接在别的行后面的，从别的块后面走，不压它们的字 */
+.wire {
+  z-index: 1;
+  border: 2px solid var(--ant-color-text);
+  border-width: 0 0 2px 2px;
+  border-radius: 0 0 0 6px;
+  opacity: 0.28;
+}
+
+.wire.strong {
+  opacity: 0.6;
+}
+
+.wire.up {
+  border-width: 2px 0 0 2px;
+  border-radius: 6px 0 0;
+}
+
+/* 一块都没排的时候，告诉人往哪放 */
+.hole {
+  display: grid;
+  place-items: center;
+  min-width: 100px;
+  height: calc(var(--lane-height) - 13px);
+  margin-top: 5px;
+  border: 1.5px dashed var(--lane-solid);
+  border-radius: 9px;
+  background: color-mix(in srgb, var(--lane-solid) 9%, transparent);
+  color: color-mix(in srgb, var(--lane-solid) 45%, var(--ant-color-text));
+  font-size: 12.5px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+/* 它的行还没显示：画在最下面「添加时间轴」那一条上 */
+.hole.new {
+  height: 28px;
+  margin-top: 3px;
+}
+
+/* 改了安排：受影响的块滑到新位置，手里拖着的不滑 */
+.gliding :deep(.run-block:not(.moving)),
+.gliding :deep(.ghost),
+.gliding :deep(.tail),
+.gliding :deep(.loop-link),
+.gliding :deep(.loop-link button),
+.gliding .asleep {
+  transition:
+    left 0.28s cubic-bezier(0.2, 0.8, 0.3, 1),
+    top 0.28s cubic-bezier(0.2, 0.8, 0.3, 1),
+    width 0.28s cubic-bezier(0.2, 0.8, 0.3, 1),
+    height 0.28s cubic-bezier(0.2, 0.8, 0.3, 1);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .gliding :deep(*),
+  .gliding .asleep,
+  .lane,
+  .lane-blocks {
+    transition: none;
+  }
+}
