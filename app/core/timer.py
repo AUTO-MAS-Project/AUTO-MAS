@@ -30,7 +30,7 @@ from typing import Any
 
 from app.config import config_manager
 from app.core import Startup
-from app.core.auto_start_countdown import AutoStartCountdowns, TriggerKey
+from app.core.auto_start_countdown import AutoStartCountdowns, TimedSlot, TriggerKey
 from app.core.change_drain import ChangeGate, TaskAdmissionClosed
 from app.models.schema import TaskSelectionNode
 from app.models.task import TaskMode, TaskTriggerReason
@@ -489,7 +489,7 @@ class _MainTimer:
             if not ChangeGate.accepting or TaskManager.stopping_all:
                 return
             try:
-                due = self._due_timed_slots(
+                due, expired = self._due_timed_slots(
                     uid, queue, prev_wall, now_wall, real_elapsed
                 )
                 startup_due = (
@@ -515,7 +515,7 @@ class _MainTimer:
                     keys.append(
                         (str(uid), TaskTriggerReason.STARTUP, queue.Info.StartUpMode)
                     )
-                for batch in self.countdowns.timed_batches(str(uid), due):
+                for batch in self.countdowns.timed_batches(str(uid), due, expired):
                     keys.append((str(uid), TaskTriggerReason.TIMED, tuple(batch)))
                 if cycle_due:
                     keys.append((str(uid), TaskTriggerReason.CYCLE, next_cycle))
@@ -590,14 +590,15 @@ class _MainTimer:
         prev_wall: datetime,
         now_wall: datetime,
         real_elapsed: timedelta,
-    ) -> list[tuple[str, datetime]]:
-        """列出队列在本次检查区间内到点、且仍在补跑窗口内的 (时间槽, 计划时刻)。"""
+    ) -> tuple[list[TimedSlot], set[TimedSlot]]:
+        """区分仍可补跑和自然超时的时段，避免把删除、禁用或改期当成过期。"""
 
         if not queue.Info.TimeEnabled:
-            return []
+            return [], set()
 
         last_timed_start = queue.Data.LastTimedStart.replace(tzinfo=None)
-        due: list[tuple[str, datetime]] = []
+        due: list[TimedSlot] = []
+        expired: set[TimedSlot] = set()
 
         for time_set_id, time_set in queue.TimeSet.items():
             if not time_set.Info.Enabled:
@@ -626,6 +627,7 @@ class _MainTimer:
                 # 只扣除本轮主动等待的时长，不能让倒计时期间的长时间休眠绕过补跑上限。
                 if lateness > TIMED_START_GRACE + timedelta(seconds=countdown_seconds):
                     self._timed_fired.add(key)
+                    expired.add((str(time_set_id), planned))
                     logger.info(
                         f"定时 {planned:%Y-%m-%d %H:%M} 已错过 {lateness}，"
                         f"超出补跑窗口，不再唤起队列：{uid}"
@@ -634,7 +636,7 @@ class _MainTimer:
 
                 due.append((str(time_set_id), planned))
 
-        return due
+        return due, expired
 
 
 MainTimer = _MainTimer()

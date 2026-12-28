@@ -130,6 +130,56 @@ async def test_skip_survives_partial_expiry_of_a_merged_timed_batch(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("reschedule", [False, True])
+async def test_merged_countdown_keeps_deadline_only_for_natural_expiry(
+    clock, scheduler, monkeypatch, reschedule
+):
+    manager, _, queues, sid = scheduler
+    first = datetime.now().astimezone().replace(second=0, microsecond=0)
+    second = first + timedelta(minutes=1)
+    later = first + timedelta(minutes=13)
+    Config.setting.Function.AutoStartCountdown = 60
+    await Config.setting.commit()
+    _, queue = await make_queue(queues, sid, now=first, timed=True, cycle=False)
+    original = next(iter(queue.TimeSet.values()))
+    queue.TimeSet.add(
+        TimeSet, payload={"Info": {"Time": second, "Days": [second.strftime("%A")]}}
+    )
+    await queue.TimeSet.commit()
+    clock.ensure_timed_cursor(first)
+    now = first + timer.TIMED_START_GRACE
+    monkeypatch.setattr(timer, "_local_now", lambda: now)
+    monkeypatch.setattr(auto_start_countdown, "monotonic", lambda: now.timestamp())
+    await clock.timed_start()
+    (merged,) = clock.countdowns.snapshot().items
+    if reschedule:
+        original.Info.Time = later
+        original.Info.Days = [later.strftime("%A")]
+        await original.commit()
+        now += timedelta(seconds=30)
+        await clock.timed_start()
+        (changed,) = clock.countdowns.snapshot().items
+        assert changed.token != merged.token
+        assert changed.remaining == 60
+        assert clock.countdowns.decide(changed.token, "skip")
+        await clock.timed_start()
+        assert not manager.task_info
+        now = later
+        await clock.timed_start()
+        (independent,) = clock.countdowns.snapshot().items
+        assert independent.token not in {merged.token, changed.token}
+        assert independent.remaining == 60
+    else:
+        # 扫描比倒计时结束晚一秒，首个时段已超限，第二个时段仍可派发。
+        now += timedelta(seconds=61)
+        await clock.timed_start()
+        assert not clock.countdowns.snapshot().items
+        assert len(manager.task_info) == 1
+        await clock.timed_start()
+        assert len(manager.task_info) == 1
+
+
+@pytest.mark.asyncio
 async def test_pause_keeps_startup_skip_but_not_a_rescheduled_cycle(
     clock, scheduler, monkeypatch
 ):

@@ -31,7 +31,9 @@ class AutoStartCountdowns:
         self._pending: dict[TriggerKey, _Pending] = {}
         self._published = False
 
-    def timed_batches(self, uid: str, due: list[TimedSlot]) -> list[list[TimedSlot]]:
+    def timed_batches(
+        self, uid: str, due: list[TimedSlot], expired: set[TimedSlot]
+    ) -> list[list[TimedSlot]]:
         """同次扫描补跑的时段仍合并；已有倒计时不能被下一分钟到期的时段重置。"""
         if not due:
             return []
@@ -45,12 +47,14 @@ class AutoStartCountdowns:
             ):
                 matched = [slot for slot in due if slot in schedule]
                 if matched:
-                    # 暂停期间部分时段可能过期。已受理的跳过只跟随原批次的剩余时段，
-                    # 不能因批次键变化丢失，也不能覆盖本次扫描新到期的时段。
-                    if entry.decision == "skip" and tuple(matched) != schedule:
-                        self._pending[owner, reason, tuple(matched)] = (
-                            self._pending.pop(key)
-                        )
+                    # 仅自然过期时沿用原截止时间；改期则重新倒计时。
+                    # 已受理的跳过仍只消费原批次剩余时段，不包含新到期的时段。
+                    remaining = tuple(matched)
+                    if remaining != schedule and (
+                        entry.decision == "skip"
+                        or set(schedule) - set(matched) <= expired
+                    ):
+                        self._pending[owner, reason, remaining] = self._pending.pop(key)
                     batches.append(matched)
                     due = [slot for slot in due if slot not in schedule]
         if due:
