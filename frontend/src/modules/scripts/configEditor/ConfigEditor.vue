@@ -39,6 +39,7 @@ const props = defineProps<
     saveTarget?: HTMLElement | null
   }
 >()
+const emit = defineEmits<{ planMissing: [planId: string] }>()
 const { t, te, locale } = useI18n()
 const route = useRoute()
 const router = useRouter()
@@ -68,7 +69,8 @@ const target = computed<ConfigEditorTarget>(() => {
 })
 const editor = useDeclarativeConfigEditor(
   target,
-  computed(() => supportsSharedConfig(scriptPlugin.value))
+  computed(() => supportsSharedConfig(scriptPlugin.value)),
+  planId => emit('planMissing', planId)
 )
 const {
   draft,

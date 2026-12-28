@@ -106,7 +106,8 @@ function writeConfig(
 
 export function useDeclarativeConfigEditor(
   target: ComputedRef<ConfigEditorTarget>,
-  sharedConfig?: ComputedRef<boolean>
+  sharedConfig?: ComputedRef<boolean>,
+  onPlanMissing?: (planId: string) => void
 ) {
   const client = useQueryClient()
   const { t, locale } = useI18n()
@@ -161,7 +162,18 @@ export function useDeclarativeConfigEditor(
       const { data, editor, uiSources, index } = await requestApi(
         () => readConfig(selected),
         t('core.plugins.settingsLoadFailed')
-      )
+      ).catch((error: unknown) => {
+        // 详情查询可能晚于计划切换返回，只上报当前目标明确的业务 404。
+        if (
+          selected.mode === 'plan' &&
+          error instanceof ApiResponseError &&
+          error.code === 404 &&
+          isCurrent(selected)
+        ) {
+          onPlanMissing?.(selected.id)
+        }
+        throw error
+      })
       const document = data[selected.id]
       if (!document) throw new Error(t('core.apiErrors.invalidResponse'))
       const values = declarativeValues(declarativeGroups(document.ui), document)

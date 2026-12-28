@@ -21,9 +21,11 @@ import {
   type ConfigUpdateOut,
   type FrontendSurfaceMount,
   type OutBase,
+  type PlanGetOut,
   type TaskCreateOut,
 } from '@/api'
 import { editorView } from '../../../../tests/declarativeEditorView'
+import { queryClient } from '@/core/services/queryClient'
 import { deferred, fire } from '../../../../tests/vueRenderer'
 import type { PluginPanelContext } from '@/plugin-panel/runtime/usePluginUiRuntime'
 import { usePanel } from '@/plugin-panel/runtime/panelRuntime'
@@ -49,7 +51,7 @@ vi.hoisted(() => {
       setInterval: (...args: Parameters<typeof setInterval>) => setInterval(...args),
       clearInterval: (...args: Parameters<typeof clearInterval>) => clearInterval(...args),
       electronAPI: {
-        getLogger: () => ({ error: vi.fn(), warn: vi.fn() }),
+        getLogger: () => ({ info: vi.fn(), error: vi.fn(), warn: vi.fn() }),
         openFile: vi.fn(),
         windowFocus: vi.fn(),
       },
@@ -60,6 +62,21 @@ vi.mock('@/core/services/useAudioPlayer', () => ({
   useAudioPlayer: () => ({ playSound: vi.fn() }),
 }))
 vi.mock('@/core/ui/DocLink.vue', () => ({ default: { render: () => null } }))
+vi.mock('@/modules/plan/components/PlanHeader.vue', () => ({
+  default: defineComponent(() => () => h('plan-header')),
+}))
+vi.mock('@/modules/plan/components/PlanSelector.vue', () => ({ default: () => null }))
+vi.mock('@/modules/plan/tables/UniversalPlanTable.vue', () => ({
+  __esModule: true,
+  default: defineComponent(() => () => h('plan-table')),
+}))
+vi.mock('@/modules/plan/components/PlanConfig.vue', () => ({
+  default: defineComponent(
+    (_, { slots }) =>
+      () =>
+        h('section', slots.default?.())
+  ),
+}))
 vi.mock('@/plugin-panel/widgets/GameBindingFields.vue', () => ({
   default: { render: () => h('section', 'game_binding') },
 }))
@@ -145,6 +162,7 @@ afterEach(() => {
   disposeTaskRuntimeState()
   wsHandlers.clear()
   client.clear()
+  queryClient.clear()
   vi.restoreAllMocks()
 })
 
@@ -163,28 +181,31 @@ function detail(
   }
 }
 
-function nativeDetail(id: string, mode: 'config' | 'view', source = 'independent') {
-  const isUser = id === 'u' || id === 'v'
-  if (!isUser) {
-    vi.mocked(Service.getPluginRegistryApiPluginRegistryGetPost).mockResolvedValue({
-      code: 200,
-      order: [{ uid: 'demo', type: 'PluginRecord' }],
-      data: {
-        demo: {
-          uid: 'demo',
-          providedScript: {
-            scriptKey: 'Demo15',
-            scriptConfigType: 'Demo15Config',
-            userConfigType: 'Demo15UserConfig',
-            supportsDesktopSession: false,
-            hasAccountField: false,
-            hasPasswordField: false,
-            userConfigHints: { info: [{ field: 'mode', options: [{ value: 'shared' }] }] },
-          },
+function registerDemoPlugin(planConfigType?: string) {
+  vi.mocked(Service.getPluginRegistryApiPluginRegistryGetPost).mockResolvedValue({
+    code: 200,
+    order: [{ uid: 'demo', type: 'PluginRecord' }],
+    data: {
+      demo: {
+        uid: 'demo',
+        providedScript: {
+          scriptKey: 'Demo15',
+          scriptConfigType: 'Demo15Config',
+          userConfigType: 'Demo15UserConfig',
+          planConfigType,
+          supportsDesktopSession: false,
+          hasAccountField: false,
+          hasPasswordField: false,
+          userConfigHints: { info: [{ field: 'mode', options: [{ value: 'shared' }] }] },
         },
       },
-    })
-  }
+    },
+  })
+}
+
+function nativeDetail(id: string, mode: 'config' | 'view', source = 'independent') {
+  const isUser = id === 'u' || id === 'v'
+  if (!isUser) registerDemoPlugin()
   const supported_modes = [mode === 'view' ? TaskMode.SCRIPT_VIEW : TaskMode.SCRIPT_CONFIG]
   return detail(
     id,
@@ -358,6 +379,39 @@ async function render(
   }
   return { html, edit, save, editor: currentEditor }
 }
+
+it.each(['UniversalPlanConfig', 'Demo15PlanConfig'])(
+  '%s 详情返回 404 时先移除失效选择，再用新列表选择计划',
+  async type => {
+    registerDemoPlugin('Demo15PlanConfig')
+    const list = (planType: string, ...ids: string[]): PlanGetOut => ({
+      code: 200,
+      index: ids.map(uid => ({ uid, type: planType })),
+      data: Object.fromEntries(ids.map(uid => [uid, {}])),
+    })
+    const refresh = deferred<PlanGetOut>()
+    const get = vi
+      .spyOn(Service, 'getPlanApiPlanGetPost')
+      .mockResolvedValueOnce(list(type, 'A', 'C'))
+      .mockResolvedValueOnce({ code: 404, index: [], data: {} })
+      .mockReturnValueOnce(refresh.promise)
+    vi.spyOn(Service, 'updatePlanApiPlanUpdatePost').mockResolvedValue({ code: 200 })
+    const view = await mountEditor('/plans')
+    if (type === 'UniversalPlanConfig') {
+      // 通用表保存后回读，专项编辑器挂载时直接请求详情。
+      await vi.waitFor(() => expect(view.find('plan-table')).toBeDefined())
+      await fire(view.find('plan-table')!, 'handle-plan-change', 'Info.Mode', 'ALL', true)
+    }
+    await vi.waitFor(() => expect(get).toHaveBeenCalledTimes(3))
+    expect(get.mock.calls.map(([params]) => params)).toEqual([{}, { planId: 'A' }, {}])
+    const header = () => view.find('plan-header')!.props
+    expect(header()['active-plan-id']).toBe('')
+    expect(header()['plan-list']).toMatchObject([{ id: 'C' }])
+    expect(message.warning).toHaveBeenCalledOnce()
+    refresh.resolve(list('UniversalPlanConfig', 'B'))
+    await vi.waitFor(() => expect(header()['active-plan-id']).toBe('B'))
+  }
+)
 
 describe('Demo15 配置编辑器', () => {
   const scriptPath = '/scripts/s/edit/plugin/Demo15'

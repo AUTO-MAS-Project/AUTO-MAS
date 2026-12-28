@@ -1369,6 +1369,7 @@
   "core.plan.toast.nameEmpty": "プラン名を空にはできません",
   "core.plan.toast.nameInvalid": "プラン名が正しくありません",
   "core.plan.toast.nameTooLong": "プラン名は 50 文字以内にしてください",
+  "core.plan.toast.notFound": "このプランはすでに存在しません",
   "core.plan.type.universal": "汎用スクリプトプラン",
   "core.plan.universal.chooseScript": "管理対象スクリプトを選択",
   "core.plan.universal.configured": "設定済み",
