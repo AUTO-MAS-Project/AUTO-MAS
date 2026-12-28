@@ -17,6 +17,7 @@ import type { PluginConfigUpdateOut } from '../models/PluginConfigUpdateOut';
 import type { PluginRegistryUpdateIn } from '../models/PluginRegistryUpdateIn';
 import type { QueueItemReorderIn } from '../models/QueueItemReorderIn';
 import type { QueueItemUpdateIn } from '../models/QueueItemUpdateIn';
+import type { QueueReorderIn } from '../models/QueueReorderIn';
 import type { QueueUpdateIn } from '../models/QueueUpdateIn';
 import type { ScriptReorderIn } from '../models/ScriptReorderIn';
 import type { ScriptTemplateImportIn } from '../models/ScriptTemplateImportIn';
@@ -371,6 +372,25 @@ export class UpdateService {
         return __request(OpenAPI, {
             method: 'POST',
             url: '/api/queue/update',
+            body: requestBody,
+            mediaType: 'application/json',
+            errors: {
+                422: `Validation Error`,
+            },
+        });
+    }
+    /**
+     * 重新排序调度队列
+     * @param requestBody
+     * @returns OutBase Successful Response
+     * @throws ApiError
+     */
+    public static reorderQueueApiQueueOrderPost(
+        requestBody: QueueReorderIn,
+    ): CancelablePromise<OutBase> {
+        return __request(OpenAPI, {
+            method: 'POST',
+            url: '/api/queue/order',
             body: requestBody,
             mediaType: 'application/json',
             errors: {

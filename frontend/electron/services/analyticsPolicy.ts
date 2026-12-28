@@ -231,6 +231,7 @@ const schemas: Record<AnalyticsEventName, Record<string, readonly string[]>> = {
       'item_remove',
       'item_update',
       'item_reorder',
+      'reorder',
     ],
     queue_kind: ['normal', 'cycle', 'unknown'],
     count_bucket: ['0', '1', '2-5', '6-20', '20+'],
