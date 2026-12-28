@@ -33,34 +33,43 @@
 import { Color } from 'three'
 import { computed, nextTick, onMounted, onUnmounted, ref, shallowRef, watch } from 'vue'
 import { useTheme } from '@/core/appearance/useTheme'
+import { useScriptApi } from '@/core/scripts/useScriptApi'
+import { fetchPluginScriptTypes } from '@/core/plugins/usePluginScriptTypes'
 import { translate as t } from '@/core/i18n'
-import { centerIconUrl, type OrbitModule } from '@/modules/home/satellite-config'
-import { useSatelliteData } from '../satellite/useSatelliteData'
+import {
+  buildOrbitModules,
+  centerIconUrl,
+  orbitKeysByScriptId,
+  type OrbitModule,
+} from '@/modules/home/satellite-config'
+import { useSatelliteStatus } from '@/modules/home/useSatelliteStatus'
 import { requestUpdateCheck } from '@/core/update/useUpdateChecker'
 import { usePerformanceStore } from '@/core/appearance/performance'
-import { consumeFirstVisit } from '../satellite/eggs'
-import type { FloatTextVariant } from '../satellite/floatText'
-import { useSatelliteViewport } from '../satellite/useSatelliteViewport'
-import { createAnimationFrameScheduler } from '../satellite/frameScheduler'
-import type { CenterGlowMode } from '../satellite/motion'
-import SatelliteEggStage from '../satellite/SatelliteEggStage.vue'
-import SatelliteFloatLayer from '../satellite/SatelliteFloatLayer.vue'
-import SatelliteHoverLabel from '../satellite/SatelliteHoverLabel.vue'
-import { INTRO_IGNITE_MS, SatelliteScene, type ScreenPoint } from '../satellite/satelliteScene'
-import { useSatelliteEggs } from '../satellite/useSatelliteEggs'
-import { useSatellitePointer } from '../satellite/useSatellitePointer'
-import { useSatelliteStill } from '../satellite/useSatelliteStill'
-import SatelliteEffectsPausedChip from '../satellite/SatelliteEffectsPausedChip.vue'
+import { connectionState, onConnected } from '@/core/websocket/connection'
+import { consumeFirstVisit } from '@/modules/home/satellite/eggs'
+import type { FloatTextVariant } from '@/modules/home/satellite/floatText'
+import { useSatelliteViewport } from '@/modules/home/satellite/useSatelliteViewport'
+import { createAnimationFrameScheduler } from '@/modules/home/satellite/frameScheduler'
+import type { CenterGlowMode } from '@/modules/home/satellite/motion'
+import SatelliteEggStage from '@/modules/home/satellite/SatelliteEggStage.vue'
+import SatelliteFloatLayer from '@/modules/home/satellite/SatelliteFloatLayer.vue'
+import SatelliteHoverLabel from '@/modules/home/satellite/SatelliteHoverLabel.vue'
+import { INTRO_IGNITE_MS, SatelliteScene, type ScreenPoint } from '@/modules/home/satellite/satelliteScene'
+import { useSatelliteEggs } from '@/modules/home/satellite/useSatelliteEggs'
+import { useSatellitePointer } from '@/modules/home/satellite/useSatellitePointer'
+import { useSatelliteStill } from '@/modules/home/satellite/useSatelliteStill'
+import SatelliteEffectsPausedChip from '@/modules/home/satellite/SatelliteEffectsPausedChip.vue'
 
 const logger = window.electronAPI.getLogger('卫星动画')
 const { isDark, antdTheme } = useTheme()
+const { getScripts } = useScriptApi()
 const performanceStore = usePerformanceStore()
 // 卫星提示来自配置与持久化历史查询，由组件已有轮询刷新
 const {
   statuses: satelliteStatuses,
-  loadVisibleModules,
+  setScriptKeys: setSatelliteScriptKeys,
   refresh: refreshSatelliteStatuses,
-} = useSatelliteData(t, logger)
+} = useSatelliteStatus()
 
 const container = ref<HTMLDivElement | null>(null)
 const hoverLabel = ref<InstanceType<typeof SatelliteHoverLabel> | null>(null)
@@ -84,9 +93,13 @@ const centerGlowMode = computed<CenterGlowMode>(() =>
   updateAvailable.value ? 'rainbow' : new Color(antdTheme.value.token.colorPrimary).getHex()
 )
 let isUnmounted = false
+let disposeBackendReadyListener: (() => void) | null = null
 let lastFrameAt: number | null = null
-const { suspended, observe, startStatusPolling, stopStatusPolling, waitBackendReady } =
-  useSatelliteViewport(container, handleResize, refreshSatelliteStatuses)
+const { suspended, observe, startStatusPolling, stopStatusPolling } = useSatelliteViewport(
+  container,
+  handleResize,
+  refreshSatelliteStatuses
+)
 const frameScheduler = createAnimationFrameScheduler(requestAnimationFrame, cancelAnimationFrame)
 /** 低性能模式下只放这张静态图，没有实时场景 */
 const {
@@ -247,12 +260,44 @@ onMounted(async () => {
 
 onUnmounted(() => {
   isUnmounted = true
+  disposeBackendReadyListener?.()
   window.removeEventListener('keydown', eggs.handleKeydown)
+  stopStatusPolling()
   clearStill()
   teardownLive()
 })
 
 // ==================== 场景 ====================
+
+// 后端未就绪（主 WS 未 open）时不发请求：启动遮罩期间立即初始化会把脚本列表与
+// 配置查询打向尚未监听的端口，请求直接以 "Network Error" 弹错，卫星也会整场不渲染。
+function waitBackendReady(): Promise<void> {
+  if (connectionState().value === 'open') return Promise.resolve()
+  return new Promise(resolve => {
+    disposeBackendReadyListener = onConnected(() => {
+      disposeBackendReadyListener = null
+      resolve()
+    })
+  })
+}
+
+/** 插件声明决定显示哪些游戏，托管实例用于汇总游戏运行状态。 */
+async function loadVisibleModules(): Promise<OrbitModule[]> {
+  let userScripts: Awaited<ReturnType<typeof getScripts>> = []
+  let declarations: Awaited<ReturnType<typeof fetchPluginScriptTypes>> | undefined
+  try {
+    ;[userScripts, declarations] = await Promise.all([getScripts(), fetchPluginScriptTypes()])
+  } catch (err) {
+    logger.warn(`获取脚本列表失败，按空集合处理: ${String(err)}`)
+  }
+
+  const modules = buildOrbitModules(userScripts, declarations?.byScriptKey.values() ?? [], t)
+  setSatelliteScriptKeys(orbitKeysByScriptId(modules))
+  if (modules.length === 0) {
+    logger.info('没有可显示的卫星模块，仅渲染中心图标和轨道')
+  }
+  return modules
+}
 
 /** 按当前性能模式摆出实时场景或静态图 */
 async function applyMode(): Promise<void> {

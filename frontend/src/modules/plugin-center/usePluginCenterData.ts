@@ -9,7 +9,7 @@ import { getApiErrorMessage } from '@/core/api/apiError'
 import { useScriptApi } from '@/core/scripts/useScriptApi'
 import { usePlanApi } from '@/core/plans/usePlanApi'
 import { getScriptUsers } from '@/modules/scripts/public/users'
-import { pluginCatalogQueryKey, usePluginQuery } from './usePluginQuery'
+import { pluginCatalogQueryKey, usePluginQuery } from '@/modules/plugin-center/usePluginQuery'
 import {
   pluginSettingsGroups,
   pluginUsage,
@@ -24,7 +24,7 @@ import {
   type PluginUsageSource,
   type SettingsVisibility,
   type UsageScript,
-} from './pluginCenterModel'
+} from '@/modules/plugin-center/pluginCenterModel'
 
 /**
  * 插件词条的展示文本；词条缺失或标签格式无效时返回 undefined，由模型回落。
@@ -90,7 +90,7 @@ export function usePluginCenterData() {
   const loadUsage = async () => {
     // 只统计能对上托管类型的专项；账号与计划表读不到时置空，不影响托管数。
     const bindings = installed.value.flatMap(view => view.binding ?? [])
-    const scripts = await getScripts({ showError: false })
+    const scripts = await getScripts(false, { showError: false })
     if (scriptListError.value) throw new Error(scriptListError.value)
     const types = new Set(bindings.map(binding => binding.scriptType))
     const related = scripts.filter(script => types.has(script.type))

@@ -58,6 +58,7 @@
 
 **衡量一份文档是否有价值，首先看人类开发者是否愿意读完它。**
 
+- 编写技术与规范文档时按“理念驱动 → 技术实现 → 细节声明（反模式和特例）”组织，用平实的工程口吻直接陈述，少用口号、加粗标签堆砌和破折号。
 - Issue 只描述用户可观察的问题、需求、复现信息、环境与日志。
 - PR 正文保持 1 到 4 条摘要；关联 Issue 用 `Closes #n`。写法见 `.github/pull_request_template.md` 与文档站。
 - 用户可见改动随 PR 新增一个 `changelog.d/` 碎片（格式、模块键、`beta-only` / `highlight` / `author` 规则及首行 JSON 预算统一见 [changelog.d/README.md](changelog.d/README.md)），普通 PR 不要手改 `CHANGELOG.md`、`res/version.json` 或任何版本号。

@@ -1,4 +1,4 @@
-import { beginAnalyticsOperation, rememberAnalyticsValue } from './analytics'
+import { beginAnalyticsOperation } from '@/core/telemetry/analytics'
 import type { AnalyticsScriptType } from '@/core/telemetry/analyticsTypes'
 
 type UserState = { enabled?: boolean | null; mode?: string | null }
@@ -16,7 +16,8 @@ export function rememberUserAnalytics(
   info: object | null | undefined
 ) {
   const key = scriptId + ':' + userId
-  rememberAnalyticsValue(users, key, readState(info))
+  if (!users.has(key) && users.size >= 128) users.delete(users.keys().next().value!)
+  users.set(key, readState(info))
 }
 /** 只比较 MAS 自己的启用和配置来源；整表保存中未变的值不重复计作切换。 */
 export function beginUserChanges(

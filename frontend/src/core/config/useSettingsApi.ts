@@ -1,18 +1,18 @@
 import type { ConfigSnapshot } from '@/core/config/configUiSync'
 import { beginSettingsChanges } from '@/core/telemetry/settingsAnalytics'
-import { assertApiSuccess } from '@/core/api/apiResult'
-import { useRequestError } from '@/core/api/useRequestError'
+import { getApiErrorMessage } from '@/core/api/apiError'
 import { translate as t } from '@/core/i18n'
 import { pluginUiPost, type PluginUiActivation } from '@/core/plugins/pluginUiRequests'
 import type { OutBase } from '@/api'
 import { ref } from 'vue'
+import { message } from 'ant-design-vue'
 import { GetService, UpdateService, type GlobalConfig, type SettingMirrorCdkData } from '@/api'
 import { analyticsConfigSection, beginAnalyticsOperation } from '@/core/telemetry/analytics'
 import { beginNotificationChannelChanges } from '@/core/telemetry/notificationAnalytics'
 
 export function useSettingsApi() {
   const loading = ref(false)
-  const { error, reportError } = useRequestError()
+  const error = ref<string | null>(null)
 
   const queryMirrorCdk = async (cdk: string): Promise<SettingMirrorCdkData> => {
     try {
@@ -34,12 +34,18 @@ export function useSettingsApi() {
     try {
       const response = await GetService.getScriptsApiSettingGetPost()
 
-      assertApiSuccess(response)
+      // 根据code判断是否成功（非200就是不成功）
+      if (response.code !== 200) {
+        const errorMsg = response.message || t('bootstrap.apiErrors.settingsLoadFailed')
+        throw new Error(errorMsg)
+      }
 
       read?.(response)
       return response.data
     } catch (err) {
-      reportError(err, t('bootstrap.apiErrors.settingsLoadFailed'))
+      const errorMsg = getApiErrorMessage(err, t('bootstrap.apiErrors.settingsLoadFailed'))
+      error.value = errorMsg
+      message.error(errorMsg)
       return null
     } finally {
       loading.value = false
@@ -72,7 +78,11 @@ export function useSettingsApi() {
         ? await pluginUiPost<OutBase>('/api/setting/update', { data: settings }, activation)
         : await UpdateService.updateScriptApiSettingUpdatePost({ data: settings })
 
-      assertApiSuccess(response)
+      // 根据code判断是否成功（非200就是不成功）
+      if (response.code !== 200) {
+        const errorMsg = response.message || t('core.apiErrors.settingsSaveFailed')
+        throw new Error(errorMsg)
+      }
 
       operation?.finish({ ...dimensions, outcome: 'success' })
       channelChanges.forEach(finish => finish('success'))
@@ -82,7 +92,9 @@ export function useSettingsApi() {
       operation?.finish({ ...dimensions, outcome: 'failure' })
       channelChanges.forEach(finish => finish('failure'))
       settingChanges.forEach(finish => finish('failure'))
-      reportError(err, t('core.apiErrors.settingsSaveFailed'))
+      const errorMsg = getApiErrorMessage(err, t('core.apiErrors.settingsSaveFailed'))
+      error.value = errorMsg
+      message.error(errorMsg)
       return false
     } finally {
       loading.value = false

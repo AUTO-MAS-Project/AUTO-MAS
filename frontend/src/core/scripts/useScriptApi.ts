@@ -1,8 +1,9 @@
 import type { ConfigSnapshot } from '@/core/config/configUiSync'
 import { apiOutcome, observeFeature } from '@/core/telemetry/featureAnalytics'
-import { assertApiSuccess } from '@/core/api/apiResult'
-import { useRequestError } from '@/core/api/useRequestError'
+import { getApiErrorMessage } from '@/core/api/apiError'
 import { translate as t } from '@/core/i18n'
+import { ref } from 'vue'
+import { message } from 'ant-design-vue'
 import {
   type ScriptUpdateIn,
   type ScriptGetOut,
@@ -11,7 +12,7 @@ import {
   Service,
 } from '@/api'
 import type { ScriptDetail, ScriptType } from '@/core/scripts/script'
-import { fetchPluginScriptTypes } from '../plugins/usePluginScriptTypes'
+import { fetchPluginScriptTypes } from '@/core/plugins/usePluginScriptTypes'
 import { useAudioPlayer } from '@/core/services/useAudioPlayer'
 import { maafwScriptTypeByConfigType } from '@/core/scripts/maafwFamily'
 import {
@@ -83,10 +84,12 @@ async function projectScriptDetails(response: ScriptGetOut): Promise<ScriptDetai
 }
 
 export function useScriptApi() {
-  const { error, reportError } = useRequestError()
+  const loading = ref(false)
+  const error = ref<string | null>(null)
 
   // 添加脚本（支持从已有脚本复制创建）
   const addScript = async (type: ScriptType, scriptId?: string) => {
+    loading.value = true
     error.value = null
 
     try {
@@ -97,7 +100,10 @@ export function useScriptApi() {
 
       const response = await Service.addScriptApiScriptsAddPost(requestData)
 
-      assertApiSuccess(response)
+      if (response.code !== 200) {
+        const errorMsg = response.message || t('core.apiErrors.scriptAddFailed')
+        throw new Error(errorMsg)
+      }
 
       rememberAnalyticsScriptType(response.scriptId, type)
       scriptListRequest = null
@@ -111,19 +117,30 @@ export function useScriptApi() {
         data: response.data,
       }
     } catch (err) {
-      reportError(err, t('core.apiErrors.scriptAddFailed'))
+      const errorMsg = getApiErrorMessage(err, t('core.apiErrors.scriptAddFailed'))
+      error.value = errorMsg
+      message.error(errorMsg)
       return null
+    } finally {
+      loading.value = false
     }
   }
 
-  // 列表页负责整个加载过程，包括后续的账号查询。
+  // 获取脚本列表（可选择是否管理 loading 状态，避免嵌套调用时提前结束 loading）
   const getScripts = async (
+    manageLoading: boolean = true,
     options: {
       showError?: boolean
       read?: (snapshot: ConfigSnapshot) => void
     } = {}
   ): Promise<ScriptDetail[]> => {
-    error.value = null
+    if (manageLoading) {
+      loading.value = true
+      error.value = null
+    } else {
+      // 仅清理错误，不改变外部 loading
+      error.value = null
+    }
 
     let sharedRequest: ScriptListRequest | null = null
     try {
@@ -141,26 +158,40 @@ export function useScriptApi() {
       const response = await sharedRequest.promise
       options.read?.(response)
 
-      assertApiSuccess(response)
+      if (response.code !== 200) {
+        const errorMsg = response.message || t('core.apiErrors.scriptListFailed')
+        throw new Error(errorMsg)
+      }
 
       return await projectScriptDetails(response)
     } catch (err) {
+      const errorMsg = getApiErrorMessage(err, t('core.apiErrors.scriptListFailed'))
+      error.value = errorMsg
       // 共享同一在途请求的多个消费者只弹一次；显式重试仍有自己的提示。
-      const notify = (options.showError ?? true) && !sharedRequest?.errorNotified
-      if (notify && sharedRequest) sharedRequest.errorNotified = true
-      reportError(err, t('core.apiErrors.scriptListFailed'), notify)
+      if ((options.showError ?? true) && !sharedRequest?.errorNotified) {
+        if (sharedRequest) sharedRequest.errorNotified = true
+        message.error(errorMsg)
+      }
       return []
+    } finally {
+      if (manageLoading) {
+        loading.value = false
+      }
     }
   }
 
   // 获取单个脚本
   const getScript = async (scriptId: string): Promise<ScriptDetail | null> => {
+    loading.value = true
     error.value = null
 
     try {
       const response = await Service.getScriptApiScriptsGetPost({ scriptId })
 
-      assertApiSuccess(response)
+      if (response.code !== 200) {
+        const errorMsg = response.message || t('core.apiErrors.scriptLoadFailed')
+        throw new Error(errorMsg)
+      }
 
       // 检查是否有数据返回
       if (response.index.length === 0) {
@@ -170,13 +201,18 @@ export function useScriptApi() {
       const [script] = await projectScriptDetails(response)
       return script
     } catch (err) {
-      reportError(err, t('core.apiErrors.scriptLoadFailed'))
+      const errorMsg = getApiErrorMessage(err, t('core.apiErrors.scriptLoadFailed'))
+      error.value = errorMsg
+      message.error(errorMsg)
       return null
+    } finally {
+      loading.value = false
     }
   }
 
   // 删除脚本
   const deleteScript = async (scriptId: string): Promise<boolean> => {
+    loading.value = true
     error.value = null
 
     try {
@@ -187,7 +223,10 @@ export function useScriptApi() {
         apiOutcome
       )
 
-      assertApiSuccess(response)
+      if (response.code !== 200) {
+        const errorMsg = response.message || t('core.apiErrors.scriptDeleteFailed')
+        throw new Error(errorMsg)
+      }
 
       scriptListRequest = null
       // 播放删除脚本成功音频
@@ -196,8 +235,12 @@ export function useScriptApi() {
 
       return true
     } catch (err) {
-      reportError(err, t('core.apiErrors.scriptDeleteFailed'))
+      const errorMsg = getApiErrorMessage(err, t('core.apiErrors.scriptDeleteFailed'))
+      error.value = errorMsg
+      message.error(errorMsg)
       return false
+    } finally {
+      loading.value = false
     }
   }
 
@@ -212,6 +255,7 @@ export function useScriptApi() {
       section_kind: analyticsConfigSection(data),
       script_type: getAnalyticsScriptType(scriptId),
     }
+    loading.value = true
     error.value = null
 
     try {
@@ -226,20 +270,28 @@ export function useScriptApi() {
         data: dataToSend as ScriptUpdateIn['data'],
       })
 
-      assertApiSuccess(response)
+      if (response.code !== 200) {
+        const errorMsg = response.message || t('core.apiErrors.scriptSaveFailed')
+        throw new Error(errorMsg)
+      }
 
       scriptListRequest = null
       operation.finish({ ...dimensions, outcome: 'success' })
       return true
     } catch (err) {
       operation.finish({ ...dimensions, outcome: 'failure' })
-      reportError(err, t('core.apiErrors.scriptSaveFailed'))
+      const errorMsg = getApiErrorMessage(err, t('core.apiErrors.scriptSaveFailed'))
+      error.value = errorMsg
+      message.error(errorMsg)
       return false
+    } finally {
+      loading.value = false
     }
   }
 
   // 重新排序脚本
   const reorderScript = async (scriptIds: string[]): Promise<boolean> => {
+    // loading.value = true // 排序通常不需要全屏loading，或者可以使用局部loading
     error.value = null
 
     try {
@@ -258,17 +310,25 @@ export function useScriptApi() {
         apiOutcome
       )
 
-      assertApiSuccess(response)
+      if (response.code !== 200) {
+        const errorMsg = response.message || t('core.apiErrors.scriptOrderFailed')
+        throw new Error(errorMsg)
+      }
 
       scriptListRequest = null
       return true
     } catch (err) {
-      reportError(err, t('core.apiErrors.scriptOrderFailed'))
+      const errorMsg = getApiErrorMessage(err, t('core.apiErrors.scriptOrderFailed'))
+      error.value = errorMsg
+      message.error(errorMsg)
       return false
+    } finally {
+      // loading.value = false
     }
   }
 
   return {
+    loading,
     error,
     addScript,
     getScripts,
