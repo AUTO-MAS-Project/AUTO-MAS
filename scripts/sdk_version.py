@@ -8,121 +8,57 @@ import os
 import re
 import subprocess
 import time
-import tomllib
-from dataclasses import dataclass
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+from core_version import (
+    CORE_PROJECT,
+    SdkVersion,
+    check_release_sdk,
+    check_release_version,
+    development_receipts,
+    parse_version,
+    read_core_version,
+    update_core_version,
+)
 from packaging.version import Version
-
-CORE_PROJECT = Path("plugins/auto_mas_core/pyproject.toml")
-SCAN_REF = "refs/ci/sdk-scan/dev"
-LEGACY_VERSION = Path("plugins/auto_mas_core/src/auto_mas_core/_version.py")
-_NUMBER = r"(?:0|[1-9][0-9]*)"
-VERSION_PATTERN = re.compile(
-    rf"^(?P<prefix>{_NUMBER}\.{_NUMBER}\.{_NUMBER}(?:a{_NUMBER}|b{_NUMBER}|rc{_NUMBER})?)(?:\.dev(?P<dev>{_NUMBER}))?$"
+from version_tags import (
+    all_tags,
+    git,
+    latest_version,
+    reachable_tags,
+    read_release_version,
+    release_targets,
 )
 
-
-@dataclass(frozen=True)
-class SdkVersion:
-    prefix: str
-    dev: int | None
-
-    @property
-    def value(self) -> str:
-        return f"{self.prefix}.dev{self.dev}" if self.dev is not None else self.prefix
-
-    @property
-    def order_key(self) -> Version:
-        return Version(self.value)
+SCAN_REF = "refs/ci/sdk-scan/dev"
 
 
-def parse_version(raw: str) -> SdkVersion:
-    match = VERSION_PATTERN.fullmatch(raw.strip())
-    if match is None:
-        raise ValueError(f"无效 Core SDK 版本：{raw!r}")
-    dev = match.group("dev")
-    return SdkVersion(match.group("prefix"), int(dev) if dev is not None else None)
+def declared_target(root: Path, before: str, after: str) -> SdkVersion | None:
+    """只把本次改动显式修改的版本视作目标，未改版本时自动分配。"""
+    original = read_core_version(root, ref=before)
+    proposed = read_core_version(root, ref=after)
+    return proposed if proposed != original else None
 
 
-def _legacy_version(text: str) -> str:
-    match = re.search(r"(?m)^__version__\s*=\s*['\"]([^'\"]+)['\"]\s*$", text)
-    if match is None:
-        raise ValueError("旧 Core 缺少 __version__")
-    return match.group(1)
-
-
-def _read_at_ref(root: Path, ref: str, path: Path) -> str | None:
-    try:
-        return subprocess.check_output(
-            ["git", "-C", str(root), "show", f"{ref}:{path.as_posix()}"],
-            text=True,
-            encoding="utf-8",
-            stderr=subprocess.DEVNULL,
-        )
-    except subprocess.CalledProcessError:
-        return None
-
-
-def read_core_version(root: Path, *, ref: str | None = None) -> SdkVersion:
-    project_text = (
-        (root / CORE_PROJECT).read_text(encoding="utf-8")
-        if ref is None
-        else _read_at_ref(root, ref, CORE_PROJECT)
-    )
-    if project_text is None:
-        raise ValueError(f"目标提交缺少 {CORE_PROJECT}")
-    project = tomllib.loads(project_text).get("project", {})
-    raw = project.get("version")
-    if isinstance(raw, str):
-        return parse_version(raw)
-    # 兼容静态迁移前的当前源码及历史提交；当前源码迁移后只保留历史读取用途。
-    dynamic = (
-        tomllib.loads(project_text)
-        .get("tool", {})
-        .get("setuptools", {})
-        .get("dynamic", {})
-    )
-    if dynamic.get("version", {}).get("attr") != "auto_mas_core._version.__version__":
-        raise ValueError("Core 缺少有效的静态或历史动态版本声明")
-    legacy_text = (
-        (root / LEGACY_VERSION).read_text(encoding="utf-8")
-        if ref is None
-        else _read_at_ref(root, ref, LEGACY_VERSION)
-    )
-    if legacy_text is None:
-        raise ValueError("Core 缺少静态版本声明")
-    return parse_version(_legacy_version(legacy_text))
-
-
-def check_target(
-    root: Path, *, base: str, current: SdkVersion, target: SdkVersion
+def plan_revision(
+    root: Path, *, base: str, current: SdkVersion, target: SdkVersion | None
 ) -> SdkVersion:
-    """与准备发版共用可达 tag、正常发版类型和目标计算；不接受手填跳号。"""
-    from changelog import (
-        ChangelogError,
-        all_tags,
-        latest_version,
-        next_version,
-        reachable_tags,
-    )
+    """预检和合并后分配共用同一套目标选择、占号与递增规则。"""
+    latest = latest_version(reachable_tags(base, root))
+    targets = release_targets(latest)
+    if target is None:
+        if "beta" not in targets:
+            raise ValueError(f"无法从最新 tag {latest} 推导下一版 beta")
+        target = SdkVersion(str(Version(targets["beta"])), 1)
 
     # 回退只改变宿主当前使用的契约。已写回过的修订仍占号，即使扫描指针已越过回退提交。
     receipts = development_receipts(root, base, limit=1)
     if receipts:
         current = max(current, receipts[0][1], key=lambda version: version.order_key)
     candidate = next_revision(current, target)
-    latest = latest_version(reachable_tags(base, root))
     existing = set(all_tags(root))
-    allowed = []
-    for kind in ("beta", "stable", "patch"):
-        try:
-            tag = next_version(kind, latest)
-        except ChangelogError:
-            continue
-        if tag not in existing:
-            allowed.append(str(Version(tag)))
+    allowed = [str(Version(tag)) for tag in targets.values() if tag not in existing]
     if target.prefix not in allowed:
         raise ValueError(
             f"SDK 前缀 {target.prefix} 不在正常一次发版目标中：{allowed}（基准 {latest}）"
@@ -130,50 +66,9 @@ def check_target(
     return candidate
 
 
-def update_core_version(root: Path, value: str) -> Path:
-    project = root / CORE_PROJECT
-    text = project.read_text(encoding="utf-8")
-    parse_version(value)
-    if isinstance(tomllib.loads(text)["project"].get("version"), str):
-        section = re.search(r"(?ms)^\[project\][^\S\n]*\n(?P<body>.*?)(?=^\[|\Z)", text)
-        if section is None:
-            raise ValueError("Core 缺少 [project] 段")
-        static_pattern = re.compile(r"""(?m)^(version\s*=\s*)["'][^"']*["']""")
-        body, count = static_pattern.subn(
-            lambda match: f'{match.group(1)}"{value}"', section.group("body"), count=1
-        )
-        if count != 1:
-            raise ValueError("Core 缺少静态 version 字段")
-        project.write_text(
-            text[: section.start("body")] + body + text[section.end("body") :],
-            encoding="utf-8",
-            newline="\n",
-        )
-        return project
-    # 待静态 SDK 来源切换合入后移除写入旧 _version.py 的兼容分支。
-    legacy = root / LEGACY_VERSION
-    text = legacy.read_text(encoding="utf-8")
-    pattern = re.compile(r"(?m)^(__version__\s*=\s*)['\"][^'\"]+['\"]$")
-    if pattern.search(text) is None:
-        raise ValueError("旧 Core 缺少 __version__")
-    legacy.write_text(
-        pattern.sub(lambda match: f'{match.group(1)}"{value}"', text, count=1),
-        encoding="utf-8",
-        newline="\n",
-    )
-    return legacy
-
-
-def check_release_version(current: SdkVersion, target: SdkVersion) -> None:
-    if target.dev is not None or target.order_key < current.order_key:
-        raise ValueError(
-            f"发行 SDK 不能回退或带 .devN：当前 {current.value}，目标 {target.value}"
-        )
-
-
 def next_revision(current: SdkVersion, target: SdkVersion) -> SdkVersion:
     if target.dev is None or target.dev < 1:
-        raise ValueError("带 sdk-change 标签的 PR 必须声明 .devN（N >= 1）")
+        raise ValueError("显式指定 SDK 目标时必须声明 .devN（N >= 1）")
     number = current.dev + 1 if current.prefix == target.prefix and current.dev else 1
     candidate = SdkVersion(target.prefix, number)
     if candidate.order_key <= current.order_key:
@@ -181,45 +76,6 @@ def next_revision(current: SdkVersion, target: SdkVersion) -> SdkVersion:
             f"SDK 目标前缀不能回退或复用已发行版本：当前 {current.value}，目标 {target.prefix}"
         )
     return candidate
-
-
-def git(root: Path, *args: str, input: str | None = None, env=None) -> str:
-    return subprocess.check_output(
-        ["git", "-C", str(root), *args],
-        input=input,
-        text=True,
-        encoding="utf-8",
-        env=env,
-    ).strip()
-
-
-def development_receipts(
-    root: Path, ref: str, *, limit: int | None = None
-) -> list[tuple[str, SdkVersion]]:
-    """只认第一父链的 SDK 机器人回执，普通 PR 中声明的版本不占号。"""
-    commits = git(
-        root,
-        "log",
-        "--first-parent",
-        "--committer=auto-mas-sdk-bot\\[bot\\]@users.noreply.github.com",
-        "--grep=^SDK-Version-Checkpoint:",
-        "--format=%H",
-        *([f"--max-count={limit}"] if limit else []),
-        ref,
-    )
-    result = []
-    for commit in commits.splitlines():
-        subject, *body = git(root, "show", "-s", "--format=%B", commit).splitlines()
-        if not subject.startswith("ci(sdk): assign "):
-            raise ValueError(f"{commit} 的 SDK 回写标题无效")
-        version = parse_version(subject.removeprefix("ci(sdk): assign "))
-        if (
-            version.dev is None
-            or f"SDK-Version-Checkpoint: {version.value}" not in body
-        ):
-            raise ValueError(f"{commit} 的 SDK 回执与开发版本不符")
-        result.append((commit, version))
-    return result
 
 
 def check_rollback(root: Path, *, base: str, head: str) -> None:
@@ -288,17 +144,16 @@ def check_pr(
     if sdk_change and (kind != "normal" or not base.endswith("/dev")):
         raise ValueError("sdk-change 仅用于合入 dev 的普通 PR，不能与 release 同用")
     if kind == "release":
-        from changelog import check_release_sdk, parse_changelog
-
         target = read_core_version(root, ref=head)
         check_release_version(read_core_version(root, ref=base), target)
-        app_version, _, _ = parse_changelog(git(root, "show", f"{head}:CHANGELOG.md"))
-        check_release_sdk(app_version, target.value)
+        app_version = read_release_version(
+            git(root, "show", f"{head}:res/version.json")
+        )
+        check_release_sdk(app_version, target)
     if kind != "normal":
         return
     ancestor = git(root, "merge-base", base, head)
-    before = read_core_version(root, ref=ancestor)
-    proposed = read_core_version(root, ref=head)
+    target = declared_target(root, ancestor, head)
     if sdk_change:
         # 与 ci-package.yml 的 push.paths-ignore 一致；队列按实际 squash 后的差异判断。
         if not git(
@@ -314,11 +169,11 @@ def check_pr(
             ":(top,exclude)docs/**",
         ):
             raise ValueError("没有文档范围以外的改动，请移除 sdk-change 标签")
-        preview = check_target(
-            root, base=base, current=read_core_version(root, ref=base), target=proposed
+        preview = plan_revision(
+            root, base=base, current=read_core_version(root, ref=base), target=target
         )
         print(f"SDK 分配预览：{preview.value}；合并后按最新 dev 重新计算")
-    elif before != proposed:
+    elif target is not None:
         raise ValueError("普通 PR 修改了 SDK 版本，请添加 sdk-change 标签")
 
 
@@ -498,11 +353,9 @@ def pending_allocations(
     # 确认未跨发行提交后才计算开发号；后建的发行标签不能掩盖待办。
     allocations = []
     for number, commit in pending:
-        current = check_target(
-            root,
-            base=f"{commit}^",
-            current=current,
-            target=read_core_version(root, ref=commit),
+        base = f"{commit}^"
+        current = plan_revision(
+            root, base=base, current=current, target=declared_target(root, base, commit)
         )
         allocations.append(f"SDK-Allocation: #{number} {commit} {current.value}")
     return current, allocations
@@ -552,8 +405,8 @@ def assign(root: Path, *, repo: str, event: str, attempts: int = 5) -> str | Non
             git(root, "worktree", "add", "--quiet", "--detach", str(staging), tip)
             try:
                 if read_core_version(staging) != current:
-                    path = update_core_version(staging, current.value)
-                    git(staging, "add", "--", path.relative_to(staging).as_posix())
+                    update_core_version(staging, current.value)
+                    git(staging, "add", "--", CORE_PROJECT.as_posix())
                 bot = os.environ.get("SDK_VERSION_BOT_NAME", "github-actions[bot]")
                 message = f"ci(sdk): assign {current.value}\n\n" + "\n".join(
                     allocations
