@@ -263,28 +263,56 @@ const failQueueLists = (queueId: string) => {
 const loading = ref(true)
 const queueLoadFailed = ref(false)
 
+// 旧请求不能覆盖更新的完整快照，也不能把已确认删除的队列重新加回列表。
+let queueReadSequence = 0
+let appliedSequence = 0
+const readQueueSnapshot = async () => {
+  const sequence = ++queueReadSequence
+  const response = await queueApi.getQueues({})
+  return { sequence, response }
+}
+
+// getQueues({}) 总是读取完整列表。只有成功快照能确认某个队列已消失。
+const applyQueueSnapshot = ({
+  sequence,
+  response,
+}: Awaited<ReturnType<typeof readQueueSnapshot>>) => {
+  if (sequence < appliedSequence) return
+  if (response.code !== 200) throw new Error(response.message)
+  const queues = response.index.map(item => ({
+    id: item.uid,
+    name: response.data[item.uid]?.Info?.Name || t('core.queue.newQueueName'),
+  }))
+  const ids = new Set(queues.map(queue => queue.id))
+  for (const queue of queueList.value) {
+    if (!ids.has(queue.id)) {
+      queueItemList.forget(queue.id)
+      timeSetList.forget(queue.id)
+    }
+  }
+  appliedSequence = sequence
+  queueLoadFailed.value = false
+  queueList.value = queues
+  currentQueueData.value = queues.length ? response.data : null
+  if (!ids.has(activeQueueId.value)) {
+    selectQueue(queues[0]?.id || '')
+  } else if (activeQueueInfo.value) {
+    if (!isEditingQueueName.value) currentQueueName.value = activeQueueInfo.value.Name || ''
+    loadExtraScriptConfig(activeQueueInfo.value)
+  }
+}
+
 // 获取队列列表
 const fetchQueues = useConfigLoader(['config', 'queues', pageInstance], async read => {
   if (!queueList.value.length) loading.value = true
   try {
-    const response = await queueApi.getQueues({})
-    read(response)
+    const snapshot = await readQueueSnapshot()
+    read(snapshot.response)
     if (!isMounted) return
-    if (response.code !== 200) throw new Error(response.message)
-    queueList.value = response.index.map(item => ({
-      id: item.uid,
-      name: response.data[item.uid]?.Info?.Name || t('core.queue.newQueueName'),
-    }))
-    queueLoadFailed.value = false
-    if (!queueList.value.length) {
-      selectQueue('')
-      currentQueueData.value = null
-    } else {
-      currentQueueData.value = response.data
-      if (!queueList.value.some(queue => queue.id === activeQueueId.value)) {
-        selectQueue(queueList.value[0].id)
-        await loadQueueData(activeQueueId.value, response.data)
-      }
+    const previous = activeQueueId.value
+    applyQueueSnapshot(snapshot)
+    if (previous !== activeQueueId.value) {
+      await loadQueueData(activeQueueId.value, true)
     }
   } catch (error) {
     if (!isMounted) return
@@ -294,34 +322,28 @@ const fetchQueues = useConfigLoader(['config', 'queues', pageInstance], async re
     // 404 只确认被删的队列不存在。回读失败时仍可切换其余已知队列。
     if (!activeQueueId.value && queueList.value.length) {
       selectQueue(queueList.value[0].id)
-      await loadQueueData(activeQueueId.value, currentQueueData.value ?? {})
+      await loadQueueData(activeQueueId.value, true)
     }
   } finally {
     loading.value = false
   }
 })
 
-// 加载队列数据；调用方手里已有整份队列数据时直接传入，省一次请求
-const loadQueueData = async (queueId: string, queuesData?: Record<string, any>) => {
+// 已应用完整快照或回退到可信缓存时，只刷新选中队列的两张明细表。
+const loadQueueData = async (queueId: string, useSnapshot = false) => {
   if (!queueId) return
 
   queueConfigLoading.value = true
   let listsRequested = false
   try {
-    let data = queuesData
-    if (!data) {
-      const response = await queueApi.getQueues({})
+    if (!useSnapshot) {
+      const snapshot = await readQueueSnapshot()
       if (!isMounted || queueId !== activeQueueId.value) return
-      if (response.code !== 200) throw new Error(response.message)
-      data = response.data
+      applyQueueSnapshot(snapshot)
+      queueId = activeQueueId.value
+      if (!queueId) return
     }
-    if (!data?.[queueId]?.Info) throw new Error('队列详情缺失')
-    currentQueueData.value = data
-    const info = data[queueId].Info
-    const currentQueue = queueList.value.find(queue => queue.id === queueId)
-    currentQueueName.value = info.Name || currentQueue?.name || ''
-    if (currentQueue) currentQueue.name = currentQueueName.value
-    loadExtraScriptConfig(info)
+    if (!activeQueueInfo.value) throw new Error('队列详情缺失')
 
     await nextTick()
     if (!isMounted || queueId !== activeQueueId.value) return
@@ -413,6 +435,7 @@ const handleAddQueue = async () => {
         id: response.queueId,
         name: defaultName,
       }
+      appliedSequence = ++queueReadSequence
       queueList.value.push(newQueue)
       selectQueue(newQueue.id)
 
@@ -449,6 +472,7 @@ const handleRemoveQueue = async (queueId: string) => {
       return
     }
 
+    appliedSequence = ++queueReadSequence
     queueItemList.forget(queueId)
     timeSetList.forget(queueId)
     queueList.value = queueList.value.filter(queue => queue.id !== queueId)
@@ -498,24 +522,10 @@ const refreshQueueConfig = async (queueId = activeQueueId.value) => {
   if (!queueId) return
 
   try {
-    const response = await queueApi.getQueues({})
+    const snapshot = await readQueueSnapshot()
     if (!isMounted || queueId !== activeQueueId.value) return
-    if (response.code === 200 && response.data && response.data[activeQueueId.value]) {
-      currentQueueData.value = response.data
-      const queueData = response.data[activeQueueId.value]
-
-      // 更新本地状态
-      if (queueData.Info) {
-        currentQueueName.value = queueData.Info.Name || ''
-        loadExtraScriptConfig(queueData.Info)
-
-        // 更新队列列表中的名称
-        const currentQueue = queueList.value.find(queue => queue.id === activeQueueId.value)
-        if (currentQueue) {
-          currentQueue.name = queueData.Info.Name || currentQueue.name
-        }
-      }
-    }
+    applyQueueSnapshot(snapshot)
+    if (queueId !== activeQueueId.value) await loadQueueData(activeQueueId.value, true)
   } catch (error) {
     const errorMsg = error instanceof Error ? error.message : String(error)
     logger.error(`刷新队列配置失败: ${errorMsg}`)

@@ -171,6 +171,43 @@ it.each(['business', 'network'])(
   }
 )
 
+it.each(['switch', 'refresh', 'empty'])(
+  'discards missing queues when the next full snapshot succeeds (%s)',
+  async path => {
+    const { view, remove, queues } = await mountQueues()
+    try {
+      queues.shift()
+      api.deleteQueue.mockResolvedValueOnce({ code: 404 })
+      api.getQueues.mockRejectedValueOnce(new Error('offline'))
+      await remove()
+      if (path === 'refresh') {
+        await fire(view.find('button', 'C')!, 'onClick')
+        await vi.waitFor(() =>
+          expect(view.find('trigger')?.props.info).toMatchObject({ Name: 'C' })
+        )
+      }
+      queues.pop()
+      if (path === 'empty') queues.pop()
+      if (path === 'refresh') await fire(view.find('trigger')!, 'onRefresh')
+      else await fire(view.find('button', 'C')!, 'onClick')
+      await vi.waitFor(() => expect(view.find('button', 'C')).toBeUndefined())
+      if (path === 'empty') {
+        expect(view.find('empty')).toBeDefined()
+        expect(view.find('trigger')).toBeUndefined()
+        expect(view.find('delete')).toBeUndefined()
+        expect(view.find('button', 'core.common.retry')).toBeUndefined()
+      } else {
+        expect(view.find('button', 'B')?.props.type).toBe('primary')
+        expect(view.all().find(node => node.props.class === 'queue-title-text')?.text).toBe('B')
+        expect(view.find('trigger')?.props.info).toMatchObject({ Name: 'B', TimeEnabled: false })
+        expect(view.find('cycle')).toBeUndefined()
+      }
+    } finally {
+      view.app.unmount()
+    }
+  }
+)
+
 it('hides the previous editor and retries the selected queue when no detail is cached', async () => {
   const { view, remove, queues } = await mountQueues(false)
   try {
@@ -229,6 +266,30 @@ it('preserves the new selection when a missing queue response arrives late', asy
     await pending
     await nextTick()
     expect(view.find('button', 'A')?.props.type).toBeUndefined()
+    expect(view.find('button', 'C')?.props.type).toBe('primary')
+  } finally {
+    view.app.unmount()
+  }
+})
+
+it('does not restore a deleted queue from an older switch response', async () => {
+  const { view, remove } = await mountQueues()
+  try {
+    const deletion = deferred<{ code: number }>()
+    const read = deferred<unknown>()
+    api.deleteQueue.mockReturnValueOnce(deletion.promise)
+    api.getQueues.mockReturnValueOnce(read.promise)
+    const pending = remove()
+    await fire(view.find('button', 'C')!, 'onClick')
+    deletion.resolve({ code: 404 })
+    await pending
+    read.resolve({
+      code: 200,
+      index: ['A', 'B', 'C'].map(uid => ({ uid })),
+      data: { A: { Info: { Name: 'A' } }, B: { Info: { Name: 'B' } }, C: { Info: { Name: 'C' } } },
+    })
+    await vi.waitFor(() => expect(api.getItems).toHaveBeenCalledWith({ queueId: 'C' }))
+    expect(view.find('button', 'A')).toBeUndefined()
     expect(view.find('button', 'C')?.props.type).toBe('primary')
   } finally {
     view.app.unmount()
