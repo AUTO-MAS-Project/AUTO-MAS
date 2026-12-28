@@ -61,12 +61,12 @@ if (-not (Get-Command $pythonExe -ErrorAction SilentlyContinue)) {
     throw "未找到 Python，请先安装项目要求的 Python 3.12 环境，或在仓库根创建 .venv。"
 }
 
-# 第一步：确认版本信息与 CHANGELOG.md 一致，避免打出版本信息互相冲突的安装包。
-# 版本号的唯一手写来源是 CHANGELOG.md，res/version.json 等五处都由 scripts/changelog.py
-# 生成；这里只调用它，不重复实现规则。
+# 第一步：确认版本信息与 res/version.json 一致，避免打出版本信息互相冲突的安装包。
+# 发行版本号的唯一静态来源是 res/version.json，其余生成物由 scripts/changelog.py
+# 同步并核对；这里只调用它，不重复实现规则。
 & $pythonExe (Join-Path $repoRoot "scripts\changelog.py") check
 if ($LASTEXITCODE -ne 0) {
-    throw "版本信息与 CHANGELOG.md 不一致，请先运行：python scripts/changelog.py sync"
+    throw "版本信息与 res/version.json 不一致，请先运行：python scripts/changelog.py sync"
 }
 
 $versionConfig = Get-Content -LiteralPath $versionFile -Raw | ConvertFrom-Json

@@ -47,8 +47,9 @@ OK-NTE 的调度日志汇总由 [OK-NTE 适配器](https://github.com/AUTO-MAS-P
 
 - **隔离外部状态**：断言用户可观察行为或公共契约，不依赖真实账号、游戏、模拟器或外网（真实流程按 `docs/testing/e2e.md` 在本机运行）。
 - **常用测试夹具**：
+  - `isolated_startup` 自动把 Windows 自启注册、启动恢复和 Host 自启守卫替换成空操作。独立 Python 子进程不会继承夹具，启动后端或模拟分身时用 `tests.support.windows_startup.isolated_windows_startup()` 包住整个启动和退出流程。
   - `activate_config`（`tests/config_support.py`）与自动夹具 `isolated_config_roots`：激活并隔离配置持久化根。
   - `isolated_app_paths`：将工作、配置、数据目录重定向至 `tmp_path`（仅 `chdir` 不会改变已创建的 Config 路径）。
   - 激活含 `ref` 的配置前须显式登记并激活目标引用集合，结束后恢复。
 - **临时目录位置**：使用默认 pytest 临时目录；手动传 `--basetemp` 时须指向仓库外路径，避免路径校验将临时目录误判为应用子路径而清空。
-- **维护与清理**：可稳定复现的高价值 Bug 须配“修复前红、修复后绿”的回归测试；Flaky 测试须关联问题与负责人，不可靠自动重试或无限期 skip 掩盖。PR 验证记录须包含命令、结果、commit SHA、环境与未覆盖范围，严禁包含凭据或未脱敏报告。
+- **维护与清理**：可稳定复现的高价值 Bug 须配“修复前红、修复后绿”的回归测试；Flaky 测试须关联问题与负责人，不要靠自动重试或无限期 skip 掩盖。PR 验证记录须包含命令、结果、commit SHA、环境与未覆盖范围，不要包含凭据或未脱敏报告。

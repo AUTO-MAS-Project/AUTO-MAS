@@ -13,6 +13,13 @@ sys.path.insert(0, str(root / "plugins/auto_mas_core/src"))
 import pytest  # noqa: E402 - 插件源码路径须在加载测试依赖前登记。
 
 from app.config import config_manager  # noqa: E402
+from tests.support.windows_startup import isolated_windows_startup  # noqa: E402
+
+
+@pytest.fixture(autouse=True)
+def isolated_startup(monkeypatch):
+    with isolated_windows_startup(monkeypatch):
+        yield
 
 
 @pytest.fixture(scope="session", autouse=True)

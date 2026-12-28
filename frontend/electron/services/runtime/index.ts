@@ -62,6 +62,8 @@ export {
   type RuntimeLaunchModeResolution,
   type RuntimeLaunchModeSource,
   type RuntimeLaunchConfig,
+  getRuntimeExecutableOverride,
+  isLocalDevelopmentPackage,
   recoverRuntimeBackup,
   resolveDevelopmentRuntimeRoot,
   resolveRuntimeExecutable,

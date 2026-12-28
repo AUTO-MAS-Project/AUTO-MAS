@@ -41,7 +41,7 @@ async def test_signal_notifications_in_account_scope(
         entry.users.add(
             decl.user_type,
             payload={
-                "Info": {"Name": name, "Status": True, "RemainedDay": 1},
+                "info": {"name": name, "enabled": True, "remained_day": 1},
                 "Notify": {"Enabled": True, "IfSendStatistic": name != names[-1]},
                 "game": {"game_id": "-"},
             },
@@ -56,7 +56,7 @@ async def test_signal_notifications_in_account_scope(
     node = task.scripts[uid]
     await node.set_users(
         [
-            TaskUserItem(user_id=str(u.uid), name=u.Info.Name)
+            TaskUserItem(user_id=str(u.uid), name=u.info.name)
             for u in entry.users.values()
         ]
     )
@@ -68,13 +68,13 @@ async def test_signal_notifications_in_account_scope(
     monkeypatch.setattr(core.Config, "setting", setting)
     host = NotificationManager()
     monkeypatch.setattr(core, "Notify", host)
-    monkeypatch.setattr(host, "user_target", lambda u: u.Info.Name)
+    monkeypatch.setattr(host, "user_target", lambda u: u.info.name)
     monkeypatch.setattr(host, "global_target", Mock(return_value="全局"))
     deliveries = []
 
     async def deliver(payload, targets, *, task_info):
-        locked = [u.Info.Name for u in entry.users.values() if u.is_locked]
-        mounted = [u.Info.Name for u in child.users.values()]
+        locked = [u.info.name for u in entry.users.values() if u.is_locked]
+        mounted = [u.info.name for u in child.users.values()]
         deliveries.append((targets, locked, mounted, payload))
         return DispatchResult(queued=True)
 

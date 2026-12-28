@@ -380,6 +380,9 @@ class _MainTimer:
 
         while True:
             await self._run_loop_step("遥测日活", record_telemetry_active)
+            await self._run_loop_step(
+                "托管删除残留清理", Config.ScriptConfig.clean_removed_data
+            )
             await self._run_loop_step("日志清理", clean_expired_data)
             await asyncio.sleep(3600)
 

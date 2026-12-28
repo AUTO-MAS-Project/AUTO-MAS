@@ -516,7 +516,7 @@ Runtime 通过 `operation.handoff.v1` 声明以下子命令。`baseline-digest` 
 | `restore-backup` | 重新核验用户确认的编号、摘要和归档，停稳恢复并返回 `dataRestored` |
 | `settle` | 返回 `cleanupPending`。占用解除后重新执行即可完成清理 |
 
-Python 在线使用 SQLite Backup API 将数据库快照写入 ZIP。为与停稳态逐字节比对，分别在快照前后遍历三目录并读取物理文件（包括 SQLite 侧文件）。两次清单相同时，按 UTF-8 相对路径升序拼接目录行 `path/\n` 和文件行 `path\0hex\n`，其中 `hex` 为文件内容 SHA-256 的小写十六进制。三根和空目录均有目录行。整个清单的 `sha256:<hex>` 写入 ZIP 注释，由归档摘要一并保护。清单发生变化时注释为空。未启用生命周期模式且未执行插件变更、没有受保护外部资源时，可在停稳后重备。含生命周期变更的批次必须在执行前拿到稳定的回滚备份，清单不稳定时禁止执行。停稳重备保留原在线批次的 `completedAt`，并用 `verifiedAtStop = rebacked_up` 标明结果。
+Python 在线使用 SQLite Backup API 将数据库快照写入 ZIP。为与停稳态逐字节比对，分别在快照前后遍历纳入操作备份的根目录并读取物理文件（包括 SQLite 侧文件）：按 `#2878` 目录重构结论，配套 Runtime 宣告 `operation.two_dir_backup.v1` 后目标范围为 **`config/` 与 `data/` 两目录**（`history/` 不再参与操作备份，其他可重建目录与状态文件已迁至 `cache/`、`state/`、`backup/`、`temp/`，详见 [runtime-operation-handoff.md §4.1](../runtime-operation-handoff.md#41-备份分工与现网-upgradebackup-衔接)）；过渡期未宣告该能力时维持原 `config/`、`data/`、`history/` 三目录口径。两次清单相同时，按 UTF-8 相对路径升序拼接目录行 `path/\n` 和文件行 `path\0hex\n`，其中 `hex` 为文件内容 SHA-256 的小写十六进制。各备份根和空目录均有目录行。整个清单的 `sha256:<hex>` 写入 ZIP 注释，由归档摘要一并保护。清单发生变化时注释为空。未启用生命周期模式且未执行插件变更、没有受保护外部资源时，可在停稳后重备。含生命周期变更的批次必须在执行前拿到稳定的回滚备份，清单不稳定时禁止执行。停稳重备保留原在线批次的 `completedAt`，并用 `verifiedAtStop = rebacked_up` 标明结果。
 
 `candidate.candidateDigest` 沿用 T07 候选准备和验证计算的摘要。Runtime 换入与接管时复用同一套验证，旧环境身份用 `operation baseline-digest` 只读取得 `baseline.environmentDigest`。它核对受管解释器与已安装发行版的 METADATA 和 RECORD，生成的 Python 字节码不影响摘要。热更还需匹配源码提交与受跟踪文件。候选 venv 根中的 `auto-mas-managed-plugins.marker` 随环境原子换入或回退，Python 以此区分 T07 插件环境与旧 M5 venv。普通批次与热更由 Runtime 在 Python 重启前还原。后端只读取同编号的操作阶段和环境标记，按原环境选择插件发现范围。受管启动用 `AUTO_MAS_DATA_ROOT` 将 Python 的工作目录设置为用户数据根。
 

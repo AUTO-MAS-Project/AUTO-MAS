@@ -129,6 +129,14 @@ test('Windows development fills missing RDP directories without replacing local 
     await ensureDevelopmentRdp(root, env, 'win32')
     expect(readFileSync(client, 'utf8')).toBe('local')
     expect(readFileSync(wrapper, 'utf8')).toBe('custom')
+    rmSync(output, { recursive: true, force: true })
+    await ensureDevelopmentRdp(root, { ...env, AUTO_MAS_LOCAL_RDP_DEV: '1' }, 'win32')
+    expect(existsSync(output)).toBe(false)
+    mkdirSync(output, { recursive: true })
+    writeFileSync(path.join(output, '.local-rdp-dev'), '')
+    await ensureDevelopmentRdp(root, env, 'win32')
+    expect(existsSync(path.join(output, 'local-rdp'))).toBe(false)
+    expect(existsSync(path.join(output, 'rdp-wrapper'))).toBe(false)
   } finally {
     rmSync(root, { recursive: true, force: true })
   }

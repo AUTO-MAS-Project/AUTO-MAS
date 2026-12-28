@@ -53,7 +53,7 @@ def write_sdk(root, sdk, value, *, static=True):
             'version = {attr = "auto_mas_core._version.__version__"}\n',
             encoding="utf-8",
         )
-        legacy = root / sdk.LEGACY_VERSION
+        legacy = root / "plugins/auto_mas_core/src/auto_mas_core/_version.py"
         legacy.parent.mkdir(parents=True, exist_ok=True)
         legacy.write_text(f'__version__ = "{value}"\n', encoding="utf-8")
 
@@ -132,6 +132,78 @@ def test_docs_only_sdk_label_is_rejected_before_merge(sdk, tmp_path):
             sdk_change=True,
             kind="normal",
         )
+
+
+def test_rollback_restores_contract_without_reusing_allocated_revision(
+    sdk, tmp_path, monkeypatch
+):
+    root = tmp_path / "source"
+    init_repo(root)
+    bot = "auto-mas-sdk-bot[bot]@users.noreply.github.com"
+
+    def receipt(number, version, source):
+        write_sdk(root, sdk, version)
+        with monkeypatch.context() as context:
+            context.setenv("GIT_COMMITTER_EMAIL", bot)
+            sha = commit(
+                root,
+                f"ci(sdk): assign {version}\n\nSDK-Allocation: #{number} {source} {version}"
+                f"\nSDK-Build-Source: {source}\nSDK-Version-Checkpoint: {version}",
+            )
+        git(root, "-c", "tag.gpgSign=false", "tag", f"sdk/v{version}")
+        return sha
+
+    old, new = "5.10.0b2.dev6", "5.10.0b2.dev7"
+    first = receipt(1, old, git(root, "rev-parse", "HEAD"))
+    public = root / "plugins/auto_mas_core/api.py"
+    public.write_text("new_capability = True\n")
+    previous = receipt(2, new, commit(root, "new capability"))
+    remote = tmp_path / "origin.git"
+    git(tmp_path, "init", "--bare", "-q", str(remote))
+    git(root, "remote", "add", "origin", str(remote))
+    git(root, "push", "-u", "origin", "dev", "--tags")
+    git(root, "push", "origin", f"{previous}:{sdk.SCAN_REF}")
+    args = dict(base="origin/dev", kind="normal", sdk_change=False)
+    git(root, "checkout", "-qb", "version-only")
+    write_sdk(root, sdk, old)
+    version_only = commit(root, "change only version")
+    with pytest.raises(ValueError, match="完整恢复"):
+        sdk.check_pr(root, head=version_only, sdk_rollback=True, **args)
+    git(root, "checkout", "-q", "dev")
+    write_sdk(root, sdk, old)
+    public.unlink()
+    rollback = commit(root, "restore contract")
+    with pytest.raises(ValueError, match="sdk-change"):
+        sdk.check_pr(root, head=rollback, **args)
+    for flags in ({"sdk_change": True}, {"kind": "release"}, {"base": "origin/main"}):
+        with pytest.raises(ValueError, match="sdk-rollback"):
+            sdk.check_pr(root, head=rollback, sdk_rollback=True, **(args | flags))
+    sdk.check_pr(root, head=rollback, sdk_rollback=True, **args)
+
+    prs = {
+        rollback: {
+            "title": "restore",
+            "labels": [{"name": "sdk-rollback"}],
+            "number": 3,
+        },
+    }
+    monkeypatch.setattr(sdk, "merged_pull_request", lambda repo, sha: prs.get(sha))
+    git(root, "push", "origin", "dev")
+    assert sdk.assign(root, repo="fixture/repo", event=rollback) == rollback
+    assert git(remote, "rev-parse", sdk.SCAN_REF) == rollback
+    assert sdk.read_core_version(root, ref="origin/dev").value == old
+    # 扫描指针已指向恢复后的 dev6，下一笔仍须跳过历史 dev7。
+    public.write_text("different_capability = True\n")
+    next_pr = commit(root, "different capability")
+    prs[next_pr] = {"title": "new", "labels": [{"name": "sdk-change"}], "number": 4}
+    git(root, "push", "origin", "dev")
+    assigned = sdk.assign(root, repo="fixture/repo", event=next_pr)
+    assert sdk.read_core_version(root, ref=assigned).value == "5.10.0b2.dev8"
+    assert git(remote, "rev-parse", f"refs/tags/sdk/v{old}") == first
+    assert git(remote, "rev-parse", f"refs/tags/sdk/v{new}") == previous
+    git(root, "tag", "-d", f"sdk/v{old}")
+    with pytest.raises(ValueError, match="历史标签"):
+        sdk.check_rollback(root, base=previous, head=rollback)
 
 
 def test_regression_cannot_reuse_a_released_or_previous_target(sdk):
@@ -506,19 +578,18 @@ def test_assignment_replays_backlog_once_and_keeps_other_changes(
         sdk.pending_allocations(root, repo="fixture/repo", tip=release)
 
 
-@pytest.mark.parametrize("static", [True, False])
-@pytest.mark.parametrize("kind,target", [("beta", "5.10.0b2"), ("stable", "5.10.0")])
-def test_release_sync_and_guard_use_the_same_sdk(sdk, tmp_path, static, kind, target):
+@pytest.fixture
+def release_repo(sdk, tmp_path):
     root = tmp_path / "source"
     init_repo(root)
     for name in (
         "scripts/changelog.py",
-        "scripts/sdk_version.py",
+        "scripts/core_version.py",
+        "scripts/version_tags.py",
         "CHANGELOG.md",
         "res/version.json",
         "res/version-plugins.json",
         "frontend/package.json",
-        "app/core/config/manager.py",
         "pyproject.toml",
         "uv.lock",
         "plugins/auto_mas_core/host-dependencies.txt",
@@ -526,9 +597,14 @@ def test_release_sync_and_guard_use_the_same_sdk(sdk, tmp_path, static, kind, ta
         path = root / name
         path.parent.mkdir(parents=True, exist_ok=True)
         copy2(ROOT / name, path)
-    write_sdk(root, sdk, "5.10.0b2.dev7", static=static)
+    write_sdk(root, sdk, "5.10.0b2.dev7")
     (root / "CHANGELOG.md").write_text(
         "# 更新日志\n\n## [v5.10.0-beta.1] - 2026-12-10\n", encoding="utf-8"
+    )
+    version_json = json.loads((root / "res/version.json").read_text(encoding="utf-8"))
+    version_json["version"] = "v5.10.0-beta.1"
+    (root / "res/version.json").write_text(
+        json.dumps(version_json, ensure_ascii=False, indent=4) + "\n", encoding="utf-8"
     )
     fragments = root / "changelog.d"
     fragments.mkdir()
@@ -544,13 +620,37 @@ def test_release_sync_and_guard_use_the_same_sdk(sdk, tmp_path, static, kind, ta
             capture_output=True,
         )
 
-    declaration = root / (sdk.CORE_PROJECT if static else sdk.LEGACY_VERSION)
+    return root, run
+
+
+@pytest.mark.parametrize(
+    "path,content,error",
+    [
+        ("res/version.json", "{}", "无法读取 res/version.json"),
+        ("res/version.json", '{"version": "v5.10.0-beta.2"}', "CHANGELOG.md 顶部版本"),
+        ("frontend/package.json", "{}", "frontend/package.json"),
+    ],
+)
+def test_release_rejects_invalid_version_state_before_writing(
+    release_repo, path, content, error
+):
+    root, run = release_repo
+    (root / path).write_text(content, encoding="utf-8")
+    commit(root, "invalid release version")
+
+    result = run("release", "--kind", "beta", "--offline")
+
+    assert result.returncode != 0 and error in result.stderr
+    assert git(root, "status", "--porcelain", "--untracked-files=no") == ""
+
+
+@pytest.mark.parametrize("kind,target", [("beta", "5.10.0b2"), ("stable", "5.10.0")])
+def test_release_sync_and_guard_use_the_same_sdk(sdk, release_repo, kind, target):
+    root, run = release_repo
+    declaration = root / sdk.CORE_PROJECT
     original = declaration.read_bytes()
     assert run("sync").returncode == 0
     assert declaration.read_bytes() == original
-    assert sdk.read_core_version(root).value == "5.10.0b2.dev7"
-    result = run("absorb", "--offline")
-    assert result.returncode == 0, result.stderr
     assert sdk.read_core_version(root).value == "5.10.0b2.dev7"
     if kind == "beta":
         sdk.update_core_version(root, "5.10.0b3.dev1")
@@ -572,12 +672,40 @@ def test_release_sync_and_guard_use_the_same_sdk(sdk, tmp_path, static, kind, ta
     )
     sdk.update_core_version(root, "6.0.0")
     mismatch = commit(root, "mismatched Core")
-    from changelog import ChangelogError
-
-    with pytest.raises(ChangelogError, match="与主程序目标"):
+    with pytest.raises(ValueError, match="与主程序目标"):
         sdk.check_pr(
             root, base="origin/dev", head=mismatch, sdk_change=False, kind="release"
         )
     sdk.update_core_version(root, "5.10.0b2.dev8")
     assert run("check", "--pr-kind", "release").returncode != 0
     assert run("guard").returncode != 0
+
+
+def test_sdk_change_label_alone_auto_bumps_next_beta(
+    sdk, tmp_path, monkeypatch, capsys
+):
+    root = tmp_path / "source"
+    init_repo(root)
+    write_sdk(root, sdk, "5.10.0b1")
+    commit(root, "post-release baseline")
+    git(root, "branch", "origin/dev")
+    (root / "api.py").write_text("def exported(): pass\n", encoding="utf-8")
+    head = commit(root, "contract change without touching pyproject")
+
+    sdk.check_pr(root, base="origin/dev", head=head, sdk_change=True, kind="normal")
+    assert "5.10.0b2.dev1" in capsys.readouterr().out
+
+    monkeypatch.setattr(
+        sdk,
+        "merged_pull_request",
+        lambda repo, sha: (
+            {"number": 42, "title": "feat: sdk", "labels": [{"name": "sdk-change"}]}
+            if sha == head
+            else None
+        ),
+    )
+    current, allocations = sdk.pending_allocations(
+        root, tip=head, repo="owner/repo", cursor=git(root, "rev-parse", "origin/dev")
+    )
+    assert current.value == "5.10.0b2.dev1"
+    assert allocations == [f"SDK-Allocation: #42 {head} 5.10.0b2.dev1"]

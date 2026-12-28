@@ -309,15 +309,12 @@ function confirmedOutput(evidence: unknown, operationId: string): string[] {
     !record.sourceAttempts.length
   )
     return []
-  // 只采用本轮完整的无解诊断。官方索引可用时，避免把尚未同步的镜像误报为缺包。
+  // 缺版本和查询失败的尝试由 Runtime 标为未完成，只消费确认的诊断。
   const complete = record.sourceAttempts.filter(
     a =>
       a?.tool === 'uv' && a.status === 'unsolvable' && a.queryIncomplete === false && !a.httpStatus
   )
-  const official = complete
-    .reverse()
-    .find(a => a.source === 'pypi' && /^https:\/\/pypi\.org\/simple\/?$/.test(a.indexUrl))
-  return (official ? [official] : complete).map(attempt =>
+  return complete.map(attempt =>
     [attempt.stdout, attempt.stderr].filter(value => typeof value === 'string').join('\n')
   )
 }
