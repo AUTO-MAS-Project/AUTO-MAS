@@ -49,6 +49,70 @@ async def test_auto_start_decisions_are_independent_and_single_use(clock, schedu
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("pause", ["stop_all", "change_gate"])
+async def test_accepted_skip_survives_paused_scans_only_for_its_time_slot(
+    clock, scheduler, monkeypatch, pause
+):
+    manager, _, queues, sid = scheduler
+    now = datetime.now().astimezone().replace(second=0, microsecond=0)
+    monkeypatch.setattr(timer, "_local_now", lambda: now)
+    _, queue = await make_queue(queues, sid, now=now, timed=True, cycle=False)
+    later = now + timedelta(minutes=1)
+    queue.TimeSet.add(
+        TimeSet, payload={"Info": {"Time": later, "Days": [later.strftime("%A")]}}
+    )
+    await queue.TimeSet.commit()
+    await clock.timed_start()
+    (first,) = clock.countdowns.snapshot().items
+    assert clock.countdowns.decide(first.token, "skip")
+    with monkeypatch.context() as paused:
+        if pause == "stop_all":
+            paused.setattr(manager, "_stopping_all", True)
+        else:
+            paused.setattr(
+                type(timer.ChangeGate), "accepting", property(lambda _: False)
+            )
+        await clock.timed_start()
+        await clock.timed_start()
+        assert not clock.countdowns.snapshot().items
+    await clock.timed_start()
+    assert not clock.countdowns.snapshot().items
+    assert not manager.task_info
+    now = later
+    await clock.timed_start()
+    (second,) = clock.countdowns.snapshot().items
+    assert clock.countdowns.decide(second.token, "run")
+    await clock.timed_start()
+    assert len(manager.task_info) == 1
+
+
+@pytest.mark.asyncio
+async def test_pause_keeps_startup_skip_but_not_a_rescheduled_cycle(
+    clock, scheduler, monkeypatch
+):
+    manager, _, queues, sid = scheduler
+    now = datetime.now().astimezone()
+    monkeypatch.setattr(timer, "_local_now", lambda: now)
+    _, queue = await make_queue(queues, sid, now=now, startup="Always")
+    await clock.timed_start(startup=True)
+    pending = clock.countdowns.snapshot().items
+    assert len(pending) == 2
+    for item in pending:
+        assert clock.countdowns.decide(item.token, "skip")
+    with monkeypatch.context() as paused:
+        paused.setattr(manager, "_stopping_all", True)
+        await clock.timed_start()
+    queue.Cycle.NextRunAtOverride = now + timedelta(minutes=1)
+    await queue.commit()
+    now += timedelta(minutes=1)
+    await clock.timed_start()
+    (cycle,) = clock.countdowns.snapshot().items
+    assert cycle.trigger == TaskTriggerReason.CYCLE
+    assert cycle.token not in {item.token for item in pending}
+    assert not manager.task_info
+
+
+@pytest.mark.asyncio
 async def test_timed_countdown_crosses_minute_and_expires_once(
     clock, scheduler, monkeypatch
 ):

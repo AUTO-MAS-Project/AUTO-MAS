@@ -107,15 +107,20 @@ class AutoStartCountdowns:
             ]
         )
 
+    async def pause(self) -> None:
+        # 暂停接单不代表排期失效。撤下弹窗，仅保留已受理的跳过，恢复扫描时按原排期核对。
+        await self.publish(
+            {key for key, entry in self._pending.items() if entry.decision == "skip"}
+        )
+
     async def publish(self, waiting: set[TriggerKey]) -> None:
         # 本轮不再到期（禁用、删除或改期）的入口直接失效。
         for key in self._pending.keys() - waiting:
             del self._pending[key]
-        if not self._pending and not self._published:
+        snapshot = self.snapshot()
+        if not snapshot.items and not self._published:
             return
         from app.core import Publisher
 
-        self._published = bool(self._pending)
-        await Publisher.send(
-            protocol.ID_MAIN, protocol.AUTO_START_COUNTDOWN, self.snapshot()
-        )
+        self._published = bool(snapshot.items)
+        await Publisher.send(protocol.ID_MAIN, protocol.AUTO_START_COUNTDOWN, snapshot)

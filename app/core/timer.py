@@ -472,7 +472,7 @@ class _MainTimer:
             startup and Startup.start_reason != "update_restart"
         )
         if not ChangeGate.accepting or TaskManager.stopping_all:
-            await self.countdowns.publish(set())
+            await self.countdowns.pause()
             return
 
         waiting: set[TriggerKey] = set()
