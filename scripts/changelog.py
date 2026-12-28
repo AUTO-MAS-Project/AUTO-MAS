@@ -195,25 +195,8 @@ BETA_ONLY_TAIL = re.compile(r"\s*（仅公测）$")
 # 直接由它决定，放宽前先算一遍一个版本段会涨到多少。
 FRAGMENT_TEXT_LIMIT = 50
 
-# 项目键 -> 公告里显示的名字，顺序即同一分类内条目的顺序。碎片首行 `project: <键>` 只能
-# 从这里选（只有不进公告的「开发流程」碎片可以不写），公告里条目写成 `【名字】做了什么`。
-# 没有兜底键：每条改动都要归到一个专项或本体的一块，归不进的就近归（见 changelog.d/README.md）。
-# 加新专项时在这里加一行即可，旧条目不受影响。
+# 主程序模块键 -> 公告显示名，顺序即同一分类内条目的顺序。
 PROJECTS: Dict[str, str] = {
-    "maa": "MAA",
-    "end": "end",
-    "m9a": "M9A",
-    "hsr": "HSR",
-    "bgi": "bgi",
-    "zzz": "绝区零一条龙",
-    "okww": "ok-ww",
-    "oknte": "ok-nte",
-    "baah": "BAAH",
-    "whimbox": "奇想盒",
-    "mss": "MSS",
-    "src": "SRC",
-    "mfw": "MFW",
-    "general": "通用脚本",
     "home": "主页",
     "scheduler": "调度",
     "emulator": "模拟器",
@@ -224,9 +207,6 @@ PROJECTS: Dict[str, str] = {
     "runtime": "Runtime",
 }
 PROJECT_RANK = {name: rank for rank, name in enumerate(PROJECTS.values())}
-# 改过名的项目：旧键与旧显示名只解析不再书写，sync 会归一成新名字
-PROJECT_KEY_ALIASES = {"maaend": "end", "bettergi": "bgi"}
-PROJECT_NAME_ALIASES = {"MaaEnd": "end", "BetterGI": "bgi"}
 # 条目开头的 `【项目】`；只有名字在项目表里的才算项目前缀，其余照原文当正文。
 PROJECT_PREFIX = re.compile(r"^【(?P<name>[^【】]+)】\s*(?=\S)")
 
@@ -702,7 +682,6 @@ def parse_fragment(path: Path, content: str) -> Fragment:
             if project is not None:
                 raise ChangelogError(f"{path.name}：project 只能写一次")
             project = project_match.group("project").lower()
-            project = PROJECT_KEY_ALIASES.get(project, project)
             continue
         highlight_match = FRAGMENT_HIGHLIGHT.match(stripped)
         if highlight_match and not body:
@@ -866,7 +845,7 @@ def split_entry(entry: str) -> Entry:
     project: Optional[str] = None
     prefix = PROJECT_PREFIX.match(head)
     if prefix:
-        name = PROJECT_NAME_ALIASES.get(prefix.group("name"), prefix.group("name"))
+        name = prefix.group("name")
         if name in PROJECT_RANK:
             project = name
             head = head[prefix.end() :]
@@ -2290,7 +2269,6 @@ def command_add(arguments: argparse.Namespace) -> int:
         raise ChangelogError("碎片只能写一行")
     check_fragment_text(text, "碎片")
     project: Optional[str] = arguments.project.lower()
-    project = PROJECT_KEY_ALIASES.get(project, project)
     if project == "-":
         if FRAGMENT_TYPES[arguments.type] != DEV_CATEGORY:
             raise ChangelogError("只有 dev 碎片可以不写项目键，其余请从项目表里选一个")

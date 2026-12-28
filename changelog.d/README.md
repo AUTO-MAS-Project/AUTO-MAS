@@ -5,55 +5,24 @@
 ## 快速创建
 
 ```powershell
-python scripts/changelog.py add fix maa "修复理智不足时剿灭被误记为本周已完成的问题"
+python scripts/changelog.py add fix scheduler "修复理智不足时被误记为本周已完成的问题"
 # 生成 changelog.d/<分支名>.fix.md，内容：
-#   project: maa
-#   修复理智不足时剿灭被误记为本周已完成的问题
+#   project: scheduler
+#   修复理智不足时被误记为本周已完成的问题
 ```
 
 也可手动新建 `<PR 号或分支名>.<分类>.md`：
-- **首行** `project: <项目键>`（必填；仅 `dev` 分类可省略，命令行写 `-`）。
-- **正文**一行、**不超过 50 字**，不加 `- ` 前缀，不写项目名、PR 号与署名（入账时自动补全为 `【项目】做了什么 (#PR) by @作者`）。
-- **可选头部**：
-  - `author: 甲, 乙`：多人合作或代提 PR 时覆盖默认署名（脚本不读 `Co-authored-by`）。
-  - `highlight: true`：由维护者标出，入账时归入「本次亮点」。
-  - `beta-only: true`：仅进公测公告，转正汇总时自动丢弃。
-- **勿改动他人碎片**：重命名或改写会转移归属（仅加减 `highlight:` / `beta-only:` 允许）。
+- **首行** `project: <模块键>`（必填；仅 `dev` 分类可省略，命令行写 `-`）。
+- **正文**一行、**不超过 50 字**，不加 `- ` 前缀，不写模块名、PR 号与署名（入账时自动补全为 `【模块】做了什么 (#PR) by @作者`）。
+- **可选头部**：`author: 甲, 乙`（覆盖署名，不读 `Co-authored-by`）、`highlight: true`（归入「本次亮点」）、`beta-only: true`（仅公测，转正时丢弃）。
+- **勿改动他人碎片**（仅允许加减 `highlight:` / `beta-only:`）。
 
-## 分类后缀与项目键
+## 分类后缀与模块键
 
-| 后缀 | 分类 | 说明 |
-| --- | --- | --- |
-| `breaking` | 破坏性变更 | 需用户确认或改变既有行为 |
-| `feat` | 新增 | 新功能 |
-| `change` | 变更 | 现有功能调整与优化（拿不准时优先用 `change` 而非 `fix`） |
-| `remove` | 移除 | 已移除或即将移除 |
-| `fix` | 修复 | Bug 修复 |
-| `security` | 安全 | 安全性改进 |
-| `dev` | 开发流程 | 仅影响贡献者，不进公告 |
-
-项目键（定义于 `scripts/changelog.py` 的 `PROJECTS`，公告按表序排列）：
-
-| 键 | 公告显示 | 键 | 公告显示 |
-| --- | --- | --- | --- |
-| `maa` | MAA | `mfw` | MFW |
-| `end` | end（MaaEnd） | `general` | 通用脚本 |
-| `m9a` | M9A | `home` | 主页 |
-| `hsr` | HSR | `scheduler` | 调度 |
-| `bgi` | bgi（BetterGI） | `emulator` | 模拟器 |
-| `zzz` | 绝区零一条龙 | `notify` | 通知 |
-| `okww` | ok-ww | `tools` | 工具 |
-| `oknte` | ok-nte | `settings` | 设置 |
-| `baah` | BAAH | `update` | 更新 |
-| `whimbox` | 奇想盒（Whimbox） | `runtime` | Runtime |
-| `mss` | MSS | | |
-| `src` | SRC | | |
-
-无兜底键，归类不清时就近归属：
-- 界面语言 / 文案、帮助入口 → `settings`
-- 虚拟显示器、游戏社区（签到 / 活动）、日志页 / 打包日志 → `tools`
-- 调度中心、队列、计划、跨全部专项的配置来源/恢复 → `scheduler`（单专项归对应专项）
-- 启动界面、初始化、依赖安装 → `runtime`
+- **分类后缀**：`breaking` 破坏性变更、`feat` 新增、`change` 变更（拿不准优先用它）、`remove` 移除、`fix` 修复、`security` 安全、`dev` 开发流程（不进公告）。
+- **模块键**（定义于 `scripts/changelog.py` 的 `PROJECTS`，公告按此排序；旧日志里的历史前缀按原文保留）：
+  `home` 主页 · `scheduler` 调度 · `emulator` 模拟器 · `notify` 通知 · `tools` 工具 · `settings` 设置 · `update` 更新 · `runtime` Runtime
+- 归类不清时就近归属：文案/语言/帮助 → `settings`；虚拟显示器/社区/日志 → `tools`；队列/计划/配置恢复 → `scheduler`；启动/初始化/依赖 → `runtime`。
 
 ## 写作要求
 
