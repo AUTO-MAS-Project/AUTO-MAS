@@ -69,11 +69,19 @@ const visibleNodes = computed(() =>
 .mas-layout-root {
   display: grid;
   grid-template-columns: repeat(24, minmax(0, 1fr));
-  gap: 24px 16px;
+  row-gap: 24px;
+  margin-inline: -8px;
   min-width: 0;
 }
 .mas-layout-node {
   grid-column: span var(--config-field-span, 24);
   min-width: 0;
+  padding-inline: 8px;
+}
+/* 保持声明顺序，仅窄竖屏改为每项一行，避免固定列间距撑爆窄窗口。 */
+@media (max-width: 768px) and (max-aspect-ratio: 1/1) {
+  .mas-layout-node {
+    grid-column: span 24;
+  }
 }
 </style>

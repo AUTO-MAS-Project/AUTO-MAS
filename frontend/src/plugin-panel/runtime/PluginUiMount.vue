@@ -33,6 +33,7 @@ const props = defineProps<{
   editor: PluginUiEditor
   refresh: () => Promise<boolean>
 }>()
+const emit = defineEmits<{ fallback: [active: boolean] }>()
 
 const PanelScope = defineComponent({
   name: 'PluginPanelScope',
@@ -49,6 +50,7 @@ const PanelScope = defineComponent({
 
 const { status, loadedComponent, layoutNodes, panelRegistry, panelContext, start, stop, fail } =
   usePluginUiRuntime(() => props.editor)
+watch(status, value => emit('fallback', value === 'error'), { immediate: true })
 const scopeKey = ref(0)
 watch(
   [panelContext, panelRegistry],

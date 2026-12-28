@@ -180,8 +180,12 @@ const [DefineRestore, RestoreModal] = createReusableTemplate<{
 }>()
 const restoreGroup = ref<HTMLElement | null>(null)
 const restoreOpen = ref(false)
+const pluginFallback = ref(false)
+watch([wheel, configUid], () => {
+  pluginFallback.value = false
+})
 const layoutUses = (name: string) =>
-  Boolean(wheel.value?.layout?.some(node => node.use === name))
+  !pluginFallback.value && Boolean(wheel.value?.layout?.some(node => node.use === name))
 const restoreDisabled = computed(
   () => !!context.value?.locked || busy.value || loading.value || saving.value
 )
@@ -453,6 +457,7 @@ defineExpose({
         :target="wheelTarget"
         :editor="makePanelEditor(locked)"
         :refresh="refreshWheel"
+        @fallback="pluginFallback = $event"
       >
         <template #fallback><EditorFallback :locked="locked" /></template>
         <a-button

@@ -12,6 +12,7 @@ import {
   BackupTargetHint,
   CancelablePromise,
   GetService,
+  PanelComponentArtifact,
   Service,
   TaskMode,
   TaskStatusOut,
@@ -2750,6 +2751,64 @@ describe('Demo15 配置编辑器', () => {
       }
     }
   )
+
+  it('布局插件渲染异常降级时恢复宿主页脚的 config-restore 与 Webhook 入口', async () => {
+    const panelMock = mockPanelComponent()
+    const state = detail('u', {}, {})
+    vi.spyOn(Service, 'getUserApiScriptsUserGetPost').mockResolvedValue({
+      ...state,
+      editor: {
+        ...state.editor,
+        hasWebhooks: true,
+        backupTargets: [{ key: 'archive', kind: BackupTargetHint.kind.USER }],
+        frontendSurfaces: {
+          user: {
+            ...wheel,
+            artifacts: {
+              web: {
+                panelApi: 2,
+                components: {
+                  'demo15:custom': { kind: PanelComponentArtifact.kind.BLOCK, entry: 'plan.js' },
+                },
+                layout: [
+                  { use: 'config-restore' },
+                  { use: 'webhooks' },
+                  { use: 'demo15:custom' },
+                ],
+              },
+            },
+          },
+        },
+      },
+    })
+    vi.spyOn(Service, 'ensureConfigBackupApiApiScriptsBackupEnsurePost').mockResolvedValue({
+      code: 200,
+      created: false,
+      time: '',
+    })
+    const view = await editorView(userPath, client)
+    view.mount()
+    try {
+      await vi.waitFor(() => expect(panelMock.getPanel()).not.toBeNull())
+      await panelMock.crash()
+      await vi.waitFor(() => {
+        expect(view.find('aside')?.props).toMatchObject({
+          type: 'info',
+          message: '插件界面不可用，已切换到预设界面。',
+        })
+      })
+      const restoreGroups = view
+        .all()
+        .filter(node => String(node.props.class ?? '').includes('config-restore-group'))
+      const webhooks = view
+        .all()
+        .filter(node => String(node.props.class ?? '').includes('webhook-manager'))
+      expect(restoreGroups).toHaveLength(1)
+      expect(webhooks).toHaveLength(1)
+    } finally {
+      view.app.unmount()
+    }
+  })
 
   it.each([
     ['script', 's', 'default', 'core.edit.openConfigWindow', 'core.scheduler.mode.scriptView'],
