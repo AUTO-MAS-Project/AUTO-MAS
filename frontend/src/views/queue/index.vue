@@ -33,8 +33,14 @@
     <div v-if="!queueList.length || !currentQueueData" class="empty-state">
       <NoData :image-style="{ height: '200px' }">
         <template #description>
-          <div class="empty-title">{{ t('core.queue.emptyTitle') }}</div>
-          <div class="empty-description">{{ t('core.queue.emptyDesc') }}</div>
+          <template v-if="queueLoadFailed">
+            <div class="empty-title">{{ t('core.scheduler.toast.loadQueueScriptsFailed') }}</div>
+            <a-button @click="fetchQueues()">{{ t('core.common.retry') }}</a-button>
+          </template>
+          <template v-else>
+            <div class="empty-title">{{ t('core.queue.emptyTitle') }}</div>
+            <div class="empty-description">{{ t('core.queue.emptyDesc') }}</div>
+          </template>
         </template>
       </NoData>
     </div>
@@ -241,6 +247,7 @@ const failQueueLists = (queueId: string) => {
 }
 
 const loading = ref(true)
+const queueLoadFailed = ref(false)
 
 // 获取队列列表
 const fetchQueues = useConfigLoader(['config', 'queues', pageInstance], async read => {
@@ -249,42 +256,31 @@ const fetchQueues = useConfigLoader(['config', 'queues', pageInstance], async re
     const response = await queueApi.getQueues({})
     read(response)
     if (!isMounted) return
-    if (response.code === 200) {
-      // 处理队列数据
-      logger.debug(`API Response: ${JSON.stringify(response)}`) // 调试日志
-
-      if (response.index && response.index.length > 0) {
-        // API响应格式: {"uid": "xxx", "type": "QueueConfig"}
-        queueList.value = response.index.map((item: any) => ({
-          id: item.uid,
-          name: response.data[item.uid]?.Info?.Name || t('core.queue.newQueueName'),
-        }))
-
-        if (!queueList.value.some(queue => queue.id === activeQueueId.value)) {
-          selectQueue(queueList.value[0].id)
-          nextTick(() =>
-            loadQueueData(activeQueueId.value, response.data).catch(error =>
-              logger.error(`加载队列数据失败: ${String(error)}`)
-            )
-          )
-        } else {
-          currentQueueData.value = response.data
-        }
-      } else {
-        logger.debug('队列列表为空') // 调试日志
-        queueList.value = []
-        currentQueueData.value = null
-      }
-    } else {
-      logger.error(`API响应错误: ${response.message}`)
-      queueList.value = []
+    if (response.code !== 200) throw new Error(response.message)
+    queueList.value = response.index.map(item => ({
+      id: item.uid,
+      name: response.data[item.uid]?.Info?.Name || t('core.queue.newQueueName'),
+    }))
+    queueLoadFailed.value = false
+    if (!queueList.value.length) {
+      selectQueue('')
       currentQueueData.value = null
+    } else if (!queueList.value.some(queue => queue.id === activeQueueId.value)) {
+      selectQueue(queueList.value[0].id)
+      await loadQueueData(activeQueueId.value, response.data)
+    } else {
+      currentQueueData.value = response.data
     }
   } catch (error) {
-    const errorMsg = error instanceof Error ? error.message : String(error)
-    logger.error(`获取队列列表失败: ${errorMsg}`)
-    queueList.value = []
-    currentQueueData.value = null
+    if (!isMounted) return
+    logger.error(`获取队列列表失败: ${String(error)}`)
+    queueLoadFailed.value = true
+    message.error(t('core.scheduler.toast.loadQueueScriptsFailed'))
+    // 404 只确认被删的队列不存在。回读失败时仍可切换其余已知队列。
+    if (!activeQueueId.value && queueList.value.length && currentQueueData.value) {
+      selectQueue(queueList.value[0].id)
+      await loadQueueData(activeQueueId.value, currentQueueData.value)
+    }
   } finally {
     loading.value = false
   }

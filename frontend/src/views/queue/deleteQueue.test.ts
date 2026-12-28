@@ -74,8 +74,15 @@ async function mountQueues() {
     ASpin: 'spin',
     AForm: 'form',
     AInput: 'input',
-    NoData: 'empty',
   })
+  view.app.component(
+    'NoData',
+    defineComponent(
+      (_, { slots }) =>
+        () =>
+          h('empty', slots.description?.())
+    )
+  )
   view.app.use(VueQueryPlugin, { queryClient })
   view.mount()
   await vi.waitFor(() => expect(view.find('button', 'A')?.props.type).toBe('primary'))
@@ -108,6 +115,49 @@ it('keeps a queue on save failure and clears a stale selection without reporting
     expect(view.find('button', 'C')?.props.type).toBe('primary')
     expect(message.success).toHaveBeenCalledOnce()
     expect(playSound).toHaveBeenCalledWith('delete_queue')
+  } finally {
+    view.app.unmount()
+  }
+})
+
+it.each(['business', 'network'])(
+  'keeps remaining queues when the 404 refresh fails (%s)',
+  async failure => {
+    const { view, remove, queues } = await mountQueues()
+    try {
+      queues.shift()
+      api.deleteQueue.mockResolvedValueOnce({ code: 404 })
+      if (failure === 'business')
+        api.getQueues.mockResolvedValueOnce({ code: 500, message: 'failed' })
+      else api.getQueues.mockRejectedValueOnce(new Error('offline'))
+      await remove()
+      await nextTick()
+      expect(message.error).toHaveBeenCalledWith('core.scheduler.toast.loadQueueScriptsFailed')
+      expect(view.find('empty')).toBeUndefined()
+      expect(view.find('button', 'A')).toBeUndefined()
+      expect(view.find('button', 'B')?.props.type).toBe('primary')
+      await fire(view.find('button', 'C')!, 'onClick')
+      expect(view.find('button', 'C')?.props.type).toBe('primary')
+      expect(message.success).not.toHaveBeenCalled()
+    } finally {
+      view.app.unmount()
+    }
+  }
+)
+
+it('offers a retry instead of an empty list if the last known queue disappears offline', async () => {
+  const { view, remove, queues } = await mountQueues()
+  try {
+    api.deleteQueue.mockResolvedValue({ code: 404 })
+    queues.splice(0, 2)
+    await remove()
+    queues.splice(0, 1, 'D')
+    api.getQueues.mockRejectedValueOnce(new Error('offline'))
+    await remove()
+    await nextTick()
+    expect(view.find('delete')).toBeUndefined()
+    await fire(view.find('button', 'core.common.retry')!, 'onClick')
+    await vi.waitFor(() => expect(view.find('button', 'D')?.props.type).toBe('primary'))
   } finally {
     view.app.unmount()
   }
