@@ -19,6 +19,7 @@ const trail: TrailPoint[] = []
 const pulses: Pulse[] = []
 const shards: Shard[] = []
 let frame: number | null = null
+let trailPointerId: number | undefined
 let distanceToShard = SHARD_SPACING_PX
 let scale = 1
 
@@ -33,6 +34,12 @@ function resize() {
 
 function scheduleDraw() {
   if (frame === null) frame = requestAnimationFrame(draw)
+}
+
+function resetTrail(pointerId?: number) {
+  trail.length = 0
+  trailPointerId = pointerId
+  distanceToShard = SHARD_SPACING_PX
 }
 
 function scatter(origin: Point, direction: number, distance: number, size: number) {
@@ -56,14 +63,15 @@ function press(event: PointerEvent) {
     const direction = angle + (i * TURN) / TAP_SHARDS + Math.random() * 0.8
     scatter(origin, direction, 47 + Math.random() * 16, 12 + Math.random() * 10)
   }
-  trail.length = 0
+  resetTrail(event.pointerId)
   trail.push({ ...origin, dragging: true })
-  distanceToShard = SHARD_SPACING_PX
   scheduleDraw()
 }
 
 function move(event: PointerEvent) {
   if (!event.isPrimary) return
+  // 鼠标、触屏和触控笔可以各有一个主指针，切换时从新的位置起笔。
+  if (event.pointerId !== trailPointerId || !trail.length) resetTrail(event.pointerId)
   const dragging = (event.buttons & 1) !== 0
   const point = { x: event.clientX, y: event.clientY, time: performance.now(), dragging }
   const last = trail[trail.length - 1]
@@ -74,7 +82,7 @@ function move(event: PointerEvent) {
     if (distance < 1) return
     // 窗口切换或指针跳转时断开光带，避免在两处之间划过整条直线。
     if (point.time - last.time >= TRAIL_MS || distance > MAX_STEP_PX) {
-      trail.length = 0
+      resetTrail(event.pointerId)
     } else if (dragging) {
       // 按距离插值，让低采样率下的快速拖动也能均匀留下碎片。
       while (distanceToShard <= distance) {
@@ -231,7 +239,7 @@ function draw() {
 function clear() {
   if (frame !== null) cancelAnimationFrame(frame)
   frame = null
-  trail.length = 0
+  resetTrail()
   pulses.length = 0
   shards.length = 0
   const element = canvas.value
@@ -242,10 +250,12 @@ onMounted(resize)
 onUnmounted(clear)
 useEventListener(window, 'pointerdown', press, { capture: true, passive: true })
 useEventListener(window, 'pointermove', move, { capture: true, passive: true })
-useEventListener(window, 'pointercancel', clear)
+useEventListener(window, 'pointercancel', event => {
+  if (event.pointerId === trailPointerId) clear()
+})
 useEventListener(document, 'pointerleave', event => {
   // 触屏抬起也会触发 pointerleave，保留刚发出的点击动画。
-  if (event.pointerType === 'mouse') clear()
+  if (event.pointerType === 'mouse' && event.pointerId === trailPointerId) clear()
 })
 useEventListener(window, 'blur', clear)
 useEventListener(window, 'resize', resize)
