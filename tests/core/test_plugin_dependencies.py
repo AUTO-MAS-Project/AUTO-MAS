@@ -51,6 +51,56 @@ source={registry="https://pypi.org/simple"}
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("mutator", "message"),
+    [
+        (
+            lambda text: text.replace('requires-python=">=3.12"\n', ""),
+            "requires-python",
+        ),
+        (
+            lambda text: (
+                text.split("[package.metadata]\n")[0]
+                + '[[package]]\nname="dep"\nversion="1.0"\n'
+            ),
+            "metadata.requires-dist",
+        ),
+        (
+            lambda text: text.replace(
+                'requires-dist=[{name="dep"}]', "requires-dist=[123]"
+            ),
+            "metadata.requires-dist",
+        ),
+        (
+            lambda text: text + '\n[[package]]\nname="auto-mas"\nversion="6.0.0"\n',
+            "不唯一",
+        ),
+        (
+            lambda text: text.replace('[[package]]\nname="dep"\nversion="1.0"\n', ""),
+            "缺少依赖包",
+        ),
+    ],
+)
+async def test_target_lock_rejects_incomplete_or_ambiguous_lockfile(mutator, message):
+    """缺字段、畸形声明、主包重复或缺少传递包时必须显式失败，不能静默跳过。"""
+    project = (
+        '[project]\nname="auto-mas"\nversion="6.0.0"\n'
+        'requires-python=">=3.12"\ndependencies=["dep"]\n'
+    )
+    lockfile = (
+        'version=1\nrequires-python=">=3.12"\n'
+        '[[package]]\nname="auto-mas"\nversion="6.0.0"\n'
+        'dependencies=[{name="dep"}]\n'
+        '[package.metadata]\nrequires-dist=[{name="dep"}]\n'
+        '[[package]]\nname="dep"\nversion="1.0"\n'
+    )
+    with pytest.raises(ValueError, match=message):
+        await precheck.locked_dependencies(
+            project=project, lockfile=mutator(lockfile), python_version="3.12.13"
+        )
+
+
+@pytest.mark.asyncio
 async def test_joint_solver_uses_one_environment_for_all_plugins(monkeypatch):
     """验证依赖预检在同一次解析中联合考虑全部插件与目标 core，防止逐包检查漏掉交叉冲突。"""
     from app.core import Config

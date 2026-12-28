@@ -18,6 +18,11 @@ from packaging.version import InvalidVersion, Version
 from app.plugin.errors import PluginError
 from app.plugin.types import CORE_DISTRIBUTION_NAME
 from app.plugin.uv import precheck
+from app.plugin.uv_commands import (
+    build_uv_compile_args,
+    build_uv_install_args,
+    classify_uv_failure,
+)
 from app.utils import ProcessRunner
 from plugin_acceptance.inputs import Context, ToolError, filename_safe, tag_rank
 from plugin_acceptance.source import SimpleWheelLink, download
@@ -282,21 +287,16 @@ async def _install_wheel(
     upgrade: bool = False,
 ) -> tuple[str, str | None]:
     """把单个已下载 wheel 离线铺入目标目录（不求解依赖）并回读版本。"""
-    args = [
-        "pip",
-        "install",
-        "--target",
-        str(site),
-        "--python",
-        sys.executable,
-        "--no-deps",
-        "--offline",
-        "--only-binary",
-        ":all:",
-    ]
-    if upgrade:
-        args.append("--upgrade")
-    args.append(str(wheel))
+    args = build_uv_install_args(
+        python=sys.executable,
+        target=site,
+        packages=(str(wheel),),
+        no_deps=True,
+        offline=True,
+        only_binary=True,
+        upgrade=upgrade,
+        prerelease=None,
+    )
     try:
         result = await run_uv(
             args,
@@ -340,22 +340,14 @@ async def _install_dependency(
     if requirement.url is not None:
         # 直接 URL 依赖不能静默退化为按发行名从索引解析。
         return "failed", "upgrade_import_url_dependency"
-    args = [
-        "pip",
-        "install",
-        "--target",
-        str(site),
-        "--python",
-        sys.executable,
-        "--no-deps",
-        "--index-url",
-        ctx.source,
-        "--only-binary",
-        ":all:",
-        "--prerelease",
-        "allow",
-        _requirement_spec(requirement),
-    ]
+    args = build_uv_install_args(
+        python=sys.executable,
+        target=site,
+        packages=(_requirement_spec(requirement),),
+        no_deps=True,
+        only_binary=True,
+        index_url=ctx.source,
+    )
     try:
         result = await run_uv(args, timeout=300, env=env)
     except ToolError as error:
@@ -363,7 +355,7 @@ async def _install_dependency(
     if result.returncode == 0:
         return "passed", None
     detail = f"{result.stderr}\n{result.stdout}".strip()
-    failure = precheck.classify_uv_failure(result.returncode, detail)
+    failure = classify_uv_failure(result.returncode, detail)
     if failure == "missing":
         return "failed", "upgrade_dependency_missing"
     if failure == "unavailable":
@@ -667,29 +659,16 @@ async def resolve_batch(
     )
     output = solve / "resolved.txt"
     python_version = environment["python_version"]
-    args = [
-        "pip",
-        "compile",
-        str(requirements),
-        "--python",
-        sys.executable,
-        "--python-version",
-        ".".join(python_version.split(".")[:2]),
-        "--only-binary",
-        ":all:",
-        "--find-links",
-        str(environment["links"]),
-        "--index-url",
-        ctx.source,
-        "--constraint",
-        str(environment["constraints"]),
-        "--prerelease",
-        "allow",
-        "--no-header",
-        "--no-annotate",
-        "--output-file",
-        str(output),
-    ]
+    args = build_uv_compile_args(
+        requirements=requirements,
+        output_file=output,
+        python=sys.executable,
+        python_version=".".join(python_version.split(".")[:2]),
+        only_binary=True,
+        find_links=(environment["links"],),
+        constraints=(environment["constraints"],),
+        index_url=ctx.source,
+    )
     env = {**os.environ, "UV_CACHE_DIR": str(work / "uv-cache")}
     try:
         result = await run_uv(args, timeout=300, env=env)
@@ -698,7 +677,7 @@ async def resolve_batch(
     if result.returncode == 0:
         return {"status": "passed"}
     detail = f"{result.stderr}\n{result.stdout}".strip()
-    failure = precheck.classify_uv_failure(result.returncode, detail)
+    failure = classify_uv_failure(result.returncode, detail)
     if failure == "conflict":
         return {"status": "dependency_unresolved"}
     if failure == "missing":
