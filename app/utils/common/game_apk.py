@@ -29,14 +29,18 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
+import json
 import re
 import shutil
 import struct
+import zipfile
 import zlib
 from collections.abc import Awaitable, Callable
-from contextlib import contextmanager
+from contextlib import AsyncExitStack, contextmanager, suppress
 from contextvars import ContextVar
 from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
 
 import aiofiles
@@ -110,13 +114,24 @@ def get_apk_update_lock(package_name: str) -> asyncio.Lock:
     return _apk_update_locks.setdefault(package_name, asyncio.Lock())
 
 
-def cleanup_apk_leftovers(apk_dir: Path, stem: str) -> None:
+def _apk_partial_paths(target: Path) -> tuple[Path, Path]:
+    part = target.with_name(f"{target.name}.downloading")
+    return part, part.with_name(f"{part.name}.json")
+
+
+def cleanup_apk_leftovers(
+    apk_dir: Path, stem: str, *, preserve_target: Path | None = None
+) -> None:
     """清理某游戏残留的安装包与下载临时文件，句柄被占删不掉的留给下次。
 
     在更新锁内调用：更新被取消或清理失败时，多 GB 的残留包不能无限期占盘，
     趁下次持锁把本游戏所有版本的残留一并清掉。
     """
+    # 仅已明确启用续传的调用方保留本次目标的半包及身份；其他旧版本和完整包照常清理。
+    preserved = set(_apk_partial_paths(preserve_target)) if preserve_target else set()
     for leftover in apk_dir.glob(f"{stem}*.apk*"):
+        if leftover in preserved:
+            continue
         try:
             leftover.unlink(missing_ok=True)
         except OSError as e:
@@ -549,12 +564,296 @@ async def fetch_remote_apk_version(
     return version
 
 
+@dataclass(frozen=True)
+class _ApkPartialIdentity:
+    """服务端对象身份，不是 APK 的密码学摘要。"""
+
+    source: str
+    object_url: str
+    etag: str
+    total: int
+
+
+def _strong_etag(value: str) -> bool:
+    return re.fullmatch(r'"[\x21\x23-\x7e\x80-\xff]+"', value) is not None
+
+
+def _url_key(value: str) -> str:
+    return hashlib.sha256(value.encode("utf-8")).hexdigest()
+
+
+def _https_object(url: httpx.URL) -> bool:
+    # 带签名查询串等可变地址不作为持久身份；不把 URL 或凭据写入 sidecar。
+    return (
+        url.scheme == "https"
+        and not url.query
+        and not url.fragment
+        and not url.username
+        and not url.password
+    )
+
+
+def _response_identity(
+    response: httpx.Response, source: str, total: int
+) -> _ApkPartialIdentity | None:
+    etag = response.headers.get("etag", "")
+    if (
+        total < APK_MIN_BYTES
+        or not _strong_etag(etag)
+        or not _https_object(response.url)
+        or any(hop.url.scheme != "https" for hop in response.history)
+        or response.headers.get("content-encoding", "identity").lower() != "identity"
+    ):
+        return None
+    return _ApkPartialIdentity(source, _url_key(str(response.url)), etag, total)
+
+
+def _read_partial(
+    part: Path, metadata: Path, source: str
+) -> tuple[_ApkPartialIdentity, int] | None:
+    try:
+        data = json.loads(metadata.read_text(encoding="utf-8"))
+        identity = _ApkPartialIdentity(**data)
+        size = part.stat().st_size
+    except (OSError, ValueError, TypeError):
+        return None
+    if (
+        identity.source != source
+        or not isinstance(identity.object_url, str)
+        or not isinstance(identity.etag, str)
+        or not _strong_etag(identity.etag)
+        or type(identity.total) is not int
+        or identity.total < APK_MIN_BYTES
+        or not 0 < size <= identity.total
+    ):
+        return None
+    return identity, size
+
+
+def _discard_partial(part: Path, metadata: Path) -> None:
+    # 先除掉旧字节，再更新身份。旧写者仍占文件时绝不能把旧字节绑定到新对象。
+    part.unlink(missing_ok=True)
+    metadata.unlink(missing_ok=True)
+
+
+def _write_partial_identity(metadata: Path, identity: _ApkPartialIdentity) -> None:
+    pending = metadata.with_name(f"{metadata.name}.tmp")
+    pending.write_text(
+        json.dumps(
+            {
+                "source": identity.source,
+                "object_url": identity.object_url,
+                "etag": identity.etag,
+                "total": identity.total,
+            }
+        ),
+        encoding="utf-8",
+    )
+    pending.replace(metadata)
+
+
+def _matches_partial_response(
+    response: httpx.Response, identity: _ApkPartialIdentity, start: int, end: int
+) -> bool:
+    # 实测官服 CDN 不理会错误的 If-Range，必须自行核实际响应；
+    # 任一字段不符都不读该响应正文。
+    return (
+        response.status_code == 206
+        and _response_identity(response, identity.source, identity.total) == identity
+        and response.headers.get("content-range")
+        == f"bytes {start}-{end}/{identity.total}"
+        and response.headers.get("content-length") == str(end - start + 1)
+    )
+
+
+async def _write_apk_chunk(writer: Callable[[bytes], int], chunk: bytes) -> int:
+    write = asyncio.create_task(asyncio.to_thread(writer, chunk))
+    try:
+        written = await asyncio.shield(write)
+    except asyncio.CancelledError:
+        while not write.done():
+            with suppress(asyncio.CancelledError, Exception):
+                await asyncio.shield(write)
+        with suppress(asyncio.CancelledError, Exception):
+            write.result()
+        raise
+    if written != len(chunk):
+        raise RuntimeError("安装包文件写入不完整")
+    return written
+
+
+async def _write_apk_part(
+    response: httpx.Response,
+    part: Path,
+    identity: _ApkPartialIdentity,
+    offset: int,
+    progress: Callable[[str], Awaitable[None]] | None,
+) -> None:
+    remaining = identity.total - offset
+    if shutil.disk_usage(part.parent).free < remaining * 1.2:
+        raise RuntimeError(
+            f"磁盘剩余空间不足以下载安装包（还需要约 {remaining / 1024**3:.1f} GB）"
+        )
+    downloaded = offset
+    next_report = offset
+    # 取消时等正在进行的一个真实写入完成再关闭，下一轮不会遇到仍在写的文件。
+    with part.open("ab" if offset else "wb") as file:
+        async for chunk in response.aiter_raw(chunk_size=1024 * 1024):
+            if not chunk:
+                continue
+            if downloaded + len(chunk) > identity.total:
+                raise RuntimeError("安装包响应超出声明的总长度")
+            written = await _write_apk_chunk(file.write, chunk)
+            downloaded += written
+            if progress is not None and downloaded >= next_report:
+                next_report = downloaded + 50 * 1024 * 1024
+                await progress(
+                    f"正在下载游戏安装包 {downloaded / 1024**3:.2f}/"
+                    f"{identity.total / 1024**3:.2f} GB"
+                )
+    if downloaded != identity.total:
+        raise RuntimeError(f"安装包下载长度不符（{downloaded}/{identity.total} 字节）")
+
+
+def _normalized_client_version(value: str) -> tuple[int, ...] | str:
+    # 沿用游戏版本的主号语义（2.8.01 与 2.8.1 等价，不比较构建后缀）。
+    core = re.split(r"[-+]", value.strip().lstrip("vV"), maxsplit=1)[0]
+    if re.fullmatch(r"\d+(?:\.\d+)*", core) is None:
+        return value
+    parts = [int(segment) for segment in core.split(".")]
+    while len(parts) > 1 and parts[-1] == 0:
+        parts.pop()
+    return tuple(parts)
+
+
+def _verify_partial_apk_target(part: Path, expected: tuple[str, str]) -> None:
+    # 复用现有 AXML 清单解析器核包名和版本，不代替 Android 签名校验。
+    with zipfile.ZipFile(part) as archive:
+        manifest = archive.getinfo(_MANIFEST_ENTRY)
+        if max(manifest.file_size, manifest.compress_size) > _MANIFEST_MAX_BYTES:
+            raise RuntimeError("安装包清单体积异常")
+        version = _parse_manifest_version(archive.read(manifest))
+    package, client_version = expected
+    if version.package != package or _normalized_client_version(
+        version.version_name
+    ) != _normalized_client_version(client_version):
+        raise RuntimeError(
+            f"安装包与本次目标不符（{version.package} {version.version_name}）"
+        )
+
+
+def _finish_apk_part(
+    part: Path,
+    metadata: Path,
+    target_path: Path,
+    identity: _ApkPartialIdentity,
+    expected: tuple[str, str],
+) -> Path:
+    if part.stat().st_size != identity.total:
+        raise RuntimeError("安装包落盘长度与声明不符")
+    _verify_partial_apk_target(part, expected)
+    part.replace(target_path)
+    with suppress(OSError):
+        metadata.unlink(missing_ok=True)
+    logger.success(f"游戏安装包下载完成: {target_path}")
+    return target_path
+
+
+async def _download_resumable_apk(
+    url: str,
+    target_path: Path,
+    progress: Callable[[str], Awaitable[None]] | None,
+    timeout: float,
+    expected: tuple[str, str],
+) -> Path:
+    part, metadata = _apk_partial_paths(target_path)
+    source = _url_key(
+        json.dumps([url, target_path.name, *expected], ensure_ascii=False)
+    )
+    if not all(expected) or not _https_object(httpx.URL(url)):
+        _discard_partial(part, metadata)
+        return await _download_full_apk(url, target_path, progress, timeout, expected)
+
+    try:
+        async with asyncio.timeout(timeout):
+            async with httpx.AsyncClient(follow_redirects=True) as client:
+                partial = _read_partial(part, metadata, source)
+                if partial is not None:
+                    identity, offset = partial
+                    # 已全部收到但 replace 前退出时，仅用 0-0 响应头确认同一对象；
+                    # 仍核本地完整长度与清单，不发送无效空范围。
+                    start = offset if offset < identity.total else 0
+                    end = identity.total - 1 if offset < identity.total else 0
+                    async with client.stream(
+                        "GET",
+                        url,
+                        headers={
+                            "Accept-Encoding": "identity",
+                            "Range": f"bytes={start}-{end}",
+                            "If-Range": identity.etag,
+                        },
+                        timeout=60.0,
+                    ) as response:
+                        if response.status_code == 429 or response.is_server_error:
+                            response.raise_for_status()
+                        if _matches_partial_response(response, identity, start, end):
+                            if offset < identity.total:
+                                await _write_apk_part(
+                                    response, part, identity, offset, progress
+                                )
+                            return _finish_apk_part(
+                                part, metadata, target_path, identity, expected
+                            )
+
+                # 200/416、错误206、变化/缺失身份一律不拼接；关闭响应后从零下载。
+                _discard_partial(part, metadata)
+                async with client.stream(
+                    "GET", url, headers={"Accept-Encoding": "identity"}, timeout=60.0
+                ) as response:
+                    response.raise_for_status()
+                    if response.status_code != 200:
+                        raise RuntimeError("下载安装包未返回完整对象")
+                    length = response.headers.get("content-length", "")
+                    identity = _response_identity(
+                        response, source, int(length) if length.isdigit() else 0
+                    )
+                    if identity is not None:
+                        _write_partial_identity(metadata, identity)
+                        await _write_apk_part(response, part, identity, 0, progress)
+                        return _finish_apk_part(
+                            part, metadata, target_path, identity, expected
+                        )
+
+            # 无可靠对象身份时不留半包，回到原有全量下载流程；
+            # 外层的总时长预算仍有效。
+            return await _download_full_apk(
+                url, target_path, progress, timeout, expected
+            )
+    except TimeoutError:
+        raise RuntimeError(
+            f"下载安装包超时（超过 {timeout / 60:.0f} 分钟），请检查网络后重试"
+        ) from None
+    except (asyncio.CancelledError, httpx.RequestError):
+        # 有效前缀供下一进程校验后接续。取消照常上传。
+        raise
+    except BaseException as exc:
+        # 已知格式、长度、磁盘错误不能留下待拼接文件；清理失败不覆盖原始异常。
+        if not (
+            isinstance(exc, httpx.HTTPStatusError)
+            and (exc.response.status_code == 429 or exc.response.is_server_error)
+        ):
+            with suppress(OSError):
+                _discard_partial(part, metadata)
+        raise
+
+
 async def download_apk(
     url: str,
     target_path: Path,
     progress: Callable[[str], Awaitable[None]] | None = None,
     *,
     timeout: float = 3600.0,
+    resume_for: tuple[str, str] | None = None,
 ) -> Path:
     """下载安装包。
 
@@ -564,6 +863,9 @@ async def download_apk(
         progress: 进度回调，用于向前端播报下载进度。
         timeout: 下载总时长上限（秒）。安装包体积不小，不能信任用户的网络；
             ``httpx`` 自身的单次读写超时仅在网络停滞时兜底，不限制总时长。
+        resume_for: 专项明确确认的官服目标（包名、客户端版本）。启用持久半包与
+            严格 HTTPS 对象身份检查；未知来源仍用原全量路径。调用方在包名锁内
+            以 preserve_target=target_path 清理残留，之后仍由原 adb 安装验证签名和版本。
 
     Returns:
         Path: 下载完成的安装包路径。
@@ -574,6 +876,21 @@ async def download_apk(
     """
 
     target_path.parent.mkdir(parents=True, exist_ok=True)
+    if resume_for is not None:
+        return await _download_resumable_apk(
+            url, target_path, progress, timeout, resume_for
+        )
+
+    return await _download_full_apk(url, target_path, progress, timeout)
+
+
+async def _download_full_apk(
+    url: str,
+    target_path: Path,
+    progress: Callable[[str], Awaitable[None]] | None,
+    timeout: float,
+    expected: tuple[str, str] | None = None,
+) -> Path:
     temp_path = target_path.with_name(f"{target_path.name}.downloading")
     try:
         temp_path.unlink(missing_ok=True)
@@ -598,11 +915,20 @@ async def download_apk(
 
                     downloaded = 0
                     next_report = 0
-                    async with aiofiles.open(temp_path, "wb") as f:
+                    async with AsyncExitStack() as stack:
+                        write_chunk: Callable[[bytes], Awaitable[int]]
+                        if expected is None:
+                            legacy_file = await stack.enter_async_context(
+                                aiofiles.open(temp_path, "wb")
+                            )
+                            write_chunk = legacy_file.write
+                        else:
+                            opt_in_file = stack.enter_context(temp_path.open("wb"))
+                            write_chunk = partial(_write_apk_chunk, opt_in_file.write)
                         async for chunk in response.aiter_bytes(chunk_size=1024 * 1024):
                             if not chunk:
                                 continue
-                            await f.write(chunk)
+                            await write_chunk(chunk)
                             downloaded += len(chunk)
 
                             if progress is not None and downloaded >= next_report:
@@ -623,6 +949,8 @@ async def download_apk(
                     f"下载内容体积异常（{temp_path.stat().st_size} 字节），可能未取到真实安装包"
                 )
 
+            if expected is not None:
+                _verify_partial_apk_target(temp_path, expected)
             target_path.unlink(missing_ok=True)
             temp_path.replace(target_path)
             logger.success(f"游戏安装包下载完成: {target_path}")
