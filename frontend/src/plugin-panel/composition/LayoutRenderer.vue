@@ -67,12 +67,13 @@ const visibleNodes = computed(() =>
 
 <style scoped>
 .mas-layout-root {
-  display: flex;
-  flex-direction: column;
-  gap: 24px;
+  display: grid;
+  grid-template-columns: repeat(24, minmax(0, 1fr));
+  gap: 24px 16px;
   min-width: 0;
 }
 .mas-layout-node {
+  grid-column: span var(--config-field-span, 24);
   min-width: 0;
 }
 </style>
