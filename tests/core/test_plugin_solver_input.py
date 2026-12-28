@@ -11,7 +11,6 @@ import subprocess
 import sys
 from importlib import metadata
 from pathlib import Path
-from types import SimpleNamespace
 from typing import Any
 
 import httpx
@@ -113,11 +112,9 @@ def _build_fixture_data_root(
     for d in (config_dir, plugins_site, data_dir, history_dir):
         d.mkdir(parents=True, exist_ok=True)
 
-    # 1) setting.yaml 指定首选镜像
+    # 1) 旧设置中的镜像记录不参与选源
     (config_dir / "setting.yaml").write_text(
-        json.dumps(
-            {"uv": {"preferred_mirror": "https://pypi.tuna.tsinghua.edu.cn/simple/"}}
-        ),
+        json.dumps({"uv": {"preferred_mirror": "https://legacy.example/simple/"}}),
         encoding="utf-8",
     )
 
@@ -436,15 +433,8 @@ async def test_online_and_offline_produce_equivalent_solver_input(
         for uid, entry in cat_doc["data"].items()
     }
 
-    class _FakeUv:
-        preferred_mirror = "https://pypi.tuna.tsinghua.edu.cn/simple/"
-
-    class _FakeSetting:
-        uv = _FakeUv()
-
     monkeypatch.setattr(Config, "plugin_registry", fake_registry)
     monkeypatch.setattr(Config, "plugin_catalog", fake_catalog)
-    monkeypatch.setattr(Config, "setting", _FakeSetting())
     monkeypatch.setattr(Config, "config_path", data_root / "config")
     monkeypatch.setattr(Config, "plugins_path", data_root / "plugins")
     monkeypatch.setattr(Config, "source_path", ROOT)
@@ -1192,8 +1182,8 @@ print(json.dumps({"precheck": out1, "recalc": out2}))
     assert _snapshot_tree(data_root) == before_snapshot
 
 
-def test_corrupt_registry_or_setting_fails_closed_without_mutation(tmp_path: Path):
-    """损坏的注册表或设置文件必须失败关闭，不回退默认值且不改动原文件。"""
+def test_corrupt_registry_fails_closed_without_mutation(tmp_path: Path):
+    """损坏的注册表必须失败关闭，不回退默认值且不改动原文件。"""
     data_root = tmp_path / "corrupt"
     config_dir = data_root / "config"
     config_dir.mkdir(parents=True)
@@ -1303,9 +1293,6 @@ async def test_t15_online_batch_checks_current_market_and_config(tmp_path, monke
     monkeypatch.setattr(Config, "config_path", root / "config")
     monkeypatch.setattr(Config, "plugins_path", root / "plugins")
     monkeypatch.setattr(Config, "ToolConfig", {1: type("FixtureTool", (), {})()})
-    monkeypatch.setattr(
-        Config, "setting", SimpleNamespace(uv=SimpleNamespace(preferred_mirror=""))
-    )
     op_id = "01K9T1S000B2C3D4E5F6G7H8J9"
     change = {
         "catalogUid": str(uid),
@@ -1342,6 +1329,25 @@ async def test_t15_online_batch_checks_current_market_and_config(tmp_path, monke
         # 首次安装没有已装版本或补装下限，允许 Runtime 在 SDK 兼容范围内回选。
         assert not requirement.specifier
         assert reply.json()["solverInput"]["allowSdkRanges"] is True
+
+        commit = subprocess.check_output(
+            ["git", "rev-parse", "HEAD"], cwd=ROOT, text=True
+        ).strip()
+        with monkeypatch.context() as managed:
+            managed.setenv("AUTO_MAS_SUPERVISED", "1")
+            managed.setenv("AUTO_MAS_EXPECTED_COMMIT", commit)
+            managed.setenv("PATH", "")
+            target = {"appVersion": HOST_APP_VERSION, "targetSourceCommit": commit}
+            pinned = await client.post(path, json={**payload, "target": target})
+            assert pinned.status_code == 200, pinned.text
+            assert (
+                pinned.json()["solverInput"]["target"]["sdkVersion"] == initialized_sdk
+            )
+            assert pinned.json()["solverInput"]["hostConstraints"]
+            target["targetSourceCommit"] = "f" * 40
+            stale = await client.post(path, json={**payload, "target": target})
+            assert stale.status_code == 422
+            assert stale.json()["detail"]["code"] == "SOURCE_MISMATCH"
 
         old_preview = await client.post(
             path, json={**payload, "onlineBatchApply": False}
@@ -2436,6 +2442,92 @@ def test_baseline_sdk_uses_explicit_installation(tmp_path, monkeypatch):
     assert cli._baseline_sdk_version(None, None) == "5.10.0b3"
 
 
+@pytest.mark.parametrize("layout", ["local", "shared", "relative"])
+def test_online_batch_reads_pinned_commit_without_system_git(
+    tmp_path, monkeypatch, layout
+):
+    """旧客户端仅发送提交号。工作树中的版本和锁均不能替代该提交。"""
+    repo = tmp_path / "AUTO-MAS [beta]"
+    _write_minimal_repo(repo)
+
+    def git(*args):
+        return subprocess.check_output(["git", *args], cwd=repo, text=True).strip()
+
+    git("init", "-q")
+    git("add", ".")
+    git(
+        "-c",
+        "user.name=Test",
+        "-c",
+        "user.email=test@example.org",
+        "commit",
+        "-qm",
+        "fixture",
+    )
+    commit = git("rev-parse", "HEAD")
+    git("repack", "-ad")
+    pack_dir = repo / ".git/objects/pack"
+    if layout != "local":
+        shared = tmp_path / "shared"
+        git("clone", "--shared", "-q", ".", str(shared))
+        if layout == "relative":
+            # 从当前对象目录相对寻址，经过中间库；回指自身不能妨碍后续查找。
+            objects = shared / ".git/objects"
+            alternate = tmp_path / "alternate"
+            (alternate / "info").mkdir(parents=True)
+            (objects / "info/alternates").write_text(
+                "../../../alternate\n", encoding="utf-8", newline="\n"
+            )
+            (alternate / "info/alternates").write_text(
+                "../shared/.git/objects\n../AUTO-MAS [beta]/.git/objects\n",
+                encoding="utf-8",
+                newline="\n",
+            )
+        repo = shared
+        assert git("cat-file", "-t", commit) == "commit"
+    target = {"appVersion": "v5.10.0-beta.1", "targetSourceCommit": commit}
+    request = SolverInputRequest(
+        operationKind="online_plugin_batch", onlineBatchApply=True, target=target
+    )
+    expected = build_offline_solver_input(
+        request, data_root=tmp_path, staged_source_root=repo
+    )
+    _write_minimal_repo(repo, app_version="v99.0.0", sdk_version="99.0.0")
+
+    def no_git(*args, **kwargs):
+        raise FileNotFoundError("git")
+
+    monkeypatch.setattr(subprocess, "run", no_git)
+    monkeypatch.setattr(subprocess, "check_output", no_git)
+    result = build_offline_solver_input(request, data_root=tmp_path, repo_root=repo)
+    assert result["inputDigest"] == expected["inputDigest"]
+    assert result["solverInput"]["target"]["targetSourceCommit"] == commit
+    assert result["sdk"]["source"] == "source_commit"
+
+    request.target.sdkVersion = "99.0.0"
+    with pytest.raises(SolverInputError) as mismatch:
+        build_offline_solver_input(request, data_root=tmp_path, repo_root=repo)
+    assert mismatch.value.code == "SDK_VERSION_MISMATCH"
+
+    # 损坏的 pack 也必须在 Windows 换入源码前释放，不能回退到工作树。
+    pack = next(pack_dir.glob("*.pack"))
+    pack.chmod(0o600)
+    with pack.open("r+b") as stream:
+        stream.write(b"BAD!")
+    with pytest.raises(SolverInputError) as damaged:
+        build_offline_solver_input(request, data_root=tmp_path, repo_root=repo)
+    assert damaged.value.code == "READ_ERROR"
+    for file in pack_dir.iterdir():
+        file.rename(tmp_path / file.name)
+    request.target.sdkVersion = "5.10.0b1"
+    request.hostDependencies = ["example>=1"]
+    request.hostConstraints = ["example==1.0.0"]
+    with pytest.raises(SolverInputError) as missing:
+        build_offline_solver_input(request, data_root=tmp_path, repo_root=repo)
+    assert missing.value.code == "TARGET_HOST_METADATA_MISSING"
+    assert missing.value.query_incomplete
+
+
 def test_staged_source_is_read_without_system_git(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ):
@@ -2493,30 +2585,13 @@ def test_all_interval_nodes_are_required_even_without_references(tmp_path):
     assert all("maafw-adapter" not in req for req in requirements)
 
 
-def test_default_sources_use_runtime_speed_ranking(tmp_path):
+def test_default_sources_ignore_legacy_mirror(tmp_path):
     from app.plugin.runtime.solver_input import resolve_sources
 
     assert resolve_sources(None) == []
-    assert resolve_sources(None, preferred_mirror=" ") == []
-    for url in (
-        "https://pypi.org/simple",
-        "https://pypi.tuna.tsinghua.edu.cn/simple/",
-        "https://mirrors.aliyun.com/pypi/simple/",
-        "https://pypi.mirrors.ustc.edu.cn/simple/",
-        "https://mirrors.cloud.tencent.com/pypi/simple/",
-        "https://mirrors.huaweicloud.com/repository/pypi/simple/",
-    ):
-        assert resolve_sources(None, preferred_mirror=url) == []
-        assert len(resolve_sources([url])) == 1
-    custom = "https://example.org/simple"
-    assert len(resolve_sources(None, preferred_mirror=custom)) == 1
-    assert (
-        resolve_sources(None, preferred_mirror=custom)[0]["simpleUrl"].rstrip("/")
-        == custom
-    )
-    assert len(resolve_sources([custom])) == 1
+    custom = "https://example.org/simple/"
+    assert resolve_sources([custom])[0]["simpleUrl"] == custom
     data, catalog = _build_fixture_data_root(tmp_path, app_version=HOST_APP_VERSION)
-    (data / "config/setting.yaml").unlink()
     result = build_offline_solver_input(
         SolverInputRequest(
             operationKind="existing_install_repair",

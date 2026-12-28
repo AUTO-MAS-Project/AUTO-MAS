@@ -185,7 +185,11 @@ class QueueItemNotFoundError(LookupError):
 
 
 class AppConfig:
-    VERSION = "v5.10.0-beta.2"
+    VERSION: str = json.loads(
+        (Path(__file__).resolve().parents[3] / "res" / "version.json").read_text(
+            encoding="utf-8"
+        )
+    )["version"]
 
     def __init__(self) -> None:
         # Runtime 的用户目录与源码目录分离：资源随源码更新，用户文件留在工作目录。

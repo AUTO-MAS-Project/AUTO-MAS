@@ -14,7 +14,6 @@ for entry in (str(SCRIPTS), str(ROOT)):
         sys.path.insert(0, entry)
 
 from plugin_acceptance.inputs import (  # noqa: E402
-    DEFAULT_SOURCE,
     InputError,
     ToolError,
     load_context,
@@ -34,7 +33,9 @@ def _parser() -> argparse.ArgumentParser:
         default="candidate",
         help="candidate：开发修订；release：发版前源码宿主前置回归",
     )
-    parser.add_argument("--source", default=DEFAULT_SOURCE, help="Simple 发行源地址")
+    parser.add_argument(
+        "--source", help="指定单个 Simple 发行源，默认按共享顺序逐源验收"
+    )
     parser.add_argument("--manifest", type=Path, default=REQUIRED_PACKAGES)
     parser.add_argument("--download-dir", type=Path, help="必须为空的制品输出目录")
     parser.add_argument("--report", type=Path, help="验收报告 JSON 输出路径")

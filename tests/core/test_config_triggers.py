@@ -132,6 +132,43 @@ async def test_trigger_failure_log_and_reason_omit_config_values(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_trigger_empty_exception_message_falls_back_to_type_name(monkeypatch):
+    """无正文的异常（如裸 TimeoutError）在告警日志中记录异常类名，而非空尾巴。"""
+    from app.config.core import manager as manager_module
+
+    class SilentTimeoutConfig(ConfigEntry):
+        class Action(ConfigGroup):
+            open: Trigger = None
+
+        action: Action = Field(default_factory=Action)
+
+        @trigger_field("action.open")
+        async def open_command(self):
+            raise TimeoutError()
+
+    lines: list[str] = []
+    monkeypatch.setattr(
+        manager_module, "trigger_logger", SimpleNamespace(warning=lines.append)
+    )
+    background = BackgroundTaskRegistry()
+    config = SilentTimeoutConfig.build()
+    await config.activate()
+    dispatcher = ConfigManager()
+    dispatcher.initialize_triggers(background, max_running=1)
+    try:
+        uid = dispatcher.submit_trigger(
+            config, group="action", field="open", value=True
+        )
+        assert await background.get_group("config-triggers").drain(2)
+        assert lines == [f"{config.uid} action.open: TimeoutError"]
+        result = background.public_result(uid)
+        assert result.error_code == "TimeoutError"
+        assert result.message is None
+    finally:
+        await dispatcher.shutdown_triggers()
+
+
+@pytest.mark.asyncio
 async def test_config_ui_reports_committed_nodes_and_trigger_transitions(monkeypatch):
     class Target(CommandConfig):
         class Info(ConfigGroup):

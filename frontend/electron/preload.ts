@@ -1,8 +1,8 @@
 import { contextBridge, ipcRenderer, type IpcRendererEvent } from 'electron'
 
-import type { RendererAnalyticsEvent } from '../src/types/analytics'
-import type { FrontendCloseRequest } from '../src/types/appLifecycle'
-import type { AppearanceCategory } from '../src/types/mascotPack'
+import type { RendererAnalyticsEvent } from '../src/core/telemetry/analyticsTypes'
+import type { FrontendCloseRequest } from '../src/core/lifecycle/appLifecycle'
+import type { AppearanceCategory } from '../src/core/types/mascotPack'
 import type {
   DesktopMascotColors,
   DesktopMascotIdleMessage,
@@ -11,7 +11,7 @@ import type {
   DesktopMascotSelection,
   DesktopMascotTaskAction,
   DesktopMascotTaskMenu,
-} from '../src/types/desktopMascot'
+} from '../src/core/types/desktopMascot'
 
 const electronAPI = {
   analytics: {
@@ -115,6 +115,11 @@ const electronAPI = {
   powerWarningEnd: () => ipcRenderer.invoke('power-warning:end'),
   appQuit: () => ipcRenderer.invoke('app-quit'),
   appStopBackendForQuit: () => ipcRenderer.invoke('app-stop-backend-for-quit'),
+  onWaitingForBackup: (callback: (waiting: boolean) => void) => {
+    const listener = (_event: Electron.IpcRendererEvent, waiting: boolean) => callback(waiting)
+    ipcRenderer.on('app-waiting-for-backup', listener)
+    return () => ipcRenderer.removeListener('app-waiting-for-backup', listener)
+  },
   appObserveBackendClose: (request?: FrontendCloseRequest) =>
     ipcRenderer.send('app-backend-close-observed', request),
   appWaitForQuitConfirmation: () => ipcRenderer.invoke('app-wait-for-quit-confirmation'),
@@ -412,6 +417,26 @@ const electronAPI = {
       action,
       input[0]
     )) as import('./services/localRdpProtocol').LocalRdpInvoke,
+  onLocalRdpComponentProgress: (
+    callback: (progress: import('./services/localRdpProtocol').LocalRdpComponentProgress) => void
+  ) => {
+    const listener = (
+      _event: Electron.IpcRendererEvent,
+      progress: import('./services/localRdpProtocol').LocalRdpComponentProgress
+    ) => callback(progress)
+    ipcRenderer.on('local-rdp:component-progress', listener)
+    return () => ipcRenderer.removeListener('local-rdp:component-progress', listener)
+  },
+  onLocalRdpComponentStatus: (
+    callback: (status: import('./services/localRdpProtocol').LocalRdpComponentResult) => void
+  ) => {
+    const listener = (
+      _event: Electron.IpcRendererEvent,
+      status: import('./services/localRdpProtocol').LocalRdpComponentResult
+    ) => callback(status)
+    ipcRenderer.on('local-rdp:component-status', listener)
+    return () => ipcRenderer.removeListener('local-rdp:component-status', listener)
+  },
   localRdpWaitIdle: () => ipcRenderer.invoke('local-rdp:wait-idle'),
   localRdpOpenForTask: (channelId: string, options?: { silent?: boolean }) =>
     ipcRenderer.invoke('local-rdp:open-for-task', channelId, options),
@@ -421,7 +446,8 @@ const electronAPI = {
     ipcRenderer.invoke('desktop-session:open', input),
   desktopSessionAttachForTask: (options?: { silent?: boolean }) =>
     ipcRenderer.invoke('desktop-session:attach-for-task', options),
-  desktopSessionLogout: () => ipcRenderer.invoke('desktop-session:logout'),
+  desktopSessionLogout: (intent?: 'disable') =>
+    ipcRenderer.invoke('desktop-session:logout', intent),
   desktopSessionConnectForTask: () => ipcRenderer.invoke('desktop-session:connect-for-task'),
   desktopSessionCancelTaskConnect: (id: number) =>
     ipcRenderer.invoke('desktop-session:cancel-task-connect', id),

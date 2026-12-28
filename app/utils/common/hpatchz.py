@@ -64,13 +64,17 @@ def _install_hpatchz(zip_path: Path, exe: Path) -> None:
 
 
 async def ensure_hpatchz(
-    *, on_progress: ProgressHook | None = None, timeout: float = 120.0
+    *,
+    on_progress: ProgressHook | None = None,
+    timeout: float = 120.0,
+    proxy: httpx.Proxy | None = None,
 ) -> Path:
     """确保本地有 hpatchz，没有则下载并校验 sha256 后缓存。
 
     Args:
         on_progress: 进度回调，收一行面向用户的文案。
         timeout: 下载超时（秒）。
+        proxy: MAS 更新代理，仅供该 GitHub 下载。
 
     Returns:
         缓存中的 ``hpatchz.exe`` 路径。
@@ -90,7 +94,9 @@ async def ensure_hpatchz(
         await on_progress(f"正在获取增量补丁工具 hpatchz {_HPATCHZ_VERSION}...")
     logger.info("正在获取增量补丁工具 hpatchz {}", _HPATCHZ_VERSION)
     zip_path = _HPATCHZ_CACHE_DIR / "hpatchz.zip"
-    async with httpx.AsyncClient(timeout=timeout, follow_redirects=True) as client:
+    async with httpx.AsyncClient(
+        timeout=timeout, follow_redirects=True, proxy=proxy
+    ) as client:
         response = await client.get(_HPATCHZ_URL)
         response.raise_for_status()
         payload = response.content
