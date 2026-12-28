@@ -165,7 +165,7 @@ Checkpoint 编辑页的 `draft` 同步更新宿主草稿，不等待持久化队
 | `src/modules/scripts/configEditor/` | 通用配置编辑器外壳与状态编排（托管 / 账号 / 计划 / 独立子页） | 组合 `host/`、`shared/ui/`、`plugin-panel/declarative/` |
 | `src/modules/plugin-center/` | 插件中心管理页（`installed/`、`market/`、`updates/`、`settings/`、`components/`） | 独立业务视图 |
 
-> **单向依赖红线**：分层遵循 `app/` → `modules/` → `host/` → `shared/`（详情见 `frontend/ARCHITECTURE.md`）。`yarn typecheck` 会执行 `frontend/scripts/check-boundaries.mjs` 检查依赖方向、私有路径、模块循环和未知顶层目录。主仓库前端禁止硬编码专项插件逻辑。
+> **单向依赖红线**：分层遵循 `shared < core < plugin-panel < modules < app`（详情见 `frontend/ARCHITECTURE.md`）。`yarn typecheck` 会执行 `frontend/scripts/check-boundaries.mjs` 检查单向层依赖、跨模块公开入口/无循环依赖，以及 `@auto-mas/{ui,blocks,controls}` 与 `PluginPanelContext` 和 `docs/plugin/panel-sdk.d.ts` 的 1:1 一致性。顶层目录与 `internal/` 边界由文档与 Code Review 约定。主仓库前端禁止硬编码专项插件逻辑。
 
 ### 2.2 插件仓库前端标准模板（参考示例：`AUTO-MAS-MAA-Adapter`）
 

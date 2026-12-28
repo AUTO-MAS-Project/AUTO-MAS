@@ -173,7 +173,7 @@ onUnmounted(off)
 
 ## 5. 两层零件、准入、组件裁定、命名与目录
 
-### 5.1 两层零件
+### 5.1 两层零件与专项页面
 
 | 层 | 是什么 | 认不认 `panel` | 谁负责 | 仓库里的名字 | 例子 |
 | :--- | :--- | :--- | :--- | :--- | :--- |
@@ -201,7 +201,7 @@ onUnmounted(off)
 
 ### 5.4 复用、组装与迁移原则
 
-- **查库优先**：新增或重构 UI 控件前，先查 `frontend/src/components/ui/index.ts`、`frontend/src/components/blocks/index.ts` 与 `docs/plugin/panel-sdk.d.ts`。插件侧同时核对本地 `env.d.ts` 是否滞后于宿主 `panel-sdk.d.ts`，不要因类型副本过期误判宿主缺少对应导出。
+- **查库优先**：新增或重构 UI 控件前，先查 `frontend/src/shared/ui/index.ts`、`frontend/src/plugin-panel/blocks/index.ts` 与 `docs/plugin/panel-sdk.d.ts`。插件侧同时核对本地 `env.d.ts` 是否滞后于宿主 `panel-sdk.d.ts`，不要因类型副本过期误判宿主缺少对应导出。
 - **声明式组装，按边界上浮**：已有等价控件时直接调用并声明式组装，不在单仓手写私有版（如步进器、胶囊选项、设置行、卡片容器）。确认缺失通用能力时，先扩 `@auto-mas/ui` 或按 §5.2 判据抽 `@auto-mas/blocks` 并同步更新 `panel-sdk.d.ts`；只服务单一专项的布局留在插件仓，避免过度抽象。
 - **迁移与交互基准**：迁移或收敛组件时以用户已有操作习惯为基准，不借收敛之名顺便视觉改版；区分「搬家造成的偏差（改回旧习惯）」与「历史本就不同的模块（不强行合并）」。
 
@@ -229,7 +229,7 @@ onUnmounted(off)
 
 ---
 
-## 6. 红线（全部可机器检查）
+## 6. 红线（机器检查与评审约定）
 
 1. **配置只从宿主注入的 `props.panel` 读**（`values` + `configRevision`）。带构建链插件经 `usePanel(props.panel)` 取得同一份配置，零构建插件可直连 `props.panel`。禁止 `fetch` 配置、禁止前端写死默认值兜底。
 2. **不自己实现 `usePanel`**。`shared/` 里出现 `saveConfig` / `update` 的本地实现即违规（把 `panel-sdk.d.ts` 复制到 `env.d.ts` 除外）。
@@ -240,6 +240,7 @@ onUnmounted(off)
 7. **样式不出作用域**：非 SFC scoped 的 CSS 必须包在 `@scope (.mas-plugin-root[data-plugin-id='<id>'])` 内。
 8. **一律走 `pages` + `bindings`**：`ui_blocks`、`frontend_block_pages` 与 `ConfigBlockList.vue` 已移除；纯组件编排页面直接通过 `layout` + `components` 声明。
 9. **`entries/` 与 `pages/` 必须和 `manifest.json` 的 `pages` 一一对应**（数量相同、文件名相同）。
+10. **`webhooks` 与 `config-restore` 归属**：默认由宿主在页脚统一渲染（`hasWebhooks` / `backupTargets`）。仅声明式 `layout` 可显式接管位置，自定义 `entry` 页面禁止自行挂载 `WebhooksBlock` 或重复实现恢复区。
 
 ---
 
