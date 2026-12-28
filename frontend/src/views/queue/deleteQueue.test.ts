@@ -38,13 +38,15 @@ vi.mock('@/components/ui', () => ({
   SectionCard: defineComponent(
     (_, { slots }) =>
       () =>
-        h('section', slots.default?.())
+        h('section', [slots.title?.(), slots.default?.()])
   ),
   ConfirmActionButton: { render: () => h('delete') },
 }))
 vi.mock('./components/QueueItemManager.vue', () => ({ default: () => null }))
-vi.mock('./components/QueueCycleSettings.vue', () => ({ default: () => null }))
-vi.mock('./components/QueueTriggerSettings.vue', () => ({ default: () => null }))
+vi.mock('./components/QueueCycleSettings.vue', () => ({ default: { render: () => h('cycle') } }))
+vi.mock('./components/QueueTriggerSettings.vue', () => ({
+  default: { render: () => h('trigger') },
+}))
 vi.mock('./components/TimeSetManager.vue', () => ({ default: () => null }))
 vi.mock('@/components/ExtraScriptSection.vue', () => ({ default: () => null }))
 
@@ -54,7 +56,7 @@ afterEach(() => {
   vi.clearAllMocks()
 })
 
-async function mountQueues() {
+async function mountQueues(withCachedC = true) {
   vi.stubGlobal('window', {
     electronAPI: { getLogger: () => ({ debug: vi.fn(), error: vi.fn() }) },
   })
@@ -63,7 +65,17 @@ async function mountQueues() {
   api.getQueues.mockImplementation(async () => ({
     code: 200,
     index: queues.map(uid => ({ uid })),
-    data: Object.fromEntries(queues.map(id => [id, { Info: { Name: id } }])),
+    data: Object.fromEntries(
+      queues
+        .filter(id => id !== 'C' || withCachedC)
+        .map(id => [
+          id,
+          {
+            Info: { Name: id, TimeEnabled: id === 'C', CycleEnabled: id === 'C' },
+            Cycle: { IntervalMinutes: 45 },
+          },
+        ])
+    ),
   }))
   const { default: QueueManager } = await import('./index.vue')
   const view = testView(QueueManager)
@@ -136,14 +148,56 @@ it.each(['business', 'network'])(
       expect(view.find('empty')).toBeUndefined()
       expect(view.find('button', 'A')).toBeUndefined()
       expect(view.find('button', 'B')?.props.type).toBe('primary')
+      expect(view.all().find(node => node.props.class === 'queue-title-text')?.text).toBe('B')
+      if (failure === 'business')
+        api.getQueues.mockResolvedValueOnce({ code: 500, message: 'failed', data: {} })
+      else api.getQueues.mockRejectedValueOnce(new Error('offline'))
       await fire(view.find('button', 'C')!, 'onClick')
+      await vi.waitFor(() =>
+        expect(message.error).toHaveBeenCalledWith('core.queue.toast.loadQueueFailed')
+      )
       expect(view.find('button', 'C')?.props.type).toBe('primary')
+      expect(view.all().find(node => node.props.class === 'queue-title-text')?.text).toBe('C')
+      expect(view.find('trigger')?.props.info).toMatchObject({
+        Name: 'C',
+        TimeEnabled: true,
+        CycleEnabled: true,
+      })
+      expect(view.find('cycle')?.props.cycle).toEqual({ IntervalMinutes: 45 })
       expect(message.success).not.toHaveBeenCalled()
     } finally {
       view.app.unmount()
     }
   }
 )
+
+it('hides the previous editor and retries the selected queue when no detail is cached', async () => {
+  const { view, remove, queues } = await mountQueues(false)
+  try {
+    queues.shift()
+    api.deleteQueue.mockResolvedValueOnce({ code: 404 })
+    api.getQueues.mockRejectedValueOnce(new Error('offline'))
+    await remove()
+    api.getQueues.mockRejectedValueOnce(new Error('offline'))
+    await fire(view.find('button', 'core.queue.newQueueName')!, 'onClick')
+    await vi.waitFor(() => expect(view.find('button', 'core.common.retry')).toBeDefined())
+    expect(view.find('button', 'B')).toBeDefined()
+    expect(view.find('trigger')).toBeUndefined()
+    expect(view.all().some(node => node.props.class === 'queue-edit-btn')).toBe(false)
+    api.getQueues.mockResolvedValueOnce({
+      code: 200,
+      index: queues.map(uid => ({ uid })),
+      data: { B: { Info: { Name: 'B' } }, C: { Info: { Name: 'C' } } },
+    })
+    await fire(view.find('button', 'core.common.retry')!, 'onClick')
+    await vi.waitFor(() =>
+      expect(view.all().find(node => node.props.class === 'queue-title-text')?.text).toBe('C')
+    )
+    expect(view.find('button', 'C')?.props.type).toBe('primary')
+  } finally {
+    view.app.unmount()
+  }
+})
 
 it('offers a retry instead of an empty list if the last known queue disappears offline', async () => {
   const { view, remove, queues } = await mountQueues()

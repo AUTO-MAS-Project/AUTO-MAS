@@ -30,7 +30,7 @@
     </PageHeader>
 
     <!-- 空状态 -->
-    <div v-if="!queueList.length || !currentQueueData" class="empty-state">
+    <div v-if="!queueList.length" class="empty-state">
       <NoData :image-style="{ height: '200px' }">
         <template #description>
           <template v-if="queueLoadFailed">
@@ -76,7 +76,14 @@
       </SectionCard>
 
       <!-- 队列配置卡片 -->
-      <SectionCard class="queue-config-card">
+      <div v-if="!activeQueueInfo" class="empty-state">
+        <a-spin v-if="queueConfigLoading" :tip="t('core.queue.loading')" />
+        <template v-else>
+          <div class="empty-title">{{ t('core.queue.toast.loadQueueFailed') }}</div>
+          <a-button @click="loadQueueData(activeQueueId)">{{ t('core.common.retry') }}</a-button>
+        </template>
+      </div>
+      <SectionCard v-else class="queue-config-card">
         <template #title>
           <span v-if="!isEditingQueueName" class="queue-title-display">
             <span class="queue-title-text">{{
@@ -109,11 +116,11 @@
         <QueueTriggerSettings
           :key="activeQueueId"
           :queue-id="activeQueueId"
-          :info="currentQueueData?.[activeQueueId]?.Info"
+          :info="activeQueueInfo"
           @refresh="refreshQueueConfig()"
         />
         <TimeSetManager
-          v-if="activeQueueId && currentQueueData?.[activeQueueId]?.Info?.TimeEnabled"
+          v-if="activeQueueInfo.TimeEnabled"
           :key="`time-${activeQueueId}`"
           :queue-id="timeSetsQueueId"
           :time-sets="currentTimeSets"
@@ -123,7 +130,7 @@
           @saved="onTimeSetSaved"
         />
         <QueueCycleSettings
-          v-if="activeQueueId && currentQueueData?.[activeQueueId]?.Info?.CycleEnabled"
+          v-if="activeQueueInfo.CycleEnabled"
           :key="`cycle-${activeQueueId}`"
           :queue-id="activeQueueId"
           :cycle="currentQueueData?.[activeQueueId]?.Cycle"
@@ -173,7 +180,7 @@ import ExtraScriptSection from '@/components/ExtraScriptSection.vue'
 import { PageHeader, SectionCard } from '@/components/ui'
 import { EditOutlined, PlusOutlined } from '@ant-design/icons-vue'
 import { message } from 'ant-design-vue'
-import { nextTick, onMounted, onUnmounted, ref } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, ref } from 'vue'
 
 const { t } = useI18n()
 
@@ -187,6 +194,9 @@ let isMounted = true
 const queueList = ref<Array<{ id: string; name: string }>>([])
 const activeQueueId = ref<string>('')
 const currentQueueData = ref<Record<string, any> | null>(null)
+const activeQueueInfo = computed<QueueConfig_Info | undefined>(
+  () => currentQueueData.value?.[activeQueueId.value]?.Info
+)
 
 // 当前队列的名称和状态
 const currentQueueName = ref<string>('')
@@ -233,7 +243,11 @@ const {
 const selectQueue = (queueId: string) => {
   // 重复点当前队列不算切换，保留正在编辑的内容
   if (activeQueueId.value === queueId) return
+  isEditingQueueName.value = false
   activeQueueId.value = queueId
+  // 切换时立即对齐标题和脚本配置，不能让上一队列的可编辑内容留到回读结束。
+  currentQueueName.value = activeQueueInfo.value?.Name || ''
+  if (activeQueueInfo.value) loadExtraScriptConfig(activeQueueInfo.value)
   // 队列删光时两张表不再显示，不用锁（否则禁用样式会带到下一个新建的队列）
   if (!queueId) return
   queueItemList.select(queueId)
@@ -265,11 +279,12 @@ const fetchQueues = useConfigLoader(['config', 'queues', pageInstance], async re
     if (!queueList.value.length) {
       selectQueue('')
       currentQueueData.value = null
-    } else if (!queueList.value.some(queue => queue.id === activeQueueId.value)) {
-      selectQueue(queueList.value[0].id)
-      await loadQueueData(activeQueueId.value, response.data)
     } else {
       currentQueueData.value = response.data
+      if (!queueList.value.some(queue => queue.id === activeQueueId.value)) {
+        selectQueue(queueList.value[0].id)
+        await loadQueueData(activeQueueId.value, response.data)
+      }
     }
   } catch (error) {
     if (!isMounted) return
@@ -277,9 +292,9 @@ const fetchQueues = useConfigLoader(['config', 'queues', pageInstance], async re
     queueLoadFailed.value = true
     message.error(t('core.scheduler.toast.loadQueueScriptsFailed'))
     // 404 只确认被删的队列不存在。回读失败时仍可切换其余已知队列。
-    if (!activeQueueId.value && queueList.value.length && currentQueueData.value) {
+    if (!activeQueueId.value && queueList.value.length) {
       selectQueue(queueList.value[0].id)
-      await loadQueueData(activeQueueId.value, currentQueueData.value)
+      await loadQueueData(activeQueueId.value, currentQueueData.value ?? {})
     }
   } finally {
     loading.value = false
@@ -293,43 +308,33 @@ const loadQueueData = async (queueId: string, queuesData?: Record<string, any>) 
   queueConfigLoading.value = true
   let listsRequested = false
   try {
-    const data = queuesData ?? (await queueApi.getQueues({})).data
-    if (!isMounted || queueId !== activeQueueId.value) return
-    currentQueueData.value = data
-
-    // 根据API响应数据更新队列信息
-    if (data && data[queueId]) {
-      const queueData = data[queueId]
-
-      // 更新队列名称和状态
-      const currentQueue = queueList.value.find(queue => queue.id === queueId)
-      if (currentQueue) {
-        currentQueueName.value = currentQueue.name
-      }
-
-      // 使用nextTick确保DOM更新后再加载数据
-      await nextTick()
+    let data = queuesData
+    if (!data) {
+      const response = await queueApi.getQueues({})
       if (!isMounted || queueId !== activeQueueId.value) return
-
-      loadExtraScriptConfig(queueData.Info)
-
-      // 定时项和队列项互不依赖，并行拉取
-      listsRequested = true
-      await Promise.all([
-        refreshTimeSets().catch(timeError => {
-          const errorMsg = timeError instanceof Error ? timeError.message : String(timeError)
-          logger.error(`刷新定时项失败: ${errorMsg}`)
-        }),
-        refreshQueueItems().catch(itemError => {
-          const errorMsg = itemError instanceof Error ? itemError.message : String(itemError)
-          logger.error(`刷新队列项失败: ${errorMsg}`)
-        }),
-      ])
+      if (response.code !== 200) throw new Error(response.message)
+      data = response.data
     }
+    if (!data?.[queueId]?.Info) throw new Error('队列详情缺失')
+    currentQueueData.value = data
+    const info = data[queueId].Info
+    const currentQueue = queueList.value.find(queue => queue.id === queueId)
+    currentQueueName.value = info.Name || currentQueue?.name || ''
+    if (currentQueue) currentQueue.name = currentQueueName.value
+    loadExtraScriptConfig(info)
+
+    await nextTick()
+    if (!isMounted || queueId !== activeQueueId.value) return
+    listsRequested = true
+    await Promise.all([
+      refreshTimeSets().catch(error => logger.error(`刷新定时项失败: ${String(error)}`)),
+      refreshQueueItems().catch(error => logger.error(`刷新队列项失败: ${String(error)}`)),
+    ])
   } catch (error) {
+    if (!isMounted || queueId !== activeQueueId.value) return
     const errorMsg = error instanceof Error ? error.message : String(error)
     logger.error(`加载队列数据失败: ${errorMsg}`)
-    if (isMounted) message.error(t('core.queue.toast.loadQueueFailed'))
+    message.error(t('core.queue.toast.loadQueueFailed'))
   } finally {
     if (queueId === activeQueueId.value) queueConfigLoading.value = false
     if (!listsRequested && isMounted && queueId === activeQueueId.value) failQueueLists(queueId)
@@ -366,6 +371,7 @@ const startEditQueueName = () => {
 
 // 完成编辑队列名称
 const finishEditQueueName = () => {
+  if (!isEditingQueueName.value || !activeQueueInfo.value) return
   isEditingQueueName.value = false
   onQueueNameBlur()
 }
