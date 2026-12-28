@@ -184,6 +184,19 @@ class QueueItemNotFoundError(LookupError):
     """查询的队列项已不存在。"""
 
 
+class TimeSetNotFoundError(LookupError):
+    """目标定时项已不存在。"""
+
+
+def _require_time_set(
+    time_sets: ConfigCollection[TimeSet], time_set_id: str
+) -> TimeSet:
+    entry = time_sets.get(uuid.UUID(time_set_id))
+    if entry is None:
+        raise TimeSetNotFoundError("定时项不存在或已删除，请刷新列表")
+    return entry
+
+
 class AppConfig:
     VERSION: str = json.loads(
         (Path(__file__).resolve().parents[3] / "res" / "version.json").read_text(
@@ -1311,6 +1324,12 @@ class AppConfig:
             for uid, name, script_type in scripts
         ]
 
+    def _require_queue(self, queue_id: str) -> QueueConfig:
+        queue = self.QueueConfig.get(uuid.UUID(queue_id))
+        if queue is None:
+            raise QueueNotFoundError("队列不存在或已删除，请重新选择")
+        return queue
+
     async def get_queue(self, queue_id: Optional[str]) -> tuple[list, dict]:
         """获取调度队列配置"""
 
@@ -1319,9 +1338,7 @@ class AppConfig:
         if queue_id is None:
             data = self.QueueConfig.model_dump(context={"audience": "api"})
         else:
-            entry = self.QueueConfig.get(uuid.UUID(queue_id))
-            if entry is None:
-                raise QueueNotFoundError("队列不存在或已删除，请重新选择")
+            entry = self._require_queue(queue_id)
             return (
                 [{"uid": str(entry.uid), "type": type(entry).__name__}],
                 {str(entry.uid): entry.model_dump(context={"audience": "api"})},
@@ -1374,14 +1391,11 @@ class AppConfig:
 
         logger.info(f"获取队列的时间配置: {queue_id} - {time_set_id}")
 
-        queue_uid = uuid.UUID(queue_id)
-
+        time_sets = self._require_queue(queue_id).TimeSet
         if time_set_id is None:
-            data = self.QueueConfig[queue_uid].TimeSet.model_dump(
-                context={"audience": "api"}
-            )
+            data = time_sets.model_dump(context={"audience": "api"})
         else:
-            entry = self.QueueConfig[queue_uid].TimeSet[uuid.UUID(time_set_id)]
+            entry = _require_time_set(time_sets, time_set_id)
             return (
                 [{"uid": str(entry.uid), "type": type(entry).__name__}],
                 {str(entry.uid): entry.model_dump(context={"audience": "api"})},
@@ -1397,12 +1411,10 @@ class AppConfig:
 
         logger.info(f"{queue_id} 添加时间设置配置")
 
-        queue_uid = uuid.UUID(queue_id)
-        uid = self.QueueConfig[queue_uid].TimeSet.add(TimeSet, payload=payload)
-        await self.QueueConfig[queue_uid].TimeSet.commit()
-        config = self.QueueConfig[queue_uid].TimeSet[uid]
-
-        return uid, config
+        time_sets = self._require_queue(queue_id).TimeSet
+        uid = time_sets.add(TimeSet, payload=payload)
+        await time_sets.commit()
+        return uid, time_sets[uid]
 
     async def update_time_set(
         self, queue_id: str, time_set_id: str, data: Dict[str, Dict[str, Any]]
@@ -1411,19 +1423,11 @@ class AppConfig:
 
         logger.info(f"{queue_id} 更新时间设置配置: {time_set_id}")
 
-        queue_uid = uuid.UUID(queue_id)
-        time_set_uid = uuid.UUID(time_set_id)
-
-        await (
-            self.QueueConfig[queue_uid]
-            .TimeSet[time_set_uid]
-            .update(
-                type(self.QueueConfig[queue_uid].TimeSet[time_set_uid]).model_validate(
-                    data
-                ),
-                # 可写性由模型信号裁定，不能被界面显隐静默跳过。
-                check_visibility=False,
-            )
+        entry = _require_time_set(self._require_queue(queue_id).TimeSet, time_set_id)
+        await entry.update(
+            type(entry).model_validate(data),
+            # 可写性由模型信号裁定，不能被界面显隐静默跳过。
+            check_visibility=False,
         )
 
     async def del_time_set(self, queue_id: str, time_set_id: str) -> None:
@@ -1431,20 +1435,21 @@ class AppConfig:
 
         logger.info(f"{queue_id} 删除时间设置配置: {time_set_id}")
 
-        queue_uid = uuid.UUID(queue_id)
-        time_set_uid = uuid.UUID(time_set_id)
-
-        self.QueueConfig[queue_uid].TimeSet.remove(time_set_uid)
-        await self.QueueConfig[queue_uid].TimeSet.commit()
+        time_sets = self._require_queue(queue_id).TimeSet
+        entry = _require_time_set(time_sets, time_set_id)
+        time_sets.remove(entry.uid)
+        await time_sets.commit()
 
     async def reorder_time_set(self, queue_id: str, index_list: list[str]) -> None:
         """重新排序时间设置"""
 
         logger.info(f"{queue_id} 重新排序时间设置: {index_list}")
 
-        queue_uid = uuid.UUID(queue_id)
-        self.QueueConfig[queue_uid].TimeSet.set_order(list(map(uuid.UUID, index_list)))
-        await self.QueueConfig[queue_uid].TimeSet.commit()
+        time_sets = self._require_queue(queue_id).TimeSet
+        time_sets.set_order(
+            [_require_time_set(time_sets, uid).uid for uid in index_list]
+        )
+        await time_sets.commit()
 
     async def get_queue_item(
         self, queue_id: str, queue_item_id: Optional[str]
@@ -1453,10 +1458,7 @@ class AppConfig:
 
         logger.info(f"获取队列的队列项配置: {queue_id} - {queue_item_id}")
 
-        queue_uid = uuid.UUID(queue_id)
-        queue = self.QueueConfig.get(queue_uid)
-        if queue is None:
-            raise QueueNotFoundError("队列不存在或已删除，请重新选择")
+        queue = self._require_queue(queue_id)
 
         if queue_item_id is None:
             data = queue.QueueItem.model_dump(context={"audience": "api"})
