@@ -474,17 +474,6 @@ export class AppUpdateService {
           resolve(policy)
         },
       }
-      const { changes } = plan
-      if (
-        plan.taskCount === 0 &&
-        plan.hasBackgroundWork === false &&
-        changes.uninstalls.length === 0 &&
-        changes.resolved.length === 0 &&
-        !changes.removed?.length
-      ) {
-        // 预检到暂停接单之间仍可能有新任务进入，沿用等待策略。
-        return this.pending.finish('wait')
-      }
       this.snapshot = { ...this.snapshot, status: 'confirming', plan, message: null }
       this.emit('progress')
     })

@@ -46,6 +46,7 @@ let disposeUpdateEvents: (() => void) | null = null
 let disposeConnectedListener: (() => void) | null = null
 let snapshotGeneration = 0
 let mutationGeneration = 0
+let autoConfirmId: string | undefined
 let downloadTimeout: ReturnType<typeof setTimeout> | null = null
 const lowSpeedDetector = createLowSpeedDetector()
 let downloadAnalytics: ReturnType<typeof beginDownloadAnalytics> | null = null
@@ -148,7 +149,7 @@ const ensureSubscription = () => {
       snapshot.status === 'installing'
     ) {
       invalidateSnapshot()
-      applyDownloadSnapshot(snapshot)
+      applyDownloadSnapshot(snapshot, true)
     } else if (snapshot.status === 'switchingSource') {
       invalidateSnapshot()
       status.value = 'switchingSource'
@@ -189,6 +190,7 @@ const clearSubscription = () => {
 }
 
 const resetState = () => {
+  autoConfirmId = undefined
   downloadAnalytics = null
   stopRuntimeMonitoring()
   status.value = 'idle'
@@ -313,7 +315,26 @@ const receiveFailed = (
   if (reopenModal) modalVisible.value = true
 }
 
-const applyDownloadSnapshot = (snapshot: UpdateDownloadSnapshot): void => {
+const applyDownloadSnapshot = (snapshot: UpdateDownloadSnapshot, fromEvent = false): void => {
+  if (snapshot.status === 'confirming' && snapshot.plan) {
+    const { operationId, taskCount, hasBackgroundWork, changes } = snapshot.plan
+    if (operationId === autoConfirmId) return
+    // 只处理新收到的预览，重连或确认失败后读取的快照不自动提交。
+    if (
+      fromEvent &&
+      (status.value === 'preparing' || status.value === 'requesting') &&
+      taskCount === 0 &&
+      hasBackgroundWork === false &&
+      !changes.uninstalls.length &&
+      !changes.resolved.length &&
+      !changes.removed?.length
+    ) {
+      // 暂停接单前仍可能有新任务进入，保持进度界面并等待任务收尾。
+      autoConfirmId = operationId
+      void submitUpgrade(operationId, 'wait')
+      return
+    }
+  }
   // 快照用于对账，终态快照也不伪造成新收到的完成事件。
   if (!['downloading', 'switchingSource'].includes(snapshot.status)) downloadAnalytics = null
   upgradePlan.value = snapshot.plan
@@ -552,13 +573,18 @@ const retryWithBuiltin = async () => {
 const confirmUpgrade = async (policy: 'wait' | 'stop') => {
   const plan = upgradePlan.value
   if (!plan || status.value !== 'confirming' || previewBusy.value) return
+  return submitUpgrade(plan.operationId, policy)
+}
+
+const submitUpgrade = async (operationId: string, policy: 'wait' | 'stop') => {
   previewBusy.value = true
   const operation = beginAnalyticsOperation('update_install_requested')
   try {
-    await updateDownloadApi.confirm(plan.operationId, policy)
+    await updateDownloadApi.confirm(operationId, policy)
     operation.finish({ choice: 'install_now', request_outcome: 'accepted' })
   } catch (error) {
     operation.finish({ choice: 'install_now', request_outcome: 'unknown' })
+    if (autoConfirmId === operationId) autoConfirmId = undefined
     message.error(getActionErrorMessage(error, t('bootstrap.pluginConflict.retryFailed')))
     await refreshUpdateDownloadSnapshot()
   } finally {
