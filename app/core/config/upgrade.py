@@ -40,7 +40,7 @@ from app.config.fields.encrypted import EncryptedValue
 from app.config.fields.hints import migrate_legacy_collections, migrate_legacy_fields
 from app.config.types import TzMarker, normalize_path_input
 from app.core.business_readiness import business_stage
-from app.core.config.layout import finish_layout, migrate_layout
+from app.core.config.layout import finish_layout, migrate_layout, migrate_maafw_layout
 from app.models.config import BAAHConfig, GlobalConfig, ScriptEntry
 from app.models.config.setting import DESKTOP_SESSION_TARGET_LIMIT
 from app.models.config.shared import local_timezone
@@ -422,6 +422,10 @@ async def upgrade_data(
         # 必需插件核对都在 plugin_load 内（触发器与下载中心归 business_start）；
         # 只有之前的 zzzod 旧用户备份出错时归外层 config_migration。
         await prepare_plugins()
+    # 普通安装和本地源码库在插件初始化时才挂载，托管激活前再决定是否搬迁。
+    await asyncio.to_thread(
+        migrate_maafw_layout, config, config.config_path / MIGRATION_RECORD
+    )
     if m9a_managed is None:
         # 整理要读 interface，MFW 解析库随插件装进插件环境，所以排在插件就绪之后、
         # 托管集合激活之前（激活后旧键就按插件类丢了）。

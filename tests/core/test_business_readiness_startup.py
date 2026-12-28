@@ -774,3 +774,36 @@ async def run():
 asyncio.run(main(run))
 """
     run_startup(tmp_path, body, managed=True, managed_site=site)
+
+
+def test_maafw_layout_waits_for_ordinary_plugin_environment(tmp_path):
+    """普通安装到 Plugin.initialize 才挂载共享环境，不能在此之前搬走旧视图。"""
+    site = site_of(tmp_path, managed=False)
+    package = site / "maafw_interface"
+    native = package / "native"
+    native.mkdir(parents=True)
+    (package / "__init__.py").touch()
+    (native / "__init__.py").touch()
+    layout = native / "layout.py"
+    layout.write_text('EMBEDDED_COPIES_DIR_PARTS = ("data", "mfw")', encoding="utf-8")
+    view = tmp_path / "data/mfw/1234567890ab/interface.json"
+    view.parent.mkdir(parents=True)
+    view.write_bytes(b"original")
+    with closing(sqlite3.connect(tmp_path / "data/data.db")) as db, db:
+        db.execute("CREATE TABLE version(v text)")
+        db.execute("INSERT INTO version VALUES ('v2.5')")
+    startup = """
+async def run():
+    with no_install():
+        await Config.check_data(prepare_plugins=Plugin.initialize)
+
+asyncio.run(main(run))
+"""
+    run_startup(tmp_path, startup)
+    assert view.read_bytes() == b"original"
+    layout.write_text('def cache_root(base): return base / "cache"', encoding="utf-8")
+    run_startup(tmp_path, startup)
+    assert not view.exists()
+    assert (
+        tmp_path / "cache/mfw/1234567890ab/interface.json"
+    ).read_bytes() == b"original"

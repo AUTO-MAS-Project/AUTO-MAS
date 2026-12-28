@@ -157,25 +157,35 @@ def _migrate_maafw(config: AppConfig) -> bool:
     return True
 
 
+def migrate_maafw_layout(config: AppConfig, record_path: Path) -> None:
+    """插件环境就绪后才能判断当前选用的 MaaFW 是否支持新目录。"""
+    record = read_dict_file(record_path)
+    progress = record.setdefault("steps", {}).setdefault(STEP, {})
+    pending = progress.get("maafw_pending", False)
+    if progress.get("state") == "complete" and not pending:
+        return
+    deferred = not _migrate_maafw(config)
+    if deferred == pending:
+        return
+    if deferred:
+        progress["maafw_pending"] = True
+    else:
+        del progress["maafw_pending"]
+    record.setdefault("version", 2)
+    write_file(record_path, record)
+
+
 def migrate_layout(config: AppConfig, record_path: Path) -> None:
     """激活脚本前移动删除暂存和运行数据；中断后只处理还存在的来源。"""
     record = read_dict_file(record_path)
     if record and record.get("version") != 2:
         raise ValueError("配置迁移记录版本无效")
-    progress = record.get("steps", {}).get(STEP, {})
-    if progress.get("state") == "complete":
-        if progress.get("maafw_pending") and _migrate_maafw(config):
-            del progress["maafw_pending"]
-            write_file(record_path, record)
+    if record.get("steps", {}).get(STEP, {}).get("state") == "complete":
         return
     cfg, data = config.config_path, config.data_path
     cache, state, temp = config.cache_path, config.state_path, config.temp_path
     migrations = config.backup_path / "migrations"
     _merge_settings(config)
-    if not _migrate_maafw(config):
-        record.setdefault("version", 2)
-        record.setdefault("steps", {})[STEP] = {"maafw_pending": True}
-        write_file(record_path, record)
     move_legacy_path(
         cfg / "maa_option.json", cache / "maa/config/maa_option.json", migrations
     )
