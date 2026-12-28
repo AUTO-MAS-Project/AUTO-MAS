@@ -36,7 +36,8 @@ class AutoStartCountdowns:
         if not due:
             return []
         batches: list[list[TimedSlot]] = []
-        for owner, reason, schedule in self._pending:
+        for key, entry in list(self._pending.items()):
+            owner, reason, schedule = key
             if (
                 owner == uid
                 and reason == TaskTriggerReason.TIMED
@@ -44,6 +45,12 @@ class AutoStartCountdowns:
             ):
                 matched = [slot for slot in due if slot in schedule]
                 if matched:
+                    # 暂停期间部分时段可能过期。已受理的跳过只跟随原批次的剩余时段，
+                    # 不能因批次键变化丢失，也不能覆盖本次扫描新到期的时段。
+                    if entry.decision == "skip" and tuple(matched) != schedule:
+                        self._pending[owner, reason, tuple(matched)] = (
+                            self._pending.pop(key)
+                        )
                     batches.append(matched)
                     due = [slot for slot in due if slot not in schedule]
         if due:

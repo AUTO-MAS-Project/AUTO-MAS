@@ -87,6 +87,49 @@ async def test_accepted_skip_survives_paused_scans_only_for_its_time_slot(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("next_minute", [11, 12])
+async def test_skip_survives_partial_expiry_of_a_merged_timed_batch(
+    clock, scheduler, monkeypatch, next_minute
+):
+    manager, _, queues, sid = scheduler
+    first = datetime.now().astimezone().replace(second=0, microsecond=0)
+    second = first + timedelta(minutes=5)
+    later = first + timedelta(minutes=next_minute)
+    uid, queue = await make_queue(queues, sid, now=first, timed=True, cycle=False)
+    for slot in (second, later):
+        queue.TimeSet.add(
+            TimeSet, payload={"Info": {"Time": slot, "Days": [slot.strftime("%A")]}}
+        )
+    await queue.TimeSet.commit()
+    clock.ensure_timed_cursor(first)
+    now = first + timedelta(minutes=9)
+    monkeypatch.setattr(timer, "_local_now", lambda: now)
+    monkeypatch.setattr(auto_start_countdown, "monotonic", lambda: now.timestamp())
+    await clock.timed_start()
+    (merged,) = clock.countdowns.snapshot().items
+    assert clock.countdowns.decide(merged.token, "skip")
+    with monkeypatch.context() as paused:
+        paused.setattr(manager, "_stopping_all", True)
+        now = first + timedelta(minutes=11)
+        await clock.timed_start()
+    await clock.timed_start()
+    assert not manager.task_info
+    assert {slot for owner, _, slot in clock._timed_fired if owner == str(uid)} == {
+        first.replace(tzinfo=None),
+        second.replace(tzinfo=None),
+    }
+    if now < later:
+        assert not clock.countdowns.snapshot().items
+        now = later
+        await clock.timed_start()
+    (independent,) = clock.countdowns.snapshot().items
+    assert clock.countdowns.decide(independent.token, "run")
+    await clock.timed_start()
+    assert len(manager.task_info) == 1
+    assert not clock.countdowns.snapshot().items
+
+
+@pytest.mark.asyncio
 async def test_pause_keeps_startup_skip_but_not_a_rescheduled_cycle(
     clock, scheduler, monkeypatch
 ):
