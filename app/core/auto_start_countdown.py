@@ -47,13 +47,12 @@ class AutoStartCountdowns:
             ):
                 matched = [slot for slot in due if slot in schedule]
                 if matched:
-                    # 仅自然过期时沿用原截止时间；改期则重新倒计时。
-                    # 已受理的跳过仍只消费原批次剩余时段，不包含新到期的时段。
+                    # 未改期的时段保留原截止时间和已受理的选择，不能因同批其他
+                    # 时段过期或改期重复等待。用户改期时仅废弃旧弹窗的操作令牌。
                     remaining = tuple(matched)
-                    if remaining != schedule and (
-                        entry.decision == "skip"
-                        or set(schedule) - set(matched) <= expired
-                    ):
+                    if remaining != schedule:
+                        if set(schedule).difference(remaining, expired):
+                            entry.item.token = uuid4().hex
                         self._pending[owner, reason, remaining] = self._pending.pop(key)
                     batches.append(matched)
                     due = [slot for slot in due if slot not in schedule]
