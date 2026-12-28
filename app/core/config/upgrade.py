@@ -1117,9 +1117,10 @@ class LegacyToolSettings:
 
 
 def legacy_tool_settings(
-    root: Path, *, backup_dir: Path
+    root: Path, *, backup_dir: Path | None = None
 ) -> dict[str, LegacyToolSettings]:
     """只接手有实际设置的工具。beta.1 可能已有更早的 pre-upgrade 备份。"""
+    backup_dir = backup_dir or root.parent / "backup/migrations"
     source = root / "setting.yaml"
     relative = Path("legacy-json/v2.2-tools/setting.yaml")
     backup = backup_dir / relative
@@ -1210,8 +1211,11 @@ def migrate_tool_settings(root: Path, tools: dict[str, LegacyToolSettings]) -> N
         io.write_file(scripts_path, scripts)
 
 
-def migrate_account_webhooks(config_path: Path, *, backup_dir: Path) -> None:
+def migrate_account_webhooks(
+    config_path: Path, *, backup_dir: Path | None = None
+) -> None:
     """仅移除旧账号上遮蔽专项 Webhook 的空基类集合。"""
+    backup_dir = backup_dir or config_path.parent / "backup/migrations"
     path = config_path / "scripts.yaml"
     if not path.is_file() or is_blank_file(path):
         return
@@ -1243,8 +1247,9 @@ def migrate_account_webhooks(config_path: Path, *, backup_dir: Path) -> None:
         _utils_io.write_file(path, document)
 
 
-def retire_baah_plans(config_path: Path, *, backup_dir: Path) -> None:
+def retire_baah_plans(config_path: Path, *, backup_dir: Path | None = None) -> None:
     """归档并移除已停用的 MAS 计划，不接触 BAAH 原生配置。"""
+    backup_dir = backup_dir or config_path.parent / "backup/migrations"
     path = config_path / "plans.yaml"
     if not path.is_file() or is_blank_file(path):
         return
@@ -1266,13 +1271,16 @@ def retire_baah_plans(config_path: Path, *, backup_dir: Path) -> None:
     _utils_io.write_file(path, document)
 
 
-def retire_legacy_hsr_configs(config_path: Path, *, backup_dir: Path) -> list[str]:
+def retire_legacy_hsr_configs(
+    config_path: Path, *, backup_dir: Path | None = None
+) -> list[str]:
     """归档并移除已退役的旧统一星铁托管及其队列引用。
 
     返回值是被移除或清理引用的托管名称；没有可移除项且无残留引用时返回空列表，
     不改写任何文件。原 ``scripts.yaml`` / ``queues.yaml`` 按字节归档到
     ``backup/migrations/retired-hsr-configs/<sha256>/``，备份失败时不修改活动配置。
     """
+    backup_dir = backup_dir or config_path.parent / "backup/migrations"
     scripts_path = config_path / "scripts.yaml"
     queues_path = config_path / "queues.yaml"
     setting_path = config_path / "setting.yaml"
@@ -5066,7 +5074,7 @@ def normalize_m9a_managed_entries(
     script_config_path: Path,
     *,
     registered_types: Collection[str],
-    backup_dir: Path,
+    backup_dir: Path | None = None,
     now: datetime | None = None,
 ) -> ManagedEntriesReport:
     """启动期入口：全部 M9A 用户按 ``managed.py`` 的规则整理一遍，幂等，改了才写盘。
@@ -5077,6 +5085,7 @@ def normalize_m9a_managed_entries(
 
     report = ManagedEntriesReport()
     path = Path(script_config_path)
+    backup_dir = backup_dir or path.parent.parent / "backup/migrations"
     if "M9AConfig" not in registered_types or not path.is_file():
         return report
     tmp = path.with_name(f"{path.name}.m9a-normalizing")

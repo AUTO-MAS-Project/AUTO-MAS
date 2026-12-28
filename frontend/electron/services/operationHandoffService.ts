@@ -19,9 +19,17 @@ function object(value: unknown): Obj {
   return Object.fromEntries(Object.entries(value))
 }
 
+function sameRoots(value: unknown, target: readonly string[]) {
+  return (
+    Array.isArray(value) &&
+    value.length === target.length &&
+    target.every((root, index) => value[index] === root)
+  )
+}
+
 function checkedBackup(value: unknown, id: string, kind: string, online: boolean, twoDir: boolean) {
   const b = object(value)
-  if (JSON.stringify(b.directories) !== JSON.stringify(twoDir ? currentRoots : legacyRoots))
+  if (!sameRoots(b.directories, twoDir ? currentRoots : legacyRoots))
     throw new Error('备份目录清单无效')
   if (
     kind === 'first_run' &&
@@ -156,11 +164,11 @@ export class OperationHandoff {
     if (result.oldBackendExited !== true) throw new Error('Runtime 未确认旧后端退出')
     // 旧批次的完整三目录快照可能由新版 Runtime 复用或重备。以已落盘的范围为准。
     const roots = requested === undefined ? backupDirectories(run.hello.capabilities) : requested
-    const twoDir = JSON.stringify(roots) === JSON.stringify(currentRoots)
+    const twoDir = sameRoots(roots, currentRoots)
     if (
       twoDir
         ? !run.hello.capabilities.includes('operation.two_dir_backup.v1')
-        : JSON.stringify(roots) !== JSON.stringify(legacyRoots)
+        : !sameRoots(roots, legacyRoots)
     )
       throw new Error('备份目录清单无效')
     return checkedBackup(result.backup, this.id, kind, false, twoDir)

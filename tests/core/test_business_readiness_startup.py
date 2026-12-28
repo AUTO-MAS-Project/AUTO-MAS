@@ -819,6 +819,7 @@ asyncio.run(main(run))
     for source, target in regenerated.items():
         assert not (tmp_path / source).exists()
         assert (tmp_path / target / "marker").is_file()
+    assert not (tmp_path / "data/cache").exists()
     assert (
         tmp_path / "cache/mfw/1234567890ab/interface.json"
     ).read_bytes() == b"original"

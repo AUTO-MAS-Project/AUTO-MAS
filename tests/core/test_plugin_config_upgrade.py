@@ -667,7 +667,7 @@ def test_interrupted_plan_write_does_not_leave_migration_marker(tmp_path, monkey
     config = tmp_path / "config"
     config.mkdir()
     marker = tmp_path / "backup" / (operation + ".migration")
-    retire_baah_plans(config, backup_dir=tmp_path / "backup/migrations")
+    retire_baah_plans(config)
     assert not marker.exists()
     plans = config / "plans.yaml"
     plans.write_text(
@@ -680,5 +680,5 @@ def test_interrupted_plan_write_does_not_leave_migration_marker(tmp_path, monkey
 
     monkeypatch.setattr(config_io, "atomic_write", fail)
     with pytest.raises(OSError, match="interrupted"):
-        retire_baah_plans(config, backup_dir=tmp_path / "backup/migrations")
+        retire_baah_plans(config)
     assert "BAAHPlanConfig" in plans.read_text(encoding="utf8")

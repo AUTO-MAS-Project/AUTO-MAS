@@ -188,6 +188,7 @@ T02（`python -m app.plugin.release_query`）提供 `catalog`、`yanks` 及并�
     - `backup/`（操作备份、升级备份、`GeneralBackups`、`MaaFWBackups`、`migrations/` 旧档）、`history/`（运行附件日志/截图/录像）、`debug/`、`temp/`（含脚本 `Temp`、`fluxdown/install_tmp`、`.script-removals`）。
   - **一次性迁移**：通过主仓 `app/core/config/upgrade.py` 的 `.config-migration-v2.json`（`MIGRATION_RECORD`）新增迁移步骤一次性完成存量路径与凭据迁移，并收口各处 `Path.cwd()` 直拼路径到 `Config` 统一属性。迁入 `setting.yaml` 的 `LOCAL=user` 密文凭据跨机器/跨用户还原无法解密时须显式报错提示重新录入，不得静默回退。
   - **启动迁移** 以 `.config-migration-v2.json` 的 `steps.data_directory_layout` 为检查点。旧 MaaFW 插件仍使用原视图时，记录 `maafw_pending`，在插件更新后补迁。运行池同卷改名，目标已存在时保留本机版本并把旧件移到 `backup/migrations/conflicts/`。凭据按通道和账号合入 `setting.yaml` 的 `WindowsCredentials`，新旧密文冲突时保留原件并报错。换机或更换 Windows 用户后无法解密时提示重新录入。
+  - **缓存迁盘** 首次迁移及 MaaFW 补迁时，`cache/` 须与旧目录同卷，以保留硬链接。遇到跨卷错误，原件保留在原处。请将 `cache/` 恢复到同卷后重启，待迁移完成再整体迁盘并建立目录链接。
   - **升级状态** 本机归档登记与清理记录留在 `state/upgrade-backup-state.json`，`data/.upgrade-backup-version` 随 `data.db` 一起恢复，迁移期间在版本前标记 `pending:`，业务就绪才清除，避免用半迁移的数据覆盖回退点。这里的两目录范围只适用于操作备份，手动导出与升级快照仍按各自规则处理附件。
   - **两目录语义说明**：`data/history.db` 保留在 `data/` 随操作备份回滚（确保索引库结构可回退）；`history/` 不再回滚，回滚期间新产生的附件孤儿文件或已被 prune 的旧附件缺失属可接受的非致命状态。
 - **跨仓协商、旧包兼容与样例同步**：

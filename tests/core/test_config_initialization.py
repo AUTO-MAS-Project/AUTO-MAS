@@ -1,5 +1,6 @@
 """空白用户目录的配置启动与落盘，资源仍从源码目录读取。"""
 
+import errno
 import json
 import os
 import sqlite3
@@ -359,6 +360,7 @@ def test_layout_upgrade_preserves_settings_hardlinks_and_ledger(tmp_path):
         config / "desktop-session/credentials.json", {"user": {"mode": "credssp"}}
     )
     config_io.write_file(config / "local-rdp/credentials.json", {"host/target": "AQID"})
+    uid = "12345678-90ab-4cde-8000-123456789abc"
     fixtures = {
         "data/maafw_runner_jobs/job": "temp/maafw_runner_jobs/job",
         "data/maafw_project_locks/lock": "state/maafw_project_locks/lock",
@@ -369,7 +371,7 @@ def test_layout_upgrade_preserves_settings_hardlinks_and_ledger(tmp_path):
         "data/maafw_agent_constraints/agent": "cache/maafw_agent_constraints/agent",
         "config/maafw_env_cache/probe": "cache/maafw_env_cache/probe",
         "config/maafw_agent_venvs/python": "cache/maafw_agent_venvs/python",
-        "data/script/MaaFWBackups/original": "backup/script/MaaFWBackups/original",
+        f"data/{uid}/MaaFWBackups/original": f"backup/{uid}/MaaFWBackups/original",
         "config/maafw_runtime_pool/library": "cache/maafw_runtime_pool/library",
         "config/desktop-session/pending_reboot_resolved.json": "state/desktop-session/pending_reboot_resolved.json",
         "config/legacy-json/old.json": "backup/migrations/legacy-json/old.json",
@@ -378,8 +380,8 @@ def test_layout_upgrade_preserves_settings_hardlinks_and_ledger(tmp_path):
         "data/fluxdown/bin/fluxdown.exe": "cache/fluxdown/bin/fluxdown.exe",
         "data/fluxdown_server/token": "state/fluxdown/server/token",
         "data/GameApk/game.apk": "cache/downloads/GameApk/game.apk",
-        "data/script/GeneralBackups/save": "backup/script/GeneralBackups/save",
-        "data/script/Temp/config.temp": "temp/script/Temp/config.temp",
+        f"data/{uid}/GeneralBackups/save": f"backup/{uid}/GeneralBackups/save",
+        f"data/{uid}/Temp/config.temp": f"temp/{uid}/Temp/config.temp",
         "data/plugin-market-official-v2-cache.json": "cache/plugin-market-official-v2-cache.json",
     }
     for name in fixtures:
@@ -486,6 +488,7 @@ def test_fluxdown_preserves_active_directory(isolated_app_paths, portable):
 
     config = isolated_app_paths
     for folder in (
+        "fluxdown/bin",
         "fluxdown/server",
         "fluxdown/local",
         "fluxdown_server",
@@ -494,6 +497,7 @@ def test_fluxdown_preserves_active_directory(isolated_app_paths, portable):
         root = config.data_path / folder
         root.mkdir(parents=True)
         (root / "origin").write_text(folder)
+    (config.data_path / "fluxdown/bin/cli.exe").touch()
     if portable:
         (config.data_path / "fluxdown_local/portable_data").mkdir()
     settings = config.config_path / "setting.yaml"
@@ -511,6 +515,57 @@ def test_fluxdown_preserves_active_directory(isolated_app_paths, portable):
         config.cache_path / "fluxdown/bin/cli.exe"
     )
     assert len(list((config.backup_path / "migrations/conflicts").rglob("origin"))) == 2
+
+
+def test_layout_retries_cross_volume_cache_before_rewriting_fluxdown(
+    isolated_app_paths, monkeypatch
+):
+    from app.core.config.layout import migrate_layout
+
+    config = isolated_app_paths
+    settings = config.config_path / "setting.yaml"
+    record = config.config_path / ".config-migration-v2.json"
+    exe = config.data_path / "fluxdown/bin/cli.exe"
+    exe.parent.mkdir(parents=True)
+    exe.touch()
+    config_io.write_file(settings, {"Update": {"FluxdownPath": str(exe)}})
+    rename = Path.rename
+
+    def cross_volume(source, target):
+        if source == exe.parent:
+            raise OSError(errno.EXDEV, "cross-device")
+        return rename(source, target)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "rename", cross_volume)
+        with pytest.raises(OSError, match="同卷"):
+            migrate_layout(config, record)
+    assert exe.is_file() and not record.exists()
+    assert config_io.read_dict_file(settings)["Update"]["FluxdownPath"] == str(exe)
+    migrate_layout(config, record)
+    target = config.cache_path / "fluxdown/bin/cli.exe"
+    assert target.is_file() and not exe.exists()
+    assert config_io.read_dict_file(settings)["Update"]["FluxdownPath"] == str(target)
+
+
+def test_layout_recovers_lone_marker_and_leaves_unmanaged_paths(isolated_app_paths):
+    from app.core.config.layout import migrate_layout
+
+    config = isolated_app_paths
+    pending = config.data_path / ".upgrade-backup-migrating"
+    pending.write_text("v5.9.0")
+    user_dir = config.data_path / "custom/Temp"
+    user_dir.mkdir(parents=True)
+    settings = config.config_path / "setting.yaml"
+    original = {"Update": {"FluxdownPath": "data/fluxdown/bin/missing.exe"}}
+    config_io.write_file(settings, original)
+    migrate_layout(config, config.config_path / ".config-migration-v2.json")
+    assert not pending.exists()
+    assert (
+        config.data_path / ".upgrade-backup-version"
+    ).read_text() == "pending:v5.9.0"
+    assert user_dir.is_dir()
+    assert config_io.read_dict_file(settings) == original
 
 
 def test_worker_tools_need_no_host_config(tmp_path):
