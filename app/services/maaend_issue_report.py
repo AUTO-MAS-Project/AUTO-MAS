@@ -431,6 +431,7 @@ class LogBundleSelection:
 class MaaEndInstallation:
     root: Path
     existing_exports: tuple[Path, ...] = ()
+    reuse_enabled: bool = True
 
 
 @dataclass(frozen=True)
@@ -516,16 +517,20 @@ def resolve_package_log_bundles(
             skipped_installations += 1
             continue
         run = _config_value(script, "Run")
-        previous = ()
-        if (
-            isinstance(run, Mapping)
-            and _config_value(run, rule.reuse_flag_field) is True
-        ):
-            saved = _LOG_BUNDLE_PATH.validate_python(
-                _config_value(run, rule.reuse_directory_field)
+        settings = run if isinstance(run, Mapping) else {}
+        # 关闭自动归档不会删除旧包。保留目录用于辨别归属，复用权限另行判断。
+        saved = _LOG_BUNDLE_PATH.validate_python(
+            _config_value(settings, rule.reuse_directory_field)
+        )
+        installations.append(
+            MaaEndInstallation(
+                root,
+                existing_exports=(
+                    saved or diagnostic_root / rule.default_reuse_directory,
+                ),
+                reuse_enabled=_config_value(settings, rule.reuse_flag_field) is True,
             )
-            previous = (saved or diagnostic_root / rule.default_reuse_directory,)
-        installations.append(MaaEndInstallation(root, existing_exports=previous))
+        )
     result = resolve_log_bundles(
         installations,
         layout=rule.layout,
@@ -543,38 +548,42 @@ def resolve_log_bundles(
 ) -> LogBundleSelection:
     """每个安装优先复用最近自动归档，缺失时按原 MXU 顺序导出当前现场。"""
 
-    installations: dict[Path, dict[Path, None]] = {}
+    prefixes: dict[Path, str] = {}
+    # 同一归档目录按物理安装合并。该安装至少有一个配置允许复用此目录时才能选包。
+    archive_sources: dict[Path, dict[Path, bool]] = {}
     for script in scripts:
-        saved_roots = installations.setdefault(script.root.resolve(), {})
-        saved_roots.update(dict.fromkeys(script.existing_exports))
-    if not installations:
+        root = script.root.resolve()
+        if root not in prefixes:
+            project, _ = read_project_info(root, layout.project_identity_file)
+            prefixes[root] = f"{project}-logs-"
+        for saved_root in script.existing_exports:
+            sources = archive_sources.setdefault(saved_root.resolve(), {})
+            sources[root] = sources.get(root, False) or script.reuse_enabled
+    if not prefixes:
         raise ValueError("请先配置 MaaEnd 安装路径")
 
-    # MXU 目录名没有安装标识。先核对所有候选的归属，再从每个安装独占的候选中选最新一份。
-    candidates_by_root: dict[Path, list[Path]] = {}
-    owners: dict[Path, set[Path]] = {}
-    for root_path, saved_roots in installations.items():
-        project, _ = read_project_info(root_path, layout.project_identity_file)
-        candidates_by_root[root_path] = []
-        for saved_root in saved_roots:
-            if not saved_root.is_dir():
+    candidates_by_root: dict[Path, list[Path]] = {root: [] for root in prefixes}
+    for saved_root, sources in archive_sources.items():
+        if not any(sources.values()) or not saved_root.is_dir():
+            continue
+        for directory in saved_root.iterdir():
+            # MXU 目录名没有安装标识。即使只有一个安装仍允许复用，也要排除历史来源歧义。
+            owners = [
+                root for root in sources if directory.name.startswith(prefixes[root])
+            ]
+            if len(owners) != 1 or not sources[owners[0]]:
                 continue
-            for directory in saved_root.iterdir():
-                if (
-                    directory.is_dir()
-                    and not directory.is_symlink()
-                    and not directory.is_junction()
-                    and directory.name.startswith(f"{project}-logs-")
-                    and _parse_export_timestamp(directory.name) is not None
-                    and any(directory.glob(f"{directory.name}-part*.zip"))
-                ):
-                    candidate = directory.resolve()
-                    candidates_by_root[root_path].append(candidate)
-                    owners.setdefault(candidate, set()).add(root_path)
+            if (
+                directory.is_dir()
+                and not directory.is_symlink()
+                and not directory.is_junction()
+                and _parse_export_timestamp(directory.name) is not None
+                and any(directory.glob(f"{directory.name}-part*.zip"))
+            ):
+                candidates_by_root[owners[0]].append(directory)
 
     result = LogBundleSelection()
-    for root_path, archives in candidates_by_root.items():
-        candidates = [path for path in archives if len(owners[path]) == 1]
+    for root_path, candidates in candidates_by_root.items():
         if candidates:
             latest = max(
                 candidates,

@@ -58,14 +58,15 @@ def test_current_config_reuses_only_enabled_archives(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize("custom", [False, True])
+@pytest.mark.parametrize("second_enabled", [True, False])
 def test_shared_same_project_archives_require_separate_exports(
-    tmp_path: Path, custom: bool
+    tmp_path: Path, custom: bool, second_enabled: bool
 ) -> None:
     archive_root = tmp_path / ("custom" if custom else "maaend")
     old = archive_root / "Same-logs-1.0-20261129-220000"
     old.mkdir(parents=True)
     with ZipFile(old / f"{old.name}-part01.zip", "w") as bundle:
-        bundle.writestr("app.log", "unknown")
+        bundle.writestr("app.log", "second-before-switch")
 
     scripts = []
     for name in ("first", "second"):
@@ -77,7 +78,7 @@ def test_shared_same_project_archives_require_separate_exports(
             {
                 "info": {"path": str(install)},
                 "run": {
-                    "if_save_log_bundle": True,
+                    "if_save_log_bundle": name == "first" or second_enabled,
                     "log_bundle_path": str(archive_root) if custom else "",
                 },
             }
@@ -90,6 +91,7 @@ def test_shared_same_project_archives_require_separate_exports(
     assert same.directories == [str(old)]
     assert not same.needs_directory
 
+    # 关闭第二套安装的自动归档不会删除旧包，也不能让第一套安装认领它。
     probe = resolve_package_log_bundles(_RULE, scripts, diagnostic_root=tmp_path)
     assert probe.needs_directory
     assert not probe.directories
@@ -108,7 +110,10 @@ def test_shared_same_project_archives_require_separate_exports(
             assert bundle.read("app.log") == expected
 
 
-def test_ambiguous_latest_archive_does_not_hide_an_exclusive_one(tmp_path: Path):
+@pytest.mark.parametrize("second_enabled", [True, False])
+def test_ambiguous_latest_archive_does_not_hide_an_exclusive_one(
+    tmp_path: Path, second_enabled: bool
+):
     first, second = tmp_path / "first", tmp_path / "second"
     for install in (first, second):
         install.mkdir()
@@ -123,7 +128,7 @@ def test_ambiguous_latest_archive_does_not_hide_an_exclusive_one(tmp_path: Path)
         [
             MaaEndInstallation(first, (shared.parent,)),
             MaaEndInstallation(first, (private.parent,)),
-            MaaEndInstallation(second, (shared.parent,)),
+            MaaEndInstallation(second, (shared.parent,), reuse_enabled=second_enabled),
         ],
         layout=_LAYOUT,
     )
