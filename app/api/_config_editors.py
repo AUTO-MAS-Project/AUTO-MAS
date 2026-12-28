@@ -39,6 +39,10 @@ def config_editor_context(entry: ConfigEntry) -> ConfigEditorContext:
         ),
         frontendSurfaces=Plugin.resolve_frontend_surfaces(entry),
         extraPages=Plugin.resolve_extra_frontend_pages(entry),
+        hasWebhooks=(
+            isinstance(entry, UserEntry)
+            and "custom_webhooks" in type(entry)._cfg_collection_fields
+        ),
         locked=entry.is_locked,
     )
     registration = Plugin.registered_script(record) if record is not None else None

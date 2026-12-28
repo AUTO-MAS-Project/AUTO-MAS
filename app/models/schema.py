@@ -493,6 +493,7 @@ class ConfigEditorContext(BaseModel):
     backupTargets: list[BackupTargetHint] = Field(default_factory=list)
     frontendSurfaces: dict[str, FrontendSurfaceMount] = Field(default_factory=dict)
     extraPages: dict[str, FrontendSurfaceMount] = Field(default_factory=dict)
+    hasWebhooks: bool = False
 
 
 class ConfigSnapshotOut(OutBase):

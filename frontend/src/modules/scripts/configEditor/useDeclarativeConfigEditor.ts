@@ -193,7 +193,7 @@ export function useDeclarativeConfigEditor(
         ui: document.ui,
         editor,
         uiSources,
-        hasWebhooks: selected.mode === 'user' && 'custom_webhooks' in document,
+        hasWebhooks: selected.mode === 'user' && (editor?.hasWebhooks ?? false),
         values,
       }
     },

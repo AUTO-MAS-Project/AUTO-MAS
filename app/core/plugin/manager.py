@@ -2053,10 +2053,9 @@ class _PluginManager:
         name, frontend, surfaces = target
 
         for binding in frontend.bindings:
-            extra = binding.surface == "extra" and (
-                binding.planType is not None
-                and "plan" in surfaces
-                or binding.scriptType is not None
+            extra = (
+                binding.surface == "extra"
+                and binding.scriptType is not None
                 and surfaces[0] in ("script", "user")
             )
             if binding.surface in surfaces or extra:

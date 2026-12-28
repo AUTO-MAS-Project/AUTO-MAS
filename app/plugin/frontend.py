@@ -226,7 +226,6 @@ class MountedFrontend:
         if plan_type is not None:
             plan = {"planType": plan_type}
             targets["plan"] = [plan]
-            targets["extra"].append(plan)
 
         seen = set()
         for index, raw in enumerate(bindings):

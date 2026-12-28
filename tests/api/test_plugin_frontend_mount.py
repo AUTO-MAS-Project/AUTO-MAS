@@ -554,6 +554,7 @@ async def test_script_and_user_bindings_authorize_actual_targets(
         assert set(mounts) == expected
         assert all(mount["pageId"] == "editor" for mount in mounts.values())
         assert editor["extraPages"]["editor"]["artifacts"]["web"]["entry"] == "plan.js"
+        assert editor["hasWebhooks"] is (route == "user/get")
     for path, body in (
         ("/api/scripts/update", {**ids, "data": {"Run": {"Retries": 4}}}),
         ("/api/scripts/user/update", {**user_ids, "data": {"Info": {"Id": "demo"}}}),
@@ -1053,7 +1054,7 @@ async def test_layout_and_components_manifest_validation_and_serving(
     }
     data["bindings"] = [
         {"surface": "plan", "planType": "Demo15PlanConfig", "page": "plan"},
-        {"surface": "extra", "planType": "Demo15PlanConfig", "page": "hybrid"},
+        {"surface": "extra", "scriptType": "Demo15", "page": "hybrid"},
     ]
     manifest.write_text(json.dumps(data), encoding="utf8")
     await Plugin.enable(record)
