@@ -20,4 +20,5 @@ export type ConfigEditorContext = {
     backupTargets?: Array<BackupTargetHint>;
     frontendSurfaces?: Record<string, FrontendSurfaceMount>;
     extraPages?: Record<string, FrontendSurfaceMount>;
+    hasWebhooks?: boolean;
 };
