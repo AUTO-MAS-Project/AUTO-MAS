@@ -1,23 +1,56 @@
 import { useConfigLoader, type ConfigSnapshot } from '@/core/config/configUiSync'
-import { getScriptUsers } from './public/users'
+import { Service } from '@/api'
 import { ref, watch } from 'vue'
 import { restoreScriptListScroll } from '@/modules/scripts/scriptListScroll'
 import { fetchPluginScriptTypes } from '@/core/plugins/usePluginScriptTypes'
+import type { PluginScriptTypes } from '@/core/plugins/pluginScriptTypes'
 import { useScriptApi } from '@/core/scripts/useScriptApi'
 import { translate as t } from '@/core/i18n'
 import { getApiErrorMessage } from '@/core/api/apiError'
-import { toScriptListItem, type ScriptListItem } from './scriptListModel'
+import {
+  toScriptListItem,
+  toScriptListUser,
+  type ScriptListItem,
+  type ScriptListUser,
+} from '@/modules/scripts/scriptListModel'
 
 const logger = window.electronAPI.getLogger('脚本列表')
 
-export function useScriptList() {
-  const { getScripts, error: requestError } = useScriptApi()
-  const loading = ref(false)
+export function useScriptList({ rememberScroll = false } = {}) {
+  const { getScripts, loading, error: requestError } = useScriptApi()
   const error = ref<string | null>(null)
   const scripts = ref<ScriptListItem[]>([])
   const loadedOnce = ref(false)
-  // 等成功读取的列表渲染完成，再恢复并消费已记住的位置。
-  watch(scripts, restoreScriptListScroll, { flush: 'post' })
+  if (rememberScroll) {
+    // 等成功读取的列表渲染完成，再恢复并消费已记住的位置。
+    watch(scripts, restoreScriptListScroll, { flush: 'post' })
+  }
+
+  const getScriptUsers = async (
+    scriptId: string,
+    plugins?: PluginScriptTypes
+  ): Promise<{ users: ScriptListUser[]; error: string | null }> => {
+    try {
+      const response = await Service.getUserApiScriptsUserGetPost({ scriptId })
+      if (response.code !== 200)
+        throw new Error(response.message || t('core.apiErrors.userListFailed'))
+      const types = plugins ?? (await fetchPluginScriptTypes())
+      const users = response.index.flatMap(index => {
+        const user = toScriptListUser(
+          scriptId,
+          index,
+          response.data[index.uid],
+          types.byUserConfigType.get(index.type)
+        )
+        return user ? [user] : []
+      })
+      return { users, error: null }
+    } catch (err) {
+      const detail = getApiErrorMessage(err, t('core.apiErrors.userListFailed'))
+      logger.warn(`获取脚本 ${scriptId} 的用户数据失败: ${detail}`)
+      return { users: [], error: detail }
+    }
+  }
 
   // 列表仅获取并组合展示数据，不重建专项配置或参与配置保存。
   const getScriptsWithUsers = async (
@@ -27,7 +60,12 @@ export function useScriptList() {
     try {
       // 列表页呈现失败原因与重试，避免请求层再弹同一错误。
       const [scripts, plugins] = await Promise.all([
-        getScripts({ showError: false, read }),
+        getScripts(false, {
+          showError: false,
+          read: response => {
+            read?.(response)
+          },
+        }),
         fetchPluginScriptTypes(read),
       ])
       error.value = requestError.value
@@ -64,5 +102,5 @@ export function useScriptList() {
     }
   })
 
-  return { scripts, loadedOnce, loadScripts, loading, error }
+  return { scripts, loadedOnce, loadScripts, getScriptUsers, loading, error }
 }

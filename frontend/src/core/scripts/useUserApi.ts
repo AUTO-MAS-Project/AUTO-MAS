@@ -1,8 +1,8 @@
 import { apiOutcome, observeFeature } from '@/core/telemetry/featureAnalytics'
 import { beginUserChanges, rememberUserAnalytics } from '@/core/telemetry/userAnalytics'
-import { assertApiSuccess } from '@/core/api/apiResult'
-import { useRequestError } from '@/core/api/useRequestError'
+import { getApiErrorCode, getApiErrorMessage } from '@/core/api/apiError'
 import { ref } from 'vue'
+import { message } from 'ant-design-vue'
 import { translate as t } from '@/core/i18n'
 import { Service } from '@/api'
 import type {
@@ -40,7 +40,8 @@ interface AddUserOptions {
 
 export function useUserApi() {
   const loading = ref(false)
-  const { error, reportError } = useRequestError()
+  const error = ref<string | null>(null)
+  const addUserErrorCode = ref<number | null>(null)
 
   // 添加用户
   const addUser = async (
@@ -52,6 +53,7 @@ export function useUserApi() {
 
     loading.value = true
     error.value = null
+    addUserErrorCode.value = null
     const showError = options.showError ?? true
 
     try {
@@ -62,7 +64,11 @@ export function useUserApi() {
 
       const response = await Service.addUserApiScriptsUserAddPost(requestData)
 
-      assertApiSuccess(response)
+      if (response.code !== 200) {
+        addUserErrorCode.value = response.code ?? null
+        const errorMsg = response.message || t('core.apiErrors.userAddFailed')
+        throw new Error(errorMsg)
+      }
 
       operation.finish({ script_type, outcome: response.userId ? 'success' : 'failure' })
       if (options.playSuccessSound !== false) {
@@ -73,7 +79,12 @@ export function useUserApi() {
       return response
     } catch (err) {
       operation.finish({ script_type, outcome: 'failure' })
-      reportError(err, t('core.apiErrors.userAddFailed'), showError)
+      addUserErrorCode.value ??= getApiErrorCode(err)
+      const errorMsg = getApiErrorMessage(err, t('core.apiErrors.userAddFailed'))
+      error.value = errorMsg
+      if (showError) {
+        message.error(errorMsg)
+      }
       return null
     } finally {
       loading.value = false
@@ -125,7 +136,9 @@ export function useUserApi() {
     } catch (err) {
       finishChanges('failure')
       operation.finish({ ...dimensions, outcome: 'failure' })
-      reportError(err, t('core.apiErrors.userSaveFailed'))
+      const errorMsg = getApiErrorMessage(err, t('core.apiErrors.userSaveFailed'))
+      error.value = errorMsg
+      message.error(errorMsg)
       return false
     } finally {
       loading.value = false
@@ -145,13 +158,18 @@ export function useUserApi() {
 
       const response = await Service.getUserApiScriptsUserGetPost(requestData)
 
-      assertApiSuccess(response)
+      if (response.code !== 200) {
+        const errorMsg = response.message || t('core.apiErrors.userListFailed')
+        throw new Error(errorMsg)
+      }
 
       for (const [id, user] of Object.entries(response.data))
         rememberUserAnalytics(scriptId, id, userAnalyticsInfo(user))
       return response
     } catch (err) {
-      reportError(err, t('core.apiErrors.userListFailed'))
+      const errorMsg = getApiErrorMessage(err, t('core.apiErrors.userListFailed'))
+      error.value = errorMsg
+      message.error(errorMsg)
       return null
     } finally {
       loading.value = false
@@ -176,7 +194,10 @@ export function useUserApi() {
         apiOutcome
       )
 
-      assertApiSuccess(response)
+      if (response.code !== 200) {
+        const errorMsg = response.message || t('core.apiErrors.userDeleteFailed')
+        throw new Error(errorMsg)
+      }
 
       // 播放删除用户成功音频
       const { playSound } = useAudioPlayer()
@@ -184,7 +205,9 @@ export function useUserApi() {
 
       return true
     } catch (err) {
-      reportError(err, t('core.apiErrors.userDeleteFailed'))
+      const errorMsg = getApiErrorMessage(err, t('core.apiErrors.userDeleteFailed'))
+      error.value = errorMsg
+      message.error(errorMsg)
       return false
     } finally {
       loading.value = false
@@ -193,6 +216,7 @@ export function useUserApi() {
 
   // 重新排序用户
   const reorderUser = async (scriptId: string, userIds: string[]): Promise<boolean> => {
+    // loading.value = true
     error.value = null
 
     try {
@@ -212,12 +236,19 @@ export function useUserApi() {
         apiOutcome
       )
 
-      assertApiSuccess(response)
+      if (response.code !== 200) {
+        const errorMsg = response.message || t('core.apiErrors.userOrderFailed')
+        throw new Error(errorMsg)
+      }
 
       return true
     } catch (err) {
-      reportError(err, t('core.apiErrors.userOrderFailed'))
+      const errorMsg = getApiErrorMessage(err, t('core.apiErrors.userOrderFailed'))
+      error.value = errorMsg
+      message.error(errorMsg)
       return false
+    } finally {
+      // loading.value = false
     }
   }
 
@@ -252,7 +283,9 @@ export function useUserApi() {
 
       return true
     } catch (err) {
-      reportError(err, t('core.apiErrors.userConfigOpenFailed'))
+      const errorMsg = getApiErrorMessage(err, t('core.apiErrors.userConfigOpenFailed'))
+      error.value = errorMsg
+      message.error(errorMsg)
       return false
     } finally {
       loading.value = false
@@ -262,6 +295,7 @@ export function useUserApi() {
   return {
     loading,
     error,
+    addUserErrorCode,
     addUser,
     getUsers,
     updateUser,

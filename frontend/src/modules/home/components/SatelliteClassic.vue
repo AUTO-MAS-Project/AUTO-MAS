@@ -23,15 +23,22 @@
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useTheme } from '@/core/appearance/useTheme'
-import { centerIconUrl } from '@/modules/home/satellite-config'
-import { useSatelliteData } from '../satellite/useSatelliteData'
+import { useScriptApi } from '@/core/scripts/useScriptApi'
+import { fetchPluginScriptTypes } from '@/core/plugins/usePluginScriptTypes'
+import {
+  buildOrbitModules,
+  centerIconUrl,
+  orbitKeysByScriptId,
+} from '@/modules/home/satellite-config'
+import { useSatelliteStatus } from '@/modules/home/useSatelliteStatus'
 import { requestUpdateCheck } from '@/core/update/useUpdateChecker'
 import { usePerformanceStore } from '@/core/appearance/performance'
-import { createCenterPokeCounter } from '../satellite/centerPoke'
-import { useSatelliteViewport } from '../satellite/useSatelliteViewport'
-import { createAnimationFrameScheduler } from '../satellite/frameScheduler'
-import { SatelliteScene, type SatellitePick } from '../satellite-classic/satelliteScene'
-import SatelliteEffectsPausedChip from '../satellite/SatelliteEffectsPausedChip.vue'
+import { connectionState, onConnected } from '@/core/websocket/connection'
+import { createCenterPokeCounter } from '@/modules/home/satellite/centerPoke'
+import { useSatelliteViewport } from '@/modules/home/satellite/useSatelliteViewport'
+import { createAnimationFrameScheduler } from '@/modules/home/satellite/frameScheduler'
+import { SatelliteScene, type SatellitePick } from '@/modules/home/satellite-classic/satelliteScene'
+import SatelliteEffectsPausedChip from '@/modules/home/satellite/SatelliteEffectsPausedChip.vue'
 
 /** 同时在飞的浮字上限；快速连点时先到的先让位，免得 DOM 和合成层无限堆 */
 const MAX_STAR_BURSTS = 12
@@ -39,13 +46,14 @@ const MAX_STAR_BURSTS = 12
 const { t } = useI18n()
 const logger = window.electronAPI.getLogger('卫星动画')
 const { isDark } = useTheme()
+const { getScripts } = useScriptApi()
 const performanceStore = usePerformanceStore()
 // 卫星提示来自配置与持久化历史查询，由组件已有轮询刷新
 const {
   statuses: satelliteStatuses,
-  loadVisibleModules,
+  setScriptKeys: setSatelliteScriptKeys,
   refresh: refreshSatelliteStatuses,
-} = useSatelliteData(t, logger)
+} = useSatelliteStatus()
 
 const container = ref<HTMLDivElement | null>(null)
 const loading = ref(true)
@@ -59,8 +67,12 @@ const effectsPaused = computed(
 let scene: SatelliteScene | null = null
 let pendingScene: SatelliteScene | null = null
 let isUnmounted = false
-const { suspended, observe, startStatusPolling, stopStatusPolling, waitBackendReady } =
-  useSatelliteViewport(container, handleResize, refreshSatelliteStatuses)
+let disposeBackendReadyListener: (() => void) | null = null
+const { suspended, observe, startStatusPolling, stopStatusPolling } = useSatelliteViewport(
+  container,
+  handleResize,
+  refreshSatelliteStatuses
+)
 const frameScheduler = createAnimationFrameScheduler(requestAnimationFrame, cancelAnimationFrame)
 const centerPoke = createCenterPokeCounter()
 const activeStarBursts: HTMLSpanElement[] = []
@@ -159,7 +171,9 @@ onMounted(async () => {
 
 onUnmounted(() => {
   isUnmounted = true
+  disposeBackendReadyListener?.()
   frameScheduler.cancel()
+  stopStatusPolling()
   disposeStarBursts()
   pendingScene?.dispose()
   pendingScene = null
@@ -169,9 +183,33 @@ onUnmounted(() => {
 
 // ==================== 场景 ====================
 
+// 后端未就绪（主 WS 未 open）时不发请求：启动遮罩期间立即初始化会把脚本列表与
+// 配置查询打向尚未监听的端口，请求直接以 "Network Error" 弹错，卫星也会整场不渲染。
+function waitBackendReady(): Promise<void> {
+  if (connectionState().value === 'open') return Promise.resolve()
+  return new Promise(resolve => {
+    disposeBackendReadyListener = onConnected(() => {
+      disposeBackendReadyListener = null
+      resolve()
+    })
+  })
+}
+
 async function initScene(): Promise<void> {
-  const modules = await loadVisibleModules(() => !!container.value && !isUnmounted)
+  let userScripts: Awaited<ReturnType<typeof getScripts>> = []
+  let declarations: Awaited<ReturnType<typeof fetchPluginScriptTypes>> | undefined
+  try {
+    ;[userScripts, declarations] = await Promise.all([getScripts(), fetchPluginScriptTypes()])
+  } catch (err) {
+    logger.warn(`获取脚本列表失败，按空集合处理: ${String(err)}`)
+  }
   if (!container.value || isUnmounted) return
+
+  const modules = buildOrbitModules(userScripts, declarations?.byScriptKey.values() ?? [], t)
+  setSatelliteScriptKeys(orbitKeysByScriptId(modules))
+  if (modules.length === 0) {
+    logger.info('没有可显示的卫星模块，仅渲染中心图标和轨道')
+  }
 
   const created = new SatelliteScene(container.value, {
     lowPerformance: performanceStore.lowPerformanceMode,

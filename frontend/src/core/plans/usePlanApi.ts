@@ -1,13 +1,14 @@
 import { translate as t } from '@/core/i18n'
+import { ref } from 'vue'
 import { message } from 'ant-design-vue'
 import type { PlanCreateIn, PlanDeleteIn, PlanGetIn, PlanReorderIn, PlanUpdateIn } from '@/api'
 import { Service } from '@/api'
 import { useAudioPlayer } from '@/core/services/useAudioPlayer'
-import {
-  analyticsCountBucket,
-  beginAnalyticsOperation,
-  rememberAnalyticsValue,
-} from '@/core/telemetry/analytics'
+type PlanCreateTarget = {
+  createType: PlanCreateIn['type']
+  configType: string
+}
+import { analyticsCountBucket, beginAnalyticsOperation } from '@/core/telemetry/analytics'
 import type { AnalyticsPlanType } from '@/core/telemetry/analyticsTypes'
 import { requestApi } from '@/core/api/apiResult'
 
@@ -28,12 +29,16 @@ export function analyticsPlanType(type: string): AnalyticsPlanType {
   }
 }
 function rememberPlanType(id: string, type: string): void {
-  rememberAnalyticsValue(planTypes, id, analyticsPlanType(type))
+  if (!planTypes.has(id) && planTypes.size >= 128) planTypes.delete(planTypes.keys().next().value!)
+  planTypes.set(id, analyticsPlanType(type))
 }
 
 export function usePlanApi() {
+  const loading = ref(false)
+
   // 获取所有计划
   const getPlans = async (planId?: string, options?: { silent?: boolean }) => {
+    if (!options?.silent) loading.value = true
     try {
       const params: PlanGetIn = planId ? { planId } : {}
       const response = await Service.getPlanApiPlanGetPost(params)
@@ -48,20 +53,20 @@ export function usePlanApi() {
         message.error(t('core.misc.couldNotLoadPlan'))
       }
       throw error
+    } finally {
+      if (!options?.silent) loading.value = false
     }
   }
 
   // 创建计划
-  const createPlan = async (
-    plan: { configType: string; createType: PlanCreateIn['type'] },
-    owner?: { scriptId: string }
-  ) => {
+  const createPlan = async (plan: PlanCreateTarget, owner?: { scriptId: string }) => {
     const operation = beginAnalyticsOperation('plan_manage_finished')
     const dimensions = {
       action: 'create' as const,
       plan_type: analyticsPlanType(plan.configType),
       count_bucket: '1' as const,
     }
+    loading.value = true
     try {
       const params: PlanCreateIn = { type: plan.createType, ...owner }
       const response = await requestApi(
@@ -82,6 +87,8 @@ export function usePlanApi() {
       logger.error(`创建计划失败: ${errorMsg}`)
       message.error(t('core.misc.couldNotCreatePlan'))
       throw error
+    } finally {
+      loading.value = false
     }
   }
 
@@ -115,6 +122,7 @@ export function usePlanApi() {
       plan_type: planTypes.get(planId) ?? 'unknown',
       count_bucket: '1' as const,
     }
+    loading.value = true
     try {
       const params: PlanUpdateIn = { planId, data }
 
@@ -132,6 +140,8 @@ export function usePlanApi() {
       logger.error(`更新计划失败: ${errorMsg}`)
       message.error(t('core.misc.couldNotUpdatePlan'))
       throw error
+    } finally {
+      loading.value = false
     }
   }
 
@@ -143,6 +153,7 @@ export function usePlanApi() {
       plan_type: planTypes.get(planId) ?? 'unknown',
       count_bucket: '1' as const,
     }
+    loading.value = true
     try {
       const params: PlanDeleteIn = { planId }
       const response = await requestApi(
@@ -163,6 +174,8 @@ export function usePlanApi() {
       logger.error(`删除计划失败: ${errorMsg}`)
       message.error(t('core.misc.couldNotDeletePlan'))
       throw error
+    } finally {
+      loading.value = false
     }
   }
 
@@ -180,6 +193,7 @@ export function usePlanApi() {
       plan_type,
       count_bucket: analyticsCountBucket(indexList.length),
     }
+    loading.value = true
     try {
       const params: PlanReorderIn = { indexList }
       const response = await requestApi(
@@ -195,10 +209,13 @@ export function usePlanApi() {
       logger.error(`重新排序失败: ${errorMsg}`)
       message.error(t('core.misc.couldNotReorder'))
       throw error
+    } finally {
+      loading.value = false
     }
   }
 
   return {
+    loading,
     getPlans,
     createPlan,
     updatePlan,

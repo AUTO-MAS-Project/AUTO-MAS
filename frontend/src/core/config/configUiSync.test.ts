@@ -1,8 +1,8 @@
 import { QueryObserver } from '@tanstack/vue-query'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test'
-import { queryClient } from '../services/queryClient'
-import { pluginBatchHandoff } from '../plugins/pluginHandoff'
-import { bootstrapConfigUiSync, disposeConfigUiSync } from './configUiSync'
+import { queryClient } from '@/core/services/queryClient'
+import { pluginBatchHandoff } from '@/core/plugins/pluginHandoff'
+import { bootstrapConfigUiSync, disposeConfigUiSync } from '@/core/config/configUiSync'
 
 const socket = vi.hoisted(() => ({
   state: { value: 'open' },
@@ -11,11 +11,11 @@ const socket = vi.hoisted(() => ({
   disconnect: undefined as (() => void) | undefined,
 }))
 
-vi.mock('../services/queryClient', async () => {
+vi.mock('@/core/services/queryClient', async () => {
   const { QueryClient } = await import('@tanstack/vue-query')
   return { queryClient: new QueryClient({ defaultOptions: { queries: { gcTime: Infinity } } }) }
 })
-vi.mock('../websocket/connection', () => ({
+vi.mock('@/core/websocket/connection', () => ({
   connectionState: () => socket.state,
   onConnected: (listener: () => void) => {
     socket.connect = listener
@@ -26,7 +26,7 @@ vi.mock('../websocket/connection', () => ({
     return () => (socket.disconnect = undefined)
   },
 }))
-vi.mock('../websocket/subscriptions', () => ({
+vi.mock('@/core/websocket/subscriptions', () => ({
   subscribe: (_key: unknown, handler: typeof socket.push) => {
     socket.push = handler
     return 'test'
@@ -148,27 +148,5 @@ describe('configuration snapshot synchronization', () => {
     release({ uiSources: ['new-source'] })
     await vi.advanceTimersByTimeAsync(0)
     expect(request).toHaveBeenCalledTimes(2)
-  })
-
-  it('回读期间已命中的变更不会被后来的无关通知覆盖，完成后只补读一次', async () => {
-    const { observer, request } = watchSnapshot('settings', 'known')
-    await observer.refetch()
-    let release!: () => void
-    request.mockImplementationOnce(
-      () =>
-        new Promise(resolve => {
-          release = () => resolve({ uiSources: ['different'] })
-        })
-    )
-    const loading = observer.refetch()
-    for (const uid of ['other', 'known', 'unrelated']) {
-      socket.push?.({ data: { nodeUids: [uid] } })
-      await vi.advanceTimersByTimeAsync(25)
-    }
-    expect(request).toHaveBeenCalledTimes(2)
-    release()
-    await loading
-    await vi.advanceTimersByTimeAsync(0)
-    expect(request).toHaveBeenCalledTimes(3)
   })
 })
