@@ -2,9 +2,11 @@
 
 import asyncio
 import sys
+import time
 from pathlib import Path
 from uuid import uuid4
 
+import psutil
 import pytest
 
 from app.config import ConfigCollection, config_manager
@@ -152,6 +154,11 @@ async def test_client_wrapper_rejects_operations_after_its_explicit_ticket_is_re
         (False, True, False, r"--direct  C:\Games\test.exe", "normal"),
         (True, True, True, "", "normal"),
         (True, True, False, "", "cancel"),
+        (True, True, False, "", "cancel_delayed"),
+        (True, True, False, "", "cancel_unknown"),
+        (True, True, False, "", "cancel_ambiguous"),
+        (True, True, False, "", "cancel_budget"),
+        (True, True, False, "", "cancel_window"),
         (True, True, False, "", "deadline"),
     ],
 )
@@ -171,8 +178,10 @@ async def test_general_uses_game_target_launcher(
     from pydantic import Field
 
     from app.models.config import GeneralConfig
+    from app.models.task import TaskMode
     from app.task import client
-    from app.task.general import AutoProxy
+    from app.task.general import AutoProxy, GeneralManager
+    from app.utils.common.process import operations
     from tests.support.scheduler import create_runtime_tree
 
     class ConfiguredClient(GameEntry):
@@ -188,7 +197,7 @@ async def test_general_uses_game_target_launcher(
     class ScriptStarted(Exception):
         """结束测试用脚本启动，跳过无关的日志监控和通知。"""
 
-    _, scripts, _, script_uid = scheduler
+    dispatcher, scripts, _, script_uid = scheduler
     script = scripts[script_uid]
     assert isinstance(script, GeneralConfig)
     user_uid = next(script.UserData.keys())
@@ -217,100 +226,187 @@ async def test_general_uses_game_target_launcher(
         },
     )
     await games.commit()
-    _GameManager.create_control(config=games[game_uid], control_class=_LocalClient)
+    game = games[game_uid]
+    control = _GameManager.create_control(config=game, control_class=_LocalClient)
+    device_uid = game.devices.add(GameDeviceEntry)
+    await game.devices.commit()
+    monkeypatch.setattr("app.core.GameManager", _GameManager())
     monkeypatch.setitem(config_manager._collections, "games", games)
     monkeypatch.setattr(Config, "GameConfig", games)
 
     script.game.game_id = game_uid
+    script.game.device_id = device_uid
     script.Game.Enabled = True
     script.Game.Type = "Client"
-    script.Game.WaitTime = 7
+    script.Game.WaitTime = 60 if scenario == "cancel_budget" else 7
     script.Game.Arguments = direct_args
+    script.Game.IfForceClose = True
     script.Script.ScriptPath = script_exe
     script.Script.ConfigPath = tmp_path / "config.ini"
+    script.Script.ConfigPathMode = "File"
     script.Script.LogPath = tmp_path / "script.log"
     await script.commit()
 
-    _, info, _ = await create_runtime_tree(
-        script_id=str(script_uid), user_id=str(user_uid)
+    class Process:
+        def __init__(self, pid, executable, created, env=None, *, session=1):
+            self.pid = pid
+            self.executable = str(executable)
+            self.created = created
+            self.env = env
+            self.session = session
+            self.alive = True
+
+        def as_dict(self, *, attrs):
+            assert attrs == ["exe", "create_time"]
+            return {"exe": self.executable, "create_time": self.created}
+
+        def is_running(self):
+            return self.alive
+
+        def environ(self):
+            if self.env is None:
+                raise psutil.AccessDenied(self.pid)
+            return self.env
+
+        def kill(self):
+            self.alive = False
+            stopped.append(self.pid)
+
+        def wait(self, *, timeout):
+            assert not self.alive
+            return 0
+
+    launches, windows, stopped = [], [], []
+    offset = 0.0
+    started = time.monotonic()
+    fake_time = SimpleNamespace(
+        time=lambda: 1000.0,
+        monotonic=lambda: 100 + time.monotonic() - started + offset,
     )
-    await info.set_current_index(0)
-    manager = ClientProcess()
-    launches, tracked, windows = [], [], []
-    clock = 100.0
-    # Independent fake clock avoids modifying asyncio's own deadline clock.
-    fake_time = SimpleNamespace(time=lambda: 1000.0, monotonic=lambda: clock)
     monkeypatch.setattr(client, "time", fake_time)
     monkeypatch.setattr(AutoProxy, "time", fake_time)
-    discovering = asyncio.Event()
-    stopped = []
+    launcher_started = asyncio.Event()
+    window_pending = asyncio.Event()
+    old_game = Process(11, game_exe, 999.0)
+    manual_game = Process(12, game_exe, 1001.0, {})
+    unreadable_game = Process(13, game_exe, 1001.0)
+    shared_launcher = Process(33, launcher, 999.0)
+    candidates = [old_game, manual_game, unreadable_game, shared_launcher]
+
+    def add_game(pid, *, env=None, session=1):
+        candidate = Process(pid, game_exe, 1001.0, env, session=session)
+        candidates.append(candidate)
+        return candidate
 
     async def open_process(self, program, *args, **kwargs):
         if program == script_exe:
             raise ScriptStarted
         launches.append((self, program, args, kwargs))
+        if program == launcher:
+            env = kwargs["env"]
+            add_game(44 + len(launches), env=env, session=2)
+            if scenario not in {"cancel_delayed", "cancel_unknown", "cancel_budget"}:
+                add_game(20 + len(launches), env=env)
+            if scenario == "cancel_ambiguous":
+                add_game(24, env=env)
+            launcher_started.set()
 
-    async def search_process(
-        self, target, *, timeout_seconds, min_create_time, owned=True
-    ):
-        nonlocal clock
-        assert self is manager
-        if target.pid is not None:
-            assert scenario == "cancel"
-            assert target.pid == 22 and target.exe == str(game_exe)
-            assert timeout_seconds == 1 and min_create_time == 1001.0
-            stopped.append(target.pid)
-            return
-        assert timeout_seconds == 7
-        assert min_create_time == 1000.0
-        tracked.append(target.exe)
-        if scenario == "cancel":
-            discovering.set()
-            await asyncio.Future()
-        clock += 7 if scenario == "deadline" else 5
+    def process_iter():
+        nonlocal offset
+        if scenario == "deadline":
+            offset = 7
+        elif not scenario.startswith("cancel"):
+            offset = 5
+        return iter(candidates)
 
-    def iter_scoped_process_info(attrs, *, current_session_only):
-        assert current_session_only
-        return [
-            (SimpleNamespace(pid=11), {"exe": str(game_exe), "create_time": 999.0}),
-            (SimpleNamespace(pid=22), {"exe": str(game_exe), "create_time": 1001.0}),
-            (SimpleNamespace(pid=33), {"exe": str(launcher), "create_time": 1001.0}),
-        ]
-
-    async def kill(self):
-        assert self is manager
-        stopped.append("kill")
+    def matches_session(pid, session):
+        return any(proc.pid == pid and proc.session == session for proc in candidates)
 
     async def has_process_window(name):
         assert name == game_exe.name
         return game_running
 
     async def wait_process_window_ready(target, seconds):
-        windows.append((target.exe or target.name, seconds))
+        windows.append((target.pid, target.exe or target.name, seconds))
+        if scenario == "cancel_window":
+            window_pending.set()
+            await asyncio.Future()
 
-    async def kill_process(*args, **kwargs):
-        pass
+    async def kill_process(path, **kwargs):
+        assert path == script_exe
 
     monkeypatch.setattr(ProcessManager, "open_process", open_process)
-    monkeypatch.setattr(ProcessManager, "search_process", search_process)
-    monkeypatch.setattr(client, "iter_scoped_process_info", iter_scoped_process_info)
-    monkeypatch.setattr(ProcessManager, "kill", kill)
+    monkeypatch.setattr(operations.psutil, "process_iter", process_iter)
+    monkeypatch.setattr(operations, "restricted_session", lambda: 1)
+    monkeypatch.setattr(operations, "matches_session", matches_session)
+    monkeypatch.setattr(
+        operations, "process_in_scope", lambda pid: matches_session(pid, 1)
+    )
     monkeypatch.setattr(AutoProxy, "has_process_window", has_process_window)
     monkeypatch.setattr(
         AutoProxy, "wait_process_window_ready", wait_process_window_ready
     )
     monkeypatch.setattr(AutoProxy.process, "kill_process", kill_process)
 
-    task = AutoProxy.AutoProxyTask(info, script, script.UserData, manager)
-    if scenario == "cancel":
-        running = asyncio.create_task(task.main_task())
-        await asyncio.wait_for(discovering.wait(), timeout=1)
-        running.cancel()
-        with pytest.raises(asyncio.CancelledError):
-            await running
-        assert stopped == [22, "kill"]
-        assert windows == []
+    if scenario.startswith("cancel"):
+        monkeypatch.setattr(
+            dispatcher, "manager_factories", {GeneralConfig: GeneralManager}
+        )
+        selection = {
+            0: {
+                "uid": "-",
+                "children": {
+                    0: {"uid": str(script_uid), "children": {0: {"uid": str(user_uid)}}}
+                },
+            }
+        }
+        task_id = await dispatcher.start(TaskMode.AUTO_PROXY, selection)
+        await asyncio.wait_for(launcher_started.wait(), timeout=3)
+        assert control.device_usage(device_uid) is not None
+        if scenario == "cancel_window":
+            await asyncio.wait_for(window_pending.wait(), timeout=1)
+        stop = asyncio.create_task(dispatcher.stop(task_id))
+        repeated_stop = asyncio.create_task(dispatcher.stop(task_id))
+
+        if scenario == "cancel_delayed":
+            await asyncio.sleep(3.5)
+            assert task_id in dispatcher.task_handler
+            assert control.device_usage(device_uid) is not None
+            add_game(21, env=launches[-1][3]["env"])
+        elif scenario in {"cancel_unknown", "cancel_ambiguous", "cancel_budget"}:
+            await asyncio.sleep(0.2)
+            assert control.device_usage(device_uid) is not None
+            offset = 10 if scenario == "cancel_budget" else 7
+
+        await asyncio.wait_for(asyncio.gather(stop, repeated_stop), timeout=4)
+        assert task_id not in dispatcher.task_handler
+        assert control.device_usage(device_uid) is None
+        should_stop_client = scenario in {"cancel", "cancel_delayed", "cancel_window"}
+        assert stopped == ([21] if should_stop_client else [])
+        assert all(
+            process.alive for process in candidates if process.pid not in stopped
+        )
+        if scenario == "cancel_delayed":
+            # 重启使用独立环境，旧轮标记即使出现在新进程上也不能被新轮接管。
+            old_env = launches[-1][3]["env"]
+            launcher_started.clear()
+            next_id = await dispatcher.start(TaskMode.AUTO_PROXY, selection)
+            await asyncio.wait_for(launcher_started.wait(), timeout=3)
+            stop = asyncio.create_task(dispatcher.stop(next_id))
+            stale_client = add_game(23, env=old_env)
+            add_game(22, env=launches[-1][3]["env"])
+            await asyncio.wait_for(stop, timeout=4)
+            assert stopped == [21, 22]
+            assert stale_client.alive
+            assert next_id not in dispatcher.task_handler
         return
+
+    _, info, _ = await create_runtime_tree(
+        script_id=str(script_uid), user_id=str(user_uid)
+    )
+    await info.set_current_index(0)
+    manager = ClientProcess()
+    task = AutoProxy.AutoProxyTask(info, script, script.UserData, manager)
     if scenario == "deadline":
 
         async def raise_start_error(self, message, error):
@@ -328,8 +424,7 @@ async def test_general_uses_game_target_launcher(
 
     if game_running:
         assert launches == []
-        assert tracked == []
-        assert windows == [(game_exe.name, 7)]
+        assert windows == [(None, game_exe.name, 7)]
     elif launcher_enabled and has_launcher:
         [(launcher_manager, program, args, options)] = launches
         assert launcher_manager is not manager
@@ -337,11 +432,11 @@ async def test_general_uses_game_target_launcher(
         assert args == tuple(game_args)
         assert options["cwd"] == tmp_path
         assert options["owned"] is False
-        assert tracked == [str(game_exe)]
-        assert windows == [(str(game_exe), 2)]
+        [(pid, executable, remaining)] = windows
+        assert (pid, executable) == (21, str(game_exe))
+        assert remaining == pytest.approx(2, abs=0.25)
     else:
         assert launches == [
             (manager, game_exe, tuple(direct_args.split()), {"breakaway": True})
         ]
-        assert tracked == []
-        assert windows == [(game_exe.name, 7)]
+        assert windows == [(None, game_exe.name, 7)]

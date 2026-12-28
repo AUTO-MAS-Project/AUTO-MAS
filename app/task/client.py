@@ -1,9 +1,14 @@
 """存量专项的客户端调用借用当前游戏插件，不再各自创建游戏进程管理器。"""
 
 import asyncio
+import os
 import time
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
+from uuid import uuid4
+
+import psutil
 
 from app.models.config.game_binding import GameBindingOwner
 from app.plugin.base.game import DeviceHandle, GameControl
@@ -12,10 +17,13 @@ from app.task.proxy_helpers import split_args
 from app.utils import ProcessInfo, ProcessManager, get_logger
 from app.utils.common.process.operations import (
     iter_scoped_process_info,
-    managed_process,
+    terminate_process,
 )
 
 logger = get_logger("客户端进程")
+
+_LAUNCH_MARKER = "AUTO_MAS_CLIENT_LAUNCH"
+_LAUNCH_POLL_SECONDS = 0.1
 
 
 def client_executable_path(
@@ -65,6 +73,130 @@ _METHODS = {
 _PROPERTIES = {"main_pid", "main_hwnd", "target_process"}
 
 
+@dataclass(slots=True)
+class ConfiguredClientLaunch:
+    """一次通用托管通过启动器拉起客户端的记录，随本轮占用完成收尾。"""
+
+    manager: "ClientProcess"
+    executable: Path
+    launcher: Path
+    arguments: tuple[str, ...]
+    cwd: Path | None
+    _marker: str = field(default_factory=lambda: uuid4().hex, init=False)
+    _started_at: float | None = field(default=None, init=False)
+    _deadline: float = field(default=0, init=False)
+    _stop_deadline: float = field(default=float("inf"), init=False)
+    _client: psutil.Process | None = field(default=None, init=False)
+    _termination_sent: bool = field(default=False, init=False)
+    _stopped: bool = field(default=False, init=False)
+
+    async def start(self, *, deadline: float) -> ProcessInfo:
+        self._deadline = deadline
+        self._started_at = time.time()
+        logger.info(f"通过启动器启动游戏: {self.launcher}")
+        await self.manager.open_launcher(
+            self.launcher,
+            *self.arguments,
+            cwd=self.cwd,
+            env=os.environ | {_LAUNCH_MARKER: self._marker},
+        )
+        found = await self._wait_for_client(deadline, require_owner=False)
+        if found is None:
+            raise RuntimeError("未能在限定时间内找到目标进程")
+        process, owned = found
+        if owned:
+            self._client = process
+        return ProcessInfo(pid=process.pid, exe=str(self.executable))
+
+    def limit_stop(self, deadline: float) -> None:
+        self._stop_deadline = min(self._stop_deadline, deadline)
+
+    async def stop(self) -> None:
+        if self._stopped or self._started_at is None:
+            return
+
+        if self._client is None:
+            found = await self._wait_for_client(
+                min(self._deadline, self._stop_deadline), require_owner=True
+            )
+            if found is not None:
+                self._client = found[0]
+        process = self._client
+        if process is None:
+            logger.warning(f"未能确认本轮启动器拉起的客户端: {self.executable}")
+            self._stopped = True
+            return
+
+        try:
+            remaining = self._stop_deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError
+            if not self._termination_sent:
+                if not terminate_process(process, force=True):
+                    raise ProcessLookupError(f"无法确认客户端所在会话: {process.pid}")
+                self._termination_sent = True
+            await asyncio.to_thread(process.wait, timeout=remaining)
+        except psutil.NoSuchProcess:
+            pass
+        except (TimeoutError, psutil.TimeoutExpired):
+            logger.warning(f"在停止期限内未确认客户端退出: {process.pid}")
+        except (OSError, psutil.AccessDenied) as error:
+            logger.warning(f"关闭本轮启动的客户端未确认: {process.pid}, {error}")
+        self._stopped = True
+
+    async def _wait_for_client(
+        self, deadline: float, *, require_owner: bool
+    ) -> tuple[psutil.Process, bool] | None:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return None
+        try:
+            async with asyncio.timeout(remaining):
+                while True:
+                    found = await asyncio.to_thread(self._find_client, require_owner)
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        return None
+                    if found is not None:
+                        return found
+                    await asyncio.sleep(min(_LAUNCH_POLL_SECONDS, remaining))
+        except TimeoutError:
+            return None
+
+    def _find_client(self, require_owner: bool) -> tuple[psutil.Process, bool] | None:
+        assert self._started_at is not None
+        owned = []
+        observed = []
+        for process, info in iter_scoped_process_info(
+            ["exe", "create_time"], current_session_only=True
+        ):
+            exe, created = info["exe"], info["create_time"]
+            if not exe or Path(exe) != self.executable or created is None:
+                continue
+            if created < self._started_at or not process.is_running():
+                continue
+
+            # 路径和创建时间只能用于观察。独立启动的同路径实例、已有共享
+            # 启动器经 IPC 拉起的进程不会继承本轮启动器的环境标记。
+            try:
+                marker = process.environ().get(_LAUNCH_MARKER)
+            except psutil.NoSuchProcess:
+                continue
+            except psutil.AccessDenied:
+                marker = None
+
+            if marker == self._marker:
+                owned.append(process)
+            elif not require_owner:
+                observed.append(process)
+
+        if len(owned) == 1:
+            return owned[0], True
+        if not owned and len(observed) == 1:
+            return observed[0], False
+        return None
+
+
 class ClientProcess(ProcessManager):
     """[即将移除][兼容旧专项] 从显式 handle 适配旧进程操作，沿用原进程归属。"""
 
@@ -81,17 +213,12 @@ class ClientProcess(ProcessManager):
         device.control.check_subscription(device.device_uid, device.ticket)
         return device.control, device.device_uid, device.ticket
 
-    async def open_configured_launcher(
-        self,
-        owner: GameBindingOwner,
-        executable: Path,
-        *,
-        deadline: float,
-    ) -> bool:
-        """旧通用托管借用游戏目标的启动器，同时跟踪本轮拉起的游戏。"""
+    def configured_launcher(
+        self, owner: GameBindingOwner, executable: Path
+    ) -> ConfiguredClientLaunch | None:
         control = _bound_client(owner, device=self._device)
         if control is None:
-            return False
+            return None
         info = control.config.info
         launcher = getattr(info, "launch_path", None)
         if (
@@ -99,96 +226,38 @@ class ClientProcess(ProcessManager):
             or launcher is None
             or launcher.resolve() == executable.resolve()
         ):
-            return False
+            return None
 
         # 旧版 Windows 进程插件已将参数拆为列表，新版提供命令行字符串。
         arguments = getattr(info, "arguments", ())
         if isinstance(arguments, str):
             arguments = split_args(arguments)
-
-        started_at = time.time()
-        logger.info(f"通过启动器启动游戏: {launcher}")
-        try:
-            await self.open_launcher(
-                launcher,
-                *arguments,
-                cwd=getattr(info, "working_directory", None),
-            )
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                raise RuntimeError("未能在限定时间内启动目标进程")
-            await self.search_process(
-                ProcessInfo(exe=str(executable)),
-                timeout_seconds=remaining,
-                min_create_time=started_at,
-            )
-        except (asyncio.CancelledError, Exception):
-            # 尚未登记本轮游戏 PID 时也可能已由启动器拉起游戏。只收当前
-            # 会话、本次启动之后的目标客户端，不关闭启动器或残留实例。
-            try:
-                await self.stop_launcher_client(executable, started_at)
-            except Exception as e:
-                logger.opt(exception=True).warning(f"关闭本轮启动的游戏失败: {e}")
-            raise
-        return True
+        return ConfiguredClientLaunch(
+            self,
+            executable,
+            launcher,
+            tuple(arguments),
+            getattr(info, "working_directory", None),
+        )
 
     async def open_launcher(
-        self, program: Path, *args: str, cwd: Path | None = None
+        self,
+        program: Path,
+        *args: str,
+        cwd: Path | None = None,
+        env: dict[str, str] | None = None,
     ) -> None:
         """拉起启动器，交由专项完成后续交互与游戏就绪检查。"""
         if binding := self._binding():
             control, device_uid, ticket = binding
             control.checked_process(device_uid, ticket=ticket)
-        # 启动器由专项按安装路径收尾。插件管理器只跟踪游戏，
-        # 这样交互中止时插件仍能按已绑定的客户端路径发现并关闭游戏。
         launcher = ProcessManager()
         try:
             await launcher.open_process(
-                program, *args, cwd=cwd, breakaway=True, owned=False
+                program, *args, cwd=cwd, breakaway=True, owned=False, env=env
             )
         finally:
             await launcher.clear()
-
-    async def stop_launcher_client(self, client_path: Path, started_at: float) -> None:
-        """收尾时只接管本轮启动、属于当前会话的目标客户端。"""
-
-        def find_started_client() -> tuple[int, float] | None:
-            candidates = []
-            for proc, info in iter_scoped_process_info(
-                ["exe", "create_time"], current_session_only=True
-            ):
-                exe = info["exe"]
-                created = info["create_time"]
-                if (
-                    exe
-                    and Path(exe) == client_path
-                    and created is not None
-                    and created >= started_at
-                ):
-                    candidates.append((proc.pid, created))
-            if len(candidates) > 1:
-                raise RuntimeError("本轮发现多个同路径客户端，无法确认应关闭的进程")
-            return candidates[0] if candidates else None
-
-        client = await asyncio.to_thread(find_started_client)
-        if client is None:
-            return
-        pid, created = client
-        await self.search_process(
-            ProcessInfo(pid=pid, exe=str(client_path)),
-            timeout_seconds=1,
-            min_create_time=created,
-            owned=False,
-        )
-        try:
-            await self.kill()
-        except RuntimeError:
-            if await asyncio.to_thread(
-                managed_process, pid, expected_create_time=created
-            ):
-                raise
-            # 插件关闭后可能还会刷新同路径的其他实例，本轮进程已经退出。
-            logger.opt(exception=True).debug(f"已确认本轮客户端退出: {pid}")
 
     def __getattribute__(self, name: str) -> Any:
         if name in _METHODS:
