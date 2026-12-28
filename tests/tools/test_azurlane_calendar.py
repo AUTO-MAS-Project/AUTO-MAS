@@ -48,12 +48,15 @@ def wiki(monkeypatch):
         "requests": [],
         "fail": "",
         "slow": "",
+        "calendar_delay": 0.0,
     }
 
     async def serve(request):
         params = request.url.params
         target = params.get("page") or params["titles"]
         state["requests"].append(target)
+        if target == azurlane.CALENDAR_PAGE and state["calendar_delay"]:
+            await asyncio.sleep(state["calendar_delay"])
         if state["slow"] == target:
             await asyncio.sleep(1)
         if state["fail"] == target:
@@ -161,3 +164,27 @@ async def test_cover_timeout_retains_fresh_calendar(wiki, monkeypatch):
     assert len(payload["activities"]) == 3
     assert all(not item["cover"] for item in payload["activities"])
     assert wiki["requests"] == [azurlane.CALENDAR_PAGE, PAGE]
+
+
+@pytest.mark.asyncio
+async def test_slow_cover_leaves_room_for_fresh_calendar_response(wiki, monkeypatch):
+    # 缩放前后端总预算，保留真实定时：日历成功后补图仍比剩余等待慢。
+    monkeypatch.setattr(azurlane, "REQUEST_TIMEOUT_SECONDS", 1.0)
+    monkeypatch.setattr(azurlane, "COVER_RESPONSE_RESERVE_SECONDS", 0.2)
+    wiki["calendar_delay"] = 0.65
+    wiki["slow"] = PAGE
+
+    async with asyncio.timeout(1.0):
+        payload = await azurlane.fetch_azurlane_activities()
+        # 模拟日历数据序列化和传输给前端所需的余量，而非仅测函数返回。
+        await asyncio.sleep(0.05)
+
+    assert payload is not None and payload["stale"] is False
+    assert [r["name"] for r in payload["activities"]] == [
+        NAME,
+        "出发！旅行车队",
+        "世界巡游-第三十二期",
+    ]
+    assert all(not item["cover"] for item in payload["activities"])
+    assert wiki["requests"] == [azurlane.CALENDAR_PAGE, PAGE]
+    assert await azurlane.fetch_azurlane_activities() is payload

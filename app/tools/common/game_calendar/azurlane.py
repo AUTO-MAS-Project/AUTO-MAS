@@ -55,6 +55,8 @@ CALENDAR_PAGE = "活动日历"
 CACHE_TTL_SECONDS = 600
 REQUEST_TIMEOUT_SECONDS = 20
 COVER_TIMEOUT_SECONDS = 3
+# 前端 useAzurlaneActivitySource 的总等待为 20 秒；可选封面需留出返回日历的余量。
+COVER_RESPONSE_RESERVE_SECONDS = 1
 
 ## 那个 WIKI 前面有 WAF：UA 只写到一半、或者缺 Accept 这一套，它直接回 567
 WIKI_HEADERS = {
@@ -284,7 +286,9 @@ async def _fill_current_cover(
     )
     remaining = min(
         COVER_TIMEOUT_SECONDS,
-        REQUEST_TIMEOUT_SECONDS - (time.monotonic() - request_started),
+        REQUEST_TIMEOUT_SECONDS
+        - COVER_RESPONSE_RESERVE_SECONDS
+        - (time.monotonic() - request_started),
     )
     if current is None or remaining <= 0:
         return
