@@ -674,6 +674,17 @@ export function useOnlineAppearance(options: {
     }
   }
 
+  const forgetInstalled = (removed: OnlineAppearanceItem): void => {
+    items.value = items.value.map(item =>
+      (item.categoryKey ?? options.categoryKey ?? 'theme') === (removed.categoryKey ?? 'theme') &&
+      item.fileKey === removed.fileKey &&
+      item.installed?.appearanceId === removed.installed?.appearanceId &&
+      item.installed?.versionNo === removed.installed?.versionNo
+        ? { ...item, installed: null }
+        : item
+    )
+  }
+
   const backToList = (): void => {
     if (installing.value) return
     resetDetail()
@@ -742,6 +753,7 @@ export function useOnlineAppearance(options: {
     install,
     tryOnItem,
     backToList,
+    forgetInstalled,
   }
 }
 

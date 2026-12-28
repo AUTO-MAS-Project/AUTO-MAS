@@ -14,6 +14,7 @@ import {
   supportsBothModes,
   type AppearanceSummary,
   type InstalledAppearance,
+  type MarketplaceRemovalTarget,
   type OnlineAppearanceInstallResult,
 } from '@/core/appearance/appearance'
 import {
@@ -1051,8 +1052,11 @@ export function useTheme() {
     return result
   }
 
-  const removeAppearance = async (id: string): Promise<{ success: boolean; error?: string }> => {
-    const result = await window.electronAPI.removeAppearance?.(id)
+  const removeAppearance = async (
+    id: string,
+    expected?: MarketplaceRemovalTarget
+  ): Promise<{ success: boolean; error?: string }> => {
+    const result = await window.electronAPI.removeAppearance?.(id, expected)
     if (!result) return { success: false, error: '当前环境不支持移除外观包' }
     if (result.success) {
       appearanceCache.delete(id)

@@ -28,6 +28,12 @@ export type PackageReply =
 
 let queue: Promise<void> = Promise.resolve()
 let quitting = false
+const pendingImports = { theme: 0, mascot: 0 }
+
+/** 商店移除须等同类导入结束，避免来源记录尚未跟上新目录。 */
+export function isAssetPackageImportPending(kind: 'theme' | 'mascot'): boolean {
+  return pendingImports[kind] > 0
+}
 
 /** 仅由用户确认后的退出收尾调用，等资源写入完成后才允许 Electron 退出。 */
 export async function finishAssetPackageJobs(): Promise<void> {
@@ -89,6 +95,7 @@ export async function importAppearancePackage(
   zipPath: string,
   replace = false
 ): Promise<Awaited<ReturnType<typeof Appearance.importAppearancePackage>>> {
+  pendingImports.theme += 1
   try {
     const reply = await run({ operation: 'import-theme', userDataPath, zipPath, replace })
     if (reply.operation !== 'import-theme') throw new Error('资源包处理结果不匹配')
@@ -99,6 +106,8 @@ export async function importAppearancePackage(
       code: 'PROCESS_FAILED' as const,
       error: error instanceof Error ? error.message : String(error),
     }
+  } finally {
+    pendingImports.theme -= 1
   }
 }
 
@@ -107,6 +116,7 @@ export async function importMascotPackage(
   zipPath: string,
   replace = false
 ): Promise<Awaited<ReturnType<typeof Mascot.importMascotPackage>>> {
+  pendingImports.mascot += 1
   try {
     const reply = await run({ operation: 'import-mascot', userDataPath, zipPath, replace })
     if (reply.operation !== 'import-mascot') throw new Error('资源包处理结果不匹配')
@@ -117,5 +127,7 @@ export async function importMascotPackage(
       code: 'PROCESS_FAILED' as const,
       error: error instanceof Error ? error.message : String(error),
     }
+  } finally {
+    pendingImports.mascot -= 1
   }
 }

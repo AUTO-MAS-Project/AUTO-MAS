@@ -97,3 +97,10 @@ export interface InstalledAppearance extends InstalledVariant {
   mode: AppearanceMode
   variants?: Partial<Record<AppearanceMode, InstalledVariant>>
 }
+
+/** 商店删除确认时显示的本机包和来源版本。 */
+export interface MarketplaceRemovalTarget {
+  fileKey: string
+  versionNo: number
+  name: string
+}

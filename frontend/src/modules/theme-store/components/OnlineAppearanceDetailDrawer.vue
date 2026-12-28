@@ -1,15 +1,19 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
-import { message } from 'ant-design-vue'
+import { message, Modal } from 'ant-design-vue'
 import {
   ClockCircleOutlined,
   DownloadOutlined,
+  DeleteOutlined,
   EyeOutlined,
   UploadOutlined,
   UserOutlined,
 } from '@ant-design/icons-vue'
 import { useI18n } from 'vue-i18n'
 import { useTheme } from '@/core/appearance/useTheme'
+import { useConfirm } from '@/shared/composables/useConfirm'
+import type { OnlineAppearanceItem } from '@/core/appearance/appearance'
+import type { AppearanceCategory } from '@/core/types/mascotPack'
 import { useAppearanceTryOnStore } from '@/core/appearance/appearanceTryOn'
 import { formatDownloadCount } from '../storeFiltering'
 import {
@@ -27,14 +31,20 @@ const props = defineProps<{
   store: OnlineAppearanceStore
   account: ShareAccount
   mine: MyAppearanceStore
+  busy: boolean
+  fallbackCategory: AppearanceCategory
 }>()
 
 const emit = defineEmits<{
   (event: 'upload-version', fileId: number): void
+  (event: 'removed', item: OnlineAppearanceItem): void
 }>()
 
 const { t } = useI18n()
-const { persistedAppearance } = useTheme()
+const { persistedAppearance, removeAppearance } = useTheme()
+const [modal, modalContextHolder] = Modal.useModal()
+const { confirm } = useConfirm(modal)
+const removing = ref(false)
 const tryOnStore = useAppearanceTryOnStore()
 
 const {
@@ -109,6 +119,65 @@ const handleSelectVersion = (versionNo: number): void => {
   selectVersion(versionNo)
 }
 
+const removeLocal = async (): Promise<void> => {
+  const item = detailItem.value
+  if (!item?.installed || props.busy || preparing.value || tryingFileKey.value || removing.value)
+    return
+  const installed = item.installed
+  if (installed.appearanceId.startsWith('builtin:')) return
+  const category = item.categoryKey ?? props.fallbackCategory
+  removing.value = true
+  try {
+    const local =
+      category === 'mascot'
+        ? await window.electronAPI.listMascots?.()
+        : await window.electronAPI.listAppearances?.()
+    const current = local?.find(resource => resource.id === installed.appearanceId)
+    if (!current) {
+      message.error(t('core.themeStore.removeLocalFailed'))
+      return
+    }
+    await confirm({
+      tone: 'danger',
+      title: t('core.themeStore.removeLocal'),
+      description: t('core.themeStore.removeLocalConfirm', {
+        name: current.name,
+        category: t(`core.themeStore.categories.${category}`),
+        version: installed.versionNo,
+      }),
+      okText: t('core.themeStore.removeLocal'),
+      onOk: async () => {
+        const target = { fileKey: item.fileKey, versionNo: installed.versionNo, name: current.name }
+        try {
+          const result =
+            category === 'mascot'
+              ? await window.electronAPI.removeMascot?.(installed.appearanceId, target)
+              : await removeAppearance(installed.appearanceId, target)
+          if (!result?.success) {
+            message.error(result?.error || t('core.themeStore.removeLocalFailed'))
+            return
+          }
+          if (
+            category === 'theme' &&
+            tryOnStore.session?.source === 'installed' &&
+            tryOnStore.session.installedId === installed.appearanceId
+          ) {
+            tryOnStore.exit()
+          }
+          emit('removed', { ...item, categoryKey: category })
+          message.success(t('core.themeStore.removeLocalSuccess'))
+        } catch {
+          message.error(t('core.themeStore.removeLocalFailed'))
+        }
+      },
+    })
+  } catch {
+    message.error(t('core.themeStore.removeLocalFailed'))
+  } finally {
+    removing.value = false
+  }
+}
+
 const handleTryOn = (): void => {
   if (!detailItem.value) return
   void tryOnItem(detailItem.value, selectedVersionNo.value ?? undefined)
@@ -116,13 +185,14 @@ const handleTryOn = (): void => {
 </script>
 
 <template>
+  <component :is="modalContextHolder" />
   <a-drawer
     :open="detailOpen"
     :width="468"
     placement="right"
-    :closable="!installing"
-    :mask-closable="!installing"
-    :keyboard="!installing"
+    :closable="!installing && !removing"
+    :mask-closable="!installing && !removing"
+    :keyboard="!installing && !removing"
     :root-style="drawerRootStyle"
     @close="backToList"
   >
@@ -266,6 +336,20 @@ const handleTryOn = (): void => {
     <template #footer>
       <div class="drawer-footer" :class="{ 'drawer-footer--dock-pad': tryOnStore.active }">
         <div class="drawer-footer-left">
+          <a-button
+            v-if="
+              detailItem?.installed && !detailItem.installed.appearanceId.startsWith('builtin:')
+            "
+            danger
+            :loading="removing"
+            :disabled="
+              busy || preparing || detailLoading || Boolean(tryingFileKey) || Boolean(detailError)
+            "
+            @click="removeLocal"
+          >
+            <template #icon><DeleteOutlined /></template>
+            {{ t('core.themeStore.removeLocal') }}
+          </a-button>
           <a-button v-if="isOwner" :loading="locatingOwnFile" @click="uploadVersion">
             <template #icon><UploadOutlined /></template>
             {{ t('core.themeStore.mine.uploadVersion') }}
@@ -275,7 +359,7 @@ const handleTryOn = (): void => {
           <a-button
             v-if="isThemeDetail"
             :loading="tryingFileKey === detailItem?.fileKey"
-            :disabled="installing || detailLoading || selectedVersionNo === null"
+            :disabled="installing || removing || detailLoading || selectedVersionNo === null"
             @click="handleTryOn"
           >
             <template #icon><EyeOutlined /></template>
@@ -284,7 +368,7 @@ const handleTryOn = (): void => {
           <a-button
             type="primary"
             :loading="installing"
-            :disabled="preparing || detailLoading || selectedVersionNo === null"
+            :disabled="preparing || removing || detailLoading || selectedVersionNo === null"
             @click="install"
           >
             <template #icon><DownloadOutlined /></template>
