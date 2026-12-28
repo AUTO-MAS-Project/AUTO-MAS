@@ -120,43 +120,23 @@ FRAGMENT_DIR = REPO_ROOT / "changelog.d"
 
 UNRELEASED = "未发布"
 
-# 分类的固定顺序。中间五类来自 Keep a Changelog（用中文标题，因为条目本身是中文、
-# 而且这些标题会直接显示在应用内的更新提示里；「弃用」并进了「移除」）；首尾三类是本项目
-# 的扩展。这不是白名单——表外的新分类照常保留，只是排在这些之后。
-CATEGORY_ORDER = [
-    "破坏性变更",  # 本项目扩展：需要用户动手确认的改动，置顶最醒目
-    "本次亮点",  # 本项目扩展：这一版最值得看的几条，由碎片上的 highlight 标记决定
-    "新增",  # Added
-    "变更",  # Changed
-    "移除",  # Removed，含 Deprecated
-    "修复",  # Fixed
-    "安全",  # Security
-    "开发流程",  # 本项目扩展：只影响贡献者、不影响用户的改动
-]
+# (分类名, Release 正文表情, 碎片后缀或 None)。顺序即公告展示顺序；表外新分类排在其后。
+# 中间五类来自 Keep a Changelog（「弃用」并入「移除」），首尾三类为本项目扩展。
+_CATEGORIES = (
+    ("破坏性变更", "⚠️", "breaking"),
+    ("本次亮点", "🌟", None),  # 无后缀，由碎片上的 highlight 标记决定
+    ("新增", "✨", "feat"),
+    ("变更", "🔧", "change"),
+    ("移除", "🗑️", "remove"),
+    ("修复", "🐛", "fix"),
+    ("安全", "🔒", "security"),
+    ("开发流程", "🛠️", "dev"),  # 仅影响贡献者，不进公告
+)
+CATEGORY_ORDER = [name for name, _, _ in _CATEGORIES]
+CATEGORY_EMOJI = {name: emoji for name, emoji, _ in _CATEGORIES}
+FRAGMENT_TYPES = {suffix: name for name, _, suffix in _CATEGORIES if suffix}
 HIGHLIGHT_CATEGORY = "本次亮点"
 DEV_CATEGORY = "开发流程"
-# 只在给人看的 Release 正文与发版 PR 里给分类标题加的表情，分类名本身不变
-CATEGORY_EMOJI = {
-    "破坏性变更": "⚠️",
-    "本次亮点": "🌟",
-    "新增": "✨",
-    "变更": "🔧",
-    "移除": "🗑️",
-    "修复": "🐛",
-    "安全": "🔒",
-    "开发流程": "🛠️",
-}
-
-# 碎片文件名后缀 -> 分类。贡献者只需要选后缀，不用记中文分类名。
-FRAGMENT_TYPES = {
-    "breaking": "破坏性变更",
-    "feat": "新增",
-    "change": "变更",
-    "remove": "移除",
-    "fix": "修复",
-    "security": "安全",
-    "dev": "开发流程",
-}
 FRAGMENT_NAME = re.compile(
     r"^(?P<identifier>[A-Za-z0-9][A-Za-z0-9._-]*)\.(?P<type>"
     + "|".join(FRAGMENT_TYPES)
