@@ -205,6 +205,7 @@ PROJECTS: Dict[str, str] = {
     "settings": "设置",
     "update": "更新",
     "runtime": "Runtime",
+    "adapter": "专项适配",
 }
 PROJECT_RANK = {name: rank for rank, name in enumerate(PROJECTS.values())}
 # 条目开头的 `【项目】`；只有名字在项目表里的才算项目前缀，其余照原文当正文。

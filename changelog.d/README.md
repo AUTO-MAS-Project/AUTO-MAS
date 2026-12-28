@@ -21,8 +21,8 @@ python scripts/changelog.py add fix scheduler "修复理智不足时被误记为
 
 - **分类后缀**：`breaking` 破坏性变更、`feat` 新增、`change` 变更（拿不准优先用它）、`remove` 移除、`fix` 修复、`security` 安全、`dev` 开发流程（不进公告）。
 - **模块键**（定义于 `scripts/changelog.py` 的 `PROJECTS`，公告按此排序；旧日志里的历史前缀按原文保留）：
-  `home` 主页 · `scheduler` 调度 · `emulator` 模拟器 · `notify` 通知 · `tools` 工具 · `settings` 设置 · `update` 更新 · `runtime` Runtime
-- 归类不清时就近归属：文案/语言/帮助 → `settings`；虚拟显示器/社区/日志 → `tools`；队列/计划/配置恢复 → `scheduler`；启动/初始化/依赖 → `runtime`。
+  `home` 主页 · `scheduler` 调度 · `emulator` 模拟器 · `notify` 通知 · `tools` 工具 · `settings` 设置 · `update` 更新 · `runtime` Runtime · `adapter` 专项适配
+- 归类不清时就近归属：文案/语言/帮助 → `settings`；虚拟显示器/社区/日志 → `tools`；队列/计划/配置恢复 → `scheduler`；启动/初始化/依赖 → `runtime`；跨专项/适配层改动 → `adapter`。
 
 ## 写作要求
 
