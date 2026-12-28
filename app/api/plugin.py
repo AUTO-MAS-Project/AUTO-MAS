@@ -694,7 +694,7 @@ async def export_segmented_issue_report(
         raise HTTPException(status_code=422, detail="分卷问题包规则无效") from error
 
     scripts = [
-        script.model_dump(include={"Info", "Run"}, context={"audience": "persist"})
+        rule.snapshot(script)
         for script in Config.ScriptConfig.values()
         if type(script).__name__ == config_type
     ]

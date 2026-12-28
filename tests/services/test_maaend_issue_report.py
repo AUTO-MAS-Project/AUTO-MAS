@@ -23,6 +23,54 @@ _LAYOUT = SegmentedArchiveLayout(
     image_extensions=frozenset({".png", ".jpg", ".jpeg"}),
 )
 
+_RULE = MaaEndIssueReportRule(
+    installation_path_field="Path",
+    reuse_flag_field="IfSaveLogBundle",
+    reuse_directory_field="LogBundlePath",
+    default_reuse_directory="maaend",
+    layout=_LAYOUT,
+)
+
+
+def test_current_config_reuses_only_enabled_archives(tmp_path: Path) -> None:
+    root = tmp_path / "maaend"
+    root.mkdir()
+    (root / "interface.json").write_text('{"name":"ProjectA","version":"1.0"}')
+    archive = tmp_path / "custom" / "ProjectA-logs-1.0-20261129-220000"
+    archive.mkdir(parents=True)
+    with ZipFile(archive / f"{archive.name}-part01.zip", "w") as bundle:
+        bundle.writestr("before.log", "preserve")
+    run = {"if_save_log_bundle": True, "log_bundle_path": str(archive.parent)}
+    script = {"info": {"path": str(root)}, "run": run}
+    result = resolve_package_log_bundles(
+        _RULE, [script], diagnostic_root=tmp_path / "debug"
+    )
+    assert result.directories == [str(archive)]
+    assert not result.needs_directory
+
+    # 新值明确关闭复用时，旧字段残留的 True 不能重新开启。
+    run.update(if_save_log_bundle=False, IfSaveLogBundle=True)
+    result = resolve_package_log_bundles(
+        _RULE, [script], diagnostic_root=tmp_path / "debug"
+    )
+    assert result.directories == []
+    assert result.needs_directory
+
+
+def test_legacy_snapshot_only_keeps_installation_and_archive_settings(tmp_path: Path):
+    from app.models.config.script import MaaEndConfig
+
+    script = MaaEndConfig.model_validate(
+        {
+            "Info": {"Name": "private", "Path": str(tmp_path)},
+            "Run": {"IfSaveLogBundle": True, "LogBundlePath": str(tmp_path)},
+        }
+    )
+    assert _RULE.snapshot(script) == {
+        "Info": {"Path": str(tmp_path)},
+        "Run": {"IfSaveLogBundle": True, "LogBundlePath": str(tmp_path)},
+    }
+
 
 def test_reuse_one_installation_and_export_the_other(tmp_path: Path) -> None:
     existing = tmp_path / "existing"
@@ -84,15 +132,8 @@ def test_unloaded_installation_cannot_export_host_config(
     config.mkdir()
     (config / "settings.yaml").write_text("host-only", encoding="utf-8")
     monkeypatch.chdir(app_root)
-    rule = MaaEndIssueReportRule(
-        installation_path_field="Path",
-        reuse_flag_field="IfSaveLogBundle",
-        reuse_directory_field="LogBundlePath",
-        default_reuse_directory="maaend",
-        layout=_LAYOUT,
-    )
     result = resolve_package_log_bundles(
-        rule,
+        _RULE,
         [{"Info": {"Path": str(path)}} for path in (app_root, actual_installation)],
         diagnostic_root=app_root / "debug",
         output_directory=tmp_path / "output",

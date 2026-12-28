@@ -31,8 +31,9 @@ from typing import Annotated
 
 import json5
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
+from pydantic.alias_generators import to_snake
 
-from app.config import FolderPath
+from app.config import ConfigEntry, ConfigGroup, FolderPath
 from app.config.types import STANDARD_BLOCKED_DIRS, path_policy
 from app.utils import get_logger
 
@@ -440,6 +441,28 @@ class MaaEndIssueReportRule:
     default_reuse_directory: str
     layout: SegmentedArchiveLayout
 
+    def snapshot(self, script: ConfigEntry) -> dict[str, object]:
+        """仅向打包线程传递安装和归档字段，不序列化账号或其他配置。"""
+        result: dict[str, object] = {}
+        for name, fields in (
+            ("Info", (self.installation_path_field,)),
+            ("Run", (self.reuse_flag_field, self.reuse_directory_field)),
+        ):
+            key = name.lower() if name.lower() in type(script).model_fields else name
+            group = getattr(script, key, None)
+            if isinstance(group, ConfigGroup):
+                result[key] = group.model_dump(
+                    mode="json",
+                    include={*fields, *map(to_snake, fields)},
+                    context={"audience": "persist"},
+                )
+        return result
+
+
+def _config_value(data: Mapping[str, object], name: str) -> object:
+    # 静态规则仍声明旧字段名。仅在新键缺席时兼容旧配置，保留显式关闭和清空。
+    return data.get(to_snake(name), data.get(name))
+
 
 def parse_segmented_issue_report_rule(
     rule: Mapping[str, object],
@@ -475,10 +498,10 @@ def resolve_package_log_bundles(
     installations: list[MaaEndInstallation] = []
     skipped_installations = 0
     for script in scripts:
-        info = script.get("Info")
+        info = _config_value(script, "Info")
         if not isinstance(info, Mapping):
             continue
-        saved_installation = info.get(rule.installation_path_field)
+        saved_installation = _config_value(info, rule.installation_path_field)
         if saved_installation is None or saved_installation == "":
             continue
         if (
@@ -492,11 +515,14 @@ def resolve_package_log_bundles(
         if root is None:
             skipped_installations += 1
             continue
-        run = script.get("Run")
+        run = _config_value(script, "Run")
         previous = ()
-        if isinstance(run, Mapping) and run.get(rule.reuse_flag_field) is True:
+        if (
+            isinstance(run, Mapping)
+            and _config_value(run, rule.reuse_flag_field) is True
+        ):
             saved = _LOG_BUNDLE_PATH.validate_python(
-                run.get(rule.reuse_directory_field)
+                _config_value(run, rule.reuse_directory_field)
             )
             previous = (saved or diagnostic_root / rule.default_reuse_directory,)
         installations.append(MaaEndInstallation(root, existing_exports=previous))
