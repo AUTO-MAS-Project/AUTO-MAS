@@ -1,6 +1,7 @@
 """Publish the drained backend's operation archive; never edit the handoff record."""
 
 import hashlib
+import io
 import os
 import shutil
 import sqlite3
@@ -11,10 +12,12 @@ import zlib
 from collections import deque
 from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import closing, nullcontext
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from itertools import batched
 from pathlib import Path
-from time import perf_counter
+from time import perf_counter, time_ns
+from typing import BinaryIO
 
 import psutil
 
@@ -100,19 +103,56 @@ def _check_entry(
     return info
 
 
+type _Stamp = tuple[int, int, int, int]
+
+
+@dataclass
+class BackupSnapshot:
+    # 文件系统的时间戳可能按整秒取整。整个批次使用打包前的同一条界线。
+    cutoff: int = field(default_factory=lambda: time_ns() - 2_000_000_000)
+    metadata: dict[str, _Stamp | None] = field(default_factory=dict)
+    entries: dict[str, str | None] = field(default_factory=dict)
+
+
 def inventory(root: Path, *, check_space: bool = False) -> dict[str, str | None]:
+    return _scan(root, check_space=check_space)
+
+
+def _scan(
+    root: Path,
+    *,
+    check_space: bool = False,
+    capture: BackupSnapshot | None = None,
+    reuse: BackupSnapshot | None = None,
+    written: set[Path] | None = None,
+) -> dict[str, str | None]:
     def scan(
         batch: tuple[_Entry, ...],
-    ) -> tuple[dict[str, str | None], list[_Entry], int, int]:
+    ) -> tuple[dict[str, str | None], list[_Entry], dict[str, _Stamp | None], int, int]:
+        metadata: dict[str, _Stamp | None] = {}
         entries: dict[str, str | None] = {}
         children: list[_Entry] = []
         recheck: dict[Path, os.stat_result] = {}
         # 每批只分配一次读缓冲区，避免为成千上万个小文件反复分配和清零。
-        buffer = memoryview(bytearray(_CHUNK_SIZE))
+        buffer = None
         size = scratch = 0
         for name, parent in batch:
             path = root / name
             info = _check_entry(path, parent, recheck)
+            stamp = (
+                None
+                if info is None
+                else (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns)
+            )
+            if capture is not None:
+                metadata[name] = stamp
+            # 水印把缺失的根编码为空目录，仍须辨别两次遍历之间的增删。
+            if (
+                reuse
+                and name in ROOTS
+                and (reuse.metadata[name] is None) != (info is None)
+            ):
+                raise ValueError(f"Backup directory changed: {path}")
             if info is None:
                 entries[name] = None
                 continue
@@ -121,19 +161,39 @@ def inventory(root: Path, *, check_space: bool = False) -> dict[str, str | None]
                 if name in DATABASES:
                     scratch += info.st_size
             if stat.S_ISDIR(info.st_mode):
+                if (
+                    reuse
+                    and (old := reuse.metadata.get(name))
+                    and old[1]
+                    and old[:2] != (info.st_dev, info.st_ino)
+                ):
+                    raise ValueError(f"Backup directory changed: {path}")
                 entries[name] = None
                 for child in os.listdir(path):
                     validate_component(child)
                     children.append((f"{name}/{child}", info))
             elif stat.S_ISREG(info.st_mode):
-                entries[name] = hexdigest(path, buffer)
+                if capture is not None or (reuse and name in SIDECARS):
+                    entries[name] = ""
+                elif (
+                    reuse
+                    and info.st_ino
+                    and 0 < info.st_mtime_ns < reuse.cutoff
+                    and reuse.metadata.get(name) == stamp
+                    and (not written or path not in written)
+                ):
+                    entries[name] = reuse.entries[name]
+                else:
+                    if buffer is None:
+                        buffer = memoryview(bytearray(_CHUNK_SIZE))
+                    entries[name] = hexdigest(path, buffer)
             else:
                 raise ValueError(f"Unsupported operation backup entry: {name}")
         for directory, parent_info in recheck.items():
             final = check_location(directory)
             if final is None or not os.path.samestat(parent_info, final):
                 raise ValueError(f"Backup directory changed: {directory}")
-        return entries, children, size, scratch
+        return entries, children, metadata, size, scratch
 
     # 同层按批并行读取，避免为每个小文件单独调度。由调用线程汇总，失败时不交付部分清单。
     entries: dict[str, str | None] = {}
@@ -148,7 +208,9 @@ def inventory(root: Path, *, check_space: bool = False) -> dict[str, str | None]
             level = []
             for window in batched(batches, _SCAN_WINDOW):
                 results = pool.map(scan, window) if pool else map(scan, window)
-                for part, children, total, db_size in results:
+                for part, children, metadata, total, db_size in results:
+                    if capture is not None:
+                        capture.metadata.update(metadata)
                     entries.update(part)
                     level.extend(children)
                     size += total
@@ -156,6 +218,29 @@ def inventory(root: Path, *, check_space: bool = False) -> dict[str, str | None]
     if check_space:
         _require_space(root, size, scratch=scratch)
     return entries
+
+
+def batch_digest(
+    root: Path,
+    snapshot: BackupSnapshot | None,
+    written: set[Path] | None = None,
+    *,
+    unchanged: bool = False,
+) -> str:
+    entries = (
+        _scan(root, reuse=snapshot, written=written) if snapshot else inventory(root)
+    )
+    for name in SIDECARS:
+        entries.pop(name, None)
+        if (
+            not name.endswith("-shm")
+            and (info := check_location(root / name))
+            and info.st_size
+        ):
+            return ""
+    if unchanged and snapshot and entries != snapshot.entries:
+        return ""
+    return source_digest(entries)
 
 
 def source_digest(entries: dict[str, str | None]) -> str:
@@ -221,24 +306,46 @@ class _ParallelDeflate:
         )
 
 
-def _write_compressed(
+class _HashWriter(io.BufferedIOBase):
+    """只追加，让 zipfile 在数据后写 CRC 和大小，不回头改已计入摘要的头。"""
+
+    def __init__(self, stream: BinaryIO):
+        self.stream = stream
+        self.digest = hashlib.sha256()
+
+    def write(self, data):
+        n = self.stream.write(data)
+        if n != len(data):
+            raise OSError("Short operation archive write")
+        self.digest.update(data)
+        return n
+
+
+def _write_file(
     archive: zipfile.ZipFile,
     path: Path,
     name: str,
     pool: ThreadPoolExecutor | None,
     workers: int,
-) -> None:
-    if pool is None or path.stat().st_size < 1024 * 1024:
-        archive.write(path, name)
-        return
+) -> str:
     info = zipfile.ZipInfo.from_file(path, name)
-    info.compress_type = zipfile.ZIP_DEFLATED
+    if path.suffix.lower() not in _STORED_SUFFIXES:
+        info.compress_type = zipfile.ZIP_DEFLATED
+        info._compresslevel = _DEFLATE_LEVEL
+    digest = hashlib.sha256()
     with path.open("rb") as source, archive.open(info, "w") as writer:
-        # CPython 3.12 只对当前条目替换压缩器，CRC、大小、ZIP64 和目录仍由
-        # zipfile 管理。没有该接口的实现沿用标准库串行压缩。
-        if hasattr(writer, "_compressor"):
+        # 只替换大文件的压缩器，哈希始终按读取顺序更新。
+        if (
+            pool
+            and info.compress_type == zipfile.ZIP_DEFLATED
+            and info.file_size >= 1024 * 1024
+            and hasattr(writer, "_compressor")
+        ):
             writer._compressor = _ParallelDeflate(pool, workers)
-        shutil.copyfileobj(source, writer, _CHUNK_SIZE)
+        while chunk := source.read(_CHUNK_SIZE):
+            digest.update(chunk)
+            writer.write(chunk)
+    return digest.hexdigest()
 
 
 def _pack_files(
@@ -252,9 +359,13 @@ def _pack_files(
     # 打包完成即回收压缩线程，避免与后续清单扫描的线程池重叠。
     with ThreadPoolExecutor(workers) if workers > 1 else nullcontext() as pool:
         for name, value in before.items():
+            if value is not None:
+                check_location(root / name)
             if value is None:
                 archive.mkdir(name + "/")
             elif name in DATABASES:
+                # SQLite backup 会改写快照页头。水印必须对应原库字节，不能拿快照代替。
+                before[name] = hexdigest(root / name)
                 source = (root / name).as_uri() + "?mode=ro"
                 snapshot = scratch / Path(name).name
                 with (
@@ -262,27 +373,28 @@ def _pack_files(
                     closing(sqlite3.connect(snapshot)) as out,
                 ):
                     db.backup(out, pages=256, progress=_backup_progress)
-                _write_compressed(archive, snapshot, name, pool, workers)
+                _write_file(archive, snapshot, name, pool, workers)
             elif name in SIDECARS:
                 if name.rsplit("-", 1)[0] not in before:
                     raise ValueError(f"Orphaned database sidecar: {name}")
                 continue
-            elif Path(name).suffix.lower() in _STORED_SUFFIXES:
-                archive.write(root / name, name, compress_type=zipfile.ZIP_STORED)
             else:
-                _write_compressed(archive, root / name, name, pool, workers)
+                before[name] = _write_file(archive, root / name, name, pool, workers)
             expected[name] = value is None
     return expected
 
 
-def publish_backup(root: Path, operation_id: str) -> dict:
+def publish_backup(
+    root: Path, operation_id: str, *, snapshot: BackupSnapshot | None = None
+) -> dict:
     relative = archive_name(operation_id)
     final = root / relative
     check_location(final)
     final.parent.mkdir(exist_ok=True)
     started = perf_counter()
     checkpoint_databases(root)
-    before = inventory(root, check_space=True)
+    snapshot = snapshot or BackupSnapshot()
+    snapshot.entries = before = _scan(root, check_space=True, capture=snapshot)
     with (
         tempfile.TemporaryDirectory(dir=final.parent) as scratch,
         tempfile.NamedTemporaryFile(
@@ -292,8 +404,9 @@ def publish_backup(root: Path, operation_id: str) -> dict:
         path = Path(temporary.name)
         try:
             # 在线备份期间暂停接单，使用较快的 Deflate 级别，保持现有 ZIP 恢复格式。
+            sink = _HashWriter(temporary.file)
             with zipfile.ZipFile(
-                temporary,
+                sink,
                 "w",
                 compression=zipfile.ZIP_DEFLATED,
                 compresslevel=_DEFLATE_LEVEL,
@@ -301,21 +414,11 @@ def publish_backup(root: Path, operation_id: str) -> dict:
                 pack_started = perf_counter()
                 expected = _pack_files(root, Path(scratch), archive, before)
                 pack_time = perf_counter() - pack_started
-                after = inventory(root)
-                # A clean last close discards empty WALs and their transient indexes.
-                reusable = all(
-                    not (root / name).is_file() or (root / name).stat().st_size == 0
-                    for name in SIDECARS
-                    if not name.endswith("-shm")
-                )
-                # 两份清单仅在这里比较，移除临时文件后直接复用，避免再复制整张表。
                 for name in SIDECARS:
                     before.pop(name, None)
-                    after.pop(name, None)
-                digest = source_digest(before) if reusable and before == after else ""
+                digest = batch_digest(root, snapshot, unchanged=True)
                 archive.comment = digest.encode("ascii")
-            # ZipFile 关闭后仍持有完整目录。读回校验前释放写入目录和扫描清单。
-            del archive, before, after
+            del archive
             temporary.flush()
             os.fsync(temporary.fileno())
             temporary.close()
@@ -325,7 +428,7 @@ def publish_backup(root: Path, operation_id: str) -> dict:
                     or archive.testzip() is not None
                 ):
                     raise ValueError("Invalid operation backup ZIP")
-            archive_hash = "sha256:" + hexdigest(path)
+            archive_hash = "sha256:" + sink.digest.hexdigest()
             os.replace(path, final)
         finally:
             temporary.close()

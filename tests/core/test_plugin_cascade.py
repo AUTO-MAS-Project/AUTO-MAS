@@ -1636,3 +1636,77 @@ async def test_batch_confirmation_binds_config_and_plugin_identity(
         await batch_lifecycle(check)
     assert changed.value.detail["code"] == "PLAN_CHANGED"
     assert record._plugin.events == ["enable"] and config.is_file()
+
+
+@pytest.mark.asyncio
+async def test_rechecks_batch_without_rereading_stable_files(
+    installed_batch, tmp_path, monkeypatch
+):
+    import json
+    import os
+
+    from app.core.operation_backup import inventory, source_digest
+    from app.core.operation_restore import _active_path
+    from app.core.plugin.batch_lifecycle import (
+        BatchReservation,
+        finalize_batch,
+        run_batch,
+    )
+
+    class Confirmed(BatchReservation):
+        async def _run(self):
+            return await run_batch(self.plan, execute=True, reservation=self)
+
+    _, _, plan = await installed_batch({"probe": ()}, ["probe"], upgrades=["probe"])
+    op = plan["operationId"]
+    stable = tmp_path / "history/old"
+    stable.parent.mkdir(exist_ok=True)
+    stable.write_bytes(b"abc")
+    os.utime(stable, (1600000000, 1600000000))
+    recent = tmp_path / "history/new"
+    recent.write_bytes(b"one")
+    stamp = recent.stat()
+    active = _active_path(tmp_path)
+    active.parent.mkdir(parents=True, exist_ok=True)
+    job = Confirmed(plan, "owner", "lease")
+    published = await asyncio.wait_for(job.ready, timeout=10)
+    active.write_text(
+        json.dumps(
+            {
+                "schemaVersion": 1,
+                "handoffProtocol": 1,
+                "writer": "electron",
+                "operationId": op,
+                "stage": "handoff_pending",
+                "kind": "online_plugin_batch",
+                "lock": {"sha256": plan["lock"]},
+                "pluginBatch": {"lifecycle": plan},
+                "backup": {
+                    "lifecycle": True,
+                    "beforeDigest": published["sourceDigest"],
+                },
+            }
+        )
+    )
+    original = Path.open
+    reads = []
+
+    def observe(path, *args, **kwargs):
+        if path == stable:
+            reads.append(path)
+        return original(path, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "open", observe)
+        job.decision.set_result(True)
+        assert (await job.worker)["success"]
+        recent.write_bytes(b"two")
+        os.utime(recent, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
+        finalize_batch(tmp_path)
+        assert reads == []
+        first = json.loads((active.parent / op / "lifecycle.json").read_bytes())
+        finalize_batch(tmp_path)
+        assert reads == [stable]
+    assert first["postDigest"] == source_digest(inventory(tmp_path))
+    receipt = json.loads((active.parent / op / "lifecycle.json").read_bytes())
+    assert receipt["postDigest"] == source_digest(inventory(tmp_path))

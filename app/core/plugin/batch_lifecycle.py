@@ -12,10 +12,9 @@ from packaging.version import Version
 
 from app.config import UiVisibility, config_manager
 from app.core.operation_backup import (
-    SIDECARS,
+    BackupSnapshot,
+    batch_digest,
     checkpoint_databases,
-    inventory,
-    source_digest,
 )
 from app.core.operation_restore import _active_path, _record, check_location, hexdigest
 from app.plugin.types import LifecycleContext, PluginCodeDrift, PluginState
@@ -210,6 +209,10 @@ def _save(path: Path, value: dict) -> None:
     os.replace(tmp, path)
 
 
+# 只有确认拆卸的批次才留到退出。取消、超时及预检失败由 reservation 自行释放。
+_pending_snapshots: dict[tuple[Path, str], BackupSnapshot] = {}
+
+
 def finalize_batch(root: Path) -> None:
     """在最后一次配置刷盘后生成独立退出证据，绝不重写原备份。"""
     path = _active_path(root)
@@ -223,6 +226,7 @@ def finalize_batch(root: Path) -> None:
         return
     if not active.get("backup", {}).get("lifecycle"):
         return
+    snapshot = _pending_snapshots.pop((root, active["operationId"]), None)
     receipt = _receipt_path(root, active["operationId"])
     if not receipt.exists():
         return
@@ -232,16 +236,9 @@ def finalize_batch(root: Path) -> None:
     if value["digest"] != active["pluginBatch"]["lifecycle"]["digest"]:
         raise ValueError("插件操作回执不匹配")
     checkpoint_databases(root)
-    final = inventory(root)
-    if any(
-        (root / n).stat().st_size
-        for n in SIDECARS
-        if n in final and not n.endswith("-shm")
-    ):
+    value["postDigest"] = batch_digest(root, snapshot)
+    if not value["postDigest"]:
         raise ValueError("退出前数据库尚未停写")
-    value["postDigest"] = source_digest(
-        {n: v for n, v in final.items() if n not in SIDECARS}
-    )
     _save(receipt, value)
 
 
@@ -364,7 +361,10 @@ class BatchReservation:
         )
         if current != plan:
             raise ValueError("配置或插件状态已变化，请重新预览")
-        backup = await asyncio.to_thread(publish_backup, root, plan["operationId"])
+        self.snapshot = BackupSnapshot()
+        backup = await asyncio.to_thread(
+            publish_backup, root, plan["operationId"], snapshot=self.snapshot
+        )
         if not backup.get("sourceDigest"):
             raise ValueError("归档时仍有写入，请重试")
         receipt = _receipt_path(root, plan["operationId"])
@@ -505,15 +505,13 @@ async def run_batch(
                         or active["lock"]["sha256"] != plan["lock"]
                     ):
                         raise ValueError("未确认对应的执行计划")
-                    await config_manager.flush()
-                    current = await asyncio.to_thread(inventory, root)
-                    if source_digest(
-                        {n: v for n, v in current.items() if n not in SIDECARS}
-                    ) != backup["beforeDigest"] or any(
-                        (root / n).stat().st_size
-                        for n in SIDECARS
-                        if n in current and not n.endswith("-shm")
-                    ):
+                    written: set[Path] = set()
+                    await config_manager.flush(written=written)
+                    snapshot = reservation.snapshot if reservation else None
+                    current = await asyncio.to_thread(
+                        batch_digest, root, snapshot, written
+                    )
+                    if not current or current != backup["beforeDigest"]:
                         raise ValueError("归档后数据发生变化，请重新预览")
                     receipt.parent.mkdir(exist_ok=True)
                     result: dict[str, Any] = {
@@ -533,6 +531,8 @@ async def run_batch(
                         "success": False,
                     }
                     _save(receipt, result)
+                    if snapshot:
+                        _pending_snapshots[root, op] = snapshot
                     try:
                         for record, item, status in zip(
                             records, work, result["items"], strict=True
