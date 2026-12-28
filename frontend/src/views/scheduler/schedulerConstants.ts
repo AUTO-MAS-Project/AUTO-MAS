@@ -53,15 +53,18 @@ export const POWER_ACTION_LABEL_KEY: Record<PowerSignal, string> = {
 /** 调度台只保存界面与启动草稿，运行数据由 taskId 引用。 */
 export interface SchedulerTab {
   key: string
+  kind: 'main' | 'user' | 'managed'
   title: string
   titleNumber?: number
-  closable: boolean
   selectedTaskId: string | null
-  selectedMode: TaskMode | null
   scope?: TaskScopeDraft
   scopeLoading?: boolean
   scopeError?: string
   starting?: boolean
-  automatic?: boolean
+  /** 等待手动启动受理时，提前展示的运行还不能被清理或编辑。 */
+  provisional?: boolean
   taskId: string | null
+  /** 绑定顺序决定同目标保留哪一轮，访问顺序只用于全局回收。 */
+  boundOrder: number
+  lastUsed: number
 }

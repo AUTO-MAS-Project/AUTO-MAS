@@ -69,7 +69,9 @@ async function projectScriptDetails(response: ScriptGetOut): Promise<ScriptDetai
       'name' in metadata &&
       typeof metadata.name === 'string'
         ? metadata.name
-        : undefined
+        : item.type === 'GeneralConfig' && config && 'Info' in config
+          ? config.Info?.Name
+          : undefined
     return {
       uid: item.uid,
       type,

@@ -53,6 +53,13 @@ const getAppVersion = async () => {
  */
 export const getBackendVersion = async () => {
   try {
+    if ((await window.electronAPI.getRuntimeLaunchMode()).mode === 'managed') {
+      const { currentCommit } = await window.electronAPI.backendStatus()
+      backendUpdateInfo.value = currentCommit
+        ? { if_need_update: false, current_hash: currentCommit, current_time: 'unknown' }
+        : null
+      return
+    }
     backendUpdateInfo.value = await Service.getGitVersionApiInfoVersionPost()
   } catch (error) {
     const errorMsg = error instanceof Error ? error.message : String(error)

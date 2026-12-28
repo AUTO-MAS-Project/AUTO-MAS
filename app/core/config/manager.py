@@ -185,7 +185,11 @@ class QueueItemNotFoundError(LookupError):
 
 
 class AppConfig:
-    VERSION = "v5.10.0-beta.1"
+    VERSION: str = json.loads(
+        (Path(__file__).resolve().parents[3] / "res" / "version.json").read_text(
+            encoding="utf-8"
+        )
+    )["version"]
 
     def __init__(self) -> None:
         # Runtime 的用户目录与源码目录分离：资源随源码更新，用户文件留在工作目录。
@@ -1206,7 +1210,7 @@ class AppConfig:
                     continue
                 if user.is_locked:
                     raise RuntimeError(
-                        f"账号 {user.Info.Name} 正在使用此计划表且被锁定, 无法完成删除"
+                        f"账号 {entry_name(user)} 正在使用此计划表且被锁定, 无法完成删除"
                     )
                 user_list.append(user)
 

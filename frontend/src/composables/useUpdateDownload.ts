@@ -528,13 +528,13 @@ const retry = async () => {
   await start(latestVersion.value, updateData.value)
 }
 
-const previewUninstalls = async (uninstalls?: string[]) => {
+const retryPreflight = async () => {
   const operationId = conflictPreview.value?.operationId
   if (!operationId || previewBusy.value || status.value !== 'failed') return
   const generation = invalidateSnapshot()
   previewBusy.value = true
   try {
-    const snapshot = await updateDownloadApi.recalculate(operationId, uninstalls)
+    const snapshot = await updateDownloadApi.recalculate(operationId)
     if (isCurrentOperation(generation)) applyDownloadSnapshot(snapshot)
   } catch (error) {
     if (isCurrentOperation(generation))
@@ -637,7 +637,7 @@ export function useUpdateDownload() {
     conflictReport,
     conflictPreview,
     previewBusy,
-    previewUninstalls,
+    retryPreflight,
     latestVersion,
     updateData,
     formatBytes,

@@ -65,6 +65,7 @@ const effectsPaused = computed(
 )
 
 let scene: SatelliteScene | null = null
+let pendingScene: SatelliteScene | null = null
 let isUnmounted = false
 let disposeBackendReadyListener: (() => void) | null = null
 const { suspended, observe, startStatusPolling, stopStatusPolling } = useSatelliteViewport(
@@ -174,6 +175,8 @@ onUnmounted(() => {
   frameScheduler.cancel()
   stopStatusPolling()
   disposeStarBursts()
+  pendingScene?.dispose()
+  pendingScene = null
   scene?.dispose()
   scene = null
 })
@@ -212,14 +215,18 @@ async function initScene(): Promise<void> {
     lowPerformance: performanceStore.lowPerformanceMode,
     isDark: isDark.value,
   })
+  pendingScene = created
   try {
-    if (!(await created.load(centerIconUrl, modules, () => isUnmounted))) {
+    const loaded = await created.load(centerIconUrl, modules, { onTextureRecovered: requestRender })
+    if (!loaded || pendingScene !== created) {
       created.dispose()
       return
     }
   } catch (err) {
     created.dispose()
     throw err
+  } finally {
+    if (pendingScene === created) pendingScene = null
   }
 
   scene = created

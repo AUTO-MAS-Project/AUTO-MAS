@@ -4,9 +4,12 @@ from __future__ import annotations
 
 import importlib.util
 import re
+import subprocess
 import sys
+from dataclasses import replace
 from pathlib import Path
 
+import pytest
 import yaml
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -195,6 +198,19 @@ def test_pr_check_triggers_tiers_and_flags(tmp_path: Path) -> None:
     assert "--skip-changelog" in flagged["CHANGELOG"]
     assert "--sdk-change" in flagged["SDK-CONTRACT"]
 
+    rollback = {
+        gate.id: gate.command
+        for gate in pr_check.plan_gates(
+            ["plugins/auto_mas_core/pyproject.toml", "app/main.py"],
+            sdk_rollback=True,
+            changelog_maintenance=True,
+            repo_root=tmp_path,
+        )
+    }
+    assert "--sdk-rollback" in rollback["SDK-CONTRACT"]
+    assert "--sdk-change" not in rollback["SDK-CONTRACT"]
+    assert "--maintenance" in rollback["CHANGELOG"]
+
     fast_ids = {
         gate.id
         for gate in ci_checks.plan_gates(
@@ -240,7 +256,6 @@ def test_pr_check_reuses_common_venv_without_creating_worktree_venv(
 def test_ci_checks_cli_handles_cp1252_stdout() -> None:
     """英文 Windows runner 默认 cp1252 控制台下输出中文标题不得报 UnicodeEncodeError。"""
     import os
-    import subprocess
 
     env = os.environ.copy()
     env["PYTHONIOENCODING"] = "cp1252"
@@ -254,3 +269,130 @@ def test_ci_checks_cli_handles_cp1252_stdout() -> None:
     )
     assert proc.returncode == 0, proc.stderr.decode("utf-8", errors="replace")
     assert b"BACKEND-TEST" in proc.stdout
+
+
+def test_moving_base_and_queue(tmp_path: Path) -> None:
+    def git(*args: str) -> str:
+        out = subprocess.check_output(
+            ["git", "-c", "commit.gpgsign=false", *args], cwd=tmp_path
+        )
+        return out.decode("ascii").strip()
+
+    git("init", "-q", "-b", "dev")
+    git("config", "user.name", "Scope Test")
+    git("config", "user.email", "test@example.invalid")
+    git("remote", "add", "origin", tmp_path.as_uri())
+    git("commit", "-qm", "base", "--allow-empty")
+    old = git("rev-parse", "HEAD")
+    git("switch", "-qc", "topic")
+    (tmp_path / "AGENTS.md").write_text("skill", encoding="utf-8")
+    git("add", ".")
+    git("commit", "-qm", "docs")
+    topic = git("rev-parse", "HEAD")
+    git("switch", "-q", "dev")
+    (tmp_path / "frontend/src").mkdir(parents=True)
+    (tmp_path / "frontend/src/main.vue").touch()
+    git("add", ".")
+    git("commit", "-qm", "base advances")
+    git("merge", "-q", "--no-ff", "-m", "merge", "topic")
+
+    paths = ci_checks.workflow_paths("pull_request", topic, old, tmp_path)
+    assert paths == ["AGENTS.md"]
+    assert not any(ci_checks.workflow_scope(paths, ci_checks.load_manifest()).values())
+    assert ci_checks.workflow_paths("pull_request", old, old, tmp_path) == []
+    merge = git("rev-parse", "HEAD")
+    for head in ("", topic):
+        assert ci_checks.workflow_paths("merge_group", head, old, tmp_path) == []
+    assert ci_checks.workflow_paths("merge_group", merge, old, tmp_path) == [
+        "AGENTS.md",
+        "frontend/src/main.vue",
+    ]
+    git("switch", "-qc", "move")
+    git("mv", "frontend/src/main.vue", "notes.md")
+    git("commit", "-qm", "move out of frontend")
+    moved = git("rev-parse", "HEAD")
+    git("switch", "-q", "dev")
+    git("merge", "-q", "--no-ff", "-m", "merge move", "move")
+    assert ci_checks.workflow_paths("pull_request", moved, old, tmp_path) == [
+        "frontend/src/main.vue",
+        "notes.md",
+    ]
+
+
+def test_scope_boundaries() -> None:
+    manifest = ci_checks.load_manifest()
+
+    def enabled(*paths: str) -> set[str]:
+        flags = ci_checks.workflow_scope(list(paths), manifest)
+        return {name for name, value in flags.items() if value}
+
+    assert enabled() == {
+        "run_python",
+        "run_frontend",
+        "run_vue_typecheck",
+        "run_backend",
+    }
+    assert enabled("frontend/src/host/foo.test.ts") == {"run_frontend"}
+    assert enabled("frontend/src/host/目录/foo.ts") == {
+        "run_frontend",
+        "run_vue_typecheck",
+        "run_backend",
+    }
+    assert enabled("app/a.py") == {"run_python", "run_backend"}
+    assert enabled("unknown.file") == {"run_backend"}
+    assert enabled("scripts/ci_checks.py") == enabled()
+
+
+def test_format_workflow_still_runs_manifest_contract_tests() -> None:
+    # 清单与工作流的双向契约由本文件校验，单独修改格式工作流也必须收集本文件。
+    paths = [".github/workflows/format-check.yml"]
+    assert "BACKEND-TEST" in {gate.id for gate in pr_check.plan_gates(paths)}
+    assert ci_checks.workflow_scope(paths, ci_checks.load_manifest())["run_backend"]
+
+
+def test_markdown_in_backend_directories() -> None:
+    manifest = ci_checks.load_manifest()
+    docs = ["plugins/auto_mas_core/notes.md", "app/README.md", "tests/AGENTS.md"]
+    assert not any(ci_checks.workflow_scope(docs, manifest).values())
+    with_ui_test = docs + ["frontend/src/host/a.test.ts"]
+    assert not ci_checks.workflow_scope(with_ui_test, manifest)["run_backend"]
+    assert ci_checks.workflow_scope(docs + ["app/a.py"], manifest)["run_backend"]
+
+
+def test_manifest_controls_local_and_workflow_selection() -> None:
+    manifest = ci_checks.load_manifest()
+    cases = {
+        "app/README.md": False,
+        "plugins/auto_mas_core/README.md": True,
+        "plugins/auto_mas_core/docs/README.md": False,
+        "tests/platform/README.md": False,
+        "frontend/src/host/foo.test.ts": False,
+        "frontend/src/host/README.md": True,
+        "app/foo.py": True,
+        "unclassified.txt": True,
+    }
+    for path, expected in cases.items():
+        gates = {g.id for g in ci_checks.plan_gates([path])}
+        assert ("BACKEND-TEST" in gates) == expected, path
+        flags = ci_checks.workflow_scope([path], manifest)
+        assert flags["run_backend"] == expected, path
+
+
+def test_scope_includes_all_checks_in_each_suite() -> None:
+    manifest = ci_checks.load_manifest()
+    cases = (("I18N-AUDIT", "run_frontend"), ("MYPY-LINUX", "run_backend"))
+    for name, flag in cases:
+        member = replace(manifest.get(name), globs=("docs/extra.txt",))
+        checks = tuple(member if c.id == name else c for c in manifest.checks)
+        flags = ci_checks.workflow_scope(
+            ["docs/extra.txt"], replace(manifest, checks=checks)
+        )
+        assert {key for key, value in flags.items() if value} == {flag}
+
+
+def test_other_checks_cannot_enable_backend_fallback(tmp_path: Path) -> None:
+    bad = tmp_path / "checks.toml"
+    content = ci_checks.MANIFEST_PATH.read_text(encoding="utf-8")
+    bad.write_text(content.replace('"BACKEND-TEST"', '"OTHER"'), encoding="utf-8")
+    with pytest.raises(ValueError, match="fallback_exclude_globs"):
+        ci_checks.load_manifest(bad)

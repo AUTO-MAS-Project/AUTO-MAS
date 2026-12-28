@@ -17,6 +17,7 @@ export async function editorView(path: string, client: QueryClient) {
     history: createMemoryHistory(),
     routes: [
       ...genericEditorRoutes,
+      { path: '/plans', component: () => import('@/views/plan/index.vue') },
       {
         path: '/plan',
         component: () => import('@/views/configEditor/ConfigEditor.vue'),
@@ -44,6 +45,7 @@ export async function editorView(path: string, client: QueryClient) {
     AFlex: 'div',
     ASpace: 'div',
     ASpin: 'div',
+    NoData: 'empty',
   })
   view.app.component(
     'APopover',

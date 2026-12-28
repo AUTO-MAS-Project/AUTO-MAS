@@ -13,6 +13,7 @@ from typing import Any, Literal
 import psutil
 
 from app.utils import get_logger
+from app.utils.common.process_env import strip_compat_layer_env
 
 from .platform import breakaway_rejected
 from .scope import current_process_scope, current_update_scope, detached_process_context
@@ -43,8 +44,16 @@ def is_process_cleanup_unconfirmed(error: BaseException) -> bool:
     return isinstance(error, ProcessCleanupUnconfirmed)
 
 
+def _sanitize_env_kwargs(kwargs: dict[str, Any]) -> None:
+    raw_env = kwargs.get("env")
+    sanitized_env = strip_compat_layer_env(raw_env)
+    if sanitized_env is not raw_env:
+        kwargs["env"] = sanitized_env
+
+
 def popen_scoped(*args: Any, **kwargs: Any) -> subprocess.Popen:
     """工作线程的辅助命令也登记到调用任务；任务外调用保持原有行为。"""
+    _sanitize_env_kwargs(kwargs)
     scope = current_process_scope.get()
     return (scope.popen if scope is not None else subprocess.Popen)(*args, **kwargs)
 
@@ -59,6 +68,7 @@ def run_process_sync(
     """运行同步辅助命令；输出、退出码和超时语义与现有调用保持一致。"""
     scope = current_process_scope.get()
     if scope is None:
+        _sanitize_env_kwargs(kwargs)
         return subprocess.run(
             command, timeout=timeout, capture_output=capture_output, **kwargs
         )
@@ -318,6 +328,11 @@ async def create_subprocess(
 
     platform_process = process_platform.platform_process
 
+    if sys.platform == "darwin":
+        # Only clients explicitly owned outside the task may outlive Electron's process group.
+        if breakaway and not owned and not kwargs.get("start_new_session"):
+            kwargs.setdefault("process_group", 0)
+
     # 仅由明确的收尾命令使用；不加入已关闭的业务任务 Job。
     scope = None if cleanup else current_process_scope.get()
     if scope is not None:
@@ -328,6 +343,7 @@ async def create_subprocess(
         base_flags |= scope.creation_flags
     breakaway_flags = platform_process.breakaway_flags if breakaway else 0
     creation_flags = base_flags | breakaway_flags
+    _sanitize_env_kwargs(kwargs)
     try:
         process = await asyncio.create_subprocess_exec(
             program,
@@ -729,6 +745,7 @@ __all__ = [
     "is_process_cleanup_unconfirmed",
     "observe_process_exit",
     "stop_process",
+    "strip_compat_layer_env",
     "popen_scoped",
     "run_process_sync",
     "wait_for_process_cleanup",

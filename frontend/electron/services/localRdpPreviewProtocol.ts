@@ -16,7 +16,13 @@ export interface LocalRdpPreviewPreferences {
   resolution?: unknown
 }
 
-export type PreviewPrompt = { id: string; kind: 'close' | 'takeover' | 'failure' }
+export type PreviewPrompt = {
+  id: string
+  kind: 'close' | 'takeover' | 'failure'
+  activeTasks?: boolean
+  pendingTasks?: boolean
+  activeTaskNames?: string[]
+}
 export type PreviewAnswer = 'cancel' | 'detach' | 'logoff' | 'takeover'
 
 export interface LocalRdpPreviewState {
@@ -31,6 +37,8 @@ export interface LocalRdpPreviewState {
     dialog: (typeof import('./localRdpMessages.json'))['zh-CN']['previewDialog']
     controlFailed: string
     logoffChannel: string
+    activeHint: string
+    pendingHint: string
     logoffWarning: string
     switchToMas: string
     switchToManual: string

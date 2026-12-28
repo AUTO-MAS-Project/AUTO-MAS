@@ -36,6 +36,7 @@ import {
 import * as fs from 'fs'
 import * as path from 'path'
 import { getAppRoot } from './services/environmentService'
+import type { DesktopSessionQuitPolicy } from './services/desktopSessionProtocol'
 import {
   registerInitializationHandlers,
   getBackendService,
@@ -51,6 +52,7 @@ import {
 import { registerFileHandlers } from './ipc/fileHandlers'
 import {
   canReserveLocalWindowExit,
+  isPluginBackupRepair,
   registerAppUpdateHandlers,
   reserveLocalWindowUpdateAdmission,
   stopAppUpdateForShutdown,
@@ -93,9 +95,10 @@ import {
 } from './quitCoordinationState'
 import { attachRendererRecovery } from './services/rendererRecoveryService'
 import { promptLowPageZoom } from './services/pageZoomPrompt'
-import { patchConfigFile } from './utils/configFile'
+import { patchConfigFile, saveWindowState, scheduleWindowStateSave } from './utils/configFile'
 
 import { getLogger, initializeLogger } from './services/logger'
+import { checkGeneralLocalLogFile } from './services/generalLocalLogFile'
 import { readLogContent, readLogIncrement } from './services/logFileReader'
 import {
   findCurrentIssueReportScript,
@@ -125,7 +128,7 @@ import {
 } from './services/instanceConfig'
 import { resolveRuntimeLaunchModeDetail } from './services/runtime'
 import { resolveUpgradeBackupVersion } from './services/backendService'
-import type { OwnedAutomaticApplicationExit } from './services/applicationExit'
+import { BackupQuitWait, type OwnedAutomaticApplicationExit } from './services/applicationExit'
 import { setupStartupHardware, localStartupAttempt } from './services/startupHardware/monitor'
 import { startupProbeConfig, flushStartupHardwareLog } from './services/startupHardware/config'
 import { migrateUserData, selectUserDataLock } from './services/userDataMigration'
@@ -311,7 +314,9 @@ let closeTelemetryKind: 'user' | 'backend' = 'user'
 let quitRequestInFlight = false
 let quitConfirmationPending = false
 let quitPreviewConsent = false
+let quitSessionPolicy: DesktopSessionQuitPolicy = 'default'
 let quitBackendFlight: Promise<void> | null = null
+let backupQuitWait: BackupQuitWait | undefined
 let quitBackendStopped = false
 let relaunchAfterQuit = false
 let quitFallbackTimer: NodeJS.Timeout | null = null
@@ -331,7 +336,6 @@ const isAutoStart = process.argv.includes('--auto-start') || isScheduledWakeup
 // 配置接口
 interface AppConfig extends DesktopMascotHostPreferences {
   confirmBeforeClose: boolean
-  desktopSessionMinimizeToTray?: boolean
   desktopSessionResolution?: unknown
   upgradeBackup?: { enabled?: boolean; directory?: string | null }
   lastCloseAction: 'quit' | 'tray'
@@ -360,7 +364,6 @@ interface AppConfig extends DesktopMascotHostPreferences {
 // 默认配置
 const defaultConfig: AppConfig = {
   confirmBeforeClose: true,
-  desktopSessionMinimizeToTray: false,
   lastCloseAction: 'quit',
   UI: {
     IfShowTray: false,
@@ -650,6 +653,7 @@ function cancelQuitRequest(token?: number): void {
   activeQuitPreparation = null
   quitConfirmationPending = false
   quitPreviewConsent = false
+  quitSessionPolicy = 'default'
   quitPreparationExpired = false
   quitRequestInFlight = false
   relaunchAfterQuit = false
@@ -690,7 +694,8 @@ function stopOwnedBackendForQuit(automatic?: OwnedAutomaticApplicationExit): Pro
   if (getBackendOwnership() !== 'owned' || quitBackendStopped) return Promise.resolve()
   if (quitBackendFlight) return quitBackendFlight
   const reason = automatic?.receipt.reason ?? (relaunchAfterQuit ? 'restart' : 'normal')
-  quitBackendFlight = stopDesktopStartup(true, reason, automatic)
+  const sessionPolicy: DesktopSessionQuitPolicy = automatic ? 'default' : quitSessionPolicy
+  quitBackendFlight = stopDesktopStartup(true, reason, automatic, !automatic, sessionPolicy)
     .then(() => {
       if (automatic) {
         relaunchAfterQuit = reason === 'restart'
@@ -762,6 +767,7 @@ async function forceQuitAfterRendererTimeout(reason: string): Promise<void> {
     quitRequestInFlight = retryableState.quitRequestInFlight
     relaunchAfterQuit = retryableState.relaunchAfterQuit
     quitPreviewConsent = false
+    quitSessionPolicy = 'default'
     cancelScheduledWakeupQuit()
     if (mainWindow && !mainWindow.isDestroyed()) {
       showMainWindow()
@@ -781,33 +787,37 @@ async function forceQuitAfterRendererTimeout(reason: string): Promise<void> {
   }
 }
 
-// 非正常停机只可确认关闭本地 UI；绝不冒用正常退出的分身凭证。
-function offerProvenLocalWindowExit(): Promise<void> | null {
+// 后端已终止时直接完成原退出或重启请求。仅监督器失联时需另行确认只关窗口。
+function finishAfterBackendExit(): Promise<void> | null {
   if (localWindowExitConfirmation) return localWindowExitConfirmation
-  if (
-    !desktopSession ||
-    getBackendOwnership() !== 'owned' ||
-    relaunchAfterQuit ||
-    quitBackendFlight
-  )
-    return null
-  const proof = localWindowExitProof()
+  if (!desktopSession || getBackendOwnership() !== 'owned' || quitBackendFlight) return null
+  const stopped = localWindowExitProof()
+  const proof = stopped ?? localWindowExitProof(true)
   if (!proof || !canReserveLocalWindowExit()) return null
   const windows = desktopSession
   clearQuitFallback()
   quitRequestInFlight = true
   localWindowExitConfirmation = (async () => {
-    const confirmed = await windows.confirmLocalWindowExit()
+    const confirmed = stopped !== undefined || (await windows.confirmLocalWindowExit())
     if (!confirmed || !canReserveLocalWindowExit() || !reserveLocalWindowExit(proof)) {
       cancelQuitRequest()
       return
     }
     localWindowExitAccepted = true
     reserveLocalWindowUpdateAdmission()
+    if (!stopped) relaunchAfterQuit = false
     cancelScheduledWakeupQuit()
-    closeTelemetry?.finish({ close_kind: closeTelemetryKind, outcome: 'failure' })
+    // 后端退出后，本地 RDP 组件仍可能正在换入或回滚，等已受理的写入结束。
+    await localRdp?.waitForSystemOperations()
+    closeTelemetry ??= beginMainFeature('app_close_finished')
+    closeTelemetry.finish({
+      close_kind: closeTelemetryKind,
+      outcome: stopped ? 'accepted' : 'failure',
+    })
     closeTelemetry = null
-    logger.warn('后端进程已停止，仅关闭本地窗口；未核实分身状态')
+    logger.warn(
+      stopped ? '后端已异常停止，按用户请求退出或重启' : '无法确认后端状态，用户选择仅关闭本地窗口'
+    )
     // 本地资源写入可以收束；不再尝试下载释放、后端停止或分身风险查询。
     await finishAssetPackageJobs()
     finalizeElectronWindows()
@@ -829,14 +839,15 @@ function requestRendererClose(
 ): void {
   if (!canRequestRendererClose({ coordinatedQuit, forceQuitInProgress, quitRequestInFlight }))
     return
-  if (!checkedSession && offerProvenLocalWindowExit()) return
+  if (!checkedSession && finishAfterBackendExit()) return
   if (desktopSession && !checkedSession) {
     quitRequestInFlight = true
-    void desktopSession.confirmAppQuit().then(confirmed => {
+    void desktopSession.confirmAppQuit().then(consent => {
       if (quitBackendFlight || quitBackendStopped || coordinatedQuit || forceQuitInProgress) return
       quitRequestInFlight = false
-      if (confirmed) {
+      if (consent.proceed) {
         quitPreviewConsent = true
+        quitSessionPolicy = consent.sessionPolicy
         requestRendererClose(reason, confirmRunningTasks, true)
       } else {
         cancelQuitRequest()
@@ -1048,10 +1059,27 @@ function createWindow() {
     initialBounds.width !== savedBounds.width ||
     initialBounds.height !== savedBounds.height
 
+  const windowConfigPath = path.join(getAppRoot(), 'config', 'frontend_config.json')
+  const persistWindowBounds = (bounds: Rectangle, maximized: boolean, saveBounds = !maximized) => {
+    try {
+      saveWindowState(
+        windowConfigPath,
+        {
+          maximized,
+          ...(saveBounds && {
+            size: `${bounds.width},${bounds.height}`,
+            location: `${bounds.x},${bounds.y}`,
+          }),
+        },
+        defaultConfig
+      )
+    } catch (error) {
+      logger.error('保存窗口状态失败', error)
+    }
+  }
+
   if (boundsWereAdjusted) {
-    config.UI.size = `${initialBounds.width},${initialBounds.height}`
-    config.UI.location = `${initialBounds.x},${initialBounds.y}`
-    saveConfig(config)
+    persistWindowBounds(initialBounds, config.UI.maximized, true)
     logger.warn('保存的窗口边界已调整到当前显示器的可见区域')
   }
 
@@ -1238,11 +1266,7 @@ function createWindow() {
       }
     }
 
-    const currentConfig = loadConfig()
-    currentConfig.UI.size = `${safeBounds.width},${safeBounds.height}`
-    currentConfig.UI.location = `${safeBounds.x},${safeBounds.y}`
-    currentConfig.UI.maximized = wasMaximized
-    saveConfig(currentConfig)
+    persistWindowBounds(safeBounds, wasMaximized, true)
     logger.warn('显示器布局发生变化，窗口已恢复到主显示器中央')
   }
 
@@ -1283,6 +1307,15 @@ function createWindow() {
     win.loadFile(indexHtmlPath)
   }
 
+  const saveCurrentBounds = () => {
+    if (win.isDestroyed()) return
+    const minimized = win.isMinimized()
+    persistWindowBounds(
+      minimized ? win.getNormalBounds() : win.getBounds(),
+      !win.isVisible() || minimized ? restoreToMaximized : win.isMaximized()
+    )
+  }
+
   // 窗口事件处理
   win.on('close', (event: Electron.Event) => {
     const quitState = { coordinatedQuit, forceQuitInProgress, quitRequestInFlight }
@@ -1303,27 +1336,8 @@ function createWindow() {
         win.webContents.send('native-window-close-requested')
       }
     } else {
-      // 协调退出和系统会话结束均直接关闭，并立即保存窗口状态。
-      if (!win.isDestroyed()) {
-        try {
-          const config = loadConfig()
-          const isMinimized = win.isMinimized()
-          const bounds = isMinimized ? win.getNormalBounds() : win.getBounds()
-          const isMaximized =
-            !win.isVisible() || isMinimized ? restoreToMaximized : win.isMaximized()
-
-          if (!isMaximized) {
-            config.UI.size = `${bounds.width},${bounds.height}`
-            config.UI.location = `${bounds.x},${bounds.y}`
-          }
-          config.UI.maximized = isMaximized
-
-          saveConfig(config)
-          logger.info('窗口状态已保存')
-        } catch {
-          logger.error('保存窗口状态失败')
-        }
-      }
+      // 协调退出和系统会话结束均直接关闭，交接期间仍遵循备份写入限制。
+      saveCurrentBounds()
     }
   })
 
@@ -1363,28 +1377,7 @@ function createWindow() {
     if (saveWindowStateTimeout) {
       clearTimeout(saveWindowStateTimeout)
     }
-    saveWindowStateTimeout = setTimeout(() => {
-      if (win && !win.isDestroyed()) {
-        try {
-          const config = loadConfig()
-          const isMinimized = win.isMinimized()
-          const bounds = isMinimized ? win.getNormalBounds() : win.getBounds()
-          const isMaximized =
-            !win.isVisible() || isMinimized ? restoreToMaximized : win.isMaximized()
-
-          if (!isMaximized) {
-            config.UI.size = `${bounds.width},${bounds.height}`
-            config.UI.location = `${bounds.x},${bounds.y}`
-          }
-          config.UI.maximized = isMaximized
-
-          saveConfig(config)
-          logger.info('窗口状态已自动保存')
-        } catch {
-          logger.error('保存窗口状态失败')
-        }
-      }
-    }, 500)
+    saveWindowStateTimeout = scheduleWindowStateSave(windowConfigPath, saveCurrentBounds)
   }
 
   win.on('resize', debounceSaveState)
@@ -1894,6 +1887,19 @@ ipcMain.handle('app-stop-backend-for-quit', async event => {
   if (localWindowExitConfirmation || localWindowExitAccepted)
     return { success: false, error: '正在确认仅关闭本地窗口' }
   if (getBackendOwnership() !== 'owned') return { success: true }
+  const backend = getBackendService()
+  const wait = new BackupQuitWait((waiting, first) => {
+    if (event.sender.isDestroyed()) return
+    // 标题栏关闭已经隐藏了窗口。只在首次等待时恢复焦点。
+    if (first) showMainWindow()
+    event.sender.send('app-waiting-for-backup', waiting)
+  })
+  const waitForBackup = async () => {
+    if (!isPluginBackupRepair() || event.sender.isDestroyed()) return false
+    backupQuitWait = wait
+    return wait.retry()
+  }
+  if (!quitBackendFlight) backend.waitForBackupOnQuit = waitForBackup
   quitRequestInFlight = true
   clearQuitFallback()
   try {
@@ -1909,7 +1915,14 @@ ipcMain.handle('app-stop-backend-for-quit', async event => {
   } catch (error) {
     logger.warn('受控退出未完成', error)
     cancelQuitRequest()
-    return { success: false, error: error instanceof Error ? error.message : String(error) }
+    return {
+      success: false,
+      stoppedWaiting: wait.stopped,
+      error: error instanceof Error ? error.message : String(error),
+    }
+  } finally {
+    if (backupQuitWait === wait) backupQuitWait = undefined
+    if (backend.waitForBackupOnQuit === waitForBackup) backend.waitForBackupOnQuit = undefined
   }
 })
 
@@ -1938,7 +1951,7 @@ ipcMain.handle('app-prepare-quit', async event => {
   if (!isApplicationWindowSender(event, mainWindow, { allowDevelopment: true })) return null
   if (coordinatedQuit || forceQuitInProgress || quitBackendFlight) return null
   if (activeQuitPreparation !== null) return activeQuitPreparation
-  const localOnly = offerProvenLocalWindowExit()
+  const localOnly = finishAfterBackendExit()
   if (localOnly) {
     await localOnly
     return null
@@ -1946,7 +1959,11 @@ ipcMain.handle('app-prepare-quit', async event => {
   clearQuitFallback()
   await localRdp?.waitForSystemOperations()
   if (coordinatedQuit || forceQuitInProgress || quitBackendFlight) return null
-  if (!quitPreviewConsent && desktopSession && !(await desktopSession.confirmAppQuit())) return null
+  if (!quitPreviewConsent && desktopSession) {
+    const consent = await desktopSession.confirmAppQuit()
+    if (!consent.proceed) return null
+    quitSessionPolicy = consent.sessionPolicy
+  }
   if (coordinatedQuit || forceQuitInProgress || quitBackendFlight) return null
   quitPreviewConsent = true
   observeScheduledWakeupQuit({ automatic: false })
@@ -1987,8 +2004,9 @@ ipcMain.handle('app-confirm-quit', (event, token: number) => {
 
 // 页面尚未保存时，后端还未进入关闭流程，允许取消主进程发出的退出请求。
 ipcMain.handle('app-cancel-quit', (event, token?: number) => {
-  if (isApplicationWindowSender(event, mainWindow, { allowDevelopment: true }))
-    cancelQuitRequest(token)
+  if (!isApplicationWindowSender(event, mainWindow, { allowDevelopment: true })) return
+  if (backupQuitWait?.cancel && token === undefined) backupQuitWait.cancel()
+  else cancelQuitRequest(token)
 })
 
 // 添加进程管理相关的 IPC 处理器
@@ -2035,6 +2053,12 @@ ipcMain.handle('select-file', async (_event, filters = [], options = {}) => {
     filters: filters.length > 0 ? filters : [{ name: '所有文件', extensions: ['*'] }],
   })
   return result.canceled ? [] : result.filePaths
+})
+
+// 仅主应用的通用日志选择器查询，不向渲染层暴露环境变量或文件系统内容。
+ipcMain.handle('check-general-local-log-file', (event, target: unknown) => {
+  if (!isApplicationWindowSender(event, mainWindow, { allowDevelopment: true })) return null
+  return checkGeneralLocalLogFile(target)
 })
 
 // 保存文本内容到用户选择的位置（用于导出下载日志等小体积文本）
@@ -2174,7 +2198,6 @@ ipcMain.handle('save-config', (event, patch, defaults) => {
     desktopMascot.configChanged(patch)
 
     if (patch && typeof patch === 'object') {
-      if ('desktopSessionMinimizeToTray' in patch) desktopSession?.refreshMinimizePreference()
       const themeChanged = [
         'themeMode',
         'themeColor',
@@ -2448,13 +2471,7 @@ app.whenReady().then(async () => {
     () => mainWindow,
     mainWindowIcon,
     () => loadConfig().language,
-    () => {
-      const config = loadConfig()
-      return {
-        minimizeToTray: config.desktopSessionMinimizeToTray,
-        resolution: config.desktopSessionResolution,
-      }
-    },
+    () => ({ resolution: loadConfig().desktopSessionResolution }),
     {
       refresh(ensureVisible = false) {
         try {
@@ -2481,6 +2498,10 @@ app.whenReady().then(async () => {
   startAnalytics()
   setupStartupHardware(startupProbeConfig, () => analyticsService.getContext())
   if (getBackendOwnership() === 'owned') {
+    getBackendService().setPreviewOwnerExitObserver(() => {
+      desktopSession?.backendExited()
+      localRdp?.backendExited()
+    })
     getBackendService().setAutomaticExitObserver(finishAutomaticApplicationExit)
   }
   void startDesktopStartup(

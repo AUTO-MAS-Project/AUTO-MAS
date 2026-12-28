@@ -258,10 +258,7 @@ const handleBlockedBackendUpdateClick = () => {
         : 'bootstrap.comp.backendUpdateBlocked'
     ),
     description: blocked.conflictReport
-      ? h('div', [
-          h('p', blocked.reason),
-          h(PluginConflictPanel, { report: blocked.conflictReport }),
-        ])
+      ? h(PluginConflictPanel, { report: blocked.conflictReport })
       : blocked.reason,
     okText: fullUpgrade
       ? t('bootstrap.comp.updateAvailableHint', { version: updateInfo.value?.latest_version })

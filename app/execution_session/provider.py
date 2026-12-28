@@ -14,6 +14,25 @@ from .types import (
 )
 
 
+class OpeningCancellation(asyncio.Event):
+    """One slot's opening stop; a discarded preview never authorizes logging off."""
+
+    preview_only = False
+
+    def abandon_preview(self) -> None:
+        if not self.is_set():
+            self.preview_only = True
+            self.set()
+
+    @staticmethod
+    def preserves_login(stop: asyncio.Event | None, error: BaseException) -> bool:
+        return (
+            isinstance(error, asyncio.CancelledError)
+            and isinstance(stop, OpeningCancellation)
+            and stop.preview_only
+        )
+
+
 class WorkerHandle(Protocol):
     pid: int
     session: ReadySession

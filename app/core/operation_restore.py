@@ -6,6 +6,7 @@ import os
 import re
 import stat
 import struct
+import sys
 import unicodedata
 import zipfile
 from pathlib import Path, PureWindowsPath
@@ -20,34 +21,62 @@ def archive_name(operation_id: str) -> str:
     return f"backup/AUTO-MAS-op-{operation_id}.zip"
 
 
-def hexdigest(path: Path) -> str:
-    with path.open("rb") as stream:
-        return hashlib.file_digest(stream, "sha256").hexdigest()
+def hexdigest(path: Path, buffer: memoryview | None = None) -> str:
+    with path.open("rb", buffering=0) as stream:
+        if buffer is None:
+            return hashlib.file_digest(stream, "sha256").hexdigest()
+        digest = hashlib.sha256()
+        while size := stream.readinto(buffer):
+            digest.update(buffer[:size])
+        return digest.hexdigest()
 
 
-def check_location(path: Path) -> None:
-    # Reject symlinks and Windows junctions on the target or any existing ancestor,
-    # while allowing legitimate Windows 8.3 short-path aliases of real directories.
-    cur = Path(os.path.normpath(str(path.absolute())))
+def checked_lstat(path: str | Path) -> os.stat_result:
+    info = os.lstat(path)
+    if stat.S_ISLNK(info.st_mode) or (
+        sys.platform == "win32"
+        and info.st_reparse_tag == stat.IO_REPARSE_TAG_MOUNT_POINT
+    ):
+        raise ValueError(f"Redirected operation path: {path}")
+    return info
+
+
+def check_location(path: Path) -> os.stat_result | None:
+    """Check every component without following links and return the target's attributes."""
+    target = os.path.abspath(path)
+    current = target
+    result = None
     while True:
-        if cur.is_symlink() or (hasattr(cur, "is_junction") and cur.is_junction()):
-            raise ValueError(f"Redirected operation path: {path}")
-        parent = cur.parent
-        if parent == cur:
-            break
-        cur = parent
+        try:
+            info = checked_lstat(current)
+        except FileNotFoundError:
+            # A missing target can still sit below a redirected parent.
+            pass
+        else:
+            if current == target:
+                result = info
+        parent = os.path.dirname(current)
+        if parent == current:
+            return result
+        current = parent
+
+
+def validate_component(part: str) -> None:
+    if (
+        not part
+        or part.endswith((" ", "."))
+        or any(unicodedata.category(ch) == "Cc" or ch in '<>:"/\\|?*' for ch in part)
+        or PureWindowsPath(part).is_reserved()
+    ):
+        raise ValueError(f"Unsafe archive path: {part!r}")
 
 
 def validate_name(name: str) -> None:
     parts = name.split("/")
-    if parts[0] not in ROOTS or any(
-        not part
-        or part.endswith((" ", "."))
-        or any(unicodedata.category(ch) == "Cc" or ch in '<>:"\\|?*' for ch in part)
-        or PureWindowsPath(part).is_reserved()
-        for part in parts
-    ):
+    if parts[0] not in ROOTS:
         raise ValueError(f"Unsafe archive path: {name!r}")
+    for part in parts:
+        validate_component(part)
 
 
 def validate_entries(archive: zipfile.ZipFile) -> dict[str, bool]:
@@ -119,12 +148,40 @@ def _managed_record(data_root: Path) -> dict | None:
         record = _record(path)
     except FileNotFoundError:
         return None
-    if record.get("status") not in ("in_progress", "waiting_handoff"):
-        return None
     operation_id = os.getenv("AUTO_MAS_OPERATION_ID")
+    if record.get("status") not in ("in_progress", "waiting_handoff"):
+        if not (
+            operation_id
+            and record.get("stage") == "completed"
+            and record.get("activationPending") is True
+            and record.get("status") in ("ready", "rolled_back")
+        ):
+            return None
+        # 已提交的重试只验证现役环境，不消费旧重载语境或再次提交变更。
+        record = {
+            **record,
+            "stage": "rolling_back"
+            if record["status"] == "rolled_back"
+            else "verifying_boot",
+            "activation_retry": True,
+        }
     if operation_id and operation_id != record["operationId"]:
         raise ValueError("Managed operation does not match active record")
     return record
+
+
+def verifying_plugin_batch(data_root: Path, *, rollback: bool = False) -> dict | None:
+    """按启动阶段分别核对新候选和旧环境，回退时不消费重载语境。"""
+    if not os.getenv("AUTO_MAS_OPERATION_ID"):
+        return None
+    record = _managed_record(data_root)
+    if (
+        record is not None
+        and record.get("kind") == "online_plugin_batch"
+        and record.get("stage") == ("rolling_back" if rollback else "verifying_boot")
+    ):
+        return record
+    return None
 
 
 def managed_startup(data_root: Path) -> bool:

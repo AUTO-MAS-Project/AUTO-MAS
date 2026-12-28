@@ -102,6 +102,7 @@ import FieldLabelWithHint from '@/components/ui/FieldLabelWithHint.vue'
 import PathPickerField from '@/components/ui/PathPickerField.vue'
 import SettingToggleButton from '@/components/SettingToggleButton.vue'
 import { SectionCard } from '@/components/ui'
+import { scriptFileFilters } from '@/utils/scriptFileFilters'
 
 const { t } = useI18n()
 
@@ -125,11 +126,7 @@ const emitSave = (key: string, value: any) => {
 
 const selectScriptBeforeTask = async () => {
   try {
-    const path = await window.electronAPI?.selectFile([
-      { name: t('core.comp.executables'), extensions: ['exe', 'bat', 'cmd', 'ps1'] },
-      { name: t('core.comp.scriptFiles'), extensions: ['py', 'js', 'sh'] },
-      { name: t('core.comp.allFiles'), extensions: ['*'] },
-    ])
+    const path = await window.electronAPI?.selectFile(scriptFileFilters(t))
 
     if (path && path.length > 0) {
       formData.value.Info.ScriptBeforeTask = path[0]
@@ -147,11 +144,7 @@ const selectScriptBeforeTask = async () => {
 
 const selectScriptAfterTask = async () => {
   try {
-    const path = await window.electronAPI?.selectFile([
-      { name: t('core.comp.executables'), extensions: ['exe', 'bat', 'cmd', 'ps1'] },
-      { name: t('core.comp.scriptFiles'), extensions: ['py', 'js', 'sh'] },
-      { name: t('core.comp.allFiles'), extensions: ['*'] },
-    ])
+    const path = await window.electronAPI?.selectFile(scriptFileFilters(t))
 
     if (path && path.length > 0) {
       formData.value.Info.ScriptAfterTask = path[0]

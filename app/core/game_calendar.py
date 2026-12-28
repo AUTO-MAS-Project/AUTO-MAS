@@ -16,7 +16,6 @@ from pydantic import AwareDatetime, TypeAdapter
 from app.core import Config, Notify
 from app.models.config import CLASS_BOOK
 from app.models.notification import NotifyPayload
-from app.models.script_access import script_users
 from app.tools import game_calendar as _tool_game_calendar
 from app.utils import UTC8, get_logger
 from app.utils import io as _utils_io
@@ -33,6 +32,58 @@ SCRIPT_CALENDAR_GAMES = {
     if script in CLASS_BOOK
 }
 BAAH_CALENDAR_SERVERS = {"CN": "cn", "JP": "jp", "Globle": "global"}
+
+
+def plugin_activity_game(decl: object) -> str | None:
+    """热更时只接收当前日历支持的游戏声明。"""
+    try:
+        game = getattr(decl, "activity_game", None)
+    except Exception as error:  # noqa: BLE001 - 可选的日历能力不能阻断插件列表
+        logger.warning(f"读取专项活动声明失败：{type(error).__name__}")
+        return None
+    return (
+        game
+        if isinstance(game, str) and game in _tool_game_calendar.CALENDAR_GAMES
+        else None
+    )
+
+
+def calendar_script_games() -> dict[type, str]:
+    """每次查询重新匹配已启用的专项，避免沿用热更前的类。"""
+    from app.core.plugin import Plugin
+
+    games = SCRIPT_CALENDAR_GAMES.copy()
+    for record in Plugin.list_plugins():
+        try:
+            registration = Plugin.registered_script(record)
+            if registration is None:
+                continue
+            _, decl = registration
+            script_type = getattr(decl, "script_type", None)
+        except Exception as error:  # noqa: BLE001 - 限定在插件声明读取边界
+            logger.warning(f"读取日历专项注册信息失败：{type(error).__name__}")
+            continue
+        game = plugin_activity_game(decl)
+        if isinstance(script_type, type) and game is not None:
+            games[script_type] = game
+    return games
+
+
+def _account_calendar_target(
+    user, game: str, *, builtin: bool
+) -> tuple[str, str] | None:
+    info = getattr(user, "Info" if builtin else "info", None)
+    if getattr(info, "Status" if builtin else "enabled", None) is not True:
+        return None
+    if game != "bluearchive":
+        return _tool_game_calendar.CALENDAR_GAMES[game]
+    region = getattr(info, "activity_line_type", None)
+    server = BAAH_CALENDAR_SERVERS.get(region) if isinstance(region, str) else None
+    if server is None:
+        logger.warning("账号缺少有效的碧蓝档案区服，本轮跳过该账号的日历提醒")
+        return None
+    source, label = _tool_game_calendar.BLUEARCHIVE_SERVERS[server]
+    return source, f"碧蓝档案（{label}）"
 
 
 @dataclass
@@ -246,34 +297,33 @@ class _GameCalendar:
     def _notification_games() -> dict[tuple[str, str], str]:
         # 同一游戏的不同服分别登记，多个托管账号命中同一服时只提醒一次。
         targets: dict[tuple[str, str], str] = {}
+        games = calendar_script_games()
         for script in Config.ScriptConfig.values():
-            from app.core.plugin import Plugin
-
-            decl = Plugin.script_decl(script)
-            game = (
-                decl.activity_game
-                if decl is not None
-                else SCRIPT_CALENDAR_GAMES.get(type(script))
-            )
+            game = games.get(type(script))
             if game is None:
                 continue
-            for user in script_users(script).values():
-                # 即将移除：非插件化的存量账号仍使用 Info.Status。
-                enabled = (
-                    user.info.enabled
-                    if "info" in type(user).model_fields
-                    else user.Info.Status
-                )
-                if not enabled:
+            builtin = type(script) in SCRIPT_CALENDAR_GAMES
+            try:
+                accounts = getattr(script, "UserData" if builtin else "users", None)
+                if accounts is None:
                     continue
-                source, label = _tool_game_calendar.CALENDAR_GAMES[game]
-                if game == "bluearchive":
-                    server = BAAH_CALENDAR_SERVERS[user.Info.ActivityLineType]
-                    source, server_label = _tool_game_calendar.BLUEARCHIVE_SERVERS[
-                        server
-                    ]
-                    label = f"碧蓝档案（{server_label}）"
-                targets[(game, source)] = label
+                users = tuple(accounts.values())
+            except Exception as error:  # noqa: BLE001 - 热更中的单个专项不能中断其他游戏
+                logger.warning(
+                    f"读取 {game} 日历账号列表失败，跳过该托管：{type(error).__name__}"
+                )
+                continue
+            for user in users:
+                try:
+                    target = _account_calendar_target(user, game, builtin=builtin)
+                except Exception as error:  # noqa: BLE001 - 账号字段由插件提供，逐号隔离
+                    logger.warning(
+                        f"读取 {game} 日历账号失败，跳过该账号：{type(error).__name__}"
+                    )
+                    continue
+                if target is not None:
+                    source, label = target
+                    targets[(game, source)] = label
         return targets
 
     async def refresh_schedule(self) -> None:
@@ -284,7 +334,9 @@ class _GameCalendar:
         for (game, source), label in games.items():
             try:
                 # 取数在日程锁外，到点的已登记日程不受慢请求或断网影响。
-                activities = await _tool_game_calendar.fetch_calendar_activities(source)
+                activities = await _tool_game_calendar.fetch_calendar_activities(
+                    source, proxy=Config.proxy if not source else None
+                )
                 if activities is None:
                     continue
                 now = datetime.now(tz=UTC8)

@@ -163,7 +163,7 @@ class _MainTimer:
 
     def _pending_wakeup_slots(self, at: datetime) -> Iterator[datetime]:
         """枚举补跑窗口及未来一周内尚未派发的有效定时。"""
-        if not Config.setting.Start.IfScheduledWakeUp:
+        if not startup.supported or not Config.setting.Start.IfScheduledWakeUp:
             return
         now_wall = at.replace(tzinfo=None)
         for queue in Config.QueueConfig.values():
@@ -380,6 +380,9 @@ class _MainTimer:
 
         while True:
             await self._run_loop_step("遥测日活", record_telemetry_active)
+            await self._run_loop_step(
+                "托管删除残留清理", Config.ScriptConfig.clean_removed_data
+            )
             await self._run_loop_step("日志清理", clean_expired_data)
             await asyncio.sleep(3600)
 

@@ -5,7 +5,6 @@ import { message } from 'ant-design-vue'
 import { DeleteOutlined, EditOutlined, EllipsisOutlined } from '@ant-design/icons-vue'
 import SettingToggleButton from '@/components/SettingToggleButton.vue'
 import { useConfirm } from '@/composables/useConfirm'
-import { parseStatusTagList } from '@/composables/useStatusTag'
 import type { ScriptListItem, ScriptListUser } from '../scriptListModel'
 import { getUserConfigSummary } from '../scriptListPresentation'
 const props = defineProps<{
@@ -116,7 +115,7 @@ const getPasswordDisplayText = (user: ScriptListUser): string => {
         <div class="user-info-tags">
           <!-- 直接使用后端提供的Tag字段 -->
           <a-tag
-            v-for="(tag, index) in parseStatusTagList(user.info.tags)"
+            v-for="(tag, index) in user.info.tags"
             :key="index"
             :title="tag.text"
             :class="['info-tag']"

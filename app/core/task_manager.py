@@ -27,6 +27,7 @@ from app.execution_session import ExecutionSessionSpec, sessions
 from app.execution_session.types import ExecutionSessionFallback
 from app.models.config import ScriptEntry, UserEntry
 from app.models.schema import (
+    SchedulerSessionHint,
     TaskFinishedSnapshot,
     TaskFinishedSnapshotItem,
     TaskRequirements,
@@ -37,6 +38,7 @@ from app.models.schema import (
     TaskTreeData,
     WSTaskCreatedData,
     WSTaskScriptIdentityData,
+    scheduler_tree,
 )
 from app.models.script_access import script_users
 from app.models.task import (
@@ -321,6 +323,16 @@ class _TaskManager:
                 )
                 script_classes = Config.script_classes
                 saved_settings = cache(sessions.configured_settings)
+
+                @cache
+                def local_usernames() -> dict[str, str]:
+                    settings = saved_settings()
+                    return (
+                        {c.id: c.username for c in settings.channels}
+                        if settings
+                        else {}
+                    )
+
                 for selected in selections:
                     item = queue.QueueItem[UUID(selected.uid)] if queue else None
                     script_id = item.Info.ScriptId if item else str(UUID(selected.uid))
@@ -339,11 +351,15 @@ class _TaskManager:
                         )
                     )
                     fallback = None
+                    temporary_request = None
                     if temporary_sessions is not None:
                         override = temporary_sessions.get(UUID(selected.uid))
                         if not override or override[0] != entry.uid:
                             raise ValueError("临时分身启动项已变化，请重新确认")
                         target = override[1]
+                        temporary_request = (
+                            prepared.session if prepared is not None else target
+                        )
                     if (
                         temporary_sessions is None
                         and target.kind != "main"
@@ -352,6 +368,10 @@ class _TaskManager:
                     ):
                         fallback = ExecutionSessionFallback(requested=target)
                         target = ExecutionSessionSpec()
+                    # 仅解析这次实际/原计划涉及的本地通道。普通主桌面任务不读取 RDP 配置。
+                    display_request = (
+                        fallback.requested if fallback else temporary_request or target
+                    )
                     sid = info.scripts.add(
                         TaskScriptItem,
                         payload={
@@ -372,6 +392,18 @@ class _TaskManager:
                             }
                         },
                     )
+                    username = (
+                        local_usernames().get(display_request.channel_id)
+                        if display_request.channel_id is not None
+                        else None
+                    )
+                    if temporary_request is not None or username is not None:
+                        info._scheduler_session_hints[str(sid)] = SchedulerSessionHint(
+                            username=username,
+                            temporaryKind=temporary_request.kind
+                            if temporary_request
+                            else None,
+                        )
                     await info.scripts.commit()
                     script = info.scripts[sid]
                     script._config_ref = ref(entry)
@@ -862,7 +894,9 @@ class _TaskManager:
                 )
                 for script in info.scripts.values()
             ],
-            "task": self._export_task(info) if task is None else task,
+            "task": scheduler_tree(
+                info, self._export_task(info) if task is None else task
+            ),
             **info.get_log_snapshot(),
         }
 

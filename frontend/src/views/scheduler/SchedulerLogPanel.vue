@@ -9,34 +9,16 @@
         :class="downloadClasses"
         :style="{ ...downloadVariables, fontSize: `${editorConfig.fontSize}px` }"
       />
-      <div class="log-controls">
-        <a-space size="small">
-          <a-select
-            v-model:value="logThemeMode"
-            size="small"
-            class="log-theme-select"
-            :aria-label="t('core.scheduler.log.theme')"
-          >
-            <a-select-option value="theme">{{
-              t('core.scheduler.log.followTheme')
-            }}</a-select-option>
-            <a-select-option value="dark">{{ t('core.comp.darkTheme') }}</a-select-option>
-            <a-select-option value="light">{{ t('core.comp.lightTheme') }}</a-select-option>
-          </a-select>
-          <a-button size="small" :aria-pressed="logMode === 'follow'" @click="toggleLogMode">
-            {{
-              logMode === 'follow' ? t('core.scheduler.log.follow') : t('core.scheduler.log.browse')
-            }}
-          </a-button>
-        </a-space>
-      </div>
+      <a-button
+        class="log-controls"
+        size="small"
+        :aria-pressed="logMode === 'follow'"
+        @click="toggleLogMode"
+      >
+        {{ logMode === 'follow' ? t('core.scheduler.log.follow') : t('core.scheduler.log.browse') }}
+      </a-button>
     </div>
-    <div
-      ref="logContentRef"
-      class="log-content"
-      :class="{ 'log-locked': logMode === 'follow', 'log-dark': logIsDark }"
-      :style="{ backgroundColor: logBackground, color: logForeground }"
-    >
+    <div ref="logContentRef" class="log-content" :class="{ 'log-locked': logMode === 'follow' }">
       <div v-if="!renderedLog" class="empty-state">
         <NoData :image-style="{ height: '80px' }" :description="false" />
       </div>
@@ -46,7 +28,7 @@
           language="logfile"
           :theme="editorTheme"
           :options="editorOptions"
-          @before-mount="handleBeforeMount"
+          @before-mount="registerLogLanguage"
           @mount="handleEditorMount"
         />
       </div>
@@ -62,8 +44,6 @@ import type { WSTaskPrefetchData } from '@/services/websocket/types'
 import { useTheme } from '@/composables/useTheme'
 import VueMonacoEditor from '@/components/LocalMonacoEditor'
 import DownloadLogLine from '@/components/DownloadLogLine.vue'
-import { useLocalStorage } from '@vueuse/core'
-import { message, theme } from 'ant-design-vue'
 import { computed, nextTick, onUnmounted, ref, shallowRef, watch } from 'vue'
 
 const { t } = useI18n()
@@ -81,7 +61,6 @@ interface Props {
 
 // 日志显示模式类型
 type LogMode = 'follow' | 'browse'
-type LogThemeMode = 'theme' | 'dark' | 'light'
 
 const props = defineProps<Props>()
 
@@ -143,56 +122,12 @@ watch(
 )
 
 const { isDark } = useTheme()
-const { token } = theme.useToken()
-const logger = window.electronAPI.getLogger('调度日志')
-// 只保存日志面板的本地显示偏好，不改变应用主题。
-const logThemeMode = useLocalStorage<LogThemeMode>('auto-mas.scheduler.log-theme', 'theme', {
-  serializer: {
-    read: value => (value === 'dark' || value === 'light' ? value : 'theme'),
-    write: value => value,
-  },
-  onError: error => {
-    logger.error(`保存日志主题失败: ${String(error)}`)
-    message.error(t('core.scheduler.log.saveThemeFailed'))
-  },
-})
-const logIsDark = computed(() =>
-  logThemeMode.value === 'theme' ? isDark.value : logThemeMode.value === 'dark'
-)
-const logBackground = computed(() =>
-  logThemeMode.value === 'theme'
-    ? token.value.colorPrimaryBg
-    : logIsDark.value
-      ? '#1e1e1e'
-      : '#ffffff'
-)
-const logForeground = computed(() => (logIsDark.value ? '#d4d4d4' : '#333333'))
-const editorColors = computed(() => ({
-  'editor.background': logBackground.value,
-  'editor.foreground': logForeground.value,
-  'editorGutter.background': logBackground.value,
-}))
-
-// 状态位于标题栏，配色跟随标题栏所在的应用主题。
 const { downloadClasses, downloadVariables } = useDownloadLogStyle(isDark)
 
-// 使用独立主题名，保留其他日志页面的配色。
-const { registerLogLanguage, editorTheme, editorConfig, lightColors, darkColors, styles } =
-  useLogHighlight({ name: 'scheduler-log', isDark: logIsDark, colors: editorColors })
+const { registerLogLanguage, editorTheme, editorConfig } = useLogHighlight()
 
 const logContentRef = ref<HTMLElement | null>(null)
-
-// 在编辑器挂载前注册语言
-let monacoInstance: typeof import('monaco-editor') | null = null
-const handleBeforeMount = (monaco: typeof import('monaco-editor')) => {
-  monacoInstance = monaco
-  registerLogLanguage(monaco)
-}
 const logMode = ref<LogMode>('follow')
-
-watch([editorColors, lightColors, darkColors, styles], () => {
-  if (monacoInstance) registerLogLanguage(monacoInstance)
-})
 
 // 监听外部控制的日志模式变化
 watch(
@@ -296,7 +231,6 @@ onUnmounted(() => {
   layoutListener?.dispose()
   if (renderTimer !== undefined) window.clearTimeout(renderTimer)
   editorInstance = null
-  monacoInstance = null
 })
 </script>
 
@@ -325,25 +259,13 @@ onUnmounted(() => {
   grid-column: 3;
 }
 
-.log-theme-select {
-  width: 136px;
-}
-
 .log-content {
-  --app-scrollbar-thumb: rgba(0, 0, 0, 0.28);
-  --app-scrollbar-thumb-hover: rgba(0, 0, 0, 0.45);
   flex: 1;
   overflow: hidden;
   font-family: 'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, Courier, monospace;
   font-size: 14px;
   line-height: 1.5;
   transition: all 0.2s ease;
-}
-
-/* 日志可以独立于应用切换深浅色，复用全局滚动条规则。 */
-.log-content.log-dark {
-  --app-scrollbar-thumb: rgba(255, 255, 255, 0.28);
-  --app-scrollbar-thumb-hover: rgba(255, 255, 255, 0.45);
 }
 
 .monaco-container {

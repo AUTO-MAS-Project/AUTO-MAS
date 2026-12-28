@@ -3,7 +3,8 @@ import {
   supportsSharedConfig,
   type ConfigOperation,
 } from '@/composables/scriptConfig'
-import type { ComponentHint, PluginProvidedScriptType, TagItem, UserGetOut } from '@/api'
+import type { ComponentHint, GeneralUserConfig, PluginProvidedScriptType, UserGetOut } from '@/api'
+import { parseStatusTagList } from '@/composables/useStatusTag'
 import type { ScriptDetail, ScriptType } from '@/types/script'
 import { isMaaFWFamily } from '@/plugins/maafwFamily'
 
@@ -24,7 +25,7 @@ export interface ScriptListUser {
     mode?: string | null
     server?: string | null
     if_quick_config?: boolean | null
-    tags?: TagItem[] | null
+    tags?: ReturnType<typeof parseStatusTagList> | null
   }
 }
 
@@ -58,6 +59,22 @@ export function toScriptListUser(
   provided?: Provided
 ): ScriptListUser | null {
   if (!document) return null
+  const general =
+    index.type === 'GeneralUserConfig' && !document.info
+      ? (document as GeneralUserConfig).Info
+      : undefined
+  if (general) {
+    const { Name, Status, Base, Tag } = general
+    const name = Name ?? `账号${index.uid}`
+    return {
+      id: index.uid,
+      scriptId,
+      name,
+      showAccount: false,
+      statusBinding: { group: 'Info', field: 'Status' },
+      info: { name, enabled: Status ?? true, mode: Base, tags: parseStatusTagList(Tag) },
+    }
+  }
   const info = document.info ?? {}
   const name = (info.name ?? `账号${index.uid}`) as string
   const hints = document.ui?.hints?.info ?? []
@@ -81,7 +98,7 @@ export function toScriptListUser(
       mode: info.mode as string | undefined,
       server: info.server as string | undefined,
       if_quick_config: info.if_quick_config as boolean | undefined,
-      tags: info.tags as TagItem[] | undefined,
+      tags: parseStatusTagList(info.tags),
     },
   }
 }

@@ -111,11 +111,10 @@ import FieldLabelWithHint from '@/components/ui/FieldLabelWithHint.vue'
 import { useI18n } from 'vue-i18n'
 import { computed, reactive, ref, watch } from 'vue'
 import { message } from 'ant-design-vue'
+import { useGeneralLogPreview } from '@/composables/useGeneralLogPreview'
 import { isRemoteWeb } from '@/utils/environment'
 
 const { t } = useI18n()
-
-const logger = window.electronAPI.getLogger('日志时间戳选择器')
 
 interface Props {
   logFilePath?: string | null
@@ -135,7 +134,7 @@ const viewMode = ref<'input' | 'visual'>('input')
 
 // 日志预览相关
 const logLines = ref<string[]>([])
-const loadingPreview = ref(false)
+
 const logPreviewRef = ref<HTMLDivElement | null>(null)
 
 // 选择状态
@@ -272,46 +271,10 @@ const handleMouseLeave = () => {
 }
 
 // 加载日志文件
-const loadLogFile = async () => {
-  const targetPath = props.logFilePath
-
-  if (!targetPath || targetPath.trim() === '') {
-    message.warning(t('core.comp.pickLogFilePath'))
-    return
-  }
-
-  try {
-    loadingPreview.value = true
-
-    // 使用Electron API读取文件
-    if (window.electronAPI) {
-      // 使用Electron API读取文件
-      const content = await window.electronAPI.readFile(targetPath)
-
-      if (!content) {
-        message.warning(t('core.comp.logFileEmptyCould'))
-        return
-      }
-
-      // 按行分割，但保持每行不换行显示
-      logLines.value = content.split('\n').slice(0, 100) // 只加载前100行以提高性能
-
-      // 过滤掉空行，但保留原索引映射
-      logLines.value = logLines.value.filter(line => line.trim() !== '').slice(0, 50) // 进一步过滤并限制行数
-    } else {
-      // 如果没有Electron API可用，显示错误信息
-      message.error(t('core.comp.fileSystemUnavailableUse'))
-      return
-    }
-
-    message.success(t('core.comp.logFileLoadedP0', { p0: logLines.value.length }))
-  } catch (error) {
-    logger.error(`加载日志文件失败: ${String(error)}`)
-    message.error(t('core.comp.couldNotLoadLog') + (error as Error).message)
-  } finally {
-    loadingPreview.value = false
-  }
-}
+const { loading: loadingPreview, load } = useGeneralLogPreview('head', rows => {
+  logLines.value = rows
+})
+const loadLogFile = () => load(100)
 
 // 应用选择
 const applySelection = async () => {
@@ -345,7 +308,6 @@ const applySelection = async () => {
   border: 1px solid var(--ant-color-border);
   border-radius: 8px;
   padding: 16px;
-  background: var(--ant-color-bg-container);
 }
 
 .log-preview-header {
@@ -364,14 +326,13 @@ const applySelection = async () => {
   border: 1px solid var(--ant-color-border);
   border-radius: 6px;
   padding: 8px;
-  background-color: var(--ant-color-bg-layout);
   font-family: monospace;
   user-select: text; /* 启用文本选择 */
   transition:
     border-color 0.2s ease,
     background-color 0.2s ease;
   scrollbar-width: thin;
-  scrollbar-color: var(--ant-color-border) var(--ant-color-bg-layout);
+  scrollbar-color: var(--ant-color-border) transparent;
 }
 
 .log-preview-area::-webkit-scrollbar {
@@ -381,7 +342,7 @@ const applySelection = async () => {
 }
 
 .log-preview-area::-webkit-scrollbar-track {
-  background: var(--ant-color-bg-layout) !important;
+  background: transparent !important;
   border-radius: 8px;
 }
 

@@ -4,6 +4,17 @@
       <h3>{{ t('core.scheduler.overview.title') }}</h3>
       <!--      <a-badge :count="totalTaskCount" :overflow-count="99" />-->
     </div>
+    <div v-if="current" class="current-details">
+      <span>{{ t('core.scheduler.session.currentScript') }}: {{ current.name }}</span>
+      <span v-if="current.currentUserName"
+        >{{ t('core.scheduler.session.currentUser') }}: {{ current.currentUserName }}</span
+      >
+      <span v-if="current.session">
+        {{ t('core.scheduler.session.label') }}:
+        <TaskSessionTag :session="current.session" />
+      </span>
+      <span>{{ t('core.scheduler.session.status') }}: {{ statusLabel(current.status) }}</span>
+    </div>
     <div class="overview-content">
       <TaskTree :task-data="taskData" />
     </div>
@@ -14,10 +25,16 @@
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import TaskTree from '@/components/TaskTree.vue'
+import TaskSessionTag from '@/components/TaskSessionTag.vue'
+import { useStatusLabel } from '@/i18n/status'
 import type { WSTaskScriptInfoData } from '@/services/websocket/types'
 
-const props = defineProps<{ taskInfo: WSTaskScriptInfoData[] }>()
+const props = defineProps<{ taskInfo: WSTaskScriptInfoData[]; running?: boolean }>()
 const { t } = useI18n()
+const statusLabel = useStatusLabel()
+const current = computed(() =>
+  props.running ? props.taskInfo.find(row => row.current) : undefined
+)
 const taskData = computed(() =>
   props.taskInfo.map(script => ({
     ...script,
@@ -30,6 +47,16 @@ const taskData = computed(() =>
 <style scoped src="./schedulerPanel.css"></style>
 
 <style scoped>
+.current-details {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 12px;
+  padding: 8px var(--app-page-content-padding);
+  border-bottom: 1px solid var(--ant-color-border-secondary);
+  overflow-wrap: anywhere;
+}
+
 .overview-content {
   flex: 1;
   overflow-y: auto;

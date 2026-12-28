@@ -1,6 +1,8 @@
 """验证子执行器启动失败时的任务清理异常隔离，不触及真实 Windows 会话。"""
 
+import asyncio
 import os
+import threading
 from dataclasses import replace
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -63,8 +65,6 @@ async def test_spawn_preserves_wait_for_pipe_error_when_delete_task_fails(
     )
     monkeypatch.setattr(worker_mod, "create_executor_pipe", lambda: ("pipe", pipe))
     monkeypatch.setattr(worker_mod, "current_identity", lambda: ("user", "test-owner"))
-    monkeypatch.setattr(worker_mod.pythoncom, "CoInitialize", Mock())
-    monkeypatch.setattr(worker_mod.pythoncom, "CoUninitialize", Mock())
     monkeypatch.setattr(
         worker_mod, "run_executor", lambda *args, **kwargs: (folder, "task-name")
     )
@@ -139,8 +139,6 @@ async def test_spawn_reports_scheduler_cleanup_stage_when_delete_task_fails_afte
     )
     monkeypatch.setattr(worker_mod, "create_executor_pipe", lambda: ("pipe", pipe))
     monkeypatch.setattr(worker_mod, "current_identity", lambda: ("user", "test-owner"))
-    monkeypatch.setattr(worker_mod.pythoncom, "CoInitialize", Mock())
-    monkeypatch.setattr(worker_mod.pythoncom, "CoUninitialize", Mock())
     monkeypatch.setattr(
         worker_mod, "run_executor", lambda *args, **kwargs: (folder, "task-name")
     )
@@ -350,3 +348,141 @@ def test_run_executor_local_session_uses_admin_run_level_when_account_is_admin(
     )
     assert len(captured_tasks) == 1
     assert captured_tasks[0].Principal.RunLevel == expected_run_level
+
+
+@pytest.mark.skipif(os.name != "nt", reason="需要 Windows 计划任务线程")
+@pytest.mark.asyncio
+async def test_helper_and_worker_keep_separate_scheduler_threads(tmp_path, monkeypatch):
+    """弹窗助手等待管道期间，业务启动先退出，助手仍能在原线程安全清理。"""
+    from app.execution_session.child_session import process_runner, worker
+    from app.execution_session.child_session.target import DesktopProcessTarget
+
+    loop_thread = threading.current_thread()
+    owners = {}
+    deleted = []
+    listening = asyncio.Event()
+    helper_pipe = Mock()
+    worker_pipe = Mock()
+
+    class Folder:
+        def DeleteTask(self, name, flags):
+            deleted.append((name, threading.current_thread()))
+
+    def register(*args, pipe_name, **kwargs):
+        owners[pipe_name] = threading.current_thread()
+        return Folder(), pipe_name
+
+    def connect(pipe, _overlapped):
+        if pipe is helper_pipe:
+            listening.set()
+            raise worker.pywintypes.error(536, "ConnectNamedPipe", "listening")
+        raise TimeoutError("worker timeout")
+
+    for module, name, pipe in (
+        (worker, "worker", worker_pipe),
+        (process_runner, "helper", helper_pipe),
+    ):
+        monkeypatch.setattr(
+            module, "create_executor_pipe", Mock(return_value=(name, pipe))
+        )
+        monkeypatch.setattr(module, "current_identity", lambda: ("user", "test-owner"))
+        monkeypatch.setattr(module, "run_executor", register)
+    monkeypatch.setattr(worker, "identity", lambda *_: _READY)
+    monkeypatch.setattr(worker.win32pipe, "ConnectNamedPipe", connect)
+    helper = asyncio.create_task(
+        process_runner.run_desktop_action(
+            DesktopProcessTarget(7, tmp_path, tmp_path),
+            "dismiss_cross_device_error",
+            {},
+        )
+    )
+    try:
+        await asyncio.wait_for(listening.wait(), 5)
+        with pytest.raises(TimeoutError, match="worker timeout"):
+            await worker.spawn(
+                _READY,
+                WorkerLaunchSpec(
+                    python=tmp_path / "python.exe",
+                    source_root=tmp_path,
+                    work_path=tmp_path,
+                    data_path=tmp_path,
+                    cwd=tmp_path,
+                ),
+            )
+        assert not owners["worker"].is_alive()
+        assert owners["helper"].is_alive()
+    finally:
+        helper.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await helper
+    assert loop_thread not in owners.values()
+    assert deleted == [("worker", owners["worker"]), ("helper", owners["helper"])]
+    assert not owners["helper"].is_alive()
+    helper_pipe.Close.assert_called_once()
+    worker_pipe.Close.assert_called_once()
+
+
+@pytest.mark.skipif(os.name != "nt", reason="需要 Windows 计划任务线程")
+@pytest.mark.asyncio
+async def test_cancel_during_registration_stops_unclaimed_local_task(
+    tmp_path, monkeypatch
+):
+    from app.execution_session import windows_session
+    from app.execution_session.child_session import worker
+
+    ready = ReadySession(
+        ExecutionSessionSpec.resolve("local_user:user3"), 9, "test-owner", 42
+    )
+    loop = asyncio.get_running_loop()
+    registering = asyncio.Event()
+    finish = threading.Event()
+    events = []
+    pipe = Mock()
+
+    class Running:
+        State = 4
+
+        def Stop(self):
+            events.append(("stop", threading.current_thread()))
+            self.State = 3
+
+    class Folder:
+        def DeleteTask(self, name, flags):
+            events.append(("delete", threading.current_thread()))
+
+    def launch(*args, record_running, **kwargs):
+        events.append(("register", threading.current_thread()))
+        loop.call_soon_threadsafe(registering.set)
+        assert finish.wait(5)
+        record_running(Running())
+        return Folder(), "local-task"
+
+    monkeypatch.setattr(windows_session, "verify_local_login", lambda *_: None)
+    monkeypatch.setattr(worker, "create_executor_pipe", lambda *_: ("pipe", pipe))
+    monkeypatch.setattr(worker, "run_executor", launch)
+    task = asyncio.create_task(
+        worker.spawn(
+            ready,
+            WorkerLaunchSpec(
+                python=tmp_path / "python.exe",
+                source_root=tmp_path,
+                work_path=tmp_path,
+                data_path=tmp_path,
+                cwd=tmp_path,
+            ),
+            local_worker_sid="test-owner",
+        )
+    )
+    try:
+        await asyncio.wait_for(registering.wait(), 5)
+        task.cancel()
+        await asyncio.sleep(0)
+        assert not task.done()
+    finally:
+        finish.set()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+    owner = events[0][1]
+    assert events == [(event, owner) for event in ("register", "stop", "delete")]
+    assert not owner.is_alive()
+    pipe.Close.assert_called_once()

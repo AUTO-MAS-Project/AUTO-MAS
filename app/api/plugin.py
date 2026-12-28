@@ -69,6 +69,7 @@ from app.config.wire import (
     config_group_contract,
 )
 from app.core import Config
+from app.core.game_calendar import plugin_activity_game
 from app.core.i18n import AppLocale, PluginResources
 from app.core.local_control_auth import (
     CONTROL_HEADER,
@@ -196,6 +197,9 @@ class PluginRegistryDocument(ConfigPayload[PluginRecord]):
 
     uid: UUID
     iconPng: str | None = Field(default=None, description="已安装插件的 PNG 头像")
+    isAdapter: bool | None = Field(
+        default=None, description="已加载插件自身是否为专项适配器；未加载时未知"
+    )
     providedScript: PluginProvidedScriptType | None = None
     frontend: PluginFrontendInfo | None = None
     disableImpact: list[Literal["scripts", "games", "plans", "tools"]] = Field(
@@ -330,7 +334,7 @@ def _provided_script(record: PluginRecord) -> PluginProvidedScriptType | None:
         block_surfaces.append("plan")
     return PluginProvidedScriptType(
         scriptKey=script_key,
-        activityGame=decl.activity_game,
+        activityGame=plugin_activity_game(decl),
         firstAccountMode=decl.first_account_mode,
         scriptConfigType=decl.script_type.__name__,
         userConfigType=decl.user_type.__name__,
@@ -389,6 +393,7 @@ async def get_plugin_registry(
         documents = [
             {
                 "uid": uid,
+                "isAdapter": Plugin.is_adapter(col[uid]),
                 "providedScript": _provided_script(col[uid]),
                 "frontend": _plugin_frontend(col[uid]),
                 "disableImpact": Plugin.disable_impact(col[uid]),

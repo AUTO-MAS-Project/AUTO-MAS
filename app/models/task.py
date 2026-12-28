@@ -46,6 +46,8 @@ from app.utils.common.log_flow.observation import (
 from app.utils.contracts.power import PowerSignal
 
 if TYPE_CHECKING:
+    from app.models.schema import SchedulerSessionHint
+
     # [兼容旧专项] 旧类型导出；新执行器直接使用 app.task.lifecycle.TaskBase。
     from app.task.legacy import TaskExecuteBase as TaskExecuteBase
 
@@ -489,6 +491,10 @@ class TaskItem(RuntimeEntry):
     current: Current = Field(default_factory=Current)
     scripts: ConfigCollection[TaskScriptItem] = collection(TaskScriptItem)
     _schedule_day: str = PrivateAttr(default_factory=current_schedule_day)
+    # 只随本轮宿主实体存活；不序列化进插件任务树、执行器镜像或配置。
+    _scheduler_session_hints: dict[str, SchedulerSessionHint] = PrivateAttr(
+        default_factory=dict
+    )
 
     _notification_state: TaskNotificationState = PrivateAttr(
         default_factory=TaskNotificationState
@@ -800,7 +806,7 @@ async def _info_changed(sender: object, event: ConfigEvent) -> None:
         return
     from app.core.task_manager import TaskManager
     from app.core.ws import protocol
-    from app.models.schema import TaskTreeData
+    from app.models.schema import SchedulerTaskTree, scheduler_tree
 
     if root.uid not in TaskManager._running:
         return
@@ -822,7 +828,9 @@ async def _info_changed(sender: object, event: ConfigEvent) -> None:
     await Publisher.send(
         id=root.task_id,
         type=protocol.TASK_INFO_UPDATED,
-        data=TaskTreeData.model_validate(root.get_update()).model_dump(mode="json"),
+        data=SchedulerTaskTree.model_validate(
+            scheduler_tree(root, root.get_update())
+        ).model_dump(mode="json"),
     )
 
 

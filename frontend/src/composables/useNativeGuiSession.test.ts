@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test'
 import { useNativeGuiSession } from './useNativeGuiSession'
 
 const mocks = vi.hoisted(() => ({
+  info: vi.fn(),
   success: vi.fn(),
   error: vi.fn(),
   warning: vi.fn(),
@@ -32,8 +33,8 @@ const keys = {
   stopFailed: 'stopFailed',
   startFailed: 'startFailed',
   setupFailed: 'setupFailed',
-  opened: 'opened',
-  viewOpened: 'viewOpened',
+  opening: 'opening',
+  viewOpening: 'viewOpening',
   timeoutWarn: 'timeoutWarn',
   saved: 'saved',
   saveFailed: 'saveFailed',

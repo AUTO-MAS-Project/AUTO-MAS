@@ -257,6 +257,7 @@ async def test_empty_after_preview_does_not_acquire_session(scheduler, monkeypat
     items[uid].Schedule.Days = []
     await items[uid].commit()
     view = View(
+        attachmentId=uuid4().hex,
         owner=1,
         bounds=(0, 0, 100, 100),
         resolution="primary",

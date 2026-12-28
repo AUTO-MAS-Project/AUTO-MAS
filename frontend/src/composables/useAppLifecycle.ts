@@ -4,6 +4,7 @@
 // 连接层（services/websocket）只负责连接与分发，后端进程管理与退出决策集中在这里。
 
 import { translate as t } from '@/i18n'
+import { pluginBatchHandoff } from '@/services/pluginHandoff'
 import { ref, type Ref } from 'vue'
 import { Modal, notification } from 'ant-design-vue'
 import { Service } from '@/api'
@@ -112,7 +113,6 @@ let closeDisconnectModal: (() => void) | null = null
 
 // 有意重启后端状态：标题栏「更新后端」先关后端，再由初始化流程重新拉起
 let intentionalRestartActive = false
-let pluginBatchHandoff: string | undefined
 let intentionalRestartTimer: number | undefined
 
 // HTTP 快照与同时到达的 WS 事件使用单调序号协调：HTTP 是连接建立时的初始权威状态，
@@ -134,7 +134,7 @@ const delay = (ms: number): Promise<void> => new Promise(resolve => window.setTi
 const isClosing = (): boolean => backendClosing
 
 // 计划内的后端重启窗口期：断开是预期的，既不提示也不自行恢复
-const isIntentionalRestart = (): boolean => intentionalRestartActive || !!pluginBatchHandoff
+const isIntentionalRestart = (): boolean => intentionalRestartActive || !!pluginBatchHandoff.value
 
 // ==================== 常驻订阅 ====================
 
@@ -304,10 +304,16 @@ const queryBackendRunning = async (): Promise<boolean | null> => {
  * 只请求 Electron 核验本次退出再经 Runtime 停止。renderer 不直接请求 /close，
  * 也不用连接断开作为成功信号。
  */
-const stopBackendViaRuntime = async (): Promise<void> => {
+const stopBackendViaRuntime = async (): Promise<boolean> => {
   const result = await window.electronAPI?.appStopBackendForQuit?.()
+  if (result?.stoppedWaiting) {
+    if (result.stoppedWaiting === 'timeout')
+      notification.warning({ message: t('bootstrap.comp.backupWaitTimeout') })
+    return false
+  }
   if (!result?.success) throw new Error(result?.error ?? '受控退出 IPC 不可用')
   logger.info('Runtime 已确认后端关闭')
+  return true
 }
 
 const restoreFailedClose = async (sequence: number, error?: unknown): Promise<void> => {
@@ -385,13 +391,13 @@ const beginCloseFlow = (): void => {
   dismissDisconnectIncident()
 }
 
-const runCloseFlow = async (): Promise<void> => {
+const runCloseFlow = async (sequence: number): Promise<void> => {
   beginCloseFlow()
   if (!managesBackendProcess()) {
     await finishRendererExit('前端退出，保留外部后端')
     return
   }
-  await stopBackendViaRuntime()
+  if (!(await stopBackendViaRuntime())) return restoreFailedClose(sequence)
   await finishRendererExit('应用关闭')
 }
 
@@ -431,7 +437,7 @@ export function closeApp(): Promise<void> {
       await restoreFailedClose(sequence)
       return
     }
-    await runCloseFlow()
+    await runCloseFlow(sequence)
   })().catch(error => restoreFailedClose(sequence, error))
   return closePromise
 }
@@ -826,11 +832,11 @@ export function initializeAppLifecycle(): void {
   const observePluginBatch = (state: { phase: string; operationId?: string }) => {
     if (!state.operationId) return
     if (state.phase === 'handoff' || state.phase === 'repair') {
-      pluginBatchHandoff = state.operationId
+      pluginBatchHandoff.value = state.operationId
       return
     }
-    if (pluginBatchHandoff !== state.operationId) return
-    pluginBatchHandoff = undefined
+    if (pluginBatchHandoff.value !== state.operationId) return
+    pluginBatchHandoff.value = undefined
     if (!isClosing() && connectionState().value !== 'open') void reconnectNow('插件变更交接结束')
   }
   let receivedPluginBatchEvent = false
@@ -847,7 +853,7 @@ export function initializeAppLifecycle(): void {
       .catch(() => {})
     lifecycleDisposers.push(() => {
       disposePluginBatch()
-      pluginBatchHandoff = undefined
+      pluginBatchHandoff.value = undefined
     })
   }
 

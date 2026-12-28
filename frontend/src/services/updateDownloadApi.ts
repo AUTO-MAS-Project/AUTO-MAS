@@ -17,8 +17,7 @@ export const updateDownloadApi = {
     window.electronAPI.appUpdateConfirm(operationId, policy),
   status: () => /* 从桌面主进程读取应用更新状态快照。 */ window.electronAPI.appUpdateStatus(),
   cancelPreview: (operationId: string) => window.electronAPI.appUpdateCancelPreview(operationId),
-  recalculate: (operationId: string, uninstalls?: readonly string[]) =>
-    window.electronAPI.appUpdateRecalculate(operationId, uninstalls),
+  recalculate: (operationId: string) => window.electronAPI.appUpdateRecalculate(operationId),
   start: async (version: string, downloader?: 'builtin' | 'fluxdown') =>
     /* 读取当前设置后，请求主进程按指定版本及可选下载渠道启动应用更新下载。 */ window.electronAPI.appUpdateStart(
       version,

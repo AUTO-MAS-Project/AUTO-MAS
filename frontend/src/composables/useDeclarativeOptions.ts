@@ -32,6 +32,7 @@ interface OptionsTarget {
 }
 
 function dependency(target: OptionsTarget, path: string) {
+  if (path === '$uid') return target.uid
   const [group, field] = path.split('.')
   const hint = target.ui.hints?.[group]?.find(item => item.field === field)
   if (!hint || hint.secret || hint.masked) return undefined

@@ -165,6 +165,7 @@ export type RuntimeResultStatus = RuntimeProgressStatus | RuntimeStateStatus
  * stdin 控制命令；调用方按契约只信 hello 宣告的能力，没宣告就不发对应命令。
  */
 export type OperationCommand =
+  | 'prune-backups'
   | 'latest-backup'
   | 'restore-backup'
   | 'discard-candidate'
@@ -176,10 +177,13 @@ export type OperationCommand =
 
 export type RuntimeKnownCapability =
   | 'operation.handoff.v1'
+  | 'operation.lifecycle.v1'
+  | 'operation.rotation.v1'
   | 'stdin.cancel'
   | 'state.v1'
   | 'log.stream'
   | 'stdin.shutdown'
+  | 'stdin.shutdown.timeout'
   | 'stdin.status'
   | 'stdin.activate'
   | 'startup.resources.v1'
@@ -189,10 +193,13 @@ export type RuntimeCapability = OpenUnion<RuntimeKnownCapability>
 
 export const RUNTIME_CAPABILITIES: readonly RuntimeKnownCapability[] = [
   'operation.handoff.v1',
+  'operation.lifecycle.v1',
+  'operation.rotation.v1',
   'stdin.cancel',
   'state.v1',
   'log.stream',
   'stdin.shutdown',
+  'stdin.shutdown.timeout',
   'stdin.status',
   'stdin.activate',
   'startup.resources.v1',
@@ -648,14 +655,14 @@ const ERROR_DEFINITION_LIST: readonly RuntimeErrorDefinition[] = [
     exitCode: 20,
     retryable: false,
     remediation: ['open-log'],
-    summary: '全部包索引源均已查清，当前依赖组合无可行解',
+    summary: '当前插件及依赖的版本要求无法同时满足',
   },
   {
     code: 'UV_METADATA_READ_FAILED',
     exitCode: 30,
     retryable: true,
     remediation: ['retry-other-mirror', 'open-log'],
-    summary: '联合求解的镜像或元数据查询未完成',
+    summary: '未能取得可用的依赖检查结果',
   },
   {
     code: 'CANDIDATE_VERIFY_FAILED',
@@ -931,13 +938,13 @@ export type RuntimeControlKind = 'cancel' | 'shutdown' | 'status' | 'activate'
 /**
  * 一条 stdin 控制命令。
  *
- * Runtime 的解码器拒绝未知字段，因此这三个字段既是全部必填项也是全部允许项
- * （control.go: decodeControlFields）。`commandId` 必须是规范 ULID。
+ * 三个必填字段之外，仅在监督器声明 stdin.shutdown.timeout 时为 shutdown 传入秒数。
  */
 export interface RuntimeControlCommand {
   protocol: number
   command: RuntimeControlKind
   commandId: string
+  shutdownTimeoutSeconds?: number
 }
 
 // ==================== 类型守卫 ====================

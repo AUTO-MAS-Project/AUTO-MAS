@@ -1,0 +1,4 @@
+startup = true
+
+[[tasks]]
+type = "Award"

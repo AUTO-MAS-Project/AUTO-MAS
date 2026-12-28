@@ -8,6 +8,17 @@ const DEV_SERVER_URL = 'http://127.0.0.1:5173/'
 async function ensureDevelopmentRdp(root, env = process.env, platform = process.platform) {
   if (platform !== 'win32') return
   const output = path.join(root, 'build-native')
+  const devFlag = (env.AUTO_MAS_LOCAL_RDP_DEV ?? '').trim().toLowerCase()
+  if (
+    devFlag === '1' ||
+    devFlag === 'true' ||
+    devFlag === 'yes' ||
+    fs.existsSync(path.join(output, '.local-rdp-dev')) ||
+    fs.existsSync(path.join(output, 'local-rdp', '.dev'))
+  ) {
+    console.log('[dev] 检测到本地 RDP 开发端标记，跳过自动复制与远端覆盖')
+    return
+  }
   const missing = ['rdp-wrapper', 'local-rdp'].filter(
     name => !fs.statSync(path.join(output, name), { throwIfNoEntry: false })?.isDirectory()
   )
@@ -233,6 +244,7 @@ if (process.versions.electron && process.type === 'browser') {
   let server
   let watcher
   let desktop
+  let backend
   let typechecker
   let closing = false
   let resourcesClosed = false
@@ -250,6 +262,7 @@ if (process.versions.electron && process.type === 'browser') {
     }
     if (resourcesClosed) return
     resourcesClosed = true
+    if (backend) await require('./mac-worktree.cjs').stopWorktreeBackend(backend)
     await serverStart?.catch(() => {})
     await Promise.allSettled([server?.close(), watcher?.close()])
   }
@@ -259,7 +272,14 @@ if (process.versions.electron && process.type === 'browser') {
 
   async function main() {
     await ensureDevelopmentRdp(root)
-    if (!process.argv.includes('--connect-existing-backend')) {
+    const repo = path.dirname(root)
+    const sharedPython =
+      process.platform === 'darwin' && !process.argv.includes('--connect-existing-backend')
+        ? require('./mac-worktree.cjs').worktreePython(repo, process.env)
+        : undefined
+    if (sharedPython) {
+      process.argv.push('--connect-existing-backend')
+    } else if (!process.argv.includes('--connect-existing-backend')) {
       try {
         await ensureDevelopmentRuntime(root, process.env, process.platform, runtimeDownload.signal)
       } catch (error) {
@@ -371,6 +391,26 @@ if (process.versions.electron && process.type === 'browser') {
           child.send('auto-mas-dev-relaunch-accepted')
         }
       })
+    }
+    if (sharedPython) {
+      const worktree = require('./mac-worktree.cjs')
+      const port = worktree.validateWorktreePort(Number(process.env.AUTO_MAS_HTTP_PORT || 36164))
+      const probe = require('node:net').createServer()
+      await new Promise((resolve, reject) => {
+        probe.once('error', reject)
+        probe.listen(port, '127.0.0.1', () => probe.close(resolve))
+      })
+      if (closing) return
+      backend = worktree.startWorktreeBackend(repo, sharedPython, port)
+      backend.once('error', error => {
+        console.error(error)
+        void close(1)
+      })
+      backend.once('exit', () => {
+        if (!closing) void close(1)
+      })
+      await worktree.waitWorktreeBackend(backend, port, runtimeDownload.signal)
+      if (closing) return
     }
     launchDesktop()
     serverStart = import('vite')

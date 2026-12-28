@@ -3,13 +3,14 @@ import { watchEffect, type WatchStopHandle } from 'vue'
 import { translate as t } from '@/i18n'
 import type { SatelliteModuleStatus } from '@/composables/useSatelliteStatus'
 
-import { createRainbowIcon, type RainbowIcon } from '../satellite/centerRainbow'
+import { loadSceneImages } from '../satellite/iconLoader'
+import type { RainbowIcon } from '../satellite/centerRainbow'
 import {
   applyGlow,
   createCanvasTexture,
   createGlowSprite,
   disposeObject,
-  loadSceneImages,
+  replaceCenterTexture,
   resizeRenderer,
 } from '../satellite/sceneParts'
 import { createGlowTexture } from '../satellite/textures'
@@ -24,7 +25,7 @@ import { createOrbitLine, getDrawWidth, setOrbitPosition } from './orbitVisuals'
 import { getOrbitIcon } from '../satellite/orbitLayout'
 import { getStatusKind, type StatusKind } from '../satellite/motion'
 import { StatusGlows } from '../satellite/statusGlows'
-import { enableIconBlend } from '../satellite/iconBlend'
+import { enableIconBlend, replaceCardTexture } from '../satellite/iconBlend'
 import {
   getAppearDuration,
   getAppearProgress,
@@ -130,6 +131,9 @@ export class SatelliteScene {
   /** 入场动画的起点；null 表示不在入场中 */
   private appearStartedAt: number | null = null
 
+  private readonly loading = new AbortController()
+  private disposed = false
+
   constructor(host: HTMLElement, options: { lowPerformance: boolean; isDark: boolean }) {
     this.host = host
     this.lowPerformance = options.lowPerformance
@@ -146,20 +150,27 @@ export class SatelliteScene {
     this.setDark(options.isDark)
   }
 
-  /** 加载中心图标和各卫星的图片；加载期间 isCancelled 变真就返回 false，场景交给调用方销毁 */
+  /** 加载中心图标和各卫星的图片；加载期间销毁场景会取消请求并返回 false */
   async load(
     centerIconUrl: string,
     modules: readonly SatelliteSceneModule[],
-    isCancelled: () => boolean
+    {
+      onTextureRecovered,
+      enableRecovery = true,
+    }: { onTextureRecovered?: () => void; enableRecovery?: boolean } = {}
   ): Promise<boolean> {
-    const [center, ...images] = await loadSceneImages(centerIconUrl, modules, 160)
-    if (isCancelled()) return false
+    const loaded = await loadSceneImages(centerIconUrl, modules, 160, {
+      signal: this.loading.signal,
+      enableRecovery,
+    })
+    if (!loaded || this.disposed) return false
+    const [core, ...icons] = loaded
 
     this.centerCard = createCard(
       new THREE.PlaneGeometry(C.centerCardSize, C.centerCardSize),
-      createCanvasTexture(center)
+      createCanvasTexture(core.canvas)
     )
-    this.centerIconCanvas = center
+    this.centerIconCanvas = core.canvas
     this.scene.add(this.centerCard)
     this.centerGlow = createGlowSprite(this.glowTexture, 0)
     this.glowLayer.add(this.centerGlow)
@@ -174,10 +185,10 @@ export class SatelliteScene {
       this.scene.add(line)
       return plane
     })
-    this.icons = images.map((image, i) => ({
+    this.icons = icons.map(({ canvas }, i) => ({
       key: modules[i].key,
       kind: 'idle',
-      texture: createCanvasTexture(image),
+      texture: createCanvasTexture(canvas),
     }))
     const geometry = new THREE.PlaneGeometry(C.satelliteCardSize, C.satelliteCardSize)
     this.satellites = slots.map(({ ring, baseAngle }, index) => {
@@ -190,6 +201,23 @@ export class SatelliteScene {
         card,
         baseAngle,
         plane: planes[ring],
+      }
+    })
+    core.onRecovered = canvas => {
+      if (this.disposed || !this.centerCard) return
+      this.centerIconCanvas = canvas
+      this.centerRainbow = replaceCenterTexture(
+        this.centerCard.material,
+        canvas,
+        this.isCenterRainbow
+      )
+      onTextureRecovered?.()
+    }
+    icons.forEach((slot, i) => {
+      slot.onRecovered = canvas => {
+        if (this.disposed) return
+        replaceCardTexture(this.icons[i], this.satellites, createCanvasTexture(canvas))
+        onTextureRecovered?.()
       }
     })
     return true
@@ -254,23 +282,7 @@ export class SatelliteScene {
       return
     }
 
-    let texture: THREE.CanvasTexture
-    if (rainbow) {
-      const icon = createRainbowIcon(this.centerIconCanvas, performance.now())
-      if (!icon) {
-        return
-      }
-      this.centerRainbow = icon
-      texture = createCanvasTexture(icon.canvas)
-    } else {
-      // 炫彩用的画布随贴图一起丢掉，下次触发再建
-      this.centerRainbow = null
-      texture = createCanvasTexture(this.centerIconCanvas)
-    }
-
-    material.map.dispose()
-    material.map = texture
-    material.needsUpdate = true
+    this.centerRainbow = replaceCenterTexture(material, this.centerIconCanvas, rainbow)
   }
 
   startAppear(time: number): void {
@@ -456,6 +468,9 @@ export class SatelliteScene {
   }
 
   dispose(): void {
+    if (this.disposed) return
+    this.disposed = true
+    this.loading.abort()
     this.stopLabelWatch?.()
     this.pulses = null
     disposeObject(this.scene, [this.glowTexture, ...this.icons.map(icon => icon.texture)])

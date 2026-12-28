@@ -25,8 +25,10 @@ const loading = ref(false)
 const starting = ref(false)
 const error = ref('')
 const connectionAction = computed(() => localRdpConnectionAction(props.channel))
+const unconfirmed = computed(() => props.channel.previewState === 'unconfirmed')
 const show = computed(
   () =>
+    !unconfirmed.value &&
     props.channel.phase === 'connected' &&
     props.channel.previewState !== 'opening' &&
     props.channel.previewState !== 'closing'
@@ -34,11 +36,29 @@ const show = computed(
 const available = computed(
   () =>
     props.available &&
+    !unconfirmed.value &&
     !props.acting &&
     props.channel.previewState !== 'closing' &&
     (props.channel.phase === 'idle' ||
       props.channel.phase === 'connected' ||
       props.channel.phase === 'error')
+)
+const canRetryLogoff = computed(
+  () =>
+    !unconfirmed.value &&
+    props.channel.phase === 'disconnecting' &&
+    props.channel.canRetryLogoff === true &&
+    props.channel.previewState !== 'closing'
+)
+const logoffDisabled = computed(
+  () =>
+    !props.available ||
+    unconfirmed.value ||
+    props.acting ||
+    starting.value ||
+    props.channel.previewState === 'closing' ||
+    Boolean(props.channel.activeTasks) ||
+    (!available.value && !canRetryLogoff.value)
 )
 
 watch(available, value => {
@@ -109,7 +129,7 @@ async function start() {
 
 <template>
   <a-button
-    v-if="channel.previewState !== 'attached'"
+    v-if="channel.previewState !== 'attached' && !unconfirmed"
     type="link"
     size="small"
     :disabled="!available || starting"
@@ -127,11 +147,12 @@ async function start() {
     {{ text('showPreview') }}
   </a-button>
   <a-button
-    v-if="show"
+    v-if="show || canRetryLogoff"
     type="link"
     size="small"
     danger
-    :disabled="!available || starting"
+    :title="channel.activeTasks ? t('bootstrap.desktopSession.previewClose.active') : undefined"
+    :disabled="logoffDisabled"
     @click="$emit('logoff')"
   >
     {{ text('logoffChannel') }}

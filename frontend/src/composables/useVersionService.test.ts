@@ -22,6 +22,20 @@ beforeEach(() => {
 })
 afterEach(() => vi.unstubAllGlobals())
 
+it('托管时从 Runtime 状态读取提交，无需业务版本接口', async () => {
+  const currentCommit = 'a'.repeat(40)
+  vi.stubGlobal('window', {
+    electronAPI: {
+      getLogger: () => ({ debug: vi.fn(), error: vi.fn() }),
+      getRuntimeLaunchMode: async () => ({ mode: 'managed' }),
+      backendStatus: async () => ({ currentCommit }),
+    },
+  })
+  const flow = await import('./useVersionService')
+  await flow.getBackendVersion()
+  expect(flow.backendUpdateInfo.value?.current_hash).toBe(currentCommit)
+})
+
 it('预检失败显示原因，同一失败不重复提醒；拒绝即作废就绪提示，成功后允许再次提醒', async () => {
   const { i18n } = await import('@/i18n')
   i18n.global.mergeLocaleMessage('zh-CN', zhCN)

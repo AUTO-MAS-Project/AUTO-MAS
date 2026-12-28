@@ -5,12 +5,12 @@
 | 场景 | Skill |
 | --- | --- |
 | 工作树环境检查、共享解释器、重复环境清理 | [mas-worktree](mas-worktree/SKILL.md) |
-| 宿主配置、迁移、API、MCP | [mas-host-config-api](mas-host-config-api/SKILL.md) |
-| 宿主前端、通用面板桥、匿名遥测 | [mas-host-frontend](mas-host-frontend/SKILL.md) |
-| 专项插件、适配器面板、计划声明、归档恢复 | [mas-script-adapter](mas-script-adapter/SKILL.md) |
-| 任务树、队列触发、持锁、取消与分身派发 | [mas-task-dispatch](mas-task-dispatch/SKILL.md) |
+| 宿主配置、迁移、API、MCP、插件登记与批次恢复 | [mas-host-config-api](mas-host-config-api/SKILL.md) |
+| 宿主前端、预检与更新交接、通用面板桥、匿名遥测 | [mas-host-frontend](mas-host-frontend/SKILL.md) |
+| 专项插件、适配器面板、执行会话、计划声明、归档恢复 | [mas-script-adapter](mas-script-adapter/SKILL.md) |
+| 任务树、队列触发、持锁、取消、分身派发与更新后恢复调度 | [mas-task-dispatch](mas-task-dispatch/SKILL.md) |
 | SignFlow 首次迁移与旧签到配置兼容 | [mas-community](mas-community/SKILL.md) |
-| 测试设计与维护、CI 排障、E2E、发行验收、教程截图 | [mas-verify-and-ci](mas-verify-and-ci/SKILL.md) |
+| 测试设计与维护、CI 排障、E2E、SDK 与发行验收、教程截图 | [mas-verify-and-ci](mas-verify-and-ci/SKILL.md) |
 
 技能正文放在 `SKILL.md`，Codex 界面元数据放在 `agents/openai.yaml`。较深的项目契约按需放在 `references/`。未自动发现技能的客户端可直接读取对应入口。
 
@@ -27,6 +27,10 @@
 | 修复普通异步函数的空值处理，不改调度逻辑 | 无 |
 | 新建工作树并复用已有 Python 环境 | `mas-worktree` |
 | 给宿主新增持久化设置项和对应 Vue 控件 | `mas-host-config-api`、`mas-host-frontend` |
+| 修复在未启动后端时把临时移出显示为正式卸载的问题 | `mas-host-frontend` |
+| 修复旧插件拆卸后覆盖本批执行前备份的问题 | `mas-host-config-api` |
+| 修复更新重启后开机队列重复运行的问题 | `mas-task-dispatch` |
+| 验收 SDK 开发修订的配套预发布包 | `mas-verify-and-ci` |
 | 只改专项插件的私有面板 | `mas-script-adapter` |
 | 修复任务取消后运行树未收尾的问题 | `mas-task-dispatch` |
 | 排查 SignFlow 首次迁移后丢失旧签到开关的问题 | `mas-community` |

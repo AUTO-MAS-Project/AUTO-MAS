@@ -275,7 +275,6 @@ const displayLogContent = computed(() => {
   display: flex;
   flex-direction: column;
   height: 100%;
-  background: var(--ant-color-bg-container);
   border-radius: 8px;
   overflow: hidden;
 }
@@ -286,7 +285,6 @@ const displayLogContent = computed(() => {
   align-items: center;
   padding: 12px 20px;
   border-bottom: 1px solid var(--ant-color-border-secondary);
-  background: var(--ant-color-bg-container);
   flex-wrap: wrap;
   gap: 12px;
 }
@@ -470,14 +468,6 @@ const displayLogContent = computed(() => {
   flex: 1;
   min-height: 0;
   height: 100%;
-}
-
-.log-editor :deep(.monaco-editor .margin) {
-  background-color: transparent;
-}
-
-.log-editor :deep(.monaco-editor .monaco-editor-background) {
-  background-color: var(--ant-color-bg-container);
 }
 
 .error-message {

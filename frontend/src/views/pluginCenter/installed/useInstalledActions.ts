@@ -1,5 +1,6 @@
 import { computed, h, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { navigateTo } from '@/router'
 import { openConfirm } from '@/composables/useConfirm'
 import {
   LIFECYCLE_LABEL_KEYS,
@@ -116,6 +117,18 @@ export function useInstalledActions() {
   }
 
   const request = async (view: InstalledPluginView, action: LifecycleAction): Promise<boolean> => {
+    if (view.drift === 'package_removed') {
+      const confirmed = await openConfirm({
+        title: t('bootstrap.failure.missing'),
+        description: t('bootstrap.failure.missingNext'),
+        okText: t('bootstrap.failure.market'),
+        cancelText: t('core.common.cancel'),
+      })
+      if (confirmed) await navigateTo('/plugins/market')
+      return false
+    }
+    if (action === 'uninstall' && view.pluginId && (await batch.enabled()))
+      return batch.queueUninstall(view.pluginId)
     if (action === 'enable' || action === 'reload') return runLifecycle(view, action)
     let target = view
     // 连带停用或卸载下游专项时，确认框要列出它们名下的托管，同样先重取一次用量。

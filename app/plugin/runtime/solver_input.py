@@ -14,7 +14,6 @@ import os
 import platform as std_platform
 import re
 import site
-import subprocess
 import sys
 import time
 import tomllib
@@ -40,6 +39,7 @@ from pydantic import (
 from app.plugin.compliance.service_declarations import scan_static_plugin_services
 from app.plugin.package_indexes import DEFAULT_MIRRORS
 from app.plugin.requirements import without_yanked_pin_exemption
+from app.plugin.runtime.commit_source import read_commit
 from app.plugin.runtime.core_version import (
     CoreMetadataError,
     CoreVersionConflict,
@@ -66,6 +66,8 @@ from app.plugin.runtime.registry_read import (
 )
 from app.plugin.runtime.version_plugins import (
     VersionPlugins,
+    config_signal_constraints,
+    config_signal_minimums,
     release_version,
 )
 from app.plugin.types import (
@@ -407,15 +409,12 @@ def _parse_pep440_version(raw: str, *, field_name: str) -> Version:
 
 def _git_commit_exists(repo_root: Path, commit: str) -> bool:
     try:
-        proc = subprocess.run(
-            ["git", "-C", str(repo_root), "cat-file", "-e", f"{commit}^{{commit}}"],
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            check=False,
-        )
-        return proc.returncode == 0
-    except OSError:
+        read_commit(repo_root, commit)
+        return True
+    except FileNotFoundError:
         return False
+    except OSError as exc:
+        raise SolverInputError("READ_ERROR", "无法核验目标源码提交") from exc
 
 
 def resolve_target_sdk(
@@ -573,11 +572,17 @@ def match_sdk_requirement(
     has_dev_clause = False
     has_release_clause = False
     exact_versions: list[Version] = []
+    valid_requirements = True
 
     for req in _active_requirements(requires_dist, marker_env):
         if canonicalize_name(req.name) != _CORE_CANON:
             continue
+        # extra 专用依赖不能作为宿主兼容性声明。
+        if req.marker is not None and "extra" in str(req.marker):
+            continue
         matched_raw.append(str(req))
+        if not req.specifier or req.url:
+            valid_requirements = False
         combined &= req.specifier
         for spec in req.specifier:
             try:
@@ -591,8 +596,12 @@ def match_sdk_requirement(
             if spec.operator == "==" and not spec.version.endswith(".*"):
                 exact_versions.append(ver)
 
-    # 按 PEP 440 标准匹配（不强行开启 prereleases，保留 dev/pre-release 与发行版边界）。
-    pep440_matches = bool(matched_raw) and combined.contains(target_sdk.version)
+    # 已固定的目标 SDK 直接按子句比较，不能再次按索引选版规则过滤预发布版。
+    pep440_matches = (
+        bool(matched_raw)
+        and valid_requirements
+        and combined.contains(target_sdk.version, prereleases=True)
+    )
     exact_match = (
         bool(exact_versions)
         and all(v == target_sdk.version for v in exact_versions)
@@ -636,19 +645,10 @@ def _normalize_source_url(url: str) -> str:
 
 def resolve_sources(
     explicit_sources: Sequence[str | SolverSource] | None,
-    *,
-    preferred_mirror: str | None = None,
 ) -> list[dict[str, str]]:
-    """保留尝试顺序，旧 URL 使用 Runtime 的镜像键或按地址生成稳定键。"""
+    """显式源保留顺序，默认选源交给 Runtime。"""
     if explicit_sources is None:
-        if not preferred_mirror or not preferred_mirror.strip():
-            # 未指定源时由 Runtime 按本机测速结果排序。
-            return []
-        # 旧插件安装器自动记住上次成功源，不代表用户要求固定候选源顺序。
-        preferred = _normalize_source_url(preferred_mirror)
-        if preferred in DEFAULT_MIRRORS:
-            return []
-        explicit_sources = [preferred]
+        return []
     if not explicit_sources:
         raise SolverInputError("INVALID_SOURCE", "发行源列表不能为空")
 
@@ -673,52 +673,18 @@ def resolve_sources(
     return [{"key": key, "simpleUrl": url} for url, key in by_url.items()]
 
 
-def read_preferred_mirror_from_setting(config_dir: Path) -> str:
-    """只读读取 setting.yaml 中的 uv.preferred_mirror；文件损坏时失败关闭。"""
-    path = config_dir / "setting.yaml"
-    if not path.is_file():
-        return ""
-    try:
-        raw = path.read_text(encoding="utf-8-sig")
-    except (OSError, UnicodeError) as exc:
-        raise SolverInputError(
-            "CORRUPT_SETTING", f"无法读取 setting.yaml：{exc}"
-        ) from exc
-    if not raw.strip():
-        return ""
-    try:
-        doc = yaml.safe_load(raw)
-    except yaml.YAMLError as exc:
-        raise SolverInputError("CORRUPT_SETTING", f"setting.yaml 损坏：{exc}") from exc
-    if not isinstance(doc, dict):
-        raise SolverInputError("CORRUPT_SETTING", "setting.yaml 格式无效")
-    uv_cfg = doc.get("uv")
-    if uv_cfg is None:
-        return ""
-    if not isinstance(uv_cfg, dict):
-        raise SolverInputError("CORRUPT_SETTING", "setting.yaml 的 uv 配置段无效")
-    mirror = uv_cfg.get("preferred_mirror")
-    return mirror.strip() if isinstance(mirror, str) else ""
-
-
 def _read_repo_file(
     repo_root: Path, relative: Path, *, commit: str | None = None
 ) -> str | None:
     if commit is not None:
         try:
-            raw = subprocess.check_output(
-                [
-                    "git",
-                    "-C",
-                    str(repo_root),
-                    "show",
-                    f"{commit}:{relative.as_posix()}",
-                ],
-                stderr=subprocess.DEVNULL,
-            )
-            return raw.decode("utf-8")
-        except (OSError, subprocess.CalledProcessError, UnicodeError):
+            return read_commit(repo_root, commit, relative).decode("utf-8")
+        except FileNotFoundError:
             return None
+        except (OSError, UnicodeError) as exc:
+            raise SolverInputError(
+                "READ_ERROR", f"无法读取目标提交的 {relative}"
+            ) from exc
     path = repo_root / relative
     if not path.is_file():
         return None
@@ -928,7 +894,7 @@ def _extract_host_deps_from_lock(
         )
         enqueue_dependencies(edges or ())
 
-    constraints = [f"{name}=={version}" for name, version in sorted(pinned.items())]
+    constraints = sorted(f"{name}=={version}" for name, version in pinned.items())
     return direct_deps, constraints
 
 
@@ -1050,6 +1016,15 @@ def _lock_app_version(
             "INVALID_HOST_LOCK", "uv.lock 与 pyproject.toml 主程序版本不一致"
         )
     return lock_version
+
+
+def _project_minimums(project: str) -> dict[str, Version]:
+    try:
+        return config_signal_minimums(project)
+    except ValueError as exc:
+        raise SolverInputError(
+            "TARGET_HOST_METADATA_MISMATCH", "目标宿主配置迁移下限无效"
+        ) from exc
 
 
 def resolve_host_dependencies_and_constraints(
@@ -1214,11 +1189,30 @@ def resolve_host_dependencies_and_constraints(
                 )
         if explicit_constraints:
             explicit_pins = normalized(explicit_constraints, exclude_core=True)
-            if explicit_pins != pins:
+            # 宿主锁必须完整。另行核对发行工具随锁附带的插件迁移下限。
+            locked = set(pins)
+            supplied_pins = set(explicit_pins)
+            extra = supplied_pins - locked
+            if extra:
+                table = _bundled_table(source_root, source_commit)
+                if table and proj_text is not None:
+                    extra -= config_signal_constraints(
+                        (
+                            (entry.pluginName, entry.packageName)
+                            for entry in (
+                                *table.adapters,
+                                *table.presets,
+                                *table.companions,
+                            )
+                        ),
+                        _project_minimums(proj_text),
+                    )
+            if not locked.issubset(supplied_pins) or extra:
                 raise SolverInputError(
                     "TARGET_HOST_METADATA_MISMATCH",
                     "请求中的宿主约束与已验证的目标源码不一致",
                 )
+            pins = explicit_pins
     else:
         if explicit_dependencies is not None:
             deps = normalized(explicit_dependencies)
@@ -1431,15 +1425,9 @@ def _scan_config_references(
     for kind, _ in plans:
         if owner := type_to_plugin.get(kind):
             _bump(owner, "plans", kind)
-    for kind, body in scripts:
+    for kind, _ in scripts:
         if owner := type_to_plugin.get(kind):
             _bump(owner, "scripts", kind)
-        info = body.get("Info")
-        if kind == "HSRConfig" and isinstance(info, Mapping):
-            for engine in ("M7A", "SRA"):
-                engine_path = info.get(f"{engine}Path")
-                if isinstance(engine_path, str) and engine_path.strip():
-                    _bump(f"hsr_{engine.lower()}", "scripts", f"HSRConfig:{engine}")
 
     # v1.8 之前的分目录旧配置
     legacy_dirs: tuple[tuple[str, str, Literal["scripts", "plans"], str], ...] = (
@@ -1597,6 +1585,7 @@ class _ResolvedTarget:
     sources: list[dict[str, str]]
     host_deps: list[str]
     host_constraints: list[str]
+    signal_minimums: dict[str, Version]
     bundled_table: VersionPlugins | None
     catalog: CatalogInput | None
     include_presets: bool
@@ -1609,7 +1598,6 @@ def _resolve_solver_target(
     staged_source_root: Path | None,
     target_core_site: Path | None,
     host_site_dirs: Sequence[Path],
-    preferred_mirror: str | None,
 ) -> _ResolvedTarget:
     """确定目标载体、宿主锁和适用发行清单。"""
     target = request.target
@@ -1638,6 +1626,10 @@ def _resolve_solver_target(
     if source_sha is not None and staged_source_root is None:
         if repo_root is not None and _git_commit_exists(repo_root, source_sha):
             effective_host_commit = source_sha
+        elif request.onlineBatchApply:
+            raise SolverInputError.incomplete(
+                "TARGET_HOST_METADATA_MISSING", "无法读取当前插件批次对应的源码提交"
+            )
         else:
             source_root_for_host = None
 
@@ -1744,7 +1736,7 @@ def _resolve_solver_target(
         host_site_dirs=() if external_target else host_site_dirs,
     )
 
-    sources = resolve_sources(request.sources, preferred_mirror=preferred_mirror)
+    sources = resolve_sources(request.sources)
     host_deps, host_constraints = resolve_host_dependencies_and_constraints(
         explicit_dependencies=request.hostDependencies,
         explicit_constraints=request.hostConstraints,
@@ -1801,6 +1793,28 @@ def _resolve_solver_target(
             "RELEASE_MANIFEST_MISSING",
             "目标发行版本缺少适用的插件清单",
         )
+    # 在线使用核对过的目标项目，停机后可能只有发行预置。宿主锁均为 ==，
+    # 随包的 >= 条目是生成预置时按目标提交展开的插件迁移下限。
+    project = request.pyprojectToml
+    if project is None and source_root_for_host is not None:
+        project = _read_repo_file(
+            source_root_for_host, Path("pyproject.toml"), commit=effective_host_commit
+        )
+    if project is not None:
+        signal_minimums = _project_minimums(project)
+    else:
+        signal_minimums = {}
+        if catalog and request.hostConstraints:
+            by_package = {
+                canonicalize_name(entry.packageName): entry.pluginName
+                for entry in (*catalog.presets, *catalog.adapters, *catalog.companions)
+            }
+            for constraint in host_constraints:
+                requirement = Requirement(constraint)
+                name = by_package.get(requirement.name)
+                for spec in requirement.specifier:
+                    if name and spec.operator == ">=":
+                        signal_minimums[name] = Version(spec.version)
     return _ResolvedTarget(
         target,
         sdk,
@@ -1810,6 +1824,7 @@ def _resolve_solver_target(
         sources,
         host_deps,
         host_constraints,
+        signal_minimums,
         bundled_table,
         catalog,
         include_presets,
@@ -1873,6 +1888,7 @@ def _index_catalog(
 def _merge_plugin_nodes(
     request: SolverInputRequest,
     *,
+    signal_minimums: Mapping[str, Version],
     catalog: CatalogInput | None,
     include_presets: bool,
     catalog_by_id: dict[str, CatalogPluginInput],
@@ -2037,21 +2053,12 @@ def _merge_plugin_nodes(
                 {k: list(v) for k, v in site_info["tags_i18n"].items()}
             )
 
-    def apply_catalog_floor(node: dict[str, Any], entry: CatalogPluginInput) -> None:
-        if entry.minVersion is not None:
-            floor = _parse_pep440_version(
-                entry.minVersion, field_name=f"{entry.pluginName}.minVersion"
-            )
-            if node["minVersion"] is None or floor > node["minVersion"]:
-                node["minVersion"] = floor
-
     # 3c) 预置清单
     if include_presets and catalog is not None:
         for preset in catalog.presets:
             canon_pkg = canonicalize_name(preset.packageName, validate=True)
             node = _ensure_node(plugin_name=preset.pluginName, package_name=canon_pkg)
             node["origins"].add("preset")
-            apply_catalog_floor(node, preset)
 
     # 3d) 跨版本补装节点（catalog.migrations）
     if catalog is not None and catalog.migrations:
@@ -2072,16 +2079,6 @@ def _merge_plugin_nodes(
             # T02 已按升级区间切片，只有明确列入 migrations 的专项才是必装项。
             node = _ensure_node(plugin_name=plugin_id, package_name=canon_pkg)
             node["origins"].add("migration")
-            apply_catalog_floor(node, cat_entry)
-
-    # 同时对已装且在 catalog 中声明了 minVersion 的插件继承版本下限
-    if catalog is not None:
-        for node_pkg, node in nodes.items():
-            cat_entry = catalog_by_pkg.get(node_pkg) or catalog_by_id.get(
-                node["pluginName"]
-            )
-            if cat_entry is not None:
-                apply_catalog_floor(node, cat_entry)
 
     # 3e) 用户显式请求的安装 / 升级项
     requested_install_pkgs: set[str] = set()
@@ -2104,7 +2101,12 @@ def _merge_plugin_nodes(
                 change.version, field_name=f"{canon_pkg}.version"
             )
             node["requestedVersion"] = req_ver
-            node["requestedSpecifier"] &= SpecifierSet(f"=={req_ver}")
+            if request.onlineBatchApply and change.catalogUid:
+                # 展示版本只用于校验市场快照。包源可能更新，也可能需要回选旧版。
+                if (installed := node["installedVersion"]) is not None:
+                    node["requestedSpecifier"] &= SpecifierSet(f">{installed.public}")
+            else:
+                node["requestedSpecifier"] &= SpecifierSet(f"=={req_ver}")
         if change.specifier.strip():
             try:
                 node["requestedSpecifier"] &= SpecifierSet(change.specifier.strip())
@@ -2123,6 +2125,15 @@ def _merge_plugin_nodes(
             node["descriptionI18n"].update(change.descriptionI18n)
         if change.tagsI18n:
             node["tagsI18n"].update({k: list(v) for k, v in change.tagsI18n.items()})
+    # 合并所有来源后统一取下限，避免新装项通过求解却被宿主拒绝加载。
+    for pkg, node in nodes.items():
+        minimum = signal_minimums.get(node["pluginName"])
+        entry = catalog_by_pkg.get(pkg) or catalog_by_id.get(node["pluginName"])
+        if entry is not None and entry.minVersion is not None:
+            floor = Version(entry.minVersion)  # 目录已在归一化时校验
+            if minimum is None or floor > minimum:
+                minimum = floor
+        node["minVersion"] = minimum
     return nodes, id_to_pkg, requested_install_pkgs
 
 
@@ -2488,7 +2499,6 @@ def build_solver_input(
     staged_source_root: Path | None = None,
     target_core_site: Path | None = None,
     host_site_dirs: Sequence[Path] = (),
-    preferred_mirror: str | None = None,
 ) -> dict[str, Any]:
     """统一核心构造器：在线后端与离线只读入口共用，产出等价求解输入、展示条目与卸载引用冲突。"""
     if request.operationId is not None and not _ULID_RE.fullmatch(request.operationId):
@@ -2503,7 +2513,6 @@ def build_solver_input(
         staged_source_root=staged_source_root,
         target_core_site=target_core_site,
         host_site_dirs=host_site_dirs,
-        preferred_mirror=preferred_mirror,
     )
     excluded_versions = _normalize_excluded_versions(request.excludedVersions)
     catalog_by_id, catalog_by_pkg, affected_by_plugin = _index_catalog(
@@ -2524,6 +2533,7 @@ def build_solver_input(
     all_site_dists, site_plugin_dists = _scan_site_distributions(site_dirs)
     nodes, id_to_pkg, requested_install_pkgs = _merge_plugin_nodes(
         request,
+        signal_minimums=resolved.signal_minimums,
         catalog=resolved.catalog,
         include_presets=resolved.include_presets,
         catalog_by_id=catalog_by_id,
@@ -2541,6 +2551,17 @@ def build_solver_input(
     effective_uninstalls, uninstall_conflicts = _uninstall_conflicts(
         nodes, edges, confirmed_uninstall_pkgs
     )
+    if request.onlineBatchApply and confirmed_uninstall_pkgs:
+        # 已安装版本的反向依赖只供展示，目标版本是否仍需要该包交由目标锁裁定。
+        mandatory = {
+            pkg
+            for pkg in confirmed_uninstall_pkgs
+            if nodes[pkg]["origins"] & {"migration", "preset"}
+        }
+        effective_uninstalls = confirmed_uninstall_pkgs - mandatory
+        uninstall_conflicts = [
+            item for item in uninstall_conflicts if item["packageName"] in mandatory
+        ]
     requirements, plugins_out = _format_plugins(
         nodes,
         edges,
@@ -2564,7 +2585,7 @@ def build_solver_input(
     if target.sourceChannel:
         runtime_target["sourceChannel"] = target.sourceChannel
 
-    # 维护范围内、本轮保留或安装的发行包在正式版与预发布版中都要求 Runtime 精确核验 SDK 锁定。
+    # 维护范围内的 wheel 必须声明兼容当前 SDK 的依赖，目标 SDK 自身仍固定。
     maintained_packages = set(catalog_by_pkg)
     if (bundled_table := resolved.bundled_table) is not None:
         maintained_packages.update(
@@ -2575,13 +2596,25 @@ def build_solver_input(
                 *bundled_table.companions,
             )
         )
+    # 在发行预置中保留未安装插件的迁移下限，离线接管同样能按目标计算。
+    host_constraints = resolved.host_constraints
+    if (
+        request.operationKind in ("first_run", "full_upgrade")
+        and not request.hostConstraints
+    ):
+        floors = config_signal_constraints(
+            ((entry.pluginName, package) for package, entry in catalog_by_pkg.items()),
+            resolved.signal_minimums,
+        )
+        host_constraints = sorted(set(host_constraints) | floors)
     solver_payload: dict[str, Any] = {
         "schemaVersion": 1,
         "target": runtime_target,
         **({"sources": resolved.sources} if resolved.sources else {}),
         "hostDependencies": resolved.host_deps,
-        "hostConstraints": resolved.host_constraints,
+        "hostConstraints": host_constraints,
         "requirements": sorted(requirements),
+        "allowSdkRanges": True,
         "sdkPinnedPackages": sorted(
             maintained_packages.intersection(nodes) - effective_uninstalls
         ),
@@ -2627,11 +2660,6 @@ def build_offline_solver_input(
     )
     installed = read_registry_records_from_file(config_dir / "plugin_registry.yaml")
     catalog_display = read_catalog_display_from_file(config_dir / "plugin_catalog.yaml")
-    preferred_mirror = (
-        None
-        if request.sources is not None
-        else read_preferred_mirror_from_setting(config_dir)
-    )
     return build_solver_input(
         request,
         installed_records=installed,
@@ -2643,7 +2671,6 @@ def build_offline_solver_input(
         staged_source_root=staged_source_root,
         target_core_site=target_core_site,
         host_site_dirs=effective_host_sites,
-        preferred_mirror=preferred_mirror,
     )
 
 
@@ -2672,7 +2699,6 @@ __all__ = [
     "normalize_platform",
     "normalize_python_version",
     "read_catalog_display_from_file",
-    "read_preferred_mirror_from_setting",
     "read_registry_records_from_file",
     "resolve_host_dependencies_and_constraints",
     "resolve_sources",

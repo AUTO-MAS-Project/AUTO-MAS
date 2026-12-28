@@ -1,4 +1,5 @@
 import * as THREE from 'three'
+import { createRainbowIcon } from './centerRainbow'
 import { SATELLITE_CONFIG as C, type OrbitRing } from './config'
 import { getRingBasis, getRingPoint, type GlowAppearance } from './motion'
 import { CORE_SHELL_SHADER, ORBIT_SHADER, POINTS_SHADER } from './shaders'
@@ -24,74 +25,6 @@ export const RENDER_ORDER = {
 
 // ==================== 贴图 ====================
 
-/** 加载一张图画到画布上；加载失败或 5 秒没回来给 null */
-function tryLoadImage(url: string, maxSide: number): Promise<HTMLCanvasElement | null> {
-  return new Promise(resolve => {
-    const img = new Image()
-    let settled = false
-    let timer = 0
-    const finish = (canvas: HTMLCanvasElement | null) => {
-      if (settled) return
-      settled = true
-      window.clearTimeout(timer)
-      resolve(canvas)
-    }
-    timer = window.setTimeout(() => finish(null), 5000)
-    img.onload = () => {
-      if (settled) return
-      // 直接生成目标大小的图标，避免同时保留整批原图画布和缩略图。
-      const scale = Math.min(1, maxSide / Math.max(img.width, img.height))
-      const canvas = document.createElement('canvas')
-      canvas.width = Math.max(1, Math.round(img.width * scale))
-      canvas.height = Math.max(1, Math.round(img.height * scale))
-      const ctx = canvas.getContext('2d')!
-      if (scale < 1) ctx.imageSmoothingQuality = 'high'
-      ctx.drawImage(img, 0, 0, canvas.width, canvas.height)
-      finish(canvas)
-    }
-    img.onerror = () => finish(null)
-    // 后端给的图（MFW 项目图标）和页面不同源，不带 CORS 取回来会污染画布，做不成 WebGL 贴图
-    if (/^https?:/i.test(url) && new URL(url).origin !== window.location.origin) {
-      img.crossOrigin = 'anonymous'
-    }
-    img.src = url
-  })
-}
-
-/** 加载图标；取不到时换 fallbackUrl，再取不到画一块灰 */
-async function loadImageToCanvas(
-  url: string,
-  maxSide: number,
-  fallbackUrl?: string
-): Promise<HTMLCanvasElement> {
-  const canvas =
-    (await tryLoadImage(url, maxSide)) ??
-    (fallbackUrl ? await tryLoadImage(fallbackUrl, maxSide) : null)
-  if (canvas) return canvas
-
-  const blank = document.createElement('canvas')
-  blank.width = 64
-  blank.height = 64
-  const ctx = blank.getContext('2d')!
-  ctx.fillStyle = '#888888'
-  ctx.fillRect(0, 0, 64, 64)
-  return blank
-}
-
-/** 中心图保留原尺寸供彩蛋使用，卫星按各自的最大投影限制贴图长边。 */
-export function loadSceneImages(
-  center: string,
-  modules: readonly { iconUrl: string; fallbackIconUrl?: string }[],
-  maxSide: number
-) {
-  return Promise.all([
-    loadImageToCanvas(center, Infinity),
-    ...modules.map(({ iconUrl, fallbackIconUrl }) =>
-      loadImageToCanvas(iconUrl, maxSide, fallbackIconUrl)
-    ),
-  ])
-}
-
 /** 像素比和尺寸一起更新，切屏时避免用旧尺寸分配一次中间缓冲。 */
 export function resizeRenderer(
   renderer: THREE.WebGLRenderer,
@@ -110,6 +43,27 @@ export function createCanvasTexture(canvas: HTMLCanvasElement): THREE.CanvasText
   texture.colorSpace = THREE.SRGBColorSpace
   texture.needsUpdate = true
   return texture
+}
+
+/** 恢复中心图标时，炫彩画布也必须从新原图重新生成。 */
+export function replaceCenterTexture(
+  material: THREE.MeshBasicMaterial,
+  canvas: HTMLCanvasElement,
+  rainbow: boolean
+) {
+  let icon = null
+  if (rainbow) {
+    try {
+      icon = createRainbowIcon(canvas, performance.now())
+    } catch {
+      // 无法读取像素时仍显示新原图。
+    }
+  }
+  const previous = material.map
+  material.map = createCanvasTexture(icon?.canvas ?? canvas)
+  material.needsUpdate = true
+  previous?.dispose()
+  return icon
 }
 
 export function createGlowSprite(texture: THREE.Texture, renderOrder: number): THREE.Sprite {

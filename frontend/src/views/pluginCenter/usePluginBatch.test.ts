@@ -76,3 +76,49 @@ it('同号结案后复用新后端连接刷新已安装列表，不依赖逐包�
     scope.stop()
   }
 })
+
+it('撤销一个共享来源后重试预览仍携带剩余授权，主动安装同名插件时撤销授权', async () => {
+  const preview = vi.fn(async input => structuredClone(input))
+  vi.stubGlobal('window', {
+    electronAPI: {
+      pluginBatchStatus: async () => ({
+        available: true,
+        snapshot: {
+          phase: 'failed',
+          report: {
+            choices: [
+              { pluginName: 'a', dependents: ['c'] },
+              { pluginName: 'b', dependents: ['c'] },
+              { pluginName: 'c', dependents: [] },
+            ],
+          },
+          selection: { installs: [], uninstalls: ['a', 'b'], allowedCascade: ['c'] },
+        },
+      }),
+      pluginBatchPreview: preview,
+    },
+  })
+  const scope = effectScope()
+  try {
+    const batch = scope.run(() => usePluginBatch(async () => {}))!
+    await batch.enabled()
+    batch.remove('a')
+    batch.queueUninstall('d')
+    await batch.preview()
+    expect(preview.mock.calls[0][0]).toEqual({
+      installs: [],
+      uninstalls: ['b', 'd'],
+      allowedCascade: ['c'],
+    })
+    await batch.queueInstalls([
+      {
+        uid: 'uid-c',
+        info: { plugin_name: 'c', package_name: 'c-pkg', version: '2.0' },
+      } as PluginCatalogDocument,
+    ])
+    await batch.preview()
+    expect(preview.mock.calls[1][0].allowedCascade).toBeUndefined()
+  } finally {
+    scope.stop()
+  }
+})

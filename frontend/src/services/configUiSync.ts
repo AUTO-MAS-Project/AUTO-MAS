@@ -2,6 +2,7 @@ import type { Query, QueryFunctionContext, QueryKey } from '@tanstack/vue-query'
 import { useQuery } from '@tanstack/vue-query'
 import { computed, onActivated, onDeactivated, ref, toValue, type MaybeRefOrGetter } from 'vue'
 import { queryClient } from '@/services/queryClient'
+import { pluginBatchHandoff } from '@/services/pluginHandoff'
 import { connectionState, onConnected, onDisconnected } from '@/services/websocket/connection'
 import { subscribe, unsubscribe } from '@/services/websocket/subscriptions'
 import { WS_CONFIG_UI_CHANGED, WS_ID_CONFIG } from '@/services/websocket/types'
@@ -62,6 +63,8 @@ export function bootstrapConfigUiSync(): void {
   let pollTimer: number | undefined
 
   function refresh(query: Query) {
+    // 计划内停机时跳过断线轮询和已排队的旧通知，重连后统一回读。
+    if (pluginBatchHandoff.value && connectionState().value !== 'open') return
     if (query.state.fetchStatus !== 'idle') {
       dirtyWhileFetching.add(query)
       return

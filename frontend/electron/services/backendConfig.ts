@@ -32,10 +32,15 @@ function legacyDocument(value: unknown): unknown {
 }
 
 /** YAML 优先；只有首次升级前允许读取旧 JSON。解析错误由调用方处理。 */
-function readDocument(dataRoot: string, yamlName: string, legacyName: string): unknown {
+export function readBackendDocumentStrict(
+  dataRoot: string,
+  yamlName: string,
+  legacyName?: string
+): unknown {
   const configDir = path.join(dataRoot, 'config')
   const yamlPath = path.join(configDir, yamlName)
   if (fs.existsSync(yamlPath)) return parse(fs.readFileSync(yamlPath, 'utf8')) as unknown
+  if (!legacyName) return undefined
   const migrationPath = path.join(configDir, '.config-migration-v2.json')
   if (fs.existsSync(migrationPath)) {
     const migration: unknown = JSON.parse(fs.readFileSync(migrationPath, 'utf8'))
@@ -59,7 +64,7 @@ export function readBackendDocument(
   legacyName: string
 ): unknown {
   try {
-    return readDocument(dataRoot, yamlName, legacyName)
+    return readBackendDocumentStrict(dataRoot, yamlName, legacyName)
   } catch (error) {
     logger.warn(`读取后端配置失败: ${error instanceof Error ? error.message : String(error)}`)
     return undefined

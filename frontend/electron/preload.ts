@@ -115,6 +115,11 @@ const electronAPI = {
   powerWarningEnd: () => ipcRenderer.invoke('power-warning:end'),
   appQuit: () => ipcRenderer.invoke('app-quit'),
   appStopBackendForQuit: () => ipcRenderer.invoke('app-stop-backend-for-quit'),
+  onWaitingForBackup: (callback: (waiting: boolean) => void) => {
+    const listener = (_event: Electron.IpcRendererEvent, waiting: boolean) => callback(waiting)
+    ipcRenderer.on('app-waiting-for-backup', listener)
+    return () => ipcRenderer.removeListener('app-waiting-for-backup', listener)
+  },
   appObserveBackendClose: (request?: FrontendCloseRequest) =>
     ipcRenderer.send('app-backend-close-observed', request),
   appWaitForQuitConfirmation: () => ipcRenderer.invoke('app-wait-for-quit-confirmation'),
@@ -252,11 +257,12 @@ const electronAPI = {
   // 文件系统操作
   openFile: (filePath: string) => ipcRenderer.invoke('open-file', filePath),
   showItemInFolder: (filePath: string) => ipcRenderer.invoke('show-item-in-folder', filePath),
-  readFile: (filePath: string) => ipcRenderer.invoke('read-file', filePath),
   readFileBase64: (filePath: string, maxBytes?: number) =>
     ipcRenderer.invoke('read-file-base64', filePath, maxBytes),
   fileExists: (filePath: string) => ipcRenderer.invoke('file-exists', filePath),
 
+  checkGeneralLocalLogFile: (target: string) =>
+    ipcRenderer.invoke('check-general-local-log-file', target),
   getAppPath: (name: string) => ipcRenderer.invoke('get-app-path', name),
 
   // 自定义外观包：主进程完成 ZIP 校验后只返回已声明素材的 data URL。
@@ -332,8 +338,12 @@ const electronAPI = {
     selection: import('./services/runtime/pluginConflictReport').PluginBatchSelection,
     operationId?: string
   ) => ipcRenderer.invoke('plugin-batch:preview', selection, operationId),
-  pluginBatchConfirm: (operationId: string, lockSha256: string, policy: 'wait' | 'stop') =>
-    ipcRenderer.invoke('plugin-batch:confirm', operationId, lockSha256, policy),
+  pluginBatchConfirm: (
+    operationId: string,
+    lockSha256: string,
+    policy: 'wait' | 'stop',
+    planDigest?: string
+  ) => ipcRenderer.invoke('plugin-batch:confirm', operationId, lockSha256, policy, planDigest),
   pluginBatchCancel: (operationId?: string) =>
     ipcRenderer.invoke('plugin-batch:cancel', operationId),
   onPluginBatch: (
@@ -354,8 +364,8 @@ const electronAPI = {
   pluginPreviewCancel: () => ipcRenderer.invoke('plugin-preview:cancel'),
   appUpdateCancelPreview: (operationId: string) =>
     ipcRenderer.invoke('app-update:cancel-preview', operationId),
-  appUpdateRecalculate: (operationId: string, uninstalls?: readonly string[]) =>
-    ipcRenderer.invoke('app-update:recalculate', operationId, uninstalls),
+  appUpdateRecalculate: (operationId: string) =>
+    ipcRenderer.invoke('app-update:recalculate', operationId),
   appUpdateStart: (
     version: string,
     input: import('./services/appUpdateTypes').AppUpdateSettings,
@@ -407,6 +417,26 @@ const electronAPI = {
       action,
       input[0]
     )) as import('./services/localRdpProtocol').LocalRdpInvoke,
+  onLocalRdpComponentProgress: (
+    callback: (progress: import('./services/localRdpProtocol').LocalRdpComponentProgress) => void
+  ) => {
+    const listener = (
+      _event: Electron.IpcRendererEvent,
+      progress: import('./services/localRdpProtocol').LocalRdpComponentProgress
+    ) => callback(progress)
+    ipcRenderer.on('local-rdp:component-progress', listener)
+    return () => ipcRenderer.removeListener('local-rdp:component-progress', listener)
+  },
+  onLocalRdpComponentStatus: (
+    callback: (status: import('./services/localRdpProtocol').LocalRdpComponentResult) => void
+  ) => {
+    const listener = (
+      _event: Electron.IpcRendererEvent,
+      status: import('./services/localRdpProtocol').LocalRdpComponentResult
+    ) => callback(status)
+    ipcRenderer.on('local-rdp:component-status', listener)
+    return () => ipcRenderer.removeListener('local-rdp:component-status', listener)
+  },
   localRdpWaitIdle: () => ipcRenderer.invoke('local-rdp:wait-idle'),
   localRdpOpenForTask: (channelId: string, options?: { silent?: boolean }) =>
     ipcRenderer.invoke('local-rdp:open-for-task', channelId, options),
@@ -416,7 +446,8 @@ const electronAPI = {
     ipcRenderer.invoke('desktop-session:open', input),
   desktopSessionAttachForTask: (options?: { silent?: boolean }) =>
     ipcRenderer.invoke('desktop-session:attach-for-task', options),
-  desktopSessionLogout: () => ipcRenderer.invoke('desktop-session:logout'),
+  desktopSessionLogout: (intent?: 'disable') =>
+    ipcRenderer.invoke('desktop-session:logout', intent),
   desktopSessionConnectForTask: () => ipcRenderer.invoke('desktop-session:connect-for-task'),
   desktopSessionCancelTaskConnect: (id: number) =>
     ipcRenderer.invoke('desktop-session:cancel-task-connect', id),

@@ -34,6 +34,7 @@
         :rename="renamePlan"
         :change-field="handlePlanChange"
         @select="onPlanChange"
+        @plan-missing="handleMissingPlan"
         @reorder="handlePlanReorder"
         @mode="onModeChange"
         @rotate-days="handleRotateDaysChange"
@@ -243,8 +244,23 @@ const savePlanField = usePlanFieldSave(updatePlan, () =>
   viewMode.value === 'simple' ? 'simple' : 'complex'
 )
 
+const handleMissingPlan = async (planId: string) => {
+  if (!isActivePlan(planId)) return
+  // 立即停用失效引用，下一项只由刷新后的列表决定。
+  delete planDataMap.value[planId]
+  planList.value = planList.value.filter(plan => plan.id !== planId)
+  activePlanId.value = ''
+  tableData.value = {}
+  message.warning(t('core.plan.toast.notFound'))
+  if (!(await initPlans())) message.error(t('core.plan.toast.fetchFailed'))
+}
+
 const fetchPlanData = async (planId: string): Promise<PlanConfigData | null> => {
   const response = await getPlans(planId)
+  if (response.code === 404) {
+    await handleMissingPlan(planId)
+    return null
+  }
   const planData = response.data[planId] as PlanConfigData | undefined
 
   if (!planData) {
@@ -440,7 +456,7 @@ const initPlans = useConfigLoader(['config', 'plans'], async read => {
     if (!nextPlanList.length) {
       activePlanId.value = ''
       tableData.value = {}
-      return
+      return true
     }
 
     const queryPlanId = (route.query.planId as string) || ''
@@ -455,9 +471,11 @@ const initPlans = useConfigLoader(['config', 'plans'], async read => {
     }
     activePlanId.value = selectedPlanId
     logger.info(`初始加载数据 (${selectedPlanId})`)
+    return true
   } catch (error) {
     const errorMsg = error instanceof Error ? error.message : String(error)
     logger.error(`初始化计划失败: ${errorMsg}`)
+    return false
   } finally {
     loading.value = false
   }
