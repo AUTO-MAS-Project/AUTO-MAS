@@ -45,21 +45,8 @@ export async function editorView(path: string, client: QueryClient) {
     AFlex: 'div',
     ASpace: 'div',
     ASpin: 'div',
-    ADatePicker: 'date-picker',
-    AInputPassword: 'password',
-    ASegmented: 'segmented',
-    ASpaceCompact: 'div',
-    ATimePicker: 'time-picker',
-    ATooltip: 'tooltip',
+    NoData: 'empty',
   })
-  view.app.component(
-    'AResult',
-    defineComponent(
-      (_, { slots }) =>
-        () =>
-          h('result', slots.extra?.())
-    )
-  )
   view.app.component(
     'APopover',
     defineComponent(

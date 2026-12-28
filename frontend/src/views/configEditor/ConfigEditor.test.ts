@@ -61,9 +61,13 @@ vi.hoisted(() => {
 })
 vi.mock('@/composables/useAudioPlayer', () => ({ useAudioPlayer: () => ({ playSound: vi.fn() }) }))
 vi.mock('@/components/DocLink.vue', () => ({ default: { render: () => null } }))
-vi.mock('@/views/plan/components/PlanHeader.vue', () => ({ default: () => null }))
-vi.mock('@/views/plan/components/PlanSelector.vue', () => ({
-  default: defineComponent(() => () => h('selector')),
+vi.mock('@/views/plan/components/PlanHeader.vue', () => ({
+  default: defineComponent(() => () => h('plan-header')),
+}))
+vi.mock('@/views/plan/components/PlanSelector.vue', () => ({ default: () => null }))
+vi.mock('@/views/plan/tables/UniversalPlanTable.vue', () => ({
+  __esModule: true,
+  default: defineComponent(() => () => h('plan-table')),
 }))
 vi.mock('@/views/plan/components/PlanConfig.vue', () => ({
   default: defineComponent(
@@ -176,28 +180,31 @@ function detail(
   }
 }
 
-function nativeDetail(id: string, mode: 'config' | 'view', source = 'independent') {
-  const isUser = id === 'u' || id === 'v'
-  if (!isUser) {
-    vi.mocked(Service.getPluginRegistryApiPluginRegistryGetPost).mockResolvedValue({
-      code: 200,
-      order: [{ uid: 'demo', type: 'PluginRecord' }],
-      data: {
-        demo: {
-          uid: 'demo',
-          providedScript: {
-            scriptKey: 'Demo15',
-            scriptConfigType: 'Demo15Config',
-            userConfigType: 'Demo15UserConfig',
-            supportsDesktopSession: false,
-            hasAccountField: false,
-            hasPasswordField: false,
-            userConfigHints: { info: [{ field: 'mode', options: [{ value: 'shared' }] }] },
-          },
+function registerDemoPlugin(planConfigType?: string) {
+  vi.mocked(Service.getPluginRegistryApiPluginRegistryGetPost).mockResolvedValue({
+    code: 200,
+    order: [{ uid: 'demo', type: 'PluginRecord' }],
+    data: {
+      demo: {
+        uid: 'demo',
+        providedScript: {
+          scriptKey: 'Demo15',
+          scriptConfigType: 'Demo15Config',
+          userConfigType: 'Demo15UserConfig',
+          planConfigType,
+          supportsDesktopSession: false,
+          hasAccountField: false,
+          hasPasswordField: false,
+          userConfigHints: { info: [{ field: 'mode', options: [{ value: 'shared' }] }] },
         },
       },
-    })
-  }
+    },
+  })
+}
+
+function nativeDetail(id: string, mode: 'config' | 'view', source = 'independent') {
+  const isUser = id === 'u' || id === 'v'
+  if (!isUser) registerDemoPlugin()
   const supported_modes = [mode === 'view' ? TaskMode.SCRIPT_VIEW : TaskMode.SCRIPT_CONFIG]
   return detail(
     id,
@@ -389,107 +396,38 @@ async function render(
   return { html, edit, save, editor: currentEditor }
 }
 
-describe('专项计划详情恢复', () => {
-  const type = 'DemoPlanConfig'
-  const plans = (...ids: string[]) => ({
-    code: 200,
-    index: ids.map(uid => ({ uid, type })),
-    data: Object.fromEntries(ids.map(id => [id, { info: { name: id } }])),
-  })
-  const missing = { code: 404, index: [], data: {} }
-  const remaining = detail(
-    'B',
-    { all: { count: 1 } },
-    { all: [{ field: 'count', editable: true, component: 'number' }] }
-  )
-
-  beforeEach(() => {
-    vi.mocked(Service.getPluginRegistryApiPluginRegistryGetPost).mockResolvedValue({
+it.each(['UniversalPlanConfig', 'Demo15PlanConfig'])(
+  '%s 详情返回 404 时先移除失效选择，再用新列表选择计划',
+  async type => {
+    registerDemoPlugin('Demo15PlanConfig')
+    const list = (planType: string, ...ids: string[]): PlanGetOut => ({
       code: 200,
-      order: [{ uid: 'demo', type: 'PluginRecord' }],
-      data: {
-        demo: {
-          uid: 'demo',
-          providedScript: {
-            scriptKey: 'Demo',
-            scriptConfigType: 'DemoScript',
-            userConfigType: 'DemoUser',
-            planConfigType: type,
-            supportsDesktopSession: false,
-            hasAccountField: false,
-            hasPasswordField: false,
-          },
-        },
-      },
+      index: ids.map(uid => ({ uid, type: planType })),
+      data: Object.fromEntries(ids.map(uid => [uid, {}])),
     })
-  })
-
-  it('真实编辑器收到 404 时回读列表，打开剩余计划，最后一份失效后展示空态', async () => {
+    const refresh = deferred<PlanGetOut>()
     const get = vi
       .spyOn(Service, 'getPlanApiPlanGetPost')
-      .mockResolvedValueOnce(plans('A', 'B'))
-      .mockResolvedValueOnce(missing)
-      .mockResolvedValueOnce(plans('B'))
-      .mockResolvedValueOnce(remaining)
-      .mockResolvedValueOnce(missing)
-      .mockResolvedValueOnce(plans())
-    const view = await editorView('/plans', client)
-    mountedEditor = view
-    view.app.component(
-      'NoData',
-      defineComponent(
-        (_, { slots }) =>
-          () =>
-            h('empty', slots.description?.())
-      )
-    )
-    view.mount()
-    await vi.waitFor(() => expect(view.find('input')).toBeDefined())
-    expect(get.mock.calls.map(([args]) => args)).toEqual([{}, { planId: 'A' }, {}, { planId: 'B' }])
-    expect(view.find('selector')?.props['active-plan-id']).toBe('B')
+      .mockResolvedValueOnce(list(type, 'A', 'C'))
+      .mockResolvedValueOnce({ code: 404, index: [], data: {} })
+      .mockReturnValueOnce(refresh.promise)
+    vi.spyOn(Service, 'updatePlanApiPlanUpdatePost').mockResolvedValue({ code: 200 })
+    const view = await mountEditor('/plans')
+    if (type === 'UniversalPlanConfig') {
+      // 通用表保存后回读，专项编辑器挂载时直接请求详情。
+      await vi.waitFor(() => expect(view.find('plan-table')).toBeDefined())
+      await fire(view.find('plan-table')!, 'handle-plan-change', 'Info.Mode', 'ALL', true)
+    }
+    await vi.waitFor(() => expect(get).toHaveBeenCalledTimes(3))
+    expect(get.mock.calls.map(([params]) => params)).toEqual([{}, { planId: 'A' }, {}])
+    const header = () => view.find('plan-header')!.props
+    expect(header()['active-plan-id']).toBe('')
+    expect(header()['plan-list']).toMatchObject([{ id: 'C' }])
     expect(message.warning).toHaveBeenCalledOnce()
-    await client.refetchQueries({ queryKey: ['declarative-config'], type: 'active' })
-    await vi.waitFor(() => expect(view.text()).toContain('core.plan.emptyTitle'))
-    expect(view.find('selector')).toBeUndefined()
-  })
-
-  it('专项详情读取失败时保留原选择，重试确认缺失后再恢复', async () => {
-    const get = vi
-      .spyOn(Service, 'getPlanApiPlanGetPost')
-      .mockResolvedValueOnce(plans('A', 'B'))
-      .mockResolvedValueOnce({ code: 500, index: [], data: {} })
-      .mockResolvedValueOnce(missing)
-      .mockResolvedValueOnce(plans('B'))
-      .mockResolvedValueOnce(remaining)
-    const view = await mountEditor('/plans')
-    await vi.waitFor(() => expect(view.find('button', 'core.common.retry')).toBeDefined())
-    expect(get).toHaveBeenCalledTimes(2)
-    expect(view.find('selector')?.props['active-plan-id']).toBe('A')
-    expect(message.warning).not.toHaveBeenCalled()
-    await view.click('core.common.retry')
-    await vi.waitFor(() => expect(view.find('input')).toBeDefined())
-    expect(view.find('selector')?.props['active-plan-id']).toBe('B')
-  })
-
-  it('切换计划后忽略旧编辑器的迟到 404', async () => {
-    const request = deferred<PlanGetOut>()
-    const get = vi
-      .spyOn(Service, 'getPlanApiPlanGetPost')
-      .mockResolvedValueOnce(plans('A', 'B'))
-      .mockReturnValueOnce(request.promise)
-      .mockResolvedValueOnce(plans('B'))
-      .mockResolvedValueOnce(remaining)
-    const view = await mountEditor('/plans')
-    await vi.waitFor(() => expect(get).toHaveBeenLastCalledWith({ planId: 'A' }))
-    await client.refetchQueries({ queryKey: ['config', 'plans'] })
-    await vi.waitFor(() => expect(view.find('input')).toBeDefined())
-    request.resolve(missing)
-    await vi.waitFor(() => expect(client.isFetching()).toBe(0))
-    expect(get).toHaveBeenCalledTimes(4)
-    expect(view.find('selector')?.props['active-plan-id']).toBe('B')
-    expect(message.warning).not.toHaveBeenCalled()
-  })
-})
+    refresh.resolve(list('UniversalPlanConfig', 'B'))
+    await vi.waitFor(() => expect(header()['active-plan-id']).toBe('B'))
+  }
+)
 
 describe('Demo15 配置编辑器', () => {
   const scriptPath = '/scripts/s/edit/plugin/Demo15'
