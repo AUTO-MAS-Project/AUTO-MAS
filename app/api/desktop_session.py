@@ -585,6 +585,27 @@ async def set_control_mode(update: ControlModeUpdate) -> dict[str, Any]:
     return await status()
 
 
+class StartupGuardRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    retry: StrictBool = False
+
+
+@router.post("/startup-guard")
+async def startup_guard_state(request: StartupGuardRequest) -> dict[str, str]:
+    if sys.platform != "win32":
+        return {"state": "unsupported"}
+    from app.execution_session.child_session import startup_guard
+    from app.utils.windows.host import is_admin
+
+    if request.retry and not is_admin():
+        return {"state": "blocked", "code": "child_admin_required"}
+    read = (
+        startup_guard.recover_startup if request.retry else startup_guard.startup_status
+    )
+    state = await asyncio.to_thread(read)
+    return {"state": state, "notice": provider.startup_notice}
+
+
 @router.post("/credentials/clear")
 async def clear_credentials() -> dict[str, bool | str]:
     if sys.platform != "win32":

@@ -177,7 +177,8 @@
       "environment_reboot_required": "请先手动重启 Windows，再检测桌面分身环境。",
       "environment_reboot_recheck_failed": "重启后仍有检测项未通过，请查看具体结果或导出日志。",
       "environment_repair_interrupted": "请先点「撤销本轮修复」恢复原设置，再重新检测。重启本身不会完成撤销。",
-      "environment_undo_failed": "未能完整撤销本轮修复。未还原的项目仍可重试，请导出日志查看详情。"
+      "environment_undo_failed": "未能完整撤销本轮修复。未还原的项目仍可重试，请导出日志查看详情。",
+      "child_admin_required": "请以管理员身份重新启动 AUTO-MAS。源码开发时，请以管理员身份重新打开终端后启动开发环境。"
     },
     "diagnostics": {
       "windows": "仅支持 Windows 10 1809 及以上或 Windows 11 客户端。",
@@ -275,7 +276,21 @@
     "disableConfirm": "注销并禁用",
     "disableQuestion": "确认注销当前分身并禁用桌面分身吗？未保存的内容可能丢失。",
     "closeChanged": "桌面分身状态已变化，请重新确认。",
-    "closeUnverified": "无法确认桌面分身是否已注销，请检查后重试。"
+    "closeUnverified": "无法确认桌面分身是否已注销，请检查后重试。",
+    "guard": {
+      "toggle": "临时抑制自启动",
+      "hint": "仅限新建分身。暂时更改同账号共享设置，意外断电可能影响下次登录。",
+      "recovery": "自启动恢复",
+      "idle": "无需恢复",
+      "active": "正在临时抑制",
+      "pending": "部分设置待恢复",
+      "blocked": "无法安全恢复，请以管理员身份检查恢复记录。",
+      "unknown": "状态读取失败",
+      "retry": "重新检查并恢复",
+      "grace": "主桌面登录未满 180 秒，已跳过自启动抑制。",
+      "partial": "部分自启动项未能抑制或恢复，请检查恢复状态。",
+      "interference": "检测到弹窗或前台窗口变化，请检查分身画面是否被遮挡。"
+    }
   },
   "en-US": {
     "optionDisabledReason": {
@@ -455,7 +470,8 @@
       "environment_reboot_required": "Restart Windows manually before checking the desktop session environment again.",
       "environment_reboot_recheck_failed": "Some checks still failed after the restart. Review the results or export the logs.",
       "environment_repair_interrupted": "Select Undo this repair to restore the original settings, then run the checks again. Restarting alone will not finish the undo.",
-      "environment_undo_failed": "The repair could not be fully undone. You can retry the remaining changes. Export the logs for details."
+      "environment_undo_failed": "The repair could not be fully undone. You can retry the remaining changes. Export the logs for details.",
+      "child_admin_required": "Restart AUTO-MAS as administrator. For a source build, restart the development terminal as administrator first."
     },
     "diagnostics": {
       "windows": "Requires Windows 10 version 1809 or later, or Windows 11.",
@@ -553,7 +569,21 @@
     "disableConfirm": "Sign out and disable",
     "disableQuestion": "Sign out of the current session and disable desktop sessions? Unsaved work may be lost.",
     "closeChanged": "The desktop session has changed. Review it and confirm again.",
-    "closeUnverified": "Could not confirm sign-out. Check the desktop session and try again."
+    "closeUnverified": "Could not confirm sign-out. Check the desktop session and try again.",
+    "guard": {
+      "toggle": "Temporarily suppress startup apps",
+      "hint": "New sessions only. Changes affect the same account. Power loss may affect the next sign-in.",
+      "recovery": "Startup recovery",
+      "idle": "No recovery needed",
+      "active": "Suppression active",
+      "pending": "Recovery pending",
+      "blocked": "Cannot safely restore. Check recovery records as administrator.",
+      "unknown": "Status unavailable",
+      "retry": "Check and restore",
+      "grace": "Skipped during the first 180 seconds after sign-in.",
+      "partial": "Some startup items could not be suppressed or restored. Check recovery status.",
+      "interference": "Dialog or focus change detected. Check the session for obstructions."
+    }
   },
   "ja-JP": {
     "optionDisabledReason": {
@@ -733,7 +763,8 @@
       "environment_reboot_required": "Windows を手動で再起動してから、デスクトップ分身の環境を再チェックしてください。",
       "environment_reboot_recheck_failed": "再起動後も一部のチェックに失敗しました。結果を確認するか、ログをエクスポートしてください。",
       "environment_repair_interrupted": "まず今回の修復を取り消して元の設定に戻し、再チェックしてください。再起動だけでは取り消しは完了しません。",
-      "environment_undo_failed": "修復を完全には元に戻せませんでした。残った項目は再試行できます。詳細はログを確認してください。"
+      "environment_undo_failed": "修復を完全には元に戻せませんでした。残った項目は再試行できます。詳細はログを確認してください。",
+      "child_admin_required": "管理者として AUTO-MAS を再起動してください。開発時は管理者としてターミナルを開き直してください。"
     },
     "diagnostics": {
       "windows": "Windows 10 バージョン 1809 以降または Windows 11 が必要です。",
@@ -831,7 +862,21 @@
     "disableConfirm": "サインアウトして無効化",
     "disableQuestion": "現在の分身からサインアウトして無効にしますか？未保存の変更は失われる可能性があります。",
     "closeChanged": "デスクトップ分身の状態が変わりました。もう一度確認してください。",
-    "closeUnverified": "サインアウトを確認できませんでした。デスクトップ分身の状態を確認して再試行してください。"
+    "closeUnverified": "サインアウトを確認できませんでした。デスクトップ分身の状態を確認して再試行してください。",
+    "guard": {
+      "toggle": "自動起動を一時停止",
+      "hint": "新規セッションのみ。同一アカウントの設定を変更するため、停電時は次回のログオンに影響する場合があります。",
+      "recovery": "自動起動の復元",
+      "idle": "復元不要",
+      "active": "一時停止中",
+      "pending": "復元待ち",
+      "blocked": "安全に復元できません。管理者として記録を確認してください。",
+      "unknown": "状態を取得できません",
+      "retry": "確認して復元",
+      "grace": "ログオン後 180 秒以内のため一時停止をスキップしました。",
+      "partial": "一部の停止または復元に失敗しました。状態を確認してください。",
+      "interference": "ダイアログまたはフォーカス変更を検出しました。画面を確認してください。"
+    }
   },
   "zh-TW": {
     "optionDisabledReason": {
@@ -1011,7 +1056,8 @@
       "environment_reboot_required": "請先手動重新啟動 Windows，再檢查桌面分身環境。",
       "environment_reboot_recheck_failed": "重新啟動後仍有項目未通過檢查，請查看結果或匯出日誌。",
       "environment_repair_interrupted": "請先復原本次修復以還原原始設定，再重新檢查。只重新啟動並不會完成復原。",
-      "environment_undo_failed": "無法完整復原本次修復。尚未還原的項目可以重試，詳細資料請匯出記錄。"
+      "environment_undo_failed": "無法完整復原本次修復。尚未還原的項目可以重試，詳細資料請匯出記錄。",
+      "child_admin_required": "請以系統管理員身分重新啟動 AUTO-MAS。開發時請先以系統管理員身分重新開啟終端機。"
     },
     "diagnostics": {
       "windows": "僅支援 Windows 10 1809 及以上或 Windows 11 客戶端。",
@@ -1109,7 +1155,21 @@
     "disableConfirm": "登出並停用",
     "disableQuestion": "確定要登出目前的分身並停用桌面分身嗎？未儲存的內容可能會遺失。",
     "closeChanged": "桌面分身狀態已變更，請重新確認。",
-    "closeUnverified": "無法確認桌面分身是否已登出，請檢查後重試。"
+    "closeUnverified": "無法確認桌面分身是否已登出，請檢查後重試。",
+    "guard": {
+      "toggle": "暫時抑制自動啟動",
+      "hint": "僅限新建分身。暫時變更同帳號共用設定，斷電可能影響下次登入。",
+      "recovery": "自動啟動復原",
+      "idle": "無需復原",
+      "active": "正在抑制",
+      "pending": "部分設定待復原",
+      "blocked": "無法安全復原，請以系統管理員身分檢查復原紀錄。",
+      "unknown": "狀態讀取失敗",
+      "retry": "重新檢查並復原",
+      "grace": "主桌面登入未滿 180 秒，已略過自動啟動抑制。",
+      "partial": "部分項目無法抑制或復原，請檢查復原狀態。",
+      "interference": "偵測到彈窗或焦點變更，請檢查分身畫面是否被遮擋。"
+    }
   },
   "de-DE": {
     "optionDisabledReason": {
@@ -1289,7 +1349,8 @@
       "environment_reboot_required": "Starten Sie zuerst Windows manuell neu und prüfen Sie danach die Umgebung erneut.",
       "environment_reboot_recheck_failed": "Einige Prüfungen schlugen auch nach dem Neustart fehl. Prüfen Sie die Ergebnisse oder exportieren Sie die Protokolle.",
       "environment_repair_interrupted": "Machen Sie zuerst die Reparatur rückgängig und prüfen Sie die Umgebung erneut. Ein Neustart allein stellt die Einstellungen nicht wieder her.",
-      "environment_undo_failed": "Die Reparatur konnte nicht vollständig rückgängig gemacht werden. Sie können es für die verbleibenden Einstellungen erneut versuchen. Details stehen in den Protokollen."
+      "environment_undo_failed": "Die Reparatur konnte nicht vollständig rückgängig gemacht werden. Sie können es für die verbleibenden Einstellungen erneut versuchen. Details stehen in den Protokollen.",
+      "child_admin_required": "AUTO-MAS als Administrator neu starten. Bei Entwicklung zuerst das Terminal als Administrator neu öffnen."
     },
     "diagnostics": {
       "windows": "Benötigt Windows 10 Version 1809 oder höher, oder Windows 11.",
@@ -1387,7 +1448,21 @@
     "disableConfirm": "Abmelden und deaktivieren",
     "disableQuestion": "Aktuelle Sitzung abmelden und Desktopsitzungen deaktivieren? Ungespeicherte Änderungen können verloren gehen.",
     "closeChanged": "Die Desktopsitzung hat sich geändert. Bitte prüfen und bestätigen Sie erneut.",
-    "closeUnverified": "Die Abmeldung konnte nicht bestätigt werden. Prüfen Sie die Desktopsitzung und versuchen Sie es erneut."
+    "closeUnverified": "Die Abmeldung konnte nicht bestätigt werden. Prüfen Sie die Desktopsitzung und versuchen Sie es erneut.",
+    "guard": {
+      "toggle": "Autostart vorübergehend unterdrücken",
+      "hint": "Nur für neue Sitzungen. Änderungen betreffen dasselbe Konto. Stromausfall kann die nächste Anmeldung beeinträchtigen.",
+      "recovery": "Autostart wiederherstellen",
+      "idle": "Keine Wiederherstellung nötig",
+      "active": "Unterdrückung aktiv",
+      "pending": "Wiederherstellung ausstehend",
+      "blocked": "Sichere Wiederherstellung nicht möglich. Protokoll als Administrator prüfen.",
+      "unknown": "Status unbekannt",
+      "retry": "Prüfen und wiederherstellen",
+      "grace": "In den ersten 180 Sekunden nach Anmeldung übersprungen.",
+      "partial": "Einige Änderungen sind fehlgeschlagen. Wiederherstellungsstatus prüfen.",
+      "interference": "Dialog oder Fokuswechsel erkannt. Sichtbarkeit des Fensters prüfen."
+    }
   },
   "sv-SE": {
     "optionDisabledReason": {
@@ -1567,7 +1642,8 @@
       "environment_reboot_required": "Starta om Windows manuellt innan du kontrollerar skrivbordssessionens miljö igen.",
       "environment_reboot_recheck_failed": "Några kontroller misslyckades även efter omstarten. Granska resultaten eller exportera loggarna.",
       "environment_repair_interrupted": "Ångra först reparationen för att återställa inställningarna och kör sedan kontrollen igen. Det räcker inte att starta om.",
-      "environment_undo_failed": "Det gick inte att ångra hela reparationen. Du kan försöka igen för de återstående inställningarna. Mer information finns i loggarna."
+      "environment_undo_failed": "Det gick inte att ångra hela reparationen. Du kan försöka igen för de återstående inställningarna. Mer information finns i loggarna.",
+      "child_admin_required": "Starta om AUTO-MAS som administratör. Vid utveckling, öppna först terminalen som administratör."
     },
     "diagnostics": {
       "windows": "Kräver Windows 10 version 1809 eller senare, eller Windows 11.",
@@ -1665,6 +1741,20 @@
     "disableConfirm": "Logga ut och inaktivera",
     "disableQuestion": "Logga ut från den aktuella sessionen och inaktivera skrivbordssessioner? Osparade ändringar kan gå förlorade.",
     "closeChanged": "Skrivbordssessionen har ändrats. Kontrollera och bekräfta igen.",
-    "closeUnverified": "Det gick inte att bekräfta utloggningen. Kontrollera skrivbordssessionen och försök igen."
+    "closeUnverified": "Det gick inte att bekräfta utloggningen. Kontrollera skrivbordssessionen och försök igen.",
+    "guard": {
+      "toggle": "Pausa autostart tillfälligt",
+      "hint": "Endast nya sessioner. Ändringar gäller samma konto. Strömavbrott kan påverka nästa inloggning.",
+      "recovery": "Återställ autostart",
+      "idle": "Ingen återställning behövs",
+      "active": "Pausad",
+      "pending": "Väntar på återställning",
+      "blocked": "Kan inte återställa säkert. Kontrollera loggen som administratör.",
+      "unknown": "Okänd status",
+      "retry": "Kontrollera och återställ",
+      "grace": "Hoppade över de första 180 sekunderna efter inloggning.",
+      "partial": "Vissa ändringar misslyckades. Kontrollera återställningsstatus.",
+      "interference": "Dialog eller fokusbyte upptäcktes. Kontrollera om fönstret är täckt."
+    }
   }
 }

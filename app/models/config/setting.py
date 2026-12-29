@@ -227,6 +227,9 @@ class GlobalConfig(DomainEntry):
     ] = Field(default_factory=WindowsCredentialFields, repr=False)
 
     class DesktopSessionFields(ConfigGroup):
+        SuppressStartupApps: bool = Field(
+            default=False, description="新建桌面分身时临时抑制部分自启动项"
+        )
         Targets: Annotated[
             list[DesktopSessionTargetId], ui(visibility=UiVisibility.HIDE)
         ] = Field(

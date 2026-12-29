@@ -577,7 +577,8 @@ async def run_desktop_action(
         finally:
             await process.stop()
 
-    if _action_callback.get():
+    # 只读事件观察独立收尾，不能占住前台动作锁 120 秒。
+    if action == "observe_startup" or _action_callback.get():
         return await run()
     async with _action_lock:
         return await run()

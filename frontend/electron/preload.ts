@@ -478,6 +478,8 @@ const electronAPI = {
   desktopSessionBounds: (bounds: Electron.Rectangle) =>
     ipcRenderer.send('desktop-session:bounds', bounds),
   desktopSessionShowPreview: () => ipcRenderer.send('desktop-session:show-preview'),
+  desktopSessionStartupGuard: (retry: boolean) =>
+    ipcRenderer.invoke('desktop-session:startup-guard', retry),
   desktopSessionClearCredentials: () => ipcRenderer.invoke('desktop-session:clear-credentials'),
   authorizeLocalTool: (base: string, plugin: string, activation: string, page: string) =>
     ipcRenderer.invoke('tool-panel:authorize', base, plugin, activation, page),

@@ -564,6 +564,9 @@ export interface ElectronAPI extends DesktopMascotHostAPI, DesktopMascotTaskHost
   ) => Promise<{ code?: string; controlMode?: DesktopSessionControlMode | null }>
   desktopSessionBounds?: (bounds: { x: number; y: number; width: number; height: number }) => void
   desktopSessionShowPreview?: () => void
+  desktopSessionStartupGuard?: (
+    retry: boolean
+  ) => Promise<{ state?: string; notice?: string; code?: string }>
   desktopSessionClearCredentials?: () => Promise<{ cleared?: boolean; code?: string }>
   authorizeLocalTool?: (
     base: string,

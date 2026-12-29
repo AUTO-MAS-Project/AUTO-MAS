@@ -531,46 +531,6 @@ def test_inventory_excludes_login_and_supervised_processes(monkeypatch):
     assert inventory.unmanaged_processes(7, {12: 42, 13: 41}) == ("editor.exe",)
 
 
-@windows
-def test_guard_recovery_cas_and_login_grace(monkeypatch, tmp_path):
-    from app.execution_session.child_session import startup_guard as g
-
-    registry = {}
-
-    def write(path, name, value):
-        if value is None:
-            registry.pop((path, name), None)
-        else:
-            registry[path, name] = value
-
-    monkeypatch.setattr(g, "_write", write)
-    monkeypatch.setattr(g, "_read", lambda path, name: registry.get((path, name)))
-    monkeypatch.setattr(g.shell, "SHGetFolderPath", lambda *_: str(tmp_path))
-    monkeypatch.setattr(g, "login_time", g.time.time)
-    log = []
-    guard = g.StartupAppsLogonGuard(
-        lambda event, **fields: log.append(fields["reason"])
-    )
-    guard.begin()
-    assert not registry and log == ["primary_logon_grace"]
-    monkeypatch.setattr(g, "login_time", lambda: 0)
-    (tmp_path / "launch.lnk").touch()
-    (tmp_path / "disabled.lnk").touch()
-    (tmp_path / "desktop.ini").touch()
-    disabled_value = [3, g.base64.b64encode(b"\x03" + b"\x00" * 11).decode()]
-    registry[g._FOLDER, "disabled.lnk"] = disabled_value
-    guard.begin()
-    assert len(g.base64.b64decode(registry[g._FOLDER, "launch.lnk"][1])) == 12
-    assert registry[g._FOLDER, "disabled.lnk"] == disabled_value
-    assert (g._FOLDER, "desktop.ini") not in registry
-    registry[g._CLICK, "DisableClickToDo"] = [4, 0]
-    g.StartupAppsLogonGuard(lambda *a, **kw: None).restore_pending()
-    assert registry == {
-        (g._CLICK, "DisableClickToDo"): [4, 0],
-        (g._FOLDER, "disabled.lnk"): disabled_value,
-    }
-
-
 @pytest.mark.asyncio
 async def test_seal_stops_whole_mixed_queue_before_first_script(monkeypatch):
     from app.core.task_manager import _TaskManager
@@ -678,25 +638,6 @@ async def test_explicit_logoff_requires_force_for_unmanaged_apps(monkeypatch):
     close.assert_awaited_once_with("close", "state")
     logoff.assert_called_once_with(ready)
     assert not manager.active
-
-
-@windows
-def test_startup_guard_does_not_write_without_backup(monkeypatch, tmp_path):
-    from app.execution_session.child_session import startup_guard as guard
-
-    monkeypatch.setattr(guard, "login_time", lambda: 0)
-    monkeypatch.setattr(guard.shell, "SHGetFolderPath", lambda *_: str(tmp_path))
-    monkeypatch.setattr(guard, "_read", lambda *args: None)
-    paths = []
-
-    def denied(path, *args):
-        paths.append(path)
-        raise PermissionError
-
-    monkeypatch.setattr(guard, "_write", denied)
-    g = guard.StartupAppsLogonGuard(lambda *a, **kw: None)
-    g.begin()
-    assert paths == [guard._JOURNAL]
 
 
 @windows

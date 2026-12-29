@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onMounted, ref } from 'vue'
+import { onMounted, ref, watch } from 'vue'
 import { message } from 'ant-design-vue'
 import { useI18n } from 'vue-i18n'
 import SettingRow from '@/shared/ui/SettingRow.vue'
@@ -7,7 +7,8 @@ import { getConfig, saveConfig } from '@/core/config/config'
 import { useDesktopSessionState } from './useDesktopSessionState'
 import type { DesktopSessionRequest } from '../../../electron/services/desktopSessionProtocol'
 
-const props = defineProps<{ active: boolean }>()
+const props = defineProps<{ active: boolean; suppressStartup?: boolean }>()
+const emit = defineEmits<{ suppress: [enabled: boolean] }>()
 
 const { t } = useI18n()
 const text = (key: string) => t(`bootstrap.desktopSession.${key}`)
@@ -15,6 +16,35 @@ const text = (key: string) => t(`bootstrap.desktopSession.${key}`)
 const { supported, enabled, status, existing, openLabel, pending, locked, toggle, logout, open } =
   useDesktopSessionState(() => props.active)
 const resolution = ref<DesktopSessionRequest['resolution']>('1080p')
+
+const recovery = ref('')
+const notice = ref('')
+const recovering = ref(false)
+async function readGuard(retry = false) {
+  if (recovering.value) return
+  recovering.value = true
+  try {
+    const result = await window.electronAPI?.desktopSessionStartupGuard?.(retry)
+    recovery.value = result?.state ?? 'unknown'
+    notice.value = result?.notice ?? ''
+    if (result?.code === 'child_admin_required') message.error(text('errors.child_admin_required'))
+    else if (retry && recovery.value === 'idle') message.success(text('guard.idle'))
+  } catch {
+    recovery.value = 'unknown'
+  } finally {
+    recovering.value = false
+  }
+}
+watch(
+  () => props.active && supported.value,
+  (visible, _, cleanup) => {
+    if (!visible) return
+    void readGuard()
+    const timer = window.setInterval(() => void readGuard(), 5000)
+    cleanup(() => window.clearInterval(timer))
+  },
+  { immediate: true }
+)
 
 const clearingCredentials = ref(false)
 async function clearCredentials() {
@@ -74,6 +104,33 @@ onMounted(async () => {
         @change="changeResolution"
       />
     </SettingRow>
+
+    <SettingRow v-if="supported" :label="text('guard.toggle')" :description="text('guard.hint')">
+      <a-switch
+        :checked="suppressStartup === true"
+        :disabled="locked || recovery === 'active'"
+        :aria-label="text('guard.toggle')"
+        @change="emit('suppress', !!$event)"
+      />
+    </SettingRow>
+    <SettingRow
+      v-if="supported && recovery"
+      :label="text('guard.recovery')"
+      :description="text('guard.' + recovery)"
+    >
+      <a-button
+        v-if="['pending', 'blocked', 'unknown'].includes(recovery)"
+        :loading="recovering"
+        @click="readGuard(recovery !== 'unknown')"
+        >{{ text('guard.retry') }}</a-button
+      >
+    </SettingRow>
+    <a-alert
+      v-if="supported && notice"
+      show-icon
+      type="warning"
+      :message="text('guard.' + notice)"
+    />
 
     <SettingRow v-if="supported" class="child-switch" :label="text('childSwitch.' + status)">
       <a-button
