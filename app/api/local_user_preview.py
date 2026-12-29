@@ -286,6 +286,8 @@ class BindAccount(BaseModel, extra="forbid", strict=True):
 async def bind_account(request: Request) -> dict[str, Any]:
     if not SUPPORTED:
         return {"code": "local_preview_unavailable"}
+    from app.config import config_manager
+    from app.core import Config
     from app.utils.windows.local_rdp.accounts import add
 
     try:
@@ -316,7 +318,15 @@ async def bind_account(request: Request) -> dict[str, Any]:
 
     try:
         async with ChangeGate.session_operation():
-            sessions.bind_local_channel(bind)
+            async with config_manager.transaction():
+                if (
+                    Config.setting.persist_blocked is not None
+                    or Config.setting.is_locked
+                ):
+                    raise RuntimeError("无法保存 Windows 登录凭据，请重试")
+                sessions.bind_local_channel(bind)
+                await Config.setting.commit()
+            await config_manager.flush()
         return _snapshot()
     except Exception as error:
         return _code(error)

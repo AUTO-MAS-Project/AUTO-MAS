@@ -587,22 +587,16 @@ async def set_control_mode(update: ControlModeUpdate) -> dict[str, Any]:
 
 @router.post("/credentials/clear")
 async def clear_credentials() -> dict[str, bool | str]:
-    from app.core import Config
-
     if sys.platform != "win32":
         return {"code": "unsupported_environment"}
 
     from app.execution_session.child_session import credentials
 
-    def clear_current() -> bool:
-        account, _ = credentials.current_identity()
-        return credentials.clear(credentials.credential_path(Config.work_path), account)
-
     try:
-        return {"cleared": await asyncio.to_thread(clear_current)}
+        return {"cleared": await credentials.clear()}
     except credentials.CredentialError as error:
         return {"code": error.code}
-    except OSError:
+    except Exception:
         return {"code": "credential_save_failed"}
 
 

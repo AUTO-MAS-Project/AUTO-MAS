@@ -120,22 +120,10 @@ class _NodeCommit:
     active: bool = True
 
 
-type RootWriter = Callable[[Path, dict[str, Any]], bool]
-
-
-def _write_if_changed(path: Path, payload: dict[str, Any]) -> bool:
-    # 激活、还原也会推进修订号，内容相同就保留原文件。
-    if path.is_file() and _utils_io.read_dict_file(path, allow_empty=True) == payload:
-        return False
-    _utils_io.write_file(path, payload)
-    return True
-
-
 @dataclass
 class RootRecord:
     node: ConfigNode
     path: Path
-    writer: RootWriter = _write_if_changed
     revision: int = 0
     persisted_revision: int = -1
     loaded_revision: int = -1
@@ -625,9 +613,7 @@ class ConfigManager:
 
     # ──────────────── 持久化根（file=）────────────────
 
-    def register_root(
-        self, node: ConfigNode, path: Path, *, writer: RootWriter | None = None
-    ) -> None:
+    def register_root(self, node: ConfigNode, path: Path) -> None:
         self._require_registration(node)
         with self._execution_gate_sync():
             if node.deleted:
@@ -639,9 +625,7 @@ class ConfigManager:
                 raise ValueError(f"持久化文件必须是 .yaml / .yml: {path}")
             with self._execution_condition:
                 self._save_failures.pop(node.uid, None)
-                self._roots[node.uid] = RootRecord(
-                    node=node, path=path, writer=writer or _write_if_changed
-                )
+                self._roots[node.uid] = RootRecord(node=node, path=path)
 
     def _require_registration(self, node: ConfigNode) -> None:
         if node._is_workspace:
@@ -1326,8 +1310,15 @@ class ConfigManager:
                 if self._roots.get(root.uid) is not record:
                     continue
                 phase = "write"
-                if record.writer(record.path, payload) and written is not None:
-                    written.add(record.path.absolute())
+                # 激活、还原也会推进修订号，内容相同就保留原文件。
+                if (
+                    not record.path.is_file()
+                    or _utils_io.read_dict_file(record.path, allow_empty=True)
+                    != payload
+                ):
+                    _utils_io.write_file(record.path, payload)
+                    if written is not None:
+                        written.add(record.path.absolute())
             except Exception as exc:
                 if self._roots.get(root.uid) is not record:
                     continue

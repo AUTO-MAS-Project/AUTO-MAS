@@ -2,14 +2,9 @@
 
 import base64
 import ctypes as C
-import json
 from ctypes import wintypes as W
 from dataclasses import dataclass, field
-from pathlib import Path
-
-from app.utils.common.io import write_file
-from app.utils.common.login_store import CredentialError as CredentialError
-from app.utils.common.login_store import accounts_for, locked_settings
+from typing import Literal
 
 from ..types import AuthMode
 from .native import SYSTEM32, bind, handle_scope
@@ -21,11 +16,11 @@ class LoginChoice:
     password: str | None = field(default=None, repr=False)
 
 
-_CREDSSP = {"mode": "credssp"}
-
-
-def credential_path(root: Path) -> Path:
-    return root / "config" / "setting.yaml"
+class CredentialError(RuntimeError):
+    def __init__(self, code: str, *, native_code: int | None = None) -> None:
+        self.code = code
+        self.native_code = native_code
+        super().__init__(code)
 
 
 @dataclass(frozen=True, slots=True)
@@ -191,28 +186,11 @@ def protect(data: bytearray, *, decrypt: bool = False) -> bytes | bytearray:
             )
 
 
-def load(
-    path: Path,
-    account: str,
-    *,
-    store: str = "desktop-session",
-    allow_passwordless: bool = False,
-) -> LoginChoice:
+def decode(encoded: object) -> LoginChoice:
     try:
-        with locked_settings(path) as settings:
-            accounts = accounts_for(settings, store)
-            # 非交互桌面分身允许未设密码的本机账户启动。还原来的其他账户密文不能当作空密码。
-            if (
-                account not in accounts
-                and allow_passwordless
-                and store == "desktop-session"
-                and not any(isinstance(value, str) for value in accounts.values())
-            ):
-                return LoginChoice("passwordless")
-            encoded = accounts[account]
         if encoded is None:
             return LoginChoice("passwordless")
-        if encoded == _CREDSSP:
+        if encoded == {"mode": "credssp"}:
             return LoginChoice("credssp")
         if not isinstance(encoded, str):
             raise ValueError
@@ -220,12 +198,11 @@ def load(
         if not 0 < len(encrypted) <= 65536:
             raise ValueError
         clear = protect(encrypted, decrypt=True)
+        assert isinstance(clear, bytearray)
         try:
             return LoginChoice("password", clear.decode("utf-8"))
         finally:
             clear[:] = b"\0" * len(clear)
-    except KeyError:
-        raise CredentialError("password_required") from None
     except (OSError, TypeError, ValueError):
         raise CredentialError("credential_unreadable") from None
 
@@ -238,36 +215,59 @@ def encode(credential: Credential) -> str:
         clear[:] = b"\0" * len(clear)
 
 
-def save(
-    path: Path, account: str, choice: LoginChoice, *, store: str = "desktop-session"
-) -> None:
-    value: object = None
+def saved_login() -> dict[str, object]:
+    """只向分身进程发送当前账户的登录方式，不发送其它账户的密文。"""
+    from app.core import Config
+
+    account, _ = current_identity()
+    accounts = Config.setting.WindowsCredentials.DesktopSession
+    if accounts is None:
+        return {"savedLogin": None}
+    if account in accounts:
+        return {"savedLogin": {account: accounts[account]}}
+    # 换用户还原后不能把其它用户的密码当作本机空密码。
+    if any(isinstance(value, str) for value in accounts.values()):
+        return {"passwordRequired": True}
+    return {}
+
+
+async def save(choice: LoginChoice) -> None:
+    from app.config import config_manager
+    from app.core import Config
+
+    account, _ = current_identity()
+    value: str | dict[str, Literal["credssp"]] | None = None
     if choice.mode == "credssp":
-        value = _CREDSSP
+        value = {"mode": "credssp"}
     elif choice.mode == "password":
         if not choice.password:
             raise CredentialError("password_invalid")
         value = encode(Credential(account, choice.password))
-
-    try:
-        with locked_settings(path) as settings:
-            payload = accounts_for(settings, store, replace_invalid=True)
-            payload[account] = value
-            if len(json.dumps(payload).encode()) > 65536:
-                raise ValueError
-            write_file(path, settings)
-    except (OSError, ValueError):
-        raise CredentialError("credential_save_failed") from None
+    async with config_manager.transaction():
+        group = Config.setting.WindowsCredentials
+        if Config.setting.persist_blocked is not None:
+            raise CredentialError("credential_save_failed")
+        group.DesktopSession = {**(group.DesktopSession or {}), account: value}
+        await Config.setting.commit()
+    await config_manager.flush()
 
 
-def clear(path: Path, account: str, *, store: str = "desktop-session") -> bool:
-    try:
-        with locked_settings(path) as settings:
-            payload = accounts_for(settings, store)
-            if account not in payload:
-                return False
-            del payload[account]
-            write_file(path, settings)
-            return True
-    except (OSError, ValueError):
-        raise CredentialError("credential_save_failed") from None
+async def clear() -> bool:
+    from app.config import config_manager
+    from app.core import Config
+
+    account, _ = current_identity()
+    async with config_manager.transaction():
+        group = Config.setting.WindowsCredentials
+        if Config.setting.persist_blocked is not None:
+            raise CredentialError("credential_save_failed")
+        if group.DesktopSession is None:
+            raise CredentialError("credential_unreadable")
+        accounts = group.DesktopSession.copy()
+        if account not in accounts:
+            return False
+        del accounts[account]
+        group.DesktopSession = accounts
+        await Config.setting.commit()
+    await config_manager.flush()
+    return True

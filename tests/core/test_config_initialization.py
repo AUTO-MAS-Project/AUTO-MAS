@@ -407,8 +407,8 @@ asyncio.run(run())
     assert link.samefile(tmp_path / "cache/maafw_runtime_pool/library")
     settings = config_io.read_dict_file(config / "setting.yaml")
     assert settings["WindowsCredentials"] == {
-        "desktop-session": {"user": {"mode": "credssp"}},
-        "local-rdp": {"host/target": "AQID"},
+        "DesktopSession": {"user": {"mode": "credssp"}},
+        "LocalRdp": {"host/target": "AQID"},
     }
     assert settings["Update"]["FluxdownPath"] == str(
         tmp_path / "cache/fluxdown/bin/fluxdown.exe"
@@ -436,30 +436,61 @@ asyncio.run(run())
     ] == [b"stale"]
 
 
-def test_layout_invalid_credentials_do_not_commit_partial_settings(isolated_app_paths):
-    from app.core.config.layout import finish_layout, migrate_layout
+@pytest.mark.asyncio
+async def test_windows_credentials_migrate_together_and_stay_private(
+    isolated_app_paths, monkeypatch
+):
+    from app.config import config_manager
+    from app.core.config.layout import finish_layout, migrate_windows_credentials
+    from app.models.config import GlobalConfig
 
     config = isolated_app_paths
     record = config.config_path / ".config-migration-v2.json"
     desktop = config.config_path / "desktop-session/credentials.json"
     rdp = config.config_path / "local-rdp/credentials.json"
     settings = config.config_path / "setting.yaml"
-    config_io.write_file(desktop, {"user": "AQID"})
-    config_io.write_file(rdp, {"host": "!!"})
+    config_io.write_file(
+        settings, {"WindowsCredentials": {"DesktopSession": {"other": None}}}
+    )
+    monkeypatch.setattr(config, "setting", GlobalConfig.build(file=settings))
+    await config.setting.activate()
+    config_io.write_file(desktop, {"user": {"mode": "credssp"}})
+    config_io.write_file(rdp, {"host/target": "!!"})
     with pytest.raises(ValueError, match="重新录入"):
-        migrate_layout(config, record)
-    assert desktop.exists() and rdp.exists()
-    assert not settings.exists() and not record.exists()
+        await migrate_windows_credentials(config)
+    assert desktop.exists() and rdp.exists() and not record.exists()
+    assert config.setting.WindowsCredentials.DesktopSession == {"other": None}
 
-    config_io.write_file(rdp, {"host": "BAUG"})
-    migrate_layout(config, record)
-    migrate_layout(config, record)  # 上次已合并，写入迁移检查点前中断
-    finish_layout(config, record)
-    assert config_io.read_dict_file(settings)["WindowsCredentials"] == {
-        "desktop-session": {"user": "AQID"},
-        "local-rdp": {"host": "BAUG"},
-    }
+    config_io.write_file(rdp, {"host/target": "BAUG"})
+    await migrate_windows_credentials(config)
     assert not desktop.exists() and not rdp.exists()
+    config.setting.Voice.Enabled = False
+    await config.setting.commit()
+    await config_manager.flush()
+    expected = {
+        "DesktopSession": {"user": {"mode": "credssp"}, "other": None},
+        "LocalRdp": {"host/target": "BAUG"},
+    }
+    assert config_io.read_dict_file(settings)["WindowsCredentials"] == expected
+    assert "WindowsCredentials" not in await config.get_setting()
+    await config_manager.export(config.temp_path)
+    exported = (config.temp_path / "setting.yaml").read_text(encoding="utf-8")
+    assert "BAUG" not in exported and "host/target" not in exported
+    config_io.write_file(desktop, {"user": "AQID"})
+    with pytest.raises(ValueError, match="不一致"):
+        await migrate_windows_credentials(config)
+    assert (
+        desktop.exists()
+        and config_io.read_dict_file(settings)["WindowsCredentials"] == expected
+    )
+    config_io.write_file(desktop, {"user": {"mode": "credssp"}})
+    await migrate_windows_credentials(config)
+    assert (
+        not desktop.exists()
+        and config_io.read_dict_file(settings)["WindowsCredentials"] == expected
+    )
+    finish_layout(config, record)
+    assert record.exists()
 
 
 @pytest.mark.asyncio

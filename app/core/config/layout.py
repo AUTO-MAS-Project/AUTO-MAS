@@ -9,14 +9,15 @@ import json
 import os
 from collections.abc import Iterator
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 from uuid import UUID, uuid4
 
+from app.config import config_manager
 from app.core.operation_restore import checked_lstat
+from app.models.config import GlobalConfig
 from app.models.taskboard import TASKBOARD_STATE_FILENAME
 from app.utils import get_logger
 from app.utils.common.io import read_dict_file, write_file
-from app.utils.common.login_store import accounts_for, locked_settings
 
 if TYPE_CHECKING:
     from app.core.config.manager import AppConfig
@@ -91,7 +92,8 @@ def _script_dirs(data: Path) -> Iterator[Path]:
             yield script
 
 
-def _legacy_credentials(path: Path) -> dict:
+def _legacy_credentials(path: Path) -> dict[str, Any]:
+    """迁移只检查外层格式，不要求当前 Windows 用户能解开所有账户的密文。"""
     try:
         with path.open("rb") as stream:
             raw = stream.read(65537)
@@ -101,7 +103,9 @@ def _legacy_credentials(path: Path) -> dict:
         if not isinstance(values, dict):
             raise ValueError
         for value in values.values():
-            if value is None or value == {"mode": "credssp"}:
+            if path.parent.name == "desktop-session" and (
+                value is None or value == {"mode": "credssp"}
+            ):
                 continue
             if not isinstance(value, str) or not base64.b64decode(value, validate=True):
                 raise ValueError
@@ -112,44 +116,76 @@ def _legacy_credentials(path: Path) -> dict:
         ) from None
 
 
-def _merge_settings(config: AppConfig) -> None:
+async def migrate_windows_credentials(config: AppConfig) -> None:
+    """两个旧文件一起校验，确认设置已持久化才清理原件。中断后可重复合并。"""
+    sources: dict[Path, dict[str, Any]] = {}
+    updates: dict[str, dict[str, Any]] = {}
+    group = config.setting.WindowsCredentials
+    for directory, field, current in (
+        ("desktop-session", "DesktopSession", group.DesktopSession),
+        ("local-rdp", "LocalRdp", group.LocalRdp),
+    ):
+        path = config.config_path / directory / "credentials.json"
+        if not exists_in_root(path, config.work_path):
+            continue
+        if current is None:
+            raise ValueError(f"{directory} 的登录凭据无法读取，已保留原件")
+        accounts = _legacy_credentials(path)
+        if any(
+            key in current and current[key] != value for key, value in accounts.items()
+        ):
+            raise ValueError(f"{directory} 的新旧登录凭据不一致，已保留原件")
+        sources[path] = accounts
+        updates[field] = {**current, **accounts}
+    if not sources:
+        return
+    if config.setting.persist_blocked is not None:
+        raise ValueError("全局设置无法保存，已保留原登录凭据")
+    await config.setting.update(
+        GlobalConfig.model_validate({"WindowsCredentials": updates}),
+        check_visibility=False,
+    )
+    await config_manager.flush()
+    persisted = read_dict_file(config.config_path / "setting.yaml").get(
+        "WindowsCredentials"
+    )
+    if not isinstance(persisted, dict) or any(
+        persisted.get(field) != values for field, values in updates.items()
+    ):
+        raise ValueError("迁移登录凭据后校验失败，已保留原件")
+    for path, accounts in sources.items():
+        if _legacy_credentials(path) != accounts:
+            raise ValueError("迁移期间登录凭据已变更，已保留原件")
+        path.unlink()
+        _rmdir_if_empty(path.parent, config.work_path)
+
+
+def _migrate_fluxdown_path(config: AppConfig) -> None:
     path = config.config_path / "setting.yaml"
-    exists_in_root(path, config.work_path)
-    with locked_settings(path) as settings:
-        sources = []
-        for name in ("desktop-session", "local-rdp"):
-            source = config.config_path / name / "credentials.json"
-            if not exists_in_root(source, config.work_path):
+    if not exists_in_root(path, config.work_path):
+        return
+    settings = read_dict_file(path, allow_empty=True)
+    # 只重定位 MAS 自管的程序，保留用户指定的外部安装。
+    update = settings.get("Update")
+    changed = False
+    if isinstance(update, dict) and isinstance(update.get("FluxdownPath"), str):
+        old = Path(os.path.abspath(config.work_path / update["FluxdownPath"]))
+        for folder in ("fluxdown/bin", "fluxdown-cli"):
+            base = config.data_path / folder
+            if old != base and old.parent != base:
                 continue
-            accounts = accounts_for(settings, name)
-            for account, value in _legacy_credentials(source).items():
-                if account in accounts and accounts[account] != value:
-                    raise ValueError(f"{name} 的新旧登录凭据不一致，已保留原件")
-                accounts[account] = value
-            sources.append(source)
-        # 只重定位 MAS 自管的程序，保留用户指定的外部安装。
-        update = settings.get("Update")
-        changed = False
-        if isinstance(update, dict) and isinstance(update.get("FluxdownPath"), str):
-            old = Path(os.path.abspath(config.work_path / update["FluxdownPath"]))
-            for folder in ("fluxdown/bin", "fluxdown-cli"):
-                base = config.data_path / folder
-                if old != base and old.parent != base:
-                    continue
-                target = config.cache_path / "fluxdown/bin" / old.relative_to(base)
-                # 跳过重定向的旧目录，或目标已有另一份安装但缺少指定文件的情况。
-                if not base.exists() and (
-                    target.is_dir() if old == base else target.is_file()
-                ):
-                    update["FluxdownPath"] = str(target)
-                    changed = True
-                break
-        if sources or changed:
-            write_file(path, settings)
-            if read_dict_file(path) != settings:
-                raise ValueError("迁移全局设置后校验失败，已保留原件")
-            for source in sources:
-                source.unlink()
+            target = config.cache_path / "fluxdown/bin" / old.relative_to(base)
+            # 跳过重定向的旧目录，或目标已有另一份安装但缺少指定文件的情况。
+            if not base.exists() and (
+                target.is_dir() if old == base else target.is_file()
+            ):
+                update["FluxdownPath"] = str(target)
+                changed = True
+            break
+    if changed:
+        write_file(path, settings)
+        if read_dict_file(path) != settings:
+            raise ValueError("迁移全局设置后校验失败，已保留原件")
 
 
 def _migrate_maafw(config: AppConfig) -> None:
@@ -225,15 +261,15 @@ def migrate_maafw_layout(config: AppConfig, record_path: Path) -> None:
     write_file(record_path, record)
 
 
-def migrate_layout(config: AppConfig, record_path: Path) -> None:
-    """激活脚本前移动删除暂存和运行数据；中断后只处理还存在的来源。"""
+def migrate_layout(config: AppConfig, record_path: Path) -> bool:
+    """激活脚本前移动运行数据。返回是否还需在配置激活后迁移凭据。"""
     from app.core.config.upgrade_backup import move_upgrade_state
 
     record = read_dict_file(record_path)
     if record and record.get("version") != 2:
         raise ValueError("配置迁移记录版本无效")
     if record.get("steps", {}).get(STEP, {}).get("state") == "complete":
-        return
+        return False
     cfg, data = config.config_path, config.data_path
     cache, state, temp = config.cache_path, config.state_path, config.temp_path
     for name in (
@@ -271,7 +307,7 @@ def migrate_layout(config: AppConfig, record_path: Path) -> None:
         ("_removal_staging", temp / ".script-removals"),
     ):
         move_legacy_path(data / source, target, config.work_path)
-    _merge_settings(config)
+    _migrate_fluxdown_path(config)
     # 顺序与旧版运行时选取活跃目录的规则一致；目标已存在时仅归档其余副本。
     local = ("fluxdown_local", "fluxdown/local")
     if not exists_in_root(data / "fluxdown_local/portable_data", config.work_path):
@@ -296,6 +332,7 @@ def migrate_layout(config: AppConfig, record_path: Path) -> None:
         data / "fluxdown",
     ):
         _rmdir_if_empty(folder, config.work_path)
+    return True
 
 
 def finish_layout(config: AppConfig, record_path: Path) -> None:

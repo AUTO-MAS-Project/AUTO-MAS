@@ -40,7 +40,12 @@ from app.config.fields.encrypted import EncryptedValue
 from app.config.fields.hints import migrate_legacy_collections, migrate_legacy_fields
 from app.config.types import TzMarker, normalize_path_input
 from app.core.business_readiness import business_stage
-from app.core.config.layout import finish_layout, migrate_layout, migrate_maafw_layout
+from app.core.config.layout import (
+    finish_layout,
+    migrate_layout,
+    migrate_maafw_layout,
+    migrate_windows_credentials,
+)
 from app.models.config import BAAHConfig, GlobalConfig, ScriptEntry
 from app.models.config.setting import DESKTOP_SESSION_TARGET_LIMIT
 from app.models.config.shared import local_timezone
@@ -71,7 +76,6 @@ from app.utils import UTC4, get_logger, io, looks_like_dpapi_blob
 from app.utils import constants as _utils_constants
 from app.utils import environment as _utils_environment
 from app.utils import io as _utils_io
-from app.utils.common.login_store import write_settings
 from app.utils.common.security import normalize_stored_secret
 from app.utils.common.startup_timing import startup_stage
 
@@ -369,7 +373,7 @@ async def upgrade_data(
             migration_nodes,
             prepared_documents=prepared,
         )
-    await asyncio.to_thread(
+    layout_pending = await asyncio.to_thread(
         migrate_layout, config, config.config_path / MIGRATION_RECORD
     )
     # v2.1 → v2.2、v2.2 → v2.3：专项插件接手及旧设备转换。
@@ -401,9 +405,7 @@ async def upgrade_data(
         if key == "EmulatorConfig":
             continue
         config_manager.register_root(
-            config._config_nodes[key],
-            config.config_path / new,
-            writer=write_settings if key == "setting" else None,
+            config._config_nodes[key], config.config_path / new
         )
     if config.setting.activation_state == NodeState.INACTIVE:
         await activate_root(config.setting)
@@ -498,6 +500,8 @@ async def upgrade_data(
             await migrate_adapter_configs(config)
         await _absorb_legacy_execution_session(config)
         await migrate_execution_sessions(config)
+        if layout_pending:
+            await migrate_windows_credentials(config)
         await config_manager.flush()
     # v1.11 → v2.0：文档转换、当前类型激活及最终保存全部成功。
     if version == "v1.11":
@@ -1386,7 +1390,7 @@ def retire_legacy_hsr_configs(
     if queues_update is not None:
         _utils_io.write_file(queues_path, queues_update)
     if setting_update is not None:
-        write_settings(setting_path, setting_update)
+        _utils_io.write_file(setting_path, setting_update)
     if retired:
         scripts["order"] = [
             item
