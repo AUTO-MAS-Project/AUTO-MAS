@@ -9,11 +9,12 @@ from collections.abc import Awaitable, Callable, Iterable
 from contextvars import Context
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Literal, cast, overload
+from typing import TYPE_CHECKING, Any, Literal, overload
 from uuid import UUID
 
 from app.config import ConfigCollection
 from app.config.core.node import LockTicket
+from app.config.errors import ReportableError
 from app.config.signals import CollectionChangeEvent
 from app.config.wire import config_contract
 from app.execution_session.services import is_worker
@@ -46,6 +47,10 @@ class _ResourceRequest:
     resource: _ResourceKey
     subscriber_id: UUID
     ready: asyncio.Future[None]
+
+
+class _GameReferenceError(ReportableError, ValueError):
+    """供配置触发器和游戏管理页直接展示的引用冲突。"""
 
 
 class _GameManager:
@@ -361,7 +366,7 @@ class _GameManager:
                 await entry.unlock(ticket)
 
     async def startup_maintenance(self) -> None:
-        # 删除实例 / 目标时因占用未能清理的绑定在这里补做。
+        # 只在启动时规整旧存档中已经不存在的目标。
         await self.repair_dangling_bindings()
 
     async def rebuild_control(self, entry: GameEntry) -> GameControl:
@@ -539,6 +544,11 @@ class _GameManager:
         finally:
             await entry.unlock(ticket)
 
+    async def _clear_missing_baselines(self, game: ManagedEmulatorEntry) -> None:
+        active = {str(uid) for uid in game.devices.keys()}
+        for uid in set(game.info.baselines) - active:
+            await self._clear_device_baseline(game, UUID(uid), required=False)
+
     @staticmethod
     async def _clear_device_baseline(
         game: GameEntry, uid: UUID, *, required: bool
@@ -561,74 +571,59 @@ class _GameManager:
         await game.commit()
 
     @staticmethod
+    def _require_unreferenced(
+        game_id: UUID, device_id: UUID | None = None, *, restoring: bool = False
+    ) -> None:
+        """检查显式绑定。继承账号通过托管的选择保护设备。"""
+        from app.config import NodeState
+        from app.core import Config
+        from app.models.script_access import entry_name, script_users
+
+        scripts = Config.ScriptConfig
+        # 游戏配置先于托管激活。启动刷新可以发现设备，但不能将尚未读取的引用当成空。
+        if (
+            isinstance(scripts, ConfigCollection)
+            and scripts.persist_path is not None
+            and (
+                scripts.activation_state != NodeState.ACTIVE or scripts.persist_blocked
+            )
+        ):
+            if restoring:
+                return
+            raise _GameReferenceError("托管配置尚未完整加载，暂不能删除游戏或设备")
+        for script in scripts.values():
+            for owner in (script, *script_users(script).values()):
+                if not isinstance(owner, GameBindingOwner):
+                    continue
+                binding = owner.game
+                if binding.game_id != game_id or (
+                    device_id is not None and binding.device_id != device_id
+                ):
+                    continue
+                source = f"托管「{entry_name(script)}」"
+                if owner is not script:
+                    source += f"的账号「{entry_name(owner)}」"
+                target = "游戏目标" if device_id is None else "设备"
+                raise _GameReferenceError(f"{target}仍被{source}引用，请先解除绑定")
+
+    @staticmethod
     async def on_devices_changed(
         sender: ConfigCollection, event: CollectionChangeEvent
     ) -> None:
-        """设备删除后解除引用，保留游戏选择；同编号恢复前清完旧引用。
-
-        占用中的引用延后清理；编号恢复前必须完成全部引用的清理。
-        """
-        from app.core import Config
-        from app.models.script_access import script_users
-
+        """在集合事务内拒绝移除被引用的设备，也不让旧引用接管同编号的新设备。"""
         if is_worker() or not isinstance(sender.parent, GameEntry):
             return
         assert event.uid is not None
-        uid = event.uid
-        require_all = event.kind == "add"
-        await _GameManager._clear_device_baseline(
-            sender.parent, uid, required=require_all
+        _GameManager._require_unreferenced(
+            sender.parent.uid, event.uid, restoring=event.kind == "add"
         )
-
-        for script in Config.ScriptConfig.values():
-            owners = (script, *script_users(script).values())
-            if not any(
-                owner.game.game_id == sender.parent.uid and owner.game.device_id == uid
-                for owner in owners
-            ):
-                continue
-            try:
-                script._require_write_access()
-            except ValueError:
-                if require_all:
-                    raise ValueError(
-                        "引用该编号的托管仍在使用，暂不能恢复设备占位"
-                    ) from None
-                logger.info("托管正在使用，设备删除绑定留待收尾后清理")
-                continue
-            for item in owners:
-                owner = cast(GameBindingOwner, item)
-                if (
-                    owner.game.game_id == sender.parent.uid
-                    and owner.game.device_id == uid
-                ):
-                    try:
-                        owner._require_write_access()
-                    except ValueError:
-                        if require_all:
-                            raise ValueError(
-                                "引用该编号的账号仍在使用，暂不能恢复设备占位"
-                            )
-                        logger.info("账号正在使用，设备删除绑定留待收尾后清理")
-                        continue
-                    await owner.update(
-                        type(owner).model_validate(
-                            {
-                                "game": {
-                                    "device_id": "-",
-                                    "unavailable_reason": DEVICE_DELETED_REASON,
-                                }
-                            }
-                        ),
-                        check_visibility=False,
-                    )
+        await _GameManager._clear_device_baseline(
+            sender.parent, event.uid, required=event.kind == "add"
+        )
 
     @staticmethod
     def _dangling_binding_patch(owner: GameBindingOwner) -> dict[str, str] | None:
-        """盘上绑定指向已不存在的设备 / 目标时，给出与删除时处理一致的规整结果。
-
-        设备条目不存在或已标记删除时，补做此前因占用而延后的清理。
-        """
+        """识别旧存档中已失效的绑定。"""
         from app.core import Config
 
         binding = owner.game
@@ -638,7 +633,7 @@ class _GameManager:
             return None
         cleared = {"game_id": "-", "device_id": "-", "unavailable_reason": ""}
         if binding.game_id == "-":
-            # 目标已删除（ref 回落为「-」）：照删除整个目标时的口径清空。
+            # 旧存档中的无效游戏引用已由 ref 回落为「-」。
             return cleared
         game = Config.GameConfig.get(binding.game_id)
         if game is None:
@@ -651,12 +646,7 @@ class _GameManager:
     async def repair_dangling_bindings(
         self, scripts: Iterable[Any] | None = None
     ) -> None:
-        """把加载时放行的悬空绑定规整成「设备已删除」或未绑定。
-
-        删除时因占用延后的清理，以及其它途径留下的悬空绑定，
-        在启动维护与游戏退订后补做。
-        不越过其他执行者的业务锁，持锁的任务可在自身收尾时清理；已规整的不再改动。
-        """
+        """在主会话规整已存在的历史失效引用，不覆盖用户后续的选择。"""
         from app.config import config_manager
         from app.config.task_fields import _under_task_writes
         from app.core import Config
@@ -668,11 +658,7 @@ class _GameManager:
         if scripts is None:
             for game in Config.GameConfig.values():
                 if isinstance(game, ManagedEmulatorEntry):
-                    active = {str(uid) for uid in game.devices.keys()}
-                    for uid in set(game.info.baselines) - active:
-                        await self._clear_device_baseline(
-                            game, UUID(uid), required=False
-                        )
+                    await self._clear_missing_baselines(game)
 
         for script in list(
             Config.ScriptConfig.values() if scripts is None else scripts
@@ -907,7 +893,8 @@ class _GameManager:
                 gate = self._gate_tokens.pop(ticket.token, None)
                 if gate is not None:
                     self._release_resource(gate)
-                await self.repair_dangling_bindings()
+                if isinstance(entry, ManagedEmulatorEntry):
+                    await self._clear_missing_baselines(entry)
 
     async def search(self) -> dict[str, dict[str, Any]]:
         """逐一调用已启用插件声明的 search，暂存未激活实例并返回目录。"""

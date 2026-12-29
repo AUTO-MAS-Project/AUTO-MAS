@@ -535,7 +535,6 @@ class ScriptExpander(TaskBase):
                                 script, user, stage="托管", error=error
                             )
         finally:
-            locked_entry = self._script_config
             try:
                 await wait_until_settled(
                     asyncio.create_task(self._release_game_resource(script))
@@ -551,14 +550,6 @@ class ScriptExpander(TaskBase):
                         leave_pending()
                     finally:
                         config_scope.close()
-                        if isinstance(locked_entry, ScriptEntry):
-                            from app.core import GameManager
-
-                            await wait_until_settled(
-                                asyncio.create_task(
-                                    GameManager.repair_dangling_bindings([locked_entry])
-                                )
-                            )
             self._manager = None
             self._plugin = None
             script._manager_controls_users = False

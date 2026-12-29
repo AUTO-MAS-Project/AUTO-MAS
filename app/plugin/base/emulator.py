@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import asyncio
 from abc import abstractmethod
 from dataclasses import dataclass
+from functools import wraps
 from pathlib import Path
 from typing import TypeVar
 from uuid import UUID
 
+from app.config import config_manager
 from app.config.core.node import LockTicket
 from app.models.config.plugin_emulator import EmulatorDeviceEntry, EmulatorEntry
 from app.plugin.base.game import GameControl
@@ -85,12 +88,47 @@ class EmulatorControl(GameControl[TEmulator, TEmulatorDevice]):
     async def create_instance(self, name: str | None = None) -> UUID:
         """厂商侧新建多开，refresh 后返回新设备 uid。新建无既有身份，不校验凭据。"""
 
+    def __init_subclass__(cls, **kwargs) -> None:
+        """旧插件直接覆写公开删除方法，统一在调用厂商前拦截，保留原签名。"""
+        super().__init_subclass__(**kwargs)
+        delete = cls.delete_instance
+        if getattr(delete, "__isabstractmethod__", False) or getattr(
+            delete, "_checks_game_references", False
+        ):
+            return
+
+        @wraps(delete)
+        async def checked(self, device_uid: UUID, *, ticket: LockTicket) -> None:
+            from app.core.game_manager import GameManager
+
+            device = self.config.devices[device_uid]
+            task = asyncio.current_task()
+            if task is not None and device._delete_owner is task:
+                # 子类调用 super().delete_instance 时复用外层检查。
+                await delete(self, device.uid, ticket=ticket)
+                return
+            async with config_manager.transaction():
+                if (
+                    self.config.devices.get(device.uid) is not device
+                    or device._delete_owner
+                ):
+                    raise ValueError("设备正在删除或已变更")
+                GameManager._require_unreferenced(self.config.uid, device.uid)
+                device._delete_owner = task
+            try:
+                await delete(self, device.uid, ticket=ticket)
+            finally:
+                device._delete_owner = None
+
+        setattr(checked, "_checks_game_references", True)
+        setattr(cls, "delete_instance", checked)
+
     @abstractmethod
     async def delete_instance(self, device_uid: UUID, *, ticket: LockTicket) -> None:
         """厂商侧删除多开并对齐 devices。
 
         成功后调用设备集合的 remove 并提交，保留 UUID 与原生编号占位。
-        该编号再次出现时复用占位，但不恢复已经解除的绑定。
+        该编号再次出现时复用占位。
         """
 
     @abstractmethod

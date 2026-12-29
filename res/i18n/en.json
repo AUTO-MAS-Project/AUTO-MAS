@@ -925,7 +925,7 @@
   "core.games.createInstance": "Create instance",
   "core.games.defaultBinding": "Emulator / Game Client",
   "core.games.delete": "Delete",
-  "core.games.deleteConfirm": "Delete this game target? Its bindings will be cleared.",
+  "core.games.deleteConfirm": "Delete this game target? Unlink any managed scripts or accounts that still use it first.",
   "core.games.deleteInstance": "Delete instance",
   "core.games.deleteInstanceConfirm": "Delete this instance and its data?",
   "core.games.deleted": "Deleted",

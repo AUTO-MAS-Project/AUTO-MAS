@@ -925,7 +925,7 @@
   "core.games.createInstance": "新建实例",
   "core.games.defaultBinding": "模拟器 / 游戏客户端",
   "core.games.delete": "删除",
-  "core.games.deleteConfirm": "确认删除游戏目标？关联绑定将被清除",
+  "core.games.deleteConfirm": "确认删除游戏目标？若仍有托管或账号引用该目标，需先解除绑定。",
   "core.games.deleteInstance": "删除实例",
   "core.games.deleteInstanceConfirm": "确认删除实例？实例内的数据将被移除",
   "core.games.deleted": "已删除",

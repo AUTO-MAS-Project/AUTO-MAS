@@ -1,5 +1,6 @@
 """配置声明游戏选择、显式继承和只读设备期望。"""
 
+from dataclasses import replace
 from typing import Annotated, Literal, Self
 from uuid import UUID
 
@@ -22,15 +23,6 @@ from app.config.fields.ref import RefDeleteAction
 from app.config.task_fields import _TaskField
 
 
-async def clear_deleted_target(entry, event):
-    await entry.update(
-        type(entry).model_validate(
-            {"game": {"game_id": "-", "device_id": "-", "unavailable_reason": ""}}
-        ),
-        check_visibility=False,
-    )
-
-
 class _GameBindingFields(ConfigGroup):
     unavailable_reason: Annotated[str, ui(visibility=UiVisibility.DISABLE)] = Field(
         default="", description="升级时无法解析的目标，需重新选择"
@@ -41,8 +33,7 @@ class _GameBindingFields(ConfigGroup):
             "games",
             default="-",
             display_field="info.name",
-            on_delete=RefDeleteAction.CUSTOM,
-            on_delete_callback=clear_deleted_target,
+            on_delete=RefDeleteAction.RESTRICT,
         ),
     ] = Field(default="-", description="游戏目标；- 表示未选择")
     expect: Virtual[object] = Field(default=None, description="当前配置的设备期望")
@@ -109,6 +100,8 @@ class _GameBindingFields(ConfigGroup):
             if loading:
                 return value
             raise ValueError("设备不属于所选游戏目标")
+        if game.devices[value]._delete_owner is not None:
+            raise ValueError("设备正在删除，无法绑定")
         return value
 
 
@@ -119,8 +112,7 @@ class GameBinding(_GameBindingFields):
             "games",
             default="-",
             display_field="info.name",
-            on_delete=RefDeleteAction.CUSTOM,
-            on_delete_callback=clear_deleted_target,
+            on_delete=RefDeleteAction.RESTRICT,
         ),
     ] = Field(default="-", description="游戏目标；- 表示未选择")
 
@@ -133,8 +125,7 @@ class AccountGameBinding(_GameBindingFields):
             default="-",
             allow_values=("@parent",),
             display_field="info.name",
-            on_delete=RefDeleteAction.CUSTOM,
-            on_delete_callback=clear_deleted_target,
+            on_delete=RefDeleteAction.RESTRICT,
         ),
     ] = Field(default="-", description="游戏目标；@parent 继承托管，- 不订阅")
 
@@ -192,6 +183,17 @@ class GameBindingOwner(ConfigEntry):
     @classmethod
     def __pydantic_init_subclass__(cls, **kwargs):
         super().__pydantic_init_subclass__(**kwargs)
+        # 插件可能重新声明 ref 来收窄游戏类型。保留其候选约束，统一引用失效策略。
+        key = ("game", "game_id")
+        spec = cls._cfg_ref_specs.get(key)
+        if (
+            spec is not None
+            and spec.target == "games"
+            and spec.on_delete != RefDeleteAction.RESTRICT
+        ):
+            cls._cfg_ref_specs[key] = replace(
+                spec, on_delete=RefDeleteAction.RESTRICT, on_delete_callback=None
+            )
         cls.connect(
             GameBindingOwner.on_target_changed,
             phase="runtime",
@@ -213,7 +215,7 @@ class GameBindingOwner(ConfigEntry):
 
     @staticmethod
     async def on_device_changed(sender, event):
-        """所绑定设备被删除后保留目标，重新选中设备即视为已处理。"""
+        """旧存档的设备已失效时，重新选中设备即视为已处理。"""
         if sender.game.device_id != "-" and sender.game.unavailable_reason:
             sender.game.unavailable_reason = ""
             await sender.commit()

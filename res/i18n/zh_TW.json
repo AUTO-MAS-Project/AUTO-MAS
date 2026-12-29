@@ -925,7 +925,7 @@
   "core.games.createInstance": "新建例項",
   "core.games.defaultBinding": "模擬器 / 遊戲客戶端",
   "core.games.delete": "刪除",
-  "core.games.deleteConfirm": "確認刪除遊戲目標？關聯繫結將被清除",
+  "core.games.deleteConfirm": "確認刪除遊戲目標？若仍有託管或帳號參照此目標，請先解除綁定。",
   "core.games.deleteInstance": "刪除例項",
   "core.games.deleteInstanceConfirm": "確認刪除例項？例項內的資料將被移除",
   "core.games.deleted": "已刪除",

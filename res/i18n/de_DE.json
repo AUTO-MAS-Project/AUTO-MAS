@@ -925,7 +925,7 @@
   "core.games.createInstance": "Instanz erstellen",
   "core.games.defaultBinding": "Emulator / Spiel-Client",
   "core.games.delete": "Löschen",
-  "core.games.deleteConfirm": "Löschen Sie dieses Spiel Ziel? Seine Bindungen werden gelöscht.",
+  "core.games.deleteConfirm": "Dieses Spielziel löschen? Heben Sie zuerst alle Verknüpfungen mit verwalteten Skripten und Konten auf.",
   "core.games.deleteInstance": "Instanz löschen",
   "core.games.deleteInstanceConfirm": "Diese Instanz und ihre Daten löschen?",
   "core.games.deleted": "Gestrichen",

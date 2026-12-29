@@ -25,19 +25,22 @@ from app.config import (
 from app.config import (
     ui as ui_hint,
 )
+from app.config.errors import ConfigAggregateError, ReportableError
 from app.config.fields.hints import TriggerUiState, UiHintsMap
 from app.config.shortcuts import collection
 from app.models.config.tag import TagItem
 from app.models.emulator import DeviceStatus as DeviceStatus
 
 if TYPE_CHECKING:
+    import asyncio
+
     from app.plugin.base.game import GameControl
 
 
 # 控制器挂载完成后通知插件，避免插件依赖集合 add 接收者的执行顺序。
 game_control_created = Signal("game.control_created")
 
-# 设备实例删除后，指向它的托管 / 账号绑定写入的不可用原因。
+# 旧存档引用已删除设备时显示的不可用原因。
 DEVICE_DELETED_REASON = "所绑定的设备实例已删除"
 
 
@@ -57,6 +60,9 @@ TRIGGER_TICKET = LockTicket(
 
 class GameDeviceEntry(DualKeyEntry):
     """设备上界。除触发器外前端不可改；操作经父游戏配置上的管理实例。"""
+
+    # 厂商删除命令执行期间，阻止新绑定抢在设备集合提交之前写入。
+    _delete_owner: asyncio.Task | None = PrivateAttr(default=None)
 
     class Ui(ConfigEntry.Ui):
         usage: Virtual[str | None] = Field(default=None, description="设备当前占用方")
@@ -289,4 +295,11 @@ class GameEntry(ConfigEntry):
     @trigger_field("action.refresh")
     async def on_refresh(self) -> None:
         """走配置触发器刷新 devices，受主配置 S 锁约束。"""
-        await self._control.refresh()
+        try:
+            await self._control.refresh()
+        except ConfigAggregateError as exc:
+            # 集合提交会包装信号异常，仅向触发器转交允许公开的原因。
+            for error in exc.errors:
+                if isinstance(error, ReportableError):
+                    raise error from exc
+            raise

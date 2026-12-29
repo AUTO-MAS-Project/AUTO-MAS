@@ -925,7 +925,7 @@
   "core.games.createInstance": "インスタンスを作成",
   "core.games.defaultBinding": "エミュレーター / ゲームクライアント",
   "core.games.delete": "削除",
-  "core.games.deleteConfirm": "ゲーム対象を削除しますか？関連付けも解除されます。",
+  "core.games.deleteConfirm": "ゲーム対象を削除しますか？この対象を使用しているマネージドスクリプトやアカウントがある場合は、先に関連付けを解除してください。",
   "core.games.deleteInstance": "インスタンスを削除",
   "core.games.deleteInstanceConfirm": "インスタンスと内部データを削除しますか？",
   "core.games.deleted": "削除済み",

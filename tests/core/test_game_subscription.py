@@ -592,13 +592,13 @@ async def test_account_matching_parent_binding_reuses_parent_device_without_rele
 
 
 @pytest.mark.asyncio
-async def test_dispatch_repairs_deleted_account_device_after_script_unlock(
+async def test_dispatch_keeps_referenced_account_device_after_rejected_deletion(
     scheduler, monkeypatch
 ):
-    """其他任务移除已绑定设备时，本轮保留锁，结束后再清理失效选择。"""
+    """托管运行期间拒绝移除另一账号的设备，结束后保持原绑定。"""
+    from app.config.errors import ConfigAggregateError
     from app.core import Config
     from app.models.config import UserEntry
-    from app.models.config.game import DEVICE_DELETED_REASON
     from app.models.task import TaskMode
     from app.task.mode_worker import AutoProxyWorker
     from app.task.user_expander import UserExpander
@@ -639,14 +639,16 @@ async def test_dispatch_repairs_deleted_account_device_after_script_unlock(
     try:
         await asyncio.wait_for(entered.wait(), 3)
         other.devices.remove(did)
-        await other.devices.commit()
+        with pytest.raises(ConfigAggregateError, match="引用"):
+            await other.devices.commit()
         assert script.is_locked and script.users[target].game.device_id == did
     finally:
         release.set()
         await asyncio.wait_for(run.accomplish.wait(), 3)
     assert not script.is_locked
-    assert script.users[target].game.device_id == "-"
-    assert script.users[target].game.unavailable_reason == DEVICE_DELETED_REASON
+    assert did in other.devices
+    assert script.users[target].game.device_id == did
+    assert script.users[target].game.unavailable_reason == ""
 
 
 @pytest.mark.asyncio

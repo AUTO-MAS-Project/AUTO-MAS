@@ -925,7 +925,7 @@
   "core.games.createInstance": "Skapa exempel",
   "core.games.defaultBinding": "Emulator/spelklient",
   "core.games.delete": "Ta bort",
-  "core.games.deleteConfirm": "Ta bort detta spelmål? Dess bindningar kommer att rensas.",
+  "core.games.deleteConfirm": "Ta bort spelmålet? Koppla först bort eventuella hanterade skript och konton som använder det.",
   "core.games.deleteInstance": "Delete instans",
   "core.games.deleteInstanceConfirm": "Ta bort detta instans och dess data?",
   "core.games.deleted": "Raderad",

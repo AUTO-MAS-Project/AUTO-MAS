@@ -14,7 +14,7 @@ from app.api._config_editors import (
     config_update_result,
     require_frontend_activation,
 )
-from app.config import CollectionOrderItem, ComponentHint, ConfigError
+from app.config import CollectionOrderItem, ComponentHint, ConfigError, config_manager
 from app.config.core.manager import TriggerChangePending
 from app.config.wire import config_contract
 from app.core import Config, GameManager, Plugin
@@ -274,11 +274,13 @@ async def update_game_device(
 
 @router.post("/delete", tags=["Delete"], response_model=OutBase)
 async def delete_game(body: GameIdIn) -> OutBase:
-    entry = Config.GameConfig[body.gameId]
-    if entry.is_locked or entry.actions_busy:
-        raise ValueError("游戏目标正在使用，不能删除")
-    Config.GameConfig.remove(body.gameId)
-    await Config.GameConfig.commit()
+    async with config_manager.transaction():
+        entry = Config.GameConfig[body.gameId]
+        if entry.is_locked or entry.actions_busy:
+            raise ValueError("游戏目标正在使用，不能删除")
+        GameManager._require_unreferenced(body.gameId)
+        Config.GameConfig.remove(body.gameId)
+        await Config.GameConfig.commit()
     return OutBase()
 
 
