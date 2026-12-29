@@ -444,8 +444,6 @@ class Accounts:
                 str(account.game.device_id),
             ) == target:
                 continue
-            if ("game", "game_id") in type(account)._cfg_virtual_specs:
-                raise SessionUnsupported("账号实际设备与宿主预约不一致")
             with _temporary_binding(account):
                 async with config_manager.transaction():
                     account.game.game_id, account.game.device_id = target

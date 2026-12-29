@@ -9,7 +9,7 @@ from collections.abc import Awaitable, Callable, Iterable
 from contextvars import Context
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Literal, overload
+from typing import TYPE_CHECKING, Any, Literal, cast, overload
 from uuid import UUID
 
 from app.config import ConfigCollection
@@ -581,14 +581,11 @@ class _GameManager:
         )
 
         for script in Config.ScriptConfig.values():
-            affected = [
-                (owner, name)
-                for owner in (script, *script_users(script).values())
-                if isinstance(owner, GameBindingOwner)
-                for name, binding in owner.stored_game_bindings()
-                if binding.game_id == sender.parent.uid and binding.device_id == uid
-            ]
-            if not affected:
+            owners = (script, *script_users(script).values())
+            if not any(
+                owner.game.game_id == sender.parent.uid and owner.game.device_id == uid
+                for owner in owners
+            ):
                 continue
             try:
                 script._require_write_access()
@@ -599,37 +596,45 @@ class _GameManager:
                     ) from None
                 logger.info("托管正在使用，设备删除绑定留待收尾后清理")
                 continue
-            for owner, name in affected:
-                try:
-                    owner._require_write_access()
-                except ValueError:
-                    if require_all:
-                        raise ValueError("引用该编号的账号仍在使用，暂不能恢复设备占位")
-                    logger.info("账号正在使用，设备删除绑定留待收尾后清理")
-                    continue
-                await owner.update(
-                    type(owner).model_validate(
-                        {
-                            name: {
-                                "device_id": "-",
-                                "unavailable_reason": DEVICE_DELETED_REASON,
+            for item in owners:
+                owner = cast(GameBindingOwner, item)
+                if (
+                    owner.game.game_id == sender.parent.uid
+                    and owner.game.device_id == uid
+                ):
+                    try:
+                        owner._require_write_access()
+                    except ValueError:
+                        if require_all:
+                            raise ValueError(
+                                "引用该编号的账号仍在使用，暂不能恢复设备占位"
+                            )
+                        logger.info("账号正在使用，设备删除绑定留待收尾后清理")
+                        continue
+                    await owner.update(
+                        type(owner).model_validate(
+                            {
+                                "game": {
+                                    "device_id": "-",
+                                    "unavailable_reason": DEVICE_DELETED_REASON,
+                                }
                             }
-                        }
-                    ),
-                    check_visibility=False,
-                )
+                        ),
+                        check_visibility=False,
+                    )
 
     @staticmethod
-    def _dangling_binding_patch(binding) -> dict[str, str] | None:
+    def _dangling_binding_patch(owner: GameBindingOwner) -> dict[str, str] | None:
         """盘上绑定指向已不存在的设备 / 目标时，给出与删除时处理一致的规整结果。
 
         设备条目不存在或已标记删除时，补做此前因占用而延后的清理。
         """
         from app.core import Config
 
-        if binding.game_id == "@parent" or (
-            binding.game_id == "-" and binding.device_id == "-"
-        ):
+        binding = owner.game
+        if binding.game_id == "@parent":
+            return None
+        if binding.device_id == "-":
             return None
         cleared = {"game_id": "-", "device_id": "-", "unavailable_reason": ""}
         if binding.game_id == "-":
@@ -638,8 +643,6 @@ class _GameManager:
         game = Config.GameConfig.get(binding.game_id)
         if game is None:
             return cleared
-        if binding.device_id == "-":
-            return None
         device = game.devices.get(binding.device_id)
         if device is not None:
             return None
@@ -679,11 +682,10 @@ class _GameManager:
                 if _under_task_writes(script):
                     continue
                 candidates = [
-                    (owner, name)
+                    owner
                     for owner in (script, *script_users(script).values())
                     if isinstance(owner, GameBindingOwner)
-                    for name, binding in owner.stored_game_bindings()
-                    if self._dangling_binding_patch(binding) is not None
+                    and self._dangling_binding_patch(owner) is not None
                 ]
                 if not candidates:
                     continue
@@ -697,14 +699,14 @@ class _GameManager:
                         )
                         continue
                     changed = False
-                    for owner, name in candidates:
+                    for owner in candidates:
                         if owner.deleted:
                             continue
-                        patch = self._dangling_binding_patch(getattr(owner, name))
+                        patch = self._dangling_binding_patch(owner)
                         if patch is None:
                             continue
                         await owner.update(
-                            type(owner).model_validate({name: patch}),
+                            type(owner).model_validate({"game": patch}),
                             check_visibility=False,
                         )
                         changed = True

@@ -279,7 +279,6 @@ async def delete_game(body: GameIdIn) -> OutBase:
         raise ValueError("游戏目标正在使用，不能删除")
     Config.GameConfig.remove(body.gameId)
     await Config.GameConfig.commit()
-    await GameManager.repair_dangling_bindings()
     return OutBase()
 
 

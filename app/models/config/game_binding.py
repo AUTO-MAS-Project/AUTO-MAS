@@ -1,6 +1,6 @@
 """配置声明游戏选择、显式继承和只读设备期望。"""
 
-from typing import Annotated, ClassVar, Literal, Self
+from typing import Annotated, Literal, Self
 from uuid import UUID
 
 from pydantic import Field, ValidationInfo, field_validator
@@ -140,14 +140,6 @@ class AccountGameBinding(_GameBindingFields):
 
 
 class GameBindingOwner(ConfigEntry):
-    # 专项可将 game 投影到其他持久化分组。清理失效绑定时只更新声明的存储来源。
-    game_binding_groups: ClassVar[tuple[str, ...]] = ("game",)
-
-    def stored_game_bindings(self):
-        for name in self.game_binding_groups:
-            if (name, "device_id") not in type(self)._cfg_virtual_specs:
-                yield name, getattr(self, name)
-
     game: Annotated[GameBinding | AccountGameBinding, _TaskField.BINDING] = Field(
         default_factory=GameBinding, description="游戏与设备"
     )

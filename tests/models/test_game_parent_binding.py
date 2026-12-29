@@ -1,13 +1,12 @@
 """显式继承校验、托管联动和一次性旧配置转换。"""
 
-from typing import ClassVar
 from uuid import uuid4
 
 import pytest
 import pytest_asyncio
-from pydantic import Field, ValidationError
+from pydantic import ValidationError
 
-from app.config import ConfigCollection, ConfigGroup, config_manager
+from app.config import ConfigCollection, config_manager
 from app.core.config.upgrade import migrate_game_parent_bindings
 from app.models.config import ScriptEntry, UserEntry
 from app.models.config.game import GameDeviceEntry, GameEntry
@@ -35,30 +34,6 @@ async def bindings(monkeypatch):
     )
     await scripts.commit()
     return games, scripts, scripts[script_uid], first, second
-
-
-@pytest.mark.asyncio
-async def test_stored_game_choice_is_task_input_only():
-    from app.config.task_projection import _export_task_input
-    from app.execution_session.projection import runtime_paths
-
-    class Choice(ConfigGroup):
-        game_id: str = "-"
-        device_id: str = "-"
-        unavailable_reason: str = ""
-
-    class ProjectedScript(ScriptEntry):
-        game_binding_groups: ClassVar[tuple[str, ...]] = ("game", "selection")
-        selection: Choice = Field(default_factory=Choice)
-
-    script = ProjectedScript.build(payload={"selection": {"game_id": str(uuid4())}})
-    await script.activate()
-    snapshot = _export_task_input(script)
-    assert snapshot["selection"]["game_id"] == script.selection.game_id
-    assert all(
-        group not in ("game", "selection")
-        for group, _ in runtime_paths(script, snapshot)
-    )
 
 
 @pytest.mark.asyncio

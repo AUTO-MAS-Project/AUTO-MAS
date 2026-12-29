@@ -16,12 +16,10 @@ from app.task.user_expander import UserExpander
 from .extension import ExtensionPlugin
 
 if TYPE_CHECKING:
-    from app.plugin.base.game import DeviceHandle
     from app.utils.common.config.restore import ConfigRestorePool
 
 
 ExecutionSessionCheckReason = Literal["unsupported_config"]
-type DevicePreparation = Callable[[DeviceHandle], Awaitable[object]]
 type ExecutionSessionProbe = Callable[[], ExecutionSessionCheckReason | None]
 
 
@@ -80,16 +78,6 @@ class ScriptTypeDecl:
     # 非主会话启动前，由持托管锁的主进程完成安装等本机准备；不跨进程传递回调。
     execution_session_prepare: (
         Callable[[TaskScriptItem, ScriptEntry], Awaitable[None]] | None
-    ) = None
-
-    # 主桌面自动托管专用。按本轮任务选择，返回 None 则不订阅。宿主在临时托管锁内
-    # 默认借出托管设备，也可返回本托管的账号及回调，按账号的实际绑定临时订阅。
-    device_prefetch: (
-        Callable[
-            [TaskScriptItem, ScriptEntry],
-            Awaitable[DevicePreparation | tuple[UserEntry, DevicePreparation] | None],
-        ]
-        | None
     ) = None
 
     async def execution_session_reason(
