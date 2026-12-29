@@ -1700,12 +1700,12 @@ def worker_test_secret_provider(monkeypatch):
 async def test_worker_config_exposes_readonly_globals_and_strips_secrets(
     tmp_path, worker_test_secret_provider
 ):
-    import json
     import os
     import subprocess
     import sys
     from pathlib import Path
 
+    from app.execution_session.protocol import encode
     from app.models.config import GlobalConfig
     from app.models.config.queue import Webhook
     from app.task.runtime.host import (
@@ -1752,7 +1752,9 @@ async def test_worker_config_exposes_readonly_globals_and_strips_secrets(
     sanitized = sanitize_global_setting(setting)
     assert "MirrorChyanCDK" not in sanitized["Update"]
     assert "Replay" not in sanitized
-    serialized = json.dumps(sanitized, ensure_ascii=False)
+    # 核对实际通道的帧，并让独立执行器按相同协议读回时间等标量。
+    frame = encode({"type": "run", "setting": sanitized})
+    serialized = frame[4:].decode("utf-8")
     for secret in (
         "cdk-top-secret-value",
         "alice",
@@ -1786,6 +1788,8 @@ async def test_worker_config_exposes_readonly_globals_and_strips_secrets(
     code = f"""
 import asyncio
 from pathlib import Path
+from io import BytesIO
+from app.execution_session.protocol import read_frame
 from app.task.runtime.worker import _build_worker_config
 from app.task.runtime.services import WorkerServices, install_worker_services
 from app.models.config import GlobalConfig
@@ -1801,7 +1805,7 @@ request = {{
     }},
     "version": "v5.10.0-test",
     "proxy": "http://127.0.0.1:7890",
-    "setting": {sanitized!r},
+    "setting": read_frame(BytesIO({frame!r}))["setting"],
 }}
 config = _build_worker_config(request)
 install_worker_services(

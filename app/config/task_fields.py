@@ -341,13 +341,18 @@ def _private_task_inputs(entry: ConfigEntry, *, masked: bool = False) -> dict[st
                 for name, field in model.model_fields.items()
                 if _TaskField.HOST in _field_roles(cls, model, group, name)
                 or _contains_restricted_member(field.annotation, private=True)
-                or (masked or (group, name) in cls._cfg_ref_specs)
-                and any(
-                    spec.exclude or is_secret_field(spec)
-                    for spec in _field_specs(cls, model, group, name)
+                or (
+                    masked
+                    or _has_opaque_type(field.annotation)
+                    or (group, name) in cls._cfg_ref_specs
                 )
-                or (masked or (group, name) in cls._cfg_ref_specs)
-                and entry._ui_visibility(group, name) == UiVisibility.MASKED
+                and (
+                    any(
+                        spec.exclude or is_secret_field(spec)
+                        for spec in _field_specs(cls, model, group, name)
+                    )
+                    or entry._ui_visibility(group, name) == UiVisibility.MASKED
+                )
             }
             if names:
                 excluded[group] = names

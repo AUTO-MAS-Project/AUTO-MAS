@@ -3,11 +3,14 @@
 import base64
 import json
 import struct
+from datetime import date, datetime, time, timedelta
+from decimal import Decimal, InvalidOperation
 from typing import Any, BinaryIO, Protocol
+from uuid import UUID
 
 from .errors import SessionUnavailable
 
-VERSION = 2
+VERSION = 3
 _HEADER = struct.Struct("!I")
 _MAX_FRAME = 32 * 1024 * 1024
 type Frame = dict[str, Any]
@@ -25,6 +28,25 @@ _TAG = "$mas.frame"
 
 
 def _pack(value: Any) -> Any:
+    # 白名单内的标量在插件模型装配前恢复，不能把联合类型一律折成字符串。
+    if type(value) is UUID:
+        return {_TAG: "uuid", "data": value.hex}
+    if type(value) is date:
+        return {_TAG: "date", "data": value.isoformat()}
+    if type(value) in (time, datetime):
+        return {
+            _TAG: "time" if type(value) is time else "datetime",
+            "data": [value.isoformat(), value.fold],
+        }
+    if type(value) is timedelta:
+        return {
+            _TAG: "timedelta",
+            "data": [value.days, value.seconds, value.microseconds],
+        }
+    if isinstance(value, Decimal):
+        if not value.is_finite():
+            raise SessionUnavailable("无效的十进制数")
+        return {_TAG: "decimal", "data": str(value)}
     if isinstance(value, bytes):
         return {_TAG: "bytes", "data": base64.b64encode(value).decode("ascii")}
     if isinstance(value, (list, tuple)):
@@ -46,6 +68,38 @@ def _unpack(value: dict) -> Any:
         return value
     data = value.get("data")
     if value.keys() == {_TAG, "data"}:
+        tag = value[_TAG]
+        try:
+            if tag == "uuid" and isinstance(data, str):
+                return UUID(hex=data)
+            if tag == "date" and isinstance(data, str):
+                return date.fromisoformat(data)
+            if (
+                tag in ("time", "datetime")
+                and isinstance(data, list)
+                and len(data) == 2
+                and type(data[0]) is str
+                and type(data[1]) is int
+            ):
+                cls = time if tag == "time" else datetime
+                return cls.fromisoformat(data[0]).replace(fold=data[1])
+            if (
+                tag == "timedelta"
+                and isinstance(data, list)
+                and len(data) == 3
+                and all(type(i) is int for i in data)
+            ):
+                return timedelta(*data)
+        except (ValueError, OverflowError) as exc:
+            raise SessionUnavailable("无效的执行会话标量") from exc
+        if tag == "decimal" and isinstance(data, str):
+            try:
+                number = Decimal(data)
+            except InvalidOperation as exc:
+                raise SessionUnavailable("无效的十进制数") from exc
+            if not number.is_finite() or str(number) != data:
+                raise SessionUnavailable("无效的十进制数")
+            return number
         if value[_TAG] == "bytes" and isinstance(data, str):
             return base64.b64decode(data, validate=True)
         if value[_TAG] == "map" and isinstance(data, list):

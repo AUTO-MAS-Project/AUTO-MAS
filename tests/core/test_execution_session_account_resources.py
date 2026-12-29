@@ -912,18 +912,18 @@ async def test_worker_commits_only_projected_changes_on_the_original_lease(
             local.progress.mixed_scalar == "plain" and local.progress.measurement == 0
         )
 
-        # JSON 字符串经严格解析可恢复 Decimal。宿主不能再把它当普通 str。
+        # 两个内容相同的联合分支在协议中仍是不同类型。
         local.progress.mixed_scalar = Decimal("1.25")
         await local.commit()
-        assert patches == [{"progress": {"mixed_scalar": "1.25"}}]
+        assert patches == [{"progress": {"mixed_scalar": Decimal("1.25")}}]
         assert type(original.mixed_scalar) is Decimal
         assert original.mixed_scalar == Decimal("1.25")
         patches.clear()
-        # 相同线值不能表达另一个联合分支时，明确回退，不发送歧义数据。
-        with pytest.raises(ConfigAggregateError, match="无法无损同步"):
-            local.progress.mixed_scalar = "1.25"
-            await local.commit()
-        assert not patches
+        local.progress.mixed_scalar = "1.25"
+        await local.commit()
+        assert patches == [{"progress": {"mixed_scalar": "1.25"}}]
+        assert type(original.mixed_scalar) is str and original.mixed_scalar == "1.25"
+        patches.clear()
 
         # 普通提交释放入口前有三次独立发布，不能提前把最后一个值送到第一笔。
         async def advance():
@@ -1426,7 +1426,7 @@ async def test_plan_lease_follows_only_readable_references(monkeypatch):
     uid = str(first.uid)
     try:
         row = await runner.dispatch("try_user", {"uid": uid})
-        assert row["snapshot"]["choices"] == {"primary": str(public)}
+        assert row["snapshot"]["choices"] == {"primary": public}
         assert set(row["plans"]) == {str(public)}
         assert row["plans"][str(public)]["inputs"] == {"marker": "usable"}
         assert plans[public].is_locked and not plans[hidden].is_locked
@@ -1622,3 +1622,104 @@ async def test_worker_initial_write_has_a_deadline(monkeypatch, stall):
     with pytest.raises(SessionUnavailable, match="写入超时"):
         await asyncio.wait_for(runner.drive(process, {"type": "run"}), 2)
     assert sent[-1] == stall
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("case", ["integer_keys", "union", "dynamic"])
+async def test_account_values_survive_repeated_leases_and_real_frames(case):
+    from decimal import Decimal
+    from io import BytesIO
+
+    from app.execution_session.protocol import encode, read_frame
+
+    class Options(ConfigGroup):
+        counts: dict[int, int] = Field(default_factory=dict)
+        credential: Annotated[str, ui(secret=True)] = ""
+        price: Decimal | str = "initial"
+        params: dict[str, Any] = Field(default_factory=dict)
+
+    class Account(UserEntry):
+        options: Options = Field(default_factory=Options)
+
+    class Script(ScriptEntry):
+        users: ConfigCollection[Account] = collection(Account)
+
+    def transfer(data):
+        return read_frame(BytesIO(encode({"type": "rpc", "value": data})))["value"]
+
+    class Framed(Loopback):
+        async def call(self, method, **data):
+            return transfer(await super().call(method, **transfer(data)))
+
+    task, entry, script, runner = await make_runner(Script, Account)
+    user = next(iter(script.users.values()))
+    original = entry.users[user.info.user_id]
+    params = {"$mas.frame": "map", "data": [False, 0, None, {"插件": "原文"}]}
+    original.options.params = params
+    original.options.credential = "leased-A"
+    original.options.price = Decimal("1.200")
+    await original.commit()
+    other = list(entry.users.data.values())[1]
+    other.options.credential = "unleased-B"
+    await other.commit()
+    from app.config.task_projection import task_snapshot
+
+    assert "credential" not in task_snapshot(original, "service")["options"]
+    accounts = Accounts(Framed(runner), Account)
+    for turn in (1, 2, 3):
+        async with accounts.open(user) as local:
+            assert local.options.credential == "leased-A"
+            assert not other.is_locked
+            if case == "integer_keys":
+                assert local.options.counts == original.options.counts
+                local.options.counts = {1: turn}
+                await local.commit()
+                assert original.options.counts == {1: turn}
+                with pytest.raises(SessionUnavailable):
+                    await runner.dispatch(
+                        "patch_user",
+                        {
+                            "uid": str(user.uid),
+                            "patch": {"options": {"counts": {"1": 99}}},
+                        },
+                    )
+            elif case == "union":
+                assert type(local.options.price) is type(original.options.price)
+                assert str(local.options.price) == str(original.options.price)
+                new = "1.200" if turn == 1 else Decimal("1.200")
+                local.options.price = new
+                await local.commit()
+                assert type(original.options.price) is type(new)
+                assert str(original.options.price) == str(new)
+            else:
+                before = original.options.counts.copy()
+                with pytest.raises(SessionUnavailable):
+                    await runner.dispatch(
+                        "patch_user",
+                        {
+                            "uid": str(user.uid),
+                            "patch": {
+                                "options": {"counts": {1: 4}, "credential": "forged"}
+                            },
+                        },
+                    )
+                assert original.options.credential == "leased-A"
+                assert original.options.counts == before
+                assert local.options.params == params
+                assert local.options.params["data"][0] is False
+                assert type(local.options.params["data"][1]) is int
+                with pytest.raises(SessionUnavailable):
+                    await runner.dispatch(
+                        "patch_user",
+                        {
+                            "uid": str(user.uid),
+                            "patch": {"options": {"params": {"x": 1}}},
+                        },
+                    )
+        assert not original.is_locked
+        with pytest.raises(SessionUnavailable):
+            await runner.dispatch(
+                "patch_user",
+                {"uid": str(user.uid), "patch": {"options": {"counts": {1: 9}}}},
+            )
+    assert script.task_info is task

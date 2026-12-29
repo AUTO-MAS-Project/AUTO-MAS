@@ -6,7 +6,7 @@ from typing import Literal
 from uuid import UUID
 
 from .core.entry import ConfigEntry
-from .fields.exposure import _is_secret_type, is_secret_field
+from .fields.exposure import _has_opaque_type, _is_secret_type, is_secret_field
 from .task_fields import _legacy_aliases, _private_task_inputs
 from .task_values import worker_fields
 
@@ -44,7 +44,7 @@ def _snapshot(
         if group in denied or rule is True:
             continue
         model = storage[group]
-        values = worker_fields(model, excluded=rule or ())
+        values = worker_fields(model, excluded=rule or (), data_input=scope != "global")
         if exported is not None:
             raw = exported.get(group)
             raw = raw if isinstance(raw, dict) else {}
@@ -62,6 +62,7 @@ def _snapshot(
                         and name not in (rule or ())
                         and is_secret_field(field)
                         and not _is_secret_type(field.annotation)
+                        and not _has_opaque_type(field.annotation)
                     ):
                         values[name] = raw[name]
         result[group] = values
@@ -100,4 +101,4 @@ def _snapshot(
 
 def _has_projected_reference(payload: dict, group: str, field: str, key: UUID) -> bool:
     """仅给实际下发的引用预约计划。"""
-    return payload.get(group, {}).get(field) == str(key)
+    return payload.get(group, {}).get(field) == key
