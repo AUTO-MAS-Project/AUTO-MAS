@@ -192,10 +192,17 @@ def test_restricted_catalog_allows_host_builtins_and_resolves_host_paths(
 async def test_broken_local_plugin_root_only_affects_matching_flow(
     tmp_path, monkeypatch
 ):
+    from functools import partial
     from types import SimpleNamespace
 
     from app.core.config import Config
     from app.utils.common.log_flow.contracts import FunctionRef
+    from app.utils.common.log_flow.session import LogFlowSession
+
+    # 验证导入隔离而非启动性能；并行 CI 中子进程仍须真实就绪。
+    monkeypatch.setattr(
+        LogFlowSession, "open", partial(LogFlowSession.open, timeout=30)
+    )
 
     class BrokenDir:
         def resolve(self):
