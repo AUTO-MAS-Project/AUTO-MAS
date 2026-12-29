@@ -772,7 +772,19 @@ class Counter(ConfigEntry):
     value: Runtime = Field(default_factory=Runtime)
 
 
+class Period(ConfigGroup):
+    start: int | None = None
+    end: int | None = None
+
+    @model_validator(mode="after")
+    def require_pair(self):
+        if (self.start is None) != (self.end is None):
+            raise ValueError("起止时间须同时给出")
+        return self
+
+
 class SyntheticUserConfig(UserEntry):
+    period: Period = Field(default_factory=Period)
     records: ConfigCollection[Counter] = collection(Counter)
     notify: Reports = Field(default_factory=Reports)
     result: Runtime = Field(default_factory=Runtime)
@@ -924,20 +936,36 @@ class SyntheticExpander(UserExpander):
             collection_changes = []
             @a.records.connect(phase="runtime")
             def records_changed(sender, event):
-                collection_changes.append((event.kind, event.uid))
-            item = a.records.add(Counter)
+                collection_changes.append(event)
+            item = a.records.add(Counter, payload={"value": {"checkpoint": 9}})
             duplicate = a.records.add(Counter)
             await a.records.commit()
+            added = collection_changes[0]
+            assert added.entry is a.records[item] and added.add_arguments.entry_type is Counter
+            assert added.add_arguments.uid is None
+            assert added.add_arguments.payload == {"value": {"checkpoint": 9}}
             a.records.set_order([duplicate, item])
             await a.records.commit()
             assert list(a.records.keys()) == [duplicate, item]
             removed = a.records[duplicate]
-            a.records.remove(duplicate)
-            await a.records.commit()
+            async with config_manager.transaction():
+                a.records.remove(duplicate)
+                await a.records.commit()
+                async with config_manager.transaction(new_boundary=True):
+                    a.records.add("Counter", uid=str(duplicate), source_uid=item)
+                    await a.records.commit()
+                    replacement = a.records[duplicate]
+                a.records.remove(duplicate)
+                await a.records.commit()
             assert removed.deleted and list(a.records.keys()) == [item]
-            assert collection_changes == [
-                ("add", item), ("add", duplicate), ("set_order", None), ("remove", duplicate)
+            assert [(e.kind, e.uid) for e in collection_changes] == [
+                ("add", item), ("add", duplicate), ("set_order", None),
+                ("remove", duplicate), ("add", duplicate), ("remove", duplicate)
             ]
+            assert removed is not replacement and collection_changes[3].entry is removed
+            assert collection_changes[4].entry is replacement and collection_changes[5].entry is replacement
+            args = collection_changes[4].add_arguments
+            assert args.uid == str(duplicate) and args.entry_type == "Counter" and args.source_uid == item
             a.records[item].value.checkpoint = 7
             await a.records[item].commit()
             assert a.records[item].value.checkpoint == 7
@@ -953,12 +981,37 @@ class SyntheticExpander(UserExpander):
                     assert not a.info.enabled
             synchronous()
             await asyncio.to_thread(synchronous)
+            async with config_manager.transaction():
+                await a.update(type(a).model_validate({"period": {"start": 3, "end": 7}}))
+                assert (a.period.start, a.period.end) == (3, 7)
+                try:
+                    async with config_manager.transaction(new_boundary=True):
+                        await a.update(type(a).model_validate({"period": {"start": None, "end": None}}))
+                        assert a.period.start is None and a.period.end is None
+                        raise RuntimeError("撤销内层修改")
+                except RuntimeError as exc:
+                    assert str(exc) == "撤销内层修改"
+                    assert (a.period.start, a.period.end) == (3, 7)
+            async def prepare():
+                return a.validate_update({"period": {"start": 4}})
+            prepared = await asyncio.create_task(prepare())
+            copied = prepared.model_copy()
+            await a.update(copied)
+            assert (a.period.start, a.period.end) == (4, 7)
+            await a.update(a.validate_update({"period": {"start": 5}}))
+            await a.update(prepared)
+            assert (a.period.start, a.period.end) == (4, 7)
+            await a.update(prepared)
+            async with config_manager.transaction():
+                await b.update(type(b).model_validate({"period": {"start": 6, "end": 11}}))
+                await b.update(prepared)
+            assert (b.period.start, b.period.end) == (4, 11) and a.period.end == 7
             patch = a.validate_update({"info": {"name": "更新账号"}})
             a.info.enabled = True
             await a.commit()
             # 和校验时的补全值相同，仍是调用者显式给出的字段。
             patch.info.enabled = False
-            await a.update(patch)
+            await asyncio.gather(a.update(patch))
             assert a.info.name == "更新账号" and not a.info.enabled
             seen = []
             @a.connect(phase="runtime", group="result", field="checkpoint")
@@ -1181,6 +1234,12 @@ class PLUGIN(ScriptAdapterPlugin):
             await entry.commit()
         if stage in {"parity", "local", "disconnect"}:
             changes = []
+            additions = []
+
+            @entry.users[account].records.connect(phase="runtime")
+            def record_add(sender, event):
+                if event.kind == "add":
+                    additions.append(event.add_arguments)
 
             @entry.connect(phase="runtime", group="info", field="name")
             async def record_name(sender, event):
@@ -1277,6 +1336,16 @@ class PLUGIN(ScriptAdapterPlugin):
             assert persisted_a["info"]["enabled"] is (stage == "disconnect")
             assert not persisted_b["info"]["proxy_status"]
             if stage != "disconnect":
+                assert (
+                    additions[0].entry_type
+                    is entry.users[account].records.entry_types["Counter"]
+                )
+                assert additions[0].uid is None
+                assert additions[2].entry_type == "Counter" and isinstance(
+                    additions[2].uid, str
+                )
+                assert persisted_a["period"] == {"start": 4, "end": 7}
+                assert persisted_b["period"] == {"start": 4, "end": 11}
                 assert persisted_b["info"]["last_result"] == "kept"
                 assert persisted_a["info"]["last_result"] == "disabled"
                 assert [
@@ -3287,6 +3356,82 @@ async def test_cancelled_lock_receipt_keeps_next_remote_write_usable():
         await asyncio.create_task(local.unlock(ticket))
         await local.update(UserEntry.model_validate({"info": {"enabled": False}}))
         assert not host.is_locked and not host.info.enabled
+    finally:
+        await session.close()
+
+
+@pytest.mark.asyncio
+async def test_disconnect_while_first_config_request_is_queued():
+    from app.execution_session.config_host import ConfigSession
+
+    session = ConfigSession()
+    first = dict(epoch=session.epoch, owner="new", seq=1, leases=[], sync=False)
+    async with asyncio.timeout(3):
+        # 两者在同一轮排队，关闭连接时首个请求刚入队，执行者还未开始运行。
+        reply, _ = await asyncio.gather(
+            session.dispatch("cfg.begin", first), session.close()
+        )
+    assert reply["cancelled"]
+
+
+@pytest.mark.asyncio
+async def test_disconnect_during_commit_callback_releases_host_lock():
+    from app.config import config_manager
+    from app.execution_session.config_host import ConfigSession
+    from app.models.config import UserEntry
+
+    host = UserEntry.build()
+    await host.activate()
+    started = asyncio.Event()
+    finished = asyncio.Event()
+
+    @host.connect(phase="runtime", group="info", field="enabled")
+    def on_change(sender, event):
+        @config_manager.on_commit
+        async def wait_for_disconnect():
+            started.set()
+            await asyncio.Event().wait()
+
+        config_manager.on_commit(finished.set)
+
+    session = ConfigSession()
+    view = session.attach(host, current=lambda: True, shared=True)
+    target = {
+        "epoch": session.epoch,
+        "owner": "writer",
+        "leases": [view["lease"]],
+        "lease": view["lease"],
+        "node": view["tree"]["node"],
+    }
+    try:
+        lock = await session.dispatch(
+            "cfg.lock", dict(target, seq=1, exclusive=True, cascade=False)
+        )
+        assert host.is_locked
+        pending = asyncio.create_task(
+            session.dispatch(
+                "cfg.commit",
+                dict(
+                    target,
+                    seq=2,
+                    locks=[lock["value"]],
+                    ops=[
+                        {
+                            "kind": "field_set",
+                            "group": "info",
+                            "field": "enabled",
+                            "value": False,
+                        }
+                    ],
+                ),
+            )
+        )
+        async with asyncio.timeout(3):
+            await started.wait()
+            await session.close()
+            await pending
+            assert finished.is_set() and not host.is_locked and not host.info.enabled
+            await host.unlock(await host.lock_x())
     finally:
         await session.close()
 

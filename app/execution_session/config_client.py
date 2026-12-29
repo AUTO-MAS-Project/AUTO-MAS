@@ -11,7 +11,12 @@ from functools import partial
 from typing import TYPE_CHECKING, Any
 from uuid import UUID, uuid4
 
-from app.config import ConfigCollection, ConfigEntry, config_manager
+from app.config import (
+    CollectionAddArguments,
+    ConfigCollection,
+    ConfigEntry,
+    config_manager,
+)
 from app.config.core.collection import CollectionOrderItem
 from app.config.core.manager import execution_owner
 from app.config.core.node import ConfigNode, LockTicket, NodeState
@@ -29,6 +34,19 @@ if TYPE_CHECKING:
     from .rpc_bridge import Bridge
 
 
+type _Members = dict[str, tuple[ConfigNode, CollectionAddArguments | None]]
+
+
+@dataclass(frozen=True)
+class _Validation:
+    node: str
+    ref: str
+
+    def __deepcopy__(self, memo: dict) -> _Validation:
+        # 副本共享宿主的只读校验结果，最后一个副本释放后才能回收。
+        return self
+
+
 @dataclass
 class _Caller:
     key: str = field(default_factory=lambda: uuid4().hex)
@@ -37,6 +55,7 @@ class _Caller:
     pending: ConfigNode | None = None
     operations: list[Frame] = field(default_factory=list)
     staged: set[tuple[str | None, int]] = field(default_factory=set)
+    members: _Members = field(default_factory=dict)
 
 
 @dataclass
@@ -67,6 +86,8 @@ def _operation(op: StagedOp) -> Frame:
         "kind": op.kind.value,
         "uid": str(op.uid) if op.uid else None,
         "type": op.entry_type.__name__ if op.entry_type else None,
+        "type_by_name": args is not None and isinstance(args.entry_type, str),
+        "uid_arg": pack(args.uid) if args else None,
         "payload": pack(args.payload if args else op.payload),
         "source_uid": str(args.source_uid) if args and args.source_uid else None,
         "regenerate_uuids": op.regenerate_uuids,
@@ -82,7 +103,9 @@ def _fill(entry: ConfigEntry, content: Frame) -> None:
             object.__setattr__(model, name, value)
 
 
-def _event(node: ConfigNode, item: Frame, previous: dict, types: dict) -> ConfigEvent:
+def _event(
+    node: ConfigNode, item: Frame, members: _Members, types: dict
+) -> ConfigEvent:
     if isinstance(node, ConfigEntry):
         group, name = item["group"], item["field"]
         spec = type(node.__dict__[group]).model_fields[name]
@@ -90,12 +113,14 @@ def _event(node: ConfigNode, item: Frame, previous: dict, types: dict) -> Config
         return FieldChangeEvent("set", node, group, name, new, old)
     assert isinstance(node, ConfigCollection)
     uid = UUID(item["uid"]) if item["uid"] else None
+    entry, arguments = members.get(item["member"], (node.effective.data.get(uid), None))
     old_order, order = unpack(item["orders"], CollectionOrderItem, trusted=True)
     return CollectionChangeEvent(
         kind=item["kind"],
         collection=node,
         uid=uid,
-        entry=(previous if item["kind"] == "remove" else node.effective.data).get(uid),
+        entry=entry,
+        add_arguments=arguments if item["kind"] == "add" else None,
         entry_type=types.get(item["type"]),
         old_order=old_order,
         order=order,
@@ -110,6 +135,7 @@ class ConfigClient:
         self.roots: dict[str, ConfigEntry] = {}
         self.handles: dict[int, _Handle] = {}
         self.versions: dict[str, int] = {}
+        self._retired: dict[str, set[str]] = {}
         self.types: dict[str, dict[str, type]] = {}
         self.callers: weakref.WeakKeyDictionary = weakref.WeakKeyDictionary()
         self.tickets: ContextVar[tuple[str, ...]] = ContextVar(
@@ -181,6 +207,7 @@ class ConfigClient:
                 if identity in self.handles and self.handles[identity].lease != key
             }
         self.versions.pop(key, None)
+        self._retired.pop(key, None)
         for ref, lease in list(self._exclusive.items()):
             if lease == key:
                 self._forget_ticket(ref)
@@ -413,13 +440,42 @@ class ConfigClient:
                 pass  # 处理已确认效果后统一传播首次取消。
             return cancel.result(), exc
 
+    def _remember_members(
+        self,
+        members: _Members,
+        observers: dict[str, _Observer],
+        target: ConfigNode | None,
+        results: list[Frame],
+    ) -> None:
+        # 显式事务到根边界才通知。按宿主的成员句柄保留原实例，避免同 UID 重新添加时串用。
+        for sender, _, previous in observers.values():
+            if not isinstance(sender, ConfigCollection):
+                continue
+            current = sender.effective.data
+            for uid, entry in previous.items():
+                if current.get(uid) is not entry and (
+                    handle := self.handles.get(id(entry))
+                ):
+                    members.setdefault(handle.key, (entry, None))
+            if sender is target:
+                # 原始参数仅取自调用者自己的暂存，宿主不会回传含私有字段的载荷。
+                for op, result in zip(sender._current_staged(), results, strict=False):
+                    if (
+                        result["ok"]
+                        and op.add_arguments is not None
+                        and (entry := current.get(op.uid)) is not None
+                    ):
+                        members.setdefault(
+                            self._handle(entry).key, (entry, op.add_arguments)
+                        )
+
     async def _notify(
-        self, observers: dict[str, _Observer], events: list[Frame]
+        self, observers: dict[str, _Observer], events: list[Frame], members: _Members
     ) -> None:
         for item in events:
             key = item["node"]
-            sender, notify, previous = observers[key]
-            await notify(_event(sender, item, previous, self.types.get(key, {})))
+            sender, notify, _ = observers[key]
+            await notify(_event(sender, item, members, self.types.get(key, {})))
 
     async def _call(
         self, method: str, node: ConfigNode | None = None, **data: Any
@@ -433,9 +489,17 @@ class ConfigClient:
         try:
             value = self._accept(caller, reply)
         finally:
+            members = caller.members
+            if caller.tx is None:
+                caller.members = {}
+            if observers:
+                self._remember_members(members, observers, node, reply.get("items", []))
+            if isinstance(node, ConfigCollection) and reply.get("pending"):
+                # 取消后只保留宿主退回的后缀，下次提交的序号从这段的第一项重新开始。
+                del node._current_staged()[: -reply["pending"]]
             # 部分成功也有已发布事件。只按本次回执通知，不在镜像刷新时重放。
             if reply.get("events") and reply["seq"] == request["seq"]:
-                publish = partial(self._notify, observers, reply["events"])
+                publish = partial(self._notify, observers, reply["events"], members)
                 if (
                     method == "end"
                     and config_manager.in_transaction
@@ -584,7 +648,16 @@ class ConfigClient:
 
     def validate(self, node: ConfigEntry, data: Frame) -> ConfigEntry:
         self._send_pending(self._caller())
-        result = self._sync("validate_update", node, input=pack(data))
+        handle = self._handle(node)
+        retired = self._retired.setdefault(handle.lease, set())
+        released = list(retired)
+        result = self._sync(
+            "validate_update", node, input=pack(data), released=released
+        )
+        retired.difference_update(released)
+        validation = _Validation(handle.key, result["ref"])
+        # 回收时不发 RPC，随同租约的下次校验一并归还。租约结束由宿主兜底回收。
+        weakref.finalize(validation, retired.add, validation.ref)
         other = type(node).build()
         _fill(other, result["fields"])
         for name in type(other)._cfg_group_fields:
@@ -593,7 +666,7 @@ class ConfigClient:
             group.model_fields_set.update(result["supplied"].get(name, []))
         other.model_fields_set.clear()
         other.model_fields_set.update(result["supplied"])
-        object.__setattr__(other, "_remote_validation", result["ref"])
+        object.__setattr__(other, "_remote_validation", validation)
         return other
 
     async def update(
@@ -603,7 +676,13 @@ class ConfigClient:
             raise TypeError("update 须为同类 Entry")
         caller = self._caller()
         self._send_pending(caller)
-        ref = other.__dict__.pop("_remote_validation", None)
+        validation = other.__dict__.get("_remote_validation")
+        # 同类冷态对象也可用于另一账号。只传显式字段，不能挪用原账号的宿主补全值。
+        ref = (
+            validation.ref
+            if validation and validation.node == self._handle(node).key
+            else None
+        )
         fields = {}
         for group in type(node)._cfg_group_fields:
             if group not in other.model_fields_set:
@@ -613,7 +692,12 @@ class ConfigClient:
                 name: pack(model.__dict__[name]) for name in model.model_fields_set
             }
         await self._call(
-            "update", node, ref=ref, fields=fields, check_visibility=check_visibility
+            "update",
+            node,
+            ref=ref,
+            validated=validation is not None,
+            fields=fields,
+            check_visibility=check_visibility,
         )
         caller.staged.discard((caller.tx, id(node)))
 

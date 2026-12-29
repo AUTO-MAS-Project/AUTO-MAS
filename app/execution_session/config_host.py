@@ -6,7 +6,7 @@ import asyncio
 import json
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager, nullcontext
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from inspect import signature
 from typing import Any, get_type_hints
 from uuid import UUID, uuid4
@@ -69,6 +69,7 @@ class ConfigSession:
         self.leases: dict[str, Lease] = {}
         self.owners: dict[str, _Owner] = {}
         self.closed: set[str] = set()
+        self.closing = False
         self.locks: dict[UUID, tuple[Lease, ConfigNode, LockTicket]] = {}
 
     def attach(
@@ -109,11 +110,7 @@ class ConfigSession:
             # 同一 Task 下一次取得相同账号时，不能消费上一代的暂存和校验引用。
             for node in lease.nodes.values():
                 node._staged_by_owner.pop(owner.task, None)
-            owner.validated = {
-                ref: pair
-                for ref, pair in owner.validated.items()
-                if id(pair[0]) not in lease.handles
-            }
+        lease.validated.clear()
         for ref, (target, node, ticket) in list(self.locks.items()):
             if target is lease:
                 await node.unlock(ticket)
@@ -122,16 +119,17 @@ class ConfigSession:
         lease.handles.clear()
 
     async def close(self) -> None:
-        tasks = list(self.owners.values())
-        for owner in tasks:
-            owner.task.cancel()
-        await asyncio.gather(*(owner.task for owner in tasks), return_exceptions=True)
+        self.closing = True
+        owners = list(self.owners.values())
+        for owner in owners:
+            owner.request_close()
+        await asyncio.gather(*(owner.task for owner in owners), return_exceptions=True)
         for key in list(self.leases):
             await self.detach(key)
         self.owners.clear()
 
     async def dispatch(self, method: str, data: Frame) -> Frame:
-        if data["epoch"] != self.epoch:
+        if self.closing or data["epoch"] != self.epoch:
             raise SessionUnavailable("执行器已更换")
         key = data["owner"]
         if not isinstance(key, str) or not key or key in self.closed:
@@ -159,11 +157,19 @@ class _Owner:
         self.last: _Request | None = None
         self.stack: list[_Boundary] = []
         self.using: set[str] = set()
-        self.validated: dict[str, tuple[ConfigEntry, ConfigEntry]] = {}
         self.active = False
+        self.closing = False
         self.task = asyncio.create_task(self._run())
+        self.task.add_done_callback(self._settle_pending)
+
+    def _settle_pending(self, _: asyncio.Task) -> None:
+        # 调度后、首次运行前断线，协程体的 finally 也不会执行。
+        if self.last and not self.last.reply.done():
+            self.last.reply.set_result({"cancelled": True})
 
     async def submit(self, method: str, data: Frame) -> Frame:
+        if self.closing:
+            raise SessionUnavailable("配置执行者已结束")
         seq = data["seq"]
         last = self.last
         if last is not None and type(seq) is int and seq == last.data["seq"]:
@@ -199,15 +205,21 @@ class _Owner:
         self.queue.put_nowait(request)
         return await asyncio.shield(request.reply)
 
+    def request_close(self) -> None:
+        # 发布后的回调可以处理并消耗 CancelledError。断线后仍须退出循环、释放事务和锁。
+        if not self.closing:
+            self.closing = True
+            self.task.cancel()
+
     async def close(self) -> None:
-        self.task.cancel()
+        self.request_close()
         await asyncio.gather(self.task, return_exceptions=True)
 
     async def _run(self) -> None:
         transaction_bridge.set(None)
         _x_tokens.set(frozenset())
         try:
-            while True:
+            while not self.closing:
                 request = await self.queue.get()
                 self.active = True
                 try:
@@ -218,13 +230,11 @@ class _Owner:
                     request.reply.set_result(result)
                 finally:
                     self.active = False
+                    if request.cancelling and not self.closing:
+                        self.task.uncancel()
         finally:
-            try:
-                while self.stack:
-                    await self.stack.pop().finish(commit=False)
-            finally:
-                if self.last and not self.last.reply.done():
-                    self.last.reply.set_result({"cancelled": True})
+            while self.stack:
+                await self.stack.pop().finish(commit=False)
 
     @property
     def tx(self) -> str | None:
@@ -317,9 +327,8 @@ class _Owner:
                     if not self.stack:
                         self.using.clear()
         except asyncio.CancelledError:
-            if not request.cancelling or self.task.cancelling() > 1:
+            if self.closing or not request.cancelling:
                 raise
-            self.task.uncancel()
             result["cancelled"] = True
         except Exception as exc:
             result["errors"].append(pack_error(exc))
@@ -451,11 +460,13 @@ class _Owner:
                 )
                 return
             if method == "cfg.validate_update":
+                for ref in data.get("released", ()):
+                    lease.validated.pop(ref, None)
                 raw = unpack(data["input"], type(node))
                 other = node.validate_update(raw)
                 _check_update(lease, node, other)
                 validation = uuid4().hex
-                self.validated[validation] = node, other
+                lease.validated[validation] = node, other
                 return {
                     "ref": validation,
                     "fields": encode_fields(other, lease.fields(node), cold=True),
@@ -466,39 +477,58 @@ class _Owner:
                     },
                 }
             if method == "cfg.update":
-                other = self._update_input(lease, node, data)
+                other = _update_input(lease, node, data)
                 await node.update(other, check_visibility=data["check_visibility"])
                 return
         raise SessionUnavailable("不支持的配置操作")
 
-    def _update_input(
-        self, lease: Lease, node: ConfigEntry, data: Frame
-    ) -> ConfigEntry:
-        ref = data["ref"]
-        if ref is not None:
-            owner, other = self.validated.pop(ref)
-            if owner is not node:
-                raise SessionUnavailable("校验结果不属于目标节点")
-            # validate_update 后调用者仍可增删显式字段，包括把补全值显式写回。
-            other.model_fields_set.clear()
-        else:
-            other = type(node).build()
-        for group, fields in data["fields"].items():
-            if group not in lease.fields(node):
-                raise SessionUnavailable("配置分组不可用")
+
+def _update_input(lease: Lease, node: ConfigEntry, data: Frame) -> ConfigEntry:
+    ref = data["ref"]
+    other = None
+    if ref is not None:
+        validated = lease.validated.get(ref)
+        if validated is None or validated[0] is not node:
+            raise SessionUnavailable("校验结果已失效或不属于目标节点")
+        # 同一校验结果可由多个调用者复用。每次只改本次调用的冷态分组与显式字段集。
+        other = validated[1].model_copy()
+        for name in type(other)._cfg_group_fields:
+            group_copy = other.__dict__[name].model_copy()
+            object.__setattr__(group_copy, "_entry", other)
+            object.__setattr__(other, name, group_copy)
+    changes: dict[str, dict[str, Any]] = {}
+    for group, fields in data["fields"].items():
+        if group not in lease.fields(node):
+            raise SessionUnavailable("配置分组不可用")
+        changes[group] = {}
+        for name, value in fields.items():
+            spec = lease.spec(node, group, name)
+            if other is None or not _same_task_value(
+                pack(other.__dict__[group].__dict__[name]), value
+            ):
+                changes[group][name] = unpack(value, spec.annotation)
+    if other is None:
+        # 自建冷态对象整体校验。另一节点的差量仅由当前目标补齐，不能借用源节点的依赖。
+        other = (
+            node.validate_update(changes)
+            if data.get("validated")
+            else type(node).model_validate(changes)
+        )
+    else:
+        # 保留宿主补全的依赖。调用方还可增删显式字段，包括把补全值显式写回。
+        other.model_fields_set.clear()
+        other.model_fields_set.update(changes)
+        for group, values in changes.items():
             target = other.__dict__[group]
+            target.__dict__.update(values)
+            for name, value in values.items():
+                target.__pydantic_validator__.validate_assignment(
+                    target, name, value, context={"entry": other}
+                )
             target.model_fields_set.clear()
-            for name, value in fields.items():
-                spec = lease.spec(node, group, name)
-                if ref is not None and _same_task_value(
-                    pack(target.__dict__[name]), value
-                ):
-                    target.model_fields_set.add(name)
-                else:
-                    setattr(target, name, unpack(value, spec.annotation))
-            other.model_fields_set.add(group)
-        _check_update(lease, node, other)
-        return other
+            target.model_fields_set.update(data["fields"][group])
+    _check_update(lease, node, other)
+    return other
 
 
 def _effect(
@@ -544,13 +574,27 @@ def _stage(lease: Lease, node: ConfigNode, op: Frame) -> None:
         elif kind != "collection_remove" or UUID(op["uid"]) not in lease.created:
             raise SessionUnavailable("不能用局部账号视图覆盖未租用成员")
     if kind == "collection_add":
+        uid_arg = unpack(op["uid_arg"])
+        if uid_arg is not None and (
+            not isinstance(uid_arg, (str, UUID))
+            or UUID(str(uid_arg)) != UUID(op["uid"])
+        ):
+            raise ValueError("新增参数与成员 UID 不符")
         node.add(
-            op["type"],
-            uid=op["uid"],
+            op["type"] if op["type_by_name"] else node.entry_types[op["type"]],
+            uid=uid_arg if uid_arg is not None else UUID(op["uid"]),
             payload=unpack(op["payload"]),
             regenerate_uuids=op["regenerate_uuids"],
             source_uid=UUID(op["source_uid"]) if op["source_uid"] else None,
         )
+        if uid_arg is None:
+            # 分身已将预分配的 UID 返回给调用者，但原始 add 并未指定 UID。
+            staged = node._current_staged()
+            added = staged[-1]
+            assert added.add_arguments is not None
+            staged[-1] = replace(
+                added, add_arguments=replace(added.add_arguments, uid=None)
+            )
     elif kind == "collection_remove":
         node.remove(UUID(op["uid"]))
     elif kind == "collection_set_order":

@@ -71,6 +71,8 @@ class Lease:
     key: str = field(default_factory=lambda: uuid4().hex)
     nodes: dict[str, ConfigNode] = field(default_factory=dict)
     handles: dict[int, str] = field(default_factory=dict)
+    # 冷态校验结果可在同一租约的不同 Task 间传递，不携带执行者的事务或锁。
+    validated: dict[str, tuple[ConfigEntry, ConfigEntry]] = field(default_factory=dict)
     registered: dict[str, dict[str, type]] = field(default_factory=dict)
     created: set[UUID] = field(default_factory=set)
     hidden_refs: set[tuple[str, str]] = field(default_factory=set)
@@ -155,6 +157,7 @@ class Lease:
         return {
             "kind": event.kind,
             "uid": str(event.uid) if event.uid else None,
+            "member": self.handles.get(id(event.entry)),
             "type": event.entry_type.__name__ if event.entry_type else None,
             "orders": pack((event.old_order, event.order)),
             "reloaded": pack(event.reloaded_uids),
