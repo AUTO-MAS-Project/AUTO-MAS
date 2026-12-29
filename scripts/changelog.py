@@ -28,12 +28,12 @@
 的哪一块，正文一句不超过 50 字、面向用户的话。只有「准备发版」统一调用 `release`，
 把碎片编成 `【项目】做了什么 (#PR) by @作者`，与已有未发布条目一起写入新版本段。
 同一分类内按项目表的顺序排列，随后同步版本号与生成物，由工作流开出发版 PR。
-`CHANGELOG.md` 顶部第一个 `## [vX.Y.Z]` 标题就是仓库当前的版本号，其余五处版本号与
-`res/version.json` 全部由本脚本从它生成，不要手改：
+`res/version.json` 的 `version` 是仓库发行版本号的唯一静态真源；`CHANGELOG.md` 保留
+`version_info` 与公告生成来源，不再反写版本号。其余三处版本号与 `res/version.json` 里的
+`version_info` 全部由本脚本同步生成，不要手改：
 
-- `res/version.json`   —— 整份生成（前端编译期注入、发布 CI 生成 Release 正文都读它）
+- `res/version.json`   —— 发版时写入 `version`，`version_info` 由本脚本生成
 - `frontend/package.json`
-- `app/core/config/manager.py`
 - `pyproject.toml`     —— PEP 440 写法，如 5.5.0b3
 - `uv.lock`            —— 其中 auto-mas 包自身的版本，同样是 PEP 440 写法
 
@@ -45,13 +45,12 @@ JSON，末尾补一条「还有 N 条未显示」），发版照常，构建工�
 
 用法::
 
-    python scripts/changelog.py add fix maa "修复了什么"  # 新建一个碎片（贡献者用）
+    python scripts/changelog.py add fix adapter "修复了什么"  # 新建一个碎片（贡献者用）
     python scripts/changelog.py check                     # 校验格式、碎片、版本号（CI 用）
-    python scripts/changelog.py absorb                    # 维护工具：生成未发布段，CI 不定时调用
     python scripts/changelog.py release --kind beta       # 编译碎片、推进版本号（发版工作流用）
     python scripts/changelog.py release-note              # 渲染 Release 正文（构建工作流用）
     python scripts/changelog.py guard                     # 构建前守门：版本号已推进且碎片已清空
-    python scripts/changelog.py sync                      # 从 CHANGELOG.md 同步到各处生成物
+    python scripts/changelog.py sync                      # 从 res/version.json 同步到各处生成物
     python scripts/changelog.py current                   # 打印当前版本号
 
 版本号只有 `vX.Y.Z` 与 `vX.Y.Z-beta.N` 两种形态：预发布号里的 X.Y.Z 就是它将成为的正式号，
@@ -65,7 +64,6 @@ import argparse
 import json
 import os
 import re
-import subprocess
 import sys
 import tomllib
 import urllib.error
@@ -76,14 +74,27 @@ from typing import Dict, Iterable, List, Optional, Sequence, Tuple, Union
 
 from packaging.version import Version
 
-# CLI、相邻脚本和 runpy 均从本目录加载维护工具，避免第三方 scripts 包同名遮蔽。
+# CLI、相邻脚本和 runpy 均从本目录加载共享工具，避免第三方 scripts 包同名遮蔽。
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 try:
-    from sdk_version import (
+    from core_version import (
+        CORE_PROJECT,
+        check_release_sdk,
         check_release_version,
         parse_version,
         read_core_version,
-        update_core_version,
+        render_core_version,
+    )
+    from version_tags import (
+        GitError,
+        all_tags,
+        git,
+        latest_version,
+        next_version,
+        parsed_versions,
+        reachable_tags,
+        read_release_version,
+        version_key,
     )
 finally:
     sys.path.pop(0)
@@ -96,51 +107,28 @@ DEVELOPMENT_BRANCH = "dev"
 
 CHANGELOG_PATH = REPO_ROOT / "CHANGELOG.md"
 VERSION_JSON_PATH = REPO_ROOT / "res" / "version.json"
-PACKAGE_JSON_PATH = REPO_ROOT / "frontend" / "package.json"
-APP_CONFIG_PATH = REPO_ROOT / "app" / "core" / "config" / "manager.py"
 PYPROJECT_PATH = REPO_ROOT / "pyproject.toml"
-UV_LOCK_PATH = REPO_ROOT / "uv.lock"
 FRAGMENT_DIR = REPO_ROOT / "changelog.d"
 
 UNRELEASED = "未发布"
 
-# 分类的固定顺序。中间五类来自 Keep a Changelog（用中文标题，因为条目本身是中文、
-# 而且这些标题会直接显示在应用内的更新提示里；「弃用」并进了「移除」）；首尾三类是本项目
-# 的扩展。这不是白名单——表外的新分类照常保留，只是排在这些之后。
-CATEGORY_ORDER = [
-    "破坏性变更",  # 本项目扩展：需要用户动手确认的改动，置顶最醒目
-    "本次亮点",  # 本项目扩展：这一版最值得看的几条，由碎片上的 highlight 标记决定
-    "新增",  # Added
-    "变更",  # Changed
-    "移除",  # Removed，含 Deprecated
-    "修复",  # Fixed
-    "安全",  # Security
-    "开发流程",  # 本项目扩展：只影响贡献者、不影响用户的改动
-]
+# (分类名, Release 正文表情, 碎片后缀或 None)。顺序即公告展示顺序；表外新分类排在其后。
+# 中间五类来自 Keep a Changelog（「弃用」并入「移除」），首尾三类为本项目扩展。
+_CATEGORIES = (
+    ("破坏性变更", "⚠️", "breaking"),
+    ("本次亮点", "🌟", None),  # 无后缀，由碎片上的 highlight 标记决定
+    ("新增", "✨", "feat"),
+    ("变更", "🔧", "change"),
+    ("移除", "🗑️", "remove"),
+    ("修复", "🐛", "fix"),
+    ("安全", "🔒", "security"),
+    ("开发流程", "🛠️", "dev"),  # 仅影响贡献者，不进公告
+)
+CATEGORY_ORDER = [name for name, _, _ in _CATEGORIES]
+CATEGORY_EMOJI = {name: emoji for name, emoji, _ in _CATEGORIES}
+FRAGMENT_TYPES = {suffix: name for name, _, suffix in _CATEGORIES if suffix}
 HIGHLIGHT_CATEGORY = "本次亮点"
 DEV_CATEGORY = "开发流程"
-# 只在给人看的 Release 正文与发版 PR 里给分类标题加的表情，分类名本身不变
-CATEGORY_EMOJI = {
-    "破坏性变更": "⚠️",
-    "本次亮点": "🌟",
-    "新增": "✨",
-    "变更": "🔧",
-    "移除": "🗑️",
-    "修复": "🐛",
-    "安全": "🔒",
-    "开发流程": "🛠️",
-}
-
-# 碎片文件名后缀 -> 分类。贡献者只需要选后缀，不用记中文分类名。
-FRAGMENT_TYPES = {
-    "breaking": "破坏性变更",
-    "feat": "新增",
-    "change": "变更",
-    "remove": "移除",
-    "fix": "修复",
-    "security": "安全",
-    "dev": "开发流程",
-}
 FRAGMENT_NAME = re.compile(
     r"^(?P<identifier>[A-Za-z0-9][A-Za-z0-9._-]*)\.(?P<type>"
     + "|".join(FRAGMENT_TYPES)
@@ -173,32 +161,14 @@ FRAGMENT_BETA_ONLY = re.compile(
     r"^beta-only:\s*(?P<value>true|yes|on|1|false|no|off|0)\s*$", re.IGNORECASE
 )
 BETA_ONLY_MARK = "（仅公测）"
-# 旧的半角写法 ` [仅公测]` 只解析不再书写，sync 会归一成全角
-BETA_ONLY_TAIL = re.compile(r"\s*(?:（仅公测）|\[仅公测\])$")
+BETA_ONLY_TAIL = re.compile(r"\s*（仅公测）$")
 
 # 碎片正文的字数上限：公告里一条只说「做了什么」，细节留在 PR 里。首行 JSON 的体积
 # 直接由它决定，放宽前先算一遍一个版本段会涨到多少。
 FRAGMENT_TEXT_LIMIT = 50
 
-# 项目键 -> 公告里显示的名字，顺序即同一分类内条目的顺序。碎片首行 `project: <键>` 只能
-# 从这里选（只有不进公告的「开发流程」碎片可以不写），公告里条目写成 `【名字】做了什么`。
-# 没有兜底键：每条改动都要归到一个专项或本体的一块，归不进的就近归（见 changelog.d/README.md）。
-# 加新专项时在这里加一行即可，旧条目不受影响。
+# 主程序模块键 -> 公告显示名，顺序即同一分类内条目的顺序。
 PROJECTS: Dict[str, str] = {
-    "maa": "MAA",
-    "end": "end",
-    "m9a": "M9A",
-    "hsr": "HSR",
-    "bgi": "bgi",
-    "zzz": "绝区零一条龙",
-    "okww": "ok-ww",
-    "oknte": "ok-nte",
-    "baah": "BAAH",
-    "whimbox": "奇想盒",
-    "mss": "MSS",
-    "src": "SRC",
-    "mfw": "MFW",
-    "general": "通用脚本",
     "home": "主页",
     "scheduler": "调度",
     "emulator": "模拟器",
@@ -207,16 +177,11 @@ PROJECTS: Dict[str, str] = {
     "settings": "设置",
     "update": "更新",
     "runtime": "Runtime",
+    "adapter": "专项适配",
 }
 PROJECT_RANK = {name: rank for rank, name in enumerate(PROJECTS.values())}
-# 改过名的项目：旧键与旧显示名只解析不再书写，sync 会归一成新名字
-PROJECT_KEY_ALIASES = {"maaend": "end", "bettergi": "bgi"}
-PROJECT_NAME_ALIASES = {"MaaEnd": "end", "BetterGI": "bgi"}
 # 条目开头的 `【项目】`；只有名字在项目表里的才算项目前缀，其余照原文当正文。
-# 旧写法 `(项目) ` 只解析不再书写，sync 会归一成中括号
-PROJECT_PREFIX = re.compile(
-    r"^(?:【(?P<name>[^【】]+)】\s*|\((?P<legacy>[^()]+)\) )(?=\S)"
-)
+PROJECT_PREFIX = re.compile(r"^【(?P<name>[^【】]+)】\s*(?=\S)")
 
 # Release 正文首行 JSON 的字符预算。Mirror 酱只保留 release_note 的前 20000 字符，首行
 # 必须完整留下，剩下的给可见正文与换行；beta.6 首行 29335 字符就是这么被截坏的。
@@ -247,24 +212,17 @@ NON_USER_FACING_PREFIXES = (
 CONTRIBUTOR_ONLY_CATEGORIES = (DEV_CATEGORY,)
 
 VERSION_PATTERN = re.compile(r"^v\d+\.\d+\.\d+(?:-[0-9A-Za-z.]+)?$")
-PRE_RELEASE_PATTERN = re.compile(r"^v(\d+)\.(\d+)\.(\d+)(?:-(alpha|beta|rc)\.(\d+))?$")
 
 RELEASE_HEADING = re.compile(
-    rf"^## \[(?P<version>[^\]]+)\] - (?P<date>{UNRELEASED}|\d{{4}}-\d{{2}}-\d{{2}})$"
+    r"^## \[(?P<version>[^\]]+)\] - (?P<date>\d{4}-\d{2}-\d{2})$"
 )
-# 顶部的未发布段（Keep a Changelog 的 `[Unreleased]`）：合并即入账的条目先放这里，
-# 「准备发版」再把它改成带版本号与日期的段。解析成 sections["未发布"]，日期记为「未发布」
+# 顶部的未发布段（Keep a Changelog 的 `[Unreleased]`）：「准备发版」会把它并入新版本段。
 UNRELEASED_HEADING = re.compile(rf"^## \[{UNRELEASED}\]$")
 # 底部的版本对比链接，由 render_changelog 重新生成，解析时跳过
 LINK_DEFINITION = re.compile(r"^\[[^\]]+\]:\s+\S+$")
-# 一个署名：现在写成 ` by @login`，GitHub 的 Release 页会自动把 @login 链到主页；
-# 旧条目里是 ` by [@login](https://github.com/login)`，两种都要认。碎片正文里出现它就是手写了署名
-SIGNATURE = re.compile(rf" by (?:\[@(?P<linked>[^\]]+)\]\([^)]*\)|@(?P<login>{LOGIN}))")
-# 条目末尾的整串署名：第一个必带 ` by `，后面的可以只用空格连着——旧机器人给多人条目
-# 补署名时写的就是 ` by [@a](..) [@b](..)`，已发布段里有几十条
-SIGNATURE_ONE = rf"(?:\[@[^\]]+\]\([^)]*\)|@{LOGIN})"
-SIGNATURE_TAIL = re.compile(rf" by {SIGNATURE_ONE}(?:(?: by)? {SIGNATURE_ONE})*$")
-SIGNATURE_LOGIN = re.compile(rf"\[@(?P<linked>[^\]]+)\]\([^)]*\)|@(?P<login>{LOGIN})")
+# 署名写法：` by @login`，GitHub 的 Release 页会自动把 @login 链到主页
+SIGNATURE = re.compile(rf" by @(?P<login>{LOGIN})")
+SIGNATURE_TAIL = re.compile(rf"(?: by @{LOGIN})+$")
 # 署名前面可选的 PR 号：` (#857)` 或合并多条后的 ` (#857, #858)`
 PR_REFS_TAIL = re.compile(r" \(#\d+(?:, #\d+)*\)$")
 PR_NUMBER = re.compile(r"#(\d+)")
@@ -372,8 +330,7 @@ def parse_changelog(text: str) -> Tuple[str, Sections, Dates]:
                 raise ChangelogError(f"第 {number} 行：版本 {version} 重复出现")
             if date == UNRELEASED and sections:
                 raise ChangelogError(
-                    f"第 {number} 行：只有文件顶部的第一段可以是未发布段"
-                    f"（`## [{UNRELEASED}]` 或旧写法 `## [vX.Y.Z] - {UNRELEASED}`，二者不能并存）"
+                    f"第 {number} 行：只有文件顶部的第一段可以是 `## [{UNRELEASED}]`"
                 )
             sections[version] = {}
             dates[version] = date
@@ -418,8 +375,7 @@ def parse_changelog(text: str) -> Tuple[str, Sections, Dates]:
             entry = stripped[2:].strip()
             if not entry:
                 raise ChangelogError(f"第 {number} 行：条目内容为空")
-            # 解析时就归一署名写法，sync 会把旧的带链接署名一次性改写成 ` by @x`
-            entry = normalize_entry(entry)
+            entry = split_entry(entry).render()
             items = sections[current_version][current_category]
             if entry in items:
                 raise ChangelogError(
@@ -526,136 +482,16 @@ def render_version_json(current_version: str, sections: Sections) -> str:
 # ---------------------------------------------------------------------------
 
 
-def version_key(version: str) -> Optional[Version]:
-    """校验 tag 为 vX.Y.Z[-phase.N] 后返回 PEP 440 Version；不合形态返回 None。"""
-
-    if PRE_RELEASE_PATTERN.match(version) is None:
-        return None
-    return Version(version)
-
-
-def is_prerelease(version: str) -> bool:
-    parsed = version_key(version)
-    return parsed is not None and parsed.is_prerelease
-
-
-def latest_version(versions: Iterable[str]) -> Optional[str]:
-    """一组 tag 里最新的那个；不合形态的（如 v5.4.0-dev-xxx）忽略。"""
-
-    parsed = [(version_key(v), v) for v in versions]
-    valid = [(key, v) for key, v in parsed if key is not None]
-    if not valid:
-        return None
-    return max(valid)[1]
-
-
-def next_version(
-    kind: str,
-    latest: Optional[str],
-    explicit: Optional[str] = None,
-) -> str:
-    """按发版类型从最新 tag 推出下一个版本号。
-
-    - beta：最新是 beta 则 N+1；最新是正式版则下一个次版本的 beta.1。
-    - stable：最新必须是 beta，转正同号。
-    - patch：最新必须是正式版，Z+1。
-    - explicit：用给定的版本号，但必须大于当前分支可达的最新 tag（在 release 线上打补丁时，
-      dev 上更新的 tag 不算；与任何已有 tag 重号由 release 另行拒绝）。
-    """
-
-    if kind == "explicit":
-        if not explicit:
-            raise ChangelogError("--kind explicit 必须同时给 --version")
-        if version_key(explicit) is None:
-            raise ChangelogError(
-                f"版本号 {explicit} 不合形态，应为 vX.Y.Z 或 vX.Y.Z-beta.N"
-            )
-        if latest is not None and version_key(explicit) <= version_key(latest):  # type: ignore[operator]
-            raise ChangelogError(f"版本号 {explicit} 没有大于最新 tag {latest}")
-        return explicit
-
-    if latest is None:
-        raise ChangelogError(
-            "找不到任何形如 vX.Y.Z 的 tag，请用 --kind explicit 指定版本号"
-        )
-
-    latest_version_obj = version_key(latest)
-    assert latest_version_obj is not None
-    major, minor, patch = latest_version_obj.release
-    latest_is_final = not latest_version_obj.is_prerelease
-    latest_is_beta = (
-        latest_version_obj.pre is not None and latest_version_obj.pre[0] == "b"
-    )
-    ordinal = latest_version_obj.pre[1] if latest_version_obj.pre is not None else 0
-
-    if kind == "beta":
-        if latest_is_beta:
-            return f"v{major}.{minor}.{patch}-beta.{ordinal + 1}"
-        if latest_is_final:
-            return f"v{major}.{minor + 1}.0-beta.1"
-        raise ChangelogError(
-            f"最新 tag {latest} 既不是 beta 也不是正式版，请用 --kind explicit 指定版本号"
-        )
-    if kind == "stable":
-        if latest_is_final:
-            raise ChangelogError(
-                f"最新 tag {latest} 已经是正式版；正式版的热修请用 --kind patch"
-            )
-        return f"v{major}.{minor}.{patch}"
-    if kind == "patch":
-        if not latest_is_final:
-            raise ChangelogError(
-                f"最新 tag {latest} 是预发布版，补丁版只能从正式版出；转正请用 --kind stable"
-            )
-        return f"v{major}.{minor}.{patch + 1}"
-    raise ChangelogError(f"未知的发版类型 {kind}")
-
-
-# ---------------------------------------------------------------------------
 # git
 # ---------------------------------------------------------------------------
 
 
-def git(*args: str, root: Path = REPO_ROOT) -> str:
-    """跑一条 git 命令并返回 stdout；失败抛 ChangelogError。"""
-
-    try:
-        completed = subprocess.run(
-            ["git", *args],
-            cwd=root,
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            check=True,
-        )
-    except FileNotFoundError as error:
-        raise ChangelogError("找不到 git 命令") from error
-    except subprocess.CalledProcessError as error:
-        raise ChangelogError(
-            f"git {' '.join(args)} 失败：{error.stderr.strip() or error.stdout.strip()}"
-        ) from error
-    return completed.stdout
-
-
 def git_available(root: Path = REPO_ROOT) -> bool:
     try:
-        git("rev-parse", "--is-inside-work-tree", root=root)
-    except ChangelogError:
+        git(root, "rev-parse", "--is-inside-work-tree")
+    except GitError:
         return False
     return True
-
-
-def reachable_tags(ref: str = "HEAD", root: Path = REPO_ROOT) -> List[str]:
-    """从 ref 可达的 v* tag。release 分支上只会看到自己这条线的 tag。"""
-
-    output = git("tag", "--list", "v*", "--merged", ref, root=root)
-    return [line.strip() for line in output.splitlines() if line.strip()]
-
-
-def all_tags(root: Path = REPO_ROOT) -> List[str]:
-    output = git("tag", "--list", "v*", root=root)
-    return [line.strip() for line in output.splitlines() if line.strip()]
 
 
 def changed_files(
@@ -663,7 +499,7 @@ def changed_files(
 ) -> List[Tuple[str, str]]:
     """base...head 之间的 (状态, 路径)。重命名按新路径记为 R。"""
 
-    output = git("diff", "--name-status", "--no-renames", f"{base}...{head}", root=root)
+    output = git(root, "diff", "--name-status", "--no-renames", f"{base}...{head}")
     result: List[Tuple[str, str]] = []
     for line in output.splitlines():
         if not line.strip():
@@ -675,8 +511,8 @@ def changed_files(
 
 def show_file(ref: str, path: str, root: Path = REPO_ROOT) -> Optional[str]:
     try:
-        return git("show", f"{ref}:{path}", root=root)
-    except ChangelogError:
+        return git(root, "show", f"{ref}:{path}")
+    except GitError:
         return None
 
 
@@ -797,7 +633,6 @@ def parse_fragment(path: Path, content: str) -> Fragment:
             if project is not None:
                 raise ChangelogError(f"{path.name}：project 只能写一次")
             project = project_match.group("project").lower()
-            project = PROJECT_KEY_ALIASES.get(project, project)
             continue
         highlight_match = FRAGMENT_HIGHLIGHT.match(stripped)
         if highlight_match and not body:
@@ -872,8 +707,8 @@ def default_identifier(root: Path = REPO_ROOT) -> str:
     branch = ""
     if git_available(root):
         try:
-            branch = git("rev-parse", "--abbrev-ref", "HEAD", root=root).strip()
-        except ChangelogError:
+            branch = git(root, "rev-parse", "--abbrev-ref", "HEAD").strip()
+        except GitError:
             branch = ""
     if branch in ("", "HEAD", "dev", "main", "master"):
         return datetime.now(RELEASE_TIMEZONE).strftime("%Y%m%d-%H%M%S")
@@ -886,21 +721,13 @@ def signature(login: str) -> str:
 
 
 def split_signatures(entry: str) -> Tuple[str, List[str]]:
-    """把条目拆成 (署名之前的部分, [署名登录名])。
-
-    只认条目末尾那一串署名，正文中间提到某人的链接不算；末尾那串里第一个带 ` by `，
-    后面的可以只用空格连着（旧机器人的多人写法），否则转正合并时跨 beta 段按正文去重
-    对不上、贡献者名单也会漏人。` by [@x](url)` 与 ` by @x` 两种写法都认。
-    """
+    """把条目拆成 (署名之前的部分, [署名登录名])。"""
 
     stripped = entry.rstrip()
     matched = SIGNATURE_TAIL.search(stripped)
     if matched is None:
         return stripped, []
-    logins = [
-        m.group("linked") or m.group("login")
-        for m in SIGNATURE_LOGIN.finditer(matched.group(0))
-    ]
+    logins = [m.group("login") for m in SIGNATURE.finditer(matched.group(0))]
     return stripped[: matched.start()].rstrip(), logins
 
 
@@ -969,18 +796,11 @@ def split_entry(entry: str) -> Entry:
     project: Optional[str] = None
     prefix = PROJECT_PREFIX.match(head)
     if prefix:
-        name = prefix.group("name") or prefix.group("legacy")
-        name = PROJECT_NAME_ALIASES.get(name, name)
+        name = prefix.group("name")
         if name in PROJECT_RANK:
             project = name
             head = head[prefix.end() :]
     return Entry(head, project, prs, logins, beta_only)
-
-
-def normalize_entry(entry: str) -> str:
-    """把条目归一成当前写法：旧的带链接署名改成 ` by @x`，多人署名每个都带 by。"""
-
-    return split_entry(entry).render()
 
 
 def public_categories(categories: Dict[str, List[str]]) -> Dict[str, List[str]]:
@@ -1059,13 +879,13 @@ def fragment_origin(
         return list(fragment.authors), pr_from_name
     relative = fragment.path.resolve().relative_to(root.resolve()).as_posix()
     output = git(
+        root,
         "log",
         "--diff-filter=A",
         "--format=%H%x00%an%x00%ae%x00%s",
         "--",
         relative,
-        root=root,
-    ).strip()
+    )
     if not output:
         return list(fragment.authors), pr_from_name
     # git log 最新在前，取第一行：碎片发版后会被删除，同名文件可能被后来的 PR 再次
@@ -1090,17 +910,6 @@ def fragment_origin(
     return ([name] if LOGIN_PATTERN.match(name) else []), pr
 
 
-def fragment_author(
-    fragment: Fragment,
-    repo: str = GITHUB_REPO,
-    token: Optional[str] = None,
-    root: Path = REPO_ROOT,
-    resolve_online: bool = True,
-) -> Optional[str]:
-    logins = fragment_origin(fragment, repo, token, root, resolve_online)[0]
-    return logins[0] if logins else None
-
-
 # ---------------------------------------------------------------------------
 # 生成物同步
 # ---------------------------------------------------------------------------
@@ -1117,18 +926,16 @@ def substitute_once(text: str, pattern: re.Pattern[str], value: str, where: str)
     return pattern.sub(lambda m: f'{m.group(1)}"{value}"', text, count=1)
 
 
-PACKAGE_JSON_VERSION = re.compile(r'(?m)^(\s*"version"\s*:\s*)"[^"]*"')
-APP_CONFIG_VERSION = re.compile(r'(?m)^(\s*VERSION\s*=\s*)"[^"]*"')
 PYPROJECT_VERSION = re.compile(r'(?m)^(version\s*=\s*)"[^"]*"')
-UV_LOCK_VERSION = re.compile(
-    r'(?m)^(\[\[package\]\]\nname = "auto-mas"\nversion = )"[^"]*"'
-)
-# (相对路径, 正则)：普通 PR 不许改动这四处的版本号取值
-VERSION_FIELDS = (
-    ("frontend/package.json", PACKAGE_JSON_VERSION),
-    ("app/core/config/manager.py", APP_CONFIG_VERSION),
-    ("pyproject.toml", PYPROJECT_VERSION),
-    ("uv.lock", UV_LOCK_VERSION),
+# (相对路径, 正则, 是否写入 PEP 440 写法)：普通 PR 不许改，发版同步时统一派生。
+VERSION_TARGETS = (
+    ("frontend/package.json", re.compile(r'(?m)^(\s*"version"\s*:\s*)"[^"]*"'), False),
+    ("pyproject.toml", PYPROJECT_VERSION, True),
+    (
+        "uv.lock",
+        re.compile(r'(?m)^(\[\[package\]\]\nname = "auto-mas"\nversion = )"[^"]*"'),
+        True,
+    ),
 )
 
 
@@ -1139,19 +946,29 @@ def extract_version_field(text: str, pattern: re.Pattern[str]) -> Optional[str]:
     return text[matched.end(1) :].split('"', 2)[1]
 
 
-def build_expected() -> Dict[Path, str]:
-    """算出每个生成物应有的完整内容。"""
+def read_state(root: Path = REPO_ROOT) -> Tuple[str, Sections, Dates]:
+    """读取唯一发行真源 res/version.json.version 与更新日志内容，并核对标题一致。"""
 
-    current_version, sections, dates = parse_changelog(read_text(CHANGELOG_PATH))
-    parsed_version = version_key(current_version)
-    if parsed_version is None:
+    current_version = read_release_version(read_text(root / "res/version.json"))
+    changelog_version, sections, dates = parse_changelog(
+        read_text(root / "CHANGELOG.md")
+    )
+    if changelog_version != current_version:
         raise ChangelogError(
-            f"版本号 {current_version} 无法转换成 PEP 440 写法，"
-            "只支持 vX.Y.Z 与 vX.Y.Z-(alpha|beta|rc).N"
+            f"CHANGELOG.md 顶部版本 {changelog_version} 与 res/version.json 的 version "
+            f"{current_version} 不一致，请勿手改更新日志标题"
         )
-    pep440_version = str(parsed_version)
+    return current_version, sections, dates
 
-    return {
+
+def generated_changes(
+    current_version: str, sections: Sections, dates: Dates
+) -> Dict[Path, str]:
+    """预检、同步和发版共用生成规则；全部生成成功后才允许写入。"""
+
+    pep440_version = str(Version(current_version))
+
+    expected = {
         REPO_ROOT / "plugins/auto_mas_core/host-dependencies.txt": (
             "# Generated by scripts/changelog.py from host pyproject.toml.\n"
             + "\n".join(
@@ -1161,44 +978,31 @@ def build_expected() -> Dict[Path, str]:
         ),
         CHANGELOG_PATH: render_changelog(sections, dates),
         VERSION_JSON_PATH: render_version_json(current_version, sections),
-        PACKAGE_JSON_PATH: substitute_once(
-            read_text(PACKAGE_JSON_PATH),
-            PACKAGE_JSON_VERSION,
-            current_version,
-            "frontend/package.json",
-        ),
-        APP_CONFIG_PATH: substitute_once(
-            read_text(APP_CONFIG_PATH),
-            APP_CONFIG_VERSION,
-            current_version,
-            "app/core/config/manager.py",
-        ),
-        PYPROJECT_PATH: substitute_once(
-            read_text(PYPROJECT_PATH),
-            PYPROJECT_VERSION,
-            pep440_version,
-            "pyproject.toml",
-        ),
-        UV_LOCK_PATH: substitute_once(
-            read_text(UV_LOCK_PATH),
-            UV_LOCK_VERSION,
-            pep440_version,
-            "uv.lock",
-        ),
+        **{
+            REPO_ROOT / relative: substitute_once(
+                read_text(REPO_ROOT / relative),
+                pattern,
+                pep440_version if use_pep440 else current_version,
+                relative,
+            )
+            for relative, pattern, use_pep440 in VERSION_TARGETS
+        },
+    }
+    return {
+        path: content
+        for path, content in expected.items()
+        if read_text(path) != content
     }
 
 
-def sync_generated() -> List[str]:
-    changed: List[str] = []
-    for path, expected in build_expected().items():
-        if read_text(path) != expected:
-            write_text(path, expected)
-            changed.append(str(path.relative_to(REPO_ROOT)).replace("\\", "/"))
-    return changed
+def write_changes(changes: Dict[Path, str]) -> List[str]:
+    for path, content in changes.items():
+        write_text(path, content)
+    return [path.relative_to(REPO_ROOT).as_posix() for path in changes]
 
 
 def command_sync() -> int:
-    changed = sync_generated()
+    changed = write_changes(generated_changes(*read_state()))
     if changed:
         print("已更新：")
         for name in changed:
@@ -1211,16 +1015,6 @@ def command_sync() -> int:
 # ---------------------------------------------------------------------------
 # check / guard
 # ---------------------------------------------------------------------------
-
-
-def check_generated() -> List[str]:
-    """返回与 CHANGELOG.md 不一致的生成物列表。"""
-
-    stale: List[str] = []
-    for path, expected in build_expected().items():
-        if read_text(path) != expected:
-            stale.append(str(path.relative_to(REPO_ROOT)).replace("\\", "/"))
-    return stale
 
 
 def pending_unreleased(sections: Sections, dates: Dates) -> int:
@@ -1246,16 +1040,10 @@ def check_version_floor(current_version: str, root: Path = REPO_ROOT) -> Optiona
 
     if not git_available(root):
         return None
-    try:
-        latest = latest_version(reachable_tags("HEAD", root))
-    except ChangelogError:
-        return None
+    latest = latest_version(reachable_tags("HEAD", root))
     if latest is None:
         return None
-    current_key = version_key(current_version)
-    if current_key is None:
-        raise ChangelogError(f"当前版本号 {current_version} 不合形态")
-    if current_key < version_key(latest):  # type: ignore[operator]
+    if Version(current_version) < Version(latest):
         raise ChangelogError(
             f"仓库里的版本号 {current_version} 小于已发布的 tag {latest}。"
             "这通常是合并时把别人的版本提升冲掉了，请以 dev 为准重新解决冲突。"
@@ -1288,6 +1076,7 @@ def check_pull_request(
     skip_changelog: bool,
     maintenance: bool,
     dev_ref: Optional[str],
+    current_version: str,
     root: Path = REPO_ROOT,
 ) -> List[str]:
     """PR 级别的规则，返回违规说明列表。
@@ -1302,8 +1091,8 @@ def check_pull_request(
     if dev_ref:
         # 目标是 release/* 的 PR，不论类型，都不得带入 dev 独有的提交（#673 那种事故的判据）。
         # 放在类型分流之前：发版 PR 被误改目标到 release/* 时同样要拦。
-        pr_commits = set(git("rev-list", f"{base}..HEAD", root=root).split())
-        dev_only = set(git("rev-list", f"{base}..{dev_ref}", root=root).split())
+        pr_commits = set(git(root, "rev-list", f"{base}..HEAD").split())
+        dev_only = set(git(root, "rev-list", f"{base}..{dev_ref}").split())
         leaked = sorted(pr_commits & dev_only)
         if leaked:
             problems.append(
@@ -1316,34 +1105,17 @@ def check_pull_request(
         return problems
 
     if kind == "release":
-        if list_fragments(root / "changelog.d"):
-            problems.append(
-                "发版 PR 合并时 changelog.d/ 必须已经清空，请重新运行「准备发版」"
-            )
-        current_version, sections, dates = parse_changelog(
-            read_text(root / "CHANGELOG.md")
-        )
-        pending_count = pending_unreleased(sections, dates)
-        if pending_count:
-            problems.append(UNRELEASED_PENDING_MESSAGE.format(count=pending_count))
-        base_text = show_file(base, "CHANGELOG.md", root)
-        if base_text:
+        base_version_text = show_file(base, "res/version.json", root)
+        if base_version_text is not None:
             # 过渡期目标分支顶部可能已经手工预留了同号的「未发布」段，所以只要求不倒退
-            base_version, _, _ = parse_changelog(base_text)
-            if version_key(current_version) < version_key(base_version):  # type: ignore[operator]
+            base_version = read_release_version(base_version_text)
+            if Version(current_version) < Version(base_version):
                 problems.append(
                     f"发版 PR 的版本号 {current_version} 比 {base} 上的 {base_version} 还旧"
                 )
-        latest = latest_version(reachable_tags("HEAD", root))
-        if latest is not None and version_key(current_version) <= version_key(latest):  # type: ignore[operator]
-            problems.append(
-                f"发版 PR 的版本号 {current_version} 没有比最新 tag {latest} 新"
-            )
-        # 超预算不拦：构建时会从本版段末尾熔断并开 issue，发版 PR 正文已预告会丢哪些
-        try:
-            plan_note_json(sections, current_version)
-        except ChangelogError as error:
-            problems.append(str(error))
+        check_release_version(
+            read_core_version(root, ref=base), read_core_version(root)
+        )
         return problems
 
     # normal
@@ -1377,7 +1149,7 @@ def check_pull_request(
                     f"普通 PR 不能改 {protected}，它只由发版 PR 更新；"
                     "更新日志请写成 changelog.d/ 下的碎片"
                 )
-        for relative, pattern in VERSION_FIELDS:
+        for relative, pattern, _ in VERSION_TARGETS:
             if relative not in paths:
                 continue
             before = show_file(base, relative, root)
@@ -1415,27 +1187,42 @@ def check_pull_request(
     return problems
 
 
-def check_release_sdk(target: str, actual: str) -> None:
-    """发行 SDK 必须与主程序目标的 PEP 440 版本一致。"""
-    parsed = version_key(target)
-    if parsed is None:
-        raise ChangelogError(
-            f"版本号 {target} 无法转换成 PEP 440 写法，"
-            "只支持 vX.Y.Z 与 vX.Y.Z-(alpha|beta|rc).N"
+def check_release_ready(
+    current_version: str,
+    sections: Sections,
+    dates: Dates,
+    fragments: List[Fragment],
+    latest: Optional[str],
+) -> NotePlan:
+    """准备发版、发版 PR 和构建发布共用同一套发行条件。"""
+    check_release_sdk(current_version, read_core_version(REPO_ROOT))
+    read_plugin_table(REPO_ROOT / "res/version-plugins.json", current_version)
+    problems = []
+    pending_count = pending_unreleased(sections, dates)
+    if pending_count:
+        problems.append(UNRELEASED_PENDING_MESSAGE.format(count=pending_count))
+    if latest is not None and Version(current_version) <= Version(latest):
+        problems.append(
+            f"仓库版本号 {current_version} 没有比最新 tag {latest} 新，"
+            "请先运行「准备发版」并合并发版 PR"
         )
-    expected = str(parsed)
-    if actual != expected:
-        raise ChangelogError(
-            f"发行 SDK {actual} 与主程序目标 {expected} 不一致，请重新运行「准备发版」"
+    if fragments:
+        problems.append(
+            f"changelog.d/ 里还有 {len(fragments)} 个未编译的碎片，请重新运行「准备发版」"
         )
+    if problems:
+        raise ChangelogError("\n".join(problems))
+    # 超预算时熔断，工作流再开 issue，不因公告过长阻止发布。
+    return plan_note_json(sections, current_version)
 
 
 def command_check(arguments: argparse.Namespace) -> int:
-    stale = check_generated()
+    current_version, sections, dates = read_state()
+    stale = generated_changes(current_version, sections, dates)
     if stale:
-        print("以下文件与 CHANGELOG.md 不一致：", file=sys.stderr)
-        for name in stale:
-            print(f"  - {name}", file=sys.stderr)
+        print("以下文件与 res/version.json 或生成规则不一致：", file=sys.stderr)
+        for path in stale:
+            print(f"  - {path.relative_to(REPO_ROOT).as_posix()}", file=sys.stderr)
         print(
             "\n请运行 `python scripts/changelog.py sync` 重新生成后提交。",
             file=sys.stderr,
@@ -1443,21 +1230,14 @@ def command_check(arguments: argparse.Namespace) -> int:
         return 1
 
     fragments = list_fragments()
-    current_version, sections, _ = parse_changelog(read_text(CHANGELOG_PATH))
-    if arguments.pr_kind == "release" or (
-        arguments.pr_base and arguments.pr_base.startswith("origin/release/")
-    ):
-        check_release_sdk(current_version, read_core_version(REPO_ROOT).value)
-        if arguments.pr_kind == "release" and arguments.pr_base:
-            check_release_version(
-                read_core_version(REPO_ROOT, ref=arguments.pr_base),
-                parse_version(str(Version(current_version))),
-            )
-    read_plugin_table(
-        REPO_ROOT / "res/version-plugins.json",
-        current_version if arguments.pr_kind == "release" else None,
-    )
     floor = check_version_floor(current_version)
+    if arguments.pr_kind == "release":
+        plan = check_release_ready(current_version, sections, dates, fragments, floor)
+    else:
+        if arguments.pr_base and arguments.pr_base.startswith("origin/release/"):
+            check_release_sdk(current_version, read_core_version(REPO_ROOT))
+        read_plugin_table(REPO_ROOT / "res/version-plugins.json")
+        plan = plan_note_json(sections, current_version, strict=False)
 
     problems: List[str] = []
     if arguments.pr_base:
@@ -1467,6 +1247,7 @@ def command_check(arguments: argparse.Namespace) -> int:
             skip_changelog=arguments.skip_changelog,
             maintenance=arguments.maintenance,
             dev_ref=arguments.dev_ref,
+            current_version=current_version,
         )
     if problems:
         print("更新日志检查未通过：", file=sys.stderr)
@@ -1478,7 +1259,7 @@ def command_check(arguments: argparse.Namespace) -> int:
     if floor:
         print(f"最新已发布 tag: {floor}")
     print(f"待发布碎片: {len(fragments)} 个")
-    print(describe_note_plan(plan_note_json(sections, current_version, strict=False)))
+    print(describe_note_plan(plan))
     return 0
 
 
@@ -1488,39 +1269,15 @@ def command_guard() -> int:
     首行 JSON 超预算不拦：release-note 会从本版段末尾熔断保证发版，工作流再开 issue。
     """
 
-    current_version, sections, dates = parse_changelog(read_text(CHANGELOG_PATH))
-    check_release_sdk(current_version, read_core_version(REPO_ROOT).value)
-    read_plugin_table(REPO_ROOT / "res/version-plugins.json", current_version)
-    latest = latest_version(reachable_tags("HEAD")) if git_available() else None
-    problems: List[str] = []
-    pending_count = pending_unreleased(sections, dates)
-    if pending_count:
-        problems.append(UNRELEASED_PENDING_MESSAGE.format(count=pending_count))
-    if latest is not None and version_key(current_version) <= version_key(latest):  # type: ignore[operator]
-        problems.append(
-            f"仓库版本号 {current_version} 没有比最新 tag {latest} 新，"
-            "请先运行「准备发版」并合并发版 PR"
-        )
+    current_version, sections, dates = read_state()
+    latest = check_version_floor(current_version)
+    plan = check_release_ready(
+        current_version, sections, dates, list_fragments(), latest
+    )
     if latest is not None and current_version in all_tags():
-        problems.append(f"tag {current_version} 已经存在，不能重复发布")
-    fragments = list_fragments()
-    if fragments:
-        problems.append(
-            f"changelog.d/ 里还有 {len(fragments)} 个未编译的碎片，"
-            "说明发版 PR 之后又合并了改动；请重新运行「准备发版」"
-        )
-    try:
-        plan = plan_note_json(sections, current_version)
-    except ChangelogError as error:
-        problems.append(str(error))
-    else:
-        if plan.cut:
-            print(f"注意：{describe_note_plan(plan)}", file=sys.stderr)
-    if problems:
-        print("发布守门未通过：", file=sys.stderr)
-        for problem in problems:
-            print(f"  - {problem}", file=sys.stderr)
-        return 1
+        raise ChangelogError(f"tag {current_version} 已经存在，不能重复发布")
+    if plan.cut:
+        print(f"注意：{describe_note_plan(plan)}", file=sys.stderr)
     print(f"可以发布 {current_version}")
     return 0
 
@@ -1567,22 +1324,22 @@ def unconfirmed_commits(
 
     if since is None or not git_available(root):
         return []
-    shas = git("rev-list", "--no-merges", f"{since}..HEAD", root=root).split()
+    shas = git(root, "rev-list", "--no-merges", f"{since}..HEAD").split()
     result: List[Tuple[str, str]] = []
     for sha in shas:
-        subject = git("log", "-1", "--format=%s", sha, root=root).strip()
+        subject = git(root, "log", "-1", "--format=%s", sha).strip()
         prefix = re.match(r"^([A-Za-z]+)", subject)
         if prefix and prefix.group(1).lower() in NON_USER_FACING_PREFIXES:
             continue
         files = git(
-            "show", "--name-only", "--format=", "--diff-filter=ACMR", sha, root=root
+            root, "show", "--name-only", "--format=", "--diff-filter=ACMR", sha
         ).split("\n")
         files = [f.strip().replace("\\", "/") for f in files if f.strip()]
         if any(f.startswith("changelog.d/") for f in files):
             continue
         # 只动了版本文件的提交（发版 PR、版本修正）不算用户可见改动
         bookkeeping = set(PROTECTED_FILES) | {
-            relative for relative, _ in VERSION_FIELDS
+            relative for relative, _, _ in VERSION_TARGETS
         }
         if set(files) <= bookkeeping:
             continue
@@ -1616,37 +1373,6 @@ def fragment_entries(
         )
         fresh.setdefault(fragment.target_category, []).append(entry.render())
     return fresh
-
-
-def absorb_fragments(
-    sections: Sections,
-    dates: Dates,
-    fragments: Sequence[Fragment],
-    authors: Dict[str, Union[None, str, Sequence[str]]],
-    prs: Optional[Dict[str, Optional[int]]] = None,
-) -> Tuple[Sections, Dates]:
-    """统一入账：把碎片编译进顶部的未发布段，没有就在最上面新建一个 `## [未发布]`。
-
-    顶部已经是未发布段（任一写法）就追加；顶部是已标日期的段——哪怕还没打 tag——也另起
-    未发布段，由 `guard` 拦住「发版 PR 之后又入账」的情况，让维护者重跑「准备发版」。
-    """
-
-    sections = {
-        v: {c: list(items) for c, items in cats.items()} for v, cats in sections.items()
-    }
-    dates = dict(dates)
-    first = next(iter(sections))
-    if dates[first] == UNRELEASED:
-        key = first
-    else:
-        key = UNRELEASED
-        sections = {UNRELEASED: {}, **sections}
-        dates = {UNRELEASED: UNRELEASED, **dates}
-    merge_entries(sections[key], fragment_entries(fragments, authors, prs))
-    sections[key] = order_categories(
-        {category: order_entries(items) for category, items in sections[key].items()}
-    )
-    return sections, dates
 
 
 def compile_release(
@@ -1698,14 +1424,12 @@ def compile_release(
     if target_key is None:
         raise ChangelogError(f"版本号 {target} 不合形态")
 
-    if not is_prerelease(target):
+    if not target_key.is_prerelease:
         # 转正：同号的 beta 段按从旧到新的顺序并入，读起来才是时间顺序
         cycle = [
             v
-            for v in sections
-            if (key := version_key(v)) is not None
-            and key.release == target_key.release
-            and key.is_prerelease
+            for v, key in parsed_versions(sections)
+            if key.release == target_key.release and key.is_prerelease
         ]
         rolled: Dict[str, List[str]] = {}
         for v in reversed(cycle):
@@ -1716,7 +1440,7 @@ def compile_release(
 
     merge_entries(pending, fragment_entries(fragments, authors, prs))
 
-    if not is_prerelease(target):
+    if not target_key.is_prerelease:
         # 先合并再丢：同项目同正文的重复已经并成一条、标记取并集，这时再丢才不会漏
         kept: Dict[str, List[str]] = {}
         for category, items in pending.items():
@@ -1733,8 +1457,8 @@ def compile_release(
             "没有任何可发布的内容：changelog.d/ 为空，顶部也没有未发布条目"
         )
 
-    for older in sections:
-        if version_key(older) is not None and version_key(older) >= target_key:  # type: ignore[operator]
+    for older, key in parsed_versions(sections):
+        if key >= target_key:
             raise ChangelogError(
                 f"CHANGELOG.md 里已经有不小于 {target} 的版本 {older}，版本号不能倒退"
             )
@@ -1884,53 +1608,6 @@ def resolve_origins(
     return authors, prs
 
 
-def command_absorb(arguments: argparse.Namespace) -> int:
-    """维护工具：碎片 → 顶部未发布段，删碎片，同步生成物。没碎片就什么都不做。"""
-
-    fragments = list_fragments()
-    if not fragments:
-        print("changelog.d/ 里没有待入账的碎片")
-        return 0
-    if not git_available():
-        raise ChangelogError("absorb 需要在 git 仓库里运行")
-    _, sections, dates = parse_changelog(read_text(CHANGELOG_PATH))
-    authors, prs = resolve_origins(fragments, arguments.repo, arguments.offline)
-    new_sections, new_dates = absorb_fragments(sections, dates, fragments, authors, prs)
-
-    write_text(CHANGELOG_PATH, render_changelog(new_sections, new_dates))
-    for fragment in fragments:
-        fragment.path.unlink()
-    changed = sync_generated()
-
-    absorbed = [
-        {
-            "fragment": fragment.path.name,
-            "pr": prs.get(fragment.path.name),
-            "authors": authors.get(fragment.path.name) or [],
-            "category": fragment.target_category,
-        }
-        for fragment in fragments
-    ]
-    if arguments.summary_file:
-        write_text(
-            Path(arguments.summary_file),
-            json.dumps({"absorbed": absorbed}, ensure_ascii=False, indent=2) + "\n",
-        )
-    if arguments.github_output:
-        refs = " ".join(f"#{item['pr']}" for item in absorbed if item["pr"])
-        with open(arguments.github_output, "a", encoding="utf-8") as output:
-            output.write(f"absorbed={len(absorbed)}\n")
-            output.write(f"prs={refs}\n")
-    print(f"已入账 {len(absorbed)} 个碎片到未发布段")
-    for item in absorbed:
-        pr = f" #{item['pr']}" if item["pr"] else ""
-        author = "".join(f" @{login}" for login in item["authors"])
-        print(f"  - {item['fragment']}{pr}{author}")
-    for name in changed:
-        print(f"  - 已更新 {name}")
-    return 0
-
-
 def validate_plugin_table(table: dict, target: Optional[str] = None) -> None:
     """开发清单允许 pending；发版 PR 和构建必须持有对应标签的完整快照。"""
     tag_pattern = r"v[0-9]+\.[0-9]+\.[0-9]+(?:-beta\.[0-9]+)?"
@@ -2024,8 +1701,7 @@ def release_plugin_table(path: Path, target: str) -> Optional[str]:
 
 
 def command_release(arguments: argparse.Namespace) -> int:
-    text = read_text(CHANGELOG_PATH)
-    current_version, sections, dates = parse_changelog(text)
+    _, sections, dates = read_state()
     fragments = list_fragments()
 
     if not git_available():
@@ -2037,9 +1713,8 @@ def command_release(arguments: argparse.Namespace) -> int:
     if target in every:
         raise ChangelogError(f"tag {target} 已经存在，请换一个版本号")
 
-    check_release_version(
-        read_core_version(REPO_ROOT), parse_version(str(Version(target)))
-    )
+    target_sdk = parse_version(str(Version(target)))
+    check_release_version(read_core_version(REPO_ROOT), target_sdk)
     date = arguments.date or datetime.now(RELEASE_TIMEZONE).strftime("%Y-%m-%d")
     authors, prs = resolve_origins(fragments, arguments.repo, arguments.offline)
 
@@ -2053,6 +1728,12 @@ def command_release(arguments: argparse.Namespace) -> int:
 
     table_path = REPO_ROOT / "res" / "version-plugins.json"
     table = release_plugin_table(table_path, target)
+    changes = generated_changes(target, new_sections, new_dates)
+    core_path = REPO_ROOT / CORE_PROJECT
+    changes[core_path] = render_core_version(read_text(core_path), target_sdk.value)
+    if table is not None:
+        changes[table_path] = table
+
     if arguments.dry_run:
         print(f"将发布 {target}（{arguments.kind}），基于 {latest or '无 tag'}")
         print("\n".join(render_section(new_sections[target])))
@@ -2063,15 +1744,9 @@ def command_release(arguments: argparse.Namespace) -> int:
             print(f"待确认: {sha} {subject}")
         return 0
 
-    write_text(CHANGELOG_PATH, render_changelog(new_sections, new_dates))
-    core_path = update_core_version(REPO_ROOT, str(Version(target)))
+    changed = write_changes(changes)
     for fragment in fragments:
         fragment.path.unlink()
-    changed = [core_path.relative_to(REPO_ROOT).as_posix(), *sync_generated()]
-
-    if table is not None:
-        write_text(table_path, table)
-        changed.append("res/version-plugins.json")
 
     body = render_pr_body(
         target,
@@ -2147,31 +1822,19 @@ def select_note_versions(sections: Sections, version: str) -> List[str]:
     key = version_key(version)
     if key is None:
         raise ChangelogError(f"版本号 {version} 不合形态")
-    ordered = [v for v in sections if version_key(v) is not None]
-    older = [v for v in ordered if version_key(v) <= key]  # type: ignore[operator]
+    if not key.is_prerelease and key.micro == 0:
+        return [version]
 
-    if is_prerelease(version):
-        selected = [
-            v
-            for v in older
-            if (parsed := version_key(v)) is not None
-            and parsed.is_prerelease
-            and parsed.release == key.release
-        ]
-    elif key.micro == 0:
-        selected = [version]
-    else:
-        selected = [
-            v
-            for v in older
-            if (parsed := version_key(v)) is not None
-            and not parsed.is_prerelease
-            and parsed.release[:2] == key.release[:2]
-        ]
-    if version not in selected:
-        selected.insert(0, version)
-    # 保持文件顺序（新在前）
-    return [v for v in ordered if v in selected]
+    selected = []
+    for tag, parsed in parsed_versions(sections):
+        if parsed > key:
+            continue
+        if key.is_prerelease:
+            if parsed.is_prerelease and parsed.release == key.release:
+                selected.append(tag)
+        elif not parsed.is_prerelease and parsed.release[:2] == key.release[:2]:
+            selected.append(tag)
+    return selected
 
 
 class NotePlan:
@@ -2344,15 +2007,17 @@ def render_release_note(
         )
         lines.append("")
 
-    ordered = [v for v in sections if version_key(v) is not None]
-    key = version_key(version)
-    if key is not None and (key.is_prerelease or key.micro != 0):
-        previous = next((v for v in ordered if version_key(v) < key), None)  # type: ignore[operator]
-    else:
-        previous = next(
-            (v for v in ordered if not is_prerelease(v) and version_key(v) < key),  # type: ignore[operator]
-            None,
-        )
+    key = Version(version)
+    # 转正时对比上一个正式版，公测和补丁版对比紧邻的上一版。
+    stable_only = not key.is_prerelease and key.micro == 0
+    previous = next(
+        (
+            tag
+            for tag, other in parsed_versions(sections)
+            if other < key and not (stable_only and other.is_prerelease)
+        ),
+        None,
+    )
     if previous:
         lines.append(
             f"**完整对比**：[{previous}...{version}]({REPO_URL}/compare/{previous}...{version})"
@@ -2412,7 +2077,7 @@ def render_cut_issue(
 
 
 def command_release_note(arguments: argparse.Namespace) -> int:
-    current_version, sections, _ = parse_changelog(read_text(CHANGELOG_PATH))
+    current_version, sections, _ = read_state()
     version = arguments.version or current_version
     note = render_release_note(sections, version)
     plan = plan_note_json(sections, version)
@@ -2451,7 +2116,6 @@ def command_add(arguments: argparse.Namespace) -> int:
         raise ChangelogError("碎片只能写一行")
     check_fragment_text(text, "碎片")
     project: Optional[str] = arguments.project.lower()
-    project = PROJECT_KEY_ALIASES.get(project, project)
     if project == "-":
         if FRAGMENT_TYPES[arguments.type] != DEV_CATEGORY:
             raise ChangelogError("只有 dev 碎片可以不写项目键，其余请从项目表里选一个")
@@ -2494,8 +2158,7 @@ def command_add(arguments: argparse.Namespace) -> int:
 
 
 def command_current(_: argparse.Namespace) -> int:
-    current_version, _, _ = parse_changelog(read_text(CHANGELOG_PATH))
-    print(current_version)
+    print(read_release_version(read_text(VERSION_JSON_PATH)))
     return 0
 
 
@@ -2571,16 +2234,6 @@ def build_parser() -> argparse.ArgumentParser:
         "--run-url", help="本次工作流运行的地址，发版 PR 正文里链接到它的摘要"
     )
 
-    absorb = subparsers.add_parser(
-        "absorb", help="维护工具：把碎片编译进顶部未发布段并删除"
-    )
-    absorb.add_argument("--repo", default=GITHUB_REPO, help="解析署名用的 owner/repo")
-    absorb.add_argument(
-        "--offline", action="store_true", help="不访问 GitHub API 解析署名"
-    )
-    absorb.add_argument("--summary-file", help="把入账清单写成 JSON")
-    absorb.add_argument("--github-output", help="把 absorbed / prs 写进 GITHUB_OUTPUT")
-
     note = subparsers.add_parser("release-note", help="渲染 Release 正文")
     note.add_argument("--version", help="默认当前版本")
     note.add_argument("--output", help="写到文件而不是标准输出")
@@ -2591,7 +2244,7 @@ def build_parser() -> argparse.ArgumentParser:
     note.add_argument("--run-url", help="写进 issue 的工作流运行链接")
 
     subparsers.add_parser("guard", help="构建发布前守门")
-    subparsers.add_parser("sync", help="从 CHANGELOG.md 同步各处生成物")
+    subparsers.add_parser("sync", help="从 res/version.json 同步各处生成物")
     subparsers.add_parser("current", help="打印当前版本号")
     return parser
 
@@ -2602,7 +2255,6 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         "add": command_add,
         "check": command_check,
         "release": command_release,
-        "absorb": command_absorb,
         "release-note": command_release_note,
         "guard": lambda _: command_guard(),
         "sync": lambda _: command_sync(),

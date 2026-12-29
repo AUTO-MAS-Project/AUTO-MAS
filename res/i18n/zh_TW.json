@@ -1369,6 +1369,7 @@
   "core.plan.toast.nameEmpty": "計劃表名稱不能為空",
   "core.plan.toast.nameInvalid": "計劃表名稱無效",
   "core.plan.toast.nameTooLong": "計劃表名稱不能超過50個字元",
+  "core.plan.toast.notFound": "計劃表已不存在",
   "core.plan.type.universal": "通用指令碼計劃表",
   "core.plan.universal.chooseScript": "選擇一個託管指令碼",
   "core.plan.universal.configured": "已配置",

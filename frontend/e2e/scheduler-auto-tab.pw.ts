@@ -42,7 +42,7 @@ for (const close of ['single', 'batch']) {
       running = false
       await page.evaluate(
         async ({ taskId, runInfo }) => {
-          const module = '/src/services/websocket/subscriptions.ts'
+          const module = '/src/core/websocket/subscriptions.ts'
           const { dispatchMessage } = await import(module)
           dispatchMessage({
             id: taskId,
@@ -73,7 +73,7 @@ for (const close of ['single', 'batch']) {
       const nextTaskId = '09dd65a9-b3bf-4eba-ace5-045491299990'
       await page.evaluate(
         async ({ targetId, taskId }) => {
-          const module = '/src/services/websocket/subscriptions.ts'
+          const module = '/src/core/websocket/subscriptions.ts'
           const { dispatchMessage } = await import(module)
           dispatchMessage({
             id: 'TaskManager',

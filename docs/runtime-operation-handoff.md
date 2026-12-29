@@ -86,7 +86,7 @@
 | `status` | `enum(6)` | `in_progress` \| `waiting_handoff` \| `ready` \| `needs_repair` \| `rolled_back` \| `cancelled`（`cancelled` 同时涵盖用户主动取消及不阻塞下次启动的运行中预检终止） |
 | `writer` | `string` | 固定 `"electron"` |
 | `createdAt` / `updatedAt` | `RFC3339` | UTC 时间戳 |
-| `target` | `object` | `appVersion`、`originAppVersion`、`lastSuccessfulAppVersion`、`sdkVersion`、`pythonVersion`、`platform`、`targetSourceCommit`、`sourceChannel` |
+| `target` | `object` | `appVersion`、`originAppVersion`、`lastSuccessfulAppVersion`、`sdkVersion`、`pythonVersion`、`core`、`targetSourceCommit`、`sourceChannel` |
 | `baseline` | `object` | 6 项基线指纹：`appVersion`、`sdkVersion`、`sourceCommit`、`environmentDigest`、`installedPluginsDigest`、`revocationSnapshotDigest`、`capturedAt` |
 | `lock` | `object \| null` | `{ path, sha256(裸64hex), sizeBytes, uvVersion, preservedVerbatim: true, generatedAt }`；无解/未完成为 `null` |
 | `candidate` | `object \| null` | `{ venvDir, pluginPins?, stagedSourceDir, installerPath, installerSha256, candidateDigest, verifiedAt }` |
@@ -178,7 +178,21 @@ T02（`python -m app.plugin.release_query`）提供 `catalog`、`yanks` 及并�
 
 ### 4.1 备份分工与现网 `UpgradeBackup` 衔接
 
-三目录全量备份。Runtime 声明 `operation.rotation.v1` 时，在线变更在 `backing_up` 请求 `operation prune-backups`，保留最近两份可用历史恢复点以及活动、修复和引用中的备份。写包预留完整恢复与临时快照空间，恢复按 ZIP 展开体积检查。容量不足返回 `INSUFFICIENT_DISK_SPACE`，只有在线备份明确在拆卸前拒绝时才允许解封接单。
+按 `#2878` 目录重构结论，操作备份的目标范围从三目录收窄为 **`["config", "data"]` 两目录**，不再包含 `history/`；同时通过目录归属重整取代维护排除表：
+
+- **`<data-root>` 目标分层（与 `<app-root>/runtime/` 严格隔离）**：
+  - **纳入操作备份**：`config/`（用户配置、插件配置、注册表，以及经 `NCryptProtectSecret` `LOCAL=user` 保护后收归 `config/setting.yaml` 的 `desktop-session` / `local-rdp` 账号凭据）、`data/`（`data.db`、`history.db` 及各脚本 `ConfigFile` / `Plans` 数据）。
+  - **不纳入操作备份**：
+    - `cache/`：`maafw_runtime_pool`、`maafw_agent_venvs`、`mfw`、`maafw_blobs`、`maafw_update_cache`、`replays`、`history-capture`、`downloads`（含 `GameApk`）、`hpatchz`、`fluxdown/bin`、插件市场缓存、uv 解析缓存、`script_update`；
+    - `state/`：`upgrade-backup-state.json`、`taskboard_state.json`、`desktop-session/pending_reboot_resolved.json`、`maafw_resolution_journal`、`maafw_notifications/delivery.sqlite3`、`fluxdown/{server,local}`；
+    - `backup/`（操作备份、升级备份、`GeneralBackups`、`migrations/` 旧档）、`history/`（运行附件日志/截图/录像）、`debug/`、`temp/`（含脚本 `Temp`、`fluxdown/install_tmp`、`_removal_staging`）。
+  - **一次性迁移**：通过主仓 `app/core/config/upgrade.py` 的 `.config-migration-v2.json`（`MIGRATION_RECORD`）新增迁移步骤一次性完成存量路径与凭据迁移，并收口各处 `Path.cwd()` 直拼路径到 `Config` 统一属性。迁入 `setting.yaml` 的 `LOCAL=user` 密文凭据跨机器/跨用户还原无法解密时须显式报错提示重新录入，不得静默回退。
+  - **两目录语义说明**：`data/history.db` 保留在 `data/` 随操作备份回滚（确保索引库结构可回退）；`history/` 不再回滚，回滚期间新产生的附件孤儿文件或已被 prune 的旧附件缺失属可接受的非致命状态。
+- **跨仓协商、旧包兼容与样例同步**：
+  - 实施两目录备份时，Runtime 在 `hello.capabilities` 宣告 `operation.two_dir_backup.v1` 后，主仓与 Runtime 统一切换为 `directories: ["config", "data"]`（新备份不再包含或扫描 `history/`，也无需维护排除表或恢复期排除保留逻辑）；未宣告该能力时保持原 `["config", "data", "history"]` 契约口径。
+  - 升级前生成的旧版三目录 ZIP（`directories: ["config", "data", "history"]`）在 `Restore` 时继续兼容校验与恢复。
+  - 双仓共享样例（`docs/fixtures/operation-handoff/` ↔ `testdata/handoff/`）在代码实现 PR 中原子更新，避免契约先改导致既有测试失配。
+- **容量预检与轮换**：Runtime 声明 `operation.rotation.v1` 时，在线变更在 `backing_up` 请求 `operation prune-backups`，保留最近两份可用历史恢复点以及活动、修复和引用中的备份。写包预留完整恢复与临时快照空间，恢复按 ZIP 展开体积检查。容量不足返回 `INSUFFICIENT_DISK_SPACE`，只有在线备份明确在拆卸前拒绝时才允许解封接单。
 
 - **纯 Go Runtime 零 SQLite 引擎绑定**：T01 只冻结三目录备份的公共接口字段（`executor`、`completedAt`、`verifiedAtStop`、`archivePath`/`archiveSha256`、`restoreRequiredBeforeConfigLoad`）与停稳复核语义（「确认在线备份覆盖旧后端最后一次写入则 `reused`，否则在停稳状态重备 `rebacked_up`」）；具体如何做停稳复核及处理业务数据目录内 SQLite WAL 快照，交由 T08 结合主仓与纯 Go Runtime 实码验证定型，**契约不强制纯 Go Runtime 内嵌 SQLite 引擎，也不在 T01 提前写死跨语言字节水印公式**。
 - **与现网 `UpgradeBackup` 衔接**：操作级归档（`<data-root>/backup/AUTO-MAS-op-<operationId>.zip`）与现网 `app/core/config/upgrade_backup.py`（`UpgradeBackup`）分阶段过渡——T08/T11 实施期间以 `active.json` 协调避免同一升级重复备份，T18 启用新架构后由新链路承接并退场旧入口。
