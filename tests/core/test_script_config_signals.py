@@ -702,10 +702,11 @@ async def test_hourly_cleanup_retries_only_confirmed_script_removals(
 
 
 async def test_restart_recovers_only_staged_data_still_referenced_by_config(
-    isolated_app_paths,
+    isolated_app_paths, monkeypatch
 ):
-    from app.core.config.layout import migrate_layout
+    from app.core.config.layout import finish_layout, migrate_layout
     from app.core.config.upgrade import MIGRATION_RECORD
+    from app.task.general.tools.backup_archive import list_mas_backups
 
     config = isolated_app_paths
     retained, deleted = uuid4(), uuid4()
@@ -724,13 +725,38 @@ async def test_restart_recovers_only_staged_data_still_referenced_by_config(
         directory = staging / str(uid)
         directory.mkdir(parents=True)
         (directory / "data.txt").write_text("saved", encoding="utf-8")
+        archive = directory / "GeneralBackups/mas/user/20261220-123456"
+        archive.mkdir(parents=True)
+        (archive / "account.ini").write_bytes(b"account")
 
-    # 升级先于托管集合激活，待恢复的唯一副本必须留在数据备份范围内。
-    migrate_layout(config, config.config_path / MIGRATION_RECORD)
+    record = config.config_path / MIGRATION_RECORD
+
+    async def restart():
+        migrate_layout(config, record)
+        scripts = ScriptConfigCollection.build(GeneralConfig, file=scripts_file)
+        monkeypatch.setattr(config, "ScriptConfig", scripts, raising=False)
+        await scripts.activate()
+        await config_manager.flush()
+        finish_layout(config, record, "absent")
+        config_manager.unregister_root(scripts)
+
+    rename = Path.rename
+
+    def deny_restore(source, target):
+        if source == staging / str(retained):
+            raise PermissionError("托管目录被占用")
+        return rename(source, target)
+
+    # 首次升级未能恢复，仍被引用的唯一副本要留在数据备份范围内。
+    with monkeypatch.context() as busy:
+        busy.setattr(Path, "rename", deny_restore)
+        await restart()
     assert (staging / str(retained) / "data.txt").is_file()
-    scripts = ScriptConfigCollection.build(GeneralConfig, file=scripts_file)
-    await scripts.activate()
+    assert not (staging / str(deleted)).exists()
 
+    await restart()
+    assert list_mas_backups(str(retained), "user") == ["20261220-123456"]
+    assert not list_mas_backups(str(deleted), "user")
     assert (config.data_path / str(retained) / "data.txt").read_text(
         encoding="utf-8"
     ) == "saved"
@@ -779,13 +805,12 @@ async def test_script_artifacts_follow_committed_removal(isolated_app_paths, wit
     await scripts.activate()
     uid = scripts.add(GeneralConfig)
     await scripts.commit()
-    if with_data:
-        (config.data_path / str(uid)).mkdir()
     files = [
-        config.temp_path / str(uid) / "Temp/file",
         config.backup_path / str(uid) / "MaaFWBackups/file",
         config.backup_path / str(uid) / "GeneralBackups/file",
     ]
+    if with_data:
+        files.append(config.data_path / str(uid) / "Temp/file")
     for file in files:
         file.parent.mkdir(parents=True)
         file.touch()

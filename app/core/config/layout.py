@@ -2,14 +2,13 @@
 
 from __future__ import annotations
 
-import base64
 import errno
 import importlib.util
 import json
 import os
 from collections.abc import Iterator
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 from uuid import UUID, uuid4
 
 from app.config import config_manager
@@ -23,6 +22,7 @@ if TYPE_CHECKING:
     from app.core.config.manager import AppConfig
 
 STEP = "data_directory_layout"
+MaaFWLayout = Literal["absent", "legacy", "current"]
 
 
 logger = get_logger("数据目录迁移")
@@ -81,7 +81,7 @@ def _rmdir_if_empty(folder: Path, root: Path) -> None:
 
 
 def _script_dirs(data: Path) -> Iterator[Path]:
-    if not data.is_dir():
+    if not data.is_dir() or data.is_symlink() or data.is_junction():
         return
     for script in data.iterdir():
         try:
@@ -93,7 +93,7 @@ def _script_dirs(data: Path) -> Iterator[Path]:
 
 
 def _legacy_credentials(path: Path) -> dict[str, Any]:
-    """迁移只检查外层格式，不要求当前 Windows 用户能解开所有账户的密文。"""
+    """原样迁移密码字符串，解码和重录提示由对应账号的登录入口负责。"""
     try:
         with path.open("rb") as stream:
             raw = stream.read(65537)
@@ -107,7 +107,7 @@ def _legacy_credentials(path: Path) -> dict[str, Any]:
                 value is None or value == {"mode": "credssp"}
             ):
                 continue
-            if not isinstance(value, str) or not base64.b64decode(value, validate=True):
+            if not isinstance(value, str):
                 raise ValueError
         return values
     except ValueError:
@@ -216,49 +216,30 @@ def _migrate_maafw(config: AppConfig) -> None:
         move_legacy_path(
             config.data_path / name, config.state_path / name, config.work_path
         )
-    for script in _script_dirs(config.data_path):
-        move_legacy_path(
-            script / "MaaFWBackups",
-            config.backup_path / script.name / "MaaFWBackups",
-            config.work_path,
-        )
     _rmdir_if_empty(config.data_path / "cache", config.work_path)
 
 
-def migrate_maafw_layout(config: AppConfig, record_path: Path) -> None:
+def migrate_maafw_layout(config: AppConfig, record_path: Path) -> MaaFWLayout:
     """插件环境就绪后才能判断当前选用的 MaaFW 是否支持新目录。"""
-    record = read_dict_file(record_path)
-    progress = record.setdefault("steps", {}).setdefault(STEP, {})
+    progress = read_dict_file(record_path).get("steps", {}).get(STEP, {})
     pending = progress.get("maafw_pending", False)
     complete = progress.get("state") == "complete"
     # 首次启动未安装插件时也可能有待归档的旧目录。保留检查点，支持后来安装旧插件。
-    installed = importlib.util.find_spec("maafw_interface") is not None
-    if not installed:
+    if importlib.util.find_spec("maafw_interface") is None:
         if not complete:
             _migrate_maafw(config)
-        deferred = True
-    else:
-        try:
-            from maafw_interface.native.layout import cache_root
-        except ImportError:
-            if not pending:
-                logger.warning("当前 MaaFW 插件仍使用旧目录，推迟迁移托管视图和运行池")
-            deferred = True
-        else:
-            if complete and not pending:
-                return
-            if cache_root(config.work_path) != config.cache_path:
-                raise ValueError("MaaFW 缓存目录与宿主不一致")
-            _migrate_maafw(config)
-            deferred = False
-    if deferred == pending:
-        return
-    if deferred:
-        progress["maafw_pending"] = True
-    else:
-        progress.pop("maafw_pending", None)
-    record.setdefault("version", 2)
-    write_file(record_path, record)
+        return "absent"
+    try:
+        from maafw_interface.native.layout import cache_root
+    except ImportError:
+        if not pending:
+            logger.warning("当前 MaaFW 插件仍使用旧目录，推迟迁移托管视图和运行池")
+        return "legacy"
+    if not complete or pending:
+        if cache_root(config.work_path) != config.cache_path:
+            raise ValueError("MaaFW 缓存目录与宿主不一致")
+        _migrate_maafw(config)
+    return "current"
 
 
 def migrate_layout(config: AppConfig, record_path: Path) -> bool:
@@ -316,13 +297,6 @@ def migrate_layout(config: AppConfig, record_path: Path) -> bool:
     ):
         for source in sources:
             move_legacy_path(data / source, state / "fluxdown" / name, config.work_path)
-    for script in _script_dirs(data):
-        move_legacy_path(script / "Temp", temp / script.name / "Temp", config.work_path)
-        move_legacy_path(
-            script / "GeneralBackups",
-            config.backup_path / script.name / "GeneralBackups",
-            config.work_path,
-        )
     for folder in (
         cfg / "desktop-session",
         cfg / "local-rdp",
@@ -333,12 +307,8 @@ def migrate_layout(config: AppConfig, record_path: Path) -> bool:
     return True
 
 
-def finish_layout(config: AppConfig, record_path: Path) -> None:
-    """旧升级步骤可能仍需读取原件，等转换和持久化完成才归档并提交检查点。"""
-    record = read_dict_file(record_path)
-    steps = record.setdefault("steps", {})
-    if steps.get(STEP, {}).get("state") == "complete":
-        return
+def _archive_legacy_files(config: AppConfig) -> None:
+    """旧升级步骤可能仍需读取原件，等转换和持久化完成才归档。"""
     target = config.backup_path / "migrations"
     # v2.0 的清理步骤只处理旧位置，不能删除现有的本机回放缓存。
     move_legacy_path(
@@ -360,6 +330,40 @@ def finish_layout(config: AppConfig, record_path: Path) -> None:
     ):
         for source in config.config_path.glob(pattern):
             move_legacy_path(source, target / source.name, config.work_path)
+
+
+def finish_layout(config: AppConfig, record_path: Path, maafw: MaaFWLayout) -> None:
+    """托管激活已恢复仍被引用的暂存目录，此时才能完整迁移历史还原点。"""
+    record = read_dict_file(record_path)
+    progress = record.setdefault("steps", {}).setdefault(STEP, {})
+    complete = progress.get("state") == "complete"
+    deferred = maafw != "current"
+    if complete and progress.get("maafw_pending", False) == deferred:
+        return
+
+    names = []
+    if not complete:
+        _archive_legacy_files(config)
+        names.append("GeneralBackups")
+    if maafw == "current" or (maafw == "absent" and not complete):
+        names.append("MaaFWBackups")
+    for script in _script_dirs(config.data_path):
+        for name in names:
+            move_legacy_path(
+                script / name, config.backup_path / script.name / name, config.work_path
+            )
+
+    # 仍被引用的托管可能因文件占用未能恢复，等下次启动再迁移其还原点。
+    for staged in _script_dirs(config.data_path / ".script-removals"):
+        if staged.name in config.ScriptConfig and any(
+            (staged / name).is_dir() for name in names
+        ):
+            return
+
+    if deferred:
+        progress["maafw_pending"] = True
+    else:
+        progress.pop("maafw_pending", None)
     record.setdefault("version", 2)
-    steps.setdefault(STEP, {})["state"] = "complete"
+    progress["state"] = "complete"
     write_file(record_path, record)

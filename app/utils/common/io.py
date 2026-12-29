@@ -406,7 +406,7 @@ def commit_native_config_snapshot(
     半成品快照, 下次恢复时按未提交丢弃。
 
     Args:
-        snapshot_path: 快照目录(如 temp/<script_id>/Temp)。
+        snapshot_path: 快照目录(如 data/<script_id>/Temp)。
         source_path: 脚本原生配置目录。
         script_id: 所属脚本, 供恢复时校验归属。
 

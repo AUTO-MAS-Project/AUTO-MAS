@@ -359,7 +359,8 @@ def test_layout_upgrade_preserves_settings_hardlinks_and_ledger(tmp_path):
     config_io.write_file(
         config / "desktop-session/credentials.json", {"user": {"mode": "credssp"}}
     )
-    config_io.write_file(config / "local-rdp/credentials.json", {"host/target": "AQID"})
+    rdp_accounts = {"host/target": "AQID", "host/damaged": "!!"}
+    config_io.write_file(config / "local-rdp/credentials.json", rdp_accounts)
     uid = "12345678-90ab-4cde-8000-123456789abc"
     fixtures = {
         "data/maafw_runner_jobs/job": "temp/maafw_runner_jobs/job",
@@ -381,13 +382,20 @@ def test_layout_upgrade_preserves_settings_hardlinks_and_ledger(tmp_path):
         "data/fluxdown_server/token": "state/fluxdown/server/token",
         "data/GameApk/game.apk": "cache/downloads/GameApk/game.apk",
         f"data/{uid}/GeneralBackups/save": f"backup/{uid}/GeneralBackups/save",
-        f"data/{uid}/Temp/config.temp": f"temp/{uid}/Temp/config.temp",
         "data/plugin-market-official-v2-cache.json": "cache/plugin-market-official-v2-cache.json",
     }
     for name in fixtures:
         path = tmp_path / name
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(name.encode())
+    # 旧版在换入账号配置后中断。升级后仍须按同级标记恢复原生配置。
+    snapshot = tmp_path / "data" / uid / "Temp"
+    live = tmp_path / "native"
+    live.mkdir()
+    (live / "config.ini").write_bytes(b"original")
+    config_io.commit_native_config_snapshot(snapshot, live, script_id=uid)
+    (live / "config.ini").write_bytes(b"injected")
+    config_io.mark_native_config_injected(snapshot, live, script_id=uid)
     link = tmp_path / "link"
     link.hardlink_to(tmp_path / "config/maafw_runtime_pool/library")
     startup = """
@@ -405,10 +413,15 @@ asyncio.run(run())
         assert not (tmp_path / old).exists()
         assert (tmp_path / new).read_bytes() == old.encode()
     assert link.samefile(tmp_path / "cache/maafw_runtime_pool/library")
+    assert (
+        config_io.recover_native_config(snapshot, live, expected_script_id=uid)
+        == "restored"
+    )
+    assert (live / "config.ini").read_bytes() == b"original"
     settings = config_io.read_dict_file(config / "setting.yaml")
     assert settings["WindowsCredentials"] == {
         "DesktopSession": {"user": {"mode": "credssp"}},
-        "LocalRdp": {"host/target": "AQID"},
+        "LocalRdp": rdp_accounts,
     }
     assert settings["Update"]["FluxdownPath"] == str(
         tmp_path / "cache/fluxdown/bin/fluxdown.exe"
@@ -455,7 +468,7 @@ async def test_windows_credentials_migrate_together_and_stay_private(
     monkeypatch.setattr(config, "setting", GlobalConfig.build(file=settings))
     await config.setting.activate()
     config_io.write_file(desktop, {"user": {"mode": "credssp"}})
-    config_io.write_file(rdp, {"host/target": "!!"})
+    config_io.write_file(rdp, {"host/target": []})
     with pytest.raises(ValueError, match="重新录入"):
         await migrate_windows_credentials(config)
     assert desktop.exists() and rdp.exists() and not record.exists()
@@ -489,7 +502,7 @@ async def test_windows_credentials_migrate_together_and_stay_private(
         not desktop.exists()
         and config_io.read_dict_file(settings)["WindowsCredentials"] == expected
     )
-    finish_layout(config, record)
+    finish_layout(config, record, "absent")
     assert record.exists()
 
 

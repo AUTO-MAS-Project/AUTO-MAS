@@ -229,7 +229,8 @@ class GeneralManager(ScriptManagerBase):
         if script_config_path is None:
             raise ValueError("ConfigPath未配置，请检查路径设置")
         self.script_config_path = script_config_path
-        self.temp_path = Config.temp_path / self.script_info.script_id / "Temp"
+        # 原生配置快照与同级 Temp.ready.json 必须一起保留到下次恢复。
+        self.temp_path = Config.data_path / self.script_info.script_id / "Temp"
 
         if self.script_config.Game.Enabled:
             if self.script_config.Game.Type == "Emulator":

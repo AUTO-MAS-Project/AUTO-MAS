@@ -425,7 +425,7 @@ async def upgrade_data(
         # 只有之前的 zzzod 旧用户备份出错时归外层 config_migration。
         await prepare_plugins()
     # 普通安装和本地源码库在插件初始化时才挂载，托管激活前再决定是否搬迁。
-    await asyncio.to_thread(
+    maafw_layout = await asyncio.to_thread(
         migrate_maafw_layout, config, config.config_path / MIGRATION_RECORD
     )
     if m9a_managed is None:
@@ -541,7 +541,7 @@ async def upgrade_data(
             database.commit()
 
     await asyncio.to_thread(
-        finish_layout, config, config.config_path / MIGRATION_RECORD
+        finish_layout, config, config.config_path / MIGRATION_RECORD, maafw_layout
     )
     if m9a_migration is not None and (m9a_migration.changed or m9a_migration.failure):
         await _settle_m9a_migration(config, m9a_migration)
