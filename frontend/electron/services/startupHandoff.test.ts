@@ -5,7 +5,11 @@ import { dirname, join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test'
 import { activeManifest } from './operationHandoffService'
 import { prepareOnlineHotUpdate } from './onlineHotUpdate'
-import { cancelScheduledWakeupQuit, finishScheduledWakeupQuit } from './scheduledWakeup'
+import {
+  cancelScheduledWakeupQuit,
+  finishScheduledWakeupQuit,
+  isLoginAutoStartLaunch,
+} from './scheduledWakeup'
 import { StartupHandoff } from './startupHandoff'
 import { patchConfigFile, saveWindowState } from '../utils/configFile'
 import { planCandidate } from './startupCandidate'
@@ -3548,4 +3552,25 @@ it('登录自启接管旧升级记录时不自动重试撤包', async () => {
   expect(boundary.query).toHaveBeenCalledTimes(1)
   expect(actions).not.toContain('boot')
   expect(actions).not.toContain('activate')
+})
+
+it('login-only retry does not follow --auto-start into a manual restart', () => {
+  const argv = process.argv
+  try {
+    expect(isLoginAutoStartLaunch([argv[0], '--auto-start'])).toBe(true)
+    expect(isLoginAutoStartLaunch([argv[0]])).toBe(false)
+    expect(isLoginAutoStartLaunch([argv[0], '--scheduled-wakeup'])).toBe(false)
+    expect(isLoginAutoStartLaunch([argv[0], '--auto-start', '--scheduled-wakeup'])).toBe(false)
+
+    process.argv = [argv[0], '--auto-start']
+    cancelScheduledWakeupQuit()
+    finishScheduledWakeupQuit({ restart: true })
+    expect(boundary.relaunch).toHaveBeenCalledOnce()
+    const args = boundary.relaunch.mock.calls[0][0].args
+    expect(args).toEqual(['--auto-start', '--mas-restart'])
+    expect(isLoginAutoStartLaunch([argv[0], ...args])).toBe(false)
+  } finally {
+    process.argv = argv
+    cancelScheduledWakeupQuit()
+  }
 })

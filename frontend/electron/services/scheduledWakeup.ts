@@ -73,6 +73,10 @@ export function isRestartLaunch(argv: readonly string[]): boolean {
   return argv.includes(RESTART_ARGUMENT)
 }
 
+export function isLoginAutoStartLaunch(argv: readonly string[]): boolean {
+  return argv.includes('--auto-start') && !isScheduledWakeupLaunch(argv) && !isRestartLaunch(argv)
+}
+
 /** 客户端准备开始后，保留来源供失败重试，直到后端真正就绪。 */
 export function captureScheduledWakeupContext(): {
   scheduledWakeup: boolean
