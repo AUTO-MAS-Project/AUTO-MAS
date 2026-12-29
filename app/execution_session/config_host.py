@@ -16,11 +16,11 @@ from app.config.core.manager import _x_tokens
 from app.config.core.node import ConfigNode, LockTicket
 from app.config.core.remote import CommitReceipt, commit_receipt, transaction_bridge
 from app.config.fields import is_trigger_model_field, is_virtual_model_field
-from app.config.signals import FieldChangeEvent
-from app.config.task_fields import _same_task_value, _task_writes
+from app.config.signals import CollectionChangeEvent, FieldChangeEvent
+from app.config.task_fields import _task_writes
 
-from .config_view import Lease, encode_fields
-from .config_wire import pack, pack_error, unpack
+from .config_view import Lease
+from .config_wire import encode_update, pack, pack_error, restore_update, unpack
 from .errors import SessionUnavailable
 from .protocol import TRANSACTION_SERVICES, Frame
 
@@ -272,9 +272,10 @@ class _Owner:
             "revoked": revoked,
         }
         receipt = CommitReceipt(asyncio.current_task())
+        requested = set(data.get("observe", ()))
         watched = {
             id(lease.nodes[key]): (lease, key)
-            for key in data.get("observe", ())
+            for key in requested
             for lease in authorized
             if key in lease.nodes and lease.key not in revoked
         }
@@ -322,6 +323,10 @@ class _Owner:
                 try:
                     if method in ("cfg.commit", "cfg.update"):
                         receipt.target = lease.resolve(data["node"])
+                        # 局部账号视图也靠实际成功的新增事件确认成员归属。
+                        if lease.partial(receipt.target):
+                            watched[id(receipt.target)] = lease, data["node"]
+                            receipt.watched.add(id(receipt.target))
                     result["value"] = await self._invoke(lease, method, data)
                 finally:
                     if not self.stack:
@@ -349,6 +354,7 @@ class _Owner:
         result["tx"] = self.tx
         if method == "cfg.end" and not self.stack:
             self.using.clear()
+        result["events"] = _collect_events(receipt, watched, requested)
         if method not in (
             "cfg.begin",
             "cfg.read",
@@ -365,14 +371,6 @@ class _Owner:
                     )
                     if state := lease.snapshot(working=bool(self.stack), force=force):
                         result["views"].append(state)
-        for event in receipt.events:
-            sender = (
-                event.node if isinstance(event, FieldChangeEvent) else event.collection
-            )
-            if (target := watched.get(id(sender))) is not None:
-                lease, key = target
-                if lease.current() and (item := lease.observation(event)) is not None:
-                    result.setdefault("events", []).append({"node": key, **item})
         return result
 
     async def _invoke(self, lease: Lease, method: str, data: Frame) -> Any:
@@ -464,18 +462,10 @@ class _Owner:
                     lease.validated.pop(ref, None)
                 raw = unpack(data["input"], type(node))
                 other = node.validate_update(raw)
-                _check_update(lease, node, other)
+                result = encode_update(other, lease.fields(node))
                 validation = uuid4().hex
                 lease.validated[validation] = node, other
-                return {
-                    "ref": validation,
-                    "fields": encode_fields(other, lease.fields(node), cold=True),
-                    "supplied": {
-                        name: list(other.__dict__[name].model_fields_set)
-                        for name in type(node)._cfg_group_fields
-                        if name in other.model_fields_set
-                    },
-                }
+                return {"ref": validation, **result}
             if method == "cfg.update":
                 other = _update_input(lease, node, data)
                 await node.update(other, check_visibility=data["check_visibility"])
@@ -483,51 +473,47 @@ class _Owner:
         raise SessionUnavailable("不支持的配置操作")
 
 
+def _collect_events(
+    receipt: CommitReceipt,
+    watched: dict[int, tuple[Lease, str]],
+    requested: set[str],
+) -> list[Frame]:
+    """在生成视图前确认新成员归属，再按订阅返回事件。原始新增参数留在调用方。"""
+    events = []
+    for event in receipt.events:
+        sender = event.node if isinstance(event, FieldChangeEvent) else event.collection
+        lease, key = watched[id(sender)]
+        index = None
+        if isinstance(event, CollectionChangeEvent):
+            index = receipt.additions.get(id(event.add_arguments))
+            if index is not None and lease.partial(sender) and event.entry is not None:
+                lease.created.add(lease.handle(event.entry))
+        if (
+            key in requested
+            and lease.current()
+            and (item := lease.observation(event)) is not None
+        ):
+            events.append({"node": key, "op": index, **item})
+    return events
+
+
 def _update_input(lease: Lease, node: ConfigEntry, data: Frame) -> ConfigEntry:
+    """还原冷态对象，写入校验交给目标节点的原生 update。"""
     ref = data["ref"]
-    other = None
-    if ref is not None:
+    if ref is None:
+        other = type(node).build()
+    else:
         validated = lease.validated.get(ref)
         if validated is None or validated[0] is not node:
             raise SessionUnavailable("校验结果已失效或不属于目标节点")
-        # 同一校验结果可由多个调用者复用。每次只改本次调用的冷态分组与显式字段集。
+        # 校验结果允许跨调用复用，每次更新各自持有分组和显式字段集。
         other = validated[1].model_copy()
         for name in type(other)._cfg_group_fields:
             group_copy = other.__dict__[name].model_copy()
             object.__setattr__(group_copy, "_entry", other)
             object.__setattr__(other, name, group_copy)
-    changes: dict[str, dict[str, Any]] = {}
-    for group, fields in data["fields"].items():
-        if group not in lease.fields(node):
-            raise SessionUnavailable("配置分组不可用")
-        changes[group] = {}
-        for name, value in fields.items():
-            spec = lease.spec(node, group, name)
-            if other is None or not _same_task_value(
-                pack(other.__dict__[group].__dict__[name]), value
-            ):
-                changes[group][name] = unpack(value, spec.annotation)
-    if other is None:
-        # 自建冷态对象整体校验。另一节点的差量仅由当前目标补齐，不能借用源节点的依赖。
-        other = (
-            node.validate_update(changes)
-            if data.get("validated")
-            else type(node).model_validate(changes)
-        )
-    else:
-        # 保留宿主补全的依赖。调用方还可增删显式字段，包括把补全值显式写回。
-        other.model_fields_set.clear()
-        other.model_fields_set.update(changes)
-        for group, values in changes.items():
-            target = other.__dict__[group]
-            target.__dict__.update(values)
-            for name, value in values.items():
-                target.__pydantic_validator__.validate_assignment(
-                    target, name, value, context={"entry": other}
-                )
-            target.model_fields_set.clear()
-            target.model_fields_set.update(data["fields"][group])
-    _check_update(lease, node, other)
+
+    restore_update(other, data, allowed=lease.fields(node))
     return other
 
 
@@ -547,13 +533,6 @@ def _effect(
     return "staged" if method == "cfg.stage" else "unchanged"
 
 
-def _check_update(lease: Lease, node: ConfigEntry, other: ConfigEntry) -> None:
-    for group in type(node)._cfg_group_fields:
-        if group in other.model_fields_set:
-            for key in other.__dict__[group].model_fields_set:
-                lease.spec(node, group, key)
-
-
 def _stage(lease: Lease, node: ConfigNode, op: Frame) -> None:
     kind = op["kind"]
     if isinstance(node, ConfigEntry) and kind == "field_set":
@@ -566,12 +545,11 @@ def _stage(lease: Lease, node: ConfigNode, op: Frame) -> None:
     if not isinstance(node, ConfigCollection):
         raise TypeError("操作不适用于该配置节点")
     if lease.partial(node):
-        if kind == "collection_add":
-            uid = UUID(op["uid"])
-            if uid in node.effective.data:
-                raise ValueError("成员已存在")
-            lease.created.add(uid)
-        elif kind != "collection_remove" or UUID(op["uid"]) not in lease.created:
+        if kind not in ("collection_add", "collection_remove"):
+            raise SessionUnavailable("不能用局部账号视图覆盖未租用成员")
+        # 只检查成员归属。是否重复由原生提交按队列顺序判定，允许先删后加。
+        member = node.effective.data.get(UUID(op["uid"]))
+        if member is not None and not lease.owns(member):
             raise SessionUnavailable("不能用局部账号视图覆盖未租用成员")
     if kind == "collection_add":
         uid_arg = unpack(op["uid_arg"])

@@ -630,8 +630,11 @@ class Accounts:
             )
             yield entry
         finally:
-            self._unmount(user)
-            await self.bridge.call("release_user", uid=uid)
+            try:
+                await self.config.wait_observers(result["view"]["lease"])
+            finally:
+                self._unmount(user)
+                await self.bridge.call("release_user", uid=uid)
 
 
 class WorkerDownloads:

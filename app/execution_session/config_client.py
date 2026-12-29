@@ -3,38 +3,44 @@
 from __future__ import annotations
 
 import asyncio
+import inspect
 import weakref
-from collections.abc import Awaitable, Callable
+from collections.abc import Callable
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from functools import partial
 from typing import TYPE_CHECKING, Any
 from uuid import UUID, uuid4
 
-from app.config import (
-    CollectionAddArguments,
-    ConfigCollection,
-    ConfigEntry,
-    config_manager,
-)
+from app.config import ConfigCollection, ConfigEntry, config_manager
 from app.config.core.collection import CollectionOrderItem
 from app.config.core.manager import execution_owner
-from app.config.core.node import ConfigNode, LockTicket, NodeState
+from app.config.core.node import ConfigNode, LockTicket, NodeState, _dispatch
 from app.config.core.remote import transaction_bridge
 from app.config.core.staging import StagedOp, StageKind
 from app.config.fields.encrypted import EncryptedValue
-from app.config.signals import CollectionChangeEvent, ConfigEvent, FieldChangeEvent
+from app.config.signals import (
+    CollectionChangeEvent,
+    ConfigEvent,
+    FieldChangeEvent,
+    WrappedSignal,
+)
 from app.core.background_tasks import wait_until_settled
+from app.utils import get_logger
 
-from .config_wire import pack, unpack, unpack_error
+from .config_wire import (
+    encode_update,
+    pack,
+    restore_fields,
+    restore_update,
+    unpack,
+    unpack_error,
+)
 from .errors import SessionUnavailable
 from .protocol import Frame
 
 if TYPE_CHECKING:
     from .rpc_bridge import Bridge
-
-
-type _Members = dict[str, tuple[ConfigNode, CollectionAddArguments | None]]
 
 
 @dataclass(frozen=True)
@@ -55,7 +61,6 @@ class _Caller:
     pending: ConfigNode | None = None
     operations: list[Frame] = field(default_factory=list)
     staged: set[tuple[str | None, int]] = field(default_factory=set)
-    members: _Members = field(default_factory=dict)
 
 
 @dataclass
@@ -70,7 +75,19 @@ class _Handle:
     exclusive: bool
 
 
-type _Observer = tuple[ConfigNode, Callable[[ConfigEvent], Awaitable[None]], dict]
+@dataclass
+class _Observer:
+    lease: str
+    sender: ConfigNode
+    receivers: tuple[WrappedSignal, ...]
+    batch: tuple[StagedOp, ...] = ()
+    members: dict[str, ConfigNode] = field(default_factory=dict)
+
+    def capture_members(self, handles: dict[int, _Handle]) -> None:
+        if isinstance(self.sender, ConfigCollection):
+            for entry in self.sender.effective.data.values():
+                if handle := handles.get(id(entry)):
+                    self.members[handle.key] = entry
 
 
 def _operation(op: StagedOp) -> Frame:
@@ -95,39 +112,6 @@ def _operation(op: StagedOp) -> Frame:
     }
 
 
-def _fill(entry: ConfigEntry, content: Frame) -> None:
-    for group, fields in content.items():
-        model = entry.__dict__[group]
-        for name, raw in fields.items():
-            value = unpack(raw, type(model).model_fields[name].annotation, trusted=True)
-            object.__setattr__(model, name, value)
-
-
-def _event(
-    node: ConfigNode, item: Frame, members: _Members, types: dict
-) -> ConfigEvent:
-    if isinstance(node, ConfigEntry):
-        group, name = item["group"], item["field"]
-        spec = type(node.__dict__[group]).model_fields[name]
-        old, new = unpack(item["values"], spec.annotation, trusted=True)
-        return FieldChangeEvent("set", node, group, name, new, old)
-    assert isinstance(node, ConfigCollection)
-    uid = UUID(item["uid"]) if item["uid"] else None
-    entry, arguments = members.get(item["member"], (node.effective.data.get(uid), None))
-    old_order, order = unpack(item["orders"], CollectionOrderItem, trusted=True)
-    return CollectionChangeEvent(
-        kind=item["kind"],
-        collection=node,
-        uid=uid,
-        entry=entry,
-        add_arguments=arguments if item["kind"] == "add" else None,
-        entry_type=types.get(item["type"]),
-        old_order=old_order,
-        order=order,
-        reloaded_uids=unpack(item["reloaded"]),
-    )
-
-
 class ConfigClient:
     def __init__(self, bridge: Bridge):
         self.bridge = bridge
@@ -137,6 +121,7 @@ class ConfigClient:
         self.versions: dict[str, int] = {}
         self._retired: dict[str, set[str]] = {}
         self.types: dict[str, dict[str, type]] = {}
+        self._notifying: dict[asyncio.Future, str] = {}
         self.callers: weakref.WeakKeyDictionary = weakref.WeakKeyDictionary()
         self.tickets: ContextVar[tuple[str, ...]] = ContextVar(
             "remote_locks", default=()
@@ -263,7 +248,7 @@ class ConfigClient:
         target._activation_state = NodeState.ACTIVE
         if isinstance(node, ConfigEntry):
             target = node.effective
-            _fill(target, view["fields"])
+            restore_fields(target, view["fields"], trusted=True)
             for name, state in view["collections"].items():
                 self._merge(
                     node.__dict__[name], state, key, shared=shared, workspace=workspace
@@ -304,8 +289,15 @@ class ConfigClient:
             object.__setattr__(target, "data", members)
             object.__setattr__(target, "order", order)
 
-    @staticmethod
-    def _deleted(node: ConfigNode, *, workspace: bool) -> None:
+    def _deleted(self, node: ConfigNode, *, workspace: bool) -> None:
+        # 仅遍历本地已装配的树。经双键集合的公开迭代器会向宿主读取已删除的成员。
+        children = (
+            node.effective.data.values()
+            if isinstance(node, ConfigCollection)
+            else node.iter_children()
+        )
+        for child in children:
+            self._deleted(child, workspace=workspace)
         if workspace:
             node._build_workspace()
         node.effective._deleted = True
@@ -396,20 +388,21 @@ class ConfigClient:
         return reply.get("value")
 
     def _observers(self, method: str, request: Frame) -> dict[str, _Observer]:
-        if method not in ("commit", "update", "invoke", "service", "end"):
+        if method not in ("commit", "update", "invoke", "service"):
             return {}
         observers = {}
         for handle in list(self.handles.values()):
             sender = handle.node()
             if sender is None or handle.lease not in request["leases"]:
                 continue
-            if (notify := sender._instance_observer()) is not None:
-                previous = (
-                    sender.effective.data
-                    if isinstance(sender, ConfigCollection)
-                    else {}
-                )
-                observers[handle.key] = sender, notify, previous
+            if receivers := sender._instance_observers():
+                observer = _Observer(handle.lease, sender, receivers)
+                if handle.key == request.get("node") and isinstance(
+                    sender, ConfigCollection
+                ):
+                    observer.batch = tuple(sender._current_staged())
+                observer.capture_members(self.handles)
+                observers[handle.key] = observer
         if observers:
             request["observe"] = list(observers)
         return observers
@@ -440,42 +433,86 @@ class ConfigClient:
                 pass  # 处理已确认效果后统一传播首次取消。
             return cancel.result(), exc
 
-    def _remember_members(
-        self,
-        members: _Members,
-        observers: dict[str, _Observer],
-        target: ConfigNode | None,
-        results: list[Frame],
-    ) -> None:
-        # 显式事务到根边界才通知。按宿主的成员句柄保留原实例，避免同 UID 重新添加时串用。
-        for sender, _, previous in observers.values():
-            if not isinstance(sender, ConfigCollection):
-                continue
-            current = sender.effective.data
-            for uid, entry in previous.items():
-                if current.get(uid) is not entry and (
-                    handle := self.handles.get(id(entry))
-                ):
-                    members.setdefault(handle.key, (entry, None))
-            if sender is target:
-                # 原始参数仅取自调用者自己的暂存，宿主不会回传含私有字段的载荷。
-                for op, result in zip(sender._current_staged(), results, strict=False):
-                    if (
-                        result["ok"]
-                        and op.add_arguments is not None
-                        and (entry := current.get(op.uid)) is not None
-                    ):
-                        members.setdefault(
-                            self._handle(entry).key, (entry, op.add_arguments)
-                        )
+    def _event(self, observer: _Observer, item: Frame) -> ConfigEvent:
+        node = observer.sender
+        if isinstance(node, ConfigEntry):
+            group, name = item["group"], item["field"]
+            spec = type(node.__dict__[group]).model_fields[name]
+            old, new = unpack(item["values"], spec.annotation, trusted=True)
+            return FieldChangeEvent("set", node, group, name, new, old)
+
+        assert isinstance(node, ConfigCollection)
+        uid = UUID(item["uid"]) if item["uid"] else None
+        entry_type = self.types[item["node"]].get(item["type"])
+        member = item["member"]
+        if member is not None and member not in observer.members:
+            # 同一批次内新增又删除的成员不在前后任一视图中。按实例句柄复用其已删除引用。
+            assert entry_type is not None
+            entry = entry_type.build(uid=uid, parent=node)
+            entry._activation_state = NodeState.ACTIVE
+            self._deleted(entry, workspace=False)
+            observer.members[member] = entry
+        index = item["op"]
+        old_order, order = unpack(item["orders"], CollectionOrderItem, trusted=True)
+        return CollectionChangeEvent(
+            kind=item["kind"],
+            collection=node,
+            uid=uid,
+            entry=observer.members.get(member),
+            add_arguments=observer.batch[index].add_arguments
+            if index is not None
+            else None,
+            entry_type=entry_type,
+            old_order=old_order,
+            order=order,
+            reloaded_uids=unpack(item["reloaded"]),
+        )
+
+    def _publish_sync(self, lease: str, notify: Callable[[], object]) -> None:
+        # 同步边界不能阻塞事件循环。同步接收者当场执行，异步结果由租约负责等完。
+        result = notify()
+        if inspect.isawaitable(result):
+            task = asyncio.ensure_future(result)
+            self._notifying[task] = lease
+            task.add_done_callback(self._notified)
+
+    def _notified(self, task: asyncio.Future) -> None:
+        del self._notifying[task]
+        if not task.cancelled() and (error := task.exception()) is not None:
+            get_logger("配置观察").opt(exception=error).warning("配置事务观察回调失败")
+
+    async def wait_observers(self, lease: str | None = None) -> None:
+        pending = [
+            task
+            for task, key in self._notifying.items()
+            if lease is None or key == lease
+        ]
+        if pending:
+            await asyncio.gather(*pending, return_exceptions=True)
 
     async def _notify(
-        self, observers: dict[str, _Observer], events: list[Frame], members: _Members
+        self, observers: dict[str, _Observer], events: list[Frame], *, deferred: bool
     ) -> None:
+        root = config_manager.current if deferred else None
+        while root is not None and root.parent is not None:
+            root = root.parent
+        for observer in observers.values():
+            observer.capture_members(self.handles)
         for item in events:
-            key = item["node"]
-            sender, notify, _ = observers[key]
-            await notify(_event(sender, item, members, self.types.get(key, {})))
+            observer = observers[item["node"]]
+            event = self._event(observer, item)
+            if root is None:
+                await _dispatch(observer.receivers, observer.sender, event)
+                continue
+            # 注册到当前边界，子边界回退时通知一并丢弃，正常合并后由根事务发布。
+            for receiver in observer.receivers:
+                notify = partial(receiver, observer.sender, event=event)
+                if root.asynchronous:
+                    config_manager.on_commit(notify)
+                else:
+                    config_manager.on_commit(
+                        partial(self._publish_sync, observer.lease, notify)
+                    )
 
     async def _call(
         self, method: str, node: ConfigNode | None = None, **data: Any
@@ -484,30 +521,21 @@ class ConfigClient:
         request = self._request(caller, node, data)
         observers = self._observers(method, request)
         reply, cancelled = await self._exchange(method, request)
-        if node is not None and reply.get("pending"):
+        pending = reply.get("pending", 0)
+        if node is not None and pending:
             caller.staged.add((caller.tx, id(node)))
+        if method == "commit" and isinstance(node, ConfigCollection):
+            # 观察者可能立即发起下一批操作。回调前先消费本批，只留下取消时退回的后缀。
+            queue = node._current_staged()
+            del queue[: len(queue) - pending]
         try:
             value = self._accept(caller, reply)
         finally:
-            members = caller.members
-            if caller.tx is None:
-                caller.members = {}
-            if observers:
-                self._remember_members(members, observers, node, reply.get("items", []))
-            if isinstance(node, ConfigCollection) and reply.get("pending"):
-                # 取消后只保留宿主退回的后缀，下次提交的序号从这段的第一项重新开始。
-                del node._current_staged()[: -reply["pending"]]
-            # 部分成功也有已发布事件。只按本次回执通知，不在镜像刷新时重放。
+            # 部分成功也有事件。只按本次回执通知，不在镜像刷新时重放。
             if reply.get("events") and reply["seq"] == request["seq"]:
-                publish = partial(self._notify, observers, reply["events"], members)
-                if (
-                    method == "end"
-                    and config_manager.in_transaction
-                    and not reply["errors"]
-                ):
-                    config_manager.on_commit(publish)
-                else:
-                    await publish()
+                await self._notify(
+                    observers, reply["events"], deferred=request["tx"] is not None
+                )
         if method == "unlock":
             self._forget_ticket(data["ticket"])
         elif method == "lock":
@@ -582,14 +610,7 @@ class ConfigClient:
         ops = caller.operations
         caller.pending, caller.operations = None, []
         caller.staged.discard((caller.tx, id(node)))
-        try:
-            await self._call("commit", node, ops=ops)
-        finally:
-            if (
-                isinstance(node, ConfigCollection)
-                and (caller.tx, id(node)) not in caller.staged
-            ):
-                node._current_staged().clear()
+        await self._call("commit", node, ops=ops)
 
     def read(self, node: ConfigEntry, group: str, field: str) -> Any:
         handle = self._handle(node)
@@ -659,13 +680,7 @@ class ConfigClient:
         # 回收时不发 RPC，随同租约的下次校验一并归还。租约结束由宿主兜底回收。
         weakref.finalize(validation, retired.add, validation.ref)
         other = type(node).build()
-        _fill(other, result["fields"])
-        for name in type(other)._cfg_group_fields:
-            group = other.__dict__[name]
-            group.model_fields_set.clear()
-            group.model_fields_set.update(result["supplied"].get(name, []))
-        other.model_fields_set.clear()
-        other.model_fields_set.update(result["supplied"])
+        restore_update(other, result, allowed=None)
         object.__setattr__(other, "_remote_validation", validation)
         return other
 
@@ -676,28 +691,19 @@ class ConfigClient:
             raise TypeError("update 须为同类 Entry")
         caller = self._caller()
         self._send_pending(caller)
+        handle = self._handle(node)
         validation = other.__dict__.get("_remote_validation")
-        # 同类冷态对象也可用于另一账号。只传显式字段，不能挪用原账号的宿主补全值。
-        ref = (
-            validation.ref
-            if validation and validation.node == self._handle(node).key
-            else None
-        )
-        fields = {}
-        for group in type(node)._cfg_group_fields:
-            if group not in other.model_fields_set:
-                continue
-            model = other.__dict__[group]
-            fields[group] = {
-                name: pack(model.__dict__[name]) for name in model.model_fields_set
-            }
+        # 同类冷态对象可用于另一账号，但宿主私有的校验上下文只属于原节点。
+        ref = validation.ref if validation and validation.node == handle.key else None
+        visible = {group: set(names) for group, names in handle.fields.items()}
+        for group, name in handle.dynamic:
+            visible[group].add(name)
         await self._call(
             "update",
             node,
             ref=ref,
-            validated=validation is not None,
-            fields=fields,
             check_visibility=check_visibility,
+            **encode_update(other, visible),
         )
         caller.staged.discard((caller.tx, id(node)))
 

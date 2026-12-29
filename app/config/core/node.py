@@ -13,10 +13,9 @@ from __future__ import annotations
 import asyncio
 import inspect
 import weakref
-from collections.abc import Awaitable, Callable, Iterator
+from collections.abc import Awaitable, Callable, Iterable, Iterator
 from dataclasses import dataclass
 from enum import Enum
-from functools import partial
 from pathlib import Path
 from typing import Any, ClassVar, Literal, Protocol, Self, cast, overload
 from uuid import UUID, uuid4
@@ -37,7 +36,7 @@ from .manager import (
     execution_owner,
     x_tokens,
 )
-from .remote import CommitReceipt, ConfigBinding, commit_receipt
+from .remote import ConfigBinding, commit_receipt
 from .staging import StagedOp
 
 # weakref.ref(parent) 的可调用引用；None 表示根节点
@@ -259,21 +258,14 @@ def _wrap(
 
 
 async def _dispatch(
-    signal: Signal,
+    receivers: Iterable[WrappedSignal],
     sender: ConfigNode | None,
     event: ConfigEvent,
-    *,
-    instance_only: bool = False,
 ) -> None:
     """派发信号：blinker 同步 invoke 各 wrapper；返回的 awaitable 逐个 await。"""
-    if signal.is_muted:
-        return
     results: list[object] = []
-    common = set(signal.receivers_for(ANY)) if instance_only else ()
     try:
-        for receiver in signal.receivers_for(sender):
-            if receiver in common:
-                continue
+        for receiver in receivers:
             results.append(receiver(sender, event=event))
         for result in results:
             if inspect.isawaitable(result):
@@ -493,15 +485,8 @@ class ConfigNode(BaseModel):
                 raise ValueError("配置已锁定, 无法修改")
 
             receipt = commit_receipt.get()
-            if receipt is not None:
-                if (
-                    receipt.owner is not execution_owner()
-                    or receipt.started
-                    or receipt.target is not self
-                ):
-                    receipt = None
-                else:
-                    receipt.started = True
+            if receipt is not None and not receipt.start(self, execution_owner()):
+                receipt = None
             batch = list(queue)
             queue.clear()
             errors: list[Exception] = []
@@ -513,14 +498,14 @@ class ConfigNode(BaseModel):
                     except Exception as exc:  # noqa: BLE001
                         errors.append(exc)
                         if receipt is not None:
-                            receipt.results.append(False)
+                            receipt.record(op, ok=False)
                         self._current_staged().clear()
                     except BaseException:
                         batch.insert(0, op)
                         raise
                     else:
                         if receipt is not None:
-                            receipt.results.append(True)
+                            receipt.record(op, ok=True)
                 if errors:
                     raise ConfigAggregateError(errors)
             except BaseException:
@@ -739,23 +724,23 @@ class ConfigNode(BaseModel):
     async def send(cls, *, sender: "ConfigNode | None", event: ConfigEvent) -> None:
         if sender is not None and sender.deleted:
             return
-        receipt = commit_receipt.get()
-        if (
-            receipt is not None
-            and id(sender) in receipt.watched
-            and receipt.owner is execution_owner()
-            and (ctx := config_manager.current) is not None
-            and not ctx.finishing_callbacks
-        ):
-            config_manager.on_commit(partial(CommitReceipt.published_event, event))
-        await _dispatch(cls.signal_effective(), sender, event)
+        if (receipt := commit_receipt.get()) is not None:
+            receipt.observe(sender, event, config_manager)
+        signal = cls.signal_effective()
+        if not signal.is_muted:
+            await _dispatch(signal.receivers_for(sender), sender, event)
 
-    def _instance_observer(self) -> Callable[[ConfigEvent], Awaitable[None]] | None:
-        """仅取当前实例的观察者，避免在受管视图上重复执行类级业务联动。"""
+    def _instance_observers(self) -> tuple[WrappedSignal, ...]:
+        """在操作时固定实例订阅者，类级业务联动只在宿主执行。"""
         source = type(self).signal_effective()
         if source.is_muted or not source._by_sender.get(id(self)):
-            return None
-        return partial(_dispatch, source, self, instance_only=True)
+            return ()
+        common = set(source.receivers_for(ANY))
+        return tuple(
+            receiver
+            for receiver in source.receivers_for(self)
+            if receiver not in common
+        )
 
     # ──────────────── 生命周期 ────────────────
 

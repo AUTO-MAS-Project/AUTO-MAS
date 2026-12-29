@@ -9,10 +9,10 @@ from datetime import date, datetime, time, timedelta
 from decimal import Decimal
 from enum import Enum
 from pathlib import Path, PurePath
-from typing import Any, get_args
+from typing import TYPE_CHECKING, Any, get_args
 from uuid import UUID
 
-from pydantic import BaseModel, ValidationError
+from pydantic import BaseModel, TypeAdapter, ValidationError
 
 from app.config.errors import (
     ConfigAggregateError,
@@ -21,10 +21,15 @@ from app.config.errors import (
     ConfigRemoveRejected,
     DeletedNodeError,
 )
+from app.config.fields import is_trigger_model_field, is_virtual_model_field
 from app.config.fields.exposure import is_secret_field
 
 from .errors import SessionUnavailable
 from .protocol import Frame
+
+if TYPE_CHECKING:
+    from app.config import ConfigEntry
+
 
 _SEQUENCES = {"list": list, "tuple": tuple, "set": set, "frozenset": frozenset}
 _SCALARS: dict[str, Callable[..., Any]] = {
@@ -60,9 +65,7 @@ def pack(value: Any) -> Any:
     if type(value) is dict:
         return ["dict", [[pack(k), pack(v)] for k, v in value.items()]]
     if isinstance(value, BaseModel):
-        fields = type(value).model_fields
-        if any(is_secret_field(f) or f.exclude for f in fields.values()):
-            raise TypeError("嵌套模型包含受保护字段")
+        fields = _model_fields(type(value))
         content = {name: pack(value.__dict__[name]) for name in fields}
         return [
             "model",
@@ -72,6 +75,37 @@ def pack(value: Any) -> Any:
             pack(value.model_extra),
         ]
     raise TypeError(f"配置值不支持跨会话传输：{type(value).__name__}")
+
+
+def _model_fields(cls: type[BaseModel]) -> dict:
+    fields = cls.model_fields
+    if any(is_secret_field(f) or f.exclude for f in fields.values()):
+        raise TypeError("嵌套模型包含受保护字段")
+    return fields
+
+
+def _restore_model(
+    cls: type[BaseModel],
+    values: dict,
+    supplied: set[str],
+    extra: dict,
+    *,
+    trusted: bool,
+) -> BaseModel:
+    # model 标签表示已构造的模型，原始字典仍走原生输入校验。按声明检查规范字段值，
+    # 避免把嵌套对象再次当作带输入别名和单位转换的表单解析。
+    if not trusted:
+        fields = _model_fields(cls)
+        if (
+            values.keys() != fields.keys()
+            or extra
+            and cls.model_config.get("extra") != "allow"
+        ):
+            raise TypeError("嵌套模型字段与声明不符")
+        for name, spec in fields.items():
+            adapter = TypeAdapter(spec.rebuild_annotation())
+            values[name] = adapter.validate_python(values[name], strict=True)
+    return cls.model_construct(_fields_set=supplied, **values, **extra)
 
 
 def _declared_types(annotation: Any, types: dict[str, type]) -> None:
@@ -115,18 +149,75 @@ def unpack(raw: Any, annotation: Any = None, *, trusted: bool = False) -> Any:
                 val = decode(rest[0])
                 return cls(val) if cls and issubclass(cls, Enum) else val
             data = {k: decode(v) for k, v in rest[0].items()}
-            data.update(decode(rest[2]) or {})
+            extra = decode(rest[2]) or {}
             if cls is None or not issubclass(cls, BaseModel):
-                return data
-            names = set(rest[1])
-            if trusted:
-                return cls.model_construct(_fields_set=names, **data)
-            obj = cls.model_validate(data)
-            obj.model_fields_set.intersection_update(names)
-            return obj
+                return data | extra
+            return _restore_model(cls, data, set(rest[1]), extra, trusted=trusted)
         raise TypeError("未知配置传输类型")
 
     return decode(raw)
+
+
+def encode_fields(entry: ConfigEntry, fields: dict, *, cold: bool = False) -> Frame:
+    result = {}
+    for group, names in fields.items():
+        obj = entry.effective.__dict__[group]
+        row = {}
+        for key in names:
+            spec = type(obj).model_fields[key]
+            if is_virtual_model_field(spec) or (
+                not cold and is_trigger_model_field(spec)
+            ):
+                continue
+            value = obj.__dict__.get(key)
+            try:
+                row[key] = pack(value)
+            except TypeError:
+                # 非传输型依赖留在宿主，不能在反向更新时用空白副本替换。
+                continue
+        result[group] = row
+    return result
+
+
+def restore_fields(entry: ConfigEntry, fields: Frame, *, trusted: bool) -> None:
+    for group, values in fields.items():
+        model = entry.__dict__[group]
+        for name, raw in values.items():
+            spec = type(model).model_fields[name]
+            model.__dict__[name] = unpack(raw, spec.annotation, trusted=trusted)
+
+
+def _require_fields(fields: dict, available: dict) -> None:
+    for group, names in fields.items():
+        if group not in available or not set(names).issubset(available[group]):
+            raise SessionUnavailable("不能访问该配置字段")
+
+
+def encode_update(entry: ConfigEntry, visible: dict) -> Frame:
+    """冷态值包含校验所需的上下文，只有显式赋值的字段才参与更新。"""
+    fields = encode_fields(entry, visible, cold=True)
+    supplied = {
+        name: list(entry.__dict__[name].model_fields_set)
+        for name in type(entry)._cfg_group_fields
+        if name in entry.model_fields_set
+    }
+    _require_fields(supplied, fields)
+    return {"fields": fields, "supplied": supplied}
+
+
+def restore_update(entry: ConfigEntry, data: Frame, *, allowed: dict | None) -> None:
+    """按字段名还原已构造的值，避免再次应用输入别名和冷态转换。"""
+    fields, supplied = data["fields"], data["supplied"]
+    if allowed is not None:
+        _require_fields(fields, allowed)
+        _require_fields(supplied, fields)
+    restore_fields(entry, fields, trusted=allowed is None)
+    entry.model_fields_set.clear()
+    entry.model_fields_set.update(supplied)
+    for name in type(entry)._cfg_group_fields:
+        group = entry.__dict__[name]
+        group.model_fields_set.clear()
+        group.model_fields_set.update(supplied.get(name, ()))
 
 
 _ERRORS = {

@@ -730,8 +730,9 @@ async def test_real_l3_executes_configuration_operations_on_host(
         """import asyncio
 from pathlib import Path
 from typing import Annotated
-from pydantic import Field, model_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 from app.config import ConfigAggregateError, ConfigCollection, ConfigGroup, ConfigEntry, collection, config_manager
+from app.config.errors import ConfigPersistenceError, DeletedNodeError
 from app.config.task_fields import _TaskField
 from app.config.core.remote import host_operation
 from decimal import Decimal
@@ -768,7 +769,12 @@ class Runtime(ConfigGroup):
         return self
 
 
+class Sample(ConfigEntry):
+    value: Runtime = Field(default_factory=Runtime)
+
+
 class Counter(ConfigEntry):
+    samples: ConfigCollection[Sample] = collection(Sample)
     value: Runtime = Field(default_factory=Runtime)
 
 
@@ -783,7 +789,22 @@ class Period(ConfigGroup):
         return self
 
 
+class Delay(BaseModel):
+    delay_ms: int = 0
+
+    @field_validator("delay_ms", mode="before")
+    @classmethod
+    def from_seconds(cls, value, info):
+        return value if (info.context or {}).get("entry") else value * 1000
+
+
+class Timing(ConfigGroup):
+    slot: int = Field(default=0, validation_alias="slotNumber")
+    retry: Delay = Field(default_factory=Delay)
+
+
 class SyntheticUserConfig(UserEntry):
+    timing: Timing = Field(default_factory=Timing)
     period: Period = Field(default_factory=Period)
     records: ConfigCollection[Counter] = collection(Counter)
     notify: Reports = Field(default_factory=Reports)
@@ -810,6 +831,71 @@ class SyntheticScriptConfig(ScriptEntry):
     Info: ExtraInfo = Field(default_factory=ExtraInfo)
     notify: Reports = Field(default_factory=Reports)
     users: ConfigCollection[SyntheticUserConfig] = collection(SyntheticUserConfig)
+
+
+async def check_replacements(records, uid, changes):
+    old = records[uid]
+    sample_id = old.samples.add(Sample, payload={"value": {"checkpoint": 37}})
+    await old.samples.commit()
+    sample = old.samples[sample_id]
+    try:
+        async with config_manager.transaction():
+            records.remove(uid)
+            await records.commit()
+            assert old.deleted and old.samples.deleted and sample.deleted
+            raise RuntimeError("撤销级联删除")
+    except RuntimeError as exc:
+        assert str(exc) == "撤销级联删除"
+    assert records[uid] is old and sample.value.checkpoint == 37
+
+    changes.clear()
+    for point in (2, 3):
+        records.remove(uid)
+        records.add(Counter, uid=uid, payload={"value": {"checkpoint": point}})
+    await records.commit()
+    removed, first, discarded, last = changes
+    assert removed.entry is old and first.entry is discarded.entry
+    assert first.entry.deleted and last.entry is records[uid] and first.entry is not last.entry
+    assert [e.add_arguments.payload["value"]["checkpoint"] for e in (first, last)] == [2, 3]
+    try:
+        _ = sample.value.checkpoint
+        raise AssertionError("已删除记录的子项仍可读取")
+    except DeletedNodeError:
+        pass
+
+
+async def check_subscriptions(account):
+    first, second = [], []
+    delivered = asyncio.Event()
+
+    def before(sender, event):
+        first.append(event.value)
+
+    def after(sender, event):
+        second.append(event.value)
+
+    async def published(sender, event):
+        if event.value == 11:
+            delivered.set()
+
+    select = dict(phase="runtime", group="result", field="checkpoint")
+    account.connect(before, **select)
+    account.connect(published, **select)
+    with config_manager.transaction_sync():
+        account.result.checkpoint = 11
+        await account.commit()
+    assert first == [11]
+    await asyncio.wait_for(delivered.wait(), 2)
+    account.disconnect(published, **select)
+    async with config_manager.transaction():
+        account.result.checkpoint = 17
+        await account.commit()
+        account.disconnect(before, **select)
+        account.connect(after, **select)
+        account.result.checkpoint = 19
+        await account.commit()
+    assert first == [11, 17] and second == [19]
+    account.disconnect(after, **select)
 
 
 class SyntheticWorker(AutoProxyWorker):
@@ -840,6 +926,12 @@ class SyntheticWorker(AutoProxyWorker):
         result.checkpoint = 7
         await self.user_config.commit()
         assert result.derived_result == 21
+        if (Path(self.expander.script_config.Info.RootPath) / "unrelated").is_file():
+            try:
+                await config_manager.flush()
+                raise AssertionError("显式保存应返回宿主的写盘错误")
+            except ConfigAggregateError as exc:
+                assert any(isinstance(error, ConfigPersistenceError) for error in exc.errors)
         await self.user_info.set_state(status="完成")
 
 
@@ -966,6 +1058,16 @@ class SyntheticExpander(UserExpander):
             assert collection_changes[4].entry is replacement and collection_changes[5].entry is replacement
             args = collection_changes[4].add_arguments
             assert args.uid == str(duplicate) and args.entry_type == "Counter" and args.source_uid == item
+            await check_replacements(a.records, item, collection_changes)
+            await check_subscriptions(b)
+            accounts = self.script_config.users
+            key = accounts.add(SyntheticUserConfig)
+            await accounts.commit()
+            previous = accounts[key]
+            accounts.remove(key)
+            accounts.add(SyntheticUserConfig, uid=key, payload={"info": {"name": "替换账号"}})
+            await accounts.commit()
+            assert previous.deleted and accounts[key].info.name == "替换账号"
             a.records[item].value.checkpoint = 7
             await a.records[item].commit()
             assert a.records[item].value.checkpoint == 7
@@ -992,6 +1094,13 @@ class SyntheticExpander(UserExpander):
                 except RuntimeError as exc:
                     assert str(exc) == "撤销内层修改"
                     assert (a.period.start, a.period.end) == (3, 7)
+            cold = type(a).model_validate({
+                "period": {"start": 5, "end": 9},
+                "timing": {"slotNumber": 27, "retry": {"delay_ms": 8}},
+            })
+            cold.period.model_fields_set.remove("end")
+            await a.update(cold)
+            assert (a.period.start, a.period.end) == (5, 7)
             async def prepare():
                 return a.validate_update({"period": {"start": 4}})
             prepared = await asyncio.create_task(prepare())
@@ -1279,6 +1388,14 @@ class PLUGIN(ScriptAdapterPlugin):
         expander = script_expander.ScriptExpander(
             task, _TaskManager(plugin_expander=factory)
         )
+        if stage == "derived":
+            # 让无关配置的目录被普通文件占用。专项捕获显式保存错误后，退出时不应再次提交。
+            blocked = tmp_path / "game" / "unrelated"
+            blocked.touch()
+            unrelated = adapter_module.Counter.build()
+            await unrelated.activate()
+            config_manager.register_root(unrelated, blocked / "unrelated.yaml")
+            persistence.callback(config_manager.unregister_root, unrelated)
         await asyncio.wait_for(expander._run_script(script), 30)
         assert not entry.is_locked
         if stage != "local":
@@ -1345,6 +1462,14 @@ class PLUGIN(ScriptAdapterPlugin):
                     additions[2].uid, str
                 )
                 assert persisted_a["period"] == {"start": 4, "end": 7}
+                assert persisted_a["timing"] == {
+                    "slot": 27,
+                    "retry": {"delay_ms": 8000},
+                }
+                assert any(
+                    row["info"]["name"] == "替换账号"
+                    for row in saved["users"]["data"].values()
+                )
                 assert persisted_b["period"] == {"start": 4, "end": 11}
                 assert persisted_b["info"]["last_result"] == "kept"
                 assert persisted_a["info"]["last_result"] == "disabled"

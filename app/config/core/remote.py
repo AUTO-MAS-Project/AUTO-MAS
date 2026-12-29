@@ -13,6 +13,7 @@ from uuid import UUID
 if TYPE_CHECKING:
     from ..signals import ConfigEvent
     from .entry import ConfigEntry
+    from .manager import ConfigManager
     from .node import ConfigNode, LockTicket
     from .staging import StagedOp
 
@@ -100,12 +101,31 @@ class CommitReceipt:
     results: list[bool] = field(default_factory=list)
     watched: set[int] = field(default_factory=set)
     events: list[ConfigEvent] = field(default_factory=list)
+    additions: dict[int, int] = field(default_factory=dict)
 
-    @staticmethod
-    def published_event(event: ConfigEvent) -> None:
-        # 显式事务可能在后续调用才发布。只写入实际完成根事务的回执。
-        if (receipt := commit_receipt.get()) is not None:
-            receipt.events.append(event)
+    def start(self, node: ConfigNode, owner: object) -> bool:
+        if self.started or self.target is not node or self.owner is not owner:
+            return False
+        self.started = True
+        return True
+
+    def record(self, op: StagedOp, *, ok: bool) -> None:
+        # 集合事件和原生操作共享同一份新增参数。只保留成功操作的序号，不复制载荷。
+        if ok and op.add_arguments is not None:
+            self.additions[id(op.add_arguments)] = len(self.results)
+        self.results.append(ok)
+
+    def observe(
+        self, sender: ConfigNode | None, event: ConfigEvent, manager: ConfigManager
+    ) -> None:
+        if id(sender) not in self.watched:
+            return
+        ctx = manager.current
+        if ctx is None or ctx.owner is not self.owner or ctx.finishing_callbacks:
+            return
+        # 事件属于发起操作的回执。嵌套边界失败时，按原生回滚顺序撤销本次记录。
+        self.events.append(event)
+        manager.on_rollback(self.events.pop)
 
 
 commit_receipt: ContextVar[CommitReceipt | None] = ContextVar(

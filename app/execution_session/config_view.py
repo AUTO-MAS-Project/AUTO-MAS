@@ -16,7 +16,7 @@ from app.config.task_fields import _private_task_inputs, _same_task_value
 from app.config.task_projection import _blocked, _has_projected_reference
 from app.models.config import ScriptEntry
 
-from .config_wire import pack
+from .config_wire import encode_fields, pack
 from .errors import SessionUnavailable
 from .protocol import Frame
 
@@ -41,26 +41,6 @@ def _fields(entry: ConfigEntry, allowed: Frame | None) -> dict[str, dict[str, An
     return fields
 
 
-def encode_fields(entry: ConfigEntry, fields: dict, *, cold: bool = False) -> Frame:
-    result = {}
-    for group, specs in fields.items():
-        obj = entry.effective.__dict__[group]
-        row = {}
-        for key, spec in specs.items():
-            if is_virtual_model_field(spec) or (
-                not cold and is_trigger_model_field(spec)
-            ):
-                continue
-            value = obj.__dict__.get(key)
-            try:
-                row[key] = pack(value)
-            except TypeError:
-                # 非传输型依赖留在宿主，不能在反向更新时用空白副本替换。
-                continue
-        result[group] = row
-    return result
-
-
 @dataclass
 class Lease:
     root: ConfigEntry
@@ -74,7 +54,7 @@ class Lease:
     # 冷态校验结果可在同一租约的不同 Task 间传递，不携带执行者的事务或锁。
     validated: dict[str, tuple[ConfigEntry, ConfigEntry]] = field(default_factory=dict)
     registered: dict[str, dict[str, type]] = field(default_factory=dict)
-    created: set[UUID] = field(default_factory=set)
+    created: set[str] = field(default_factory=set)
     hidden_refs: set[tuple[str, str]] = field(default_factory=set)
     revision: int = 0
     previous: Frame | None = None
@@ -134,6 +114,17 @@ class Lease:
     def partial(self, node: ConfigNode) -> bool:
         return isinstance(self.root, ScriptEntry) and node is self.root.users
 
+    def handle(self, node: ConfigNode) -> str:
+        """句柄跟随实例，包括同一次提交中创建又删除的中间成员。"""
+        handle = self.handles.get(id(node))
+        if handle is None:
+            handle = self.handles[id(node)] = uuid4().hex
+            self.nodes[handle] = node
+        return handle
+
+    def owns(self, entry: ConfigNode | None) -> bool:
+        return entry is not None and self.handles.get(id(entry)) in self.created
+
     def observation(self, event: ConfigEvent) -> Frame | None:
         """沿用视图权限，仅投递公开值和成员身份，绝不透传新增载荷。"""
         if isinstance(event, FieldChangeEvent):
@@ -152,12 +143,12 @@ class Lease:
                 }
             except TypeError:
                 return None
-        if self.partial(event.collection) and event.uid not in self.created:
+        if self.partial(event.collection) and not self.owns(event.entry):
             return None
         return {
             "kind": event.kind,
             "uid": str(event.uid) if event.uid else None,
-            "member": self.handles.get(id(event.entry)),
+            "member": self.handle(event.entry) if event.entry is not None else None,
             "type": event.entry_type.__name__ if event.entry_type else None,
             "orders": pack((event.old_order, event.order)),
             "reloaded": pack(event.reloaded_uids),
@@ -180,10 +171,7 @@ class Lease:
         }
 
     def _describe(self, node: ConfigNode) -> Frame:
-        handle = self.handles.get(id(node))
-        if handle is None:
-            handle = self.handles[id(node)] = uuid4().hex
-            self.nodes[handle] = node
+        handle = self.handle(node)
         result = {
             "node": handle,
             "uid": str(node.uid),
@@ -220,6 +208,6 @@ class Lease:
             result["members"] = [
                 self._describe(collection.data[x.uid])
                 for x in collection.order
-                if not result["partial"] or x.uid in self.created
+                if not result["partial"] or self.owns(collection.data[x.uid])
             ]
         return result

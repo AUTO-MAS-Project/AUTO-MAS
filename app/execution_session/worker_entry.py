@@ -328,6 +328,7 @@ async def execute(
                 if not run.done() and not run.cancelling():
                     run.cancel()
             await asyncio.gather(run, return_exceptions=True)
+            await config_client.wait_observers()
         finally:
             stop.cancel()
             if not run.done():
@@ -350,7 +351,6 @@ async def execute(
                         "lines": user._completion_details,
                     }
                 )
-        await config_manager.flush()
     finally:
         try:
             if ticket is not None:
@@ -374,6 +374,8 @@ async def execute(
                             pass
                 finally:
                     config_scope.close()
+    # 执行器退出只保存自身的运行数据。专项显式调用 flush 时才通过桥接保存宿主配置。
+    await config_manager.flush()
     if expander.error:
         raise expander.error
     if expander.cancelled:
