@@ -1852,6 +1852,8 @@ async def test_online_rejects_invalid_host_lock(monkeypatch, broken):
 name = "auto-mas"
 version = "1"
 dependencies = [{name = "example", marker = "sys_platform == 'win32'"}]
+[package.metadata]
+requires-dist = [{name = "example"}]
 [[package]]
 name = "example"
 version = "1"
@@ -2195,6 +2197,8 @@ def _write_minimal_repo(
             f'[[package]]\nname = "auto-mas"\nversion = "{project_version}"\n'
             'source = { virtual = "." }\n'
             'dependencies = [{name = "example"}]\n'
+            "[package.metadata]\n"
+            'requires-dist = [{name = "example", specifier = ">=1"}]\n'
             '[[package]]\nname = "example"\nversion = "1.0.0"\n',
             encoding="utf-8",
         )
@@ -2213,6 +2217,8 @@ def _release_host_files(
         f'[[package]]\nname = "auto-mas"\nversion = "{app_version}"\n'
         'source = { virtual = "." }\n'
         f'dependencies = [{{name = "{dependency}"}}]\n'
+        "[package.metadata]\n"
+        f'requires-dist = [{{name = "{dependency}"}}]\n'
         f'[[package]]\nname = "{dependency}"\nversion = "{version}"\n'
     )
     return pyproject, lock
