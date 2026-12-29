@@ -14,6 +14,7 @@ import { WS_ID_PLUGIN, WS_PLUGIN_CAPABILITIES_UPDATED } from '@/core/websocket/t
 import { requestApi } from '@/core/api/apiResult'
 import { indexPluginScriptTypes } from '@/core/plugins/pluginScriptTypes'
 import { queryRequest } from '@/core/api/queryRequest'
+import { specialtyReportTargets } from './specialtyReportTargets'
 
 const { t } = useI18n()
 const { reportOptions, exportingScriptId, exportSpecialtyIssueReport, reportLabel } =
@@ -53,8 +54,7 @@ const scripts = useConfigQuery({
         info && 'project_label' in info && typeof info.project_label === 'string'
           ? info.project_label.trim()
           : ''
-      const label = project && name && project !== name ? `${project} · ${name}` : project || name
-      return { uid, type, name: label || uid }
+      return { uid, type, name, project }
     })
     return { uiSources, targets }
   },
@@ -62,19 +62,14 @@ const scripts = useConfigQuery({
 
 const entries = computed(() => {
   const plugins = indexPluginScriptTypes(registry.data.value?.data)
-  const seen = new Set<string>()
-  return (scripts.data.value?.targets ?? []).flatMap(({ uid, type, name }) => {
-    const rule = reportOptions.data.value?.[type]
-    if (!rule) return []
-    // 专项级入口会收集整个专项。项目归属由主进程按真实安装识别，不能按显示名合并。
-    if (rule.scope === 'specialty') {
-      if (seen.has(type)) return []
-      seen.add(type)
-    }
-    const target = { scriptConfigType: type, projectLabel: `${rule.displayName} · ${name}` }
+  const targets = specialtyReportTargets(
+    scripts.data.value?.targets ?? [],
+    reportOptions.data.value ?? {}
+  )
+  return targets.flatMap(target => {
     const label = reportLabel(target)
-    const icon = plugins.byScriptConfigType.get(type)?.iconSrc
-    return label ? [{ uid, target, label, icon }] : []
+    const icon = plugins.byScriptConfigType.get(target.scriptConfigType)?.iconSrc
+    return label ? [{ uid: target.uid, target, label, icon }] : []
   })
 })
 const failed = computed(
