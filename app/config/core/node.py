@@ -36,6 +36,7 @@ from .manager import (
     execution_owner,
     x_tokens,
 )
+from .remote import ConfigBinding, commit_receipt
 from .staging import StagedOp
 
 # weakref.ref(parent) 的可调用引用；None 表示根节点
@@ -299,6 +300,7 @@ class ConfigNode(BaseModel):
     _lock_x: UUID | None = PrivateAttr(default=None)
     _pending_payload: dict[str, Any] | None = PrivateAttr(default=None)
     _is_workspace: bool = PrivateAttr(default=False)
+    _remote: ConfigBinding | None = PrivateAttr(default=None)
     # Task / Thread 为弱键；作用域只存标识，不把已结束事务或任务强引用进队列。
     _staged_by_owner: weakref.WeakKeyDictionary[
         ExecutionOwner, dict[UUID | None, list[StagedOp]]
@@ -355,7 +357,7 @@ class ConfigNode(BaseModel):
         if self.deleted:
             raise DeletedNodeError(self.uid)
         # S 锁拒写，X 锁仅允许持票上下文写入；锁状态仍挂在 live 上。
-        if self.is_locked and self._lock_x not in x_tokens():
+        if self._remote is None and self.is_locked and self._lock_x not in x_tokens():
             raise ValueError("配置已锁定, 无法修改")
 
     def _require_lifecycle_access(self) -> None:
@@ -371,6 +373,8 @@ class ConfigNode(BaseModel):
     @property
     def is_locked(self) -> bool:
         """派生：任一 S 或 X 持有即为真（不经工作区；仅已激活后有意义）。"""
+        if self._remote is not None:
+            return self._remote.locked(self)
         return bool(self._lock_s) or self._lock_x is not None
 
     @property
@@ -427,9 +431,19 @@ class ConfigNode(BaseModel):
     def _current_staged(self) -> list[StagedOp]:
         return self._stage_queue(config_manager.staging_scope)
 
+    def _remote_writer(self) -> ConfigBinding | None:
+        if self._remote is None:
+            return None
+        from ..task_fields import _in_temporary_binding
+
+        return None if _in_temporary_binding() else self._remote
+
     def _stage(self, op: StagedOp) -> None:
         """热态写只登记申请；工作区应用、校验及信号在 commit 的事务内执行。"""
         self._require_write_access()
+        if (remote := self._remote_writer()) is not None:
+            remote.stage(self, op)
+            return
         self._stage_queue(config_manager.staging_scope, create=True).append(op)
         config_manager._register_staged(self)
 
@@ -440,6 +454,9 @@ class ConfigNode(BaseModel):
         只快照并清空当前执行者、当前作用域的暂存；默认逐 op，共享边界内复用。
         Cancel 时归还当前已回滚及尚未执行的记录，不自动重试业务修改。
         """
+        if (remote := self._remote_writer()) is not None:
+            await remote.commit(self)
+            return
         queue = self._current_staged()
         if not queue:
             queues = self._staged_by_owner.get(execution_owner(), {})
@@ -460,9 +477,23 @@ class ConfigNode(BaseModel):
             # 等待入口期间锁和删除状态可能变化，取得入口后再复核。
             if self.deleted:
                 raise DeletedNodeError(self.uid)
-            if self.is_locked and self._lock_x not in x_tokens():
+            if (
+                self._remote is None
+                and self.is_locked
+                and self._lock_x not in x_tokens()
+            ):
                 raise ValueError("配置已锁定, 无法修改")
 
+            receipt = commit_receipt.get()
+            if receipt is not None:
+                if (
+                    receipt.owner is not execution_owner()
+                    or receipt.started
+                    or receipt.target is not self
+                ):
+                    receipt = None
+                else:
+                    receipt.started = True
             batch = list(queue)
             queue.clear()
             errors: list[Exception] = []
@@ -473,10 +504,15 @@ class ConfigNode(BaseModel):
                         await self._commit_op(op)
                     except Exception as exc:  # noqa: BLE001
                         errors.append(exc)
+                        if receipt is not None:
+                            receipt.results.append(False)
                         self._current_staged().clear()
                     except BaseException:
                         batch.insert(0, op)
                         raise
+                    else:
+                        if receipt is not None:
+                            receipt.results.append(True)
                 if errors:
                     raise ConfigAggregateError(errors)
             except BaseException:
@@ -719,7 +755,7 @@ class ConfigNode(BaseModel):
             previous: list[tuple[ConfigNode, _ActivationState | None]] = []
             activate_error: ConfigAggregateError | None = None
             try:
-                async with config_manager.transaction():
+                async with config_manager.transaction(_local=True):
                     ctx = config_manager.current
                     assert ctx is not None
                     if owns_activation:
@@ -806,6 +842,8 @@ class ConfigNode(BaseModel):
         仅已激活节点可取锁。``cascade=True``（默认）覆盖全部子节点；
         ``False`` 只锁本节点。
         """
+        if self._remote is not None:
+            return await self._remote.lock(self, exclusive=False, cascade=cascade)
         nodes: list[ConfigNode] = [self]
         if cascade:
             for node in nodes:
@@ -829,6 +867,8 @@ class ConfigNode(BaseModel):
         持票上下文可写本锁覆盖的节点（``_stage`` / ``commit`` 认 token）；
         其它上下文与 S 持有者仍禁写。仅已激活节点可取锁；``cascade`` 同 ``lock_s``。
         """
+        if self._remote is not None:
+            return await self._remote.lock(self, exclusive=True, cascade=cascade)
         nodes: list[ConfigNode] = [self]
         if cascade:
             for node in nodes:
@@ -857,6 +897,9 @@ class ConfigNode(BaseModel):
     async def unlock(self, ticket: LockTicket) -> None:
         """凭原凭证解锁；须在 ``ticket.issuer`` 节点调用。"""
         self._require_lifecycle_access()
+        if self._remote is not None:
+            await self._remote.unlock(self, ticket)
+            return
         if ticket.issuer != self.uid:
             raise ValueError("须在签发节点解锁")
         changed: list[ConfigNode] = []

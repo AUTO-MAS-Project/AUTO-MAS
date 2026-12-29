@@ -68,6 +68,7 @@ class ScriptExpander(TaskBase):
         self._plugin: UserExpander | None = None
         self._plugin_process_scope: TaskProcessScope | None = None
         self._plugin_stop_checks: asyncio.Task | None = None
+        self._remote_stop = asyncio.Event()
         self._script_ticket: LockTicket | None = None
         self._script_config: ScriptConfigType | None = None
         self._game_ticket: LockTicket | None = None
@@ -116,6 +117,8 @@ class ScriptExpander(TaskBase):
         if self.running:
             # 停写检查期间也不再派发下一项。
             self.cancelled = True
+        # 状态提交可能排在分身尚未结束的配置事务之后，先唤醒控制通道。
+        self._remote_stop.set()
         await self.task_info.set_state(status="cancelled")
         if (scope := self._plugin_process_scope) is not None:
             if self._plugin_stop_checks is None:
@@ -419,7 +422,12 @@ class ScriptExpander(TaskBase):
                                 if self.cancelled or scope.requested:
                                     raise asyncio.CancelledError
                                 await run_remote_script(
-                                    lease, script, entry, module, spec
+                                    lease,
+                                    script,
+                                    entry,
+                                    module,
+                                    spec,
+                                    stop=self._remote_stop,
                                 )
                         return
                     declaration = Plugin.script_decl(entry)

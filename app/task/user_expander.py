@@ -247,6 +247,10 @@ class UserExpander[ScriptConfigT: ScriptConfigType | ScriptEntry](TaskBase):
                             user, status="异常", reason="用户配置已删除或替换"
                         )
                         break
+                    if self.account_scope is not None:
+                        # 分身已在宿主取得整轮账号票据，不在镜像上重复加锁。
+                        self._user_config = entry
+                        break
                     ticket = await entry.try_lock_x(cascade=True)
                     if ticket is not None:
                         self._user_config = entry
@@ -268,7 +272,7 @@ class UserExpander[ScriptConfigT: ScriptConfigType | ScriptEntry](TaskBase):
                         await self.script_info.commit()
                         last_wait_message = message
                     await asyncio.sleep(1)
-                if self._user_ticket is None:
+                if self._user_config is None:
                     continue
             try:
                 if self._user_config is not None:
@@ -399,11 +403,12 @@ class UserExpander[ScriptConfigT: ScriptConfigType | ScriptEntry](TaskBase):
                             user, status="异常", reason="用户配置已删除或替换"
                         )
                         continue
-                    ticket = await entry.try_lock_x(cascade=True)
-                    if ticket is None:
-                        waiting = user
-                        break
-                    stack.push_async_callback(entry.unlock, ticket)
+                    if not self.group_entries:
+                        ticket = await entry.try_lock_x(cascade=True)
+                        if ticket is None:
+                            waiting = user
+                            break
+                        stack.push_async_callback(entry.unlock, ticket)
                     if self.resolve_user(user) is not entry:
                         remaining.pop(user.info.user_id)
                         await self.record_user_state(
@@ -456,7 +461,7 @@ class UserExpander[ScriptConfigT: ScriptConfigType | ScriptEntry](TaskBase):
             assert self._user_config is not None
             await self._user_config.unlock(self._user_ticket)
             self._user_ticket = None
-            self._user_config = None
+        self._user_config = None
 
     async def _skip_script(self, reason: str) -> None:
         """良性跳过：未开始的账号记「跳过」，向任务发一条 warning；托管状态由收尾写。"""
@@ -515,10 +520,7 @@ class UserExpander[ScriptConfigT: ScriptConfigType | ScriptEntry](TaskBase):
                     await self.finish()
             finally:
                 # 游戏释放位置：插件恢复后归还订阅；托管锁仍由 L2 持有至本层收尾结束。
-                try:
-                    await self.script_config.commit()
-                finally:
-                    await self._release_user_lock()
+                await self._release_user_lock()
             await self.script_info.set_state(
                 status="已取消"
                 if self.cancelled

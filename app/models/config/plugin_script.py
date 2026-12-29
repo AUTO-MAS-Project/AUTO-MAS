@@ -30,7 +30,6 @@ from pydantic import BeforeValidator, Field
 
 from app.config import (
     ConfigCollection,
-    ConfigEntry,
     ConfigGroup,
     UiVisibility,
     Virtual,
@@ -46,7 +45,6 @@ from .execution_session import ExecutionSessionOwner
 from .game_binding import AccountGameBinding, GameBinding, GameBindingOwner
 from .plan import PlanEntry
 from .queue import Webhook
-from .shared import AccountDataFields
 from .tag import TagItem
 
 
@@ -147,9 +145,6 @@ class UserEntry(GameBindingOwner):
     notify: Notify = Field(default_factory=Notify, description="用户通知")
     custom_webhooks: ConfigCollection[Webhook] = collection(Webhook)
 
-    def _legacy_task_json_result(self, model: type[ConfigGroup]) -> bool:
-        return _unmigrated_task_json_result(self, UserEntry, model)
-
     @virtual_field("info.supported_modes")
     def _supported_modes(self) -> list[str]:
         """账号沿用所属托管的专项能力。"""
@@ -185,9 +180,6 @@ class ScriptEntry(GameBindingOwner, ExecutionSessionOwner):
     info: Info = Field(default_factory=Info, description="脚本信息")
     users: ConfigCollection[UserEntry] = collection(UserEntry)
 
-    def _legacy_task_json_result(self, model: type[ConfigGroup]) -> bool:
-        return _unmigrated_task_json_result(self, ScriptEntry, model)
-
     @virtual_field("info.supported_modes")
     def _supported_modes(self) -> list[str]:
         """只读投影当前专项声明，停用或未注册时没有可用操作。"""
@@ -199,16 +191,3 @@ class ScriptEntry(GameBindingOwner, ExecutionSessionOwner):
     @classmethod
     def bind_runtime_signals(cls) -> None:
         """设备绑定由公共游戏目标模型校验，不再保留 info 下的旧游戏字段。"""
-
-
-def _unmigrated_task_json_result(
-    entry: ConfigEntry,
-    owner: type[UserEntry] | type[ScriptEntry],
-    model: type[ConfigGroup],
-) -> bool:
-    """只保持 dev5 尚未标注的旧 JSON 字符串行为，配套迁移后删除。
-
-    周期记录仍需写入；带专用保存流程的旧文档仍不能通用回写。
-    普通类型、已声明字段和执行传输均不经过这条兼容路径。
-    """
-    return type(entry).update is owner.update or issubclass(model, AccountDataFields)

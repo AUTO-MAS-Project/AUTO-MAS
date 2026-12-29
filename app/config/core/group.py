@@ -33,7 +33,7 @@ from ..fields import (
 )
 from ..fields.hints import UI_MASKED_VALUE, UiVisibility
 from ..fields.ref import validate_trigger_command
-from ..task_fields import _under_task_writes
+from ..task_fields import _check_task_access
 from ..types import TzMarker
 from .node import ExportContext, NodeState
 from .staging import StagedOp
@@ -122,14 +122,17 @@ class ConfigGroup(BaseModel):
             raise AttributeError(f"虚拟字段 {group}.{name} 只读")
 
         if is_trigger_model_field(field):
+            _check_task_access(entry)
             entry._apply_trigger_field(group, name, validate_trigger_command(value))
             return
 
         workspace = entry.effective
         if workspace is not entry and workspace.__dict__.get(group) is self:
             entry._require_write_access()
-            if _under_task_writes(entry):
-                raise ValueError("自动任务须在原配置对象上赋值并提交")
+            _check_task_access(entry)
+            if entry._remote is not None:
+                entry._remote.assign(entry, group, name, value)
+                return
             # 父层引用也只能写本边界，不能绕过局部回退直接修改父壳。
             entry._build_workspace()
             target = entry.effective.__dict__[group]

@@ -199,7 +199,7 @@ async def test_child_prepare_runs_on_host_under_script_lock_and_process_scope(
             run.cancelled = True
             await scope.run_checks()
 
-    async def remote(*args):
+    async def remote(*args, stop):
         assert entry.is_locked
         assert current_process_scope.get() is scopes[0]
         assert prefetch_paths.get() is outer_scope

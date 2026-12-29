@@ -280,7 +280,7 @@ class DualKeyCollection(ConfigCollection[TKeyEntry]):
                     else type(entry).__name__ == op.entry_type.__name__
                 )
             }
-            async with config_manager.transaction():
+            async with config_manager.transaction(_local=True):
                 await super()._commit_op(op)
                 for uid, identity in expected.items():
                     entry = self.effective.data[uid]
@@ -291,7 +291,7 @@ class DualKeyCollection(ConfigCollection[TKeyEntry]):
             await super()._commit_op(op)
             return
         assert op.uid is not None
-        async with config_manager.transaction():
+        async with config_manager.transaction(_local=True):
             self._build_workspace()
             if op.kind == StageKind.COLLECTION_ADD:
                 assert op.entry_type is not None and op.payload is not None

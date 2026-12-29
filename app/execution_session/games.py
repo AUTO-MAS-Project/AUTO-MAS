@@ -104,8 +104,12 @@ async def mount_client(data: Frame | None, *, scope: ExitStack) -> None:
     """首次挂载客户端，后续只在没有其他租约时同步宿主配置。"""
     if data is None:
         return
+    from app.config.core.collection import CollectionOrderItem
     from app.core import Config, GameManager, Plugin
 
+    from .config_client import ConfigClient
+
+    client = ConfigClient.current() if "view" in data else None
     games = Config.GameConfig
     worker = cast(WorkerPlugin, Plugin)
     uid = data["uid"]
@@ -117,12 +121,25 @@ async def mount_client(data: Frame | None, *, scope: ExitStack) -> None:
         control = getattr(import_module(module), name)
         games.add_type(entry_type)
         await games.commit()
-        games.add(entry_type, uid=uid, payload=data["snapshot"])
-        await games.commit()
-        entry = games[uid]
+        if client is not None:
+            entry = client.mount(
+                entry_type, data["view"], data["snapshot"], parent=games
+            )
+            games.data[entry.uid] = entry
+            games.order.append(
+                CollectionOrderItem(uid=entry.uid, type=entry_type.__name__)
+            )
+        else:
+            games.add(entry_type, uid=uid, payload=data["snapshot"])
+            await games.commit()
+            entry = games[uid]
         GameManager.create_control(config=entry, control_class=control)
+    elif client is not None:
+        client.bind(entry, data["view"])
     elif not worker._has_game_lease(entry):
         # 两次预约之间宿主可能修改启动参数。原地更新，保留控制器跟踪的进程。
         snapshot = type(entry).model_validate(data["snapshot"])
         await entry.update(snapshot, check_visibility=False)
+    if client is not None:
+        scope.callback(client.release, data["view"]["lease"])
     worker._bind_game(entry, data["game_type_key"], scope=scope)

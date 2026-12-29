@@ -61,6 +61,7 @@ async def _enable_worker_plugin(
     name: str,
     plugin_cls: type,
     config_payload: Frame | None,
+    configs: Frame,
     service_registry: object,
     worker_plugin: WorkerPlugin,
     max_operations: int,
@@ -70,9 +71,16 @@ async def _enable_worker_plugin(
     plugin_config = None
     config_cls = getattr(plugin_cls, "config_class", None)
     if config_cls is not None:
-        plugin_config = config_cls.build(payload=config_payload or {})
-        await plugin_config.activate()
-        await plugin_config.lock_s()
+        managed = configs.get(name)
+        from .config_client import ConfigClient
+
+        if managed and (client := ConfigClient.current()) is not None:
+            plugin_config = client.mount(
+                config_cls, managed["view"], managed["snapshot"]
+            )
+        else:
+            plugin_config = config_cls.build(payload=config_payload or {})
+            await plugin_config.activate()
     instance = plugin_cls(config=plugin_config)
     bg_group = BackgroundTaskManager.register_group(
         f"worker-plugin:{name}:{uuid4()}",
@@ -143,14 +151,25 @@ async def execute(
     service_registry = ServiceRegistry()
     worker_plugin.bind_registry(service_registry)
 
-    config.setting = GlobalConfig.build(payload=request.get("setting") or {})
-    await config.setting.activate()
-    await config.setting.lock_s()
+    from app.config.core.remote import transaction_bridge
+
+    from .config_client import ConfigClient
+
+    config_client = ConfigClient(bridge)
+    if "config_session" in request:
+        config_client.epoch = request["config_session"]
+        bridge.on_change = config_client.changed
+    if view := request.get("setting_view"):
+        config.setting = config_client.mount(GlobalConfig, view, request["setting"])
+    else:
+        config.setting = GlobalConfig.build(payload=request.get("setting") or {})
+        await config.setting.activate()
 
     config.GameConfig = ConfigCollection.build([GameEntry], name="games")
     await config.GameConfig.activate()
     config.PlanConfig = ConfigCollection.build([PlanEntry], name="PlanConfig")
     await config.PlanConfig.activate()
+    config_client.plans = config.PlanConfig
     config.ScriptConfig = ConfigCollection.build([ScriptEntry], name="ScriptConfig")
     await config.ScriptConfig.activate()
 
@@ -176,7 +195,12 @@ async def execute(
     }
     for model in (decl.script_type, decl.user_type):
         model.related_config = dict(refs)
-    await mount_plans(request["plans"], decl.plan_type)
+    await mount_plans(
+        request["plans"],
+        decl.plan_type,
+        views=request.get("plan_views"),
+        client=config_client,
+    )
 
     assembled_plugins: list[tuple[str, object, object]] = []
     max_ops = max(1, int(config.setting.plugin.max_operations))
@@ -190,6 +214,10 @@ async def execute(
     token = current_process_scope.set(scope)
     ticket = None
     config_scope = ExitStack()
+    if "config_session" in request:
+        config_scope.callback(
+            transaction_bridge.reset, transaction_bridge.set(config_client)
+        )
     try:
         await mount_client(request["game"], scope=config_scope)
         for item in service_specs:
@@ -200,6 +228,7 @@ async def execute(
                     name=item["name"],
                     plugin_cls=_import_plugin_class(item["module"]),
                     config_payload=item.get("config"),
+                    configs=request.get("plugin_configs", {}),
                     service_registry=service_registry,
                     worker_plugin=worker_plugin,
                     max_operations=max_ops,
@@ -211,6 +240,7 @@ async def execute(
                     name=request.get("plugin_name") or plugin.__name__,
                     plugin_cls=plugin,
                     config_payload=None,
+                    configs=request.get("plugin_configs", {}),
                     service_registry=service_registry,
                     worker_plugin=worker_plugin,
                     max_operations=max_ops,
@@ -224,6 +254,7 @@ async def execute(
                     name=item["name"],
                     plugin_cls=_import_plugin_class(item["module"]),
                     config_payload=item.get("config"),
+                    configs=request.get("plugin_configs", {}),
                     service_registry=service_registry,
                     worker_plugin=worker_plugin,
                     max_operations=max_ops,
@@ -232,21 +263,25 @@ async def execute(
 
         config.ScriptConfig.add_type(decl.script_type)
         await config.ScriptConfig.commit()
-        entry = decl.script_type.build(
-            uid=tree["info"]["script_id"],
-            payload=mount_task_policy(request["config"], request.get("report_policy")),
-            parent=config.ScriptConfig,
-        )
-        await entry.activate()
+        payload = mount_task_policy(request["config"], request.get("report_policy"))
+        if "config_session" in request:
+            entry = config_client.mount(
+                decl.script_type,
+                request["script_view"],
+                payload,
+                parent=config.ScriptConfig,
+            )
+        else:
+            entry = decl.script_type.build(
+                uid=tree["info"]["script_id"],
+                payload=payload,
+                parent=config.ScriptConfig,
+            )
+            await entry.activate()
         # 仅内存挂载当前托管，避免触发 ScriptConfig 的增删信号或落盘。
         config.ScriptConfig.data[entry.uid] = entry
         config.ScriptConfig.order.append(
             CollectionOrderItem(uid=entry.uid, type=decl.script_type.__name__)
-        )
-        from .changes import RuntimeChanges
-
-        script_changes = RuntimeChanges(
-            entry, tree["script"], bridge, request["config"]
         )
         _task, script = await mirror.restore(tree)
         config_scope.enter_context(_automatic_task_config(entry, _task.mode))
@@ -286,8 +321,12 @@ async def execute(
                 callback = getattr(expander, "on_stop_requested", None)
                 if callback:
                     callback()
+                # 检查本身可能写配置。先让持有事务的任务退出，以免检查等到自己的锁。
+                if any(caller.tx for caller in list(config_client.callers.values())):
+                    run.cancel()
                 await scope.run_checks()
-                run.cancel()
+                if not run.done() and not run.cancelling():
+                    run.cancel()
             await asyncio.gather(run, return_exceptions=True)
         finally:
             stop.cancel()
@@ -312,8 +351,6 @@ async def execute(
                     }
                 )
         await config_manager.flush()
-        if script_changes.failure:
-            raise script_changes.failure
     finally:
         try:
             if ticket is not None:
@@ -369,23 +406,8 @@ async def serve(
         if bridge.disconnected:
             return
         bridge.emit(result)
-        await bridge.outbox.join()
 
-    reader = asyncio.create_task(bridge.read())
-    writer = asyncio.create_task(bridge.write())
-    job = asyncio.create_task(run())
-    try:
-        done, _ = await asyncio.wait(
-            [reader, writer, job], return_when=asyncio.FIRST_COMPLETED
-        )
-        if job in done:
-            job.result()
-        else:
-            bridge.disconnect()
-    finally:
-        for task in (reader, writer, job):
-            task.cancel()
-        await asyncio.gather(reader, writer, job, return_exceptions=True)
+    await bridge.pump(run)
 
 
 async def start(
