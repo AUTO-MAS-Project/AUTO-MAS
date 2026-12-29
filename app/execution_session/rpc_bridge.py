@@ -476,7 +476,7 @@ class Accounts:
         self.bridge = bridge
         self.user_type = user_type
         self.script_entry = script_entry
-        self._mounted_users: dict[str, UserEntry] = {}
+        self._mounted_users: dict[str, tuple[UserEntry, str]] = {}
         self._targets: dict[str, tuple[str, str]] = {}
 
     @asynccontextmanager
@@ -533,6 +533,8 @@ class Accounts:
             raise SessionUnavailable("账号快照尚未挂载")
         result = await self.bridge.call("acquire_user_game", uid=uid)
         if "unsupported" in result:
+            # 宿主已释放此账号，组内其他账号的下一次请求不能再携带它。
+            self._unmount(user)
             raise SessionUnsupported(result["unsupported"])
         scope = ExitStack()
         try:
@@ -554,7 +556,7 @@ class Accounts:
         # 整组快照可能先于客户端挂载而丢失引用。仅恢复已锁定、目标完全
         # 相同的本轮快照，不为组内其他设备预订资源或写回宿主。
         target = game["uid"], game["device_id"]
-        for key, account in self._mounted_users.items():
+        for key, (account, _) in self._mounted_users.items():
             if key != uid and self._targets.get(key) != target:
                 continue
             if (
@@ -568,6 +570,22 @@ class Accounts:
                     account.game.unavailable_reason = ""
                     await account.commit()
 
+    def _unmount(self, user: TaskUserItem) -> None:
+        uid = str(user.uid)
+        mounted = self._mounted_users.pop(uid, None)
+        if mounted is None:
+            return
+        entry, lease = mounted
+        self.config.release(lease)
+        self._targets.pop(uid, None)
+        if self.script_entry is not None:
+            users = self.script_entry.users
+            if users.data.get(entry.uid) is entry:
+                del users.data[entry.uid]
+                users.order[:] = [item for item in users.order if item.uid != entry.uid]
+            entry._parent_ref = None
+        self.bridge.statistics.discard(user.info.user_id)
+
     @asynccontextmanager
     async def _mount(
         self, user: TaskUserItem, result: Frame | None
@@ -579,8 +597,6 @@ class Accounts:
         if "unsupported" in result:
             raise SessionUnsupported(result["unsupported"])
         users = self.script_entry.users if self.script_entry is not None else None
-        entry: UserEntry | None = None
-        mounted = False
         try:
             from app.config.core.collection import CollectionOrderItem
             from app.models.notification.report_view import mount_task_policy
@@ -591,8 +607,6 @@ class Accounts:
                 views=result.get("plan_views"),
                 client=self.config,
             )
-            if result["statistics"]:
-                self.bridge.statistics.add(user.info.user_id)
             entry = self.config.mount(
                 self.user_type,
                 result["view"],
@@ -600,32 +614,23 @@ class Accounts:
                 parent=users,
                 account=True,
             )
+            self._mounted_users[uid] = entry, result["view"]["lease"]
+            if result["statistics"]:
+                self.bridge.statistics.add(user.info.user_id)
             if users is not None:
                 # 仅在子执行器内存挂载到 script_entry.users，不触发集合增删信号或宿主落盘。
                 users.data[entry.uid] = entry
                 users.order.append(
                     CollectionOrderItem(uid=entry.uid, type=type(entry).__name__)
                 )
-                mounted = True
             target = result["snapshot"].get("game") or {}
             self._targets[uid] = (
                 str(target.get("game_id")),
                 str(target.get("device_id")),
             )
-            self._mounted_users[uid] = entry
             yield entry
         finally:
-            self.config.release(result["view"]["lease"])
-            self._targets.pop(uid, None)
-            self._mounted_users.pop(uid, None)
-            if users is not None and entry is not None:
-                if mounted and users.data.get(entry.uid) is entry:
-                    users.data.pop(entry.uid, None)
-                    users.order[:] = [
-                        item for item in users.order if item.uid != entry.uid
-                    ]
-                entry._parent_ref = None
-            self.bridge.statistics.discard(user.info.user_id)
+            self._unmount(user)
             await self.bridge.call("release_user", uid=uid)
 
 

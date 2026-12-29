@@ -16,7 +16,8 @@ from app.config.core.manager import _x_tokens
 from app.config.core.node import ConfigNode, LockTicket
 from app.config.core.remote import CommitReceipt, commit_receipt, transaction_bridge
 from app.config.fields import is_trigger_model_field, is_virtual_model_field
-from app.config.task_fields import _task_writes
+from app.config.signals import FieldChangeEvent
+from app.config.task_fields import _same_task_value, _task_writes
 
 from .config_view import Lease, encode_fields
 from .config_wire import pack, pack_error, unpack
@@ -244,7 +245,11 @@ class _Owner:
             if lease.token is not None:
                 tokens.add(lease.token)
         for ref in data.get("locks", []):
-            lease, _, ticket = self.session.locks[UUID(ref)]
+            # 另一 Task 可在请求途中持票解锁。已归还的票据不再授予写权限。
+            held = self.session.locks.get(UUID(ref))
+            if held is None:
+                continue
+            lease, _, ticket = held
             if lease.key not in data["leases"]:
                 raise SessionUnavailable("锁引用已过期")
             if ticket.mode == "x":
@@ -257,6 +262,13 @@ class _Owner:
             "revoked": revoked,
         }
         receipt = CommitReceipt(asyncio.current_task())
+        watched = {
+            id(lease.nodes[key]): (lease, key)
+            for key in data.get("observe", ())
+            for lease in authorized
+            if key in lease.nodes and lease.key not in revoked
+        }
+        receipt.watched.update(watched)
         token = commit_receipt.set(receipt)
         try:
             if request.cancelling:
@@ -344,6 +356,14 @@ class _Owner:
                     )
                     if state := lease.snapshot(working=bool(self.stack), force=force):
                         result["views"].append(state)
+        for event in receipt.events:
+            sender = (
+                event.node if isinstance(event, FieldChangeEvent) else event.collection
+            )
+            if (target := watched.get(id(sender))) is not None:
+                lease, key = target
+                if lease.current() and (item := lease.observation(event)) is not None:
+                    result.setdefault("events", []).append({"node": key, **item})
         return result
 
     async def _invoke(self, lease: Lease, method: str, data: Frame) -> Any:
@@ -459,15 +479,23 @@ class _Owner:
             owner, other = self.validated.pop(ref)
             if owner is not node:
                 raise SessionUnavailable("校验结果不属于目标节点")
+            # validate_update 后调用者仍可增删显式字段，包括把补全值显式写回。
+            other.model_fields_set.clear()
         else:
             other = type(node).build()
         for group, fields in data["fields"].items():
             if group not in lease.fields(node):
                 raise SessionUnavailable("配置分组不可用")
             target = other.__dict__[group]
+            target.model_fields_set.clear()
             for name, value in fields.items():
                 spec = lease.spec(node, group, name)
-                setattr(target, name, unpack(value, spec.annotation))
+                if ref is not None and _same_task_value(
+                    pack(target.__dict__[name]), value
+                ):
+                    target.model_fields_set.add(name)
+                else:
+                    setattr(target, name, unpack(value, spec.annotation))
             other.model_fields_set.add(group)
         _check_update(lease, node, other)
         return other

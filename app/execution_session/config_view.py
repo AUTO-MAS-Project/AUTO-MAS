@@ -11,6 +11,7 @@ from app.config import ConfigCollection, ConfigEntry
 from app.config.core.node import ConfigNode
 from app.config.fields import is_trigger_model_field, is_virtual_model_field
 from app.config.fields.exposure import _has_opaque_type, is_secret_field
+from app.config.signals import ConfigEvent, FieldChangeEvent
 from app.config.task_fields import _private_task_inputs, _same_task_value
 from app.config.task_projection import _blocked, _has_projected_reference
 from app.models.config import ScriptEntry
@@ -130,6 +131,34 @@ class Lease:
 
     def partial(self, node: ConfigNode) -> bool:
         return isinstance(self.root, ScriptEntry) and node is self.root.users
+
+    def observation(self, event: ConfigEvent) -> Frame | None:
+        """沿用视图权限，仅投递公开值和成员身份，绝不透传新增载荷。"""
+        if isinstance(event, FieldChangeEvent):
+            spec = self.fields(event.node).get(event.group, {}).get(event.field)
+            if (
+                spec is None
+                or is_virtual_model_field(spec)
+                or is_trigger_model_field(spec)
+            ):
+                return None
+            try:
+                return {
+                    "group": event.group,
+                    "field": event.field,
+                    "values": pack((event.old_value, event.value)),
+                }
+            except TypeError:
+                return None
+        if self.partial(event.collection) and event.uid not in self.created:
+            return None
+        return {
+            "kind": event.kind,
+            "uid": str(event.uid) if event.uid else None,
+            "type": event.entry_type.__name__ if event.entry_type else None,
+            "orders": pack((event.old_order, event.order)),
+            "reloaded": pack(event.reloaded_uids),
+        }
 
     def snapshot(self, *, working: bool = False, force: bool = False) -> Frame | None:
         view = self._describe(self.root)

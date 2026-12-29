@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import asyncio
 import weakref
+from collections.abc import Awaitable, Callable
 from contextvars import ContextVar
 from dataclasses import dataclass, field
+from functools import partial
 from typing import TYPE_CHECKING, Any
 from uuid import UUID, uuid4
 
@@ -16,6 +18,8 @@ from app.config.core.node import ConfigNode, LockTicket, NodeState
 from app.config.core.remote import transaction_bridge
 from app.config.core.staging import StagedOp, StageKind
 from app.config.fields.encrypted import EncryptedValue
+from app.config.signals import CollectionChangeEvent, ConfigEvent, FieldChangeEvent
+from app.core.background_tasks import wait_until_settled
 
 from .config_wire import pack, unpack, unpack_error
 from .errors import SessionUnavailable
@@ -37,6 +41,7 @@ class _Caller:
 
 @dataclass
 class _Handle:
+    node: weakref.ReferenceType[ConfigNode]
     lease: str
     key: str
     shared: bool
@@ -46,10 +51,7 @@ class _Handle:
     exclusive: bool
 
 
-def _walk(node: ConfigNode):
-    yield node
-    for child in node.iter_children():
-        yield from _walk(child)
+type _Observer = tuple[ConfigNode, Callable[[ConfigEvent], Awaitable[None]], dict]
 
 
 def _operation(op: StagedOp) -> Frame:
@@ -80,6 +82,27 @@ def _fill(entry: ConfigEntry, content: Frame) -> None:
             object.__setattr__(model, name, value)
 
 
+def _event(node: ConfigNode, item: Frame, previous: dict, types: dict) -> ConfigEvent:
+    if isinstance(node, ConfigEntry):
+        group, name = item["group"], item["field"]
+        spec = type(node.__dict__[group]).model_fields[name]
+        old, new = unpack(item["values"], spec.annotation, trusted=True)
+        return FieldChangeEvent("set", node, group, name, new, old)
+    assert isinstance(node, ConfigCollection)
+    uid = UUID(item["uid"]) if item["uid"] else None
+    old_order, order = unpack(item["orders"], CollectionOrderItem, trusted=True)
+    return CollectionChangeEvent(
+        kind=item["kind"],
+        collection=node,
+        uid=uid,
+        entry=(previous if item["kind"] == "remove" else node.effective.data).get(uid),
+        entry_type=types.get(item["type"]),
+        old_order=old_order,
+        order=order,
+        reloaded_uids=unpack(item["reloaded"]),
+    )
+
+
 class ConfigClient:
     def __init__(self, bridge: Bridge):
         self.bridge = bridge
@@ -92,6 +115,8 @@ class ConfigClient:
         self.tickets: ContextVar[tuple[str, ...]] = ContextVar(
             "remote_locks", default=()
         )
+        # Task 继承持锁上下文，但归还和租约撤销对所有副本立即生效。
+        self._exclusive: dict[str, str] = {}
         self.account_leases: ContextVar[tuple[str, ...]] = ContextVar(
             "remote_accounts", default=()
         )
@@ -136,15 +161,14 @@ class ConfigClient:
             self.accounts.add(key)
             self.account_leases.set((*self.account_leases.get(), key))
         self.roots[key] = root
-        self._refresh(view, initial=True)
+        try:
+            self._refresh(view, initial=True)
+        except Exception:
+            self.release(key)
+            raise
 
     def release(self, key: str) -> None:
-        root = self.roots.pop(key, None)
-        if root is not None:
-            # 共享客户端在两次设备预约之间仍由本地控制器引用。
-            if (bound := self.handles.get(id(root))) and bound.shared:
-                for member in _walk(root):
-                    member._remote = None
+        self.roots.pop(key, None)
         for caller in list(self.callers.values()):
             if (
                 caller.pending is not None
@@ -157,10 +181,17 @@ class ConfigClient:
                 if identity in self.handles and self.handles[identity].lease != key
             }
         self.versions.pop(key, None)
+        for ref, lease in list(self._exclusive.items()):
+            if lease == key:
+                self._forget_ticket(ref)
         self.accounts.discard(key)
         self.account_leases.set(tuple(k for k in self.account_leases.get() if k != key))
         for identity, handle in list(self.handles.items()):
             if handle.lease == key:
+                # 控制器会复用共享客户端。按已绑定的节点解绑，避免遍历双键集合
+                # 时为筛选已删除成员而读回已经撤销的租约。
+                if handle.shared and (node := handle.node()) is not None:
+                    node._remote = None
                 self.types.pop(handle.key, None)
                 del self.handles[identity]
 
@@ -190,6 +221,7 @@ class ConfigClient:
     ) -> None:
         node._remote = self
         self.handles[id(node)] = _Handle(
+            weakref.ref(node),
             key,
             view["node"],
             shared,
@@ -274,22 +306,32 @@ class ConfigClient:
                 )
         return caller
 
+    def _forget_ticket(self, ref: str) -> None:
+        if self._exclusive.pop(ref, None) is not None:
+            self.tickets.set(tuple(key for key in self.tickets.get() if key != ref))
+
     def _request(self, caller: _Caller, node: ConfigNode | None, data: Frame) -> Frame:
         if node is not None:
             handle = self._handle(node)
             data.update(lease=handle.lease, node=handle.key)
         caller.seq += 1
+        leases = [
+            key
+            for key in self.roots
+            if key not in self.accounts or key in self.account_leases.get()
+        ]
+        tickets = tuple(
+            ref for ref in self.tickets.get() if self._exclusive.get(ref) in leases
+        )
+        if tickets != self.tickets.get():
+            self.tickets.set(tickets)
         return {
             "epoch": self.epoch,
             "owner": caller.key,
             "seq": caller.seq,
             "tx": caller.tx,
-            "leases": [
-                key
-                for key in self.roots
-                if key not in self.accounts or key in self.account_leases.get()
-            ],
-            "locks": list(self.tickets.get()),
+            "leases": leases,
+            "locks": list(tickets),
             "versions": dict(self.versions),
             **data,
         }
@@ -326,25 +368,92 @@ class ConfigClient:
             raise unpack_error(reply["errors"][0])
         return reply.get("value")
 
+    def _observers(self, method: str, request: Frame) -> dict[str, _Observer]:
+        if method not in ("commit", "update", "invoke", "service", "end"):
+            return {}
+        observers = {}
+        for handle in list(self.handles.values()):
+            sender = handle.node()
+            if sender is None or handle.lease not in request["leases"]:
+                continue
+            if (notify := sender._instance_observer()) is not None:
+                previous = (
+                    sender.effective.data
+                    if isinstance(sender, ConfigCollection)
+                    else {}
+                )
+                observers[handle.key] = sender, notify, previous
+        if observers:
+            request["observe"] = list(observers)
+        return observers
+
+    async def _exchange(
+        self, method: str, request: Frame
+    ) -> tuple[Frame, asyncio.CancelledError | None]:
+        rpc = asyncio.create_task(self.bridge.call("cfg." + method, **request))
+        try:
+            return await asyncio.shield(rpc), None
+        except asyncio.CancelledError as exc:
+            if rpc.cancelled() or self.bridge.disconnected:
+                raise
+            # 重复停止也须等到原请求和取消回执均已收尾，绝不重发业务操作。
+            cancel = asyncio.create_task(
+                self.bridge.call(
+                    "cfg.cancel",
+                    epoch=request["epoch"],
+                    owner=request["owner"],
+                    seq=request["seq"],
+                )
+            )
+            try:
+                await wait_until_settled(
+                    asyncio.gather(cancel, rpc, return_exceptions=True)
+                )
+            except asyncio.CancelledError:
+                pass  # 处理已确认效果后统一传播首次取消。
+            return cancel.result(), exc
+
+    async def _notify(
+        self, observers: dict[str, _Observer], events: list[Frame]
+    ) -> None:
+        for item in events:
+            key = item["node"]
+            sender, notify, previous = observers[key]
+            await notify(_event(sender, item, previous, self.types.get(key, {})))
+
     async def _call(
         self, method: str, node: ConfigNode | None = None, **data: Any
     ) -> Any:
         caller = self._caller()
         request = self._request(caller, node, data)
-        rpc = asyncio.create_task(self.bridge.call("cfg." + method, **request))
+        observers = self._observers(method, request)
+        reply, cancelled = await self._exchange(method, request)
+        if node is not None and reply.get("pending"):
+            caller.staged.add((caller.tx, id(node)))
         try:
-            reply = await asyncio.shield(rpc)
-        except asyncio.CancelledError:
-            if rpc.cancelled() or self.bridge.disconnected:
-                raise
-            # 不取消原请求的读取。以宿主已记录的效果为准，绝不重发业务操作。
-            reply = await self.bridge.call(
-                "cfg.cancel", epoch=self.epoch, owner=caller.key, seq=caller.seq
-            )
-            await asyncio.gather(rpc, return_exceptions=True)
-            if node is not None and reply.get("pending"):
-                caller.staged.add((caller.tx, id(node)))
-            self._accept(caller, reply)
+            value = self._accept(caller, reply)
+        finally:
+            # 部分成功也有已发布事件。只按本次回执通知，不在镜像刷新时重放。
+            if reply.get("events") and reply["seq"] == request["seq"]:
+                publish = partial(self._notify, observers, reply["events"])
+                if (
+                    method == "end"
+                    and config_manager.in_transaction
+                    and not reply["errors"]
+                ):
+                    config_manager.on_commit(publish)
+                else:
+                    await publish()
+        if method == "unlock":
+            self._forget_ticket(data["ticket"])
+        elif method == "lock":
+            if cancelled is not None:
+                # 锁已签发，调用方却拿不到票据，必须在传播取消前原路归还。
+                await self._call("unlock", node, ticket=value)
+            elif data["exclusive"]:
+                self._exclusive[value] = request["lease"]
+                self.tickets.set((*self.tickets.get(), value))
+        if cancelled is not None:
             if method == "begin" and caller.tx != request["tx"]:
                 await self._call("end", commit=False)
             if method == "end" and reply.get("effect") == "published":
@@ -353,10 +462,8 @@ class ConfigClient:
                 if task is not None:
                     task.cancel()
                 return None
-            raise
-        if node is not None and reply.get("pending"):
-            caller.staged.add((caller.tx, id(node)))
-        return self._accept(caller, reply)
+            raise cancelled
+        return value
 
     def in_transaction(self) -> bool:
         caller = self.callers.get(execution_owner())
@@ -486,9 +593,7 @@ class ConfigClient:
             group.model_fields_set.update(result["supplied"].get(name, []))
         other.model_fields_set.clear()
         other.model_fields_set.update(result["supplied"])
-        object.__setattr__(
-            other, "_remote_validation", (result["ref"], result["fields"])
-        )
+        object.__setattr__(other, "_remote_validation", result["ref"])
         return other
 
     async def update(
@@ -498,17 +603,14 @@ class ConfigClient:
             raise TypeError("update 须为同类 Entry")
         caller = self._caller()
         self._send_pending(caller)
-        ref, original = other.__dict__.pop("_remote_validation", (None, {}))
+        ref = other.__dict__.pop("_remote_validation", None)
         fields = {}
         for group in type(node)._cfg_group_fields:
             if group not in other.model_fields_set:
                 continue
             model = other.__dict__[group]
             fields[group] = {
-                name: pack(model.__dict__[name])
-                for name in model.model_fields_set
-                if name not in original.get(group, {})
-                or pack(model.__dict__[name]) != original[group][name]
+                name: pack(model.__dict__[name]) for name in model.model_fields_set
             }
         await self._call(
             "update", node, ref=ref, fields=fields, check_visibility=check_visibility
@@ -537,13 +639,10 @@ class ConfigClient:
         self, node: ConfigNode, *, exclusive: bool, cascade: bool
     ) -> LockTicket:
         ref = await self._call("lock", node, exclusive=exclusive, cascade=cascade)
-        self.tickets.set((*self.tickets.get(), ref))
         return LockTicket("x" if exclusive else "s", UUID(ref), node.uid, cascade)
 
     async def unlock(self, node: ConfigNode, ticket: LockTicket) -> None:
-        ref = str(ticket.token)
-        await self._call("unlock", node, ticket=ref)
-        self.tickets.set(tuple(k for k in self.tickets.get() if k != ref))
+        await self._call("unlock", node, ticket=str(ticket.token))
 
     async def begin(self) -> None:
         self._send_pending(self._caller())

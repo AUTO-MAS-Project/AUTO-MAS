@@ -16,6 +16,7 @@ import weakref
 from collections.abc import Awaitable, Callable, Iterator
 from dataclasses import dataclass
 from enum import Enum
+from functools import partial
 from pathlib import Path
 from typing import Any, ClassVar, Literal, Protocol, Self, cast, overload
 from uuid import UUID, uuid4
@@ -36,7 +37,7 @@ from .manager import (
     execution_owner,
     x_tokens,
 )
-from .remote import ConfigBinding, commit_receipt
+from .remote import CommitReceipt, ConfigBinding, commit_receipt
 from .staging import StagedOp
 
 # weakref.ref(parent) 的可调用引用；None 表示根节点
@@ -258,14 +259,21 @@ def _wrap(
 
 
 async def _dispatch(
-    signal: Signal, sender: ConfigNode | None, event: ConfigEvent
+    signal: Signal,
+    sender: ConfigNode | None,
+    event: ConfigEvent,
+    *,
+    instance_only: bool = False,
 ) -> None:
     """派发信号：blinker 同步 invoke 各 wrapper；返回的 awaitable 逐个 await。"""
     if signal.is_muted:
         return
     results: list[object] = []
+    common = set(signal.receivers_for(ANY)) if instance_only else ()
     try:
         for receiver in signal.receivers_for(sender):
+            if receiver in common:
+                continue
             results.append(receiver(sender, event=event))
         for result in results:
             if inspect.isawaitable(result):
@@ -731,7 +739,23 @@ class ConfigNode(BaseModel):
     async def send(cls, *, sender: "ConfigNode | None", event: ConfigEvent) -> None:
         if sender is not None and sender.deleted:
             return
+        receipt = commit_receipt.get()
+        if (
+            receipt is not None
+            and id(sender) in receipt.watched
+            and receipt.owner is execution_owner()
+            and (ctx := config_manager.current) is not None
+            and not ctx.finishing_callbacks
+        ):
+            config_manager.on_commit(partial(CommitReceipt.published_event, event))
         await _dispatch(cls.signal_effective(), sender, event)
+
+    def _instance_observer(self) -> Callable[[ConfigEvent], Awaitable[None]] | None:
+        """仅取当前实例的观察者，避免在受管视图上重复执行类级业务联动。"""
+        source = type(self).signal_effective()
+        if source.is_muted or not source._by_sender.get(id(self)):
+            return None
+        return partial(_dispatch, source, self, instance_only=True)
 
     # ──────────────── 生命周期 ────────────────
 

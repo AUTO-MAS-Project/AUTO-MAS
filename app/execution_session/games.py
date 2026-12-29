@@ -114,6 +114,10 @@ async def mount_client(data: Frame | None, *, scope: ExitStack) -> None:
     worker = cast(WorkerPlugin, Plugin)
     uid = data["uid"]
     entry = games.get(uid)
+    if entry is not None and worker._has_game_lease(entry):
+        # 托管仍持有同一客户端；内层设备归还时不能一并撤销外层配置。
+        worker._bind_game(entry, data["game_type_key"], scope=scope)
+        return
     if entry is None:
         module, name = data["config"]
         entry_type = getattr(import_module(module), name)
@@ -136,7 +140,7 @@ async def mount_client(data: Frame | None, *, scope: ExitStack) -> None:
         GameManager.create_control(config=entry, control_class=control)
     elif client is not None:
         client.bind(entry, data["view"])
-    elif not worker._has_game_lease(entry):
+    else:
         # 两次预约之间宿主可能修改启动参数。原地更新，保留控制器跟踪的进程。
         snapshot = type(entry).model_validate(data["snapshot"])
         await entry.update(snapshot, check_visibility=False)

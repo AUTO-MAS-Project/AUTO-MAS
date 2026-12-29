@@ -498,45 +498,55 @@ async def test_first_resource_failure_persists_once_before_release(
 
     monkeypatch.setattr(history_core.History, "record", record)
 
+    reason = "引用的计划已删除" if stage == "plan" else "客户端设备申请失败"
+
     async def plans(config, snapshot):
         if stage == "plan" and str(config.uid) == first.info.user_id:
-            raise SessionUnsupported("引用的计划已删除")
+            raise SessionUnsupported(reason)
         return {}
 
-    reserve = AsyncMock(
-        side_effect=DeviceSubscribeError("客户端设备申请失败")
-        if stage == "device"
-        else None
-    )
+    reserve = AsyncMock(side_effect=DeviceSubscribeError(reason))
     monkeypatch.setattr(runner, "_referenced_plans", plans)
     monkeypatch.setattr(runner.games, "reserve", reserve)
+    accounts = Accounts(Loopback(runner), LeaseUser)
+
+    async def try_device():
+        reserve.assert_not_awaited()
+        async with accounts.game(first):
+            pytest.fail("设备预约失败后仍进入了任务")
+
     if group:
-        rows = await runner.dispatch(
-            "try_group", {"uids": [str(first.uid), str(second.uid)]}
-        )
-        assert rows[str(second.uid)]["snapshot"]
-        row = rows[uid]
+        async with accounts.group((first, second)) as entries:
+            if stage == "device":
+                with pytest.raises(SessionUnsupported, match=reason):
+                    await try_device()
+            else:
+                assert first.info.user_id not in entries
+            assert not entry.users[first.info.user_id].is_locked
+            other = entries[second.info.user_id]
+            other.info.last_result = "继续"
+            await other.commit()
+            assert entry.users[second.info.user_id].info.last_result == "继续"
     else:
-        row = await runner.dispatch("try_user", {"uid": uid})
-    reserve.assert_not_awaited()
-    if stage == "device":
-        assert "snapshot" in row
-        row = await runner.dispatch("acquire_user_game", {"uid": uid})
-        await runner.dispatch("release_user", {"uid": uid})
-    assert "unsupported" in row
+        with pytest.raises(SessionUnsupported, match=reason):
+            async with accounts.open(first):
+                await try_device()
+    if stage == "plan":
+        reserve.assert_not_awaited()
+    else:
+        reserve.assert_awaited_once()
     assert not entry.users[first.info.user_id].is_locked
     assert not runner.games.tickets
     with pytest.raises(SessionUnavailable):
         await runner.dispatch("user_history", {"uid": uid, "records": [{}]})
-    if group:
-        await runner.dispatch("release_user", {"uid": str(second.uid)})
+    await runner.config.close()
 
     today = datetime.now(timezone.utc).date()
     buckets = await store.search(start_date=today, end_date=today, mode="DAILY")
     (item,) = buckets[today.isoformat()][first.info.name].index
     result = await store.get_detail(record_id=item.id)
     assert result.status == "error"
-    assert row["unsupported"] in result.message
+    assert reason in result.message
     assert result.script_name == script.info.name
     assert result.attachments == []
     assert not any(account.is_locked for account in entry.users.values())

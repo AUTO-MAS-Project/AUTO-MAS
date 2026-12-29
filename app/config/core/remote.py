@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING, Any, Protocol, get_type_hints
 from uuid import UUID
 
 if TYPE_CHECKING:
+    from ..signals import ConfigEvent
     from .entry import ConfigEntry
     from .node import ConfigNode, LockTicket
     from .staging import StagedOp
@@ -97,6 +98,14 @@ class CommitReceipt:
     started: bool = False
     published: bool = False
     results: list[bool] = field(default_factory=list)
+    watched: set[int] = field(default_factory=set)
+    events: list[ConfigEvent] = field(default_factory=list)
+
+    @staticmethod
+    def published_event(event: ConfigEvent) -> None:
+        # 显式事务可能在后续调用才发布。只写入实际完成根事务的回执。
+        if (receipt := commit_receipt.get()) is not None:
+            receipt.events.append(event)
 
 
 commit_receipt: ContextVar[CommitReceipt | None] = ContextVar(
