@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import * as fs from 'fs'
 import * as path from 'path'
 
@@ -32,47 +33,40 @@ export function createIssueReportVolumeFolder(zipPath: string, now: Date = new D
   }
 }
 
-/** 本次导出使用的独立输出目录，以及用户所选路径对应的暂存 ZIP 路径。 */
-export interface IssueReportOutput {
-  folder: string
-  stagedZip: string
+export function volumeFileNames(zipPath: string, count: number): string[] {
+  if (count <= 1) return [zipPath]
+  const extension = path.extname(zipPath)
+  const base = extension ? zipPath.slice(0, -extension.length) : zipPath
+  const width = Math.max(2, String(count).length)
+  return Array.from(
+    { length: count },
+    (_, index) => `${base}-part${String(index + 1).padStart(width, '0')}${extension || '.zip'}`
+  )
 }
 
-/** 在写入前先确定独立输出目录，避免写到用户所选路径旁时覆盖已有同名分卷。 */
-export function prepareIssueReportOutput(
-  targetZipPath: string,
-  now: Date = new Date()
-): IssueReportOutput {
-  const folder = createIssueReportVolumeFolder(targetZipPath, now)
-  return {
-    folder,
-    stagedZip: path.join(folder, path.basename(targetZipPath)),
-  }
-}
-
-/** 清理本次导出创建的独立输出目录；目录由本次导出新建，只包含本轮文件。 */
-export function discardIssueReportOutput(folder: string): void {
+/** 压缩完成后才知道是否需要独立目录。单卷只在目标旁暂存一个文件。 */
+export async function writeArchiveVolumes(zipPath: string, buffers: Buffer[]): Promise<string[]> {
+  const folder = buffers.length > 1 ? createIssueReportVolumeFolder(zipPath) : undefined
+  if (!folder) ensureIssueReportDirectory(path.dirname(zipPath))
+  const files = volumeFileNames(
+    folder ? path.join(folder, path.basename(zipPath)) : zipPath,
+    buffers.length
+  )
   try {
-    fs.rmSync(folder, { recursive: true, force: true })
-  } catch {
-    // 清理残留失败不覆盖原始结果
-  }
-}
-
-/**
- * 单卷导出时把暂存的 ZIP 移回用户所选路径并清理独立目录。
- * 失败时同样清理本次目录，不遗留临时文件，也不改动已有的其他分卷。
- */
-export function finalizeSingleIssueReport(
-  output: IssueReportOutput,
-  targetZipPath: string
-): string {
-  try {
-    fs.renameSync(output.stagedZip, targetZipPath)
+    for (const [index, target] of files.entries()) {
+      const temporary = path.join(path.dirname(target), `.${randomUUID()}.tmp`)
+      const file = await fs.promises.open(temporary, 'wx')
+      try {
+        await file.writeFile(buffers[index]!).finally(() => file.close())
+        fs.renameSync(temporary, target)
+      } catch (error) {
+        await fs.promises.rm(temporary, { force: true }).catch(() => {})
+        throw error
+      }
+    }
+    return files
   } catch (error) {
-    discardIssueReportOutput(output.folder)
+    if (folder) await fs.promises.rm(folder, { recursive: true, force: true }).catch(() => {})
     throw error
   }
-  discardIssueReportOutput(output.folder)
-  return targetZipPath
 }

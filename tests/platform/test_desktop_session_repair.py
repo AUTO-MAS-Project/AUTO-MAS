@@ -315,9 +315,7 @@ def test_environment_repair_finishes_before_connection(
             }
         )
         assert reports[-1] == ("state", {"state": "connected", "sessionId": 42})
-        assert not (
-            tmp_path / "config" / "desktop-session" / "credentials.json"
-        ).exists()
+        assert not (tmp_path / "config" / "setting.yaml").exists()
     else:
         with pytest.raises(host.RepairError, match="environment_recheck_failed"):
             instance.command({"action": "repair", "approvedRepairs": ["child_enabled"]})
@@ -455,7 +453,6 @@ def test_home_connection_failure_keeps_only_verified_credentials(
     from app.execution_session.child_session import host
 
     reports = []
-    saved = []
 
     def validate(_):
         if not password_valid:
@@ -486,11 +483,6 @@ def test_home_connection_failure_keeps_only_verified_credentials(
         host.credentials, "current_identity", lambda: ("account", "sid")
     )
     monkeypatch.setattr(host.credentials, "validate", validate)
-    monkeypatch.setattr(
-        host.credentials,
-        "save",
-        lambda _, account, choice: saved.append((account, choice)),
-    )
     instance = host.Host(tmp_path)
     instance.report_environment = lambda _: None
     instance.report = lambda event, **fields: reports.append((event, fields))
@@ -505,14 +497,13 @@ def test_home_connection_failure_keeps_only_verified_credentials(
 
     if password_valid:
         instance.command(command)
-        assert saved == [
-            ("account", host.credentials.LoginChoice("password", "test-password"))
-        ]
+        assert ("credential_verified", {}) in reports
+        assert "test-password" not in str(reports)
         assert reports[-1][1]["code"] == "rdp_home_compatibility"
     else:
         with pytest.raises(host.credentials.CredentialError, match="password_invalid"):
             instance.command(command)
-        assert not saved
+        assert all(event != "credential_verified" for event, _ in reports)
         assert instance.viewer is None
 
 
@@ -525,11 +516,6 @@ def test_automatic_connection_keeps_password_prompt_available(
     from winerror import ERROR_LOGON_FAILURE
 
     from app.execution_session.child_session import host
-
-    credential_path = tmp_path / "config" / "desktop-session" / "credentials.json"
-    if saved_password:
-        credential_path.parent.mkdir(parents=True)
-        credential_path.write_text('{"account": "AA=="}', encoding="utf-8")
 
     def reject_outdated_password(*_):
         assert saved_password
@@ -566,6 +552,7 @@ def test_automatic_connection_keeps_password_prompt_available(
     instance.command(
         {
             "action": "connect",
+            "savedLogin": {"account": "AA=="} if saved_password else {},
             "mode": "proxy",
             "resolution": "1080p",
             "owner": "1",
@@ -574,10 +561,7 @@ def test_automatic_connection_keeps_password_prompt_available(
     )
 
     assert reports[-1][1]["code"] == "rdp_authentication_failed"
-    if saved_password:
-        assert credential_path.read_text() == '{"account": "AA=="}'
-    else:
-        assert not credential_path.exists()
+    assert all(event != "credential_verified" for event, _ in reports)
 
 
 def test_security_event_matches_current_local_rdp_attempt():

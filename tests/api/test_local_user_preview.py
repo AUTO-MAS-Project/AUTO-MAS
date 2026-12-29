@@ -98,6 +98,70 @@ def local_api(tmp_path, monkeypatch):
     return app, manager, service
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="需要 Windows 登录凭据保护")
+@pytest.mark.asyncio
+async def test_bind_channel_publishes_only_after_credentials_are_saved(
+    local_api, isolated_app_paths, monkeypatch
+):
+    from app.config import config_manager
+    from app.models.config import GlobalConfig
+    from app.utils import io
+    from app.utils.windows.local_rdp import accounts
+
+    app, manager, _ = local_api
+    config = isolated_app_paths
+    settings = config.config_path / "setting.yaml"
+    monkeypatch.setattr(config, "setting", GlobalConfig.build(file=settings))
+    await config.setting.activate()
+    monkeypatch.setattr(accounts, "_current_sid", lambda: "host")
+    monkeypatch.setattr(
+        accounts,
+        "_load_account",
+        lambda name: {
+            "username": name,
+            "sid": "S-1-5-22",
+            "usable": True,
+            "rdpAllowed": True,
+        },
+    )
+    write = io.write_file
+
+    def deny_settings(path, *args, **kwargs):
+        if path == settings:
+            raise PermissionError("settings are read-only")
+        return write(path, *args, **kwargs)
+
+    endpoint = "/internal/execution-session/local-preview/accounts"
+    data = {
+        "username": "Second",
+        "password": "example",
+        "create": False,
+        "grantAccess": True,
+    }
+    before = manager.local_settings()
+    async with AsyncClient(
+        transport=ASGITransport(app, client=("127.0.0.1", 0)),
+        base_url="http://test",
+        headers={desktop_session.CONTROL_HEADER: "test"},
+    ) as client:
+        with monkeypatch.context() as blocked:
+            blocked.setattr(io, "write_file", deny_settings)
+            assert "code" in (await client.post(endpoint, json=data)).json()
+            assert manager.local_settings() == before
+        saved = (await client.post(endpoint, json=data)).json()
+        previous = io.read_dict_file(settings)["WindowsCredentials"]["LocalRdp"]
+        assert previous["host/S-1-5-22"]
+        with monkeypatch.context() as blocked:
+            blocked.setattr(io, "write_file", deny_settings)
+            changed = await client.post(endpoint, json={**data, "password": "new"})
+            assert "code" in changed.json()
+
+    assert [row["sid"] for row in saved["channels"]] == ["S-1-5-21", "S-1-5-22"]
+    assert accounts._load_password("S-1-5-22") == "example"
+    await config_manager.flush()
+    assert io.read_dict_file(settings)["WindowsCredentials"]["LocalRdp"] == previous
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     "finish",

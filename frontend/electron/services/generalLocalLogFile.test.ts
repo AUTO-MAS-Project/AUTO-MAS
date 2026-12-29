@@ -6,7 +6,7 @@ import {
   generalLogPathRelation,
   generalPathLocation,
   pickGeneralLogFile,
-} from '../../src/views/EditView/Script/generalScriptPaths'
+} from '../../src/modules/scripts/edit/Script/generalScriptPaths'
 import { checkGeneralLocalLogFile } from './generalLocalLogFile'
 
 describe('General log file picker', () => {

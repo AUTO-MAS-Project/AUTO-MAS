@@ -12,7 +12,12 @@ import {
   readInstalledRelease,
   tag,
 } from './installedRelease'
-import { activeManifest, OperationFailure, OperationHandoff } from './operationHandoffService'
+import {
+  activeManifest,
+  backupDirectories,
+  OperationFailure,
+  OperationHandoff,
+} from './operationHandoffService'
 import {
   createRuntimeClient,
   localReleaseSource,
@@ -54,7 +59,7 @@ import { isOperationOwnerAlive } from './updateStaging'
 
 const HOT_UPDATE_ABANDONED = Symbol('hot-update-abandoned')
 
-function isFresh(config: RuntimeLaunchConfig) {
+function isFresh(config: RuntimeLaunchConfig, capabilities?: readonly string[]) {
   if (existsSync(join(config.appRoot, 'runtime/environment/venv'))) return false
   // 卸载后可能仅保留用户数据。没有旧源码、环境、初始化版本和插件登记时，
   // 按完整预置重建，Runtime 仍须在非空数据根执行停稳备份。
@@ -63,7 +68,7 @@ function isFresh(config: RuntimeLaunchConfig) {
     !existsSync(join(config.dataRoot, 'config/plugin_registry.yaml'))
   )
     return true
-  return ['config', 'data', 'history'].every(name => {
+  return backupDirectories(capabilities).every(name => {
     const dir = join(config.dataRoot, name)
     return (
       !existsSync(dir) ||
@@ -847,7 +852,9 @@ export class StartupHandoff {
             origin,
             installed.release,
             false,
-            prior.failureEvidence.excludedVersions
+            prior.failureEvidence.excludedVersions,
+            false,
+            unlock.capabilities
           )
           next.retainedOperations = [...(prior.retainedOperations ?? []), prior.operationId]
           next.target.originAppVersion = prior.target.originAppVersion
@@ -989,7 +996,7 @@ export class StartupHandoff {
         if (!op) {
           if (!installed.release && (!origin || origin !== current))
             throw new Error('缺少与实际安装版本匹配的发行清单，请重新运行完整安装程序')
-          const fresh = !origin && isFresh(this.config)
+          const fresh = !origin && isFresh(this.config, unlock.capabilities)
           let rebuild: string | undefined
           // 没有可回退的目录时仍沿用原升级区间。登记不完整不能当作零插件。
           if (
@@ -1018,7 +1025,8 @@ export class StartupHandoff {
             active?.failureEvidence.excludedVersions ??
               saved.initializedEnvironment?.excludedVersions ??
               {},
-            probe && !rebuild
+            probe && !rebuild,
+            unlock.capabilities
           )
           if (rebuild) op.rebuildFromRegistry = rebuild
         }
@@ -1081,7 +1089,9 @@ export class StartupHandoff {
                 recovered.initializedVersion,
                 installed.release,
                 false,
-                op.failureEvidence.excludedVersions
+                op.failureEvidence.excludedVersions,
+                false,
+                unlock.capabilities
               )
               next.retainedOperations = op.retainedOperations
               Object.assign(op, next)
@@ -1158,7 +1168,7 @@ export class StartupHandoff {
               checkpoint(appRoot, op, 'backing_up')
               progress('正在确认旧后端已退出并备份数据')
               op.failureEvidence.lastSuccessfulStage = 'candidate_verify'
-              op.backup = await handoff().quiescentBackup(op.kind)
+              op.backup = await handoff().quiescentBackup(op.kind, op.backup.directories)
               op.failureEvidence.lastSuccessfulStage = 'backup_quiescent'
               signal.throwIfAborted()
               checkpoint(appRoot, op, 'swapping')

@@ -19,4 +19,8 @@ export type GlobalConfig_Start = {
      * 是否自动启动
      */
     IfSelfStart?: (boolean | null);
+    /**
+     * 登录后延迟自启的分钟数
+     */
+    SelfStartDelayMinutes?: (number | null);
 };

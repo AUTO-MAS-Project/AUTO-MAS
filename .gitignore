@@ -26,6 +26,9 @@ list/
 # User files
 /config/
 /data/
+/cache/
+/state/
+/backup/
 /debug/
 /history/
 /runtime/
@@ -49,6 +52,9 @@ list/
 # Frontend runtime/user data (generated when running electron from frontend)
 /frontend/config/
 /frontend/data/
+/frontend/cache/
+/frontend/state/
+/frontend/backup/
 /frontend/debug/
 /frontend/history/
 /frontend/repo/

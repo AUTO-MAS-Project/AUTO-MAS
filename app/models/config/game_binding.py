@@ -17,6 +17,7 @@ from app.config import (
     ui,
     virtual_field,
 )
+from app.config.fields.hints import UiHintsMap
 from app.config.fields.ref import RefDeleteAction
 from app.config.task_fields import _TaskField
 
@@ -157,6 +158,43 @@ class GameBindingOwner(ConfigEntry):
     game: Annotated[GameBinding | AccountGameBinding, _TaskField.BINDING] = Field(
         default_factory=GameBinding, description="游戏与设备"
     )
+
+    @virtual_field("ui.hints")
+    def _get_ui_hints(self) -> UiHintsMap:
+        hints = super()._get_ui_hints()
+        if not isinstance(self.game, AccountGameBinding) or self.parent is None:
+            return hints
+        script = self.parent.parent
+        if (
+            not isinstance(script, GameBindingOwner)
+            or script._ui_visibility("game", "game_id") == UiVisibility.HIDE
+            or script.game.game_id == "-"
+            or script.game.device_id == "-"
+        ):
+            return hints
+
+        games = config_manager.get_collection("games")
+        parent = games.get(script.game.game_id)
+        if parent is None:
+            return hints
+        # 客户端由托管独占，模拟器可在允许并发时另选设备。只过滤候选，保留旧绑定。
+        excluded = {
+            str(game.uid)
+            for game in games.values()
+            if (game.uid == parent.uid and game.info.type == "client")
+            or (
+                not parent.info.concurrent_execution
+                and not game.info.concurrent_execution
+            )
+        }
+        for hint in hints.get("game", []):
+            if hint["field"] == "game_id":
+                hint["options"] = [
+                    item
+                    for item in hint.get("options") or []
+                    if item["value"] not in excluded
+                ]
+        return hints
 
     @virtual_field("game.expect")
     def _get_game_expect(self) -> object | None:

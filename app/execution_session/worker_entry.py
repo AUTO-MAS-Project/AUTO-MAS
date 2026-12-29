@@ -29,6 +29,8 @@ if TYPE_CHECKING:
 
 
 def _build_worker_config(request: Frame) -> SimpleNamespace:
+    from app.utils.common.environment import state_directory
+
     paths = request["paths"]
     resolved = {k: Path(v) for k, v in paths.items()}
     source_root = resolved["source_root"]
@@ -38,6 +40,9 @@ def _build_worker_config(request: Frame) -> SimpleNamespace:
         "source_path": source_root,
         "config_path": work_path / "config",
         "resource_path": source_root / "res",
+        "cache_path": work_path / "cache",
+        "state_path": state_directory(work_path),
+        "backup_path": work_path / "backup",
         "temp_path": work_path / "temp",
         "debug_path": work_path / "debug",
         **resolved,

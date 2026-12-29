@@ -7,8 +7,8 @@ import {
   RouterView,
 } from 'vue-router'
 import { VueQueryPlugin, type QueryClient } from '@tanstack/vue-query'
-import { genericEditorRoutes } from '@/router/scriptEditorRoutes'
-import { registerEditorNavigation, routeViewKey } from '@/router/editorNavigation'
+import { genericEditorRoutes } from '@/modules/scripts/scriptEditorRoutes'
+import { registerEditorNavigation, routeViewKey } from '@/core/navigation/editorNavigation'
 import { fire, testView } from './vueRenderer'
 
 /** 走真实路由、表单和锁，AntD 控件在 Node 渲染器中保留插槽和事件。 */
@@ -17,9 +17,10 @@ export async function editorView(path: string, client: QueryClient) {
     history: createMemoryHistory(),
     routes: [
       ...genericEditorRoutes,
+      { path: '/plans', component: () => import('@/modules/plan/index.vue') },
       {
         path: '/plan',
-        component: () => import('@/views/configEditor/ConfigEditor.vue'),
+        component: () => import('@/modules/scripts/configEditor/ConfigEditor.vue'),
         props: { mode: 'plan', planId: 'p' },
       },
       { path: '/scripts', name: 'Scripts', component: { render: () => null } },
@@ -44,6 +45,7 @@ export async function editorView(path: string, client: QueryClient) {
     AFlex: 'div',
     ASpace: 'div',
     ASpin: 'div',
+    NoData: 'empty',
   })
   view.app.component(
     'APopover',

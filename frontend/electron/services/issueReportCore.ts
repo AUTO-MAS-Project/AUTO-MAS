@@ -7,7 +7,11 @@ import {
 } from './historyReader'
 import { readBackendDocument } from './backendConfig'
 import { resolveReportSource } from './issueReportRules'
-import { ensureIssueReportDirectory } from './issueReportVolumeFiles'
+import {
+  ensureIssueReportDirectory,
+  volumeFileNames,
+  writeArchiveVolumes,
+} from './issueReportVolumeFiles'
 import * as fs from 'fs'
 import * as os from 'os'
 import * as path from 'path'
@@ -1011,17 +1015,6 @@ function buildReportManifest(
   return Buffer.from(`${JSON.stringify(manifest, null, 2)}\n`, 'utf-8')
 }
 
-function volumeFileNames(zipPath: string, count: number): string[] {
-  if (count <= 1) return [zipPath]
-  const extension = path.extname(zipPath)
-  const base = extension ? zipPath.slice(0, -extension.length) : zipPath
-  const width = Math.max(2, String(count).length)
-  return Array.from(
-    { length: count },
-    (_, index) => `${base}-part${String(index + 1).padStart(width, '0')}${extension || '.zip'}`
-  )
-}
-
 /**
  * 按条目顺序装入各分卷，首卷预留 manifest 体积。
  * 首条成员单独能装进一卷、但加上清单才超限时，首卷只放清单，把它移到后续分卷。
@@ -1070,31 +1063,6 @@ async function buildVolumeBuffers(groups: ArchiveMember[][], manifest?: Buffer):
   return buffers
 }
 
-/** 逐卷先写 `.tmp` 再原子重命名；任一卷失败时清理本次写出的分卷与临时文件。 */
-async function writeArchiveVolumes(files: string[], buffers: Buffer[]): Promise<void> {
-  const written: string[] = []
-  try {
-    for (const [index, buffer] of buffers.entries()) {
-      const target = files[index]!
-      ensureIssueReportDirectory(path.dirname(target))
-      const temporary = `${target}.tmp`
-      await fs.promises.writeFile(temporary, buffer)
-      fs.renameSync(temporary, target)
-      written.push(target)
-    }
-  } catch (error) {
-    for (const [index, target] of files.entries()) {
-      try {
-        if (index < written.length) fs.rmSync(target, { force: true })
-        fs.rmSync(`${target}.tmp`, { force: true })
-      } catch {
-        // 清理失败不覆盖原始写入错误
-      }
-    }
-    throw error
-  }
-}
-
 /**
  * 单个条目即便独占一卷也超过单卷上限（例如难以压缩的大转储）时，
  * 明确记为跳过并从打包内容中移除，让其余有效文件照常导出。
@@ -1129,8 +1097,7 @@ export async function writeReportArchive(
     await buildVolumeBuffers([members], buildReportManifest(state, details, [zipPath], [members]))
   )[0]!
   if (singleBuffer.byteLength <= volumeLimit) {
-    await writeArchiveVolumes([zipPath], [singleBuffer])
-    return [zipPath]
+    return writeArchiveVolumes(zipPath, [singleBuffer])
   }
 
   let capacity = volumeLimit
@@ -1156,8 +1123,7 @@ export async function writeReportArchive(
       0
     )
     if (overflow <= 0) {
-      await writeArchiveVolumes(names, buffers)
-      return names
+      return writeArchiveVolumes(zipPath, buffers)
     }
     // 单条目独占一卷仍超限：按不含清单的独立 ZIP 判断成员本身，
     // 首卷因清单挤占而超限的成员留给后续分卷。

@@ -15,6 +15,7 @@ class StartupManager(Protocol):
         name: str,
         description: str,
         arguments: str,
+        delay_minutes: int = 0,
     ) -> None: ...
 
     async def is_enabled(self, *, name: str) -> bool: ...
