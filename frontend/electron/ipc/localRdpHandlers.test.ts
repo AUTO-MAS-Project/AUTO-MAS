@@ -5,7 +5,7 @@ import type { LocalRdpComponentStatus } from '../services/localRdpProtocol'
 import { LocalRdpComponentError } from '../services/localRdpComponentService'
 
 const { handle, authorize, windows, showMessageBox, electronApp } = vi.hoisted(() => ({
-  electronApp: { on: vi.fn(), getLocale: () => 'zh-CN', isPackaged: false },
+  electronApp: { on: vi.fn(), getLocale: () => 'zh-CN', isPackaged: false, getPath: vi.fn() },
   handle: vi.fn(),
   authorize: vi.fn(() => true),
   showMessageBox: vi.fn(async () => ({ response: 0 })),
@@ -22,6 +22,7 @@ vi.mock('../services/previewChild', () => ({
 
 vi.mock('electron', () => ({
   app: electronApp,
+  net: { request: vi.fn() },
   ipcMain: { handle },
   dialog: { showMessageBox },
   BrowserWindow: class extends EventEmitter {
@@ -999,5 +1000,44 @@ it.skipIf(process.platform !== 'win32' || process.arch !== 'x64')(
 
     await expect(invoke({}, 'cancelComponentDownload')).resolves.toEqual(missing)
     expect(componentService.cancelDownload).toHaveBeenCalledTimes(1)
+  }
+)
+
+it.skipIf(process.platform !== 'win32' || process.arch !== 'x64')(
+  '实际 IPC 创建组件服务时使用当前 Electron 用户目录缓存而非共享组件目录',
+  async () => {
+    const { join } = await import('node:path')
+    const componentModule = await import('../services/localRdpComponentService')
+    const userData = join('C:', 'Users', 'Example', 'AppData', 'Roaming', 'AUTO-MAS')
+    electronApp.getPath.mockReturnValue(userData)
+    const componentService = {
+      getStatus: vi.fn((): LocalRdpComponentStatus => ({
+        status: 'missing',
+        requiredVersion: 'v0.1.0',
+        installedVersion: null,
+        filesReady: false,
+        downloading: false,
+        devLocked: false,
+        localRdpReady: false,
+        rdpWrapperReady: false,
+      })),
+      downloadComponent: vi.fn(),
+      cancelDownload: vi.fn(),
+    }
+    const factory = vi
+      .spyOn(componentModule, 'createLocalRdpComponentService')
+      .mockReturnValue(componentService)
+    try {
+      registerLocalRdp(() => ({}) as Electron.BrowserWindow)
+      const invoke = handle.mock.calls[0][1]
+      await invoke({}, 'componentStatus')
+      expect(factory).toHaveBeenCalledTimes(1)
+      const options = factory.mock.calls[0][0]
+      expect(options.downloadCacheDir?.()).toBe(join(userData, '.local-rdp-download'))
+      expect(electronApp.getPath).toHaveBeenCalledWith('userData')
+    } finally {
+      factory.mockRestore()
+      electronApp.getPath.mockReset()
+    }
   }
 )

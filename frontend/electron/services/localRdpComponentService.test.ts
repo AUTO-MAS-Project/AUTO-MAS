@@ -589,3 +589,305 @@ describe('localRdpComponentService', () => {
     expect(cancelService.getStatus().downloading).toBe(false)
   })
 })
+
+function interruptedZipResponse(zipBytes: Buffer, prefix: number): OnlineResponseLike {
+  let delivered = false
+  return {
+    status: 200,
+    headers: {
+      get: name => (name.toLowerCase() === 'content-length' ? String(zipBytes.length) : null),
+    },
+    body: {
+      getReader: () => ({
+        read: async () => {
+          if (!delivered) {
+            delivered = true
+            return { done: false, value: new Uint8Array(zipBytes.subarray(0, prefix)) }
+          }
+          throw new Error('网络中断')
+        },
+        cancel: async () => undefined,
+      }),
+      cancel: async () => undefined,
+    },
+  }
+}
+
+function resumeFixture(zipBytes: Buffer) {
+  const root = makeTempDir('auto-mas-rdp-resume-')
+  const target = path.join(root, 'resources')
+  const cache = path.join(root, 'profile', '.local-rdp-download')
+  const versionFile = path.join(root, 'local-rdp-version.txt')
+  fs.writeFileSync(versionFile, 'v0.1.0\n')
+  const existing = path.join(target, 'local-rdp', 'auto-mas-local-rdp.exe')
+  fs.mkdirSync(path.dirname(existing), { recursive: true })
+  fs.writeFileSync(existing, 'old-component')
+  const metadata = {
+    version_no: 3,
+    file_size: zipBytes.length,
+    sha256: sha256Hex(zipBytes),
+    change_note: 'v0.1.0',
+  }
+  const ranges: (string | null)[] = []
+  let download: OnlineFetch
+  const fetch: OnlineFetch = async (url, init) => {
+    if (url.endsWith('/versions')) {
+      return bufferResponse(200, JSON.stringify({ code: 0, data: [metadata] }))
+    }
+    ranges.push(init.headers.Range ?? null)
+    expect(init.headers['Accept-Encoding']).toBe('identity')
+    return download(url, init)
+  }
+  const service = (assertIdle?: () => void) =>
+    createLocalRdpComponentService({
+      targetBaseDir: () => target,
+      downloadCacheDir: () => cache,
+      versionFilePaths: () => [versionFile],
+      fetch,
+      env: () => ({}),
+      platform: 'win32',
+      arch: 'x64',
+      assertIdle,
+    })
+  const partFiles = () =>
+    fs.existsSync(cache) ? fs.readdirSync(cache).filter(name => name.endsWith('.part')) : []
+  const part = () => {
+    const names = partFiles()
+    expect(names).toHaveLength(1)
+    return path.join(cache, names[0])
+  }
+  const interrupted = async (prefix: number) => {
+    download = async () => interruptedZipResponse(zipBytes, prefix)
+    await expect(service().downloadComponent()).rejects.toThrow('local_rdp_component_network_error')
+    expect(fs.readFileSync(part())).toEqual(zipBytes.subarray(0, prefix))
+    expect(fs.readFileSync(existing, 'utf8')).toBe('old-component')
+  }
+  return {
+    target,
+    cache,
+    existing,
+    versionFile,
+    metadata,
+    ranges,
+    service,
+    partFiles,
+    part,
+    interrupted,
+    setDownload: (fn: OnlineFetch) => {
+      download = fn
+    },
+  }
+}
+
+describe('localRdpComponentService 固定安装包断点', () => {
+  it.each([206, 200])('中断后新服务复用前缀，服务端返回 %s 时正确安装', async status => {
+    const zip = await createValidBundleZip('v0.1.0')
+    const f = resumeFixture(zip)
+    const prefix = Math.floor(zip.length / 2)
+    await f.interrupted(prefix)
+    f.setDownload(async (_url, init) => {
+      expect(init.headers.Range).toBe('bytes=' + prefix + '-')
+      if (status === 200) return bufferResponse(200, zip, { 'content-length': String(zip.length) })
+      return bufferResponse(206, zip.subarray(prefix), {
+        'content-range': 'bytes ' + prefix + '-' + (zip.length - 1) + '/' + zip.length,
+        'content-length': String(zip.length - prefix),
+      })
+    })
+    const seen: number[] = []
+    expect(
+      (
+        await f.service().downloadComponent(p => {
+          if (p.phase === 'downloading') seen.push(p.loadedBytes)
+        })
+      ).status
+    ).toBe('ready')
+    expect(seen[0]).toBe(status === 206 ? prefix : 0)
+    expect(seen.at(-1)).toBe(zip.length)
+    expect(f.ranges).toEqual([null, 'bytes=' + prefix + '-'])
+    expect(fs.readFileSync(f.existing, 'utf8')).toBe('exe-v0.1.0')
+    expect(f.partFiles()).toEqual([])
+  })
+
+  it.each([200, 416, 503])('Range 被 416 拒绝时，同源仅回退一次整包：%s', async freshStatus => {
+    const zip = await createValidBundleZip('v0.1.0')
+    const f = resumeFixture(zip)
+    const prefix = Math.floor(zip.length / 2)
+    await f.interrupted(prefix)
+    f.setDownload(async (_url, init) => {
+      if (init.headers.Range) return bufferResponse(416, null)
+      expect(fs.readFileSync(f.part())).toEqual(zip.subarray(0, prefix))
+      return freshStatus === 200 ? bufferResponse(200, zip) : bufferResponse(freshStatus, null)
+    })
+    if (freshStatus === 200) {
+      expect((await f.service().downloadComponent()).status).toBe('ready')
+      expect(f.partFiles()).toEqual([])
+    } else {
+      await expect(f.service().downloadComponent()).rejects.toThrow(
+        'local_rdp_component_network_error'
+      )
+      expect(fs.readFileSync(f.part())).toEqual(zip.subarray(0, prefix))
+      expect(fs.readFileSync(f.existing, 'utf8')).toBe('old-component')
+    }
+    expect(f.ranges).toEqual([null, 'bytes=' + prefix + '-', null])
+  })
+
+  it.each(['offset', 'total', 'end', 'length', 'encoding', 'corrupt-prefix'])(
+    '坏断点响应或前缀 %s 不得进入组件安装',
+    async kind => {
+      const zip = await createValidBundleZip('v0.1.0')
+      const f = resumeFixture(zip)
+      const prefix = Math.floor(zip.length / 2)
+      await f.interrupted(prefix)
+      if (kind === 'corrupt-prefix') fs.writeFileSync(f.part(), Buffer.alloc(prefix, 0x7f))
+      f.setDownload(async () => {
+        const headers: Record<string, string> = {
+          'content-range': 'bytes ' + prefix + '-' + (zip.length - 1) + '/' + zip.length,
+          'content-length': String(zip.length - prefix),
+        }
+        if (kind === 'offset')
+          headers['content-range'] =
+            'bytes ' + (prefix - 1) + '-' + (zip.length - 1) + '/' + zip.length
+        if (kind === 'total')
+          headers['content-range'] =
+            'bytes ' + prefix + '-' + (zip.length - 1) + '/' + (zip.length + 1)
+        if (kind === 'end')
+          headers['content-range'] = 'bytes ' + prefix + '-' + (zip.length - 2) + '/' + zip.length
+        if (kind === 'length') headers['content-length'] = String(zip.length - prefix - 1)
+        if (kind === 'encoding') headers['content-encoding'] = 'gzip'
+        return bufferResponse(206, zip.subarray(prefix), headers)
+      })
+      await expect(f.service().downloadComponent()).rejects.toThrow(
+        'local_rdp_component_checksum_mismatch'
+      )
+      expect(f.partFiles()).toEqual([])
+      expect(fs.readFileSync(f.existing, 'utf8')).toBe('old-component')
+      f.setDownload(async () => bufferResponse(200, zip))
+      expect((await f.service().downloadComponent()).status).toBe('ready')
+      expect(f.ranges).toEqual([null, 'bytes=' + prefix + '-', null])
+    }
+  )
+
+  it('显式取消保留已落盘前缀但不安装、不记失败，重新下载可续传', async () => {
+    const zip = await createValidBundleZip('v0.1.0')
+    const f = resumeFixture(zip)
+    const prefix = Math.floor(zip.length / 2)
+    let delivered = false
+    let reached!: () => void
+    const paused = new Promise<void>(resolve => {
+      reached = resolve
+    })
+    f.setDownload(async (_url, init) => ({
+      status: 200,
+      headers: { get: name => (name === 'content-length' ? String(zip.length) : null) },
+      body: {
+        getReader: () => ({
+          read: async () => {
+            if (!delivered) {
+              delivered = true
+              return { done: false, value: new Uint8Array(zip.subarray(0, prefix)) }
+            }
+            reached()
+            return new Promise<never>((_resolve, reject) => {
+              if (init.signal.aborted) reject(new Error('已取消'))
+              else
+                init.signal.addEventListener('abort', () => reject(new Error('已取消')), {
+                  once: true,
+                })
+            })
+          },
+          cancel: async () => undefined,
+        }),
+        cancel: async () => undefined,
+      },
+    }))
+    const service = f.service()
+    const pending = service.downloadComponent()
+    await paused
+    service.cancelDownload()
+    await expect(pending).rejects.toThrow('local_rdp_component_cancelled')
+    expect(service.getStatus().downloading).toBe(false)
+    expect(service.getStatus().error).toBeUndefined()
+    expect(fs.readFileSync(f.part())).toEqual(zip.subarray(0, prefix))
+    expect(fs.readFileSync(f.existing, 'utf8')).toBe('old-component')
+    f.setDownload(async () =>
+      bufferResponse(206, zip.subarray(prefix), {
+        'content-range': 'bytes ' + prefix + '-' + (zip.length - 1) + '/' + zip.length,
+      })
+    )
+    expect((await f.service().downloadComponent()).status).toBe('ready')
+  })
+
+  it('新固定包身份淘汰旧断点，只清理专用缓存中的受管分片', async () => {
+    const zip = await createValidBundleZip('v0.1.0')
+    const f = resumeFixture(zip)
+    await f.interrupted(Math.floor(zip.length / 2))
+    const previous = f.part()
+    const marker = path.join(f.cache, 'keep.txt')
+    fs.writeFileSync(marker, 'unrelated')
+    const newZip = await createValidBundleZip('v0.1.1')
+    fs.writeFileSync(f.versionFile, 'v0.1.1\n')
+    Object.assign(f.metadata, {
+      version_no: 4,
+      file_size: newZip.length,
+      sha256: sha256Hex(newZip),
+      change_note: 'v0.1.1',
+    })
+    f.setDownload(async (_url, init) => {
+      expect(init.headers.Range).toBeUndefined()
+      expect(fs.existsSync(previous)).toBe(false)
+      expect(fs.readFileSync(marker, 'utf8')).toBe('unrelated')
+      return bufferResponse(200, newZip)
+    })
+    expect((await f.service().downloadComponent()).installedVersion).toBe('v0.1.1')
+    expect(f.partFiles()).toEqual([])
+    expect(fs.readFileSync(marker, 'utf8')).toBe('unrelated')
+  })
+
+  it('已校验完整包遇到安装占用后，可在下次安装直接复用', async () => {
+    const zip = await createValidBundleZip('v0.1.0')
+    const f = resumeFixture(zip)
+    f.setDownload(async () => bufferResponse(200, zip))
+    let checks = 0
+    await expect(
+      f
+        .service(() => {
+          if (++checks === 2) throw new Error('local_session_mode_busy')
+        })
+        .downloadComponent()
+    ).rejects.toThrow('local_session_mode_busy')
+    expect(fs.readFileSync(f.part())).toEqual(zip)
+    expect(fs.readFileSync(f.existing, 'utf8')).toBe('old-component')
+    expect((await f.service().downloadComponent()).status).toBe('ready')
+    expect(f.ranges).toEqual([null])
+    expect(f.partFiles()).toEqual([])
+  })
+
+  it('内部清单不合格的完整安装包不留在持久缓存中', async () => {
+    const zip = await createValidBundleZip('v0.1.0', { 'unexpected.txt': 'bad' })
+    const f = resumeFixture(zip)
+    f.setDownload(async () => bufferResponse(200, zip))
+    await expect(f.service().downloadComponent()).rejects.toThrow(
+      'local_rdp_component_invalid_package'
+    )
+    expect(f.partFiles()).toEqual([])
+    expect(fs.readFileSync(f.existing, 'utf8')).toBe('old-component')
+  })
+
+  it('缓存分片若是其他文件的硬链接，拒绝写入且原组件及文件不变', async () => {
+    const zip = await createValidBundleZip('v0.1.0')
+    const f = resumeFixture(zip)
+    const prefix = Math.floor(zip.length / 2)
+    await f.interrupted(prefix)
+    const part = f.part()
+    const other = path.join(f.cache, 'unrelated.bin')
+    fs.renameSync(part, other)
+    fs.linkSync(other, part)
+    f.setDownload(async () => bufferResponse(200, zip))
+    await expect(f.service().downloadComponent()).rejects.toThrow(
+      'local_rdp_component_install_failed'
+    )
+    expect(f.ranges).toEqual([null])
+    expect(fs.readFileSync(other)).toEqual(zip.subarray(0, prefix))
+    expect(fs.readFileSync(f.existing, 'utf8')).toBe('old-component')
+  })
+})
