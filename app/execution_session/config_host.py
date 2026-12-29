@@ -147,6 +147,14 @@ class ConfigSession:
             plan, current=lambda: Config.PlanConfig.get(plan.uid) is plan, shared=True
         )
 
+    @property
+    def waiting_owner(self) -> str | None:
+        # 全局写入口同一时间只属于一个执行者。
+        for key, owner in self.owners.items():
+            if owner.waiting_for_worker:
+                return key
+        return None
+
     async def detach(self, key: str) -> None:
         lease = self.leases.pop(key)
         lease.writes.active = False
@@ -204,6 +212,7 @@ class _Owner:
         self.stack: list[_Boundary] = []
         self.using: set[str] = set()
         self.active: _Request | None = None
+        self.waiting_for_worker = False
         self.closing = False
         self.task = asyncio.create_task(self._run())
         self.task.add_done_callback(self._settle_pending)
@@ -267,12 +276,21 @@ class _Owner:
         self.request_close()
         await asyncio.gather(self.task, return_exceptions=True)
 
+    async def _next_request(self) -> _Request:
+        # 在持有事务的 Task 内判断。普通提交等待信号续传时也持有写入口，
+        # 而处理嵌套请求时是执行器在等宿主，不应要求业务线程回应。
+        self.waiting_for_worker = config_manager.in_transaction
+        try:
+            return await self.queue.get()
+        finally:
+            self.waiting_for_worker = False
+
     async def _run(self) -> None:
         transaction_bridge.set(None)
         _x_tokens.set(frozenset())
         try:
             while not self.closing:
-                await self._serve(await self.queue.get())
+                await self._serve(await self._next_request())
                 if not self.stack:
                     self.using.clear()
         finally:
@@ -313,7 +331,7 @@ class _Owner:
         self.active = None
         depth = len(self.stack)
         while True:
-            follow = await self.queue.get()
+            follow = await self._next_request()
             if follow.method == "cfg.resume":
                 self.active = parent
                 if follow.data["step"] != step or len(self.stack) != depth:
@@ -505,7 +523,11 @@ class _Owner:
                 group, name = data["field"]
                 lease.spec(node=node, group=group, key=name)
                 return pack(getattr(node.__dict__[group], name))
-            return lease.snapshot(working=config_manager.in_transaction, force=True)
+            # 已发出的变更通知可能还在途中，以发起读取时的版本为准。
+            return lease.snapshot(
+                working=config_manager.in_transaction,
+                force=data.get("versions", {}).get(lease.key) != lease.revision,
+            )
         if method == "cfg.lock":
             lock = node.lock_x if data["exclusive"] else node.lock_s
             ticket = await lock(cascade=data["cascade"])

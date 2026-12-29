@@ -176,7 +176,7 @@ class ConfigClient:
             self.release(key)
             raise
 
-    def release(self, key: str) -> None:
+    def release(self, key: str, *, revoked: bool = False) -> None:
         self.roots.pop(key, None)
         for caller in list(self.callers.values()):
             if (
@@ -197,10 +197,14 @@ class ConfigClient:
                 # 控制器会复用共享客户端。按已绑定的节点解绑，避免遍历双键集合
                 # 时为筛选已删除成员而读回已经撤销的租约。
                 if handle.shared and (node := handle.node()) is not None:
-                    node._remote = None
-                    if isinstance(node, ConfigEntry):
-                        node.__dict__.pop("validate_update", None)
-                        node.__dict__.pop("update", None)
+                    if revoked:
+                        # 宿主撤销整棵树，旧引用不能退化成可独立提交的本地配置。
+                        node._deleted = True
+                    else:
+                        node._remote = None
+                        if isinstance(node, ConfigEntry):
+                            node.__dict__.pop("validate_update", None)
+                            node.__dict__.pop("update", None)
                 self.nodes.pop(handle.key, None)
                 del self.handles[identity]
 
@@ -219,8 +223,6 @@ class ConfigClient:
             and state["version"] < self.versions.get(key, 0)
         ):
             return
-        if not working:
-            self.versions[key] = state["version"]
         self._merge(
             node=self.roots[key],
             view=state["tree"],
@@ -228,6 +230,8 @@ class ConfigClient:
             shared=state["shared"],
             workspace=not initial and config_manager.in_transaction,
         )
+        if not working:
+            self.versions[key] = state["version"]
 
     def _merge(
         self, node: ConfigNode, view: Frame, key: str, *, shared: bool, workspace: bool
@@ -399,16 +403,21 @@ class ConfigClient:
         for key in reply.get("revoked", ()):
             root = self.roots.get(key)
             if root is not None:
-                self.release(key)
-                root._deleted = True
+                self.release(key, revoked=True)
                 uid = root.uid
                 if self.plans is not None and self.plans.data.get(uid) is root:
                     del self.plans.data[uid]
                     self.plans.order[:] = [
                         item for item in self.plans.order if item.uid != uid
                     ]
+        # 宿主回退时，本地事务还没有退出。写入待撤销工作区的内容不能确认成已同步版本。
+        working = (
+            caller.tx is not None
+            or caller.observing
+            or reply["effect"] == "rolled_back"
+        )
         for view in reply["views"]:
-            self._refresh(view, working=caller.tx is not None or caller.observing)
+            self._refresh(view, working=working)
         error = unpack_error(reply["errors"][0]) if reply["errors"] else None
         if method == "end" and reply["effect"] == "published":
             # 触发器在发布后才受理。错误必须在本地完成同一次提交后交给调用者。
@@ -693,6 +702,18 @@ class ConfigClient:
         ops = caller.operations
         caller.pending, caller.operations = None, []
         await self._call("commit", node, ops=ops)
+
+    def refresh_collection(self, node: ConfigCollection) -> None:
+        # 独占集合的结构只随本次提交改变。信号回调使用宿主在派发点给出的视图。
+        if self._handle(node).exclusive:
+            return
+        caller = self._caller()
+        if caller.observing:
+            return
+        self._send_pending(caller)
+        view = self._sync("read", node)
+        if view is not None:
+            self._refresh(view, working=caller.tx is not None)
 
     def read(self, node: ConfigEntry, group: str, field: str) -> Any:
         handle = self._handle(node)

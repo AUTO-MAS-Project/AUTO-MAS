@@ -844,35 +844,39 @@ class RemoteL3Runner:
                     if views:
                         await send({"type": "cfg.changed", "views": views})
 
+        pong = asyncio.Event()
+
+        async def heartbeat() -> None:
+            # 其他线程仍能收发请求，不能据此判断持有配置事务的业务线程有进展。
+            # 单独等待心跳应答，不打断正在接收的半帧。
+            while True:
+                await asyncio.sleep(10)
+                pong.clear()
+                await send({"type": "ping", "business": self.config.waiting_owner})
+                async with asyncio.timeout(10):
+                    await pong.wait()
+
         updates = asyncio.create_task(changes())
+        pulses = asyncio.create_task(heartbeat())
         updates.add_done_callback(completed)
+        pulses.add_done_callback(completed)
         try:
             while True:
-                # 超时探测不能中断半帧读取，否则剩余正文会被误作下一帧长度。
                 reading = asyncio.create_task(receive(reader))
                 try:
                     done, _ = await asyncio.wait(
-                        [reading, failure],
-                        timeout=10,
-                        return_when=asyncio.FIRST_COMPLETED,
+                        [reading, failure], return_when=asyncio.FIRST_COMPLETED
                     )
                     if failure in done:
                         raise failure.result()
-                    if not done:
-                        waiting = any(
-                            owner.stack and not owner.active
-                            for owner in self.config.owners.values()
-                        )
-                        await send({"type": "ping", "business": waiting})
-                    async with asyncio.timeout(10):
-                        message = await reading
+                    message = reading.result()
                 finally:
                     if not reading.done():
                         reading.cancel()
                         await asyncio.gather(reading, return_exceptions=True)
                 match message["type"]:
                     case "pong":
-                        continue
+                        pong.set()
                     case "recovery":
                         from app.core.script_update_recovery import RecoveryIncident
                         from app.task.script_update import record_recovery_event
@@ -899,11 +903,10 @@ class RemoteL3Runner:
                         pending.add(job)
                         job.add_done_callback(completed)
         finally:
-            updates.cancel()
-            control.cancel()
-            for task in pending:
+            tasks = (control, updates, pulses, *pending)
+            for task in tasks:
                 task.cancel()
-            await asyncio.gather(control, updates, *pending, return_exceptions=True)
+            await asyncio.gather(*tasks, return_exceptions=True)
             await self.config.close()
             self._user_views.clear()
 

@@ -3653,6 +3653,76 @@ async def test_chunked_call_requires_complete_ordered_message(monkeypatch):
         await read(chunks[1:])
 
 
+class _ConfigReadChannel:
+    """保留真实配置请求和回执，暂不派送异步变更通知。"""
+
+    def __init__(self, session):
+        self.session = session
+        self.loop = asyncio.get_running_loop()
+        self.requests = []
+
+    def call_sync(self, method, data):
+        self.requests.append(method)
+        return asyncio.run_coroutine_threadsafe(
+            self.session.dispatch(method, data), self.loop
+        ).result(5)
+
+
+@pytest.mark.asyncio
+async def test_shared_devices_read_one_current_view_per_query():
+    from app.config.errors import DeletedNodeError
+    from app.execution_session.config_client import ConfigClient
+    from app.execution_session.config_host import ConfigSession
+    from app.models.config.game import GameDeviceEntry, GameEntry
+
+    host = GameEntry.build()
+    await host.activate()
+    first = host.devices.add(GameDeviceEntry, payload={"info": {"index": "first"}})
+    await host.devices.commit()
+    session = ConfigSession()
+    channel = _ConfigReadChannel(session)
+    current = True
+    try:
+        view = session.attach(host, current=lambda: current, shared=True)
+        local = ConfigClient(channel).mount(cls=GameEntry, view=view, snapshot={})
+        devices = local.devices
+        second = host.devices.add(GameDeviceEntry, payload={"info": {"index": "next"}})
+        await host.devices.commit()
+
+        member = await asyncio.to_thread(devices.get, second)
+        assert member is not None and member.uid == second
+        assert channel.requests == ["cfg.read"]
+        host.devices.set_order([second, first])
+        await host.devices.commit()
+        channel.requests.clear()
+        rows = await asyncio.to_thread(lambda: list(devices.items()))
+        assert [uid for uid, _ in rows] == [second, first]
+        assert rows[0][1] is member
+        assert channel.requests == ["cfg.read"]
+
+        host.devices.remove(second)
+        await host.devices.commit()
+        assert await asyncio.to_thread(len, devices) == 1
+        assert not await asyncio.to_thread(lambda: "next" in devices)
+        restored = host.devices.add(
+            GameDeviceEntry, payload={"info": {"index": "next"}}
+        )
+        await host.devices.commit()
+        replacement = await asyncio.to_thread(lambda: devices["next"])
+        assert replacement.uid == second == restored and replacement is not member
+        assert member.deleted
+
+        # 撤销后，手里保留的成员也不能变成可单独提交的本地配置。
+        current = False
+        with pytest.raises(SessionUnavailable):
+            await asyncio.to_thread(len, devices)
+        assert devices.deleted and replacement.deleted
+        with pytest.raises(DeletedNodeError):
+            replacement.info.name = "已失效"
+    finally:
+        await session.close()
+
+
 @pytest.mark.asyncio
 async def test_new_member_reads_host_commit_before_change_notification():
     from app.config import ConfigCollection, ConfigEntry, collection
@@ -3667,21 +3737,15 @@ async def test_new_member_reads_host_commit_before_change_notification():
     await host.activate()
     ticket = await host.lock_x()
     session = ConfigSession()
-    loop = asyncio.get_running_loop()
-
-    class Channel:
-        def call_sync(self, method, data):
-            return asyncio.run_coroutine_threadsafe(
-                session.dispatch(method, data), loop
-            ).result(5)
-
+    channel = _ConfigReadChannel(session)
     try:
         # 取锁时尚不存在的成员允许宿主单独修改。暂不派送异步通知。
         uid = host.records.add(UserEntry, payload={"info": {"name": "原值"}})
         await host.records.commit()
         view = session.attach(host, current=lambda: True, token=ticket.token)
-        local = ConfigClient(Channel()).mount(cls=Root, view=view, snapshot={})
+        local = ConfigClient(channel).mount(cls=Root, view=view, snapshot={})
         member = local.records[uid]
+        assert not channel.requests
         assert not member.is_locked
         host.records[uid].info.name = "新值"
         await host.records[uid].commit()
@@ -3754,7 +3818,8 @@ async def test_disconnect_while_first_config_request_is_queued():
 
 
 @pytest.mark.asyncio
-async def test_disconnect_during_commit_callback_releases_host_lock():
+@pytest.mark.parametrize("worker_callback", [False, True], ids=["host", "worker"])
+async def test_disconnect_during_commit_callback_releases_host_lock(worker_callback):
     from app.config import config_manager
     from app.execution_session.config_host import ConfigSession
     from app.models.config import UserEntry
@@ -3794,6 +3859,7 @@ async def test_disconnect_during_commit_callback_releases_host_lock():
                     target,
                     seq=2,
                     locks=[lock["value"]],
+                    observe=[target["node"]] if worker_callback else [],
                     ops=[
                         {
                             "kind": "field_set",
@@ -3806,11 +3872,24 @@ async def test_disconnect_during_commit_callback_releases_host_lock():
             )
         )
         async with asyncio.timeout(3):
-            await started.wait()
+            if worker_callback:
+                # 没有显式事务。执行器收到了信号但业务线程未续传，I/O 存活也不足以保留写入口。
+                assert "signal" in await pending
+                assert session.waiting_owner == target["owner"]
+            else:
+                await started.wait()
+                assert session.waiting_owner is None
             await session.close()
             await pending
-            assert finished.is_set() and not host.is_locked and not host.info.enabled
+            assert not host.is_locked
+            if worker_callback:
+                assert host.info.enabled and not finished.is_set()
+            else:
+                assert finished.is_set() and not host.info.enabled
             await host.unlock(await host.lock_x())
+            host.info.name = "下一轮"
+            await host.commit()
+            assert host.info.name == "下一轮"
     finally:
         await session.close()
 

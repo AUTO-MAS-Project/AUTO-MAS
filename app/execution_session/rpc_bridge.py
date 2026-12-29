@@ -48,6 +48,7 @@ class Bridge:
         self._config_ids: set[int] = set()
         self._io: asyncio.AbstractEventLoop | None = None
         self._business: asyncio.AbstractEventLoop | None = None
+        self._owner_loops: dict[str, asyncio.AbstractEventLoop] = {}
         self._ids = count(1)
         self.outbox: asyncio.Queue[bytes] = asyncio.Queue()
 
@@ -133,12 +134,15 @@ class Bridge:
             thread.join()
 
     def close_owner(self, epoch: str, owner: str) -> None:
+        self._owner_loops.pop(owner, None)
         if not self.disconnected:
             self.emit({"type": "close_owner", "epoch": epoch, "owner": owner})
 
     def call_sync(self, method: str, data: Frame) -> Any:
         if self._io is None or self.disconnected:
             raise SessionUnavailable("宿主已断开连接")
+        if method == "cfg.begin" and not data["thread"]:
+            self._owner_loops[data["owner"]] = asyncio.get_running_loop()
         return asyncio.run_coroutine_threadsafe(
             self._call(method, data), self._io
         ).result()
@@ -157,10 +161,15 @@ class Bridge:
                 case "stop_requested":
                     self._signal_stop()
                 case "ping":
-                    if msg.get("business") and (business := self._business) is not None:
-                        business.call_soon_threadsafe(self.emit, {"type": "pong"})
-                    else:
+                    # 专项也可以在独立事件循环中提交。只有正在续传的执行者能回应业务探测。
+                    owner = msg.get("business")
+                    loop = (
+                        self._owner_loops.get(owner, self._business) if owner else None
+                    )
+                    if loop is None:
                         self.emit({"type": "pong"})
+                    else:
+                        loop.call_soon_threadsafe(self.emit, {"type": "pong"})
                 case "cfg.changed":
                     if (
                         self.on_change is not None
@@ -194,6 +203,8 @@ class Bridge:
                 return await client.service(method, data)
         if self.disconnected:
             raise SessionUnavailable("宿主已断开连接")
+        if method.startswith("cfg.") and isinstance(owner := data.get("owner"), str):
+            self._owner_loops[owner] = asyncio.get_running_loop()
         if self._io is None or self._io is asyncio.get_running_loop():
             return await self._call(method, data)
         future = asyncio.run_coroutine_threadsafe(self._call(method, data), self._io)
