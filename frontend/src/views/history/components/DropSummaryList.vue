@@ -26,7 +26,7 @@
 
 <script setup lang="ts">
 import { useI18n } from 'vue-i18n'
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import type { HistoryDropSummary } from '@/api'
 import {
   dropSummaryEntries,
@@ -55,6 +55,13 @@ const scriptOptions = computed(() => [
 const entries = computed(() =>
   dropSummaryEntries(props.summary, selectedScript.value || undefined)
 )
+
+// 切换分组/账号时组件会被复用：旧筛选不再适用或只剩一个托管时回到全部。
+watch(scripts, scripts => {
+  if (scripts.length <= 1 || !scripts.includes(selectedScript.value)) {
+    selectedScript.value = ''
+  }
+})
 
 const handleScriptChange = (value: string) => {
   selectedScript.value = value

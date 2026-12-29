@@ -1,6 +1,6 @@
 // @vitest-environment vue-client
 import { describe, expect, it, vi } from 'vite-plus/test'
-import { defineComponent, h } from 'vue'
+import { defineComponent, h, ref } from 'vue'
 import type { HistoryDropSummary } from '@/api'
 import { fire, testView } from '../../../../tests/vueRenderer'
 import DropSummaryList from './DropSummaryList.vue'
@@ -47,6 +47,38 @@ describe('DropSummaryList', () => {
     await fire(select, 'onChange', 'bgi')
     const counts = view.all().filter(el => el.props.class === 'drop-summary-count').map(el => el.text)
     expect(counts).toEqual(['×1200', '×2'])
+    view.app.unmount()
+  })
+
+  it('切换分组后清除不再适用的托管筛选，避免隐藏真实掉落', async () => {
+    const current = ref<HistoryDropSummary[]>(summary)
+    const view = testView(
+      defineComponent({
+        setup: () => () => h(DropSummaryList, { summary: current.value }),
+      })
+    )
+    view.stub({ 'a-select': 'select' })
+    view.mount()
+    await fire(view.find('select')!, 'onChange', 'bgi')
+    expect(
+      view.all().filter(el => el.props.class === 'drop-summary-count').map(el => el.text)
+    ).toEqual(['×1200', '×2'])
+
+    // 切到只有 MAA-1 的全新分组：旧筛选 bgi 失效，筛选器隐藏且应显示全部命中
+    current.value = [
+      {
+        item: '固源岩',
+        count: 3,
+        by_stage: { '1-7': 3 },
+        by_script: { 'MAA-1': 3 },
+      },
+    ]
+    await expect
+      .poll(() =>
+        view.all().filter(el => el.props.class === 'drop-summary-count').map(el => el.text)
+      )
+      .toEqual(['×3'])
+    expect(view.find('select')).toBeUndefined()
     view.app.unmount()
   })
 
