@@ -44,6 +44,7 @@ def environment(monkeypatch, tmp_path):
         g, "time", SimpleNamespace(time=g.time.time, monotonic=lambda: state.now)
     )
     monkeypatch.setattr(g.shell, "SHGetFolderPath", lambda *_: str(tmp_path))
+    state.folder_allowed = startup_sources.folder_allowed
     monkeypatch.setattr(startup_sources, "folder_allowed", lambda item, machine: True)
     monkeypatch.setattr(startup_sources, "machine_policy_allowed", lambda name: True)
     monkeypatch.setattr(g.recovery, "intent", lambda n: state.mask)
@@ -302,3 +303,93 @@ def test_abandoned_transaction_recovers_before_new_login_and_ignores_late_owner(
     assert environment.journal["id"] == second.operation
     assert second.restore_pending()
     assert not environment.values
+
+
+def test_personal_shortcut_guard_round_trip(environment, tmp_path, monkeypatch):
+    """只在隔离目录解析真实 .lnk；不写系统启动目录或计划任务。"""
+    import shutil
+    from pathlib import Path
+
+    import pythoncom
+    from win32com.shell import shell
+
+    from app.execution_session.child_session import startup_sources as sources
+
+    monkeypatch.setattr(sources, "folder_allowed", environment.folder_allowed)
+    monkeypatch.setattr(sources, "_MACHINE_ACCEPTED", False)
+    monkeypatch.setattr(sources, "_VERIFIED_APPS", frozenset())
+    exe = tmp_path / "Notes.exe"
+    shutil.copyfile(Path(sys.executable).with_name("pythonw.exe"), exe)
+    monkeypatch.setattr(
+        sources.win32api,
+        "GetFileVersionInfo",
+        lambda path, key: (
+            [(1033, 1200)] if key.endswith("Translation") else "Example Notes"
+        ),
+    )
+
+    def create(name, arguments=""):
+        link = pythoncom.CoCreateInstance(
+            shell.CLSID_ShellLink,
+            None,
+            pythoncom.CLSCTX_INPROC_SERVER,
+            shell.IID_IShellLink,
+        )
+        link.SetPath(str(exe))
+        link.SetArguments(arguments)
+        link.QueryInterface(pythoncom.IID_IPersistFile).Save(str(tmp_path / name), 1)
+
+    create("Notes.lnk")
+    create("Disabled.lnk")
+    create("Blocked.lnk", "--script")
+    create("Security Center.lnk")
+    (tmp_path / "broken.lnk").write_bytes(b"not a shortcut")
+    g = environment.guard
+    registry = environment.values
+    disabled = ("user", g._FOLDER, "Disabled.lnk")
+    registry[disabled] = [3, g.base64.b64encode(bytes([3]) + bytes(11)).decode()]
+    before = registry.copy()
+    guard = environment.create()
+    guard.begin()
+    target = ("user", g._FOLDER, "Notes.lnk")
+    assert {key for key in registry if key[1] == g._FOLDER} == {target, disabled}
+    assert registry[disabled] == before[disabled]
+    assert guard.restore_pending()
+    assert registry == before
+    guard.begin()
+    registry[target] = [3, g.base64.b64encode(bytes([6]) + bytes(11)).decode()]
+    after = registry[target]
+    assert guard.restore_pending()
+    assert registry == before | {target: after}
+
+    for metadata in ("Endpoint Protection", "Device Driver", "AUTO-MAS", "unknown", ""):
+        monkeypatch.setattr(
+            sources.win32api,
+            "GetFileVersionInfo",
+            lambda path, key, m=metadata: (
+                [(1033, 1200)] if key.endswith("Translation") else m
+            ),
+        )
+        assert not sources.folder_allowed(tmp_path / "Notes.lnk", False)
+
+
+@pytest.mark.parametrize(
+    "target",
+    [
+        r"\\server\share\editor.exe",
+        r"C:\Programs\..\editor.exe",
+        r"%APPDATA%\editor.exe",
+        r"C:\example.exe:other.exe",
+    ],
+)
+def test_uncertain_shortcut_targets_skip_without_io(target, monkeypatch):
+    from pathlib import Path
+
+    from app.execution_session.child_session import startup_sources as sources
+
+    monkeypatch.setattr(
+        sources.win32file,
+        "GetDriveType",
+        lambda path: pytest.fail("must not contact a drive"),
+    )
+    assert not sources.local_path(Path(target))

@@ -143,6 +143,28 @@ def _legacy_community_plugins(config: AppConfig) -> dict[str, str]:
     }
 
 
+def _had_implicit_startup_guard(config_path: Path) -> bool:
+    # 开关推出前，已有分身设置的版本在新建分身时自动保护。只迁移未记录选择的旧档，
+    # 不让全局默认值改变新装行为，也不在后续重启时覆盖用户明确保存的 False。
+    path = config_path / "setting.yaml"
+    if not path.is_file():
+        return False
+    group = _utils_io.read_dict_file(path, allow_empty=True).get("DesktopSession")
+    return (
+        isinstance(group, dict)
+        and "SuppressStartupApps" not in group
+        and any(
+            key in group
+            for key in (
+                "Targets",
+                "StartOnOpen",
+                "LegacyMigrated",
+                "QueueSessionsMigrated",
+            )
+        )
+    )
+
+
 async def upgrade_data(
     config: AppConfig, *, prepare_plugins: Callable[[], Awaitable[None]] | None = None
 ) -> None:
@@ -282,7 +304,16 @@ async def upgrade_data(
     async def activate_root(node: ConfigEntry | ConfigCollection) -> None:
         # 启动期激活失败须回滚整根，避免防抖保存或退出 flush 覆盖原文件。
         async with config_manager.transaction():
+            keep_guard = node is config.setting and await asyncio.to_thread(
+                _had_implicit_startup_guard, config.config_path
+            )
             await node.activate(fast_init=True)
+            if keep_guard:
+                await config.setting.update(
+                    GlobalConfig.model_validate(
+                        {"DesktopSession": {"SuppressStartupApps": True}}
+                    )
+                )
 
     prepare_plugins = prepare_plugin_upgrade
 

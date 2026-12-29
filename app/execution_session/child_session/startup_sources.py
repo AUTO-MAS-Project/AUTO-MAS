@@ -4,10 +4,17 @@
 # 参考 v0.6.1 ExplorerRunPolicyStore.cs 的来源划分、StartupSnoozeService.cs 的排除原则。
 
 import hashlib
+import re
+import stat
 import winreg
 from pathlib import Path
 
-import win32com.client
+import pythoncom
+import win32api
+import win32file
+from win32com.shell import shell
+
+from .startup_recovery import apartment
 
 # 机器策略对所有账号生效，尚未通过多用户、断电和首次登录验收。
 _MACHINE_ACCEPTED = False
@@ -56,10 +63,114 @@ def machine_policy_allowed(name: str) -> bool:
     return found
 
 
-def folder_allowed(path: Path, machine: bool) -> bool:
-    if (machine and not _MACHINE_ACCEPTED) or path.is_symlink() or not _VERIFIED_APPS:
+# 仅对个人目录的本机普通 GUI 快捷方式开放。下列系统组件、驱动、辅助服务、
+# 安全软件及本项目入口，即使具有完整的 GUI 元数据也不得纳入。
+_PROTECTED = re.compile(
+    r"auto[ _-]?mas|microsoft|windows|system32|syswow64|driver|firmware|service|runtime|"
+    r"nvidia|amd |intel|realtek|vmware|synaptics|logitech|razer|hp inc|lenovo|dell|asus|"
+    r"security|antivirus|anti[ -]?malware|firewall|defender|endpoint|protection|anticheat|"
+    r"sophos|eset|kaspersky|mcafee|avast|bitdefender|crowdstrike|symantec|norton|huorong|"
+    r"360|vpn|credential|password|updater|installer|setup|安全|杀毒|管家|驱动|防护|火绒|卫士",
+    re.IGNORECASE,
+)
+
+
+def local_path(path: Path) -> bool:
+    """先检查盘符，再逐级检查重解析点，不能跟随重定向到远程共享的启动目录或链接。"""
+    if (
+        not path.is_absolute()
+        or not re.fullmatch(r"[a-zA-Z]:", path.drive)
+        or ".." in path.parts
+        or ":" in str(path)[2:]
+        or "%" in str(path)
+        or path.is_reserved()
+        or win32file.GetDriveType(path.anchor) != win32file.DRIVE_FIXED
+    ):
         return False
-    if path.suffix.lower() == ".lnk":
-        shortcut = win32com.client.Dispatch("WScript.Shell").CreateShortcut(str(path))
-        path = Path(shortcut.TargetPath)
-    return _verified(path)
+    for item in (*reversed(path.parents), path):
+        if item.lstat().st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+            return False
+    return True
+
+
+@apartment()
+def _target(path: Path) -> Path | None:
+    # 使用原始路径，绝不调用 Resolve 或执行快捷方式。参数可能指向脚本或不同程序。
+    link = pythoncom.CoCreateInstance(
+        shell.CLSID_ShellLink,
+        None,
+        pythoncom.CLSCTX_INPROC_SERVER,
+        shell.IID_IShellLink,
+    )
+    link.QueryInterface(pythoncom.IID_IPersistFile).Load(str(path))
+    if link.GetArguments():
+        return None
+    target = link.GetPath(shell.SLGP_RAWPATH)[0]
+    return Path(target) if target else None
+
+
+def _gui_metadata(path: Path) -> str | None:
+    # 只读 PE 文件，要求 GUI 子系统和完整版本资源。不要通过加载映像来判断类型。
+    with path.open("rb") as stream:
+        header = stream.read(64)
+        if len(header) != 64 or header[:2] != b"MZ":
+            return None
+        stream.seek(int.from_bytes(header[60:64], "little"))
+        pe = stream.read(94)
+        if (
+            len(pe) != 94
+            or pe[:4] != b"PE\0\0"
+            or int.from_bytes(pe[20:22], "little") < 70
+            or int.from_bytes(pe[22:24], "little") & 0x2000
+            or int.from_bytes(pe[24:26], "little") not in (0x10B, 0x20B)
+            or int.from_bytes(pe[92:94], "little") != 2
+        ):
+            return None
+    language, codepage = win32api.GetFileVersionInfo(
+        str(path), r"\VarFileInfo\Translation"
+    )[0]
+    info = []
+    for field in ("CompanyName", "ProductName", "FileDescription"):
+        value = win32api.GetFileVersionInfo(
+            str(path), rf"\StringFileInfo\{language:04x}{codepage:04x}\{field}"
+        )
+        if (
+            not isinstance(value, str)
+            or not value.strip()
+            or value.strip().lower() in ("unknown", "none", "n/a", "default")
+        ):
+            return None
+        info.append(value)
+    return " ".join(info)
+
+
+def folder_allowed(path: Path, machine: bool) -> bool:
+    if machine and not _MACHINE_ACCEPTED:
+        return False
+    try:
+        if path.suffix.lower() != ".lnk" or not local_path(path) or not path.is_file():
+            return False
+        target = _target(path)
+        if (
+            not target
+            or target.suffix.lower() != ".exe"
+            or not local_path(target)
+            or not target.is_file()
+            or target.is_relative_to(Path(win32api.GetWindowsDirectory()))
+            or _PROTECTED.search(f"{path.name} {target}")
+        ):
+            return False
+        if machine:
+            return _verified(target)
+        metadata = _gui_metadata(target)
+        return bool(metadata and not _PROTECTED.search(metadata))
+    except (
+        OSError,
+        ValueError,
+        IndexError,
+        TypeError,
+        pythoncom.com_error,
+        win32api.error,
+    ):
+        # 单一损坏/不可访问的快捷方式不得妨碍其它启动项的判定。
+        return False

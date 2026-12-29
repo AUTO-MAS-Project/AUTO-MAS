@@ -140,13 +140,29 @@ def test_upgrade_preserves_missing_packages_at_legacy_limit(tmp_path):
     _run_config_startup(tmp_path, _START)
     # 通用托管回到主桌面，缺包的 99 个档案仍保留。
     assert _desktop_session(config) == {
-        "SuppressStartupApps": False,
+        "SuppressStartupApps": True,
         "Targets": existing,
         "StartOnOpen": [],
         "LegacyMigrated": True,
         "QueueSessionsMigrated": True,
     }
     assert extra not in _desktop_session(config)["Targets"]
+
+
+def test_upgrade_keeps_existing_guard_but_honors_saved_choice(tmp_path):
+    config = tmp_path / "config"
+    _seed(tmp_path, [])
+    path = config / "setting.yaml"
+    for stored, expected in [(None, True), (False, False), (True, True)]:
+        setting = config_io.read_dict_file(path)
+        if stored is None:
+            # 原版本在新建分身时自动保护，尚未提供开关。
+            del setting["DesktopSession"]["SuppressStartupApps"]
+        else:
+            setting["DesktopSession"]["SuppressStartupApps"] = stored
+        config_io.write_file(path, setting)
+        _run_config_startup(tmp_path, _START)
+        assert _desktop_session(config)["SuppressStartupApps"] is expected
 
 
 def test_deleting_targets_cleans_list_without_failing_deletion(tmp_path):

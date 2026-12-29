@@ -263,7 +263,7 @@ class StartupAppsLogonGuard:
         self.log("startup_guard", level="warning", reason=reason)
 
     def _collect(self) -> list[dict[str, Any]]:
-        from .startup_sources import folder_allowed, machine_policy_allowed
+        from .startup_sources import folder_allowed, local_path, machine_policy_allowed
 
         changes = []
         for hive, path, name in _TARGETS:
@@ -296,11 +296,12 @@ class StartupAppsLogonGuard:
         ):
             try:
                 folder = Path(shell.SHGetFolderPath(0, source, 0, 0))
+                if not local_path(folder):
+                    self._warn("startup_folder_unavailable")
+                    continue
                 for item in folder.iterdir():
-                    if (
-                        item.name.lower() == "desktop.ini"
-                        or not item.is_file()
-                        or not folder_allowed(item, hive == "machine")
+                    if item.name.lower() == "desktop.ini" or not folder_allowed(
+                        item, hive == "machine"
                     ):
                         continue
                     before = _read(hive, _FOLDER, item.name)
