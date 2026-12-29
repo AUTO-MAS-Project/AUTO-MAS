@@ -135,6 +135,7 @@ const openUpload = (fileId: number | null = null, resourceCategory?: AppearanceC
 
 const handleRemoved = (item: OnlineAppearanceItem): void => {
   for (const context of Object.values(contexts)) context.store.forgetInstalled(item)
+  outdated.forgetInstalled(item)
   store.value.backToList()
   void store.value.loadList(1)
   void outdated.refresh()
