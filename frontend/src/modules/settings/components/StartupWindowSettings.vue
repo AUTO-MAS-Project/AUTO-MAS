@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, ref } from 'vue'
 import { DesktopOutlined } from '@ant-design/icons-vue'
 import { useI18n } from 'vue-i18n'
 import type { GlobalConfig } from '@/api'
@@ -22,11 +22,30 @@ type StartKey = 'IfSelfStart' | 'IfScheduledWakeUp' | 'IfMinimizeDirectly' | 'If
 const startValue = (key: StartKey) => settings.Start?.[key] === true
 const setStart = (key: StartKey, value: boolean) => handleSettingChange('Start', key, value)
 
+const autoStart = computed(() => startValue('IfSelfStart'))
+const delayDraft = ref<number | null>()
+const delay = computed({
+  get: () =>
+    delayDraft.value === undefined
+      ? (settings.Start?.SelfStartDelayMinutes ?? 0)
+      : delayDraft.value,
+  set: (value: number | null) => (delayDraft.value = value),
+})
+
+// 输入完成后再更新计划任务，避免每敲一位数字都重新注册。
+async function saveDelay() {
+  const value = delayDraft.value
+  if (value == null) {
+    delayDraft.value = undefined
+    return
+  }
+  const saved = await handleSettingChange('Start', 'SelfStartDelayMinutes', value)
+  if (saved && delayDraft.value === value) delayDraft.value = undefined
+}
+
 // 静默启动只在自启或定时唤醒拉起时生效（main.ts：isAutoStart && IfMinimizeDirectly）。
 // 两个入口都关着时它不会起作用，禁用而不是让用户拨一个没有效果的开关。
-const silentAvailable = computed(
-  () => settings.Start?.IfSelfStart === true || settings.Start?.IfScheduledWakeUp === true
-)
+const silentAvailable = computed(() => autoStart.value || startValue('IfScheduledWakeUp'))
 </script>
 
 <template>
@@ -40,9 +59,29 @@ const silentAvailable = computed(
 
       <SettingRow v-if="!isMac" :label="t('core.setting.func.autoStart')">
         <a-switch
-          :checked="startValue('IfSelfStart')"
+          :checked="autoStart"
           :aria-label="t('core.setting.func.autoStart')"
           @change="setStart('IfSelfStart', $event === true)"
+        />
+      </SettingRow>
+
+      <SettingRow
+        v-if="!isMac"
+        child
+        :disabled="!autoStart"
+        :label="t('core.setting.func.autoStartDelay')"
+        :hint="t('core.setting.func.autoStartDelayTip')"
+      >
+        <a-input-number
+          v-model:value="delay"
+          :min="0"
+          :max="120"
+          :precision="0"
+          :disabled="!autoStart"
+          :aria-label="t('core.setting.func.autoStartDelay')"
+          :addon-after="t('core.queue.cycle.minuteUnit')"
+          @press-enter="$event.target.blur()"
+          @blur="saveDelay"
         />
       </SettingRow>
 

@@ -100,6 +100,48 @@ asyncio.run(run())
     )
 
 
+def test_login_startup_uses_saved_delay_and_resets_to_immediate(tmp_path):
+    code = """
+import asyncio
+from unittest.mock import AsyncMock, patch
+
+from app.core import Config
+from app.utils import environment, power, startup
+from app.utils.windows import startup as windows
+from tests.support.windows_startup import isolated_windows_startup
+
+async def run():
+    register_startup = windows.set_enabled
+    with (
+        isolated_windows_startup(),
+        patch.object(power, "supported", False),
+        patch.object(startup, "supported", True),
+        patch.object(startup, "set_enabled", register_startup),
+        patch.object(windows, "register_task", AsyncMock()) as register,
+        patch.object(windows, "task_exists", AsyncMock(return_value=False)),
+        patch.object(windows, "delete_task", AsyncMock()),
+    ):
+        await Config.init_config()
+        await asyncio.gather(*tuple(Config.temp_task))
+        assert Config.setting.Start.SelfStartDelayMinutes == 0
+        with patch.object(environment, "is_development_environment", return_value=False):
+            for patch_data, delay in [
+                ({"IfSelfStart": True}, None),
+                ({"SelfStartDelayMinutes": 7}, "PT7M"),
+                ({"SelfStartDelayMinutes": 120}, "PT120M"),
+                ({"SelfStartDelayMinutes": 0}, None),
+            ]:
+                register.reset_mock()
+                await Config.update_setting({"Start": patch_data})
+                task = register.await_args.args[1]
+                assert task.findtext("Triggers/LogonTrigger/Delay") == delay
+                assert task.findtext("Actions/Exec/Arguments") == "--auto-start"
+
+asyncio.run(run())
+"""
+    _run_config_startup(tmp_path, code)
+
+
 def test_offline_first_start_does_not_retry_default_plugins_on_restart(tmp_path):
     code = """
 import asyncio
