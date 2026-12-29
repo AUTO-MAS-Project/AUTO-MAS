@@ -49,6 +49,7 @@ if TYPE_CHECKING:
 class _Validation:
     node: str
     ref: str
+    fields: Frame
 
     def __deepcopy__(self, memo: dict) -> _Validation:
         # 副本共享宿主的只读校验结果，最后一个副本释放后才能回收。
@@ -93,9 +94,9 @@ class _Observer:
     def observed(self, node: ConfigNode) -> ConfigNode:
         if node is self.sender:
             return self.view
-        if not node._deleted or not isinstance(self.view, ConfigCollection):
+        if not isinstance(self.view, ConfigCollection):
             return node
-        # 最终树已删除的实例及其子项，只在当前成员仍属于事件视图时可读。
+        # 视图按实例绑定。同 UID 重建后，旧实例不能继续借用新增时的值。
         member = node
         while member.parent is not self.sender:
             parent = member.parent
@@ -104,11 +105,7 @@ class _Observer:
             member = parent
         if self.view.data.get(member.uid) is not member:
             return node
-        if id(node) not in self.readable:
-            snapshot = node.model_copy()
-            snapshot._deleted = False
-            self.readable[id(node)] = snapshot
-        return self.readable[id(node)]
+        return self.readable.get(id(node), node)
 
     def capture_members(self, handles: dict[int, _Handle]) -> None:
         if isinstance(self.sender, ConfigCollection):
@@ -116,7 +113,7 @@ class _Observer:
                 if handle := handles.get(id(entry)):
                     self.members[handle.key] = entry
 
-    def advance(self, event: CollectionChangeEvent, created: list[ConfigNode]) -> None:
+    def advance(self, event: CollectionChangeEvent, members: list[ConfigNode]) -> None:
         """按宿主已确认的变化前进，不在共享镜像上重放集合操作。"""
         view = self.view
         assert isinstance(view, ConfigCollection)
@@ -129,8 +126,10 @@ class _Observer:
             view._entry_types[event.entry_type.__name__] = event.entry_type
         elif event.kind == "remove_type":
             del view._entry_types[event.entry_type.__name__]
-        for entry in created:
+        for entry in members:
             key = entry.uid
+            if view.data.get(key) is entry:
+                continue
             item = CollectionOrderItem(uid=key, type=type(entry).__name__)
             if key not in view.data:
                 view.order.append(item)
@@ -288,50 +287,60 @@ class ConfigClient:
         )
         if workspace and view.get("workspace", True):
             node._build_workspace()
-        target = node.effective
+        children, removed = self._populate(node, node.effective, view, key)
+        for member in removed:
+            self._deleted(member, workspace=workspace)
+        for child, state in children:
+            self._merge(child, state, key, shared=shared, workspace=workspace)
+
+    def _populate(
+        self, node: ConfigNode, target: ConfigNode, view: Frame, lease: str
+    ) -> tuple[list[tuple[ConfigNode, Frame]], list[ConfigNode]]:
+        """只填充指定副本。镜像与事件视图共用成员身份规则，只有镜像会使旧引用失效。"""
         target._activation_state = NodeState.ACTIVE
-        if isinstance(node, ConfigEntry):
-            target = node.effective
+        if isinstance(target, ConfigEntry):
             restore_fields(target, view["fields"], trusted=True)
-            for name, state in view["collections"].items():
-                self._merge(
-                    node.__dict__[name], state, key, shared=shared, workspace=workspace
-                )
-        elif isinstance(node, ConfigCollection):
-            target = node.effective
-            current = target.data
-            registry = self.types.setdefault(view["node"], dict(target._entry_types))
-            target._entry_types = {
-                name: registry[name] for name in view["types"] if name in registry
-            }
-            members, order = {}, []
-            if view.get("partial"):
-                # 已租用账号单独绑定。这里仅合并本连接主动创建的账号。
-                for item in target.order:
-                    member = current[item.uid]
-                    handle = self.handles.get(id(member))
-                    if handle is None or handle.lease != key:
-                        members[item.uid] = member
-                        order.append(item)
-            for state in view["members"]:
-                uid, name = UUID(state["uid"]), state["type"]
-                member = current.get(uid)
-                old = self.handles.get(id(member))
-                if (
-                    member is None
-                    or type(member).__name__ != name
-                    or (old and old.key != state["node"])
-                ):
-                    if member is not None:
-                        self._deleted(member, workspace=workspace)
-                    member = target._entry_types[name].build(uid=uid, parent=node)
-                self._merge(member, state, key, shared=shared, workspace=workspace)
-                members[uid] = member
-                order.append(CollectionOrderItem(uid=uid, type=name))
-            for uid in current.keys() - members.keys():
-                self._deleted(current[uid], workspace=workspace)
-            object.__setattr__(target, "data", members)
-            object.__setattr__(target, "order", order)
+            return [
+                (node.__dict__[name], state)
+                for name, state in view["collections"].items()
+            ], []
+
+        assert isinstance(target, ConfigCollection)
+        current = target.data
+        registry = self.types.setdefault(view["node"], dict(target._entry_types))
+        target._entry_types = {
+            name: registry[name] for name in view["types"] if name in registry
+        }
+        members, order = {}, []
+        if view.get("partial"):
+            # 已租用账号单独绑定。这里仅合并本连接主动创建的账号。
+            for item in target.order:
+                member = current[item.uid]
+                handle = self.handles.get(id(member))
+                if handle is None or handle.lease != lease:
+                    members[item.uid] = member
+                    order.append(item)
+
+        children = []
+        for state in view["members"]:
+            uid, name = UUID(state["uid"]), state["type"]
+            member = current.get(uid)
+            old = self.handles.get(id(member))
+            if (
+                member is None
+                or type(member).__name__ != name
+                or (old and old.key != state["node"])
+            ):
+                member = target._entry_types[name].build(uid=uid, parent=node)
+            children.append((member, state))
+            members[uid] = member
+            order.append(CollectionOrderItem(uid=uid, type=name))
+        removed = [
+            member for uid, member in current.items() if members.get(uid) is not member
+        ]
+        object.__setattr__(target, "data", members)
+        object.__setattr__(target, "order", order)
+        return children, removed
 
     def _deleted(self, node: ConfigNode, *, workspace: bool) -> None:
         # 仅遍历本地已装配的树。经双键集合的公开迭代器会向宿主读取已删除的成员。
@@ -485,24 +494,22 @@ class ConfigClient:
             group, name = item["group"], item["field"]
             spec = type(node.__dict__[group]).model_fields[name]
             old, new = unpack(item["values"], spec.annotation, trusted=True)
-            observer.view.__dict__[group].__dict__[name] = new
+            restore_fields(observer.view, item["fields"], trusted=True)
             return FieldChangeEvent("set", node, group, name, new, old)
 
         assert isinstance(node, ConfigCollection)
         uid = UUID(item["uid"]) if item["uid"] else None
         entry_type = self.types[item["node"]].get(item["type"])
         member = item["member"]
-        created = []
-        for state in item.get("created", ()):
+        members = []
+        for state in item["members"]:
             key = state["node"]
             if key not in observer.members:
-                # 只在批次中途存在的实例，按与最终树相同的可见字段装配。
                 cls = self.types[item["node"]][state["type"]]
-                entry = cls.build(uid=state["uid"], parent=node)
-                self._merge(entry, state, observer.lease, shared=False, workspace=False)
-                self._deleted(entry, workspace=False)
-                observer.members[key] = entry
-            created.append(observer.members[key])
+                observer.members[key] = cls.build(uid=state["uid"], parent=node)
+            entry = observer.members[key]
+            self._capture_view(observer, entry, state)
+            members.append(entry)
         index = item["op"]
         old_order, order = unpack(item["orders"], CollectionOrderItem, trusted=True)
         event = CollectionChangeEvent(
@@ -518,8 +525,23 @@ class ConfigClient:
             order=order,
             reloaded_uids=unpack(item["reloaded"]),
         )
-        observer.advance(event, created)
+        observer.advance(event, members)
         return event
+
+    def _capture_view(
+        self, observer: _Observer, node: ConfigNode, state: Frame
+    ) -> None:
+        """按信号发生时的值装配独立副本，保留回调持有的实例身份。"""
+        if id(node) not in self.handles:
+            # 只存在于本批次中途的成员需要保留身份，离开回调后仍视为已删除。
+            self._merge(node, state, observer.lease, shared=False, workspace=False)
+            self._deleted(node, workspace=False)
+        snapshot = node._make_workspace_shell(node.effective)
+        snapshot._deleted = False
+        observer.readable[id(node)] = snapshot
+        children, _ = self._populate(node, snapshot, state, observer.lease)
+        for child, view in children:
+            self._capture_view(observer, child, view)
 
     @contextmanager
     def _present(self, observer: _Observer):
@@ -549,6 +571,7 @@ class ConfigClient:
                 if inspect.isawaitable(result):
                     frozen = copy(observer)
                     frozen.view = observer.sender._make_workspace_shell(observer.view)
+                    frozen.readable = observer.readable.copy()
                     task = asyncio.create_task(self._observe(frozen, result))
                     self._notifying[task] = observer.lease
                     task.add_done_callback(self._notified)
@@ -672,9 +695,10 @@ class ConfigClient:
 
     def read(self, node: ConfigEntry, group: str, field: str) -> Any:
         handle = self._handle(node)
+        # 级联锁只覆盖取锁时的成员。新成员即使属于同一租约，也可能被宿主独立修改。
         if (
             (group, field) in handle.dynamic
-            or handle.shared
+            or not handle.exclusive
             and field in handle.fields.get(group, {})
             and self.observed(node) is node
         ):
@@ -735,7 +759,7 @@ class ConfigClient:
             "validate_update", node, input=pack(data), released=released
         )
         retired.difference_update(released)
-        validation = _Validation(handle.key, result["ref"])
+        validation = _Validation(handle.key, result["ref"], result["fields"])
         # 回收时不发 RPC，随同租约的下次校验一并归还。租约结束由宿主兜底回收。
         weakref.finalize(validation, retired.add, validation.ref)
         other = type(node).build()
@@ -753,16 +777,19 @@ class ConfigClient:
         handle = self._handle(node)
         validation = other.__dict__.get("_remote_validation")
         # 同类冷态对象可用于另一账号，但宿主私有的校验上下文只属于原节点。
-        ref = validation.ref if validation and validation.node == handle.key else None
+        if validation is not None and validation.node != handle.key:
+            validation = None
         visible = {group: set(names) for group, names in handle.fields.items()}
         for group, name in handle.dynamic:
             visible[group].add(name)
         await self._call(
             "update",
             node,
-            ref=ref,
+            ref=validation.ref if validation else None,
             check_visibility=check_visibility,
-            **encode_update(other, visible),
+            **encode_update(
+                other, visible, baseline=validation.fields if validation else None
+            ),
         )
 
     async def invoke(

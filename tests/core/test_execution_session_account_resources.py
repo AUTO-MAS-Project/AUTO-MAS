@@ -821,7 +821,7 @@ async def test_worker_preserves_typed_operations_on_the_original_lease(
     from io import BytesIO
     from pathlib import Path
 
-    from pydantic import BaseModel, field_validator
+    from pydantic import BaseModel, PrivateAttr, field_serializer, field_validator
 
     from app.config import Trigger
     from app.execution_session import remote_runner as host
@@ -829,7 +829,15 @@ async def test_worker_preserves_typed_operations_on_the_original_lease(
     from app.execution_session.protocol import encode, read_frame
 
     class Record(BaseModel):
-        count: int = 0
+        delay_ms: int = 0
+        _unit: str = PrivateAttr(default="ms")
+
+        def model_post_init(self, context):
+            self.delay_ms *= 1000
+
+        @field_serializer("delay_ms")
+        def to_seconds(self, value):
+            return value // 1000
 
     class PrivateRecord(BaseModel):
         key: SecretStr = SecretStr("private")
@@ -912,13 +920,15 @@ async def test_worker_preserves_typed_operations_on_the_original_lease(
         assert locked.is_locked and locked.progress is original
         assert local.progress is previous and previous.cursor == original.cursor == 9
 
-        local.progress.records = [Record(count=2)]
+        local.progress.records = [Record(delay_ms=2)]
         local.progress.attachment = Attachment(count=2, blob=b"updated")
         local.progress.mixed = {1: 4, "1": 2}
         local.progress.mixed_scalar = Decimal("1.25")
         await local.commit()
         for value in (original, previous):
-            assert value.records == [Record(count=2)]
+            record = value.records[0]
+            assert record.delay_ms == 2000 and record._unit == "ms"
+            assert record.model_dump() == {"delay_ms": 2}
             assert value.attachment == Attachment(count=2, blob=b"updated")
             assert value.mixed == {1: 4, "1": 2}
             assert type(value.mixed_scalar) is Decimal

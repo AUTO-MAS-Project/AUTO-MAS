@@ -16,7 +16,7 @@ from app.config.task_fields import _private_task_inputs, _same_task_value
 from app.config.task_projection import _blocked, _has_projected_reference
 from app.models.config import ScriptEntry
 
-from .config_wire import encode_fields, pack
+from .config_wire import changed_fields, encode_fields, pack
 from .errors import SessionUnavailable
 from .protocol import Frame
 
@@ -219,7 +219,8 @@ class Observations:
     def __init__(self, requested: set[str], leases: list[Lease]) -> None:
         self.requested = requested
         self.watched: dict[int, tuple[Lease, str]] = {}
-        self.events: list[tuple[Lease, str, ConfigEvent, list[Frame]]] = []
+        self.events: list[tuple[Lease, str, ConfigEvent, Frame]] = []
+        self.changed_members: dict[int, set[UUID]] = {}
         for lease in leases:
             for key in requested.intersection(lease.nodes):
                 self.watch(lease, key)
@@ -227,26 +228,61 @@ class Observations:
     def watch(self, lease: Lease, key: str) -> None:
         self.watched[id(lease.nodes[key])] = lease, key
 
+    def _members(
+        self, lease: Lease, sender: ConfigCollection, event: CollectionChangeEvent
+    ) -> list[Frame]:
+        """首次通知确定成员基线，此后只取新增、重载及其子树发生变化的成员。"""
+        data = sender.effective.data
+        changed = self.changed_members.get(id(sender))
+        if changed is None:
+            uids = list(data)
+        else:
+            changed.update(event.reloaded_uids or ())
+            if event.entry is not None:
+                changed.add(event.entry.uid)
+            uids = list(changed)
+        self.changed_members[id(sender)] = set()
+        return [
+            lease._describe(member)
+            for uid in uids
+            if (member := data.get(uid)) is not None
+            and (
+                not lease.partial(sender) or member is event.entry or lease.owns(member)
+            )
+        ]
+
+    def _rollback(self) -> None:
+        self.events.pop()
+        # 下次以回滚后的成员重建基线，不能用已撤销事件作增量的起点。
+        self.changed_members.clear()
+
     def capture(self, sender: ConfigNode, event: ConfigEvent) -> None:
+        # 宿主方法内可以连续提交多次。即便没有订阅成员自身，其变化对集合观察者也可见。
+        node = sender
+        while self.changed_members and (parent := node.parent) is not None:
+            if (changed := self.changed_members.get(id(parent))) is not None:
+                changed.add(node.uid)
+            node = parent
         target = self.watched.get(id(sender))
         if target is None:
             return
         lease, key = target
-        # 只保留这一步新建的实例。重载也会替换成员，即使事件本身没有 entry。
-        created = []
-        if key in self.requested and isinstance(event, CollectionChangeEvent):
-            if event.entry is not None and not event.entry.deleted:
-                created.append(lease._describe(event.entry))
-            if event.reloaded_uids and isinstance(sender, ConfigCollection):
-                created.extend(
-                    lease._describe(sender[uid]) for uid in event.reloaded_uids
-                )
-        self.events.append((lease, key, event, created))
-        config_manager.on_rollback(self.events.pop)
+        state: Frame = {}
+        if key in self.requested:
+            if isinstance(sender, ConfigEntry):
+                # 同一补丁和热校验衍生的值在首个信号前已经一起生效。
+                state["fields"] = encode_fields(sender, lease.fields(sender))
+            elif isinstance(sender, ConfigCollection) and isinstance(
+                event, CollectionChangeEvent
+            ):
+                state["members"] = self._members(lease, sender, event)
+        self.events.append((lease, key, event, state))
+        config_manager.on_rollback(self._rollback)
 
     def collect(self, additions: dict[int, int]) -> list[Frame]:
         result = []
-        for lease, key, event, created in self.events:
+        previous: dict[str, Frame] = {}
+        for lease, key, event, state in self.events:
             index = None
             if isinstance(event, CollectionChangeEvent):
                 index = additions.get(id(event.add_arguments))
@@ -261,13 +297,14 @@ class Observations:
             item = lease.observation(event)
             if item is None:
                 continue
-            # 最终树中的成员直接复用，不随每个新增事件重复传输。
-            if created:
-                item["created"] = [
-                    state
-                    if lease.nodes[state["node"]].deleted
-                    else {"node": state["node"]}
-                    for state in created
-                ]
+            # 回滚会撤销记录。只在最终投递序列内复用上一次可见状态。
+            if "fields" in state:
+                fields = state["fields"]
+                item["fields"] = (
+                    changed_fields(fields, previous[key]) if key in previous else fields
+                )
+                previous[key] = fields
+            else:
+                item.update(state)
             result.append({"node": key, "op": index, **item})
         return result

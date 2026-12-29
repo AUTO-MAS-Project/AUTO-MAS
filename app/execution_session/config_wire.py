@@ -23,6 +23,7 @@ from pydantic import (
     ValidationError,
     WrapValidator,
 )
+from pydantic_core import PydanticUndefined
 
 from app.config.core.manager import TriggerChangePending, TriggerUnavailable
 from app.config.errors import (
@@ -34,6 +35,7 @@ from app.config.errors import (
 )
 from app.config.fields import is_reactive_model_field
 from app.config.fields.exposure import is_secret_field
+from app.config.task_fields import _same_task_value
 
 from .errors import SessionUnavailable
 from .protocol import Frame
@@ -128,18 +130,36 @@ def _restore_model(
 ) -> BaseModel:
     # model 标签表示已构造的模型，原始字典仍走原生输入校验。按声明检查规范字段值，
     # 避免把嵌套对象再次当作带输入别名和单位转换的表单解析。
+    allow_extra = cls.model_config.get("extra") == "allow"
     if not trusted:
         fields = _model_fields(cls)
         if (
             values.keys() != fields.keys()
-            or extra
-            and cls.model_config.get("extra") != "allow"
+            or (extra and not allow_extra)
+            or not supplied.issubset(values.keys() | extra.keys())
         ):
             raise TypeError("嵌套模型字段与声明不符")
         for name, spec in fields.items():
             adapter = TypeAdapter(_stored_type(spec.rebuild_annotation()))
             values[name] = adapter.validate_python(values[name], strict=True)
-    return cls.model_construct(_fields_set=supplied, **values, **extra)
+    # model_construct 仍会调用插件的 model_post_init。按 Pydantic 的状态协议
+    # 还原规范字段，私有属性只取本地声明的默认值，不接受对端的私有状态。
+    private = {
+        name: default
+        for name, spec in cls.__private_attributes__.items()
+        if (default := spec.get_default()) is not PydanticUndefined
+    }
+    model = object.__new__(cls)
+    BaseModel.__setstate__(
+        model,
+        {
+            "__dict__": values,
+            "__pydantic_fields_set__": supplied,
+            "__pydantic_extra__": extra if allow_extra else None,
+            "__pydantic_private__": private if cls.__private_attributes__ else None,
+        },
+    )
+    return model
 
 
 def _declared_types(annotation: Any, types: dict[str, type]) -> None:
@@ -229,7 +249,24 @@ def _require_fields(fields: dict, available: dict) -> None:
             raise SessionUnavailable("不能访问该配置字段")
 
 
-def encode_update(entry: ConfigEntry, visible: dict) -> Frame:
+def changed_fields(fields: Frame, baseline: Frame) -> Frame:
+    """按传输类型比较已编码的字段。只发送相对同一节点上一份视图的变化。"""
+    result = {}
+    for group, row in fields.items():
+        original = baseline.get(group, {})
+        changes = {
+            name: value
+            for name, value in row.items()
+            if name not in original or not _same_task_value(value, original[name])
+        }
+        if changes:
+            result[group] = changes
+    return result
+
+
+def encode_update(
+    entry: ConfigEntry, visible: dict, *, baseline: Frame | None = None
+) -> Frame:
     """冷态值包含校验所需的上下文，只有显式赋值的字段才参与更新。"""
     fields = encode_fields(entry, visible, cold=True)
     supplied = {
@@ -238,6 +275,10 @@ def encode_update(entry: ConfigEntry, visible: dict) -> Frame:
         if name in entry.model_fields_set
     }
     _require_fields(supplied, fields)
+    # 复用同节点校验结果时，未修改的值留在宿主。显式字段集仍然完整传递，
+    # 即使调用者将某字段显式设成了校验时的补全值。
+    if baseline is not None:
+        fields = changed_fields(fields, baseline)
     return {"fields": fields, "supplied": supplied}
 
 
@@ -246,7 +287,7 @@ def restore_update(entry: ConfigEntry, data: Frame, *, allowed: dict | None) -> 
     fields, supplied = data["fields"], data["supplied"]
     if allowed is not None:
         _require_fields(fields, allowed)
-        _require_fields(supplied, fields)
+        _require_fields(supplied, allowed if data.get("ref") is not None else fields)
     restore_fields(entry, fields, trusted=allowed is None)
     entry.model_fields_set.clear()
     entry.model_fields_set.update(supplied)

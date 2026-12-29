@@ -826,6 +826,16 @@ class SyntheticUserConfig(UserEntry):
         await self.commit()
         return factor * self.result.checkpoint
 
+    @host_operation
+    async def add_records(self) -> None:
+        # 同一回执里的两次新增之间，已有成员的值也能改变。
+        item = self.records.add(Counter, payload={"value": {"checkpoint": 9}})
+        await self.records.commit()
+        self.records[item].value.checkpoint = 10
+        await self.records[item].commit()
+        self.records.add(Counter)
+        await self.records.commit()
+
     async def update(self, other, *, check_visibility=True):
         from app.execution_session.services import is_worker
         assert not is_worker()
@@ -839,6 +849,22 @@ class SyntheticScriptConfig(ScriptEntry):
     Info: ExtraInfo = Field(default_factory=ExtraInfo)
     notify: Reports = Field(default_factory=Reports)
     users: ConfigCollection[SyntheticUserConfig] = collection(SyntheticUserConfig)
+
+
+async def check_record_observations(account):
+    initial = []
+    @account.records.connect(kind="add", phase="runtime")
+    def read_initial(sender, event):
+        assert sender[event.uid] is event.entry
+        initial.append([entry.value.checkpoint for entry in sender.values()])
+
+    async with config_manager.transaction():
+        await account.add_records()
+        first, _ = account.records.values()
+        first.value.checkpoint = 12
+        await first.commit()
+    account.records.disconnect(read_initial, kind="add", phase="runtime")
+    assert initial == [[9], [10, 0]] and first.value.checkpoint == 12
 
 
 async def check_replacements(records, uid, changes):
@@ -1113,6 +1139,7 @@ class SyntheticExpander(UserExpander):
             args = collection_changes[4].add_arguments
             assert args.uid == str(duplicate) and args.entry_type == "Counter" and args.source_uid == item
             await check_replacements(a.records, item, collection_changes)
+            await check_record_observations(b)
             await check_subscriptions(b)
             await check_published_failure(b, users[1])
             accounts = self.script_config.users
@@ -1138,6 +1165,11 @@ class SyntheticExpander(UserExpander):
                     assert not a.info.enabled
             synchronous()
             await asyncio.to_thread(synchronous)
+            periods = []
+            @a.connect(phase="runtime", group="period", field="start")
+            def read_period(sender, event):
+                periods.append((sender.period.start, sender.period.end))
+
             async with config_manager.transaction():
                 await a.update(type(a).model_validate({"period": {"start": 3, "end": 7}}))
                 assert (a.period.start, a.period.end) == (3, 7)
@@ -1149,6 +1181,8 @@ class SyntheticExpander(UserExpander):
                 except RuntimeError as exc:
                     assert str(exc) == "撤销内层修改"
                     assert (a.period.start, a.period.end) == (3, 7)
+            a.disconnect(read_period, phase="runtime", group="period", field="start")
+            assert periods[0] == (3, 7)
             cold = type(a).model_validate({
                 "period": {"start": 5, "end": 9},
                 "timing": {"slotNumber": 27, "retry": {"delay_ms": 8}},
@@ -3510,6 +3544,44 @@ async def test_chunked_call_requires_complete_ordered_message(monkeypatch):
         await read(chunks[:-1])
     with pytest.raises(SessionUnavailable):
         await read(chunks[1:])
+
+
+@pytest.mark.asyncio
+async def test_new_member_reads_host_commit_before_change_notification():
+    from app.config import ConfigCollection, ConfigEntry, collection
+    from app.execution_session.config_client import ConfigClient
+    from app.execution_session.config_host import ConfigSession
+    from app.models.config import UserEntry
+
+    class Root(ConfigEntry):
+        records: ConfigCollection[UserEntry] = collection(UserEntry)
+
+    host = Root.build()
+    await host.activate()
+    ticket = await host.lock_x()
+    session = ConfigSession()
+    loop = asyncio.get_running_loop()
+
+    class Channel:
+        def call_sync(self, method, data):
+            return asyncio.run_coroutine_threadsafe(
+                session.dispatch(method, data), loop
+            ).result(5)
+
+    try:
+        # 取锁时尚不存在的成员允许宿主单独修改。暂不派送异步通知。
+        uid = host.records.add(UserEntry, payload={"info": {"name": "原值"}})
+        await host.records.commit()
+        view = session.attach(host, current=lambda: True, token=ticket.token)
+        local = ConfigClient(Channel()).mount(Root, view, {})
+        member = local.records[uid]
+        assert not member.is_locked
+        host.records[uid].info.name = "新值"
+        await host.records[uid].commit()
+        assert await asyncio.to_thread(lambda: member.info.name) == "新值"
+    finally:
+        await session.close()
+        await host.unlock(ticket)
 
 
 @pytest.mark.asyncio
