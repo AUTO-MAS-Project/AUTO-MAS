@@ -22,7 +22,7 @@ from app.utils import get_logger
 from app.utils import io as _utils_io
 
 from ..errors import ConfigAggregateError, ConfigPersistenceError, ReportableError
-from .remote import commit_receipt, transaction_bridge
+from .remote import commit_receipt, current_bridge
 
 logger = get_logger("配置持久化")
 trigger_logger = get_logger("配置触发器")
@@ -94,15 +94,6 @@ class TransactionContext:
         self.finishing_callbacks = False
         self.rollback_callbacks: list[TransactionCallback] = []
         self.commit_callbacks: list[TransactionCallback] = []
-
-    @property
-    def has_signal_effects(self) -> bool:
-        """是否有跟随当前信号事务生效的本地节点、订阅变更或现场回调。"""
-        return bool(
-            self.staged_nodes or self.commit_callbacks or self.rollback_callbacks
-        ) or any(
-            isinstance(unit, type) or unit._remote is None for unit in self.registered
-        )
 
     @property
     def is_current(self) -> bool:
@@ -322,6 +313,8 @@ class ConfigManager:
 
     def is_persisted(self, node: ConfigNode) -> bool:
         """当前工作区、已提交内存与根文件是否同步。"""
+        if node._remote is not None:
+            return node._remote.query(node, "persisted")
         record = self._roots.get(node.uid)
         if record is None or record.node is not node:
             return False
@@ -679,6 +672,8 @@ class ConfigManager:
         return rec.path if rec is not None and rec.node is root else None
 
     def is_persist_root(self, node: ConfigNode) -> bool:
+        if node._remote is not None:
+            return node._remote.query(node, "persist_root")
         rec = self._roots.get(node.uid)
         return rec is not None and rec.node is node
 
@@ -735,6 +730,11 @@ class ConfigManager:
 
     # ──────────────── 全局执行入口 ────────────────
 
+    @property
+    def owns_execution(self) -> bool:
+        """包括事务已回退但仍持有写入口的资源清理阶段。"""
+        return self._execution_owner is execution_owner()
+
     def _enter_execution(self, waiter: _ExecutionWaiter) -> bool:
         """调用方持有 Condition；新申请不得绕过已经排队的等待者。"""
         if self._execution_owner is waiter.owner:
@@ -784,12 +784,16 @@ class ConfigManager:
             return completed
 
     @asynccontextmanager
-    async def execution_gate(self) -> AsyncGenerator[None, None]:
+    async def execution_gate(self, *, wait: bool = True) -> AsyncGenerator[None, None]:
         """按真实执行者重入；排队时不持节点锁，取消后归还已交接的资格。"""
         waiter = _ExecutionWaiter(execution_owner())
         with self._execution_condition:
             entered = self._enter_execution(waiter)
             if not entered:
+                if not wait:
+                    raise RuntimeError(
+                        "执行入口已占用，请使用异步 transaction，不能阻塞事件循环"
+                    )
                 waiter.future = asyncio.get_running_loop().create_future()
                 self._execution_waiters.append(waiter)
         if not entered:
@@ -842,7 +846,10 @@ class ConfigManager:
 
     @property
     def in_transaction(self) -> bool:
-        return self.current is not None
+        if self.current is not None:
+            return True
+        bridge = current_bridge()
+        return bridge is not None and bridge.in_transaction()
 
     @property
     def current(self) -> TransactionContext | None:
@@ -870,6 +877,9 @@ class ConfigManager:
     def _register_callback(
         self, callback: TransactionCallback, *, rollback: bool
     ) -> TransactionCallback:
+        if (bridge := current_bridge()) is not None and self._txn.get() is None:
+            bridge.register(callback, rollback=rollback)
+            return callback
         boundary = self._txn.get()
         if (
             boundary is None
@@ -976,9 +986,24 @@ class ConfigManager:
 
     @asynccontextmanager
     async def transaction(
-        self, *, new_boundary: bool = False, _local: bool = False
+        self,
+        *,
+        new_boundary: bool = False,
+        _local: bool = False,
+        _synchronous: bool = False,
+        _wait: bool = True,
     ) -> AsyncGenerator[None, None]:
         """默认加入当前事务；新边界成功向父层合并，只有根事务发布 live。"""
+        if not _local and (bridge := current_bridge()) is not None:
+            await bridge.begin(new_boundary=new_boundary)
+            try:
+                yield
+            except BaseException:
+                await bridge.end(commit=False)
+                raise
+            else:
+                await bridge.end(commit=True)
+            return
         parent = self.current
         if parent is not None and not new_boundary:
             yield
@@ -986,28 +1011,15 @@ class ConfigManager:
         caller = self._txn.get()
         need_save = False
         ctx: TransactionContext | None = None
-        async with self.execution_gate() if parent is None else nullcontext():
-            ctx = TransactionContext(parent=parent)
+        async with self.execution_gate(wait=_wait) if parent is None else nullcontext():
+            ctx = TransactionContext(parent=parent, asynchronous=not _synchronous)
             if caller is not None and caller.owner is ctx.owner:
                 ctx.finishing_callbacks = caller.finishing_callbacks
             token = self._txn.set(ctx)
             failed = False
             try:
                 try:
-                    bridge = None if _local else transaction_bridge.get()
-                    if bridge is not None:
-                        await bridge.begin()
-                    try:
-                        yield
-                        if bridge is not None:
-                            self._check_staged(ctx)
-                    except BaseException:
-                        if bridge is not None:
-                            await bridge.end(commit=False)
-                        raise
-                    published_error = (
-                        await bridge.end(commit=True) if bridge is not None else None
-                    )
+                    yield
                     need_save = self.COMMIT(ctx)
                 except BaseException:
                     self.ROLLBACK(ctx)
@@ -1027,14 +1039,22 @@ class ConfigManager:
                         finally:
                             if ctx.committed:
                                 self._completed_transactions.append(ctx)
-        if published_error is not None:
-            raise published_error
 
     @contextmanager
     def transaction_sync(
         self, *, new_boundary: bool = False, _local: bool = False
     ) -> Generator[None, None, None]:
         """同步等价入口；事件循环内竞争时拒绝阻塞，工作线程可以排队。"""
+        if not _local and (bridge := current_bridge()) is not None:
+            bridge.begin_sync(new_boundary=new_boundary)
+            try:
+                yield
+            except BaseException:
+                bridge.end_sync(commit=False)
+                raise
+            else:
+                bridge.end_sync(commit=True)
+            return
         parent = self.current
         if parent is not None and not new_boundary:
             yield
@@ -1050,20 +1070,7 @@ class ConfigManager:
             failed = False
             try:
                 try:
-                    bridge = None if _local else transaction_bridge.get()
-                    if bridge is not None:
-                        bridge.begin_sync()
-                    try:
-                        yield
-                        if bridge is not None:
-                            self._check_staged(ctx)
-                    except BaseException:
-                        if bridge is not None:
-                            bridge.end_sync(commit=False)
-                        raise
-                    published_error = (
-                        bridge.end_sync(commit=True) if bridge is not None else None
-                    )
+                    yield
                     need_save = self.COMMIT(ctx)
                 except BaseException:
                     self.ROLLBACK(ctx)
@@ -1083,65 +1090,6 @@ class ConfigManager:
                         finally:
                             if ctx.committed:
                                 self._completed_transactions.append(ctx)
-        if published_error is not None:
-            raise published_error
-
-    @contextmanager
-    def _signal_view(
-        self, parent: TransactionContext | None
-    ) -> Iterator[TransactionContext]:
-        """绑定信号瞬时视图。宿主已持有执行入口，本地只保留现场订阅和资源回调。"""
-        ctx = TransactionContext(parent=parent)
-        token = self._txn.set(ctx)
-        try:
-            yield ctx
-        except BaseException:
-            self.ROLLBACK(ctx)
-            self._close_context(ctx)
-            raise
-        else:
-            # 宿主镜像只存活到本次响应，现场自行创建的配置仍跟随原事务。
-            retained = []
-            for unit in ctx.registered:
-                if isinstance(unit, type) or unit._remote is None:
-                    retained.append(unit)
-                else:
-                    unit._ROLLBACK(ctx)
-            ctx.registered = retained
-            ctx.persist_roots = {
-                uid: item
-                for uid, item in ctx.persist_roots.items()
-                if item[0]._remote is None
-            }
-            if not ctx.has_signal_effects:
-                self._close_context(ctx)
-        finally:
-            self._txn.reset(token)
-
-    async def _rollback_signal(self, ctx: TransactionContext) -> None:
-        """回退只撤销本项。回调和原生子事务一样，仍可读取前面已接受的现场修改。"""
-        token = self._txn.set(ctx)
-        try:
-            self.ROLLBACK(ctx)
-            self._close_context(ctx)
-            await self._run_callbacks(ctx, rollback=True)
-        finally:
-            self._txn.reset(token)
-
-    async def _commit_signals(self, scopes: list[TransactionContext]) -> None:
-        """按宿主确认的次序发布整批现场修改，再运行根事务收尾回调。"""
-        parent = self.current
-        for ctx in scopes:
-            ctx.parent = parent
-            try:
-                need_save = self.COMMIT(ctx)
-            finally:
-                self._close_context(ctx)
-            if parent is None:
-                self._finish_root_transaction(ctx, need_save)
-        if parent is None:
-            for ctx in scopes:
-                await self._run_callbacks(ctx, rollback=False)
 
     def _register_workspace(self, unit: WorkspaceUnit) -> None:
         ctx = self.current
@@ -1454,7 +1402,7 @@ class ConfigManager:
         """跳过防抖并尝试全部根；成功代表本轮已写盘，区别于内存 commit。"""
         if self.in_transaction:
             raise RuntimeError("事务或信号回调内不能 flush，请在事务结束后保存")
-        if (bridge := transaction_bridge.get()) is not None:
+        if (bridge := current_bridge()) is not None:
             await bridge.flush()
         try:
             async with self.execution_gate():

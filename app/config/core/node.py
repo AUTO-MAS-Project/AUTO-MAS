@@ -36,7 +36,7 @@ from .manager import (
     execution_owner,
     x_tokens,
 )
-from .remote import ConfigBinding, commit_receipt
+from .remote import ConfigBinding, RemoteInvocation, commit_receipt, current_bridge
 from .staging import StagedOp
 
 # weakref.ref(parent) 的可调用引用；None 表示根节点
@@ -186,8 +186,22 @@ class _SignalDescriptor:
             sender = obj  # 类访问时为 None
 
             def register(fn: SignalCallback) -> SignalCallback:
+                options: dict[str, Any] = dict(
+                    disconnect=is_disconnect,
+                    phase=phase,
+                    kind=kind,
+                    group=group,
+                    field=field,
+                )
                 if sender is not None:
+                    if (remote := sender._remote) is not None:
+                        remote.subscribe(sender, fn, **options)
+                        return fn
                     sender._require_lifecycle_access()
+                elif (
+                    bridge := current_bridge()
+                ) is not None and bridge.subscribe_class(owner, fn, **options):
+                    return fn
                 if is_disconnect:
                     owner._disconnect_impl(
                         fn,
@@ -266,7 +280,10 @@ async def _dispatch(
     results: list[object] = []
     try:
         for receiver in receivers:
-            results.append(receiver(sender, event=event))
+            result = receiver(sender, event=event)
+            if isinstance(result, RemoteInvocation):
+                result = await result.invoke()
+            results.append(result)
         for result in results:
             if inspect.isawaitable(result):
                 await result
@@ -331,6 +348,8 @@ class ConfigNode(BaseModel):
     @property
     def activation_state(self) -> NodeState:
         """读经 ``effective``：事务内见工作区。"""
+        if self._remote is not None:
+            return NodeState(self._remote.query(self, "activation"))
         return self.effective._activation_state
 
     @property
@@ -368,6 +387,8 @@ class ConfigNode(BaseModel):
     @property
     def deleted(self) -> bool:
         """读经 ``effective``：事务内见工作区软删标记。"""
+        if self._remote is not None and not self._is_workspace:
+            return self._remote.deleted(self)
         return self.effective._deleted
 
     @property
@@ -431,19 +452,9 @@ class ConfigNode(BaseModel):
     def _current_staged(self) -> list[StagedOp]:
         return self._stage_queue(config_manager.staging_scope)
 
-    def _remote_writer(self) -> ConfigBinding | None:
-        if self._remote is None:
-            return None
-        from ..task_fields import _in_temporary_binding
-
-        return None if _in_temporary_binding() else self._remote
-
     def _stage(self, op: StagedOp) -> None:
         """热态写只登记申请；工作区应用、校验及信号在 commit 的事务内执行。"""
         self._require_write_access()
-        if (remote := self._remote_writer()) is not None:
-            remote.stage(self, op)
-            return
         self._stage_queue(config_manager.staging_scope, create=True).append(op)
         config_manager._register_staged(self)
 
@@ -454,7 +465,7 @@ class ConfigNode(BaseModel):
         只快照并清空当前执行者、当前作用域的暂存；默认逐 op，共享边界内复用。
         Cancel 时归还当前已回滚及尚未执行的记录，不自动重试业务修改。
         """
-        if (remote := self._remote_writer()) is not None:
+        if (remote := self._remote) is not None:
             await remote.commit(self)
             return
         queue = self._current_staged()
@@ -493,8 +504,6 @@ class ConfigNode(BaseModel):
             try:
                 while batch:
                     op = batch.pop(0)
-                    if receipt is not None:
-                        receipt.current_op = op
                     try:
                         await self._commit_op(op)
                     except Exception as exc:  # noqa: BLE001
@@ -523,6 +532,8 @@ class ConfigNode(BaseModel):
     @property
     def effective(self) -> Self:
         """读取本节点在当前事务或父事务中的工作区，其他执行者读 live。"""
+        if self._remote is not None and not self._is_workspace:
+            return self._remote.effective(self)
         ctx = config_manager.current
         private = cast("dict[str, Any]", self.__pydantic_private__)
         workspaces: dict[UUID, ConfigNode] = private["_workspace"]
@@ -728,9 +739,7 @@ class ConfigNode(BaseModel):
         signal = cls.signal_effective()
         if not signal.is_muted:
             if (receipt := commit_receipt.get()) is not None:
-                await receipt.observe(
-                    sender=sender, event=event, manager=config_manager
-                )
+                receipt.observe(sender=sender, event=event, manager=config_manager)
             await _dispatch(
                 receivers=signal.receivers_for(sender), sender=sender, event=event
             )
@@ -889,6 +898,8 @@ class ConfigNode(BaseModel):
 
     async def try_lock_x(self, *, cascade: bool = True) -> LockTicket | None:
         """非阻塞取 X；冲突返回 ``None``，成功返回票据（语义同 ``lock_x``）。"""
+        if self._remote is not None:
+            return await self._remote.try_lock_x(self, cascade=cascade)
         if self._lock_x is not None or self._lock_s:
             return None
         try:

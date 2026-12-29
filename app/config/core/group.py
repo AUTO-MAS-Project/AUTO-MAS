@@ -93,7 +93,10 @@ class ConfigGroup(BaseModel):
         if entry is None or group is None:
             value = None if is_trigger_model_field(fields[name]) else state.get(name)
         else:
-            value = cast("ConfigEntry", entry)._resolve_field(str(group), name)
+            entry = cast("ConfigEntry", entry)
+            value = entry._resolve_field(str(group), name)
+            if entry._remote is not None:
+                return value
         if isinstance(value, datetime):
             try:
                 return value.astimezone(self._read_zone(name))
@@ -118,6 +121,9 @@ class ConfigGroup(BaseModel):
         entry = cast("ConfigEntry", entry)
         assert isinstance(group, str)
 
+        if (remote := entry._remote) is not None:
+            remote.write(entry, group, name, value)
+            return
         if is_virtual_model_field(field):
             raise AttributeError(f"虚拟字段 {group}.{name} 只读")
 
@@ -130,9 +136,6 @@ class ConfigGroup(BaseModel):
         if workspace is not entry and workspace.__dict__.get(group) is self:
             entry._require_write_access()
             _check_task_access(entry)
-            if entry._remote is not None:
-                entry._remote.assign(node=entry, group=group, field=name, value=value)
-                return
             # 父层引用也只能写本边界，不能绕过局部回退直接修改父壳。
             entry._build_workspace()
             target = entry.effective.__dict__[group]

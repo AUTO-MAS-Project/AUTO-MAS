@@ -57,9 +57,6 @@ class _TaskWrites:
 _writes: ContextVar[tuple[_TaskWrites, ...]] = ContextVar(
     "config_task_writes", default=()
 )
-_binding: ContextVar[ConfigEntry | None] = ContextVar(
-    "config_task_binding", default=None
-)
 
 
 @contextmanager
@@ -76,21 +73,6 @@ def _task_writes(root: ConfigEntry, *, read_only: bool = False) -> Iterator[None
             yield
     finally:
         scope.active = False
-
-
-@contextmanager
-def _temporary_binding(entry: ConfigEntry) -> Iterator[None]:
-    """设备拥有者只补当前分身快照的订阅绑定，不改变持久角色。"""
-    with _task_writes(entry):
-        token = _binding.set(entry)
-        try:
-            yield
-        finally:
-            _binding.reset(token)
-
-
-def _in_temporary_binding() -> bool:
-    return _binding.get() is not None
 
 
 def _matching_task_writes(entry: ConfigNode) -> tuple[_TaskWrites, ...]:
@@ -116,8 +98,6 @@ def _check_task_access(node: ConfigNode) -> None:
     """候选能力查询不应修改配置。正式任务没有阶段或字段用途限制。"""
     if any(scope.read_only for scope in _matching_task_writes(node)):
         raise ValueError("执行前检查只读取任务配置")
-    if _binding.get() is not None and node is not _binding.get():
-        raise ValueError("临时设备绑定不能修改其它配置")
 
 
 def _typed_key(value: Any) -> tuple[type, Any]:
@@ -314,7 +294,6 @@ def _checked_task_changes(
 ) -> dict[tuple[str, str], Any]:
     """返回整个本次操作真实修改的已声明字段及旧值；提供给事务信号。"""
     effective = entry.effective
-    binding = _binding.get()
     changed = {}
     for group, (fields, extras) in before.items():
         model = effective.__dict__[group]
@@ -323,16 +302,5 @@ def _checked_task_changes(
         for name, value in fields.items():
             if _same_task_value(model.__dict__.get(name), value):
                 continue
-            if binding is not None and (
-                entry is not binding
-                or _TaskField.BINDING
-                not in (
-                    _group_roles(type(entry), group)
-                    | _field_roles(
-                        cls=type(entry), model=type(model), group=group, name=name
-                    )
-                )
-            ):
-                raise ValueError(f"临时设备绑定不能修改其它配置：{group}.{name}")
             changed[group, name] = value
     return changed

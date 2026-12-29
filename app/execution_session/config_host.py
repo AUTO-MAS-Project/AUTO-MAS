@@ -4,44 +4,42 @@ from __future__ import annotations
 
 import asyncio
 import json
-from collections.abc import AsyncIterator, Awaitable, Callable
-from contextlib import asynccontextmanager, nullcontext
-from dataclasses import dataclass, field, replace
+import weakref
+from collections.abc import Awaitable, Callable
+from contextlib import nullcontext
+from contextvars import ContextVar
+from dataclasses import dataclass
 from inspect import BoundArguments, Parameter, signature
 from typing import Any, get_type_hints
 from uuid import UUID, uuid4
 
 from app.config import ConfigCollection, ConfigEntry, config_manager
+from app.config.core.collection import CollectionOrderItem
 from app.config.core.manager import _x_tokens
 from app.config.core.node import ConfigNode, LockTicket
 from app.config.core.remote import (
-    BeforeRemove,
     CommitReceipt,
+    DeferredInput,
+    RemoteInvocation,
     commit_receipt,
     transaction_bridge,
 )
-from app.config.fields import is_trigger_model_field, is_virtual_model_field
+from app.config.fields import is_trigger_model_field
 from app.config.signals import ConfigEvent
 
 from .config_view import Lease
 from .config_wire import (
+    declared_entry,
     encode_update,
     pack,
     pack_error,
     restore_update,
+    type_key,
     unpack,
     unpack_error,
 )
 from .errors import SessionUnavailable
-from .protocol import TRANSACTION_SERVICES, Frame
-
-
-@asynccontextmanager
-async def _thread_transaction(*, new_boundary: bool) -> AsyncIterator[None]:
-    # 普通线程的同步入口允许排队。宿主先异步取得入口，再按同步事务规则执行。
-    async with config_manager.execution_gate():
-        with config_manager.transaction_sync(new_boundary=new_boundary):
-            yield
+from .protocol import COLLECTION_METHODS, TRANSACTION_SERVICES, Frame
 
 
 class _Rollback(Exception):
@@ -52,15 +50,11 @@ class _Rollback(Exception):
 class _Boundary:
     key: str
     manager: Any
-    sync: bool
 
     async def finish(self, *, commit: bool) -> None:
         exc = None if commit else _Rollback()
         args = (None if commit else _Rollback, exc, None)
-        if self.sync:
-            self.manager.__exit__(*args)
-        else:
-            await self.manager.__aexit__(*args)
+        await self.manager.__aexit__(*args)
 
 
 @dataclass
@@ -68,31 +62,7 @@ class _Request:
     method: str
     data: Frame
     reply: asyncio.Future[Frame]
-    watching: set[str]
     cancelling: bool = False
-    effects: dict[int, str] = field(default_factory=dict)
-    rollbacks: list[Frame] = field(default_factory=list)
-
-    def track(self, step: int, leases: list[Lease]) -> None:
-        """宿主原生事务决定资源归属。外层仍在执行时，资源随调用者移交父边界。"""
-        effects, rollbacks = self.effects, self.rollbacks
-        effects[step] = "working"
-
-        @config_manager.on_commit
-        def published() -> None:
-            if step in effects:
-                effects[step] = "published"
-
-        @config_manager.on_rollback
-        def rolled_back() -> None:
-            # 下一项可能立即触发信号，回退现场只能在这一刻取得。
-            if effects.pop(step, None) is not None:
-                rollbacks.append({"step": step, "views": _working_views(leases)})
-
-    def take_rollbacks(self) -> list[Frame]:
-        result = self.rollbacks.copy()
-        self.rollbacks.clear()
-        return result
 
 
 def _working_views(leases: list[Lease]) -> list[Frame]:
@@ -108,9 +78,13 @@ class ConfigSession:
         self, service: Callable[[str, Frame], Awaitable[object]] | None = None
     ) -> None:
         self.service = service
+        self.send: Callable[[Frame], Awaitable[None]] | None = None
+        self.released: set[str] = set()
         self.epoch = uuid4().hex
         self.leases: dict[str, Lease] = {}
         self.owners: dict[str, _Owner] = {}
+        self.class_receivers: dict[str, Callable] = {}
+        self.scope: ContextVar[list[str]] = ContextVar("config_lease_scope")
         self.closed: set[str] = set()
         self.closing = False
         self.locks: dict[UUID, tuple[Lease, ConfigNode, LockTicket]] = {}
@@ -147,17 +121,18 @@ class ConfigSession:
             plan, current=lambda: Config.PlanConfig.get(plan.uid) is plan, shared=True
         )
 
-    @property
-    def waiting_owner(self) -> str | None:
-        # 全局写入口同一时间只属于一个执行者。
+    def watch_progress(self, ready: asyncio.Event) -> str | None:
+        """探测只跟随持有写入口的那次等待，受理新请求或退出时结束。"""
         for key, owner in self.owners.items():
-            if owner.waiting_for_worker:
+            if owner.waiting:
+                owner.progress = ready
                 return key
         return None
 
     async def detach(self, key: str) -> None:
         lease = self.leases.pop(key)
         lease.writes.active = False
+        lease.unsubscribe()
         for owner in list(self.owners.values()):
             if key in owner.using:
                 await owner.close()
@@ -174,13 +149,65 @@ class ConfigSession:
 
     async def close(self) -> None:
         self.closing = True
+        self.class_receivers.clear()
         owners = list(self.owners.values())
         for owner in owners:
             owner.request_close()
-        await asyncio.gather(*(owner.task for owner in owners), return_exceptions=True)
+        await asyncio.gather(
+            *(owner.task for owner in owners if not owner.borrowed),
+            return_exceptions=True,
+        )
         for key in list(self.leases):
             await self.detach(key)
         self.owners.clear()
+
+    def visible_lease(self, sender: ConfigNode, scope: list[str]) -> Lease | None:
+        for key in scope:
+            lease = self.leases.get(key)
+            if lease and lease.current() and lease.contains(sender):
+                return lease
+        return None
+
+    async def callback(self, item: Frame, lease: Lease, scope: list[str]) -> Frame:
+        """由触发订阅的实际 Task 等待现场，重入时仍能看到该 Task 的工作副本。"""
+        task = asyncio.current_task()
+        assert task is not None
+        for owner in self.owners.values():
+            if (
+                task is owner.task
+                and owner.active is not None
+                and lease.key in owner.active.data["leases"]
+            ):
+                return await owner.signal(item)
+
+        # 订阅可以由其他 Task 触发，此时没有正在等待原请求的调用者。
+        if self.send is None or self.closing:
+            raise SessionUnavailable("现场回调已断开")
+        key = uuid4().hex
+        owner = self.owners[key] = _Owner(self, borrowed=task)
+        # 跨 Task 调用仍只使用订阅时已获授权且尚在租期的根。
+        owner.using.update(key for key in scope if key in self.leases)
+        owner.origin = lease
+        try:
+            await self.send(
+                {
+                    "type": "cfg.callback",
+                    "owner": key,
+                    "seq": 0,
+                    "tx": None,
+                    "leases": list(owner.using),
+                    "working": config_manager.in_transaction,
+                    "signal": item,
+                    "views": _working_views([lease]),
+                }
+            )
+            return await owner.resume(0)
+        finally:
+            self.owners.pop(key, None)
+            if owner.last is not None and not owner.last.reply.done():
+                owner.last.reply.set_result({"seq": owner.last.data["seq"]})
+            while owner.stack:
+                await owner.stack.pop().finish(commit=False)
 
     async def dispatch(self, method: str, data: Frame) -> Frame:
         if self.closing or data["epoch"] != self.epoch:
@@ -205,17 +232,21 @@ class ConfigSession:
 class _Owner:
     """一个分身 Task 或线程对应一个宿主 Task。事务退出必须仍在原 Task。"""
 
-    def __init__(self, session: ConfigSession):
+    def __init__(self, session: ConfigSession, *, borrowed: asyncio.Task | None = None):
         self.session = session
-        self.queue: asyncio.Queue[_Request] = asyncio.Queue()
+        self.queue: asyncio.Queue[_Request | None] = asyncio.Queue()
         self.last: _Request | None = None
         self.stack: list[_Boundary] = []
         self.using: set[str] = set()
         self.active: _Request | None = None
-        self.waiting_for_worker = False
+        self.waiting = False
+        self.progress: asyncio.Event | None = None
         self.closing = False
-        self.task = asyncio.create_task(self._run())
-        self.task.add_done_callback(self._settle_pending)
+        self.origin: Lease | None = None
+        self.borrowed = borrowed is not None
+        self.task = borrowed or asyncio.create_task(self._run())
+        if not self.borrowed:
+            self.task.add_done_callback(self._settle_pending)
 
     def _settle_pending(self, _: asyncio.Task) -> None:
         # 调度后、首次运行前断线，协程体的 finally 也不会执行。
@@ -225,6 +256,8 @@ class _Owner:
     async def submit(self, method: str, data: Frame) -> Frame:
         if self.closing:
             raise SessionUnavailable("配置执行者已结束")
+        if self.borrowed and not set(data.get("leases", ())).issubset(self.using):
+            raise SessionUnavailable("现场回调超出原租约")
         seq = data["seq"]
         last = self.last
         if last is not None and type(seq) is int and seq == last.data["seq"]:
@@ -239,7 +272,8 @@ class _Owner:
                     last.cancelling = True
                     if self.active is not None:
                         self.active.cancelling = True
-                        self.task.cancel()
+                        if not self.borrowed:
+                            self.task.cancel()
             elif method != "cfg.status" and (
                 method != last.method
                 or json.dumps(data, sort_keys=True)
@@ -260,7 +294,6 @@ class _Owner:
             method=method,
             data=data,
             reply=asyncio.get_running_loop().create_future(),
-            watching=set(data.get("observe", ())),
         )
         self.last = request
         self.queue.put_nowait(request)
@@ -270,20 +303,32 @@ class _Owner:
         # 发布后的回调可以处理并消耗 CancelledError。断线后仍须退出循环、释放事务和锁。
         if not self.closing:
             self.closing = True
-            self.task.cancel()
+            if self.borrowed:
+                self.queue.put_nowait(None)
+            else:
+                self.task.cancel()
 
     async def close(self) -> None:
         self.request_close()
-        await asyncio.gather(self.task, return_exceptions=True)
+        if not self.borrowed:
+            await asyncio.gather(self.task, return_exceptions=True)
 
     async def _next_request(self) -> _Request:
         # 在持有事务的 Task 内判断。普通提交等待信号续传时也持有写入口，
         # 而处理嵌套请求时是执行器在等宿主，不应要求业务线程回应。
-        self.waiting_for_worker = config_manager.in_transaction
+        self.waiting = config_manager.owns_execution
         try:
-            return await self.queue.get()
+            request = await self.queue.get()
+            if request is None:
+                raise SessionUnavailable("现场回调已断开")
+            return request
         finally:
-            self.waiting_for_worker = False
+            # 只有通过 submit 序号校验的新请求或执行者退出能结束这次等待。
+            # 重发、查询旧回执和其他线程的请求都不会经过这里。
+            if self.progress is not None:
+                self.progress.set()
+                self.progress = None
+            self.waiting = False
 
     async def _run(self) -> None:
         transaction_bridge.set(None)
@@ -314,44 +359,145 @@ class _Owner:
             if request.cancelling and not self.closing:
                 self.task.uncancel()
 
-    async def _signal(self, item: Frame, leases: list[Lease]) -> None:
-        # 回调可能同步读虚拟字段，或嵌套修改其它节点。沿用当前工作区和执行者，
-        # 不在持有事务入口时等待另一个宿主 Task 重新获取同一入口。
+    async def signal(self, item: Frame) -> Frame:
+        if self.closing or self.session.closing:
+            raise SessionUnavailable("现场回调已断开")
         assert self.last is not None and self.active is not None
         parent = self.active
+        leases = [
+            self.session.leases[key]
+            for key in parent.data["leases"]
+            if key in self.session.leases
+        ]
         step = self.last.data["seq"]
         self.last.reply.set_result(
             {
                 "seq": step,
+                "tx": self.tx,
+                "working": config_manager.in_transaction,
                 "signal": item,
-                "views": _working_views(leases),
-                "rollbacks": parent.take_rollbacks(),
+                "views": [] if item.get("input") else _working_views(leases),
             }
         )
         self.active = None
+        try:
+            return await self.resume(step)
+        finally:
+            self.active = parent
+
+    async def resume(self, step: int) -> Frame:
         depth = len(self.stack)
         while True:
             follow = await self._next_request()
             if follow.method == "cfg.resume":
-                self.active = parent
                 if follow.data["step"] != step or len(self.stack) != depth:
-                    raise SessionUnavailable("信号回执与当前调用不符")
-                # 回调中可以建立新的订阅或守卫。保留先前的路由，退订回滚后仍能继续派发。
-                parent.watching.update(follow.watching)
-                if follow.data.get("track"):
-                    parent.track(step, leases)
+                    raise SessionUnavailable("现场回执与当前调用不符")
                 if follow.cancelling or follow.data.get("cancelled"):
-                    parent.cancelling = True
+                    if pending := follow.data.get("awaitable"):
+                        self.session.released.add(pending)
                     raise asyncio.CancelledError
                 if error := follow.data.get("error"):
                     raise unpack_error(error)
-                return
+                return follow.data
             if follow.method == "cfg.end" and len(self.stack) <= depth:
                 follow.reply.set_exception(
                     SessionUnavailable("不能在回调中关闭外层事务")
                 )
                 continue
             await self._serve(follow)
+
+    def _register(self, data: Frame) -> None:
+        ref = data["ref"]
+
+        # 被其他 Task 触发的订阅可能只在此刻借用通道，资源回调晚于订阅返回。
+        origin = self.origin
+
+        async def invoke() -> None:
+            item = {"ref": ref, "resource": True}
+            if origin is None:
+                await self.signal(item)
+            elif origin.writes.active:
+                await self.session.callback(item, origin, data["leases"])
+
+        def synchronous() -> Awaitable[None]:
+            return invoke()
+
+        # 保留原函数形态，登记是否合法以及回调在何时生效均由真实事务判断。
+        callback = invoke if data["asynchronous"] else synchronous
+        register = (
+            config_manager.on_rollback if data["rollback"] else config_manager.on_commit
+        )
+        supplied: Any = callback if data["callable"] else None
+        register(supplied)
+        weakref.finalize(callback, self.session.released.add, ref)
+
+    def _subscribe(self, lease: Lease, node: ConfigNode, data: Frame) -> None:
+        ref = data["ref"]
+        disconnect = data["disconnect"]
+        key = data["node"]
+        session = self.session
+        scope = data["leases"]
+        if data["guard"]:
+            if not isinstance(node, ConfigCollection):
+                raise TypeError("拒删守卫只适用于集合")
+
+            async def guard(
+                sender: ConfigCollection, uid: UUID, member: ConfigEntry
+            ) -> None:
+                if not lease.partial(sender) or lease.owns(member):
+                    await session.callback(
+                        {
+                            "ref": ref,
+                            "node": key,
+                            "remove": str(uid),
+                            "member": lease.handle(member),
+                        },
+                        lease,
+                        scope,
+                    )
+
+            if disconnect:
+                node.unregister_remove_guard(lease.guards.get(ref, (node, guard))[1])
+                lease.guards.pop(ref)
+            else:
+                node.register_remove_guard(guard)
+                lease.guards[ref] = (node, guard)
+            return
+
+        identity = data.get("class_level")
+        target = lease.signal_class(identity) if identity else node
+        receivers = session.class_receivers if identity else lease.receivers
+
+        def observe(sender: ConfigNode, event: ConfigEvent) -> RemoteInvocation | None:
+            # 类订阅可先于账号租用。只按触发本次信号的调用范围授权，不能由脚本根旁路账号隔离。
+            current = session.scope.get(scope)
+            source = session.visible_lease(sender, current) if identity else lease
+            if source is None or not source.writes.active or session.closing:
+                return None
+            item = source.observation(event)
+            if item is None:
+                return None
+
+            async def start() -> object:
+                reply = await session.callback(
+                    {"ref": ref, "node": source.handle(sender), "invoke": True, **item},
+                    source,
+                    current,
+                )
+                if (pending := reply.get("awaitable")) is not None:
+                    wait = session.callback(
+                        {"ref": pending, "await": True}, source, current
+                    )
+                    # 前序观察者失败时，原生派发会关闭尚未等待的协程。
+                    weakref.finalize(wait, session.released.add, pending)
+                    return wait
+                return None
+
+            return RemoteInvocation(start)
+
+        receiver = receivers.setdefault(ref, observe)
+        method = target.disconnect if disconnect else target.connect
+        method(receiver, **data["options"])
 
     @property
     def tx(self) -> str | None:
@@ -366,7 +512,8 @@ class _Owner:
         ):
             raise SessionUnavailable("配置请求已失效")
         authorized = [self.session.leases[key] for key in data["leases"]]
-        tokens = set()
+        # 重入原生调用时保留该 Task 在宿主代码内新取得的票据。
+        tokens = set(_x_tokens.get())
         revoked = []
         for lease in authorized:
             if lease.shared and not lease.current():
@@ -393,48 +540,32 @@ class _Owner:
             "revoked": revoked,
         }
 
-        async def observe(
-            sender: ConfigNode, event: ConfigEvent | BeforeRemove
-        ) -> None:
+        def observe(sender: ConfigNode, event: ConfigEvent) -> None:
             for lease in authorized:
-                key = lease.handles.get(id(sender))
-                if key is not None and lease.current():
-                    if item := lease.callback(
-                        key=key,
-                        event=event,
-                        receipt=receipt,
-                        watched=key in request.watching,
-                    ):
-                        await self._signal(item, authorized)
-                    return
+                if id(sender) in lease.handles:
+                    lease.record_member(event)
 
         receipt = CommitReceipt(asyncio.current_task(), observe)
         token = commit_receipt.set(receipt)
+        scope = self.session.scope.set(data["leases"])
         try:
-            # 合并传输的字段赋值发生在调用 commit 之前，取消提交仍要接收这些暂存。
-            if request.cancelling and method != "cfg.commit":
+            if request.cancelling:
                 raise asyncio.CancelledError
             if method == "cfg.begin":
-                sync = data["sync"] and not data.get("thread")
-                nested = config_manager.in_transaction
-                if sync:
-                    manager: Any = config_manager.transaction_sync(new_boundary=nested)
-                    manager.__enter__()
-                else:
-                    manager = (
-                        _thread_transaction(new_boundary=nested)
-                        if data["sync"]
-                        else config_manager.transaction(new_boundary=nested)
-                    )
-                    await manager.__aenter__()
-                self.stack.append(
-                    _Boundary(key=uuid4().hex, manager=manager, sync=sync)
+                manager = config_manager.transaction(
+                    new_boundary=data.get("new_boundary", False),
+                    _synchronous=data["sync"],
+                    _wait=not data["sync"] or data.get("thread", False),
                 )
+                await manager.__aenter__()
+                self.stack.append(_Boundary(key=uuid4().hex, manager=manager))
                 self.using.update(data["leases"])
             elif method == "cfg.end":
                 if not self.stack:
                     raise SessionUnavailable("没有打开的配置事务")
                 await self.stack.pop().finish(commit=data["commit"])
+            elif method == "cfg.register":
+                self._register(data)
             elif method == "cfg.service":
                 if (
                     not config_manager.in_transaction
@@ -456,16 +587,15 @@ class _Owner:
                     receipt.target = lease.resolve(data["node"])
                 result["value"] = await self._invoke(lease, request)
         except asyncio.CancelledError:
-            if self.closing or not request.cancelling:
+            if self.closing:
                 raise
             result["cancelled"] = True
         except Exception as exc:
             result["errors"].append(pack_error(exc))
         finally:
+            self.session.scope.reset(scope)
             commit_receipt.reset(token)
             _x_tokens.reset(locks)
-        if receipt.target is not None:
-            result["pending"] = len(receipt.target._current_staged())
         result["items"] = [
             {"index": index, "ok": ok} for index, ok in enumerate(receipt.results)
         ]
@@ -477,16 +607,22 @@ class _Owner:
             working=config_manager.in_transaction,
         )
         result["tx"] = self.tx
-        result["rollbacks"] = request.take_rollbacks()
-        result["outcomes"] = list(request.effects.items())
-        request.effects.clear()
+        result["working"] = config_manager.in_transaction
+        if self.session.released:
+            result["released"] = list(self.session.released)
+            self.session.released.clear()
         if method not in (
             "cfg.begin",
-            "cfg.read",
+            "cfg.write",
+            "cfg.register",
+            "cfg.subscribe",
             "cfg.resolve",
-            "cfg.stage",
+            "cfg.collection",
             "cfg.validate_update",
             "cfg.flush",
+        ) and (
+            method != "cfg.read"
+            or data.get("query") in ("item", "items", "get", "types", "order", "data")
         ):
             versions = data.get("versions", {})
             for lease in authorized:
@@ -502,7 +638,14 @@ class _Owner:
 
     async def _invoke(self, lease: Lease, request: _Request) -> Any:
         method, data = request.method, request.data
+        if method == "cfg.read":
+            return lease.read(
+                data, [self.session.leases[key] for key in data["leases"]]
+            )
         node = lease.resolve(data["node"])
+        if method == "cfg.subscribe":
+            self._subscribe(lease, node, data)
+            return
         if method == "cfg.resolve":
             from app.core import Config
 
@@ -518,19 +661,14 @@ class _Owner:
             if plan is None:
                 raise SessionUnavailable("引用的计划已删除")
             return self.session.plan_view(plan, working=config_manager.in_transaction)
-        if method == "cfg.read":
-            if isinstance(node, ConfigEntry):
-                group, name = data["field"]
-                lease.spec(node=node, group=group, key=name)
-                return pack(getattr(node.__dict__[group], name))
-            # 已发出的变更通知可能还在途中，以发起读取时的版本为准。
-            return lease.snapshot(
-                working=config_manager.in_transaction,
-                force=data.get("versions", {}).get(lease.key) != lease.revision,
-            )
         if method == "cfg.lock":
-            lock = node.lock_x if data["exclusive"] else node.lock_s
-            ticket = await lock(cascade=data["cascade"])
+            if data.get("try_only"):
+                ticket = await node.try_lock_x(cascade=data["cascade"])
+                if ticket is None:
+                    return None
+            else:
+                lock = node.lock_x if data["exclusive"] else node.lock_s
+                ticket = await lock(cascade=data["cascade"])
             ref = uuid4()
             self.session.locks[ref] = lease, node, ticket
             return str(ref)
@@ -543,18 +681,11 @@ class _Owner:
             del self.session.locks[ref]
             return
         with lease.writes.bind() if not lease.shared else nullcontext():
-            if method in ("cfg.stage", "cfg.commit"):
-                previous = len(node._current_staged())
-                try:
-                    for op in data["ops"]:
-                        _stage(lease=lease, node=node, op=op)
-                except Exception:
-                    del node._current_staged()[previous:]
-                    raise
-                if method == "cfg.stage":
-                    return
-                if request.cancelling:
-                    raise asyncio.CancelledError
+            if method == "cfg.collection":
+                if not isinstance(node, ConfigCollection):
+                    raise TypeError("目标不是配置集合")
+                return _collection(lease=lease, node=node, data=data)
+            if method == "cfg.commit":
                 # 空提交由节点直接判断其它作用域的暂存，不排队等待无关事务。
                 gate = (
                     config_manager.execution_gate()
@@ -585,16 +716,21 @@ class _Owner:
                     )
                 setattr(node.__dict__[group], key, data["value"])
                 return
-            if method == "cfg.assign":
+            if method == "cfg.write":
                 group, key = data["field"]
                 spec = lease.spec(node=node, group=group, key=key)
-                if node.effective is node:
-                    raise ValueError("没有工作副本")
-                setattr(
-                    node.effective.__dict__[group],
-                    key,
-                    unpack(data["value"], spec.annotation),
-                )
+                if (input_ref := data.get("ref")) is not None:
+
+                    async def read_input() -> object:
+                        response = await self.signal({"input": True, "ref": input_ref})
+                        return unpack(response["value"], spec.annotation)
+
+                    value: Any = DeferredInput(read_input)
+                    weakref.finalize(value, self.session.released.add, input_ref)
+                else:
+                    value = unpack(data["value"], spec.annotation)
+                destination = lease.target(node, data)
+                setattr(destination.__dict__[group], key, value)
                 return
             if method == "cfg.validate_update":
                 for ref in data.get("released", ()):
@@ -634,6 +770,8 @@ def _arguments(method: Callable, data: Frame, first: Any) -> BoundArguments:
 
 def _update_input(lease: Lease, node: ConfigEntry, data: Frame) -> ConfigEntry:
     """还原冷态对象，写入校验交给目标节点的原生 update。"""
+    if data["entry_type"] != type_key(type(node)):
+        raise TypeError("update 须为同类 Entry")
     ref = data["ref"]
     if ref is None:
         other = type(node).build()
@@ -665,63 +803,48 @@ def _effect(
         return "working"
     if failed:
         return "rejected"
-    return "staged" if method == "cfg.stage" else "unchanged"
+    return "staged" if method == "cfg.write" else "unchanged"
 
 
-def _stage(lease: Lease, node: ConfigNode, op: Frame) -> None:
-    kind = op["kind"]
-    if isinstance(node, ConfigEntry) and kind == "field_set":
-        group, name = op["group"], op["field"]
-        spec = lease.spec(node=node, group=group, key=name)
-        if is_trigger_model_field(spec) or is_virtual_model_field(spec):
-            raise AttributeError("不能暂存响应式字段")
-        setattr(node.__dict__[group], name, unpack(op["value"], spec.annotation))
-        return
-    if not isinstance(node, ConfigCollection):
-        raise TypeError("操作不适用于该配置节点")
-    if lease.partial(node):
-        if kind not in ("collection_add", "collection_remove"):
-            raise SessionUnavailable("不能用局部账号视图覆盖未租用成员")
-        # 只检查成员归属。是否重复由原生提交按队列顺序判定，允许先删后加。
-        member = node.effective.data.get(UUID(op["uid"]))
-        if member is not None and not lease.owns(member):
-            raise SessionUnavailable("不能用局部账号视图覆盖未租用成员")
-    if kind in ("collection_add", "collection_replace_type"):
-        entry_type = node.entry_types[op["type"]]
-        payload = unpack(op["payload"], entry_type)
-        if kind == "collection_replace_type":
-            node.replace_type(op["uid"], entry_type, payload=payload)
-            return
-        uid_arg = unpack(op["uid_arg"])
-        if uid_arg is not None and (
-            not isinstance(uid_arg, (str, UUID))
-            or UUID(str(uid_arg)) != UUID(op["uid"])
-        ):
-            raise ValueError("新增参数与成员 UID 不符")
-        node.add(
-            op["type"] if op["type_by_name"] else entry_type,
-            uid=uid_arg if uid_arg is not None else UUID(op["uid"]),
-            payload=payload,
-            regenerate_uuids=op["regenerate_uuids"],
-            source_uid=UUID(op["source_uid"]) if op["source_uid"] else None,
-        )
-        if uid_arg is None:
-            # 分身已将预分配的 UID 返回给调用者，但原始 add 并未指定 UID。
-            staged = node._current_staged()
-            added = staged[-1]
-            assert added.add_arguments is not None
-            staged[-1] = replace(
-                added, add_arguments=replace(added.add_arguments, uid=None)
+def _collection(*, lease: Lease, node: ConfigCollection, data: Frame) -> Any:
+    """在原对象调用公开方法，保留按名查找与传入类、缺省与显式参数的差别。"""
+    name = data["method_name"]
+    if name not in COLLECTION_METHODS:
+        raise SessionUnavailable("未登记的集合操作")
+    method = getattr(node, name)
+    call = signature(method).bind(*data["args"], **data["kwargs"])
+    args = call.arguments
+    for key in ("entry_type", "entry_cls"):
+        if key in args:
+            raw = args[key]
+            args[key] = (
+                declared_entry(raw[1], lease.root, lease.registered)
+                if isinstance(raw, list) and raw[0] == "type"
+                else unpack(raw)
             )
-    elif kind == "collection_remove":
-        node.remove(UUID(op["uid"]))
-    elif kind == "collection_set_order":
-        node.set_order([UUID(uid) for uid in op["order"]])
-    elif kind == "collection_add_type":
-        node.add_type(lease.registered[op["identity"]])
-    elif kind == "collection_remove_type":
-        node.remove_type(op["type"])
-    elif kind == "collection_reload_type":
-        node.reload_type(op["type"])
-    else:
-        raise TypeError("未知集合操作")
+    entry_type = args.get("entry_type")
+    if isinstance(entry_type, str):
+        entry_type = node.entry_types.get(entry_type)
+    for key in args.keys() - {"entry_type", "entry_cls"}:
+        hint = (
+            entry_type
+            if key == "payload"
+            else CollectionOrderItem
+            if key == "order"
+            else None
+        )
+        args[key] = unpack(args[key], hint)
+
+    if lease.partial(node):
+        if name not in ("add", "remove"):
+            raise SessionUnavailable("不能用局部账号视图覆盖未租用成员")
+        for key in ("uid", "source_uid"):
+            if (uid := args.get(key)) is not None:
+                existing = node.effective.data.get(UUID(str(uid)))
+                if existing is not None and not lease.owns(existing):
+                    raise SessionUnavailable("不能用局部账号视图覆盖未租用成员")
+
+    result = method(*call.args, **call.kwargs)
+    if name == "add":
+        lease.remember_add(node, result)
+    return pack(result)

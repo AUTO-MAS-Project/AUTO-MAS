@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import weakref
 from collections.abc import Awaitable, Callable
 from contextlib import AsyncExitStack
 from importlib import import_module
@@ -142,7 +143,14 @@ async def mount_client(data: Frame | None, *, scope: ExitStack) -> None:
             entry = games[uid]
         GameManager.create_control(config=entry, control_class=control)
     elif client is not None:
-        client.bind(entry, data["view"])
+        # 只复用控制器。每次授权创建新的配置代理，旧引用不能继承下一轮租约。
+        control = entry._control
+        entry = client.mount(
+            cls=type(entry), view=data["view"], snapshot=data["snapshot"], parent=games
+        )
+        games.data[entry.uid] = entry
+        entry._game_control = control
+        control._config_ref = weakref.ref(entry)
     else:
         # 两次预约之间宿主可能修改启动参数。原地更新，保留控制器跟踪的进程。
         snapshot = type(entry).model_validate(data["snapshot"])

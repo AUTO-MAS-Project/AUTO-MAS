@@ -30,7 +30,6 @@ from ..signals import CollectionAddArguments, CollectionChangeEvent
 from ..task_fields import _check_task_access, _under_task_writes
 from .manager import TransactionContext, config_manager
 from .node import ConfigNode, ExportContext, NodeState, _ActivationState
-from .remote import BeforeRemove, commit_receipt
 from .staging import StagedOp, StageKind
 
 TEntry = TypeVar("TEntry", bound=ConfigNode)
@@ -90,6 +89,14 @@ class ConfigCollection(ConfigNode, Generic[TEntry]):
     _remove_guards: list[RemoveGuard[TEntry]] = PrivateAttr(default_factory=list)
     order: list[CollectionOrderItem] = Field(default_factory=list)
     data: dict[UUID, TEntry] = Field(default_factory=dict)
+
+    def __getattribute__(self, name: str) -> Any:
+        # order / data 是公开的原始结构，包含被可见性规则过滤的成员。
+        if name in ("order", "data"):
+            private = object.__getattribute__(self, "__pydantic_private__")
+            if private and (remote := private.get("_remote")) is not None:
+                return remote.query(self, name)
+        return super().__getattribute__(name)
 
     def __init__(
         self,
@@ -446,13 +453,6 @@ class ConfigCollection(ConfigNode, Generic[TEntry]):
     # ──────────────── 访问 ────────────────
 
     def _read_view(self) -> Self:
-        """每次公开查询或枚举只同步一次，整次访问共用该视图。"""
-        if (
-            (remote := self._remote_writer()) is not None
-            and not self._is_workspace
-            and not self.deleted
-        ):
-            remote.refresh_collection(self)
         return self.effective
 
     def _key_uid(self, key: UUID | str) -> UUID:
@@ -473,6 +473,8 @@ class ConfigCollection(ConfigNode, Generic[TEntry]):
         return entry
 
     def __getitem__(self, uid: UUID | str) -> TEntry:
+        if (remote := self._remote) is not None:
+            return remote.query(self, "item", uid)
         return self._read_view()._lookup(uid)
 
     def __contains__(self, uid: UUID | str) -> bool:
@@ -480,6 +482,8 @@ class ConfigCollection(ConfigNode, Generic[TEntry]):
 
     def get(self, uid: UUID | str) -> TEntry | None:
         """按 uid 取成员；不存在或已软删时返回 None。"""
+        if (remote := self._remote) is not None:
+            return remote.query(self, "get", uid)
         view = self._read_view()
         try:
             return view._lookup(uid)
@@ -487,6 +491,9 @@ class ConfigCollection(ConfigNode, Generic[TEntry]):
             return None
 
     def items(self) -> Iterator[tuple[UUID, TEntry]]:
+        if (remote := self._remote) is not None:
+            yield from remote.query(self, "items")
+            return
         view = self._read_view()
         for item in view.order:
             entry = view.data.get(item.uid)
@@ -499,6 +506,8 @@ class ConfigCollection(ConfigNode, Generic[TEntry]):
             yield uid
 
     def __len__(self) -> int:
+        if (remote := self._remote) is not None:
+            return remote.query(self, "len")
         return sum(1 for _ in self.keys())
 
     def values(self) -> Iterator[TEntry]:
@@ -592,6 +601,8 @@ class ConfigCollection(ConfigNode, Generic[TEntry]):
     @property
     def entry_types(self) -> dict[str, type[TEntry]]:
         """当前类型表的只读快照，修改仍须走声明或提交入口。"""
+        if (remote := self._remote) is not None:
+            return remote.query(self, "types")
         return dict(self._read_view()._entry_types)
 
     def register_initial_type(self, entry_cls: type[TEntry]) -> None:
@@ -758,18 +769,20 @@ class ConfigCollection(ConfigNode, Generic[TEntry]):
     async def _check_remove(self, entry: TEntry) -> None:
         for guard in self._remove_guards:
             await guard(self, entry.uid, entry)
-        if (receipt := commit_receipt.get()) is not None:
-            await receipt.observe(
-                sender=self, event=BeforeRemove(entry.uid), manager=config_manager
-            )
 
     def register_remove_guard(self, guard: RemoveGuard[TEntry]) -> None:
         """注册异步拒删守卫；在 commit 应用 remove 前依次 await。"""
+        if (remote := self._remote) is not None:
+            remote.subscribe(self, guard, disconnect=False, guard=True)
+            return
         self._require_lifecycle_access()
         self._remove_guards.append(guard)
 
     def unregister_remove_guard(self, guard: RemoveGuard[TEntry]) -> None:
         """移除已注册的拒删守卫。"""
+        if (remote := self._remote) is not None:
+            remote.subscribe(self, guard, disconnect=True, guard=True)
+            return
         self._require_lifecycle_access()
         self._remove_guards.remove(guard)
 

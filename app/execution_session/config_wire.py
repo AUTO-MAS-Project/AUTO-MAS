@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 import math
+import sys
 from base64 import b64decode, b64encode
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from datetime import date, datetime, time, timedelta
 from decimal import Decimal
 from enum import Enum
@@ -53,6 +54,39 @@ _SCALARS: dict[str, Callable[..., Any]] = {
     "path": Path,
     "float": float,
 }
+
+
+def type_key(cls: type) -> str:
+    return f"{cls.__module__}.{cls.__qualname__}"
+
+
+def declared_entry(identity: str, root: ConfigEntry, registry: dict[str, type]) -> type:
+    """仅从本端已加载的配置声明查找新类型。对端不能指定导入路径或任意属性。"""
+    from app.config import ConfigEntry
+
+    if identity in registry:
+        return registry[identity]
+    modules = {type(root).__module__, *(cls.__module__ for cls in registry.values())}
+    for name in modules:
+        module = sys.modules.get(name)
+        if module is None or not identity.startswith(name + "."):
+            continue
+        # 只在本地声明的命名空间逐层取类，不触发描述符或模块的 __getattr__。
+        namespace: Mapping[str, Any] = vars(module)
+        for part in identity[len(name) + 1 :].split("."):
+            value = namespace.get(part)
+            if not isinstance(value, type) or value.__module__ != name:
+                break
+            namespace = vars(value)
+        else:
+            if (
+                isinstance(value, type)
+                and issubclass(value, ConfigEntry)
+                and type_key(value) == identity
+            ):
+                registry[identity] = value
+                return value
+    raise SessionUnavailable("集合类型未在当前配置模块中声明")
 
 
 def pack(value: Any) -> Any:

@@ -466,9 +466,14 @@ class RemoteL3Runner:
             return failure
         self._game_leases.add(uid)
         self._bind_game(uid, game)
+        if game is not None:
+            lease = self.config.leases[self._user_views[uid]]
+            lease.device = UUID(game["uid"]), UUID(game["device_id"])
         return {"game": game}
 
     async def _release_user_game(self, uid: str) -> None:
+        if (user := self._user_views.get(uid)) and user in self.config.leases:
+            self.config.leases[user].device = None
         if (key := self._game_views.pop(uid, None)) and key in self.config.leases:
             await self.config.detach(key)
         await self.games.release(uid)
@@ -776,6 +781,7 @@ class RemoteL3Runner:
                 raise SessionUnavailable("子进程身份或协议版本不符")
         except psutil.Error as exc:
             raise SessionUnavailable("子进程身份或协议版本不符") from exc
+        self.config.send = send
         await send(request)
         control = asyncio.create_task(controls())
         ordinary = asyncio.Lock()
@@ -844,17 +850,19 @@ class RemoteL3Runner:
                     if views:
                         await send({"type": "cfg.changed", "views": views})
 
-        pong = asyncio.Event()
+        probe_id = 0
+        progress = asyncio.Event()
 
         async def heartbeat() -> None:
-            # 其他线程仍能收发请求，不能据此判断持有配置事务的业务线程有进展。
-            # 单独等待心跳应答，不打断正在接收的半帧。
+            nonlocal probe_id
             while True:
                 await asyncio.sleep(10)
-                pong.clear()
-                await send({"type": "ping", "business": self.config.waiting_owner})
+                probe_id += 1
+                progress.clear()
+                owner = self.config.watch_progress(progress)
+                await send({"type": "ping", "id": probe_id, "business": owner})
                 async with asyncio.timeout(10):
-                    await pong.wait()
+                    await progress.wait()
 
         updates = asyncio.create_task(changes())
         pulses = asyncio.create_task(heartbeat())
@@ -876,7 +884,9 @@ class RemoteL3Runner:
                         await asyncio.gather(reading, return_exceptions=True)
                 match message["type"]:
                     case "pong":
-                        pong.set()
+                        # 请求推进可能早于心跳应答，迟到的应答不能确认下一轮。
+                        if message["id"] == probe_id:
+                            progress.set()
                     case "recovery":
                         from app.core.script_update_recovery import RecoveryIncident
                         from app.task.script_update import record_recovery_event

@@ -2,7 +2,7 @@
 
 from collections.abc import Callable
 
-from app.config import ConfigCollection, config_manager
+from app.config import config_manager
 from app.config.signals import ConfigEvent, FieldChangeEvent
 from app.models.task import LogRecord, TaskItem, TaskScriptItem, TaskUserItem
 
@@ -57,7 +57,6 @@ def observe(
     @TaskScriptItem.connect(phase="runtime")
     @TaskUserItem.connect(phase="runtime")
     @LogRecord.connect(phase="runtime")
-    @ConfigCollection.connect(phase="runtime")
     async def changed(sender: object, event: ConfigEvent) -> None:
         if event.kind not in ("set", "add") and not (
             isinstance(event, FieldChangeEvent) and isinstance(event.node, LogRecord)
@@ -119,6 +118,9 @@ def observe(
                 }
             )
 
+    # 仅监听本次运行树中的日志集合，不订阅同类的受管配置集合。
+    for user in script.users.values():
+        user.logs.connect(changed, phase="runtime")
     return changed
 
 

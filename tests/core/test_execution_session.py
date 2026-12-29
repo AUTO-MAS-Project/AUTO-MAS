@@ -832,6 +832,22 @@ class SyntheticUserConfig(UserEntry):
         return factor * self.result.checkpoint
 
     @host_operation
+    async def apply_series(self) -> int:
+        async def write(value):
+            self.result.checkpoint = value
+            await self.commit()
+
+        await write(31)
+        await write(32)
+        await asyncio.create_task(write(33))
+        try:
+            async with config_manager.transaction():
+                await write(34)
+                raise ValueError("回退本项")
+        except ValueError:
+            return self.result.checkpoint
+
+    @host_operation
     async def add_records(self) -> None:
         # 同一回执里的两次新增之间，已有成员的值也能改变。
         item = self.records.add(Counter, payload={"value": {"checkpoint": 9}})
@@ -868,6 +884,13 @@ async def check_record_observations(account):
     account.records.add_type(extra)
     await account.records.commit()
     assert account.records.entry_types["ExtendedCounter"] is extra
+    activated = []
+    select = dict(phase="init", group="value", field="checkpoint")
+    @Counter.connect(**select)
+    def on_create(sender, event):
+        if event.value == 9:
+            activated.append((sender, sender.value.checkpoint))
+
     initial = []
     @account.records.connect(kind="add", phase="runtime")
     def read_initial(sender, event):
@@ -879,9 +902,13 @@ async def check_record_observations(account):
 
     async with config_manager.transaction():
         await account.add_records()
+        assert len(account.records) == 2 and not account.records.data and not account.records.order
+        assert len(account.records.effective.model_dump()["data"]) == 2
         first, _ = account.records.values()
         first.value.checkpoint = 12
         await first.commit()
+    Counter.disconnect(on_create, **select)
+    assert len(activated) == 1 and activated[0][0] is first and activated[0][1] == 9, activated
     account.records.disconnect(read_initial, kind="add", phase="runtime")
     assert initial == [[9], [10, 0]] and first.value.checkpoint == 12
 
@@ -973,6 +1000,45 @@ async def check_published_failure(account, user):
         raise AssertionError("触发器拒绝必须在事务退出时报告")
     assert callbacks == ["commit"] and observed == [89]
     assert account.result.checkpoint == 89 and user.status == "完成"
+
+
+async def check_independent_commits(account):
+    history = []
+    select = dict(phase="runtime", group="result", field="checkpoint")
+
+    @account.connect(**select)
+    def observe(sender, event):
+        history.append(event.value)
+        if event.value == 35:
+            return
+        if event.value == 36 and history.count(36) == 1:
+            config_manager.on_rollback(lambda: history.append("undone"))
+            asyncio.current_task().cancel()
+            async def later():
+                await asyncio.sleep(0)
+                history.append("late")
+            return later()
+        config_manager.on_commit(lambda: history.append(("done", event.value)))
+        if event.value == 34:
+            @config_manager.on_rollback
+            async def restore():
+                sender.result.checkpoint = 35
+                await sender.commit()
+
+    try:
+        # 一次宿主调用内多次提交，第三次来自新 Task，回退收尾还会重入配置。
+        assert await account.apply_series() == 35
+        assert history == [31, ("done", 31), 32, ("done", 32), 33, ("done", 33), 34, 35], history
+        # 现场函数取消不应结束整个配置执行者，原暂存可由同一 Task 重试。
+        account.result.checkpoint = 36
+        try:
+            await account.commit()
+        except asyncio.CancelledError:
+            assert account.result.checkpoint == 35
+        await account.commit()
+        assert history[-4:] == [36, "undone", 36, ("done", 36)], history
+    finally:
+        account.disconnect(observe, **select)
 
 
 async def check_signal_boundaries(account, other, user):
@@ -1154,7 +1220,11 @@ class SyntheticExpander(UserExpander):
                     await a.commit()
                     assert a.info.last_result == "disabled"
                     async def external():
+                        assert a.info.model_dump()["enabled"]
+                        assert a.effective.info.model_dump()["enabled"]
                         return a.info.enabled
+                    assert a.info.model_dump()["enabled"]
+                    assert a.effective is a.effective and not a.effective.info.model_dump()["enabled"]
                     assert await asyncio.create_task(external())
                     b.info.proxy_status = "bad"
                     await b.commit()
@@ -1214,6 +1284,10 @@ class SyntheticExpander(UserExpander):
             collection_changes = []
             @a.records.connect(phase="runtime")
             def records_changed(sender, event):
+                if event.kind == "remove":
+                    assert event.entry.deleted and event.entry.activation_state.name == "ACTIVE"
+                    assert not config_manager.is_persisted(event.entry)
+                    assert not config_manager.is_persist_root(event.entry)
                 collection_changes.append(event)
             item = a.records.add(Counter, payload={"value": {"checkpoint": 9}})
             duplicate = a.records.add(Counter)
@@ -1248,6 +1322,7 @@ class SyntheticExpander(UserExpander):
             await check_record_observations(b)
             await check_signal_boundaries(account=a, other=b, user=users[0])
             await check_subscriptions(b)
+            await check_independent_commits(b)
             await check_published_failure(b, users[1])
             accounts = self.script_config.users
             key = accounts.add(SyntheticUserConfig)
@@ -1713,7 +1788,9 @@ class PLUGIN(ScriptAdapterPlugin):
             assert analysis.close_reason == "complete"
             assert [node.text for node in analysis.nodes] == ["remote:done"]
         elif stage == "derived":
-            assert script.status == script.users[uid].status == "完成"
+            assert script.status == script.users[uid].status == "完成", (
+                script.current.log
+            )
             persisted = entry.users[account].result
             assert (persisted.checkpoint, persisted.derived_result) == (7, 21)
         elif stage == "host_derived":
@@ -1742,7 +1819,9 @@ class PLUGIN(ScriptAdapterPlugin):
 
 
 @pytest.mark.asyncio
-async def test_remote_commit_uses_host_ticket_and_rejects_late_write():
+async def test_remote_commit_uses_host_ticket_and_rejects_late_write(
+    config_loopback,
+):
     from typing import Annotated
     from uuid import uuid4
 
@@ -1806,7 +1885,7 @@ async def test_remote_commit_uses_host_ticket_and_rejects_late_write():
             )
 
     async with asyncio.timeout(5):
-        async with Accounts(Loopback(), PatchUserConfig).open(
+        async with Accounts(config_loopback(Loopback(), runner), PatchUserConfig).open(
             script.users[uid]
         ) as user:
             assert entry.users[account].is_locked
@@ -2535,7 +2614,9 @@ async def test_remote_devices_follow_confirmed_worker_exit(
 
 
 @pytest.mark.asyncio
-async def test_worker_accounts_mount_and_unmount_on_script_users(monkeypatch):
+async def test_worker_accounts_mount_and_unmount_on_script_users(
+    config_loopback, monkeypatch
+):
     from uuid import uuid4
 
     from pydantic import Field
@@ -2608,7 +2689,9 @@ async def test_worker_accounts_mount_and_unmount_on_script_users(monkeypatch):
         async def call(self, method, **data):
             return await runner.dispatch(method, data)
 
-    accounts = Accounts(Loopback(), MountedUser, script_entry=worker_script)
+    accounts = Accounts(
+        config_loopback(Loopback(), runner), MountedUser, script_entry=worker_script
+    )
     async with accounts.open(script.users[u1]) as mounted:
         assert mounted is not None
         assert mounted.parent is worker_script.users
@@ -3118,7 +3201,9 @@ asyncio.run(run())
 
 
 @pytest.mark.asyncio
-async def test_slot_idx_commit_uses_host_field_range_and_recovers_after_rejection():
+async def test_slot_idx_commit_uses_host_field_range_and_recovers_after_rejection(
+    config_loopback,
+):
     from typing import Annotated
     from uuid import uuid4
 
@@ -3170,7 +3255,7 @@ async def test_slot_idx_commit_uses_host_field_range_and_recovers_after_rejectio
                 runner.dispatch(method, data), context=host_context
             )
 
-    loopback = Loopback()
+    loopback = config_loopback(Loopback(), runner)
     async with Accounts(loopback, SlotUser, script_entry=worker_script).open(
         script.users[uid]
     ) as user:
@@ -3661,11 +3746,61 @@ class _ConfigReadChannel:
         self.loop = asyncio.get_running_loop()
         self.requests = []
 
+    def close_owner(self, epoch, owner):
+        pass
+
+    async def call(self, method, **data):
+        return await asyncio.wrap_future(
+            asyncio.run_coroutine_threadsafe(
+                self.session.dispatch(method, data), self.loop
+            )
+        )
+
     def call_sync(self, method, data):
         self.requests.append(method)
         return asyncio.run_coroutine_threadsafe(
             self.session.dispatch(method, data), self.loop
         ).result(5)
+
+
+@pytest.mark.asyncio
+async def test_worker_thread_uses_host_transaction_and_original_workspace():
+    from app.config import config_manager
+    from app.config.core.remote import worker_bridge
+    from app.execution_session.config_client import ConfigClient
+    from app.execution_session.config_host import ConfigSession
+    from app.models.config import UserEntry
+
+    host = UserEntry.build()
+    await host.activate()
+    session = ConfigSession()
+    client = ConfigClient(_ConfigReadChannel(session))
+    view = session.attach(host, current=lambda: True, shared=True)
+    local = client.mount(cls=UserEntry, view=view, snapshot={})
+    initial = host.info.name
+
+    async def change():
+        with pytest.raises(RuntimeError):
+            async with config_manager.transaction():
+                local.info.name = "outer"
+                await local.commit()
+                parent = local.effective.info
+                async with config_manager.transaction(new_boundary=True):
+                    local.info.name = "inner"
+                    await local.commit()
+                    # 父分组已不是当前工作区。此处只能暂存，离开事务时须报漏提交。
+                    parent.name = "uncommitted"
+                    assert local.info.name == "inner"
+        assert local.info.name == initial
+
+    try:
+        with worker_bridge(lambda: client):
+            await asyncio.get_running_loop().run_in_executor(
+                None, lambda: asyncio.run(change())
+            )
+        assert host.info.name == initial
+    finally:
+        await session.close()
 
 
 @pytest.mark.asyncio
@@ -3692,6 +3827,7 @@ async def test_shared_devices_read_one_current_view_per_query():
         member = await asyncio.to_thread(devices.get, second)
         assert member is not None and member.uid == second
         assert channel.requests == ["cfg.read"]
+        assert await asyncio.to_thread(lambda: devices.data[second]) is member
         host.devices.set_order([second, first])
         await host.devices.commit()
         channel.requests.clear()
@@ -3710,7 +3846,7 @@ async def test_shared_devices_read_one_current_view_per_query():
         await host.devices.commit()
         replacement = await asyncio.to_thread(lambda: devices["next"])
         assert replacement.uid == second == restored and replacement is not member
-        assert member.deleted
+        assert await asyncio.to_thread(lambda: member.deleted)
 
         # 撤销后，手里保留的成员也不能变成可单独提交的本地配置。
         current = False
@@ -3744,12 +3880,16 @@ async def test_new_member_reads_host_commit_before_change_notification():
         await host.records.commit()
         view = session.attach(host, current=lambda: True, token=ticket.token)
         local = ConfigClient(channel).mount(cls=Root, view=view, snapshot={})
-        member = local.records[uid]
-        assert not channel.requests
-        assert not member.is_locked
+        member = await asyncio.to_thread(lambda: local.records[uid])
+        assert channel.requests == ["cfg.read"]
+        assert not await asyncio.to_thread(lambda: member.is_locked)
+        ticket_s = await host.records[uid].lock_s()
+        assert await asyncio.to_thread(lambda: member.is_locked)
+        await host.records[uid].unlock(ticket_s)
         host.records[uid].info.name = "新值"
         await host.records[uid].commit()
         assert await asyncio.to_thread(lambda: member.info.name) == "新值"
+        assert (await asyncio.to_thread(member.model_dump))["info"]["name"] == "新值"
     finally:
         await session.close()
         await host.unlock(ticket)
@@ -3791,6 +3931,7 @@ async def test_cancelled_lock_receipt_keeps_next_remote_write_usable():
             await local.lock_x()
         assert not host.is_locked
         ticket = await local.lock_x()
+        assert await local.try_lock_x() is None
         bridge.cancel_at = "cfg.unlock"
         with pytest.raises(asyncio.CancelledError):
             await local.unlock(ticket)
@@ -3815,6 +3956,58 @@ async def test_disconnect_while_first_config_request_is_queued():
             session.dispatch("cfg.begin", first), session.close()
         )
     assert reply["cancelled"]
+
+
+@pytest.mark.asyncio
+async def test_sync_transaction_heartbeat_follows_only_the_next_owner_request():
+    from app.execution_session.config_host import ConfigSession
+    from app.models.config import UserEntry
+
+    host = UserEntry.build()
+    await host.activate()
+    session = ConfigSession()
+    try:
+        view = session.attach(host, current=lambda: True, shared=True)
+        target = dict(epoch=session.epoch, leases=[view["lease"]])
+        writer = dict(target, owner="writer")
+        start = dict(writer, seq=1, sync=True, thread=True)
+        outer = await session.dispatch("cfg.begin", start)
+        progress = asyncio.Event()
+        assert session.watch_progress(progress) == "writer"
+
+        # 查回执、重发旧请求、其他执行者读取配置都不能代替持有者推进事务。
+        assert await session.dispatch("cfg.status", start) == outer
+        assert await session.dispatch("cfg.begin", start) == outer
+        read = await session.dispatch(
+            "cfg.read",
+            dict(
+                target,
+                owner="reader",
+                seq=1,
+                lease=view["lease"],
+                node=view["tree"]["node"],
+                field=["info", "name"],
+            ),
+        )
+        assert read["value"] == host.info.name
+        assert not progress.is_set()
+
+        # 工作线程没有事件循环，嵌套事务和正常退出都应结束对应的探测。
+        nested = dict(start, seq=2, tx=outer["tx"])
+        inner = await session.dispatch("cfg.begin", nested)
+        assert inner["tx"] != outer["tx"] and progress.is_set()
+        restored = await session.dispatch(
+            "cfg.end", dict(writer, seq=3, tx=inner["tx"], commit=True)
+        )
+        assert restored["tx"] == outer["tx"]
+        progress.clear()
+        assert session.watch_progress(progress) == "writer"
+        done = await session.dispatch(
+            "cfg.end", dict(writer, seq=4, tx=outer["tx"], commit=True)
+        )
+        assert done["tx"] is None and progress.is_set()
+    finally:
+        await session.close()
 
 
 @pytest.mark.asyncio
@@ -3852,34 +4045,39 @@ async def test_disconnect_during_commit_callback_releases_host_lock(worker_callb
             "cfg.lock", dict(target, seq=1, exclusive=True, cascade=False)
         )
         assert host.is_locked
-        pending = asyncio.create_task(
-            session.dispatch(
-                "cfg.commit",
+        if worker_callback:
+            await session.dispatch(
+                "cfg.subscribe",
                 dict(
                     target,
                     seq=2,
-                    locks=[lock["value"]],
-                    observe=[target["node"]] if worker_callback else [],
-                    ops=[
-                        {
-                            "kind": "field_set",
-                            "group": "info",
-                            "field": "enabled",
-                            "value": False,
-                        }
-                    ],
+                    ref="watch",
+                    guard=False,
+                    disconnect=False,
+                    options={"phase": "runtime", "group": "info", "field": "enabled"},
                 ),
             )
+        seq = 3 if worker_callback else 2
+        target["locks"] = [lock["value"]]
+        staged = await session.dispatch(
+            "cfg.write", dict(target, seq=seq, field=["info", "enabled"], value=False)
+        )
+        assert not staged["errors"]
+        pending = asyncio.create_task(
+            session.dispatch("cfg.commit", dict(target, seq=seq + 1))
         )
         async with asyncio.timeout(3):
+            progress = asyncio.Event()
             if worker_callback:
                 # 没有显式事务。执行器收到了信号但业务线程未续传，I/O 存活也不足以保留写入口。
                 assert "signal" in await pending
-                assert session.waiting_owner == target["owner"]
+                assert session.watch_progress(progress) == target["owner"]
+                assert not progress.is_set()
             else:
                 await started.wait()
-                assert session.waiting_owner is None
+                assert session.watch_progress(progress) is None
             await session.close()
+            assert progress.is_set() is worker_callback
             await pending
             assert not host.is_locked
             if worker_callback:
@@ -3915,11 +4113,13 @@ async def test_cancelled_remote_commit_returns_unsent_work_to_same_owner(
         "leases": [view["lease"]],
         "lease": view["lease"],
         "node": view["tree"]["node"],
-        "ops": [
-            {"kind": "field_set", "group": "info", "field": "enabled", "value": False}
-        ],
     }
     try:
+        staged = await session.dispatch(
+            "cfg.write", dict(data, field=["info", "enabled"], value=False)
+        )
+        assert not staged["errors"]
+        data["seq"] = 2
         async with config_manager.transaction():
             if before_dispatch:
                 # 两个请求先后入队，执行者拿到第一条请求时已经收到取消。
@@ -3930,17 +4130,17 @@ async def test_cancelled_remote_commit_returns_unsent_work_to_same_owner(
             else:
                 pending = asyncio.create_task(session.dispatch("cfg.commit", data))
                 async with asyncio.timeout(2):
-                    while not any(q.get(None) for q in host._staged_by_owner.values()):
+                    while not config_manager._execution_waiters:
                         await asyncio.sleep(0)
                 cancelled = await session.dispatch("cfg.cancel", data)
                 result = await pending
             assert cancelled == result
             assert cancelled["cancelled"]
         assert host.info.enabled
-        receipt = await session.dispatch("cfg.commit", {**data, "seq": 2, "ops": []})
+        receipt = await session.dispatch("cfg.commit", {**data, "seq": 3})
         assert not host.info.enabled and receipt["effect"] == "published"
         await session.detach(view["lease"])
         with pytest.raises(SessionUnavailable):
-            await session.dispatch("cfg.status", {**data, "seq": 2})
+            await session.dispatch("cfg.status", {**data, "seq": 3})
     finally:
         await session.close()

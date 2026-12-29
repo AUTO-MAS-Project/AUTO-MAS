@@ -198,9 +198,6 @@ class DualKeyCollection(ConfigCollection[TKeyEntry]):
         super().remove(self[uid].uid)
 
     def set_order(self, order: Sequence[UUID | CollectionOrderItem]) -> None:
-        if self._remote_writer() is not None:
-            # 转发调用者给出的可见顺序，由宿主校验并补齐已删除成员。
-            return super().set_order(order)
         requested = [item if isinstance(item, UUID) else item.uid for item in order]
         records = self._records
         visible = {uid for uid, (_, tombstone, _) in records.items() if not tombstone}

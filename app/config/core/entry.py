@@ -74,7 +74,6 @@ from ..task_fields import (
     _capture_task_values,
     _check_task_access,
     _checked_task_changes,
-    _in_temporary_binding,
     _same_task_value,
     _TaskField,
     _under_task_writes,
@@ -643,7 +642,14 @@ class ConfigEntry(ConfigNode):
     async def _commit_op(self, op: StagedOp) -> None:
         if op.kind == StageKind.FIELD_SET:
             assert op.group is not None and op.field is not None
-            patch = {op.group: {op.field: op.value}}
+            from .remote import DeferredInput
+
+            value = (
+                await op.value.read()
+                if isinstance(op.value, DeferredInput)
+                else op.value
+            )
+            patch = {op.group: {op.field: value}}
         elif op.kind == StageKind.FIELD_PATCH:
             assert op.payload is not None
             patch = op.payload
@@ -689,9 +695,6 @@ class ConfigEntry(ConfigNode):
                 signals = [(group, name, old) for group, name, old, _ in changes]
             else:
                 actual = _checked_task_changes(self, before)
-                if _in_temporary_binding():
-                    # 设备仅装配本次内存视图。保留校验但不触发可写结果的业务信号。
-                    return
                 # 先保持显式操作的顺序，再报告热校验推导出的其它结果。
                 order = dict.fromkeys((group, name) for group, name, _, _ in changes)
                 order.update(dict.fromkeys(actual))
@@ -730,10 +733,10 @@ class ConfigEntry(ConfigNode):
     # ──────────────── 读路径 ────────────────
 
     def _resolve_field(self, group: str, field: str) -> object:
+        if self._remote is not None:
+            return self._remote.read(node=self, group=group, field=field)
         if self.deleted:
             raise DeletedNodeError(self.uid)
-        if self._remote is not None and not _in_temporary_binding():
-            return self._remote.read(node=self, group=group, field=field)
         if (group, field) in type(self)._cfg_virtual_specs:
             return getattr(self, type(self)._cfg_virtual_specs[(group, field)])()
         if (group, field) in type(self)._cfg_trigger_specs:

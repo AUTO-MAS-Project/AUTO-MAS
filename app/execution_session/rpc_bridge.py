@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from base64 import b64decode, b64encode
-from collections.abc import AsyncIterator, Callable, Sequence
+from collections.abc import AsyncIterator, Callable, Coroutine, Sequence
 from concurrent.futures import Future
 from contextlib import AsyncExitStack, ExitStack, asynccontextmanager
 from dataclasses import asdict, replace
@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING, Any
 from uuid import UUID
 
 if TYPE_CHECKING:
+    from app.config.core.remote import TransactionBridge
     from app.models.config import ScriptEntry, UserEntry
     from app.models.game_maintenance import MaintenanceWindow
     from app.models.notification import LocalNotice, NotificationImage, NotifyPayload
@@ -43,6 +44,8 @@ class Bridge:
         self.stop = asyncio.Event()
         self.disconnected = False
         self.statistics: set[str] = set()
+        self.config: TransactionBridge | None = None
+        self.on_callback: Callable[[Frame], Coroutine[Any, Any, None]] | None = None
         self.on_change: Callable[[list[Frame]], None] | None = None
         self._pending: dict[int, asyncio.Future] = {}
         self._config_ids: set[int] = set()
@@ -86,6 +89,8 @@ class Bridge:
 
     async def pump(self, run: Callable) -> None:
         """流始终留在建立连接的事件循环。业务在另一线程运行，允许同步 RPC。"""
+        from app.config.core.remote import worker_bridge
+
         self._io = asyncio.get_running_loop()
 
         async def business() -> None:
@@ -93,7 +98,8 @@ class Bridge:
             if self.disconnected:
                 self.stop.set()
             try:
-                await run()
+                with worker_bridge(lambda: self.config):
+                    await run()
             finally:
                 self._business = None
 
@@ -161,15 +167,18 @@ class Bridge:
                 case "stop_requested":
                     self._signal_stop()
                 case "ping":
-                    # 专项也可以在独立事件循环中提交。只有正在续传的执行者能回应业务探测。
-                    owner = msg.get("business")
-                    loop = (
-                        self._owner_loops.get(owner, self._business) if owner else None
-                    )
-                    if loop is None:
-                        self.emit({"type": "pong"})
-                    else:
-                        loop.call_soon_threadsafe(self.emit, {"type": "pong"})
+                    # 仅空闲探测由 I/O 应答。同步线程没有事件循环，靠它的下一次配置请求证明进展。
+                    pong = {"type": "pong", "id": msg["id"]}
+                    if (owner := msg["business"]) is None:
+                        self.emit(pong)
+                    elif (loop := self._owner_loops.get(owner)) is not None:
+                        loop.call_soon_threadsafe(self.emit, pong)
+                case "cfg.callback":
+                    if self.on_callback is not None and self._business is not None:
+                        self._owner_loops[msg["owner"]] = self._business
+                        asyncio.run_coroutine_threadsafe(
+                            self.on_callback(msg), self._business
+                        )
                 case "cfg.changed":
                     if (
                         self.on_change is not None
@@ -506,7 +515,6 @@ class Accounts:
         self.user_type = user_type
         self.script_entry = script_entry
         self._mounted_users: dict[str, tuple[UserEntry, str]] = {}
-        self._targets: dict[str, tuple[str, str]] = {}
 
     @asynccontextmanager
     async def open(self, user: TaskUserItem) -> AsyncIterator[UserEntry | None]:
@@ -569,35 +577,12 @@ class Accounts:
         try:
             game = result["game"]
             await mount_client(game, scope=scope)
-            if game is not None:
-                await self._restore_game_targets(uid, game)
             yield
         finally:
             try:
                 scope.close()
             finally:
                 await self.bridge.call("release_user_game", uid=uid)
-
-    async def _restore_game_targets(self, uid: str, game: Frame) -> None:
-        from app.config import config_manager
-        from app.config.task_fields import _temporary_binding
-
-        # 整组快照可能先于客户端挂载而丢失引用。仅恢复已锁定、目标完全
-        # 相同的本轮快照，不为组内其他设备预订资源或写回宿主。
-        target = game["uid"], game["device_id"]
-        for key, (account, _) in self._mounted_users.items():
-            if key != uid and self._targets.get(key) != target:
-                continue
-            if (
-                str(account.game.game_id),
-                str(account.game.device_id),
-            ) == target:
-                continue
-            with _temporary_binding(account):
-                async with config_manager.transaction(_local=True):
-                    account.game.game_id, account.game.device_id = target
-                    account.game.unavailable_reason = ""
-                    await account.commit()
 
     def _unmount(self, user: TaskUserItem) -> None:
         uid = str(user.uid)
@@ -606,10 +591,9 @@ class Accounts:
             return
         entry, lease = mounted
         self.config.release(lease)
-        self._targets.pop(uid, None)
         if self.script_entry is not None:
             users = self.script_entry.users
-            if users.data.get(entry.uid) is entry:
+            if users._remote is None and users.data.get(entry.uid) is entry:
                 del users.data[entry.uid]
                 users.order[:] = [item for item in users.order if item.uid != entry.uid]
             entry._parent_ref = None
@@ -648,17 +632,12 @@ class Accounts:
             self._mounted_users[uid] = entry, result["view"]["lease"]
             if result["statistics"]:
                 self.bridge.statistics.add(user.info.user_id)
-            if users is not None:
+            if users is not None and users._remote is None:
                 # 仅在子执行器内存挂载到 script_entry.users，不触发集合增删信号或宿主落盘。
                 users.data[entry.uid] = entry
                 users.order.append(
                     CollectionOrderItem(uid=entry.uid, type=type(entry).__name__)
                 )
-            target = result["snapshot"].get("game") or {}
-            self._targets[uid] = (
-                str(target.get("game_id")),
-                str(target.get("device_id")),
-            )
             yield entry
         finally:
             self._unmount(user)

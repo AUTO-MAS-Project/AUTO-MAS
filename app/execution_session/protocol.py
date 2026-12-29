@@ -8,7 +8,16 @@ from typing import Any, BinaryIO, Protocol
 
 from .errors import SessionUnavailable
 
-VERSION = 2
+VERSION = 3
+COLLECTION_METHODS = (
+    "add",
+    "remove",
+    "set_order",
+    "add_type",
+    "remove_type",
+    "reload_type",
+    "replace_type",
+)
 TRANSACTION_SERVICES = frozenset(
     {
         "notice",

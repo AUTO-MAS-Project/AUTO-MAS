@@ -2,14 +2,15 @@
 
 from __future__ import annotations
 
+import json
+import weakref
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
 from uuid import UUID, uuid4
 
 from app.config import ConfigCollection, ConfigEntry, config_manager
-from app.config.core.node import ConfigNode
-from app.config.core.remote import BeforeRemove, CommitReceipt
+from app.config.core.node import ConfigNode, ExportContext
 from app.config.fields import is_trigger_model_field, is_virtual_model_field
 from app.config.fields.exposure import _has_opaque_type, is_secret_field
 from app.config.signals import CollectionChangeEvent, ConfigEvent, FieldChangeEvent
@@ -17,7 +18,7 @@ from app.config.task_fields import _private_task_inputs, _same_task_value, _Task
 from app.config.task_projection import _blocked, _has_projected_reference
 from app.models.config import ScriptEntry
 
-from .config_wire import encode_fields, pack
+from .config_wire import pack, type_key, unpack
 from .errors import SessionUnavailable
 from .protocol import Frame
 
@@ -54,7 +55,12 @@ class Lease:
     handles: dict[int, str] = field(default_factory=dict)
     # 冷态校验结果可在同一租约的不同 Task 间传递，不携带执行者的事务或锁。
     validated: dict[str, tuple[ConfigEntry, ConfigEntry]] = field(default_factory=dict)
+    # 本轮设备解析可能与账号的持久选择不同，随设备释放而失效。
+    device: tuple[UUID, UUID] | None = None
     registered: dict[str, type] = field(default_factory=dict)
+    receivers: dict[str, Callable] = field(default_factory=dict)
+    guards: dict[str, tuple[ConfigCollection, Callable]] = field(default_factory=dict)
+    additions: set[int] = field(default_factory=set)
     created: set[str] = field(default_factory=set)
     hidden_refs: set[tuple[str, str]] = field(default_factory=set)
     revision: int = 0
@@ -65,6 +71,13 @@ class Lease:
     def __post_init__(self) -> None:
         self.writes = _TaskWrites(self.root)
 
+    def unsubscribe(self) -> None:
+        # Signal 弱持有包装函数，释放接收者即可撤下本租约的订阅。
+        self.receivers.clear()
+        for collection, guard in self.guards.values():
+            collection.unregister_remove_guard(guard)
+        self.guards.clear()
+
     def check(self) -> None:
         if (
             not self.current()
@@ -73,16 +86,25 @@ class Lease:
         ):
             raise SessionUnavailable("配置租约已失效")
 
-    def resolve(self, handle: str) -> ConfigNode:
+    def resolve(self, handle: str, *, status_only: bool = False) -> ConfigNode:
         self.check()
         node = self.nodes.get(handle)
-        if node is None or node.deleted:
+        if node is None:
             raise SessionUnavailable("配置节点已失效")
+        if status_only:
+            # 删除信号仍可观察原节点状态。字段、导出和写操作始终要求节点仍在授权树中。
+            return node
+        if node.deleted:
+            from app.config.errors import DeletedNodeError
+
+            raise DeletedNodeError(node.uid)
         current = node
         while current is not self.root:
             parent = current.parent
             if isinstance(parent, ConfigCollection):
-                if parent.effective.data.get(current.uid) is not current:
+                if parent.effective.data.get(
+                    current.uid
+                ) is not current and not self.initializing(current):
                     raise SessionUnavailable("配置成员已被替换")
             elif isinstance(parent, ConfigEntry):
                 if not any(
@@ -120,6 +142,38 @@ class Lease:
     def partial(self, node: ConfigNode) -> bool:
         return isinstance(self.root, ScriptEntry) and node is self.root.users
 
+    @staticmethod
+    def initializing(node: ConfigNode) -> bool:
+        # add 在 activate 完成后才将成员放入 data。仅激活它的原生事务可访问该对象。
+        activation = node._activation
+        ctx = config_manager.current
+        return bool(
+            activation
+            and activation.active
+            and ctx
+            and activation.transaction
+            and activation.transaction() is ctx.root
+        )
+
+    def signal_class(self, identity: str) -> type[ConfigNode]:
+        if identity in self.registered:
+            return self.registered[identity]
+        for node in self.nodes.values():
+            if type_key(type(node)) == identity:
+                return type(node)
+        raise SessionUnavailable("配置类型不属于当前租约")
+
+    def contains(self, node: ConfigNode) -> bool:
+        # 类订阅可能先于成员创建。沿真实父链验证，不能越过未授权的账号集合。
+        while node is not self.root:
+            parent = node.parent
+            if parent is None or self.partial(parent) and not self.owns(node):
+                return False
+            if isinstance(parent, ConfigEntry) and id(node) not in self.handles:
+                return False
+            node = parent
+        return True
+
     def handle(self, node: ConfigNode) -> str:
         """句柄跟随实例，包括同一次提交中创建又删除的中间成员。"""
         handle = self.handles.get(id(node))
@@ -131,39 +185,26 @@ class Lease:
     def owns(self, entry: ConfigNode | None) -> bool:
         return entry is not None and self.handles.get(id(entry)) in self.created
 
-    def callback(
-        self,
-        key: str,
-        event: ConfigEvent | BeforeRemove,
-        receipt: CommitReceipt,
-        *,
-        watched: bool,
-    ) -> Frame | None:
-        if isinstance(event, BeforeRemove):
-            if watched:
-                return {"node": key, "remove": str(event.uid)}
-            return None
+    def remember_add(self, collection: ConfigCollection, uid: UUID) -> None:
+        # 仅原申请者可读回自己的新增参数。操作被消费或放弃后释放来源标记。
+        for op in reversed(collection._current_staged()):
+            if op.uid == uid and (args := op.add_arguments) is not None:
+                self.additions.add(id(args))
+                weakref.finalize(args, self.additions.discard, id(args))
+                return
 
-        # 只有外层提交直接产生的新增才能复用调用端原始参数。识别依据是操作实例，
-        # 即使同一批多次删除并以相同 UID 新增，也不会把另一项认作来源。
-        index = None
+    def record_member(self, event: ConfigEvent) -> None:
         if (
             isinstance(event, CollectionChangeEvent)
-            and event.collection is receipt.target
-            and event.add_arguments is not None
-            and receipt.current_op is not None
-            and event.add_arguments is receipt.current_op.add_arguments
+            and self.partial(event.collection)
+            and id(event.add_arguments) in self.additions
+            and event.entry is not None
         ):
-            index = len(receipt.results)
-            if self.partial(event.collection) and event.entry is not None:
-                member = self.handle(event.entry)
-                self.created.add(member)
-                config_manager.on_rollback(lambda: self.created.discard(member))
-        if watched and (item := self._observation(event)):
-            return {"node": key, "op": index, **item}
-        return None
+            member = self.handle(event.entry)
+            self.created.add(member)
+            config_manager.on_rollback(lambda: self.created.discard(member))
 
-    def _observation(self, event: ConfigEvent) -> Frame | None:
+    def observation(self, event: ConfigEvent) -> Frame | None:
         """沿用视图权限，仅投递公开值和成员身份，绝不透传新增载荷。"""
         if isinstance(event, FieldChangeEvent):
             spec = self.fields(event.node).get(event.group, {}).get(event.field)
@@ -174,7 +215,16 @@ class Lease:
             ):
                 return None
             try:
+                source: Frame = {}
+                if self.initializing(event.node) and isinstance(
+                    event.node.parent, ConfigCollection
+                ):
+                    source["initial"] = self._describe(event.node)
+                    source["parent"] = self.handle(event.node.parent)
+                    source["entry_type"] = type_key(type(event.node))
                 return {
+                    **source,
+                    "kind": event.kind,
                     "group": event.group,
                     "field": event.field,
                     "values": pack((event.old_value, event.value)),
@@ -184,11 +234,10 @@ class Lease:
         if self.partial(event.collection) and not self.owns(event.entry):
             return None
         addition = None
-        if (args := event.add_arguments) is not None and not self.partial(
-            event.collection
-        ):
+        if (args := event.add_arguments) is not None:
             # 宿主方法内的新增没有调用端暂存。只传复制元数据，原始载荷可能含私有字段。
             addition = {
+                "payload": pack(args.payload) if id(args) in self.additions else None,
                 "by_name": isinstance(args.entry_type, str),
                 "uid": pack(args.uid),
                 "source_uid": pack(args.source_uid),
@@ -199,11 +248,182 @@ class Lease:
             "kind": event.kind,
             "uid": str(event.uid) if event.uid else None,
             "member": self.handle(event.entry) if event.entry is not None else None,
-            "type": f"{event.entry_type.__module__}.{event.entry_type.__qualname__}"
-            if event.entry_type
-            else None,
+            "type": type_key(event.entry_type) if event.entry_type else None,
             "orders": pack((event.old_order, event.order)),
             "reloaded": pack(event.reloaded_uids),
+        }
+
+    def visible(
+        self, node: ConfigCollection, member: ConfigEntry, scope: list[Lease]
+    ) -> Lease | None:
+        """局部账号集合只包含本连接创建的成员及当前调用实际租用的账号。"""
+        if not self.partial(node) or self.owns(member):
+            return self
+        return next((lease for lease in scope if lease.root is member), None)
+
+    def read(self, data: Frame, scope: list[Lease]) -> Any:
+        query = data.get("query")
+        node = self.resolve(
+            data["node"],
+            status_only=query
+            in ("deleted", "locked", "activation", "persisted", "persist_root"),
+        )
+        if query == "deleted":
+            return node.deleted
+        if query == "locked":
+            return node.is_locked
+        if query == "workspace":
+            current = node.effective
+            if current is node:
+                return None
+            return next(
+                str(key) for key, value in node._workspace.items() if value is current
+            )
+        source = self.target(node, data)
+        if query == "activation":
+            return source.activation_state.value
+        if query == "persisted":
+            return config_manager.is_persisted(source)
+        if query == "persist_root":
+            return config_manager.is_persist_root(source)
+        if query == "dump":
+            return self._dump(node, source, scope, data)
+        if isinstance(node, ConfigEntry):
+            group, name = data["field"]
+            self.spec(node=node, group=group, key=name)
+            if node is self.root and group == "game" and self.device is not None:
+                game_id, device_id = self.device
+                binding = {
+                    "game_id": game_id,
+                    "device_id": device_id,
+                    "unavailable_reason": "",
+                }
+                if name in binding:
+                    return pack(binding[name])
+            return pack(getattr(node.__dict__[group], name))
+        assert isinstance(node, ConfigCollection)
+        assert isinstance(source, ConfigCollection)
+        if query == "types":
+            return {name: type_key(cls) for name, cls in source.entry_types.items()}
+
+        def visible(member: ConfigEntry) -> str | None:
+            owner = self.visible(node, member, scope)
+            return owner.handle(member) if owner is not None else None
+
+        if query == "len" and not self.partial(node):
+            return len(source)
+        if query in ("order", "data"):
+            if query == "data":
+                return {
+                    str(uid): key
+                    for uid, member in source.data.items()
+                    if (key := visible(member))
+                }
+            return pack(
+                [
+                    item
+                    for item in source.order
+                    if visible(source.data[item.uid]) is not None
+                ]
+            )
+        if query in ("items", "len"):
+            items = [
+                (str(uid), key)
+                for uid, member in source.items()
+                if (key := visible(member))
+            ]
+            return len(items) if query == "len" else items
+        if query in ("item", "get"):
+            uid = unpack(data["key"])
+            member = source[uid] if query == "item" else source.get(uid)
+            handle = visible(member) if member is not None else None
+            if query == "item" and handle is None:
+                raise KeyError(uid)
+            return handle
+        raise SessionUnavailable("未知集合查询")
+
+    @staticmethod
+    def target(node: ConfigNode, data: Frame) -> ConfigNode:
+        # 已经退出的边界与原生过期分组一样，不能获得当前工作区的直写资格。
+        if ref := data.get("workspace"):
+            return node._workspace.get(UUID(ref), node)
+        return node
+
+    def _dump(
+        self, node: ConfigNode, source: ConfigNode, scope: list[Lease], data: Frame
+    ) -> Any:
+        options = unpack(data["options"])
+        if isinstance(context := options.get("context"), dict):
+            options["context"] = ExportContext(**context)
+        group = data["group"]
+        if group is not None:
+            if not isinstance(node, ConfigEntry) or group not in self.fields(node):
+                raise SessionUnavailable("不能访问该配置分组")
+            target = source.__dict__[group]
+        else:
+            target = source
+        if data["as_json"]:
+            raw = json.loads(target.model_dump_json(**options))
+        else:
+            raw = target.model_dump(**options)
+        if group is not None:
+            value = self.project(node, {group: raw}, scope)[group]
+        else:
+            working = ExportContext.from_dump(options.get("context")).use_workspace
+            value = self.project(
+                node,
+                raw,
+                scope,
+                working=working,
+                source=source.effective if working else source,
+            )
+        if data["as_json"]:
+            indent = options.get("indent")
+            return json.dumps(
+                value,
+                ensure_ascii=options.get("ensure_ascii", False),
+                indent=indent,
+                separators=None if indent is not None else (",", ":"),
+            )
+        return pack(value)
+
+    def project(
+        self,
+        node: ConfigNode,
+        data: Frame,
+        scope: list[Lease],
+        *,
+        working: bool = False,
+        source: ConfigNode | None = None,
+    ) -> Frame:
+        """裁剪真实导出结果，字段与成员的可见范围和挂载视图一致。"""
+        if isinstance(node, ConfigEntry):
+            result = {
+                group: {
+                    key: value for key, value in data[group].items() if key in fields
+                }
+                for group, fields in self.fields(node).items()
+                if group in data
+            }
+            for name in node._cfg_collection_fields:
+                child = node.__dict__[name]
+                if name in data and id(child) in self.handles:
+                    result[name] = self.project(
+                        child, data[name], scope, working=working
+                    )
+            return result
+        assert isinstance(node, ConfigCollection)
+        if source is None:
+            source = node.effective if working else node
+        assert isinstance(source, ConfigCollection)
+        members = {}
+        for uid, value in data["data"].items():
+            entry = source.data.get(UUID(uid))
+            if entry is not None and (owner := self.visible(node, entry, scope)):
+                members[uid] = owner.project(entry, value, scope, working=working)
+        return {
+            "data": members,
+            "order": [row for row in data["order"] if row["uid"] in members],
         }
 
     def snapshot(self, *, working: bool = False, force: bool = False) -> Frame | None:
@@ -218,29 +438,20 @@ class Lease:
         return {
             "lease": self.key,
             "version": self.revision,
-            "shared": self.shared,
             "tree": view,
         }
 
     def _describe(self, node: ConfigNode) -> Frame:
         handle = self.handle(node)
-        result = {
+        result: Frame = {
             "node": handle,
             "uid": str(node.uid),
             "type": type(node).__name__,
-            "locked": node.is_locked,
-            "exclusive": self.token is not None and node._lock_x == self.token,
         }
-        result["workspace"] = node.effective is not node
         if isinstance(node, ConfigEntry):
             fields = self.fields(node)
-            result["fields"] = encode_fields(node, fields)
-            result["dynamic"] = [
-                [group, key]
-                for group, specs in fields.items()
-                for key, spec in specs.items()
-                if is_trigger_model_field(spec) or is_virtual_model_field(spec)
-            ]
+            # 结构回执只携带字段范围。字段值和导出在真实调用点读取，工作值不进共享代理。
+            result["fields"] = {name: list(specs) for name, specs in fields.items()}
             excluded = _private_task_inputs(node, masked=True)
             result["collections"] = {
                 name: self._describe(node.__dict__[name])
@@ -257,7 +468,7 @@ class Lease:
             result["types"] = {}
             for name, cls in collection._entry_types.items():
                 # 身份来自租约内实际声明的类，不按对端传入的路径导入插件。
-                identity = f"{cls.__module__}.{cls.__qualname__}"
+                identity = type_key(cls)
                 self.registered[identity] = cls
                 result["types"][name] = identity
             result["partial"] = self.partial(node)
