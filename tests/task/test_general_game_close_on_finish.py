@@ -7,6 +7,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+from app.models.task import TaskMode
 from app.task.client import ClientProcess
 from app.task.general import AutoProxy
 from app.task.general.AutoProxy import AutoProxyTask
@@ -182,6 +183,29 @@ async def test_url_check_requires_launch_link_only_for_startup(
     _root, script_item, _user = await create_runtime_tree(script_id=str(sid))
     result = await GeneralManager(script_item).check()
     assert (result == "Pass") is passes, result
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", [TaskMode.SCRIPT_CONFIG, TaskMode.SCRIPT_VIEW])
+async def test_config_without_game_binding_can_open(
+    scheduler, tmp_path, isolated_app_paths, monkeypatch, mode
+):
+    _, scripts, _, sid = scheduler
+    script = scripts[sid]
+    _prepare_script_paths(tmp_path, script)
+    script.Game.Type = "Emulator"
+    script.Game.Enabled = False
+    script.Game.CloseOnFinish = True
+    await script.commit()
+    root, script_item, _ = await create_runtime_tree(script_id=str(sid))
+    root.info.mode = mode
+    await root.commit()
+    monkeypatch.chdir(isolated_app_paths.work_path)
+    provider = AsyncMock(side_effect=AssertionError("查看或编辑配置不应连接模拟器"))
+    manager = GeneralManager(script_item, device_provider=provider)
+    assert await manager.check() == "Pass"
+    assert await manager.prepare() is script
+    provider.assert_not_awaited()
 
 
 @pytest.mark.asyncio

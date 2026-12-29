@@ -25,11 +25,19 @@ supported = True
 
 
 async def set_enabled(
-    enabled: bool, *, executable: Path, name: str, description: str, arguments: str
+    enabled: bool,
+    *,
+    executable: Path,
+    name: str,
+    description: str,
+    arguments: str,
+    delay_minutes: int = 0,
 ) -> None:
     if enabled:
         trigger = ET.Element("LogonTrigger")
         ET.SubElement(trigger, "Enabled").text = "true"
+        if delay_minutes:
+            ET.SubElement(trigger, "Delay").text = f"PT{delay_minutes}M"
         await register_task(
             name,
             task_definition(

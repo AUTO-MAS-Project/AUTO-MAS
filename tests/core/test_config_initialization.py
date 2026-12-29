@@ -1,10 +1,12 @@
 """空白用户目录的配置启动与落盘，资源仍从源码目录读取。"""
 
+import errno
 import json
 import os
 import sqlite3
 import subprocess
 import sys
+from contextlib import closing
 from pathlib import Path
 
 import pytest
@@ -54,6 +56,7 @@ assert Config.resource_path == Config.source_path / "res"
 assert (Config.resource_path / "version.json").is_file()
 for name, directory in {
     "config_path": "config", "data_path": "data", "debug_path": "debug", "temp_path": "temp",
+    "cache_path": "cache", "state_path": "state", "backup_path": "backup",
     "history_path": "history", "script_path": "script", "plugins_path": "plugins",
 }.items():
     assert getattr(Config, name) == root / directory, name
@@ -98,6 +101,48 @@ asyncio.run(run())
     _run_config_startup(
         tmp_path, code.replace("__POWER_SUPPORTED__", repr(power_supported))
     )
+
+
+def test_login_startup_uses_saved_delay_and_resets_to_immediate(tmp_path):
+    code = """
+import asyncio
+from unittest.mock import AsyncMock, patch
+
+from app.core import Config
+from app.utils import environment, power, startup
+from app.utils.windows import startup as windows
+from tests.support.windows_startup import isolated_windows_startup
+
+async def run():
+    register_startup = windows.set_enabled
+    with (
+        isolated_windows_startup(),
+        patch.object(power, "supported", False),
+        patch.object(startup, "supported", True),
+        patch.object(startup, "set_enabled", register_startup),
+        patch.object(windows, "register_task", AsyncMock()) as register,
+        patch.object(windows, "task_exists", AsyncMock(return_value=False)),
+        patch.object(windows, "delete_task", AsyncMock()),
+    ):
+        await Config.init_config()
+        await asyncio.gather(*tuple(Config.temp_task))
+        assert Config.setting.Start.SelfStartDelayMinutes == 0
+        with patch.object(environment, "is_development_environment", return_value=False):
+            for patch_data, delay in [
+                ({"IfSelfStart": True}, None),
+                ({"SelfStartDelayMinutes": 7}, "PT7M"),
+                ({"SelfStartDelayMinutes": 120}, "PT120M"),
+                ({"SelfStartDelayMinutes": 0}, None),
+            ]:
+                register.reset_mock()
+                await Config.update_setting({"Start": patch_data})
+                task = register.await_args.args[1]
+                assert task.findtext("Triggers/LogonTrigger/Delay") == delay
+                assert task.findtext("Actions/Exec/Arguments") == "--auto-start"
+
+asyncio.run(run())
+"""
+    _run_config_startup(tmp_path, code)
 
 
 def test_offline_first_start_does_not_retry_default_plugins_on_restart(tmp_path):
@@ -340,3 +385,294 @@ async def run():
 asyncio.run(run())
 """
     _run_config_startup(tmp_path, code)
+
+
+def test_layout_upgrade_preserves_settings_hardlinks_and_ledger(tmp_path):
+    """启动写回不泄露或覆盖密文。旧数据回放不能回退已投递的通知。"""
+    (tmp_path / "data").mkdir()
+    with closing(sqlite3.connect(tmp_path / "data/data.db")) as db, db:
+        db.execute("CREATE TABLE version(v text)")
+        db.execute("INSERT INTO version VALUES ('v2.5')")
+    config = tmp_path / "config"
+    config_io.write_file(
+        config / "setting.yaml",
+        {"Update": {"FluxdownPath": str(tmp_path / "data/fluxdown/bin/fluxdown.exe")}},
+    )
+    config_io.write_file(
+        config / "desktop-session/credentials.json", {"user": {"mode": "credssp"}}
+    )
+    rdp_accounts = {"host/target": "AQID", "host/damaged": "!!"}
+    config_io.write_file(config / "local-rdp/credentials.json", rdp_accounts)
+    uid = "12345678-90ab-4cde-8000-123456789abc"
+    fixtures = {
+        "data/maafw_runner_jobs/job": "temp/maafw_runner_jobs/job",
+        "data/maafw_project_locks/lock": "state/maafw_project_locks/lock",
+        "data/mfw/abc/project": "cache/mfw/abc/project",
+        "data/maafw_blobs/aa/file": "cache/maafw_blobs/aa/file",
+        "data/maafw_update_cache/pkg": "cache/maafw_update_cache/pkg",
+        "data/cache/maafw_interface_loader/item": "cache/maafw_interface_loader/item",
+        "data/maafw_agent_constraints/agent": "cache/maafw_agent_constraints/agent",
+        "config/maafw_env_cache/probe": "cache/maafw_env_cache/probe",
+        "config/maafw_agent_venvs/python": "cache/maafw_agent_venvs/python",
+        f"data/{uid}/MaaFWBackups/original": f"backup/{uid}/MaaFWBackups/original",
+        "config/maafw_runtime_pool/library": "cache/maafw_runtime_pool/library",
+        "config/desktop-session/pending_reboot_resolved.json": "state/desktop-session/pending_reboot_resolved.json",
+        "config/legacy-json/old.json": "backup/migrations/legacy-json/old.json",
+        "config/scripts.yaml.m9a-managed-20260101.bak": "backup/migrations/scripts.yaml.m9a-managed-20260101.bak",
+        "data/maafw_notifications/delivery.sqlite3": "state/maafw_notifications/delivery.sqlite3",
+        "data/fluxdown/bin/fluxdown.exe": "cache/fluxdown/bin/fluxdown.exe",
+        "data/fluxdown_server/token": "state/fluxdown/server/token",
+        "data/GameApk/game.apk": "cache/downloads/GameApk/game.apk",
+        f"data/{uid}/GeneralBackups/save": f"backup/{uid}/GeneralBackups/save",
+        "data/plugin-market-official-v2-cache.json": "cache/plugin-market-official-v2-cache.json",
+    }
+    for name in fixtures:
+        path = tmp_path / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(name.encode())
+    # 旧版在换入账号配置后中断。升级后仍须按同级标记恢复原生配置。
+    snapshot = tmp_path / "data" / uid / "Temp"
+    live = tmp_path / "native"
+    live.mkdir()
+    (live / "config.ini").write_bytes(b"original")
+    config_io.commit_native_config_snapshot(snapshot, live, script_id=uid)
+    (live / "config.ini").write_bytes(b"injected")
+    config_io.mark_native_config_injected(snapshot, live, script_id=uid)
+    link = tmp_path / "link"
+    link.hardlink_to(tmp_path / "config/maafw_runtime_pool/library")
+    startup = """
+import asyncio
+from app.core import Config
+from app.config import config_manager
+async def run():
+    await Config.check_data()
+    await config_manager.flush()
+    assert 'WindowsCredentials' not in Config.setting.model_dump(mode='json', context={'audience':'api'})
+asyncio.run(run())
+"""
+    _run_config_startup(tmp_path, startup)
+    for old, new in fixtures.items():
+        assert not (tmp_path / old).exists()
+        assert (tmp_path / new).read_bytes() == old.encode()
+    assert link.samefile(tmp_path / "cache/maafw_runtime_pool/library")
+    assert (
+        config_io.recover_native_config(snapshot, live, expected_script_id=uid)
+        == "restored"
+    )
+    assert (live / "config.ini").read_bytes() == b"original"
+    settings = config_io.read_dict_file(config / "setting.yaml")
+    assert settings["WindowsCredentials"] == {
+        "DesktopSession": {"user": {"mode": "credssp"}},
+        "LocalRdp": rdp_accounts,
+    }
+    assert settings["Update"]["FluxdownPath"] == str(
+        tmp_path / "cache/fluxdown/bin/fluxdown.exe"
+    )
+    for name in ("desktop-session", "local-rdp"):
+        assert not (config / name / "credentials.json").exists()
+    record = config / ".config-migration-v2.json"
+    assert (
+        config_io.read_dict_file(record)["steps"]["data_directory_layout"]["state"]
+        == "complete"
+    )
+    # 模拟恢复迁移前的操作归档。
+    record.unlink()
+    old = tmp_path / "data/maafw_notifications/delivery.sqlite3"
+    old.parent.mkdir()
+    old.write_bytes(b"stale")
+    _run_config_startup(tmp_path, startup)
+    assert not old.exists()
+    assert (
+        tmp_path / "state/maafw_notifications/delivery.sqlite3"
+    ).read_bytes() != b"stale"
+    assert [
+        p.read_bytes()
+        for p in (tmp_path / "backup/migrations/conflicts").rglob("delivery.sqlite3")
+    ] == [b"stale"]
+
+
+@pytest.mark.asyncio
+async def test_windows_credentials_migrate_together_and_stay_private(
+    isolated_app_paths, monkeypatch
+):
+    from app.config import config_manager
+    from app.core.config.layout import finish_layout, migrate_windows_credentials
+    from app.models.config import GlobalConfig
+
+    config = isolated_app_paths
+    record = config.config_path / ".config-migration-v2.json"
+    desktop = config.config_path / "desktop-session/credentials.json"
+    rdp = config.config_path / "local-rdp/credentials.json"
+    settings = config.config_path / "setting.yaml"
+    config_io.write_file(
+        settings, {"WindowsCredentials": {"DesktopSession": {"other": None}}}
+    )
+    monkeypatch.setattr(config, "setting", GlobalConfig.build(file=settings))
+    await config.setting.activate()
+    config_io.write_file(desktop, {"user": {"mode": "credssp"}})
+    config_io.write_file(rdp, {"host/target": []})
+    with pytest.raises(ValueError, match="重新录入"):
+        await migrate_windows_credentials(config)
+    assert desktop.exists() and rdp.exists() and not record.exists()
+    assert config.setting.WindowsCredentials.DesktopSession == {"other": None}
+
+    config_io.write_file(rdp, {"host/target": "BAUG"})
+    await migrate_windows_credentials(config)
+    assert not desktop.exists() and not rdp.exists()
+    config.setting.Voice.Enabled = False
+    await config.setting.commit()
+    await config_manager.flush()
+    expected = {
+        "DesktopSession": {"user": {"mode": "credssp"}, "other": None},
+        "LocalRdp": {"host/target": "BAUG"},
+    }
+    assert config_io.read_dict_file(settings)["WindowsCredentials"] == expected
+    assert "WindowsCredentials" not in await config.get_setting()
+    await config_manager.export(config.temp_path)
+    exported = (config.temp_path / "setting.yaml").read_text(encoding="utf-8")
+    assert "BAUG" not in exported and "host/target" not in exported
+    config_io.write_file(desktop, {"user": "AQID"})
+    with pytest.raises(ValueError, match="不一致"):
+        await migrate_windows_credentials(config)
+    assert (
+        desktop.exists()
+        and config_io.read_dict_file(settings)["WindowsCredentials"] == expected
+    )
+    config_io.write_file(desktop, {"user": {"mode": "credssp"}})
+    await migrate_windows_credentials(config)
+    assert (
+        not desktop.exists()
+        and config_io.read_dict_file(settings)["WindowsCredentials"] == expected
+    )
+    finish_layout(config, record, "absent")
+    assert record.exists()
+
+
+@pytest.mark.asyncio
+async def test_taskboard_migrates_before_data_root_exists(isolated_app_paths):
+    from app.core.config.layout import migrate_layout
+    from app.core.taskboard import TaskboardManager
+
+    config = isolated_app_paths
+    config.data_path.rmdir()
+    original = config.config_path / "TaskboardData.json"
+    config_io.write_file(original, {"selected_games": ["a"], "weekly_games": ["b"]})
+    migrate_layout(config, config.config_path / ".config-migration-v2.json")
+    board = TaskboardManager()
+    assert (await board.load_state()).selected_games == ["a"]
+    await board.save_selection(["c"])
+    assert (await board.load_state()).weekly_games == ["b"]
+    assert config_io.read_dict_file(config.state_path / original.name)[
+        "selected_games"
+    ] == ["c"]
+    assert not original.exists()
+
+
+@pytest.mark.parametrize("portable", [True, False])
+def test_fluxdown_preserves_active_directory(isolated_app_paths, portable):
+    from app.core.config.layout import migrate_layout
+
+    config = isolated_app_paths
+    for folder in (
+        "fluxdown/bin",
+        "fluxdown/server",
+        "fluxdown/local",
+        "fluxdown_server",
+        "fluxdown_local",
+    ):
+        root = config.data_path / folder
+        root.mkdir(parents=True)
+        (root / "origin").write_text(folder)
+    (config.data_path / "fluxdown/bin/cli.exe").touch()
+    if portable:
+        (config.data_path / "fluxdown_local/portable_data").mkdir()
+    settings = config.config_path / "setting.yaml"
+    config_io.write_file(
+        settings, {"Update": {"FluxdownPath": "data/bin/../fluxdown/bin/cli.exe"}}
+    )
+    migrate_layout(config, config.config_path / ".config-migration-v2.json")
+    assert (
+        config.state_path / "fluxdown/server/origin"
+    ).read_text() == "fluxdown_server"
+    assert (config.state_path / "fluxdown/local/origin").read_text() == (
+        "fluxdown_local" if portable else "fluxdown/local"
+    )
+    assert config_io.read_dict_file(settings)["Update"]["FluxdownPath"] == str(
+        config.cache_path / "fluxdown/bin/cli.exe"
+    )
+    assert len(list((config.backup_path / "migrations/conflicts").rglob("origin"))) == 2
+
+
+def test_layout_retries_cross_volume_cache_before_rewriting_fluxdown(
+    isolated_app_paths, monkeypatch
+):
+    from app.core.config.layout import migrate_layout
+
+    config = isolated_app_paths
+    settings = config.config_path / "setting.yaml"
+    record = config.config_path / ".config-migration-v2.json"
+    exe = config.data_path / "fluxdown/bin/cli.exe"
+    exe.parent.mkdir(parents=True)
+    exe.touch()
+    config_io.write_file(settings, {"Update": {"FluxdownPath": str(exe)}})
+    rename = Path.rename
+
+    def cross_volume(source, target):
+        if source == exe.parent:
+            raise OSError(errno.EXDEV, "cross-device")
+        return rename(source, target)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "rename", cross_volume)
+        with pytest.raises(OSError, match="同卷"):
+            migrate_layout(config, record)
+    assert exe.is_file() and not record.exists()
+    assert config_io.read_dict_file(settings)["Update"]["FluxdownPath"] == str(exe)
+    migrate_layout(config, record)
+    target = config.cache_path / "fluxdown/bin/cli.exe"
+    assert target.is_file() and not exe.exists()
+    assert config_io.read_dict_file(settings)["Update"]["FluxdownPath"] == str(target)
+
+
+def test_layout_recovers_lone_marker_and_leaves_unmanaged_paths(isolated_app_paths):
+    from app.core.config.layout import migrate_layout
+
+    config = isolated_app_paths
+    pending = config.data_path / ".upgrade-backup-migrating"
+    pending.write_text("v5.9.0")
+    user_dir = config.data_path / "custom/Temp"
+    user_dir.mkdir(parents=True)
+    settings = config.config_path / "setting.yaml"
+    original = {"Update": {"FluxdownPath": "data/fluxdown/bin/missing.exe"}}
+    config_io.write_file(settings, original)
+    migrate_layout(config, config.config_path / ".config-migration-v2.json")
+    assert not pending.exists()
+    assert (
+        config.data_path / ".upgrade-backup-version"
+    ).read_text() == "pending:v5.9.0"
+    assert user_dir.is_dir()
+    assert config_io.read_dict_file(settings) == original
+
+
+def test_worker_tools_need_no_host_config(tmp_path):
+    _run_config_startup(
+        tmp_path,
+        """
+import asyncio
+import sys
+from pathlib import Path
+from app.utils.common import fluxdown_cli, game_resolution, hpatchz
+state = Path.cwd() / "state"
+exe = Path("dummy.exe")
+exe.touch()
+assert fluxdown_cli._server_data_dir(exe) == state / "fluxdown/server"
+assert fluxdown_cli._local_cli_exe(exe).parent == state / "fluxdown/local"
+assert game_resolution._default_journal_dir() == state / "maafw_resolution_journal"
+cache = Path.cwd() / "cache/hpatchz"
+cache.mkdir(parents=True)
+hpatchz.update_native.HPATCHZ_FILENAME = "fixture"
+(cache / "fixture").touch()
+assert asyncio.run(hpatchz.ensure_hpatchz(cache=cache)) == cache / "fixture"
+assert "app.core.config" not in sys.modules
+""",
+    )

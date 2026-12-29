@@ -185,7 +185,11 @@ class QueueItemNotFoundError(LookupError):
 
 
 class AppConfig:
-    VERSION = "v5.10.0-beta.4"
+    VERSION: str = json.loads(
+        (Path(__file__).resolve().parents[3] / "res" / "version.json").read_text(
+            encoding="utf-8"
+        )
+    )["version"]
 
     def __init__(self) -> None:
         # Runtime 的用户目录与源码目录分离：资源随源码更新，用户文件留在工作目录。
@@ -195,6 +199,9 @@ class AppConfig:
         self.source_path = Path(__file__).resolve().parents[3]
         self.resource_path = self.source_path / "res"
         self.config_path = self.work_path / "config"
+        self.cache_path = self.work_path / "cache"
+        self.state_path = _utils_environment.state_directory(self.work_path)
+        self.backup_path = self.work_path / "backup"
         self.data_path = self.work_path / "data"
         self.debug_path = self.work_path / "debug"
         self.history_path = self.work_path / "history"
@@ -409,16 +416,21 @@ class AppConfig:
             from app.services import telemetry as _service_telemetry
             from app.utils import power, startup
 
-        async def set_self_start(enabled: bool) -> None:
-            if _utils_environment.is_development_environment():
+        self_start_lock = asyncio.Lock()
+
+        async def set_self_start() -> None:
+            if _utils_environment.is_development_environment() or not startup.supported:
                 return
-            if startup.supported:
+            # 初始化和设置变更可能并发，串行读取最新配置并更新同一个计划任务。
+            async with self_start_lock:
+                start = self.setting.Start
                 await startup.set_enabled(
-                    enabled,
+                    start.IfSelfStart,
                     executable=self.work_path / "AUTO-MAS.exe",
                     name="AUTO-MAS_AutoStart",
                     description="AUTO-MAS自启动服务",
                     arguments="--auto-start",
+                    delay_minutes=start.SelfStartDelayMinutes,
                 )
 
         async def set_sleep_prevention(enabled: bool) -> None:
@@ -426,7 +438,7 @@ class AppConfig:
                 await power.set_sleep_prevention(enabled)
 
         async def on_self_start(sender, event):
-            await set_self_start(event.value)
+            await set_self_start()
 
         async def on_allow_sleep(sender, event):
             await set_sleep_prevention(event.value)
@@ -459,9 +471,10 @@ class AppConfig:
             on_block_ad,
             on_video_limit,
         )
-        self.setting.connect(
-            on_self_start, phase="runtime", group="Start", field="IfSelfStart"
-        )
+        for field in ("IfSelfStart", "SelfStartDelayMinutes"):
+            self.setting.connect(
+                on_self_start, phase="runtime", group="Start", field=field
+            )
         self.setting.connect(
             on_allow_sleep, phase="runtime", group="Function", field="IfAllowSleep"
         )
@@ -478,10 +491,8 @@ class AppConfig:
             field="VideoStorageLimitMiB",
         )
 
-        # 注册自启动会读写注册表, 不阻塞初始化; 持有引用避免被 GC 且异常不被静默吞掉
-        self_start_task = asyncio.create_task(
-            set_self_start(self.setting.Start.IfSelfStart)
-        )
+        # 注册自启任务不阻塞初始化，持有引用避免被 GC 且异常不被静默吞掉。
+        self_start_task = asyncio.create_task(set_self_start())
         self.temp_task.append(self_start_task)
 
         def _self_start_done(t: asyncio.Task) -> None:

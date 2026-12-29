@@ -112,7 +112,7 @@ async def refresh() -> None:
     last_organizations: dict[tuple[str, str], str] = {}
     if url:
         # 自定义地址可与内置地址相同，只有经过可信跳转校验的缓存能提供官方标识。
-        cache = Config.data_path / (
+        cache = Config.cache_path / (
             "plugin-market-official-v2-cache.json"
             if official
             else "plugin-market-cache.json"

@@ -140,7 +140,7 @@ class MaaFWNotificationLedger:
 def _default_ledger_path() -> Path:
     from app.core import Config
 
-    return Config.data_path / "maafw_notifications" / "delivery.sqlite3"
+    return Config.state_path / "maafw_notifications" / "delivery.sqlite3"
 
 
 __all__ = [

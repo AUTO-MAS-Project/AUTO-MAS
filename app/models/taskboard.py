@@ -25,6 +25,7 @@ from urllib.parse import urlsplit
 from pydantic import BaseModel, Field, field_validator
 
 ## 与落盘裁剪共用同一组上限，避免模型校验和 _prune 各写一份数字。
+TASKBOARD_STATE_FILENAME = "TaskboardData.json"
 TASKBOARD_GAMES_MAX_ENTRIES = 100
 TASKBOARD_ARCHIVED_MAX_ENTRIES = 2000
 TASKBOARD_WEEKLY_MAX_ENTRIES = 100

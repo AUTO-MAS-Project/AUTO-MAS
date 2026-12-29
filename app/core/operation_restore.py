@@ -11,7 +11,8 @@ import unicodedata
 import zipfile
 from pathlib import Path, PureWindowsPath
 
-ROOTS = ("config", "data", "history")
+ROOTS = ("config", "data")
+LEGACY_ROOTS = (*ROOTS, "history")
 ULID = re.compile(r"[0-7][0-9A-HJKMNP-TV-Z]{25}")
 
 
@@ -71,15 +72,17 @@ def validate_component(part: str) -> None:
         raise ValueError(f"Unsafe archive path: {part!r}")
 
 
-def validate_name(name: str) -> None:
+def validate_name(name: str, roots: tuple[str, ...] = ROOTS) -> None:
     parts = name.split("/")
-    if parts[0] not in ROOTS:
+    if parts[0] not in roots:
         raise ValueError(f"Unsafe archive path: {name!r}")
     for part in parts:
         validate_component(part)
 
 
-def validate_entries(archive: zipfile.ZipFile) -> dict[str, bool]:
+def validate_entries(
+    archive: zipfile.ZipFile, roots: tuple[str, ...] = ROOTS
+) -> dict[str, bool]:
     # zipfile accepts a truncated EOCD comment; our producer uses it as
     # the physical source digest, so require the declared length in full.
     if archive.fp is None:
@@ -98,7 +101,7 @@ def validate_entries(archive: zipfile.ZipFile) -> dict[str, bool]:
             if item.is_dir()
             else item.orig_filename
         )
-        validate_name(name)
+        validate_name(name, roots)
         mode = stat.S_IFMT(item.external_attr >> 16)
         if mode not in (0, stat.S_IFDIR if item.is_dir() else stat.S_IFREG):
             raise ValueError(f"Invalid entry type: {name}")
@@ -106,7 +109,7 @@ def validate_entries(archive: zipfile.ZipFile) -> dict[str, bool]:
             raise ValueError(f"Conflicting archive entry: {name}")
         folded.add(name.casefold())
         entries[name] = item.is_dir()
-    for name in (*ROOTS, *(p.rpartition("/")[0] for p in entries if "/" in p)):
+    for name in (*roots, *(p.rpartition("/")[0] for p in entries if "/" in p)):
         if entries.get(name) is not True:
             raise ValueError(f"Missing directory: {name}")
     return entries
@@ -189,6 +192,6 @@ def managed_startup(data_root: Path) -> bool:
 
 
 def rolling_back(data_root: Path) -> bool:
-    """Runtime 已停稳还原三目录。旧环境的发现范围只取决于其原有标记。"""
+    """Runtime 已按归档清单停稳还原。旧环境的发现范围只取决于其原有标记。"""
     record = _managed_record(data_root)
     return record is not None and record.get("stage") == "rolling_back"

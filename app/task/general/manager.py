@@ -17,7 +17,6 @@ import shutil
 import uuid
 from contextlib import suppress
 from datetime import datetime
-from pathlib import Path
 
 import app.core.notify.report as _node_report
 from app.config import LockTicket, config_manager
@@ -67,6 +66,12 @@ class GeneralManager(ScriptManagerBase):
         self.external_config_snapshot_ready = False
         self._device_provider = device_provider
 
+    def _needs_game(self, config: GeneralConfig) -> bool:
+        # 编辑配置与只读查看均走 ScriptConfig，不启动或关闭游戏。
+        return self.execution_mode == "AutoProxy" and (
+            config.Game.Enabled or config.Game.CloseOnFinish
+        )
+
     async def check(self) -> str:
         """校验通用脚本配置是否可用"""
         # TODO(插件迁移，#1845)：dev 新增的通用计划日期编辑会话暂不接入；
@@ -106,7 +111,7 @@ class GeneralManager(ScriptManagerBase):
         # 在任务开始前拦下; 目录不存在不在这里拦, 有的脚本首次运行才创建日志目录
         if not script.LogPath:
             return "未填写日志路径, 请检查托管配置中的日志路径设置！"
-        if game.Enabled or game.CloseOnFinish:
+        if self._needs_game(config):
             if game.Type == "Emulator" and (
                 game_target_id(config) == "-" or game_device_id(config) in ["", "-"]
             ):
@@ -233,9 +238,10 @@ class GeneralManager(ScriptManagerBase):
         if script_config_path is None:
             raise ValueError("ConfigPath未配置，请检查路径设置")
         self.script_config_path = script_config_path
-        self.temp_path = Path.cwd() / f"data/{self.script_info.script_id}/Temp"
+        # 原生配置快照与同级 Temp.ready.json 必须一起保留到下次恢复。
+        self.temp_path = Config.data_path / self.script_info.script_id / "Temp"
 
-        if self.script_config.Game.Enabled or self.script_config.Game.CloseOnFinish:
+        if self._needs_game(self.script_config):
             if self.script_config.Game.Type == "Emulator":
                 if self._device_provider is not None:
                     self.emulator_manager = await self._device_provider(
@@ -325,7 +331,7 @@ class GeneralManager(ScriptManagerBase):
                     if script_config.Game.Type == "Emulator"
                     else self.game_process_manager
                 )
-                if script_config.Game.Enabled or script_config.Game.CloseOnFinish
+                if self._needs_game(script_config)
                 else None,
             )
             logger.info(

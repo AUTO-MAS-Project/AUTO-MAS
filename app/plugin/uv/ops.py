@@ -114,14 +114,14 @@ def candidates() -> list[str]:
     """返回本轮去重后的发行源顺序。"""
     from app.core.config import Config
 
-    return source_candidates(Config.data_path)
+    return source_candidates(Config.cache_path)
 
 
 async def mark_ok(mirror_url: str) -> None:
     """记录已成功的内置发行源。"""
     from app.core.config import Config
 
-    remember_source(mirror_url, Config.data_path)
+    remember_source(mirror_url, Config.cache_path)
 
 
 def _pinned_versions(pinned: list[str]) -> dict[str, str]:
@@ -953,7 +953,6 @@ async def prepare_environment(
         return
 
     from app.core import Config
-    from app.utils.common.tools import to_pep440
 
     from ..runtime.metadata import validate_install_metadata
     from ..types import CORE_DISTRIBUTION_NAME, CORE_PLUGIN_NAME
@@ -1389,7 +1388,7 @@ async def prepare_environment(
                     CORE_DISTRIBUTION_NAME
                 ) and (requirement.marker is None or requirement.marker.evaluate()):
                     if not requirement.specifier.contains(
-                        to_pep440(core_version), prereleases=True
+                        core_version, prereleases=True
                     ):
                         raise PluginError(
                             f"插件升级后仍不兼容主程序：{record.info.plugin_name}"

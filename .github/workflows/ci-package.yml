@@ -94,6 +94,9 @@ jobs:
         with:
           python-version: '3.12'
 
+      - name: 安装版本解析依赖
+        run: python -m pip install --disable-pip-version-check --quiet packaging==25.0
+
       - name: 分配并推送 SDK 开发修订
         id: assign
         if: ${{ !inputs.sync_sdk_tags }}

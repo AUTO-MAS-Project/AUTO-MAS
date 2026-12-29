@@ -25,11 +25,26 @@ from packaging.specifiers import InvalidSpecifier, SpecifierSet
 from packaging.utils import canonicalize_name
 from packaging.version import InvalidVersion, Version
 
-from app.plugin.requirements import without_yanked_pin_exemption
+from app.plugin.requirements import (
+    active_requirements as _active_requirements,
+)
+from app.plugin.requirements import (
+    without_yanked_pin_exemption,
+)
+from app.plugin.requirements import (
+    write_core_metadata_wheel as write_core_metadata,
+)
+from app.plugin.runtime.solver_input import extract_host_deps_from_lock
+from app.plugin.uv_commands import (
+    build_uv_compile_args,
+    build_uv_install_args,
+)
+from app.plugin.uv_commands import (
+    classify_uv_failure as classify_uv_failure,
+)
 from app.utils import ProcessRunner, get_logger
 from app.utils.common.environment import is_development_environment
 from app.utils.common.proxy_env import proxy_environment
-from app.utils.common.tools import to_pep440
 
 from ..errors import PluginError, PluginPrecheckError, VersionConflict
 from ..types import (
@@ -91,7 +106,7 @@ def _resolution_cache_enabled() -> bool:
 def _resolution_cache_path() -> Path:
     from app.core import Config
 
-    return Config.data_path / _RESOLUTION_CACHE_FILE
+    return Config.cache_path / _RESOLUTION_CACHE_FILE
 
 
 def _read_resolution_cache(key: str) -> str | None:
@@ -278,57 +293,6 @@ def _write_install_requirements(resolved: Path) -> Path:
     return install_file
 
 
-def classify_uv_failure(
-    code: int, detail: str
-) -> Literal["unavailable", "missing", "conflict", "tool_error"]:
-    """网络诊断优先于同次的无解提示。参数等工具错误不能靠换源修复。"""
-    diagnostic = " ".join(detail.lower().split())
-    if any(
-        hint in diagnostic
-        for hint in (
-            "failed to fetch",
-            "failed to download",
-            "failed to connect",
-            "timed out",
-            "http status",
-            "forbidden",
-            "unauthorized",
-            "invalid metadata",
-            "failed to read metadata",
-            "certificate verify failed",
-            "dns error",
-            "connection refused",
-            "connection reset",
-            "network is unreachable",
-            "error sending request",
-        )
-    ) or re.search(r"an index \(.+?\) returned (?:an? )?[45]\d\d\b", diagnostic):
-        return "unavailable"
-    if code != 1:
-        return "tool_error"
-    if "no solution found" not in diagnostic:
-        return "unavailable"
-    if (
-        any(
-            hint in diagnostic
-            for hint in (
-                "not found",
-                "no version",
-                "missing version",
-                "no matching distribution",
-                "only the following versions",
-                "only versions",
-                "all versions of ",
-                "no wheels",
-            )
-        )
-        or re.search(r"\bonly [^ {}]+(\{[^{}]*\}[^ ]*)? is available\b", diagnostic)
-        or ("all of:" in diagnostic and "depend on one of:" in diagnostic)
-    ):
-        return "missing"
-    return "conflict"
-
-
 def _uv_failure(
     code: int, detail: str
 ) -> Literal["unavailable", "missing", "conflict"]:
@@ -355,21 +319,15 @@ async def _install_resolved(
     destination.mkdir(parents=True, exist_ok=True)
     try:
         result = await ProcessRunner.run_process(
-            ensure(),
-            "pip",
-            "install",
-            "--python",
-            sys.executable,
-            "--target",
-            str(destination),
-            "--no-deps",
-            *(("--only-binary", ":all:") if only_binary else ()),
-            "--requirements",
-            str(requirements),
-            "--index-url",
-            mirror,
-            "--prerelease",
-            "allow",
+            *build_uv_install_args(
+                uv_bin=ensure(),
+                python=sys.executable,
+                target=destination,
+                requirements=requirements,
+                no_deps=True,
+                only_binary=only_binary,
+                index_url=mirror,
+            ),
             timeout=600,
             env=_dependency_proxy_environment(),
             kill_tree_on_cancel=True,
@@ -537,74 +495,20 @@ def host_constraints() -> list[str]:
 async def locked_dependencies(
     *, project: str, lockfile: str, python_version: str
 ) -> list[str]:
-    """导出目标主程序的锁定运行依赖，并按目标 Python 和当前平台筛选条件。"""
-    declaration = tomllib.loads(project)["project"]
-    lock = tomllib.loads(lockfile)
-    if not SpecifierSet(lock["requires-python"]).contains(python_version):
-        raise ValueError("目标 Python 版本不满足锁文件声明")
-    root_package = next(
-        (
-            item
-            for item in lock["package"]
-            if canonicalize_name(item["name"]) == canonicalize_name(declaration["name"])
-        ),
-        None,
+    """导出目标主程序的锁定运行依赖，复用求解输入内核的纯 Python 锁解析。"""
+    environment = cast(dict[str, str], default_environment())
+    environment.update(
+        python_full_version=python_version,
+        python_version=".".join(python_version.split(".")[:2]),
+        implementation_version=python_version,
     )
-    if root_package is None or root_package["version"] != declaration["version"]:
-        raise ValueError("目标锁文件与主程序版本不一致")
-    declared = [Requirement(raw) for raw in declaration["dependencies"]]
-    locked = []
-    for item in root_package["metadata"]["requires-dist"]:
-        extras = f"[{','.join(item['extras'])}]" if item.get("extras") else ""
-        requirement = f"{item['name']}{extras}{item.get('specifier', '')}"
-        if item.get("marker"):
-            requirement += f"; {item['marker']}"
-        locked.append(Requirement(requirement))
-    for requirements in (declared, locked):
-        for requirement in requirements:
-            requirement.name = canonicalize_name(requirement.name)
-    if {str(item) for item in declared} != {str(item) for item in locked}:
-        raise ValueError("目标锁文件与主程序依赖声明不一致")
-    with tempfile.TemporaryDirectory(prefix="auto-mas-host-lock-") as temporary:
-        root = Path(temporary)
-        (root / "pyproject.toml").write_text(project, encoding="utf-8")
-        (root / "uv.lock").write_text(lockfile, encoding="utf-8")
-        result = await ProcessRunner.run_process(
-            ensure(),
-            "export",
-            "--project",
-            str(root),
-            "--frozen",
-            "--no-default-groups",
-            "--no-emit-workspace",
-            "--no-hashes",
-            "--no-header",
-            "--no-annotate",
-            "--offline",
-            timeout=60,
-            kill_tree_on_cancel=True,
-        )
-        if result.returncode != 0:
-            logger.warning("目标锁定依赖导出失败：{}", str(result.stderr)[-2000:])
-            raise PluginError(
-                "无法读取目标主程序锁定依赖", payload={"detail": result.stderr}
-            )
-        environment = cast(dict[str, str], default_environment())
-        environment.update(
-            python_full_version=python_version,
-            python_version=".".join(python_version.split(".")[:2]),
-            implementation_version=python_version,
-        )
-        dependencies = []
-        for line in str(result.stdout).splitlines():
-            if not line.strip() or line.startswith("#"):
-                continue
-            requirement = Requirement(line)
-            if requirement.marker and not requirement.marker.evaluate(environment):
-                continue
-            requirement.marker = None
-            dependencies.append(str(requirement))
-        return dependencies
+    _, constraints = extract_host_deps_from_lock(
+        pyproject_text=project,
+        lock_text=lockfile,
+        python_version=python_version,
+        marker_env=environment,
+    )
+    return constraints
 
 
 def plugin_targets(
@@ -748,36 +652,6 @@ def plugin_targets(
     return targets
 
 
-def write_core_metadata(
-    directory: Path, version: str, dependencies: Sequence[str]
-) -> Path:
-    """生成仅携带目标 core 版本和依赖声明的临时 wheel，供解析器联合求解而不安装实际程序。"""
-    safe = CORE_DISTRIBUTION_NAME.replace("-", "_")
-    info = f"{safe}-{version}.dist-info"
-    path = directory / f"{safe}-{version}-py3-none-any.whl"
-    with ZipFile(path, "w", ZIP_DEFLATED) as wheel:
-        wheel.writestr(
-            f"{info}/METADATA",
-            "\n".join(
-                [
-                    "Metadata-Version: 2.1",
-                    f"Name: {CORE_DISTRIBUTION_NAME}",
-                    f"Version: {version}",
-                    "Summary: Bundled AUTO-MAS SDK dependency contract",
-                    *(f"Requires-Dist: {Requirement(dep)}" for dep in dependencies),
-                    "",
-                    "",
-                ]
-            ),
-        )
-        wheel.writestr(
-            f"{info}/WHEEL",
-            "Wheel-Version: 1.0\nGenerator: auto-mas\nRoot-Is-Purelib: true\nTag: py3-none-any\n",
-        )
-        wheel.writestr(f"{info}/RECORD", "")
-    return path
-
-
 def write_raw_metadata_wheel(
     directory: Path, name: str, version: str, raw_meta: str
 ) -> Path:
@@ -895,7 +769,7 @@ async def resolve_environment(
     ``retry_note``：调用方预期可能无解、无解后会换一组目标再求解时给出（写进日志）；
     这时镜像判定无解只记 INFO，别的失败照旧 WARNING。
     """
-    version = to_pep440(core_version)
+    version = str(Version(core_version))
     only_binary = not is_development_environment()
     with tempfile.TemporaryDirectory(prefix="auto-mas-resolve-") as temporary:
         root = Path(temporary)
@@ -1039,32 +913,23 @@ async def resolve_environment(
         for index, mirror in enumerate(mirrors):
             # 每次求解都使用新的输出文件，避免 uv 把旧锁定结果当作版本偏好。
             resolved = root / f"requirements-{index + 1}.txt"
-            args = [
-                ensure(),
-                "pip",
-                "compile",
-                str(requirements),
-                "--refresh",
-                "--python",
-                sys.executable,
-                "--python-version",
-                python_version or platform.python_version(),
-                "--output-file",
-                str(resolved),
-                "--no-header",
-                "--no-annotate",
-                *(("--only-binary", ":all:") if only_binary else ()),
-                "--find-links",
-                str(links),
-                "--index-url",
-                mirror,
-                "--prerelease",
-                "allow",
-            ]
-            if preserved_constraint_file is not None:
-                args.extend(["--constraint", str(preserved_constraint_file)])
-            for package in excluded:
-                args.extend(["--no-emit-package", package])
+            args = build_uv_compile_args(
+                uv_bin=ensure(),
+                requirements=requirements,
+                output_file=resolved,
+                python=sys.executable,
+                python_version=python_version or platform.python_version(),
+                only_binary=only_binary,
+                find_links=(links,),
+                constraints=(
+                    (preserved_constraint_file,)
+                    if preserved_constraint_file is not None
+                    else ()
+                ),
+                index_url=mirror,
+                no_emit_packages=excluded,
+                refresh=True,
+            )
             try:
                 result = await ProcessRunner.run_process(
                     *args,
@@ -1192,17 +1057,7 @@ def active_requirements(
     extra: str = "",
 ) -> list[Requirement]:
     """返回指定 extra 上下文下生效的 PEP 508 依赖列表（extra="" 为基础依赖）。"""
-    env = {"extra": extra}
-    active: list[Requirement] = []
-    for raw in requires:
-        try:
-            req = Requirement(raw)
-        except InvalidRequirement:
-            continue
-        if req.marker is not None and not req.marker.evaluate(env):
-            continue
-        active.append(req)
-    return active
+    return list(_active_requirements(requires, {"extra": extra}))
 
 
 def dependency_closure(
@@ -1338,7 +1193,7 @@ def audit_installed_package(
         host_pins[canonicalize_name(pin.name)] = pin.specifier
 
     try:
-        core_pep = Version(to_pep440(core_version))
+        core_pep = Version(core_version)
         py_ver = Version(platform.python_version())
     except InvalidVersion as error:
         return InstalledPackageAudit(

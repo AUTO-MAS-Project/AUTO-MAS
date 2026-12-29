@@ -1,6 +1,7 @@
 """应用运行环境：只有显式 production 才启用生产行为。"""
 
 import os
+from pathlib import Path
 from typing import Literal
 
 ApplicationEnvironment = Literal["development", "production"]
@@ -22,3 +23,8 @@ def is_development_environment() -> bool:
 def install_zzzod_for_development() -> bool:
     """开发环境可要求空白配置也安装测试插件。"""
     return is_development_environment() and os.getenv("AUTO_MAS_ZZZOD_ADAPTER") == "1"
+
+
+def state_directory(work_path: Path | None = None) -> Path:
+    """宿主和子执行器共用的状态目录。独立工具按进程工作目录定位，无需初始化宿主。"""
+    return (work_path if work_path is not None else Path.cwd()) / "state"

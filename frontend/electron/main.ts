@@ -2417,6 +2417,8 @@ if (process.platform === 'win32') {
 
 app.on('second-instance', (_event, argv) => {
   if (keepAwakeForScheduledWakeup(argv)) return
+  // 延迟自启到达前用户可能已手动启动，不打断当前窗口或托盘状态。
+  if (argv.includes('--auto-start')) return
   if (mainWindow) {
     showMainWindow()
   }
