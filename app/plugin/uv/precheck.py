@@ -106,7 +106,7 @@ def _resolution_cache_enabled() -> bool:
 def _resolution_cache_path() -> Path:
     from app.core import Config
 
-    return Config.data_path / _RESOLUTION_CACHE_FILE
+    return Config.cache_path / _RESOLUTION_CACHE_FILE
 
 
 def _read_resolution_cache(key: str) -> str | None:

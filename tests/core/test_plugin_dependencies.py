@@ -218,7 +218,7 @@ async def test_last_success_precedes_official_without_duplicates(monkeypatch, tm
     from app.core import Config
     from app.plugin.package_indexes import DEFAULT_MIRRORS, OFFICIAL_MIRROR
 
-    monkeypatch.setattr(Config, "data_path", tmp_path / "data")
+    monkeypatch.setattr(Config, "cache_path", tmp_path / "cache")
     assert ops.candidates()[0] == OFFICIAL_MIRROR
     mirror = "https://mirrors.aliyun.com/pypi/simple/"
     await ops.mark_ok(mirror)
@@ -509,7 +509,7 @@ async def test_blank_data_root_cached_empty_resolution_replaces_environment(
         core = registry.by_name("auto_mas_core")
         assert core is not None and core.info.state == PluginState.ENABLED
         assert len(compilations) >= 1
-        assert (config.data_path / precheck._RESOLUTION_CACHE_FILE).is_file()
+        assert (config.cache_path / precheck._RESOLUTION_CACHE_FILE).is_file()
     finally:
         await manager.shutdown()
 

@@ -187,7 +187,7 @@ function escapeRegExp(text: string): string {
  */
 export function redactPaths(text: string, viewDir: string): string {
   let result = text
-  // 视图是 <安装目录>/data/mfw/<12hex>，先换最长的
+  // 视图是 <安装目录>/cache/mfw/<12hex>，先换最长的
   const installRoot = path.resolve(viewDir, '..', '..', '..')
   for (const [target, label] of [
     [viewDir, '<视图>'],

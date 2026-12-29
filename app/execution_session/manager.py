@@ -2,7 +2,7 @@
 
 import asyncio
 from collections import Counter
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Awaitable, Callable, Iterable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from itertools import count
@@ -352,20 +352,22 @@ class ExecutionSessionManager:
                 settings.mode = mode
                 self._local_config.write(settings)
 
-    def bind_local_channel(
-        self, bind: Callable[[list[LocalChannel]], LocalChannel]
+    async def bind_local_channel(
+        self, bind: Callable[[list[LocalChannel]], Awaitable[LocalChannel]]
     ) -> None:
         if self._local_config is None:
             raise SessionUnsupported("local_preview_unavailable")
-        settings = self._local_config.read()
-        if settings.mode != "local-rdp" or self.local_mode_busy():
-            raise SessionConflict("local_session_mode_busy")
-        channel = bind(settings.channels)
-        settings.channels = [
-            item for item in settings.channels if item.id != channel.id
-        ]
-        settings.channels.append(channel)
-        self._local_config.write(settings)
+        # 凭据与通道分文件保存。等凭据落盘期间阻止切换模式或打开会话。
+        with self.rdp_environment_operation(expected_mode="local-rdp"):
+            settings = self._local_config.read()
+            channel = await bind(settings.channels)
+            if self._quitting or self._local_config.read() != settings:
+                raise SessionConflict("local_session_mode_busy")
+            settings.channels = [
+                item for item in settings.channels if item.id != channel.id
+            ]
+            settings.channels.append(channel)
+            self._local_config.write(settings)
 
     def quit_activity(self, kind: str) -> tuple[bool, bool]:
         """Report provider occupancy and admitted tasks; do not change either."""

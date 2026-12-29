@@ -114,14 +114,14 @@ def candidates() -> list[str]:
     """返回本轮去重后的发行源顺序。"""
     from app.core.config import Config
 
-    return source_candidates(Config.data_path)
+    return source_candidates(Config.cache_path)
 
 
 async def mark_ok(mirror_url: str) -> None:
     """记录已成功的内置发行源。"""
     from app.core.config import Config
 
-    remember_source(mirror_url, Config.data_path)
+    remember_source(mirror_url, Config.cache_path)
 
 
 def _pinned_versions(pinned: list[str]) -> dict[str, str]:

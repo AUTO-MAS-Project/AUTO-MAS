@@ -1169,6 +1169,7 @@ async def _execute_confirmed_plan(tmp_path, plan):
                 "pluginBatch": {"lifecycle": plan},
                 "backup": {
                     "lifecycle": True,
+                    "directories": ["config", "data"],
                     "beforeDigest": source_digest(inventory(tmp_path)),
                 },
             }
@@ -1662,19 +1663,21 @@ async def test_batch_exit_digest_reuses_only_valid_snapshot(
 
     _, _, plan = await installed_batch({"probe": ()}, ["probe"], upgrades=["probe"])
     op = plan["operationId"]
-    stable = tmp_path / "history/old"
+    from app.core.operation_backup import BackupSnapshot
+
+    stable = tmp_path / "config/old"
     stable.parent.mkdir(exist_ok=True)
     stable.write_bytes(b"abc")
     os.utime(stable, (1600000000, 1600000000))
     state = tmp_path / "data/plugin-state"
     state.mkdir(parents=True)
     (state / "value").write_bytes(b"before")
-    recent = tmp_path / "history/new"
+    recent = tmp_path / "config/new"
     recent.write_bytes(b"one")
     stamp = recent.stat()
     active = _active_path(tmp_path)
     active.parent.mkdir(parents=True, exist_ok=True)
-    job = Confirmed(plan, "owner", "lease")
+    job = Confirmed(plan, "owner", "lease", BackupSnapshot())
     published = await asyncio.wait_for(job.ready, timeout=10)
     archive = tmp_path / published["backup"]["archivePath"]
     saved_archive = archive.read_bytes()
@@ -1691,6 +1694,7 @@ async def test_batch_exit_digest_reuses_only_valid_snapshot(
                 "pluginBatch": {"lifecycle": plan},
                 "backup": {
                     "lifecycle": True,
+                    "directories": published["backup"]["directories"],
                     "beforeDigest": published["sourceDigest"],
                 },
             }

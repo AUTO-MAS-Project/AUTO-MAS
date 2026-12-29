@@ -199,6 +199,9 @@ class AppConfig:
         self.source_path = Path(__file__).resolve().parents[3]
         self.resource_path = self.source_path / "res"
         self.config_path = self.work_path / "config"
+        self.cache_path = self.work_path / "cache"
+        self.state_path = _utils_environment.state_directory(self.work_path)
+        self.backup_path = self.work_path / "backup"
         self.data_path = self.work_path / "data"
         self.debug_path = self.work_path / "debug"
         self.history_path = self.work_path / "history"

@@ -16,12 +16,12 @@ from app.utils.common import hpatchz
 async def test_cold_hpatchz_fetch_uses_proxy_and_warm_cache_is_local(
     tmp_path, monkeypatch
 ):
+    monkeypatch.chdir(tmp_path)
     monkeypatch.setattr(hpatchz, "_HPATCHZ_MEMBER", "windows64/hpatchz.exe")
     archive = BytesIO()
     with ZipFile(archive, "w") as zip_file:
         zip_file.writestr(hpatchz._HPATCHZ_MEMBER, b"fixture, not an executable")
     payload = archive.getvalue()
-    monkeypatch.setattr(hpatchz, "_HPATCHZ_CACHE_DIR", tmp_path)
     monkeypatch.setattr(hpatchz.update_native, "HPATCHZ_FILENAME", "hpatchz.exe")
     monkeypatch.setattr(
         hpatchz, "_HPATCHZ_ZIP_SHA256", hashlib.sha256(payload).hexdigest()
@@ -34,10 +34,11 @@ async def test_cold_hpatchz_fetch_uses_proxy_and_warm_cache_is_local(
         get = AsyncMock(return_value=response)
         client.return_value.__aenter__.return_value.get = get
         result = await hpatchz.ensure_hpatchz(proxy=proxy)
+        assert result.parent == tmp_path / "cache/hpatchz"
         assert client.call_args.kwargs["proxy"] is proxy
         get.assert_awaited_once_with(hpatchz._HPATCHZ_URL)
         assert result.read_bytes() == b"fixture, not an executable"
-        assert await hpatchz.ensure_hpatchz(proxy=proxy) == result
+        assert await hpatchz.ensure_hpatchz(cache=result.parent, proxy=proxy) == result
         assert client.call_count == 1
 
 

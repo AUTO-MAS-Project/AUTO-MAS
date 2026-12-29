@@ -3,6 +3,15 @@ import type { ReleaseQueryIssue } from './runtime/pluginConflictReport'
 import type { RuntimeClient } from './runtime/client'
 import type { OperationCommand } from './runtime/protocol'
 
+const currentRoots = ['config', 'data'] as const
+const legacyRoots = [...currentRoots, 'history'] as const
+
+export function backupDirectories(capabilities?: readonly string[]) {
+  return capabilities?.includes('operation.two_dir_backup.v1')
+    ? [...currentRoots]
+    : [...legacyRoots]
+}
+
 type Obj = Record<string, unknown>
 function object(value: unknown): Obj {
   if (!value || typeof value !== 'object' || Array.isArray(value))
@@ -10,9 +19,17 @@ function object(value: unknown): Obj {
   return Object.fromEntries(Object.entries(value))
 }
 
-function checkedBackup(value: unknown, id: string, kind: string, online: boolean) {
+function sameRoots(value: unknown, target: readonly string[]) {
+  return (
+    Array.isArray(value) &&
+    value.length === target.length &&
+    target.every((root, index) => value[index] === root)
+  )
+}
+
+function checkedBackup(value: unknown, id: string, kind: string, online: boolean, twoDir: boolean) {
   const b = object(value)
-  if (JSON.stringify(b.directories) !== JSON.stringify(['config', 'data', 'history']))
+  if (!sameRoots(b.directories, twoDir ? currentRoots : legacyRoots))
     throw new Error('备份目录清单无效')
   if (
     kind === 'first_run' &&
@@ -67,7 +84,8 @@ type BackupRequest = { operationId: string; ownerId: string; instanceId: string 
 
 export async function onlineBackup(
   request: BackupRequest,
-  control: (endpoint: 'change-drain/backup', body: BackupRequest) => Promise<Response>
+  control: (endpoint: 'change-drain/backup', body: BackupRequest) => Promise<Response>,
+  twoDir = false
 ) {
   let response: Response
   let payload: Obj
@@ -91,7 +109,13 @@ export async function onlineBackup(
       detail.canSafelyResume === true
     )
   }
-  const result = checkedBackup(payload.backup, request.operationId, 'online_plugin_batch', true)
+  const result = checkedBackup(
+    payload.backup,
+    request.operationId,
+    'online_plugin_batch',
+    true,
+    twoDir
+  )
   if (typeof payload.sourceDigest === 'string') result.beforeDigest = payload.sourceDigest
   return result
 }
@@ -105,6 +129,10 @@ export class OperationHandoff {
   ) {}
 
   private async run(command: OperationCommand) {
+    return (await this.checkedRun(command)).result.details
+  }
+
+  private async checkedRun(command: OperationCommand) {
     const r = await this.runtime.operation(command, this.id, this.dataRoot)
     if (
       r.protocolErrors.length ||
@@ -121,7 +149,7 @@ export class OperationHandoff {
         typeof details.retryable === 'boolean' ? details.retryable : r.result.retryable,
         r.result.message
       )
-    return details
+    return r
   }
 
   async verifyTakeover() {
@@ -130,10 +158,20 @@ export class OperationHandoff {
     return result
   }
 
-  async quiescentBackup(kind: string) {
-    const result = await this.run('backup-quiescent')
+  async quiescentBackup(kind: string, requested?: unknown) {
+    const run = await this.checkedRun('backup-quiescent')
+    const result = run.result.details
     if (result.oldBackendExited !== true) throw new Error('Runtime 未确认旧后端退出')
-    return checkedBackup(result.backup, this.id, kind, false)
+    // 旧批次的完整三目录快照可能由新版 Runtime 复用或重备。以已落盘的范围为准。
+    const roots = requested === undefined ? backupDirectories(run.hello.capabilities) : requested
+    const twoDir = sameRoots(roots, currentRoots)
+    if (
+      twoDir
+        ? !run.hello.capabilities.includes('operation.two_dir_backup.v1')
+        : !sameRoots(roots, legacyRoots)
+    )
+      throw new Error('备份目录清单无效')
+    return checkedBackup(result.backup, this.id, kind, false, twoDir)
   }
 
   async swap() {
