@@ -6,7 +6,7 @@ import asyncio
 from uuid import UUID
 
 from app.core import BackgroundTaskManager, Config, Downloads, Plugin
-from app.core.background_tasks import BackgroundTaskGroup
+from app.core.background_tasks import BackgroundTaskGroup, wait_until_settled
 from app.models.schema import DownloadRequest
 from app.models.task import TaskMode, WSTaskPrefetchData
 from app.services.common.update.prefetch import PREFETCH_PATHS_KEY
@@ -25,6 +25,9 @@ class PrefetchSession:
         self.requests: dict[str, DownloadRequest] = {}
         self._targets: dict[str, dict[str, None]] = {}
         self.check = check or self._check
+        self._devices: dict[UUID, asyncio.Task] = {}
+        self._device_lane = asyncio.Lock()
+        self._stopping = False
         self._progress_group: BackgroundTaskGroup | None = None
 
     async def _set_progress(self, value: WSTaskPrefetchData | None) -> None:
@@ -131,6 +134,98 @@ class PrefetchSession:
                 )
                 self._progress_group.spawn(self._report_progress, retain_result=False)
 
+    def _schedule_device(self, script, entry) -> None:
+        from app.models.config import ScriptEntry
+
+        if (
+            self._stopping
+            or self.task.info.mode != TaskMode.AUTO_PROXY
+            or not isinstance(entry, ScriptEntry)
+            or script.info.execution_session.kind != "main"
+        ):
+            return
+        decl = Plugin.script_decl(entry)
+        if decl is None or decl.device_prefetch is None:
+            return
+        self._devices[script.uid] = asyncio.create_task(
+            self._prepare_device(script, entry), name=f"device-prefetch:{script.uid}"
+        )
+
+    async def _prepare_device(self, script, entry):
+        from app.core import GameManager
+        from app.plugin.base.game import DeviceSubscribeError
+        from app.task.game import acquire_configured_device
+        from app.task.user_expander import _automatic_task_config
+
+        # 同一队列串行准备设备，后台工作只尝试一次取锁。忙时交给正式订阅补做。
+        async with self._device_lane:
+            if self._stopping or Config.ScriptConfig.get(entry.uid) is not entry:
+                return None
+            ticket = await entry.try_lock_x(cascade=False)
+            if ticket is None:
+                return None
+            try:
+                if Config.ScriptConfig.get(entry.uid) is not entry:
+                    return None
+                with (
+                    Plugin.execution_adapter(entry) as (decl, _),
+                    _automatic_task_config(entry, self.task.info.mode),
+                ):
+                    if decl.device_prefetch is None:
+                        return None
+                    prepare = await decl.device_prefetch(script, entry)
+                    if prepare is None or self._stopping:
+                        return None
+                    try:
+                        # 预处理和队列正在执行的托管可能竞争同一设备，不能阻挡后者。
+                        async with asyncio.timeout(5):
+                            lease, device = await acquire_configured_device(
+                                entry,
+                                subscriber_id=script.uid,
+                                usage=f"{script.info.name} 预更新",
+                            )
+                    except (
+                        TimeoutError,
+                        DeviceSubscribeError,
+                        ValueError,
+                        OSError,
+                        RuntimeError,
+                    ) as exc:
+                        await script.append_log(
+                            f"预更新暂未取得设备，派发时重新准备：{exc}\n"
+                        )
+                        return None
+                    if lease is None:
+                        return None
+                    try:
+                        if self._stopping or device is None:
+                            return None
+                        return await prepare(device)
+                    finally:
+                        try:
+                            await wait_until_settled(
+                                asyncio.create_task(GameManager.unsubscribe(lease))
+                            )
+                        except Exception as exc:
+                            # unsubscribe 在 finally 归还订阅。保留逐设备结果，派发时重新订阅。
+                            await script.append_log(
+                                f"预更新释放设备时出现异常：{exc}\n"
+                            )
+            finally:
+                await wait_until_settled(asyncio.create_task(entry.unlock(ticket)))
+        return None
+
+    async def wait_device(self, script) -> object | None:
+        """先等临时订阅和托管锁归还。设备级失败由插件结果传递，不影响其他账号。"""
+        worker = self._devices.get(script.uid)
+        if worker is None:
+            return None
+        try:
+            return await worker
+        finally:
+            if worker.done():
+                self._devices.pop(script.uid, None)
+
     async def start(self) -> None:
         """在获取专项配置锁前检查本次可执行脚本的预下载需求，收集完成后统一提交下载申请。"""
         collected: list[tuple[str, list[DownloadRequest]]] = []
@@ -143,6 +238,7 @@ class PrefetchSession:
             if entry is not None and (
                 script._config_ref is None or script._config_ref() is entry
             ):
+                self._schedule_device(script, entry)
                 requirements = await self._requirements(script, entry)
                 if requirements is not None:
                     collected.append((script.info.name, requirements))
@@ -175,8 +271,23 @@ class PrefetchSession:
             await script.commit()
         return paths
 
+    def stop_devices(self) -> None:
+        """受理停止时同步禁止后续设备操作，等待实际收尾留给 close。"""
+        if self._stopping:
+            return
+        self._stopping = True
+        for worker in self._devices.values():
+            if not worker.done():
+                worker.cancel()
+
     async def close(self) -> None:
         """停止进度汇总并清空显示，按资源键释放本 L2 的全部引用，停写未确认时保留错误。"""
+        self.stop_devices()
+        if self._devices:
+            await wait_until_settled(
+                asyncio.gather(*self._devices.values(), return_exceptions=True)
+            )
+            self._devices.clear()
         if self._progress_group is not None:
             await BackgroundTaskManager.unregister_group(self._progress_group)
             self._progress_group = None

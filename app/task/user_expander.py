@@ -91,6 +91,8 @@ async def _run_with_task_config(
 
 class UserExpander[ScriptConfigT: ScriptConfigType | ScriptEntry](TaskBase):
     history: TaskHistorySession
+    # 不持久化或跨桌面传递。正式订阅可能改绑，使用前由适配器复核设备身份。
+    device_preparation: object | None = None
 
     def __init__(
         self,

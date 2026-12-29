@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Annotated, Literal
+from typing import TYPE_CHECKING, Annotated, ClassVar, Literal
 from uuid import UUID
 
 from blinker import Signal
@@ -199,6 +199,18 @@ class GameDeviceEntry(DualKeyEntry):
 
 class GameEntry(ConfigEntry):
     """游戏主配置上界。插件继承后加自己的字段，并注册进 GameConfig。"""
+
+    # 同一托管可在账号间顺序切换同类客户端，整个过程中仍独占串行名额。
+    serial_account_switch: ClassVar[bool] = False
+
+    def can_switch_serial_game(self, other: GameEntry) -> bool:
+        return (
+            self.serial_account_switch
+            and self.info.type == "client"
+            and type(self) is type(other)
+            and other.info.type == "client"
+            and self.uid != other.uid
+        )
 
     class Ui(ConfigEntry.Ui):
         tag: Virtual[TagItem] = None

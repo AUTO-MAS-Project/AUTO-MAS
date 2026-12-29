@@ -85,6 +85,7 @@ const instanceActions = [
   'minimize',
   'maximize',
   'open_store',
+  'update_game',
   'install_app',
   'delete_instance',
 ] as const
@@ -106,6 +107,7 @@ function running(action: Action) {
 }
 function label(action: Action) {
   const key = {
+    update_game: 'update',
     install_app: 'installApp',
     delete_instance: 'deleteInstance',
   }
