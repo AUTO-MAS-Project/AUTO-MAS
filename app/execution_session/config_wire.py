@@ -9,11 +9,22 @@ from datetime import date, datetime, time, timedelta
 from decimal import Decimal
 from enum import Enum
 from pathlib import Path, PurePath
-from typing import TYPE_CHECKING, Any, get_args
+from types import UnionType
+from typing import TYPE_CHECKING, Annotated, Any, Union, get_args, get_origin
 from uuid import UUID
 
-from pydantic import BaseModel, TypeAdapter, ValidationError
+from pydantic import (
+    AfterValidator,
+    BaseModel,
+    BeforeValidator,
+    InstanceOf,
+    PlainValidator,
+    TypeAdapter,
+    ValidationError,
+    WrapValidator,
+)
 
+from app.config.core.manager import TriggerChangePending, TriggerUnavailable
 from app.config.errors import (
     ConfigAggregateError,
     ConfigError,
@@ -21,7 +32,7 @@ from app.config.errors import (
     ConfigRemoveRejected,
     DeletedNodeError,
 )
-from app.config.fields import is_trigger_model_field, is_virtual_model_field
+from app.config.fields import is_reactive_model_field
 from app.config.fields.exposure import is_secret_field
 
 from .errors import SessionUnavailable
@@ -84,6 +95,29 @@ def _model_fields(cls: type[BaseModel]) -> dict:
     return fields
 
 
+def _stored_type(annotation: Any) -> Any:
+    """校验已构造模型的存储类型和声明约束，输入转换只在原生构造时执行。"""
+    origin = get_origin(annotation)
+    if origin is Annotated:
+        base, *metadata = get_args(annotation)
+        constraints = [
+            item
+            for item in metadata
+            if not isinstance(
+                item, (BeforeValidator, AfterValidator, PlainValidator, WrapValidator)
+            )
+        ]
+        value = _stored_type(base)
+        return Annotated[value, *constraints] if constraints else value
+    if origin in (list, tuple, dict, set, frozenset, UnionType, Union):
+        container = Union if origin is UnionType else origin
+        return container[tuple(map(_stored_type, get_args(annotation)))]
+    if isinstance(annotation, type) and issubclass(annotation, BaseModel):
+        # 子模型在解包时已逐字段核验，不能再次运行其模型校验器。
+        return InstanceOf[annotation]
+    return annotation
+
+
 def _restore_model(
     cls: type[BaseModel],
     values: dict,
@@ -103,7 +137,7 @@ def _restore_model(
         ):
             raise TypeError("嵌套模型字段与声明不符")
         for name, spec in fields.items():
-            adapter = TypeAdapter(spec.rebuild_annotation())
+            adapter = TypeAdapter(_stored_type(spec.rebuild_annotation()))
             values[name] = adapter.validate_python(values[name], strict=True)
     return cls.model_construct(_fields_set=supplied, **values, **extra)
 
@@ -165,8 +199,10 @@ def encode_fields(entry: ConfigEntry, fields: dict, *, cold: bool = False) -> Fr
         row = {}
         for key in names:
             spec = type(obj).model_fields[key]
-            if is_virtual_model_field(spec) or (
-                not cold and is_trigger_model_field(spec)
+            # 热态响应式字段按需读取。冷态只携带输入本身，保留原生 fields_set，
+            # 不求值虚拟属性，是否写入由宿主的 ConfigEntry.update 决定。
+            if is_reactive_model_field(spec) and not (
+                cold and key in obj.model_fields_set
             ):
                 continue
             value = obj.__dict__.get(key)
@@ -234,6 +270,20 @@ _ERRORS = {
     )
 }
 
+_TRIGGER_REASONS = {
+    "trigger_target_not_found",
+    "trigger_field_not_found",
+    "trigger_requires_committed_configuration",
+    "trigger_target_unavailable",
+    "trigger_cannot_cancel_itself",
+    "trigger_unavailable",
+    "trigger_target_locked",
+    "trigger_owner_stopping",
+    "trigger_not_editable",
+    "trigger_target_changed",
+    "trigger_busy",
+}
+
 
 def pack_error(error: Exception) -> Frame:
     """异常只传分类与字段位置。校验输入、插件原文及宿主文件路径留在宿主。"""
@@ -245,6 +295,14 @@ def pack_error(error: Exception) -> Frame:
         }
     if isinstance(error, DeletedNodeError):
         return {"kind": "DeletedNodeError", "uid": str(error.uid)}
+    if isinstance(error, TriggerChangePending):
+        return {"kind": "TriggerChangePending"}
+    if isinstance(error, TriggerUnavailable):
+        reason = str(error)
+        return {
+            "kind": "TriggerUnavailable",
+            "reason": reason if reason in _TRIGGER_REASONS else "trigger_unavailable",
+        }
     if isinstance(error, ConfigPersistenceError):
         return {"kind": "ConfigPersistenceError", "phase": error.phase}
     if isinstance(error, ValidationError):
@@ -271,6 +329,10 @@ def unpack_error(data: Frame) -> Exception:
         )
     if kind == "DeletedNodeError":
         return DeletedNodeError(data["uid"])
+    if kind == "TriggerChangePending":
+        return TriggerChangePending()
+    if kind == "TriggerUnavailable":
+        return TriggerUnavailable(data["reason"])
     if kind == "ConfigPersistenceError":
         return ConfigPersistenceError(
             Path("<host>"), data["phase"], ConfigError("保存失败")

@@ -7,11 +7,11 @@ from dataclasses import dataclass, field
 from typing import Any
 from uuid import UUID, uuid4
 
-from app.config import ConfigCollection, ConfigEntry
+from app.config import ConfigCollection, ConfigEntry, config_manager
 from app.config.core.node import ConfigNode
 from app.config.fields import is_trigger_model_field, is_virtual_model_field
 from app.config.fields.exposure import _has_opaque_type, is_secret_field
-from app.config.signals import ConfigEvent, FieldChangeEvent
+from app.config.signals import CollectionChangeEvent, ConfigEvent, FieldChangeEvent
 from app.config.task_fields import _private_task_inputs, _same_task_value
 from app.config.task_projection import _blocked, _has_projected_reference
 from app.models.config import ScriptEntry
@@ -210,4 +210,64 @@ class Lease:
                 for x in collection.order
                 if not result["partial"] or self.owns(collection.data[x.uid])
             ]
+        return result
+
+
+class Observations:
+    """一次请求的可见事件。按信号发生时的实例取值，按实际提交结果发布。"""
+
+    def __init__(self, requested: set[str], leases: list[Lease]) -> None:
+        self.requested = requested
+        self.watched: dict[int, tuple[Lease, str]] = {}
+        self.events: list[tuple[Lease, str, ConfigEvent, list[Frame]]] = []
+        for lease in leases:
+            for key in requested.intersection(lease.nodes):
+                self.watch(lease, key)
+
+    def watch(self, lease: Lease, key: str) -> None:
+        self.watched[id(lease.nodes[key])] = lease, key
+
+    def capture(self, sender: ConfigNode, event: ConfigEvent) -> None:
+        target = self.watched.get(id(sender))
+        if target is None:
+            return
+        lease, key = target
+        # 只保留这一步新建的实例。重载也会替换成员，即使事件本身没有 entry。
+        created = []
+        if key in self.requested and isinstance(event, CollectionChangeEvent):
+            if event.entry is not None and not event.entry.deleted:
+                created.append(lease._describe(event.entry))
+            if event.reloaded_uids and isinstance(sender, ConfigCollection):
+                created.extend(
+                    lease._describe(sender[uid]) for uid in event.reloaded_uids
+                )
+        self.events.append((lease, key, event, created))
+        config_manager.on_rollback(self.events.pop)
+
+    def collect(self, additions: dict[int, int]) -> list[Frame]:
+        result = []
+        for lease, key, event, created in self.events:
+            index = None
+            if isinstance(event, CollectionChangeEvent):
+                index = additions.get(id(event.add_arguments))
+                if (
+                    index is not None
+                    and lease.partial(event.collection)
+                    and event.entry is not None
+                ):
+                    lease.created.add(lease.handle(event.entry))
+            if key not in self.requested or not lease.current():
+                continue
+            item = lease.observation(event)
+            if item is None:
+                continue
+            # 最终树中的成员直接复用，不随每个新增事件重复传输。
+            if created:
+                item["created"] = [
+                    state
+                    if lease.nodes[state["node"]].deleted
+                    else {"node": state["node"]}
+                    for state in created
+                ]
+            result.append({"node": key, "op": index, **item})
         return result

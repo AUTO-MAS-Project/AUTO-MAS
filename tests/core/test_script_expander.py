@@ -194,10 +194,15 @@ async def test_child_prepare_runs_on_host_under_script_lock_and_process_scope(
         if outcome == "cancel":
             raise asyncio.CancelledError
         if outcome == "stopping":
-            # stop() marks cancelled before waiting for stop checks; the hook
-            # can finish during that wait without allowing another dispatch.
-            run.cancelled = True
-            await scope.run_checks()
+            from contextvars import Context
+
+            async def save():
+                entry.info.name = "停止时保存"
+                await entry.commit()
+
+            scope.add_check("save", save, timeout=3)
+            # 外层停止请求没有正在运行的托管锁。停止检查仍属于本轮插件。
+            await asyncio.create_task(run.stop(), context=Context())
 
     async def remote(*args, stop):
         assert entry.is_locked
@@ -238,6 +243,8 @@ async def test_child_prepare_runs_on_host_under_script_lock_and_process_scope(
     assert run._plugin_process_scope is None
     assert current_process_scope.get() is None
     assert not entry.is_locked
+    if outcome == "stopping":
+        assert entry.info.name == "停止时保存"
     lease.release.assert_called_once()
     if outcome == "error":
         assert script.status == "异常"

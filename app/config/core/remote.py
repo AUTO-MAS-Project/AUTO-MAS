@@ -19,6 +19,7 @@ if TYPE_CHECKING:
 
 
 class ConfigBinding(Protocol):
+    def observed(self, node: ConfigNode) -> ConfigNode: ...
     def locked(self, node: ConfigNode) -> bool: ...
     def stage(self, node: ConfigNode, op: StagedOp) -> None: ...
     async def commit(self, node: ConfigNode) -> None: ...
@@ -77,10 +78,12 @@ def host_operation(
 
 
 class TransactionBridge(Protocol):
+    """结束时直接抛出的错误会撤销工作区。已发布后的错误交由本地提交完成后报告。"""
+
     async def begin(self) -> None: ...
-    async def end(self, *, commit: bool) -> None: ...
+    async def end(self, *, commit: bool) -> BaseException | None: ...
     def begin_sync(self) -> None: ...
-    def end_sync(self, *, commit: bool) -> None: ...
+    def end_sync(self, *, commit: bool) -> BaseException | None: ...
     async def flush(self) -> None: ...
 
 
@@ -95,12 +98,11 @@ class CommitReceipt:
     """只观测原生提交结果。一次业务调用内部的信号或回调不占用外部操作序号。"""
 
     owner: object
+    on_event: Callable[[ConfigNode, ConfigEvent], None]
     target: ConfigNode | None = None
     started: bool = False
     published: bool = False
     results: list[bool] = field(default_factory=list)
-    watched: set[int] = field(default_factory=set)
-    events: list[ConfigEvent] = field(default_factory=list)
     additions: dict[int, int] = field(default_factory=dict)
 
     def start(self, node: ConfigNode, owner: object) -> bool:
@@ -118,14 +120,14 @@ class CommitReceipt:
     def observe(
         self, sender: ConfigNode | None, event: ConfigEvent, manager: ConfigManager
     ) -> None:
-        if id(sender) not in self.watched:
-            return
         ctx = manager.current
-        if ctx is None or ctx.owner is not self.owner or ctx.finishing_callbacks:
-            return
-        # 事件属于发起操作的回执。嵌套边界失败时，按原生回滚顺序撤销本次记录。
-        self.events.append(event)
-        manager.on_rollback(self.events.pop)
+        if (
+            sender is not None
+            and ctx is not None
+            and ctx.owner is self.owner
+            and not ctx.finishing_callbacks
+        ):
+            self.on_event(sender, event)
 
 
 commit_receipt: ContextVar[CommitReceipt | None] = ContextVar(

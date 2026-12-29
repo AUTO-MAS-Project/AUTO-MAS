@@ -522,15 +522,15 @@ class ConfigNode(BaseModel):
     def effective(self) -> Self:
         """读取本节点在当前事务或父事务中的工作区，其他执行者读 live。"""
         ctx = config_manager.current
-        workspaces: dict[UUID, ConfigNode] = cast(
-            "dict[str, Any]", self.__pydantic_private__
-        )["_workspace"]
+        private = cast("dict[str, Any]", self.__pydantic_private__)
+        workspaces: dict[UUID, ConfigNode] = private["_workspace"]
         while ctx is not None:
             workspace = workspaces.get(ctx.scope_id)
             if workspace is not None:
                 return cast(Self, workspace)
             ctx = ctx.parent
-        return self
+        binding = private["_remote"]
+        return self if binding is None else cast(Self, binding.observed(self))
 
     def _build_workspace(self) -> None:
         ctx = config_manager.current

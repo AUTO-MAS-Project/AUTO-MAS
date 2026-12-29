@@ -996,8 +996,9 @@ class ConfigManager:
                         if bridge is not None:
                             await bridge.end(commit=False)
                         raise
-                    if bridge is not None:
-                        await bridge.end(commit=True)
+                    published_error = (
+                        await bridge.end(commit=True) if bridge is not None else None
+                    )
                     need_save = self.COMMIT(ctx)
                 except BaseException:
                     self.ROLLBACK(ctx)
@@ -1017,6 +1018,8 @@ class ConfigManager:
                         finally:
                             if ctx.committed:
                                 self._completed_transactions.append(ctx)
+        if published_error is not None:
+            raise published_error
 
     @contextmanager
     def transaction_sync(
@@ -1049,8 +1052,9 @@ class ConfigManager:
                         if bridge is not None:
                             bridge.end_sync(commit=False)
                         raise
-                    if bridge is not None:
-                        bridge.end_sync(commit=True)
+                    published_error = (
+                        bridge.end_sync(commit=True) if bridge is not None else None
+                    )
                     need_save = self.COMMIT(ctx)
                 except BaseException:
                     self.ROLLBACK(ctx)
@@ -1070,6 +1074,8 @@ class ConfigManager:
                         finally:
                             if ctx.committed:
                                 self._completed_transactions.append(ctx)
+        if published_error is not None:
+            raise published_error
 
     def _register_workspace(self, unit: WorkspaceUnit) -> None:
         ctx = self.current

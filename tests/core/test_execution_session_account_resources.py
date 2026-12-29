@@ -1486,7 +1486,7 @@ async def test_account_patch_signal_does_not_shadow_parent_task_settings():
 
     ticket = await entry.lock_x(cascade=False)
     try:
-        with _task_writes(entry, accounts=entry.users):
+        with _task_writes(entry):
             async with Accounts(Loopback(runner), LeaseUser).open(user) as child:
                 child.info.proxy_status = "已完成"
                 with pytest.raises(ConfigAggregateError):

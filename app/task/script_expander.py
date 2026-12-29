@@ -6,6 +6,7 @@ import asyncio
 import sys
 import time
 from contextlib import ExitStack, asynccontextmanager
+from contextvars import Context, copy_context
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -67,6 +68,7 @@ class ScriptExpander(TaskBase):
         self._manager: TaskExecuteBase | None = None
         self._plugin: UserExpander | None = None
         self._plugin_process_scope: TaskProcessScope | None = None
+        self._plugin_context: Context | None = None
         self._plugin_stop_checks: asyncio.Task | None = None
         self._remote_stop = asyncio.Event()
         self._script_ticket: LockTicket | None = None
@@ -122,15 +124,9 @@ class ScriptExpander(TaskBase):
         await self.task_info.set_state(status="cancelled")
         if (scope := self._plugin_process_scope) is not None:
             if self._plugin_stop_checks is None:
-                from app.task.user_expander import _automatic_task_config
-
-                entry = self._script_config
-
-                async def checks() -> None:
-                    with _automatic_task_config(entry, self.task_info.mode):
-                        await scope.run_checks()
-
-                self._plugin_stop_checks = asyncio.create_task(checks())
+                self._plugin_stop_checks = asyncio.create_task(
+                    scope.run_checks(), context=self._plugin_context
+                )
             await asyncio.shield(self._plugin_stop_checks)
         if self._manager is not None:
             self._manager.stopped_manually = True
@@ -603,6 +599,8 @@ class ScriptExpander(TaskBase):
 
         scope = TaskProcessScope()
         scope.add_check("update", scope.stop_updates, timeout=30)
+        # 外部请求只发起停止。检查沿用本轮 L2 已取得的托管锁和任务作用域。
+        self._plugin_context = copy_context()
         self._plugin_process_scope = scope
         self._plugin_stop_checks = None
         token = current_process_scope.set(scope)
@@ -620,6 +618,7 @@ class ScriptExpander(TaskBase):
             finally:
                 current_process_scope.reset(token)
                 self._plugin_process_scope = None
+                self._plugin_context = None
 
     @staticmethod
     def _finish_plugin_scope(scope) -> None:

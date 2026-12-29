@@ -77,7 +77,7 @@ def _automatic_task_config(entry: object, mode: TaskMode, *, read_only: bool = F
     from app.config.task_fields import _task_writes
 
     if mode == TaskMode.AUTO_PROXY and isinstance(entry, ScriptEntry):
-        return _task_writes(entry, accounts=entry.users, read_only=read_only)
+        return _task_writes(entry, read_only=read_only)
     return nullcontext()
 
 

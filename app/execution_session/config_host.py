@@ -16,10 +16,9 @@ from app.config.core.manager import _x_tokens
 from app.config.core.node import ConfigNode, LockTicket
 from app.config.core.remote import CommitReceipt, commit_receipt, transaction_bridge
 from app.config.fields import is_trigger_model_field, is_virtual_model_field
-from app.config.signals import CollectionChangeEvent, FieldChangeEvent
 from app.config.task_fields import _task_writes
 
-from .config_view import Lease
+from .config_view import Lease, Observations
 from .config_wire import encode_update, pack, pack_error, restore_update, unpack
 from .errors import SessionUnavailable
 from .protocol import TRANSACTION_SERVICES, Frame
@@ -271,18 +270,15 @@ class _Owner:
             "errors": [],
             "revoked": revoked,
         }
-        receipt = CommitReceipt(asyncio.current_task())
-        requested = set(data.get("observe", ()))
-        watched = {
-            id(lease.nodes[key]): (lease, key)
-            for key in requested
-            for lease in authorized
-            if key in lease.nodes and lease.key not in revoked
-        }
-        receipt.watched.update(watched)
+        observations = Observations(
+            set(data.get("observe", ())),
+            [lease for lease in authorized if lease.key not in revoked],
+        )
+        receipt = CommitReceipt(asyncio.current_task(), observations.capture)
         token = commit_receipt.set(receipt)
         try:
-            if request.cancelling:
+            # 合并传输的字段赋值发生在调用 commit 之前，取消提交仍要接收这些暂存。
+            if request.cancelling and method != "cfg.commit":
                 raise asyncio.CancelledError
             if method == "cfg.begin":
                 sync = data["sync"] and not data.get("thread")
@@ -325,9 +321,8 @@ class _Owner:
                         receipt.target = lease.resolve(data["node"])
                         # 局部账号视图也靠实际成功的新增事件确认成员归属。
                         if lease.partial(receipt.target):
-                            watched[id(receipt.target)] = lease, data["node"]
-                            receipt.watched.add(id(receipt.target))
-                    result["value"] = await self._invoke(lease, method, data)
+                            observations.watch(lease, data["node"])
+                    result["value"] = await self._invoke(lease, request)
                 finally:
                     if not self.stack:
                         self.using.clear()
@@ -354,7 +349,7 @@ class _Owner:
         result["tx"] = self.tx
         if method == "cfg.end" and not self.stack:
             self.using.clear()
-        result["events"] = _collect_events(receipt, watched, requested)
+        result["events"] = observations.collect(receipt.additions)
         if method not in (
             "cfg.begin",
             "cfg.read",
@@ -373,7 +368,8 @@ class _Owner:
                         result["views"].append(state)
         return result
 
-    async def _invoke(self, lease: Lease, method: str, data: Frame) -> Any:
+    async def _invoke(self, lease: Lease, request: _Request) -> Any:
+        method, data = request.method, request.data
         node = lease.resolve(data["node"])
         if method == "cfg.resolve":
             from app.core import Config
@@ -419,11 +415,19 @@ class _Owner:
                 except Exception:
                     del node._current_staged()[previous:]
                     raise
-                if method == "cfg.commit":
-                    # 等待期间取消时，原生暂存仍然属于当前执行者。
-                    async with config_manager.execution_gate():
-                        lease.resolve(data["node"])
-                        await node.commit()
+                if method == "cfg.stage":
+                    return
+                if request.cancelling:
+                    raise asyncio.CancelledError
+                # 空提交由节点直接判断其它作用域的暂存，不排队等待无关事务。
+                gate = (
+                    config_manager.execution_gate()
+                    if node._current_staged()
+                    else nullcontext()
+                )
+                async with gate:
+                    lease.resolve(data["node"])
+                    await node.commit()
                 return
             if not isinstance(node, ConfigEntry):
                 raise SessionUnavailable("目标不是配置条目")
@@ -471,30 +475,6 @@ class _Owner:
                 await node.update(other, check_visibility=data["check_visibility"])
                 return
         raise SessionUnavailable("不支持的配置操作")
-
-
-def _collect_events(
-    receipt: CommitReceipt,
-    watched: dict[int, tuple[Lease, str]],
-    requested: set[str],
-) -> list[Frame]:
-    """在生成视图前确认新成员归属，再按订阅返回事件。原始新增参数留在调用方。"""
-    events = []
-    for event in receipt.events:
-        sender = event.node if isinstance(event, FieldChangeEvent) else event.collection
-        lease, key = watched[id(sender)]
-        index = None
-        if isinstance(event, CollectionChangeEvent):
-            index = receipt.additions.get(id(event.add_arguments))
-            if index is not None and lease.partial(sender) and event.entry is not None:
-                lease.created.add(lease.handle(event.entry))
-        if (
-            key in requested
-            and lease.current()
-            and (item := lease.observation(event)) is not None
-        ):
-            events.append({"node": key, "op": index, **item})
-    return events
 
 
 def _update_input(lease: Lease, node: ConfigEntry, data: Frame) -> ConfigEntry:
@@ -551,7 +531,12 @@ def _stage(lease: Lease, node: ConfigNode, op: Frame) -> None:
         member = node.effective.data.get(UUID(op["uid"]))
         if member is not None and not lease.owns(member):
             raise SessionUnavailable("不能用局部账号视图覆盖未租用成员")
-    if kind == "collection_add":
+    if kind in ("collection_add", "collection_replace_type"):
+        entry_type = node.entry_types[op["type"]]
+        payload = unpack(op["payload"], entry_type)
+        if kind == "collection_replace_type":
+            node.replace_type(op["uid"], entry_type, payload=payload)
+            return
         uid_arg = unpack(op["uid_arg"])
         if uid_arg is not None and (
             not isinstance(uid_arg, (str, UUID))
@@ -559,9 +544,9 @@ def _stage(lease: Lease, node: ConfigNode, op: Frame) -> None:
         ):
             raise ValueError("新增参数与成员 UID 不符")
         node.add(
-            op["type"] if op["type_by_name"] else node.entry_types[op["type"]],
+            op["type"] if op["type_by_name"] else entry_type,
             uid=uid_arg if uid_arg is not None else UUID(op["uid"]),
-            payload=unpack(op["payload"]),
+            payload=payload,
             regenerate_uuids=op["regenerate_uuids"],
             source_uid=UUID(op["source_uid"]) if op["source_uid"] else None,
         )
@@ -583,9 +568,5 @@ def _stage(lease: Lease, node: ConfigNode, op: Frame) -> None:
         node.remove_type(op["type"])
     elif kind == "collection_reload_type":
         node.reload_type(op["type"])
-    elif kind == "collection_replace_type":
-        node.replace_type(
-            op["uid"], node.entry_types[op["type"]], payload=unpack(op["payload"])
-        )
     else:
         raise TypeError("未知集合操作")

@@ -41,7 +41,6 @@ class _TaskField(Enum):
 @dataclass
 class _TaskWrites:
     root: ConfigEntry
-    accounts: ConfigNode | None = None
     read_only: bool = False
     active: bool = True
 
@@ -55,21 +54,14 @@ _binding: ContextVar[ConfigEntry | None] = ContextVar(
 
 
 @contextmanager
-def _task_writes(
-    root: ConfigEntry, *, accounts: ConfigNode | None = None, read_only: bool = False
-) -> Iterator[None]:
+def _task_writes(root: ConfigEntry, *, read_only: bool = False) -> Iterator[None]:
     stack = _writes.get()
     if stack:
         current = stack[-1]
-        if (
-            current.active
-            and current.root is root
-            and current.accounts is accounts
-            and current.read_only == read_only
-        ):
+        if current.active and current.root is root and current.read_only == read_only:
             yield
             return
-    scope = _TaskWrites(root, accounts, read_only)
+    scope = _TaskWrites(root, read_only=read_only)
     token = _writes.set((*stack, scope))
     try:
         yield
