@@ -636,10 +636,10 @@ async def test_uninstall_blocks_new_shared_environment_readers(
 
 
 @pytest.mark.asyncio
-async def test_reload_restore_failure_keeps_enable_intent_for_restricted_plugin(
+async def test_reload_restore_failure_keeps_enable_intent_for_signflow_token(
     cascade_plugins, monkeypatch
 ):
-    """受控插件在依赖重载里没恢复起来，仍算「用户要它开着」：故障排除后重新启用不再要解锁。"""
+    """SignFlow Token 获取在依赖重载里没恢复起来，仍算「用户要它开着」：故障排除后重新启用不再要解锁。"""
     import app.core.plugin.manager as plugin_manager
 
     manager, records = await cascade_plugins(

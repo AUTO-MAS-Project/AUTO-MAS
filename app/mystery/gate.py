@@ -2,7 +2,8 @@
 
 解锁记录由入口页面写在同一个 config 目录的 frontend_config.json 里。
 后端沿用它和前端相同的判据（当日 + 设备与源码指纹），
-插件市场与安装门禁因此和入口页面看到的是同一个状态，不会一边放行一边拒绝。
+需要神秘入口授权的功能（如 SignFlow 的 Token 获取）与入口页面看到的是同一个状态，
+不会一边放行一边拒绝。
 """
 
 from __future__ import annotations
@@ -13,6 +14,14 @@ from datetime import datetime
 from app.mystery.access import MysteryContextError, get_access_context
 
 CONFIG_FILE_NAME = "frontend_config.json"
+
+# SignFlow 的 Token 获取插件：未解锁时不进入市场、不可安装、不可首次启用。
+SIGNFLOW_TOKEN_PLUGIN_NAME = "signflow_token"
+
+
+def is_signflow_token(plugin_name: str) -> bool:
+    """是否为需要先在神秘入口解锁的 SignFlow Token 获取插件。"""
+    return plugin_name == SIGNFLOW_TOKEN_PLUGIN_NAME
 
 
 def _unlock_record() -> tuple[str, str]:

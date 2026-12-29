@@ -92,7 +92,7 @@ from app.models.schema import (
     PluginInstallation,
 )
 from app.models.task import TaskMode
-from app.mystery.gate import is_unlocked
+from app.mystery.gate import is_signflow_token, is_unlocked
 from app.plugin.base.script import FirstAccountMode
 from app.plugin.errors import PluginBusyError, PluginPrecheckError
 from app.plugin.http import PLUGIN_GATEWAY_PATH, PLUGIN_UI_PATH
@@ -104,7 +104,6 @@ from app.plugin.runtime.solver_input import (
 from app.plugin.types import (
     PluginState,
     plugin_locale,
-    restricted_plugin_names,
 )
 from app.services.maaend_issue_report import (
     parse_segmented_issue_report_rule,
@@ -450,9 +449,9 @@ async def update_plugin_registry(
 
 
 def _market_visible(meta: PluginMeta) -> bool:
-    """受控插件仅在神秘入口当日已解锁时进入市场，其余插件始终可见。"""
+    """SignFlow 的 Token 获取插件仅在神秘入口当日已解锁时进入市场，其余插件始终可见。"""
     info = meta.effective.info
-    if info.plugin_name not in restricted_plugin_names():
+    if not is_signflow_token(info.plugin_name):
         return True
     return is_unlocked()
 
@@ -467,7 +466,7 @@ async def get_plugin_catalog(
     try:
         col = Config.plugin_catalog
         uids = [UUID(body.metaId)] if body.metaId else list(col.keys())
-        # 受控插件未解锁时按不存在处理，市场与安装入口同时关闭。
+        # SignFlow 的 Token 获取插件未解锁时按不存在处理，市场与安装入口同时关闭。
         uids = [uid for uid in uids if _market_visible(col[uid])]
         return PluginCatalogGetOut(
             uiSources=[UUID(body.metaId) if body.metaId else col.uid],
