@@ -12,14 +12,14 @@ const exportingScriptId = ref<string | null>(null)
 
 export function useSpecialtyIssueReport(logger: ReportLogger) {
   const { exportIssueReport } = useIssueReport(logger)
-  const { data: options } = useQuery({
+  const reportOptions = useQuery({
     queryKey: ['plugins', 'registry', 'issue-report-options'],
     queryFn: async () => (await window.electronAPI?.specialtyIssueReportOptions?.()) ?? {},
     staleTime: 2_000,
   })
 
   const reportLabel = (target: ReportTarget) => {
-    const option = options.value?.[target.scriptConfigType]
+    const option = reportOptions.data.value?.[target.scriptConfigType]
     return option?.scope === 'project'
       ? target.projectLabel?.trim() || option.displayName
       : option?.displayName
@@ -27,7 +27,7 @@ export function useSpecialtyIssueReport(logger: ReportLogger) {
 
   const exportSpecialtyIssueReport = async (scriptId: string, target: ReportTarget) => {
     const label = reportLabel(target)
-    const option = options.value?.[target.scriptConfigType]
+    const option = reportOptions.data.value?.[target.scriptConfigType]
     if (!label || !option || exportingScriptId.value) return
     exportingScriptId.value = scriptId
     try {
@@ -71,5 +71,10 @@ export function useSpecialtyIssueReport(logger: ReportLogger) {
     }
   }
 
-  return { exportingScriptId: readonly(exportingScriptId), exportSpecialtyIssueReport, reportLabel }
+  return {
+    exportingScriptId: readonly(exportingScriptId),
+    exportSpecialtyIssueReport,
+    reportLabel,
+    reportOptions,
+  }
 }

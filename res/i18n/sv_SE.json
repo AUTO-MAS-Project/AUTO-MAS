@@ -1915,6 +1915,8 @@
   "core.setting.advanced.exportLogDesc": "Innehåller maskerade loggar från appen, skrivbordssessionen och Runtime. Granska dem innan du delar.",
   "core.setting.advanced.openDevTools": "Öppna utvecklarverktygen",
   "core.setting.advanced.runtimeDebugSection": "Runtime och debugging",
+  "core.setting.advanced.specialtyReports": "Felsökningspaket för insticksprogram",
+  "core.setting.advanced.specialtyReportsDesc": "Exportera per insticksprogram eller hanterat projekt. Paketen kan innehålla inställningar och skärmbilder. Granska innehållet innan du delar det.",
   "core.setting.basic.appearance": "Utseende och språk",
   "core.setting.basic.appearanceAnimationInvalid": "Ogiltig animering för skrivbordsdjuret. Kontrollera rutornas placering och storlek i PNG-filen.",
   "core.setting.basic.appearanceApplied": "Utseendet har tillämpats",

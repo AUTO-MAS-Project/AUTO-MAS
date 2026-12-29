@@ -1915,6 +1915,8 @@
   "core.setting.advanced.exportLogDesc": "Includes redacted application, desktop session, and Runtime logs. Review before sharing.",
   "core.setting.advanced.openDevTools": "Open DevTools",
   "core.setting.advanced.runtimeDebugSection": "Runtime and debugging",
+  "core.setting.advanced.specialtyReports": "Plugin issue bundles",
+  "core.setting.advanced.specialtyReportsDesc": "Export by plugin or managed project. Bundles may contain configuration files and screenshots. Review them before sharing.",
   "core.setting.basic.appearance": "Appearance and language",
   "core.setting.basic.appearanceAnimationInvalid": "Invalid pet animation. Check the PNG sprite sheet layout and frame dimensions.",
   "core.setting.basic.appearanceApplied": "Appearance applied",

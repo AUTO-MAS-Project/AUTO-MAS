@@ -1915,6 +1915,8 @@
   "core.setting.advanced.exportLogDesc": "包含脱敏后的运行、桌面分身和 Runtime 日志，供排查问题；共享前请检查",
   "core.setting.advanced.openDevTools": "打开开发者工具",
   "core.setting.advanced.runtimeDebugSection": "运行与调试",
+  "core.setting.advanced.specialtyReports": "专项问题包",
+  "core.setting.advanced.specialtyReportsDesc": "按专项或托管项目导出。问题包可能包含配置和截图，分享前请检查内容。",
   "core.setting.basic.appearance": "外观与语言",
   "core.setting.basic.appearanceAnimationInvalid": "桌宠动画无效，请检查 PNG 图集的行列布局和帧尺寸",
   "core.setting.basic.appearanceApplied": "外观已应用",

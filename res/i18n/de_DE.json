@@ -1915,6 +1915,8 @@
   "core.setting.advanced.exportLogDesc": "Enthält bereinigte Protokolle der Anwendung, der Desktop-Sitzung und der Runtime. Vor dem Teilen prüfen.",
   "core.setting.advanced.openDevTools": "DevTools öffnen",
   "core.setting.advanced.runtimeDebugSection": "Laufzeit und Debugging",
+  "core.setting.advanced.specialtyReports": "Diagnosepakete für Plugins",
+  "core.setting.advanced.specialtyReportsDesc": "Nach Plugin oder verwaltetem Projekt exportieren. Pakete können Einstellungen und Screenshots enthalten. Prüfe den Inhalt vor dem Teilen.",
   "core.setting.basic.appearance": "Aussehen und Sprache",
   "core.setting.basic.appearanceAnimationInvalid": "Ungültige Animation des Desktop-Haustiers. Prüfen Sie die Anordnung und Bildgröße in der PNG-Datei.",
   "core.setting.basic.appearanceApplied": "Design angewendet",

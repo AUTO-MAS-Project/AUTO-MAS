@@ -7,6 +7,7 @@ import { useLogExport } from '@/core/logs/useLogExport'
 import SectionCard from '@/shared/ui/SectionCard.vue'
 import SettingRow from '@/shared/ui/SettingRow.vue'
 import UpgradeBackupSettings from './components/UpgradeBackupSettings.vue'
+import SpecialtyIssueReports from './components/SpecialtyIssueReports.vue'
 import { isRemoteWeb } from '@/core/runtime/environment'
 const { t } = useI18n()
 
@@ -15,6 +16,10 @@ const { openDevTools } = defineProps<{
 }>()
 
 const logger = window.electronAPI.getLogger('日志管理')
+const supportsReports =
+  !isRemoteWeb &&
+  typeof window.electronAPI.specialtyIssueReportOptions === 'function' &&
+  typeof window.electronAPI.exportSpecialtyIssueReport === 'function'
 const { exportingLogs, packageLogs: exportLogsZip } = useLogExport()
 const exportingDataBackup = ref(false)
 
@@ -73,6 +78,8 @@ const exportDataBackup = async () => {
         </a-button>
       </div>
     </SectionCard>
+
+    <SpecialtyIssueReports v-if="supportsReports" />
 
     <SectionCard :title="t('core.setting.advanced.runtimeDebugSection')" :icon="CodeOutlined">
       <SettingRow :label="t('core.setting.advanced.devToolsLabel')">
