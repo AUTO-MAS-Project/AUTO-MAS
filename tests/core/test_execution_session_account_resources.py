@@ -199,7 +199,7 @@ async def test_script_runner_ignores_hidden_game_binding(monkeypatch, tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_game_reservations_do_not_leak_ticket_when_expect_raises(monkeypatch):
+async def test_game_reservations_do_not_read_local_device_expectations(monkeypatch):
     from app.execution_session.games import GameReservations
 
     class BrokenExpectScript(LeaseScript):
@@ -217,8 +217,16 @@ async def test_game_reservations_do_not_leak_ticket_when_expect_raises(monkeypat
     entry.game.device_id = device
     await entry.commit()
     reservations = GameReservations()
-    with pytest.raises(RuntimeError, match="broken expect"):
-        await reservations.reserve("script", entry, subscriber=uuid4(), usage="测试")
+    subscriber = uuid4()
+    await reservations.reserve("script", entry, subscriber=subscriber, usage="测试")
+    assert (
+        await reservations.reserve(
+            "account", entry, subscriber=subscriber, usage="复用"
+        )
+        is None
+    )
+    assert list(reservations.tickets) == ["script"]
+    await reservations.release("script")
     assert not game.is_locked
     assert not reservations.tickets
     assert reservations._script_target is None

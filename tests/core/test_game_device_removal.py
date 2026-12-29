@@ -162,6 +162,19 @@ def assert_cleared(owner, game):
 
 
 @pytest.mark.asyncio
+async def test_worker_does_not_clear_bindings_for_unmounted_games(world, monkeypatch):
+    """分身归还设备时，本轮尚未挂载的其他渠道仍须保留原选择。"""
+    from app.core import Config
+
+    monkeypatch.setattr("app.core.game_manager.is_worker", lambda: True)
+    monkeypatch.setattr(Config, "GameConfig", {})
+    await _GameManager().repair_dangling_bindings()
+    for owner in (world.script, world.user):
+        assert owner.game.game_id == world.game.uid
+        assert owner.game.device_id == world.removed.uid
+
+
+@pytest.mark.asyncio
 async def test_deleting_instance_keeps_tombstone_and_clears_bindings(world):
     from app.api.plugin import PluginGameDevicesIn, plugin_device_options
 
@@ -191,6 +204,34 @@ async def test_deleting_instance_keeps_tombstone_and_clears_bindings(world):
         await world.user.update(
             GeneralUserConfig.model_validate({"game": {"device_id": str(removed_uid)}})
         )
+
+
+@pytest.mark.asyncio
+async def test_pending_repair_keeps_a_device_selected_before_it_can_write(world):
+    """失效清理等候当前事务时，已保存的新设备不能被过期的清理结果覆盖。"""
+    ticket = await world.script.lock_s(cascade=False)
+    try:
+        world.vendor.instances.pop("1")
+        await world.game._control.refresh()
+        assert world.user.game.device_id == world.removed.uid
+    finally:
+        await world.script.unlock(ticket)
+
+    async with config_manager.transaction():
+        await world.user.update(
+            GeneralUserConfig.model_validate(
+                {"game": {"device_id": str(world.kept.uid)}}
+            )
+        )
+        repair = asyncio.create_task(
+            GameManager.repair_dangling_bindings([world.script])
+        )
+        await asyncio.sleep(0)
+        assert not repair.done()
+    await asyncio.wait_for(repair, 3)
+    assert_cleared(world.script, world.game)
+    assert world.user.game.device_id == world.kept.uid
+    assert world.user.game.unavailable_reason == ""
 
 
 @pytest.mark.asyncio

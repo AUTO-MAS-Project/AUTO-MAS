@@ -152,9 +152,11 @@ class PrefetchSession:
         )
 
     async def _prepare_device(self, script, entry):
+        from app.config import UiVisibility
+        from app.config.errors import DeletedNodeError
         from app.core import GameManager
         from app.plugin.base.game import DeviceSubscribeError
-        from app.task.game import acquire_configured_device
+        from app.task.game import acquire_configured_device, shares_script_device
         from app.task.user_expander import _automatic_task_config
 
         # 同一队列串行准备设备，后台工作只尝试一次取锁。忙时交给正式订阅补做。
@@ -173,19 +175,38 @@ class PrefetchSession:
                 ):
                     if decl.device_prefetch is None:
                         return None
-                    prepare = await decl.device_prefetch(script, entry)
-                    if prepare is None or self._stopping:
+                    selection = await decl.device_prefetch(script, entry)
+                    if selection is None or self._stopping:
+                        return None
+                    account, prepare = (
+                        selection if isinstance(selection, tuple) else (None, selection)
+                    )
+
+                    def resolve_owner():
+                        if account is None:
+                            return entry
+                        if (
+                            entry.users.get(account.uid) is not account
+                            or account._ui_visibility("game", "game_id")
+                            == UiVisibility.HIDE
+                        ):
+                            return None
+                        return entry if account.game.game_id == "@parent" else account
+
+                    owner = resolve_owner()
+                    if owner is None:
                         return None
                     try:
                         # 预处理和队列正在执行的托管可能竞争同一设备，不能阻挡后者。
                         async with asyncio.timeout(5):
                             lease, device = await acquire_configured_device(
-                                entry,
+                                owner,
                                 subscriber_id=script.uid,
                                 usage=f"{script.info.name} 预更新",
                             )
                     except (
                         TimeoutError,
+                        DeletedNodeError,
                         DeviceSubscribeError,
                         ValueError,
                         OSError,
@@ -198,7 +219,14 @@ class PrefetchSession:
                     if lease is None:
                         return None
                     try:
-                        if self._stopping or device is None:
+                        # 等待票据时账号可能被删除、改绑或由显式选择切换为继承。
+                        current = resolve_owner()
+                        if (
+                            self._stopping
+                            or device is None
+                            or current is None
+                            or not shares_script_device(device, current.game)
+                        ):
                             return None
                         return await prepare(device)
                     finally:
@@ -212,7 +240,12 @@ class PrefetchSession:
                                 f"预更新释放设备时出现异常：{exc}\n"
                             )
             finally:
-                await wait_until_settled(asyncio.create_task(entry.unlock(ticket)))
+
+                async def release_and_repair():
+                    await entry.unlock(ticket)
+                    await GameManager.repair_dangling_bindings([entry])
+
+                await wait_until_settled(asyncio.create_task(release_and_repair()))
         return None
 
     async def wait_device(self, script) -> object | None:

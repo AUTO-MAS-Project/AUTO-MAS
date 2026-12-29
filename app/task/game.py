@@ -61,13 +61,23 @@ def game_is_emulator(owner: GameBindingOwner) -> bool:
     return entry is not None and entry.info.type == "emulator"
 
 
-def matches_device_binding(handle: DeviceHandle | None, binding) -> bool:
-    if (
-        handle is None
-        or handle._released
-        or str(handle.control.config.uid) != str(binding.game_id)
-        or str(handle.device_uid) != str(binding.device_id)
+def _same_target(handle: DeviceHandle, binding) -> bool:
+    return str(handle.control.config.uid) == str(binding.game_id) and str(
+        handle.device_uid
+    ) == str(binding.device_id)
+
+
+def shares_script_device(handle: DeviceHandle | None, binding) -> bool:
+    """同一设备沿用 L2 已应用的设置，不替账号重新订阅。"""
+    if binding.game_id != "@parent" and (
+        handle is None or not _same_target(handle, binding)
     ):
+        return False
+    return handle is None or handle.control._active_subscription(handle) is not None
+
+
+def matches_device_binding(handle: DeviceHandle | None, binding) -> bool:
+    if handle is None or not _same_target(handle, binding):
         return False
     try:
         return bool(handle.control._matches_device_expect(handle, binding.expect))

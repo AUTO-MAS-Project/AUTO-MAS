@@ -1,6 +1,6 @@
 """配置声明游戏选择、显式继承和只读设备期望。"""
 
-from typing import Annotated, Literal, Self
+from typing import Annotated, ClassVar, Literal, Self
 from uuid import UUID
 
 from pydantic import Field, ValidationInfo, field_validator
@@ -138,23 +138,16 @@ class AccountGameBinding(_GameBindingFields):
         ),
     ] = Field(default="-", description="游戏目标；@parent 继承托管，- 不订阅")
 
-    @field_validator("game_id")
-    @classmethod
-    def validate_parent_binding(cls, value, info: ValidationInfo):
-        entry = (info.context or {}).get("entry")
-        if (
-            value != "@parent"
-            or entry is None
-            or entry.activation_state == NodeState.INACTIVE
-        ):
-            return value
-        parent = entry.parent.parent if entry.parent is not None else None
-        if not isinstance(parent, GameBindingOwner) or parent.game.game_id == "-":
-            raise ValueError("托管未选择游戏，账号不能继承")
-        return value
-
 
 class GameBindingOwner(ConfigEntry):
+    # 专项可将 game 投影到其他持久化分组。清理失效绑定时只更新声明的存储来源。
+    game_binding_groups: ClassVar[tuple[str, ...]] = ("game",)
+
+    def stored_game_bindings(self):
+        for name in self.game_binding_groups:
+            if (name, "device_id") not in type(self)._cfg_virtual_specs:
+                yield name, getattr(self, name)
+
     game: Annotated[GameBinding | AccountGameBinding, _TaskField.BINDING] = Field(
         default_factory=GameBinding, description="游戏与设备"
     )
@@ -162,38 +155,27 @@ class GameBindingOwner(ConfigEntry):
     @virtual_field("ui.hints")
     def _get_ui_hints(self) -> UiHintsMap:
         hints = super()._get_ui_hints()
-        if not isinstance(self.game, AccountGameBinding) or self.parent is None:
-            return hints
-        script = self.parent.parent
-        if (
-            not isinstance(script, GameBindingOwner)
-            or script._ui_visibility("game", "game_id") == UiVisibility.HIDE
-            or script.game.game_id == "-"
-            or script.game.device_id == "-"
-        ):
-            return hints
+        from app.core import Config, GameManager
 
-        games = config_manager.get_collection("games")
-        parent = games.get(script.game.game_id)
-        if parent is None:
-            return hints
-        # 客户端由托管独占，模拟器可在允许并发时另选设备。只过滤候选，保留旧绑定。
-        excluded = {
-            str(game.uid)
-            for game in games.values()
-            if (game.uid == parent.uid and game.info.type == "client")
-            or (
-                not parent.info.concurrent_execution
-                and not game.info.concurrent_execution
-            )
-        }
-        for hint in hints.get("game", []):
-            if hint["field"] == "game_id":
-                hint["options"] = [
-                    item
-                    for item in hint.get("options") or []
-                    if item["value"] not in excluded
-                ]
+        script = self
+        if isinstance(self.game, AccountGameBinding):
+            if self.parent is None or not isinstance(
+                self.parent.parent, GameBindingOwner
+            ):
+                return hints
+            script = self.parent.parent
+        for hint in hints.get("game", ()):
+            if hint["field"] != "game_id":
+                continue
+            games = config_manager.get_collection("games")
+            # 同设备是否复用、不同设备是否冲突，取决于派发时实际持有的凭证。
+            hint["options"] = [
+                option
+                for option in hint.get("options") or []
+                if option["value"] in ("-", "@parent")
+                or GameManager.game_type_key(games[option["value"]]) != "avd"
+                or Config.script_supports_mod_avd(script)
+            ]
         return hints
 
     @virtual_field("game.expect")
@@ -233,16 +215,6 @@ class GameBindingOwner(ConfigEntry):
 
     @staticmethod
     async def on_target_changed(sender, event):
-        if sender.game.game_id == "-" and not isinstance(
-            sender.game, AccountGameBinding
-        ):
-            from app.models.script_access import script_users
-
-            for user in script_users(sender).values():
-                if user.game.game_id == "@parent":
-                    user.game.game_id = "-"
-                    user.game.device_id = "-"
-                    await user.commit()
         if sender.game.game_id != "-" and sender.game.unavailable_reason:
             sender.game.unavailable_reason = ""
             await sender.commit()

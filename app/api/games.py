@@ -161,21 +161,10 @@ async def game_binding_options(body: GameBindingOptionsIn) -> GameBindingOptions
             value = str(item["value"])
             if value == "-":
                 continue
-            reason = None
-            if value == "@parent":
-                if script.game.game_id == "-":
-                    reason = "托管未选择游戏，账号不能继承"
-            else:
-                entry = Config.GameConfig[value]
-                if GameManager.game_type_key(
-                    entry
-                ) == "avd" and not Config.script_supports_mod_avd(script):
-                    reason = "当前专项不支持 ModAVD"
             options.append(
                 GameBindingOption(
                     value="@parent" if value == "@parent" else UUID(value),
                     label=item.get("label", "") or value,
-                    disabledReason=reason,
                 )
             )
     return GameBindingOptionsOut(
@@ -290,6 +279,7 @@ async def delete_game(body: GameIdIn) -> OutBase:
         raise ValueError("游戏目标正在使用，不能删除")
     Config.GameConfig.remove(body.gameId)
     await Config.GameConfig.commit()
+    await GameManager.repair_dangling_bindings()
     return OutBase()
 
 

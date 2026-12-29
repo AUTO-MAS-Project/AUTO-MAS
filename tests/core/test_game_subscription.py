@@ -456,7 +456,8 @@ async def _plugin_script_world(scheduler, monkeypatch, expander, game):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "scenario", ["ready", "cancel", "release_error", "prepare_error"]
+    "scenario",
+    ["ready", "account", "inherited", "cancel", "release_error", "prepare_error"],
 )
 async def test_prefetch_releases_default_device_before_dispatch(
     scheduler, monkeypatch, scenario
@@ -480,6 +481,8 @@ async def test_prefetch_releases_default_device_before_dispatch(
 
     async def select_device(script, entry):
         assert entry is scripts[script.script_id] and entry.is_locked
+        if scenario in ("account", "inherited"):
+            return next(entry.users.values()), lambda device: prepare(script, device)
         return lambda device: prepare(script, device)
 
     async def prepare(script, device):
@@ -498,6 +501,13 @@ async def test_prefetch_releases_default_device_before_dispatch(
         async def dispatch_users(self, users):
             with pytest.raises(DeviceSubscribeError):
                 await prepared[0].open()
+            if scenario == "account":
+                assert self.device is None
+                assert not Config.GameConfig[gid].is_locked
+                delivered.append((self.device_preparation, prepared[0].device_uid))
+                for user in users:
+                    await user.set_state(status="完成")
+                return
             self.device.control.fail_restore = False
             await self.device.open()
             delivered.append((self.device_preparation, self.device.device_uid))
@@ -511,6 +521,19 @@ async def test_prefetch_releases_default_device_before_dispatch(
         script_type_key = "device_probe"
 
     sid, gid = await _plugin_script_world(scheduler, monkeypatch, Expander, None)
+    if scenario == "inherited":
+        account = next(scripts[sid].users.values())
+        account.game.game_id = "@parent"
+        await account.commit()
+    if scenario == "account":
+        entry = scripts[sid]
+        account = next(entry.users.values())
+        account.game.game_id = gid
+        account.game.device_id = entry.game.device_id
+        await account.commit()
+        entry.game.game_id = "-"
+        entry.game.device_id = "-"
+        await entry.commit()
     record = PluginRecord.build(
         info={"plugin_name": "device_probe", "state": "enabled"}
     )
@@ -703,6 +726,64 @@ async def test_account_matching_parent_binding_reuses_parent_device_without_rele
 
 
 @pytest.mark.asyncio
+async def test_dispatch_repairs_deleted_account_device_after_script_unlock(
+    scheduler, monkeypatch
+):
+    """其他任务移除已绑定设备时，本轮保留锁，结束后再清理失效选择。"""
+    from app.core import Config
+    from app.models.config import UserEntry
+    from app.models.config.game import DEVICE_DELETED_REASON
+    from app.models.task import TaskMode
+    from app.task.mode_worker import AutoProxyWorker
+    from app.task.user_expander import UserExpander
+
+    entered = asyncio.Event()
+    release = asyncio.Event()
+
+    class Worker(AutoProxyWorker):
+        async def main_logic(self):
+            entered.set()
+            await release.wait()
+            await self.user_info.set_state(status="完成")
+
+    class Expander(UserExpander):
+        def build_worker(self, user, config, *, device=None):
+            return Worker(self, user, config, device=device)
+
+    manager, scripts, _, _ = scheduler
+    monkeypatch.setattr("app.core.GameManager", _GameManager())
+    sid, _ = await _plugin_script_world(scheduler, monkeypatch, Expander, None)
+    script = scripts[sid]
+    games = Config.GameConfig
+    gid = games.add(GameEntry)
+    await games.commit()
+    other = games[gid]
+    did = other.devices.add(GameDeviceEntry)
+    await other.devices.commit()
+    _GameManager.create_control(config=other, control_class=ExternalControl)
+    target = script.users.add(
+        UserEntry,
+        payload={"game": {"game_id": str(gid), "device_id": str(did)}},
+    )
+    await script.users.commit()
+    uid = await manager.start(
+        TaskMode.AUTO_PROXY, {0: {"uid": "-", "children": {0: {"uid": str(sid)}}}}
+    )
+    run = manager.task_handler[uid]
+    try:
+        await asyncio.wait_for(entered.wait(), 3)
+        other.devices.remove(did)
+        await other.devices.commit()
+        assert script.is_locked and script.users[target].game.device_id == did
+    finally:
+        release.set()
+        await asyncio.wait_for(run.accomplish.wait(), 3)
+    assert not script.is_locked
+    assert script.users[target].game.device_id == "-"
+    assert script.users[target].game.unavailable_reason == DEVICE_DELETED_REASON
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("scenario", ["different_game", "different_expect"])
 async def test_account_conflicting_binding_reports_history_without_releasing_parent_device(
     scheduler, monkeypatch, scenario
@@ -766,6 +847,11 @@ async def test_account_conflicting_binding_reports_history_without_releasing_par
     )
     run = manager.task_handler[uid]
     await asyncio.wait_for(run.accomplish.wait(), 3)
+    if scenario == "different_expect":
+        assert entered == ["account", "conflict", "inherited"]
+        record.assert_not_awaited()
+        assert not game.is_locked
+        return
     assert entered == ["account", "inherited"]
     assert [user.status for user in run.task_info.script_list[0].user_list] == [
         "完成",
@@ -775,12 +861,14 @@ async def test_account_conflicting_binding_reports_history_without_releasing_par
     assert record.await_count == 1
     history = record.call_args.args[0]
     assert history.username == "conflict" and history.status == "error"
-    assert "账号游戏资源准备失败" in history.message and "同一订阅者" in history.message
+    assert (
+        "账号游戏资源准备失败" in history.message and "串行设备冲突" in history.message
+    )
     assert not history.attachments and not game.is_locked
 
 
 @pytest.mark.asyncio
-async def test_migrated_explicit_same_target_keeps_expect_check_while_reusing_parent(
+async def test_migrated_explicit_same_target_uses_parent_settings_without_rewriting(
     scheduler, monkeypatch, tmp_path
 ):
     from unittest.mock import AsyncMock
@@ -797,7 +885,11 @@ async def test_migrated_explicit_same_target_keeps_expect_check_while_reusing_pa
 
     class Worker(AutoProxyWorker):
         async def main_logic(self):
-            if self.user_info.info.name in ("same_ok", "legacy_inherit"):
+            if self.user_info.info.name in (
+                "same_ok",
+                "same_diff_expect",
+                "legacy_inherit",
+            ):
                 assert self.device is self.expander.device
             entered.append(self.user_info.info.name)
             if self.device is not None:
@@ -873,17 +965,9 @@ async def test_migrated_explicit_same_target_keeps_expect_check_while_reusing_pa
     )
     run = manager.task_handler[uid]
     await asyncio.wait_for(run.accomplish.wait(), 3)
-    assert entered == ["account", "same_ok", "legacy_inherit"]
-    assert [user.status for user in run.task_info.script_list[0].user_list] == [
-        "完成",
-        "完成",
-        "异常",
-        "完成",
-    ]
-    assert record.await_count == 1
-    history = record.call_args.args[0]
-    assert history.username == "same_diff_expect" and history.status == "error"
-    assert "同一订阅者" in history.message
+    assert entered == ["account", "same_ok", "same_diff_expect", "legacy_inherit"]
+    assert all(user.status == "完成" for user in run.task_info.script_list[0].user_list)
+    record.assert_not_awaited()
     assert not game.is_locked
 
 

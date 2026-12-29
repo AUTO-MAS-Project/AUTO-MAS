@@ -21,6 +21,7 @@ if TYPE_CHECKING:
 
 
 ExecutionSessionCheckReason = Literal["unsupported_config"]
+type DevicePreparation = Callable[[DeviceHandle], Awaitable[object]]
 type ExecutionSessionProbe = Callable[[], ExecutionSessionCheckReason | None]
 
 
@@ -82,11 +83,11 @@ class ScriptTypeDecl:
     ) = None
 
     # 主桌面自动托管专用。按本轮任务选择，返回 None 则不订阅。宿主在临时托管锁内
-    # 借出默认设备，收回后只传递本轮结果。分身用目标桌面的正式订阅准备。
+    # 默认借出托管设备，也可返回本托管的账号及回调，按账号的实际绑定临时订阅。
     device_prefetch: (
         Callable[
             [TaskScriptItem, ScriptEntry],
-            Awaitable[Callable[[DeviceHandle], Awaitable[object]] | None],
+            Awaitable[DevicePreparation | tuple[UserEntry, DevicePreparation] | None],
         ]
         | None
     ) = None

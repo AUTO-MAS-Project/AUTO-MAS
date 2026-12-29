@@ -192,7 +192,11 @@ def _group_specs(cls: type[ConfigEntry], group: str) -> tuple[FieldInfo, ...]:
 
 
 def _group_roles(cls: type[ConfigEntry], group: str) -> frozenset[_TaskField]:
-    return frozenset(role for spec in _group_specs(cls, group) for role in _roles(spec))
+    roles = {role for spec in _group_specs(cls, group) for role in _roles(spec)}
+    # 专项用只读字段投影设备时，其持久化来源同样不允许作为任务结果回写。
+    if group in getattr(cls, "game_binding_groups", ()):
+        roles.add(_TaskField.BINDING)
+    return frozenset(roles)
 
 
 @lru_cache(maxsize=4096)

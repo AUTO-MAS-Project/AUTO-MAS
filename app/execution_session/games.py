@@ -22,7 +22,7 @@ if TYPE_CHECKING:
 class GameReservations:
     def __init__(self) -> None:
         self.tickets: dict[str, LockTicket] = {}
-        self._script_target: tuple[UUID, UUID, object] | None = None
+        self._script_target: tuple[UUID, UUID] | None = None
 
     async def reserve(
         self, key: str, owner: GameBindingOwner, *, subscriber: UUID, usage: str
@@ -41,17 +41,9 @@ class GameReservations:
         if binding.device_id == "-":
             raise SessionUnsupported("未选择客户端设备")
         device_id = UUID(str(binding.device_id))
-        # 实际 handle 在分身内，宿主只按托管预约时的目标和期望判断。
-        if key != "script" and self._script_target is not None:
-            game_id, device, expect = self._script_target
-            if (game.uid, device_id) == (game_id, device):
-                try:
-                    if expect == binding.expect:
-                        return None
-                except Exception:
-                    # 插件期望不可比较时仍走正常预约。
-                    pass
-        script_expect = binding.expect if key == "script" else None
+        # 和分身内 L3 一致，同一设备沿用托管实际设置，不重复预约。
+        if key != "script" and self._script_target == (game.uid, device_id):
+            return None
         entry, ticket = await GameManager.reserve_remote_client(
             game.uid,
             device_id,
@@ -75,7 +67,7 @@ class GameReservations:
             await GameManager.unsubscribe(ticket)
             raise
         if key == "script":
-            self._script_target = (entry.uid, device_id, script_expect)
+            self._script_target = (entry.uid, device_id)
         self.tickets[key] = ticket
         return frame
 
