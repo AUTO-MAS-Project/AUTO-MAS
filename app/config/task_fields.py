@@ -44,6 +44,15 @@ class _TaskWrites:
     read_only: bool = False
     active: bool = True
 
+    @contextmanager
+    def bind(self) -> Iterator[None]:
+        """切换当前执行者的写入上下文，生命周期由任务或租约持有者管理。"""
+        token = _writes.set((*_writes.get(), self))
+        try:
+            yield
+        finally:
+            _writes.reset(token)
+
 
 _writes: ContextVar[tuple[_TaskWrites, ...]] = ContextVar(
     "config_task_writes", default=()
@@ -62,12 +71,11 @@ def _task_writes(root: ConfigEntry, *, read_only: bool = False) -> Iterator[None
             yield
             return
     scope = _TaskWrites(root, read_only=read_only)
-    token = _writes.set((*stack, scope))
     try:
-        yield
+        with scope.bind():
+            yield
     finally:
         scope.active = False
-        _writes.reset(token)
 
 
 @contextmanager
@@ -320,7 +328,9 @@ def _checked_task_changes(
                 or _TaskField.BINDING
                 not in (
                     _group_roles(type(entry), group)
-                    | _field_roles(type(entry), type(model), group, name)
+                    | _field_roles(
+                        cls=type(entry), model=type(model), group=group, name=name
+                    )
                 )
             ):
                 raise ValueError(f"临时设备绑定不能修改其它配置：{group}.{name}")

@@ -9,14 +9,15 @@ from uuid import UUID, uuid4
 
 from app.config import ConfigCollection, ConfigEntry, config_manager
 from app.config.core.node import ConfigNode
+from app.config.core.remote import BeforeRemove, CommitReceipt
 from app.config.fields import is_trigger_model_field, is_virtual_model_field
 from app.config.fields.exposure import _has_opaque_type, is_secret_field
 from app.config.signals import CollectionChangeEvent, ConfigEvent, FieldChangeEvent
-from app.config.task_fields import _private_task_inputs, _same_task_value
+from app.config.task_fields import _private_task_inputs, _same_task_value, _TaskWrites
 from app.config.task_projection import _blocked, _has_projected_reference
 from app.models.config import ScriptEntry
 
-from .config_wire import changed_fields, encode_fields, pack
+from .config_wire import encode_fields, pack
 from .errors import SessionUnavailable
 from .protocol import Frame
 
@@ -32,7 +33,7 @@ def _fields(entry: ConfigEntry, allowed: Frame | None) -> dict[str, dict[str, An
         fields[group] = {
             key: spec
             for key, spec in type(model).model_fields.items()
-            if not _blocked(excluded, group, key)
+            if not _blocked(excluded=excluded, group=group, name=key)
             and not spec.exclude
             and not _has_opaque_type(spec.annotation)
             and not is_secret_field(spec)
@@ -53,11 +54,16 @@ class Lease:
     handles: dict[int, str] = field(default_factory=dict)
     # 冷态校验结果可在同一租约的不同 Task 间传递，不携带执行者的事务或锁。
     validated: dict[str, tuple[ConfigEntry, ConfigEntry]] = field(default_factory=dict)
-    registered: dict[str, dict[str, type]] = field(default_factory=dict)
+    registered: dict[str, type] = field(default_factory=dict)
     created: set[str] = field(default_factory=set)
     hidden_refs: set[tuple[str, str]] = field(default_factory=set)
     revision: int = 0
     previous: Frame | None = None
+
+    writes: _TaskWrites = field(init=False)
+
+    def __post_init__(self) -> None:
+        self.writes = _TaskWrites(self.root)
 
     def check(self) -> None:
         if (
@@ -94,7 +100,7 @@ class Lease:
         for group, name in type(self.root)._cfg_ref_specs:
             value = self.root.effective.__dict__[group].__dict__.get(name)
             if isinstance(value, UUID) and not _has_projected_reference(
-                self.root, projection, group, name, value
+                entry=self.root, payload=projection, group=group, field=name, key=value
             ):
                 self.hidden_refs.add((group, name))
 
@@ -125,7 +131,39 @@ class Lease:
     def owns(self, entry: ConfigNode | None) -> bool:
         return entry is not None and self.handles.get(id(entry)) in self.created
 
-    def observation(self, event: ConfigEvent) -> Frame | None:
+    def callback(
+        self,
+        key: str,
+        event: ConfigEvent | BeforeRemove,
+        receipt: CommitReceipt,
+        *,
+        watched: bool,
+    ) -> Frame | None:
+        if isinstance(event, BeforeRemove):
+            if watched:
+                return {"node": key, "remove": str(event.uid)}
+            return None
+
+        # 只有外层提交直接产生的新增才能复用调用端原始参数。识别依据是操作实例，
+        # 即使同一批多次删除并以相同 UID 新增，也不会把另一项认作来源。
+        index = None
+        if (
+            isinstance(event, CollectionChangeEvent)
+            and event.collection is receipt.target
+            and event.add_arguments is not None
+            and receipt.current_op is not None
+            and event.add_arguments is receipt.current_op.add_arguments
+        ):
+            index = len(receipt.results)
+            if self.partial(event.collection) and event.entry is not None:
+                member = self.handle(event.entry)
+                self.created.add(member)
+                config_manager.on_rollback(lambda: self.created.discard(member))
+        if watched and (item := self._observation(event)):
+            return {"node": key, "op": index, **item}
+        return None
+
+    def _observation(self, event: ConfigEvent) -> Frame | None:
         """沿用视图权限，仅投递公开值和成员身份，绝不透传新增载荷。"""
         if isinstance(event, FieldChangeEvent):
             spec = self.fields(event.node).get(event.group, {}).get(event.field)
@@ -145,11 +183,25 @@ class Lease:
                 return None
         if self.partial(event.collection) and not self.owns(event.entry):
             return None
+        addition = None
+        if (args := event.add_arguments) is not None and not self.partial(
+            event.collection
+        ):
+            # 宿主方法内的新增没有调用端暂存。只传复制元数据，原始载荷可能含私有字段。
+            addition = {
+                "by_name": isinstance(args.entry_type, str),
+                "uid": pack(args.uid),
+                "source_uid": pack(args.source_uid),
+                "regenerate_uuids": args.regenerate_uuids,
+            }
         return {
+            "addition": addition,
             "kind": event.kind,
             "uid": str(event.uid) if event.uid else None,
             "member": self.handle(event.entry) if event.entry is not None else None,
-            "type": event.entry_type.__name__ if event.entry_type else None,
+            "type": f"{event.entry_type.__module__}.{event.entry_type.__qualname__}"
+            if event.entry_type
+            else None,
             "orders": pack((event.old_order, event.order)),
             "reloaded": pack(event.reloaded_uids),
         }
@@ -202,109 +254,16 @@ class Lease:
             }
         elif isinstance(node, ConfigCollection):
             collection = node.effective
-            self.registered.setdefault(handle, {}).update(collection._entry_types)
-            result["types"] = list(collection._entry_types)
+            result["types"] = {}
+            for name, cls in collection._entry_types.items():
+                # 身份来自租约内实际声明的类，不按对端传入的路径导入插件。
+                identity = f"{cls.__module__}.{cls.__qualname__}"
+                self.registered[identity] = cls
+                result["types"][name] = identity
             result["partial"] = self.partial(node)
             result["members"] = [
                 self._describe(collection.data[x.uid])
                 for x in collection.order
                 if not result["partial"] or self.owns(collection.data[x.uid])
             ]
-        return result
-
-
-class Observations:
-    """一次请求的可见事件。按信号发生时的实例取值，按实际提交结果发布。"""
-
-    def __init__(self, requested: set[str], leases: list[Lease]) -> None:
-        self.requested = requested
-        self.watched: dict[int, tuple[Lease, str]] = {}
-        self.events: list[tuple[Lease, str, ConfigEvent, Frame]] = []
-        self.changed_members: dict[int, set[UUID]] = {}
-        for lease in leases:
-            for key in requested.intersection(lease.nodes):
-                self.watch(lease, key)
-
-    def watch(self, lease: Lease, key: str) -> None:
-        self.watched[id(lease.nodes[key])] = lease, key
-
-    def _members(
-        self, lease: Lease, sender: ConfigCollection, event: CollectionChangeEvent
-    ) -> list[Frame]:
-        """首次通知确定成员基线，此后只取新增、重载及其子树发生变化的成员。"""
-        data = sender.effective.data
-        changed = self.changed_members.get(id(sender))
-        if changed is None:
-            uids = list(data)
-        else:
-            changed.update(event.reloaded_uids or ())
-            if event.entry is not None:
-                changed.add(event.entry.uid)
-            uids = list(changed)
-        self.changed_members[id(sender)] = set()
-        return [
-            lease._describe(member)
-            for uid in uids
-            if (member := data.get(uid)) is not None
-            and (
-                not lease.partial(sender) or member is event.entry or lease.owns(member)
-            )
-        ]
-
-    def _rollback(self) -> None:
-        self.events.pop()
-        # 下次以回滚后的成员重建基线，不能用已撤销事件作增量的起点。
-        self.changed_members.clear()
-
-    def capture(self, sender: ConfigNode, event: ConfigEvent) -> None:
-        # 宿主方法内可以连续提交多次。即便没有订阅成员自身，其变化对集合观察者也可见。
-        node = sender
-        while self.changed_members and (parent := node.parent) is not None:
-            if (changed := self.changed_members.get(id(parent))) is not None:
-                changed.add(node.uid)
-            node = parent
-        target = self.watched.get(id(sender))
-        if target is None:
-            return
-        lease, key = target
-        state: Frame = {}
-        if key in self.requested:
-            if isinstance(sender, ConfigEntry):
-                # 同一补丁和热校验衍生的值在首个信号前已经一起生效。
-                state["fields"] = encode_fields(sender, lease.fields(sender))
-            elif isinstance(sender, ConfigCollection) and isinstance(
-                event, CollectionChangeEvent
-            ):
-                state["members"] = self._members(lease, sender, event)
-        self.events.append((lease, key, event, state))
-        config_manager.on_rollback(self._rollback)
-
-    def collect(self, additions: dict[int, int]) -> list[Frame]:
-        result = []
-        previous: dict[str, Frame] = {}
-        for lease, key, event, state in self.events:
-            index = None
-            if isinstance(event, CollectionChangeEvent):
-                index = additions.get(id(event.add_arguments))
-                if (
-                    index is not None
-                    and lease.partial(event.collection)
-                    and event.entry is not None
-                ):
-                    lease.created.add(lease.handle(event.entry))
-            if key not in self.requested or not lease.current():
-                continue
-            item = lease.observation(event)
-            if item is None:
-                continue
-            # 回滚会撤销记录。只在最终投递序列内复用上一次可见状态。
-            if "fields" in state:
-                fields = state["fields"]
-                item["fields"] = (
-                    changed_fields(fields, previous[key]) if key in previous else fields
-                )
-                previous[key] = fields
-            else:
-                item.update(state)
-            result.append({"node": key, "op": index, **item})
         return result

@@ -30,6 +30,7 @@ from ..signals import CollectionAddArguments, CollectionChangeEvent
 from ..task_fields import _check_task_access, _under_task_writes
 from .manager import TransactionContext, config_manager
 from .node import ConfigNode, ExportContext, NodeState, _ActivationState
+from .remote import BeforeRemove, commit_receipt
 from .staging import StagedOp, StageKind
 
 TEntry = TypeVar("TEntry", bound=ConfigNode)
@@ -243,8 +244,7 @@ class ConfigCollection(ConfigNode, Generic[TEntry]):
                 if entry.is_locked:
                     raise ValueError(f"成员已锁定，无法删除: {op.uid}")
                 # 先跑 remove_guard，再 mutate / send(remove)
-                for guard in self._remove_guards:
-                    await guard(self, op.uid, entry)
+                await self._check_remove(entry)
                 await entry._delete()
                 del self.effective.data[op.uid]
                 self.effective.order = [
@@ -301,8 +301,7 @@ class ConfigCollection(ConfigNode, Generic[TEntry]):
                     entry = self.effective.data[uid]
                     if entry.is_locked:
                         raise ValueError(f"成员已锁定，无法 remove_type: {uid}")
-                    for guard in self._remove_guards:
-                        await guard(self, uid, entry)
+                    await self._check_remove(entry)
                     await entry._delete()
                     del self.effective.data[uid]
                     self.effective.order = [
@@ -733,6 +732,14 @@ class ConfigCollection(ConfigNode, Generic[TEntry]):
         self._stage(
             StagedOp.collection_replace_type(entry_type, uid=uid, payload=payload)
         )
+
+    async def _check_remove(self, entry: TEntry) -> None:
+        for guard in self._remove_guards:
+            await guard(self, entry.uid, entry)
+        if (receipt := commit_receipt.get()) is not None:
+            await receipt.observe(
+                sender=self, event=BeforeRemove(entry.uid), manager=config_manager
+            )
 
     def register_remove_guard(self, guard: RemoveGuard[TEntry]) -> None:
         """注册异步拒删守卫；在 commit 应用 remove 前依次 await。"""

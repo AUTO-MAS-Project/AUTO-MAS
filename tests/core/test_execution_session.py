@@ -734,9 +734,9 @@ from pydantic import BaseModel, BeforeValidator, Field, model_validator
 from app.config import ConfigAggregateError, ConfigCollection, ConfigGroup, ConfigEntry, collection, config_manager
 from app.config import Trigger, trigger_field
 from app.config.core.manager import TriggerUnavailable
-from app.config.errors import ConfigPersistenceError, DeletedNodeError
+from app.config.errors import ConfigPersistenceError, ConfigRemoveRejected, DeletedNodeError
 from app.config.task_fields import _TaskField
-from app.config.core.remote import host_operation
+from auto_mas_core import host_operation
 from decimal import Decimal
 from app.models.config import ScriptEntry, UserEntry
 from app.plugin.base.script import ScriptAdapterPlugin, ScriptTypeDecl
@@ -801,6 +801,10 @@ class Counter(ConfigEntry):
     timing: Timing = Field(default_factory=Timing)
 
 
+class ExtendedCounter(Counter):
+    pass
+
+
 class Commands(ConfigGroup):
     run: Trigger = None
 
@@ -815,6 +819,7 @@ class SyntheticUserConfig(UserEntry):
     timing: Timing = Field(default_factory=Timing)
     period: Period = Field(default_factory=Period)
     records: ConfigCollection[Counter] = collection(Counter)
+    templates: ConfigCollection[ExtendedCounter] = collection(ExtendedCounter)
     notify: Reports = Field(default_factory=Reports)
     result: Runtime = Field(default_factory=Runtime)
 
@@ -833,10 +838,17 @@ class SyntheticUserConfig(UserEntry):
         await self.records.commit()
         self.records[item].value.checkpoint = 10
         await self.records[item].commit()
-        self.records.add(Counter)
+        self.records.add(Counter, source_uid=item, regenerate_uuids=True)
         await self.records.commit()
 
-    async def update(self, other, *, check_visibility=True):
+    def validate_update(self, data, *, scale=1):
+        if scale != 1:
+            data = {"result": {"derived_result": data["result"]["derived_result"] * scale}}
+        return super().validate_update(data)
+
+    async def update(self, other, *, check_visibility=True, increment=0):
+        if increment:
+            other.result.derived_result += increment
         from app.execution_session.services import is_worker
         assert not is_worker()
         await super().update(other, check_visibility=check_visibility)
@@ -852,10 +864,17 @@ class SyntheticScriptConfig(ScriptEntry):
 
 
 async def check_record_observations(account):
+    extra = account.templates.entry_types["ExtendedCounter"]
+    account.records.add_type(extra)
+    await account.records.commit()
+    assert account.records.entry_types["ExtendedCounter"] is extra
     initial = []
     @account.records.connect(kind="add", phase="runtime")
     def read_initial(sender, event):
         assert sender[event.uid] is event.entry
+        if initial:
+            assert event.add_arguments.source_uid == next(sender.keys())
+            assert event.add_arguments.regenerate_uuids
         initial.append([entry.value.checkpoint for entry in sender.values()])
 
     async with config_manager.transaction():
@@ -865,6 +884,24 @@ async def check_record_observations(account):
         await first.commit()
     account.records.disconnect(read_initial, kind="add", phase="runtime")
     assert initial == [[9], [10, 0]] and first.value.checkpoint == 12
+
+    async def protect(sender, uid, entry):
+        assert sender[uid] is entry is first
+        raise ConfigRemoveRejected("记录仍在使用")
+    @account.records.connect(kind="add", phase="runtime")
+    def protect_after_add(sender, event):
+        sender.register_remove_guard(protect)
+    account.records.add(Counter)
+    account.records.remove(first.uid)
+    try:
+        await account.records.commit()
+        raise AssertionError("拒删守卫没有执行")
+    except ConfigAggregateError as exc:
+        assert isinstance(exc.errors[0], ConfigRemoveRejected)
+    finally:
+        account.records.disconnect(protect_after_add, kind="add", phase="runtime")
+        account.records.unregister_remove_guard(protect)
+    assert account.records[first.uid] is first and not first.deleted
 
 
 async def check_replacements(records, uid, changes):
@@ -936,6 +973,75 @@ async def check_published_failure(account, user):
         raise AssertionError("触发器拒绝必须在事务退出时报告")
     assert callbacks == ["commit"] and observed == [89]
     assert account.result.checkpoint == 89 and user.status == "完成"
+
+
+async def check_signal_boundaries(account, other, user):
+    patch = account.validate_update({"result": {"derived_result": 4}}, scale=3)
+    await account.update(patch, increment=2)
+    assert account.result.derived_result == 14
+
+    # 前项回调只暂存就失败，后两项仍生效。收尾读取整批最终状态。
+    completed = []
+    @account.connect(phase="runtime", group="result", field="derived_result")
+    async def progress(sender, event):
+        if event.value == 15:
+            user.info.status = "完成"
+            raise ValueError("进度无效")
+        await user.set_state(status="执行中" if event.value == 16 else "完成")
+        config_manager.on_commit(lambda: completed.append((event.value, user.status)))
+
+    account.result.derived_result = 15
+    account.result.derived_result = 16
+    account.result.derived_result = 17
+    try:
+        await account.commit()
+        raise AssertionError("未传播进度异常")
+    except ConfigAggregateError as exc:
+        assert [type(error) for error in exc.errors] == [ValueError]
+    assert account.result.derived_result == 17
+    assert completed == [(16, "完成"), (17, "完成")]
+    account.disconnect(progress, phase="runtime", group="result", field="derived_result")
+
+    seen = []
+    select = dict(phase="runtime", group="info", field="proxy_status")
+    async def observe(sender, event):
+        seen.append((event.value, next(tag.text for tag in sender.info.tags if tag.text.startswith("代理："))))
+        config_manager.on_commit(lambda: seen.append("commit"))
+        config_manager.on_rollback(lambda: seen.append("rollback"))
+        sender.disconnect(observe, **select)
+        if event.value != "accepted":
+            other.result.derived_result = 46
+            raise ValueError("拒绝本次修改")
+        await user.set_state(status="执行中")
+        try:
+            async with config_manager.transaction(new_boundary=True):
+                other.result.derived_result = 77
+                await other.commit()
+                assert other.result.derived_result == 77
+                raise RuntimeError("撤销内层修改")
+        except RuntimeError as exc:
+            assert str(exc) == "撤销内层修改"
+    account.connect(observe, **select)
+    account.info.proxy_status = "first"
+    account.info.proxy_status = "second"
+    try:
+        await account.commit()
+        raise AssertionError("未传播观察者异常")
+    except ConfigAggregateError as exc:
+        assert [type(error) for error in exc.errors] == [ValueError, ValueError]
+    await other.commit()
+    assert not account.info.proxy_status and other.result.derived_result == 0
+    account.info.proxy_status = "accepted"
+    await account.commit()
+    assert user.status == "执行中"
+    account.info.proxy_status = ""
+    await account.commit()
+    assert seen == [
+        ("first", "代理：first"), "rollback",
+        ("second", "代理：second"), "rollback",
+        ("accepted", "代理：accepted"), "commit",
+    ]
+    assert other.result.derived_result == 0
 
 
 async def check_subscriptions(account):
@@ -1138,8 +1244,9 @@ class SyntheticExpander(UserExpander):
             assert collection_changes[4].entry is replacement and collection_changes[5].entry is replacement
             args = collection_changes[4].add_arguments
             assert args.uid == str(duplicate) and args.entry_type == "Counter" and args.source_uid == item
-            await check_replacements(a.records, item, collection_changes)
+            await check_replacements(records=a.records, uid=item, changes=collection_changes)
             await check_record_observations(b)
+            await check_signal_boundaries(account=a, other=b, user=users[0])
             await check_subscriptions(b)
             await check_published_failure(b, users[1])
             accounts = self.script_config.users
@@ -1219,8 +1326,7 @@ class SyntheticExpander(UserExpander):
             async with config_manager.transaction():
                 a.result.checkpoint = 2
                 await a.commit()
-                if self.account_group_scope:
-                    assert not seen
+                assert seen == [(0, 2, 2)]
             assert seen == [(0, 2, 2)]
             observed = await a.observe(6, factor=Decimal("3.5"))
             assert type(observed) is Decimal and observed == 21 and a.result.checkpoint == 6
@@ -1424,7 +1530,7 @@ class PLUGIN(ScriptAdapterPlugin):
             games = ConfigCollection.build([GameEntry])
             await games.activate()
             game_manager = _GameManager()
-            install_games(monkeypatch, games, game_manager)
+            install_games(monkeypatch=monkeypatch, games=games, manager=game_manager)
             await register_client(monkeypatch)
             games_path = tmp_path / "games.yaml"
             config_manager.register_root(games, games_path)
@@ -1582,6 +1688,7 @@ class PLUGIN(ScriptAdapterPlugin):
                 assert persisted_b["period"] == {"start": 4, "end": 11}
                 assert persisted_b["info"]["last_result"] == "kept"
                 assert persisted_b["result"]["checkpoint"] == 89
+                assert persisted_b["result"]["derived_result"] == 0
                 assert persisted_a["info"]["last_result"] == "disabled"
                 assert [
                     record["value"]["checkpoint"]
@@ -3573,7 +3680,7 @@ async def test_new_member_reads_host_commit_before_change_notification():
         uid = host.records.add(UserEntry, payload={"info": {"name": "原值"}})
         await host.records.commit()
         view = session.attach(host, current=lambda: True, token=ticket.token)
-        local = ConfigClient(Channel()).mount(Root, view, {})
+        local = ConfigClient(Channel()).mount(cls=Root, view=view, snapshot={})
         member = local.records[uid]
         assert not member.is_locked
         host.records[uid].info.name = "新值"
@@ -3614,7 +3721,7 @@ async def test_cancelled_lock_receipt_keeps_next_remote_write_usable():
     bridge = DelayedReceipt()
     client = ConfigClient(bridge)
     view = session.attach(host, current=lambda: True, shared=True)
-    local = client.mount(UserEntry, view, {})
+    local = client.mount(cls=UserEntry, view=view, snapshot={})
     try:
         with pytest.raises(asyncio.CancelledError):
             await local.lock_x()

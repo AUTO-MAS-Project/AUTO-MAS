@@ -162,6 +162,18 @@ async def make_runner(script_type=LeaseScript, user_type=LeaseUser):
     return task, entry, script, RemoteL3Runner(script, entry)
 
 
+def _account_write(view, group, field, value):
+    return {
+        "epoch": view["epoch"],
+        "owner": "account-write",
+        "lease": view["lease"],
+        "leases": [view["lease"]],
+        "node": view["tree"]["node"],
+        "seq": 1,
+        "ops": [{"kind": "field_set", "group": group, "field": field, "value": value}],
+    }
+
+
 class Loopback:
     def __init__(self, runner):
         self.runner = runner
@@ -621,6 +633,7 @@ async def test_worker_report_flags_survive_without_notification_channels(as_grou
             result = await super().call(method, **data)
             if method in ("try_group", "try_user"):
                 row = result[str(first.uid)] if method == "try_group" else result
+                self.view = row["view"]
                 assert report_view.SOURCE_GROUPS.isdisjoint(row["snapshot"])
                 assert row["report_policy"] == expected
                 assert "channel-private" not in json.dumps(row)
@@ -631,21 +644,19 @@ async def test_worker_report_flags_survive_without_notification_channels(as_grou
     config = project_worker_script(entry)
     assert report_view.SOURCE_GROUPS.isdisjoint(config)
     assert "channel-private" not in json.dumps(config)
-    accounts = Accounts(ReportsBridge(runner), ReportUser)
+    bridge = ReportsBridge(runner)
+    accounts = Accounts(bridge, ReportUser)
     async with accounts.group((first,)) if as_group else accounts.open(first) as leased:
         mounted = leased[first.info.user_id] if as_group else leased
         assert mounted.notify.if_send_drop_statistics is False
         assert mounted.notify.if_send_inventory and mounted.notify.if_send_six_star
         assert mounted.notify.push_log_mode == "关闭"
         assert not mounted.notify.to_address and not mounted.notify.server_chan_key
-        with pytest.raises(SessionUnavailable):
-            await runner.dispatch(
-                "patch_user",
-                {
-                    "uid": str(first.uid),
-                    "patch": {"notify": {"if_send_inventory": False}},
-                },
-            )
+        request = _account_write(
+            view=bridge.view, group="notify", field="if_send_inventory", value=False
+        )
+        denied = await runner.dispatch("cfg.commit", request)
+        assert denied["effect"] == "rejected" and denied["errors"]
     assert account.notify.if_send_inventory
 
 
@@ -805,12 +816,18 @@ async def test_startup_projection_only_exposes_account_after_lease(
     assert snapshot["snapshot"]["info"]["config_path"] == "account-A-only"
     assert "account-B-only" not in json.dumps(snapshot)
     assert account_a.is_locked and not account_b.is_locked
-    with pytest.raises(SessionUnavailable):
-        await runner.dispatch("patch_user", {"uid": other_id, "patch": {}})
+    write = _account_write(
+        view=snapshot["view"], group="info", field="last_result", value="已受理"
+    )
+    accepted = await runner.dispatch("cfg.commit", write)
+    assert not accepted["errors"] and account_a.info.last_result == "已受理"
+    denied = await runner.dispatch("cfg.commit", {**write, "node": other_id, "seq": 2})
+    assert denied["effect"] == "rejected" and denied["errors"]
+    assert account_b.info.last_result != "已受理"
     await runner.dispatch("release_user", {"uid": account_id})
     assert not account_a.is_locked
     with pytest.raises(SessionUnavailable):
-        await runner.dispatch("patch_user", {"uid": account_id, "patch": {}})
+        await runner.dispatch("cfg.commit", {**write, "seq": 3})
 
 
 @pytest.mark.asyncio
@@ -830,10 +847,11 @@ async def test_worker_preserves_typed_operations_on_the_original_lease(
 
     class Record(BaseModel):
         delay_ms: int = 0
-        _unit: str = PrivateAttr(default="ms")
+        _unit: str = PrivateAttr(default="s")
 
         def model_post_init(self, context):
             self.delay_ms *= 1000
+            self._unit = "ms"
 
         @field_serializer("delay_ms")
         def to_seconds(self, value):

@@ -6,20 +6,32 @@ import asyncio
 import json
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager, nullcontext
-from dataclasses import dataclass, replace
-from inspect import signature
+from dataclasses import dataclass, field, replace
+from inspect import BoundArguments, Parameter, signature
 from typing import Any, get_type_hints
 from uuid import UUID, uuid4
 
 from app.config import ConfigCollection, ConfigEntry, config_manager
 from app.config.core.manager import _x_tokens
 from app.config.core.node import ConfigNode, LockTicket
-from app.config.core.remote import CommitReceipt, commit_receipt, transaction_bridge
+from app.config.core.remote import (
+    BeforeRemove,
+    CommitReceipt,
+    commit_receipt,
+    transaction_bridge,
+)
 from app.config.fields import is_trigger_model_field, is_virtual_model_field
-from app.config.task_fields import _task_writes
+from app.config.signals import ConfigEvent
 
-from .config_view import Lease, Observations
-from .config_wire import encode_update, pack, pack_error, restore_update, unpack
+from .config_view import Lease
+from .config_wire import (
+    encode_update,
+    pack,
+    pack_error,
+    restore_update,
+    unpack,
+    unpack_error,
+)
 from .errors import SessionUnavailable
 from .protocol import TRANSACTION_SERVICES, Frame
 
@@ -56,7 +68,39 @@ class _Request:
     method: str
     data: Frame
     reply: asyncio.Future[Frame]
+    watching: set[str]
     cancelling: bool = False
+    effects: dict[int, str] = field(default_factory=dict)
+    rollbacks: list[Frame] = field(default_factory=list)
+
+    def track(self, step: int, leases: list[Lease]) -> None:
+        """宿主原生事务决定资源归属。外层仍在执行时，资源随调用者移交父边界。"""
+        effects, rollbacks = self.effects, self.rollbacks
+        effects[step] = "working"
+
+        @config_manager.on_commit
+        def published() -> None:
+            if step in effects:
+                effects[step] = "published"
+
+        @config_manager.on_rollback
+        def rolled_back() -> None:
+            # 下一项可能立即触发信号，回退现场只能在这一刻取得。
+            if effects.pop(step, None) is not None:
+                rollbacks.append({"step": step, "views": _working_views(leases)})
+
+    def take_rollbacks(self) -> list[Frame]:
+        result = self.rollbacks.copy()
+        self.rollbacks.clear()
+        return result
+
+
+def _working_views(leases: list[Lease]) -> list[Frame]:
+    return [
+        view
+        for lease in leases
+        if lease.current() and (view := lease.snapshot(working=True))
+    ]
 
 
 class ConfigSession:
@@ -81,7 +125,9 @@ class ConfigSession:
         projection: Frame | None = None,
         shared: bool = False,
     ) -> Frame:
-        lease = Lease(root, current, token, allowed, shared)
+        lease = Lease(
+            root=root, current=current, token=token, allowed=allowed, shared=shared
+        )
         if projection is not None:
             lease.restrict_references(projection)
         self.leases[lease.key] = lease
@@ -103,6 +149,7 @@ class ConfigSession:
 
     async def detach(self, key: str) -> None:
         lease = self.leases.pop(key)
+        lease.writes.active = False
         for owner in list(self.owners.values()):
             if key in owner.using:
                 await owner.close()
@@ -156,7 +203,7 @@ class _Owner:
         self.last: _Request | None = None
         self.stack: list[_Boundary] = []
         self.using: set[str] = set()
-        self.active = False
+        self.active: _Request | None = None
         self.closing = False
         self.task = asyncio.create_task(self._run())
         self.task.add_done_callback(self._settle_pending)
@@ -181,7 +228,8 @@ class _Owner:
                     and last.method not in ("cfg.end", "cfg.unlock")
                 ):
                     last.cancelling = True
-                    if self.active:
+                    if self.active is not None:
+                        self.active.cancelling = True
                         self.task.cancel()
             elif method != "cfg.status" and (
                 method != last.method
@@ -199,7 +247,12 @@ class _Owner:
             and not last.reply.done()
         ):
             raise SessionUnavailable("配置请求顺序不符")
-        request = _Request(method, data, asyncio.get_running_loop().create_future())
+        request = _Request(
+            method=method,
+            data=data,
+            reply=asyncio.get_running_loop().create_future(),
+            watching=set(data.get("observe", ())),
+        )
         self.last = request
         self.queue.put_nowait(request)
         return await asyncio.shield(request.reply)
@@ -219,21 +272,68 @@ class _Owner:
         _x_tokens.set(frozenset())
         try:
             while not self.closing:
-                request = await self.queue.get()
-                self.active = True
-                try:
-                    result = await self._execute(request)
-                except Exception as exc:
-                    request.reply.set_exception(exc)
-                else:
-                    request.reply.set_result(result)
-                finally:
-                    self.active = False
-                    if request.cancelling and not self.closing:
-                        self.task.uncancel()
+                await self._serve(await self.queue.get())
+                if not self.stack:
+                    self.using.clear()
         finally:
             while self.stack:
                 await self.stack.pop().finish(commit=False)
+
+    async def _serve(self, request: _Request) -> None:
+        """每步只应答最新的请求。信号续传仍由当前 Task 接着执行原调用。"""
+        self.active = request
+        try:
+            result = await self._execute(request)
+        except Exception as exc:
+            assert self.last is not None
+            self.last.reply.set_exception(exc)
+        else:
+            assert self.last is not None
+            result["seq"] = self.last.data["seq"]
+            self.last.reply.set_result(result)
+        finally:
+            self.active = None
+            if request.cancelling and not self.closing:
+                self.task.uncancel()
+
+    async def _signal(self, item: Frame, leases: list[Lease]) -> None:
+        # 回调可能同步读虚拟字段，或嵌套修改其它节点。沿用当前工作区和执行者，
+        # 不在持有事务入口时等待另一个宿主 Task 重新获取同一入口。
+        assert self.last is not None and self.active is not None
+        parent = self.active
+        step = self.last.data["seq"]
+        self.last.reply.set_result(
+            {
+                "seq": step,
+                "signal": item,
+                "views": _working_views(leases),
+                "rollbacks": parent.take_rollbacks(),
+            }
+        )
+        self.active = None
+        depth = len(self.stack)
+        while True:
+            follow = await self.queue.get()
+            if follow.method == "cfg.resume":
+                self.active = parent
+                if follow.data["step"] != step or len(self.stack) != depth:
+                    raise SessionUnavailable("信号回执与当前调用不符")
+                # 回调中可以建立新的订阅或守卫。保留先前的路由，退订回滚后仍能继续派发。
+                parent.watching.update(follow.watching)
+                if follow.data.get("track"):
+                    parent.track(step, leases)
+                if follow.cancelling or follow.data.get("cancelled"):
+                    parent.cancelling = True
+                    raise asyncio.CancelledError
+                if error := follow.data.get("error"):
+                    raise unpack_error(error)
+                return
+            if follow.method == "cfg.end" and len(self.stack) <= depth:
+                follow.reply.set_exception(
+                    SessionUnavailable("不能在回调中关闭外层事务")
+                )
+                continue
+            await self._serve(follow)
 
     @property
     def tx(self) -> str | None:
@@ -243,6 +343,10 @@ class _Owner:
         method, data = request.method, request.data
         if data.get("tx") != self.tx:
             raise SessionUnavailable("配置事务不属于当前执行者或已结束")
+        if method == "cfg.resume" or any(
+            key not in self.session.leases for key in data["leases"]
+        ):
+            raise SessionUnavailable("配置请求已失效")
         authorized = [self.session.leases[key] for key in data["leases"]]
         tokens = set()
         revoked = []
@@ -263,18 +367,30 @@ class _Owner:
                 raise SessionUnavailable("锁引用已过期")
             if ticket.mode == "x":
                 tokens.add(ticket.token)
-        _x_tokens.set(frozenset(tokens))
+        locks = _x_tokens.set(frozenset(tokens))
         result: Frame = {
             "seq": data["seq"],
             "views": [],
             "errors": [],
             "revoked": revoked,
         }
-        observations = Observations(
-            set(data.get("observe", ())),
-            [lease for lease in authorized if lease.key not in revoked],
-        )
-        receipt = CommitReceipt(asyncio.current_task(), observations.capture)
+
+        async def observe(
+            sender: ConfigNode, event: ConfigEvent | BeforeRemove
+        ) -> None:
+            for lease in authorized:
+                key = lease.handles.get(id(sender))
+                if key is not None and lease.current():
+                    if item := lease.callback(
+                        key=key,
+                        event=event,
+                        receipt=receipt,
+                        watched=key in request.watching,
+                    ):
+                        await self._signal(item, authorized)
+                    return
+
+        receipt = CommitReceipt(asyncio.current_task(), observe)
         token = commit_receipt.set(receipt)
         try:
             # 合并传输的字段赋值发生在调用 commit 之前，取消提交仍要接收这些暂存。
@@ -282,7 +398,7 @@ class _Owner:
                 raise asyncio.CancelledError
             if method == "cfg.begin":
                 sync = data["sync"] and not data.get("thread")
-                nested = bool(self.stack)
+                nested = config_manager.in_transaction
                 if sync:
                     manager: Any = config_manager.transaction_sync(new_boundary=nested)
                     manager.__enter__()
@@ -293,7 +409,9 @@ class _Owner:
                         else config_manager.transaction(new_boundary=nested)
                     )
                     await manager.__aenter__()
-                self.stack.append(_Boundary(uuid4().hex, manager, sync))
+                self.stack.append(
+                    _Boundary(key=uuid4().hex, manager=manager, sync=sync)
+                )
                 self.using.update(data["leases"])
             elif method == "cfg.end":
                 if not self.stack:
@@ -301,7 +419,7 @@ class _Owner:
                 await self.stack.pop().finish(commit=data["commit"])
             elif method == "cfg.service":
                 if (
-                    not self.stack
+                    not config_manager.in_transaction
                     or self.session.service is None
                     or data["method_name"] not in TRANSACTION_SERVICES
                 ):
@@ -316,16 +434,9 @@ class _Owner:
                 if lease.key not in data["leases"]:
                     raise SessionUnavailable("无效的配置租约")
                 self.using.add(lease.key)
-                try:
-                    if method in ("cfg.commit", "cfg.update"):
-                        receipt.target = lease.resolve(data["node"])
-                        # 局部账号视图也靠实际成功的新增事件确认成员归属。
-                        if lease.partial(receipt.target):
-                            observations.watch(lease, data["node"])
-                    result["value"] = await self._invoke(lease, request)
-                finally:
-                    if not self.stack:
-                        self.using.clear()
+                if method in ("cfg.commit", "cfg.update"):
+                    receipt.target = lease.resolve(data["node"])
+                result["value"] = await self._invoke(lease, request)
         except asyncio.CancelledError:
             if self.closing or not request.cancelling:
                 raise
@@ -334,22 +445,23 @@ class _Owner:
             result["errors"].append(pack_error(exc))
         finally:
             commit_receipt.reset(token)
+            _x_tokens.reset(locks)
         if receipt.target is not None:
             result["pending"] = len(receipt.target._current_staged())
         result["items"] = [
             {"index": index, "ok": ok} for index, ok in enumerate(receipt.results)
         ]
         result["effect"] = _effect(
-            method,
-            data,
-            receipt,
+            method=method,
+            data=data,
+            receipt=receipt,
             failed=bool(result["errors"] or result.get("cancelled")),
-            working=bool(self.tx),
+            working=config_manager.in_transaction,
         )
         result["tx"] = self.tx
-        if method == "cfg.end" and not self.stack:
-            self.using.clear()
-        result["events"] = observations.collect(receipt.additions)
+        result["rollbacks"] = request.take_rollbacks()
+        result["outcomes"] = list(request.effects.items())
+        request.effects.clear()
         if method not in (
             "cfg.begin",
             "cfg.read",
@@ -364,7 +476,9 @@ class _Owner:
                     force = (
                         method == "cfg.end" or versions.get(lease.key) != lease.revision
                     )
-                    if state := lease.snapshot(working=bool(self.stack), force=force):
+                    if state := lease.snapshot(
+                        working=config_manager.in_transaction, force=force
+                    ):
                         result["views"].append(state)
         return result
 
@@ -377,7 +491,7 @@ class _Owner:
             if not isinstance(node, ConfigEntry):
                 raise SessionUnavailable("引用源不属于当前租约")
             group, field = data["field"]
-            lease.spec(node, group, field)
+            lease.spec(node=node, group=group, key=field)
             reference = type(node)._cfg_ref_specs[group, field]
             key = getattr(node.__dict__[group], field)
             if reference.target != "PlanConfig" or not isinstance(key, UUID):
@@ -385,13 +499,13 @@ class _Owner:
             plan = Config.PlanConfig.get(key)
             if plan is None:
                 raise SessionUnavailable("引用的计划已删除")
-            return self.session.plan_view(plan, working=bool(self.stack))
+            return self.session.plan_view(plan, working=config_manager.in_transaction)
         if method == "cfg.read":
             if isinstance(node, ConfigEntry):
                 group, name = data["field"]
-                lease.spec(node, group, name)
+                lease.spec(node=node, group=group, key=name)
                 return pack(getattr(node.__dict__[group], name))
-            return lease.snapshot(working=bool(self.stack), force=True)
+            return lease.snapshot(working=config_manager.in_transaction, force=True)
         if method == "cfg.lock":
             lock = node.lock_x if data["exclusive"] else node.lock_s
             ticket = await lock(cascade=data["cascade"])
@@ -406,12 +520,12 @@ class _Owner:
             await issuer.unlock(ticket)
             del self.session.locks[ref]
             return
-        with _task_writes(lease.root) if not lease.shared else nullcontext():
+        with lease.writes.bind() if not lease.shared else nullcontext():
             if method in ("cfg.stage", "cfg.commit"):
                 previous = len(node._current_staged())
                 try:
                     for op in data["ops"]:
-                        _stage(lease, node, op)
+                        _stage(lease=lease, node=node, op=op)
                 except Exception:
                     del node._current_staged()[previous:]
                     raise
@@ -435,24 +549,23 @@ class _Owner:
                 operation = type(node)._cfg_host_operations.get(data["operation"])
                 if operation is None:
                     raise SessionUnavailable("未登记的配置操作")
-                hints = get_type_hints(operation)
-                bound = signature(operation).bind(node, *data["args"], **data["kwargs"])
-                for name in list(bound.arguments)[1:]:
-                    bound.arguments[name] = unpack(
-                        bound.arguments[name], hints.get(name)
-                    )
-                return pack(await operation(*bound.args, **bound.kwargs))
+                call = _arguments(method=operation, data=data, first=node)
+                return pack(await operation(*call.args, **call.kwargs))
             if method == "cfg.trigger":
                 group, key = data["field"]
-                if not is_trigger_model_field(lease.spec(node, group, key)):
+                if not is_trigger_model_field(
+                    lease.spec(node=node, group=group, key=key)
+                ):
                     raise ValueError("目标不是触发器")
                 if data["direct"]:
-                    return pack(node.write_trigger(group, key, data["value"]))
+                    return pack(
+                        node.write_trigger(group=group, field=key, value=data["value"])
+                    )
                 setattr(node.__dict__[group], key, data["value"])
                 return
             if method == "cfg.assign":
                 group, key = data["field"]
-                spec = lease.spec(node, group, key)
+                spec = lease.spec(node=node, group=group, key=key)
                 if node.effective is node:
                     raise ValueError("没有工作副本")
                 setattr(
@@ -465,16 +578,36 @@ class _Owner:
                 for ref in data.get("released", ()):
                     lease.validated.pop(ref, None)
                 raw = unpack(data["input"], type(node))
-                other = node.validate_update(raw)
+                call = _arguments(method=node.validate_update, data=data, first=raw)
+                other = node.validate_update(*call.args, **call.kwargs)
                 result = encode_update(other, lease.fields(node))
                 validation = uuid4().hex
                 lease.validated[validation] = node, other
                 return {"ref": validation, **result}
             if method == "cfg.update":
-                other = _update_input(lease, node, data)
-                await node.update(other, check_visibility=data["check_visibility"])
-                return
+                other = _update_input(lease=lease, node=node, data=data)
+                call = _arguments(method=node.update, data=data, first=other)
+                return pack(await node.update(*call.args, **call.kwargs))
         raise SessionUnavailable("不支持的配置操作")
+
+
+def _arguments(method: Callable, data: Frame, first: Any) -> BoundArguments:
+    """首参为宿主实例或已还原的更新对象，其他参数按宿主方法的声明解析。"""
+    bound = signature(method).bind(first, *data["args"], **data["kwargs"])
+    if data["args"] or data["kwargs"]:
+        hints = get_type_hints(method)
+        for name in list(bound.arguments)[1:]:
+            value = bound.arguments[name]
+            annotation = hints.get(name)
+            kind = bound.signature.parameters[name].kind
+            if kind == Parameter.VAR_KEYWORD:
+                value = {k: unpack(v, annotation) for k, v in value.items()}
+            elif kind == Parameter.VAR_POSITIONAL:
+                value = tuple(unpack(v, annotation) for v in value)
+            else:
+                value = unpack(value, annotation)
+            bound.arguments[name] = value
+    return bound
 
 
 def _update_input(lease: Lease, node: ConfigEntry, data: Frame) -> ConfigEntry:
@@ -517,7 +650,7 @@ def _stage(lease: Lease, node: ConfigNode, op: Frame) -> None:
     kind = op["kind"]
     if isinstance(node, ConfigEntry) and kind == "field_set":
         group, name = op["group"], op["field"]
-        spec = lease.spec(node, group, name)
+        spec = lease.spec(node=node, group=group, key=name)
         if is_trigger_model_field(spec) or is_virtual_model_field(spec):
             raise AttributeError("不能暂存响应式字段")
         setattr(node.__dict__[group], name, unpack(op["value"], spec.annotation))
@@ -563,7 +696,7 @@ def _stage(lease: Lease, node: ConfigNode, op: Frame) -> None:
     elif kind == "collection_set_order":
         node.set_order([UUID(uid) for uid in op["order"]])
     elif kind == "collection_add_type":
-        node.add_type(lease.registered[lease.handles[id(node)]][op["type"]])
+        node.add_type(lease.registered[op["identity"]])
     elif kind == "collection_remove_type":
         node.remove_type(op["type"])
     elif kind == "collection_reload_type":

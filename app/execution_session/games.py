@@ -127,7 +127,10 @@ async def mount_client(data: Frame | None, *, scope: ExitStack) -> None:
         await games.commit()
         if client is not None:
             entry = client.mount(
-                entry_type, data["view"], data["snapshot"], parent=games
+                cls=entry_type,
+                view=data["view"],
+                snapshot=data["snapshot"],
+                parent=games,
             )
             games.data[entry.uid] = entry
             games.order.append(

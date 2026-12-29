@@ -19,14 +19,9 @@ if TYPE_CHECKING:
 
 
 class ConfigBinding(Protocol):
-    def observed(self, node: ConfigNode) -> ConfigNode: ...
     def locked(self, node: ConfigNode) -> bool: ...
     def stage(self, node: ConfigNode, op: StagedOp) -> None: ...
     async def commit(self, node: ConfigNode) -> None: ...
-    async def update(
-        self, node: ConfigEntry, other: ConfigEntry, *, check_visibility: bool
-    ) -> None: ...
-    def validate(self, node: ConfigEntry, data: dict[str, Any]) -> Any: ...
     def read(self, node: ConfigEntry, group: str, field: str) -> Any: ...
     def assign(
         self, node: ConfigEntry, group: str, field: str, value: object
@@ -70,7 +65,11 @@ def host_operation(
             return await method(self, *args, **kwargs)
         annotation = get_type_hints(method).get("return")
         return await self._remote.invoke(
-            self, method.__name__, args, kwargs, annotation
+            node=self,
+            operation=method.__name__,
+            args=args,
+            kwargs=kwargs,
+            result_type=annotation,
         )
 
     setattr(invoke, "__config_host_operation__", method)
@@ -93,17 +92,24 @@ transaction_bridge: ContextVar[TransactionBridge | None] = ContextVar(
 )
 
 
+@dataclass(frozen=True)
+class BeforeRemove:
+    """在实际删除之前，请现场守卫检查同一个成员。"""
+
+    uid: UUID
+
+
 @dataclass
 class CommitReceipt:
-    """只观测原生提交结果。一次业务调用内部的信号或回调不占用外部操作序号。"""
+    """原生提交的进度和结果。内部信号或回调不占用外部操作序号。"""
 
     owner: object
-    on_event: Callable[[ConfigNode, ConfigEvent], None]
+    on_event: Callable[[ConfigNode, ConfigEvent | BeforeRemove], Awaitable[None]]
     target: ConfigNode | None = None
     started: bool = False
     published: bool = False
     results: list[bool] = field(default_factory=list)
-    additions: dict[int, int] = field(default_factory=dict)
+    current_op: StagedOp | None = None
 
     def start(self, node: ConfigNode, owner: object) -> bool:
         if self.started or self.target is not node or self.owner is not owner:
@@ -111,14 +117,11 @@ class CommitReceipt:
         self.started = True
         return True
 
-    def record(self, op: StagedOp, *, ok: bool) -> None:
-        # 集合事件和原生操作共享同一份新增参数。只保留成功操作的序号，不复制载荷。
-        if ok and op.add_arguments is not None:
-            self.additions[id(op.add_arguments)] = len(self.results)
-        self.results.append(ok)
-
-    def observe(
-        self, sender: ConfigNode | None, event: ConfigEvent, manager: ConfigManager
+    async def observe(
+        self,
+        sender: ConfigNode | None,
+        event: ConfigEvent | BeforeRemove,
+        manager: ConfigManager,
     ) -> None:
         ctx = manager.current
         if (
@@ -127,7 +130,7 @@ class CommitReceipt:
             and ctx.owner is self.owner
             and not ctx.finishing_callbacks
         ):
-            self.on_event(sender, event)
+            await self.on_event(sender, event)
 
 
 commit_receipt: ContextVar[CommitReceipt | None] = ContextVar(

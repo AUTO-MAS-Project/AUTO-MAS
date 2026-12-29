@@ -131,7 +131,7 @@ class ConfigGroup(BaseModel):
             entry._require_write_access()
             _check_task_access(entry)
             if entry._remote is not None:
-                entry._remote.assign(entry, group, name, value)
+                entry._remote.assign(node=entry, group=group, field=name, value=value)
                 return
             # 父层引用也只能写本边界，不能绕过局部回退直接修改父壳。
             entry._build_workspace()

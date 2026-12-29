@@ -23,7 +23,6 @@ from pydantic import (
     ValidationError,
     WrapValidator,
 )
-from pydantic_core import PydanticUndefined
 
 from app.config.core.manager import TriggerChangePending, TriggerUnavailable
 from app.config.errors import (
@@ -142,13 +141,16 @@ def _restore_model(
         for name, spec in fields.items():
             adapter = TypeAdapter(_stored_type(spec.rebuild_annotation()))
             values[name] = adapter.validate_python(values[name], strict=True)
-    # model_construct 仍会调用插件的 model_post_init。按 Pydantic 的状态协议
-    # 还原规范字段，私有属性只取本地声明的默认值，不接受对端的私有状态。
-    private = {
-        name: default
-        for name, spec in cls.__private_attributes__.items()
-        if (default := spec.get_default()) is not PydanticUndefined
-    }
+    # 只用本地模型初始化派生的私有缓存。规范字段已转换过，不能让 post_init
+    # 对它们做第二次单位换算，也不能从对端接受任意私有状态。
+    private = None
+    if cls.__private_attributes__:
+        from copy import deepcopy
+
+        initialized = cls.model_construct(
+            _fields_set=supplied.copy(), **deepcopy(values)
+        )
+        private = initialized.__pydantic_private__
     model = object.__new__(cls)
     BaseModel.__setstate__(
         model,
@@ -156,7 +158,7 @@ def _restore_model(
             "__dict__": values,
             "__pydantic_fields_set__": supplied,
             "__pydantic_extra__": extra if allow_extra else None,
-            "__pydantic_private__": private if cls.__private_attributes__ else None,
+            "__pydantic_private__": private,
         },
     )
     return model
@@ -206,7 +208,13 @@ def unpack(raw: Any, annotation: Any = None, *, trusted: bool = False) -> Any:
             extra = decode(rest[2]) or {}
             if cls is None or not issubclass(cls, BaseModel):
                 return data | extra
-            return _restore_model(cls, data, set(rest[1]), extra, trusted=trusted)
+            return _restore_model(
+                cls=cls,
+                values=data,
+                supplied=set(rest[1]),
+                extra=extra,
+                trusted=trusted,
+            )
         raise TypeError("未知配置传输类型")
 
     return decode(raw)
@@ -376,7 +384,7 @@ def unpack_error(data: Frame) -> Exception:
         return TriggerUnavailable(data["reason"])
     if kind == "ConfigPersistenceError":
         return ConfigPersistenceError(
-            Path("<host>"), data["phase"], ConfigError("保存失败")
+            path=Path("<host>"), phase=data["phase"], cause=ConfigError("保存失败")
         )
     if kind == "ValidationError":
         return ValidationError.from_exception_data(

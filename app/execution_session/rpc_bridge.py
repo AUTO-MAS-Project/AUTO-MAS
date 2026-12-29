@@ -5,9 +5,11 @@ from __future__ import annotations
 import asyncio
 from base64 import b64decode, b64encode
 from collections.abc import AsyncIterator, Callable, Sequence
+from concurrent.futures import Future
 from contextlib import AsyncExitStack, ExitStack, asynccontextmanager
 from dataclasses import asdict, replace
 from itertools import count
+from threading import Thread
 from typing import TYPE_CHECKING, Any
 from uuid import UUID
 
@@ -96,7 +98,20 @@ class Bridge:
 
         reader = asyncio.create_task(self.read())
         writer = asyncio.create_task(self.write())
-        job = asyncio.create_task(asyncio.to_thread(asyncio.run, business()))
+        # 插件首次导入与业务循环在同一专用线程串行运行，不占用默认线程池。
+        finished: Future[None] = Future()
+
+        def run_business() -> None:
+            try:
+                asyncio.run(business())
+            except BaseException as exc:
+                finished.set_exception(exc)
+            else:
+                finished.set_result(None)
+
+        thread = Thread(target=run_business, name="MAS-Worker")
+        thread.start()
+        job = asyncio.wrap_future(finished)
         try:
             done, _ = await asyncio.wait(
                 [reader, writer, job], return_when=asyncio.FIRST_COMPLETED
@@ -115,6 +130,7 @@ class Bridge:
             reader.cancel()
             writer.cancel()
             await asyncio.gather(reader, writer, job, return_exceptions=True)
+            thread.join()
 
     def close_owner(self, epoch: str, owner: str) -> None:
         if not self.disconnected:
@@ -449,7 +465,9 @@ async def mount_plans(
     for uid, payload in snapshots.items():
         if client is not None and (view := (views or {}).get(uid)) is not None:
             if view["lease"] not in client.roots:
-                plan = client.mount(plan_type, view, payload, parent=Config.PlanConfig)
+                plan = client.mount(
+                    cls=plan_type, view=view, snapshot=payload, parent=Config.PlanConfig
+                )
                 Config.PlanConfig.data[plan.uid] = plan
                 Config.PlanConfig.order.append(
                     CollectionOrderItem(uid=plan.uid, type=plan_type.__name__)
@@ -608,9 +626,11 @@ class Accounts:
                 client=self.config,
             )
             entry = self.config.mount(
-                self.user_type,
-                result["view"],
-                mount_task_policy(result["snapshot"], result.get("report_policy")),
+                cls=self.user_type,
+                view=result["view"],
+                snapshot=mount_task_policy(
+                    result["snapshot"], result.get("report_policy")
+                ),
                 parent=users,
                 account=True,
             )
@@ -630,11 +650,8 @@ class Accounts:
             )
             yield entry
         finally:
-            try:
-                await self.config.wait_observers(result["view"]["lease"])
-            finally:
-                self._unmount(user)
-                await self.bridge.call("release_user", uid=uid)
+            self._unmount(user)
+            await self.bridge.call("release_user", uid=uid)
 
 
 class WorkerDownloads:

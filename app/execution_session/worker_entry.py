@@ -76,7 +76,7 @@ async def _enable_worker_plugin(
 
         if managed and (client := ConfigClient.current()) is not None:
             plugin_config = client.mount(
-                config_cls, managed["view"], managed["snapshot"]
+                cls=config_cls, view=managed["view"], snapshot=managed["snapshot"]
             )
         else:
             plugin_config = config_cls.build(payload=config_payload or {})
@@ -160,7 +160,9 @@ async def execute(
         config_client.epoch = request["config_session"]
         bridge.on_change = config_client.changed
     if view := request.get("setting_view"):
-        config.setting = config_client.mount(GlobalConfig, view, request["setting"])
+        config.setting = config_client.mount(
+            cls=GlobalConfig, view=view, snapshot=request["setting"]
+        )
     else:
         config.setting = GlobalConfig.build(payload=request.get("setting") or {})
         await config.setting.activate()
@@ -266,9 +268,9 @@ async def execute(
         payload = mount_task_policy(request["config"], request.get("report_policy"))
         if "config_session" in request:
             entry = config_client.mount(
-                decl.script_type,
-                request["script_view"],
-                payload,
+                cls=decl.script_type,
+                view=request["script_view"],
+                snapshot=payload,
                 parent=config.ScriptConfig,
             )
         else:
@@ -328,7 +330,6 @@ async def execute(
                 if not run.done() and not run.cancelling():
                     run.cancel()
             await asyncio.gather(run, return_exceptions=True)
-            await config_client.wait_observers()
         finally:
             stop.cancel()
             if not run.done():

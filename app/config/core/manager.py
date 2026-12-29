@@ -96,6 +96,15 @@ class TransactionContext:
         self.commit_callbacks: list[TransactionCallback] = []
 
     @property
+    def has_signal_effects(self) -> bool:
+        """是否有跟随当前信号事务生效的本地节点、订阅变更或现场回调。"""
+        return bool(
+            self.staged_nodes or self.commit_callbacks or self.rollback_callbacks
+        ) or any(
+            isinstance(unit, type) or unit._remote is None for unit in self.registered
+        )
+
+    @property
     def is_current(self) -> bool:
         return self.active and self.owner is execution_owner()
 
@@ -1076,6 +1085,63 @@ class ConfigManager:
                                 self._completed_transactions.append(ctx)
         if published_error is not None:
             raise published_error
+
+    @contextmanager
+    def _signal_view(
+        self, parent: TransactionContext | None
+    ) -> Iterator[TransactionContext]:
+        """绑定信号瞬时视图。宿主已持有执行入口，本地只保留现场订阅和资源回调。"""
+        ctx = TransactionContext(parent=parent)
+        token = self._txn.set(ctx)
+        try:
+            yield ctx
+        except BaseException:
+            self.ROLLBACK(ctx)
+            self._close_context(ctx)
+            raise
+        else:
+            # 宿主镜像只存活到本次响应，现场自行创建的配置仍跟随原事务。
+            retained = []
+            for unit in ctx.registered:
+                if isinstance(unit, type) or unit._remote is None:
+                    retained.append(unit)
+                else:
+                    unit._ROLLBACK(ctx)
+            ctx.registered = retained
+            ctx.persist_roots = {
+                uid: item
+                for uid, item in ctx.persist_roots.items()
+                if item[0]._remote is None
+            }
+            if not ctx.has_signal_effects:
+                self._close_context(ctx)
+        finally:
+            self._txn.reset(token)
+
+    async def _rollback_signal(self, ctx: TransactionContext) -> None:
+        """回退只撤销本项。回调和原生子事务一样，仍可读取前面已接受的现场修改。"""
+        token = self._txn.set(ctx)
+        try:
+            self.ROLLBACK(ctx)
+            self._close_context(ctx)
+            await self._run_callbacks(ctx, rollback=True)
+        finally:
+            self._txn.reset(token)
+
+    async def _commit_signals(self, scopes: list[TransactionContext]) -> None:
+        """按宿主确认的次序发布整批现场修改，再运行根事务收尾回调。"""
+        parent = self.current
+        for ctx in scopes:
+            ctx.parent = parent
+            try:
+                need_save = self.COMMIT(ctx)
+            finally:
+                self._close_context(ctx)
+            if parent is None:
+                self._finish_root_transaction(ctx, need_save)
+        if parent is None:
+            for ctx in scopes:
+                await self._run_callbacks(ctx, rollback=False)
 
     def _register_workspace(self, unit: WorkspaceUnit) -> None:
         ctx = self.current

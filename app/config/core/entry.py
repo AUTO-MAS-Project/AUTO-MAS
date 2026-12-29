@@ -6,7 +6,6 @@ import inspect
 import weakref
 from collections.abc import Sequence
 from contextlib import nullcontext
-from functools import wraps
 from pathlib import Path
 from typing import (
     Annotated,
@@ -256,29 +255,6 @@ class ConfigEntry(ConfigNode):
             for key, method in inspect.getmembers_static(cls, inspect.isfunction)
             if hasattr(method, "__config_host_operation__")
         }
-        # 在覆写入口处分派，避免对端又执行一遍专项的准备、校验和文件操作。
-        if (override := cls.__dict__.get("update")) is not None:
-
-            @wraps(override)
-            async def update(self, other, *, check_visibility=True):
-                if self._remote is not None:
-                    return await self._remote.update(
-                        self, other, check_visibility=check_visibility
-                    )
-                return await override(self, other, check_visibility=check_visibility)
-
-            setattr(cls, "update", update)
-
-        if (validate := cls.__dict__.get("validate_update")) is not None:
-
-            @wraps(validate)
-            def validate_update(self, data):
-                if self._remote is not None:
-                    return self._remote.validate(self, data)
-                return validate(self, data)
-
-            setattr(cls, "validate_update", validate_update)
-
         group_fields: list[str] = []
         collection_fields: list[str] = []
         ref_specs: dict[tuple[str, str], RefField] = {}
@@ -757,7 +733,7 @@ class ConfigEntry(ConfigNode):
         if self.deleted:
             raise DeletedNodeError(self.uid)
         if self._remote is not None and not _in_temporary_binding():
-            return self._remote.read(self, group, field)
+            return self._remote.read(node=self, group=group, field=field)
         if (group, field) in type(self)._cfg_virtual_specs:
             return getattr(self, type(self)._cfg_virtual_specs[(group, field)])()
         if (group, field) in type(self)._cfg_trigger_specs:
@@ -776,14 +752,18 @@ class ConfigEntry(ConfigNode):
         """写入配置触发器命令，返回受影响的任务 UUID。"""
         _check_task_access(self)
         if self._remote is not None:
-            return self._remote.trigger(self, group, field, value, direct=True)
+            return self._remote.trigger(
+                node=self, group=group, field=field, value=value, direct=True
+            )
         return config_manager.submit_trigger(
             self, group=group, field=field, value=value
         )
 
     def _apply_trigger_field(self, group: str, field: str, value: bool | None) -> None:
         if self._remote is not None:
-            self._remote.trigger(self, group, field, value, direct=False)
+            self._remote.trigger(
+                node=self, group=group, field=field, value=value, direct=False
+            )
             return
         config_manager.apply_trigger_field(self, group, field, value)
 
@@ -791,8 +771,6 @@ class ConfigEntry(ConfigNode):
 
     def validate_update(self, data: dict[str, Any]) -> Self:
         """按当前生效配置校验差量，补齐的值不计入专项收到的 fields_set。"""
-        if self._remote is not None:
-            return self._remote.validate(self, data)
         # 必须先迁移旧键并剔除掩码，否则补齐的现值会遮住旧键，或把掩码计入修改。
         data = type(self)._prepare_input(data)
         values = dict(data)
@@ -838,9 +816,6 @@ class ConfigEntry(ConfigNode):
           插件自身的批量落配置）；此时**仅**跳过虚拟字段与未赋值字段，
           这两类与显隐无关：前者无存储、后者调用方压根没打算改。
         """
-        if self._remote is not None:
-            await self._remote.update(self, other, check_visibility=check_visibility)
-            return
         if type(other) is not type(self):
             raise TypeError(
                 f"update 须为同类 Entry，收到 {type(other).__name__}，"

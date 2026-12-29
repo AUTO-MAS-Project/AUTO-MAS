@@ -340,8 +340,7 @@ class DualKeyCollection(ConfigCollection[TKeyEntry]):
             else:
                 entry = self[op.uid]
                 entry._require_write_access()
-                for guard in self._remove_guards:
-                    await guard(self, entry.uid, entry)
+                await self._check_remove(entry)
                 entry.info.tombstone = True
                 await entry.commit()
                 self.effective.order = [
