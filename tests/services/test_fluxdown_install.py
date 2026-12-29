@@ -1,11 +1,14 @@
 """FluxDown 安装安全边界与失败恢复回归；不联网、不执行下载的程序。"""
 
+import asyncio
+import gzip
 import hashlib
 import os
 import stat
 import subprocess
 import sys
 import zipfile
+from dataclasses import replace
 from pathlib import Path
 from unittest.mock import AsyncMock
 
@@ -468,3 +471,412 @@ async def test_release_history_transport_failure_is_not_missing_assets(github_re
     github_releases(respond)
     with pytest.raises(RuntimeError, match="无法从 GitHub 获取可信 FluxDown 版本信息"):
         await install.fetch_latest_release()
+
+
+class _InterruptedArchive(httpx.AsyncByteStream):
+    def __init__(self, prefix, paused=None):
+        self.prefix = prefix
+        self.paused = paused
+
+    async def __aiter__(self):
+        yield self.prefix
+        if self.paused is not None:
+            self.paused.set()
+            await asyncio.Event().wait()
+        raise httpx.RemoteProtocolError("connection closed")
+
+
+def _resume_release(release, payload):
+    return replace(
+        release,
+        cli_sha256=hashlib.sha256(payload).hexdigest(),
+        cli_bytes=len(payload),
+        server_bytes=32,
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("accept_range", [True, False])
+async def test_install_asset_reuses_prefix_after_interruption(
+    tmp_path, release, github_releases, accept_range
+):
+    prefix = b"a" * (1024 * 1024)
+    suffix = b"b" * 127
+    payload = prefix + suffix
+    release = _resume_release(release, payload)
+    requests = []
+
+    def respond(request):
+        requests.append(request.headers.get("Range"))
+        assert request.headers.get("Accept-Encoding") == "identity"
+        if len(requests) == 1:
+            return httpx.Response(
+                200,
+                headers={"Content-Length": str(len(payload))},
+                stream=_InterruptedArchive(prefix),
+            )
+        if accept_range:
+            return httpx.Response(
+                206,
+                headers={
+                    "Content-Range": f"bytes {len(prefix)}-{len(payload) - 1}/{len(payload)}"
+                },
+                content=suffix,
+            )
+        return httpx.Response(200, content=payload)
+
+    github_releases(respond)
+    with pytest.raises(RuntimeError, match="connection closed"):
+        await install._download_asset(
+            release, release.cli_name, release.cli_sha256, "github", tmp_path, None
+        )
+    cached = tmp_path / release.cli_name
+    assert cached.read_bytes() == prefix
+    assert await install._download_asset(
+        release, release.cli_name, release.cli_sha256, "github", tmp_path, None
+    ) == len(payload)
+    assert requests == [None, f"bytes={len(prefix)}-"]
+    assert cached.read_bytes() == payload
+
+    # 已完整下载且校验通过的安装包直接复用，不再发起 GET。
+    assert await install._download_asset(
+        release, release.cli_name, release.cli_sha256, "github", tmp_path, None
+    ) == len(payload)
+    assert len(requests) == 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "response_kind",
+    [
+        "range-start",
+        "range-total",
+        "range-end",
+        "length",
+        "encoding",
+        "corrupt-prefix",
+        "corrupt-complete",
+    ],
+)
+async def test_invalid_resume_restarts_on_next_mirror(
+    tmp_path, release, github_releases, response_kind
+):
+    payload = b"hello world"
+    prefix = payload[:5]
+    release = _resume_release(release, payload)
+    cached = tmp_path / release.cli_name
+    cached.write_bytes(
+        b"!" * len(payload)
+        if response_kind == "corrupt-complete"
+        else b"!!!!!"
+        if response_kind == "corrupt-prefix"
+        else prefix
+    )
+    ranges = []
+
+    def respond(request):
+        ranges.append(request.headers.get("Range"))
+        if response_kind == "corrupt-complete" or len(ranges) == 2:
+            return httpx.Response(200, content=payload)
+        headers = {"Content-Range": "bytes 5-10/11"}
+        body = payload[5:]
+        if response_kind == "range-start":
+            headers["Content-Range"] = "bytes 4-10/11"
+        elif response_kind == "range-total":
+            headers["Content-Range"] = "bytes 5-10/12"
+        elif response_kind == "range-end":
+            headers["Content-Range"] = "bytes 5-9/11"
+        elif response_kind == "length":
+            headers["Content-Length"] = "5"
+        elif response_kind == "encoding":
+            headers["Content-Encoding"] = "gzip"
+            body = gzip.compress(body)
+        return httpx.Response(206, headers=headers, content=body)
+
+    github_releases(respond)
+    assert await install._download_asset(
+        release, release.cli_name, release.cli_sha256, "auto", tmp_path, None
+    ) == len(payload)
+    assert ranges == (
+        [None] if response_kind == "corrupt-complete" else ["bytes=5-", None]
+    )
+    assert cached.read_bytes() == payload
+
+
+@pytest.mark.asyncio
+async def test_cancelled_install_download_retains_closed_prefix(
+    tmp_path, release, github_releases
+):
+    prefix = b"a" * (1024 * 1024)
+    suffix = b"b" * 127
+    payload = prefix + suffix
+    release = _resume_release(release, payload)
+    paused = asyncio.Event()
+    requests = []
+
+    def respond(request):
+        requests.append(request.headers.get("Range"))
+        if len(requests) == 1:
+            return httpx.Response(
+                200,
+                headers={"Content-Length": str(len(payload))},
+                stream=_InterruptedArchive(prefix, paused),
+            )
+        return httpx.Response(
+            206,
+            headers={
+                "Content-Range": f"bytes {len(prefix)}-{len(payload) - 1}/{len(payload)}"
+            },
+            content=suffix,
+        )
+
+    github_releases(respond)
+    task = asyncio.create_task(
+        install._download_asset(
+            release, release.cli_name, release.cli_sha256, "github", tmp_path, None
+        )
+    )
+    try:
+        await asyncio.wait_for(paused.wait(), 5)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+    finally:
+        if not task.done():
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+    cached = tmp_path / release.cli_name
+    assert cached.read_bytes() == prefix
+    assert await install._download_asset(
+        release, release.cli_name, release.cli_sha256, "github", tmp_path, None
+    ) == len(payload)
+    assert requests == [None, f"bytes={len(prefix)}-"]
+    assert cached.read_bytes() == payload
+
+
+@pytest.mark.parametrize(
+    "value", [None, True, False, 0, -1, "100", 17.5, install._MAX_ARCHIVE_BYTES + 1]
+)
+def test_untrusted_asset_sizes_use_legacy_download(value):
+    assert install._asset_size({"size": value}) is None
+
+
+def test_version_cache_population_is_isolated(release, isolated_app_paths):
+    release = _resume_release(release, b"first")
+    unrelated = install.Config.cache_path / "fluxdown" / "bin"
+    unrelated.mkdir(parents=True)
+    sentinel = unrelated / "keep"
+    sentinel.write_bytes(b"existing user install")
+    with install._download_cache_guard():
+        first = install._prepare_download_cache(release)
+        (first / release.cli_name).write_bytes(b"fir")
+    with install._download_cache_guard():
+        assert install._prepare_download_cache(release) == first
+        assert (first / release.cli_name).read_bytes() == b"fir"
+        second = install._prepare_download_cache(_resume_release(release, b"second"))
+        assert first != second and not first.exists()
+    assert sentinel.read_bytes() == b"existing user install"
+
+
+@pytest.mark.asyncio
+async def test_cold_install_reuses_completed_companion_and_clears_cache(
+    tmp_path, monkeypatch, isolated_app_paths, github_releases
+):
+    release = _github_release("v0.6.11", "CLI", "Server")
+    archives = {}
+    for asset, names in zip(
+        release["assets"], [("fluxdown.exe",), install._server_names()], strict=True
+    ):
+        archive = tmp_path / asset["name"]
+        with zipfile.ZipFile(archive, "w") as bundle:
+            for name in names:
+                bundle.writestr(name, b"x" * (1024 * 1024))
+        payload = archive.read_bytes()
+        asset["digest"] = "sha256:" + hashlib.sha256(payload).hexdigest()
+        asset["size"] = len(payload)
+        archives[asset["name"]] = payload
+    cli_name, server_name = archives
+    requests = []
+    prefix = 1024 * 1024
+
+    def respond(request):
+        if request.url.path.endswith("/latest"):
+            return httpx.Response(200, json=release)
+        name = request.url.path.rsplit("/", 1)[-1]
+        payload = archives[name]
+        requested = request.headers.get("Range")
+        requests.append((name, requested))
+        if name == server_name:
+            if requested is None:
+                return httpx.Response(
+                    200,
+                    headers={"Content-Length": str(len(payload))},
+                    stream=_InterruptedArchive(payload[:prefix]),
+                )
+            assert requested == f"bytes={prefix}-"
+            return httpx.Response(
+                206,
+                content=payload[prefix:],
+                headers={
+                    "Content-Range": f"bytes {prefix}-{len(payload) - 1}/{len(payload)}"
+                },
+            )
+        return httpx.Response(200, content=payload)
+
+    github_releases(respond)
+    monkeypatch.setattr(
+        install, "_choose_install_target", lambda _: (install._install_dir(), False)
+    )
+    monkeypatch.setattr(
+        install, "_save_path", AsyncMock(side_effect=lambda original, target, **kw: kw)
+    )
+    with pytest.raises(RuntimeError, match="connection closed"):
+        await install.install_fluxdown("github")
+    assert not install._install_dir().exists()
+    cache = install._download_cache_path()
+    (work,) = cache.iterdir()
+    assert (work / cli_name).read_bytes() == archives[cli_name]
+    assert (work / server_name).read_bytes() == archives[server_name][:prefix]
+    assert not (install.Config.temp_path / "fluxdown/install_tmp").exists()
+
+    result = await install.install_fluxdown("github")
+    assert result["version"] == "0.6.11"
+    assert requests == [
+        (cli_name, None),
+        (server_name, None),
+        (server_name, f"bytes={prefix}-"),
+    ]
+    assert not list(cache.iterdir())
+    for name in ("fluxdown.exe", *install._server_names()):
+        assert (install._install_dir() / name).read_bytes() == b"x" * (1024 * 1024)
+
+
+@pytest.mark.asyncio
+async def test_other_resumable_transport_preserves_existing_request_and_digest(
+    tmp_path,
+):
+    from app.services.common.update.transport import download_resumable
+
+    target = tmp_path / "other-download"
+    target.write_bytes(b"abc")
+    digest = hashlib.sha256()
+    deltas = []
+
+    async def on_bytes(delta):
+        deltas.append(delta)
+
+    def respond(request):
+        assert request.headers["Range"] == "bytes=3-"
+        assert request.headers["Accept-Encoding"] != "identity"
+        return httpx.Response(
+            206, headers={"Content-Range": "bytes 3-5/6"}, content=b"def"
+        )
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+        assert (
+            await download_resumable(
+                client,
+                "https://example.invalid/file",
+                target,
+                expected_size=6,
+                digest=digest,
+                on_bytes=on_bytes,
+            )
+            == 6
+        )
+    assert deltas == [3]
+    assert target.read_bytes() == b"abcdef"
+    assert digest.hexdigest() == hashlib.sha256(b"abcdef").hexdigest()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("fresh_result", ["200", "206", "416", "503", "disconnect"])
+async def test_rejected_resume_range_retries_same_source_once(
+    tmp_path,
+    release,
+    github_releases,
+    fresh_result,
+):
+    payload = b"hello world"
+    prefix = payload[:5]
+    release = _resume_release(release, payload)
+    cached = tmp_path / release.cli_name
+    cached.write_bytes(prefix)
+    requests = []
+
+    def respond(request):
+        requested = request.headers.get("Range")
+        requests.append(requested)
+        if len(requests) == 1:
+            assert requested == "bytes=5-"
+            return httpx.Response(416)
+        assert requested is None
+        # 拒绝 Range 不代表已有文件无效，整包响应可用前保留它。
+        assert cached.read_bytes() == prefix
+        if fresh_result == "200":
+            return httpx.Response(200, content=payload)
+        if fresh_result == "206":
+            return httpx.Response(
+                206, headers={"Content-Range": "bytes 0-10/11"}, content=payload
+            )
+        if fresh_result == "disconnect":
+            raise httpx.ConnectError("fresh connection failed")
+        return httpx.Response(int(fresh_result))
+
+    github_releases(respond)
+    if fresh_result in ("200", "206"):
+        assert await install._download_asset(
+            release, release.cli_name, release.cli_sha256, "github", tmp_path, None
+        ) == len(payload)
+        assert cached.read_bytes() == payload
+    else:
+        with pytest.raises(RuntimeError):
+            await install._download_asset(
+                release, release.cli_name, release.cli_sha256, "github", tmp_path, None
+            )
+        assert cached.read_bytes() == prefix
+    assert requests == ["bytes=5-", None]
+
+
+@pytest.mark.asyncio
+async def test_forbidden_range_does_not_retry_without_range(
+    tmp_path, release, github_releases
+):
+    payload = b"hello world"
+    release = _resume_release(release, payload)
+    cached = tmp_path / release.cli_name
+    cached.write_bytes(payload[:5])
+    requests = []
+
+    def respond(request):
+        requests.append(request.headers.get("Range"))
+        return httpx.Response(403)
+
+    github_releases(respond)
+    with pytest.raises(RuntimeError):
+        await install._download_asset(
+            release, release.cli_name, release.cli_sha256, "github", tmp_path, None
+        )
+    assert requests == ["bytes=5-"]
+    assert cached.read_bytes() == payload[:5]
+
+
+@pytest.mark.asyncio
+async def test_other_resumable_transport_does_not_retry_416(tmp_path):
+    from app.services.common.update.transport import download_resumable
+
+    target = tmp_path / "other-download"
+    target.write_bytes(b"abc")
+    requests = []
+
+    def respond(request):
+        requests.append(request.headers.get("Range"))
+        return httpx.Response(416)
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+        with pytest.raises(httpx.HTTPStatusError):
+            await download_resumable(
+                client, "https://example.invalid/file", target, expected_size=6
+            )
+    assert requests == ["bytes=3-"]
+    assert target.read_bytes() == b"abc"
