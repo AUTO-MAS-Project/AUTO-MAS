@@ -396,6 +396,137 @@ async function render(
   return { html, edit, save, editor: currentEditor }
 }
 
+it.each([
+  ['first weekly', '/plans', 'Weekly', 5],
+  ['deep-linked rotation', '/plans?planId=B', 'Rotate', 4],
+  ['all control', '/plans', 'ALL', 7],
+] as const)(
+  'selected plan schedule: %s uses persisted mode and cycle on entry',
+  async (_label, route, mode, rotateDays) => {
+    const selected = route.includes('planId=B') ? 'B' : 'A'
+    const rows: PlanGetOut = {
+      code: 200,
+      index: ['A', 'B'].map(uid => ({ uid, type: 'UniversalPlanConfig' })),
+      data: {
+        A: {
+          Info: {
+            Name: 'Plan A',
+            Mode: selected === 'A' ? mode : 'Weekly',
+            RotateDays: selected === 'A' ? rotateDays : 9,
+          },
+        },
+        B: {
+          Info: {
+            Name: 'Plan B',
+            Mode: selected === 'B' ? mode : 'ALL',
+            RotateDays: selected === 'B' ? rotateDays : 7,
+          },
+        },
+      },
+    }
+    vi.spyOn(Service, 'getPlanApiPlanGetPost').mockResolvedValue(rows)
+    const update = vi.spyOn(Service, 'updatePlanApiPlanUpdatePost').mockResolvedValue({ code: 200 })
+    const view = await mountEditor(route)
+    await vi.waitFor(() => expect(view.find('plan-header')?.props['active-plan-id']).toBe(selected))
+    const table = view.find('plan-table')!
+    const header = view
+      .all()
+      .find(node => 'current-mode' in node.props && 'rotate-days' in node.props)!
+    expect(table.props['table-data']).toMatchObject(rows.data[selected]!)
+    expect({
+      mode: header.props['current-mode'],
+      rotateDays: header.props['rotate-days'],
+      tableMode: table.props['current-mode'],
+    }).toEqual({ mode, rotateDays, tableMode: mode })
+    expect(update).not.toHaveBeenCalled()
+  }
+)
+
+it('selected plan schedule: migrated config uses lower-case stored mode and cycle', async () => {
+  registerDemoPlugin('Demo15PlanConfig')
+  const plan = detail('A', { info: { name: 'Migrated plan', mode: 'Rotate', rotate_days: 6 } }, {})
+  vi.spyOn(Service, 'getPlanApiPlanGetPost').mockResolvedValue({
+    ...plan,
+    index: [{ uid: 'A', type: 'Demo15PlanConfig' }],
+  })
+  const update = vi.spyOn(Service, 'updatePlanApiPlanUpdatePost').mockResolvedValue({ code: 200 })
+  const view = await mountEditor('/plans')
+  await vi.waitFor(() => expect(view.find('plan-header')?.props['active-plan-id']).toBe('A'))
+  const header = view
+    .all()
+    .find(node => 'current-mode' in node.props && 'rotate-days' in node.props)!
+  expect({ mode: header.props['current-mode'], rotateDays: header.props['rotate-days'] }).toEqual({
+    mode: 'Rotate',
+    rotateDays: 6,
+  })
+  expect(update).not.toHaveBeenCalled()
+})
+
+it('selected plan schedule: externally removed plan refresh selects replacement schedule', async () => {
+  const initial: PlanGetOut = {
+    code: 200,
+    index: [{ uid: 'A', type: 'UniversalPlanConfig' }],
+    data: { A: { Info: { Name: 'Old plan', Mode: 'ALL', RotateDays: 7 } } },
+  }
+  const replacement: PlanGetOut = {
+    code: 200,
+    index: [{ uid: 'B', type: 'UniversalPlanConfig' }],
+    data: { B: { Info: { Name: 'New plan', Mode: 'Rotate', RotateDays: 5 } } },
+  }
+  const get = vi
+    .spyOn(Service, 'getPlanApiPlanGetPost')
+    .mockResolvedValueOnce(initial)
+    .mockResolvedValueOnce({ code: 404, index: [], data: {} })
+    .mockResolvedValueOnce(replacement)
+  const update = vi.spyOn(Service, 'updatePlanApiPlanUpdatePost').mockResolvedValue({ code: 200 })
+  const view = await mountEditor('/plans')
+  await vi.waitFor(() => expect(view.find('plan-table')).toBeDefined())
+  await fire(view.find('plan-table')!, 'handle-plan-change', 'Info.Mode', 'ALL', true)
+  await vi.waitFor(() => expect(view.find('plan-header')?.props['active-plan-id']).toBe('B'))
+  expect(get.mock.calls.map(([params]) => params)).toEqual([{}, { planId: 'A' }, {}])
+  expect(update).toHaveBeenCalledOnce()
+  const table = view.find('plan-table')!
+  const header = view
+    .all()
+    .find(node => 'current-mode' in node.props && 'rotate-days' in node.props)!
+  expect(table.props['table-data']).toMatchObject(replacement.data.B!)
+  expect({
+    mode: header.props['current-mode'],
+    rotateDays: header.props['rotate-days'],
+    tableMode: table.props['current-mode'],
+  }).toEqual({ mode: 'Rotate', rotateDays: 5, tableMode: 'Rotate' })
+})
+
+it('selected plan schedule: ordinary deletion already synchronizes replacement', async () => {
+  const rows: PlanGetOut = {
+    code: 200,
+    index: ['A', 'B'].map(uid => ({ uid, type: 'UniversalPlanConfig' })),
+    data: {
+      A: { Info: { Name: 'Old plan', Mode: 'ALL', RotateDays: 7 } },
+      B: { Info: { Name: 'New plan', Mode: 'Weekly', RotateDays: 3 } },
+    },
+  }
+  vi.spyOn(Service, 'getPlanApiPlanGetPost').mockResolvedValue(rows)
+  const remove = vi.spyOn(Service, 'deletePlanApiPlanDeletePost').mockResolvedValue({ code: 200 })
+  const update = vi.spyOn(Service, 'updatePlanApiPlanUpdatePost').mockResolvedValue({ code: 200 })
+  const view = await mountEditor('/plans')
+  await vi.waitFor(() => expect(view.find('plan-header')?.props['active-plan-id']).toBe('A'))
+  const deletePlan = view.find('plan-header')!.props['remove-plan'] as (
+    uid: string
+  ) => Promise<void>
+  await deletePlan('A')
+  await vi.waitFor(() => expect(view.find('plan-header')?.props['active-plan-id']).toBe('B'))
+  const header = view
+    .all()
+    .find(node => 'current-mode' in node.props && 'rotate-days' in node.props)!
+  expect({ mode: header.props['current-mode'], rotateDays: header.props['rotate-days'] }).toEqual({
+    mode: 'Weekly',
+    rotateDays: 3,
+  })
+  expect(remove).toHaveBeenCalledExactlyOnceWith({ planId: 'A' })
+  expect(update).not.toHaveBeenCalled()
+})
+
 it.each(['UniversalPlanConfig', 'Demo15PlanConfig'])(
   '%s 详情返回 404 时先移除失效选择，再用新列表选择计划',
   async type => {

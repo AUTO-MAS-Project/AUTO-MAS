@@ -140,8 +140,9 @@ const syncCurrentPlan = (planId: string, forceCustomStages = false) => {
   if (currentPlanItem && !currentPlanItem.name) currentPlanItem.name = apiName
   currentPlanName.value = currentPlanItem?.name || apiName
 
-  currentMode.value = schedule.value.mode || 'ALL'
-  currentRotateDays.value = clampRotateDays(schedule.value.rotate_days)
+  const selectedSchedule = scheduleFields(planData)
+  currentMode.value = selectedSchedule.mode || 'ALL'
+  currentRotateDays.value = clampRotateDays(selectedSchedule.rotate_days)
   tableData.value = { ...clonePlanData(planData), _isInitialLoad: forceCustomStages }
   return true
 }
