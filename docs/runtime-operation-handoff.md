@@ -181,11 +181,11 @@ T02（`python -m app.plugin.release_query`）提供 `catalog`、`yanks` 及并�
 按 `#2878` 目录重构结论，操作备份的目标范围从三目录收窄为 **`["config", "data"]` 两目录**，不再包含 `history/`；同时通过目录归属重整取代维护排除表：
 
 - **`<data-root>` 目标分层（与 `<app-root>/runtime/` 严格隔离）**：
-  - **纳入操作备份**：`config/`（用户配置、插件配置、注册表，以及经 `NCryptProtectSecret` `LOCAL=user` 保护后收归 `config/setting.yaml` 的 `desktop-session` / `local-rdp` 账号凭据）、`data/`（`data.db`、`history.db` 及各脚本 `ConfigFile` / `Plans` 数据）。
+  - **纳入操作备份**：`config/`（用户配置、插件配置、注册表，以及经 `NCryptProtectSecret` `LOCAL=user` 保护后收归 `config/setting.yaml` 的 `desktop-session` / `local-rdp` 账号凭据）、`data/`（`data.db`、`history.db` 及各脚本 `ConfigFile` / `Plans` 数据）。托管删除暂存目录 `data/.script-removals/` 随数据备份，启动时按托管配置恢复或清理。
   - **不纳入操作备份**：
     - `cache/`：`maafw_runtime_pool`、`maafw_agent_venvs`、`mfw`、`maafw_blobs`、`maafw_update_cache`、`maafw_env_cache`、`maafw_agent_constraints`、`maafw_interface_loader`、`replays`、`history-capture`、`downloads`（含 `GameApk`）、`hpatchz`、`fluxdown/bin`、插件市场缓存、uv 解析缓存、`script_update`；
     - `state/`：`upgrade-backup-state.json`、`TaskboardData.json`、`desktop-session/pending_reboot_resolved.json`、`maafw_update_operations`、`maafw_project_state`、`maafw_project_locks`、`maafw_resolution_journal`、`maafw_notifications/delivery.sqlite3`、`fluxdown/{server,local}`；
-    - `backup/`（操作备份、升级备份、`GeneralBackups`、`MaaFWBackups`、`migrations/` 旧档）、`history/`（运行附件日志/截图/录像）、`debug/`、`temp/`（含脚本 `Temp`、`fluxdown/install_tmp`、`.script-removals`）。
+    - `backup/`（操作备份、升级备份、`GeneralBackups`、`MaaFWBackups`、`migrations/` 旧档）、`history/`（运行附件日志/截图/录像）、`debug/`、`temp/`（含脚本 `Temp`、`fluxdown/install_tmp`）。
   - **一次性迁移**：通过主仓 `app/core/config/upgrade.py` 的 `.config-migration-v2.json`（`MIGRATION_RECORD`）新增迁移步骤一次性完成存量路径与凭据迁移，并收口各处 `Path.cwd()` 直拼路径到 `Config` 统一属性。迁入 `setting.yaml` 的 `LOCAL=user` 密文凭据跨机器/跨用户还原无法解密时须显式报错提示重新录入，不得静默回退。
   - **启动迁移** 以 `.config-migration-v2.json` 的 `steps.data_directory_layout` 为检查点。旧 MaaFW 插件仍使用原视图时，记录 `maafw_pending`，在插件更新后补迁。运行池同卷改名，目标已存在时保留本机版本并把旧件移到 `backup/migrations/conflicts/`。凭据按通道和账号合入 `setting.yaml` 的 `WindowsCredentials`，新旧密文冲突时保留原件并报错。换机或更换 Windows 用户后无法解密时提示重新录入。
   - **缓存迁盘** 首次迁移及 MaaFW 补迁时，`cache/` 须与旧目录同卷，以保留硬链接。遇到跨卷错误，原件保留在原处。请将 `cache/` 恢复到同卷后重启，待迁移完成再整体迁盘并建立目录链接。

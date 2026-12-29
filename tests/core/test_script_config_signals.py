@@ -594,8 +594,7 @@ async def test_script_copy_and_remove_restore_data_on_rollback(
         await scripts.commit()
     assert uid not in scripts
     assert not new_dir.exists()
-    assert set(tmp_path.iterdir()) == {tmp_path / str(source_uid), Config.temp_path}
-    assert not list(Config.temp_path.iterdir())
+    assert list(tmp_path.iterdir()) == [tmp_path / str(source_uid)]
 
 
 @pytest.mark.parametrize("entry_type", [GeneralConfig, ScriptEntry])
@@ -671,7 +670,7 @@ async def test_hourly_cleanup_retries_only_confirmed_script_removals(
         scripts.remove(deleted)
         await scripts.commit()
 
-    staging = tmp_path / "temp" / ".script-removals"
+    staging = tmp_path / ".script-removals"
     pending = staging / str(deleted)
     assert (pending / "save.txt").is_file()
     protected = staging / str(retained)
@@ -703,10 +702,14 @@ async def test_hourly_cleanup_retries_only_confirmed_script_removals(
 
 
 async def test_restart_recovers_only_staged_data_still_referenced_by_config(
-    tmp_path, monkeypatch
+    isolated_app_paths,
 ):
+    from app.core.config.layout import migrate_layout
+    from app.core.config.upgrade import MIGRATION_RECORD
+
+    config = isolated_app_paths
     retained, deleted = uuid4(), uuid4()
-    scripts_file = tmp_path / "scripts.yaml"
+    scripts_file = config.config_path / "scripts.yaml"
     scripts_file.write_text(
         json.dumps(
             {
@@ -716,21 +719,22 @@ async def test_restart_recovers_only_staged_data_still_referenced_by_config(
         ),
         encoding="utf-8",
     )
-    staging = tmp_path / "temp" / ".script-removals"
+    staging = config.data_path / ".script-removals"
     for uid in (retained, deleted):
         directory = staging / str(uid)
         directory.mkdir(parents=True)
         (directory / "data.txt").write_text("saved", encoding="utf-8")
 
-    monkeypatch.setattr(Config, "data_path", tmp_path)
-    monkeypatch.setattr(Config, "temp_path", tmp_path / "temp")
+    # 升级先于托管集合激活，待恢复的唯一副本必须留在数据备份范围内。
+    migrate_layout(config, config.config_path / MIGRATION_RECORD)
+    assert (staging / str(retained) / "data.txt").is_file()
     scripts = ScriptConfigCollection.build(GeneralConfig, file=scripts_file)
     await scripts.activate()
 
-    assert (tmp_path / str(retained) / "data.txt").read_text(
+    assert (config.data_path / str(retained) / "data.txt").read_text(
         encoding="utf-8"
     ) == "saved"
-    assert not (tmp_path / str(deleted)).exists()
+    assert not (config.data_path / str(deleted)).exists()
     assert not staging.exists()
 
 
@@ -752,7 +756,7 @@ async def test_restart_preserves_staged_files_when_script_index_is_incomplete(
     }[invalid]
     scripts_file = tmp_path / "scripts.yaml"
     scripts_file.write_text(json.dumps(document), encoding="utf-8")
-    staged = tmp_path / "temp" / ".script-removals" / uid / "save.txt"
+    staged = tmp_path / ".script-removals" / uid / "save.txt"
     staged.parent.mkdir(parents=True)
     staged.write_text("only copy", encoding="utf-8")
 

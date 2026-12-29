@@ -1501,6 +1501,7 @@ type UserConfigType = UserEntry | MaaEndUserConfig | GeneralUserConfig | OkNteUs
 
 
 logger = get_logger("托管数据")
+# 配置落盘前，暂存目录可能是托管数据的唯一副本，必须随 data/ 一起备份。
 _REMOVAL_STAGING = ".script-removals"
 
 
@@ -1578,7 +1579,7 @@ class ScriptConfigCollection(ConfigCollection[ScriptConfigType]):
         from app.core.background_tasks import run_in_worker
 
         data_path = Config.data_path
-        if not (Config.temp_path / _REMOVAL_STAGING).is_dir():
+        if not (data_path / _REMOVAL_STAGING).is_dir():
             return
         async with config_manager.execution_gate():
             path = self.persist_path
@@ -1611,7 +1612,7 @@ class ScriptConfigCollection(ConfigCollection[ScriptConfigType]):
         live: set[UUID] | None = None,
     ) -> None:
         """启动时恢复仍引用的目录；运行期间只清理两边都不再引用的目录。"""
-        staging = temp_path / _REMOVAL_STAGING
+        staging = data_path / _REMOVAL_STAGING
         if not staging.is_dir() or staging.is_symlink() or staging.is_junction():
             return
         try:
@@ -1722,7 +1723,7 @@ async def _remove_script_data(
     ):
         return
 
-    staging = Config.temp_path / _REMOVAL_STAGING
+    staging = data_path / _REMOVAL_STAGING
     if staging.is_symlink() or staging.is_junction():
         raise OSError(f"托管删除暂存目录不能是链接: {staging}")
     staged = staging / directory.name

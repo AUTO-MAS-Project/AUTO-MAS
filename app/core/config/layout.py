@@ -303,8 +303,6 @@ def migrate_layout(config: AppConfig, record_path: Path) -> bool:
         ("fluxdown/bin", cache / "fluxdown/bin"),
         ("fluxdown-cli", cache / "fluxdown/bin"),
         ("fluxdown/install_tmp", temp / "fluxdown/install_tmp"),
-        (".script-removals", temp / ".script-removals"),
-        ("_removal_staging", temp / ".script-removals"),
     ):
         move_legacy_path(data / source, target, config.work_path)
     _migrate_fluxdown_path(config)
