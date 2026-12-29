@@ -185,7 +185,6 @@ class GameBindingOwner(ConfigEntry):
             or (
                 not parent.info.concurrent_execution
                 and not game.info.concurrent_execution
-                and not parent.can_switch_serial_game(game)
             )
         }
         for hint in hints.get("game", []):

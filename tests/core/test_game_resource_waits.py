@@ -97,31 +97,6 @@ async def test_same_root_cannot_reuse_serial_gate_for_a_different_game(world):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("release_parent_first", [False, True])
-async def test_account_switch_holds_serial_gate_until_both_games_release(
-    world, monkeypatch, release_parent_first
-):
-    monkeypatch.setattr(GameEntry, "serial_account_switch", True)
-    _, parent, other = tuple(world.games.values())
-    for game in (parent, other):
-        game.info.type = "client"
-        await game.commit()
-    root = uuid4()
-    first, _ = await world.acquire(root, game_index=1)
-    pending = await world.enqueue(uuid4(), game_index=2)
-    second, _ = await world.acquire(root, game_index=2)
-    with pytest.raises(DeviceSubscribeError, match="同一订阅者"):
-        await world.acquire(root, game_index=1, device_index=1)
-    earlier, last = (first, second) if release_parent_first else (second, first)
-    await world.manager.unsubscribe(earlier)
-    await asyncio.sleep(0)
-    assert not pending.done()
-    await world.manager.unsubscribe(last)
-    _, device = await asyncio.wait_for(pending, timeout=1)
-    await device.open()
-
-
-@pytest.mark.asyncio
 async def test_queued_same_root_siblings_cannot_both_acquire_the_device(world):
     _, held = await world.acquire(uuid4())
     root = uuid4()
