@@ -1,3 +1,4 @@
+import { setTimeout as delay } from 'node:timers/promises'
 import { lstat, mkdir, realpath, rm } from 'node:fs/promises'
 import { join, relative } from 'node:path'
 import { app } from 'electron'
@@ -218,6 +219,7 @@ export async function readReleaseMetadata(
     requestedInstalls?: readonly Pick<PluginPreviewTarget, 'packageName' | 'version'>[]
     pinsOnly?: boolean
     checkYanks: boolean
+    onYankRetry?: () => void
   },
   signal: AbortSignal
 ): Promise<Extract<SolverInputPreview, { status: 'error' }> | undefined> {
@@ -243,7 +245,7 @@ export async function readReleaseMetadata(
       app?.getPath?.('userData')
     )
   }
-  const [catalog, yanks] = await Promise.all([
+  const [catalog, firstYanks] = await Promise.all([
     catalogRequest,
     checkYanks ? queryYanks() : undefined,
   ])
@@ -251,6 +253,20 @@ export async function readReleaseMetadata(
     catalogRequest && catalog?.status !== 'ok'
       ? queryFailure('RELEASE_CATALOG_UNAVAILABLE', catalog)
       : undefined
+  let yanks = firstYanks
+  // 登录自启时网络可能尚未准备好。仅整轮都是连接/超时失败才再查一次，
+  // 不跳过任何版本；只要有有效结果、撤回、无效输入或其他错误，仍按原规则处理。
+  if (
+    options.onYankRetry &&
+    !catalogError &&
+    yanks?.status === 'incomplete' &&
+    yanks.allTransportFailures === true
+  ) {
+    signal.throwIfAborted()
+    options.onYankRetry()
+    await delay(3_000, undefined, { signal })
+    yanks = await queryYanks()
+  }
   if (catalog?.status === 'ok') state.catalog = catalog
   if (checkYanks) {
     const excluded = yanks?.excludedVersions

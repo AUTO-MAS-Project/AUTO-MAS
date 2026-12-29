@@ -134,14 +134,15 @@ export async function queryStartupRelease(
   catalogTarget?: Parameters<typeof readReleaseMetadata>[2]['catalogTarget'],
   requestedInstalls?: Pins,
   pinsOnly = !!requestedInstalls?.length,
-  checkYanks = true
+  checkYanks = true,
+  onYankRetry?: () => void
 ) {
   const evidence = op.failureEvidence
   const release: ReleaseMetadata = { excludedVersions: evidence.excludedVersions }
   const error = await readReleaseMetadata(
     source,
     release,
-    { catalogTarget, requestedInstalls, checkYanks, pinsOnly },
+    { catalogTarget, requestedInstalls, checkYanks, pinsOnly, ...(onYankRetry && { onYankRetry }) },
     signal
   )
   if (checkYanks) evidence.t02YanksStatus = release.yanksStatus ?? 'incomplete'
@@ -481,7 +482,8 @@ async function inspectStartupSource(
   signal: AbortSignal,
   progress: (message: string) => void,
   workspace: Promise<WorkspaceDetails | undefined>,
-  online?: OnlinePlan
+  online?: OnlinePlan,
+  retryLoginYanks = false
 ) {
   const { target, kind, operationId } = op
   const { first, upgrade, includePresets, catalogTarget } = startupReleasePlan(kind, target)
@@ -599,7 +601,8 @@ async function inspectStartupSource(
     catalogTarget,
     undefined,
     false,
-    !online
+    !online,
+    retryLoginYanks ? () => progress('登录自启网络暂未就绪，3 秒后重新核对插件撤包状态') : undefined
   )
   return { source, current, staged, metadata, includePresets, first, upgrade, hot, host }
 }
@@ -637,7 +640,8 @@ export async function planCandidate(
   signal: AbortSignal,
   progress: StartupProgress,
   confirm: ConfirmPlan,
-  online?: OnlinePlan
+  online?: OnlinePlan,
+  retryLoginYanks = false
 ): Promise<false | (() => Promise<boolean>)> {
   const { appRoot } = config
   const { target, kind, userDecisions, failureEvidence } = op
@@ -666,7 +670,17 @@ export async function planCandidate(
     }
   }
   const [inspection, environment] = await Promise.allSettled([
-    inspectStartupSource(config, client, op, release, sourceSignal, progress, workspace, online),
+    inspectStartupSource(
+      config,
+      client,
+      op,
+      release,
+      sourceSignal,
+      progress,
+      workspace,
+      online,
+      retryLoginYanks
+    ),
     baselineCheck(),
   ])
   if (environment.status === 'rejected') throw environment.reason

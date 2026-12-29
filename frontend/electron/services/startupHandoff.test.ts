@@ -1,4 +1,5 @@
 import { mkdtempSync, mkdirSync, existsSync, writeFileSync, readFileSync, rmSync } from 'node:fs'
+import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test'
@@ -3376,3 +3377,175 @@ it.each(['retain', 'cascade', 'unauthorized', 'missing'] as const)(
     }
   }
 )
+
+it('用户登录自启时网络稍晚就绪，在现役环境真正核实撤包后才启动业务', async () => {
+  vi.stubEnv('AUTO_MAS_RUNTIME_MODE', 'managed')
+  vi.stubEnv('AUTO_MAS_RUNTIME_EXE', process.execPath)
+  vi.stubEnv('NODE_USE_ENV_PROXY', undefined)
+  const { InitializationService } = await import('./initializationService')
+  const guard = vi
+    .spyOn(await import('./installGuard'), 'installBlockMessage')
+    .mockResolvedValue(null)
+  current = { version, commit }
+  const plugins = Array.from({ length: 19 }, (_, i) => ({
+    pluginName: 'fixture_' + i,
+    packageName: 'auto-mas-fixture-' + i,
+    version: '1.0',
+  }))
+  writeJson(path('config/plugin_registry.yaml'), {
+    order: plugins.map(p => ({ type: 'PluginRecord', uid: p.pluginName })),
+    data: Object.fromEntries(
+      plugins.map(p => [
+        p.pluginName,
+        {
+          info: {
+            source: 'installed',
+            plugin_name: p.pluginName,
+            package_name: p.packageName,
+            version: p.version,
+            enabled: true,
+          },
+        },
+      ])
+    ),
+  })
+  writeFileSync(path('runtime/environment/venv/auto-mas-managed-plugins.marker'), '')
+  const site = process.platform === 'win32' ? 'Lib/site-packages' : 'lib/python3.12/site-packages'
+  for (const p of plugins) {
+    const metadata =
+      'runtime/environment/venv/' + site + '/' + p.packageName + '-1.0.dist-info/METADATA'
+    writeFileSync(
+      path(metadata),
+      'Name: ' +
+        p.packageName +
+        '\nVersion: 1.0\nKeywords: auto-mas-plugin, auto-mas-id:' +
+        p.pluginName +
+        '\n'
+    )
+  }
+  const table = {
+    schema: 1,
+    targetVersion: version,
+    pending: [],
+    presets: [{ pluginName: plugins[0].pluginName, packageName: plugins[0].packageName }],
+    migrations: {},
+    adapters: [],
+    companions: [],
+  }
+  writeJson(config, {
+    initializedVersion: version,
+    initializedEnvironment: {
+      appVersion: version,
+      sourceCommit: commit,
+      sdkVersion: sdk,
+      environmentDigest,
+      catalogDigest: digest([table.presets, [], []]),
+      installedPluginsDigest: digest(plugins.map(p => [p.packageName, p.version]).sort()),
+      excludedVersions: {},
+    },
+  })
+  boundary.query.mockImplementation(readReleaseMetadata)
+  let readyAt = 0
+  const checked: string[] = []
+  let pending = 0
+  const server = createServer((req, res) => {
+    if (req.url === '/catalog') {
+      res.setHeader('Content-Type', 'application/json')
+      res.end(JSON.stringify(table))
+      return
+    }
+    const packageName = req.url?.split('/').at(-1) ?? ''
+    if (!readyAt) readyAt = Date.now() + 11_000
+    if (Date.now() < readyAt) {
+      pending++
+      // Real request deliberately stalls until the stock query timeout aborts it.
+      return
+    }
+    checked.push(packageName)
+    res.end('<a href="' + packageName.replaceAll('-', '_') + '-1.0-py3-none-any.whl">wheel</a>')
+  })
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
+  const address = server.address()
+  if (!address || typeof address === 'string') throw new Error('missing loopback fixture')
+  const realFetch = globalThis.fetch
+  const sources = new Set([
+    'pypi.org',
+    'mirrors.aliyun.com',
+    'pypi.tuna.tsinghua.edu.cn',
+    'mirrors.cloud.tencent.com',
+    'pypi.mirrors.ustc.edu.cn',
+    'mirrors.huaweicloud.com',
+  ])
+  vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+    const upstream = new URL(url)
+    if (
+      upstream.hostname === 'data.auto-mas.top' &&
+      upstream.pathname.includes('version-plugins')
+    ) {
+      return realFetch('http://127.0.0.1:' + address.port + '/catalog', init)
+    }
+    expect(sources.has(upstream.hostname)).toBe(true)
+    const name = upstream.pathname.split('/').filter(Boolean).at(-1)!
+    expect(plugins.some(p => p.packageName === name)).toBe(true)
+    expect(init).toMatchObject({ cache: 'no-store', credentials: 'omit' })
+    return realFetch(
+      'http://127.0.0.1:' + address.port + '/index/' + upstream.hostname + '/' + name,
+      init
+    )
+  })
+  const init = new InitializationService(root)
+  try {
+    const startedAt = Date.now()
+    const preferences = {
+      version,
+      initializedVersion: version,
+      autoUpdate: false,
+      loginAutoStart: true,
+    }
+    const result = await init.startDesktopStartup(preferences, progress => {
+      if (progress.startupPlan) init.respondStartupPlan(progress.startupPlan.operationId, false)
+    })
+    console.log(
+      'YANK_LOOPBACK',
+      JSON.stringify({
+        pending,
+        checked: checked.length,
+        elapsed: Date.now() - startedAt,
+        code: result.code,
+        success: result.success,
+        actions,
+      })
+    )
+    expect(pending).toBeGreaterThanOrEqual(19)
+    expect(result).toMatchObject({ success: true })
+    expect([...new Set(checked)].sort()).toEqual(plugins.map(p => p.packageName).sort())
+    expect(actions).toEqual(['baseline-digest', 'boot', 'activate'])
+    expect(existsSync(file)).toBe(false)
+  } finally {
+    server.closeAllConnections()
+    await new Promise<void>(resolve => server.close(() => resolve()))
+    guard.mockRestore()
+    vi.unstubAllEnvs()
+  }
+}, 35_000)
+
+it('登录自启接管旧升级记录时不自动重试撤包', async () => {
+  await pendingUpgrade()
+  const service = new StartupHandoff(
+    { mode: 'managed', appRoot: root, dataRoot: root, runtimePath: 'runtime.exe' },
+    backend,
+    boundary.confirm,
+    true
+  )
+  boundary.query.mockImplementationOnce(async (_, _state, options) => {
+    expect(options.onYankRetry).toBeUndefined()
+    return { code: 'YANK_QUERY_INCOMPLETE', message: '撤包未查清' }
+  })
+  expect(await service.run(version, origin, vi.fn())).toMatchObject({
+    success: false,
+    code: 'YANK_QUERY_INCOMPLETE',
+  })
+  expect(boundary.query).toHaveBeenCalledTimes(1)
+  expect(actions).not.toContain('boot')
+  expect(actions).not.toContain('activate')
+})

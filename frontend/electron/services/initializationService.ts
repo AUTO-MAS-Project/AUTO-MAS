@@ -127,7 +127,12 @@ export class InitializationService {
       throw new Error('启动方案已变化')
     this.pendingPlan.finish(accepted)
   }
-  private startupPreferences?: { version: string; initializedVersion?: string; autoUpdate: boolean }
+  private startupPreferences?: {
+    version: string
+    initializedVersion?: string
+    autoUpdate: boolean
+    loginAutoStart?: boolean
+  }
   private startupInstallBlock: string | null = null
   private desktopState: {
     runtimeMode: RuntimeLaunchMode
@@ -144,7 +149,12 @@ export class InitializationService {
 
   /** 进程拥有启动任务；晚到的窗口读取快照并接回同一结果，包括失败。 */
   startDesktopStartup(
-    preferences: { version: string; initializedVersion?: string; autoUpdate: boolean },
+    preferences: {
+      version: string
+      initializedVersion?: string
+      autoUpdate: boolean
+      loginAutoStart?: boolean
+    },
     onProgress?: InitializationProgressCallback,
     retry?: StartupRetry
   ): Promise<InitializationResult> {
@@ -226,7 +236,8 @@ export class InitializationService {
                     signal.addEventListener('abort', abort, { once: true })
                     progress('', undefined, plan)
                   })
-                }
+                },
+                preferences.loginAutoStart === true
               )
               currentHandoff = handoff
               this.handoff = handoff
@@ -360,7 +371,11 @@ export class InitializationService {
       return this.desktopStartup ?? Promise.resolve({ success: true, completedStages: ['backend'] })
     this.resetDesktopStartup()
     this.startupInstallBlock = null
-    return this.startDesktopStartup(this.startupPreferences, onProgress, retry)
+    return this.startDesktopStartup(
+      { ...this.startupPreferences, loginAutoStart: false },
+      onProgress,
+      retry
+    )
   }
 
   get managedHandoff() {

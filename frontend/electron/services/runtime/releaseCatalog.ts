@@ -370,12 +370,14 @@ export async function checkReleaseYanks(
   const groups = new Map<string, Pin[]>()
   const outcomes = new Map<Pin, Outcome>()
   const excludedVersions: Record<string, string[]> = Object.create(null)
+  let allTransportFailures = true
   for (const pin of pins) {
     const name = canonicalPackage(pin.packageName)
     const key = name + '==' + pin.version
     if (unique.has(key)) continue
     unique.set(key, pin)
     if (!packageName.test(name) || !validVersion(pin.version)) {
+      allTransportFailures = false
       outcomes.set(pin, { ...pin, status: 'incomplete', reason: 'invalid_input' })
       continue
     }
@@ -412,10 +414,12 @@ export async function checkReleaseYanks(
               signal: requestSignal,
             })
             if (response.status !== 200) {
+              allTransportFailures = false
               await response.body?.cancel()
               return fail(response.status === 404 ? 'not_found' : 'http_error', response.status)
             }
             const files = parseSimpleLinks(await response.text(), name)
+            allTransportFailures = false
             if (!files.length) return fail('invalid_response')
             const remaining: Pin[] = []
             for (const pin of group) {
@@ -457,6 +461,8 @@ export async function checkReleaseYanks(
   return {
     packages,
     excludedVersions,
+    // 末源的 reason 不能代表前面已经返回的 HTTP、发行数据或撤回结果。
+    allTransportFailures: packages.length > 0 && allTransportFailures,
     status: packages.some(p => p.status === 'incomplete')
       ? 'incomplete'
       : Object.keys(excludedVersions).length

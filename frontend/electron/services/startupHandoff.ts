@@ -194,7 +194,8 @@ export class StartupHandoff {
   constructor(
     private readonly config: RuntimeLaunchConfig,
     private readonly backend: Backend,
-    private readonly confirm: ConfirmPlan
+    private readonly confirm: ConfirmPlan,
+    private readonly loginAutoStart = false
   ) {}
 
   cancel() {
@@ -644,7 +645,7 @@ export class StartupHandoff {
   ): Promise<InitializationResult> {
     delete this.installNotice.installLaunchFailed
     delete this.installNotice.installCheckFailed
-    const result = await this.attempt(version, initialized, progress, retry)
+    const result = await this.attempt(version, initialized, progress, retry, this.loginAutoStart)
     if (result !== HOT_UPDATE_ABANDONED) return { ...result, ...this.installNotice }
     // 热更记录已结案归档，按现役环境重新走一次启动检查。
     const fallback = await this.attempt(version, initialized, progress)
@@ -656,7 +657,8 @@ export class StartupHandoff {
     version: string,
     initialized: string | undefined,
     progress: StartupProgress,
-    retry?: StartupRetry
+    retry?: StartupRetry,
+    retryLoginYanks = false
   ): Promise<InitializationResult | typeof HOT_UPDATE_ABANDONED> {
     const { appRoot, dataRoot } = this.config
     this.pendingDiscard = undefined
@@ -1139,7 +1141,9 @@ export class StartupHandoff {
                 saved.initializedEnvironment,
                 signal,
                 progress,
-                this.confirm
+                this.confirm,
+                undefined,
+                retryLoginYanks && !active && probe && !op.operationId && !retry
               )
               swap = prepare ? await prepare() : false
             }

@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from 'vite-plus/test'
-import { readReleaseMetadata } from './solverInputPreview'
+import { readReleaseMetadata, type ReleaseMetadata } from './solverInputPreview'
 
 const exec = vi.hoisted(() => vi.fn())
 vi.mock('node:child_process', () => ({ execFile: exec }))
@@ -171,4 +171,128 @@ it('运行中按业务快照和新锁的不同版本合并为单次包查询，�
   } finally {
     vi.unstubAllGlobals()
   }
+})
+
+it.each([404, 503])('登录自启第一源明确 HTTP %s，随后断网，不重试整轮', async status => {
+  let count = 0
+  const fetch = vi.fn(async () => {
+    if (++count === 1) return new Response(null, { status })
+    throw new TypeError('offline')
+  })
+  vi.stubGlobal('fetch', fetch)
+  const onYankRetry = vi.fn()
+  const signal = new AbortController().signal
+  const error = await readReleaseMetadata(
+    { ...source, onlinePlugins: [{ packageName: 'installed', version: '1.0' }] },
+    { excludedVersions: {} },
+    { checkYanks: true, onYankRetry },
+    signal
+  )
+  expect(error?.code).toBe('YANK_QUERY_INCOMPLETE')
+  expect(onYankRetry).not.toHaveBeenCalled()
+  expect(fetch).toHaveBeenCalledTimes(6)
+})
+
+it.each(['ok', 'yanked', 'offline'] as const)(
+  '整轮传输失败只重查一次，最终状态仍为 %s',
+  async final => {
+    let retrying = false
+    const fetch = vi.fn(async (url: string) => {
+      if (!retrying || final === 'offline') throw new TypeError('offline')
+      return final === 'yanked'
+        ? revoked(url, ['1.0'])
+        : new Response('<a href="installed-1.0.tar.gz">source</a>')
+    })
+    vi.stubGlobal('fetch', fetch)
+    const state: ReleaseMetadata = { excludedVersions: { previous: ['1.0'] } }
+    const onYankRetry = vi.fn(() => {
+      expect(state.yanksChecked).toBeUndefined()
+      retrying = true
+    })
+    const error = await readReleaseMetadata(
+      { ...source, onlinePlugins: [{ packageName: 'installed', version: '1.0' }] },
+      state,
+      { checkYanks: true, onYankRetry },
+      new AbortController().signal
+    )
+    expect(onYankRetry).toHaveBeenCalledOnce()
+    expect(fetch).toHaveBeenCalledTimes(final === 'offline' ? 12 : 7)
+    expect(state.excludedVersions.previous).toEqual(['1.0'])
+    if (final === 'offline') {
+      expect(error?.code).toBe('YANK_QUERY_INCOMPLETE')
+      expect(state.yanksChecked).toBeUndefined()
+      expect(state.yanksStatus).toBe('incomplete')
+    } else {
+      expect(error).toBeUndefined()
+      expect(state.yanksChecked).toBe(true)
+      expect(state.yanksStatus).toBe(final)
+      expect(state.excludedVersions.installed).toEqual(final === 'yanked' ? ['1.0'] : undefined)
+    }
+  },
+  8_000
+)
+
+it('登录自启等待期间取消，不能再发请求或放行', async () => {
+  const fetch = vi.fn(async () => {
+    throw new TypeError('offline')
+  })
+  vi.stubGlobal('fetch', fetch)
+  const controller = new AbortController()
+  const onYankRetry = vi.fn(() => controller.abort())
+  const state = { excludedVersions: {} }
+  await expect(
+    readReleaseMetadata(
+      { ...source, onlinePlugins: [{ packageName: 'installed', version: '1.0' }] },
+      state,
+      { checkYanks: true, onYankRetry },
+      controller.signal
+    )
+  ).rejects.toThrow()
+  expect(onYankRetry).toHaveBeenCalledOnce()
+  expect(fetch).toHaveBeenCalledTimes(6)
+  expect(state).toEqual({ excludedVersions: {} })
+})
+
+it('已有有效撤回结果加剩余连接失败，不开启整轮重试', async () => {
+  const fetch = vi.fn(async (url: string) => {
+    if (url.endsWith('/installed/')) return revoked(url, ['1.0'])
+    throw new TypeError('offline')
+  })
+  vi.stubGlobal('fetch', fetch)
+  const state = { excludedVersions: {} }
+  const onYankRetry = vi.fn()
+  const error = await readReleaseMetadata(
+    {
+      ...source,
+      onlinePlugins: [
+        { packageName: 'installed', version: '1.0' },
+        { packageName: 'unreachable', version: '2.0' },
+      ],
+    },
+    state,
+    { checkYanks: true, onYankRetry },
+    new AbortController().signal
+  )
+  expect(error?.code).toBe('YANK_QUERY_INCOMPLETE')
+  expect(onYankRetry).not.toHaveBeenCalled()
+  expect(fetch).toHaveBeenCalledTimes(7)
+  expect(state).toMatchObject({
+    yanksStatus: 'incomplete',
+    excludedVersions: { installed: ['1.0'] },
+  })
+})
+
+it('普通手动查询没有额外重试', async () => {
+  const fetch = vi.fn(async () => {
+    throw new TypeError('offline')
+  })
+  vi.stubGlobal('fetch', fetch)
+  const error = await readReleaseMetadata(
+    { ...source, onlinePlugins: [{ packageName: 'installed', version: '1.0' }] },
+    { excludedVersions: {} },
+    { checkYanks: true },
+    new AbortController().signal
+  )
+  expect(error?.code).toBe('YANK_QUERY_INCOMPLETE')
+  expect(fetch).toHaveBeenCalledTimes(6)
 })
