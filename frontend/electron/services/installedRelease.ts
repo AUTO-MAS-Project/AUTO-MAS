@@ -55,7 +55,8 @@ export async function inspectInstalledRelease(
 export async function readInstalledRelease(
   root: string,
   version: string,
-  initializedVersion?: string
+  initializedVersion?: string,
+  snapshot?: { record: unknown }
 ): Promise<{
   kind: 'legacy' | 'prepare' | 'handoff'
   release?: InstalledRelease
@@ -63,9 +64,9 @@ export async function readInstalledRelease(
 }> {
   const target = tag(version)
   checkStartupVersion(version, initializedVersion)
-  const raw = await readFile(activeManifest(root), 'utf8').catch(missingFile)
-  const record = raw === undefined ? undefined : JSON.parse(raw)
-  if (raw !== undefined && !isProtocol(record))
+  const raw = snapshot ? undefined : await readFile(activeManifest(root), 'utf8').catch(missingFile)
+  const record = raw === undefined ? snapshot?.record : JSON.parse(raw)
+  if (record !== undefined && !isProtocol(record))
     throw new Error('无法识别操作记录，已保留原操作和候选')
 
   const versionInfo = await readFile(join(root, '.auto-mas-version'), 'utf8').catch(missingFile)

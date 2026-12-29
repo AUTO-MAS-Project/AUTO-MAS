@@ -1,5 +1,13 @@
 import { createHash, randomUUID } from 'node:crypto'
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
+import {
+  appendFileSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs'
 import { dirname, join } from 'node:path'
 import { activeManifest } from './operationHandoffService'
 import { createCommandId, type RuntimeSolverInput } from './runtime'
@@ -10,6 +18,7 @@ import type {
   PluginConflictReport,
 } from './runtime/pluginConflictReport'
 import type { InstalledRelease } from './installedRelease'
+import { currentWriter } from './runtime/operationWriter'
 
 export const tag = (s: string) => 'v' + s.replace(/^v/i, '')
 export const operationPattern = /^[0-7][0-9A-HJKMNP-TV-Z]{25}$/
@@ -40,7 +49,7 @@ export function validCandidate(op: StartupOperation) {
   )
 }
 
-const stages = [
+export const stages = [
   'preparing',
   'draining_and_preparing',
   'handoff_pending',
@@ -50,14 +59,14 @@ const stages = [
   'rolling_back',
   'completed',
 ] as const
-const kinds = [
+export const kinds = [
   'first_run',
   'existing_install_repair',
   'full_upgrade',
   'same_sdk_hot_update',
   'online_plugin_batch',
 ] as const
-const statuses = [
+export const statuses = [
   'in_progress',
   'waiting_handoff',
   'needs_repair',
@@ -73,6 +82,7 @@ export interface StartupOperation {
   handoffProtocol: 1
   operationId: string
   writer: 'electron'
+  provenance?: ReturnType<typeof currentWriter>
   kind: (typeof kinds)[number]
   stage: (typeof stages)[number]
   status: (typeof statuses)[number]
@@ -96,6 +106,7 @@ export interface StartupOperation {
     stagedSourceDir?: string | null
     installerPath?: string
     installerSha256?: string
+    updateManifestSha256?: string
     candidateDigest: string
     verifiedAt: string
     pluginPins?: { packageName: string; version: string }[]
@@ -175,6 +186,9 @@ export function readOperation(value: unknown): StartupOperation | undefined {
     !kinds.includes(r.kind) ||
     typeof r.target?.appVersion !== 'string' ||
     typeof r.baseline?.appVersion !== 'string' ||
+    !r.backup ||
+    typeof r.backup !== 'object' ||
+    Array.isArray(r.backup) ||
     (r.rollbackPins !== undefined &&
       (!Array.isArray(r.rollbackPins) ||
         !r.rollbackPins.every(
@@ -228,8 +242,12 @@ export function hasStartupOperation(root: string, packaged = false) {
 export function writeJson(file: string, value: unknown) {
   mkdirSync(dirname(file), { recursive: true })
   const tmp = file + '.' + randomUUID() + '.tmp'
-  writeFileSync(tmp, JSON.stringify(value, null, 2) + '\n', { flag: 'wx' })
-  renameSync(tmp, file)
+  try {
+    writeFileSync(tmp, JSON.stringify(value, null, 2) + '\n', { flag: 'wx', flush: true })
+    renameSync(tmp, file)
+  } finally {
+    rmSync(tmp, { force: true })
+  }
 }
 
 export function readJson<T>(file: string): T | undefined {
@@ -329,14 +347,24 @@ export function checkpoint(
   status: StartupOperation['status'] = 'in_progress'
 ) {
   op.operationId ||= createCommandId()
+  if (!operationPattern.test(op.operationId)) throw new Error('无法识别操作编号')
+  const writer = currentWriter(root, op.kind)
+  op.provenance ??= writer
   op.processHandoff.owner = owner
   op.updatedAt = new Date().toISOString()
   op.stage = stage
   op.status = status
-  writeJson(activeManifest(root), op)
+  const active = activeManifest(root)
+  const directory = join(dirname(active), op.operationId)
+  mkdirSync(directory, { recursive: true })
+  // 写前记录意图，跨进程接管时保留首位写者；恢复决策仍以活跃记录和实际目录为准。
+  const event = { at: op.updatedAt, stage, status, ...writer }
+  appendFileSync(join(directory, 'trace.ndjson'), JSON.stringify(event) + '\n', { flush: true })
+  writeJson(active, op)
 }
 
 export function archive(root: string, op: StartupOperation) {
+  currentWriter(root, op.kind)
   const file = activeManifest(root)
   const history = join(dirname(file), 'history')
   mkdirSync(history, { recursive: true })

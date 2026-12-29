@@ -1,5 +1,5 @@
 import { session } from 'electron'
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { existsSync, statSync } from 'node:fs'
 import { join, relative } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
@@ -24,8 +24,23 @@ import {
   type StartupOperation,
 } from './startupOperation'
 import { processStart } from './updateStaging'
+import { acquireOperationWriter } from './runtime/operationWriter'
+import { hasInstalledVersion, prepareUpdater, type UpdaterRelease } from './updaterBinary'
 
 const logger = getLogger('整包升级')
+
+const releaseVersion = /^v\d+\.\d+\.\d+(?:-beta\.\d+)?$/
+type UpdatePackage = { asset: string; sha256: string; size: number; fromVersion?: string }
+
+function validPackage(item: UpdatePackage, name: string) {
+  return (
+    item?.asset === name &&
+    typeof item.sha256 === 'string' &&
+    /^[a-f0-9]{64}$/.test(item.sha256) &&
+    Number.isSafeInteger(item.size) &&
+    item.size > 0
+  )
+}
 
 /** 只有 T12 已核验预置的发行版才有同名清单，旧包的 ZIP 摘要本身不能证明可以接管。 */
 async function readUpgradeTarget(version: string, input: AppUpdateSettings, signal: AbortSignal) {
@@ -35,6 +50,7 @@ async function readUpgradeTarget(version: string, input: AppUpdateSettings, sign
     await network.setProxy({ proxyRules: input.settings.ProxyAddress })
   const repo = 'AUTO-MAS-Project/AUTO-MAS'
   let verified: (InstalledRelease & { archiveSha256: string }) | undefined
+  let update: { minimum: string; digest: string; bundled?: UpdaterRelease } | undefined
   for (const source of officialUpdateSources(input.settings.Source, 'CNB', 'GitHub')) {
     const cnb = `https://cnb.cool/${repo}/-/releases`
     const listingUrl =
@@ -84,6 +100,41 @@ async function readUpgradeTarget(version: string, input: AppUpdateSettings, sign
         : asset.digest !== 'sha256:' + release.archiveSha256)
     )
       throw new Error('目标发行清单、版本或安装包摘要不匹配，请重新检查更新')
+    // ZIP 清单仍提供预置和源码身份。新版资产存在时必须验证 OTA 清单本身，不能以旧包绕过最低版本。
+    const name = `AUTO-MAS-Update-Manifest-${version}-x64.json`
+    const manifest = listing.assets.find((item: { name?: string }) => item?.name === name)
+    if (manifest) {
+      const response = await network.fetch(`${base}/download/${version}/${name}`, {
+        signal: control,
+        headers: { Accept: 'application/json' },
+      })
+      if (!response.ok) throw new Error('未能取得更新清单')
+      const bytes = Buffer.from(await response.arrayBuffer())
+      const digest = 'sha256:' + createHash('sha256').update(bytes).digest('hex')
+      const expected =
+        source === 'CNB' ? manifest.hash_algo + ':' + manifest.hash_value : manifest.digest
+      if (digest !== expected) throw new Error('更新清单摘要不匹配')
+      const payload = JSON.parse(bytes.toString('utf8'))
+      if (
+        payload?.version !== version ||
+        typeof payload.minUpdaterVersion !== 'string' ||
+        !releaseVersion.test(payload.minUpdaterVersion) ||
+        !validPackage(payload.full, `AUTO-MAS-Full-${version}-x64.maspkg`) ||
+        (payload.updater !== undefined &&
+          (!validPackage(payload.updater, 'auto-mas-updater.exe') ||
+            payload.updater.updaterVersion !== payload.minUpdaterVersion)) ||
+        !Array.isArray(payload.deltas) ||
+        payload.deltas.length > 2 ||
+        payload.deltas.some(
+          (item: UpdatePackage) =>
+            typeof item?.fromVersion !== 'string' ||
+            !releaseVersion.test(item.fromVersion) ||
+            !validPackage(item, `AUTO-MAS-Delta-${item.fromVersion}-to-${version}-x64.maspkg`)
+        )
+      )
+        throw new Error('更新清单版本或包信息不正确')
+      update = { minimum: payload.minUpdaterVersion, digest, bundled: payload.updater }
+    }
     verified = release
     break
   }
@@ -105,7 +156,7 @@ async function readUpgradeTarget(version: string, input: AppUpdateSettings, sign
   })
   if (host.python_version !== release.pythonVersion)
     throw new Error('目标版本的 Python 声明与预置不一致')
-  return { release, host }
+  return { release, host, update }
 }
 
 interface UpgradeActions {
@@ -118,7 +169,7 @@ interface UpgradeActions {
     ownerStartedAt: string
   ) => Promise<{ installer: string; hash: string }>
   closing: () => void
-  launch: (installer: string, operationId: string) => Promise<void>
+  launch: (installer: string, operationId: string, target?: string) => Promise<void>
 }
 
 type Backend = Pick<
@@ -261,7 +312,7 @@ export class FullUpgrade {
     const abort = new AbortController()
     const signal = AbortSignal.any([actions.signal, abort.signal])
     let leaseLost = false
-    const unlock = await client.acquireOperationLock(() => {
+    const unlock = await acquireOperationWriter(client, appRoot, input.currentVersion, () => {
       leaseLost = true
       abort.abort(new Error('升级操作锁已释放'))
     })
@@ -276,7 +327,11 @@ export class FullUpgrade {
       actions.progress('正在核对目标版本和发行预置')
       if (uninstalls?.length) throw new Error('请先在插件中心完成卸载，再重新检查更新')
       const selected: string[] = []
-      const { release, host } = await readUpgradeTarget(version, input, signal).catch(error => {
+      const {
+        release,
+        host,
+        update: manifest,
+      } = await readUpgradeTarget(version, input, signal).catch(error => {
         if (!prior || signal.aborted) throw error
         // 同一编号重查上游失败，仍保留已知撤包排除和刚收到的选择。
         prior.userDecisions.confirmedUninstalls = selected
@@ -291,6 +346,11 @@ export class FullUpgrade {
               )
         throw preflightFailure(prior, failure, 'query_incomplete')
       })
+      // 没有双锁的旧安装只能走原来的整包迁移。已装独立更新器时，写入租约会拒绝旧 Runtime。
+      const update =
+        hasInstalledVersion(appRoot, input.currentVersion) && unlock.installGuard
+          ? manifest
+          : undefined
       const op = newOperation(
         version,
         input.currentVersion,
@@ -341,6 +401,18 @@ export class FullUpgrade {
       })
       if (!prepare || !instanceId || backend.upgradeBackendPid !== pid)
         throw new Error('升级方案或后端实例已变化，请重新预检')
+      // 下载中心还需要现役后端。在封口前完成对齐，失败时无需恢复接单。
+      const resident =
+        update &&
+        (await prepareUpdater(
+          appRoot,
+          update.minimum,
+          this.backendUrl(),
+          input.settings.ProxyAddress,
+          signal,
+          actions.progress,
+          update.bundled
+        ))
       const ownerId = 'operation:' + op.operationId
       const policy = op.userDecisions.inFlightTaskPolicy
       const handoff = new OperationHandoff(client, dataRoot, op.operationId)
@@ -365,11 +437,8 @@ export class FullUpgrade {
       const stage = async () => {
         const ownerStartedAt = await processStart(process.pid, client)
         if (!ownerStartedAt) throw new Error('无法核实当前更新进程身份')
-        const { installer, hash } = await actions.download(
-          release.archiveSha256,
-          signal,
-          ownerStartedAt
-        )
+        const { installer, hash } =
+          resident ?? (await actions.download(release.archiveSha256, signal, ownerStartedAt))
         signal.throwIfAborted()
         materialStage = 'candidate.prepare'
         await prepare()
@@ -377,6 +446,7 @@ export class FullUpgrade {
         if (!op.candidate) throw new Error('未取得已核验的升级候选')
         op.candidate.installerPath = relative(appRoot, installer).replaceAll('\\', '/')
         op.candidate.installerSha256 = 'sha256:' + hash
+        if (update) op.candidate.updateManifestSha256 = update.digest
         checkpoint(appRoot, op, 'handoff_pending', 'waiting_handoff')
         actions.progress('升级已准备好，正在等待在途任务结束')
         return installer
@@ -421,6 +491,7 @@ export class FullUpgrade {
         failedStage = 'candidate.verify'
         if (
           !op.candidate?.venvDir ||
+          (update && !hasInstalledVersion(appRoot, input.currentVersion)) ||
           !statSync(join(appRoot, op.candidate.venvDir), {
             throwIfNoEntry: false,
           })?.isDirectory() ||
@@ -455,7 +526,7 @@ export class FullUpgrade {
         op.processHandoff.oldBackend.exitedAt = new Date().toISOString()
         checkpoint(appRoot, op, 'handoff_pending', 'waiting_handoff')
         failedStage = 'installer.launch'
-        await actions.launch(installer, op.operationId)
+        await actions.launch(installer, op.operationId, update && version)
       } catch (error) {
         if (closing && !(error instanceof OperationFailure && error.canSafelyResume)) {
           if (!leaseLost) saveFailure(error, 'needs_repair')

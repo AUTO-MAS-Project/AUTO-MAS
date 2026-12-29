@@ -129,7 +129,17 @@ export function registerAppUpdateHandlers(options: {
         update_info: {},
       }
     }
-    return checkAppUpdate({ ...input, currentVersion: app.getVersion() })
+    const current = { ...input, currentVersion: app.getVersion() }
+    const checked = await checkAppUpdate(current)
+    // 仅在用户允许联网查更、当前应用确实拥有安装目录和下载中心时维护独立更新器。
+    if (
+      app.isPackaged &&
+      !checked.if_need_update &&
+      options.updateTarget === 'install' &&
+      options.ownsBackend()
+    )
+      service.refreshUpdater(resolveLaunch, current)
+    return checked
   })
   register(
     'app-update:status',

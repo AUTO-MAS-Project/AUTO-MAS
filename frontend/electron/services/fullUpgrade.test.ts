@@ -1,4 +1,5 @@
 import { EventEmitter } from 'node:events'
+import { createHash } from 'node:crypto'
 import { existsSync, readFileSync, mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -20,9 +21,16 @@ const io = vi.hoisted(() => ({
   query: vi.fn(),
   input: vi.fn(),
   launch: vi.fn(),
+  inspect: vi.fn(),
+  packaged: false,
 }))
 vi.mock('electron', () => ({
-  app: { isPackaged: false, getVersion: () => '5.9.0' },
+  app: {
+    get isPackaged() {
+      return io.packaged
+    },
+    getVersion: () => '5.9.0',
+  },
   dialog: {},
   ipcMain: { handle: (name: string, fn: () => void) => io.commands.set(name, fn) },
   session: { fromPartition: () => ({ fetch: io.fetch }) },
@@ -38,20 +46,27 @@ vi.mock('./runtime', async original => ({
 }))
 vi.mock('node:child_process', () => ({
   spawn: io.spawn,
-  execFile: (_exe: string, args: string[], _opts: unknown, cb: (e: null, data: string) => void) =>
+  execFile: (
+    _exe: string,
+    args: string[],
+    _opts: { env?: { MAS_UPDATER_PATH?: string } },
+    cb: (e: null, data: string) => void
+  ) =>
     cb(
       null,
-      args.at(-1)?.startsWith('(Get-Process')
-        ? '2026-01-02T00:00:00.000Z'
-        : JSON.stringify([
-            {
-              pid: process.pid,
-              started: 'test',
-              name: 'test',
-              executable: process.execPath,
-              command: 'test',
-            },
-          ])
+      _opts.env?.MAS_UPDATER_PATH
+        ? JSON.stringify(io.inspect(_opts.env.MAS_UPDATER_PATH))
+        : args.at(-1)?.startsWith('(Get-Process')
+          ? '2026-01-02T00:00:00.000Z'
+          : JSON.stringify([
+              {
+                pid: process.pid,
+                started: 'test',
+                name: 'test',
+                executable: process.execPath,
+                command: 'test',
+              },
+            ])
     ),
 }))
 
@@ -116,6 +131,7 @@ const prepare = vi.fn()
 const takeover = vi.fn()
 const quit = vi.fn()
 beforeEach(async () => {
+  io.packaged = false
   vi.resetAllMocks()
   trace.length = 0
   selectedWheels = wheels
@@ -262,7 +278,14 @@ beforeEach(async () => {
   io.runtime.mockReturnValue({
     appRoot: root,
     stop: async () => {},
-    acquireOperationLock: async () => async () => {},
+    acquireOperationLock: async (_lost, locked) => {
+      locked?.({
+        writerPid: process.pid,
+        parentPid: process.ppid,
+        parentProcessName: 'explorer.exe',
+      })
+      return Object.assign(async () => {}, { installGuard: true })
+    },
     baselineDigest: async ({ onState }) => {
       onState({
         stage: 'workspace.check',
@@ -390,6 +413,159 @@ async function preview() {
   expect(plan).toBeDefined()
   return { id: plan!.operationId, plan: plan!, done }
 }
+
+it.each(['签名无效', '版本过低', '无安装版本记录', '旧 Runtime', '仅 CNB', '日常查更', '正常'])(
+  '独立更新器 %s：只在校验完整后交接，旧版本可回退',
+  async mode => {
+    const updater = join(root, 'updater', 'auto-mas-updater.exe')
+    if (mode === '无安装版本记录') rmSync(join(root, '.auto-mas-version'))
+    mkdirSync(join(root, 'updater'))
+    if (mode === '旧 Runtime') {
+      const client = io.runtime()
+      io.runtime.mockReturnValue({
+        ...client,
+        acquireOperationLock: async () => Object.assign(async () => {}, { installGuard: false }),
+      })
+    } else writeFileSync(updater, 'old updater')
+    const replacement = Buffer.from('signed updater fixture')
+    const sha = (bytes: Buffer) => createHash('sha256').update(bytes).digest('hex')
+    const name = `AUTO-MAS-Update-Manifest-${version}-x64.json`
+    if (mode === '仅 CNB') writeFileSync(updater, replacement)
+    const manifest = Buffer.from(
+      JSON.stringify({
+        updater:
+          mode === '仅 CNB'
+            ? {
+                asset: 'auto-mas-updater.exe',
+                updaterVersion: 'v0.1.1',
+                size: replacement.length,
+                sha256: sha(replacement),
+              }
+            : undefined,
+        version,
+        minUpdaterVersion: mode === '版本过低' ? 'v0.2.0' : 'v0.1.1',
+        full: { asset: `AUTO-MAS-Full-${version}-x64.maspkg`, sha256: 'c'.repeat(64), size: 10 },
+        deltas: [],
+      })
+    )
+    const fetch = io.fetch.getMockImplementation()!
+    io.fetch.mockImplementation(async (url: string) => {
+      if (mode === '仅 CNB' && new URL(url).hostname !== 'cnb.cool') throw new Error('仅 CNB 可用')
+      if (url.startsWith('https://mirrorchyan.com/')) {
+        expect(new URL(url).searchParams.has('cdk')).toBe(false)
+        return Response.json({ code: 0, data: { version_name: origin } })
+      }
+      if (url.endsWith('/updater.json'))
+        return Response.json({
+          asset: 'auto-mas-updater.exe',
+          updaterVersion: 'v0.1.1',
+          size: replacement.length,
+          sha256: sha(replacement),
+        })
+      if (url.endsWith(name)) return new Response(new Uint8Array(manifest))
+      if (url.includes('/releases/tags/'))
+        return Response.json({
+          tag_name: version,
+          assets: [
+            { name: archive, hash_algo: 'sha256', hash_value: hash },
+            { name, hash_algo: 'sha256', hash_value: sha(manifest) },
+          ],
+        })
+      return fetch(url)
+    })
+    const file = join(root, 'download.exe')
+    writeFileSync(file, replacement)
+    vi.stubGlobal('fetch', async (url: URL, options: RequestInit) => {
+      const body = JSON.parse(String(options.body))
+      if (url.pathname.endsWith('/request')) {
+        expect(gate.active).toBe(false)
+        expect(body.request).toMatchObject({
+          url: 'https://github.com/AUTO-MAS-Project/AUTO-MAS-Setup/releases/download/v0.1.1/auto-mas-updater.exe',
+          content_hash: sha(replacement),
+        })
+        return Response.json({ accepted: true })
+      }
+      if (url.pathname.endsWith('/query'))
+        return Response.json({ data: { state: 'succeeded', path: file } })
+      expect(url.pathname).toBe('/api/download/release')
+      return Response.json({ code: 200 })
+    })
+    io.inspect.mockImplementation(path => ({
+      version: path === updater && mode !== '仅 CNB' ? '0.1.0' : '0.1.1',
+      busy: false,
+      signed: path === updater || mode !== '签名无效',
+    }))
+    if (mode === '日常查更') {
+      io.packaged = true
+      const settings = { Source: 'MirrorChyan', MirrorChyanCDK: 'private-test-fixture' }
+      const check = () => invoke('check', { currentVersion: origin, settings })
+      await expect(check()).resolves.toMatchObject({ if_need_update: false })
+      await check()
+      await vi.waitFor(() => expect(readFileSync(updater)).toEqual(replacement))
+      expect(io.fetch.mock.calls.filter(([url]) => url.endsWith('/updater.json'))).toHaveLength(1)
+      expect(readFileSync(updater + '.bak', 'utf8')).toBe('old updater')
+      expect(active()).toBeUndefined()
+      expect(gate.active).toBe(false)
+      expect(io.spawn).not.toHaveBeenCalled()
+      return
+    }
+    const { id, done } = await preview()
+    gate.isDrained = true
+    await invoke('confirm', id, 'wait')
+    if (mode === '仅 CNB') {
+      expect(await done).toEqual({ code: 200 })
+      expect(io.spawn.mock.calls[0][1]).toContain('/UPDATE')
+      expect(active()?.candidate?.updateManifestSha256).toBe('sha256:' + sha(manifest))
+      return
+    }
+    if (mode === '无安装版本记录' || mode === '旧 Runtime') {
+      expect(await done).toEqual({ code: 200 })
+      expect(trace).toContain('download')
+      expect(io.spawn.mock.calls[0][1]).toContain('/WAITFOREXIT')
+      expect(active()?.candidate?.updateManifestSha256).toBeUndefined()
+      return
+    }
+    if (mode !== '正常') {
+      expect(await done).toBeInstanceOf(Error)
+      expect(active()).toBeUndefined()
+      expect(readFileSync(updater, 'utf8')).toBe('old updater')
+      expect(io.spawn).not.toHaveBeenCalled()
+      expect(trace).toEqual(['solve'])
+      return
+    }
+    expect(await done).toEqual({ code: 200 })
+    expect(readFileSync(updater)).toEqual(replacement)
+    expect(readFileSync(updater + '.bak', 'utf8')).toBe('old updater')
+    expect(active()).toMatchObject({
+      provenance: {
+        initiator: 'full_upgrade',
+        writerPid: process.pid,
+        parentProcessName: 'explorer.exe',
+        writerAppVersion: origin,
+      },
+      candidate: {
+        installerPath: 'updater/auto-mas-updater.exe',
+        installerSha256: 'sha256:' + sha(replacement),
+        updateManifestSha256: 'sha256:' + sha(manifest),
+      },
+    })
+    const records = readFileSync(join(root, 'runtime-state/operations', id, 'trace.ndjson'), 'utf8')
+      .trim()
+      .split('\n')
+      .map(line => JSON.parse(line))
+    expect(records[0].stage).toBe('draining_and_preparing')
+    expect(records.at(-1)).toMatchObject({
+      stage: 'handoff_pending',
+      status: 'waiting_handoff',
+      bootSessionId: active()!.provenance!.bootSessionId,
+    })
+    expect(io.spawn.mock.calls[0].slice(0, 2)).toEqual([
+      updater,
+      ['/UPDATE', '/DIR=' + root, '/TARGET=' + version, '/OPERATION_ID=' + id, '/SILENT'],
+    ])
+    expect(trace).not.toContain('download')
+  }
+)
 
 it.each(['5.8.0', '5.9.0'])('按已安装版本拒绝 %s，不查询或封口', async v => {
   await expect(start(v)).rejects.toThrow(/回退|无需升级/)

@@ -1127,7 +1127,10 @@ export class RuntimeClient extends EventEmitter {
   }
 
   /** 租约单独占用标准输入，普通任务取消或结束都不能提前释放它。 */
-  async acquireOperationLock(onLost: () => void) {
+  async acquireOperationLock(
+    onLost: () => void,
+    onLocked?: (details: Record<string, unknown>) => void
+  ) {
     let resolve!: () => void
     let reject!: (error: unknown) => void
     const ready = new Promise<void>((ok, fail) => {
@@ -1139,7 +1142,10 @@ export class RuntimeClient extends EventEmitter {
       ['operation', 'lease'],
       {
         onState: e => {
-          if (e.status === 'running' && e.details?.locked === true) resolve()
+          if (e.status === 'running' && e.details?.locked === true) {
+            onLocked?.(e.details)
+            resolve()
+          }
         },
       },
       this
@@ -1160,11 +1166,15 @@ export class RuntimeClient extends EventEmitter {
       }
     )
     await ready
-    return async () => {
+    const hello = await session.hello
+    const release = async () => {
       closing = true
       session.child.stdin.end()
       await ended
     }
+    return Object.assign(release, {
+      installGuard: hello.capabilities.includes('operation.installGuard.v1'),
+    })
   }
 
   baselineDigest(options?: RuntimeRunOptions): Promise<RuntimeRunResult> {

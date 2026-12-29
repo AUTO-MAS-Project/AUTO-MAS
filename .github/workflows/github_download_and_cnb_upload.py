@@ -425,7 +425,7 @@ def main():
             if not artifact_extract_dir.exists():
                 continue
 
-            # build-app.yml 的 build-artifacts 产物内是 AUTO-MAS-*-x64.zip
+            # 与首次下载走同一选择规则，包括 ota/ 下的纯载荷及更新清单。
             for file_path in release_assets(artifact_extract_dir):
                 existing_files.append(str(file_path))
 

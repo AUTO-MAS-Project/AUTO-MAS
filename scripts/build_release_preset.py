@@ -3,6 +3,7 @@
 import argparse
 import hashlib
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -149,7 +150,16 @@ def copy_preset_files(app: Path, work: Path, table: Path) -> Path:
     return out
 
 
-def build(app: Path, tag: str, root: Path) -> None:
+def supports_ota(runtime: dict[str, Any]) -> bool:
+    if runtime.get("operationInstallGuard") is True:
+        return True
+    # 仅为升级双锁前最后一个随包版本保留整包发行。后续版本不能静默降级。
+    if runtime.get("runtimeVersion", "").lstrip("v") == "0.1.33":
+        return False
+    raise ValueError("随包 Runtime 不支持安装期写前互斥，请先升级 Runtime")
+
+
+def build(app: Path, tag: str, root: Path) -> bool:
     binary = app / RUNTIME
     commit = subprocess.check_output(
         ["git", "rev-parse", "HEAD"], cwd=ROOT, text=True
@@ -160,6 +170,7 @@ def build(app: Path, tag: str, root: Path) -> None:
     op = solver["operationId"]
     work = root / "runtime-state/operations" / op
     runtime = run_runtime(binary, root, "version")
+    ota = supports_ota(runtime)
     runtime_version = (ROOT / "res/runtime-version.txt").read_text().strip()
     if runtime.get("candidateSolve") is not True or runtime["runtimeVersion"].lstrip(
         "v"
@@ -216,6 +227,7 @@ def build(app: Path, tag: str, root: Path) -> None:
     }
     (out / "release.json").write_text(json.dumps(manifest, indent=2), encoding="utf8")
     print(f"已核验 {tag} / {runtime_version} / {pins} / {solved['lockSha256']}")
+    return ota
 
 
 if __name__ == "__main__":
@@ -225,4 +237,7 @@ if __name__ == "__main__":
     parser.add_argument("--version", required=True)
     options = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="mas-preset-", dir=ROOT) as temp:
-        build(options.app.resolve(), options.version, Path(temp))
+        enabled = build(options.app.resolve(), options.version, Path(temp))
+    if output := os.getenv("GITHUB_OUTPUT"):
+        with open(output, "a", encoding="utf8") as stream:
+            print("ota=" + str(enabled).lower(), file=stream)

@@ -69,10 +69,13 @@
         ├── active.json                                   # 活跃操作记录（Electron 唯一主写）
         ├── skipped-commits.json                          # 同 SDK 热更失败跳过提交列表
         ├── <operationId>/
+        │   ├── trace.ndjson                              # Electron 追加的状态迁移和写者身份
         │   ├── solver-input.json                         # 按需：联合求解输入
         │   ├── native.uv.lock                            # 原样保留的原生 uv 锁
         │   └── evidence.json                             # Runtime uv 求解原始尝试证据
-        └── history/<operationId>.json                    # 结案归档
+        ├── history/<operationId>.json                    # 结案归档
+        ├── history/<operationId>.aborted.json            # 未换入且现役环境完好的中断原件
+        └── quarantine/<uuid>.json                        # 用户确认隔离的异常原件
 ```
 
 ### 2.3 `active.json` 核心字段
@@ -85,11 +88,12 @@
 | `stage` | `enum(8)` | 崩溃恢复粗粒度检查点：`preparing` → `draining_and_preparing` → `backing_up` → `handoff_pending` → `swapping` → `verifying_boot` → `rolling_back` / `completed` |
 | `status` | `enum(6)` | `in_progress` \| `waiting_handoff` \| `ready` \| `needs_repair` \| `rolled_back` \| `cancelled`（`cancelled` 同时涵盖用户主动取消及不阻塞下次启动的运行中预检终止） |
 | `writer` | `string` | 固定 `"electron"` |
+| `provenance` | `object?` | 首次写入的 `initiator`、`writerPid`、`writerStartedAt`、`writerAppVersion`、`bootSessionId`、`parentPid`、`parentProcessName`。旧记录接管时补齐，无法核实的父进程名为 `null` |
 | `createdAt` / `updatedAt` | `RFC3339` | UTC 时间戳 |
 | `target` | `object` | `appVersion`、`originAppVersion`、`lastSuccessfulAppVersion`、`sdkVersion`、`pythonVersion`、`core`、`targetSourceCommit`、`sourceChannel` |
 | `baseline` | `object` | 6 项基线指纹：`appVersion`、`sdkVersion`、`sourceCommit`、`environmentDigest`、`installedPluginsDigest`、`revocationSnapshotDigest`、`capturedAt` |
 | `lock` | `object \| null` | `{ path, sha256(裸64hex), sizeBytes, uvVersion, preservedVerbatim: true, generatedAt }`；无解/未完成为 `null` |
-| `candidate` | `object \| null` | `{ venvDir, pluginPins?, stagedSourceDir, installerPath, installerSha256, candidateDigest, verifiedAt }` |
+| `candidate` | `object \| null` | `{ venvDir, pluginPins?, stagedSourceDir, installerPath, installerSha256, updateManifestSha256?, candidateDigest, verifiedAt }` |
 | `preservedPrevious` | `object \| null` | `{ venvDir, sourceDir, capturedAt }`；换入前保留的旧环境与旧源码副本，就绪结算后清理 |
 | `userDecisions` | `object` | `{ inFlightTaskPolicy ("wait"\|"stop"\|null), confirmedUninstalls (默认 []), confirmedAt, confirmedPlan? }` |
 | `backup` | `object` | `{ executor ("python_online"\|"runtime_startup"\|"none"), backupId, archivePath, archiveSha256, directories: ["config","data","history"], completedAt, verifiedAtStop ("pending"\|"reused"\|"rebacked_up"\|"created_quiescent"\|"not_needed"), restoreRequiredBeforeConfigLoad }` |
@@ -115,6 +119,16 @@
      - **直接运行安装器路径（无 `active.json` / 无交接参数）**：用户直接双击安装器覆盖至更高版本后，新版 Electron 检测到无活跃交接记录且 `currentAppVersion > initializedVersion`，按 `initializedVersion → currentAppVersion` 区间通过 T02 `catalog` 补装并求解。
 
 ---
+
+### 2.5 独立更新器与写前门禁
+
+Runtime 声明 `operation.installGuard.v1` 时，`operation lease` 先取 `.auto-mas-install.lock` 共享锁，确认没有 `.auto-mas-installing`，再非阻塞取得 `operation.lock` 独占锁。Electron 在租约内写入操作记录，每次迁移先向 `trace.ndjson` 追加本次写者和拟写阶段，再将临时文件刷盘、同目录原子替换 `active.json`。租约失效立即停止写入。追踪文件只用于归因，不能证明换入成功。
+
+存在 `.auto-mas-version` 且目标发行版带有 `AUTO-MAS-Update-Manifest-<tag>-x64.json` 时，Electron 以官方资产摘要核对清单原文。通过下载中心维护 `updater/auto-mas-updater.exe`，核对独立发布的大小、SHA-256、Authenticode 和产品版本，满足 `minUpdaterVersion` 后才可交接。空闲时在同目录原子换入，保留 `.bak`。打包安装版日常查更未发现新主程序时也可独立维护更新器。缺少安装版本标记、没有安装互斥能力的旧安装和无 OTA 清单的历史发行版仍走完整安装器。已有独立更新器时，若 Runtime 未声明安装锁能力则停止写入并提示修复。
+
+过渡期固定的 Runtime `v0.1.33` 只发行完整安装器和便携包，不附带常驻更新器。先在 Setup 发布签名的 `v0.1.1`，再将随包 Runtime 升级到声明 `operationInstallGuard` 的版本，发行工作流就会生成 OTA 清单和载荷。清单记录随包更新器的版本、大小和 SHA-256。即使无法访问 GitHub，已验签且与该清单完全匹配的本地更新器仍可通过 CNB 交接。Mirror 酱纯载荷使用单独的 `MIRRORCHYAN_OTA_RID` 和 `MIRRORCHYAN_OTA_UPLOAD_TOKEN`，需成对配置。
+
+`candidate.installerSha256` 绑定本地可执行文件，`candidate.updateManifestSha256` 绑定 OTA 清单原始字节。交接只传 `/UPDATE /DIR=<app-root> /TARGET=<tag> /OPERATION_ID=<id> /SILENT`。Mirror 酱查更不带 CDK，下载凭据由更新器按需从配置中读取。更新器只读交接记录，独占安装锁期间 Electron 不得写入。
 
 ## 3. 阶段全集、能力声明原则与 T02 / T03 对接（C25）
 
@@ -251,13 +265,15 @@ T02（`python -m app.plugin.release_query`）提供 `catalog`、`yanks` 及并�
 对齐 `#2435` 流程图 1，Electron 启动时**先于常规临时目录清理**，严格按以下顺序判定：
 
 1. **最前置降级阻断（独立于 `active.json` 解析）**：读取 `<data-root>/config/frontend_config.json` 的权威 `initializedVersion`；只要 `currentAppVersion < initializedVersion`，**无论磁盘是否存在 `active.json` 或其 `schemaVersion` 是否未知**，立即阻断启动、展示版本与修复入口、零删改现网环境（对照 `cases.downgradeBlocked`）。
-2. **协议版本与记录完整性核验**：若 `<app-root>/runtime-state/operations/active.json` 存在，先检查 `schemaVersion == 1` 且 `handoffProtocol == 1`；若未知或损坏则失败关闭，绝不删除或覆写 `active.json` 及 `runtime/candidates/`（对照 `cases.unknownProtocol`）。
+2. **协议版本与记录完整性核验**。取得写租约后核对 `schemaVersion == 1` 且 `handoffProtocol == 1`。未知协议原样保留并阻断（对照 `cases.unknownProtocol`）。记录损坏或矛盾时，只有与上次成功版本、源码提交和现役环境摘要一致，且无换入或生命周期操作证据，才提供来源和轨迹、脱敏诊断包与确认隔离选项。默认停止启动并保留现场。
 3. **旧操作与主进程身份辨认**：获取 `operation.lock` 后，若 `active.json` 记录的 `owner` PID 不存在或进程启动时间不匹配（PID 复用），辨认为上次中断遗留操作并接管（对照 `cases.interruptedHandoffResume`）。
 4. **分阶段核对基线与磁盘真实身份**：
    - **换入前同主程序版本**：核对 6 项 `baseline` 指纹；若已装插件/环境/撤包基线漂移，废止旧候选并退回 `preparing` 重算与重新确认（对照 `cases.baselineDrifted`）。
    - **整包已覆盖、未换入**：若 `kind == "full_upgrade"` 且 `currentAppVersion == target.appVersion`，**必须先确认安装已完成（与覆盖期互斥已释放）且目标安装文件完整齐全**，再核对换入前 5 项旧环境基线匹配 `baseline`，按本轮输入重解、确认并复验候选后才推进至 `backing_up`（对照 `cases.fullUpgradeInstalledTakeover`）；若安装仍在进行或目标安装不完整，只能等待或进入修复页，**严禁备份、换入或启动后端**（对照 `cases.installerIncompleteBlocksTakeover`）。
    - **换入中/换入后**：以磁盘真实环境与源码摘要对比 `candidate` / `preservedPrevious` 裁决已切入或未切入，避免误判为基线漂移。
 5. **无活跃记录且版本升高（直接运行安装器路径）**：若无 `active.json` 且 `currentAppVersion > initializedVersion`，按 `initializedVersion → currentAppVersion` 区间发起补装与求解。
+
+出现未换入的误填初始化记录、未提交修复或尚未安装的整包交接时，先核实现役版本、源码和环境摘要。仅当原环境完好、无正在执行的更新器、无换入或生命周期操作证据时，才经 Runtime 清理未用候选，原样归档至 `history/<id>.aborted.json`，继续正常启动检查。已换入、存在旧副本或合法待接管的批次走原有恢复流程。
 
 ### 5.2 8 阶段确定性重试路由表
 

@@ -50,7 +50,8 @@ import {
 } from './startupOperation'
 import { readStartupConflictReport } from './startupRecovery'
 import { outsideStartupOperation } from './startupHardware/monitor'
-import { isOperationOwnerAlive } from './updateStaging'
+import { acquireOperationWriter, currentWriter } from './runtime/operationWriter'
+import { inspectHandoff } from './interruptedHandoff'
 
 const HOT_UPDATE_ABANDONED = Symbol('hot-update-abandoned')
 
@@ -187,7 +188,7 @@ type Backend = Pick<
 /** 整个启动尝试只持有一份 active.json。Runtime 独占候选、备份和目录换入。 */
 export class StartupHandoff {
   private readonly controller = new AbortController()
-  private pendingDiscard?: string
+  private pendingDiscard?: { id: string; version: string }
   readonly installNotice: Pick<InitializationResult, 'installLaunchFailed' | 'installCheckFailed'> =
     {}
 
@@ -203,13 +204,13 @@ export class StartupHandoff {
 
   // 只在启动退出时处理本次失败的尝试。重取租约后复读记录，避免删除后续进程接管的材料。
   async discardOnExit() {
-    const id = this.pendingDiscard
-    if (!id) return
+    if (!this.pendingDiscard) return
+    const { id, version } = this.pendingDiscard
     const { appRoot, dataRoot } = this.config
     const client = this.client()
     try {
       let lost = false
-      const unlock = await client.acquireOperationLock(() => {
+      const unlock = await acquireOperationWriter(client, appRoot, version, () => {
         lost = true
         void client.stop()
       })
@@ -668,17 +669,25 @@ export class StartupHandoff {
     if (blocked) throw new Error(blocked)
     const client = this.client()
     let lostLock = false
-    const unlock = await client.acquireOperationLock(() => {
+    const unlock = await acquireOperationWriter(client, appRoot, version, () => {
       lostLock = true
       this.cancel()
     })
     let resumeWindowState: ReturnType<typeof pauseWindowStateSaves> | undefined
     const signal = this.controller.signal
     try {
-      const installed = await readInstalledRelease(appRoot, version, initialized)
       const current = tag(version)
       const origin = initialized && tag(initialized)
-      const active = readOperation(installed.record)
+      const { installed, active, receiptId } = await inspectHandoff(
+        client,
+        this.config,
+        current,
+        origin,
+        saved,
+        signal,
+        !!retry,
+        unlock.installGuard
+      )
       // 续做已开始的换入或恢复时，之前的备份仍须复核。普通预检和下载期间照常保存。
       if (
         active &&
@@ -705,8 +714,6 @@ export class StartupHandoff {
         active.backup.executor === 'none' &&
         active.backup.verifiedAtStop === 'pending' &&
         !active.backup.lifecycle
-      if (active && (await isOperationOwnerAlive(active.processHandoff.owner, client)))
-        throw new Error('上次操作仍由另一个进程持有，请退出旧版后重试')
       if (
         retry &&
         (!active ||
@@ -726,11 +733,11 @@ export class StartupHandoff {
       )
         throw new Error('修复记录已变化，请重新打开应用')
       signal.throwIfAborted()
-      // 提示属于安装交接，与后续是否进入修复无关。必须在换号或归档之前按原编号消费。
+      // 提示属于安装交接，与后续是否进入修复无关。即使旧记录已归档也要按原编号消费。
       const notice = await consumeInstallFailure(
         appRoot,
         version,
-        active?.operationId,
+        active?.operationId ?? receiptId,
         active?.kind === 'full_upgrade' ? active.target.appVersion : undefined
       )
       if (notice === 'launch') this.installNotice.installLaunchFailed = true
@@ -764,6 +771,7 @@ export class StartupHandoff {
           await handoff.discardCandidate()
           signal.throwIfAborted()
           // 归档保留原操作和选择。清理后即使此处中断，接管也会重新核对候选。
+          currentWriter(appRoot, stale.kind)
           writeJson(activeManifest(appRoot), stale)
         }
         archive(appRoot, stale)
@@ -1228,7 +1236,7 @@ export class StartupHandoff {
               beforeSwap(op) &&
               existsSync(join(appRoot, 'runtime/candidates', op.operationId))
             )
-              this.pendingDiscard = op.operationId
+              this.pendingDiscard = { id: op.operationId, version }
           })
           const report = await readStartupConflictReport(appRoot)
           const message = [

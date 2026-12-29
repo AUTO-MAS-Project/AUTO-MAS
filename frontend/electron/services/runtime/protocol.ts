@@ -177,6 +177,7 @@ export type OperationCommand =
 
 export type RuntimeKnownCapability =
   | 'operation.handoff.v1'
+  | 'operation.installGuard.v1'
   | 'operation.lifecycle.v1'
   | 'operation.rotation.v1'
   | 'stdin.cancel'
@@ -193,6 +194,7 @@ export type RuntimeCapability = OpenUnion<RuntimeKnownCapability>
 
 export const RUNTIME_CAPABILITIES: readonly RuntimeKnownCapability[] = [
   'operation.handoff.v1',
+  'operation.installGuard.v1',
   'operation.lifecycle.v1',
   'operation.rotation.v1',
   'stdin.cancel',
