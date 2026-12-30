@@ -20,6 +20,13 @@
   min-width: 0;
 }
 
+/* 中窄窗口给 6 列小控件更多宽度，防止中文标签或英文标识被拆出孤字换行。 */
+@media (max-width: 1120px) {
+  .config-field-grid > .config-field-grid-item {
+    grid-column: span max(var(--config-field-span, 12), 12);
+  }
+}
+
 /* 保持声明顺序，不回填前行空位；仅窄竖屏改为每项一行。 */
 @media (max-width: 768px) and (max-aspect-ratio: 1/1) {
   .config-field-grid > .config-field-grid-item {

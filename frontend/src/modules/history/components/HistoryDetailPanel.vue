@@ -35,13 +35,13 @@
           <span class="history-kpi-value">{{ records.length }}</span>
         </div>
         <div class="history-kpi-card">
-          <span class="history-kpi-label">{{ t('core.history.successCount', { count: '' }).replace(/\s*$/, '') }}</span>
+          <span class="history-kpi-label">{{ t('core.history.done') }}</span>
           <span class="history-kpi-value history-kpi-value--success">
             {{ summaryCounts.ok }} ({{ summaryCounts.rate }}%)
           </span>
         </div>
         <div class="history-kpi-card">
-          <span class="history-kpi-label">{{ t('core.history.failureCount', { count: '' }).replace(/\s*$/, '') }}</span>
+          <span class="history-kpi-label">{{ t('core.history.failed') }}</span>
           <span
             class="history-kpi-value"
             :class="{ 'history-kpi-value--error': summaryCounts.fail > 0 }"
@@ -63,9 +63,16 @@
               })
             }}
           </span>
-          <span v-if="previewRecord" class="history-preview-text" :title="previewRecord.message">
-            <strong>{{ t('bootstrap.uiEnhance.historyLatestPreview') }}:</strong>
-            {{ previewRecord.script_name }} · {{ previewRecord.message }}
+          <span v-if="previewRecord" class="history-preview-text" :title="previewSummaryTitle">
+            <strong>
+              {{
+                isManualSelection
+                  ? t('core.history.detail')
+                  : t('bootstrap.uiEnhance.historyLatestPreview')
+              }}:
+            </strong>
+            <span class="history-preview-time">{{ previewRecord.time }}</span>
+            · {{ previewRecord.script_name }} · {{ previewRecord.message }}
           </span>
         </div>
         <a-button
@@ -125,13 +132,35 @@ const summaryCounts = computed(() => {
   return { ok, fail, attachments, rate }
 })
 
+const latestIndex = computed(() => {
+  if (!props.records.length) return -1
+  let bestIdx = 0
+  let bestTime = props.records[0]?.time ?? ''
+  for (let idx = 1; idx < props.records.length; idx++) {
+    const candidateTime = props.records[idx]?.time ?? ''
+    if (candidateTime > bestTime) {
+      bestTime = candidateTime
+      bestIdx = idx
+    }
+  }
+  return bestIdx
+})
+
+const isManualSelection = computed(
+  () => props.selectedRecordIndex >= 0 && props.selectedRecordIndex < props.records.length
+)
+
 const previewIndex = computed(() =>
-  props.selectedRecordIndex >= 0 && props.selectedRecordIndex < props.records.length
-    ? props.selectedRecordIndex
-    : 0
+  isManualSelection.value ? props.selectedRecordIndex : Math.max(0, latestIndex.value)
 )
 
 const previewRecord = computed(() => props.records[previewIndex.value] ?? null)
+
+const previewSummaryTitle = computed(() =>
+  previewRecord.value
+    ? `${previewRecord.value.time} · ${previewRecord.value.script_name} · ${previewRecord.value.message}`
+    : ''
+)
 
 defineEmits<{
   'select-record': [number, HistoryIndexItem]
@@ -241,5 +270,11 @@ defineEmits<{
   text-overflow: ellipsis;
   white-space: nowrap;
   max-width: 100%;
+}
+
+.history-preview-time {
+  font-variant-numeric: tabular-nums;
+  color: var(--ant-color-text);
+  margin-left: 4px;
 }
 </style>

@@ -142,7 +142,8 @@ export class SatelliteScene {
     this.glowLayer.visible = !this.lowPerformance
     this.scene.add(this.glowLayer)
 
-    const aspect = getDrawWidth(host.clientWidth) / C.containerHeight
+    const height = this.getDrawHeight()
+    const aspect = getDrawWidth(host.clientWidth) / height
     this.camera = new THREE.PerspectiveCamera(getCameraFov(aspect), aspect, 1, CAMERA_DISTANCE * 2)
     this.camera.position.z = CAMERA_DISTANCE
     this.renderer = this.createRenderer()
@@ -220,6 +221,7 @@ export class SatelliteScene {
         onTextureRecovered?.()
       }
     })
+    this.resize()
     return true
   }
 
@@ -453,18 +455,27 @@ export class SatelliteScene {
     )
   }
 
+  private getDrawHeight(): number {
+    return Math.max(180, this.host.clientHeight || C.containerHeight)
+  }
+
   resize(): void {
     const hostWidth = this.host.clientWidth
     if (!hostWidth) return
     const width = getDrawWidth(hostWidth)
+    const height = this.getDrawHeight()
     const ratio = getPixelRatio(this.lowPerformance)
-    if (width === this.renderer.domElement.clientWidth && ratio === this.renderer.getPixelRatio())
+    if (
+      width === this.renderer.domElement.clientWidth &&
+      height === this.renderer.domElement.clientHeight &&
+      ratio === this.renderer.getPixelRatio()
+    )
       return
 
-    this.camera.aspect = width / C.containerHeight
+    this.camera.aspect = width / height
     this.camera.fov = getCameraFov(this.camera.aspect)
     this.camera.updateProjectionMatrix()
-    resizeRenderer(this.renderer, width, C.containerHeight, ratio)
+    resizeRenderer(this.renderer, width, height, ratio)
   }
 
   dispose(): void {
@@ -497,7 +508,7 @@ export class SatelliteScene {
     resizeRenderer(
       renderer,
       getDrawWidth(this.host.clientWidth),
-      C.containerHeight,
+      this.getDrawHeight(),
       getPixelRatio(this.lowPerformance)
     )
 

@@ -54,7 +54,7 @@ const quickActions = computed(() => [
     icon: CalendarOutlined,
   },
   {
-    title: t('core.home.quick.emulators'),
+    title: t('core.games.title'),
     description: t('core.home.quick.emulatorsDesc'),
     path: '/games',
     icon: DatabaseOutlined,

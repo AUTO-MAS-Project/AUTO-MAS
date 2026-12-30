@@ -339,12 +339,132 @@ async function loadDemoLocaleMessages(
       const wrapped = {
         core: (nested.core as Record<string, unknown>) ?? nested,
         plugins: {
-          maa_adapter: { display_name: 'MAA 明日方舟专项' },
-          bettergi_adapter: { display_name: 'BetterGI 原神专项' },
-          hsr_adapter: { display_name: '星穹铁道专项' },
-          mumu_adapter: { display_name: 'MuMu 模拟器 12' },
-          ldplayer_adapter: { display_name: '雷电模拟器 9' },
-          signflow: { display_name: 'SignFlow 游戏社区' },
+          maa_adapter: {
+            display_name: 'MAA 明日方舟专项',
+            description: '明日方舟 MAA 自动化托管适配插件，支持日常清体、基建换班、公招与肉鸽。',
+            config: {
+              info: {
+                label: '基础信息',
+                name: { label: '托管名称', description: '显示在主页、队列和调度中心的托管名称' },
+                path: { label: 'MAA 程序路径', description: '指向 MAA.exe 或安装目录' },
+                id: { label: '账号标识', description: '用于区分多个官服或 B 服账号' },
+                server: { label: '服务器类型', description: '选择账号所属区服' },
+                notes: { label: '账号备注', description: '选填备注信息' },
+                remained_day: { label: '剩余代理天数', description: '为 -1 表示不限天数' },
+                enabled: { label: '启用该账号', description: '关闭后调度队列将自动跳过该账号' },
+              },
+              run: {
+                label: '运行与超时策略',
+                proxy_limit: { label: '代理重试上限', description: '单次任务异常后的最大重试次数' },
+                timeout: { label: '任务超时时间', description: '单次任务最长等待秒数', unit: '秒' },
+                run_times_limit: { label: '每日执行次数上限', description: '0 表示不限制每日次数' },
+              },
+              game: {
+                label: '绑定游戏与模拟器',
+                game_id: { label: '目标模拟器', description: '选择运行该托管的模拟器实例组' },
+                device_id: { label: '执行设备', description: '选择具体多开设备编号' },
+              },
+              advanced: {
+                label: '高级与日志选项',
+                auto_update: { label: '启动前检查核心更新', description: '任务开始前自动拉取 MAA 资源更新' },
+                debug_log: { label: '保留完整调试日志', description: '排障时记录更详细的识别日志' },
+                screenshot_on_error: { label: '失败时保存现场截图', description: '归档至历史记录便于回溯' },
+              },
+            },
+          },
+          bettergi_adapter: {
+            display_name: 'BetterGI 原神专项',
+            description: '原神 BetterGI 一条龙自动化托管适配插件。',
+            config: {
+              info: {
+                label: '基础信息',
+                name: { label: '托管名称', description: '显示在列表中的托管名称' },
+                path: { label: 'BetterGI 程序路径', description: '指向 BetterGI.exe 路径' },
+                id: { label: 'UID 标识', description: '原神游戏 UID 或区分标识' },
+                enabled: { label: '启用该账号', description: '是否参与每日调度队列' },
+              },
+              run: {
+                label: '执行策略',
+                timeout: { label: '任务超时时间', description: '单次一条龙最长运行秒数', unit: '秒' },
+                proxy_limit: { label: '失败重试次数', description: '异常中断后的重试上限' },
+              },
+              game: {
+                label: '绑定游戏实例',
+                game_id: { label: '目标游戏实例', description: '选择已配置的游戏环境' },
+                device_id: { label: '执行设备', description: '选择对应设备编号' },
+              },
+              advanced: {
+                label: '高级设置',
+                auto_update: { label: '自动更新脚本仓库', description: '执行前同步最新 BetterGI 任务配置' },
+                debug_log: { label: '详细日志输出', description: '记录完整图像识别日志' },
+              },
+            },
+          },
+          hsr_adapter: {
+            display_name: '星穹铁道专项',
+            description: '崩坏：星穹铁道日常清体、委托与模拟宇宙托管适配插件。',
+            scripts: {
+              type: { HSR: '星穹铁道' },
+              create: { typeDesc: { HSR: '崩坏：星穹铁道日常自动化托管' } },
+            },
+            config: {
+              info: {
+                label: '基础信息',
+                name: { label: '托管名称', description: '显示在托管管理与调度中心的名称' },
+                path: { label: '助手程序路径', description: '指向三月七小助手主程序路径' },
+                id: { label: '开拓者 UID', description: '用于区分多个星穹铁道账号' },
+                enabled: { label: '启用该账号', description: '关闭后不参与调度执行' },
+              },
+              run: {
+                label: '清体与委托策略',
+                timeout: { label: '任务超时时间', description: '单次任务最长运行秒数', unit: '秒' },
+                proxy_limit: { label: '重试次数上限', description: '异常中断后的自动重试次数' },
+              },
+              game: {
+                label: '绑定游戏实例',
+                game_id: { label: '目标设备组', description: '选择绑定的运行环境' },
+                device_id: { label: '执行设备', description: '选择设备实例编号' },
+              },
+              advanced: {
+                label: '异常处理与更新',
+                auto_update: { label: '自动检查更新', description: '启动前检查助手与数据更新' },
+                debug_log: { label: '输出调试日志', description: '异常时保留详细调用栈' },
+              },
+            },
+          },
+          mumu_adapter: {
+            display_name: 'MuMu 模拟器 12',
+            description: 'MuMu 模拟器 12 多开实例管理、ADB 端口发现与稳定保活控制。',
+          },
+          ldplayer_adapter: {
+            display_name: '雷电模拟器 9',
+            description: '雷电模拟器 9 多开实例控制与自动唤醒支持。',
+          },
+          obs_replay: {
+            display_name: 'OBS 失败回放',
+            description: '任务异常时自动截取 OBS 回放片段并归档至历史记录，辅助快速排障。',
+          },
+          signflow: {
+            display_name: 'SignFlow 游戏社区',
+            description: '森空岛 / 米游社每日自动签到与实时便笺推送工具。',
+            config: {
+              general: {
+                label: '社区自动签到策略',
+                enabled: {
+                  label: '启用每日自动签到',
+                  description: '开启后按设定时间自动执行森空岛与米游社社区签到',
+                },
+                sign_time: {
+                  label: '每日触发时间',
+                  description: '24 小时制触发时间（HH:mm），例如 08:00',
+                },
+                notify_on_success: {
+                  label: '签到完成推送通知',
+                  description: '签到结束后通过已配置的通知渠道发送结果摘要',
+                },
+              },
+            },
+          },
         },
       }
       localeCache.set(locale, wrapped)
@@ -373,16 +493,19 @@ function createDemoState() {
   const scripts: Record<string, any> = {
     'script-maa-01': {
       type: 'MAA',
+      pluginName: 'maa_adapter',
       info: { name: 'MAA 明日方舟主力', path: 'D:/Games/MAA/MAA.exe' },
       Info: { Name: 'MAA 明日方舟主力', Path: 'D:/Games/MAA/MAA.exe' },
+      run: { proxy_limit: 3, timeout: 1800, run_times_limit: 0 },
       Run: { ProxyTimesLimit: 3, TaskTimeout: 1800, RunTimesLimit: 0 },
-      game: { target: 'game-mumu-01', device: '0' },
+      game: { game_id: 'game-mumu-01', device_id: 'mumu-dev-0', unavailable_reason: '' },
+      advanced: { auto_update: true, debug_log: false, screenshot_on_error: true },
       ui: {
         sections: {
-          info: { title: '基础信息' },
-          run: { title: '运行与超时策略' },
-          game: { title: '绑定模拟器与实例' },
-          advanced: { title: '高级与日志选项' },
+          'group:info': { collapsible: false },
+          'group:run': { collapsible: false },
+          'group:game': { collapsible: false },
+          'group:advanced': { collapsible: false },
         },
         hints: {
           info: [
@@ -390,68 +513,95 @@ function createDemoState() {
             { field: 'path', component: 'path', editable: true, description: 'MAA 可执行文件路径' },
           ],
           run: [
-            { field: 'proxy_limit', component: 'number', editable: true, description: '单次代理重试上限' },
-            { field: 'timeout', component: 'number', editable: true, description: '任务硬超时（秒）' },
+            { field: 'proxy_limit', component: 'number', editable: true, min: 1, max: 10, description: '单次代理重试上限' },
+            { field: 'timeout', component: 'number', editable: true, min: 60, max: 7200, description: '任务硬超时（秒）' },
+            { field: 'run_times_limit', component: 'number', editable: true, min: 0, max: 20, description: '每日执行次数上限' },
+          ],
+          game: [
+            { field: 'game_id', component: 'select', editable: true },
+            { field: 'device_id', component: 'select', editable: true },
           ],
           advanced: [
             { field: 'auto_update', component: 'switch', editable: true, description: '启动前检查核心更新' },
             { field: 'debug_log', component: 'switch', editable: true, description: '保留完整调试日志' },
+            { field: 'screenshot_on_error', component: 'switch', editable: true, description: '失败时保存现场截图' },
           ],
         },
-      },
-      values: {
-        info: { name: 'MAA 明日方舟主力', path: 'D:/Games/MAA/MAA.exe' },
-        run: { proxy_limit: 3, timeout: 1800 },
-        advanced: { auto_update: true, debug_log: false },
       },
     },
     'script-bettergi-01': {
       type: 'BetterGI',
+      pluginName: 'bettergi_adapter',
       info: { name: 'BetterGI 原神一条龙', path: 'D:/Games/BetterGI/BetterGI.exe' },
       Info: { Name: 'BetterGI 原神一条龙', Path: 'D:/Games/BetterGI/BetterGI.exe' },
-      game: { target: 'game-ld-01', device: '0' },
+      run: { timeout: 2400, proxy_limit: 2 },
+      game: { game_id: 'game-ld-01', device_id: 'ld-dev-0', unavailable_reason: '' },
+      advanced: { auto_update: true, debug_log: false },
       ui: {
         sections: {
-          info: { title: '基础信息' },
-          run: { title: '执行策略' },
-          advanced: { title: '高级设置' },
+          'group:info': { collapsible: false },
+          'group:run': { collapsible: false },
+          'group:game': { collapsible: false },
+          'group:advanced': { collapsible: false },
         },
         hints: {
-          info: [{ field: 'name', component: 'input', editable: true, description: '托管名称' }],
-          run: [{ field: 'timeout', component: 'number', editable: true, description: '超时（秒）' }],
-          advanced: [{ field: 'auto_update', component: 'switch', editable: true, description: '自动更新' }],
+          info: [
+            { field: 'name', component: 'input', editable: true, description: '托管名称' },
+            { field: 'path', component: 'path', editable: true, description: 'BetterGI 主程序路径' },
+          ],
+          run: [
+            { field: 'timeout', component: 'number', editable: true, min: 60, max: 7200, description: '超时（秒）' },
+            { field: 'proxy_limit', component: 'number', editable: true, min: 1, max: 10, description: '失败重试次数' },
+          ],
+          game: [
+            { field: 'game_id', component: 'select', editable: true },
+            { field: 'device_id', component: 'select', editable: true },
+          ],
+          advanced: [
+            { field: 'auto_update', component: 'switch', editable: true, description: '自动更新' },
+            { field: 'debug_log', component: 'switch', editable: true, description: '详细日志输出' },
+          ],
         },
-      },
-      values: {
-        info: { name: 'BetterGI 原神一条龙' },
-        run: { timeout: 2400 },
-        advanced: { auto_update: true },
       },
     },
     'script-hsr-01': {
       type: 'HSR',
+      pluginName: 'hsr_adapter',
       info: { name: '星穹铁道日常托管', path: 'D:/Games/March7th/March7th.exe' },
       Info: { Name: '星穹铁道日常托管', Path: 'D:/Games/March7th/March7th.exe' },
+      run: { timeout: 1800, proxy_limit: 3 },
+      game: { game_id: 'game-mumu-01', device_id: 'mumu-dev-1', unavailable_reason: '' },
+      advanced: { auto_update: true, debug_log: false },
       ui: {
         sections: {
-          info: { title: '基础信息' },
-          run: { title: '清体与委托' },
-          advanced: { title: '异常处理' },
+          'group:info': { collapsible: false },
+          'group:run': { collapsible: false },
+          'group:game': { collapsible: false },
+          'group:advanced': { collapsible: false },
         },
         hints: {
-          info: [{ field: 'name', component: 'input', editable: true, description: '托管名称' }],
-          run: [{ field: 'timeout', component: 'number', editable: true, description: '超时（秒）' }],
-          advanced: [{ field: 'auto_update', component: 'switch', editable: true, description: '自动更新' }],
+          info: [
+            { field: 'name', component: 'input', editable: true, description: '托管名称' },
+            { field: 'path', component: 'path', editable: true, description: '助手主程序路径' },
+          ],
+          run: [
+            { field: 'timeout', component: 'number', editable: true, min: 60, max: 7200, description: '超时（秒）' },
+            { field: 'proxy_limit', component: 'number', editable: true, min: 1, max: 10, description: '重试上限' },
+          ],
+          game: [
+            { field: 'game_id', component: 'select', editable: true },
+            { field: 'device_id', component: 'select', editable: true },
+          ],
+          advanced: [
+            { field: 'auto_update', component: 'switch', editable: true, description: '自动检查更新' },
+            { field: 'debug_log', component: 'switch', editable: true, description: '输出调试日志' },
+          ],
         },
-      },
-      values: {
-        info: { name: '星穹铁道日常托管' },
-        run: { timeout: 1800 },
-        advanced: { auto_update: true },
       },
     },
     'script-general-01': {
       type: 'General',
+      info: { name: '通用每日签到脚本' },
       Info: {
         Name: '通用每日签到脚本',
         RootPath: 'D:/Scripts/DailyCheckin',
@@ -473,13 +623,47 @@ function createDemoState() {
     },
   }
 
+  const userDeclarativeUi = {
+    sections: {
+      'group:info': { collapsible: false },
+      'group:run': { collapsible: false },
+      'group:game': { collapsible: false },
+      'group:advanced': { collapsible: false },
+    },
+    hints: {
+      info: [
+        { field: 'enabled', component: 'switch', editable: true },
+        { field: 'name', component: 'input', editable: true },
+        { field: 'id', component: 'input', editable: true },
+        { field: 'notes', component: 'input', editable: true },
+      ],
+      run: [
+        { field: 'proxy_limit', component: 'number', editable: true, min: 1, max: 10 },
+        { field: 'timeout', component: 'number', editable: true, min: 60, max: 7200 },
+      ],
+      game: [
+        { field: 'game_id', component: 'select', editable: true },
+        { field: 'device_id', component: 'select', editable: true },
+      ],
+      advanced: [
+        { field: 'auto_update', component: 'switch', editable: true },
+        { field: 'debug_log', component: 'switch', editable: true },
+      ],
+    },
+  }
+
   const usersByScript: Record<string, Array<{ uid: string; data: any }>> = {
     'script-maa-01': [
       {
         uid: 'user-maa-01',
         data: {
           Info: { Name: '博士-官服主号', Id: '138****8821', Status: true, Mode: '简洁', Server: 'Official', RemainedDay: 18 },
-          info: { name: '博士-官服主号', id: '138****8821', enabled: true },
+          info: { name: '博士-官服主号', id: '138****8821', enabled: true, notes: '日常清体 + 基建换班' },
+          run: { proxy_limit: 3, timeout: 1800 },
+          game: { game_id: '@parent', device_id: '-', unavailable_reason: '' },
+          advanced: { auto_update: true, debug_log: false },
+          custom_webhooks: [],
+          ui: userDeclarativeUi,
           Data: { LastProxyDate: `${d0} 07:42:18`, ProxyTimes: 14, ErrorTimes: 0 },
         },
       },
@@ -487,7 +671,12 @@ function createDemoState() {
         uid: 'user-maa-02',
         data: {
           Info: { Name: '博士-B服小号', Id: 'bili_doc_02', Status: true, Mode: '简洁', Server: 'Bilibili', RemainedDay: 6 },
-          info: { name: '博士-B服小号', id: 'bili_doc_02', enabled: true },
+          info: { name: '博士-B服小号', id: 'bili_doc_02', enabled: true, notes: 'B服日常与剿灭' },
+          run: { proxy_limit: 2, timeout: 1800 },
+          game: { game_id: '@parent', device_id: '-', unavailable_reason: '' },
+          advanced: { auto_update: true, debug_log: false },
+          custom_webhooks: [],
+          ui: userDeclarativeUi,
           Data: { LastProxyDate: `${d0} 07:55:04`, ProxyTimes: 11, ErrorTimes: 1 },
         },
       },
@@ -497,7 +686,12 @@ function createDemoState() {
         uid: 'user-gi-01',
         data: {
           Info: { Name: '旅行者-天空岛', Id: '10086****', Status: true, Mode: '简洁' },
-          info: { name: '旅行者-天空岛', id: '10086****', enabled: true },
+          info: { name: '旅行者-天空岛', id: '10086****', enabled: true, notes: '官服每日委托与树脂' },
+          run: { proxy_limit: 2, timeout: 2400 },
+          game: { game_id: '@parent', device_id: '-', unavailable_reason: '' },
+          advanced: { auto_update: true, debug_log: false },
+          custom_webhooks: [],
+          ui: userDeclarativeUi,
           Data: { LastProxyDate: `${d0} 08:12:40`, ProxyTimes: 9, ErrorTimes: 0 },
         },
       },
@@ -505,7 +699,12 @@ function createDemoState() {
         uid: 'user-gi-02',
         data: {
           Info: { Name: '旅行者-世界树', Id: '50012****', Status: false, Mode: '简洁' },
-          info: { name: '旅行者-世界树', id: '50012****', enabled: false },
+          info: { name: '旅行者-世界树', id: '50012****', enabled: false, notes: 'B服小号（暂停）' },
+          run: { proxy_limit: 2, timeout: 2400 },
+          game: { game_id: '@parent', device_id: '-', unavailable_reason: '' },
+          advanced: { auto_update: false, debug_log: false },
+          custom_webhooks: [],
+          ui: userDeclarativeUi,
           Data: { LastProxyDate: `${d1} 21:18:05`, ProxyTimes: 4, ErrorTimes: 0 },
         },
       },
@@ -515,7 +714,12 @@ function createDemoState() {
         uid: 'user-hsr-01',
         data: {
           Info: { Name: '开拓者-星穹官服', Id: '10492****', Status: true, Mode: '简洁' },
-          info: { name: '开拓者-星穹官服', id: '10492****', enabled: true },
+          info: { name: '开拓者-星穹官服', id: '10492****', enabled: true, notes: '拟造花萼与每日实训' },
+          run: { proxy_limit: 3, timeout: 1800 },
+          game: { game_id: '@parent', device_id: '-', unavailable_reason: '' },
+          advanced: { auto_update: true, debug_log: false },
+          custom_webhooks: [],
+          ui: userDeclarativeUi,
           Data: { LastProxyDate: `${d0} 08:25:11`, ProxyTimes: 12, ErrorTimes: 0 },
         },
       },
@@ -523,7 +727,12 @@ function createDemoState() {
         uid: 'user-hsr-02',
         data: {
           Info: { Name: '开拓者-B服', Id: '50188****', Status: true, Mode: '简洁' },
-          info: { name: '开拓者-B服', id: '50188****', enabled: true },
+          info: { name: '开拓者-B服', id: '50188****', enabled: true, notes: 'B服日常清体' },
+          run: { proxy_limit: 3, timeout: 1800 },
+          game: { game_id: '@parent', device_id: '-', unavailable_reason: '' },
+          advanced: { auto_update: true, debug_log: false },
+          custom_webhooks: [],
+          ui: userDeclarativeUi,
           Data: { LastProxyDate: `${d1} 22:09:44`, ProxyTimes: 7, ErrorTimes: 1 },
         },
       },
@@ -532,6 +741,7 @@ function createDemoState() {
       {
         uid: 'user-gen-01',
         data: {
+          info: { name: '通用签到账号', enabled: true },
           Info: { Name: '通用签到账号', Status: true, Notes: '每日凌晨自动触发', PlanId: '' },
           Data: { LastProxyDate: `${d0} 06:02:10`, ProxyTimes: 21, ErrorTimes: 0 },
           Notify: { Enabled: false },
@@ -543,7 +753,14 @@ function createDemoState() {
   const plans: Record<string, any> = {
     'plan-demo-01': {
       type: 'UniversalPlanConfig',
-      Info: { Name: '日常刷图轮换计划', Mode: 'Weekly', RotateDays: 3 },
+      Info: {
+        Name: '日常刷图轮换计划',
+        Mode: 'Weekly',
+        RotateDays: 3,
+        ScriptId: 'script-maa-01',
+        ResetHour: 4,
+        ResetMinute: 0,
+      },
       ALL: { Stage: '1-7', Medicine: 0, Stone: 0 },
       Monday: { Stage: '1-7', Medicine: 0 },
       Tuesday: { Stage: 'CE-6', Medicine: 1 },
@@ -555,7 +772,14 @@ function createDemoState() {
     },
     'plan-demo-02': {
       type: 'UniversalPlanConfig',
-      Info: { Name: '周末肉鸽与资源清扫', Mode: 'Rotate', RotateDays: 3 },
+      Info: {
+        Name: '周末肉鸽与资源清扫',
+        Mode: 'Rotate',
+        RotateDays: 3,
+        ScriptId: 'script-hsr-01',
+        ResetHour: 4,
+        ResetMinute: 0,
+      },
       ALL: { Stage: 'LS-6', Medicine: 0 },
     },
   }
@@ -566,40 +790,92 @@ function createDemoState() {
         Name: '晨间日常全自动队列',
         TimeEnabled: true,
         CycleEnabled: false,
-        StartUpEnabled: false,
+        StartUpMode: 'DailyFirst',
         AfterAccomplish: 'NoAction',
+        AfterAccomplishDelay: 1,
         IfScriptBeforeTask: false,
         ScriptBeforeTask: '',
         IfScriptAfterTask: false,
         ScriptAfterTask: '',
       },
-      Cycle: { Interval: 60 },
+      Cycle: { IntervalMinutes: 480, NextRunAt: `${d0} 15:30:00`, NextRunAtOverride: null },
     },
     'queue-demo-02': {
       Info: {
         Name: '夜间清体补给队列',
         TimeEnabled: true,
         CycleEnabled: false,
-        StartUpEnabled: false,
+        StartUpMode: 'Never',
         AfterAccomplish: 'Sleep',
+        AfterAccomplishDelay: 3,
         IfScriptBeforeTask: false,
         ScriptBeforeTask: '',
         IfScriptAfterTask: false,
         ScriptAfterTask: '',
       },
-      Cycle: { Interval: 120 },
+      Cycle: { IntervalMinutes: 720, NextRunAt: `${d0} 23:30:00`, NextRunAtOverride: null },
     },
   }
 
-  const queueItems: Record<string, Array<{ uid: string; Info: { ScriptId: string; UserIds: string[] } }>> = {
+  const allDays = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday']
+  const weekdaysOnly = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday']
+
+  const queueItems: Record<
+    string,
+    Array<{
+      uid: string
+      Info: { ScriptId: string; UserIds: string[] | null; ExecutionSession: string }
+      Schedule: { Days: string[] }
+    }>
+  > = {
     'queue-demo-01': [
-      { uid: 'qi-01', Info: { ScriptId: 'script-maa-01', UserIds: ['user-maa-01', 'user-maa-02'] } },
-      { uid: 'qi-02', Info: { ScriptId: 'script-hsr-01', UserIds: ['user-hsr-01'] } },
-      { uid: 'qi-03', Info: { ScriptId: 'script-bettergi-01', UserIds: ['user-gi-01'] } },
+      {
+        uid: 'qi-01',
+        Info: {
+          ScriptId: 'script-maa-01',
+          UserIds: ['user-maa-01', 'user-maa-02'],
+          ExecutionSession: 'inherit',
+        },
+        Schedule: { Days: allDays },
+      },
+      {
+        uid: 'qi-02',
+        Info: {
+          ScriptId: 'script-hsr-01',
+          UserIds: ['user-hsr-01'],
+          ExecutionSession: 'main',
+        },
+        Schedule: { Days: weekdaysOnly },
+      },
+      {
+        uid: 'qi-03',
+        Info: {
+          ScriptId: 'script-bettergi-01',
+          UserIds: ['user-gi-01'],
+          ExecutionSession: 'inherit',
+        },
+        Schedule: { Days: allDays },
+      },
     ],
     'queue-demo-02': [
-      { uid: 'qi-04', Info: { ScriptId: 'script-maa-01', UserIds: ['user-maa-01'] } },
-      { uid: 'qi-05', Info: { ScriptId: 'script-general-01', UserIds: ['user-gen-01'] } },
+      {
+        uid: 'qi-04',
+        Info: {
+          ScriptId: 'script-maa-01',
+          UserIds: ['user-maa-01'],
+          ExecutionSession: 'inherit',
+        },
+        Schedule: { Days: allDays },
+      },
+      {
+        uid: 'qi-05',
+        Info: {
+          ScriptId: 'script-general-01',
+          UserIds: null,
+          ExecutionSession: 'main',
+        },
+        Schedule: { Days: allDays },
+      },
     ],
   }
 
@@ -740,15 +1016,8 @@ function createDemoState() {
   const historyBuckets: Record<string, Record<string, any>> = {
     [d0]: {
       '博士-官服主号': {
+        // 后端按时间正序返回，前端根据 HistoryOrder='desc' 反转为最新在前
         index: [
-          {
-            id: 'hist-01',
-            time: `${d0} 07:34:12`,
-            status: 'success',
-            message: '日常清体 + 基建 + 公招完成',
-            script_name: 'MAA 明日方舟主力',
-            storage_error_count: 0,
-          },
           {
             id: 'hist-02',
             time: `${d0} 06:05:18`,
@@ -757,18 +1026,36 @@ function createDemoState() {
             script_name: 'MAA 明日方舟主力',
             storage_error_count: 0,
           },
+          {
+            id: 'hist-01',
+            time: `${d0} 07:34:12`,
+            status: 'success',
+            message: '日常清体 + 基建 + 公招完成',
+            script_name: 'MAA 明日方舟主力',
+            storage_error_count: 0,
+          },
         ],
         data: {
-          recruit_statistics: { '4': 3, '5': 1, '3': 4 },
+          recruit_statistics: { value: { '6★': 0, '5★': 1, '4★': 3, '3★': 4 } },
           drop_statistics: {
-            '1-7': { 固源岩: 12, 固源岩组: 3, 龙门币: 3600 },
-            'CE-6': { 龙门币: 30000 },
+            value: {
+              '1-7': { 固源岩: 12, 固源岩组: 3, 龙门币: 3600 },
+              'CE-6': { 龙门币: 30000 },
+            },
           },
         },
         aggregate_errors: [],
       },
       '开拓者-B服': {
         index: [
+          {
+            id: 'hist-04',
+            time: `${d0} 07:58:02`,
+            status: 'error',
+            message: '网络波动导致登录校验超时（已自动重试）',
+            script_name: '星穹铁道日常托管',
+            storage_error_count: 1,
+          },
           {
             id: 'hist-03',
             time: `${d0} 08:25:11`,
@@ -777,18 +1064,12 @@ function createDemoState() {
             script_name: '星穹铁道日常托管',
             storage_error_count: 0,
           },
-          {
-            id: 'hist-04',
-            time: `${d0} 07:58:02`,
-            status: 'error',
-            message: '网络波动导致登录校验超时（已自动重试成功）',
-            script_name: '星穹铁道日常托管',
-            storage_error_count: 1,
-          },
         ],
         data: {
           drop_statistics: {
-            拟造花萼: { 漫游指南: 18, 信用点: 24000 },
+            value: {
+              拟造花萼: { 漫游指南: 18, 信用点: 24000 },
+            },
           },
         },
         aggregate_errors: [],
@@ -823,11 +1104,46 @@ function createDemoState() {
           },
         ],
         data: {
-          recruit_statistics: { '4': 2, '3': 3 },
+          recruit_statistics: { value: { '4★': 2, '3★': 3 } },
         },
         aggregate_errors: [],
       },
     },
+  }
+
+  const historyLogs: Record<string, string> = {
+    'hist-01': demoRunLog,
+    'hist-02': [
+      `[${d0} 06:04:12.020] [INFO] 启动托管：MAA 明日方舟主力 -> 账号 [博士-官服主号]`,
+      `[${d0} 06:04:41.315] [INFO] 领取信用点数 +300，访问好友会客室完成`,
+      `[${d0} 06:05:18.104] [SUCCESS] 凌晨信用商店采购完成（购买：加急许可、招聘许可、技巧概要）`,
+    ].join('\n'),
+    'hist-03': [
+      `[${d0} 08:16:05.412] [INFO] 启动托管：星穹铁道日常托管 -> 账号 [开拓者-B服]`,
+      `[${d0} 08:18:22.740] [INFO] 拟造花萼（金）连续挑战 ×6 完成`,
+      `[${d0} 08:25:11.008] [SUCCESS] 拟造花萼清体与每日实训 500/500 全部完成`,
+    ].join('\n'),
+    'hist-04': [
+      `[${d0} 07:56:40.118] [INFO] 启动托管：星穹铁道日常托管 -> 账号 [开拓者-B服]`,
+      `[${d0} 07:57:58.902] [WARN] 登录网关响应超时（15s），尝试重新拉起客户端`,
+      `[${d0} 07:58:02.411] [ERROR] 网络波动导致登录校验超时，已安排下次重试`,
+    ].join('\n'),
+    'hist-05': [
+      `[${d1} 21:05:12.330] [INFO] 启动托管：BetterGI 原神一条龙 -> 账号 [旅行者-天空岛]`,
+      `[${d1} 21:14:28.501] [INFO] 浓缩树脂合成 ×4，探索派遣一键重派完成`,
+      `[${d1} 21:18:05.890] [SUCCESS] 每日委托、树脂浓缩与探索派遣全部完成`,
+    ].join('\n'),
+    'hist-06': [
+      `[${d2} 07:12:00.100] [INFO] 启动托管：MAA 明日方舟主力 -> 账号 [博士-官服主号]`,
+      `[${d2} 07:38:44.210] [INFO] 本周剿灭作战代理完成（合成玉 1800/1800）`,
+      `[${d2} 07:40:00.015] [SUCCESS] 剿灭全清 + 基建换班完成`,
+    ].join('\n'),
+  }
+
+  let toolSignflowConfig: Record<string, any> = {
+    enabled: true,
+    sign_time: '08:00',
+    notify_on_success: true,
   }
 
   let settingsData: Record<string, any> = {
@@ -870,6 +1186,13 @@ function createDemoState() {
     gamesOrder,
     gamesData,
     historyBuckets,
+    historyLogs,
+    get toolSignflowConfig() {
+      return toolSignflowConfig
+    },
+    set toolSignflowConfig(v) {
+      toolSignflowConfig = v
+    },
     get settingsData() {
       return settingsData
     },
@@ -1130,7 +1453,7 @@ export function installBrowserDemoMock(): void {
       })
     }
     if (pathname === '/api/info/activity/completions') {
-      return ok(config, { code: 200, status: 'success', data: {} })
+      return ok(config, { code: 200, status: 'success', data: [] })
     }
     if (
       pathname === '/api/info/arknights/activity' ||
@@ -1146,13 +1469,13 @@ export function installBrowserDemoMock(): void {
           Stale: false,
           Message: '',
           version: '2026.04',
-          versionName: '演示活动周期',
+          versionName: '限时主题活动周期',
           startTime: `${state.d2} 10:00:00`,
           endTime: `${todayOffset(-10)} 03:59:59`,
           activities: [
             {
               name: '限时资源双倍补给',
-              description: '仿真活动数据：所有日常与资源关卡已同步至计划表。',
+              description: '所有日常与资源关卡已同步至计划表。',
               startTime: `${state.d2} 10:00:00`,
               endTime: `${todayOffset(-7)} 03:59:59`,
               kind: 'Event',
@@ -1164,39 +1487,178 @@ export function installBrowserDemoMock(): void {
 
     // 3. 插件注册表、市场与选项
     if (pathname === '/api/plugin_registry/get') {
+      const registryOrder = [
+        { uid: 'reg-maa' },
+        { uid: 'reg-bettergi' },
+        { uid: 'reg-hsr' },
+        { uid: 'reg-mumu' },
+        { uid: 'reg-signflow' },
+      ]
+      const registryData = {
+        'reg-maa': {
+          uid: 'reg-maa',
+          isAdapter: true,
+          disableImpact: ['scripts', 'plans'],
+          info: {
+            plugin_name: 'maa_adapter',
+            display_name: 'MAA 明日方舟专项',
+            description: '明日方舟 MAA 自动化托管适配插件，支持日常清体、基建换班、公招与肉鸽。',
+            version: '1.8.2',
+            author: 'AUTO-MAS Team',
+            license: 'GPL-3.0',
+            state: 'enabled',
+            enabled: true,
+            source: 'installed',
+            package_name: 'automas-plugin-maa',
+            tags: ['明日方舟', '官方', '托管'],
+          },
+          providedScript: {
+            scriptKey: 'MAA',
+            scriptConfigType: 'MAA',
+            userConfigType: 'MAAUser',
+            activityGame: 'arknights',
+            firstAccountMode: 'direct',
+            configActions: ['config', 'view'],
+          },
+          ui: {
+            hints: {
+              info: [
+                { field: 'disable', component: 'button', editable: true },
+                { field: 'reload', component: 'button', editable: true },
+                { field: 'uninstall', component: 'button', editable: true },
+              ],
+            },
+          },
+        },
+        'reg-bettergi': {
+          uid: 'reg-bettergi',
+          isAdapter: true,
+          disableImpact: ['scripts'],
+          info: {
+            plugin_name: 'bettergi_adapter',
+            display_name: 'BetterGI 原神专项',
+            description: '原神 BetterGI 一条龙自动化托管适配插件。',
+            version: '1.5.0',
+            author: 'AUTO-MAS Team',
+            license: 'GPL-3.0',
+            state: 'enabled',
+            enabled: true,
+            source: 'installed',
+            package_name: 'automas-plugin-bettergi',
+            tags: ['原神', '官方', '托管'],
+          },
+          providedScript: {
+            scriptKey: 'BetterGI',
+            scriptConfigType: 'BetterGI',
+            userConfigType: 'BetterGIUser',
+            activityGame: 'genshin',
+            firstAccountMode: 'direct',
+            configActions: ['config'],
+          },
+          ui: {
+            hints: {
+              info: [
+                { field: 'disable', component: 'button', editable: true },
+                { field: 'reload', component: 'button', editable: true },
+                { field: 'uninstall', component: 'button', editable: true },
+              ],
+            },
+          },
+        },
+        'reg-hsr': {
+          uid: 'reg-hsr',
+          isAdapter: true,
+          disableImpact: ['scripts'],
+          info: {
+            plugin_name: 'hsr_adapter',
+            display_name: '星穹铁道专项',
+            description: '崩坏：星穹铁道日常清体、委托与模拟宇宙托管适配插件。',
+            version: '1.4.1',
+            author: 'AUTO-MAS Team',
+            license: 'GPL-3.0',
+            state: 'enabled',
+            enabled: true,
+            source: 'installed',
+            package_name: 'automas-plugin-hsr',
+            tags: ['星穹铁道', '官方', '托管'],
+          },
+          providedScript: {
+            scriptKey: 'HSR',
+            scriptConfigType: 'HSR',
+            userConfigType: 'HSRUser',
+            activityGame: 'starrail',
+            firstAccountMode: 'direct',
+            configActions: ['config'],
+          },
+          ui: {
+            hints: {
+              info: [
+                { field: 'disable', component: 'button', editable: true },
+                { field: 'reload', component: 'button', editable: true },
+                { field: 'uninstall', component: 'button', editable: true },
+              ],
+            },
+          },
+        },
+        'reg-mumu': {
+          uid: 'reg-mumu',
+          isAdapter: false,
+          disableImpact: ['games'],
+          info: {
+            plugin_name: 'mumu_adapter',
+            display_name: 'MuMu 模拟器 12',
+            description: 'MuMu 模拟器 12 多开实例管理、ADB 端口发现与稳定保活控制。',
+            version: '1.3.0',
+            author: 'AUTO-MAS Team',
+            license: 'GPL-3.0',
+            state: 'enabled',
+            enabled: true,
+            source: 'installed',
+            package_name: 'automas-plugin-mumu',
+            tags: ['模拟器', '官方'],
+          },
+          ui: {
+            hints: {
+              info: [
+                { field: 'disable', component: 'button', editable: true },
+                { field: 'reload', component: 'button', editable: true },
+              ],
+            },
+          },
+        },
+        'reg-signflow': {
+          uid: 'reg-signflow',
+          isAdapter: false,
+          disableImpact: ['tools'],
+          info: {
+            plugin_name: 'signflow',
+            display_name: 'SignFlow 游戏社区',
+            description: '森空岛 / 米游社每日自动签到与实时便笺推送工具。',
+            version: '1.2.0',
+            author: 'AUTO-MAS Team',
+            license: 'GPL-3.0',
+            state: 'enabled',
+            enabled: true,
+            source: 'installed',
+            package_name: 'automas-plugin-signflow',
+            tags: ['工具', '签到', '官方'],
+          },
+          ui: {
+            hints: {
+              info: [
+                { field: 'disable', component: 'button', editable: true },
+                { field: 'reload', component: 'button', editable: true },
+              ],
+            },
+          },
+        },
+      }
       return ok(config, {
         code: 200,
         status: 'success',
-        data: {
-          maa_adapter: {
-            pluginName: 'maa_adapter',
-            enabled: true,
-            info: { version: '1.8.2', displayName: 'MAA 专项', author: 'AUTO-MAS Team', description: '明日方舟 MAA 托管适配插件' },
-            providedScript: { scriptKey: 'MAA', displayName: 'MAA 明日方舟', activityGame: 'arknights', configActions: ['config', 'view'] },
-          },
-          bettergi_adapter: {
-            pluginName: 'bettergi_adapter',
-            enabled: true,
-            info: { version: '1.5.0', displayName: 'BetterGI 专项', author: 'AUTO-MAS Team', description: '原神 BetterGI 自动化托管适配' },
-            providedScript: { scriptKey: 'BetterGI', displayName: 'BetterGI 原神', activityGame: 'genshin', configActions: ['config'] },
-          },
-          hsr_adapter: {
-            pluginName: 'hsr_adapter',
-            enabled: true,
-            info: { version: '1.4.1', displayName: '星穹铁道专项', author: 'AUTO-MAS Team', description: '崩坏：星穹铁道托管适配' },
-            providedScript: { scriptKey: 'HSR', displayName: '星穹铁道', activityGame: 'starrail', configActions: ['config'] },
-          },
-          mumu_adapter: {
-            pluginName: 'mumu_adapter',
-            enabled: true,
-            info: { version: '1.3.0', displayName: 'MuMu 模拟器适配', author: 'AUTO-MAS Team', description: 'MuMu 12 多开实例管理与稳定模式' },
-          },
-          signflow: {
-            pluginName: 'signflow',
-            enabled: true,
-            info: { version: '1.2.0', displayName: 'SignFlow 游戏社区', author: 'AUTO-MAS Team', description: '森空岛 / 米游社每日签到与便笺工具' },
-          },
-        },
+        order: registryOrder,
+        data: registryData,
+        uiSources: [],
       })
     }
     if (pathname === '/api/plugin/list') {
@@ -1204,26 +1666,121 @@ export function installBrowserDemoMock(): void {
         code: 200,
         status: 'success',
         data: [
-          { pluginName: 'maa_adapter', displayName: 'MAA 专项', version: '1.8.2', enabled: true, status: 'loaded', origin: 'official', description: '明日方舟 MAA 托管适配插件' },
-          { pluginName: 'bettergi_adapter', displayName: 'BetterGI 专项', version: '1.5.0', enabled: true, status: 'loaded', origin: 'official', description: '原神 BetterGI 自动化托管适配' },
+          { pluginName: 'maa_adapter', displayName: 'MAA 明日方舟专项', version: '1.8.2', enabled: true, status: 'loaded', origin: 'official', description: '明日方舟 MAA 自动化托管适配插件' },
+          { pluginName: 'bettergi_adapter', displayName: 'BetterGI 原神专项', version: '1.5.0', enabled: true, status: 'loaded', origin: 'official', description: '原神 BetterGI 自动化托管适配' },
           { pluginName: 'hsr_adapter', displayName: '星穹铁道专项', version: '1.4.1', enabled: true, status: 'loaded', origin: 'official', description: '崩坏：星穹铁道托管适配' },
-          { pluginName: 'mumu_adapter', displayName: 'MuMu 模拟器适配', version: '1.3.0', enabled: true, status: 'loaded', origin: 'official', description: 'MuMu 12 实例启动与保活控制' },
+          { pluginName: 'mumu_adapter', displayName: 'MuMu 模拟器 12', version: '1.3.0', enabled: true, status: 'loaded', origin: 'official', description: 'MuMu 12 实例启动与保活控制' },
           { pluginName: 'signflow', displayName: 'SignFlow 游戏社区', version: '1.2.0', enabled: true, status: 'loaded', origin: 'official', description: '游戏社区自动签到与实时便笺' },
         ],
       })
     }
     if (pathname === '/api/plugin_catalog/get' || pathname === '/api/plugin_catalog/refresh') {
+      const catalogOrder = [
+        { uid: 'cat-maa' },
+        { uid: 'cat-bettergi' },
+        { uid: 'cat-hsr' },
+        { uid: 'cat-signflow' },
+        { uid: 'cat-obs' },
+      ]
+      const catalogData = {
+        'cat-maa': {
+          uid: 'cat-maa',
+          info: {
+            plugin_name: 'maa_adapter',
+            display_name: 'MAA 明日方舟专项',
+            description: '明日方舟 MAA 官方托管适配器，支持日常清体、基建与肉鸽。',
+            version: '1.8.2',
+            installed_version: '1.8.2',
+            update_available: false,
+            author: 'AUTO-MAS Team',
+            license: 'GPL-3.0',
+            publisher_organization: 'auto-mas',
+            package_name: 'automas-plugin-maa',
+            tags: ['明日方舟', '官方', '托管'],
+          },
+          ui: { hints: { info: [{ field: 'install', component: 'button', editable: false }] } },
+        },
+        'cat-bettergi': {
+          uid: 'cat-bettergi',
+          info: {
+            plugin_name: 'bettergi_adapter',
+            display_name: 'BetterGI 原神专项',
+            description: '原神 BetterGI 官方托管适配器，支持一条龙委托与树脂清扫。',
+            version: '1.5.2',
+            installed_version: '1.5.0',
+            update_available: true,
+            author: 'AUTO-MAS Team',
+            license: 'GPL-3.0',
+            publisher_organization: 'auto-mas',
+            package_name: 'automas-plugin-bettergi',
+            tags: ['原神', '官方', '托管'],
+            changelog: [{ version: '1.5.2', summary: '优化窄屏配置表单与一条龙超时恢复。' }],
+            changelog_versions: { target: '1.5.2', installed: '1.5.0', updates: ['1.5.2'] },
+          },
+          ui: { hints: { info: [{ field: 'install', component: 'button', editable: true }] } },
+        },
+        'cat-hsr': {
+          uid: 'cat-hsr',
+          info: {
+            plugin_name: 'hsr_adapter',
+            display_name: '星穹铁道专项',
+            description: '崩坏：星穹铁道日常清体与实训托管适配器。',
+            version: '1.4.1',
+            installed_version: '1.4.1',
+            update_available: false,
+            author: 'AUTO-MAS Team',
+            license: 'GPL-3.0',
+            publisher_organization: 'auto-mas',
+            package_name: 'automas-plugin-hsr',
+            tags: ['星穹铁道', '官方'],
+          },
+          ui: { hints: { info: [{ field: 'install', component: 'button', editable: false }] } },
+        },
+        'cat-signflow': {
+          uid: 'cat-signflow',
+          info: {
+            plugin_name: 'signflow',
+            display_name: 'SignFlow 游戏社区',
+            description: '森空岛 / 米游社自动签到与便笺推送扩展。',
+            version: '1.2.0',
+            installed_version: '1.2.0',
+            update_available: false,
+            author: 'AUTO-MAS Team',
+            license: 'GPL-3.0',
+            publisher_organization: 'auto-mas',
+            package_name: 'automas-plugin-signflow',
+            tags: ['工具', '签到'],
+          },
+          ui: { hints: { info: [{ field: 'install', component: 'button', editable: false }] } },
+        },
+        'cat-obs': {
+          uid: 'cat-obs',
+          info: {
+            plugin_name: 'obs_replay',
+            display_name: 'OBS 失败回放',
+            description: '任务异常时自动截取 OBS 回放片段并归档至历史记录，辅助快速排障。',
+            version: '1.1.0',
+            installed_version: null,
+            update_available: false,
+            author: 'AUTO-MAS Community',
+            license: 'MIT',
+            publisher_organization: 'auto-mas',
+            package_name: 'automas-plugin-obs-replay',
+            tags: ['录屏', '排障', '工具'],
+          },
+          ui: { hints: { info: [{ field: 'install', component: 'button', editable: true }] } },
+        },
+      }
       return ok(config, {
         code: 200,
         status: 'success',
-        data: {
-          plugins: [
-            { pluginName: 'maa_adapter', displayName: 'MAA 专项', latestVersion: '1.8.2', description: '明日方舟 MAA 官方托管适配器', category: 'script', tags: ['明日方舟', '官方'] },
-            { pluginName: 'bettergi_adapter', displayName: 'BetterGI 专项', latestVersion: '1.5.0', description: '原神 BetterGI 官方托管适配器', category: 'script', tags: ['原神', '官方'] },
-            { pluginName: 'obs_replay', displayName: 'OBS 失败回放', latestVersion: '1.1.0', description: '任务异常时自动截取 OBS 回放片段并归档至历史记录', category: 'tool', tags: ['录屏', '排障'] },
-          ],
-        },
+        order: catalogOrder,
+        data: catalogData,
+        uiSources: [],
       })
+    }
+    if (pathname === '/api/plugin_config/get') {
+      return ok(config, { code: 200, status: 'success', data: { ui: { hints: {} } }, uiSources: [] })
     }
     if (pathname === '/api/plugin/options/games') {
       return ok(config, {
@@ -1255,7 +1812,7 @@ export function installBrowserDemoMock(): void {
       return ok(config, {
         code: 200,
         status: 'success',
-        data: ['General', 'MAA', 'BetterGI', 'HSR'],
+        types: ['General', 'MAA', 'BetterGI', 'HSR'],
       })
     }
     if (pathname === '/api/scripts/lock') {
@@ -1265,11 +1822,20 @@ export function installBrowserDemoMock(): void {
       const targetId = body.scriptId as string | undefined
       if (targetId && state.scripts[targetId]) {
         const sc = state.scripts[targetId]
+        const pluginName = sc.pluginName as string | undefined
         return ok(config, {
           code: 200,
           status: 'success',
           index: [{ uid: targetId, type: sc.type }],
           data: { [targetId]: sc },
+          editor: pluginName
+            ? {
+                configUid: targetId,
+                pluginName,
+                i18nNamespace: `plugins.${pluginName}.config`,
+                locked: false,
+              }
+            : undefined,
           uiSources: [],
         })
       }
@@ -1288,15 +1854,53 @@ export function installBrowserDemoMock(): void {
       const filtered = uid ? list.filter(item => item.uid === uid) : list
       const data: Record<string, any> = {}
       for (const item of filtered) data[item.uid] = item.data
+      const sc = state.scripts[sid]
+      const pluginName = sc?.pluginName as string | undefined
       return ok(config, {
         code: 200,
         status: 'success',
-        index: filtered.map(item => ({ uid: item.uid, type: `${state.scripts[sid]?.type ?? 'General'}User` })),
+        index: filtered.map(item => ({ uid: item.uid, type: `${sc?.type ?? 'General'}User` })),
         data,
+        editor:
+          uid && pluginName
+            ? {
+                configUid: `${sid}:${uid}`,
+                pluginName,
+                i18nNamespace: `plugins.${pluginName}.config`,
+                locked: false,
+              }
+            : undefined,
         uiSources: [],
       })
     }
-    if (pathname === '/api/scripts/update' || pathname === '/api/scripts/user/update') {
+    if (pathname === '/api/scripts/update') {
+      const sid = body.scriptId as string
+      if (sid && state.scripts[sid] && body.data) {
+        for (const [group, fields] of Object.entries(body.data as Record<string, any>)) {
+          if (fields && typeof fields === 'object') {
+            state.scripts[sid][group] = { ...(state.scripts[sid][group] ?? {}), ...fields }
+            if (group === 'info' && fields.name && state.scripts[sid].Info) {
+              state.scripts[sid].Info.Name = fields.name
+            }
+          }
+        }
+      }
+      return ok(config, { code: 200, status: 'success', message: 'saved' })
+    }
+    if (pathname === '/api/scripts/user/update') {
+      const sid = body.scriptId as string
+      const uid = body.userId as string
+      const targetUser = (state.usersByScript[sid] ?? []).find(u => u.uid === uid)
+      if (targetUser && body.data) {
+        for (const [group, fields] of Object.entries(body.data as Record<string, any>)) {
+          if (fields && typeof fields === 'object') {
+            targetUser.data[group] = { ...(targetUser.data[group] ?? {}), ...fields }
+            if (group === 'info' && fields.name && targetUser.data.Info) {
+              targetUser.data.Info.Name = fields.name
+            }
+          }
+        }
+      }
       return ok(config, { code: 200, status: 'success', message: 'saved' })
     }
     if (pathname === '/api/scripts/webhook/get' || pathname === '/api/setting/webhook/get') {
@@ -1328,7 +1932,16 @@ export function installBrowserDemoMock(): void {
       })
     }
     if (pathname === '/api/plan/universal-state') {
-      return ok(config, { code: 200, status: 'success', data: { currentDay: 'Monday' } })
+      const pid = body.planId as string | undefined
+      const configuredDays =
+        pid === 'plan-demo-02'
+          ? ['ALL', 'Saturday', 'Sunday']
+          : ['ALL', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday']
+      return ok(config, {
+        code: 200,
+        status: 'success',
+        configuredDays,
+      })
     }
     if (pathname === '/api/plan/update') {
       const pid = body.planId as string
@@ -1378,17 +1991,38 @@ export function installBrowserDemoMock(): void {
       })
     }
     if (pathname === '/api/games/binding/options') {
+      const options = state.gamesOrder.map(o => ({
+        value: o.uid,
+        label: state.gamesData[o.uid]?.info?.name ?? o.uid,
+        disabled: false,
+      }))
+      if (body.userId) {
+        options.unshift({ value: '@parent', label: '继承托管配置', disabled: false })
+      }
       return ok(config, {
         code: 200,
         status: 'success',
-        data: state.gamesOrder.map(o => ({ uid: o.uid, name: state.gamesData[o.uid]?.info?.name ?? o.uid })),
+        supported: true,
+        accountOverrideSupported: true,
+        data: options,
       })
     }
     if (pathname === '/api/games/settings/get' || pathname === '/api/games/settings/update') {
       return ok(config, { code: 200, status: 'success', data: {} })
     }
 
-    // 7. 调度队列 (/queue)
+    // 7. 调度队列 (/queue) 与执行会话选项
+    if (pathname === '/api/execution-session/options') {
+      return ok(config, {
+        code: 200,
+        status: 'success',
+        data: [
+          { value: 'inherit', label: '继承全局', disabled: false, reason: null },
+          { value: 'main', label: '主桌面', disabled: false, reason: null },
+          { value: 'child_session', label: '桌面分身', disabled: false, reason: null },
+        ],
+      })
+    }
     if (pathname === '/api/queue/get') {
       return ok(config, {
         code: 200,
@@ -1399,8 +2033,9 @@ export function installBrowserDemoMock(): void {
     }
     if (pathname === '/api/queue/update') {
       const qid = body.queueId as string
-      if (qid && state.queues[qid] && body.data?.Info) {
-        state.queues[qid].Info = { ...state.queues[qid].Info, ...body.data.Info }
+      if (qid && state.queues[qid]) {
+        if (body.data?.Info) state.queues[qid].Info = { ...state.queues[qid].Info, ...body.data.Info }
+        if (body.data?.Cycle) state.queues[qid].Cycle = { ...state.queues[qid].Cycle, ...body.data.Cycle }
       }
       return ok(config, { code: 200, status: 'success' })
     }
@@ -1408,13 +2043,23 @@ export function installBrowserDemoMock(): void {
       const qid = body.queueId as string
       const items = state.queueItems[qid] ?? []
       const data: Record<string, any> = {}
-      items.forEach(item => (data[item.uid] = { Info: item.Info }))
+      items.forEach(item => (data[item.uid] = { Info: item.Info, Schedule: item.Schedule }))
       return ok(config, {
         code: 200,
         status: 'success',
         index: items.map(item => ({ uid: item.uid, type: 'QueueItem' })),
         data,
       })
+    }
+    if (pathname === '/api/queue/item/update') {
+      const qid = body.queueId as string
+      const itemId = body.queueItemId as string
+      const item = (state.queueItems[qid] ?? []).find(entry => entry.uid === itemId)
+      if (item && body.data) {
+        if (body.data.Info) item.Info = { ...item.Info, ...body.data.Info }
+        if (body.data.Schedule) item.Schedule = { ...item.Schedule, ...body.data.Schedule }
+      }
+      return ok(config, { code: 200, status: 'success' })
     }
     if (pathname === '/api/queue/time/get') {
       const qid = body.queueId as string
@@ -1485,7 +2130,26 @@ export function installBrowserDemoMock(): void {
       })
     }
     if (pathname === '/api/history/detail') {
-      const recordId = body.record_id ?? body.recordId ?? 'hist-01'
+      const recordId = String(body.record_id ?? body.recordId ?? 'hist-01')
+      const logContent = state.historyLogs[recordId] ?? state.demoRunLog
+      const detailStats =
+        recordId === 'hist-01' || recordId === 'hist-02'
+          ? {
+              recruit_statistics: { value: { '6★': 0, '5★': 1, '4★': 3, '3★': 4 } },
+              drop_statistics: {
+                value: {
+                  '1-7': { 固源岩: 12, 固源岩组: 3, 龙门币: 3600 },
+                  'CE-6': { 龙门币: 30000 },
+                },
+              },
+            }
+          : recordId === 'hist-03' || recordId === 'hist-04'
+            ? {
+                drop_statistics: {
+                  value: { 拟造花萼: { 漫游指南: 18, 信用点: 24000 } },
+                },
+              }
+            : {}
       return ok(config, {
         code: 200,
         status: 'success',
@@ -1493,14 +2157,8 @@ export function installBrowserDemoMock(): void {
           id: recordId,
           log_available: true,
           log_unavailable_reason: null,
-          log_content: state.demoRunLog,
-          data: {
-            recruit_statistics: { '4': 3, '5': 1, '3': 4 },
-            drop_statistics: {
-              '1-7': { 固源岩: 12, 固源岩组: 3, 龙门币: 3600 },
-              'CE-6': { 龙门币: 30000 },
-            },
-          },
+          log_content: logContent,
+          data: detailStats,
           attachments: [
             {
               id: 'att-demo-01',
@@ -1525,34 +2183,63 @@ export function installBrowserDemoMock(): void {
             pluginId: 'signflow',
             configUid: 'tool-signflow-01',
             title: 'SignFlow 游戏社区签到',
-            tag: { text: '演示就绪', color: 'blue' },
+            tag: { text: '已启用', color: 'blue' },
           },
         ],
+        uiSources: [],
       })
     }
     if (pathname === '/api/tool_config/get') {
       return ok(config, {
         code: 200,
         status: 'success',
+        editor: {
+          configUid: 'tool-signflow-01',
+          pluginName: 'signflow',
+          i18nNamespace: 'plugins.signflow.config',
+          locked: false,
+        },
         data: {
           uid: 'tool-signflow-01',
-          values: {
-            general: { enabled: true, sign_time: '08:00', notify_on_success: true },
-          },
+          general: { ...state.toolSignflowConfig },
           ui: {
             sections: {
-              general: { title: '社区自动签到策略' },
+              'group:general': { collapsible: false },
             },
             hints: {
               general: [
-                { field: 'enabled', component: 'switch', editable: true, description: '启用每日森空岛 / 米游社自动签到' },
-                { field: 'sign_time', component: 'input', editable: true, description: '每日触发时间（HH:mm）' },
-                { field: 'notify_on_success', component: 'switch', editable: true, description: '签到完成后推送摘要通知' },
+                {
+                  field: 'enabled',
+                  component: 'switch',
+                  editable: true,
+                  description: '启用每日森空岛 / 米游社自动签到',
+                },
+                {
+                  field: 'sign_time',
+                  component: 'input',
+                  editable: true,
+                  span: 12,
+                  description: '每日触发时间（HH:mm）',
+                },
+                {
+                  field: 'notify_on_success',
+                  component: 'switch',
+                  editable: true,
+                  span: 12,
+                  description: '签到完成后推送摘要通知',
+                },
               ],
             },
           },
         },
+        uiSources: [],
       })
+    }
+    if (pathname === '/api/tool_config/update') {
+      if (body.data?.general) {
+        state.toolSignflowConfig = { ...state.toolSignflowConfig, ...body.data.general }
+      }
+      return ok(config, { code: 200, status: 'success', message: 'saved' })
     }
 
     // 11. 设置与通知渠道 (/settings)
@@ -1663,7 +2350,53 @@ export function installBrowserDemoMock(): void {
       return ok(config, { code: 200, status: 'success', data: { installed: false } })
     }
     if (pathname === '/api/info/taskboard/state') {
-      return ok(config, { code: 200, status: 'success', data: { games: [], weekly: [] } })
+      return ok(config, {
+        code: 200,
+        status: 'success',
+        weekly_week: '2026-W16',
+        data: {
+          selected_games: ['arknights', 'genshin', 'starrail'],
+          weekly_games: ['arknights', 'genshin', 'starrail'],
+          archived: [
+            {
+              id: `arknights|限时资源双倍补给|${state.d2} 10:00:00`,
+              game_key: 'arknights',
+              title: '限时资源双倍补给',
+              start_time: `${state.d2} 10:00:00`,
+              end_time: `${todayOffset(-7)} 03:59:59`,
+              description: '限时资源关卡开放，建议提前规划周计划。',
+              image_url: '',
+            },
+            {
+              id: `starrail|位面分裂双倍遗器|${state.d1} 04:00:00`,
+              game_key: 'starrail',
+              title: '位面分裂双倍遗器',
+              start_time: `${state.d1} 04:00:00`,
+              end_time: `${todayOffset(-5)} 03:59:59`,
+              description: '模拟宇宙位面饰品双倍掉落活动。',
+              image_url: '',
+            },
+          ],
+          done_at: {},
+          weekly: {},
+          version_story: {
+            'starrail|3.2': {
+              game: 'starrail',
+              version: '3.2',
+              version_name: '走过安眠地的花丛',
+              start: `${state.d2} 06:00:00`,
+              end: `${todayOffset(-24)} 05:59:59`,
+              cover_url: '',
+              first_seen: `${state.d2} 08:00`,
+              last_seen: `${state.d0} 08:00`,
+            },
+          },
+          version_story_done: {},
+        },
+      })
+    }
+    if (pathname.startsWith('/api/info/taskboard/')) {
+      return ok(config, { code: 200, status: 'success', applied: true, week: '2026-W16' })
     }
 
     // 默认兜底返回 200，防止未列出的只读接口弹出报错提示

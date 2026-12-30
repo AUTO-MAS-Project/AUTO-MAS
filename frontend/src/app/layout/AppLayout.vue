@@ -499,7 +499,7 @@ html.appearance-background-custom .app-body::before {
   min-height: 0;
   height: 100%;
   overflow: auto;
-  padding: 2px 4px 12px;
+  padding: 2px 4px calc(12px + var(--app-tryon-dock-clearance, 0px));
 }
 
 .i18n-error-alert {

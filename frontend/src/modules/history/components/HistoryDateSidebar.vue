@@ -31,7 +31,7 @@
                 @click="$emit('select-user', row.key, row.userData)"
               >
                 <UserOutlined class="user-icon" />
-                <span class="username">{{ row.username }}</span>
+                <span class="username" :title="row.username">{{ row.username }}</span>
                 <span class="result-counts">
                   <span
                     class="result-count success-count"
@@ -136,8 +136,8 @@ const formatDateGroup = (date: string) => formatHistoryGroupLabel(date)
 
 <style scoped>
 .date-sidebar {
-  flex: 0 0 25%;
-  min-width: 200px;
+  flex: 0 0 264px;
+  min-width: 242px;
   max-width: 300px;
   display: flex;
   flex-direction: column;
@@ -218,8 +218,8 @@ const formatDateGroup = (date: string) => formatHistoryGroupLabel(date)
 .user-item {
   display: flex;
   align-items: center;
-  gap: 8px;
-  padding: 10px 12px;
+  gap: 6px;
+  padding: 9px 10px;
   border-radius: 8px;
   cursor: pointer;
   transition: all 0.2s ease;
@@ -260,14 +260,14 @@ const formatDateGroup = (date: string) => formatHistoryGroupLabel(date)
   display: inline-flex;
   flex-shrink: 0;
   align-items: center;
-  gap: 10px;
+  gap: 6px;
 }
 
 .result-count {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
-  min-width: 34px;
+  gap: 3px;
+  min-width: 24px;
   font-size: 12px;
   white-space: nowrap;
 }
@@ -320,5 +320,16 @@ const formatDateGroup = (date: string) => formatHistoryGroupLabel(date)
   justify-content: center;
   padding: 40px 20px;
   gap: 12px;
+}
+
+@media (max-width: 1120px) {
+  .date-sidebar {
+    flex: 0 0 248px;
+    min-width: 236px;
+  }
+
+  .arrow-icon {
+    display: none;
+  }
 }
 </style>
