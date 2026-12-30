@@ -1,10 +1,12 @@
 import type { ElectronAPI, InstallStageResult } from '../src/core/types/electron'
+import type { StartupPlan } from '../electron/services/runtime/pluginConflictReport'
 import { expect, test } from './fixtures'
 
 type InitializationProgress = Parameters<ElectronAPI['onInitializationProgress']>[0]
 
 declare global {
   interface Window {
+    resumePlanProbe: { request: () => void; answers: { id: string; accepted: boolean }[] }
     initializationStartupProbe: {
       progress: InitializationProgress
       finish: (result: InstallStageResult) => void
@@ -126,6 +128,114 @@ test.describe('@init main-process startup status', () => {
         ).toBeVisible()
         await expect(page.getByRole('button', { name: /^重\s*试$/ })).toBeVisible()
       }
+    })
+  }
+})
+
+test.describe('@init managed recovery late confirmation', () => {
+  for (const accepted of [true, false]) {
+    test(`opens the existing plan review and returns the user's ${accepted ? 'approval' : 'rejection'}`, async ({
+      app,
+      page,
+    }) => {
+      await page.addInitScript(() => {
+        Object.defineProperty(window, '__AUTO_MAS_BROWSER_DEV_MODE__', {
+          get: () => false,
+          set: () => undefined,
+        })
+        const plan: StartupPlan = {
+          operationId: 'resume-plan-fixture',
+          appVersion: 'v5.10.0-beta.5',
+          choices: [
+            {
+              pluginName: 'test_plugin',
+              packageName: 'auto-mas-test',
+              displayName: 'Synthetic plugin',
+              installedVersion: '1.0.0',
+              effectiveSpecifier: null,
+              requiresDist: [],
+              dependents: [],
+              affectedData: { scripts: 0, plans: 0, games: 0 },
+            },
+          ],
+          changes: {
+            explicitUninstalls: ['test_plugin'],
+            uninstalls: ['test_plugin'],
+            resolved: [],
+          },
+        }
+        let pending = false
+        let attention: (() => void) | undefined
+        const answers: { id: string; accepted: boolean }[] = []
+        window.resumePlanProbe = {
+          request: () => {
+            pending = true
+            attention?.()
+          },
+          answers,
+        }
+        let bridge: ElectronAPI | undefined
+        Object.defineProperty(window, 'electronAPI', {
+          configurable: true,
+          get: () => bridge,
+          set: (base: ElectronAPI) => {
+            bridge = {
+              ...base,
+              getRuntimeLaunchMode: async () => ({ mode: 'managed', source: 'default' }),
+              getRuntimeInitContext: async () => ({ mode: 'managed', fallbackLogPath: '' }),
+              desktopStartupStatus: async () => ({
+                runtimeMode: 'managed',
+                flowKind: 'startup',
+                fullInitialization: pending,
+                state: pending ? 'running' : 'ready',
+                progress: pending
+                  ? [
+                      {
+                        stage: 'dependency',
+                        stageIndex: 6,
+                        totalStages: 7,
+                        progress: 0,
+                        status: 'running',
+                        message: '',
+                        startupPlan: plan,
+                      },
+                    ]
+                  : [],
+              }),
+              waitDesktopStartup: async () =>
+                pending ? new Promise<InstallStageResult>(() => {}) : { success: true },
+              backendStatus: async () => ({ isRunning: !pending, runtimeSupervised: true }),
+              backendStart: async () => ({ success: true }),
+              onInitializationProgress: () => {},
+              removeInitializationProgressListener: () => {},
+              onDesktopStartupPlanRequired: listener => {
+                attention = listener
+                return () => {
+                  attention = undefined
+                }
+              },
+              respondStartupPlan: async (id, accepted) => {
+                answers.push({ id, accepted })
+              },
+            }
+          },
+        })
+      })
+      await app.goto('/home')
+      await expect(page.locator('.app-body')).toBeVisible()
+      await page.evaluate(() => window.resumePlanProbe.request())
+      await expect(page).toHaveURL(/#\/initialization$/)
+      const review = page.locator('.startup-plan')
+      await expect(review).toBeVisible()
+      await expect(review.locator('.timer')).toHaveCount(0)
+      expect(await page.evaluate(() => window.resumePlanProbe.answers)).toEqual([])
+      await app.evidence(`managed-recovery-plan-${accepted ? 'approve' : 'reject'}`)
+      await review
+        .getByRole('button', { name: accepted ? 'Apply and start' : 'Cancel', exact: true })
+        .click()
+      await expect
+        .poll(() => page.evaluate(() => window.resumePlanProbe.answers))
+        .toEqual([{ id: 'resume-plan-fixture', accepted }])
     })
   }
 })

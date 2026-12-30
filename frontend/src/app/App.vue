@@ -120,6 +120,12 @@ async function recoverInitialization() {
   await navigateTo('/initialization', { replace: true })
 }
 
+// 运行中恢复若需要重新确认插件方案，进入原有初始化页；迟到页面从主进程快照接回方案。
+const disposeRestartPlan = window.electronAPI?.onDesktopStartupPlanRequired?.(() => {
+  if (!isStandalonePage.value && !isInitializationPage.value) void recoverInitialization()
+})
+onBeforeUnmount(() => disposeRestartPlan?.())
+
 onMounted(async () => {
   logger.info('App组件已挂载')
   logger.info('主题初始化完成')

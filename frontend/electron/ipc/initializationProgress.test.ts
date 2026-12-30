@@ -1,11 +1,19 @@
 import type { BrowserWindow, IpcMainInvokeEvent } from 'electron'
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vite-plus/test'
 import { InitializationService } from '../services/initializationService'
-import { registerInitializationHandlers } from './initializationHandlers'
+import { registerInitializationHandlers, startDesktopStartup } from './initializationHandlers'
+import { StartupHandoff } from '../services/startupHandoff'
 
 type Handler = (event: IpcMainInvokeEvent, ...args: unknown[]) => unknown
 const bridge = vi.hoisted(() => ({
   handlers: new Map<string, Handler>(),
+  packaged: false,
+  running: false,
+  stop: vi.fn(async () => ({ success: true })),
+  legacyRestart: vi.fn(async () => ({ success: true })),
+  listeners: new Map<string, (...args: unknown[]) => void>(),
+  window: undefined as BrowserWindow | undefined,
+  health: vi.fn(async () => true),
   api: undefined as Window['electronAPI'] | undefined,
   config: {
     mode: 'managed' as const,
@@ -18,11 +26,19 @@ vi.mock('electron', () => {
   const event = {
     sender: {
       isDestroyed: () => false,
-      send: vi.fn(),
+      send: vi.fn((channel: string, payload: unknown) =>
+        bridge.listeners.get(channel)?.({}, payload)
+      ),
     },
   } as unknown as IpcMainInvokeEvent
+  bridge.window = { webContents: event.sender } as BrowserWindow
   return {
-    app: { getVersion: () => '5.8.0-beta.3', isPackaged: false },
+    app: {
+      getVersion: () => '5.8.0-beta.3',
+      get isPackaged() {
+        return bridge.packaged
+      },
+    },
     ipcMain: {
       handle: (channel: string, handler: Handler) => bridge.handlers.set(channel, handler),
     },
@@ -32,8 +48,10 @@ vi.mock('electron', () => {
         if (!handler) throw new Error(`Unexpected IPC invocation: ${channel}`)
         return handler(event, ...args)
       },
-      on: vi.fn(),
-      removeAllListeners: vi.fn(),
+      on: (channel: string, listener: (...args: unknown[]) => void) =>
+        bridge.listeners.set(channel, listener),
+      removeListener: (channel: string) => bridge.listeners.delete(channel),
+      removeAllListeners: (channel: string) => bridge.listeners.delete(channel),
       send: vi.fn(),
     },
     contextBridge: {
@@ -49,7 +67,15 @@ vi.mock('../services', async () => ({
 vi.mock('../services/logger', () => ({
   getLogger: () => ({ info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() }),
 }))
-vi.mock('../services/backendService', () => ({ BackendService: class {} }))
+vi.mock('../services/backendService', () => ({
+  BackendService: class {
+    getStatus = () => ({ isRunning: bridge.running })
+    setStatusCallback = vi.fn()
+    stopBackend = bridge.stop
+    restartBackend = bridge.legacyRestart
+    checkCurrentHealth = bridge.health
+  },
+}))
 vi.mock('../services/environmentService', () => ({
   getAppRoot: () => bridge.config.appRoot,
 }))
@@ -69,7 +95,7 @@ beforeAll(async () => {
   vi.stubGlobal('window', { addEventListener: vi.fn() })
   vi.stubGlobal('process', Object.create(process, { isMainFrame: { value: true } }))
   await import('../preload')
-  registerInitializationHandlers({} as BrowserWindow)
+  registerInitializationHandlers(bridge.window!)
 })
 afterEach(() => vi.restoreAllMocks())
 afterAll(() => vi.unstubAllGlobals())
@@ -91,4 +117,88 @@ describe('initialization recovery through preload and IPC', () => {
       expect(retry).toHaveBeenLastCalledWith(stage, expect.any(Function), 'rebuild')
     }
   )
+})
+
+it('restarts an already-running managed environment through the same startup handoff', async () => {
+  bridge.packaged = true
+  const run = vi.spyOn(StartupHandoff.prototype, 'run').mockImplementation(async () => {
+    bridge.running = true
+    return { success: true, completedStages: ['backend'] }
+  })
+  bridge.stop.mockImplementation(async () => {
+    bridge.running = false
+    return { success: true }
+  })
+  try {
+    const showPlan = vi.fn()
+    await expect(
+      startDesktopStartup(
+        { version: '5.8.0-beta.3', initializedVersion: '5.8.0-beta.3', autoUpdate: false },
+        showPlan
+      )
+    ).resolves.toMatchObject({ success: true })
+    expect(run).toHaveBeenCalledTimes(1)
+    expect(bridge.running).toBe(true)
+
+    await expect(bridge.api!.backendRestart('recovery')).resolves.toMatchObject({ success: true })
+    expect(bridge.stop).toHaveBeenCalledOnce()
+    expect(run).toHaveBeenCalledTimes(2)
+    expect(bridge.legacyRestart).not.toHaveBeenCalled()
+    expect(bridge.running).toBe(true)
+
+    // An intentional restart is not suppressed by a healthy process.
+    bridge.stop.mockResolvedValueOnce({ success: false })
+    await expect(bridge.api!.backendRestart('manual')).resolves.toMatchObject({ success: false })
+    expect(run).toHaveBeenCalledTimes(2)
+    expect(bridge.running).toBe(true)
+
+    const stopped = Promise.withResolvers<{ success: boolean }>()
+    bridge.stop.mockReturnValueOnce(stopped.promise)
+    const restart = bridge.api!.backendRestart('update')
+    await vi.waitFor(() => expect(bridge.stop).toHaveBeenCalledTimes(3))
+    await expect(bridge.api!.backendRestart('recovery')).resolves.toMatchObject({ success: false })
+    expect(run).toHaveBeenCalledTimes(2)
+    bridge.running = false
+    stopped.resolve({ success: true })
+    await expect(restart).resolves.toMatchObject({ success: true })
+    expect(run).toHaveBeenCalledTimes(3)
+
+    // The health query is opt-in, ordinary process status and intentional restarts stay independent.
+    await expect(bridge.api!.backendStatus()).resolves.toMatchObject({ isRunning: true })
+    expect(bridge.health).not.toHaveBeenCalled()
+    await expect(bridge.api!.backendStatus(true)).resolves.toMatchObject({
+      isRunning: true,
+      healthy: true,
+    })
+    expect(bridge.health).toHaveBeenCalledOnce()
+    expect(bridge.legacyRestart).not.toHaveBeenCalled()
+
+    const receive = vi.fn()
+    const unsubscribe = bridge.api!.onDesktopStartupPlanRequired(receive)
+    const pendingBoot = Promise.withResolvers<{ success: boolean; completedStages: string[] }>()
+    const plan = {
+      operationId: 'late-plan',
+      choices: [],
+      changes: { uninstalls: [], resolved: [] },
+    }
+    run.mockImplementationOnce(async (_version, _initialized, progress) => {
+      progress('', undefined, plan)
+      return pendingBoot.promise
+    })
+    const late = bridge.api!.backendRestart('recovery')
+    await vi.waitFor(() => expect(receive).toHaveBeenCalledOnce())
+    expect(showPlan).toHaveBeenCalledOnce()
+    await expect(bridge.api!.desktopStartupStatus()).resolves.toMatchObject({
+      state: 'running',
+      progress: [{ stage: 'dependency', startupPlan: plan }],
+    })
+    expect(bridge.running).toBe(false)
+    bridge.running = true
+    pendingBoot.resolve({ success: true, completedStages: ['backend'] })
+    await expect(late).resolves.toMatchObject({ success: true })
+    unsubscribe()
+    expect(bridge.listeners.has('desktop-startup-plan-required')).toBe(false)
+  } finally {
+    bridge.packaged = false
+  }
 })

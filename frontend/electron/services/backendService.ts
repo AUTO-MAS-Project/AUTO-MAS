@@ -1926,6 +1926,32 @@ export class BackendService {
     }
   }
 
+  /** 恢复时对实际受管端点探活，不以监督句柄存在或 renderer 网络异常替代健康证据。 */
+  async checkCurrentHealth(): Promise<boolean> {
+    const handle = this.runtimeHandle
+    const endpoint = this.runtimeBaseUrl
+    if (!handle || !endpoint || this.runtimeStopping || this.activationPending) return false
+    try {
+      // 与外部后端的 backend-status 探活使用同一三秒预算，复用现有健康重试机制。
+      const signal = AbortSignal.timeout(3000)
+      const health = await readStartupHealth(endpoint, signal, Date.now() + 3000)
+      if (this.runtimeHandle !== handle || this.runtimeStopping || this.activationPending)
+        return false
+      if (
+        !isDevelopmentEnvironment() &&
+        !resolveRuntimeLaunchConfig(this.appRoot).reuseManagedEnvironment
+      )
+        this.assertBackendVersionMatches(health.version)
+      return (
+        health.ready === true &&
+        (health.businessStatus ?? health.backgroundStatus) === 'ready' &&
+        (!this.runtimeCommit || health.commit === this.runtimeCommit)
+      )
+    } catch {
+      return false
+    }
+  }
+
   /** 检查 managed 受管仓库的同分支远端 Commit，并在后台准备可供下次启动启用的更新。 */
   checkRuntimeBackendUpdate(): Promise<RuntimeBackendUpdateCheck> {
     if (this.runtimeStopping || this.startFlight) return Promise.resolve({ updateAvailable: false })

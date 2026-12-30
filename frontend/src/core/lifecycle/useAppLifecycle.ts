@@ -106,7 +106,7 @@ let disconnectRecoveryPromise: Promise<void> | null = null
 let resumeRecoveryPromise: Promise<void> | null = null
 // 每次自动重启后端的发起时刻，只保留 BACKEND_RESTART_WINDOW_MS 内的
 let backendRestartTimestamps: number[] = []
-let restartFailureShown = false
+let automaticRecoveryStopped = false
 let closeRestartFailureModal: (() => void) | null = null
 let disconnectIncidentShown = false
 let closeDisconnectModal: (() => void) | null = null
@@ -444,13 +444,17 @@ export function closeApp(): Promise<void> {
 
 // ==================== 异常断开与自动恢复 ====================
 
-const showRestartFailureModal = (): void => {
-  // 达到恢复失败上限：仅提示一次，提供重启应用兜底
-  if (restartFailureShown) return
+const stopAutomaticRecovery = (): void => {
   finishIncidentAnalytics('recovery_stopped')
-  restartFailureShown = true
+  automaticRecoveryStopped = true
   backendStatus.value = 'error'
   stopReconnect()
+}
+
+const showRestartFailureModal = (): void => {
+  // 达到恢复失败上限：仅提示一次，提供重启应用兜底
+  if (automaticRecoveryStopped) return
+  stopAutomaticRecovery()
 
   const modal = Modal.error({
     title: t('bootstrap.misc.couldNotRecoverBackend'),
@@ -473,7 +477,7 @@ const showRestartFailureModal = (): void => {
 }
 
 const dismissRestartFailure = (): void => {
-  restartFailureShown = false
+  automaticRecoveryStopped = false
   closeRestartFailureModal?.()
   closeRestartFailureModal = null
 }
@@ -489,7 +493,7 @@ const restartBackendFlow = (): Promise<void> => {
   // 单飞行：断开、重连周期失败和系统恢复只能共享同一个后端重启流程。
   // 关闭流程具有最高优先级，任何异步步骤后都会重新检查并退出。
   if (restartPromise) return restartPromise
-  if (restartFailureShown || isClosing()) return Promise.resolve()
+  if (automaticRecoveryStopped || isClosing()) return Promise.resolve()
   if (isIntentionalRestart()) {
     // 后端由更新流程负责拉起：这里再起一个会与它抢同一个进程（停止后再启动）
     logger.info('后端有意重启进行中，跳过自动恢复')
@@ -514,7 +518,7 @@ const restartBackendFlow = (): Promise<void> => {
     )
 
     try {
-      let result: { success: boolean; error?: string; logs?: string } | undefined
+      let result: { success: boolean; error?: string; logs?: string; code?: string } | undefined
       if (window.electronAPI?.backendRestart) {
         result = await window.electronAPI.backendRestart('recovery')
       } else {
@@ -524,6 +528,11 @@ const restartBackendFlow = (): Promise<void> => {
       }
       if (isClosing()) return
 
+      if (result?.success === false && result.code === 'OPERATION_CANCELLED') {
+        // 用户拒绝启动方案后由原初始化页接管，不再自动重放被拒绝的操作。
+        stopAutomaticRecovery()
+        return
+      }
       if (!result?.success) {
         backendStatus.value = 'error'
         logger.error(`后端恢复失败: ${result?.error ?? '未知错误'}`)
@@ -684,7 +693,7 @@ const recoverAfterDisconnect = (): Promise<void> => {
   if (disconnectRecoveryPromise) return disconnectRecoveryPromise
   disconnectRecoveryPromise = (async () => {
     const running = await queryBackendRunning()
-    if (isClosing() || restartFailureShown) return
+    if (isClosing() || automaticRecoveryStopped) return
     if (running === false) await restartBackendFlow()
   })().finally(() => {
     disconnectRecoveryPromise = null
@@ -716,7 +725,7 @@ const handleDisconnected = (event: WSDisconnectEvent): void => {
 }
 
 const handleReconnectCycleFailed = async (): Promise<void> => {
-  if (isClosing() || restartFailureShown) return
+  if (isClosing() || automaticRecoveryStopped) return
   if (!managesBackendProcess()) {
     scheduleReconnect(DEV_MODE_RETRY_DELAY)
     return
@@ -734,7 +743,7 @@ const handleReconnectCycleFailed = async (): Promise<void> => {
   const running = await queryBackendRunning()
   // IPC 查询期间关闭流程可能已开始：重查后再决策，避免在关闭态重建重连计时器
   // 或触发自动重启（与 taskkill 互斥）
-  if (isClosing() || restartFailureShown) return
+  if (isClosing() || automaticRecoveryStopped) return
 
   if (running === false) {
     await restartBackendFlow()
@@ -754,7 +763,7 @@ const handleSystemResume = (): Promise<void> => {
     try {
       logger.info('检测到系统恢复，检查后端和主 WebSocket')
 
-      const running = await queryBackendRunning()
+      let running = await queryBackendRunning()
       let httpReachable = false
       try {
         await Service.getWsMetaApiCoreWsMetaGet()
@@ -763,7 +772,17 @@ const handleSystemResume = (): Promise<void> => {
         const errorMsg = error instanceof Error ? error.message : String(error)
         logger.warn(`系统恢复后 ws_meta 检查失败: ${errorMsg}`)
       }
-      if (isClosing()) return
+      if (isClosing() || isIntentionalRestart()) return
+      if (!httpReachable && managesBackendProcess()) {
+        try {
+          const status = await window.electronAPI?.backendStatus?.(true)
+          if (typeof status?.isRunning === 'boolean') running = status.isRunning
+          httpReachable = status?.isRunning === true && status.healthy === true
+        } catch (error) {
+          logger.warn(`系统恢复后后端健康检查失败: ${String(error)}`)
+        }
+      }
+      if (isClosing() || isIntentionalRestart()) return
 
       if (running === false || !httpReachable) {
         // 已处于恢复失败终态时 restartBackendFlow 直接返回：终态只停自动重启，弹窗保留

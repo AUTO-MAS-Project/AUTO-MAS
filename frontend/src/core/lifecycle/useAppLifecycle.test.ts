@@ -21,6 +21,7 @@ const appQuit = vi.fn()
 const observeBackendClose = vi.fn()
 const backendRestart = vi.fn()
 const systemResume = vi.fn((_handler: () => void) => () => undefined)
+const wsMeta = vi.fn(async () => ({ devMode: false }))
 
 const connectionMocks = vi.hoisted(() => ({
   connect: vi.fn(async () => true),
@@ -51,7 +52,7 @@ vi.mock('ant-design-vue', () => ({
 vi.mock('@/api', () => ({
   Service: {
     closeApiCoreClosePost: closePost,
-    getWsMetaApiCoreWsMetaGet: vi.fn(async () => ({ devMode: false })),
+    getWsMetaApiCoreWsMetaGet: wsMeta,
   },
 }))
 vi.mock('@/core/lifecycle/useAppClosing', () => ({
@@ -153,6 +154,92 @@ describe('useAppLifecycle 关闭流程', () => {
     disconnect({ code: 1006, reason: '' })
     await vi.waitFor(() => expect(backendStatus).toHaveBeenCalledOnce())
     expect(backendRestart).not.toHaveBeenCalled()
+  })
+
+  it('does not restart the backend when its current health recovers after a resume transport error', async () => {
+    wsMeta.mockRejectedValueOnce(new Error('Network Error'))
+    backendStatus.mockImplementation(async (refreshHealth?: boolean) => ({
+      isRunning: true,
+      ...(refreshHealth ? { healthy: true } : {}),
+    }))
+    backendRestart.mockResolvedValue({ success: false })
+    await loadLifecycle()
+    systemResume.mock.lastCall![0]()
+    await vi.waitFor(() => expect(connectionMocks.reconnectNow).toHaveBeenCalledOnce())
+    expect(backendStatus).toHaveBeenCalledWith(true)
+    expect(backendRestart).not.toHaveBeenCalled()
+  })
+
+  it.each([false, true])(
+    'permits recovery for a genuinely unhealthy owned backend (process=%s)',
+    async running => {
+      wsMeta.mockRejectedValueOnce(new Error('Network Error'))
+      backendStatus.mockImplementation(async (checkHealth?: boolean) => ({
+        isRunning: running,
+        ...(checkHealth ? { healthy: false } : {}),
+      }))
+      backendRestart.mockResolvedValue({ success: false })
+      await loadLifecycle()
+      systemResume.mock.lastCall![0]()
+      await vi.waitFor(() => expect(backendRestart).toHaveBeenCalledExactlyOnceWith('recovery'))
+      expect(backendStatus).toHaveBeenCalledWith(true)
+      expect(connectionMocks.reconnectNow).not.toHaveBeenCalled()
+    }
+  )
+
+  it('does not supersede an intentional restart that began while resume health was being checked', async () => {
+    wsMeta.mockRejectedValueOnce(new Error('Network Error'))
+    const check = deferred<{ isRunning: boolean; healthy: boolean }>()
+    backendStatus.mockImplementation(async (checkHealth?: boolean) =>
+      checkHealth ? check.promise : { isRunning: true }
+    )
+    const lifecycle = await loadLifecycle()
+    systemResume.mock.lastCall![0]()
+    await vi.waitFor(() => expect(backendStatus).toHaveBeenCalledWith(true))
+    lifecycle.beginIntentionalBackendRestart('plugin update')
+    check.resolve({ isRunning: false, healthy: false })
+    await check.promise
+    await Promise.resolve()
+    expect(backendRestart).not.toHaveBeenCalled()
+    lifecycle.endIntentionalBackendRestart('test completed')
+  })
+
+  it('stops automatic recovery after declined managed recovery while preserving manual reconnect', async () => {
+    backendStatus.mockResolvedValue({ isRunning: false })
+    backendRestart.mockResolvedValueOnce({ success: false, code: 'OPERATION_CANCELLED' })
+    backendRestart.mockResolvedValue({ success: false })
+    const lifecycle = await loadLifecycle()
+    const cycleFailed = connectionMocks.onReconnectCycleFailed.mock.lastCall![0]
+    cycleFailed()
+    await vi.waitFor(() => expect(connectionMocks.stopReconnect).toHaveBeenCalledOnce())
+    expect(backendRestart).toHaveBeenCalledOnce()
+    expect(connectionMocks.scheduleReconnect).not.toHaveBeenCalled()
+    expect(restartFailureDialog).not.toHaveBeenCalled()
+    // A late reconnect-cycle event must not revive the rejected plan.
+    cycleFailed()
+    await Promise.resolve()
+    expect(backendRestart).toHaveBeenCalledOnce()
+
+    expect(await lifecycle.manualReconnect()).toBe(true)
+    cycleFailed()
+    await vi.waitFor(() => expect(backendRestart).toHaveBeenCalledTimes(2))
+  })
+
+  it('retains the existing recovery reconnect after a successful managed restart', async () => {
+    backendStatus.mockResolvedValue({ isRunning: false })
+    backendRestart.mockResolvedValue({ success: true })
+    await loadLifecycle()
+    vi.useFakeTimers()
+    try {
+      connectionMocks.onReconnectCycleFailed.mock.lastCall![0]()
+      await vi.advanceTimersByTimeAsync(2000)
+      expect(backendRestart).toHaveBeenCalledExactlyOnceWith('recovery')
+      expect(connectionMocks.reconnectNow).toHaveBeenCalledOnce()
+      expect(connectionMocks.stopReconnect).not.toHaveBeenCalled()
+      expect(restartFailureDialog).not.toHaveBeenCalled()
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   describe('Runtime 监督链路', () => {

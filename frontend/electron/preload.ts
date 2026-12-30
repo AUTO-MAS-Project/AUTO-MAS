@@ -521,7 +521,12 @@ const electronAPI = {
   ) => ipcRenderer.invoke('backend-start', retry, repair),
   backendRestart: (reason?: 'manual' | 'recovery' | 'update') =>
     ipcRenderer.invoke('backend-restart', reason),
-  backendStatus: () => ipcRenderer.invoke('backend-status'),
+  backendStatus: (checkHealth?: boolean) => ipcRenderer.invoke('backend-status', checkHealth),
+  onDesktopStartupPlanRequired: (callback: () => void) => {
+    const listener = () => callback()
+    ipcRenderer.on('desktop-startup-plan-required', listener)
+    return () => ipcRenderer.removeListener('desktop-startup-plan-required', listener)
+  },
   checkRuntimeBackendUpdate: () => ipcRenderer.invoke('check-runtime-backend-update'),
 
   // Runtime 链路的后端更新（启动模式复用上面的 getRuntimeLaunchMode）

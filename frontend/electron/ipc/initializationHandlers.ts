@@ -15,6 +15,7 @@ import type {
 } from '../services/applicationExit'
 import type { DesktopSessionQuitPolicy } from '../services/desktopSessionProtocol'
 import { getLogger } from '../services/logger'
+import { beginMainFeature } from '../services/featureAnalytics'
 import { prepareCoreUpgrade } from '../services/runtimeUpgradePreparation'
 import { reportPluginBatchRepair, stopAppUpdateForShutdown } from './appUpdateHandlers'
 import type { RuntimeBinaryAlignResult } from '../services/runtimeBinaryService'
@@ -68,6 +69,7 @@ const isRetryAction = (value: unknown): value is RuntimeUpdateRetryAction =>
 let initService: InitializationService | null = null
 let initializationWindow: BrowserWindow | null = null
 let runtimeBinaryUpdating = false
+let requestStartupPlan: (() => void) | undefined
 
 /**
  * 向发起 IPC 调用的渲染进程回推事件。
@@ -116,9 +118,10 @@ export function startDesktopStartup(
   },
   onPlan?: () => void
 ) {
+  if (onPlan) requestStartupPlan = onPlan
   return reportPluginBatchRepair(() =>
     getInitService().startDesktopStartup(preferences, progress => {
-      if (progress.startupPlan) onPlan?.()
+      if (progress.startupPlan) requestStartupPlan?.()
       const sender = initializationWindow?.webContents
       if (sender && !sender.isDestroyed()) sender.send('initialization-progress', progress)
     })
@@ -423,13 +426,40 @@ export function registerInitializationHandlers(mainWindow: BrowserWindow) {
     const init = getInitService()
     if (init.isEnvironmentBusy)
       return { success: false, error: '运行环境操作尚未结束，请稍后再试。' }
-    if (init.managedHandoff && !backend.getStatus().isRunning)
-      return reportPluginBatchRepair(() => init.retryDesktopStartup())
+    const reasonKind =
+      reason === 'recovery' ? 'recovery' : reason === 'update' ? 'update' : 'manual'
+    if (init.managedHandoff) {
+      // 保留原运行中后端重启的统计，接回既有启动任务不重复计数。
+      const running = backend.getStatus().isRunning
+      const telemetry = running ? beginMainFeature('backend_restart_finished') : undefined
+      try {
+        const result = await reportPluginBatchRepair(async () => {
+          if (running) {
+            // 先按原有退出协议收尾，再接管联合环境，不能回落到基础锁 bootstrap。
+            const stopped = await init.runEnvironmentOperation(() => backend.stopBackend())
+            if (!stopped.success) return stopped
+          }
+          return init.retryDesktopStartup(undefined, progress => {
+            sendToSender(event, 'initialization-progress', progress)
+            if (progress.startupPlan) {
+              requestStartupPlan?.()
+              const sender = initializationWindow?.webContents
+              if (sender && !sender.isDestroyed()) sender.send('desktop-startup-plan-required')
+            }
+          })
+        })
+        telemetry?.finish({
+          reason_kind: reasonKind,
+          outcome: result.success ? 'success' : 'failure',
+        })
+        return result
+      } catch (error) {
+        telemetry?.finish({ reason_kind: reasonKind, outcome: 'unknown' })
+        throw error
+      }
+    }
     const result = await init.runEnvironmentOperation(() =>
-      backend.restartBackend(
-        undefined,
-        reason === 'recovery' ? 'recovery' : reason === 'update' ? 'update' : 'manual'
-      )
+      backend.restartBackend(undefined, reasonKind)
     )
 
     if (!result.success) {
@@ -439,7 +469,7 @@ export function registerInitializationHandlers(mainWindow: BrowserWindow) {
     return result
   })
 
-  ipcMain.handle('backend-status', async () => {
+  ipcMain.handle('backend-status', async (_event, checkHealth?: unknown) => {
     if (!getInitService().ownsBackend) {
       try {
         const response = await fetch(`${getLocalApiEndpoint()}/api/core/health`, {
@@ -459,6 +489,10 @@ export function registerInitializationHandlers(mainWindow: BrowserWindow) {
       }
     }
     const backend = getBackendService()
+    if (checkHealth === true) {
+      const healthy = await backend.checkCurrentHealth()
+      return { ...backend.getStatus(), healthy }
+    }
     return backend.getStatus()
   })
 
