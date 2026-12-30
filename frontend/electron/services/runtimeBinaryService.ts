@@ -995,6 +995,18 @@ async function downloadTarget(
     if (!result.success) {
       onlyNetworkFailures &&= result.networkUnavailable === true
       failures.push(`${source.name}: ${result.error}`)
+      if (!isCancelled() && index + 1 < sources.length && Date.now() < deadline) {
+        // Only log controlled categories; downloader error text may contain signed URLs or secrets.
+        const httpStatus = /^HTTP ([1-5]\d{2})$/.exec(result.error ?? '')?.[1]
+        const reason = result.abandoned
+          ? '下载超时'
+          : result.networkUnavailable
+            ? '网络连接或传输失败'
+            : httpStatus
+              ? `HTTP ${httpStatus}`
+              : '下载或写入失败'
+        logger.warn(`${label} 下载失败: ${reason}`)
+      }
       // 超时放弃的那次仍在后台写自己的文件，等它自己结束时再清；这里删了也会被写回来。
       if (!result.abandoned) removeQuietly(downloadPath)
       continue
