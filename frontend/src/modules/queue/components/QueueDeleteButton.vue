@@ -10,8 +10,9 @@ withDefaults(
     text?: string
     disabled?: boolean
     size?: 'middle' | 'large'
+    type?: 'default' | 'text' | 'link' | 'primary'
   }>(),
-  { text: undefined, disabled: false, size: 'middle' }
+  { text: undefined, disabled: false, size: 'middle', type: undefined }
 )
 const { t } = useI18n()
 </script>
@@ -23,6 +24,7 @@ const { t } = useI18n()
     :ok-text="t('core.queue.del')"
     :cancel-text="t('core.queue.cancel')"
     :size="size"
+    :type="type"
     :disabled="disabled"
     :confirm="confirm"
   >
