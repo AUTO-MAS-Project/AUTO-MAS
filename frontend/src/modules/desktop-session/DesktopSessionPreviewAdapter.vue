@@ -5,18 +5,18 @@ import { message } from 'ant-design-vue'
 import {
   DESKTOP_SESSION_CREDENTIAL_ERRORS,
   desktopSessionRebootCode,
-  type DesktopSessionControlMode,
   type DesktopSessionPendingRequest,
   type DesktopSessionRequest,
   type DesktopSessionSnapshot,
 } from '../../../electron/services/desktopSessionProtocol'
 
 import DesktopSessionDiagnostics from './DesktopSessionDiagnostics.vue'
-import SessionPreviewFrame from './SessionPreviewFrame.vue'
-import SessionPreviewControl from './SessionPreviewControl.vue'
+import SessionPreviewWindow from './SessionPreviewWindow.vue'
+import { useSessionPreviewBounds } from './useSessionPreviewBounds'
+import { useSessionPreviewControl } from './useSessionPreviewControl'
 
 const { t, te } = useI18n()
-const preview = ref<InstanceType<typeof SessionPreviewFrame>>()
+const preview = ref<InstanceType<typeof SessionPreviewWindow>>()
 const snapshot = shallowRef<DesktopSessionSnapshot | null>(null)
 const pending = shallowRef<DesktopSessionPendingRequest | null>(null)
 const readingPending = ref(false)
@@ -26,16 +26,17 @@ const repairing = ref(false)
 const starting = ref(false)
 const checking = ref(true)
 const volume = ref(0)
-const changingControl = ref(false)
-const controlNotice = ref<'mas' | 'failed'>()
-let noticeTimer: ReturnType<typeof setTimeout> | undefined
 const disposers: (() => void)[] = []
 const api = window.electronAPI
 
-function clearControlNotice() {
-  clearTimeout(noticeTimer)
-  controlNotice.value = undefined
-}
+const { changingControl, controlNotice, changeControlMode } = useSessionPreviewControl(
+  () => (snapshot.value?.state === 'connected' ? snapshot.value.controlMode : undefined),
+  async mode => {
+    const result = await api?.desktopSessionSetControlMode?.(mode)
+    return result?.code ? undefined : result?.controlMode
+  },
+  () => snapshot.value?.sessionId
+)
 
 const statusText = computed(() => {
   if (snapshot.value?.closing) return t('bootstrap.desktopSession.closing')
@@ -103,18 +104,16 @@ const authenticationDetail = computed(() => {
     : ''
 })
 
-function reportBounds() {
-  if (!preview.value?.viewport) return
-  const { x, y, width, height } = preview.value.viewport.getBoundingClientRect()
-  if (width >= 1 && height >= 1) {
-    api?.desktopSessionBounds?.({
-      x: Math.round(x),
-      y: Math.round(y),
-      width: Math.round(width),
-      height: Math.round(height),
-    })
-  }
-}
+const { reportBounds, syncBoundsNow } = useSessionPreviewBounds(
+  () => preview.value?.viewport,
+  ({ x, y, width, height }) => ({
+    x: Math.round(x),
+    y: Math.round(y),
+    width: Math.round(width),
+    height: Math.round(height),
+  }),
+  bounds => api?.desktopSessionBounds?.(bounds)
+)
 
 async function check() {
   checking.value = true
@@ -140,7 +139,7 @@ async function start() {
   if (!canStart.value) return
   const request = pending.value
   starting.value = true
-  reportBounds()
+  syncBoundsNow()
   try {
     const response = await api?.desktopSessionStart?.({
       resolution: resolution.value,
@@ -154,25 +153,6 @@ async function start() {
   } finally {
     starting.value = false
     if (!pending.value) void readPending()
-  }
-}
-
-async function changeControlMode(mode: DesktopSessionControlMode) {
-  if (changingControl.value || snapshot.value?.controlMode === mode) return
-  clearControlNotice()
-  changingControl.value = true
-  try {
-    const result = await api?.desktopSessionSetControlMode?.(mode)
-    if (!result || result.code || result.controlMode !== mode) {
-      controlNotice.value = 'failed'
-    } else if (mode === 'mas') {
-      controlNotice.value = 'mas'
-      noticeTimer = setTimeout(clearControlNotice, 6000)
-    }
-  } catch {
-    controlNotice.value = 'failed'
-  } finally {
-    changingControl.value = false
   }
 }
 
@@ -203,13 +183,6 @@ async function readPending() {
 
 onMounted(async () => {
   const state = api?.onDesktopSessionState?.(value => {
-    if (
-      value.state !== 'connected' ||
-      value.sessionId !== snapshot.value?.sessionId ||
-      (value.controlMode !== snapshot.value?.controlMode &&
-        value.controlMode !== controlNotice.value)
-    )
-      clearControlNotice()
     snapshot.value = value
     // The main process has already failed the automatic task connection.
     if (value.pendingReboot && pending.value?.forTask) pending.value = null
@@ -217,19 +190,31 @@ onMounted(async () => {
   const incoming = api?.onDesktopSessionPending?.(() => void readPending())
   if (state) disposers.push(state)
   if (incoming) disposers.push(incoming)
-  reportBounds()
+  syncBoundsNow()
   await check()
 })
 onBeforeUnmount(() => {
-  clearControlNotice()
   disposers.forEach(dispose => dispose())
 })
 </script>
 
 <template>
-  <SessionPreviewFrame
+  <SessionPreviewWindow
     ref="preview"
-    @resize="reportBounds"
+    :control="
+      running && snapshot?.controlMode
+        ? {
+            mode: snapshot.controlMode,
+            masLabel: t('bootstrap.desktopSession.controlMas'),
+            manualLabel: t('bootstrap.desktopSession.controlManual'),
+            masHint: t('bootstrap.desktopSession.controlMasHintLogoff'),
+            manualHint: t('bootstrap.desktopSession.controlManualHint'),
+            failure: t('bootstrap.desktopSession.controlFailed'),
+            disabled: changingControl || !!snapshot.closing,
+            notice: snapshot.closing ? undefined : controlNotice,
+          }
+        : undefined
+    "
     :status="
       snapshot?.closing || checking || starting
         ? 'processing'
@@ -243,6 +228,8 @@ onBeforeUnmount(() => {
     "
     :text="statusText"
     :size="running ? snapshot?.size : undefined"
+    @resize="reportBounds"
+    @change="changeControlMode"
   >
     <template #status>
       <a-tag v-if="snapshot?.executing && !snapshot?.closing" color="processing">
@@ -250,16 +237,6 @@ onBeforeUnmount(() => {
       >
     </template>
     <template #actions>
-      <SessionPreviewControl
-        v-if="running && snapshot?.controlMode"
-        :mode="snapshot.controlMode"
-        :mas-label="t('bootstrap.desktopSession.controlMas')"
-        :manual-label="t('bootstrap.desktopSession.controlManual')"
-        :mas-hint="t('bootstrap.desktopSession.controlMasHintLogoff')"
-        :manual-hint="t('bootstrap.desktopSession.controlManualHint')"
-        :disabled="changingControl || !!snapshot.closing"
-        @change="changeControlMode"
-      />
       <a-space v-if="running">
         <label for="desktop-volume">{{ t('bootstrap.desktopSession.volume') }}</label>
         <a-slider
@@ -283,24 +260,6 @@ onBeforeUnmount(() => {
       >
     </template>
     <template #alerts>
-      <!-- 原生 ActiveX 会盖住浮层，控制提示参与布局，让预览区域随之调整。 -->
-      <a-alert
-        v-if="running && !snapshot?.closing && controlNotice === 'failed'"
-        type="warning"
-        show-icon
-        :message="t('bootstrap.desktopSession.controlFailed')"
-      />
-      <a-alert
-        v-else-if="
-          running &&
-          !snapshot?.closing &&
-          controlNotice === 'mas' &&
-          snapshot?.controlMode === 'mas'
-        "
-        type="info"
-        show-icon
-        :message="t('bootstrap.desktopSession.controlMasHintLogoff')"
-      />
       <a-alert
         v-if="snapshot?.closing"
         type="info"
@@ -344,7 +303,7 @@ onBeforeUnmount(() => {
         {{ authenticationDetail }}
       </a-typography-paragraph>
     </template>
-  </SessionPreviewFrame>
+  </SessionPreviewWindow>
 </template>
 
 <style scoped>

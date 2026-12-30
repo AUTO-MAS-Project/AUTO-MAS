@@ -196,7 +196,7 @@ const routes: RouteRecordRaw[] = [
   {
     path: '/desktop-session',
     name: 'DesktopSession',
-    component: () => import('../../modules/desktop-session/DesktopSessionWindow.vue'),
+    component: () => import('../../modules/desktop-session/DesktopSessionPreviewAdapter.vue'),
     meta: {
       get title() {
         return t('bootstrap.desktopSession.title')
