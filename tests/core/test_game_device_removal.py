@@ -221,14 +221,21 @@ async def test_deleting_instance_keeps_tombstone_and_bindings(world):
 @pytest.mark.asyncio
 @pytest.mark.parametrize("inherit", [False, True])
 async def test_general_account_reports_removed_device_only_for_affected_account(
-    world, inherit
+    world, inherit, tmp_path_factory
 ):
     from types import SimpleNamespace
 
     from app.models.task import TaskUserItem
     from app.task.general.AutoProxy import AutoProxyTask
+    from app.task.general.manager import GeneralManager
 
     script = world.script
+    external = tmp_path_factory.mktemp("script")
+    (external / "script.py").touch()
+    script.Script.ScriptPath = external / "script.py"
+    script.Script.ConfigPath = external / "settings.json"
+    script.Script.LogPath = external / "script.log"
+    await script.commit()
     if inherit:
         world.user.game.game_id = "@parent"
         world.user.game.device_id = "-"
@@ -245,6 +252,12 @@ async def test_general_account_reports_removed_device_only_for_affected_account(
     await script.UserData.commit()
     world.game.devices.remove(world.removed.uid)
     await world.game.devices.commit()
+
+    manager = SimpleNamespace(
+        execution_mode="AutoProxy",
+        script_info=SimpleNamespace(script_id=str(script.uid)),
+    )
+    assert await GeneralManager.check(manager) == "Pass"
 
     async def check(account):
         task = TaskUserItem()
