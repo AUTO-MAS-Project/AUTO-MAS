@@ -124,7 +124,12 @@ async def run_remote_script(
     entry: "ScriptEntry",
     module: str,
     spec: WorkerLaunchSpec,
+    *,
+    stop: asyncio.Event | None = None,
 ) -> None:
     from .remote_runner import RemoteL3Runner
 
-    await RemoteL3Runner(script, entry).run(lease, module, spec)
+    runner = RemoteL3Runner(script, entry)
+    if stop is not None:
+        runner.stop = stop
+    await runner.run(lease, module, spec)

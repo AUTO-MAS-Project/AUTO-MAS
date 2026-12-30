@@ -1,6 +1,8 @@
 """执行会话公共契约，不依赖 Windows 登录环境。"""
 
 import asyncio
+from pathlib import Path
+from shutil import copyfile
 from typing import ClassVar
 
 import pytest
@@ -165,6 +167,7 @@ async def test_queue_snapshot_falls_back_only_for_persisted_other_mode(
     path.write_text(path.read_text().replace('"user1"', '"renamed"'))
     from app.core import Publisher
     from app.core.ws import protocol
+    from app.execution_session.config_host import ConfigSession
     from app.execution_session.mirror import snapshot
     from app.models.schema import WSTaskCompletedData
 
@@ -190,7 +193,7 @@ async def test_queue_snapshot_falls_back_only_for_persisted_other_mode(
         assert hint.get("temporaryKind") is None
         assert "S-1-5-21" not in str(hint) and "never export" not in str(hint)
     assert ws
-    assert "user1" not in str(snapshot(script))
+    assert "user1" not in str(snapshot(script, ConfigSession()))
     assert "sessionHints" not in run.task_info.model_dump()
     if requested:
         assert fallback.reason == "mode_changed"
@@ -694,9 +697,22 @@ for name in ("MainTimer", "TaskManager", "ChangeGate", "Power"):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "stage", ["script", "user", "derived", "host_derived", "logflow"]
+    "stage",
+    [
+        "script",
+        "user",
+        "derived",
+        "host_derived",
+        "logflow",
+        "parity",
+        "local",
+        "clients",
+        "stop",
+        "stop_gate",
+        "disconnect",
+    ],
 )
-async def test_real_l3_replays_validation_and_derived_result(
+async def test_real_l3_executes_configuration_operations_on_host(
     scheduler, tmp_path, monkeypatch, stage
 ):
     import importlib
@@ -715,136 +731,8 @@ async def test_real_l3_replays_validation_and_derived_result(
     from app.utils.common.io import read_dict_file
 
     module_name = f"synthetic_l3_adapter_{uuid4().hex}"
-    (tmp_path / f"{module_name}.py").write_text(
-        """import asyncio
-from pathlib import Path
-from typing import Annotated
-from pydantic import Field, model_validator
-from app.config import ConfigAggregateError, ConfigCollection, ConfigGroup, collection
-from app.config.task_fields import _TaskField
-from app.execution_session.services import is_worker
-from app.models.config import ScriptEntry, UserEntry
-from app.plugin.base.script import ScriptAdapterPlugin, ScriptTypeDecl
-from app.task.mode_worker import AutoProxyWorker
-from app.task.user_expander import UserExpander
-
-
-class Reports(UserEntry.Notify):
-    if_send_six_star: bool = False
-
-
-class Runtime(ConfigGroup):
-    checkpoint: int = 0
-    derived_result: int = 0
-    derive_on_host: Annotated[bool, _TaskField.INPUT] = False
-    host_multiplier: Annotated[int, _TaskField.HOST] = 0
-
-    @model_validator(mode="after")
-    def derive_result(self, info):
-        if (info.context or {}).get("entry") is None:
-            return self
-        if self.__dict__["derive_on_host"]:
-            # 这项宿主配置不下发，分身无结果差量，宿主却会另行算出一个值。
-            multiplier = self.__dict__["host_multiplier"]
-        elif is_worker():
-            # 模拟只存在于分身的本轮读数，宿主不能靠重跑校验补回漏传。
-            multiplier = 3
-        else:
-            return self
-        object.__setattr__(
-            self, "derived_result", self.__dict__["checkpoint"] * multiplier
-        )
-        return self
-
-
-class SyntheticUserConfig(UserEntry):
-    notify: Reports = Field(default_factory=Reports)
-    result: Runtime = Field(default_factory=Runtime)
-
-
-class SyntheticScriptConfig(ScriptEntry):
-    class ExtraInfo(ConfigGroup):
-        RootPath: str = ""
-
-    Info: ExtraInfo = Field(default_factory=ExtraInfo)
-    notify: Reports = Field(default_factory=Reports)
-    users: ConfigCollection[SyntheticUserConfig] = collection(SyntheticUserConfig)
-
-
-class SyntheticWorker(AutoProxyWorker):
-    async def check(self) -> str | None:
-        assert self.user_config.notify.if_send_six_star
-        assert self.user_config.notify.to_address == ""
-        exe = Path(self.expander.script_config.Info.RootPath) / "synthetic_app.exe"
-        if not exe.exists():
-            return f"缺少可执行文件：{exe.name}"
-        return None
-
-    async def main_logic(self) -> None:
-        if (Path(self.expander.script_config.Info.RootPath) / "logflow").exists():
-            from tests.support.log_flow_functions import exercise_remote_analysis
-            await exercise_remote_analysis(self)
-        result = self.user_config.result
-        assert result.host_multiplier == 0
-        result.checkpoint = 7
-        await self.user_config.commit()
-        assert result.derived_result == (0 if result.derive_on_host else 21)
-        await self.user_info.set_state(status="完成")
-
-
-class SyntheticExpander(UserExpander):
-    def __init__(self, script, config, *, device=None):
-        super().__init__(script, config, device=device)
-        self.constructor_check = asyncio.create_task(self._probe_constructor_scope())
-
-    async def _probe_constructor_scope(self):
-        self.script_config.info.name = "构造器后台写设置"
-        try:
-            await self.script_config.commit()
-        except ConfigAggregateError as error:
-            assert "不是自动任务结果" in str(error)
-        else:
-            raise AssertionError("构造器子任务不能绕过任务配置规则")
-
-    async def check(self) -> str | None:
-        await self.constructor_check
-        assert self.script_config.notify.if_send_six_star
-        assert self.script_config.notify.to_address == ""
-        if not self.script_config.Info.RootPath:
-            return "未配置安装目录"
-        return None
-
-    def build_worker(self, user, config, *, device):
-        return SyntheticWorker(self, user, config, device=device)
-
-    async def finish(self) -> None:
-        from app.core import Notify
-        from app.models.notification.report import TaskResultReport
-
-        await Notify.push_proxy_result(
-            title="SyntheticL3",
-            report=TaskResultReport(
-                start_time="2026-01-01 00:00:00",
-                end_time="2026-01-01 00:00:01",
-                completed_count=0,
-                uncompleted_count=1,
-                result="异常",
-            ),
-            task_info=self.task_info,
-        )
-
-
-class PLUGIN(ScriptAdapterPlugin):
-    script_type_key = "SyntheticL3"
-    decl = ScriptTypeDecl(
-        script_type=SyntheticScriptConfig,
-        user_type=SyntheticUserConfig,
-        expander_class=SyntheticExpander,
-        execution_session_check=lambda config, ctx: None,
-    )
-""",
-        encoding="utf-8",
-    )
+    source = Path(__file__).parents[1] / "support" / "execution_session_adapter.py"
+    copyfile(source, tmp_path / f"{module_name}.py")
     monkeypatch.syspath_prepend(str(tmp_path))
     adapter_module = importlib.import_module(module_name)
     PLUGIN = adapter_module.PLUGIN
@@ -899,8 +787,14 @@ class PLUGIN(ScriptAdapterPlugin):
             lambda entry: nullcontext((decl, module_name)),
         )
         monkeypatch.setattr(Plugin, "check_prefetch", decl.prefetch_check)
+        monkeypatch.setattr(Plugin, "script_decl", lambda entry: decl)
         (tmp_path / "work").mkdir()
         (tmp_path / "game").mkdir()
+        if stage in {"stop", "stop_gate"}:
+            (tmp_path / "game" / stage).touch()
+        if stage in {"parity", "local", "disconnect"}:
+            (tmp_path / "game" / "parity").touch()
+            (tmp_path / "game" / stage).touch()
         if stage == "logflow":
             from app.execution_session import remote_runner
 
@@ -921,7 +815,7 @@ class PLUGIN(ScriptAdapterPlugin):
                 "collect_worker_local_plugins",
                 lambda *args, **kwargs: roots,
             )
-        if stage in {"derived", "host_derived", "logflow"}:
+        if stage in {"derived", "host_derived", "logflow", "clients"}:
             # 存在性检查的占位文件，测试不会启动它。
             (tmp_path / "game" / "synthetic_app.exe").touch()
         payload = (
@@ -943,23 +837,128 @@ class PLUGIN(ScriptAdapterPlugin):
                 "info": {
                     "script_id": str(entry.uid),
                     "script_type": PLUGIN.script_type_key,
-                    "execution_session": child,
+                    "execution_session": {"kind": "main"}
+                    if stage == "local"
+                    else child,
                 }
             },
         )
         await task.scripts.commit()
         script = task.scripts[sid]
         account_payload = {"notify": policy_source}
-        if stage == "host_derived":
+        if stage in {"local", "parity"}:
+            from app.config.core.manager import ConfigManager
+            from app.core.background_tasks import BackgroundTaskRegistry
+
+            dispatcher = ConfigManager()
+            dispatcher.initialize_triggers(BackgroundTaskRegistry(), max_running=1)
+            monkeypatch.setattr(
+                config_manager, "_trigger_group", dispatcher._trigger_group
+            )
+            account_payload["game"] = {
+                "game_id": "-",
+                "unavailable_reason": "legacy_device",
+            }
+        if stage in {"host_derived", "local", "parity", "disconnect", "clients"}:
             persisted_path = tmp_path / "managed.yaml"
             config_manager.register_root(entry, persisted_path)
             persistence.callback(config_manager.unregister_root, entry)
+        if stage in {"local", "parity"}:
+            from app.config import ConfigCollection
+
+            plans = ConfigCollection.build([decl.plan_type])
+            await plans.activate()
+            monkeypatch.setattr(Config, "PlanConfig", plans)
+            monkeypatch.setitem(config_manager._collections, "PlanConfig", plans)
+            plan_path = tmp_path / "plans.yaml"
+            config_manager.register_root(plans, plan_path)
+            persistence.callback(config_manager.unregister_root, plans)
+            account_payload["info"] = {"plan_id": plans.add(decl.plan_type)}
+            await plans.commit()
+        if stage == "host_derived":
             account_payload["result"] = {"derive_on_host": True, "host_multiplier": 3}
         account = entry.users.add(PLUGIN.decl.user_type, payload=account_payload)
         disabled = entry.users.add(
-            PLUGIN.decl.user_type, payload={"info": {"enabled": False}}
+            PLUGIN.decl.user_type,
+            payload={
+                "info": {
+                    "enabled": stage in {"local", "parity", "disconnect", "clients"}
+                },
+                "notify": policy_source,
+            },
         )
         await entry.users.commit()
+        if stage == "clients":
+            from app.config import ConfigCollection
+            from app.core.game_manager import _GameManager
+            from app.models.config.game import GameEntry
+            from tests.core.test_execution_session_account_resources import (
+                ClientDevice,
+                add_game,
+                install_games,
+                register_client,
+            )
+
+            (tmp_path / "game" / "clients").touch()
+            games = ConfigCollection.build([GameEntry])
+            await games.activate()
+            game_manager = _GameManager()
+            install_games(monkeypatch=monkeypatch, games=games, manager=game_manager)
+            await register_client(monkeypatch)
+            games_path = tmp_path / "games.yaml"
+            config_manager.register_root(games, games_path)
+            persistence.callback(config_manager.unregister_root, games)
+            bindings = {}
+            for key in (account, disabled):
+                game, device = await add_game(games)
+                extra = game.devices.add(
+                    ClientDevice, payload={"info": {"index": "extra"}}
+                )
+                removed = game.devices.add(
+                    ClientDevice, payload={"info": {"index": "old"}}
+                )
+                await game.devices.commit()
+                game.devices.remove(removed)
+                await game.devices.commit()
+                row = entry.users[key]
+                row.game.game_id, row.game.device_id = game.uid, device
+                await row.commit()
+                bindings[key] = game, device, extra, removed
+            # 托管与首个账号使用同一客户端的不同设备，第二个账号另用一个客户端。
+            first_game, _, parent_device, _ = bindings[account]
+            entry.game.game_id, entry.game.device_id = first_game.uid, parent_device
+            await entry.commit()
+        if stage in {"parity", "local"}:
+            for sender in (type(entry.users[disabled]), entry.users[disabled]):
+                sender.connect(
+                    adapter_module.reject_checkpoint, group="result", field="checkpoint"
+                )
+        if stage in {"parity", "local", "disconnect"}:
+            changes = []
+            additions = []
+
+            @entry.users[account].records.connect(phase="runtime")
+            def record_add(sender, event):
+                if event.kind == "add":
+                    additions.append(event.add_arguments)
+
+            @entry.connect(phase="runtime", group="info", field="name")
+            async def record_name(sender, event):
+                changes.append(sender.info.name)
+
+            @entry.users[account].connect(
+                phase="runtime", group="info", field="enabled"
+            )
+            async def disabled_result(sender, event):
+                sender.info.last_result = "disabled"
+                await sender.commit()
+
+            @entry.users[disabled].connect(
+                phase="runtime", group="info", field="proxy_status"
+            )
+            async def reject(sender, event):
+                raise ValueError("拒绝本次提交")
+
         if stage == "host_derived":
             await config_manager.flush()
         uid = script.users.add(
@@ -973,12 +972,74 @@ class PLUGIN(ScriptAdapterPlugin):
 
         report = AsyncMock(return_value=DispatchResult(queued=True))
         monkeypatch.setattr(Notify, "push_proxy_result", report)
-        expander = script_expander.ScriptExpander(
-            task, _TaskManager(plugin_expander=Mock(side_effect=AssertionError))
+        factory = (
+            decl.expander_class
+            if stage == "local"
+            else Mock(side_effect=AssertionError)
         )
+        expander = script_expander.ScriptExpander(
+            task, _TaskManager(plugin_expander=factory)
+        )
+        if stage == "derived":
+            # 让无关配置的目录被普通文件占用。专项捕获显式保存错误后，退出时不应再次提交。
+            blocked = tmp_path / "game" / "unrelated"
+            blocked.touch()
+            unrelated = adapter_module.Counter.build()
+            await unrelated.activate()
+            config_manager.register_root(unrelated, blocked / "unrelated.yaml")
+            persistence.callback(config_manager.unregister_root, unrelated)
+        if stage in {"stop", "stop_gate"}:
+            # 不让测试为唤醒持锁中的执行器等待完整的生产宽限期。
+            monkeypatch.setattr(script_expander, "STOP_GRACE_SECONDS", 0)
+            expander.start()
+            async with asyncio.timeout(30):
+                while expander.running and not (tmp_path / "game" / "ready").exists():
+                    await asyncio.sleep(0.02)
+                await expander.stop()
+            assert (await manager.request_close(child)).closed
+            assert not entry.is_locked
+            assert script.status == "已取消"
+            assert entry.info.name == "停止检查已保存"
+            return
         await asyncio.wait_for(expander._run_script(script), 30)
         assert not entry.is_locked
-        assert (await manager.request_close(child)).closed
+        if stage != "local":
+            assert (await manager.request_close(child)).closed
+        if stage == "clients":
+            await config_manager.flush()
+            saved = type(entry).build(payload=read_dict_file(persisted_path))
+            await saved.activate()
+            reloaded = ConfigCollection.build(
+                list(games.entry_types.values()), payload=read_dict_file(games_path)
+            )
+            await reloaded.activate()
+            for key, (game, device, extra, removed) in bindings.items():
+                binding = saved.users[key].game
+                assert (binding.game_id, binding.device_id) == (game.uid, device)
+                assert saved.users[key].result.checkpoint == 7
+                assert not game.is_locked
+                devices = reloaded[game.uid].devices
+                assert [item.uid for item in devices.order] == [extra, device, removed]
+                assert list(devices.keys()) == [extra, device]
+                assert devices.data[removed].info.index == "old"
+                async with asyncio.timeout(3):
+                    _, ticket = await game_manager.reserve_remote_client(
+                        game.uid, device, subscriber_id=uuid4(), usage="再次派发"
+                    )
+                    await game_manager.unsubscribe(ticket)
+            assert script.status == "完成", [
+                (user.status, user.iter_history_logs())
+                for user in script.users.values()
+            ]
+            assert all(user.status == "完成" for user in script.users.values())
+            return
+        if stage in {"parity", "local"}:
+            assert script.status == "完成", script.current.log
+            assert changes == ["构造器后台写设置", "构造器暂存", "收尾已提交"], (
+                script.current.log
+            )
+        else:
+            assert entry.info.name == "构造器暂存", script.current.log
         if stage in {"user", "derived"}:
             assert script.users[skip].status == "跳过", (
                 script.status,
@@ -991,25 +1052,85 @@ class PLUGIN(ScriptAdapterPlugin):
             assert not entry.users[account].is_locked
             assert not entry.users[disabled].is_locked
         assert not LogFlowSession.has_shared_environment_readers()
-        if stage == "logflow":
+        if stage in {"local", "parity", "disconnect"}:
+            await config_manager.flush()
+            saved = read_dict_file(persisted_path)
+            persisted_a = saved["users"]["data"][str(account)]
+            persisted_b = saved["users"]["data"][str(disabled)]
+            assert saved["info"]["name"] == entry.info.name
+            assert persisted_a["info"]["enabled"] is (stage == "disconnect")
+            assert not persisted_b["info"]["proxy_status"]
+            if stage != "disconnect":
+                plan_id = persisted_a["info"]["plan_id"]
+                assert list(read_dict_file(plan_path)["data"]) == [plan_id]
+                assert plans[plan_id].info.name == "新计划"
+                assert (
+                    additions[0].entry_type
+                    is entry.users[account].records.entry_types["Counter"]
+                )
+                assert additions[0].uid is None
+                assert additions[2].entry_type == "Counter" and isinstance(
+                    additions[2].uid, str
+                )
+                assert persisted_a["profile"]["policy"] == {
+                    "mode": "closed",
+                    "tags": ["selected"],
+                }
+                assert persisted_a["period"] == {"start": 5, "end": 7}
+                assert persisted_a["timing"] == {
+                    "slot": 27,
+                    "retry": {"delay_ms": 8000},
+                }
+                assert any(
+                    row["info"]["name"] == "替换账号"
+                    for row in saved["users"]["data"].values()
+                )
+                assert persisted_b["period"] == {"start": 4, "end": 11}
+                assert persisted_b["info"]["last_result"] == "kept"
+                assert persisted_b["result"]["checkpoint"] == 89
+                assert persisted_b["result"]["derived_result"] == 0
+                assert persisted_a["info"]["last_result"] == "disabled"
+                assert [
+                    record["value"]["checkpoint"]
+                    for record in persisted_a["records"]["data"].values()
+                ] == [7]
+        if stage == "disconnect":
+            assert script.status == "异常"
+            assert entry.users[account].info.enabled
+            assert not entry.users[account].info.last_result
+            report.assert_not_awaited()
+            return
+        if stage in {"parity", "local"}:
+            a, b = entry.users[account], entry.users[disabled]
+            assert not a.info.enabled and a.info.last_result == "disabled"
+            assert b.info.last_result == "kept" and not b.info.proxy_status
+            assert a.info.name == "更新账号"
+            assert [row.value.checkpoint for row in a.records.values()] == [7]
+            assert a.result.mixed == {1: 1, "1": 2} and type(a.result.number) is str
+        elif stage == "logflow":
             analysis = script.users[uid].log_analysis
             assert script.status == "完成", script.current.log
             assert analysis.close_reason == "complete"
             assert [node.text for node in analysis.nodes] == ["remote:done"]
         elif stage == "derived":
-            assert script.status == script.users[uid].status == "完成"
+            assert script.status == script.users[uid].status == "完成", (
+                script.current.log
+            )
             persisted = entry.users[account].result
             assert (persisted.checkpoint, persisted.derived_result) == (7, 21)
         elif stage == "host_derived":
-            assert script.status == "异常"
-            assert "主进程处理执行器请求失败" in script.current.log
+            assert script.status == "完成", script.current.log
             result = entry.users[account].result
-            assert (result.checkpoint, result.derived_result) == (0, 0)
+            assert (result.checkpoint, result.derived_result) == (7, 21)
             await config_manager.flush()
             stored = read_dict_file(persisted_path)["users"]["data"][str(account)]
             assert stored["result"] == {
-                "checkpoint": 0,
-                "derived_result": 0,
+                "choice": "open",
+                "policy": None,
+                "mixed": {},
+                "number": "initial",
+                "checkpoint": 7,
+                "derived_result": 21,
                 "derive_on_host": True,
                 "host_multiplier": 3,
             }
@@ -1025,7 +1146,9 @@ class PLUGIN(ScriptAdapterPlugin):
 
 
 @pytest.mark.asyncio
-async def test_user_patch_after_commit_uses_host_ticket_and_rejects_late_write():
+async def test_remote_commit_uses_host_ticket_and_rejects_late_write(
+    config_loopback,
+):
     from typing import Annotated
     from uuid import uuid4
 
@@ -1079,6 +1202,9 @@ async def test_user_patch_after_commit_uses_host_ticket_and_rejects_late_write()
     class Loopback:
         statistics = set()
 
+        def close_owner(self, epoch, owner):
+            pass
+
         async def call(self, method, **data):
             assert not config_manager.in_transaction
             return await asyncio.create_task(
@@ -1086,51 +1212,31 @@ async def test_user_patch_after_commit_uses_host_ticket_and_rejects_late_write()
             )
 
     async with asyncio.timeout(5):
-        async with Accounts(Loopback(), PatchUserConfig).open(
+        async with Accounts(config_loopback(Loopback(), runner), PatchUserConfig).open(
             script.users[uid]
         ) as user:
             assert entry.users[account].is_locked
-            async with config_manager.transaction():
-                user.info.remained_day = 0
-                user.info.proxy_status = "完成"
-                user.Info.RemainedDay = 9
-                user.Info.Checkpoint = 4
-                user.Data.ProxyTimes = 2
-                user.data.ProxyTimes = 3
-                await user.commit()
-                assert entry.users[account].info.remained_day == 1
+            user.info.remained_day = 0
+            user.info.proxy_status = "完成"
+            user.Info.RemainedDay = 9
+            user.Info.Checkpoint = 4
+            user.Data.ProxyTimes = 2
+            user.data.ProxyTimes = 3
+            await user.commit()
             host = entry.users[account]
             assert host.info.remained_day == 0
             assert host.info.proxy_status == "完成"
-            assert host.Info.RemainedDay == 1
+            assert host.Info.RemainedDay == 9
             assert host.Info.Checkpoint == 4
             assert host.Data.ProxyTimes == 2
             assert host.data.ProxyTimes == 3
-            for patch in (
-                {"Info": {"RemainedDay": 9}},
-                {"Info": {"SlotIdx": 2}},
-                {"info": {"name": "other", "remained_day": 7}},
-                {"info": {"remained_day": True}},
-                {"info": {"slot_idx": 1001}},  # 当前账号模型未声明
-                {"info": {"plan_id": "-"}},
-                {"info": {"enabled": False}},
-                {"info": {"tags": []}},
-                {"custom_webhooks": {"data": {}}},
-                {"notify": {"enabled": True}},
-            ):
-                with pytest.raises(SessionUnavailable):
-                    await runner.dispatch(
-                        "patch_user", {"uid": str(uid), "patch": patch}
-                    )
-            assert host.info.remained_day == 0
             user.info.remained_day = -1
             await user.commit()
             assert host.info.remained_day == -1
     assert not entry.users[account].is_locked
     with pytest.raises(SessionUnavailable):
-        await runner.dispatch(
-            "patch_user", {"uid": str(uid), "patch": {"info": {"remained_day": 1}}}
-        )
+        user.info.remained_day = 1
+    await runner.config.close()
 
 
 @pytest.mark.asyncio
@@ -1835,7 +1941,9 @@ async def test_remote_devices_follow_confirmed_worker_exit(
 
 
 @pytest.mark.asyncio
-async def test_worker_accounts_mount_and_unmount_on_script_users(monkeypatch):
+async def test_worker_accounts_mount_and_unmount_on_script_users(
+    config_loopback, monkeypatch
+):
     from uuid import uuid4
 
     from pydantic import Field
@@ -1870,6 +1978,9 @@ async def test_worker_accounts_mount_and_unmount_on_script_users(monkeypatch):
 
     host_script = MountedScript.build(uid=uuid4())
     await host_script.activate()
+    host_script.game.game_id = game_uid
+    host_script.game.device_id = device_uid
+    await host_script.commit()
     first = host_script.users.add(MountedUser)
     second = host_script.users.add(MountedUser)
     await host_script.users.commit()
@@ -1899,10 +2010,15 @@ async def test_worker_accounts_mount_and_unmount_on_script_users(monkeypatch):
     class Loopback:
         statistics = set()
 
+        def close_owner(self, epoch, owner):
+            pass
+
         async def call(self, method, **data):
             return await runner.dispatch(method, data)
 
-    accounts = Accounts(Loopback(), MountedUser, script_entry=worker_script)
+    accounts = Accounts(
+        config_loopback(Loopback(), runner), MountedUser, script_entry=worker_script
+    )
     async with accounts.open(script.users[u1]) as mounted:
         assert mounted is not None
         assert mounted.parent is worker_script.users
@@ -2099,14 +2215,16 @@ async def test_worker_plugin_services_assembly_and_host_guard(
 ):
     import importlib
     import os
-    import subprocess
     import sys
     from pathlib import Path
     from uuid import uuid4
 
     from app.core import Plugin
     from app.execution_session import mirror
-    from app.execution_session.remote_runner import collect_service_plugins
+    from app.execution_session.remote_runner import (
+        RemoteL3Runner,
+        collect_service_plugins,
+    )
     from app.models.config import PluginRecord
     from app.models.task import TaskItem
     from app.plugin.types import PluginState
@@ -2357,7 +2475,9 @@ class DemoScriptPlugin(ScriptAdapterPlugin):
             },
         )
         await task.scripts.commit()
-        tree_snapshot = mirror.snapshot(task.scripts[sid])
+        runner = RemoteL3Runner(task.scripts[sid], entry)
+        tree_snapshot = mirror.snapshot(task.scripts[sid], runner.config)
+        script_view = runner.config.attach(entry, current=lambda: True)
     finally:
         sys.modules.pop("demo_service_plugins", None)
 
@@ -2368,51 +2488,59 @@ class DemoScriptPlugin(ScriptAdapterPlugin):
         str(root / "plugins/auto_mas_core/src"),
         *[os.path.abspath(p) for p in sys.path if p],
     ]
-    code = f"""
-import asyncio
-from io import BytesIO
-from app.execution_session import worker_entry
-from app.execution_session.rpc_bridge import Bridge
-
-request = {{
-    "type": "run",
-    "game": None,
-    "global_statistics": False,
-    "plans": {{}},
-    "module": "demo_service_plugins:DemoScriptPlugin",
-    "plugin_name": "demo_script",
-    "service_plugins": {specs!r},
-    "version": "v5.10.0-test",
-    "proxy": None,
-    "setting": {{}},
-    "import_roots": {import_roots!r},
-    "paths": {{
-        "source_root": {str(root)!r},
-        "work_path": {str(tmp_path)!r},
-        "data_path": {str(tmp_path / "data")!r},
-        "cwd": {str(tmp_path)!r},
-    }},
-    "tree": {tree_snapshot!r},
-    "config": {{}},
-}}
-
-async def run():
-    bridge = Bridge(BytesIO(), BytesIO())
-    await worker_entry.execute(request, bridge)
-    import demo_service_plugins
-    assert demo_service_plugins.TEARDOWN_LOG == ["engine", "script", "upstream"]
-
-asyncio.run(run())
+    request = {
+        "type": "run",
+        "game": None,
+        "global_statistics": False,
+        "plans": {},
+        "module": "demo_service_plugins:DemoScriptPlugin",
+        "plugin_name": "demo_script",
+        "service_plugins": specs,
+        "version": "v5.10.0-test",
+        "proxy": None,
+        "setting": {},
+        "import_roots": import_roots,
+        "paths": {
+            "source_root": str(root),
+            "work_path": str(tmp_path),
+            "data_path": str(tmp_path / "data"),
+            "cwd": str(tmp_path),
+        },
+        "tree": tree_snapshot,
+        "config": {},
+        "config_session": runner.config.epoch,
+        "script_view": script_view,
+    }
+    code = """
+from app.execution_session.worker_entry import main
+main()
+import demo_service_plugins
+assert demo_service_plugins.TEARDOWN_LOG == ["engine", "script", "upstream"]
 """
     env = os.environ.copy()
     env["PYTHONPATH"] = os.pathsep.join([*import_roots, env.get("PYTHONPATH", "")])
-    subprocess.run(
-        [sys.executable, "-c", code], cwd=tmp_path, env=env, check=True, timeout=30
+    process = await asyncio.create_subprocess_exec(
+        sys.executable,
+        "-c",
+        code,
+        "--execution-worker",
+        cwd=tmp_path,
+        env=env,
+        stdin=asyncio.subprocess.PIPE,
+        stdout=asyncio.subprocess.PIPE,
     )
+    try:
+        await asyncio.wait_for(runner.drive(process, request), timeout=30)
+    finally:
+        process.stdin.close()
+        await asyncio.wait_for(process.wait(), timeout=10)
+    assert process.returncode == 0
 
 
 @pytest.mark.asyncio
-async def test_slot_idx_patch_follows_declared_range_and_strict_wire_type():
+async def test_slot_idx_commit_uses_host_field_range_and_recovers_after_rejection(
+    config_loopback,
+):
     from typing import Annotated
     from uuid import uuid4
 
@@ -2455,45 +2583,38 @@ async def test_slot_idx_patch_follows_declared_range_and_strict_wire_type():
     class Loopback:
         statistics = set()
 
+        def close_owner(self, epoch, owner):
+            pass
+
         async def call(self, method, **data):
             assert not config_manager.in_transaction
             return await asyncio.create_task(
                 runner.dispatch(method, data), context=host_context
             )
 
-    loopback = Loopback()
+    loopback = config_loopback(Loopback(), runner)
     async with Accounts(loopback, SlotUser, script_entry=worker_script).open(
         script.users[uid]
     ) as user:
         assert user is not None
-        async with config_manager.transaction():
-            user.info.slot_idx = 1001
-            await user.commit()
+        from app.config import ConfigAggregateError
+
+        user.info.slot_idx = 1001
+        await user.commit()
         assert host_script.users[account].info.slot_idx == 1001
-
-        await loopback.call("patch_user", uid=str(uid), patch={"info": {"slot_idx": 0}})
-        assert host_script.users[account].info.slot_idx == 0
-
-        for bad_value in (True, False, -5, "1001", 1.5, None, 10000):
-            with pytest.raises(SessionUnavailable):
-                await loopback.call(
-                    "patch_user",
-                    uid=str(uid),
-                    patch={"info": {"slot_idx": bad_value}},
-                )
-        with pytest.raises(SessionUnavailable):
-            await loopback.call(
-                "patch_user",
-                uid=str(uid),
-                patch={"info": {"name": "越权修改"}},
-            )
-        assert host_script.users[account].info.name == "原名"
-        assert host_script.users[account].info.slot_idx == 0
-
+        for bad_value in (-5, 1.5, None, 10000):
+            with pytest.raises(ConfigAggregateError):
+                user.info.slot_idx = bad_value
+                await user.commit()
+        user.info.name = "更新账号"
+        await user.commit()
+        assert host_script.users[account].info.name == "更新账号"
+        assert host_script.users[account].info.slot_idx == 1001
         # 模型允许回到「未分配」，分身和主桌面对同一操作使用同一约束。
         user.info.slot_idx = -1
         await user.commit()
         assert host_script.users[account].info.slot_idx == -1
+    await runner.config.close()
 
 
 @pytest.mark.asyncio
@@ -2532,6 +2653,9 @@ async def test_record_resource_failure_uses_user_history_rpc_in_worker(monkeypat
 
     class Loopback:
         statistics = set()
+
+        def close_owner(self, epoch, owner):
+            pass
 
         async def call(self, method, **data):
             return await runner.dispatch(method, data)
@@ -2926,3 +3050,665 @@ async def test_worker_spawn_retries_when_task_exits_before_pipe(monkeypatch, tmp
     assert attempts == 2
     assert pipes[0].closed is True
     assert pipes[1].closed is False
+
+
+@pytest.mark.asyncio
+async def test_chunked_call_requires_complete_ordered_message(monkeypatch):
+    from app.execution_session import protocol
+    from app.execution_session.errors import SessionUnavailable
+
+    monkeypatch.setattr(protocol, "_MAX_FRAME", 1024)
+    request = {"type": "call", "method": "cfg.commit", "value": "测试🙂" * 600}
+    chunks = protocol.packets(request)
+    assert len(chunks) > 2
+
+    async def read(parts):
+        reader = asyncio.StreamReader()
+        reader.feed_data(b"".join(parts))
+        reader.feed_eof()
+        return await protocol.receive(reader)
+
+    assert await read(chunks) == request
+    with pytest.raises(asyncio.IncompleteReadError):
+        await read(chunks[:-1])
+    with pytest.raises(SessionUnavailable):
+        await read(chunks[1:])
+
+
+class _ConfigReadChannel:
+    """保留真实配置请求和回执，暂不派送异步变更通知。"""
+
+    def __init__(self, session):
+        self.session = session
+        self.loop = asyncio.get_running_loop()
+        self.requests = []
+
+    def close_owner(self, epoch, owner):
+        pass
+
+    async def call(self, method, **data):
+        self.requests.append(method)
+        return await asyncio.wrap_future(
+            asyncio.run_coroutine_threadsafe(
+                self.session.dispatch(method, data), self.loop
+            )
+        )
+
+    def call_sync(self, method, data):
+        self.requests.append(method)
+        return asyncio.run_coroutine_threadsafe(
+            self.session.dispatch(method, data), self.loop
+        ).result(5)
+
+
+@pytest.mark.asyncio
+async def test_config_owner_follows_worker_thread_lifetime():
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import current_thread
+
+    from app.execution_session.config_client import ConfigClient
+    from app.execution_session.config_host import ConfigSession
+    from app.models.config import UserEntry
+
+    closing = []
+
+    class Channel(_ConfigReadChannel):
+        def close_owner(self, epoch, owner):
+            request = self.session.dispatch(
+                "cfg.close_owner", {"epoch": epoch, "owner": owner}
+            )
+            closing.append(asyncio.run_coroutine_threadsafe(request, self.loop))
+
+    host = UserEntry.build()
+    await host.activate()
+    session = ConfigSession()
+    channel = Channel(session)
+    client = ConfigClient(channel)
+    view = session.attach(host, current=lambda: True, shared=True)
+    local = client.mount(cls=UserEntry, view=view)
+
+    try:
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            # 保留 Thread 引用，确保清理跟随线程退出，不依赖对象回收。
+            thread = await channel.loop.run_in_executor(pool, current_thread)
+            for _ in range(2):
+                name = await channel.loop.run_in_executor(pool, lambda: local.info.name)
+                assert name == host.info.name
+            assert not closing
+            assert len(session.owners) == 1
+        assert not thread.is_alive()
+        await asyncio.gather(*(asyncio.wrap_future(future) for future in closing))
+        assert not session.owners
+    finally:
+        await session.close()
+
+
+@pytest.mark.asyncio
+async def test_worker_thread_uses_host_transaction_and_original_workspace():
+    from app.config import config_manager
+    from app.config.core.remote import worker_bridge
+    from app.execution_session.config_client import ConfigClient
+    from app.execution_session.config_host import ConfigSession
+    from app.models.config import UserEntry
+
+    host = UserEntry.build()
+    await host.activate()
+    session = ConfigSession()
+    client = ConfigClient(_ConfigReadChannel(session))
+    view = session.attach(host, current=lambda: True, shared=True)
+    local = client.mount(cls=UserEntry, view=view)
+    initial = host.info.name
+
+    async def change():
+        with pytest.raises(RuntimeError):
+            async with config_manager.transaction():
+                local.info.name = "outer"
+                await local.commit()
+                parent = local.effective.info
+                async with config_manager.transaction(new_boundary=True):
+                    local.info.name = "inner"
+                    await local.commit()
+                    # 父分组已不是当前工作区。此处只能暂存，离开事务时须报漏提交。
+                    parent.name = "uncommitted"
+                    assert local.info.name == "inner"
+        assert local.info.name == initial
+
+    try:
+        with worker_bridge(lambda: client):
+            await asyncio.get_running_loop().run_in_executor(
+                None, lambda: asyncio.run(change())
+            )
+        assert host.info.name == initial
+    finally:
+        await session.close()
+
+
+@pytest.mark.asyncio
+async def test_worker_collects_and_cancels_the_host_trigger(monkeypatch, tmp_path):
+    from pydantic import Field
+
+    from app.config import (
+        ConfigEntry,
+        ConfigGroup,
+        Trigger,
+        config_manager,
+        trigger_field,
+    )
+    from app.config.core.manager import ConfigManager
+    from app.config.core.remote import transaction_bridge
+    from app.core.background_tasks import BackgroundTaskRegistry
+    from app.execution_session.config_client import ConfigClient
+    from app.execution_session.config_host import ConfigSession
+
+    class Commands(ConfigGroup):
+        run: Trigger = None
+
+    class Job(ConfigEntry):
+        commands: Commands = Field(default_factory=Commands)
+
+        @trigger_field("commands.run")
+        async def execute(self):
+            await asyncio.Event().wait()
+
+    dispatcher = ConfigManager()
+    dispatcher.initialize_triggers(BackgroundTaskRegistry(), max_running=1)
+    monkeypatch.setattr(config_manager, "_trigger_group", dispatcher._trigger_group)
+    host = Job.build()
+    await host.activate()
+    config_manager.register_root(host, tmp_path / "job.yaml")
+    session = ConfigSession()
+    client = ConfigClient(_ConfigReadChannel(session))
+    local = client.mount(cls=Job, view=session.attach(host, current=lambda: True))
+
+    async def run():
+        token = transaction_bridge.set(client)
+        try:
+            with config_manager.collect_trigger_tasks(local) as tasks:
+                async with config_manager.transaction():
+                    local.commands.run = True
+                    assert not tasks
+                uid = local.commands.run
+                assert uid is not None and tasks == {"commands.run": uid}
+            assert config_manager.active_trigger_count == 1
+            assert (
+                config_manager.write_trigger(
+                    local.uid, group="commands", field="run", value=False
+                )
+                == uid
+            )
+        finally:
+            transaction_bridge.reset(token)
+
+    try:
+        await asyncio.to_thread(asyncio.run, run())
+    finally:
+        await session.close()
+        config_manager.unregister_root(host)
+        await dispatcher.shutdown_triggers()
+
+
+@pytest.mark.asyncio
+async def test_worker_gate_defers_publication_callbacks_until_host_release():
+    from app.config import config_manager
+    from app.config.core.remote import transaction_bridge
+    from app.execution_session.config_client import ConfigClient
+    from app.execution_session.config_host import ConfigSession
+    from app.models.config import UserEntry
+
+    host = UserEntry.build()
+    await host.activate()
+    session = ConfigSession()
+    client = ConfigClient(_ConfigReadChannel(session))
+    local = client.mount(cls=UserEntry, view=session.attach(host, current=lambda: True))
+
+    async def change():
+        token = transaction_bridge.set(client)
+        notifications = []
+        try:
+            async with config_manager.execution_gate():
+                assert (
+                    config_manager.owns_execution and not config_manager.in_transaction
+                )
+                async with config_manager.transaction():
+                    local.info.name = "published"
+                    await local.commit()
+                    config_manager.on_commit(
+                        lambda: notifications.append(local.info.name)
+                    )
+                assert local.info.name == "published"
+                assert not notifications
+            assert not config_manager.owns_execution
+            assert notifications == ["published"]
+        finally:
+            transaction_bridge.reset(token)
+
+    try:
+        await asyncio.to_thread(asyncio.run, change())
+    finally:
+        await session.close()
+
+
+@pytest.mark.asyncio
+async def test_worker_flush_is_decided_and_executed_only_by_host(tmp_path):
+    from unittest.mock import AsyncMock
+
+    from app.config import config_manager
+    from app.config.core.manager import ConfigManager
+    from app.config.core.remote import transaction_bridge
+    from app.execution_session.config_client import ConfigClient
+    from app.execution_session.config_host import ConfigSession
+    from app.models.config.game import GameEntry
+
+    session = ConfigSession()
+    channel = _ConfigReadChannel(session)
+    local = ConfigManager()
+    local._debounced_save_impl = AsyncMock(return_value=[])
+
+    visible = GameEntry.build()
+    hidden = GameEntry.build()
+    await visible.activate()
+    await hidden.activate()
+    path = tmp_path / "game.yaml"
+    config_manager.register_root(visible, path)
+    config_manager.register_root(hidden, tmp_path / "other.yaml")
+    view = session.attach(visible, current=lambda: True, shared=True)
+
+    async def save():
+        client = ConfigClient(channel)
+        game = client.mount(cls=GameEntry, view=view)
+        token = transaction_bridge.set(client)
+        try:
+            async with local.transaction():
+                with pytest.raises(RuntimeError):
+                    await local.flush()
+            written = {tmp_path / "previous.yaml"}
+            await local.flush(written=written)
+            assert written == {tmp_path / "previous.yaml", path}
+            assert game.persist_path == path
+            assert list(local.iter_persist_roots()) == [game]
+            with pytest.raises(PermissionError):
+                await local.export(tmp_path / "backup")
+            with pytest.raises(PermissionError):
+                local.register_root(game, tmp_path / "partial.yaml")
+            with pytest.raises(PermissionError):
+                local.unregister_root(game)
+            assert game.persist_path == path
+        finally:
+            transaction_bridge.reset(token)
+
+    try:
+        await asyncio.to_thread(asyncio.run, save())
+        assert channel.requests.count("cfg.flush") == 2
+        assert channel.requests.count("cfg.export") == 1
+        assert path.exists() and (tmp_path / "other.yaml").exists()
+        assert not (tmp_path / "backup").exists()
+        local._debounced_save_impl.assert_not_awaited()
+    finally:
+        await session.close()
+        config_manager.unregister_root(visible)
+        config_manager.unregister_root(hidden)
+
+
+@pytest.mark.asyncio
+async def test_shared_devices_read_one_current_view_per_query():
+    from app.config.errors import DeletedNodeError
+    from app.execution_session.config_client import ConfigClient
+    from app.execution_session.config_host import ConfigSession
+    from app.models.config.game import GameDeviceEntry, GameEntry
+
+    host = GameEntry.build()
+    await host.activate()
+    first = host.devices.add(GameDeviceEntry, payload={"info": {"index": "first"}})
+    await host.devices.commit()
+    session = ConfigSession()
+    channel = _ConfigReadChannel(session)
+    current = True
+    try:
+        view = session.attach(host, current=lambda: current, shared=True)
+        local = ConfigClient(channel).mount(cls=GameEntry, view=view)
+        devices = local.devices
+        second = host.devices.add(GameDeviceEntry, payload={"info": {"index": "next"}})
+        await host.devices.commit()
+
+        member = await asyncio.to_thread(devices.get, second)
+        assert member is not None and member.uid == second
+        assert channel.requests == ["cfg.read"]
+        assert await asyncio.to_thread(lambda: devices.data[second]) is member
+        host.devices.set_order([second, first])
+        await host.devices.commit()
+        channel.requests.clear()
+
+        async def read_all():
+            return list(devices.items())
+
+        rows = await asyncio.to_thread(asyncio.run, read_all())
+        assert [uid for uid, _ in rows] == [second, first]
+        assert rows[0][1] is member
+        assert channel.requests == ["cfg.read"]
+
+        async def start_read():
+            iterator = devices.values()
+            assert next(iterator).uid == first
+            await asyncio.sleep(0)
+            return iterator
+
+        # 宿主在迭代器暂停时删除尚未读取的成员。没有来自子端的写请求。
+        host.devices.set_order([first, second])
+        await host.devices.commit()
+        pending = await asyncio.to_thread(asyncio.run, start_read())
+        threaded = devices.values()
+        assert (await asyncio.to_thread(next, threaded)).uid == first
+        host.devices.remove(second)
+        await host.devices.commit()
+        assert await asyncio.to_thread(list, pending) == []
+        assert await asyncio.to_thread(list, threaded) == []
+        assert await asyncio.to_thread(len, devices) == 1
+        assert not await asyncio.to_thread(lambda: "next" in devices)
+        restored = host.devices.add(
+            GameDeviceEntry, payload={"info": {"index": "next"}}
+        )
+        await host.devices.commit()
+        replacement = await asyncio.to_thread(lambda: devices["next"])
+        assert replacement.uid == second == restored and replacement is not member
+        assert await asyncio.to_thread(lambda: member.deleted)
+
+        # 撤销后，手里保留的成员也不能变成可单独提交的本地配置。
+        current = False
+        with pytest.raises(SessionUnavailable):
+            await asyncio.to_thread(len, devices)
+        assert devices.deleted and replacement.deleted
+        with pytest.raises(DeletedNodeError):
+            replacement.info.name = "已失效"
+    finally:
+        await session.close()
+
+
+@pytest.mark.asyncio
+async def test_new_member_reads_host_commit_before_change_notification():
+    from app.config import ConfigCollection, ConfigEntry, collection
+    from app.execution_session.config_client import ConfigClient
+    from app.execution_session.config_host import ConfigSession
+    from app.models.config import UserEntry
+
+    class Root(ConfigEntry):
+        records: ConfigCollection[UserEntry] = collection(UserEntry)
+
+    host = Root.build()
+    await host.activate()
+    ticket = await host.lock_x()
+    session = ConfigSession()
+    channel = _ConfigReadChannel(session)
+    try:
+        # 取锁时尚不存在的成员允许宿主单独修改。暂不派送异步通知。
+        uid = host.records.add(UserEntry, payload={"info": {"name": "原值"}})
+        await host.records.commit()
+        view = session.attach(host, current=lambda: True, token=ticket.token)
+        local = ConfigClient(channel).mount(cls=Root, view=view)
+        member = await asyncio.to_thread(lambda: local.records[uid])
+        assert channel.requests == ["cfg.read"]
+        assert not await asyncio.to_thread(lambda: member.is_locked)
+        ticket_s = await host.records[uid].lock_s()
+        assert await asyncio.to_thread(lambda: member.is_locked)
+        await host.records[uid].unlock(ticket_s)
+        host.records[uid].info.name = "新值"
+        await host.records[uid].commit()
+        assert await asyncio.to_thread(lambda: member.info.name) == "新值"
+        assert (await asyncio.to_thread(member.model_dump))["info"]["name"] == "新值"
+    finally:
+        await session.close()
+        await host.unlock(ticket)
+
+
+@pytest.mark.asyncio
+async def test_cancelled_lock_receipt_keeps_next_remote_write_usable():
+    from app.execution_session.config_client import ConfigClient
+    from app.execution_session.config_host import ConfigSession
+    from app.models.config import UserEntry
+
+    host = UserEntry.build()
+    await host.activate()
+    session = ConfigSession()
+    caller = asyncio.current_task()
+
+    class DelayedReceipt:
+        disconnected = False
+        cancel_at = "cfg.lock"
+
+        async def call(self, method, **data):
+            receipt = await session.dispatch(method, data)
+            if method == self.cancel_at or method == "cfg.cancel":
+                self.cancel_at = None
+                # 宿主已执行，请求方仍在等待回执；停止请求也可能在收尾期间再次到达。
+                caller.cancel()
+                await asyncio.sleep(0)
+            return receipt
+
+        def close_owner(self, epoch, owner):
+            pass
+
+    bridge = DelayedReceipt()
+    client = ConfigClient(bridge)
+    view = session.attach(host, current=lambda: True, shared=True)
+    local = client.mount(cls=UserEntry, view=view)
+    try:
+        with pytest.raises(asyncio.CancelledError):
+            await local.lock_x()
+        assert not host.is_locked
+        ticket = await local.lock_x()
+        assert await local.try_lock_x() is None
+        bridge.cancel_at = "cfg.unlock"
+        with pytest.raises(asyncio.CancelledError):
+            await local.unlock(ticket)
+        assert not host.is_locked
+        released = ticket
+        ticket = await local.lock_x()
+        with pytest.raises(ValueError):
+            await local.unlock(released)
+        assert host.is_locked
+        await asyncio.create_task(local.unlock(ticket))
+        await local.update(UserEntry.model_validate({"info": {"enabled": False}}))
+        assert not host.is_locked and not host.info.enabled
+    finally:
+        await session.close()
+
+
+@pytest.mark.asyncio
+async def test_disconnect_while_first_config_request_is_queued():
+    from app.execution_session.config_host import ConfigSession
+
+    session = ConfigSession()
+    first = dict(epoch=session.epoch, owner="new", seq=1, leases=[], sync=False)
+    async with asyncio.timeout(3):
+        # 两者在同一轮排队，关闭连接时首个请求刚入队，执行者还未开始运行。
+        reply, _ = await asyncio.gather(
+            session.dispatch("cfg.begin", first), session.close()
+        )
+    assert reply["cancelled"]
+
+
+@pytest.mark.asyncio
+async def test_sync_transaction_heartbeat_follows_only_the_next_owner_request():
+    from app.execution_session.config_host import ConfigSession
+    from app.models.config import UserEntry
+
+    host = UserEntry.build()
+    await host.activate()
+    session = ConfigSession()
+    try:
+        view = session.attach(host, current=lambda: True, shared=True)
+        target = dict(epoch=session.epoch, leases=[view["lease"]])
+        writer = dict(target, owner="writer")
+        start = dict(writer, seq=1, sync=True, thread=True)
+        outer = await session.dispatch("cfg.begin", start)
+        progress = asyncio.Event()
+        assert session.watch_progress(progress) == "writer"
+
+        # 查回执、重发旧请求、其他执行者读取配置都不能代替持有者推进事务。
+        assert await session.dispatch("cfg.status", start) == outer
+        assert await session.dispatch("cfg.begin", start) == outer
+        read = await session.dispatch(
+            "cfg.read",
+            dict(
+                target,
+                owner="reader",
+                seq=1,
+                lease=view["lease"],
+                node=view["tree"]["node"],
+                field=["info", "name"],
+            ),
+        )
+        assert read["value"] == host.info.name
+        assert not progress.is_set()
+
+        # 工作线程没有事件循环，嵌套事务和正常退出都应结束对应的探测。
+        nested = dict(start, seq=2, tx=outer["tx"])
+        inner = await session.dispatch("cfg.begin", nested)
+        assert inner["tx"] != outer["tx"] and progress.is_set()
+        restored = await session.dispatch(
+            "cfg.end", dict(writer, seq=3, tx=inner["tx"], commit=True)
+        )
+        assert restored["tx"] == outer["tx"]
+        progress.clear()
+        assert session.watch_progress(progress) == "writer"
+        done = await session.dispatch(
+            "cfg.end", dict(writer, seq=4, tx=outer["tx"], commit=True)
+        )
+        assert done["tx"] is None and progress.is_set()
+    finally:
+        await session.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("worker_callback", [False, True], ids=["host", "worker"])
+async def test_disconnect_during_commit_callback_releases_host_lock(worker_callback):
+    from app.config import config_manager
+    from app.execution_session.config_host import ConfigSession
+    from app.models.config import UserEntry
+
+    host = UserEntry.build()
+    await host.activate()
+    started = asyncio.Event()
+    finished = asyncio.Event()
+
+    @host.connect(phase="runtime", group="info", field="enabled")
+    def on_change(sender, event):
+        @config_manager.on_commit
+        async def wait_for_disconnect():
+            started.set()
+            await asyncio.Event().wait()
+
+        config_manager.on_commit(finished.set)
+
+    session = ConfigSession()
+    view = session.attach(host, current=lambda: True, shared=True)
+    target = {
+        "epoch": session.epoch,
+        "owner": "writer",
+        "leases": [view["lease"]],
+        "lease": view["lease"],
+        "node": view["tree"]["node"],
+    }
+    try:
+        lock = await session.dispatch(
+            "cfg.lock", dict(target, seq=1, exclusive=True, cascade=False)
+        )
+        assert host.is_locked
+        if worker_callback:
+            await session.dispatch(
+                "cfg.subscribe",
+                dict(
+                    target,
+                    seq=2,
+                    ref="watch",
+                    guard=False,
+                    disconnect=False,
+                    options={"phase": "runtime", "group": "info", "field": "enabled"},
+                ),
+            )
+        seq = 3 if worker_callback else 2
+        target["locks"] = [lock["value"]]
+        staged = await session.dispatch(
+            "cfg.write", dict(target, seq=seq, field=["info", "enabled"], value=False)
+        )
+        assert not staged["errors"]
+        pending = asyncio.create_task(
+            session.dispatch("cfg.commit", dict(target, seq=seq + 1))
+        )
+        async with asyncio.timeout(3):
+            progress = asyncio.Event()
+            if worker_callback:
+                # 没有显式事务。执行器收到了信号但业务线程未续传，I/O 存活也不足以保留写入口。
+                assert "signal" in await pending
+                assert session.watch_progress(progress) == target["owner"]
+                assert not progress.is_set()
+            else:
+                await started.wait()
+                assert session.watch_progress(progress) is None
+            await session.close()
+            assert progress.is_set() is worker_callback
+            await pending
+            assert not host.is_locked
+            if worker_callback:
+                assert host.info.enabled and not finished.is_set()
+            else:
+                assert finished.is_set() and not host.info.enabled
+            await host.unlock(await host.lock_x())
+            host.info.name = "下一轮"
+            await host.commit()
+            assert host.info.name == "下一轮"
+    finally:
+        await session.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("before_dispatch", [True, False])
+async def test_cancelled_remote_commit_returns_unsent_work_to_same_owner(
+    before_dispatch,
+):
+    from app.config import config_manager
+    from app.execution_session.config_host import ConfigSession
+    from app.execution_session.errors import SessionUnavailable
+    from app.models.config import UserEntry
+
+    host = UserEntry.build()
+    await host.activate()
+    session = ConfigSession()
+    view = session.attach(host, current=lambda: True)
+    data = {
+        "epoch": session.epoch,
+        "owner": "task",
+        "seq": 1,
+        "leases": [view["lease"]],
+        "lease": view["lease"],
+        "node": view["tree"]["node"],
+    }
+    try:
+        staged = await session.dispatch(
+            "cfg.write", dict(data, field=["info", "enabled"], value=False)
+        )
+        assert not staged["errors"]
+        data["seq"] = 2
+        async with config_manager.transaction():
+            if before_dispatch:
+                # 两个请求先后入队，执行者拿到第一条请求时已经收到取消。
+                result, cancelled = await asyncio.gather(
+                    session.dispatch("cfg.commit", data),
+                    session.dispatch("cfg.cancel", data),
+                )
+            else:
+                pending = asyncio.create_task(session.dispatch("cfg.commit", data))
+                async with asyncio.timeout(2):
+                    while not config_manager._execution_waiters:
+                        await asyncio.sleep(0)
+                cancelled = await session.dispatch("cfg.cancel", data)
+                result = await pending
+            assert cancelled == result
+            assert cancelled["cancelled"]
+        assert host.info.enabled
+        receipt = await session.dispatch("cfg.commit", {**data, "seq": 3})
+        assert not host.info.enabled and receipt["effect"] == "published"
+        await session.detach(view["lease"])
+        with pytest.raises(SessionUnavailable):
+            await session.dispatch("cfg.status", {**data, "seq": 3})
+    finally:
+        await session.close()

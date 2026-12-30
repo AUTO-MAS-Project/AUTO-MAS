@@ -227,7 +227,10 @@ async def test_read_issue_report_rules_without_importing_plugin(
     monkeypatch.setattr(PluginResources, "_package_roots", {})
     monkeypatch.setattr(PluginResources, "_plugin_sources", {})
     monkeypatch.setattr(PluginResources, "_snapshot", None)
-    await discover.refresh(installed_path=config.plugins_path)
+    monkeypatch.setattr(
+        discover.site, "getsitepackages", lambda: [str(config.plugins_path)]
+    )
+    await discover.refresh()
 
     app = FastAPI()
     app.include_router(router)

@@ -94,7 +94,7 @@ async def test_locked_remote_probe_controls_prepare_and_holds_gate(
     async def prepare(*args):
         prepared.set()
 
-    async def run_worker(*args):
+    async def run_worker(*args, stop):
         working.set()
         await release_worker.wait()
 

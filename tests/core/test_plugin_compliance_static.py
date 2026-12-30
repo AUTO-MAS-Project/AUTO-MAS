@@ -840,9 +840,9 @@ def test_dev_and_release_checks_use_actual_sdk_without_environment_override(
     tmp_path: Path, monkeypatch
 ) -> None:
     """开发、发行校验都使用同一 SDK 声明，不被环境变量伪装成兼容版本。"""
-    from app.plugin.uv.environment import effective_core_version
+    from app.plugin.runtime.core_version import current_core_version
 
-    actual = effective_core_version()
+    actual = current_core_version()
     proj = _write_plugin(
         tmp_path,
         plugin_id="beta2_plugin",
