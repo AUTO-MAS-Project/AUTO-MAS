@@ -31,6 +31,57 @@ export function useQueueWorkspaceMutations(deps: WorkspaceMutationDeps) {
   const { t } = useI18n()
   const logger = window.electronAPI.getLogger('调度队列')
 
+  // 维护纯前端的「最后一次服务端确认态」，避免连续操作时旧快照互相覆盖、且无需额外回读请求。
+  const confirmedItemOrder = new Map<string, string[]>()
+  const confirmedItems = new Map<
+    string,
+    { script: string; userIds: string[] | null; session: string; days: string[] }
+  >()
+  const confirmedTimes = new Map<
+    string,
+    { time: string; enabled: boolean; days: QueueTimeSet['days'] }
+  >()
+  const confirmedQueueInfo = new Map<string, { info: Partial<QueueConfig_Info>; name: string }>()
+  const confirmedQueueCycle = new Map<string, Partial<NonNullable<QueueUpdateIn['data']['Cycle']>>>()
+
+  const applyIdOrder = <T extends { id: string }>(items: T[], order: readonly string[]): T[] => {
+    const rank = new Map<string, number>()
+    order.forEach((id, index) => {
+      if (!rank.has(id)) rank.set(id, index)
+    })
+    return items
+      .map((item, originalIndex) => ({
+        item,
+        order: rank.get(item.id) ?? Number.MAX_SAFE_INTEGER,
+        originalIndex,
+      }))
+      .sort((a, b) => a.order - b.order || a.originalIndex - b.originalIndex)
+      .map(entry => entry.item)
+  }
+
+  const getConfirmedItem = (row: QueueItemRow) => {
+    let entry = confirmedItems.get(row.id)
+    if (!entry) {
+      entry = {
+        script: row.script,
+        userIds: row.userIds ? [...row.userIds] : null,
+        session: row.session,
+        days: sortWeekdays(row.schedule?.Days ?? []),
+      }
+      confirmedItems.set(row.id, entry)
+    }
+    return entry
+  }
+
+  const getConfirmedTime = (ts: QueueTimeSet) => {
+    let entry = confirmedTimes.get(ts.id)
+    if (!entry) {
+      entry = { time: ts.time, enabled: ts.enabled, days: [...ts.days] }
+      confirmedTimes.set(ts.id, entry)
+    }
+    return entry
+  }
+
   const playCue = async (sound: 'add_queue' | 'delete_queue') => {
     try {
       const { useAudioPlayer } = await import('@/core/services/useAudioPlayer')
@@ -47,8 +98,11 @@ export function useQueueWorkspaceMutations(deps: WorkspaceMutationDeps) {
     beforeText?: string,
     afterText?: string
   ): Promise<boolean> {
-    const previous = { ...q.info }
-    const previousName = q.name
+    let confirmed = confirmedQueueInfo.get(q.id)
+    if (!confirmed) {
+      confirmed = { info: { ...q.info }, name: q.name }
+      confirmedQueueInfo.set(q.id, confirmed)
+    }
     Object.assign(q.info, patch)
     if (typeof patch.Name === 'string' && patch.Name.trim()) q.name = patch.Name.trim()
 
@@ -56,6 +110,13 @@ export function useQueueWorkspaceMutations(deps: WorkspaceMutationDeps) {
       try {
         const res = await queueApi.updateQueue({ queueId: q.id, data: { Info: patch } })
         if (res.code !== 200) throw new Error(res.message || t('core.queue.toast.saveFailed'))
+        Object.assign(confirmed.info, patch)
+        Object.assign(q.info, patch)
+        if (typeof patch.Name === 'string' && patch.Name.trim()) {
+          const trimmed = patch.Name.trim()
+          confirmed.name = trimmed
+          q.name = trimmed
+        }
         if (fieldLabel && afterText !== undefined) {
           deps.recordChange({
             key: q.id,
@@ -71,8 +132,10 @@ export function useQueueWorkspaceMutations(deps: WorkspaceMutationDeps) {
         const msg = error instanceof Error ? error.message : String(error)
         logger.error(`保存队列设置失败: ${msg}`)
         message.error(msg)
-        q.info = previous
-        q.name = previousName
+        for (const key of Object.keys(patch) as Array<keyof QueueConfig_Info>) {
+          ;(q.info as Record<string, unknown>)[key] = confirmed.info[key]
+        }
+        if (patch.Name !== undefined) q.name = confirmed.name
         await deps.refreshQueueConfig(q.id)
         return false
       }
@@ -86,13 +149,28 @@ export function useQueueWorkspaceMutations(deps: WorkspaceMutationDeps) {
     beforeText?: string,
     afterText?: string
   ): Promise<{ ok: boolean; taskId?: string }> {
-    const previous = { ...q.cycle }
+    let confirmed = confirmedQueueCycle.get(q.id)
+    if (!confirmed) {
+      confirmed = {
+        IntervalMinutes: q.cycle?.IntervalMinutes,
+        NextRunAtOverride: q.cycle?.NextRunAtOverride,
+      }
+      confirmedQueueCycle.set(q.id, confirmed)
+    }
     if (patch.IntervalMinutes !== undefined) q.cycle.IntervalMinutes = patch.IntervalMinutes
     if (patch.NextRunAtOverride !== undefined) q.cycle.NextRunAtOverride = patch.NextRunAtOverride
     return runInQueueOrder(`queue:${q.id}:cycle`, async () => {
       try {
         const res = await queueApi.updateQueue({ queueId: q.id, data: { Cycle: patch } })
         if (res.code !== 200) throw new Error(res.message || t('core.queue.toast.saveFailed'))
+        if (patch.IntervalMinutes !== undefined) {
+          confirmed.IntervalMinutes = patch.IntervalMinutes
+          q.cycle.IntervalMinutes = patch.IntervalMinutes
+        }
+        if (patch.NextRunAtOverride !== undefined) {
+          confirmed.NextRunAtOverride = patch.NextRunAtOverride
+          q.cycle.NextRunAtOverride = patch.NextRunAtOverride
+        }
         if (fieldLabel && afterText !== undefined && !patch.ResetTimer) {
           deps.recordChange({
             key: q.id,
@@ -108,7 +186,10 @@ export function useQueueWorkspaceMutations(deps: WorkspaceMutationDeps) {
       } catch (error) {
         const msg = error instanceof Error ? error.message : String(error)
         message.error(msg)
-        q.cycle = previous
+        if (patch.IntervalMinutes !== undefined) q.cycle.IntervalMinutes = confirmed.IntervalMinutes
+        if (patch.NextRunAtOverride !== undefined) {
+          q.cycle.NextRunAtOverride = confirmed.NextRunAtOverride
+        }
         await deps.refreshQueueConfig(q.id)
         return { ok: false }
       }
@@ -230,19 +311,24 @@ export function useQueueWorkspaceMutations(deps: WorkspaceMutationDeps) {
   }
 
   async function deleteItem(q: QueueWorkspaceRecord, itemId: string): Promise<boolean> {
-    const idx = q.items.findIndex(item => item.id === itemId)
-    if (idx < 0) return false
+    if (!q.items.some(item => item.id === itemId)) return false
     try {
       const res = await queueApi.deleteItem({ queueId: q.id, queueItemId: itemId })
       if (res.code !== 200) throw new Error(res.message || t('core.queue.toast.unknownError'))
-      const [removed] = q.items.splice(idx, 1)
-      deps.onItemRemoved(q, idx)
+      // 回包时按 ID 重新定位，避免连续删除乱序回包时用旧下标误删相邻项
+      const currentIdx = q.items.findIndex(item => item.id === itemId)
+      if (currentIdx < 0) return true
+      const [removed] = q.items.splice(currentIdx, 1)
+      confirmedItems.delete(itemId)
+      const order = confirmedItemOrder.get(q.id)
+      if (order) confirmedItemOrder.set(q.id, order.filter(id => id !== itemId))
+      deps.onItemRemoved(q, currentIdx)
       deps.recordChange({
         key: removed.id,
         queueName: q.name,
         itemName: deps.getScriptName(removed.script),
         field: t('core.queue.flow.changeRemoveItem'),
-        before: t('core.queue.flow.stepLabel', { step: idx + 1 }),
+        before: t('core.queue.flow.stepLabel', { step: currentIdx + 1 }),
         after: t('core.queue.flow.changeRemoved'),
       })
       return true
@@ -261,7 +347,18 @@ export function useQueueWorkspaceMutations(deps: WorkspaceMutationDeps) {
   ): Promise<boolean> {
     if (to === from || to < 0 || to >= q.items.length) return false
     const snapshot = [...q.items]
-    if (applyLocal) q.items.splice(to, 0, ...q.items.splice(from, 1))
+    if (applyLocal) {
+      q.items.splice(to, 0, ...q.items.splice(from, 1))
+    } else {
+      // vuedraggable 的 v-model 已先将元素从 from 移到 to；逆移一次得到真正的拖前顺序
+      snapshot.splice(from, 0, ...snapshot.splice(to, 1))
+    }
+    if (!confirmedItemOrder.has(q.id)) {
+      confirmedItemOrder.set(
+        q.id,
+        snapshot.map(item => item.id)
+      )
+    }
     const movedRow = q.items[to]
     if (!movedRow) return false
     const ids = q.items.map(item => item.id)
@@ -270,6 +367,8 @@ export function useQueueWorkspaceMutations(deps: WorkspaceMutationDeps) {
       try {
         const res = await queueApi.reorderItems({ queueId: q.id, indexList: ids })
         if (res.code !== 200) throw new Error(res.message || t('core.queue.toast.unknownError'))
+        confirmedItemOrder.set(q.id, ids)
+        q.items = applyIdOrder(q.items, ids)
         deps.recordChange({
           key: movedRow.id,
           queueName: q.name,
@@ -280,7 +379,8 @@ export function useQueueWorkspaceMutations(deps: WorkspaceMutationDeps) {
         })
         return true
       } catch (error) {
-        q.items = snapshot
+        const confirmedOrder = confirmedItemOrder.get(q.id) ?? snapshot.map(item => item.id)
+        q.items = applyIdOrder(q.items, confirmedOrder)
         const msg = error instanceof Error ? error.message : String(error)
         message.error(t('core.queue.toast.reorderFailed', { error: msg }))
         return false
@@ -312,18 +412,23 @@ export function useQueueWorkspaceMutations(deps: WorkspaceMutationDeps) {
     beforeText: string,
     afterText: string
   ): Promise<boolean> {
-    const prev = { script: row.script, userIds: row.userIds ? [...row.userIds] : null }
+    const confirmed = getConfirmedItem(row)
+    const nextUserIds = next.userIds ? [...next.userIds] : null
     row.script = next.script
-    row.userIds = next.userIds ? [...next.userIds] : null
+    row.userIds = nextUserIds ? [...nextUserIds] : null
     return runInQueueOrder(`${q.id}:${row.id}`, async () => {
       try {
         const res = await queueApi.updateItem({
           queueId: q.id,
           queueItemId: row.id,
-          expectedScriptId: prev.script,
-          data: { Info: { ScriptId: next.script, UserIds: next.userIds } },
+          expectedScriptId: confirmed.script,
+          data: { Info: { ScriptId: next.script, UserIds: nextUserIds } },
         })
         if (res.code !== 200) throw new Error(res.message || String(res.code))
+        confirmed.script = next.script
+        confirmed.userIds = nextUserIds ? [...nextUserIds] : null
+        row.script = confirmed.script
+        row.userIds = confirmed.userIds ? [...confirmed.userIds] : null
         deps.recordChange({
           key: row.id,
           queueName: q.name,
@@ -334,8 +439,8 @@ export function useQueueWorkspaceMutations(deps: WorkspaceMutationDeps) {
         })
         return true
       } catch (error) {
-        row.script = prev.script
-        row.userIds = prev.userIds
+        row.script = confirmed.script
+        row.userIds = confirmed.userIds ? [...confirmed.userIds] : null
         const msg = error instanceof Error ? error.message : String(error)
         message.error(t('core.queue.toast.updateScriptFailed', { error: msg }))
         return false
@@ -350,7 +455,7 @@ export function useQueueWorkspaceMutations(deps: WorkspaceMutationDeps) {
     beforeLabel: string,
     afterLabel: string
   ): Promise<boolean> {
-    const prev = row.session
+    const confirmed = getConfirmedItem(row)
     row.session = session
     return runInQueueOrder(`${q.id}:${row.id}`, async () => {
       try {
@@ -360,6 +465,8 @@ export function useQueueWorkspaceMutations(deps: WorkspaceMutationDeps) {
           data: { Info: { ExecutionSession: session } },
         })
         if (res.code !== 200) throw new Error(res.message || t('core.queue.toast.unknownError'))
+        confirmed.session = session
+        row.session = session
         deps.recordChange({
           key: row.id,
           queueName: q.name,
@@ -370,7 +477,7 @@ export function useQueueWorkspaceMutations(deps: WorkspaceMutationDeps) {
         })
         return true
       } catch (error) {
-        row.session = prev
+        row.session = confirmed.session
         const msg = error instanceof Error ? error.message : String(error)
         message.error(t('core.queue.toast.updateScriptFailed', { error: msg }))
         return false
@@ -385,13 +492,15 @@ export function useQueueWorkspaceMutations(deps: WorkspaceMutationDeps) {
     beforeLabel: string,
     afterLabel: string
   ): Promise<boolean> {
+    const confirmed = getConfirmedItem(row)
     const sorted = sortWeekdays(days)
-    const prev = sortWeekdays(row.schedule?.Days ?? [])
     row.schedule = { ...(row.schedule ?? {}), Days: sorted }
     return runInQueueOrder(`${q.id}:${row.id}`, async () => {
       try {
         const res = await queueApi.updateSchedule(q.id, row.id, { Days: sorted })
         if (res.code !== 200) throw new Error(res.message || t('core.queue.toast.unknownError'))
+        confirmed.days = [...sorted]
+        row.schedule = { ...(row.schedule ?? {}), Days: [...sorted] }
         deps.recordChange({
           key: row.id,
           queueName: q.name,
@@ -402,7 +511,7 @@ export function useQueueWorkspaceMutations(deps: WorkspaceMutationDeps) {
         })
         return true
       } catch (error) {
-        row.schedule = { ...(row.schedule ?? {}), Days: prev }
+        row.schedule = { ...(row.schedule ?? {}), Days: [...confirmed.days] }
         const msg = error instanceof Error ? error.message : String(error)
         message.error(t('core.queue.toast.scheduleUpdateFailed', { error: msg }))
         return false
@@ -447,24 +556,28 @@ export function useQueueWorkspaceMutations(deps: WorkspaceMutationDeps) {
     beforeText: string,
     afterText: string
   ): Promise<boolean> {
-    const prev = { time: ts.time, enabled: ts.enabled, days: [...ts.days] }
+    const confirmed = getConfirmedTime(ts)
     const apiInfo: Record<string, unknown> = {}
+    let nextEnabled: boolean | undefined
+    let nextDays: QueueTimeSet['days'] | undefined
+    let nextTime: string | undefined
     if (patch.enabled !== undefined) {
-      ts.enabled = patch.enabled
-      apiInfo.Enabled = patch.enabled
+      nextEnabled = patch.enabled
+      ts.enabled = nextEnabled
+      apiInfo.Enabled = nextEnabled
     }
     if (patch.days !== undefined) {
-      const sorted = sortWeekdays(patch.days)
-      ts.days = sorted
-      apiInfo.Days = sorted
+      nextDays = sortWeekdays(patch.days)
+      ts.days = [...nextDays]
+      apiInfo.Days = [...nextDays]
     }
     if (patch.timeHHmm !== undefined) {
       const offset = displayUtcOffset()
       const parsed = parseConfigTime(patch.timeHHmm, offset)
       if (!parsed?.isValid()) return false
-      const serialized = serializeConfigTime(parsed, ts.time, offset)
-      ts.time = serialized
-      apiInfo.Time = serialized
+      nextTime = serializeConfigTime(parsed, ts.time, offset)
+      ts.time = nextTime
+      apiInfo.Time = nextTime
     }
     return runInQueueOrder(`time:${q.id}:${ts.id}`, async () => {
       try {
@@ -474,6 +587,18 @@ export function useQueueWorkspaceMutations(deps: WorkspaceMutationDeps) {
           data: { Info: apiInfo },
         })
         if (res.code !== 200) throw new Error(res.message || t('core.queue.toast.unknownError'))
+        if (nextEnabled !== undefined) {
+          confirmed.enabled = nextEnabled
+          ts.enabled = nextEnabled
+        }
+        if (nextDays !== undefined) {
+          confirmed.days = [...nextDays]
+          ts.days = [...nextDays]
+        }
+        if (nextTime !== undefined) {
+          confirmed.time = nextTime
+          ts.time = nextTime
+        }
         deps.recordChange({
           key: q.id,
           queueName: q.name,
@@ -484,9 +609,9 @@ export function useQueueWorkspaceMutations(deps: WorkspaceMutationDeps) {
         })
         return true
       } catch (error) {
-        ts.time = prev.time
-        ts.enabled = prev.enabled
-        ts.days = prev.days
+        if (nextEnabled !== undefined) ts.enabled = confirmed.enabled
+        if (nextDays !== undefined) ts.days = [...confirmed.days]
+        if (nextTime !== undefined) ts.time = confirmed.time
         const msg = error instanceof Error ? error.message : String(error)
         message.error(t('core.queue.toast.timeUpdateFailed', { error: msg }))
         return false
@@ -495,12 +620,15 @@ export function useQueueWorkspaceMutations(deps: WorkspaceMutationDeps) {
   }
 
   async function deleteTimeSet(q: QueueWorkspaceRecord, timeSetId: string): Promise<boolean> {
-    const idx = q.times.findIndex(item => item.id === timeSetId)
-    if (idx < 0) return false
+    if (!q.times.some(item => item.id === timeSetId)) return false
     try {
       const res = await Service.deleteTimeSetApiQueueTimeDeletePost({ queueId: q.id, timeSetId })
       if (res.code !== 200) throw new Error(res.message || t('core.queue.toast.unknownError'))
-      const [removed] = q.times.splice(idx, 1)
+      // 回包时按 ID 重新定位，避免连续删除乱序回包时用旧下标误删相邻项
+      const currentIdx = q.times.findIndex(item => item.id === timeSetId)
+      if (currentIdx < 0) return true
+      const [removed] = q.times.splice(currentIdx, 1)
+      confirmedTimes.delete(timeSetId)
       deps.recordChange({
         key: q.id,
         queueName: q.name,
