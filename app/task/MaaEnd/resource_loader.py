@@ -653,6 +653,22 @@ class MaaEndResourceLoader:
 
         return option_name in self._task_options.get(task_name, {})
 
+    def default_essence_location(self) -> str | None:
+        """只接受当前版本明确声明的默认地点，不推测未声明的值。"""
+        option = self._task_options.get("AutoEssence", {}).get(
+            "AutoEssenceSelectLocation"
+        )
+        if not isinstance(option, dict) or option.get("type") != "select":
+            return None
+        default = option.get("default_case")
+        cases = option.get("cases")
+        if isinstance(default, str) and default and isinstance(cases, list):
+            if any(
+                isinstance(case, dict) and case.get("name") == default for case in cases
+            ):
+                return default
+        return None
+
     def has_task(self, task_name: str) -> bool:
         """判断当前 MaaEnd 资源是否声明了某个任务。"""
 
