@@ -4,13 +4,12 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from copy import deepcopy
-from typing import Annotated, Any, Iterator, TypeVar, cast
+from typing import Annotated, Any, TypeVar, cast
 from uuid import UUID
 
 from pydantic import Field, SerializationInfo, StrictStr, TypeAdapter
 from pydantic_core.core_schema import SerializerFunctionWrapHandler
 
-from ..errors import DeletedNodeError
 from ..fields import UiVisibility, ui
 from ..fields.hints import migrate_legacy_fields, omit_masked_placeholders
 from ..signals import CollectionAddArguments, CollectionChangeEvent
@@ -36,6 +35,15 @@ class DualKeyEntry(ConfigEntry):
         )
 
     info: Info = Field(default_factory=Info)
+
+    # 编号和墓碑参与集合查询，须与成员顺序来自同一份工作区，不能逐字段重新读回。
+    @property
+    def _collection_index(self) -> str:
+        return self.effective.info.__dict__["index"]
+
+    @property
+    def _tombstone(self) -> bool:
+        return self.effective.info.__dict__["tombstone"]
 
     def _stage(self, op: StagedOp) -> None:
         if op.kind == StageKind.FIELD_SET and (op.group, op.field) == ("info", "index"):
@@ -107,7 +115,7 @@ class DualKeyCollection(ConfigCollection[TKeyEntry]):
     def _records(self) -> dict[UUID, tuple[str, bool, type[DualKeyEntry]]]:
         """当前执行者的有效条目与尚未提交的操作，不维护第二份身份状态。"""
         records: dict[UUID, tuple[str, bool, type[DualKeyEntry]]] = {
-            uid: (entry.info.index, entry.info.tombstone, type(entry))
+            uid: (entry._collection_index, entry._tombstone, type(entry))
             for uid, entry in self.effective.data.items()
         }
         for op in self._current_staged():
@@ -136,31 +144,16 @@ class DualKeyCollection(ConfigCollection[TKeyEntry]):
     def _key_uid(self, key: UUID | str) -> UUID:
         if isinstance(key, UUID):
             return key
-        for uid, entry in self.effective.data.items():
-            if entry.info.index == key:
+        for uid, entry in self.data.items():
+            if entry._collection_index == key:
                 return uid
         try:
             return UUID(key)
         except ValueError:
             raise KeyError(key) from None
 
-    def __getitem__(self, key: UUID | str) -> TKeyEntry:
-        entry = super().__getitem__(self._key_uid(key))
-        if entry.info.tombstone:
-            raise DeletedNodeError(entry.uid)
-        return entry
-
-    def __contains__(self, key: UUID | str) -> bool:
-        try:
-            self[key]
-        except (KeyError, DeletedNodeError):
-            return False
-        return True
-
-    def keys(self) -> Iterator[UUID]:
-        for uid in super().keys():
-            if not self.effective.data[uid].info.tombstone:
-                yield uid
+    def _visible(self, entry: TKeyEntry) -> bool:
+        return super()._visible(entry) and not entry._tombstone
 
     def add(
         self,
@@ -174,10 +167,9 @@ class DualKeyCollection(ConfigCollection[TKeyEntry]):
         arguments = CollectionAddArguments(
             entry_type, uid, deepcopy(payload), regenerate_uuids, source_uid
         )
+        view = self._read_view()
         resolved = (
-            self.effective._entry_types[entry_type]
-            if isinstance(entry_type, str)
-            else entry_type
+            view._entry_types[entry_type] if isinstance(entry_type, str) else entry_type
         )
         self._check_entry_type(resolved)
         initial = deepcopy(payload or {})
@@ -219,18 +211,20 @@ class DualKeyCollection(ConfigCollection[TKeyEntry]):
     ) -> None:
         if self.activation_state != NodeState.ACTIVE:
             raise ValueError("须先 activate")
-        uid = self._key_uid(uid)
-        old = self.effective.data[uid]
+        view = self._read_view()
+        uid = view._key_uid(uid)
+        old = view.data[uid]
         self._require_write_access()
         old._require_write_access()
         self._check_entry_type(entry_type)
+        index, tombstone = old._collection_index, old._tombstone
         initial = deepcopy(payload)
-        initial.setdefault("info", {}).setdefault("index", old.info.index)
-        initial["info"]["tombstone"] = old.info.tombstone
-        if self._initial_index(entry_type, initial) != old.info.index:
+        initial.setdefault("info", {}).setdefault("index", index)
+        initial["info"]["tombstone"] = tombstone
+        if self._initial_index(entry_type, initial) != index:
             raise ValueError("类型替换不能更改 index")
-        if old.info.tombstone:
-            initial = {"info": {"index": old.info.index, "tombstone": True}}
+        if tombstone:
+            initial = {"info": {"index": index, "tombstone": True}}
         self._stage(
             StagedOp.collection_replace_type(entry_type, uid=uid, payload=initial)
         )
@@ -280,7 +274,7 @@ class DualKeyCollection(ConfigCollection[TKeyEntry]):
                     else type(entry).__name__ == op.entry_type.__name__
                 )
             }
-            async with config_manager.transaction():
+            async with config_manager.transaction(_local=True):
                 await super()._commit_op(op)
                 for uid, identity in expected.items():
                     entry = self.effective.data[uid]
@@ -291,7 +285,7 @@ class DualKeyCollection(ConfigCollection[TKeyEntry]):
             await super()._commit_op(op)
             return
         assert op.uid is not None
-        async with config_manager.transaction():
+        async with config_manager.transaction(_local=True):
             self._build_workspace()
             if op.kind == StageKind.COLLECTION_ADD:
                 assert op.entry_type is not None and op.payload is not None
@@ -337,8 +331,7 @@ class DualKeyCollection(ConfigCollection[TKeyEntry]):
             else:
                 entry = self[op.uid]
                 entry._require_write_access()
-                for guard in self._remove_guards:
-                    await guard(self, entry.uid, entry)
+                await self._check_remove(entry)
                 entry.info.tombstone = True
                 await entry.commit()
                 self.effective.order = [

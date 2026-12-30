@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING, Any
 from uuid import UUID
 
 if TYPE_CHECKING:
+    from app.config.core.remote import TransactionBridge
     from app.models.config import ScriptEntry, UserEntry
     from app.models.game_maintenance import MaintenanceWindow
     from app.models.notification import LocalNotice, NotificationImage, NotifyPayload
@@ -33,11 +34,14 @@ from app.execution_session.errors import SessionUnavailable, SessionUnsupported
 from app.execution_session.protocol import Frame, Reader, Writer
 from app.execution_session.rpc_bridge import Bridge as Channel
 
+from .config_methods import TRANSACTION_SERVICES
+
 
 class Bridge(Channel):
     def __init__(self, reader: Reader, writer: Writer):
         super().__init__(reader, writer)
         self.statistics: set[str] = set()
+        self.config: TransactionBridge | None = None
 
     async def send(self, id: str, type: str, data: Any = None) -> bool:
         from app.core.ws import protocol
@@ -46,6 +50,17 @@ class Bridge(Channel):
             raise SessionUnsupported("未授权的执行器消息")
         await self.call("notice", notice=data.model_dump(mode="json"))
         return True
+
+    async def call(self, method: str, **data: object) -> Any:
+        if method in TRANSACTION_SERVICES:
+            from .config_client import ConfigClient
+
+            client = ConfigClient.current()
+            if client is not None and client.in_transaction():
+                return await client.service(method, data)
+            if client is not None:
+                data["account_leases"] = list(client.account_leases.get())
+        return await super().call(method, **data)
 
 
 def pack_payload(payload: NotifyPayload) -> Frame:
@@ -277,15 +292,28 @@ class Notifications:
         return result
 
 
-async def mount_plans(snapshots: Frame, plan_type: type | None) -> None:
+async def mount_plans(
+    snapshots: Frame, plan_type: type | None, *, views: Frame | None = None, client=None
+) -> None:
     if not snapshots:
         return
     from app.core import Config
 
     if plan_type is None:
         raise SessionUnsupported("插件未声明引用的计划类型")
+    from app.config.core.collection import CollectionOrderItem
+
     for uid, payload in snapshots.items():
-        if uid not in Config.PlanConfig:
+        if client is not None and (view := (views or {}).get(uid)) is not None:
+            if view["lease"] not in client.roots:
+                plan = client.mount(
+                    cls=plan_type, view=view, snapshot=payload, parent=Config.PlanConfig
+                )
+                Config.PlanConfig.data[plan.uid] = plan
+                Config.PlanConfig.order.append(
+                    CollectionOrderItem(uid=plan.uid, type=plan_type.__name__)
+                )
+        elif uid not in Config.PlanConfig:
             Config.PlanConfig.add(plan_type, uid=uid, payload=payload)
     await Config.PlanConfig.commit()
 
@@ -300,12 +328,14 @@ class Accounts:
         plan_type: type | None = None,
         script_entry: ScriptEntry | None = None,
     ):
+        from .config_client import ConfigClient
+
+        self.config = ConfigClient.current() or ConfigClient(bridge)
         self.plan_type = plan_type
         self.bridge = bridge
         self.user_type = user_type
         self.script_entry = script_entry
-        self._mounted_users: dict[str, UserEntry] = {}
-        self._targets: dict[str, tuple[str, str]] = {}
+        self._mounted_users: dict[str, tuple[UserEntry, str]] = {}
 
     @asynccontextmanager
     async def open(self, user: TaskUserItem) -> AsyncIterator[UserEntry | None]:
@@ -359,42 +389,37 @@ class Accounts:
         uid = str(user.uid)
         if uid not in self._mounted_users:
             raise SessionUnavailable("账号快照尚未挂载")
-        result = await self.bridge.call("acquire_user_game", uid=uid)
+        lease = self._mounted_users[uid][1]
+        result = await self.bridge.call("acquire_user_game", uid=uid, lease=lease)
         if "unsupported" in result:
+            # 宿主已释放此账号，组内其他账号的下一次请求不能再携带它。
+            self._unmount(user)
             raise SessionUnsupported(result["unsupported"])
         scope = ExitStack()
         try:
             game = result["game"]
             await mount_client(game, scope=scope)
-            if game is not None:
-                await self._restore_game_targets(uid, game)
             yield
         finally:
             try:
                 scope.close()
             finally:
-                await self.bridge.call("release_user_game", uid=uid)
+                await self.bridge.call("release_user_game", uid=uid, lease=lease)
 
-    async def _restore_game_targets(self, uid: str, game: Frame) -> None:
-        from app.config import config_manager
-        from app.config.task_fields import _temporary_binding
-
-        # 整组快照可能先于客户端挂载而丢失引用。仅恢复已锁定、目标完全
-        # 相同的本轮快照，不为组内其他设备预订资源或写回宿主。
-        target = game["uid"], game["device_id"]
-        for key, account in self._mounted_users.items():
-            if key != uid and self._targets.get(key) != target:
-                continue
-            if (
-                str(account.game.game_id),
-                str(account.game.device_id),
-            ) == target:
-                continue
-            with _temporary_binding(account):
-                async with config_manager.transaction():
-                    account.game.game_id, account.game.device_id = target
-                    account.game.unavailable_reason = ""
-                    await account.commit()
+    def _unmount(self, user: TaskUserItem) -> None:
+        uid = str(user.uid)
+        mounted = self._mounted_users.pop(uid, None)
+        if mounted is None:
+            return
+        entry, lease = mounted
+        self.config.release(lease)
+        if self.script_entry is not None:
+            users = self.script_entry.users
+            if users._remote is None and users.data.get(entry.uid) is entry:
+                del users.data[entry.uid]
+                users.order[:] = [item for item in users.order if item.uid != entry.uid]
+            entry._parent_ref = None
+        self.bridge.statistics.discard(user.info.user_id)
 
     @asynccontextmanager
     async def _mount(
@@ -407,54 +432,40 @@ class Accounts:
         if "unsupported" in result:
             raise SessionUnsupported(result["unsupported"])
         users = self.script_entry.users if self.script_entry is not None else None
-        entry: UserEntry | None = None
-        mounted = False
         try:
             from app.config.core.collection import CollectionOrderItem
             from app.models.notification.report_view import mount_task_policy
 
-            await mount_plans(result["plans"], self.plan_type)
-            if result["statistics"]:
-                self.bridge.statistics.add(user.info.user_id)
-            entry = self.user_type.build(
-                uid=user.info.user_id,
-                payload=mount_task_policy(
+            await mount_plans(
+                result["plans"],
+                self.plan_type,
+                views=result.get("plan_views"),
+                client=self.config,
+            )
+            entry = self.config.mount(
+                cls=self.user_type,
+                view=result["view"],
+                snapshot=mount_task_policy(
                     self.user_type, result["snapshot"], result.get("report_policy")
                 ),
                 parent=users,
+                account=True,
             )
-            await entry.activate()
-            if users is not None:
+            self._mounted_users[uid] = entry, result["view"]["lease"]
+            if result["statistics"]:
+                self.bridge.statistics.add(user.info.user_id)
+            if users is not None and users._remote is None:
                 # 仅在子执行器内存挂载到 script_entry.users，不触发集合增删信号或宿主落盘。
                 users.data[entry.uid] = entry
                 users.order.append(
                     CollectionOrderItem(uid=entry.uid, type=type(entry).__name__)
                 )
-                mounted = True
-            from .changes import RuntimeChanges
-
-            changes = RuntimeChanges(entry, uid, self.bridge, result["snapshot"])
-            target = result["snapshot"].get("game") or {}
-            self._targets[uid] = (
-                str(target.get("game_id")),
-                str(target.get("device_id")),
-            )
-            self._mounted_users[uid] = entry
             yield entry
-            if changes.failure:
-                raise changes.failure
         finally:
-            self._targets.pop(uid, None)
-            self._mounted_users.pop(uid, None)
-            if users is not None and entry is not None:
-                if mounted and users.data.get(entry.uid) is entry:
-                    users.data.pop(entry.uid, None)
-                    users.order[:] = [
-                        item for item in users.order if item.uid != entry.uid
-                    ]
-                entry._parent_ref = None
-            self.bridge.statistics.discard(user.info.user_id)
-            await self.bridge.call("release_user", uid=uid)
+            self._unmount(user)
+            await self.bridge.call(
+                "release_user", uid=uid, lease=result["view"]["lease"]
+            )
 
 
 class WorkerDownloads:

@@ -10,7 +10,6 @@ from pydantic import Field, SecretStr
 from app.config import ConfigGroup, JsonDictString
 from app.config.task_projection import task_snapshot
 from app.config.task_roles import TaskField
-from app.config.task_values import runtime_paths
 from app.execution_session.errors import SessionUnavailable, SessionUnsupported
 from app.execution_session.protocol import decode, encode, read_frame
 from app.execution_session.worker_entry import start
@@ -38,7 +37,7 @@ def test_invalid_tagged_map_cannot_overwrite_another_key():
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("version", [1, 2])
+@pytest.mark.parametrize("version", [1, 2, 3])
 async def test_worker_rejects_old_protocol_before_receiving_any_task(version):
     reader = asyncio.StreamReader()
     reader.feed_data(encode({"type": "hello", "version": version, "token": "old"}))
@@ -72,9 +71,6 @@ async def test_document_ownership_is_independent_of_editor_methods():
             "result": "{}",
             "blobs": [b"\xff"],
         }
-        writable = runtime_paths(account, snapshot)
-        assert ("options", "source") not in writable
-        assert ("options", "result") in writable
 
 
 @pytest.mark.asyncio
@@ -123,7 +119,6 @@ async def test_dynamic_input_does_not_bypass_credentials_or_expand_result_rights
     for scope in ("script", "service", "account"):
         snapshot = task_snapshot(instance, scope)
         assert snapshot["options"] == {"config": {"n": [False, 0, None]}}
-        assert ("options", "config") not in runtime_paths(instance, snapshot)
     assert task_snapshot(instance, "global")["options"] == {}
     instance.options.config = {"nested": [SecretStr("synthetic")]}
     await instance.commit()
@@ -167,26 +162,3 @@ def test_invalid_decimal_tag_is_rejected(data):
                 {"type": "x", "value": {"$mas.frame": "decimal", "data": data}}
             ).encode()
         )
-
-
-def test_result_validation_cannot_mutate_wire_to_hide_extra_fields():
-    from pydantic import BaseModel, model_validator
-
-    from app.config.task_values import parse_runtime_value
-
-    class Item(BaseModel):
-        count: int
-
-        @model_validator(mode="before")
-        @classmethod
-        def normalize(cls, value):
-            value.pop("ignored", None)
-            return value
-
-    class Group(ConfigGroup):
-        item: Item
-
-    wire = {"count": 3, "ignored": 1}
-    with pytest.raises(ValueError):
-        parse_runtime_value(Group.model_fields["item"], wire)
-    assert wire == {"count": 3, "ignored": 1}

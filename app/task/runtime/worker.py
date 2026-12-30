@@ -74,7 +74,10 @@ async def serve(
         if log is not None:
             log("worker_business_started")
         try:
-            await execute(request, bridge, log=log)
+            from app.config.core.remote import worker_bridge
+
+            with worker_bridge(lambda: bridge.config):
+                await execute(request, bridge, log=log)
         except asyncio.CancelledError:
             result = terminal(None, True)
         except Exception as error:
@@ -92,9 +95,8 @@ async def serve(
         if bridge.disconnected:
             return
         bridge.emit(result)
-        await bridge.outbox.join()
 
-    await bridge.serve(run)
+    await bridge.pump(run)
 
 
 async def execute(
@@ -143,9 +145,21 @@ async def execute(
     service_registry = ServiceRegistry()
     worker_plugin.bind_registry(service_registry)
 
-    config.setting = GlobalConfig.build(payload=request.get("setting") or {})
-    await config.setting.activate()
-    await config.setting.lock_s()
+    from app.config.core.remote import transaction_bridge
+
+    from .config_client import ConfigClient
+
+    config_client = ConfigClient(bridge)
+    if "config_session" in request:
+        config_client.epoch = request["config_session"]
+        bridge.on_change = config_client.changed
+    if view := request.get("setting_view"):
+        config.setting = config_client.mount(
+            cls=GlobalConfig, view=view, snapshot=request["setting"]
+        )
+    else:
+        config.setting = GlobalConfig.build(payload=request.get("setting") or {})
+        await config.setting.activate()
 
     config.GameConfig = ConfigCollection.build([GameEntry], name="games")
     await config.GameConfig.activate()
@@ -178,7 +192,12 @@ async def execute(
     }
     for model in (decl.script_type, decl.user_type):
         model.related_config = dict(refs)
-    await mount_plans(request["plans"], decl.plan_type)
+    await mount_plans(
+        request["plans"],
+        decl.plan_type,
+        views=request.get("plan_views"),
+        client=config_client,
+    )
 
     assembled_plugins: list[tuple[str, object, object]] = []
     max_ops = max(1, int(config.setting.plugin.max_operations))
@@ -187,6 +206,10 @@ async def execute(
     token = current_process_scope.set(scope)
     ticket = None
     config_scope = ExitStack()
+    if "config_session" in request:
+        config_scope.callback(
+            transaction_bridge.reset, transaction_bridge.set(config_client)
+        )
     try:
         await mount_client(request["game"], scope=config_scope)
         for name, cls, payload in service_plan(plugin, request, service_specs):
@@ -195,6 +218,7 @@ async def execute(
                     name=name,
                     plugin_cls=cls,
                     config_payload=payload,
+                    configs=request.get("plugin_configs", {}),
                     service_registry=service_registry,
                     worker_plugin=worker_plugin,
                     max_operations=max_ops,
@@ -203,23 +227,27 @@ async def execute(
 
         config.ScriptConfig.add_type(decl.script_type)
         await config.ScriptConfig.commit()
-        entry = decl.script_type.build(
-            uid=tree["info"]["script_id"],
-            payload=mount_task_policy(
-                decl.script_type, request["config"], request.get("report_policy")
-            ),
-            parent=config.ScriptConfig,
+        payload = mount_task_policy(
+            decl.script_type, request["config"], request.get("report_policy")
         )
-        await entry.activate()
+        if "config_session" in request:
+            entry = config_client.mount(
+                cls=decl.script_type,
+                view=request["script_view"],
+                snapshot=payload,
+                parent=config.ScriptConfig,
+            )
+        else:
+            entry = decl.script_type.build(
+                uid=tree["info"]["script_id"],
+                payload=payload,
+                parent=config.ScriptConfig,
+            )
+            await entry.activate()
         # 仅内存挂载当前托管，避免触发 ScriptConfig 的增删信号或落盘。
         config.ScriptConfig.data[entry.uid] = entry
         config.ScriptConfig.order.append(
             CollectionOrderItem(uid=entry.uid, type=decl.script_type.__name__)
-        )
-        from .changes import RuntimeChanges
-
-        script_changes = RuntimeChanges(
-            entry, tree["script"], bridge, request["config"]
         )
         _task, script = await mirror.restore(tree)
         config_scope.enter_context(_automatic_task_config(entry, _task.mode))
@@ -285,9 +313,6 @@ async def execute(
                         "lines": user._completion_details,
                     }
                 )
-        await config_manager.flush()
-        if script_changes.failure:
-            raise script_changes.failure
     finally:
         try:
             if ticket is not None:
@@ -311,6 +336,8 @@ async def execute(
                             pass
                 finally:
                     config_scope.close()
+    # 执行器退出只保存自身的运行数据。专项显式调用 flush 时才通过桥接保存宿主配置。
+    await config_manager.flush()
     if expander.error:
         raise expander.error
     if expander.cancelled:

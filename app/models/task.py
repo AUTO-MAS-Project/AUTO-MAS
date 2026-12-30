@@ -162,7 +162,7 @@ class LogRecord(RuntimeEntry):
         super().__init__(info=info, **values)
 
     async def append_content(self, *lines):
-        async with config_manager.transaction():
+        async with config_manager.transaction(_local=True):
             await self.set_state(content=[*self.info.content, *lines])
 
     @property
@@ -371,7 +371,7 @@ class TaskScriptItem(RuntimeEntry):
         ):
             raise RuntimeError("发布后的插件用户快照不可替换")
         params = {u.user_id: u.info.params for u in self.users.values()}
-        async with config_manager.transaction():
+        async with config_manager.transaction(_local=True):
             for uid in list(self.users.keys()):
                 self.users.remove(uid)
             await self.users.commit()

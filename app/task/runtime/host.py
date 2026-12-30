@@ -1,5 +1,6 @@
 """主进程持有运行树和资源票据，按本轮授权提供任务服务。"""
 
+import asyncio
 import secrets
 from contextlib import AsyncExitStack
 from typing import TYPE_CHECKING
@@ -7,7 +8,6 @@ from urllib.parse import urlsplit
 from uuid import UUID
 
 from app.config.task_projection import _has_projected_reference, task_snapshot
-from app.config.task_values import RuntimePaths, runtime_paths
 from app.execution_session.errors import SessionUnavailable, SessionUnsupported
 from app.execution_session.manager import SessionLease
 from app.execution_session.protocol import Frame
@@ -16,6 +16,7 @@ from app.execution_session.types import WorkerLaunchSpec
 from app.models.notification import report_view
 
 from . import mirror
+from .config_host import ConfigSession
 from .games import GameReservations
 from .operations import dispatch_service
 from .outcome import check_terminal
@@ -82,17 +83,18 @@ class RemoteL3Runner(WorkerChannel):
         self.script = script
         self.entry = entry
         self._script_token = entry._lock_x
-        self._script_paths: RuntimePaths = frozenset()
-        self._user_paths: dict[str, RuntimePaths] = {}
+        self.config = ConfigSession(self.dispatch)
+        self._user_views: dict[str, str] = {}
+        self._plan_views: dict[UUID, Frame] = {}
+        self._game_views: dict[str, str] = {}
         super().__init__()
         self.games = GameReservations()
         self._cleanup = AsyncExitStack()
-        self._plans: dict[UUID, Frame] = {}
         self._download_owner = f"worker:{script.uid}:{secrets.token_hex(16)}"
         self._downloads: dict[str, DownloadRequest] = {}
         self._held: dict[str, tuple[UserEntry, LockTicket]] = {}
-        self._game_leases: set[str] = set()
-        self._failed_game_leases: set[str] = set()
+        self._game_leases: dict[str, str] = {}
+        self._failed_game_leases: dict[str, str] = {}
 
     async def _referenced_plans(
         self, entry: "ScriptEntry | UserEntry", snapshot: Frame
@@ -108,24 +110,21 @@ class RemoteL3Runner(WorkerChannel):
                 snapshot, group, name, key
             ):
                 continue
-            if key in self._plans:
-                snapshots[str(key)] = self._plans[key]
-                continue
             plan = Config.PlanConfig.get(key)
             if plan is None:
                 raise SessionUnsupported("引用的计划已删除")
-            ticket = await plan.lock_s()
-            self._cleanup.push_async_callback(plan.unlock, ticket)
-            snapshots[str(key)] = self._plans[key] = task_snapshot(plan, "plan")
+            self._plan_views[key] = self.config.plan_view(plan)
+            snapshots[str(key)] = task_snapshot(plan, "plan")
         return snapshots
 
     async def _release(self, uid: str) -> None:
         entry, ticket = self._held[uid]
         # 账号授权立即撤销。L3 独立持有设备到本段派发结束，不保留账号锁或路径。
         try:
-            await entry.unlock(ticket)
+            if key := self._user_views.pop(uid, None):
+                await self.config.detach(key)
         finally:
-            self._user_paths.pop(uid, None)
+            await entry.unlock(ticket)
             del self._held[uid]
 
     async def _lock_user(self, uid: str) -> bool | str:
@@ -164,13 +163,40 @@ class RemoteL3Runner(WorkerChannel):
             plans = await self._referenced_plans(entry, payload)
         except SessionUnsupported as error:
             return await self._failed_user_resource(uid, error)
-        self._user_paths[uid] = runtime_paths(entry, payload)
+        view = self.config.attach(
+            entry,
+            current=lambda: (
+                self.entry.users.get(entry.uid) is entry and uid in self._held
+            ),
+            token=self._held[uid][1].token,
+            projection=payload,
+        )
+        self._user_views[uid] = view["lease"]
         return {
+            "view": view,
+            "plan_views": {key: self._plan_views[UUID(key)] for key in plans},
             "plans": plans,
             "snapshot": payload,
             "report_policy": report_view.task_policy(entry),
             "statistics": bool(Notify.user_statistic_targets(entry)),
         }
+
+    def _bind_game(self, owner: str, payload: Frame | None) -> None:
+        if payload is None:
+            return
+        from app.core import Config
+
+        game = Config.GameConfig[payload["uid"]]
+        view = self.config.attach(
+            game,
+            projection=payload["snapshot"],
+            current=lambda: (
+                owner in self.games.tickets and Config.GameConfig.get(game.uid) is game
+            ),
+            shared=True,
+        )
+        self._game_views[owner] = view["lease"]
+        payload["view"] = view
 
     async def _acquire_user_game(self, uid: str) -> Frame:
         from app.plugin.base.game import DeviceSubscribeError
@@ -190,16 +216,25 @@ class RemoteL3Runner(WorkerChannel):
                 uid, entry, subscriber=self.script.root.uid, usage=user.info.name
             )
         except (SessionUnsupported, DeviceSubscribeError) as error:
+            generation = self._user_views[uid]
             failure = await self._failed_user_resource(uid, error)
             # 快照可能仍挂在分身；只允许它收尾，不再授权历史、通知或设备。
-            self._failed_game_leases.add(uid)
+            self._failed_game_leases[uid] = generation
             return failure
-        self._game_leases.add(uid)
+        self._game_leases[uid] = self._user_views[uid]
+        self._bind_game(uid, game)
+        if game is not None:
+            lease = self.config.leases[self._user_views[uid]]
+            lease.device = UUID(game["uid"]), UUID(game["device_id"])
         return {"game": game}
 
     async def _release_user_game(self, uid: str) -> None:
+        if (user := self._user_views.get(uid)) and user in self.config.leases:
+            self.config.leases[user].device = None
+        if (key := self._game_views.pop(uid, None)) and key in self.config.leases:
+            await self.config.detach(key)
         await self.games.release(uid)
-        self._game_leases.discard(uid)
+        self._game_leases.pop(uid, None)
 
     async def _release_held_user(self, uid: str) -> None:
         if uid in self._held:
@@ -214,7 +249,29 @@ class RemoteL3Runner(WorkerChannel):
         if not await Downloads.release(key, owner=self._download_owner, scoped=True):
             raise FluxdownCancelUnconfirmed("执行器下载未确认停写")
 
-    async def dispatch(self, method: str, data: Frame) -> object:
+    async def dispatch(
+        self, method: str, data: Frame, *, scope: list[str] | None = None
+    ) -> object:
+        # 配置代理在事务内代调服务时复用原执行者的授权；普通管道调用显式携带本轮范围。
+        if scope is None:
+            scope = self.config.scope.get(None)
+        held = self._held
+        if scope is not None:
+            held = {}
+            for uid, key in self._user_views.items():
+                if key in scope:
+                    self.config.leases[key].check()
+                    held[uid] = self._held[uid]
+        if method in {"acquire_user_game", "release_user_game", "release_user"}:
+            uid = data["uid"]
+            generation = (
+                self._game_leases.get(uid)
+                if method == "release_user_game"
+                else self._user_views.get(uid) or self._failed_game_leases.get(uid)
+            )
+            if not generation or data.get("lease") != generation:
+                raise SessionUnavailable("账号租约已失效")
+
         if method == "download":
             from app.core import Downloads
             from app.models.schema import DownloadRequest
@@ -274,7 +331,7 @@ class RemoteL3Runner(WorkerChannel):
 
             selected = frozenset(data["users"])
             if not selected or not selected.issubset(
-                str(entry.uid) for entry, _ in self._held.values()
+                str(entry.uid) for entry, _ in held.values()
             ):
                 raise SessionUnavailable("共享槽查询超出账号租约")
             with Plugin.execution_adapter(self.entry) as (decl, _):
@@ -299,48 +356,23 @@ class RemoteL3Runner(WorkerChannel):
                 raise SessionUnavailable("设备租约已失效")
             await self._release_user_game(uid)
             return None
-        if method == "patch_script":
-            from app.core import Config
-
-            from .changes import apply_patch
-
-            if (
-                self._script_token is None
-                or self.entry._lock_x != self._script_token
-                or data["uid"] != str(self.script.uid)
-                or Config.ScriptConfig.get(self.script.info.script_id) is not self.entry
-            ):
-                raise SessionUnavailable("托管租约已失效")
-            await apply_patch(
-                self.entry, data["patch"], self._script_paths, self._script_token
-            )
-            return None
-        if method == "patch_user":
-            from .changes import apply_patch
-
-            uid = data["uid"]
-            if uid not in self._held:
-                raise SessionUnavailable("账号租约已失效")
-            entry, ticket = self._held[uid]
-            if (
-                self.entry.users.get(self.script.users[uid].info.user_id) is not entry
-                or entry._lock_x != ticket.token
-            ):
-                raise SessionUnavailable("账号租约已失效")
-            await apply_patch(entry, data["patch"], self._user_paths[uid], ticket.token)
-            return None
+        if method.startswith("cfg."):
+            return await self.config.dispatch(method, data)
         if method == "release_user":
             uid = data["uid"]
             if uid in self._failed_game_leases:
-                self._failed_game_leases.remove(uid)
+                del self._failed_game_leases[uid]
             elif uid not in self._held:
                 raise SessionUnavailable("账号租约已失效")
             else:
                 await self._release(uid)
             return None
-        return await dispatch_service(self.script, self._held, method, data)
+        return await dispatch_service(self.script, held, method, data)
 
     async def handle_message(self, message: Frame) -> Frame | None:
+        if message["type"] == "close_owner":
+            await self.config.dispatch("cfg.close_owner", message)
+            return None
         match message["type"]:
             case "recovery":
                 from app.core.script_update_recovery import RecoveryIncident
@@ -363,7 +395,9 @@ class RemoteL3Runner(WorkerChannel):
                 reply = {"type": "reply", "id": message["id"]}
                 try:
                     reply["value"] = await self.dispatch(
-                        message["method"], message["data"]
+                        message["method"],
+                        message["data"],
+                        scope=message["data"].get("account_leases", []),
                     )
                 except FluxdownCancelUnconfirmed:
                     raise
@@ -376,6 +410,50 @@ class RemoteL3Runner(WorkerChannel):
             case _:
                 await mirror.apply(self.script, message)
         return None
+
+    def concurrent(self, message: Frame) -> bool:
+        return message["type"] == "close_owner" or (
+            message["type"] == "call" and message["method"].startswith("cfg.")
+        )
+
+    def watch_progress(self, progress):
+        return self.config.watch_progress(progress)
+
+    async def on_connected(self, send):
+        self.config.send = send
+
+    async def on_disconnected(self):
+        await self.config.close()
+        self._user_views.clear()
+
+    async def changes(self, send) -> None:
+        from app.config import config_manager
+
+        loop = asyncio.get_running_loop()
+        ready = asyncio.Event()
+        dirty: set[UUID] = set()
+
+        def mark(sources: frozenset[UUID]) -> None:
+            dirty.update(sources)
+            ready.set()
+
+        def changed(sources: frozenset[UUID]) -> None:
+            loop.call_soon_threadsafe(mark, sources)
+
+        with config_manager.observe_changes(changed):
+            while True:
+                await ready.wait()
+                ready.clear()
+                views = [
+                    state
+                    for lease in self.config.leases.values()
+                    if lease.root.uid in dirty
+                    and lease.current()
+                    and (state := lease.snapshot()) is not None
+                ]
+                dirty.clear()
+                if views:
+                    await send({"type": "cfg.changed", "views": views})
 
     async def run(
         self, lease: SessionLease, module: str, spec: WorkerLaunchSpec
@@ -460,7 +538,63 @@ class RemoteL3Runner(WorkerChannel):
             "config": config_snapshot,
             "report_policy": report_view.task_policy(self.entry),
         }
-        self._script_paths = runtime_paths(self.entry, request["config"])
+        from app.config import ConfigEntry
+
+        self._bind_game("script", game)
+        request["config_session"] = self.config.epoch
+        if used_plugins:
+            from app.core import Plugin
+
+            for record in Plugin.list_plugins():
+                name = record.info.plugin_name
+                plugin_config = record._config
+                if name not in used_plugins or not isinstance(
+                    plugin_config, ConfigEntry
+                ):
+                    continue
+                payload = task_snapshot(
+                    plugin_config, "service", excluded_groups=report_view.SOURCE_GROUPS
+                )
+
+                def current_plugin(r=record, cfg=plugin_config) -> bool:
+                    return r._config is cfg
+
+                request.setdefault("plugin_configs", {})[name] = {
+                    "snapshot": payload,
+                    "view": self.config.attach(
+                        plugin_config,
+                        current=current_plugin,
+                        shared=True,
+                        allowed=payload,
+                        projection=payload,
+                    ),
+                }
+        request["script_view"] = self.config.attach(
+            self.entry,
+            token=self._script_token,
+            projection=config_snapshot,
+            current=lambda: (
+                self._script_token is not None
+                and Config.ScriptConfig.get(self.script.info.script_id) is self.entry
+            ),
+        )
+        request["plan_views"] = {
+            key: self._plan_views[UUID(key)] for key in request["plans"]
+        }
+        if isinstance(getattr(Config, "setting", None), ConfigEntry):
+            setting = Config.setting
+            allowed = {
+                name: dict(fields)
+                for name, fields in setting_snapshot.items()
+                if isinstance(fields, dict) and name not in report_view.SOURCE_GROUPS
+            }
+            allowed.get("Update", {}).pop("ProxyAddress", None)
+            request["setting_view"] = self.config.attach(
+                setting,
+                current=lambda: Config.setting is setting,
+                allowed=allowed,
+                shared=True,
+            )
         await self.exchange(lease, spec, request)
 
 
@@ -470,5 +604,10 @@ async def run_remote_script(
     entry: "ScriptEntry",
     module: str,
     spec: WorkerLaunchSpec,
+    *,
+    stop: asyncio.Event | None = None,
 ) -> None:
-    await RemoteL3Runner(script, entry).run(lease, module, spec)
+    runner = RemoteL3Runner(script, entry)
+    if stop is not None:
+        runner.stop = stop
+    await runner.run(lease, module, spec)

@@ -100,10 +100,12 @@ PLUGIN = Plugin
 
 宿主在子执行器中自动代理或屏蔽框架层差异：
 
-- **已由宿主代理**：`History.record`（仅本租约账号、忽略附件）、允许范围内的 `Notify` 调用、`Downloads`（经 `prefetch_paths` 与远端下载协调）、`GameMaintenance.get_active`、任务树状态镜像、账号租约与引用计划快照（`account_scope` / `account_group_scope` / `account_game_scope` / `used_slots`）、客户端游戏互斥票与本地控制器挂载、任务结果字段回写、`TASK_NOTICE` 及安装恢复事件上报。
+- **已由宿主代理**：`History.record`（仅本租约账号、忽略附件）、允许范围内的 `Notify` 调用、`Downloads`（经 `prefetch_paths` 与远端下载协调）、`GameMaintenance.get_active`、任务树状态镜像、账号租约与引用计划（`account_scope` / `account_group_scope` / `account_game_scope` / `used_slots`）、客户端游戏互斥票与本地控制器挂载、受管配置读写与显式事务、`TASK_NOTICE` 及安装恢复事件上报。
 - **子执行器限制**：仅支持客户端游戏（`game.info.type == "client"`），不支持模拟器游戏；`Config` 为受限视图（仅内存挂载当前托管与租约账号／引用计划，`managed_configs_loaded()` 与 `script_config_loaded_intact()` 恒为 `False`）；`Plugin` 为只读视图（仅开放 `services.get` / `require` / `list_services` / `accepting`，拒绝生命周期和管理操作）；宿主会按 `requires` / `wants` 装配依赖的非游戏服务插件（跳过 `GameAdapterPlugin`），但不挂载工具页。
 
-`auto_mas_core.execution_session.is_worker()` 供工具或服务跳过仅主桌面可用的资源。专项的常规执行流程无需判断当前桌面。
+任务取得配置后可在任意阶段修改并显式提交。字段赋值按当前 Task 暂存，`commit()` 和 `update()` 在调用处返回或抛错。跨账号回滚、文件保存和子会话视图范围见[自动任务配置](plugin/host-maintenance.md#自动任务配置运行树之外的数据)。
+
+`auto_mas_core.execution_session.is_worker()` **严格限定**用于两类场景：
 
 ### 自动代理准备与共享槽
 

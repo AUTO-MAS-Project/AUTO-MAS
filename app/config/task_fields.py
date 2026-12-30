@@ -6,6 +6,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
+from datetime import datetime, time
 from decimal import Decimal
 from functools import lru_cache
 from typing import TYPE_CHECKING, Any, get_args
@@ -14,9 +15,7 @@ from pydantic import BaseModel
 
 from .fields import (
     LegacyMarker,
-    RefField,
     UiVisibility,
-    is_reactive_model_field,
     unwrap_ann,
 )
 from .fields.exposure import _has_opaque_type, is_secret_field
@@ -33,56 +32,38 @@ if TYPE_CHECKING:
 @dataclass
 class _TaskWrites:
     root: ConfigEntry
-    accounts: ConfigNode | None = None
     read_only: bool = False
     active: bool = True
+
+    @contextmanager
+    def bind(self) -> Iterator[None]:
+        """切换当前执行者的写入上下文，生命周期由任务或租约持有者管理。"""
+        token = _writes.set((*_writes.get(), self))
+        try:
+            yield
+        finally:
+            _writes.reset(token)
 
 
 _writes: ContextVar[tuple[_TaskWrites, ...]] = ContextVar(
     "config_task_writes", default=()
 )
-_binding: ContextVar[ConfigEntry | None] = ContextVar(
-    "config_task_binding", default=None
-)
 
 
 @contextmanager
-def _task_writes(
-    root: ConfigEntry, *, accounts: ConfigNode | None = None, read_only: bool = False
-) -> Iterator[None]:
+def _task_writes(root: ConfigEntry, *, read_only: bool = False) -> Iterator[None]:
     stack = _writes.get()
     if stack:
         current = stack[-1]
-        if (
-            current.active
-            and current.root is root
-            and current.accounts is accounts
-            and current.read_only == read_only
-        ):
+        if current.active and current.root is root and current.read_only == read_only:
             yield
             return
-    scope = _TaskWrites(root, accounts, read_only)
-    token = _writes.set((*stack, scope))
+    scope = _TaskWrites(root, read_only=read_only)
     try:
-        yield
+        with scope.bind():
+            yield
     finally:
         scope.active = False
-        _writes.reset(token)
-
-
-@contextmanager
-def _temporary_binding(entry: ConfigEntry) -> Iterator[None]:
-    """设备拥有者只补当前分身快照的订阅绑定，不改变持久角色。"""
-    with _task_writes(entry):
-        token = _binding.set(entry)
-        try:
-            yield
-        finally:
-            _binding.reset(token)
-
-
-def _in_temporary_binding() -> bool:
-    return _binding.get() is not None
 
 
 def _matching_task_writes(entry: ConfigNode) -> tuple[_TaskWrites, ...]:
@@ -104,15 +85,10 @@ def _under_task_writes(entry: ConfigNode) -> bool:
     return bool(_matching_task_writes(entry))
 
 
-def _require_task_result_entry(entry: ConfigEntry) -> None:
-    # 账号 RPC 的窄作用域不覆盖宿主原托管的规则；信号跨节点仍复核两层。
-    for scope in _matching_task_writes(entry):
-        if scope.read_only:
-            raise ValueError("执行前检查只读取任务配置")
-        if entry is not scope.root and (
-            scope.accounts is None or entry.parent is not scope.accounts
-        ):
-            raise ValueError("自动任务不能修改嵌套配置")
+def _check_task_access(node: ConfigNode) -> None:
+    """候选能力查询不应修改配置。正式任务没有阶段或字段用途限制。"""
+    if any(scope.read_only for scope in _matching_task_writes(node)):
+        raise ValueError("执行前检查只读取任务配置")
 
 
 def _typed_key(value: Any) -> tuple[type, Any]:
@@ -121,6 +97,8 @@ def _typed_key(value: Any) -> tuple[type, Any]:
         return type(value), tuple(map(_typed_key, value))
     if isinstance(value, frozenset):
         return type(value), frozenset(map(_typed_key, value))
+    if isinstance(value, (datetime, time)):
+        return type(value), (value.isoformat(), value.fold)
     if isinstance(value, Decimal):
         return type(value), value.as_tuple()
     if isinstance(value, float):
@@ -139,11 +117,10 @@ def _same_task_value(left: Any, right: Any) -> bool:
             _same_task_value(a, b) for a, b in zip(left, right, strict=True)
         )
     if isinstance(left, dict):
-        right_values = {_typed_key(key): value for key, value in right.items()}
+        # 仅调整映射顺序也是插件可观察的变更。
         return len(left) == len(right) and all(
-            (key_type := _typed_key(key)) in right_values
-            and _same_task_value(value, right_values[key_type])
-            for key, value in left.items()
+            _typed_key(k) == _typed_key(other) and _same_task_value(v, raw)
+            for (k, v), (other, raw) in zip(left.items(), right.items(), strict=True)
         )
     if isinstance(left, (set, frozenset)):
         return set(map(_typed_key, left)) == set(map(_typed_key, right))
@@ -226,97 +203,22 @@ def _legacy_aliases(
     return {key: tuple(targets) for key, targets in aliases.items()}
 
 
-def _contains_restricted_member(
-    annotation: object, *, private: bool, metadata=(), parents=()
-) -> bool:
-    """文档按字段替换：嵌入私有列不下发，含受限列不能整列写回。"""
-    from .fields.encrypted import EncryptedMarker
-    from .types import PathPolicy
-
+def _contains_private_member(annotation: object, parents=()) -> bool:
+    """含宿主私有成员的整字段不能下发或用缺省值覆盖。"""
     if annotation in parents:
         return False
     base, extra = unwrap_ann(annotation)
-    for marker in (*metadata, *extra):
-        if (
-            marker is _TaskField.HOST
-            or not private
-            and (
-                isinstance(marker, (PathPolicy, RefField, EncryptedMarker))
-                or isinstance(marker, _TaskField)
-                and marker is not _TaskField.RESULT
-                and (marker is not _TaskField.DOCUMENT or bool(parents))
-            )
-        ):
-            return True
-    if not private and _has_opaque_type(base):
+    if _TaskField.HOST in extra:
         return True
     lineage = (*parents, annotation)
     if isinstance(base, type) and issubclass(base, BaseModel):
         return any(
-            (
-                not private
-                and (
-                    is_secret_field(field)
-                    or is_reactive_model_field(field)
-                    or field.exclude
-                    or field.frozen
-                )
-            )
-            or _contains_restricted_member(
-                field.annotation,
-                private=private,
-                metadata=field.metadata,
-                parents=lineage,
-            )
+            _TaskField.HOST in field.metadata
+            or _contains_private_member(field.annotation, lineage)
             for model in base.__mro__
             for field in getattr(model, "model_fields", {}).values()
         )
-    return any(
-        _contains_restricted_member(arg, private=private, parents=lineage)
-        for arg in get_args(base)
-    )
-
-
-def _task_field(entry: ConfigEntry, group: str, name: str) -> _TaskField:
-    cls = type(entry)
-    model = type(entry.__dict__[group])
-    if group in cls._task_host_private_groups:
-        return _TaskField.HOST
-    roles = _group_roles(cls, group) | _field_roles(cls, model, group, name)
-    for role in (
-        _TaskField.HOST,
-        _TaskField.PREPARED,
-        _TaskField.INPUT,
-        _TaskField.BINDING,
-    ):
-        if role in roles:
-            return role
-    if (
-        (group, name) in _legacy_aliases(cls)
-        or any(
-            spec.exclude or spec.frozen or is_secret_field(spec)
-            for spec in _group_specs(cls, group)
-        )
-        or any(
-            is_secret_field(spec)
-            or is_reactive_model_field(spec)
-            or spec.exclude
-            or spec.frozen
-            or _contains_restricted_member(
-                spec.annotation, private=False, metadata=spec.metadata
-            )
-            for spec in _field_specs(cls, model, group, name)
-        )
-        or entry._ui_visibility(group, name) == UiVisibility.MASKED
-    ):
-        return _TaskField.INPUT
-    if _TaskField.DOCUMENT in roles and _TaskField.RESULT not in roles:
-        return getattr(model, "_task_document_role", _TaskField.PREPARED)
-    return _TaskField.RESULT
-
-
-def _is_task_result(entry: ConfigEntry, group: str, name: str) -> bool:
-    return _task_field(entry, group, name) is _TaskField.RESULT
+    return any(_contains_private_member(arg, lineage) for arg in get_args(base))
 
 
 def _private_task_inputs(entry: ConfigEntry, *, masked: bool = False) -> dict[str, Any]:
@@ -340,7 +242,7 @@ def _private_task_inputs(entry: ConfigEntry, *, masked: bool = False) -> dict[st
                 name
                 for name, field in model.model_fields.items()
                 if _TaskField.HOST in _field_roles(cls, model, group, name)
-                or _contains_restricted_member(field.annotation, private=True)
+                or _contains_private_member(field.annotation)
                 or (
                     masked
                     or _has_opaque_type(field.annotation)
@@ -389,7 +291,6 @@ def _checked_task_changes(
 ) -> dict[tuple[str, str], Any]:
     """返回整个本次操作真实修改的已声明字段及旧值；提供给事务信号。"""
     effective = entry.effective
-    binding = _binding.get()
     changed = {}
     for group, (fields, extras) in before.items():
         model = effective.__dict__[group]
@@ -398,11 +299,5 @@ def _checked_task_changes(
         for name, value in fields.items():
             if _same_task_value(model.__dict__.get(name), value):
                 continue
-            role = _task_field(entry, group, name)
-            if binding is not None:
-                if entry is not binding or role is not _TaskField.BINDING:
-                    raise ValueError(f"临时设备绑定不能修改其它配置：{group}.{name}")
-            elif role is not _TaskField.RESULT:
-                raise ValueError(f"此项不是自动任务结果：{group}.{name}")
             changed[group, name] = value
     return changed

@@ -9,7 +9,7 @@ import psutil
 
 from .errors import SessionCleanupUnconfirmed, SessionUnavailable
 from .manager import SessionLease
-from .protocol import VERSION, Frame, encode, receive
+from .protocol import VERSION, Frame, packets, receive
 from .provider import WorkerHandle
 from .types import WorkerLaunchSpec
 
@@ -25,16 +25,33 @@ class WorkerChannel(ABC):
     async def handle_message(self, message: Frame) -> Frame | None:
         """业务层返回可选应答。终态消息在返回前由业务层校验。"""
 
+    def concurrent(self, message: Frame) -> bool:
+        return False
+
+    def watch_progress(self, progress):
+        return None
+
+    async def on_connected(self, send):
+        pass
+
+    async def on_disconnected(self):
+        pass
+
+    async def changes(self, send):
+        pass
+
     async def drive(self, process: WorkerHandle, request: Frame) -> None:
         reader, writer = process.stdout, process.stdin
         assert reader is not None and writer is not None
 
+        sending = asyncio.Lock()
+
         async def send(message: Frame) -> None:
-            # 包括 hello 和大体积首包；此时尚未进入读侧心跳循环。
             try:
-                async with asyncio.timeout(_WRITE_TIMEOUT):
-                    writer.write(encode(message))
-                    await writer.drain()
+                async with asyncio.timeout(_WRITE_TIMEOUT), sending:
+                    for packet in packets(message):
+                        writer.write(packet)
+                        await writer.drain()
             except TimeoutError as error:
                 raise SessionUnavailable("执行器管道写入超时") from error
 
@@ -56,32 +73,86 @@ class WorkerChannel(ABC):
                 raise SessionUnavailable("子进程身份或协议版本不符")
         except psutil.Error as exc:
             raise SessionUnavailable("子进程身份或协议版本不符") from exc
+        await self.on_connected(send)
         await send(request)
         control = asyncio.create_task(controls())
+        ordinary = asyncio.Lock()
+        pending: set[asyncio.Task] = set()
+        failure = asyncio.get_running_loop().create_future()
+
+        async def handle(message: Frame) -> None:
+            if self.concurrent(message):
+                reply = await self.handle_message(message)
+            else:
+                async with ordinary:
+                    reply = await self.handle_message(message)
+            if reply is not None:
+                await send(reply)
+
+        def completed(task: asyncio.Task) -> None:
+            pending.discard(task)
+            if (
+                not task.cancelled()
+                and (error := task.exception()) is not None
+                and not failure.done()
+            ):
+                failure.set_result(error)
+
+        probe_id = 0
+        progress = asyncio.Event()
+
+        async def heartbeat() -> None:
+            nonlocal probe_id
+            while True:
+                await asyncio.sleep(10)
+                probe_id += 1
+                progress.clear()
+                owner = self.watch_progress(progress)
+                await send({"type": "ping", "id": probe_id, "business": owner})
+                async with asyncio.timeout(10):
+                    await progress.wait()
+
+        updates = asyncio.create_task(self.changes(send))
+        pulses = asyncio.create_task(heartbeat())
+        updates.add_done_callback(completed)
+        pulses.add_done_callback(completed)
         try:
             while True:
-                # 超时探测不能中断半帧读取，否则剩余正文会被误作下一帧长度。
                 reading = asyncio.create_task(receive(reader))
                 try:
-                    done, _ = await asyncio.wait([reading], timeout=10)
-                    if not done:
-                        await send({"type": "ping"})
-                    async with asyncio.timeout(10):
-                        message = await reading
+                    done, _ = await asyncio.wait(
+                        [reading, failure], return_when=asyncio.FIRST_COMPLETED
+                    )
+                    if failure in done:
+                        raise failure.result()
+                    message = reading.result()
                 finally:
                     if not reading.done():
                         reading.cancel()
                         await asyncio.gather(reading, return_exceptions=True)
-                if message["type"] == "pong":
-                    continue
-                reply = await self.handle_message(message)
-                if reply is not None:
-                    await send(reply)
-                if message["type"] == "terminal":
-                    return
+                match message["type"]:
+                    case "pong":
+                        # 请求推进可能早于心跳应答，迟到的应答不能确认下一轮。
+                        if message["id"] == probe_id:
+                            progress.set()
+                    case "terminal":
+                        if pending:
+                            await asyncio.gather(*pending)
+                        if failure.done():
+                            raise failure.result()
+                        await self.handle_message(message)
+                        return
+                    case _:
+                        # 镜像、普通服务互相保序。配置事务的后续帧始终可达其持有者。
+                        job = asyncio.create_task(handle(message))
+                        pending.add(job)
+                        job.add_done_callback(completed)
         finally:
-            control.cancel()
-            await asyncio.gather(control, return_exceptions=True)
+            tasks = (control, updates, pulses, *pending)
+            for task in tasks:
+                task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+            await self.on_disconnected()
 
     async def exchange(
         self, lease: SessionLease, spec: WorkerLaunchSpec, request: Frame

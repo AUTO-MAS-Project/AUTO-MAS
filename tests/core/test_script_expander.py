@@ -195,12 +195,17 @@ async def test_auto_proxy_prepare_runs_once_under_script_lock_and_process_scope(
         if outcome == "cancel":
             raise asyncio.CancelledError
         if outcome == "stopping":
-            # stop() marks cancelled before waiting for stop checks; the hook
-            # can finish during that wait without allowing another dispatch.
-            run.cancelled = True
-            await scope.run_checks()
+            from contextvars import Context
 
-    async def remote(*args):
+            async def save():
+                entry.info.name = "停止时保存"
+                await entry.commit()
+
+            scope.add_check("save", save, timeout=3)
+            # 外层停止请求没有正在运行的托管锁。停止检查仍属于本轮插件。
+            await asyncio.create_task(run.stop(), context=Context())
+
+    async def remote(*args, stop):
         assert entry.is_locked
         assert current_process_scope.get() is scopes[0]
         assert prefetch_paths.get() is outer_scope
@@ -264,6 +269,8 @@ async def test_auto_proxy_prepare_runs_once_under_script_lock_and_process_scope(
     assert run._plugin_process_scope is None
     assert current_process_scope.get() is None
     assert not entry.is_locked
+    if outcome == "stopping":
+        assert entry.info.name == "停止时保存"
     if target == "main":
         lease.release.assert_not_called()
     else:

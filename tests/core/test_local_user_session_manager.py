@@ -587,7 +587,7 @@ async def test_queue_dispatch_waits_for_the_next_local_login(monkeypatch, schedu
 
     monkeypatch.setattr(Bound, "ensure_ready", pause_new_b)
 
-    async def worker(lease, script, *_):
+    async def worker(lease, script, *_, stop):
         launches.append((script.name, lease.session.target, lease.session.session_id))
         if script is first:
             a_running.set()

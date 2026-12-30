@@ -27,7 +27,7 @@ from pydantic_core.core_schema import SerializerFunctionWrapHandler
 
 from ..errors import ConfigAggregateError, ConfigError, DeletedNodeError
 from ..signals import CollectionAddArguments, CollectionChangeEvent
-from ..task_fields import _under_task_writes
+from ..task_fields import _check_task_access, _under_task_writes
 from .manager import TransactionContext, config_manager
 from .node import ConfigNode, ExportContext, NodeState, _ActivationState
 from .staging import StagedOp, StageKind
@@ -89,6 +89,14 @@ class ConfigCollection(ConfigNode, Generic[TEntry]):
     _remove_guards: list[RemoveGuard[TEntry]] = PrivateAttr(default_factory=list)
     order: list[CollectionOrderItem] = Field(default_factory=list)
     data: dict[UUID, TEntry] = Field(default_factory=dict)
+
+    def __getattribute__(self, name: str) -> Any:
+        # order / data 是公开的原始结构，包含被可见性规则过滤的成员。
+        if name in ("order", "data"):
+            private = object.__getattribute__(self, "__pydantic_private__")
+            if private and (remote := private.get("_remote")) is not None:
+                return remote.query(self, name)
+        return super().__getattribute__(name)
 
     def __init__(
         self,
@@ -191,9 +199,10 @@ class ConfigCollection(ConfigNode, Generic[TEntry]):
             op.kind == StageKind.COLLECTION_ADD
             and self.activation_state == NodeState.INITIALIZING
         )
-        if not use_init and _under_task_writes(self):
-            raise ValueError("自动任务不能修改配置集合")
-        async with config_manager.transaction():
+        task_write = not use_init and _under_task_writes(self)
+        if task_write:
+            _check_task_access(self)
+        async with config_manager.transaction(_local=True, new_boundary=task_write):
             self._build_workspace()
             changed = True
 
@@ -242,8 +251,7 @@ class ConfigCollection(ConfigNode, Generic[TEntry]):
                 if entry.is_locked:
                     raise ValueError(f"成员已锁定，无法删除: {op.uid}")
                 # 先跑 remove_guard，再 mutate / send(remove)
-                for guard in self._remove_guards:
-                    await guard(self, op.uid, entry)
+                await self._check_remove(entry)
                 await entry._delete()
                 del self.effective.data[op.uid]
                 self.effective.order = [
@@ -300,8 +308,7 @@ class ConfigCollection(ConfigNode, Generic[TEntry]):
                     entry = self.effective.data[uid]
                     if entry.is_locked:
                         raise ValueError(f"成员已锁定，无法 remove_type: {uid}")
-                    for guard in self._remove_guards:
-                        await guard(self, uid, entry)
+                    await self._check_remove(entry)
                     await entry._delete()
                     del self.effective.data[uid]
                     self.effective.order = [
@@ -445,49 +452,67 @@ class ConfigCollection(ConfigNode, Generic[TEntry]):
 
     # ──────────────── 访问 ────────────────
 
-    def __getitem__(self, uid: UUID | str) -> TEntry:
+    def _read_view(self) -> Self:
+        return self.effective
+
+    def _key_uid(self, key: UUID | str) -> UUID:
+        return UUID(key) if isinstance(key, str) else key
+
+    def _visible(self, entry: TEntry) -> bool:
+        return not entry.deleted
+
+    def _lookup(self, key: UUID | str) -> TEntry:
         if self.deleted:
             raise DeletedNodeError(self.uid)
-        if isinstance(uid, str):
-            uid = UUID(uid)
-        entry = self.effective.data.get(uid)
+        uid = self._key_uid(key)
+        entry = self.data.get(uid)
         if entry is None:
             raise KeyError(uid)
-        if entry.deleted:
+        if not self._visible(entry):
             raise DeletedNodeError(entry.uid)
         return entry
 
+    def __getitem__(self, uid: UUID | str) -> TEntry:
+        if (remote := self._remote) is not None:
+            return remote.query(self, "item", uid)
+        return self._read_view()._lookup(uid)
+
     def __contains__(self, uid: UUID | str) -> bool:
-        if isinstance(uid, str):
-            try:
-                uid = UUID(uid)
-            except ValueError:
-                return False
-        if uid not in self.effective.data:
-            return False
-        return not self.effective.data[uid].deleted
+        return self.get(uid) is not None
+
+    def get(self, uid: UUID | str) -> TEntry | None:
+        """按 uid 取成员；不存在或已软删时返回 None。"""
+        if (remote := self._remote) is not None:
+            return remote.query(self, "get", uid)
+        view = self._read_view()
+        try:
+            return view._lookup(uid)
+        except (ValueError, KeyError, DeletedNodeError):
+            return None
+
+    def items(self) -> Iterator[tuple[UUID, TEntry]]:
+        if (remote := self._remote) is not None:
+            yield from remote.query(self, "items")
+            return
+        view = self._read_view()
+        for item in view.order:
+            entry = view.data.get(item.uid)
+            if entry is not None and self._visible(entry):
+                yield item.uid, entry
 
     def keys(self) -> Iterator[UUID]:
-        """可见（未软删）成员 uid，顺序同 ``order``。"""
-        for item in self.effective.order:
-            entry = self.effective.data.get(item.uid)
-            if entry is not None and not entry.deleted:
-                yield item.uid
+        """可见（未软删）成员 uid，顺序同 order。"""
+        for uid, _ in self.items():
+            yield uid
 
     def __len__(self) -> int:
+        if (remote := self._remote) is not None:
+            return remote.query(self, "len")
         return sum(1 for _ in self.keys())
 
     def values(self) -> Iterator[TEntry]:
-        for uid in self.keys():
-            yield self[uid]
-
-    def items(self) -> Iterator[tuple[UUID, TEntry]]:
-        for uid in self.keys():
-            yield uid, self[uid]
-
-    def get(self, uid: UUID | str) -> TEntry | None:
-        """按 uid 取成员；不存在或已软删时返回 ``None``。"""
-        return self[uid] if uid in self else None
+        for _, entry in self.items():
+            yield entry
 
     def iter_children(self) -> Iterator[ConfigNode]:
         yield from self.values()
@@ -496,9 +521,7 @@ class ConfigCollection(ConfigNode, Generic[TEntry]):
         """当前可选 Entry 类型（与 ``add`` 解析同一张表）。只读，不进事务。"""
         return [
             {"name": name, "qualname": cls.__qualname__}
-            for name, cls in sorted(
-                self.effective._entry_types.items(), key=lambda item: item[0]
-            )
+            for name, cls in sorted(self.entry_types.items(), key=lambda item: item[0])
         ]
 
     # ── 结构写：同步 stage，运行时须 await commit() ──
@@ -516,7 +539,13 @@ class ConfigCollection(ConfigNode, Generic[TEntry]):
         arguments = CollectionAddArguments(
             entry_type, uid, deepcopy(payload), regenerate_uuids, source_uid
         )
-        return self._stage_add(entry_type, uid, deepcopy(arguments.payload), arguments)
+        self._read_view()
+        return self._stage_add(
+            entry_type=entry_type,
+            uid=uid,
+            payload=deepcopy(arguments.payload),
+            arguments=arguments,
+        )
 
     def _stage_add(
         self,
@@ -572,7 +601,9 @@ class ConfigCollection(ConfigNode, Generic[TEntry]):
     @property
     def entry_types(self) -> dict[str, type[TEntry]]:
         """当前类型表的只读快照，修改仍须走声明或提交入口。"""
-        return dict(self.effective._entry_types)
+        if (remote := self._remote) is not None:
+            return remote.query(self, "types")
+        return dict(self._read_view()._entry_types)
 
     def register_initial_type(self, entry_cls: type[TEntry]) -> None:
         """激活前登记插件类型，按类名替换冷态声明。"""
@@ -621,7 +652,7 @@ class ConfigCollection(ConfigNode, Generic[TEntry]):
             raise ValueError("须先 activate")
         self._check_entry_type(entry_cls)
         name = entry_cls.__name__
-        cur = self.effective._entry_types.get(name)
+        cur = self._read_view()._entry_types.get(name)
         if cur is not None and cur is not entry_cls:
             raise ValueError(
                 f"Entry 类型名冲突: {name!r} 已登记为 {cur!r}，与 {entry_cls!r} 不同"
@@ -637,12 +668,13 @@ class ConfigCollection(ConfigNode, Generic[TEntry]):
         """
         if self.activation_state != NodeState.ACTIVE:
             raise ValueError("须先 activate")
+        view = self._read_view()
         if isinstance(entry_type, str):
-            resolved = self.effective._entry_types.get(entry_type)
+            resolved = view._entry_types.get(entry_type)
             if resolved is None:
                 raise ValueError(f"未登记的 Entry 类型: {entry_type}")
         else:
-            resolved = self.effective._entry_types.get(entry_type.__name__)
+            resolved = view._entry_types.get(entry_type.__name__)
             if resolved is None:
                 raise ValueError(f"未登记的 Entry 类型: {entry_type.__name__}")
             if resolved is not entry_type:
@@ -651,10 +683,10 @@ class ConfigCollection(ConfigNode, Generic[TEntry]):
                     f"与传入 {entry_type!r} 不同"
                 )
         name = resolved.__name__
-        for item in self.effective.order:
+        for item in view.order:
             if item.type != name:
                 continue
-            entry = self.effective.data[item.uid]
+            entry = view.data[item.uid]
             if entry.is_locked:
                 raise ValueError(f"成员已锁定，无法 remove_type: {item.uid}")
         self._stage(StagedOp.collection_remove_type(resolved))
@@ -667,8 +699,9 @@ class ConfigCollection(ConfigNode, Generic[TEntry]):
         """
         if self.activation_state != NodeState.ACTIVE:
             raise ValueError("须先 activate")
+        view = self._read_view()
         if isinstance(entry_type, str):
-            resolved = self.effective._entry_types.get(entry_type)
+            resolved = view._entry_types.get(entry_type)
             if resolved is None:
                 raise ValueError(f"类型未登记，请先 add_type: {entry_type}")
         else:
@@ -697,16 +730,16 @@ class ConfigCollection(ConfigNode, Generic[TEntry]):
                     f"须为集合静态上界 {bound.__name__} 的子类: {entry_type!r}"
                 )
             name = entry_type.__name__
-            if name not in self.effective._entry_types:
+            if name not in view._entry_types:
                 raise ValueError(f"类型未登记，请先 add_type: {name}")
-            if self.effective._entry_types[name] is entry_type:
+            if view._entry_types[name] is entry_type:
                 return
             resolved = entry_type
         name = resolved.__name__
-        for item in self.effective.order:
+        for item in view.order:
             if item.type != name:
                 continue
-            entry = self.effective.data[item.uid]
+            entry = view.data[item.uid]
             if entry.is_locked:
                 raise ValueError(f"成员已锁定，无法 reload_type: {item.uid}")
         self._stage(StagedOp.collection_reload_type(resolved))
@@ -733,13 +766,23 @@ class ConfigCollection(ConfigNode, Generic[TEntry]):
             StagedOp.collection_replace_type(entry_type, uid=uid, payload=payload)
         )
 
+    async def _check_remove(self, entry: TEntry) -> None:
+        for guard in self._remove_guards:
+            await guard(self, entry.uid, entry)
+
     def register_remove_guard(self, guard: RemoveGuard[TEntry]) -> None:
         """注册异步拒删守卫；在 commit 应用 remove 前依次 await。"""
+        if (remote := self._remote) is not None:
+            remote.subscribe(self, guard, disconnect=False, guard=True)
+            return
         self._require_lifecycle_access()
         self._remove_guards.append(guard)
 
     def unregister_remove_guard(self, guard: RemoveGuard[TEntry]) -> None:
         """移除已注册的拒删守卫。"""
+        if (remote := self._remote) is not None:
+            remote.subscribe(self, guard, disconnect=True, guard=True)
+            return
         self._require_lifecycle_access()
         self._remove_guards.remove(guard)
 
@@ -799,7 +842,7 @@ class ConfigCollection(ConfigNode, Generic[TEntry]):
                     raise TypeError(
                         f"data[{uid}] 须为 ConfigNode 或 dict，收到 {type(raw).__name__}"
                     )
-                async with config_manager.transaction(new_boundary=True):
+                async with config_manager.transaction(_local=True, new_boundary=True):
                     self.add(
                         type_name,
                         uid=None if regenerate_uuids else uid,

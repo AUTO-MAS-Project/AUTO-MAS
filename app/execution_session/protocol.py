@@ -3,6 +3,7 @@
 import base64
 import json
 import struct
+from base64 import b64decode, b64encode
 from datetime import date, datetime, time, timedelta
 from decimal import Decimal, InvalidOperation
 from typing import Any, BinaryIO, Protocol
@@ -10,8 +11,9 @@ from uuid import UUID
 
 from .errors import SessionUnavailable
 
-VERSION = 3
+VERSION = 4
 _HEADER = struct.Struct("!I")
+_MAX_MESSAGE = 256 * 1024 * 1024
 _MAX_FRAME = 32 * 1024 * 1024
 type Frame = dict[str, Any]
 
@@ -117,13 +119,38 @@ def _unpack(value: dict) -> Any:
     raise SessionUnavailable("无效的执行会话数据")
 
 
-def encode(frame: Frame) -> bytes:
-    body = json.dumps(
+def _serialize(frame: Frame) -> bytes:
+    return json.dumps(
         _pack(frame), ensure_ascii=False, allow_nan=False, separators=(",", ":")
     ).encode()
+
+
+def encode(frame: Frame) -> bytes:
+    body = _serialize(frame)
     if len(body) > _MAX_FRAME:
         raise SessionUnavailable("执行会话帧过大")
     return _HEADER.pack(len(body)) + body
+
+
+def packets(frame: Frame) -> tuple[bytes, ...]:
+    """一组帧只承载一次调用，发送端须将整组顺序入队。"""
+    body = _serialize(frame)
+    if len(body) > _MAX_MESSAGE:
+        raise SessionUnavailable("执行会话消息过大")
+    if len(body) <= _MAX_FRAME:
+        return (_HEADER.pack(len(body)) + body,)
+    step = _MAX_FRAME // 2
+    return tuple(
+        encode(
+            {
+                "type": "chunk",
+                "offset": start,
+                "size": len(body),
+                "data": b64encode(body[start : start + step]).decode("ascii"),
+            }
+        )
+        for start in range(0, len(body), step)
+    )
 
 
 def decode(body: bytes) -> Frame:
@@ -154,6 +181,30 @@ class Writer(Protocol):
     def close(self) -> None: ...
 
 
-async def receive(reader: Reader) -> Frame:
+async def _receive_one(reader: Reader) -> Frame:
     header = await reader.readexactly(_HEADER.size)
     return decode(await reader.readexactly(_size(header)))
+
+
+async def receive(reader: Reader) -> Frame:
+    frame = await _receive_one(reader)
+    if frame["type"] != "chunk":
+        return frame
+    total = frame["size"]
+    if type(total) is not int or not _MAX_FRAME < total <= _MAX_MESSAGE:
+        raise SessionUnavailable("执行会话分块长度无效")
+    body = bytearray()
+    while True:
+        if (
+            frame["type"] != "chunk"
+            or frame["size"] != total
+            or frame["offset"] != len(body)
+        ):
+            raise SessionUnavailable("执行会话分块顺序错误")
+        part = b64decode(frame["data"], validate=True)
+        if len(part) != min(_MAX_FRAME // 2, total - len(body)):
+            raise SessionUnavailable("执行会话分块大小不符")
+        body.extend(part)
+        if len(body) == total:
+            return decode(bytes(body))
+        frame = await _receive_one(reader)

@@ -13,7 +13,7 @@ from __future__ import annotations
 import asyncio
 import inspect
 import weakref
-from collections.abc import Awaitable, Callable, Iterator
+from collections.abc import Awaitable, Callable, Iterable, Iterator
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
@@ -36,6 +36,7 @@ from .manager import (
     execution_owner,
     x_tokens,
 )
+from .remote import ConfigBinding, RemoteInvocation, commit_receipt, current_bridge
 from .staging import StagedOp
 
 # weakref.ref(parent) 的可调用引用；None 表示根节点
@@ -185,8 +186,22 @@ class _SignalDescriptor:
             sender = obj  # 类访问时为 None
 
             def register(fn: SignalCallback) -> SignalCallback:
+                options: dict[str, Any] = dict(
+                    disconnect=is_disconnect,
+                    phase=phase,
+                    kind=kind,
+                    group=group,
+                    field=field,
+                )
                 if sender is not None:
+                    if (remote := sender._remote) is not None:
+                        remote.subscribe(sender, fn, **options)
+                        return fn
                     sender._require_lifecycle_access()
+                elif (
+                    bridge := current_bridge()
+                ) is not None and bridge.subscribe_class(owner, fn, **options):
+                    return fn
                 if is_disconnect:
                     owner._disconnect_impl(
                         fn,
@@ -257,15 +272,18 @@ def _wrap(
 
 
 async def _dispatch(
-    signal: Signal, sender: ConfigNode | None, event: ConfigEvent
+    receivers: Iterable[WrappedSignal],
+    sender: ConfigNode | None,
+    event: ConfigEvent,
 ) -> None:
     """派发信号：blinker 同步 invoke 各 wrapper；返回的 awaitable 逐个 await。"""
-    if signal.is_muted:
-        return
     results: list[object] = []
     try:
-        for receiver in signal.receivers_for(sender):
-            results.append(receiver(sender, event=event))
+        for receiver in receivers:
+            result = receiver(sender, event=event)
+            if isinstance(result, RemoteInvocation):
+                result = await result.invoke()
+            results.append(result)
         for result in results:
             if inspect.isawaitable(result):
                 await result
@@ -299,6 +317,7 @@ class ConfigNode(BaseModel):
     _lock_x: UUID | None = PrivateAttr(default=None)
     _pending_payload: dict[str, Any] | None = PrivateAttr(default=None)
     _is_workspace: bool = PrivateAttr(default=False)
+    _remote: ConfigBinding | None = PrivateAttr(default=None)
     # Task / Thread 为弱键；作用域只存标识，不把已结束事务或任务强引用进队列。
     _staged_by_owner: weakref.WeakKeyDictionary[
         ExecutionOwner, dict[UUID | None, list[StagedOp]]
@@ -329,6 +348,8 @@ class ConfigNode(BaseModel):
     @property
     def activation_state(self) -> NodeState:
         """读经 ``effective``：事务内见工作区。"""
+        if self._remote is not None:
+            return NodeState(self._remote.query(self, "activation"))
         return self.effective._activation_state
 
     @property
@@ -355,7 +376,7 @@ class ConfigNode(BaseModel):
         if self.deleted:
             raise DeletedNodeError(self.uid)
         # S 锁拒写，X 锁仅允许持票上下文写入；锁状态仍挂在 live 上。
-        if self.is_locked and self._lock_x not in x_tokens():
+        if self._remote is None and self.is_locked and self._lock_x not in x_tokens():
             raise ValueError("配置已锁定, 无法修改")
 
     def _require_lifecycle_access(self) -> None:
@@ -366,11 +387,15 @@ class ConfigNode(BaseModel):
     @property
     def deleted(self) -> bool:
         """读经 ``effective``：事务内见工作区软删标记。"""
+        if self._remote is not None and not self._is_workspace:
+            return self._remote.deleted(self)
         return self.effective._deleted
 
     @property
     def is_locked(self) -> bool:
         """派生：任一 S 或 X 持有即为真（不经工作区；仅已激活后有意义）。"""
+        if self._remote is not None:
+            return self._remote.locked(self)
         return bool(self._lock_s) or self._lock_x is not None
 
     @property
@@ -440,6 +465,9 @@ class ConfigNode(BaseModel):
         只快照并清空当前执行者、当前作用域的暂存；默认逐 op，共享边界内复用。
         Cancel 时归还当前已回滚及尚未执行的记录，不自动重试业务修改。
         """
+        if (remote := self._remote) is not None:
+            await remote.commit(self)
+            return
         queue = self._current_staged()
         if not queue:
             queues = self._staged_by_owner.get(execution_owner(), {})
@@ -460,9 +488,16 @@ class ConfigNode(BaseModel):
             # 等待入口期间锁和删除状态可能变化，取得入口后再复核。
             if self.deleted:
                 raise DeletedNodeError(self.uid)
-            if self.is_locked and self._lock_x not in x_tokens():
+            if (
+                self._remote is None
+                and self.is_locked
+                and self._lock_x not in x_tokens()
+            ):
                 raise ValueError("配置已锁定, 无法修改")
 
+            receipt = commit_receipt.get()
+            if receipt is not None and not receipt.start(self, execution_owner()):
+                receipt = None
             batch = list(queue)
             queue.clear()
             errors: list[Exception] = []
@@ -473,10 +508,15 @@ class ConfigNode(BaseModel):
                         await self._commit_op(op)
                     except Exception as exc:  # noqa: BLE001
                         errors.append(exc)
+                        if receipt is not None:
+                            receipt.results.append(False)
                         self._current_staged().clear()
                     except BaseException:
                         batch.insert(0, op)
                         raise
+                    else:
+                        if receipt is not None:
+                            receipt.results.append(True)
                 if errors:
                     raise ConfigAggregateError(errors)
             except BaseException:
@@ -492,10 +532,11 @@ class ConfigNode(BaseModel):
     @property
     def effective(self) -> Self:
         """读取本节点在当前事务或父事务中的工作区，其他执行者读 live。"""
+        if self._remote is not None and not self._is_workspace:
+            return self._remote.effective(self)
         ctx = config_manager.current
-        workspaces: dict[UUID, ConfigNode] = cast(
-            "dict[str, Any]", self.__pydantic_private__
-        )["_workspace"]
+        private = cast("dict[str, Any]", self.__pydantic_private__)
+        workspaces: dict[UUID, ConfigNode] = private["_workspace"]
         while ctx is not None:
             workspace = workspaces.get(ctx.scope_id)
             if workspace is not None:
@@ -695,7 +736,13 @@ class ConfigNode(BaseModel):
     async def send(cls, *, sender: "ConfigNode | None", event: ConfigEvent) -> None:
         if sender is not None and sender.deleted:
             return
-        await _dispatch(cls.signal_effective(), sender, event)
+        signal = cls.signal_effective()
+        if not signal.is_muted:
+            if (receipt := commit_receipt.get()) is not None:
+                receipt.observe(sender=sender, event=event, manager=config_manager)
+            await _dispatch(
+                receivers=signal.receivers_for(sender), sender=sender, event=event
+            )
 
     # ──────────────── 生命周期 ────────────────
 
@@ -719,7 +766,7 @@ class ConfigNode(BaseModel):
             previous: list[tuple[ConfigNode, _ActivationState | None]] = []
             activate_error: ConfigAggregateError | None = None
             try:
-                async with config_manager.transaction():
+                async with config_manager.transaction(_local=True):
                     ctx = config_manager.current
                     assert ctx is not None
                     if owns_activation:
@@ -806,6 +853,8 @@ class ConfigNode(BaseModel):
         仅已激活节点可取锁。``cascade=True``（默认）覆盖全部子节点；
         ``False`` 只锁本节点。
         """
+        if self._remote is not None:
+            return await self._remote.lock(self, exclusive=False, cascade=cascade)
         nodes: list[ConfigNode] = [self]
         if cascade:
             for node in nodes:
@@ -829,6 +878,8 @@ class ConfigNode(BaseModel):
         持票上下文可写本锁覆盖的节点（``_stage`` / ``commit`` 认 token）；
         其它上下文与 S 持有者仍禁写。仅已激活节点可取锁；``cascade`` 同 ``lock_s``。
         """
+        if self._remote is not None:
+            return await self._remote.lock(self, exclusive=True, cascade=cascade)
         nodes: list[ConfigNode] = [self]
         if cascade:
             for node in nodes:
@@ -847,6 +898,8 @@ class ConfigNode(BaseModel):
 
     async def try_lock_x(self, *, cascade: bool = True) -> LockTicket | None:
         """非阻塞取 X；冲突返回 ``None``，成功返回票据（语义同 ``lock_x``）。"""
+        if self._remote is not None:
+            return await self._remote.try_lock_x(self, cascade=cascade)
         if self._lock_x is not None or self._lock_s:
             return None
         try:
@@ -857,6 +910,9 @@ class ConfigNode(BaseModel):
     async def unlock(self, ticket: LockTicket) -> None:
         """凭原凭证解锁；须在 ``ticket.issuer`` 节点调用。"""
         self._require_lifecycle_access()
+        if self._remote is not None:
+            await self._remote.unlock(self, ticket)
+            return
         if ticket.issuer != self.uid:
             raise ValueError("须在签发节点解锁")
         changed: list[ConfigNode] = []

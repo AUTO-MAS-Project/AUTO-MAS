@@ -49,7 +49,11 @@ def _declared_data_container(annotation: object) -> bool:
 
     origin, args = get_origin(annotation), get_args(annotation)
     if origin in (UnionType, Union):
-        return all(arg is type(None) or _declared_data_container(arg) for arg in args)
+        return all(
+            arg in (type(None), str, int, float, bool, bytes)
+            or _declared_data_container(arg)
+            for arg in args
+        )
     if origin is dict and len(args) == 2 and args[0] in (str, int, str | int):
         child = args[1]
     elif origin is list and len(args) == 1:

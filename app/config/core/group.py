@@ -33,7 +33,7 @@ from ..fields import (
 )
 from ..fields.hints import UI_MASKED_VALUE, UiVisibility
 from ..fields.ref import validate_trigger_command
-from ..task_fields import _under_task_writes
+from ..task_fields import _check_task_access
 from ..types import TzMarker
 from .node import ExportContext, NodeState
 from .staging import StagedOp
@@ -93,7 +93,10 @@ class ConfigGroup(BaseModel):
         if entry is None or group is None:
             value = None if is_trigger_model_field(fields[name]) else state.get(name)
         else:
-            value = cast("ConfigEntry", entry)._resolve_field(str(group), name)
+            entry = cast("ConfigEntry", entry)
+            value = entry._resolve_field(str(group), name)
+            if entry._remote is not None:
+                return value
         if isinstance(value, datetime):
             try:
                 return value.astimezone(self._read_zone(name))
@@ -118,18 +121,21 @@ class ConfigGroup(BaseModel):
         entry = cast("ConfigEntry", entry)
         assert isinstance(group, str)
 
+        if (remote := entry._remote) is not None:
+            remote.write(entry, group, name, value)
+            return
         if is_virtual_model_field(field):
             raise AttributeError(f"虚拟字段 {group}.{name} 只读")
 
         if is_trigger_model_field(field):
+            _check_task_access(entry)
             entry._apply_trigger_field(group, name, validate_trigger_command(value))
             return
 
         workspace = entry.effective
         if workspace is not entry and workspace.__dict__.get(group) is self:
             entry._require_write_access()
-            if _under_task_writes(entry):
-                raise ValueError("自动任务须在原配置对象上赋值并提交")
+            _check_task_access(entry)
             # 父层引用也只能写本边界，不能绕过局部回退直接修改父壳。
             entry._build_workspace()
             target = entry.effective.__dict__[group]

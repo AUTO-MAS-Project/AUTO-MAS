@@ -54,6 +54,7 @@ async def _enable_worker_plugin(
     name: str,
     plugin_cls: type,
     config_payload: Frame | None,
+    configs: Frame | None = None,
     service_registry: object,
     worker_plugin: WorkerPlugin,
     max_operations: int,
@@ -63,11 +64,18 @@ async def _enable_worker_plugin(
     plugin_config = None
     config_cls = getattr(plugin_cls, "config_class", None)
     if config_cls is not None:
-        if config_payload is None:
-            raise SessionUnavailable(f"缺少服务插件 {name} 的配置快照")
-        plugin_config = config_cls.build(payload=config_payload)
-        await plugin_config.activate()
-        await plugin_config.lock_s()
+        managed = (configs or {}).get(name)
+        from .config_client import ConfigClient
+
+        if managed and (client := ConfigClient.current()) is not None:
+            plugin_config = client.mount(
+                cls=config_cls, view=managed["view"], snapshot=managed["snapshot"]
+            )
+        else:
+            if config_payload is None:
+                raise SessionUnavailable("缺少服务插件配置")
+            plugin_config = config_cls.build(payload=config_payload)
+            await plugin_config.activate()
     instance = plugin_cls(config=plugin_config)
     bg_group = BackgroundTaskManager.register_group(
         f"worker-plugin:{name}:{uuid4()}",

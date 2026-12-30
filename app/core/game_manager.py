@@ -26,6 +26,7 @@ from app.models.config.plugin_emulator import EmulatorEntry
 from app.plugin.base.emulator import EmulatorControl
 from app.plugin.base.game import DeviceSubscribeError, GameAdapterPlugin, GameControl
 from app.plugin.base.managed_emulator import ManagedEmulatorControl
+from app.task.runtime.services import is_worker
 from app.task.runtime.services import service as _runtime_service
 from app.utils import get_logger
 
@@ -589,6 +590,10 @@ class _GameManager:
         在启动维护与游戏退订后补做。
         不越过其他执行者的业务锁，持锁的任务可在自身收尾时清理；已规整的不再改动。
         """
+        # 执行器只挂载本轮预约过的游戏，只有宿主能判定绑定目标已删除。
+        if is_worker():
+            return
+
         from app.config import config_manager
         from app.core import Config
         from app.models.script_access import script_users
