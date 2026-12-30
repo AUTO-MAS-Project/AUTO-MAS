@@ -554,6 +554,7 @@
     "gamesRunning": "Aktive Vorgänge",
     "historySummary": "{total} Einträge · {ok} OK · {fail} Fehler · {files} Anhänge",
     "historyLatestPreview": "Vorschau des letzten Eintrags",
+    "historySelectedPreview": "Ausgewählter Eintrag",
     "historyOpenLog": "Vollständiges Protokoll öffnen"
   }
 }

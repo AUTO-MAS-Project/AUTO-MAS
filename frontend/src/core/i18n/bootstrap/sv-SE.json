@@ -554,6 +554,7 @@
     "gamesRunning": "Aktiva åtgärder",
     "historySummary": "{total} poster · {ok} OK · {fail} fel · {files} bilagor",
     "historyLatestPreview": "Förhandsvisning av senaste post",
+    "historySelectedPreview": "Vald post",
     "historyOpenLog": "Öppna fullständig logg"
   }
 }

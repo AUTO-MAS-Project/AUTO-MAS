@@ -1427,12 +1427,36 @@ export function installBrowserDemoMock(): void {
       return ok(config, {
         code: 200,
         status: 'success',
-        data: {
-          'script-maa-01': { status: 'running', total: 2, completed: 1, failed: 0 },
-          'script-hsr-01': { status: 'success', total: 2, completed: 2, failed: 0 },
-          'script-bettergi-01': { status: 'success', total: 2, completed: 1, failed: 0 },
-          'script-general-01': { status: 'success', total: 1, completed: 1, failed: 0 },
-        },
+        data: [
+          {
+            scriptId: 'script-maa-01',
+            scriptType: 'MAA',
+            scheduled: true,
+            lastRunAt: `${state.d0}T07:34:12+08:00`,
+            lastFailed: false,
+          },
+          {
+            scriptId: 'script-hsr-01',
+            scriptType: 'HSR',
+            scheduled: true,
+            lastRunAt: `${state.d0}T08:25:11+08:00`,
+            lastFailed: false,
+          },
+          {
+            scriptId: 'script-bettergi-01',
+            scriptType: 'BetterGI',
+            scheduled: true,
+            lastRunAt: `${state.d1}T21:18:05+08:00`,
+            lastFailed: false,
+          },
+          {
+            scriptId: 'script-general-01',
+            scriptType: 'General',
+            scheduled: true,
+            lastRunAt: `${state.d0}T06:02:10+08:00`,
+            lastFailed: false,
+          },
+        ],
       })
     }
     if (pathname === '/api/info/combox/script') {
@@ -1714,7 +1738,12 @@ export function installBrowserDemoMock(): void {
             publisher_organization: 'auto-mas',
             package_name: 'automas-plugin-bettergi',
             tags: ['原神', '官方', '托管'],
-            changelog: [{ version: '1.5.2', summary: '优化窄屏配置表单与一条龙超时恢复。' }],
+            changelog: [
+              {
+                version: '1.5.2',
+                body: '### 本次更新\n\n- 优化窄屏配置表单布局与响应式对齐\n- 改进一条龙任务超时自动恢复与日志归档策略\n- 修复部分高分屏分辨率下的界面识别延迟',
+              },
+            ],
             changelog_versions: { target: '1.5.2', installed: '1.5.0', updates: ['1.5.2'] },
           },
           ui: { hints: { info: [{ field: 'install', component: 'button', editable: true }] } },

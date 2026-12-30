@@ -554,6 +554,7 @@
     "gamesRunning": "Active Ops",
     "historySummary": "{total} records · {ok} passed · {fail} failed · {files} attachments",
     "historyLatestPreview": "Latest record preview",
+    "historySelectedPreview": "Selected record",
     "historyOpenLog": "Open full log"
   }
 }

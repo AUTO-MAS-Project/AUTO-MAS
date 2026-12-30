@@ -554,6 +554,7 @@
     "gamesRunning": "実行中操作",
     "historySummary": "計 {total} 件 · 成功 {ok} · 失敗 {fail} · 添付 {files}",
     "historyLatestPreview": "最新レコードのプレビュー",
+    "historySelectedPreview": "選択中のレコード",
     "historyOpenLog": "ログ全文を開く"
   }
 }

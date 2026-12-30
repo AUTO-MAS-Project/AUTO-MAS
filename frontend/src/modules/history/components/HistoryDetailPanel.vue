@@ -67,7 +67,7 @@
             <strong>
               {{
                 isManualSelection
-                  ? t('core.history.detail')
+                  ? t('bootstrap.uiEnhance.historySelectedPreview')
                   : t('bootstrap.uiEnhance.historyLatestPreview')
               }}:
             </strong>

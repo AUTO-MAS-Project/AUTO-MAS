@@ -10,6 +10,16 @@ const { t } = useI18n()
 const open = ref(false)
 // 插件正文来自外部仓库，只展示排版和文本，不加载外部图片或提供页内导航。
 const markdown = new MarkdownIt({ html: false }).disable(['image', 'link', 'autolink', 'reference'])
+
+const noteBodyHtml = (note: { body?: unknown; summary?: unknown }): string => {
+  const text =
+    typeof note.body === 'string' && note.body.trim()
+      ? note.body
+      : typeof note.summary === 'string' && note.summary.trim()
+        ? note.summary
+        : ''
+  return text ? markdown.render(text) : ''
+}
 </script>
 
 <template>
@@ -31,7 +41,7 @@ const markdown = new MarkdownIt({ html: false }).disable(['image', 'link', 'auto
       <section v-for="note in notes" :key="note.version">
         <strong>{{ note.version }}</strong>
         <!-- eslint-disable-next-line vue/no-v-html -- Markdown 关闭 HTML、图片和链接，文本由渲染器转义。 -->
-        <div class="release-markdown" v-html="markdown.render(note.body)" />
+        <div v-if="noteBodyHtml(note)" class="release-markdown" v-html="noteBodyHtml(note)" />
       </section>
       <small v-if="upgrade">{{ t('core.plugins.releaseNotesLimit') }}</small>
     </div>

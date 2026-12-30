@@ -508,8 +508,12 @@ html.appearance-background-custom .app-body::before {
 
 .router-view-stage {
   width: 100%;
-  height: 100%;
+  height: auto;
   min-height: 100%;
+}
+
+.router-view-stage:has(> .app-page--fill, > .config-edit-shell, > .editor-with-header) {
+  height: 100%;
 }
 
 .content-popup-host {

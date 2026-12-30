@@ -28,6 +28,16 @@ const { t } = useI18n()
 // 插件正文来自外部仓库，只展示排版和文本，不加载外部图片或提供页内导航。
 const markdown = new MarkdownIt({ html: false }).disable(['image', 'link', 'autolink', 'reference'])
 
+const noteBodyHtml = (note: { body?: unknown; summary?: unknown }): string => {
+  const text =
+    typeof note.body === 'string' && note.body.trim()
+      ? note.body
+      : typeof note.summary === 'string' && note.summary.trim()
+        ? note.summary
+        : ''
+  return text ? markdown.render(text) : ''
+}
+
 const phase = computed(() => updatePhaseStatus(props.task))
 const showButton = computed(() => showsUpdateButton(props.item.entry, props.task))
 const updating = computed(() => isInstallPhaseActive(props.task?.phase))
@@ -80,7 +90,12 @@ const buttonText = computed(() => {
           >
             <h4 class="updates-note-version">v{{ note.version }}</h4>
             <!-- eslint-disable-next-line vue/no-v-html -- Markdown 关闭 HTML、图片和链接，文本由渲染器转义。 -->
-            <div class="updates-note-markdown" v-html="markdown.render(note.body)" />
+            <div
+              v-if="noteBodyHtml(note)"
+              class="updates-note-markdown"
+              v-html="noteBodyHtml(note)"
+            />
+            <p v-else class="updates-notes-empty">{{ t('core.plugins.updates.noReleaseNotes') }}</p>
           </section>
         </div>
         <p class="updates-notes-limit">{{ t('core.plugins.releaseNotesLimit') }}</p>

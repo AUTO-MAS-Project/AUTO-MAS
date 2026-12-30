@@ -554,6 +554,7 @@
     "gamesRunning": "進行中操作",
     "historySummary": "共 {total} 筆 · 成功 {ok} · 失敗 {fail} · 附件 {files}",
     "historyLatestPreview": "最近記錄預覽",
+    "historySelectedPreview": "目前選取記錄",
     "historyOpenLog": "檢視完整日誌"
   }
 }
