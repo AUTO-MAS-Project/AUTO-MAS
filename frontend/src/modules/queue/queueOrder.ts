@@ -1,5 +1,6 @@
 const QUEUE_ORDER_STORAGE_KEY = 'auto-mas.queue.displayOrder.v1'
 const SHOW_DETAILS_STORAGE_KEY = 'auto-mas.queue.showDetails.v1'
+const INSPECTOR_WIDTH_STORAGE_KEY = 'auto-mas.queue.inspectorWidth.v1'
 
 /** 读取本地保存的队列展示顺序；损坏或不可用时安全回退为空数组。 */
 export function loadQueueOrder(): string[] {
@@ -54,6 +55,29 @@ export function loadShowQueueDetails(): boolean {
 export function saveShowQueueDetails(value: boolean): void {
   try {
     window.localStorage.setItem(SHOW_DETAILS_STORAGE_KEY, value ? '1' : '0')
+  } catch {
+    // 忽略本地偏好写入失败
+  }
+}
+
+export function loadInspectorWidth(): number | null {
+  try {
+    const raw = window.localStorage.getItem(INSPECTOR_WIDTH_STORAGE_KEY)
+    if (!raw) return null
+    const parsed = Number(raw)
+    return Number.isFinite(parsed) && parsed > 0 ? Math.round(parsed) : null
+  } catch {
+    return null
+  }
+}
+
+export function saveInspectorWidth(width: number | null): void {
+  try {
+    if (width === null) {
+      window.localStorage.removeItem(INSPECTOR_WIDTH_STORAGE_KEY)
+    } else {
+      window.localStorage.setItem(INSPECTOR_WIDTH_STORAGE_KEY, String(Math.round(width)))
+    }
   } catch {
     // 忽略本地偏好写入失败
   }

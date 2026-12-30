@@ -57,7 +57,7 @@
 
 .workspace-body {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) clamp(480px, 43vw, 600px);
+  grid-template-columns: minmax(0, 1fr) var(--inspector-width, clamp(480px, 43vw, 600px));
   flex: 1;
   min-height: 0;
   background: var(--tile);
@@ -66,6 +66,11 @@
   box-shadow: var(--ant-box-shadow-tertiary);
   overflow: hidden;
   position: relative;
+}
+
+.workspace-body.is-resizing {
+  user-select: none;
+  cursor: col-resize;
 }
 
 .list-pane,
@@ -673,8 +678,42 @@
 }
 
 .inspector-v2 {
+  position: relative;
   border-left: 1px solid var(--line);
   background: var(--tile);
+}
+
+.split-resizer {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: -4px;
+  width: 8px;
+  cursor: col-resize;
+  z-index: 5;
+  touch-action: none;
+}
+
+.split-resizer::after {
+  content: '';
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 3px;
+  width: 2px;
+  background: var(--accent);
+  opacity: 0;
+  transition: opacity 0.14s ease;
+}
+
+.split-resizer:hover::after,
+.split-resizer:focus-visible::after,
+.workspace-body.is-resizing .split-resizer::after {
+  opacity: 0.75;
+}
+
+.split-resizer:focus-visible {
+  outline: none;
 }
 
 .side-top .actions {
@@ -1131,7 +1170,7 @@
 /* 中等宽度保留大号控件，给需要并排核对的数据列留够空间。 */
 @media (min-width: 971px) and (max-width: 1250px) {
   .workspace-body {
-    grid-template-columns: minmax(408px, 1fr) minmax(0, 41vw);
+    grid-template-columns: minmax(320px, 1fr) var(--inspector-width, minmax(0, 41vw));
   }
   .workspace-body.detailed {
     --columns: 26px minmax(0, 1fr) 55px 56px 54px;

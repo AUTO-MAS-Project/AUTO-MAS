@@ -9,7 +9,12 @@ import { useQueueAccountOptions, summarizeQueueAccounts } from './useQueueAccoun
 import { useQueueScripts } from './useQueueScripts'
 import { useQueueWorkspaceData, type QueueWorkspaceRecord } from './useQueueWorkspace'
 import { useQueueWorkspaceMutations } from './useQueueWorkspaceMutations'
-import { loadShowQueueDetails, saveShowQueueDetails } from './queueOrder'
+import {
+  loadInspectorWidth,
+  loadShowQueueDetails,
+  saveInspectorWidth,
+  saveShowQueueDetails,
+} from './queueOrder'
 import QueueDeleteButton from './components/QueueDeleteButton.vue'
 import QueueInspectorHeader from './components/QueueInspectorHeader.vue'
 import QueueListPane from './components/QueueListPane.vue'
@@ -23,6 +28,71 @@ const { t } = useI18n()
 const isSmall = useMediaQuery('(max-width: 970px)')
 const listPaneRef = ref<{ scrollEl?: HTMLElement }>()
 const editorBodyRef = ref<HTMLElement>()
+const workspaceBodyRef = ref<HTMLElement>()
+
+const MIN_INSPECTOR_WIDTH = 360
+const MAX_INSPECTOR_WIDTH = 760
+const MIN_LIST_WIDTH = 320
+const inspectorWidth = ref<number | null>(loadInspectorWidth())
+const resizing = ref(false)
+
+const clampInspectorWidth = (raw: number, totalWidth?: number): number => {
+  const maxByContainer = totalWidth
+    ? Math.max(MIN_INSPECTOR_WIDTH, totalWidth - MIN_LIST_WIDTH)
+    : MAX_INSPECTOR_WIDTH
+  return Math.round(Math.min(Math.max(raw, MIN_INSPECTOR_WIDTH), Math.min(MAX_INSPECTOR_WIDTH, maxByContainer)))
+}
+
+const workspaceBodyStyle = computed(() =>
+  !isSmall.value && inspectorWidth.value !== null
+    ? { '--inspector-width': `${clampInspectorWidth(inspectorWidth.value)}px` }
+    : undefined
+)
+
+let dragPointerId: number | null = null
+
+const startResize = (event: PointerEvent) => {
+  if (isSmall.value || event.button !== 0 || !workspaceBodyRef.value) return
+  const target = event.currentTarget as HTMLElement | null
+  dragPointerId = event.pointerId
+  resizing.value = true
+  target?.setPointerCapture(event.pointerId)
+  event.preventDefault()
+}
+
+const moveResize = (event: PointerEvent) => {
+  if (!resizing.value || dragPointerId !== event.pointerId || !workspaceBodyRef.value) return
+  const rect = workspaceBodyRef.value.getBoundingClientRect()
+  inspectorWidth.value = clampInspectorWidth(rect.right - event.clientX, rect.width)
+}
+
+const endResize = (event: PointerEvent) => {
+  if (!resizing.value || dragPointerId !== event.pointerId) return
+  const target = event.currentTarget as HTMLElement | null
+  if (target?.hasPointerCapture(event.pointerId)) target.releasePointerCapture(event.pointerId)
+  dragPointerId = null
+  resizing.value = false
+  saveInspectorWidth(inspectorWidth.value)
+}
+
+const resetInspectorWidth = () => {
+  inspectorWidth.value = null
+  saveInspectorWidth(null)
+}
+
+const onResizerKeydown = (event: KeyboardEvent) => {
+  if (isSmall.value || !workspaceBodyRef.value) return
+  if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return
+  event.preventDefault()
+  const rect = workspaceBodyRef.value.getBoundingClientRect()
+  const current =
+    inspectorWidth.value ??
+    (workspaceBodyRef.value.querySelector('.inspector-v2')?.getBoundingClientRect().width || 520)
+  const step = event.shiftKey ? 64 : 24
+  const next = clampInspectorWidth(current + (event.key === 'ArrowLeft' ? step : -step), rect.width)
+  inspectorWidth.value = next
+  saveInspectorWidth(next)
+}
 
 const search = ref('')
 const detailed = ref(loadShowQueueDetails())
@@ -297,7 +367,13 @@ onMounted(async () => {
       </template>
     </a-alert>
 
-    <div v-else class="workspace-body" :class="{ detailed }">
+    <div
+      v-else
+      ref="workspaceBodyRef"
+      class="workspace-body"
+      :class="{ detailed, 'is-resizing': resizing }"
+      :style="workspaceBodyStyle"
+    >
       <QueueListPane
         v-model:queues="queues"
         v-model:detailed="detailed"
@@ -326,6 +402,22 @@ onMounted(async () => {
       />
 
       <aside v-if="activeQueue && (!isSmall || showPanelOnSmall)" class="inspector-v2">
+        <div
+          v-if="!isSmall"
+          class="split-resizer"
+          role="separator"
+          aria-orientation="vertical"
+          tabindex="0"
+          :aria-valuemin="MIN_INSPECTOR_WIDTH"
+          :aria-valuemax="MAX_INSPECTOR_WIDTH"
+          :aria-valuenow="inspectorWidth ?? undefined"
+          @pointerdown="startResize"
+          @pointermove="moveResize"
+          @pointerup="endResize"
+          @pointercancel="endResize"
+          @dblclick="resetInspectorWidth"
+          @keydown="onResizerKeydown"
+        />
         <QueueInspectorHeader
           :queue-name="activeQueue.name"
           :has-selected-row="Boolean(selectedRow)"
