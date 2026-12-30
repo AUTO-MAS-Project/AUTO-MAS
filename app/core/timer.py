@@ -470,7 +470,6 @@ class _MainTimer:
             resume_wall = resume.replace(tzinfo=None)
             if minute_floor < resume_wall <= now_wall or prev == resume:
                 prev_wall = max(prev_wall, resume_wall)
-        real_elapsed = now.astimezone(timezone.utc) - prev.astimezone(timezone.utc)
         self._startup_scan_pending |= (
             startup and Startup.start_reason != "update_restart"
         )
@@ -492,9 +491,7 @@ class _MainTimer:
             if not ChangeGate.accepting or TaskManager.stopping_all:
                 return
             try:
-                due, expired = self._due_timed_slots(
-                    uid, queue, prev_wall, now_wall, real_elapsed
-                )
+                due, expired = self._due_timed_slots(uid, queue, prev_wall, prev, now)
                 startup_due = (
                     self._startup_scan_pending
                     and str(uid) not in self._startup_attempted
@@ -527,7 +524,9 @@ class _MainTimer:
                         return
                     _, reason, schedule = key
                     slots = schedule if isinstance(schedule, tuple) else ()
-                    decision = self.countdowns.check(key, queue.Info.Name, seconds)
+                    decision = self.countdowns.check(
+                        key, queue.Info.Name, seconds, scan_from=prev if slots else None
+                    )
                     if decision is None:
                         waiting.add(key)
                         continue
@@ -582,13 +581,11 @@ class _MainTimer:
 
         if not ChangeGate.accepting or TaskManager.stopping_all:
             return
-        pending_reasons = {reason for _, reason, _ in waiting}
-        if TaskTriggerReason.TIMED not in pending_reasons:
-            self._timed_cursor = now
-        elif prev_wall < prev.replace(tzinfo=None):
-            # 本分钟新增的定时可能早于上次扫描。跨分钟时仍从本次实际左边界扫描。
-            self._timed_cursor = prev_wall.replace(tzinfo=now.tzinfo)
-        self._startup_scan_pending = TaskTriggerReason.STARTUP in pending_reasons
+        # 倒计时仅保留已命中的具体时段，不能延长其他队列或新排期的补跑窗口。
+        self._timed_cursor = now
+        self._startup_scan_pending = any(
+            reason == TaskTriggerReason.STARTUP for _, reason, _ in waiting
+        )
         await self.countdowns.publish(waiting)
 
     def _due_timed_slots(
@@ -596,14 +593,16 @@ class _MainTimer:
         uid,
         queue,
         prev_wall: datetime,
-        now_wall: datetime,
-        real_elapsed: timedelta,
+        prev: datetime,
+        now: datetime,
     ) -> tuple[list[TimedSlot], set[TimedSlot]]:
         """区分仍可补跑和自然超时的时段，避免把删除、禁用或改期当成过期。"""
 
         if not queue.Info.TimeEnabled:
             return [], set()
 
+        now_wall = now.replace(tzinfo=None)
+        now_utc = now.astimezone(timezone.utc)
         last_timed_start = queue.Data.LastTimedStart.replace(tzinfo=None)
         due: list[TimedSlot] = []
         expired: set[TimedSlot] = set()
@@ -612,9 +611,18 @@ class _MainTimer:
             if not time_set.Info.Enabled:
                 continue
 
-            for planned in _timed_slots_in_window(
-                prev_wall, now_wall, time_set.Info.Time
-            ):
+            pending = self.countdowns.timed_slots(str(uid), str(time_set_id))
+            scheduled = time_set.Info.Time
+            plans = _timed_slots_in_window(prev_wall, now_wall, scheduled)
+            # 跨分钟后只补回仍与当前排期一致的原时刻。改期、禁用和删除都不续用。
+            plans.extend(
+                planned
+                for planned in pending
+                if planned <= prev_wall
+                and planned <= now_wall
+                and planned.time() == scheduled.time()
+            )
+            for planned in plans:
                 if planned.strftime("%A") not in time_set.Info.Days:
                     continue
 
@@ -624,13 +632,12 @@ class _MainTimer:
                 if key in self._timed_fired:
                     continue
                 # 上一轮延迟受理的时间可能晚于下一轮计划，已开始倒计时的下一轮仍有效。
-                countdown_seconds = self.countdowns.timed_slot_duration(
-                    str(uid), (str(time_set_id), planned)
-                )
+                countdown_seconds, scan_from = pending.get(planned, (0, prev))
                 if planned <= last_timed_start and not countdown_seconds:
                     continue
 
                 # 迟到时长按真实流逝时间封顶：春季跳表时墙钟跨过一小时，真实只过了一瞬
+                real_elapsed = now_utc - scan_from.astimezone(timezone.utc)
                 lateness = min(now_wall - planned, real_elapsed)
                 # 只扣除本轮主动等待的时长，不能让倒计时期间的长时间休眠绕过补跑上限。
                 if lateness > TIMED_START_GRACE + timedelta(seconds=countdown_seconds):

@@ -23,6 +23,7 @@ type TriggerKey = tuple[
 class _Pending:
     item: AutoStartCountdownItem
     deadline: float
+    scan_from: datetime | None = None
     decision: Decision | None = None
 
 
@@ -60,17 +61,22 @@ class AutoStartCountdowns:
             batches.append(due)
         return batches
 
-    def timed_slot_duration(self, uid: str, slot: TimedSlot) -> int:
-        """只返回该时段已启动的倒计时秒数，后续设置变更不影响本轮。"""
+    def timed_slots(
+        self, uid: str, time_set_id: str
+    ) -> dict[datetime, tuple[int, datetime]]:
+        """仅复核该队列该时段已命中的计划，保留本轮倒计时长度和最初扫描起点。"""
+        slots = {}
         for (owner, reason, schedule), entry in self._pending.items():
             if (
                 owner == uid
                 and reason == TaskTriggerReason.TIMED
                 and isinstance(schedule, tuple)
-                and slot in schedule
+                and entry.scan_from is not None
             ):
-                return entry.item.duration
-        return 0
+                for slot_id, planned in schedule:
+                    if slot_id == time_set_id:
+                        slots[planned] = (entry.item.duration, entry.scan_from)
+        return slots
 
     def decide(self, token: str, action: Decision) -> bool:
         # 只受理本次尚未到期的第一次点击，重连前的旧弹窗不得操作下一轮。
@@ -84,7 +90,14 @@ class AutoStartCountdowns:
                 return True
         return False
 
-    def check(self, key: TriggerKey, name: str, seconds: int) -> Decision | None:
+    def check(
+        self,
+        key: TriggerKey,
+        name: str,
+        seconds: int,
+        *,
+        scan_from: datetime | None = None,
+    ) -> Decision | None:
         entry = self._pending.get(key)
         now = monotonic()
         if entry is not None:
@@ -101,6 +114,7 @@ class AutoStartCountdowns:
             return "run"
         self._pending[key] = _Pending(
             deadline=now + seconds,
+            scan_from=scan_from,
             item=AutoStartCountdownItem(
                 token=uuid4().hex,
                 name=name,

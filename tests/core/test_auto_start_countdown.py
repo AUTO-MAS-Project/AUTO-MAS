@@ -240,6 +240,39 @@ async def test_timed_countdown_crosses_minute_and_expires_once(
 
 
 @pytest.mark.asyncio
+async def test_pending_countdown_does_not_replay_another_queues_past_minute(
+    clock, scheduler, monkeypatch
+):
+    manager, _, queues, sid = scheduler
+    now = datetime.now().astimezone().replace(second=35, microsecond=0)
+    monkeypatch.setattr(timer, "_local_now", lambda: now)
+    monkeypatch.setattr(auto_start_countdown, "monotonic", lambda: now.timestamp())
+    Config.setting.Function.AutoStartCountdown = 60
+    await Config.setting.commit()
+    _, first = await make_queue(queues, sid, now=now, timed=True, cycle=False)
+    _, second = await make_queue(queues, sid, now=now, timed=True, cycle=False)
+    second.Info.TimeEnabled = False
+    await second.commit()
+    before = second.Data.LastTimedStart
+    await clock.timed_start()
+    (original,) = clock.countdowns.snapshot().items
+
+    now += timedelta(seconds=25)
+    await clock.timed_start()
+    second.Info.TimeEnabled = True
+    await second.commit()
+    await clock.timed_start()
+    (pending,) = clock.countdowns.snapshot().items
+    assert pending.token == original.token and pending.remaining == 35
+    now += timedelta(seconds=35)
+    await clock.timed_start()
+    assert not clock.countdowns.snapshot().items
+    assert len(manager.task_info) == 1
+    assert first.Data.LastTimedStart > before
+    assert second.Data.LastTimedStart == before
+
+
+@pytest.mark.asyncio
 async def test_cycle_retries_without_another_countdown(clock, scheduler, monkeypatch):
     from app.core import Power
 
