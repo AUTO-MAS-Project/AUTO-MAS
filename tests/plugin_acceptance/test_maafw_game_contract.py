@@ -109,9 +109,23 @@ async def test_worker_builds_adb_config_from_explicit_account_handle(
         ("mss_adapter", "MSSManager", "MSSAccountRun"),
     ],
 )
-@pytest.mark.parametrize("cancel", [False, True])
+@pytest.mark.parametrize(
+    ("cancel", "different_expect"),
+    [
+        pytest.param(False, False, id="same-parent"),
+        pytest.param(False, True, id="parent-expect-conflict"),
+        pytest.param(True, False, id="cancel"),
+    ],
+)
 async def test_manager_account_loop_preserves_explicit_device_ownership(
-    isolated_app_paths, monkeypatch, tmp_path, package, manager_name, inner_name, cancel
+    isolated_app_paths,
+    monkeypatch,
+    tmp_path,
+    package,
+    manager_name,
+    inner_name,
+    cancel,
+    different_expect,
 ):
     plugin = importlib.import_module(package).PLUGIN
     module = importlib.import_module(package + ".manager")
@@ -139,6 +153,16 @@ async def test_manager_account_loop_preserves_explicit_device_ownership(
     config.game.game_id = parent_game.uid
     config.game.device_id = parent_uid
     await config.commit()
+    # 显式同设备且期望一致时应复用父句柄；期望不同才走互斥拒绝。
+    if different_expect:
+        original_expect = plugin.decl.user_type._get_game_expect
+        monkeypatch.setattr(
+            plugin.decl.user_type,
+            "_get_game_expect",
+            lambda self: (
+                {"width": 1920} if self.info.name == "2" else original_expect(self)
+            ),
+        )
     bindings = [
         {"game_id": "@parent"},
         {"game_id": str(own_game.uid), "device_id": str(own_uid)},
@@ -224,26 +248,40 @@ async def test_manager_account_loop_preserves_explicit_device_ownership(
                 await running
         else:
             await running
-            assert len(observed) == 4
+            assert len(observed) == (4 if different_expect else 5)
             assert observed[0] is parent and observed[-1] is parent
             assert observed[1].device_uid == own_uid
-            assert observed[2] is None
-            assert history.await_count == 1
-            assert "同一订阅者" in history.call_args.args[0].message
-            assert history.call_args.args[0].username == "2"
-            assert history.call_args.args[0].status == "error"
-            assert history.call_args.args[0].attachments == []
+            assert observed[-2] is None
+            if different_expect:
+                assert history.await_count == 1
+                assert "同一订阅者" in history.call_args.args[0].message
+                assert history.call_args.args[0].username == "2"
+                assert history.call_args.args[0].status == "error"
+                assert history.call_args.args[0].attachments == []
+                assert [user.status for user in node.user_list] == [
+                    "完成",
+                    "完成",
+                    "异常",
+                    "完成",
+                    "完成",
+                ]
+            else:
+                assert observed[2] is parent
+                assert history.await_count == 0
+                assert [user.status for user in node.user_list] == ["完成"] * 5
         assert manager.error is None
         first = next(iter(config.users.values()))
         assert node.user_list[0].status == "完成"
         assert first.Data.LastProxyStatus == "成功"
         assert first.Data.ProxyTimes == 1
         assert first.info.remained_day == 0
-        assert closed == (
-            [parent_uid, own_uid]
-            if cancel
-            else [parent_uid, own_uid, parent_uid, parent_uid]
-        )
+        # 首次关闭失败留待父设备复用前补关；独立设备不碰父句柄。
+        expected_closed = [parent_uid, own_uid]
+        if not cancel:
+            expected_closed += [parent_uid, parent_uid]
+            if not different_expect:
+                expected_closed.append(parent_uid)
+        assert closed == expected_closed
         assert not any(account.is_locked for account in config.users.values())
         assert own_game._control.device_usage(own_uid) is None
         assert parent_game._control.device_usage(parent_uid) == "parent"
