@@ -32,6 +32,7 @@ async def notification(isolated_app_paths, monkeypatch):
         GlobalConfig.build(), isolated_app_paths.config_path / "setting.yaml"
     )
     monkeypatch.setattr(Config, "setting", config)
+    monkeypatch.setattr(Config, "startup_notices", [])
     relay = SimpleNamespace(
         sent=[], status_code=200, gate=None, started=asyncio.Event()
     )
