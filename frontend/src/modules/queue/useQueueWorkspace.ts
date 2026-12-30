@@ -1,6 +1,5 @@
 import { nextTick, onScopeDispose, ref, shallowRef } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { message } from 'ant-design-vue'
 import { Service as ApiService } from '@/api'
 import { queueApi } from '@/core/tasks/useQueueApi'
 import { displayUtcOffset } from '@/core/runtime/hostTime'
@@ -34,7 +33,6 @@ export interface QueueChangeLog {
   field: string
   before: string
   after: string
-  undo?: () => unknown
 }
 
 const queueSaveTails = new Map<string, Promise<void>>()
@@ -172,22 +170,6 @@ export function useQueueWorkspaceData() {
     saveQueueOrder(queues.value.map(item => item.id))
   }
 
-  const handleError = (fallbackKey: string, error: unknown) => {
-    const msg = error instanceof Error ? error.message : String(error)
-    message.error(msg || t(fallbackKey))
-  }
-
-  const undoLastChange = async () => {
-    const current = change.value
-    if (!current?.undo) return
-    change.value = null
-    try {
-      await current.undo()
-    } catch (error) {
-      handleError('core.queue.toast.saveFailed', error)
-    }
-  }
-
   return {
     queues,
     loading,
@@ -201,8 +183,6 @@ export function useQueueWorkspaceData() {
     refreshQueueConfig,
     fetchAllQueues,
     persistQueueOrder,
-    undoLastChange,
-    handleError,
     isAlive: () => alive,
   }
 }

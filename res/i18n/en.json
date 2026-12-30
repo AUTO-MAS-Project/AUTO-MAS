@@ -2781,7 +2781,6 @@
   "core.queue.flow.moveUp": "Move up",
   "core.queue.flow.moveDown": "Move down",
   "core.queue.flow.deleteTask": "Delete task",
-  "core.queue.flow.undo": "Undo",
   "core.queue.flow.welcomeTitle": "Create your first queue",
   "core.queue.flow.welcomeDesc": "Group scripts to run sequentially. Each run starts from step 1.",
   "core.queue.flow.exampleLabel": "Example · Daily routine",

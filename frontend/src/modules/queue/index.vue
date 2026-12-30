@@ -59,7 +59,6 @@ const {
   refreshQueueConfig,
   fetchAllQueues,
   persistQueueOrder,
-  undoLastChange,
 } = useQueueWorkspaceData()
 
 const filter = computed(() => search.value.trim().toLowerCase())
@@ -331,7 +330,6 @@ onMounted(async () => {
         @move-item="(q, from, to, apply) => mutations.reorderItems(q, from, to, apply)"
         @create-queue="mutations.createQueue()"
         @clear-search="search = ''"
-        @undo="undoLastChange"
       />
 
       <aside v-if="activeQueue && (!isSmall || showPanelOnSmall)" class="inspector-v2">

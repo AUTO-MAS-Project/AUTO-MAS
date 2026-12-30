@@ -9,7 +9,6 @@ import {
   ClockCircleOutlined,
   FlagOutlined,
   PlusOutlined,
-  UndoOutlined,
 } from '@ant-design/icons-vue'
 import { PowerSignal } from '@/api'
 import type { QueueChangeLog, QueueWorkspaceRecord } from '../useQueueWorkspace'
@@ -48,7 +47,6 @@ const emit = defineEmits<{
   moveItem: [queue: QueueWorkspaceRecord, from: number, to: number, apply: boolean]
   createQueue: []
   clearSearch: []
-  undo: []
 }>()
 
 const { t } = useI18n()
@@ -244,9 +242,6 @@ defineExpose({
       <span>{{ change.field }}</span>
       <span v-if="change.before" class="was"> {{ change.before }} <ArrowRightOutlined /> </span>
       <strong>{{ change.after }}</strong>
-      <button v-if="change.undo" type="button" class="link undo" @click="$emit('undo')">
-        <UndoOutlined /> {{ t('core.queue.flow.undo') }}
-      </button>
     </div>
   </div>
 </template>

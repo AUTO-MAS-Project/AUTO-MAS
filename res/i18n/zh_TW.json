@@ -2781,7 +2781,6 @@
   "core.queue.flow.moveUp": "上移",
   "core.queue.flow.moveDown": "下移",
   "core.queue.flow.deleteTask": "刪除任務",
-  "core.queue.flow.undo": "復原",
   "core.queue.flow.welcomeTitle": "建立第一條排程佇列",
   "core.queue.flow.welcomeDesc": "把要依序執行的託管放在一起。每次啟動佇列，都會從第一步開始按順序執行。",
   "core.queue.flow.exampleLabel": "範例 · 日常託管",

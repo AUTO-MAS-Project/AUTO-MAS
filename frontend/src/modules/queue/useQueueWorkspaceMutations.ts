@@ -64,14 +64,6 @@ export function useQueueWorkspaceMutations(deps: WorkspaceMutationDeps) {
             field: fieldLabel,
             before: beforeText ?? '',
             after: afterText,
-            undo: async () => {
-              const undoPatch: Partial<QueueConfig_Info> = {}
-              for (const k of Object.keys(patch) as Array<keyof QueueConfig_Info>) {
-                ;(undoPatch as Record<string, unknown>)[k] = previous[k]
-              }
-              await updateQueueInfo(q, undoPatch)
-              q.name = previousName
-            },
           })
         }
         return true
@@ -109,14 +101,6 @@ export function useQueueWorkspaceMutations(deps: WorkspaceMutationDeps) {
             field: fieldLabel,
             before: beforeText ?? '',
             after: afterText,
-            undo: async () => {
-              const undoPatch: NonNullable<QueueUpdateIn['data']['Cycle']> = {}
-              if (patch.IntervalMinutes !== undefined)
-                undoPatch.IntervalMinutes = previous.IntervalMinutes
-              if (patch.NextRunAtOverride !== undefined)
-                undoPatch.NextRunAtOverride = previous.NextRunAtOverride ?? null
-              await updateQueueCycle(q, undoPatch)
-            },
           })
         }
         void deps.refreshQueueConfig(q.id)
@@ -165,7 +149,6 @@ export function useQueueWorkspaceMutations(deps: WorkspaceMutationDeps) {
         field: t('core.queue.flow.changeCreateQueue'),
         before: '',
         after: t('core.queue.flow.changeAdded'),
-        undo: () => deleteQueue(record.id, true),
       })
       return record
     } catch (error) {
@@ -175,7 +158,7 @@ export function useQueueWorkspaceMutations(deps: WorkspaceMutationDeps) {
     }
   }
 
-  async function deleteQueue(queueId: string, silent = false): Promise<boolean> {
+  async function deleteQueue(queueId: string): Promise<boolean> {
     try {
       const res = await queueApi.deleteQueue({ queueId })
       if (res.code !== 200) {
@@ -186,13 +169,13 @@ export function useQueueWorkspaceMutations(deps: WorkspaceMutationDeps) {
         )
         return false
       }
-      if (!silent) await playCue('delete_queue')
+      await playCue('delete_queue')
       const idx = deps.queues.value.findIndex(item => item.id === queueId)
       if (idx >= 0) deps.queues.value.splice(idx, 1)
       deps.persistQueueOrder()
       const fallback = deps.queues.value[Math.min(idx, deps.queues.value.length - 1)]
       deps.onQueueDeleted(queueId, fallback)
-      if (!silent) message.success(t('core.queue.toast.deleted'))
+      message.success(t('core.queue.toast.deleted'))
       return true
     } catch (error) {
       const msg = error instanceof Error ? error.message : String(error)
@@ -237,7 +220,6 @@ export function useQueueWorkspaceMutations(deps: WorkspaceMutationDeps) {
         field: t('core.queue.flow.changeAddItem'),
         before: '',
         after: t('core.queue.flow.stepLabel', { step: q.items.length }),
-        undo: () => deleteItem(q, row.id),
       })
       return row
     } catch (error) {
@@ -295,11 +277,6 @@ export function useQueueWorkspaceMutations(deps: WorkspaceMutationDeps) {
           field: t('core.queue.flow.changeReorderItem'),
           before: t('core.queue.flow.stepLabel', { step: from + 1 }),
           after: t('core.queue.flow.stepLabel', { step: to + 1 }),
-          undo: async () => {
-            const cur = q.items.findIndex(item => item.id === movedRow.id)
-            if (cur < 0) return
-            await reorderItems(q, cur, Math.max(0, Math.min(from, q.items.length - 1)), true)
-          },
         })
         return true
       } catch (error) {
@@ -324,11 +301,6 @@ export function useQueueWorkspaceMutations(deps: WorkspaceMutationDeps) {
       field: t('core.queue.flow.changeReorderQueue'),
       before: t('core.queue.flow.positionLabel', { pos: from + 1 }),
       after: t('core.queue.flow.positionLabel', { pos: to + 1 }),
-      undo: () => {
-        const cur = deps.queues.value.findIndex(item => item.id === movedQueue.id)
-        if (cur < 0) return
-        reorderQueues(cur, Math.max(0, Math.min(from, deps.queues.value.length - 1)), true)
-      },
     })
   }
 
@@ -359,7 +331,6 @@ export function useQueueWorkspaceMutations(deps: WorkspaceMutationDeps) {
           field: fieldLabel,
           before: beforeText,
           after: afterText,
-          undo: () => updateItemScope(q, row, prev, fieldLabel, afterText, beforeText),
         })
         return true
       } catch (error) {
@@ -396,7 +367,6 @@ export function useQueueWorkspaceMutations(deps: WorkspaceMutationDeps) {
           field: t('bootstrap.desktopSession.actualExecutionSession'),
           before: beforeLabel,
           after: afterLabel,
-          undo: () => updateItemSession(q, row, prev, afterLabel, beforeLabel),
         })
         return true
       } catch (error) {
@@ -429,7 +399,6 @@ export function useQueueWorkspaceMutations(deps: WorkspaceMutationDeps) {
           field: t('core.queue.item.colDays'),
           before: beforeLabel,
           after: afterLabel,
-          undo: () => updateItemDays(q, row, prev, afterLabel, beforeLabel),
         })
         return true
       } catch (error) {
@@ -461,7 +430,6 @@ export function useQueueWorkspaceMutations(deps: WorkspaceMutationDeps) {
         field: t('core.queue.time.add'),
         before: '',
         after: created.time.slice(0, 5),
-        undo: () => deleteTimeSet(q, created.id),
       })
       return created
     } catch (error) {
@@ -513,16 +481,6 @@ export function useQueueWorkspaceMutations(deps: WorkspaceMutationDeps) {
           field: fieldLabel,
           before: beforeText,
           after: afterText,
-          undo: async () => {
-            ts.time = prev.time
-            ts.enabled = prev.enabled
-            ts.days = prev.days
-            await Service.updateTimeSetApiQueueTimeUpdatePost({
-              queueId: q.id,
-              timeSetId: ts.id,
-              data: { Info: { Time: prev.time, Enabled: prev.enabled, Days: prev.days } },
-            })
-          },
         })
         return true
       } catch (error) {

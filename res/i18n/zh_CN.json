@@ -2781,7 +2781,6 @@
   "core.queue.flow.moveUp": "上移",
   "core.queue.flow.moveDown": "下移",
   "core.queue.flow.deleteTask": "删除任务",
-  "core.queue.flow.undo": "撤销",
   "core.queue.flow.welcomeTitle": "创建第一条调度队列",
   "core.queue.flow.welcomeDesc": "把要依次运行的托管放在一起。每次启动队列，都会从第一步开始按顺序执行。",
   "core.queue.flow.exampleLabel": "示例 · 日常托管",
