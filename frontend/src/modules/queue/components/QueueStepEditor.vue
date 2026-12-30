@@ -1,8 +1,10 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { useQuery } from '@tanstack/vue-query'
 import { EditOutlined } from '@ant-design/icons-vue'
-import ExecutionSessionSelect from '@/core/ui/ExecutionSessionSelect.vue'
+import { ExecutionSessionService } from '@/api/services/ExecutionSessionService'
+import { executionSessionOptionLabel } from '@/core/runtime/executionSessionOptions'
 import type { TaskScopeUser } from '@/core/tasks/taskSelection'
 import type { QueueItemRow } from '../useQueueItems'
 import type { QueueScriptCatalogItem } from '../useQueueScripts'
@@ -50,6 +52,38 @@ watch(
 const isUnselectedScript = computed(() => !props.row.script || props.row.script === '-')
 const days = computed(() => sortWeekdays(props.row.schedule?.Days ?? []))
 const daySummary = computed(() => formatWeekdaySummary(days.value, t))
+
+const sessionQuery = useQuery({
+  queryKey: computed(() => ['execution-session', 'queue_item', props.row.script]),
+  queryFn: () =>
+    ExecutionSessionService.executionSessionOptionsApiExecutionSessionOptionsGet(
+      'queue_item',
+      props.row.script && props.row.script !== '-' ? props.row.script : undefined
+    ),
+})
+
+const sessionOptions = computed(() =>
+  (sessionQuery.data.value?.data ?? []).map(option => {
+    const baseLabel =
+      option.value === 'main'
+        ? t('bootstrap.desktopSession.mainFallbackMainGroup')
+        : option.value === 'child_session'
+          ? t('bootstrap.desktopSession.title')
+          : option.value === 'inherit'
+            ? t('bootstrap.desktopSession.inherit')
+            : option.label
+    const fullLabel = executionSessionOptionLabel(baseLabel, option, t)
+    return {
+      value: option.value,
+      label: baseLabel,
+      fullLabel,
+      disabled: option.disabled,
+    }
+  })
+)
+const useSessionRadio = computed(
+  () => sessionOptions.value.length > 0 && sessionOptions.value.length <= 3 && !sessionQuery.isError.value
+)
 
 const validUserIds = computed(() => new Set(props.users.map(u => u.uid)))
 const selectedIds = computed(() => {
@@ -162,6 +196,9 @@ const shortDayFallback = (day: string, index: number) =>
           <span>{{ t('core.queue.accounts.title') }}</span>
           <span v-if="!isUnselectedScript && users.length" class="account-ratio">
             {{ checkedCount }} / {{ users.length }}
+            <template v-if="row.userIds === null && !clearingAccounts">
+              · {{ t('core.queue.flow.includesNewAccounts') }}
+            </template>
           </span>
         </h4>
         <div v-if="!isUnselectedScript && users.length && !usersFailed" class="account-actions">
@@ -169,6 +206,7 @@ const shortDayFallback = (day: string, index: number) =>
             type="link"
             size="small"
             :disabled="disabled || allChecked"
+            :title="t('core.queue.flow.selectAllTip')"
             @click="applyAccountSelection(users.map(u => u.uid))"
           >
             {{ t('core.queue.flow.selectAll') }}
@@ -270,12 +308,35 @@ const shortDayFallback = (day: string, index: number) =>
       <h4>
         <span>{{ t('bootstrap.desktopSession.actualExecutionSession') }}</span>
       </h4>
-      <ExecutionSessionSelect
-        scope="queue_item"
-        :script-id="row.script"
+      <a-radio-group
+        v-if="useSessionRadio"
+        class="session"
         :value="row.session"
-        :disabled="disabled"
-        @change="onSessionChange"
+        :disabled="disabled || sessionQuery.isPending.value"
+        :aria-label="t('bootstrap.desktopSession.actualExecutionSession')"
+        @change="(e: any) => onSessionChange(e.target.value)"
+      >
+        <a-radio-button
+          v-for="option in sessionOptions"
+          :key="option.value"
+          :value="option.value"
+          :disabled="option.disabled"
+          :title="option.fullLabel"
+        >
+          {{ option.label }}
+        </a-radio-button>
+      </a-radio-group>
+      <a-select
+        v-else
+        :aria-label="t('bootstrap.desktopSession.actualExecutionSession')"
+        :value="row.session"
+        :options="sessionOptions.map(o => ({ value: o.value, label: o.fullLabel, disabled: o.disabled }))"
+        :loading="sessionQuery.isPending.value"
+        :disabled="disabled || sessionQuery.isPending.value"
+        :status="sessionQuery.isError.value ? 'error' : undefined"
+        size="large"
+        style="width: 100%"
+        @change="(val: string) => onSessionChange(val)"
       />
     </div>
   </div>

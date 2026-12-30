@@ -2806,5 +2806,7 @@
   "core.queue.flow.dayShort.Thu": "T",
   "core.queue.flow.dayShort.Fri": "F",
   "core.queue.flow.dayShort.Sat": "S",
-  "core.queue.flow.dayShort.Sun": "S"
+  "core.queue.flow.dayShort.Sun": "S",
+  "core.queue.flow.includesNewAccounts": "incl. new",
+  "core.queue.flow.selectAllTip": "Also runs accounts added later"
 }

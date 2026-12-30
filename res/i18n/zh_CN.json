@@ -2806,5 +2806,7 @@
   "core.queue.flow.dayShort.Thu": "四",
   "core.queue.flow.dayShort.Fri": "五",
   "core.queue.flow.dayShort.Sat": "六",
-  "core.queue.flow.dayShort.Sun": "日"
+  "core.queue.flow.dayShort.Sun": "日",
+  "core.queue.flow.includesNewAccounts": "含新增账号",
+  "core.queue.flow.selectAllTip": "全选后也会运行新添加的账号"
 }

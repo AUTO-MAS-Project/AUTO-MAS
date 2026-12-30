@@ -440,6 +440,7 @@ onMounted(async () => {
             </a-button>
           </template>
           <QueueDeleteButton
+            type="text"
             :title="
               selectedRow ? t('core.queue.item.deleteConfirm') : t('core.queue.deleteConfirm')
             "
