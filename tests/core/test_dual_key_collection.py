@@ -120,6 +120,41 @@ async def test_rollback_and_rejected_revival_keep_previous_document():
 
 
 @pytest.mark.asyncio
+async def test_rejected_task_remove_preserves_member_while_parent_commits():
+    from app.config.task_fields import _task_writes
+
+    record = record_type()
+
+    class Owner(ConfigEntry):
+        records: DualKeyCollection = collection(
+            record, collection_type=DualKeyCollection
+        )
+
+    owner = Owner.build()
+    await owner.activate()
+    rows = owner.records
+    first = rows.add(record, payload={"info": {"index": "1", "name": "original"}})
+    second = rows.add(record, payload={"info": {"index": "2"}})
+    await rows.commit()
+
+    @rows.connect(kind="remove")
+    def reject(sender, event):
+        raise ValueError("keep member")
+
+    with _task_writes(owner):
+        async with config_manager.transaction():
+            rows.remove(first)
+            with pytest.raises(ConfigAggregateError, match="keep member"):
+                await rows.commit()
+            rows[second].info.name = "accepted"
+            await rows[second].commit()
+
+    assert list(rows.keys()) == [first, second]
+    assert rows["1"].info.name == "original"
+    assert rows["2"].info.name == "accepted"
+
+
+@pytest.mark.asyncio
 async def test_cancelled_transaction_restores_member_and_order():
     record = record_type()
     records = DualKeyCollection.build([record])

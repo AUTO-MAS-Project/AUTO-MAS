@@ -27,7 +27,7 @@ export const configDiscardContent = (
 ): VNode =>
   h('div', { role: 'alert', style: { whiteSpace: 'pre-wrap' } }, t(configDiscardReasonKey(reason)))
 
-/** 弹出「本次改动被丢弃」提示：遮罩期间弹出，zIndex 抬高以确保盖在配置遮罩之上 */
+/** 丢弃通知可能先于会话结束到达，须高于配置和查看窗口（1000 / 1050）。 */
 export const showConfigDiscardWarning = (
   t: (key: string, named?: Record<string, string>) => string,
   reason: string
@@ -37,6 +37,6 @@ export const showConfigDiscardWarning = (
     title: t('core.edit.configSessionDiscardedTitle'),
     description: configDiscardContent(t, reason),
     okText: t('core.misc.gotIt'),
-    zIndex: 999,
+    zIndex: 1100,
   })
 }

@@ -141,16 +141,6 @@ def _selected_plugins(config_path: Path) -> list[RequiredPlugin]:
     ]
 
 
-def managed_plugin_environment() -> bool:
-    """受管操作或受管 venv：插件集合由 Runtime 批次决定，业务进程不得自行装包。"""
-    from app.plugin.uv.environment import (
-        active_plugin_discovery_mode,
-        in_managed_operation,
-    )
-
-    return in_managed_operation() or active_plugin_discovery_mode() == "managed_venv"
-
-
 def collect_required_plugins(config_path: Path) -> list[RequiredPlugin]:
     """汇总必需插件：core、存量托管与计划引用的专项、已配置游戏和工具的插件。
 

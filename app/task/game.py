@@ -77,7 +77,11 @@ def matches_device_binding(handle: DeviceHandle | None, binding) -> bool:
 
 
 async def acquire_configured_device(
-    config: GameBindingOwner, *, subscriber_id: UUID, usage: str
+    config: GameBindingOwner,
+    *,
+    subscriber_id: UUID,
+    usage: str,
+    reserved: tuple[UUID, UUID] | None = None,
 ) -> tuple[LockTicket | None, DeviceHandle | None]:
     """在调用层取得完整绑定，交回独立票据与 handle；未完成申请由本调用补偿。
 
@@ -88,11 +92,15 @@ async def acquire_configured_device(
     binding = config.game
     if config._ui_visibility("game", "game_id") == UiVisibility.HIDE:
         return None, None
-    if binding.game_id == "-" or binding.device_id == "-":
-        return None, None
-    if binding.game_id == "@parent":
-        raise ValueError("继承只能直接传入父任务 handle，不得重新订阅")
-    game = Config.GameConfig.get(binding.game_id)
+    if reserved is None:
+        game_id, device_id = binding.game_id, binding.device_id
+        if game_id == "-" or device_id == "-":
+            return None, None
+        if game_id == "@parent":
+            raise ValueError("继承只能直接传入父任务 handle，不得重新订阅")
+    else:
+        game_id, device_id = reserved
+    game = Config.GameConfig.get(game_id)
     script = config
     if isinstance(binding, AccountGameBinding):
         parent = config.parent.parent if config.parent is not None else None
@@ -104,12 +112,12 @@ async def acquire_configured_device(
                 "当前专项不支持 ModAVD", reason="unsupported_game"
             )
     control, ticket = await GameManager.subscribe(
-        UUID(str(binding.game_id)), subscriber_id=subscriber_id
+        UUID(str(game_id)), subscriber_id=subscriber_id
     )
     try:
         handle = await control.subscribe_device(
             ticket,
-            UUID(str(binding.device_id)),
+            UUID(str(device_id)),
             usage,
             binding.expect,
         )

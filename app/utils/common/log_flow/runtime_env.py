@@ -31,15 +31,9 @@ def capture_catalog(
     restricted: bool = True,
 ) -> PluginImportCatalog | None:
     from app.core.config import Config
-    from app.plugin.uv.environment import active_plugin_discovery_mode
 
     try:
-        # site_dir 即使不激活也可能恢复旧目录或建目录。只读取当前布局。
-        dependencies = (
-            Path(sysconfig.get_path("purelib"))
-            if active_plugin_discovery_mode() == "managed_venv"
-            else Config.plugins_path / "pypi" / "site-packages"
-        )
+        dependencies = Path(sysconfig.get_path("purelib"))
         return PluginImportCatalog(
             sdk_root=str(Config.source_path / "plugins" / "auto_mas_core" / "src"),
             dependency_root=str(dependencies.resolve()),

@@ -8,7 +8,13 @@ supported = False
 
 
 async def set_enabled(
-    enabled: bool, *, executable: Path, name: str, description: str, arguments: str
+    enabled: bool,
+    *,
+    executable: Path,
+    name: str,
+    description: str,
+    arguments: str,
+    delay_minutes: int = 0,
 ) -> None:
     raise UnsupportedPlatformError("startup")
 

@@ -27,6 +27,8 @@
 
 数据版本更老的用户先按原有分段升级（`config/legacy-json/pre-upgrade/` 有整份备份），一次性的 M9A 旧版迁移也在这条路径上，同样要等插件装上、解析库可用才做。
 
+目录迁移成功后，旧配置原件从 `config/` 归档到 `backup/migrations/`。运行池、环境及 `mfw/` 视图由配套 MaaFW 包从 `cache/` 读取，旧插件仍可能在原位置写入，需与宿主同步升级。账号与原生快照在 `backup/<托管 ID>/MaaFWBackups/`，内嵌视图沿用迁移前的路径指纹。
+
 ## 插件装不上时
 
 - 必需插件安装或启用失败、配置迁移或实例化失败时，主程序启动失败；不推进对应版本检查点，原配置与升级前备份保留，修复原因后重新启动升级。升级完成后的配置也必须全部加载成功，缺少类型或存在损坏条目时同样中止启动。
@@ -36,9 +38,9 @@
 
 - 已经升级过的用户回到旧宿主，先关掉后端，再按升级前的起点二选一。宿主读哪套配置看 `data/data.db` 里 `version` 表记的数据版本：v2.2 只读 `scripts.yaml` 等 YAML，更早的版本才从 JSON 转换；本次升级成功后这个版本是 v2.3，回到不支持该版本的旧宿主时必须同时恢复升级前的数据库。
   - **升级前已是 v2.2**（配置本来就是 YAML）：
-    1. 把 `config/legacy-maafw-plugin/` 下的文件拷回 `config/`，并同步恢复该次升级前的 `data/data.db`（使数据库版本回到 v2.2）；
+    1. 把 `backup/migrations/legacy-maafw-plugin/` 下的文件拷回 `config/`，并同步恢复该次升级前的 `data/data.db`（使数据库版本回到 v2.2）；
     2. 在旧宿主里卸载 MFW 族插件（或不启用它们），再启动。
-  - **从旧 JSON 配置升上来**：只拷回 `ScriptConfig.json`、`PlanConfig.json` 没用，旧宿主看到 v2.2 不会再读 JSON。要用升级前的整套备份 `config/legacy-json/pre-upgrade/`，配置文件和数据库版本一起还原：
+  - **从旧 JSON 配置升上来**：只拷回 `ScriptConfig.json`、`PlanConfig.json` 没用，旧宿主看到 v2.2 不会再读 JSON。要用升级前的整套备份 `backup/migrations/legacy-json/pre-upgrade/`，配置文件和数据库版本一起还原：
     1. 把 `pre-upgrade/` 下除 `data.db` 以外的文件按原相对路径拷回 `config/`；
     2. 把 `pre-upgrade/data.db` 拷回 `data/data.db`；备份里没有 `data.db`（升级前就没有）时，删掉 `data/data.db`；
     3. 删掉 `config/.config-migration-v2.json`，以及这次升级生成、备份里没有的 `setting.yaml`、`scripts.yaml`、`plans.yaml`、`queues.yaml`、`emulators.yaml`、`tools.yaml`、`game_sign_accounts.yaml`、`games.yaml`；

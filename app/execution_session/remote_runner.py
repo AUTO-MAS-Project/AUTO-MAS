@@ -15,15 +15,23 @@ import psutil
 
 from app.config.fields.exposure import is_secret_field
 from app.config.task_fields import _private_task_inputs
-from app.config.task_projection import _export_task_input, _has_projected_reference
+from app.config.task_projection import _export_task_input
 from app.models.notification import report_view
 
 from . import mirror
+from .config_host import ConfigSession
 from .errors import SessionUnavailable, SessionUnsupported
 from .games import GameReservations
 from .manager import SessionLease
-from .projection import RuntimePaths, runtime_paths, worker_fields
-from .protocol import VERSION, Frame, check_terminal, encode, receive
+from .projection import worker_fields
+from .protocol import (
+    STOP_GRACE_SECONDS,
+    VERSION,
+    Frame,
+    check_terminal,
+    packets,
+    receive,
+)
 from .provider import WorkerHandle
 from .types import WorkerLaunchSpec
 
@@ -55,7 +63,7 @@ def sanitize_proxy_address(raw: str | None) -> str | None:
 
 
 def sanitize_config_entry(entry: "ConfigEntry") -> Frame:
-    """导出只读配置快照并剥离所有加密、密钥、掩码及通知凭据字段。"""
+    """导出配置初值并剥离所有加密、密钥、掩码及通知凭据字段。"""
     payload = _export_task_input(
         entry, audience="persist", extra_groups=report_view.SOURCE_GROUPS
     )
@@ -74,7 +82,7 @@ def sanitize_config_entry(entry: "ConfigEntry") -> Frame:
 
 
 def sanitize_global_setting(setting: "GlobalConfig") -> Frame:
-    """构建子执行器可用的只读全局设置快照，严格剥离全部凭据与通道密钥。"""
+    """构建子执行器可用的全局设置初值，严格剥离全部凭据与通道密钥。"""
     payload = sanitize_config_entry(setting)
     payload.update(report_view.global_view(setting))
     update = payload.get("Update")
@@ -327,50 +335,26 @@ class RemoteL3Runner:
         self.script = script
         self.entry = entry
         self._script_token = entry._lock_x
-        self._script_paths: RuntimePaths = frozenset()
-        self._user_paths: dict[str, RuntimePaths] = {}
+        self.config = ConfigSession(self.dispatch)
+        self._user_views: dict[str, str] = {}
+        self._game_views: dict[str, str] = {}
         self.stop = asyncio.Event()
         self.games = GameReservations()
         self._cleanup = AsyncExitStack()
-        self._plans: dict[UUID, Frame] = {}
         self._download_owner = f"worker:{script.uid}:{secrets.token_hex(16)}"
         self._downloads: dict[str, DownloadRequest] = {}
         self._held: dict[str, tuple[UserEntry, LockTicket]] = {}
         self._game_leases: set[str] = set()
         self._failed_game_leases: set[str] = set()
 
-    async def _referenced_plans(
-        self, entry: "ScriptEntry | UserEntry", snapshot: Frame
-    ) -> Frame:
-        from app.core import Config
-
-        snapshots = {}
-        for (group, name), ref in type(entry)._cfg_ref_specs.items():
-            if ref.target != "PlanConfig":
-                continue
-            key = getattr(getattr(entry, group), name)
-            if not isinstance(key, UUID) or not _has_projected_reference(
-                entry, snapshot, group, name, key
-            ):
-                continue
-            if key in self._plans:
-                snapshots[str(key)] = self._plans[key]
-                continue
-            plan = Config.PlanConfig.get(key)
-            if plan is None:
-                raise SessionUnsupported("引用的计划已删除")
-            ticket = await plan.lock_s()
-            self._cleanup.push_async_callback(plan.unlock, ticket)
-            snapshots[str(key)] = self._plans[key] = _export_task_input(plan)
-        return snapshots
-
     async def _release(self, uid: str) -> None:
         entry, ticket = self._held[uid]
         # 账号授权立即撤销。L3 独立持有设备到本段派发结束，不保留账号锁或路径。
         try:
-            await entry.unlock(ticket)
+            if key := self._user_views.pop(uid, None):
+                await self.config.detach(key)
         finally:
-            self._user_paths.pop(uid, None)
+            await entry.unlock(ticket)
             del self._held[uid]
 
     async def _lock_user(self, uid: str) -> bool | str:
@@ -406,16 +390,41 @@ class RemoteL3Runner:
         entry, _ = self._held[uid]
         payload = _export_task_input(entry)
         try:
-            plans = await self._referenced_plans(entry, payload)
+            view = self.config.attach(
+                entry,
+                current=lambda: (
+                    self.entry.users.get(entry.uid) is entry and uid in self._held
+                ),
+                token=self._held[uid][1].token,
+                projection=payload,
+                inputs=report_view.mount_task_policy(
+                    payload, report_view.task_policy(entry)
+                ),
+            )
         except SessionUnsupported as error:
             return await self._failed_user_resource(uid, error)
-        self._user_paths[uid] = runtime_paths(entry, payload)
+        self._user_views[uid] = view["lease"]
         return {
-            "plans": plans,
-            "snapshot": payload,
-            "report_policy": report_view.task_policy(entry),
+            "view": view,
             "statistics": bool(Notify.user_statistic_targets(entry)),
         }
+
+    def _bind_game(self, owner: str, payload: Frame | None) -> None:
+        if payload is None:
+            return
+        from app.core import Config
+
+        game = Config.GameConfig[payload["uid"]]
+        view = self.config.attach(
+            game,
+            inputs=payload.pop("snapshot"),
+            current=lambda: (
+                owner in self.games.tickets and Config.GameConfig.get(game.uid) is game
+            ),
+            shared=True,
+        )
+        self._game_views[owner] = view["lease"]
+        payload["view"] = view
 
     async def _acquire_user_game(self, uid: str) -> Frame:
         from app.plugin.base.game import DeviceSubscribeError
@@ -440,9 +449,12 @@ class RemoteL3Runner:
             self._failed_game_leases.add(uid)
             return failure
         self._game_leases.add(uid)
+        self._bind_game(uid, game)
         return {"game": game}
 
     async def _release_user_game(self, uid: str) -> None:
+        if (key := self._game_views.pop(uid, None)) and key in self.config.leases:
+            await self.config.detach(key)
         await self.games.release(uid)
         self._game_leases.discard(uid)
 
@@ -544,36 +556,8 @@ class RemoteL3Runner:
                 raise SessionUnavailable("设备租约已失效")
             await self._release_user_game(uid)
             return None
-        if method == "patch_script":
-            from app.core import Config
-
-            from .changes import apply_patch
-
-            if (
-                self._script_token is None
-                or self.entry._lock_x != self._script_token
-                or data["uid"] != str(self.script.uid)
-                or Config.ScriptConfig.get(self.script.info.script_id) is not self.entry
-            ):
-                raise SessionUnavailable("托管租约已失效")
-            await apply_patch(
-                self.entry, data["patch"], self._script_paths, self._script_token
-            )
-            return None
-        if method == "patch_user":
-            from .changes import apply_patch
-
-            uid = data["uid"]
-            if uid not in self._held:
-                raise SessionUnavailable("账号租约已失效")
-            entry, ticket = self._held[uid]
-            if (
-                self.entry.users.get(self.script.users[uid].info.user_id) is not entry
-                or entry._lock_x != ticket.token
-            ):
-                raise SessionUnavailable("账号租约已失效")
-            await apply_patch(entry, data["patch"], self._user_paths[uid], ticket.token)
-            return None
+        if method.startswith("cfg."):
+            return await self.config.dispatch(method, data)
         if method == "release_user":
             uid = data["uid"]
             if uid in self._failed_game_leases:
@@ -750,9 +734,13 @@ class RemoteL3Runner:
         reader, writer = process.stdout, process.stdin
         assert reader is not None and writer is not None
 
+        sending = asyncio.Lock()
+
         async def send(message: Frame) -> None:
-            writer.write(encode(message))
-            await writer.drain()
+            async with sending:
+                for packet in packets(message):
+                    writer.write(packet)
+                    await writer.drain()
 
         async def controls() -> None:
             await self.stop.wait()
@@ -772,25 +760,81 @@ class RemoteL3Runner:
                 raise SessionUnavailable("子进程身份或协议版本不符")
         except psutil.Error as exc:
             raise SessionUnavailable("子进程身份或协议版本不符") from exc
+        self.config.send = send
         await send(request)
         control = asyncio.create_task(controls())
+        ordinary = asyncio.Lock()
+        pending: set[asyncio.Task] = set()
+        failure = asyncio.get_running_loop().create_future()
+
+        async def handle(message: Frame) -> None:
+            from app.utils.common.fluxdown_cli import FluxdownCancelUnconfirmed
+
+            if message["type"] == "close_owner":
+                await self.config.dispatch("cfg.close_owner", message)
+                return
+            if message["type"] != "call":
+                async with ordinary:
+                    mirror.apply(self.script, message)
+                return
+            method = message["method"]
+            reply = {"type": "reply", "id": message["id"]}
+            try:
+                if method.startswith("cfg."):
+                    reply["value"] = await self.dispatch(method, message["data"])
+                else:
+                    async with ordinary:
+                        reply["value"] = await self.dispatch(method, message["data"])
+            except FluxdownCancelUnconfirmed:
+                raise
+            except Exception:
+                reply["error"] = "主进程处理执行器请求失败"
+            await send(reply)
+
+        def completed(task: asyncio.Task) -> None:
+            pending.discard(task)
+            if (
+                not task.cancelled()
+                and (error := task.exception()) is not None
+                and not failure.done()
+            ):
+                failure.set_result(error)
+
+        probe_id = 0
+        progress = asyncio.Event()
+
+        async def heartbeat() -> None:
+            nonlocal probe_id
+            while True:
+                await asyncio.sleep(10)
+                probe_id += 1
+                progress.clear()
+                owner = self.config.watch_progress(progress)
+                await send({"type": "ping", "id": probe_id, "business": owner})
+                async with asyncio.timeout(10):
+                    await progress.wait()
+
+        pulses = asyncio.create_task(heartbeat())
+        pulses.add_done_callback(completed)
         try:
             while True:
-                # 超时探测不能中断半帧读取，否则剩余正文会被误作下一帧长度。
                 reading = asyncio.create_task(receive(reader))
                 try:
-                    done, _ = await asyncio.wait([reading], timeout=10)
-                    if not done:
-                        await send({"type": "ping"})
-                    async with asyncio.timeout(10):
-                        message = await reading
+                    done, _ = await asyncio.wait(
+                        [reading, failure], return_when=asyncio.FIRST_COMPLETED
+                    )
+                    if failure in done:
+                        raise failure.result()
+                    message = reading.result()
                 finally:
                     if not reading.done():
                         reading.cancel()
                         await asyncio.gather(reading, return_exceptions=True)
                 match message["type"]:
                     case "pong":
-                        continue
+                        # 请求推进可能早于心跳应答，迟到的应答不能确认下一轮。
+                        if message["id"] == probe_id:
+                            progress.set()
                     case "recovery":
                         from app.core.script_update_recovery import RecoveryIncident
                         from app.task.script_update import record_recovery_event
@@ -804,29 +848,25 @@ class RemoteL3Runner:
                                 }
                             )
                         )
-                    case "call":
-                        from app.utils.common.fluxdown_cli import (
-                            FluxdownCancelUnconfirmed,
-                        )
-
-                        reply = {"type": "reply", "id": message["id"]}
-                        try:
-                            reply["value"] = await self.dispatch(
-                                message["method"], message["data"]
-                            )
-                        except FluxdownCancelUnconfirmed:
-                            raise
-                        except Exception:
-                            reply["error"] = "主进程处理执行器请求失败"
-                        await send(reply)
                     case "terminal":
+                        if pending:
+                            await asyncio.gather(*pending)
+                        if failure.done():
+                            raise failure.result()
                         check_terminal(message)
                         return
                     case _:
-                        await mirror.apply(self.script, message)
+                        # 镜像、普通服务互相保序。配置事务的后续帧始终可达其持有者。
+                        job = asyncio.create_task(handle(message))
+                        pending.add(job)
+                        job.add_done_callback(completed)
         finally:
-            control.cancel()
-            await asyncio.gather(control, return_exceptions=True)
+            tasks = (control, pulses, *pending)
+            for task in tasks:
+                task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+            await self.config.close()
+            self._user_views.clear()
 
     async def run(
         self, lease: SessionLease, module: str, spec: WorkerLaunchSpec
@@ -850,6 +890,44 @@ class RemoteL3Runner:
                 for uid in self._game_leases:
                     self._cleanup.push_async_callback(self._release_user_game, uid)
 
+    def _collection_views(self, game_modules: set[str]) -> Frame:
+        """只发根集合的操作入口。已有成员只按可见引用或实际租约开放。"""
+        from app.config import ConfigCollection
+        from app.core import Config, Plugin
+        from app.models.config.game import GameEntry
+        from app.models.config.plan import PlanEntry
+
+        decl = Plugin.script_decl(self.entry)
+        types: dict[str, set[type]] = {
+            "ScriptConfig": {type(self.entry)},
+            "PlanConfig": {PlanEntry, decl.plan_type}
+            if decl and decl.plan_type
+            else {PlanEntry},
+            "GameConfig": {GameEntry},
+        }
+        result = {}
+        for name, allowed in types.items():
+            collection = getattr(Config, name, None)
+            if not isinstance(collection, ConfigCollection):
+                continue
+            if name == "GameConfig":
+                allowed.update(
+                    cls
+                    for cls in collection.entry_types.values()
+                    if cls.__module__.split(".", 1)[0] in game_modules
+                )
+
+            def current(key=name, root=collection) -> bool:
+                return getattr(Config, key) is root
+
+            result[name] = self.config.attach(
+                collection,
+                current=current,
+                root_types=allowed,
+                shared=True,
+            )
+        return result
+
     async def _run_worker(
         self,
         lease: SessionLease,
@@ -864,7 +942,6 @@ class RemoteL3Runner:
         from app.utils.common.log_flow.session import LogFlowSession, SessionOpenError
 
         config_snapshot = project_worker_script(self.entry)
-        plans = await self._referenced_plans(self.entry, config_snapshot)
         plugin_name, service_plugins = collect_service_plugins(self.entry)
         used_plugins = [
             name
@@ -895,7 +972,6 @@ class RemoteL3Runner:
             "game": game,
             "global_statistics": report_view.global_statistics_enabled(Config.setting),
             "type": "run",
-            "plans": plans,
             "module": module,
             "plugin_name": plugin_name,
             "service_plugins": service_plugins,
@@ -905,7 +981,7 @@ class RemoteL3Runner:
             "local_plugins": local_plugins,
             # 任务计划程序启动的解释器不会继承宿主挂载的 SDK、插件库与本地源码插件目录。
             "import_roots": collect_worker_import_roots(local_plugins),
-            "tree": mirror.snapshot(self.script),
+            "tree": mirror.snapshot(self.script, self.config),
             "paths": {
                 **{
                     name: str(getattr(spec, name))
@@ -918,10 +994,64 @@ class RemoteL3Runner:
                     getattr(Config, "resource_path", spec.source_root / "res")
                 ),
             },
-            "config": config_snapshot,
-            "report_policy": report_view.task_policy(self.entry),
         }
-        self._script_paths = runtime_paths(self.entry, request["config"])
+        from app.config import ConfigEntry
+
+        self._bind_game("script", game)
+        request["config_session"] = self.config.epoch
+        request["collections"] = self._collection_views(game_modules)
+        if used_plugins:
+            from app.core import Plugin
+
+            for record in Plugin.list_plugins():
+                name = record.info.plugin_name
+                plugin_config = record._config
+                if name not in used_plugins or not isinstance(
+                    plugin_config, ConfigEntry
+                ):
+                    continue
+                payload = sanitize_config_entry(plugin_config)
+
+                def current_plugin(r=record, cfg=plugin_config) -> bool:
+                    return r._config is cfg
+
+                request.setdefault("plugin_configs", {})[name] = self.config.attach(
+                    plugin_config,
+                    current=current_plugin,
+                    shared=True,
+                    allowed=payload,
+                    inputs=payload,
+                )
+        for service in service_plugins:
+            if service["name"] in request.get("plugin_configs", {}):
+                service.pop("config", None)
+        request["script_view"] = self.config.attach(
+            self.entry,
+            token=self._script_token,
+            projection=config_snapshot,
+            inputs=report_view.mount_task_policy(
+                config_snapshot, report_view.task_policy(self.entry)
+            ),
+            current=lambda: (
+                self._script_token is not None
+                and Config.ScriptConfig.get(self.script.info.script_id) is self.entry
+            ),
+        )
+        if isinstance(getattr(Config, "setting", None), ConfigEntry):
+            setting = Config.setting
+            allowed = {
+                name: dict(fields)
+                for name, fields in setting_snapshot.items()
+                if isinstance(fields, dict) and name not in report_view.SOURCE_GROUPS
+            }
+            allowed.get("Update", {}).pop("ProxyAddress", None)
+            request["setting_view"] = self.config.attach(
+                setting,
+                current=lambda: Config.setting is setting,
+                allowed=allowed,
+                inputs=request.pop("setting"),
+                shared=True,
+            )
         # 从快照到取得读租约之间没有 await。远端可能随时再派生分析进程。
         try:
             reader = LogFlowSession.acquire_environment_reader()
@@ -973,7 +1103,7 @@ class RemoteL3Runner:
             await asyncio.shield(task)
         except asyncio.CancelledError:
             self.stop.set()
-            async with asyncio.timeout(15):
+            async with asyncio.timeout(STOP_GRACE_SECONDS):
                 await task
             raise
 

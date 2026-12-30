@@ -73,9 +73,12 @@ def test_tool_upgrade_recovers_from_legacy_settings_after_retry(
             },
         },
     )
-    source = legacy_tool_settings(tmp_path)
+    source = legacy_tool_settings(tmp_path, backup_dir=tmp_path / "backup/migrations")
     config_io.write_file(settings, {"History": {"VideoStorageLimitMiB": 1234}})
-    migrate_tool_settings(tmp_path, legacy_tool_settings(tmp_path))
+    migrate_tool_settings(
+        tmp_path,
+        legacy_tool_settings(tmp_path, backup_dir=tmp_path / "backup/migrations"),
+    )
     doc = config_io.read_dict_file(tools)
     obs, display = [doc["data"][item["uid"]] for item in doc["order"]]
     assert obs["replay"] == {"enabled": enabled, "port": 4477, "password": "DPAPI:old"}
@@ -105,7 +108,9 @@ def test_default_tool_settings_do_not_require_plugins(tmp_path):
             },
         },
     )
-    assert legacy_tool_settings(tmp_path) == {}
+    assert (
+        legacy_tool_settings(tmp_path, backup_dir=tmp_path / "backup/migrations") == {}
+    )
 
 
 @pytest.mark.parametrize(
@@ -141,15 +146,15 @@ def test_account_webhook_upgrade_only_removes_empty_shadow(tmp_path, kind):
         },
     )
     original = path.read_bytes()
-    migrate_account_webhooks(tmp_path)
+    migrate_account_webhooks(tmp_path, backup_dir=tmp_path / "backup/migrations")
     migrated = config_io.read_dict_file(path)["data"][sid]["users"]["data"]
     assert migrated[first] == {"Notify_CustomWebhooks": old}
     assert migrated[second] == users["data"][second]
     once = path.read_bytes()
-    migrate_account_webhooks(tmp_path)
+    migrate_account_webhooks(tmp_path, backup_dir=tmp_path / "backup/migrations")
     assert path.read_bytes() == once
     assert (
-        tmp_path / "legacy-json/v2.3-webhooks/scripts.yaml"
+        tmp_path / "backup/migrations/legacy-json/v2.3-webhooks/scripts.yaml"
     ).read_bytes() == original
 
 
@@ -190,7 +195,7 @@ def test_upgrade_detects_only_collection_types(tmp_path, config_type, name, pack
 
 
 def test_legacy_hsr_paths_do_not_request_retired_engines(tmp_path):
-    """旧星铁托管升级直接丢弃；只有新版 SRA/M7A 托管才触发补装。"""
+    """旧星铁托管升级直接丢弃；只有新版 SRA/M7A 托管才需要对应插件。"""
     first, second, third = str(uuid4()), str(uuid4()), str(uuid4())
     path = tmp_path / "ScriptConfig.json"
     document = {
@@ -309,7 +314,7 @@ def test_baah_backup_only_for_legacy_or_missing_records(tmp_path, legacy_account
 
 
 def test_okww_offline_upgrade_keeps_original_files_and_backup(tmp_path):
-    """升级所需插件安装失败时中止启动，同时保留 Okww 原计划和同一版本的升级备份。"""
+    """升级所需插件缺失时中止启动，同时保留 Okww 原计划和同一版本的升级备份。"""
     source_root = Path(__file__).resolve().parents[2]
     result = subprocess.run(
         [
@@ -320,12 +325,10 @@ import asyncio
 import sqlite3
 from contextlib import closing
 from uuid import uuid4
-from unittest.mock import patch
 
 from app.core import Config
 from app.core.business_readiness import BusinessStartupError
 from app.models.config import GeneralConfig
-from app.plugin.errors import PluginPrecheckError
 from app.task.general.registration import build_config_handler
 from app.utils import io
 
@@ -365,18 +368,14 @@ queues_before = queue_path.read_bytes()
 with sqlite3.connect(Config.database_path) as db:
     db.execute("CREATE TABLE version(v text)")
     db.execute("INSERT INTO version VALUES (?)", (version,))
-with patch("app.core.config.upgrade.install_adapter_plugin", side_effect=PluginPrecheckError("包源不可用")):
-    try:
-        asyncio.run(Config.check_data())
-    except BusinessStartupError as error:
-        # 补装失败并入缺包清单，原异常留在原因链里。
-        assert isinstance(error.__cause__, PluginPrecheckError), repr(error.__cause__)
-        assert str(error.__cause__) == "包源不可用"
-        assert [(item.plugin_name, item.reason) for item in error.missing] == [
-            ("okww_adapter", "not_installed")
-        ], error.missing
-    else:
-        raise AssertionError("插件安装失败未中止启动")
+try:
+    asyncio.run(Config.check_data())
+except BusinessStartupError as error:
+    assert [(item.plugin_name, item.reason) for item in error.missing] == [
+        ("okww_adapter", "not_installed")
+    ], error.missing
+else:
+    raise AssertionError("缺包未中止升级")
 assert not Config.managed_configs_loaded()
 assert path.read_bytes() == original
 assert queue_path.read_bytes() == queues_before
@@ -438,27 +437,18 @@ def test_plugin_upgrade_preserves_documents_and_backup(tmp_path, legacy):
     assert required_adapter_plugins(tmp_path) == {}
 
 
-@pytest.mark.parametrize(
-    ("kind", "expected", "quiet"),
-    [
-        ("unknown_type", "GhostConfig", True),
-        ("game_plugin", "installation unavailable", False),
-    ],
-)
-def test_cold_start_rejects_unavailable_plugins_and_unknown_types(
-    tmp_path, kind, expected, quiet
-):
+@pytest.mark.parametrize("kind", ["unknown_type", "game_plugin"])
+def test_cold_start_rejects_unavailable_plugins_and_unknown_types(tmp_path, kind):
     """未知配置类型或其他必需插件不可用时中止启动。"""
     source_root = Path(__file__).resolve().parents[2]
     code = r"""
 import asyncio
 import sqlite3
 import sys
-from unittest.mock import AsyncMock, patch
+from unittest.mock import patch
 
 from app.core import Config, Plugin
 from app.core.business_readiness import BusinessStartupError
-from app.plugin import uv
 from app.plugin.runtime import discover
 from app.utils import io
 
@@ -466,7 +456,7 @@ kind = sys.argv[1]
 ghost = "0b7d1b71-6f2f-4c22-9c1e-5f43f4b7a101"
 game = "0b7d1b71-6f2f-4c22-9c1e-5f43f4b7a103"
 
-# 发行包安装测试不应命中开发者源码目录中的同名插件。
+# 缺包测试不应命中开发者源码目录中的同名插件。
 source_projects = discover._source_projects
 checkout_plugins = (Config.source_path / "plugins").resolve()
 discover._source_projects = lambda: {
@@ -487,41 +477,26 @@ with sqlite3.connect(Config.database_path) as db:
     db.execute("CREATE TABLE version(v text)")
     db.execute("INSERT INTO version VALUES (?)", ("v2.1",))
 
-installed = []
-
-async def install(spec, **kwargs):
-    installed.append(spec)
-    raise OSError("installation unavailable")
-
-async def prepare():
-    await Plugin.initialize()
-
 async def run():
-    with (
-        patch.object(uv, "install", install),
-        patch.object(uv, "prepare_environment", AsyncMock()),
-    ):
+    with patch.object(discover.site, "getsitepackages", return_value=[]):
         try:
-            await Config.check_data(prepare_plugins=prepare)
+            await Config.check_data(prepare_plugins=Plugin.initialize)
         except BusinessStartupError as error:
-            # 补装失败并入缺包清单，原异常留在原因链里。
             assert kind == "game_plugin", error
-            assert str(error.__cause__) == "installation unavailable"
+            assert [(item.plugin_name, item.reason) for item in error.missing] == [("mumu_adapter", "not_installed")]
         except Exception as error:
             assert kind == "unknown_type", error
-            assert __EXPECTED__ in str(error), str(error)
+            assert "GhostConfig" in str(error), str(error)
         else:
             raise AssertionError("没装上的插件被放行了")
         finally:
             with sqlite3.connect(Config.database_path) as db:
                 # 拒绝推进时停在升级前版本，下次启动重跑这一段。
                 assert db.execute("SELECT v FROM version").fetchone()[0] == "v2.1"
-            if __QUIET__:
-                assert installed == [], installed
             await Plugin.shutdown()
 
 asyncio.run(run())
-""".replace("__EXPECTED__", repr(expected)).replace("__QUIET__", repr(quiet))
+"""
     result = subprocess.run(
         [sys.executable, "-c", code, kind],
         cwd=tmp_path,
@@ -540,18 +515,16 @@ asyncio.run(run())
 
 
 def test_cold_start_rejects_legacy_maaend_without_plugin(tmp_path):
-    """缺插件只隔离 MaaEnd，原账号、计划、队列引用及其他托管均保留。"""
+    """缺少 MaaEnd 插件时阻断升级，原账号、计划、队列引用及其他托管均保留。"""
     source_root = Path(__file__).resolve().parents[2]
     code = r"""
 import asyncio
 import sqlite3
-from unittest.mock import AsyncMock, patch
+from unittest.mock import patch
 
 from app.config import config_manager
-from app.config.errors import ConfigAggregateError
 from app.core import Config, Plugin
 from app.core.business_readiness import BusinessStartupError
-from app.plugin import uv
 from app.plugin.runtime import discover
 from app.models.config import GeneralConfig
 from app.task.general.registration import build_config_handler
@@ -567,7 +540,7 @@ queue = "6f2b1f31-9a44-4d13-8b9e-19f7d2c3a105"
 first = "6f2b1f31-9a44-4d13-8b9e-19f7d2c3a106"
 second = "6f2b1f31-9a44-4d13-8b9e-19f7d2c3a107"
 
-# 只隔离装包传输，实际使用宿主启动、迁移、激活和落盘入口。
+# 隔离本地专项源码，实际使用宿主启动、迁移、激活和落盘入口。
 source_projects = discover._source_projects
 checkout_plugins = (Config.source_path / "plugins").resolve()
 discover._source_projects = lambda: {
@@ -606,28 +579,16 @@ with sqlite3.connect(Config.database_path) as db:
     db.execute("CREATE TABLE version(v text)")
     db.execute("INSERT INTO version VALUES (?)", (version,))
 db.close()
-attempted = []
-async def install(spec, **kwargs):
-    attempted.append(spec)
-    raise OSError("installation unavailable")
 
 async def run():
     try:
-        with (
-            patch.object(uv, "install", install),
-            patch.object(uv, "prepare_environment", AsyncMock()),
-        ):
+        with patch.object(discover.site, "getsitepackages", return_value=[]):
             try:
                 await Config.check_data(prepare_plugins=Plugin.initialize)
             except BusinessStartupError as error:
-                # 补装失败并入缺包清单，原异常留在原因链里。
-                assert version != "v2.3", error
-                assert str(error.__cause__) == "installation unavailable"
-            except ConfigAggregateError:
-                assert version == "v2.3"
+                assert [(item.plugin_name, item.reason) for item in error.missing] == [("maaend_adapter", "not_installed")]
             else:
                 raise AssertionError("缺少配置依赖却完成了启动")
-        assert attempted == ([] if version == "v2.3" else ["auto-mas-maaend-adapter"])
         assert not Config.managed_configs_loaded()
     finally:
         await Plugin.shutdown()

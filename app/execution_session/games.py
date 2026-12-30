@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import weakref
 from collections.abc import Awaitable, Callable
 from contextlib import AsyncExitStack
 from importlib import import_module
@@ -17,6 +18,8 @@ if TYPE_CHECKING:
 
     from app.config import LockTicket
     from app.models.config.game_binding import GameBindingOwner
+
+    from .config_client import ConfigClient
 
 
 class GameReservations:
@@ -100,8 +103,10 @@ class GameReservations:
             await GameManager.unsubscribe(ticket)
 
 
-async def mount_client(data: Frame | None, *, scope: ExitStack) -> None:
-    """首次挂载客户端，后续只在没有其他租约时同步宿主配置。"""
+async def mount_client(
+    data: Frame | None, *, client: ConfigClient, scope: ExitStack
+) -> None:
+    """控制器留在设备所在进程，配置始终挂到宿主签发的租约。"""
     if data is None:
         return
     from app.core import Config, GameManager, Plugin
@@ -110,19 +115,23 @@ async def mount_client(data: Frame | None, *, scope: ExitStack) -> None:
     worker = cast(WorkerPlugin, Plugin)
     uid = data["uid"]
     entry = games.get(uid)
-    if entry is None:
-        module, name = data["config"]
-        entry_type = getattr(import_module(module), name)
+    if entry is not None and worker._has_game_lease(entry):
+        # 托管仍持有同一客户端；内层设备归还时不能一并撤销外层配置。
+        worker._bind_game(entry, data["game_type_key"], scope=scope)
+        return
+    module, name = data["config"]
+    entry_type = getattr(import_module(module), name)
+    entry = client.mount(entry_type, data["view"], parent=games)
+    scope.callback(client.release, data["view"]["lease"])
+
+    # 控制器跟踪现场进程，独立于每次预约签发的配置引用。
+    control = worker._game_controls.get(uid)
+    if control is None:
         module, name = data["control"]
-        control = getattr(import_module(module), name)
-        games.add_type(entry_type)
-        await games.commit()
-        games.add(entry_type, uid=uid, payload=data["snapshot"])
-        await games.commit()
-        entry = games[uid]
-        GameManager.create_control(config=entry, control_class=control)
-    elif not worker._has_game_lease(entry):
-        # 两次预约之间宿主可能修改启动参数。原地更新，保留控制器跟踪的进程。
-        snapshot = type(entry).model_validate(data["snapshot"])
-        await entry.update(snapshot, check_visibility=False)
+        worker._game_controls[uid] = GameManager.create_control(
+            config=entry, control_class=getattr(import_module(module), name)
+        )
+    else:
+        entry._game_control = control
+        control._config_ref = weakref.ref(entry)
     worker._bind_game(entry, data["game_type_key"], scope=scope)

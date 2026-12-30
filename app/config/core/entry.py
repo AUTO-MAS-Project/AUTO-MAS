@@ -72,9 +72,8 @@ from ..shortcuts import virtual_field
 from ..signals import FieldChangeEvent
 from ..task_fields import (
     _capture_task_values,
+    _check_task_access,
     _checked_task_changes,
-    _in_temporary_binding,
-    _require_task_result_entry,
     _same_task_value,
     _TaskField,
     _under_task_writes,
@@ -159,6 +158,7 @@ class ConfigEntry(ConfigNode):
     ui_steps: ClassVar[tuple[UiStep, ...]] = ()
     ui_sections: ClassVar[dict[str, UiSection]] = {}
     ui_blocks: ClassVar[tuple[UiBlock, ...] | None] = None
+    _cfg_host_operations: ClassVar[dict[str, Any]] = {}
     _cfg_group_fields: ClassVar[tuple[str, ...]] = ()
     _task_host_private_groups: ClassVar[frozenset[str]] = frozenset()
     _cfg_collection_fields: ClassVar[tuple[str, ...]] = ()
@@ -249,6 +249,11 @@ class ConfigEntry(ConfigNode):
     @classmethod
     def __pydantic_init_subclass__(cls, **kwargs: object) -> None:
         super().__pydantic_init_subclass__(**kwargs)
+        cls._cfg_host_operations = {
+            key: method.__config_host_operation__
+            for key, method in inspect.getmembers_static(cls, inspect.isfunction)
+            if hasattr(method, "__config_host_operation__")
+        }
         group_fields: list[str] = []
         collection_fields: list[str] = []
         ref_specs: dict[tuple[str, str], RefField] = {}
@@ -490,6 +495,8 @@ class ConfigEntry(ConfigNode):
 
     def _ui_visibility(self, group: str, field: str | None = None) -> UiVisibility:
         """同步求显隐；组级隐藏、禁用作用于子项，掩码仅用于具体字段。"""
+        if self._remote is not None:
+            return UiVisibility(self._remote.visibility(self, group, field))
         group_visibility = (
             self._ui_visibility(group) if field is not None else UiVisibility.SHOW
         )
@@ -634,14 +641,17 @@ class ConfigEntry(ConfigNode):
             if col.parent is None:
                 col._parent_ref = weakref.ref(self)
 
-    def _legacy_task_json_result(self, model: type[ConfigGroup]) -> bool:
-        """默认不把未说明用途的字符串化文档作为任务结果。"""
-        return False
-
     async def _commit_op(self, op: StagedOp) -> None:
         if op.kind == StageKind.FIELD_SET:
             assert op.group is not None and op.field is not None
-            patch = {op.group: {op.field: op.value}}
+            from .remote import DeferredInput
+
+            value = (
+                await op.value.read()
+                if isinstance(op.value, DeferredInput)
+                else op.value
+            )
+            patch = {op.group: {op.field: value}}
         elif op.kind == StageKind.FIELD_PATCH:
             assert op.payload is not None
             patch = op.payload
@@ -650,9 +660,9 @@ class ConfigEntry(ConfigNode):
         use_init = self.activation_state == NodeState.INITIALIZING
         task_write = not use_init and _under_task_writes(self)
         if task_write:
-            _require_task_result_entry(self)
+            _check_task_access(self)
         # 捕获拒绝后，父事务也不能意外发布已经修改的工作副本。
-        async with config_manager.transaction(new_boundary=task_write):
+        async with config_manager.transaction(_local=True, new_boundary=task_write):
             self._build_workspace()
             before = _capture_task_values(self) if task_write else None
             changes = []
@@ -687,9 +697,6 @@ class ConfigEntry(ConfigNode):
                 signals = [(group, name, old) for group, name, old, _ in changes]
             else:
                 actual = _checked_task_changes(self, before)
-                if _in_temporary_binding():
-                    # 设备仅装配本次内存视图。保留校验但不触发可写结果的业务信号。
-                    return
                 # 先保持显式操作的顺序，再报告热校验推导出的其它结果。
                 order = dict.fromkeys((group, name) for group, name, _, _ in changes)
                 order.update(dict.fromkeys(actual))
@@ -728,6 +735,8 @@ class ConfigEntry(ConfigNode):
     # ──────────────── 读路径 ────────────────
 
     def _resolve_field(self, group: str, field: str) -> object:
+        if self._remote is not None:
+            return self._remote.read(node=self, group=group, field=field)
         if self.deleted:
             raise DeletedNodeError(self.uid)
         if (group, field) in type(self)._cfg_virtual_specs:
@@ -746,6 +755,7 @@ class ConfigEntry(ConfigNode):
         value: bool | None,
     ) -> UUID | None:
         """写入配置触发器命令，返回受影响的任务 UUID。"""
+        _check_task_access(self)
         return config_manager.submit_trigger(
             self, group=group, field=field, value=value
         )
@@ -861,7 +871,9 @@ class ConfigEntry(ConfigNode):
             if errors:
                 raise ConfigAggregateError(errors)
         # 字段与启动命令共用提交边界，发布前可因封口一起回退。
-        async with config_manager.transaction() if starts_trigger else nullcontext():
+        async with (
+            config_manager.transaction(_local=True) if starts_trigger else nullcontext()
+        ):
             try:
                 if config_manager.in_transaction and patch:
                     self._stage(StagedOp(kind=StageKind.FIELD_PATCH, payload=patch))
@@ -966,7 +978,7 @@ class ConfigEntry(ConfigNode):
         """字段共用局部事务；失败后在边界外恢复逐字段流程。"""
         failed: Exception | None = None
         try:
-            async with config_manager.transaction(new_boundary=True):
+            async with config_manager.transaction(_local=True, new_boundary=True):
                 try:
                     await self._activate_fields(payload, fail_fast=True)
                 except Exception as exc:
@@ -1002,7 +1014,9 @@ class ConfigEntry(ConfigNode):
             # 有组级约束的配置必须按保存时的完整组合恢复，不能与默认值交叉校验。
             if group_values and type(group).__pydantic_decorators__.model_validators:
                 try:
-                    async with config_manager.transaction(new_boundary=not fail_fast):
+                    async with config_manager.transaction(
+                        _local=True, new_boundary=not fail_fast
+                    ):
                         candidate = type(group).model_validate(group_values)
                         values = {
                             name: candidate.__dict__[name]
@@ -1031,7 +1045,9 @@ class ConfigEntry(ConfigNode):
                     if isinstance(value, EncryptedValue):
                         value = value.ciphertext()
                 try:
-                    async with config_manager.transaction(new_boundary=not fail_fast):
+                    async with config_manager.transaction(
+                        _local=True, new_boundary=not fail_fast
+                    ):
                         setattr(group, field_name, value)
                         await self.commit()
                         if fail_fast:
@@ -1110,6 +1126,8 @@ class ConfigEntry(ConfigNode):
         嵌套导出统一 ``model_dump(mode=…, context=ctx)``。
         ``mode=python`` 与 audience 正交：仍导出各组，不做 UI 裁剪（由 Group 侧处理）。
         """
+        if self._remote is not None:
+            return self._remote.dump_nested(self, info)
         _ = handler
         groups = self._cfg_group_fields
         collections = self._cfg_collection_fields

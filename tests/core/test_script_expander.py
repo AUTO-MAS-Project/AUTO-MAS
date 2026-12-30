@@ -100,6 +100,30 @@ async def test_extra_script_resets_scope_on_failure(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("needs_wakeup", [False, True])
+async def test_remote_stop_waits_for_publication_unless_writer_needs_wakeup(
+    scheduler, monkeypatch, needs_wakeup
+):
+    from tests.support.scheduler import create_runtime_tree
+
+    task, _, _ = await create_runtime_tree()
+    run = ScriptExpander(task, scheduler[0])
+    if needs_wakeup:
+        monkeypatch.setattr("app.task.script_expander.STOP_GRACE_SECONDS", 0)
+    async with config_manager.transaction():
+        stopping = asyncio.create_task(run.stop())
+        await asyncio.sleep(0)
+        assert run.stop_requested and not stopping.done()
+        if needs_wakeup:
+            await asyncio.wait_for(run._remote_stop.wait(), 2)
+        else:
+            # 现场停写检查的超时预算不能耗在尚未发布的事务上。
+            assert not run._remote_stop.is_set()
+    await asyncio.wait_for(stopping, 2)
+    assert task.status == "cancelled" and run._remote_stop.is_set()
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("outcome", ["success", "error", "cancel", "stopping"])
 async def test_child_prepare_runs_on_host_under_script_lock_and_process_scope(
     scheduler, monkeypatch, tmp_path, isolated_app_paths, outcome
@@ -194,12 +218,17 @@ async def test_child_prepare_runs_on_host_under_script_lock_and_process_scope(
         if outcome == "cancel":
             raise asyncio.CancelledError
         if outcome == "stopping":
-            # stop() marks cancelled before waiting for stop checks; the hook
-            # can finish during that wait without allowing another dispatch.
-            run.cancelled = True
-            await scope.run_checks()
+            from contextvars import Context
 
-    async def remote(*args):
+            async def save():
+                entry.info.name = "停止时保存"
+                await entry.commit()
+
+            scope.add_check("save", save, timeout=3)
+            # 外层停止请求没有正在运行的托管锁。停止检查仍属于本轮插件。
+            await asyncio.create_task(run.stop(), context=Context())
+
+    async def remote(*args, stop):
         assert entry.is_locked
         assert current_process_scope.get() is scopes[0]
         assert prefetch_paths.get() is outer_scope
@@ -238,6 +267,8 @@ async def test_child_prepare_runs_on_host_under_script_lock_and_process_scope(
     assert run._plugin_process_scope is None
     assert current_process_scope.get() is None
     assert not entry.is_locked
+    if outcome == "stopping":
+        assert entry.info.name == "停止时保存"
     lease.release.assert_called_once()
     if outcome == "error":
         assert script.status == "异常"

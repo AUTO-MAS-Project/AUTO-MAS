@@ -168,16 +168,16 @@ def test_batch_rollback_boot_uses_runtime_restored_data(tmp_path):
     # 模拟 Runtime 成套换回数据后的盘面，只验证真实后端不再二次还原。
     # 归档和换入本身由 Runtime 的 TestLostResultAndResume 覆盖。
     with zipfile.ZipFile(root / backup["archivePath"]) as archive:
-        for name in ("config/scripts.yaml", "data/data.db", "history/note.txt"):
+        for name in ("config/scripts.yaml", "data/data.db"):
             (root / name).write_bytes(archive.read(name))
     record.update(stage="rolling_back")
     active.write_text(json.dumps(record), encoding="utf-8")
     (root / backup["archivePath"]).unlink()
     rollback = start_main(root, "rollback", env=env)
-    # 第一次导入 Config 之前三目录已换回同批备份，换回的配置不再引用 MAA。
+    # 第一次导入 Config 之前配置和数据库已换回同批备份，换回的配置不再引用 MAA。
     assert rollback["seen"] == {
         "config/scripts.yaml": baseline,
-        "history/note.txt": "before batch",
+        "history/note.txt": "partial",
         "db": "v2.3",
     }, rollback["seen"]
     expect(rollback, None, None)

@@ -4,10 +4,21 @@ from __future__ import annotations
 
 import ast
 import re
-from collections.abc import Iterator
 from typing import Literal
 from urllib.parse import urlsplit
 
+from app.plugin.runtime.service_declarations import (
+    DEFINITIONS as _DEFINITIONS,
+)
+from app.plugin.runtime.service_declarations import (
+    PLUGIN_BASES as PLUGIN_BASES,
+)
+from app.plugin.runtime.service_declarations import (
+    assignment_targets as _assignment_targets,
+)
+from app.plugin.runtime.service_declarations import (
+    execution_nodes as _execution_nodes,
+)
 from app.plugin.types import PLUGIN_ATTR
 
 from .models import Finding
@@ -17,13 +28,6 @@ from .sdk_manifest import (
     SdkManifest,
 )
 
-PLUGIN_BASES = {
-    "BasePlugin",
-    "ExtensionPlugin",
-    "GameAdapterPlugin",
-    "ScriptAdapterPlugin",
-    "ToolPlugin",
-}
 GAME_PLUGIN_BASES = {"GameAdapterPlugin"}
 GAME_CONTROL_BASES = {"GameControl", "EmulatorControl", "ClientControl"}
 
@@ -135,7 +139,6 @@ DIRECT_WS_ROOTS = {
 WS_ROUTE_METHODS = {"websocket", "add_api_websocket_route"}
 WS_CLIENT_MODULES = ("aiohttp.", "websockets.", "websocket.", "httpx_ws.")
 type ServiceBinding = Literal["callable", "non_callable", "unknown"]
-_DEFINITIONS = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
 _NON_CALLABLE_EXPRESSIONS = (
     ast.Constant,
     ast.List,
@@ -152,23 +155,6 @@ _NON_CALLABLE_EXPRESSIONS = (
     ast.BoolOp,
     ast.Compare,
 )
-
-
-def _assignment_targets(node: ast.AST) -> list[ast.expr]:
-    if isinstance(node, ast.Assign):
-        return node.targets
-    if isinstance(node, ast.AnnAssign) and node.value is not None:
-        return [node.target]
-    return []
-
-
-def _execution_nodes(node: ast.AST) -> Iterator[ast.AST]:
-    """按求值顺序遍历当前作用域，跳过嵌套声明体。"""
-    if isinstance(node, (*_DEFINITIONS, ast.Lambda)):
-        return
-    for child in ast.iter_child_nodes(node):
-        yield from _execution_nodes(child)
-    yield node
 
 
 def _self_attribute(node: ast.AST) -> str | None:

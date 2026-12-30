@@ -3,11 +3,36 @@
 from __future__ import annotations
 
 import ast
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from importlib.util import resolve_name
 from pathlib import Path
 
-from .static_ast import PLUGIN_BASES, _assignment_targets, _execution_nodes
+PLUGIN_BASES = {
+    "BasePlugin",
+    "ExtensionPlugin",
+    "GameAdapterPlugin",
+    "ScriptAdapterPlugin",
+    "ToolPlugin",
+}
+DEFINITIONS = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
+
+
+def assignment_targets(node: ast.AST) -> list[ast.expr]:
+    """返回赋值语句的目标表达式列表（仅含带初始值的 AnnAssign）。"""
+    if isinstance(node, ast.Assign):
+        return node.targets
+    if isinstance(node, ast.AnnAssign) and node.value is not None:
+        return [node.target]
+    return []
+
+
+def execution_nodes(node: ast.AST) -> Iterator[ast.AST]:
+    """按求值顺序遍历当前作用域，跳过嵌套声明体。"""
+    if isinstance(node, (*DEFINITIONS, ast.Lambda)):
+        return
+    for child in ast.iter_child_nodes(node):
+        yield from execution_nodes(child)
+    yield node
 
 
 def _assignments(body: Iterable[ast.stmt]) -> Iterable[tuple[str, ast.expr]]:
@@ -176,8 +201,8 @@ def scan_static_plugin_services(
             if not isinstance(stmt, (ast.Assign, ast.AnnAssign)):
                 conditional = {
                     target.id
-                    for node in _execution_nodes(stmt)
-                    for target in _assignment_targets(node)
+                    for node in execution_nodes(stmt)
+                    for target in assignment_targets(node)
                     if isinstance(target, ast.Name)
                 }
                 unknown_providers |= "provides_services" in conditional

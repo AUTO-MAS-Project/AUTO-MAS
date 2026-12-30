@@ -16,12 +16,14 @@ test.describe('@queue persistence', () => {
     try {
       const name = 'Daily first-launch cutoff'
       await post('/api/queue/update', { queueId, data: { Info: { Name: name } } })
-      const chooseQueue = () => page.getByRole('button', { name, exact: true }).click()
+      const chooseQueue = () =>
+        page.getByRole('region', { name, exact: true }).locator('button.trigger').click()
       await app.goto('/queue')
       await chooseQueue()
 
-      const form = page.locator('.queue-trigger-settings')
-      const startup = form.locator('.ant-select-selector').first()
+      const form = page.locator('.field').filter({
+        has: page.getByText('Run at startup', { exact: true }),
+      })
       const cutoff = form.getByRole('textbox', { name: 'Daily cutoff time' })
       async function save(field: string, edit: () => Promise<void>) {
         const [response] = await Promise.all([
@@ -36,8 +38,7 @@ test.describe('@queue persistence', () => {
         expect((await response.json()).code).toBe(200)
       }
       async function selectMode(label: string) {
-        await startup.click()
-        await save('StartUpMode', () => page.getByText(label, { exact: true }).last().click())
+        await save('StartUpMode', () => form.getByText(label, { exact: true }).click())
       }
 
       await expect(cutoff).toHaveCount(0)

@@ -12,7 +12,7 @@ import infinitynikkiIcon from '@/shared/assets/whimbox.png'
 import stellasoraIcon from '@/shared/assets/mss.png'
 import type { PluginProvidedScriptType } from '@/api'
 
-/** 主页内置的游戏卫星资源，与专项插件的名称、图标和包身份无关。 */
+/** 多个专项共用游戏图标，也用作单个专项图标不可用时的备图。 */
 const GAME_SATELLITES = [
   { game: 'arknights', iconUrl: arknightsIcon },
   { game: 'starrail', iconUrl: starrailIcon },
@@ -33,6 +33,7 @@ export interface OrbitModule {
   game: string
   label: string
   iconUrl: string
+  fallbackIconUrl?: string
   scriptIds: string[]
 }
 
@@ -42,7 +43,9 @@ export interface OrbitScript {
   activityGame?: string | null
 }
 
-type GameDeclaration = Pick<PluginProvidedScriptType, 'scriptKey' | 'activityGame'>
+type GameDeclaration = Pick<PluginProvidedScriptType, 'scriptKey' | 'activityGame'> & {
+  iconSrc?: string
+}
 
 export const centerIconUrl = centerIcon
 
@@ -52,27 +55,30 @@ export function buildOrbitModules(
   declarations: Iterable<GameDeclaration>,
   t: (key: string) => string
 ): OrbitModule[] {
+  const declared = [...declarations]
   const gameByType = new Map(
-    [...declarations].flatMap(item =>
+    declared.flatMap(item =>
       item.activityGame ? [[item.scriptKey, item.activityGame] as const] : []
     )
   )
-  const installedGames = new Set(gameByType.values())
-  return GAME_SATELLITES.flatMap(({ game, iconUrl }) =>
-    installedGames.has(game)
-      ? [
-          {
-            key: game,
-            game,
-            label: t(`core.home.game.${game}`),
-            iconUrl,
-            scriptIds: scripts
-              .filter(script => (script.activityGame ?? gameByType.get(script.type)) === game)
-              .map(script => script.uid),
-          },
-        ]
-      : []
-  )
+  return GAME_SATELLITES.flatMap(({ game, iconUrl }) => {
+    const ofGame = declared.filter(item => item.activityGame === game)
+    if (!ofGame.length) return []
+
+    const specialtyIcon = ofGame.length === 1 ? ofGame[0].iconSrc : undefined
+    return [
+      {
+        key: game,
+        game,
+        label: t(`core.home.game.${game}`),
+        iconUrl: specialtyIcon || iconUrl,
+        ...(specialtyIcon ? { fallbackIconUrl: iconUrl } : {}),
+        scriptIds: scripts
+          .filter(script => (script.activityGame ?? gameByType.get(script.type)) === game)
+          .map(script => script.uid),
+      },
+    ]
+  })
 }
 
 /** 脚本 ID → 游戏卫星键，排期和历史失败状态按游戏汇总。 */
