@@ -9,9 +9,6 @@ const USER_CONFIG_TYPES: ReadonlySet<string> = new Set(FAMILY.map(type => type +
 export const isMaaFWFamily = (type: string | null | undefined): type is MaaFWFamilyType =>
   FAMILY.some(member => member === type)
 
-export const maafwTypeOrDefault = (type: string | null | undefined): MaaFWFamilyType =>
-  isMaaFWFamily(type) ? type : 'MaaFW'
-
 /** 后端用户配置类名（M9A / MSS 的用户类都是 MaaFWUserConfig 的子类） */
 export const maafwUserConfigTypes = (): ReadonlySet<string> => USER_CONFIG_TYPES
 
@@ -21,10 +18,8 @@ export const maafwScriptTypeByConfigType = (): Record<string, MaaFWFamilyType> =
 
 /** 通用 MFW 使用项目图标，取不到时回退到 MFW 图标。 */
 export const maafwUsesProjectIcon = (type: string | null | undefined): boolean =>
-  maafwTypeOrDefault(type) === 'MaaFW'
+  type === 'MaaFW'
 
-export const maafwLabel = (type: string | null | undefined): string =>
-  SCRIPT_METADATA[maafwTypeOrDefault(type)].label
+export const maafwLabel = (type: MaaFWFamilyType): string => SCRIPT_METADATA[type].label
 
-export const maafwLogo = (type: string | null | undefined): string =>
-  SCRIPT_METADATA[maafwTypeOrDefault(type)].logo
+export const maafwLogo = (type: MaaFWFamilyType): string => SCRIPT_METADATA[type].logo
