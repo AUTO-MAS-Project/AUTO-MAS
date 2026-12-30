@@ -167,10 +167,12 @@ test.describe('@games game targets', () => {
     const deviceId = '54b0e3aa-5d95-42cc-905f-2f619491720f'
     const otherId = '20486298-6ca1-4e55-8f91-1fb8b009e7b7'
     const taskId = 'c80cf662-ea2f-40d3-8197-7b9f65dba1cc'
-    let active: 'show' | 'hide' | undefined
+    let active: string | undefined
     function hints(fields: string[], running?: string) {
       return fields.map(field => ({
         field,
+        component: 'button',
+        description: field === 'repair_cache' ? 'Repair cache' : undefined,
         editable: active === undefined,
         cancellable: false,
         state: running === field ? 'busy' : 'idle',
@@ -208,7 +210,14 @@ test.describe('@games game targets', () => {
                 data: {
                   [deviceId]: {
                     info: { name: 'First device', status: 0 },
-                    ui: { hints: { action: hints(['close', 'show', 'hide', 'minimize'], active) } },
+                    ui: {
+                      hints: {
+                        action: hints(
+                          ['close', 'show', 'hide', 'minimize', 'repair_cache'],
+                          active
+                        ),
+                      },
+                    },
                   },
                   [otherId]: {
                     info: { name: 'Other device', status: 1 },
@@ -227,8 +236,8 @@ test.describe('@games game targets', () => {
       expect(command.deviceId).toBe(deviceId)
       const [field] = Object.keys(command.data.action)
       expect(command.data).toEqual({ action: { [field]: true } })
-      expect(['show', 'hide']).toContain(field)
-      active = field as 'show' | 'hide'
+      expect(['show', 'hide', 'repair_cache']).toContain(field)
+      active = field
       return route.fulfill({ json: { code: 200, triggerTasks: { [`action.${field}`]: taskId } } })
     })
     await page.route('**/api/background_tasks/get', route =>
@@ -271,6 +280,15 @@ test.describe('@games game targets', () => {
     await expect(close).toBeDisabled()
     active = undefined
     await expect(open).toBeEnabled()
+    await expect(more).toHaveAttribute('aria-busy', 'false')
+
+    // 插件自定义命令从设备声明中取名，沿用同一入口、忙碌状态和互斥规则。
+    await more.click()
+    await page.getByRole('menuitem', { name: 'Repair cache', exact: true }).click()
+    await expect(more).toHaveAttribute('title', 'Repair cache')
+    await expect(close).toBeDisabled()
+    await expect(open).toBeDisabled()
+    active = undefined
     await expect(more).toHaveAttribute('aria-busy', 'false')
   })
 
