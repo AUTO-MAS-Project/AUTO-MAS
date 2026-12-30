@@ -541,5 +541,19 @@
     "settingsLoadFailed": "Failed to load settings",
     "pluginPanelUnavailable": "The plugin interface is unavailable.",
     "pluginPanelFallback": "The plugin interface is unavailable. Switched to the default interface."
+  },
+  "uiEnhance": {
+    "interfaceMotion": "Interface motion & page transitions",
+    "interfaceMotionTip": "Enable continuous track indicator, tactile button ripple, spring dropdowns and directional page transitions (paused automatically in low-performance or reduced-motion mode)",
+    "interfaceMotionSaveFailed": "Failed to save interface motion setting",
+    "outlineTitle": "Sections",
+    "outlineJump": "Jump to section",
+    "queueSummary": "{items} tasks · {times} schedules",
+    "gamesConfigs": "Targets",
+    "gamesOnline": "Online Instances",
+    "gamesRunning": "Active Ops",
+    "historySummary": "{total} records · {ok} passed · {fail} failed · {files} attachments",
+    "historyLatestPreview": "Latest record preview",
+    "historyOpenLog": "Open full log"
   }
 }

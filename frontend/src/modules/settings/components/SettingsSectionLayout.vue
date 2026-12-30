@@ -6,10 +6,12 @@ import { message } from 'ant-design-vue'
 import { useSettingsSectionLayout } from './useSettingsSectionLayout'
 import { getConfig, saveConfig } from '@/core/config/config'
 import { beginAnalyticsOperation } from '@/core/telemetry/analytics'
+import SelectionIndicator from '@/shared/ui/SelectionIndicator.vue'
 
 defineProps<{ loading: boolean }>()
 const activeKey = defineModel<string>('activeKey', { required: true })
 const { t } = useI18n()
+const navListRef = ref<HTMLElement | null>(null)
 const layoutReady = ref(false)
 // 目录显隐是持久化偏好，窗口宽度只决定列数，不决定目录。
 const navigationVisible = ref(true)
@@ -143,7 +145,14 @@ async function toggleNavigation() {
           class="settings-section-navigation"
           :aria-label="t('core.setting.navigation.ariaLabel')"
         >
-          <ul class="navigation-list">
+          <ul ref="navListRef" class="navigation-list">
+            <SelectionIndicator
+              :container-ref="navListRef"
+              :active-key="activeSection"
+              variant="nav"
+              :traverse-ordered="true"
+              :layout-key="`${activeKey}-${sections.length}`"
+            />
             <li v-for="section in sections" :key="section.id">
               <button
                 type="button"
@@ -151,6 +160,7 @@ async function toggleNavigation() {
                 :class="{
                   'navigation-link--active': activeSection === section.id,
                 }"
+                :data-selection-key="section.id"
                 :aria-current="activeSection === section.id ? 'location' : undefined"
                 :aria-controls="section.id"
                 @click="scrollToSection(section)"
@@ -339,23 +349,25 @@ async function toggleNavigation() {
 }
 
 .navigation-list {
+  position: relative;
   margin: 0;
-  padding: 0;
+  padding: 0 0 0 4px;
   list-style: none;
-  border-left: 1px solid var(--ant-color-border-secondary);
+  border-left: 1px solid var(--app-border, var(--ant-color-border-secondary));
 }
 
 .navigation-link {
   position: relative;
+  z-index: 1;
   display: block;
   width: 100%;
-  padding: 8px 12px;
+  padding: 7px 10px;
   border: 0;
-  border-radius: 0 var(--ant-border-radius-sm) var(--ant-border-radius-sm) 0;
+  border-radius: 8px;
   background: transparent;
   color: var(--ant-color-text-secondary);
   font: inherit;
-  font-size: 12px;
+  font-size: 12.5px;
   line-height: 20px;
   text-align: left;
   overflow-wrap: anywhere;
@@ -367,22 +379,13 @@ async function toggleNavigation() {
 
 .navigation-link:hover {
   color: var(--ant-color-text);
-  background: var(--ant-color-fill-quaternary);
+  background: var(--app-bg-hover);
 }
 
 .navigation-link--active {
-  color: var(--ant-color-primary);
-  background: var(--ant-color-primary-bg);
-}
-
-.navigation-link--active::before {
-  position: absolute;
-  top: 0;
-  bottom: 0;
-  left: -1px;
-  width: 2px;
-  background: var(--ant-color-primary);
-  content: '';
+  color: var(--app-primary-text, var(--ant-color-primary));
+  background: transparent;
+  font-weight: 600;
 }
 
 .navigation-link:focus-visible {

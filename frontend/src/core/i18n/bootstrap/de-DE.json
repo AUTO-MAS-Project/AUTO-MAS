@@ -541,5 +541,19 @@
     "pluginPanelUnavailable": "Die Plugin-Oberfläche ist nicht verfügbar.",
     "settingsLoadFailed": "Einstellungen können nicht geladen werden",
     "pluginPanelFallback": "Das Plugin-Panel ist nicht verfügbar. Verwendung des integrierten Editors."
+  },
+  "uiEnhance": {
+    "interfaceMotion": "UI-Bewegung & Seitenübergänge",
+    "interfaceMotionTip": "Aktiviert kontinuierliche Navigationsanzeige, taktiles Feedback und gerichtete Seitenübergänge",
+    "interfaceMotionSaveFailed": "Bewegungseinstellung konnte nicht gespeichert werden",
+    "outlineTitle": "Abschnitte",
+    "outlineJump": "Zu Abschnitt springen",
+    "queueSummary": "{items} Aufgaben · {times} Zeitpläne",
+    "gamesConfigs": "Ziele",
+    "gamesOnline": "Online-Instanzen",
+    "gamesRunning": "Aktive Vorgänge",
+    "historySummary": "{total} Einträge · {ok} OK · {fail} Fehler · {files} Anhänge",
+    "historyLatestPreview": "Vorschau des letzten Eintrags",
+    "historyOpenLog": "Vollständiges Protokoll öffnen"
   }
 }

@@ -30,9 +30,11 @@ import '@/shared/styles/pageTitle.css'
 import '@/shared/styles/pageSurface.css'
 import '@/core/appearance/appearanceCursor.css'
 import '@/core/appearance/appearanceSurfaces.css'
+import '@/shared/styles/orbitalSystem.css'
 import '@/shared/styles/themeTransition.css'
 import '@/shared/styles/appOverlays.css'
 import '@/shared/styles/taskboardTokens.css'
+import { installControlMotion } from '@/shared/utils/controlMotion'
 
 const TITLE_BAR_HEIGHT = 32
 const MESSAGE_TOP_GAP = 8
@@ -157,6 +159,7 @@ const bootstrap = async () => {
   // 挂载应用
   const mountStartedAt = performance.now()
   app.mount('#app')
+  installControlMotion()
   finishStartupStage('根组件挂载', mountStartedAt)
   window.electronAPI?.notifyRendererReady?.()
   recordRendererReady(analyticsContext, performance.now() - rendererStartedAt)

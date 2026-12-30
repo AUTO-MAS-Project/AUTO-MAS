@@ -37,6 +37,8 @@ export interface FrontendConfig {
   cursorSizePx?: number | null
   cursorEffect?: CursorEffect
   lowPerformanceMode?: boolean
+  /** 界面动效与方向换页特效开关；开启低性能模式或系统偏好减弱动效时自动收敛 */
+  interfaceMotionEnabled?: boolean
   /** 有脚本任务运行时自动暂停主页卫星动效；旧配置缺省按开启算 */
   pauseHomeEffectsWhenRunning?: boolean
 
@@ -85,6 +87,7 @@ const DEFAULT_CONFIG: FrontendConfig = {
   desktopMascotFps: null,
   cursorEffect: 'none',
   lowPerformanceMode: false,
+  interfaceMotionEnabled: true,
   pauseHomeEffectsWhenRunning: true,
   customBackgroundPath: '',
   customSurfaceOpacity: 1,

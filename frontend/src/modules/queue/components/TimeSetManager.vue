@@ -478,21 +478,22 @@ const onDragEnd = async (evt: any) => {
   background: var(--ant-color-fill-tertiary);
 }
 
-/* 拖拽表格业务列样式 */
+/* 拖拽表格业务列样式：紧凑固定列宽确保 960px 窗口操作与删除列完整可见 */
 .status-cell {
-  width: 120px;
-  min-width: 120px;
-  max-width: 120px;
+  width: 84px;
+  min-width: 84px;
+  max-width: 84px;
 }
 
 .days-cell {
-  flex: 4;
-  min-width: 0;
+  flex: 1 1 120px;
+  min-width: 120px;
+  overflow: hidden;
 }
 
 .time-cell {
-  flex: 1;
-  min-width: 120px;
-  max-width: 200px;
+  width: 96px;
+  min-width: 96px;
+  max-width: 112px;
 }
 </style>

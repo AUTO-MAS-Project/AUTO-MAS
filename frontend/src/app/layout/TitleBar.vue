@@ -10,12 +10,10 @@
     <!-- 左侧：Logo和软件名 -->
     <div class="title-bar-left">
       <div class="logo-section">
-        <!-- 新增虚化主题色圆形阴影 -->
-        <span class="logo-glow" aria-hidden="true"></span>
         <img src="@/shared/assets/AUTO-MAS.ico" alt="AUTO-MAS" class="title-logo" />
         <span class="title-text">AUTO-MAS</span>
-        <span class="version-text">
-          {{ version }}
+        <span class="version-pill">{{ version }}</span>
+        <span class="version-meta">
           <span v-if="isBootstrapping" class="startup-status">
             <LoadingOutlined />
             {{ t('bootstrap.comp.backendStarting') }}
@@ -357,8 +355,8 @@ onBeforeUnmount(() => {
 <style scoped>
 .title-bar {
   height: 32px;
-  background: var(--app-appearance-elevated-surface-bg, var(--ant-color-bg-elevated));
-  border-bottom: 1px solid var(--ant-color-border);
+  background: var(--app-appearance-elevated-surface-bg, var(--app-surface-chrome));
+  border-bottom: 1px solid var(--app-border);
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -366,16 +364,12 @@ onBeforeUnmount(() => {
   position: relative;
   z-index: 1000;
   overflow: hidden;
-  /* 新增：裁剪超出顶栏的发光 */
-  /* 与 antd 组件同一字体栈；否则继承 reset.css 的 sans-serif，Windows 上落到 Arial，连字符偏低 */
-  font-family:
-    -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, 'Noto Sans',
-    sans-serif, 'Apple Color Emoji', 'Segoe UI Emoji', 'Segoe UI Symbol', 'Noto Color Emoji';
+  font-family: var(--app-font-sans);
 }
 
 .title-bar-dark {
-  background: var(--app-appearance-elevated-surface-bg, var(--ant-color-bg-elevated));
-  border-bottom: 1px solid var(--ant-color-border);
+  background: var(--app-appearance-elevated-surface-bg, var(--app-surface-chrome));
+  border-bottom: 1px solid var(--app-border);
 }
 
 .title-bar-left {
@@ -394,78 +388,57 @@ onBeforeUnmount(() => {
 .logo-section {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 7px;
   position: relative;
-  /* 使阴影绝对定位基准 */
-}
-
-/* 新增：主题色虚化圆形阴影 */
-.logo-glow {
-  position: absolute;
-  left: 55px;
-  /* 调整：更贴近图标 */
-  top: 50%;
-  transform: translate(-50%, -50%);
-  width: 200px;
-  /* 缩小尺寸以适配 32px 高度 */
-  height: 100px;
-  pointer-events: none;
-  border-radius: 50%;
-  background: radial-gradient(circle at 50% 50%, var(--ant-color-primary) 0%, rgba(0, 0, 0, 0) 70%);
-  filter: blur(24px);
-  /* 降低模糊避免越界过多 */
-  opacity: 0.4;
-  z-index: 0;
-}
-
-.title-bar-dark .logo-glow {
-  opacity: 0.7;
-  filter: blur(24px);
 }
 
 .title-logo {
-  width: 20px;
-  height: 20px;
+  width: 18px;
+  height: 18px;
+  border-radius: 4px;
   position: relative;
   z-index: 1;
-  /* 确保在阴影上方 */
-}
-
-/* 文字盒裁到大写字母顶端到基线，flex 居中时 logo 两侧尖角对准字的中线 */
-.title-text,
-.version-text {
-  text-box: trim-both cap alphabetic;
 }
 
 .title-text {
-  font-size: 13px;
-  font-weight: 600;
+  font-size: 12.5px;
+  font-weight: 650;
+  letter-spacing: -0.01em;
   color: var(--ant-color-text);
   position: relative;
   z-index: 1;
 }
 
-.version-text {
-  font-size: 13px;
-  font-weight: 400;
-  opacity: 0.8;
+.version-pill {
+  display: inline-flex;
+  align-items: center;
+  height: 18px;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: var(--app-surface-elevated);
+  border: 1px solid var(--app-border);
+  color: var(--ant-color-text-secondary);
+  font-family: var(--app-font-mono);
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+}
+
+.version-meta {
+  display: inline-flex;
+  align-items: center;
   position: relative;
   z-index: 1;
-  margin-left: 4px;
 }
 
-.title-bar-dark .title-text {
-  color: var(--ant-color-text);
-}
-
-/* 保持行内排版：inline-flex 会以图标基线对齐，文字比版本号高出一截；图标与文字间距由模板空白提供 */
 .startup-status {
-  margin-left: 8px;
-  color: var(--ant-color-primary);
-}
-
-.title-bar-dark .version-text {
-  color: var(--ant-color-text);
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-left: 4px;
+  font-size: 11.5px;
+  color: var(--app-primary-text);
 }
 
 .title-bar-center {

@@ -28,6 +28,35 @@
         :pull-count-statistics="pullCountStatistics"
       />
 
+      <!-- 执行摘要与快速日志预览 -->
+      <div v-if="records.length" class="history-summary-bar">
+        <div class="history-summary-left">
+          <span class="app-pill app-pill-info">
+            {{
+              t('bootstrap.uiEnhance.historySummary', {
+                total: records.length,
+                ok: summaryCounts.ok,
+                fail: summaryCounts.fail,
+                files: summaryCounts.attachments,
+              })
+            }}
+          </span>
+          <span v-if="previewRecord" class="history-preview-text" :title="previewRecord.message">
+            <strong>{{ t('bootstrap.uiEnhance.historyLatestPreview') }}:</strong>
+            {{ previewRecord.script_name }} · {{ previewRecord.message }}
+          </span>
+        </div>
+        <a-button
+          v-if="previewRecord"
+          size="small"
+          type="primary"
+          ghost
+          @click="$emit('select-record', previewIndex, previewRecord)"
+        >
+          {{ t('bootstrap.uiEnhance.historyOpenLog') }}
+        </a-button>
+      </div>
+
       <!-- 记录列表 -->
       <HistoryRecordList
         :records="records"
@@ -39,6 +68,7 @@
 </template>
 
 <script setup lang="ts">
+import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import HistoryRecordList from './HistoryRecordList.vue'
 import UserStatisticsCard from './UserStatisticsCard.vue'
@@ -58,7 +88,27 @@ interface Props {
   pullCountStatistics: PullCountStatistics | null
 }
 
-defineProps<Props>()
+const props = defineProps<Props>()
+
+const summaryCounts = computed(() => {
+  let ok = 0
+  let fail = 0
+  let attachments = 0
+  for (const r of props.records) {
+    if (r.status === 'success') ok += 1
+    else if (r.status === 'error') fail += 1
+    attachments += r.storage_error_count ? 1 : 0
+  }
+  return { ok, fail, attachments }
+})
+
+const previewIndex = computed(() =>
+  props.selectedRecordIndex >= 0 && props.selectedRecordIndex < props.records.length
+    ? props.selectedRecordIndex
+    : 0
+)
+
+const previewRecord = computed(() => props.records[previewIndex.value] ?? null)
 
 defineEmits<{
   'select-record': [number, HistoryIndexItem]
@@ -95,6 +145,39 @@ defineEmits<{
   flex: 1;
   display: flex;
   flex-direction: column;
+  gap: 10px;
   min-height: 0;
+}
+
+.history-summary-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  padding: 10px 14px;
+  border-radius: var(--app-radius-card, 12px);
+  border: 1px solid var(--app-page-surface-border-color, var(--app-border));
+  background: var(--app-appearance-surface-bg, var(--app-surface-panel));
+  box-shadow: var(--app-shadow-card);
+  flex-shrink: 0;
+}
+
+.history-summary-left {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  min-width: 0;
+  flex: 1;
+}
+
+.history-preview-text {
+  font-size: 12.5px;
+  color: var(--ant-color-text-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 100%;
 }
 </style>

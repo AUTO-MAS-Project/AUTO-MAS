@@ -61,28 +61,31 @@ const { t } = useI18n()
   align-items: center;
   justify-content: center;
   text-align: center;
-  border-right: 1px solid var(--ant-color-border);
+  border-right: 1px solid var(--app-border, var(--ant-color-border));
   min-width: 0;
-  padding: 12px 16px;
+  padding: 10px 8px;
 }
 .status-cell {
   padding-block: 8px;
-  width: 120px;
-  min-width: 120px;
-  max-width: 120px;
+  width: 84px;
+  min-width: 84px;
+  max-width: 84px;
 }
 .days-cell {
-  flex: 4;
-  min-width: 0;
+  flex: 1 1 120px;
+  min-width: 120px;
+  overflow: hidden;
 }
 .time-cell {
-  flex: 1;
-  min-width: 120px;
-  max-width: 200px;
+  width: 96px;
+  min-width: 96px;
+  max-width: 112px;
 }
 .actions-cell {
-  width: 120px;
-  padding: 12px 8px;
+  width: 78px;
+  min-width: 78px;
+  max-width: 78px;
+  padding: 10px 6px;
   flex-shrink: 0;
   border-right: none;
 }

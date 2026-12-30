@@ -71,23 +71,28 @@ const items = computed<T[]>({
 <style scoped>
 .draggable-table-container {
   width: 100%;
-  border: 1px solid var(--ant-color-border);
-  border-radius: 6px;
-  overflow: hidden;
+  border: 1px solid var(--app-border, var(--ant-color-border));
+  border-radius: var(--app-radius-ctrl, 8px);
+  overflow-x: auto;
+  overflow-y: hidden;
 }
 
 .draggable-table-header {
   display: flex;
-  background-color: var(--ant-color-fill-quaternary);
-  border-bottom: 1px solid var(--ant-color-border);
+  width: 100%;
+  min-width: 500px;
+  background-color: var(--app-surface-elevated, var(--ant-color-fill-quaternary));
+  border-bottom: 1px solid var(--app-border, var(--ant-color-border));
 }
 
 :slotted(.header-cell) {
-  padding: 12px 16px;
+  padding: 10px 10px;
+  font-size: 12.5px;
   font-weight: 600;
-  color: var(--ant-color-text);
+  color: var(--ant-color-text-secondary);
   text-align: center;
-  border-right: 1px solid var(--ant-color-border);
+  border-right: 1px solid var(--app-border, var(--ant-color-border));
+  white-space: nowrap;
 }
 
 :slotted(.header-cell:last-child) {
@@ -95,33 +100,37 @@ const items = computed<T[]>({
 }
 
 :slotted(.drag-cell) {
-  width: 36px;
-  min-width: 36px;
-  max-width: 36px;
+  width: 34px;
+  min-width: 34px;
+  max-width: 34px;
 }
 
 :slotted(.index-cell) {
-  width: 80px;
-  min-width: 80px;
-  max-width: 80px;
+  width: 54px;
+  min-width: 54px;
+  max-width: 54px;
 }
 
 :slotted(.actions-cell) {
-  width: 120px;
-  min-width: 120px;
-  max-width: 120px;
+  width: 78px;
+  min-width: 78px;
+  max-width: 78px;
 }
 
 .draggable-container {
   min-height: 60px;
+  width: 100%;
+  min-width: 500px;
 }
 
 .draggable-row {
   display: flex;
   align-items: center;
+  width: 100%;
+  min-width: 500px;
   background: var(--ant-color-bg-container);
-  border-bottom: 1px solid var(--ant-color-border);
-  transition: all 0.2s ease;
+  border-bottom: 1px solid var(--app-border, var(--ant-color-border));
+  transition: background-color 0.16s ease;
   cursor: default;
 }
 
@@ -138,9 +147,9 @@ const items = computed<T[]>({
 }
 
 :slotted(.row-cell) {
-  padding: 12px 16px;
+  padding: 10px 10px;
   text-align: center;
-  border-right: 1px solid var(--ant-color-border);
+  border-right: 1px solid var(--app-border, var(--ant-color-border));
   display: flex;
   align-items: center;
   justify-content: center;

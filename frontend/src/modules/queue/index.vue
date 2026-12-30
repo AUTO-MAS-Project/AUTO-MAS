@@ -99,52 +99,71 @@
             @press-enter="finishEditQueueName"
           />
         </template>
+        <template #actions>
+          <span class="app-pill app-pill-primary">
+            {{
+              t('bootstrap.uiEnhance.queueSummary', {
+                items: currentQueueItems.length,
+                times: currentTimeSets.length,
+              })
+            }}
+          </span>
+        </template>
 
-        <QueueTriggerSettings
-          :key="activeQueueId"
-          :queue-id="activeQueueId"
-          :info="currentQueueData?.[activeQueueId]?.Info"
-          @refresh="refreshQueueConfig()"
-        />
-        <TimeSetManager
-          v-if="activeQueueId && currentQueueData?.[activeQueueId]?.Info?.TimeEnabled"
-          :key="`time-${activeQueueId}`"
-          :queue-id="timeSetsQueueId"
-          :time-sets="currentTimeSets"
-          :pending="timeSetsLocked"
-          :dimmed="timeSetsDimmed"
-          @refresh="refreshTimeSets"
-          @saved="onTimeSetSaved"
-        />
-        <QueueCycleSettings
-          v-if="activeQueueId && currentQueueData?.[activeQueueId]?.Info?.CycleEnabled"
-          :key="`cycle-${activeQueueId}`"
-          :queue-id="activeQueueId"
-          :cycle="currentQueueData?.[activeQueueId]?.Cycle"
-          :hints="currentQueueData?.[activeQueueId]?.ui?.hints?.Cycle"
-          @refresh="refreshQueueConfig()"
-        />
-        <QueueItemManager
-          v-if="activeQueueId && currentQueueData"
-          :key="`items-${activeQueueId}`"
-          :queue-id="queueItemsQueueId"
-          :queue-items="currentQueueItems"
-          :pending="queueItemsLocked"
-          :dimmed="queueItemsDimmed"
-          @refresh="refreshQueueItems"
-          @saved="onQueueItemSaved"
-        />
-        <a-form layout="vertical" class="queue-extra-settings">
-          <ExtraScriptSection
-            :key="activeQueueId"
-            v-model:form-data="extraScriptFormData"
-            :loading="
-              queueConfigLoading || extraScriptSaving || extraScriptConfigQueueId !== activeQueueId
-            "
-            scope="queue"
-            @save="handleExtraScriptSave"
-          />
-        </a-form>
+        <div class="queue-config-grid">
+          <div class="queue-config-primary">
+            <QueueItemManager
+              v-if="activeQueueId && currentQueueData"
+              :key="`items-${activeQueueId}`"
+              :queue-id="queueItemsQueueId"
+              :queue-items="currentQueueItems"
+              :pending="queueItemsLocked"
+              :dimmed="queueItemsDimmed"
+              @refresh="refreshQueueItems"
+              @saved="onQueueItemSaved"
+            />
+            <a-form layout="vertical" class="queue-extra-settings">
+              <ExtraScriptSection
+                :key="activeQueueId"
+                v-model:form-data="extraScriptFormData"
+                :loading="
+                  queueConfigLoading ||
+                  extraScriptSaving ||
+                  extraScriptConfigQueueId !== activeQueueId
+                "
+                scope="queue"
+                @save="handleExtraScriptSave"
+              />
+            </a-form>
+          </div>
+
+          <div class="queue-config-secondary">
+            <QueueTriggerSettings
+              :key="activeQueueId"
+              :queue-id="activeQueueId"
+              :info="currentQueueData?.[activeQueueId]?.Info"
+              @refresh="refreshQueueConfig()"
+            />
+            <TimeSetManager
+              v-if="activeQueueId && currentQueueData?.[activeQueueId]?.Info?.TimeEnabled"
+              :key="`time-${activeQueueId}`"
+              :queue-id="timeSetsQueueId"
+              :time-sets="currentTimeSets"
+              :pending="timeSetsLocked"
+              :dimmed="timeSetsDimmed"
+              @refresh="refreshTimeSets"
+              @saved="onTimeSetSaved"
+            />
+            <QueueCycleSettings
+              v-if="activeQueueId && currentQueueData?.[activeQueueId]?.Info?.CycleEnabled"
+              :key="`cycle-${activeQueueId}`"
+              :queue-id="activeQueueId"
+              :cycle="currentQueueData?.[activeQueueId]?.Cycle"
+              :hints="currentQueueData?.[activeQueueId]?.ui?.hints?.Cycle"
+              @refresh="refreshQueueConfig()"
+            />
+          </div>
+        </div>
       </SectionCard>
     </div>
   </div>
@@ -592,6 +611,7 @@ onUnmounted(() => {
 }
 
 .queue-main {
+  width: 100%;
   margin: 0 auto;
 }
 
@@ -635,7 +655,29 @@ onUnmounted(() => {
 
 /* 队列配置卡片 */
 .queue-config-card {
-  min-height: 600px;
+  min-height: 520px;
+}
+
+/* 宽屏拆分为「左执行链 + 右触发策略与定时」两栏，窄屏自动纵向堆叠 */
+.queue-config-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(540px, 1.15fr);
+  gap: 18px;
+  align-items: start;
+}
+
+.queue-config-primary,
+.queue-config-secondary {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  min-width: 0;
+}
+
+@media (max-width: 1359px) {
+  .queue-config-grid {
+    grid-template-columns: 1fr;
+  }
 }
 
 /* 队列名称编辑 */

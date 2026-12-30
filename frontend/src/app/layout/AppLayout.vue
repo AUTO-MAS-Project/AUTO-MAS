@@ -1,18 +1,9 @@
 <template>
-  <a-layout
-    style="
-      position: relative;
-      z-index: 1;
-      flex: 1;
-      min-height: 0;
-      overflow: hidden;
-      background: transparent;
-    "
-  >
+  <a-layout class="orbital-shell" :class="{ 'orbital-shell--compact': compactNavigation }">
     <a-layout-sider
       :width="SIDER_WIDTH"
       :collapsed="compactNavigation"
-      :collapsed-width="56"
+      :collapsed-width="58"
       :trigger="null"
       :theme="isDark ? 'dark' : 'light'"
       class="app-sider"
@@ -22,31 +13,83 @@
       }"
     >
       <div class="sider-content">
-        <a-menu
-          v-model:selected-keys="selectedKeys"
-          mode="inline"
-          :theme="isDark ? 'dark' : 'light'"
-          :items="mainMenuItems"
-          @click="onMenuClick"
-        />
-        <!-- 测试路由分隔区域 -->
-        <a-menu
-          v-if="isDevelopment"
-          v-model:selected-keys="selectedKeys"
-          mode="inline"
-          :theme="isDark ? 'dark' : 'light'"
-          class="dev-menu"
-          :items="devMenuItems"
-          @click="onMenuClick"
-        />
-        <a-menu
-          v-model:selected-keys="selectedKeys"
-          mode="inline"
-          :theme="isDark ? 'dark' : 'light'"
-          class="bottom-menu"
-          :items="bottomMenuItems"
-          @click="onMenuClick"
-        />
+        <nav
+          ref="navScrollRef"
+          class="sider-nav-scroll"
+          :aria-label="t('core.comp.home')"
+        >
+          <SelectionIndicator
+            :container-ref="navScrollRef"
+            :active-key="activeNavKey"
+            variant="nav"
+            :traverse-ordered="true"
+            :motion-enabled="performanceStore.effectiveInterfaceMotion"
+            :layout-key="`${compactNavigation ? 'compact' : 'full'}-${isDevelopment ? 'dev' : 'prod'}`"
+          />
+
+          <div class="nav-group">
+            <button
+              v-for="item in mainNavItems"
+              :key="item.key"
+              type="button"
+              class="nav-item"
+              :class="{ 'nav-item--active': activeNavKey === item.key }"
+              :data-selection-key="item.key"
+              :title="compactNavigation ? item.label : undefined"
+              :aria-current="activeNavKey === item.key ? 'page' : undefined"
+              @click="navigateMenu(item.key)"
+            >
+              <span class="nav-item-icon" aria-hidden="true">
+                <component :is="item.icon" />
+              </span>
+              <span v-if="!compactNavigation" class="nav-item-label">{{ item.label }}</span>
+            </button>
+          </div>
+
+          <div v-if="isDevelopment" class="nav-divider" aria-hidden="true" />
+          <div v-if="isDevelopment" class="nav-group">
+            <button
+              v-for="item in devNavItems"
+              :key="item.key"
+              type="button"
+              class="nav-item"
+              :class="{ 'nav-item--active': activeNavKey === item.key }"
+              :data-selection-key="item.key"
+              :title="compactNavigation ? item.label : undefined"
+              :aria-current="activeNavKey === item.key ? 'page' : undefined"
+              @click="navigateMenu(item.key)"
+            >
+              <span class="nav-item-icon" aria-hidden="true">
+                <component :is="item.icon" />
+              </span>
+              <span v-if="!compactNavigation" class="nav-item-label">{{ item.label }}</span>
+            </button>
+          </div>
+
+          <div class="nav-spacer" />
+          <div class="nav-divider" aria-hidden="true" />
+
+          <div class="nav-group">
+            <button
+              v-for="item in bottomNavItems"
+              :key="item.key"
+              type="button"
+              class="nav-item"
+              :class="{ 'nav-item--active': activeNavKey === item.key }"
+              :data-selection-key="item.key"
+              :title="compactNavigation ? item.label : undefined"
+              :aria-current="activeNavKey === item.key ? 'page' : undefined"
+              @click="navigateMenu(item.key)"
+            >
+              <span class="nav-item-icon" aria-hidden="true">
+                <component :is="item.icon" />
+              </span>
+              <span v-if="!compactNavigation" class="nav-item-label">{{ item.label }}</span>
+            </button>
+          </div>
+        </nav>
+
+        <SidebarStatusDock :compact="compactNavigation" @navigate="navigateMenu" />
       </div>
     </a-layout-sider>
 
@@ -56,13 +99,13 @@
         'app-body--glow': isDark && !activeAppearance,
         'app-body--compact': compactNavigation,
       }"
-      style="flex: 1; min-width: 0; background: transparent"
     >
       <a-layout-content class="content-area" data-mas-popup-scope>
         <a-alert
           v-if="languageResources.error"
           type="warning"
           show-icon
+          class="i18n-error-alert"
           :message="t('bootstrap.i18n.failed')"
           :description="languageResources.error"
         >
@@ -72,8 +115,9 @@
             </a-button>
           </template>
         </a-alert>
-        <!-- 独立承载 RouterView，防止外部直接向 .content-area 追加节点污染路由切换锚点。 -->
-        <div class="router-view-host">
+
+        <!-- 独立承载 RouterView 与 WAAPI 方向换页舞台，完整兼容多根 Fragment 与 keep-alive。 -->
+        <div ref="routeStageRef" class="router-view-stage">
           <router-view v-slot="{ Component, route: currentRoute }">
             <keep-alive :include="['SchedulerPage']">
               <component
@@ -84,6 +128,7 @@
             </keep-alive>
           </router-view>
         </div>
+
         <!-- 专用弹层宿主，保留主区滚动与标题栏之下的层叠上下文，同时与路由容器物理隔离。 -->
         <div class="content-popup-host" data-mas-popup-host />
       </a-layout-content>
@@ -105,27 +150,40 @@ import {
   HomeOutlined,
   SettingOutlined,
   SkinOutlined,
-  UnorderedListOutlined,
   ToolOutlined,
+  UnorderedListOutlined,
 } from '@ant-design/icons-vue'
-import { computed, watch } from 'vue'
+import { computed, nextTick, ref, watch } from 'vue'
 import type { Component } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useTheme } from '@/core/appearance/useTheme'
+import { usePerformanceStore } from '@/core/appearance/performance'
 import { useRouteLock } from '@/core/navigation/useRouteLock'
-import type { MenuProps } from 'ant-design-vue'
 import type { AppearanceMenuIconKey } from '@/core/appearance/appearance'
 import { createAppearanceMenuIcon } from './appearanceMenuIcon'
 import { useBackendI18nStore } from '@/core/i18n/backendI18n'
 import { resetContentScroll } from '@/modules/scripts/scriptListScroll'
 import { routeViewKey } from '@/core/navigation/editorNavigation'
+import SelectionIndicator from '@/shared/ui/SelectionIndicator.vue'
+import SidebarStatusDock from '@/app/layout/SidebarStatusDock.vue'
+import {
+  playPageTransition,
+  type PageTransitionDirection,
+} from '@/shared/utils/interfaceMotion'
+
+interface NavItem {
+  key: string
+  label: string
+  icon: () => ReturnType<typeof createAppearanceMenuIcon>
+}
 
 const emit = defineEmits<{ pageReady: [] }>()
 
 const { t } = useI18n()
 const languageResources = useBackendI18nStore()
+const performanceStore = usePerformanceStore()
 
-const SIDER_WIDTH = 160
+const SIDER_WIDTH = 172
 const narrowViewport = useMediaQuery('(max-width: 720px)')
 const compactNavigation = computed(() => isRemoteWeb && narrowViewport.value)
 
@@ -134,31 +192,25 @@ const route = useRoute()
 const { isDark, activeAppearance } = useTheme()
 const { isRouteLocked, triggerBlockCallback } = useRouteLock()
 
+const navScrollRef = ref<HTMLElement | null>(null)
+const routeStageRef = ref<HTMLElement | null>(null)
+
 function onPageMounted(): void {
   emit('pageReady')
 }
 
-// 内容区由布局滚动，查询参数变化不会切换滚动位置。
-watch(() => route.path, resetContentScroll)
-
-// 菜单图标依次使用外观包的专属图标、默认图标和内置图标。
 const icon =
   (key: AppearanceMenuIconKey, Comp: Component, menuIcons = activeAppearance.value?.menuIconUrls) =>
   () =>
     createAppearanceMenuIcon(key, Comp, menuIcons)
 
-// 调试入口与路由同时要求开发构建和开发环境，避免指向已裁剪的页面。
 const isDevelopment = import.meta.env.DEV && isDev
 
-const mainMenuItems = computed(() => /* 按当前语言生成脚本、计划和调度的主导航项。 */ [
+const mainNavItems = computed<NavItem[]>(() => [
   { key: '/home', label: t('core.comp.home'), icon: icon('home', HomeOutlined) },
   { key: '/scripts', label: t('core.comp.scripts'), icon: icon('scripts', FileTextOutlined) },
   { key: '/plans', label: t('core.comp.plans'), icon: icon('plans', CalendarOutlined) },
-  {
-    key: '/games',
-    label: t('core.games.title'),
-    icon: icon('emulators', DatabaseOutlined),
-  },
+  { key: '/games', label: t('core.games.title'), icon: icon('emulators', DatabaseOutlined) },
   { key: '/queue', label: t('core.comp.queue'), icon: icon('queue', UnorderedListOutlined) },
   {
     key: '/scheduler',
@@ -167,8 +219,7 @@ const mainMenuItems = computed(() => /* 按当前语言生成脚本、计划和�
   },
 ])
 
-// 开发环境专用菜单项
-const devMenuItems = computed(() => [
+const devNavItems = computed<NavItem[]>(() => [
   {
     key: '/TestRouter',
     label: t('core.comp.testRoute'),
@@ -180,18 +231,14 @@ const devMenuItems = computed(() => [
     label: t('core.comp.overlayEasterEggTest'),
     icon: icon('overlayMaskDev', SettingOutlined),
   },
-  ...(isDevelopment
-    ? [
-        {
-          key: '/update-download-dev',
-          label: t('core.comp.updateDownloadTest'),
-          icon: icon('updateDownloadDev', BugOutlined),
-        },
-      ]
-    : []),
+  {
+    key: '/update-download-dev',
+    label: t('core.comp.updateDownloadTest'),
+    icon: icon('updateDownloadDev', BugOutlined),
+  },
 ])
 
-const bottomMenuItems = computed(() => [
+const bottomNavItems = computed<NavItem[]>(() => [
   { key: '/tools', label: t('core.tools.title'), icon: icon('tools', ToolOutlined) },
   { key: '/history', label: t('core.comp.history'), icon: icon('history', HistoryOutlined) },
   { key: '/theme-store', label: t('core.comp.themeStore'), icon: icon('themeStore', SkinOutlined) },
@@ -199,51 +246,56 @@ const bottomMenuItems = computed(() => [
   { key: '/settings', label: t('core.comp.settings'), icon: icon('settings', SettingOutlined) },
 ])
 
-type MenuEntry = NonNullable<MenuProps['items']>[number]
-type KeyedMenuEntry = Exclude<MenuEntry, null> & { key: string | number }
-
-const hasMenuKey = (item: MenuEntry): item is KeyedMenuEntry =>
-  item !== null && 'key' in item && item.key !== undefined
-
-const flattenMenuItems = (items: readonly MenuEntry[]): MenuEntry[] => {
-  const flattened: MenuEntry[] = []
-  for (const item of items) {
-    if (!item) continue
-    flattened.push(item)
-    if ('children' in item && item.children) {
-      flattened.push(...flattenMenuItems(item.children))
-    }
-  }
-  return flattened
-}
-
-const allItems = computed(() => [
-  ...mainMenuItems.value,
-  ...(isDevelopment ? devMenuItems.value : []),
-  ...bottomMenuItems.value,
+const allNavItems = computed<NavItem[]>(() => [
+  ...mainNavItems.value,
+  ...(isDevelopment ? devNavItems.value : []),
+  ...bottomNavItems.value,
 ])
 
-const flatItems = computed(() => flattenMenuItems(allItems.value))
+const resolveNavKey = (path: string): string => {
+  const matched = allNavItems.value
+    .filter(item => path === item.key || path.startsWith(`${item.key}/`))
+    .sort((left, right) => right.key.length - left.key.length)[0]
+  return matched?.key || '/home'
+}
 
-// 选中项：优先精确匹配，再按路径边界匹配当前菜单。
-const selectedKeys = computed(() => {
-  const path = route.path
-  const matched = flatItems.value
-    .filter(hasMenuKey)
-    .filter(item => {
-      const key = String(item.key)
-      return path === key || path.startsWith(`${key}/`)
+const activeNavKey = computed(() => resolveNavKey(route.path))
+
+const pathDepth = (path: string) => path.split('/').filter(Boolean).length
+
+watch(
+  () => route.path,
+  (nextPath, prevPath) => {
+    resetContentScroll(nextPath, prevPath ?? '')
+    if (!prevPath || nextPath === prevPath) return
+
+    const nextKey = resolveNavKey(nextPath)
+    const prevKey = resolveNavKey(prevPath)
+    let direction: PageTransitionDirection = 'down'
+
+    if (nextKey === prevKey) {
+      direction = pathDepth(nextPath) >= pathDepth(prevPath) ? 'forward' : 'back'
+    } else {
+      const keys = allNavItems.value.map(item => item.key)
+      const nextIndex = keys.indexOf(nextKey)
+      const prevIndex = keys.indexOf(prevKey)
+      if (nextIndex >= 0 && prevIndex >= 0) {
+        direction = nextIndex >= prevIndex ? 'down' : 'up'
+      }
+    }
+
+    void nextTick(() => {
+      playPageTransition(
+        routeStageRef.value,
+        direction,
+        performanceStore.effectiveInterfaceMotion
+      )
     })
-    .sort((left, right) => String(right.key).length - String(left.key).length)[0]
-  return [matched?.key || '/home']
-})
+  }
+)
 
-const onMenuClick: MenuProps['onClick'] = info => {
-  const target = String(info.key)
-
-  // 检查路由是否被锁定
+const navigateMenu = (target: string) => {
   if (isRouteLocked.value) {
-    // 如果路由被锁定，触发回调而不进行路由跳转
     triggerBlockCallback(target)
     return
   }
@@ -262,163 +314,154 @@ const onMenuClick: MenuProps['onClick'] = info => {
     })
   }
 
-  if (route.path !== target) router.push(target)
+  if (route.path !== target) {
+    void router.push(target)
+  }
 }
 </script>
 
 <style scoped>
-/* 侧栏与卡片同为表面层，不跟随主题色；外观包和自定义背景保留各自的表面色。 */
+.orbital-shell {
+  position: relative;
+  z-index: 1;
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+  padding: var(--app-shell-pad);
+  gap: var(--app-shell-gap);
+  background: var(--app-surface-canvas);
+}
+
+html.appearance-background-custom .orbital-shell {
+  background: transparent;
+}
+
 .app-sider {
-  background: var(--app-sider-bg, var(--ant-color-bg-container));
-  border-right: 1px solid var(--app-sider-border-color, var(--ant-color-border-secondary));
+  border-radius: var(--app-radius-shell);
+  background: var(--app-appearance-elevated-surface-bg, var(--app-surface-chrome)) !important;
+  border: 1px solid var(--app-page-surface-border-color, var(--app-border));
+  box-shadow: var(--app-shadow-island);
+  overflow: hidden;
 }
 
 .app-sider--appearance {
-  border-right-color: var(--ant-color-border);
-}
-
-.app-sider--appearance,
-html.appearance-background-custom .app-sider {
-  background: var(--app-appearance-elevated-surface-bg);
+  border-color: var(--ant-color-border);
 }
 
 .sider-content {
   height: 100%;
   display: flex;
   flex-direction: column;
-  padding: 10px 3px;
+  padding: 8px;
+  min-height: 0;
 }
 
-.sider-content :deep(.ant-menu) {
-  border-inline-end: none !important;
-  background: transparent !important;
-}
-
-/* 菜单项外框居中（左右留空），内容左对齐 */
-.sider-content :deep(.ant-menu .ant-menu-item) {
-  color: var(--ant-color-text);
-  margin: 2px auto;
-  /* 水平居中 */
-  width: calc(100% - 16px);
-  /* 两侧各留 8px 空隙 */
-  border-radius: 8px;
-  padding: 5px 16px !important;
-  /* 左右内边距 */
-  line-height: 36px;
-  height: 40px;
+.sider-nav-scroll {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
   display: flex;
-  align-items: center;
-  justify-content: flex-start;
-  /* 左对齐图标与文字 */
-  gap: 6px;
-  transition:
-    background 0.16s ease,
-    color 0.16s ease;
-  text-align: left;
+  flex-direction: column;
+  gap: 2px;
+  padding: 2px;
 }
 
-.sider-content :deep(.ant-menu .ant-menu-submenu) {
-  width: calc(100% - 16px);
-  margin: 2px auto;
-  border-radius: 8px;
-}
-
-.sider-content :deep(.ant-menu .ant-menu-submenu-title) {
-  height: 40px;
-  margin: 0;
-  padding: 5px 16px !important;
-  line-height: 30px;
-  border-radius: 8px;
+.nav-group {
   display: flex;
-  align-items: center;
-  gap: 6px;
-  color: var(--ant-color-text);
-  transition:
-    background 0.16s ease,
-    color 0.16s ease;
+  flex-direction: column;
+  gap: 2px;
 }
 
-.sider-content :deep(.ant-menu .ant-menu-submenu-title .anticon) {
-  color: var(--ant-color-text-secondary);
-  font-size: 18px;
+.nav-spacer {
+  flex: 1;
+  min-height: 8px;
 }
 
-.sider-content :deep(.ant-menu .ant-menu-submenu-title:hover) {
-  background: var(--ant-color-primary-bg);
-  color: var(--ant-color-text);
+.nav-divider {
+  height: 1px;
+  margin: 6px 8px;
+  background: var(--app-page-divider-color, var(--app-border));
+  flex-shrink: 0;
 }
 
-.sider-content :deep(.ant-menu .ant-menu-submenu > .ant-menu) {
-  background: transparent !important;
-}
-
-.sider-content :deep(.ant-menu .ant-menu-submenu .ant-menu-item) {
-  width: calc(100% - 8px);
-  margin: 2px 4px;
-  padding-left: 40px !important;
+.nav-item {
+  position: relative;
+  z-index: 1;
+  width: 100%;
   height: 36px;
-  line-height: 32px;
-}
-
-.sider-content :deep(.ant-menu .ant-menu-item .anticon) {
+  padding: 0 11px;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  background: transparent;
   color: var(--ant-color-text-secondary);
-  font-size: 18px;
-  line-height: 1;
-  transition: color 0.16s ease;
-  margin-right: 0;
-}
-
-.sider-content :deep(.appearance-menu-icon) {
-  width: 24px;
-  height: 24px;
-  object-fit: contain;
-  flex: 0 0 24px;
-}
-
-.sider-content :deep(.appearance-menu-icon + .ant-menu-title-content) {
-  margin-inline-start: 0 !important;
-}
-
-/* Hover */
-.sider-content :deep(.ant-menu .ant-menu-item:hover) {
-  background: var(--ant-color-primary-bg);
-  color: var(--ant-color-text);
-}
-
-.sider-content :deep(.ant-menu .ant-menu-item:hover .anticon) {
-  color: var(--ant-color-text);
-}
-
-/* Selected */
-.sider-content :deep(.ant-menu .ant-menu-item-selected) {
-  background: var(--ant-color-primary-bg);
-  color: var(--ant-color-text) !important;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  font-size: 13.5px;
   font-weight: 500;
+  text-align: left;
+  cursor: pointer;
+  transition:
+    color var(--app-dur-fast) var(--app-ease),
+    background-color var(--app-dur-fast) var(--app-ease);
 }
 
-.sider-content :deep(.ant-menu .ant-menu-item-selected .anticon) {
-  color: var(--ant-color-text-secondary);
+.app-sider--compact .nav-item {
+  padding: 0;
+  justify-content: center;
 }
 
-.sider-content :deep(.ant-menu-light .ant-menu-item::after),
-.sider-content :deep(.ant-menu-dark .ant-menu-item::after) {
-  display: none;
+.nav-item:hover:not(.nav-item--active) {
+  background: var(--app-bg-hover);
+  color: var(--ant-color-text);
 }
 
-/* 开发菜单区域 - 添加上边距以创建视觉分隔 */
-.dev-menu {
-  margin-top: 16px;
-  padding-top: 16px;
-  border-top: 1px solid var(--ant-color-border);
+.nav-item:focus-visible {
+  outline: 2px solid var(--ant-color-primary);
+  outline-offset: -2px;
 }
 
-.bottom-menu {
-  margin-top: auto;
+.nav-item--active {
+  color: var(--app-primary-text);
+  font-weight: 600;
+}
+
+.nav-item-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  font-size: 16px;
+  flex-shrink: 0;
+  color: inherit;
+}
+
+.nav-item-icon :deep(.appearance-menu-icon) {
+  width: 20px;
+  height: 20px;
+  object-fit: contain;
+}
+
+.nav-item-label {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .app-body {
   position: relative;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
   isolation: isolate;
+  border-radius: var(--app-radius-shell);
+  background: transparent;
+  overflow: hidden;
 }
 
 .app-body::before {
@@ -430,14 +473,14 @@ html.appearance-background-custom .app-sider {
   opacity: 0;
   background:
     radial-gradient(
-      ellipse 75% 65% at 10% 0%,
-      color-mix(in srgb, var(--ant-color-primary) 20%, transparent),
-      transparent 75%
+      ellipse 70% 55% at 8% 0%,
+      color-mix(in srgb, var(--ant-color-primary) 13%, transparent),
+      transparent 74%
     ),
     radial-gradient(
-      ellipse 65% 75% at 100% 100%,
-      color-mix(in srgb, var(--ant-color-primary) 10%, transparent),
-      transparent 75%
+      ellipse 60% 65% at 96% 100%,
+      color-mix(in srgb, var(--ant-color-primary) 7%, transparent),
+      transparent 74%
     );
   transition: opacity var(--app-theme-transition-duration) ease;
 }
@@ -446,7 +489,6 @@ html.appearance-background-custom .app-sider {
   opacity: 1;
 }
 
-/* 背景图片自行提供氛围，避免再叠加主题光晕。 */
 html.appearance-background-custom .app-body::before {
   opacity: 0;
 }
@@ -455,20 +497,22 @@ html.appearance-background-custom .app-body::before {
   position: relative;
   z-index: 1;
   min-height: 0;
+  height: 100%;
   overflow: auto;
-  scrollbar-width: none;
-  -ms-overflow-style: none;
-  padding: var(--app-page-gutter);
+  padding: 2px 4px 12px;
 }
 
-.content-area::-webkit-scrollbar {
-  display: none;
+.i18n-error-alert {
+  margin-bottom: 12px;
 }
 
-.router-view-host,
+.router-view-stage {
+  width: 100%;
+  height: 100%;
+  min-height: 100%;
+}
+
 .content-popup-host {
   display: contents;
 }
 </style>
-
-<!-- 使用标准 Sider 布局，去除 fixed 与 marginLeft，保持菜单样式与滚动行为 -->
