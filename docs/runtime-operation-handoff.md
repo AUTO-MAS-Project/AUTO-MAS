@@ -142,7 +142,10 @@
 
 ### 3.3 对接已合入 T03（`#2438` / PR `#2459`）
 
-- **受控关闭契约（路径 A 与路径 B 统一）**：凡已封口 `ChangeGate`（`ownerId = "operation:<operationId>"`）并需要 `update_restart` 语义的受控重启（无论在线插件批次还是整包升级），均由 Electron 携带控制令牌（`X-Mas-Desktop-Session`）向 Python 发送 `POST /api/core/close {"reason":"update_restart"}`，随后通过 Runtime `stdin shutdown` 确认进程树退出与刷盘。
+- 在线批次和整包升级排空后，Electron 向本机 `POST /api/core/change-drain/prepare-update-exit` 发送 `X-Mas-Desktop-Session` 和当前 `leaseId`。同名操作重新封口也会换租约。通用退出预检不能代替更新预检。
+- 后端只核验排空结果，停止失败、会话仍活跃或备份中均拒绝更新。普通和更新退出共用 90 秒预检，Electron 等待 135 秒。成功后，Electron 发送 `stdin.shutdown`，Runtime 以回环空体 `POST /api/core/close` 提交已核验的退出原因，再等待刷盘和进程树退出。
+- 预检成功后 120 秒内未交接，退出回执失效。原变更仍封口，持有者可重新预检或按原租约撤销尚未拆卸的变更。迟到的空体请求不能把更新降级为普通退出。`X-Mas-Change-Lease` 请求头分支已退役；直接提交 `POST /api/core/close {"reason":"update_restart"}` 仍需本机控制令牌，且要求当前存在已排空的通用变更封口。
+- 受管启动取消仅在 `Startup.status == "pending"`、没有环境变更或在途预检、且原始请求体为空时允许回环空体直接退出，并同步关闭自动业务放行入口。JSON `null` 和显式 `normal` 均不属于空体。
 - **启动交接环境变量**：
   - `AUTO_MAS_OPERATION_ID`：当前 26 位 ULID；
   - `AUTO_MAS_START_REASON`：严格限定为 T03 `app/core/lifecycle.py` 已冻结的 3 项枚举 **`"normal" | "restart" | "update_restart"`**（严禁注入未定义字面量导致启动校验失败）；

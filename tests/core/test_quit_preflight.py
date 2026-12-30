@@ -16,6 +16,7 @@ from app.api import desktop_session
 from app.config import config_manager
 from app.core import lifecycle, local_control_auth
 from app.core.change_drain import ChangeConflict, TaskAdmissionClosed, _ChangeGate
+from app.core.startup import StartupActivation
 from app.core.ws import protocol
 from app.execution_session import ExecutionSessionManager, lifecycle_log
 from app.execution_session.errors import SessionCleanupUnconfirmed
@@ -167,9 +168,12 @@ async def test_runtime_commit_requires_local_verified_prepare_and_keeps_original
 
 @pytest.mark.asyncio
 async def test_quit_waits_for_existing_desktop_operation_and_blocks_new_mutations(
-    quit_system,
+    quit_system, monkeypatch
 ):
     s = quit_system
+    startup = StartupActivation(deferred=True)
+    monkeypatch.setattr(core_api, "Startup", startup)
+    monkeypatch.setattr(core, "Startup", startup)
     async with _client(s.app) as client, asyncio.timeout(4):
         async with s.gate.session_operation():
             prepare = asyncio.create_task(
@@ -178,6 +182,10 @@ async def test_quit_waits_for_existing_desktop_operation_and_blocks_new_mutation
             while s.gate.accepting:
                 await asyncio.sleep(0)
             assert not prepare.done() and s.shutdown.exit_reason is None
+            # 即使尚未放行自动业务，Runtime 也不能越过正在进行的预检。
+            early = await client.post(_COMMIT)
+            assert early.status_code == 409
+            assert early.json()["detail"]["reason"] == "quit_not_prepared"
             for path, data, expected in (
                 (
                     "attach",
@@ -242,60 +250,108 @@ async def test_prepare_forwards_explicit_logoff_authorization(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("transport", ["http", "ws"])
+@pytest.mark.parametrize("environment", ["development", "production"])
 async def test_standalone_real_close_only_commits_verified_sessions(
-    quit_system,
-    monkeypatch,
-    transport,
+    quit_system, monkeypatch, environment
 ):
     s = quit_system
+    monkeypatch.setenv("AUTO_MAS_ENV", environment)
     monkeypatch.setattr(lifecycle, "is_supervised", lambda: False)
-    monkeypatch.setattr(core_api, "should_preserve_backend", lambda: False)
+    for reason in ("normal", "restart", "update_restart"):
+        assert (await core.Commands.execute("core.close", {"reason": reason}))[
+            "code"
+        ] == 404
     cleanup = AsyncMock(side_effect=SessionCleanupUnconfirmed("logoff_unconfirmed"))
     monkeypatch.setattr(s.sessions, "shutdown", cleanup)
 
     async with _client(s.app) as client:
-        if transport == "http":
-            reply = await client.post(_COMMIT)
-            assert reply.status_code == 409
-            assert reply.json()["detail"]["reason"] == "session_close_unverified"
-        else:
-            reply = await core.Commands.execute("core.close")
-            assert not reply["success"] and reply["code"] == 409
-            assert "未能确认桌面分身完成收尾" in reply["message"]
+        reply = await client.post(_COMMIT)
+        assert reply.status_code == 409
+        assert reply.json()["detail"]["reason"] == "session_close_unverified"
         cleanup.assert_awaited_once()
         s.teardown.assert_not_awaited()
         assert s.shutdown.exit_reason is None and not s.server.should_exit
         s.gate.check_accepting()
 
         cleanup.side_effect = None
-        response = await client.post(_COMMIT) if transport == "http" else None
-        if response is not None:
-            assert response.status_code == 200
-        else:
-            assert (await core.Commands.execute("core.close"))["success"]
+        assert (await client.post(_COMMIT)).status_code == 200
         await s.shutdown._exit_task
     s.teardown.assert_awaited_once()
     assert s.shutdown.exit_reason == "normal" and s.server.should_exit
 
 
 @pytest.mark.asyncio
-async def test_unsupervised_development_close_keeps_backend_and_skips_preflight(
-    quit_system,
-    monkeypatch,
+@pytest.mark.parametrize("background_status", ["failed", "ready"])
+async def test_runtime_can_cancel_pending_startup_only_with_empty_close(
+    quit_system, monkeypatch, background_status
+):
+    s = quit_system
+    startup = StartupActivation(deferred=True)
+    monkeypatch.setattr(core_api, "Startup", startup)
+    monkeypatch.setattr(core, "Startup", startup)
+    s.app.state.background_status = background_status
+
+    async with _client(s.app) as client, _client(s.app, host="192.0.2.1") as remote:
+        assert (await remote.post(_COMMIT)).status_code == 403
+        for content in (b'{"reason":"normal"}', b"null"):
+            denied = await client.post(
+                _COMMIT, content=content, headers={"Content-Type": "application/json"}
+            )
+            assert denied.status_code == 409
+            assert denied.json()["detail"]["reason"] == "quit_not_prepared"
+
+        s.gate.begin("operation:boot", "wait")
+        sealed = await client.post(_COMMIT)
+        assert sealed.status_code == 409
+        assert sealed.json()["detail"]["reason"] == "quit_not_prepared"
+        s.gate.abort("operation:boot")
+
+        assert (await client.post(_COMMIT)).status_code == 200
+        assert startup.status == "closed"
+        await s.shutdown._exit_task
+    s.teardown.assert_awaited_once()
+    assert s.shutdown.exit_reason == "normal" and s.server.should_exit
+
+
+@pytest.mark.asyncio
+async def test_activation_closes_runtime_startup_exception(quit_system, monkeypatch):
+    s = quit_system
+    startup = StartupActivation(deferred=True)
+    monkeypatch.setattr(core_api, "Startup", startup)
+    monkeypatch.setattr(core, "Startup", startup)
+    s.app.state.background_status = "ready"
+
+    async with _client(s.app) as client:
+        assert (await client.post("/api/core/startup/activate")).status_code == 200
+        for status in ("ready", "cancelled"):
+            s.app.state.background_status = status
+            denied = await client.post(_COMMIT)
+            assert denied.status_code == 409
+            assert denied.json()["detail"]["reason"] == "quit_not_prepared"
+    s.teardown.assert_not_awaited()
+    assert s.shutdown.exit_reason is None and not s.server.should_exit
+
+
+@pytest.mark.asyncio
+async def test_standalone_power_restart_can_retry_failed_teardown(
+    quit_system, monkeypatch
 ):
     s = quit_system
     monkeypatch.setattr(lifecycle, "is_supervised", lambda: False)
-    monkeypatch.setattr(core_api, "should_preserve_backend", lambda: True)
-    cleanup = AsyncMock()
-    monkeypatch.setattr(s.sessions, "shutdown", cleanup)
-    result = await core.Commands.execute("core.close")
-    assert result["success"]
-    await s.shutdown._exit_task
-    cleanup.assert_not_awaited()
-    s.teardown.assert_not_awaited()
-    assert s.shutdown.exit_reason is None and not s.server.should_exit
-    s.gate.check_accepting()
+    s.teardown.side_effect = [OSError("flush failed"), None]
+    await core.Power.set_power(PowerSignal.RESTART_SELF)
+    with pytest.raises(OSError, match="flush failed"):
+        await s.shutdown._exit_task
+    assert not s.server.should_exit and s.shutdown.exit_reason == "restart"
+    async with _client(s.app) as client:
+        assert (await client.post(_COMMIT)).status_code == 200
+        await s.shutdown._exit_task
+    await s.shutdown.run_teardown()
+    assert s.teardown.await_count == 2 and s.server.should_exit
+    assert [call.kwargs["type"] for call in s.send.await_args_list] == [
+        protocol.FRONTEND_RESTART_REQUESTED,
+        protocol.BACKEND_SHUTDOWN_READY,
+    ]
 
 
 @pytest.mark.asyncio
@@ -490,3 +546,136 @@ async def test_owner_can_commit_while_renderer_notification_is_stalled(quit_syst
         assert (await client.post(_COMMIT)).status_code == 200
         await s.shutdown._exit_task
     assert not blocked.is_set() and s.server.should_exit
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("managed", [False, True])
+async def test_expired_update_cannot_fall_back_to_normal(
+    quit_system, monkeypatch, managed
+):
+    s = quit_system
+    monkeypatch.setattr(lifecycle, "is_supervised", lambda: managed)
+    seal = s.gate.begin("operation:update", "wait")
+    async with _client(s.app) as client:
+        if managed:
+            reply = await client.post(
+                _PREPARE, headers=_AUTH, json={"reason": "update_restart"}
+            )
+            assert reply.json() == {"prepared": False, "code": "change_lease_required"}
+        # 先验证 deadline 已过但 call_later 回调尚未触发时，仍可直接撤销原封口。
+        monkeypatch.setattr(lifecycle, "_HANDOFF_TIMEOUT", 60)
+        prepared = await client.post(
+            "/api/core/change-drain/prepare-update-exit",
+            headers=_AUTH,
+            json={"leaseId": seal.lease_id},
+        )
+        assert prepared.status_code == 200
+        assert s.shutdown._prepared is not None
+        s.shutdown._arm_deadline(s.shutdown._prepared, -1)
+        s.gate.abort(seal.owner_id, lease_id=seal.lease_id)
+        s.gate.check_accepting()
+        assert s.shutdown.state == "running"
+
+        monkeypatch.setattr(lifecycle, "_HANDOFF_TIMEOUT", 0)
+        seal = s.gate.begin("operation:update", "wait")
+        prepared = await client.post(
+            "/api/core/change-drain/prepare-update-exit",
+            headers=_AUTH,
+            json={"leaseId": seal.lease_id},
+        )
+        assert prepared.status_code == 200
+        await asyncio.sleep(0)
+        assert (await client.post(_COMMIT)).status_code == 409
+        assert s.shutdown.exit_reason is None and s.gate.active == seal
+        s.teardown.assert_not_awaited()
+        s.gate.abort(seal.owner_id, lease_id=seal.lease_id)
+        s.gate.check_accepting()
+
+
+@pytest.mark.asyncio
+async def test_lifecycle_four_state_machine_and_rollbacks(quit_system, monkeypatch):
+    s = quit_system
+    assert s.shutdown.state == "running"
+
+    # preparing 失败回退到 running
+    cleanup = AsyncMock(side_effect=SessionCleanupUnconfirmed("unconfirmed"))
+    monkeypatch.setattr(s.sessions, "shutdown", cleanup)
+    with pytest.raises(ChangeConflict) as err:
+        await s.shutdown.prepare("normal")
+    assert err.value.reason == "session_close_unverified"
+    assert s.shutdown.state == "running"
+    s.gate.check_accepting()
+
+    # preparing 过程中可观测 preparing 状态，完成后进入 prepared；abort 回退到 running
+    entered, release = asyncio.Event(), asyncio.Event()
+
+    async def slow_shutdown():
+        entered.set()
+        await release.wait()
+
+    monkeypatch.setattr(s.sessions, "shutdown", slow_shutdown)
+    task = asyncio.create_task(s.shutdown.prepare("normal"))
+    await asyncio.wait_for(entered.wait(), 2)
+    assert s.shutdown.state == "preparing"
+    with pytest.raises(ChangeConflict) as err:
+        s.shutdown.commit_startup_cancel()
+    assert err.value.reason == "quit_not_prepared"
+    release.set()
+    receipt = await task
+    assert s.shutdown.state == "prepared"
+    with pytest.raises(ChangeConflict) as err:
+        s.shutdown.commit_startup_cancel()
+    assert err.value.reason == "quit_not_prepared"
+    assert s.shutdown.abort(receipt)
+    assert not s.shutdown.abort(receipt)
+    assert s.shutdown.state == "running"
+    s.gate.check_accepting()
+
+    # 重新准备后 commit 进入 exiting，旧凭证不可重放
+    fresh = await s.shutdown.prepare("normal")
+    assert s.shutdown.state == "prepared"
+    with pytest.raises(ChangeConflict) as err:
+        s.shutdown.commit(receipt)
+    assert err.value.reason == "quit_not_prepared"
+    assert s.shutdown.commit(fresh)
+    assert s.shutdown.state == "exiting"
+    assert not s.shutdown.commit(fresh)
+    await s.shutdown._exit_task
+    assert s.server.should_exit
+    s.teardown.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_signal_teardown_and_close_do_not_duplicate(quit_system):
+    s = quit_system
+    entered, release = asyncio.Event(), asyncio.Event()
+
+    async def blocking_teardown():
+        entered.set()
+        await release.wait()
+
+    s.teardown.side_effect = blocking_teardown
+    receipt = await s.shutdown.prepare("normal")
+    assert s.shutdown.commit(receipt)
+    await asyncio.wait_for(entered.wait(), 2)
+    # 模拟收尾途中又收到 Windows 信号触发 lifespan finally -> run_teardown()
+    signal_teardown = asyncio.create_task(s.shutdown.run_teardown())
+    await asyncio.sleep(0)
+    assert not signal_teardown.done()
+    release.set()
+    await asyncio.gather(s.shutdown._exit_task, signal_teardown)
+    # 退出完成后再次调用 run_teardown 仍然幂等
+    await s.shutdown.run_teardown()
+    assert s.shutdown.state == "exiting"
+    s.teardown.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_standalone_signal_moves_state_to_exiting_once(quit_system):
+    s = quit_system
+    assert s.shutdown.state == "running"
+    await s.shutdown.run_teardown()
+    assert s.shutdown.state == "exiting"
+    assert s.shutdown.exit_reason == "normal"
+    await s.shutdown.run_teardown()
+    s.teardown.assert_awaited_once()

@@ -47,10 +47,8 @@ def should_preserve_backend() -> bool:
     dev 分支的 AUTO_MAS_DEV 标记“由前端拉起”（跳过自行提权），生产环境同样为 1，
     不能作为开发环境依据；运行环境统一由 environment 模块判断。
 
-    受 AUTO-MAS-Runtime 监督时优先级高于 AUTO_MAS_DEV 与 AUTO_MAS_ENV，恒为
-    False：监督器依赖 /api/core/close 真正退出进程，若判定为开发模式，
-    _shutdown_backend() 只做轻量清理、不设 should_exit，关闭请求就会永远
-    不生效，5 秒后被监督器硬杀。
+    受监督后端由 Runtime 停止。此标记只用于前端协商，显式 /close
+    在开发和生产环境中都执行完整退出。
     """
 
     if is_supervised():

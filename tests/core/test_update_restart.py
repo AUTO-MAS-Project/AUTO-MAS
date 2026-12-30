@@ -51,13 +51,10 @@ def desktop_control_headers(monkeypatch):
     return {local_control_auth.CONTROL_HEADER: token}
 
 
-def _setup_coordinator(
-    monkeypatch, *, preserve_backend=False, teardown=None, patch_publisher=True
-):
+def _setup_coordinator(monkeypatch, *, teardown=None, patch_publisher=True):
     coordinator = _ShutdownCoordinator()
     monkeypatch.setattr(core, "ShutdownCoordinator", coordinator)
     monkeypatch.setattr(core_api, "ShutdownCoordinator", coordinator)
-    monkeypatch.setattr(core_api, "should_preserve_backend", lambda: preserve_backend)
     if patch_publisher:
         send = AsyncMock()
         monkeypatch.setattr(core.Publisher, "send", send)
@@ -101,7 +98,9 @@ async def test_exit_waits_for_accepted_session_operation_before_teardown(monkeyp
 
     task = asyncio.create_task(operation())
     await asyncio.wait_for(entered.wait(), 2)
-    request = asyncio.create_task(coordinator.request_exit(reason="restart"))
+    request = asyncio.create_task(
+        core_api._handle_http_close("restart", empty_body=False)
+    )
     try:
         await asyncio.wait_for(quitting.wait(), 2)
         assert not request.done()
@@ -148,7 +147,8 @@ async def test_exit_reasons_notices_and_first_reason_lock(
     ChangeGate.begin("owner", "wait")
     async with _local_client(app, desktop_control_headers) as client:
         if internal:
-            assert await coordinator.request_exit(reason=reason)
+            prepared = await coordinator.prepare(reason, backend_initiated=True)
+            await coordinator.finish_prepared_exit(prepared)
         else:
             assert (
                 await client.post("/api/core/close", json={"reason": reason})
@@ -156,7 +156,6 @@ async def test_exit_reasons_notices_and_first_reason_lock(
         try:
             await asyncio.wait_for(entered.wait(), 2)
             assert (await client.post("/api/core/close")).status_code == 200
-            assert (await core.Commands.execute("core.close"))["success"]
             assert (
                 coordinator.exit_reason == ChangeGate.snapshot()["exitReason"] == reason
             )
@@ -248,50 +247,6 @@ async def test_update_close_guards_and_legacy_compat(
     send.assert_awaited_once_with(
         id=protocol.ID_MAIN, type=protocol.BACKEND_SHUTDOWN_READY
     )
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("during_cleanup", ["unchanged", "upgrade", "replaced"])
-async def test_development_close_preserves_backend_and_lease(
-    monkeypatch, during_cleanup
-):
-    coordinator, server, send, teardown, _ = _setup_coordinator(
-        monkeypatch, preserve_backend=True
-    )
-    ChangeGate.begin("update", "wait")
-    sealed = ChangeGate.active
-    replacement = None
-
-    async def stop_tasks(task_id):
-        nonlocal replacement
-        assert task_id == "ALL" and ChangeGate.active is sealed
-        if during_cleanup == "upgrade":
-            assert ChangeGate.upgrade_to_stop("update").lease_id == sealed.lease_id
-            await core.TaskManager.begin_stop_all()
-        elif during_cleanup == "replaced":
-            ChangeGate.abort("update")
-            replacement = ChangeGate.begin("other", "wait")
-            assert replacement.lease_id != sealed.lease_id
-
-    monkeypatch.setattr(
-        core.TaskManager, "stop_task", AsyncMock(side_effect=stop_tasks)
-    )
-    monkeypatch.setattr(core.Power, "cancel_power_task", AsyncMock())
-    assert await coordinator.request_close("normal", preserve_backend=True)
-    with pytest.raises(ChangeConflict, match="正在清理"):
-        await coordinator.request_close("update_restart", preserve_backend=False)
-    await coordinator._exit_task
-    assert coordinator.exit_reason is None and not server.should_exit
-    teardown.assert_not_awaited()
-    send.assert_awaited_once_with(
-        id=protocol.ID_MAIN, type=protocol.BACKEND_SHUTDOWN_READY
-    )
-    if replacement is None:
-        assert ChangeGate.active is None and not config_manager._change_pending
-    else:
-        assert ChangeGate.active is replacement and config_manager._change_pending
-        with pytest.raises(TaskAdmissionClosed):
-            ChangeGate.check_accepting()
 
 
 @pytest.mark.parametrize(
@@ -565,16 +520,13 @@ async def test_update_close_checks_same_lease_after_last_snapshot(
         assert lease and renewed and lease != renewed
         stale = await client.post(path + "/abort", json=owner | {"leaseId": lease})
         assert stale.status_code == 409
-        for token, expected in ((lease, 409), (renewed, 200)):
-            reply = await client.post(
-                "/api/core/close",
-                headers={"X-Mas-Change-Lease": token},
-                json={"reason": "update_restart"},
-            )
+        prepare = path + "/prepare-update-exit"
+        for token, expected in ((lease, 409), (renewed, 200), (lease, 409)):
+            reply = await client.post(prepare, json={"leaseId": token})
             assert reply.status_code == expected
-            if expected == 409:
-                teardown.assert_not_awaited()
-                assert coordinator.exit_reason is None
+            teardown.assert_not_awaited()
+            assert coordinator.exit_reason is None
+        assert (await client.post("/api/core/close")).status_code == 200
         await coordinator._exit_task
         teardown.assert_awaited_once()
         assert coordinator.exit_reason == "update_restart"
@@ -602,7 +554,7 @@ async def test_supervised_upgrade_starts_teardown_only_on_runtime_close(
         assert (
             await client.post(base + "/prepare-update-exit", json={"leaseId": lease})
         ).status_code == 200
-        assert close_sessions.await_count == int(supervised)
+        close_sessions.assert_awaited_once()
         assert coordinator.exit_reason is None and not server.should_exit
         teardown.assert_not_awaited()
         denied = await client.post(
@@ -616,4 +568,5 @@ async def test_supervised_upgrade_starts_teardown_only_on_runtime_close(
         assert (await client.post("/api/core/close")).status_code == 200
         await coordinator._exit_task
         teardown.assert_awaited_once()
+        close_sessions.assert_awaited_once()
         assert server.should_exit and coordinator.exit_reason == "update_restart"
