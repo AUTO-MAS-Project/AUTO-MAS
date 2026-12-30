@@ -105,7 +105,7 @@ PLUGIN = Plugin
 
 任务取得配置后可在任意阶段修改并显式提交。字段赋值按当前 Task 暂存，`commit()` 和 `update()` 在调用处返回或抛错。跨账号回滚、文件保存和子会话视图范围见[自动任务配置](plugin/host-maintenance.md#自动任务配置运行树之外的数据)。
 
-`auto_mas_core.execution_session.is_worker()` **严格限定**用于两类场景：
+工具或服务插件可用 `auto_mas_core.execution_session.is_worker()` 判断是否跳过仅主桌面可用的资源。专项的常规执行流程无需判断当前桌面。需要宿主统一准备的操作可使用下文的 `prepare_auto_proxy`。
 
 ### 自动代理准备与共享槽
 
