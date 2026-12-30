@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { useEventListener, useMediaQuery } from '@vueuse/core'
+import { useMediaQuery } from '@vueuse/core'
 import { PlusOutlined, SearchOutlined } from '@ant-design/icons-vue'
 import { AppModal, AppPage, PageHeader } from '@/shared/ui'
 import type { QueueItemRow } from './useQueueItems'
@@ -107,12 +107,6 @@ const pendingReplace = ref<{
   scriptId: string
 } | null>(null)
 const replaceUserIds = ref<string[]>([])
-
-useEventListener(window, 'keydown', (event: KeyboardEvent) => {
-  if (event.key === 'Escape' && isSmall.value && showPanelOnSmall.value && !pendingReplace.value) {
-    showPanelOnSmall.value = false
-  }
-})
 
 watch(detailed, saveShowQueueDetails)
 
