@@ -278,7 +278,7 @@ async def lifecycle_triggers(cascade_plugins, monkeypatch, tmp_path):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("action", ["disable", "reload", "unload", "uninstall"])
+@pytest.mark.parametrize("action", ["disable", "reload", "unload"])
 async def test_busy_lifecycle_leaves_running_work_and_service_available(
     lifecycle_triggers, action
 ):

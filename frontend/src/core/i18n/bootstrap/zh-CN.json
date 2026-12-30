@@ -255,7 +255,7 @@
     "retryQuery": "重试预检",
     "retryFailed": "未能完成启动修复预检，请重试。",
     "previewReady": "请核对以下包变更和受影响的数据",
-    "runtimeUnsupported": "当前 Runtime 版本暂不支持调整卸载项后重新预检",
+    "runtimeUnsupported": "请在支持批量变更的桌面 Runtime 中管理插件包",
     "dependencyChanges": "依赖变更（{count}）",
     "resolvedPackages": "最终包变更",
     "exitRepair": "退出修复",

@@ -190,6 +190,48 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === 'object' && !Array.isArray(value)
 }
 
+const LEGACY_HANDOFF_ARTIFACTS = new Set([
+  'site-packages.previous',
+  'site-packages.failed',
+  'site-packages.pending',
+  'installation.tmp',
+])
+const LEGACY_INSTALL_STATES = new Set(['waiting_restart', 'applying', 'failed', 'succeeded'])
+
+// 与 Python check_legacy_installation 同口径：拒绝把未完成的旧交接现场盲迁进受管环境。
+async function assertNoLegacyHandoff(root: string, signal?: AbortSignal): Promise<void> {
+  let entries: string[]
+  try {
+    entries = await readdir(root)
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return
+    throw new Error(`无法检查旧版插件目录 ${root}：${String(err)}`, { cause: err })
+  }
+  // 断电可能发生在目录换入与进度落盘之间，不能仅凭终态记录忽略备份。
+  for (const name of entries) {
+    if (LEGACY_HANDOFF_ARTIFACTS.has(name) || name.startsWith('.publish-')) {
+      throw new Error(`旧版插件安装仍有交接文件 ${join(root, name)}，请先核对并恢复旧环境`)
+    }
+  }
+  if (!entries.includes('installation.json')) return
+  const record = join(root, 'installation.json')
+  let state: unknown
+  try {
+    const parsed = JSON.parse(await readFile(record, { encoding: 'utf8', signal })) as {
+      progress?: { state?: unknown } | null
+    }
+    state = parsed?.progress?.state
+    if (typeof state !== 'string' || !LEGACY_INSTALL_STATES.has(state)) {
+      throw new Error(`未知安装状态 ${JSON.stringify(state)}`)
+    }
+  } catch (err) {
+    throw new Error(`旧版插件安装记录 ${record} 损坏或不可读：${String(err)}`, { cause: err })
+  }
+  if (state === 'waiting_restart' || state === 'applying') {
+    throw new Error(`旧版插件安装未完成（${state}），请先用旧版完成安装或恢复：${record}`)
+  }
+}
+
 // 只读发行元数据，禁止在待检查的环境中执行代码。换入失败时登记可能仍是旧版本。
 export async function installedSnapshot(
   site: string,
@@ -209,8 +251,10 @@ export async function installedSnapshot(
     return undefined
   }
   const paths = [site]
-  if ((await readFile(managed).catch(missing)) === undefined)
+  if ((await readFile(managed).catch(missing)) === undefined) {
+    await assertNoLegacyHandoff(join(dataRoot, 'plugins/pypi'), signal)
     paths.unshift(join(dataRoot, 'plugins/pypi/site-packages'))
+  }
   for (const path of paths) {
     const entries = await readdir(path, { withFileTypes: true }).catch(missing)
     const metadata = await Promise.all(

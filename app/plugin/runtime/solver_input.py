@@ -36,6 +36,7 @@ from pydantic import (
     Field,
 )
 
+from app.plugin.errors import PluginError
 from app.plugin.package_indexes import DEFAULT_MIRRORS
 from app.plugin.requirements import (
     active_requirements,
@@ -2527,6 +2528,19 @@ def build_solver_input(
         plugins_site_dir = _default_legacy_plugin_site(
             legacy_plugins_site_dir, host_site_dirs
         )
+        if (
+            plugins_site_dir is not None
+            and plugins_site_dir.name == "site-packages"
+            and plugins_site_dir.parent.name == "pypi"
+        ):
+            from app.plugin.uv.environment import check_legacy_installation
+
+            try:
+                check_legacy_installation(plugins_site_dir.parent.parent)
+            except PluginError as error:
+                raise SolverInputError(
+                    "LEGACY_INSTALLATION_INCOMPLETE", str(error)
+                ) from error
     site_dirs = tuple(
         dict.fromkeys(
             (

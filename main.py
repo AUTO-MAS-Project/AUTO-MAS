@@ -799,7 +799,6 @@ def main():
                 "/internal/execution-session/quit/pending",
                 "/internal/execution-session/quit/claim",
                 "/api/core/startup/activate",
-                "/api/plugin/installation/get",
                 "/openapi.json",
             ):
                 return JSONResponse(

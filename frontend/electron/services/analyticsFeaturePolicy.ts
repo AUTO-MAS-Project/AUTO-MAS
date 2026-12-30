@@ -96,7 +96,7 @@ export const featureAnalyticsSchemas = {
   game_operation_result: finished({ adapter: gameAdapter, operation: gameOperation }),
   game_operation_observed_finished: finished({ adapter: gameAdapter, operation: gameOperation }),
   plugin_action_finished: finished({
-    action: ['enable', 'disable', 'reload', 'uninstall', 'install', 'refresh', 'config'] as const,
+    action: ['enable', 'disable', 'reload', 'refresh', 'config'] as const,
   }),
   backend_restart_finished: finished({ reason_kind: ['manual', 'recovery', 'update'] as const }),
   runtime_alignment_finished: finished({

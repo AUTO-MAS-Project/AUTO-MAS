@@ -21,10 +21,6 @@ export function createPluginOperationLock(active: () => PluginOperation | null =
       local.value = operation
       return true
     },
-    /** 批量更新换下一项时更新当前目标，锁仍由同一批次持有。 */
-    retarget(operation: PluginOperation) {
-      if (local.value) local.value = operation
-    },
     release() {
       local.value = null
     },
