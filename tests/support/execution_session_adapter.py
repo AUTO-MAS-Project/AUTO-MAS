@@ -408,16 +408,25 @@ async def check_replacements(records, uid, changes):
     replaced = old.samples.add(Sample)
     last_sample = old.samples.add(Sample)
     await old.samples.commit()
-    pending = old.samples.items()
-    assert next(pending) == (sample_id, sample)
-    old.samples.remove(dropped)
-    old.samples.remove(replaced)
-    old.samples.add(Sample, uid=replaced, payload={"value": {"checkpoint": 42}})
-    await old.samples.commit()
-    assert [(key, row.value.checkpoint) for key, row in pending] == [
-        (replaced, 42),
-        (last_sample, 0),
-    ]
+    async with config_manager.transaction():
+        pending = old.samples.items()
+        assert next(pending) == (sample_id, sample)
+        old.samples.remove(dropped)
+        old.samples.remove(replaced)
+        old.samples.add(Sample, uid=replaced, payload={"value": {"checkpoint": 42}})
+        await old.samples.commit()
+        assert [(key, row.value.checkpoint) for key, row in pending] == [
+            (replaced, 42),
+            (last_sample, 0),
+        ]
+
+        # 已有工作区时，追加的成员也只参与下一轮遍历。
+        keys = old.samples.keys()
+        assert next(keys) == sample_id
+        added = old.samples.add(Sample)
+        await old.samples.commit()
+        assert list(keys) == [last_sample, replaced]
+        assert list(old.samples.keys()) == [sample_id, last_sample, replaced, added]
 
     changes.clear()
     observed = []

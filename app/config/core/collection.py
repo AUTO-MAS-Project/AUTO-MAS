@@ -495,11 +495,16 @@ class ConfigCollection(ConfigNode, Generic[TEntry]):
         if (remote := self._remote) is not None:
             yield from remote.query(self, "items")
             return
+        # 遍历只固定起始时可见的 UID 顺序。提交可能切换工作区或以同一 UID 重建成员。
         view = self._read_view()
-        for item in view.order:
-            entry = view.data.get(item.uid)
-            if entry is not None and self._visible(entry):
-                yield item.uid, entry
+        uids = [
+            item.uid
+            for item in view.order
+            if (entry := view.data.get(item.uid)) is not None and view._visible(entry)
+        ]
+        for uid in uids:
+            if (entry := self.get(uid)) is not None:
+                yield uid, entry
 
     def keys(self) -> Iterator[UUID]:
         """可见（未软删）成员 uid，顺序同 order。"""
