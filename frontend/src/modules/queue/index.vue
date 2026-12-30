@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { useMediaQuery } from '@vueuse/core'
+import { useEventListener, useMediaQuery } from '@vueuse/core'
 import { PlusOutlined, SearchOutlined } from '@ant-design/icons-vue'
 import { AppModal, AppPage, PageHeader } from '@/shared/ui'
 import type { QueueItemRow } from './useQueueItems'
@@ -107,6 +107,12 @@ const pendingReplace = ref<{
   scriptId: string
 } | null>(null)
 const replaceUserIds = ref<string[]>([])
+
+useEventListener(window, 'keydown', (event: KeyboardEvent) => {
+  if (event.key === 'Escape' && isSmall.value && showPanelOnSmall.value && !pendingReplace.value) {
+    showPanelOnSmall.value = false
+  }
+})
 
 watch(detailed, saveShowQueueDetails)
 
@@ -399,6 +405,13 @@ onMounted(async () => {
         @move-item="(q, from, to, apply) => mutations.reorderItems(q, from, to, apply)"
         @create-queue="mutations.createQueue()"
         @clear-search="search = ''"
+      />
+
+      <div
+        v-if="isSmall && activeQueue && showPanelOnSmall"
+        class="inspector-backdrop"
+        aria-hidden="true"
+        @click="showPanelOnSmall = false"
       />
 
       <aside v-if="activeQueue && (!isSmall || showPanelOnSmall)" class="queue-inspector">

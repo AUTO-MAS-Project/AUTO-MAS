@@ -1363,10 +1363,16 @@
   .workspace-body {
     grid-template-columns: minmax(0, 1fr);
   }
+  .inspector-backdrop {
+    position: absolute;
+    inset: 0;
+    z-index: 9;
+    background: color-mix(in srgb, var(--ant-color-bg-mask, #000) 45%, transparent);
+  }
   .queue-inspector {
     position: absolute;
     inset: 0 0 0 auto;
-    width: min(540px, 100%);
+    width: min(500px, 90%);
     z-index: 10;
     box-shadow: var(--ant-box-shadow-secondary);
   }
@@ -1499,8 +1505,7 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .open-step > .fresh,
-  .ok {
+  .open-step > .fresh {
     animation: none;
     background-color: transparent;
   }

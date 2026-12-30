@@ -20,16 +20,15 @@
           "
         />
       </template>
-      <a-row :gutter="24" align="middle">
-        <a-col :span="4">
-          <a-switch
-            v-model:checked="formData.Info.IfScriptBeforeTask"
-            :disabled="loading"
-            size="default"
-            @change="emitSave('Info.IfScriptBeforeTask', formData.Info.IfScriptBeforeTask)"
-          />
-        </a-col>
-        <a-col :span="20">
+      <div class="extra-script-row">
+        <a-switch
+          v-model:checked="formData.Info.IfScriptBeforeTask"
+          class="extra-script-switch"
+          :disabled="loading"
+          size="default"
+          @change="emitSave('Info.IfScriptBeforeTask', formData.Info.IfScriptBeforeTask)"
+        />
+        <div class="extra-script-picker">
           <PathPickerField
             v-model="formData.Info.ScriptBeforeTask"
             mode="file"
@@ -38,8 +37,8 @@
             :disabled="loading || !formData.Info.IfScriptBeforeTask"
             @pick="selectScriptBeforeTask"
           />
-        </a-col>
-      </a-row>
+        </div>
+      </div>
     </a-form-item>
     <a-form-item name="scriptAfterTask">
       <template #label>
@@ -57,16 +56,15 @@
           "
         />
       </template>
-      <a-row :gutter="24" align="middle">
-        <a-col :span="4">
-          <a-switch
-            v-model:checked="formData.Info.IfScriptAfterTask"
-            :disabled="loading"
-            size="default"
-            @change="emitSave('Info.IfScriptAfterTask', formData.Info.IfScriptAfterTask)"
-          />
-        </a-col>
-        <a-col :span="20">
+      <div class="extra-script-row">
+        <a-switch
+          v-model:checked="formData.Info.IfScriptAfterTask"
+          class="extra-script-switch"
+          :disabled="loading"
+          size="default"
+          @change="emitSave('Info.IfScriptAfterTask', formData.Info.IfScriptAfterTask)"
+        />
+        <div class="extra-script-picker">
           <PathPickerField
             v-model="formData.Info.ScriptAfterTask"
             mode="file"
@@ -75,8 +73,8 @@
             :disabled="loading || !formData.Info.IfScriptAfterTask"
             @pick="selectScriptAfterTask"
           />
-        </a-col>
-      </a-row>
+        </div>
+      </div>
     </a-form-item>
   </SectionCard>
 </template>
@@ -151,5 +149,20 @@ const selectScriptAfterTask = async () => {
 <style scoped>
 .extra-script-section--bare {
   margin-bottom: 0;
+}
+
+.extra-script-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.extra-script-switch {
+  flex: none;
+}
+
+.extra-script-picker {
+  flex: 1;
+  min-width: 0;
 }
 </style>

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { useEventListener } from '@vueuse/core'
+import { useEventListener, useMediaQuery } from '@vueuse/core'
 import draggable from 'vuedraggable'
 import { ClockCircleOutlined, FlagOutlined, PlusOutlined } from '@ant-design/icons-vue'
 import { PowerSignal } from '@/api'
@@ -43,6 +43,8 @@ const emit = defineEmits<{
 }>()
 
 const { t } = useI18n()
+const isCompactList = useMediaQuery('(max-width: 680px)')
+const effectiveDetailed = computed(() => props.detailed && !isCompactList.value)
 const listRef = ref<HTMLElement>()
 const scrolled = ref(false)
 
@@ -60,7 +62,8 @@ const queueListModel = computed({
 })
 
 const showFinish = (q: QueueWorkspaceRecord) =>
-  props.detailed || (q.info.AfterAccomplish ?? PowerSignal.NO_ACTION) !== PowerSignal.NO_ACTION
+  effectiveDetailed.value ||
+  (q.info.AfterAccomplish ?? PowerSignal.NO_ACTION) !== PowerSignal.NO_ACTION
 
 defineExpose({
   scrollEl: listRef,
@@ -69,7 +72,7 @@ defineExpose({
 
 <template>
   <div class="list-pane" :class="{ 'is-scrolled': scrolled }">
-    <div v-if="queues.length" class="topline">
+    <div v-if="queues.length && !isCompactList" class="topline">
       <button
         v-if="queues.length > 1"
         type="button"
@@ -93,10 +96,10 @@ defineExpose({
     <div
       ref="listRef"
       class="groups"
-      :class="{ welcome: !queues.length, 'no-columns': !(detailed && hasVisibleExpanded) }"
+      :class="{ welcome: !queues.length, 'no-columns': !(effectiveDetailed && hasVisibleExpanded) }"
     >
       <div
-        v-if="queues.length && detailed && hasVisibleExpanded"
+        v-if="queues.length && effectiveDetailed && hasVisibleExpanded"
         class="columns"
         aria-hidden="true"
       >
@@ -129,7 +132,7 @@ defineExpose({
               :queue="q"
               :time="timingSummary(q)"
               :collapsed="collapsed.includes(q.id)"
-              :detailed="detailed"
+              :detailed="effectiveDetailed"
               :draggable="!filter"
               :class="{
                 current: activeQueueId === q.id,
@@ -167,7 +170,7 @@ defineExpose({
                     :session-label="sessionLabel(row.session)"
                     :selected="row.id === selectedItemId"
                     :hit="Boolean(filter) && matches(getScriptName(row.script))"
-                    :detailed="detailed"
+                    :detailed="effectiveDetailed"
                     :fresh="lastFresh?.key === row.id ? lastFresh : null"
                     @move="delta => $emit('moveItem', q, rowIndex, rowIndex + delta, true)"
                     @open="$emit('openStep', q, row)"
