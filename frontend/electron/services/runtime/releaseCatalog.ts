@@ -107,7 +107,7 @@ export async function fetchCatalog(
 ): Promise<Record<string, unknown>> {
   let content: string
   let local = false
-  const timeout = AbortSignal.timeout(10000)
+  const timeout = AbortSignal.timeout(60000)
   try {
     const result = await fetch(url, {
       signal: AbortSignal.any([signal, timeout]),

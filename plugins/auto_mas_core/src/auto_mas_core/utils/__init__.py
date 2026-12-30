@@ -11,7 +11,6 @@ if TYPE_CHECKING:
     from app.utils import *  # noqa: F403 - 与宿主公开工具保持同一份静态类型声明。
     from app.utils.common.io import read_file as read_file
     from app.utils.common.io import write_file as write_file
-    from app.utils.common.tools import to_pep440 as to_pep440
 
 
 __all__ = [
@@ -30,7 +29,6 @@ __all__ = [
     "is_process_running",
     "read_file",
     "sanitize_log_message",
-    "to_pep440",
     "write_file",
 ]
 

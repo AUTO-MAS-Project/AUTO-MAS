@@ -91,6 +91,10 @@ class AutoStartCountdowns:
             entry.item.name = name
             if entry.decision is None and now < entry.deadline:
                 return None
+            if key[1] == TaskTriggerReason.CYCLE and entry.decision != "skip":
+                # 已到期或已选择立即运行。由本次扫描结束时的 publish 清除已受理的轮次。
+                entry.decision = "run"
+                return "run"
             del self._pending[key]
             return entry.decision or "run"
         if not seconds:

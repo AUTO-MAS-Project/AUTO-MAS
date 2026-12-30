@@ -81,7 +81,6 @@ from app.plugin.ws_relay import PluginWsRelay
 from app.utils import get_logger
 from app.utils.common.environment import is_development_environment
 from app.utils.common.log_flow.session import LogFlowSession
-from app.utils.common.tools import to_pep440
 
 from .extensions import (
     GameAdapterRuntime,
@@ -399,7 +398,7 @@ class _PluginManager:
             # ── 登记合成 auto-mas-core ──
             from app.plugin.uv.environment import effective_core_version
 
-            pep = to_pep440(effective_core_version())
+            pep = str(Version(effective_core_version()))
             self._core_pep440 = pep
             if not managed:
                 safe_name = CORE_DISTRIBUTION_NAME.replace("-", "_")
@@ -2148,6 +2147,15 @@ class _PluginManager:
                 yield registration[1], f"{cls.__module__}:{cls.__name__}"
             return
         raise PluginPrecheckError("托管所属插件当前不可用")
+
+    def is_adapter(self, record: PluginRecord) -> bool | None:
+        """按已解析的插件自身类型判断是否为适配器，不依赖启停状态。"""
+        cls = record._plugin_cls
+        return (
+            None
+            if cls is None
+            else issubclass(cls, (ScriptAdapterPlugin, GameAdapterPlugin))
+        )
 
     def registered_script(
         self, record: PluginRecord

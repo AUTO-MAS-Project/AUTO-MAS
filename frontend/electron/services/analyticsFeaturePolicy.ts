@@ -192,6 +192,7 @@ export const featureAnalyticsSchemas = {
   settings_change_finished: finished({
     setting_key: [
       'auto_start',
+      'auto_start_delay',
       'scheduled_wakeup',
       'start_minimized',
       'silent_start',

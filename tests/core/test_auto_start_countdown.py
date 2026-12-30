@@ -212,13 +212,17 @@ async def test_pause_keeps_startup_skip_but_not_a_rescheduled_cycle(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("already_scanned", [False, True])
 async def test_timed_countdown_crosses_minute_and_expires_once(
-    clock, scheduler, monkeypatch
+    clock, scheduler, monkeypatch, already_scanned
 ):
     manager, _, queues, sid = scheduler
     now = datetime.now().astimezone().replace(second=58)
     monkeypatch.setattr(timer, "_local_now", lambda: now)
     monkeypatch.setattr(auto_start_countdown, "monotonic", lambda: now.timestamp())
+    if already_scanned:
+        # 本分钟扫描过后才新增同一分钟的定时，不能因下一分钟切换而丢掉本轮。
+        await clock.timed_start()
     await make_queue(queues, sid, now=now, timed=True, cycle=False)
     await clock.timed_start()
     (item,) = clock.countdowns.snapshot().items
@@ -230,6 +234,28 @@ async def test_timed_countdown_crosses_minute_and_expires_once(
     now += timedelta(seconds=1)
     assert not clock.countdowns.decide(item.token, "skip")
     await clock.timed_start()
+    await clock.timed_start()
+    assert len(manager.task_info) == 1
+    assert not clock.countdowns.snapshot().items
+
+
+@pytest.mark.asyncio
+async def test_cycle_retries_without_another_countdown(clock, scheduler, monkeypatch):
+    from app.core import Power
+
+    manager, _, queues, sid = scheduler
+    now = datetime.now().astimezone()
+    monkeypatch.setattr(timer, "_local_now", lambda: now)
+    await make_queue(queues, sid, now=now)
+    await clock.timed_start()
+    (item,) = clock.countdowns.snapshot().items
+    assert clock.countdowns.decide(item.token, "run")
+    with monkeypatch.context() as blocked:
+        blocked.setattr(Power, "power_task", object())
+        await clock.timed_start()
+        await clock.timed_start()
+        assert not manager.task_info
+        assert not clock.countdowns.snapshot().items
     await clock.timed_start()
     assert len(manager.task_info) == 1
     assert not clock.countdowns.snapshot().items

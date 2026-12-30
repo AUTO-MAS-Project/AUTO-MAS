@@ -1,6 +1,6 @@
 import type { Locator, Page } from '@playwright/test'
-import type { InstalledAppearance } from '../src/types/appearance'
-import type { ElectronAPI } from '../src/types/electron'
+import type { InstalledAppearance } from '../src/core/appearance/appearance'
+import type { ElectronAPI } from '../src/core/types/electron'
 import { expect, test } from './fixtures'
 
 const chooseOption = async (page: Page, select: Locator, label: string) => {
@@ -60,21 +60,29 @@ test.describe('@settings user preferences', () => {
     const backend = new URL(initialResponse.url()).origin
     const wakeup = page.getByRole('switch', { name: 'Scheduled wake-up', exact: true })
     const autoStart = page.getByRole('switch', { name: 'Start with the system', exact: true })
+    const delay = page.getByRole('spinbutton', { name: 'Startup delay' })
     const silentStart = page.getByRole('switch', { name: 'Silent startup', exact: true })
     try {
       // 旧版本允许仅定时唤醒并保留静默偏好，重新载入后必须仍能独立修改。
       const seeded = await page.request.post(`${backend}/api/setting/update`, {
         data: {
           data: {
-            Start: { IfSelfStart: false, IfScheduledWakeUp: true, IfMinimizeDirectly: true },
+            Start: {
+              IfSelfStart: false,
+              SelfStartDelayMinutes: 0,
+              IfScheduledWakeUp: true,
+              IfMinimizeDirectly: true,
+            },
           },
         },
       })
       expect((await seeded.json()).code).toBe(200)
       await page.reload()
       await expect(silentStart).toBeChecked()
+      await expect(delay).toBeDisabled()
       const expectedStart = {
         IfSelfStart: false,
+        SelfStartDelayMinutes: 0,
         IfScheduledWakeUp: true,
         IfMinimizeDirectly: true,
       }
@@ -94,10 +102,23 @@ test.describe('@settings user preferences', () => {
         expect(response.request().postDataJSON()).toEqual({ data: { Start: { [key]: enabled } } })
         expect((await response.json()).code).toBe(200)
         expectedStart[key] = enabled
-        const reloaded = settingsResponse(page, 'get')
+        if (key === 'IfSelfStart' && enabled) {
+          const delaySaved = settingsResponse(page, 'update')
+          await delay.fill('7')
+          await delay.press('Enter')
+          const savedDelay = await delaySaved
+          expect(savedDelay.request().postDataJSON()).toEqual({
+            data: { Start: { SelfStartDelayMinutes: 7 } },
+          })
+          expect((await savedDelay.json()).code).toBe(200)
+          expectedStart.SelfStartDelayMinutes = 7
+        }
         await page.reload()
-        expect((await (await reloaded).json()).data.Start).toMatchObject(expectedStart)
+        const reloaded = await page.request.post(`${backend}/api/setting/get`)
+        expect((await reloaded.json()).data.Start).toMatchObject(expectedStart)
         await expect(autoStart).toBeChecked({ checked: expectedStart.IfSelfStart })
+        await expect(delay).toBeEnabled({ enabled: expectedStart.IfSelfStart })
+        await expect(delay).toHaveValue(String(expectedStart.SelfStartDelayMinutes))
         await expect(wakeup).toBeChecked({ checked: expectedStart.IfScheduledWakeUp })
         await expect(silentStart).toBeChecked({ checked: expectedStart.IfMinimizeDirectly })
         await expect(silentStart).toBeEnabled({

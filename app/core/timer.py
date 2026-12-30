@@ -384,6 +384,9 @@ class _MainTimer:
 
         while True:
             await self._run_loop_step("遥测日活", record_telemetry_active)
+            await self._run_loop_step(
+                "托管删除残留清理", Config.ScriptConfig.clean_removed_data
+            )
             await self._run_loop_step("日志清理", clean_expired_data)
             await asyncio.sleep(3600)
 
@@ -561,6 +564,9 @@ class _MainTimer:
                     except Exception as error:
                         if TaskManager.stopping_all:
                             return
+                        if reason == TaskTriggerReason.CYCLE:
+                            # 未受理时排期不前进，重试同一轮沿用已完成的倒计时。
+                            waiting.add(key)
                         logger.opt(exception=error).error(
                             f"队列 {reason.value} 触发失败：{uid}"
                         )
@@ -576,10 +582,12 @@ class _MainTimer:
 
         if not ChangeGate.accepting or TaskManager.stopping_all:
             return
-        # 倒计时可跨分钟，保留未处理的扫描区间；已派发的定时仍由 _timed_fired 去重。
         pending_reasons = {reason for _, reason, _ in waiting}
         if TaskTriggerReason.TIMED not in pending_reasons:
             self._timed_cursor = now
+        elif prev_wall < prev.replace(tzinfo=None):
+            # 本分钟新增的定时可能早于上次扫描。跨分钟时仍从本次实际左边界扫描。
+            self._timed_cursor = prev_wall.replace(tzinfo=now.tzinfo)
         self._startup_scan_pending = TaskTriggerReason.STARTUP in pending_reasons
         await self.countdowns.publish(waiting)
 

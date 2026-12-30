@@ -1,15 +1,10 @@
-"""仅桌面分身使用的当前 Windows 用户凭据。"""
+"""桌面分身与本地 RDP 通道使用的当前 Windows 用户凭据。"""
 
 import base64
 import ctypes as C
-import json
-from contextlib import contextmanager
 from ctypes import wintypes as W
 from dataclasses import dataclass, field
-from pathlib import Path
-from typing import cast
-
-from app.utils.common.io import atomic_write
+from typing import Literal
 
 from ..types import AuthMode
 from .native import SYSTEM32, bind, handle_scope
@@ -19,33 +14,6 @@ from .native import SYSTEM32, bind, handle_scope
 class LoginChoice:
     mode: AuthMode
     password: str | None = field(default=None, repr=False)
-
-
-_CREDSSP = {"mode": "credssp"}
-
-
-@contextmanager
-def _locked_store():
-    import win32event
-    from pywintypes import error
-
-    try:
-        with handle_scope(
-            win32event.CreateMutex(None, False, r"Global\AUTO-MAS-desktop-credentials")
-        ) as mutex:
-            acquired = win32event.WaitForSingleObject(mutex, 5000)
-            if acquired not in (win32event.WAIT_OBJECT_0, win32event.WAIT_ABANDONED_0):
-                raise CredentialError("credential_save_failed")
-            try:
-                yield
-            finally:
-                win32event.ReleaseMutex(mutex)
-    except error:
-        raise CredentialError("credential_save_failed") from None
-
-
-def credential_path(root: Path) -> Path:
-    return root / "config" / "desktop-session" / "credentials.json"
 
 
 class CredentialError(RuntimeError):
@@ -218,28 +186,11 @@ def protect(data: bytearray, *, decrypt: bool = False) -> bytes | bytearray:
             )
 
 
-def _read_store(path: Path) -> dict[str, object]:
+def decode(encoded: object) -> LoginChoice:
     try:
-        with path.open("rb") as stream:
-            data = stream.read(65537)
-        if len(data) > 65536:
-            raise ValueError
-        payload = json.loads(data)
-        if not isinstance(payload, dict):
-            raise ValueError
-        return cast(dict[str, object], payload)
-    except FileNotFoundError:
-        return {}
-    except (OSError, ValueError):
-        raise CredentialError("credential_unreadable") from None
-
-
-def load(path: Path, account: str) -> LoginChoice:
-    try:
-        encoded = _read_store(path)[account]
         if encoded is None:
             return LoginChoice("passwordless")
-        if encoded == _CREDSSP:
+        if encoded == {"mode": "credssp"}:
             return LoginChoice("credssp")
         if not isinstance(encoded, str):
             raise ValueError
@@ -247,12 +198,11 @@ def load(path: Path, account: str) -> LoginChoice:
         if not 0 < len(encrypted) <= 65536:
             raise ValueError
         clear = protect(encrypted, decrypt=True)
+        assert isinstance(clear, bytearray)
         try:
             return LoginChoice("password", clear.decode("utf-8"))
         finally:
             clear[:] = b"\0" * len(clear)
-    except KeyError:
-        raise CredentialError("password_required") from None
     except (OSError, TypeError, ValueError):
         raise CredentialError("credential_unreadable") from None
 
@@ -265,36 +215,59 @@ def encode(credential: Credential) -> str:
         clear[:] = b"\0" * len(clear)
 
 
-def _write_store(path: Path, payload: dict[str, object]) -> None:
-    try:
-        data = json.dumps(payload).encode("utf-8")
-        if len(data) > 65536:
-            raise ValueError
-        atomic_write(path, data)
-    except (OSError, ValueError):
-        raise CredentialError("credential_save_failed") from None
+def saved_login() -> dict[str, object]:
+    """只向分身进程发送当前账户的登录方式，不发送其它账户的密文。"""
+    from app.core import Config
+
+    account, _ = current_identity()
+    accounts = Config.setting.WindowsCredentials.DesktopSession
+    if accounts is None:
+        return {"savedLogin": None}
+    if account in accounts:
+        return {"savedLogin": {account: accounts[account]}}
+    # 换用户还原后不能把其它用户的密码当作本机空密码。
+    if any(isinstance(value, str) for value in accounts.values()):
+        return {"passwordRequired": True}
+    return {}
 
 
-def save(path: Path, account: str, choice: LoginChoice) -> None:
-    value: object = None
+async def save(choice: LoginChoice) -> None:
+    from app.config import config_manager
+    from app.core import Config
+
+    account, _ = current_identity()
+    value: str | dict[str, Literal["credssp"]] | None = None
     if choice.mode == "credssp":
-        value = _CREDSSP
+        value = {"mode": "credssp"}
     elif choice.mode == "password":
         if not choice.password:
             raise CredentialError("password_invalid")
         value = encode(Credential(account, choice.password))
+    async with config_manager.transaction():
+        group = Config.setting.WindowsCredentials
+        if Config.setting.persist_blocked is not None:
+            raise CredentialError("credential_save_failed")
+        group.DesktopSession = {**(group.DesktopSession or {}), account: value}
+        await Config.setting.commit()
+    await config_manager.flush()
 
-    with _locked_store():
-        payload = _read_store(path)
-        payload[account] = value
-        _write_store(path, payload)
 
+async def clear() -> bool:
+    from app.config import config_manager
+    from app.core import Config
 
-def clear(path: Path, account: str) -> bool:
-    with _locked_store():
-        payload = _read_store(path)
-        if account not in payload:
+    account, _ = current_identity()
+    async with config_manager.transaction():
+        group = Config.setting.WindowsCredentials
+        if Config.setting.persist_blocked is not None:
+            raise CredentialError("credential_save_failed")
+        if group.DesktopSession is None:
+            raise CredentialError("credential_unreadable")
+        accounts = group.DesktopSession.copy()
+        if account not in accounts:
             return False
-        del payload[account]
-        _write_store(path, payload)
-        return True
+        del accounts[account]
+        group.DesktopSession = accounts
+        await Config.setting.commit()
+    await config_manager.flush()
+    return True
