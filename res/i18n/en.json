@@ -2062,6 +2062,8 @@
   "core.setting.cursor.none": "Off",
   "core.setting.cursor.sleekLine": "Sleek line",
   "core.setting.func.autoStart": "Start with the system",
+  "core.setting.func.autoStartDelay": "Startup delay",
+  "core.setting.func.autoStartDelayTip": "Wait 0–120 minutes after signing in to Windows. Set to 0 to start immediately.",
   "core.setting.func.taskIdleSleep": "Prevent idle sleep during tasks",
   "core.setting.func.taskIdleSleepTip": "Mac stays awake while automated tasks run. The display can turn off. Normal sleep resumes when all tasks finish.",
   "core.setting.func.biliGame": "Bilibili Game Center Terms",

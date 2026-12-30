@@ -74,7 +74,7 @@ def test_install_commit_and_receipt_recovery_preserve_the_complete_tree(
     assert (root / "resource/new.json").read_bytes() == b"resource"
     assert (root / "config/user.json").read_bytes() == b"user-owned"
     receipts = list(
-        (isolated_app_paths.data_path / "script_update").glob("*/installed.json")
+        (isolated_app_paths.cache_path / "script_update").glob("*/installed.json")
     )
     assert len(receipts) == 1
     assert install.verify_installed_files(root, threading.Event())

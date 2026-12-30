@@ -54,7 +54,7 @@
 
 - 编写技术与规范文档时按“理念驱动 → 技术实现 → 细节声明（反模式和特例）”组织，用平实的工程口吻直接陈述，少用口号、加粗标签堆砌和破折号。
 - Issue 只描述用户可观察的问题、需求、复现信息、环境与日志。
-- PR 正文保持 1 到 4 条摘要；关联 Issue 用 `Closes #n`。写法见 `.github/pull_request_template.md` 与文档站。
+- PR 正文按 `.github/pull_request_template.md` 填写：小修复保持 1 到 4 条摘要；涉及逻辑、架构、重构或迁移时，按「理念 → 技术实现（最小原型顺着调用链走通改前/改后）→ 特例与反模式」展开，避免只列文件名、函数名和抽象名词。关联 Issue 用 `Closes #n`。
 - 用户可见改动随 PR 新增一个 `changelog.d/` 碎片（格式、模块键、`beta-only` / `highlight` / `author` 规则及首行 JSON 预算统一见 [changelog.d/README.md](changelog.d/README.md)），普通 PR 不要手改 `CHANGELOG.md`、`res/version.json` 或任何版本号。
 - **本周期新功能的后续修补仅公测**（同一 beta 内打 `skip-changelog`，跨 beta 标 `beta-only: true`）；纯文档、CI、测试或用户不可见的重构打 `skip-changelog`。
 - 更新日志面向用户、**写症状不写根因**，去掉类型名、字段名、接口路径、状态码等实现细节。

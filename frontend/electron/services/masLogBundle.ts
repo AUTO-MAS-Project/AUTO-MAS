@@ -12,9 +12,17 @@ import { sanitizeLogText, sanitizeRuntimeLogText } from './issueReportCore'
 const applicationLog =
   /^(?:app(?:\.\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2}_\d{6}(?:\.\d+)?)?\.log(?:\.zip|\.\d+)?|frontend(?:\.old|-lifecycle)?\.log(?:\.\d+)?|startup-hardware\.log(?:\.\d+)?)$/i
 const desktopSessionLog = /^(?:host|control|executor-start|(?:host-)?lifecycle)\.log(?:\.\d+)?$/i
-// Runtime 0.1.x 保留命令里的空格；也收早期连字符命名以及后台监督尝试日志。
-const runtimeLog =
-  /^(?:(?:version|doctor|bootstrap|workspace[ -](?:check|sync|stage)|environment[ -](?:check|ensure|repair)|dependencies[ -](?:check|sync|rebuild)|backend[ -]supervise(?:-attempt)?|uv-(?:bootstrap|repair)|repair|cleanup|m5)-\d{8}(?:\.\d+)?|backend-supervise|m5)\.log(?:\.\d+)?$/i
+const runtimeLog = new RegExp(
+  [
+    // 旧命令同时接受空格和连字符命名，以及后台监督尝试日志。
+    /^(?:(?:version|doctor|bootstrap|workspace[ -](?:check|sync|stage)|environment[ -](?:check|ensure|repair)|dependencies[ -](?:check|sync|rebuild)|backend[ -]supervise(?:-attempt)?|uv-(?:bootstrap|repair)|repair|cleanup|m5)-\d{8}(?:\.\d+)?|backend-supervise|m5)\.log(?:\.\d+)?$/
+      .source,
+    // Runtime 候选环境启动诊断：仅收公开命令的日期日志及 .001.log 等分卷。
+    /^(?:candidate (?:solve|prepare|verify)|operation baseline-digest)-\d{8}(?:\.\d{3,})?\.log$/
+      .source,
+  ].join('|'),
+  'i'
+)
 const loguruLog = /^app(?:\.\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2}_\d{6}(?:\.\d+)?)?\.log(?:\.\d+)?$/i
 
 // 固定小卷完整脱敏；Loguru 周卷和 Runtime 大卷按已知的记录边界流式处理。

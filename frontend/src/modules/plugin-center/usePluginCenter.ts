@@ -39,13 +39,13 @@ export interface PluginCenterContext {
   marketTag: Ref<string | null>
   marketHideInstalled: Ref<boolean>
   /**
-   * 提交启用、停用、重载或卸载命令：占用全局插件操作锁，按界面提示判断可否执行，
+   * 提交启用、停用或重载命令：占用全局插件操作锁，按界面提示判断可否执行，
    * 完成后提示并回读列表与用量。确认与拦截弹层由调用方先处理（见 lifecycleDecision）。
    */
-  runLifecycle(view: InstalledPluginView, action: LifecycleAction): Promise<boolean>
+  runLifecycle(view: InstalledPluginView, action: Exclude<LifecycleAction, 'uninstall'>): Promise<boolean>
 }
 
-const pluginActions = new Set<string>(['install', 'enable', 'disable', 'reload', 'uninstall'])
+const pluginActions = new Set<string>(['enable', 'disable', 'reload'])
 const isPluginAction = (field: string): field is PluginOperationAction => pluginActions.has(field)
 
 const PLUGIN_CENTER_KEY: InjectionKey<PluginCenterContext> = Symbol('plugin-center')
@@ -77,17 +77,11 @@ export function providePluginCenter(): PluginCenterContext {
     )
       void data.reload()
   })
-  const installation = usePluginInstallation(lock, {
-    onInstalled: data.reload,
-    queueBatch: batch.queueInstalls,
-    activeInstalls: () =>
-      activePluginTriggers.value.flatMap(trigger =>
-        trigger.action === 'install' ? [trigger.uid] : []
-      ),
-    latest: uid => data.market.value.find(entry => entry.uid === uid)?.document,
-  })
+  const installation = usePluginInstallation(batch, uid =>
+    data.market.value.some(entry => entry.uid === uid && entry.updateAvailable)
+  )
 
-  const runLifecycle = async (view: InstalledPluginView, action: LifecycleAction) => {
+  const runLifecycle = async (view: InstalledPluginView, action: Exclude<LifecycleAction, 'uninstall'>) => {
     if (!actionEditable(view, action) || !lock.acquire({ uid: view.uid, action })) return false
     try {
       const result = await api.runCommand(action, view.uid)

@@ -86,7 +86,7 @@ class ModeWorker(TaskBase):
         """调用插件实际能力，明确给出用户结果并就地提交主流程暂存。"""
 
     async def finish(self) -> None:
-        """用户锁内恢复资源和保存结果。"""
+        """用户锁内恢复资源。需要保存的修改由当前协程显式提交。"""
 
     async def on_crash(self, exc: BaseException) -> None:
         try:
@@ -100,12 +100,8 @@ class ModeWorker(TaskBase):
     async def final_task(self) -> None:
         """在进程停止确认范围内完成当前层级恢复、保存及状态提交。"""
         with process_finalizer_scope():
-            try:
-                if self._entered:
-                    await self.finish()
-            finally:
-                if self.user_config is not None:
-                    await self.user_config.commit()
+            if self._entered:
+                await self.finish()
             if self.cancelled or self.task_info.info.status == "cancelled":
                 if self.mark_user_cancelled:
                     await self.user_info.set_state(status="已取消")

@@ -5,6 +5,7 @@ import { beginAnalyticsOperation } from './analytics'
 type Setting = AnalyticsEventProps['settings_change_finished']
 const entries = [
   ['Start', 'IfSelfStart', 'startup', 'auto_start'],
+  ['Start', 'SelfStartDelayMinutes', 'startup', 'auto_start_delay'],
   ['Start', 'IfScheduledWakeUp', 'scheduler', 'scheduled_wakeup'],
   ['Start', 'IfMinimizeDirectly', 'startup', 'silent_start'],
   ['Start', 'IfMuteOnStart', 'startup', 'mute_on_start'],

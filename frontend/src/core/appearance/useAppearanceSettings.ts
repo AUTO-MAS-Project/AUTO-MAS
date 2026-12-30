@@ -23,7 +23,6 @@ export function useAppearanceSettings() {
   const { t } = useI18n()
   const [modal, modalContextHolder] = Modal.useModal()
   const { confirm } = useConfirm(modal)
-  const modalOptions = { zIndex: 100 }
   const logger = window.electronAPI.getLogger('外观设置')
   const {
     themeMode,
@@ -109,7 +108,6 @@ export function useAppearanceSettings() {
 
   const showAppearancePreview = (appearance: InstalledAppearance) => {
     void confirm({
-      ...modalOptions,
       title: appearance.name,
       description: h('div', { class: 'appearance-preview-content' }, [
         appearance.previewUrl
@@ -137,7 +135,6 @@ export function useAppearanceSettings() {
 
   const confirmReplace = (name: string, category: AppearanceCategory): Promise<boolean> =>
     confirm({
-      ...modalOptions,
       title: t(
         category === 'mascot'
           ? 'core.setting.basic.mascotReplaceTitle'
@@ -292,7 +289,6 @@ export function useAppearanceSettings() {
     if (!id || id.startsWith('builtin:')) return
     const appearance = appearances.value.find(item => item.id === id)
     void confirm({
-      ...modalOptions,
       tone: 'danger',
       title: t('core.setting.basic.removeAppearanceTitle'),
       description: t('core.setting.basic.removeAppearanceContent', {

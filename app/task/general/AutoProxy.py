@@ -750,7 +750,7 @@ class AutoProxyTask(ScriptAutoProxyBase[GeneralConfig, GeneralUserConfig]):
                 self.script_config_path,
             )
             _utils_io.mark_native_config_injected(
-                Path.cwd() / f"data/{self.script_info.script_id}/Temp",
+                Config.data_path / self.script_info.script_id / "Temp",
                 self.script_config_path,
                 script_id=self.script_info.script_id,
             )
