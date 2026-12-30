@@ -27,8 +27,8 @@ import {
 
 const logger = getLogger('MFW问题包')
 
-// 与 app/task/MaaFW/tools/embedded/embedded_project.py 的 embedded_copy_dir_name 同步：
-// 每个脚本的项目视图是 data/mfw/<脚本 uuid 去掉连字符的前 12 位>/
+// 与 maafw_project_update/host/embedded_project.py 的 embedded_copy_dir_name 同步：
+// 每个脚本的项目视图是 cache/mfw/<脚本 uuid 去掉连字符的前 12 位>/
 const VIEW_DIR_NAME_LENGTH = 12
 
 const HISTORY_SCAN_DAYS = 30
@@ -200,7 +200,11 @@ function discoverMaaFWScripts(
 }
 
 function viewDirOf(script: MaaFWScript): string {
-  return path.join(script.dataRoot, 'data', 'mfw', script.viewDirName)
+  const current = path.join(script.dataRoot, 'cache', 'mfw', script.viewDirName)
+  // 旧插件仍在使用原视图时，宿主会推迟迁移。
+  if (fs.existsSync(current)) return current
+  const legacy = path.join(script.dataRoot, 'data', 'mfw', script.viewDirName)
+  return fs.existsSync(legacy) ? legacy : current
 }
 
 /** 视图里 interface.json 顶层的 name 与 label（$ 开头的 i18n 键不算）；读不到返回 undefined。 */
@@ -611,15 +615,12 @@ async function createIssueReport(
   const projectDebugDirs: Array<{ viewDir: string; archiveRoot: string }> = []
   // 各脚本的运行时检查并行起跑（每个最多 15 秒），收集到它时再取结果
   const runtimeProbes = new Map(
-    scripts.map(script => [
-      script,
-      probeProjectRuntime(path.join(script.dataRoot, 'data', 'mfw', script.viewDirName)),
-    ])
+    scripts.map(script => [script, probeProjectRuntime(viewDirOf(script))])
   )
 
   for (const script of scripts) {
     const scriptRoot = `scripts/${script.viewDirName}`
-    const viewDir = path.join(script.dataRoot, 'data', 'mfw', script.viewDirName)
+    const viewDir = viewDirOf(script)
     if (!runsByDataRoot.has(script.dataRoot)) {
       runsByDataRoot.set(
         script.dataRoot,

@@ -5,7 +5,9 @@ from uuid import uuid4
 
 import pytest
 
+from app.core.config.layout import finish_layout
 from app.core.config.upgrade import (
+    MIGRATION_RECORD,
     RECORD,
     migrate_desktop_targets,
     migrate_game_documents,
@@ -516,6 +518,36 @@ def test_maaend_recovers_lost_desktop_binding_after_launcher_update(tmp_path, so
     before = scripts.read_bytes(), games.read_bytes()
     recover_maaend_bindings(tmp_path, resolve)
     assert (scripts.read_bytes(), games.read_bytes()) == before
+
+
+def test_maaend_recovers_on_next_start_after_backup_archived(isolated_app_paths):
+    """首次未识别安装，启动收尾归档备份后仍能在下次启动恢复。"""
+    config = isolated_app_paths
+    root = config.config_path
+    sid, gid = str(uuid4()), str(uuid4())
+    client = str(config.work_path / "custom" / "Endfield.exe")
+    games, scripts = root / "games.yaml", root / "scripts.yaml"
+    io.write_file(
+        games,
+        collection(
+            (gid, "WinProcessGame", {"info": {"name": "Endfield", "path": client}})
+        ),
+    )
+    script = {"Game": {"ControllerType": "Win32-Front"}, "game": {"game_id": gid}}
+    io.write_file(scripts, collection((sid, "MaaEndConfig", script)))
+    migrate_desktop_targets(root, lambda _: None)
+    assert io.read_dict_file(scripts)["data"][sid]["game"]["game_id"] == "-"
+    finish_layout(config, root / MIGRATION_RECORD, "absent")
+    backup = "legacy-json/v2.4-desktop/games.yaml"
+    assert not (root / backup).exists()
+    assert (config.backup_path / "migrations" / backup).is_file()
+
+    recover_maaend_bindings(root, lambda path: path)
+    binding = io.read_dict_file(scripts)["data"][sid]["game"]
+    assert binding["game_id"] != "-"
+    target = io.read_dict_file(games)["data"][binding["game_id"]]
+    assert target["info"]["path"] == client
+    assert binding["device_id"] in target["devices"]["data"]
 
 
 @pytest.mark.parametrize("replaced", [False, True])

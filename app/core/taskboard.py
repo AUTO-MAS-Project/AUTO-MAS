@@ -19,7 +19,7 @@
 #   Contact: DLmaster_361@163.com
 
 
-"""任务台状态的落盘：已选游戏、归档缓存、完成日期统一存配置目录。"""
+"""任务台状态的落盘：已选游戏、归档缓存、完成日期统一存状态目录。"""
 
 import asyncio
 import json
@@ -32,6 +32,7 @@ from app.core import Config
 from app.models.taskboard import (
     TASKBOARD_ARCHIVED_MAX_ENTRIES,
     TASKBOARD_GAMES_MAX_ENTRIES,
+    TASKBOARD_STATE_FILENAME,
     TASKBOARD_VERSION_STORY_MAX_ENTRIES,
     TASKBOARD_WEEKLY_MAX_ENTRIES,
     TaskboardArchivedActivity,
@@ -46,7 +47,6 @@ from app.utils import io as _utils_io
 
 logger = get_logger("任务台状态")
 
-TASKBOARD_STATE_FILENAME = "TaskboardData.json"
 TASKBOARD_KEEP_DAYS = 45
 VERSION_STORY_KEEP_PER_GAME = 24
 WEEKLY_RESET_HOUR = 4
@@ -206,9 +206,9 @@ class TaskboardManager:
         return state
 
     def state_path(self) -> Path:
-        """任务台状态文件固定在配置目录。"""
+        """任务台状态文件固定在状态目录。"""
 
-        return Config.config_path / TASKBOARD_STATE_FILENAME
+        return Config.state_path / TASKBOARD_STATE_FILENAME
 
     def _read(self) -> TaskboardState:
         """读取任务台状态；文件缺失或损坏时按空状态处理。"""

@@ -1284,11 +1284,11 @@ def test_external_wheel_check_pins_target_sdk_and_blocks_future_sdk_bypass(
     """外部 wheel 检查必须将目标宿主 SDK 绑定为唯一可选版本，索引出现未来 SDK 也不得绕过。"""
     from app.plugin.compliance.sdk_manifest import load_sdk_manifest
     from app.plugin.compliance.static_packaging import (
-        _write_synthetic_core_wheel,
         check_dependencies,
         extract_artifact,
         install_wheel_isolated,
     )
+    from app.plugin.requirements import write_core_metadata_wheel
 
     def make_wheel(
         out_dir: Path,
@@ -1324,7 +1324,7 @@ def test_external_wheel_check_pins_target_sdk_and_blocks_future_sdk_bypass(
 
     idx = tmp_path / "offline_index"
     idx.mkdir()
-    _write_synthetic_core_wheel(idx, "5.10.0b1")
+    write_core_metadata_wheel(idx, "5.10.0b1")
     make_wheel(
         idx,
         pkg="helper-future-sdk",
@@ -1370,7 +1370,7 @@ def test_external_wheel_check_pins_target_sdk_and_blocks_future_sdk_bypass(
     assert any(f.severity in {"BLOCKER", "ERROR"} for f in install_f1)
 
     # 2. 索引补入未来 SDK beta.2：仍必须严格绑定目标 beta.1，两种检查均拒绝该插件
-    _write_synthetic_core_wheel(idx, "5.10.0b2")
+    write_core_metadata_wheel(idx, "5.10.0b2")
     compile_f2 = check_dependencies(
         art,
         manifest,

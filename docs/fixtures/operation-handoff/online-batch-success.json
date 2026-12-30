@@ -62,8 +62,7 @@
     "archiveSha256": "sha256:82a851481d490077a4462f70b16fa59bff93d66676db95c1485004551d121599",
     "directories": [
       "config",
-      "data",
-      "history"
+      "data"
     ],
     "completedAt": "2026-12-07T02:01:10Z",
     "verifiedAtStop": "reused",
@@ -108,7 +107,7 @@
   "restoreReadOrder": [
     "1. Runtime 停止启动失败的新后端实例并确认进程退出",
     "2. Runtime 核对原环境未命中已知撤包后换回原环境",
-    "3. Runtime 在后端停止时校验并还原同批 config/、data/、history/，返回 dataRestored=true",
+    "3. Runtime 在后端停止时校验并还原同批 config/、data/，返回 dataRestored=true",
     "4. Electron 根据还原后的注册表复查撤包，查询完整且旧版本可用时才启动旧后端",
     "5. 旧后端验证业务就绪后再放行，恢复失败或旧版本不可用时进入无后端修复页"
   ],
@@ -129,7 +128,7 @@
       "step": 3,
       "stage": "backing_up",
       "actor": "python",
-      "note": "仍在运行的旧后端（executor=python_online）在排空后刷盘并备份 config/、data/、history/，记录 backup.completedAt=02:01:10Z"
+      "note": "仍在运行的旧后端（executor=python_online）在排空后刷盘并备份 config/、data/，记录 backup.completedAt=02:01:10Z"
     },
     {
       "step": 4,

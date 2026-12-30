@@ -22,19 +22,22 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal
 
 from pydantic import (
     BaseModel,
     BeforeValidator,
     Field,
+    SerializationInfo,
     StringConstraints,
+    field_serializer,
     field_validator,
 )
 
 from app.config import (
     ConfigCollection,
     ConfigGroup,
+    ExportContext,
     UiVisibility,
     collection,
     encrypted,
@@ -183,6 +186,45 @@ class GlobalConfig(DomainEntry):
     Data: Annotated[DataFields, ui(visibility=UiVisibility.HIDE)] = Field(
         default_factory=DataFields
     )
+
+    @classmethod
+    def normalize_payload(cls, data: dict[str, Any]) -> dict[str, Any]:
+        data = super().normalize_payload(data)
+        # 旧私有区显式为空时标记为不可读。缺少整个分组才表示从未保存过。
+        saved = data.get("WindowsCredentials", {})
+        if saved is None or saved == []:
+            data["WindowsCredentials"] = {"DesktopSession": None, "LocalRdp": None}
+        return data
+
+    class WindowsCredentialFields(ConfigGroup):
+        # 整个通道为 None 表示旧存储损坏，桌面分身单个账户为 None 表示已验证免密。
+        # 字符串已经由 Windows LOCAL=user 保护，不能再按普通可导出密码处理。
+        DesktopSession: Annotated[
+            dict[str, str | dict[str, Literal["credssp"]] | None] | None,
+            legacy(group="WindowsCredentials", name="desktop-session"),
+        ] = Field(
+            default_factory=dict, repr=False, description="当前用户的桌面分身登录方式"
+        )
+        LocalRdp: Annotated[
+            dict[str, str] | None,
+            legacy(group="WindowsCredentials", name="local-rdp"),
+        ] = Field(
+            default_factory=dict, repr=False, description="本地通道的 Windows 登录密文"
+        )
+
+        @field_serializer("DesktopSession", "LocalRdp", when_used="json")
+        def _persist_only(
+            self, value: dict | None, info: SerializationInfo
+        ) -> dict | None:
+            return (
+                value
+                if ExportContext.from_dump(info.context).audience == "persist"
+                else {}
+            )
+
+    WindowsCredentials: Annotated[
+        WindowsCredentialFields, ui(visibility=UiVisibility.HIDE)
+    ] = Field(default_factory=WindowsCredentialFields, repr=False)
 
     class DesktopSessionFields(ConfigGroup):
         Targets: Annotated[
@@ -383,6 +425,10 @@ class GlobalConfig(DomainEntry):
 
         IfSelfStart: bool = Field(
             default_factory=lambda: False, description="是否自动启动"
+        )
+
+        SelfStartDelayMinutes: int = Field(
+            default=0, ge=0, le=120, strict=True, description="登录后延迟自启的分钟数"
         )
 
     Start: StartFields = Field(default_factory=StartFields)

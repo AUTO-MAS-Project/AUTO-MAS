@@ -40,6 +40,12 @@ from app.config.fields.encrypted import EncryptedValue
 from app.config.fields.hints import migrate_legacy_collections, migrate_legacy_fields
 from app.config.types import TzMarker, normalize_path_input
 from app.core.business_readiness import business_stage
+from app.core.config.layout import (
+    finish_layout,
+    migrate_layout,
+    migrate_maafw_layout,
+    migrate_windows_credentials,
+)
 from app.models.config import BAAHConfig, GlobalConfig, ScriptEntry
 from app.models.config.setting import DESKTOP_SESSION_TARGET_LIMIT
 from app.models.config.shared import local_timezone
@@ -83,20 +89,20 @@ if TYPE_CHECKING:
 logger = get_logger("数据升级")
 
 
-def _clear_legacy_history() -> None:
+def _clear_legacy_history(config: AppConfig) -> None:
     """清理旧版历史存储的目录、升级标记和整数主键数据库。"""
 
-    for path in (Path.cwd() / "history", Path.cwd() / "data/replays"):
+    for path in (config.history_path, config.data_path / "replays"):
         if path.exists():
             shutil.rmtree(path)
-    (Path.cwd() / "data/history-storage.json").unlink(missing_ok=True)
+    (config.data_path / "history-storage.json").unlink(missing_ok=True)
     for name in (
-        "data/history.db",
-        "data/history.db-journal",
-        "data/history.db-shm",
-        "data/history.db-wal",
+        "history.db",
+        "history.db-journal",
+        "history.db-shm",
+        "history.db-wal",
     ):
-        (Path.cwd() / name).unlink(missing_ok=True)
+        (config.data_path / name).unlink(missing_ok=True)
 
 
 def _legacy_community_plugins(config: AppConfig) -> dict[str, str]:
@@ -209,7 +215,11 @@ async def upgrade_data(
     required.update(required_games)
     # 旧设置根激活后会丢弃已移出的字段。先保存本次升级的输入，供失败重试。
     legacy_tools = (
-        await asyncio.to_thread(legacy_tool_settings, config.config_path)
+        await asyncio.to_thread(
+            legacy_tool_settings,
+            config.config_path,
+            backup_dir=config.backup_path / "migrations",
+        )
         if version in {"v2.1", "v2.2"}
         else {}
     )
@@ -333,6 +343,7 @@ async def upgrade_data(
             m9a_managed = await asyncio.to_thread(
                 normalize_m9a_managed_entries,
                 script_path,
+                backup_dir=config.backup_path / "migrations",
                 registered_types=config.ScriptConfig.entry_types,
             )
         prepared = {
@@ -362,11 +373,22 @@ async def upgrade_data(
             migration_nodes,
             prepared_documents=prepared,
         )
+    layout_pending = await asyncio.to_thread(
+        migrate_layout, config, config.config_path / MIGRATION_RECORD
+    )
     # v2.1 → v2.2、v2.2 → v2.3：专项插件接手及旧设备转换。
     # 上面的旧 JSON 转换也需要这些类型；YAML 存量在激活前完成同样的准备。
     # 中断的 JSON→YAML 迁移已按原摘要结账，旧计划退役必须早于集合激活。
-    await asyncio.to_thread(retire_baah_plans, config.config_path)
-    retired_hsr = await asyncio.to_thread(retire_legacy_hsr_configs, config.config_path)
+    await asyncio.to_thread(
+        retire_baah_plans,
+        config.config_path,
+        backup_dir=config.backup_path / "migrations",
+    )
+    retired_hsr = await asyncio.to_thread(
+        retire_legacy_hsr_configs,
+        config.config_path,
+        backup_dir=config.backup_path / "migrations",
+    )
     if retired_hsr:
         config.startup_notices.append(
             {
@@ -375,7 +397,7 @@ async def upgrade_data(
                 "lines": [
                     "旧星铁托管及其账号、关联队列项已移除。",
                     "请在插件中心安装 SRA / 三月七插件后重新创建托管。",
-                    f"原配置已备份：本次从 scripts.yaml / queues.yaml 移除的配置保存在 config/retired-hsr-configs（{', '.join(retired_hsr)}）；仅从旧 JSON 升级的原始文件保留在 config/legacy-json/ScriptConfig.json。",
+                    f"原配置已备份：本次从 scripts.yaml / queues.yaml 移除的配置保存在 backup/migrations/retired-hsr-configs（{', '.join(retired_hsr)}）；仅从旧 JSON 升级的原始文件保留在 backup/migrations/legacy-json/ScriptConfig.json。",
                 ],
             }
         )
@@ -402,12 +424,17 @@ async def upgrade_data(
         # 必需插件核对都在 plugin_load 内（触发器与下载中心归 business_start）；
         # 只有之前的 zzzod 旧用户备份出错时归外层 config_migration。
         await prepare_plugins()
+    # 普通安装和本地源码库在插件初始化时才挂载，托管激活前再决定是否搬迁。
+    maafw_layout = await asyncio.to_thread(
+        migrate_maafw_layout, config, config.config_path / MIGRATION_RECORD
+    )
     if m9a_managed is None:
         # 整理要读 interface，MFW 解析库随插件装进插件环境，所以排在插件就绪之后、
         # 托管集合激活之前（激活后旧键就按插件类丢了）。
         m9a_managed = await asyncio.to_thread(
             normalize_m9a_managed_entries,
             config.config_path / "scripts.yaml",
+            backup_dir=config.backup_path / "migrations",
             registered_types=config.ScriptConfig.entry_types,
         )
     if needs_plugin_upgrade:
@@ -429,10 +456,15 @@ async def upgrade_data(
             recover_maaend_bindings,
             config.config_path,
             game_resolvers().get("EndfieldGame"),
+            backup_dir=config.backup_path / "migrations",
         )
     # v2.3 → v2.4：旧专项与基类同时持久化的 Webhook 必须在账号激活前处理。
     if version not in {"v2.4", "v2.5"}:
-        await asyncio.to_thread(migrate_account_webhooks, config.config_path)
+        await asyncio.to_thread(
+            migrate_account_webhooks,
+            config.config_path,
+            backup_dir=config.backup_path / "migrations",
+        )
     if legacy_tools:
         from app.core.plugin import Plugin
 
@@ -476,6 +508,8 @@ async def upgrade_data(
             await migrate_adapter_configs(config)
         await _absorb_legacy_execution_session(config)
         await migrate_execution_sessions(config)
+        if layout_pending:
+            await migrate_windows_credentials(config)
         await config_manager.flush()
     # v1.11 → v2.0：文档转换、当前类型激活及最终保存全部成功。
     if version == "v1.11":
@@ -485,7 +519,7 @@ async def upgrade_data(
         version = "v2.0"
     # v2.0 → v2.1：清除旧历史存储，清理失败不推进该段版本。
     if version == "v2.0":
-        await asyncio.to_thread(_clear_legacy_history)
+        await asyncio.to_thread(_clear_legacy_history, config)
         with closing(sqlite3.connect(config.database_path)) as database:
             database.execute("UPDATE version SET v = ?", ("v2.1",))
             database.commit()
@@ -514,6 +548,9 @@ async def upgrade_data(
             database.execute("UPDATE version SET v = ?", ("v2.5",))
             database.commit()
 
+    await asyncio.to_thread(
+        finish_layout, config, config.config_path / MIGRATION_RECORD, maafw_layout
+    )
     if m9a_migration is not None and (m9a_migration.changed or m9a_migration.failure):
         await _settle_m9a_migration(config, m9a_migration)
     for result in (m9a_repair, m9a_managed):
@@ -659,8 +696,7 @@ async def upgrade_legacy_data(config: AppConfig) -> None:
                             )
                             shutil.copy(
                                 MaaConfig / "Default/gui.json",
-                                config.work_path
-                                / f"data/{uid}/Default/ConfigFile/gui.json",
+                                config.data_path / f"{uid}/Default/ConfigFile/gui.json",
                             )
 
                         for user in (MaaConfig / "UserData").iterdir():
@@ -700,25 +736,25 @@ async def upgrade_legacy_data(config: AppConfig) -> None:
 
                                 if (user / "Routine/gui.json").exists():
                                     (
-                                        config.work_path
-                                        / f"data/{uid}/{user_uid}/ConfigFile"
+                                        config.data_path
+                                        / f"{uid}/{user_uid}/ConfigFile"
                                     ).mkdir(parents=True, exist_ok=True)
                                     shutil.copy(
                                         user / "Routine/gui.json",
-                                        config.work_path
-                                        / f"data/{uid}/{user_uid}/ConfigFile/gui.json",
+                                        config.data_path
+                                        / f"{uid}/{user_uid}/ConfigFile/gui.json",
                                     )
                                 if (
                                     user / "Infrastructure/infrastructure.json"
                                 ).exists():
                                     (
-                                        config.work_path
-                                        / f"data/{uid}/{user_uid}/Infrastructure"
+                                        config.data_path
+                                        / f"{uid}/{user_uid}/Infrastructure"
                                     ).mkdir(parents=True, exist_ok=True)
                                     shutil.copy(
                                         user / "Infrastructure/infrastructure.json",
-                                        config.work_path
-                                        / f"data/{uid}/{user_uid}/Infrastructure/infrastructure.json",
+                                        config.data_path
+                                        / f"{uid}/{user_uid}/Infrastructure/infrastructure.json",
                                     )
 
             if (config.config_path / "GeneralConfig").exists():
@@ -764,8 +800,8 @@ async def upgrade_legacy_data(config: AppConfig) -> None:
                                     )
                                     shutil.move(
                                         user / "ConfigFiles",
-                                        config.work_path
-                                        / f"data/{uid}/{user_uid}/ConfigFile",
+                                        config.data_path
+                                        / f"{uid}/{user_uid}/ConfigFile",
                                     )
 
             if (config.config_path / "QueueConfig").exists():
@@ -1092,10 +1128,16 @@ class LegacyToolSettings:
     values: dict[str, Any] = dataclass_field(repr=False)
 
 
-def legacy_tool_settings(root: Path) -> dict[str, LegacyToolSettings]:
+def legacy_tool_settings(
+    root: Path, *, backup_dir: Path | None = None
+) -> dict[str, LegacyToolSettings]:
     """只接手有实际设置的工具。beta.1 可能已有更早的 pre-upgrade 备份。"""
+    backup_dir = backup_dir or root.parent / "backup/migrations"
     source = root / "setting.yaml"
-    backup = root / "legacy-json" / "v2.2-tools" / "setting.yaml"
+    relative = Path("legacy-json/v2.2-tools/setting.yaml")
+    backup = backup_dir / relative
+    if (root / relative).is_file():
+        source = root / relative
     if backup.exists():
         source = backup
     if not source.is_file() or is_blank_file(source):
@@ -1181,8 +1223,11 @@ def migrate_tool_settings(root: Path, tools: dict[str, LegacyToolSettings]) -> N
         io.write_file(scripts_path, scripts)
 
 
-def migrate_account_webhooks(config_path: Path) -> None:
+def migrate_account_webhooks(
+    config_path: Path, *, backup_dir: Path | None = None
+) -> None:
     """仅移除旧账号上遮蔽专项 Webhook 的空基类集合。"""
+    backup_dir = backup_dir or config_path.parent / "backup/migrations"
     path = config_path / "scripts.yaml"
     if not path.is_file() or is_blank_file(path):
         return
@@ -1208,14 +1253,15 @@ def migrate_account_webhooks(config_path: Path) -> None:
                 del account["custom_webhooks"]
                 changed = True
     if changed:
-        backup = config_path / "legacy-json" / "v2.3-webhooks" / path.name
+        backup = backup_dir / "legacy-json" / "v2.3-webhooks" / path.name
         if not backup.exists():
             _utils_io.atomic_write(backup, path.read_bytes())
         _utils_io.write_file(path, document)
 
 
-def retire_baah_plans(config_path: Path) -> None:
+def retire_baah_plans(config_path: Path, *, backup_dir: Path | None = None) -> None:
     """归档并移除已停用的 MAS 计划，不接触 BAAH 原生配置。"""
+    backup_dir = backup_dir or config_path.parent / "backup/migrations"
     path = config_path / "plans.yaml"
     if not path.is_file() or is_blank_file(path):
         return
@@ -1227,7 +1273,7 @@ def retire_baah_plans(config_path: Path) -> None:
 
     # 先保留完整原文件；备份失败就不改有效配置，重试也不覆盖已有备份。
     original = path.read_bytes()
-    backup = config_path / "retired-baah-plans" / hashlib.sha256(original).hexdigest()
+    backup = backup_dir / "retired-baah-plans" / hashlib.sha256(original).hexdigest()
     target = backup / path.name
     if not target.exists():
         _utils_io.atomic_write(target, original)
@@ -1237,13 +1283,16 @@ def retire_baah_plans(config_path: Path) -> None:
     _utils_io.write_file(path, document)
 
 
-def retire_legacy_hsr_configs(config_path: Path) -> list[str]:
+def retire_legacy_hsr_configs(
+    config_path: Path, *, backup_dir: Path | None = None
+) -> list[str]:
     """归档并移除已退役的旧统一星铁托管及其队列引用。
 
     返回值是被移除或清理引用的托管名称；没有可移除项且无残留引用时返回空列表，
     不改写任何文件。原 ``scripts.yaml`` / ``queues.yaml`` 按字节归档到
-    ``config/retired-hsr-configs/<sha256>/``，备份失败时不修改活动配置。
+    ``backup/migrations/retired-hsr-configs/<sha256>/``，备份失败时不修改活动配置。
     """
+    backup_dir = backup_dir or config_path.parent / "backup/migrations"
     scripts_path = config_path / "scripts.yaml"
     queues_path = config_path / "queues.yaml"
     setting_path = config_path / "setting.yaml"
@@ -1260,6 +1309,8 @@ def retire_legacy_hsr_configs(config_path: Path) -> list[str]:
     # 已转换为 SRAConfig/M7AConfig 的同一 UID 仍在使用，不能按历史快照移除。
     bodies: dict[str, Any] = dict(retired)
     legacy_json = config_path / "legacy-json" / "ScriptConfig.json"
+    if not legacy_json.is_file():
+        legacy_json = backup_dir / "legacy-json/ScriptConfig.json"
     if legacy_json.is_file() and not is_blank_file(legacy_json):
         legacy = _utils_io.read_dict_file(legacy_json, allow_empty=True)
         for item in legacy.get("instances", []):
@@ -1331,7 +1382,7 @@ def retire_legacy_hsr_configs(config_path: Path) -> list[str]:
     digest.update(original_scripts or b"")
     digest.update(b"\0")
     digest.update(original_queues or b"")
-    backup_dir = config_path / "retired-hsr-configs" / digest.hexdigest()
+    backup_dir = backup_dir / "retired-hsr-configs" / digest.hexdigest()
 
     def archive_if_needed(path: Path, data: bytes | None) -> None:
         if data is None:
@@ -2886,7 +2937,10 @@ def _maaend_recovery_sources(backup: Path):
 
 
 def recover_maaend_bindings(
-    root: Path, resolve_endfield: Callable[[str], str | None] | None
+    root: Path,
+    resolve_endfield: Callable[[str], str | None] | None,
+    *,
+    backup_dir: Path | None = None,
 ) -> None:
     """国服启动器后来能识别自定义目录时，补回 v2.5 升级丢失的桌面绑定。"""
     if resolve_endfield is None:
@@ -2901,8 +2955,13 @@ def recover_maaend_bindings(
 
     # 先迁移托管、再单独迁移账号时，后一次备份中的托管已经解绑。
     # 各批只在内部配对脚本和游戏，只有仍有原始绑定的后批记录才覆盖同一托管。
+    backup_dir = backup_dir or root.parent / "backup/migrations"
     targets = {}
-    for backup in (root / "legacy-game", root / "legacy-json" / "v2.4-desktop"):
+    for relative in ("legacy-game", "legacy-json/v2.4-desktop"):
+        # 首次启动收尾时整批归档，不能把归档和旧目录里的文件拼成一对。
+        backup = backup_dir / relative
+        if not backup.exists():
+            backup = root / relative
         if not all(
             (backup / name).is_file() for name in ("scripts.yaml", "games.yaml")
         ):
@@ -3845,8 +3904,13 @@ def _project_root_for_detection(
 
     candidates: list[Path] = []
     try:
-        # 视图目录 data/mfw/<托管 uuid 前 12 位>，与项目更新插件的约定一致
-        candidates.append(Path.cwd() / "data" / "mfw" / uuid.UUID(uid).hex[:12])
+        from app.core import Config
+
+        # 视图目录 cache/mfw/<托管 uuid 前 12 位>，与项目更新插件的约定一致
+        candidates.extend(
+            root / "mfw" / uuid.UUID(uid).hex[:12]
+            for root in (Config.cache_path, Config.data_path)
+        )
     except Exception:  # noqa: BLE001 - uid 不合法就只看来源目录
         pass
     info = payload.get("Info") or {}
@@ -4489,9 +4553,11 @@ def _instance_file_items(
     )
     source_path = str((script_payload.get("Info") or {}).get("Path") or "").strip()
     candidates: list[Path] = []
+    from app.core import Config
+
     if base == _utils_constants.BASE_SHARED and script_uid:
         candidates.append(
-            Path.cwd() / "data" / script_uid / "Default" / "ConfigFile" / "default.json"
+            Config.data_path / script_uid / "Default" / "ConfigFile" / "default.json"
         )
     elif base == _utils_constants.BASE_NATIVE and source_path:
         instances_dir = Path(source_path) / "config" / "instances"
@@ -4502,7 +4568,7 @@ def _instance_file_items(
                 candidates.append(only[0])
     elif script_uid:
         candidates.append(
-            Path.cwd() / "data" / script_uid / user_uid / "ConfigFile" / "default.json"
+            Config.data_path / script_uid / user_uid / "ConfigFile" / "default.json"
         )
     for candidate in candidates:
         if not candidate.is_file():
@@ -5188,6 +5254,7 @@ def normalize_m9a_managed_entries(
     script_config_path: Path,
     *,
     registered_types: Collection[str],
+    backup_dir: Path | None = None,
     now: datetime | None = None,
 ) -> ManagedEntriesReport:
     """启动期入口：全部 M9A 用户按 ``managed.py`` 的规则整理一遍，幂等，改了才写盘。
@@ -5198,6 +5265,7 @@ def normalize_m9a_managed_entries(
 
     report = ManagedEntriesReport()
     path = Path(script_config_path)
+    backup_dir = backup_dir or path.parent.parent / "backup/migrations"
     if "M9AConfig" not in registered_types or not path.is_file():
         return report
     tmp = path.with_name(f"{path.name}.m9a-normalizing")
@@ -5215,10 +5283,11 @@ def normalize_m9a_managed_entries(
         ):
             return report
         stamp = (now or datetime.now()).strftime("%Y%m%d%H%M%S")
-        backup = path.with_name(f"{path.name}{MANAGED_BACKUP_SUFFIX}{stamp}.bak")
+        backup = backup_dir / f"{path.name}{MANAGED_BACKUP_SUFFIX}{stamp}.bak"
+        backup_dir.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(path, backup)
         report.backup_path = backup
-        _prune_managed_backups(path)
+        _prune_managed_backups(backup.parent / path.name)
         _utils_io.write_file(tmp, data, format=path.suffix)
         os.replace(tmp, path)
     except Exception as exc:  # noqa: BLE001 - 整理失败不该挡住启动，运行期照样按规则跑

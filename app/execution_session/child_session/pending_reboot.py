@@ -580,7 +580,7 @@ def clear_unwritten_keys() -> None:
 
 
 def _resolved_path(root: Path) -> Path:
-    return root / "config" / "desktop-session" / "pending_reboot_resolved.json"
+    return root / "state" / "desktop-session" / "pending_reboot_resolved.json"
 
 
 def is_resolved(root: Path, record: Record) -> bool:

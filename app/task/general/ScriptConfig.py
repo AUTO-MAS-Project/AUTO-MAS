@@ -17,10 +17,9 @@ import asyncio
 import shlex
 import shutil
 import uuid
-from pathlib import Path
 
 from app.config import ConfigCollection
-from app.core import Publisher
+from app.core import Config, Publisher
 from app.core.ws import protocol
 from app.models.config import GeneralConfig, GeneralUserConfig
 from app.models.emulator import DeviceBase
@@ -35,6 +34,7 @@ from app.utils import ProcessManager, get_logger
 from app.utils import io as _utils_io
 
 from .launch import launch_script, stop_previous_script
+from .tools.backup_archive import mas_config_dir
 
 logger = get_logger("通用脚本设置")
 
@@ -145,6 +145,9 @@ class ScriptConfigTask(TaskExecuteBase):
             logger.info("脚本原生配置：跳过写入脚本配置")
             return
 
+        account_dir = mas_config_dir(
+            self.script_info.script_id, self.cur_user_item.user_id
+        )
         # 下发前归档 MAS 配置到账号池（下发源，会话保存会覆盖它；指纹去重，
         # 失败不阻断会话）。General 的 ConfigFile 恒按账号，无 owner 解耦；
         # 查看会话的 ConfigFile 即刚恢复的备份，无需再归档
@@ -154,39 +157,28 @@ class ScriptConfigTask(TaskExecuteBase):
             archive_mas_runtime_backup(
                 self.script_info.script_id,
                 self.cur_user_item.user_id,
-                Path.cwd()
-                / f"data/{self.script_info.script_id}/{self.cur_user_item.user_id}/ConfigFile",
+                account_dir,
             )
 
         if (
             self.script_config.Script.ConfigPathMode == "Folder"
-            and (
-                Path.cwd()
-                / f"data/{self.script_info.script_id}/{self.cur_user_item.user_id}/ConfigFile"
-            ).exists()
+            and account_dir.exists()
         ):
             _utils_io.swap_in_dir(
-                Path.cwd()
-                / f"data/{self.script_info.script_id}/{self.cur_user_item.user_id}/ConfigFile",
+                account_dir,
                 self.script_config_path,
             )
             _utils_io.mark_native_config_injected(
-                Path.cwd() / f"data/{self.script_info.script_id}/Temp",
+                Config.data_path / self.script_info.script_id / "Temp",
                 self.script_config_path,
                 script_id=self.script_info.script_id,
             )
         elif (
             self.script_config.Script.ConfigPathMode == "File"
-            and (
-                Path.cwd()
-                / f"data/{self.script_info.script_id}/{self.cur_user_item.user_id}/ConfigFile"
-                / self.script_config_path.name
-            ).exists()
+            and (account_dir / self.script_config_path.name).exists()
         ):
             shutil.copy(
-                Path.cwd()
-                / f"data/{self.script_info.script_id}/{self.cur_user_item.user_id}/ConfigFile"
-                / self.script_config_path.name,
+                account_dir / self.script_config_path.name,
                 self.script_config_path,
             )
 
@@ -218,34 +210,28 @@ class ScriptConfigTask(TaskExecuteBase):
             )
             return
 
+        account_dir = mas_config_dir(
+            self.script_info.script_id, self.cur_user_item.user_id
+        )
         shutil.rmtree(
-            Path.cwd()
-            / f"data/{self.script_info.script_id}/{self.cur_user_item.user_id}/ConfigFile",
+            account_dir,
             ignore_errors=True,
         )
-        (
-            Path.cwd()
-            / f"data/{self.script_info.script_id}/{self.cur_user_item.user_id}/ConfigFile"
-        ).mkdir(parents=True, exist_ok=True)
+        account_dir.mkdir(parents=True, exist_ok=True)
         if self.script_config.Script.ConfigPathMode == "Folder":
             shutil.copytree(
                 self.script_config_path,
-                Path.cwd()
-                / f"data/{self.script_info.script_id}/{self.cur_user_item.user_id}/ConfigFile",
+                account_dir,
                 dirs_exist_ok=True,
             )
-            logger.success(
-                f"通用脚本配置已保存到: {Path.cwd() / f'data/{self.script_info.script_id}/{self.cur_user_item.user_id}/ConfigFile'}"
-            )
+            logger.success(f"通用脚本配置已保存到: {account_dir}")
         elif self.script_config.Script.ConfigPathMode == "File":
             shutil.copy(
                 self.script_config_path,
-                Path.cwd()
-                / f"data/{self.script_info.script_id}/{self.cur_user_item.user_id}/ConfigFile"
-                / self.script_config_path.name,
+                account_dir / self.script_config_path.name,
             )
             logger.success(
-                f"通用脚本配置已保存到: {Path.cwd() / f'data/{self.script_info.script_id}/{self.cur_user_item.user_id}/ConfigFile' / self.script_config_path.name}"
+                f"通用脚本配置已保存到: {account_dir / self.script_config_path.name}"
             )
 
     async def on_crash(self, e: Exception):

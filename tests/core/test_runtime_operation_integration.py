@@ -77,7 +77,7 @@ def test_operation_backup_boundary(tmp_path, scenario):
     payload = bytes(range(256)) * 8192 + b"end"
     attachment.write_bytes(payload)
     if lifecycle:
-        # 真实拆卸删除专属配置，回调轨迹放在三目录之外，不能被恢复动作覆盖。
+        # 真实拆卸删除专属配置，回调轨迹放在备份目录之外，不能被恢复动作覆盖。
         package = root / "handoff_probe"
         package.mkdir()
         (package / "__init__.py").write_text(
@@ -232,6 +232,7 @@ assert ShutdownCoordinator.exit_reason == "update_restart"
                         operationId=OP,
                         kind="online_plugin_batch",
                         stage="backing_up",
+                        backup={"directories": ["config", "data"]},
                         pluginBatch={"lifecycle": plan},
                         lock={"sha256": request["lock"]},
                     )
@@ -240,6 +241,19 @@ assert ShutdownCoordinator.exit_reason == "update_restart"
                         path + "/lifecycle",
                         json=request | {"action": "check", "digest": plan["digest"]},
                     ).raise_for_status()
+                else:
+                    manifest.write_text(
+                        json.dumps(
+                            {
+                                "schemaVersion": 1,
+                                "handoffProtocol": 1,
+                                "writer": "electron",
+                                "operationId": OP,
+                                "stage": "backing_up",
+                                "backup": {"directories": ["config", "data"]},
+                            }
+                        )
+                    )
                 result = client.post(
                     path + "/backup",
                     json=owner
@@ -353,7 +367,7 @@ assert ShutdownCoordinator.exit_reason == "update_restart"
     assert untouched["dataRestored"] is True
     if lifecycle:
         assert result["archiveSha256"] == online["archiveSha256"]
-        assert not (root / "history/final.png").exists()
+        assert (root / "history/final.png").exists()
         assert dedicated.read_bytes() == b"before: 1\n"
         assert (root / "config/plugin_registry.yaml").read_bytes() == original
         assert (root / "hooks").read_text() == "pre_unload,disable,unload"
@@ -372,8 +386,8 @@ assert ShutdownCoordinator.exit_reason == "update_restart"
     restored = run("recover")
     assert restored["recoveryResult"] == expected
     assert restored["dataRestored"] is True
-    assert attachment.read_bytes() == payload
-    assert not (root / "history/partial-migration").exists()
+    assert attachment.read_bytes() == b"damaged"
+    assert (root / "history/partial-migration").exists()
     with closing(sqlite3.connect(db)) as conn:
         rows = [r[0] for r in conn.execute("SELECT value FROM events ORDER BY rowid")]
     assert rows == (["before", "after"] if late_write else ["before"])
