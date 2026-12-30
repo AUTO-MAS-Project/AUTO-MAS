@@ -289,7 +289,9 @@
       "retry": "重新检查并恢复",
       "grace": "主桌面登录未满 180 秒，已跳过自启动抑制。",
       "partial": "部分自启动项未能抑制或恢复，请检查恢复状态。",
-      "interference": "检测到弹窗或前台窗口变化，请检查分身画面是否被遮挡。"
+      "interference": "检测到弹窗或前台窗口变化，请检查分身画面是否被遮挡。",
+      "shared": "扩展自启动抑制（实验性）",
+      "sharedHint": "仅限独占电脑。尝试临时抑制符合条件的整机启动项、公共快捷方式、登录任务及商店应用。可能影响其他账号登录，断电后首次登录可能漏启动。"
     }
   },
   "en-US": {
@@ -582,7 +584,9 @@
       "retry": "Check and restore",
       "grace": "Skipped during the first 180 seconds after sign-in.",
       "partial": "Some startup items could not be suppressed or restored. Check recovery status.",
-      "interference": "Dialog or focus change detected. Check the session for obstructions."
+      "interference": "Dialog or focus change detected. Check the session for obstructions.",
+      "shared": "Extended startup suppression (experimental)",
+      "sharedHint": "Use only when no one else uses this PC. Temporarily limits eligible machine startup entries, shared shortcuts, sign-in tasks and Store apps. Other accounts and the first sign-in after power loss may miss startup apps."
     }
   },
   "ja-JP": {
@@ -875,7 +879,9 @@
       "retry": "確認して復元",
       "grace": "ログオン後 180 秒以内のため一時停止をスキップしました。",
       "partial": "一部の停止または復元に失敗しました。状態を確認してください。",
-      "interference": "ダイアログまたはフォーカス変更を検出しました。画面を確認してください。"
+      "interference": "ダイアログまたはフォーカス変更を検出しました。画面を確認してください。",
+      "shared": "自動起動の抑制を拡張（試験的）",
+      "sharedHint": "PC を単独で使用するときのみ有効にしてください。対象のマシン起動項目、共有ショートカット、ログオンタスク、ストアアプリを一時停止します。他のユーザーや停電後の初回ログオンで起動しない場合があります。"
     }
   },
   "zh-TW": {
@@ -1168,7 +1174,9 @@
       "retry": "重新檢查並復原",
       "grace": "主桌面登入未滿 180 秒，已略過自動啟動抑制。",
       "partial": "部分項目無法抑制或復原，請檢查復原狀態。",
-      "interference": "偵測到彈窗或焦點變更，請檢查分身畫面是否被遮擋。"
+      "interference": "偵測到彈窗或焦點變更，請檢查分身畫面是否被遮擋。",
+      "shared": "擴充自動啟動抑制（實驗性）",
+      "sharedHint": "僅限獨佔電腦。嘗試暫停符合條件的全機啟動項、共用捷徑、登入工作及商店應用程式。可能影響其他帳號登入，斷電後首次登入可能漏啟動。"
     }
   },
   "de-DE": {
@@ -1461,7 +1469,9 @@
       "retry": "Prüfen und wiederherstellen",
       "grace": "In den ersten 180 Sekunden nach Anmeldung übersprungen.",
       "partial": "Einige Änderungen sind fehlgeschlagen. Wiederherstellungsstatus prüfen.",
-      "interference": "Dialog oder Fokuswechsel erkannt. Sichtbarkeit des Fensters prüfen."
+      "interference": "Dialog oder Fokuswechsel erkannt. Sichtbarkeit des Fensters prüfen.",
+      "shared": "Erweiterte Autostart-Sperre (experimentell)",
+      "sharedHint": "Nur bei alleiniger PC-Nutzung. Pausiert geeignete systemweite Autostarts, gemeinsame Verknüpfungen, Anmeldeaufgaben und Store-Apps. Bei anderen Konten und nach Stromausfall können Autostarts ausfallen."
     }
   },
   "sv-SE": {
@@ -1754,7 +1764,9 @@
       "retry": "Kontrollera och återställ",
       "grace": "Hoppade över de första 180 sekunderna efter inloggning.",
       "partial": "Vissa ändringar misslyckades. Kontrollera återställningsstatus.",
-      "interference": "Dialog eller fokusbyte upptäcktes. Kontrollera om fönstret är täckt."
+      "interference": "Dialog eller fokusbyte upptäcktes. Kontrollera om fönstret är täckt.",
+      "shared": "Utökad blockering av autostart (experimentell)",
+      "sharedHint": "Endast när du använder datorn ensam. Pausar lämpliga autostarter för datorn, delade genvägar, inloggningsuppgifter och Store-appar. Appar kan utebli för andra konton och efter strömavbrott."
     }
   }
 }

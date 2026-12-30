@@ -176,6 +176,9 @@ function restore($record) {
                 $def = $task.Definition
                 $def.Settings.Enabled = $true
                 $hash = [Security.Cryptography.SHA256]::Create()
+                $definition = $def.XmlText + $task.GetSecurityDescriptor(5)
+                $signature = [BitConverter]::ToString($hash.ComputeHash([Text.Encoding]::UTF8.GetBytes($definition))).Replace('-','')
+                if ($task.Path -cne $row.task -or $signature -ne $row.definition) { throw 'task changed' }
                 $target = $def.Actions.Item(1).Path
                 if ($target -notmatch '^[A-Za-z]:\\.*\.exe$') { throw 'unsupported task target' }
                 $stream = [IO.File]::OpenRead($target)
@@ -194,10 +197,15 @@ function restore($record) {
         $path = $row.path
         if ($row.hive -eq 'user') {
             $base = [Microsoft.Win32.Registry]::Users
-            $profile = $base.OpenSubKey($record.sid)
+            $hive = $record.sid
+            if ($row.name -eq 'State' -and $path.StartsWith('Software\Classes\')) {
+                $hive += '_Classes'
+                $path = $path.Substring('Software\Classes\'.Length)
+            }
+            $profile = $base.OpenSubKey($hive)
             if ($null -eq $profile) { $done = $false; continue }
             $profile.Close()
-            $path = $record.sid + '\' + $path
+            $path = $hive + '\' + $path
         }
         $key = $null
         try {

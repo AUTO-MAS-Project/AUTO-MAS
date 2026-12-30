@@ -20,7 +20,7 @@ from win32com.shell import shell, shellcon
 
 from app.utils.windows.host import IS_ELEVATED
 
-from . import startup_extensions
+from . import startup_extensions, startup_packages, startup_sources
 from . import startup_recovery as recovery
 from .credentials import current_identity
 from .native import process_session
@@ -71,7 +71,8 @@ def _read(hive: str, path: str, name: str) -> list[Any] | None:
 
 
 def _write(hive: str, path: str, name: str, data: list[Any] | None) -> None:
-    with winreg.CreateKeyEx(
+    opener = winreg.OpenKey if name == "State" else winreg.CreateKeyEx
+    with opener(
         _HIVES[hive],
         path,
         0,
@@ -120,7 +121,10 @@ def _validate(rows: Any) -> None:
         if hive not in _HIVES or target in seen:
             raise ValueError
         seen.add(target)
-        if path == _FOLDER:
+        if name == "State":
+            if not startup_packages.valid_row(row):
+                raise ValueError
+        elif path == _FOLDER:
             if (
                 not isinstance(name, str)
                 or not name
@@ -177,7 +181,7 @@ def _legacy(sid: str, *, repair: bool) -> bool:
             if (
                 row.get("hive") != "user"
                 or "task" in row
-                or row.get("name") == "DisableCurrentUserRunOnce"
+                or row.get("name") in ("DisableCurrentUserRunOnce", "State")
             ):
                 raise ValueError("unverified legacy target")
         _validate(rows)
@@ -258,6 +262,7 @@ class StartupAppsLogonGuard:
         self.operation: str | None = None
         self.next_check = 0.0
         self.sid = ""
+        self.shared = False
 
     def _warn(self, reason: str) -> None:
         self.log("startup_guard", level="warning", reason=reason)
@@ -265,10 +270,20 @@ class StartupAppsLogonGuard:
     def _collect(self) -> list[dict[str, Any]]:
         from .startup_sources import folder_allowed, local_path, machine_policy_allowed
 
+        shared = False
+        if self.shared:
+            try:
+                shared = startup_sources.exclusive_desktop()
+            except Exception:
+                pass
+            if not shared:
+                self._warn("suppression_incomplete")
         changes = []
         for hive, path, name in _TARGETS:
             try:
-                if hive == "machine" and not machine_policy_allowed(name):
+                if hive == "machine" and (
+                    not shared or not machine_policy_allowed(name)
+                ):
                     continue
                 before = _read(hive, path, name)
                 if before in (None, [winreg.REG_DWORD, 0]):
@@ -294,6 +309,8 @@ class StartupAppsLogonGuard:
             ("user", shellcon.CSIDL_STARTUP),
             ("machine", shellcon.CSIDL_COMMON_STARTUP),
         ):
+            if hive == "machine" and not shared:
+                continue
             try:
                 folder = Path(shell.SHGetFolderPath(0, source, 0, 0))
                 if not local_path(folder):
@@ -317,12 +334,15 @@ class StartupAppsLogonGuard:
                         )
             except Exception:
                 self._warn("startup_folder_unavailable")
-        try:
-            changes.extend(startup_extensions.collect(self.sid))
-            if startup_extensions.has_unmanaged_package():
+        if shared:
+            try:
+                changes.extend(startup_extensions.collect(self.sid))
+            except Exception:
                 self._warn("suppression_incomplete")
-        except Exception:
-            self._warn("suppression_incomplete")
+            try:
+                changes.extend(startup_packages.collect())
+            except Exception:
+                self._warn("suppression_incomplete")
         return changes
 
     def begin(self) -> None:
@@ -372,6 +392,19 @@ class StartupAppsLogonGuard:
                     if time.monotonic() >= self.deadline:
                         raise TimeoutError
                     intended = mask[:index] + "1" + mask[index + 1 :]
+                    if "task" in row or row["hive"] == "machine":
+                        try:
+                            if not startup_sources.exclusive_desktop() or (
+                                row.get("path") == _POLICY
+                                and not startup_sources.machine_policy_allowed(
+                                    row["name"]
+                                )
+                            ):
+                                self._warn("suppression_incomplete")
+                                continue
+                        except Exception:
+                            self._warn("suppression_incomplete")
+                            continue
                     if "task" in row:
                         try:
                             startup_extensions.change(

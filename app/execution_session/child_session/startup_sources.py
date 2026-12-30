@@ -3,7 +3,7 @@
 # 部分自启动抑制和恢复机制参考 batvbs/DesktopTwin 项目 https://github.com/batvbs/DesktopTwin
 # 参考 v0.6.1 ExplorerRunPolicyStore.cs 的来源划分、StartupSnoozeService.cs 的排除原则。
 
-import hashlib
+import os
 import re
 import stat
 import winreg
@@ -12,26 +12,24 @@ from pathlib import Path
 import pythoncom
 import win32api
 import win32file
+import win32ts
 from win32com.shell import shell
 
 from .startup_recovery import apartment
 
-# 机器策略对所有账号生效，尚未通过多用户、断电和首次登录验收。
-_MACHINE_ACCEPTED = False
-# 经审核的非必要第三方程序。空集合不允许按文件名猜测程序身份。
-_VERIFIED_APPS: frozenset[str] = frozenset()
 
-
-def _verified(path: Path) -> bool:
-    if not _VERIFIED_APPS or not path.is_absolute() or path.suffix.lower() != ".exe":
-        return False
-    with path.open("rb") as stream:
-        return hashlib.file_digest(stream, "sha256").hexdigest() in _VERIFIED_APPS
+def exclusive_desktop() -> bool:
+    """断开的其他登录也需要保留，只有一个交互用户时才允许机级策略。"""
+    own = win32ts.ProcessIdToSessionId(os.getpid())
+    return own == win32ts.WTSGetActiveConsoleSessionId() and all(
+        entry["SessionId"] in (0, own)
+        or entry["State"] in (win32ts.WTSListen, win32ts.WTSDown)
+        for entry in win32ts.WTSEnumerateSessions(None, 1, 0)
+    )
 
 
 def machine_policy_allowed(name: str) -> bool:
-    if not _MACHINE_ACCEPTED:
-        return False
+    # 两个视图内有任何不能确认的登记，都保留整组。
     source = {"DisableLocalMachineRun": "Run", "DisableLocalMachineRunOnce": "RunOnce"}[
         name
     ]
@@ -47,23 +45,26 @@ def machine_policy_allowed(name: str) -> bool:
         except FileNotFoundError:
             continue
         with key:
-            for index in range(winreg.QueryInfoKey(key)[1]):
-                _, command, kind = winreg.EnumValue(key, index)
-                if kind != winreg.REG_SZ or not command:
+            count, stamp = winreg.QueryInfoKey(key)[1:]
+            for index in range(count):
+                label, command, kind = winreg.EnumValue(key, index)
+                if kind != winreg.REG_SZ or not command or _PROTECTED.search(label):
                     return False
                 # 拒绝包装命令、相对路径和未审核程序。只读两个视图，不改 RunOnce 原值。
-                executable = (
-                    command.split('"')[1]
-                    if command.startswith('"') and command.count('"') >= 2
-                    else command.partition(" ")[0]
+                match = re.fullmatch(
+                    r'(?:(?:"([^"\r\n]+)")|([^"\s]+))(?:[ \t]+(.*))?', command.strip()
                 )
-                if not _verified(Path(executable)):
+                if not match or not gui_allowed(
+                    Path(match[1] or match[2]), match[3] or ""
+                ):
                     return False
                 found = True
+            if winreg.QueryInfoKey(key)[1:] != (count, stamp):
+                return False
     return found
 
 
-# 仅对个人目录的本机普通 GUI 快捷方式开放。下列系统组件、驱动、辅助服务、
+# 仅对本机普通 GUI 快捷方式开放。下列系统组件、驱动、辅助服务、
 # 安全软件及本项目入口，即使具有完整的 GUI 元数据也不得纳入。
 _PROTECTED = re.compile(
     r"auto[ _-]?mas|microsoft|windows|system32|syswow64|driver|firmware|service|runtime|"
@@ -94,7 +95,7 @@ def local_path(path: Path) -> bool:
 
 
 @apartment()
-def _target(path: Path) -> Path | None:
+def _target(path: Path) -> tuple[Path, str] | None:
     # 使用原始路径，绝不调用 Resolve 或执行快捷方式。参数可能指向脚本或不同程序。
     link = pythoncom.CoCreateInstance(
         shell.CLSID_ShellLink,
@@ -103,10 +104,8 @@ def _target(path: Path) -> Path | None:
         shell.IID_IShellLink,
     )
     link.QueryInterface(pythoncom.IID_IPersistFile).Load(str(path))
-    if link.GetArguments():
-        return None
     target = link.GetPath(shell.SLGP_RAWPATH)[0]
-    return Path(target) if target else None
+    return (Path(target), link.GetArguments() or "") if target else None
 
 
 def _gui_metadata(path: Path) -> str | None:
@@ -144,26 +143,39 @@ def _gui_metadata(path: Path) -> str | None:
     return " ".join(info)
 
 
-def folder_allowed(path: Path, machine: bool) -> bool:
-    if machine and not _MACHINE_ACCEPTED:
+# 只接受普通 GUI 应用的独立自启动标志，不接受脚本、URL 或其它程序路径。
+_START_FLAG = re.compile(
+    r"(?:--?|/)(?:auto-?start(?:up)?|start(?:up)?|launch-at-login|silent|quiet|minimi[sz]ed?|background|hide|hidden|tray|start-?minimi[sz]ed|no-?splash)",
+    re.I,
+)
+
+
+def gui_allowed(path: Path, arguments: str) -> bool:
+    if arguments and not all(_START_FLAG.fullmatch(arg) for arg in arguments.split()):
         return False
+    if (
+        path.suffix.lower() != ".exe"
+        or not local_path(path)
+        or not path.is_file()
+        or path.is_relative_to(Path(win32api.GetWindowsDirectory()))
+        or _PROTECTED.search(str(path))
+    ):
+        return False
+    metadata = _gui_metadata(path)
+    return bool(metadata and not _PROTECTED.search(metadata))
+
+
+def folder_allowed(path: Path, machine: bool) -> bool:
     try:
-        if path.suffix.lower() != ".lnk" or not local_path(path) or not path.is_file():
-            return False
-        target = _target(path)
         if (
-            not target
-            or target.suffix.lower() != ".exe"
-            or not local_path(target)
-            or not target.is_file()
-            or target.is_relative_to(Path(win32api.GetWindowsDirectory()))
-            or _PROTECTED.search(f"{path.name} {target}")
+            path.suffix.lower() != ".lnk"
+            or not local_path(path)
+            or not path.is_file()
+            or _PROTECTED.search(path.name)
         ):
             return False
-        if machine:
-            return _verified(target)
-        metadata = _gui_metadata(target)
-        return bool(metadata and not _PROTECTED.search(metadata))
+        target = _target(path)
+        return bool(target and gui_allowed(*target))
     except (
         OSError,
         ValueError,

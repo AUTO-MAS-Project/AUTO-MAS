@@ -7,8 +7,8 @@ import { getConfig, saveConfig } from '@/core/config/config'
 import { useDesktopSessionState } from './useDesktopSessionState'
 import type { DesktopSessionRequest } from '../../../electron/services/desktopSessionProtocol'
 
-const props = defineProps<{ active: boolean; suppressStartup?: boolean }>()
-const emit = defineEmits<{ suppress: [enabled: boolean] }>()
+const props = defineProps<{ active: boolean; suppressStartup?: boolean; suppressShared?: boolean }>()
+const emit = defineEmits<{ suppress: [enabled: boolean]; shared: [enabled: boolean] }>()
 
 const { t } = useI18n()
 const text = (key: string) => t(`bootstrap.desktopSession.${key}`)
@@ -111,6 +111,18 @@ onMounted(async () => {
         :disabled="locked || recovery === 'active'"
         :aria-label="text('guard.toggle')"
         @change="emit('suppress', !!$event)"
+      />
+    </SettingRow>
+    <SettingRow
+      v-if="supported && suppressStartup"
+      :label="text('guard.shared')"
+      :description="text('guard.sharedHint')"
+    >
+      <a-switch
+        :checked="suppressShared === true"
+        :disabled="locked || recovery === 'active'"
+        :aria-label="text('guard.shared')"
+        @change="emit('shared', !!$event)"
       />
     </SettingRow>
     <SettingRow

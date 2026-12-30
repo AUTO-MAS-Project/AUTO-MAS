@@ -493,6 +493,7 @@ class ChildSessionProvider:
             "controlMode": mode,
             **preview,
             "suppressStartup": Config.setting.DesktopSession.SuppressStartupApps,
+            "suppressSharedStartup": Config.setting.DesktopSession.SuppressSharedStartup,
         }
         login: LoginReply | None = None
         while True:

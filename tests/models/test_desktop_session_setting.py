@@ -27,6 +27,7 @@ async def test_targets_round_trip_through_setting_api(monkeypatch, tmp_path):
                 "data": {
                     "DesktopSession": {
                         "SuppressStartupApps": True,
+                        "SuppressSharedStartup": True,
                         "Targets": [script.upper(), script],
                         "StartOnOpen": [queue.upper(), script, queue],
                         # 迁移标记只由后端写，接口传进来也不生效。
@@ -40,6 +41,7 @@ async def test_targets_round_trip_through_setting_api(monkeypatch, tmp_path):
     await activate_config(setting, path)
     assert config_io.read_dict_file(path)["DesktopSession"] == {
         "SuppressStartupApps": True,
+        "SuppressSharedStartup": True,
         "Targets": [],
         "StartOnOpen": [queue, script],
         "QueueSessionsMigrated": False,
@@ -49,6 +51,7 @@ async def test_targets_round_trip_through_setting_api(monkeypatch, tmp_path):
     got = await get_scripts()
     assert got.data.model_dump(exclude_unset=True)["DesktopSession"] == {
         "SuppressStartupApps": True,
+        "SuppressSharedStartup": True,
         "StartOnOpen": [queue, script],
     }
 

@@ -33,8 +33,18 @@ def environment(monkeypatch, tmp_path):
         state.journal = None
         state.ready = False
 
-    monkeypatch.setattr(g.startup_extensions, "_TASKS", frozenset())
-    monkeypatch.setattr(g.startup_extensions, "_PACKAGES", frozenset())
+    monkeypatch.setattr(g.startup_packages, "collect", lambda: [])
+    monkeypatch.setattr(
+        g.recovery,
+        "scheduler",
+        lambda: nullcontext(
+            (
+                None,
+                SimpleNamespace(GetTasks=lambda flags: [], GetFolders=lambda flags: []),
+            )
+        ),
+    )
+    monkeypatch.setattr(startup_sources, "exclusive_desktop", lambda: True)
     monkeypatch.setattr(g, "_read", lambda *key: values.get(key))
     monkeypatch.setattr(g, "_write", write)
     monkeypatch.setattr(g, "IS_ELEVATED", True)
@@ -58,9 +68,15 @@ def environment(monkeypatch, tmp_path):
     monkeypatch.setattr(g.recovery, "alive", lambda op: state.ready)
     monkeypatch.setattr(g.recovery, "shorten", lambda op, seconds: None)
     monkeypatch.setattr(g.recovery, "finish", finish)
-    state.create = lambda: g.StartupAppsLogonGuard(
-        lambda _, **fields: warnings.append(fields["reason"])
-    )
+
+    def create(shared=True):
+        guard = g.StartupAppsLogonGuard(
+            lambda _, **fields: warnings.append(fields["reason"])
+        )
+        guard.shared = shared
+        return guard
+
+    state.create = create
     return state
 
 
@@ -202,16 +218,13 @@ def test_incomplete_restore_retries_after_permission_returns(environment, monkey
 def test_only_reviewed_single_purpose_tasks_are_restored(
     environment, monkeypatch, tmp_path, trigger_type, state
 ):
-    import hashlib
 
     g = environment.guard
     ext = g.startup_extensions
     exe = tmp_path / "approved.exe"
     exe.write_bytes(b"fake app")
     monkeypatch.setattr(
-        ext.startup_sources,
-        "_VERIFIED_APPS",
-        frozenset([hashlib.sha256(exe.read_bytes()).hexdigest()]),
+        ext.startup_sources, "gui_allowed", lambda path, arguments: True
     )
     trigger = SimpleNamespace(
         Type=trigger_type,
@@ -224,7 +237,7 @@ def test_only_reviewed_single_purpose_tasks_are_restored(
     action = SimpleNamespace(Path=str(exe), Type=0, Arguments="")
     definition = SimpleNamespace(
         Principal=SimpleNamespace(UserId=_SID, LogonType=3, RunLevel=0),
-        Settings=SimpleNamespace(StartWhenAvailable=False),
+        Settings=SimpleNamespace(StartWhenAvailable=False, Hidden=False),
         Triggers=SimpleNamespace(Count=1, Item=lambda i: trigger),
         Actions=SimpleNamespace(Count=1, Item=lambda i: action),
         XmlText="reviewed",
@@ -235,11 +248,20 @@ def test_only_reviewed_single_purpose_tasks_are_restored(
         Enabled=True,
         GetSecurityDescriptor=lambda flags: "O:BAD:P(A;;FA;;;SY)(A;;FA;;;BA)",
     )
-    monkeypatch.setattr(ext, "_TASKS", frozenset([task.Path]))
+
     monkeypatch.setattr(
         g.recovery,
         "scheduler",
-        lambda: nullcontext((None, SimpleNamespace(GetTask=lambda path: task))),
+        lambda: nullcontext(
+            (
+                None,
+                SimpleNamespace(
+                    GetTask=lambda path: task,
+                    GetTasks=lambda flags: [task],
+                    GetFolders=lambda flags: [],
+                ),
+            )
+        ),
     )
     guard = environment.create()
     guard.begin()
@@ -316,8 +338,7 @@ def test_personal_shortcut_guard_round_trip(environment, tmp_path, monkeypatch):
     from app.execution_session.child_session import startup_sources as sources
 
     monkeypatch.setattr(sources, "folder_allowed", environment.folder_allowed)
-    monkeypatch.setattr(sources, "_MACHINE_ACCEPTED", False)
-    monkeypatch.setattr(sources, "_VERIFIED_APPS", frozenset())
+
     exe = tmp_path / "Notes.exe"
     shutil.copyfile(Path(sys.executable).with_name("pythonw.exe"), exe)
     monkeypatch.setattr(
@@ -340,6 +361,7 @@ def test_personal_shortcut_guard_round_trip(environment, tmp_path, monkeypatch):
         link.QueryInterface(pythoncom.IID_IPersistFile).Save(str(tmp_path / name), 1)
 
     create("Notes.lnk")
+    create("Quiet.lnk", "--autostart --silent")
     create("Disabled.lnk")
     create("Blocked.lnk", "--script")
     create("Security Center.lnk")
@@ -349,10 +371,14 @@ def test_personal_shortcut_guard_round_trip(environment, tmp_path, monkeypatch):
     disabled = ("user", g._FOLDER, "Disabled.lnk")
     registry[disabled] = [3, g.base64.b64encode(bytes([3]) + bytes(11)).decode()]
     before = registry.copy()
-    guard = environment.create()
+    guard = environment.create(shared=False)
     guard.begin()
     target = ("user", g._FOLDER, "Notes.lnk")
-    assert {key for key in registry if key[1] == g._FOLDER} == {target, disabled}
+    assert {key for key in registry if key[1] == g._FOLDER} == {
+        target,
+        disabled,
+        ("user", g._FOLDER, "Quiet.lnk"),
+    }
     assert registry[disabled] == before[disabled]
     assert guard.restore_pending()
     assert registry == before
@@ -393,3 +419,81 @@ def test_uncertain_shortcut_targets_skip_without_io(target, monkeypatch):
         lambda path: pytest.fail("must not contact a drive"),
     )
     assert not sources.local_path(Path(target))
+
+
+@pytest.mark.parametrize("shared,exclusive", [(False, True), (True, False)])
+def test_other_logins_and_default_never_change_shared_sources(
+    environment, monkeypatch, tmp_path, shared, exclusive
+):
+    g = environment.guard
+    monkeypatch.setattr(g.startup_sources, "exclusive_desktop", lambda: exclusive)
+    monkeypatch.setattr(
+        g.startup_extensions, "collect", lambda sid: pytest.fail("task scan")
+    )
+    (tmp_path / "app.lnk").touch()
+    guard = environment.create(shared=shared)
+    guard.begin()
+    assert environment.values and {k[0] for k in environment.values} == {"user"}
+    assert guard.restore_pending() and not environment.values
+
+
+@pytest.mark.parametrize(
+    "source", ["DisableLocalMachineRun", "DisableLocalMachineRunOnce"]
+)
+def test_machine_policy_preserves_whole_group_if_other_view_has_protected_entry(
+    monkeypatch, source
+):
+    from app.execution_session.child_session import startup_sources as sources
+
+    reg = sources.winreg
+    values = {
+        reg.KEY_WOW64_64KEY: [
+            ("Notes", r'"C:\Local Apps\Notes.exe" --silent', reg.REG_SZ)
+        ],
+        reg.KEY_WOW64_32KEY: [],
+    }
+    with monkeypatch.context() as patch:
+        patch.setattr(
+            sources,
+            "gui_allowed",
+            lambda path, args: path.name == "Notes.exe" and args == "--silent",
+        )
+        patch.setattr(
+            reg,
+            "OpenKey",
+            lambda root, path, reserved, access: nullcontext(
+                values[access & ~reg.KEY_READ]
+            ),
+        )
+        patch.setattr(reg, "QueryInfoKey", lambda key: (0, len(key.enter_result), 0))
+        patch.setattr(reg, "EnumValue", lambda key, i: key.enter_result[i])
+        assert sources.machine_policy_allowed(source)
+        values[reg.KEY_WOW64_32KEY].append(
+            ("Device Driver", r"C:\Windows\driver.exe", reg.REG_SZ)
+        )
+        assert not sources.machine_policy_allowed(source)
+
+
+@pytest.mark.asyncio
+async def test_ocr_wait_is_limited_to_the_observation_period(monkeypatch):
+    from app.execution_session.child_session import startup_observer as observer
+    from app.utils.common.process import manager
+
+    target = manager.ProcessInfo(pid=1)
+    monkeypatch.setattr(observer, "_observing", lambda: False)
+    monkeypatch.setattr(
+        manager, "_find_ready_window", lambda target: pytest.fail("manual desktop")
+    )
+    assert await observer.wait_game_visible(target)
+    monkeypatch.setattr(observer, "_observing", lambda: True)
+    monkeypatch.setattr(manager, "_find_ready_window", lambda target: 27)
+    times = iter([0, 1, 2, 3])
+    monkeypatch.setattr(
+        observer, "time", SimpleNamespace(monotonic=lambda: next(times))
+    )
+    monkeypatch.setattr(observer, "_clear", lambda hwnd: False)
+    assert not await observer.wait_game_visible(target)
+    monkeypatch.setattr(observer, "time", SimpleNamespace(monotonic=lambda: 0))
+    state = iter([False, True, True])
+    monkeypatch.setattr(observer, "_clear", lambda hwnd: next(state))
+    assert await observer.wait_game_visible(target)

@@ -7,8 +7,8 @@ import { isRemoteWeb } from '@/core/runtime/environment'
 import { DesktopSessionSettings, LocalRdpSettings } from '@/modules/desktop-session/public'
 import type { LocalRdpMode } from '../../../../electron/services/localRdpProtocol'
 
-const props = defineProps<{ active: boolean; suppressStartup?: boolean }>()
-const emit = defineEmits<{ suppress: [enabled: boolean] }>()
+const props = defineProps<{ active: boolean; suppressStartup?: boolean; suppressShared?: boolean }>()
+const emit = defineEmits<{ suppress: [enabled: boolean]; shared: [enabled: boolean] }>()
 const { t, te } = useI18n()
 const text = (key: string) => t(`bootstrap.localRdp.${key}`)
 const invoke = !isRemoteWeb && window.electronAPI?.localRdp
@@ -169,6 +169,8 @@ watch(modal, open => {
       v-if="mode === 'desktop-session'"
       :active="active && !modal"
       :suppress-startup="suppressStartup"
+      :suppress-shared="suppressShared"
+      @shared="emit('shared', $event)"
       @suppress="emit('suppress', $event)"
     />
     <LocalRdpSettings v-else-if="mode === 'local-rdp'" ref="localPane" :active="active" />

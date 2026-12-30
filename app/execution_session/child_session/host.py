@@ -617,6 +617,8 @@ class Host:
         self.rdp_logon = (datetime.now(UTC), account, sid)
         if approved is None and command.get("suppressStartup") is True:
             self.startup_guard = StartupAppsLogonGuard(self.startup_warning)
+            if command.get("suppressSharedStartup") is True:
+                self.startup_guard.shared = True
             self.startup_guard.begin()
         self.log("viewer_open")
         try:

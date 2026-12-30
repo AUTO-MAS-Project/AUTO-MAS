@@ -187,6 +187,8 @@ const handleHistoryOrderChange = (value: unknown) => {
     <ExecutionSessionSettings
       :active="active"
       :suppress-startup="settings.DesktopSession?.SuppressStartupApps === true"
+      :suppress-shared="settings.DesktopSession?.SuppressSharedStartup === true"
+      @shared="handleSettingChange('DesktopSession', 'SuppressSharedStartup', $event)"
       @suppress="handleSettingChange('DesktopSession', 'SuppressStartupApps', $event)"
     />
 
