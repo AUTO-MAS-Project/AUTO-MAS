@@ -55,8 +55,8 @@ from app.config import (
 )
 from app.core.business_readiness import business_stage
 from app.core.config.upgrade import (
+    activate_adapter_plugin,
     adapter_package,
-    install_adapter_plugin,
     upgrade_data,
 )
 from app.models.config import (
@@ -396,8 +396,8 @@ class AppConfig:
         """初始化配置管理"""
 
         # check_data 创建数据版本库，后续启动沿用该库，不再尝试安装默认插件。
-        # 受管环境的预置插件由 Runtime 批次换入：这里只加载并启用已装好的预置插件，
-        # 缺的不在进程内下载（install_adapter_plugin 的受管分支），按警告跳过。
+        # 预置插件由 Runtime 批次换入：这里只加载并启用已装好的预置插件，
+        # 不在进程内下载（activate_adapter_plugin），缺的按警告跳过。
         first_start = (
             prepare_plugins is not None
             and not self.database_path.exists()
@@ -413,18 +413,18 @@ class AppConfig:
         if first_start:
             from app.core.config.upgrade import default_game_plugins
 
-            with startup_stage("后端/配置/首次安装游戏管理插件"):
+            with startup_stage("后端/配置/首次激活游戏管理插件"):
                 try:
                     async with asyncio.timeout(DEFAULT_GAME_PLUGIN_INSTALL_TIMEOUT):
                         for name, package in default_game_plugins():
                             try:
-                                await install_adapter_plugin(name, package)
+                                await activate_adapter_plugin(name, package)
                             except Exception as error:
                                 logger.opt(exception=True).warning(
-                                    f"首次安装游戏管理插件 {package} 失败：{error}"
+                                    f"首次激活游戏管理插件 {package} 失败：{error}"
                                 )
                 except TimeoutError:
-                    logger.warning("首次安装游戏管理插件超时，可在插件市场手动安装")
+                    logger.warning("首次激活游戏管理插件超时，可在插件市场手动安装")
         with startup_stage("后端/配置/系统服务导入"):
             from app.services import telemetry as _service_telemetry
             from app.utils import power, startup

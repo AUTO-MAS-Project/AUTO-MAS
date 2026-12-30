@@ -536,12 +536,15 @@ async def test_takeover_load_or_enable_failure_lists_plugin(
         ("mod_avd_adapter", "auto-mas-mod-avd-adapter"),
     ],
 )
-async def test_upgrade_respects_explicit_disable(monkeypatch, name, package):
+async def test_upgrade_respects_explicit_disable(monkeypatch, tmp_path, name, package):
     """主动停用的适配器不能被迁移重新启用，缺失原因供启动修复页展示。"""
     from app.core import Config
     from app.core.config.upgrade import activate_adapter_plugins
 
+    (tmp_path / name).mkdir()
     record = _record(name, package, enabled=False, state=PluginState.DISABLED)
+    record.info.import_name = name
+    record._project_dir = tmp_path
     monkeypatch.setattr(
         type(Config.plugin_registry), "by_name", lambda self, plugin_name: record
     )

@@ -305,6 +305,7 @@ class _PluginManager:
             _mount_local_libraries()
 
             from app.plugin.runtime.core_version import current_core_version
+            from app.plugin.uv.environment import check_legacy_installation
 
             self._core_pep440 = str(Version(current_core_version()))
             if not src.is_dir():
@@ -312,6 +313,8 @@ class _PluginManager:
                     "核心包源码缺失，无法登记 auto-mas-core",
                     payload={"path": str(src)},
                 )
+            # 未完成的旧版跨进程交接现场禁止继续启动，避免损坏中间态静默穿透。
+            check_legacy_installation(Config.plugins_path)
             # ── 发现写注册表 → load 全部 → 按 enabled 启用 ──
             await discover.refresh()
             core_record = self._record_by_plugin_id(CORE_PLUGIN_NAME)

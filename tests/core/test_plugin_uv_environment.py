@@ -63,3 +63,57 @@ def test_legacy_backup_takes_priority_over_terminal_state(tmp_path, state):
         environment.check_legacy_installation(tmp_path)
     assert record.read_text(encoding="utf-8") == progress
     assert (backup / "user-data").read_bytes() == b"original"
+
+
+def test_solver_input_blocks_unfinished_legacy_handoff(tmp_path):
+    """迁移构造输入在读取旧目录前必须拦截未完成交接现场。"""
+    from pathlib import Path
+
+    from app.plugin.runtime.core_version import source_core_version
+    from app.plugin.runtime.solver_input import (
+        SolverInputError,
+        SolverInputRequest,
+        SolverTargetInput,
+        build_solver_input,
+        default_platform_id,
+    )
+
+    repo_root = Path(__file__).resolve().parents[2]
+    root = tmp_path / "plugins" / "pypi"
+    (root / "site-packages.previous").mkdir(parents=True)
+    request = SolverInputRequest(
+        operationKind="existing_install_repair",
+        target=SolverTargetInput(
+            appVersion="v5.10.0-beta.5",
+            sdkVersion=str(source_core_version(repo_root)),
+            pythonVersion="3.12.13",
+            platform=default_platform_id(),
+        ),
+    )
+    with pytest.raises(SolverInputError, match="site-packages.previous") as raised:
+        build_solver_input(
+            request,
+            installed_records=[],
+            config_dir=tmp_path / "config",
+            legacy_plugins_site_dir=root / "site-packages",
+            repo_root=repo_root,
+            host_site_dirs=[tmp_path / "plain-site"],
+        )
+    assert raised.value.code == "LEGACY_INSTALLATION_INCOMPLETE"
+
+
+@pytest.mark.asyncio
+async def test_plugin_initialize_blocks_unfinished_legacy_handoff(
+    tmp_path, monkeypatch
+):
+    """后端启动初始化必须拦截未完成旧交接现场，防止损坏现场穿透。"""
+    from app.core.config import Config
+    from app.core.plugin.manager import _PluginManager
+
+    plugins_path = tmp_path / "plugins"
+    (plugins_path / "pypi" / "site-packages.pending").mkdir(parents=True)
+    monkeypatch.setattr(Config, "plugins_path", plugins_path)
+
+    manager = _PluginManager()
+    with pytest.raises(PluginError, match="site-packages.pending"):
+        await manager.initialize()

@@ -477,9 +477,7 @@ class _ShutdownCoordinator:
                 and active is not None
                 and active.lease_id == sealed.lease_id
             ):
-                ChangeGate.abort(
-                    sealed.owner_id, source=sealed.source, lease_id=sealed.lease_id
-                )
+                ChangeGate.abort(sealed.owner_id, lease_id=sealed.lease_id)
         else:
             if notify_frontend and reason != "update_restart":
                 await self._notify_frontend(reason)

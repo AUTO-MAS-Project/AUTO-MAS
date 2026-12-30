@@ -1927,7 +1927,7 @@ async def activate_adapter_plugins(required: dict[str, str]) -> None:
     cause: BaseException | None = None
     for name, package in required.items():
         try:
-            await install_adapter_plugin(name, package)
+            await activate_adapter_plugin(name, package)
         except RequiredPluginUnavailable as error:
             if error.__cause__ is not None:
                 logger.opt(exception=error.__cause__).warning(
@@ -1950,7 +1950,7 @@ async def activate_adapter_plugins(required: dict[str, str]) -> None:
         raise error from cause
 
 
-async def install_adapter_plugin(name: str, package: str) -> None:
+async def activate_adapter_plugin(name: str, package: str) -> None:
     """只加载和启用环境里已有的适配插件。"""
     from app.core import Config, Plugin
     from app.core.plugin.required import (
@@ -1982,31 +1982,27 @@ async def install_adapter_plugin(name: str, package: str) -> None:
         )
 
     if (
-        record is not None
-        and not record.info.enabled
-        and not record.info.auto_registered
+        record is None
+        or record.info.code_drift == PluginCodeDrift.PACKAGE_REMOVED
+        or record._project_dir is None
+        or not (record._project_dir / record.info.import_name).is_dir()
     ):
+        raise unavailable("not_installed")
+    if not record.info.enabled and not record.info.auto_registered:
         # 只有自动发现的新记录可以代用户启用，旧档明确停用的插件交给修复页。
         raise unavailable("disabled")
     installed = installed_version(record)
     try:
         needs_upgrade = bool(
             minimum is not None
-            and record is not None
             and record.info.source == "installed"
             and installed
             and Version(installed) < minimum
         )
     except InvalidVersion:
         needs_upgrade = False
-    if (
-        record is None
-        or needs_upgrade
-        or record.info.code_drift == PluginCodeDrift.PACKAGE_REMOVED
-        or record._project_dir is None
-        or not (record._project_dir / record.info.import_name).is_dir()
-    ):
-        raise unavailable("version_mismatch" if needs_upgrade else "not_installed")
+    if needs_upgrade:
+        raise unavailable("version_mismatch")
     if record._plugin_cls is None:
         try:
             await Plugin.load(record)
