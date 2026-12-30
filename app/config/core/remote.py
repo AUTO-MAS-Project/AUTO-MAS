@@ -12,27 +12,47 @@ from typing import TYPE_CHECKING, Any, Protocol, get_type_hints
 from uuid import UUID
 
 if TYPE_CHECKING:
-    from ..signals import ConfigEvent
+    from contextlib import AbstractAsyncContextManager, AbstractContextManager
+    from pathlib import Path
+
+    from pydantic import SerializationInfo
+
+    from ..signals import CollectionAddArguments, ConfigEvent
     from .entry import ConfigEntry
-    from .manager import ConfigManager
+    from .group import ConfigGroup
     from .node import ConfigNode, LockTicket
 
 
 class ConfigBinding(Protocol):
     def locked(self, node: ConfigNode) -> bool: ...
+    def registration(
+        self, node: ConfigNode, operation: str, value: str | None = None
+    ) -> None: ...
     def write(
         self, node: ConfigEntry, group: str, field: str, value: object
     ) -> None: ...
     def subscribe(
         self, node: ConfigNode, fn: Callable, *, disconnect: bool, **options: Any
     ) -> None: ...
+    async def send(
+        self, node: ConfigNode, event: ConfigEvent, *, anonymous: bool
+    ) -> None: ...
     def query(
         self, node: ConfigNode, operation: str, key: UUID | str | None = None
     ) -> Any: ...
     def effective(self, node: ConfigNode) -> Any: ...
     def deleted(self, node: ConfigNode) -> bool: ...
-    async def commit(self, node: ConfigNode) -> None: ...
     def read(self, node: ConfigEntry, group: str, field: str) -> Any: ...
+    def visibility(self, node: ConfigEntry, group: str, field: str | None) -> str: ...
+    def dump_nested(
+        self, node: ConfigNode, info: SerializationInfo, group: str | None = None
+    ) -> dict[str, Any]: ...
+    def group_equals(
+        self, node: ConfigEntry, group: str, other: ConfigGroup
+    ) -> bool: ...
+    def collect_trigger_tasks(
+        self, entry: ConfigEntry
+    ) -> AbstractContextManager[dict[str, UUID]]: ...
     def trigger(
         self,
         node: ConfigEntry,
@@ -98,7 +118,14 @@ class TransactionBridge(Protocol):
         self, cls: type[ConfigNode], fn: Callable, **options: Any
     ) -> bool: ...
     def in_transaction(self) -> bool: ...
-    async def flush(self) -> None: ...
+    def owns_execution(self) -> bool: ...
+    def execution_gate(self, *, wait: bool) -> AbstractAsyncContextManager[None]: ...
+    def trigger_target(self, uid: UUID) -> ConfigEntry: ...
+    def trigger_cancelling(self, uid: UUID) -> bool: ...
+    def active_trigger_count(self) -> int: ...
+    def iter_persist_roots(self) -> Iterator[ConfigNode]: ...
+    async def export(self, target: Path) -> None: ...
+    async def flush(self, *, written: set[Path] | None) -> None: ...
 
 
 transaction_bridge: ContextVar[TransactionBridge | None] = ContextVar(
@@ -112,7 +139,7 @@ def worker_bridge(provider: Callable[[], TransactionBridge | None]) -> Iterator[
     """一个分身进程只服务一条连接。普通线程不继承 ContextVar，也须走该连接。"""
     global _worker_bridge
     previous, _worker_bridge = _worker_bridge, provider
-    # 业务主线程显式挂载、归还。初始化和收尾阶段仍操作自己的运行树。
+    # 业务主线程显式挂载和归还当前连接，避免进程自身的初始化与退出清理误用宿主事务。
     token = transaction_bridge.set(None)
     try:
         yield
@@ -144,32 +171,20 @@ class CommitReceipt:
     """原生提交的进度和结果。内部信号或回调不占用外部操作序号。"""
 
     owner: object
-    on_event: Callable[[ConfigNode, ConfigEvent], None]
-    target: ConfigNode | None = None
+    on_create: Callable[[ConfigNode, CollectionAddArguments | ConfigNode], None]
+    resolve_target: Callable[[], ConfigNode] | None = None
     started: bool = False
     published: bool = False
     results: list[bool] = field(default_factory=list)
 
     def start(self, node: ConfigNode, owner: object) -> bool:
-        if self.started or self.target is not node or self.owner is not owner:
+        if self.started or self.owner is not owner or self.resolve_target is None:
+            return False
+        # 此时原生提交已取得写入口，重新解析等待期间可能失效的目标。
+        if self.resolve_target() is not node:
             return False
         self.started = True
         return True
-
-    def observe(
-        self,
-        sender: ConfigNode | None,
-        event: ConfigEvent,
-        manager: ConfigManager,
-    ) -> None:
-        ctx = manager.current
-        if (
-            sender is not None
-            and ctx is not None
-            and ctx.owner is self.owner
-            and not ctx.finishing_callbacks
-        ):
-            self.on_event(sender, event)
 
 
 commit_receipt: ContextVar[CommitReceipt | None] = ContextVar(

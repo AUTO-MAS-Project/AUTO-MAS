@@ -16,7 +16,6 @@ from ..signals import CollectionAddArguments, CollectionChangeEvent
 from .collection import CollectionOrderItem, ConfigCollection
 from .entry import ConfigEntry
 from .group import ConfigGroup
-from .manager import config_manager
 from .node import ExportContext, NodeState
 from .staging import StagedOp, StageKind
 
@@ -81,6 +80,8 @@ class DualKeyEntry(ConfigEntry):
     def _serialize(
         self, handler: SerializerFunctionWrapHandler, info: SerializationInfo
     ) -> dict[str, Any]:
+        if self._remote is not None:
+            return self._remote.dump_nested(self, info)
         if (
             self.info.tombstone
             and ExportContext.from_dump(info.context).audience != "api"
@@ -259,7 +260,8 @@ class DualKeyCollection(ConfigCollection[TKeyEntry]):
                 raise ValueError("类型替换不能更改 index")
         super()._stage(op)
 
-    async def _commit_op(self, op: StagedOp) -> None:
+    async def _apply_op(self, op: StagedOp, *, use_init: bool) -> bool:
+        """编号校验、墓碑与成员操作共用集合的逐项回退边界。"""
         if op.kind in {
             StageKind.COLLECTION_RELOAD_TYPE,
             StageKind.COLLECTION_REPLACE_TYPE,
@@ -274,20 +276,16 @@ class DualKeyCollection(ConfigCollection[TKeyEntry]):
                     else type(entry).__name__ == op.entry_type.__name__
                 )
             }
-            async with config_manager.transaction(_local=True):
-                await super()._commit_op(op)
-                for uid, identity in expected.items():
-                    entry = self.effective.data[uid]
-                    if (entry.info.index, entry.info.tombstone) != identity:
-                        raise ValueError("类型变更不能改变 index 或墓碑状态")
-            return
-        if op.kind not in {StageKind.COLLECTION_ADD, StageKind.COLLECTION_REMOVE}:
-            await super()._commit_op(op)
-            return
-        assert op.uid is not None
-        async with config_manager.transaction(_local=True):
-            self._build_workspace()
-            if op.kind == StageKind.COLLECTION_ADD:
+            await super()._apply_op(op, use_init=use_init)
+            for uid, identity in expected.items():
+                entry = self.effective.data[uid]
+                if (entry.info.index, entry.info.tombstone) != identity:
+                    raise ValueError("类型变更不能改变 index 或墓碑状态")
+            return True
+
+        match op.kind:
+            case StageKind.COLLECTION_ADD:
+                assert op.uid is not None
                 assert op.entry_type is not None and op.payload is not None
                 index = self._initial_index(
                     cast(type[DualKeyEntry], op.entry_type), op.payload
@@ -301,10 +299,7 @@ class DualKeyCollection(ConfigCollection[TKeyEntry]):
                     None,
                 )
                 if existing is not None:
-                    if (
-                        not existing.info.tombstone
-                        or self.activation_state == NodeState.INITIALIZING
-                    ):
+                    if not existing.info.tombstone or use_init:
                         raise ValueError("index 需要唯一")
                     if existing.uid != op.uid:
                         raise ValueError("该 index 已绑定其他 UUID")
@@ -316,7 +311,7 @@ class DualKeyCollection(ConfigCollection[TKeyEntry]):
                         for item in self.effective.order
                         if item.uid != existing.uid
                     ]
-                await super()._commit_op(op)
+                await super()._apply_op(op, use_init=use_init)
                 if self.effective.data[op.uid].info.index != index:
                     raise ValueError("初始化改变了预定的 index")
                 self.effective.order = [
@@ -328,7 +323,8 @@ class DualKeyCollection(ConfigCollection[TKeyEntry]):
                     for item in self.effective.order
                     if self.effective.data[item.uid].info.tombstone
                 ]
-            else:
+            case StageKind.COLLECTION_REMOVE:
+                assert op.uid is not None
                 entry = self[op.uid]
                 entry._require_write_access()
                 await self._check_remove(entry)
@@ -345,13 +341,15 @@ class DualKeyCollection(ConfigCollection[TKeyEntry]):
                         kind="remove", collection=self, uid=entry.uid, entry=entry
                     ),
                 )
-                config_manager.mark_ui_changed(self)
-                if self._current_staged():
-                    raise RuntimeError("信号回调存在未提交操作")
+            case _:
+                return await super()._apply_op(op, use_init=use_init)
+        return True
 
     def _serialize(
         self, handler: SerializerFunctionWrapHandler, info: SerializationInfo
     ) -> dict[str, Any]:
+        if self._remote is not None:
+            return self._remote.dump_nested(self, info)
         context = ExportContext.from_dump(info.context)
         order: list[dict[str, str]] = []
         data: dict[str, Any] = {}

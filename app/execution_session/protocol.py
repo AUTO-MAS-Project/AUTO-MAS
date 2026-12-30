@@ -9,6 +9,7 @@ from typing import Any, BinaryIO, Protocol
 from .errors import SessionUnavailable
 
 VERSION = 3
+STOP_GRACE_SECONDS = 15
 COLLECTION_METHODS = (
     "add",
     "remove",

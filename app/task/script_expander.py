@@ -21,6 +21,7 @@ from app.execution_session.admission import (
     reason_message,
 )
 from app.execution_session.errors import SessionCleanupUnconfirmed
+from app.execution_session.protocol import STOP_GRACE_SECONDS
 from app.models.config import ScriptEntry
 from app.models.schema import WSTaskCompletedData, WSTaskNoticeData, scheduler_tree
 from app.models.script_access import script_users
@@ -119,9 +120,16 @@ class ScriptExpander(TaskBase):
         if self.running:
             # 停写检查期间也不再派发下一项。
             self.cancelled = True
-        # 状态提交可能排在分身尚未结束的配置事务之后，先唤醒控制通道。
-        self._remote_stop.set()
-        await self.task_info.set_state(status="cancelled")
+        # 与主桌面一样，等当前配置提交释放入口再开始停写检查。若持锁任务
+        # 自身在等停止信号，仍通过独立通道唤醒它，沿用执行器的取消等待时限。
+        wake = asyncio.get_running_loop().call_later(
+            STOP_GRACE_SECONDS, self._remote_stop.set
+        )
+        try:
+            await self.task_info.set_state(status="cancelled")
+        finally:
+            wake.cancel()
+            self._remote_stop.set()
         if (scope := self._plugin_process_scope) is not None:
             if self._plugin_stop_checks is None:
                 self._plugin_stop_checks = asyncio.create_task(

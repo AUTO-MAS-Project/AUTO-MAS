@@ -104,6 +104,17 @@ class ConfigGroup(BaseModel):
                 raise ValueError("日期时间转为读取时区后超出范围") from exc
         return value
 
+    def __eq__(self, other: Any) -> bool:
+        # Pydantic 直接比较 __dict__。任一侧为受管分组时，比较也交给持有字段的宿主。
+        if type(self) is type(other):
+            for group, peer in ((self, other), (other, self)):
+                entry = group.__dict__.get("_entry")
+                if entry is not None and entry._remote is not None:
+                    return entry._remote.group_equals(
+                        entry, group.__dict__["_group"], peer
+                    )
+        return super().__eq__(other)
+
     # ── 写路径 ──
 
     def __setattr__(self, name: str, value: object) -> None:
@@ -121,7 +132,9 @@ class ConfigGroup(BaseModel):
         entry = cast("ConfigEntry", entry)
         assert isinstance(group, str)
 
-        if (remote := entry._remote) is not None:
+        # validate_update 返回的冷态对象同样依赖宿主上的完整校验上下文。
+        remote = entry._remote or entry.__dict__.get("_remote_validation")
+        if remote is not None:
             remote.write(entry, group, name, value)
             return
         if is_virtual_model_field(field):
@@ -166,6 +179,8 @@ class ConfigGroup(BaseModel):
         state = object.__getattribute__(self, "__dict__")
         entry = cast("ConfigEntry | None", state.get("_entry"))
         group_name = state.get("_group")
+        if entry is not None and entry._remote is not None:
+            return entry._remote.dump_nested(entry, info, group_name)
         # 按当前对象的存储值序列化，不把整个分组隐式切换到工作区。
         data = cast(dict[str, Any], handler(self))
         # mode=python：与 audience 正交，不做响应式注入 / UI 裁剪

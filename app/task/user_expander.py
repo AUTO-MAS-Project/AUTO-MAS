@@ -123,7 +123,10 @@ class UserExpander[ScriptConfigT: ScriptConfigType | ScriptEntry](TaskBase):
             | None
         ) = None
         self.account_game_scope: (
-            Callable[[TaskUserItem], AbstractAsyncContextManager[None]] | None
+            Callable[
+                [TaskUserItem], AbstractAsyncContextManager[tuple[UUID, UUID] | None]
+            ]
+            | None
         ) = None
         self.group_entries: dict[str, UserEntry] = {}
         self.used_slots: Callable[[list[str]], Awaitable[set[int]]] | None = None
@@ -321,9 +324,12 @@ class UserExpander[ScriptConfigT: ScriptConfigType | ScriptEntry](TaskBase):
         await self._finish_dispatch_device()
         try:
             async with AsyncExitStack() as pending:
+                reserved = None
                 if self.account_game_scope is not None:
                     try:
-                        await pending.enter_async_context(self.account_game_scope(user))
+                        reserved = await pending.enter_async_context(
+                            self.account_game_scope(user)
+                        )
                     except SessionUnsupported as error:
                         # 宿主已结算失败历史并撤销账号租约。
                         await self.record_user_state(
@@ -332,6 +338,7 @@ class UserExpander[ScriptConfigT: ScriptConfigType | ScriptEntry](TaskBase):
                         return False
                 ticket, device = await acquire_configured_device(
                     self._user_config,
+                    reserved=reserved,
                     subscriber_id=self.task_info.uid,
                     usage=f"{self.script_info.info.name} / {user.info.name}",
                 )

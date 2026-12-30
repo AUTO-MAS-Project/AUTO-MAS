@@ -229,6 +229,22 @@ class _SignalDescriptor:
         return caller
 
 
+def signal_store(
+    receiver: SignalCallback, *, weak: bool = True
+) -> dict[tuple[str, str | None, str | None, str | None, int | None], WrappedSignal]:
+    """弱订阅的接收者须能持有包装函数，现场和宿主共用此约定。"""
+    try:
+        store = getattr(receiver, "__signal_wrappers__", None)
+        if store is None:
+            store = {}
+            setattr(receiver, "__signal_wrappers__", store)
+        return store
+    except (AttributeError, TypeError) as exc:
+        if weak:
+            raise TypeError("receiver 不可附属性，无法以弱引用注册信号") from exc
+        return {}
+
+
 def _wrap(
     receiver: SignalCallback,
     phase: str,
@@ -305,6 +321,10 @@ class ConfigNode(BaseModel):
 
     signal: ClassVar[Signal] = Signal()
     _signal_workspace: ClassVar[dict[UUID, Signal]] = {}
+    # 命名函数可随专项分别加载到两个进程。弱索引只记录该类或该实例实际登记过的函数。
+    _signal_declarations: ClassVar[
+        weakref.WeakValueDictionary[tuple[int | None, str], SignalCallback]
+    ] = weakref.WeakValueDictionary()
 
     # ── 运行时私有状态 ──
     _uid: UUID = PrivateAttr(default_factory=uuid4)
@@ -333,6 +353,7 @@ class ConfigNode(BaseModel):
         # 每个具体子类拥有独立 Signal（Collection 子类共享 ConfigCollection.signal 亦可）
         cls.signal = Signal()
         cls._signal_workspace = {}
+        cls._signal_declarations = weakref.WeakValueDictionary()
 
     # ──────────────── 身份与层级 ────────────────
 
@@ -387,7 +408,7 @@ class ConfigNode(BaseModel):
     @property
     def deleted(self) -> bool:
         """读经 ``effective``：事务内见工作区软删标记。"""
-        if self._remote is not None and not self._is_workspace:
+        if self._remote is not None:
             return self._remote.deleted(self)
         return self.effective._deleted
 
@@ -465,9 +486,6 @@ class ConfigNode(BaseModel):
         只快照并清空当前执行者、当前作用域的暂存；默认逐 op，共享边界内复用。
         Cancel 时归还当前已回滚及尚未执行的记录，不自动重试业务修改。
         """
-        if (remote := self._remote) is not None:
-            await remote.commit(self)
-            return
         queue = self._current_staged()
         if not queue:
             queues = self._staged_by_owner.get(execution_owner(), {})
@@ -661,41 +679,18 @@ class ConfigNode(BaseModel):
                 id(sender) if sender is not None else None,
             )
             probe = sender if sender is not None else ANY
-            wrapped: WrappedSignal | None = None
-            try:
-                raw_store = getattr(receiver, "__signal_wrappers__", None)
-                if raw_store is None:
-                    store: dict[
-                        tuple[str, str | None, str | None, str | None, int | None],
-                        WrappedSignal,
-                    ] = {}
-                    setattr(receiver, "__signal_wrappers__", store)
-                else:
-                    store = cast(
-                        dict[
-                            tuple[str, str | None, str | None, str | None, int | None],
-                            WrappedSignal,
-                        ],
-                        raw_store,
-                    )
-                existing = store.get(key)
-                if existing is not None:
-                    if existing in sig.receivers_for(probe):
-                        raise ValueError(
-                            "重复订阅同一 (phase, kind, group, field, sender)；"
-                            "请先 disconnect"
-                        )
-                    wrapped = existing  # 复用挂载点（wrappers 只增不减）
-                else:
-                    wrapped = _wrap(receiver, phase, kind, group, field)
-                    store[key] = wrapped
-            except (AttributeError, TypeError):
-                # 不可附属性需要以强引用订阅信号, 避免被垃圾回收
-                if weak:
-                    raise TypeError("receiver 不可附属性，无法以弱引用注册信号")
-                wrapped = _wrap(receiver, phase, kind, group, field)
-            assert wrapped is not None
+            store = signal_store(receiver, weak=weak)
+            wrapped = store.get(key)
+            if wrapped is None:
+                wrapped = store[key] = _wrap(receiver, phase, kind, group, field)
+            elif wrapped in sig.receivers_for(probe):
+                raise ValueError(
+                    "重复订阅同一 (phase, kind, group, field, sender)；请先 disconnect"
+                )
             sig.connect(wrapped, sender=probe, weak=weak)
+            if inspect.isfunction(receiver) and "<" not in receiver.__qualname__:
+                name = f"{receiver.__module__}.{receiver.__qualname__}"
+                cls._signal_declarations[key[-1], name] = receiver
             return wrapped
 
     @classmethod
@@ -736,10 +731,14 @@ class ConfigNode(BaseModel):
     async def send(cls, *, sender: "ConfigNode | None", event: ConfigEvent) -> None:
         if sender is not None and sender.deleted:
             return
+        source = event.node if isinstance(event, FieldChangeEvent) else event.collection
+        if source._remote is not None:
+            if cls is not type(source) or (sender is not None and sender is not source):
+                raise ValueError("配置事件与发送者不匹配")
+            await source._remote.send(source, event, anonymous=sender is None)
+            return
         signal = cls.signal_effective()
         if not signal.is_muted:
-            if (receipt := commit_receipt.get()) is not None:
-                receipt.observe(sender=sender, event=event, manager=config_manager)
             await _dispatch(
                 receivers=signal.receivers_for(sender), sender=sender, event=event
             )
@@ -758,7 +757,7 @@ class ConfigNode(BaseModel):
         Init 信号保持即时，失败尝试与原流程可能重复调用接收者或第三方服务。
         """
         self._require_write_access()
-        async with config_manager.execution_gate():
+        async with config_manager._local_execution_gate():
             if self.activation_state != NodeState.INACTIVE:
                 raise ValueError("不可重复 activate")
             activation = self._activation
@@ -1012,4 +1011,9 @@ class ConfigNode(BaseModel):
         )
 
 
-from ..signals import ConfigEvent, SignalCallback, WrappedSignal  # noqa: E402
+from ..signals import (  # noqa: E402
+    ConfigEvent,
+    FieldChangeEvent,
+    SignalCallback,
+    WrappedSignal,
+)

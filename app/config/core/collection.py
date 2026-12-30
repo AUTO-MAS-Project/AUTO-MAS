@@ -12,7 +12,7 @@ import weakref
 from collections.abc import Awaitable, Callable, Sequence
 from copy import deepcopy
 from pathlib import Path
-from typing import Any, ClassVar, Generic, Iterator, Self, TypeVar, cast
+from typing import TYPE_CHECKING, Any, ClassVar, Generic, Iterator, Self, TypeVar, cast
 from uuid import UUID, uuid4
 
 from pydantic import (
@@ -28,9 +28,13 @@ from pydantic_core.core_schema import SerializerFunctionWrapHandler
 from ..errors import ConfigAggregateError, ConfigError, DeletedNodeError
 from ..signals import CollectionAddArguments, CollectionChangeEvent
 from ..task_fields import _check_task_access, _under_task_writes
-from .manager import TransactionContext, config_manager
+from .manager import TransactionContext, config_manager, execution_owner
 from .node import ConfigNode, ExportContext, NodeState, _ActivationState
+from .remote import DeferredInput, commit_receipt
 from .staging import StagedOp, StageKind
+
+if TYPE_CHECKING:
+    from .entry import ConfigEntry
 
 TEntry = TypeVar("TEntry", bound=ConfigNode)
 
@@ -45,6 +49,15 @@ class CollectionOrderItem(BaseModel):
 
     uid: UUID
     type: str  # Entry 子类名，如 "ExampleQueue"
+
+
+def _member_type(op: StagedOp) -> type[ConfigEntry]:
+    from .entry import ConfigEntry
+
+    assert op.entry_type is not None
+    if not issubclass(op.entry_type, ConfigEntry):
+        raise TypeError(f"Collection 成员须为 ConfigEntry 子类: {op.entry_type!r}")
+    return op.entry_type
 
 
 def _describe_error(exc: BaseException) -> str:
@@ -183,18 +196,26 @@ class ConfigCollection(ConfigNode, Generic[TEntry]):
         )
         return self
 
-    async def _commit_op(self, op: StagedOp) -> None:
-        if op.kind not in (
-            StageKind.COLLECTION_ADD,
-            StageKind.COLLECTION_REMOVE,
-            StageKind.COLLECTION_SET_ORDER,
-            StageKind.COLLECTION_ADD_TYPE,
-            StageKind.COLLECTION_REMOVE_TYPE,
-            StageKind.COLLECTION_RELOAD_TYPE,
-            StageKind.COLLECTION_REPLACE_TYPE,
-        ):
-            raise TypeError(f"Collection 不支持: {op.kind.value}")
+    async def _create_member(
+        self,
+        entry_type: type[ConfigEntry],
+        *,
+        uid: UUID,
+        payload: dict[str, Any] | None,
+        source: CollectionAddArguments | ConfigNode,
+    ) -> TEntry:
+        """初始化即会发信号。新增按原申请归属，替换和重载只继承被替换实例的归属。"""
+        entry = cast(TEntry, entry_type.build(uid=uid, payload=payload, parent=self))
+        receipt = commit_receipt.get()
+        if receipt is not None and receipt.owner is execution_owner():
+            receipt.on_create(entry, source)
+        if isinstance(source, CollectionAddArguments):
+            await entry.activate(regenerate_uuids=source.regenerate_uuids)
+        else:
+            await entry.activate()
+        return entry
 
+    async def _commit_op(self, op: StagedOp) -> None:
         use_init = (
             op.kind == StageKind.COLLECTION_ADD
             and self.activation_state == NodeState.INITIALIZING
@@ -204,35 +225,36 @@ class ConfigCollection(ConfigNode, Generic[TEntry]):
             _check_task_access(self)
         async with config_manager.transaction(_local=True, new_boundary=task_write):
             self._build_workspace()
-            changed = True
+            if await self._apply_op(op, use_init=use_init):
+                config_manager.mark_ui_changed(self)
+            if self._current_staged():
+                raise RuntimeError(
+                    "信号回调须在返回前 commit 当次 stage，"
+                    f"残留 {len(self._current_staged())} 条"
+                )
 
-            if op.kind == StageKind.COLLECTION_ADD:
-                assert op.entry_type is not None and op.uid is not None
+    async def _apply_op(self, op: StagedOp, *, use_init: bool) -> bool:
+        """在本次操作的工作区内应用变更并发送信号。返回是否需要刷新。"""
+        match op.kind:
+            case StageKind.COLLECTION_ADD:
+                assert op.uid is not None
                 if op.uid in self.effective.data:
                     raise ValueError(f"成员 uid 已存在: {op.uid}")
-                # 推迟导入：entry ↔ collection；用 build 避开 pydantic 合成 __init__
-                from .entry import ConfigEntry
-
-                if not issubclass(op.entry_type, ConfigEntry):
-                    raise TypeError(
-                        f"Collection 成员须为 ConfigEntry 子类: {op.entry_type!r}"
-                    )
+                entry_type = _member_type(op)
                 # commit 时再核类型表（同批 remove_type / reload 可能导致 stage 时合法、此刻已失效）
-                registered = self.effective._entry_types.get(op.entry_type.__name__)
-                if registered is not op.entry_type:
-                    raise ValueError(f"不支持的 Entry 类型: {op.entry_type.__name__}")
-                entry = cast(
-                    TEntry,
-                    op.entry_type.build(
-                        uid=op.uid,
-                        payload=op.payload,
-                        parent=self,
-                    ),
+                registered = self.effective._entry_types.get(entry_type.__name__)
+                if registered is not entry_type:
+                    raise ValueError(f"不支持的 Entry 类型: {entry_type.__name__}")
+                assert op.add_arguments is not None
+                entry = await self._create_member(
+                    entry_type,
+                    uid=op.uid,
+                    payload=op.payload,
+                    source=op.add_arguments,
                 )
-                await entry.activate(regenerate_uuids=op.regenerate_uuids)
                 self.effective.data[entry.uid] = entry
                 self.effective.order.append(
-                    CollectionOrderItem(uid=entry.uid, type=op.entry_type.__name__)
+                    CollectionOrderItem(uid=entry.uid, type=entry_type.__name__)
                 )
                 await type(self).send(
                     sender=self,
@@ -241,11 +263,11 @@ class ConfigCollection(ConfigNode, Generic[TEntry]):
                         collection=self,
                         uid=entry.uid,
                         entry=entry,
-                        entry_type=op.entry_type,
+                        entry_type=entry_type,
                         add_arguments=op.add_arguments,
                     ),
                 )
-            elif op.kind == StageKind.COLLECTION_REMOVE:
+            case StageKind.COLLECTION_REMOVE:
                 assert op.uid is not None
                 entry = self.effective.data[op.uid]
                 if entry.is_locked:
@@ -263,7 +285,7 @@ class ConfigCollection(ConfigNode, Generic[TEntry]):
                         kind="remove", collection=self, uid=op.uid, entry=entry
                     ),
                 )
-            elif op.kind == StageKind.COLLECTION_SET_ORDER:
+            case StageKind.COLLECTION_SET_ORDER:
                 assert op.order is not None
                 old_order = self.effective.order
                 old_uids = [item.uid for item in old_order]
@@ -271,7 +293,6 @@ class ConfigCollection(ConfigNode, Generic[TEntry]):
                     raise ValueError("顺序列表必须与现有成员一致，且无重复")
                 by_uid = {item.uid: item for item in old_order}
                 new_order = [by_uid[uid] for uid in op.order]
-                changed = old_uids != list(op.order)
                 self.effective.order = new_order
                 await type(self).send(
                     sender=self,
@@ -282,7 +303,8 @@ class ConfigCollection(ConfigNode, Generic[TEntry]):
                         order=new_order,
                     ),
                 )
-            elif op.kind == StageKind.COLLECTION_ADD_TYPE:
+                return old_uids != list(op.order)
+            case StageKind.COLLECTION_ADD_TYPE:
                 assert op.entry_type is not None
                 name = op.entry_type.__name__
                 self.effective._entry_types[name] = cast(type[TEntry], op.entry_type)
@@ -294,7 +316,7 @@ class ConfigCollection(ConfigNode, Generic[TEntry]):
                         entry_type=op.entry_type,
                     ),
                 )
-            elif op.kind == StageKind.COLLECTION_REMOVE_TYPE:
+            case StageKind.COLLECTION_REMOVE_TYPE:
                 assert op.entry_type is not None
                 type_name = op.entry_type.__name__
                 removed_cls = self.effective._entry_types.get(type_name)
@@ -332,17 +354,11 @@ class ConfigCollection(ConfigNode, Generic[TEntry]):
                         entry_type=removed_cls,
                     ),
                 )
-            elif op.kind == StageKind.COLLECTION_REPLACE_TYPE:
-                assert op.entry_type is not None and op.uid is not None
-                assert op.payload is not None
-                from .entry import ConfigEntry
-
-                if not issubclass(op.entry_type, ConfigEntry):
-                    raise TypeError(
-                        f"Collection 成员须为 ConfigEntry 子类: {op.entry_type!r}"
-                    )
-                name = op.entry_type.__name__
-                if self.effective._entry_types.get(name) is not op.entry_type:
+            case StageKind.COLLECTION_REPLACE_TYPE:
+                assert op.uid is not None
+                entry_type = _member_type(op)
+                name = entry_type.__name__
+                if self.effective._entry_types.get(name) is not entry_type:
                     raise ValueError(f"未登记的 Entry 类型: {name}")
                 old = self.effective.data[op.uid]
                 if self.is_locked or old.is_locked:
@@ -354,15 +370,16 @@ class ConfigCollection(ConfigNode, Generic[TEntry]):
                 self.effective.order = [
                     item for item in snapshot_order if item.uid != op.uid
                 ]
-                replacement = cast(
-                    TEntry,
-                    op.entry_type.build(
-                        uid=op.uid,
-                        parent=self,
-                        payload=op.payload,
-                    ),
+                payload = (
+                    await op.value.read()
+                    if isinstance(op.value, DeferredInput)
+                    else op.payload
                 )
-                await replacement.activate()
+                if not isinstance(payload, dict):
+                    raise TypeError("替换成员的 payload 须为字典")
+                replacement = await self._create_member(
+                    entry_type, uid=op.uid, payload=payload, source=old
+                )
                 self.effective.data[op.uid] = replacement
                 self.effective.order = [
                     CollectionOrderItem(uid=item.uid, type=name)
@@ -377,30 +394,24 @@ class ConfigCollection(ConfigNode, Generic[TEntry]):
                         collection=self,
                         uid=op.uid,
                         entry=replacement,
-                        entry_type=op.entry_type,
+                        entry_type=entry_type,
                     ),
                 )
-            else:
-                # COLLECTION_RELOAD_TYPE：导出 → 删 → 换类 → 原位重建
-                assert op.entry_type is not None
-                from .entry import ConfigEntry
-
-                if not issubclass(op.entry_type, ConfigEntry):
-                    raise TypeError(
-                        f"Collection 成员须为 ConfigEntry 子类: {op.entry_type!r}"
-                    )
-                name = op.entry_type.__name__
+            case StageKind.COLLECTION_RELOAD_TYPE:
+                # 导出 → 删 → 换类 → 原位重建
+                entry_type = _member_type(op)
+                name = entry_type.__name__
                 if name not in self.effective._entry_types:
                     raise ValueError(f"未登记的 Entry 类型: {name}")
                 snapshot_order = list(self.effective.order)
-                payloads: dict[UUID, dict[str, Any]] = {}
+                originals: dict[UUID, tuple[TEntry, dict[str, Any]]] = {}
                 for item in snapshot_order:
                     if item.type != name:
                         continue
                     entry = self.effective.data[item.uid]
                     if entry.is_locked:
                         raise ValueError(f"成员已锁定，无法 reload_type: {item.uid}")
-                    payloads[item.uid] = await entry.to_dict()
+                    originals[item.uid] = entry, await entry.to_dict()
                 # 删除阶段（不跑 remove_guard、不发 remove）
                 for item in snapshot_order:
                     if item.type != name:
@@ -411,44 +422,34 @@ class ConfigCollection(ConfigNode, Generic[TEntry]):
                 self.effective.order = [
                     item for item in self.effective.order if item.type != name
                 ]
-                self.effective._entry_types[name] = cast(type[TEntry], op.entry_type)
+                self.effective._entry_types[name] = cast(type[TEntry], entry_type)
                 # 按 snapshot 原位重建
-                new_order: list[CollectionOrderItem] = []
+                rebuilt_order: list[CollectionOrderItem] = []
                 reloaded: list[UUID] = []
                 for item in snapshot_order:
                     if item.type != name:
-                        new_order.append(item)
+                        rebuilt_order.append(item)
                         continue
-                    new_entry = cast(
-                        TEntry,
-                        op.entry_type.build(
-                            uid=item.uid,
-                            payload=payloads[item.uid],
-                            parent=self,
-                        ),
+                    old, payload = originals[item.uid]
+                    new_entry = await self._create_member(
+                        entry_type, uid=item.uid, payload=payload, source=old
                     )
-                    await new_entry.activate()
                     self.effective.data[item.uid] = new_entry
-                    new_order.append(CollectionOrderItem(uid=item.uid, type=name))
+                    rebuilt_order.append(CollectionOrderItem(uid=item.uid, type=name))
                     reloaded.append(item.uid)
-                self.effective.order = new_order
+                self.effective.order = rebuilt_order
                 await type(self).send(
                     sender=self,
                     event=CollectionChangeEvent(
                         kind="reload_type",
                         collection=self,
-                        entry_type=op.entry_type,
+                        entry_type=entry_type,
                         reloaded_uids=tuple(reloaded),
                     ),
                 )
-            if changed:
-                config_manager.mark_ui_changed(self)
-
-            if self._current_staged():
-                raise RuntimeError(
-                    "信号回调须在返回前 commit 当次 stage，"
-                    f"残留 {len(self._current_staged())} 条"
-                )
+            case _:
+                raise TypeError(f"Collection 不支持: {op.kind.value}")
+        return True
 
     # ──────────────── 访问 ────────────────
 
@@ -909,6 +910,8 @@ class ConfigCollection(ConfigNode, Generic[TEntry]):
         info: SerializationInfo,
     ) -> dict[str, Any]:
         """Collection 文档：``{ order, data }``；跳过已软删成员。"""
+        if self._remote is not None:
+            return self._remote.dump_nested(self, info)
         _ = handler
         ctx = ExportContext.from_dump(info.context)
         dump_mode = info.mode if info.mode in ("json", "python") else "json"

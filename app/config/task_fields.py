@@ -40,7 +40,7 @@ class _TaskField(Enum):
 
 @dataclass
 class _TaskWrites:
-    root: ConfigEntry
+    root: ConfigNode
     read_only: bool = False
     active: bool = True
 

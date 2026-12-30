@@ -33,7 +33,7 @@ if TYPE_CHECKING:
     )
     from app.models.task import TaskItem, TaskScriptItem, TaskUserItem
 
-from .errors import SessionUnavailable, SessionUnsupported
+from .errors import SessionUnavailable, SessionUnsupported, UnsentConfigRequest
 from .protocol import TRANSACTION_SERVICES, Frame, Reader, Writer, packets, receive
 
 
@@ -46,7 +46,6 @@ class Bridge:
         self.statistics: set[str] = set()
         self.config: TransactionBridge | None = None
         self.on_callback: Callable[[Frame], Coroutine[Any, Any, None]] | None = None
-        self.on_change: Callable[[list[Frame]], None] | None = None
         self._pending: dict[int, asyncio.Future] = {}
         self._config_ids: set[int] = set()
         self._io: asyncio.AbstractEventLoop | None = None
@@ -70,7 +69,34 @@ class Bridge:
     def emit(self, message: Frame) -> None:
         if self.disconnected:
             return
-        batch = packets(message)
+        try:
+            batch = packets(message)
+        except (
+            ValueError,
+            TypeError,
+            OverflowError,
+            RecursionError,
+            SessionUnavailable,
+        ) as exc:
+            method = message.get("method", "")
+            if (
+                message["type"] != "call"
+                or not method.startswith("cfg.")
+                or method in {"cfg.status", "cfg.cancel"}
+            ):
+                raise
+            if method != "cfg.resume":
+                raise UnsentConfigRequest(exc) from exc
+
+            # 宿主已经在等待现场结果。实参无法编码时，按现场调用失败续传同一步。
+            from .config_wire import pack_error
+
+            data = message["data"]
+            reply = {
+                k: data[k]
+                for k in ("epoch", "owner", "seq", "tx", "leases", "locks", "step")
+            }
+            batch = packets({**message, "data": {**reply, "error": pack_error(exc)}})
 
         def enqueue() -> None:
             for packet in batch:
@@ -147,8 +173,14 @@ class Bridge:
     def call_sync(self, method: str, data: Frame) -> Any:
         if self._io is None or self.disconnected:
             raise SessionUnavailable("宿主已断开连接")
-        if method == "cfg.begin" and not data["thread"]:
-            self._owner_loops[data["owner"]] = asyncio.get_running_loop()
+        if method == "cfg.begin":
+            # call_soon 等回调没有当前 Task，仍不能排队阻塞持有事务的事件循环。
+            try:
+                loop = asyncio.get_running_loop()
+            except RuntimeError:
+                data["thread"] = True
+            else:
+                self._owner_loops[data["owner"]] = loop
         return asyncio.run_coroutine_threadsafe(
             self._call(method, data), self._io
         ).result()
@@ -179,12 +211,6 @@ class Bridge:
                         asyncio.run_coroutine_threadsafe(
                             self.on_callback(msg), self._business
                         )
-                case "cfg.changed":
-                    if (
-                        self.on_change is not None
-                        and (business := self._business) is not None
-                    ):
-                        business.call_soon_threadsafe(self.on_change, msg["views"])
                 case "reply":
                     future = self._pending.get(msg["id"])
                     if future is not None and not future.done():
@@ -471,46 +497,18 @@ class Notifications:
         return result
 
 
-async def mount_plans(
-    snapshots: Frame, plan_type: type | None, *, views: Frame | None = None, client=None
-) -> None:
-    if not snapshots:
-        return
-    from app.core import Config
-
-    if plan_type is None:
-        raise SessionUnsupported("插件未声明引用的计划类型")
-    from app.config.core.collection import CollectionOrderItem
-
-    for uid, payload in snapshots.items():
-        if client is not None and (view := (views or {}).get(uid)) is not None:
-            if view["lease"] not in client.roots:
-                plan = client.mount(
-                    cls=plan_type, view=view, snapshot=payload, parent=Config.PlanConfig
-                )
-                Config.PlanConfig.data[plan.uid] = plan
-                Config.PlanConfig.order.append(
-                    CollectionOrderItem(uid=plan.uid, type=plan_type.__name__)
-                )
-        elif uid not in Config.PlanConfig:
-            Config.PlanConfig.add(plan_type, uid=uid, payload=payload)
-    await Config.PlanConfig.commit()
-
-
 class Accounts:
-    """账号按需热读。子进程只持有当前账号快照，不接收主进程锁票据。"""
+    """按需租用账号。宿主持有原生锁，子进程用租约引用访问配置。"""
 
     def __init__(
         self,
         bridge: Bridge,
         user_type: type[UserEntry],
-        plan_type: type | None = None,
         script_entry: ScriptEntry | None = None,
     ):
         from .config_client import ConfigClient
 
         self.config = ConfigClient.current() or ConfigClient(bridge)
-        self.plan_type = plan_type
         self.bridge = bridge
         self.user_type = user_type
         self.script_entry = script_entry
@@ -562,7 +560,7 @@ class Accounts:
         return set(await self.bridge.call("used_slots", users=users))
 
     @asynccontextmanager
-    async def game(self, user: TaskUserItem) -> AsyncIterator[None]:
+    async def game(self, user: TaskUserItem) -> AsyncIterator[tuple[UUID, UUID] | None]:
         from .games import mount_client
 
         uid = str(user.uid)
@@ -576,8 +574,9 @@ class Accounts:
         scope = ExitStack()
         try:
             game = result["game"]
-            await mount_client(game, scope=scope)
-            yield
+            await mount_client(game, client=self.config, scope=scope)
+            # 预约只决定本轮订阅的目标，不能遮盖账号后续提交的新绑定。
+            yield (UUID(game["uid"]), UUID(game["device_id"])) if game else None
         finally:
             try:
                 scope.close()
@@ -591,12 +590,7 @@ class Accounts:
             return
         entry, lease = mounted
         self.config.release(lease)
-        if self.script_entry is not None:
-            users = self.script_entry.users
-            if users._remote is None and users.data.get(entry.uid) is entry:
-                del users.data[entry.uid]
-                users.order[:] = [item for item in users.order if item.uid != entry.uid]
-            entry._parent_ref = None
+        entry._parent_ref = None
         self.bridge.statistics.discard(user.info.user_id)
 
     @asynccontextmanager
@@ -611,33 +605,15 @@ class Accounts:
             raise SessionUnsupported(result["unsupported"])
         users = self.script_entry.users if self.script_entry is not None else None
         try:
-            from app.config.core.collection import CollectionOrderItem
-            from app.models.notification.report_view import mount_task_policy
-
-            await mount_plans(
-                result["plans"],
-                self.plan_type,
-                views=result.get("plan_views"),
-                client=self.config,
-            )
             entry = self.config.mount(
                 cls=self.user_type,
                 view=result["view"],
-                snapshot=mount_task_policy(
-                    result["snapshot"], result.get("report_policy")
-                ),
                 parent=users,
                 account=True,
             )
             self._mounted_users[uid] = entry, result["view"]["lease"]
             if result["statistics"]:
                 self.bridge.statistics.add(user.info.user_id)
-            if users is not None and users._remote is None:
-                # 仅在子执行器内存挂载到 script_entry.users，不触发集合增删信号或宿主落盘。
-                users.data[entry.uid] = entry
-                users.order.append(
-                    CollectionOrderItem(uid=entry.uid, type=type(entry).__name__)
-                )
             yield entry
         finally:
             self._unmount(user)
