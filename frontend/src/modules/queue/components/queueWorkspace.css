@@ -992,7 +992,8 @@
   border-color: var(--accent);
 }
 
-.editor-body .ant-input-affix-wrapper .ant-input {
+.editor-body .ant-input-affix-wrapper .ant-input,
+.queue-workspace .ant-input-affix-wrapper .ant-input {
   background: transparent;
   border-color: transparent;
 }
