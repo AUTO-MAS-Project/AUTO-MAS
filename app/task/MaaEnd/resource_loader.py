@@ -34,6 +34,8 @@ logger = get_logger("MaaEnd 资源加载器")
 
 SUPPORTED_CONTROLLER_PROTOCOLS = frozenset({"Adb", "Win32"})
 LEGACY_CONTROLLER_PROTOCOLS = {"ADB": "Adb", "Win32-Front": "Win32"}
+# 云终末地网页版同为 Win32 协议，但窗口属于 MaaEnd 自带外壳，本机没有游戏客户端。
+CLOUD_WEB_CONTROLLER = "CloudWeb"
 
 AUTO_ESSENCE_WEAPONS_PREFIX = "AutoEssenceWeapons"
 
@@ -660,6 +662,16 @@ class MaaEndResourceLoader:
         return any(
             isinstance(task, dict) and task.get("name") == task_name
             for task in self._tasks
+        )
+
+    def task_supports_controller(self, task_name: str, controller_name: str) -> bool:
+        """判断任务是否对指定控制器开放；未限制控制器或未声明的任务视为开放。"""
+
+        self._load_task_resources()
+        return all(
+            not task.get("controller") or controller_name in task["controller"]
+            for task in self._tasks
+            if task.get("name") == task_name
         )
 
     def has_pretask(self, pretask_name: str) -> bool:

@@ -86,6 +86,7 @@ from .inventory_report import (
 )
 from .push_log import MAAEND_PUSH_RULES, maaend_plain_text, maaend_resolve
 from .resource_loader import (
+    CLOUD_WEB_CONTROLLER,
     MaaEndResourceLoader,
     get_loaded_maaend_options,
     load_maaend_interface_i18n,
@@ -116,6 +117,8 @@ _MAAEND_ANDROID_OPEN_GAME_TASK = "AndroidOpenGame"
 _MAAEND_GAME_SETTING_PRETASK = "__MXU_PRETASK__GameSetting"
 _MAAEND_LAUNCH_GAME_PRETASK = "__MXU_PRETASK__LaunchGamePC"
 _MAAEND_CLOSE_GAME_TASK = "CloseGamePC"
+_MAAEND_CLOUD_WEB_PRETASK = "__MXU_PRETASK__LaunchCloudWeb"
+_MAAEND_CLOUD_WEB_CLOSE_TASK = "CloseGameCloudWeb"
 _AUTOMAS_GAME_PRE_ACTION_ID = "automas-endfield"
 # 终末地 PC 客户端进程名固定，MAS 接管启动前据此避免重复拉起
 _MAAEND_CLIENT_PROCESS = "Endfield.exe"
@@ -480,6 +483,8 @@ class AutoProxyTask(ScriptAutoProxyBase[MaaEndConfig, MaaEndUserConfig]):
         self.task_dict: dict[str, dict[str, bool]] | None = None
         self.task_name_map: dict[str, str] = {}
         self.unique_task: dict[str, str] = {}
+        self.cloud_web_skipped_tasks: set[str] = set()
+        self.cloud_web_login_message = ""
         self.maaend_config_file: Path | None = None
         self.maaend_root_path: Path | None = None
         # 一轮运行内 check/prepare 会多次读同一份 mxu-MaaEnd.json，按文件签名缓存解析结果
@@ -496,6 +501,11 @@ class AutoProxyTask(ScriptAutoProxyBase[MaaEndConfig, MaaEndUserConfig]):
         self.curdate = datetime.now(tz=UTC4).strftime("%Y-%m-%d")
         self.auto_collect_run_at: datetime | None = None
         self.auto_collect_routes: dict[str, list[str]] = {}
+
+    def _is_cloud_web(self) -> bool:
+        """当前是否使用云终末地网页版：启动与关闭都交给 MaaEnd 自带的外壳。"""
+
+        return str(self.script_config.Game.ControllerType) == CLOUD_WEB_CONTROLLER
 
     def _account_switch_method(self) -> str:
         """读取账号切换方式；缺失或非法值沿用 MaaEnd 默认入口。"""
@@ -517,6 +527,8 @@ class AutoProxyTask(ScriptAutoProxyBase[MaaEndConfig, MaaEndUserConfig]):
 
     def _game_setting_pretask(self) -> str | None:
         """MAS 两种启动方式只复用独立设置入口，避免附带启动游戏。"""
+        if self._is_cloud_web():
+            return None
         root_path = self._maaend_root_path()
         if root_path is None:
             raise ValueError("MaaEnd 路径未配置")
@@ -914,12 +926,20 @@ class AutoProxyTask(ScriptAutoProxyBase[MaaEndConfig, MaaEndUserConfig]):
             except ValueError as error:
                 await self.cur_user_item.set_state(status="异常")
                 return f"MaaEnd 资源加载失败: {error}"
-            if not (
+            if self._is_cloud_web():
+                if not loader.has_pretask("LaunchCloudWeb") or not loader.has_task(
+                    _MAAEND_CLOUD_WEB_CLOSE_TASK
+                ):
+                    await self.cur_user_item.set_state(status="异常")
+                    return "当前 MaaEnd 版本不支持启动云终末地（网页），请更新 MaaEnd 后重试"
+            elif not (
                 loader.has_pretask("GameSetting") or loader.has_pretask("LaunchGamePC")
             ) or not loader.has_task(_MAAEND_CLOSE_GAME_TASK):
                 await self.cur_user_item.set_state(status="异常")
                 return "当前 MaaEnd 版本不支持托管游戏启动，请更新 MaaEnd 后重试"
-            if self._launch_mode() == "MaaEnd" and self._game_setting_pretask() is None:
+            elif (
+                self._launch_mode() == "MaaEnd" and self._game_setting_pretask() is None
+            ):
                 await self.cur_user_item.set_state(status="异常")
                 return "当前 MaaEnd 或控制器不支持「MaaEnd 启动」，请选择启动器启动或 MAS 启动"
             if (
@@ -1159,6 +1179,16 @@ class AutoProxyTask(ScriptAutoProxyBase[MaaEndConfig, MaaEndUserConfig]):
                 f"账号 {self.cur_user_item.name} 跳过{MAAEND_RUN_MOOD_BOOK[mode]}阶段: {reason}"
             )
         for mode in missing_task_modes:
+            if (
+                mode == "Delivery"
+                and self._is_cloud_web()
+                and not self._controller_supports_task(MAAEND_DELIVERY_TASK)
+            ):
+                # 任务存在但未对网页版开放，提示用户去添加任务没有意义。
+                await self._notify_cloud_web_unsupported(
+                    {MAAEND_DELIVERY_TASK: "抢委托送货"}
+                )
+                continue
             await Publisher.send(
                 id=self.task_info.task_id,
                 type=protocol.TASK_NOTICE,
@@ -1228,7 +1258,10 @@ class AutoProxyTask(ScriptAutoProxyBase[MaaEndConfig, MaaEndUserConfig]):
             task
             for task in result
             if str(task.get("taskName", "")).startswith("__MXU_")
-            or self._maaend_task_supported(str(task.get("taskName", ""))) is not False
+            or (
+                self._maaend_task_supported(str(task.get("taskName", ""))) is not False
+                and self._controller_supports_task(str(task.get("taskName", "")))
+            )
         ]
 
     def _quick_config_base_skip_reason(self, mode: str) -> tuple[str | None, bool]:
@@ -1303,6 +1336,7 @@ class AutoProxyTask(ScriptAutoProxyBase[MaaEndConfig, MaaEndUserConfig]):
                 if task_name.startswith("__MXU_") or task_name in {
                     _MAAEND_ACCOUNT_SWITCH_TASK,
                     _MAAEND_CLOSE_GAME_TASK,
+                    _MAAEND_CLOUD_WEB_CLOSE_TASK,
                     MAAEND_DELIVERY_TASK,
                     MAAEND_AUTO_COLLECT_TASK,
                 }:
@@ -1615,7 +1649,8 @@ class AutoProxyTask(ScriptAutoProxyBase[MaaEndConfig, MaaEndUserConfig]):
             account_switch_method = self._account_switch_method()
             use_mas_account_switch = account_switch_method == "MAS"
             cloud_adb = str(self.script_config.Game.ControllerType) == "CloudADB"
-            if cloud_adb and str(self.cur_user_config.Info.Id).strip():
+            cloud_web = self._is_cloud_web()
+            if (cloud_adb or cloud_web) and str(self.cur_user_config.Info.Id).strip():
                 self.retryable = False
                 await self.handle_pre_maaend_error(
                     "云终末地暂不支持自动切号，请清空账号并先登录游戏",
@@ -1626,9 +1661,11 @@ class AutoProxyTask(ScriptAutoProxyBase[MaaEndConfig, MaaEndUserConfig]):
             try:
                 if self.emulator_manager is None:
                     await self.set_maaend(None)
-                    await self._start_game(
-                        preserve_running_game=keep_game_for_login_retry
-                    )
+                    # 网页版由 MXU 执行 LaunchCloudWeb 预任务拉起，MAS 不启动本地客户端。
+                    if not cloud_web:
+                        await self._start_game(
+                            preserve_running_game=keep_game_for_login_retry
+                        )
                 else:
                     logger.info(f"启动模拟器: {self.script_config.Game.EmulatorIndex}")
                     self.emulator_info = await self.emulator_manager.open(
@@ -1683,7 +1720,7 @@ class AutoProxyTask(ScriptAutoProxyBase[MaaEndConfig, MaaEndUserConfig]):
                 )
                 await self.script_info.set_log(
                     "等待 MaaEnd 启动游戏"
-                    if cloud_adb
+                    if cloud_adb or cloud_web
                     else "游戏已启动，未配置账号，跳过账号切换"
                 )
 
@@ -1856,6 +1893,16 @@ class AutoProxyTask(ScriptAutoProxyBase[MaaEndConfig, MaaEndUserConfig]):
     async def kill_game_process(self) -> None:
         """关闭游戏或模拟器进程（Win32 为终末地客户端，Adb 为模拟器）"""
 
+        if self._is_cloud_web():
+            # 登录状态保存在外壳缓存目录，结束进程不会丢失。
+            logger.info("中止云终末地网页外壳进程")
+            try:
+                await process.kill_process(
+                    self.maaend_root_path / "cloud-shell/maaend-cloud.exe"
+                )
+            except Exception as error:
+                logger.opt(exception=True).warning(f"关闭云终末地网页外壳失败: {error}")
+            return
         if self.emulator_manager is None:
             async with _LAUNCHER_AUTOMATION_LOCK:
                 if (
@@ -1921,6 +1968,40 @@ class AutoProxyTask(ScriptAutoProxyBase[MaaEndConfig, MaaEndUserConfig]):
         except (OSError, KeyError, TypeError, ValueError) as error:
             logger.debug(f"读取 MaaEnd 任务声明失败 {task_name}: {error}")
             return None
+
+    def _controller_supports_task(self, task_name: str) -> bool:
+        """网页版只开放部分任务；其他控制器沿用既有行为，不做筛选。"""
+
+        root_path = self._maaend_root_path()
+        if not self._is_cloud_web() or root_path is None:
+            return True
+        return MaaEndResourceLoader.get_loaded(root_path).task_supports_controller(
+            task_name, CLOUD_WEB_CONTROLLER
+        )
+
+    async def _notify_cloud_web_unsupported(self, tasks: dict[str, str]) -> None:
+        """每个账号对同一任务只提示一次，避免阶段切换和重试时重复打扰。"""
+
+        labels = [
+            label
+            for name, label in tasks.items()
+            if name not in self.cloud_web_skipped_tasks
+        ]
+        if not labels:
+            return
+        self.cloud_web_skipped_tasks.update(tasks)
+        message = (
+            f"账号 {self.cur_user_item.name} 已跳过云终末地（网页）"
+            f"暂不支持的任务：{'、'.join(labels)}"
+        )
+        logger.warning(message)
+        await Publisher.send(
+            id=self.task_info.task_id,
+            type=protocol.TASK_NOTICE,
+            data=WSTaskNoticeData(
+                sourceScriptType="MaaEnd", level="warning", message=message
+            ),
+        )
 
     def _maaend_root_path(self) -> Path | None:
         """获取 MaaEnd 安装目录；未完成 prepare 时回退到脚本配置。"""
@@ -2126,6 +2207,7 @@ class AutoProxyTask(ScriptAutoProxyBase[MaaEndConfig, MaaEndUserConfig]):
             (not restore_resolution and restore_hdr == "Unchanged")
             or (not self.script_config.Game.CloseOnFinish)
             or (self.emulator_manager is not None)
+            or self.script_config.Game.ControllerType == CLOUD_WEB_CONTROLLER
         ):
             return None
         original = (
@@ -2428,6 +2510,19 @@ class AutoProxyTask(ScriptAutoProxyBase[MaaEndConfig, MaaEndUserConfig]):
                             }
                     if task["taskName"] == setting_pretask:
                         self.launcher_game_setting_options = task["optionValues"]
+            if self._is_cloud_web():
+                maaend_instance["controllerName"] = CLOUD_WEB_CONTROLLER
+                # 旧窗口名会让 MXU 去找本地客户端；清除后按控制器声明自动匹配外壳。
+                maaend_instance.pop("savedDevice", None)
+                # 预任务可重复执行：外壳已在运行时直接成功，被关闭后则重新拉起。
+                _place_managed_task(
+                    maaend_tasks,
+                    task_name=_MAAEND_CLOUD_WEB_PRETASK,
+                    task_id="automas-launch-cloud-web",
+                    controller_type=controller_type,
+                    enabled=True,
+                    first=True,
+                )
             # 上游预任务在 MXU 外按所选方式执行；保存的其他版本入口也必须禁用。
             for task in maaend_tasks:
                 if task["taskName"] in {
@@ -2468,12 +2563,44 @@ class AutoProxyTask(ScriptAutoProxyBase[MaaEndConfig, MaaEndUserConfig]):
         self.color_match_failed_message = maaend_interface_i18n[
             "task.SceneManager.focus.color_match_failed_prefix"
         ]
+        self.cloud_web_login_message = maaend_plain_text(
+            maaend_interface_i18n.get(
+                "task.SceneManager.focus.cloud_web_login_required", ""
+            )
+        )
 
         removed_task_names = (
             _disable_removed_tasks(maaend_tasks, maaend_i18n)
             if if_quick_config
             else set()
         )
+        unsupported_task_names = {
+            name
+            for name in (str(task.get("taskName")) for task in maaend_tasks)
+            if not name.startswith("__MXU_")
+            and not self._controller_supports_task(name)
+        }
+        # MXU 会丢弃当前控制器不支持的任务；留在任务表里会被当成未完成而反复重试。
+        await self._notify_cloud_web_unsupported(
+            {
+                name: maaend_i18n.get(name, name)
+                for name in dict.fromkeys(
+                    str(task.get("taskName"))
+                    for task in maaend_tasks
+                    if (
+                        getattr(
+                            self.cur_user_config.Task, f"If{task.get('taskName')}", None
+                        )
+                        if if_quick_config
+                        and str(task.get("taskName"))
+                        in (*MAAEND_TASKS, MAAEND_DELIVERY_TASK)
+                        else task.get("enabled", False)
+                    )
+                )
+                if name in unsupported_task_names and name != _MAAEND_CLOSE_GAME_TASK
+            }
+        )
+        skipped_task_names = removed_task_names | unsupported_task_names
 
         def get_task_book_name(task: dict[str, object]) -> str:
             if not if_quick_config:
@@ -2512,10 +2639,15 @@ class AutoProxyTask(ScriptAutoProxyBase[MaaEndConfig, MaaEndUserConfig]):
                 and self.script_config.Run.TaskTransitionMethod == "ExitGame"
                 or (not has_later_mode and self.script_config.Game.CloseOnFinish)
             )
+            close_game_task = (
+                _MAAEND_CLOUD_WEB_CLOSE_TASK
+                if self._is_cloud_web()
+                else _MAAEND_CLOSE_GAME_TASK
+            )
             if if_quick_config or close_after_mode:
                 _place_managed_task(
                     maaend_tasks,
-                    task_name=_MAAEND_CLOSE_GAME_TASK,
+                    task_name=close_game_task,
                     task_id="automas-close-game",
                     controller_type=str(self.script_config.Game.ControllerType),
                     enabled=close_after_mode,
@@ -2548,12 +2680,13 @@ class AutoProxyTask(ScriptAutoProxyBase[MaaEndConfig, MaaEndUserConfig]):
 
             for task in maaend_tasks:
                 task_name_value = str(task.get("taskName"))
-                if task_name_value.startswith("__MXU_") or task_name_value == (
-                    _MAAEND_CLOSE_GAME_TASK
+                if task_name_value.startswith("__MXU_") or task_name_value in (
+                    _MAAEND_CLOSE_GAME_TASK,
+                    _MAAEND_CLOUD_WEB_CLOSE_TASK,
                 ):
                     continue
 
-                if task_name_value in removed_task_names:
+                if task_name_value in skipped_task_names:
                     continue
 
                 task_enabled = bool(task.get("enabled", False))
@@ -2649,13 +2782,16 @@ class AutoProxyTask(ScriptAutoProxyBase[MaaEndConfig, MaaEndUserConfig]):
                 continue
 
             task_name = get_task_book_name(task)
-            if str(task.get("taskName")) in removed_task_names:
+            if str(task.get("taskName")) in skipped_task_names:
                 task["enabled"] = False
                 if task_name in self.task_dict:
                     self.task_dict[task_name].pop(task["id"], None)
                 continue
 
-            if task_name_value != _MAAEND_CLOSE_GAME_TASK:
+            if task_name_value not in (
+                _MAAEND_CLOSE_GAME_TASK,
+                _MAAEND_CLOUD_WEB_CLOSE_TASK,
+            ):
                 task["enabled"] = self.task_dict.get(task_name, {}).get(
                     task["id"], False
                 )
@@ -2914,6 +3050,15 @@ class AutoProxyTask(ScriptAutoProxyBase[MaaEndConfig, MaaEndUserConfig]):
                 status="MaaEnd 颜色识别失败，请关闭滤镜或 HDR"
             )
             self.retryable = False
+        elif (
+            self.cloud_web_login_message
+            and self.cloud_web_login_message in maaend_plain_text(log)
+        ):
+            # 登录需要用户在外壳窗口里完成，重试只会反复排队。
+            await self.cur_user_log.set_state(
+                status="云终末地（网页）尚未登录，请先在 MaaEnd 中启动网页版并登录"
+            )
+            self.retryable = False
         elif f"任务失败: {self.account_switch_task_name}" in log:
             await self.cur_user_log.set_state(status="MaaEnd 账号切换失败")
         elif if_stream_end:
@@ -3002,6 +3147,8 @@ class AutoProxyTask(ScriptAutoProxyBase[MaaEndConfig, MaaEndUserConfig]):
         import win32gui
         import win32process
 
+        if self._is_cloud_web():
+            return None
         game_path = Path(str(self.script_config.Game.Path or ""))
 
         def find() -> int | None:
