@@ -297,15 +297,20 @@ async function toggleNavigation() {
 .settings-navigation-panel {
   position: absolute;
   right: 0;
-  bottom: 0;
+  bottom: 12px;
   display: flex;
   flex-direction: column;
-  width: 160px;
-  padding: 12px 0;
+  width: 168px;
+  padding: 10px 8px;
+  border-radius: var(--app-radius-card, 12px);
+  border: 1px solid var(--app-page-surface-border-color, var(--app-border));
+  background: var(--app-appearance-surface-bg, var(--app-surface-panel));
+  box-shadow: var(--app-shadow-card);
 }
 
 .settings-navigation-panel--collapsed {
-  width: 32px;
+  width: 44px;
+  padding: 6px;
 }
 
 .navigation-header {

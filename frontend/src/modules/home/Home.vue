@@ -48,10 +48,11 @@
     />
 
     <div v-if="layoutReady" class="home-content">
-      <template v-for="moduleKey in renderedTopLevelOrder" :key="moduleKey">
+      <template v-for="(moduleKey, moduleIdx) in renderedTopLevelOrder" :key="moduleKey">
         <section
           v-if="moduleKey === 'hero-pair'"
-          class="home-module home-hero-grid"
+          class="home-module home-hero-grid app-stagger-item"
+          :style="{ animationDelay: `${Math.min(moduleIdx, 5) * 38}ms` }"
         >
           <HomeCommandCard
             :selected-task-ids="selectedHomeTaskIds"
@@ -84,7 +85,11 @@
           </section>
         </section>
 
-        <section v-else-if="isHomeModuleVisible(moduleKey)" class="home-module">
+        <section
+          v-else-if="isHomeModuleVisible(moduleKey)"
+          class="home-module app-stagger-item"
+          :style="{ animationDelay: `${Math.min(moduleIdx, 5) * 38}ms` }"
+        >
           <HomeCommandCard
             v-if="moduleKey === 'command'"
             :selected-task-ids="selectedHomeTaskIds"

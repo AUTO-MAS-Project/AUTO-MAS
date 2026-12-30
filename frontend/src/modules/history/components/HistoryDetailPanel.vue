@@ -28,7 +28,29 @@
         :pull-count-statistics="pullCountStatistics"
       />
 
-      <!-- 执行摘要与快速日志预览 -->
+      <!-- 执行摘要 KPI 卡片与快速日志预览 -->
+      <div v-if="records.length" class="history-kpi-grid">
+        <div class="history-kpi-card">
+          <span class="history-kpi-label">{{ t('core.history.recordList') }}</span>
+          <span class="history-kpi-value">{{ records.length }}</span>
+        </div>
+        <div class="history-kpi-card">
+          <span class="history-kpi-label">{{ t('core.history.successCount', { count: '' }).replace(/\s*$/, '') }}</span>
+          <span class="history-kpi-value history-kpi-value--success">
+            {{ summaryCounts.ok }} ({{ summaryCounts.rate }}%)
+          </span>
+        </div>
+        <div class="history-kpi-card">
+          <span class="history-kpi-label">{{ t('core.history.failureCount', { count: '' }).replace(/\s*$/, '') }}</span>
+          <span
+            class="history-kpi-value"
+            :class="{ 'history-kpi-value--error': summaryCounts.fail > 0 }"
+          >
+            {{ summaryCounts.fail }}
+          </span>
+        </div>
+      </div>
+
       <div v-if="records.length" class="history-summary-bar">
         <div class="history-summary-left">
           <span class="app-pill app-pill-info">
@@ -99,7 +121,8 @@ const summaryCounts = computed(() => {
     else if (r.status === 'error') fail += 1
     attachments += r.storage_error_count ? 1 : 0
   }
-  return { ok, fail, attachments }
+  const rate = props.records.length ? Math.round((ok / props.records.length) * 100) : 0
+  return { ok, fail, attachments, rate }
 })
 
 const previewIndex = computed(() =>
@@ -147,6 +170,45 @@ defineEmits<{
   flex-direction: column;
   gap: 10px;
   min-height: 0;
+}
+
+.history-kpi-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+  flex-shrink: 0;
+}
+
+.history-kpi-card {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 9px 14px;
+  border-radius: var(--app-radius-card, 12px);
+  border: 1px solid var(--app-page-surface-border-color, var(--app-border));
+  background: var(--app-appearance-surface-bg, var(--app-surface-panel));
+  box-shadow: var(--app-shadow-card);
+}
+
+.history-kpi-label {
+  font-size: 12px;
+  color: var(--ant-color-text-secondary);
+}
+
+.history-kpi-value {
+  font-size: 15px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  color: var(--ant-color-text);
+}
+
+.history-kpi-value--success {
+  color: var(--app-success-text, var(--ant-color-success));
+}
+
+.history-kpi-value--error {
+  color: var(--app-error-text, var(--ant-color-error));
 }
 
 .history-summary-bar {

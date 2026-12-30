@@ -609,7 +609,7 @@ function createDemoState() {
         uid: 'qt-01',
         Info: {
           Enabled: true,
-          Time: '07:30:00',
+          Time: '07:30',
           Days: ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday'],
         },
       },
@@ -617,7 +617,7 @@ function createDemoState() {
         uid: 'qt-02',
         Info: {
           Enabled: true,
-          Time: '09:00:00',
+          Time: '09:00',
           Days: ['Saturday', 'Sunday'],
         },
       },
@@ -627,7 +627,7 @@ function createDemoState() {
         uid: 'qt-03',
         Info: {
           Enabled: true,
-          Time: '23:30:00',
+          Time: '23:30',
           Days: ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'],
         },
       },

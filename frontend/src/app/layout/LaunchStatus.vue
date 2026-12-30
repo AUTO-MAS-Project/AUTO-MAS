@@ -71,20 +71,27 @@ const emit = defineEmits<{ action: [] }>()
 
 <style scoped>
 .launch-status {
-  inline-size: min(100%, 360px);
+  inline-size: min(100%, 420px);
+  padding: 26px 28px;
+  border-radius: var(--app-radius-dialog, 14px);
+  border: 1px solid var(--app-page-surface-border-color, var(--app-border));
+  background: var(--app-appearance-surface-bg, var(--app-surface-panel));
+  box-shadow: var(--app-page-surface-shadow, var(--app-shadow-island));
 }
 
 .launch-title {
   margin: 0;
   color: var(--ant-color-text);
-  font-size: 20px;
-  font-weight: 500;
-  line-height: 1.5;
+  font-size: 19px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  line-height: 1.45;
 }
 
 .launch-progress {
-  height: 2px;
-  margin-top: 18px;
+  height: 4px;
+  border-radius: 999px;
+  margin-top: 16px;
 }
 .launch-details {
   /* 两行的位置固定留出来，细节出现和消失时下面的步骤条不会上下跳。 */
