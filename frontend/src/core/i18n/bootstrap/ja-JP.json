@@ -555,6 +555,11 @@
     "historySummary": "計 {total} 件 · 成功 {ok} · 失敗 {fail} · 添付 {files}",
     "historyLatestPreview": "最新レコードのプレビュー",
     "historySelectedPreview": "選択中のレコード",
-    "historyOpenLog": "ログ全文を開く"
+    "historyOpenLog": "ログ全文を開く",
+    "wsConnected": "接続済み",
+    "wsConnecting": "接続中",
+    "wsReconnecting": "再接続中",
+    "wsOffline": "オフライン",
+    "wsSuperseded": "別のウィンドウが引き継ぎ済み"
   }
 }

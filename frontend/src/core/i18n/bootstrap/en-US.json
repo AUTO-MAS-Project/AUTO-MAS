@@ -555,6 +555,11 @@
     "historySummary": "{total} records · {ok} passed · {fail} failed · {files} attachments",
     "historyLatestPreview": "Latest record preview",
     "historySelectedPreview": "Selected record",
-    "historyOpenLog": "Open full log"
+    "historyOpenLog": "Open full log",
+    "wsConnected": "Connected",
+    "wsConnecting": "Connecting",
+    "wsReconnecting": "Reconnecting",
+    "wsOffline": "Offline",
+    "wsSuperseded": "Taken over by another window"
   }
 }

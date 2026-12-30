@@ -555,6 +555,11 @@
     "historySummary": "共 {total} 条 · 成功 {ok} · 失败 {fail} · 附件 {files}",
     "historyLatestPreview": "最近记录预览",
     "historySelectedPreview": "当前选中记录",
-    "historyOpenLog": "查看完整日志"
+    "historyOpenLog": "查看完整日志",
+    "wsConnected": "已连接",
+    "wsConnecting": "正在连接",
+    "wsReconnecting": "正在重连",
+    "wsOffline": "未连接",
+    "wsSuperseded": "已被其他窗口接管"
   }
 }

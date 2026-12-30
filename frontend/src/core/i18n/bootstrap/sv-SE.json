@@ -555,6 +555,11 @@
     "historySummary": "{total} poster · {ok} OK · {fail} fel · {files} bilagor",
     "historyLatestPreview": "Förhandsvisning av senaste post",
     "historySelectedPreview": "Vald post",
-    "historyOpenLog": "Öppna fullständig logg"
+    "historyOpenLog": "Öppna fullständig logg",
+    "wsConnected": "Ansluten",
+    "wsConnecting": "Ansluter",
+    "wsReconnecting": "Återansluter",
+    "wsOffline": "Offline",
+    "wsSuperseded": "Övertagen av annat fönster"
   }
 }

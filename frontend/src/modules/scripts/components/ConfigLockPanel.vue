@@ -6,9 +6,17 @@
     :aria-busy="saving"
   >
     <!-- 宽屏吸顶左侧章节目录浮岛（仅在长表单 >= 3 个分段时显示） -->
-    <aside v-if="showOutline" class="config-outline-rail" aria-label="Section outline">
+    <aside
+      v-if="showOutline"
+      class="config-outline-rail"
+      :aria-label="t('bootstrap.uiEnhance.outlineTitle')"
+    >
       <div class="config-outline-title">{{ t('bootstrap.uiEnhance.outlineTitle') }}</div>
-      <div ref="outlineListRef" class="config-outline-list">
+      <nav
+        ref="outlineListRef"
+        class="config-outline-list"
+        :aria-label="t('bootstrap.uiEnhance.outlineTitle')"
+      >
         <SelectionIndicator
           :container-ref="outlineListRef"
           :active-key="activeSectionId"
@@ -23,11 +31,13 @@
           class="config-outline-item"
           :class="{ 'config-outline-item--active': activeSectionId === item.id }"
           :data-selection-key="item.id"
+          :aria-current="activeSectionId === item.id ? 'location' : undefined"
+          :aria-controls="item.id"
           @click="scrollToSection(item)"
         >
           {{ item.label }}
         </button>
-      </div>
+      </nav>
     </aside>
 
     <div class="config-panel-body">
@@ -37,6 +47,7 @@
           type="button"
           class="config-outline-mobile-toggle"
           :aria-expanded="mobileOutlineOpen"
+          :aria-controls="mobileOutlineMenuId"
           @click="mobileOutlineOpen = !mobileOutlineOpen"
         >
           <span class="config-outline-mobile-heading">
@@ -49,18 +60,25 @@
             :class="{ 'config-outline-mobile-arrow--open': mobileOutlineOpen }"
           />
         </button>
-        <div v-if="mobileOutlineOpen" class="config-outline-mobile-pills">
+        <nav
+          v-if="mobileOutlineOpen"
+          :id="mobileOutlineMenuId"
+          class="config-outline-mobile-pills"
+          :aria-label="t('bootstrap.uiEnhance.outlineTitle')"
+        >
           <button
             v-for="item in sections"
             :key="item.id"
             type="button"
             class="config-outline-pill"
             :class="{ 'config-outline-pill--active': activeSectionId === item.id }"
+            :aria-current="activeSectionId === item.id ? 'location' : undefined"
+            :aria-controls="item.id"
             @click="scrollToSection(item, true)"
           >
             {{ item.label }}
           </button>
-        </div>
+        </nav>
       </div>
 
       <ConfigProvider :component-disabled="configLocked || disabled">
@@ -92,8 +110,12 @@ import { isInterfaceMotionActive } from '@/shared/utils/interfaceMotion'
 interface OutlineItem {
   id: string
   label: string
+  heading: HTMLElement
   element: HTMLElement
 }
+
+const SECTION_OFFSET = 24
+let outlineInstanceSequence = 0
 
 const props = withDefaults(
   defineProps<{
@@ -123,6 +145,9 @@ const showBottomGameBinding = computed(
   () => props.gameBinding !== 'none' && !isExcludedSubPage.value && isAccountPage.value
 )
 
+const instanceId = ++outlineInstanceSequence
+const mobileOutlineMenuId = `config-outline-mobile-menu-${instanceId}`
+
 const rootRef = ref<HTMLElement | null>(null)
 const outlineListRef = ref<HTMLElement | null>(null)
 const sections = ref<OutlineItem[]>([])
@@ -136,25 +161,146 @@ const activeSectionLabel = computed(
 
 let observer: MutationObserver | null = null
 let scanTimer: number | null = null
+let scrollFrame: number | null = null
+let scroller: HTMLElement | null = null
+let listeningWindowScroll = false
+let sectionSequence = 0
+let clickedSection: { id: string; top: number; settled: boolean } | null = null
+let disposed = false
+
+const findScrollContainer = (root: HTMLElement): HTMLElement | null => {
+  let cursor: HTMLElement | null = root.parentElement
+  while (cursor && cursor !== document.body && cursor !== document.documentElement) {
+    if (
+      cursor.matches?.('.content-area, .config-edit-shell__body, .config-edit-shell__surface')
+    ) {
+      return cursor
+    }
+    if (typeof window.getComputedStyle === 'function') {
+      const overflowY = window.getComputedStyle(cursor).overflowY
+      if (overflowY === 'auto' || overflowY === 'scroll' || overflowY === 'overlay') {
+        return cursor
+      }
+    }
+    cursor = cursor.parentElement
+  }
+  return document.querySelector<HTMLElement>('.content-area')
+}
+
+const syncActiveSection = () => {
+  if (disposed || !sections.value.length) return
+  const containerTop = scroller ? scroller.getBoundingClientRect().top : 0
+
+  if (clickedSection) {
+    if (scroller) {
+      const reachedTarget = Math.abs(scroller.scrollTop - clickedSection.top) <= 2
+      if (!clickedSection.settled || reachedTarget) {
+        clickedSection.settled ||= reachedTarget
+        activeSectionId.value = clickedSection.id
+        return
+      }
+      clickedSection = null
+    } else {
+      activeSectionId.value = clickedSection.id
+      return
+    }
+  }
+
+  let current = sections.value[0]
+  for (const section of sections.value) {
+    if (section.heading.getBoundingClientRect().top <= containerTop + SECTION_OFFSET + 1) {
+      current = section
+    }
+  }
+
+  if (
+    scroller &&
+    scroller.scrollHeight > scroller.clientHeight + 1 &&
+    scroller.scrollTop + scroller.clientHeight >= scroller.scrollHeight - 1
+  ) {
+    current = sections.value[sections.value.length - 1]
+  }
+
+  activeSectionId.value = current.id
+}
+
+const scheduleScrollSync = () => {
+  if (disposed || scrollFrame !== null) return
+  if (typeof requestAnimationFrame !== 'function') {
+    syncActiveSection()
+    return
+  }
+  scrollFrame = requestAnimationFrame(() => {
+    scrollFrame = null
+    syncActiveSection()
+  })
+}
+
+const clearClickedSection = () => {
+  clickedSection = null
+  scheduleScrollSync()
+}
+
+const detachScrollListeners = () => {
+  if (scroller) {
+    scroller.removeEventListener('scroll', scheduleScrollSync)
+    scroller.removeEventListener('wheel', clearClickedSection)
+    scroller.removeEventListener('touchstart', clearClickedSection)
+    scroller.removeEventListener('pointerdown', clearClickedSection)
+    scroller.removeEventListener('keydown', clearClickedSection)
+    scroller = null
+  }
+  if (listeningWindowScroll) {
+    window.removeEventListener('scroll', scheduleScrollSync)
+    window.removeEventListener('wheel', clearClickedSection)
+    window.removeEventListener('keydown', clearClickedSection)
+    listeningWindowScroll = false
+  }
+}
+
+const attachScrollListeners = () => {
+  const root = rootRef.value
+  if (!root) return
+  const nextScroller = findScrollContainer(root)
+  if (nextScroller === scroller && (nextScroller !== null || listeningWindowScroll)) return
+
+  detachScrollListeners()
+  if (nextScroller) {
+    scroller = nextScroller
+    scroller.addEventListener('scroll', scheduleScrollSync, { passive: true })
+    scroller.addEventListener('wheel', clearClickedSection, { passive: true })
+    scroller.addEventListener('touchstart', clearClickedSection, { passive: true })
+    scroller.addEventListener('pointerdown', clearClickedSection, { passive: true })
+    scroller.addEventListener('keydown', clearClickedSection)
+  } else {
+    listeningWindowScroll = true
+    window.addEventListener('scroll', scheduleScrollSync, { passive: true })
+    window.addEventListener('wheel', clearClickedSection, { passive: true })
+    window.addEventListener('keydown', clearClickedSection)
+  }
+}
 
 const collectSections = () => {
   const root = rootRef.value
   if (!root || typeof root.querySelectorAll !== 'function') return
+  attachScrollListeners()
   const headings = Array.from(
     root.querySelectorAll<HTMLElement>('.form-section > .section-header h3')
   )
   const items: OutlineItem[] = []
-  headings.forEach((heading, idx) => {
-    const label = heading.textContent?.trim() ?? ''
+  headings.forEach(heading => {
+    const label = heading.textContent?.replace(/\s+/g, ' ').trim() ?? ''
     if (!label) return
     const section = heading.closest<HTMLElement>('.form-section') ?? heading
-    const id = `cfg-sec-${idx}`
-    items.push({ id, label, element: section })
+    heading.id ||= `cfg-sec-${instanceId}-${sectionSequence++}`
+    heading.tabIndex = -1
+    items.push({ id: heading.id, label, heading, element: section })
   })
   sections.value = items
   if (items.length && !items.some(item => item.id === activeSectionId.value)) {
     activeSectionId.value = items[0].id
   }
+  syncActiveSection()
 }
 
 const scheduleCollect = () => {
@@ -165,17 +311,40 @@ const scheduleCollect = () => {
   }, 120)
 }
 
-const scrollToSection = (item: OutlineItem, closeMobile = false) => {
+const scrollToSection = async (item: OutlineItem, closeMobile = false) => {
   activeSectionId.value = item.id
-  if (closeMobile) mobileOutlineOpen.value = false
-  item.element.scrollIntoView({
-    behavior: isInterfaceMotionActive() ? 'smooth' : 'auto',
-    block: 'start',
-  })
+  if (closeMobile) {
+    mobileOutlineOpen.value = false
+    await nextTick()
+    if (disposed) return
+  }
+
+  const behavior: ScrollBehavior = isInterfaceMotionActive() ? 'smooth' : 'auto'
+  item.heading.focus?.({ preventScroll: true })
+
+  if (scroller) {
+    const rawTop =
+      scroller.scrollTop +
+      item.heading.getBoundingClientRect().top -
+      scroller.getBoundingClientRect().top -
+      SECTION_OFFSET
+    const maxScroll = Math.max(0, scroller.scrollHeight - scroller.clientHeight)
+    const targetTop = Math.max(0, Math.min(rawTop, maxScroll))
+    clickedSection = { id: item.id, top: targetTop, settled: false }
+    if (typeof scroller.scrollTo === 'function') {
+      scroller.scrollTo({ top: targetTop, behavior })
+    } else {
+      scroller.scrollTop = targetTop
+    }
+  } else {
+    clickedSection = { id: item.id, top: 0, settled: false }
+    item.element.scrollIntoView?.({ behavior, block: 'start' })
+  }
 }
 
 onMounted(() => {
   void nextTick(() => {
+    if (disposed) return
     collectSections()
     if (
       rootRef.value &&
@@ -191,7 +360,12 @@ onMounted(() => {
 })
 
 onBeforeUnmount(() => {
+  disposed = true
   if (scanTimer !== null) window.clearTimeout(scanTimer)
+  if (scrollFrame !== null && typeof cancelAnimationFrame === 'function') {
+    cancelAnimationFrame(scrollFrame)
+  }
+  detachScrollListeners()
   observer?.disconnect()
   observer = null
 })
@@ -322,9 +496,8 @@ onBeforeUnmount(() => {
   display: flex;
   flex-wrap: wrap;
   gap: 6px;
-  padding: 0 12px 10px;
+  padding: 8px 12px 10px;
   border-top: 1px solid var(--app-border);
-  padding-top: 8px;
 }
 
 .config-outline-pill {

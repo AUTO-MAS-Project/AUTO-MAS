@@ -555,6 +555,11 @@
     "historySummary": "{total} Einträge · {ok} OK · {fail} Fehler · {files} Anhänge",
     "historyLatestPreview": "Vorschau des letzten Eintrags",
     "historySelectedPreview": "Ausgewählter Eintrag",
-    "historyOpenLog": "Vollständiges Protokoll öffnen"
+    "historyOpenLog": "Vollständiges Protokoll öffnen",
+    "wsConnected": "Verbunden",
+    "wsConnecting": "Verbinden",
+    "wsReconnecting": "Erneut verbinden",
+    "wsOffline": "Offline",
+    "wsSuperseded": "Von anderem Fenster übernommen"
   }
 }

@@ -27,28 +27,33 @@
         <span class="dock-dot" :class="{ 'dock-dot--pulse': isRunning }" />
         <span class="dock-label">{{ statusLabel }}</span>
       </span>
-      <span class="dock-ws" :class="{ 'dock-ws--online': wsOnline }">
-        {{ wsOnline ? 'WS' : 'OFF' }}
+      <span class="dock-ws" :class="`dock-ws--${connectionDescriptor.tone}`">
+        {{ t(connectionDescriptor.badgeKey) }}
       </span>
     </div>
 
     <template v-if="isRunning">
       <div class="dock-detail" :title="activeDetailText">
-        <span class="dock-task-name">{{ activeTaskName }}</span>
-        <span v-if="activeAccountName" class="dock-account">{{ activeAccountName }}</span>
+        <span class="dock-task-name">{{ activeProjection.taskName }}</span>
+        <span v-if="activeProjection.accountName" class="dock-account">
+          {{ activeProjection.accountName }}
+        </span>
       </div>
-      <div v-if="accountProgress.total > 0" class="dock-progress">
+      <div v-if="activeProjection.progress.total > 0" class="dock-progress">
         <div class="dock-progress-track">
-          <div class="dock-progress-fill" :style="{ width: `${accountProgress.percent}%` }" />
+          <div
+            class="dock-progress-fill"
+            :style="{ width: `${activeProjection.progress.percent}%` }"
+          />
         </div>
         <span class="dock-progress-text">
-          {{ accountProgress.done }}/{{ accountProgress.total }}
+          {{ activeProjection.progress.done }}/{{ activeProjection.progress.total }}
         </span>
       </div>
     </template>
 
     <div v-else class="dock-meta">
-      <span class="dock-meta-item">
+      <span class="dock-meta-item" :title="deviceSummary">
         {{ deviceSummary }}
       </span>
     </div>
@@ -62,6 +67,10 @@ import { connectionState } from '@/core/websocket/connection'
 import { useTaskRuntimeState } from '@/core/tasks/useTaskRuntimeState'
 import { useGamesApi } from '@/core/games/useGamesApi'
 import { gameDevices } from '@/core/games/games'
+import {
+  projectActiveTaskDock,
+  resolveConnectionDescriptor,
+} from './sidebarStatusDockModel'
 
 defineProps<{
   compact?: boolean
@@ -76,7 +85,7 @@ const wsState = connectionState()
 const { tasks } = useTaskRuntimeState()
 const gamesApi = useGamesApi()
 
-const wsOnline = computed(() => wsState.value === 'open')
+const connectionDescriptor = computed(() => resolveConnectionDescriptor(wsState.value))
 
 const activeTasks = computed(() =>
   [...tasks.value.values()].filter(task => task.phase !== 'completed')
@@ -86,8 +95,9 @@ const isRunning = computed(() => activeTasks.value.length > 0)
 
 const statusClass = computed(() => ({
   'dock--running': isRunning.value,
-  'dock--online': !isRunning.value && wsOnline.value,
-  'dock--offline': !isRunning.value && !wsOnline.value,
+  'dock--online': !isRunning.value && connectionDescriptor.value.tone === 'online',
+  'dock--connecting': !isRunning.value && connectionDescriptor.value.tone === 'connecting',
+  'dock--offline': !isRunning.value && connectionDescriptor.value.tone === 'offline',
 }))
 
 const statusLabel = computed(() => {
@@ -95,52 +105,12 @@ const statusLabel = computed(() => {
     const count = activeTasks.value.length
     return count > 1 ? `${t('core.comp.scheduler')} ×${count}` : t('core.comp.scheduler')
   }
-  return wsOnline.value ? t('core.comp.scheduler') : t('bootstrap.i18n.unavailable')
+  return t(connectionDescriptor.value.labelKey)
 })
 
-const DONE_STATUSES = new Set(['完成', '已完成', '跳过', '失败', '错误', '异常'])
-const ACTIVE_STATUSES = new Set(['运行', '运行中'])
-
-const primaryTask = computed(() => activeTasks.value[0] ?? null)
-
-const activeTaskName = computed(() => {
-  const task = primaryTask.value
-  if (!task) return ''
-  const runningScript = task.taskInfo.find(info => ACTIVE_STATUSES.has(info.status))
-  return (
-    runningScript?.name || task.taskName || task.scripts[0]?.scriptType || t('core.comp.scheduler')
-  )
-})
-
-const activeAccountName = computed(() => {
-  const task = primaryTask.value
-  if (!task) return ''
-  for (const info of task.taskInfo) {
-    const runningUser = info.userList?.find(user => ACTIVE_STATUSES.has(user.status))
-    if (runningUser?.name) return runningUser.name
-  }
-  const firstUser = task.taskInfo[0]?.userList?.[0]?.name
-  return firstUser ?? ''
-})
-
-const accountProgress = computed(() => {
-  let done = 0
-  let total = 0
-  for (const task of activeTasks.value) {
-    for (const info of task.taskInfo) {
-      const users = info.userList ?? []
-      if (users.length > 0) {
-        total += users.length
-        done += users.filter(user => DONE_STATUSES.has(user.status)).length
-      } else {
-        total += 1
-        if (DONE_STATUSES.has(info.status)) done += 1
-      }
-    }
-  }
-  const percent = total > 0 ? Math.min(100, Math.round((done / total) * 100)) : 0
-  return { done, total, percent }
-})
+const activeProjection = computed(() =>
+  projectActiveTaskDock(activeTasks.value, t('core.comp.scheduler'))
+)
 
 const deviceStats = computed(() => {
   const rows = gamesApi.rows.value
@@ -156,20 +126,28 @@ const deviceStats = computed(() => {
 
 const deviceSummary = computed(() => {
   const { configs, online, total } = deviceStats.value
+  if (connectionDescriptor.value.tone !== 'online') {
+    return t(connectionDescriptor.value.detailKey)
+  }
   if (total > 0) return `${t('core.games.title')} ${online}/${total}`
   if (configs > 0) return `${t('core.games.title')} · ${configs}`
-  return wsOnline.value ? 'OK' : 'OFFLINE'
+  return t(connectionDescriptor.value.detailKey)
 })
 
 const activeDetailText = computed(() =>
-  [activeTaskName.value, activeAccountName.value].filter(Boolean).join(' · ')
+  [activeProjection.value.taskName, activeProjection.value.accountName].filter(Boolean).join(' · ')
 )
 
-const compactTooltip = computed(() =>
-  isRunning.value
-    ? `${activeDetailText.value} (${accountProgress.value.done}/${accountProgress.value.total})`
-    : `${statusLabel.value} · ${deviceSummary.value}`
-)
+const compactTooltip = computed(() => {
+  if (isRunning.value) {
+    const { done, total } = activeProjection.value.progress
+    return total > 0 ? `${activeDetailText.value} (${done}/${total})` : activeDetailText.value
+  }
+  if (statusLabel.value === deviceSummary.value) {
+    return `${t('core.comp.scheduler')} · ${deviceSummary.value}`
+  }
+  return `${statusLabel.value} · ${deviceSummary.value}`
+})
 </script>
 
 <style scoped>
@@ -231,8 +209,12 @@ const compactTooltip = computed(() =>
   box-shadow: 0 0 0 3px var(--app-primary-soft);
 }
 
-.dock--offline .dock-dot {
+.dock--connecting .dock-dot {
   background: var(--ant-color-warning);
+}
+
+.dock--offline .dock-dot {
+  background: var(--ant-color-text-quaternary);
 }
 
 @media (prefers-reduced-motion: no-preference) {
@@ -263,20 +245,30 @@ const compactTooltip = computed(() =>
 }
 
 .dock-ws {
-  font-family: var(--app-font-mono);
   font-size: 10px;
   font-weight: 600;
-  line-height: 1;
-  padding: 2px 5px;
+  line-height: 1.2;
+  padding: 2px 6px;
   border-radius: 4px;
-  background: var(--app-warning-bg);
-  color: var(--app-warning-text);
+  background: var(--app-surface-panel);
+  color: var(--ant-color-text-secondary);
   flex-shrink: 0;
+  white-space: nowrap;
 }
 
 .dock-ws--online {
   background: var(--app-success-bg);
   color: var(--app-success-text);
+}
+
+.dock-ws--connecting {
+  background: var(--app-warning-bg);
+  color: var(--app-warning-text);
+}
+
+.dock-ws--offline {
+  background: var(--app-surface-panel);
+  color: var(--ant-color-text-secondary);
 }
 
 .dock-detail {
