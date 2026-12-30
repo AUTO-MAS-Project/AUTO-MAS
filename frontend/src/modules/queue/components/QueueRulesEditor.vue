@@ -382,31 +382,38 @@ async function onExtraScriptSave(key: string, value: boolean | string) {
         />
         <div class="cycle-next-run">
           <span class="cycle-label">{{ t('core.queue.cycle.nextRun') }}</span>
-          <a-date-picker
-            show-time
-            format="YYYY-MM-DD HH:mm"
-            style="width: 100%"
-            :value="nextRunOverride"
-            :allow-clear="false"
-            :placeholder="nextRunPlaceholder"
-            :aria-label="t('core.queue.cycle.nextRun')"
-            @change="(value: Dayjs | null) => saveNextRun(value)"
-          />
-          <small class="context">
-            {{
-              queue.cycle?.NextRunAtOverride
-                ? t('core.queue.cycle.manualHint')
-                : t('core.queue.cycle.autoHint')
-            }}
-          </small>
-          <div class="cycle-actions">
-            <a-button v-if="queue.cycle?.NextRunAtOverride" @click="saveNextRun(null)">
-              {{ t('core.queue.cycle.followInterval') }}
-            </a-button>
-            <a-button :loading="resetBusy" @click="resetCycleTimer">
+          <div class="cycle-next-row">
+            <a-date-picker
+              show-time
+              format="YYYY-MM-DD HH:mm"
+              class="cycle-next-picker"
+              :value="nextRunOverride"
+              :allow-clear="false"
+              :placeholder="nextRunPlaceholder"
+              :aria-label="t('core.queue.cycle.nextRun')"
+              @change="(value: Dayjs | null) => saveNextRun(value)"
+            />
+            <a-button class="cycle-reset-btn" :loading="resetBusy" @click="resetCycleTimer">
               {{ t('core.queue.triggers.reset') }}
             </a-button>
           </div>
+          <small class="context cycle-next-hint">
+            <span>
+              {{
+                queue.cycle?.NextRunAtOverride
+                  ? t('core.queue.cycle.manualHint')
+                  : t('core.queue.cycle.autoHint')
+              }}
+            </span>
+            <button
+              v-if="queue.cycle?.NextRunAtOverride"
+              type="button"
+              class="link"
+              @click="saveNextRun(null)"
+            >
+              {{ t('core.queue.cycle.followInterval') }}
+            </button>
+          </small>
         </div>
       </div>
     </div>
