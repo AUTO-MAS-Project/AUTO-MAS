@@ -53,7 +53,11 @@ from app.utils import io as _utils_io
 from app.utils.common.fluxdown_cli import FluxdownCancelUnconfirmed
 
 from .AutoProxy import AutoProxyTask
-from .resource_loader import MaaEndResourceLoader, load_maaend_controller_protocol
+from .resource_loader import (
+    CLOUD_WEB_CONTROLLER,
+    MaaEndResourceLoader,
+    load_maaend_controller_protocol,
+)
 from .ScriptConfig import ScriptConfigTask, maaend_config_base
 from .tools import script_update
 from .tools.managed_recovery import MaaEndInstallAdapter
@@ -155,7 +159,10 @@ class MaaEndManager(ScriptManagerBase):
 
         if self.execution_mode == "Update":
             # 只更新 PC 客户端：不读 mxu-MaaEnd.json，也不起模拟器。
-            if self.controller_protocol != "Win32":
+            if (
+                self.controller_protocol != "Win32"
+                or controller_name == CLOUD_WEB_CONTROLLER
+            ):
                 return (
                     "终末地客户端更新仅支持 PC 控制器, 请检查托管配置中的控制器设置！"
                 )
@@ -163,16 +170,21 @@ class MaaEndManager(ScriptManagerBase):
                 return "未完成游戏配置, 请检查托管配置中的游戏设置！"
             return "Pass"
 
+        # 网页版由 MaaEnd 自带外壳运行，不需要本地客户端与启动器。
+        local_client = (
+            self.controller_protocol == "Win32"
+            and controller_name != CLOUD_WEB_CONTROLLER
+        )
         if self.controller_protocol == "Adb" and (
             script_config.Game.EmulatorId == "-"
             or script_config.Game.EmulatorIndex in ["", "-"]
         ):
             return "未完成模拟器配置, 请检查托管配置中的模拟器设置！"
-        elif self.controller_protocol == "Win32" and (
+        elif local_client and (
             not script_config.Game.Path or not script_config.Game.Path.exists()
         ):
             return "未完成游戏配置, 请检查托管配置中的游戏设置！"
-        if self.controller_protocol == "Win32" and self.execution_mode == "AutoProxy":
+        if local_client and self.execution_mode == "AutoProxy":
             loader = MaaEndResourceLoader.get_loaded(Path(script_config.Info.Path))
             launch_mode = loader.resolve_launch_mode(
                 script_config.Game.LaunchMode, controller_name
@@ -436,6 +448,9 @@ class MaaEndManager(ScriptManagerBase):
             return None
         script_config = self.script_config
         if not isinstance(script_config, MaaEndConfig):
+            return None
+        if script_config.Game.ControllerType == CLOUD_WEB_CONTROLLER:
+            # 游戏在云端运行，残留的本地客户端路径与更新开关都不适用。
             return None
         if (
             self.controller_protocol == "Win32"
