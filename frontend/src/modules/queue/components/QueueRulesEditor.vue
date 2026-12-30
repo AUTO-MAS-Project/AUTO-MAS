@@ -3,9 +3,8 @@ import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { message } from 'ant-design-vue'
 import type { Dayjs } from 'dayjs'
-import { CloseOutlined, DownOutlined, PlusOutlined, RightOutlined } from '@ant-design/icons-vue'
+import { CloseOutlined, PlusOutlined } from '@ant-design/icons-vue'
 import { PowerSignal, type QueueConfig_Info, type QueueUpdateIn } from '@/api'
-import SettingToggleButton from '@/core/ui/SettingToggleButton.vue'
 import FieldLabelWithHint from '@/shared/ui/FieldLabelWithHint.vue'
 import ExtraScriptSection from '@/modules/scripts/public/ExtraScriptSection.vue'
 import { isRemoteWeb } from '@/core/runtime/environment'
@@ -49,7 +48,6 @@ const delayDraft = ref(1)
 const intervalDraft = ref(480)
 const extraSaving = ref(false)
 const resetting = ref(false)
-const advancedOpen = ref(false)
 const extraScriptForm = ref({
   Info: {
     IfScriptBeforeTask: false,
@@ -59,15 +57,10 @@ const extraScriptForm = ref({
   },
 })
 
-const hasActiveExtraScript = computed(
-  () => Boolean(props.queue.info.IfScriptBeforeTask) || Boolean(props.queue.info.IfScriptAfterTask)
-)
-
 watch(
   () => props.queue.id,
   () => {
     clockErrorId.value = ''
-    advancedOpen.value = hasActiveExtraScript.value
   },
   { immediate: true }
 )
@@ -286,11 +279,12 @@ async function onExtraScriptSave(key: string, value: boolean | string) {
     <div class="field">
       <h4>
         <span>{{ t('core.queue.scheduled') }}{{ zoneNote }}</span>
-        <SettingToggleButton
+        <a-switch
           size="small"
-          :model-value="Boolean(queue.info.TimeEnabled)"
-          @change="
-            value =>
+          :checked="Boolean(queue.info.TimeEnabled)"
+          :aria-label="t('core.queue.scheduled')"
+          @update:checked="
+            (value: boolean) =>
               updateInfo(
                 { TimeEnabled: value },
                 t('core.queue.scheduled'),
@@ -361,11 +355,12 @@ async function onExtraScriptSave(key: string, value: boolean | string) {
     <div class="field">
       <h4>
         <span>{{ t('core.queue.triggers.cycleEnabled') }}</span>
-        <SettingToggleButton
+        <a-switch
           size="small"
-          :model-value="Boolean(queue.info.CycleEnabled)"
-          @change="
-            value =>
+          :checked="Boolean(queue.info.CycleEnabled)"
+          :aria-label="t('core.queue.triggers.cycleEnabled')"
+          @update:checked="
+            (value: boolean) =>
               updateInfo(
                 { CycleEnabled: value },
                 t('core.queue.triggers.cycleEnabled'),
@@ -420,10 +415,12 @@ async function onExtraScriptSave(key: string, value: boolean | string) {
       <h4>
         <span>{{ t('core.queue.runOnStart') }}</span>
       </h4>
-      <a-select
+      <a-segmented
+        block
         :value="queue.info.StartUpMode ?? 'Never'"
         :options="startupOptions"
-        @change="onStartupChange"
+        :aria-label="t('core.queue.runOnStart')"
+        @change="(val: string | number) => onStartupChange(val as QueueConfig_Info['StartUpMode'])"
       />
     </div>
 
@@ -450,20 +447,7 @@ async function onExtraScriptSave(key: string, value: boolean | string) {
     </div>
 
     <div class="field advanced-section">
-      <button
-        type="button"
-        class="advanced-toggle"
-        :aria-expanded="advancedOpen"
-        @click="advancedOpen = !advancedOpen"
-      >
-        <DownOutlined v-if="advancedOpen" />
-        <RightOutlined v-else />
-        <span>{{ t('core.queue.flow.advancedSettings') }}</span>
-        <span v-if="hasActiveExtraScript && !advancedOpen" class="advanced-badge">
-          {{ t('core.queue.flow.enabled') }}
-        </span>
-      </button>
-      <a-form v-if="advancedOpen" layout="vertical" class="queue-extra-form">
+      <a-form layout="vertical" class="queue-extra-form">
         <ExtraScriptSection
           :key="queue.id"
           v-model:form-data="extraScriptForm"

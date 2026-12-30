@@ -20,23 +20,16 @@
           "
         />
       </template>
-      <a-row :gutter="scope === 'queue' ? [24, 12] : 24" align="middle">
-        <a-col :xs="scope === 'queue' ? 24 : 4" :sm="scope === 'queue' ? 6 : 4" :lg="4">
-          <SettingToggleButton
-            v-if="scope === 'queue'"
-            v-model="formData.Info.IfScriptBeforeTask"
-            :disabled="loading"
-            @change="value => emitSave('Info.IfScriptBeforeTask', value)"
-          />
+      <a-row :gutter="24" align="middle">
+        <a-col :span="4">
           <a-switch
-            v-else
             v-model:checked="formData.Info.IfScriptBeforeTask"
             :disabled="loading"
             size="default"
             @change="emitSave('Info.IfScriptBeforeTask', formData.Info.IfScriptBeforeTask)"
           />
         </a-col>
-        <a-col :xs="scope === 'queue' ? 24 : 20" :sm="scope === 'queue' ? 18 : 20" :lg="20">
+        <a-col :span="20">
           <PathPickerField
             v-model="formData.Info.ScriptBeforeTask"
             mode="file"
@@ -64,23 +57,16 @@
           "
         />
       </template>
-      <a-row :gutter="scope === 'queue' ? [24, 12] : 24" align="middle">
-        <a-col :xs="scope === 'queue' ? 24 : 4" :sm="scope === 'queue' ? 6 : 4" :lg="4">
-          <SettingToggleButton
-            v-if="scope === 'queue'"
-            v-model="formData.Info.IfScriptAfterTask"
-            :disabled="loading"
-            @change="value => emitSave('Info.IfScriptAfterTask', value)"
-          />
+      <a-row :gutter="24" align="middle">
+        <a-col :span="4">
           <a-switch
-            v-else
             v-model:checked="formData.Info.IfScriptAfterTask"
             :disabled="loading"
             size="default"
             @change="emitSave('Info.IfScriptAfterTask', formData.Info.IfScriptAfterTask)"
           />
         </a-col>
-        <a-col :xs="scope === 'queue' ? 24 : 20" :sm="scope === 'queue' ? 18 : 20" :lg="20">
+        <a-col :span="20">
           <PathPickerField
             v-model="formData.Info.ScriptAfterTask"
             mode="file"
@@ -100,7 +86,6 @@ import { useI18n } from 'vue-i18n'
 import { message } from 'ant-design-vue'
 import FieldLabelWithHint from '@/shared/ui/FieldLabelWithHint.vue'
 import PathPickerField from '@/shared/ui/PathPickerField.vue'
-import SettingToggleButton from '@/core/ui/SettingToggleButton.vue'
 import { SectionCard } from '@/shared/ui'
 import { scriptFileFilters } from '@/shared/utils/scriptFileFilters'
 

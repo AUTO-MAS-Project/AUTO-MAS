@@ -2771,7 +2771,6 @@
   "core.queue.flow.enabled": "Enabled",
   "core.queue.flow.disabled": "Disabled",
   "core.queue.flow.invalidClock": "Invalid time; kept previous value. Use HH:MM (e.g. 04:01).",
-  "core.queue.flow.advancedSettings": "Advanced (Pre/Post Scripts)",
   "core.queue.flow.stepLabel": "Step {step}",
   "core.queue.flow.positionLabel": "#{pos}",
   "core.queue.flow.prevTask": "Previous task",

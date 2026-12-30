@@ -2771,7 +2771,6 @@
   "core.queue.flow.enabled": "已啟用",
   "core.queue.flow.disabled": "已停用",
   "core.queue.flow.invalidClock": "時刻無效，已保留原值。請按 04:01 格式輸入。",
-  "core.queue.flow.advancedSettings": "進階設定（前後置腳本）",
   "core.queue.flow.stepLabel": "第 {step} 步",
   "core.queue.flow.positionLabel": "第 {pos} 位",
   "core.queue.flow.prevTask": "上一個任務",

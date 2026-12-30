@@ -968,31 +968,6 @@
   padding-top: 14px;
 }
 
-.advanced-toggle {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  width: 100%;
-  font-size: 14px;
-  font-weight: 600;
-  color: var(--soft);
-}
-
-.advanced-toggle:hover {
-  color: var(--accent);
-}
-
-.advanced-badge {
-  margin-left: auto;
-  font-size: 12px;
-  font-weight: 400;
-  color: var(--accent);
-}
-
-.queue-extra-form {
-  margin-top: 14px;
-}
-
 .queue-extra-form .form-section {
   margin-bottom: 0;
 }
