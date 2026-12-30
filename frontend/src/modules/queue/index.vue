@@ -87,7 +87,7 @@ const onResizerKeydown = (event: KeyboardEvent) => {
   const rect = workspaceBodyRef.value.getBoundingClientRect()
   const current =
     inspectorWidth.value ??
-    (workspaceBodyRef.value.querySelector('.inspector-v2')?.getBoundingClientRect().width || 520)
+    (workspaceBodyRef.value.querySelector('.queue-inspector')?.getBoundingClientRect().width || 520)
   const step = event.shiftKey ? 64 : 24
   const next = clampInspectorWidth(current + (event.key === 'ArrowLeft' ? step : -step), rect.width)
   inspectorWidth.value = next
@@ -326,7 +326,7 @@ onMounted(async () => {
 </script>
 
 <template>
-  <AppPage layout="fill" class="workspace-v2">
+  <AppPage layout="fill" class="queue-workspace">
     <PageHeader :title="t('core.queue.title')">
       <template v-if="queues.length" #meta>
         <span class="counts">
@@ -401,7 +401,7 @@ onMounted(async () => {
         @clear-search="search = ''"
       />
 
-      <aside v-if="activeQueue && (!isSmall || showPanelOnSmall)" class="inspector-v2">
+      <aside v-if="activeQueue && (!isSmall || showPanelOnSmall)" class="queue-inspector">
         <div
           v-if="!isSmall"
           class="split-resizer"
