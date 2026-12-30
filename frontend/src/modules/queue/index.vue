@@ -2,12 +2,7 @@
 import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useMediaQuery } from '@vueuse/core'
-import {
-  ArrowDownOutlined,
-  ArrowUpOutlined,
-  PlusOutlined,
-  SearchOutlined,
-} from '@ant-design/icons-vue'
+import { PlusOutlined, SearchOutlined } from '@ant-design/icons-vue'
 import { AppModal, AppPage, PageHeader } from '@/shared/ui'
 import type { QueueItemRow } from './useQueueItems'
 import { useQueueAccountOptions, summarizeQueueAccounts } from './useQueueAccountOptions'
@@ -50,7 +45,6 @@ const {
   queues,
   loading,
   loadError,
-  change,
   lastFresh,
   timingSummary,
   displayTime,
@@ -313,7 +307,6 @@ onMounted(async () => {
         :filter="filter"
         :active-queue-id="activeQueueId"
         :selected-item-id="selectedItemId"
-        :change="change"
         :last-fresh="lastFresh"
         :timing-summary="timingSummary"
         :get-script="getScript"
@@ -401,7 +394,6 @@ onMounted(async () => {
                 mutations.updateTimeSet(activeQueue!, ts, patch, field, before, after)
             "
             :delete-time="id => mutations.deleteTimeSet(activeQueue!, id)"
-            @create-first-task="revealPanel(activeQueue, undefined, 'add')"
           />
 
           <QueueScriptPicker
@@ -419,24 +411,6 @@ onMounted(async () => {
         </div>
 
         <footer v-if="panelMode === 'step' || panelMode === 'rules'">
-          <template v-if="selectedRow">
-            <a-button
-              size="small"
-              type="text"
-              :disabled="selectedIndex <= 0"
-              @click="mutations.reorderItems(activeQueue, selectedIndex, selectedIndex - 1, true)"
-            >
-              <ArrowUpOutlined /> {{ t('core.queue.flow.moveUp') }}
-            </a-button>
-            <a-button
-              size="small"
-              type="text"
-              :disabled="selectedIndex >= activeQueue.items.length - 1"
-              @click="mutations.reorderItems(activeQueue, selectedIndex, selectedIndex + 1, true)"
-            >
-              <ArrowDownOutlined /> {{ t('core.queue.flow.moveDown') }}
-            </a-button>
-          </template>
           <QueueDeleteButton
             type="text"
             :title="

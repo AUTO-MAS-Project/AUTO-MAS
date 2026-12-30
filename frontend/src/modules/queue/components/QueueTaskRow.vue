@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { HolderOutlined, RightOutlined } from '@ant-design/icons-vue'
+import { HolderOutlined } from '@ant-design/icons-vue'
 import type { QueueItemRow } from '../useQueueItems'
 import type { QueueScriptCatalogItem } from '../useQueueScripts'
 import { formatWeekdaySummary } from '../queueFormat'
@@ -104,7 +104,6 @@ const note = computed(() => {
       >
         {{ note }}
       </span>
-      <RightOutlined class="caret" />
     </button>
   </div>
 </template>

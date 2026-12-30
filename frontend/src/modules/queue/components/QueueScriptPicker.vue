@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { ArrowLeftOutlined, PlusOutlined } from '@ant-design/icons-vue'
+import { ArrowLeftOutlined } from '@ant-design/icons-vue'
 import type { QueueScriptCatalogItem } from '../useQueueScripts'
 import QueueTaskIcon from './QueueTaskIcon.vue'
 
@@ -78,7 +78,6 @@ function onEnter() {
         <QueueTaskIcon :script="item" />
         <span class="choice-name">{{ item.name }}</span>
         <span class="choice-game">{{ item.typeLabel }}</span>
-        <PlusOutlined />
       </button>
       <p v-if="!results.length" class="context empty-picker">
         {{ t('core.queue.flow.noMatchingScript') }}

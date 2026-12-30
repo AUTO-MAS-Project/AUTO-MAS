@@ -3,7 +3,6 @@ import {
   ClockCircleOutlined,
   DownOutlined,
   HolderOutlined,
-  OrderedListOutlined,
   PlusOutlined,
   PoweroffOutlined,
   RightOutlined,
@@ -56,7 +55,6 @@ const { t } = useI18n()
     >
       <RightOutlined v-if="collapsed" />
       <DownOutlined v-else />
-      <OrderedListOutlined class="queue-icon" />
     </button>
     <button
       type="button"

@@ -41,7 +41,6 @@ const props = defineProps<{
     after: string
   ) => Promise<boolean>
   deleteTime: (timeSetId: string) => Promise<boolean>
-  onCreateFirstTask: () => void
 }>()
 
 const { t } = useI18n()
@@ -474,15 +473,5 @@ async function onExtraScriptSave(key: string, value: boolean | string) {
         />
       </a-form>
     </div>
-
-    <a-button
-      v-if="!queue.items.length"
-      block
-      type="primary"
-      class="first-task-btn"
-      @click="onCreateFirstTask"
-    >
-      {{ t('core.queue.flow.addFirstScript') }}
-    </a-button>
   </div>
 </template>

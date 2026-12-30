@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { CloseOutlined, DownOutlined, OrderedListOutlined, UpOutlined } from '@ant-design/icons-vue'
+import { CloseOutlined, DownOutlined, UpOutlined } from '@ant-design/icons-vue'
 import { useI18n } from 'vue-i18n'
 
 defineProps<{
@@ -23,7 +23,6 @@ const { t } = useI18n()
 
 <template>
   <div class="side-top">
-    <OrderedListOutlined class="queue-icon" />
     <button
       v-if="hasSelectedRow"
       type="button"

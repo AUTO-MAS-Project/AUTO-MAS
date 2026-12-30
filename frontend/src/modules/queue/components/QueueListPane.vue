@@ -3,15 +3,9 @@ import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useEventListener } from '@vueuse/core'
 import draggable from 'vuedraggable'
-import {
-  ArrowRightOutlined,
-  CheckCircleFilled,
-  ClockCircleOutlined,
-  FlagOutlined,
-  PlusOutlined,
-} from '@ant-design/icons-vue'
+import { ClockCircleOutlined, FlagOutlined, PlusOutlined } from '@ant-design/icons-vue'
 import { PowerSignal } from '@/api'
-import type { QueueChangeLog, QueueWorkspaceRecord } from '../useQueueWorkspace'
+import type { QueueWorkspaceRecord } from '../useQueueWorkspace'
 import type { QueueItemRow } from '../useQueueItems'
 import type { QueueScriptCatalogItem } from '../useQueueScripts'
 import QueueHeading from './QueueHeading.vue'
@@ -25,7 +19,6 @@ const props = defineProps<{
   filter: string
   activeQueueId: string
   selectedItemId: string
-  change: QueueChangeLog | null
   lastFresh: { key: string; field: string; value: string; nonce: number } | null
   timingSummary: (q: QueueWorkspaceRecord) => string
   getScript: (id: string | null | undefined) => QueueScriptCatalogItem | undefined
@@ -112,7 +105,6 @@ defineExpose({
         <span>{{ t('core.queue.accounts.column') }}</span>
         <span>{{ t('bootstrap.desktopSession.actualExecutionSession') }}</span>
         <span>{{ t('core.queue.item.colDays') }}</span>
-        <span></span>
       </div>
 
       <draggable
@@ -231,17 +223,6 @@ defineExpose({
         <p>{{ t('core.queue.flow.noMatchDesc') }}</p>
         <a-button @click="$emit('clearSearch')">{{ t('core.queue.flow.clearSearch') }}</a-button>
       </div>
-    </div>
-
-    <div v-if="change" class="feedback" role="status" aria-live="polite">
-      <CheckCircleFilled :key="`${change.key}|${change.field}|${change.after}`" class="ok" />
-      <span class="what">
-        {{ change.queueName === change.itemName ? '' : `${change.queueName} / `
-        }}{{ change.itemName }}
-      </span>
-      <span>{{ change.field }}</span>
-      <span v-if="change.before" class="was"> {{ change.before }} <ArrowRightOutlined /> </span>
-      <strong>{{ change.after }}</strong>
     </div>
   </div>
 </template>

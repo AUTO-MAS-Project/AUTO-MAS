@@ -66,14 +66,12 @@ export function useQueueWorkspaceData() {
   const queues = ref<QueueWorkspaceRecord[]>([])
   const loading = ref(true)
   const loadError = ref('')
-  const change = shallowRef<QueueChangeLog | null>(null)
   const freshNonce = ref(0)
   const lastFresh = shallowRef<{ key: string; field: string; value: string; nonce: number } | null>(
     null
   )
 
   const recordChange = (entry: QueueChangeLog) => {
-    change.value = entry
     freshNonce.value += 1
     lastFresh.value = {
       key: entry.key,
@@ -174,7 +172,6 @@ export function useQueueWorkspaceData() {
     queues,
     loading,
     loadError,
-    change,
     lastFresh,
     displayTime,
     timingSummary,

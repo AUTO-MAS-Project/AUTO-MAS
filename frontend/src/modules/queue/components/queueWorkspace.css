@@ -35,7 +35,6 @@
 .workspace-v2 .group .adder,
 .workspace-v2 .row .handle,
 .workspace-v2 .group .finish,
-.workspace-v2 .feedback,
 .workspace-v2 .side-top {
   color: var(--soft);
   font-weight: 400;
@@ -82,7 +81,6 @@
 }
 
 .workspace-v2 .topline,
-.workspace-v2 .feedback,
 .side-top,
 .inspector-v2 footer {
   display: flex;
@@ -296,16 +294,6 @@
   flex: none;
 }
 
-.queue-icon {
-  font-size: 16px;
-  color: var(--soft);
-}
-
-.side-top .queue-icon,
-.current .queue-icon {
-  color: var(--accent);
-}
-
 .group-title .trigger {
   display: flex;
   align-items: center;
@@ -362,6 +350,20 @@
   font-size: 16px;
   flex: none;
   position: relative;
+  opacity: 0;
+  transition: opacity 0.14s ease;
+}
+
+.group-title:hover .adder,
+.group-title:focus-within .adder,
+.group-title.current .adder {
+  opacity: 1;
+}
+
+@media (hover: none) {
+  .group-title .adder {
+    opacity: 0.72;
+  }
 }
 
 .group-title .adder:hover {
@@ -444,13 +446,13 @@
 
 .open-step {
   display: grid;
-  grid-template-columns: 34px minmax(0, 1fr) auto 22px;
+  grid-template-columns: 34px minmax(0, 1fr) auto;
   gap: 6px;
   align-items: center;
   flex: 1;
   height: 100%;
   min-width: 0;
-  padding-right: 6px;
+  padding-right: 12px;
   text-align: left;
   font-size: 14px;
 }
@@ -465,7 +467,7 @@
 }
 
 .detailed {
-  --columns: 34px minmax(0, 1.8fr) 1fr 1fr 1fr 22px;
+  --columns: 34px minmax(0, 1.8fr) 1fr 1fr 1fr;
   --icon-size: 22px;
 }
 
@@ -540,22 +542,6 @@
 .row.chosen .row-name {
   font-weight: 600;
   color: color-mix(in srgb, var(--accent) 72%, var(--ink));
-}
-
-.row .caret {
-  color: var(--soft);
-  opacity: 0;
-  transition: opacity 0.14s ease, transform 0.14s ease, color 0.14s ease;
-}
-
-.row:hover .caret {
-  opacity: 0.6;
-}
-
-.row.chosen .caret {
-  opacity: 1;
-  color: var(--accent);
-  transform: translateX(2px);
 }
 
 .hit .row-name {
@@ -651,24 +637,10 @@
   position: static;
 }
 
-.feedback,
 .inspector-v2 footer {
   border-top: 1px solid var(--line);
   font-size: 13px;
   min-height: 54px;
-}
-
-.feedback .what {
-  color: var(--ink);
-  max-width: 40%;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.feedback strong {
-  font-weight: 500;
-  color: var(--ink);
 }
 
 .side-top .actions {
@@ -677,22 +649,6 @@
 
 .inspector-v2 footer > :last-child {
   margin-left: auto;
-}
-
-.ok {
-  color: var(--ant-color-success);
-  animation: pop-in 0.3s cubic-bezier(0.22, 0.8, 0.28, 1) both;
-}
-
-@keyframes pop-in {
-  from {
-    transform: scale(0.5);
-    opacity: 0;
-  }
-  to {
-    transform: none;
-    opacity: 1;
-  }
 }
 
 .open-step > .fresh {
@@ -1041,10 +997,6 @@
   margin-bottom: 0;
 }
 
-.first-task-btn {
-  margin-top: 24px;
-}
-
 .choice-list {
   margin-top: 10px;
 }
@@ -1072,11 +1024,6 @@
   margin-left: auto;
   font-size: 13px;
   white-space: nowrap;
-}
-
-.choice .anticon {
-  color: var(--accent);
-  flex: none;
 }
 
 .groups.welcome {
@@ -1212,7 +1159,7 @@
     grid-template-columns: minmax(408px, 1fr) minmax(0, 41vw);
   }
   .workspace-body.detailed {
-    --columns: 26px minmax(0, 1fr) 55px 56px 54px 15px;
+    --columns: 26px minmax(0, 1fr) 55px 56px 54px;
   }
   .detailed .row-name .queue-task-icon,
   .workspace-v2 .amount {
@@ -1294,7 +1241,6 @@
 @media (max-height: 820px) {
   .workspace-v2 .topline,
   .workspace-v2 .side-top,
-  .workspace-v2 .feedback,
   .inspector-v2 footer {
     min-height: 44px;
   }
@@ -1322,8 +1268,7 @@
 @media (max-width: 680px) {
   .workspace-v2 .counts,
   .workspace-v2 .amount,
-  .columns,
-  .open-step .caret {
+  .columns {
     display: none;
   }
   .workspace-v2 .topline,

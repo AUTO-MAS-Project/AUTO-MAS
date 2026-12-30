@@ -201,23 +201,18 @@ const shortDayFallback = (day: string, index: number) =>
             </template>
           </span>
         </h4>
-        <div v-if="!isUnselectedScript && users.length && !usersFailed" class="account-actions">
+        <div
+          v-if="!isUnselectedScript && users.length && !usersFailed && !allChecked"
+          class="account-actions"
+        >
           <a-button
             type="link"
             size="small"
-            :disabled="disabled || allChecked"
+            :disabled="disabled"
             :title="t('core.queue.flow.selectAllTip')"
             @click="applyAccountSelection(users.map(u => u.uid))"
           >
             {{ t('core.queue.flow.selectAll') }}
-          </a-button>
-          <a-button
-            type="link"
-            size="small"
-            :disabled="disabled || clearingAccounts"
-            @click="applyAccountSelection([])"
-          >
-            {{ t('core.queue.flow.clearAll') }}
           </a-button>
         </div>
       </div>
