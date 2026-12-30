@@ -227,8 +227,7 @@ def forget_plugin(root: Path, plugin_id: str) -> None:
 def test_t05_legacy_without_maaend_fails_as_plugin_load(tmp_path, managed):
     """T05 v2.2 旧档、MaaEnd 不在环境：按插件加载失败，三份配置与数据版本原样。
 
-    受管启动不在进程内装包，直接列出缺的专项；普通启动仍走旧档升级的进程内补装，
-    装不上时同样列出缺的专项。
+    旧进程内补装已退役，受管与普通启动均直接列出缺的专项。
     """
     root = legacy_root(tmp_path / "user")
     original = snapshot(root)
@@ -236,11 +235,10 @@ def test_t05_legacy_without_maaend_fails_as_plugin_load(tmp_path, managed):
     site.mkdir()
     body = r"""
 require_absent("auto-mas-maaend-adapter")
-managed = bool(os.getenv("AUTO_MAS_OPERATION_ID"))
 
 async def run():
     try:
-        with no_install(unavailable=not managed):
+        with no_install():
             await Config.check_data(prepare_plugins=Plugin.initialize)
         raise AssertionError("缺必需插件未中止启动")
     except AssertionError:
@@ -253,7 +251,6 @@ async def run():
         assert missing_of(error) == [
             ("maaend_adapter", "auto-mas-maaend-adapter", "not_installed")
         ], failure.missing
-        assert installs == ([] if managed else ["install"]), installs
 
 asyncio.run(main(run))
 """
@@ -638,7 +635,7 @@ def test_stale_package_then_compliant_package_is_taken_over(tmp_path, managed):
     stale = r"""
 async def run():
     try:
-        with no_install(unavailable=True):
+        with no_install():
             await Config.check_data(prepare_plugins=Plugin.initialize)
         raise AssertionError("低于下限的旧包未中止启动")
     except BusinessStartupError as error:
@@ -693,7 +690,7 @@ def test_user_disabled_discovered_adapter_stays_disabled(tmp_path):
     stale = r"""
 async def run():
     try:
-        with no_install(unavailable=True):
+        with no_install():
             await Config.check_data(prepare_plugins=Plugin.initialize)
         raise AssertionError("低于下限的旧包未中止启动")
     except BusinessStartupError as error:

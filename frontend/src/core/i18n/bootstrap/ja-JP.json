@@ -255,7 +255,7 @@
     "retryOriginalPreview": "前回の選択で事前確認をやり直す",
     "retryInstall": "インストールを再試行",
     "previewReady": "パッケージの変更と影響を受けるデータを確認してください",
-    "runtimeUnsupported": "現在の Runtime ではアンインストール対象を変更して事前確認をやり直せません。",
+    "runtimeUnsupported": "プラグインの管理には一括変更対応のデスクトップ Runtime が必要です。",
     "dependencyChanges": "依存パッケージの変更（{count}）",
     "resolvedPackages": "最終的なパッケージ変更",
     "exitRepair": "修復を終了",

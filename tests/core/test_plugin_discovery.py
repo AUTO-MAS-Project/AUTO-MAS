@@ -9,14 +9,14 @@ from email.errors import HeaderParseError
 from email.message import Message
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import Mock
 
 import pytest
 import pytest_asyncio
 import tomli_w
 
 from app.config import config_manager
-from app.models.config import PluginMeta, PluginRecord, PluginRegistryCollection
+from app.models.config import PluginRecord, PluginRegistryCollection
 from app.plugin.base import BasePlugin
 from app.plugin.errors import PluginPrecheckError
 from app.plugin.runtime import discover, loader
@@ -388,22 +388,9 @@ async def test_loaded_namespace_is_reserved_until_implementation_is_unloaded(dis
 
 
 @pytest.mark.asyncio
-async def test_install_rejects_local_override_before_changing_distribution(
-    discovery, monkeypatch
-):
-    """本地工程生效时明确拒绝发行包安装，不能装包后才报告来源不一致。"""
-    from app.core.plugin.manager import _PluginManager
-    from app.plugin import uv
-
+async def test_source_mount_does_not_need_installer(discovery):
     write_plugin(discovery.source / "local")
-    install = AsyncMock()
-    monkeypatch.setattr(uv, "install", install)
-    meta = PluginMeta.build(
-        info={"plugin_name": "discovery_probe", "package_name": "discovery-probe"}
-    )
-    with pytest.raises(PluginPrecheckError, match="本地源码"):
-        await _PluginManager().install(meta)
-    install.assert_not_awaited()
+    await discover.refresh()
     assert discovery.registry.by_name("discovery_probe").info.source == "local"
 
 

@@ -255,7 +255,7 @@
     "retryOriginalPreview": "Retry precheck with previous selection",
     "retryInstall": "Retry installation",
     "previewReady": "Review the package changes and affected data",
-    "runtimeUnsupported": "This version of Runtime cannot rerun the precheck with uninstall selections.",
+    "runtimeUnsupported": "Managing plugin packages requires a desktop Runtime with batch support.",
     "dependencyChanges": "Dependency changes ({count})",
     "resolvedPackages": "Final package changes",
     "exitRepair": "Exit repair",

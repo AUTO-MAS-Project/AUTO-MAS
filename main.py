@@ -648,7 +648,6 @@ def main():
             # 这里只封插件的外部入口；插件之间的服务调用要留给停任务时的收尾（停 worker、
             # 关游戏、恢复分辨率），由后面的 Plugin.shutdown() 在停完任务后再封。
             Plugin.seal_entries()
-            await Plugin.stop_watching()
 
             # 先停止仍在执行的后台初始化，避免它在 teardown 期间继续启动服务
             if background_task is not None and not background_task.done():
@@ -799,7 +798,6 @@ def main():
                 "/internal/execution-session/quit/pending",
                 "/internal/execution-session/quit/claim",
                 "/api/core/startup/activate",
-                "/api/plugin/installation/get",
                 "/openapi.json",
             ):
                 return JSONResponse(
