@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import threading
 import weakref
 from collections.abc import AsyncIterator, Iterator, Sequence
 from contextlib import asynccontextmanager, contextmanager
@@ -64,6 +65,10 @@ class _Validation:
     def __deepcopy__(self, memo: dict) -> _Validation:
         # 副本共享宿主的只读校验结果，最后一个副本释放后才能回收。
         return self
+
+
+class _ThreadLifetime:
+    """只由线程局部存储持有，线程退出即释放，即使线程池还持有 Thread 对象。"""
 
 
 @dataclass
@@ -159,6 +164,7 @@ class ConfigClient:
         self._callers: weakref.WeakKeyDictionary[ExecutionOwner, _Caller] = (
             weakref.WeakKeyDictionary()
         )
+        self._thread = threading.local()
         self.tickets: ContextVar[tuple[str, ...]] = ContextVar(
             "remote_locks", default=()
         )
@@ -386,14 +392,23 @@ class ConfigClient:
         return unpack(result, type(node), trusted=True)
 
     def _caller(self) -> _Caller:
-        task = execution_owner()
-        caller = self._callers.get(task)
-        if caller is None:
-            caller = self._callers[task] = _Caller()
-            if isinstance(task, asyncio.Task):
-                task.add_done_callback(
-                    lambda _: self.bridge.close_owner(self.epoch, caller.key)
-                )
+        owner = execution_owner()
+        if (caller := self._callers.get(owner)) is not None:
+            return caller
+
+        caller = self._callers[owner] = _Caller()
+        client = weakref.ref(self)
+
+        def close(_: object = None) -> None:
+            if (current := client()) is not None:
+                current._callers.pop(owner, None)
+                current.bridge.close_owner(current.epoch, caller.key)
+
+        if isinstance(owner, asyncio.Task):
+            owner.add_done_callback(close)
+        else:
+            self._thread.lifetime = _ThreadLifetime()
+            weakref.finalize(self._thread.lifetime, close).atexit = False
         return caller
 
     def _remember_ticket(self, ref: str, lease: str) -> None:

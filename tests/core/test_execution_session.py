@@ -3102,6 +3102,48 @@ class _ConfigReadChannel:
 
 
 @pytest.mark.asyncio
+async def test_config_owner_follows_worker_thread_lifetime():
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import current_thread
+
+    from app.execution_session.config_client import ConfigClient
+    from app.execution_session.config_host import ConfigSession
+    from app.models.config import UserEntry
+
+    closing = []
+
+    class Channel(_ConfigReadChannel):
+        def close_owner(self, epoch, owner):
+            request = self.session.dispatch(
+                "cfg.close_owner", {"epoch": epoch, "owner": owner}
+            )
+            closing.append(asyncio.run_coroutine_threadsafe(request, self.loop))
+
+    host = UserEntry.build()
+    await host.activate()
+    session = ConfigSession()
+    channel = Channel(session)
+    client = ConfigClient(channel)
+    view = session.attach(host, current=lambda: True, shared=True)
+    local = client.mount(cls=UserEntry, view=view)
+
+    try:
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            # 保留 Thread 引用，确保清理跟随线程退出，不依赖对象回收。
+            thread = await channel.loop.run_in_executor(pool, current_thread)
+            for _ in range(2):
+                name = await channel.loop.run_in_executor(pool, lambda: local.info.name)
+                assert name == host.info.name
+            assert not closing
+            assert len(session.owners) == 1
+        assert not thread.is_alive()
+        await asyncio.gather(*(asyncio.wrap_future(future) for future in closing))
+        assert not session.owners
+    finally:
+        await session.close()
+
+
+@pytest.mark.asyncio
 async def test_worker_thread_uses_host_transaction_and_original_workspace():
     from app.config import config_manager
     from app.config.core.remote import worker_bridge
