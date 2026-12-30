@@ -106,6 +106,10 @@ class GeneralManager(ScriptManagerBase):
         if not script.LogPath:
             return "未填写日志路径, 请检查托管配置中的日志路径设置！"
         if game.Enabled:
+            if config.game.game_id != "-" and config.game.device_id != "-":
+                target = Config.GameConfig.get(config.game.game_id)
+                if target is None or config.game.device_id not in target.devices:
+                    return "托管绑定的设备已失效，请恢复设备或重新选择"
             if game.Type == "Emulator" and (
                 game_target_id(config) == "-" or game_device_id(config) in ["", "-"]
             ):

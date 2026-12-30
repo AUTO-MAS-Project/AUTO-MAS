@@ -186,6 +186,22 @@ class AutoProxyTask(ScriptAutoProxyBase[GeneralConfig, GeneralUserConfig]):
         self._process_seen = False
 
     async def check(self) -> str:
+        binding = self.cur_user_config.game
+        if binding.game_id == "@parent":
+            binding = self.script_config.game
+        if (
+            self.script_config.Game.Enabled
+            and binding.game_id != "-"
+            and binding.device_id != "-"
+            and self.device is None
+        ):
+            reason = "账号绑定的设备已失效，请恢复设备或重新选择"
+            await self.cur_user_item.set_state(status="异常")
+            await self.cur_user_item.add_log_record(
+                datetime.now().astimezone(),
+                LogRecord(status=reason, content=[reason]),
+            )
+            return reason
         if self.plan_template_dir is not None:
             ready = (
                 (self.plan_template_dir / self.script_config_path.name).is_file()
