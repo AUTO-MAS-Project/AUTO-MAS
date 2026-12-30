@@ -250,7 +250,7 @@ class NotificationManager:
         if not Config.setting.Notify.IfSendTaskRetry:
             return DispatchResult()
         target = self.global_target(include_system=True, empty_policy="skip")
-        if not target.channels:
+        if not target.channels and not target.unresolved:
             return DispatchResult()
         task_id = task_info.task_id
 
