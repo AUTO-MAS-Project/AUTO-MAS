@@ -40,7 +40,11 @@ from app.api._config_editors import config_update_result
 from app.config.errors import ConfigAggregateError
 from app.config.wire import ConfigInput, ConfigPayload
 from app.core import Commands, Config
-from app.core.config.manager import QueueItemNotFoundError, QueueNotFoundError
+from app.core.config.manager import (
+    QueueItemNotFoundError,
+    QueueNotFoundError,
+    TimeSetNotFoundError,
+)
 from app.models.schema import ConfigSnapshotOut, ConfigUpdateOut, OutBase
 from app.utils import get_logger
 from app.utils.contracts.power import PowerSignal
@@ -290,6 +294,10 @@ async def get_time_set(time: TimeSetGetIn = Body(...)) -> TimeSetGetOut:
         index, data = await Config.get_time_set(time.queueId, time.timeSetId)
         index = [TimeSetIndexItem(**_) for _ in index]
         data = {uid: TimeSet(**cfg) for uid, cfg in data.items()}
+    except (QueueNotFoundError, TimeSetNotFoundError) as error:
+        return TimeSetGetOut(
+            code=404, status="error", message=str(error), index=[], data={}
+        )
     except Exception as e:
         logger.opt(exception=True).warning(f"get_time_set失败: {type(e).__name__}: {e}")
         return TimeSetGetOut(
@@ -321,6 +329,10 @@ async def add_time_set(time: QueueSetInBase = Body(...)) -> TimeSetCreateOut:
 
     try:
         uid, config = await Config.add_time_set(time.queueId)
+    except QueueNotFoundError as error:
+        return TimeSetCreateOut(
+            code=404, status="error", message=str(error), timeSetId="", data=TimeSet()
+        )
     except (ValueError, ConfigAggregateError) as error:
         return TimeSetCreateOut(
             code=409, status="error", message=str(error), timeSetId="", data=TimeSet()
@@ -342,6 +354,8 @@ async def update_time_set(time: TimeSetUpdateIn = Body(...)) -> OutBase:
         await Config.update_time_set(
             time.queueId, time.timeSetId, time.data.model_dump(exclude_unset=True)
         )
+    except (QueueNotFoundError, TimeSetNotFoundError) as error:
+        return OutBase(code=404, status="error", message=str(error))
     except (ValueError, ConfigAggregateError) as error:
         return OutBase(code=409, status="error", message=str(error))
     except Exception as e:
@@ -365,6 +379,8 @@ async def delete_time_set(time: TimeSetDeleteIn = Body(...)) -> OutBase:
 
     try:
         await Config.del_time_set(time.queueId, time.timeSetId)
+    except (QueueNotFoundError, TimeSetNotFoundError) as error:
+        return OutBase(code=404, status="error", message=str(error))
     except (ValueError, ConfigAggregateError) as error:
         return OutBase(code=409, status="error", message=str(error))
     except Exception as e:
@@ -388,6 +404,8 @@ async def reorder_time_set(time: TimeSetReorderIn = Body(...)) -> OutBase:
 
     try:
         await Config.reorder_time_set(time.queueId, time.indexList)
+    except (QueueNotFoundError, TimeSetNotFoundError) as error:
+        return OutBase(code=404, status="error", message=str(error))
     except (ValueError, ConfigAggregateError) as error:
         return OutBase(code=409, status="error", message=str(error))
     except Exception as e:
