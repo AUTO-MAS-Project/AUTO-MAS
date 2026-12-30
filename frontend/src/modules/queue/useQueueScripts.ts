@@ -28,16 +28,15 @@ interface RawScriptEntry {
 
 const DEFAULT_FALLBACK_ICON = SCRIPT_METADATA.General.logo
 
-function resolveScriptIcon(id: string, type: string): { iconUrl: string; fallbackIconUrl: string } {
-  if (maafwUsesProjectIcon(type)) {
-    return {
-      iconUrl: buildMaaFWScriptIconUrl(id),
-      fallbackIconUrl: maafwLogo(type) || DEFAULT_FALLBACK_ICON,
-    }
-  }
+export function resolveScriptIcon(
+  id: string,
+  type: string
+): { iconUrl: string; fallbackIconUrl: string } {
   if (isMaaFWFamily(type)) {
-    const logo = maafwLogo(type) || DEFAULT_FALLBACK_ICON
-    return { iconUrl: logo, fallbackIconUrl: DEFAULT_FALLBACK_ICON }
+    const logo = maafwLogo(type)
+    return maafwUsesProjectIcon(type)
+      ? { iconUrl: buildMaaFWScriptIconUrl(id), fallbackIconUrl: logo }
+      : { iconUrl: logo, fallbackIconUrl: DEFAULT_FALLBACK_ICON }
   }
   if (isBuiltinScriptType(type)) {
     return { iconUrl: SCRIPT_METADATA[type].logo, fallbackIconUrl: DEFAULT_FALLBACK_ICON }

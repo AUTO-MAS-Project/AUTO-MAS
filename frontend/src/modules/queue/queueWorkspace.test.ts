@@ -11,6 +11,9 @@ import {
   sortWeekdays,
 } from './queueFormat'
 import { normalizeQueueItems, normalizeQueueTimeSets } from './queueNormalize'
+import { resolveScriptIcon } from './useQueueScripts'
+import { SCRIPT_METADATA } from '@/core/scripts/scriptMetadata'
+import { maafwUsesProjectIcon } from '@/core/scripts/maafwFamily'
 
 const t = (key: string, params?: Record<string, unknown>) => {
   const dict: Record<string, string> = {
@@ -162,5 +165,41 @@ describe('workspace normalizers', () => {
         days: ['Monday', 'Sunday'],
       },
     ])
+  })
+})
+
+describe('resolveScriptIcon & maafwUsesProjectIcon', () => {
+  it('仅通用 MaaFW 启用项目图标，非家族类型不兜底成 MaaFW', () => {
+    expect(maafwUsesProjectIcon('MaaFW')).toBe(true)
+    expect(maafwUsesProjectIcon('M9A')).toBe(false)
+    expect(maafwUsesProjectIcon('MSS')).toBe(false)
+    expect(maafwUsesProjectIcon('General')).toBe(false)
+    expect(maafwUsesProjectIcon('HSR')).toBe(false)
+    expect(maafwUsesProjectIcon(null)).toBe(false)
+    expect(maafwUsesProjectIcon(undefined)).toBe(false)
+
+    expect(resolveScriptIcon('s-gen', 'General')).toEqual({
+      iconUrl: SCRIPT_METADATA.General.logo,
+      fallbackIconUrl: SCRIPT_METADATA.General.logo,
+    })
+    expect(resolveScriptIcon('s-hsr', 'HSR')).toEqual({
+      iconUrl: SCRIPT_METADATA.HSR.logo,
+      fallbackIconUrl: SCRIPT_METADATA.General.logo,
+    })
+    expect(resolveScriptIcon('s-m9a', 'M9A')).toEqual({
+      iconUrl: SCRIPT_METADATA.M9A.logo,
+      fallbackIconUrl: SCRIPT_METADATA.General.logo,
+    })
+    expect(resolveScriptIcon('s-mss', 'MSS')).toEqual({
+      iconUrl: SCRIPT_METADATA.MSS.logo,
+      fallbackIconUrl: SCRIPT_METADATA.General.logo,
+    })
+    const maafw = resolveScriptIcon('s-mfw', 'MaaFW')
+    expect(maafw.iconUrl).toContain('/api/scripts/project-icon?scriptId=s-mfw')
+    expect(maafw.fallbackIconUrl).toBe(SCRIPT_METADATA.MaaFW.logo)
+    expect(resolveScriptIcon('s-custom', 'CustomPlugin')).toEqual({
+      iconUrl: SCRIPT_METADATA.General.logo,
+      fallbackIconUrl: SCRIPT_METADATA.General.logo,
+    })
   })
 })
