@@ -70,6 +70,7 @@ const goScripts = () => {
     :open="open"
     :width="420"
     footer="custom"
+    wrap-class-name="plugin-guard-modal-wrap"
     :mask-closable="false"
     @cancel="emit('close')"
   >

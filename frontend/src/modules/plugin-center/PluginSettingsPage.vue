@@ -194,6 +194,11 @@ const save = async (
 const wheel = computed(() =>
   compatibleWheel(indexPluginScriptTypes(registry.value?.data).settingsPanels.get(pluginId.value))
 )
+const emptyDescription = computed(() =>
+  view.value && !view.value.enabled && view.value.document.hasSettingsUi
+    ? t('core.plugins.settingsDisabled')
+    : t('core.plugins.noSettings')
+)
 const refreshWheel = async () => !!(await fetchSettings()) && !!wheel.value
 const editor = computed<PluginUiEditor>(() => ({
   locale: locale.value,
@@ -270,7 +275,7 @@ onBeforeRouteUpdate((to, from) => to.params.pluginId === from.params.pluginId ||
         :loading="loading"
         :error="loadError"
         :empty="!groups.length && !wheel"
-        :empty-description="t('core.plugins.noSettings')"
+        :empty-description="emptyDescription"
         overlay-loading
         @retry="fetchSettings"
       >
@@ -327,7 +332,7 @@ onBeforeRouteUpdate((to, from) => to.params.pluginId === from.params.pluginId ||
         >
           <template #fallback>
             <SettingsForm v-if="groups.length" />
-            <StateView v-else empty :empty-description="t('core.plugins.noSettings')" />
+            <StateView v-else empty :empty-description="emptyDescription" />
           </template>
         </PluginUiMount>
         <SettingsForm v-else />

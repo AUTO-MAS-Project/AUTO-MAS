@@ -367,7 +367,9 @@ export class PluginBatchService {
     batch.started = true
     const approve = batch.approve
     batch.approve = undefined
-    this.set({ ...this.snapshot, phase: 'applying', message: '正在确认现役环境未变化' })
+    const applying: PluginBatchSnapshot = { ...this.snapshot }
+    delete applying.progress
+    this.set({ ...applying, phase: 'applying', message: '正在确认现役环境未变化' })
     approve(policy)
     return batch.task
   }
@@ -450,7 +452,30 @@ export class PluginBatchService {
     let ownerId!: string
     const progress: StartupProgress = (message, event) => {
       const transfer = event?.item ? { item: event.item, percent: event.percent } : undefined
-      this.set({ ...this.snapshot, operationId: id, message, transfer })
+      const next: PluginBatchSnapshot = { ...this.snapshot, operationId: id, message, transfer }
+      delete next.progress
+      if (event) {
+        const total =
+          typeof event.total === 'number' && event.total > 0 ? event.total : undefined
+        const current = typeof event.current === 'number' ? event.current : undefined
+        const percent =
+          typeof event.percent === 'number'
+            ? event.percent
+            : current !== undefined && total !== undefined
+              ? (current / total) * 100
+              : undefined
+        next.progress = {
+          ...(percent !== undefined ? { percent: Math.max(0, Math.min(100, percent)) } : {}),
+          ...(current !== undefined ? { current } : {}),
+          ...(total !== undefined ? { total } : {}),
+          ...(event.stage ? { stage: event.stage } : {}),
+          ...(event.item ? { item: event.item } : {}),
+          ...(typeof event.bytesPerSecond === 'number'
+            ? { bytesPerSecond: event.bytesPerSecond }
+            : {}),
+        }
+      }
+      this.set(next)
     }
     let instanceId: string | undefined
     let leaseId: string | undefined
@@ -762,7 +787,9 @@ export class PluginBatchService {
       op.backup.lifecycle = true
       checkpoint(appRoot, op, 'handoff_pending', 'waiting_handoff')
       batch.closing = true
-      this.set({ ...this.snapshot, phase: 'handoff' })
+      const handoffSnapshot: PluginBatchSnapshot = { ...this.snapshot }
+      delete handoffSnapshot.progress
+      this.set({ ...handoffSnapshot, phase: 'handoff' })
       progress('正在按依赖顺序执行已确认的插件变更')
       let lifecycleError: unknown
       try {

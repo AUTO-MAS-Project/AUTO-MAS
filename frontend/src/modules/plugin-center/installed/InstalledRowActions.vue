@@ -8,7 +8,7 @@ import {
   LIFECYCLE_LABEL_KEYS,
   actionEditable,
   actionVisible,
-  showSettingsEntry,
+  showPluginSettingsEntry,
   toggleState,
   updateActionLabel,
   type InstalledPluginView,
@@ -48,9 +48,22 @@ const emit = defineEmits<{
 
 const { t } = useI18n()
 const router = useRouter()
-const { data, lock } = usePluginCenter()
+const { data, lock, installation } = usePluginCenter()
 
 const busy = computed(() => lock.busy.value)
+const upgradeTask = computed(() =>
+  props.view.upgrade ? installation.taskOf(props.view.upgrade.uid) : null
+)
+const cancelable = computed(
+  () =>
+    upgradeTask.value?.phase === 'running' ||
+    (upgradeTask.value?.phase === 'queued' && upgradeTask.value.batch !== true)
+)
+const cancellingUpgrade = computed(() => upgradeTask.value?.cancelling === true)
+const cancelUpgrade = () => {
+  if (!props.view.upgrade) return
+  void installation.cancel(props.view.upgrade.uid)
+}
 const runningAction = computed(() =>
   lock.current.value?.uid === props.view.uid ? lock.current.value.action : null
 )
@@ -62,7 +75,9 @@ const switchTooltip = computed(() => {
     return t('core.plugins.toggleUnavailableHint')
   return undefined
 })
-const showSettings = computed(() => showSettingsEntry(data.settingsVisibility(props.view)))
+const showSettings = computed(() =>
+  showPluginSettingsEntry(props.view, data.settingsVisibility(props.view))
+)
 
 const primary = computed<PrimaryAction | null>(() => {
   const view = props.view
@@ -140,7 +155,17 @@ const openSettings = () =>
       color="processing"
       :bordered="false"
       role="status"
+      :title="processingLabel"
       >{{ processingLabel }}</a-tag
+    >
+    <a-button
+      v-if="cancelable"
+      size="small"
+      danger
+      :loading="cancellingUpgrade"
+      :disabled="cancellingUpgrade"
+      @click.stop="cancelUpgrade"
+      >{{ t('core.common.cancel') }}</a-button
     >
     <a-button
       v-else-if="primary"
@@ -148,11 +173,13 @@ const openSettings = () =>
       type="primary"
       ghost
       :loading="primary.kind === 'upgrade' ? upgrading : runningAction === primary.kind"
-      :disabled="busy || !primary.editable"
+      :disabled="
+        (primary.kind === 'upgrade' ? installation.installBlocked.value : busy) || !primary.editable
+      "
       @click.stop="runPrimary"
       >{{ primary.label }}</a-button
     >
-    <PluginStatusTag v-else :status="view.status" />
+    <PluginStatusTag v-if="!processingLabel && !cancelable && !primary" :status="view.status" />
 
     <a-tooltip v-if="showSettings" :title="t('core.plugins.settings')">
       <a-button
@@ -204,6 +231,7 @@ const openSettings = () =>
 .installed-row-actions {
   display: flex;
   margin-left: auto;
+  min-height: 44px;
   flex-shrink: 0;
   align-items: center;
   justify-content: flex-end;
@@ -212,5 +240,32 @@ const openSettings = () =>
 
 .installed-row-processing {
   margin-inline-end: 0;
+}
+
+/* 触控友好：视觉保持小巧，图标按钮通过间距 + 伪元素获得 44×44 热区，
+   相邻热区之间仍保留 8px 间隔，不撑高行卡片。 */
+.installed-row-actions :deep(.ant-btn) {
+  position: relative;
+  min-width: 44px;
+  margin-block: 10px;
+}
+
+.installed-row-actions :deep(.ant-btn::after) {
+  position: absolute;
+  inset: -11px 0;
+  border-radius: inherit;
+  content: '';
+}
+
+.installed-row-actions :deep(.ant-switch) {
+  position: relative;
+  margin: 14px 8px;
+}
+
+.installed-row-actions :deep(.ant-switch::after) {
+  position: absolute;
+  inset: -14px -8px;
+  border-radius: 999px;
+  content: '';
 }
 </style>

@@ -48,6 +48,74 @@ def test_disable_button_stays_available_for_intent_left_on_faulty_record():
 
 
 @pytest.mark.asyncio
+async def test_purge_confirmed_uninstalls_removes_all_records_and_configs(
+    isolated_app_paths, monkeypatch, tmp_path
+):
+    """确认卸载后应同时清掉多条残留登记与配置，不能因删除节点后读取旧记录而中断。"""
+    from app.core.i18n import PluginResources
+
+    config = isolated_app_paths
+    registry = PluginRegistryCollection.build(
+        [PluginRecord], file=config.config_path / "plugins-test.yaml"
+    )
+    await registry.activate()
+    monkeypatch.setattr(config, "plugin_registry", registry)
+    for name in ("gone_a", "gone_b", "stay"):
+        registry.add(
+            PluginRecord,
+            payload={
+                "info": {
+                    "plugin_name": name,
+                    "package_name": name,
+                    "source": "installed",
+                    "state": "disabled",
+                    "code_drift": "package_removed" if name != "stay" else "normal",
+                }
+            },
+        )
+    await registry.commit()
+    plugin_config_dir = config.config_path / "plugins"
+    plugin_config_dir.mkdir(parents=True)
+    for name in ("gone_a", "gone_b", "stay"):
+        (plugin_config_dir / f"{name}.yaml").write_text("x: 1", encoding="utf-8")
+
+    app_root = tmp_path / "app-root"
+    active_path = app_root / "runtime-state" / "operations" / "active.json"
+    active_path.parent.mkdir(parents=True)
+    operation_id = "01K9T1B000A1B2C3D4E5F6G7H8"
+    active_path.write_text(
+        json.dumps(
+            {
+                "schemaVersion": 1,
+                "handoffProtocol": 1,
+                "writer": "electron",
+                "operationId": operation_id,
+                "status": "in_progress",
+                "stage": "verifying_boot",
+                "userDecisions": {
+                    "confirmedUninstalls": ["gone_a", "gone_b"],
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("AUTO_MAS_APP_ROOT", str(app_root))
+    monkeypatch.setenv("AUTO_MAS_OPERATION_ID", operation_id)
+    removed_resources: list[str] = []
+
+    async def remove_package(name: str) -> None:
+        removed_resources.append(name)
+
+    monkeypatch.setattr(PluginResources, "remove_package", remove_package)
+
+    await _PluginManager()._purge_confirmed_uninstalls()
+
+    assert [record.info.plugin_name for record in registry.values()] == ["stay"]
+    assert sorted(path.name for path in plugin_config_dir.iterdir()) == ["stay.yaml"]
+    assert sorted(removed_resources) == ["gone_a", "gone_b"]
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("managed", [False, True])
 async def test_bootstrap_core_with_separate_source_and_user_directories(
     isolated_app_paths, monkeypatch, tmp_path, managed

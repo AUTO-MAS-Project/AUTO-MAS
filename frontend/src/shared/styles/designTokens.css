@@ -1,0 +1,68 @@
+/* 全站视觉令牌：4px 间距刻度、0-4 级阴影、统一缓动与时长。 */
+:root {
+  /* Spacing Scale：4px 基准，4/8/12/16/20/24/32/40/48/64/80/96 */
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 20px;
+  --space-6: 24px;
+  --space-8: 32px;
+  --space-10: 40px;
+  --space-12: 48px;
+  --space-16: 64px;
+  --space-20: 80px;
+  --space-24: 96px;
+
+  /* Elevation Scale：多层投影，一层贴地 + 一层柔和扩散；阴影色用带透明度的墨黑。 */
+  --elevation-0: none;
+  --elevation-1: 0 1px 2px rgba(16, 17, 26, 0.06), 0 4px 12px -6px rgba(16, 17, 26, 0.08);
+  --elevation-2: 0 2px 4px rgba(16, 17, 26, 0.06), 0 8px 24px -8px rgba(16, 17, 26, 0.12);
+  --elevation-3: 0 4px 8px rgba(16, 17, 26, 0.07), 0 16px 40px -12px rgba(16, 17, 26, 0.16);
+  --elevation-4: 0 8px 16px rgba(16, 17, 26, 0.08), 0 28px 70px -22px rgba(16, 17, 26, 0.24);
+  --elevation-surface-highlight: var(--ant-color-bg-container);
+
+  /* Easing Curves：入场快出慢停、出场慢出快停、位移标准、弹性只用于小元素。 */
+  --ease-enter: cubic-bezier(0.22, 1, 0.36, 1);
+  --ease-exit: cubic-bezier(0.4, 0, 1, 1);
+  --ease-move: cubic-bezier(0.32, 0.72, 0, 1);
+  --ease-spring: cubic-bezier(0.34, 1.56, 0.64, 1);
+
+  /* Duration：微交互 100-200ms、组件过渡 250-350ms、大型动效 400-700ms。 */
+  --duration-micro: 150ms;
+  --duration-component: 300ms;
+  --duration-large: 500ms;
+}
+
+/* 暗色模式：用极淡投影托住层次，靠表面轻微提亮而不是重黑阴影区分海拔。 */
+html.dark {
+  --elevation-1:
+    0 1px 2px rgba(0, 0, 0, 0.2), 0 4px 12px -6px rgba(0, 0, 0, 0.28),
+    inset 0 1px 0 rgba(255, 255, 255, 0.06);
+  --elevation-2:
+    0 2px 4px rgba(0, 0, 0, 0.22), 0 8px 24px -8px rgba(0, 0, 0, 0.34),
+    inset 0 1px 0 rgba(255, 255, 255, 0.08);
+  --elevation-3:
+    0 4px 8px rgba(0, 0, 0, 0.24), 0 16px 40px -12px rgba(0, 0, 0, 0.4),
+    inset 0 1px 0 rgba(255, 255, 255, 0.08);
+  --elevation-4:
+    0 8px 16px rgba(0, 0, 0, 0.26), 0 28px 70px -22px rgba(0, 0, 0, 0.48),
+    inset 0 1px 0 rgba(255, 255, 255, 0.1);
+  --elevation-surface-highlight: color-mix(in srgb, var(--ant-color-bg-container) 92%, #fff);
+}
+
+/* 浮层海拔：下拉/气泡菜单 2 级，Popover/Drawer 3 级，Modal 4 级。 */
+html body .ant-dropdown .ant-dropdown-menu,
+html body .ant-select-dropdown,
+html body .ant-picker-dropdown .ant-picker-panel-container {
+  box-shadow: var(--elevation-2) !important;
+}
+
+html body .ant-popover .ant-popover-inner,
+html body .ant-drawer .ant-drawer-content {
+  box-shadow: var(--elevation-3) !important;
+}
+
+html body .ant-modal .ant-modal-content {
+  box-shadow: var(--elevation-4) !important;
+}

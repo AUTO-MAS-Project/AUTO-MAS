@@ -317,6 +317,7 @@ class _PluginManager:
             check_legacy_installation(Config.plugins_path)
             # ── 发现写注册表 → load 全部 → 按 enabled 启用 ──
             await discover.refresh()
+            await self._purge_confirmed_uninstalls()
             core_record = self._record_by_plugin_id(CORE_PLUGIN_NAME)
             if core_record is None:
                 raise PluginError(
@@ -436,6 +437,43 @@ class _PluginManager:
             self._source_worker_task = asyncio.create_task(self._source_worker())
             self._watcher = SourceWatcher(plugins_dir=Config.plugins_path)
             self._watcher.start()
+
+    async def _purge_confirmed_uninstalls(self) -> None:
+        """插件批次确认卸载后清理残留登记与配置。
+
+        受管环境的包由 Runtime 移除；重启后 ``discover.refresh`` 只会把缺失来源的旧登记
+        标记为 ``package_removed`` 并继续保留。仅在当前受管操作已确认卸载且包确实缺失时
+        删除这些登记，普通的手动缺失仍按原逻辑保留。
+        """
+        from app.core.config import Config
+        from app.core.operation_restore import confirmed_uninstalls
+
+        names = confirmed_uninstalls(Config.work_path)
+        if not names:
+            return
+        removed: list[tuple[str, str]] = []
+        for record in list(Config.plugin_registry.values()):
+            name = record.info.plugin_name
+            if (
+                name in names
+                and record.info.code_drift == PluginCodeDrift.PACKAGE_REMOVED
+            ):
+                removed.append((record.uid, name))
+        if not removed:
+            return
+        # 节点删除后旧 record 引用会失效，先快照名称再删登记。
+        for uid, _ in removed:
+            Config.plugin_registry.remove(uid)
+        await Config.plugin_registry.commit()
+        from app.core.i18n import PluginResources
+
+        for _, name in removed:
+            with contextlib.suppress(OSError):
+                (Config.config_path / "plugins" / f"{name}.yaml").unlink(
+                    missing_ok=True
+                )
+            await PluginResources.remove_package(name)
+            logger.info(f"插件 {name} 已确认卸载，清理残留登记与配置")
 
     def _remember_startup_error(self, record: PluginRecord, error: Exception) -> None:
         """只留异常类型名：初始化失败时健康接口仍开放，异常正文可能含本地路径或配置值，

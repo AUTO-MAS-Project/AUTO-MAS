@@ -18,5 +18,8 @@ const { t } = useI18n()
 <style scoped>
 .plugin-origin-tag {
   margin-inline-end: 0;
+  padding-inline: var(--space-2);
+  font-size: 12px;
+  line-height: 20px;
 }
 </style>

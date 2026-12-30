@@ -10,6 +10,7 @@ import asyncio
 import html
 import os
 import re
+import time
 from typing import Any
 from zipfile import BadZipFile
 
@@ -37,9 +38,16 @@ _NAME_HINTS = ("automas", "auto-mas", "auto_mas")
 _FETCH_CONCURRENCY = 8
 _SIMPLE_TIMEOUT = 45.0
 _PYPI = "https://pypi.org"
+_PYPISTATS = "https://pypistats.org"
 _CATALOG_URL = "https://data.auto-mas.top/api/v1/files/auto-mas/Client/plugins/download"
 _TRUSTED_CATALOG_HOSTS = frozenset({"data.auto-mas.top", "data2.auto-mas.top"})
 _ATTEMPTS = 3
+_STATS_FIELDS = frozenset({"size_bytes", "total_downloads"})
+_STATS_TIMEOUT = 8.0
+_STATS_TTL_SECONDS = 6 * 60 * 60
+_STATS_RETRY_TTL_SECONDS = 15 * 60
+# 进程内缓存：同一发行版 6 小时内不重复请求 PyPI，失败结果 15 分钟后重试。
+_stats_cache: dict[tuple[str, str], tuple[float, int | None, int | None]] = {}
 # 开发用：刚发到 PyPI 的插件，数据站目录和 PyPI 总索引都可能还没收录。默认不设（不补）；
 # 设为逗号分隔的发行包名时，刷新目录逐个读 PyPI 单包元数据补进目录，插件中心才能看到并安装。
 _EXTRA_PACKAGES_ENV = "AUTO_MAS_PLUGIN_EXTRA_PACKAGES"
@@ -105,6 +113,121 @@ async def _extra_drafts(present: set[str]) -> list[PluginMeta]:
     return drafts
 
 
+async def _fetch_wheel_size(
+    client: httpx.AsyncClient, package: str, version: str
+) -> int | None:
+    """读取指定版本的发行文件大小；优先取 wheel，缺 wheel 时退回源码包。"""
+    try:
+        response = await client.get(f"{_PYPI}/pypi/{package}/{version}/json")
+        if response.status_code == 404:
+            return None
+        response.raise_for_status()
+        data = response.json()
+    except (httpx.HTTPError, ValueError):
+        return None
+    urls = data.get("urls") if isinstance(data, dict) else None
+    if not isinstance(urls, list):
+        return None
+    wheels: list[int] = []
+    archives: list[int] = []
+    for item in urls:
+        if not isinstance(item, dict):
+            continue
+        size = item.get("size")
+        if not isinstance(size, int) or isinstance(size, bool) or size <= 0:
+            continue
+        archives.append(size)
+        if item.get("packagetype") == "bdist_wheel":
+            wheels.append(size)
+    candidates = wheels or archives
+    return max(candidates) if candidates else None
+
+
+async def _fetch_total_downloads(client: httpx.AsyncClient, package: str) -> int | None:
+    """读取 PyPI 累计下载次数（不含镜像）；pypistats 未收录时返回 None。"""
+    try:
+        response = await client.get(
+            f"{_PYPISTATS}/api/packages/{package}/overall?mirrors=false"
+        )
+        if response.status_code == 404:
+            return None
+        response.raise_for_status()
+        data = response.json()
+    except (httpx.HTTPError, ValueError):
+        return None
+    payload = data.get("data") if isinstance(data, dict) else None
+    if not isinstance(payload, list):
+        return None
+    total = 0
+    found = False
+    for item in payload:
+        if not isinstance(item, dict):
+            continue
+        # 请求已排除镜像，这里再限定分类，避免接口忽略参数时把镜像流量算进去。
+        if item.get("category") not in (None, "without_mirrors"):
+            continue
+        value = item.get("downloads")
+        if isinstance(value, int) and not isinstance(value, bool) and value >= 0:
+            total += value
+            found = True
+    return total if found else None
+
+
+async def _enrich_stats(drafts: list[PluginMeta]) -> list[PluginMeta]:
+    """补充市场卡片展示用的发行包大小与累计下载量。
+
+    统计来自外部公开接口，任何失败都只让对应字段缺失，不阻断目录刷新。
+    """
+    now = time.monotonic()
+    pending: list[tuple[PluginMeta, str, str]] = []
+    for draft in drafts:
+        package = package_key(draft.info.package_name or "")
+        version = str(draft.info.version or "").strip()
+        if not package or not version:
+            continue
+        cached = _stats_cache.get((package, version))
+        if cached is not None:
+            fetched_at, size, downloads = cached
+            ttl = (
+                _STATS_TTL_SECONDS
+                if (size is not None or downloads is not None)
+                else _STATS_RETRY_TTL_SECONDS
+            )
+            if now - fetched_at < ttl:
+                draft.info.size_bytes = size
+                draft.info.total_downloads = downloads
+                continue
+        pending.append((draft, package, version))
+    if not pending:
+        return drafts
+
+    sem = asyncio.Semaphore(_FETCH_CONCURRENCY)
+    async with httpx.AsyncClient(
+        timeout=httpx.Timeout(_STATS_TIMEOUT),
+        follow_redirects=True,
+        proxy=Config.proxy,
+        headers={"User-Agent": "AUTO-MAS-PluginMarket/2.0"},
+    ) as client:
+
+        async def one(draft: PluginMeta, package: str, version: str) -> None:
+            async with sem:
+                results = await asyncio.gather(
+                    _fetch_wheel_size(client, package, version),
+                    _fetch_total_downloads(client, package),
+                    return_exceptions=True,
+                )
+            size = results[0] if isinstance(results[0], int) else None
+            downloads = results[1] if isinstance(results[1], int) else None
+            _stats_cache[(package, version)] = (time.monotonic(), size, downloads)
+            draft.info.size_bytes = size
+            draft.info.total_downloads = downloads
+
+        await asyncio.gather(
+            *(one(draft, package, version) for draft, package, version in pending)
+        )
+    return drafts
+
+
 async def refresh() -> None:
     """先读数据站，失败时按后端成功记录排序查询发行源，首个完整结果作为本次目录的唯一依据。"""
     official = "AUTO_MAS_PLUGIN_INDEX_URL" not in os.environ
@@ -158,6 +281,7 @@ async def refresh() -> None:
             drafts += await _extra_drafts(
                 {package_key(item.info.package_name) for item in drafts}
             )
+            await _enrich_stats(drafts)
             await _replace_catalog(drafts)
             catalog.store_cache(cache, snapshot)
             logger.info(f"数据站插件目录刷新完成：{len(drafts)} 个插件")
@@ -181,25 +305,28 @@ async def _replace_catalog(
     async with config_manager.transaction():
         current = {_install_target(item): item for item in col.values()}
         order = []
+        synced_fields = ENTRY_FIELDS | PRESENTATION_FIELDS | _STATS_FIELDS
         for draft in sorted(drafts, key=_install_target):
             target = _install_target(draft)
             entry = current.get(target)
-            info = draft.info.model_dump(
-                mode="python", include=ENTRY_FIELDS | PRESENTATION_FIELDS
-            )
+            info = draft.info.model_dump(mode="python", include=synced_fields)
             if last_organizations and (
                 organization := last_organizations.get((target[0], target[1]))
             ):
                 info["publisher_organization"] = organization
+            if entry is not None:
+                # 统计接口临时失败时沿用同一版本的旧值，避免卡片信息闪烁消失。
+                if (
+                    info.get("size_bytes") is None
+                    and entry.info.version == draft.info.version
+                ):
+                    info["size_bytes"] = entry.info.size_bytes
+                if info.get("total_downloads") is None:
+                    info["total_downloads"] = entry.info.total_downloads
             if entry is None:
                 order.append(col.add(PluginMeta, payload={"info": info}))
                 continue
-            if (
-                entry.info.model_dump(
-                    mode="python", include=ENTRY_FIELDS | PRESENTATION_FIELDS
-                )
-                != info
-            ):
+            if entry.info.model_dump(mode="python", include=synced_fields) != info:
                 await entry.update(PluginMeta.build(info=info), check_visibility=False)
             order.append(entry.uid)
 
@@ -359,6 +486,7 @@ async def _refresh_pypi(
                 continue
 
             # 来源读取与提交分开：提交失败直接上抛，不能伪装成来源不可用再覆盖一次。
+            await _enrich_stats(drafts)
             await _replace_catalog(drafts, last_organizations=last_organizations)
             await mark_ok(source)
             logger.info(f"插件市场刷新完成：{len(drafts)} 个插件，来源：{source}")

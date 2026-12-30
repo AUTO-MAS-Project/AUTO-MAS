@@ -27,6 +27,10 @@ export type PluginRegistryDocument = {
     providedScript?: (PluginProvidedScriptType | null);
     frontend?: (PluginFrontendInfo | null);
     /**
+     * 插件包声明了可用的设置页界面（停用时也可据此显示管理入口）
+     */
+    hasSettingsUi?: boolean;
+    /**
      * 停用本插件及其级联下游时会删除的配置领域
      */
     disableImpact?: Array<'scripts' | 'games' | 'plans' | 'tools'>;

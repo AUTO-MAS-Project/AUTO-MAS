@@ -2,6 +2,7 @@
 import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { handleExternalLink } from '@/core/runtime/openExternal'
+import MarketTagList from './MarketTagList.vue'
 import {
   detailFieldKeys,
   joinSegments,
@@ -89,9 +90,7 @@ const textOf = (key: DetailFieldKey): string => {
       >
         <dt>{{ t(LABELS[key]) }}</dt>
         <dd v-if="key === 'tags'">
-          <a-space wrap :size="4">
-            <a-tag v-for="tag in view.tags" :key="tag" :bordered="false">{{ tag }}</a-tag>
-          </a-space>
+          <MarketTagList :tags="view.tags" wrap />
         </dd>
         <dd v-else-if="key === 'dependencies'">
           <div v-for="line in view.dependencies" :key="line" class="plugin-metadata-dependency">
@@ -140,7 +139,7 @@ const textOf = (key: DetailFieldKey): string => {
   display: flex;
   min-width: 0;
   flex-direction: column;
-  gap: 12px;
+  gap: var(--space-3);
   overflow-wrap: anywhere;
 }
 
@@ -151,7 +150,7 @@ const textOf = (key: DetailFieldKey): string => {
 .plugin-metadata-fields {
   display: grid;
   margin: 0;
-  gap: 12px 24px;
+  gap: var(--space-3) var(--space-6);
 }
 
 .plugin-metadata-field {
@@ -181,22 +180,22 @@ const textOf = (key: DetailFieldKey): string => {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 4px;
+  gap: var(--space-1);
 }
 
 .plugin-metadata-license-toggle {
   height: auto;
-  padding: 0 2px;
+  padding: 0 var(--space-1);
   font-size: 12px;
 }
 
 .plugin-metadata-license-full {
   max-height: 220px;
-  margin: 8px 0 0;
-  padding: 10px;
+  margin: var(--space-2) 0 0;
+  padding: var(--space-3);
   overflow: auto;
   border: 1px solid var(--ant-color-border-secondary);
-  border-radius: 6px;
+  border-radius: 8px;
   background: var(--ant-color-fill-tertiary);
   font-family: var(--font-monospace);
   font-size: 11px;
@@ -207,6 +206,6 @@ const textOf = (key: DetailFieldKey): string => {
 .plugin-metadata-links {
   display: flex;
   flex-wrap: wrap;
-  gap: 8px 20px;
+  gap: var(--space-2) var(--space-5);
 }
 </style>

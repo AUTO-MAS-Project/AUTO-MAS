@@ -55,10 +55,7 @@ function usePluginTexts(): PluginTextSource {
 /** 模型上下文提供应用图标与插件词条，跟随语言重新计算。 */
 export function usePluginModelContext(texts: PluginTextSource = usePluginTexts()) {
   const { locale } = useI18n()
-  return computed<PluginModelContext>(() => {
-    void locale.value
-    return { appIcon, texts }
-  })
+  return computed<PluginModelContext>(() => ({ appIcon, texts, locale: locale.value }))
 }
 
 /**

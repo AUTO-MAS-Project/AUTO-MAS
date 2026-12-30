@@ -78,10 +78,12 @@ export function usePluginBatch(
       if (connectionState().value === 'open') reloadWhenConnected()
     }
   })
+  let directFlights = 0
   onScopeDispose(() => {
     unlisten?.()
     offConnected()
-    if (state.value.phase === 'confirm' || state.value.phase === 'planning')
+    // 直达安装离页后仍由主进程继续；只有用户手动预览/确认中的草稿才随页面取消。
+    if (!directFlights && (state.value.phase === 'confirm' || state.value.phase === 'planning'))
       void api?.pluginBatchCancel(operationId.value).catch(() => {})
   })
 
@@ -157,6 +159,71 @@ export function usePluginBatch(
       operationId.value = undefined
   }
 
+  const needsAttention = (snapshot: PluginBatchSnapshot) =>
+    snapshot.phase === 'repair' ||
+    snapshot.phase === 'rolled_back' ||
+    (snapshot.phase === 'failed' && Boolean(snapshot.report))
+
+  /**
+   * 普通点击安装/卸载/更新的直达入口：沿用现有批量流程自动检查并确认，
+   * 正常情况不弹出批量面板；只有冲突、回滚或需要修复时才把面板打开。
+   */
+  async function runDirect(selection: PluginBatchSelection): Promise<PluginBatchSnapshot> {
+    if (!api) return { phase: 'failed', message: t('core.plugins.actionFailed') }
+    try {
+      if (!(await enabled())) return { phase: 'failed', message: t('core.plugins.actionFailed') }
+    } catch {
+      return { phase: 'failed', message: t('core.plugins.actionFailed') }
+    }
+    if (running.value || state.value.phase === 'confirm')
+      return { phase: 'failed', message: t('core.plugins.actionFailed') }
+
+    directFlights += 1
+    try {
+      const nextSelection: PluginBatchSelection = {
+        installs: selection.installs.map(item => ({ ...item })),
+        uninstalls: [...selection.uninstalls],
+      }
+      if (['done', 'rolled_back', 'failed', 'cancelled'].includes(state.value.phase)) {
+        state.value = { phase: 'idle' }
+        operationId.value = undefined
+      }
+      draft.value = nextSelection
+      open.value = false
+      try {
+        const preview = await api.pluginBatchPreview(nextSelection)
+        if (preview.operationId) operationId.value = preview.operationId
+        state.value = preview
+        if (preview.phase === 'confirm' && preview.plan?.changes.lockSha256) {
+          await api.pluginBatchConfirm(
+            preview.plan.operationId,
+            preview.plan.changes.lockSha256,
+            'wait'
+          )
+          try {
+            const settled = await api.pluginBatchStatus()
+            if (settled.snapshot) state.value = settled.snapshot
+          } catch {
+            // 状态事件仍会到达；读取失败时保留事件驱动的最新快照。
+          }
+        }
+        if (needsAttention(state.value)) open.value = true
+        return state.value
+      } catch (error) {
+        if (state.value.phase === 'confirm' || state.value.phase === 'planning')
+          void api.pluginBatchCancel?.().catch(() => {})
+        const failed: PluginBatchSnapshot = {
+          phase: 'failed',
+          message: apiErrorMessage(error, t('core.plugins.actionFailed')),
+        }
+        state.value = failed
+        return failed
+      }
+    } finally {
+      directFlights -= 1
+    }
+  }
+
   async function preview() {
     if (!api || running.value) return
     if (!count.value) {
@@ -200,6 +267,7 @@ export function usePluginBatch(
       await api?.pluginBatchCancel(operationId.value)
     } catch (error) {
       message.error(apiErrorMessage(error, t('core.plugins.actionFailed')))
+      throw error
     }
   }
 
@@ -219,6 +287,7 @@ export function usePluginBatch(
     remove,
     preview,
     confirm,
+    runDirect,
     edit,
     cancel,
   }

@@ -130,6 +130,18 @@ export interface PluginBatchSelection {
   uninstalls: readonly string[]
 }
 
+export interface PluginBatchProgress {
+  /** Runtime 上报的真实百分比（0–100），总量未知时缺省。 */
+  percent?: number
+  current?: number
+  total?: number
+  /** Runtime 当前阶段，例如下载依赖、同步环境。 */
+  stage?: string
+  /** 正在下载的条目或测速源 key。 */
+  item?: string
+  bytesPerSecond?: number
+}
+
 export interface PluginBatchSnapshot {
   transfer?: { item: string; percent?: number }
   results?: LifecycleResult[]
@@ -149,6 +161,7 @@ export interface PluginBatchSnapshot {
     | 'failed'
     | 'repair'
   message?: string
+  progress?: PluginBatchProgress
   plan?: StartupPlan
   report?: PluginConflictReport
   taskCount?: number | null

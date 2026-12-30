@@ -80,6 +80,49 @@ class PluginResourceManager:
             logger.warning(f"读取插件 {name} 的图标失败：{type(error).__name__}")
             return None
 
+    def has_settings_panel(self, name: str) -> bool:
+        """包内是否声明了可用的设置页，不依赖插件当前是否启用。"""
+        package = self._package_roots.get(name)
+        if package is None:
+            return False
+        root = package / "ui"
+        manifest = root / "manifest.json"
+        try:
+            if (
+                package.is_symlink()
+                or package.is_junction()
+                or root.is_symlink()
+                or root.is_junction()
+                or manifest.is_symlink()
+                or manifest.is_junction()
+            ):
+                return False
+            data = json.loads(manifest.read_bytes())
+        except (OSError, ValueError, RecursionError):
+            return False
+        if not isinstance(data, dict):
+            return False
+        pages = data.get("pages")
+        bindings = data.get("bindings")
+        if not isinstance(pages, dict) or not isinstance(bindings, list):
+            return False
+        for binding in bindings:
+            if not isinstance(binding, dict) or binding.get("surface") != "settings":
+                continue
+            page = binding.get("page", binding.get("surface"))
+            if not isinstance(page, str):
+                continue
+            clients = pages.get(page)
+            artifact = clients.get("web") if isinstance(clients, dict) else None
+            if (
+                isinstance(artifact, dict)
+                and artifact.get("panelApi") == 2
+                and isinstance(artifact.get("entry"), str)
+                and artifact["entry"].endswith(".js")
+            ):
+                return True
+        return False
+
     async def remove_package(self, name: str) -> None:
         """卸载成功后撤下词表，并通过现有语言修订通知刷新客户端。"""
         self._package_roots.pop(name, None)

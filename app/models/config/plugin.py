@@ -383,6 +383,12 @@ class PluginMeta(ConfigEntry):
         publisher_organization: Annotated[
             str | None, ui(visibility=UiVisibility.DISABLE)
         ] = Field(default=None, description="官方目录核对的 PyPI 组织")
+        size_bytes: Annotated[int | None, ui(visibility=UiVisibility.DISABLE)] = Field(
+            default=None, description="当前发行版 wheel 大小（字节）"
+        )
+        total_downloads: Annotated[int | None, ui(visibility=UiVisibility.DISABLE)] = (
+            Field(default=None, description="PyPI 累计下载次数（不含镜像）")
+        )
         # 从当前注册记录投影安装版本，随安装结果回读，不写入市场目录。
         installed_version: Annotated[
             Virtual[str | None], ui(visibility=UiVisibility.DISABLE)

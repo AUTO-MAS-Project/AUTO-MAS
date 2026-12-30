@@ -186,6 +186,10 @@ class PluginRegistryDocument(ConfigPayload[PluginRecord]):
     )
     providedScript: PluginProvidedScriptType | None = None
     frontend: PluginFrontendInfo | None = None
+    hasSettingsUi: bool = Field(
+        default=False,
+        description="插件包声明了可用的设置页界面（停用时也可据此显示管理入口）",
+    )
     disableImpact: list[Literal["scripts", "games", "plans", "tools"]] = Field(
         default_factory=list,
         description="停用本插件及其级联下游时会删除的配置领域",
@@ -380,6 +384,9 @@ async def get_plugin_registry(
                 "isAdapter": Plugin.is_adapter(col[uid]),
                 "providedScript": _provided_script(col[uid]),
                 "frontend": _plugin_frontend(col[uid]),
+                "hasSettingsUi": PluginResources.has_settings_panel(
+                    col[uid].info.plugin_name
+                ),
                 "disableImpact": Plugin.disable_impact(col[uid]),
                 **Plugin.dependency_view(col[uid]),
                 **col[uid].model_dump(mode="json", context={"audience": "api"}),

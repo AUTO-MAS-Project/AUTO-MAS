@@ -27,12 +27,13 @@ const ROW_PHASE: Record<InstallPhase, Pick<PluginStatus, 'labelKey' | 'tone'> | 
   // 已完成不挂标签，见 updatePhaseStatus。
   succeeded: null,
   failed: { labelKey: 'core.plugins.installPhase.failed', tone: 'error' },
+  cancelled: { labelKey: 'core.plugins.installPhase.cancelled', tone: 'default' },
 }
 
-/** 行内阶段标签；没有任务时返回 null，不显示。 */
+/** 行内阶段标签；没有任务时返回 null，不显示。取消和完成都不在卡片上遗留结果。 */
 export function updatePhaseStatus(task: InstallTask | null): PluginStatus | null {
   // 已完成的行还留在可更新列表里，只可能是又出了新版本或回读失败：只留按钮，不再挂「已完成」。
-  if (!task || task.phase === 'succeeded') return null
+  if (!task || task.phase === 'succeeded' || task.phase === 'cancelled') return null
   const known = ROW_PHASE[task.phase]
   if (known) return { ...known, raw: task.phase }
   return {
@@ -49,6 +50,17 @@ export function updatePhaseStatus(task: InstallTask | null): PluginStatus | null
 export function showsUpdateButton(entry: MarketEntryView, task: InstallTask | null): boolean {
   if (!actionVisible(entry, 'install')) return false
   return !isInstallPhaseActive(task?.phase)
+}
+
+/** 「一键更新」：已安装页签中的可更新项按目录顺序排队，只要有一项可执行就可点。 */
+export function updateAllState(updates: readonly PluginUpdateView[]) {
+  const targets = updates.flatMap(item =>
+    actionVisible(item.entry, 'install') ? [item.entry] : []
+  )
+  return {
+    targets,
+    editable: targets.some(entry => actionEditable(entry, 'install')),
+  }
 }
 
 /** 「全部更新」：界面提示里有安装操作的可更新项按目录顺序排队；至少两项时出现，其中有可执行的才可点。 */

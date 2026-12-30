@@ -69,9 +69,7 @@ const routes: RouteRecordRaw[] = [
   },
   {
     path: '/plugins/updates',
-    name: 'PluginUpdates',
-    component: PluginCenterView,
-    meta: { title: '插件更新', viewKey: PLUGIN_CENTER_VIEW_KEY },
+    redirect: { name: 'Plugins' },
   },
   {
     path: '/plugins/:pluginId/settings',

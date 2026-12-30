@@ -16,6 +16,7 @@ from app.core.operation_backup import inventory, publish_backup, source_digest
 from app.core.operation_restore import (
     ROOTS,
     check_location,
+    confirmed_uninstalls,
     managed_startup,
     validate_entries,
 )
@@ -304,6 +305,31 @@ def test_managed_start_skips_legacy_upgrade_backup(operation, monkeypatch):
     record["status"] = "cancelled"
     manifest.write_text(json.dumps(record))
     assert not managed_startup(root)
+
+
+def test_confirmed_uninstalls_only_reads_active_batch_decisions(operation):
+    root, manifest = operation
+    assert confirmed_uninstalls(root) == set()
+    base = {
+        "schemaVersion": 1,
+        "handoffProtocol": 1,
+        "writer": "electron",
+        "operationId": ID,
+        "kind": "online_plugin_batch",
+        "status": "in_progress",
+        "stage": "verifying_boot",
+        "userDecisions": {
+            "confirmedUninstalls": ["ldplayer_adapter", "", 3, "baah_adapter"]
+        },
+    }
+    manifest.write_text(json.dumps(base))
+    assert confirmed_uninstalls(root) == {"ldplayer_adapter", "baah_adapter"}
+    manifest.write_text(json.dumps(base | {"stage": "rolling_back"}))
+    assert confirmed_uninstalls(root) == set()
+    manifest.write_text(json.dumps(base | {"status": "completed"}))
+    assert confirmed_uninstalls(root) == set()
+    manifest.write_text(json.dumps(base | {"userDecisions": None}))
+    assert confirmed_uninstalls(root) == set()
 
 
 def test_online_backup_reserves_restore_space(operation, monkeypatch):

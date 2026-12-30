@@ -57,6 +57,14 @@ export type PluginMeta_info = {
      * 官方目录核对的 PyPI 组织
      */
     readonly publisher_organization?: (string | null);
+    /**
+     * 当前发行版 wheel 大小（字节）
+     */
+    readonly size_bytes?: (number | null);
+    /**
+     * PyPI 累计下载次数（不含镜像）
+     */
+    readonly total_downloads?: (number | null);
     readonly installed_version?: (string | null);
     readonly update_available?: (boolean | null);
     /**

@@ -1,10 +1,13 @@
 import { computed, h, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useNavigateTo } from '@/core/navigation/navigateTo'
+import { message } from 'ant-design-vue'
 import { openConfirm } from '@/shared/composables/useConfirm'
+import { apiErrorMessage } from '@/core/api/apiResult'
 import {
-  actionEditable,
   LIFECYCLE_LABEL_KEYS,
+  actionEditable,
+  actionVisible,
   lifecycleAffected,
   lifecycleCascade,
   lifecycleCascadeUsage,
@@ -23,6 +26,11 @@ interface LifecycleGuard {
   action: GuardedAction
 }
 
+const CONFIRM_TITLE_KEYS: Record<GuardedAction, string> = {
+  disable: 'core.plugins.disableConfirmTitle',
+  uninstall: 'core.plugins.uninstallConfirmTitle',
+}
+
 const isBlocked = (decision: LifecycleDecision) =>
   decision.kind === 'blockedInUse' ||
   decision.kind === 'blockedCascade' ||
@@ -36,7 +44,7 @@ const isBlocked = (decision: LifecycleDecision) =>
 export function useInstalledActions() {
   const navigateTo = useNavigateTo()
   const { t } = useI18n()
-  const { data, installation, lock, runLifecycle, batch } = usePluginCenter()
+  const { data, installation, lock, runLifecycle, runLifecycleBatch, batch } = usePluginCenter()
   const guard = ref<LifecycleGuard | null>(null)
 
   /** 本插件及连带范围里各专项的用量一起判断。 */
@@ -58,13 +66,17 @@ export function useInstalledActions() {
   /** 确认文案后面列出本插件及连带范围里各专项名下会一并删除的托管与计划表。 */
   const confirmContent = (
     view: InstalledPluginView,
+    action: GuardedAction,
     scopes: DisableScope[]
   ) => {
-    const text = t('core.plugins.disableConfirmContent', {
-      name: view.name,
-      scopes: scopes.map(scope => t(`core.plugins.disableScope.${scope}`)).join(' / '),
-    })
-    const { scripts, plans } = lifecycleAffected('disable', view, data.installed.value, data.usageOf)
+    const text =
+      action === 'uninstall'
+        ? t('core.plugins.uninstallConfirmContent', { name: view.name })
+        : t('core.plugins.disableConfirmContent', {
+            name: view.name,
+            scopes: scopes.map(scope => t(`core.plugins.disableScope.${scope}`)).join(' / '),
+          })
+    const { scripts, plans } = lifecycleAffected(action, view, data.installed.value, data.usageOf)
     if (!scripts.length && !plans) return text
     const items = [
       ...scripts,
@@ -82,13 +94,13 @@ export function useInstalledActions() {
     ])
   }
 
-  const confirm = (view: InstalledPluginView, scopes: DisableScope[]) =>
-    // 卸载由 Runtime 批次预览并确认。
+  const confirm = (view: InstalledPluginView, action: GuardedAction, scopes: DisableScope[]) =>
+    // 沿用原有确认文案：卸载始终提示删除配置，停用列出后端给的影响范围；两者都列出连带删除的托管、计划表。
     openConfirm({
       tone: 'danger',
-      title: t('core.plugins.disableConfirmTitle'),
-      description: confirmContent(view, scopes),
-      okText: t(LIFECYCLE_LABEL_KEYS.disable),
+      title: t(CONFIRM_TITLE_KEYS[action]),
+      description: confirmContent(view, action, scopes),
+      okText: t(LIFECYCLE_LABEL_KEYS[action]),
       cancelText: t('core.common.cancel'),
     })
 
@@ -101,11 +113,35 @@ export function useInstalledActions() {
       guard.value = { uid: view.uid, action }
       return false
     }
-    if (action === 'uninstall')
-      return !!view.pluginId && view.drift !== 'package_removed' && actionEditable(view, action)
-        ? batch.queueUninstall(view.pluginId)
-        : false
-    if (decision.kind === 'confirm' && !(await confirm(view, decision.scopes))) return false
+    if (action === 'uninstall') {
+      let canBatch = false
+      try {
+        canBatch = await batch.enabled()
+      } catch {
+        return false
+      }
+      if (canBatch) {
+        if (!view.pluginId || view.drift === 'package_removed') return false
+        if (!lock.acquire({ uid: view.uid, action })) return false
+        try {
+          const result = await batch.runDirect({ installs: [], uninstalls: [view.pluginId] })
+          const succeeded = result.phase === 'done'
+          if (succeeded) {
+            message.success(t('core.plugins.state.unloaded'))
+            await data.reload()
+          } else if (result.phase === 'rolled_back') {
+            message.error(t('bootstrap.pluginBatch.rolledBack'))
+          } else if (result.phase === 'failed' && !result.report) {
+            message.error(result.message || t('core.plugins.actionFailed'))
+          }
+          return succeeded
+        } finally {
+          lock.release()
+        }
+      }
+    }
+    if (action === 'uninstall') return false
+    if (decision.kind === 'confirm' && !(await confirm(view, action, decision.scopes))) return false
     return runLifecycle(view, action)
   }
 
@@ -140,6 +176,162 @@ export function useInstalledActions() {
     return proceed(target, action, decide(target, action))
   }
 
+  const batchConfirmContent = (action: GuardedAction, views: readonly InstalledPluginView[]) =>
+    h('div', [
+      h(
+        'p',
+        t(
+          action === 'uninstall'
+            ? 'core.plugins.batch.uninstallContent'
+            : 'core.plugins.batch.disableContent'
+        )
+      ),
+      h(
+        'ul',
+        { style: 'margin: 4px 0 0; padding-left: 20px' },
+        views.map(view => h('li', view.name))
+      ),
+    ])
+
+  const reloadUsageIfNeeded = async (
+    views: readonly InstalledPluginView[],
+    action: GuardedAction
+  ): Promise<InstalledPluginView[] | null> => {
+    const needsUsage = views.some(
+      view => view.binding !== null || lifecycleCascade(action, view).length > 0
+    )
+    if (!needsUsage) return [...views]
+    if (!lock.acquire({ uid: views[0].uid, action })) return null
+    try {
+      await data.reloadUsage()
+    } finally {
+      lock.release()
+    }
+    return views.flatMap(view => data.installed.value.find(item => item.uid === view.uid) ?? [])
+  }
+
+  const batchEnable = async (views: readonly InstalledPluginView[]): Promise<boolean> => {
+    const targets = views.filter(
+      view => actionVisible(view, 'enable') && actionEditable(view, 'enable')
+    )
+    if (!targets.length) return false
+    const result = await runLifecycleBatch(targets, 'enable')
+    if (result.failed === 0) {
+      message.success(t('core.plugins.batch.enableDone', { count: result.succeeded }))
+      return true
+    }
+    if (result.succeeded > 0) {
+      message.warning(
+        t('core.plugins.batch.partial', {
+          succeeded: result.succeeded,
+          failed: result.failed,
+        })
+      )
+    } else {
+      message.error(apiErrorMessage(result.error, t('core.plugins.batch.failed')))
+    }
+    return false
+  }
+
+  const batchDisable = async (views: readonly InstalledPluginView[]): Promise<boolean> => {
+    const initial = views.filter(
+      view => actionVisible(view, 'disable') && actionEditable(view, 'disable')
+    )
+    if (!initial.length) return false
+    const latest = await reloadUsageIfNeeded(initial, 'disable')
+    if (!latest?.length) return false
+    const blocked = latest.find(view => isBlocked(decide(view, 'disable')))
+    if (blocked) {
+      message.warning(t('core.plugins.batch.blocked', { name: blocked.name }))
+      return false
+    }
+    const needsConfirm = latest.some(view => decide(view, 'disable').kind === 'confirm')
+    if (
+      needsConfirm &&
+      !(await openConfirm({
+        tone: 'danger',
+        title: t('core.plugins.batch.disableTitle', { count: latest.length }),
+        description: batchConfirmContent('disable', latest),
+        okText: t('core.plugins.disable'),
+        cancelText: t('core.common.cancel'),
+      }))
+    )
+      return false
+    const result = await runLifecycleBatch(latest, 'disable')
+    if (result.failed === 0) {
+      message.success(t('core.plugins.batch.disableDone', { count: result.succeeded }))
+      return true
+    }
+    if (result.succeeded > 0) {
+      message.warning(
+        t('core.plugins.batch.partial', {
+          succeeded: result.succeeded,
+          failed: result.failed,
+        })
+      )
+    } else {
+      message.error(apiErrorMessage(result.error, t('core.plugins.batch.failed')))
+    }
+    return false
+  }
+
+  const batchUninstall = async (views: readonly InstalledPluginView[]): Promise<boolean> => {
+    const initial = views.filter(
+      view =>
+        !view.core &&
+        view.pluginId !== null &&
+        view.drift !== 'package_removed' &&
+        actionVisible(view, 'uninstall') &&
+        actionEditable(view, 'uninstall')
+    )
+    if (!initial.length) return false
+    const latest = await reloadUsageIfNeeded(initial, 'uninstall')
+    if (!latest?.length) return false
+    const blocked = latest.find(view => isBlocked(decide(view, 'uninstall')))
+    if (blocked) {
+      message.warning(t('core.plugins.batch.blocked', { name: blocked.name }))
+      return false
+    }
+    if (
+      !(await openConfirm({
+        tone: 'danger',
+        title: t('core.plugins.batch.uninstallTitle', { count: latest.length }),
+        description: batchConfirmContent('uninstall', latest),
+        okText: t('core.plugins.uninstall'),
+        cancelText: t('core.common.cancel'),
+      }))
+    )
+      return false
+
+    let canBatch = false
+    try {
+      canBatch = await batch.enabled()
+    } catch {
+      return false
+    }
+    if (canBatch) {
+      const pluginIds = latest.flatMap(view => (view.pluginId ? [view.pluginId] : []))
+      if (!pluginIds.length || !lock.acquire({ uid: latest[0].uid, action: 'uninstall' }))
+        return false
+      try {
+        const result = await batch.runDirect({ installs: [], uninstalls: pluginIds })
+        if (result.phase === 'done') {
+          message.success(t('core.plugins.batch.uninstallDone', { count: latest.length }))
+          await data.reload()
+          return true
+        }
+        if (result.phase === 'rolled_back') message.error(t('bootstrap.pluginBatch.rolledBack'))
+        else if (result.phase === 'failed' && !result.report)
+          message.error(result.message || t('core.plugins.actionFailed'))
+        return false
+      } finally {
+        lock.release()
+      }
+    }
+
+    return false
+  }
+
   const upgrade = (view: InstalledPluginView): Promise<boolean> =>
     view.upgrade ? installation.install(view.upgrade.document) : Promise.resolve(false)
 
@@ -165,5 +357,8 @@ export function useInstalledActions() {
     retryUsage: () => data.reloadUsage(),
     request,
     upgrade,
+    batchEnable,
+    batchDisable,
+    batchUninstall,
   }
 }

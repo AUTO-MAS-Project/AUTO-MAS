@@ -15,6 +15,13 @@ import {
 } from '@/core/plugins/pluginScriptTypes'
 import { isRemoteWeb } from '@/core/runtime/environment'
 import { pluginActionHint, pluginToggleChecked } from './configActions'
+import {
+  curatedPluginTags,
+  isMarketPrimaryTagId,
+  normalizePluginTags,
+  primaryMarketTagTone,
+  type MarketPrimaryTagId,
+} from './pluginMarketTags'
 
 /**
  * 插件中心的视图模型与缺声明回落。
@@ -24,22 +31,8 @@ import { pluginActionHint, pluginToggleChecked } from './configActions'
  */
 
 export type PluginCategory = 'core' | 'specialized' | 'extension' | 'local'
-const PLUGIN_CATEGORY_ORDER: readonly PluginCategory[] = [
-  'core',
-  'specialized',
-  'extension',
-  'local',
-]
 export type InstalledFilter = 'all' | 'official' | 'update' | 'fault'
 export const INSTALLED_FILTERS: readonly InstalledFilter[] = ['all', 'official', 'update', 'fault']
-export type InstalledCategoryFilter = 'all' | PluginCategory
-export const INSTALLED_CATEGORY_FILTERS: readonly InstalledCategoryFilter[] = [
-  'all',
-  'core',
-  'specialized',
-  'extension',
-  'local',
-]
 export type InstalledStatusFilter = 'all' | 'enabled' | 'disabled' | 'update' | 'fault'
 export const INSTALLED_STATUS_FILTERS: readonly InstalledStatusFilter[] = [
   'all',
@@ -75,6 +68,8 @@ export interface PluginTextSource {
 export interface PluginModelContext {
   /** 核心插件使用的应用图标地址。 */
   appIcon: string
+  /** 当前界面语言，用于选择精选标签的本地化文案。 */
+  locale: string
   texts: PluginTextSource
 }
 
@@ -120,6 +115,8 @@ interface PluginCommonView {
   author: string | null
   license: string | null
   tags: string[]
+  /** 主标签归一化后的分类；不在既有主标签内的插件统一为 other。 */
+  primaryTagId: MarketPrimaryTagId
   packageName: string | null
   links: PluginLink[]
   /** 注册表或目录里的 requires_dist 原文。 */
@@ -141,6 +138,10 @@ export interface MarketEntryView extends PluginCommonView {
   installed: boolean
   /** 只取后端 update_available === true，前端不比较版本号。 */
   updateAvailable: boolean
+  /** 当前发行包大小（字节）；统计接口暂不可用时为 null。 */
+  sizeBytes: number | null
+  /** PyPI 累计下载次数（不含镜像）；未收录时为 null。 */
+  totalDownloads: number | null
   document: PluginCatalogDocument
 }
 
@@ -248,13 +249,24 @@ function resolveDescription(
   return firstText(pluginId ? texts.text(pluginId, 'description') : undefined, info.description)
 }
 
+/** 标签优先取本地精选标签表（主标签在前、副标签在后），不在表里再回落插件词条与目录标签。 */
 function resolveTags(
   info: { plugin_name?: string | null; tags?: readonly string[] | null },
-  texts: PluginTextSource
+  texts: PluginTextSource,
+  locale?: string
 ): string[] {
   const pluginId = firstText(info.plugin_name)
+  if (pluginId) {
+    const curated = curatedPluginTags(pluginId, locale)
+    if (curated) return curated
+  }
   const localized = pluginId ? texts.tags(pluginId) : undefined
-  return localized ? textList(localized) : textList(info.tags)
+  return normalizePluginTags(localized ? textList(localized) : textList(info.tags), locale)
+}
+
+function resolvePrimaryTagId(tags: readonly string[]): MarketPrimaryTagId {
+  const tone = primaryMarketTagTone(primaryTag(tags) ?? '')
+  return tone === 'default' ? 'other' : tone
 }
 
 /** 同一个标识每次落到同一种颜色（FNV-1a）。 */
@@ -362,7 +374,8 @@ export function toMarketViews(
   const registryById = new Map<string, PluginRegistryDocument>()
   for (const [, document] of documentsOf(registry)) {
     const id = firstText(document?.info?.plugin_name)
-    if (id && document) registryById.set(id, document)
+    if (id && document && document.info?.code_drift !== 'package_removed')
+      registryById.set(id, document)
   }
   return documentsOf(catalog).map(([uid, document]) => {
     const info = document?.info ?? {}
@@ -373,6 +386,7 @@ export function toMarketViews(
     const organization = firstText(info.publisher_organization)
     const official = organization === 'auto-mas'
     const installedVersion = firstText(info.installed_version)
+    const tags = resolveTags(info, context.texts, context.locale)
     return {
       kind: 'market',
       releaseNotes: (info.changelog ?? []).filter(
@@ -391,7 +405,8 @@ export function toMarketViews(
       version: firstText(info.version),
       author: firstText(info.author),
       license: firstText(info.license),
-      tags: resolveTags(info, context.texts),
+      tags,
+      primaryTagId: resolvePrimaryTagId(tags),
       packageName,
       links: pluginLinks(info),
       dependencies: textList(info.requires_dist),
@@ -414,6 +429,18 @@ export function toMarketViews(
       installedVersion,
       installed: installedVersion !== null,
       updateAvailable: info.update_available === true,
+      sizeBytes:
+        typeof info.size_bytes === 'number' &&
+        Number.isFinite(info.size_bytes) &&
+        info.size_bytes > 0
+          ? info.size_bytes
+          : null,
+      totalDownloads:
+        typeof info.total_downloads === 'number' &&
+        Number.isFinite(info.total_downloads) &&
+        info.total_downloads >= 0
+          ? info.total_downloads
+          : null,
       document: document ?? { uid, ui: {} },
     }
   })
@@ -439,7 +466,11 @@ export function toInstalledViews(
   market: readonly MarketEntryView[],
   context: PluginModelContext
 ): InstalledPluginView[] {
-  return documentsOf(registry).map(([uid, document]) => {
+  // 来源缺失的登记只用于保留配置供恢复，不算已安装条目。
+  const installed = documentsOf(registry).filter(
+    ([, document]) => document?.info?.code_drift !== 'package_removed'
+  )
+  return installed.map(([uid, document]) => {
     const info = document?.info ?? {}
     const pluginId = firstText(info.plugin_name)
     const binding = getPluginAdapterBinding(document)
@@ -467,6 +498,7 @@ export function toInstalledViews(
     // 目录条目自己也没有名称时它的 name 就是插件标识，不算兜底。
     const catalogName = catalogEntry && catalogEntry.name !== pluginId ? catalogEntry.name : null
     const name = resolvePluginName(uid, info, context.texts, catalogName)
+    const tags = resolveTags(info, context.texts, context.locale)
     return {
       kind: 'installed',
       // 两份查询可独立刷新，只有目录中记录的安装身份仍匹配时才回看该版。
@@ -488,7 +520,8 @@ export function toInstalledViews(
       version: firstText(info.version),
       author: firstText(info.author),
       license: firstText(info.license),
-      tags: resolveTags(info, context.texts),
+      tags,
+      primaryTagId: resolvePrimaryTagId(tags),
       packageName,
       links: pluginLinks(info),
       dependencies: textList(info.requires_dist),
@@ -828,13 +861,6 @@ export function matchesInstalledFilter(view: InstalledPluginView, filter: Instal
   return true
 }
 
-export function matchesInstalledCategory(
-  view: Pick<InstalledPluginView, 'category'>,
-  filter: InstalledCategoryFilter
-) {
-  return filter === 'all' || view.category === filter
-}
-
 export function matchesInstalledStatus(
   view: Pick<InstalledPluginView, 'state' | 'fault' | 'upgrade'>,
   filter: InstalledStatusFilter
@@ -852,38 +878,36 @@ export function matchesMarketFilter(view: MarketEntryView, filter: MarketFilter)
   return true
 }
 
-export interface MarketTagOption {
-  tag: string
-  count: number
-}
-
-/** 统计市场目录里所有真实标签及出现次数，按频次降序、同频次按字母序排列。 */
-export function collectMarketTags(
-  market: readonly Pick<MarketEntryView, 'tags'>[]
-): MarketTagOption[] {
-  const counts = new Map<string, number>()
-  for (const entry of market) {
-    const seen = new Set<string>()
-    for (const raw of entry.tags) {
-      const tag = raw.trim()
-      if (!tag || seen.has(tag)) continue
-      seen.add(tag)
-      counts.set(tag, (counts.get(tag) ?? 0) + 1)
-    }
+/** 主标签固定排在标签列表第一位；过滤空标签后取第一项。 */
+function primaryTag(tags: readonly string[]): string | null {
+  for (const raw of tags) {
+    const tag = raw.trim()
+    if (tag) return tag
   }
-  return [...counts.entries()]
-    .map(([tag, count]) => ({ tag, count }))
-    .sort((a, b) => b.count - a.count || (a.tag < b.tag ? -1 : a.tag > b.tag ? 1 : 0))
+  return null
 }
 
-export function matchesMarketTag(
-  view: Pick<MarketEntryView, 'tags'>,
+/** 标签筛选只匹配归一化后的主标签；可传主标签 id 或任意界面语言的主标签文案。 */
+export function matchesPrimaryTag(
+  view: Pick<PluginView, 'tags' | 'primaryTagId'>,
   selectedTag: string | null | undefined
 ) {
   const needle = firstText(selectedTag)
   if (!needle) return true
-  return view.tags.some(tag => tag.trim() === needle)
+  const tone = isMarketPrimaryTagId(needle) ? needle : primaryMarketTagTone(needle)
+  if (tone !== 'default') return view.primaryTagId === tone
+  return primaryTag(view.tags) === needle
 }
+
+export const matchesMarketTag = (
+  view: Pick<MarketEntryView, 'tags' | 'primaryTagId'>,
+  selectedTag: string | null | undefined
+) => matchesPrimaryTag(view, selectedTag)
+
+export const matchesInstalledTag = (
+  view: Pick<InstalledPluginView, 'tags' | 'primaryTagId'>,
+  selectedTag: string | null | undefined
+) => matchesPrimaryTag(view, selectedTag)
 
 /** 装机必备推荐条目：仅展示尚未安装的预设官方插件，按 FEATURED_PLUGIN_IDS 顺序返回。 */
 export function featuredMarketEntries(market: readonly MarketEntryView[]): MarketEntryView[] {
@@ -898,16 +922,23 @@ export function featuredMarketEntries(market: readonly MarketEntryView[]): Marke
 }
 
 export interface PluginGroup {
-  category: PluginCategory
+  /** 归一化主标签；未匹配既有主标签的插件统一归入 other。 */
+  tagId: MarketPrimaryTagId
   views: InstalledPluginView[]
 }
 
-/** 按核心、专项适配、扩展、本地源码分组，组内保持注册表顺序，空组不出现。 */
+/** 按主标签分组，组内与组间均保持首次出现的顺序，空组不出现。 */
 export function groupInstalled(views: readonly InstalledPluginView[]): PluginGroup[] {
-  return PLUGIN_CATEGORY_ORDER.map(category => ({
-    category,
-    views: views.filter(view => view.category === category),
-  })).filter(group => group.views.length > 0)
+  const groups = new Map<MarketPrimaryTagId, InstalledPluginView[]>()
+  for (const view of views) {
+    const bucket = groups.get(view.primaryTagId)
+    if (bucket) bucket.push(view)
+    else groups.set(view.primaryTagId, [view])
+  }
+  return [...groups.entries()].map(([tagId, items]) => ({
+    tagId,
+    views: items,
+  }))
 }
 
 // ---------- 市场栅格 ----------
@@ -975,6 +1006,12 @@ export const pluginSettingsGroups = (config?: PluginConfigDocument | null) =>
 export const showSettingsEntry = (visibility: SettingsVisibility) =>
   visibility === 'visible' || visibility === 'unknown'
 
+/** 包内声明了设置页的插件（如更好的MAS）即使停用也保留管理入口，其余按配置可见性判断。 */
+export const showPluginSettingsEntry = (
+  view: Pick<InstalledPluginView, 'document'>,
+  visibility: SettingsVisibility
+) => view.document.hasSettingsUi === true || showSettingsEntry(visibility)
+
 // ---------- 安装阶段 ----------
 
 export type InstallPhase =
@@ -985,6 +1022,7 @@ export type InstallPhase =
   | 'recovering'
   | 'succeeded'
   | 'failed'
+  | 'cancelled'
 
 export const isInstallPhaseActive = (phase: InstallPhase | null | undefined) =>
   phase === 'queued' ||

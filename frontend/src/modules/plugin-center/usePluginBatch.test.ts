@@ -1,7 +1,7 @@
 import { effectScope } from 'vue'
 import { afterEach, expect, it, vi } from 'vite-plus/test'
 import type { PluginCatalogDocument } from '@/api'
-import { usePluginInstallation } from './usePluginInstallation'
+import type { PluginBatchSnapshot } from '../../../electron/services/runtime/pluginConflictReport'
 import { usePluginBatch } from './usePluginBatch'
 
 const connected = vi.hoisted(() => vi.fn((_callback: () => void) => () => {}))
@@ -25,15 +25,17 @@ it('一个预览发送普通 IPC 值，包含市场安装、全部更新以及�
   const scope = effectScope()
   try {
     const batch = scope.run(() => usePluginBatch(async () => {}))!
-    const installation = usePluginInstallation(batch, () => false)
     const row = (name: string, version: string) =>
       ({
         ui: { hints: { info: [{ field: 'install', editable: true }] } },
         uid: 'uid-' + name,
         info: { plugin_name: name, version, package_name: name + '-dist' },
       }) as PluginCatalogDocument
-    await installation.install(row('install', '1.0'))
-    await installation.installSequence([row('update', '2.0'), row('update-again', '3.0'), {uid: 'hidden'} as PluginCatalogDocument])
+    await batch.queueInstalls([row('install', '1.0')])
+    await batch.queueInstalls([
+      row('update', '2.0'),
+      row('update-again', '3.0'),
+    ])
     await batch.queueUninstall('uninstall')
     await batch.preview()
     expect(preview).toHaveBeenCalledTimes(1)
@@ -50,6 +52,48 @@ it('一个预览发送普通 IPC 值，包含市场安装、全部更新以及�
       ],
       uninstalls: ['uninstall'],
     })
+  } finally {
+    scope.stop()
+  }
+})
+
+it('普通安装自动检查并确认，成功时不打开批量面板', async () => {
+  let snapshot: PluginBatchSnapshot = { phase: 'idle' }
+  const confirm = vi.fn(async () => {
+    snapshot = { phase: 'done', operationId: 'op-1' }
+  })
+  const preview = vi.fn(async (selection: PluginBatchSnapshot['selection']) => {
+    snapshot = {
+      phase: 'confirm',
+      operationId: 'op-1',
+      selection,
+      plan: {
+        operationId: 'op-1',
+        choices: [],
+        changes: { lockSha256: 'lock-1', uninstalls: [], resolved: [] },
+      },
+    } as PluginBatchSnapshot
+    return snapshot
+  })
+  vi.stubGlobal('window', {
+    electronAPI: {
+      pluginBatchStatus: async () => ({ available: true, snapshot }),
+      pluginBatchPreview: preview,
+      pluginBatchConfirm: confirm,
+      onPluginBatch: () => () => {},
+    },
+  })
+  const scope = effectScope()
+  try {
+    const batch = scope.run(() => usePluginBatch(async () => {}))!
+    const result = await batch.runDirect({
+      installs: [{ uid: 'uid-demo', pluginName: 'demo', packageName: 'demo-dist', version: '1.0' }],
+      uninstalls: [],
+    })
+    expect(preview).toHaveBeenCalledOnce()
+    expect(confirm).toHaveBeenCalledWith('op-1', 'lock-1', 'wait')
+    expect(result.phase).toBe('done')
+    expect(batch.open.value).toBe(false)
   } finally {
     scope.stop()
   }

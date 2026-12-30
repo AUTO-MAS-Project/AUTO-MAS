@@ -594,3 +594,48 @@ async def test_changelog_range_and_fallback_on_same_install_target(
     await market.refresh()
     result = await get_plugin_catalog(PluginCatalogGetIn(metaId=str(uid)))
     assert result.data[str(uid)].model_dump()["info"]["changelog"] == []
+
+
+@pytest.mark.asyncio
+async def test_total_downloads_sums_pypistats_without_mirrors():
+    """总下载取 pypistats 全量日数据中不含镜像的累计值，且排除镜像分类。"""
+    seen: list[str] = []
+
+    def handler(request):
+        seen.append(str(request.url))
+        return httpx.Response(
+            200,
+            json={
+                "data": [
+                    {
+                        "category": "without_mirrors",
+                        "date": "2026-12-01",
+                        "downloads": 12,
+                    },
+                    {
+                        "category": "without_mirrors",
+                        "date": "2026-12-02",
+                        "downloads": 30,
+                    },
+                    {
+                        "category": "with_mirrors",
+                        "date": "2026-12-02",
+                        "downloads": 999,
+                    },
+                ]
+            },
+        )
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        total = await market._fetch_total_downloads(client, "auto-mas-demo")
+
+    assert total == 42
+    assert seen == [
+        "https://pypistats.org/api/packages/auto-mas-demo/overall?mirrors=false"
+    ]
+
+    async def missing(request):
+        return httpx.Response(404)
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(missing)) as client:
+        assert await market._fetch_total_downloads(client, "auto-mas-missing") is None

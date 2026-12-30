@@ -195,3 +195,17 @@ def rolling_back(data_root: Path) -> bool:
     """Runtime 已按归档清单停稳还原。旧环境的发现范围只取决于其原有标记。"""
     record = _managed_record(data_root)
     return record is not None and record.get("stage") == "rolling_back"
+
+
+def confirmed_uninstalls(data_root: Path) -> set[str]:
+    """当前受管操作中用户确认卸载的插件标识；无活动操作或正在回滚时为空。"""
+    record = _managed_record(data_root)
+    if record is None or record.get("stage") == "rolling_back":
+        return set()
+    decisions = record.get("userDecisions")
+    if not isinstance(decisions, dict):
+        return set()
+    names = decisions.get("confirmedUninstalls")
+    if not isinstance(names, list):
+        return set()
+    return {name for name in names if isinstance(name, str) and name}
