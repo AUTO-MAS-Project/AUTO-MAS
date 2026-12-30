@@ -186,6 +186,7 @@ const demoPreparedTokens = new Map<string, InstalledAppearance>()
 
 export function createDemoElectronAPIOverrides(): Partial<ElectronAPI> {
   return {
+    getRuntimeLaunchMode: async () => ({ mode: 'managed', source: 'default' }),
     listAppearances: async () =>
       [...demoInstalledPacks.values()].map(({ id, name }) => ({ id, name })),
     getAppearance: async (id: string) => demoInstalledPacks.get(id) ?? null,
