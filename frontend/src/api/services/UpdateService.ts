@@ -11,7 +11,6 @@ import type { GameUpdateIn } from '../models/GameUpdateIn';
 import type { OutBase } from '../models/OutBase';
 import type { PlanReorderIn } from '../models/PlanReorderIn';
 import type { PlanUpdateIn } from '../models/PlanUpdateIn';
-import type { PluginCatalogUpdateIn } from '../models/PluginCatalogUpdateIn';
 import type { PluginConfigUpdateIn } from '../models/PluginConfigUpdateIn';
 import type { PluginConfigUpdateOut } from '../models/PluginConfigUpdateOut';
 import type { PluginRegistryUpdateIn } from '../models/PluginRegistryUpdateIn';
@@ -47,31 +46,6 @@ export class UpdateService {
         return __request(OpenAPI, {
             method: 'POST',
             url: '/api/plugin_registry/update',
-            query: {
-                'locale': locale,
-            },
-            body: requestBody,
-            mediaType: 'application/json',
-            errors: {
-                422: `Validation Error`,
-            },
-        });
-    }
-    /**
-     * 提交目录项的安装触发器
-     * 只接受可见目录项的安装命令。
-     * @param requestBody
-     * @param locale
-     * @returns ConfigUpdateOut Successful Response
-     * @throws ApiError
-     */
-    public static updatePluginCatalogApiPluginCatalogUpdatePost(
-        requestBody: PluginCatalogUpdateIn,
-        locale: 'zh-CN' | 'zh-TW' | 'en-US' | 'ja-JP' | 'de-DE' | 'sv-SE' = 'zh-CN',
-    ): CancelablePromise<ConfigUpdateOut> {
-        return __request(OpenAPI, {
-            method: 'POST',
-            url: '/api/plugin_catalog/update',
             query: {
                 'locale': locale,
             },

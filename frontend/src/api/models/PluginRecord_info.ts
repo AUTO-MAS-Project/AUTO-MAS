@@ -101,7 +101,7 @@ export type PluginRecord_info = {
      */
     readonly reload?: (string | null);
     /**
-     * 卸载（写 True 开闸）
+     * 桌面批次卸载按钮
      */
     readonly uninstall?: (string | null);
 };

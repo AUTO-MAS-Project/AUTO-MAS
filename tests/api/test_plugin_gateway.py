@@ -145,65 +145,6 @@ async def test_catalog_reports_upgrade_and_field_permission(
 
 
 @pytest.mark.asyncio
-async def test_catalog_updates_only_submit_install(monkeypatch):
-    """原始 HTTP 补丁无法改写市场身份或展示字段，但安装触发器仍通过真实配置更新提交。"""
-    from fastapi import FastAPI
-    from httpx import ASGITransport, AsyncClient
-
-    from app.api.plugin import router
-    from app.config import ConfigCollection, config_manager
-    from app.core import Config
-    from app.models.config import PluginMeta
-
-    catalog = ConfigCollection[PluginMeta].build([PluginMeta])
-    await catalog.activate()
-    uid = catalog.add(
-        PluginMeta,
-        payload={
-            "info": {
-                "package_name": "auto-mas-example",
-                "plugin_name": "example",
-                "version": "1.0",
-            }
-        },
-    )
-    await catalog.commit()
-    monkeypatch.setattr(Config, "plugin_catalog", catalog)
-    submitted = []
-    monkeypatch.setattr(
-        config_manager,
-        "submit_trigger",
-        lambda entry, **kwargs: submitted.append((entry, kwargs)),
-    )
-    app = FastAPI()
-    app.include_router(router)
-    before = catalog[uid].info.model_dump()
-    async with AsyncClient(
-        transport=ASGITransport(app=app), base_url="http://test"
-    ) as client:
-        result = await client.post(
-            "/api/plugin_catalog/update",
-            json={
-                "metaId": str(uid),
-                "data": {
-                    "info": {
-                        "package_name": "changed",
-                        "plugin_name": "changed",
-                        "version": "9",
-                        "homepage": "https://changed.test",
-                        "install": True,
-                    }
-                },
-            },
-        )
-    assert result.json()["code"] == 200
-    assert catalog[uid].info.model_dump() == before
-    assert submitted == [
-        (catalog[uid], {"group": "info", "field": "install", "value": True})
-    ]
-
-
-@pytest.mark.asyncio
 @pytest.mark.parametrize("failed", [False, True])
 async def test_typed_sync_endpoint_runs_in_worker_and_releases_admission(failed):
     """标准同步端点保留查询参数和契约，在线程执行业务，成功或报错后都释放在途登记。"""

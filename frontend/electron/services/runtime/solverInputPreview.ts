@@ -293,7 +293,6 @@ export async function solvePluginPreview(
     attemptId: string
     baseline: RuntimeSolverInput['baseline']
     uninstalls: readonly string[]
-    targetPackage?: string
     signal: AbortSignal
   }
 ): Promise<
@@ -302,7 +301,7 @@ export async function solvePluginPreview(
     | { changes: Extract<OnlinePluginPreview, { changes: unknown }>['changes'] }
   )
 > {
-  const { operationId, attemptId, baseline, uninstalls, targetPackage, signal } = options
+  const { operationId, attemptId, baseline, uninstalls, signal } = options
   if (
     !/^[0-7][0-9A-HJKMNP-TV-Z]{25}$/.test(attemptId) ||
     preview.solverInput.operationId !== attemptId
@@ -342,11 +341,7 @@ export async function solvePluginPreview(
       ? wheels.flatMap(wheel => {
           if (typeof wheel?.package !== 'string' || typeof wheel.version !== 'string') return []
           const name = canonicalPackage(wheel.package)
-          if (
-            name !== targetPackage &&
-            (!installed.has(name) || installed.get(name) === wheel.version)
-          )
-            return []
+          if (!installed.has(name) || installed.get(name) === wheel.version) return []
           return [{ packageName: name, version: wheel.version }]
         })
       : []

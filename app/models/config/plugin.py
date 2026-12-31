@@ -169,7 +169,7 @@ class PluginRecord(ConfigEntry):
         enable: Trigger = Field(default=None, description="启用（写 True 开闸）")
         disable: Trigger = Field(default=None, description="禁用（写 True 开闸）")
         reload: Trigger = Field(default=None, description="重载（写 True 开闸）")
-        uninstall: Trigger = Field(default=None, description="卸载（写 True 开闸）")
+        uninstall: Trigger = Field(default=None, description="桌面批次卸载按钮")
 
         @field_validator("code_drift", mode="before")
         @classmethod
@@ -324,7 +324,7 @@ class PluginChangelogVersions(BaseModel):
 
 
 class PluginMeta(ConfigEntry):
-    """插件目录（市场）条目：刷新写入；install Trigger 开闸安装。
+    """插件目录（市场）条目由刷新写入，安装字段仅提供桌面批次按钮的 UI 属性。
 
     展示字段：隐藏 ``*_i18n`` 字典 + Virtual 按 ``setting.language.locale`` 暴露。
     """
@@ -391,7 +391,7 @@ class PluginMeta(ConfigEntry):
         update_available: Annotated[
             Virtual[bool], ui(visibility=UiVisibility.DISABLE)
         ] = None
-        install: Trigger = Field(default=None, description="安装（写 True 开闸）")
+        install: Trigger = Field(default=None, description="桌面批次安装或更新按钮")
 
     info: Info = Field(default_factory=Info, description="目录项")
 
@@ -527,7 +527,7 @@ class PluginMeta(ConfigEntry):
 
     @ui_visibility("info.install")
     def _vis_install(self) -> UiVisibility:
-        """允许新装与更新版本安装，生命周期处理中保持安装触发器禁用。"""
+        """允许新装与更新版本安装，生命周期处理中保持安装按钮禁用。"""
         record = self._installed_record()
         if record is None:
             return UiVisibility.SHOW

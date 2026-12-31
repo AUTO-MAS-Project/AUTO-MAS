@@ -16,7 +16,7 @@ export type PluginRecord_infoInput = {
      */
     reload?: (boolean | null);
     /**
-     * 卸载（写 True 开闸）
+     * 桌面批次卸载按钮
      */
     uninstall?: (boolean | null);
 };

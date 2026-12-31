@@ -8,14 +8,10 @@ import { hasStartupOperation } from '../services/startupOperation'
 import type { DesktopUpdateTarget } from '../services/instanceConfig'
 import { PluginBatchService } from '../services/pluginBatchService'
 import { PluginPreviewService } from '../services/pluginPreviewService'
-import { createCommandId, resolveRuntimeLaunchConfig } from '../services/runtime'
-import type {
-  PluginBatchSelection,
-  PluginPreviewTarget,
-} from '../services/runtime/pluginConflictReport'
+import { resolveRuntimeLaunchConfig } from '../services/runtime'
+import type { PluginBatchSelection } from '../services/runtime/pluginConflictReport'
 
 let updateService: AppUpdateService | null = null
-let pluginPreview: PluginPreviewService | null = null
 let pluginBatch: PluginBatchService | null = null
 
 export function isPluginBackupRepair(): boolean {
@@ -45,7 +41,6 @@ function updateDisabledMessage(target: DesktopUpdateTarget): string {
 
 export async function stopAppUpdateForShutdown(exiting = false): Promise<void> {
   await pluginBatch?.shutdown()
-  await pluginPreview?.cancel()
   // 退出清场先停止前端下载并释放引用，再由既有流程停止后端。
   await updateService?.shutdown(exiting)
 }
@@ -95,8 +90,6 @@ export function registerAppUpdateHandlers(options: {
     }
   )
   updateService = service
-  const preview = new PluginPreviewService(resolveLaunch, options.backendUrl)
-  pluginPreview = preview
   const disabledMessage = updateDisabledMessage(options.updateTarget)
   const register = <T extends unknown[]>(name: string, action: (...args: T) => unknown) =>
     /* 为更新操作创建统一的 IPC 注册入口，在调用业务前校验消息发送方。 */ ipcMain.handle(
@@ -227,14 +220,4 @@ export function registerAppUpdateHandlers(options: {
     }
   )
   register('plugin-batch:cancel', (id?: string) => batch.cancel(id))
-  register('plugin-preview:open', (target: PluginPreviewTarget) => {
-    if (!options.ownsBackend())
-      return { operationId: createCommandId(), choices: [], availability: 'runtime_unsupported' }
-    return preview.open(target)
-  })
-  register('plugin-preview:solve', (operationId: string, uninstalls?: readonly string[]) => {
-    if (!options.ownsBackend()) throw new Error('插件预检需要由当前应用管理后端')
-    return preview.solve(operationId, uninstalls)
-  })
-  register('plugin-preview:cancel', () => preview.cancel())
 }
