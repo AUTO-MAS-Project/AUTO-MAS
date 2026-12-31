@@ -155,7 +155,6 @@ const handleDrawerInstall = (entry: MarketEntryView) => {
 
     <LifecycleGuardDialog
       :view="actions.guardView.value"
-      :action="actions.guardAction.value"
       :decision="actions.guardDecision.value"
       :usage-loading="data.usage.loading.value"
       @close="actions.closeGuard"

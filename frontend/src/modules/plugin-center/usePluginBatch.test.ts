@@ -1,11 +1,18 @@
-import { effectScope } from 'vue'
+import { effectScope, shallowRef } from 'vue'
 import { afterEach, expect, it, vi } from 'vite-plus/test'
 import type { PluginCatalogDocument } from '@/api'
+import { useInstalledActions } from './installed/useInstalledActions'
+import { pluginUsage, toInstalledViews, type InstalledPluginView } from './pluginCenterModel'
+import { createPluginOperationLock } from './pluginOperationLock'
 import { usePluginInstallation } from './usePluginInstallation'
 import { usePluginBatch } from './usePluginBatch'
 
 const connected = vi.hoisted(() => vi.fn((_callback: () => void) => () => {}))
+const center = vi.hoisted(() => vi.fn())
 
+vi.mock('./usePluginCenter', () => ({ usePluginCenter: center }))
+vi.mock('@/core/navigation/navigateTo', () => ({ useNavigateTo: () => vi.fn() }))
+vi.mock('@/shared/composables/useConfirm', () => ({ openConfirm: async () => false }))
 vi.mock('vue-i18n', () => ({ useI18n: () => ({ t: (key: string) => key }) }))
 vi.mock('ant-design-vue', () => ({ message: { success: vi.fn(), error: vi.fn() } }))
 vi.mock('@/core/websocket/connection', () => ({
@@ -13,6 +20,95 @@ vi.mock('@/core/websocket/connection', () => ({
   onConnected: connected,
 }))
 afterEach(() => vi.unstubAllGlobals())
+
+it.each(['ready', 'error'] as const)(
+  '下游有计划或用量未知（%s）时，仍能一起预览上游卸载与下游升级，停用仍受保护',
+  async state => {
+    const preview = vi.fn(async input => structuredClone(input))
+    vi.stubGlobal('window', {
+      electronAPI: {
+        pluginBatchStatus: async () => ({ available: true, snapshot: { phase: 'idle' } }),
+        pluginBatchPreview: preview,
+      },
+    })
+    const installed = toInstalledViews(
+      {
+        data: {
+          provider: {
+            uid: 'provider',
+            info: { plugin_name: 'provider', source: 'installed' },
+            ui: { hints: { info: [{ field: 'uninstall', editable: true }] } },
+            uninstallCascade: ['consumer'],
+            disableCascade: ['consumer'],
+          },
+          consumer: {
+            uid: 'consumer',
+            info: { plugin_name: 'consumer', source: 'installed' },
+            providedScript: {
+              scriptKey: 'example',
+              scriptConfigType: 'ExampleConfig',
+              userConfigType: 'ExampleUser',
+              planConfigType: 'ExamplePlan',
+              supportsDesktopSession: false,
+              hasAccountField: false,
+              hasPasswordField: false,
+            },
+          },
+        },
+      },
+      [],
+      { appIcon: '', texts: { text: () => undefined, tags: () => undefined } }
+    )
+    const provider = installed[0]
+    const data = {
+      installed: shallowRef(installed),
+      reloadUsage: vi.fn(async () => {}),
+      usageOf: (view: InstalledPluginView) =>
+        pluginUsage(view, { state, scripts: [], planCounts: { ExamplePlan: 1 } }),
+    }
+    const scope = effectScope()
+    try {
+      const batch = scope.run(() =>
+        usePluginBatch(
+          async () => {},
+          () => installed
+        )
+      )!
+      center.mockReturnValue({ batch, data, lock: createPluginOperationLock() })
+      const actions = scope.run(useInstalledActions)!
+      for (const invalid of [
+        { ...provider, pluginId: null },
+        { ...provider, ui: undefined },
+        { ...provider, drift: 'package_removed' as const },
+      ]) {
+        expect(await actions.request(invalid, 'uninstall')).toBe(false)
+      }
+      expect(batch.count.value).toBe(0)
+      await batch.queueInstalls([
+        {
+          uid: 'update',
+          info: { plugin_name: 'consumer', package_name: 'consumer', version: '2' },
+        },
+      ])
+      expect(await actions.request(provider, 'uninstall')).toBe(true)
+      expect(actions.guardDecision.value).toBeNull()
+      expect(data.reloadUsage).not.toHaveBeenCalled()
+      await batch.preview()
+      expect(preview.mock.calls[0][0]).toEqual({
+        installs: [
+          { uid: 'update', pluginName: 'consumer', packageName: 'consumer', version: '2' },
+        ],
+        uninstalls: ['provider'],
+      })
+      expect(await actions.request(provider, 'disable')).toBe(false)
+      expect(actions.guardDecision.value?.kind).toBe(
+        state === 'ready' ? 'blockedCascade' : 'blockedUnknown'
+      )
+    } finally {
+      scope.stop()
+    }
+  }
+)
 
 it('一个预览发送普通 IPC 值，包含市场安装、全部更新以及已装页的卸载', async () => {
   const preview = vi.fn(async input => structuredClone(input))
@@ -33,7 +129,11 @@ it('一个预览发送普通 IPC 值，包含市场安装、全部更新以及�
         info: { plugin_name: name, version, package_name: name + '-dist' },
       }) as PluginCatalogDocument
     await installation.install(row('install', '1.0'))
-    await installation.installSequence([row('update', '2.0'), row('update-again', '3.0'), {uid: 'hidden'} as PluginCatalogDocument])
+    await installation.installSequence([
+      row('update', '2.0'),
+      row('update-again', '3.0'),
+      { uid: 'hidden' } as PluginCatalogDocument,
+    ])
     await batch.queueUninstall('uninstall')
     await batch.preview()
     expect(preview).toHaveBeenCalledTimes(1)
