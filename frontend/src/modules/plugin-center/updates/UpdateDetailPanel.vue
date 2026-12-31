@@ -1,11 +1,11 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
+import MarkdownIt from 'markdown-it'
 import { DownloadOutlined } from '@ant-design/icons-vue'
 import PluginAvatar from '../components/PluginAvatar.vue'
 import PluginOriginTag from '../components/PluginOriginTag.vue'
 import PluginStatusTag from '../components/PluginStatusTag.vue'
-import { prepareReleaseNotes } from '../components/releaseNotesMarkdown'
 import {
   actionEditable,
   isInstallPhaseActive,
@@ -25,7 +25,9 @@ const emit = defineEmits<{ update: [] }>()
 
 const { t } = useI18n()
 
-const renderedNotes = computed(() => prepareReleaseNotes(props.item.entry.updateNotes))
+// 插件正文来自外部仓库，只展示排版和文本，不加载外部图片或提供页内导航。
+const markdown = new MarkdownIt({ html: false }).disable(['image', 'link', 'autolink', 'reference'])
+
 const phase = computed(() => updatePhaseStatus(props.task))
 const showButton = computed(() => showsUpdateButton(props.item.entry, props.task))
 const updating = computed(() => isInstallPhaseActive(props.task?.phase))
@@ -69,17 +71,16 @@ const buttonText = computed(() => {
     </div>
 
     <div class="updates-detail-body">
-      <template v-if="renderedNotes.length">
+      <template v-if="item.entry.updateNotes.length">
         <div class="updates-notes-list">
           <section
-            v-for="entry in renderedNotes"
-            :key="entry.note.version"
+            v-for="note in item.entry.updateNotes"
+            :key="note.version"
             class="updates-note-section"
           >
-            <h4 class="updates-note-version">v{{ entry.note.version }}</h4>
+            <h4 class="updates-note-version">v{{ note.version }}</h4>
             <!-- eslint-disable-next-line vue/no-v-html -- Markdown 关闭 HTML、图片和链接，文本由渲染器转义。 -->
-            <div v-if="entry.html" class="updates-note-markdown" v-html="entry.html" />
-            <p v-else class="updates-notes-empty">{{ t('core.plugins.updates.noReleaseNotes') }}</p>
+            <div class="updates-note-markdown" v-html="markdown.render(note.body)" />
           </section>
         </div>
         <p class="updates-notes-limit">{{ t('core.plugins.releaseNotesLimit') }}</p>

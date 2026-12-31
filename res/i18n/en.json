@@ -2718,7 +2718,7 @@
   "core.plugins.updates.availableCount": "{count} updates available",
   "core.plugins.updates.selectHint": "Select a plugin to view release notes",
   "core.plugins.updates.upToDateSection": "Up to date ({count})",
-  "core.plugins.updates.noReleaseNotes": "No release notes were provided for this version.",
+  "core.plugins.updates.noReleaseNotes": "General stability improvements and bug fixes.",
   "core.plugins.filterByTag": "Filter by tag",
   "core.queue.flow.summaryCount": "{queues} queues · {tasks} tasks",
   "core.queue.flow.taskCount": "{count} task | {count} tasks",

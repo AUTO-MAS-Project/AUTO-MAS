@@ -25,8 +25,8 @@
   display: flex;
   align-items: center;
   gap: 12px;
-  flex: 1 1 260px;
-  min-width: 220px;
+  flex: 1 1 210px;
+  min-width: 0;
 }
 
 .script-drag-handle {
@@ -100,14 +100,13 @@
   color: var(--ant-color-text-secondary);
 }
 
-/* 窄窗口允许操作区优雅换行，避免挤压托管标题成三行 */
+/* 操作区整体换行，避免将下拉按钮与右侧操作拆开。 */
 .header-actions {
   display: flex;
   align-items: center;
-  justify-content: flex-end;
-  flex-wrap: wrap;
   gap: 8px;
-  flex: 0 1 auto;
+  flex: none;
+  white-space: nowrap;
   max-width: 100%;
 }
 

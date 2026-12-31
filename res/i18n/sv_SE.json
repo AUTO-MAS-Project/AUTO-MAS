@@ -2718,7 +2718,7 @@
   "core.plugins.updates.availableCount": "{count} uppdateringar tillgängliga",
   "core.plugins.updates.selectHint": "Välj ett plugin för att visa release notes",
   "core.plugins.updates.upToDateSection": "Hittills ({count})",
-  "core.plugins.updates.noReleaseNotes": "Inga versionsanteckningar har lämnats för denna version.",
+  "core.plugins.updates.noReleaseNotes": "Allmänna stabilitetsförbättringar och buggfixar.",
   "core.plugins.filterByTag": "Filtrera efter tag",
   "core.queue.flow.summaryCount": "{queues} queues · {tasks} tasks",
   "core.queue.flow.taskCount": "{count} task | {count} tasks",

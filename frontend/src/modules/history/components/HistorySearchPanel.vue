@@ -136,12 +136,12 @@ const handleEndDateChange = (val: string) => {
 
 <style scoped>
 .search-panel {
-  background: var(--app-appearance-surface-bg, var(--app-surface-panel));
-  border-radius: var(--app-radius-card, 12px);
-  padding: 16px 18px;
-  margin-bottom: 14px;
-  border: 1px solid var(--app-page-surface-border-color, var(--app-border));
-  box-shadow: var(--app-page-surface-shadow, var(--app-shadow-island));
+  background: var(--ant-color-bg-container);
+  border-radius: 12px;
+  padding: 20px;
+  margin-bottom: 20px;
+  border: 1px solid var(--ant-color-border-secondary);
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.04);
 }
 
 .quick-time-section {

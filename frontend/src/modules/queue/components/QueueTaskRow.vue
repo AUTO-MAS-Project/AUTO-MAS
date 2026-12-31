@@ -80,21 +80,18 @@ const note = computed(() => {
         <span
           :key="`a-${isFresh(accountFieldLabel) ? fresh?.nonce : 0}`"
           :class="{ fresh: isFresh(accountFieldLabel) }"
-          :title="accounts"
         >
           {{ accounts }}
         </span>
         <span
           :key="`s-${isFresh(sessionFieldLabel) ? fresh?.nonce : 0}`"
           :class="{ fresh: isFresh(sessionFieldLabel) }"
-          :title="sessionLabel"
         >
           {{ sessionLabel }}
         </span>
         <span
           :key="`c-${isFresh(daysFieldLabel) ? fresh?.nonce : 0}`"
           :class="{ fresh: isFresh(daysFieldLabel), warning: !days.length }"
-          :title="cycle"
         >
           {{ cycle }}
         </span>
