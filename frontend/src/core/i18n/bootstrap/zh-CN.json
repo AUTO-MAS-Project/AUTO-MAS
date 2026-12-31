@@ -541,26 +541,5 @@
     "settingsLoadFailed": "获取设置失败",
     "pluginPanelUnavailable": "插件界面不可用。",
     "pluginPanelFallback": "插件界面不可用，已切换到预设界面。"
-  },
-  "uiEnhance": {
-    "interfaceMotion": "界面动效与换页特效",
-    "interfaceMotionTip": "启用连续轨道滑块、按钮轻触反馈、下拉弹入与方向换页特效（低性能模式或系统减弱动效时自动收敛）",
-    "interfaceMotionSaveFailed": "保存界面动效设置失败",
-    "outlineTitle": "章节目录",
-    "outlineJump": "跳转章节",
-    "queueSummary": "{items} 个托管项 · {times} 个定时",
-    "gamesConfigs": "托管目标",
-    "gamesOnline": "在线实例",
-    "gamesRunning": "进行中操作",
-    "historySummary": "共 {total} 条 · 成功 {ok} · 失败 {fail}",
-    "historyStorageWarnings": "含存储警告 {count} 条",
-    "historyLatestPreview": "最近记录预览",
-    "historySelectedPreview": "当前选中记录",
-    "historyOpenLog": "查看完整日志",
-    "wsConnected": "已连接",
-    "wsConnecting": "正在连接",
-    "wsReconnecting": "正在重连",
-    "wsOffline": "未连接",
-    "wsSuperseded": "已被其他窗口接管"
   }
 }

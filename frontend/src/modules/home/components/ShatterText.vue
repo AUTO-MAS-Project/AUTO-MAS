@@ -1,7 +1,6 @@
 <script setup lang="ts">
-import { nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
+import { nextTick, onUnmounted, ref, watch } from 'vue'
 import { usePerformanceStore } from '@/core/appearance/performance'
-import { isInterfaceMotionActive } from '@/shared/utils/interfaceMotion'
 
 interface Shard {
   char: string
@@ -33,25 +32,6 @@ const flying = ref(false)
 let flyTimer: number | null = null
 let settleFrame: number | null = null
 let revealFrame: number | null = null
-let reducedMotionQuery: MediaQueryList | null = null
-
-const isStaticMode = () =>
-  !performanceStore.effectiveInterfaceMotion || !isInterfaceMotionActive()
-
-const renderStaticText = (text: string) => {
-  stopTimers()
-  shards.value = Array.from(text).map(char => ({
-    char,
-    glyph: char,
-    dx: 0,
-    dy: 0,
-    rotate: 0,
-    scale: 1,
-    delay: 0,
-  }))
-  generation.value += 1
-  flying.value = false
-}
 
 const randomGlyph = () => GLYPHS[Math.floor(Math.random() * GLYPHS.length)]
 
@@ -128,8 +108,12 @@ const settleNewShards = (text: string) => {
 const play = (text: string) => {
   stopTimers()
 
-  if (isStaticMode()) {
-    renderStaticText(text)
+  if (performanceStore.isLowPower) {
+    const staticShards = buildShards(text)
+    for (const shard of staticShards) shard.glyph = shard.char
+    shards.value = staticShards
+    generation.value += 1
+    flying.value = false
     return
   }
 
@@ -158,29 +142,7 @@ const charStyle = (shard: Shard) => ({
 
 watch(() => props.text, play, { immediate: true })
 
-watch(
-  () => performanceStore.effectiveInterfaceMotion,
-  enabled => {
-    if (!enabled) renderStaticText(props.text)
-  }
-)
-
-const handleReducedMotionChange = () => {
-  if (isStaticMode()) renderStaticText(props.text)
-}
-
-onMounted(() => {
-  if (typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
-    reducedMotionQuery = window.matchMedia('(prefers-reduced-motion: reduce)')
-    reducedMotionQuery.addEventListener?.('change', handleReducedMotionChange)
-  }
-})
-
-onUnmounted(() => {
-  stopTimers()
-  reducedMotionQuery?.removeEventListener?.('change', handleReducedMotionChange)
-  reducedMotionQuery = null
-})
+onUnmounted(stopTimers)
 </script>
 
 <template>

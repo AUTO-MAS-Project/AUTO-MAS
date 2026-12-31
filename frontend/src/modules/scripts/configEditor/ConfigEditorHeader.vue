@@ -68,28 +68,25 @@ const nativeDisabled = computed(() => locked.value || !!activeFields.value.lengt
   display: flex;
   align-items: center;
   justify-content: space-between;
-  flex-wrap: wrap;
-  gap: 12px 20px;
-  margin-bottom: 18px;
-  padding: 10px 16px;
+  gap: 20px;
+  margin-bottom: 24px;
+  padding-inline: 8px;
 }
 .config-editor-header-actions {
   display: flex;
   align-items: center;
   justify-content: flex-end;
   flex-wrap: wrap;
-  gap: 10px;
-  margin-left: auto;
+  gap: 12px;
   flex-shrink: 0;
 }
-@media (max-width: 960px) {
+@media (max-width: 600px) {
   .config-editor-header {
-    padding: 10px 12px;
+    flex-wrap: wrap;
+    padding-inline: 0;
   }
   .config-editor-header-actions {
-    width: 100%;
-    justify-content: flex-start;
-    margin-left: 0;
+    margin-left: auto;
   }
 }
 </style>

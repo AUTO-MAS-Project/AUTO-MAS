@@ -14,7 +14,6 @@ export function collectSatelliteStatuses(
   keyByScriptId: ReadonlyMap<string, string>
 ): Map<string, SatelliteModuleStatus> {
   const result = new Map<string, SatelliteModuleStatus>()
-  if (!Array.isArray(scripts)) return result
   const latest = new Map<string, number>()
   for (const script of scripts) {
     const key = keyByScriptId.get(script.scriptId) ?? script.scriptType
@@ -48,7 +47,7 @@ export function useSatelliteStatus() {
         GetService.getScriptStatusOverviewApiInfoScriptsStatusGet()
       )
       if (response.code !== 200) throw new Error(response.message)
-      return Array.isArray(response.data) ? response.data : []
+      return response.data
     },
   })
   return {

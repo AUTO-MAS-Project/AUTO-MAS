@@ -113,22 +113,14 @@ onBeforeRouteLeave(() => panel.value?.canLeave() ?? true)
 
 .tools-tabs :deep(.ant-tabs-nav .ant-tabs-tab) {
   margin-right: 8px;
-  background: var(--app-surface-elevated);
-  border: 1px solid var(--app-border);
-  border-radius: var(--app-radius-ctrl, 8px);
-  transition:
-    background-color var(--app-dur-fast) var(--app-ease),
-    border-color var(--app-dur-fast) var(--app-ease);
+  background: transparent;
+  border: 1px solid var(--ant-color-border);
+  border-radius: 8px 8px 0 0;
 }
 
 .tools-tabs :deep(.ant-tabs-nav .ant-tabs-tab-active) {
-  background: var(--app-primary-soft);
-  border-color: var(--app-primary-border);
-}
-
-.tools-tabs :deep(.ant-tabs-nav .ant-tabs-tab-active .ant-tabs-tab-btn) {
-  color: var(--app-primary-text);
-  font-weight: 600;
+  background: var(--ant-color-bg-container);
+  border-bottom-color: var(--ant-color-bg-container);
 }
 
 .tools-panel {

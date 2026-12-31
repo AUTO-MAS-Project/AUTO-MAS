@@ -128,18 +128,14 @@ useEventListener(document, 'keydown', (event: KeyboardEvent) => {
 <style scoped>
 .devtools-launcher {
   position: fixed;
-  inset: 4px 144px auto auto;
-  z-index: 1200;
+  inset: auto 20px 20px auto;
+  z-index: 990;
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  height: 24px;
-  padding: 0 9px;
-  font-size: 11px;
-  line-height: 1;
-  box-shadow: var(--ant-box-shadow-tertiary);
+  gap: 8px;
+  height: 36px;
+  box-shadow: var(--ant-box-shadow-secondary);
   font-family: var(--font-monospace);
-  -webkit-app-region: no-drag;
 }
 
 .devtools-connection-dot {

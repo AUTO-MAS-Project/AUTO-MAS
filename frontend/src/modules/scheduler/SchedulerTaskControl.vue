@@ -144,12 +144,6 @@ const startDisabled = computed(() => {
 .task-control {
   margin-bottom: var(--app-page-content-gap);
   overflow: hidden;
-  border-radius: var(--app-radius-card, 12px);
-}
-
-.task-control.app-page-section {
-  background: var(--app-primary-soft);
-  border-color: var(--app-primary-border);
 }
 
 .control-card {

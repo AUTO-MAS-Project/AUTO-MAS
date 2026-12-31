@@ -1,11 +1,11 @@
 .queue-workspace {
   --ink: var(--ant-color-text);
   --soft: var(--ant-color-text-secondary);
-  --line: var(--app-page-surface-border-color, var(--ant-color-border-secondary));
-  --tile: var(--app-appearance-surface-bg, var(--app-surface-panel));
+  --line: var(--ant-color-border-secondary);
+  --tile: var(--ant-color-bg-container);
   --accent: var(--ant-color-primary);
-  --hover: var(--app-bg-hover, var(--ant-color-fill-quaternary));
-  --focus: var(--app-primary-soft, var(--ant-color-primary-bg));
+  --hover: var(--ant-color-fill-quaternary);
+  --focus: var(--ant-color-primary-bg);
   --icon-size: 24px;
   color: var(--ink);
   min-height: 360px;
@@ -57,13 +57,13 @@
 
 .workspace-body {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) var(--inspector-width, clamp(460px, 42vw, 580px));
+  grid-template-columns: minmax(0, 1fr) var(--inspector-width, clamp(480px, 43vw, 600px));
   flex: 1;
   min-height: 0;
   background: var(--tile);
   border: 1px solid var(--line);
-  border-radius: var(--app-radius-card, 12px);
-  box-shadow: var(--app-page-surface-shadow, var(--app-shadow-island));
+  border-radius: var(--ant-border-radius-lg);
+  box-shadow: var(--ant-box-shadow-tertiary);
   overflow: hidden;
   position: relative;
 }
@@ -182,8 +182,8 @@
 }
 
 .groups {
-  padding: 0 20px 24px;
-  scroll-padding-block: 56px 24px;
+  padding: 0 20px 8px;
+  scroll-padding-block: 56px 12px;
   background:
     linear-gradient(transparent, var(--tile) 70%) bottom / 100% 34px no-repeat local,
     radial-gradient(
@@ -472,7 +472,7 @@
 }
 
 .detailed {
-  --columns: 30px minmax(110px, 1.45fr) minmax(96px, 1.35fr) minmax(76px, 0.9fr) minmax(72px, 0.85fr);
+  --columns: 34px minmax(0, 1.8fr) 1fr 1fr 1fr;
   --icon-size: 22px;
 }
 
@@ -546,7 +546,7 @@
 
 .row.chosen .row-name {
   font-weight: 600;
-  color: var(--app-primary-text, color-mix(in srgb, var(--accent) 72%, var(--ink)));
+  color: color-mix(in srgb, var(--accent) 72%, var(--ink));
 }
 
 .hit .row-name {
@@ -833,15 +833,6 @@
 .accounts .ant-checkbox-wrapper {
   margin: 0;
   font-size: 14px;
-  min-width: 0;
-  align-items: flex-start;
-  overflow-wrap: break-word;
-  word-break: break-word;
-}
-
-.accounts .ant-checkbox-wrapper > span:last-child {
-  min-width: 0;
-  overflow-wrap: break-word;
 }
 
 .account-disabled {
@@ -901,8 +892,8 @@
 
 .editor-body .week button[aria-pressed='true'] {
   background: var(--focus);
-  border-color: var(--app-primary-border, transparent);
-  color: var(--app-primary-text, color-mix(in srgb, var(--accent) 78%, var(--ink)));
+  border-color: transparent;
+  color: color-mix(in srgb, var(--accent) 78%, var(--ink));
   font-weight: 600;
 }
 
@@ -933,7 +924,6 @@
 
 .editor-body .session .ant-radio-button-wrapper-checked {
   background: var(--focus);
-  color: var(--app-primary-text, var(--accent));
 }
 
 .editor-body .ant-input,
@@ -1317,7 +1307,7 @@
     grid-template-columns: minmax(320px, 1fr) var(--inspector-width, minmax(0, 41vw));
   }
   .workspace-body.detailed {
-    --columns: 26px minmax(92px, 1.25fr) minmax(84px, 1.2fr) minmax(66px, 0.85fr) minmax(60px, 0.8fr);
+    --columns: 26px minmax(0, 1fr) 55px 56px 54px;
   }
   .detailed .row-name .queue-task-icon,
   .queue-workspace .amount {
