@@ -11,151 +11,103 @@ const props = defineProps<{
 }>()
 const emit = defineEmits<{ save: []; discard: [] }>()
 const { t } = useI18n()
-const saveDisabled = computed(() => props.disabled || !props.canSave)
-const open = ref(false)
-watch(
-  () => props.disabled,
-  () => {
-    open.value = false
-  }
+const saveDisabled = computed(
+  () => props.disabled || props.saving || !props.count || !props.canSave
 )
+const stateText = computed(() => {
+  if (props.saving) return t('core.edit.savingNow')
+  if (!props.count) return t('core.edit.saveStateClean')
+  return props.failed ? t('core.edit.saveFailedShort') : t('core.edit.saveStateDirty')
+})
+const state = computed(() => {
+  if (props.saving) return 'processing'
+  if (!props.count) return 'success'
+  return props.failed ? 'error' : 'default'
+})
+const actionText = computed(() =>
+  props.failed ? t('core.edit.retrySave') : t('core.edit.saveNow')
+)
+const open = ref(false)
+watch([() => props.disabled, () => props.count, () => props.saving], () => {
+  open.value = false
+})
 </script>
 
 <template>
-  <span class="save-status" role="status">
-    <span v-if="saving" class="pill saving">
-      <a-spin size="small" /><span>{{ t('core.edit.savingNow') }}</span>
-    </span>
-    <span v-else-if="!count" class="pill saved">
-      <i /><span>{{ t('core.edit.saveStateClean') }}</span>
-    </span>
-    <a-popover v-else v-model:open="open" placement="bottomLeft" :trigger="['hover', 'focus']">
-      <template #content>
-        <div class="save-popover" @keydown.esc="open = false">
-          <div class="save-row">
-            <strong>{{ t('core.edit.youHaveUnsavedChanges') }}</strong>
-            <kbd>Ctrl + S</kbd>
-          </div>
-          <p v-if="!failed && canSave">{{ t('core.plugins.unsavedOnLeave') }}</p>
-          <div class="save-row">
-            <a-button type="link" size="small" :disabled="saveDisabled" @click="emit('save')">
-              {{ t('core.plugins.save') }}
-            </a-button>
+  <span class="save-status">
+    <span class="save-row">
+      <span class="save-label" role="status">
+        <a-badge :status="state" />
+        <span>{{ stateText }}</span>
+      </span>
+      <a-popover
+        v-model:open="open"
+        placement="bottomLeft"
+        :trigger="count && !saving ? ['hover', 'focus'] : []"
+      >
+        <template v-if="count && !saving" #content>
+          <div class="save-popover" @keydown.esc="open = false">
+            <div class="save-row">
+              <strong>{{ t('core.edit.youHaveUnsavedChanges') }}</strong>
+              <kbd>Ctrl + S</kbd>
+            </div>
             <a-button type="text" size="small" :disabled="disabled" @click="emit('discard')">
               {{ t('core.edit.discardChanges') }}
             </a-button>
           </div>
-        </div>
-      </template>
-      <button
-        type="button"
-        class="pill pending"
-        :class="{ failed }"
-        :aria-label="t('core.edit.youHaveUnsavedChanges') + ' · ' + t('core.plugins.save')"
-        :aria-disabled="saveDisabled"
-        aria-keyshortcuts="Control+s Meta+s"
-        @click="!saveDisabled && emit('save')"
-        @keydown.esc="open = false"
-      >
-        <i />
-        <span>{{ failed ? t('core.edit.failed') : t('core.edit.saveStateDirty') }}</span>
-      </button>
-    </a-popover>
+        </template>
+        <a-button
+          type="primary"
+          ghost
+          size="small"
+          :danger="failed"
+          :disabled="saveDisabled"
+          :loading="saving"
+          aria-keyshortcuts="Control+s Meta+s"
+          @click="!saveDisabled && emit('save')"
+          @keydown.esc="open = false"
+        >
+          {{ actionText }}
+        </a-button>
+      </a-popover>
+    </span>
+    <span v-if="failed" class="save-hint">{{ t('core.edit.saveFailureHint') }}</span>
+    <span v-else-if="!count || canSave" class="save-hint">{{
+      t('core.plugins.unsavedOnLeave')
+    }}</span>
   </span>
 </template>
 
 <style scoped>
 .save-status {
   display: inline-flex;
-  flex: none;
-  width: 76px;
-  height: 30px;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
   vertical-align: middle;
-}
-.save-status:is(:lang(de), :lang(sv)) {
-  width: 120px;
-}
-.pill {
-  display: grid;
-  grid-template-columns: 14px 1fr;
-  place-items: center;
-  gap: 2px;
-  box-sizing: border-box;
-  width: 100%;
-  height: 100%;
-  padding: 0 5px;
-  border: 1px solid transparent;
-  border-radius: 18px;
-  font-weight: 500;
-  font-family: inherit;
-  font-size: 12px;
-  line-height: 1.3;
-  white-space: nowrap;
-}
-.pill > i {
-  width: 9px;
-  height: 9px;
-  border-radius: 50%;
-  background: currentColor;
-  box-shadow: 0 0 0 3px color-mix(in srgb, currentColor 18%, transparent);
-}
-.pending:focus-visible {
-  outline: 2px solid var(--ant-color-primary);
-}
-.pending[aria-disabled='true'] {
-  cursor: default;
-}
-.pending {
-  cursor: pointer;
-  color: color-mix(in srgb, var(--ant-color-warning) 55%, var(--ant-color-text));
-  background: var(--ant-color-warning-bg);
-  border-color: var(--ant-color-warning-border);
-}
-.pending:hover {
-  background: var(--ant-color-warning-bg-hover);
-}
-.pending i {
-  color: var(--ant-color-warning);
-}
-.pending.failed {
-  color: color-mix(in srgb, var(--ant-color-error) 62%, var(--ant-color-text));
-  background: var(--ant-color-error-bg);
-  border-color: var(--ant-color-error-border);
-}
-.pending.failed i {
-  color: var(--ant-color-error);
-}
-.pending.failed:hover {
-  background: var(--ant-color-error-bg-hover);
-}
-.saving {
-  color: var(--ant-color-primary);
-  background: var(--ant-color-primary-bg);
-}
-.saved {
-  color: color-mix(in srgb, var(--ant-color-success) 60%, var(--ant-color-text));
-  background: var(--ant-color-success-bg);
-}
-.saved i {
-  color: var(--ant-color-success);
-}
-.save-popover {
-  max-width: min(300px, 78vw);
 }
 .save-row {
   display: flex;
   align-items: center;
-  justify-content: space-between;
+  flex-wrap: wrap;
   gap: 12px;
 }
-.save-row:last-child {
-  margin-top: 10px;
-  border-top: 1px solid var(--ant-color-split);
-  padding-top: 8px;
+.save-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 13px;
 }
-.save-popover p {
-  margin: 6px 0 10px;
+.save-hint {
   color: var(--ant-color-text-secondary);
+  font-size: 12px;
+  line-height: 1.5;
+}
+.save-popover {
+  max-width: min(360px, 78vw);
+}
+.save-popover > .ant-btn {
+  margin-top: 8px;
 }
 kbd {
   padding-inline: 5px;

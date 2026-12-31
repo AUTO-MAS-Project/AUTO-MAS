@@ -43,6 +43,7 @@ const docUrl = computed(() =>
 <style scoped>
 .editor-hero-heading {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 14px;
   min-width: 0;
