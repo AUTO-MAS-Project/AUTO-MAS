@@ -48,6 +48,7 @@ vi.mock('electron', () => ({
   dialog: {},
   net: { fetch: (...args: Parameters<typeof fetch>) => globalThis.fetch(...args) },
 }))
+vi.mock('./runtime/runtimeClientFactory', () => ({ createRuntimeClient: boundary.create }))
 vi.mock('./runtime', async importOriginal => ({
   ...(await importOriginal<typeof import('./runtime')>()),
   createRuntimeClient: boundary.create,
@@ -266,6 +267,14 @@ beforeEach(async () => {
     run: async (argv: string[]) => {
       const command = argv.slice(0, 2).join(' ')
       actions.push(argv.includes('--verify-existing') ? 'workspace verify-existing' : command)
+      if (command === 'version') return result('', { mirrorResolve: true })
+      if (command === 'mirror resolve')
+        return result('', {
+          kind: 'package-index',
+          sources: [{ key: 'mirror', simpleUrl: 'https://index.test/simple/' }],
+          metadataOrder: ['mirror'],
+          artifactOrder: ['mirror'],
+        })
       if (command === 'workspace check') return result('', { healthy: true, ...current })
       if (command === 'environment ensure') expect(argv).toEqual(['environment', 'ensure'])
       if (command === 'workspace stage') {
@@ -400,6 +409,9 @@ it('v5.9 无后端预检入口，按跨版本字典补装并在换入后首次�
     path('runtime-state/operations/' + operationId + '/solver-input.json')
   )
   expect(input?.requirements).toEqual(['auto-mas-test'])
+  expect(input).not.toHaveProperty('sources')
+  expect(fetch.mock.calls.map(([url]) => url)).toContain('https://index.test/simple/auto-mas-test/')
+  expect(existsSync(path('pypi-source.json'))).toBe(false)
   expect(actions.indexOf('solve')).toBeLessThan(actions.indexOf('swap'))
   expect(actions.indexOf('swap')).toBeLessThan(actions.indexOf('boot'))
   expect(fetch.mock.calls.map(([url]) => new URL(url).hostname)).not.toContain('127.0.0.1')

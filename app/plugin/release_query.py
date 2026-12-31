@@ -1,4 +1,4 @@
-"""安装程序和桌面端在没有业务 HTTP 时可调用的只读发行查询。"""
+"""无需业务后端的只读发行查询。撤包与 snapshot 共用 Runtime 注入的 HTTPS 上游顺序。"""
 
 import argparse
 import asyncio

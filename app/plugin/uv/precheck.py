@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import importlib.metadata as importlib_metadata
 import json
+import os
 import platform
 import re
 import site
@@ -46,7 +47,7 @@ from ..types import (
     CORE_PLUGIN_NAME,
     PluginCodeDrift,
 )
-from .ops import candidates, ensure, mark_ok
+from .ops import ensure, index_candidates
 
 logger = get_logger("插件依赖预检")
 
@@ -71,14 +72,33 @@ _RESOLUTION_CACHE_TTL = 24 * 60 * 60
 _RESOLUTION_CACHE_MAX_ENTRIES = 64
 _RESOLUTION_CACHE_FILE = "plugin-dependencies-cache.json"
 
+# 与 Runtime 的 candidate solve 保持相同预算，单源允许多次索引请求。
+_COMPILE_SOURCE_TIMEOUT = 90
 
-def _dependency_proxy_environment() -> dict[str, str] | None:
+
+def _dependency_proxy_environment() -> dict[str, str]:
     """uv 的联网操作使用当前配置，而非后端启动时的代理快照。"""
     from app.core import Config
 
-    environment = proxy_environment(Config.proxy)
-    if environment is not None:
-        environment["no_proxy"] = "127.0.0.1,localhost,::1"
+    environment = proxy_environment(Config.proxy) or os.environ.copy()
+    bypass = environment.pop("NO_PROXY", "") or environment.get("no_proxy", "")
+    environment["no_proxy"] = ",".join(
+        dict.fromkeys(
+            filter(None, [*bypass.split(","), "127.0.0.1", "localhost", "::1"])
+        )
+    )
+    # 不能让用户环境的额外索引或配置文件绕过本轮单源约束。
+    for key in (
+        "UV_INDEX",
+        "UV_INDEX_URL",
+        "UV_NO_INDEX",
+        "UV_DEFAULT_INDEX",
+        "UV_EXTRA_INDEX_URL",
+        "UV_FIND_LINKS",
+        "UV_CONFIG_FILE",
+    ):
+        environment.pop(key, None)
+    environment["UV_HTTP_TIMEOUT"] = "30"
     return environment
 
 
@@ -190,6 +210,7 @@ def _resolution_cache_key(
     python_version: str | None,
     host_metadata: Mapping[str, tuple[str, str]] | None,
     only_binary: bool,
+    indexes: Sequence[str],
 ) -> str:
     """缓存键覆盖所有会影响解析结果的条件；本地工程包含 pyproject 内容摘要。"""
     normalized_targets = []
@@ -224,6 +245,7 @@ def _resolution_cache_key(
         "platform": sys.platform,
         "machine": platform.machine(),
         "only_binary": only_binary,
+        "indexes": list(indexes),
         "dependencies": list(dependencies),
         "constraints": list(constraints),
         "host_metadata": host_digest,
@@ -662,7 +684,11 @@ async def resolve_environment(
             ),
             encoding="utf-8",
         )
+        mirrors = index_candidates()
+        if not mirrors:
+            raise PluginPrecheckError("兼容性检查未完成，没有可用的发行源")
         cache_key = _resolution_cache_key(
+            indexes=mirrors,
             version=version,
             targets=checked_targets,
             dependencies=dependencies,
@@ -671,7 +697,6 @@ async def resolve_environment(
             host_metadata=host_metadata,
             only_binary=only_binary,
         )
-        mirrors = list(candidates())
         cached_requirements = _read_resolution_cache(cache_key)
         if cached_requirements is not None:
             logger.info("插件依赖解析命中缓存")
@@ -756,7 +781,10 @@ async def resolve_environment(
             try:
                 result = await ProcessRunner.run_process(
                     *args,
-                    timeout=600,
+                    "--no-config",
+                    "--cache-dir",
+                    str(root / f"cache-{index}"),
+                    timeout=_COMPILE_SOURCE_TIMEOUT,
                     env=_dependency_proxy_environment(),
                     kill_tree_on_cancel=True,
                 )
@@ -780,12 +808,10 @@ async def resolve_environment(
                     continue
                 unsolvable = detail
                 incomplete = False
-                await mark_ok(mirror)
                 break
             resolved_text = (
                 resolved.read_text(encoding="utf-8") if resolved.is_file() else ""
             )
-            await mark_ok(mirror)
             _store_resolution_cache(cache_key, resolved_text)
             return CoreCompat(ok=True, resolved=_resolved_names(resolved_text))
         if incomplete and not unsolvable:

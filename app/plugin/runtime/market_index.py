@@ -199,9 +199,11 @@ class _WheelReader(io.RawIOBase):
         return content
 
 
-def _read_wheel(url: str, proxy: httpx.Proxy | None) -> Message[Any, Any]:
+def _read_wheel(
+    url: str, proxy: httpx.Proxy | None, timeout: httpx.Timeout
+) -> Message[Any, Any]:
     """只读取 wheel 的标准 METADATA，所有内容保留内存，不解包、安装或导入代码。"""
-    with httpx.Client(timeout=45, follow_redirects=True, proxy=proxy) as client:
+    with httpx.Client(timeout=timeout, follow_redirects=True, proxy=proxy) as client:
         with _WheelReader(client, url) as remote, ZipFile(remote) as archive:
             entries = [
                 item
@@ -278,7 +280,7 @@ async def fetch_metadata(
                 raise ValueError("镜像 METADATA 校验失败")
         metadata = Parser().parsestr(response.content.decode("utf-8"))
     else:
-        metadata = await asyncio.to_thread(_read_wheel, url, proxy)
+        metadata = await asyncio.to_thread(_read_wheel, url, proxy, client.timeout)
     if (
         canonicalize_name(str(metadata.get("Name", ""))) != canonicalize_name(package)
         or Version(str(metadata.get("Version", ""))) != release_version

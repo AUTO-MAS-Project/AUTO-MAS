@@ -11,7 +11,7 @@ import {
   retainedImpact,
   type InstalledReleasePlugin,
 } from './releaseRegistry'
-import { pypiSources, rememberPypiSource } from './pypiSource'
+import { pypiSources, type PackageIndex, type PypiRuntime } from './pypiSource'
 import { compareVersions } from '../updateVersion'
 import type { RuntimeSolverInput } from './client'
 import { canonicalPackage, REQUIREMENT_PACKAGE, type ConflictPlugin } from './pluginConflictReport'
@@ -299,6 +299,7 @@ export function releasePreview(
   }
 }
 
+const YANK_HEDGE_MS = 1_500
 const YANK_SOURCE_TIMEOUT_MS = 3_000
 const YANK_TOTAL_TIMEOUT_MS = 10_000
 
@@ -354,15 +355,65 @@ function parseSimpleLinks(
   return files
 }
 
-// 一轮只访问一个源，同源不同包并发。只为尚未查清的版本切源。
+type SimpleResult =
+  | { files: ReturnType<typeof parseSimpleLinks> }
+  | { reason: string; httpStatus?: number }
+
+async function readSimple(
+  source: PackageIndex,
+  name: string,
+  signal: AbortSignal,
+  budget: number
+): Promise<SimpleResult> {
+  // 默认随系统代理请求，保留显式开启的 Node 环境变量代理。
+  const request = process.env.NODE_USE_ENV_PROXY === '1' ? fetch : net.fetch
+  const controller = new AbortController()
+  const requestSignal = AbortSignal.any([signal, controller.signal])
+  async function fetchIndex(): Promise<SimpleResult> {
+    const response = await request(source.simpleUrl + name + '/', {
+      headers: { Accept: 'application/vnd.pypi.simple.v1+html, text/html;q=0.9' },
+      credentials: 'omit',
+      cache: 'no-store',
+      signal: requestSignal,
+    })
+    if (response.status !== 200) {
+      await response.body?.cancel()
+      return {
+        reason: response.status === 404 ? 'not_found' : 'http_error',
+        httpStatus: response.status,
+      }
+    }
+    const files = parseSimpleLinks(await response.text(), name)
+    return files.length ? { files } : { reason: 'invalid_response' }
+  }
+
+  // 网络栈可能在读取响应体时延迟处理 abort，不能让它延长单源预算。
+  const timer = setTimeout(() => controller.abort(), budget)
+  const aborted = new Promise<SimpleResult>(resolve => {
+    requestSignal.addEventListener('abort', () => resolve({ reason: 'timeout' }), { once: true })
+  })
+  try {
+    return await Promise.race([fetchIndex(), aborted])
+  } catch (error) {
+    return {
+      reason:
+        error instanceof Error && error.name === 'TimeoutError' ? 'timeout' : 'connection_error',
+    }
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+// 不同包并行，同一包每源只查一次。镜像即使先到也只补官方未查清的版本。
 export async function checkReleaseYanks(
   pins: readonly { packageName: string; version: string }[],
   signal: AbortSignal,
-  userData?: string
+  runtime?: PypiRuntime
 ): Promise<Record<string, unknown>> {
   type Pin = { packageName: string; version: string }
   type Outcome = Pin & {
     status: 'ok' | 'yanked' | 'incomplete'
+    source?: string
     reason?: string
     httpStatus?: number
   }
@@ -383,76 +434,80 @@ export async function checkReleaseYanks(
     group.push(pin)
     groups.set(name, group)
   }
-  const sources = await pypiSources(userData)
-  // 默认随系统代理请求，保留显式开启的 Node 环境变量代理。
-  const request = process.env.NODE_USE_ENV_PROXY === '1' ? fetch : net.fetch
+  signal.throwIfAborted()
   const deadline = Date.now() + YANK_TOTAL_TIMEOUT_MS
-  let left = sources.size
-  for (const [key, index] of sources) {
-    signal.throwIfAborted()
-    if (!groups.size) break
-    // 保留余下各源的尝试机会，避免前几个超时吃完全部预算。
-    const budget = Math.min(YANK_SOURCE_TIMEOUT_MS, Math.floor((deadline - Date.now()) / left--))
-    if (budget <= 0) break
-    const controller = new AbortController()
-    const timer = setTimeout(() => controller.abort(), budget)
-    const requestSignal = AbortSignal.any([signal, controller.signal])
-    try {
-      await Promise.all(
-        [...groups].map(async ([name, group]) => {
-          const fail = (reason: string, httpStatus?: number) => {
-            for (const pin of group)
-              outcomes.set(pin, { ...pin, status: 'incomplete', reason, httpStatus })
-          }
-          try {
-            const response = await request(index + name + '/', {
-              headers: { Accept: 'application/vnd.pypi.simple.v1+html, text/html;q=0.9' },
-              credentials: 'omit',
-              cache: 'no-store',
-              signal: requestSignal,
-            })
-            if (response.status !== 200) {
-              await response.body?.cancel()
-              return fail(response.status === 404 ? 'not_found' : 'http_error', response.status)
-            }
-            const files = parseSimpleLinks(await response.text(), name)
-            if (!files.length) return fail('invalid_response')
-            const remaining: Pin[] = []
-            for (const pin of group) {
-              const matches = files.filter(file => sameVersion(file.version, pin.version))
-              if (!matches.length) {
-                remaining.push(pin)
-                outcomes.set(pin, { ...pin, status: 'incomplete', reason: 'not_found' })
-                continue
-              }
-              const yanked = matches.every(file => file.yanked)
-              if (yanked) (excludedVersions[name] ??= []).push(pin.version)
-              outcomes.set(pin, { ...pin, status: yanked ? 'yanked' : 'ok' })
-            }
-            if (remaining.length) groups.set(name, remaining)
-            else groups.delete(name)
-          } catch (error) {
-            signal.throwIfAborted()
-            fail(
-              controller.signal.aborted || (error instanceof Error && error.name === 'TimeoutError')
-                ? 'timeout'
-                : 'connection_error'
-            )
-          }
-        })
-      )
-    } finally {
-      clearTimeout(timer)
+  const sources = groups.size ? (await pypiSources(runtime)).metadataOrder : []
+  const backup =
+    sources[0]?.key === 'pypi'
+      ? sources.slice(1).find(source => (source.cooldownUntil ?? 0) <= Date.now())
+      : undefined
+
+  async function checkPackage(name: string, pending: Pin[]) {
+    function apply(source: PackageIndex, result: SimpleResult) {
+      signal.throwIfAborted()
+      pending = pending.filter(pin => {
+        if ('reason' in result) {
+          outcomes.set(pin, { ...pin, status: 'incomplete', ...result })
+          return true
+        }
+        const matches = result.files.filter(file => sameVersion(file.version, pin.version))
+        if (!matches.length) {
+          outcomes.set(pin, { ...pin, status: 'incomplete', reason: 'not_found' })
+          return true
+        }
+        const yanked = matches.every(file => file.yanked)
+        if (yanked) (excludedVersions[name] ??= []).push(pin.version)
+        outcomes.set(pin, { ...pin, status: yanked ? 'yanked' : 'ok', source: source.key })
+        return false
+      })
     }
-    signal.throwIfAborted()
-    if (!groups.size) {
-      await rememberPypiSource(userData, key)
-      break
+
+    let hedged: Promise<SimpleResult> | undefined
+    let left = sources.length
+    for (const source of sources) {
+      signal.throwIfAborted()
+      if (!pending.length) break
+      if (hedged && source === backup) continue
+      // 官方首源给足 3 秒。其余请求共享剩余预算，给靠后的镜像留出尝试机会。
+      const firstOfficial = source === sources[0] && source.key === 'pypi'
+      const budget = Math.min(
+        YANK_SOURCE_TIMEOUT_MS,
+        Math.floor((deadline - Date.now()) / (firstOfficial ? 1 : left))
+      )
+      if (budget <= 0) break
+      left--
+      if (!firstOfficial || !backup) {
+        apply(source, await readSimple(source, name, signal, budget))
+        continue
+      }
+
+      const controller = new AbortController()
+      const timer = setTimeout(() => {
+        if (signal.aborted) return
+        const remaining = Math.min(YANK_SOURCE_TIMEOUT_MS, deadline - Date.now())
+        if (remaining <= 0) return
+        hedged = readSimple(backup, name, AbortSignal.any([signal, controller.signal]), remaining)
+        left--
+      }, YANK_HEDGE_MS)
+      try {
+        apply(source, await readSimple(source, name, signal, budget))
+        if (pending.length && hedged) apply(backup, await hedged)
+      } finally {
+        clearTimeout(timer)
+        controller.abort()
+      }
     }
   }
+
+  await Promise.all([...groups].map(([name, group]) => checkPackage(name, group)))
   signal.throwIfAborted()
   const packages = [...unique.values()].map(
-    pin => outcomes.get(pin) ?? { ...pin, status: 'incomplete', reason: 'timeout' }
+    pin =>
+      outcomes.get(pin) ?? {
+        ...pin,
+        status: 'incomplete',
+        reason: sources.length ? 'timeout' : 'connection_error',
+      }
   )
   return {
     packages,

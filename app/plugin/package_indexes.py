@@ -1,10 +1,4 @@
-"""后端的内置发行源及本地成功记录。"""
-
-import json
-import os
-import tempfile
-from contextlib import contextmanager
-from pathlib import Path
+"""独立运行与发行验收共用的只读兜底目录。"""
 
 OFFICIAL_MIRROR = "https://pypi.org/simple/"
 DEFAULT_MIRRORS = {
@@ -17,48 +11,6 @@ DEFAULT_MIRRORS = {
 }
 
 
-@contextmanager
-def _locked_index(data_dir: Path):
-    """只在本地文件操作期间持锁。竞争时跳过缓存，绝不等待网络。"""
-    from app.utils import file_lock
-
-    data_dir.mkdir(parents=True, exist_ok=True)
-    with (data_dir / "pypi-source.lock").open("a+b") as lock:
-        file_lock.acquire(lock)
-        try:
-            yield data_dir / "pypi-source.json"
-        finally:
-            file_lock.release(lock)
-
-
-def source_candidates(data_dir: Path | None = None) -> list[str]:
-    """无持久化目录的一次性命令从官方源开始。"""
-    if not data_dir or not data_dir.is_absolute():
-        return list(DEFAULT_MIRRORS)
-    try:
-        with _locked_index(data_dir) as path, path.open("rb") as stream:
-            raw = stream.read(1025)
-        record = json.loads(raw) if len(raw) <= 1024 else None
-    except (OSError, ValueError, RecursionError):
-        return list(DEFAULT_MIRRORS)
-    preferred = record.get("lastSuccessfulSource") if isinstance(record, dict) else None
-    return sorted(DEFAULT_MIRRORS, key=lambda url: DEFAULT_MIRRORS[url] != preferred)
-
-
-def remember_source(url: str, data_dir: Path) -> None:
-    """写入失败不改变已校验的业务结果。"""
-    key = DEFAULT_MIRRORS.get(url.rstrip("/") + "/")
-    if not key or not data_dir.is_absolute():
-        return
-    try:
-        with (
-            _locked_index(data_dir) as path,
-            tempfile.NamedTemporaryFile(
-                dir=data_dir, prefix="pypi-source.", delete_on_close=False
-            ) as stream,
-        ):
-            stream.write(json.dumps({"lastSuccessfulSource": key}).encode())
-            stream.close()
-            os.replace(stream.name, path)
-    except OSError:
-        pass
+def source_candidates() -> list[str]:
+    """无 Runtime 策略时从官方源起步，验收脚本也使用这个固定顺序。"""
+    return list(DEFAULT_MIRRORS)

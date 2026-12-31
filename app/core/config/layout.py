@@ -264,8 +264,6 @@ def migrate_layout(config: AppConfig, record_path: Path) -> bool:
         "downloads",
         "script_update",
         "plugin-dependencies-cache.json",
-        "pypi-source.json",
-        "pypi-source.lock",
     ):
         move_legacy_path(data / name, cache / name, config.work_path)
     for path in data.glob("plugin-market*cache.json"):

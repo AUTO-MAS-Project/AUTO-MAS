@@ -51,11 +51,17 @@ python -m app.plugin.release_query yanks --package $lockedPackage --excluded $ex
 
 首次安装或旧版升级时，尚未创建注册表表示没有登记的已装插件；已有文件损坏返回 `invalid_registry`。已从磁盘删除的记录跳过，已停用的现装插件仍检查。候选锁或回退环境可重复传入 `--package 包名==版本`。插件中心可同时传入 `--registry` 和 `--package`，一次检查已经安装和本次请求安装的版本。用 `--excluded` 传入操作记录内的排除字典。Python 调用方也可向 `query_package_yanks` 传入包名和版本集合。可在子命令前传入 `--proxy URL`，或配置 HTTPS_PROXY。
 
-PyPI 操作按上次成功源、官方、阿里云、清华、腾讯云、中科大、华为云的顺序去重尝试。Electron 在用户数据目录、后端在工作目录的 `data/`、Runtime 在安装目录的 `runtime-state/` 各自维护 `pypi-source.json`，只存本端上次成功的内置源键。旧安装器设置不再使用。无记录或无法读取时从官方开始，独立发行查询和验收不持久化。显式指定源、离线和仅镜像限制继续生效。
+发行源由 Runtime 自动选择。只有 Runtime 读写安装根下的 `runtime-state/pypi-source.json`，记录测速、冷却和制品下载结果。Electron 和后端忽略旧的本地偏好文件。查询成功不会改变下载首选源。
+
+- Electron 通过 `version` 确认 `mirrorResolve` 能力，再用 `mirror resolve --kind package-index` 读取源目录和两种顺序。规划在进程内缓存两分钟，撤包结果每轮重查。旧版或暂不可用的 Runtime 仅回退到 `https://pypi.org/simple/`。离线规划保留空顺序。
+- 后端、`yanks` 和 `snapshot` 的撤包查询按 `AUTO_MAS_MIRROR_PACKAGE_INDEX` 中分号分隔的顺序访问 HTTPS 上游，跳过回环中继。未注入时使用官方优先的静态列表。空串表示离线，有待查版本时返回 `incomplete`。市场仍先读数据站，回退到官方源时用单包 JSON 接口。
+- 构建预置和严格发行验收沿用各自的显式选源与官方默认值。
 
 依赖求解只在索引缺版本、当前可见版本均无法满足要求或远端不可用时换源。明确的约束冲突立即停止。只取得与索引版本集合有关的无解且另有源超时时，不据此移除插件。
 
-同一源可并发查不同包。每个确切版本以第一个可识别的 Simple 结果为准，包括已撤回。只对未查清的版本换源，镜像同步延迟可能影响撤回标记的时效。全部源均未查清或用尽预算时返回 `incomplete`，保留本次已确认的排除项，启动进入修复重试，在线预检不打断当前业务。HTTP 异常响应的 `attempts` 条目附带整数 `httpStatus`，404 的原因为 `not_found`，其他异常响应为 `http_error`。
+桌面端按 `metadataOrder` 查询，同一包的多个版本共用一次 Simple 请求。不同包并行，单源最多 3 秒，整轮最多 10 秒。首源为官方且 1.5 秒仍未完成时，并发查询首个未冷却镜像。即使镜像先返回，也优先采纳预算内的官方结果。仅对官方未查清的版本使用镜像结果，`packages[].source` 记录实际采用的源键。
+
+只对未查清的版本换源。全部源均未查清或用尽预算时返回 `incomplete`，保留本次已确认的排除项，启动进入修复重试，在线预检不打断当前业务。独立查询的 HTTP 异常响应在 `attempts` 条目中附带整数 `httpStatus`，404 的原因为 `not_found`，其他异常响应为 `http_error`。
 
 | 状态 | 调用方如何使用 |
 | --- | --- |

@@ -356,10 +356,17 @@ def serve(monkeypatch, handler):
 async def test_refresh_discovers_pypi_plugin_independently_of_install_mirror(
     catalog, monkeypatch
 ):
-    """安装镜像没有新包或 JSON API 时，首次刷新仍能发现官方发布的插件。"""
-    await market.mark_ok("https://mirrors.aliyun.com/pypi/simple/")
+    """插件管理器刷新时跳过中继，镜像没有新包时仍能发现官方发布的插件。"""
+    from app.core import Plugin
+
+    monkeypatch.setenv(
+        "AUTO_MAS_MIRROR_PACKAGE_INDEX",
+        "http://127.0.0.1:40001/simple/;https://mirror.test/simple/;https://pypi.org/simple/",
+    )
+    requests = []
 
     def handler(request):
+        requests.append(str(request.url))
         if request.url.host != "pypi.org":
             return httpx.Response(200, text="<html></html>")
         if request.url.path == "/simple/":
@@ -369,10 +376,15 @@ async def test_refresh_discovers_pypi_plugin_independently_of_install_mirror(
         return httpx.Response(200, json=project())
 
     serve(monkeypatch, handler)
-    await market.refresh()
+    await Plugin.refresh_market()
     assert [
         (item.info.package_name, item.info.version) for item in catalog.values()
     ] == [("auto-mas-demo", "0.1.1")]
+    assert requests == [
+        "https://mirror.test/simple/",
+        "https://pypi.org/simple/",
+        "https://pypi.org/pypi/auto-mas-demo/json",
+    ]
 
 
 @pytest.mark.asyncio
@@ -429,6 +441,8 @@ async def test_refresh_reads_mirror_metadata_when_pypi_is_unreachable(
     def handler(request):
         nonlocal transferred
         hosts.append(request.url.host)
+        assert request.extensions["timeout"]["connect"] == 5
+        assert request.extensions["timeout"]["read"] == 15
         if request.url.host == "pypi.org":
             raise httpx.ConnectError("TLS connection interrupted", request=request)
         if request.url.path.endswith("/simple/"):
@@ -465,7 +479,7 @@ async def test_refresh_reads_mirror_metadata_when_pypi_is_unreachable(
     assert [
         (item.info.package_name, item.info.version) for item in catalog.values()
     ] == [("auto-mas-demo", "0.1.1")]
-    assert market.candidates()[0] == "https://mirrors.aliyun.com/pypi/simple/"
+    assert hosts[:3] == ["pypi.org", "pypi.org", "mirrors.aliyun.com"]
     if format == "range":
         assert transferred < len(wheel)
     assert next(iter(catalog.values())).info.display_name_i18n["zh_CN"] == "示例专项"
@@ -478,16 +492,15 @@ async def test_refresh_reads_mirror_metadata_when_pypi_is_unreachable(
     assert saved.requires_dist == ["auto-mas-core>=5.8,<5.9"]
     hosts.clear()
     await market.refresh()
-    assert set(hosts) == {"mirrors.aliyun.com"}
+    assert hosts[0] == "pypi.org" and hosts[-1] == "mirrors.aliyun.com"
 
 
 @pytest.mark.asyncio
 async def test_incomplete_mirror_is_discarded_before_next_source(catalog, monkeypatch):
     """第一镜像仅返回部分结果时，最终目录只使用第二镜像的完整结果。"""
-    monkeypatch.setattr(
-        market,
-        "candidates",
-        lambda: ["https://first.test/simple/", "https://second.test/simple/"],
+    monkeypatch.setenv(
+        "AUTO_MAS_MIRROR_PACKAGE_INDEX",
+        "https://first.test/simple/;https://second.test/simple/",
     )
     requests = []
 

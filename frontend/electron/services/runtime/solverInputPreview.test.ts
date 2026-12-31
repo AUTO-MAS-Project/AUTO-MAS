@@ -10,6 +10,7 @@ vi.mock('electron', () => ({
 vi.mock('../logger', () => ({ getLogger: () => ({}) }))
 const source = {
   kind: 'offline' as const,
+  runtimePath: null,
   appRoot: 'app',
   repoRoot: 'repo',
   dataRoot: 'data',

@@ -78,6 +78,7 @@ const DIAGNOSTIC_COMMANDS = new Set([
   'operation recover',
   'operation settle',
   'version',
+  'mirror resolve',
   'doctor',
   'bootstrap',
   'repair',

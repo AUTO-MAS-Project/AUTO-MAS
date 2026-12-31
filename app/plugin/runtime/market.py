@@ -19,7 +19,7 @@ from app.config import config_manager
 from app.core.config import Config
 from app.models.config import PluginMeta
 from app.plugin.runtime.metadata import license_expression, parse_to_plugin_meta
-from app.plugin.uv.ops import candidates, mark_ok
+from app.plugin.uv.ops import index_candidates
 from app.utils import get_logger
 
 from . import catalog, market_index
@@ -35,11 +35,11 @@ logger = get_logger("插件市场")
 _SIMPLE_ANCHOR = re.compile(r">(?P<name>[^<]+)</a>", re.IGNORECASE)
 _NAME_HINTS = ("automas", "auto-mas", "auto_mas")
 _FETCH_CONCURRENCY = 8
-_SIMPLE_TIMEOUT = 45.0
+_SIMPLE_TIMEOUT = httpx.Timeout(15.0, connect=5.0)
 _PYPI = "https://pypi.org"
 _CATALOG_URL = "https://data.auto-mas.top/api/v1/files/auto-mas/Client/plugins/download"
 _TRUSTED_CATALOG_HOSTS = frozenset({"data.auto-mas.top", "data2.auto-mas.top"})
-_ATTEMPTS = 3
+_ATTEMPTS = 2
 # 开发用：刚发到 PyPI 的插件，数据站目录和 PyPI 总索引都可能还没收录。默认不设（不补）；
 # 设为逗号分隔的发行包名时，刷新目录逐个读 PyPI 单包元数据补进目录，插件中心才能看到并安装。
 _EXTRA_PACKAGES_ENV = "AUTO_MAS_PLUGIN_EXTRA_PACKAGES"
@@ -71,10 +71,10 @@ async def _extra_drafts(present: set[str]) -> list[PluginMeta]:
         return []
     drafts: list[PluginMeta] = []
     async with httpx.AsyncClient(
-        timeout=httpx.Timeout(15.0), follow_redirects=True, proxy=Config.proxy
+        timeout=_SIMPLE_TIMEOUT, follow_redirects=True, proxy=Config.proxy
     ) as client:
         for name in names:
-            for source in candidates():
+            for source in index_candidates():
                 try:
                     if source == f"{_PYPI}/simple/":
                         response = await client.get(
@@ -92,7 +92,6 @@ async def _extra_drafts(present: set[str]) -> list[PluginMeta]:
                     draft = parse_to_plugin_meta(payload)
                 except (httpx.HTTPError, ValueError, BadZipFile, EOFError, OSError):
                     continue
-                await mark_ok(source)
                 if draft is not None:
                     drafts.append(draft)
                 break
@@ -106,7 +105,7 @@ async def _extra_drafts(present: set[str]) -> list[PluginMeta]:
 
 
 async def refresh() -> None:
-    """先读数据站，失败时按后端成功记录排序查询发行源，首个完整结果作为本次目录的唯一依据。"""
+    """先读数据站，失败时按元数据顺序查询发行源，首个完整结果作为本次目录的唯一依据。"""
     official = "AUTO_MAS_PLUGIN_INDEX_URL" not in os.environ
     url = os.environ.get("AUTO_MAS_PLUGIN_INDEX_URL", _CATALOG_URL).strip()
     last_organizations: dict[tuple[str, str], str] = {}
@@ -216,7 +215,7 @@ async def _replace_catalog(
 async def _refresh_pypi(
     *, last_organizations: dict[tuple[str, str], str] | None = None
 ) -> None:
-    """按上次成功源、官方源、其余镜像依次读取，任一候选读取失败便放弃本级结果。
+    """按元数据源顺序依次读取，任一候选读取失败便放弃本级结果。
 
     总索引只补充新包名；失败后仍独立查询已知包。全部来源失败才保留旧目录，
     首个查询完整的来源直接替换目录，包括空结果，不与其他来源或旧版本混合。
@@ -236,11 +235,13 @@ async def _refresh_pypi(
             seed.add(package_key(text))
     seed.update(_extra_packages())
 
-    timeout = httpx.Timeout(_SIMPLE_TIMEOUT)
+    sources = index_candidates()
+    if not sources:
+        raise RuntimeError("没有可用的发行源，已保留原目录")
     proxy = Config.proxy
 
     async with httpx.AsyncClient(
-        timeout=timeout, follow_redirects=True, proxy=proxy
+        timeout=_SIMPLE_TIMEOUT, follow_redirects=True, proxy=proxy
     ) as client:
 
         async def list_simple(simple_url: str) -> list[str]:
@@ -283,7 +284,7 @@ async def _refresh_pypi(
             return names
 
         async def fetch_pypi(package: str) -> dict[str, Any] | None:
-            """读取官方包元数据，短暂传输失败最多尝试三次，真实下架返回 None。"""
+            """读取官方包元数据，短暂传输失败重试一次，真实下架返回 None。"""
             for attempt in range(_ATTEMPTS):
                 try:
                     response = await client.get(
@@ -302,7 +303,7 @@ async def _refresh_pypi(
             return None
 
         last_error: Exception | None = None
-        for source in candidates():
+        for source in sources:
             try:
                 try:
                     hinted = await list_simple(source)
@@ -360,7 +361,6 @@ async def _refresh_pypi(
 
             # 来源读取与提交分开：提交失败直接上抛，不能伪装成来源不可用再覆盖一次。
             await _replace_catalog(drafts, last_organizations=last_organizations)
-            await mark_ok(source)
             logger.info(f"插件市场刷新完成：{len(drafts)} 个插件，来源：{source}")
             return
 

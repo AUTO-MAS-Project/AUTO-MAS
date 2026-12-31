@@ -12,7 +12,7 @@ import yaml
 from packaging.utils import canonicalize_name
 from packaging.version import Version
 
-from ..package_indexes import source_candidates
+from ..uv.ops import index_candidates
 from .market_index import release_yanked
 from .registry_read import installed_release, registry_infos
 
@@ -129,7 +129,7 @@ async def query_package_yanks(
 
     try:
         async with asyncio.timeout(60):
-            for source in source_candidates():
+            for source in index_candidates():
                 if not pending:
                     break
                 async with asyncio.TaskGroup() as group:
@@ -141,7 +141,7 @@ async def query_package_yanks(
     if any(row["status"] == "incomplete" for row in results):
         status = "incomplete"
         reason = reason or next(
-            row["attempts"][-1]["reason"]
+            row["attempts"][-1]["reason"] if row.get("attempts") else "no_source"
             for row in results
             if row["status"] == "incomplete"
         )

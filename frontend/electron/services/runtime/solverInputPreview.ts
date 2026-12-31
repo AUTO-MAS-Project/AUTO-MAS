@@ -1,6 +1,5 @@
 import { lstat, mkdir, realpath, rm } from 'node:fs/promises'
 import { join, relative } from 'node:path'
-import { app } from 'electron'
 import { validVersion, type InstalledReleasePlugin } from './releaseRegistry'
 import { localPreview, readLocalPackages } from './startupPreview'
 import { fetchCatalog, checkReleaseYanks } from './releaseCatalog'
@@ -23,6 +22,7 @@ const logger = getLogger('候选环境预检')
 export function localReleaseSource(config: RuntimeLaunchConfig) {
   return {
     kind: 'offline' as const,
+    runtimePath: config.runtimePath,
     appRoot: config.appRoot,
     repoRoot: config.repo ?? join(config.appRoot, 'repo'),
     dataRoot: config.dataRoot,
@@ -240,7 +240,7 @@ export async function readReleaseMetadata(
     return checkReleaseYanks(
       [...(options.pinsOnly ? [] : (installed ?? [])), ...pins],
       signal,
-      app?.getPath?.('userData')
+      source
     )
   }
   const [catalog, yanks] = await Promise.all([

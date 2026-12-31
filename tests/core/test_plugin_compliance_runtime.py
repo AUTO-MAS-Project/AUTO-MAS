@@ -779,7 +779,7 @@ async def test_core_upgrade_precheck_across_python_patch(
 
     config = isolated_app_paths
     monkeypatch.setenv("AUTO_MAS_ENV", "production")
-    monkeypatch.setattr(precheck, "candidates", lambda: ["https://offline.test/simple"])
+    monkeypatch.setenv("AUTO_MAS_MIRROR_PACKAGE_INDEX", "https://offline.test/simple/")
 
     proj_text = (config.source_path / "pyproject.toml").read_text(encoding="utf-8")
     lock_text = (config.source_path / "uv.lock").read_text(encoding="utf-8")
