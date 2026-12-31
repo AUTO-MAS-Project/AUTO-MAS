@@ -120,7 +120,7 @@ class _PowerManager:
             await power.execute(mode)
             return
 
-        prepared = await ShutdownCoordinator.prepare_quit(
+        prepared = await ShutdownCoordinator.prepare(
             "restart" if mode == PowerSignal.RESTART_SELF else "normal",
             keep_power=asyncio.current_task() is self.power_task,
             backend_initiated=True,
@@ -140,9 +140,7 @@ class _PowerManager:
                 await power.execute(mode)
             await ShutdownCoordinator.finish_prepared_exit(prepared)
         except BaseException:
-            ShutdownCoordinator.abort_quit(
-                prepared.reason, prepared.instance_id, prepared.preparation_id
-            )
+            ShutdownCoordinator.abort(prepared)
             raise
 
     def get_power_countdown_snapshot(self) -> PowerCountdownSnapshot:

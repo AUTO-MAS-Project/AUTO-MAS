@@ -40,12 +40,10 @@ from app.api._local_change import require_local_change_client
 from app.config import config_manager
 from app.core import (
     ChangeGate,
-    Commands,
     Config,
     MainConnection,
     Notify,
     ShutdownCoordinator,
-    Startup,
 )
 from app.core.change_drain import ChangeConflict, ChangePolicy
 from app.core.lifecycle import ExitReason
@@ -157,36 +155,23 @@ async def get_health(request: Request) -> BackendHealthOut:
     与空字符串；commit 不通过 Git 推断，只能来自监督器注入。
     """
 
-    status = getattr(request.app.state, "background_status", "starting")
-    # deferred 模式先确认核心接口身份，再由桌面等待业务准备并放行；下载插件不占
-    # Runtime 的核心健康期限，业务状态单独报告，不能据此提前启动任务。
-    failure = getattr(request.app.state, "business_failure", None)
-    # 业务可能早于首次探活失败。此时核心接口仍可用，桌面需读到失败阶段和缺包清单。
-    core_ready = Startup.status == "pending" and (
-        status in ("starting", "running")
-        or (status == "failed" and failure is not None)
-    )
+    projected = ShutdownCoordinator.project_health()
+    failure = projected["businessFailure"]
     return BackendHealthOut(
         ready=True,
-        backgroundStatus="ready" if core_ready else status,
-        businessStatus=status,
-        businessMessage=getattr(request.app.state, "business_message", None),
-        backgroundError=(
-            None if core_ready else getattr(request.app.state, "background_error", None)
-        ),
+        backgroundStatus=projected["backgroundStatus"],
+        businessStatus=projected["businessStatus"],
+        businessMessage=projected["businessMessage"],
+        backgroundError=projected["backgroundError"],
         businessFailure=(
-            BusinessFailureOut.model_validate(failure.to_health())
-            if failure is not None
-            else None
+            BusinessFailureOut.model_validate(failure) if failure is not None else None
         ),
-        backgroundWarnings=list(
-            getattr(request.app.state, "background_warnings", None) or []
-        ),
+        backgroundWarnings=projected["backgroundWarnings"],
         protocol=HEALTH_PROTOCOL_VERSION,
         version=_resolve_injected_identity("AUTO_MAS_EXPECTED_VERSION")
         or Config.VERSION,
         commit=_resolve_injected_identity("AUTO_MAS_EXPECTED_COMMIT") or "",
-        startupActivation=Startup.status,
+        startupActivation=projected["startupActivation"],
     )
 
 
@@ -196,10 +181,8 @@ async def get_health(request: Request) -> BackendHealthOut:
 async def activate_startup(request: Request) -> BackendHealthOut:
     """监督器完成就绪与身份校验后幂等放行。"""
 
-    if request.app.state.background_status != "ready":
-        raise HTTPException(status_code=409, detail="后端尚未就绪")
     try:
-        Startup.activate()
+        ShutdownCoordinator.activate()
     except RuntimeError as error:
         raise HTTPException(status_code=409, detail=str(error)) from error
     return await get_health(request)
@@ -245,8 +228,13 @@ MainConnection.on_connect(_resume_session_prompt)
 async def connect_websocket(websocket: WebSocket):
     """主 WebSocket 端点，接入后整体交给 MainConnection 管理。"""
 
-    if getattr(websocket.app.state, "background_status", "starting") != "ready":
-        await websocket.close(code=1013, reason="业务初始化尚未完成")
+    if ShutdownCoordinator.phase != "running":
+        reason = (
+            "业务初始化尚未完成"
+            if ShutdownCoordinator.phase == "starting"
+            else "后端正在排空或关闭"
+        )
+        await websocket.close(code=1013, reason=reason)
         return
     await MainConnection.serve(websocket)
 
@@ -333,6 +321,8 @@ async def abort_change(body: ChangeAbortIn) -> dict[str, object]:
             if ChangeGate.active is not None:
                 # 由持有者和租约校验拒绝过期取消。无活动租约时允许重放已成功的取消。
                 await ChangeGate.abort_online(body.ownerId, body.leaseId)
+            else:
+                ShutdownCoordinator.expire_prepared()
             if not ChangeGate.accepting:
                 raise ChangeConflict("admission_closed", "后端尚未恢复接单")
             return {
@@ -349,13 +339,8 @@ async def abort_change(body: ChangeAbortIn) -> dict[str, object]:
 )
 async def prepare_update_exit(body: UpdateExitIn) -> OutBase:
     with _change_conflicts():
-        if ShutdownCoordinator.owner_handoff:
-            # 同一活动租约下先完成分身收尾；受管 Runtime 的无请求体 /close
-            # 之后直接采用已预检的 update_restart 意图，不再另存一份状态。
-            ChangeGate.check_update_exit(body.leaseId)
-            await ShutdownCoordinator.prepare_quit("update_restart")
-        else:
-            ChangeGate.prepare_update_exit(body.leaseId)
+        ChangeGate.check_update_exit(body.leaseId)
+        await ShutdownCoordinator.prepare("update_restart")
     return OutBase()
 
 
@@ -619,23 +604,36 @@ class CloseIn(BaseModel):
     reason: ExitReason = "normal"
 
 
-@Commands.register("core.close")
-async def _request_close(reason: ExitReason = "normal") -> OutBase:
-    try:
-        return await _close_response(reason)
-    except ChangeConflict as error:
-        return OutBase(code=409, status="error", message=str(error))
+async def _handle_http_close(reason: ExitReason, *, empty_body: bool) -> bool:
+    """HTTP /close 入口适配：收口受管交接、未激活启动取消与独立自提交策略。"""
+    if ShutdownCoordinator.phase in ("closing", "stopped"):
+        return ShutdownCoordinator.retry_exit(reason)
+    prepared = ShutdownCoordinator.prepared
+    if ShutdownCoordinator.owner_handoff:
+        if prepared is None:
+            # 仅受管启动阶段、原始请求体为空且无变更封口时允许直接原子取消启动。
+            if (
+                empty_body
+                and ShutdownCoordinator.phase == "starting"
+                and ChangeGate.active is None
+            ):
+                return ShutdownCoordinator.cancel_startup()
+            raise ChangeConflict("quit_not_prepared", "尚未确认退出前收尾")
+        if not empty_body and reason != prepared.reason:
+            raise ChangeConflict("quit_not_prepared", "退出原因与预检不符")
+        if ShutdownCoordinator.requires_owner_claim(prepared):
+            raise ChangeConflict("quit_not_claimed", "桌面监督器尚未领取退出意图")
+        return ShutdownCoordinator.commit(prepared)
 
-
-async def _close_response(
-    reason: ExitReason, *, runtime_loopback: bool = False
-) -> OutBase:
-    accepted = await ShutdownCoordinator.request_close(
-        reason,
-        preserve_backend=should_preserve_backend(),
-        runtime_loopback=runtime_loopback,
-    )
-    return OutBase() if accepted else OutBase(message="关闭流程已在进行中")
+    if empty_body and prepared is not None:
+        reason = prepared.reason
+    elif empty_body and ChangeGate.active is not None:
+        # 交接超时后迟到的空请求不可把更新降级成普通退出。
+        raise ChangeConflict("quit_not_prepared", "环境变更尚未准备退出")
+    if reason == "update_restart":
+        ChangeGate.check_update_exit()
+    prepared = await ShutdownCoordinator.prepare(reason)
+    return ShutdownCoordinator.commit(prepared)
 
 
 @router.post(
@@ -645,41 +643,14 @@ async def _close_response(
     status_code=200,
 )
 async def close(request: Request, body: CloseIn | None = None) -> OutBase:
-    runtime_loopback = ShutdownCoordinator.owner_handoff
-    if runtime_loopback:
-        await require_local_change_client(request)
-    if body is not None and body.reason in ("restart", "update_restart"):
-        await require_local_change_client(request)
-        await _require_change_control_token(request)
-        # 桌面整包升级沿用 close，不改变普通关闭与既有调用方的请求模型。
-        lease_id = request.headers.get("X-Mas-Change-Lease")
-        if body.reason == "update_restart" and lease_id is not None:
-            with _change_conflicts():
-                ChangeGate.check_update_exit(lease_id)
-    if (
-        body is not None
-        and body.reason == "update_restart"
-        and ShutdownCoordinator.exit_reason is None
-    ):
-        if ChangeGate.active is None:
-            raise HTTPException(
-                409,
-                detail={
-                    "reason": "change_not_sealed",
-                    "message": "尚未封口环境变更，无法执行更新退出。",
-                },
-            )
-        if not ChangeGate.is_drained:
-            raise HTTPException(
-                409,
-                detail={
-                    "reason": "change_not_drained",
-                    "message": "仍有任务正在执行或收尾，请等待排空后再更新重启。",
-                },
-            )
+    await require_local_change_client(request)
     reason = body.reason if body else "normal"
-    if body is None and ChangeGate.active and ChangeGate.active.update_exit_prepared:
-        # 旧 Runtime 的 stdin.shutdown 随后会发送无请求体的关闭请求。
-        reason = "update_restart"
+    if reason != "normal":
+        await _require_change_control_token(request)
     with _change_conflicts():
-        return await _close_response(reason, runtime_loopback=runtime_loopback)
+        accepted = await _handle_http_close(
+            reason,
+            # FastAPI 同样将 JSON null 解析成 None，只有真正的空体可取消启动。
+            empty_body=not await request.body(),
+        )
+    return OutBase() if accepted else OutBase(message="关闭流程已在进行中")

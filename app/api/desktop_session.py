@@ -90,8 +90,11 @@ async def prepare_quit(request: PrepareQuit) -> dict[str, str | bool]:
 
     if not ShutdownCoordinator.owner_handoff:
         return {"prepared": False, "code": "owner_unavailable"}
+    if request.reason == "update_restart":
+        # 更新只能走携带本轮租约的 prepare-update-exit。
+        return {"prepared": False, "code": "change_lease_required"}
     try:
-        receipt = await ShutdownCoordinator.prepare_quit(
+        receipt = await ShutdownCoordinator.prepare(
             request.reason,
             logoff_sessions=request.logoffSessions,
             keep_sessions=request.keepSessions,

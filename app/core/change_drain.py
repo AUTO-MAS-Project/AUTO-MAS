@@ -35,7 +35,6 @@ class ActiveChange:
     owner_id: str
     policy: ChangePolicy
     lease_id: str = field(default_factory=lambda: str(uuid4()))
-    update_exit_prepared: bool = False
     lifecycle_committed: bool = False
 
 
@@ -48,7 +47,6 @@ class _ChangeGate:
         self._session_operations = 0
         self._plugin_operations = 0
         self._draining_sessions: asyncio.Task[None] | None = None
-        self._quitting = False
         self.backup_in_progress = False
 
     @property
@@ -61,39 +59,27 @@ class _ChangeGate:
 
     @property
     def accepting(self) -> bool:
-        return self.active is None and not self._quitting
+        from app.core import ShutdownCoordinator
+
+        return self._active is None and ShutdownCoordinator.accepts_new_work
 
     def check_accepting(self) -> None:
         if not self.accepting:
             raise TaskAdmissionClosed()
 
-    def begin_quit(self) -> None:
-        from app.execution_session import sessions
-
-        if self.backup_in_progress:
-            raise ChangeConflict("backup_in_progress", "正在备份操作数据")
-        self._quitting = True
-        sessions.prepare_quit()
-        config_manager.set_change_pending(True)
-
-    def abort_quit(self) -> None:
-        from app.execution_session import sessions
-
-        self._quitting = False
-        sessions.abort_quit()
-        config_manager.set_change_pending(self.active is not None)
-
     @property
     def quit_work_drained(self) -> bool:
-        return self._work_drained and self._draining_sessions is None
+        from app.core import ShutdownCoordinator
+
+        return (
+            self._work_drained
+            and self._draining_sessions is None
+            and ShutdownCoordinator.inflight_http == 0
+        )
 
     @asynccontextmanager
     async def session_operation(self) -> AsyncIterator[None]:
         """独立诊断和手动预览不计入队列，排空时仍需等当前操作结束。"""
-        from app.core import ShutdownCoordinator
-
-        if ShutdownCoordinator.exit_reason is not None:
-            raise TaskAdmissionClosed()
         self.check_accepting()
         self._session_operations += 1
         try:
@@ -143,7 +129,7 @@ class _ChangeGate:
             close_sessions
             and self.active
             and not self._stop_error
-            and not self._quitting
+            and not self._is_quitting()
         ):
             self._draining_sessions = asyncio.create_task(
                 self._close_sessions(self.active)
@@ -187,14 +173,15 @@ class _ChangeGate:
             else None,
         }
 
+    def _is_quitting(self) -> bool:
+        from app.core import ShutdownCoordinator
+
+        return ShutdownCoordinator.quit_active
+
     def _check_exit(self) -> None:
         from app.core import ShutdownCoordinator
 
-        if (
-            self._quitting
-            or ShutdownCoordinator.exit_reason is not None
-            or (self.active and self.active.update_exit_prepared)
-        ):
+        if ShutdownCoordinator.quit_active:
             raise ChangeConflict("exit_pending", "后端已开始退出")
 
     def _owned(self, owner_id: str) -> ActiveChange:
@@ -227,8 +214,11 @@ class _ChangeGate:
             )
 
         # 与 L1 受理及 trigger 登记共用事件循环，检查到安装封口之间没有 await。
+        from app.core import ShutdownCoordinator
+
         MainTimer.ensure_timed_cursor()
         self._active = ActiveChange(owner_id, "wait")
+        ShutdownCoordinator.sync_draining(has_change=True)
         config_manager.set_change_pending(True)
         Power.clear_pending_signal()
         return self.upgrade_to_stop(owner_id) if policy == "stop" else self._active
@@ -288,22 +278,23 @@ class _ChangeGate:
         finally:
             self.backup_in_progress = False
 
-    def check_update_exit(self, lease_id: str) -> None:
-        """同名操作重新封口也会更换租约；校验后立即锁存退出原因。"""
-        self._check_exit()
+    def check_update_exit(self, lease_id: str | None = None) -> None:
+        """只读核验通用变更已封口且排空；传入租约时同时校验未进入退出预检且租约有效。"""
+        if lease_id is not None:
+            # 申请更新退出预检时拒绝在有效期内重复预检（过期回执会在此先被清理）。
+            self._check_exit()
         current = self.active
-        if current is None or current.lease_id != lease_id:
+        if current is None and lease_id is None:
+            raise ChangeConflict("change_not_sealed", "尚未封口环境变更")
+        if current is None or (lease_id is not None and current.lease_id != lease_id):
             raise ChangeConflict("change_in_progress", "本轮升级的封口已失效")
-        if self._stop_task is not None or self._stop_error is not None:
-            raise ChangeConflict("change_not_drained", "停止在途任务尚未成功")
-
-    def prepare_update_exit(self, lease_id: str) -> None:
-        """只预留已排空租约的退出原因；启动 teardown 的仍是 Runtime 的 /close。"""
-        self.check_update_exit(lease_id)
-        if not self.is_drained:
-            raise ChangeConflict("change_not_drained", "仍有任务正在执行或收尾")
-        assert self.active is not None
-        self._active = replace(self.active, update_exit_prepared=True)
+        # 预检只核验排空结果，不能替未排空的调用方触发会话关闭。
+        if (
+            self._stop_task is not None
+            or self._stop_error is not None
+            or not self._drained(close_sessions=False)
+        ):
+            raise ChangeConflict("change_not_drained", "环境变更尚未排空")
 
     def commit_lifecycle(self, owner_id: str, lease_id: str) -> None:
         """一旦授权执行，当前实例只能受控退出，禁止恢复接单。"""
@@ -342,9 +333,12 @@ class _ChangeGate:
             raise ChangeConflict("backup_in_progress", "正在备份操作数据")
         if lease_id is not None and current.lease_id != lease_id:
             raise ChangeConflict("change_in_progress", "环境变更资格已由新请求持有")
+        from app.core import ShutdownCoordinator
+
         self._active = None
         self._stop_task = None
         self._stop_error = None
+        ShutdownCoordinator.sync_draining(has_change=False)
         config_manager.set_change_pending(False)
 
 

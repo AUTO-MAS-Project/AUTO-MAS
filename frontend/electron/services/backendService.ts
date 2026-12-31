@@ -22,6 +22,7 @@ import { getBackendOwnership, isDevelopmentEnvironment, resolveHttpPort } from '
 import { desktopSessionControlToken, getDesktopSessionChildId } from './desktopSessionControl'
 import type { DesktopSessionQuitPolicy } from './desktopSessionProtocol'
 import {
+  QUIT_PREPARE_TIMEOUT_MS,
   abortApplicationExit,
   claimApplicationExit,
   prepareApplicationExit,
@@ -400,10 +401,16 @@ export class BackendService {
     const url = new URL('/api/core/' + endpoint, this.runtimeBaseUrl)
     if (url.protocol !== 'http:' || !['localhost', '127.0.0.1', '[::1]'].includes(url.hostname))
       throw new Error('受控后端地址不是本机')
-    // 分身可能逐个注销；只延长撤销回执预算，不把超过普通请求的 30 秒误报成取消失败。
+    // 更新与普通退出共用后端预检，须覆盖分身收尾的 90 秒预算。
     const longRunning = endpoint === 'change-drain/backup' || endpoint === 'change-drain/lifecycle'
     const timeout = AbortSignal.timeout(
-      longRunning ? 30 * 60_000 : endpoint === 'change-drain/abort' ? 5 * 60_000 : 30_000
+      longRunning
+        ? 30 * 60_000
+        : endpoint === 'change-drain/abort'
+          ? 5 * 60_000
+          : endpoint === 'change-drain/prepare-update-exit'
+            ? QUIT_PREPARE_TIMEOUT_MS
+            : 30_000
     )
     return handoffFetch(
       url,

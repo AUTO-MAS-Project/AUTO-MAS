@@ -66,7 +66,7 @@ def quit_system(monkeypatch):
         sessions=sessions,
         app=app,
     )
-    shutdown._clear_prepared()
+    shutdown._clear_quit_op()
 
 
 def _client(app, *, host="127.0.0.1"):
@@ -242,60 +242,79 @@ async def test_prepare_forwards_explicit_logoff_authorization(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("transport", ["http", "ws"])
+@pytest.mark.parametrize("environment", ["development", "production"])
 async def test_standalone_real_close_only_commits_verified_sessions(
-    quit_system,
-    monkeypatch,
-    transport,
+    quit_system, monkeypatch, environment
 ):
     s = quit_system
+    monkeypatch.setenv("AUTO_MAS_ENV", environment)
     monkeypatch.setattr(lifecycle, "is_supervised", lambda: False)
-    monkeypatch.setattr(core_api, "should_preserve_backend", lambda: False)
+    for reason in ("normal", "restart", "update_restart"):
+        assert (await core.Commands.execute("core.close", {"reason": reason}))[
+            "code"
+        ] == 404
     cleanup = AsyncMock(side_effect=SessionCleanupUnconfirmed("logoff_unconfirmed"))
     monkeypatch.setattr(s.sessions, "shutdown", cleanup)
 
     async with _client(s.app) as client:
-        if transport == "http":
-            reply = await client.post(_COMMIT)
-            assert reply.status_code == 409
-            assert reply.json()["detail"]["reason"] == "session_close_unverified"
-        else:
-            reply = await core.Commands.execute("core.close")
-            assert not reply["success"] and reply["code"] == 409
-            assert "未能确认桌面分身完成收尾" in reply["message"]
+        reply = await client.post(_COMMIT)
+        assert reply.status_code == 409
+        assert reply.json()["detail"]["reason"] == "session_close_unverified"
         cleanup.assert_awaited_once()
         s.teardown.assert_not_awaited()
         assert s.shutdown.exit_reason is None and not s.server.should_exit
         s.gate.check_accepting()
 
         cleanup.side_effect = None
-        response = await client.post(_COMMIT) if transport == "http" else None
-        if response is not None:
-            assert response.status_code == 200
-        else:
-            assert (await core.Commands.execute("core.close"))["success"]
+        assert (await client.post(_COMMIT)).status_code == 200
         await s.shutdown._exit_task
     s.teardown.assert_awaited_once()
     assert s.shutdown.exit_reason == "normal" and s.server.should_exit
 
 
 @pytest.mark.asyncio
-async def test_unsupervised_development_close_keeps_backend_and_skips_preflight(
-    quit_system,
-    monkeypatch,
+@pytest.mark.parametrize("boot_stage", ["loading", "ready", "failed"])
+async def test_runtime_can_cancel_starting_backend_only_with_empty_close(
+    quit_system, monkeypatch, boot_stage
 ):
     s = quit_system
-    monkeypatch.setattr(lifecycle, "is_supervised", lambda: False)
-    monkeypatch.setattr(core_api, "should_preserve_backend", lambda: True)
-    cleanup = AsyncMock()
-    monkeypatch.setattr(s.sessions, "shutdown", cleanup)
-    result = await core.Commands.execute("core.close")
-    assert result["success"]
-    await s.shutdown._exit_task
-    cleanup.assert_not_awaited()
+    s.shutdown.prepare_boot(deferred=True)
+    if boot_stage == "ready":
+        s.shutdown.mark_boot_ready()
+    elif boot_stage == "failed":
+        s.shutdown.mark_boot_failed(error="boom")
+
+    async with _client(s.app) as client, _client(s.app, host="192.0.2.1") as remote:
+        assert (await remote.post(_COMMIT)).status_code == 403
+        for content in (b'{"reason":"normal"}', b"null"):
+            denied = await client.post(
+                _COMMIT, content=content, headers={"Content-Type": "application/json"}
+            )
+            assert denied.status_code == 409
+            assert denied.json()["detail"]["reason"] == "quit_not_prepared"
+
+        assert (await client.post(_COMMIT)).status_code == 200
+        assert s.shutdown.phase == "closing"
+        assert not s.gate.accepting
+        await s.shutdown._exit_task
+    s.teardown.assert_awaited_once()
+    assert s.shutdown.exit_reason == "normal"
+    assert s.shutdown.phase == "stopped" and s.server.should_exit
+
+
+@pytest.mark.asyncio
+async def test_activation_closes_runtime_startup_exception(quit_system):
+    s = quit_system
+    s.shutdown.prepare_boot(deferred=True)
+    s.shutdown.mark_boot_ready()
+    async with _client(s.app) as client:
+        assert (await client.post("/api/core/startup/activate")).status_code == 200
+        assert s.shutdown.phase == "running"
+        denied = await client.post(_COMMIT)
+        assert denied.status_code == 409
+        assert denied.json()["detail"]["reason"] == "quit_not_prepared"
     s.teardown.assert_not_awaited()
     assert s.shutdown.exit_reason is None and not s.server.should_exit
-    s.gate.check_accepting()
 
 
 @pytest.mark.asyncio
@@ -434,10 +453,9 @@ async def test_aborted_or_expired_owner_claim_cannot_be_replayed(quit_system, ex
             "claimed": True
         }
         if expire:
-            prepared = s.shutdown.pending_owner_quit()
-            assert prepared is not None
+            assert s.shutdown._quit_op is not None
             # 跨过截止时间，不依赖 CI 墙钟的调度精度。
-            s.shutdown._arm_deadline(prepared, -1)
+            s.shutdown._arm_deadline(s.shutdown._quit_op, -1)
         else:
             assert (await client.post(_ABORT, json=intent, headers=_AUTH)).json() == {
                 "aborted": True
