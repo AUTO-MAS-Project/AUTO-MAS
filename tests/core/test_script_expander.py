@@ -124,9 +124,12 @@ async def test_remote_stop_waits_for_publication_unless_writer_needs_wakeup(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("outcome", ["success", "error", "cancel", "stopping"])
-@pytest.mark.parametrize("target", ["main", "child_session"])
-async def test_auto_proxy_prepare_runs_once_under_script_lock_and_process_scope(
+@pytest.mark.parametrize(
+    ("target", "outcome"),
+    [("main", value) for value in ("success", "error", "cancel", "stopping")]
+    + [("child_session", "success")],
+)
+async def test_prefetch_follows_plugin_lifetime_under_script_lock(
     scheduler, monkeypatch, tmp_path, isolated_app_paths, outcome, target
 ):
     import hashlib
@@ -196,9 +199,9 @@ async def test_auto_proxy_prepare_runs_once_under_script_lock_and_process_scope(
     monkeypatch.setattr(downloads._service_update_fluxdown, "download_file", direct)
     outer_scope = {"outer": str(tmp_path / "unrelated.zip")}
     stages, scopes = [], []
+    preparing = asyncio.Event()
 
-    async def prepare(actual_script, actual_entry):
-        assert actual_script is script and actual_entry is entry
+    async def check_download():
         assert entry.is_locked
         scope = current_process_scope.get()
         assert scope is run._plugin_process_scope
@@ -219,61 +222,59 @@ async def test_auto_proxy_prepare_runs_once_under_script_lock_and_process_scope(
         if outcome == "cancel":
             raise asyncio.CancelledError
         if outcome == "stopping":
-            from contextvars import Context
 
             async def save():
                 entry.info.name = "停止时保存"
                 await entry.commit()
 
             scope.add_check("save", save, timeout=3)
-            # 外层停止请求没有正在运行的托管锁。停止检查仍属于本轮插件。
-            await asyncio.create_task(run.stop(), context=Context())
+            preparing.set()
+            await asyncio.Event().wait()
 
     async def remote(*args, stop):
         assert entry.is_locked
-        assert current_process_scope.get() is scopes[0]
+        scopes.append(current_process_scope.get())
         assert prefetch_paths.get() is outer_scope
         snapshot = cache.query(request)
         assert args[-1].downloads == (Path(snapshot.path),)
         stages.append("remote")
 
-    decl = ScriptTypeDecl(
-        ScriptEntry,
-        UserEntry,
-        UserExpander,
-        prepare_auto_proxy=prepare,
-    )
+    class LocalExpander(UserExpander):
+        async def prepare(self):
+            assert self.script_info is script and self.script_config is entry
+            await check_download()
+
+        def build_worker(self, *args, **kwargs):
+            raise AssertionError("no accounts")
+
+        async def finish(self):
+            assert entry.is_locked and current_process_scope.get() is scopes[0]
+            assert prefetch_paths.get() == {
+                request.cache_key: cache.query(request).path
+            }
+            stages.append("finish")
+
+    decl = ScriptTypeDecl(ScriptEntry, UserEntry, LocalExpander)
     monkeypatch.setattr(
         Plugin, "execution_adapter", lambda _: nullcontext((decl, "test"))
     )
-
-    async def local(plugin):
-        assert entry.is_locked
-        assert current_process_scope.get() is scopes[0]
-        assert prefetch_paths.get() is outer_scope
-        assert await plugin.used_slots(["selected"]) == {7}
-        stages.append("main")
-
+    monkeypatch.setattr(Plugin, "script_decl", lambda _: decl)
     if target == "main":
-        from dataclasses import replace
-
-        def slots(config, selected):
-            assert config is entry and selected == frozenset({"selected"})
-            return {7}
-
-        decl = replace(decl, shared_slots=slots)
-        monkeypatch.setattr(Plugin, "script_decl", lambda _: decl)
-
-        class LocalExpander(UserExpander):
-            def build_worker(self, *args, **kwargs):
-                raise AssertionError("spawn is intercepted")
-
+        script.users.remove(script.user_list[0].uid)
+        await script.users.commit()
         manager.plugin_expander = LocalExpander
-        monkeypatch.setattr(run, "spawn", local)
     monkeypatch.setattr("app.task.script_expander.run_remote_script", remote)
     token = prefetch_paths.set(outer_scope)
     try:
-        if outcome in ("cancel", "stopping"):
+        if outcome == "stopping":
+            # 外层停止请求没有托管锁。停止检查仍应使用本轮插件的写票。
+            run.start()
+            try:
+                await asyncio.wait_for(preparing.wait(), 3)
+            finally:
+                await asyncio.wait_for(run.stop(), 3)
+            assert script.status == "已取消"
+        elif outcome == "cancel":
             with pytest.raises(asyncio.CancelledError):
                 await run._run_script(script)
         else:
@@ -287,8 +288,7 @@ async def test_auto_proxy_prepare_runs_once_under_script_lock_and_process_scope(
         assert await cache.shutdown_all()
         assert await registry.shutdown(timeout=2)
     assert stages, script.current.log
-    dispatched = "main" if target == "main" else "remote"
-    assert stages == (["prepare", dispatched] if outcome == "success" else ["prepare"])
+    assert stages == (["prepare", "finish"] if target == "main" else ["remote"])
     assert scopes[0].closed and scopes[0].finished.is_set()
     assert run._plugin_process_scope is None
     assert current_process_scope.get() is None
@@ -300,4 +300,6 @@ async def test_auto_proxy_prepare_runs_once_under_script_lock_and_process_scope(
     else:
         lease.release.assert_called_once()
     if outcome == "error":
-        assert script.status == "异常"
+        assert script.status == "异常" and "prepare failed" in script.current.log
+    elif outcome == "success" and target == "main":
+        assert script.status == "完成"

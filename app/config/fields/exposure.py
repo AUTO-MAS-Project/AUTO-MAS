@@ -5,6 +5,7 @@ from typing import Any, get_args, get_origin
 from pydantic import SecretBytes, SecretStr
 from pydantic.fields import FieldInfo
 
+from ..task_roles import TaskField
 from .encrypted import is_encrypted_model_field
 from .hints import UiHintMarker, UiVisibility
 from .ref import is_reactive_model_field
@@ -42,33 +43,30 @@ def _has_opaque_type(annotation) -> bool:
     )
 
 
-def _declared_data_container(annotation: object) -> bool:
-    """有声明的动态字典和列表只作输入。裸 Any 及未声明键域的映射仍被隔离。"""
+def declared_container(annotation: object) -> bool:
+    """容器由模型声明。裸 Any 和 object 不能据此获得任意宿主对象。"""
+    from collections.abc import Mapping, Sequence, Set
     from types import UnionType
     from typing import Union
 
-    origin, args = get_origin(annotation), get_args(annotation)
+    origin = get_origin(annotation)
     if origin in (UnionType, Union):
         return all(
-            arg in (type(None), str, int, float, bool, bytes)
-            or _declared_data_container(arg)
-            for arg in args
+            not _has_opaque_type(arg) or declared_container(arg)
+            for arg in get_args(annotation)
         )
-    if origin is dict and len(args) == 2 and args[0] in (str, int, str | int):
-        child = args[1]
-    elif origin is list and len(args) == 1:
-        child = args[0]
-    else:
-        return False
-    return child is Any or _declared_data_container(child)
+    return annotation in (dict, list, tuple, set, frozenset) or (
+        isinstance(origin, type) and issubclass(origin, (Mapping, Sequence, Set))
+    )
 
 
 def can_project_field(field: FieldInfo, *, data_input: bool = False) -> bool:
     return not (
         field.exclude
+        or TaskField.HOST in field.metadata
         or (
             _has_opaque_type(field.annotation)
-            and not (data_input and _declared_data_container(field.annotation))
+            and not (data_input and declared_container(field.annotation))
         )
         or is_secret_field(field)
         or is_reactive_model_field(field)

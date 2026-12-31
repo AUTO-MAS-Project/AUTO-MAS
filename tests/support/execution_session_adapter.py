@@ -894,7 +894,7 @@ class SyntheticExpander(UserExpander):
         await self.script_config.commit()
         assert self.script_config.info.name == "构造器暂存"
         assert self.script_config.notify.if_send_six_star
-        if self.account_group_scope is not None:
+        if not (Path(self.script_config.Info.RootPath) / "local").exists():
             assert self.script_config.notify.to_address == ""
         if not self.script_config.Info.RootPath:
             return "未配置安装目录"
@@ -937,7 +937,7 @@ class SyntheticExpander(UserExpander):
                     await a.commit()
                     assert a.info.last_result == "disabled"
                     os._exit(18)  # 仅终止当前测试启动的临时执行器。
-            if self.account_group_scope is not None:
+            if not (Path(self.script_config.Info.RootPath) / "local").exists():
                 # 消息在入队前就因 UTF-8 编码失败。回滚和下一次事务仍应正常执行。
                 try:
                     async with config_manager.transaction():

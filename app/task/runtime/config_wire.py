@@ -4,23 +4,18 @@ from __future__ import annotations
 
 import math
 import sys
-from base64 import b64decode, b64encode
+from collections import deque
 from collections.abc import Callable, Mapping
-from datetime import date, datetime, time, timedelta
-from decimal import Decimal
 from enum import Enum
-from pathlib import Path, PurePosixPath, PureWindowsPath
+from pathlib import Path
 from types import UnionType
 from typing import TYPE_CHECKING, Annotated, Any, Literal, Union, get_args, get_origin
 from uuid import UUID
 
 from pydantic import (
     AfterValidator,
-    AnyHttpUrl,
-    AnyUrl,
     BaseModel,
     BeforeValidator,
-    HttpUrl,
     InstanceOf,
     PlainValidator,
     TypeAdapter,
@@ -51,8 +46,15 @@ from app.config.signals import (
     FieldChangeEvent,
 )
 from app.config.task_fields import _same_task_value
+from app.config.task_roles import TaskField
+from app.config.task_values import TEXT_TYPES
 from app.execution_session.errors import SessionUnavailable
-from app.execution_session.protocol import Frame
+from app.execution_session.protocol import (
+    SCALAR_TYPES,
+    Frame,
+    decode_scalar,
+    encode_scalar,
+)
 from app.plugin.base.emulator import EmulatorExpect
 
 if TYPE_CHECKING:
@@ -62,12 +64,8 @@ if TYPE_CHECKING:
 
 
 _SEQUENCES = {"list": list, "tuple": tuple, "set": set, "frozenset": frozenset}
-_TEXT_TYPES = (AnyUrl, AnyHttpUrl, HttpUrl, PurePosixPath, PureWindowsPath)
 _SCALARS: dict[str, Callable[..., Any]] = {
-    **{cls.__name__: cls for cls in _TEXT_TYPES},
-    "uuid": UUID,
-    "decimal": Decimal,
-    "date": date.fromisoformat,
+    **{cls.__name__: cls for cls in TEXT_TYPES},
     "path": Path,
     "float": float,
 }
@@ -227,29 +225,23 @@ def unpack_event(
     )
 
 
-def pack(value: Any) -> Any:
+def pack(value: Any, *, static_default: bool = False) -> Any:
     if value is None or type(value) in (bool, int, str):
         return value
     if value is Ellipsis:
         return ["ellipsis", None]
-    if type(value) in _TEXT_TYPES:
+    if type(value) in TEXT_TYPES:
         return [type(value).__name__, str(value)]
     if type(value) is float:
         return value if math.isfinite(value) else ["float", str(value)]
     if isinstance(value, Enum):
         return ["enum", type_key(type(value)), pack(value.value)]
-    if isinstance(value, (UUID, Decimal)):
-        return [type(value).__name__.lower(), str(value)]
+    if type(value) in SCALAR_TYPES:
+        return ["scalar", *encode_scalar(value)]
     if isinstance(value, Path):
         return ["path", str(value)]
-    if type(value) in (datetime, time):
-        return [type(value).__name__, value.isoformat(), value.fold]
-    if isinstance(value, (datetime, date, time)):
-        return [type(value).__name__, value.isoformat()]
-    if isinstance(value, timedelta):
-        return ["duration", value.days, value.seconds, value.microseconds]
-    if isinstance(value, bytes):
-        return ["bytes", b64encode(value).decode("ascii")]
+    if type(value) is deque:
+        return ["deque", [pack(v) for v in value], value.maxlen]
     if type(value) in (list, tuple, set, frozenset):
         return [type(value).__name__, [pack(v) for v in value]]
     if type(value) is dict:
@@ -267,7 +259,7 @@ def pack(value: Any) -> Any:
                 entry._remote.group_reference(entry, value.__dict__["_group"]),
             ]
     if isinstance(value, BaseModel):
-        fields = _model_fields(type(value))
+        fields = _model_fields(type(value), static_default=static_default)
         content = {name: pack(value.__dict__[name]) for name in fields}
         return [
             "model",
@@ -279,10 +271,19 @@ def pack(value: Any) -> Any:
     raise TypeError(f"配置值不支持跨会话传输：{type(value).__name__}")
 
 
-def _model_fields(cls: type[BaseModel]) -> dict:
+class _ProtectedModel(TypeError):
+    pass
+
+
+def _model_fields(cls: type[BaseModel], *, static_default: bool = False) -> dict:
     fields = cls.model_fields
-    if any(is_secret_field(f) or f.exclude for f in fields.values()):
-        raise TypeError("嵌套模型包含受保护字段")
+    if any(
+        is_secret_field(f)
+        or f.exclude
+        or (not static_default and TaskField.HOST in f.metadata)
+        for f in fields.values()
+    ):
+        raise _ProtectedModel("嵌套模型包含受保护字段")
     return fields
 
 
@@ -428,11 +429,8 @@ def unpack(
         if not isinstance(item, list) or len(item) < 2:
             raise TypeError("配置传输值无效")
         tag, value, *rest = item
-        if tag in ("datetime", "time"):
-            if len(rest) != 1 or type(rest[0]) is not int or rest[0] not in (0, 1):
-                raise TypeError("无效的时间标记")
-            cls_time = datetime if tag == "datetime" else time
-            return cls_time.fromisoformat(value).replace(fold=rest[0])
+        if tag == "scalar" and len(rest) == 1:
+            return decode_scalar(value, rest[0])
         if tag in _SCALARS:
             return _SCALARS[tag](value)
         if tag == "export_context":
@@ -447,12 +445,22 @@ def unpack(
             raise SessionUnavailable("分组不在当前授权范围内")
         if tag == "ellipsis":
             return Ellipsis
-        if tag == "bytes":
-            return b64decode(value, validate=True)
-        if tag == "duration":
-            return timedelta(days=value, seconds=rest[0], microseconds=rest[1])
+        if tag == "deque":
+            if (
+                len(rest) != 1
+                or not isinstance(value, list)
+                or (
+                    rest[0] is not None
+                    and (type(rest[0]) is not int or rest[0] < len(value))
+                )
+            ):
+                raise TypeError("无效的双端队列")
+            return deque((decode(x) for x in value), maxlen=rest[0])
         if tag in _SEQUENCES:
-            return _SEQUENCES[tag](decode(x) for x in value)
+            items = _SEQUENCES[tag](decode(x) for x in value)
+            if len(items) != len(value):
+                raise TypeError("配置传输中出现重复集合成员")
+            return items
         if tag == "dict":
             mapping = {}
             for k, v in value:
@@ -511,9 +519,13 @@ def encode_fields(entry: ConfigEntry, fields: dict, *, cold: bool = False) -> Fr
             value = obj.__dict__.get(key)
             try:
                 row[key] = pack(value)
-            except TypeError:
-                # 非传输型依赖留在宿主，不能在反向更新时用空白副本替换。
+            except _ProtectedModel:
+                # 权限之外的成员不能通过冷态副本泄漏。
                 continue
+            except TypeError as exc:
+                raise TypeError(
+                    f"配置字段无法编码：{type(obj).__name__}.{key}"
+                ) from exc
         result[group] = row
     return result
 

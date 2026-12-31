@@ -15,7 +15,6 @@ TRANSACTION_SERVICES = frozenset(
         "maintenance",
         "user_history",
         "record_history",
-        "used_slots",
         "local_notice",
         "statistics",
         "notify",

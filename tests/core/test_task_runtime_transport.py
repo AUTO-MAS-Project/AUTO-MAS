@@ -37,7 +37,7 @@ def test_invalid_tagged_map_cannot_overwrite_another_key():
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("version", [1, 2, 3, 4])
+@pytest.mark.parametrize("version", [1, 2, 3, 4, 5])
 async def test_worker_rejects_old_protocol_before_receiving_any_task(version):
     reader = asyncio.StreamReader()
     reader.feed_data(encode({"type": "hello", "version": version, "token": "old"}))
@@ -69,7 +69,7 @@ async def test_document_ownership_is_independent_of_editor_methods():
         assert snapshot["options"] == {
             "source": ' { "插件": 0 } ',
             "result": "{}",
-            "blobs": [b"\xff"],
+            "blobs": {b"\xff"},
         }
 
 

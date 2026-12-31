@@ -67,8 +67,6 @@ class ExampleAdapterPlugin(ScriptAdapterPlugin):
         expander_class=ExampleExpander,
         supported_modes=(TaskMode.SCRIPT_VIEW,),
         restore_pools=RESTORE_POOLS,  # 可选：配置恢复池
-        shared_slots=used_slots,  # 可选，使用完整配置计算共享槽位
-        prepare_auto_proxy=prepare,  # 可选，自动代理执行前的安装准备
     )
 ```
 
@@ -91,7 +89,7 @@ class ExampleAdapterPlugin(ScriptAdapterPlugin):
 
 宿主 `app/task/script_expander.py` 将插件托管派发到 `Plugin.resolve_script_expander`，按 `ScriptTypeDecl.expander_class` 实例化 `UserExpander`，并根据任务模式（`AutoProxy` / `ScriptConfig` / `ScriptView` 等）选择对应 `ModeWorker`。
 
-- 涉及非主执行会话（桌面分身／本地多用户）时，必须通过 `auto_mas_core.utils.ProcessRunner.run_process()` 或 `ProcessManager.open_process()` 拉起外部进程，并在收尾时 `await manager.kill()`，不要直接用裸 `subprocess` 启动（子执行器通过 `TaskProcessScope` 统一跟踪并在停止或断连时回收）。执行会话能力、主进程准备与 `is_worker()` 边界见[插件开发、联调与维护](../plugin-development.md#执行会话)。
+- 统一使用 `auto_mas_core.utils.ProcessRunner.run_process()` 或 `ProcessManager.open_process()` 拉起外部进程，在收尾时 `await manager.kill()`。宿主会在停止或断连时回收受管进程。参见[普通插件生命周期](execution-lifecycle.md)。
 
 ### 显式设备参数与归属
 

@@ -3,13 +3,13 @@
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
-from dataclasses import KW_ONLY, dataclass
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, ClassVar, Literal
 
 from app.models.config.plan import PlanEntry
 from app.models.config.plugin_script import ScriptEntry, UserEntry
 from app.models.schema import DownloadRequest
-from app.models.task import TaskMode, TaskScriptItem
+from app.models.task import TaskMode
 from app.task.user_expander import UserExpander
 
 from .extension import ExtensionPlugin
@@ -51,13 +51,6 @@ class ScriptTypeDecl:
     # 仅公共建号入口应用，存量账号继续按配置模型读取。
     new_user_defaults: Callable[[], dict[str, Any]] | None = None
 
-    _: KW_ONLY
-    # 自动代理通用业务钩子。宿主负责选择执行位置，插件只处理安装和共享数据。
-    prepare_auto_proxy: (
-        Callable[[TaskScriptItem, ScriptEntry], Awaitable[None]] | None
-    ) = None
-    shared_slots: Callable[[ScriptEntry, frozenset[str]], set[int]] | None = None
-
 
 class ScriptAdapterPlugin(ExtensionPlugin):
     """启用时把脚本配置类登记进 ScriptConfig；reload 时 reload_type 换类保 uid。"""
@@ -86,9 +79,6 @@ class ScriptAdapterPlugin(ExtensionPlugin):
         self.expander_class = self.decl.expander_class
         self.plan_type = self.decl.plan_type
         self.supported_modes = self.decl.supported_modes
-        for callback in (self.decl.prepare_auto_proxy, self.decl.shared_slots):
-            if callback is not None and not callable(callback):
-                raise ValueError("自动代理准备和共享槽查询须为可调用或 None")
         self._validate_decl()
 
     def _validate_decl(self) -> None:

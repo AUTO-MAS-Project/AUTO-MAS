@@ -43,7 +43,7 @@ from app.task.game import acquire_configured_device
 from app.task.runtime.clients import Accounts
 from app.task.runtime.games import mount_client
 from app.task.runtime.host import RemoteL3Runner
-from app.task.runtime.services import WorkerPlugin
+from app.task.runtime.services import WorkerPlugin, bind_account_leases
 from app.task.user_expander import UserExpander, _run_with_task_config
 from tests.support.history import store as store
 
@@ -393,8 +393,7 @@ async def test_worker_dispatch_passes_leased_client_device(
             await worker.user_info.set_state(status="完成")
 
     expander = GroupExpander(script, worker_entry, device=inherited)
-    expander.account_scope = accounts.open
-    expander.account_game_scope = accounts.game
+    scope.enter_context(bind_account_leases(accounts))
     try:
         async with accounts.group(users) if grouped else nullcontext({}) as snapshots:
             assert not client.is_locked and client.uid not in child_games
@@ -1488,16 +1487,13 @@ async def test_real_l3_shares_task_results_without_using_editor_rules(
             def build_worker(self, user, config, *, device=None):
                 return ProbeWorker(self, user, config, device=device)
 
-        from app.plugin.base.script import ScriptTypeDecl
-
-        decl = ScriptTypeDecl(TaskScript, TaskUser, ProbeExpander)
         l2 = ScriptExpander(task, _TaskManager())
 
         async def main(expected, change=0):
             probe = ProbeExpander(entry, expected, change)
             ticket = await entry.lock_x(cascade=False)
             try:
-                await l2._run_plugin(probe, decl, {})
+                await l2._run_plugin(probe, {})
                 assert probe.error is None and user.status == "完成"
             finally:
                 await entry.unlock(ticket)
@@ -1514,8 +1510,8 @@ async def test_real_l3_shares_task_results_without_using_editor_rules(
             config_loopback(Loopback(runner), runner), TaskUser, script_entry=local
         )
         probe = ProbeExpander(local, 3, 5, remote=True)
-        probe.account_scope = accounts.open
-        await _run_with_task_config(probe, probe.run)
+        with bind_account_leases(accounts):
+            await _run_with_task_config(probe, probe.run)
         assert probe.error is None and user.status == "完成"
         assert not account.is_locked and not local.users
         await config_manager.flush()
@@ -1554,7 +1550,7 @@ async def test_real_l3_shares_task_results_without_using_editor_rules(
         task.info.mode = TaskMode.SCRIPT_CONFIG
         await task.commit()
         editor = Editor(entry, 5)
-        await l2._run_plugin(editor, decl, {})
+        await l2._run_plugin(editor, {})
         assert editor.error is None and account.recipe.prepared == '{"ok":true}'
         # 普通设置保存仍走原入口。
         await account.update(account.validate_update({"recipe": {"limit": 14}}))
@@ -1838,20 +1834,19 @@ async def test_public_group_uses_host_leases_and_releases_after_cancellation(
         config_loopback(Loopback(runner), runner), LeaseUser, script_entry=worker
     )
     expander = Expander(script, worker)
-    expander.account_scope = accounts.open
-    expander.account_group_scope = accounts.group
     users = tuple(script.users.values())
     for cancel in (True, False):
         try:
-            async with expander.lock_user_group(users) as locked:
-                assert [user for user, _ in locked] == list(users)
-                assert not entry.users[other].is_locked
-                for user, snapshot in locked:
-                    assert entry.users[user.info.user_id].is_locked
-                    assert expander.resolve_user(user) is snapshot
-                    assert snapshot.is_locked
-                if cancel:
-                    raise asyncio.CancelledError
+            with bind_account_leases(accounts):
+                async with expander.lock_user_group(users) as locked:
+                    assert [user for user, _ in locked] == list(users)
+                    assert not entry.users[other].is_locked
+                    for user, snapshot in locked:
+                        assert entry.users[user.info.user_id].is_locked
+                        assert expander.resolve_user(user) is snapshot
+                        assert snapshot.is_locked
+                    if cancel:
+                        raise asyncio.CancelledError
         except asyncio.CancelledError:
             assert cancel
         assert not any(user.is_locked for user in entry.users.values())

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections import deque
 from collections.abc import Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -98,7 +99,7 @@ def _typed_key(value: Any) -> tuple[type, Any]:
     if isinstance(value, frozenset):
         return type(value), frozenset(map(_typed_key, value))
     if isinstance(value, (datetime, time)):
-        return type(value), (value.isoformat(), value.fold)
+        return type(value), (value.isoformat(), value.fold, value.tzinfo)
     if isinstance(value, Decimal):
         return type(value), value.as_tuple()
     if isinstance(value, float):
@@ -112,7 +113,9 @@ def _same_task_value(left: Any, right: Any) -> bool:
         return True
     if type(left) is not type(right):
         return False
-    if isinstance(left, (list, tuple)):
+    if isinstance(left, deque) and left.maxlen != right.maxlen:
+        return False
+    if isinstance(left, (list, tuple, deque)):
         return len(left) == len(right) and all(
             _same_task_value(a, b) for a, b in zip(left, right, strict=True)
         )

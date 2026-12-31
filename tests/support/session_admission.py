@@ -38,8 +38,6 @@ def mock_adapter_capability(monkeypatch):
 
     declaration = Mock(
         supported_modes=(TaskMode.AUTO_PROXY,),
-        prepare_auto_proxy=None,
-        shared_slots=None,
     )
     monkeypatch.setattr(
         Plugin, "execution_adapter", lambda entry: nullcontext((declaration, "test"))

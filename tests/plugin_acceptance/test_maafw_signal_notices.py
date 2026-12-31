@@ -24,7 +24,6 @@ async def test_signal_notifications_in_account_scope(
     isolated_app_paths, monkeypatch, package, signal, tmp_path
 ):
     import auto_mas_core.notify as sdk
-    from maafw_interface.host import lifecycle
     from maafw_interface.host.services import Reply
     from maafw_interface.runner.models import (
         SERVER_MAINTENANCE,
@@ -88,9 +87,8 @@ async def test_signal_notifications_in_account_scope(
 
     bridge = Loopback()
     monkeypatch.setattr(sdk, "Notify", Notifications(bridge, global_statistics=False))
-    monkeypatch.setattr(lifecycle, "is_worker", lambda: True)
     manager = decl.expander_class(node, child)
-    manager.account_scope = Accounts(bridge, decl.user_type, script_entry=child).open
+    accounts = Accounts(bridge, decl.user_type, script_entry=child)
     manager._check = AsyncMock(return_value="Pass")
     if package == "m9a_adapter":
         services = importlib.import_module(package + ".services")
@@ -146,7 +144,10 @@ async def test_signal_notifications_in_account_scope(
         return worker
 
     manager.build_worker = build_worker
-    await manager.run()
+    from app.task.runtime.services import bind_account_leases
+
+    with bind_account_leases(accounts):
+        await manager.run()
     assert manager.error is None
     assert not bridge.statistics and not child.users and not runner._held
     assert [(t, locked, mounted) for t, locked, mounted, _ in deliveries] == [

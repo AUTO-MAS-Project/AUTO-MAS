@@ -1,4 +1,4 @@
-"""非主桌面运行只在已通过锁内复检时进入准备；插件保护覆盖整个运行。"""
+"""非主桌面运行只在已通过锁内复检时派发；插件保护覆盖整个运行。"""
 
 import asyncio
 from contextlib import contextmanager
@@ -64,7 +64,7 @@ async def test_host_checks_binding_without_adapter_opt_in(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("device_deleted", [False, True])
-async def test_locked_remote_binding_controls_prepare_and_holds_gate(
+async def test_locked_remote_binding_controls_dispatch_and_holds_gate(
     scheduler, monkeypatch, device_deleted
 ):
     manager = scheduler[0]
@@ -131,7 +131,6 @@ async def test_locked_remote_binding_controls_prepare_and_holds_gate(
     run = ScriptExpander(root, manager)
     manager.plugin_expander = Mock()
     lease = SimpleNamespace(release=Mock())
-    prepared = asyncio.Event()
     working = asyncio.Event()
     release_worker = asyncio.Event()
     gate = CallGate()
@@ -146,9 +145,6 @@ async def test_locked_remote_binding_controls_prepare_and_holds_gate(
         "app.task.script_expander.sessions.acquire_session_lease", acquire
     )
 
-    async def prepare(*args):
-        prepared.set()
-
     async def run_worker(*args, stop):
         working.set()
         await release_worker.wait()
@@ -157,7 +153,6 @@ async def test_locked_remote_binding_controls_prepare_and_holds_gate(
         ScriptEntry,
         UserEntry,
         UserExpander,
-        prepare_auto_proxy=prepare,
     )
 
     @contextmanager
@@ -175,7 +170,8 @@ async def test_locked_remote_binding_controls_prepare_and_holds_gate(
             gate.accepting = False
             drain = asyncio.create_task(gate.drain())
             await asyncio.sleep(0)
-            assert prepared.is_set() and entry.is_locked and not drain.done()
+            run._prefetch.prepare.assert_awaited_once()
+            assert entry.is_locked and not drain.done()
             release_worker.set()
             await asyncio.wait_for(drain, 2)
         await asyncio.wait_for(dispatch, 2)
@@ -186,7 +182,7 @@ async def test_locked_remote_binding_controls_prepare_and_holds_gate(
     assert not entry.is_locked
     lease.release.assert_called_once()
     if device_deleted:
-        assert not prepared.is_set() and not working.is_set()
+        assert not working.is_set()
         assert script.status == "异常" and user.status == "异常"
         assert "invalid_device" in script.current.log
         run._prefetch.prepare.assert_not_awaited()

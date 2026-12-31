@@ -696,6 +696,162 @@ for name in ("MainTimer", "TaskManager", "ChangeGate", "Power"):
     assert not (tmp_path / "data").exists()
 
 
+async def _spawn_test_worker(session, worker_spec, import_root, *, no_stderr=False):
+    import os
+
+    env = os.environ.copy()
+    root = worker_spec.source_root
+    env["PYTHONPATH"] = os.pathsep.join(
+        [
+            str(import_root),
+            str(root),
+            str(root / "plugins/auto_mas_core/src"),
+            env.get("PYTHONPATH", ""),
+        ]
+    )
+    # 保留本地测试的协议管道，模拟 pythonw 下插件没有控制台日志流。
+    command = ["-m", "app.execution_session.worker_entry"]
+    if no_stderr:
+        command = [
+            "-c",
+            "import sys; sys.stderr = None; "
+            "from app.execution_session.worker_entry import main; main()",
+        ]
+    process = await asyncio.create_subprocess_exec(
+        worker_spec.python,
+        *command,
+        "--execution-worker",
+        stdin=asyncio.subprocess.PIPE,
+        stdout=asyncio.subprocess.PIPE,
+        cwd=worker_spec.cwd,
+        env=env,
+    )
+    process.session = session
+    return process
+
+
+def test_adapter_declaration_rejects_session_callbacks():
+    from dataclasses import replace
+
+    from examples.minimal_adapter import PLUGIN
+
+    for name in (
+        "execution_session_check",
+        "execution_session_prepare",
+        "execution_session_used_slots",
+        "prepare_auto_proxy",
+        "shared_slots",
+        "used_slots",
+    ):
+        with pytest.raises(TypeError, match=name):
+            replace(PLUGIN.decl, **{name: lambda: None})
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("target", ["main", "child_session", "local_user:a"])
+@pytest.mark.parametrize("trace", [False, True])
+async def test_ordinary_adapter_runs_on_host_selected_target(
+    scheduler, tmp_path, monkeypatch, target, trace
+):
+    """只替换桌面提供方。三条路径共用同一个 SDK 示例和宿主登记。"""
+    from uuid import uuid4
+
+    from app.config import ConfigCollection, config_manager
+    from app.core import Config, Plugin, task_manager
+    from app.models.config.plugin import PluginRecord
+    from app.models.task import TaskMode
+    from app.plugin.calls import CallGate
+    from app.plugin.types import PluginState
+    from app.task import script_expander
+
+    if trace:
+        from tests.support.ordinary_lifecycle import PLUGIN
+    else:
+        from examples.minimal_adapter import PLUGIN
+
+    launched = []
+
+    class TestProvider(Child):
+        async def spawn_worker(self, session, *, worker_spec):
+            process = await _spawn_test_worker(session, worker_spec, tmp_path)
+            launched.append((session.target.ref, process))
+            return process
+
+    class LocalProvider(TestProvider, Local):
+        pass
+
+    sessions = ExecutionSessionManager()
+    for provider in (TestProvider(), LocalProvider()):
+        provider.ready.set()
+        sessions.register(provider)
+    monkeypatch.setattr(script_expander, "sessions", sessions)
+    monkeypatch.setattr(task_manager, "sessions", sessions)
+    monkeypatch.setattr(Config, "work_path", tmp_path)
+    record = PluginRecord.build(
+        uid=uuid4(),
+        payload={"info": {"plugin_name": "minimal", "state": PluginState.ENABLED}},
+    )
+    await record.activate()
+    record._plugin_cls = PLUGIN
+    monkeypatch.setattr(Plugin, "list_plugins", lambda: [record])
+    monkeypatch.setitem(Plugin.script_types, record.uid, PLUGIN.decl)
+    monkeypatch.setitem(Plugin._calls, record.uid, CallGate())
+    manager = scheduler[0]
+    manager.plugin_expander = Plugin.resolve_script_expander
+    adapter = PLUGIN()
+    scripts = ConfigCollection.build([adapter.script_type])
+    monkeypatch.setattr(Config, "ScriptConfig", scripts)
+    monkeypatch.setitem(config_manager._collections, "ScriptConfig", scripts)
+    await scripts.activate()
+    sid = scripts.add(
+        adapter.script_type, payload={"execution_session": {"target": target}}
+    )
+    await scripts.commit()
+    entry = scripts[sid]
+    initial = {
+        "$mas.frame": [None, False, 0, "", {}, []],
+        "users": {"token": "business"},
+    }
+    if trace:
+        entry.data.code = 42
+        entry.data.params = initial
+        await entry.commit()
+    account = entry.users.add(adapter.user_type, payload={"info": {"name": "示例账号"}})
+    await entry.users.commit()
+    selection = {0: {"uid": "-", "children": {0: {"uid": str(sid)}}}}
+    uid = await manager.start(TaskMode.AUTO_PROXY, selection)
+    run = manager.task_handler[uid]
+    try:
+        await asyncio.wait_for(run.accomplish.wait(), 30)
+        assert run.error is None and run.task_info.status == "success"
+        (script,) = run.task_info.script_list
+        assert script.info.execution_session.ref == target
+        (user,) = script.user_list
+        assert script.status == user.status == "完成", script.current.log
+        assert entry.users[account].info.last_result == "已处理 示例账号"
+        if trace:
+            assert entry.data.params == {
+                **initial,
+                "code": 42,
+                "trace": [
+                    "L3.check",
+                    "L3.prepare",
+                    "L3.build_worker",
+                    "L4.check",
+                    "L4.prepare",
+                    "L4.main_logic",
+                    "L4.finish",
+                    "L3.finish",
+                ],
+            }
+        assert not entry.is_locked and not entry.users[account].is_locked
+        assert [ref for ref, _ in launched] == ([] if target == "main" else [target])
+        assert all(process.returncode == 0 for _, process in launched)
+    finally:
+        if target != "main":
+            await sessions.request_close(ExecutionSessionSpec.resolve(target))
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     "stage",
@@ -716,7 +872,6 @@ async def test_real_l3_executes_configuration_operations_on_host(
     scheduler, tmp_path, monkeypatch, stage
 ):
     import importlib
-    import os
     import sys
     from contextlib import ExitStack, nullcontext
     from unittest.mock import AsyncMock, Mock
@@ -738,35 +893,9 @@ async def test_real_l3_executes_configuration_operations_on_host(
 
     class LocalWorker(Child):
         async def spawn_worker(self, session, *, worker_spec):
-            env = os.environ.copy()
-            root = worker_spec.source_root
-            env["PYTHONPATH"] = os.pathsep.join(
-                [
-                    str(tmp_path),
-                    str(root),
-                    str(root / "plugins/auto_mas_core/src"),
-                    env.get("PYTHONPATH", ""),
-                ]
+            return await _spawn_test_worker(
+                session, worker_spec, tmp_path, no_stderr=stage == "user"
             )
-            # 保留本地测试的协议管道，模拟 pythonw 下插件没有控制台日志流。
-            command = ["-m", "app.execution_session.worker_entry"]
-            if stage == "user":
-                command = [
-                    "-c",
-                    "import sys; sys.stderr = None; "
-                    "from app.execution_session.worker_entry import main; main()",
-                ]
-            process = await asyncio.create_subprocess_exec(
-                worker_spec.python,
-                *command,
-                "--execution-worker",
-                stdin=asyncio.subprocess.PIPE,
-                stdout=asyncio.subprocess.PIPE,
-                cwd=worker_spec.cwd,
-                env=env,
-            )
-            process.session = session
-            return process
 
     persistence = ExitStack()
     try:
@@ -1257,8 +1386,8 @@ async def test_group_lock_rolls_back_busy_prefix_and_releases_after_failure():
         ) as group:
             assert set(group) == set(map(str, accounts))
             assert all(item.is_locked for item in entry.users.values())
-            with pytest.raises(SessionUnavailable):
-                await runner.dispatch("used_slots", {"users": [str(uuid4())]})
+            with pytest.raises(SessionUnavailable, match="未授权的宿主调用"):
+                await runner.dispatch("used_slots", {"users": list(group)})
             raise RuntimeError("stop")
     assert all(not item.is_locked for item in entry.users.values())
 
@@ -2044,8 +2173,6 @@ class OptionalTool(ToolPlugin):
     provides_services = {"demo.tool.capture": "capture"}
 
     async def capture(self):
-        from auto_mas_core.execution_session import is_worker
-        assert is_worker()
         return None
 
 

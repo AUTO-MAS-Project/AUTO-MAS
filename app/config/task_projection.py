@@ -2,16 +2,18 @@
 
 from __future__ import annotations
 
+from collections import deque
 from collections.abc import Mapping, Sequence, Set
 from types import UnionType
 from typing import TYPE_CHECKING, Any, Literal, Union, get_args, get_origin
 from uuid import UUID
 
-from pydantic import BaseModel, RootModel
+from pydantic import BaseModel, PlainSerializer, RootModel, WrapSerializer
 from pydantic_core import to_jsonable_python
 
 from .core.collection import ConfigCollection
 from .core.entry import ConfigEntry
+from .core.group import ConfigGroup
 from .fields import unwrap_ann
 from .fields.exposure import can_project_field
 
@@ -20,7 +22,12 @@ if TYPE_CHECKING:
 
 
 from .fields.exposure import _has_opaque_type, _is_secret_type, is_secret_field
-from .task_fields import _legacy_aliases, _private_task_inputs, _same_task_value
+from .task_fields import (
+    _legacy_aliases,
+    _private_task_inputs,
+    _same_task_value,
+    _typed_key,
+)
 from .task_values import worker_fields
 
 type Scope = Literal["script", "account", "plan", "service", "device", "global"]
@@ -38,6 +45,17 @@ def _selection(options: dict | None, key: Any) -> dict:
     }
 
 
+def _export_key(model: type[BaseModel], name: str, by_alias: bool | None = None) -> str:
+    field = model.model_fields[name]
+    if by_alias is None:
+        by_alias = model.model_config.get("serialize_by_alias", False)
+    return (
+        field.serialization_alias
+        if by_alias and field.serialization_alias is not None
+        else name
+    )
+
+
 def _project_model(
     value: dict,
     source: BaseModel | None,
@@ -46,6 +64,8 @@ def _project_model(
     selection: dict | None = None,
     by_alias: bool | None = None,
     allowed: Collection[str] | None = None,
+    partial: dict | None = None,
+    as_json: bool = False,
 ) -> dict:
     """按序列化后的实际键名保留公开值。若别名冲突，任一受保护声明都优先。"""
     result: dict[str, Any] = {}
@@ -53,21 +73,23 @@ def _project_model(
     if source is not None:
         models = (type(source),)
     for model in models:
-        aliases = (
-            model.model_config.get("serialize_by_alias", False)
-            if by_alias is None
-            else by_alias
-        )
         for name, spec in model.model_fields.items():
-            key = (
-                spec.serialization_alias
-                if aliases and spec.serialization_alias is not None
-                else name
-            )
+            key = _export_key(model, name, by_alias)
             if key not in value or key in blocked:
                 continue
             public = can_project_field(spec) if allowed is None else name in allowed
             if not public:
+                if (
+                    partial
+                    and name in partial
+                    and partial[name] is not None
+                    and not _selection(selection, name)
+                ):
+                    # 局部字段仍可导出其已授权成员。禁止用分组原始值补回隐藏成员。
+                    result[key] = (
+                        to_jsonable_python(partial[name]) if as_json else partial[name]
+                    )
+                    continue
                 blocked.add(key)
                 result.pop(key, None)
                 continue
@@ -78,7 +100,47 @@ def _project_model(
                 source=source.__dict__.get(name) if source is not None else None,
                 selection=_selection(selection, name),
             )
+        if (
+            source is not None
+            and allowed is not None
+            and set(allowed) == model.model_fields.keys()
+            and not _needs_filter(source)
+        ):
+            # 完全公开的分组可以在原生导出中补充计算结果。外层条目不能自行塞入其他数据。
+            aliases = (
+                model.model_config.get("serialize_by_alias", False)
+                if by_alias is None
+                else by_alias
+            )
+            for name, computed in model.model_computed_fields.items():
+                key = computed.alias if aliases and computed.alias is not None else name
+                if key in value and key not in blocked:
+                    result[key] = _project_nested(
+                        value[key], computed.return_type, by_alias
+                    )
+            if (
+                value.keys() - result.keys()
+                and model._serialize is not ConfigGroup._serialize
+            ):
+                own = source.model_dump(mode="python", by_alias=by_alias)
+                for key in value.keys() - result.keys() - blocked:
+                    if key in own and _same_task_value(own[key], value[key]):
+                        result[key] = value[key]
     return {key: result[key] for key in value if key in result}
+
+
+def _needs_filter(value: Any) -> bool:
+    if isinstance(value, BaseModel):
+        return any(
+            not can_project_field(spec, data_input=True)
+            or _needs_filter(value.__dict__.get(name))
+            for name, spec in type(value).model_fields.items()
+        )
+    if isinstance(value, Mapping):
+        return any(_needs_filter(item) for item in value.values())
+    if isinstance(value, (list, tuple, set, frozenset, deque)):
+        return any(_needs_filter(item) for item in value)
+    return False
 
 
 def _project_nested(
@@ -104,6 +166,9 @@ def _project_nested(
     origin, args = get_origin(base), get_args(base)
     if isinstance(value, dict):
         if isinstance(source, BaseModel):
+            # 完整公开的模型可由自身序列化器改变键名、形状或添加计算结果。
+            if not _needs_filter(source):
+                return value
             return _project_model(value, source, by_alias=by_alias, selection=selection)
         branches = args if origin in (Union, UnionType) else (base,)
         models = []
@@ -186,47 +251,119 @@ def _project_mapping(
     return result
 
 
-def _visible_data(value, exported):
-    """动态输入只取原始树与导出树的交集，不信任导出方注入的新内容。"""
-    if isinstance(value, dict) and isinstance(exported, dict):
-        return {
-            key: _visible_data(item, exported[key])
-            for key, item in value.items()
-            if key in exported
-        }
-    if (
-        isinstance(value, list)
-        and isinstance(exported, list)
-        and len(value) == len(exported)
-    ):
-        return [
-            _visible_data(item, public)
-            for item, public in zip(value, exported, strict=True)
-        ]
-    if not _same_task_value(value, exported):
-        raise ValueError("动态字段与授权导出不一致，无法安全传输")
-    return value
-
-
-def _check_shape(value, exported):
-    # 有类型字段可被整体替换。缺少嵌套成员时不能授权原对象，更不能用局部值覆盖。
-    if isinstance(value, dict):
+def _authorized_value(value: Any, exported: Any) -> Any:
+    """返回完整原值或导出允许的只读部分。不能依靠 model_dump 相等推断模型完整。"""
+    if _same_task_value(value, exported):
+        return value
+    if isinstance(value, RootModel):
+        part = _authorized_value(value.root, exported)
+        return value if part is value.root else part
+    if isinstance(value, BaseModel):
         if not isinstance(exported, dict):
-            raise ValueError("嵌套配置未完整授权，无法建立可写视图")
-        # 启动视图把 UUID 键编码成文本，Python 导出仍可能保留 UUID 对象。
-        visible = {
-            str(key) if isinstance(key, UUID) else key: item
-            for key, item in exported.items()
+            cls = type(value)
+            if (
+                not _needs_filter(value)
+                and cls.__pydantic_decorators__.model_serializers
+                and _same_task_value(value.model_dump(mode="python"), exported)
+            ):
+                return value
+            return _REDACTED
+        public = {}
+        complete = True
+        for name, spec in type(value).model_fields.items():
+            key = _export_key(type(value), name)
+            if key not in exported or not can_project_field(spec, data_input=True):
+                complete = False
+                continue
+            original = value.__dict__[name]
+            part = _field_value(value, name, original, exported[key])
+            if part is not _REDACTED:
+                public[key] = part
+            complete &= part is original
+        for key, original in (value.model_extra or {}).items():
+            if key not in exported:
+                complete = False
+                continue
+            part = _authorized_value(original, exported[key])
+            if part is not _REDACTED:
+                public[key] = part
+            complete &= part is original
+        return value if complete else public
+    if isinstance(value, (set, frozenset)) and isinstance(exported, (set, frozenset)):
+        visible = {_typed_key(item) for item in exported}
+        return type(value)(item for item in value if _typed_key(item) in visible)
+    if isinstance(value, dict) and isinstance(exported, dict):
+        visible = {_typed_key(key) for key in exported}
+        selected = {
+            key: part
+            for key, item in value.items()
+            if _typed_key(key) in visible
+            and (part := _authorized_value(item, exported[key])) is not _REDACTED
         }
-        if len(visible) != len(exported) or not value.keys() <= visible.keys():
-            raise ValueError("嵌套配置未完整授权，无法建立可写视图")
-        for key, child in value.items():
-            _check_shape(child, visible[key])
-    elif isinstance(value, list) and isinstance(exported, (list, tuple)):
+        return (
+            value
+            if len(selected) == len(value)
+            and all(selected[k] is v for k, v in value.items())
+            else selected
+        )
+    if isinstance(value, (list, tuple, deque)) and isinstance(
+        exported, (list, tuple, deque)
+    ):
         if len(value) != len(exported):
-            raise ValueError("嵌套配置未完整授权，无法建立可写视图")
-        for item, raw in zip(value, exported, strict=True):
-            _check_shape(item, raw)
+            raise ValueError("无法确认裁剪后的配置成员身份")
+        items = [
+            _authorized_value(item, raw)
+            for item, raw in zip(value, exported, strict=True)
+        ]
+        if any(item is _REDACTED for item in items):
+            return _REDACTED
+        return (
+            value
+            if all(x is y for x, y in zip(value, items, strict=True))
+            else type(value)(items)
+        )
+    # 不把导出方新建的对象当成原始授权，也不向只读调用方交付被遮挡的原值。
+    return _REDACTED
+
+
+_REDACTED = object()
+
+
+def _field_value(model: BaseModel, name: str, value: Any, exported: Any) -> Any:
+    """字段序列化器可改变表示形式。对可见子集不得恢复被裁剪的成员。"""
+    part = _authorized_value(value, exported)
+    # 键的可逆编码可能改变全部键名，只有原生声明了输入转换时才认可这种表示。
+    cls = type(model)
+    changed_keys = (
+        isinstance(value, dict)
+        and isinstance(exported, dict)
+        and len(value) == len(exported)
+        and value.keys() != exported.keys()
+        and any(
+            name in f.info.fields or "*" in f.info.fields
+            for f in cls.__pydantic_decorators__.field_validators.values()
+            if f.info.mode in ("before", "wrap", "plain")
+        )
+    )
+    if (part is not _REDACTED and not changed_keys) or _needs_filter(value):
+        return part
+    if any(
+        isinstance(item, (PlainSerializer, WrapSerializer))
+        for item in cls.model_fields[name].metadata
+    ) or any(
+        name in f.info.fields or "*" in f.info.fields
+        for f in cls.__pydantic_decorators__.field_serializers.values()
+    ):
+        # 分组外层导出再次改写该值时，不恢复被遮挡的原值。
+        key = _export_key(cls, name)
+        raw = model.model_dump(mode="python")
+        if (
+            isinstance(raw, dict)
+            and key in raw
+            and _same_task_value(raw[key], exported)
+        ):
+            return value
+    return part
 
 
 def task_snapshot(
@@ -300,30 +437,41 @@ def _snapshot(
         if exported is not None:
             raw = exported.get(group)
             raw = raw if isinstance(raw, dict) else {}
-            visible = set(raw)
+            visible = {}
+            keys = set()
+            for name in type(model).model_fields:
+                key = _export_key(type(model), name)
+                if key in keys and key in raw:
+                    raise ValueError(f"配置导出别名冲突：{type(model).__name__}.{name}")
+                keys.add(key)
+                if key in raw:
+                    visible[name] = raw[key]
             for (old_group, old_name), targets in aliases.items():
                 old = exported.get(old_group)
                 if isinstance(old, dict) and old_name in old:
-                    visible.update(name for g, name in targets if g == group)
-            values = {name: value for name, value in values.items() if name in visible}
-            for name, value in values.items():
-                if _has_opaque_type(type(model).model_fields[name].annotation):
-                    if name not in raw:
-                        raise ValueError("缺少动态字段的授权导出")
-                    values[name] = _visible_data(value, raw[name])
-                elif name in raw:
-                    _check_shape(value, raw[name])
+                    for g, name in targets:
+                        if g == group:
+                            visible.setdefault(name, old[old_name])
+            for name, value in list(values.items()):
+                if name not in visible:
+                    del values[name]
+                    continue
+                part = _field_value(model, name, value, visible[name])
+                if part is _REDACTED and value is None:
+                    del values[name]
+                else:
+                    values[name] = None if part is _REDACTED else part
             if credentials:
                 for name, field in type(model).model_fields.items():
                     if (
-                        name in raw
+                        name in visible
                         and not field.exclude
                         and name not in (rule or ())
                         and is_secret_field(field)
                         and not _is_secret_type(field.annotation)
                         and not _has_opaque_type(field.annotation)
                     ):
-                        values[name] = raw[name]
+                        values[name] = visible[name]
         result[group] = values
 
     for name in cls._cfg_collection_fields:

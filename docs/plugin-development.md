@@ -84,7 +84,7 @@ PLUGIN = Plugin
 
 宿主支持三类执行位置引用：`main`（主桌面）、`child_session`（桌面分身）和 `local_user:<channel_id>`（Windows 本地多用户会话）。托管的 `execution_session.target`（`ExecutionSessionRef`）默认为 `main`；队列项的 `Info.ExecutionSession`（`QueueSessionRef`）默认为 `inherit`（跟随托管设置），也可显式指定上述任意位置。非临时派发时，若已保存的目标与当前本机模式不符（`mode_stale`），宿主回退到 `main` 并记录 `execution_session_fallback`（`reason="mode_changed"`）。设置页的「打开桌面分身」只建立会话，旧配置中的 `DesktopSession.StartOnOpen` 和 `DesktopSession.Targets` 不会触发任务。原生配置编辑与查看模式（`SCRIPT_CONFIG` / `SCRIPT_VIEW`）始终仅在主桌面打开。
 
-手动通过临时派发入口（`app/execution_session/temporary.py`）启动时，宿主逐项检查能力且不写回常规配置：
+手动通过临时派发入口（`app/task/runtime/temporary.py`）启动时，宿主逐项检查能力且不写回常规配置：
 
 - 任一项插件不可用（`plugin_unavailable`）或设备绑定无效（`invalid_device`）时，本次派发直接取消（`launch()` 返回 `None`），不会向主桌面派发任何项目。
 - 目标为 `child_session` 时，用户可以跳过不支持的托管，或明确确认在主桌面执行它们。
@@ -94,25 +94,20 @@ PLUGIN = Plugin
 
 宿主不会读取专项私有控制器或推断外部服务的用户归属。通过准入只说明宿主能派发任务。专项应当在正常业务流程验证运行条件，找不到目标时报告失败。
 
-### 子执行器边界与 `is_worker()` 契约
+### 执行器与公共服务
 
 脚本和账号执行器已在选定会话内运行，插件业务编排只写一套逻辑，直接调用本地进程、窗口与设备接口，并保持模块导入无副作用（执行器导入插件时不会启动主程序的定时器或读取完整宿主配置）。外部子进程须通过 `auto_mas_core.utils.ProcessRunner` / `ProcessManager` 启动，以便纳入子执行器内的 `TaskProcessScope` 并在停止或断连时回收。升级旧插件时删除旧的分身动作转发、进程目标判断和托管运行组中的会话字段。
 
 宿主在子执行器中自动代理或屏蔽框架层差异：
 
-- **已由宿主代理**：`History.record`（仅本租约账号、忽略附件）、允许范围内的 `Notify` 调用、`Downloads`（经 `prefetch_paths` 与远端下载协调）、`GameMaintenance.get_active`、任务树状态镜像、账号租约与引用计划（`account_scope` / `account_group_scope` / `account_game_scope` / `used_slots`）、客户端游戏互斥票与本地控制器挂载、受管配置读写与显式事务、`TASK_NOTICE` 及安装恢复事件上报。
+- **已由宿主代理**：`History.record`（仅本租约账号、忽略附件）、允许范围内的 `Notify` 调用、`Downloads`（经 `prefetch_paths` 与远端下载协调）、`GameMaintenance.get_active`、任务树状态镜像、账号租约与引用计划、客户端游戏互斥票与本地控制器挂载、受管配置读写与显式事务、`TASK_NOTICE` 及安装恢复事件上报。
 - **子执行器限制**：仅支持客户端游戏（`game.info.type == "client"`），不支持模拟器游戏；`Config` 为受限视图（仅内存挂载当前托管与租约账号／引用计划，`managed_configs_loaded()` 与 `script_config_loaded_intact()` 恒为 `False`）；`Plugin` 为只读视图（仅开放 `services.get` / `require` / `list_services` / `accepting`，拒绝生命周期和管理操作）；宿主会按 `requires` / `wants` 装配依赖的非游戏服务插件（跳过 `GameAdapterPlugin`），但不挂载工具页。
 
 任务取得配置后可在任意阶段修改并显式提交。字段赋值按当前 Task 暂存，`commit()` 和 `update()` 在调用处返回或抛错。跨账号回滚、文件保存和子会话视图范围见[自动任务配置](plugin/host-maintenance.md#自动任务配置运行树之外的数据)。
 
-工具或服务插件可用 `auto_mas_core.execution_session.is_worker()` 判断是否跳过仅主桌面可用的资源。专项的常规执行流程无需判断当前桌面。需要宿主统一准备的操作可使用下文的 `prepare_auto_proxy`。
+[最小专项](../examples/minimal_adapter.py)只实现 L3 的 `build_worker()` 和 L4 的 `main_logic()`。两层均可按需覆写 `check()`、`prepare()` 和 `finish()`。宿主按任务选择位置，插件无需查询桌面、定义字段投影或登记宿主回调。版本差异和验证方法见[执行会话与插件接口](plugin/execution-lifecycle.md)。
 
-### 自动代理准备与共享槽
-
-以下两项均可省略，所有执行位置共用同一声明。
-
-- 异步 `prepare_auto_proxy(task: TaskScriptItem, script: ScriptEntry) -> None` 在宿主取得托管锁、完成预下载后执行一次，可从 `prefetch_paths` 读取本轮下载。准备与派发共用进程监管，失败或取消不会启动 L3。若把安装移入此处，应从 L3 移除重复安装，释放准备期安装占用，并在运行时重新取得占用、核对安装。
-- `shared_slots(script, selected: frozenset[str]) -> set[int]` 在宿主使用完整托管计算共享目录占用。L3 统一调用 `await self.used_slots(users)`，传入已锁定账号的配置 UID。跨进程时宿主校验账号租约，仅返回槽号。
+下载需求通过 `prefetch_check` 声明。它可能被多次调用，只返回下载请求。托管准备放在 L3，单个账号的准备放在 L4。使用共享目录时，插件可按资源实际占用情况分配独立路径，冲突时报告失败，并在收尾释放占用。不要依赖遍历未授权账号来判断目录空闲。
 
 ### 预览工具
 
@@ -136,7 +131,7 @@ PLUGIN = Plugin
 3. 每次尝试的失败截图按日志节点 UID 关联到对应失败记录，重试成功或取消时不沿用前次截图。专项将回放服务的成功结果作为 `HistoryAttachmentInput(path=replay.path, kind="video", role="failure_replay", display_name="失败回放", archive_mode=replay.archive_mode)` 追加到本次最终错误记录。`copy` 保留原视频，`move` 在归档并提交后尝试移除未被替换的原件。配额拒收、取消或清理失败时不要自行删除源文件。
 4. 按原顺序逐条 `await History.record(record)`，由 `auto_mas_core` 导入 `History`。`auto_mas_core.host.core_history.HistorySaveError` 的 `record_saved=True` 表示记录已入库，仅部分内容失败。逐条报告错误并继续，避免重发整批。
 
-非主执行会话内由 SDK 自动切到 `HistorySession.record`。在 L4 账号执行范围内调用，宿主按租约核对运行标识、重建账号和脚本名，忽略本地附件路径。子执行器写入失败时保留记录 ID、入库状态和错误阶段，宿主本机路径不随异常返回。子执行器不挂载工具页；宿主会按 `requires` / `wants` 导入依赖的非游戏服务插件（跳过 `GameAdapterPlugin`），请避免在模块导入时读取仅主桌面可用的服务（如翻译管理器）。工具与服务插件应在访问 `instances()` 或仅主桌面本机资源前检查 `auto_mas_core.execution_session.is_worker()`；`is_worker()` 的完整边界见上文「[子执行器边界与 `is_worker()` 契约](#子执行器边界与-is_worker-契约)」。
+非主执行会话内由 SDK 自动切到 `HistorySession.record`。在 L4 账号执行范围内调用，宿主按租约核对运行标识、重建账号和脚本名，忽略本地附件路径。子执行器写入失败时保留记录 ID、入库状态和错误阶段，宿主本机路径不随异常返回。子执行器不挂载工具页；宿主会按 `requires` / `wants` 导入依赖的非游戏服务插件（跳过 `GameAdapterPlugin`），请避免在模块导入时读取仅主桌面可用的服务（如翻译管理器）。工具服务应能在未挂载工具页时独立工作，缺少可选资源时按服务契约返回不可用。
 
 旧专项暂可调用 `begin_user_history_capture()`（已弃用的空实现）和 `save_user_history()`（仅保存传入的记录）。移除两处调用并按上述流程替换即可。待受支持专项全部迁移后再删除兼容入口。
 

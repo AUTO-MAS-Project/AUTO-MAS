@@ -6,7 +6,6 @@ import asyncio
 from abc import abstractmethod
 from collections.abc import Awaitable, Callable
 from contextlib import (
-    AbstractAsyncContextManager,
     AsyncExitStack,
     asynccontextmanager,
     nullcontext,
@@ -31,6 +30,7 @@ from app.task.game import (
 )
 from app.task.history_core import record_resource_failure
 from app.task.lifecycle import TaskBase
+from app.task.runtime.services import account_leases
 from app.utils.common.process.scope import process_finalizer_scope
 
 if TYPE_CHECKING:
@@ -110,27 +110,8 @@ class UserExpander[ScriptConfigT: ScriptConfigType | ScriptEntry](TaskBase):
         self.context = TaskContext().with_params(script.info.params)
         self.script_config = config
         self._user_config: UserConfigType | UserEntry | None = None
-        # 跨进程时在主机锁内获取最新账号，本地执行沿用原集合。
-        self.account_scope: (
-            Callable[[TaskUserItem], AbstractAsyncContextManager[UserEntry | None]]
-            | None
-        ) = None
         self._account_snapshot: UserEntry | None = None
-        self.account_group_scope: (
-            Callable[
-                [tuple[TaskUserItem, ...]],
-                AbstractAsyncContextManager[dict[str, UserEntry]],
-            ]
-            | None
-        ) = None
-        self.account_game_scope: (
-            Callable[
-                [TaskUserItem], AbstractAsyncContextManager[tuple[UUID, UUID] | None]
-            ]
-            | None
-        ) = None
         self.group_entries: dict[str, UserEntry] = {}
-        self.used_slots: Callable[[list[str]], Awaitable[set[int]]] | None = None
         self._user_ticket: LockTicket | None = None
         self.device = device
         self._user_device: DeviceHandle | None = None
@@ -159,7 +140,7 @@ class UserExpander[ScriptConfigT: ScriptConfigType | ScriptEntry](TaskBase):
 
     def resolve_user(self, user: TaskUserItem) -> UserConfigType | UserEntry | None:
         """从当前脚本中重新查找用户，并核对任务创建时的配置身份，删除或替换后返回 None。"""
-        if self.account_scope is not None:
+        if account_leases.get() is not None:
             return self.group_entries.get(user.info.user_id, self._account_snapshot)
         return resolve_task_user(self.user_collection(self.script_config), user)
 
@@ -212,14 +193,15 @@ class UserExpander[ScriptConfigT: ScriptConfigType | ScriptEntry](TaskBase):
             await self._finish_dispatch_device()
 
     async def _dispatch_batch(self, users: tuple[TaskUserItem, ...]) -> None:
-        if self.account_scope is None or self.group_entries:
+        accounts = account_leases.get()
+        if accounts is None or self.group_entries:
             await self._dispatch_locked_users(users)
             return
         from app.execution_session.errors import SessionUnsupported
 
         for user in users:
             try:
-                async with self.account_scope(user) as entry:
+                async with accounts.open(user) as entry:
                     self._account_snapshot = entry
                     try:
                         await self._dispatch_locked_users((user,))
@@ -251,7 +233,7 @@ class UserExpander[ScriptConfigT: ScriptConfigType | ScriptEntry](TaskBase):
                             user, status="异常", reason="用户配置已删除或替换"
                         )
                         break
-                    if self.account_scope is not None:
+                    if account_leases.get() is not None:
                         # 分身已在宿主取得整轮账号票据，不在镜像上重复加锁。
                         self._user_config = entry
                         break
@@ -326,10 +308,10 @@ class UserExpander[ScriptConfigT: ScriptConfigType | ScriptEntry](TaskBase):
         try:
             async with AsyncExitStack() as pending:
                 reserved = None
-                if self.account_game_scope is not None:
+                if (accounts := account_leases.get()) is not None:
                     try:
                         reserved = await pending.enter_async_context(
-                            self.account_game_scope(user)
+                            accounts.game(user)
                         )
                     except SessionUnsupported as error:
                         # 宿主已结算失败历史并撤销账号租约。
@@ -398,13 +380,14 @@ class UserExpander[ScriptConfigT: ScriptConfigType | ScriptEntry](TaskBase):
         if len(remaining) != len(users) or "default" in remaining:
             raise ValueError("成组执行需要不同的真实用户配置")
         self.report_account_admission(False)
-        if self.account_group_scope is None:
+        accounts = account_leases.get()
+        if accounts is None:
             async with self._lock_group_entries(users) as locked:
                 yield locked
             return
 
         # 宿主已在同一批次锁定并授权这些账号。先释放本地快照锁，再归还远端租约。
-        async with self.account_group_scope(users) as snapshots:
+        async with accounts.group(users) as snapshots:
             self.group_entries = snapshots
             try:
                 # 远端已结算被拒绝的账号，不能在本地覆盖其失败原因。

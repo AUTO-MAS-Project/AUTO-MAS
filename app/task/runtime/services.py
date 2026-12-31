@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Literal, cast
@@ -12,6 +13,7 @@ if TYPE_CHECKING:
 
     from app.models.config.game import GameEntry
     from app.plugin.services import ServiceRegistry
+    from app.task.runtime.clients import Accounts
     from app.utils.common.log_flow.runtime_env import PluginImportCatalog
 
 
@@ -90,6 +92,19 @@ class WorkerPlugin:
         from app.execution_session.errors import SessionUnsupported
 
         raise SessionUnsupported(f"执行器不支持插件宿主操作 Plugin.{name}")
+
+
+# 账号、成组账号和设备的租约只在本轮运行上下文内有效。
+account_leases: ContextVar[Accounts | None] = ContextVar("account_leases", default=None)
+
+
+@contextmanager
+def bind_account_leases(accounts: Accounts):
+    token = account_leases.set(accounts)
+    try:
+        yield
+    finally:
+        account_leases.reset(token)
 
 
 # 绑定 L4 的运行节点，子任务继承此上下文。主进程仍对每次写入复核租约。

@@ -15,12 +15,19 @@ from app.config import ConfigCollection, ConfigEntry, ConfigGroup, config_manage
 from app.config.core.dual_key import DualKeyEntry
 from app.config.core.node import ConfigNode, ExportContext
 from app.config.fields import is_trigger_model_field, is_virtual_model_field
-from app.config.fields.exposure import _has_opaque_type, is_secret_field
+from app.config.fields.exposure import (
+    _has_opaque_type,
+    declared_container,
+    is_secret_field,
+)
 from app.config.signals import CollectionAddArguments, ConfigEvent, FieldChangeEvent
-from app.config.task_fields import _private_task_inputs, _TaskWrites
+from app.config.task_fields import _private_task_inputs, _same_task_value, _TaskWrites
 from app.config.task_projection import (
+    _authorized_value,
     _blocked,
+    _export_key,
     _has_projected_reference,
+    _needs_filter,
     _project_model,
     member_snapshot,
 )
@@ -28,7 +35,6 @@ from app.execution_session.errors import SessionUnavailable
 from app.execution_session.protocol import Frame
 from app.models.config import ScriptEntry, UserEntry
 from app.models.config.game import GameEntry
-from app.models.config.game_binding import AccountGameBinding, GameBinding
 from app.models.config.plan import PlanEntry
 from app.models.task import TaskScriptItem
 
@@ -64,9 +70,8 @@ def _fields(entry: ConfigEntry, allowed: Frame | None) -> dict[str, dict[str, An
             and not spec.exclude
             and (
                 not _has_opaque_type(spec.annotation)
-                or isinstance(model, (GameBinding, AccountGameBinding))
-                and key == "expect"
-                and is_virtual_model_field(spec)
+                or declared_container(spec.annotation)
+                or is_virtual_model_field(spec)
             )
             and not is_secret_field(spec)
             and (allowed is None or key in allowed.get(group, {}))
@@ -225,28 +230,10 @@ class Lease:
             assert isinstance(self.root, ConfigEntry)
             node = self.root
         self.handle(node)
-        hidden = self.hidden_fields.setdefault(id(node), set())
-        for group, names in _fields(
-            node, self.allowed if node is self.root else None
-        ).items():
-            for name, spec in names.items():
-                if (
-                    not is_virtual_model_field(spec)
-                    and not is_trigger_model_field(spec)
-                    and name not in projection.get(group, {})
-                ):
-                    hidden.add((group, name))
-        # 启动快照单独携带根输入。成员尚未挂载，保留其已裁剪的动态输入。
-        if node is not self.root:
-            inputs = {}
-            for group in node._cfg_group_fields:
-                for name, spec in type(node.__dict__[group]).model_fields.items():
-                    if name in projection.get(group, {}) and _has_opaque_type(
-                        spec.annotation
-                    ):
-                        inputs.setdefault(group, {})[name] = projection[group][name]
-            if inputs:
-                self.member_inputs[id(node)] = inputs
+        hidden, partial = self._restrictions(node, projection)
+        self.hidden_fields[id(node)] = hidden
+        if partial:
+            self.member_inputs[id(node)] = partial
         for name in type(node)._cfg_collection_fields:
             collection = node.__dict__[name]
             if self.partial(collection):
@@ -314,15 +301,63 @@ class Lease:
                 raise SessionUnavailable("无法确认新增配置的授权范围") from exc
             self.restrict_projection(projection, node)
 
-    def fields(self, node: ConfigEntry) -> dict:
+    def _restrictions(self, node: ConfigEntry, projection: Frame) -> tuple[set, dict]:
+        hidden = set()
+        partial = {}
+        for group, names in _fields(
+            node, self.allowed if node is self.root else None
+        ).items():
+            row = projection.get(group, {})
+            original = node.effective.__dict__[group].__dict__
+            for name, spec in names.items():
+                if name in row:
+                    if not _same_task_value(original[name], row[name]):
+                        hidden.add((group, name))
+                        partial.setdefault(group, {})[name] = row[name]
+                elif not is_virtual_model_field(spec) and not is_trigger_model_field(
+                    spec
+                ):
+                    hidden.add((group, name))
+        return hidden, partial
+
+    def _access(self, node: ConfigEntry) -> tuple[dict, dict]:
         self._project_new_member(node)
         fields = _fields(node, self.allowed if node is self.root else None)
-        for group, name in self.hidden_fields.get(id(node), ()):
+        hidden = self.hidden_fields.get(id(node), set())
+        partial = self.member_inputs.get(id(node), {})
+        if id(node) in self.hidden_fields and isinstance(
+            self.root, (UserEntry, GameEntry)
+        ):
+            # 原生导出可能由其他字段决定。用本次调用的工作区复核，只能收窄首次授权，
+            # 不把事务中的可见性缓存到其他协程或回滚后的读取。
+            scope = "account" if isinstance(self.root, UserEntry) else "device"
+            current = member_snapshot(self.root, node, scope)
+            denied, parts = self._restrictions(node, current)
+            for group, name in denied - hidden:
+                parts.setdefault(group, {}).setdefault(name, None)
+            for group, row in partial.items():
+                for name, initial in row.items():
+                    latest = current.get(group, {}).get(name)
+                    # 旧租约绝不能因另一字段变化获得先前不可见的键。
+                    if isinstance(initial, (dict, set, frozenset)) and type(
+                        latest
+                    ) is type(initial):
+                        parts.setdefault(group, {})[name] = _authorized_value(
+                            latest, initial
+                        )
+                    elif not _same_task_value(initial, latest):
+                        parts.setdefault(group, {})[name] = None
+            hidden = hidden | denied
+            partial = parts
+        for group, name in hidden:
             fields.get(group, {}).pop(name, None)
         if handle := self.handles.get(id(node)):
             for group, name in self.hidden_refs.get(handle, ()):
                 fields.get(group, {}).pop(name, None)
-        return fields
+        return fields, partial
+
+    def fields(self, node: ConfigEntry) -> dict:
+        return self._access(node)[0]
 
     def set_inputs(self, values: Frame) -> None:
         """补充只读执行输入。可直接读取的受管字段永不保存副本，即使之后被遮挡。"""
@@ -526,9 +561,10 @@ class Lease:
         return all(owner(member) is not None for member in node.effective.data.values())
 
     def _read_field(self, node: ConfigEntry, group: str, name: str) -> Any:
-        if name in self.fields(node).get(group, {}):
+        fields, partial = self._access(node)
+        if name in fields.get(group, {}):
             return pack(getattr(node.__dict__[group], name))
-        if name in (extra := self.member_inputs.get(id(node), {}).get(group, {})):
+        if name in (extra := partial.get(group, {})):
             return pack(extra[name])
         if node is self.root and (group, name) in self.inputs:
             value = self.inputs[group, name]
@@ -549,7 +585,7 @@ class Lease:
             }
             if len(defaults) != len(factory.model_fields):
                 return None
-            return pack(assembled_model(factory, defaults, set()))
+            return pack(assembled_model(factory, defaults, set()), static_default=True)
         return pack(spec.get_default())
 
     def read(self, data: Frame, scope: list[Lease]) -> Any:
@@ -646,6 +682,25 @@ class Lease:
             return node._workspace.get(UUID(ref), node)
         return node
 
+    def _export_fields(self, node: ConfigEntry) -> tuple[dict, dict]:
+        """含受保护嵌套成员的字段仍可按声明导出公开部分，不能整体读写。"""
+        fields, partial = self._access(node)
+        for group, values in partial.items():
+            model = node.__dict__[group]
+            raw = None
+            for name, authorized in values.items():
+                source = model.__dict__[name]
+                if _needs_filter(source):
+                    # 若账号拥有者进一步收窄了导出，不得从原始分组恢复被裁剪的数据。
+                    if raw is None:
+                        raw = model.model_dump(mode="python")
+                    key = _export_key(type(model), name)
+                    if key in raw and _same_task_value(
+                        authorized, _authorized_value(source, raw[key])
+                    ):
+                        fields[group][name] = type(model).model_fields[name]
+        return fields, partial
+
     def _dump(
         self, node: ConfigNode, source: ConfigNode, scope: list[Lease], data: Frame
     ) -> Any:
@@ -655,7 +710,8 @@ class Lease:
         target = source
         if group is not None:
             if isinstance(node, ConfigEntry):
-                fields = self.fields(node).get(group)
+                names, partial = self._export_fields(node)
+                fields = names.get(group)
             if fields is None:
                 raise SessionUnavailable("不能访问该配置分组")
             target = source.__dict__[group]
@@ -668,6 +724,8 @@ class Lease:
                 raw,
                 target,
                 allowed=fields,
+                partial=partial.get(group),
+                as_json=data["as_json"] or options.get("mode") == "json",
                 by_alias=options.get("by_alias"),
                 selection=options,
             )
@@ -705,16 +763,18 @@ class Lease:
         if source is None:
             source = node.effective if working else node
         if isinstance(node, ConfigEntry):
+            names, partial = self._export_fields(node)
             result = {
                 group: _project_model(
                     data[group],
                     source.__dict__[group],
                     allowed=fields,
+                    partial=partial.get(group),
                     selection={"exclude": exclude.get(group)}
                     if isinstance(exclude, dict)
                     else None,
                 )
-                for group, fields in self.fields(node).items()
+                for group, fields in names.items()
                 if group in data
             }
             for name, child in self.collections(node).items():

@@ -297,18 +297,6 @@ class RemoteL3Runner(WorkerChannel):
                         rows[key] = await self._snapshot_user(key)
                 partial.pop_all()
             return rows
-        if method == "used_slots":
-            from app.core import Plugin
-
-            selected = frozenset(data["users"])
-            if not selected or not selected.issubset(
-                str(entry.uid) for entry, _ in held.values()
-            ):
-                raise SessionUnavailable("共享槽查询超出账号租约")
-            with Plugin.execution_adapter(self.entry) as (decl, _):
-                if decl.shared_slots is None:
-                    raise SessionUnsupported("专项未声明共享槽查询")
-                return sorted(decl.shared_slots(self.entry, selected))
         if method == "try_user":
             uid = data["uid"]
             locked = await self._lock_user(uid)

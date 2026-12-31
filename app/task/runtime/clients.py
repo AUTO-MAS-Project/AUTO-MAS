@@ -387,9 +387,6 @@ class Accounts:
                     entries[user.info.user_id] = entry
             yield entries
 
-    async def used_slots(self, users: list[str]) -> set[int]:
-        return set(await self.bridge.call("used_slots", users=users))
-
     @asynccontextmanager
     async def game(self, user: TaskUserItem) -> AsyncIterator[tuple[UUID, UUID] | None]:
         from .games import mount_client

@@ -42,9 +42,7 @@ AUTO-MAS 插件基类、配置骨架与开发 SDK。运行时由宿主提供真�
 
 ## 执行会话迁移
 
-宿主统一选择执行位置，专项只需正常声明自动代理。旧的 `execution_session_check`、`execution_session_prepare`、`execution_session_used_slots` 和检查上下文、探测及原因类型已移除。继续传入旧参数的插件无法加载。
-
-移除会话判断，保留正常业务校验。需要宿主安装准备或读取完整配置计算槽位时，可分别声明 `prepare_auto_proxy(task, script)` 和 `shared_slots(script, selected)`。两项同时适用于主桌面和非主桌面，移入宿主准备的操作不应在 L3 重复执行。详见[执行会话](../../docs/plugin-development.md#执行会话)。
+宿主为同一个自动代理插件选择执行位置。L3 实现 `build_worker()`，L4 实现 `main_logic()`。可选的下载需求仍用 `prefetch_check` 声明，准备工作放在对应层的 `prepare()`。移除旧的会话声明、槽位查询和位置判断，旧参数会导致插件加载失败。参见[最小专项](../../examples/minimal_adapter.py)和[迁移对照](../../docs/plugin/execution-lifecycle.md)。
 
 ## 最小插件入口
 
@@ -201,4 +199,4 @@ L4 账号执行器传入本轮日志监视器、当前账号运行节点与规�
 
 专项通过 `wants = ("obs.save_replay",)` 请求可选服务。每次最终失败时从 `Plugin.services.get` 查询，成功时把结果的 `path` 和 `archive_mode` 填入 `HistoryAttachmentInput`。服务缺失、返回 `None` 或失败时仍应正常写入日志与统计，取消保持传播。`HistorySaveError.record_saved` 为真时不要重写。旧专项的自动回放已停止。
 
-非主执行会话只代理当前账号的历史数据，忽略附件路径。工具与服务插件访问仅主桌面资源前应检查 `auto_mas_core.execution_session.is_worker()`，专项插件无需按桌面分叉。本机外部程序的 WebSocket 可通过 `auto_mas_core.local_socket.connect_local(port)` 连接，限本机根路径，调用结束必须关闭。宿主页面消息仍走 `ws_relay`。
+非主执行会话只代理当前账号的历史数据，忽略附件路径。任务依赖的服务须能独立于工具页工作。本机外部程序的 WebSocket 可通过 `auto_mas_core.local_socket.connect_local(port)` 连接，限本机根路径，调用结束必须关闭。宿主页面消息仍走 `ws_relay`。

@@ -1,86 +1,75 @@
 """执行器启动视图。受管配置的修改通过宿主原生操作提交。"""
 
-import math
+from collections import deque
 from collections.abc import Collection
 from datetime import date, datetime, time, timedelta
 from decimal import Decimal
 from enum import Enum
-from pathlib import PurePath
+from ipaddress import (
+    IPv4Address,
+    IPv4Interface,
+    IPv4Network,
+    IPv6Address,
+    IPv6Interface,
+    IPv6Network,
+)
+from pathlib import Path, PurePosixPath, PureWindowsPath
+from typing import get_args
 from uuid import UUID
 
-from pydantic import AnyUrl, BaseModel, RootModel, SecretBytes, SecretStr
-from pydantic_core import to_jsonable_python
+from pydantic import AnyHttpUrl, AnyUrl, BaseModel, HttpUrl
 
 from app.config.fields.exposure import _has_opaque_type, can_project_field
 
-_UNPROJECTABLE = object()
+# 内建有规范文本表示且按固定构造器复原的值。不从消息导入类型。
+TEXT_TYPES = (
+    AnyUrl,
+    AnyHttpUrl,
+    HttpUrl,
+    PurePosixPath,
+    PureWindowsPath,
+    IPv4Address,
+    IPv6Address,
+    IPv4Network,
+    IPv6Network,
+    IPv4Interface,
+    IPv6Interface,
+)
 
 
-def _worker_value(value, *, data_input: bool = False):
-    """Wire values without invoking plugin-owned Pydantic serialization hooks."""
-    from app.config import ConfigCollection, ConfigEntry
-
-    if type(value) is float and not math.isfinite(value):
-        return _UNPROJECTABLE
-    if type(value) is Decimal:
-        return value if value.is_finite() else _UNPROJECTABLE
-    if value is None or type(value) in (bool, int, float, str):
-        return value
-    if isinstance(value, bytes):
-        return value
-    if type(value) in (UUID, date, datetime, time, timedelta):
-        return value
-    if isinstance(value, (PurePath, AnyUrl)):
-        return str(value)
-    if isinstance(value, Enum):
-        return _worker_value(value.value)
-    if isinstance(value, (ConfigEntry, ConfigCollection, SecretStr, SecretBytes)):
-        return _UNPROJECTABLE
-    if type(value) in (list, tuple, set, frozenset):
-        values = [_worker_value(item, data_input=data_input) for item in value]
-        if any(x is _UNPROJECTABLE for x in values):
-            return _UNPROJECTABLE
-        if type(value) in (set, frozenset):
-            # 输入可以包含非 UTF-8 字节串，不能用 JSON 文本给它们排序。
-            return sorted(values, key=repr)
-        return values
-    if type(value) is dict:
-        out = {}
-        for key, item in value.items():
-            k = to_jsonable_python(key) if isinstance(key, UUID) else _worker_value(key)
-            v = _worker_value(item, data_input=data_input)
-            if type(k) not in (str, int) or v is _UNPROJECTABLE or k in out:
-                return _UNPROJECTABLE
-            out[k] = v
-        return out
-    if isinstance(value, RootModel):
-        return worker_fields(value, data_input=data_input).get("root", _UNPROJECTABLE)
-    if isinstance(value, BaseModel):
-        fields = worker_fields(value, data_input=data_input)
-        return fields
-    return _UNPROJECTABLE
+def _declares(annotation: object, cls: type) -> bool:
+    return annotation is cls or any(_declares(arg, cls) for arg in get_args(annotation))
 
 
-def _plain_data(value: object) -> bool:
-    # 动态分支没有逐字段声明，禁止借它序列化任意对象、配置节点和秘密包装类型。
-    if type(value) is list:
-        return all(_plain_data(item) for item in value)
+def _plain_data(value: object, annotation: object) -> bool:
+    # 动态值不能借容器携带未声明的模型、配置节点或秘密包装。键和值遵循同一约束。
+    if isinstance(value, (BaseModel, Enum)):
+        return _declares(annotation, type(value))
+    if type(value) in (list, tuple, set, frozenset, deque):
+        return all(_plain_data(item, annotation) for item in value)
     if type(value) is dict:
         return all(
-            type(key) in (str, int) and _plain_data(item) for key, item in value.items()
+            _plain_data(k, annotation) and _plain_data(v, annotation)
+            for k, v in value.items()
         )
-    return value is None or type(value) in (
-        str,
-        bool,
-        int,
-        float,
-        bytes,
-        Decimal,
-        UUID,
-        date,
-        datetime,
-        time,
-        timedelta,
+    return (
+        value is None
+        or isinstance(value, Path)
+        or type(value)
+        in (
+            *TEXT_TYPES,
+            str,
+            bool,
+            int,
+            float,
+            bytes,
+            Decimal,
+            UUID,
+            date,
+            datetime,
+            time,
+            timedelta,
+        )
     )
 
 
@@ -100,10 +89,10 @@ def worker_fields(
         ):
             continue
         raw = values[name]
-        if _has_opaque_type(field.annotation) and not _plain_data(raw):
+        if _has_opaque_type(field.annotation) and not _plain_data(
+            raw, field.annotation
+        ):
             raise ValueError(f"动态输入包含未授权的类型：{type(model).__name__}.{name}")
-        value = _worker_value(raw, data_input=data_input)
-        if value is _UNPROJECTABLE:
-            raise ValueError(f"任务字段无法无损传输：{type(model).__name__}.{name}")
-        payload[name] = value
+        # 这里只记录授权。受管字段在读取时经配置代理按存储类型编码。
+        payload[name] = raw
     return payload
