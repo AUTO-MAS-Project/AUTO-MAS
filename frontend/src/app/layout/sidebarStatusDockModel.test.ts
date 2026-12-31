@@ -1,4 +1,6 @@
 import { describe, expect, it } from 'vite-plus/test'
+import type { SchedulerTaskTree } from '@/api'
+import { projectTaskTree } from '@/core/tasks/taskTreeProjection'
 import type { WSTaskScriptInfoData } from '@/core/websocket/types'
 import {
   computeActiveTaskProgress,
@@ -159,5 +161,67 @@ describe('sidebarStatusDockModel', () => {
     ])
 
     expect(progress).toEqual({ done: 5, total: 6, percent: 83 })
+  })
+
+  it('串联 projectTaskTree：上一托管保留旧账号索引、当前托管等待无账号时不串号，随后切到新托管账号并按队列汇总进度', () => {
+    const buildTree = (bRunning: boolean): SchedulerTaskTree => ({
+      current: { index: 'script-b' },
+      scripts: {
+        order: [
+          { uid: 'script-a', type: 'script' },
+          { uid: 'script-b', type: 'script' },
+        ],
+        data: {
+          'script-a': {
+            info: { script_id: 'cfg-a', name: '托管 A', status: '完成' },
+            current: { index: 'user-a' },
+            users: {
+              order: [{ uid: 'user-a', type: 'user' }],
+              data: {
+                'user-a': { info: { user_id: 'u-a', name: 'A-user', status: '完成' } },
+              },
+            },
+          },
+          'script-b': {
+            info: { script_id: 'cfg-b', name: '托管 B', status: bRunning ? '运行' : '等待' },
+            current: { index: bRunning ? 'user-b' : null },
+            users: {
+              order: [{ uid: 'user-b', type: 'user' }],
+              data: {
+                'user-b': {
+                  info: {
+                    user_id: 'u-b',
+                    name: 'B-user',
+                    status: bRunning ? '运行' : '等待',
+                  },
+                },
+              },
+            },
+          },
+        },
+      },
+    })
+
+    // 阶段 1：A 已完成但仍保留 current.index='user-a'，B 为当前托管且处于等待、无当前账号
+    const waitingProjection = projectActiveTaskDock(
+      [{ taskName: '多托管队列', scripts: [], taskInfo: projectTaskTree(buildTree(false)) }],
+      '调度中心'
+    )
+    expect(waitingProjection).toEqual({
+      taskName: '托管 B',
+      accountName: '',
+      progress: { done: 1, total: 2, percent: 50 },
+    })
+
+    // 阶段 2：B 开始执行 user-b，账号名从空切换到 B-user，进度仍按整条队列汇总
+    const runningProjection = projectActiveTaskDock(
+      [{ taskName: '多托管队列', scripts: [], taskInfo: projectTaskTree(buildTree(true)) }],
+      '调度中心'
+    )
+    expect(runningProjection).toEqual({
+      taskName: '托管 B',
+      accountName: 'B-user',
+      progress: { done: 1, total: 2, percent: 50 },
+    })
   })
 })

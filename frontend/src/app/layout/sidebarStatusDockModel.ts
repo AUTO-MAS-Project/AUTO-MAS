@@ -145,24 +145,12 @@ export function projectActiveTaskDock(
     fallbackTitle
 
   let accountName = ''
-  if (currentScript?.currentUserName) {
-    accountName = currentScript.currentUserName
-  } else if (currentScript) {
-    accountName = currentScript.userList?.find(user => isActiveTaskStatus(user.status))?.name ?? ''
-  }
-
-  if (!accountName) {
-    const projectedAccount = primaryTask.taskInfo.find(info => info.currentUserName)?.currentUserName
-    if (projectedAccount) {
-      accountName = projectedAccount
+  if (currentScript && !isTerminalTaskStatus(currentScript.status)) {
+    if (currentScript.currentUserName) {
+      accountName = currentScript.currentUserName
     } else {
-      for (const info of primaryTask.taskInfo) {
-        const runningUser = info.userList?.find(user => isActiveTaskStatus(user.status))
-        if (runningUser?.name) {
-          accountName = runningUser.name
-          break
-        }
-      }
+      accountName =
+        currentScript.userList?.find(user => isActiveTaskStatus(user.status))?.name ?? ''
     }
   }
 
