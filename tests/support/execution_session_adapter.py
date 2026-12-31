@@ -38,6 +38,7 @@ from app.models.config.plan import PlanEntry
 from app.models.task import LogRecord
 from app.plugin.base.script import ScriptAdapterPlugin, ScriptTypeDecl
 from app.task.mode_worker import AutoProxyWorker
+from app.task.run_flow import begin_attempt
 from app.task.user_expander import UserExpander
 
 
@@ -826,6 +827,10 @@ class SyntheticWorker(AutoProxyWorker):
             from tests.support.log_flow_functions import exercise_remote_analysis
 
             await exercise_remote_analysis(self)
+        elif (Path(self.expander.script_config.Info.RootPath) / "task_retry").exists():
+            begin_attempt(self, 1, phase="work", limit=3)
+            begin_attempt(self, 2, phase="work", limit=3)
+            begin_attempt(self, 3, phase="work", limit=3)
         result = self.user_config.result
         assert result.host_multiplier == 0
         if result.derive_on_host:

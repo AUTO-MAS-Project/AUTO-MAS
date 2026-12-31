@@ -27,6 +27,8 @@ class NotificationText:
     report_complete: str
     report_body: str
     report_counts: str
+    retry_title: str
+    retry_body: str
     stats_title: str
     stats_start: str
     stats_end: str
@@ -70,6 +72,8 @@ LOCALE_TEXT: Final = {
             "已完成数: {completed}, 未完成数: {incomplete}\n\n{result}"
         ),
         report_counts="已完成账号数: {completed}, 未完成账号数: {incomplete}",
+        retry_title="任务重试",
+        retry_body="{script} · {account}\n上一轮未完成，开始第 {attempt} 次尝试。",
         stats_title="{account} 的自动代理统计报告",
         stats_start="开始时间",
         stats_end="结束时间",
@@ -108,6 +112,8 @@ LOCALE_TEXT: Final = {
             "Completed: {completed}, incomplete: {incomplete}\n\n{result}"
         ),
         report_counts="Completed accounts: {completed}, incomplete accounts: {incomplete}",
+        retry_title="Task retry",
+        retry_body="{script} · {account}\nThe previous attempt did not finish; starting attempt {attempt}.",
         stats_title="Auto-run statistics for {account}",
         stats_start="Start time",
         stats_end="End time",
@@ -146,6 +152,8 @@ LOCALE_TEXT: Final = {
             "完了数: {completed}, 未完了数: {incomplete}\n\n{result}"
         ),
         report_counts="完了アカウント数: {completed}, 未完了アカウント数: {incomplete}",
+        retry_title="タスク再試行",
+        retry_body="{script} · {account}\n前回の実行は完了しなかったため、試行 {attempt} を開始します。",
         stats_title="{account}の自動代行統計レポート",
         stats_start="開始時刻",
         stats_end="終了時刻",
@@ -184,6 +192,8 @@ LOCALE_TEXT: Final = {
             "已完成數：{completed}，未完成數：{incomplete}\n\n{result}"
         ),
         report_counts="已完成帳號數：{completed}，未完成帳號數：{incomplete}",
+        retry_title="任務重試",
+        retry_body="{script} · {account}\n上一輪未完成，開始第 {attempt} 次嘗試。",
         stats_title="{account} 的自動代理統計報告",
         stats_start="開始時間",
         stats_end="結束時間",
@@ -222,6 +232,8 @@ LOCALE_TEXT: Final = {
             "Abgeschlossen: {completed}, offen: {incomplete}\n\n{result}"
         ),
         report_counts="Abgeschlossene Konten: {completed}, noch offene Konten: {incomplete}",
+        retry_title="Aufgabenwiederholung",
+        retry_body="{script} · {account}\nDer vorherige Versuch wurde nicht abgeschlossen. Versuch {attempt} beginnt.",
         stats_title="Statistik zur automatischen Ausführung: {account}",
         stats_start="Startzeit",
         stats_end="Endzeit",
@@ -260,6 +272,8 @@ LOCALE_TEXT: Final = {
             "Slutförda: {completed}, ej slutförda: {incomplete}\n\n{result}"
         ),
         report_counts="Slutförda konton: {completed}, ej slutförda konton: {incomplete}",
+        retry_title="Nytt försök",
+        retry_body="{script} · {account}\nFörra försöket slutfördes inte. Försök {attempt} startar.",
         stats_title="Statistik för automatisk körning: {account}",
         stats_start="Starttid",
         stats_end="Sluttid",

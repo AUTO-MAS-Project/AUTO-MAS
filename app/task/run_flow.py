@@ -35,21 +35,24 @@ class RunPoint:
     state: PointState
     key: str = ""
     attempt: int | None = None
+    limit: int | None = None
 
 
 type RunObserver = Callable[[object, RunPoint], None]
-_observer: ContextVar[RunObserver | None] = ContextVar("run_observer", default=None)
+_observers: ContextVar[tuple[RunObserver, ...]] = ContextVar(
+    "run_observers", default=()
+)
 logger = get_logger("专项运行进度")
 
 
 @contextmanager
 def observe_run(observer: RunObserver) -> Iterator[None]:
     """在一个调度协程及其子任务内旁听；owner 是实际执行器，不是配置 UUID。"""
-    token = _observer.set(observer)
+    token = _observers.set((*_observers.get(), observer))
     try:
         yield
     finally:
-        _observer.reset(token)
+        _observers.reset(token)
 
 
 def point(
@@ -59,21 +62,24 @@ def point(
     state: PointState = "entered",
     key: str = "",
     attempt: int | None = None,
+    limit: int | None = None,
 ) -> None:
     """只报告明确发生的事实；正常返回不等于成功，未调用不等于跳过。"""
-    if (observer := _observer.get()) is not None:
+    for observer in _observers.get():
         try:
-            observer(owner, RunPoint(stage, state, key, attempt))
+            observer(owner, RunPoint(stage, state, key, attempt, limit))
         except (CancelledError, Exception):
             # 可视化故障不能改变原任务的结果，也不能阻止关闭进程和还原配置。
             logger.opt(exception=True).warning("专项运行进度观察失败")
 
 
-def begin_attempt(owner: object, number: int, *, phase: str = "") -> None:
+def begin_attempt(
+    owner: object, number: int, *, phase: str = "", limit: int | None = None
+) -> None:
     """在进入循环体后调用；新阶段的第一次尝试不是前一阶段的重试。"""
     if number > 1:
-        point(owner, "retry", key=phase, attempt=number)
-    point(owner, "attempt", key=phase, attempt=number)
+        point(owner, "retry", key=phase, attempt=number, limit=limit)
+    point(owner, "attempt", key=phase, attempt=number, limit=limit)
 
 
 @contextmanager

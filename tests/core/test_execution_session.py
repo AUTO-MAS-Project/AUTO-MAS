@@ -26,6 +26,8 @@ from app.models.config import ScriptEntry
 from app.models.config.queue import QueueItem
 from app.models.task import TaskScriptItem
 from tests.core.test_game_resource_waits import world as world
+from tests.support.retry_notifications import notification as notification
+from tests.support.retry_notifications import set_enabled
 from tests.support.scheduler import scheduler as scheduler
 
 
@@ -702,6 +704,9 @@ for name in ("MainTimer", "TaskManager", "ChangeGate", "Power"):
         "script",
         "user",
         "derived",
+        "derived_notify_failure",
+        "retry_enabled_after_snapshot",
+        "retry_disabled_after_snapshot",
         "host_derived",
         "logflow",
         "parity",
@@ -713,7 +718,7 @@ for name in ("MainTimer", "TaskManager", "ChangeGate", "Power"):
     ],
 )
 async def test_real_l3_executes_configuration_operations_on_host(
-    scheduler, tmp_path, monkeypatch, stage
+    scheduler, tmp_path, monkeypatch, stage, notification
 ):
     import importlib
     import os
@@ -742,6 +747,9 @@ async def test_real_l3_executes_configuration_operations_on_host(
     class LocalWorker(Child):
         async def spawn_worker(self, session, *, worker_spec):
             assert LogFlowSession.has_shared_environment_readers()
+            # The host built the worker configuration snapshot before spawn.
+            if switch_retry:
+                await set_enabled(client, stage == "retry_enabled_after_snapshot")
             env = os.environ.copy()
             root = worker_spec.source_root
             env["PYTHONPATH"] = os.pathsep.join(
@@ -815,9 +823,25 @@ async def test_real_l3_executes_configuration_operations_on_host(
                 "collect_worker_local_plugins",
                 lambda *args, **kwargs: roots,
             )
-        if stage in {"derived", "host_derived", "logflow", "clients"}:
+        switch_retry = stage in {
+            "retry_enabled_after_snapshot",
+            "retry_disabled_after_snapshot",
+        }
+        if switch_retry or stage in {
+            "derived",
+            "derived_notify_failure",
+            "host_derived",
+            "logflow",
+            "clients",
+        }:
             # 存在性检查的占位文件，测试不会启动它。
             (tmp_path / "game" / "synthetic_app.exe").touch()
+        if switch_retry or stage in {
+            "derived",
+            "derived_notify_failure",
+            "host_derived",
+        }:
+            (tmp_path / "game" / "task_retry").touch()
         payload = (
             {"Info": {"RootPath": str(tmp_path / "game")}} if stage != "script" else {}
         )
@@ -972,6 +996,17 @@ async def test_real_l3_executes_configuration_operations_on_host(
 
         report = AsyncMock(return_value=DispatchResult(queued=True))
         monkeypatch.setattr(Notify, "push_proxy_result", report)
+        client, relay = notification
+        initial_retry = stage in {
+            "derived",
+            "derived_notify_failure",
+            "retry_disabled_after_snapshot",
+        }
+        send_retry = not initial_retry if switch_retry else initial_retry
+        await set_enabled(client, initial_retry)
+        if stage == "derived_notify_failure":
+            relay.status_code = 503
+            relay.gate = asyncio.Event()
         factory = (
             decl.expander_class
             if stage == "local"
@@ -1001,7 +1036,24 @@ async def test_real_l3_executes_configuration_operations_on_host(
             assert script.status == "已取消"
             assert entry.info.name == "停止检查已保存"
             return
-        await asyncio.wait_for(expander._run_script(script), 30)
+        try:
+            with Notify.task_notification_batch(task_id=task.task_id):
+                await asyncio.wait_for(expander._run_script(script), 30)
+            if relay.gate is not None:
+                await asyncio.wait_for(relay.started.wait(), 2)
+                assert script.status == script.users[uid].status == "完成"
+        finally:
+            if relay.gate is not None:
+                relay.gate.set()
+        assert await Notify.tasks.drain_notifications(2)
+        if send_retry:
+            assert len(relay.sent) == 2
+            assert sorted(
+                item["message"].split("第 ")[1].split()[0] for item in relay.sent
+            ) == ["2/3", "3/3"]
+            assert all(item["title"] == "任务重试" for item in relay.sent)
+        else:
+            assert relay.sent == []
         assert not entry.is_locked
         if stage != "local":
             assert (await manager.request_close(child)).closed
@@ -1040,7 +1092,7 @@ async def test_real_l3_executes_configuration_operations_on_host(
             )
         else:
             assert entry.info.name == "构造器暂存", script.current.log
-        if stage in {"user", "derived"}:
+        if switch_retry or stage in {"user", "derived", "derived_notify_failure"}:
             assert script.users[skip].status == "跳过", (
                 script.status,
                 script.current.log,
@@ -1112,7 +1164,7 @@ async def test_real_l3_executes_configuration_operations_on_host(
             assert script.status == "完成", script.current.log
             assert analysis.close_reason == "complete"
             assert [node.text for node in analysis.nodes] == ["remote:done"]
-        elif stage == "derived":
+        elif switch_retry or stage in {"derived", "derived_notify_failure"}:
             assert script.status == script.users[uid].status == "完成", (
                 script.current.log
             )
@@ -1371,7 +1423,7 @@ async def test_disconnect_during_account_cleanup_does_not_wait_for_reply(monkeyp
         await running.wait()
         raise EOFError
 
-    async def execute(request, connection, *, log=None):
+    async def execute(request, connection, *, log=None, retry_jobs=None):
         running.set()
         try:
             await connection.call("acquire")
@@ -1435,7 +1487,7 @@ async def test_worker_diagnostics_distinguish_ready_run_and_business_failure(
         async def drain(self):
             pass
 
-    async def fail(request, bridge, *, log):
+    async def fail(request, bridge, *, log, retry_jobs=None):
         assert request["private"] == marker
         raise ModuleNotFoundError(marker)
 
