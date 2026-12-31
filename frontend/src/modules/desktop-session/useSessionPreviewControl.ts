@@ -4,7 +4,7 @@ type Mode = 'mas' | 'manual'
 
 export function useSessionPreviewControl(
   current: () => Mode | null | undefined,
-  request: (mode: Mode) => Promise<Mode | null | undefined>,
+  request: (mode: Mode) => Promise<Mode | 'cancelled' | null | undefined>,
   session?: () => unknown
 ) {
   const changingControl = ref(false)
@@ -41,7 +41,7 @@ export function useSessionPreviewControl(
     const token = generation
     try {
       const confirmed = await request(mode)
-      if (token !== generation) return
+      if (token !== generation || confirmed === 'cancelled') return
       if (confirmed !== mode) controlNotice.value = 'failed'
       else if (mode === 'mas') {
         controlNotice.value = 'mas'

@@ -13,11 +13,13 @@ vi.mock('ant-design-vue', () => ({
   theme: { defaultAlgorithm: () => ({ colorBgContainer: '#fff' }) },
 }))
 
-it('多用户预览仅通过独立桥切换控制权，失败后保留原模式并允许重试', async () => {
+it('多用户预览取消接管不报错，切换失败后保留原模式并允许重试', async () => {
   let mode = 'manual'
-  const control = vi.fn(async (next: string) => (mode = next))
+  const control = vi.fn(async (next: string): Promise<string | undefined> => (mode = next))
+  control.mockResolvedValueOnce(undefined)
   control.mockRejectedValueOnce(new Error('unconfirmed'))
   const labels = {
+    channelConnected: '已连接',
     controlManual: '手动',
     controlMas: 'MAS',
     controlFailed: '切换失败',
@@ -52,6 +54,8 @@ it('多用户预览仅通过独立桥切换控制权，失败后保留原模式�
     'a-flex': 'flex',
     'a-badge': 'badge',
     'a-alert': 'alert',
+    'a-typography-text': 'text',
+    'a-space': 'space',
     'a-space-compact': 'compact',
     'a-button': 'button',
   })
@@ -59,6 +63,10 @@ it('多用户预览仅通过独立桥切换控制权，失败后保留原模式�
     view.mount()
     await vi.waitFor(() => expect(view.find('button', 'MAS')).toBeDefined())
     const mas = view.find('button', 'MAS')!
+    await fire(mas, 'onClick')
+    await vi.waitFor(() => expect(mas.props.disabled).toBe(false))
+    expect(view.find('alert')).toBeUndefined()
+    expect(view.find('button', '手动')?.props['aria-pressed']).toBe(true)
     await fire(mas, 'onClick')
     await vi.waitFor(() => expect(view.find('alert')?.props.message).toBe('切换失败'))
     expect(mas.props['aria-pressed']).toBe(false)

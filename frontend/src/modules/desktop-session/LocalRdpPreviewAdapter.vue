@@ -33,7 +33,8 @@ const taskErrorText = computed(() => {
 })
 const { controlNotice, changeControlMode, clearControlNotice } = useSessionPreviewControl(
   () => state.value?.mode,
-  async mode => api?.control(mode)
+  // 取消接管时主进程返回空值，切换失败则拒绝请求。
+  async mode => (await api?.control(mode)) ?? 'cancelled'
 )
 const prompt = shallowRef<PreviewPrompt>()
 const promptOpen = ref(false)
