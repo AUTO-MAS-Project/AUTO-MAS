@@ -40,6 +40,10 @@ export function normalizeQueueTimeSets(response: {
       time: raw.Info.Time || '00:00',
       enabled: Boolean(raw.Info.Enabled),
       days: sortWeekdays(raw.Info.Days || []),
+      scheduleType: raw.Info.schedule_type,
+      startDate: raw.Info.start_date,
+      intervalDays: raw.Info.interval_days,
+      nextRunAt: raw.Info.next_run_at,
     })
   }
   return list

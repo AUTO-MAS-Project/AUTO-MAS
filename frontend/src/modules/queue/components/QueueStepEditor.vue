@@ -82,7 +82,10 @@ const sessionOptions = computed(() =>
   })
 )
 const useSessionRadio = computed(
-  () => sessionOptions.value.length > 0 && sessionOptions.value.length <= 3 && !sessionQuery.isError.value
+  () =>
+    sessionOptions.value.length > 0 &&
+    sessionOptions.value.length <= 3 &&
+    !sessionQuery.isError.value
 )
 
 const validUserIds = computed(() => new Set(props.users.map(u => u.uid)))
@@ -284,6 +287,7 @@ const shortDayFallback = (day: string, index: number) =>
           </button>
         </div>
       </div>
+      <p class="context">{{ t('core.queue.calendar.taskHint') }}</p>
       <div class="week" role="group" :aria-label="`${t('core.queue.item.colDays')}，${daySummary}`">
         <button
           v-for="(day, index) in WEEKDAY_ORDER"
@@ -325,7 +329,9 @@ const shortDayFallback = (day: string, index: number) =>
         v-else
         :aria-label="t('bootstrap.desktopSession.actualExecutionSession')"
         :value="row.session"
-        :options="sessionOptions.map(o => ({ value: o.value, label: o.fullLabel, disabled: o.disabled }))"
+        :options="
+          sessionOptions.map(o => ({ value: o.value, label: o.fullLabel, disabled: o.disabled }))
+        "
         :loading="sessionQuery.isPending.value"
         :disabled="disabled || sessionQuery.isPending.value"
         :status="sessionQuery.isError.value ? 'error' : undefined"

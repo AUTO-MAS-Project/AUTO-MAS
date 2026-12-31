@@ -68,17 +68,34 @@ export function formatCycleDuration(minutes: number, t: TranslateFn): string {
 export function formatQueueTimingSummary(
   info: QueueConfig_Info | null | undefined,
   cycleMinutes: number | null | undefined,
-  times: readonly { time: string; enabled: boolean; days: readonly string[] }[],
+  times: readonly {
+    time: string
+    enabled: boolean
+    days: readonly string[]
+    scheduleType?: 'weekly' | 'calendar_interval'
+    startDate?: string
+    intervalDays?: number
+  }[],
   displayTime: (raw: string) => string,
   t: TranslateFn
 ): string {
   const parts: string[] = []
   if (info?.TimeEnabled) {
-    const enabled = times.filter(item => item.enabled && item.days.length > 0)
+    const enabled = times.filter(
+      item => item.enabled && (item.scheduleType === 'calendar_interval' || item.days.length > 0)
+    )
     if (enabled.length) {
       parts.push(
         enabled
-          .map(item => `${formatWeekdaySummary(item.days, t)} ${displayTime(item.time)}`)
+          .map(item =>
+            item.scheduleType === 'calendar_interval'
+              ? t('core.queue.calendar.summary', {
+                  start: item.startDate ?? '',
+                  days: item.intervalDays ?? 2,
+                  time: displayTime(item.time),
+                })
+              : `${formatWeekdaySummary(item.days, t)} ${displayTime(item.time)}`
+          )
           .join(t('core.queue.flow.listSeparator'))
       )
     } else {

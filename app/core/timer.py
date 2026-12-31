@@ -44,6 +44,9 @@ logger = get_logger("主业务定时器")
 # 定时错过后的补跑宽限：计划时刻过去不超过这么久（按真实流逝时间）才补跑一次。
 # 只兜住短暂的睡眠 / 卡顿与春季跳表，不补长时间关机或整夜睡眠错过的定时。
 TIMED_START_GRACE = timedelta(minutes=10)
+WakeupSignature = tuple[
+    Path, tuple[tuple[int, int, int], ...], tuple[tuple[date, int, int, int], ...]
+]
 
 
 def _local_now() -> datetime:
@@ -83,12 +86,8 @@ def _timed_slots_in_window(
 class _MainTimer:
     def __init__(self):
         self.started = False
-        self._wakeup_signature: tuple[Path, tuple[tuple[int, int, int], ...]] | None = (
-            None
-        )
-        self._wakeup_attempt: tuple[Path, tuple[tuple[int, int, int], ...]] | None = (
-            None
-        )
+        self._wakeup_signature: WakeupSignature | None = None
+        self._wakeup_attempt: WakeupSignature | None = None
         self._wakeup_retry_at = 0.0
         self._wakeup_notice_sent = False
         self._resume_wakeup: bool | None = None
@@ -169,14 +168,14 @@ class _MainTimer:
         for queue in Config.QueueConfig.values():
             if not queue.Info.TimeEnabled:
                 continue
-            last_run = queue.Data.LastTimedStart.replace(tzinfo=None)
+            last_run = queue.Data.LastTimedStart.astimezone().replace(tzinfo=None)
             for slot in queue.TimeSet.values():
                 if not slot.Info.Enabled:
                     continue
                 for day_offset in range(-1, 8):
                     day = now_wall.date() + timedelta(days=day_offset)
                     planned = datetime.combine(day, slot.Info.Time.time())
-                    if planned > last_run and planned.strftime("%A") in slot.Info.Days:
+                    if planned > last_run and slot.matches_date(day):
                         yield planned
 
     async def sync_scheduled_wakeup(self, *, force: bool = False) -> None:
@@ -184,6 +183,7 @@ class _MainTimer:
         if _utils_environment.is_development_environment() or not startup.supported:
             return
         times: set[tuple[int, int, int]] = set()
+        calendar_times: set[tuple[date, int, int, int]] = set()
         weekdays = (
             "Monday",
             "Tuesday",
@@ -200,6 +200,23 @@ class _MainTimer:
                 for slot in queue.TimeSet.values():
                     if not slot.Info.Enabled:
                         continue
+                    if slot.Info.schedule_type == "calendar_interval":
+                        planned = datetime.combine(
+                            slot.Info.start_date, slot.Info.Time.time()
+                        )
+                        if planned < datetime.min + timedelta(minutes=5):
+                            # date.min 的午夜前五分钟无法表示，保留下一次有效唤醒。
+                            planned += timedelta(days=slot.Info.interval_days)
+                        wake = planned - timedelta(minutes=5)
+                        calendar_times.add(
+                            (
+                                wake.date(),
+                                slot.Info.interval_days,
+                                wake.hour,
+                                wake.minute,
+                            )
+                        )
+                        continue
                     for day in slot.Info.Days:
                         planned = datetime(2000, 1, 3) + timedelta(
                             days=weekdays.index(day),
@@ -209,7 +226,7 @@ class _MainTimer:
                         wake = planned - timedelta(minutes=5)
                         times.add((wake.weekday(), wake.hour, wake.minute))
         executable = Config.work_path / "AUTO-MAS.exe"
-        signature = (executable, tuple(sorted(times)))
+        signature = (executable, tuple(sorted(times)), tuple(sorted(calendar_times)))
         if signature == self._wakeup_signature:
             return
         if (
@@ -221,7 +238,8 @@ class _MainTimer:
         if signature != self._wakeup_attempt:
             self._wakeup_notice_sent = False
         report_failure = Config.setting.Start.IfScheduledWakeUp or bool(
-            self._wakeup_attempt and self._wakeup_attempt[1]
+            self._wakeup_attempt
+            and (self._wakeup_attempt[1] or self._wakeup_attempt[2])
         )
         self._wakeup_attempt = signature
         self._wakeup_retry_at = monotonic_time.monotonic() + 60
@@ -230,7 +248,7 @@ class _MainTimer:
         # 冷启动会重读磁盘；配置未落盘时不能先更新系统任务。
         try:
             await Config.flush()
-            if times and not executable.is_file():
+            if (times or calendar_times) and not executable.is_file():
                 raise FileNotFoundError(f"找不到定时唤醒启动程序：{executable}")
             await startup.sync_wakeup(
                 executable=executable,
@@ -238,6 +256,7 @@ class _MainTimer:
                 name_prefix="AUTO-MAS_Wakeup",
                 description="AUTO-MAS 定时前五分钟唤醒并启动",
                 arguments="--scheduled-wakeup",
+                **({"calendar_times": signature[2]} if calendar_times else {}),
             )
         except Exception as exc:
             if not report_failure:
@@ -257,7 +276,10 @@ class _MainTimer:
                 self._wakeup_notice_sent = True
             raise
         self._wakeup_signature = signature
-        logger.info(f"定时唤醒已同步：{len(times)} 个每周触发时间")
+        logger.info(
+            f"定时唤醒已同步：{len(times)} 个每周触发时间，"
+            f"{len(calendar_times)} 个日历间隔触发时间"
+        )
 
     async def start(self) -> None:
         """启动定时器"""
@@ -559,7 +581,9 @@ class _MainTimer:
         if not queue.Info.TimeEnabled:
             return []
 
-        last_timed_start = queue.Data.LastTimedStart.replace(tzinfo=None)
+        # 配置读取使用当前固定偏移；先恢复记录当时的本地规则，避免秋季
+        # 回拨后重启将第一遍钟点误读为更早的墙钟，再次派发同一时间槽。
+        last_timed_start = queue.Data.LastTimedStart.astimezone().replace(tzinfo=None)
         due: list[tuple[str, datetime]] = []
 
         for time_set_id, time_set in queue.TimeSet.items():
@@ -569,7 +593,7 @@ class _MainTimer:
             for planned in _timed_slots_in_window(
                 prev_wall, now_wall, time_set.Info.Time
             ):
-                if planned.strftime("%A") not in time_set.Info.Days:
+                if not time_set.matches_date(planned.date()):
                     continue
 
                 key = (str(uid), str(time_set_id), planned)

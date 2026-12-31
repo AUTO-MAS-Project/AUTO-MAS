@@ -22,7 +22,7 @@
 from __future__ import annotations
 
 from copy import deepcopy
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
 from typing import Annotated, ClassVar, Literal
 from uuid import UUID
 
@@ -68,6 +68,31 @@ _DEFAULT_DAYS: tuple[Weekday, ...] = (
     "Saturday",
     "Sunday",
 )
+
+
+def _calendar_date(value: object) -> date:
+    """日历锚点只接收日期，拒绝时间戳、布尔值及带时间的输入。"""
+    if type(value) is date:
+        return value
+    if isinstance(value, str):
+        try:
+            parsed = date.fromisoformat(value)
+            if parsed.isoformat() == value:
+                return parsed
+        except ValueError:
+            pass
+    raise ValueError("起始日期必须为 YYYY-MM-DD 格式的有效日期")
+
+
+def _local_schedule_datetime(planned: datetime) -> datetime:
+    """使用目标日的本地规则；春季缺失钟点与定时器一样在跳表后补跑。"""
+    local = planned.astimezone()
+    # naive.astimezone() 对不存在的钟点可能向前或向后归一化，均不代表
+    # 定时器跨过该钟点时的实际补跑时刻。推进到第一个存在的本地分钟。
+    while local.replace(tzinfo=None) != planned:
+        planned = planned.replace(second=0, microsecond=0) + timedelta(minutes=1)
+        local = planned.astimezone()
+    return local
 
 
 class Webhook(DomainEntry):
@@ -149,6 +174,21 @@ class TimeSet(DomainEntry):
     "时间设置配置"
 
     class InfoFields(ConfigGroup):
+        schedule_type: Literal["weekly", "calendar_interval"] = Field(
+            default="weekly", description="定时类型：每周或按日历间隔天数"
+        )
+        start_date: Annotated[date, BeforeValidator(_calendar_date)] = Field(
+            default_factory=date.today, description="日历定时起始日期，当天为第一次执行"
+        )
+        interval_days: Annotated[int, Field(strict=True, ge=1, le=365)] = Field(
+            default=2, description="日历定时间隔天数，按本地日期计算"
+        )
+        next_run_at: Annotated[
+            Virtual[datetime | None],
+            tz(local_timezone),
+            ui(visibility=UiVisibility.DISABLE),
+        ] = Field(default=None, description="下一次定时执行的完整日期时间")
+
         Days: list[Weekday] = Field(
             default_factory=lambda: list(_DEFAULT_DAYS),
             description="执行周期",
@@ -172,6 +212,58 @@ class TimeSet(DomainEntry):
             if isinstance(queue, QueueConfig) and not queue.Info.TimeEnabled
             else UiVisibility.SHOW
         )
+
+    def matches_date(self, day: date) -> bool:
+        """日历间隔以起始日为固定锚点，重启、跨月和夏令时均不移动锚点。"""
+        if self.Info.schedule_type == "calendar_interval":
+            elapsed = (day - self.Info.start_date).days
+            return elapsed >= 0 and elapsed % self.Info.interval_days == 0
+        return day.strftime("%A") in self.Info.Days
+
+    def next_run_after(self, now: datetime) -> datetime | None:
+        """只计算未来排期供界面展示；受理去重仍由定时器独立处理。"""
+        queue = self.parent.parent if self.parent is not None else None
+        if not self.Info.Enabled or (
+            isinstance(queue, QueueConfig) and not queue.Info.TimeEnabled
+        ):
+            return None
+        now_local = now.astimezone()
+        now_wall = now_local.replace(tzinfo=None)
+        now_utc = now_local.astimezone(timezone.utc)
+        day = now_wall.date()
+        if self.Info.schedule_type == "calendar_interval":
+            start = self.Info.start_date
+            elapsed = max(0, (day - start).days)
+            step = self.Info.interval_days
+            ordinal = start.toordinal() + ((elapsed + step - 1) // step) * step
+            if ordinal > date.max.toordinal():
+                return None
+            while ordinal <= date.max.toordinal():
+                planned = _local_schedule_datetime(
+                    datetime.combine(date.fromordinal(ordinal), self.Info.Time.time())
+                )
+                # 秋季重复钟点只排一次；第二遍墙钟尚未到点时，第一遍的
+                # 同名钟点也已经过去，不能作为下一次执行时间返回。
+                if planned.astimezone(timezone.utc) > now_utc:
+                    return planned
+                ordinal += step
+            return None
+        for offset in range(8):
+            ordinal = day.toordinal() + offset
+            if ordinal > date.max.toordinal():
+                return None
+            candidate = date.fromordinal(ordinal)
+            if self.matches_date(candidate):
+                planned = _local_schedule_datetime(
+                    datetime.combine(candidate, self.Info.Time.time())
+                )
+                if planned.astimezone(timezone.utc) > now_utc:
+                    return planned
+        return None
+
+    @virtual_field("Info.next_run_at")
+    def next_timed_run(self) -> datetime | None:
+        return self.next_run_after(datetime.now().astimezone())
 
 
 _TimeSetEntry = TimeSet

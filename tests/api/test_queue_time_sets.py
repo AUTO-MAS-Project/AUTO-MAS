@@ -21,11 +21,11 @@ async def time_api(scheduler):
         transport=ASGITransport(app=app), base_url="http://test/api/queue/time/"
     ) as client:
 
-        async def post(action, **body):
+        async def post(action, *, expected_status=200, **body):
             response = await client.post(
                 action, json={"queueId": str(queue_id), **body}
             )
-            assert response.status_code == 200
+            assert response.status_code == expected_status
             return response.json()
 
         yield str(queue_id), post
@@ -82,3 +82,45 @@ async def test_invalid_order_keeps_existing_time_sets(time_api):
     assert (await post("order", indexList=[second, first]))["code"] == 200
     assert (await post("order", indexList=[first, first]))["code"] == 409
     assert [row["uid"] for row in (await post("get"))["index"]] == [second, first]
+
+
+async def test_calendar_schedule_api_round_trip_preserves_legacy_weekdays(time_api):
+    _, post = time_api
+    created = await post("add")
+    assert created["data"]["Info"]["schedule_type"] == "weekly"
+    slot_id = created["timeSetId"]
+    info = {
+        "schedule_type": "calendar_interval",
+        "start_date": "2028-01-01",
+        "interval_days": 2,
+        "Days": ["Monday"],
+        "Time": "2000-01-01T00:00:00",
+    }
+    assert (await post("update", timeSetId=slot_id, data={"Info": info}))["code"] == 200
+    saved = (await post("get", timeSetId=slot_id))["data"][slot_id]["Info"]
+    for key in ("schedule_type", "start_date", "interval_days", "Days"):
+        assert saved[key] == info[key]
+    assert saved["next_run_at"] is not None
+    await post("update", timeSetId=slot_id, data={"Info": {"Enabled": False}})
+    saved = (await post("get", timeSetId=slot_id))["data"][slot_id]["Info"]
+    assert saved["next_run_at"] is None
+
+
+@pytest.mark.parametrize(
+    "invalid",
+    [{"interval_days": value} for value in (0, -1, 366, True, None, 1.5)]
+    + [
+        {"start_date": value}
+        for value in (None, True, "2028-02-30", "2028-01-01T00:00:00", 0)
+    ]
+    + [{"schedule_type": None}, {"schedule_type": "unknown"}],
+)
+async def test_invalid_calendar_input_is_rejected_without_changing_schedule(
+    time_api, invalid
+):
+    _, post = time_api
+    slot_id = (await post("add"))["timeSetId"]
+    before = (await post("get", timeSetId=slot_id))["data"][slot_id]["Info"]
+    await post("update", expected_status=422, timeSetId=slot_id, data={"Info": invalid})
+    after = (await post("get", timeSetId=slot_id))["data"][slot_id]["Info"]
+    assert after == before

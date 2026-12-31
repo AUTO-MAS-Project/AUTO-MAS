@@ -12,6 +12,7 @@ const mocks = vi.hoisted(() => {
     updateItem: vi.fn(),
     updateSchedule: vi.fn(),
     updateTimeSet: vi.fn(),
+    getTimeSet: vi.fn(),
     deleteTimeSet: vi.fn(),
     messageError: vi.fn(),
   }
@@ -38,6 +39,7 @@ vi.mock('@/core/config/useTimeSetApi', () => ({
     deleteTimeSetApiQueueTimeDeletePost: mocks.deleteTimeSet,
   },
 }))
+vi.mock('@/api', () => ({ Service: { getTimeSetApiQueueTimeGetPost: mocks.getTimeSet } }))
 
 const deferred = <T>() => {
   let resolve!: (value: T) => void
@@ -89,6 +91,7 @@ const createMutations = (q: QueueWorkspaceRecord) => {
 describe('useQueueWorkspaceMutations consistency', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    mocks.getTimeSet.mockReset().mockResolvedValue({ code: 200, data: {} })
     vi.stubGlobal('window', {
       electronAPI: { getLogger: () => ({ error: vi.fn(), info: vi.fn(), warn: vi.fn() }) },
     })
@@ -153,6 +156,57 @@ describe('useQueueWorkspaceMutations consistency', () => {
     expect(q.times.map(t => t.id)).toEqual(['t3'])
   })
 
+  it('日历配置写入失败后可重试，成功回读预告且回读失败不重发写入', async () => {
+    const q = makeQueue()
+    const ts = q.times[0]
+    Object.assign(ts, { scheduleType: 'weekly', startDate: '2027-01-01', intervalDays: 2 })
+    const { mutations } = createMutations(q)
+    const patch = {
+      scheduleType: 'calendar_interval' as const,
+      startDate: '2027-02-01',
+      intervalDays: 3,
+    }
+    mocks.updateTimeSet.mockResolvedValueOnce({ code: 500 }).mockResolvedValue({ code: 200 })
+    expect(await mutations.updateTimeSet(q, ts, patch, '', '', '')).toBe(false)
+    expect(ts).toMatchObject({ scheduleType: 'weekly', startDate: '2027-01-01', intervalDays: 2 })
+    mocks.getTimeSet.mockResolvedValueOnce({
+      code: 200,
+      data: { t1: { Info: { next_run_at: '2027-02-01T08:00:00+08:00' } } },
+    })
+    expect(await mutations.updateTimeSet(q, ts, patch, '', '', '')).toBe(true)
+    expect(ts).toMatchObject({ ...patch, nextRunAt: '2027-02-01T08:00:00+08:00' })
+    expect(mocks.updateTimeSet.mock.lastCall?.[0].data.Info).toEqual({
+      schedule_type: 'calendar_interval',
+      start_date: '2027-02-01',
+      interval_days: 3,
+    })
+    mocks.getTimeSet.mockRejectedValueOnce(new Error('offline'))
+    expect(await mutations.updateTimeSet(q, ts, { intervalDays: 4 }, '', '', '')).toBe(true)
+    expect(ts.intervalDays).toBe(4)
+    expect(ts.nextRunAt).toBeNull()
+    expect(mocks.updateTimeSet).toHaveBeenCalledTimes(3)
+  })
+
+  it('后续编辑使旧回读失效，旧预告不会覆盖等待保存的新规则', async () => {
+    const q = makeQueue()
+    const ts = q.times[0]
+    const { mutations } = createMutations(q)
+    mocks.updateTimeSet.mockResolvedValue({ code: 200 })
+    const read = deferred<{ code: number; data: object }>()
+    mocks.getTimeSet.mockReturnValueOnce(read.promise)
+    const first = mutations.updateTimeSet(q, ts, { intervalDays: 2 }, '', '', '')
+    await vi.waitFor(() => expect(mocks.getTimeSet).toHaveBeenCalledTimes(1))
+    const second = mutations.updateTimeSet(q, ts, { intervalDays: 3 }, '', '', '')
+    read.resolve({
+      code: 200,
+      data: { t1: { Info: { next_run_at: '2027-01-01T08:00:00+08:00' } } },
+    })
+    await first
+    expect(ts.nextRunAt).toBeNull()
+    await second
+    expect(ts.intervalDays).toBe(3)
+  })
+
   it('同一行先失败后成功的连续乐观编辑保留成功值，且不回滚其他字段', async () => {
     const q = makeQueue()
     const { mutations } = createMutations(q)
@@ -189,7 +243,14 @@ describe('useQueueWorkspaceMutations consistency', () => {
     const s2 = deferred<{ code: number; message?: string }>()
     mocks.updateItem.mockReturnValueOnce(s1.promise).mockReturnValueOnce(s2.promise)
     const ps1 = mutations.updateItemScope(q, row, { script: 's9', userIds: null }, 's', 's1', 's9')
-    const ps2 = mutations.updateItemScope(q, row, { script: 's8', userIds: ['u1'] }, 's', 's9', 's8')
+    const ps2 = mutations.updateItemScope(
+      q,
+      row,
+      { script: 's8', userIds: ['u1'] },
+      's',
+      's9',
+      's8'
+    )
     s1.resolve({ code: 500, message: 'fail' })
     await ps1
     s2.resolve({ code: 200 })
