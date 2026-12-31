@@ -138,9 +138,9 @@ it('preserves a preferred source across draft edits and omits it for Auto', asyn
   try {
     const batch = scope.run(() => usePluginBatch(async () => {}))!
     await batch.enabled()
-    batch.queueUninstall('old')
+    await batch.queueUninstall('old')
     batch.setPreferredPackageSource('aliyun')
-    batch.queueUninstall('other')
+    await batch.queueUninstall('other')
     batch.remove('old')
     await batch.preview()
     expect(preview.mock.calls[0][0]).toEqual({
