@@ -107,6 +107,7 @@
                 v-if="generalTaskId"
                 type="primary"
                 size="large"
+                :loading="generalStopping"
                 @click="handleSaveGeneralConfig"
               >
                 {{
@@ -141,7 +142,11 @@ import { ConfigEditShell, SectionCard } from '@/shared/ui'
 import UserAccountHeading from '@/plugin-panel/widgets/UserAccountHeading.vue'
 import accountIcon from '@/shared/assets/AUTO-MAS.ico'
 import UserBasicInfoFields from '@/plugin-panel/widgets/UserBasicInfoFields.vue'
-import { requestScriptConfigStart, stopNativeConfig } from '@/core/tasks/useTaskApi'
+import {
+  requestScriptConfigStart,
+  stopNativeConfig,
+  type NativeConfigStopAction,
+} from '@/core/tasks/useTaskApi'
 import ConfigLockPanel from '@/modules/scripts/components/ConfigLockPanel.vue'
 import UserEditHeader from '@/modules/scripts/components/UserEditHeader.vue'
 import { useScriptConfigLock } from '@/core/scripts/useScriptConfigLock'
@@ -201,6 +206,25 @@ const showGeneralConfigMask = ref(false)
 const generalSessionViewOnly = ref(false) // 当前会话是否为查看（只读）会话
 const configTimedOut = ref(false) // 新增：标记是否已超时
 let generalConfigTimeout: number | null = null
+const generalStopping = ref(false)
+let generalStopPromise: Promise<void> | null = null
+let generalSessionFailed = false
+let generalSessionCompleted = false
+
+// 与原生 GUI 会话一致，停止响应与任务终态分属 HTTP / WebSocket 两条链路。
+const GENERAL_COMPLETION_GRACE_MS = 300
+
+const clearGeneralSession = () => {
+  generalSubscriptionIds.value.forEach(unsubscribe)
+  generalSubscriptionIds.value = []
+  generalTaskId.value = null
+  showGeneralConfigMask.value = false
+  configTimedOut.value = false
+  if (generalConfigTimeout !== null) {
+    window.clearTimeout(generalConfigTimeout)
+    generalConfigTimeout = null
+  }
+}
 
 // 通用脚本默认用户数据。
 // 字段与默认值以 app/models/config/script.py 的 GeneralUserConfig 为准，后端改字段时需同步这里。
@@ -436,27 +460,19 @@ const loadUserData = async () => {
 }
 
 const handleGeneralConfig = async (viewOnly = false, target = 'mas') => {
-  if (configLocked.value) return
+  if (configLocked.value || generalConfigLoading.value || generalStopping.value) return
   try {
     generalConfigLoading.value = true
     generalSessionViewOnly.value = viewOnly
+    generalSessionFailed = false
+    generalSessionCompleted = false
 
     // 先立即显示遮罩以避免后端延迟导致无法感知
     showGeneralConfigMask.value = true
 
     // 如果已有连接，先断开并清理
     if (generalSubscriptionIds.value.length > 0) {
-      for (const subscriptionId of generalSubscriptionIds.value) {
-        unsubscribe(subscriptionId)
-      }
-      generalSubscriptionIds.value = []
-      generalTaskId.value = null
-      showGeneralConfigMask.value = false
-      configTimedOut.value = false
-      if (generalConfigTimeout) {
-        window.clearTimeout(generalConfigTimeout)
-        generalConfigTimeout = null
-      }
+      clearGeneralSession()
     }
 
     // 调用后端启动任务接口，传入 userId 作为 taskId 与设置模式
@@ -480,6 +496,7 @@ const handleGeneralConfig = async (viewOnly = false, target = 'mas') => {
         subscribe({ id: wsId, type: WS_TASK_NOTICE }, wsMessage => {
           const data = wsMessage.data as unknown as WSTaskNoticeData
           if (data.level === 'error') {
+            generalSessionFailed = true
             logger.error(`用户 ${formData.userName} 通用配置异常: ${data.message}`)
             message.error(t('core.edit.generalConfigurationFailedP0', { p0: data.message }))
           }
@@ -488,22 +505,14 @@ const handleGeneralConfig = async (viewOnly = false, target = 'mas') => {
         subscribe({ id: wsId, type: WS_TASK_COMPLETED }, wsMessage => {
           const data = wsMessage.data as unknown as WSTaskCompletedData
           logger.info(`用户 ${formData.userName} 通用配置任务已结束`)
-          // 根据结果显示不同消息（查看会话只读不保存，不打扰用户）
-          if (data.outcome === 'success' && !generalSessionViewOnly.value) {
+          generalSessionCompleted = true
+          if (data.outcome === 'error') generalSessionFailed = true
+          // 手动/超时保存要等停止响应和后续错误帧，由同一个收尾流程判定提示。
+          if (generalStopping.value) return
+          if (data.outcome === 'success' && !generalSessionViewOnly.value && !generalSessionFailed) {
             message.success(t('core.edit.configurationUserP0Done', { p0: formData.userName }))
           }
-          // 清理连接
-          for (const subscriptionId of generalSubscriptionIds.value) {
-            unsubscribe(subscriptionId)
-          }
-          generalSubscriptionIds.value = []
-          generalTaskId.value = null
-          showGeneralConfigMask.value = false
-          configTimedOut.value = false
-          if (generalConfigTimeout) {
-            window.clearTimeout(generalConfigTimeout)
-            generalConfigTimeout = null
-          }
+          clearGeneralSession()
         }),
       ]
 
@@ -514,37 +523,10 @@ const handleGeneralConfig = async (viewOnly = false, target = 'mas') => {
       message.success(t('core.edit.startedGeneralSetupUser', { p0: formData.userName }))
 
       // 设置 30 分钟超时自动断开（查看会话静默关闭；配置会话提醒 + 自动保存）
-      generalConfigTimeout = window.setTimeout(
-        async () => {
-          if (generalSubscriptionIds.value.length > 0 && generalTaskId.value) {
-            const taskId = generalTaskId.value
-            const response = await stopNativeConfig(taskId, 'timeout')
-
-            if (response && response.code === 200) {
-              for (const subscriptionId of generalSubscriptionIds.value) {
-                unsubscribe(subscriptionId)
-              }
-              generalSubscriptionIds.value = []
-              generalTaskId.value = null
-              showGeneralConfigMask.value = false
-              configTimedOut.value = false
-              if (generalSessionViewOnly.value) {
-                logger.info('通用脚本查看会话已超时，静默关闭')
-              } else {
-                message.success(t('core.edit.configurationSessionTimedOut'))
-              }
-            } else if (generalSessionViewOnly.value) {
-              logger.error(response?.message || '查看会话超时关闭失败')
-            } else {
-              message.error(response?.message || '自动保存配置失败，请手动保存')
-              // 失败时保留按钮让用户手动操作
-              configTimedOut.value = true
-            }
-          }
-          generalConfigTimeout = null
-        },
-        30 * 60 * 1000
-      )
+      generalConfigTimeout = window.setTimeout(() => {
+        generalConfigTimeout = null
+        void finishGeneralConfig('timeout')
+      }, 30 * 60 * 1000)
     } else {
       message.error(response?.message || '启动通用配置失败')
       showGeneralConfigMask.value = false
@@ -559,42 +541,57 @@ const handleGeneralConfig = async (viewOnly = false, target = 'mas') => {
   }
 }
 
-const handleSaveGeneralConfig = async () => {
-  try {
-    const taskId = generalTaskId.value
-    if (!taskId) {
-      message.error(t('core.edit.noActiveConfigurationSession'))
-      return
-    }
-
-    const response = await stopNativeConfig(taskId, generalSessionViewOnly.value ? 'close' : 'save')
-    if (response && response.code === 200) {
-      for (const subscriptionId of generalSubscriptionIds.value) {
-        unsubscribe(subscriptionId)
+const finishGeneralConfig = (action: NativeConfigStopAction): Promise<void> => {
+  if (generalStopPromise) return generalStopPromise
+  const taskId = generalTaskId.value
+  if (!taskId) {
+    if (action !== 'timeout') message.error(t('core.edit.noActiveConfigurationSession'))
+    return Promise.resolve()
+  }
+  const wasViewOnly = generalSessionViewOnly.value
+  generalStopping.value = true
+  generalStopPromise = (async () => {
+    try {
+      const response = await stopNativeConfig(taskId, action)
+      if (response.code !== 200) {
+        throw new Error(response.message || t('core.edit.couldNotSaveGeneral'))
       }
-      generalSubscriptionIds.value = []
-      generalTaskId.value = null
-      const wasViewOnly = generalSessionViewOnly.value
-      showGeneralConfigMask.value = false
-      configTimedOut.value = false
-      if (generalConfigTimeout) {
-        window.clearTimeout(generalConfigTimeout)
-        generalConfigTimeout = null
-      }
+      // HTTP 200 只说明停止请求被受理。正常停止也可能以 cancelled 结束，
+      // 因此保留订阅等待终态与回写错误，而不是把停止结果当成保存结果。
+      await new Promise(resolve => window.setTimeout(resolve, GENERAL_COMPLETION_GRACE_MS))
       if (wasViewOnly) {
         logger.info('通用脚本查看会话已关闭，配置保持原状')
-      } else {
-        message.success(t('core.edit.generalConfigurationThisUser2'))
+      } else if (!generalSessionFailed && generalSessionCompleted) {
+        message.success(
+          t(
+            action === 'timeout'
+              ? 'core.edit.configurationSessionTimedOut'
+              : 'core.edit.generalConfigurationThisUser2'
+          )
+        )
+      } else if (!generalSessionFailed) {
+        // 断线等情况下没有收到终态，不能确认保存是否完成。
+        message.warning(t('core.plugins.outcomeUnknown'))
       }
-    } else {
-      message.error(response.message || '保存配置失败')
+      clearGeneralSession()
+    } catch (error) {
+      const errorMsg = error instanceof Error ? error.message : String(error)
+      logger.error(`保存通用配置失败: ${errorMsg}`)
+      if (!(wasViewOnly && action === 'timeout')) {
+        message.error(errorMsg || t('core.edit.couldNotSaveGeneral'))
+      }
+      if (generalSessionCompleted) clearGeneralSession()
+      else if (action === 'timeout' && !wasViewOnly) configTimedOut.value = true
     }
-  } catch (error) {
-    const errorMsg = error instanceof Error ? error.message : String(error)
-    logger.error(`保存通用配置失败: ${errorMsg}`)
-    message.error(t('core.edit.couldNotSaveGeneral'))
-  }
+  })().finally(() => {
+    generalStopping.value = false
+    generalStopPromise = null
+  })
+  return generalStopPromise
 }
+
+const handleSaveGeneralConfig = () =>
+  finishGeneralConfig(generalSessionViewOnly.value ? 'close' : 'save')
 
 const handleCancel = () => {
   if (generalSubscriptionIds.value.length > 0) {
@@ -689,6 +686,7 @@ const ensureGeneralBackup = ensureBackup
 
 // 停止当前配置/查看会话（清理订阅与任务），供离开页面时兜底
 const stopGeneralSession = async () => {
+  if (generalStopPromise) await generalStopPromise
   const taskId = generalTaskId.value
   if (!taskId || generalSubscriptionIds.value.length === 0) return
   try {
@@ -696,17 +694,7 @@ const stopGeneralSession = async () => {
   } catch (e) {
     logger.error(e instanceof Error ? e.message : String(e))
   }
-  for (const subscriptionId of generalSubscriptionIds.value) {
-    unsubscribe(subscriptionId)
-  }
-  generalSubscriptionIds.value = []
-  generalTaskId.value = null
-  showGeneralConfigMask.value = false
-  configTimedOut.value = false
-  if (generalConfigTimeout) {
-    window.clearTimeout(generalConfigTimeout)
-    generalConfigTimeout = null
-  }
+  clearGeneralSession()
 }
 
 onMounted(async () => {
