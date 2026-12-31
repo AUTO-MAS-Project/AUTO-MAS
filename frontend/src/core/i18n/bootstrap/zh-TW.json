@@ -134,6 +134,19 @@
     "failed": "無法確認啟動方案，請重試。"
   },
   "pluginBatch": {
+    "preferredSource": "首選套件下載來源",
+    "preferredSourceHint": "優先嘗試此來源；無法使用時繼續嘗試其他內建鏡像。求解來源不代表所有檔案的下載來源。",
+    "actualSolverSource": "實際相依性求解來源：{source}",
+    "currentDownloadSource": "目前下載來源：{source}",
+    "sourceNames": {
+      "auto": "自動",
+      "pypi": "PyPI 官方",
+      "aliyun": "阿里雲",
+      "tsinghua": "清華大學",
+      "tencent": "騰訊雲",
+      "ustc": "中國科學技術大學",
+      "huawei": "華為雲"
+    },
     "upgradeConflict": "請先在外掛中心處理衝突，再重新檢查更新。",
     "restricted": "受保護，無法解除安裝",
     "resultAction": {

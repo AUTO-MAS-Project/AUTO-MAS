@@ -1457,3 +1457,22 @@ it('旧后端退出后备份空间不足，修复报告保留容量提示并停�
     backup.mockRestore()
   }
 })
+
+it('replans after changing the preferred source, rather than reusing the old confirmation', async () => {
+  const selectionWithSource = { ...selection, preferredPackageSource: 'aliyun' as const }
+  const first = (await invoke('preview', selectionWithSource)) as PluginBatchSnapshot
+  expect(first).toMatchObject({ phase: 'confirm', selection: selectionWithSource })
+  const firstOp = io.plan.mock.calls.at(-1)![2] as StartupOperation
+  expect(firstOp.pluginBatch?.selection).toEqual(selectionWithSource)
+  await invoke('cancel', first.operationId)
+  const next = (await invoke('preview', selection, first.operationId)) as PluginBatchSnapshot
+  expect(next).toMatchObject({ phase: 'confirm', selection })
+  expect(next.operationId).not.toBe(first.operationId)
+  await invoke('cancel', next.operationId)
+})
+it('rejects an unknown package source before planning', async () => {
+  await expect(
+    invoke('preview', { ...selection, preferredPackageSource: 'https://example.invalid' })
+  ).rejects.toThrow()
+  expect(io.plan).not.toHaveBeenCalled()
+})

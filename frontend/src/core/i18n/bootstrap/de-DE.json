@@ -134,6 +134,19 @@
     "failed": "Bestätigung fehlgeschlagen. Bitte erneut versuchen."
   },
   "pluginBatch": {
+    "preferredSource": "Bevorzugte Paketquelle",
+    "preferredSourceHint": "Zuerst diese Quelle versuchen, dann bei Bedarf andere integrierte Spiegel. Die Auflösungsquelle ist nicht zwingend die Downloadquelle jeder Datei.",
+    "actualSolverSource": "Tatsächliche Auflösungsquelle: {source}",
+    "currentDownloadSource": "Aktuelle Downloadquelle: {source}",
+    "sourceNames": {
+      "auto": "Automatisch",
+      "pypi": "Offizielles PyPI",
+      "aliyun": "Alibaba Cloud",
+      "tsinghua": "Tsinghua University",
+      "tencent": "Tencent Cloud",
+      "ustc": "USTC",
+      "huawei": "Huawei Cloud"
+    },
     "upgradeConflict": "Beheben Sie den Konflikt im Plugin-Center und suchen Sie erneut nach Updates.",
     "restricted": "Deinstallation gesperrt",
     "resultAction": {

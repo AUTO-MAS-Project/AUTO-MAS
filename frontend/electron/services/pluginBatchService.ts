@@ -21,6 +21,7 @@ import {
   type StartupPlan,
 } from './runtime/pluginConflictReport'
 import { mergeExcludedVersions } from './runtime/solverInputPreview'
+import { isPackageIndexSource } from './runtime/packageSourcePreference'
 import {
   planCandidate,
   queryOnlineBatchYanks,
@@ -73,6 +74,8 @@ function selectionOf(input: PluginBatchSelection): PluginBatchSelection {
   const name = /^[a-z\d][a-z\d_.-]{0,199}$/i
   const version = /^[a-z\d][a-z\d_.!+-]{0,99}$/i
   if (
+    (input?.preferredPackageSource !== undefined &&
+      !isPackageIndexSource(input.preferredPackageSource)) ||
     !Array.isArray(input?.installs) ||
     !Array.isArray(input?.uninstalls) ||
     (input.allowedCascade !== undefined &&
@@ -109,6 +112,7 @@ function selectionOf(input: PluginBatchSelection): PluginBatchSelection {
   return {
     installs: [...installs.values()],
     uninstalls,
+    ...(input.preferredPackageSource && { preferredPackageSource: input.preferredPackageSource }),
     ...(input.allowedCascade?.length && { allowedCascade: [...new Set(input.allowedCascade)] }),
   }
 }
@@ -156,6 +160,7 @@ function settledBatch(op: StartupOperation): PluginBatchSnapshot {
     }
   })
   const outcome = {
+    ...(batch?.solverSource && { solverSource: batch.solverSource }),
     ...(results?.length && { results }),
     ...(batch?.cleanupErrors?.length && { cleanupErrors: batch.cleanupErrors }),
     ...(batch?.cleanupPending && { cleanupPending: true }),
@@ -449,7 +454,14 @@ export class PluginBatchService {
     op.operationId = id
     let ownerId!: string
     const progress: StartupProgress = (message, event) => {
-      const transfer = event?.item ? { item: event.item, percent: event.percent } : undefined
+      const transfer = event?.item
+        ? {
+            item: event.item,
+            percent: event.percent,
+            ...(event.source && { source: event.source }),
+            ...(event.bytesPerSecond !== undefined && { bytesPerSecond: event.bytesPerSecond }),
+          }
+        : undefined
       this.set({ ...this.snapshot, operationId: id, message, transfer })
     }
     let instanceId: string | undefined
@@ -516,7 +528,7 @@ export class PluginBatchService {
     }
     let confirmed: StartupPlan | undefined
     const confirm = async (plan: StartupPlan) => {
-      op.pluginBatch = { selection: batch.selection }
+      op.pluginBatch = { ...op.pluginBatch, selection: batch.selection }
       const state = await drainStatus(backend, 'change-drain', undefined, signal)
       if (state.active || backend.upgradeBackendPid !== pid)
         throw new Error('后端正在处理其他环境变更')
@@ -555,6 +567,7 @@ export class PluginBatchService {
         this.set({
           phase: 'confirm',
           selection: batch.selection,
+          ...(op.pluginBatch?.solverSource && { solverSource: op.pluginBatch.solverSource }),
           operationId: id,
           plan,
           taskCount,
@@ -597,7 +610,8 @@ export class PluginBatchService {
       // 改选重算是新批次；未改选择的重试仍使用原号。
       if (
         prior &&
-        (!isDeepStrictEqual(new Set(prior.installs), new Set(batch.selection.installs)) ||
+        (prior.preferredPackageSource !== batch.selection.preferredPackageSource ||
+          !isDeepStrictEqual(new Set(prior.installs), new Set(batch.selection.installs)) ||
           !isDeepStrictEqual(
             new Set(prior.allowedCascade),
             new Set(batch.selection.allowedCascade)
@@ -627,6 +641,7 @@ export class PluginBatchService {
       // 等锁时展示的是新草稿，只有确定编号后才让它成为这一号的选择。
       this.lastPreview = { operationId: id, selection: batch.selection }
       this.set({ ...this.snapshot, operationId: id })
+      op.pluginBatch = { selection: batch.selection }
       op.userDecisions.confirmedUninstalls = [...batch.selection.uninstalls]
       op.userDecisions.allowedCascade = [...(batch.selection.allowedCascade ?? [])]
       op.userDecisions.explicitUninstalls = [...batch.selection.uninstalls]

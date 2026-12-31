@@ -134,6 +134,19 @@
     "failed": "変更を確定できませんでした。もう一度お試しください。"
   },
   "pluginBatch": {
+    "preferredSource": "優先パッケージ取得元",
+    "preferredSourceHint": "この取得元を先に試し、利用できない場合は他の内蔵ミラーに切り替えます。依存関係の解決元は各ファイルの取得元と同じとは限りません。",
+    "actualSolverSource": "実際の依存関係解決元：{source}",
+    "currentDownloadSource": "現在のダウンロード元：{source}",
+    "sourceNames": {
+      "auto": "自動",
+      "pypi": "公式 PyPI",
+      "aliyun": "Alibaba Cloud",
+      "tsinghua": "清華大学",
+      "tencent": "Tencent Cloud",
+      "ustc": "中国科学技術大学",
+      "huawei": "Huawei Cloud"
+    },
     "upgradeConflict": "プラグインセンターで競合を解決してから、更新を再確認してください。",
     "restricted": "保護されているため削除できません",
     "resultAction": {

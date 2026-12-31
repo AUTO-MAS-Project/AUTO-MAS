@@ -972,3 +972,64 @@ describe('RuntimeClient candidate 命令（T07）', () => {
     }
   })
 })
+
+it.each(['solve', 'prepare'] as const)(
+  'passes the preferred package index to candidate %s',
+  async stage => {
+    const opId = '01K9T7E000A1B2C3D4E5F6G7H8'
+    const client = createClient({ mirrors: [{ kind: 'git', key: 'github' }] })
+    const child = mockSpawn()
+    const options = { operationId: opId, preferredPackageSource: 'aliyun' as const }
+    const pending =
+      stage === 'solve' ? client.solveCandidate(options) : client.prepareCandidate(options)
+    expect(spawnMock).toHaveBeenCalledExactlyOnceWith(
+      RUNTIME_PATH,
+      [
+        '--app-root',
+        APP_ROOT,
+        '--output',
+        'ndjson',
+        '--protocol',
+        '1',
+        '--mirror',
+        'git=github',
+        '--mirror',
+        'package-index=aliyun',
+        'candidate',
+        stage,
+        '--operation-id',
+        opId,
+      ],
+      expect.anything()
+    )
+    child.stdout.feed(
+      line({
+        protocol: 1,
+        type: 'hello',
+        operationId: opId,
+        sequence: 1,
+        timestamp: '2026-12-08T02:00:00Z',
+        runtimeVersion: 'dev',
+        command: 'candidate ' + stage,
+        capabilities: ['stdin.cancel', 'candidate.solve.v1'],
+      }) +
+        line({
+          protocol: 1,
+          type: 'result',
+          operationId: opId,
+          sequence: 2,
+          timestamp: '2026-12-08T02:00:01Z',
+          success: true,
+          code: 'OK',
+          stage: 'candidate.' + stage,
+          status: 'succeeded',
+          message: 'ok',
+          retryable: false,
+          remediation: [],
+          details: { operationId: opId, selectedSource: 'pypi' },
+        })
+    )
+    child.close(0)
+    expect((await pending).result.details.selectedSource).toBe('pypi')
+  }
+)

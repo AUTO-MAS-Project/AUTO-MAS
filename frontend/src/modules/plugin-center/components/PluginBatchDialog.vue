@@ -129,6 +129,14 @@ function openRepair() {
         <OperationProgress :title="state.message || title" :progress="state.transfer?.percent" />
         <div v-if="state.transfer" class="transfer">
           <span>{{ state.transfer.item }}</span>
+          <span v-if="state.transfer.source">
+            {{
+              t('bootstrap.pluginBatch.currentDownloadSource', { source: state.transfer.source })
+            }}
+          </span>
+          <span v-if="state.transfer.bytesPerSecond != null">
+            {{ (state.transfer.bytesPerSecond / 1024).toFixed(1) }} KiB/s
+          </span>
           <strong v-if="state.transfer.percent != null"
             >{{ Math.round(state.transfer.percent) }}%</strong
           >
@@ -154,6 +162,9 @@ function openRepair() {
         <summary><RightOutlined />{{ t('bootstrap.pluginBatch.details') }}</summary>
         <div class="meta">
           <div v-if="operation">{{ t('bootstrap.pluginBatch.operation', { id: operation }) }}</div>
+          <div v-if="state.solverSource">
+            {{ t('bootstrap.pluginBatch.actualSolverSource', { source: state.solverSource }) }}
+          </div>
         </div>
       </details>
     </div>

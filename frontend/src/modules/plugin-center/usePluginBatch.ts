@@ -9,6 +9,7 @@ import type {
   PluginBatchSnapshot,
 } from '../../../electron/services/runtime/pluginConflictReport'
 
+import type { PackageIndexSource } from '../../../electron/services/runtime/packageSourcePreference'
 import { linkedRemovals, remainingCascade } from '../../../electron/services/runtime/pluginCascade'
 import { actionEditable, type InstalledPluginView } from './pluginCenterModel'
 
@@ -45,9 +46,18 @@ export function usePluginBatch(
       next.installs,
       draft.value.allowedCascade
     )
-    draft.value = allowed.length
-      ? { ...next, allowedCascade: allowed }
-      : { installs: next.installs, uninstalls: next.uninstalls }
+    const preferredPackageSource = draft.value.preferredPackageSource
+    draft.value = {
+      installs: next.installs,
+      uninstalls: next.uninstalls,
+      ...(allowed.length && { allowedCascade: allowed }),
+      ...(preferredPackageSource && { preferredPackageSource }),
+    }
+  }
+  function setPreferredPackageSource(source?: PackageIndexSource) {
+    if (running.value || state.value.phase === 'confirm') return
+    const { preferredPackageSource: _old, ...selection } = draft.value
+    draft.value = { ...selection, ...(source && { preferredPackageSource: source }) }
   }
   const initial = api?.pluginBatchStatus?.().then(result => {
     available.value = result.available
@@ -169,6 +179,9 @@ export function usePluginBatch(
         {
           installs: draft.value.installs.map(item => ({ ...item })),
           uninstalls: [...draft.value.uninstalls],
+          ...(draft.value.preferredPackageSource && {
+            preferredPackageSource: draft.value.preferredPackageSource,
+          }),
           ...(draft.value.allowedCascade?.length && {
             allowedCascade: [...draft.value.allowedCascade],
           }),
@@ -207,6 +220,7 @@ export function usePluginBatch(
     graph,
     linked,
     updateDraft,
+    setPreferredPackageSource,
     available,
     draft,
     state,

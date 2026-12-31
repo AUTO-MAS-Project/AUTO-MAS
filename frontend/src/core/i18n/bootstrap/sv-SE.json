@@ -134,6 +134,19 @@
     "failed": "Kunde inte bekräfta ändringarna. Försök igen."
   },
   "pluginBatch": {
+    "preferredSource": "Föredragen paketkälla",
+    "preferredSourceHint": "Prova först denna källa, sedan andra inbyggda speglar om den inte är tillgänglig. Lösningskällan är inte nödvändigtvis nedladdningskällan för varje fil.",
+    "actualSolverSource": "Faktisk källa för beroendeupplösning: {source}",
+    "currentDownloadSource": "Aktuell nedladdningskälla: {source}",
+    "sourceNames": {
+      "auto": "Automatiskt",
+      "pypi": "Officiella PyPI",
+      "aliyun": "Alibaba Cloud",
+      "tsinghua": "Tsinghua University",
+      "tencent": "Tencent Cloud",
+      "ustc": "USTC",
+      "huawei": "Huawei Cloud"
+    },
     "upgradeConflict": "Lös konflikten i tilläggscentret och sök sedan efter uppdateringar igen.",
     "restricted": "Skyddat mot avinstallation",
     "resultAction": {
