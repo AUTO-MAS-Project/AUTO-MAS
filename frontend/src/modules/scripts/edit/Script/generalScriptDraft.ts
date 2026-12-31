@@ -3,6 +3,7 @@ import type { GeneralScriptConfig } from '@/core/scripts/script'
 export const createGeneralScriptDraft = (): GeneralScriptConfig => ({
   Game: {
     Arguments: '',
+    CloseOnFinish: false,
     Enabled: false,
     IfForceClose: false,
     Path: '.',

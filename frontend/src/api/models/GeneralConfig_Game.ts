@@ -8,6 +8,10 @@ export type GeneralConfig_Game = {
      */
     Arguments?: (string | null);
     /**
+     * 任务结束后是否关闭游戏
+     */
+    CloseOnFinish?: (boolean | null);
+    /**
      * 是否启用游戏
      */
     Enabled?: (boolean | null);

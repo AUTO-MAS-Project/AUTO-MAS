@@ -426,6 +426,7 @@
   "core.edit.clearPath": "清空路徑",
   "core.edit.clickDebugSeeMatches": "點選「除錯」檢視匹配結果",
   "core.edit.clickSaveConfigurationWhen2": "配置完成後，請點選「儲存配置」按鈕來結束配置會話。",
+  "core.edit.closeGameOnFinish": "任務結束後關閉遊戲",
   "core.edit.collapseRulesArea": "點選以摺疊規則編輯區",
   "core.edit.collectNodeDetails": "是否採集節點詳情",
   "core.edit.collectsKeyMomentsFrom": "選擇該帳號關鍵節點在任務報告中的呈現方式：關閉 = 不採集；逐條 = 每條帶上採集時間，一行一條；彙總 = 按成功/失敗/跳過各合併為一行",

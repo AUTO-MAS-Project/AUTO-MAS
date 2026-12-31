@@ -66,6 +66,12 @@ class GeneralManager(ScriptManagerBase):
         self.external_config_snapshot_ready = False
         self._device_provider = device_provider
 
+    def _needs_game(self, config: GeneralConfig) -> bool:
+        # 编辑配置与只读查看均走 ScriptConfig，不启动或关闭游戏。
+        return self.execution_mode == "AutoProxy" and (
+            config.Game.Enabled or config.Game.CloseOnFinish
+        )
+
     async def check(self) -> str:
         """校验通用脚本配置是否可用"""
         # TODO(插件迁移，#1845)：dev 新增的通用计划日期编辑会话暂不接入；
@@ -105,7 +111,7 @@ class GeneralManager(ScriptManagerBase):
         # 在任务开始前拦下; 目录不存在不在这里拦, 有的脚本首次运行才创建日志目录
         if not script.LogPath:
             return "未填写日志路径, 请检查托管配置中的日志路径设置！"
-        if game.Enabled:
+        if self._needs_game(config):
             if game.Type == "Emulator" and (
                 game_target_id(config) == "-" or game_device_id(config) in ["", "-"]
             ):
@@ -123,8 +129,11 @@ class GeneralManager(ScriptManagerBase):
                     )
                 if game_path is None or not game_path.exists():
                     return "未完成游戏配置, 请检查托管配置中的游戏设置！"
-            elif game.Type == "URL" and not (game.URL and game.ProcessName):
-                return "未完成URL配置, 请检查托管配置中的URL和进程名称设置！"
+            elif game.Type == "URL":
+                if not game.ProcessName.strip():
+                    return "未填写游戏进程名称, 请检查托管配置中的进程名称设置！"
+                if game.Enabled and not game.URL.strip():
+                    return "未填写启动 URL, 请检查托管配置中的 URL 设置！"
 
         return "Pass"
 
@@ -232,7 +241,7 @@ class GeneralManager(ScriptManagerBase):
         # 原生配置快照与同级 Temp.ready.json 必须一起保留到下次恢复。
         self.temp_path = Config.data_path / self.script_info.script_id / "Temp"
 
-        if self.script_config.Game.Enabled:
+        if self._needs_game(self.script_config):
             if self.script_config.Game.Type == "Emulator":
                 if self._device_provider is not None:
                     self.emulator_manager = await self._device_provider(
@@ -322,7 +331,7 @@ class GeneralManager(ScriptManagerBase):
                     if script_config.Game.Type == "Emulator"
                     else self.game_process_manager
                 )
-                if script_config.Game.Enabled
+                if self._needs_game(script_config)
                 else None,
             )
             logger.info(

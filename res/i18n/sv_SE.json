@@ -426,6 +426,7 @@
   "core.edit.clearPath": "Rensa vägen",
   "core.edit.clickDebugSeeMatches": "Klicka på Debug för att se matcherna",
   "core.edit.clickSaveConfigurationWhen2": "Klicka på \"Spara konfiguration\" när du är klar för att avsluta sessionen.",
+  "core.edit.closeGameOnFinish": "Stäng spelet efter att uppgiften avslutats",
   "core.edit.collapseRulesArea": "Klicka för att kollapsa regelredigeringsområdet",
   "core.edit.collectNodeDetails": "Samla nod detaljer",
   "core.edit.collectsKeyMomentsFrom": "Välj hur detta kontos viktigaste ögonblick visas i uppgiftsrapporten: Av = inte insamlad; Lista = en rad var och en med sin insamlingstid; Sammanfattning = en linje per framgång / misslyckande / skippad status",

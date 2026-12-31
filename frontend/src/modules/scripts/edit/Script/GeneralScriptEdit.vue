@@ -481,6 +481,13 @@
               @change="handleChange('Game', 'Enabled', $event)"
             />
           </a-col>
+          <a-col :xs="24" :md="12">
+            <SwitchTile
+              v-model:checked="generalConfig.Game.CloseOnFinish"
+              :title="t('core.edit.closeGameOnFinish')"
+              @change="handleChange('Game', 'CloseOnFinish', $event)"
+            />
+          </a-col>
           <a-col v-if="generalConfig.Game.Type === 'Client'" :xs="24" :md="12">
             <SwitchTile
               v-model:checked="generalConfig.Game.IfForceClose"

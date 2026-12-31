@@ -424,6 +424,7 @@
   "core.edit.clearPath": "Clear the path",
   "core.edit.clickDebugSeeMatches": "Click Debug to see the matches",
   "core.edit.clickSaveConfigurationWhen2": "Click \"Save configuration\" when you are done to end the session.",
+  "core.edit.closeGameOnFinish": "Close the game after the task ends",
   "core.edit.collapseRulesArea": "Click to collapse the rule editing area",
   "core.edit.collectNodeDetails": "Collect node details",
   "core.edit.collectsKeyMomentsFrom": "Choose how this account's key moments appear in the task report: Off = not collected; List = one line each with its collection time; Summary = one line per success/failure/skipped status",
