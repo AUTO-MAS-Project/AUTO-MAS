@@ -32,7 +32,6 @@ from typing import (
     Dict,
     List,
     Optional,
-    cast,
 )
 
 import httpx
@@ -63,9 +62,6 @@ from app.models.config import (
     CLASS_BOOK,
     PLAN_BOOK,
     EmulatorConfig,
-    GameSignAccountGroup,
-    GeneralConfig,
-    GeneralUserConfig,
     GlobalConfig,
     PlanConfigType,
     PlanEntry,
@@ -76,8 +72,6 @@ from app.models.config import (
     ScriptEntry,
     TimeSet,
     ToolsConfig,
-    UniversalPlanConfig,
-    UserConfigType,
     UserEntry,
     Webhook,
 )
@@ -109,6 +103,17 @@ DIAGNOSTIC_RETENTION_DAYS = 15
 _PROCESS_STARTED_AT = time.time()
 
 logger = get_logger("配置管理")
+
+# 旧版创建接口和下拉框传入的别名不同。配置类本身只从当前启用的插件取。
+_PLAN_ALIASES = {
+    "UniversalPlan": "UniversalPlanConfig",
+    "MaaEndPlan": "MaaEndPlanConfig",
+    "OkNtePlan": "OkNtePlanConfig",
+    "OkwwPlan": "OkwwPlanConfig",
+}
+_PLAN_CONSUMERS = {
+    key.removesuffix("Plan").lower(): value for key, value in _PLAN_ALIASES.items()
+}
 
 _PROXY_URL_SCHEMES = ("http://", "https://", "socks5://", "socks5h://", "socks4://")
 
@@ -612,10 +617,6 @@ class AppConfig:
                     if not isinstance(source, entry_type):
                         raise TypeError(f"托管配置类型不匹配: {script_id} {script}")
                     payload = source.model_dump(context={"audience": "persist"})
-                    if isinstance(source, GeneralConfig):
-                        # 日配置属于原脚本和原用户，复制托管后先沿用固定配置。
-                        for user in payload["UserData"]["data"].values():
-                            user.setdefault("Info", {})["PlanMode"] = "Fixed"
                 uid = self.ScriptConfig.add(
                     entry_type,
                     payload=payload,
@@ -728,9 +729,6 @@ class AppConfig:
 
     def _native_user_defaults(self, script: ConfigEntry) -> dict[str, Any] | None:
         """返回常规建号的初始来源，不修改配置模型的存量缺省值。"""
-        if isinstance(script, GeneralConfig):
-            return {"Info": {"Base": _utils_constants.BASE_NATIVE}}
-
         if isinstance(script, ScriptEntry):
             from app.core import Plugin
 
@@ -761,7 +759,7 @@ class AppConfig:
         first_only: bool = False,
     ) -> tuple[
         uuid.UUID,
-        UserEntry | GeneralUserConfig,
+        UserEntry,
     ]:
         """添加账号配置"""
 
@@ -965,20 +963,6 @@ class AppConfig:
             async with config_manager.execution_gate():
                 if precondition is not None and not precondition():
                     return False
-                if isinstance(script_config, GeneralConfig):
-                    plan_id = (data.get("Info") or {}).get("PlanMode", "Fixed")
-                    if plan_id != "Fixed":
-                        from app.core.config.universal_plan import plan_directory
-
-                        plan_directory(
-                            data_path=self.data_path,
-                            plan=cast(
-                                UniversalPlanConfig,
-                                self.PlanConfig[uuid.UUID(str(plan_id))],
-                            ),
-                            script_id=script_id,
-                            user_id=user_id,
-                        )
                 await _update_config_entry(user_config, data)
         return True
 
@@ -1103,37 +1087,36 @@ class AppConfig:
 
         logger.info(f"添加计划表: {script}")
 
-        class_name = {
-            "MaaEndPlan": "MaaEndPlanConfig",
-            "OkNtePlan": "OkNtePlanConfig",
-            "OkwwPlan": "OkwwPlanConfig",
-        }.get(script, script)
+        class_name = _PLAN_ALIASES.get(script, script)
         plan_class = self.PlanConfig.entry_types.get(class_name)
         if plan_class is None or not issubclass(plan_class, PlanEntry):
-            # [兼容旧专项] 旧创建标识仅供尚未迁移的计划类型使用。
-            plan_class = next(
-                (
-                    item["config_class"]
-                    for item in PLAN_BOOK.values()
-                    if item["create_type"] == script
-                ),
-                None,
-            )
-        if plan_class is None:
             raise TypeError(f"不支持的计划表配置类型: {script}")
-        if plan_class is UniversalPlanConfig:
-            if not script_id:
-                raise ValueError("通用脚本计划表必须指定所属脚本")
-            owner = self.ScriptConfig[uuid.UUID(script_id)]
-            if not isinstance(owner, GeneralConfig):
-                raise ValueError("通用脚本计划表只支持通用脚本")
-            if owner.is_locked:
-                raise RuntimeError("脚本正在运行，无法创建计划")
-            payload = {"Info": {"ScriptId": str(owner.uid)}}
-        _config_uid = self.PlanConfig.add(plan_class, payload=payload)
-        await self.PlanConfig.commit()
-        _config_entry = self.PlanConfig[_config_uid]
-        return _config_uid, _config_entry
+
+        from app.core import Plugin
+
+        # 归属由计划的持久化字段和同一适配器的声明共同确定，不能信任载荷自报的 ID。
+        info_type = plan_class.model_fields["info"].annotation
+        async with config_manager.transaction():
+            if info_type is not None and "script_id" in info_type.model_fields:
+                if not script_id:
+                    raise ValueError("计划表必须指定所属脚本")
+                owner = self.ScriptConfig.get(uuid.UUID(script_id))
+                decl = Plugin.script_decl(owner) if owner is not None else None
+                if owner is None or decl is None or decl.plan_type is not plan_class:
+                    raise ValueError("计划表与所属脚本类型不匹配")
+                if owner.is_locked:
+                    raise RuntimeError("脚本正在运行，无法创建计划")
+                payload = dict(payload or {})
+                payload["info"] = {
+                    **payload.get("info", {}),
+                    "script_id": str(owner.uid),
+                }
+            elif script_id is not None:
+                raise ValueError("该计划类型不接受所属脚本")
+            uid = self.PlanConfig.add(plan_class, payload=payload)
+            await self.PlanConfig.commit()
+            entry = self.PlanConfig[uid]
+        return uid, entry
 
     async def get_plan(self, plan_id: Optional[str]) -> tuple[list, dict]:
         """获取计划表配置"""
@@ -1152,35 +1135,6 @@ class AppConfig:
         index = data["order"]
         return list(index), data["data"]
 
-    def get_universal_plan_days(self, plan_id: str) -> list[str]:
-        import calendar
-
-        from app.core.config.universal_plan import plan_directory
-
-        plan = self.PlanConfig[uuid.UUID(plan_id)]
-        if not isinstance(plan, UniversalPlanConfig) or plan.Info.ScriptId is None:
-            raise ValueError("通用脚本计划表不存在或未绑定脚本")
-        script = self.ScriptConfig[plan.Info.ScriptId]
-        if not isinstance(script, GeneralConfig):
-            raise ValueError("计划所属脚本不存在")
-        result = []
-        for day in ["ALL", *calendar.day_name, *(f"Day{i}" for i in range(1, 32))]:
-            directory = plan_directory(
-                data_path=self.data_path,
-                plan=plan,
-                script_id=str(plan.Info.ScriptId),
-                day=day,
-            )
-            ready = directory.is_dir() and any(directory.iterdir())
-            if script.Script.ConfigPathMode == "File":
-                ready = (
-                    script.Script.ConfigPath is not None
-                    and (directory / script.Script.ConfigPath.name).is_file()
-                )
-            if ready:
-                result.append(day)
-        return result
-
     async def update_plan(self, plan_id: str, data: Dict[str, Dict[str, Any]]) -> None:
         """更新计划表配置"""
 
@@ -1189,11 +1143,6 @@ class AppConfig:
         plan_uid = uuid.UUID(plan_id)
 
         plan = self.PlanConfig[plan_uid]
-        if isinstance(plan, UniversalPlanConfig):
-            if "ScriptId" in (data.get("Info") or {}) and str(
-                data["Info"]["ScriptId"]
-            ) != str(plan.Info.ScriptId):
-                raise ValueError("通用脚本计划表所属脚本不可修改")
         await _update_config_entry(plan, data)
 
     async def del_plan(self, plan_id: str) -> None:
@@ -1203,73 +1152,9 @@ class AppConfig:
 
         plan_uid = uuid.UUID(plan_id)
 
-        plan_config = self.PlanConfig[plan_uid]
-        if isinstance(plan_config, PlanEntry):
-            # 插件计划引用的重校验、默认值与锁保护由 ref 信号在同一删除事务中处理。
-            self.PlanConfig.remove(plan_uid)
-            await self.PlanConfig.commit()
-            return
-        plan_type = type(plan_config).__name__
-        if plan_type not in PLAN_BOOK:
-            raise TypeError(f"不支持的计划表配置类型: {plan_type}")
-
-        consumer_config = PLAN_BOOK[plan_type]
-        user_list: list[UserConfigType] = []
-
-        for script in self.ScriptConfig.values():
-            if not isinstance(script, consumer_config["script_class"]):
-                continue
-            for user in script_users(script).values():
-                if (
-                    getattr(
-                        getattr(user, consumer_config["field_group"]),
-                        consumer_config["field_name"],
-                    )
-                    != plan_uid
-                ):
-                    continue
-                if user.is_locked:
-                    raise RuntimeError(
-                        f"账号 {entry_name(user)} 正在使用此计划表且被锁定, 无法完成删除"
-                    )
-                user_list.append(user)
-
-        for user in user_list:
-            entry = cast(ConfigEntry, user)
-            await entry.update(
-                type(entry).model_validate(
-                    {
-                        consumer_config["field_group"]: {
-                            consumer_config["field_name"]: "Fixed"
-                        }
-                    }
-                ),
-                check_visibility=False,
-            )
-
-        # 移除后 Entry 已失效，先把计划数据目录的归属读出来
-        plan_script_id = (
-            plan_config.Info.ScriptId
-            if isinstance(plan_config, UniversalPlanConfig)
-            else None
-        )
-
+        # ref 信号在删除事务内处理账号引用及锁，专项资源由插件在提交后回收。
         self.PlanConfig.remove(plan_uid)
         await self.PlanConfig.commit()
-
-        if plan_script_id is not None:
-            await self._remove_universal_plan_data(plan_uid, plan_script_id)
-
-    async def _remove_universal_plan_data(
-        self, plan_uid: uuid.UUID, script_id: uuid.UUID
-    ) -> None:
-        """删除通用计划留在脚本数据目录下的模板、运行副本与备份。"""
-
-        plan_data_dir = self.data_path / str(script_id) / "Plans" / str(plan_uid)
-        try:
-            await asyncio.to_thread(_utils_io.force_rmtree, plan_data_dir)
-        except Exception as e:
-            logger.opt(exception=True).warning(f"清理通用计划数据失败: {e}")
 
     async def reorder_plan(self, index_list: list[str]) -> None:
         """重新排序计划表"""
@@ -1753,20 +1638,10 @@ class AppConfig:
     async def get_plan_combox(self, consumer: PlanComboxConsumer):
         """获取指定消费方的计划下拉框信息"""
 
-        if consumer == "okww":
-            plan_class = self.PlanConfig.entry_types.get("OkwwPlanConfig")
-        elif consumer == "maaend":
-            plan_class = self.PlanConfig.entry_types.get("MaaEndPlanConfig")
-        elif consumer == "oknte":
-            plan_class = self.PlanConfig.entry_types.get("OkNtePlanConfig")
-        else:
-            consumer_config = next(
-                (item for item in PLAN_BOOK.values() if item["consumer"] == consumer),
-                None,
-            )
-            if consumer_config is None:
-                raise TypeError(f"不支持的计划表消费方类型: {consumer}")
-            plan_class = consumer_config["config_class"]
+        name = _PLAN_CONSUMERS.get(consumer)
+        if name is None:
+            raise TypeError(f"不支持的计划表消费方类型: {consumer}")
+        plan_class = self.PlanConfig.entry_types.get(name)
 
         logger.info(f"开始获取 {consumer} 计划下拉框信息")
         data = [{"label": "固定", "value": "Fixed"}]

@@ -7,7 +7,6 @@ import sys
 from pathlib import Path
 
 import pytest
-from maa_adapter.config.script import MaaConfig
 
 from app.core.config.upgrade import migrate_maa_update_channel
 
@@ -152,7 +151,7 @@ async def run():
 
             assert failure == "none"
             if not current:
-                backup = Config.config_path / "legacy-json/pre-upgrade"
+                backup = Config.backup_path / "migrations/legacy-json/pre-upgrade"
                 assert (backup / "scripts.yaml").is_file()
                 with sqlite3.connect(backup / Config.database_path.name) as db:
                     assert db.execute("SELECT v FROM version").fetchone()[0] == "v2.1"
@@ -205,6 +204,8 @@ asyncio.run(run())
 
 @pytest.mark.asyncio
 async def test_existing_channel_is_migrated_once(tmp_path):
+    from maa_adapter.config.script import MaaConfig
+
     from tests.config_support import activate_config
 
     config_root = tmp_path / "maa" / "config"
@@ -235,6 +236,8 @@ async def test_existing_channel_is_migrated_once(tmp_path):
 
 @pytest.mark.asyncio
 async def test_explicit_channel_does_not_trigger_migration(tmp_path):
+    from maa_adapter.config.script import MaaConfig
+
     from tests.config_support import activate_config
 
     config = MaaConfig.build(payload={"Update": {"Channel": "beta"}})
@@ -260,11 +263,8 @@ from app.config import config_manager
 from app.core import Config, Plugin
 from app.core.business_readiness import BusinessStartupError
 from app.plugin.runtime import discover
-from app.models.config import GeneralConfig
-from app.task.general.registration import build_config_handler
 from app.utils import io
 
-Config.bind_script_config_handler(GeneralConfig, build_config_handler())
 version = "v1.11"
 script = "7f2b1f31-9a44-4d13-8b9e-19f7d2c3a201"
 plan = "7f2b1f31-9a44-4d13-8b9e-19f7d2c3a202"
@@ -274,20 +274,21 @@ queue = "7f2b1f31-9a44-4d13-8b9e-19f7d2c3a205"
 first = "7f2b1f31-9a44-4d13-8b9e-19f7d2c3a206"
 second = "7f2b1f31-9a44-4d13-8b9e-19f7d2c3a207"
 fixture = Path(sys.argv[1])
-distribution = next(
-    item for item in metadata.distributions(path=[str(fixture)])
-    if item.metadata["Name"] == "auto-mas-oknte-adapter"
-)
+packages = ("auto-mas-oknte-adapter", "auto-mas-general-adapter")
+distributions = {
+    item.metadata["Name"]: item for item in metadata.distributions(path=[str(fixture)])
+    if item.metadata["Name"] in packages
+}
 
 async def recover():
     site = Path.cwd() / "test-environment"
     site.mkdir()
     sys.path.insert(0, str(site))
-    for name in (
-        "auto_mas_oknte_adapter",
-        f"auto_mas_oknte_adapter-{distribution.version}.dist-info",
-    ):
-        shutil.copytree(fixture / name, site / name)
+    for package in packages:
+        module = package.replace("-", "_")
+        version = distributions[package].version
+        for name in (module, f"{module}-{version}.dist-info"):
+            shutil.copytree(fixture / name, site / name)
 
     with (
         patch.object(Config, "VERSION", "v5.10.0-beta.2"),
@@ -296,8 +297,14 @@ async def recover():
         try:
             await Config.check_data(prepare_plugins=Plugin.initialize)
             record = Config.plugin_registry.by_name("oknte_adapter")
-            assert record.info.version == distribution.version
-            assert Config.ScriptConfig[general].Info.Name == "原通用托管"
+            assert record.info.version == distributions["auto-mas-oknte-adapter"].version
+            assert Config.ScriptConfig[general].info.name == "原通用托管"
+            try:
+                await Config.add_plan("UniversalPlan", script_id=script)
+                raise AssertionError("其他专项不能作为通用脚本计划的所属托管")
+            except ValueError as error:
+                assert "类型不匹配" in str(error)
+            assert len(Config.PlanConfig) == 1
             adapter = Config.ScriptConfig[script]
             account = adapter.users[user]
             assert type(adapter).__module__.startswith("auto_mas_oknte_adapter.")
@@ -374,7 +381,7 @@ async def run():
             await Config.check_data(prepare_plugins=Plugin.initialize)
         raise AssertionError("缺包未中止迁移")
     except BusinessStartupError as error:
-        assert [(item.plugin_name, item.reason) for item in error.missing] == [("oknte_adapter", "not_installed")]
+        assert [(item.plugin_name, item.reason) for item in error.missing] == [("oknte_adapter", "not_installed"), ("general_adapter", "not_installed")]
         assert {name: (Config.config_path / name).read_bytes() for name in originals} == originals
         with sqlite3.connect(Config.database_path) as db:
             assert db.execute("SELECT v FROM version").fetchone()[0] == version

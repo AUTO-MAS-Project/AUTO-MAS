@@ -704,6 +704,7 @@ def test_sdk_pep440_matching_and_dev_vs_release_distinction(tmp_path: Path):
     assert range_match["exactMatch"] is False
 
 
+@pytest.mark.usefixtures("released_host_manifest")
 def test_cross_platform_host_constraints_from_repo_lock(tmp_path: Path):
     """AC1：按目标平台而非当前运行 OS 评估宿主 pyproject.toml 与 uv.lock 约束。"""
     data_root = tmp_path / "empty-data"
@@ -1213,6 +1214,7 @@ def test_corrupt_registry_fails_closed_without_mutation(tmp_path: Path):
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("released_host_manifest")
 async def test_online_endpoint_rejects_cross_origin_and_invalid_selection():
     """在线 HTTP 入口拦截跨站 Origin 及矛盾装卸/卸载核心请求。"""
     app = FastAPI()
@@ -1247,6 +1249,7 @@ async def test_online_endpoint_rejects_cross_origin_and_invalid_selection():
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("released_host_manifest")
 async def test_t15_online_batch_checks_current_market_and_config(tmp_path, monkeypatch):
     root, _ = _build_fixture_data_root(tmp_path)
     # 受管启动从已核验的源码加载 Core，不需要一个合成发行包或 dist-info。
@@ -1602,6 +1605,7 @@ def test_local_build_keeps_public_floor_and_exact_exclusion(tmp_path):
         'from auto_mas_core import BasePlugin\nimport sys\nclass MaaPlugin(BasePlugin):\n    if sys.platform == "win32":\n        provides_services = {"maa.core": "serve"}\n',
     ],
 )
+@pytest.mark.usefixtures("released_host_manifest")
 def test_repair_blocks_uninstall_when_provider_declaration_requires_execution(
     tmp_path, provider_source
 ):
@@ -1645,6 +1649,7 @@ def test_checks_apply_to_target_inferred_from_source(tmp_path, kind, target, cod
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("managed_layout", [True, False], ids=["managed", "legacy"])
+@pytest.mark.usefixtures("released_host_manifest")
 async def test_solver_reads_plugins_from_the_active_layout(
     tmp_path, monkeypatch, managed_layout, baseline_sdk_version
 ):
@@ -1825,6 +1830,7 @@ def test_upgrade_rejects_other_release_source_before_sdk_resolution(tmp_path, ca
 
 
 @pytest.mark.parametrize("requested", [{"version": "2.0"}, {"specifier": "==2.0"}])
+@pytest.mark.usefixtures("released_host_manifest")
 def test_exact_plugin_request_uses_yank_safe_bounds(tmp_path, requested):
     result = build_offline_solver_input(
         SolverInputRequest(
@@ -1887,6 +1893,7 @@ version = "1"
     assert response.json()["detail"]["code"] == "INVALID_HOST_LOCK"
 
 
+@pytest.mark.usefixtures("released_host_manifest")
 def test_flat_legacy_users_do_not_block_preflight(tmp_path):
     config = tmp_path / "config"
     config.mkdir()
@@ -2591,6 +2598,7 @@ def test_all_interval_nodes_are_required_even_without_references(tmp_path):
     assert all("maafw-adapter" not in req for req in requirements)
 
 
+@pytest.mark.usefixtures("released_host_manifest")
 def test_default_sources_ignore_legacy_mirror(tmp_path):
     from app.plugin.runtime.solver_input import resolve_sources
 

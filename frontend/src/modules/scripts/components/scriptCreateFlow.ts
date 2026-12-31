@@ -51,10 +51,10 @@ export type ScriptCreateRequest =
   | { kind: 'general-custom' }
   | { kind: 'general-template'; template: ShareTemplateItem }
 
-// 尚未插件化的类型继续沿用宿主资料；已登记插件的卡片完全取注册表。
-const builtinOptions = (
-  Object.entries(SCRIPT_METADATA) as Array<[string, Omit<ScriptMetadata, 'routeTitles'>]>
-).sort(([, left], [, right]) => (left.createOrder ?? Infinity) - (right.createOrder ?? Infinity))
+// 卡片文案和图标优先取启用插件的注册信息，向导分组沿用宿主的静态资料。
+const builtinOptions = (Object.entries(SCRIPT_METADATA) as Array<[string, ScriptMetadata]>).sort(
+  ([, left], [, right]) => (left.createOrder ?? Infinity) - (right.createOrder ?? Infinity)
+)
 
 export function getScriptTypeOptions(
   enabled: readonly string[],
@@ -92,7 +92,8 @@ export function getScriptTypeOptions(
       title: displayName,
       description,
       keywords: keywords ?? [scriptKey],
-      group: 'specialized',
+      group:
+        SCRIPT_METADATA[scriptKey as keyof typeof SCRIPT_METADATA]?.create?.group ?? 'specialized',
       icon: iconSrc ?? SCRIPT_METADATA.General.logo,
     })
   }

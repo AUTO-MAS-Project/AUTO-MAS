@@ -443,6 +443,48 @@ test('真实入口拒绝并发运行', async () => {
   }
 })
 
+test('通用脚本隔离副本保留当前账号的计划配置并移除通知', async () => {
+  const root = await mkdtemp(path.join(tmpdir(), 'auto-mas-e2e-general-'))
+  const source = path.join(root, 'source')
+  const target = path.join(root, 'target')
+  const config = path.join(source, 'config')
+  const sid = '00000000-0000-0000-0000-000000000011'
+  const uid = '00000000-0000-0000-0000-000000000012'
+  const pid = '00000000-0000-0000-0000-000000000013'
+  const collection = (uid, type, item) => ({ order: [{ uid, type }], data: { [uid]: item } })
+  try {
+    await mkdir(config, { recursive: true })
+    const account = {
+      info: { name: '本机账号', enabled: true, plan_id: pid },
+      notify: { enabled: true },
+      custom_webhooks: { order: [], data: {} },
+    }
+    const script = { users: collection(uid, 'GeneralUserConfig', account) }
+    await writeFile(
+      path.join(config, 'scripts.yaml'),
+      stringify(collection(sid, 'GeneralConfig', script))
+    )
+    await writeFile(
+      path.join(config, 'plans.yaml'),
+      stringify(collection(pid, 'UniversalPlanConfig', { info: { script_id: sid } }))
+    )
+    const day = path.join('data', sid, 'Plans', pid, 'Monday')
+    await mkdir(path.join(source, day), { recursive: true })
+    await writeFile(path.join(source, day, 'settings.ini'), 'plan')
+
+    const selected = await seedRealProfile(source, target, {})
+    assert.equal(selected.userId, uid)
+    const scripts = parse(await readFile(path.join(target, 'config/scripts.yaml'), 'utf8'))
+    assert.deepEqual(scripts.data[sid].users.data[uid], { info: account.info })
+    assert.equal(await readFile(path.join(target, day, 'settings.ini'), 'utf8'), 'plan')
+    const plans = parse(await readFile(path.join(target, 'config/plans.yaml'), 'utf8'))
+    assert.equal(plans.data[pid].info.script_id, sid)
+  } finally {
+    assert.equal(path.dirname(root), path.resolve(tmpdir()))
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
 test('真实流程无需环境变量即可选中本机第一个已启用用户', async () => {
   const root = await mkdtemp(path.join(tmpdir(), 'auto-mas-e2e-pick-'))
   const source = path.join(root, 'source')

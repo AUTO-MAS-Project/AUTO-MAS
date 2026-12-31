@@ -570,7 +570,7 @@ async def test_close_drains_before_reopening():
 
 
 @pytest.mark.asyncio
-async def test_general_migration_moves_to_main_once(scheduler, monkeypatch):
+async def test_adapter_migration_preserves_child_session_once(scheduler, monkeypatch):
     from uuid import uuid4
 
     from app.core import Config
@@ -591,14 +591,14 @@ async def test_general_migration_moves_to_main_once(scheduler, monkeypatch):
     old = items.add(QueueItem, payload={"Info": {"ScriptId": str(sid)}})
     await items.commit()
     await migrate_execution_sessions(Config)
-    assert items[old].Info.ExecutionSession == "main"
+    assert items[old].Info.ExecutionSession == "child_session"
     assert setting.DesktopSession.Targets == [missing]
-    assert "script" in Config.startup_notices[0]["lines"]
+    assert Config.ScriptConfig[sid].execution_session.target == "child_session"
     new = items.add(QueueItem, payload={"Info": {"ScriptId": str(sid)}})
     await items.commit()
     await migrate_execution_sessions(Config)
     assert items[new].Info.ExecutionSession == "inherit"
-    assert len(Config.startup_notices) == 1
+    assert Config.startup_notices == []
 
 
 @pytest.mark.asyncio
@@ -634,7 +634,7 @@ async def test_migration_materializes_both_queue_defaults(monkeypatch):
     assert setting.DesktopSession.Targets == []
 
 
-def test_worker_services_before_real_adapter_import(tmp_path):
+def test_worker_services_before_adapter_import(tmp_path):
     import os
     import subprocess
     import sys
@@ -1481,20 +1481,21 @@ async def test_temporary_child_is_per_item_and_never_changes_defaults(
     from app.core import Config, Plugin
     from app.execution_session import temporary
     from app.execution_session.temporary import launch, preview
-    from app.models.config import GeneralConfig, QueueConfig
+    from app.models.config import QueueConfig
     from app.models.task import TaskMode
     from app.task.script_expander import ScriptExpander
+    from tests.support.script_adapter import SampleConfig
     from tests.support.session_admission import mock_session_catalog
 
     mock_session_catalog(monkeypatch)
     manager, _, queues, _ = scheduler
     monkeypatch.setattr("app.core.TaskManager", manager)
-    scripts = ConfigCollection.build([ScriptEntry, GeneralConfig])
+    scripts = ConfigCollection.build([ScriptEntry, SampleConfig])
     monkeypatch.setitem(config_manager._collections, "ScriptConfig", scripts)
     monkeypatch.setattr(Config, "ScriptConfig", scripts)
     await scripts.activate()
     supported = scripts.add(ScriptEntry)
-    general = scripts.add(GeneralConfig)
+    general = scripts.add(SampleConfig)
     await scripts.commit()
     qid = queues.add(QueueConfig)
     await queues.commit()
@@ -1506,8 +1507,15 @@ async def test_temporary_child_is_per_item_and_never_changes_defaults(
         )
     await items.commit()
     decl = SimpleNamespace(execution_session_reason=AsyncMock(return_value=None))
+    real_adapter = Plugin.execution_adapter
     monkeypatch.setattr(
-        Plugin, "execution_adapter", lambda entry: nullcontext((decl, "test"))
+        Plugin,
+        "execution_adapter",
+        lambda entry: (
+            real_adapter(entry)
+            if isinstance(entry, SampleConfig)
+            else nullcontext((decl, "test"))
+        ),
     )
     monkeypatch.setattr(ScriptExpander, "_run_script", AsyncMock())
     rows = await preview(qid)

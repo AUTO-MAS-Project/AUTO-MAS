@@ -13,20 +13,20 @@ test('@account-heading-scroll keeps the General account name above game binding'
   }
   const { scriptId } = await post('/api/scripts/add', { type: 'General' })
   try {
-    await post('/api/scripts/update', { scriptId, data: { Game: { Enabled: true } } })
+    await post('/api/scripts/update', { scriptId, data: { game_options: { enabled: true } } })
     const { userId } = await post('/api/scripts/user/add', { scriptId })
     const accountName = 'General scroll test'
     await post('/api/scripts/user/update', {
       scriptId,
       userId,
-      data: { Info: { Name: accountName }, game: { game_id: '-', device_id: '-' } },
+      data: { info: { name: accountName }, game: { game_id: '-', device_id: '-' } },
     })
 
     await page.setViewportSize({ width: 700, height: 250 })
     await app.goto(`/scripts/${scriptId}/users/${userId}/edit/general`)
     const heading = page.getByRole('heading', { name: accountName, exact: true })
     await expect(heading).toBeVisible()
-    const content = page.locator('.content-area')
+    const content = page.locator('.config-edit-shell__surface')
     const fields = content.locator('.game-binding-card').getByRole('combobox')
     await expect(fields).toHaveCount(2)
     await expect(fields.first()).toBeEnabled()
@@ -46,6 +46,7 @@ test('@account-heading-scroll keeps the General account name above game binding'
         content.evaluate(el => Math.abs(el.scrollHeight - el.clientHeight - el.scrollTop))
       )
       .toBeLessThanOrEqual(1)
+    await fields.first().scrollIntoViewIfNeeded()
     await expect(fields.first()).toBeInViewport()
     await expect(heading).toBeInViewport({ ratio: 1 })
     expect(

@@ -1,4 +1,4 @@
-import type { BuiltinScriptType, PluginEditorScriptType } from '@/core/scripts/script'
+import type { PluginEditorScriptType } from '@/core/scripts/script'
 import generalIcon from '@/shared/assets/AUTO-MAS.ico'
 import hsrIcon from '@/shared/assets/hsr.png'
 import m9aIcon from '@/shared/assets/M9A.ico'
@@ -11,7 +11,6 @@ export interface ScriptMetadata {
   label: string
   typeTagColor: string
   routeSuffix: string
-  routeTitles: Record<'script' | 'userAdd' | 'userEdit', string>
   createOrder?: number
   create?: {
     titleKey: string
@@ -23,18 +22,13 @@ export interface ScriptMetadata {
 }
 
 // 这里只放静态资料，不引入页面，供页面与列表共同读取而不形成依赖环。
-// 已插件化专项不在这里登记新建卡片资料；剩余 create 仅用于宿主和待迁移类型。
+// 卡片名称和描述优先读插件注册表，保留静态分组和回退图标。
 export const SCRIPT_METADATA = {
   General: {
     logo: generalIcon,
     label: 'AUTO-MAS',
     typeTagColor: 'green',
     routeSuffix: 'general',
-    routeTitles: {
-      script: '编辑通用脚本',
-      userAdd: '添加通用用户',
-      userEdit: '编辑通用用户',
-    },
     createOrder: 0,
     create: {
       titleKey: 'core.scripts.type.General',
@@ -96,8 +90,7 @@ export const SCRIPT_METADATA = {
       group: 'specialized',
     },
   },
-} satisfies Record<Exclude<BuiltinScriptType, PluginEditorScriptType>, ScriptMetadata> &
-  Partial<Record<PluginEditorScriptType, Omit<ScriptMetadata, 'routeTitles'>>>
+} satisfies Partial<Record<PluginEditorScriptType, ScriptMetadata>>
 
 export const isBuiltinScriptType = (type: string): type is keyof typeof SCRIPT_METADATA =>
   Object.prototype.hasOwnProperty.call(SCRIPT_METADATA, type)

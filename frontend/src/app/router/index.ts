@@ -1,9 +1,6 @@
 import router from './instance'
 import { managesBackendProcess } from '@/core/runtime/environment'
-import {
-  hasBuiltinScriptEditor,
-  resolveScriptPanelRoute,
-} from '@/modules/scripts/scriptEditorRoutes'
+import { resolveScriptPanelRoute } from '@/modules/scripts/scriptEditorRoutes'
 import { useAppInitialization } from '@/core/lifecycle/useAppInitialization'
 import { getInitializationDecision } from '@/app/bootstrap/initializationDecision'
 import { startSkippedInitializationStartup } from '@/app/bootstrap/skippedInitializationStartup'
@@ -110,8 +107,6 @@ router.beforeEach(async to => {
   } catch (error) {
     logger.warn(`读取 ${type} 插件面板失败: ${String(error)}`)
   }
-  // 随宿主提供的编辑器可以直接打开；独立插件路由检查当前能力。
-  if (hasBuiltinScriptEditor(type)) return
   try {
     const types = await fetchScriptCapabilities()
     if (types.includes(type)) return

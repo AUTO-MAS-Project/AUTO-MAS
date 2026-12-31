@@ -43,7 +43,8 @@ from app.api._config_editors import (
 from app.api._error_codes import config_error_code
 from app.config.errors import ConfigAggregateError
 from app.config.wire import ConfigPayload, StrictConfigInput, config_contract
-from app.core import Config
+from app.core import Config, Plugin
+from app.plugin.errors import PluginError
 from app.models.schema import (
     ConfigUpdateOut,
     DeclarativeConfigGetOut,
@@ -68,7 +69,7 @@ class PlanIndexItem(BaseModel):
     type: PlanConfigType = Field(
         json_schema_extra={
             "enum": [
-                *list(_config_models.PLAN_BOOK),
+                "UniversalPlanConfig",
                 "MaaEndPlanConfig",
                 "OkNtePlanConfig",
             ]
@@ -101,7 +102,7 @@ class PlanCreateIn(BaseModel):
     type: str = Field(
         json_schema_extra={
             "enum": [
-                *(item["create_type"] for item in _config_models.PLAN_BOOK.values()),
+                "UniversalPlan",
                 "MaaEndPlan",
                 "OkNtePlan",
             ]
@@ -312,7 +313,9 @@ async def get_universal_plan_state(
 ) -> UniversalPlanStateOut:
     try:
         return UniversalPlanStateOut(
-            configuredDays=Config.get_universal_plan_days(plan.planId)
+            configuredDays=await Plugin.services.require("general.plan.v1.days")(
+                plan.planId
+            )
         )
-    except (KeyError, ValueError, TypeError) as error:
+    except (KeyError, ValueError, TypeError, PluginError) as error:
         return UniversalPlanStateOut(code=400, status="error", message=str(error))

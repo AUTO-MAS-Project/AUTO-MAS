@@ -59,16 +59,14 @@ vi.hoisted(() => {
     })
   )
 })
-vi.mock('@/core/services/useAudioPlayer', () => ({ useAudioPlayer: () => ({ playSound: vi.fn() }) }))
+vi.mock('@/core/services/useAudioPlayer', () => ({
+  useAudioPlayer: () => ({ playSound: vi.fn() }),
+}))
 vi.mock('@/core/ui/DocLink.vue', () => ({ default: { render: () => null } }))
 vi.mock('@/modules/plan/components/PlanHeader.vue', () => ({
   default: defineComponent(() => () => h('plan-header')),
 }))
 vi.mock('@/modules/plan/components/PlanSelector.vue', () => ({ default: () => null }))
-vi.mock('@/modules/plan/tables/UniversalPlanTable.vue', () => ({
-  __esModule: true,
-  default: defineComponent(() => () => h('plan-table')),
-}))
 vi.mock('@/modules/plan/components/PlanConfig.vue', () => ({
   default: defineComponent(
     (_, { slots }) =>
@@ -399,7 +397,7 @@ async function render(
 it.each(['UniversalPlanConfig', 'Demo15PlanConfig'])(
   '%s 详情返回 404 时先移除失效选择，再用新列表选择计划',
   async type => {
-    registerDemoPlugin('Demo15PlanConfig')
+    registerDemoPlugin(type)
     const list = (planType: string, ...ids: string[]): PlanGetOut => ({
       code: 200,
       index: ids.map(uid => ({ uid, type: planType })),
@@ -411,20 +409,14 @@ it.each(['UniversalPlanConfig', 'Demo15PlanConfig'])(
       .mockResolvedValueOnce(list(type, 'A', 'C'))
       .mockResolvedValueOnce({ code: 404, index: [], data: {} })
       .mockReturnValueOnce(refresh.promise)
-    vi.spyOn(Service, 'updatePlanApiPlanUpdatePost').mockResolvedValue({ code: 200 })
     const view = await mountEditor('/plans')
-    if (type === 'UniversalPlanConfig') {
-      // 通用表保存后回读，专项编辑器挂载时直接请求详情。
-      await vi.waitFor(() => expect(view.find('plan-table')).toBeDefined())
-      await fire(view.find('plan-table')!, 'handle-plan-change', 'Info.Mode', 'ALL', true)
-    }
     await vi.waitFor(() => expect(get).toHaveBeenCalledTimes(3))
     expect(get.mock.calls.map(([params]) => params)).toEqual([{}, { planId: 'A' }, {}])
     const header = () => view.find('plan-header')!.props
     expect(header()['active-plan-id']).toBe('')
     expect(header()['plan-list']).toMatchObject([{ id: 'C' }])
     expect(message.warning).toHaveBeenCalledOnce()
-    refresh.resolve(list('UniversalPlanConfig', 'B'))
+    refresh.resolve(list(type, 'B'))
     await vi.waitFor(() => expect(header()['active-plan-id']).toBe('B'))
   }
 )

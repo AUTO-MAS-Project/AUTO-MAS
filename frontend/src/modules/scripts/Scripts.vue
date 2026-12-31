@@ -184,7 +184,7 @@ const {
   loadScripts,
   loading: listLoading,
   error: scriptListError,
-} = useScriptList()
+} = useScriptList({ rememberScroll: true })
 const retryingUsers = ref(new Set<string>())
 const { updateUser, deleteUser } = useUserApi()
 const { getShareTemplates, importScriptFromTemplate, error: templateError } = useTemplateApi()

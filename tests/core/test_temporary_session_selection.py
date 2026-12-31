@@ -8,9 +8,10 @@ from uuid import uuid4
 import pytest
 
 from app.api.desktop_session import TemporaryStart, View, attach, temporary_start
-from app.models.config import GeneralConfig, QueueConfig, QueueItem
+from app.models.config import QueueConfig, QueueItem
 from app.utils.contracts.power import PowerSignal
 from tests.support.scheduler import scheduler as scheduler
+from tests.support.script_adapter import SampleConfig
 from tests.support.session_admission import mock_session_catalog
 
 
@@ -23,7 +24,7 @@ async def test_local_preview_ignores_off_day_and_deleted_scope_then_rechecks(
     start = AsyncMock(return_value=uuid4())
     monkeypatch.setattr("app.core.TaskManager", manager)
     monkeypatch.setattr(manager, "start", start)
-    bad_sid = scripts.add(GeneralConfig)
+    bad_sid = scripts.add(SampleConfig)
     await scripts.commit()
     qid = queues.add(QueueConfig)
     await queues.commit()
@@ -118,7 +119,7 @@ async def test_main_confirmation_expires_when_plan_changes(
     monkeypatch.setattr("app.core.TaskManager", manager)
     start = AsyncMock()
     monkeypatch.setattr(manager, "start", start)
-    u1, u2 = scripts[sid].UserData.keys()
+    u1, u2 = scripts[sid].users.keys()
     qid = queues.add(QueueConfig)
     await queues.commit()
     items = queues[qid].QueueItem
@@ -128,7 +129,7 @@ async def test_main_confirmation_expires_when_plan_changes(
     if change == "delay":
         queue.Info.AfterAccomplish = PowerSignal.SHUTDOWN
         await queue.commit()
-    # GeneralConfig 是既有、不声明分身能力的托管，触发真实的明确主桌面确认。
+    # SampleConfig 是既有、不声明分身能力的托管，触发真实的明确主桌面确认。
     plan = (await temporary_start(TemporaryStart(targets=[qid], preview=True)))[
         "results"
     ][0]
@@ -310,7 +311,7 @@ async def test_l1_rejects_account_swap_after_launch_preflight_before_allocating_
 
     manager, scripts, queues, sid = scheduler
     monkeypatch.setattr("app.core.TaskManager", manager)
-    u1, u2 = scripts[sid].UserData.keys()
+    u1, u2 = scripts[sid].users.keys()
     qid = queues.add(QueueConfig)
     await queues.commit()
     items = queues[qid].QueueItem
@@ -373,17 +374,14 @@ async def test_main_confirmation_expires_when_same_account_is_enabled(
             AsyncMock(return_value="unsupported_config"),
         )
     else:
-        users = scripts[sid].UserData
+        users = scripts[sid].users
         account = next(users.keys())
-        users[account].Info.Status = False
+        users[account].info.enabled = False
         await users[account].commit()
     out = await temporary_start(TemporaryStart(targets=[sid], preview=True))
     plan = out["results"][0]
     assert plan["items"][0]["reason"] == "unsupported_config"
-    if modern:
-        users[account].info.enabled = True
-    else:
-        users[account].Info.Status = True
+    users[account].info.enabled = True
     await users[account].commit()
     out = await temporary_start(
         TemporaryStart(

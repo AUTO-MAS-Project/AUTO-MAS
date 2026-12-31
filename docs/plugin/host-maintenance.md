@@ -64,11 +64,10 @@
 | 外置专项元数据 | `frontend/src/composables/usePluginScriptTypes.ts` 读取注册表，`frontend/src/utils/pluginScriptTypes.ts` 使用 `frontend.bindings[].scriptType` / `planType`、`providedScript` 和 `iconPng`（包内 `auto_mas_icon.png`）。Web 面板要求 `panelApi === 2`。 |
 | 计划类型接入 | `frontend/src/utils/planTypeRegistry.ts::{getPlanTypeOption,getAvailablePlanTypes}`、`frontend/src/views/plan/components/PlanEditorBody.vue` |
 
-## 3. 存量内置专项兼容边界
+## 3. 通用脚本兼容边界
 
-以下内置路径仍在生产运行，维护时保持向后兼容，但**不再接受新增专项**：
+`general_adapter` 注册 `GeneralConfig` 和 `UniversalPlanConfig`，提供脚本、账号和计划面板。新安装按需启用。升级时按发行清单与活动配置检查插件，保留用户的停用选择。首次转换前将原始托管、计划和队列文件备份到 `backup/migrations/legacy-general-plugin/`，重试不会覆盖首次副本。
 
-- 后端配置与计划：`app/models/config/__init__.py::{CLASS_BOOK,PLAN_BOOK}`（内置 `General` 专项与 `UniversalPlanConfig` 计划）。
-- 后端任务：`app/task/general/`。
-- 前端编辑页与表格：`frontend/src/views/EditView/{Script,User}/`、`frontend/src/views/plan/tables/`。
+宿主保留旧客户端使用的 OpenAPI 模型、`UniversalPlan` 创建别名和旧编辑地址。模板导入、分享、计划状态和旧本机日志预览通过插件服务处理。旧预览仍需原有本机鉴权。新面板由用户在浏览器选择日志，只有点击调试才把输入交给插件处理。
+
 - 问题包诊断目录白名单：`frontend/electron/services/issueReportCore.ts::ADAPTER_DEBUG_SUBDIRS`（目前仍由宿主侧统一维护）。

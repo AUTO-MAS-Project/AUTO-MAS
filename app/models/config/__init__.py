@@ -21,7 +21,6 @@
 
 from typing import TypedDict
 
-from app.utils import PLAN_CONSUMER_VALUES
 
 from .emulator import *
 from .game import *
@@ -39,9 +38,7 @@ from .shared import (
 )
 from .tools import *
 
-CLASS_BOOK: dict[str, type[ScriptConfigType]] = {
-    "General": GeneralConfig,
-}
+CLASS_BOOK: dict[str, type[ScriptConfigType]] = {}
 
 
 class _PlanRegistration(TypedDict):
@@ -53,14 +50,4 @@ class _PlanRegistration(TypedDict):
     field_name: str
 
 
-PLAN_BOOK: dict[str, _PlanRegistration] = {
-    "UniversalPlanConfig": {
-        "create_type": "UniversalPlan",
-        "config_class": UniversalPlanConfig,
-        "consumer": PLAN_CONSUMER_VALUES[2],
-        # 只服务通用脚本：专项各自的整份配置由各自计划承载
-        "script_class": GeneralConfig,
-        "field_group": "Info",
-        "field_name": "PlanMode",
-    },
-}
+PLAN_BOOK: dict[str, _PlanRegistration] = {}
