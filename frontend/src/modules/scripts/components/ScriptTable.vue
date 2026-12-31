@@ -307,7 +307,7 @@ const handleCardAction = (action: ScriptCardAction, script: ScriptListItem) => {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   gap: 14px;
-  align-items: stretch;
+  align-items: start;
   max-width: 820px;
   margin-inline: auto;
 }
@@ -392,7 +392,6 @@ const handleCardAction = (action: ScriptCardAction, script: ScriptListItem) => {
 
 .script-card {
   overflow: hidden;
-  height: 100%;
   display: flex;
   flex-direction: column;
   border-radius: 15px;
