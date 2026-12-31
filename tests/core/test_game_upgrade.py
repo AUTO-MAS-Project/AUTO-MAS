@@ -646,12 +646,15 @@ def test_okww_direct_launch_migration_matches_explicit_client_bundle_before_laun
     assert explicit_arg_info["arguments"] == ["-krqlv=hd", "-fullscreen"]
 
 
-def test_oknte_migration_resolves_global_launcher_autoplay_and_skips_url_mode(tmp_path):
+@pytest.mark.parametrize("layout", ["Client", "hd/Client"])
+def test_oknte_migration_resolves_global_launcher_autoplay_and_skips_url_mode(
+    tmp_path, layout
+):
     """异环迁移支持国际服目录与客户端反推启动器、Autoplay 补 /autoplay，且排除 URL 模式。"""
     # 国际服：启动器路径 -> 找 HTGame.exe，且 Autoplay 补 /autoplay
     global_root = tmp_path / "global"
     global_launcher = global_root / "NTEGlobal" / "NTEGlobalGame.exe"
-    global_client = global_root / "Client" / "HTGame.exe"
+    global_client = global_root / layout / "HTGame.exe"
     global_launcher.parent.mkdir(parents=True)
     global_client.parent.mkdir(parents=True)
     global_launcher.touch()
@@ -723,3 +726,29 @@ def test_oknte_migration_resolves_global_launcher_autoplay_and_skips_url_mode(tm
     assert cn_info["arguments"] == []
 
     assert "game" not in bindings[url_uid]
+
+
+def test_oknte_migration_does_not_guess_when_both_client_layouts_exist(tmp_path):
+    launcher = tmp_path / "NTELauncher" / "NTEGame.exe"
+    launcher.parent.mkdir()
+    launcher.touch()
+    for layout in ("Client", "hd/Client"):
+        client = tmp_path / layout / "HTGame.exe"
+        client.parent.mkdir(parents=True)
+        client.touch()
+
+    sid = str(uuid4())
+    path = tmp_path / "scripts.yaml"
+    io.write_file(
+        path,
+        collection(
+            (sid, "OkNteConfig", {"Game": {"Type": "Client", "Path": str(launcher)}})
+        ),
+    )
+
+    migrate_game_documents(tmp_path)
+
+    binding = io.read_dict_file(path)["data"][sid]["game"]
+    assert binding["game_id"] == "-"
+    assert binding["device_id"] == "-"
+    assert binding["unavailable_reason"]
