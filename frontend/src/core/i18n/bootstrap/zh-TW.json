@@ -541,26 +541,5 @@
     "pluginPanelUnavailable": "外掛介面無法使用。",
     "settingsLoadFailed": "獲取設定失敗",
     "pluginPanelFallback": "外掛介面不可用，已切換到內建編輯器。"
-  },
-  "uiEnhance": {
-    "interfaceMotion": "介面動效與換頁特效",
-    "interfaceMotionTip": "啟用連續軌道滑塊、按鈕輕觸回饋、下拉彈入與方向換頁特效（低效能模式或系統減弱動效時自動收斂）",
-    "interfaceMotionSaveFailed": "儲存介面動效設定失敗",
-    "outlineTitle": "章節目錄",
-    "outlineJump": "跳轉章節",
-    "queueSummary": "{items} 個託管項 · {times} 個定時",
-    "gamesConfigs": "託管目標",
-    "gamesOnline": "線上實例",
-    "gamesRunning": "進行中操作",
-    "historySummary": "共 {total} 筆 · 成功 {ok} · 失敗 {fail}",
-    "historyStorageWarnings": "含儲存警告 {count} 筆",
-    "historyLatestPreview": "最近記錄預覽",
-    "historySelectedPreview": "目前選取記錄",
-    "historyOpenLog": "檢視完整日誌",
-    "wsConnected": "已連線",
-    "wsConnecting": "正在連線",
-    "wsReconnecting": "正在重新連線",
-    "wsOffline": "未連線",
-    "wsSuperseded": "已被其他視窗接管"
   }
 }

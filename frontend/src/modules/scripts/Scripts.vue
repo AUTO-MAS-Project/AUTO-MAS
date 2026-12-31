@@ -17,29 +17,21 @@
     <template #meta>
       <DocLink :url="MAS_DOC_URLS.scripts" />
     </template>
-    <template #actions>
-      <a-button type="primary" size="large" class="link" @click="handleAddScript">
-        <template #icon>
-          <PlusOutlined />
-        </template>
-        {{ t('core.scripts.create.title') }}
-      </a-button>
+    <template #search>
+      <a-input
+        v-model:value="scriptSearchKeyword"
+        allow-clear
+        class="script-search app-tonal-input"
+        :placeholder="t('core.scripts.searchPlaceholder')"
+        :aria-label="t('core.scripts.searchAria')"
+      >
+        <template #prefix><SearchOutlined /></template>
+      </a-input>
     </template>
-  </PageHeader>
-
-  <div v-if="scripts.length > 0 || isSearching" class="scripts-toolbar app-page-surface">
-    <a-input
-      v-model:value="scriptSearchKeyword"
-      allow-clear
-      class="script-search app-tonal-input"
-      :placeholder="t('core.scripts.searchPlaceholder')"
-      :aria-label="t('core.scripts.searchAria')"
-    >
-      <template #prefix><SearchOutlined /></template>
-    </a-input>
-    <div class="scripts-toolbar-actions">
+    <template #actions>
       <a-space wrap>
         <a-button
+          size="large"
           class="app-tonal-button"
           :disabled="scripts.length === 0 || isSearching"
           @click="scriptTableRef?.collapseAllUsers()"
@@ -48,6 +40,7 @@
           {{ t('core.scripts.collapseAll') }}
         </a-button>
         <a-button
+          size="large"
           class="app-tonal-button"
           :disabled="scripts.length === 0 || isSearching"
           @click="scriptTableRef?.expandAllUsers()"
@@ -55,9 +48,15 @@
           <template #icon><DownOutlined /></template>
           {{ t('core.scripts.expandAll') }}
         </a-button>
+        <a-button type="primary" size="large" class="link" @click="handleAddScript">
+          <template #icon>
+            <PlusOutlined />
+          </template>
+          {{ t('core.scripts.create.title') }}
+        </a-button>
       </a-space>
-    </div>
-  </div>
+    </template>
+  </PageHeader>
 
   <a-alert
     v-if="scriptListError"
@@ -420,22 +419,8 @@ const handleToggleUserStatus = async (user: ScriptListUser) => {
   text-align: center;
 }
 
-.scripts-toolbar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  flex-wrap: wrap;
-  gap: 10px 14px;
-  padding: 10px 14px;
-  margin-bottom: var(--app-page-content-gap);
-}
-
-.scripts-toolbar-actions {
-  margin-left: auto;
-}
-
 .script-search {
-  flex: 1 1 240px;
-  max-width: 380px;
+  width: 100%;
+  max-width: 360px;
 }
 </style>

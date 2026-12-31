@@ -27,7 +27,7 @@
       <slot name="status" />
     </template>
     <template #actions>
-      <a-space wrap class="plan-header-controls">
+      <a-space :wrap="compact">
         <template v-if="supportsSchedule">
           <span class="mode-label">{{ t('core.plan.modeLabel') }}</span>
           <a-segmented
@@ -155,28 +155,7 @@ const handleRotateDaysChange = (value: number | string | null) => {
   position: sticky;
   top: 0;
   z-index: 3;
-  background: var(--app-appearance-surface-bg, var(--ant-color-bg-container));
-}
-
-.plan-header-controls {
-  justify-content: flex-end;
-}
-
-@container (max-width: 820px) {
-  .plan-config-card > :deep(.section-header) {
-    grid-template-columns: minmax(0, 1fr);
-    row-gap: 10px;
-  }
-
-  .plan-config-card > :deep(.section-header .ui-section-card-actions) {
-    grid-column: 1 / -1;
-    grid-row: 2;
-    justify-content: flex-start;
-  }
-
-  .plan-header-controls {
-    justify-content: flex-start;
-  }
+  background: var(--ant-color-bg-container);
 }
 
 .plan-title-display {

@@ -136,16 +136,6 @@ const handleLowPerformanceModeChange = async (enabled: boolean) => {
   }
 }
 
-const handleInterfaceMotionChange = async (enabled: boolean) => {
-  try {
-    await performanceStore.setInterfaceMotionEnabled(enabled)
-  } catch (error) {
-    const errorMsg = error instanceof Error ? error.message : String(error)
-    logger.error(`保存界面动效开关失败: ${errorMsg}`)
-    message.error(t('bootstrap.uiEnhance.interfaceMotionSaveFailed'))
-  }
-}
-
 const handlePauseHomeEffectsWhenRunningChange = async (enabled: boolean) => {
   try {
     await performanceStore.setPauseHomeEffectsWhenRunning(enabled)
@@ -238,8 +228,6 @@ onMounted(() => {
           :cursor-effect-options="cursorEffectOptions"
           :low-performance-mode="performanceStore.lowPerformanceMode"
           :low-performance-mode-saving="performanceStore.saving"
-          :interface-motion-enabled="performanceStore.interfaceMotionEnabled"
-          :interface-motion-saving="performanceStore.saving"
           :pause-home-effects-when-running="performanceStore.pauseHomeEffectsWhenRunning"
           :pause-home-effects-when-running-saving="performanceStore.saving"
           :home-satellite-style="homeSatelliteStore.style"
@@ -253,7 +241,6 @@ onMounted(() => {
           :handle-theme-reset="handleThemeReset"
           :handle-cursor-effect-change="handleCursorEffectChange"
           :handle-low-performance-mode-change="handleLowPerformanceModeChange"
-          :handle-interface-motion-change="handleInterfaceMotionChange"
           :handle-pause-home-effects-when-running-change="handlePauseHomeEffectsWhenRunningChange"
           :handle-setting-change="handleSettingChange"
         />

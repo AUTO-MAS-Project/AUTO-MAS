@@ -28,7 +28,7 @@
       <a-progress
         :percent="progress"
         :show-info="false"
-        :stroke-color="remaining <= 10 ? 'var(--ant-color-error)' : 'var(--ant-color-primary)'"
+        :stroke-color="remaining <= 10 ? '#ff4d4f' : '#1890ff'"
         :stroke-width="8"
         class="countdown-progress"
       />
@@ -178,8 +178,7 @@ const handleCancel = async () => {
   color: var(--ant-color-primary);
   line-height: 1;
   margin-right: 8px;
-  font-variant-numeric: tabular-nums;
-  font-family: var(--app-font-mono);
+  font-family: 'SF Mono', 'Monaco', 'Inconsolata', 'Roboto Mono', monospace;
 }
 
 .countdown-unit {

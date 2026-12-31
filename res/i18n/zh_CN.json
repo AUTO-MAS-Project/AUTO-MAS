@@ -2718,7 +2718,7 @@
   "core.plugins.updates.availableCount": "发现 {count} 个可用更新",
   "core.plugins.updates.selectHint": "点击左侧插件查看更新内容",
   "core.plugins.updates.upToDateSection": "已是最新 ({count})",
-  "core.plugins.updates.noReleaseNotes": "此版本未提供更新说明。",
+  "core.plugins.updates.noReleaseNotes": "常规稳定性优化与已知问题修复。",
   "core.plugins.filterByTag": "按标签筛选",
   "core.queue.flow.summaryCount": "{queues} 个队列 · {tasks} 个任务",
   "core.queue.flow.taskCount": "{count} 个任务 | {count} 个任务",
