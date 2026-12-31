@@ -105,6 +105,7 @@ describe('词表', () => {
     'core.plan.count',
     'core.queue.count',
     'core.queue.flow.taskCount',
+    'core.scripts.scriptCount',
     'core.scripts.userCount',
   ])
 

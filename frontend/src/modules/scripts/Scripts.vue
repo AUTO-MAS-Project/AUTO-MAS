@@ -13,9 +13,13 @@
   />
 
   <!-- 主要内容 -->
-  <PageHeader :title="t('core.scripts.title')">
+  <PageHeader :title="t('core.scripts.title')" class="scripts-page-header">
     <template #meta>
-      <DocLink :url="MAS_DOC_URLS.scripts" />
+      <span v-if="loadedOnce && scripts.length > 0" class="scripts-counts">
+        {{ t('core.scripts.scriptCount', { count: scripts.length }, scripts.length) }} ·
+        {{ t('core.scripts.userCount', { count: totalUserCount }, totalUserCount) }}
+      </span>
+      <DocLink :url="MAS_DOC_URLS.scripts" class="scripts-doc-link" />
     </template>
     <template #search>
       <a-input
@@ -32,21 +36,16 @@
       <a-space wrap>
         <a-button
           size="large"
-          class="app-tonal-button"
+          class="app-tonal-button scripts-toggle-all"
           :disabled="scripts.length === 0 || isSearching"
-          @click="scriptTableRef?.collapseAllUsers()"
+          :title="isSearching ? t('core.comp.expandUsersWhileSearching') : undefined"
+          @click="scriptTableRef?.toggleAllUsers()"
         >
-          <template #icon><UpOutlined /></template>
-          {{ t('core.scripts.collapseAll') }}
-        </a-button>
-        <a-button
-          size="large"
-          class="app-tonal-button"
-          :disabled="scripts.length === 0 || isSearching"
-          @click="scriptTableRef?.expandAllUsers()"
-        >
-          <template #icon><DownOutlined /></template>
-          {{ t('core.scripts.expandAll') }}
+          <template #icon>
+            <DownOutlined v-if="allCollapsed" />
+            <UpOutlined v-else />
+          </template>
+          {{ allCollapsed ? t('core.scripts.expandAll') : t('core.scripts.collapseAll') }}
         </a-button>
         <a-button type="primary" size="large" class="link" @click="handleAddScript">
           <template #icon>
@@ -195,6 +194,10 @@ const filteredScripts = computed(() =>
   filterScriptsByKeyword(scripts.value, scriptSearchKeyword.value)
 )
 const scriptTableRef = ref<InstanceType<typeof ScriptTable> | null>(null)
+const totalUserCount = computed(() =>
+  scripts.value.reduce((total, script) => total + script.users.length, 0)
+)
+const allCollapsed = computed(() => Boolean(scriptTableRef.value?.allCollapsed))
 // 增加：标记是否已经完成过一次脚本列表加载（成功或失败都算一次）
 const scriptCreateVisible = ref(false)
 const templates = ref<ShareTemplateItem[]>([])
@@ -397,6 +400,31 @@ const handleToggleUserStatus = async (user: ScriptListUser) => {
 </script>
 
 <style scoped>
+.scripts-page-header {
+  gap: 12px;
+}
+
+.scripts-counts {
+  font-size: 13.5px;
+  color: var(--ant-color-text-secondary);
+  white-space: nowrap;
+}
+
+.scripts-doc-link {
+  width: 28px;
+  height: 28px;
+  font-size: 15px;
+  color: var(--ant-color-text-tertiary);
+}
+
+.scripts-doc-link:hover {
+  color: var(--ant-color-primary);
+}
+
+.scripts-toggle-all {
+  border-radius: 10px;
+}
+
 .script-list-error {
   margin-bottom: 16px;
 }
@@ -404,6 +432,7 @@ const handleToggleUserStatus = async (user: ScriptListUser) => {
 .link {
   display: inline-flex;
   align-items: center;
+  border-radius: 10px;
 }
 
 .link .anticon {
@@ -421,6 +450,17 @@ const handleToggleUserStatus = async (user: ScriptListUser) => {
 
 .script-search {
   width: 100%;
-  max-width: 360px;
+  max-width: 268px;
+  border-radius: 10px;
+}
+
+@media (max-width: 720px) {
+  .scripts-counts {
+    font-size: 12.5px;
+  }
+
+  .script-search {
+    max-width: 100%;
+  }
 }
 </style>

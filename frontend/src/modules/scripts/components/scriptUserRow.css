@@ -9,42 +9,54 @@
 .user-item {
   display: flex;
   align-items: center;
-  gap: 12px;
-  padding: 10px var(--app-page-content-padding);
-  border-bottom: 1px solid var(--app-page-divider-color);
-  min-height: 72px;
-  transition: background-color 0.15s;
+  gap: 8px;
+  padding: 11px 9px 11px 11px;
+  min-width: 0;
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--ant-color-fill-tertiary) 58%, var(--ant-color-bg-container));
+  border: 1px solid transparent;
+  transition:
+    background-color 0.14s ease,
+    border-color 0.14s ease,
+    opacity 0.14s ease;
 }
 
-/* 行很宽，悬停时整行提亮，从左边的信息看到右边的操作不串行 */
 .user-item:hover {
-  background: var(--ant-color-fill-quaternary);
+  background: color-mix(in srgb, var(--ant-color-fill-tertiary) 88%, var(--ant-color-bg-container));
+}
+
+.user-item.is-disabled {
+  background: transparent;
+  border-color: var(--ant-color-border-secondary);
+}
+
+/* 仅压暗已禁用账号的信息，保留操作按钮的可读性 */
+.user-item.is-disabled .user-info {
+  opacity: 0.56;
 }
 
 .user-drag-handle {
-  width: 16px;
-  height: 20px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  color: var(--ant-color-text-tertiary);
-  background: transparent;
-  border: none;
-  cursor: move;
-  flex-shrink: 0;
+  flex: none;
+  width: 14px;
+  height: 28px;
+  display: grid;
+  place-items: center;
+  margin-left: -4px;
+  color: var(--ant-color-text-quaternary);
+  opacity: 0.6;
+  font-size: 13px;
+  cursor: grab;
   user-select: none;
+  touch-action: none;
+}
+
+.user-drag-handle:hover {
+  opacity: 1;
+  color: var(--ant-color-text-secondary);
 }
 
 .user-drag-handle:active {
-  cursor: move;
-}
-
-.user-drag-handle:hover .script-drag-dots {
-  opacity: 0.85;
-}
-
-.user-item:last-child {
-  border-bottom: none;
+  cursor: grabbing;
 }
 
 .user-info {
@@ -52,117 +64,222 @@
   min-width: 0;
   display: flex;
   flex-direction: column;
-  gap: 6px;
-}
-
-.user-details-row {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
+  gap: 7px;
 }
 
 .user-name-section {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 4px 12px;
+  column-gap: 6px;
+  row-gap: 4px;
+  min-width: 0;
 }
 
 .user-name {
-  font-size: 16px;
+  font-size: 14.5px;
   font-weight: 600;
-  line-height: 24px;
+  line-height: 22px;
   color: var(--ant-color-text);
+  overflow-wrap: anywhere;
+}
+
+.clickable-tag {
+  display: inline-flex;
+  align-items: center;
+  height: 21px;
+  padding: 0 6px;
+  border: none;
+  border-radius: 5px;
+  font: inherit;
+  font-size: 11.5px;
+  line-height: 1;
+  color: var(--ant-color-text-secondary);
+  background: var(--ant-color-fill-tertiary);
+  white-space: nowrap;
+  cursor: pointer;
+  user-select: none;
+  transition:
+    background-color 0.14s ease,
+    color 0.14s ease;
+}
+
+.clickable-tag:hover {
+  background: var(--ant-color-fill-secondary);
+  color: var(--ant-color-text);
+}
+
+.clickable-tag.opened {
+  color: var(--ant-color-primary);
+  background: var(--ant-color-primary-bg);
+}
+
+.clickable-tag:focus-visible,
+.tags-toggle:focus-visible {
+  outline: 2px solid var(--ant-color-primary);
+  outline-offset: 2px;
+}
+
+.user-config-summary {
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--ant-color-text-tertiary);
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 100%;
 }
 
 .user-info-tags {
   display: flex;
   flex-wrap: wrap;
-  gap: 6px;
+  gap: 4px 5px;
   align-items: center;
-}
-
-.user-config-summary {
-  display: inline-flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px;
-  font-size: 12px;
-  line-height: 18px;
-  color: var(--ant-color-text-secondary);
-  white-space: normal;
+  min-width: 0;
 }
 
 .info-tag {
-  display: inline-block;
-  max-width: 120px;
-  font-size: 11px;
-  font-weight: 500;
-  border-radius: 4px;
+  display: inline-flex;
+  align-items: center;
+  max-width: 148px;
+  height: 20px;
   margin: 0;
-  border: 1px solid rgba(0, 0, 0, 0.15);
+  padding-inline: 6px;
+  border-radius: 5px;
+  font-size: 11.5px;
+  line-height: 20px;
+  font-weight: 500;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.clickable-tag {
-  margin: 0;
-  font-size: 11px;
-  font-weight: 500;
-  border-radius: 4px;
-  color: var(--ant-color-primary);
-  background: var(--ant-color-primary-bg);
-  border: 1px solid var(--ant-color-primary-border);
-}
-
-.clickable-tag {
+.tags-toggle {
+  display: inline-flex;
+  align-items: center;
+  height: 20px;
+  padding: 0 6px;
+  border: none;
+  border-radius: 5px;
+  background: transparent;
+  font: inherit;
+  font-size: 11.5px;
+  line-height: 1;
+  font-weight: 550;
+  color: var(--ant-color-text-tertiary);
   cursor: pointer;
-  user-select: none;
+  transition:
+    background-color 0.14s ease,
+    color 0.14s ease;
 }
 
-/* 仅压暗已禁用账号的信息，保留操作按钮的可读性 */
-.user-item.is-disabled .user-info {
-  opacity: 0.5;
+.tags-toggle:hover {
+  color: var(--ant-color-primary);
+  background: var(--ant-color-fill-tertiary);
 }
 
 .user-controls {
   display: flex;
   align-items: center;
-  gap: 4px;
-  flex-shrink: 0;
+  gap: 2px;
+  flex: none;
 }
 
+/* 复用 SettingToggleButton 的状态与可访问语义，外观对齐概念稿胶囊开关 */
 .status-button {
-  --config-control-font-weight: 400;
-  margin-right: 8px;
+  --config-control-font-weight: 550;
+  --toggle-off-bg: var(--ant-color-fill-tertiary);
+  --toggle-on-bg: var(--ant-color-primary);
+  --toggle-on-text: var(--app-on-primary, #fff);
+
+  height: 27px;
+  min-width: 0;
+  padding: 0 8px 0 4px;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  border-radius: 14px;
+  border-color: transparent;
+  font-size: 12px;
+  line-height: 1;
+  box-shadow: none;
 }
 
-@media (max-width: 576px) {
-  .user-item {
-    padding: 12px;
-  }
+.status-button::before {
+  content: '';
+  width: 17px;
+  height: 17px;
+  flex: none;
+  border-radius: 50%;
+  background: var(--ant-color-text-quaternary);
+  transition: background-color 0.15s ease;
+}
 
-  .user-details-row {
+.status-button.setting-toggle-button--on {
+  border-color: transparent;
+}
+
+.status-button.setting-toggle-button--on::before {
+  background: var(--app-on-primary, #fff);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.16);
+}
+
+.user-edit-button {
+  height: 28px;
+  padding-inline: 7px;
+  border-radius: 7px;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--ant-color-text-secondary);
+}
+
+.user-edit-button:hover {
+  color: var(--ant-color-text);
+  background: var(--ant-color-fill-tertiary);
+}
+
+.user-delete-button {
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border-radius: 7px;
+  color: var(--ant-color-text-tertiary);
+}
+
+.user-delete-button:hover {
+  color: var(--ant-color-error);
+  background: color-mix(in srgb, var(--ant-color-error) 10%, transparent);
+}
+
+@media (max-width: 720px) {
+  .user-item {
+    padding: 10px 9px;
     gap: 6px;
   }
 
-  .user-name-section {
-    flex-direction: column;
+  .user-config-summary {
+    white-space: normal;
+  }
+
+  .user-edit-button {
+    padding-inline: 5px;
+  }
+
+  .user-edit-button :deep(.anticon) {
+    display: none;
+  }
+}
+
+@media (max-width: 520px) {
+  .user-item {
+    flex-wrap: wrap;
     align-items: flex-start;
-    gap: 4px;
   }
 
-  .user-name {
-    font-size: 15px;
-  }
-
-  .user-info-tags {
-    gap: 4px;
-  }
-
-  .info-tag {
-    font-size: 10px;
-    max-width: 100px;
+  .user-controls {
+    width: 100%;
+    justify-content: flex-end;
+    margin-top: 2px;
   }
 }

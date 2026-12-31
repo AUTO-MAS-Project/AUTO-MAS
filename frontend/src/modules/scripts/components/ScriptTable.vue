@@ -18,7 +18,8 @@
           <a-card
             :hoverable="false"
             class="script-card app-page-surface"
-            :body-style="{ padding: '0' }"
+            :class="{ 'is-collapsed': isUsersCollapsed(script.id) }"
+            :body-style="{ padding: '0', display: 'flex', flexDirection: 'column', flex: '1' }"
           >
             <!-- 脚本头部信息 -->
             <ScriptCardHeader
@@ -49,13 +50,10 @@
               </template>
             </a-alert>
 
-            <!-- 用户列表 -->
-            <div
-              v-if="!isUsersCollapsed(script.id) && script.users && script.users.length > 0"
-              class="users-section"
-            >
-              <!-- 使用vuedraggable包装用户列表 -->
+            <!-- 用户列表与底部添加入口 -->
+            <div v-if="!isUsersCollapsed(script.id)" class="users-section">
               <draggable
+                v-if="script.users && script.users.length > 0"
                 v-model="script.users"
                 item-key="id"
                 :animation="200"
@@ -71,6 +69,7 @@
                   <ScriptUserRow
                     :user="user"
                     :script="script"
+                    :can-reorder="script.users.length > 1 && !props.searching"
                     :account-expanded="expandedUserIds.has(user.id)"
                     :password-expanded="expandedUserPasswords.has(user.id)"
                     @toggle-disclosure="toggleDisclosure"
@@ -80,14 +79,30 @@
                   />
                 </template>
               </draggable>
-            </div>
 
-            <!-- 空状态 -->
-            <div
-              v-else-if="!script.usersLoadError && !isUsersCollapsed(script.id)"
-              class="empty-users"
-            >
-              <NoData :image-style="{ height: '120px' }" :description="false" />
+              <div v-else-if="!script.usersLoadError" class="empty-users">
+                <span class="empty-users-text">{{ t('core.scripts.empty.noUsers') }}</span>
+                <a-button
+                  type="text"
+                  size="small"
+                  class="inline-add-user"
+                  @click="emit('addUser', script)"
+                >
+                  <template #icon><PlusOutlined /></template>
+                  {{ t('core.comp.addUser') }}
+                </a-button>
+              </div>
+
+              <a-button
+                v-if="script.users && script.users.length > 0"
+                type="text"
+                size="small"
+                class="add-user-footer"
+                @click="emit('addUser', script)"
+              >
+                <template #icon><PlusOutlined /></template>
+                {{ t('core.comp.addUser') }}
+              </a-button>
             </div>
           </a-card>
         </div>
@@ -100,7 +115,8 @@ import ScriptCardHeader, {
   type ScriptCardAction,
 } from '@/modules/scripts/components/ScriptCardHeader.vue'
 import ScriptUserRow from '@/modules/scripts/components/ScriptUserRow.vue'
-import { ref, watch } from 'vue'
+import { PlusOutlined } from '@ant-design/icons-vue'
+import { computed, ref, watch } from 'vue'
 import { useStorage } from '@vueuse/core'
 import { useI18n } from 'vue-i18n'
 import { useConfirm } from '@/shared/composables/useConfirm'
@@ -175,6 +191,11 @@ const collapsedScriptIds = useStorage<Set<string>>(
 const isUsersCollapsed = (scriptId: string) =>
   !props.searching && collapsedScriptIds.value.has(scriptId)
 
+const allCollapsed = computed(
+  () =>
+    localScripts.value.length > 0 && localScripts.value.every(script => isUsersCollapsed(script.id))
+)
+
 // 账号信息展开状态管理 - 使用用户ID作为key
 const expandedUserIds = ref<Set<string>>(new Set())
 
@@ -213,6 +234,12 @@ const expandAllUsers = () => {
   collapsedScriptIds.value = new Set()
 }
 
+const toggleAllUsers = () => {
+  if (props.searching || localScripts.value.length === 0) return
+  if (allCollapsed.value) expandAllUsers()
+  else collapseAllUsers()
+}
+
 const onScriptDragEnd = async () => {
   if (props.searching) return
   const scriptIds = localScripts.value.map(s => s.id)
@@ -236,7 +263,7 @@ watch(
   },
   { immediate: true }
 )
-defineExpose({ collapseAllUsers, expandAllUsers })
+defineExpose({ collapseAllUsers, expandAllUsers, toggleAllUsers, allCollapsed })
 const toggleDisclosure = (userId: string, kind: 'account' | 'password') => {
   const set = kind === 'account' ? expandedUserIds.value : expandedUserPasswords.value
   if (set.has(userId)) set.delete(userId)
@@ -266,28 +293,52 @@ const handleCardAction = (action: ScriptCardAction, script: ScriptListItem) => {
 <style scoped src="@/modules/scripts/components/scriptListDrag.css"></style>
 <style scoped>
 .users-load-error {
-  margin: 16px 24px;
+  margin: 0 14px 12px;
 }
 
 .scripts-grid {
   width: 100%;
+  container-type: inline-size;
+  padding-bottom: 16px;
 }
+
 .draggable-scripts {
   width: 100%;
-  display: flex;
-  flex-direction: column;
-  gap: var(--app-page-content-gap);
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 14px;
+  align-items: stretch;
+  max-width: 820px;
+  margin-inline: auto;
+}
+
+/* 依据内容区可用宽度切换双列，兼顾侧栏宽度、分屏与桌面宽屏 */
+@container (min-width: 960px) {
+  .draggable-scripts {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 18px 20px;
+    max-width: 1840px;
+  }
+}
+
+@container (min-width: 960px) and (max-width: 1080px) {
+  .draggable-scripts {
+    gap: 16px;
+  }
 }
 
 .script-wrapper {
-  width: 100%;
+  min-width: 0;
   cursor: auto;
 }
 
 .script-ghost {
-  opacity: 0 !important;
-  background: transparent !important;
-  border-color: transparent !important;
+  opacity: 0.55 !important;
+}
+
+.script-ghost .script-card {
+  border-style: dashed !important;
+  border-color: var(--ant-color-primary) !important;
   box-shadow: none !important;
 }
 
@@ -296,7 +347,6 @@ const handleCardAction = (action: ScriptCardAction, script: ScriptListItem) => {
 }
 
 .script-drag {
-  transform: rotate(2deg);
   box-shadow: 0 12px 32px rgba(0, 0, 0, 0.2);
   z-index: 1000;
   opacity: 1 !important;
@@ -308,57 +358,58 @@ const handleCardAction = (action: ScriptCardAction, script: ScriptListItem) => {
   transition: none !important;
 }
 
+.users-section {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 0 14px 10px;
+  min-width: 0;
+}
+
 .users-list {
   width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
 }
 
 .user-ghost {
-  opacity: 0 !important;
-  background: transparent !important;
-  border-color: transparent !important;
-  box-shadow: none !important;
+  opacity: 0.5 !important;
 }
 
 .user-chosen {
   cursor: move !important;
-  background: var(--ant-color-primary-bg) !important;
 }
 
 .user-drag {
-  transform: rotate(1deg);
   box-shadow: 0 8px 24px rgba(0, 0, 0, 0.15);
   z-index: 999;
-  background: var(--ant-color-bg-container) !important;
   opacity: 1 !important;
   cursor: all-scroll !important;
 }
-.script-ghost .script-card:hover,
-.script-drag .script-card:hover {
-  transform: none !important;
-  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.2) !important;
-}
 
-.user-ghost:hover,
-.user-drag:hover {
-  background: var(--ant-color-primary-bg) !important;
-}
 .script-card {
   overflow: hidden;
   height: 100%;
   display: flex;
   flex-direction: column;
-}
-
-.script-card.app-page-surface:is(:hover, :has(:focus-visible), :has(.ant-dropdown-open)) {
-  border-color: var(--ant-color-primary);
-}
-
-.script-card {
+  border-radius: 15px;
+  border: 1px solid var(--ant-color-border-secondary);
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.025);
   transition:
     background-color 0.2s ease,
     backdrop-filter 0.2s ease,
-    box-shadow 0.2s ease,
-    border-color 0.2s ease;
+    box-shadow 0.16s ease,
+    border-color 0.16s ease;
+}
+
+.script-card.app-page-surface:is(:hover, :has(:focus-visible), :has(.ant-dropdown-open)) {
+  border-color: color-mix(in srgb, var(--ant-color-primary) 34%, var(--ant-color-border));
+  box-shadow:
+    0 8px 24px -16px color-mix(in srgb, var(--ant-color-primary) 42%, transparent),
+    0 1px 2px rgba(15, 23, 42, 0.04);
 }
 
 /* 带背景图的外观下，没被鼠标指着、里面也没有键盘焦点和展开菜单的托管卡片几乎透明，
@@ -370,21 +421,60 @@ html.appearance-background-custom
   backdrop-filter: none;
   box-shadow: none;
 }
-.users-section {
-  flex: 1;
-  display: flex;
-  flex-direction: column;
-}
+
 .empty-users {
-  flex: 1;
   display: flex;
   align-items: center;
-  justify-content: center;
-  padding: 40px 20px;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 14px;
+  border: 1px dashed var(--ant-color-border);
+  border-radius: 10px;
 }
-@media (max-width: 768px) {
-  .empty-users {
-    padding: 30px 16px;
+
+.empty-users-text {
+  font-size: 12.5px;
+  color: var(--ant-color-text-tertiary);
+}
+
+.inline-add-user {
+  height: 28px;
+  padding-inline: 8px;
+  border-radius: 7px;
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--ant-color-primary);
+  background: var(--ant-color-primary-bg);
+}
+
+.inline-add-user:hover {
+  background: var(--ant-color-primary-bg-hover);
+}
+
+.add-user-footer {
+  align-self: flex-start;
+  margin-top: auto;
+  height: 26px;
+  margin-left: 2px;
+  padding-inline: 7px;
+  border-radius: 7px;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--ant-color-text-tertiary);
+}
+
+.add-user-footer:hover {
+  color: var(--ant-color-primary);
+  background: var(--ant-color-fill-tertiary);
+}
+
+@media (max-width: 720px) {
+  .draggable-scripts {
+    gap: 12px;
+  }
+
+  .users-section {
+    padding: 0 12px 10px;
   }
 }
 </style>

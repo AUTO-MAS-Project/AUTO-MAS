@@ -8,8 +8,8 @@ import {
   EditOutlined,
   EllipsisOutlined,
   FileZipOutlined,
+  HolderOutlined,
   UpOutlined,
-  UserAddOutlined,
 } from '@ant-design/icons-vue'
 import ConfigSourceActions from '@/plugin-panel/widgets/ConfigSourceActions.vue'
 import type { ScriptListItem } from '@/modules/scripts/scriptListModel'
@@ -30,27 +30,41 @@ const emit = defineEmits<{
 }>()
 const { t } = useI18n()
 const script = computed(() => props.script)
+const typeLabel = computed(() => getScriptTypeLabel(script.value))
+const showTypePill = computed(
+  () => Boolean(typeLabel.value) && typeLabel.value !== script.value.name
+)
+const enabledCount = computed(
+  () => script.value.users.filter(user => user.info.enabled !== false).length
+)
+const allUsersDisabled = computed(() => script.value.users.length > 0 && enabledCount.value === 0)
+const showPartialEnabled = computed(
+  () =>
+    script.value.users.length > 1 &&
+    enabledCount.value > 0 &&
+    enabledCount.value < script.value.users.length
+)
 const { exportingScriptId, exportSpecialtyIssueReport, reportLabel } = useSpecialtyIssueReport(
   window.electronAPI.getLogger('专项问题包')
 )
 const issueReportLabel = computed(() => reportLabel(script.value))
-const handleEdit = (script: ScriptListItem) => emit('action', 'edit', script)
-const handleAddUser = (script: ScriptListItem) => emit('action', 'addUser', script)
-const handleCopy = (script: ScriptListItem) => emit('action', 'copy', script)
-const handleDeleteConfirm = (script: ScriptListItem) => emit('action', 'delete', script)
+const handleEdit = (item: ScriptListItem) => emit('action', 'edit', item)
+const handleCopy = (item: ScriptListItem) => emit('action', 'copy', item)
+const handleDeleteConfirm = (item: ScriptListItem) => emit('action', 'delete', item)
 </script>
 <script lang="ts">
 export type ScriptCardAction = 'startConfig' | 'viewConfig' | 'edit' | 'addUser' | 'copy' | 'delete'
 </script>
 <template>
-  <div class="script-header" :class="{ 'is-collapsed': props.collapsed }">
+  <header class="script-header" :class="{ 'is-collapsed': props.collapsed }">
     <div class="script-info">
       <span
+        v-if="!props.searching"
         class="script-drag-handle"
         :title="t('core.comp.dragReorder')"
         :aria-label="t('core.comp.dragReorder')"
       >
-        <span class="script-drag-dots" aria-hidden="true"></span>
+        <HolderOutlined aria-hidden="true" />
       </span>
       <div class="script-logo-container">
         <!-- 特调用注册表里声明的图标；通用 MaaFW 用项目自己的图标，取不到回退 MaaFW 图标 -->
@@ -64,20 +78,27 @@ export type ScriptCardAction = 'startConfig' | 'viewConfig' | 'edit' | 'addUser'
         <img
           v-else
           :src="script.iconSrc ?? getScriptLogo()"
-          :alt="getScriptTypeLabel(script)"
-          @error="fallbackToMaaFWLogo($event, getScriptLogo())"
+          :alt="typeLabel"
           class="script-logo"
+          @error="fallbackToMaaFWLogo($event, getScriptLogo())"
         />
       </div>
       <div class="script-details">
-        <h3 class="script-name">{{ script.name }}</h3>
-        <div class="script-summary">
-          <a-tag class="script-type">
-            {{ getScriptTypeLabel(script) }}
-          </a-tag>
-          <!-- 收起后也能看出这个托管下有几个账号 -->
-          <span v-if="!script.usersLoadError" class="script-user-count">
+        <div class="script-title-row">
+          <h3 class="script-name" :title="script.name">{{ script.name }}</h3>
+          <span v-if="showTypePill" class="script-type">{{ typeLabel }}</span>
+        </div>
+        <!-- 收起后也能看出这个托管下有几个账号与启用状态 -->
+        <div v-if="!script.usersLoadError" class="script-summary">
+          <span class="presence-dot" :class="{ off: enabledCount === 0 }" aria-hidden="true"></span>
+          <span class="script-user-count">
             {{ t('core.scripts.userCount', { count: script.users.length }, script.users.length) }}
+          </span>
+          <span v-if="showPartialEnabled" class="script-status-note">
+            · {{ t('core.scripts.enabledCount', { count: enabledCount }) }}
+          </span>
+          <span v-else-if="allUsersDisabled" class="script-status-note">
+            · {{ t('core.scripts.allDisabled') }}
           </span>
         </div>
       </div>
@@ -91,25 +112,13 @@ export type ScriptCardAction = 'startConfig' | 'viewConfig' | 'edit' | 'addUser'
         :disabled="props.configuring"
         @start="emit('action', $event === 'view' ? 'viewConfig' : 'startConfig', script)"
       />
-      <a-button size="middle" @click="handleEdit(script)">
+      <a-button type="text" size="middle" class="header-chip-button" @click="handleEdit(script)">
         <template #icon>
           <EditOutlined />
         </template>
         {{ t('core.comp.editScript') }}
       </a-button>
-      <a-button
-        type="primary"
-        ghost
-        size="middle"
-        class="action-button"
-        @click="handleAddUser(script)"
-      >
-        <template #icon>
-          <UserAddOutlined />
-        </template>
-        {{ t('core.comp.addUser') }}
-      </a-button>
-      <a-dropdown :trigger="['click']">
+      <a-dropdown :trigger="['click']" placement="bottomRight">
         <a-button
           type="text"
           size="middle"
@@ -161,6 +170,7 @@ export type ScriptCardAction = 'startConfig' | 'viewConfig' | 'edit' | 'addUser'
           class="action-button"
           :disabled="props.searching"
           :aria-label="props.collapsed ? t('core.comp.expandUsers') : t('core.comp.collapseUsers')"
+          :aria-expanded="!props.collapsed"
           @click="emit('toggleUsers', script.id)"
         >
           <template #icon>
@@ -170,7 +180,7 @@ export type ScriptCardAction = 'startConfig' | 'viewConfig' | 'edit' | 'addUser'
         </a-button>
       </a-tooltip>
     </div>
-  </div>
+  </header>
 </template>
 <style scoped src="./scriptCardHeader.css"></style>
 <style scoped src="./scriptListDrag.css"></style>

@@ -5,65 +5,77 @@
 .script-drag .script-drag-handle * {
   cursor: grabbing !important;
 }
+
 .script-header {
   container-type: inline-size;
   display: flex;
   align-items: center;
   justify-content: space-between;
-  flex-wrap: wrap;
-  gap: 12px;
-  padding: var(--app-page-content-padding);
-  border-bottom: 1px solid var(--app-page-divider-color);
+  gap: 9px;
+  padding: 15px 14px 13px 10px;
+  min-width: 0;
 }
 
-/* 收起后下面没有账号行，不留这条线 */
 .script-header.is-collapsed {
-  border-bottom-color: transparent;
+  padding-bottom: 15px;
 }
 
 .script-info {
   display: flex;
   align-items: center;
-  gap: 12px;
-  flex: 1 1 210px;
+  gap: 9px;
+  flex: 1 1 0;
   min-width: 0;
 }
 
 .script-drag-handle {
-  width: 16px;
-  height: 20px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  color: var(--ant-color-text-tertiary);
-  background: transparent;
-  border: none;
-  cursor: move;
-  flex-shrink: 0;
+  flex: none;
+  width: 18px;
+  height: 32px;
+  display: grid;
+  place-items: center;
+  border-radius: 6px;
+  color: var(--ant-color-text-quaternary);
+  opacity: 0.6;
+  font-size: 14px;
+  cursor: grab;
+  transition:
+    opacity 0.14s ease,
+    background-color 0.14s ease,
+    color 0.14s ease;
   user-select: none;
+  touch-action: none;
+}
+
+.script-drag-handle:hover {
+  opacity: 1;
+  background: var(--ant-color-fill-tertiary);
+  color: var(--ant-color-text-secondary);
 }
 
 .script-drag-handle:active {
-  cursor: move;
+  cursor: grabbing;
 }
 
 .script-logo-container {
-  width: 48px;
-  height: 48px;
+  width: 44px;
+  height: 44px;
   border-radius: 12px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  background: var(--ant-color-bg-layout);
-  border: 1px solid var(--ant-color-border);
+  display: grid;
+  place-items: center;
+  background: color-mix(in srgb, var(--ant-color-primary) 8%, var(--ant-color-bg-container));
+  border: 1px solid
+    color-mix(in srgb, var(--ant-color-primary) 16%, var(--ant-color-border-secondary));
   overflow: hidden;
-  flex-shrink: 0;
+  flex: none;
 }
 
 .script-logo {
-  width: 36px;
-  height: 36px;
+  width: 31px;
+  height: 31px;
   object-fit: contain;
+  border-radius: 7px;
+  display: block;
 }
 
 .script-details {
@@ -71,95 +83,135 @@
   min-width: 0;
 }
 
+.script-title-row {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+
 .script-name {
-  margin: 0 0 6px 0;
-  font-size: 18px;
-  font-weight: 600;
+  margin: 0;
+  font-size: 16px;
+  line-height: 22px;
+  font-weight: 650;
+  letter-spacing: -0.012em;
   color: var(--ant-color-text);
-  line-height: 1.3;
-  word-break: break-word;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.script-type {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  height: 19px;
+  padding: 0 7px;
+  border-radius: 6px;
+  font-size: 11px;
+  line-height: 1;
+  font-weight: 550;
+  color: var(--ant-color-text-secondary);
+  background: var(--ant-color-fill-tertiary);
+  white-space: nowrap;
 }
 
 .script-summary {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 5px;
+  margin-top: 3px;
+  font-size: 12.5px;
+  line-height: 18px;
+  color: var(--ant-color-text-tertiary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
-.script-type {
-  margin: 0;
-  font-size: 12px;
-  font-weight: 500;
-  border-radius: 6px;
-  border: 1px solid rgba(0, 0, 0, 0.15);
+.presence-dot {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--ant-color-success);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--ant-color-success) 16%, transparent);
 }
 
-.script-user-count {
-  font-size: 12px;
-  line-height: 20px;
-  color: var(--ant-color-text-secondary);
+.presence-dot.off {
+  background: var(--ant-color-text-quaternary);
+  box-shadow: none;
 }
 
-/* 操作区整体换行，避免将下拉按钮与右侧操作拆开。 */
+.script-user-count,
+.script-status-note {
+  white-space: nowrap;
+}
+
 .header-actions {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 2px;
   flex: none;
   white-space: nowrap;
-  max-width: 100%;
+}
+
+.header-actions :deep(.config-source-action.ant-btn),
+.header-actions :deep(.config-source-action .ant-btn) {
+  height: 30px;
+  padding-inline: 8px;
+  border-radius: 8px;
+  font-size: 12.5px;
+  border-color: transparent;
+}
+
+.header-actions :deep(.config-source-action .ant-btn-icon-only) {
+  padding-inline: 0;
+  width: 24px;
+}
+
+.header-chip-button {
+  height: 30px;
+  padding-inline: 8px;
+  border-radius: 8px;
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--ant-color-text-secondary);
+}
+
+.header-chip-button:hover {
+  color: var(--ant-color-text);
+  background: var(--ant-color-fill-tertiary);
 }
 
 .action-button {
+  width: 30px;
+  height: 30px;
+  padding: 0;
   border-radius: 8px;
-}
-@container (max-width: 700px) {
-  .header-actions {
-    gap: 6px;
-  }
-
-  .header-actions :deep(.ant-btn:not(.ant-btn-icon-only)) {
-    padding-inline: 8px;
-  }
+  color: var(--ant-color-text-tertiary);
 }
 
-@container (max-width: 410px) {
-  .header-actions {
-    gap: 4px;
-    overflow-x: auto;
-  }
-
-  .header-actions :deep(.ant-btn:not(.ant-btn-icon-only)) {
-    padding-inline: 5px;
-    font-size: 12px;
-  }
+.action-button:hover:not(:disabled) {
+  color: var(--ant-color-text);
+  background: var(--ant-color-fill-tertiary);
 }
 
-@media (max-width: 768px) {
+@container (max-width: 560px) {
   .script-header {
-    padding: var(--app-page-content-padding) var(--app-page-content-padding) 12px;
-    flex-direction: column;
-    align-items: flex-start;
-    gap: 12px;
+    padding: 14px 12px 12px 8px;
+    gap: 7px;
   }
 
-  .script-info {
-    flex: none;
-  }
-
-  .script-name {
-    font-size: 16px;
-  }
-}
-
-@media (max-width: 576px) {
-  .script-info {
-    gap: 8px;
+  .script-drag-handle {
+    width: 15px;
   }
 
   .script-logo-container {
     width: 40px;
     height: 40px;
+    border-radius: 11px;
   }
 
   .script-logo {
@@ -168,6 +220,39 @@
   }
 
   .script-name {
-    font-size: 15px;
+    font-size: 15.5px;
+  }
+
+  .header-actions {
+    gap: 0;
+  }
+
+  .header-chip-button {
+    padding-inline: 6px;
+  }
+
+  .header-actions :deep(.config-source-action.ant-btn),
+  .header-actions :deep(.config-source-action .ant-btn) {
+    padding-inline: 6px;
+  }
+
+  .action-button {
+    width: 28px;
+  }
+}
+
+@container (max-width: 430px) {
+  .script-header {
+    flex-wrap: wrap;
+    padding: 13px 12px 11px 10px;
+  }
+
+  .script-info {
+    flex: 1 1 100%;
+  }
+
+  .header-actions {
+    width: 100%;
+    justify-content: flex-end;
   }
 }
