@@ -24,9 +24,25 @@ python scripts/prepare-developer-backend.py --source . --base '<安装目录>' -
 
 - **数据与实例隔离**：使用源码侧独立配置和数据，开发端口默认 `36164`，浏览器数据、单实例锁和快捷键与日常实例分开。
 - **自动调度默认暂停**：防止误触日常任务；如需测试自动调度，显式设置 `AUTO_MAS_DEVELOPER_AUTOMATION=1`。手动点击运行仍会执行配置里的真实脚本与账号。
-- **Python 环境复用**：直接复用安装目录下的 `runtime/environment/venv`（不创建 `.venv`，不执行 `uv sync`），源码依赖须与发行环境兼容；插件依赖仍落在开发数据目录。
+- **Python 环境复用**：源码与发行版共用安装目录下的 `runtime/environment/venv` 及其中的发行插件。开发数据根只保存自己的配置、数据和本地源码插件。请使用已具备所需插件的专用测试包，在该包正常启动时通过受管流程准备插件。不要对它执行 `uv sync` 或下方的开发迁移脚本。
 - **桌面更新与恢复日常模式**：开发模式下暂停桌面应用更新且禁报匿名统计。关闭开发实例后，从不含 `AUTO_MAS_BACKEND_REPO` 的环境正常启动即恢复日常模式。
 - **未打包开发 Electron**：使用 `AUTO_MAS_BACKEND_RUNTIME_ROOT` 指定要复用的发行目录。
+
+## 独立源码环境的旧插件迁移
+
+Linux、Intel Mac 或直接运行源码后端时，`yarn backend` 从当前 Python 环境加载发行插件。开发模式关闭在线插件批次。旧档案的插件若只在 `plugins/pypi/site-packages`，启动时可能提示缺少必需插件。先关闭开发实例，确认没有设置 `AUTO_MAS_BACKEND_REPO`，在仓库根目录使用独立的开发环境。首次创建环境用 `uv sync --locked --group dev`。已有环境需要同步时加 `--inexact`，避免移除锁外的插件。
+
+```sh
+# 默认读取当前检出的旧档案。只列出需要的发行包，不联网、不安装。
+uv run --no-sync python scripts/prepare_dev_plugins.py
+# 用可信目录中的同版本 wheel 预检，确认打印的目标环境和清单后执行。
+uv run --no-sync python scripts/prepare_dev_plugins.py --wheel-dir ./wheels
+uv run --no-sync python scripts/prepare_dev_plugins.py --wheel-dir ./wheels --apply
+```
+
+旧档案在其他位置时加 `--data-root <含 plugins 的目录>`。也可将 `--wheel-dir ./wheels` 换成 `--from-pypi`，按旧包名与版本查询 PyPI，排除已撤回的制品并核对下载摘要。私有包请用本地 wheel。若配置了 `UV_PROJECT_ENVIRONMENT`，该目录会成为安装目标，其他共用它的工作树也会看到这些插件。
+
+脚本保留原目录，只迁移带插件或共享库标记的发行包，按当前源码 SDK 核对插件身份和依赖。旧安装未完成时，先用旧版完成安装或恢复现场。缺包、版本冲突或 SDK 不兼容时按提示准备匹配的环境，脚本不会替换宿主依赖。完成后在 `frontend/` 下用 `yarn backend` 和 `yarn dev:frontend` 启动。
 
 ## 精简 worktree（可选）
 
