@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import FieldLabelWithHint from '@/shared/ui/FieldLabelWithHint.vue'
 import { useI18n } from 'vue-i18n'
-import { BookOutlined, BugOutlined, QuestionCircleOutlined } from '@ant-design/icons-vue'
+import { BookOutlined, BugOutlined } from '@ant-design/icons-vue'
 import { ref, watch } from 'vue'
 import LogRuleCard from './LogRuleCard.vue'
 import type { PushLogPattern, PushLogPatternType } from '../composables/usePushLogPatterns'
@@ -136,16 +136,13 @@ const logTypeOptions = [
         <a-col :span="24">
           <a-form-item class="compact-form-item">
             <template #label>
-              <a-tooltip :title="t('core.edit.requiredEmptyValueDisables2')">
-                <span class="form-label">
-                  {{ t('core.edit.keyword') }}
-                  <QuestionCircleOutlined class="help-icon" />
-                  <span class="doc-link" @click.stop="$emit('open-docs', 'split')">
-                    <BookOutlined />
-                    {{ t('core.edit.documentation') }}
-                  </span>
-                </span>
-              </a-tooltip>
+              <FieldLabelWithHint
+                :text="t('core.edit.keyword')"
+                :hint="t('core.edit.requiredEmptyValueDisables2')"
+              />
+              <a-button type="link" size="small" @click.stop="$emit('open-docs', 'split')"
+                ><BookOutlined />{{ t('core.edit.documentation') }}</a-button
+              >
             </template>
             <a-input
               v-model:value="local.match"
@@ -208,16 +205,13 @@ const logTypeOptions = [
         <a-col :span="24">
           <a-form-item class="compact-form-item">
             <template #label>
-              <a-tooltip :title="t('core.edit.requiredEmptyValueDisables4')">
-                <span class="form-label">
-                  {{ t('core.edit.matchPattern') }}
-                  <QuestionCircleOutlined class="help-icon" />
-                  <span class="doc-link" @click.stop="$emit('open-docs', 'regex')">
-                    <BookOutlined />
-                    {{ t('core.edit.documentation') }}
-                  </span>
-                </span>
-              </a-tooltip>
+              <FieldLabelWithHint
+                :text="t('core.edit.matchPattern')"
+                :hint="t('core.edit.requiredEmptyValueDisables4')"
+              />
+              <a-button type="link" size="small" @click.stop="$emit('open-docs', 'regex')"
+                ><BookOutlined />{{ t('core.edit.documentation') }}</a-button
+              >
             </template>
             <a-input
               v-model:value="local.match"
@@ -230,16 +224,13 @@ const logTypeOptions = [
         <a-col :span="24">
           <a-form-item class="compact-form-item">
             <template #label>
-              <a-tooltip :title="t('core.edit.expressionSyntaxHint')">
-                <span class="form-label">
-                  {{ t('core.edit.extractionPattern') }}
-                  <QuestionCircleOutlined class="help-icon" />
-                  <span class="doc-link" @click.stop="$emit('open-docs', 'expression')">
-                    <BookOutlined />
-                    {{ t('core.edit.documentation') }}
-                  </span>
-                </span>
-              </a-tooltip>
+              <FieldLabelWithHint
+                :text="t('core.edit.extractionPattern')"
+                :hint="t('core.edit.expressionSyntaxHint')"
+              />
+              <a-button type="link" size="small" @click.stop="$emit('open-docs', 'expression')"
+                ><BookOutlined />{{ t('core.edit.documentation') }}</a-button
+              >
             </template>
             <a-input
               v-model:value="local.extract"
@@ -292,16 +283,13 @@ const logTypeOptions = [
         <a-col :span="20">
           <a-form-item class="compact-form-item">
             <template #label>
-              <a-tooltip :title="t('core.edit.windowExtractionHint')">
-                <span class="form-label">
-                  {{ t('core.edit.extractionPattern') }}
-                  <QuestionCircleOutlined class="help-icon" />
-                  <span class="doc-link" @click.stop="$emit('open-docs', 'expression')">
-                    <BookOutlined />
-                    {{ t('core.edit.documentation') }}
-                  </span>
-                </span>
-              </a-tooltip>
+              <FieldLabelWithHint
+                :text="t('core.edit.extractionPattern')"
+                :hint="t('core.edit.windowExtractionHint')"
+              />
+              <a-button type="link" size="small" @click.stop="$emit('open-docs', 'expression')"
+                ><BookOutlined />{{ t('core.edit.documentation') }}</a-button
+              >
             </template>
             <a-input
               v-model:value="local.extract"
@@ -314,9 +302,10 @@ const logTypeOptions = [
         <a-col :span="4">
           <a-form-item class="compact-form-item">
             <template #label>
-              <a-tooltip :title="t('core.edit.maximumLinesWindowBefore')">
-                <span class="form-label">{{ t('core.edit.maximumLines') }}</span>
-              </a-tooltip>
+              <FieldLabelWithHint
+                :text="t('core.edit.maximumLines')"
+                :hint="t('core.edit.maximumLinesWindowBefore')"
+              />
             </template>
             <a-input-number
               v-model:value="local.maxLines"
@@ -335,7 +324,7 @@ const logTypeOptions = [
     <template #footer>
       <div class="rule-footer-content">
         <div class="footer-left">
-          <span class="footer-type-tag">{{ getPatternTypeLabel(local.type) }}</span>
+          <a-tag>{{ getPatternTypeLabel(local.type) }}</a-tag>
           <span class="footer-hint">{{ getPatternTypeHint(local.type) }}</span>
         </div>
         <div class="footer-right">
@@ -414,48 +403,8 @@ const logTypeOptions = [
   justify-content: flex-end;
 }
 
-.footer-type-tag {
-  flex-shrink: 0;
-  display: inline-flex;
-  align-items: center;
-  height: 22px;
-  padding: 0 8px;
-  font-size: 12px;
-  line-height: 20px;
-  border: 1px solid var(--ant-color-border);
-  border-radius: 4px;
-  color: var(--ant-color-text-secondary);
-  background: transparent;
-  white-space: nowrap;
-}
-
 .footer-hint {
   font-size: 12px;
   color: var(--ant-color-text-secondary);
-}
-
-.form-label {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-}
-
-.help-icon {
-  color: var(--ant-color-text-tertiary);
-  font-size: 12px;
-}
-
-.doc-link {
-  display: inline-flex;
-  align-items: center;
-  gap: 2px;
-  margin-left: 8px;
-  color: var(--ant-color-primary);
-  font-size: 12px;
-  cursor: pointer;
-}
-
-.doc-link:hover {
-  text-decoration: underline;
 }
 </style>

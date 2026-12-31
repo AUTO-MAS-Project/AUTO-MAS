@@ -274,7 +274,6 @@ onUnmounted(() => {
           size="large"
           :maxlength="50"
           show-count
-          class="modern-input"
         />
       </a-form-item>
 
@@ -286,7 +285,6 @@ onUnmounted(() => {
           :rows="4"
           :maxlength="200"
           show-count
-          class="modern-textarea"
         />
       </a-form-item>
 
@@ -368,8 +366,6 @@ onUnmounted(() => {
     </a-form>
   </AppModal>
 </template>
-<style scoped src="@/shared/styles/scriptEditForm.css"></style>
-<style scoped src="@/shared/styles/scriptEdit.css"></style>
 <style scoped>
 /* 分享弹窗 */
 .share-auth-alert,

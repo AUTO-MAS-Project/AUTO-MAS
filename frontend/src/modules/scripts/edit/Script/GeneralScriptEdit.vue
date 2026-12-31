@@ -70,7 +70,6 @@
               <a-input
                 v-model:value="generalConfig.Script.Arguments"
                 :placeholder="t('core.edit.enterScriptLaunchArguments')"
-                class="modern-input"
                 @blur="handleChange('Script', 'Arguments', generalConfig.Script.Arguments)"
               />
             </a-form-item>
@@ -80,18 +79,15 @@
           <a-col :xs="24" :md="12">
             <a-form-item name="configPath" :rules="rules.configPath">
               <template #label>
-                <a-tooltip
-                  :title="
+                <FieldLabelWithHint
+                  :text="t('core.edit.configurationFilePath')"
+                  :hint="
                     generalConfig.Script.ConfigPathMode === 'Folder'
                       ? t('core.edit.pathFolderHoldingScript')
                       : t('core.edit.pathScriptConfigurationFile')
                   "
-                >
-                  <span class="form-label">
-                    {{ t('core.edit.configurationFilePath') }}
-                    <QuestionCircleOutlined class="help-icon" />
-                  </span>
-                </a-tooltip>
+                  variant="form"
+                />
               </template>
               <PathPickerField
                 v-model="formData.configPath"
@@ -169,7 +165,6 @@
               <a-input
                 v-model:value="generalConfig.Script.TrackProcessName"
                 :placeholder="t('core.edit.enterProcessNameTrack')"
-                class="modern-input"
                 @blur="
                   handleChange('Script', 'TrackProcessName', generalConfig.Script.TrackProcessName)
                 "
@@ -219,7 +214,6 @@
               <a-input
                 v-model:value="generalConfig.Script.TrackProcessCmdline"
                 :placeholder="t('core.edit.enterProcessCommandLine')"
-                class="modern-input"
                 @blur="
                   handleChange(
                     'Script',
@@ -253,20 +247,18 @@
           <a-col :xs="24" :md="12">
             <a-form-item>
               <template #label>
-                <span class="form-label">
-                  {{ t('core.edit.logFileNameFormat') }}
-                  <a-tooltip :title="t('core.edit.formatLogFileName')">
-                    <QuestionCircleOutlined class="help-icon" />
-                  </a-tooltip>
-                  <a-tooltip :title="t('core.edit.mxuLogsNamedBy')">
-                    <QuestionCircleOutlined class="help-icon" style="margin-left: 2px" />
-                  </a-tooltip>
-                </span>
+                <a-space :size="8">
+                  <FieldLabelWithHint
+                    :text="t('core.edit.logFileNameFormat')"
+                    :hint="t('core.edit.formatLogFileName')"
+                    variant="form"
+                  />
+                  <FieldLabelWithHint :hint="t('core.edit.mxuLogsNamedBy')" variant="form" />
+                </a-space>
               </template>
               <a-input
                 v-model:value="generalConfig.Script.LogPathFormat"
                 :placeholder="t('core.edit.logFileNameFormat2')"
-                class="modern-input"
                 @blur="handleChange('Script', 'LogPathFormat', generalConfig.Script.LogPathFormat)"
               />
             </a-form-item>
@@ -289,7 +281,6 @@
               <a-input
                 v-model:value="formData.logTimeFormat"
                 :placeholder="t('core.edit.enterScriptLogTimestamp')"
-                class="modern-input"
                 @blur="handleChange('Script', 'LogTimeFormat', formData.logTimeFormat)"
               />
               <div class="format-preview">
@@ -316,7 +307,6 @@
               <a-input
                 v-model:value="generalConfig.Script.SuccessLog"
                 :placeholder="successLogPlaceholder"
-                class="modern-input"
                 @blur="handleChange('Script', 'SuccessLog', generalConfig.Script.SuccessLog)"
               >
                 <template #addonBefore>
@@ -349,7 +339,6 @@
               <a-input
                 v-model:value="formData.errorLog"
                 :placeholder="errorLogPlaceholder"
-                class="modern-input"
                 @blur="handleChange('Script', 'ErrorLog', formData.errorLog)"
               >
                 <template #addonBefore>
@@ -415,13 +404,11 @@
               <template #label>
                 <FieldLabelWithHint :text="t('core.edit.url')" variant="form" />
               </template>
-              <a-input-group class="path-input-group">
-                <a-input
-                  v-model:value="generalConfig.Game.URL"
-                  :placeholder="t('core.edit.enterUrlEG')"
-                  @blur="handleChange('Game', 'URL', generalConfig.Game.URL)"
-                />
-              </a-input-group>
+              <a-input
+                v-model:value="generalConfig.Game.URL"
+                :placeholder="t('core.edit.enterUrlEG')"
+                @blur="handleChange('Game', 'URL', generalConfig.Game.URL)"
+              />
             </a-form-item>
           </a-col>
           <!-- PC客户端独有的配置 -->
@@ -433,7 +420,6 @@
               <a-input
                 v-model:value="generalConfig.Game.Arguments"
                 :placeholder="t('core.edit.enterLaunchArguments')"
-                class="modern-input"
                 @blur="handleChange('Game', 'Arguments', generalConfig.Game.Arguments)"
               />
             </a-form-item>
@@ -447,7 +433,6 @@
                 v-model:value="generalConfig.Game.WaitTime"
                 :min="0"
                 :max="9999"
-                class="modern-number-input"
                 style="width: 100%"
                 @blur="handleChange('Game', 'WaitTime', generalConfig.Game.WaitTime)"
               />
@@ -466,7 +451,6 @@
               <a-input
                 v-model:value="generalConfig.Game.ProcessName"
                 :placeholder="t('core.edit.exampleStarrailExe')"
-                class="modern-input"
                 @blur="handleChange('Game', 'ProcessName', generalConfig.Game.ProcessName)"
               />
             </a-form-item>
@@ -534,7 +518,7 @@ import type { GeneralScriptConfig, ScriptType } from '@/core/scripts/script.ts'
 import { useScriptApi } from '@/core/scripts/useScriptApi.ts'
 import { provideLogPreview } from '@/core/logs/useGeneralLogPreview'
 import { useScriptSaveMutation } from '@/modules/scripts/useScriptSaveMutation'
-import { DeleteOutlined, QuestionCircleOutlined } from '@ant-design/icons-vue'
+import { DeleteOutlined } from '@ant-design/icons-vue'
 import LogTimestampSelector from '@/core/logs/LogTimestampSelector.vue'
 import LogHookConfig from './components/LogHookConfig.vue'
 import PushLogConfig from './components/PushLogConfig.vue'
@@ -1286,10 +1270,6 @@ const selectLogPath = async () => {
   }
 }
 </script>
-
-<style scoped src="@/shared/styles/scriptEditForm.css"></style>
-
-<style scoped src="@/shared/styles/scriptEdit.css"></style>
 
 <style scoped>
 .switch-tile-row {

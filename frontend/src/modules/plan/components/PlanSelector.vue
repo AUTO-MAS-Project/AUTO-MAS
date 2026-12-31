@@ -20,25 +20,8 @@
         @update:model-value="onReorder"
       >
         <template #item="{ element: plan }">
-          <div
-            class="plan-button"
-            :class="{ 'plan-button-active': plan.id === activePlanId }"
-            role="button"
-            tabindex="0"
-            @click="handlePlanClick(plan.id)"
-            @keydown.enter.prevent="handlePlanClick(plan.id)"
-            @keydown.space.prevent="handlePlanClick(plan.id)"
-          >
-            <span
-              class="plan-drag-handle"
-              role="button"
-              tabindex="0"
-              :aria-label="t('core.plan.drag')"
-              :title="t('core.plan.drag')"
-              @click.stop
-            >
-              <span class="plan-drag-dots" aria-hidden="true"></span>
-            </span>
+          <div class="plan-button" :class="{ 'plan-button-active': plan.id === activePlanId }">
+            <DragHandle class="plan-drag-handle" :title="t('core.plan.drag')" />
 
             <a-input
               v-if="editingPlanId === plan.id"
@@ -47,14 +30,28 @@
               size="small"
               :maxlength="50"
               :placeholder="t('core.plan.namePlaceholder')"
-              @click.stop
               @press-enter="finishRename"
               @blur="finishRename"
               @keydown.esc="cancelRename"
             />
-            <span v-else class="plan-name">{{ plan.name }}</span>
+            <a-button
+              v-else
+              type="text"
+              class="plan-name"
+              :aria-pressed="plan.id === activePlanId"
+              @click="handlePlanClick(plan.id)"
+            >
+              {{ plan.name }}
+              <a-tag v-if="hasMixedPlanTypes" color="blue" class="plan-type-tag">{{
+                plan.typeLabel
+              }}</a-tag>
+            </a-button>
 
-            <a-tag v-if="hasMixedPlanTypes()" size="small" color="blue" class="plan-type-tag">
+            <a-tag
+              v-if="hasMixedPlanTypes && editingPlanId === plan.id"
+              color="blue"
+              class="plan-type-tag"
+            >
               {{ plan.typeLabel }}
             </a-tag>
 
@@ -62,10 +59,9 @@
               v-if="editingPlanId !== plan.id"
               type="text"
               size="small"
-              class="plan-rename-btn"
               :aria-label="t('core.plan.rename')"
               :title="t('core.plan.rename')"
-              @click.stop="startRename(plan)"
+              @click="startRename(plan)"
             >
               <template #icon>
                 <EditOutlined />
@@ -79,7 +75,8 @@
 </template>
 
 <script setup lang="ts">
-import { nextTick, ref } from 'vue'
+import DragHandle from '@/core/ui/DragHandle.vue'
+import { computed, nextTick, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { EditOutlined } from '@ant-design/icons-vue'
 import draggable from 'vuedraggable'
@@ -145,12 +142,7 @@ const cancelRename = () => {
   editingPlanId.value = ''
 }
 
-const hasMixedPlanTypes = () => {
-  if (props.planList.length <= 1) return false
-
-  const firstType = props.planList[0].type
-  return !props.planList.every(plan => plan.type === firstType)
-}
+const hasMixedPlanTypes = computed(() => new Set(props.planList.map(plan => plan.type)).size > 1)
 </script>
 
 <style scoped>
@@ -166,6 +158,7 @@ const hasMixedPlanTypes = () => {
 
 .plan-button {
   min-width: 140px;
+  max-width: 100%;
   min-height: 40px;
   padding: 0 8px 0 4px;
   display: flex;
@@ -175,19 +168,6 @@ const hasMixedPlanTypes = () => {
   background: var(--ant-color-bg-container);
   border: 1px solid var(--ant-color-border);
   border-radius: 8px;
-  cursor: pointer;
-  transition: all 0.2s ease;
-}
-
-.plan-button:hover {
-  color: var(--ant-color-primary-hover);
-  border-color: var(--ant-color-primary-hover);
-}
-
-.plan-button:focus-visible {
-  outline: none;
-  border-color: var(--ant-color-primary);
-  box-shadow: 0 0 0 2px var(--ant-color-primary-bg);
 }
 
 .plan-button-active {
@@ -198,6 +178,9 @@ const hasMixedPlanTypes = () => {
 }
 
 .plan-name {
+  text-align: left;
+  color: inherit;
+  font-weight: inherit;
   flex: 1;
   min-width: 0;
   overflow: hidden;
@@ -205,55 +188,9 @@ const hasMixedPlanTypes = () => {
   white-space: nowrap;
 }
 
-.plan-drag-handle {
-  width: 20px;
-  height: 20px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  color: var(--ant-color-text-tertiary);
-  border-radius: 4px;
-  cursor: grab;
-  user-select: none;
-}
-
-.plan-drag-handle:focus-visible {
-  color: var(--ant-color-primary);
-  outline: none;
-}
-
-.plan-drag-handle:active,
-.plan-chosen .plan-drag-handle {
-  cursor: grabbing;
-}
-
-.plan-drag-dots {
-  width: 10px;
-  height: 16px;
-  display: block;
-  background-image: radial-gradient(currentColor 1.2px, transparent 1.2px);
-  background-size: 5px 5px;
-  opacity: 0.65;
-}
-
-.plan-drag-handle:hover .plan-drag-dots,
-.plan-drag-handle:focus-visible .plan-drag-dots {
-  opacity: 0.85;
-}
-
 .plan-rename-input {
   flex: 1;
   min-width: 120px;
-}
-
-.plan-rename-btn {
-  height: 20px;
-  padding: 0;
-  color: var(--ant-color-text-tertiary);
-}
-
-.plan-rename-btn:hover {
-  color: var(--ant-color-primary);
 }
 
 .plan-type-tag {

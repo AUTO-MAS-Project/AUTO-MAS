@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import DragHandle from '@/core/ui/DragHandle.vue'
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import {
@@ -45,13 +46,7 @@ export type ScriptCardAction = 'startConfig' | 'viewConfig' | 'edit' | 'addUser'
 <template>
   <div class="script-header" :class="{ 'is-collapsed': props.collapsed }">
     <div class="script-info">
-      <span
-        class="script-drag-handle"
-        :title="t('core.comp.dragReorder')"
-        :aria-label="t('core.comp.dragReorder')"
-      >
-        <span class="script-drag-dots" aria-hidden="true"></span>
-      </span>
+      <DragHandle class="script-drag-handle" :title="t('core.comp.dragReorder')" />
       <div class="script-logo-container">
         <!-- 特调用注册表里声明的图标；通用 MaaFW 用项目自己的图标，取不到回退 MaaFW 图标 -->
         <img
@@ -173,4 +168,3 @@ export type ScriptCardAction = 'startConfig' | 'viewConfig' | 'edit' | 'addUser'
   </div>
 </template>
 <style scoped src="./scriptCardHeader.css"></style>
-<style scoped src="./scriptListDrag.css"></style>

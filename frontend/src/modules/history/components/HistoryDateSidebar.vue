@@ -19,44 +19,42 @@
           </template>
 
           <div class="user-list">
-            <template v-for="group in dateGroup.groups" :key="group.script">
-              <div v-if="dateGroup.groups.length > 1" class="script-label" :title="group.label">
-                {{ group.label }}
-              </div>
-              <div
-                v-for="row in group.rows"
-                :key="row.key"
-                class="user-item"
-                :class="{ active: selectedUser === row.key }"
-                @click="$emit('select-user', row.key, row.userData)"
-              >
-                <UserOutlined class="user-icon" />
-                <span class="username">{{ row.username }}</span>
-                <span class="result-counts">
-                  <span
-                    class="result-count success-count"
-                    :class="{ 'is-zero': !row.successCount }"
-                    role="img"
-                    :aria-label="t('core.history.successCount', { count: row.successCount })"
-                    :title="t('core.history.successCount', { count: row.successCount })"
-                  >
-                    <CheckOutlined aria-hidden="true" />
-                    <span class="count-value" aria-hidden="true">{{ row.successCount }}</span>
-                  </span>
-                  <span
-                    class="result-count failure-count"
-                    :class="{ 'is-zero': !row.failureCount }"
-                    role="img"
-                    :aria-label="t('core.history.failureCount', { count: row.failureCount })"
-                    :title="t('core.history.failureCount', { count: row.failureCount })"
-                  >
-                    <CloseOutlined aria-hidden="true" />
-                    <span class="count-value" aria-hidden="true">{{ row.failureCount }}</span>
-                  </span>
+            <a-button
+              type="text"
+              block
+              :aria-pressed="selectedUser === row.key"
+              v-for="row in dateGroup.rows"
+              :key="row.key"
+              class="user-item"
+              :class="{ active: selectedUser === row.key }"
+              @click="$emit('select-user', row.key, row.userData)"
+            >
+              <UserOutlined class="user-icon" />
+              <span class="username">{{ row.username }}</span>
+              <span class="result-counts">
+                <span
+                  class="result-count success-count"
+                  :class="{ 'is-zero': !row.successCount }"
+                  role="img"
+                  :aria-label="t('core.history.successCount', { count: row.successCount })"
+                  :title="t('core.history.successCount', { count: row.successCount })"
+                >
+                  <CheckOutlined aria-hidden="true" />
+                  <span class="count-value" aria-hidden="true">{{ row.successCount }}</span>
                 </span>
-                <RightOutlined class="arrow-icon" />
-              </div>
-            </template>
+                <span
+                  class="result-count failure-count"
+                  :class="{ 'is-zero': !row.failureCount }"
+                  role="img"
+                  :aria-label="t('core.history.failureCount', { count: row.failureCount })"
+                  :title="t('core.history.failureCount', { count: row.failureCount })"
+                >
+                  <CloseOutlined aria-hidden="true" />
+                  <span class="count-value" aria-hidden="true">{{ row.failureCount }}</span>
+                </span>
+              </span>
+              <RightOutlined class="arrow-icon" />
+            </a-button>
           </div>
         </a-collapse-panel>
       </a-collapse>
@@ -103,19 +101,13 @@ const localActiveKeys = ref(props.activeKeys)
 const dateGroups = computed(() =>
   props.historyData.map(dateGroup => ({
     date: dateGroup.date,
-    groups: [
-      {
-        script: '',
-        label: '',
-        rows: Object.entries(dateGroup.users).map(([username, userData]) => ({
-          key: JSON.stringify([dateGroup.date, username]),
-          username,
-          userData,
-          successCount: (userData.index ?? []).filter(record => record.status === 'success').length,
-          failureCount: (userData.index ?? []).filter(record => record.status === 'error').length,
-        })),
-      },
-    ],
+    rows: Object.entries(dateGroup.users).map(([username, userData]) => ({
+      key: JSON.stringify([dateGroup.date, username]),
+      username,
+      userData,
+      successCount: (userData.index ?? []).filter(record => record.status === 'success').length,
+      failureCount: (userData.index ?? []).filter(record => record.status === 'error').length,
+    })),
   }))
 )
 
@@ -169,20 +161,6 @@ const formatDateGroup = (date: string) => formatHistoryGroupLabel(date)
   margin-bottom: 4px;
 }
 
-.date-panel :deep(.ant-collapse-header) {
-  padding: 10px 12px !important;
-  border-radius: 8px !important;
-  transition: background-color 0.2s;
-}
-
-.date-panel :deep(.ant-collapse-header:hover) {
-  background: var(--ant-color-fill-quaternary);
-}
-
-.date-panel :deep(.ant-collapse-content-box) {
-  padding: 4px 0 !important;
-}
-
 .date-header {
   display: flex;
   justify-content: space-between;
@@ -203,31 +181,13 @@ const formatDateGroup = (date: string) => formatHistoryGroupLabel(date)
   padding: 0 4px;
 }
 
-/* 托管分组标题：只在同一天里出现多个托管时才渲染，纯文字、不可点，不新增菜单层级 */
-.script-label {
-  padding: 8px 12px 0;
-  font-size: 11px;
-  font-weight: 600;
-  letter-spacing: 0.3px;
-  color: var(--ant-color-text-tertiary);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
 .user-item {
   display: flex;
   align-items: center;
   gap: 8px;
   padding: 10px 12px;
-  border-radius: 8px;
-  cursor: pointer;
-  transition: all 0.2s ease;
-  background: var(--ant-color-fill-quaternary);
-}
-
-.user-item:hover {
-  background: var(--ant-color-fill-tertiary);
+  height: auto;
+  text-align: left;
 }
 
 .user-item.active {

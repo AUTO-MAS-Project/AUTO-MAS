@@ -98,13 +98,6 @@ const clearTypeFilters = () => {
   gap: 10px;
 }
 
-.type-sections {
-  display: flex;
-  width: 100%;
-  flex-direction: column;
-  gap: 18px;
-}
-
 .type-section-heading {
   display: flex;
   align-items: center;
@@ -116,12 +109,6 @@ const clearTypeFilters = () => {
   color: var(--ant-color-text);
   font-size: 13px;
   font-weight: 600;
-}
-
-.type-section-count,
-.type-section-hint {
-  color: var(--ant-color-text-tertiary);
-  font-size: 11px;
 }
 
 .specialized-section {

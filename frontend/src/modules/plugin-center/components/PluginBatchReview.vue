@@ -1,14 +1,10 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
-import {
-  ArrowRightOutlined,
-  ClockCircleOutlined,
-  InfoCircleOutlined,
-  RightOutlined,
-} from '@ant-design/icons-vue'
+import { ArrowRightOutlined, ClockCircleOutlined } from '@ant-design/icons-vue'
 import type { ConflictPlugin } from '../../../../electron/services/runtime/pluginConflictReport'
 import { pluginBatchRows, type BatchRow } from '../pluginBatchModel'
+import PluginChangeTag from '@/core/plugins/PluginChangeTag.vue'
 import { usePluginCenter } from '../usePluginCenter'
 import type { PluginBatchController } from '../usePluginBatch'
 import PluginAvatar from './PluginAvatar.vue'
@@ -93,7 +89,7 @@ function toggleRemoval(name: string, checked: boolean) {
 <template>
   <div v-if="rows.items.length" class="line">
     <b
-      >{{ t('bootstrap.pluginBatch.changes') }}<span class="num">{{ rows.items.length }}</span></b
+      >{{ t('bootstrap.pluginBatch.changes') }} <a-tag>{{ rows.items.length }}</a-tag></b
     >
     <span v-if="!state.report" class="hint">{{
       t(confirming ? 'bootstrap.pluginBatch.finalHint' : 'bootstrap.pluginBatch.draftHint')
@@ -112,7 +108,7 @@ function toggleRemoval(name: string, checked: boolean) {
           row.next
         }}</span>
       </div>
-      <span class="badge" :class="row.action">{{ t(`bootstrap.pluginBatch.${row.action}`) }}</span>
+      <PluginChangeTag :action="row.action" />
       <a-button
         v-if="!confirming"
         type="text"
@@ -125,7 +121,7 @@ function toggleRemoval(name: string, checked: boolean) {
     </li>
   </ul>
   <p v-else-if="!rows.optional.length" class="hint">{{ t('bootstrap.pluginBatch.empty') }}</p>
-  <div v-if="linked.size" class="notice related">
+  <div v-if="linked.size" class="related">
     <p v-if="!confirming">{{ t('bootstrap.pluginBatch.mayRemove') }}</p>
     <div v-for="[name, roots] in linked" :key="name">
       <a-checkbox
@@ -153,11 +149,13 @@ function toggleRemoval(name: string, checked: boolean) {
     </div>
   </div>
   <template v-if="confirming">
-    <p v-for="(issue, index) in state.plan?.lifecycle?.blockers" :key="index" class="notice">
-      {{ issue.plugin }} · {{ issue.reason }}
-    </p>
-  </template>
-  <template v-if="confirming">
+    <a-alert
+      v-for="(issue, index) in state.plan?.lifecycle?.blockers"
+      :key="index"
+      type="warning"
+      show-icon
+      :message="`${issue.plugin} · ${issue.reason}`"
+    />
     <template v-for="step in state.plan?.lifecycle?.items" :key="step.name">
       <p v-if="step.action === 'unload' && !step.mounted">
         {{ t('bootstrap.pluginBatch.noInstance') }} · {{ nameOf(step.name) }}
@@ -165,7 +163,7 @@ function toggleRemoval(name: string, checked: boolean) {
       <p v-if="step.action === 'cascade'">
         {{ t('bootstrap.pluginBatch.paused') }} · {{ nameOf(step.name) }}
       </p>
-      <div v-if="step.cleanup.length" class="notice related">
+      <div v-if="step.cleanup.length" class="related">
         <b>{{ t('bootstrap.pluginBatch.cleanup') }} · {{ nameOf(step.name) }}</b>
         <div v-for="item in step.cleanup" :key="item.type + item.uid">
           {{ item.type }} · {{ item.uid }}
@@ -212,9 +210,12 @@ function toggleRemoval(name: string, checked: boolean) {
       }}
     </a-button>
   </template>
-  <div v-if="rows.uninstalls.length || rows.optional.length" class="notice">
-    <InfoCircleOutlined />{{ t('bootstrap.pluginBatch.preserveData') }}
-  </div>
+  <a-alert
+    v-if="rows.uninstalls.length || rows.optional.length"
+    type="info"
+    show-icon
+    :message="t('bootstrap.pluginBatch.preserveData')"
+  />
   <div v-if="showTasks" class="tasks">
     <div>
       <ClockCircleOutlined />{{
@@ -229,27 +230,28 @@ function toggleRemoval(name: string, checked: boolean) {
       t('bootstrap.pluginBatch.background')
     }}</span>
   </div>
-  <details v-if="dependencyCount" class="dependencies">
-    <summary>
-      <RightOutlined />{{
-        t('bootstrap.pluginConflict.dependencyChanges', { count: dependencyCount })
-      }}
-    </summary>
-    <div v-for="dep in rows.removed" :key="dep.packageName" class="dep">
-      {{ dep.packageName
-      }}<span>{{ dep.version }} · {{ t('bootstrap.pluginBatch.uninstall') }}</span>
-    </div>
-    <div v-for="dep in rows.dependencies" :key="dep.packageName" class="dep">
-      {{ dep.packageName
-      }}<span>{{ dep.installedVersion ? dep.installedVersion + ' → ' : '' }}{{ dep.version }}</span>
-    </div>
-  </details>
+  <a-collapse v-if="dependencyCount" ghost>
+    <a-collapse-panel
+      key="dependencies"
+      :header="t('bootstrap.pluginConflict.dependencyChanges', { count: dependencyCount })"
+    >
+      <div v-for="dep in rows.removed" :key="dep.packageName" class="dep">
+        {{ dep.packageName
+        }}<span>{{ dep.version }} · {{ t('bootstrap.pluginBatch.uninstall') }}</span>
+      </div>
+      <div v-for="dep in rows.dependencies" :key="dep.packageName" class="dep">
+        {{ dep.packageName
+        }}<span
+          >{{ dep.installedVersion ? dep.installedVersion + ' → ' : '' }}{{ dep.version }}</span
+        >
+      </div>
+    </a-collapse-panel></a-collapse
+  >
 </template>
 <style scoped>
 .line,
 .item,
 .version,
-.notice,
 .tasks,
 .tasks > div,
 .dep {
@@ -265,13 +267,6 @@ function toggleRemoval(name: string, checked: boolean) {
 }
 .line {
   margin: 0 0 10px;
-}
-.num {
-  margin-left: 8px;
-  background: var(--ant-color-fill-tertiary);
-  padding: 1px 7px;
-  border-radius: var(--ant-border-radius-sm);
-  font-size: 12px;
 }
 .second {
   margin-top: 18px;
@@ -301,7 +296,6 @@ function toggleRemoval(name: string, checked: boolean) {
 .hint,
 .muted,
 .desc span,
-.notice,
 .version .anticon {
   color: var(--ant-color-text-secondary);
 }
@@ -324,33 +318,18 @@ function toggleRemoval(name: string, checked: boolean) {
 .version .anticon {
   font-size: 12px;
 }
-.badge {
-  font-size: 12px;
-  border-radius: var(--ant-border-radius-sm);
-  padding: 2px 9px;
-}
-.update {
-  background: var(--ant-color-primary-bg);
-}
-.install {
-  background: var(--ant-color-success-bg);
-}
-.uninstall {
-  background: var(--ant-color-error-bg);
-}
 .withdraw {
   color: var(--ant-color-text-secondary);
   font-size: 13px;
 }
-.notice,
 .tasks > div {
   gap: 8px;
 }
-.notice {
+.related,
+.ant-alert {
   margin: 10px 0 0;
   font-size: 13px;
 }
-.notice .anticon,
 .tasks .anticon {
   color: var(--ant-color-primary);
 }
@@ -363,7 +342,7 @@ function toggleRemoval(name: string, checked: boolean) {
 .tasks :deep(.ant-radio-wrapper:last-child) {
   margin: 0;
 }
-.notice.related {
+.related {
   display: grid;
   gap: 6px;
   overflow-wrap: anywhere;

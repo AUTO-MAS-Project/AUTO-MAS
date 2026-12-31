@@ -1,53 +1,7 @@
-.log-rule-config {
-  width: 100%;
-}
-
-.log-rule-config-title {
-  cursor: pointer;
-  color: inherit;
-  transition: color 0.2s ease;
-}
-
-.log-rule-config-title:hover {
-  color: var(--ant-color-primary);
-}
-
-.log-rule-config-title-arrow {
-  font-size: 12px;
-  color: var(--ant-color-text-tertiary);
-  vertical-align: middle;
-  transition: transform 0.2s ease;
-}
-
-.log-rule-config-title-arrow.collapsed {
-  transform: rotate(-90deg);
-}
-
-/* 折叠时正文隐藏、底部 24px 留白随之消失，这里补回，避免与下一配置区贴太近 */
-.log-rule-config.collapsed .log-rule-config-header {
-  margin-bottom: 24px;
-}
-
-.log-rule-config-actions {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-}
-
 .log-rule-config-body {
   display: flex;
   flex-direction: column;
   gap: 16px;
-  padding-bottom: 24px;
-}
-
-.log-rule-config-disabled-tip {
-  padding: 10px 14px;
-  background: var(--ant-color-fill-quaternary);
-  border: 1px solid var(--ant-color-border-secondary);
-  border-radius: 6px;
-  color: var(--ant-color-text-secondary);
-  font-size: 13px;
 }
 
 .log-rule-list {

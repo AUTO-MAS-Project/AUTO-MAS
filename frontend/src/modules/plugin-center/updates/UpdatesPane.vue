@@ -1,13 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import {
-  CheckCircleOutlined,
-  DownOutlined,
-  ReloadOutlined,
-  RightOutlined,
-  UpOutlined,
-} from '@ant-design/icons-vue'
+import { CheckCircleOutlined, ReloadOutlined, RightOutlined } from '@ant-design/icons-vue'
 import PluginAvatar from '../components/PluginAvatar.vue'
 import PluginDetailDrawer from '../components/PluginDetailDrawer.vue'
 import PluginStatusTag from '../components/PluginStatusTag.vue'
@@ -35,7 +29,6 @@ const allLatest = computed(
 )
 
 const upToDateList = computed(() => upToDateEntries(data.market.value, data.installed.value))
-const upToDateOpen = ref(false)
 
 const selectedUid = ref<string | null>(null)
 watch(
@@ -178,24 +171,16 @@ const handleDrawerInstall = (entry: MarketEntryView) => {
             </button>
           </div>
 
-          <div v-if="upToDateList.length" class="updates-uptodate">
-            <button
-              type="button"
-              class="updates-uptodate-toggle"
-              :aria-expanded="upToDateOpen"
-              @click="upToDateOpen = !upToDateOpen"
+          <a-collapse v-if="upToDateList.length" ghost class="updates-uptodate">
+            <a-collapse-panel
+              key="current"
+              :header="t('core.plugins.updates.upToDateSection', { count: upToDateList.length })"
             >
-              <span>{{
-                t('core.plugins.updates.upToDateSection', { count: upToDateList.length })
-              }}</span>
-              <UpOutlined v-if="upToDateOpen" />
-              <DownOutlined v-else />
-            </button>
-            <div v-if="upToDateOpen" class="updates-uptodate-list">
-              <button
+              <a-button
                 v-for="item in upToDateList"
                 :key="item.uid"
-                type="button"
+                type="text"
+                block
                 class="updates-uptodate-item"
                 @click="drawerUid = item.uid"
               >
@@ -203,9 +188,9 @@ const handleDrawerInstall = (entry: MarketEntryView) => {
                 <span v-if="item.version" class="updates-uptodate-version"
                   >v{{ item.version }}</span
                 >
-              </button>
-            </div>
-          </div>
+              </a-button>
+            </a-collapse-panel>
+          </a-collapse>
         </div>
       </section>
 
@@ -428,54 +413,12 @@ const handleDrawerInstall = (entry: MarketEntryView) => {
   border-top: 1px solid var(--ant-color-border-secondary);
 }
 
-.updates-uptodate-toggle {
-  display: flex;
-  width: 100%;
-  padding: 6px 8px;
-  align-items: center;
-  justify-content: space-between;
-  border: 0;
-  border-radius: 8px;
-  background: transparent;
-  color: var(--ant-color-text-secondary);
-  font-size: 12px;
-  font-weight: 500;
-  cursor: pointer;
-}
-
-.updates-uptodate-toggle:hover {
-  background: var(--ant-color-fill-quaternary);
-  color: var(--ant-color-text);
-}
-
-.updates-uptodate-list {
-  display: flex;
-  margin-top: 6px;
-  flex-direction: column;
-  gap: 2px;
-}
-
 .updates-uptodate-item {
   display: flex;
-  width: 100%;
-  padding: 6px 8px;
-  align-items: center;
   justify-content: space-between;
+  align-items: center;
   gap: 8px;
-  border: 0;
-  border-radius: 6px;
-  background: transparent;
-  color: var(--ant-color-text-secondary);
-  font-size: 12px;
-  text-align: left;
-  cursor: pointer;
 }
-
-.updates-uptodate-item:hover {
-  background: var(--ant-color-fill-quaternary);
-  color: var(--ant-color-text);
-}
-
 .updates-uptodate-name {
   overflow: hidden;
   text-overflow: ellipsis;

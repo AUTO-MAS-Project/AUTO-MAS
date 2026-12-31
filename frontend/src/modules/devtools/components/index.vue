@@ -84,7 +84,7 @@ useEventListener(document, 'keydown', (event: KeyboardEvent) => {
   >
     <BugOutlined />
     <span>DEV</span>
-    <span class="devtools-connection-dot" :class="{ connected: state === 'open' }" />
+    <a-badge :status="state === 'open' ? 'success' : 'default'" />
   </a-button>
   <a-drawer
     :open="open"
@@ -136,16 +136,5 @@ useEventListener(document, 'keydown', (event: KeyboardEvent) => {
   height: 36px;
   box-shadow: var(--ant-box-shadow-secondary);
   font-family: var(--font-monospace);
-}
-
-.devtools-connection-dot {
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: var(--ant-color-text-tertiary);
-}
-
-.devtools-connection-dot.connected {
-  background: var(--ant-color-success);
 }
 </style>

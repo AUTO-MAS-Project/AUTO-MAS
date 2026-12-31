@@ -1,8 +1,9 @@
 <script setup lang="ts">
 import { useI18n } from 'vue-i18n'
-import { DownOutlined, PlusOutlined, QuestionCircleOutlined } from '@ant-design/icons-vue'
+import { DownOutlined, PlusOutlined } from '@ant-design/icons-vue'
 import { computed, ref } from 'vue'
 import draggable from 'vuedraggable'
+import { SectionCard, FieldLabelWithHint } from '@/shared/ui'
 
 import LogHookRule from './LogHookRule.vue'
 import {
@@ -43,9 +44,6 @@ const {
 
 // 标题栏支持点击折叠/展开，默认折叠；启用开关时自动展开
 const collapsed = ref(true)
-const toggleCollapsed = () => {
-  collapsed.value = !collapsed.value
-}
 
 // 兼容父组件的 v-model:enabled 事件签名
 const onEnabledChange = (value: boolean) => {
@@ -84,41 +82,30 @@ const onDragEnd = () => {
 </script>
 
 <template>
-  <div class="log-rule-config" :class="{ collapsed }">
-    <div class="log-rule-config-header sub-section-header">
-      <h3>
-        <a-tooltip
-          :title="collapsed ? t('core.edit.expandRulesArea') : t('core.edit.collapseRulesArea')"
-        >
-          <span class="log-rule-config-title" @click="toggleCollapsed">
-            {{ t('core.edit.logHooks') }}
-            <DownOutlined class="log-rule-config-title-arrow" :class="{ collapsed }" />
-          </span>
-        </a-tooltip>
-        <a-tooltip :title="t('core.edit.whenScriptLogPreprocessed')">
-          <QuestionCircleOutlined class="help-icon" />
-        </a-tooltip>
-      </h3>
-      <div class="log-rule-config-actions">
-        <span v-if="collapsed && hookRules.length > 0" class="hook-config-summary">
-          {{ t('core.edit.ruleCountSummary', { n: hookRules.length, m: activeRuleCount }) }}
-        </span>
-        <a-tooltip :title="t('core.edit.rulesApplyOnlyWhen')">
-          <a-switch
-            :checked="enabled"
-            :checked-children="'启用'"
-            :un-checked-children="'停用'"
-            @change="onEnabledChange"
-          />
-        </a-tooltip>
-      </div>
-    </div>
+  <SectionCard
+    variant="sub"
+    collapsible="header"
+    v-model:collapsed="collapsed"
+    :title="t('core.edit.logHooks')"
+  >
+    <template #actions>
+      <FieldLabelWithHint :hint="t('core.edit.whenScriptLogPreprocessed')" />
 
-    <div v-show="!collapsed" class="log-rule-config-body">
-      <div v-if="!enabled" class="log-rule-config-disabled-tip">
-        {{ t('core.edit.logHooksOffRules') }}
-      </div>
+      <span v-if="collapsed && hookRules.length > 0" class="hook-config-summary">
+        {{ t('core.edit.ruleCountSummary', { n: hookRules.length, m: activeRuleCount }) }}
+      </span>
+      <a-tooltip :title="t('core.edit.rulesApplyOnlyWhen')">
+        <a-switch
+          :checked="enabled"
+          :checked-children="'启用'"
+          :un-checked-children="'停用'"
+          @change="onEnabledChange"
+        />
+      </a-tooltip>
+    </template>
 
+    <div class="log-rule-config-body">
+      <a-alert v-if="!enabled" type="info" show-icon :message="t('core.edit.logHooksOffRules')" />
       <draggable
         v-model="hookRules"
         item-key="_uid"
@@ -164,17 +151,12 @@ const onDragEnd = () => {
         </span>
       </div>
     </div>
-  </div>
+  </SectionCard>
 </template>
 
 <style scoped src="./logRuleConfig.css"></style>
 
 <style scoped>
-.help-icon {
-  color: var(--ant-color-text-tertiary);
-  font-size: 14px;
-}
-
 .hook-config-summary {
   font-size: 12px;
   color: var(--ant-color-text-secondary);

@@ -34,7 +34,6 @@ const { t } = useI18n()
             :value="name"
             :placeholder="placeholder ?? t('core.edit.enterScriptName')"
             size="large"
-            class="modern-input"
             @update:value="emit('update:name', $event)"
             @blur="emit('saveName', name)"
           />
@@ -46,5 +45,3 @@ const { t } = useI18n()
     </a-row>
   </SectionCard>
 </template>
-
-<style scoped src="@/shared/styles/scriptEdit.css"></style>

@@ -145,18 +145,17 @@ async function toggleNavigation() {
         >
           <ul class="navigation-list">
             <li v-for="section in sections" :key="section.id">
-              <button
-                type="button"
+              <a-button
+                block
+                size="small"
+                :type="activeSection === section.id ? 'primary' : 'text'"
                 class="navigation-link"
-                :class="{
-                  'navigation-link--active': activeSection === section.id,
-                }"
                 :aria-current="activeSection === section.id ? 'location' : undefined"
                 :aria-controls="section.id"
                 @click="scrollToSection(section)"
               >
                 {{ section.title }}
-              </button>
+              </a-button>
             </li>
           </ul>
         </nav>
@@ -342,51 +341,13 @@ async function toggleNavigation() {
   margin: 0;
   padding: 0;
   list-style: none;
-  border-left: 1px solid var(--ant-color-border-secondary);
 }
 
 .navigation-link {
-  position: relative;
-  display: block;
-  width: 100%;
-  padding: 8px 12px;
-  border: 0;
-  border-radius: 0 var(--ant-border-radius-sm) var(--ant-border-radius-sm) 0;
-  background: transparent;
-  color: var(--ant-color-text-secondary);
-  font: inherit;
-  font-size: 12px;
-  line-height: 20px;
+  height: auto;
+  white-space: normal;
   text-align: left;
   overflow-wrap: anywhere;
-  cursor: pointer;
-  transition:
-    color 0.16s ease,
-    background 0.16s ease;
-}
-
-.navigation-link:hover {
-  color: var(--ant-color-text);
-  background: var(--ant-color-fill-quaternary);
-}
-
-.navigation-link--active {
-  color: var(--ant-color-primary);
-  background: var(--ant-color-primary-bg);
-}
-
-.navigation-link--active::before {
-  position: absolute;
-  top: 0;
-  bottom: 0;
-  left: -1px;
-  width: 2px;
-  background: var(--ant-color-primary);
-  content: '';
-}
-
-.navigation-link:focus-visible {
-  outline: 2px solid var(--ant-color-primary);
-  outline-offset: 2px;
+  padding: 6px 10px;
 }
 </style>

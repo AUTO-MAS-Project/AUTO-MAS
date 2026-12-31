@@ -13,28 +13,20 @@
     <template v-else>
       <div class="activity-header">
         <div class="activity-header-top app-page-surface">
-          <!-- 没做 tablist 的方向键漫游焦点，就别用 tab 语义许下做不到的承诺 -->
           <div v-if="items.length > 1" class="banner-switcher">
-            <button
+            <a-button
               v-for="(item, index) in items"
               :key="item.key"
-              type="button"
+              :type="index === activeIndex ? 'primary' : 'text'"
               class="switcher-chip"
-              :class="{ 'is-active': index === activeIndex }"
-              :style="index === activeIndex ? activeChipStyle(item) : undefined"
               :aria-current="index === activeIndex ? 'true' : undefined"
               @click="select(index)"
             >
               {{ item.title }}
-            </button>
+            </a-button>
           </div>
 
-          <a-button
-            type="link"
-            size="small"
-            class="activity-all-link"
-            @click="navigateTo('/taskboard')"
-          >
+          <a-button type="link" size="small" @click="navigateTo('/taskboard')">
             {{ t('core.taskboard.viewAll') }}
             <ArrowRightOutlined />
           </a-button>
@@ -51,24 +43,24 @@
             @refresh="emit('refresh', activeItem.key)"
           />
 
-          <button
+          <a-button
             v-if="items.length > 1"
-            type="button"
+            shape="circle"
             class="banner-arrow is-prev"
             :aria-label="t('core.home.carousel.prev')"
             @click="select(activeIndex - 1)"
           >
             <LeftOutlined />
-          </button>
-          <button
+          </a-button>
+          <a-button
             v-if="items.length > 1"
-            type="button"
+            shape="circle"
             class="banner-arrow is-next"
             :aria-label="t('core.home.carousel.next')"
             @click="select(activeIndex + 1)"
           >
             <RightOutlined />
-          </button>
+          </a-button>
         </div>
 
         <div v-if="activeKey && activeItem?.extraSections.length" class="activity-detail">
@@ -102,7 +94,6 @@
 <script setup lang="ts">
 import { useI18n } from 'vue-i18n'
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
-import type { CSSProperties } from 'vue'
 import { ArrowRightOutlined, LeftOutlined, RightOutlined } from '@ant-design/icons-vue'
 import { useNavigateTo } from '@/core/navigation/navigateTo'
 import type { HomeActivityPanel, HomeModuleKey } from '@/core/config/home'
@@ -153,10 +144,6 @@ const activeIndex = computed(() => {
 const activeKey = computed<HomeModuleKey | null>(() => props.items[activeIndex.value]?.key ?? null)
 
 const activeItem = computed(() => props.items[activeIndex.value])
-
-const activeChipStyle = (item: HomeActivityPanel): CSSProperties => ({
-  '--activity-accent': item.accent,
-})
 
 const goTo = (index: number) => {
   if (!props.items.length) {
@@ -282,59 +269,17 @@ onBeforeUnmount(() => {
   padding: 5px;
 }
 
-.activity-header-top .banner-switcher {
+.banner-switcher {
+  display: flex;
+  gap: 4px;
+  overflow-x: auto;
+  scrollbar-width: thin;
   flex: 1;
   min-width: 0;
-  padding: 0;
-  border: none;
-  border-radius: 0;
-  background: transparent;
 }
-
-/* 与任务台的筛选/页签小卡同一套药丸样式，跟随主题 token。 */
-.activity-all-link {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  height: 28px;
-  margin-left: auto;
-  padding: 0 14px;
-  border: 1px solid var(--ant-color-border-secondary);
-  border-radius: 999px;
-  background: var(--app-background-card-bg, var(--ant-color-bg-container));
-  color: var(--ant-color-primary);
-  flex-shrink: 0;
-  transition:
-    transform 0.18s cubic-bezier(0.34, 1.56, 0.64, 1),
-    border-color 0.18s ease-out;
+.switcher-chip {
+  flex: none;
 }
-
-.activity-all-link:hover {
-  transform: scale(1.03);
-  border-color: var(--ant-color-primary-border);
-}
-
-/* AntD 的 link 按钮用 colorLinkHover（默认蓝）接管悬浮色，这里用同等权重压回主题色。 */
-.activity-all-link:not(:disabled):hover,
-.activity-all-link:not(:disabled):focus,
-.activity-all-link:not(:disabled):active {
-  color: var(--ant-color-primary);
-}
-
-/* 点击后不改变外观：只保留焦点环，避免看起来像被选中。 */
-.activity-all-link:focus,
-.activity-all-link:active {
-  border-color: var(--ant-color-border-secondary);
-  background: var(--app-background-card-bg, var(--ant-color-bg-container));
-  color: var(--ant-color-primary);
-  transform: scale(0.96);
-}
-
-.activity-all-link:focus-visible {
-  outline: 2px solid var(--ant-color-primary);
-  outline-offset: 2px;
-}
-
 .banner-viewport {
   position: relative;
   overflow: hidden;
@@ -344,16 +289,6 @@ onBeforeUnmount(() => {
 .banner-arrow {
   position: absolute;
   top: 50%;
-  width: 32px;
-  height: 32px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  color: #fff;
-  background: rgba(8, 10, 14, 0.42);
-  border: none;
-  border-radius: 50%;
-  cursor: pointer;
   opacity: 0;
   transform: translateY(-50%);
   transition:
@@ -374,46 +309,6 @@ onBeforeUnmount(() => {
   opacity: 1;
 }
 
-.banner-arrow:hover {
-  background: rgba(8, 10, 14, 0.68);
-}
-
-.banner-switcher {
-  display: flex;
-  gap: 4px;
-  overflow-x: auto;
-  padding: 5px;
-  border: 1px solid var(--ant-color-border-secondary);
-  border-radius: 12px;
-  background: var(--ant-color-bg-container);
-  scrollbar-width: thin;
-}
-
-.switcher-chip {
-  flex: 0 0 auto;
-  padding: 9px 16px;
-  color: var(--ant-color-text-secondary);
-  font-size: 13px;
-  background: var(--ant-color-fill-quaternary);
-  border: 1px solid transparent;
-  border-radius: 8px;
-  cursor: pointer;
-  transition:
-    color 0.2s ease,
-    border-color 0.2s ease;
-}
-
-.switcher-chip:hover {
-  color: var(--ant-color-text);
-}
-
-.switcher-chip.is-active {
-  font-weight: 600;
-  color: var(--ant-color-text);
-  background: var(--ant-color-fill-secondary);
-  box-shadow: inset 0 -2px var(--activity-accent);
-}
-
 .activity-detail {
   display: flex;
   gap: 12px;
@@ -428,22 +323,10 @@ onBeforeUnmount(() => {
   align-items: start;
 }
 
-.switcher-chip:focus-visible,
-.banner-arrow:focus-visible {
-  outline: 2px solid var(--ant-color-primary);
-  outline-offset: -2px;
-}
-
 @media (prefers-reduced-motion: reduce) {
   .banner-arrow,
-  .switcher-chip,
-  .activity-all-link {
+  .switcher-chip {
     transition: none;
-  }
-
-  .activity-all-link:hover,
-  .activity-all-link:active {
-    transform: none;
   }
 }
 
