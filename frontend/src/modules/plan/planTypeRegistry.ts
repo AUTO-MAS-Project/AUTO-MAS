@@ -5,21 +5,6 @@ import type { PluginScriptTypes } from '../../core/plugins/pluginScriptTypes'
 
 export type PlanConfigData = PlanGetOut['data'][string]
 
-export interface PlanChangeOptions {
-  /** 批量编辑由外层汇总一次，内部逐日写入不重复计数。 */
-  analyticsBatch?: boolean
-  refresh?: boolean
-  forceCustomStages?: boolean
-  /** 弹出编辑保留草稿时，展示服务端提供的保存失败原因。 */
-  onError?: (_reason: string) => void
-}
-
-export type PlanChangeHandler = (
-  _path: string,
-  _value: unknown,
-  _reloadOrOptions?: boolean | PlanChangeOptions
-) => Promise<boolean>
-
 /** 创建入口只来自当前启用的适配器。 */
 export function getPlanTypeOption(configType: string, plugins: PluginScriptTypes) {
   const plugin = plugins.byPlanConfigType.get(configType)

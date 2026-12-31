@@ -1,4 +1,3 @@
-import type { PlanChangeOptions } from '@/modules/plan/planTypeRegistry'
 import type { usePlanApi } from '@/core/plans/usePlanApi'
 
 // 辅助函数：根据路径构建嵌套对象
@@ -18,22 +17,17 @@ export const buildNestedObject = (path: string, value: any): Record<string, any>
   return result
 }
 
-/** 字段持久化与批次上下文由同一入口传递，页面继续拥有回读和草稿。 */
+/** 保存表头字段，页面负责草稿和回读。 */
 export function usePlanFieldSave(update: ReturnType<typeof usePlanApi>['updatePlan']) {
   const logger = window.electronAPI.getLogger('计划管理')
-  return async (
-    planId: string,
-    changes: Parameters<typeof update>[1],
-    options?: PlanChangeOptions
-  ): Promise<boolean> => {
+  return async (planId: string, changes: Parameters<typeof update>[1]): Promise<boolean> => {
     if (!planId) return false
     try {
-      await update(planId, changes, 'complex', options?.analyticsBatch)
+      await update(planId, changes)
       return true
     } catch (error) {
       const reason = error instanceof Error ? error.message : String(error)
       logger.error('保存计划字段失败: ' + reason)
-      options?.onError?.(reason)
       return false
     }
   }

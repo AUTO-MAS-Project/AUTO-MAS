@@ -9,6 +9,7 @@ from app.config.errors import DeletedNodeError
 from app.core import Plugin
 from app.core.local_control_auth import authenticated_local_tool
 from app.models.schema import OutBase
+from app.plugin.errors import PluginError
 from app.utils.remote_origin import is_remote_request
 
 router = APIRouter()
@@ -69,7 +70,7 @@ async def preview_general_log(
         if result is None:
             return error("noMatch")
         name, rows, truncated = result
-    except (KeyError, DeletedNodeError, FileNotFoundError):
+    except (PluginError, KeyError, DeletedNodeError, FileNotFoundError):
         return error("missing")
     except OverflowError:
         return error("limit")

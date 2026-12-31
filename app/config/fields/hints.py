@@ -6,17 +6,31 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date, datetime, time
 from enum import Enum
+from functools import lru_cache
 from pathlib import Path
 from types import UnionType
-from typing import Any, Literal, NotRequired, TypedDict, Union, get_args, get_origin
+from typing import (
+    TYPE_CHECKING,
+    Any,
+    Literal,
+    NotRequired,
+    TypedDict,
+    Union,
+    get_args,
+    get_origin,
+)
 
 from annotated_types import Ge, Gt, Le, Lt
+from pydantic import BaseModel
 from pydantic.fields import FieldInfo
 
 from ..types import PathKind, PathPolicy
 from .ann import strip_optional, unwrap_ann
 from .encrypted import EncryptedMarker
 from .ref import RefField, is_reactive_model_field
+
+if TYPE_CHECKING:
+    from ..core.entry import ConfigEntry
 
 
 class UiVisibility(str, Enum):
@@ -256,6 +270,24 @@ def legacy(
 ) -> LegacyMarker:
     """标记旧文档位置。直属集合用 group="" 指定旧集合名，普通字段指定旧分组。"""
     return LegacyMarker(group=group, name=name, convert=convert)
+
+
+@lru_cache(maxsize=512)
+def legacy_aliases(
+    cls: type[ConfigEntry],
+) -> dict[tuple[str, str], tuple[tuple[str, str], ...]]:
+    """从显式 legacy 声明索引旧字段路径，供任务投影和旧客户端读回共用。"""
+    aliases: dict[tuple[str, str], list[tuple[str, str]]] = {}
+    for group in cls._cfg_group_fields:
+        model, _ = unwrap_ann(cls.model_fields[group].annotation)
+        if isinstance(model, type) and issubclass(model, BaseModel):
+            for name, field in model.model_fields.items():
+                for marker in field.metadata:
+                    if isinstance(marker, LegacyMarker):
+                        key = marker.group, marker.name
+                        if key != (group, name):
+                            aliases.setdefault(key, []).append((group, name))
+    return {key: tuple(targets) for key, targets in aliases.items()}
 
 
 def migrate_legacy_collections(

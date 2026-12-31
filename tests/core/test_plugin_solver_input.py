@@ -704,7 +704,6 @@ def test_sdk_pep440_matching_and_dev_vs_release_distinction(tmp_path: Path):
     assert range_match["exactMatch"] is False
 
 
-@pytest.mark.usefixtures("released_host_manifest")
 def test_cross_platform_host_constraints_from_repo_lock(tmp_path: Path):
     """AC1：按目标平台而非当前运行 OS 评估宿主 pyproject.toml 与 uv.lock 约束。"""
     data_root = tmp_path / "empty-data"
@@ -1214,7 +1213,6 @@ def test_corrupt_registry_fails_closed_without_mutation(tmp_path: Path):
 
 
 @pytest.mark.asyncio
-@pytest.mark.usefixtures("released_host_manifest")
 async def test_online_endpoint_rejects_cross_origin_and_invalid_selection():
     """在线 HTTP 入口拦截跨站 Origin 及矛盾装卸/卸载核心请求。"""
     app = FastAPI()
@@ -1249,9 +1247,8 @@ async def test_online_endpoint_rejects_cross_origin_and_invalid_selection():
 
 
 @pytest.mark.asyncio
-@pytest.mark.usefixtures("released_host_manifest")
 async def test_t15_online_batch_checks_current_market_and_config(tmp_path, monkeypatch):
-    root, _ = _build_fixture_data_root(tmp_path)
+    root, release = _build_fixture_data_root(tmp_path, app_version=HOST_APP_VERSION)
     # 受管启动从已核验的源码加载 Core，不需要一个合成发行包或 dist-info。
     initialized_sdk = str(source_core_version(ROOT))
     monkeypatch.setattr(Plugin, "_core_pep440", initialized_sdk)
@@ -1341,14 +1338,25 @@ async def test_t15_online_batch_checks_current_market_and_config(tmp_path, monke
             managed.setenv("AUTO_MAS_EXPECTED_COMMIT", commit)
             managed.setenv("PATH", "")
             target = {"appVersion": HOST_APP_VERSION, "targetSourceCommit": commit}
-            pinned = await client.post(path, json={**payload, "target": target})
+            # 固定源码提交使用对应发行目录，不把工作树中的待发版清单当成已发布节点。
+            pinned_payload = {
+                **payload,
+                "target": target,
+                "catalog": {
+                    **release,
+                    "status": "ok",
+                    "originVersion": None,
+                    "migrations": {},
+                },
+            }
+            pinned = await client.post(path, json=pinned_payload)
             assert pinned.status_code == 200, pinned.text
             assert (
                 pinned.json()["solverInput"]["target"]["sdkVersion"] == initialized_sdk
             )
             assert pinned.json()["solverInput"]["hostConstraints"]
             target["targetSourceCommit"] = "f" * 40
-            stale = await client.post(path, json={**payload, "target": target})
+            stale = await client.post(path, json=pinned_payload)
             assert stale.status_code == 422
             assert stale.json()["detail"]["code"] == "SOURCE_MISMATCH"
 
@@ -1605,7 +1613,6 @@ def test_local_build_keeps_public_floor_and_exact_exclusion(tmp_path):
         'from auto_mas_core import BasePlugin\nimport sys\nclass MaaPlugin(BasePlugin):\n    if sys.platform == "win32":\n        provides_services = {"maa.core": "serve"}\n',
     ],
 )
-@pytest.mark.usefixtures("released_host_manifest")
 def test_repair_blocks_uninstall_when_provider_declaration_requires_execution(
     tmp_path, provider_source
 ):
@@ -1649,7 +1656,6 @@ def test_checks_apply_to_target_inferred_from_source(tmp_path, kind, target, cod
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("managed_layout", [True, False], ids=["managed", "legacy"])
-@pytest.mark.usefixtures("released_host_manifest")
 async def test_solver_reads_plugins_from_the_active_layout(
     tmp_path, monkeypatch, managed_layout, baseline_sdk_version
 ):
@@ -1830,7 +1836,6 @@ def test_upgrade_rejects_other_release_source_before_sdk_resolution(tmp_path, ca
 
 
 @pytest.mark.parametrize("requested", [{"version": "2.0"}, {"specifier": "==2.0"}])
-@pytest.mark.usefixtures("released_host_manifest")
 def test_exact_plugin_request_uses_yank_safe_bounds(tmp_path, requested):
     result = build_offline_solver_input(
         SolverInputRequest(
@@ -1893,7 +1898,6 @@ version = "1"
     assert response.json()["detail"]["code"] == "INVALID_HOST_LOCK"
 
 
-@pytest.mark.usefixtures("released_host_manifest")
 def test_flat_legacy_users_do_not_block_preflight(tmp_path):
     config = tmp_path / "config"
     config.mkdir()
@@ -2231,6 +2235,53 @@ def _release_host_files(
     return pyproject, lock
 
 
+def _pending_manifest() -> str:
+    return json.dumps(
+        {
+            "schema": 1,
+            "targetVersion": "v5.10.0-beta.1",
+            "presets": [
+                {
+                    "pluginName": "mumu_adapter",
+                    "packageName": "auto-mas-mumu-adapter",
+                }
+            ],
+            "adapters": [],
+            "companions": [],
+            "migrations": {},
+            "pending": ["mumu_adapter"],
+        }
+    )
+
+
+def test_pending_only_allowed_for_current_development_source(tmp_path, monkeypatch):
+    from app.plugin.runtime import solver_input
+
+    repo = tmp_path / "repo"
+    _write_minimal_repo(repo, version_plugins_text=_pending_manifest())
+    manifest = repo / "res/version-plugins.json"
+    monkeypatch.setattr(solver_input, "MANIFEST", manifest)
+    monkeypatch.setenv("AUTO_MAS_ENV", "development")
+    request = SolverInputRequest()
+    result = build_offline_solver_input(request, data_root=tmp_path, repo_root=repo)
+    assert not any(
+        "mumu-adapter" in req for req in result["solverInput"]["requirements"]
+    )
+    assert json.loads(manifest.read_text(encoding="utf-8"))["pending"] == [
+        "mumu_adapter"
+    ]
+
+    with pytest.raises(SolverInputError) as staged:
+        build_offline_solver_input(
+            request, data_root=tmp_path, repo_root=repo, staged_source_root=repo
+        )
+    assert staged.value.code == "QUERY_INCOMPLETE"
+    monkeypatch.setenv("AUTO_MAS_ENV", "production")
+    with pytest.raises(SolverInputError) as production:
+        build_offline_solver_input(request, data_root=tmp_path, repo_root=repo)
+    assert production.value.code == "QUERY_INCOMPLETE"
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     "manifest_kind",
@@ -2243,25 +2294,9 @@ async def test_broken_bundled_manifest_sets_query_incomplete_online_and_offline(
     repo_root = tmp_path / "repo"
     data_root = tmp_path / "data"
     (data_root / "config").mkdir(parents=True)
-    if manifest_kind == "corrupt_json":
-        manifest_text = "{invalid-json"
-    else:
-        manifest_text = json.dumps(
-            {
-                "schema": 1,
-                "targetVersion": "v5.10.0-beta.1",
-                "presets": [
-                    {
-                        "pluginName": "mumu_adapter",
-                        "packageName": "auto-mas-mumu-adapter",
-                    }
-                ],
-                "adapters": [],
-                "companions": [],
-                "migrations": {},
-                "pending": ["mumu_adapter"],
-            }
-        )
+    manifest_text = (
+        "{invalid-json" if manifest_kind == "corrupt_json" else _pending_manifest()
+    )
     _write_minimal_repo(repo_root, version_plugins_text=manifest_text)
 
     proc = subprocess.run(
@@ -2598,7 +2633,6 @@ def test_all_interval_nodes_are_required_even_without_references(tmp_path):
     assert all("maafw-adapter" not in req for req in requirements)
 
 
-@pytest.mark.usefixtures("released_host_manifest")
 def test_default_sources_ignore_legacy_mirror(tmp_path):
     from app.plugin.runtime.solver_input import resolve_sources
 

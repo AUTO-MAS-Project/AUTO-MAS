@@ -938,29 +938,6 @@ def _compile_strptime_format(value: str) -> str:
     return value
 
 
-def reject_invalid_log_formats(data: dict[str, Any]) -> str | None:
-    """保存前检查一次日志格式；返回给用户看的原因，没问题就是 None。
-
-    接口侧的配置更新是宽松投影（``ConfigInput``），不跑字段校验，所以要在入口
-    单独调一次；模型本身也挂了同一个校验，加载旧配置时同样会被挡住。
-    """
-
-    script = data.get("Script")
-    if not isinstance(script, dict):
-        return None
-    for field, label in (
-        ("LogPathFormat", "日志路径格式"),
-        ("LogTimeFormat", "日志时间格式"),
-    ):
-        value = script.get(field)
-        if isinstance(value, str) and value:
-            try:
-                _compile_strptime_format(value)
-            except ValueError as exc:
-                return f"{label}不可用：{exc}"
-    return None
-
-
 class GeneralConfig(DomainEntry):
     game: Annotated[
         GameBinding, ui(visibility=lambda entry: entry._game_visibility())

@@ -17,7 +17,6 @@
 from typing import (
     Dict,
     List,
-    Literal,
     Optional,
     cast,
 )
@@ -36,21 +35,23 @@ import app.models.config as _config_models
 from app.api._config_editors import (
     FrontendWriteGuard,
     config_editor_context,
+    config_read_data,
     config_update_data,
     config_update_result,
     require_frontend_activation,
 )
 from app.api._error_codes import config_error_code
 from app.config.errors import ConfigAggregateError
-from app.config.wire import ConfigPayload, StrictConfigInput, config_contract
+from app.config.wire import ConfigPayload, StrictConfigInput
 from app.core import Config, Plugin
-from app.plugin.errors import PluginError
 from app.models.schema import (
     ConfigUpdateOut,
     DeclarativeConfigGetOut,
     OutBase,
 )
+from app.plugin.errors import PluginError
 from app.utils import get_logger
+from app.utils.common.constants import PLAN_ALIASES, PLAN_CREATE_TYPES
 
 OkNtePlanConfig = ConfigPayload[_config_models.OkNtePlanConfig]
 OkNtePlanConfigInput = StrictConfigInput[_config_models.OkNtePlanConfig]
@@ -68,23 +69,11 @@ class PlanIndexItem(BaseModel):
     uid: str = Field(..., description="唯一标识符")
     type: PlanConfigType = Field(
         json_schema_extra={
-            "enum": [
-                "UniversalPlanConfig",
-                "MaaEndPlanConfig",
-                "OkNtePlanConfig",
-            ]
+            "enum": [PLAN_ALIASES[alias] for alias in PLAN_CREATE_TYPES]
         },
         default=...,
         description="配置类型",
     )
-
-
-PlanCreateType = Literal[
-    "MaaEndPlan",
-    "UniversalPlan",
-    "OkNtePlan",
-    "OkwwPlan",
-]
 
 
 type PlanConfigData = (
@@ -99,15 +88,7 @@ type PlanConfigDataInput = SkipValidation[
 
 
 class PlanCreateIn(BaseModel):
-    type: str = Field(
-        json_schema_extra={
-            "enum": [
-                "UniversalPlan",
-                "MaaEndPlan",
-                "OkNtePlan",
-            ]
-        }
-    )
+    type: str = Field(json_schema_extra={"enum": list(PLAN_CREATE_TYPES)})
     scriptId: str | None = None
 
 
@@ -165,8 +146,7 @@ async def add_plan(plan: PlanCreateIn = Body(...)) -> PlanCreateOut:
 
     try:
         uid, config = await Config.add_plan(plan.type, script_id=plan.scriptId)
-        document = config.model_dump(context={"audience": "api"})
-        data = cast(PlanConfigData, config_contract(type(config))(**document))
+        data = config_read_data(config)
     except Exception as e:
         logger.opt(exception=True).warning(f"add_plan失败: {type(e).__name__}: {e}")
         plan_contract = ConfigPayload[_config_models.UniversalPlanConfig]
@@ -201,17 +181,10 @@ async def get_plan(plan: PlanGetIn = Body(...)) -> PlanGetOut:
         raw_index, raw_data = await Config.get_plan(plan.planId)
         index = [PlanIndexItem(**_) for _ in raw_index]
         editor = config_editor_context(entry) if entry is not None else None
-        data: dict[str, PlanConfigData] = {}
-
-        for item in raw_index:
-            uid = item["uid"]
-            plan_type = item["type"]
-
-            document = dict(raw_data[uid])
-            data[uid] = cast(
-                PlanConfigData,
-                config_contract(Config.PlanConfig.entry_types[plan_type])(**document),
-            )
+        data = {
+            uid: config_read_data(Config.PlanConfig[UUID(uid)], document)
+            for uid, document in raw_data.items()
+        }
     except Exception as e:
         logger.opt(exception=True).warning(f"get_plan失败: {type(e).__name__}: {e}")
         return PlanGetOut(

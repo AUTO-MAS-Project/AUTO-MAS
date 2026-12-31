@@ -14,11 +14,11 @@ from typing import TYPE_CHECKING, Any, get_args
 from pydantic import BaseModel
 
 from .fields import (
-    LegacyMarker,
     UiVisibility,
     unwrap_ann,
 )
 from .fields.exposure import is_secret_field
+from .fields.hints import legacy_aliases
 
 if TYPE_CHECKING:
     from pydantic.fields import FieldInfo
@@ -194,23 +194,6 @@ def _field_roles(
     )
 
 
-@lru_cache(maxsize=512)
-def _legacy_aliases(
-    cls: type[ConfigEntry],
-) -> dict[tuple[str, str], tuple[tuple[str, str], ...]]:
-    aliases: dict[tuple[str, str], list[tuple[str, str]]] = {}
-    for group in cls._cfg_group_fields:
-        model = _group_type(cls.model_fields[group].annotation)
-        if model is not None:
-            for name, field in model.model_fields.items():
-                for marker in field.metadata:
-                    if isinstance(marker, LegacyMarker):
-                        key = marker.group, marker.name
-                        if key != (group, name):
-                            aliases.setdefault(key, []).append((group, name))
-    return {key: tuple(targets) for key, targets in aliases.items()}
-
-
 def _contains_private_member(annotation: object, parents=()) -> bool:
     """含宿主私有成员的整字段不能下发或用缺省值覆盖。"""
     if annotation in parents:
@@ -261,7 +244,7 @@ def _private_task_inputs(entry: ConfigEntry, *, masked: bool = False) -> dict[st
             }
             if names:
                 excluded[group] = names
-    for (group, name), targets in _legacy_aliases(cls).items():
+    for (group, name), targets in legacy_aliases(cls).items():
         if (
             any(
                 (rule := excluded.get(g)) is True or isinstance(rule, set) and n in rule

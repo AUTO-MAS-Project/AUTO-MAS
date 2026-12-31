@@ -10,6 +10,7 @@ from httpx import ASGITransport, AsyncClient
 
 from app.api.scripts import log_preview, router
 from app.core import local_control_auth
+from app.plugin.errors import PluginBusyError, PluginError
 from app.utils.remote_origin import remote_request
 
 
@@ -74,6 +75,8 @@ async def test_preview_local_authorization_and_service_contract(tmp_path, monkey
         service.return_value = None
         assert (await preview())["message"] == "noMatch"
         for exc, reason in (
+            (PluginBusyError, "missing"),
+            (PluginError, "missing"),
             (KeyError, "missing"),
             (FileNotFoundError, "missing"),
             (OverflowError, "limit"),

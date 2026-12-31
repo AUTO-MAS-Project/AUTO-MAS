@@ -14,7 +14,8 @@ from .core.collection import ConfigCollection
 from .core.entry import ConfigEntry
 from .fields import LegacyMarker, unwrap_ann
 from .fields.exposure import can_project_field
-from .task_fields import _legacy_aliases, _private_task_inputs
+from .fields.hints import legacy_aliases
+from .task_fields import _private_task_inputs
 
 if TYPE_CHECKING:
     from collections.abc import Collection
@@ -212,7 +213,7 @@ def _projected_input(
     cls = type(entry)
     excluded = _private_task_inputs(entry)
     excluded.update(dict.fromkeys(extra_groups, True))
-    aliases = _legacy_aliases(cls)
+    aliases = legacy_aliases(cls)
     groups = {
         group: dict(type(entry.__dict__[group]).model_fields)
         for group in cls._cfg_group_fields
@@ -277,7 +278,7 @@ def _has_projected_reference(
         canonical,
         *(
             alias
-            for alias, targets in _legacy_aliases(type(entry)).items()
+            for alias, targets in legacy_aliases(type(entry)).items()
             if canonical in targets
         ),
     ]

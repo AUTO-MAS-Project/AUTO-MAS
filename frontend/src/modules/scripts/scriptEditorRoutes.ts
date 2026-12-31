@@ -1,26 +1,14 @@
-import {
-  useRouter,
-  type HistoryState,
-  type RouteLocationNormalized,
-  type Router,
-  type RouteRecordRaw,
-} from 'vue-router'
-import { getPluginRegistry } from '@/core/plugins/usePluginScriptTypes'
-import { compatibleWheel, indexPluginScriptTypes } from '@/core/plugins/pluginScriptTypes'
+import { useRouter, type HistoryState, type Router, type RouteRecordRaw } from 'vue-router'
 import { isMaaFWFamily } from '@/core/scripts/maafwFamily'
 import { PLUGIN_EDITOR_SCRIPT_TYPES, type PluginEditorScriptType } from '@/core/scripts/script'
-const PAGE_ROUTES = {
-  script: { name: 'ScriptEdit', path: (suffix: string) => `/scripts/:id/edit/${suffix}` },
-  userAdd: { name: 'UserAdd', path: (suffix: string) => `/scripts/:scriptId/users/add/${suffix}` },
-  userEdit: {
-    name: 'UserEdit',
-    path: (suffix: string) => `/scripts/:scriptId/users/:userId/edit/${suffix}`,
-  },
+
+const editorPaths = {
+  script: (suffix: string) => `/scripts/:id/edit/${suffix}`,
+  userAdd: (suffix: string) => `/scripts/:scriptId/users/add/${suffix}`,
+  userEdit: (suffix: string) => `/scripts/:scriptId/users/:userId/edit/${suffix}`,
 }
 
-export type ScriptEditorKind = keyof typeof PAGE_ROUTES
-const routeNameOf = (type: string, kind: ScriptEditorKind | 'user') =>
-  `${type}${PAGE_ROUTES[kind === 'user' ? 'userEdit' : kind].name}`
+export type ScriptEditorKind = keyof typeof editorPaths
 const genericPanelRoute = {
   script: 'GenericScriptEdit',
   setup: 'GenericScriptSetup',
@@ -64,40 +52,6 @@ export function resolveScriptEditorAccountReturn(
   }
 }
 
-export async function resolveScriptPanelRoute(
-  to: RouteLocationNormalized,
-  router: Router,
-  type: string
-) {
-  const page = to.meta.scriptPage
-  // 托管子页有独立的插件挂载入口。
-  if (!page || page === 'setup' || to.name === 'GenericScriptSubPage') return
-  const kind = page === 'script' ? 'script' : 'user'
-  const custom = routeNameOf(type, page)
-  const generic = page === 'userAdd' ? 'GenericUserAdd' : genericPanelRoute[kind]
-  if (!router.hasRoute(custom)) return
-  const { frontendByScriptKey } = indexPluginScriptTypes((await getPluginRegistry()).data)
-  const surface = frontendByScriptKey.get(type)?.[kind]
-  const name = compatibleWheel(surface) ? generic : custom
-  if (name === to.name) {
-    if (page === 'userAdd' && name === custom) return
-    return true
-  }
-  const scriptId = to.params.scriptId ?? to.params.id
-  const params = page === 'userEdit' ? { scriptId, userId: to.params.userId } : { scriptId }
-  return {
-    name,
-    params:
-      name === generic
-        ? { ...params, scriptType: type }
-        : kind === 'user'
-          ? params
-          : { id: scriptId },
-    query: to.query,
-    hash: to.hash,
-  }
-}
-
 type ScriptEditorParams = {
   setup: { id: string }
   script: { id: string }
@@ -135,21 +89,21 @@ const pluginRouteSuffixes: Record<PluginEditorScriptType, string> = {
 export const pluginEditorRedirects: RouteRecordRaw[] = [
   ...PLUGIN_EDITOR_SCRIPT_TYPES.flatMap<RouteRecordRaw>(scriptType => [
     {
-      path: PAGE_ROUTES.script.path(pluginRouteSuffixes[scriptType]),
+      path: editorPaths.script(pluginRouteSuffixes[scriptType]),
       redirect: to => ({
         name: genericPanelRoute.script,
         params: { scriptId: to.params.id, scriptType },
       }),
     },
     {
-      path: PAGE_ROUTES.userAdd.path(pluginRouteSuffixes[scriptType]),
+      path: editorPaths.userAdd(pluginRouteSuffixes[scriptType]),
       redirect: to => ({
         name: 'GenericUserAdd',
         params: { scriptId: to.params.scriptId, scriptType },
       }),
     },
     {
-      path: PAGE_ROUTES.userEdit.path(pluginRouteSuffixes[scriptType]),
+      path: editorPaths.userEdit(pluginRouteSuffixes[scriptType]),
       redirect: to => ({
         name: genericPanelRoute.user,
         params: { scriptId: to.params.scriptId, userId: to.params.userId, scriptType },
@@ -179,7 +133,7 @@ export const pluginEditorRedirects: RouteRecordRaw[] = [
 
 export const genericEditorRoutes: RouteRecordRaw[] = [
   {
-    path: PAGE_ROUTES.userAdd.path('plugin/:scriptType'),
+    path: editorPaths.userAdd('plugin/:scriptType'),
     name: 'GenericUserAdd',
     component: () => import('@/modules/scripts/configEditor/PluginUserAdd.vue'),
     props: true,
@@ -207,7 +161,7 @@ export const genericEditorRoutes: RouteRecordRaw[] = [
     meta: { title: 'core.comp.editScript', scriptPage: 'script', viewKey: 'config-script' },
   },
   {
-    path: PAGE_ROUTES.userEdit.path('plugin/:scriptType'),
+    path: editorPaths.userEdit('plugin/:scriptType'),
     name: genericPanelRoute.user,
     component: genericEditor,
     props: { mode: 'user' },
@@ -222,7 +176,7 @@ export const genericEditorRoutes: RouteRecordRaw[] = [
   },
 ]
 
-/** 静态入口和直达地址统一由路由守卫解析当前插件面板。 */
+/** 编辑器统一使用插件路由，旧书签由 pluginEditorRedirects 转入。 */
 export function useScriptEditorNavigation() {
   const router = useRouter()
   return <K extends keyof ScriptEditorParams>(
@@ -231,7 +185,6 @@ export function useScriptEditorNavigation() {
     params: ScriptEditorParams[K],
     state?: HistoryState
   ) => {
-    const custom = kind === 'setup' ? undefined : routeNameOf(type, kind)
     const generic =
       kind === 'setup'
         ? genericPanelRoute.setup
@@ -242,10 +195,6 @@ export function useScriptEditorNavigation() {
             : PLUGIN_EDITOR_SCRIPT_TYPES.some(scriptType => scriptType === type)
               ? 'GenericUserAdd'
               : null
-    if (custom && router.hasRoute(custom)) {
-      void router.push({ name: custom, params, state })
-      return true
-    }
     if (!generic) return false
     const ids = 'id' in params ? { scriptId: params.id } : params
     void router.push({ name: generic, params: { ...ids, scriptType: type }, state })

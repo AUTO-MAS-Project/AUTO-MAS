@@ -49,11 +49,7 @@ import { fetchPluginScriptTypes } from '@/core/plugins/usePluginScriptTypes'
 import { usePlanApi } from '@/core/plans/usePlanApi'
 import { nameField, projectPlanList, scheduleFields, type PlanListItem } from './planList'
 import { generateUniquePlanName, validatePlanName } from '@/modules/plan/planNameUtils'
-import {
-  type PlanChangeOptions,
-  type PlanConfigData,
-  type PlanTypeOption,
-} from '@/modules/plan/planTypeRegistry'
+import { type PlanConfigData, type PlanTypeOption } from '@/modules/plan/planTypeRegistry'
 import { PLAN_ROTATE_DAYS_DEFAULT, clampRotateDays, type PlanMode } from '@/modules/plan/planDays'
 import PlanHeader from './components/PlanHeader.vue'
 import PlanEmptyState from './components/PlanEmptyState.vue'
@@ -256,7 +252,7 @@ const fetchPlanData = async (planId: string): Promise<PlanConfigData | null> => 
 const handlePlanChange = async (
   path: string,
   value: any,
-  reloadOrOptions?: boolean | PlanChangeOptions
+  shouldReload = true
 ): Promise<boolean> => {
   const planId = activePlanId.value
   if (!planId) {
@@ -265,10 +261,7 @@ const handlePlanChange = async (
 
   // 构建只包含修改字段的更新数据
   const changes = buildNestedObject(path, value)
-  const options = typeof reloadOrOptions === 'object' ? reloadOrOptions : undefined
-  const shouldReload =
-    typeof reloadOrOptions === 'boolean' ? reloadOrOptions : (options?.refresh ?? true)
-  const success = await savePlanField(planId, changes, options)
+  const success = await savePlanField(planId, changes)
 
   if (!success) {
     return false

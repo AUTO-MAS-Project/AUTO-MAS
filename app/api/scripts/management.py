@@ -38,6 +38,7 @@ import app.models.config as _config_models
 from app.api._config_editors import (
     FrontendWriteGuard,
     config_editor_context,
+    config_read_data,
     config_update_data,
     config_update_result,
     require_frontend_activation,
@@ -47,7 +48,6 @@ from app.config.errors import ConfigAggregateError
 from app.config.wire import ConfigInput, ConfigPayload
 from app.core import Config
 from app.core.game_calendar import calendar_script_games
-from app.models.config.script import reject_invalid_log_formats
 from app.models.schema import (
     ConfigSnapshotOut,
     ConfigUpdateOut,
@@ -238,9 +238,7 @@ async def add_script(script: ScriptCreateIn = Body(...)) -> ScriptCreateOut:
 
     try:
         uid, config = await Config.add_script(script.type, script.scriptId)
-        data = ConfigPayload[type(config)](
-            **config.model_dump(context={"audience": "api"})
-        )
+        data = config_read_data(config)
     except Exception as e:
         logger.opt(exception=True).warning(f"add_script失败: {type(e).__name__}: {e}")
         return ScriptCreateOut(
@@ -291,7 +289,7 @@ async def get_script(script: ScriptGetIn = Body(...)) -> ScriptGetOut:
             for item in index
         ]
         data = {
-            uid: ConfigPayload[type(Config.ScriptConfig[uuid.UUID(uid)])](**cfg)
+            uid: config_read_data(Config.ScriptConfig[uuid.UUID(uid)], cfg)
             for uid, cfg in data.items()
         }
     except Exception as e:
@@ -348,10 +346,6 @@ async def update_script(
         if guard is not None:
             guard(entry)
         data = config_update_data(entry, script.data)
-        # 日志格式写错要等到运行期准备阶段才炸，收尾也会跟着断：保存时就挡住。
-        invalid_format = reject_invalid_log_formats(data)
-        if invalid_format:
-            return ConfigUpdateOut(code=500, status="error", message=invalid_format)
         return await config_update_result(
             entry, Config.update_script(script.scriptId, data), ConfigUpdateOut()
         )

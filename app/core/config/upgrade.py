@@ -387,15 +387,12 @@ async def upgrade_data(
     # v2.1 → v2.2、v2.2 → v2.3：专项插件接手及旧设备转换。
     # 上面的旧 JSON 转换也需要这些类型；YAML 存量在激活前完成同样的准备。
     # 中断的 JSON→YAML 迁移已按原摘要结账，旧计划退役必须早于集合激活。
-    retired_hsr, legacy_general = await asyncio.to_thread(
+    retired_hsr = await asyncio.to_thread(
         _prepare_active_documents,
         config.config_path,
         backup_dir=config.backup_path / "migrations",
         check_general=prepare_plugins is not None,
     )
-    # v2.5 也有内置版存档。显式停用、缺包等情况沿用既有的修复流程。
-    if legacy_general:
-        required[GENERAL_ADAPTER_NAME] = GENERAL_PACKAGE
     if retired_hsr:
         config.startup_notices.append(
             {
@@ -1267,17 +1264,19 @@ def _read_collection(path: Path) -> dict[str, Any]:
 
 def _prepare_active_documents(
     config_path: Path, *, backup_dir: Path, check_general: bool
-) -> tuple[list[str], bool]:
+) -> list[str]:
     """共用退役检查所需的活动文档，首次接手前留存原件，普通启动不额外读取。"""
     scripts = _read_collection(config_path / "scripts.yaml")
     plans = _read_collection(config_path / "plans.yaml")
-    legacy = check_general and backup_legacy_general_documents(
-        config_path, backup_dir=backup_dir, active_yaml=(scripts, plans)
-    )
+    # 这里只保留原件。已采用插件框架的存档由启动时的统一检查汇总缺包和停用项。
+    if check_general:
+        backup_legacy_general_documents(
+            config_path, backup_dir=backup_dir, active_yaml=(scripts, plans)
+        )
     retire_baah_plans(config_path, backup_dir=backup_dir, document=plans)
     return retire_legacy_hsr_configs(
         config_path, backup_dir=backup_dir, scripts=scripts
-    ), legacy
+    )
 
 
 def retire_baah_plans(
@@ -1997,7 +1996,7 @@ async def activate_adapter_plugin(name: str, package: str) -> None:
         installed_version,
     )
 
-    if name in {GENERAL_ADAPTER_NAME, MAAEND_ADAPTER_NAME, OKNTE_ADAPTER_NAME}:
+    if name in {MAAEND_ADAPTER_NAME, OKNTE_ADAPTER_NAME}:
         from app.plugin.runtime import discover
 
         # 开发目录里的专项插件可能还没进旧注册表，先发现本地源码。
@@ -2180,20 +2179,13 @@ def backup_legacy_zzzod_users(config_path: Path) -> None:
 
 
 def _has_builtin_general(document: dict[str, Any], kind: str) -> bool:
-    """只认活动成员的内置字段，不因历史副本或已迁移的字段重复补装。"""
-    entries = document.get("data", document)
-    order = document.get("order", document.get("instances", []))
-    if not isinstance(order, list) or not isinstance(entries, dict):
-        raise ValueError(f"{kind} 集合索引或数据无效")
-    for item in order:
-        if not isinstance(item, dict) or item.get("type") != kind:
+    """未填任何字段的旧成员也要保留，迁移后单独保留的 Run 不作为旧档标志。"""
+    for _, entry_type, body in _entries(document):
+        if entry_type != kind:
             continue
-        body = entries.get(item.get("uid"))
-        if not isinstance(body, dict):
-            raise ValueError(f"{kind} 成员缺失或无效")
-        if any(key in body for key in ("Info", "Script", "Game", "UserData")) or (
-            "Run" in body and "run" not in body
-        ):
+        if not body or {"Info", "Script", "Game", "UserData"} & body.keys():
+            return True
+        if "Run" in body and "run" not in body:
             return True
     return False
 

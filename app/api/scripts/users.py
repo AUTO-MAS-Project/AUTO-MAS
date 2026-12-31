@@ -38,6 +38,7 @@ import app.models.config as _config_models
 from app.api._config_editors import (
     FrontendWriteGuard,
     config_editor_context,
+    config_read_data,
     config_update_data,
     config_update_result,
     require_frontend_activation,
@@ -180,7 +181,7 @@ async def get_user(user: UserGetIn = Body(...)) -> UserGetOut:
             config_editor_context(user_configs[user.userId]) if user.userId else None
         )
         data = {
-            uid: ConfigPayload[type(user_configs[uuid.UUID(uid)])](**cfg)
+            uid: config_read_data(user_configs[uuid.UUID(uid)], cfg)
             for uid, cfg in data.items()
         }
     except Exception as e:
@@ -240,9 +241,7 @@ async def add_user(user: UserCreateIn = Body(...)) -> UserCreateOut:
         uid, config = await Config.add_user(
             user.scriptId, native_defaults=True, first_only=user.firstOnly
         )
-        data = ConfigPayload[type(config)](
-            **config.model_dump(context={"audience": "api"})
-        )
+        data = config_read_data(config)
     except FileNotFoundError as e:
         return UserCreateOut(
             code=409,

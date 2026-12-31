@@ -1,6 +1,5 @@
 import router from './instance'
 import { managesBackendProcess } from '@/core/runtime/environment'
-import { resolveScriptPanelRoute } from '@/modules/scripts/scriptEditorRoutes'
 import { useAppInitialization } from '@/core/lifecycle/useAppInitialization'
 import { getInitializationDecision } from '@/app/bootstrap/initializationDecision'
 import { startSkippedInitializationStartup } from '@/app/bootstrap/skippedInitializationStartup'
@@ -97,16 +96,10 @@ router.beforeEach(async (to, from, next) => {
   next()
 })
 
-// 编辑入口按页面绑定选择编辑器；插件直达地址也须检查当前能力。
+// 旧书签已重定向到通用编辑器，所有入口统一核对当前托管能力。
 router.beforeEach(async to => {
   const type = to.meta.scriptType ?? to.params.scriptType
   if (typeof type !== 'string') return
-  try {
-    const editor = await resolveScriptPanelRoute(to, router, type)
-    if (editor) return editor
-  } catch (error) {
-    logger.warn(`读取 ${type} 插件面板失败: ${String(error)}`)
-  }
   try {
     const types = await fetchScriptCapabilities()
     if (types.includes(type)) return

@@ -570,17 +570,27 @@ async def test_close_drains_before_reopening():
 
 
 @pytest.mark.asyncio
-async def test_adapter_migration_preserves_child_session_once(scheduler, monkeypatch):
+async def test_session_migration_keeps_general_on_main_and_other_adapters_on_desktop(
+    scheduler, monkeypatch
+):
     from uuid import uuid4
 
     from app.core import Config
     from app.core.config.upgrade import migrate_execution_sessions
     from app.models.config import GlobalConfig, QueueConfig
 
-    _, _, queues, sid = scheduler
+    # 迁移发生在旧托管迁出宿主后，按插件注册的配置类型名识别。
+    class GeneralConfig(ScriptEntry):
+        pass
+
+    _, scripts, queues, sid = scheduler
+    scripts.add_type(GeneralConfig)
+    await scripts.commit()
+    general = scripts.add(GeneralConfig, payload={"info": {"name": "通用示例"}})
+    await scripts.commit()
     missing = str(uuid4())
     setting = GlobalConfig.build(
-        payload={"DesktopSession": {"Targets": [str(sid), missing]}}
+        payload={"DesktopSession": {"Targets": [str(sid), str(general), missing]}}
     )
     await setting.activate()
     monkeypatch.setattr(Config, "setting", setting)
@@ -589,16 +599,20 @@ async def test_adapter_migration_preserves_child_session_once(scheduler, monkeyp
     await queues.commit()
     items = queues[qid].QueueItem
     old = items.add(QueueItem, payload={"Info": {"ScriptId": str(sid)}})
+    main = items.add(QueueItem, payload={"Info": {"ScriptId": str(general)}})
     await items.commit()
     await migrate_execution_sessions(Config)
     assert items[old].Info.ExecutionSession == "child_session"
+    assert items[main].Info.ExecutionSession == "main"
+    assert scripts[general].execution_session.target == "main"
     assert setting.DesktopSession.Targets == [missing]
     assert Config.ScriptConfig[sid].execution_session.target == "child_session"
-    new = items.add(QueueItem, payload={"Info": {"ScriptId": str(sid)}})
+    new = items.add(QueueItem, payload={"Info": {"ScriptId": str(general)}})
     await items.commit()
     await migrate_execution_sessions(Config)
     assert items[new].Info.ExecutionSession == "inherit"
-    assert Config.startup_notices == []
+    assert len(Config.startup_notices) == 1
+    assert Config.startup_notices[0]["lines"].count("通用示例") == 1
 
 
 @pytest.mark.asyncio

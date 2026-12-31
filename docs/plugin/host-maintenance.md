@@ -60,14 +60,28 @@
 | 通用编辑器外壳 | `frontend/src/views/configEditor/{ConfigEditor.vue,useDeclarativeConfigEditor.ts,PluginUserAdd.vue}`（`ConfigBlockList.vue` 为未迁整页的存量面板兼容入口） |
 | 插件中心 | `frontend/src/views/pluginCenter/{PluginsView.vue,PluginSettingsPage.vue,installed/,market/,updates/,settings/,components/}` |
 | 声明式引擎 | `frontend/src/components/declarative/{DeclarativeForm,DeclarativeField,DeclarativeControl,DeclarativeOrderedSelect,DeclarativeTable}.vue`、`declarativeI18n.ts`、`useDeclarativeOptions.ts`、`useDeclarativeActions.ts` |
-| 路由解析与独立子页 | `frontend/src/router/scriptEditorRoutes.ts::{resolveScriptPanelRoute,genericEditorRoutes,pluginEditorRedirects}`（含 `GenericScriptSubPage` 与 `GenericUserSubPage`） |
-| 外置专项元数据 | `frontend/src/composables/usePluginScriptTypes.ts` 读取注册表，`frontend/src/utils/pluginScriptTypes.ts` 使用 `frontend.bindings[].scriptType` / `planType`、`providedScript` 和 `iconPng`（包内 `auto_mas_icon.png`）。Web 面板要求 `panelApi === 2`。 |
-| 计划类型接入 | `frontend/src/utils/planTypeRegistry.ts::{getPlanTypeOption,getAvailablePlanTypes}`、`frontend/src/views/plan/components/PlanEditorBody.vue` |
+| 路由解析与独立子页 | `frontend/src/modules/scripts/scriptEditorRoutes.ts::{genericEditorRoutes,pluginEditorRedirects}`（含 `GenericScriptSubPage` 与 `GenericUserSubPage`） |
+| 外置专项元数据 | `frontend/src/core/plugins/usePluginScriptTypes.ts` 读取注册表，`frontend/src/core/plugins/pluginScriptTypes.ts` 使用 `frontend.bindings[].scriptType` / `planType`、`providedScript` 和 `iconPng`（包内 `auto_mas_icon.png`）。Web 面板要求 `panelApi === 2`。 |
+| 计划类型接入 | `frontend/src/modules/plan/planTypeRegistry.ts::{getPlanTypeOption,getAvailablePlanTypes}`、`frontend/src/modules/plan/components/PlanEditorBody.vue` |
 
 ## 3. 通用脚本兼容边界
 
 `general_adapter` 注册 `GeneralConfig` 和 `UniversalPlanConfig`，提供脚本、账号和计划面板。新安装按需启用。升级时按发行清单与活动配置检查插件，保留用户的停用选择。首次转换前将原始托管、计划和队列文件备份到 `backup/migrations/legacy-general-plugin/`，重试不会覆盖首次副本。
 
-宿主保留旧客户端使用的 OpenAPI 模型、`UniversalPlan` 创建别名和旧编辑地址。模板导入、分享、计划状态和旧本机日志预览通过插件服务处理。旧预览仍需原有本机鉴权。新面板由用户在浏览器选择日志，只有点击调试才把输入交给插件处理。
+宿主保留旧编辑地址和 OpenAPI 模型。托管、账号、计划的查询和创建响应从同一份已过滤的 API 数据生成新旧两种字段。旧客户端仍能读取 `Info` 等分组、固定计划值 `Fixed` 和 JSON 字符串形式的标签。大写字段只在响应时生成，写入和存档沿用插件模型。新面板与列表优先读取小写字段。
+
+`UniversalPlan` 仍是创建通用计划的别名。只有明确把 `Info.ScriptId` 映射到 `info.script_id` 的计划才校验所属托管，且计划与托管必须由同一适配器提供。其他计划保留自己的配置值，忽略旧请求附带的 `scriptId`。
+
+新建向导通过 `general.template.v1.import` 导入模板。以下服务仅转发旧客户端请求。停止支持相应客户端后，同步删除旧端点、宿主调用和插件服务声明。
+
+| 旧功能 | 兼容服务 |
+| --- | --- |
+| 分享检查与上传 | `general.template.v1.inspect`、`general.template.v1.upload` |
+| 计划配置状态 | `general.plan.v1.days` |
+| 本机日志预览 | `general.logs.v1.preview` |
+
+旧日志预览仍需原有本机鉴权。新面板由用户在浏览器选择日志，只有点击调试才把输入交给插件处理。
+
+仅在开发环境直接运行当前源码、没有外部发行清单时，求解器可以读取带 `pending` 的内置清单，且只计算已发布的迁移节点。固定提交、暂存目录和生产环境仍要求完整的发行清单。
 
 - 问题包诊断目录白名单：`frontend/electron/services/issueReportCore.ts::ADAPTER_DEBUG_SUBDIRS`（目前仍由宿主侧统一维护）。

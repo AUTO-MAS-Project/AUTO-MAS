@@ -65,7 +65,6 @@ def test_legacy_backup_takes_priority_over_terminal_state(tmp_path, state):
     assert (backup / "user-data").read_bytes() == b"original"
 
 
-@pytest.mark.usefixtures("released_host_manifest")
 def test_solver_input_blocks_unfinished_legacy_handoff(tmp_path):
     """迁移构造输入在读取旧目录前必须拦截未完成交接现场。"""
     from pathlib import Path

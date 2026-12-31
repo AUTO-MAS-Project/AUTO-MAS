@@ -52,6 +52,7 @@ from app.config import (
     UiVisibility,
     config_manager,
 )
+from app.config.fields.hints import legacy_aliases
 from app.core.business_readiness import business_stage
 from app.core.config.upgrade import (
     activate_adapter_plugin,
@@ -103,17 +104,6 @@ DIAGNOSTIC_RETENTION_DAYS = 15
 _PROCESS_STARTED_AT = time.time()
 
 logger = get_logger("配置管理")
-
-# 旧版创建接口和下拉框传入的别名不同。配置类本身只从当前启用的插件取。
-_PLAN_ALIASES = {
-    "UniversalPlan": "UniversalPlanConfig",
-    "MaaEndPlan": "MaaEndPlanConfig",
-    "OkNtePlan": "OkNtePlanConfig",
-    "OkwwPlan": "OkwwPlanConfig",
-}
-_PLAN_CONSUMERS = {
-    key.removesuffix("Plan").lower(): value for key, value in _PLAN_ALIASES.items()
-}
 
 _PROXY_URL_SCHEMES = ("http://", "https://", "socks5://", "socks5h://", "socks4://")
 
@@ -1087,17 +1077,18 @@ class AppConfig:
 
         logger.info(f"添加计划表: {script}")
 
-        class_name = _PLAN_ALIASES.get(script, script)
+        class_name = _utils_constants.PLAN_ALIASES.get(script, script)
         plan_class = self.PlanConfig.entry_types.get(class_name)
         if plan_class is None or not issubclass(plan_class, PlanEntry):
             raise TypeError(f"不支持的计划表配置类型: {script}")
 
         from app.core import Plugin
 
-        # 归属由计划的持久化字段和同一适配器的声明共同确定，不能信任载荷自报的 ID。
-        info_type = plan_class.model_fields["info"].annotation
+        # 只接手明确从旧版 Info.ScriptId 迁移的归属字段。其他插件可自行定义同名字段，
+        # 旧客户端给普通计划附带的 scriptId（包括空字符串）继续忽略。
+        owners = legacy_aliases(plan_class).get(("Info", "ScriptId"), ())
         async with config_manager.transaction():
-            if info_type is not None and "script_id" in info_type.model_fields:
+            if ("info", "script_id") in owners:
                 if not script_id:
                     raise ValueError("计划表必须指定所属脚本")
                 owner = self.ScriptConfig.get(uuid.UUID(script_id))
@@ -1106,13 +1097,11 @@ class AppConfig:
                     raise ValueError("计划表与所属脚本类型不匹配")
                 if owner.is_locked:
                     raise RuntimeError("脚本正在运行，无法创建计划")
-                payload = dict(payload or {})
-                payload["info"] = {
-                    **payload.get("info", {}),
-                    "script_id": str(owner.uid),
-                }
-            elif script_id is not None:
-                raise ValueError("该计划类型不接受所属脚本")
+                payload = dict(payload) if payload is not None else {}
+                info = payload.get("info", {})
+                if not isinstance(info, dict):
+                    raise ValueError("计划表 info 必须是对象")
+                payload["info"] = {**info, "script_id": str(owner.uid)}
             uid = self.PlanConfig.add(plan_class, payload=payload)
             await self.PlanConfig.commit()
             entry = self.PlanConfig[uid]
@@ -1638,7 +1627,7 @@ class AppConfig:
     async def get_plan_combox(self, consumer: PlanComboxConsumer):
         """获取指定消费方的计划下拉框信息"""
 
-        name = _PLAN_CONSUMERS.get(consumer)
+        name = _utils_constants.PLAN_CONSUMERS.get(consumer)
         if name is None:
             raise TypeError(f"不支持的计划表消费方类型: {consumer}")
         plan_class = self.PlanConfig.entry_types.get(name)

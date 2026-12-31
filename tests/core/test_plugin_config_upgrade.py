@@ -215,8 +215,9 @@ def test_general_directory_upgrade_needs_adapter_before_creating_entries(tmp_pat
         ("plans", "UniversalPlanConfig"),
     ],
 )
+@pytest.mark.parametrize("body", [{}, {"Info": {"Name": "首次升级"}, "info": {}}])
 def test_general_backup_follows_current_documents_and_preserves_first_original(
-    tmp_path, stem, kind
+    tmp_path, stem, kind, body
 ):
     uid = str(uuid4())
     index = [{"uid": uid, "type": kind}]
@@ -232,10 +233,7 @@ def test_general_backup_follows_current_documents_and_preserves_first_original(
     config_io.write_file(active, {"order": index, "data": {uid: current}})
     assert not backup_legacy_general_documents(tmp_path, backup_dir=tmp_path / "backup")
     assert not (tmp_path / "backup" / "legacy-general-plugin").exists()
-    original = {
-        "order": index,
-        "data": {uid: {"Info": {"Name": "首次升级"}, "info": {}}},
-    }
+    original = {"order": index, "data": {uid: body}}
     config_io.write_file(active, original)
     raw = active.read_bytes()
     assert backup_legacy_general_documents(tmp_path, backup_dir=tmp_path / "backup")
@@ -736,9 +734,12 @@ def test_general_upgrade_reuses_retirement_documents(tmp_path, monkeypatch, buil
         return read(path, **kwargs)
 
     monkeypatch.setattr(config_io, "read_dict_file", record)
-    assert _prepare_active_documents(
-        tmp_path, backup_dir=tmp_path / "backup", check_general=True
-    ) == ([], builtin)
+    assert (
+        _prepare_active_documents(
+            tmp_path, backup_dir=tmp_path / "backup", check_general=True
+        )
+        == []
+    )
     assert sorted(reads) == ["plans.yaml", "scripts.yaml"]
     backup = tmp_path / "backup" / "legacy-general-plugin"
     assert backup.exists() == builtin

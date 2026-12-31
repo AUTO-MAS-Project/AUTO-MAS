@@ -93,23 +93,17 @@ export function usePlanApi() {
   }
 
   // 更新计划
-  const updatePlan = async (
-    planId: string,
-    data: PlanUpdateIn['data'],
-    viewKind: 'simple' | 'complex' | 'unknown' = 'unknown',
-    analyticsBatch = false
-  ) => {
+  const updatePlan = async (planId: string, data: PlanUpdateIn['data']) => {
     const editOperation =
-      !analyticsBatch &&
-      (Object.keys(data).some(key => key !== 'info' && key !== 'Info') ||
-        Object.keys(
-          'Info' in data ? (data.Info ?? {}) : 'info' in data ? (data.info ?? {}) : {}
-        ).some(key => key !== 'name' && key !== 'Name'))
+      Object.keys(data).some(key => key !== 'info' && key !== 'Info') ||
+      Object.keys(
+        'Info' in data ? (data.Info ?? {}) : 'info' in data ? (data.info ?? {}) : {}
+      ).some(key => key !== 'name' && key !== 'Name')
         ? beginAnalyticsOperation('plan_edit_finished')
         : null
     const editProps = {
       plan_type: planTypes.get(planId) ?? 'unknown',
-      view_kind: viewKind,
+      view_kind: 'complex' as const,
       operation_kind: 'save' as const,
     }
     const operation =
@@ -222,11 +216,4 @@ export function usePlanApi() {
     deletePlan,
     reorderPlans,
   }
-}
-
-export async function readUniversalPlanState(planId: string): Promise<string[]> {
-  const response = await Service.getUniversalPlanStateApiPlanUniversalStatePost({ planId })
-  if (response.code !== 200)
-    throw new Error(response.message || t('core.plan.universal.stateFailed'))
-  return response.configuredDays ?? []
 }

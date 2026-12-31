@@ -24,10 +24,12 @@ from app.config import (
     select,
     trigger,
     trigger_field,
+    ui,
 )
 from app.core import Config, Plugin
 from app.core.background_tasks import BackgroundTaskRegistry
 from app.models.config import (
+    PlanEntry,
     PluginRecord,
     PluginRegistryCollection,
 )
@@ -51,6 +53,25 @@ async def editor_client():
         transport=ASGITransport(app=app), base_url="http://test/api/"
     ) as client:
         yield client
+
+
+async def test_ordinary_plan_keeps_its_own_script_id(editor_client, monkeypatch):
+    class IndependentPlan(PlanEntry):
+        class Metadata(PlanEntry.Info):
+            script_id: str = "local"
+
+        info: Annotated[Metadata, ui(span=12)] = Field(default_factory=Metadata)
+
+    plans = ConfigCollection.build([IndependentPlan])
+    await plans.activate()
+    monkeypatch.setattr(Config, "PlanConfig", plans)
+    for unrelated in ("", "foreign"):
+        response = await editor_client.post(
+            "plan/add", json={"type": "IndependentPlan", "scriptId": unrelated}
+        )
+        assert response.json()["code"] == 200, response.text
+        assert response.json()["data"]["info"]["script_id"] == "local"
+        assert "Info" not in response.json()["data"]
 
 
 @pytest_asyncio.fixture

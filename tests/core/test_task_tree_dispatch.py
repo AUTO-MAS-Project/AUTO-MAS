@@ -923,9 +923,9 @@ async def test_script_config_dispatch_uses_normal_task_tree(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("builtin", [False, True], ids=["plugin", "builtin"])
+@pytest.mark.parametrize("legacy", [False, True], ids=["plugin", "legacy"])
 async def test_running_log_follows_latest_account_attempt(
-    scheduler, monkeypatch, builtin
+    scheduler, monkeypatch, legacy
 ):
     from app.config import collection
     from app.core import Plugin
@@ -981,27 +981,44 @@ async def test_running_log_follows_latest_account_attempt(
         await first.append_content("任务已开始\n")
         observe()
 
-        retry = await user.add_log_record(
-            started_at + timedelta(seconds=1), LogRecord(content=[""])
-        )
-        observe()
-        script.current.log = "重试启动游戏\n"
-        await script.commit()
-        observe()
-        await retry.set_state(content=["重试账号已登录\n"])
-        observe()
-        await retry.set_state(content=[])
-        observe()
+        if not legacy:
+            retry = await user.add_log_record(
+                started_at + timedelta(seconds=1), LogRecord(content=[""])
+            )
+            observe()
+            script.current.log = "重试启动游戏\n"
+            await script.commit()
+            observe()
+            await retry.set_state(content=["重试账号已登录\n"])
+            observe()
+            await retry.set_state(content=[])
+            observe()
 
-    if builtin:
+    if legacy:
+        from app.task.legacy import TaskExecuteBase
 
-        class LoggingBuiltin(Builtin):
+        class LoggingManager(TaskExecuteBase):
+            def __init__(self, script):
+                super().__init__()
+                self.script_info = script
+                self.task_info = script.task_info
+
             async def main_task(self):
                 await self.script_info.set_current_index(0)
                 await write_logs(self.script_info, self.script_info.user_list[0])
-                await super().main_task()
+                for user in self.script_info.users.values():
+                    await user.set_state(status="完成")
+                await self.script_info.set_state(status="完成")
 
-        monkeypatch.setattr(manager, "plugin_expander", LoggingBuiltin)
+            async def final_task(self):
+                pass
+
+            async def on_crash(self, exc):
+                raise exc
+
+        # 旧 manager 自行发布托管日志，不能让加载的插件接手这个分支。
+        monkeypatch.setattr(manager, "plugin_expander", None)
+        manager.bind_manager_factories({type(scripts[sid]): LoggingManager})
     else:
 
         class Account(UserEntry):
@@ -1045,38 +1062,44 @@ async def test_running_log_follows_latest_account_attempt(
     )
     run = manager.task_handler[uid]
     await asyncio.wait_for(run.accomplish.wait(), 4)
-    assert run.task_info.status == "success", run.error
+    assert run.task_info.status == "success", (
+        run.error,
+        [(row.status, row.log) for row in run.task_info.script_list],
+    )
 
     startup = "启动游戏\n切换账号\n"
     expected = [
-        ([("启动游戏\n", False, baseline + 1)], ("启动游戏\n", baseline + 1)),
+        ([("启动游戏\n", legacy, baseline + 1)], ("启动游戏\n", baseline + 1)),
         ([("切换账号\n", True, baseline + 2)], (startup, baseline + 2)),
     ]
-    expected.extend(
-        [
-            (
-                [("账号已登录\n", False, baseline + 3)],
-                ("账号已登录\n", baseline + 3),
-            ),
-            (
-                [("任务已开始\n", True, baseline + 4)],
-                ("账号已登录\n任务已开始\n", baseline + 4),
-            ),
-            ([(startup, False, baseline + 5)], (startup, baseline + 5)),
-            (
-                [("重试启动游戏\n", False, baseline + 6)],
-                ("重试启动游戏\n", baseline + 6),
-            ),
-            (
-                [("重试账号已登录\n", False, baseline + 7)],
-                ("重试账号已登录\n", baseline + 7),
-            ),
-            (
-                [("重试启动游戏\n", False, baseline + 8)],
-                ("重试启动游戏\n", baseline + 8),
-            ),
-        ]
-    )
+    if legacy:
+        expected.extend([([], (startup, baseline + 2))] * 2)
+    else:
+        expected.extend(
+            [
+                (
+                    [("账号已登录\n", False, baseline + 3)],
+                    ("账号已登录\n", baseline + 3),
+                ),
+                (
+                    [("任务已开始\n", True, baseline + 4)],
+                    ("账号已登录\n任务已开始\n", baseline + 4),
+                ),
+                ([(startup, False, baseline + 5)], (startup, baseline + 5)),
+                (
+                    [("重试启动游戏\n", False, baseline + 6)],
+                    ("重试启动游戏\n", baseline + 6),
+                ),
+                (
+                    [("重试账号已登录\n", False, baseline + 7)],
+                    ("重试账号已登录\n", baseline + 7),
+                ),
+                (
+                    [("重试启动游戏\n", False, baseline + 8)],
+                    ("重试启动游戏\n", baseline + 8),
+                ),
+            ]
+        )
     assert observed == expected
 
 

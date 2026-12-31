@@ -742,10 +742,16 @@ function createDemoState() {
       {
         uid: 'user-gen-01',
         data: {
-          info: { name: '通用签到账号', enabled: true },
-          Info: { Name: '通用签到账号', Status: true, Notes: '每日凌晨自动触发', PlanId: '' },
-          Data: { LastProxyDate: `${d0} 06:02:10`, ProxyTimes: 21, ErrorTimes: 0 },
-          Notify: { Enabled: false },
+          info: {
+            name: '通用签到账号',
+            enabled: true,
+            mode: 'native',
+            plan_id: '-',
+            notes: '每日凌晨自动触发',
+            tags: [{ text: '备注：每日凌晨自动触发', color: 'default' }],
+          },
+          data: { last_proxy_date: d0, proxy_times: 21 },
+          notify: { enabled: false },
         },
       },
     ],

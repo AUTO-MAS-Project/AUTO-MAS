@@ -25,6 +25,7 @@ import os
 import re
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from typing import Literal, get_args
 
 UTC3 = timezone(timedelta(hours=3))
 """东3区时区对象，用于北京时间凌晨五点切日。"""
@@ -54,8 +55,16 @@ TYPE_BOOK = {
 }
 """配置类型映射表"""
 
-PLAN_CONSUMER_VALUES = ("maaend", "mss", "universal", "oknte", "okww")
-"""保留旧计划下拉框接口已公布的消费方枚举。"""
+# 保留已发布的创建枚举及顺序。OkwwPlan 只接受历史调用，不补入旧版 OpenAPI。
+PLAN_CREATE_TYPES = ("UniversalPlan", "MaaEndPlan", "OkNtePlan")
+PLAN_ALIASES = {name: f"{name}Config" for name in (*PLAN_CREATE_TYPES, "OkwwPlan")}
+PLAN_CONSUMERS = {
+    alias.removesuffix("Plan").lower(): kind for alias, kind in PLAN_ALIASES.items()
+}
+
+# 下拉框还公布过 mss，即使不再提供该计划，也须保留请求的取值范围。
+PlanComboxConsumer = Literal["maaend", "mss", "universal", "oknte", "okww"]
+PLAN_CONSUMER_VALUES = get_args(PlanComboxConsumer)
 
 MSS_TRIBULATION_STAGES = (
     "基础试炼",

@@ -1,9 +1,11 @@
 """托管、账号和计划共用的编辑上下文与局部更新契约。"""
 
+import json
 from collections.abc import AsyncIterator, Awaitable, Callable
 from typing import Any, Literal
 
 from fastapi import Depends, HTTPException, Request
+from pydantic import BaseModel, RootModel
 
 from app.config import (
     ConfigEntry,
@@ -14,9 +16,16 @@ from app.config import (
 )
 from app.config.core.manager import TriggerChangePending, TriggerUnavailable
 from app.config.errors import ConfigAggregateError
+from app.config.fields.hints import legacy_aliases
 from app.config.wire import config_contract
 from app.core import Plugin
-from app.models.config import ScriptEntry, UserEntry
+from app.models.config import (
+    GeneralConfig,
+    GeneralUserConfig,
+    ScriptEntry,
+    UniversalPlanConfig,
+    UserEntry,
+)
 from app.models.schema import (
     BackupTargetHint,
     ConfigBlockOut,
@@ -136,6 +145,46 @@ async def require_frontend_activation(
         raise HTTPException(status_code=403, detail="页面未绑定到此配置")
 
     return authorize
+
+
+# 仅为仍按旧 OpenAPI 读取的客户端提供大写分组。旧版接口退役时连同静态契约一起移除。
+_GENERAL_READ_MODELS = {
+    model.__name__: model
+    for model in (GeneralConfig, GeneralUserConfig, UniversalPlanConfig)
+}
+
+
+def config_read_data(
+    entry: ConfigEntry, document: dict[str, Any] | None = None
+) -> BaseModel:
+    """从 API 可见快照生成响应。兼容字段不参与配置存储、编辑器描述或任务投影。"""
+    cls = type(entry)
+    if document is None:
+        document = entry.model_dump(context={"audience": "api"})
+    payload = config_contract(cls).model_validate(document)
+    previous = _GENERAL_READ_MODELS.get(cls.__name__)
+    if previous is None or previous is cls:
+        return payload
+
+    # 先按插件契约过滤隐藏字段、集合和掩码，旧分组只读这份结果，不能再查持久化值。
+    current = payload.model_dump(mode="json")
+    aliases: dict[str, dict[str, Any]] = {}
+    for (group, key), targets in legacy_aliases(cls).items():
+        for source, name in targets:
+            values = current.get(source)
+            if isinstance(values, dict) and name in values:
+                aliases.setdefault(group, {})[key] = values[name]
+                break
+    if previous is GeneralUserConfig and isinstance(current.get("info"), dict):
+        info = aliases.setdefault("Info", {})
+        if info.get("PlanMode") == "-":
+            info["PlanMode"] = "Fixed"
+        if "tags" in current["info"]:
+            info["Tag"] = json.dumps(current["info"]["tags"], ensure_ascii=False)
+
+    # 旧模型限定可返回的别名，过滤仅迁移时识别的更早版本字段（如 Info.Mode）。
+    old = config_contract(previous).model_validate(aliases).model_dump(mode="json")
+    return RootModel[dict[str, Any]]({**current, **old})
 
 
 def config_update_data(
