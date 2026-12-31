@@ -14,7 +14,7 @@ from app.api._config_editors import (
     config_update_result,
     require_frontend_activation,
 )
-from app.config import CollectionOrderItem, ComponentHint, ConfigError
+from app.config import CollectionOrderItem, ComponentHint, ConfigError, config_manager
 from app.config.core.manager import TriggerChangePending
 from app.config.wire import config_contract
 from app.core import Config, GameManager, Plugin
@@ -161,21 +161,10 @@ async def game_binding_options(body: GameBindingOptionsIn) -> GameBindingOptions
             value = str(item["value"])
             if value == "-":
                 continue
-            reason = None
-            if value == "@parent":
-                if script.game.game_id == "-":
-                    reason = "托管未选择游戏，账号不能继承"
-            else:
-                entry = Config.GameConfig[value]
-                if GameManager.game_type_key(
-                    entry
-                ) == "avd" and not Config.script_supports_mod_avd(script):
-                    reason = "当前专项不支持 ModAVD"
             options.append(
                 GameBindingOption(
                     value="@parent" if value == "@parent" else UUID(value),
                     label=item.get("label", "") or value,
-                    disabledReason=reason,
                 )
             )
     return GameBindingOptionsOut(
@@ -285,11 +274,12 @@ async def update_game_device(
 
 @router.post("/delete", tags=["Delete"], response_model=OutBase)
 async def delete_game(body: GameIdIn) -> OutBase:
-    entry = Config.GameConfig[body.gameId]
-    if entry.is_locked or entry.actions_busy:
-        raise ValueError("游戏目标正在使用，不能删除")
-    Config.GameConfig.remove(body.gameId)
-    await Config.GameConfig.commit()
+    async with config_manager.transaction():
+        entry = Config.GameConfig[body.gameId]
+        if entry.is_locked or entry.actions_busy:
+            raise ValueError("游戏目标正在使用，不能删除")
+        Config.GameConfig.remove(body.gameId)
+        await Config.GameConfig.commit()
     return OutBase()
 
 

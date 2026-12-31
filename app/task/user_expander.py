@@ -27,6 +27,7 @@ from app.task.game import (
     BoundEmulator,
     acquire_configured_device,
     matches_device_binding,
+    shares_script_device,
 )
 from app.task.history_core import record_resource_failure
 from app.task.lifecycle import TaskBase
@@ -312,7 +313,7 @@ class UserExpander[ScriptConfigT: ScriptConfigType | ScriptEntry](TaskBase):
             return True
 
         binding = self._user_config.game
-        if binding.game_id == "@parent" or matches_device_binding(self.device, binding):
+        if shares_script_device(self.device, binding):
             if self._user_device is not self.device:
                 await self._finish_dispatch_device()
             self._user_device = self.device
@@ -336,6 +337,9 @@ class UserExpander[ScriptConfigT: ScriptConfigType | ScriptEntry](TaskBase):
                             user, status="异常", reason=str(error)
                         )
                         return False
+                    # 宿主未预约设备时，不按子会话中的配置重新申请。
+                    if reserved is None:
+                        return True
                 ticket, device = await acquire_configured_device(
                     self._user_config,
                     reserved=reserved,

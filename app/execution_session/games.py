@@ -25,13 +25,14 @@ if TYPE_CHECKING:
 class GameReservations:
     def __init__(self) -> None:
         self.tickets: dict[str, LockTicket] = {}
-        self._script_target: tuple[UUID, UUID, object] | None = None
+        self._script_target: tuple[UUID, UUID] | None = None
 
     async def reserve(
         self, key: str, owner: GameBindingOwner, *, subscriber: UUID, usage: str
     ) -> Frame | None:
         from app.config import UiVisibility
         from app.core import Config, GameManager
+        from app.plugin.base.game import DeviceSubscribeError
 
         if owner._ui_visibility("game", "game_id") == UiVisibility.HIDE:
             return None
@@ -41,26 +42,24 @@ class GameReservations:
         game = Config.GameConfig.get(binding.game_id)
         if game is None or game.info.type != "client":
             raise SessionUnsupported("该执行会话仅支持客户端游戏")
-        if binding.device_id == "-":
-            raise SessionUnsupported("未选择客户端设备")
+        if binding.device_id == "-" or binding.device_id not in game.devices:
+            return None
         device_id = UUID(str(binding.device_id))
-        # 实际 handle 在分身内，宿主只按托管预约时的目标和期望判断。
-        if key != "script" and self._script_target is not None:
-            game_id, device, expect = self._script_target
-            if (game.uid, device_id) == (game_id, device):
-                try:
-                    if expect == binding.expect:
-                        return None
-                except Exception:
-                    # 插件期望不可比较时仍走正常预约。
-                    pass
-        script_expect = binding.expect if key == "script" else None
-        entry, ticket = await GameManager.reserve_remote_client(
-            game.uid,
-            device_id,
-            subscriber_id=subscriber,
-            usage=usage,
-        )
+        # 和分身内 L3 一致，同一设备沿用托管实际设置，不重复预约。
+        if key != "script" and self._script_target == (game.uid, device_id):
+            return None
+        try:
+            entry, ticket = await GameManager.reserve_remote_client(
+                game.uid,
+                device_id,
+                subscriber_id=subscriber,
+                usage=usage,
+            )
+        except DeviceSubscribeError as error:
+            # 预约等待期间目标消失，仍须保留账号租约供专项预检查。
+            if error.reason == "device_missing" and device_id not in game.devices:
+                return None
+            raise
         try:
             control = type(entry._control)
             frame = {
@@ -78,7 +77,7 @@ class GameReservations:
             await GameManager.unsubscribe(ticket)
             raise
         if key == "script":
-            self._script_target = (entry.uid, device_id, script_expect)
+            self._script_target = (entry.uid, device_id)
         self.tickets[key] = ticket
         return frame
 

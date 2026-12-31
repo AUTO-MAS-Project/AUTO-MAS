@@ -10,7 +10,7 @@ from importlib import import_module
 from pathlib import Path
 from types import SimpleNamespace
 from typing import TYPE_CHECKING
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 from .errors import SessionUnsupported
 from .protocol import VERSION, Frame, Reader, Writer, encode, receive, terminal
@@ -280,9 +280,14 @@ async def execute(
                 script.info.params.get(PREFETCH_PATHS_KEY, {})
             )
         )
-        ticket, device = await acquire_configured_device(
-            entry, subscriber_id=_task.uid, usage=script.info.name
-        )
+        device = None
+        if game := request["game"]:
+            ticket, device = await acquire_configured_device(
+                entry,
+                subscriber_id=_task.uid,
+                usage=script.info.name,
+                reserved=(UUID(game["uid"]), UUID(game["device_id"])),
+            )
         on_stop_requested = None
 
         async def run_expander() -> UserExpander:

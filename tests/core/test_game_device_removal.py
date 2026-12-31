@@ -1,7 +1,8 @@
-"""按原生编号保留设备身份，删除时解除绑定，恢复编号时不接回旧引用。"""
+"""设备按原生编号恢复绑定，删除整个游戏时成对清空显式选择。"""
 
 import asyncio
 from dataclasses import dataclass
+from datetime import datetime
 from uuid import uuid4
 
 import pytest
@@ -13,16 +14,17 @@ from app.core import Config, GameManager, Plugin
 from app.core.config.upgrade import migrate_game_documents
 from app.core.game_manager import _GameManager
 from app.models.config import GeneralConfig, GeneralUserConfig
-from app.models.config.game import DEVICE_DELETED_REASON
 from app.models.config.managed_emulator import (
     ManagedEmulatorDevice,
     ManagedEmulatorEntry,
 )
 from app.task.game import acquire_configured_device
 from app.task.general.registration import build_config_handler
-from app.utils import io
+from app.utils import UTC4, io
 from tests.config_support import activate_config
 from tests.support.emulator import ProbeControl, VendorBoundary, run_trigger
+from tests.support.history import store as store
+from tests.support.scheduler import create_runtime_tree
 
 
 # 旧存档按配置类名定位游戏与设备，保留这两个序列化名称。
@@ -155,14 +157,40 @@ async def world(isolated_app_paths, tmp_path, monkeypatch):
     )
 
 
-def assert_cleared(owner, game):
+def assert_retained(owner, game, uid):
     assert owner.game.game_id == game.uid
-    assert owner.game.device_id == "-"
-    assert owner.game.unavailable_reason == DEVICE_DELETED_REASON
+    assert owner.game.device_id == uid
+    assert owner.game.unavailable_reason == ""
 
 
 @pytest.mark.asyncio
-async def test_deleting_instance_keeps_tombstone_and_clears_bindings(world):
+async def test_game_removal_clears_explicit_choices_atomically(world):
+    from app.api.games import GameIdIn, delete_game
+
+    script = world.script
+    inherited = script.UserData.add(
+        GeneralUserConfig, payload={"game": {"game_id": "@parent"}}
+    )
+    await script.UserData.commit()
+    body = GameIdIn(gameId=world.game.uid)
+    ticket = await world.user.lock_s()
+    try:
+        with pytest.raises(ConfigAggregateError):
+            await delete_game(body)
+        assert world.games.get(world.game.uid) is world.game
+        for owner in (script, world.user):
+            assert_retained(owner, world.game, world.removed.uid)
+    finally:
+        await world.user.unlock(ticket)
+    await delete_game(body)
+    assert world.game.uid not in world.games
+    for owner in (script, world.user):
+        assert owner.game.game_id == owner.game.device_id == "-"
+    assert script.UserData[inherited].game.game_id == "@parent"
+
+
+@pytest.mark.asyncio
+async def test_deleting_instance_keeps_tombstone_and_bindings(world):
     from app.api.plugin import PluginGameDevicesIn, plugin_device_options
 
     game, removed_uid = world.game, world.removed.uid
@@ -176,11 +204,11 @@ async def test_deleting_instance_keeps_tombstone_and_clears_bindings(world):
     options = await plugin_device_options(PluginGameDevicesIn(gameId=game.uid))
     assert [item.value for item in options.data] == [str(world.kept.uid)]
     assert str(world.kept.uid) in game.info.baselines
-    # 托管级与账号级绑定保留所选目标，只清空设备并写明原因
-    assert_cleared(world.script, game)
-    assert_cleared(world.user, game)
+    # 设备消失只影响本次订阅，不改变原有选择。
+    assert_retained(world.script, game, world.removed.uid)
+    assert_retained(world.user, game, world.removed.uid)
 
-    # 重新选定设备即视为已处理，原因随之消失
+    # 允许改绑到其他设备。
     await world.script.update(
         GeneralConfig.model_validate({"game": {"device_id": str(world.kept.uid)}})
     )
@@ -191,6 +219,101 @@ async def test_deleting_instance_keeps_tombstone_and_clears_bindings(world):
         await world.user.update(
             GeneralUserConfig.model_validate({"game": {"device_id": str(removed_uid)}})
         )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("inherit", [False, True])
+async def test_general_account_reports_removed_device_only_for_affected_account(
+    world, inherit, tmp_path_factory, monkeypatch, store
+):
+    from types import SimpleNamespace
+
+    from app.task.general.AutoProxy import AutoProxyTask
+    from app.task.general.manager import GeneralManager
+
+    monkeypatch.setattr("app.task.history_core.History", store)
+    monkeypatch.setattr("app.task.general.AutoProxy.History", store)
+    script = world.script
+    external = tmp_path_factory.mktemp("script")
+    (external / "script.py").touch()
+    script.Script.ScriptPath = external / "script.py"
+    script.Script.ConfigPath = external / "settings.json"
+    script.Script.LogPath = external / "script.log"
+    await script.commit()
+    if inherit:
+        world.user.game.game_id = "@parent"
+        world.user.game.device_id = "-"
+        await world.user.commit()
+    else:
+        script.game.device_id = world.kept.uid
+        await script.commit()
+    other = script.UserData.add(
+        GeneralUserConfig,
+        payload={
+            "game": {"game_id": str(world.game.uid), "device_id": str(world.kept.uid)}
+        },
+    )
+    await script.UserData.commit()
+    world.game.devices.remove(world.removed.uid)
+    await world.game.devices.commit()
+
+    manager = SimpleNamespace(
+        execution_mode="AutoProxy",
+        script_info=SimpleNamespace(script_id=str(script.uid)),
+    )
+    assert await GeneralManager.check(manager) == "Pass"
+
+    async def check(account, *, queued=False):
+        root, info, task = await create_runtime_tree(
+            script_id=str(script.uid), user_id=str(account.uid)
+        )
+        if queued:
+            info._run_days = (root._schedule_day,)
+        await info.set_current_index(0)
+        ticket, handle = (
+            await acquire_configured_device(
+                account, subscriber_id=uuid4(), usage="通用账号预检"
+            )
+            if account.game.game_id != "@parent"
+            else (None, None)
+        )
+        try:
+            worker = AutoProxyTask(info, script, script.UserData, None)
+            worker.device = handle
+            if account is world.user:
+                await worker.execution.run()
+                return worker.check_result, task
+            return await worker.check(), task
+        finally:
+            if handle is not None:
+                await handle.release()
+            if ticket is not None:
+                await GameManager.unsubscribe(ticket)
+
+    start = datetime.now(UTC4).date()
+    # 达限的定时任务不需要设备，不得为它写失败历史。手动执行仍应报告设备失效。
+    script.Run.ProxyTimesLimit = 1
+    await script.commit()
+    world.user.Data.ProxyTimes = 1
+    world.user.Data.LastProxyDate = datetime.now(UTC4)
+    await world.user.commit()
+    reason, skipped = await check(world.user, queued=True)
+    assert skipped.status == "跳过" and "上限" in reason
+    reason, failed = await check(world.user)
+    assert failed.status == "异常" and "设备已失效" in reason
+    assert reason in failed.result
+    accepted, following = await check(script.UserData[other])
+    assert accepted == "Pass" and following.status == "等待"
+    assert not world.game.is_locked
+    days = await store.search(
+        start_date=start, end_date=datetime.now(UTC4).date(), mode="DAILY"
+    )
+    (item,) = [
+        i for day in days.values() for bucket in day.values() for i in bucket.index
+    ]
+    result = await store.get_detail(record_id=item.id)
+    assert result.status == "error" and reason in result.message
+    assert result.username == failed.info.name and not result.attachments
 
 
 @pytest.mark.asyncio
@@ -211,7 +334,7 @@ async def test_failed_delete_trigger_keeps_bindings_and_baselines(world):
 
 @pytest.mark.asyncio
 async def test_recreated_native_number_reuses_identity_after_deletion(world):
-    """真实删除与创建入口复用同一原生编号的 UUID，旧绑定保持清空。"""
+    """真实删除与创建入口复用同一原生编号的 UUID，原绑定恢复可用。"""
     from app.api.plugin import PluginGameDevicesIn, plugin_device_options
 
     game, removed_uid = world.game, world.removed.uid
@@ -225,8 +348,13 @@ async def test_recreated_native_number_reuses_identity_after_deletion(world):
         device.uid for device in game.devices.values() if device.info.index == "1"
     )
     assert new_uid == removed_uid
-    assert_cleared(world.script, game)
-    assert_cleared(world.user, game)
+    ticket, device = await acquire_configured_device(
+        world.script, subscriber_id=uuid4(), usage="重新发现"
+    )
+    assert ticket is not None and device.device_uid == removed_uid
+    await GameManager.unsubscribe(ticket)
+    assert_retained(world.script, game, world.removed.uid)
+    assert_retained(world.user, game, world.removed.uid)
     options = await plugin_device_options(PluginGameDevicesIn(gameId=game.uid))
     assert sorted(
         item.value for item in options.data if item.value is not None
@@ -259,8 +387,8 @@ async def test_tombstone_with_leftover_backup_is_not_recovery_pending(world):
 
 
 @pytest.mark.asyncio
-async def test_running_script_clears_deleted_binding_when_its_session_ends(world):
-    """运行期间不越过托管锁，订阅收尾后由持锁的执行者安全解除旧引用。"""
+async def test_running_script_keeps_missing_device_after_release(world):
+    """运行和收尾都保留设备选择。"""
     game = world.game
     world.vendor.instances.pop("1")
     locked, finish = asyncio.Event(), asyncio.Event()
@@ -289,21 +417,21 @@ async def test_running_script_clears_deleted_binding_when_its_session_ends(world
         finish.set()
         await asyncio.wait_for(runner, timeout=2)
 
-    assert_cleared(world.script, game)
-    assert_cleared(world.user, game)
+    assert_retained(world.script, game, world.removed.uid)
+    assert_retained(world.user, game, world.removed.uid)
     await GameManager.startup_maintenance()
     assert (await game.devices.to_dict())["data"][str(world.removed.uid)]["info"][
         "tombstone"
     ]
-    assert_cleared(world.script, game)
-    assert_cleared(world.user, game)
+    assert_retained(world.script, game, world.removed.uid)
+    assert_retained(world.user, game, world.removed.uid)
 
 
 @pytest.mark.asyncio
-async def test_delete_while_target_subscribed_marks_tombstone_and_clears_idle_bindings(
+async def test_delete_while_target_subscribed_keeps_idle_bindings(
     world,
 ):
-    """同一安装下别的实例在跑时删除实例：留下墓碑，空闲托管的绑定立即改为「设备已删除」。"""
+    """同一安装下别的实例在跑时删除实例，留下墓碑和原绑定。"""
     game = world.game
     _, ticket = await GameManager.subscribe(game.uid, subscriber_id=uuid4())
     try:
@@ -313,8 +441,8 @@ async def test_delete_while_target_subscribed_marks_tombstone_and_clears_idle_bi
         assert (await game.devices.to_dict())["data"][str(world.removed.uid)]["info"][
             "tombstone"
         ]
-        assert_cleared(world.script, game)
-        assert_cleared(world.user, game)
+        assert_retained(world.script, game, world.removed.uid)
+        assert_retained(world.user, game, world.removed.uid)
     finally:
         await GameManager.unsubscribe(ticket)
     assert (await game.devices.to_dict())["data"][str(world.removed.uid)]["info"][
@@ -323,8 +451,8 @@ async def test_delete_while_target_subscribed_marks_tombstone_and_clears_idle_bi
 
 
 @pytest.mark.asyncio
-async def test_run_refuses_deleted_device(world):
-    """运行前检查：墓碑设备报「设备实例已删除」，规整后继承托管的账号同样如此。"""
+async def test_missing_device_yields_no_subscription(world):
+    """墓碑设备不申请订阅，用户继承意图不变。"""
     script, game = world.script, world.game
     await script.update(GeneralConfig.model_validate({"Game": {"Enabled": True}}))
     inherited_id = script.UserData.add(
@@ -340,17 +468,17 @@ async def test_run_refuses_deleted_device(world):
         script, subscriber_id=uuid4(), usage="test"
     )
     assert ticket is None and device is None
-    assert script.game.unavailable_reason == DEVICE_DELETED_REASON
+    assert script.game.unavailable_reason == ""
     await GameManager.startup_maintenance()
 
     assert (await game.devices.to_dict())["data"][str(world.removed.uid)]["info"][
         "tombstone"
     ]
-    assert_cleared(script, game)
+    assert_retained(script, game, world.removed.uid)
     assert inherited.game.game_id == "@parent"
     for owner in (inherited, world.user):
         if owner.game.game_id == "@parent":
-            assert script.game.device_id == "-"
+            assert script.game.device_id == world.removed.uid
         else:
             ticket, device = await acquire_configured_device(
                 owner, subscriber_id=uuid4(), usage="test"
@@ -359,10 +487,10 @@ async def test_run_refuses_deleted_device(world):
 
 
 @pytest.mark.asyncio
-async def test_upgraded_tombstone_binding_becomes_device_deleted_on_startup(
+async def test_upgraded_tombstone_binding_survives_startup(
     isolated_app_paths, tmp_path, monkeypatch
 ):
-    """旧 Emulator 2.0 墓碑槽位经升级迁移成墓碑设备，启动维护后绑定改为「设备已删除」。"""
+    """旧 Emulator 2.0 墓碑槽位迁移后保留设备编号和绑定。"""
     root = tmp_path / "upgrade"
     root.mkdir()
     console = root / "ldconsole.exe"
@@ -418,7 +546,7 @@ async def test_upgraded_tombstone_binding_becomes_device_deleted_on_startup(
 
     assert (await game.devices.to_dict())["data"][str(deleted)]["info"]["tombstone"]
     assert len(game.devices) == 1
-    assert_cleared(script, game)
+    assert_retained(script, game, deleted)
     assert script.UserData[user_id].game.game_id == "-"
 
 
@@ -456,45 +584,29 @@ async def load_on_startup(monkeypatch, path):
     return scripts
 
 
-async def assert_run_refused(script, owner, reason):
-    selected = script if owner is None or owner.game.game_id == "@parent" else owner
-    ticket, device = await acquire_configured_device(
-        selected, subscriber_id=uuid4(), usage="test"
-    )
-    assert ticket is None and device is None
-    if selected.game.game_id != "-":
-        assert reason in selected.game.unavailable_reason
-
-
-async def assert_loaded_as_device_deleted(scripts, path, ids, game):
-    """托管照常读进来，绑定在内存与盘上都是「设备已删除」，运行被拒；再跑一遍不改动。"""
+async def assert_loaded_with_device_uid(scripts, path, ids, game, uid):
     script_id, own_id, inherited_id = ids
     script = scripts[script_id]
-    own, inherited = script.UserData[own_id], script.UserData[inherited_id]
-    assert_cleared(script, game)
-    assert_cleared(own, game)
-    assert inherited.game.game_id == "-"
+    for owner in (script, script.UserData[own_id]):
+        assert_retained(owner, game, uid)
+        assert await acquire_configured_device(
+            owner, subscriber_id=uuid4(), usage="test"
+        ) == (None, None)
+    assert script.UserData[inherited_id].game.game_id == "-"
     await config_manager.flush()
     saved = io.read_dict_file(path)["data"][script_id]
-    assert saved["game"]["device_id"] == "-"
-    assert saved["game"]["unavailable_reason"] == DEVICE_DELETED_REASON
-    for owner in (None, own, inherited):
-        await assert_run_refused(script, owner, DEVICE_DELETED_REASON)
-
-    # 再跑一遍不再改动任何东西
+    assert saved["game"]["device_id"] == str(uid)
+    assert saved["UserData"]["data"][own_id]["game"]["device_id"] == str(uid)
     before = path.read_bytes()
     await GameManager.startup_maintenance()
     await config_manager.flush()
     assert path.read_bytes() == before
-    assert_cleared(own, game)
 
 
 @pytest.mark.asyncio
-async def test_binding_to_removed_device_still_loads_as_device_deleted(
-    world, tmp_path, monkeypatch
-):
+async def test_binding_to_removed_device_survives_reload(world, tmp_path, monkeypatch):
     """盘上托管绑定的实例已经删除：下次启动时托管照常读进来，
-    绑定改为「设备已删除」，墓碑仍在。"""
+    绑定与墓碑都保留。"""
     game, removed_uid = world.game, world.removed.uid
     path = tmp_path / "dangling.yaml"
     ids = write_scripts(path, {"game_id": str(game.uid), "device_id": str(removed_uid)})
@@ -509,7 +621,7 @@ async def test_binding_to_removed_device_still_loads_as_device_deleted(
     await delete_instance()
     scripts = await load_on_startup(monkeypatch, path)
 
-    await assert_loaded_as_device_deleted(scripts, path, ids, game)
+    await assert_loaded_with_device_uid(scripts, path, ids, game, removed_uid)
     assert (await game.devices.to_dict())["data"][str(removed_uid)]["info"]["tombstone"]
 
 
@@ -557,8 +669,10 @@ async def test_user_save_still_rejects_missing_device_or_target(world):
 
 
 @pytest.mark.asyncio
-async def test_dangling_binding_of_running_script_waits(world, tmp_path, monkeypatch):
-    """托管正在运行时不改它的绑定，写不进去就留到下次。"""
+async def test_startup_keeps_missing_device_even_after_unlock(
+    world, tmp_path, monkeypatch
+):
+    """启动维护不能因托管解锁而清除 UID。"""
     game, removed_uid = world.game, world.removed.uid
     result = await run_trigger(world.removed, "delete_instance")
     assert result is not None and result.state == "succeeded", result
@@ -591,8 +705,8 @@ async def test_dangling_binding_of_running_script_waits(world, tmp_path, monkeyp
         await asyncio.wait_for(runner, timeout=2)
 
     await GameManager.startup_maintenance()
-    assert_cleared(script, game)
-    assert_cleared(script.UserData[own_id], game)
+    assert_retained(script, game, removed_uid)
+    assert_retained(script.UserData[own_id], game, removed_uid)
 
 
 @pytest.mark.asyncio
@@ -641,6 +755,32 @@ async def test_rebuild_refresh_keeps_target_locked_without_blocking_other_config
 
 
 @pytest.mark.asyncio
+async def test_same_index_replacement_waits_for_original_device_release(world):
+    """即使从未保存基准，同号新实例也不能拿旧票跳过订阅期的设备准备。"""
+    game, uid = world.game, world.removed.uid
+    game.info.baselines = {}
+    await game.commit()
+    control, ticket = await GameManager.subscribe(game.uid, subscriber_id=uuid4())
+    try:
+        await control.subscribe_device(ticket, uid, "正在使用旧实例")
+        world.vendor.instances.pop("1")
+        await control.refresh()
+        assert uid not in game.devices
+        world.vendor.instances["1"] = "replacement"
+        with pytest.raises(ConfigAggregateError, match="使用"):
+            await control.refresh()
+        assert uid not in game.devices
+        assert world.kept.uid in game.devices
+    finally:
+        await GameManager.unsubscribe(ticket)
+
+    await control.refresh()
+    assert game.devices[uid].info.name == "replacement"
+    assert control.device_usage(uid) is None
+    assert_retained(world.user, game, uid)
+
+
+@pytest.mark.asyncio
 async def test_complete_refresh_clears_backup_once_and_revives_same_device(world):
     """外部删除首次完整枚举后清理；重复枚举不重复通知，恢复同号保留 UUID 并使用全新配置。"""
     removed = world.removed
@@ -660,14 +800,14 @@ async def test_complete_refresh_clears_backup_once_and_revives_same_device(world
             "info": {"index": "1", "tombstone": True}
         }
         assert seen == [removed.uid]
-        assert_cleared(world.script, world.game)
-        assert_cleared(world.user, world.game)
+        assert_retained(world.script, world.game, removed.uid)
+        assert_retained(world.user, world.game, removed.uid)
         world.vendor.instances["1"] = "replacement"
         await world.game._control.refresh()
         revived = world.game.devices[removed.uid]
         assert not revived.info.tombstone
         assert revived.session.backup == {}
-        assert_cleared(world.script, world.game)
+        assert_retained(world.script, world.game, removed.uid)
     finally:
         type(world.game.devices).disconnect(notified, kind="remove")
 
@@ -697,7 +837,7 @@ async def test_failed_removal_event_rolls_back_device_and_bindings(world):
     assert (await world.game.devices.to_dict())["data"][str(removed.uid)] == {
         "info": {"index": "1", "tombstone": True}
     }
-    assert_cleared(world.user, world.game)
+    assert_retained(world.user, world.game, removed.uid)
 
 
 @pytest.mark.asyncio
