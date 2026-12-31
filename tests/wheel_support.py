@@ -51,3 +51,30 @@ def library_wheel(
         else:
             wheel.writestr(f"{info}/RECORD", record)
     return path
+
+
+def probe_plugin_wheel(root: Path, sdk: str) -> Path:
+    """无需真实业务插件的发行物，保留发现与启用所需的完整 SDK 声明。"""
+    wheel = root / "e2e_probe_adapter-1.0.0-py3-none-any.whl"
+    info = "e2e_probe_adapter-1.0.0.dist-info"
+    with ZipFile(wheel, "w") as archive:
+        archive.writestr(
+            "e2e_probe_adapter/__init__.py",
+            "from auto_mas_core import BasePlugin\n"
+            "class Plugin(BasePlugin):\n    pass\nPLUGIN = Plugin\n",
+        )
+        archive.writestr(
+            f"{info}/METADATA",
+            "Metadata-Version: 2.1\nName: e2e-probe-adapter\nVersion: 1.0.0\n"
+            "Keywords: auto-mas-plugin,auto-mas-id:e2e_probe_adapter\n"
+            f"Requires-Python: >=3.12\nRequires-Dist: auto-mas-core=={sdk}\n\n"
+            '<!-- auto-mas:i18n {"display_name_i18n":{"zh-CN":"probe"},'
+            '"description_i18n":{"zh-CN":"probe"},"tags_i18n":{"zh-CN":["probe"]}} -->\n',
+        )
+        archive.writestr(
+            f"{info}/WHEEL",
+            "Wheel-Version: 1.0\nRoot-Is-Purelib: true\nTag: py3-none-any\n",
+        )
+        archive.writestr(f"{info}/top_level.txt", "e2e_probe_adapter\n")
+        write_record(archive, info)
+    return wheel

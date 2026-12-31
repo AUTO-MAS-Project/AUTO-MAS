@@ -29,20 +29,25 @@ test.describe('@init backend cold start', () => {
     const warnings = Array.isArray(health.backgroundWarnings)
       ? health.backgroundWarnings.map(String)
       : []
-    const toolsResponse = await page.request.post(`${backendUrl}/api/tools/get`)
-    expect(toolsResponse.ok()).toBe(true)
-    const tools = (await toolsResponse.json()) as {
-      code?: number
-      data?: { ArknightsPC?: { Enabled?: boolean } }
-    }
-    expect(tools.code).toBe(200)
-    const arknightsPcEnabled = tools.data?.ArknightsPC?.Enabled === true
-
     expect(dataRoot).toBeTruthy()
-    if (!inPlace) {
-      // 隔离模式的数据根是新建的：run.mjs 关掉了明日方舟 PC 工具，它必须不初始化、也不写 maa_option.json。
-      // 就地模式用的是开发者自己的工具配置，才需要看本机实际设置。
-      expect(arknightsPcEnabled).toBe(false)
+    const seeded = !inPlace && process.env.AUTO_MAS_E2E_REAL !== '1'
+    if (seeded) {
+      // 必须由另一个进程中的后端实际加载种子，只有注册表中持久化的启用意图还不够。
+      const response = await page.request.post(`${backendUrl}/api/plugin_registry/get`, {
+        data: {},
+      })
+      expect(response.ok()).toBe(true)
+      const registry = (await response.json()) as {
+        code: number
+        data: Record<string, { info: { plugin_name: string; state: string } }>
+      }
+      expect(registry.code).toBe(200)
+      const enabled = Object.values(registry.data)
+        .filter(({ info }) => info.state === 'enabled')
+        .map(({ info }) => info.plugin_name)
+      expect(enabled).toEqual(
+        expect.arrayContaining(['maa_adapter', 'src_adapter', 'okww_adapter'])
+      )
       expect(warnings.some(warning => warning.startsWith('明日方舟 PC 工具初始化'))).toBe(false)
       await expect
         .poll(
@@ -67,8 +72,7 @@ test.describe('@init backend cold start', () => {
             ready: health.ready,
             backgroundStatus: health.backgroundStatus,
             backgroundWarnings: warnings,
-            arknightsPcEnabled,
-            maaOptionCreated: arknightsPcEnabled ? 'not-checked' : false,
+            maaOptionCreated: seeded ? false : 'not-checked',
           },
           null,
           2

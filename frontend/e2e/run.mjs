@@ -1,10 +1,20 @@
 import { spawn } from 'node:child_process'
 import assert from 'node:assert/strict'
-import { cp, lstat, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
+import {
+  cp,
+  lstat,
+  mkdir,
+  mkdtemp,
+  readFile,
+  readdir,
+  realpath,
+  rm,
+  writeFile,
+} from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
-import { fileURLToPath, pathToFileURL } from 'node:url'
+import { fileURLToPath } from 'node:url'
 import { parse, stringify } from 'yaml'
 
 const frontendRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
@@ -495,9 +505,75 @@ export async function seedRealProfile(sourceRoot, dataRoot, env) {
   }
 }
 
-export async function seedBrowserProfile(dataRoot, { real, inPlace }) {
-  if (inPlace || real) return {}
-  const pluginEnv = await seedPluginProfile(dataRoot, false)
+// 种子和 Playwright 都要先退出，父进程才可删除它们正在使用的解释器与工作目录。
+async function waitForExit(child) {
+  const interrupt = () => child.kill('SIGINT')
+  process.on('SIGINT', interrupt)
+  process.on('SIGTERM', interrupt)
+  try {
+    return await new Promise((resolve, reject) => {
+      child.once('error', reject)
+      child.once('exit', code => resolve(code ?? 1))
+    })
+  } finally {
+    process.off('SIGINT', interrupt)
+    process.off('SIGTERM', interrupt)
+  }
+}
+
+async function runUv(args, cwd, env, label) {
+  const child = spawn('uv', args, {
+    cwd,
+    stdio: 'inherit',
+    windowsHide: true,
+    env: { ...process.env, AUTO_MAS_ENV: 'development', ...env },
+  })
+  const code = await waitForExit(child)
+  if (code !== 0) throw new Error(`${label}失败: ${code}`)
+}
+
+// 只在本轮临时目录同步宿主锁。插件会写入 purelib，不能与开发环境或 uv 缓存共享可写文件。
+export async function prepareE2ePython(runRoot, { useInstalled = false } = {}) {
+  const venv = path.join(runRoot, 'venv')
+  const env = {
+    AUTO_MAS_E2E_VENV: venv,
+    UV_PROJECT_ENVIRONMENT: venv,
+    VIRTUAL_ENV: venv,
+    PYTHONPATH: '',
+  }
+  if (useInstalled) {
+    // 就地档案和未指定种子的真实档案依赖开发者已安装的发行插件。空环境会把它们
+    // 登记为已移除。只复制库，解释器和启动脚本由 uv 在临时目录生成。
+    const source = await realpath(
+      path.resolve(repositoryRoot, process.env.UV_PROJECT_ENVIRONMENT || '.venv')
+    )
+    const lib = process.platform === 'win32' ? 'Lib' : 'lib'
+    assert((await lstat(path.join(source, 'pyvenv.cfg'))).isFile(), '需要已有的开发虚拟环境')
+    assert(!isPathInside(source, await realpath(runRoot)), 'E2E 临时目录不能位于开发解释器内')
+    await runUv(
+      ['venv', '--python', source, venv],
+      repositoryRoot,
+      { ...env, PYTHONDONTWRITEBYTECODE: '1' },
+      'E2E 解释器创建'
+    )
+    await cp(path.join(source, lib), path.join(venv, lib), {
+      recursive: true,
+      dereference: true,
+      filter: file => path.basename(file) !== '__pycache__',
+    })
+  }
+  await runUv(
+    ['sync', '--locked', '--no-dev', '--link-mode', 'copy', ...(useInstalled ? ['--inexact'] : [])],
+    repositoryRoot,
+    env,
+    'E2E 解释器准备'
+  )
+  return env
+}
+
+export async function seedBrowserProfile(dataRoot, { real, inPlace, pythonEnv }) {
+  if (inPlace || real) return
+  await seedPluginProfile(dataRoot, false, pythonEnv)
   // 宿主只在启动时加载新增的本地插件，运行中的源码监视仅登记元数据。
   await cp(
     path.join(repositoryRoot, 'examples', 'demo15'),
@@ -511,34 +587,24 @@ export async function seedBrowserProfile(dataRoot, { real, inPlace }) {
     path.join(dataRoot, 'plugins', 'tool-plugin-template'),
     { recursive: true }
   )
-  return pluginEnv
 }
 
-export async function seedHistoryProfile(dataRoot) {
-  await runProfileSeed(dataRoot, 'history_seed.py', [], {})
+export async function seedHistoryProfile(dataRoot, pythonEnv) {
+  await runProfileSeed(dataRoot, 'history_seed.py', [], pythonEnv)
 }
 
 async function runProfileSeed(dataRoot, filename, args, env) {
+  assert(env?.AUTO_MAS_E2E_VENV, 'E2E 种子必须使用本轮隔离环境')
   const script = path.join(frontendRoot, 'e2e', 'fixtures', filename)
-  const child = spawn(
-    'uv',
+  await runUv(
     ['run', '--project', repositoryRoot, '--no-sync', 'python', script, ...args],
-    {
-      cwd: dataRoot,
-      stdio: 'inherit',
-      windowsHide: true,
-      env: { ...process.env, AUTO_MAS_ENV: 'development', ...env },
-    }
+    dataRoot,
+    env,
+    `E2E 种子 ${filename} 写入`
   )
-  await new Promise((resolve, reject) => {
-    child.once('error', reject)
-    child.once('exit', code =>
-      code === 0 ? resolve() : reject(new Error(`E2E 种子 ${filename} 写入失败: ${code}`))
-    )
-  })
 }
 
-async function seedPluginProfile(dataRoot, pluginsOnly) {
+export async function seedPluginProfile(dataRoot, pluginsOnly, pythonEnv) {
   const projects = process.env.AUTO_MAS_E2E_PLUGIN_PROJECTS?.trim()
   const maaEndWheel = process.env.AUTO_MAS_E2E_MAAEND_WHEEL?.trim()
   const okwwWheel = process.env.AUTO_MAS_E2E_OKWW_WHEEL?.trim()
@@ -547,28 +613,14 @@ async function seedPluginProfile(dataRoot, pluginsOnly) {
     .split(path.delimiter)
     .filter(Boolean)
     .map(wheel => path.resolve(wheel))
-  const wheelEnv =
-    maaEndWheel || baahWheel || okwwWheel || extraWheels.length
-      ? {
-          // uv 会在别处解析依赖，文件 URL 也能保留临时目录里的空格。
-          UV_OVERRIDE: [
-            pathToFileURL(path.join(dataRoot, 'plugins', 'pypi', 'e2e-wheel-requirements.txt'))
-              .href,
-            process.env.UV_OVERRIDE,
-          ]
-            .filter(Boolean)
-            .join(' '),
-        }
-      : {}
   await runProfileSeed(dataRoot, 'seed-profile.py', pluginsOnly ? ['--plugins-only'] : [], {
+    ...pythonEnv,
     AUTO_MAS_E2E_PLUGIN_PROJECTS: projects ? path.resolve(projects) : '',
     AUTO_MAS_E2E_MAAEND_WHEEL: maaEndWheel ? path.resolve(maaEndWheel) : '',
     AUTO_MAS_E2E_OKWW_WHEEL: okwwWheel ? path.resolve(okwwWheel) : '',
     AUTO_MAS_E2E_BAAH_WHEEL: baahWheel ? path.resolve(baahWheel) : '',
     AUTO_MAS_E2E_EXTRA_WHEELS: extraWheels.join(path.delimiter),
-    ...wheelEnv,
   })
-  return wheelEnv
 }
 
 export function parseLauncherArgs(argv, env = process.env) {
@@ -641,8 +693,7 @@ async function main() {
       }
       console.warn(`[e2e] 隔离数据根 ${dataRoot}${keepRoot ? '（跑完保留）' : '（跑完删除）'}`)
     }
-    let pluginEnv = await seedBrowserProfile(dataRoot, { real, inPlace })
-    if (
+    const seedRealPlugins =
       real &&
       !inPlace &&
       (process.env.AUTO_MAS_E2E_PLUGIN_PROJECTS ||
@@ -651,9 +702,11 @@ async function main() {
         process.env.AUTO_MAS_E2E_OKWW_WHEEL ||
         process.env.AUTO_MAS_E2E_EXTRA_WHEELS ||
         selected.scriptType === 'OkNteConfig')
-    ) {
-      pluginEnv = await seedPluginProfile(dataRoot, true)
-    }
+    const pythonEnv = await prepareE2ePython(runRoot, {
+      useInstalled: inPlace || (real && !seedRealPlugins),
+    })
+    await seedBrowserProfile(dataRoot, { real, inPlace, pythonEnv })
+    if (seedRealPlugins) await seedPluginProfile(dataRoot, true, pythonEnv)
     // 真实模式以所选配置为准，清空未使用的模拟器变量，避免沿用上次运行的目标。
     const selectedEnv = Object.fromEntries(
       Object.entries({
@@ -677,35 +730,29 @@ async function main() {
         TMP: tempDirectory,
         TMPDIR: tempDirectory,
         AUTO_MAS_E2E_DATA_ROOT: dataRoot,
+        ...pythonEnv,
         ...selectedEnv,
-        ...pluginEnv,
         AUTO_MAS_E2E_IN_PLACE: inPlace ? '1' : '',
         ...(real ? { PLAYWRIGHT_NO_COPY_PROMPT: '1' } : {}),
       },
     })
-    // Playwright 先停止两个 webServer，父进程才可删除其工作目录。
-    const interrupt = () => child.kill('SIGINT')
-    process.on('SIGINT', interrupt)
-    try {
-      process.exitCode = await new Promise((resolve, reject) => {
-        child.once('error', reject)
-        child.once('exit', code => resolve(code ?? 1))
-      })
-    } finally {
-      process.off('SIGINT', interrupt)
-    }
+    process.exitCode = await waitForExit(child)
   } finally {
     try {
-      if (runRoot && keepRoot) {
-        console.warn(`[e2e] 已保留数据根：${dataRoot}`)
-      } else if (runRoot) {
+      if (runRoot) {
         assert(
           path.dirname(runRoot) === tempBase &&
             path.basename(runRoot).startsWith('auto-mas-e2e-') &&
             !isPathInside(frontendRoot, runRoot),
           '拒绝清理 E2E 临时目录之外的路径'
         )
-        await rm(runRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 500 })
+        await rm(keepRoot ? path.join(runRoot, 'venv') : runRoot, {
+          recursive: true,
+          force: true,
+          maxRetries: 10,
+          retryDelay: 500,
+        })
+        if (keepRoot) console.warn(`[e2e] 已保留数据根：${dataRoot}`)
       }
     } finally {
       await releaseRealRunLock?.()

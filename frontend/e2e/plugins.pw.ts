@@ -1,5 +1,99 @@
 import type { Page } from '@playwright/test'
+import type { ElectronAPI } from '../src/core/types/electron'
+import type {
+  PluginBatchSelection,
+  PluginBatchSnapshot,
+} from '../electron/services/runtime/pluginConflictReport'
 import { expect, test } from './fixtures'
+
+declare global {
+  interface Window {
+    previewBatch: ElectronAPI['pluginBatchPreview']
+    confirmBatch: ElectronAPI['pluginBatchConfirm']
+  }
+}
+
+const operationId = '01K9T7E000A1B2C3D4E5F6G7H8'
+const lock = 'a'.repeat(64)
+
+// 只替换桌面 IPC 边界。草稿、重试、确认、事件到达后的列表回读都走实际页面。
+async function batchBridge(page: Page, apply: () => void) {
+  const previews: PluginBatchSelection[] = []
+  const confirmations: unknown[][] = []
+  const batch = { previews, confirmations, reject: false }
+  await page.exposeFunction('previewBatch', (selection: PluginBatchSelection) => {
+    previews.push(selection)
+    if (batch.reject) return { phase: 'failed', operationId, message: 'Preview rejected' }
+    const { installs, uninstalls } = selection
+    return {
+      phase: 'confirm',
+      operationId,
+      selection,
+      plan: {
+        operationId,
+        choices: [],
+        changes: { lockSha256: lock, uninstalls, resolved: [...installs] },
+        lifecycle: {
+          operationId,
+          instanceId: 'test',
+          lock,
+          digest: 'cleanup-digest',
+          enabled: {},
+          targets: {},
+          items: uninstalls.map(name => ({
+            name,
+            mounted: false,
+            action: 'unload',
+            uid: null,
+            cleanup: [{ type: 'PluginConfig', uid: 'adapter-settings', digest: 'config-digest' }],
+          })),
+        },
+      },
+    } satisfies PluginBatchSnapshot
+  })
+  await page.exposeFunction('confirmBatch', (...args: unknown[]) => {
+    confirmations.push(args)
+    apply()
+  })
+  await page.addInitScript(() => {
+    const listeners = new Set<(state: PluginBatchSnapshot) => void>()
+    function publish(state: PluginBatchSnapshot) {
+      for (const listener of listeners) listener(state)
+      return state
+    }
+    let api: ElectronAPI | undefined
+    Object.defineProperty(window, 'electronAPI', {
+      configurable: true,
+      get: () => api,
+      set(base: ElectronAPI) {
+        api = {
+          ...base,
+          pluginBatchStatus: async () => ({ available: true, snapshot: { phase: 'idle' } }),
+          onPluginBatch(callback) {
+            listeners.add(callback)
+            return () => listeners.delete(callback)
+          },
+          pluginBatchPreview: async selection => publish(await window.previewBatch(selection)),
+          async pluginBatchConfirm(...args) {
+            await window.confirmBatch(...args)
+            publish({ phase: 'done' })
+          },
+          async pluginBatchCancel() {
+            publish({ phase: 'cancelled' })
+          },
+        }
+      },
+    })
+  })
+  return batch
+}
+
+async function previewChanges(page: Page) {
+  await page.getByRole('button', { name: 'Preview plugin changes (1)', exact: true }).click()
+  const dialog = page.getByRole('dialog')
+  await dialog.getByRole('button', { name: 'Preview changes', exact: true }).click()
+  return dialog
+}
 
 test.describe('@plugins plugin foundation', () => {
   const refreshEndpoint = '**/api/plugin_catalog/refresh?*'
@@ -211,12 +305,13 @@ test.describe('@plugins plugin foundation', () => {
     app,
     page,
   }) => {
-    // 两页复用市场触发器，防止误用注册 UID，并检查后台失败后仍可重试。
+    // 已安装和市场两页都应以市场 UID 指定目标，预览失败后保留原草稿。
     const recordId = '47b17e9c-e285-4ef7-9002-676643210881'
     const metaId = '47b17e9c-e285-4ef7-9002-676643210882'
-    const taskId = '47b17e9c-e285-4ef7-9002-676643210883'
     let installed = '1.0'
-    let reject = true
+    const batch = await batchBridge(page, () => {
+      installed = '2.0'
+    })
     const info = {
       plugin_name: 'upgrade_fixture',
       package_name: 'auto-mas-upgrade-fixture',
@@ -276,27 +371,6 @@ test.describe('@plugins plugin foundation', () => {
         })
       })
     }
-    await page.route('**/api/plugin_catalog/update?*', route => {
-      expect(route.request().postDataJSON()).toEqual({
-        metaId,
-        data: { info: { install: true } },
-      })
-      return route.fulfill({
-        json: { code: 200, triggerTasks: { 'info.install': taskId } },
-      })
-    })
-    await page.route('**/api/background_tasks/get', route => {
-      if (!reject) installed = '2.0'
-      return route.fulfill({
-        json: {
-          code: 200,
-          data: {
-            state: reject ? 'failed' : 'succeeded',
-            errorCode: reject ? 'PluginPrecheckError' : null,
-          },
-        },
-      })
-    })
     await app.goto('/plugins/updates')
     const updateMaster = page.locator('.update-master-item').filter({ hasText: 'Upgrade fixture' })
     await expect(updateMaster).toBeVisible()
@@ -309,15 +383,35 @@ test.describe('@plugins plugin foundation', () => {
     await app.evidence('plugin-update-notes')
     for (const path of ['/plugins', '/plugins/market']) {
       installed = '1.0'
-      reject = true
+      batch.reject = true
       await app.goto(path)
       const upgrade = page.getByRole('button', { name: 'Update to 2.0', exact: true })
       await expect(upgrade).toBeEnabled()
       await upgrade.click()
-      await expect(page.locator('.ant-message')).toContainText('Action failed')
-      await expect(upgrade).toBeEnabled()
-      reject = false
-      await upgrade.click()
+      const dialog = await previewChanges(page)
+      await expect(dialog.getByRole('alert')).toContainText('Preview rejected')
+      expect(installed).toBe('1.0')
+      batch.reject = false
+      await dialog.getByRole('button', { name: 'Preview again' }).click()
+      await dialog.getByRole('button', { name: 'Confirm and apply' }).click()
+      expect(batch.previews.slice(-2)).toEqual(
+        Array(2).fill({
+          installs: [
+            {
+              uid: metaId,
+              pluginName: info.plugin_name,
+              packageName: info.package_name,
+              version: '2.0',
+            },
+          ],
+          uninstalls: [],
+        })
+      )
+      await expect(dialog).toContainText('Changes applied')
+      await dialog
+        .locator('.ant-modal-footer')
+        .getByRole('button', { name: 'Close', exact: true })
+        .click()
       await expect(upgrade).toHaveCount(0)
       if (path === '/plugins/market')
         await expect(
@@ -360,12 +454,15 @@ test.describe('@plugins plugin foundation', () => {
     await expect(dialog.getByRole('radio', { name: /^MAA / })).toBeVisible()
     await expect(dialog.locator('.dialog-footer .ant-btn-primary')).toBeEnabled()
   })
-  test('confirms uninstall before submitting a disabled adapter command', async ({ app, page }) => {
-    // 隔离注册表与命令接口，验证已禁用适配器仍提示清空配置，取消不提交，确认仅提交一次。
+  test('previews removal and cleanup before uninstalling a disabled adapter', async ({
+    app,
+    page,
+  }) => {
     const configUid = '8f34836e-8498-4a6d-8fbe-a5d4db9d8ca6'
-    const taskId = '9545fe42-3ef9-40d6-a0f0-b1b178bfb58b'
     let installed = true
-    const submissions: unknown[] = []
+    const batch = await batchBridge(page, () => {
+      installed = false
+    })
     await page.route('**/api/plugin_registry/get?*', route =>
       route.fulfill({
         json: {
@@ -376,6 +473,8 @@ test.describe('@plugins plugin foundation', () => {
                 [configUid]: {
                   uid: configUid,
                   info: {
+                    plugin_name: 'installed_adapter',
+                    package_name: 'installed-adapter',
                     display_name: 'Installed adapter',
                     state: 'disabled',
                     source: 'installed',
@@ -391,43 +490,25 @@ test.describe('@plugins plugin foundation', () => {
         },
       })
     )
-    await page.route('**/api/plugin_registry/update?*', route => {
-      submissions.push(route.request().postDataJSON())
-      return route.fulfill({
-        json: { code: 200, triggerTasks: { 'info.uninstall': taskId } },
-      })
-    })
-    await page.route('**/api/background_tasks/get', route => {
-      installed = false
-      return route.fulfill({
-        json: { code: 200, data: { state: 'succeeded' } },
-      })
-    })
     await app.goto('/plugins')
     const row = installedRow(page, 'Installed adapter')
-    const uninstall = async () => {
-      // 从插件中心的现有更多操作菜单打开卸载确认。
-      await row.getByRole('button', { name: 'More actions', exact: true }).hover()
-      await page.getByRole('menuitem', { name: 'Uninstall', exact: true }).click()
-    }
-    await uninstall()
-    const confirm = page.getByRole('dialog').filter({ hasText: 'Uninstall plugin?' })
-    await expect(confirm).toContainText('Installed adapter')
-    await expect(confirm).toContainText('permanently delete')
-    await expect(confirm).toContainText('managed scripts')
-    await expect(confirm).toContainText('accounts')
-    expect(submissions).toEqual([])
+    await row.getByRole('button', { name: 'More actions', exact: true }).hover()
+    await page.getByRole('menuitem', { name: 'Uninstall', exact: true }).click()
+    const dialog = await previewChanges(page)
+    await expect(dialog).toContainText('Installed adapter')
+    await expect(dialog).toContainText('Cleanup list')
+    await expect(dialog).toContainText('PluginConfig · adapter-settings')
+    expect(batch.previews).toEqual([{ installs: [], uninstalls: ['installed_adapter'] }])
     await app.evidence('plugins-uninstall-confirm')
-    await confirm.getByRole('button', { name: 'Cancel', exact: true }).click()
-    await expect(confirm).not.toBeVisible()
+    await dialog.getByRole('button', { name: 'Back to selections' }).click()
+    await expect(dialog).not.toBeVisible()
     await expect(row).toBeVisible()
-    expect(submissions).toEqual([])
-    await uninstall()
-    await confirm.getByRole('button', { name: 'Uninstall', exact: true }).click()
+    expect(batch.confirmations).toEqual([])
+    await previewChanges(page)
+    await dialog.getByRole('button', { name: 'Confirm and apply' }).click()
     await expect(row).toHaveCount(0)
-    expect(submissions).toEqual([{ recordId: configUid, data: { info: { uninstall: true } } }])
+    expect(batch.confirmations).toEqual([[operationId, lock, 'wait', 'cleanup-digest']])
   })
-
   test('confirms adapter data deletion and updates an open creation dialog after real toggles', async ({
     app,
     page,
@@ -481,7 +562,7 @@ test.describe('@plugins plugin foundation', () => {
     try {
       await app.goto('/scripts')
       const activeScript = page.locator('.script-card').filter({
-        has: page.getByText('MAA', { exact: true }),
+        has: page.getByText(/^MAA(?: Adapter)?$/),
       })
       await activeScript.getByRole('button', { name: /More$/ }).click()
       // 浏览器预览没有 Electron 的静态问题包 IPC，不展示桌面导出入口。
@@ -677,14 +758,12 @@ test.describe('@plugins plugin foundation', () => {
     await app.evidence('plugins-field-ui-actions')
   })
 
-  test('submits an install command independently and then refreshes install availability', async ({
-    app,
-    page,
-  }) => {
-    // 仅替换公开接口边界，验证命令身份、轮询和安装完成后的 UI 禁用，不安装真实插件。
+  test('queues a market install and refreshes availability after apply', async ({ app, page }) => {
     const configUid = '47b17e9c-e285-4ef7-9002-676643210111'
-    const taskId = '47b17e9c-e285-4ef7-9002-676643210222'
     let installed = false
+    const batch = await batchBridge(page, () => {
+      installed = true
+    })
     await page.route('**/api/plugin_catalog/get?*', route =>
       route.fulfill({
         json: {
@@ -693,7 +772,12 @@ test.describe('@plugins plugin foundation', () => {
           data: {
             [configUid]: {
               uid: configUid,
-              info: { display_name: 'UI fixture' },
+              info: {
+                display_name: 'UI fixture',
+                plugin_name: 'ui_fixture',
+                package_name: 'ui-fixture',
+                version: '1.0',
+              },
               ui: {
                 hints: { info: [{ field: 'install', component: 'button', editable: !installed }] },
                 tables: [],
@@ -703,26 +787,25 @@ test.describe('@plugins plugin foundation', () => {
         },
       })
     )
-    await page.route('**/api/plugin_catalog/update?*', async route => {
-      expect(route.request().postDataJSON()).toEqual({
-        metaId: configUid,
-        data: { info: { install: true } },
-      })
-      await route.fulfill({
-        json: { code: 200, triggerTasks: { 'info.install': taskId } },
-      })
-    })
-    await page.route('**/api/background_tasks/get', async route => {
-      expect(route.request().postDataJSON()).toEqual({ taskId })
-      installed = true
-      await route.fulfill({
-        json: { code: 200, data: { state: 'succeeded' } },
-      })
-    })
     await app.goto('/plugins/market')
     const install = page.getByRole('button', { name: /Install$/ })
     await expect(install).toBeEnabled()
     await install.click()
+    const dialog = await previewChanges(page)
+    await dialog.getByRole('button', { name: 'Confirm and apply' }).click()
+    await expect(dialog).toContainText('Changes applied')
+    await dialog
+      .locator('.ant-modal-footer')
+      .getByRole('button', { name: 'Close', exact: true })
+      .click()
+    expect(batch.previews).toEqual([
+      {
+        installs: [
+          { uid: configUid, pluginName: 'ui_fixture', packageName: 'ui-fixture', version: '1.0' },
+        ],
+        uninstalls: [],
+      },
+    ])
     await expect(install).toBeDisabled()
     await app.evidence('plugins-install-field-disabled')
   })

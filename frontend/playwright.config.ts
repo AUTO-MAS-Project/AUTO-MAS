@@ -9,7 +9,8 @@ const realE2E = process.env.AUTO_MAS_E2E_REAL === '1'
 const isolatedPreview = !realE2E && process.env.AUTO_MAS_E2E_IN_PLACE !== '1'
 const backendEntry = path.join(frontendRoot, 'e2e', 'fixtures', 'preview_host.py')
 const dataRoot = process.env.AUTO_MAS_E2E_DATA_ROOT
-if (!dataRoot) throw new Error('请通过 yarn e2e 或 yarn e2e:real:local 启动测试')
+const venv = process.env.AUTO_MAS_E2E_VENV
+if (!dataRoot || !venv) throw new Error('请通过 yarn e2e 或 yarn e2e:real:local 启动测试')
 
 const runtimeEnv = Object.fromEntries(
   Object.entries(process.env).filter(([name]) =>
@@ -21,6 +22,8 @@ const runtimeEnv = Object.fromEntries(
 
 const backendEnv = {
   ...runtimeEnv,
+  UV_PROJECT_ENVIRONMENT: venv,
+  VIRTUAL_ENV: venv,
   AUTO_MAS_ENV: 'development',
   AUTO_MAS_HTTP_PORT: String(backendPort),
   AUTO_MAS_SUPERVISED: '1',
@@ -61,7 +64,7 @@ export default defineConfig({
   },
   webServer: [
     {
-      command: `uv run --project "${repositoryRoot}" python "${backendEntry}"`,
+      command: `uv run --project "${repositoryRoot}" --no-sync python "${backendEntry}"`,
       cwd: dataRoot,
       url: `http://127.0.0.1:${backendPort}/api/core/health`,
       timeout: 120_000,

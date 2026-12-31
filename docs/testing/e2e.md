@@ -38,6 +38,10 @@ yarn playwright install chromium
 
 后续所有 E2E 命令均在 `frontend/` 下执行。除 MuMu 明确报 `WinError 740` 需要管理员 PowerShell 外，其余场景无需提权。
 
+`yarn e2e` 和 `yarn e2e:plugins:check` 每次按 `uv.lock` 创建临时 Python 环境。种子和测试后端共用该环境，后端启动时跳过同步，以保留种子插件。即使设置了共享的 `UV_PROJECT_ENVIRONMENT` 或保留测试数据根，运行结束也会删除临时环境。请通过启动器运行，单独执行 `seed-profile.py` 会拒绝写入开发环境。
+
+就地模式和未指定插件种子的真实模式需要已有的开发虚拟环境。启动器从 `UV_PROJECT_ENVIRONMENT`（默认仓库的 `.venv`）复制已装库到临时环境，只在副本中同步宿主依赖并保留锁外插件，避免旧档案误把已装插件标记为移除。就地模式仍会写入指定数据根。
+
 ### 准备 MaaEnd 适配器联调环境
 
 完成上面的准备后，设置 `AUTO_MAS_E2E_PLUGIN_PROJECTS` 指向 MaaEnd 适配器源码目录，例如主仓旁的 `AUTO-MAS-MaaEnd-Adapter`。这一变量也接受包含多个插件项目的父目录。主仓 `plugins/maaend_adapter` 下已经可被宿主发现的项目会自动启用。

@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
 import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
@@ -7,8 +8,10 @@ import { parse, stringify } from 'yaml'
 import { cleanupRealRun } from './real-cleanup.ts'
 import {
   acquireRealRunLock,
+  prepareE2ePython,
   seedBrowserProfile,
   seedHistoryProfile,
+  seedPluginProfile,
   seedRealProfile,
 } from './run.mjs'
 
@@ -58,10 +61,114 @@ test('历史种子写入隔离根，真实与就地模式保持原数据', async
     await seedBrowserProfile(root, { real: true, inPlace: false })
     await seedBrowserProfile(root, { real: false, inPlace: true })
     assert.deepEqual(await readdir(root), [])
-    await seedHistoryProfile(root)
+    const pythonEnv = await prepareE2ePython(root)
+    await seedHistoryProfile(root, pythonEnv)
     assert.ok((await readFile(path.join(root, 'data', 'history.db'))).length > 0)
     assert.ok((await readdir(path.join(root, 'history'))).length > 0)
   } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+function runPython(root, env, code) {
+  return execFileSync('uv', ['run', '--no-sync', 'python', '-X', 'utf8', '-c', code, root], {
+    cwd: new URL('../../', import.meta.url),
+    env: { ...process.env, ...env },
+    encoding: 'utf8',
+  }).trim()
+}
+
+test('真实种子入口与后端共用临时解释器，并保留继承的共享环境', async () => {
+  const root = await mkdtemp(path.join(tmpdir(), 'auto-mas-e2e-python-'))
+  const shared = path.join(root, 'shared')
+  const original = process.env
+  try {
+    await mkdir(shared)
+    await writeFile(path.join(shared, 'sentinel'), 'original')
+    process.env = {
+      ...Object.fromEntries(
+        Object.entries(original).filter(([key]) => !key.startsWith('AUTO_MAS_E2E_'))
+      ),
+      UV_PROJECT_ENVIRONMENT: shared,
+      VIRTUAL_ENV: shared,
+    }
+    const pythonEnv = await prepareE2ePython(root)
+    process.env.AUTO_MAS_E2E_EXTRA_WHEELS = runPython(
+      root,
+      pythonEnv,
+      [
+        'import sys',
+        'from pathlib import Path',
+        'from tests.wheel_support import probe_plugin_wheel',
+        'from app.plugin.runtime.core_version import current_core_version',
+        'print(probe_plugin_wheel(Path(sys.argv[1]), current_core_version()))',
+      ].join('\n')
+    )
+    await seedPluginProfile(root, true, pythonEnv)
+    assert.equal(
+      runPython(
+        root,
+        pythonEnv,
+        "from importlib.metadata import version; print(version('e2e-probe-adapter'))"
+      ),
+      '1.0.0'
+    )
+    assert.deepEqual(await readdir(shared), ['sentinel'])
+    assert.equal(await readFile(path.join(shared, 'sentinel'), 'utf8'), 'original')
+  } finally {
+    process.env = original
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test('就地档案的锁外发行包在副本中可用，修改副本不影响开发环境', async () => {
+  const root = await mkdtemp(path.join(tmpdir(), 'auto-mas-e2e-installed-'))
+  const source = path.join(root, 'developer')
+  const original = process.env
+  const cwd = new URL('../../', import.meta.url)
+  try {
+    execFileSync('uv', ['venv', source], { cwd })
+    process.env = { ...original, UV_PROJECT_ENVIRONMENT: source, VIRTUAL_ENV: source }
+    const wheel = runPython(
+      root,
+      {},
+      [
+        'import sys',
+        'from pathlib import Path',
+        'from tests.wheel_support import library_wheel',
+        'print(library_wheel(Path(sys.argv[1])))',
+      ].join('\n')
+    )
+    execFileSync(
+      'uv',
+      [
+        'pip',
+        'install',
+        '--python',
+        source,
+        '--no-deps',
+        '--no-index',
+        '--link-mode',
+        'copy',
+        wheel,
+      ],
+      { cwd }
+    )
+    const moduleFile = env =>
+      runPython(
+        root,
+        env,
+        "from importlib.metadata import distribution; print(distribution('sample-lib').locate_file('sample_lib/__init__.py'))"
+      )
+    const installed = moduleFile({})
+    await writeFile(installed, 'value = 1')
+    const copy = moduleFile(await prepareE2ePython(root, { useInstalled: true }))
+    assert.notEqual(copy, installed)
+    assert.equal(await readFile(copy, 'utf8'), 'value = 1')
+    await writeFile(copy, 'value = 2')
+    assert.equal(await readFile(installed, 'utf8'), 'value = 1')
+  } finally {
+    process.env = original
     await rm(root, { recursive: true, force: true })
   }
 })

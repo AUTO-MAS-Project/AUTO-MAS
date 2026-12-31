@@ -7,17 +7,18 @@ test.describe('@smoke navigation', () => {
 
     for (const [route, heading, root] of [
       ['/plans', 'Plans', '.plans-main'],
-      ['/queue', 'Queue', '.queue-main'],
+      ['/queue', 'Queue', '.queue-workspace'],
       ['/scheduler', 'Scheduler', '.scheduler-main'],
       ['/history', 'History', '.history-page'],
       ['/settings', 'Settings', '.settings-container'],
       ['/home', 'Home', '.home-title'],
     ] as const) {
-      const menu = page
-        .getByRole('menuitem')
-        .filter({ has: page.getByText(heading, { exact: true }) })
-      await menu.click()
+      const button = page
+        .getByRole('navigation')
+        .getByRole('button', { name: heading, exact: true })
+      await button.click()
       await expect(page).toHaveURL(new RegExp(`#${route}$`))
+      await expect(button).toHaveAttribute('aria-current', 'page')
       await expect(page.locator(root)).toBeVisible()
     }
 

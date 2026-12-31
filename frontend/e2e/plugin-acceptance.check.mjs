@@ -5,12 +5,13 @@ import path from 'node:path'
 import { test } from 'node:test'
 import { parse as parseToml } from 'smol-toml'
 import { parse } from 'yaml'
-import { seedBrowserProfile } from './run.mjs'
+import { prepareE2ePython, seedBrowserProfile } from './run.mjs'
 
 test('固定 SDK 的真实配套插件与历史种子可以初始化', async () => {
   const root = await mkdtemp(path.join(tmpdir(), 'auto-mas-history-check-'))
   try {
-    await seedBrowserProfile(root, { real: false, inPlace: false })
+    const pythonEnv = await prepareE2ePython(root)
+    await seedBrowserProfile(root, { real: false, inPlace: false, pythonEnv })
     assert.ok((await readFile(path.join(root, 'data', 'history.db'))).length > 0)
     assert.ok((await readdir(path.join(root, 'history'))).length > 0)
     const pluginRegistry = parse(

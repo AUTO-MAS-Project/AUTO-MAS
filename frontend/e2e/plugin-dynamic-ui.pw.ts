@@ -101,9 +101,10 @@ test.describe('@plugins @plugin-dynamic-ui demo15 dynamic UI end-to-end', () => 
         await expect(form.getByText('Mode', { exact: true })).toBeVisible()
         const retries = form.getByRole('spinbutton')
         await expect(retries).toHaveValue('0')
-        const saved = page.waitForResponse('**/api/scripts/update')
         await retries.fill('3')
         await retries.blur()
+        const saved = page.waitForResponse('**/api/scripts/update')
+        await page.getByRole('button', { name: /unsaved changes · Save$/i }).click()
         expect(await (await saved).json()).toMatchObject({ code: 200 })
 
         await page.reload()
