@@ -1372,7 +1372,6 @@
   "core.plan.toast.notFound": "This plan no longer exists",
   "core.plan.universal.chooseScript": "Select a managed script",
   "core.plan.universal.create": "Create universal script plan",
-  "core.plan.universal.fixed": "Fixed configuration",
   "core.plan.universal.gotoConfig": "Go to configure",
   "core.plan.universal.noScripts": "No supported scripts are available. Add one in Script Management first.",
   "core.plan.universal.saveFailed": "Could not save the configuration",

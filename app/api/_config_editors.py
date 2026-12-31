@@ -179,8 +179,8 @@ def config_read_data(
         info = aliases.setdefault("Info", {})
         if info.get("PlanMode") == "-":
             info["PlanMode"] = "Fixed"
-        if "tags" in current["info"]:
-            info["Tag"] = json.dumps(current["info"]["tags"], ensure_ascii=False)
+        if (tags := current["info"].get("tags")) is not None:
+            info["Tag"] = json.dumps(tags, ensure_ascii=False)
 
     # 旧模型限定可返回的别名，过滤仅迁移时识别的更早版本字段（如 Info.Mode）。
     old = config_contract(previous).model_validate(aliases).model_dump(mode="json")

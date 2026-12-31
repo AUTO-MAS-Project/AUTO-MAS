@@ -1372,7 +1372,6 @@
   "core.plan.toast.notFound": "计划表已不存在",
   "core.plan.universal.chooseScript": "选择一个托管脚本",
   "core.plan.universal.create": "新建通用脚本计划表",
-  "core.plan.universal.fixed": "固定配置",
   "core.plan.universal.gotoConfig": "前往配置",
   "core.plan.universal.noScripts": "暂无可用的托管脚本，请先在托管管理中添加。",
   "core.plan.universal.saveFailed": "保存配置失败",

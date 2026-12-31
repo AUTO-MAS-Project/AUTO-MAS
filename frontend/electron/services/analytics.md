@@ -64,7 +64,7 @@ Electron 主进程按 Aptabase 单事件协议向 `https://telemetry.auto-mas.to
 | `queue_schedule_changed` | 启动、定时、循环及星期调度配置 | `schedule_kind`、`action` |
 | `queue_time_set_changed` | 时间集合管理 | `action`、`count_bucket` |
 | `plan_manage_finished` | 计划创建、重命名、删除与排序 | `action`、`plan_type`、`count_bucket` |
-| `plan_edit_finished` | 简单/复杂视图与轮换计划编辑 | `plan_type`、`view_kind`、`operation_kind` |
+| `plan_edit_finished` | 计划配置与轮换设置保存（`view_kind` 固定为 `complex`） | `plan_type`、`view_kind`、`operation_kind` |
 | `adapter_setup_finished` | 专项配置引导与独有操作（如保存、刷新、预览、BAAH 推荐配置生成） | `script_type`、`operation_kind`、`engine_kind` |
 | `plugin_action_finished` | 插件启停、热重载、配置保存与市场手动刷新 | `action`、`outcome` / 耗时桶 |
 

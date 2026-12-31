@@ -267,12 +267,19 @@ async def _check_compatibility_routes(script, user, plan):
     from httpx import ASGITransport, AsyncClient
 
     from app.api import plan as plan_api
+    from app.api._config_editors import config_read_data
     from app.api.scripts import router as scripts_router
     from app.services import ConfigCenter
 
     app = FastAPI()
     app.include_router(scripts_router)
     app.include_router(plan_api.router)
+    # 标签尚未计算时不能把 JSON null 作为字符串交给旧版列表。
+    for tags, expected in ((None, None), ([], "[]")):
+        data = config_read_data(user, {"info": {"tags": tags}}).model_dump()
+        assert data["info"]["tags"] == tags
+        assert data.get("Info", {}).get("Tag") == expected
+
     sid = str(script.uid)
     async with AsyncClient(
         transport=ASGITransport(app), base_url="http://localhost"

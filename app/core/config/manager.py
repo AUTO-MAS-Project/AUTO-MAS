@@ -52,7 +52,6 @@ from app.config import (
     UiVisibility,
     config_manager,
 )
-from app.config.fields.hints import legacy_aliases
 from app.core.business_readiness import business_stage
 from app.core.config.upgrade import (
     activate_adapter_plugin,
@@ -1084,11 +1083,9 @@ class AppConfig:
 
         from app.core import Plugin
 
-        # 只接手明确从旧版 Info.ScriptId 迁移的归属字段。其他插件可自行定义同名字段，
-        # 旧客户端给普通计划附带的 scriptId（包括空字符串）继续忽略。
-        owners = legacy_aliases(plan_class).get(("Info", "ScriptId"), ())
+        # 通用计划的归属和锁校验独立于旧存档迁移标记。其他计划仍忽略请求附带的 scriptId。
         async with config_manager.transaction():
-            if ("info", "script_id") in owners:
+            if class_name == "UniversalPlanConfig":
                 if not script_id:
                     raise ValueError("计划表必须指定所属脚本")
                 owner = self.ScriptConfig.get(uuid.UUID(script_id))

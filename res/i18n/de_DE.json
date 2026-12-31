@@ -1372,7 +1372,6 @@
   "core.plan.toast.notFound": "Dieser Plan ist nicht mehr vorhanden",
   "core.plan.universal.chooseScript": "Wählen Sie ein verwaltetes Skript",
   "core.plan.universal.create": "Universeller Skriptplan erstellen",
-  "core.plan.universal.fixed": "Fest eingestellte Konfiguration",
   "core.plan.universal.gotoConfig": "Gehen Sie zu konfigurieren",
   "core.plan.universal.noScripts": "Es stehen keine unterstützten Skripte zur Verfügung. Fügen Sie zuerst ein Skript in Script Management hinzu.",
   "core.plan.universal.saveFailed": "Die Konfiguration kann nicht gespeichert werden",

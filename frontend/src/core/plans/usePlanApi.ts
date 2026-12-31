@@ -97,7 +97,7 @@ export function usePlanApi() {
     const editOperation =
       Object.keys(data).some(key => key !== 'info' && key !== 'Info') ||
       Object.keys(
-        'Info' in data ? (data.Info ?? {}) : 'info' in data ? (data.info ?? {}) : {}
+        'info' in data ? (data.info ?? {}) : 'Info' in data ? (data.Info ?? {}) : {}
       ).some(key => key !== 'name' && key !== 'Name')
         ? beginAnalyticsOperation('plan_edit_finished')
         : null
@@ -107,7 +107,7 @@ export function usePlanApi() {
       operation_kind: 'save' as const,
     }
     const operation =
-      ('Info' in data ? data.Info?.Name : 'info' in data ? data.info?.name : undefined) !==
+      ('info' in data ? data.info?.name : 'Info' in data ? data.Info?.Name : undefined) !==
       undefined
         ? beginAnalyticsOperation('plan_manage_finished')
         : null

@@ -21,6 +21,7 @@ from app.config import (
     ConfigManager,
     Trigger,
     config_manager,
+    legacy,
     select,
     trigger,
     trigger_field,
@@ -55,10 +56,26 @@ async def editor_client():
         yield client
 
 
+async def test_universal_plan_requires_owner_without_legacy_marker(monkeypatch):
+    class UniversalPlanConfig(PlanEntry):
+        class Metadata(PlanEntry.Info):
+            script_id: str | None = None
+
+        info: Metadata = Field(default_factory=Metadata)
+
+    plans = ConfigCollection.build([UniversalPlanConfig])
+    await plans.activate()
+    monkeypatch.setattr(Config, "PlanConfig", plans)
+    for alias in ("UniversalPlan", "UniversalPlanConfig"):
+        with pytest.raises(ValueError, match="所属脚本"):
+            await Config.add_plan(alias)
+    assert not list(plans.values())
+
+
 async def test_ordinary_plan_keeps_its_own_script_id(editor_client, monkeypatch):
     class IndependentPlan(PlanEntry):
         class Metadata(PlanEntry.Info):
-            script_id: str = "local"
+            script_id: Annotated[str, legacy(group="Info", name="ScriptId")] = "local"
 
         info: Annotated[Metadata, ui(span=12)] = Field(default_factory=Metadata)
 

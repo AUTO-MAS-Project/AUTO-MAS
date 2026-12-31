@@ -1372,7 +1372,6 @@
   "core.plan.toast.notFound": "Planen finns inte längre",
   "core.plan.universal.chooseScript": "Välj ett hanterat skript",
   "core.plan.universal.create": "Skapa universell skriptplan",
-  "core.plan.universal.fixed": "Fast konfiguration",
   "core.plan.universal.gotoConfig": "Gå till Configure",
   "core.plan.universal.noScripts": "Inga stödda skript finns tillgängliga. Lägg till en i Script Management först.",
   "core.plan.universal.saveFailed": "Kunde inte spara konfigurationen",

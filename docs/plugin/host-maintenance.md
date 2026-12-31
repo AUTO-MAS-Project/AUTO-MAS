@@ -70,18 +70,20 @@
 
 宿主保留旧编辑地址和 OpenAPI 模型。托管、账号、计划的查询和创建响应从同一份已过滤的 API 数据生成新旧两种字段。旧客户端仍能读取 `Info` 等分组、固定计划值 `Fixed` 和 JSON 字符串形式的标签。大写字段只在响应时生成，写入和存档沿用插件模型。新面板与列表优先读取小写字段。
 
-`UniversalPlan` 仍是创建通用计划的别名。只有明确把 `Info.ScriptId` 映射到 `info.script_id` 的计划才校验所属托管，且计划与托管必须由同一适配器提供。其他计划保留自己的配置值，忽略旧请求附带的 `scriptId`。
+`UniversalPlan` 仍是创建通用计划的别名。创建 `UniversalPlanConfig` 时，宿主始终核对所属托管、运行锁和适配器，再写入归属。移除旧存档的字段映射不影响这些检查。其他计划保留自己的配置值，忽略旧请求附带的 `scriptId`。
 
-新建向导通过 `general.template.v1.import` 导入模板。以下服务仅转发旧客户端请求。停止支持相应客户端后，同步删除旧端点、宿主调用和插件服务声明。
+新建向导通过 `general.template.v1.import` 导入模板。下表列出旧客户端仍可使用的转发入口。停止支持旧客户端后，清理相应端点、`_GENERAL_READ_MODELS` 兼容投影和仅为旧接口保留的四个 `general.*` 服务。通用脚本插件仍直接使用 MaaFW 的探测与导入服务，退场时只删除这两个宿主转发入口。
 
 | 旧功能 | 兼容服务 |
 | --- | --- |
 | 分享检查与上传 | `general.template.v1.inspect`、`general.template.v1.upload` |
 | 计划配置状态 | `general.plan.v1.days` |
 | 本机日志预览 | `general.logs.v1.preview` |
+| `/api/scripts/project-hint/detect` | `maafw.project.v1.detect_path` |
+| `/api/scripts/project-hint/import` | `maafw.project.v1.reimport` |
 
 旧日志预览仍需原有本机鉴权。新面板由用户在浏览器选择日志，只有点击调试才把输入交给插件处理。
 
-仅在开发环境直接运行当前源码、没有外部发行清单时，求解器可以读取带 `pending` 的内置清单，且只计算已发布的迁移节点。固定提交、暂存目录和生产环境仍要求完整的发行清单。
+仅在开发环境直接运行当前源码、没有外部发行清单时，求解器可以读取带 `pending` 的内置清单，且只计算已发布的迁移节点。固定提交、暂存目录和生产环境仍要求完整的发行清单。发行查询用 `catalog --fallback` 回退到本地时，仍与预置包构建一样要求本地清单已封版。
 
 - 问题包诊断目录白名单：`frontend/electron/services/issueReportCore.ts::ADAPTER_DEBUG_SUBDIRS`（目前仍由宿主侧统一维护）。

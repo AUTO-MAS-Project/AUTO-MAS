@@ -22,9 +22,7 @@
 from __future__ import annotations
 
 import json
-import re
 import shutil
-from _strptime import TimeRE
 from contextlib import suppress
 from copy import deepcopy
 from functools import partial
@@ -920,22 +918,6 @@ class OkNteUserConfig(DomainEntry):
             return self.getTags()
         except Exception as exc:
             return str(exc)
-
-
-def _compile_strptime_format(value: str) -> str:
-    """用上游脚本同一个 strptime 编译器试一遍格式。
-
-    格式写错（不认识的指令、重复命名的捕获组）要等到运行期准备阶段才炸，
-    那一炸还会把收尾一起带断，所以在写进配置时就挡住。
-    """
-
-    try:
-        TimeRE().compile(value)
-    except KeyError as exc:
-        raise ValueError(f"日志格式含不认识的指令 {exc}: {value}") from exc
-    except re.error as exc:
-        raise ValueError(f"日志格式无法编译（{exc}）: {value}") from exc
-    return value
 
 
 class GeneralConfig(DomainEntry):

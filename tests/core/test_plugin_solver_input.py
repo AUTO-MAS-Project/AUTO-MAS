@@ -39,6 +39,14 @@ ROOT = Path(__file__).resolve().parents[2]
 HOST_APP_VERSION: str = json.loads(
     (ROOT / "res" / "version.json").read_text(encoding="utf-8")
 )["version"]
+# 这些测试只验证宿主依赖或安装状态，与工作树是否有待封版的补装项无关。
+HOST_CATALOG = {
+    "targetVersion": HOST_APP_VERSION,
+    "presets": [],
+    "adapters": [],
+    "companions": [],
+    "migrations": {},
+}
 
 
 @pytest.fixture
@@ -711,6 +719,7 @@ def test_cross_platform_host_constraints_from_repo_lock(tmp_path: Path):
 
     win_res = build_offline_solver_input(
         SolverInputRequest(
+            catalog=HOST_CATALOG,
             target={"pythonVersion": "3.12.13", "platform": "win32-x64"},
         ),
         data_root=data_root,
@@ -718,6 +727,7 @@ def test_cross_platform_host_constraints_from_repo_lock(tmp_path: Path):
     )
     linux_res = build_offline_solver_input(
         SolverInputRequest(
+            catalog=HOST_CATALOG,
             target={"pythonVersion": "3.12.13", "platform": "linux-x64"},
         ),
         data_root=data_root,
@@ -737,6 +747,7 @@ def test_cross_platform_host_constraints_from_repo_lock(tmp_path: Path):
     def replay(pins):
         return build_offline_solver_input(
             SolverInputRequest(
+                catalog=HOST_CATALOG,
                 target={"pythonVersion": "3.12.13", "platform": "win32-x64"},
                 hostDependencies=solver["hostDependencies"],
                 hostConstraints=pins,
@@ -746,7 +757,7 @@ def test_cross_platform_host_constraints_from_repo_lock(tmp_path: Path):
         )["solverInput"]["hostConstraints"]
 
     assert replay(list(reversed(constraints))) == constraints
-    # 当前提交未声明迁移下限，回放时也不能夹带旧宿主的插件约束。
+    # 测试清单未声明迁移下限，回放时也不能夹带旧宿主的插件约束。
     for changed in (
         constraints[1:],
         constraints + ["unknown-dependency==2"],
@@ -1240,7 +1251,7 @@ async def test_online_endpoint_rejects_cross_origin_and_invalid_selection():
 
         uninstall_core = await client.post(
             "/api/plugin/solver-input",
-            json={"confirmedUninstalls": ["auto_mas_core"]},
+            json={"catalog": HOST_CATALOG, "confirmedUninstalls": ["auto_mas_core"]},
         )
         assert uninstall_core.status_code == 422
         assert uninstall_core.json()["detail"]["code"] == "CANNOT_UNINSTALL_CORE"
@@ -1304,6 +1315,7 @@ async def test_t15_online_batch_checks_current_market_and_config(tmp_path, monke
         "operationId": op_id,
         "operationKind": "online_plugin_batch",
         "onlineBatchApply": True,
+        "catalog": {**release, "status": "ok", "originVersion": None, "migrations": {}},
         "includePresets": False,
         "requestedInstalls": [change],
     }
@@ -1338,17 +1350,7 @@ async def test_t15_online_batch_checks_current_market_and_config(tmp_path, monke
             managed.setenv("AUTO_MAS_EXPECTED_COMMIT", commit)
             managed.setenv("PATH", "")
             target = {"appVersion": HOST_APP_VERSION, "targetSourceCommit": commit}
-            # 固定源码提交使用对应发行目录，不把工作树中的待发版清单当成已发布节点。
-            pinned_payload = {
-                **payload,
-                "target": target,
-                "catalog": {
-                    **release,
-                    "status": "ok",
-                    "originVersion": None,
-                    "migrations": {},
-                },
-            }
+            pinned_payload = {**payload, "target": target}
             pinned = await client.post(path, json=pinned_payload)
             assert pinned.status_code == 200, pinned.text
             assert (
@@ -1625,7 +1627,9 @@ def test_repair_blocks_uninstall_when_provider_declaration_requires_execution(
     )
     with pytest.raises(SolverInputError) as error:
         build_offline_solver_input(
-            SolverInputRequest(confirmedUninstalls=["maa_adapter"]),
+            SolverInputRequest(
+                catalog=HOST_CATALOG, confirmedUninstalls=["maa_adapter"]
+            ),
             data_root=data_root,
             repo_root=ROOT,
         )
@@ -1747,6 +1751,7 @@ async def test_solver_reads_plugins_from_the_active_layout(
     monkeypatch.setattr(Config, "plugins_path", tmp_path / "plugins")
     monkeypatch.setattr(Config, "source_path", ROOT)
     body = {
+        "catalog": HOST_CATALOG,
         "operationId": "01K9T1S000B2C3D4E5F6G7H8J9",
         "sources": ["https://pypi.org/simple/"],
         "hostDependencies": [],
@@ -1839,6 +1844,7 @@ def test_upgrade_rejects_other_release_source_before_sdk_resolution(tmp_path, ca
 def test_exact_plugin_request_uses_yank_safe_bounds(tmp_path, requested):
     result = build_offline_solver_input(
         SolverInputRequest(
+            catalog=HOST_CATALOG,
             hostDependencies=[],
             hostConstraints=[],
             requestedInstalls=[{"packageName": "new-plugin", **requested}],
@@ -1911,7 +1917,9 @@ def test_flat_legacy_users_do_not_block_preflight(tmp_path):
         encoding="utf-8",
     )
     result = build_offline_solver_input(
-        SolverInputRequest(hostDependencies=[], hostConstraints=[]),
+        SolverInputRequest(
+            catalog=HOST_CATALOG, hostDependencies=[], hostConstraints=[]
+        ),
         data_root=tmp_path,
         repo_root=ROOT,
     )
@@ -2643,6 +2651,7 @@ def test_default_sources_ignore_legacy_mirror(tmp_path):
     result = build_offline_solver_input(
         SolverInputRequest(
             operationKind="existing_install_repair",
+            catalog={**HOST_CATALOG, "originVersion": HOST_APP_VERSION},
             target={
                 "appVersion": catalog["targetVersion"],
                 "originAppVersion": catalog["targetVersion"],

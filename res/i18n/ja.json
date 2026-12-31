@@ -1372,7 +1372,6 @@
   "core.plan.toast.notFound": "このプランはすでに存在しません",
   "core.plan.universal.chooseScript": "管理対象スクリプトを選択",
   "core.plan.universal.create": "汎用スクリプトプランを作成",
-  "core.plan.universal.fixed": "固定設定",
   "core.plan.universal.gotoConfig": "設定へ移動",
   "core.plan.universal.noScripts": "利用できるスクリプトがありません。先にスクリプト管理で追加してください。",
   "core.plan.universal.saveFailed": "設定を保存できませんでした",
