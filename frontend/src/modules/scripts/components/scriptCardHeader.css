@@ -130,20 +130,6 @@
   text-overflow: ellipsis;
 }
 
-.presence-dot {
-  flex: none;
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: var(--ant-color-success);
-  box-shadow: 0 0 0 2px color-mix(in srgb, var(--ant-color-success) 16%, transparent);
-}
-
-.presence-dot.off {
-  background: var(--ant-color-text-quaternary);
-  box-shadow: none;
-}
-
 .script-user-count,
 .script-status-note {
   white-space: nowrap;

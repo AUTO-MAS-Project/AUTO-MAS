@@ -90,7 +90,6 @@ export type ScriptCardAction = 'startConfig' | 'viewConfig' | 'edit' | 'addUser'
         </div>
         <!-- 收起后也能看出这个托管下有几个账号与启用状态 -->
         <div v-if="!script.usersLoadError" class="script-summary">
-          <span class="presence-dot" :class="{ off: enabledCount === 0 }" aria-hidden="true"></span>
           <span class="script-user-count">
             {{ t('core.scripts.userCount', { count: script.users.length }, script.users.length) }}
           </span>
