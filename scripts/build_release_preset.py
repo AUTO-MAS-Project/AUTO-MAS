@@ -111,7 +111,6 @@ def release_input(
                 "pythonVersion": (ROOT / ".python-version").read_text().strip(),
                 "targetSourceCommit": commit,
             },
-            "sources": [{"key": "pypi", "simpleUrl": "https://pypi.org/simple/"}],
         }
     )
     result = build_offline_solver_input(

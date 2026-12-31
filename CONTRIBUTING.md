@@ -37,9 +37,9 @@
    | 后端 HTTP 接口 | `app/api/setting.py`、`app/api/queue.py` | 路由保持薄适配；破坏性接口须加 `tags=["Delete"]`；改完 schema 跑 `cd frontend && yarn openapi`，禁手改 `frontend/src/api/` |
    | 后端配置模型 | `app/models/config/setting.py` | `ConfigEntry`/`ConfigGroup` 单点声明，经 `app/config/wire.py` 派生 API 契约 |
    | WebSocket 通信 | [docs/websocket-architecture.md](docs/websocket-architecture.md) | 前后端共用唯一主连接 `/api/core/ws`，统一 `WSEnvelope` 信封 |
-   | 前端页面 / 弹窗 | `frontend/src/views/setting/`、`frontend/src/components/ui/` | 单个 `.vue` ≤ 500 行；六语词表（`zh-CN`/`en-US`/`ja-JP`/`zh-TW`/`de-DE`/`sv-SE`）同步更新；暗色只用 `--ant-*` / `html.dark` |
-   | 插件前端 | [docs/plugin-development.md](docs/plugin-development.md)、[docs/plugin/frontend-architecture.md](docs/plugin/frontend-architecture.md) | 架构文是插件前端唯一规范，与 `ui.md` 冲突时以架构文为准；不要另建计划文件 |
-   | 回归测试 | `tests/scripts/test_pr_check.py`、`frontend/src/composables/useSaveQueue.test.ts` | 后端 `uv run --no-sync python -m pytest <路径> -q`；前端 Node-only（无 `jsdom`） |
+   | 前端页面 / 弹窗 | `frontend/src/modules/settings/`、`frontend/src/shared/ui/` | 单个 `.vue` ≤ 500 行；六语词表（`zh-CN`/`en-US`/`ja-JP`/`zh-TW`/`de-DE`/`sv-SE`）同步更新；暗色只用 `--ant-*` / `html.dark` |
+   | 插件前端 | [docs/plugin-development.md](docs/plugin-development.md)、[docs/plugin/frontend-architecture.md](docs/plugin/frontend-architecture.md) | 架构说明与契约见 `frontend-architecture.md`，类型真源见 `panel-sdk.d.ts` |
+   | 回归测试 | `tests/scripts/test_pr_check.py`、`frontend/src/core/config/useSaveQueue.test.ts` | 后端 `uv run --no-sync python -m pytest <路径> -q`；前端 Node-only（无 `jsdom`） |
 
 4. **提 PR 前跑 1 条本地一键预检**（自动按改动路径运行对应 CI 门禁，失败会直接给出修复命令）：
 
@@ -53,6 +53,8 @@
 
    全绿后推送分支并向 `AUTO-MAS-Project/AUTO-MAS:dev` 提 PR（纯文档/测试/CI PR 加上 `skip-changelog` 标签）。
 
+   按 [PR 模板](.github/pull_request_template.md)写清改动和验证结果。小修复可以只写一两句话，再附测试记录。涉及兼容性或配套发布时说明限制和顺序。用过 AI 时，列出实际模型、版本和推理强度。相同设置的任务可合并，独立审查单列。
+
 ---
 
 Welcome to contribute to AUTO-MAS! Please read the **[Developer Documentation](https://doc.auto-mas.top/developer/)** first. Quick start:
@@ -60,6 +62,7 @@ Welcome to contribute to AUTO-MAS! Please read the **[Developer Documentation](h
 1. Branch off latest `origin/dev`: `git fetch origin dev && git switch --no-track -c feat/<name> origin/dev`
 2. Sync locked deps: `uv sync --locked --group dev` (backend) and `cd frontend && yarn install --immutable` (frontend). Keep `requirements.txt` and `uv.lock` (`uv lock`) in sync whenever changing `pyproject.toml`.
 3. Add a changelog fragment for user-visible changes (`uv run --no-sync python scripts/changelog.py add <type> <project> "<summary>"`), then run `uv run --no-sync python scripts/pr_check.py` (pass `--skip-changelog` for docs/tests/CI-only PRs) before opening a PR to `dev`.
+4. Use the [PR template](.github/pull_request_template.md). A sentence or two can explain a small fix. Include test results and any compatibility constraints or release order. If AI helped, list the model, version and actual reasoning effort. Group tasks with identical settings and list independent reviews separately.
 
 # 重要事项 / Important Terms
 

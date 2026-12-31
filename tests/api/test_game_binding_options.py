@@ -111,13 +111,14 @@ async def test_parent_option_and_save_share_inheritance_validation(binding_host)
     client, script, account, games = binding_host
     options = await binding_options(client, script, account)
     inherited = next(item for item in options["data"] if item["value"] == "@parent")
-    assert "托管未选择游戏" in inherited["disabledReason"]
+    assert inherited["disabledReason"] is None
     body = {"scriptId": str(script.uid), "userId": str(account.uid)}
-    rejected = await client.post(
+    pending = await client.post(
         "/api/scripts/user/update",
         json={**body, "data": {"game": {"game_id": "@parent"}}},
     )
-    assert rejected.json()["code"] != 200
+    assert pending.json()["code"] == 200
+    assert account.game.game_id == "@parent"
     script.game.game_id = games[0].uid
     await script.commit()
     inherited = next(
@@ -151,3 +152,53 @@ async def test_save_rejects_missing_game_and_foreign_device(binding_host):
         assert response.json()["code"] != 200
     assert script.game.game_id == "-"
     assert script.game.device_id == "-"
+
+
+@pytest.mark.asyncio
+async def test_account_options_keep_shared_and_serial_targets(
+    binding_host, monkeypatch
+):
+    from app.core import GameManager
+
+    client, script, account, (other, parent) = binding_host
+    for game in (other, parent):
+        game.info.concurrent_execution = False
+        await game.commit()
+    script.game.game_id = parent.uid
+    script.game.device_id = next(iter(parent.devices.keys()))
+    await script.commit()
+    for owner in (None, account):
+        options = await binding_options(client, script, owner)
+        assert [o["value"] for o in options["data"]] == (
+            (["@parent"] if owner is not None else [])
+            + [str(other.uid), str(parent.uid)]
+        )
+    for game in (parent, other):
+        device = next(iter(game.devices.keys()))
+        response = await client.post(
+            "/api/scripts/user/update",
+            json={
+                "scriptId": str(script.uid),
+                "userId": str(account.uid),
+                "data": {"game": {"game_id": str(game.uid), "device_id": str(device)}},
+            },
+        )
+        assert response.json()["code"] == 200
+        assert (account.game.game_id, account.game.device_id) == (game.uid, device)
+
+    monkeypatch.setattr(
+        GameManager, "game_type_key", lambda item: "avd" if item is other else "client"
+    )
+    for supported in (False, True):
+        monkeypatch.setattr(Config, "script_supports_mod_avd", lambda _: supported)
+        for owner in (None, account):
+            options = await binding_options(client, script, owner)
+            hint = next(
+                h for h in (owner or script).ui.hints["game"] if h["field"] == "game_id"
+            )
+            assert (
+                str(other.uid) in {o["value"] for o in options["data"]}
+            ) is supported
+            assert (
+                str(other.uid) in {o["value"] for o in hint["options"]}
+            ) is supported

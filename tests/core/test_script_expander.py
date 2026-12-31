@@ -100,6 +100,30 @@ async def test_extra_script_resets_scope_on_failure(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("needs_wakeup", [False, True])
+async def test_remote_stop_waits_for_publication_unless_writer_needs_wakeup(
+    scheduler, monkeypatch, needs_wakeup
+):
+    from tests.support.scheduler import create_runtime_tree
+
+    task, _, _ = await create_runtime_tree()
+    run = ScriptExpander(task, scheduler[0])
+    if needs_wakeup:
+        monkeypatch.setattr("app.task.script_expander.STOP_GRACE_SECONDS", 0)
+    async with config_manager.transaction():
+        stopping = asyncio.create_task(run.stop())
+        await asyncio.sleep(0)
+        assert run.stop_requested and not stopping.done()
+        if needs_wakeup:
+            await asyncio.wait_for(run._remote_stop.wait(), 2)
+        else:
+            # 现场停写检查的超时预算不能耗在尚未发布的事务上。
+            assert not run._remote_stop.is_set()
+    await asyncio.wait_for(stopping, 2)
+    assert task.status == "cancelled" and run._remote_stop.is_set()
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("outcome", ["success", "error", "cancel", "stopping"])
 @pytest.mark.parametrize("target", ["main", "child_session"])
 async def test_auto_proxy_prepare_runs_once_under_script_lock_and_process_scope(

@@ -55,8 +55,8 @@ from app.config import (
 )
 from app.core.business_readiness import business_stage
 from app.core.config.upgrade import (
+    activate_adapter_plugin,
     adapter_package,
-    install_adapter_plugin,
     upgrade_data,
 )
 from app.models.config import (
@@ -184,8 +184,25 @@ class QueueItemNotFoundError(LookupError):
     """查询的队列项已不存在。"""
 
 
+class TimeSetNotFoundError(LookupError):
+    """目标定时项已不存在。"""
+
+
+def _require_time_set(
+    time_sets: ConfigCollection[TimeSet], time_set_id: str
+) -> TimeSet:
+    entry = time_sets.get(uuid.UUID(time_set_id))
+    if entry is None:
+        raise TimeSetNotFoundError("定时项不存在或已删除，请刷新列表")
+    return entry
+
+
 class AppConfig:
-    VERSION = "v5.10.0-beta.1"
+    VERSION: str = json.loads(
+        (Path(__file__).resolve().parents[3] / "res" / "version.json").read_text(
+            encoding="utf-8"
+        )
+    )["version"]
 
     def __init__(self) -> None:
         # Runtime 的用户目录与源码目录分离：资源随源码更新，用户文件留在工作目录。
@@ -195,6 +212,9 @@ class AppConfig:
         self.source_path = Path(__file__).resolve().parents[3]
         self.resource_path = self.source_path / "res"
         self.config_path = self.work_path / "config"
+        self.cache_path = self.work_path / "cache"
+        self.state_path = _utils_environment.state_directory(self.work_path)
+        self.backup_path = self.work_path / "backup"
         self.data_path = self.work_path / "data"
         self.debug_path = self.work_path / "debug"
         self.history_path = self.work_path / "history"
@@ -376,8 +396,8 @@ class AppConfig:
         """初始化配置管理"""
 
         # check_data 创建数据版本库，后续启动沿用该库，不再尝试安装默认插件。
-        # 受管环境的预置插件由 Runtime 批次换入：这里只加载并启用已装好的预置插件，
-        # 缺的不在进程内下载（install_adapter_plugin 的受管分支），按警告跳过。
+        # 预置插件由 Runtime 批次换入：这里只加载并启用已装好的预置插件，
+        # 不在进程内下载（activate_adapter_plugin），缺的按警告跳过。
         first_start = (
             prepare_plugins is not None
             and not self.database_path.exists()
@@ -393,32 +413,37 @@ class AppConfig:
         if first_start:
             from app.core.config.upgrade import default_game_plugins
 
-            with startup_stage("后端/配置/首次安装游戏管理插件"):
+            with startup_stage("后端/配置/首次激活游戏管理插件"):
                 try:
                     async with asyncio.timeout(DEFAULT_GAME_PLUGIN_INSTALL_TIMEOUT):
                         for name, package in default_game_plugins():
                             try:
-                                await install_adapter_plugin(name, package)
+                                await activate_adapter_plugin(name, package)
                             except Exception as error:
                                 logger.opt(exception=True).warning(
-                                    f"首次安装游戏管理插件 {package} 失败：{error}"
+                                    f"首次激活游戏管理插件 {package} 失败：{error}"
                                 )
                 except TimeoutError:
-                    logger.warning("首次安装游戏管理插件超时，可在插件市场手动安装")
+                    logger.warning("首次激活游戏管理插件超时，可在插件市场手动安装")
         with startup_stage("后端/配置/系统服务导入"):
             from app.services import telemetry as _service_telemetry
             from app.utils import power, startup
 
-        async def set_self_start(enabled: bool) -> None:
-            if _utils_environment.is_development_environment():
+        self_start_lock = asyncio.Lock()
+
+        async def set_self_start() -> None:
+            if _utils_environment.is_development_environment() or not startup.supported:
                 return
-            if startup.supported:
+            # 初始化和设置变更可能并发，串行读取最新配置并更新同一个计划任务。
+            async with self_start_lock:
+                start = self.setting.Start
                 await startup.set_enabled(
-                    enabled,
+                    start.IfSelfStart,
                     executable=self.work_path / "AUTO-MAS.exe",
                     name="AUTO-MAS_AutoStart",
                     description="AUTO-MAS自启动服务",
                     arguments="--auto-start",
+                    delay_minutes=start.SelfStartDelayMinutes,
                 )
 
         async def set_sleep_prevention(enabled: bool) -> None:
@@ -426,7 +451,7 @@ class AppConfig:
                 await power.set_sleep_prevention(enabled)
 
         async def on_self_start(sender, event):
-            await set_self_start(event.value)
+            await set_self_start()
 
         async def on_allow_sleep(sender, event):
             await set_sleep_prevention(event.value)
@@ -459,9 +484,10 @@ class AppConfig:
             on_block_ad,
             on_video_limit,
         )
-        self.setting.connect(
-            on_self_start, phase="runtime", group="Start", field="IfSelfStart"
-        )
+        for field in ("IfSelfStart", "SelfStartDelayMinutes"):
+            self.setting.connect(
+                on_self_start, phase="runtime", group="Start", field=field
+            )
         self.setting.connect(
             on_allow_sleep, phase="runtime", group="Function", field="IfAllowSleep"
         )
@@ -478,10 +504,8 @@ class AppConfig:
             field="VideoStorageLimitMiB",
         )
 
-        # 注册自启动会读写注册表, 不阻塞初始化; 持有引用避免被 GC 且异常不被静默吞掉
-        self_start_task = asyncio.create_task(
-            set_self_start(self.setting.Start.IfSelfStart)
-        )
+        # 注册自启任务不阻塞初始化，持有引用避免被 GC 且异常不被静默吞掉。
+        self_start_task = asyncio.create_task(set_self_start())
         self.temp_task.append(self_start_task)
 
         def _self_start_done(t: asyncio.Task) -> None:
@@ -1206,7 +1230,7 @@ class AppConfig:
                     continue
                 if user.is_locked:
                     raise RuntimeError(
-                        f"账号 {user.Info.Name} 正在使用此计划表且被锁定, 无法完成删除"
+                        f"账号 {entry_name(user)} 正在使用此计划表且被锁定, 无法完成删除"
                     )
                 user_list.append(user)
 
@@ -1307,6 +1331,12 @@ class AppConfig:
             for uid, name, script_type in scripts
         ]
 
+    def _require_queue(self, queue_id: str) -> QueueConfig:
+        queue = self.QueueConfig.get(uuid.UUID(queue_id))
+        if queue is None:
+            raise QueueNotFoundError("队列不存在或已删除，请重新选择")
+        return queue
+
     async def get_queue(self, queue_id: Optional[str]) -> tuple[list, dict]:
         """获取调度队列配置"""
 
@@ -1315,9 +1345,7 @@ class AppConfig:
         if queue_id is None:
             data = self.QueueConfig.model_dump(context={"audience": "api"})
         else:
-            entry = self.QueueConfig.get(uuid.UUID(queue_id))
-            if entry is None:
-                raise QueueNotFoundError("队列不存在或已删除，请重新选择")
+            entry = self._require_queue(queue_id)
             return (
                 [{"uid": str(entry.uid), "type": type(entry).__name__}],
                 {str(entry.uid): entry.model_dump(context={"audience": "api"})},
@@ -1370,14 +1398,11 @@ class AppConfig:
 
         logger.info(f"获取队列的时间配置: {queue_id} - {time_set_id}")
 
-        queue_uid = uuid.UUID(queue_id)
-
+        time_sets = self._require_queue(queue_id).TimeSet
         if time_set_id is None:
-            data = self.QueueConfig[queue_uid].TimeSet.model_dump(
-                context={"audience": "api"}
-            )
+            data = time_sets.model_dump(context={"audience": "api"})
         else:
-            entry = self.QueueConfig[queue_uid].TimeSet[uuid.UUID(time_set_id)]
+            entry = _require_time_set(time_sets, time_set_id)
             return (
                 [{"uid": str(entry.uid), "type": type(entry).__name__}],
                 {str(entry.uid): entry.model_dump(context={"audience": "api"})},
@@ -1393,12 +1418,10 @@ class AppConfig:
 
         logger.info(f"{queue_id} 添加时间设置配置")
 
-        queue_uid = uuid.UUID(queue_id)
-        uid = self.QueueConfig[queue_uid].TimeSet.add(TimeSet, payload=payload)
-        await self.QueueConfig[queue_uid].TimeSet.commit()
-        config = self.QueueConfig[queue_uid].TimeSet[uid]
-
-        return uid, config
+        time_sets = self._require_queue(queue_id).TimeSet
+        uid = time_sets.add(TimeSet, payload=payload)
+        await time_sets.commit()
+        return uid, time_sets[uid]
 
     async def update_time_set(
         self, queue_id: str, time_set_id: str, data: Dict[str, Dict[str, Any]]
@@ -1407,19 +1430,11 @@ class AppConfig:
 
         logger.info(f"{queue_id} 更新时间设置配置: {time_set_id}")
 
-        queue_uid = uuid.UUID(queue_id)
-        time_set_uid = uuid.UUID(time_set_id)
-
-        await (
-            self.QueueConfig[queue_uid]
-            .TimeSet[time_set_uid]
-            .update(
-                type(self.QueueConfig[queue_uid].TimeSet[time_set_uid]).model_validate(
-                    data
-                ),
-                # 可写性由模型信号裁定，不能被界面显隐静默跳过。
-                check_visibility=False,
-            )
+        entry = _require_time_set(self._require_queue(queue_id).TimeSet, time_set_id)
+        await entry.update(
+            type(entry).model_validate(data),
+            # 可写性由模型信号裁定，不能被界面显隐静默跳过。
+            check_visibility=False,
         )
 
     async def del_time_set(self, queue_id: str, time_set_id: str) -> None:
@@ -1427,20 +1442,21 @@ class AppConfig:
 
         logger.info(f"{queue_id} 删除时间设置配置: {time_set_id}")
 
-        queue_uid = uuid.UUID(queue_id)
-        time_set_uid = uuid.UUID(time_set_id)
-
-        self.QueueConfig[queue_uid].TimeSet.remove(time_set_uid)
-        await self.QueueConfig[queue_uid].TimeSet.commit()
+        time_sets = self._require_queue(queue_id).TimeSet
+        entry = _require_time_set(time_sets, time_set_id)
+        time_sets.remove(entry.uid)
+        await time_sets.commit()
 
     async def reorder_time_set(self, queue_id: str, index_list: list[str]) -> None:
         """重新排序时间设置"""
 
         logger.info(f"{queue_id} 重新排序时间设置: {index_list}")
 
-        queue_uid = uuid.UUID(queue_id)
-        self.QueueConfig[queue_uid].TimeSet.set_order(list(map(uuid.UUID, index_list)))
-        await self.QueueConfig[queue_uid].TimeSet.commit()
+        time_sets = self._require_queue(queue_id).TimeSet
+        time_sets.set_order(
+            [_require_time_set(time_sets, uid).uid for uid in index_list]
+        )
+        await time_sets.commit()
 
     async def get_queue_item(
         self, queue_id: str, queue_item_id: Optional[str]
@@ -1449,10 +1465,7 @@ class AppConfig:
 
         logger.info(f"获取队列的队列项配置: {queue_id} - {queue_item_id}")
 
-        queue_uid = uuid.UUID(queue_id)
-        queue = self.QueueConfig.get(queue_uid)
-        if queue is None:
-            raise QueueNotFoundError("队列不存在或已删除，请重新选择")
+        queue = self._require_queue(queue_id)
 
         if queue_item_id is None:
             data = queue.QueueItem.model_dump(context={"audience": "api"})

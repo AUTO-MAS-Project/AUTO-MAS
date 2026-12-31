@@ -6,6 +6,7 @@ import { activeManifest } from './operationHandoffService'
 import { prepareOnlineHotUpdate } from './onlineHotUpdate'
 import { cancelScheduledWakeupQuit, finishScheduledWakeupQuit } from './scheduledWakeup'
 import { StartupHandoff } from './startupHandoff'
+import { patchConfigFile, saveWindowState } from '../utils/configFile'
 import { planCandidate } from './startupCandidate'
 import { PluginBatchService } from './pluginBatchService'
 import type { InitializationProgress } from './initializationService'
@@ -45,6 +46,7 @@ vi.mock('./backendService', () => ({
 vi.mock('electron', () => ({
   app: { releaseSingleInstanceLock: vi.fn(), relaunch: boundary.relaunch },
   dialog: {},
+  net: { fetch: (...args: Parameters<typeof fetch>) => globalThis.fetch(...args) },
 }))
 vi.mock('./runtime', async importOriginal => ({
   ...(await importOriginal<typeof import('./runtime')>()),
@@ -136,7 +138,7 @@ const operation = vi.fn(async (action: string, id: string) => {
       backupId: id,
       archivePath: 'backup/AUTO-MAS-op-' + id + '.zip',
       archiveSha256: digest('zip'),
-      directories: ['config', 'data', 'history'],
+      directories: op.backup.directories ?? ['config', 'data', 'history'],
       completedAt: new Date().toISOString(),
       restoreRequiredBeforeConfigLoad: false,
     }
@@ -255,7 +257,7 @@ beforeEach(async () => {
     runtimePath: 'runtime.exe',
     operation,
     stop: async () => {},
-    acquireOperationLock: async () => async () => {},
+    acquireOperationLock: async () => Object.assign(async () => {}, { capabilities }),
     baselineDigest: async ({ onState }) => {
       actions.push('baseline-digest')
       onState({ stage: 'workspace.check', details: { workspace: { healthy: true, ...current } } })
@@ -383,11 +385,11 @@ it('v5.9 无后端预检入口，按跨版本字典补装并在换入后首次�
         companions: [],
         migrations: { [origin]: ['other'], 'v5.10.0-beta.1': ['test'] },
       })
-    if (url === 'https://pypi.org/pypi/auto-mas-test/2.0/json')
-      return Response.json({
-        info: { name: 'auto-mas-test', version: '2.0' },
-        urls: [{ yanked: false }],
-      })
+    if (url.endsWith('/simple/auto-mas-test/'))
+      return new Response(
+        '<!DOCTYPE html><html><body><a href="auto_mas_test-2.0-py3-none-any.whl">whl</a></body></html>',
+        { status: 200, headers: { 'Content-Type': 'text/html; charset=utf-8' } }
+      )
     throw new Error(url)
   })
   vi.stubGlobal('fetch', fetch)
@@ -401,6 +403,45 @@ it('v5.9 无后端预检入口，按跨版本字典补装并在换入后首次�
   expect(actions.indexOf('solve')).toBeLessThan(actions.indexOf('swap'))
   expect(actions.indexOf('swap')).toBeLessThan(actions.indexOf('boot'))
   expect(fetch.mock.calls.map(([url]) => new URL(url).hostname)).not.toContain('127.0.0.1')
+})
+
+it.each([
+  ['基线一致', {}, sdk],
+  ['版本变化', { appVersion: origin }, undefined],
+  ['提交变化', { sourceCommit: oldCommit }, undefined],
+  ['环境变化', { environmentDigest: candidateDigest }, undefined],
+])('在线批次仅传递匹配当前基线的 SDK（%s）', async (_, change, expected) => {
+  current = { version, commit }
+  const launch = {
+    mode: 'managed',
+    appRoot: root,
+    dataRoot: root,
+    runtimePath: 'runtime.exe',
+  } as const
+  const op = newOperation(version, version, undefined, false, {})
+  op.kind = 'online_plugin_batch'
+  op.target.platform = identity.platform
+  await planCandidate(
+    launch,
+    boundary.create(launch),
+    op,
+    undefined,
+    {
+      appVersion: version,
+      sourceCommit: commit,
+      environmentDigest,
+      sdkVersion: sdk,
+      excludedVersions: {},
+      ...change,
+    },
+    new AbortController().signal,
+    vi.fn(),
+    async () => true,
+    { baseUrl: 'http://127.0.0.1:8240', requestedInstalls: [], revalidate: vi.fn() }
+  )
+  const request = boundary.input.mock.calls[0][1]
+  expect(request.target.targetSourceCommit).toBe(commit)
+  expect(request.target.sdkVersion).toBe(expected)
 })
 
 it('T15 同锁重验不比较市场文案，但仍比较版本、SDK、配置影响和真实锁字节', async () => {
@@ -780,6 +821,70 @@ it('独占锁被拒时不读取或改写交接记录', async () => {
   await expect(service.run(version, origin, vi.fn())).rejects.toThrow('占用')
   expect(actions).toEqual([])
   expect(existsSync(file)).toBe(false)
+})
+
+it.each([true, false])('备份与换入期间丢弃窗口和托盘偏好写入，交接成功=%s', async succeeds => {
+  writeJson(config, {
+    initializedVersion: origin,
+    UI: { IfShowTray: true, location: '10,10' },
+    lastCloseAction: 'quit',
+    confirmBeforeClose: true,
+  })
+  const original = readFileSync(config, 'utf8')
+  backupFailure = !succeeds
+  const base = boundary.create.getMockImplementation()!
+  boundary.create.mockImplementation(options => ({
+    ...base(options),
+    operation: async (action: string, id: string) => {
+      if (action === 'backup-quiescent') {
+        expect(() =>
+          patchConfigFile(config, { confirmBeforeClose: false, lastCloseAction: 'tray' })
+        ).toThrow('未保存关闭偏好')
+        saveWindowState(config, { location: '20,30', size: '1200,800', maximized: false })
+        saveWindowState(config, { location: '40,50', size: '1280,900', maximized: false })
+        expect(readFileSync(config, 'utf8')).toBe(original)
+      }
+      if (action === 'swap') {
+        saveWindowState(config, { maximized: true })
+        expect(readFileSync(config, 'utf8')).toBe(original)
+      }
+      return operation(action, id)
+    },
+  }))
+  expect(await service.run(version, origin, vi.fn())).toMatchObject({ success: succeeds })
+  expect(actions).toContain('backup-quiescent')
+  if (succeeds) {
+    expect(readJson(config)).toMatchObject({
+      confirmBeforeClose: true,
+      lastCloseAction: 'quit',
+      initializedVersion: version,
+      initializedEnvironment: { sourceCommit: commit },
+    })
+    expect(readJson<{ UI: object }>(config)?.UI).toEqual({ IfShowTray: true, location: '10,10' })
+  } else {
+    expect(readFileSync(config, 'utf8')).toBe(original)
+  }
+  saveWindowState(config, { maximized: false })
+  expect(readJson(config)).toMatchObject({ UI: { maximized: false } })
+})
+
+it('两目录模式仅留历史附件时仍按首装写入操作清单', async () => {
+  capabilities.push('operation.two_dir_backup.v1')
+  try {
+    writeJson(path('history/kept.json'), { keep: true })
+    const boot = Promise.withResolvers<{ success: boolean }>()
+    backend.startForHandoff.mockReturnValueOnce(boot.promise)
+    const pending = service.run(version, undefined, vi.fn())
+    await vi.waitFor(() => expect(backend.startForHandoff).toHaveBeenCalledOnce())
+    const op = active()
+    boot.resolve({ success: true })
+    await pending
+    expect(op.kind).toBe('first_run')
+    expect(op.backup.directories).toEqual(['config', 'data'])
+    expect(readJson(path('history/kept.json'))).toEqual({ keep: true })
+  } finally {
+    capabilities.pop()
+  }
 })
 
 it('首次安装先取得完整预置，业务就绪后才记录版本并放行自动任务', async () => {
@@ -1338,13 +1443,14 @@ describe('运行中准备同 SDK 热更（T14）', () => {
   const launch = () =>
     ({ mode: 'managed', appRoot: root, dataRoot: root, runtimePath: 'runtime.exe' }) as const
   const oldBackend = { pid: 4242, startedAt: new Date().toISOString() }
-  const prepare = (remoteCommit = commit) =>
+  const prepare = (remoteCommit = commit, signal?: AbortSignal) =>
     prepareOnlineHotUpdate(launch(), boundary.create({ appRoot: root }), {
       appVersion: version,
       releaseVersion: version,
       baseUrl: 'http://127.0.0.1:12345',
       remoteCommit,
       oldBackend,
+      signal,
     })
   const skippedFile = () => join(dirname(file), 'skipped-commits.json')
 
@@ -1397,6 +1503,22 @@ describe('运行中准备同 SDK 热更（T14）', () => {
     expect(boundary.query).not.toHaveBeenCalled()
     expect(boundary.input).not.toHaveBeenCalled()
     expect(actions).not.toContain('solve')
+  })
+
+  it('同 SDK 热更按操作锁协商的两目录范围写入交接清单', async () => {
+    installed()
+    wheels = [{ package: 'auto-mas-test', version: '1.0' }]
+    sources()
+    capabilities.push('operation.two_dir_backup.v1')
+    try {
+      expect(await prepare()).toMatchObject({ status: 'ready' })
+      expect(active()).toMatchObject({
+        kind: 'same_sdk_hot_update',
+        backup: { directories: ['config', 'data'] },
+      })
+    } finally {
+      capabilities.pop()
+    }
   })
 
   it.each(['normal', 'restart'])('下次启动直接换入暂存源码，并保留启动来源 %s', async reason => {
@@ -1478,6 +1600,122 @@ describe('运行中准备同 SDK 热更（T14）', () => {
       target: { targetSourceCommit: commit },
       processHandoff: { oldBackend: { exitReason: reason } },
     })
+  })
+
+  it.each(['before-preview', 'during-preview', 'retry'] as const)(
+    '同 SDK 热更在联机预检完成前中断后，仍启动旧环境并可重新联机准备（%s）',
+    async mode => {
+      installed()
+      wheels = [{ package: 'auto-mas-test', version: '1.0' }]
+      const preset = path('resources/preset/solver-input.json')
+      writeJson(preset, {
+        target: { ...identity, appVersion: version, targetSourceCommit: oldCommit },
+        hostDependencies: ['dep'],
+        hostConstraints: ['dep==1'],
+      })
+      const manifest = path('resources/preset/release.json')
+      const savedManifest = readJson<{ sha256: Record<string, string> }>(manifest)!
+      savedManifest.sha256['resources/preset/solver-input.json'] = (await sha256(preset))!
+      writeJson(manifest, { ...savedManifest, sourceCommit: oldCommit })
+      const originalInput = boundary.input.getMockImplementation()!
+      const controller = new AbortController()
+      if (mode === 'before-preview') {
+        const originalQuery = boundary.query.getMockImplementation()!
+        boundary.query.mockImplementationOnce(async (...args) => {
+          await originalQuery(...args)
+          controller.abort()
+        })
+      }
+      const fetch = vi.fn(async () => {
+        controller.abort()
+        throw controller.signal.reason
+      })
+      vi.stubGlobal('fetch', fetch)
+      boundary.input.mockImplementation(readSolverInputPreview)
+      await expect(prepare(commit, controller.signal)).rejects.toMatchObject({ name: 'AbortError' })
+      expect(fetch).toHaveBeenCalledTimes(mode === 'before-preview' ? 0 : 1)
+      const op = active()
+      expect(op).toMatchObject({
+        kind: 'same_sdk_hot_update',
+        stage: 'preparing',
+        status: 'waiting_handoff',
+        target: { sdkVersion: sdk, targetSourceCommit: commit },
+        candidate: null,
+        lock: null,
+      })
+      expect(op.hostDigest).toBeUndefined()
+      expect(existsSync(join(dirname(file), op.operationId, 'solver-input.json'))).toBe(false)
+      if (mode === 'retry') {
+        // 旧版已在同一准备记录上返回过该失败，修复页的重试也应能恢复。
+        op.status = 'needs_repair'
+        op.failureEvidence.code = 'TARGET_HOST_METADATA_MISSING'
+        op.failureEvidence.failedStage = 'candidate.input'
+        writeJson(file, op)
+      }
+      actions = []
+      const restart = new StartupHandoff(launch(), backend, boundary.confirm)
+      expect(
+        await restart.run(
+          version,
+          version,
+          vi.fn(),
+          mode === 'retry' ? { operationId: op.operationId, uninstalls: [] } : undefined
+        )
+      ).toMatchObject({ success: true })
+      expect(actions).toEqual([
+        'baseline-digest',
+        'workspace verify-existing',
+        'settle',
+        'baseline-digest',
+        'boot',
+        'activate',
+      ])
+      expect(readJson(config)).toMatchObject({
+        initializedEnvironment: { sourceCommit: oldCommit },
+      })
+      expect(readJson(join(dirname(file), 'history', op.operationId + '.json'))).toMatchObject({
+        status: 'cancelled',
+        target: { targetSourceCommit: commit },
+        failureEvidence: { code: 'TARGET_HOST_METADATA_MISSING', failedStage: 'candidate.input' },
+      })
+      expect(existsSync(file)).toBe(false)
+
+      boundary.input.mockImplementation(originalInput)
+      sources()
+      expect(await prepare()).toMatchObject({ status: 'ready', confirmAtStartup: false })
+      expect(active().operationId).not.toBe(op.operationId)
+      expect(readJson(config)).toMatchObject({
+        initializedEnvironment: { sourceCommit: oldCommit },
+      })
+    }
+  )
+
+  it('已准备的热更丢失宿主求解材料时仍报告错误，不静默弃置候选', async () => {
+    installed()
+    wheels = [{ package: 'auto-mas-test', version: '1.0' }]
+    const manifest = path('resources/preset/release.json')
+    writeJson(manifest, { ...readJson<Record<string, unknown>>(manifest), sourceCommit: oldCommit })
+    sources()
+    expect(await prepare()).toMatchObject({ status: 'ready' })
+    const op = active()
+    const snapshot = join(dirname(file), op.operationId, 'solver-input.json')
+    expect(op.hostDigest).toBeTruthy()
+    expect(op.lock).toBeTruthy()
+    rmSync(snapshot)
+    boundary.input.mockImplementation(readSolverInputPreview)
+    actions = []
+    expect(await service.run(version, version, vi.fn())).toMatchObject({
+      success: false,
+      code: 'TARGET_HOST_METADATA_MISSING',
+    })
+    expect(active()).toMatchObject({
+      operationId: op.operationId,
+      status: 'needs_repair',
+      failureEvidence: { code: 'TARGET_HOST_METADATA_MISSING', failedStage: 'candidate.input' },
+    })
+    expect(actions).not.toContain('settle')
+    expect(actions).not.toContain('boot')
+    expect(actions).not.toContain('swap')
   })
 
   it.each([true, false])(
@@ -2238,7 +2476,9 @@ it.each(['auto', 'custom', 'digest-mismatch', 'changed-index'] as const)(
     })
     expect(await service.run(version, origin, vi.fn())).toMatchObject({ success: true })
     const input = join(dirname(file), op.operationId, 'solver-input.json')
-    expect(readJson<{ sources?: unknown }>(input)?.sources).toEqual(reuse ? sources : preset)
+    expect(readJson<{ sources?: unknown }>(input)?.sources).toEqual(
+      mode === 'changed-index' ? preset : reuse ? sources : undefined
+    )
     expect(actions).toContain('solve')
     expect(actions.includes('verify')).toBe(reuse)
     expect(actions.includes('prepare')).toBe(!reuse)

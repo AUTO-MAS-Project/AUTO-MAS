@@ -1,6 +1,8 @@
 import { EventEmitter } from 'node:events'
 import { afterEach, expect, it, vi } from 'vite-plus/test'
 import { registerLocalRdp } from './localRdpHandlers'
+import type { LocalRdpComponentStatus } from '../services/localRdpProtocol'
+import { LocalRdpComponentError } from '../services/localRdpComponentService'
 
 const { handle, authorize, windows, showMessageBox, electronApp } = vi.hoisted(() => ({
   electronApp: { on: vi.fn(), getLocale: () => 'zh-CN', isPackaged: false },
@@ -455,7 +457,7 @@ it.skipIf(process.platform !== 'win32' || process.arch !== 'x64')(
 it.skipIf(process.platform !== 'win32' || process.arch !== 'x64')(
   '桌面分身开关只允许主窗口读写，保留未启用状态并验证启用结果',
   async () => {
-    const fetch = vi.fn(async () => Response.json({ enabled: false }))
+    const fetch = vi.fn(async () => Response.json({ enabled: false, session: 'none' }))
     vi.stubGlobal('fetch', fetch)
     let quitting = false
     registerLocalRdp(
@@ -472,12 +474,14 @@ it.skipIf(process.platform !== 'win32' || process.arch !== 'x64')(
     await expect(enable()).rejects.toThrow('session_app_transition')
     quitting = false
     expect(fetch).not.toHaveBeenCalled()
-    await expect(invoke({}, 'childState')).resolves.toEqual({ enabled: false })
+    await expect(invoke({}, 'childState')).resolves.toEqual({ enabled: false, session: 'none' })
     expect(fetch).toHaveBeenLastCalledWith(
       expect.stringMatching(/local-mode\/child$/),
       expect.objectContaining({ method: 'GET' })
     )
-    fetch.mockResolvedValueOnce(Response.json({}))
+    fetch.mockResolvedValueOnce(Response.json({ enabled: true, session: 'unmanaged', id: 7 }))
+    await expect(invoke({}, 'childState')).resolves.toEqual({ enabled: true, session: 'unmanaged' })
+    fetch.mockResolvedValueOnce(Response.json({ enabled: true, session: 'invalid' }))
     await expect(invoke({}, 'childState')).rejects.toThrow('session_mode_unknown')
     await expect(enable()).rejects.toThrow('child_session_enable_failed')
     fetch.mockResolvedValueOnce(Response.json({ enabled: true }))
@@ -1087,3 +1091,100 @@ previewTest('最小化撤销当前关闭弹框，迟到的注销选择不能影�
     bridge.finalizePreviewForQuit()
   }
 })
+
+it.skipIf(process.platform !== 'win32' || process.arch !== 'x64')(
+  '组件状态、按需下载进度转发与取消仅允许主窗口调用',
+  async () => {
+    const send = vi.fn()
+    const owner = {
+      isDestroyed: () => false,
+      webContents: { isDestroyed: () => false, send },
+    } as unknown as Electron.BrowserWindow
+    const missing = {
+      status: 'missing' as const,
+      requiredVersion: 'v0.1.0',
+      installedVersion: null,
+      devLocked: false,
+      filesReady: false,
+      localRdpReady: false,
+      rdpWrapperReady: false,
+      downloading: false,
+    }
+    const ready = {
+      ...missing,
+      status: 'ready' as const,
+      installedVersion: 'v0.1.0',
+      filesReady: true,
+      localRdpReady: true,
+      rdpWrapperReady: true,
+    }
+    const componentService = {
+      getStatus: vi.fn((): LocalRdpComponentStatus => missing),
+      downloadComponent: vi.fn(async (onProgress?: (p: unknown) => void) => {
+        onProgress?.({
+          phase: 'downloading',
+          version: 'v0.1.0',
+          loadedBytes: 50,
+          totalBytes: 100,
+          percent: 50,
+        })
+        return ready
+      }),
+      cancelDownload: vi.fn(() => missing),
+    }
+    registerLocalRdp(
+      () => owner,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      componentService as never
+    )
+    const invoke = handle.mock.calls[0][1]
+
+    authorize.mockReturnValue(false)
+    await expect(invoke({}, 'componentStatus')).rejects.toThrow('local_preview_unavailable')
+    authorize.mockReturnValue(true)
+
+    await expect(invoke({}, 'componentStatus')).resolves.toEqual(missing)
+    await expect(invoke({}, 'downloadComponent')).resolves.toEqual(ready)
+    expect(send).toHaveBeenCalledWith('local-rdp:component-progress', {
+      phase: 'downloading',
+      version: 'v0.1.0',
+      loadedBytes: 50,
+      totalBytes: 100,
+      percent: 50,
+    })
+    expect(send).toHaveBeenCalledWith('local-rdp:component-status', {
+      ...ready,
+      outcome: 'installed',
+    })
+
+    componentService.downloadComponent.mockRejectedValueOnce(
+      new Error('local_rdp_component_network_error')
+    )
+    const failedStatus = { ...missing, error: 'local_rdp_component_network_error' }
+    componentService.getStatus.mockReturnValueOnce(failedStatus)
+    await expect(invoke({}, 'downloadComponent')).rejects.toThrow(
+      'local_rdp_component_network_error'
+    )
+    expect(send).toHaveBeenCalledWith('local-rdp:component-status', {
+      ...failedStatus,
+      outcome: 'failed',
+    })
+
+    componentService.downloadComponent.mockRejectedValueOnce(
+      new LocalRdpComponentError('local_rdp_component_cancelled')
+    )
+    componentService.getStatus.mockReturnValueOnce(ready)
+    await expect(invoke({}, 'downloadComponent')).rejects.toThrow('local_rdp_component_cancelled')
+    expect(send).toHaveBeenCalledWith('local-rdp:component-status', {
+      ...ready,
+      outcome: 'cancelled',
+    })
+
+    await expect(invoke({}, 'cancelComponentDownload')).resolves.toEqual(missing)
+    expect(componentService.cancelDownload).toHaveBeenCalledTimes(1)
+  }
+)

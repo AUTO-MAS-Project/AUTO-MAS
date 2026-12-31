@@ -170,7 +170,9 @@ async def test_spawn_reports_scheduler_cleanup_stage_when_delete_task_fails_afte
         elif local:
             raise TimeoutError
 
-    worker = SimpleNamespace(terminate=AsyncMock(), wait=AsyncMock(side_effect=wait))
+    worker = SimpleNamespace(
+        terminate=AsyncMock(), wait=AsyncMock(side_effect=wait), _close_handles=Mock()
+    )
     monkeypatch.setattr(worker_mod, "Worker", Mock(return_value=worker))
     task = asyncio.create_task(
         worker_mod.spawn(_READY, spec, local_worker_sid="test-owner" if local else None)
@@ -179,6 +181,7 @@ async def test_spawn_reports_scheduler_cleanup_stage_when_delete_task_fails_afte
         await task
     worker.terminate.assert_awaited_once()
     worker.wait.assert_awaited_once()
+    worker._close_handles.assert_called_once_with()
     remove.assert_called_once_with("task-name")
 
     assert pipe.closed

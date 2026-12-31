@@ -1,0 +1,47 @@
+.update-hint {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 20px;
+  padding: 0 8px;
+  margin-left: 6px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 600;
+  line-height: 1;
+  background: var(--app-primary-soft);
+  border: 1px solid var(--app-primary-border);
+  color: var(--app-primary-text);
+  transition:
+    background-color var(--app-dur-fast) var(--app-ease),
+    border-color var(--app-dur-fast) var(--app-ease),
+    transform var(--app-dur-press) var(--app-ease);
+}
+
+.update-hint.clickable {
+  cursor: pointer;
+  user-select: none;
+  -webkit-app-region: no-drag;
+}
+
+.update-hint.clickable:hover {
+  background: var(--app-primary-soft-hover);
+  border-color: var(--ant-color-primary);
+}
+
+.update-hint.clickable:active {
+  transform: scale(0.97);
+}
+
+/* development 模式下 Runtime 不管理源码，入口只展示不可点 */
+.update-hint.disabled {
+  cursor: not-allowed;
+  opacity: 0.62;
+  background: var(--app-surface-elevated);
+  border-color: var(--app-border);
+  color: var(--ant-color-text-secondary);
+}
+
+.update-hint + .update-hint {
+  margin-left: 6px;
+}

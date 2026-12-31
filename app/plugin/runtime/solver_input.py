@@ -14,7 +14,6 @@ import os
 import platform as std_platform
 import re
 import site
-import subprocess
 import sys
 import time
 import tomllib
@@ -37,9 +36,13 @@ from pydantic import (
     Field,
 )
 
-from app.plugin.compliance.service_declarations import scan_static_plugin_services
+from app.plugin.errors import PluginError
 from app.plugin.package_indexes import DEFAULT_MIRRORS
-from app.plugin.requirements import without_yanked_pin_exemption
+from app.plugin.requirements import (
+    active_requirements,
+    without_yanked_pin_exemption,
+)
+from app.plugin.runtime.commit_source import read_commit
 from app.plugin.runtime.core_version import (
     CoreMetadataError,
     CoreVersionConflict,
@@ -64,6 +67,7 @@ from app.plugin.runtime.registry_read import (
     installed_release,
     registry_infos,
 )
+from app.plugin.runtime.service_declarations import scan_static_plugin_services
 from app.plugin.runtime.version_plugins import (
     VersionPlugins,
     config_signal_constraints,
@@ -409,15 +413,12 @@ def _parse_pep440_version(raw: str, *, field_name: str) -> Version:
 
 def _git_commit_exists(repo_root: Path, commit: str) -> bool:
     try:
-        proc = subprocess.run(
-            ["git", "-C", str(repo_root), "cat-file", "-e", f"{commit}^{{commit}}"],
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            check=False,
-        )
-        return proc.returncode == 0
-    except OSError:
+        read_commit(repo_root, commit)
+        return True
+    except FileNotFoundError:
         return False
+    except OSError as exc:
+        raise SolverInputError("READ_ERROR", "无法核验目标源码提交") from exc
 
 
 def resolve_target_sdk(
@@ -551,18 +552,6 @@ def resolve_target_sdk(
     raise SolverInputError("CORE_MISSING", "无法确定目标 auto-mas-core 版本")
 
 
-def _active_requirements(
-    requirements: Iterable[str], marker_env: Mapping[str, str]
-) -> Iterable[Requirement]:
-    for raw in requirements:
-        try:
-            req = Requirement(raw)
-        except InvalidRequirement:
-            continue
-        if req.marker is None or req.marker.evaluate(dict(marker_env)):
-            yield req
-
-
 def match_sdk_requirement(
     requires_dist: Sequence[str],
     target_sdk: SdkIdentity,
@@ -577,7 +566,7 @@ def match_sdk_requirement(
     exact_versions: list[Version] = []
     valid_requirements = True
 
-    for req in _active_requirements(requires_dist, marker_env):
+    for req in active_requirements(requires_dist, marker_env):
         if canonicalize_name(req.name) != _CORE_CANON:
             continue
         # extra 专用依赖不能作为宿主兼容性声明。
@@ -648,19 +637,10 @@ def _normalize_source_url(url: str) -> str:
 
 def resolve_sources(
     explicit_sources: Sequence[str | SolverSource] | None,
-    *,
-    preferred_mirror: str | None = None,
 ) -> list[dict[str, str]]:
-    """保留尝试顺序，旧 URL 使用 Runtime 的镜像键或按地址生成稳定键。"""
+    """显式源保留顺序，默认选源交给 Runtime。"""
     if explicit_sources is None:
-        if not preferred_mirror or not preferred_mirror.strip():
-            # 未指定源时由 Runtime 按本机测速结果排序。
-            return []
-        # 旧插件安装器自动记住上次成功源，不代表用户要求固定候选源顺序。
-        preferred = _normalize_source_url(preferred_mirror)
-        if preferred in DEFAULT_MIRRORS:
-            return []
-        explicit_sources = [preferred]
+        return []
     if not explicit_sources:
         raise SolverInputError("INVALID_SOURCE", "发行源列表不能为空")
 
@@ -685,52 +665,18 @@ def resolve_sources(
     return [{"key": key, "simpleUrl": url} for url, key in by_url.items()]
 
 
-def read_preferred_mirror_from_setting(config_dir: Path) -> str:
-    """只读读取 setting.yaml 中的 uv.preferred_mirror；文件损坏时失败关闭。"""
-    path = config_dir / "setting.yaml"
-    if not path.is_file():
-        return ""
-    try:
-        raw = path.read_text(encoding="utf-8-sig")
-    except (OSError, UnicodeError) as exc:
-        raise SolverInputError(
-            "CORRUPT_SETTING", f"无法读取 setting.yaml：{exc}"
-        ) from exc
-    if not raw.strip():
-        return ""
-    try:
-        doc = yaml.safe_load(raw)
-    except yaml.YAMLError as exc:
-        raise SolverInputError("CORRUPT_SETTING", f"setting.yaml 损坏：{exc}") from exc
-    if not isinstance(doc, dict):
-        raise SolverInputError("CORRUPT_SETTING", "setting.yaml 格式无效")
-    uv_cfg = doc.get("uv")
-    if uv_cfg is None:
-        return ""
-    if not isinstance(uv_cfg, dict):
-        raise SolverInputError("CORRUPT_SETTING", "setting.yaml 的 uv 配置段无效")
-    mirror = uv_cfg.get("preferred_mirror")
-    return mirror.strip() if isinstance(mirror, str) else ""
-
-
 def _read_repo_file(
     repo_root: Path, relative: Path, *, commit: str | None = None
 ) -> str | None:
     if commit is not None:
         try:
-            raw = subprocess.check_output(
-                [
-                    "git",
-                    "-C",
-                    str(repo_root),
-                    "show",
-                    f"{commit}:{relative.as_posix()}",
-                ],
-                stderr=subprocess.DEVNULL,
-            )
-            return raw.decode("utf-8")
-        except (OSError, subprocess.CalledProcessError, UnicodeError):
+            return read_commit(repo_root, commit, relative).decode("utf-8")
+        except FileNotFoundError:
             return None
+        except (OSError, UnicodeError) as exc:
+            raise SolverInputError(
+                "READ_ERROR", f"无法读取目标提交的 {relative}"
+            ) from exc
     path = repo_root / relative
     if not path.is_file():
         return None
@@ -752,7 +698,7 @@ def _normalize_requirement(raw: str, *, marker_env: Mapping[str, str]) -> str | 
     return str(req)
 
 
-def _extract_host_deps_from_lock(
+def extract_host_deps_from_lock(
     *,
     pyproject_text: str,
     lock_text: str,
@@ -769,7 +715,9 @@ def _extract_host_deps_from_lock(
         ) from exc
 
     req_py = lock.get("requires-python")
-    if isinstance(req_py, str) and not SpecifierSet(req_py).contains(python_version):
+    if not isinstance(req_py, str) or not req_py.strip():
+        raise SolverInputError("INVALID_HOST_LOCK", "uv.lock 缺少 requires-python")
+    if not SpecifierSet(req_py).contains(python_version):
         raise SolverInputError(
             "PYTHON_VERSION_MISMATCH",
             f"目标 Python {python_version} 不满足锁文件 requires-python ({req_py})",
@@ -794,6 +742,8 @@ def _extract_host_deps_from_lock(
         if canon == proj_name:
             root_pkg = pkg
 
+    if len(by_name.get(proj_name, ())) > 1:
+        raise SolverInputError("INVALID_HOST_LOCK", "uv.lock 主程序条目不唯一")
     if (
         root_pkg is None
         or _parse_pep440_version(
@@ -811,22 +761,30 @@ def _extract_host_deps_from_lock(
         req.name = canonicalize_name(req.name)
         declared_reqs.append(req)
 
-    meta_requires = (root_pkg.get("metadata") or {}).get("requires-dist")
-    if isinstance(meta_requires, list):
-        locked_reqs: list[Requirement] = []
-        for item in meta_requires:
-            if not isinstance(item, dict) or not isinstance(item.get("name"), str):
-                continue
-            extras = f"[{','.join(item['extras'])}]" if item.get("extras") else ""
-            spec = item.get("specifier", "")
-            marker_part = f"; {item['marker']}" if item.get("marker") else ""
-            req = Requirement(f"{item['name']}{extras}{spec}{marker_part}")
-            req.name = canonicalize_name(req.name)
-            locked_reqs.append(req)
-        if {str(r) for r in declared_reqs} != {str(r) for r in locked_reqs}:
+    root_meta = root_pkg.get("metadata")
+    meta_requires = (
+        root_meta.get("requires-dist") if isinstance(root_meta, dict) else None
+    )
+    if not isinstance(meta_requires, list):
+        raise SolverInputError(
+            "INVALID_HOST_LOCK", "uv.lock 主程序缺少 metadata.requires-dist"
+        )
+    locked_reqs: list[Requirement] = []
+    for item in meta_requires:
+        if not isinstance(item, dict) or not isinstance(item.get("name"), str):
             raise SolverInputError(
-                "INVALID_HOST_LOCK", "uv.lock 与 pyproject.toml 依赖声明不一致"
+                "INVALID_HOST_LOCK", "uv.lock metadata.requires-dist 条目无效"
             )
+        extras = f"[{','.join(item['extras'])}]" if item.get("extras") else ""
+        spec = item.get("specifier", "")
+        marker_part = f"; {item['marker']}" if item.get("marker") else ""
+        req = Requirement(f"{item['name']}{extras}{spec}{marker_part}")
+        req.name = canonicalize_name(req.name)
+        locked_reqs.append(req)
+    if {str(r) for r in declared_reqs} != {str(r) for r in locked_reqs}:
+        raise SolverInputError(
+            "INVALID_HOST_LOCK", "uv.lock 与 pyproject.toml 依赖声明不一致"
+        )
 
     direct_deps = sorted(
         {
@@ -929,7 +887,9 @@ def _extract_host_deps_from_lock(
         visited.add(state)
         pkg = _pick_package(cur_canon, version_hint=ver_hint)
         if pkg is None:
-            continue
+            raise SolverInputError(
+                "INVALID_HOST_LOCK", f"uv.lock 缺少依赖包：{cur_canon}"
+            )
         raw_ver = pkg.get("version")
         if isinstance(raw_ver, str) and cur_canon != _CORE_CANON:
             pinned[cur_canon] = str(Version(raw_ver))
@@ -1000,7 +960,7 @@ def _collect_host_constraints_from_site(
                 continue
             visited.add((canon, extra))
             env = {**marker_env, "extra": extra}
-            for child in _active_requirements(found_dist.requires or (), env):
+            for child in active_requirements(found_dist.requires or (), env):
                 child.marker = None
                 pending.append(child)
     return [f"{name}=={ver}" for name, ver in sorted(versions.items())]
@@ -1116,7 +1076,7 @@ def resolve_host_dependencies_and_constraints(
 
     def parse_host_lock(project: str, lock: str) -> tuple[list[str], list[str]]:
         try:
-            return _extract_host_deps_from_lock(
+            return extract_host_deps_from_lock(
                 pyproject_text=project,
                 lock_text=lock,
                 python_version=python_version,
@@ -1644,7 +1604,6 @@ def _resolve_solver_target(
     staged_source_root: Path | None,
     target_core_site: Path | None,
     host_site_dirs: Sequence[Path],
-    preferred_mirror: str | None,
 ) -> _ResolvedTarget:
     """确定目标载体、宿主锁和适用发行清单。"""
     target = request.target
@@ -1673,6 +1632,10 @@ def _resolve_solver_target(
     if source_sha is not None and staged_source_root is None:
         if repo_root is not None and _git_commit_exists(repo_root, source_sha):
             effective_host_commit = source_sha
+        elif request.onlineBatchApply:
+            raise SolverInputError.incomplete(
+                "TARGET_HOST_METADATA_MISSING", "无法读取当前插件批次对应的源码提交"
+            )
         else:
             source_root_for_host = None
 
@@ -1779,7 +1742,7 @@ def _resolve_solver_target(
         host_site_dirs=() if external_target else host_site_dirs,
     )
 
-    sources = resolve_sources(request.sources, preferred_mirror=preferred_mirror)
+    sources = resolve_sources(request.sources)
     host_deps, host_constraints = resolve_host_dependencies_and_constraints(
         explicit_dependencies=request.hostDependencies,
         explicit_constraints=request.hostConstraints,
@@ -2256,7 +2219,7 @@ def _dependency_edges(
     for node_pkg, node in nodes.items():
         # 5a) 包依赖（直接 + 经非插件库传递到达另一已知插件）
         for req in sorted(
-            _active_requirements(node["requiresDist"], marker_env),
+            active_requirements(node["requiresDist"], marker_env),
             key=lambda req: canonicalize_name(req.name),
         ):
             queue = deque([(req, "")])
@@ -2285,7 +2248,7 @@ def _dependency_edges(
                     if state in visited:
                         continue
                     visited.add(state)
-                    active = _active_requirements(
+                    active = active_requirements(
                         raw_requirements, {**marker_env, "extra": extra}
                     )
                     queue.extend(
@@ -2542,7 +2505,6 @@ def build_solver_input(
     staged_source_root: Path | None = None,
     target_core_site: Path | None = None,
     host_site_dirs: Sequence[Path] = (),
-    preferred_mirror: str | None = None,
 ) -> dict[str, Any]:
     """统一核心构造器：在线后端与离线只读入口共用，产出等价求解输入、展示条目与卸载引用冲突。"""
     if request.operationId is not None and not _ULID_RE.fullmatch(request.operationId):
@@ -2557,7 +2519,6 @@ def build_solver_input(
         staged_source_root=staged_source_root,
         target_core_site=target_core_site,
         host_site_dirs=host_site_dirs,
-        preferred_mirror=preferred_mirror,
     )
     excluded_versions = _normalize_excluded_versions(request.excludedVersions)
     catalog_by_id, catalog_by_pkg, affected_by_plugin = _index_catalog(
@@ -2567,6 +2528,19 @@ def build_solver_input(
         plugins_site_dir = _default_legacy_plugin_site(
             legacy_plugins_site_dir, host_site_dirs
         )
+        if (
+            plugins_site_dir is not None
+            and plugins_site_dir.name == "site-packages"
+            and plugins_site_dir.parent.name == "pypi"
+        ):
+            from app.plugin.uv.environment import check_legacy_installation
+
+            try:
+                check_legacy_installation(plugins_site_dir.parent.parent)
+            except PluginError as error:
+                raise SolverInputError(
+                    "LEGACY_INSTALLATION_INCOMPLETE", str(error)
+                ) from error
     site_dirs = tuple(
         dict.fromkeys(
             (
@@ -2705,11 +2679,6 @@ def build_offline_solver_input(
     )
     installed = read_registry_records_from_file(config_dir / "plugin_registry.yaml")
     catalog_display = read_catalog_display_from_file(config_dir / "plugin_catalog.yaml")
-    preferred_mirror = (
-        None
-        if request.sources is not None
-        else read_preferred_mirror_from_setting(config_dir)
-    )
     return build_solver_input(
         request,
         installed_records=installed,
@@ -2721,7 +2690,6 @@ def build_offline_solver_input(
         staged_source_root=staged_source_root,
         target_core_site=target_core_site,
         host_site_dirs=effective_host_sites,
-        preferred_mirror=preferred_mirror,
     )
 
 
@@ -2750,7 +2718,6 @@ __all__ = [
     "normalize_platform",
     "normalize_python_version",
     "read_catalog_display_from_file",
-    "read_preferred_mirror_from_setting",
     "read_registry_records_from_file",
     "resolve_host_dependencies_and_constraints",
     "resolve_sources",

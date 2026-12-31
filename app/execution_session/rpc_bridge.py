@@ -20,7 +20,6 @@ class Bridge:
         self.stop = asyncio.Event()
         self.disconnected = False
         self.on_callback: Callable[[Frame], Coroutine[Any, Any, None]] | None = None
-        self.on_change: Callable[[list[Frame]], None] | None = None
         self._pending: dict[int, asyncio.Future] = {}
         self._config_ids: set[int] = set()
         self._io: asyncio.AbstractEventLoop | None = None
@@ -119,8 +118,14 @@ class Bridge:
     def call_sync(self, method: str, data: Frame) -> Any:
         if self._io is None or self.disconnected:
             raise SessionUnavailable("宿主已断开连接")
-        if method == "cfg.begin" and not data["thread"]:
-            self._owner_loops[data["owner"]] = asyncio.get_running_loop()
+        if method == "cfg.begin":
+            # call_soon 等回调没有当前 Task，仍不能排队阻塞持有事务的事件循环。
+            try:
+                loop = asyncio.get_running_loop()
+            except RuntimeError:
+                data["thread"] = True
+            else:
+                self._owner_loops[data["owner"]] = loop
         return asyncio.run_coroutine_threadsafe(
             self._call(method, data), self._io
         ).result()
@@ -151,12 +156,6 @@ class Bridge:
                         asyncio.run_coroutine_threadsafe(
                             self.on_callback(msg), self._business
                         )
-                case "cfg.changed":
-                    if (
-                        self.on_change is not None
-                        and (business := self._business) is not None
-                    ):
-                        business.call_soon_threadsafe(self.on_change, msg["views"])
                 case "reply":
                     future = self._pending.get(msg["id"])
                     if future is not None and not future.done():

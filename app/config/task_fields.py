@@ -31,7 +31,7 @@ if TYPE_CHECKING:
 
 @dataclass
 class _TaskWrites:
-    root: ConfigEntry
+    root: ConfigNode
     read_only: bool = False
     active: bool = True
 

@@ -30,6 +30,7 @@ from app.config import (
     Virtual,
     collection,
     config_manager,
+    host_operation,
     virtual_field,
 )
 from app.config.signals import ConfigEvent, FieldChangeEvent
@@ -161,8 +162,13 @@ class LogRecord(RuntimeEntry):
         )
         super().__init__(info=info, **values)
 
-    async def append_content(self, *lines):
-        async with config_manager.transaction(_local=True):
+    async def append_content(self, *lines: str) -> None:
+        await self._append_lines(lines)
+
+    @host_operation
+    async def _append_lines(self, lines: tuple[str, ...]) -> None:
+        # 只传新增行，历史记录的读取与事务提交留在同一进程。
+        async with config_manager.transaction():
             await self.set_state(content=[*self.info.content, *lines])
 
     @property
@@ -371,7 +377,7 @@ class TaskScriptItem(RuntimeEntry):
         ):
             raise RuntimeError("发布后的插件用户快照不可替换")
         params = {u.user_id: u.info.params for u in self.users.values()}
-        async with config_manager.transaction(_local=True):
+        async with config_manager.transaction():
             for uid in list(self.users.keys()):
                 self.users.remove(uid)
             await self.users.commit()
@@ -667,14 +673,14 @@ class TaskItem(RuntimeEntry):
         )
 
     @virtual_field("info.result")
-    def compute_result(self) -> str:
-        if not self.scripts:
+    def compute_result(self, *, only: TaskScriptItem | None = None) -> str:
+        if only is None and not self.scripts:
             return "任务未加载"
         # 来源的托管摘要在任务根动态聚合，不在任务完成时另算一份结果。
         blocks: list[str] = []
-        for uid, script in self.scripts.items():
+        for script in self.scripts.values() if only is None else (only,):
             users = list(script.users.values())
-            name = script.info.name or str(uid)
+            name = script.info.name or str(script.uid)
             body = (script.info.result or "").replace("\n", "\n    ")
             completed = sum(user.info.status == "完成" for user in users)
             uncompleted = sum(user.info.status != "完成" for user in users)
@@ -685,8 +691,11 @@ class TaskItem(RuntimeEntry):
             )
         return "\n\n\n".join(blocks)
 
-    def _normal_log_source(self) -> LogRecord | TaskScriptItem | None:
-        script = self.scripts.get(self.current.index) if self.current.index else None
+    def _normal_log_source(
+        self, script: TaskScriptItem | None = None
+    ) -> LogRecord | TaskScriptItem | None:
+        if script is None and self.current.index:
+            script = self.scripts.get(self.current.index)
         if script is None:
             return None
         # [兼容旧专项] manager 的 set_log 同时承接流程提示和原生日志镜像。
@@ -706,8 +715,12 @@ class TaskItem(RuntimeEntry):
         return self._normal_log_source()
 
     @virtual_field("current.log")
-    def compute_log(self) -> str:
-        source = self.current_log_source()
+    def compute_log(self, *, only: TaskScriptItem | None = None) -> str:
+        source = (
+            self._normal_log_source(only)
+            if only is not None
+            else self.current_log_source()
+        )
         if isinstance(source, TaskItem):
             return source._custom_script_log or ""
         if isinstance(source, LogRecord):

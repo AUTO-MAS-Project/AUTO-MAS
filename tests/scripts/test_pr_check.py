@@ -198,6 +198,19 @@ def test_pr_check_triggers_tiers_and_flags(tmp_path: Path) -> None:
     assert "--skip-changelog" in flagged["CHANGELOG"]
     assert "--sdk-change" in flagged["SDK-CONTRACT"]
 
+    rollback = {
+        gate.id: gate.command
+        for gate in pr_check.plan_gates(
+            ["plugins/auto_mas_core/pyproject.toml", "app/main.py"],
+            sdk_rollback=True,
+            changelog_maintenance=True,
+            repo_root=tmp_path,
+        )
+    }
+    assert "--sdk-rollback" in rollback["SDK-CONTRACT"]
+    assert "--sdk-change" not in rollback["SDK-CONTRACT"]
+    assert "--maintenance" in rollback["CHANGELOG"]
+
     fast_ids = {
         gate.id
         for gate in ci_checks.plan_gates(
@@ -319,8 +332,8 @@ def test_scope_boundaries() -> None:
         "run_vue_typecheck",
         "run_backend",
     }
-    assert enabled("frontend/src/host/foo.test.ts") == {"run_frontend"}
-    assert enabled("frontend/src/host/目录/foo.ts") == {
+    assert enabled("frontend/src/plugin-panel/foo.test.ts") == {"run_frontend"}
+    assert enabled("frontend/src/plugin-panel/目录/foo.ts") == {
         "run_frontend",
         "run_vue_typecheck",
         "run_backend",
@@ -341,7 +354,7 @@ def test_markdown_in_backend_directories() -> None:
     manifest = ci_checks.load_manifest()
     docs = ["plugins/auto_mas_core/notes.md", "app/README.md", "tests/AGENTS.md"]
     assert not any(ci_checks.workflow_scope(docs, manifest).values())
-    with_ui_test = docs + ["frontend/src/host/a.test.ts"]
+    with_ui_test = docs + ["frontend/src/plugin-panel/a.test.ts"]
     assert not ci_checks.workflow_scope(with_ui_test, manifest)["run_backend"]
     assert ci_checks.workflow_scope(docs + ["app/a.py"], manifest)["run_backend"]
 
@@ -353,8 +366,8 @@ def test_manifest_controls_local_and_workflow_selection() -> None:
         "plugins/auto_mas_core/README.md": True,
         "plugins/auto_mas_core/docs/README.md": False,
         "tests/platform/README.md": False,
-        "frontend/src/host/foo.test.ts": False,
-        "frontend/src/host/README.md": True,
+        "frontend/src/plugin-panel/foo.test.ts": False,
+        "frontend/src/plugin-panel/README.md": True,
         "app/foo.py": True,
         "unclassified.txt": True,
     }

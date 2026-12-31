@@ -46,6 +46,7 @@ from app.models.task import LogRecord, ScriptItem
 from app.task.base import ScriptAutoProxyBase
 from app.task.client import client_executable_path
 from app.task.game import game_device_id
+from app.task.history_core import record_resource_failure
 from app.task.proxy_helpers import (
     CONFIG_BASE_NATIVE,
     push_dispatch_log,
@@ -208,6 +209,24 @@ class AutoProxyTask(ScriptAutoProxyBase[GeneralConfig, GeneralUserConfig]):
             await self.cur_user_item.set_state(status="跳过")
             return "今日代理次数已达上限, 跳过该账号"
 
+        # 只有实际要运行的账号才依赖设备，保留无计划和达限时的跳过原因。
+        binding = self.cur_user_config.game
+        if binding.game_id == "@parent":
+            binding = self.script_config.game
+        if (
+            self.script_config.Game.Enabled
+            and binding.game_id != "-"
+            and binding.device_id != "-"
+            and self.device is None
+        ):
+            reason = "账号绑定的设备已失效，请恢复设备或重新选择"
+            await self.cur_user_item.set_state(status="异常")
+            await self.cur_user_item.add_log_record(
+                datetime.now().astimezone(),
+                LogRecord(status=reason, content=[reason]),
+            )
+            return reason
+
         if (
             self.plan_template_dir is None
             and self.use_mas_config
@@ -360,6 +379,13 @@ class AutoProxyTask(ScriptAutoProxyBase[GeneralConfig, GeneralUserConfig]):
         self.check_result = await self.check()
         if self.check_result != "Pass":
             if self.cur_user_item.status == "异常":
+                # 设备失效在账号预检时才确认，未进入执行的账号不会走常规历史收尾。
+                await record_resource_failure(
+                    self.script_info,
+                    self.cur_user_item,
+                    stage="账号",
+                    error=ValueError(self.check_result),
+                )
                 await Publisher.send(
                     id=self.task_info.task_id,
                     type=protocol.TASK_NOTICE,
@@ -543,9 +569,14 @@ class AutoProxyTask(ScriptAutoProxyBase[GeneralConfig, GeneralUserConfig]):
                     "检测到通用脚本进程完成代理任务\n正在等待相关程序结束"
                 )
 
+                # 成功日志可能先于脚本自己的退出游戏、保存配置等动作。
+                # 将原有的 10 秒等待留给脚本收尾；已退出则立即清理。
+                if self._log_result_key == "success":
+                    for _ in range(10):
+                        if not await self.general_process_manager.is_running():
+                            break
+                        await asyncio.sleep(1)
                 await self.kill_managed_process()
-
-                await asyncio.sleep(10)
 
                 # 回写 MAS 配置副本
                 if self.script_config.Script.UpdateConfigMode in ("Success", "Always"):
@@ -733,7 +764,7 @@ class AutoProxyTask(ScriptAutoProxyBase[GeneralConfig, GeneralUserConfig]):
                 self.script_config_path,
             )
             _utils_io.mark_native_config_injected(
-                Path.cwd() / f"data/{self.script_info.script_id}/Temp",
+                Config.data_path / self.script_info.script_id / "Temp",
                 self.script_config_path,
                 script_id=self.script_info.script_id,
             )

@@ -68,9 +68,7 @@ async def _enable_worker_plugin(
         from .config_client import ConfigClient
 
         if managed and (client := ConfigClient.current()) is not None:
-            plugin_config = client.mount(
-                cls=config_cls, view=managed["view"], snapshot=managed["snapshot"]
-            )
+            plugin_config = client.mount(cls=config_cls, view=managed)
         else:
             if config_payload is None:
                 raise SessionUnavailable("缺少服务插件配置")
@@ -139,6 +137,8 @@ def collect_worker_game_modules(
 def collect_worker_local_plugins(
     plugin_names: Iterable[str],
     import_names: Iterable[str] = (),
+    *,
+    installed: set[str] | None = None,
 ) -> list[Frame]:
     """核对并收集本次子执行器实际用到的本地源码插件入口。
 
@@ -170,6 +170,8 @@ def collect_worker_local_plugins(
                 f"插件 `{record.info.plugin_name}` 已变动但尚未重载，请先重载插件后再使用桌面分身"
             )
         if record.info.source != "local":
+            if installed is not None and import_name:
+                installed.add(import_name)
             continue
         if not import_name or record._project_dir is None:
             continue

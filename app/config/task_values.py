@@ -8,7 +8,7 @@ from enum import Enum
 from pathlib import PurePath
 from uuid import UUID
 
-from pydantic import BaseModel, SecretBytes, SecretStr
+from pydantic import AnyUrl, BaseModel, RootModel, SecretBytes, SecretStr
 from pydantic_core import to_jsonable_python
 
 from app.config.fields.exposure import _has_opaque_type, can_project_field
@@ -30,8 +30,8 @@ def _worker_value(value, *, data_input: bool = False):
         return value
     if type(value) in (UUID, date, datetime, time, timedelta):
         return value
-    if isinstance(value, PurePath):
-        return to_jsonable_python(value)
+    if isinstance(value, (PurePath, AnyUrl)):
+        return str(value)
     if isinstance(value, Enum):
         return _worker_value(value.value)
     if isinstance(value, (ConfigEntry, ConfigCollection, SecretStr, SecretBytes)):
@@ -53,6 +53,8 @@ def _worker_value(value, *, data_input: bool = False):
                 return _UNPROJECTABLE
             out[k] = v
         return out
+    if isinstance(value, RootModel):
+        return worker_fields(value, data_input=data_input).get("root", _UNPROJECTABLE)
     if isinstance(value, BaseModel):
         fields = worker_fields(value, data_input=data_input)
         return fields

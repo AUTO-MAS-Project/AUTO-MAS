@@ -9,7 +9,7 @@ import psutil
 
 from .errors import SessionCleanupUnconfirmed, SessionUnavailable
 from .manager import SessionLease
-from .protocol import VERSION, Frame, packets, receive
+from .protocol import STOP_GRACE_SECONDS, VERSION, Frame, packets, receive
 from .provider import WorkerHandle
 from .types import WorkerLaunchSpec
 
@@ -20,6 +20,7 @@ _WORKER_EXIT_TIMEOUT = 5
 class WorkerChannel(ABC):
     def __init__(self):
         self.stop = asyncio.Event()
+        self.unconfirmed_worker: WorkerHandle | None = None
 
     @abstractmethod
     async def handle_message(self, message: Frame) -> Frame | None:
@@ -35,9 +36,6 @@ class WorkerChannel(ABC):
         pass
 
     async def on_disconnected(self):
-        pass
-
-    async def changes(self, send):
         pass
 
     async def drive(self, process: WorkerHandle, request: Frame) -> None:
@@ -112,9 +110,7 @@ class WorkerChannel(ABC):
                 async with asyncio.timeout(10):
                     await progress.wait()
 
-        updates = asyncio.create_task(self.changes(send))
         pulses = asyncio.create_task(heartbeat())
-        updates.add_done_callback(completed)
         pulses.add_done_callback(completed)
         try:
             while True:
@@ -148,7 +144,7 @@ class WorkerChannel(ABC):
                         pending.add(job)
                         job.add_done_callback(completed)
         finally:
-            tasks = (control, updates, pulses, *pending)
+            tasks = (control, pulses, *pending)
             for task in tasks:
                 task.cancel()
             await asyncio.gather(*tasks, return_exceptions=True)
@@ -168,13 +164,19 @@ class WorkerChannel(ABC):
                 await asyncio.shield(task)
             except asyncio.CancelledError:
                 self.stop.set()
-                async with asyncio.timeout(15):
+                async with asyncio.timeout(STOP_GRACE_SECONDS):
                     await task
                 raise
         finally:
-            await wait_until_settled(
-                asyncio.create_task(self._close_worker(lease, process))
-            )
+
+            async def close_worker() -> None:
+                try:
+                    await self._close_worker(lease, process)
+                except BaseException:
+                    self.unconfirmed_worker = process
+                    raise
+
+            await wait_until_settled(asyncio.create_task(close_worker()))
 
     @staticmethod
     async def _close_worker(lease: SessionLease, process: WorkerHandle) -> None:
@@ -189,9 +191,13 @@ class WorkerChannel(ABC):
             except Exception:
                 # 管道断开或等待超时不能证明执行器已退出，仍需终止本任务的 Job。
                 pass
-            async with asyncio.timeout(_WORKER_EXIT_TIMEOUT):
-                await process.terminate()
-                await process.wait()
+            await WorkerChannel._force_stop_worker(process)
         except Exception as error:
             lease.worker_cleanup_failed(process)
             raise SessionCleanupUnconfirmed("worker_cleanup_unverified") from error
+
+    @staticmethod
+    async def _force_stop_worker(process: WorkerHandle) -> None:
+        async with asyncio.timeout(_WORKER_EXIT_TIMEOUT):
+            await process.terminate()
+            await process.wait()

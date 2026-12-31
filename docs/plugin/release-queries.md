@@ -38,7 +38,7 @@ uv run --no-sync python scripts/build_release_preset.py --app frontend/dist/win-
 - 安装器提交文件前核验主程序、Runtime 和预置文件的摘要。版本变化时，桌面端复核安装版本、发行清单和预置文件。Runtime 可能在首次初始化完成前自行更新，重试时不再拿随包摘要校验可执行文件。
 - 直接安装缺少有效交接记录，或用户候选、用户锁与实际目标不匹配时，在确认旧进程已退出、目录尚未换入、候选归属明确后，清理旧候选并归档原记录，按上次成功版本到实际版本的区间重新准备。无法核实的现场保留并进入修复。首次启动省略起点。预置清单或随包文件损坏、版本降级、操作协议无法识别时仍阻止启动。
 - 打包托管模式统一走 T10，源码开发沿用原有入口。启动时先阻断版本回退，按实际安装版本与上次成功版本核对原升级区间，按实际源码提交核对热更。只有环境、插件和撤包检查通过才复用，用户候选还须经 `RuntimeClient.verifyCandidate` 重验。业务就绪后才记录成功版本。缺少必要发行材料时阻止换入并提示修复。
-- 在 `frontend` 下运行 `yarn vp test run electron/services/startupHandoff.test.ts src/views/Initialization/`，用临时安装目录验证分流、重试、换入中断和业务失败恢复。测试替代了 Runtime、发行查询和后端进程，实包仍需单独验收。
+- 在 `frontend` 下运行 `yarn vp test run electron/services/startupHandoff.test.ts src/app/initialization/`，用临时安装目录验证分流、重试、换入中断和业务失败恢复。测试替代了 Runtime、发行查询和后端进程，实包仍需单独验收。
 - 在 [AUTO-MAS-Setup](https://github.com/AUTO-MAS-Project/AUTO-MAS-Setup) 的打包固定提交上运行 `cargo test --locked`，使用真实打包器和安装器入口文件在临时目录验证样例载荷。正式验收还需记录实际目标提交、主程序与 Runtime 版本、平台、SDK、锁和 wheel 摘要，并验证签名安装包与实际接管。
 
 ## 撤包
@@ -49,7 +49,13 @@ python -m app.plugin.release_query yanks --registry config/plugin_registry.yaml 
 python -m app.plugin.release_query yanks --package $lockedPackage --excluded $excludedJson
 ```
 
-首次安装或旧版升级时，尚未创建注册表表示没有登记的已装插件；已有文件损坏返回 `invalid_registry`。已从磁盘删除的记录跳过，已停用的现装插件仍检查。候选锁或回退环境可重复传入 `--package 包名==版本`。插件中心可同时传入 `--registry` 和 `--package`，一次检查已经安装和本次请求安装的版本。用 `--excluded` 传入操作记录内的排除字典。Python 调用方也可向 `query_package_yanks` 传入包名和版本集合。撤包状态以 PyPI 官方 Simple 索引为准，每个包最多等待 10 秒，整批网络查询最多 60 秒。瞬时断连、读取失败、超时及 502/503/504 在单包预算内短暂退避后重试一次；可在子命令前传入 `--proxy URL`，或配置 HTTPS_PROXY。官方索引不可达、响应不完整或缺少对应版本时返回 `incomplete`，保留本次操作已确认的排除项供重试使用。HTTP 异常响应的 `attempts` 条目附带整数 `httpStatus`，404 的原因为 `not_found`，其他异常响应为 `http_error`。
+首次安装或旧版升级时，尚未创建注册表表示没有登记的已装插件；已有文件损坏返回 `invalid_registry`。已从磁盘删除的记录跳过，已停用的现装插件仍检查。候选锁或回退环境可重复传入 `--package 包名==版本`。插件中心可同时传入 `--registry` 和 `--package`，一次检查已经安装和本次请求安装的版本。用 `--excluded` 传入操作记录内的排除字典。Python 调用方也可向 `query_package_yanks` 传入包名和版本集合。可在子命令前传入 `--proxy URL`，或配置 HTTPS_PROXY。
+
+PyPI 操作按上次成功源、官方、阿里云、清华、腾讯云、中科大、华为云的顺序去重尝试。Electron 在用户数据目录、后端在工作目录的 `data/`、Runtime 在安装目录的 `runtime-state/` 各自维护 `pypi-source.json`，只存本端上次成功的内置源键。旧安装器设置不再使用。无记录或无法读取时从官方开始，独立发行查询和验收不持久化。显式指定源、离线和仅镜像限制继续生效。
+
+依赖求解只在索引缺版本、当前可见版本均无法满足要求或远端不可用时换源。明确的约束冲突立即停止。只取得与索引版本集合有关的无解且另有源超时时，不据此移除插件。
+
+同一源可并发查不同包。每个确切版本以第一个可识别的 Simple 结果为准，包括已撤回。只对未查清的版本换源，镜像同步延迟可能影响撤回标记的时效。全部源均未查清或用尽预算时返回 `incomplete`，保留本次已确认的排除项，启动进入修复重试，在线预检不打断当前业务。HTTP 异常响应的 `attempts` 条目附带整数 `httpStatus`，404 的原因为 `not_found`，其他异常响应为 `http_error`。
 
 | 状态 | 调用方如何使用 |
 | --- | --- |

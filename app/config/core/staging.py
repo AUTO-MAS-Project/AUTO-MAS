@@ -7,6 +7,8 @@ from enum import Enum
 from typing import TYPE_CHECKING, Any
 from uuid import UUID
 
+from .remote import DeferredInput
+
 if TYPE_CHECKING:
     from ..signals import CollectionAddArguments
     from .node import ConfigNode
@@ -38,7 +40,6 @@ class StagedOp:
     uid: UUID | None = None
     payload: dict[str, Any] | None = None
     order: tuple[UUID, ...] | None = None
-    regenerate_uuids: bool = False
     add_arguments: CollectionAddArguments | None = None
 
     @classmethod
@@ -59,7 +60,6 @@ class StagedOp:
             entry_type=entry_type,
             uid=uid,
             payload=payload,
-            regenerate_uuids=arguments.regenerate_uuids,
             add_arguments=arguments,
         )
 
@@ -85,11 +85,16 @@ class StagedOp:
 
     @classmethod
     def collection_replace_type(
-        cls, entry_type: type[ConfigNode], *, uid: UUID, payload: dict[str, Any]
+        cls,
+        entry_type: type[ConfigNode],
+        *,
+        uid: UUID,
+        payload: dict[str, Any] | DeferredInput,
     ) -> StagedOp:
         return cls(
             kind=StageKind.COLLECTION_REPLACE_TYPE,
             entry_type=entry_type,
             uid=uid,
-            payload=payload,
+            payload=None if isinstance(payload, DeferredInput) else payload,
+            value=payload if isinstance(payload, DeferredInput) else None,
         )

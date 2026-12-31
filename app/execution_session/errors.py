@@ -7,6 +7,14 @@ class SessionUnavailable(RuntimeError):
     """目标会话无法执行当前托管。"""
 
 
+class UnsentConfigRequest(Exception):
+    """打包失败，尚未有任何帧进入发送队列。"""
+
+    def __init__(self, error: Exception):
+        super().__init__(str(error))
+        self.error = error
+
+
 class SessionReadyTimeout(SessionUnavailable):
     """等待执行会话就绪超时。"""
 

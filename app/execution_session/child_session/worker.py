@@ -377,6 +377,9 @@ async def spawn(
                         raise SessionCleanupUnconfirmed(
                             "local_worker_start_cleanup_unverified"
                         ) from cleanup_error
+                    finally:
+                        # 启动失败时调用方拿不到执行器，等待超时也必须关闭 Job。
+                        failed_worker._close_handles()
                 raise
             assert worker is not None
             log("worker_job_attached", workerPid=pid)

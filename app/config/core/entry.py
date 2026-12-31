@@ -495,6 +495,8 @@ class ConfigEntry(ConfigNode):
 
     def _ui_visibility(self, group: str, field: str | None = None) -> UiVisibility:
         """同步求显隐；组级隐藏、禁用作用于子项，掩码仅用于具体字段。"""
+        if self._remote is not None:
+            return UiVisibility(self._remote.visibility(self, group, field))
         group_visibility = (
             self._ui_visibility(group) if field is not None else UiVisibility.SHOW
         )
@@ -754,20 +756,11 @@ class ConfigEntry(ConfigNode):
     ) -> UUID | None:
         """写入配置触发器命令，返回受影响的任务 UUID。"""
         _check_task_access(self)
-        if self._remote is not None:
-            return self._remote.trigger(
-                node=self, group=group, field=field, value=value, direct=True
-            )
         return config_manager.submit_trigger(
             self, group=group, field=field, value=value
         )
 
     def _apply_trigger_field(self, group: str, field: str, value: bool | None) -> None:
-        if self._remote is not None:
-            self._remote.trigger(
-                node=self, group=group, field=field, value=value, direct=False
-            )
-            return
         config_manager.apply_trigger_field(self, group, field, value)
 
     # ──────────────── 更新 ────────────────
@@ -1133,6 +1126,8 @@ class ConfigEntry(ConfigNode):
         嵌套导出统一 ``model_dump(mode=…, context=ctx)``。
         ``mode=python`` 与 audience 正交：仍导出各组，不做 UI 裁剪（由 Group 侧处理）。
         """
+        if self._remote is not None:
+            return self._remote.dump_nested(self, info)
         _ = handler
         groups = self._cfg_group_fields
         collections = self._cfg_collection_fields

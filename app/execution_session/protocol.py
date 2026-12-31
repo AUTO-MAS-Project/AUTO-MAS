@@ -11,7 +11,8 @@ from uuid import UUID
 
 from .errors import SessionUnavailable
 
-VERSION = 4
+VERSION = 5
+STOP_GRACE_SECONDS = 15
 _HEADER = struct.Struct("!I")
 _MAX_MESSAGE = 256 * 1024 * 1024
 _MAX_FRAME = 32 * 1024 * 1024

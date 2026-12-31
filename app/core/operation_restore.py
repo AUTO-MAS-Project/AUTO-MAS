@@ -6,11 +6,13 @@ import os
 import re
 import stat
 import struct
+import sys
 import unicodedata
 import zipfile
 from pathlib import Path, PureWindowsPath
 
-ROOTS = ("config", "data", "history")
+ROOTS = ("config", "data")
+LEGACY_ROOTS = (*ROOTS, "history")
 ULID = re.compile(r"[0-7][0-9A-HJKMNP-TV-Z]{25}")
 
 
@@ -20,37 +22,67 @@ def archive_name(operation_id: str) -> str:
     return f"backup/AUTO-MAS-op-{operation_id}.zip"
 
 
-def hexdigest(path: Path) -> str:
-    with path.open("rb") as stream:
-        return hashlib.file_digest(stream, "sha256").hexdigest()
+def hexdigest(path: Path, buffer: memoryview | None = None) -> str:
+    with path.open("rb", buffering=0) as stream:
+        if buffer is None:
+            return hashlib.file_digest(stream, "sha256").hexdigest()
+        digest = hashlib.sha256()
+        while size := stream.readinto(buffer):
+            digest.update(buffer[:size])
+        return digest.hexdigest()
 
 
-def check_location(path: Path) -> None:
-    # Reject symlinks and Windows junctions on the target or any existing ancestor,
-    # while allowing legitimate Windows 8.3 short-path aliases of real directories.
-    cur = Path(os.path.normpath(str(path.absolute())))
+def checked_lstat(path: str | Path) -> os.stat_result:
+    info = os.lstat(path)
+    if stat.S_ISLNK(info.st_mode) or (
+        sys.platform == "win32"
+        and info.st_reparse_tag == stat.IO_REPARSE_TAG_MOUNT_POINT
+    ):
+        raise ValueError(f"Redirected operation path: {path}")
+    return info
+
+
+def check_location(path: Path) -> os.stat_result | None:
+    """Check every component without following links and return the target's attributes."""
+    target = os.path.abspath(path)
+    current = target
+    result = None
     while True:
-        if cur.is_symlink() or (hasattr(cur, "is_junction") and cur.is_junction()):
-            raise ValueError(f"Redirected operation path: {path}")
-        parent = cur.parent
-        if parent == cur:
-            break
-        cur = parent
+        try:
+            info = checked_lstat(current)
+        except FileNotFoundError:
+            # A missing target can still sit below a redirected parent.
+            pass
+        else:
+            if current == target:
+                result = info
+        parent = os.path.dirname(current)
+        if parent == current:
+            return result
+        current = parent
 
 
-def validate_name(name: str) -> None:
-    parts = name.split("/")
-    if parts[0] not in ROOTS or any(
+def validate_component(part: str) -> None:
+    if (
         not part
         or part.endswith((" ", "."))
-        or any(unicodedata.category(ch) == "Cc" or ch in '<>:"\\|?*' for ch in part)
+        or any(unicodedata.category(ch) == "Cc" or ch in '<>:"/\\|?*' for ch in part)
         or PureWindowsPath(part).is_reserved()
-        for part in parts
     ):
+        raise ValueError(f"Unsafe archive path: {part!r}")
+
+
+def validate_name(name: str, roots: tuple[str, ...] = ROOTS) -> None:
+    parts = name.split("/")
+    if parts[0] not in roots:
         raise ValueError(f"Unsafe archive path: {name!r}")
+    for part in parts:
+        validate_component(part)
 
 
-def validate_entries(archive: zipfile.ZipFile) -> dict[str, bool]:
+def validate_entries(
+    archive: zipfile.ZipFile, roots: tuple[str, ...] = ROOTS
+) -> dict[str, bool]:
     # zipfile accepts a truncated EOCD comment; our producer uses it as
     # the physical source digest, so require the declared length in full.
     if archive.fp is None:
@@ -69,7 +101,7 @@ def validate_entries(archive: zipfile.ZipFile) -> dict[str, bool]:
             if item.is_dir()
             else item.orig_filename
         )
-        validate_name(name)
+        validate_name(name, roots)
         mode = stat.S_IFMT(item.external_attr >> 16)
         if mode not in (0, stat.S_IFDIR if item.is_dir() else stat.S_IFREG):
             raise ValueError(f"Invalid entry type: {name}")
@@ -77,7 +109,7 @@ def validate_entries(archive: zipfile.ZipFile) -> dict[str, bool]:
             raise ValueError(f"Conflicting archive entry: {name}")
         folded.add(name.casefold())
         entries[name] = item.is_dir()
-    for name in (*ROOTS, *(p.rpartition("/")[0] for p in entries if "/" in p)):
+    for name in (*roots, *(p.rpartition("/")[0] for p in entries if "/" in p)):
         if entries.get(name) is not True:
             raise ValueError(f"Missing directory: {name}")
     return entries
@@ -160,6 +192,6 @@ def managed_startup(data_root: Path) -> bool:
 
 
 def rolling_back(data_root: Path) -> bool:
-    """Runtime 已停稳还原三目录。旧环境的发现范围只取决于其原有标记。"""
+    """Runtime 已按归档清单停稳还原。旧环境的发现范围只取决于其原有标记。"""
     record = _managed_record(data_root)
     return record is not None and record.get("stage") == "rolling_back"

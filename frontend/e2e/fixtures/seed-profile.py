@@ -6,6 +6,7 @@ import os
 import shutil
 import subprocess
 import sys
+import sysconfig
 import tomllib
 from pathlib import Path
 
@@ -91,9 +92,11 @@ def source_adapter_names(*roots: Path) -> set[str]:
     return names
 
 
-def install_fixture_wheels(sources: dict[str, Path], site_packages: Path) -> None:
-    """把待测 wheel 固定到隔离目录，让预装和宿主依赖求解使用同一份文件。"""
-    wheels = site_packages.parent / "fixture-wheels"
+def install_fixture_wheels(
+    sources: dict[str, Path], wheel_root: Path, site_packages: Path
+) -> None:
+    """把待测 wheel 固定到隔离目录并装入当前解释器环境。"""
+    wheels = wheel_root / "fixture-wheels"
     wheels.mkdir(parents=True, exist_ok=True)
     requirements = []
     files = []
@@ -104,7 +107,7 @@ def install_fixture_wheels(sources: dict[str, Path], site_packages: Path) -> Non
         shutil.copy2(wheel, local_wheel)
         requirements.append(f"{package} @ {local_wheel.as_uri()}")
         files.append(str(local_wheel))
-    (site_packages.parent / "e2e-wheel-requirements.txt").write_text(
+    (wheel_root / "e2e-wheel-requirements.txt").write_text(
         "\n".join(requirements) + "\n", encoding="utf-8"
     )
     subprocess.run(
@@ -137,7 +140,8 @@ async def main() -> None:
     """从隔离测试发行包装配浏览器环境，保留正常插件初始化、启用和配置写盘流程。"""
     test_plugins = Path(__file__).resolve().parents[3] / ".test-plugins"
     repo_plugins = Config.source_path / "plugins"
-    site_packages = Config.plugins_path / "pypi" / "site-packages"
+    wheel_root = Config.plugins_path / "pypi"
+    site_packages = Path(sysconfig.get_path("purelib"))
     plugins_only = "--plugins-only" in sys.argv
     if source_projects := os.environ.get("AUTO_MAS_E2E_PLUGIN_PROJECTS"):
         copy_source_projects(Path(source_projects), repo_plugins)
@@ -180,8 +184,8 @@ async def main() -> None:
             if name not in names:
                 names.append(name)
     if wheel_sources:
-        install_fixture_wheels(wheel_sources, site_packages)
-        (site_packages.parent / "e2e-wheel-manifest.json").write_text(
+        install_fixture_wheels(wheel_sources, wheel_root, site_packages)
+        (wheel_root / "e2e-wheel-manifest.json").write_text(
             json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8"
         )
     for name in (*GAME_ADAPTERS, *BROWSER_ADAPTERS):
@@ -229,4 +233,7 @@ async def main() -> None:
 
 
 if __name__ == "__main__":
-    asyncio.run(main())
+    from tests.support.windows_startup import isolated_windows_startup
+
+    with isolated_windows_startup():
+        asyncio.run(main())

@@ -61,8 +61,37 @@ def game_is_emulator(owner: GameBindingOwner) -> bool:
     return entry is not None and entry.info.type == "emulator"
 
 
+def _same_target(handle: DeviceHandle, binding) -> bool:
+    return str(handle.control.config.uid) == str(binding.game_id) and str(
+        handle.device_uid
+    ) == str(binding.device_id)
+
+
+def shares_script_device(handle: DeviceHandle | None, binding) -> bool:
+    """同一设备沿用 L2 已应用的设置，不替账号重新订阅。"""
+    if binding.game_id != "@parent" and (
+        handle is None or not _same_target(handle, binding)
+    ):
+        return False
+    return handle is None or handle.control._active_subscription(handle) is not None
+
+
+def matches_device_binding(handle: DeviceHandle | None, binding) -> bool:
+    if handle is None or not _same_target(handle, binding):
+        return False
+    try:
+        return bool(handle.control._matches_device_expect(handle, binding.expect))
+    except Exception:
+        # 插件期望可能不支持值比较，交给正常订阅流程重新校验。
+        return False
+
+
 async def acquire_configured_device(
-    config: GameBindingOwner, *, subscriber_id: UUID, usage: str
+    config: GameBindingOwner,
+    *,
+    subscriber_id: UUID,
+    usage: str,
+    reserved: tuple[UUID, UUID] | None = None,
 ) -> tuple[LockTicket | None, DeviceHandle | None]:
     """在调用层取得完整绑定，交回独立票据与 handle；未完成申请由本调用补偿。
 
@@ -73,11 +102,18 @@ async def acquire_configured_device(
     binding = config.game
     if config._ui_visibility("game", "game_id") == UiVisibility.HIDE:
         return None, None
-    if binding.game_id == "-" or binding.device_id == "-":
+    if reserved is None:
+        game_id, device_id = binding.game_id, binding.device_id
+        if game_id == "-" or device_id == "-":
+            return None, None
+        if game_id == "@parent":
+            raise ValueError("继承只能直接传入父任务 handle，不得重新订阅")
+    else:
+        game_id, device_id = reserved
+    game = Config.GameConfig.get(game_id)
+    # 设备可能被外部卸载。同编号恢复前保留选择，不占用游戏和串行锁。
+    if reserved is None and game is not None and device_id not in game.devices:
         return None, None
-    if binding.game_id == "@parent":
-        raise ValueError("继承只能直接传入父任务 handle，不得重新订阅")
-    game = Config.GameConfig.get(binding.game_id)
     script = config
     if isinstance(binding, AccountGameBinding):
         parent = config.parent.parent if config.parent is not None else None
@@ -89,22 +125,32 @@ async def acquire_configured_device(
                 "当前专项不支持 ModAVD", reason="unsupported_game"
             )
     control, ticket = await GameManager.subscribe(
-        UUID(str(binding.game_id)), subscriber_id=subscriber_id
+        UUID(str(game_id)), subscriber_id=subscriber_id
     )
     try:
         handle = await control.subscribe_device(
             ticket,
-            UUID(str(binding.device_id)),
+            UUID(str(device_id)),
             usage,
             binding.expect,
         )
-    except BaseException:
+    except BaseException as error:
         try:
             await wait_until_settled(
                 asyncio.create_task(GameManager.unsubscribe(ticket))
             )
-        except Exception as error:
-            logger.opt(exception=True).warning(f"设备申请失败后的游戏退订失败：{error}")
+        except Exception as cleanup_error:
+            logger.opt(exception=True).warning(
+                f"设备申请失败后的游戏退订失败：{cleanup_error}"
+            )
+        # 排队时也可能发生移除。已获授权的子会话不得把授权异常降级为空设备。
+        if (
+            reserved is None
+            and isinstance(error, DeviceSubscribeError)
+            and error.reason == "device_missing"
+            and device_id not in control.config.devices
+        ):
+            return None, None
         raise
     return ticket, handle
 

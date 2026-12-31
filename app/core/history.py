@@ -193,9 +193,11 @@ class HistoryStore:
                 with suppress(RuntimeError):
                     _ = loop.call_soon_threadsafe(finish, value, error)
 
-            threading.Thread(target=work, name="history-storage", daemon=True).start()
             interrupted = None
             try:
+                threading.Thread(
+                    target=work, name="history-storage", daemon=True
+                ).start()
                 while not future.done():
                     try:
                         _ = await asyncio.shield(future)

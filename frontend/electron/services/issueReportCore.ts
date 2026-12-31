@@ -16,6 +16,13 @@ import { getLogger } from './logger'
 
 const logger = getLogger('问题包')
 
+export async function writeIssueReportZip(zip: AdmZip, zipPath: string): Promise<void> {
+  const parent = path.dirname(zipPath)
+  // Windows 即使指定 recursive，也不允许对已有盘根执行 mkdir。
+  if (!fs.existsSync(parent)) fs.mkdirSync(parent, { recursive: true })
+  await fs.promises.writeFile(zipPath, await zip.toBufferPromise())
+}
+
 const MAX_ENTRY_BYTES = 25 * 1024 * 1024
 const MAX_ARCHIVE_BYTES = 95 * 1024 * 1024
 const TEXT_EXTENSIONS = new Set([

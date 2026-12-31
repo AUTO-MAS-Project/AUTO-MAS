@@ -43,8 +43,7 @@
     "archiveSha256": null,
     "directories": [
       "config",
-      "data",
-      "history"
+      "data"
     ],
     "completedAt": null,
     "verifiedAtStop": "not_needed",

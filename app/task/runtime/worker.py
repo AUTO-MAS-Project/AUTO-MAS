@@ -9,6 +9,7 @@ from contextlib import ExitStack
 from pathlib import Path
 from types import SimpleNamespace
 from typing import TYPE_CHECKING
+from uuid import UUID
 
 from app.execution_session.errors import SessionUnsupported
 from app.execution_session.protocol import Frame, Reader, Writer
@@ -31,9 +32,12 @@ from .plugins import _enable_worker_plugin, _import_plugin_class, service_plan
 
 if TYPE_CHECKING:
     from app.execution_session.child_session.worker_diagnostics import QueuedWorkerLog
+    from app.task.user_expander import UserExpander
 
 
 def _build_worker_config(request: Frame) -> SimpleNamespace:
+    from app.utils.common.environment import state_directory
+
     paths = request["paths"]
     resolved = {k: Path(v) for k, v in paths.items()}
     source_root = resolved["source_root"]
@@ -43,6 +47,9 @@ def _build_worker_config(request: Frame) -> SimpleNamespace:
         "source_path": source_root,
         "config_path": work_path / "config",
         "resource_path": source_root / "res",
+        "cache_path": work_path / "cache",
+        "state_path": state_directory(work_path),
+        "backup_path": work_path / "backup",
         "temp_path": work_path / "temp",
         "debug_path": work_path / "debug",
         **resolved,
@@ -102,8 +109,10 @@ async def serve(
 async def execute(
     request: Frame, bridge: Bridge, *, log: QueuedWorkerLog | None = None
 ) -> None:
+
     paths = request["paths"]
     sys.path[:] = request["import_roots"]
+    from app.utils.common.log_flow.runtime_env import restore_catalog
     from app.utils.common.source_import import prefer_package_source
 
     # 对本次实际用到的本地源码插件复用源码优先查找器，避免捡到上一代旧字节码缓存。
@@ -123,15 +132,14 @@ async def execute(
             game_maintenance=Maintenance(bridge),
             downloads=WorkerDownloads(bridge),
             plugin=worker_plugin,
+            plugin_imports=restore_catalog(request.get("plugin_imports")),
         )
     )
     from app.config import ConfigCollection, config_manager
-    from app.config.core.collection import CollectionOrderItem
     from app.core import BackgroundTaskManager, GameManager
     from app.models.config import GlobalConfig, ScriptEntry
     from app.models.config.game import GameEntry
     from app.models.config.plan import PlanEntry
-    from app.models.notification.report_view import mount_task_policy
     from app.models.task import TaskMode
     from app.plugin.execution import build_expander
     from app.plugin.services import ServiceRegistry
@@ -150,23 +158,16 @@ async def execute(
     from .config_client import ConfigClient
 
     config_client = ConfigClient(bridge)
-    if "config_session" in request:
-        config_client.epoch = request["config_session"]
-        bridge.on_change = config_client.changed
+    config_client.epoch = request["config_session"]
     if view := request.get("setting_view"):
-        config.setting = config_client.mount(
-            cls=GlobalConfig, view=view, snapshot=request["setting"]
-        )
+        config.setting = config_client.mount(cls=GlobalConfig, view=view)
     else:
         config.setting = GlobalConfig.build(payload=request.get("setting") or {})
         await config.setting.activate()
 
     config.GameConfig = ConfigCollection.build([GameEntry], name="games")
-    await config.GameConfig.activate()
     config.PlanConfig = ConfigCollection.build([PlanEntry], name="PlanConfig")
-    await config.PlanConfig.activate()
     config.ScriptConfig = ConfigCollection.build([ScriptEntry], name="ScriptConfig")
-    await config.ScriptConfig.activate()
 
     if log is not None:
         log("worker_plugin_import_started")
@@ -180,11 +181,18 @@ async def execute(
     if plugin.script_type_key != tree["info"]["script_type"]:
         raise SessionUnsupported("插件类型与托管不符")
     worker_plugin.register_script_decl(decl)
-    from .clients import mount_plans
-
-    if decl.plan_type is not None:
-        config.PlanConfig.add_type(decl.plan_type)
-        await config.PlanConfig.commit()
+    # 专项声明只用于解析宿主返回的类型。挂载集合不在执行器内激活、加类型或提交。
+    views = request.get("collections", {})
+    for name, entry_type in (
+        ("GameConfig", None),
+        ("PlanConfig", decl.plan_type),
+        ("ScriptConfig", decl.script_type),
+    ):
+        root = getattr(config, name)
+        if view := views.get(name):
+            config_client.bind(root, view, entry_type=entry_type)
+        else:
+            await root.activate()
     refs = {
         "PlanConfig": config.PlanConfig,
         "games": config.GameConfig,
@@ -192,12 +200,6 @@ async def execute(
     }
     for model in (decl.script_type, decl.user_type):
         model.related_config = dict(refs)
-    await mount_plans(
-        request["plans"],
-        decl.plan_type,
-        views=request.get("plan_views"),
-        client=config_client,
-    )
 
     assembled_plugins: list[tuple[str, object, object]] = []
     max_ops = max(1, int(config.setting.plugin.max_operations))
@@ -211,7 +213,7 @@ async def execute(
             transaction_bridge.reset, transaction_bridge.set(config_client)
         )
     try:
-        await mount_client(request["game"], scope=config_scope)
+        await mount_client(request["game"], client=config_client, scope=config_scope)
         for name, cls, payload in service_plan(plugin, request, service_specs):
             assembled_plugins.append(
                 await _enable_worker_plugin(
@@ -225,31 +227,12 @@ async def execute(
                 )
             )
 
-        config.ScriptConfig.add_type(decl.script_type)
-        await config.ScriptConfig.commit()
-        payload = mount_task_policy(
-            decl.script_type, request["config"], request.get("report_policy")
+        entry = config_client.mount(
+            cls=decl.script_type,
+            view=request["script_view"],
+            parent=config.ScriptConfig,
         )
-        if "config_session" in request:
-            entry = config_client.mount(
-                cls=decl.script_type,
-                view=request["script_view"],
-                snapshot=payload,
-                parent=config.ScriptConfig,
-            )
-        else:
-            entry = decl.script_type.build(
-                uid=tree["info"]["script_id"],
-                payload=payload,
-                parent=config.ScriptConfig,
-            )
-            await entry.activate()
-        # 仅内存挂载当前托管，避免触发 ScriptConfig 的增删信号或落盘。
-        config.ScriptConfig.data[entry.uid] = entry
-        config.ScriptConfig.order.append(
-            CollectionOrderItem(uid=entry.uid, type=decl.script_type.__name__)
-        )
-        _task, script = await mirror.restore(tree)
+        _task, script = mirror.restore(tree, config_client)
         config_scope.enter_context(_automatic_task_config(entry, _task.mode))
         from pydantic import TypeAdapter
 
@@ -263,34 +246,53 @@ async def execute(
                 script.info.params.get(PREFETCH_PATHS_KEY, {})
             )
         )
-        # 集合父引用及信号接收器均为弱引用，保留到执行完毕。
-        _observer = mirror.observe(script, bridge.emit)
-        ticket, device = await acquire_configured_device(
-            entry, subscriber_id=_task.uid, usage=script.info.name
-        )
-        expander = build_expander(decl, script, entry, device=device)
-        expander.history = history_session
-        accounts = Accounts(bridge, decl.user_type, decl.plan_type, script_entry=entry)
-        expander.account_scope = accounts.open
-        expander.account_group_scope = accounts.group
-        expander.account_game_scope = accounts.game
-        if decl.shared_slots is not None:
-            expander.used_slots = accounts.used_slots
-        if log is not None:
-            log("worker_task_started")
-        run = asyncio.create_task(expander.run())
+        device = None
+        if game := request["game"]:
+            ticket, device = await acquire_configured_device(
+                entry,
+                subscriber_id=_task.uid,
+                usage=script.info.name,
+                reserved=(UUID(game["uid"]), UUID(game["device_id"])),
+            )
+        on_stop_requested = None
+
+        async def run_expander() -> UserExpander:
+            nonlocal on_stop_requested
+            # 构造时暂存的赋值归当前 Task。与主桌面一致，由同一 Task 进入 check 和主流程。
+            expander = build_expander(decl, script, entry, device=device)
+            on_stop_requested = getattr(expander, "on_stop_requested", None)
+            expander.history = history_session
+            accounts = Accounts(bridge, decl.user_type, script_entry=entry)
+            expander.account_scope = accounts.open
+            expander.account_group_scope = accounts.group
+            expander.account_game_scope = accounts.game
+            if decl.shared_slots is not None:
+                expander.used_slots = accounts.used_slots
+            if log is not None:
+                log("worker_task_started")
+            try:
+                await expander.run()
+            except asyncio.CancelledError:
+                # 保留准入与收尾结果，在资源释放后通知宿主取消。
+                expander.cancelled = True
+            return expander
+
+        run = asyncio.create_task(run_expander())
         stop = asyncio.create_task(bridge.stop.wait())
         try:
             done, _ = await asyncio.wait(
                 [run, stop], return_when=asyncio.FIRST_COMPLETED
             )
             if run not in done:
-                callback = getattr(expander, "on_stop_requested", None)
-                if callback:
-                    callback()
+                if on_stop_requested:
+                    on_stop_requested()
+                # 检查本身可能写配置。先取消持有宿主执行入口的任务，避免相互等待。
+                if config_client.holds_execution_gate():
+                    run.cancel()
                 await scope.run_checks()
-                run.cancel()
-            await asyncio.gather(run, return_exceptions=True)
+                if not run.done() and not run.cancelling():
+                    run.cancel()
+            expander = await run
         finally:
             stop.cancel()
             if not run.done():

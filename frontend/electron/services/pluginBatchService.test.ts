@@ -3,7 +3,8 @@ import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { afterEach, beforeEach, expect, it, vi } from 'vite-plus/test'
 import { registerAppUpdateHandlers, reportPluginBatchRepair } from '../ipc/appUpdateHandlers'
-import { activeManifest, OperationFailure } from './operationHandoffService'
+import { saveWindowState } from '../utils/configFile'
+import { activeManifest, OperationFailure, OperationHandoff } from './operationHandoffService'
 import type { PluginBatchSelection, PluginBatchSnapshot } from './runtime/pluginConflictReport'
 import { PluginBatchService } from './pluginBatchService'
 import {
@@ -60,9 +61,10 @@ const hash = 'a'.repeat(64)
 const sha = 'sha256:' + hash
 const version = 'v5.10.0-beta.1'
 const local = 'http://127.0.0.1:8361'
+let twoDir = false
 const backup = (id: string, verifiedAtStop = 'pending') => ({
   executor: 'python_online',
-  directories: ['config', 'data', 'history'],
+  directories: twoDir ? ['config', 'data'] : ['config', 'data', 'history'],
   backupId: id,
   archivePath: 'backup/AUTO-MAS-op-' + id + '.zip',
   archiveSha256: sha,
@@ -217,6 +219,7 @@ function makeBackend() {
   }
 }
 beforeEach(() => {
+  twoDir = false
   vi.clearAllMocks()
   io.commands.clear()
   io.sender.mockReturnValue(true)
@@ -249,7 +252,13 @@ beforeEach(() => {
     run: async () => ({
       success: true,
       hello: {
-        capabilities: ['candidate.solve.v1', 'operation.handoff.v1', 'operation.lifecycle.v1'],
+        capabilities: [
+          'candidate.solve.v1',
+          'operation.handoff.v1',
+          'operation.lifecycle.v1',
+          'operation.rotation.v1',
+          ...(twoDir ? ['operation.two_dir_backup.v1'] : []),
+        ],
       },
     }),
     acquireOperationLock: async () => async () => {
@@ -297,7 +306,13 @@ beforeEach(() => {
         success: true,
         exitCode: 0,
         protocolErrors: [],
-        hello: { operationId: id, capabilities: ['operation.handoff.v1'] },
+        hello: {
+          operationId: id,
+          capabilities: [
+            'operation.handoff.v1',
+            ...(twoDir ? ['operation.two_dir_backup.v1'] : []),
+          ],
+        },
         result: { operationId: id, details },
       }
     },
@@ -495,6 +510,63 @@ it('无解报告中调整选择会重新编排新批次', async () => {
   await invoke('cancel', next.operationId)
 })
 
+it.each(['done', 'rolled_back', 'repair'] as const)(
+  '在线备份到换入或回滚结束前不写窗口位置，结果为 %s',
+  async phase => {
+    const file = join(root, 'config/frontend_config.json')
+    const read = () => readJson<{ UI: { location: string } }>(file)?.UI?.location
+    const move = (location: string) => saveWindowState(file, { location, maximized: false })
+    failLifecycle = phase === 'rolled_back'
+    if (phase === 'repair') failCommand = 'swap'
+    const observed: (string | undefined)[] = []
+    const control = backend.requestHandoffControl.getMockImplementation()!
+    backend.requestHandoffControl.mockImplementation(async (action, body, signal) => {
+      if (action === 'change-drain/backup') {
+        move('20,20')
+        observed.push(read())
+      }
+      return control(action, body, signal)
+    })
+    const runtime = io.runtime.getMockImplementation()!
+    io.runtime.mockImplementation(options => {
+      const client = runtime(options)
+      return {
+        ...client,
+        operation: async (command: string, id: string) => {
+          if (['backup-quiescent', 'swap', 'recover'].includes(command)) {
+            move(command === 'backup-quiescent' ? '30,30' : '40,40')
+            observed.push(read())
+          }
+          return client.operation(command, id)
+        },
+      }
+    })
+    const id = await preview()
+    move('10,10')
+    expect(read()).toBe('10,10')
+    await invoke('confirm', id, hash, 'wait')
+    expect(await current()).toMatchObject({ phase })
+    expect(observed).toEqual(['10,10', '10,10', '10,10'])
+    expect(read()).toBe('10,10')
+    move('50,50')
+    expect(read()).toBe('50,50')
+  }
+)
+
+it('Runtime 支持两目录备份时，在线批次在刷盘前确定范围并按同一范围完成交接', async () => {
+  twoDir = true
+  const control = backend.requestHandoffControl.getMockImplementation()!
+  const id = await preview()
+  let roots: string[] | undefined
+  backend.requestHandoffControl.mockImplementation(async (action, body, signal) => {
+    if (action === 'change-drain/backup') roots = opfile()?.backup.directories
+    return control(action, body, signal)
+  })
+  await invoke('confirm', id, hash, 'wait')
+  expect(roots).toEqual(['config', 'data'])
+  expect(await current()).toEqual({ phase: 'done', operationId: id })
+})
+
 it('从 IPC 应用混合批次，先封口、并行，再在线备份、停稳、换入与业务放行', async () => {
   const id = await preview()
   await invoke('confirm', id, hash, 'wait')
@@ -507,6 +579,7 @@ it('从 IPC 应用混合批次，先封口、并行，再在线备份、停稳�
     'change-drain/lifecycle',
     'prepare',
     'revalidate',
+    'prune-backups',
     'change-drain/backup',
     'change-drain/lifecycle',
     'stop:old',
@@ -740,6 +813,9 @@ it.each(['ready', 'rolled_back'] as const)(
         .filter(action => /^(change-drain\/begin|stop:|boot:|prepare|swap)/.test(action))
     ).toEqual([])
     expect(backend.stopForUpgrade).toHaveBeenCalledOnce()
+    expect(backend.stopForUpgrade).toHaveBeenCalledWith(expect.any(Number), expect.any(String), {
+      shutdownTimeoutSeconds: 120,
+    })
     expect(backend.startForHandoff).toHaveBeenCalledTimes(status === 'ready' ? 1 : 2)
     await invoke('cancel', next.operationId)
   }
@@ -799,7 +875,7 @@ it('旧预览选择立即停止也不停止任务：只封口、验出基线变�
 it('验过才沿用原租约停任务，候选和排空结束后再次核验才备份', async () => {
   const id = await preview()
   await invoke('confirm', id, hash, 'stop')
-  expect(trace.filter(stage => stage !== 'change-drain').slice(0, 9)).toEqual([
+  expect(trace.filter(stage => stage !== 'change-drain').slice(0, 10)).toEqual([
     'change-drain/lifecycle',
     'change-drain/begin',
     'revalidate',
@@ -808,6 +884,7 @@ it('验过才沿用原租约停任务，候选和排空结束后再次核验才�
     'stop:tasks',
     'prepare',
     'revalidate',
+    'prune-backups',
     'change-drain/backup',
   ])
 })
@@ -1151,10 +1228,72 @@ it('归档期间登记取消，等确认备份结束才解封，绝不执行拆�
   expect((await current()).phase).toBe('applying')
   const cancelled = invoke('cancel', id)
   expect(trace).not.toContain('change-drain/abort')
+  const file = join(root, 'config/frontend_config.json')
+  saveWindowState(file, { maximized: true })
+  const duringBackup = readJson(file)
   finish()
   await Promise.all([first, cancelled])
+  expect(duringBackup).not.toHaveProperty('UI')
+  expect(readJson(file)).not.toHaveProperty('UI')
+  saveWindowState(file, { maximized: false })
+  expect(readJson(file)).toMatchObject({ UI: { maximized: false } })
   expect((await current()).phase).toBe('cancelled')
   expect(trace).toContain('change-drain/abort')
+  expect(
+    backend.requestHandoffControl.mock.calls.some(([, body]) => body?.action === 'execute')
+  ).toBe(false)
+  expect(backend.stopForUpgrade).not.toHaveBeenCalled()
+})
+
+it('旧 Runtime 不支持轮换时仍处理空间预检失败并恢复接单', async () => {
+  const runtime = io.runtime.getMockImplementation()!
+  io.runtime.mockImplementation(options => ({
+    ...runtime(options),
+    run: async () => ({
+      success: true,
+      hello: {
+        capabilities: ['candidate.solve.v1', 'operation.handoff.v1', 'operation.lifecycle.v1'],
+      },
+    }),
+  }))
+  const id = await preview()
+  const control = backend.requestHandoffControl.getMockImplementation()!
+  backend.requestHandoffControl.mockImplementation(async (action, body) =>
+    action === 'change-drain/backup'
+      ? Response.json(
+          {
+            detail: {
+              code: 'INSUFFICIENT_DISK_SPACE',
+              message: '磁盘空间不足',
+              canSafelyResume: true,
+            },
+          },
+          { status: 507 }
+        )
+      : control(action, body)
+  )
+  await invoke('confirm', id, hash, 'wait')
+  expect(await current()).toMatchObject({ phase: 'failed', message: '磁盘空间不足' })
+  expect(trace).not.toContain('prune-backups')
+  expect(trace).toContain('change-drain/abort')
+  expect(backend.stopForUpgrade).not.toHaveBeenCalled()
+  expect(opfile()).toBeUndefined()
+})
+
+it('备份回执超时保留原批次，既不解封也不执行插件变更', async () => {
+  const id = await preview()
+  const control = backend.requestHandoffControl.getMockImplementation()!
+  backend.requestHandoffControl.mockImplementation(async (action, body) => {
+    if (action === 'change-drain/backup') throw new DOMException('timeout', 'TimeoutError')
+    return control(action, body)
+  })
+  await invoke('confirm', id, hash, 'wait')
+  expect(await current()).toMatchObject({
+    phase: 'repair',
+    report: { code: 'BACKUP_TIMEOUT', stage: 'backing_up' },
+  })
+  expect(opfile()).toMatchObject({ status: 'needs_repair', stage: 'backing_up' })
+  expect(trace).not.toContain('change-drain/abort')
   expect(
     backend.requestHandoffControl.mock.calls.some(([, body]) => body?.action === 'execute')
   ).toBe(false)
@@ -1297,4 +1436,24 @@ it('混合批次合并卸载回执和验证后的实际版本，重新打开仍�
     vi.fn()
   )
   expect(reopened.status()).toMatchObject(expected)
+})
+
+it('旧后端退出后备份空间不足，修复报告保留容量提示并停止换入', async () => {
+  const id = await preview()
+  const message = '预计需要 8.00 GiB，当前可用 2.00 GiB，请释放空间后重试'
+  const backup = vi
+    .spyOn(OperationHandoff.prototype, 'quiescentBackup')
+    .mockRejectedValueOnce(
+      new OperationFailure('INSUFFICIENT_DISK_SPACE', 'backup-quiescent', true, message)
+    )
+  try {
+    await invoke('confirm', id, hash, 'wait')
+    expect(await current()).toMatchObject({
+      phase: 'repair',
+      report: { code: 'INSUFFICIENT_DISK_SPACE', message },
+    })
+    expect(trace).not.toContain('swap')
+  } finally {
+    backup.mockRestore()
+  }
 })

@@ -9,15 +9,18 @@ from collections.abc import Callable, Mapping
 from datetime import date, datetime, time, timedelta
 from decimal import Decimal
 from enum import Enum
-from pathlib import Path, PurePath, PurePosixPath, PureWindowsPath
+from pathlib import Path, PurePosixPath, PureWindowsPath
 from types import UnionType
-from typing import TYPE_CHECKING, Annotated, Any, Union, get_args, get_origin
+from typing import TYPE_CHECKING, Annotated, Any, Literal, Union, get_args, get_origin
 from uuid import UUID
 
 from pydantic import (
     AfterValidator,
+    AnyHttpUrl,
+    AnyUrl,
     BaseModel,
     BeforeValidator,
+    HttpUrl,
     InstanceOf,
     PlainValidator,
     TypeAdapter,
@@ -25,7 +28,11 @@ from pydantic import (
     WrapValidator,
 )
 
+from app.config import ConfigCollection, ConfigEntry
+from app.config.core.collection import CollectionOrderItem
+from app.config.core.group import ConfigGroup
 from app.config.core.manager import TriggerChangePending, TriggerUnavailable
+from app.config.core.node import ExportContext
 from app.config.errors import (
     ConfigAggregateError,
     ConfigError,
@@ -34,23 +41,34 @@ from app.config.errors import (
     DeletedNodeError,
 )
 from app.config.fields import is_reactive_model_field
+from app.config.fields.ann import unwrap_ann
 from app.config.fields.exposure import is_secret_field
+from app.config.fields.ref import NestedCollectionMarker
+from app.config.signals import (
+    CollectionAddArguments,
+    CollectionChangeEvent,
+    ConfigEvent,
+    FieldChangeEvent,
+)
 from app.config.task_fields import _same_task_value
 from app.execution_session.errors import SessionUnavailable
 from app.execution_session.protocol import Frame
+from app.plugin.base.emulator import EmulatorExpect
 
 if TYPE_CHECKING:
-    from app.config import ConfigEntry
+    from app.config.core.node import ConfigNode
+
+    from .config_view import Lease
 
 
 _SEQUENCES = {"list": list, "tuple": tuple, "set": set, "frozenset": frozenset}
+_TEXT_TYPES = (AnyUrl, AnyHttpUrl, HttpUrl, PurePosixPath, PureWindowsPath)
 _SCALARS: dict[str, Callable[..., Any]] = {
+    **{cls.__name__: cls for cls in _TEXT_TYPES},
     "uuid": UUID,
     "decimal": Decimal,
     "date": date.fromisoformat,
     "path": Path,
-    "posix": PurePosixPath,
-    "windows": PureWindowsPath,
     "float": float,
 }
 
@@ -59,13 +77,49 @@ def type_key(cls: type) -> str:
     return f"{cls.__module__}.{cls.__qualname__}"
 
 
-def declared_entry(identity: str, root: ConfigEntry, registry: dict[str, type]) -> type:
+def register_entry(cls: type, registry: dict[str, type]) -> str:
+    """只登记声明，不实例化成员。类订阅可早于账号授权，事件可见范围仍由实际租约决定。"""
+
+    identity = type_key(cls)
+    if identity not in registry and issubclass(cls, ConfigEntry):
+        registry[identity] = cls
+        for name in cls._cfg_collection_fields:
+            for marker in cls.model_fields[name].metadata:
+                if isinstance(marker, NestedCollectionMarker):
+                    registry[type_key(marker.collection_type)] = marker.collection_type
+                    for child in marker.entry_types:
+                        register_entry(child, registry)
+    return identity
+
+
+def find_entry(
+    identity: str, root: ConfigNode, registry: dict[str, type]
+) -> type | None:
     """仅从本端已加载的配置声明查找新类型。对端不能指定导入路径或任意属性。"""
-    from app.config import ConfigEntry
 
     if identity in registry:
         return registry[identity]
     modules = {type(root).__module__, *(cls.__module__ for cls in registry.values())}
+    cls = _local_class(identity, modules)
+    if cls is None:
+        # 专项可从另一模块导入集合成员。只认声明模块已实际绑定的类型，不按消息加载模块。
+        cls = next(
+            (
+                value
+                for name in modules
+                if (module := sys.modules.get(name))
+                for value in tuple(vars(module).values())
+                if isinstance(value, type) and type_key(value) == identity
+            ),
+            None,
+        )
+    if cls is None or not issubclass(cls, ConfigEntry):
+        return None
+    register_entry(cls, registry)
+    return cls
+
+
+def _local_class(identity: str, modules: set[str]) -> type | None:
     for name in modules:
         module = sys.modules.get(name)
         if module is None or not identity.startswith(name + "."):
@@ -78,34 +132,116 @@ def declared_entry(identity: str, root: ConfigEntry, registry: dict[str, type]) 
                 break
             namespace = vars(value)
         else:
-            if (
-                isinstance(value, type)
-                and issubclass(value, ConfigEntry)
-                and type_key(value) == identity
-            ):
-                registry[identity] = value
+            if isinstance(value, type) and type_key(value) == identity:
                 return value
-    raise SessionUnavailable("集合类型未在当前配置模块中声明")
+    return None
+
+
+def declared_entry(identity: str, root: ConfigNode, registry: dict[str, type]) -> type:
+    cls = find_entry(identity, root, registry)
+    if cls is None:
+        raise SessionUnavailable("集合类型未在当前配置模块中声明")
+    return cls
+
+
+def pack_event(
+    event: ConfigEvent, *, member: Frame | None = None, include_payload: bool = True
+) -> Frame:
+    """订阅通知和显式派发共用同一份事件格式。成员只传引用。"""
+    if isinstance(event, FieldChangeEvent):
+        return {
+            "kind": event.kind,
+            "group": event.group,
+            "field": event.field,
+            "values": pack((event.old_value, event.value)),
+        }
+    addition = None
+    if (args := event.add_arguments) is not None:
+        addition = {
+            "payload": pack(args.payload) if include_payload else None,
+            "by_name": isinstance(args.entry_type, str),
+            "uid": pack(args.uid),
+            "source_uid": pack(args.source_uid),
+            "regenerate_uuids": args.regenerate_uuids,
+        }
+    return {
+        "addition": addition,
+        "kind": event.kind,
+        "uid": str(event.uid) if event.uid else None,
+        "member": member,
+        "type": type_key(event.entry_type) if event.entry_type else None,
+        "orders": pack((event.old_order, event.order)),
+        "reloaded": pack(event.reloaded_uids),
+    }
+
+
+def unpack_event(
+    node: ConfigNode,
+    item: Frame,
+    *,
+    root: ConfigNode,
+    registry: dict[str, type],
+    member: Callable[[Frame], ConfigNode],
+    trusted: bool = False,
+) -> ConfigEvent:
+    if isinstance(node, ConfigEntry):
+        group, name = item["group"], item["field"]
+        spec = type(node.__dict__[group]).model_fields[name]
+        old, new = unpack(item["values"], spec.annotation, trusted=trusted)
+        return FieldChangeEvent(
+            kind=item["kind"],
+            node=node,
+            group=group,
+            field=name,
+            value=new,
+            old_value=old,
+        )
+
+    assert isinstance(node, ConfigCollection)
+    entry_type = (
+        declared_entry(item["type"], root, registry)
+        if item["type"] is not None
+        else None
+    )
+    arguments = None
+    if (args := item.get("addition")) is not None:
+        assert entry_type is not None
+        arguments = CollectionAddArguments(
+            entry_type=entry_type.__name__ if args["by_name"] else entry_type,
+            uid=unpack(args["uid"]),
+            payload=unpack(args["payload"], entry_type, trusted=trusted),
+            regenerate_uuids=args["regenerate_uuids"],
+            source_uid=unpack(args["source_uid"]),
+        )
+    old_order, order = unpack(item["orders"], CollectionOrderItem, trusted=trusted)
+    return CollectionChangeEvent(
+        kind=item["kind"],
+        collection=node,
+        uid=UUID(item["uid"]) if item["uid"] else None,
+        entry=member(item["member"]) if item["member"] else None,
+        add_arguments=arguments,
+        entry_type=entry_type,
+        old_order=old_order,
+        order=order,
+        reloaded_uids=unpack(item["reloaded"]),
+    )
 
 
 def pack(value: Any) -> Any:
     if value is None or type(value) in (bool, int, str):
         return value
+    if value is Ellipsis:
+        return ["ellipsis", None]
+    if type(value) in _TEXT_TYPES:
+        return [type(value).__name__, str(value)]
     if type(value) is float:
         return value if math.isfinite(value) else ["float", str(value)]
     if isinstance(value, Enum):
         return ["enum", type_key(type(value)), pack(value.value)]
     if isinstance(value, (UUID, Decimal)):
         return [type(value).__name__.lower(), str(value)]
-    if isinstance(value, PurePath):
-        tag = (
-            "path"
-            if isinstance(value, Path)
-            else "windows"
-            if isinstance(value, PureWindowsPath)
-            else "posix"
-        )
-        return [tag, str(value)]
+    if isinstance(value, Path):
+        return ["path", str(value)]
     if type(value) in (datetime, time):
         return [type(value).__name__, value.isoformat(), value.fold]
     if isinstance(value, (datetime, date, time)):
@@ -118,6 +254,18 @@ def pack(value: Any) -> Any:
         return [type(value).__name__, [pack(v) for v in value]]
     if type(value) is dict:
         return ["dict", [[pack(k), pack(v)] for k, v in value.items()]]
+    if type(value) is ExportContext:
+        return ["export_context", pack(vars(value))]
+    if type(value) is EmulatorExpect:
+        return ["emulator_expect", pack(vars(value))]
+    if isinstance(value, ConfigGroup):
+        # 现场代理没有受管字段的副本。作为方法参数时由宿主解析原分组。
+        entry = value.__dict__.get("_entry")
+        if entry is not None and entry._remote is not None:
+            return [
+                "group",
+                entry._remote.group_reference(entry, value.__dict__["_group"]),
+            ]
     if isinstance(value, BaseModel):
         fields = _model_fields(type(value))
         content = {name: pack(value.__dict__[name]) for name in fields}
@@ -138,26 +286,32 @@ def _model_fields(cls: type[BaseModel]) -> dict:
     return fields
 
 
-def _stored_type(annotation: Any) -> Any:
+def _stored_type(annotation: Any, enum_values: bool) -> Any:
     """校验已构造模型的存储类型和声明约束，输入转换只在原生构造时执行。"""
     origin = get_origin(annotation)
     if origin is Annotated:
         base, *metadata = get_args(annotation)
-        constraints = [
-            item
-            for item in metadata
-            if not isinstance(
-                item, (BeforeValidator, AfterValidator, PlainValidator, WrapValidator)
-            )
-        ]
-        value = _stored_type(base)
+        constraints: list[Any] = []
+        for item in metadata:
+            # 已构造的值可能已换算单位。转换前的约束只适用于输入，保留其后的存储约束。
+            if isinstance(item, (AfterValidator, PlainValidator, WrapValidator)):
+                constraints.clear()
+            elif not isinstance(item, BeforeValidator):
+                constraints.append(item)
+        value = _stored_type(base, enum_values)
         return Annotated[value, *constraints] if constraints else value
     if origin in (list, tuple, dict, set, frozenset, UnionType, Union):
         container = Union if origin is UnionType else origin
-        return container[tuple(map(_stored_type, get_args(annotation)))]
+        return container[
+            tuple(_stored_type(arg, enum_values) for arg in get_args(annotation))
+        ]
+    if enum_values and isinstance(annotation, type) and issubclass(annotation, Enum):
+        # use_enum_values 存放枚举原值。未开启默认值校验时，静态默认仍可能是枚举成员。
+        values = tuple(item.value for item in annotation)
+        return Annotated[annotation, InstanceOf()] | Literal[values]
     if isinstance(annotation, type) and issubclass(annotation, BaseModel):
         # 子模型在解包时已逐字段核验，不能再次运行其模型校验器。
-        return InstanceOf[annotation]
+        return Annotated[annotation, InstanceOf()]
     return annotation
 
 
@@ -180,8 +334,21 @@ def _restore_model(
             or not supplied.issubset(values.keys() | extra.keys())
         ):
             raise TypeError("嵌套模型字段与声明不符")
+        enum_values = cls.model_config.get("use_enum_values", False)
+        # 装饰器声明的转换位于 Annotated 元数据之后。其输入约束同样不适用于转换后的值。
+        converted = {
+            name
+            for validator in cls.__pydantic_decorators__.field_validators.values()
+            if validator.info.mode != "before"
+            for name in validator.info.fields
+        }
         for name, spec in fields.items():
-            adapter = TypeAdapter(_stored_type(spec.rebuild_annotation()))
+            annotation = (
+                spec.annotation
+                if name in converted or "*" in converted
+                else spec.rebuild_annotation()
+            )
+            adapter = TypeAdapter(_stored_type(annotation, enum_values))
             values[name] = adapter.validate_python(values[name], strict=True)
     # 只用本地模型初始化派生的私有缓存。规范字段已转换过，不能让 post_init
     # 对它们做第二次单位换算，也不能从对端接受任意私有状态。
@@ -193,20 +360,43 @@ def _restore_model(
             _fields_set=supplied.copy(), **deepcopy(values)
         )
         private = initialized.__pydantic_private__
+    return assembled_model(
+        cls, values, supplied, extra=extra if allow_extra else None, private=private
+    )
+
+
+def assembled_model[T: BaseModel](
+    cls: type[T],
+    values: dict,
+    supplied: set[str],
+    *,
+    extra: dict | None = None,
+    private: dict | None = None,
+) -> T:
+    """按已有状态装配实例，不再运行默认工厂、输入校验和专项初始化。"""
     model = object.__new__(cls)
     BaseModel.__setstate__(
         model,
         {
             "__dict__": values,
             "__pydantic_fields_set__": supplied,
-            "__pydantic_extra__": extra if allow_extra else None,
+            "__pydantic_extra__": extra,
             "__pydantic_private__": private,
         },
     )
     return model
 
 
-def _declared_types(annotation: Any, types: dict[str, type]) -> None:
+def _declared_types(
+    annotation: Any, types: dict[str, type], parents: tuple = ()
+) -> None:
+    # 展开参数化别名时只走当前类型路径一次，兼容递归 JSON 声明。
+    annotation, _ = unwrap_ann(annotation)
+    # Literal[Mode.AUTO, ...] 的参数是枚举成员。回调和读值须保留成员身份。
+    if isinstance(annotation, Enum):
+        annotation = type(annotation)
+    if annotation in parents:
+        return
     if isinstance(annotation, type) and issubclass(annotation, (BaseModel, Enum)):
         identity = type_key(annotation)
         if identity in types:
@@ -219,10 +409,16 @@ def _declared_types(annotation: Any, types: dict[str, type]) -> None:
                 _declared_types(spec.annotation, types)
     else:
         for arg in get_args(annotation):
-            _declared_types(arg, types)
+            _declared_types(arg, types, (*parents, annotation))
 
 
-def unpack(raw: Any, annotation: Any = None, *, trusted: bool = False) -> Any:
+def unpack(
+    raw: Any,
+    annotation: Any = None,
+    *,
+    trusted: bool = False,
+    scope: list[Lease] | None = None,
+) -> Any:
     """类型只从调用字段的声明解析。宿主始终校验执行器发来的模型。"""
     types: dict[str, type] = {}
 
@@ -239,6 +435,18 @@ def unpack(raw: Any, annotation: Any = None, *, trusted: bool = False) -> Any:
             return cls_time.fromisoformat(value).replace(fold=rest[0])
         if tag in _SCALARS:
             return _SCALARS[tag](value)
+        if tag == "export_context":
+            return ExportContext(**decode(value))
+        if tag == "emulator_expect" and trusted:
+            return EmulatorExpect(**decode(value))
+        if tag == "group":
+            if scope is not None:
+                for lease in scope:
+                    if lease.key == value["lease"]:
+                        return lease.resolve_group(value, scope)
+            raise SessionUnavailable("分组不在当前授权范围内")
+        if tag == "ellipsis":
+            return Ellipsis
         if tag == "bytes":
             return b64decode(value, validate=True)
         if tag == "duration":
@@ -262,6 +470,15 @@ def unpack(raw: Any, annotation: Any = None, *, trusted: bool = False) -> Any:
                 if cls is None or not issubclass(cls, Enum):
                     raise TypeError("字段未声明该枚举类型")
                 return cls(val)
+            if cls is None:
+                # SerializeAsAny 等允许保存派生类。只从声明所在模块识别其本地子类，
+                # 不能降为普通字典交给基类解析，否则会静默丢掉派生字段。
+                bases = tuple(t for t in types.values() if issubclass(t, BaseModel))
+                if bases:
+                    cls = _local_class(value, {base.__module__ for base in bases})
+                    if cls is None or not issubclass(cls, bases):
+                        raise TypeError("无法还原声明范围内的嵌套模型")
+                    _declared_types(cls, types)
             data = {k: decode(v) for k, v in rest[0].items()}
             extra = decode(rest[2]) or {}
             if cls is None or not issubclass(cls, BaseModel):
@@ -292,7 +509,11 @@ def encode_fields(entry: ConfigEntry, fields: dict, *, cold: bool = False) -> Fr
             ):
                 continue
             value = obj.__dict__.get(key)
-            row[key] = pack(value)
+            try:
+                row[key] = pack(value)
+            except TypeError:
+                # 非传输型依赖留在宿主，不能在反向更新时用空白副本替换。
+                continue
         result[group] = row
     return result
 
@@ -305,10 +526,14 @@ def restore_fields(entry: ConfigEntry, fields: Frame, *, trusted: bool) -> None:
             model.__dict__[name] = unpack(raw, spec.annotation, trusted=trusted)
 
 
-def _require_fields(fields: dict, available: dict) -> None:
-    for group, names in fields.items():
-        if group not in available or not set(names).issubset(available[group]):
-            raise SessionUnavailable("不能访问该配置字段")
+def _require_fields(
+    fields: dict, available: dict, *, groups: set[str] | None = None
+) -> None:
+    if (groups and not groups.issubset(available)) or any(
+        group not in available or not set(names).issubset(available[group])
+        for group, names in fields.items()
+    ):
+        raise SessionUnavailable("不能访问该配置字段")
 
 
 def changed_fields(fields: Frame, baseline: Frame) -> Frame:
@@ -331,28 +556,34 @@ def encode_update(
 ) -> Frame:
     """冷态值包含校验所需的上下文，只有显式赋值的字段才参与更新。"""
     fields = encode_fields(entry, visible, cold=True)
-    supplied = {
-        name: list(entry.__dict__[name].model_fields_set)
-        for name in type(entry)._cfg_group_fields
-        if name in entry.model_fields_set
-    }
-    _require_fields(supplied, fields)
+    # 给分组内的字段赋值不会自动选中父组。单独导出分组和更新整项需要各自的标记。
+    groups = entry.model_fields_set.intersection(type(entry)._cfg_group_fields)
+    supplied = {}
+    for name, row in fields.items():
+        marked = entry.__dict__[name].model_fields_set
+        if name not in groups:
+            marked = marked.intersection(row)
+        if marked:
+            supplied[name] = sorted(marked)
+    _require_fields(supplied, fields, groups=groups)
     # 复用同节点校验结果时，未修改的值留在宿主。显式字段集仍然完整传递，
     # 即使调用者将某字段显式设成了校验时的补全值。
     if baseline is not None:
         fields = changed_fields(fields, baseline)
-    return {"fields": fields, "supplied": supplied}
+    return {"fields": fields, "groups": sorted(groups), "supplied": supplied}
 
 
 def restore_update(entry: ConfigEntry, data: Frame, *, allowed: dict | None) -> None:
     """按字段名还原已构造的值，避免再次应用输入别名和冷态转换。"""
     fields, supplied = data["fields"], data["supplied"]
+    groups = set(data["groups"])
     if allowed is not None:
         _require_fields(fields, allowed)
-        _require_fields(supplied, allowed if data.get("ref") is not None else fields)
+        available = allowed if data.get("ref") is not None else fields
+        _require_fields(supplied, available, groups=groups)
     restore_fields(entry, fields, trusted=allowed is None)
     entry.model_fields_set.clear()
-    entry.model_fields_set.update(supplied)
+    entry.model_fields_set.update(groups)
     for name in type(entry)._cfg_group_fields:
         group = entry.__dict__[name]
         group.model_fields_set.clear()
@@ -369,6 +600,8 @@ _ERRORS = {
         RuntimeError,
         AttributeError,
         KeyError,
+        TimeoutError,
+        PermissionError,
         SessionUnavailable,
     )
 }
@@ -397,7 +630,7 @@ def pack_error(error: Exception) -> Frame:
             "errors": [pack_error(e) for e in error.errors],
         }
     if isinstance(error, DeletedNodeError):
-        return {"kind": "DeletedNodeError", "uid": str(error.uid)}
+        return {"kind": "DeletedNodeError", "uid": pack(error.uid)}
     if isinstance(error, TriggerChangePending):
         return {"kind": "TriggerChangePending"}
     if isinstance(error, TriggerUnavailable):
@@ -431,7 +664,7 @@ def unpack_error(data: Frame) -> Exception:
             field_path=tuple(data["path"]) if data["path"] else None,
         )
     if kind == "DeletedNodeError":
-        return DeletedNodeError(data["uid"])
+        return DeletedNodeError(unpack(data["uid"]))
     if kind == "TriggerChangePending":
         return TriggerChangePending()
     if kind == "TriggerUnavailable":

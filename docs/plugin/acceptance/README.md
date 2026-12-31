@@ -43,6 +43,10 @@ uv run --no-sync python -m pytest tests/plugin_acceptance -q
 
 非严格模式下存在待验收包时，对已就绪的子集求解并在通过时交付其 wheel，同时跳过后备的整批集成测试与插件 E2E；工作流在 `stage=release` 时进入严格模式（存在待验收即失败），本地 CLI 可另传 `--require-complete` 对 `stage=candidate` 开启同样口径。发行版本与 `.devN` 校验统一由 CLI `--stage release` 完成。
 
+自动选源时，每轮只从一个源收集和验收制品。基线缺失、远端下载失败或无解仅由当前索引可见版本造成时，依次尝试下一个源。明确的约束冲突、撤包或摘要不符直接结算，不跨源拼装制品。
+
+若有源列出制品但下载失败、其余源尚未同步，报告将该包列为待验收，在 `downloadFailures` 中保留失败来源及可用的 HTTP 状态码，支持表同步标注。非严格模式可退出 0，严格模式仍失败。只有下载故障、没有缺包证据时仍按失败处理。
+
 ## 状态口径
 
 | 状态 | 含义 | 退出码 |
@@ -67,6 +71,6 @@ uv run --no-sync python -m pytest tests/plugin_acceptance -q
 
 - 样本覆盖官方插件、第三方插件和存在旧档迁移的插件。旧档沿用 [T05 旧档](../../testing/t05/README.md) 与 [T11 缺包旧档](../../testing/t11/README.md)。
 - 每个受维护插件为每个受支持的开发修订和发行 SDK 分别验证并发布配套包；清单见 [packages.toml](../../../tests/plugin_acceptance/packages.toml)。
-- C1 发行宿主需人工复核：启动、预置插件与迁移插件启用（来源 `installed`）、旧配置升级后 UID/账号/计划引用与队列顺序、面板保存回读与过期保存 `stale_config`、任务与排序、账号引用、宿主消息在线投递与离线失败。现有对应入口：`scripts/prepare_test_plugins.py`、`tests/plugin_acceptance`、`yarn e2e:plugins:check`、`docs/testing/t11/check_legacy_restore.py`、`tests/plugin_acceptance/test_adapter_upgrade.py`、`frontend/src/host/PluginUiMount.test.ts`、`tests/core/test_plugin_ws_relay.py`。
+- C1 发行宿主需人工复核：启动、预置插件与迁移插件启用（来源 `installed`）、旧配置升级后 UID/账号/计划引用与队列顺序、面板保存回读与过期保存 `stale_config`、任务与排序、账号引用、宿主消息在线投递与离线失败。现有对应入口：`scripts/prepare_test_plugins.py`、`tests/plugin_acceptance`、`yarn e2e:plugins:check`、`docs/testing/t11/check_legacy_restore.py`、`tests/plugin_acceptance/test_adapter_upgrade.py`、`frontend/src/plugin-panel/runtime/PluginUiMount.test.ts`、`tests/core/test_plugin_ws_relay.py`。
 
 实测结果见 [support-table.md](support-table.md)。未执行或配套包尚未发布时保留「待验收」，发布后用同一入口重跑并更新。

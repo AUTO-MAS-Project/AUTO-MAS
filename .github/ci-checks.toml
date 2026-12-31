@@ -112,6 +112,8 @@ globs = [
   "frontend/src/**/*.ts",
   "frontend/src/**/*.tsx",
   "frontend/src/**/*.vue",
+  "frontend/scripts/check-boundaries.mjs",
+  "docs/plugin/panel-sdk.d.ts",
   "frontend/vite.config.ts",
   "frontend/tsconfig.app.json",
   "frontend/package.json",
@@ -206,8 +208,10 @@ env = "python"
 tier = "full"
 # 宿主契约和插件包元数据是显式输入。其余路径默认执行，仅跳过下列文档和配置。
 # 工作流与清单的双向契约由 tests/scripts/test_pr_check.py 校验，工作流变更不得跳过。
-globs = ["frontend/src/host/**", "plugins/*/README.md"]
-exclude_globs = ["frontend/src/host/**/*.test.ts"]
+globs = ["frontend/src/plugin-panel/**", "plugins/*/README.md"]
+exclude_globs = [
+  "frontend/src/plugin-panel/**/*.test.ts",
+]
 fallback_exclude_globs = [
   "**/*.md",
   "frontend/**",
@@ -299,7 +303,7 @@ globs = [
   "scripts/sdk_version.py",
   ".github/workflows/check-sdk.yml",
 ]
-forbid = "普通 PR 改动 SDK 版本必须打 sdk-change 标签，且不得绕过版本契约检查。"
+forbid = "SDK 修订须声明 sdk-change，恢复上一开发修订须声明 sdk-rollback 并还原契约。"
 fix = "确认 plugins/auto_mas_core 版本与 PR 标签一致，或运行 python scripts/sdk_version.py check-pr --base origin/dev --head HEAD 复核。"
 
 [[checks]]

@@ -14,13 +14,11 @@ from app.core.config.upgrade import migrate_maa_update_channel
 
 @pytest.mark.parametrize(
     ("failure", "current"),
-    [("flush", False), ("install", True)],
+    [("flush", False), ("missing", True)],
     ids=["commit-fails", "bundled-source-removed"],
 )
-def test_startup_installs_before_loading_and_commits_upgrade(
-    tmp_path, failure, current
-):
-    """真实启动链在安装成功后迁移；失败保留旧版本，重启保留用户后续选择。"""
+def test_startup_loads_prepared_adapter_and_commits_upgrade(tmp_path, failure, current):
+    """真实启动链在插件就绪后迁移；失败保留旧版本，重启保留用户后续选择。"""
     source_root = Path(__file__).resolve().parents[2]
     code = r"""
 import asyncio
@@ -42,7 +40,6 @@ sys.path.insert(0, str(source / "plugins/auto_mas_core/src"))
 from app.config import NodeState, config_manager
 from app.core import Config, Plugin
 from app.core.business_readiness import BusinessStartupError
-from app.plugin import uv
 from app.plugin.runtime import discover
 from app.plugin.types import PluginState
 from app.utils import io
@@ -80,7 +77,7 @@ if fresh:
         "order": [{"uid": pid, "type": "MaaPlanConfig" if current else "MaaPluginPlanConfig"}],
         "data": {pid: {"Info": {"Name": "原计划"}}},
     })
-    if failure == "install" or current:
+    if failure == "missing" or current:
         # 已升级用户曾使用随附源码，来源移除后也应保留配置并改用发行包。
         rid = "95a9f348-8d8e-4d09-9eb8-d954bfdb4cc3"
         io.write_file(Config.config_path / "plugin_registry.yaml", {
@@ -100,7 +97,6 @@ installed_marker = Path.cwd() / "adapter-installed"
 installed_before = installed_marker.exists()
 with sqlite3.connect(Config.database_path) as db:
     pending = db.execute("SELECT v FROM version").fetchone()[0] == "v2.1"
-installs = []
 fixtures = source / ".test-plugins"
 distribution = next(
     item for item in metadata.distributions(path=[str(fixtures)])
@@ -108,18 +104,16 @@ distribution = next(
 )
 signflow = next(
     item for item in metadata.distributions(path=[str(fixtures)])
-    if item.metadata["Name"] == "signflow"
+    if item.metadata["Name"] == "auto-mas-signflow"
 )
 
-async def install(spec, *, plugin_name, meta_id, dry_run=False, minimum=None, has_shared_environment_readers=None):
-    assert spec == "auto-mas-maa-adapter>=0.1.4"
-    installs.append(spec)
-    if failure == "install":
-        raise OSError("installation unavailable")
-    site = uv.site_dir()
+site = Path.cwd() / "test-environment"
+site.mkdir(exist_ok=True)
+sys.path.insert(0, str(site))
+if failure != "missing" and not installed_before:
     info = f"auto_mas_maa_adapter-{distribution.version}.dist-info"
     # 真实安装会连同 MAA 声明的 SignFlow 服务提供方一起落盘。
-    for name in ("maa_adapter", info, "signflow", f"signflow-{signflow.version}.dist-info"):
+    for name in ("maa_adapter", info, "signflow", f"auto_mas_signflow-{signflow.version}.dist-info"):
         shutil.copytree(
             fixtures / name, site / name, dirs_exist_ok=True,
             ignore=shutil.ignore_patterns("__pycache__"),
@@ -135,8 +129,7 @@ async def run():
     with (
         patch("app.utils.common.security.dpapi_encrypt", side_effect=lambda value: base64.b64encode(value.encode()).decode()),
         patch("app.utils.common.security.dpapi_decrypt", side_effect=lambda value: base64.b64decode(value).decode()),
-        patch.object(uv, "install", install),
-        patch.object(uv, "prepare_environment", AsyncMock()),
+        patch.object(discover.site, "getsitepackages", return_value=[str(site)]),
         patch.object(httpx.AsyncClient, "get", AsyncMock(return_value=httpx.Response(200, json={}))),
         patch.object(config_manager, "flush", flush),
     ):
@@ -144,10 +137,10 @@ async def run():
             try:
                 await Config.check_data(prepare_plugins=prepare)
             except (OSError, BusinessStartupError) as exc:
-                if failure == "install":
-                    # 首次从旧随附源码换到发行包失败时保持原配置；补装失败并入缺包清单。
+                if failure == "missing":
+                    # 首次从旧随附源码换到发行包失败时保持原配置；缺包并入清单。
                     assert isinstance(exc, BusinessStartupError), repr(exc)
-                    assert str(exc.__cause__) == "installation unavailable"
+                    assert "maa_adapter" in {item.plugin_name for item in exc.missing}
                     assert Config.ScriptConfig.activation_state == NodeState.INACTIVE
                     assert script_file.read_bytes() == original
                 else:
@@ -163,7 +156,6 @@ async def run():
                 assert (backup / "scripts.yaml").is_file()
                 with sqlite3.connect(backup / Config.database_path.name) as db:
                     assert db.execute("SELECT v FROM version").fetchone()[0] == "v2.1"
-            assert installs == ([] if installed_before else ["auto-mas-maa-adapter>=0.1.4"])
             script = Config.ScriptConfig[sid]
             assert script.info.name == "原托管"
             assert list(map(str, script.users.keys())) == [uid]
@@ -262,12 +254,11 @@ import sqlite3
 import sys
 from importlib import metadata
 from pathlib import Path
-from unittest.mock import AsyncMock, patch
+from unittest.mock import patch
 
 from app.config import config_manager
 from app.core import Config, Plugin
 from app.core.business_readiness import BusinessStartupError
-from app.plugin import uv
 from app.plugin.runtime import discover
 from app.models.config import GeneralConfig
 from app.task.general.registration import build_config_handler
@@ -289,29 +280,21 @@ distribution = next(
 )
 
 async def recover():
-    # 只模拟装包传输。宿主发现、身份检查、启用和旧配置接手使用配套 wheel。
-    assert not (uv.site_dir(activate=False) / "auto_mas_oknte_adapter").exists()
-    calls = []
-
-    async def install(spec, *, plugin_name, **kwargs):
-        assert (spec, plugin_name) == ("auto-mas-oknte-adapter", "oknte_adapter")
-        calls.append(spec)
-        site = uv.site_dir()
-        for name in (
-            "auto_mas_oknte_adapter",
-            f"auto_mas_oknte_adapter-{distribution.version}.dist-info",
-        ):
-            shutil.copytree(fixture / name, site / name)
-        return False
+    site = Path.cwd() / "test-environment"
+    site.mkdir()
+    sys.path.insert(0, str(site))
+    for name in (
+        "auto_mas_oknte_adapter",
+        f"auto_mas_oknte_adapter-{distribution.version}.dist-info",
+    ):
+        shutil.copytree(fixture / name, site / name)
 
     with (
         patch.object(Config, "VERSION", "v5.10.0-beta.2"),
-        patch.object(uv, "install", install),
-        patch.object(uv, "prepare_environment", AsyncMock()),
+        patch.object(discover.site, "getsitepackages", return_value=[str(site)]),
     ):
         try:
             await Config.check_data(prepare_plugins=Plugin.initialize)
-            assert calls == ["auto-mas-oknte-adapter"]
             record = Config.plugin_registry.by_name("oknte_adapter")
             assert record.info.version == distribution.version
             assert Config.ScriptConfig[general].Info.Name == "原通用托管"
@@ -385,23 +368,13 @@ with sqlite3.connect(Config.data_path / "history.db") as db:
     db.execute("CREATE TABLE records(id INTEGER PRIMARY KEY)")
 db.close()
 
-attempted = []
-async def install(spec, **kwargs):
-    attempted.append(spec)
-    raise OSError("installation unavailable")
-
 async def run():
     try:
-        with (
-            patch.object(uv, "install", install),
-            patch.object(uv, "prepare_environment", AsyncMock()),
-        ):
+        with patch.object(discover.site, "getsitepackages", return_value=[]):
             await Config.check_data(prepare_plugins=Plugin.initialize)
-        raise AssertionError("插件安装失败未中止启动")
+        raise AssertionError("缺包未中止迁移")
     except BusinessStartupError as error:
-        # 补装失败并入缺包清单，原异常留在原因链里。
-        assert "installation unavailable" in str(error.__cause__), repr(error.__cause__)
-        assert attempted == ["auto-mas-oknte-adapter"]
+        assert [(item.plugin_name, item.reason) for item in error.missing] == [("oknte_adapter", "not_installed")]
         assert {name: (Config.config_path / name).read_bytes() for name in originals} == originals
         with sqlite3.connect(Config.database_path) as db:
             assert db.execute("SELECT v FROM version").fetchone()[0] == version

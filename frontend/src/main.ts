@@ -1,38 +1,40 @@
-import '@/utils/browserDevElectronAPI'
+import '@/core/runtime/browserDevElectronAPI'
 import { createApp, nextTick, watch } from 'vue'
 import { createPinia } from 'pinia'
 import { VueQueryPlugin } from '@tanstack/vue-query'
-import App from './App.vue'
-import NoData from '@/components/ui/NoData.vue'
-import router from './router/index.ts'
+import App from './app/App.vue'
+import NoData from '@/shared/ui/NoData.vue'
+import router from './app/router/index.ts'
 import { OpenAPI } from '@/api'
-import { configureLocalMonaco } from '@/utils/monaco'
-import { getConfig } from '@/utils/config'
-import { configureSentry, recordRendererStartup } from '@/utils/sentry'
-import { captureAnalyticsContext, recordRendererReady } from '@/utils/analytics'
-import { getDefaultHttpEndpoint } from '@/utils/backendEndpoint'
-import { isRemoteWeb } from '@/utils/environment'
-import { i18n } from '@/i18n'
-import { useLocale } from '@/composables/useLocale'
-import { useTheme } from '@/composables/useTheme'
-import { useAppInitialization } from '@/composables/useAppInitialization'
-import { queryClient } from '@/services/queryClient'
-import { finishStartupStage, measureStartup } from '@/utils/startupTiming'
-import { installPluginHostRuntime } from '@/host/installHostRuntime'
+import { configureLocalMonaco } from '@/core/ui/monaco'
+import { getConfig } from '@/core/config/config'
+import { configureSentry, recordRendererStartup } from '@/core/telemetry/sentry'
+import { captureAnalyticsContext, recordRendererReady } from '@/core/telemetry/analytics'
+import { getDefaultHttpEndpoint } from '@/core/runtime/backendEndpoint'
+import { isRemoteWeb } from '@/core/runtime/environment'
+import { i18n } from '@/core/i18n'
+import { useLocale } from '@/core/i18n/useLocale'
+import { useTheme } from '@/core/appearance/useTheme'
+import { useAppInitialization } from '@/core/lifecycle/useAppInitialization'
+import { queryClient } from '@/core/services/queryClient'
+import { finishStartupStage, measureStartup } from '@/core/telemetry/startupTiming'
+import { installPluginHostRuntime } from '@/plugin-panel/installHostRuntime'
 
 import Antd, { message } from 'ant-design-vue'
 import 'ant-design-vue/dist/reset.css'
-import '@/styles/scrollbar.css'
-import '@/styles/sliders.css'
-import '@/styles/formSection.css'
-import '@/styles/pageTokens.css'
-import '@/styles/pageTitle.css'
-import '@/styles/pageSurface.css'
-import '@/styles/appearanceCursor.css'
-import '@/styles/appearanceSurfaces.css'
-import '@/styles/themeTransition.css'
-import '@/styles/appOverlays.css'
-import '@/styles/taskboardTokens.css'
+import '@/shared/styles/scrollbar.css'
+import '@/shared/styles/sliders.css'
+import '@/shared/styles/formSection.css'
+import '@/shared/styles/pageTokens.css'
+import '@/shared/styles/pageTitle.css'
+import '@/shared/styles/pageSurface.css'
+import '@/core/appearance/appearanceCursor.css'
+import '@/core/appearance/appearanceSurfaces.css'
+import '@/shared/styles/orbitalSystem.css'
+import '@/shared/styles/themeTransition.css'
+import '@/shared/styles/appOverlays.css'
+import '@/shared/styles/taskboardTokens.css'
+import { installControlMotion } from '@/shared/utils/controlMotion'
 
 const TITLE_BAR_HEIGHT = 32
 const MESSAGE_TOP_GAP = 8
@@ -66,8 +68,8 @@ if (
   OpenAPI.BASE = getDefaultHttpEndpoint()
 }
 
-import { bootstrapRealtimeResidents } from '@/bootstrap/realtimeResidents'
-import { initializeAppLifecycle } from '@/composables/useAppLifecycle'
+import { bootstrapRealtimeResidents } from '@/app/bootstrap/realtimeResidents'
+import { initializeAppLifecycle } from '@/core/lifecycle/useAppLifecycle'
 
 // 从 Electron 获取 API 端点并设置 OpenAPI.BASE
 let apiEndpointReady: Promise<void> = Promise.resolve()
@@ -157,6 +159,7 @@ const bootstrap = async () => {
   // 挂载应用
   const mountStartedAt = performance.now()
   app.mount('#app')
+  installControlMotion()
   finishStartupStage('根组件挂载', mountStartedAt)
   window.electronAPI?.notifyRendererReady?.()
   recordRendererReady(analyticsContext, performance.now() - rendererStartedAt)

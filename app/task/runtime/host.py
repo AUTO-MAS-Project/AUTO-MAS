@@ -5,9 +5,8 @@ import secrets
 from contextlib import AsyncExitStack
 from typing import TYPE_CHECKING
 from urllib.parse import urlsplit
-from uuid import UUID
 
-from app.config.task_projection import _has_projected_reference, task_snapshot
+from app.config.task_projection import task_snapshot
 from app.execution_session.errors import SessionUnavailable, SessionUnsupported
 from app.execution_session.manager import SessionLease
 from app.execution_session.protocol import Frame
@@ -85,7 +84,6 @@ class RemoteL3Runner(WorkerChannel):
         self._script_token = entry._lock_x
         self.config = ConfigSession(self.dispatch)
         self._user_views: dict[str, str] = {}
-        self._plan_views: dict[UUID, Frame] = {}
         self._game_views: dict[str, str] = {}
         super().__init__()
         self.games = GameReservations()
@@ -95,27 +93,6 @@ class RemoteL3Runner(WorkerChannel):
         self._held: dict[str, tuple[UserEntry, LockTicket]] = {}
         self._game_leases: dict[str, str] = {}
         self._failed_game_leases: dict[str, str] = {}
-
-    async def _referenced_plans(
-        self, entry: "ScriptEntry | UserEntry", snapshot: Frame
-    ) -> Frame:
-        from app.core import Config
-
-        snapshots = {}
-        for (group, name), ref in type(entry)._cfg_ref_specs.items():
-            if ref.target != "PlanConfig":
-                continue
-            key = getattr(getattr(entry, group), name)
-            if not isinstance(key, UUID) or not _has_projected_reference(
-                snapshot, group, name, key
-            ):
-                continue
-            plan = Config.PlanConfig.get(key)
-            if plan is None:
-                raise SessionUnsupported("引用的计划已删除")
-            self._plan_views[key] = self.config.plan_view(plan)
-            snapshots[str(key)] = task_snapshot(plan, "plan")
-        return snapshots
 
     async def _release(self, uid: str) -> None:
         entry, ticket = self._held[uid]
@@ -160,24 +137,22 @@ class RemoteL3Runner(WorkerChannel):
         entry, _ = self._held[uid]
         payload = task_snapshot(entry, "account")
         try:
-            plans = await self._referenced_plans(entry, payload)
+            view = self.config.attach(
+                entry,
+                current=lambda: (
+                    self.entry.users.get(entry.uid) is entry and uid in self._held
+                ),
+                token=self._held[uid][1].token,
+                projection=payload,
+                inputs=report_view.mount_task_policy(
+                    type(entry), payload, report_view.task_policy(entry)
+                ),
+            )
         except SessionUnsupported as error:
             return await self._failed_user_resource(uid, error)
-        view = self.config.attach(
-            entry,
-            current=lambda: (
-                self.entry.users.get(entry.uid) is entry and uid in self._held
-            ),
-            token=self._held[uid][1].token,
-            projection=payload,
-        )
         self._user_views[uid] = view["lease"]
         return {
             "view": view,
-            "plan_views": {key: self._plan_views[UUID(key)] for key in plans},
-            "plans": plans,
-            "snapshot": payload,
-            "report_policy": report_view.task_policy(entry),
             "statistics": bool(Notify.user_statistic_targets(entry)),
         }
 
@@ -190,6 +165,7 @@ class RemoteL3Runner(WorkerChannel):
         view = self.config.attach(
             game,
             projection=payload["snapshot"],
+            inputs=payload.pop("snapshot"),
             current=lambda: (
                 owner in self.games.tickets and Config.GameConfig.get(game.uid) is game
             ),
@@ -223,14 +199,9 @@ class RemoteL3Runner(WorkerChannel):
             return failure
         self._game_leases[uid] = self._user_views[uid]
         self._bind_game(uid, game)
-        if game is not None:
-            lease = self.config.leases[self._user_views[uid]]
-            lease.device = UUID(game["uid"]), UUID(game["device_id"])
         return {"game": game}
 
     async def _release_user_game(self, uid: str) -> None:
-        if (user := self._user_views.get(uid)) and user in self.config.leases:
-            self.config.leases[user].device = None
         if (key := self._game_views.pop(uid, None)) and key in self.config.leases:
             await self.config.detach(key)
         await self.games.release(uid)
@@ -408,7 +379,7 @@ class RemoteL3Runner(WorkerChannel):
                 check_terminal(message)
                 return
             case _:
-                await mirror.apply(self.script, message)
+                mirror.apply(self.script, message)
         return None
 
     def concurrent(self, message: Frame) -> bool:
@@ -426,34 +397,43 @@ class RemoteL3Runner(WorkerChannel):
         await self.config.close()
         self._user_views.clear()
 
-    async def changes(self, send) -> None:
-        from app.config import config_manager
+    def _collection_views(self, game_modules: set[str]) -> Frame:
+        """只发根集合的操作入口。已有成员只按可见引用或实际租约开放。"""
+        from app.config import ConfigCollection
+        from app.core import Config, Plugin
+        from app.models.config.game import GameEntry
+        from app.models.config.plan import PlanEntry
 
-        loop = asyncio.get_running_loop()
-        ready = asyncio.Event()
-        dirty: set[UUID] = set()
+        decl = Plugin.script_decl(self.entry)
+        types: dict[str, set[type]] = {
+            "ScriptConfig": {type(self.entry)},
+            "PlanConfig": {PlanEntry, decl.plan_type}
+            if decl and decl.plan_type
+            else {PlanEntry},
+            "GameConfig": {GameEntry},
+        }
+        result = {}
+        for name, allowed in types.items():
+            collection = getattr(Config, name, None)
+            if not isinstance(collection, ConfigCollection):
+                continue
+            if name == "GameConfig":
+                allowed.update(
+                    cls
+                    for cls in collection.entry_types.values()
+                    if cls.__module__.split(".", 1)[0] in game_modules
+                )
 
-        def mark(sources: frozenset[UUID]) -> None:
-            dirty.update(sources)
-            ready.set()
+            def current(key=name, root=collection) -> bool:
+                return getattr(Config, key) is root
 
-        def changed(sources: frozenset[UUID]) -> None:
-            loop.call_soon_threadsafe(mark, sources)
-
-        with config_manager.observe_changes(changed):
-            while True:
-                await ready.wait()
-                ready.clear()
-                views = [
-                    state
-                    for lease in self.config.leases.values()
-                    if lease.root.uid in dirty
-                    and lease.current()
-                    and (state := lease.snapshot()) is not None
-                ]
-                dirty.clear()
-                if views:
-                    await send({"type": "cfg.changed", "views": views})
+            result[name] = self.config.attach(
+                collection,
+                current=current,
+                root_types=allowed,
+                shared=True,
+            )
+        return result
 
     async def run(
         self, lease: SessionLease, module: str, spec: WorkerLaunchSpec
@@ -495,7 +475,19 @@ class RemoteL3Runner(WorkerChannel):
             if name
         ]
         game_modules = collect_worker_game_modules(self.entry, self.script, game)
-        local_plugins = collect_worker_local_plugins(used_plugins, game_modules)
+        from app.core.background_tasks import wait_until_settled
+        from app.utils.common.log_flow.contracts import PluginSourceRoot
+        from app.utils.common.log_flow.runtime_env import capture_catalog
+        from app.utils.common.log_flow.session import LogFlowSession, SessionOpenError
+
+        installed: set[str] = set()
+        local_plugins = collect_worker_local_plugins(
+            used_plugins, game_modules, installed=installed
+        )
+        catalog = capture_catalog(
+            tuple(PluginSourceRoot.model_validate(item) for item in local_plugins),
+            tuple(sorted(installed)),
+        )
         setting_snapshot = (
             sanitize_global_setting(Config.setting)
             if hasattr(Config, "setting")
@@ -508,10 +500,10 @@ class RemoteL3Runner(WorkerChannel):
         )
         config_snapshot = project_worker_script(self.entry)
         request: Frame = {
+            "plugin_imports": catalog.model_dump(mode="json") if catalog else None,
             "game": game,
             "global_statistics": report_view.global_statistics_enabled(Config.setting),
             "type": "run",
-            "plans": await self._referenced_plans(self.entry, config_snapshot),
             "module": module,
             "plugin_name": plugin_name,
             "service_plugins": service_plugins,
@@ -522,7 +514,7 @@ class RemoteL3Runner(WorkerChannel):
             "local_plugins": local_plugins,
             # 任务计划程序启动的解释器不会继承宿主挂载的 SDK、插件库与本地源码插件目录。
             "import_roots": collect_worker_import_roots(local_plugins),
-            "tree": mirror.snapshot(self.script),
+            "tree": mirror.snapshot(self.script, self.config),
             "paths": {
                 **{
                     name: str(getattr(spec, name))
@@ -535,13 +527,12 @@ class RemoteL3Runner(WorkerChannel):
                     getattr(Config, "resource_path", spec.source_root / "res")
                 ),
             },
-            "config": config_snapshot,
-            "report_policy": report_view.task_policy(self.entry),
         }
         from app.config import ConfigEntry
 
         self._bind_game("script", game)
         request["config_session"] = self.config.epoch
+        request["collections"] = self._collection_views(game_modules)
         if used_plugins:
             from app.core import Plugin
 
@@ -559,28 +550,31 @@ class RemoteL3Runner(WorkerChannel):
                 def current_plugin(r=record, cfg=plugin_config) -> bool:
                     return r._config is cfg
 
-                request.setdefault("plugin_configs", {})[name] = {
-                    "snapshot": payload,
-                    "view": self.config.attach(
-                        plugin_config,
-                        current=current_plugin,
-                        shared=True,
-                        allowed=payload,
-                        projection=payload,
-                    ),
-                }
+                request.setdefault("plugin_configs", {})[name] = self.config.attach(
+                    plugin_config,
+                    current=current_plugin,
+                    shared=True,
+                    allowed=payload,
+                    inputs=payload,
+                    projection=payload,
+                )
+        if plugin_name in request.get("plugin_configs", {}):
+            request.pop("plugin_config", None)
+        for service in service_plugins:
+            if service["name"] in request.get("plugin_configs", {}):
+                service.pop("config", None)
         request["script_view"] = self.config.attach(
             self.entry,
             token=self._script_token,
             projection=config_snapshot,
+            inputs=report_view.mount_task_policy(
+                type(self.entry), config_snapshot, report_view.task_policy(self.entry)
+            ),
             current=lambda: (
                 self._script_token is not None
                 and Config.ScriptConfig.get(self.script.info.script_id) is self.entry
             ),
         )
-        request["plan_views"] = {
-            key: self._plan_views[UUID(key)] for key in request["plans"]
-        }
         if isinstance(getattr(Config, "setting", None), ConfigEntry):
             setting = Config.setting
             allowed = {
@@ -593,9 +587,33 @@ class RemoteL3Runner(WorkerChannel):
                 setting,
                 current=lambda: Config.setting is setting,
                 allowed=allowed,
+                inputs=request.pop("setting"),
                 shared=True,
             )
-        await self.exchange(lease, spec, request)
+        # 从快照到取得读租约之间没有 await。远端可能随时再派生分析进程。
+        try:
+            reader = LogFlowSession.acquire_environment_reader()
+        except SessionOpenError as exc:
+            raise SessionUnavailable("插件环境正在变更，暂时无法启动执行器") from exc
+        try:
+            await self.exchange(lease, spec, request)
+        finally:
+            process = self.unconfirmed_worker
+            if process is None:
+                reader.release()
+            else:
+                # 管道和账号授权随本轮结束，设备互斥必须持续到进程树退出。
+                # 只保留票据与进程，不让延迟回调持有整个任务树。
+                devices = self.games.detach(reader.retry)
+                self._game_leases.clear()
+
+                async def release_devices() -> None:
+                    await wait_until_settled(asyncio.create_task(devices.aclose()))
+
+                reader.defer(
+                    lambda: WorkerChannel._force_stop_worker(process),
+                    after_exit=release_devices,
+                )
 
 
 async def run_remote_script(

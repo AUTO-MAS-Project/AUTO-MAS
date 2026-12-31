@@ -286,6 +286,8 @@ class BindAccount(BaseModel, extra="forbid", strict=True):
 async def bind_account(request: Request) -> dict[str, Any]:
     if not SUPPORTED:
         return {"code": "local_preview_unavailable"}
+    from app.config import ConfigAggregateError, config_manager
+    from app.core import Config
     from app.utils.windows.local_rdp.accounts import add
 
     try:
@@ -301,10 +303,24 @@ async def bind_account(request: Request) -> dict[str, Any]:
     except ValidationError:
         return {"code": "local_account_input_invalid"}
 
-    def bind(channels: list[LocalChannel]) -> LocalChannel:
-        account = add(
-            {**input.model_dump(), "password": input.password.get_secret_value()}
-        )
+    async def bind(channels: list[LocalChannel]) -> LocalChannel:
+        async with config_manager.execution_gate():
+            setting = Config.setting
+            if setting.persist_blocked is not None or setting.is_locked:
+                raise RuntimeError("无法保存 Windows 登录凭据，请重试")
+            previous = setting.WindowsCredentials.LocalRdp
+            account = add(
+                {**input.model_dump(), "password": input.password.get_secret_value()}
+            )
+            await setting.commit()
+            try:
+                await config_manager.flush()
+            except ConfigAggregateError:
+                # flush 会保存所有配置。仅在全局设置未落盘时撤回，避免后台重试写入新密码。
+                if not config_manager.is_persisted(setting):
+                    setting.WindowsCredentials.LocalRdp = previous
+                    await setting.commit()
+                    raise
         existing = next(
             (channel for channel in channels if channel.sid == account["sid"]), None
         )
@@ -316,7 +332,7 @@ async def bind_account(request: Request) -> dict[str, Any]:
 
     try:
         async with ChangeGate.session_operation():
-            sessions.bind_local_channel(bind)
+            await sessions.bind_local_channel(bind)
         return _snapshot()
     except Exception as error:
         return _code(error)

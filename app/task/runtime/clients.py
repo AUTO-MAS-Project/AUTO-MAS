@@ -30,7 +30,11 @@ if TYPE_CHECKING:
     )
     from app.models.task import TaskItem, TaskScriptItem, TaskUserItem
 
-from app.execution_session.errors import SessionUnavailable, SessionUnsupported
+from app.execution_session.errors import (
+    SessionUnavailable,
+    SessionUnsupported,
+    UnsentConfigRequest,
+)
 from app.execution_session.protocol import Frame, Reader, Writer
 from app.execution_session.rpc_bridge import Bridge as Channel
 
@@ -42,6 +46,38 @@ class Bridge(Channel):
         super().__init__(reader, writer)
         self.statistics: set[str] = set()
         self.config: TransactionBridge | None = None
+
+    def emit(self, message: Frame) -> None:
+        if self.disconnected:
+            return
+        try:
+            super().emit(message)
+        except (
+            ValueError,
+            TypeError,
+            OverflowError,
+            RecursionError,
+            SessionUnavailable,
+        ) as exc:
+            method = message.get("method", "")
+            if (
+                message["type"] != "call"
+                or not method.startswith("cfg.")
+                or method in {"cfg.status", "cfg.cancel"}
+            ):
+                raise
+            if method != "cfg.resume":
+                raise UnsentConfigRequest(exc) from exc
+
+            # 宿主已经在等待现场结果。实参无法编码时，按现场调用失败续传同一步。
+            from .config_wire import pack_error
+
+            data = message["data"]
+            reply = {
+                k: data[k]
+                for k in ("epoch", "owner", "seq", "tx", "leases", "locks", "step")
+            }
+            super().emit({**message, "data": {**reply, "error": pack_error(exc)}})
 
     async def send(self, id: str, type: str, data: Any = None) -> bool:
         from app.core.ws import protocol
@@ -292,32 +328,6 @@ class Notifications:
         return result
 
 
-async def mount_plans(
-    snapshots: Frame, plan_type: type | None, *, views: Frame | None = None, client=None
-) -> None:
-    if not snapshots:
-        return
-    from app.core import Config
-
-    if plan_type is None:
-        raise SessionUnsupported("插件未声明引用的计划类型")
-    from app.config.core.collection import CollectionOrderItem
-
-    for uid, payload in snapshots.items():
-        if client is not None and (view := (views or {}).get(uid)) is not None:
-            if view["lease"] not in client.roots:
-                plan = client.mount(
-                    cls=plan_type, view=view, snapshot=payload, parent=Config.PlanConfig
-                )
-                Config.PlanConfig.data[plan.uid] = plan
-                Config.PlanConfig.order.append(
-                    CollectionOrderItem(uid=plan.uid, type=plan_type.__name__)
-                )
-        elif uid not in Config.PlanConfig:
-            Config.PlanConfig.add(plan_type, uid=uid, payload=payload)
-    await Config.PlanConfig.commit()
-
-
 class Accounts:
     """账号按需热读。子进程只持有当前账号快照，不接收主进程锁票据。"""
 
@@ -325,13 +335,11 @@ class Accounts:
         self,
         bridge: Bridge,
         user_type: type[UserEntry],
-        plan_type: type | None = None,
         script_entry: ScriptEntry | None = None,
     ):
         from .config_client import ConfigClient
 
         self.config = ConfigClient.current() or ConfigClient(bridge)
-        self.plan_type = plan_type
         self.bridge = bridge
         self.user_type = user_type
         self.script_entry = script_entry
@@ -383,7 +391,7 @@ class Accounts:
         return set(await self.bridge.call("used_slots", users=users))
 
     @asynccontextmanager
-    async def game(self, user: TaskUserItem) -> AsyncIterator[None]:
+    async def game(self, user: TaskUserItem) -> AsyncIterator[tuple[UUID, UUID] | None]:
         from .games import mount_client
 
         uid = str(user.uid)
@@ -398,8 +406,9 @@ class Accounts:
         scope = ExitStack()
         try:
             game = result["game"]
-            await mount_client(game, scope=scope)
-            yield
+            await mount_client(game, client=self.config, scope=scope)
+            # 预约只决定本轮订阅的目标，不能遮盖账号后续提交的新绑定。
+            yield (UUID(game["uid"]), UUID(game["device_id"])) if game else None
         finally:
             try:
                 scope.close()
@@ -434,20 +443,10 @@ class Accounts:
         users = self.script_entry.users if self.script_entry is not None else None
         try:
             from app.config.core.collection import CollectionOrderItem
-            from app.models.notification.report_view import mount_task_policy
 
-            await mount_plans(
-                result["plans"],
-                self.plan_type,
-                views=result.get("plan_views"),
-                client=self.config,
-            )
             entry = self.config.mount(
                 cls=self.user_type,
                 view=result["view"],
-                snapshot=mount_task_policy(
-                    self.user_type, result["snapshot"], result.get("report_policy")
-                ),
                 parent=users,
                 account=True,
             )
