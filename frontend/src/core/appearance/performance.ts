@@ -11,6 +11,7 @@ export type WindowActivity = 'visible' | 'background'
 
 const RUNNING_STATUSES = new Set(['运行', '运行中'])
 const DEFAULT_LOW_PERFORMANCE_MODE = false
+const DEFAULT_INTERFACE_MOTION_ENABLED = true
 /** 有脚本任务在跑就自动暂停主页动效：默认开，旧配置缺省同此 */
 const DEFAULT_PAUSE_HOME_EFFECTS_WHEN_RUNNING = true
 /** 任务清零后延迟这么久再恢复动效：避开队列内脚本交接、任务收尾的瞬时无运行窗口 */
@@ -18,6 +19,7 @@ const HOME_EFFECTS_RESUME_DELAY_MS = 5000
 
 export const usePerformanceStore = defineStore('performance', () => {
   const lowPerformanceMode = ref(DEFAULT_LOW_PERFORMANCE_MODE)
+  const interfaceMotionEnabled = ref(DEFAULT_INTERFACE_MOTION_ENABLED)
   const pauseHomeEffectsWhenRunning = ref(DEFAULT_PAUSE_HOME_EFFECTS_WHEN_RUNNING)
   const windowActivity = ref<WindowActivity>('visible')
   const initialized = ref(false)
@@ -29,6 +31,19 @@ export const usePerformanceStore = defineStore('performance', () => {
 
   const isBackgrounded = computed(() => windowActivity.value === 'background')
   const isLowPower = computed(() => lowPerformanceMode.value || isBackgrounded.value)
+  const effectiveInterfaceMotion = computed(
+    () => interfaceMotionEnabled.value && !lowPerformanceMode.value && !isBackgrounded.value
+  )
+
+  watch(
+    effectiveInterfaceMotion,
+    enabled => {
+      if (typeof document !== 'undefined') {
+        document.documentElement.dataset.appMotion = enabled ? 'on' : 'off'
+      }
+    },
+    { immediate: true }
+  )
 
   // 任务运行状态来自常驻订阅（WS 增量 + HTTP 快照兜底），这里只读
   const { tasks } = useTaskRuntimeState()
@@ -133,9 +148,11 @@ export const usePerformanceStore = defineStore('performance', () => {
       try {
         const config = await getConfig()
         lowPerformanceMode.value = config.lowPerformanceMode === true
+        interfaceMotionEnabled.value = config.interfaceMotionEnabled !== false
         pauseHomeEffectsWhenRunning.value = config.pauseHomeEffectsWhenRunning !== false
       } catch {
         lowPerformanceMode.value = DEFAULT_LOW_PERFORMANCE_MODE
+        interfaceMotionEnabled.value = DEFAULT_INTERFACE_MOTION_ENABLED
         pauseHomeEffectsWhenRunning.value = DEFAULT_PAUSE_HOME_EFFECTS_WHEN_RUNNING
       } finally {
         initialized.value = true
@@ -164,6 +181,27 @@ export const usePerformanceStore = defineStore('performance', () => {
       )
     } catch (error) {
       lowPerformanceMode.value = previousValue
+      throw error
+    } finally {
+      saving.value = false
+    }
+  }
+
+  const setInterfaceMotionEnabled = async (enabled: boolean): Promise<void> => {
+    await initialize()
+
+    if (saving.value || enabled === interfaceMotionEnabled.value) {
+      return
+    }
+
+    const previousValue = interfaceMotionEnabled.value
+    saving.value = true
+    interfaceMotionEnabled.value = enabled
+
+    try {
+      await saveConfig({ interfaceMotionEnabled: enabled })
+    } catch (error) {
+      interfaceMotionEnabled.value = previousValue
       throw error
     } finally {
       saving.value = false
@@ -208,6 +246,8 @@ export const usePerformanceStore = defineStore('performance', () => {
 
   return {
     lowPerformanceMode,
+    interfaceMotionEnabled,
+    effectiveInterfaceMotion,
     pauseHomeEffectsWhenRunning,
     windowActivity,
     initialized,
@@ -219,6 +259,7 @@ export const usePerformanceStore = defineStore('performance', () => {
     homeEffectsManuallyResumed,
     initialize,
     setLowPerformanceMode,
+    setInterfaceMotionEnabled,
     setPauseHomeEffectsWhenRunning,
   }
 })

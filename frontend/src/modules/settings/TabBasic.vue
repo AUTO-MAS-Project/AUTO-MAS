@@ -46,6 +46,8 @@ interface TabBasicProps {
   cursorEffectOptions: { label: string; value: CursorEffect }[]
   lowPerformanceMode: boolean
   lowPerformanceModeSaving: boolean
+  interfaceMotionEnabled?: boolean
+  interfaceMotionSaving?: boolean
   pauseHomeEffectsWhenRunning: boolean
   pauseHomeEffectsWhenRunningSaving: boolean
   homeSatelliteStyle: HomeSatelliteStyle
@@ -59,6 +61,7 @@ interface TabBasicProps {
   handleThemeReset(): Promise<void>
   handleCursorEffectChange(value: SelectValue): Promise<void>
   handleLowPerformanceModeChange(_enabled: boolean): Promise<void>
+  handleInterfaceMotionChange?: (_enabled: boolean) => Promise<void>
   handlePauseHomeEffectsWhenRunningChange(_enabled: boolean): Promise<void>
   handleSettingChange: SettingChangeHandler
 }
@@ -79,6 +82,8 @@ const {
   cursorEffectOptions,
   lowPerformanceMode,
   lowPerformanceModeSaving,
+  interfaceMotionEnabled = true,
+  interfaceMotionSaving = false,
   pauseHomeEffectsWhenRunning,
   pauseHomeEffectsWhenRunningSaving,
   homeSatelliteStyle,
@@ -92,6 +97,7 @@ const {
   handleThemeReset,
   handleCursorEffectChange,
   handleLowPerformanceModeChange,
+  handleInterfaceMotionChange = async () => undefined,
   handlePauseHomeEffectsWhenRunningChange,
   handleSettingChange,
 } = defineProps<TabBasicProps>()
@@ -102,11 +108,8 @@ const appearancePresets = computed(() => [
   { label: t('core.setting.basic.defaultAppearance'), value: 'default' },
   ...appearanceOptions.filter(option => option.value.startsWith('appearance:')),
 ])
-const colorSwatches = computed(() =>
-  themeColorOptions.filter(option =>
-    ['blue', 'purple', 'cyan', 'green', 'orange', 'red'].includes(option.value)
-  )
-)
+// 全量展示 13 套内置主题色球阵，支持直接点选切换
+const colorSwatches = computed(() => themeColorOptions)
 
 const handleLocaleChange = (value: unknown): void => {
   void setLocale(value as AppLocale)
@@ -292,6 +295,20 @@ const handleLocaleChange = (value: unknown): void => {
       </SettingRow>
 
       <SettingRow
+        :label="t('bootstrap.uiEnhance.interfaceMotion')"
+        :hint="t('bootstrap.uiEnhance.interfaceMotionTip')"
+      >
+        <a-switch
+          :checked="interfaceMotionEnabled && !lowPerformanceMode"
+          :loading="interfaceMotionSaving"
+          :disabled="interfaceMotionSaving || lowPerformanceMode"
+          :aria-busy="interfaceMotionSaving"
+          :aria-label="t('bootstrap.uiEnhance.interfaceMotion')"
+          @change="(checked: boolean | string | number) => handleInterfaceMotionChange(!!checked)"
+        />
+      </SettingRow>
+
+      <SettingRow
         :label="t('core.setting.basic.homeSatellite')"
         :hint="t('core.setting.basic.homeSatelliteTip')"
       >
@@ -358,6 +375,7 @@ const handleLocaleChange = (value: unknown): void => {
 
 .color-swatches {
   display: flex;
+  flex-wrap: wrap;
   gap: 8px;
 }
 
@@ -365,16 +383,22 @@ const handleLocaleChange = (value: unknown): void => {
   display: grid;
   place-items: center;
   flex-shrink: 0;
-  width: 26px;
-  min-width: 26px;
-  height: 26px;
+  width: 28px;
+  min-width: 28px;
+  height: 28px;
   padding: 3px;
   border-radius: 50%;
+  transition: transform 160ms var(--app-ease-pop);
+}
+
+.color-swatch:not(:disabled):hover {
+  transform: scale(1.12);
 }
 
 .color-swatch--selected {
   outline: 2px solid var(--swatch-color);
-  outline-offset: -2px;
+  outline-offset: 1px;
+  box-shadow: 0 0 0 3px var(--app-primary-soft);
 }
 
 .color-swatch .color-dot {

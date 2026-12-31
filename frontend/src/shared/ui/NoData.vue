@@ -35,6 +35,7 @@ const resolvedImageStyle = computed(() => ({
 
 <template>
   <Empty
+    class="app-no-data-empty"
     :image="noDataImage"
     :description="title ? undefined : description"
     :image-style="resolvedImageStyle"

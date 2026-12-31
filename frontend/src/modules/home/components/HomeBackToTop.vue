@@ -17,6 +17,7 @@ import { useI18n } from 'vue-i18n'
 const { t } = useI18n()
 import { onBeforeUnmount, onMounted, ref } from 'vue'
 import { UpOutlined } from '@ant-design/icons-vue'
+import { isInterfaceMotionActive } from '@/shared/utils/interfaceMotion'
 
 defineOptions({ name: 'HomeBackToTop' })
 
@@ -30,7 +31,10 @@ const checkScroll = () => {
 }
 
 const scrollToTop = () => {
-  scrollContainer?.scrollTo({ top: 0, behavior: 'smooth' })
+  scrollContainer?.scrollTo({
+    top: 0,
+    behavior: isInterfaceMotionActive() ? 'smooth' : 'auto',
+  })
 }
 
 onMounted(() => {
@@ -48,7 +52,7 @@ onBeforeUnmount(() => {
 <style scoped>
 .back-to-top {
   position: fixed;
-  bottom: 24px;
+  bottom: calc(24px + var(--app-tryon-dock-clearance, 0px));
   right: 24px;
   z-index: 100;
   width: 50px;
@@ -65,6 +69,7 @@ onBeforeUnmount(() => {
   box-shadow: 0 2px 8px rgba(0, 0, 0, 0.15);
   transition:
     background 0.2s,
+    bottom 0.18s ease,
     transform 0.2s;
 }
 

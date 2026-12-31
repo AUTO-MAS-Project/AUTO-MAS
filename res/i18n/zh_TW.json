@@ -2718,7 +2718,7 @@
   "core.plugins.updates.availableCount": "發現 {count} 個可用更新",
   "core.plugins.updates.selectHint": "點選左側外掛檢視更新內容",
   "core.plugins.updates.upToDateSection": "已是最新 ({count})",
-  "core.plugins.updates.noReleaseNotes": "常規穩定性最佳化與已知問題修復。",
+  "core.plugins.updates.noReleaseNotes": "此版本未提供更新說明。",
   "core.plugins.filterByTag": "按標籤篩選",
   "core.queue.flow.summaryCount": "{queues} 個佇列 · {tasks} 個任務",
   "core.queue.flow.taskCount": "{count} 個任務 | {count} 個任務",

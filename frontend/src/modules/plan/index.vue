@@ -465,11 +465,12 @@ const initPlans = useConfigLoader(['config', 'plans'], async read => {
     const selectedPlanId = current?.id ?? target?.id ?? nextPlanList[0].id
 
     const draftName = isEditingPlanName.value ? currentPlanName.value : undefined
-    syncCurrentPlan(selectedPlanId, selectedPlanId !== activePlanId.value)
-    if (draftName !== undefined && selectedPlanId === activePlanId.value) {
+    const changed = selectedPlanId !== activePlanId.value
+    activePlanId.value = selectedPlanId
+    syncCurrentPlan(selectedPlanId, changed)
+    if (draftName !== undefined && !changed) {
       currentPlanName.value = draftName
     }
-    activePlanId.value = selectedPlanId
     logger.info(`初始加载数据 (${selectedPlanId})`)
     return true
   } catch (error) {
