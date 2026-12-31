@@ -9,7 +9,10 @@ import type {
   OnlineAppearanceInstallOptions,
   OnlineAppearanceInstallOutcome,
 } from '@/core/appearance/appearance'
-import { loadAllOutdatedOnlineAppearances } from './appearanceCatalog'
+import {
+  loadAllOutdatedOnlineAppearances,
+  matchesInstalledAppearanceIdentity,
+} from './appearanceCatalog'
 
 const UNSUPPORTED = { success: false, code: 'UNSUPPORTED' as const }
 
@@ -63,6 +66,11 @@ export function useOutdatedAppearances(options: UseOutdatedAppearancesOptions) {
     } finally {
       if (revision === scanRevision) loading.value = false
     }
+  }
+
+  const forgetInstalled = (removed: OnlineAppearanceItem): void => {
+    // 失败的扫描可能还保留已升级前的旧版本；移除的是该本地包，不只是一个版本。
+    items.value = items.value.filter(item => !matchesInstalledAppearanceIdentity(item, removed))
   }
 
   const updateAll = async (): Promise<{ succeeded: number; failed: number }> => {
@@ -150,6 +158,7 @@ export function useOutdatedAppearances(options: UseOutdatedAppearancesOptions) {
     loading,
     updatingAll,
     refresh,
+    forgetInstalled,
     updateAll,
     reset,
   }

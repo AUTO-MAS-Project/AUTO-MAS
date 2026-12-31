@@ -16,6 +16,7 @@ import { createNetRequestFetch } from '../services/onlineAppearanceFetch'
 import {
   createOnlineAppearanceService,
   imageMimeFromMagic,
+  marketplaceRemovalError,
   removeAppearanceSource,
   type OnlineAppearanceServiceOptions,
 } from '../services/onlineAppearanceService'
@@ -176,9 +177,13 @@ export function registerAppearanceHandlers(options: AppearanceHandlerOptions = {
     return result
   })
 
-  ipcMain.handle('appearance:remove', (_event, id: unknown) =>
+  ipcMain.handle('appearance:remove', (_event, id: unknown, expected?: unknown) =>
     observePackageRemoval('theme', () => {
       if (typeof id !== 'string') return { success: false, error: '外观 ID 无效' }
+      if (expected !== undefined) {
+        const error = marketplaceRemovalError(userDataPath(), 'theme', id, expected, logger)
+        if (error) return { success: false, error }
+      }
       const result = removeAppearance(userDataPath(), id)
       if (result.success) {
         logger.info(`外观包已移除: ${id}`)

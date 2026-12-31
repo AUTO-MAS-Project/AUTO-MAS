@@ -5,6 +5,7 @@ import { UploadOutlined } from '@ant-design/icons-vue'
 import { useI18n } from 'vue-i18n'
 
 import type { MyAppearanceItem } from '@/core/config/useShareApi'
+import type { OnlineAppearanceItem } from '@/core/appearance/appearance'
 import type { AppearanceCategory, AppearanceFilter } from '@/core/types/mascotPack'
 import { useAppearanceSettings } from '@/core/appearance/useAppearanceSettings'
 import { MAS_DOC_URLS } from '@/core/runtime/openExternal'
@@ -132,6 +133,14 @@ const openUpload = (fileId: number | null = null, resourceCategory?: AppearanceC
   uploadOpen.value = true
 }
 
+const handleRemoved = (item: OnlineAppearanceItem): void => {
+  for (const context of Object.values(contexts)) context.store.forgetInstalled(item)
+  outdated.forgetInstalled(item)
+  store.value.backToList()
+  void store.value.loadList(1)
+  void outdated.refresh()
+}
+
 const handleUploaded = (): void => {
   invalidateMine()
   void outdated.refresh()
@@ -251,6 +260,9 @@ onBeforeUnmount(() => {
           :store="store"
           :account="account"
           :mine="mine"
+          :busy="installing"
+          :fallback-category="activeStoreKey === 'mascot' ? 'mascot' : 'theme'"
+          @removed="handleRemoved"
           @upload-version="openUpload"
         />
       </template>

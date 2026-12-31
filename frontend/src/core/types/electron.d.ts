@@ -29,6 +29,7 @@ import type {
   AppearanceImportResult,
   InstalledAppearance,
   LocalAppearanceInspectResult,
+  MarketplaceRemovalTarget,
   OnlineAppearanceCoverResult,
   OnlineAppearanceDetailResult,
   OnlineAppearanceInstallResult,
@@ -293,7 +294,10 @@ export interface ElectronAPI extends DesktopMascotHostAPI, DesktopMascotTaskHost
   installFluxdown: (mirror: string) => Promise<FluxdownInstallOut>
   listMascots?: () => Promise<MascotSummary[]>
   importMascot?: (zipPath: string, replace?: boolean) => Promise<MascotImportResult>
-  removeMascot?: (id: string) => Promise<{ success: boolean; error?: string }>
+  removeMascot?: (
+    id: string,
+    expected?: MarketplaceRemovalTarget
+  ) => Promise<{ success: boolean; error?: string }>
   /** 不带选择状态时表示资源列表变化。 */
   onMascotChanged?: (callback: (selection?: DesktopMascotSelection) => void) => () => void
   openDevTools: () => Promise<void>
@@ -466,7 +470,10 @@ export interface ElectronAPI extends DesktopMascotHostAPI, DesktopMascotTaskHost
   listAppearances?: () => Promise<AppearanceSummary[]>
   getAppearance?: (id: string) => Promise<InstalledAppearance | null>
   importAppearance?: (zipPath: string, replace?: boolean) => Promise<AppearanceImportResult>
-  removeAppearance?: (id: string) => Promise<{ success: boolean; error?: string }>
+  removeAppearance?: (
+    id: string,
+    expected?: MarketplaceRemovalTarget
+  ) => Promise<{ success: boolean; error?: string }>
   clearInvalidAppearance?: (expectedId: string) => Promise<AppearanceCleanupResult>
   listOnlineAppearances?: (
     query?: OnlineAppearanceQuery,

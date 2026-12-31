@@ -16,7 +16,10 @@ import { getAppRoot } from '../services/environmentService'
 import { getLogger } from '../services/logger'
 import { listMascots, removeMascot } from '../services/mascotPackageService'
 import { patchConfigFile } from '../utils/configFile'
-import { removeAppearanceSource } from '../services/onlineAppearanceService'
+import {
+  marketplaceRemovalError,
+  removeAppearanceSource,
+} from '../services/onlineAppearanceService'
 
 const logger = getLogger('桌宠包')
 let registered = false
@@ -61,9 +64,19 @@ export function registerMascotHandlers(onChanged: () => void): void {
     }
     return result
   })
-  ipcMain.handle('mascot:remove', (_event, id: unknown) =>
+  ipcMain.handle('mascot:remove', (_event, id: unknown, expected?: unknown) =>
     observePackageRemoval('mascot', () => {
       if (typeof id !== 'string') return { success: false, error: '桌宠 ID 无效' }
+      if (expected !== undefined) {
+        const error = marketplaceRemovalError(
+          app.getPath('userData'),
+          'mascot',
+          id,
+          expected,
+          logger
+        )
+        if (error) return { success: false, error }
+      }
       const result = removeMascot(app.getPath('userData'), id)
       if (result.success) {
         logger.info(`桌宠已移除: ${id}`)

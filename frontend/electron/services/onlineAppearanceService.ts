@@ -1,6 +1,7 @@
 import { ASSET_CATEGORY_LIMITS } from './assetPackageService'
 import {
   importAppearancePackage,
+  isAssetPackageImportPending,
   inspectAppearancePackage,
   importMascotPackage,
   inspectMascotPackage,
@@ -8,10 +9,15 @@ import {
 import * as crypto from 'crypto'
 import * as fs from 'fs'
 import * as path from 'path'
-import { AppearanceError, getAppearance, getAppearanceRoot } from './appearanceService'
+import {
+  AppearanceError,
+  getAppearance,
+  getAppearanceRoot,
+  listAppearances,
+} from './appearanceService'
 
 import type { AppearanceCategory, MascotSummary } from '../../src/core/types/mascotPack'
-import { getMascot, getMascotRoot } from './mascotPackageService'
+import { getMascot, getMascotRoot, listMascots } from './mascotPackageService'
 
 // 与 src/core/appearance/appearance.ts 的 OnlineAppearance* 同形；主进程不能 import src/，在此自行声明。
 type AppearanceMode = 'light' | 'dark'
@@ -413,6 +419,44 @@ export function removeAppearanceSource(
   delete sources[appearanceId]
   writeAppearanceSources(userDataPath, sources, kind)
   return true
+}
+
+/** 商店确认的是某个本机已安装包，而不是远端作品或同 ID 的其他本地包。 */
+export function marketplaceRemovalError(
+  userDataPath: string,
+  kind: AppearanceCategory,
+  id: string,
+  expected: unknown,
+  logger: OnlineAppearanceLogger = NO_LOGGER
+): string | null {
+  if (isAssetPackageImportPending(kind)) return '资源包正在安装，请稍后重试'
+  const stale = '本机资源已变化或来源不匹配，请刷新商店或在设置中管理本地资源'
+  if (!APPEARANCE_ID.test(id) || !isPlainObject(expected)) return stale
+  const record = readAppearanceSources(userDataPath, logger, kind)[id]
+  if (
+    !record ||
+    record.projectKey !== ONLINE_APPEARANCE_DEFAULTS.projectKey ||
+    record.categoryKey !== kind ||
+    record.fileKey !== expected.fileKey ||
+    record.versionNo !== expected.versionNo
+  )
+    return stale
+  const local = (
+    kind === 'mascot' ? listMascots(userDataPath) : listAppearances(userDataPath)
+  ).find(item => item.id === id)
+  if (!local || local.name !== expected.name) return stale
+
+  // 安装器重新写入清单后才提交来源记录。本地覆盖后若来源记录未能清除，
+  // 更新过的清单仍能识别这一不一致；并非对 ZIP 内容作哈希等价判断。
+  try {
+    const root = kind === 'mascot' ? getMascotRoot(userDataPath) : getAppearanceRoot(userDataPath)
+    const stat = fs.statSync(path.join(root, id, kind === 'mascot' ? 'mascot.json' : 'theme.json'))
+    const installedAt = Date.parse(record.installedAt)
+    if (!Number.isFinite(installedAt) || Math.floor(stat.mtimeMs) > installedAt) return stale
+  } catch {
+    return stale
+  }
+  return null
 }
 
 // ==================== 服务 ====================

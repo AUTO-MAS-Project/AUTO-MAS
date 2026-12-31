@@ -3,6 +3,7 @@ import { contextBridge, ipcRenderer, type IpcRendererEvent } from 'electron'
 import type { RendererAnalyticsEvent } from '../src/core/telemetry/analyticsTypes'
 import type { FrontendCloseRequest } from '../src/core/lifecycle/appLifecycle'
 import type { AppearanceCategory } from '../src/core/types/mascotPack'
+import type { MarketplaceRemovalTarget } from '../src/core/types/appearancePackage'
 import type {
   DesktopMascotColors,
   DesktopMascotIdleMessage,
@@ -270,7 +271,8 @@ const electronAPI = {
   listMascots: () => ipcRenderer.invoke('mascot:list'),
   importMascot: (zipPath: string, replace = false) =>
     ipcRenderer.invoke('mascot:import', zipPath, replace),
-  removeMascot: (id: string) => ipcRenderer.invoke('mascot:remove', id),
+  removeMascot: (id: string, expected?: MarketplaceRemovalTarget) =>
+    ipcRenderer.invoke('mascot:remove', id, expected),
   onMascotChanged: (callback: (selection?: DesktopMascotSelection) => void) => {
     const listener = (_event: Electron.IpcRendererEvent, selection?: DesktopMascotSelection) =>
       callback(selection)
@@ -280,7 +282,8 @@ const electronAPI = {
   getAppearance: (id: string) => ipcRenderer.invoke('appearance:get', id),
   importAppearance: (zipPath: string, replace = false) =>
     ipcRenderer.invoke('appearance:import', zipPath, replace),
-  removeAppearance: (id: string) => ipcRenderer.invoke('appearance:remove', id),
+  removeAppearance: (id: string, expected?: MarketplaceRemovalTarget) =>
+    ipcRenderer.invoke('appearance:remove', id, expected),
   clearInvalidAppearance: (expectedId: string) =>
     ipcRenderer.invoke('appearance:clear-invalid', expectedId),
   // 在线外观：下载、校验与安装都在主进程完成，渲染进程只拿 token。

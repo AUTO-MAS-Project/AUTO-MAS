@@ -3,10 +3,22 @@ import type {
   OnlineAppearanceListResult,
   OnlineAppearanceQuery,
 } from '@/core/appearance/appearance'
-import type { AppearanceCategory } from '@/core/types/mascotPack'
+import type { AppearanceCategory, AppearanceFilter } from '@/core/types/mascotPack'
 
 const OUTDATED_SCAN_PAGE_SIZE = 50
 const OUTDATED_SCAN_MAX_PAGES = 20
+
+export function matchesInstalledAppearanceIdentity(
+  item: OnlineAppearanceItem,
+  removed: OnlineAppearanceItem,
+  fallbackCategory: AppearanceFilter = 'theme'
+): boolean {
+  return (
+    (item.categoryKey ?? fallbackCategory) === (removed.categoryKey ?? 'theme') &&
+    item.fileKey === removed.fileKey &&
+    item.installed?.appearanceId === removed.installed?.appearanceId
+  )
+}
 
 const isOutdatedCatalogItem = (item: OnlineAppearanceItem): boolean =>
   item.installed !== null &&

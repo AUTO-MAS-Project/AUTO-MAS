@@ -19,7 +19,7 @@ import type {
   OnlineAppearanceVersion,
 } from '@/core/appearance/appearance'
 import { createCoverLoader, type CoverTask } from './coverLoader'
-import { loadAppearanceCatalog } from './appearanceCatalog'
+import { loadAppearanceCatalog, matchesInstalledAppearanceIdentity } from './appearanceCatalog'
 
 export const ONLINE_APPEARANCE_PAGE_SIZE = 48
 export const ONLINE_APPEARANCE_SEARCH_DEBOUNCE = 400
@@ -674,6 +674,15 @@ export function useOnlineAppearance(options: {
     }
   }
 
+  const forgetInstalled = (removed: OnlineAppearanceItem): void => {
+    items.value = items.value.map(item =>
+      matchesInstalledAppearanceIdentity(item, removed, options.categoryKey) &&
+      item.installed?.versionNo === removed.installed?.versionNo
+        ? { ...item, installed: null }
+        : item
+    )
+  }
+
   const backToList = (): void => {
     if (installing.value) return
     resetDetail()
@@ -742,6 +751,7 @@ export function useOnlineAppearance(options: {
     install,
     tryOnItem,
     backToList,
+    forgetInstalled,
   }
 }
 
