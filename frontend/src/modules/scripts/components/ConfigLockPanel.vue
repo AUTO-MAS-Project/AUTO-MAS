@@ -168,23 +168,36 @@ let sectionSequence = 0
 let clickedSection: { id: string; top: number; settled: boolean } | null = null
 let disposed = false
 
+const hasScrollableOverflowY = (el: HTMLElement): boolean => {
+  if (typeof window.getComputedStyle !== 'function') return false
+  const overflowY = window.getComputedStyle(el).overflowY
+  return overflowY === 'auto' || overflowY === 'scroll' || overflowY === 'overlay'
+}
+
+const canScrollVertically = (el: HTMLElement): boolean =>
+  hasScrollableOverflowY(el) && el.scrollHeight > el.clientHeight + 1
+
 const findScrollContainer = (root: HTMLElement): HTMLElement | null => {
+  let firstOverflowCandidate: HTMLElement | null = null
   let cursor: HTMLElement | null = root.parentElement
   while (cursor && cursor !== document.body && cursor !== document.documentElement) {
-    if (
-      cursor.matches?.('.content-area, .config-edit-shell__body, .config-edit-shell__surface')
-    ) {
+    if (canScrollVertically(cursor)) {
       return cursor
     }
-    if (typeof window.getComputedStyle === 'function') {
-      const overflowY = window.getComputedStyle(cursor).overflowY
-      if (overflowY === 'auto' || overflowY === 'scroll' || overflowY === 'overlay') {
-        return cursor
-      }
+    if (!firstOverflowCandidate && hasScrollableOverflowY(cursor)) {
+      firstOverflowCandidate = cursor
     }
     cursor = cursor.parentElement
   }
-  return document.querySelector<HTMLElement>('.content-area')
+
+  const contentArea = document.querySelector<HTMLElement>('.content-area')
+  if (contentArea && canScrollVertically(contentArea)) {
+    return contentArea
+  }
+  return (
+    firstOverflowCandidate ??
+    (contentArea && hasScrollableOverflowY(contentArea) ? contentArea : null)
+  )
 }
 
 const syncActiveSection = () => {
@@ -253,7 +266,6 @@ const detachScrollListeners = () => {
   if (listeningWindowScroll) {
     window.removeEventListener('scroll', scheduleScrollSync)
     window.removeEventListener('wheel', clearClickedSection)
-    window.removeEventListener('keydown', clearClickedSection)
     listeningWindowScroll = false
   }
 }
@@ -276,8 +288,12 @@ const attachScrollListeners = () => {
     listeningWindowScroll = true
     window.addEventListener('scroll', scheduleScrollSync, { passive: true })
     window.addEventListener('wheel', clearClickedSection, { passive: true })
-    window.addEventListener('keydown', clearClickedSection)
   }
+}
+
+const handleWindowResize = () => {
+  attachScrollListeners()
+  scheduleScrollSync()
 }
 
 const collectSections = () => {
@@ -319,6 +335,8 @@ const scrollToSection = async (item: OutlineItem, closeMobile = false) => {
     if (disposed) return
   }
 
+  attachScrollListeners()
+
   const behavior: ScrollBehavior = isInterfaceMotionActive() ? 'smooth' : 'auto'
   item.heading.focus?.({ preventScroll: true })
 
@@ -343,6 +361,8 @@ const scrollToSection = async (item: OutlineItem, closeMobile = false) => {
 }
 
 onMounted(() => {
+  window.addEventListener('keydown', clearClickedSection)
+  window.addEventListener('resize', handleWindowResize, { passive: true })
   void nextTick(() => {
     if (disposed) return
     collectSections()
@@ -361,6 +381,8 @@ onMounted(() => {
 
 onBeforeUnmount(() => {
   disposed = true
+  window.removeEventListener('keydown', clearClickedSection)
+  window.removeEventListener('resize', handleWindowResize)
   if (scanTimer !== null) window.clearTimeout(scanTimer)
   if (scrollFrame !== null && typeof cancelAnimationFrame === 'function') {
     cancelAnimationFrame(scrollFrame)

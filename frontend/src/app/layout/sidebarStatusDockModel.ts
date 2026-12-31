@@ -6,8 +6,8 @@ export type DockConnectionTone = 'online' | 'connecting' | 'offline'
 export interface DockConnectionDescriptor {
   tone: DockConnectionTone
   labelKey: string
-  badgeKey: string
-  detailKey: string
+  badgeKey: string | null
+  extraDetailKey: string | null
 }
 
 export interface DockTaskProgress {
@@ -57,28 +57,28 @@ export function resolveConnectionDescriptor(
         tone: 'online',
         labelKey: 'core.comp.scheduler',
         badgeKey: 'bootstrap.uiEnhance.wsConnected',
-        detailKey: 'bootstrap.uiEnhance.wsConnected',
+        extraDetailKey: null,
       }
     case 'connecting':
       return {
         tone: 'connecting',
         labelKey: 'bootstrap.uiEnhance.wsConnecting',
-        badgeKey: 'bootstrap.uiEnhance.wsConnecting',
-        detailKey: 'bootstrap.uiEnhance.wsConnecting',
+        badgeKey: null,
+        extraDetailKey: null,
       }
     case 'reconnecting':
       return {
         tone: 'connecting',
         labelKey: 'bootstrap.uiEnhance.wsReconnecting',
-        badgeKey: 'bootstrap.uiEnhance.wsReconnecting',
-        detailKey: 'bootstrap.uiEnhance.wsReconnecting',
+        badgeKey: null,
+        extraDetailKey: null,
       }
     case 'superseded':
       return {
         tone: 'offline',
         labelKey: 'bootstrap.uiEnhance.wsOffline',
-        badgeKey: 'bootstrap.uiEnhance.wsOffline',
-        detailKey: 'bootstrap.uiEnhance.wsSuperseded',
+        badgeKey: null,
+        extraDetailKey: 'bootstrap.uiEnhance.wsSuperseded',
       }
     case 'idle':
     case 'closed':
@@ -86,8 +86,8 @@ export function resolveConnectionDescriptor(
       return {
         tone: 'offline',
         labelKey: 'bootstrap.uiEnhance.wsOffline',
-        badgeKey: 'bootstrap.uiEnhance.wsOffline',
-        detailKey: 'bootstrap.uiEnhance.wsOffline',
+        badgeKey: null,
+        extraDetailKey: null,
       }
   }
 }

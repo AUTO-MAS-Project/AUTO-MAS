@@ -27,9 +27,6 @@
         <span class="dock-dot" :class="{ 'dock-dot--pulse': isRunning }" />
         <span class="dock-label">{{ statusLabel }}</span>
       </span>
-      <span class="dock-ws" :class="`dock-ws--${connectionDescriptor.tone}`">
-        {{ t(connectionDescriptor.badgeKey) }}
-      </span>
     </div>
 
     <template v-if="isRunning">
@@ -52,9 +49,16 @@
       </div>
     </template>
 
-    <div v-else class="dock-meta">
-      <span class="dock-meta-item" :title="deviceSummary">
-        {{ deviceSummary }}
+    <div v-else-if="connectionDescriptor.badgeKey || extraSummary" class="dock-meta">
+      <span
+        v-if="connectionDescriptor.badgeKey"
+        class="dock-ws"
+        :class="`dock-ws--${connectionDescriptor.tone}`"
+      >
+        {{ t(connectionDescriptor.badgeKey) }}
+      </span>
+      <span v-if="extraSummary" class="dock-meta-item">
+        {{ extraSummary }}
       </span>
     </div>
   </button>
@@ -124,14 +128,17 @@ const deviceStats = computed(() => {
   return { configs: rows.length, online, total }
 })
 
-const deviceSummary = computed(() => {
-  const { configs, online, total } = deviceStats.value
-  if (connectionDescriptor.value.tone !== 'online') {
-    return t(connectionDescriptor.value.detailKey)
+const extraSummary = computed(() => {
+  if (connectionDescriptor.value.extraDetailKey) {
+    return t(connectionDescriptor.value.extraDetailKey)
   }
+  if (connectionDescriptor.value.tone !== 'online') {
+    return ''
+  }
+  const { configs, online, total } = deviceStats.value
   if (total > 0) return `${t('core.games.title')} ${online}/${total}`
   if (configs > 0) return `${t('core.games.title')} · ${configs}`
-  return t(connectionDescriptor.value.detailKey)
+  return ''
 })
 
 const activeDetailText = computed(() =>
@@ -143,10 +150,15 @@ const compactTooltip = computed(() => {
     const { done, total } = activeProjection.value.progress
     return total > 0 ? `${activeDetailText.value} (${done}/${total})` : activeDetailText.value
   }
-  if (statusLabel.value === deviceSummary.value) {
-    return `${t('core.comp.scheduler')} · ${deviceSummary.value}`
+  const schedulerTitle = t('core.comp.scheduler')
+  if (connectionDescriptor.value.tone === 'online') {
+    const statusText = extraSummary.value || t('bootstrap.uiEnhance.wsConnected')
+    return `${schedulerTitle} · ${statusText}`
   }
-  return `${statusLabel.value} · ${deviceSummary.value}`
+  if (connectionDescriptor.value.extraDetailKey) {
+    return `${schedulerTitle} · ${t(connectionDescriptor.value.extraDetailKey)}`
+  }
+  return `${schedulerTitle} · ${statusLabel.value}`
 })
 </script>
 
@@ -180,21 +192,22 @@ const compactTooltip = computed(() => {
 
 .dock-header {
   display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 6px;
+  align-items: flex-start;
+  min-width: 0;
 }
 
 .dock-status {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
   min-width: 0;
+  width: 100%;
 }
 
 .dock-dot {
   width: 7px;
   height: 7px;
+  margin-top: 5px;
   border-radius: 50%;
   flex-shrink: 0;
   background: var(--ant-color-text-quaternary);
@@ -236,18 +249,20 @@ const compactTooltip = computed(() => {
 }
 
 .dock-label {
-  font-size: 11.5px;
+  flex: 1;
+  min-width: 0;
+  font-size: 12px;
   font-weight: 600;
+  line-height: 1.38;
   color: var(--ant-color-text);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  white-space: normal;
+  overflow-wrap: break-word;
 }
 
 .dock-ws {
   font-size: 10px;
   font-weight: 600;
-  line-height: 1.2;
+  line-height: 1.25;
   padding: 2px 6px;
   border-radius: 4px;
   background: var(--app-surface-panel);
@@ -326,16 +341,19 @@ const compactTooltip = computed(() => {
 
 .dock-meta {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  justify-content: space-between;
+  gap: 4px 6px;
+  min-width: 0;
   font-size: 11px;
+  line-height: 1.4;
   color: var(--ant-color-text-secondary);
 }
 
 .dock-meta-item {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  min-width: 0;
+  white-space: normal;
+  overflow-wrap: break-word;
 }
 
 .dock-compact {
@@ -349,6 +367,10 @@ const compactTooltip = computed(() => {
   align-items: center;
   justify-content: center;
   cursor: pointer;
+}
+
+.dock-compact .dock-dot {
+  margin-top: 0;
 }
 
 .dock-compact:hover {

@@ -21,36 +21,42 @@ const makeScript = (
 })
 
 describe('sidebarStatusDockModel', () => {
-  it('按连接状态映射本地化键，不复用语言错误键', () => {
+  it('按连接状态映射本地化键，无任务非在线态不重复徽章或说明，仅 superseded 附带额外原因', () => {
     expect(resolveConnectionDescriptor('open')).toEqual({
       tone: 'online',
       labelKey: 'core.comp.scheduler',
       badgeKey: 'bootstrap.uiEnhance.wsConnected',
-      detailKey: 'bootstrap.uiEnhance.wsConnected',
+      extraDetailKey: null,
     })
     expect(resolveConnectionDescriptor('connecting')).toEqual({
       tone: 'connecting',
       labelKey: 'bootstrap.uiEnhance.wsConnecting',
-      badgeKey: 'bootstrap.uiEnhance.wsConnecting',
-      detailKey: 'bootstrap.uiEnhance.wsConnecting',
+      badgeKey: null,
+      extraDetailKey: null,
     })
     expect(resolveConnectionDescriptor('reconnecting')).toEqual({
       tone: 'connecting',
       labelKey: 'bootstrap.uiEnhance.wsReconnecting',
-      badgeKey: 'bootstrap.uiEnhance.wsReconnecting',
-      detailKey: 'bootstrap.uiEnhance.wsReconnecting',
+      badgeKey: null,
+      extraDetailKey: null,
     })
     expect(resolveConnectionDescriptor('closed')).toEqual({
       tone: 'offline',
       labelKey: 'bootstrap.uiEnhance.wsOffline',
-      badgeKey: 'bootstrap.uiEnhance.wsOffline',
-      detailKey: 'bootstrap.uiEnhance.wsOffline',
+      badgeKey: null,
+      extraDetailKey: null,
+    })
+    expect(resolveConnectionDescriptor('idle')).toEqual({
+      tone: 'offline',
+      labelKey: 'bootstrap.uiEnhance.wsOffline',
+      badgeKey: null,
+      extraDetailKey: null,
     })
     expect(resolveConnectionDescriptor('superseded')).toEqual({
       tone: 'offline',
       labelKey: 'bootstrap.uiEnhance.wsOffline',
-      badgeKey: 'bootstrap.uiEnhance.wsOffline',
-      detailKey: 'bootstrap.uiEnhance.wsSuperseded',
+      badgeKey: null,
+      extraDetailKey: 'bootstrap.uiEnhance.wsSuperseded',
     })
   })
 

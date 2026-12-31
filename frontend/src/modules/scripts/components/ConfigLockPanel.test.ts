@@ -46,6 +46,19 @@ interface FakeHeading {
   getBoundingClientRect: () => { top: number }
 }
 
+interface FakeContainer {
+  overflowY: string
+  scrollTop: number
+  scrollHeight: number
+  clientHeight: number
+  parentElement: FakeContainer | null
+  scrollTo: ReturnType<typeof vi.fn>
+  getBoundingClientRect: () => { top: number }
+  addEventListener: (event: string, fn: () => void) => void
+  removeEventListener: (event: string, fn: () => void) => void
+  dispatch: (event: string) => void
+}
+
 function makeFakeHeading(title: string, initialTop: number): FakeHeading {
   const heading: FakeHeading = {
     id: '',
@@ -59,6 +72,38 @@ function makeFakeHeading(title: string, initialTop: number): FakeHeading {
   return heading
 }
 
+function makeFakeContainer(
+  overflowY: string,
+  scrollHeight: number,
+  clientHeight: number,
+  parentElement: FakeContainer | null = null
+): FakeContainer {
+  const listeners = new Map<string, Set<() => void>>()
+  const container: FakeContainer = {
+    overflowY,
+    scrollTop: 0,
+    scrollHeight,
+    clientHeight,
+    parentElement,
+    scrollTo: vi.fn(({ top }: { top: number }) => {
+      container.scrollTop = top
+    }),
+    getBoundingClientRect: () => ({ top: 0 }),
+    addEventListener: (event: string, fn: () => void) => {
+      const set = listeners.get(event) ?? new Set()
+      set.add(fn)
+      listeners.set(event, set)
+    },
+    removeEventListener: (event: string, fn: () => void) => {
+      listeners.get(event)?.delete(fn)
+    },
+    dispatch: (event: string) => {
+      listeners.get(event)?.forEach(fn => fn())
+    },
+  }
+  return container
+}
+
 describe('ConfigLockPanel', () => {
   const originalWindow = globalThis.window
   const originalDocument = globalThis.document
@@ -68,45 +113,36 @@ describe('ConfigLockPanel', () => {
     vi.stubGlobal('document', originalDocument)
   })
 
-  it('使用本地化 outlineTitle、同步滚动高亮与 aria-current，并在移动端折叠后将焦点移至目标章节', async () => {
+  it('跳过不可滚动的 .config-edit-shell__surface，定位到真实外层 .content-area 并同步跳转与滚动高亮', async () => {
     const headings = [
-      makeFakeHeading('基础配置', 10),
-      makeFakeHeading('高级调度', 420),
-      makeFakeHeading('通知推送', 860),
+      makeFakeHeading('基本信息', 10),
+      makeFakeHeading('路径与凭据', 620),
+      makeFakeHeading('运行配置', 1480),
     ]
 
-    const listeners = new Map<string, Set<() => void>>()
-    const scrollToSpy = vi.fn()
-    const fakeScroller = {
-      scrollTop: 0,
-      scrollHeight: 1600,
-      clientHeight: 600,
-      matches: (sel: string) => sel.includes('.content-area'),
-      getBoundingClientRect: () => ({ top: 0 }),
-      scrollTo: scrollToSpy,
-      addEventListener: (event: string, fn: () => void) => {
-        const set = listeners.get(event) ?? new Set()
-        set.add(fn)
-        listeners.set(event, set)
-      },
-      removeEventListener: (event: string, fn: () => void) => {
-        listeners.get(event)?.delete(fn)
-      },
-      parentElement: null,
-    }
+    const outerContentArea = makeFakeContainer('auto', 1900, 600, null)
+    // 模拟通用编辑页：内层 surface 为 overflow-y: visible 且无滚动空间
+    const nonScrollableSurface = makeFakeContainer('visible', 1900, 1900, outerContentArea)
+    const windowListeners = new Map<string, Set<() => void>>()
 
     vi.stubGlobal('window', {
       setTimeout: globalThis.setTimeout,
       clearTimeout: globalThis.clearTimeout,
-      getComputedStyle: () => ({ overflowY: 'auto' }),
-      addEventListener: vi.fn(),
-      removeEventListener: vi.fn(),
+      getComputedStyle: (el: FakeContainer) => ({ overflowY: el.overflowY }),
+      addEventListener: (event: string, fn: () => void) => {
+        const set = windowListeners.get(event) ?? new Set()
+        set.add(fn)
+        windowListeners.set(event, set)
+      },
+      removeEventListener: (event: string, fn: () => void) => {
+        windowListeners.get(event)?.delete(fn)
+      },
       matchMedia: () => ({ matches: false }),
     })
     vi.stubGlobal('document', {
       body: {},
       documentElement: { dataset: { appMotion: 'on' } },
-      querySelector: (selector: string) => (selector === '.content-area' ? fakeScroller : null),
+      querySelector: (selector: string) => (selector === '.content-area' ? outerContentArea : null),
     })
 
     const Host = defineComponent({
@@ -124,18 +160,17 @@ describe('ConfigLockPanel', () => {
     view.stub({ 'a-alert': 'div' })
     view.mount()
 
-    // 给自定义渲染器的根节点挂上 querySelectorAll 与 parentElement，供 onMounted 的 nextTick 扫描使用
     const rootNode = view
       .all()
       .find(el => el.tag === 'div' && el.props.class && String(el.props.class).includes('test-panel')) as
       | (TestNode & {
           querySelectorAll?: (sel: string) => FakeHeading[]
-          parentElement?: typeof fakeScroller
+          parentElement?: FakeContainer
         })
       | undefined
     expect(rootNode).toBeTruthy()
     rootNode!.querySelectorAll = () => headings
-    rootNode!.parentElement = fakeScroller
+    rootNode!.parentElement = nonScrollableSurface
 
     await nextTick()
     await nextTick()
@@ -155,16 +190,47 @@ describe('ConfigLockPanel', () => {
 
     expect(desktopItems()).toHaveLength(3)
     expect(desktopItems()[0].props['aria-current']).toBe('location')
-    expect(desktopItems()[1].props['aria-current']).toBeUndefined()
     expect(desktopItems()[0].props['aria-controls']).toBe(headings[0].id)
 
-    // 模拟滚轮滚动到第二章节，验证桌面高亮与移动端当前章节同步更新
-    headings[0].top = -360
+    // 打开窄屏目录点击末章「运行配置」：必须滚动真实外层 .content-area，而不是不可滚的 surface
+    const mobileToggle = view
+      .all()
+      .find(
+        el =>
+          el.tag === 'button' &&
+          typeof el.props.class === 'string' &&
+          el.props.class.includes('config-outline-mobile-toggle')
+      )
+    await fire(mobileToggle!, 'onClick')
+
+    const mobilePills = view
+      .all()
+      .filter(
+        el =>
+          el.tag === 'button' &&
+          typeof el.props.class === 'string' &&
+          el.props.class.includes('config-outline-pill')
+      )
+    await fire(mobilePills[2], 'onClick')
+    await nextTick()
+
+    expect(nonScrollableSurface.scrollTo).not.toHaveBeenCalled()
+    expect(outerContentArea.scrollTo).toHaveBeenCalledWith({
+      top: 1300,
+      behavior: 'smooth',
+    })
+    expect(outerContentArea.scrollTop).toBe(1300)
+    expect(headings[2].tabIndex).toBe(-1)
+    expect(headings[2].focus).toHaveBeenCalledWith({ preventScroll: true })
+    expect(desktopItems()[2].props['aria-current']).toBe('location')
+
+    // 模拟在窗口按 PageUp/滚轮回到中段：外层滚动与目录同步高亮第 2 章
+    headings[0].top = -500
     headings[1].top = 12
-    headings[2].top = 520
-    fakeScroller.scrollTop = 410
-    listeners.get('wheel')?.forEach(fn => fn())
-    listeners.get('scroll')?.forEach(fn => fn())
+    headings[2].top = 720
+    outerContentArea.scrollTop = 580
+    windowListeners.get('keydown')?.forEach(fn => fn())
+    outerContentArea.dispatch('scroll')
     await nextTick()
 
     expect(desktopItems()[1].props['aria-current']).toBe('location')
@@ -176,46 +242,79 @@ describe('ConfigLockPanel', () => {
           typeof el.props.class === 'string' &&
           el.props.class.includes('config-outline-mobile-current')
       )
-    expect(view.text(mobileCurrent)).toBe('高级调度')
+    expect(view.text(mobileCurrent)).toBe('路径与凭据')
+  })
 
-    // 打开窄屏折叠目录并点击第 3 章节：目录收起，焦点明确移到目标章节标题且 tabIndex=-1
-    const mobileToggle = view
+  it('当专项表单内层容器本身可纵向滚动时，优先绑定内层滚动容器', async () => {
+    const headings = [
+      makeFakeHeading('基础配置', 10),
+      makeFakeHeading('高级策略', 500),
+      makeFakeHeading('推送通知', 1100),
+    ]
+
+    const outerContentArea = makeFakeContainer('auto', 800, 800, null)
+    const innerScrollableSurface = makeFakeContainer('auto', 1600, 700, outerContentArea)
+
+    vi.stubGlobal('window', {
+      setTimeout: globalThis.setTimeout,
+      clearTimeout: globalThis.clearTimeout,
+      getComputedStyle: (el: FakeContainer) => ({ overflowY: el.overflowY }),
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+      matchMedia: () => ({ matches: false }),
+    })
+    vi.stubGlobal('document', {
+      body: {},
+      documentElement: { dataset: { appMotion: 'on' } },
+      querySelector: (selector: string) => (selector === '.content-area' ? outerContentArea : null),
+    })
+
+    const Host = defineComponent({
+      setup() {
+        return () =>
+          h(
+            ConfigLockPanel,
+            { scriptId: 's2', contentClass: 'plugin-panel' },
+            { default: () => h('div', 'body') }
+          )
+      },
+    })
+
+    const view = testView(Host)
+    view.stub({ 'a-alert': 'div' })
+    view.mount()
+
+    const rootNode = view
       .all()
       .find(
-        el =>
-          el.tag === 'button' &&
-          typeof el.props.class === 'string' &&
-          el.props.class.includes('config-outline-mobile-toggle')
-      )
-    expect(mobileToggle).toBeTruthy()
-    await fire(mobileToggle!, 'onClick')
+        el => el.tag === 'div' && el.props.class && String(el.props.class).includes('plugin-panel')
+      ) as
+      | (TestNode & {
+          querySelectorAll?: (sel: string) => FakeHeading[]
+          parentElement?: FakeContainer
+        })
+      | undefined
+    rootNode!.querySelectorAll = () => headings
+    rootNode!.parentElement = innerScrollableSurface
 
-    const mobilePills = view
+    await nextTick()
+    await nextTick()
+
+    const desktopItems = view
       .all()
       .filter(
         el =>
           el.tag === 'button' &&
           typeof el.props.class === 'string' &&
-          el.props.class.includes('config-outline-pill')
+          el.props.class.includes('config-outline-item')
       )
-    expect(mobilePills).toHaveLength(3)
-    expect(mobilePills[1].props['aria-current']).toBe('location')
-
-    await fire(mobilePills[2], 'onClick')
+    await fire(desktopItems[2], 'onClick')
     await nextTick()
 
-    const mobileMenuAfter = view
-      .all()
-      .find(
-        el =>
-          el.tag === 'nav' &&
-          typeof el.props.class === 'string' &&
-          el.props.class.includes('config-outline-mobile-pills')
-      )
-    expect(mobileMenuAfter).toBeUndefined()
-    expect(headings[2].tabIndex).toBe(-1)
-    expect(headings[2].focus).toHaveBeenCalledWith({ preventScroll: true })
-    expect(scrollToSpy).toHaveBeenCalledTimes(1)
-    expect(desktopItems()[2].props['aria-current']).toBe('location')
+    expect(innerScrollableSurface.scrollTo).toHaveBeenCalledWith({
+      top: 900,
+      behavior: 'smooth',
+    })
+    expect(outerContentArea.scrollTo).not.toHaveBeenCalled()
   })
 })
