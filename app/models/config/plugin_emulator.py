@@ -131,15 +131,8 @@ class EmulatorDeviceEntry(GameDeviceEntry):
 
     @trigger_field("action.delete_instance", finish_on_cancel=True)
     async def on_delete_instance(self) -> None:
-        """以用户触发器身份请求模拟器控制器删除当前实例，成功后条目留作墓碑。
-
-        保留 UUID 与原生编号占位，再次发现同编号时复用。闲置引用立即解除；
-        占用中的引用延后清理，清理完成前不能恢复该编号。删除失败直接上抛。
-        """
-        from app.core.game_manager import GameManager
-
+        """删除实例并保留其编号，账号和托管可以在实例恢复后继续使用原绑定。"""
         await self._control.delete_instance(self.uid, ticket=TRIGGER_TICKET)
-        await GameManager.repair_dangling_bindings()
 
     @ui_visibility("action.install_app")
     def _vis_install_app(self) -> UiVisibility:

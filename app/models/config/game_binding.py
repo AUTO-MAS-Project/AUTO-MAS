@@ -90,9 +90,7 @@ class _GameBindingFields(ConfigGroup):
             or entry.activation_state == NodeState.INACTIVE
         ):
             return value
-        # 盘上已有的绑定加载时放行：目标已删除（ref 回落为「-」）、设备已不存在
-        # 或是墓碑（托管配置保存后删掉的实例），都由宿主随后规整；在这里拒绝
-        # 会让整条托管读不进来。用户保存时照旧拒绝。
+        # 启动时保留已消失设备的 UID，待同编号设备恢复。新选择仍需校验归属。
         loading = entry.activation_state == NodeState.INITIALIZING
         game_id = info.data.get("game_id")
         if game_id == "@parent":
@@ -102,7 +100,7 @@ class _GameBindingFields(ConfigGroup):
             )
         if game_id is None or game_id == "-":
             if loading and game_id == "-":
-                return value
+                return "-"
             raise ValueError("选择设备前须先选择游戏目标")
         game = config_manager.get_collection("games").get(game_id)
         if game is None or value not in game.devices:
@@ -138,21 +136,6 @@ class AccountGameBinding(_GameBindingFields):
         ),
     ] = Field(default="-", description="游戏目标；@parent 继承托管，- 不订阅")
 
-    @field_validator("game_id")
-    @classmethod
-    def validate_parent_binding(cls, value, info: ValidationInfo):
-        entry = (info.context or {}).get("entry")
-        if (
-            value != "@parent"
-            or entry is None
-            or entry.activation_state == NodeState.INACTIVE
-        ):
-            return value
-        parent = entry.parent.parent if entry.parent is not None else None
-        if not isinstance(parent, GameBindingOwner) or parent.game.game_id == "-":
-            raise ValueError("托管未选择游戏，账号不能继承")
-        return value
-
 
 class GameBindingOwner(ConfigEntry):
     game: Annotated[GameBinding | AccountGameBinding, _TaskField.BINDING] = Field(
@@ -162,38 +145,27 @@ class GameBindingOwner(ConfigEntry):
     @virtual_field("ui.hints")
     def _get_ui_hints(self) -> UiHintsMap:
         hints = super()._get_ui_hints()
-        if not isinstance(self.game, AccountGameBinding) or self.parent is None:
-            return hints
-        script = self.parent.parent
-        if (
-            not isinstance(script, GameBindingOwner)
-            or script._ui_visibility("game", "game_id") == UiVisibility.HIDE
-            or script.game.game_id == "-"
-            or script.game.device_id == "-"
-        ):
-            return hints
+        from app.core import Config, GameManager
 
-        games = config_manager.get_collection("games")
-        parent = games.get(script.game.game_id)
-        if parent is None:
-            return hints
-        # 客户端由托管独占，模拟器可在允许并发时另选设备。只过滤候选，保留旧绑定。
-        excluded = {
-            str(game.uid)
-            for game in games.values()
-            if (game.uid == parent.uid and game.info.type == "client")
-            or (
-                not parent.info.concurrent_execution
-                and not game.info.concurrent_execution
-            )
-        }
-        for hint in hints.get("game", []):
-            if hint["field"] == "game_id":
-                hint["options"] = [
-                    item
-                    for item in hint.get("options") or []
-                    if item["value"] not in excluded
-                ]
+        script = self
+        if isinstance(self.game, AccountGameBinding):
+            if self.parent is None or not isinstance(
+                self.parent.parent, GameBindingOwner
+            ):
+                return hints
+            script = self.parent.parent
+        for hint in hints.get("game", ()):
+            if hint["field"] != "game_id":
+                continue
+            games = config_manager.get_collection("games")
+            # 同设备是否复用、不同设备是否冲突，取决于派发时实际持有的凭证。
+            hint["options"] = [
+                option
+                for option in hint.get("options") or []
+                if option["value"] in ("-", "@parent")
+                or GameManager.game_type_key(games[option["value"]]) != "avd"
+                or Config.script_supports_mod_avd(script)
+            ]
         return hints
 
     @virtual_field("game.expect")
@@ -233,23 +205,13 @@ class GameBindingOwner(ConfigEntry):
 
     @staticmethod
     async def on_target_changed(sender, event):
-        if sender.game.game_id == "-" and not isinstance(
-            sender.game, AccountGameBinding
-        ):
-            from app.models.script_access import script_users
-
-            for user in script_users(sender).values():
-                if user.game.game_id == "@parent":
-                    user.game.game_id = "-"
-                    user.game.device_id = "-"
-                    await user.commit()
         if sender.game.game_id != "-" and sender.game.unavailable_reason:
             sender.game.unavailable_reason = ""
             await sender.commit()
 
     @staticmethod
     async def on_device_changed(sender, event):
-        """所绑定设备被删除后保留目标，重新选中设备即视为已处理。"""
+        """旧存档的设备已失效时，重新选中设备即视为已处理。"""
         if sender.game.device_id != "-" and sender.game.unavailable_reason:
             sender.game.unavailable_reason = ""
             await sender.commit()

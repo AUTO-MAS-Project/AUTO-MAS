@@ -100,10 +100,10 @@ const formatRecordTime = (date: string) => formatHistoryDateTime(date)
 .record-list-panel {
   display: flex;
   flex-direction: column;
-  background: var(--ant-color-bg-container);
-  border-radius: 12px;
-  border: 1px solid var(--ant-color-border-secondary);
-  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.04);
+  background: var(--app-appearance-surface-bg, var(--app-surface-panel));
+  border-radius: var(--app-radius-card, 12px);
+  border: 1px solid var(--app-page-surface-border-color, var(--app-border));
+  box-shadow: var(--app-page-surface-shadow, var(--app-shadow-island));
   overflow: hidden;
   flex: 1;
   min-height: 200px;

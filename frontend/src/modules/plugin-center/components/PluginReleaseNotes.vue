@@ -1,15 +1,14 @@
 <script setup lang="ts">
-import { ref } from 'vue'
+import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { CaretDownOutlined, CaretUpOutlined } from '@ant-design/icons-vue'
-import MarkdownIt from 'markdown-it'
 import type { PluginReleaseNote } from '@/api/models/PluginReleaseNote'
+import { prepareReleaseNotes } from './releaseNotesMarkdown'
 
-defineProps<{ notes: readonly PluginReleaseNote[]; upgrade?: boolean }>()
+const props = defineProps<{ notes: readonly PluginReleaseNote[]; upgrade?: boolean }>()
 const { t } = useI18n()
 const open = ref(false)
-// 插件正文来自外部仓库，只展示排版和文本，不加载外部图片或提供页内导航。
-const markdown = new MarkdownIt({ html: false }).disable(['image', 'link', 'autolink', 'reference'])
+const renderedNotes = computed(() => prepareReleaseNotes(props.notes))
 </script>
 
 <template>
@@ -27,11 +26,12 @@ const markdown = new MarkdownIt({ html: false }).disable(['image', 'link', 'auto
         <CaretUpOutlined v-if="open" /><CaretDownOutlined v-else />
       </a-button>
     </div>
-    <div v-if="open && notes.length" class="release-notes-body">
-      <section v-for="note in notes" :key="note.version">
-        <strong>{{ note.version }}</strong>
+    <div v-if="open && renderedNotes.length" class="release-notes-body">
+      <section v-for="entry in renderedNotes" :key="entry.note.version">
+        <strong>{{ entry.note.version }}</strong>
         <!-- eslint-disable-next-line vue/no-v-html -- Markdown 关闭 HTML、图片和链接，文本由渲染器转义。 -->
-        <div class="release-markdown" v-html="markdown.render(note.body)" />
+        <div v-if="entry.html" class="release-markdown" v-html="entry.html" />
+        <p v-else class="release-notes-empty">{{ t('core.plugins.updates.noReleaseNotes') }}</p>
       </section>
       <small v-if="upgrade">{{ t('core.plugins.releaseNotesLimit') }}</small>
     </div>
@@ -57,6 +57,11 @@ const markdown = new MarkdownIt({ html: false }).disable(['image', 'link', 'auto
 }
 .release-notes-body small {
   color: var(--ant-color-text-secondary);
+}
+.release-notes-empty {
+  margin: 4px 0 0;
+  color: var(--ant-color-text-secondary);
+  font-size: 13px;
 }
 .release-markdown :deep(ul),
 .release-markdown :deep(ol) {

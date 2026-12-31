@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import {
   CheckOutlined,
   CloseOutlined,
@@ -14,6 +14,41 @@ defineOptions({ name: 'AppearanceTryOnDock' })
 
 const { t } = useI18n()
 const tryOn = useAppearanceTryOnStore()
+const dockRef = ref<HTMLElement | null>(null)
+let resizeObserver: ResizeObserver | null = null
+
+const isVisible = computed(() => Boolean(tryOn.active && tryOn.session))
+
+const syncDockClearance = (): void => {
+  if (typeof document === 'undefined') return
+  const root = document.documentElement
+  if (!isVisible.value) {
+    root.classList.remove('appearance-tryon-active')
+    root.style.removeProperty('--app-tryon-dock-clearance')
+    return
+  }
+  const height = dockRef.value?.getBoundingClientRect().height ?? 76
+  root.classList.add('appearance-tryon-active')
+  root.style.setProperty('--app-tryon-dock-clearance', `${Math.ceil(height + 24)}px`)
+}
+
+watch(
+  isVisible,
+  async visible => {
+    resizeObserver?.disconnect()
+    if (!visible) {
+      syncDockClearance()
+      return
+    }
+    await nextTick()
+    syncDockClearance()
+    if (dockRef.value && typeof ResizeObserver !== 'undefined') {
+      resizeObserver = new ResizeObserver(syncDockClearance)
+      resizeObserver.observe(dockRef.value)
+    }
+  },
+  { immediate: true }
+)
 
 const subtitle = computed(() => {
   const current = tryOn.session
@@ -63,12 +98,24 @@ onMounted(() => {
 onBeforeUnmount(() => {
   window.removeEventListener('pointerup', endCompare)
   window.removeEventListener('blur', endCompare)
+  resizeObserver?.disconnect()
+  resizeObserver = null
+  if (typeof document !== 'undefined') {
+    document.documentElement.classList.remove('appearance-tryon-active')
+    document.documentElement.style.removeProperty('--app-tryon-dock-clearance')
+  }
 })
 </script>
 
 <template>
-  <Transition name="tryon-dock">
-    <div v-if="tryOn.active && tryOn.session" class="tryon-dock" role="region" aria-live="polite">
+  <Transition name="tryon-dock" @after-enter="syncDockClearance" @after-leave="syncDockClearance">
+    <div
+      v-if="tryOn.active && tryOn.session"
+      ref="dockRef"
+      class="tryon-dock"
+      role="region"
+      aria-live="polite"
+    >
       <div class="tryon-dock-left">
         <img
           v-if="tryOn.session.coverUrl"
