@@ -131,6 +131,10 @@ export function useGamesApi() {
     remove: (row: GameRow) =>
       change(row, 'delete', () => Service.deleteGameApiGamesDeletePost({ gameId: row.uid })),
     search: () => change('unknown', 'search', () => Service.searchGamesApiGamesSearchPost()),
+    searchPaths: async (type: string, signal: AbortSignal) =>
+      checkedGameResponse(
+        await queryRequest(signal, () => Service.searchGamePathsApiGamesSearchPathsPost({ type }))
+      ),
     importFound: (uid: string) =>
       change('unknown', 'import', () => Service.importGameApiGamesImportPost({ gameId: uid })),
   }

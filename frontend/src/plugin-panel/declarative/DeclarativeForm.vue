@@ -275,7 +275,14 @@ function fieldBindings(group: string, hint: DeclarativeHint) {
                   class="config-field-grid-item"
                   :style="{ '--config-field-span': configurationFieldSpan(hint) }"
                   @update:value="emit('update:value', section.group.name, hint.field ?? '', $event)"
-                />
+                >
+                  <template
+                    v-if="$slots[`field-action-${section.group.name}-${hint.field}`]"
+                    #append
+                  >
+                    <slot :name="`field-action-${section.group.name}-${hint.field}`" />
+                  </template>
+                </DeclarativeField>
               </div>
             </div>
           </SectionCard>

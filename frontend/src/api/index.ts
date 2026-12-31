@@ -118,6 +118,8 @@ export type { GameEntryDocument } from './models/GameEntryDocument';
 export type { GameGetIn } from './models/GameGetIn';
 export type { GameGetOut } from './models/GameGetOut';
 export type { GameIdIn } from './models/GameIdIn';
+export type { GamePathSearchIn } from './models/GamePathSearchIn';
+export type { GamePathSearchOut } from './models/GamePathSearchOut';
 export type { GameSearchOut } from './models/GameSearchOut';
 export type { GameSettingsIn } from './models/GameSettingsIn';
 export type { GameSettingsOut } from './models/GameSettingsOut';
