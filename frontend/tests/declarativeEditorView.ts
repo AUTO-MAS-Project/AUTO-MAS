@@ -48,6 +48,39 @@ export async function editorView(path: string, client: QueryClient) {
     NoData: 'empty',
   })
   view.app.component(
+    'ASwitch',
+    defineComponent({
+      inheritAttrs: false,
+      props: {
+        checked: { type: Boolean, default: false },
+        disabled: { type: Boolean, default: false },
+        checkedChildren: { type: String, default: undefined },
+        unCheckedChildren: { type: String, default: undefined },
+      },
+      emits: ['change', 'update:checked'],
+      setup(props, { attrs, emit }) {
+        return () =>
+          h(
+            'button',
+            {
+              ...attrs,
+              type: 'button',
+              role: 'switch',
+              'aria-checked': props.checked,
+              disabled: props.disabled,
+              onClick: () => {
+                if (props.disabled) return
+                const next = !props.checked
+                emit('update:checked', next)
+                emit('change', next)
+              },
+            },
+            props.checked ? props.checkedChildren : props.unCheckedChildren
+          )
+      },
+    })
+  )
+  view.app.component(
     'APopover',
     defineComponent(
       (_, { slots }) =>

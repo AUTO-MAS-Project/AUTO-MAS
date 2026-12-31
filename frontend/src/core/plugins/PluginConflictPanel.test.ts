@@ -6,6 +6,28 @@ import { fire, testView } from '../../../tests/vueRenderer'
 import zhCN from '@/core/i18n/bootstrap/zh-CN.json'
 import PluginConflictPanel from './PluginConflictPanel.vue'
 
+const AlertStub = defineComponent({
+  props: {
+    type: { type: String, default: undefined },
+    message: { type: String, default: undefined },
+  },
+  setup(props, { slots }) {
+    return () =>
+      h('div', { role: 'alert', 'data-type': props.type }, [
+        props.message,
+        slots.description?.(),
+      ])
+  },
+})
+
+const CollapseStub = defineComponent((_, { slots }) => () => h('details', slots.default?.()))
+const CollapsePanelStub = defineComponent({
+  props: { header: { type: String, default: undefined } },
+  setup(props, { slots }) {
+    return () => h('div', [h('summary', props.header), slots.default?.()])
+  },
+})
+
 it('显示约束和受影响数据，重新预检只传用户勾选的卸载项', async () => {
   const requestPreview = vi.fn()
   const affectedData = { scripts: 2, plans: 1, games: 0 }
@@ -228,6 +250,10 @@ it.each([
     view.app.use(
       createI18n({ legacy: false, locale: 'zh-CN', messages: { 'zh-CN': { bootstrap: zhCN } } })
     )
+    view.app.component('AAlert', AlertStub)
+    view.app.component('ACollapse', CollapseStub)
+    view.app.component('ACollapsePanel', CollapsePanelStub)
+    view.stub({ ATag: 'span' })
     view.mount()
     try {
       expect(view.text()).toContain(title)
@@ -268,6 +294,10 @@ it('全部查询失败展示访问错误，技术信息折叠，不产生卸载�
   view.app.use(
     createI18n({ legacy: false, locale: 'zh-CN', messages: { 'zh-CN': { bootstrap: zhCN } } })
   )
+  view.app.component('AAlert', AlertStub)
+  view.app.component('ACollapse', CollapseStub)
+  view.app.component('ACollapsePanel', CollapsePanelStub)
+  view.stub({ ATag: 'span' })
   view.mount()
   try {
     expect(view.text()).toContain('下载源拒绝访问')
@@ -298,7 +328,10 @@ it('备份空间不足时直接显示容量提示，无需展开技术信息', (
         })
     )
   )
-  view.stub({ AButton: 'button' })
+  view.app.component('AAlert', AlertStub)
+  view.app.component('ACollapse', CollapseStub)
+  view.app.component('ACollapsePanel', CollapsePanelStub)
+  view.stub({ AButton: 'button', ATag: 'span' })
   view.app.use(
     createI18n({ legacy: false, locale: 'zh-CN', messages: { 'zh-CN': { bootstrap: zhCN } } })
   )
