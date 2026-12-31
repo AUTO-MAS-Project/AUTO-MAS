@@ -38,6 +38,20 @@ it('同帧只上报最新位置，失败后允许重报，重新启动可强制�
   }
 })
 
+it('取消接管不显示警告，重试时请求失败才提示切换失败', async () => {
+  const scope = effectScope()
+  const request = vi.fn().mockResolvedValueOnce('cancelled').mockRejectedValueOnce(new Error())
+  try {
+    const control = scope.run(() => useSessionPreviewControl(() => 'manual', request))!
+    await control.changeControlMode('mas')
+    expect(control.controlNotice.value).toBeUndefined()
+    await control.changeControlMode('mas')
+    expect(control.controlNotice.value).toBe('failed')
+  } finally {
+    scope.stop()
+  }
+})
+
 it('切换期间防止重复操作，旧会话的回执不会覆盖新会话的失败提示', async () => {
   const scope = effectScope()
   const session = ref(1)
