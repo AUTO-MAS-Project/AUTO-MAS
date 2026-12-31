@@ -571,12 +571,19 @@ class _GameManager:
     async def on_devices_changed(
         sender: ConfigCollection, event: CollectionChangeEvent
     ) -> None:
-        """同编号设备沿用 UUID，不能沿用旧实例的模拟器基准。"""
-        if is_worker() or not isinstance(sender.parent, ManagedEmulatorEntry):
+        """同编号新设备可沿用绑定，但不能继承旧实例的订阅或模拟器基准。"""
+        game = sender.parent
+        if is_worker() or not isinstance(game, GameEntry):
             return
         assert event.uid is not None
+        if (
+            event.kind == "add"
+            and game._game_control is not None
+            and game._control.device_usage(event.uid) is not None
+        ):
+            raise ValueError("同编号的原设备仍在使用，请在退订后刷新")
         await _GameManager._clear_device_baseline(
-            sender.parent, event.uid, required=event.kind == "add"
+            game, event.uid, required=event.kind == "add"
         )
 
     @staticmethod

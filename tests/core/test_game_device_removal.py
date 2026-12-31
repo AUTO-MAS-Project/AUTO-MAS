@@ -263,10 +263,12 @@ async def test_general_account_reports_removed_device_only_for_affected_account(
     )
     assert await GeneralManager.check(manager) == "Pass"
 
-    async def check(account):
-        _, info, task = await create_runtime_tree(
+    async def check(account, *, queued=False):
+        root, info, task = await create_runtime_tree(
             script_id=str(script.uid), user_id=str(account.uid)
         )
+        if queued:
+            info._run_days = (root._schedule_day,)
         await info.set_current_index(0)
         ticket, handle = (
             await acquire_configured_device(
@@ -289,6 +291,14 @@ async def test_general_account_reports_removed_device_only_for_affected_account(
                 await GameManager.unsubscribe(ticket)
 
     start = datetime.now(UTC4).date()
+    # 达限的定时任务不需要设备，不得为它写失败历史。手动执行仍应报告设备失效。
+    script.Run.ProxyTimesLimit = 1
+    await script.commit()
+    world.user.Data.ProxyTimes = 1
+    world.user.Data.LastProxyDate = datetime.now(UTC4)
+    await world.user.commit()
+    reason, skipped = await check(world.user, queued=True)
+    assert skipped.status == "跳过" and "上限" in reason
     reason, failed = await check(world.user)
     assert failed.status == "异常" and "设备已失效" in reason
     assert reason in failed.result
@@ -742,6 +752,32 @@ async def test_rebuild_refresh_keeps_target_locked_without_blocking_other_config
     assert game.info.path == path
     assert game._control is not previous
     assert not game.is_locked
+
+
+@pytest.mark.asyncio
+async def test_same_index_replacement_waits_for_original_device_release(world):
+    """即使从未保存基准，同号新实例也不能拿旧票跳过订阅期的设备准备。"""
+    game, uid = world.game, world.removed.uid
+    game.info.baselines = {}
+    await game.commit()
+    control, ticket = await GameManager.subscribe(game.uid, subscriber_id=uuid4())
+    try:
+        await control.subscribe_device(ticket, uid, "正在使用旧实例")
+        world.vendor.instances.pop("1")
+        await control.refresh()
+        assert uid not in game.devices
+        world.vendor.instances["1"] = "replacement"
+        with pytest.raises(ConfigAggregateError, match="使用"):
+            await control.refresh()
+        assert uid not in game.devices
+        assert world.kept.uid in game.devices
+    finally:
+        await GameManager.unsubscribe(ticket)
+
+    await control.refresh()
+    assert game.devices[uid].info.name == "replacement"
+    assert control.device_usage(uid) is None
+    assert_retained(world.user, game, uid)
 
 
 @pytest.mark.asyncio
