@@ -268,7 +268,7 @@
     "retryOriginalPreview": "Vorabprüfung mit vorheriger Auswahl wiederholen",
     "retryInstall": "Installation erneut testen",
     "previewReady": "Paketänderungen und betroffene Daten prüfen",
-    "runtimeUnsupported": "Diese Version von Runtime kann den Precheck nicht mit der Deinstallationsauswahl erneut ausführen.",
+    "runtimeUnsupported": "Die Paketverwaltung erfordert eine Desktop-Runtime mit Stapelverarbeitung.",
     "dependencyChanges": "Geänderte Abhängigkeiten ({count})",
     "resolvedPackages": "Endgültige Paketänderungen",
     "exitRepair": "Reparatur der Ausfahrt",
@@ -554,5 +554,26 @@
     "pluginPanelUnavailable": "Die Plugin-Oberfläche ist nicht verfügbar.",
     "settingsLoadFailed": "Einstellungen können nicht geladen werden",
     "pluginPanelFallback": "Das Plugin-Panel ist nicht verfügbar. Verwendung des integrierten Editors."
+  },
+  "uiEnhance": {
+    "interfaceMotion": "UI-Bewegung & Seitenübergänge",
+    "interfaceMotionTip": "Aktiviert kontinuierliche Navigationsanzeige, taktiles Feedback und gerichtete Seitenübergänge",
+    "interfaceMotionSaveFailed": "Bewegungseinstellung konnte nicht gespeichert werden",
+    "outlineTitle": "Abschnitte",
+    "outlineJump": "Zu Abschnitt springen",
+    "queueSummary": "{items} Aufgaben · {times} Zeitpläne",
+    "gamesConfigs": "Ziele",
+    "gamesOnline": "Online-Instanzen",
+    "gamesRunning": "Aktive Vorgänge",
+    "historySummary": "{total} Einträge · {ok} OK · {fail} Fehler",
+    "historyStorageWarnings": "{count} mit Speicherwarnung",
+    "historyLatestPreview": "Vorschau des letzten Eintrags",
+    "historySelectedPreview": "Ausgewählter Eintrag",
+    "historyOpenLog": "Vollständiges Protokoll öffnen",
+    "wsConnected": "Verbunden",
+    "wsConnecting": "Verbinden",
+    "wsReconnecting": "Erneut verbinden",
+    "wsOffline": "Offline",
+    "wsSuperseded": "Von anderem Fenster übernommen"
   }
 }

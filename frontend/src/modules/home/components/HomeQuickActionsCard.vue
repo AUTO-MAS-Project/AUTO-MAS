@@ -54,7 +54,7 @@ const quickActions = computed(() => [
     icon: CalendarOutlined,
   },
   {
-    title: t('core.home.quick.emulators'),
+    title: t('core.games.title'),
     description: t('core.home.quick.emulatorsDesc'),
     path: '/games',
     icon: DatabaseOutlined,
@@ -103,13 +103,14 @@ const quickActions = computed(() => [
 }
 
 .quick-action:hover {
-  color: var(--ant-color-primary);
+  color: var(--app-primary-text, var(--ant-color-primary));
+  background: var(--app-bg-hover);
   transform: translateY(-1px);
 }
 
 .quick-action:focus-visible {
   outline: 2px solid var(--ant-color-primary);
-  outline-offset: 2px;
+  outline-offset: -2px;
 }
 
 .quick-action-icon {
@@ -119,10 +120,19 @@ const quickActions = computed(() => [
   align-items: center;
   justify-content: center;
   flex: 0 0 42px;
-  color: var(--ant-color-primary);
-  border: 1px solid var(--ant-color-border-secondary);
-  border-radius: 8px;
+  color: var(--app-primary-text, var(--ant-color-primary));
+  background: var(--app-primary-soft);
+  border: 1px solid var(--app-primary-border);
+  border-radius: 10px;
   font-size: 20px;
+  transition:
+    background-color var(--app-dur-fast) var(--app-ease),
+    transform var(--app-dur-fast) var(--app-ease);
+}
+
+.quick-action:hover .quick-action-icon {
+  background: var(--app-primary-soft-hover);
+  transform: scale(1.04);
 }
 
 .quick-action-text {

@@ -2,6 +2,11 @@ import { isDevelopmentEnvironment as isDev, isRemoteWeb } from '@/core/runtime/e
 import type { DesktopMascotTaskHostAPI } from '@/core/types/desktopMascot'
 import type { ElectronAPI } from '@/core/types/electron'
 import { getDefaultHttpEndpoint, getDefaultWebSocketEndpoint } from '@/core/runtime/backendEndpoint'
+import {
+  createDemoElectronAPIOverrides,
+  installBrowserDemoMock,
+  isBrowserDemoMode,
+} from '@/core/runtime/browserDemoMock'
 
 type BrowserDevWindow = Window & { __AUTO_MAS_BROWSER_DEV_MODE__?: boolean }
 type Logger = ReturnType<ElectronAPI['getLogger']>
@@ -189,12 +194,17 @@ if (isRemoteWeb && !window.electronAPI) {
   }
 } else if (import.meta.env.DEV && isDev && !window.electronAPI) {
   ;(window as BrowserDevWindow).__AUTO_MAS_BROWSER_DEV_MODE__ = true
+  const demoMode = isBrowserDemoMode()
   window.electronAPI = {
     ...browserDevElectronAPI,
+    ...(demoMode ? createDemoElectronAPIOverrides() : {}),
     async verifyMysteryAccessCode(accessCode, context) {
       const { verifyMysteryAccessCode } =
         await import('../../../electron/services/mysteryAccessCode')
       return verifyMysteryAccessCode(accessCode, context)
     },
+  }
+  if (demoMode) {
+    installBrowserDemoMock()
   }
 }

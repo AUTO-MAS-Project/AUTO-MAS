@@ -169,7 +169,7 @@ async def _report_install_progress(
 
 def _install_dir() -> Path:
     """安装目录：MAS 用户数据目录，跟随 MAS 本体而不是 repo/ 资源目录。"""
-    return Config.data_path / "fluxdown" / "bin"
+    return Config.cache_path / "fluxdown" / "bin"
 
 
 def _platform_asset() -> tuple[str, str, str]:
@@ -711,10 +711,12 @@ def _can_write_directory(directory: Path) -> bool:
 def _choose_install_target(configured_path: str) -> tuple[Path, bool]:
     """优先补齐已有的用户安装目录；历史 MAS 目录迁移到统一数据目录。"""
     managed = _install_dir()
-    legacy = Config.data_path / "fluxdown-cli"
+    legacy = {
+        (Config.data_path / name).resolve() for name in ("fluxdown-cli", "fluxdown/bin")
+    }
 
     def available(directory: Path) -> bool:
-        if directory == legacy:
+        if directory.resolve() in legacy:
             return False
         return any(
             (directory / name).is_file()
@@ -765,8 +767,10 @@ def _choose_install_target(configured_path: str) -> tuple[Path, bool]:
     )
     for candidate in detected["candidates"]:
         directory = Path(candidate["path"])
-        if (directory / "fluxdown-desktop.exe").is_file() and usable_external(
-            directory
+        if (
+            directory.resolve() not in legacy
+            and (directory / "fluxdown-desktop.exe").is_file()
+            and usable_external(directory)
         ):
             return directory, True
 
@@ -901,7 +905,7 @@ async def _install_locked(
     if need_server and not release.server_sha256:
         raise RuntimeError("Server 包缺少可信 SHA-256 摘要")
 
-    temp = Config.data_path / "fluxdown" / "install_tmp"
+    temp = Config.temp_path / "fluxdown" / "install_tmp"
     work, extracted = temp / "download", temp / "extract"
     _clear_managed_dir(temp)
     os.makedirs(native_path(work, force=True), exist_ok=True)

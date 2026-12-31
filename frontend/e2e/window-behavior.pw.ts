@@ -275,6 +275,11 @@ test.describe('@window actual Electron main', () => {
         const hide = state.events.findIndex(event => event.name === 'hide')
         expect(hide).toBeGreaterThan(state.events.findIndex(event => event.name === 'tray-created'))
         expect(state.events[hide]?.trayCount).toBe(1)
+        // 手动启动后已收进托盘，延迟到达的自启请求不应再弹出窗口。
+        await application.evaluate(({ app }) =>
+          app.emit('second-instance', {}, ['AUTO-MAS.exe', '--auto-start'], '', {})
+        )
+        expect(await snapshot(application)).toMatchObject({ visible: false, trayCount: 1 })
         await page.evaluate(() => window.electronAPI.windowFocus())
         await expect.poll(async () => (await snapshot(application)).visible).toBe(true)
       }

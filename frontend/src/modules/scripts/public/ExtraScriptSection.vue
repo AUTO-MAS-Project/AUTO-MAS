@@ -20,23 +20,15 @@
           "
         />
       </template>
-      <a-row :gutter="scope === 'queue' ? [24, 12] : 24" align="middle">
-        <a-col :xs="scope === 'queue' ? 24 : 4" :sm="scope === 'queue' ? 6 : 4" :lg="4">
-          <SettingToggleButton
-            v-if="scope === 'queue'"
-            v-model="formData.Info.IfScriptBeforeTask"
-            :disabled="loading"
-            @change="value => emitSave('Info.IfScriptBeforeTask', value)"
-          />
-          <a-switch
-            v-else
-            v-model:checked="formData.Info.IfScriptBeforeTask"
-            :disabled="loading"
-            size="default"
-            @change="emitSave('Info.IfScriptBeforeTask', formData.Info.IfScriptBeforeTask)"
-          />
-        </a-col>
-        <a-col :xs="scope === 'queue' ? 24 : 20" :sm="scope === 'queue' ? 18 : 20" :lg="20">
+      <div class="extra-script-row">
+        <a-switch
+          v-model:checked="formData.Info.IfScriptBeforeTask"
+          class="extra-script-switch"
+          :disabled="loading"
+          size="default"
+          @change="emitSave('Info.IfScriptBeforeTask', formData.Info.IfScriptBeforeTask)"
+        />
+        <div class="extra-script-picker">
           <PathPickerField
             v-model="formData.Info.ScriptBeforeTask"
             mode="file"
@@ -45,8 +37,8 @@
             :disabled="loading || !formData.Info.IfScriptBeforeTask"
             @pick="selectScriptBeforeTask"
           />
-        </a-col>
-      </a-row>
+        </div>
+      </div>
     </a-form-item>
     <a-form-item name="scriptAfterTask">
       <template #label>
@@ -64,23 +56,15 @@
           "
         />
       </template>
-      <a-row :gutter="scope === 'queue' ? [24, 12] : 24" align="middle">
-        <a-col :xs="scope === 'queue' ? 24 : 4" :sm="scope === 'queue' ? 6 : 4" :lg="4">
-          <SettingToggleButton
-            v-if="scope === 'queue'"
-            v-model="formData.Info.IfScriptAfterTask"
-            :disabled="loading"
-            @change="value => emitSave('Info.IfScriptAfterTask', value)"
-          />
-          <a-switch
-            v-else
-            v-model:checked="formData.Info.IfScriptAfterTask"
-            :disabled="loading"
-            size="default"
-            @change="emitSave('Info.IfScriptAfterTask', formData.Info.IfScriptAfterTask)"
-          />
-        </a-col>
-        <a-col :xs="scope === 'queue' ? 24 : 20" :sm="scope === 'queue' ? 18 : 20" :lg="20">
+      <div class="extra-script-row">
+        <a-switch
+          v-model:checked="formData.Info.IfScriptAfterTask"
+          class="extra-script-switch"
+          :disabled="loading"
+          size="default"
+          @change="emitSave('Info.IfScriptAfterTask', formData.Info.IfScriptAfterTask)"
+        />
+        <div class="extra-script-picker">
           <PathPickerField
             v-model="formData.Info.ScriptAfterTask"
             mode="file"
@@ -89,8 +73,8 @@
             :disabled="loading || !formData.Info.IfScriptAfterTask"
             @pick="selectScriptAfterTask"
           />
-        </a-col>
-      </a-row>
+        </div>
+      </div>
     </a-form-item>
   </SectionCard>
 </template>
@@ -100,7 +84,6 @@ import { useI18n } from 'vue-i18n'
 import { message } from 'ant-design-vue'
 import FieldLabelWithHint from '@/shared/ui/FieldLabelWithHint.vue'
 import PathPickerField from '@/shared/ui/PathPickerField.vue'
-import SettingToggleButton from '@/core/ui/SettingToggleButton.vue'
 import { SectionCard } from '@/shared/ui'
 import { scriptFileFilters } from '@/shared/utils/scriptFileFilters'
 
@@ -166,5 +149,20 @@ const selectScriptAfterTask = async () => {
 <style scoped>
 .extra-script-section--bare {
   margin-bottom: 0;
+}
+
+.extra-script-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.extra-script-switch {
+  flex: none;
+}
+
+.extra-script-picker {
+  flex: 1;
+  min-width: 0;
 }
 </style>

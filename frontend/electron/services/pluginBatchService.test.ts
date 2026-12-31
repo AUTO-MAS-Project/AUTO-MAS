@@ -61,9 +61,10 @@ const hash = 'a'.repeat(64)
 const sha = 'sha256:' + hash
 const version = 'v5.10.0-beta.1'
 const local = 'http://127.0.0.1:8361'
+let twoDir = false
 const backup = (id: string, verifiedAtStop = 'pending') => ({
   executor: 'python_online',
-  directories: ['config', 'data', 'history'],
+  directories: twoDir ? ['config', 'data'] : ['config', 'data', 'history'],
   backupId: id,
   archivePath: 'backup/AUTO-MAS-op-' + id + '.zip',
   archiveSha256: sha,
@@ -218,6 +219,7 @@ function makeBackend() {
   }
 }
 beforeEach(() => {
+  twoDir = false
   vi.clearAllMocks()
   io.commands.clear()
   io.sender.mockReturnValue(true)
@@ -255,6 +257,7 @@ beforeEach(() => {
           'operation.handoff.v1',
           'operation.lifecycle.v1',
           'operation.rotation.v1',
+          ...(twoDir ? ['operation.two_dir_backup.v1'] : []),
         ],
       },
     }),
@@ -303,7 +306,13 @@ beforeEach(() => {
         success: true,
         exitCode: 0,
         protocolErrors: [],
-        hello: { operationId: id, capabilities: ['operation.handoff.v1'] },
+        hello: {
+          operationId: id,
+          capabilities: [
+            'operation.handoff.v1',
+            ...(twoDir ? ['operation.two_dir_backup.v1'] : []),
+          ],
+        },
         result: { operationId: id, details },
       }
     },
@@ -543,6 +552,20 @@ it.each(['done', 'rolled_back', 'repair'] as const)(
     expect(read()).toBe('50,50')
   }
 )
+
+it('Runtime 支持两目录备份时，在线批次在刷盘前确定范围并按同一范围完成交接', async () => {
+  twoDir = true
+  const control = backend.requestHandoffControl.getMockImplementation()!
+  const id = await preview()
+  let roots: string[] | undefined
+  backend.requestHandoffControl.mockImplementation(async (action, body, signal) => {
+    if (action === 'change-drain/backup') roots = opfile()?.backup.directories
+    return control(action, body, signal)
+  })
+  await invoke('confirm', id, hash, 'wait')
+  expect(roots).toEqual(['config', 'data'])
+  expect(await current()).toEqual({ phase: 'done', operationId: id })
+})
 
 it('从 IPC 应用混合批次，先封口、并行，再在线备份、停稳、换入与业务放行', async () => {
   const id = await preview()

@@ -1,0 +1,915 @@
+/**
+ * AUTO-MAS 全局表面令牌与 Ant Design Vue 4 控件样式精修层
+ *
+ * 覆盖按钮、下拉框、弹窗、抽屉、开关、输入框、分段器、卡片、表格与空状态，
+ * 兼容 13 套内置主题色、暗色模式、主题商店自定义外观包与自定义壁纸，以及低性能模式。
+ */
+
+:root {
+  --app-font-sans:
+    'Noto Sans SC', 'Microsoft YaHei UI', 'PingFang SC', -apple-system, BlinkMacSystemFont,
+    'Segoe UI', system-ui, sans-serif;
+  --app-font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Consolas, monospace;
+
+  /* 动效曲线与时长 */
+  --app-ease: cubic-bezier(0.22, 1, 0.36, 1);
+  --app-ease-pop: cubic-bezier(0.22, 1.45, 0.4, 1);
+  --app-dur-press: 120ms;
+  --app-dur-fast: 160ms;
+  --app-dur-page: 235ms;
+
+  /* 浮岛空间几何 */
+  --app-shell-pad: 10px;
+  --app-shell-gap: 10px;
+  --app-radius-shell: 12px;
+  --app-radius-card: 12px;
+  --app-radius-ctrl: 8px;
+  --app-radius-sm: 6px;
+  --app-radius-dialog: 14px;
+
+  /* 四层冷石墨中性表面默认值（运行时由 useTheme.ts 同步） */
+  --app-surface-canvas: #eef1f6;
+  --app-surface-chrome: #ffffff;
+  --app-surface-panel: #ffffff;
+  --app-surface-elevated: #f6f8fb;
+  --app-surface-popover: #ffffff;
+  --app-surface-log: #f7f8fa;
+  --app-bg-hover: rgba(15, 23, 42, 0.045);
+  --app-bg-active: rgba(15, 23, 42, 0.085);
+
+  /* 描边与阴影 */
+  --app-border: rgba(15, 23, 42, 0.09);
+  --app-border-strong: rgba(15, 23, 42, 0.16);
+  --app-btn-bottom-border: rgba(15, 23, 42, 0.22);
+  --app-shadow-island: 0 1px 2px rgba(15, 23, 42, 0.05), 0 4px 14px -4px rgba(15, 23, 42, 0.05);
+  --app-shadow-card: 0 1px 2px rgba(15, 23, 42, 0.04);
+  --app-shadow-ctrl: 0 1px 0 rgba(15, 23, 42, 0.06), 0 1px 2px rgba(15, 23, 42, 0.04);
+  --app-shadow-cta: 0 1px 2px rgba(15, 23, 42, 0.14), inset 0 1px 0 rgba(255, 255, 255, 0.2);
+  --app-shadow-popover:
+    0 2px 6px rgba(15, 23, 42, 0.06), 0 12px 30px -6px rgba(15, 23, 42, 0.14);
+  --app-shadow-dialog:
+    0 12px 36px rgba(15, 23, 42, 0.18), 0 2px 8px rgba(15, 23, 42, 0.06);
+  --app-backdrop: rgba(15, 23, 42, 0.36);
+
+  /* 主题强调派生默认值 */
+  --app-primary-soft: rgba(22, 119, 255, 0.11);
+  --app-primary-soft-hover: rgba(22, 119, 255, 0.17);
+  --app-primary-border: rgba(22, 119, 255, 0.32);
+  --app-primary-text: #0958d9;
+
+  /* WCAG AA 语义徽章默认值 */
+  --app-success-text: #15803d;
+  --app-success-bg: rgba(22, 163, 74, 0.11);
+  --app-success-border: rgba(22, 163, 74, 0.28);
+  --app-warning-text: #b45309;
+  --app-warning-bg: rgba(217, 119, 6, 0.11);
+  --app-warning-border: rgba(217, 119, 6, 0.28);
+  --app-error-text: #b91c1c;
+  --app-error-bg: rgba(220, 38, 38, 0.1);
+  --app-error-border: rgba(220, 38, 38, 0.26);
+  --app-info-text: #0369a1;
+  --app-info-bg: rgba(2, 132, 199, 0.1);
+  --app-info-border: rgba(2, 132, 199, 0.26);
+}
+
+:root.dark {
+  --app-surface-canvas: #0f1116;
+  --app-surface-chrome: #161921;
+  --app-surface-panel: #1a1e28;
+  --app-surface-elevated: #222735;
+  --app-surface-popover: #1d222e;
+  --app-surface-log: #12151c;
+  --app-bg-hover: rgba(255, 255, 255, 0.06);
+  --app-bg-active: rgba(255, 255, 255, 0.11);
+
+  --app-border: rgba(255, 255, 255, 0.09);
+  --app-border-strong: rgba(255, 255, 255, 0.17);
+  --app-btn-bottom-border: rgba(255, 255, 255, 0.14);
+  --app-shadow-island:
+    inset 0 1px 0 rgba(255, 255, 255, 0.055), 0 8px 22px -8px rgba(0, 0, 0, 0.55);
+  --app-shadow-card: inset 0 1px 0 rgba(255, 255, 255, 0.045);
+  --app-shadow-ctrl:
+    inset 0 1px 0 rgba(255, 255, 255, 0.065), 0 1px 2px rgba(0, 0, 0, 0.34);
+  --app-shadow-cta:
+    inset 0 1px 0 rgba(255, 255, 255, 0.2), 0 2px 6px rgba(0, 0, 0, 0.38);
+  --app-shadow-popover:
+    0 14px 36px rgba(0, 0, 0, 0.55), inset 0 1px 0 rgba(255, 255, 255, 0.06);
+  --app-shadow-dialog:
+    0 16px 44px rgba(0, 0, 0, 0.62), inset 0 1px 0 rgba(255, 255, 255, 0.06);
+  --app-backdrop: rgba(4, 6, 12, 0.62);
+
+  --app-primary-soft: rgba(59, 130, 246, 0.17);
+  --app-primary-soft-hover: rgba(59, 130, 246, 0.24);
+  --app-primary-border: rgba(96, 165, 250, 0.38);
+  --app-primary-text: #7cc0ff;
+
+  --app-success-text: #4ade80;
+  --app-success-bg: rgba(74, 222, 128, 0.14);
+  --app-success-border: rgba(74, 222, 128, 0.3);
+  --app-warning-text: #fbbf24;
+  --app-warning-bg: rgba(251, 191, 36, 0.14);
+  --app-warning-border: rgba(251, 191, 36, 0.3);
+  --app-error-text: #f87171;
+  --app-error-bg: rgba(248, 113, 113, 0.14);
+  --app-error-border: rgba(248, 113, 113, 0.3);
+  --app-info-text: #38bdf8;
+  --app-info-bg: rgba(56, 189, 248, 0.14);
+  --app-info-border: rgba(56, 189, 248, 0.3);
+}
+
+@media (max-width: 959px) {
+  :root {
+    --app-shell-pad: 6px;
+    --app-shell-gap: 6px;
+  }
+}
+
+body {
+  font-family: var(--app-font-sans);
+  font-variant-numeric: tabular-nums;
+  background-color: var(--app-surface-canvas);
+  color: var(--ant-color-text);
+  -webkit-font-smoothing: antialiased;
+}
+
+html.appearance-background-custom body {
+  background-color: transparent;
+}
+
+button,
+input,
+select,
+textarea {
+  font-family: inherit;
+}
+
+::selection {
+  background: var(--app-primary-soft-hover);
+  color: var(--ant-color-text);
+}
+
+/* ==========================================================================
+   1. 共享表面容器 & WCAG AA 语义徽章胶囊
+   ========================================================================== */
+.app-island {
+  background: var(--app-appearance-surface-bg, var(--app-surface-panel));
+  border: 1px solid var(--app-page-surface-border-color, var(--app-border));
+  border-radius: var(--app-radius-card);
+  box-shadow: var(--app-page-surface-shadow, var(--app-shadow-island));
+}
+
+.app-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 22px;
+  padding: 0 8px;
+  border-radius: 999px;
+  border: 1px solid var(--app-border);
+  background: var(--app-surface-elevated);
+  color: var(--ant-color-text-secondary);
+  font-size: 11.5px;
+  font-weight: 600;
+  line-height: 1;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.app-pill-primary {
+  background: var(--app-primary-soft);
+  border-color: var(--app-primary-border);
+  color: var(--app-primary-text);
+}
+
+.app-pill-success {
+  background: var(--app-success-bg);
+  border-color: var(--app-success-border);
+  color: var(--app-success-text);
+}
+
+.app-pill-warning {
+  background: var(--app-warning-bg);
+  border-color: var(--app-warning-border);
+  color: var(--app-warning-text);
+}
+
+.app-pill-error {
+  background: var(--app-error-bg);
+  border-color: var(--app-error-border);
+  color: var(--app-error-text);
+}
+
+.app-pill-info {
+  background: var(--app-info-bg);
+  border-color: var(--app-info-border);
+  color: var(--app-info-text);
+}
+
+/* ==========================================================================
+   2. 按钮（Ant Design Vue Button 触感实体层）
+   ========================================================================== */
+.ant-btn {
+  border-radius: var(--app-radius-ctrl);
+  font-weight: 500;
+  letter-spacing: -0.005em;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  transition:
+    background-color var(--app-dur-fast) var(--app-ease),
+    border-color var(--app-dur-fast) var(--app-ease),
+    color var(--app-dur-fast) var(--app-ease),
+    box-shadow var(--app-dur-fast) var(--app-ease),
+    transform var(--app-dur-press) var(--app-ease),
+    opacity var(--app-dur-fast) var(--app-ease);
+}
+
+.ant-btn:focus-visible {
+  outline: 2px solid var(--ant-color-primary);
+  outline-offset: 2px;
+}
+
+/* 默认次级按钮：亮色微底边厚度 + 暗色顶部微光 */
+.ant-btn-default:not(.ant-btn-dangerous):not(.ant-btn-background-ghost):not(.app-tonal-button) {
+  background: var(--app-surface-panel);
+  border-color: var(--app-border-strong);
+  border-bottom-color: var(--app-btn-bottom-border);
+  color: var(--ant-color-text);
+  box-shadow: var(--app-shadow-ctrl);
+}
+
+.ant-btn-default:not(.ant-btn-dangerous):not(.ant-btn-background-ghost):not(
+    .app-tonal-button
+  ):not(:disabled):hover {
+  background: var(--app-surface-elevated);
+  border-color: var(--app-primary-border);
+  color: var(--ant-color-text);
+}
+
+/* 主按钮 CTA */
+.ant-btn-primary:not(.ant-btn-dangerous):not(.ant-btn-background-ghost) {
+  border-color: transparent;
+  font-weight: 600;
+  box-shadow: var(--app-shadow-cta);
+}
+
+.ant-btn-primary:not(.ant-btn-dangerous):not(.ant-btn-background-ghost):not(:disabled):hover {
+  box-shadow: 0 3px 10px -2px var(--app-primary-border), inset 0 1px 0 rgba(255, 255, 255, 0.24);
+}
+
+/* 幽灵主按钮：柔化为主题微 tint 胶囊按钮 */
+.ant-btn-primary.ant-btn-background-ghost:not(.ant-btn-dangerous) {
+  background: var(--app-primary-soft);
+  border-color: var(--app-primary-border);
+  color: var(--app-primary-text);
+  box-shadow: none;
+}
+
+.ant-btn-primary.ant-btn-background-ghost:not(.ant-btn-dangerous):not(:disabled):hover {
+  background: var(--app-primary-soft-hover);
+  border-color: var(--ant-color-primary);
+  color: var(--app-primary-text);
+}
+
+/* 高危次级按钮：柔和语义红底框，悬停才转实色 */
+.ant-btn-default.ant-btn-dangerous:not(.ant-btn-background-ghost) {
+  background: var(--app-error-bg);
+  border-color: var(--app-error-border);
+  color: var(--app-error-text);
+  box-shadow: none;
+  font-weight: 500;
+}
+
+.ant-btn-default.ant-btn-dangerous:not(.ant-btn-background-ghost):not(:disabled):hover {
+  background: var(--ant-color-error);
+  border-color: var(--ant-color-error);
+  color: #ffffff;
+}
+
+.ant-btn-primary.ant-btn-dangerous {
+  border-color: transparent;
+  font-weight: 600;
+  box-shadow: var(--app-shadow-cta);
+}
+
+/* 文本/图标安静按钮 */
+.ant-btn-text {
+  border-color: transparent;
+  box-shadow: none;
+  color: var(--ant-color-text-secondary);
+}
+
+.ant-btn-text:not(:disabled):hover {
+  background: var(--app-bg-hover);
+  color: var(--ant-color-text);
+}
+
+.ant-btn-text.ant-btn-dangerous {
+  color: var(--app-error-text);
+}
+
+.ant-btn-text.ant-btn-dangerous:not(:disabled):hover {
+  background: var(--app-error-bg);
+  color: var(--app-error-text);
+}
+
+.ant-btn:disabled,
+.ant-btn[disabled] {
+  opacity: 0.48;
+  box-shadow: none;
+  transform: none;
+  cursor: not-allowed;
+}
+
+/* ==========================================================================
+   3. 下拉框、选择器与浮层菜单
+   ========================================================================== */
+.ant-select:not(.ant-select-customize-input) .ant-select-selector {
+  border-radius: var(--app-radius-ctrl);
+  border-color: var(--app-border-strong);
+  border-bottom-color: var(--app-btn-bottom-border);
+  background-color: var(--app-surface-panel);
+  box-shadow: var(--app-shadow-ctrl);
+  transition:
+    border-color var(--app-dur-fast) var(--app-ease),
+    background-color var(--app-dur-fast) var(--app-ease),
+    box-shadow var(--app-dur-fast) var(--app-ease);
+}
+
+.ant-select:not(.ant-select-disabled):not(.ant-select-status-error):hover .ant-select-selector {
+  border-color: var(--app-primary-border);
+  background-color: var(--app-surface-elevated);
+}
+
+.ant-select-focused:not(.ant-select-disabled):not(.ant-select-status-error) .ant-select-selector {
+  border-color: var(--ant-color-primary);
+  box-shadow: 0 0 0 3px var(--app-primary-soft);
+}
+
+.ant-select-disabled .ant-select-selector {
+  opacity: 0.56;
+  box-shadow: none;
+  cursor: not-allowed;
+}
+
+/* 展开箭头平滑旋转 180deg */
+.ant-select .ant-select-arrow {
+  color: var(--ant-color-text-secondary);
+  transition:
+    transform 180ms var(--app-ease),
+    color 150ms var(--app-ease);
+}
+
+.ant-select-open .ant-select-arrow {
+  transform: rotate(180deg);
+  color: var(--ant-color-primary);
+}
+
+/* 多选标签胶囊 */
+.ant-select-multiple .ant-select-selection-item {
+  border-radius: var(--app-radius-sm);
+  background: var(--app-surface-elevated);
+  border: 1px solid var(--app-border);
+  font-size: 12.5px;
+  font-weight: 500;
+}
+
+/* 浮层面板：统一圆角卡片阴影与留白 */
+.ant-select-dropdown,
+.ant-dropdown .ant-dropdown-menu,
+.ant-cascader-dropdown,
+.ant-picker-dropdown .ant-picker-panel-container,
+.ant-popover .ant-popover-inner {
+  border-radius: var(--app-radius-card);
+  border: 1px solid var(--app-border-strong);
+  background-color: var(--app-surface-popover);
+  box-shadow: var(--app-shadow-popover);
+}
+
+.ant-select-dropdown,
+.ant-dropdown .ant-dropdown-menu {
+  padding: 5px;
+}
+
+/* 下拉选项行：圆角、舒适内边距、清晰悬浮与选中态 */
+.ant-select-dropdown .ant-select-item {
+  border-radius: 7px;
+  min-height: 34px;
+  padding: 6px 10px;
+  margin-bottom: 2px;
+  line-height: 1.45;
+  transition:
+    background-color 130ms var(--app-ease),
+    color 130ms var(--app-ease);
+}
+
+.ant-select-dropdown .ant-select-item:last-child {
+  margin-bottom: 0;
+}
+
+.ant-select-dropdown .ant-select-item-option-active:not(.ant-select-item-option-disabled) {
+  background-color: var(--app-bg-hover);
+}
+
+.ant-select-dropdown .ant-select-item-option-selected:not(.ant-select-item-option-disabled) {
+  background-color: var(--app-primary-soft);
+  color: var(--app-primary-text);
+  font-weight: 600;
+}
+
+.ant-select-dropdown .ant-select-item-option-disabled {
+  opacity: 0.45;
+}
+
+.ant-dropdown .ant-dropdown-menu-item,
+.ant-dropdown .ant-dropdown-menu-submenu-title {
+  border-radius: 7px;
+  padding: 7px 11px;
+  margin-bottom: 2px;
+  transition:
+    background-color 130ms var(--app-ease),
+    color 130ms var(--app-ease);
+}
+
+.ant-dropdown .ant-dropdown-menu-item:last-child {
+  margin-bottom: 0;
+}
+
+.ant-dropdown .ant-dropdown-menu-item:hover:not(.ant-dropdown-menu-item-disabled) {
+  background-color: var(--app-bg-hover);
+}
+
+.ant-dropdown .ant-dropdown-menu-item-danger:hover:not(.ant-dropdown-menu-item-disabled) {
+  background-color: var(--app-error-bg);
+  color: var(--app-error-text);
+}
+
+/* 下拉展开弹入 + 选项微错峰入场 */
+@keyframes app-dropdown-unfold {
+  from {
+    opacity: 0;
+    transform: translateY(-4px) scale(0.96, 0.88);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1, 1);
+  }
+}
+
+@keyframes app-option-in {
+  from {
+    opacity: 0;
+    transform: translateY(-4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  html:not([data-app-motion='off']) .ant-select-dropdown:not(.ant-select-dropdown-hidden),
+  html:not([data-app-motion='off'])
+    .ant-dropdown:not(.ant-dropdown-hidden)
+    .ant-dropdown-menu {
+    transform-origin: top center;
+    animation: app-dropdown-unfold 210ms var(--app-ease-pop) both;
+  }
+
+  html:not([data-app-motion='off'])
+    .ant-select-dropdown.ant-select-dropdown-placement-topLeft:not(.ant-select-dropdown-hidden),
+  html:not([data-app-motion='off'])
+    .ant-select-dropdown.ant-select-dropdown-placement-topRight:not(.ant-select-dropdown-hidden) {
+    transform-origin: bottom center;
+  }
+
+  html:not([data-app-motion='off'])
+    .ant-select-dropdown:not(.ant-select-dropdown-hidden)
+    .ant-select-item-option {
+    animation: app-option-in 185ms var(--app-ease) backwards;
+  }
+
+  html:not([data-app-motion='off'])
+    .ant-select-dropdown:not(.ant-select-dropdown-hidden)
+    .ant-select-item-option:nth-child(2) {
+    animation-delay: 18ms;
+  }
+  html:not([data-app-motion='off'])
+    .ant-select-dropdown:not(.ant-select-dropdown-hidden)
+    .ant-select-item-option:nth-child(3) {
+    animation-delay: 36ms;
+  }
+  html:not([data-app-motion='off'])
+    .ant-select-dropdown:not(.ant-select-dropdown-hidden)
+    .ant-select-item-option:nth-child(4) {
+    animation-delay: 54ms;
+  }
+  html:not([data-app-motion='off'])
+    .ant-select-dropdown:not(.ant-select-dropdown-hidden)
+    .ant-select-item-option:nth-child(5) {
+    animation-delay: 72ms;
+  }
+  html:not([data-app-motion='off'])
+    .ant-select-dropdown:not(.ant-select-dropdown-hidden)
+    .ant-select-item-option:nth-child(n + 6) {
+    animation-delay: 90ms;
+  }
+}
+
+/* ==========================================================================
+   4. 弹窗、确认框、抽屉与气泡确认（严守 32px 顶栏避让）
+   ========================================================================== */
+.ant-modal-root .ant-modal-mask {
+  background-color: var(--app-backdrop);
+  backdrop-filter: blur(4px);
+  -webkit-backdrop-filter: blur(4px);
+}
+
+html[data-app-motion='off'] .ant-modal-root .ant-modal-mask {
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+
+.ant-modal .ant-modal-content {
+  padding: 0;
+  border-radius: var(--app-radius-dialog);
+  border: 1px solid var(--app-border-strong);
+  background-color: var(--app-surface-popover);
+  box-shadow: var(--app-shadow-dialog);
+  overflow: hidden;
+}
+
+.ant-modal .ant-modal-header {
+  margin-bottom: 0;
+  padding: 16px 22px 13px;
+  background: transparent;
+  border-bottom: 1px solid var(--app-border);
+}
+
+.ant-modal .ant-modal-title {
+  font-size: 15.5px;
+  font-weight: 650;
+  line-height: 1.4;
+  letter-spacing: -0.01em;
+  color: var(--ant-color-text);
+  padding-right: 28px;
+}
+
+.ant-modal .ant-modal-close {
+  top: 12px;
+  inset-inline-end: 14px;
+  width: 30px;
+  height: 30px;
+  border-radius: var(--app-radius-ctrl);
+  color: var(--ant-color-text-secondary);
+  transition:
+    background-color 140ms var(--app-ease),
+    color 140ms var(--app-ease);
+}
+
+.ant-modal .ant-modal-close:hover {
+  background-color: var(--app-bg-hover);
+  color: var(--ant-color-text);
+}
+
+.ant-modal .ant-modal-close:focus-visible {
+  outline: 2px solid var(--ant-color-primary);
+  outline-offset: 2px;
+}
+
+.ant-modal .ant-modal-body {
+  padding: 18px 22px;
+}
+
+.ant-modal .ant-modal-footer {
+  margin-top: 0;
+  padding: 12px 22px 16px;
+  border-top: 1px solid var(--app-border);
+  background: var(--app-surface-elevated);
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.ant-modal .ant-modal-footer .ant-btn + .ant-btn {
+  margin-inline-start: 0;
+}
+
+.ant-modal-confirm .ant-modal-content {
+  padding: 22px 24px 18px;
+}
+
+.ant-modal-confirm .ant-modal-body {
+  padding: 0;
+}
+
+.ant-modal-confirm .ant-modal-confirm-title {
+  font-size: 15.5px;
+  font-weight: 650;
+  color: var(--ant-color-text);
+}
+
+.ant-modal-confirm .ant-modal-confirm-content {
+  margin-top: 8px;
+  color: var(--ant-color-text-secondary);
+  line-height: 1.6;
+}
+
+.ant-modal-confirm .ant-modal-confirm-btns {
+  margin-top: 18px;
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.ant-modal-confirm .ant-modal-confirm-btns .ant-btn + .ant-btn {
+  margin-inline-start: 0;
+}
+
+/* 抽屉 Drawer：浮岛边缘与顶栏避让 */
+body:has(.title-bar) .ant-drawer {
+  top: 32px;
+  height: calc(100% - 32px);
+}
+
+.ant-drawer .ant-drawer-mask {
+  background-color: var(--app-backdrop);
+}
+
+.ant-drawer .ant-drawer-content {
+  background-color: var(--app-surface-popover);
+  border-left: 1px solid var(--app-border-strong);
+  box-shadow: var(--app-shadow-dialog);
+}
+
+.ant-drawer-right .ant-drawer-content {
+  border-radius: var(--app-radius-dialog) 0 0 var(--app-radius-dialog);
+}
+
+.ant-drawer .ant-drawer-header {
+  padding: 15px 20px;
+  border-bottom: 1px solid var(--app-border);
+}
+
+.ant-drawer .ant-drawer-title {
+  font-size: 15.5px;
+  font-weight: 650;
+}
+
+.ant-popconfirm .ant-popover-inner {
+  padding: 14px 16px;
+}
+
+.ant-popconfirm .ant-popconfirm-buttons {
+  margin-top: 12px;
+  display: flex;
+  justify-content: flex-end;
+  gap: 6px;
+}
+
+/* ==========================================================================
+   5. 输入框、开关、复选框、单选框、分段器
+   ========================================================================== */
+.ant-input,
+.ant-input-affix-wrapper:not(.app-tonal-input),
+.ant-input-number,
+.ant-picker {
+  border-radius: var(--app-radius-ctrl);
+  border-color: var(--app-border-strong);
+  background-color: var(--app-surface-panel);
+  transition:
+    border-color var(--app-dur-fast) var(--app-ease),
+    box-shadow var(--app-dur-fast) var(--app-ease),
+    background-color var(--app-dur-fast) var(--app-ease);
+}
+
+.ant-input-affix-wrapper.app-tonal-input {
+  border-radius: var(--app-radius-ctrl);
+}
+
+.ant-input:hover:not(:disabled):not(.ant-input-status-error),
+.ant-input-affix-wrapper:hover:not(.ant-input-affix-wrapper-disabled):not(
+    .ant-input-affix-wrapper-status-error
+  ),
+.ant-input-number:hover:not(.ant-input-number-disabled),
+.ant-picker:hover:not(.ant-picker-disabled) {
+  border-color: var(--app-primary-border);
+}
+
+.ant-input:focus,
+.ant-input-affix-wrapper-focused,
+.ant-input-number-focused,
+.ant-picker-focused {
+  border-color: var(--ant-color-primary);
+  box-shadow: 0 0 0 3px var(--app-primary-soft);
+}
+
+/* 开关：弹性拇指与按压形变 */
+.ant-switch {
+  transition: background-color 200ms var(--app-ease);
+}
+
+.ant-switch:focus-visible {
+  outline: 2px solid var(--ant-color-primary);
+  outline-offset: 2px;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  html:not([data-app-motion='off']) .ant-switch .ant-switch-handle {
+    transition:
+      inset-inline-start 260ms var(--app-ease-pop),
+      transform 180ms var(--app-ease-pop);
+  }
+
+  html:not([data-app-motion='off']) .ant-switch:not(:disabled):active .ant-switch-handle {
+    transform: scaleX(1.16) scaleY(0.94);
+  }
+
+  @keyframes app-check-pop {
+    from {
+      transform: scale(0.72);
+    }
+    to {
+      transform: scale(1);
+    }
+  }
+
+  html:not([data-app-motion='off']) .ant-checkbox-checked .ant-checkbox-inner,
+  html:not([data-app-motion='off']) .ant-radio-checked .ant-radio-inner {
+    animation: app-check-pop 240ms var(--app-ease-pop);
+  }
+}
+
+/* 分段器：平坦轨道 + 立体滑块 */
+.ant-segmented {
+  padding: 3px;
+  border-radius: 9px;
+  background-color: var(--app-surface-elevated);
+  border: 1px solid var(--app-border);
+}
+
+.ant-segmented .ant-segmented-item {
+  border-radius: 6px;
+  font-weight: 500;
+  color: var(--ant-color-text-secondary);
+  transition:
+    color 150ms var(--app-ease),
+    background-color 150ms var(--app-ease);
+}
+
+.ant-segmented .ant-segmented-item-selected {
+  background-color: var(--app-surface-panel);
+  color: var(--ant-color-text);
+  font-weight: 600;
+  box-shadow: var(--app-shadow-ctrl);
+}
+
+.ant-segmented .ant-segmented-thumb {
+  border-radius: 6px;
+  background-color: var(--app-surface-panel);
+  box-shadow: var(--app-shadow-ctrl);
+}
+
+/* ==========================================================================
+   6. 卡片、表格、标签、空状态与提示
+   ========================================================================== */
+.ant-card {
+  border-radius: var(--app-radius-card);
+  border-color: var(--app-page-surface-border-color, var(--app-border));
+  box-shadow: var(--app-page-surface-shadow, var(--app-shadow-island));
+  transition:
+    border-color var(--app-dur-fast) var(--app-ease),
+    box-shadow var(--app-dur-fast) var(--app-ease);
+}
+
+.ant-card .ant-card-head {
+  min-height: 48px;
+  border-bottom-color: var(--app-page-divider-color, var(--app-border));
+}
+
+.ant-card .ant-card-head-title {
+  font-size: 15px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+}
+
+.ant-table-wrapper .ant-table {
+  border-radius: var(--app-radius-card);
+}
+
+.ant-table-wrapper .ant-table-thead > tr > th {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--ant-color-text-secondary);
+  background: var(--app-surface-elevated);
+  border-bottom-color: var(--app-border);
+}
+
+.ant-table-wrapper .ant-table-tbody > tr > td {
+  border-bottom-color: var(--app-border);
+  transition: background-color 120ms var(--app-ease);
+}
+
+.ant-table-wrapper .ant-table-tbody > tr:hover > td {
+  background: var(--app-bg-hover);
+}
+
+.ant-tag {
+  border-radius: var(--app-radius-sm);
+  font-weight: 500;
+  font-size: 12px;
+  line-height: 20px;
+}
+
+.ant-alert {
+  border-radius: 10px;
+}
+
+.ant-tooltip .ant-tooltip-inner {
+  border-radius: 8px;
+  font-size: 12.5px;
+  padding: 6px 10px;
+}
+
+.ant-message .ant-message-notice-content {
+  border-radius: 10px;
+  border: 1px solid var(--app-border-strong);
+  background: var(--app-surface-popover);
+  box-shadow: var(--app-shadow-popover);
+  padding: 8px 14px;
+}
+
+/* 暗色模式下修复 NoData.svg 低对比度（原 SVG 固定 fill=#5f5f5f 在深色面板上过暗） */
+html.dark .app-no-data-empty .ant-empty-image img {
+  filter: brightness(1.85) contrast(1.08);
+  opacity: 0.92;
+}
+
+/* ==========================================================================
+   7. 编辑页统一页头容器（兼顾窄窗口面包屑与按钮折行）
+   ========================================================================== */
+.script-edit-header,
+.user-edit-header,
+.config-editor-header {
+  background: var(--app-appearance-surface-bg, var(--app-surface-panel));
+  border: 1px solid var(--app-page-surface-border-color, var(--app-border));
+  border-radius: var(--app-radius-shell);
+  box-shadow: var(--app-page-surface-shadow, var(--app-shadow-island));
+  padding: 10px 16px;
+}
+
+/* 防止面包屑斜线分隔符在窄窗单独换行 */
+.ant-breadcrumb ol {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  row-gap: 4px;
+}
+
+.ant-breadcrumb li {
+  display: inline-flex;
+  align-items: center;
+  white-space: nowrap;
+}
+
+/* ==========================================================================
+   8. 降动效全局收敛（保留加载旋转）
+   ========================================================================== */
+@keyframes app-stagger-rise {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 8px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  html:not([data-app-motion='off']) .app-stagger-item {
+    animation: app-stagger-rise 240ms var(--app-ease) both;
+  }
+}
+
+html[data-app-motion='off'] *:not(.anticon-spin):not(.ant-spin-dot):not(.ant-spin-dot-item),
+html[data-app-motion='off']
+  *:not(.anticon-spin):not(.ant-spin-dot):not(.ant-spin-dot-item)::before,
+html[data-app-motion='off']
+  *:not(.anticon-spin):not(.ant-spin-dot):not(.ant-spin-dot-item)::after {
+  animation-duration: 0.01ms !important;
+  animation-iteration-count: 1 !important;
+  transition-duration: 0.01ms !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *:not(.anticon-spin):not(.ant-spin-dot):not(.ant-spin-dot-item),
+  *:not(.anticon-spin):not(.ant-spin-dot):not(.ant-spin-dot-item)::before,
+  *:not(.anticon-spin):not(.ant-spin-dot):not(.ant-spin-dot-item)::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}

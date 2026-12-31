@@ -268,7 +268,7 @@
     "retryOriginalPreview": "前回の選択で事前確認をやり直す",
     "retryInstall": "インストールを再試行",
     "previewReady": "パッケージの変更と影響を受けるデータを確認してください",
-    "runtimeUnsupported": "現在の Runtime ではアンインストール対象を変更して事前確認をやり直せません。",
+    "runtimeUnsupported": "プラグインの管理には一括変更対応のデスクトップ Runtime が必要です。",
     "dependencyChanges": "依存パッケージの変更（{count}）",
     "resolvedPackages": "最終的なパッケージ変更",
     "exitRepair": "修復を終了",
@@ -554,5 +554,26 @@
     "settingsLoadFailed": "設定の取得に失敗しました",
     "pluginPanelUnavailable": "プラグインの画面を表示できません。",
     "pluginPanelFallback": "プラグインの画面を表示できないため、標準画面に切り替えました。"
+  },
+  "uiEnhance": {
+    "interfaceMotion": "UIモーションと画面遷移エフェクト",
+    "interfaceMotionTip": "連続トラックインジケーター、触感フィードバック、ポップアップ展開、方向付きページ遷移を有効化（低パフォーマンスまたは視差効果を減らす設定時は自動停止）",
+    "interfaceMotionSaveFailed": "UIモーション設定の保存に失敗しました",
+    "outlineTitle": "セクション目次",
+    "outlineJump": "セクションへ移動",
+    "queueSummary": "{items} 件のタスク · {times} 件のスケジュール",
+    "gamesConfigs": "管理対象",
+    "gamesOnline": "オンライン",
+    "gamesRunning": "実行中操作",
+    "historySummary": "計 {total} 件 · 成功 {ok} · 失敗 {fail}",
+    "historyStorageWarnings": "保存警告あり {count} 件",
+    "historyLatestPreview": "最新レコードのプレビュー",
+    "historySelectedPreview": "選択中のレコード",
+    "historyOpenLog": "ログ全文を開く",
+    "wsConnected": "接続済み",
+    "wsConnecting": "接続中",
+    "wsReconnecting": "再接続中",
+    "wsOffline": "オフライン",
+    "wsSuperseded": "別のウィンドウが引き継ぎ済み"
   }
 }

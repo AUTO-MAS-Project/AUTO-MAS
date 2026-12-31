@@ -523,7 +523,6 @@ class Host:
         if not self._matches_child(approved):
             return
         account, sid = credentials.current_identity()
-        path = credentials.credential_path(self.root)
         explicit = auth_mode is not None or password is not None
         credential = None
 
@@ -531,13 +530,14 @@ class Host:
             choice = credentials.LoginChoice(
                 auth_mode or ("password" if password else "passwordless"), password
             )
+        elif not isinstance(saved := command.pop("savedLogin", {}), dict):
+            raise credentials.CredentialError("credential_unreadable")
+        elif account in saved:
+            choice = credentials.decode(saved[account])
+        elif command.get("interactive") or command.get("passwordRequired") or saved:
+            raise credentials.CredentialError("password_required")
         else:
-            try:
-                choice = credentials.load(path, account)
-            except credentials.CredentialError as exc:
-                if command.get("interactive") or exc.code != "password_required":
-                    raise
-                choice = credentials.LoginChoice("passwordless")
+            choice = credentials.LoginChoice("passwordless")
 
         self.auth_mode = choice.mode
         if choice.mode == "password":
@@ -568,20 +568,13 @@ class Host:
         if choice.mode == "credssp":
             prepare_credssp(explicit and command.get("approveCredssp") is True)
 
-        def save_choice() -> None:
-            try:
-                credentials.save(path, account, choice)
-            except credentials.CredentialError as exc:
-                self.report(
-                    "credential_warning", code=exc.code, nativeCode=exc.native_code
-                )
-
+        # 只回报验证结果，主后端持有本次输入并负责更新配置。
         if explicit and choice.mode == "password":
-            save_choice()
+            self.report("credential_verified")
 
         def connected() -> None:
             if explicit and choice.mode != "password":
-                save_choice()
+                self.report("credential_verified")
             assert self.viewer is not None
             self.session_id = self.viewer.session_id
             if approved is None and self.session_id is not None:

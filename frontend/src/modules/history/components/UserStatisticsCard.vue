@@ -1,5 +1,5 @@
 <template>
-  <div class="statistics-card">
+  <div v-if="hasAnyStatistics" class="statistics-card">
     <a-tabs
       v-if="hasMultipleStatistics"
       v-model:active-key="activeStatistics"
@@ -195,6 +195,10 @@ const hasMaaStatistics = computed(() => {
   return hasRecruitStatistics.value || hasDropStatistics.value
 })
 
+const hasAnyStatistics = computed(() => {
+  return hasMaaStatistics.value || hasMaaEndStatistics.value
+})
+
 const availableStatistics = computed(() => {
   const options: Array<{ label: string; value: StatisticsType }> = []
 
@@ -225,11 +229,12 @@ watch(
 
 <style scoped>
 .statistics-card {
-  background: var(--ant-color-bg-container);
-  border-radius: 8px;
+  background: var(--app-appearance-surface-bg, var(--app-surface-panel));
+  border-radius: var(--app-radius-card, 12px);
   padding: 12px 16px;
-  margin-bottom: 16px;
-  border: 1px solid var(--ant-color-border-secondary);
+  margin-bottom: 4px;
+  border: 1px solid var(--app-page-surface-border-color, var(--app-border));
+  box-shadow: var(--app-shadow-card);
 }
 
 .statistics-tabs {

@@ -204,7 +204,7 @@ function stopAnimation() {
 function startAnimation() {
   stopAnimation()
 
-  if (performanceStore.isLowPower) {
+  if (performanceStore.isLowPower || !performanceStore.effectiveInterfaceMotion) {
     particles = []
     clearCanvas()
     return
@@ -349,7 +349,10 @@ watch(
   }
 )
 
-watch(() => performanceStore.isLowPower, handlePerformanceChange)
+watch(
+  () => performanceStore.isLowPower || !performanceStore.effectiveInterfaceMotion,
+  handlePerformanceChange
+)
 </script>
 
 <style scoped>

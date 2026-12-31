@@ -29,6 +29,7 @@ from .signals import CollectionAddArguments, CollectionChangeEvent, FieldChangeE
 from .core.collection import CollectionOrderItem, ConfigCollection
 from .core.group import ConfigGroup, ConfigTableColumn
 from .core.entry import ConfigEntry
+from .core.remote import host_operation
 from .core.dual_key import DualKeyCollection, DualKeyEntry
 from .core.staging import StagedOp, StageKind
 from .fields import (
@@ -99,6 +100,7 @@ __all__ = [
     "LockTicket",
     "NodeState",
     "ConfigEntry",
+    "host_operation",
     "ConfigCollection",
     "DualKeyCollection",
     "DualKeyEntry",

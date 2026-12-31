@@ -247,15 +247,20 @@ onUnmounted(() => {
   <AppPage layout="fill" class="logs-container">
     <PageHeader :title="t('bootstrap.logs.pageTitle')">
       <template #actions>
-        <a-space :size="12" wrap>
-          <a-radio-group
-            v-model:value="selectedLogFile"
-            button-style="solid"
-            @change="onLogFileChange"
-          >
-            <a-radio-button value="app">{{ t('bootstrap.logs.backendLog') }}</a-radio-button>
-            <a-radio-button value="frontend">{{ t('bootstrap.logs.frontendLog') }}</a-radio-button>
-          </a-radio-group>
+        <a-space :size="10" wrap>
+          <a-segmented
+            :value="selectedLogFile"
+            :options="[
+              { label: t('bootstrap.logs.backendLog'), value: 'app' },
+              { label: t('bootstrap.logs.frontendLog'), value: 'frontend' },
+            ]"
+            @change="
+              (val: string | number) => {
+                selectedLogFile = val === 'frontend' ? 'frontend' : 'app'
+                onLogFileChange()
+              }
+            "
+          />
 
           <a-button :type="logMode === 'follow' ? 'primary' : 'default'" @click="toggleLogMode">
             {{
@@ -313,10 +318,12 @@ onUnmounted(() => {
 
 .editor-container {
   flex: 1;
-  border: 1px solid var(--ant-color-border);
-  border-radius: 8px;
+  border: 1px solid var(--app-border, var(--ant-color-border));
+  border-radius: var(--app-radius-card, 12px);
   overflow: hidden;
-  transition: all 0.3s ease;
+  transition:
+    border-color var(--app-dur-fast) var(--app-ease),
+    box-shadow var(--app-dur-fast) var(--app-ease);
   min-height: 0;
   display: flex;
   flex-direction: column;
@@ -324,8 +331,8 @@ onUnmounted(() => {
 
 /* 保持最新模式：添加视觉提示 */
 .log-locked {
-  border-color: var(--ant-color-primary);
-  box-shadow: 0 0 0 2px var(--ant-color-primary-bg);
+  border-color: var(--app-primary-border, var(--ant-color-primary));
+  box-shadow: 0 0 0 2px var(--app-primary-soft, var(--ant-color-primary-bg));
 }
 
 .log-editor {

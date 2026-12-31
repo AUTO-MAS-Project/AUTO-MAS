@@ -440,6 +440,7 @@ class LegacyPayloadScript(ScriptEntry):
 @pytest.mark.parametrize("directory", ["missing", "empty", "populated"])
 async def test_copy_script_with_legacy_user_data(tmp_path, monkeypatch, directory):
     monkeypatch.setattr(Config, "data_path", tmp_path)
+    monkeypatch.setattr(Config, "temp_path", tmp_path / "temp")
     scripts = ScriptConfigCollection.build(LegacyPayloadScript)
     await scripts.activate()
     source_uid = scripts.add(LegacyPayloadScript)
@@ -483,6 +484,7 @@ async def test_copy_script_with_legacy_user_data(tmp_path, monkeypatch, director
 @pytest.mark.parametrize("ambiguous", [False, True])
 async def test_copy_rejects_invalid_user_collection(tmp_path, monkeypatch, ambiguous):
     monkeypatch.setattr(Config, "data_path", tmp_path)
+    monkeypatch.setattr(Config, "temp_path", tmp_path / "temp")
     scripts = ScriptConfigCollection.build(LegacyPayloadScript)
     await scripts.activate()
     source_uid = scripts.add(LegacyPayloadScript)
@@ -515,6 +517,7 @@ async def test_script_copy_and_remove_restore_data_on_rollback(
     tmp_path, monkeypatch, entry_type
 ):
     monkeypatch.setattr(Config, "data_path", tmp_path)
+    monkeypatch.setattr(Config, "temp_path", tmp_path / "temp")
     scripts = ScriptConfigCollection.build(entry_type)
     await scripts.activate()
     source_uid = scripts.add(entry_type)
@@ -651,6 +654,7 @@ async def test_hourly_cleanup_retries_only_confirmed_script_removals(
     scripts = ScriptConfigCollection.build(GeneralConfig, file=store)
     monkeypatch.setattr(Config, "ScriptConfig", scripts)
     monkeypatch.setattr(Config, "data_path", tmp_path)
+    monkeypatch.setattr(Config, "temp_path", tmp_path / "temp")
     await scripts.activate()
     monkeypatch.setattr(Config, "_script_configs_loaded", True)
     deleted, retained = scripts.add(GeneralConfig), scripts.add(GeneralConfig)
@@ -698,10 +702,15 @@ async def test_hourly_cleanup_retries_only_confirmed_script_removals(
 
 
 async def test_restart_recovers_only_staged_data_still_referenced_by_config(
-    tmp_path, monkeypatch
+    isolated_app_paths, monkeypatch
 ):
+    from app.core.config.layout import finish_layout, migrate_layout
+    from app.core.config.upgrade import MIGRATION_RECORD
+    from app.task.general.tools.backup_archive import list_mas_backups
+
+    config = isolated_app_paths
     retained, deleted = uuid4(), uuid4()
-    scripts_file = tmp_path / "scripts.yaml"
+    scripts_file = config.config_path / "scripts.yaml"
     scripts_file.write_text(
         json.dumps(
             {
@@ -711,20 +720,47 @@ async def test_restart_recovers_only_staged_data_still_referenced_by_config(
         ),
         encoding="utf-8",
     )
-    staging = tmp_path / ".script-removals"
+    staging = config.data_path / ".script-removals"
     for uid in (retained, deleted):
         directory = staging / str(uid)
         directory.mkdir(parents=True)
         (directory / "data.txt").write_text("saved", encoding="utf-8")
+        archive = directory / "GeneralBackups/mas/user/20261220-123456"
+        archive.mkdir(parents=True)
+        (archive / "account.ini").write_bytes(b"account")
 
-    monkeypatch.setattr(Config, "data_path", tmp_path)
-    scripts = ScriptConfigCollection.build(GeneralConfig, file=scripts_file)
-    await scripts.activate()
+    record = config.config_path / MIGRATION_RECORD
 
-    assert (tmp_path / str(retained) / "data.txt").read_text(
+    async def restart():
+        migrate_layout(config, record)
+        scripts = ScriptConfigCollection.build(GeneralConfig, file=scripts_file)
+        monkeypatch.setattr(config, "ScriptConfig", scripts, raising=False)
+        await scripts.activate()
+        await config_manager.flush()
+        finish_layout(config, record, "absent")
+        config_manager.unregister_root(scripts)
+
+    rename = Path.rename
+
+    def deny_restore(source, target):
+        if source == staging / str(retained):
+            raise PermissionError("托管目录被占用")
+        return rename(source, target)
+
+    # 首次升级未能恢复，仍被引用的唯一副本要留在数据备份范围内。
+    with monkeypatch.context() as busy:
+        busy.setattr(Path, "rename", deny_restore)
+        await restart()
+    assert (staging / str(retained) / "data.txt").is_file()
+    assert not (staging / str(deleted)).exists()
+
+    await restart()
+    assert list_mas_backups(str(retained), "user") == ["20261220-123456"]
+    assert not list_mas_backups(str(deleted), "user")
+    assert (config.data_path / str(retained) / "data.txt").read_text(
         encoding="utf-8"
     ) == "saved"
-    assert not (tmp_path / str(deleted)).exists()
+    assert not (config.data_path / str(deleted)).exists()
     assert not staging.exists()
 
 
@@ -751,6 +787,7 @@ async def test_restart_preserves_staged_files_when_script_index_is_incomplete(
     staged.write_text("only copy", encoding="utf-8")
 
     monkeypatch.setattr(Config, "data_path", tmp_path)
+    monkeypatch.setattr(Config, "temp_path", tmp_path / "temp")
     scripts = ScriptConfigCollection.build(GeneralConfig, file=scripts_file)
     with pytest.raises(ConfigAggregateError):
         async with config_manager.transaction():
@@ -759,3 +796,34 @@ async def test_restart_preserves_staged_files_when_script_index_is_incomplete(
     assert staged.read_text(encoding="utf-8") == "only copy"
     assert not (tmp_path / uid).exists()
     assert json.loads(scripts_file.read_text(encoding="utf-8")) == document
+
+
+@pytest.mark.parametrize("with_data", [True, False])
+async def test_script_artifacts_follow_committed_removal(isolated_app_paths, with_data):
+    config = isolated_app_paths
+    scripts = ScriptConfigCollection.build(GeneralConfig)
+    await scripts.activate()
+    uid = scripts.add(GeneralConfig)
+    await scripts.commit()
+    files = [
+        config.backup_path / str(uid) / "MaaFWBackups/file",
+        config.backup_path / str(uid) / "GeneralBackups/file",
+    ]
+    if with_data:
+        files.append(config.data_path / str(uid) / "Temp/file")
+    for file in files:
+        file.parent.mkdir(parents=True)
+        file.touch()
+    other = config.backup_path / str(uid) / "unrelated"
+    other.touch()
+    with pytest.raises(RuntimeError, match="abort"):
+        async with config_manager.transaction():
+            scripts.remove(uid)
+            await scripts.commit()
+            raise RuntimeError("abort")
+    assert all(file.exists() for file in files)
+    assert (config.data_path / str(uid)).exists() == with_data
+    scripts.remove(uid)
+    await scripts.commit()
+    assert not any(file.exists() for file in files)
+    assert other.exists()

@@ -268,7 +268,7 @@
     "retryOriginalPreview": "Retry precheck with previous selection",
     "retryInstall": "Retry installation",
     "previewReady": "Review the package changes and affected data",
-    "runtimeUnsupported": "This version of Runtime cannot rerun the precheck with uninstall selections.",
+    "runtimeUnsupported": "Managing plugin packages requires a desktop Runtime with batch support.",
     "dependencyChanges": "Dependency changes ({count})",
     "resolvedPackages": "Final package changes",
     "exitRepair": "Exit repair",
@@ -554,5 +554,26 @@
     "settingsLoadFailed": "Failed to load settings",
     "pluginPanelUnavailable": "The plugin interface is unavailable.",
     "pluginPanelFallback": "The plugin interface is unavailable. Switched to the default interface."
+  },
+  "uiEnhance": {
+    "interfaceMotion": "Interface motion & page transitions",
+    "interfaceMotionTip": "Enable continuous track indicator, tactile button ripple, spring dropdowns and directional page transitions (paused automatically in low-performance or reduced-motion mode)",
+    "interfaceMotionSaveFailed": "Failed to save interface motion setting",
+    "outlineTitle": "Sections",
+    "outlineJump": "Jump to section",
+    "queueSummary": "{items} tasks · {times} schedules",
+    "gamesConfigs": "Targets",
+    "gamesOnline": "Online Instances",
+    "gamesRunning": "Active Ops",
+    "historySummary": "{total} records · {ok} passed · {fail} failed",
+    "historyStorageWarnings": "{count} with storage warnings",
+    "historyLatestPreview": "Latest record preview",
+    "historySelectedPreview": "Selected record",
+    "historyOpenLog": "Open full log",
+    "wsConnected": "Connected",
+    "wsConnecting": "Connecting",
+    "wsReconnecting": "Reconnecting",
+    "wsOffline": "Offline",
+    "wsSuperseded": "Taken over by another window"
   }
 }

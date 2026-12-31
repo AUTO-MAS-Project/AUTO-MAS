@@ -268,7 +268,7 @@
     "retryOriginalPreview": "Retry precheck med tidigare urval",
     "retryInstall": "Försök installera igen",
     "previewReady": "Granska paketändringar och berörda data",
-    "runtimeUnsupported": "Denna version av Runtime kan inte köra precheck med avinstallera val.",
+    "runtimeUnsupported": "Hantering av tillägg kräver en Runtime med stöd för gruppändringar på datorn.",
     "dependencyChanges": "Ändrade beroenden ({count})",
     "resolvedPackages": "Slutliga paketändringar",
     "exitRepair": "Exit reparation",
@@ -554,5 +554,26 @@
     "pluginPanelUnavailable": "Pluginets gränssnitt är inte tillgängligt.",
     "settingsLoadFailed": "Misslyckades med att ladda inställningar",
     "pluginPanelFallback": "Pluginpanelen är inte tillgänglig. Använda den inbyggda redaktören."
+  },
+  "uiEnhance": {
+    "interfaceMotion": "Gränssnittsrörelser och sidövergångar",
+    "interfaceMotionTip": "Aktiverar kontinuerlig indikator, taktil feedback och riktade sidövergångar",
+    "interfaceMotionSaveFailed": "Kunde inte spara rörelseinställningen",
+    "outlineTitle": "Avsnitt",
+    "outlineJump": "Hoppa till avsnitt",
+    "queueSummary": "{items} uppgifter · {times} scheman",
+    "gamesConfigs": "Mål",
+    "gamesOnline": "Online-instanser",
+    "gamesRunning": "Aktiva åtgärder",
+    "historySummary": "{total} poster · {ok} OK · {fail} fel",
+    "historyStorageWarnings": "{count} med lagringsvarning",
+    "historyLatestPreview": "Förhandsvisning av senaste post",
+    "historySelectedPreview": "Vald post",
+    "historyOpenLog": "Öppna fullständig logg",
+    "wsConnected": "Ansluten",
+    "wsConnecting": "Ansluter",
+    "wsReconnecting": "Återansluter",
+    "wsOffline": "Offline",
+    "wsSuperseded": "Övertagen av annat fönster"
   }
 }

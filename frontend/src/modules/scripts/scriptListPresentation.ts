@@ -7,12 +7,15 @@ import {
   maafwLabel,
   maafwLogo,
   maafwUsesProjectIcon,
+  type MaaFWFamilyType,
 } from '@/core/scripts/maafwFamily'
 import { buildMaaFWScriptIconUrl } from '@/core/plugins/maafwProjectIcon'
 export const getScriptLogo = () => SCRIPT_METADATA.General.logo
 
 /** MaaFW 家族的头像：M9A、MSS 用适配条目上的图标；通用 MFW 用项目自己的图标，取不到由调用方回退 */
-export const getMaaFWScriptLogo = (script: Pick<ScriptListItem, 'id' | 'type' | 'iconSrc'>) =>
+export const getMaaFWScriptLogo = (
+  script: Pick<ScriptListItem, 'id' | 'iconSrc'> & { type: MaaFWFamilyType }
+) =>
   maafwUsesProjectIcon(script.type)
     ? buildMaaFWScriptIconUrl(script.id)
     : (script.iconSrc ?? maafwLogo(script.type))

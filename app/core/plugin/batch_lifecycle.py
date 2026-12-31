@@ -237,7 +237,9 @@ def finalize_batch(root: Path) -> None:
     if value["digest"] != active["pluginBatch"]["lifecycle"]["digest"]:
         raise ValueError("插件操作回执不匹配")
     checkpoint_databases(root)
-    value["postDigest"] = batch_digest(root, snapshot)
+    value["postDigest"] = batch_digest(
+        root, snapshot or BackupSnapshot.from_operation(active)
+    )
     if not value["postDigest"]:
         raise ValueError("退出前数据库尚未停写")
     _save(receipt, value)
@@ -319,7 +321,8 @@ async def preview_blockers(plan: dict) -> list[dict[str, str]]:
 class BatchReservation:
     """一次封口内由同一协程持有调用门和配置门，直到收齐执行决定或取消。"""
 
-    def __init__(self, plan: dict, owner: str, lease: str):
+    def __init__(self, plan: dict, owner: str, lease: str, snapshot: BackupSnapshot):
+        self.snapshot = snapshot
         self.plan = plan
         self.owner = owner
         self.lease = lease
@@ -362,7 +365,6 @@ class BatchReservation:
         )
         if current != plan:
             raise ValueError("配置或插件状态已变化，请重新预览")
-        self.snapshot = BackupSnapshot()
         backup = await asyncio.to_thread(
             publish_backup, root, plan["operationId"], snapshot=self.snapshot
         )
@@ -405,7 +407,7 @@ async def reserve_batch(
         or lease in _reserved
     ):
         raise ValueError("在线备份授权已失效")
-    job = BatchReservation(plan, owner, lease)
+    job = BatchReservation(plan, owner, lease, BackupSnapshot.from_operation(active))
     _reserved[lease] = job
     return await asyncio.shield(job.ready)
 
@@ -497,6 +499,11 @@ async def run_batch(
                         or active["stage"] != "handoff_pending"
                         or active["kind"] != "online_plugin_batch"
                         or not backup.get("lifecycle")
+                        or (
+                            reservation is not None
+                            and BackupSnapshot.from_operation(active).roots
+                            != reservation.snapshot.roots
+                        )
                         or {
                             k: v
                             for k, v in active["pluginBatch"]["lifecycle"].items()
@@ -508,7 +515,11 @@ async def run_batch(
                         raise ValueError("未确认对应的执行计划")
                     written: set[Path] = set()
                     await config_manager.flush(written=written)
-                    snapshot = reservation.snapshot if reservation else None
+                    snapshot = (
+                        reservation.snapshot
+                        if reservation
+                        else BackupSnapshot.from_operation(active)
+                    )
                     current = await asyncio.to_thread(
                         batch_digest, root, snapshot, written, unchanged=True
                     )

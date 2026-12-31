@@ -93,7 +93,9 @@ export const useActivityCompletionStore = defineStore('activityCompletion', () =
       )
       if (response.code !== 200) throw new Error(response.message)
       // 响应回来时如果正在保存，保留本地最新的完成状态，别被这次读覆盖。
-      if (!state.pending.length) state.items = response.data ?? []
+      if (!state.pending.length) {
+        state.items = Array.isArray(response.data) ? response.data : []
+      }
       state.ready = true
     } catch (error) {
       state.ready = false

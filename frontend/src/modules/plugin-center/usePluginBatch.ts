@@ -96,17 +96,19 @@ export function usePluginBatch(
   })
 
   async function enabled() {
-    if (initial)
-      await initial.catch(error => {
-        message.error(apiErrorMessage(error, t('core.plugins.actionFailed')))
-        throw error
-      })
+    try {
+      await initial
+    } catch (error) {
+      message.error(apiErrorMessage(error, t('core.plugins.actionFailed')))
+      return false
+    }
+    if (!available.value) message.error(t('bootstrap.pluginConflict.runtimeUnsupported'))
     return available.value
   }
 
   async function queueInstalls(rows: readonly PluginCatalogDocument[]) {
     if (!(await enabled())) return false
-    if (running.value || state.value.phase === 'confirm') return true
+    if (running.value || state.value.phase === 'confirm') return false
     const added = rows.flatMap(row => {
       const { plugin_name, package_name, version } = row.info ?? {}
       return plugin_name && package_name && version
@@ -119,7 +121,7 @@ export function usePluginBatch(
     }
     if (added.length !== rows.length) {
       message.error(t('core.plugins.actionFailed'))
-      return true
+      return false
     }
     const all = new Map(draft.value.installs.map(item => [item.pluginName, item]))
     for (const item of added) all.set(item.pluginName, item)
@@ -131,7 +133,8 @@ export function usePluginBatch(
     return true
   }
 
-  function queueUninstall(name: string) {
+  async function queueUninstall(name: string) {
+    if (!(await enabled())) return false
     if (running.value || state.value.phase === 'confirm') return false
     if (state.value.phase === 'done' || state.value.phase === 'rolled_back') {
       state.value = { phase: 'idle' }

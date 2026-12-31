@@ -56,7 +56,7 @@ export type ScriptCardAction = 'startConfig' | 'viewConfig' | 'edit' | 'addUser'
         <!-- 特调用注册表里声明的图标；通用 MaaFW 用项目自己的图标，取不到回退 MaaFW 图标 -->
         <img
           v-if="!script.typeLabel && isMaaFWFamily(script.type)"
-          :src="getMaaFWScriptLogo(script)"
+          :src="getMaaFWScriptLogo({ id: script.id, type: script.type, iconSrc: script.iconSrc })"
           :alt="maafwLabel(script.type)"
           class="script-logo"
           @error="fallbackToMaaFWLogo($event, script.iconSrc ?? maafwLogo(script.type))"

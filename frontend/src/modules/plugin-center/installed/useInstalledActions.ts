@@ -3,6 +3,7 @@ import { useI18n } from 'vue-i18n'
 import { useNavigateTo } from '@/core/navigation/navigateTo'
 import { openConfirm } from '@/shared/composables/useConfirm'
 import {
+  actionEditable,
   LIFECYCLE_LABEL_KEYS,
   lifecycleAffected,
   lifecycleCascade,
@@ -20,11 +21,6 @@ export type GuardedAction = 'disable' | 'uninstall'
 interface LifecycleGuard {
   uid: string
   action: GuardedAction
-}
-
-const CONFIRM_TITLE_KEYS: Record<GuardedAction, string> = {
-  disable: 'core.plugins.disableConfirmTitle',
-  uninstall: 'core.plugins.uninstallConfirmTitle',
 }
 
 const isBlocked = (decision: LifecycleDecision) =>
@@ -62,17 +58,13 @@ export function useInstalledActions() {
   /** 确认文案后面列出本插件及连带范围里各专项名下会一并删除的托管与计划表。 */
   const confirmContent = (
     view: InstalledPluginView,
-    action: GuardedAction,
     scopes: DisableScope[]
   ) => {
-    const text =
-      action === 'uninstall'
-        ? t('core.plugins.uninstallConfirmContent', { name: view.name })
-        : t('core.plugins.disableConfirmContent', {
-            name: view.name,
-            scopes: scopes.map(scope => t(`core.plugins.disableScope.${scope}`)).join(' / '),
-          })
-    const { scripts, plans } = lifecycleAffected(action, view, data.installed.value, data.usageOf)
+    const text = t('core.plugins.disableConfirmContent', {
+      name: view.name,
+      scopes: scopes.map(scope => t(`core.plugins.disableScope.${scope}`)).join(' / '),
+    })
+    const { scripts, plans } = lifecycleAffected('disable', view, data.installed.value, data.usageOf)
     if (!scripts.length && !plans) return text
     const items = [
       ...scripts,
@@ -90,13 +82,13 @@ export function useInstalledActions() {
     ])
   }
 
-  const confirm = (view: InstalledPluginView, action: GuardedAction, scopes: DisableScope[]) =>
-    // 沿用原有确认文案：卸载始终提示删除配置，停用列出后端给的影响范围；两者都列出连带删除的托管、计划表。
+  const confirm = (view: InstalledPluginView, scopes: DisableScope[]) =>
+    // 卸载由 Runtime 批次预览并确认。
     openConfirm({
       tone: 'danger',
-      title: t(CONFIRM_TITLE_KEYS[action]),
-      description: confirmContent(view, action, scopes),
-      okText: t(LIFECYCLE_LABEL_KEYS[action]),
+      title: t('core.plugins.disableConfirmTitle'),
+      description: confirmContent(view, scopes),
+      okText: t(LIFECYCLE_LABEL_KEYS.disable),
       cancelText: t('core.common.cancel'),
     })
 
@@ -109,11 +101,11 @@ export function useInstalledActions() {
       guard.value = { uid: view.uid, action }
       return false
     }
-    if (action === 'uninstall' && (await batch.enabled()))
-      return view.pluginId && view.drift !== 'package_removed'
+    if (action === 'uninstall')
+      return !!view.pluginId && view.drift !== 'package_removed' && actionEditable(view, action)
         ? batch.queueUninstall(view.pluginId)
         : false
-    if (decision.kind === 'confirm' && !(await confirm(view, action, decision.scopes))) return false
+    if (decision.kind === 'confirm' && !(await confirm(view, decision.scopes))) return false
     return runLifecycle(view, action)
   }
 
@@ -128,8 +120,6 @@ export function useInstalledActions() {
       if (confirmed) await navigateTo('/plugins/market')
       return false
     }
-    if (action === 'uninstall' && view.pluginId && (await batch.enabled()))
-      return batch.queueUninstall(view.pluginId)
     if (action === 'enable' || action === 'reload') return runLifecycle(view, action)
     let target = view
     // 连带停用或卸载下游专项时，确认框要列出它们名下的托管，同样先重取一次用量。

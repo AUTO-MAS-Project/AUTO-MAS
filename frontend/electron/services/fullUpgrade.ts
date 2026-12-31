@@ -298,7 +298,9 @@ export class FullUpgrade {
         false,
         prior?.failureEvidence.excludedVersions ??
           saved.initializedEnvironment?.excludedVersions ??
-          {}
+          {},
+        false,
+        unlock.capabilities
       )
       if (prior) op.operationId = prior.operationId
       op.userDecisions.confirmedUninstalls = selected

@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
-import { activeManifest } from './operationHandoffService'
+import { activeManifest, backupDirectories } from './operationHandoffService'
 import { createCommandId, type RuntimeSolverInput } from './runtime'
 import type {
   LifecyclePlan,
@@ -280,7 +280,8 @@ export function newOperation(
   release: InstalledRelease | undefined,
   first: boolean,
   excludedVersions: Record<string, string[]>,
-  probe = false
+  probe = false,
+  capabilities?: readonly string[]
 ): StartupOperation {
   const now = new Date().toISOString()
   const appVersion = tag(version)
@@ -316,7 +317,7 @@ export function newOperation(
     processHandoff: { owner, oldBackend: null, changeGateOwnerId: null },
     backup: {
       executor: 'none',
-      directories: ['config', 'data', 'history'],
+      directories: backupDirectories(capabilities),
       verifiedAtStop: 'pending',
     },
     failureEvidence: { outcome: 'none', excludedVersions, recoveryResult: 'not_needed' },

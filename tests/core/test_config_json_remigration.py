@@ -138,18 +138,22 @@ def test_retired_baah_plans_keep_other_plans_and_original_archive(tmp_path):
     config_io.write_file(path, document)
     original = path.read_bytes()
 
-    retire_baah_plans(tmp_path)
+    retire_baah_plans(tmp_path, backup_dir=tmp_path / "backup/migrations")
     expected = {
         "order": [document["order"][1]],
         "data": {retained: document["data"][retained]},
     }
     assert config_io.read_dict_file(path) == expected
-    archives = list((tmp_path / "retired-baah-plans").glob("*/plans.yaml"))
+    archives = list(
+        (tmp_path / "backup/migrations/retired-baah-plans").glob("*/plans.yaml")
+    )
     assert len(archives) == 1
     assert archives[0].read_bytes() == original
-    retire_baah_plans(tmp_path)
+    retire_baah_plans(tmp_path, backup_dir=tmp_path / "backup/migrations")
     assert config_io.read_dict_file(path) == expected
-    assert archives == list((tmp_path / "retired-baah-plans").glob("*/plans.yaml"))
+    assert archives == list(
+        (tmp_path / "backup/migrations/retired-baah-plans").glob("*/plans.yaml")
+    )
 
 
 def test_retired_baah_plan_backup_failure_keeps_active_file(tmp_path, monkeypatch):
@@ -169,7 +173,7 @@ def test_retired_baah_plan_backup_failure_keeps_active_file(tmp_path, monkeypatc
 
     monkeypatch.setattr(config_io, "atomic_write", fail_backup)
     with pytest.raises(PermissionError):
-        retire_baah_plans(tmp_path)
+        retire_baah_plans(tmp_path, backup_dir=tmp_path / "backup/migrations")
     assert path.read_bytes() == original
 
 
@@ -243,8 +247,9 @@ async def run():
     assert Config.PlanConfig[retained].Info.Name == 'keep universal plan'
     record = io.read_dict_file(Config.config_path / MIGRATION_RECORD)
     assert record['complete'] and record['files']['PlanConfig.json']['state'] == 'complete'
-    assert source.read_bytes() == original_json
-    backups = list((Config.config_path / 'retired-baah-plans').glob('*/plans.yaml'))
+    archived = Config.backup_path / 'migrations'
+    assert (archived / 'legacy-json' / source.name).read_bytes() == original_json
+    backups = list((archived / 'retired-baah-plans').glob('*/plans.yaml'))
     assert len(backups) == 1 and backups[0].read_bytes() == original_yaml
     await config_manager.flush()
 
