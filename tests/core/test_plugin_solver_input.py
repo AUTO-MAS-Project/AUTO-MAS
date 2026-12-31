@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import shutil
 import site
 import sqlite3
 import subprocess
@@ -1648,13 +1649,16 @@ def test_checks_apply_to_target_inferred_from_source(tmp_path, kind, target, cod
 async def test_solver_reads_plugins_from_the_active_layout(
     tmp_path, monkeypatch, managed_layout, baseline_sdk_version
 ):
-    venv_root = tmp_path / "venv"
-    venv_root.mkdir()
-    (venv_root / "pyvenv.cfg").write_text(
-        "include-system-site-packages = false\n", encoding="utf-8"
-    )
+    venv_root = tmp_path / "runtime/environment/venv"
     if managed_layout:
-        (venv_root / "auto-mas-managed-plugins.marker").touch()
+        shutil.copytree(
+            ROOT / "tests/fixtures/managed-plugins", tmp_path, dirs_exist_ok=True
+        )
+    else:
+        venv_root.mkdir(parents=True)
+        (venv_root / "pyvenv.cfg").write_text(
+            "include-system-site-packages = false\n", encoding="utf-8"
+        )
     managed = venv_root / "Lib" / "site-packages"
     legacy = tmp_path / "plugins" / "pypi" / "site-packages"
     _write_dist(

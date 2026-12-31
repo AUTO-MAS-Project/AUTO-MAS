@@ -578,7 +578,7 @@ export interface PluginUsageSource {
 
 /**
  * 用量来源状态。current 表示本次进入插件中心后已成功取到过托管列表；
- * 跨页缓存里的旧数据不算，一律按加载中处理，不能据此放行停用与卸载。
+ * 跨页缓存里的旧数据不算，一律按加载中处理，不能据此放行停用。
  */
 export function usageSourceState(input: {
   failed: boolean
@@ -678,11 +678,10 @@ export type LifecycleDecision =
   | { kind: 'direct' }
 
 /**
- * 停用与卸载的拦截判断；按钮能否点仍由界面提示决定，见 actionHint。
+ * 停用的拦截判断，按钮能否点仍由界面提示决定，见 actionHint。
  * cascade 为连带范围里各专项的用量（见 lifecycleCascadeUsage），用量不明同样先拦住。
  */
 export function lifecycleDecision(
-  action: 'disable' | 'uninstall',
   view: Pick<InstalledPluginView, 'disableImpact'>,
   usage: PluginUsage,
   cascade: readonly CascadeUsage[] = []
@@ -703,29 +702,18 @@ export function lifecycleDecision(
       : []
   })
   if (plugins.length) return { kind: 'blockedCascade', plugins }
-  if (action === 'uninstall') return { kind: 'confirm', scopes: [...view.disableImpact] }
   return view.disableImpact.length
     ? { kind: 'confirm', scopes: [...view.disableImpact] }
     : { kind: 'direct' }
 }
 
-/** 停用或卸载时后端会一并拆掉的下游插件（disableCascade / uninstallCascade）。 */
-export function lifecycleCascade(
-  action: 'disable' | 'uninstall',
-  view: Pick<InstalledPluginView, 'document'>
-): string[] {
-  const names = action === 'disable' ? view.document.disableCascade : view.document.uninstallCascade
-  return [...(names ?? [])]
-}
-
 /** 连带范围里能对上托管类型的专项及其用量，交给 lifecycleDecision 判断要不要拦。 */
 export function lifecycleCascadeUsage(
-  action: 'disable' | 'uninstall',
   view: Pick<InstalledPluginView, 'document'>,
   installed: readonly InstalledPluginView[],
   usageOf: (view: InstalledPluginView) => PluginUsage
 ): CascadeUsage[] {
-  const names = new Set(lifecycleCascade(action, view))
+  const names = new Set(view.document.disableCascade)
   return installed.flatMap(item =>
     item.binding && item.pluginId !== null && names.has(item.pluginId)
       ? [{ view: { pluginId: item.pluginId, name: item.name }, usage: usageOf(item) }]
@@ -733,14 +721,13 @@ export function lifecycleCascadeUsage(
   )
 }
 
-/** 停用或卸载会一并删除的托管（名称）与计划表（张数）：本插件及连带范围里各专项名下的。 */
+/** 停用时本插件及连带范围里各专项会一并删除的托管名称与计划表张数。 */
 export function lifecycleAffected(
-  action: 'disable' | 'uninstall',
   view: Pick<InstalledPluginView, 'pluginId' | 'document'>,
   installed: readonly InstalledPluginView[],
   usageOf: (view: InstalledPluginView) => PluginUsage
 ): { scripts: string[]; plans: number } {
-  const names = new Set([view.pluginId, ...lifecycleCascade(action, view)])
+  const names = new Set([view.pluginId, ...(view.document.disableCascade ?? [])])
   const scripts: string[] = []
   let plans = 0
   for (const item of installed) {

@@ -1,5 +1,7 @@
 {
   "failure": {
+    "legacyHandoff": "Det gick inte att verifiera den tidigare installationen av tillägg",
+    "legacyHandoffNext": "Behåll den gamla mappen och avsluta appen. Slutför installationen med den tidigare versionen eller återställ den ursprungliga tilläggsmiljön.",
     "updateState": "Det gick inte att bekräfta att den senaste uppdateringen slutfördes",
     "updateStateNext": "Låt installationsmappen och säkerhetskopiorna vara oförändrade. Exportera loggarna och skicka dem till utvecklarna.",
     "more": "Visa övriga tillägg ({count})",

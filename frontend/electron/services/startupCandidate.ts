@@ -145,6 +145,8 @@ export async function queryStartupRelease(
     signal
   )
   if (checkYanks) evidence.t02YanksStatus = release.yanksStatus ?? 'incomplete'
+  if (error?.retryable === false)
+    throw new OperationFailure(error.code, 'candidate.input', false, error.message)
   if (error || (checkYanks && !release.yanksChecked)) {
     evidence.outcome = 'query_incomplete'
     throw new OperationFailure(

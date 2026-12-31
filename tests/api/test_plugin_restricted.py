@@ -178,24 +178,6 @@ def test_restricted_plugin_policy_file_rejects_invalid_documents(tmp_path):
             _load_restricted_plugin_names(document)
 
 
-@pytest.mark.asyncio
-async def test_restricted_plugin_install_rejected_until_unlocked(market, monkeypatch):
-    """未解锁时受控插件不可见，直接请求安装目录更新接口返回 404 且不进入装包流程。"""
-    restricted = next(
-        item
-        for item in market.values()
-        if item.effective.info.plugin_name == "signflow_token"
-    )
-
-    _use_gate(monkeypatch, unlocked=False)
-    out = await plugin_api.update_plugin_catalog(
-        plugin_api.PluginCatalogUpdateIn(
-            metaId=str(restricted.uid), data={"info": {"install": True}}
-        )
-    )
-    assert out.code == 404
-
-
 class _Plain(BasePlugin):
     """无配置、无服务的空插件，用于验证启用门禁本身。"""
 

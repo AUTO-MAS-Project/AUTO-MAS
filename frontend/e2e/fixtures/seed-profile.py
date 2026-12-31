@@ -27,7 +27,9 @@ if "--plugins-only" not in sys.argv:
 
     prepare_preview_host()
 
-BROWSER_ADAPTERS = (
+BROWSER_PLUGINS = (
+    # MAA 依赖 signflow.skland.roles，隔离解释器不能借用开发环境里的服务提供者。
+    "signflow",
     "maa_adapter",
     "src_adapter",
     "bettergi_adapter",
@@ -98,18 +100,13 @@ def install_fixture_wheels(
     """把待测 wheel 固定到隔离目录并装入当前解释器环境。"""
     wheels = wheel_root / "fixture-wheels"
     wheels.mkdir(parents=True, exist_ok=True)
-    requirements = []
     files = []
     for package, wheel in sources.items():
         if not wheel.is_file() or parse_wheel_filename(wheel.name)[0] != package:
             raise RuntimeError(f"请提供 {package} 的 wheel 文件：{wheel}")
         local_wheel = wheels / wheel.name
         shutil.copy2(wheel, local_wheel)
-        requirements.append(f"{package} @ {local_wheel.as_uri()}")
         files.append(str(local_wheel))
-    (wheel_root / "e2e-wheel-requirements.txt").write_text(
-        "\n".join(requirements) + "\n", encoding="utf-8"
-    )
     subprocess.run(
         [
             "uv",
@@ -119,6 +116,8 @@ def install_fixture_wheels(
             sys.executable,
             "--target",
             str(site_packages),
+            "--link-mode",
+            "copy",
             "--no-deps",
             "--no-index",
             *files,
@@ -138,6 +137,9 @@ def bind_script_handlers() -> None:
 
 async def main() -> None:
     """从隔离测试发行包装配浏览器环境，保留正常插件初始化、启用和配置写盘流程。"""
+    venv = os.environ.get("AUTO_MAS_E2E_VENV")
+    if not venv or Path(venv).resolve() != Path(sys.prefix).resolve():
+        raise RuntimeError("拒绝在本轮 E2E 隔离环境之外安装种子插件")
     test_plugins = Path(__file__).resolve().parents[3] / ".test-plugins"
     repo_plugins = Config.source_path / "plugins"
     wheel_root = Config.plugins_path / "pypi"
@@ -188,7 +190,7 @@ async def main() -> None:
         (wheel_root / "e2e-wheel-manifest.json").write_text(
             json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8"
         )
-    for name in (*GAME_ADAPTERS, *BROWSER_ADAPTERS):
+    for name in (*GAME_ADAPTERS, *BROWSER_PLUGINS):
         if name in names:
             continue
         package = "auto-mas-" + name.replace("_", "-")
@@ -202,7 +204,10 @@ async def main() -> None:
                 raise RuntimeError(
                     "请先运行 uv run --no-sync python scripts/prepare_test_plugins.py --wheel-dir <配套包目录>"
                 )
-            for source in test_plugins.glob(f"*{name}*"):
+            for source in (
+                test_plugins / name,
+                *test_plugins.glob(f"auto_mas_{name}-*.dist-info"),
+            ):
                 if source.is_dir():
                     shutil.copytree(
                         source,

@@ -77,6 +77,7 @@ from app.plugin.runtime.version_plugins import (
 from app.plugin.types import (
     CORE_DISTRIBUTION_NAME,
     CORE_PLUGIN_NAME,
+    MANAGED_PLUGINS_MARKER,
 )
 
 OperationKind = Literal[
@@ -2487,7 +2488,7 @@ def _default_legacy_plugin_site(
         path = directory.absolute()
         for root in (path, *path.parents):
             if (root / "pyvenv.cfg").is_file():
-                if (root / "auto-mas-managed-plugins.marker").is_file():
+                if (root / MANAGED_PLUGINS_MARKER).is_file():
                     return None
                 break
     return legacy_site

@@ -198,6 +198,10 @@ const LEGACY_HANDOFF_ARTIFACTS = new Set([
 ])
 const LEGACY_INSTALL_STATES = new Set(['waiting_restart', 'applying', 'failed', 'succeeded'])
 
+export class LegacyHandoffError extends Error {
+  readonly code = 'LEGACY_INSTALLATION_INCOMPLETE'
+}
+
 // 与 Python check_legacy_installation 同口径：拒绝把未完成的旧交接现场盲迁进受管环境。
 async function assertNoLegacyHandoff(root: string, signal?: AbortSignal): Promise<void> {
   let entries: string[]
@@ -205,12 +209,14 @@ async function assertNoLegacyHandoff(root: string, signal?: AbortSignal): Promis
     entries = await readdir(root)
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code === 'ENOENT') return
-    throw new Error(`无法检查旧版插件目录 ${root}：${String(err)}`, { cause: err })
+    throw new LegacyHandoffError(`无法检查旧版插件目录 ${root}：${String(err)}`, { cause: err })
   }
   // 断电可能发生在目录换入与进度落盘之间，不能仅凭终态记录忽略备份。
   for (const name of entries) {
     if (LEGACY_HANDOFF_ARTIFACTS.has(name) || name.startsWith('.publish-')) {
-      throw new Error(`旧版插件安装仍有交接文件 ${join(root, name)}，请先核对并恢复旧环境`)
+      throw new LegacyHandoffError(
+        `旧版插件安装仍有交接文件 ${join(root, name)}，请先核对并恢复旧环境`
+      )
     }
   }
   if (!entries.includes('installation.json')) return
@@ -225,10 +231,15 @@ async function assertNoLegacyHandoff(root: string, signal?: AbortSignal): Promis
       throw new Error(`未知安装状态 ${JSON.stringify(state)}`)
     }
   } catch (err) {
-    throw new Error(`旧版插件安装记录 ${record} 损坏或不可读：${String(err)}`, { cause: err })
+    signal?.throwIfAborted()
+    throw new LegacyHandoffError(`旧版插件安装记录 ${record} 损坏或不可读：${String(err)}`, {
+      cause: err,
+    })
   }
   if (state === 'waiting_restart' || state === 'applying') {
-    throw new Error(`旧版插件安装未完成（${state}），请先用旧版完成安装或恢复：${record}`)
+    throw new LegacyHandoffError(
+      `旧版插件安装未完成（${state}），请先用旧版完成安装或恢复：${record}`
+    )
   }
 }
 

@@ -365,6 +365,67 @@ afterEach(() => {
   rmSync(root, { recursive: true, force: true })
 })
 
+it.each(['site-packages.previous', 'waiting_restart'])(
+  '旧插件交接未完成（%s）时报告本地路径，禁止重试查询或启动业务',
+  async state => {
+    boundary.query.mockImplementation(readReleaseMetadata)
+    const fetch = vi.fn(async () => new Response(null, { status: 503 }))
+    vi.stubGlobal('fetch', fetch)
+    const artifact = path(
+      'plugins/pypi/' + (state === 'waiting_restart' ? 'installation.json' : state)
+    )
+    if (state === 'waiting_restart') writeJson(artifact, { progress: { state } })
+    else mkdirSync(artifact)
+
+    const result = await service.run(version, origin, vi.fn())
+    const code = 'LEGACY_INSTALLATION_INCOMPLETE'
+    expect(result).toMatchObject({
+      success: false,
+      code,
+      retryable: false,
+      remediation: ['open-log'],
+      runtimeFailure: {
+        conflictReport: {
+          code,
+          outcome: 'failed',
+          startupOutcome: 'prepare_failed',
+          stage: 'candidate.input',
+          retryable: false,
+          message: expect.stringContaining(artifact),
+        },
+      },
+    })
+    expect(fetch).not.toHaveBeenCalled()
+    expect(result.error).toContain(state)
+    expect(result.error).toContain('恢复')
+    expect(active().status).toBe('needs_repair')
+    expect(actions).not.toContain('solve')
+    expect(actions).not.toContain('boot')
+    expect(existsSync(artifact)).toBe(true)
+  }
+)
+
+it('普通登记损坏仍是可重试的撤包查询未完成，保留已确认的排除项', async () => {
+  writeJson(path('config/plugin_registry.yaml'), { order: [] })
+  const release = { excludedVersions: { 'known-yanked': ['1.0'] } }
+  const error = await readReleaseMetadata(
+    { kind: 'offline', appRoot: root, repoRoot: path('repo'), dataRoot: root },
+    release,
+    { checkYanks: true },
+    new AbortController().signal
+  )
+  expect(error).toMatchObject({
+    code: 'YANK_QUERY_INCOMPLETE',
+    retryable: true,
+    queryIncomplete: true,
+    queryIssues: [{ reason: 'invalid_registry' }],
+  })
+  expect(release).toEqual({
+    excludedVersions: { 'known-yanked': ['1.0'] },
+    yanksStatus: 'incomplete',
+  })
+})
+
 it('v5.9 无后端预检入口，按跨版本字典补装并在换入后首次启动业务', async () => {
   boundary.query.mockImplementation(readReleaseMetadata)
   boundary.input.mockImplementation(readSolverInputPreview)

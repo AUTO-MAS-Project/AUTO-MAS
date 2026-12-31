@@ -356,12 +356,6 @@ const electronAPI = {
     ipcRenderer.on('plugin-batch:event', listener)
     return () => ipcRenderer.removeListener('plugin-batch:event', listener)
   },
-  pluginPreviewOpen: (
-    target: import('./services/runtime/pluginConflictReport').PluginPreviewTarget
-  ) => ipcRenderer.invoke('plugin-preview:open', target),
-  pluginPreviewSolve: (operationId: string, uninstalls?: readonly string[]) =>
-    ipcRenderer.invoke('plugin-preview:solve', operationId, uninstalls),
-  pluginPreviewCancel: () => ipcRenderer.invoke('plugin-preview:cancel'),
   appUpdateCancelPreview: (operationId: string) =>
     ipcRenderer.invoke('app-update:cancel-preview', operationId),
   appUpdateRecalculate: (operationId: string) =>

@@ -76,7 +76,6 @@ import type { PlanUpdateIn } from '../models/PlanUpdateIn';
 import type { PluginCatalogGetIn } from '../models/PluginCatalogGetIn';
 import type { PluginCatalogGetOut } from '../models/PluginCatalogGetOut';
 import type { PluginCatalogRefreshIn } from '../models/PluginCatalogRefreshIn';
-import type { PluginCatalogUpdateIn } from '../models/PluginCatalogUpdateIn';
 import type { PluginConfigGetIn } from '../models/PluginConfigGetIn';
 import type { PluginConfigGetOut } from '../models/PluginConfigGetOut';
 import type { PluginConfigUpdateIn } from '../models/PluginConfigUpdateIn';
@@ -249,31 +248,6 @@ export class Service {
         return __request(OpenAPI, {
             method: 'POST',
             url: '/api/plugin_catalog/get',
-            query: {
-                'locale': locale,
-            },
-            body: requestBody,
-            mediaType: 'application/json',
-            errors: {
-                422: `Validation Error`,
-            },
-        });
-    }
-    /**
-     * 提交目录项的安装触发器
-     * 只接受可见目录项的安装命令。
-     * @param requestBody
-     * @param locale
-     * @returns ConfigUpdateOut Successful Response
-     * @throws ApiError
-     */
-    public static updatePluginCatalogApiPluginCatalogUpdatePost(
-        requestBody: PluginCatalogUpdateIn,
-        locale: 'zh-CN' | 'zh-TW' | 'en-US' | 'ja-JP' | 'de-DE' | 'sv-SE' = 'zh-CN',
-    ): CancelablePromise<ConfigUpdateOut> {
-        return __request(OpenAPI, {
-            method: 'POST',
-            url: '/api/plugin_catalog/update',
             query: {
                 'locale': locale,
             },

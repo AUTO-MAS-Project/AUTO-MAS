@@ -5,6 +5,7 @@ import { message as feedback } from 'ant-design-vue'
 import { createI18n } from 'vue-i18n'
 import { deferred, fire, testView } from '../../../../tests/vueRenderer'
 import zhCN from '@/core/i18n/bootstrap/zh-CN.json'
+import { decideFailureActions } from '@/app/bootstrap/initializationDecision'
 import desktopSessionMessages from '../../../../electron/services/desktopSessionMessages.json'
 import type { PluginConflictReport } from '../../../../electron/services/runtime/pluginConflictReport'
 import LaunchFailure from './LaunchFailure.vue'
@@ -43,6 +44,31 @@ it('查询不完整时直接回到主循环，不启动独立求解', async () =
   }
 })
 
+it('旧安装交接中断时直接显示原路径与恢复提示，不提供查询或启动重试', () => {
+  const message = '请先恢复旧环境 plugins/pypi/site-packages.previous'
+  const { view } = mountRepair({
+    operationId: 'op',
+    code: 'LEGACY_INSTALLATION_INCOMPLETE',
+    outcome: 'failed',
+    startupOutcome: 'prepare_failed',
+    stage: 'candidate.input',
+    message,
+    retryable: false,
+    conflicts: [],
+  })
+  try {
+    const notice = view.all().find(node => node.props.role === 'alert')
+    expect(notice).toBeDefined()
+    expect(view.text(notice)).toContain(message)
+    expect(view.text(notice)).toContain(zhCN.failure.legacyHandoffNext)
+    expect(view.find('button', zhCN.pluginConflict.retryQuery)).toBeUndefined()
+    expect(view.find('button', zhCN.init.step.retry)).toBeUndefined()
+    expect(view.find('button', zhCN.pluginConflict.exitRepair)).toBeTruthy()
+  } finally {
+    view.app.unmount()
+  }
+})
+
 function mountRepair(report: PluginConflictReport) {
   const action = vi.fn()
   vi.stubGlobal('window', { electronAPI: {} })
@@ -52,7 +78,12 @@ function mountRepair(report: PluginConflictReport) {
         h(LaunchFailure, {
           title: '启动',
           conflictReport: report,
-          failureActions: [{ kind: 'retry', labelKey: 'bootstrap.init.step.retry' }],
+          failureActions: decideFailureActions({
+            code: report.code,
+            retryable: report.retryable,
+            stage: 'backend',
+            runtimeMode: 'managed',
+          }).actions,
           onAction: action,
         })
     )

@@ -5,16 +5,14 @@ import { useRouter } from 'vue-router'
 import { AppModal } from '@/shared/ui'
 import PluginAvatar from '../components/PluginAvatar.vue'
 import type { InstalledPluginView, LifecycleDecision } from '../pluginCenterModel'
-import type { GuardedAction } from './useInstalledActions'
 
 /**
- * 停用与卸载被拦住时的弹层：有托管在用时列出托管并引导去托管管理；
+ * 停用被拦住时，有托管在用就列出托管并引导去托管管理。
  * 会连带停用的专项名下还有托管或计划表时列出这些专项及数量，同样引导去托管管理；
  * 用量还不知道（加载中或失败）时不当成没有托管，提示重试。
  */
 const props = defineProps<{
   view: InstalledPluginView | null
-  action: GuardedAction | null
   decision: LifecycleDecision | null
   usageLoading: boolean
 }>()
@@ -26,15 +24,12 @@ const router = useRouter()
 const open = computed(
   () =>
     props.view !== null &&
-    props.action !== null &&
     (props.decision?.kind === 'blockedInUse' ||
       props.decision?.kind === 'blockedCascade' ||
       props.decision?.kind === 'blockedUnknown')
 )
 const title = computed(() =>
-  props.view && props.action
-    ? t(`core.plugins.guard.${props.action}Title`, { name: props.view.name })
-    : ''
+  props.view ? t('core.plugins.guard.disableTitle', { name: props.view.name }) : ''
 )
 const scripts = computed(() =>
   props.decision?.kind === 'blockedInUse' ? props.decision.scripts : []

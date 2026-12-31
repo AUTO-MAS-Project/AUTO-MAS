@@ -812,7 +812,10 @@ asyncio.run(main(run))
         directory = tmp_path / source
         directory.mkdir(parents=True, exist_ok=True)
         (directory / "marker").touch()
-    layout.write_text('def cache_root(base): return base / "cache"', encoding="utf-8")
+    # 两次写入可能在同一秒。用不同长度的源码让新进程正确淘汰旧布局的 pyc。
+    layout.write_text(
+        'def cache_root(base):\n    return base / "cache"\n', encoding="utf-8"
+    )
     run_startup(tmp_path, startup, **kwargs)
     assert not view.exists()
     for source, target in regenerated.items():

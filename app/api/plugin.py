@@ -21,8 +21,8 @@
 """新插件系统 HTTP API（单文件）。
 
 面：
-- ``/api/plugin_registry`` — 注册表查询；插件命令统一由配置触发器提交
-- ``/api/plugin_catalog`` — 目录（市场）查询 / 透传 update / 全量刷新
+- ``/api/plugin_registry`` — 注册表查询及启用、停用、重载命令
+- ``/api/plugin_catalog`` — 目录（市场）查询 / 全量刷新
 - ``/api/plugin_config`` — 插件自有配置查改（凭证 = ``PluginRecord.uid``，与注册表相同）
 - ``/api/plugin/list`` — 已加载插件运行时列表
 - ``/api/plugin/<名>/…`` — 插件声明式 HTTP 网关（须最后挂载，避免抢路径）
@@ -61,7 +61,6 @@ from app.config import (
 from app.config.core.manager import TriggerChangePending
 from app.config.errors import ConfigAggregateError
 from app.config.wire import (
-    ConfigInput,
     ConfigPayload,
     StrictConfigInput,
     config_group_contract,
@@ -223,13 +222,6 @@ class PluginCatalogGetIn(BaseModel):
 class PluginCatalogGetOut(ConfigSnapshotOut):
     order: list[CollectionOrderItem] = Field(default_factory=list)
     data: dict[str, PluginCatalogDocument] = Field(default_factory=dict)
-
-
-class PluginCatalogUpdateIn(BaseModel):
-    metaId: str = Field(..., description="PluginMeta.uid")
-    data: ConfigInput[PluginMeta] = Field(
-        ..., description="目录字段只读，仅允许提交安装触发器"
-    )
 
 
 class PluginCatalogRefreshIn(BaseModel):
@@ -477,31 +469,6 @@ async def get_plugin_catalog(
             order=[],
             data={},
         )
-
-
-@_catalog.post(
-    "/update",
-    tags=["Update"],
-    summary="提交目录项的安装触发器",
-    response_model=ConfigUpdateOut,
-)
-async def update_plugin_catalog(
-    body: PluginCatalogUpdateIn = Body(...),
-    guard: FrontendWriteGuard | None = Depends(
-        require_frontend_activation, scope="function"
-    ),
-) -> ConfigUpdateOut:
-    """只接受可见目录项的安装命令。"""
-    try:
-        entry = Config.plugin_catalog[UUID(body.metaId)]
-    except (KeyError, ValueError):
-        return ConfigUpdateOut(code=404, status="error", message="未找到插件目录项")
-    if not _market_visible(entry):
-        return ConfigUpdateOut(code=404, status="error", message="未找到插件目录项")
-    if guard is not None:
-        guard(entry)
-    patch = PluginMeta.model_validate(body.data.model_dump(exclude_unset=True))
-    return await config_update_result(entry, entry.update(patch), ConfigUpdateOut())
 
 
 @_catalog.post(

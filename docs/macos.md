@@ -17,6 +17,12 @@ node scripts/dev.cjs
 
 本次仅验证源码工作树。T06/T07 仍不接受 darwin-arm64 目标，在线插件批次、Runtime 监督重启及打包分发不在支持范围内。
 
+## 旧开发档案
+
+Intel Mac 使用 `yarn backend` 和 `yarn dev:frontend`。Apple Silicon 使用 `dev.cjs` 前也要确认其选中的解释器具备旧档案所需的发行插件。旧 `plugins/pypi/site-packages` 已退出发现范围。关闭开发端，按[独立源码环境的旧插件迁移](./developer-backend.md#独立源码环境的旧插件迁移)先列出清单，再用兼容当前平台的 wheel 准备环境。
+
+链接工作树若复用主检出的解释器，可在主检出运行脚本并用 `--data-root` 指向工作树。两个检出的 SDK 和依赖须兼容。若需隔离，先准备独立的 `UV_PROJECT_ENVIRONMENT`，迁移和启动时都指向它。复用安装版的 `AUTO_MAS_BACKEND_REPO` 入口请在专用测试包内正常准备插件。
+
 ## PlayCover 过渡示例
 
 这两个适配器仅用于本地联调，不随宿主自动加载。正式分发前需迁至外置插件仓库。示例依赖 auto-mas-core 5.10.0b2.dev6，升级宿主 SDK 后需重新验证。关闭开发端，在仓库根目录确认 plugins 下没有同名目录，再一起复制共享库和适配器，重新启动开发端。

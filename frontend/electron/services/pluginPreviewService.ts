@@ -10,12 +10,10 @@ import {
   type RuntimeLaunchConfig,
   type SolverInputPreview,
 } from './runtime'
-import {
-  canonicalPackage,
-  type ConflictPlugin,
-  type OnlinePluginPreview,
-  type PluginConflictReport,
-  type PluginPreviewTarget,
+import type {
+  ConflictPlugin,
+  OnlinePluginPreview,
+  PluginConflictReport,
 } from './runtime/pluginConflictReport'
 
 const logger = getLogger('插件预检')
@@ -29,17 +27,12 @@ export interface UpgradePreviewTarget {
   uvLock: string
 }
 
-type PreviewTarget =
-  | { kind: 'plugin'; plugin: PluginPreviewTarget }
-  | { kind: 'upgrade'; upgrade: UpgradePreviewTarget }
-
 interface PreviewSession {
   operationId: string
-  target: PreviewTarget
+  target: UpgradePreviewTarget
   choices: readonly ConflictPlugin[]
   release: ReleaseMetadata
   supportsSolve?: boolean
-  uninstalls: string[]
   retryable: boolean
 }
 
@@ -59,90 +52,55 @@ export class PluginPreviewService {
     await current?.operation.catch(() => {})
   }
 
-  async open(target: PluginPreviewTarget): Promise<OnlinePluginPreview> {
-    const name = /^[a-z\d][a-z\d_.-]{0,199}$/i
-    const version = /^[a-z\d][a-z\d_.!+-]{0,99}$/i
-    if (
-      !target ||
-      typeof target.pluginName !== 'string' ||
-      !name.test(target.pluginName) ||
-      typeof target.packageName !== 'string' ||
-      !name.test(target.packageName) ||
-      typeof target.version !== 'string' ||
-      !version.test(target.version)
-    )
-      throw new Error('市场插件或版本无效')
-    return this.start({ kind: 'plugin', plugin: target })
-  }
-
   openUpgrade(target: UpgradePreviewTarget, signal?: AbortSignal): Promise<OnlinePluginPreview> {
-    return this.start({ kind: 'upgrade', upgrade: target }, signal)
-  }
-
-  private start(target: PreviewTarget, signal?: AbortSignal) {
     if (this.current) throw new Error('已有插件预检正在进行')
     const session: PreviewSession = {
       operationId: createCommandId(),
       target,
       choices: [],
       release: { excludedVersions: Object.create(null) },
-      uninstalls: [],
       retryable: false,
     }
     this.session = session
-    return this.run(session, [], signal)
+    return this.run(session, signal)
   }
 
-  async solve(operationId: string, uninstalls?: readonly string[]): Promise<OnlinePluginPreview> {
+  async solve(operationId: string): Promise<OnlinePluginPreview> {
     const session = this.session
     if (!session || session.operationId !== operationId) throw new Error('预检已失效，请重新打开')
     if (this.current) throw new Error('已有插件预检正在进行')
-    if (uninstalls === undefined && session.retryable) return this.run(session, session.uninstalls)
-    const allowed = new Set(session.choices.map(plugin => plugin.pluginName))
-    if (!Array.isArray(uninstalls) || uninstalls.some(name => !allowed.has(name)))
-      throw new Error('请选择当前预检列出的卸载项')
-    return this.run(session, [...new Set(uninstalls)])
+    if (!session.retryable) throw new Error('当前升级预检无法重试，请重新检查更新')
+    return this.run(session)
   }
 
-  private run(
-    session: PreviewSession,
-    uninstalls: string[],
-    signal?: AbortSignal
-  ): Promise<OnlinePluginPreview> {
-    session.uninstalls = uninstalls
+  private run(session: PreviewSession, signal?: AbortSignal): Promise<OnlinePluginPreview> {
     session.retryable = false
     const controller = new AbortController()
     const control = signal ? AbortSignal.any([controller.signal, signal]) : controller.signal
-    const operation = this.read(session, control, uninstalls).finally(() => {
+    const operation = this.read(session, control).finally(() => {
       this.current = undefined
     })
     this.current = { controller, operation }
     return operation
   }
 
-  private async read(
-    session: PreviewSession,
-    control: AbortSignal,
-    uninstalls: string[]
-  ): Promise<OnlinePluginPreview> {
-    const { operationId, target } = session
-    const plugin = target.kind === 'plugin' ? target.plugin : undefined
-    const upgrade = target.kind === 'upgrade' ? target.upgrade : undefined
+  private async read(session: PreviewSession, control: AbortSignal): Promise<OnlinePluginPreview> {
+    const { operationId, target: upgrade } = session
     const source = { kind: 'online' as const, baseUrl: this.backendUrl() }
     const attemptId = createCommandId()
     const request = {
-      operationKind: upgrade ? 'full_upgrade' : 'online_plugin_batch',
+      operationKind: 'full_upgrade',
       operationId: attemptId,
-      requestedInstalls: plugin ? [plugin] : [],
-      target: upgrade && {
+      requestedInstalls: [],
+      target: {
         appVersion: upgrade.appVersion,
         originAppVersion: upgrade.originAppVersion,
         sdkVersion: upgrade.sdkVersion,
         pythonVersion: upgrade.pythonVersion,
       },
-      pyprojectToml: upgrade?.pyprojectToml,
-      uvLock: upgrade?.uvLock,
-      confirmedUninstalls: uninstalls,
+      pyprojectToml: upgrade.pyprojectToml,
+      uvLock: upgrade.uvLock,
+      confirmedUninstalls: [],
     }
     const respond = (report: PluginConflictReport): OnlinePluginPreview => {
       session.retryable = report.retryable
@@ -190,7 +148,6 @@ export class PluginPreviewService {
         session.release,
         {
           catalogTarget: request.target,
-          requestedInstalls: request.requestedInstalls,
           checkYanks: true,
         },
         signal
@@ -206,19 +163,8 @@ export class PluginPreviewService {
         signal
       )
       if (preview.status === 'error') return respondInputError(preview)
-      session.choices = preview.plugins.filter(
-        item => item.installedVersion !== null && item.pluginName !== plugin?.pluginName
-      )
-      if (uninstalls.some(name => !session.choices.some(item => item.pluginName === name)))
-        return respondInputError({
-          status: 'error',
-          code: 'BASELINE_CHANGED',
-          message: '已安装插件发生变化，请重新选择卸载项',
-          retryable: true,
-        })
-
-      const { appVersion, sdkVersion } = preview.solverInput.target
-      if (upgrade && !preview.baselineSdkVersion)
+      session.choices = preview.plugins.filter(item => item.installedVersion !== null)
+      if (!preview.baselineSdkVersion)
         return respondInputError({
           status: 'error',
           code: 'BASELINE_SDK_UNAVAILABLE',
@@ -230,11 +176,10 @@ export class PluginPreviewService {
         operationId,
         attemptId,
         baseline: {
-          appVersion: upgrade?.originAppVersion ?? appVersion,
-          sdkVersion: preview.baselineSdkVersion ?? sdkVersion,
+          appVersion: upgrade.originAppVersion,
+          sdkVersion: preview.baselineSdkVersion,
         },
-        uninstalls,
-        targetPackage: plugin && canonicalPackage(plugin.packageName),
+        uninstalls: [],
         signal,
       })
       if ('report' in result) return respond(result.report)

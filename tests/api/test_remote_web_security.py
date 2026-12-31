@@ -342,23 +342,19 @@ def test_trigger_submission_rejects_remote_plugin_changes(cls, field):
 
 
 def write_trigger(client, triggers, field, headers=HEADERS):
-    record, meta, _ = triggers
-    if field == "install":
-        target, ids = "plugin_catalog", {"metaId": str(meta.uid)}
-    else:
+    record, _, _ = triggers
 
-        async def prepare():
-            record.info.state = (
-                PluginState.DISABLED if field == "enable" else PluginState.ENABLED
-            )
-            await record.commit()
+    async def prepare():
+        record.info.state = (
+            PluginState.DISABLED if field == "enable" else PluginState.ENABLED
+        )
+        await record.commit()
 
-        asyncio.run(prepare())
-        target, ids = "plugin_registry", {"recordId": str(record.uid)}
+    asyncio.run(prepare())
     return client.post(
-        f"/api/{target}/update",
+        "/api/plugin_registry/update",
         headers=headers,
-        json={**ids, "data": {"info": {field: True}}},
+        json={"recordId": str(record.uid), "data": {"info": {field: True}}},
     ).json()
 
 
@@ -401,11 +397,16 @@ def test_remote_can_still_switch_installed_plugins(remote, triggers, field):
     assert triggers[2] == [field]
 
 
-@pytest.mark.parametrize("field", ["install", "uninstall"])
-def test_desktop_retired_plugin_triggers_are_rejected(triggers, field):
+def test_desktop_retired_plugin_triggers_are_rejected(triggers):
+    """过期客户端无法用旧市场写接口安装插件，也无法通过注册表命令卸载。"""
     desktop = FastAPI()
     desktop.include_router(plugin_api.router)
     with TestClient(desktop) as client:
-        result = write_trigger(client, triggers, field, headers={})
+        response = client.post(
+            "/api/plugin_catalog/update",
+            json={"metaId": str(triggers[1].uid), "data": {"info": {"install": True}}},
+        )
+        assert response.status_code == 404
+        result = write_trigger(client, triggers, "uninstall", headers={})
         assert result["code"] == 409, result
     assert triggers[2] == []

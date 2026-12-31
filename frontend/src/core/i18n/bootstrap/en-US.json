@@ -1,5 +1,7 @@
 {
   "failure": {
+    "legacyHandoff": "The previous plugin installation could not be verified",
+    "legacyHandoffNext": "Keep the old folder and exit the app. Finish the installation with the previous version or restore the original plugin environment.",
     "updateState": "Could not confirm whether the last update finished",
     "updateStateNext": "Keep the installation folder and backups intact. Export the logs and send them to the developers.",
     "more": "Show other plugins ({count})",

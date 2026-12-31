@@ -259,14 +259,6 @@ export interface ElectronAPI extends DesktopMascotHostAPI, DesktopMascotTaskHost
       state: import('../../../electron/services/runtime/pluginConflictReport').PluginBatchSnapshot
     ) => void
   ): () => void
-  pluginPreviewOpen(
-    target: import('../../../electron/services/runtime/pluginConflictReport').PluginPreviewTarget
-  ): Promise<import('../../../electron/services/runtime/pluginConflictReport').OnlinePluginPreview>
-  pluginPreviewSolve(
-    operationId: string,
-    uninstalls?: readonly string[]
-  ): Promise<import('../../../electron/services/runtime/pluginConflictReport').OnlinePluginPreview>
-  pluginPreviewCancel(): Promise<void>
   appUpdateConfirm(operationId: string, policy: 'wait' | 'stop'): Promise<void>
   appUpdateStart(
     version: string,

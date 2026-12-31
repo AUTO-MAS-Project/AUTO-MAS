@@ -35,6 +35,7 @@ export function batchFailureReport(
 /** 展示分类不参与求解，未完成的查询不生成可卸载项。 */
 export function failureKind(report: PluginConflictReport) {
   const { code, stage, outcome, diagnostics, conflicts } = report
+  if (code === 'LEGACY_INSTALLATION_INCOMPLETE') return 'legacyHandoff'
   if (report.recovery === 'repair_required' || report.retryOnly) return 'repair'
   switch (code) {
     case 'UPDATE_STATE_AMBIGUOUS':

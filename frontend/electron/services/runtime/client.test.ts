@@ -556,15 +556,25 @@ describe('RuntimeClient candidate 命令（T07）', () => {
             hostDependencies: [],
             requirements: [],
           },
-          plugins: [],
+          plugins: [
+            {
+              pluginName: 'new_adapter',
+              packageName: 'new-adapter',
+              displayName: '配套插件',
+              installedVersion: '1.0',
+              effectiveSpecifier: 'new-adapter>=1.0',
+              requiresDist: [],
+              dependents: [],
+              affectedData: { scripts: 0, plans: 0, games: 0 },
+            },
+          ],
           uninstallConflicts: [],
         },
         {
           operationId,
           attemptId,
           baseline,
-          uninstalls: ['old-adapter'],
-          targetPackage: 'new-adapter',
+          uninstalls: [],
           signal: new AbortController().signal,
         }
       )
@@ -612,7 +622,7 @@ describe('RuntimeClient candidate 命令（T07）', () => {
       await expect(pending).resolves.toEqual({
         operationId,
         changes: {
-          uninstalls: ['old-adapter'],
+          uninstalls: [],
           resolved: [{ packageName: 'new-adapter', version: '2.0' }],
         },
       })

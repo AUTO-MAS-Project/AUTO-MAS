@@ -23,8 +23,15 @@ vi.mock('./runtime', () => ({
 }))
 
 const operationId = '01K9T7E000A1B2C3D4E5F6G7H8'
-const target = { pluginName: 'new_adapter', packageName: 'new-adapter', version: '2.0' }
-const removed = {
+const upgrade = {
+  appVersion: 'v5.10.0-beta.1',
+  originAppVersion: 'v5.9.0',
+  sdkVersion: '5.10.0b1',
+  pythonVersion: '3.12.13',
+  pyprojectToml: '',
+  uvLock: '',
+}
+const installed = {
   pluginName: 'old_adapter',
   packageName: 'old-adapter',
   displayName: 'Old adapter',
@@ -51,10 +58,10 @@ function preview(excludedVersions = {}): SolverInputPreview {
         platform: 'win32-x64',
       },
       hostDependencies: [],
-      requirements: ['new-adapter==2.0'],
+      requirements: ['old-adapter>=1.0'],
       excludedVersions,
     },
-    plugins: [removed, { ...removed, ...target, installedVersion: null }],
+    plugins: [installed],
     uninstallConflicts: [],
   }
 }
@@ -71,15 +78,15 @@ function service() {
   )
 }
 
-describe('在线插件预检', () => {
+describe('应用升级插件预检', () => {
   beforeEach(() => {
     boundary.read.mockReset().mockResolvedValue(preview())
     boundary.release.mockReset()
     boundary.solve.mockReset().mockResolvedValue({
       operationId,
       changes: {
-        uninstalls: ['old_adapter'],
-        resolved: [{ packageName: 'new-adapter', version: '2.0' }],
+        uninstalls: [],
+        resolved: [{ packageName: 'old-adapter', version: '2.0' }],
       },
     })
     boundary.version.mockReset().mockResolvedValue({
@@ -89,49 +96,37 @@ describe('在线插件预检', () => {
     boundary.stop.mockReset().mockResolvedValue(undefined)
   })
 
-  it('经 T02 保留部分撤回事实，改选后只构造一次 T06 输入', async () => {
-    boundary.release
-      .mockResolvedValueOnce(undefined)
-      .mockImplementationOnce(async (_source, state) => {
-        state.excludedVersions = retainedExclusions
-        return {
-          code: 'YANK_QUERY_INCOMPLETE',
-          queryIssues: [{ reason: 'timeout' }],
-          message: '查询未完成',
-          queryIncomplete: true,
-          retryable: true,
-        }
-      })
-    boundary.solve.mockResolvedValueOnce({
-      operationId,
-      report: { outcome: 'unsolvable', retryable: false },
+  it('T02 查询未完成时保留已知撤包信息，重试后仅构造一次 T06 输入', async () => {
+    boundary.release.mockImplementationOnce(async (_source, state) => {
+      state.excludedVersions = retainedExclusions
+      return {
+        code: 'YANK_QUERY_INCOMPLETE',
+        queryIssues: [{ reason: 'timeout' }],
+        message: '查询未完成',
+        queryIncomplete: true,
+        retryable: true,
+      }
     })
     const controller = service()
-    await expect(controller.open(target)).resolves.toMatchObject({
-      operationId,
-      choices: [removed],
-      report: { outcome: 'unsolvable' },
-    })
-    await expect(controller.solve(operationId, ['new_adapter'])).rejects.toThrow('请选择')
-    await expect(controller.solve(operationId, ['old_adapter'])).resolves.toMatchObject({
+    await expect(controller.openUpgrade(upgrade)).resolves.toMatchObject({
       report: {
         outcome: 'query_incomplete',
         retryable: true,
         queryIssues: [{ reason: 'timeout' }],
       },
     })
-    expect(boundary.solve).toHaveBeenCalledOnce()
+    expect(boundary.solve).not.toHaveBeenCalled()
     await expect(controller.solve(operationId)).resolves.toMatchObject({
       operationId,
-      choices: [removed],
-      changes: { uninstalls: ['old_adapter'] },
+      choices: [installed],
+      changes: { uninstalls: [] },
     })
-    expect(boundary.read).toHaveBeenCalledTimes(2)
-    expect(boundary.read).toHaveBeenLastCalledWith(
+    expect(boundary.read).toHaveBeenCalledExactlyOnceWith(
       { kind: 'online', baseUrl: 'http://127.0.0.1:1' },
       expect.objectContaining({
-        requestedInstalls: [target],
-        confirmedUninstalls: ['old_adapter'],
+        operationKind: 'full_upgrade',
+        requestedInstalls: [],
+        confirmedUninstalls: [],
         excludedVersions: retainedExclusions,
       }),
       expect.any(AbortSignal)
@@ -144,14 +139,7 @@ describe('在线插件预检', () => {
     boundary.release.mockImplementationOnce(async (_source, state) => {
       state.catalog = catalog
     })
-    await service().openUpgrade({
-      appVersion: 'v5.10.0-beta.1',
-      originAppVersion: 'v5.9.0',
-      sdkVersion: '5.10.0b1',
-      pythonVersion: '3.12.13',
-      pyprojectToml: '',
-      uvLock: '',
-    })
+    await service().openUpgrade(upgrade)
     expect(boundary.read).toHaveBeenCalledExactlyOnceWith(
       expect.any(Object),
       expect.objectContaining({ catalog }),
@@ -167,62 +155,32 @@ describe('在线插件预检', () => {
   it('整包升级无法读取基线 SDK 时可以重试，且不会把目标 SDK 当作基线', async () => {
     boundary.read.mockResolvedValueOnce({ ...preview(), baselineSdkVersion: null })
     const controller = service()
-    await expect(
-      controller.openUpgrade({
-        appVersion: 'v5.10.0-beta.1',
-        originAppVersion: 'v5.9.0',
-        sdkVersion: '5.10.0b1',
-        pythonVersion: '3.12.13',
-        pyprojectToml: '',
-        uvLock: '',
-      })
-    ).resolves.toMatchObject({
-      choices: [removed],
+    await expect(controller.openUpgrade(upgrade)).resolves.toMatchObject({
+      choices: [installed],
       report: { code: 'BASELINE_SDK_UNAVAILABLE', outcome: 'query_incomplete', retryable: true },
     })
     expect(boundary.solve).not.toHaveBeenCalled()
     await expect(controller.solve(operationId)).resolves.toHaveProperty('changes')
   })
 
-  it.each(['plugin', 'upgrade'] as const)('%s 预检区分沿用原选择和明确清空', async kind => {
-    const incomplete = {
-      operationId,
-      report: { outcome: 'query_incomplete', retryable: true },
-    }
-    boundary.solve.mockResolvedValue(incomplete)
+  it('本地旧交接阻断时不可重试升级，也不会发起求解', async () => {
+    boundary.release.mockResolvedValueOnce({
+      code: 'LEGACY_INSTALLATION_INCOMPLETE',
+      message: 'plugins/pypi/site-packages.previous',
+      retryable: false,
+    })
     const controller = service()
-    const initial =
-      kind === 'plugin'
-        ? controller.open(target)
-        : controller.openUpgrade({
-            appVersion: 'v5.10.0-beta.1',
-            originAppVersion: 'v5.9.0',
-            sdkVersion: '5.10.0b1',
-            pythonVersion: '3.12.13',
-            pyprojectToml: '',
-            uvLock: '',
-          })
-    await expect(initial).resolves.toMatchObject({ ...incomplete, choices: [removed] })
-
-    async function expectSelection(selection: string[] | undefined, confirmedUninstalls: string[]) {
-      await expect(controller.solve(operationId, selection)).resolves.toMatchObject(incomplete)
-      expect(boundary.read).toHaveBeenLastCalledWith(
-        expect.any(Object),
-        expect.objectContaining({ confirmedUninstalls }),
-        expect.any(AbortSignal)
-      )
-    }
-
-    await expectSelection(undefined, [])
-    await expectSelection(['old_adapter'], ['old_adapter'])
-    await expectSelection(undefined, ['old_adapter'])
-    await expectSelection([], [])
-    await expectSelection(undefined, [])
+    await expect(controller.openUpgrade(upgrade)).resolves.toMatchObject({
+      report: { code: 'LEGACY_INSTALLATION_INCOMPLETE', outcome: 'failed', retryable: false },
+    })
+    await expect(controller.solve(operationId)).rejects.toThrow('无法重试')
+    expect(boundary.read).not.toHaveBeenCalled()
+    expect(boundary.solve).not.toHaveBeenCalled()
   })
 
   it('旧 Runtime 保留原冲突界面，不读取卸载项或尝试求解', async () => {
     boundary.version.mockResolvedValue({ success: true, hello: { capabilities: [] } })
-    await expect(service().open(target)).resolves.toEqual({
+    await expect(service().openUpgrade(upgrade)).resolves.toEqual({
       operationId,
       choices: [],
       availability: 'runtime_unsupported',
@@ -237,7 +195,7 @@ describe('在线插件预检', () => {
     const running = Promise.withResolvers<void>()
     boundary.solve.mockResolvedValueOnce({
       operationId,
-      report: { outcome: 'unsolvable', retryable: false },
+      report: { outcome: 'query_incomplete', retryable: true },
     })
     boundary.solve.mockImplementationOnce(async (_client, _input, { signal }) => {
       entered.resolve()
@@ -245,16 +203,16 @@ describe('在线插件预检', () => {
       signal.throwIfAborted()
     })
     const controller = service()
-    await controller.open(target)
+    await controller.openUpgrade(upgrade)
     boundary.stop.mockImplementationOnce(async () => {
       running.resolve()
     })
-    const attempt = controller.solve(operationId, ['old_adapter'])
+    const attempt = controller.solve(operationId)
     const cancelled = expect(attempt).rejects.toMatchObject({ name: 'AbortError' })
     await entered.promise
     await controller.cancel()
     await cancelled
     expect(boundary.read).toHaveBeenCalledTimes(2)
-    await expect(controller.solve(operationId, ['old_adapter'])).rejects.toThrow('预检已失效')
+    await expect(controller.solve(operationId)).rejects.toThrow('预检已失效')
   })
 })
