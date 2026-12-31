@@ -2,7 +2,9 @@
 
 import asyncio
 import json
+import shutil
 import sys
+from pathlib import Path
 from typing import cast
 
 import pytest
@@ -66,17 +68,13 @@ async def test_bootstrap_core_with_separate_source_and_user_directories(
         str(config.source_path / "plugins" / "auto_mas_core" / "src")
     )
     if managed:
-        app_root = tmp_path / "runtime-root"
-        state = app_root / "runtime-state" / "environment.json"
+        fixture = Path(__file__).parents[1] / "fixtures" / "managed-plugins"
+        shutil.copytree(fixture, tmp_path, dirs_exist_ok=True)
+        state = tmp_path / "runtime-state" / "environment.json"
         state.parent.mkdir(parents=True)
         state.write_text(json.dumps({"status": "ready_to_start"}), encoding="utf-8")
-        venv = app_root / "runtime" / "environment" / "venv"
-        venv.mkdir(parents=True)
-        (venv / "auto-mas-managed-plugins.marker").touch()
-        monkeypatch.setenv("AUTO_MAS_APP_ROOT", str(app_root))
-        monkeypatch.setattr(
-            sys, "prefix", str(app_root / "runtime" / "environment" / "venv")
-        )
+        monkeypatch.setenv("AUTO_MAS_APP_ROOT", str(tmp_path))
+        monkeypatch.setattr(sys, "prefix", str(tmp_path / "runtime/environment/venv"))
     legacy = config.plugins_path / "pypi"
     manager = _PluginManager()
     try:
@@ -88,7 +86,9 @@ async def test_bootstrap_core_with_separate_source_and_user_directories(
         assert core.info.state == PluginState.ENABLED
         if managed:
             assert core.info.source == "local"
-            assert not legacy.exists()
+            assert (
+                legacy / "site-packages.previous/original"
+            ).read_text().strip() == "legacy"
             assert not hasattr(manager, "install")
             assert not hasattr(manager, "uninstall")
         await manager.shutdown()

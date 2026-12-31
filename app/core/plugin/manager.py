@@ -18,6 +18,7 @@ import weakref
 from collections.abc import AsyncGenerator, Iterator, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import replace
+from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, cast
 from uuid import UUID, uuid4
 
@@ -57,6 +58,7 @@ from app.plugin.signals import (
 )
 from app.plugin.types import (
     CORE_PLUGIN_NAME,
+    MANAGED_PLUGINS_MARKER,
     PLUGIN_ID_PATTERN,
     LifecycleContext,
     PluginCodeDrift,
@@ -313,8 +315,9 @@ class _PluginManager:
                     "核心包源码缺失，无法登记 auto-mas-core",
                     payload={"path": str(src)},
                 )
-            # 未完成的旧版跨进程交接现场禁止继续启动，避免损坏中间态静默穿透。
-            check_legacy_installation(Config.plugins_path)
+            # 标记随 venv 一起换入和回退。迁移后保留的旧目录不再属于现役环境。
+            if not (Path(sys.prefix) / MANAGED_PLUGINS_MARKER).is_file():
+                check_legacy_installation(Config.plugins_path)
             # ── 发现写注册表 → load 全部 → 按 enabled 启用 ──
             await discover.refresh()
             core_record = self._record_by_plugin_id(CORE_PLUGIN_NAME)

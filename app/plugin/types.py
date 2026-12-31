@@ -12,6 +12,7 @@ from pathlib import Path
 
 CORE_PLUGIN_NAME = "auto_mas_core"
 CORE_DISTRIBUTION_NAME = "auto_mas_core"
+MANAGED_PLUGINS_MARKER = "auto-mas-managed-plugins.marker"
 MARKET_GATE_TAG = "auto-mas-plugin"
 # 本地源码库：插件共用、尚未发布的库，参与依赖求解并加入导入路径，本身不是插件。
 LOCAL_LIBRARY_TAG = "auto-mas-library"

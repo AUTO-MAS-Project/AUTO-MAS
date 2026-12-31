@@ -1,5 +1,7 @@
 {
   "failure": {
+    "legacyHandoff": "無法確認舊版外掛安裝是否完成",
+    "legacyHandoffNext": "請保留舊目錄，結束應用程式後用舊版完成安裝或還原原有的外掛環境。",
     "updateState": "無法確認上次更新是否完成",
     "updateStateNext": "請保留安裝目錄和備份，匯出記錄並回報給開發者。",
     "more": "檢視其他可選外掛（{count}）",

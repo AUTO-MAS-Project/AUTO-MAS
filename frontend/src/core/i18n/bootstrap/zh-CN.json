@@ -1,5 +1,7 @@
 {
   "failure": {
+    "legacyHandoff": "旧版插件安装尚未完成核验",
+    "legacyHandoffNext": "请保留旧目录，退出应用后用旧版完成安装或恢复原插件环境。",
     "updateState": "无法确认上次更新是否完成",
     "updateStateNext": "请保留安装目录和备份，导出日志并反馈给开发者。",
     "more": "查看其他可选插件（{count}）",

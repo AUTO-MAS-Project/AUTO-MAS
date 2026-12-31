@@ -1,7 +1,7 @@
 import { lstat, mkdir, realpath, rm } from 'node:fs/promises'
 import { join, relative } from 'node:path'
 import { app } from 'electron'
-import { validVersion, type InstalledReleasePlugin } from './releaseRegistry'
+import { LegacyHandoffError, validVersion, type InstalledReleasePlugin } from './releaseRegistry'
 import { localPreview, readLocalPackages } from './startupPreview'
 import { fetchCatalog, checkReleaseYanks } from './releaseCatalog'
 import { getLogger } from '../logger'
@@ -223,30 +223,30 @@ export async function readReleaseMetadata(
 ): Promise<Extract<SolverInputPreview, { status: 'error' }> | undefined> {
   const target = options.catalogTarget
   const checkYanks = options.checkYanks && !state.yanksChecked
-  const catalogRequest =
-    target && !state.catalog ? fetchCatalog(source.appRoot, target, signal) : undefined
-  const queryYanks = async (): Promise<Record<string, unknown> | undefined> => {
-    const pins = options.requestedInstalls ?? []
-    let installed = source.onlinePlugins
-    if (!options.pinsOnly && !installed) {
-      try {
-        // 首次查询和求解输入共用同一份只读快照。换入或回退后用新 source 重读。
-        installed = (await readLocalPackages(source, signal)).installed
-      } catch {
-        signal.throwIfAborted()
-        return { status: 'incomplete', reason: 'invalid_registry' }
-      }
+  // 先核对本地交接，避免确定的旧环境阻断还要等待网络超时。清单和撤包仍并发查询。
+  let installed = options.pinsOnly ? [] : source.onlinePlugins
+  if (checkYanks && !installed) {
+    try {
+      // 首次查询和求解输入共用同一份只读快照。换入或回退后用新 source 重读。
+      installed = (await readLocalPackages(source, signal)).installed
+    } catch (error) {
+      signal.throwIfAborted()
+      if (error instanceof LegacyHandoffError) return previewError(error.code, error.message)
+      // 其他读取失败仍归为登记不可用，禁止将空列表视为已核对撤包。
     }
+  }
+  const queryYanks = async (): Promise<Record<string, unknown> | undefined> => {
+    if (!checkYanks) return undefined
+    if (!installed) return { status: 'incomplete', reason: 'invalid_registry' }
     return checkReleaseYanks(
-      [...(options.pinsOnly ? [] : (installed ?? [])), ...pins],
+      [...installed, ...(options.requestedInstalls ?? [])],
       signal,
       app?.getPath?.('userData')
     )
   }
-  const [catalog, yanks] = await Promise.all([
-    catalogRequest,
-    checkYanks ? queryYanks() : undefined,
-  ])
+  const catalogRequest =
+    target && !state.catalog ? fetchCatalog(source.appRoot, target, signal) : undefined
+  const [catalog, yanks] = await Promise.all([catalogRequest, queryYanks()])
   const catalogError =
     catalogRequest && catalog?.status !== 'ok'
       ? queryFailure('RELEASE_CATALOG_UNAVAILABLE', catalog)

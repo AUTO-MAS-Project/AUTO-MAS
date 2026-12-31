@@ -112,6 +112,7 @@ async def test_plugin_initialize_blocks_unfinished_legacy_handoff(
 
     plugins_path = tmp_path / "plugins"
     (plugins_path / "pypi" / "site-packages.pending").mkdir(parents=True)
+    monkeypatch.setattr(sys, "prefix", str(tmp_path / "unmanaged-venv"))
     monkeypatch.setattr(Config, "plugins_path", plugins_path)
 
     manager = _PluginManager()
