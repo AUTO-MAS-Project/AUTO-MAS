@@ -24,6 +24,7 @@ from packaging.requirements import InvalidRequirement, Requirement
 from packaging.utils import canonicalize_name
 from packaging.version import InvalidVersion, Version
 
+from app.plugin.package_indexes import DEFAULT_MIRRORS, index_candidates
 from app.plugin.requirements import (
     without_yanked_pin_exemption,
 )
@@ -47,7 +48,7 @@ from ..types import (
     CORE_PLUGIN_NAME,
     PluginCodeDrift,
 )
-from .ops import ensure, index_candidates
+from .ops import ensure
 
 logger = get_logger("插件依赖预检")
 
@@ -81,11 +82,14 @@ def _dependency_proxy_environment() -> dict[str, str]:
     from app.core import Config
 
     environment = proxy_environment(Config.proxy) or os.environ.copy()
-    bypass = environment.pop("NO_PROXY", "") or environment.get("no_proxy", "")
-    environment["no_proxy"] = ",".join(
-        dict.fromkeys(
-            filter(None, [*bypass.split(","), "127.0.0.1", "localhost", "::1"])
-        )
+    bypass = [
+        host.strip()
+        for key in ("NO_PROXY", "no_proxy")
+        for host in environment.get(key, "").split(",")
+        if host.strip()
+    ]
+    environment["NO_PROXY"] = environment["no_proxy"] = ",".join(
+        dict.fromkeys([*bypass, "127.0.0.1", "localhost", "::1"])
     )
     # 不能让用户环境的额外索引或配置文件绕过本轮单源约束。
     for key in (
@@ -245,7 +249,10 @@ def _resolution_cache_key(
         "platform": sys.platform,
         "machine": platform.machine(),
         "only_binary": only_binary,
-        "indexes": list(indexes),
+        # 内置镜像间的测速重排不改变可用源集合。含自定义源时保留优先级语义。
+        "indexes": sorted(indexes)
+        if all(url in DEFAULT_MIRRORS for url in indexes)
+        else list(indexes),
         "dependencies": list(dependencies),
         "constraints": list(constraints),
         "host_metadata": host_digest,
@@ -776,7 +783,6 @@ async def resolve_environment(
                 find_links=(links,),
                 index_url=mirror,
                 no_emit_packages=excluded,
-                refresh=True,
             )
             try:
                 result = await ProcessRunner.run_process(

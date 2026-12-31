@@ -300,6 +300,7 @@ async def catalog(isolated_app_paths, monkeypatch):
     """激活真实配置集合并隔离网络，避免刷新测试读写用户目录。"""
     config = isolated_app_paths
     monkeypatch.setenv("AUTO_MAS_PLUGIN_INDEX_URL", "")
+    monkeypatch.setattr(market, "_unreachable_until", {})
     # 推进模拟传输结果，不等失败重试的退避计时；保留真实并发请求与解析。
     monkeypatch.setattr(
         market,
@@ -492,7 +493,66 @@ async def test_refresh_reads_mirror_metadata_when_pypi_is_unreachable(
     assert saved.requires_dist == ["auto-mas-core>=5.8,<5.9"]
     hosts.clear()
     await market.refresh()
-    assert hosts[0] == "pypi.org" and hosts[-1] == "mirrors.aliyun.com"
+    assert set(hosts) == {"mirrors.aliyun.com"}
+
+
+@pytest.mark.asyncio
+async def test_market_uses_known_package_json_when_root_index_is_unavailable(
+    catalog, monkeypatch
+):
+    """能连上官方站点但总索引被禁用时，已知包仍可通过单包接口刷新。"""
+    monkeypatch.setenv("AUTO_MAS_MIRROR_PACKAGE_INDEX", "https://pypi.org/simple/")
+    monkeypatch.setenv("AUTO_MAS_PLUGIN_EXTRA_PACKAGES", "auto-mas-demo")
+
+    def handler(request):
+        if request.url.path == "/simple/":
+            return httpx.Response(403)
+        assert request.url.path == "/pypi/auto-mas-demo/json"
+        return httpx.Response(200, json=project())
+
+    serve(monkeypatch, handler)
+    await market.refresh()
+    assert [item.info.package_name for item in catalog.values()] == ["auto-mas-demo"]
+
+
+@pytest.mark.asyncio
+async def test_market_skips_unreachable_host_for_seeds_and_retries_after_cooldown(
+    catalog, monkeypatch
+):
+    """总索引无法建立连接时，同一主机的单包接口不再消耗另一轮超时。"""
+    from time import monotonic
+
+    now = monotonic()
+    monkeypatch.setattr(market, "monotonic", lambda: now)
+    monkeypatch.setenv(
+        "AUTO_MAS_MIRROR_PACKAGE_INDEX",
+        "https://pypi.org/simple/;https://mirror.test/simple/",
+    )
+    monkeypatch.setenv("AUTO_MAS_PLUGIN_EXTRA_PACKAGES", "auto-mas-demo")
+    requests = []
+
+    def handler(request):
+        requests.append(str(request.url))
+        if request.url.host == "pypi.org":
+            raise httpx.ConnectTimeout("offline", request=request)
+        if request.url.path == "/simple/":
+            return httpx.Response(
+                200, text='<a href="auto-mas-demo/">auto-mas-demo</a>'
+            )
+        return httpx.Response(404)
+
+    serve(monkeypatch, handler)
+    await market.refresh()
+    assert [url for url in requests if "pypi.org" in url] == [
+        "https://pypi.org/simple/"
+    ]
+    requests.clear()
+    await market.refresh()
+    assert requests[0] == "https://mirror.test/simple/"
+    now += 120
+    requests.clear()
+    await market.refresh()
+    assert requests[0] == "https://pypi.org/simple/"
 
 
 @pytest.mark.asyncio

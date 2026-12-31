@@ -48,7 +48,6 @@ vi.mock('electron', () => ({
   dialog: {},
   net: { fetch: (...args: Parameters<typeof fetch>) => globalThis.fetch(...args) },
 }))
-vi.mock('./runtime/runtimeClientFactory', () => ({ createRuntimeClient: boundary.create }))
 vi.mock('./runtime', async importOriginal => ({
   ...(await importOriginal<typeof import('./runtime')>()),
   createRuntimeClient: boundary.create,
@@ -273,7 +272,6 @@ beforeEach(async () => {
           kind: 'package-index',
           sources: [{ key: 'mirror', simpleUrl: 'https://index.test/simple/' }],
           metadataOrder: ['mirror'],
-          artifactOrder: ['mirror'],
         })
       if (command === 'workspace check') return result('', { healthy: true, ...current })
       if (command === 'environment ensure') expect(argv).toEqual(['environment', 'ensure'])
@@ -360,11 +358,12 @@ beforeEach(async () => {
     if (existsSync(file)) expect(active().stage).toBe('completed')
     actions.push('activate')
   })
+  writeFileSync(path('runtime.exe'), 'test runtime')
   const launch = {
     mode: 'managed',
     appRoot: root,
     dataRoot: root,
-    runtimePath: 'runtime.exe',
+    runtimePath: path('runtime.exe'),
   } as const
   service = new StartupHandoff(launch, backend, boundary.confirm)
 })

@@ -12,7 +12,7 @@ import yaml
 from packaging.utils import canonicalize_name
 from packaging.version import Version
 
-from ..uv.ops import index_candidates
+from ..package_indexes import index_candidates
 from .market_index import release_yanked
 from .registry_read import installed_release, registry_infos
 

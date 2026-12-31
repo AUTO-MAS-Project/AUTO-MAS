@@ -53,6 +53,7 @@
       "not_found": "找不到發行檔案",
       "http_error": "伺服器錯誤",
       "connection_error": "連線失敗",
+      "no_source": "沒有可用的發行來源",
       "invalid_manifest": "清單格式無效",
       "target_mismatch": "清單與目標版本不符",
       "invalid_input": "查詢參數無效",

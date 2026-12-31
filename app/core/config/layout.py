@@ -249,6 +249,15 @@ def migrate_layout(config: AppConfig, record_path: Path) -> bool:
     record = read_dict_file(record_path)
     if record and record.get("version") != 2:
         raise ValueError("配置迁移记录版本无效")
+    # 旧备份恢复后也可能重新带回这两个文件，已完成布局迁移时同样清理。
+    # 只处理 data 下的旧文件，不跟随重定向，也不接触 Runtime 的选源状态。
+    for name in ("pypi-source.json", "pypi-source.lock"):
+        path = config.data_path / name
+        try:
+            if exists_in_root(path, config.work_path) and path.is_file():
+                path.unlink()
+        except (OSError, ValueError) as error:
+            logger.warning(f"跳过清理旧发行源文件 {name}：{type(error).__name__}")
     if record.get("steps", {}).get(STEP, {}).get("state") == "complete":
         return False
     cfg, data = config.config_path, config.data_path

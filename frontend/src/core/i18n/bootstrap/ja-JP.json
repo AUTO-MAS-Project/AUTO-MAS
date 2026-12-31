@@ -53,6 +53,7 @@
       "not_found": "リリースファイルが見つかりません",
       "http_error": "サーバーエラー",
       "connection_error": "接続に失敗しました",
+      "no_source": "利用可能なパッケージ配布元がありません",
       "invalid_manifest": "一覧の形式が無効です",
       "target_mismatch": "一覧が対象バージョンと一致しません",
       "invalid_input": "クエリの引数が無効です",

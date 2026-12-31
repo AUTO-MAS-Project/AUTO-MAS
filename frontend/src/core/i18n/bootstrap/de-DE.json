@@ -53,6 +53,7 @@
       "not_found": "Release-Datei nicht gefunden",
       "http_error": "Serverfehler",
       "connection_error": "Verbindung fehlgeschlagen",
+      "no_source": "Keine Paketquelle verfügbar",
       "invalid_manifest": "Ungültiges Katalogformat",
       "target_mismatch": "Katalog passt nicht zur Zielversion",
       "invalid_input": "Ungültige Abfrageparameter",

@@ -53,6 +53,7 @@
       "not_found": "Release file not found",
       "http_error": "Server error",
       "connection_error": "Connection failed",
+      "no_source": "No package source available",
       "invalid_manifest": "Invalid catalog format",
       "target_mismatch": "Catalog does not match the target version",
       "invalid_input": "Invalid query parameters",

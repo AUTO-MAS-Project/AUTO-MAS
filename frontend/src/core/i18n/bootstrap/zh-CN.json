@@ -53,6 +53,7 @@
       "not_found": "未找到发行文件",
       "http_error": "服务器错误",
       "connection_error": "连接失败",
+      "no_source": "没有可用的发行源",
       "invalid_manifest": "清单格式无效",
       "target_mismatch": "清单与目标版本不符",
       "invalid_input": "查询参数无效",

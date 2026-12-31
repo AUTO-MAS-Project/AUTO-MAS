@@ -10,6 +10,7 @@ import asyncio
 import html
 import os
 import re
+from time import monotonic
 from typing import Any
 from zipfile import BadZipFile
 
@@ -18,8 +19,8 @@ import httpx
 from app.config import config_manager
 from app.core.config import Config
 from app.models.config import PluginMeta
+from app.plugin.package_indexes import index_candidates
 from app.plugin.runtime.metadata import license_expression, parse_to_plugin_meta
-from app.plugin.uv.ops import index_candidates
 from app.utils import get_logger
 
 from . import catalog, market_index
@@ -40,6 +41,9 @@ _PYPI = "https://pypi.org"
 _CATALOG_URL = "https://data.auto-mas.top/api/v1/files/auto-mas/Client/plugins/download"
 _TRUSTED_CATALOG_HOSTS = frozenset({"data.auto-mas.top", "data2.auto-mas.top"})
 _ATTEMPTS = 2
+# supervise 注入的顺序在本进程内固定。只为市场刷新短暂推迟连接失败的源，不落盘。
+_CONNECT_BACKOFF_SECONDS = 60
+_unreachable_until: dict[str, float] = {}
 # 开发用：刚发到 PyPI 的插件，数据站目录和 PyPI 总索引都可能还没收录。默认不设（不补）；
 # 设为逗号分隔的发行包名时，刷新目录逐个读 PyPI 单包元数据补进目录，插件中心才能看到并安装。
 _EXTRA_PACKAGES_ENV = "AUTO_MAS_PLUGIN_EXTRA_PACKAGES"
@@ -217,7 +221,7 @@ async def _refresh_pypi(
 ) -> None:
     """按元数据源顺序依次读取，任一候选读取失败便放弃本级结果。
 
-    总索引只补充新包名；失败后仍独立查询已知包。全部来源失败才保留旧目录，
+    总索引只补充新包名。连接失败直接换源，索引格式等问题仍可单查已知包。
     首个查询完整的来源直接替换目录，包括空结果，不与其他来源或旧版本混合。
     """
     col = Config.plugin_catalog
@@ -235,7 +239,10 @@ async def _refresh_pypi(
             seed.add(package_key(text))
     seed.update(_extra_packages())
 
-    sources = index_candidates()
+    now = monotonic()
+    sources = sorted(
+        index_candidates(), key=lambda url: _unreachable_until.get(url, 0) > now
+    )
     if not sources:
         raise RuntimeError("没有可用的发行源，已保留原目录")
     proxy = Config.proxy
@@ -277,6 +284,8 @@ async def _refresh_pypi(
                     if not names:
                         raise ValueError("发行源总索引未找到候选项目")
                     break
+                except httpx.TimeoutException:
+                    raise
                 except httpx.TransportError:
                     if attempt == _ATTEMPTS - 1:
                         raise
@@ -291,6 +300,8 @@ async def _refresh_pypi(
                         f"{_PYPI}/pypi/{package}/json",
                         headers={"User-Agent": "AUTO-MAS-PluginMarket/2.0"},
                     )
+                except httpx.TimeoutException:
+                    raise
                 except httpx.TransportError:
                     if attempt == _ATTEMPTS - 1:
                         raise
@@ -307,6 +318,9 @@ async def _refresh_pypi(
             try:
                 try:
                     hinted = await list_simple(source)
+                except (httpx.ConnectError, httpx.ConnectTimeout):
+                    # 还未连上主机，换成同一主机的单包接口也会重复等待。
+                    raise
                 except (httpx.HTTPError, ValueError) as error:
                     # 发现新包失败不等于单包接口失效；无已知候选时才无法继续本级查询。
                     logger.debug(f"市场索引暂不可用：{source}: {type(error).__name__}")
@@ -353,12 +367,15 @@ async def _refresh_pypi(
                 EOFError,
                 OSError,
             ) as error:
+                if isinstance(error, (httpx.ConnectError, httpx.ConnectTimeout)):
+                    _unreachable_until[source] = monotonic() + _CONNECT_BACKOFF_SECONDS
                 last_error = error
                 logger.warning(
                     f"市场来源读取未完成，尝试下一来源：{source}: {type(error).__name__}"
                 )
                 continue
 
+            _unreachable_until.pop(source, None)
             # 来源读取与提交分开：提交失败直接上抛，不能伪装成来源不可用再覆盖一次。
             await _replace_catalog(drafts, last_organizations=last_organizations)
             logger.info(f"插件市场刷新完成：{len(drafts)} 个插件，来源：{source}")

@@ -12,7 +12,7 @@ const electronFetch = vi.hoisted(() => vi.fn<typeof fetch>())
 vi.mock('electron', () => ({ net: { fetch: electronFetch } }))
 
 const run = vi.hoisted(() => vi.fn())
-vi.mock('./runtimeClientFactory', () => ({ createRuntimeClient: () => ({ run }) }))
+vi.mock('./index', () => ({ createRuntimeClient: () => ({ run }) }))
 
 function runtimePlan(keys: string[], cooling: string[] = []) {
   const sources = keys.map(key => ({
@@ -40,7 +40,7 @@ function runtimePlan(keys: string[], cooling: string[] = []) {
             },
     },
   }))
-  return { runtimePath: 'runtime.exe', appRoot: keys.join('-'), dataRoot: 'data' }
+  return { runtimePath: process.execPath, appRoot: keys.join('-'), dataRoot: 'data' }
 }
 
 const table = {
@@ -254,15 +254,45 @@ it('官方在预算内查清时立即取消未完成的镜像请求', async () =
   expect(backup?.aborted).toBe(true)
 })
 
-it('所有源挂起时共享 10 秒预算', async () => {
+it('没有可用源时明确报告 no_source，不发网络请求', async () => {
+  const pins = [{ packageName: 'test', version: '1' }]
+  expect(await checkReleaseYanks(pins, signal, runtimePlan([]))).toMatchObject({
+    status: 'incomplete',
+    packages: [{ reason: 'no_source' }],
+  })
+  expect(electronFetch).not.toHaveBeenCalled()
+})
+
+it('Runtime 不可用时官方失败仍可通过镜像查清撤包', async () => {
+  vi.stubEnv('NODE_USE_ENV_PROXY', undefined)
+  electronFetch
+    .mockRejectedValueOnce(new TypeError('offline'))
+    .mockResolvedValueOnce(new Response('<a href="probe-1.tar.gz" data-yanked>old</a>'))
+  expect(await checkReleaseYanks([{ packageName: 'probe', version: '1' }], signal)).toMatchObject({
+    status: 'yanked',
+    packages: [{ source: 'aliyun' }],
+    excludedVersions: { probe: ['1'] },
+  })
+})
+
+it('Runtime 规划耗时不占用所有源共享的 10 秒网络预算', async () => {
   vi.useFakeTimers()
   try {
     vi.stubEnv('NODE_USE_ENV_PROXY', undefined)
     // 即使底层请求不响应取消，调用方也要在预算内返回。
     electronFetch.mockImplementation(() => new Promise(() => {}))
     const runtime = runtimePlan(['pypi', 'a.test', 'b.test', 'c.test', 'd.test', 'e.test'])
+    const resolve = run.getMockImplementation()!
+    run.mockImplementation(async (args: string[]) => {
+      if (args[0] === 'mirror') await new Promise(done => setTimeout(done, 1200))
+      return resolve(args)
+    })
     const pending = checkReleaseYanks([{ packageName: 'slow', version: '1' }], signal, runtime)
-    await vi.advanceTimersByTimeAsync(10_000)
+    const settled = vi.fn()
+    void pending.then(settled)
+    await vi.advanceTimersByTimeAsync(11_199)
+    expect(settled).not.toHaveBeenCalled()
+    await vi.advanceTimersByTimeAsync(1)
     expect(await pending).toMatchObject({ status: 'incomplete', packages: [{ reason: 'timeout' }] })
     expect(electronFetch).toHaveBeenCalledTimes(6)
   } finally {

@@ -435,12 +435,17 @@ export async function checkReleaseYanks(
     groups.set(name, group)
   }
   signal.throwIfAborted()
-  const deadline = Date.now() + YANK_TOTAL_TIMEOUT_MS
   const sources = groups.size ? (await pypiSources(runtime)).metadataOrder : []
-  const backup =
-    sources[0]?.key === 'pypi'
-      ? sources.slice(1).find(source => (source.cooldownUntil ?? 0) <= Date.now())
-      : undefined
+  signal.throwIfAborted()
+  const deadline = Date.now() + YANK_TOTAL_TIMEOUT_MS
+  const official = sources[0]?.key === 'pypi' ? sources[0] : undefined
+  const mirrors = official ? sources.slice(1) : sources
+  const backup = official && mirrors.find(source => (source.cooldownUntil ?? 0) <= Date.now())
+  // 所有包共用一次触发时间。只有届时仍在等官方结果的包才发起备用请求。
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const hedge = new Promise<void>(resolve => {
+    if (backup) timer = setTimeout(resolve, YANK_HEDGE_MS)
+  })
 
   async function checkPackage(name: string, pending: Pin[]) {
     function apply(source: PackageIndex, result: SimpleResult) {
@@ -462,51 +467,55 @@ export async function checkReleaseYanks(
       })
     }
 
-    let hedged: Promise<SimpleResult> | undefined
-    let left = sources.length
-    for (const source of sources) {
-      signal.throwIfAborted()
-      if (!pending.length) break
-      if (hedged && source === backup) continue
-      // 官方首源给足 3 秒。其余请求共享剩余预算，给靠后的镜像留出尝试机会。
-      const firstOfficial = source === sources[0] && source.key === 'pypi'
-      const budget = Math.min(
-        YANK_SOURCE_TIMEOUT_MS,
-        Math.floor((deadline - Date.now()) / (firstOfficial ? 1 : left))
-      )
-      if (budget <= 0) break
-      left--
-      if (!firstOfficial || !backup) {
-        apply(source, await readSimple(source, name, signal, budget))
-        continue
+    async function checkOfficial(source: PackageIndex) {
+      const request = readSimple(source, name, signal, YANK_SOURCE_TIMEOUT_MS)
+      if (!backup || (await Promise.race([request, hedge]))) {
+        apply(source, await request)
+        return mirrors
       }
 
+      signal.throwIfAborted()
       const controller = new AbortController()
-      const timer = setTimeout(() => {
-        if (signal.aborted) return
-        const remaining = Math.min(YANK_SOURCE_TIMEOUT_MS, deadline - Date.now())
-        if (remaining <= 0) return
-        hedged = readSimple(backup, name, AbortSignal.any([signal, controller.signal]), remaining)
-        left--
-      }, YANK_HEDGE_MS)
+      const extra = readSimple(
+        backup,
+        name,
+        AbortSignal.any([signal, controller.signal]),
+        YANK_SOURCE_TIMEOUT_MS
+      )
       try {
-        apply(source, await readSimple(source, name, signal, budget))
-        if (pending.length && hedged) apply(backup, await hedged)
+        apply(source, await request)
+        if (pending.length) apply(backup, await extra)
       } finally {
-        clearTimeout(timer)
         controller.abort()
       }
+      return mirrors.filter(item => item !== backup)
+    }
+
+    const remaining = official ? await checkOfficial(official) : mirrors
+    for (const [index, source] of remaining.entries()) {
+      if (!pending.length) break
+      signal.throwIfAborted()
+      const budget = Math.min(
+        YANK_SOURCE_TIMEOUT_MS,
+        Math.floor((deadline - Date.now()) / (remaining.length - index))
+      )
+      if (budget <= 0) break
+      apply(source, await readSimple(source, name, signal, budget))
     }
   }
 
-  await Promise.all([...groups].map(([name, group]) => checkPackage(name, group)))
+  try {
+    await Promise.all([...groups].map(([name, group]) => checkPackage(name, group)))
+  } finally {
+    clearTimeout(timer)
+  }
   signal.throwIfAborted()
   const packages = [...unique.values()].map(
     pin =>
       outcomes.get(pin) ?? {
         ...pin,
         status: 'incomplete',
-        reason: sources.length ? 'timeout' : 'connection_error',
+        reason: sources.length ? 'timeout' : 'no_source',
       }
   )
   return {
