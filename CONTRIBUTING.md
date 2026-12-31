@@ -53,6 +53,8 @@
 
    全绿后推送分支并向 `AUTO-MAS-Project/AUTO-MAS:dev` 提 PR（纯文档/测试/CI PR 加上 `skip-changelog` 标签）。
 
+   按 [PR 模板](.github/pull_request_template.md)写清改动和验证结果。小修复可以只写一两句话，再附测试记录。涉及兼容性或配套发布时说明限制和顺序。用过 AI 时，按任务列出模型、版本和实际推理强度。
+
 ---
 
 Welcome to contribute to AUTO-MAS! Please read the **[Developer Documentation](https://doc.auto-mas.top/developer/)** first. Quick start:
@@ -60,6 +62,7 @@ Welcome to contribute to AUTO-MAS! Please read the **[Developer Documentation](h
 1. Branch off latest `origin/dev`: `git fetch origin dev && git switch --no-track -c feat/<name> origin/dev`
 2. Sync locked deps: `uv sync --locked --group dev` (backend) and `cd frontend && yarn install --immutable` (frontend). Keep `requirements.txt` and `uv.lock` (`uv lock`) in sync whenever changing `pyproject.toml`.
 3. Add a changelog fragment for user-visible changes (`uv run --no-sync python scripts/changelog.py add <type> <project> "<summary>"`), then run `uv run --no-sync python scripts/pr_check.py` (pass `--skip-changelog` for docs/tests/CI-only PRs) before opening a PR to `dev`.
+4. Use the [PR template](.github/pull_request_template.md). A sentence or two can explain a small fix. Include test results and any compatibility constraints or release order. If you used AI, list the model, version and actual reasoning effort for each task.
 
 # 重要事项 / Important Terms
 
