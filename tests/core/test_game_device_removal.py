@@ -2,6 +2,7 @@
 
 import asyncio
 from dataclasses import dataclass
+from datetime import datetime
 from uuid import uuid4
 
 import pytest
@@ -19,9 +20,11 @@ from app.models.config.managed_emulator import (
 )
 from app.task.game import acquire_configured_device
 from app.task.general.registration import build_config_handler
-from app.utils import io
+from app.utils import UTC4, io
 from tests.config_support import activate_config
 from tests.support.emulator import ProbeControl, VendorBoundary, run_trigger
+from tests.support.history import store as store
+from tests.support.scheduler import create_runtime_tree
 
 
 # 旧存档按配置类名定位游戏与设备，保留这两个序列化名称。
@@ -221,14 +224,15 @@ async def test_deleting_instance_keeps_tombstone_and_bindings(world):
 @pytest.mark.asyncio
 @pytest.mark.parametrize("inherit", [False, True])
 async def test_general_account_reports_removed_device_only_for_affected_account(
-    world, inherit, tmp_path_factory
+    world, inherit, tmp_path_factory, monkeypatch, store
 ):
     from types import SimpleNamespace
 
-    from app.models.task import TaskUserItem
     from app.task.general.AutoProxy import AutoProxyTask
     from app.task.general.manager import GeneralManager
 
+    monkeypatch.setattr("app.task.history_core.History", store)
+    monkeypatch.setattr("app.task.general.AutoProxy.History", store)
     script = world.script
     external = tmp_path_factory.mktemp("script")
     (external / "script.py").touch()
@@ -260,8 +264,10 @@ async def test_general_account_reports_removed_device_only_for_affected_account(
     assert await GeneralManager.check(manager) == "Pass"
 
     async def check(account):
-        task = TaskUserItem()
-        await task.activate()
+        _, info, task = await create_runtime_tree(
+            script_id=str(script.uid), user_id=str(account.uid)
+        )
+        await info.set_current_index(0)
         ticket, handle = (
             await acquire_configured_device(
                 account, subscriber_id=uuid4(), usage="通用账号预检"
@@ -270,28 +276,34 @@ async def test_general_account_reports_removed_device_only_for_affected_account(
             else (None, None)
         )
         try:
-            worker = SimpleNamespace(
-                script_config=script,
-                cur_user_config=account,
-                cur_user_item=task,
-                device=handle,
-                task_info=SimpleNamespace(is_queue_task=False),
-                plan_template_dir=None,
-                use_mas_config=False,
-            )
-            return await AutoProxyTask.check(worker), task
+            worker = AutoProxyTask(info, script, script.UserData, None)
+            worker.device = handle
+            if account is world.user:
+                await worker.execution.run()
+                return worker.check_result, task
+            return await worker.check(), task
         finally:
             if handle is not None:
                 await handle.release()
             if ticket is not None:
                 await GameManager.unsubscribe(ticket)
 
+    start = datetime.now(UTC4).date()
     reason, failed = await check(world.user)
     assert failed.status == "异常" and "设备已失效" in reason
     assert reason in failed.result
     accepted, following = await check(script.UserData[other])
     assert accepted == "Pass" and following.status == "等待"
     assert not world.game.is_locked
+    days = await store.search(
+        start_date=start, end_date=datetime.now(UTC4).date(), mode="DAILY"
+    )
+    (item,) = [
+        i for day in days.values() for bucket in day.values() for i in bucket.index
+    ]
+    result = await store.get_detail(record_id=item.id)
+    assert result.status == "error" and reason in result.message
+    assert result.username == failed.info.name and not result.attachments
 
 
 @pytest.mark.asyncio
