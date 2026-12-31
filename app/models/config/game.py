@@ -37,9 +37,6 @@ if TYPE_CHECKING:
 # 控制器挂载完成后通知插件，避免插件依赖集合 add 接收者的执行顺序。
 game_control_created = Signal("game.control_created")
 
-# 设备实例删除后，指向它的托管 / 账号绑定写入的不可用原因。
-DEVICE_DELETED_REASON = "所绑定的设备实例已删除"
-
 
 def is_deleted_device(device: GameDeviceEntry) -> bool:
     """删除实例后保留编号与 UUID 占位；删除占位不列出、不可绑定或运行。"""

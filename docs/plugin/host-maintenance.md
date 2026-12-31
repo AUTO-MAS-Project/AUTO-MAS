@@ -66,7 +66,7 @@
 
 ## 3. 通用脚本兼容边界
 
-`general_adapter` 注册 `GeneralConfig` 和 `UniversalPlanConfig`，提供脚本、账号和计划面板。新安装按需启用。升级时按发行清单与活动配置检查插件，保留用户的停用选择。首次转换前将原始托管、计划和队列文件备份到 `backup/migrations/legacy-general-plugin/`，重试不会覆盖首次副本。
+`general_adapter` 注册 `GeneralConfig` 和 `UniversalPlanConfig`，提供脚本、账号和计划面板。新安装按需启用。升级时按发行清单与活动配置检查插件，保留用户的停用选择。`backup/migrations/legacy-general-plugin/` 只保留首次转换前的托管、计划和队列单文件原件（JSON 或 YAML），重试不会覆盖首次副本。更早的分目录存档由升级前的通用备份流程 `preserve_pre_upgrade` 按白名单留存。
 
 宿主保留旧编辑地址和 OpenAPI 模型。托管、账号、计划的查询和创建响应从同一份已过滤的 API 数据生成新旧两种字段。旧客户端仍能读取 `Info` 等分组、固定计划值 `Fixed` 和 JSON 字符串形式的标签。大写字段只在响应时生成，写入和存档沿用插件模型。新面板与列表优先读取小写字段。
 

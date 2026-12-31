@@ -216,7 +216,7 @@ async def test_script_runner_ignores_hidden_game_binding(monkeypatch, tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_game_reservations_do_not_leak_ticket_when_expect_raises(monkeypatch):
+async def test_game_reservations_do_not_read_local_device_expectations(monkeypatch):
     from app.execution_session.games import GameReservations
 
     class BrokenExpectScript(LeaseScript):
@@ -234,8 +234,16 @@ async def test_game_reservations_do_not_leak_ticket_when_expect_raises(monkeypat
     entry.game.device_id = device
     await entry.commit()
     reservations = GameReservations()
-    with pytest.raises(RuntimeError, match="broken expect"):
-        await reservations.reserve("script", entry, subscriber=uuid4(), usage="测试")
+    subscriber = uuid4()
+    await reservations.reserve("script", entry, subscriber=subscriber, usage="测试")
+    assert (
+        await reservations.reserve(
+            "account", entry, subscriber=subscriber, usage="复用"
+        )
+        is None
+    )
+    assert list(reservations.tickets) == ["script"]
+    await reservations.release("script")
     assert not game.is_locked
     assert not reservations.tickets
     assert reservations._script_target is None
@@ -247,6 +255,7 @@ async def test_game_reservations_do_not_leak_ticket_when_expect_raises(monkeypat
     [
         pytest.param(True, ("same", "@parent"), False, False, id="same-parent-client"),
         pytest.param(False, ("client",), False, False, id="single-no-parent-device"),
+        pytest.param(True, ("missing", "@parent"), False, False, id="missing-device"),
         pytest.param(True, ("client", "client"), False, False, id="serial-same-client"),
         pytest.param(
             False, ("client", "client"), False, False, id="serial-fresh-authority"
@@ -333,6 +342,9 @@ async def test_worker_dispatch_passes_leased_client_device(
         elif binding == "disabled":
             account.info.enabled = False
         await account.commit()
+    if "missing" in bindings:
+        client.devices.remove(client_device)
+        await client.devices.commit()
     before = entry.model_dump(context={"audience": "export"})
     calls = []
     launch_arguments = []
@@ -402,8 +414,11 @@ async def test_worker_dispatch_passes_leased_client_device(
                 assert child_manager.game_type_key(device.control.config) == type_key
             if binding in ("@parent", "same"):
                 assert inherited is not None and device is inherited
-            elif binding == "hidden":
+            elif binding in ("hidden", "missing"):
                 assert device is None and not client.is_locked
+                if binding == "missing":
+                    assert config.game.device_id == client_device
+                    assert client.uid not in child_games
             else:
                 assert device is not None and device.device_uid == resolved_device
                 # 本轮订阅可指向解析后的设备，配置读取仍应与宿主和导出一致。
@@ -473,7 +488,7 @@ async def test_worker_dispatch_passes_leased_client_device(
     assert [call for call in calls if call[0] in lease_methods] == [
         (method, str(user.uid))
         for user in (users[:1] if bindings == ("client", "client") else users)
-        if by_user[user.uid] in ("client", "wide", "busy")
+        if by_user[user.uid] in ("client", "wide", "busy", "missing")
         for method in lease_methods
     ]
     assert [uid for method, uid in calls if method == "release_user"] == [

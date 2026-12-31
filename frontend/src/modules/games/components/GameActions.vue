@@ -23,7 +23,11 @@ const retry = ref(0)
 </script>
 
 <template>
-  <section class="game-actions app-page-section" :aria-label="title">
+  <section
+    class="game-actions app-page-section"
+    :class="{ 'game-actions--panel-only': !buttons.length }"
+    :aria-label="title"
+  >
     <h3>{{ title }}</h3>
     <a-space v-if="buttons.length" wrap>
       <a-button
@@ -45,7 +49,7 @@ const retry = ref(0)
       :refresh="refresh"
     >
       <template #fallback>
-        <a-space>
+        <a-space class="game-actions-fallback">
           {{ t('core.plugins.pageLoadFailed') }}
           <a-button size="small" @click="retry++">{{ t('core.common.retry') }}</a-button>
         </a-space>
@@ -61,6 +65,10 @@ const retry = ref(0)
   grid-template-columns: minmax(0, 1fr);
   gap: 12px;
   padding: 14px 16px;
+}
+/* 面板可以暂时返回 null。保留挂载以接收后续状态，空闲时不占位。 */
+.game-actions--panel-only:not(:has(.mas-plugin-content:not(:empty), .game-actions-fallback)) {
+  display: none;
 }
 .game-actions h3 {
   font-size: 14px;

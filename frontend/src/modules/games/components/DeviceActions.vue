@@ -68,53 +68,65 @@ import type { GameRow, GameDeviceRow } from '@/core/games/games'
 import { gameActionHint } from '@/core/games/games'
 import { useGameTriggers } from '@/core/games/useGameTriggers'
 import { useGamesApi } from '@/core/games/useGamesApi'
+import {
+  declarativeGroups,
+  declarativeValues,
+  visibleGroups,
+} from '@/plugin-panel/declarative/declarativeLayout'
 import { useGameActionText } from '../useGameActionText'
 import { resolveEditableDeviceTarget } from '../gamePresentation'
 
 const props = defineProps<{ game: GameRow; device: GameDeviceRow }>()
 const emit = defineEmits<{ edit: [kind: 'settings' | 'connection'] }>()
-const { t } = useI18n()
+const { t, te } = useI18n()
 const actionText = useGameActionText('device', () => props.game)
 const { confirm } = useConfirm()
 const operations = useGameTriggers()
 const api = useGamesApi()
 const primaryActions = ['open', 'close'] as const
-const instanceActions = [
-  'show',
-  'hide',
-  'minimize',
-  'maximize',
-  'open_store',
-  'install_app',
-  'delete_instance',
-] as const
 const editActions = ['settings', 'connection'] as const
-type InstanceAction = (typeof primaryActions)[number] | (typeof instanceActions)[number]
-type EditAction = (typeof editActions)[number]
-type Action = InstanceAction | EditAction
-
+const actions = computed(() => {
+  const groups = declarativeGroups(props.device.document.ui)
+  const visible = visibleGroups(groups, declarativeValues(groups, props.device.document))
+  return visible.find(group => group.name === 'action')?.hints ?? []
+})
 const visiblePrimaryActions = computed(() => primaryActions.filter(shown))
 const compact = computed(() => visiblePrimaryActions.value.length > 1)
-const moreActions = computed(() => [...instanceActions, ...editActions].filter(shown))
-const runningMenuAction = computed(() => instanceActions.find(running))
+const moreActions = computed(() => {
+  // 启停留在行内，编辑入口单独打开对话框。其余动作直接读取设备的触发器声明。
+  const fields = actions.value.flatMap(hint => {
+    const field = hint.field
+    if (!field || !hint.state || hint.component !== 'button') return []
+    if (primaryActions.some(key => key === field) || editActions.some(key => key === field))
+      return []
+    return shown(field) ? [field] : []
+  })
+  // 保持删除操作在普通命令之后。
+  fields.sort((a, b) => Number(a === 'delete_instance') - Number(b === 'delete_instance'))
+  return [...fields, ...editActions.filter(shown)]
+})
+const runningMenuAction = computed(() => moreActions.value.find(running))
 
-function hint(action: Action) {
-  return gameActionHint(props.game, props.device.uid, action)
+function hint(action: string) {
+  if (actions.value.some(item => item.field === action))
+    return gameActionHint(props.game, props.device.uid, action)
 }
-function running(action: Action) {
+function running(action: string) {
   return triggerBusy(hint(action))
 }
-function label(action: Action) {
-  const key = {
-    install_app: 'installApp',
-    delete_instance: 'deleteInstance',
-  }
-  return actionText(
-    action,
-    `core.games.${action in key ? key[action as keyof typeof key] : action}`
+function label(action: string) {
+  const key =
+    action === 'install_app'
+      ? 'installApp'
+      : action === 'delete_instance'
+        ? 'deleteInstance'
+        : action
+  const fallback = `core.games.${key}`
+  return (
+    actionText(action, te(fallback) ? fallback : undefined) || hint(action)?.description || action
   )
 }
-function shown(action: Action) {
+function shown(action: string) {
   if (
     action === 'connection' &&
     !props.device.document.ui?.hints?.info?.some(hint => hint.editable)
@@ -122,11 +134,11 @@ function shown(action: Action) {
     return false
   return hint(action) !== undefined
 }
-function canRun(action: Action) {
+function canRun(action: string) {
   return hint(action)?.editable === true
 }
 
-async function operate(action: InstanceAction) {
+async function operate(action: string) {
   if (!canRun(action)) return
   try {
     await operations.run(props.game, props.device.uid, action)
