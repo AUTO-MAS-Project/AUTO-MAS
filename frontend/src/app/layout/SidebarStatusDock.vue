@@ -72,6 +72,7 @@ import { useTaskRuntimeState } from '@/core/tasks/useTaskRuntimeState'
 import { useGamesApi } from '@/core/games/useGamesApi'
 import { gameDevices } from '@/core/games/games'
 import {
+  isLiveTaskDockActive,
   projectActiveTaskDock,
   resolveConnectionDescriptor,
 } from './sidebarStatusDockModel'
@@ -95,7 +96,9 @@ const activeTasks = computed(() =>
   [...tasks.value.values()].filter(task => task.phase !== 'completed')
 )
 
-const isRunning = computed(() => activeTasks.value.length > 0)
+const isRunning = computed(() =>
+  isLiveTaskDockActive(wsState.value, activeTasks.value.length)
+)
 
 const statusClass = computed(() => ({
   'dock--running': isRunning.value,

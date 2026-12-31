@@ -512,7 +512,12 @@ html.appearance-background-custom .app-body::before {
   min-height: 100%;
 }
 
-.router-view-stage:has(> .app-page--fill, > .config-edit-shell, > .editor-with-header) {
+.router-view-stage:has(
+  > .app-page--fill,
+  > .config-edit-shell,
+  > .editor-with-header,
+  > .settings-container
+) {
   height: 100%;
 }
 

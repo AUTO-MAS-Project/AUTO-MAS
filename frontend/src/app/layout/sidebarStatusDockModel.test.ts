@@ -4,6 +4,7 @@ import { projectTaskTree } from '@/core/tasks/taskTreeProjection'
 import type { WSTaskScriptInfoData } from '@/core/websocket/types'
 import {
   computeActiveTaskProgress,
+  isLiveTaskDockActive,
   isTerminalTaskStatus,
   projectActiveTaskDock,
   resolveConnectionDescriptor,
@@ -60,6 +61,16 @@ describe('sidebarStatusDockModel', () => {
       badgeKey: null,
       extraDetailKey: 'bootstrap.uiEnhance.wsSuperseded',
     })
+  })
+
+  it('仅在线且存在活跃任务时展示实时进度，断线/重连/被接管时优先回落到连接状态', () => {
+    expect(isLiveTaskDockActive('open', 1)).toBe(true)
+    expect(isLiveTaskDockActive('open', 0)).toBe(false)
+    expect(isLiveTaskDockActive('connecting', 1)).toBe(false)
+    expect(isLiveTaskDockActive('reconnecting', 2)).toBe(false)
+    expect(isLiveTaskDockActive('closed', 1)).toBe(false)
+    expect(isLiveTaskDockActive('idle', 1)).toBe(false)
+    expect(isLiveTaskDockActive('superseded', 1)).toBe(false)
   })
 
   it('优先使用 taskTreeProjection 投影的 current 与 currentUserName，切换多账号时准确跟随', () => {

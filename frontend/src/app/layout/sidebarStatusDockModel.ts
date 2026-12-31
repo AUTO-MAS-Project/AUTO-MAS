@@ -48,6 +48,13 @@ function isCancelledStatus(status?: string | null): boolean {
   return Boolean(status && (CANCELLED_STATUSES.has(status) || status.includes('已取消')))
 }
 
+export function isLiveTaskDockActive(
+  wsState: WSConnectionState,
+  activeTaskCount: number
+): boolean {
+  return wsState === 'open' && activeTaskCount > 0
+}
+
 export function resolveConnectionDescriptor(
   wsState: WSConnectionState
 ): DockConnectionDescriptor {

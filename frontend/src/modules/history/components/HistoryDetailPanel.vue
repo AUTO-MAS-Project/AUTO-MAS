@@ -59,7 +59,16 @@
                 total: records.length,
                 ok: summaryCounts.ok,
                 fail: summaryCounts.fail,
-                files: summaryCounts.attachments,
+              })
+            }}
+          </span>
+          <span
+            v-if="summaryCounts.storageWarningRecords > 0"
+            class="app-pill app-pill-warning"
+          >
+            {{
+              t('bootstrap.uiEnhance.historyStorageWarnings', {
+                count: summaryCounts.storageWarningRecords,
               })
             }}
           </span>
@@ -122,14 +131,14 @@ const props = defineProps<Props>()
 const summaryCounts = computed(() => {
   let ok = 0
   let fail = 0
-  let attachments = 0
+  let storageWarningRecords = 0
   for (const r of props.records) {
     if (r.status === 'success') ok += 1
     else if (r.status === 'error') fail += 1
-    attachments += r.storage_error_count ? 1 : 0
+    if (r.storage_error_count) storageWarningRecords += 1
   }
   const rate = props.records.length ? Math.round((ok / props.records.length) * 100) : 0
-  return { ok, fail, attachments, rate }
+  return { ok, fail, storageWarningRecords, rate }
 })
 
 const latestIndex = computed(() => {
