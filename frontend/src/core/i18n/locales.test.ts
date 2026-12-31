@@ -104,6 +104,7 @@ describe('词表', () => {
     'core.home.endfield.ongoing',
     'core.plan.count',
     'core.queue.count',
+    'core.queue.flow.taskCount',
     'core.scripts.userCount',
   ])
 

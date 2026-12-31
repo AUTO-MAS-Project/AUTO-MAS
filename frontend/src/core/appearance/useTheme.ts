@@ -390,6 +390,48 @@ const updateCSSVariables = () => {
   root.style.setProperty('--app-menu-item-hover-bg-hex', addAlpha(primaryColor, hoverAlpha))
   root.style.setProperty('--app-menu-item-selected-bg', selectedRgba)
   root.style.setProperty('--app-menu-item-selected-bg-hex', addAlpha(primaryColor, selectedAlpha))
+
+  // ===== 四层冷石墨中性表面与语义派生令牌 =====
+  root.style.setProperty(
+    '--app-surface-canvas',
+    customTokens?.colorBgLayout ?? (isDark.value ? '#0f1116' : '#eef1f6')
+  )
+  root.style.setProperty(
+    '--app-surface-chrome',
+    customTokens?.colorBgContainer ?? (isDark.value ? '#161921' : '#ffffff')
+  )
+  root.style.setProperty(
+    '--app-surface-panel',
+    customTokens?.colorBgContainer ?? (isDark.value ? '#1a1e28' : '#ffffff')
+  )
+  root.style.setProperty(
+    '--app-surface-elevated',
+    customTokens?.colorBgElevated ?? (isDark.value ? '#222735' : '#f6f8fb')
+  )
+  root.style.setProperty(
+    '--app-surface-popover',
+    customTokens?.colorBgElevated ?? (isDark.value ? '#1d222e' : '#ffffff')
+  )
+  root.style.setProperty('--app-surface-log', isDark.value ? '#12151c' : '#f7f8fa')
+  root.style.setProperty(
+    '--app-primary-soft',
+    hexToRgba(primaryColor, isDark.value ? 0.17 : 0.11)
+  )
+  root.style.setProperty(
+    '--app-primary-soft-hover',
+    hexToRgba(primaryColor, isDark.value ? 0.24 : 0.17)
+  )
+  root.style.setProperty(
+    '--app-primary-border',
+    hexToRgba(primaryColor, isDark.value ? 0.38 : 0.32)
+  )
+  // 暗色模式下将强调文字适度提亮并与白混合，保证 13 套主题色（含深紫、深蓝）在深色胶囊内达到 WCAG AA
+  root.style.setProperty(
+    '--app-primary-text',
+    isDark.value
+      ? `color-mix(in srgb, ${antTokens.colorPrimaryHover} 72%, #ffffff)`
+      : antTokens.colorPrimaryActive
+  )
 }
 
 // ===== 颜色辅助函数 =====
@@ -578,17 +620,25 @@ function getThemeConfig() {
   const token = {
     colorPrimary: primaryColor,
     ...ptilopsis.value?.tokens,
-    // 中浅灰画布 + 纯白卡片：层次交给边线与阴影，页面底不再靠压暗撑出来；
-    // 底色压到 #e9e9e9 时整块画布发灰，而侧栏又比画布更亮，导航反而成了最高平面。
+    // 四层冷石墨中性表面阶梯（未启用自定义外观包时应用，避免覆盖主题商店配色）
     ...(!isDark.value
       ? {
-          colorBgLayout: '#f4f4f5',
+          colorBgLayout: '#eef1f6',
           colorBgContainer: '#ffffff',
           colorBgElevated: '#ffffff',
-          // 发丝线默认 #f0f0f0 压在纯白卡片上几乎看不见，卡片内的行/列分隔会消失
-          colorBorderSecondary: '#eeeef0',
+          colorBorderSecondary: '#e5e9f0',
+          borderRadius: 8,
+          borderRadiusLG: 12,
         }
-      : {}),
+      : {
+          colorBgLayout: '#0f1116',
+          colorBgContainer: '#1a1e28',
+          colorBgElevated: '#1d222e',
+          colorBorder: 'rgba(255, 255, 255, 0.14)',
+          colorBorderSecondary: 'rgba(255, 255, 255, 0.09)',
+          borderRadius: 8,
+          borderRadiusLG: 12,
+        }),
     ...(activeAppearance.value?.tokens.colorBgLayout
       ? { colorBgLayout: activeAppearance.value.tokens.colorBgLayout }
       : {}),

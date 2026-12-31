@@ -32,7 +32,7 @@
           <StepHeading :title="t('core.scripts.create.mfwSourceHeading')" />
           <MaaFWSourceStep
             v-model:value="selectedMfwChoice"
-            :type="createMfwType"
+            :type="selectedType"
             :choices="mfwReuseChoices"
             :loading="mfwSourcesLoading"
             :error="mfwSourcesError"
@@ -234,7 +234,6 @@ import {
 import type { ShareTemplateItem } from '@/modules/scripts/useTemplateApi'
 import { formatBackendDateTime } from '@/core/i18n/dateDisplay'
 import type { ProjectSourceItem } from '@/core/plugins/useMaaFWEmbeddedApi'
-import { maafwTypeOrDefault } from '@/core/scripts/maafwFamily'
 import SelectableOptionCard from '@/core/ui/SelectableOptionCard.vue'
 import SelectableOptionList from '@/core/ui/SelectableOptionList.vue'
 import AppModal from '@/shared/ui/AppModal.vue'
@@ -339,8 +338,6 @@ const selectedTemplate = computed(() =>
   props.templates.find(template => template.configKey === selectedTemplateKey.value)
 )
 const isMfwStep = computed(() => currentStep.value === 'config' && isMfwFamily(selectedType.value))
-// MFW 家族第二步：只列与选中的类型卡片同类型的项目
-const createMfwType = computed(() => maafwTypeOrDefault(selectedType.value))
 const nextDisabled = computed(() => {
   if (
     props.submitting ||

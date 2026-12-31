@@ -1,25 +1,26 @@
 .app-page-title {
-  color: var(--ant-color-text);
+  color: var(--app-page-title-color, var(--ant-color-text));
   font-size: var(--app-page-title-size);
   font-weight: var(--app-page-title-weight);
-  background: var(
-    --app-page-title-color,
-    linear-gradient(135deg, var(--ant-color-primary), var(--ant-color-primary-hover))
-  );
-  -webkit-background-clip: text;
-  background-clip: text;
-  -webkit-text-fill-color: transparent;
+  letter-spacing: -0.015em;
+  background: none;
+  -webkit-text-fill-color: currentcolor;
 }
 
-/* 页面外边距由 AppLayout 提供，页头只负责标题与操作区的排布。 */
+/* 页面顶栏容器：统一圆角表面、1px 边界与轻影，兼顾自定义壁纸毛玻璃。 */
 .app-page-header {
   min-height: var(--app-page-header-height);
   display: flex;
   flex-shrink: 0;
   flex-wrap: wrap;
   align-items: center;
-  gap: var(--app-page-header-gap);
+  gap: 10px var(--app-page-header-gap);
+  padding: 10px 18px;
   margin-bottom: var(--app-page-header-gap);
+  background-color: var(--app-appearance-surface-bg, var(--app-surface-panel));
+  border: var(--app-page-surface-border-width) solid var(--app-page-surface-border-color);
+  border-radius: var(--app-radius-shell, var(--app-page-surface-radius));
+  box-shadow: var(--app-page-surface-shadow);
 }
 
 .app-page-header .app-page-title {
