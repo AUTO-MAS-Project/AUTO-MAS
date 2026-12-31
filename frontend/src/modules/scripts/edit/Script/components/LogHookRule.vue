@@ -127,9 +127,7 @@ const typeOptions = [
 
     <template #footer>
       <div class="hook-rule-footer">
-        <span class="footer-type-tag">{{
-          local.type === 'drop' ? t('core.edit.drop') : t('core.edit.rewrite')
-        }}</span>
+        <a-tag>{{ local.type === 'drop' ? t('core.edit.drop') : t('core.edit.rewrite') }}</a-tag>
         <span class="footer-hint">{{ getTypeHint(local.type) }}</span>
       </div>
     </template>
@@ -149,14 +147,6 @@ const typeOptions = [
   display: flex;
   align-items: center;
   gap: 8px;
-}
-
-.footer-type-tag {
-  font-size: 12px;
-  color: var(--ant-color-text-secondary);
-  background: var(--ant-color-fill-quaternary);
-  border-radius: 4px;
-  padding: 1px 6px;
 }
 
 .footer-hint {

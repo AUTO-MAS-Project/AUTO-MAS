@@ -24,14 +24,12 @@ function change(value: unknown) {
   <a-select
     :value="modelValue"
     mode="multiple"
-    size="small"
     style="width: 100%"
     :placeholder="t('core.queue.time.selectDays')"
     :aria-label="t('core.queue.time.colDays')"
     :disabled="disabled"
     :max-tag-count="everyDay ? 0 : 7"
     :max-tag-placeholder="maxTagPlaceholder"
-    :bordered="false"
     class="days-select"
     @change="change"
   >

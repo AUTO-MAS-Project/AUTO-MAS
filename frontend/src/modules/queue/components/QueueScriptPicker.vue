@@ -39,9 +39,9 @@ function onEnter() {
 
 <template>
   <div class="picker-panel">
-    <button v-if="isReplacing && currentName" type="button" class="link" @click="$emit('back')">
+    <a-button v-if="isReplacing && currentName" type="link" size="small" @click="$emit('back')">
       <ArrowLeftOutlined /> {{ t('core.queue.flow.backToTask', { name: currentName }) }}
-    </button>
+    </a-button>
     <h2>
       {{
         isReplacing

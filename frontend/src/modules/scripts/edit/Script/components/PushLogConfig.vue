@@ -1,13 +1,9 @@
 <script setup lang="ts">
 import { useI18n } from 'vue-i18n'
-import {
-  BookOutlined,
-  DownOutlined,
-  PlusOutlined,
-  QuestionCircleOutlined,
-} from '@ant-design/icons-vue'
+import { BookOutlined, DownOutlined, PlusOutlined } from '@ant-design/icons-vue'
 import { computed, ref } from 'vue'
 import draggable from 'vuedraggable'
+import { SectionCard, FieldLabelWithHint } from '@/shared/ui'
 import LogPatternRule from './LogPatternRule.vue'
 import LogPatternDebugModal from './LogPatternDebugModal.vue'
 import LogPatternDocsModal from '../LogPatternDocsModal.vue'
@@ -105,52 +101,43 @@ const openDocs = (key: 'split' | 'regex' | 'expression' | 'multiline') => {
   docsOpen.value = true
 }
 
-// 标题栏支持点击折叠/展开，默认展开；鼠标悬停标题时提示
+// 标题栏支持点击折叠/展开，默认展开
 const collapsed = ref(false)
-const toggleCollapsed = () => {
-  collapsed.value = !collapsed.value
-}
 </script>
 
 <template>
-  <div class="log-rule-config" :class="{ collapsed }">
-    <div class="log-rule-config-header sub-section-header">
-      <h3>
-        <a-tooltip
-          :title="collapsed ? t('core.edit.expandRulesArea') : t('core.edit.collapseRulesArea')"
-        >
-          <span class="log-rule-config-title" @click="toggleCollapsed">
-            {{ t('core.edit.pushSettings') }}
-            <DownOutlined class="log-rule-config-title-arrow" :class="{ collapsed }" />
-          </span>
-        </a-tooltip>
-        <a-tooltip :title="t('core.edit.whenTaskProgressCollected')">
-          <QuestionCircleOutlined class="help-icon" />
-        </a-tooltip>
-      </h3>
-      <div class="log-rule-config-actions">
-        <a-tooltip :title="t('core.edit.progressCollectedOnlyWhen')">
-          <a-switch
-            :checked="enabled"
-            :checked-children="'启用'"
-            :un-checked-children="'停用'"
-            @change="onEnabledChange"
-          />
-        </a-tooltip>
-        <a-tooltip :title="t('core.edit.readExtractionPatternReference')">
-          <a-button size="small" class="docs-btn" @click="openDocs('regex')">
-            <BookOutlined />
-            {{ t('core.edit.documentation') }}
-          </a-button>
-        </a-tooltip>
-      </div>
-    </div>
+  <SectionCard
+    variant="sub"
+    collapsible="header"
+    v-model:collapsed="collapsed"
+    :title="t('core.edit.pushSettings')"
+  >
+    <template #actions>
+      <FieldLabelWithHint :hint="t('core.edit.whenTaskProgressCollected')" />
 
-    <div v-show="!collapsed" class="log-rule-config-body">
-      <div v-if="!enabled" class="log-rule-config-disabled-tip">
-        {{ t('core.edit.pushCollectionOffRules') }}
-      </div>
+      <a-tooltip :title="t('core.edit.progressCollectedOnlyWhen')">
+        <a-switch
+          :checked="enabled"
+          :checked-children="'启用'"
+          :un-checked-children="'停用'"
+          @change="onEnabledChange"
+        />
+      </a-tooltip>
+      <a-tooltip :title="t('core.edit.readExtractionPatternReference')">
+        <a-button size="small" @click="openDocs('regex')">
+          <BookOutlined />
+          {{ t('core.edit.documentation') }}
+        </a-button>
+      </a-tooltip>
+    </template>
 
+    <div class="log-rule-config-body">
+      <a-alert
+        v-if="!enabled"
+        type="info"
+        show-icon
+        :message="t('core.edit.pushCollectionOffRules')"
+      />
       <draggable
         v-model="patterns"
         item-key="_uid"
@@ -198,28 +185,14 @@ const toggleCollapsed = () => {
         </span>
       </div>
     </div>
+  </SectionCard>
+  <LogPatternDebugModal
+    v-model:open="debugModalOpen"
+    :pattern="activePatternForDebug"
+    :log-path="logPath"
+  />
 
-    <LogPatternDebugModal
-      v-model:open="debugModalOpen"
-      :pattern="activePatternForDebug"
-      :log-path="logPath"
-    />
-
-    <LogPatternDocsModal v-model:open="docsOpen" v-model:active-key="docsActiveKey" />
-  </div>
+  <LogPatternDocsModal v-model:open="docsOpen" v-model:active-key="docsActiveKey" />
 </template>
 
 <style scoped src="./logRuleConfig.css"></style>
-
-<style scoped>
-.docs-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-}
-
-.help-icon {
-  color: var(--ant-color-text-tertiary);
-  font-size: 14px;
-}
-</style>

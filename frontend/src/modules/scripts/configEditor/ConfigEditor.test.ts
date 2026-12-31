@@ -59,7 +59,9 @@ vi.hoisted(() => {
     })
   )
 })
-vi.mock('@/core/services/useAudioPlayer', () => ({ useAudioPlayer: () => ({ playSound: vi.fn() }) }))
+vi.mock('@/core/services/useAudioPlayer', () => ({
+  useAudioPlayer: () => ({ playSound: vi.fn() }),
+}))
 vi.mock('@/core/ui/DocLink.vue', () => ({ default: { render: () => null } }))
 vi.mock('@/modules/plan/components/PlanHeader.vue', () => ({
   default: defineComponent(() => () => h('plan-header')),
@@ -2329,7 +2331,9 @@ describe('Demo15 配置编辑器', () => {
       )
       await panelMock.crash()
       expect(view.find('article')).toBeUndefined()
-      expect(view.find('aside')?.props.message).toBe('插件界面不可用，已切换到预设界面。')
+      expect(
+        view.all().find(node => node.tag === 'aside' && node.props.type === 'info')?.props.message
+      ).toBe('插件界面不可用，已切换到预设界面。')
       expect(view.text()).toMatch(/info[\s\S]*Invalid script name[\s\S]*run[\s\S]*Invalid run name/)
       expect(
         view

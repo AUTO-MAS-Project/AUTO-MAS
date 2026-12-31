@@ -9,18 +9,19 @@ const { t } = useI18n()
 
 <template>
   <!-- 脚本运行期间主页动效自动暂停时的就地指示；点一下恢复到本轮任务结束为止 -->
-  <button
+  <a-button
     class="effects-paused-chip"
-    type="button"
+    shape="round"
+    size="small"
     @pointerdown.stop
     @pointermove.stop
     @pointerup.stop
     @pointercancel.stop
     @click.stop="emit('resume')"
   >
-    <PauseCircleOutlined />
-    <span>{{ t('core.home.satelliteEffectsPaused') }}</span>
-  </button>
+    <template #icon><PauseCircleOutlined /></template>
+    {{ t('core.home.satelliteEffectsPaused') }}
+  </a-button>
 </template>
 
 <style scoped>
@@ -30,23 +31,5 @@ const { t } = useI18n()
   top: 12px;
   left: 12px;
   z-index: 6;
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  padding: 4px 12px;
-  border: 1px solid var(--ant-color-border);
-  border-radius: 999px;
-  background: var(--ant-color-bg-container);
-  color: var(--ant-color-text-secondary);
-  font-size: 12px;
-  cursor: pointer;
-  transition:
-    border-color 0.2s ease,
-    color 0.2s ease;
-}
-
-.effects-paused-chip:hover {
-  border-color: var(--ant-color-primary);
-  color: var(--ant-color-primary);
 }
 </style>

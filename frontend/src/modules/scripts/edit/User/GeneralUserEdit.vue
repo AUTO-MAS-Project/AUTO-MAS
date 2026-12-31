@@ -76,49 +76,41 @@
 
     <template #overlay>
       <!-- 通用配置遮罩层（配置会话 / 查看会话双形态） -->
-      <teleport to="body">
-        <div v-if="showGeneralConfigMask" class="maa-config-mask">
-          <div class="mask-content">
-            <div class="mask-icon">
-              <EyeOutlined
-                v-if="generalSessionViewOnly"
-                :style="{ fontSize: '48px', color: '#1890ff' }"
-              />
-              <SettingOutlined v-else :style="{ fontSize: '48px', color: '#1890ff' }" />
-            </div>
-            <template v-if="generalSessionViewOnly">
-              <h2 class="mask-title">{{ t('core.edit.generalViewingTitle') }}</h2>
-              <p class="mask-description">
-                {{ t('core.edit.generalViewingDesc') }}
-                <br />
-                {{ t('core.edit.generalViewingDesc2') }}
-              </p>
-            </template>
-            <template v-else>
-              <h2 class="mask-title">{{ t('core.edit.generalConfigurationProgress') }}</h2>
-              <p class="mask-description">
-                {{ t('core.edit.generalConfigurationThisUser') }}
-                <br />
-                {{ t('core.edit.clickSaveConfigurationWhen2') }}
-              </p>
-            </template>
-            <div class="mask-actions">
-              <a-button
-                v-if="generalTaskId"
-                type="primary"
-                size="large"
-                @click="handleSaveGeneralConfig"
-              >
-                {{
-                  generalSessionViewOnly
-                    ? t('core.edit.generalViewClose')
-                    : t('core.edit.saveConfiguration')
-                }}
-              </a-button>
-            </div>
-          </div>
-        </div>
-      </teleport>
+      <GuiSessionMask
+        :open="showGeneralConfigMask"
+        :icon="generalSessionViewOnly ? EyeOutlined : SettingOutlined"
+        :title="
+          t(
+            generalSessionViewOnly
+              ? 'core.edit.generalViewingTitle'
+              : 'core.edit.generalConfigurationProgress'
+          )
+        "
+        :description="
+          generalSessionViewOnly
+            ? [t('core.edit.generalViewingDesc'), t('core.edit.generalViewingDesc2')].join('\n')
+            : [
+                t('core.edit.generalConfigurationThisUser'),
+                t('core.edit.clickSaveConfigurationWhen2'),
+              ].join('\n')
+        "
+        :z-index="9999"
+      >
+        <template #actions>
+          <a-button
+            v-if="generalTaskId"
+            type="primary"
+            size="large"
+            @click="handleSaveGeneralConfig"
+          >
+            {{
+              generalSessionViewOnly
+                ? t('core.edit.generalViewClose')
+                : t('core.edit.saveConfiguration')
+            }}
+          </a-button>
+        </template>
+      </GuiSessionMask>
 
       <!-- ══ 配置恢复（通用组件：MAS 用户配置在前、脚本原生配置在后）══ -->
       <ConfigRestoreSection
@@ -142,6 +134,7 @@ import UserAccountHeading from '@/plugin-panel/widgets/UserAccountHeading.vue'
 import accountIcon from '@/shared/assets/AUTO-MAS.ico'
 import UserBasicInfoFields from '@/plugin-panel/widgets/UserBasicInfoFields.vue'
 import { requestScriptConfigStart, stopNativeConfig } from '@/core/tasks/useTaskApi'
+import GuiSessionMask from '@/modules/scripts/components/GuiSessionMask.vue'
 import ConfigLockPanel from '@/modules/scripts/components/ConfigLockPanel.vue'
 import UserEditHeader from '@/modules/scripts/components/UserEditHeader.vue'
 import { useScriptConfigLock } from '@/core/scripts/useScriptConfigLock'
@@ -739,56 +732,5 @@ onUnmounted(() => {
   top: 0;
   z-index: 1;
   background: var(--ant-color-bg-container);
-}
-
-/* 通用/MAA 配置遮罩样式（用于全局覆盖） */
-.maa-config-mask {
-  position: fixed;
-  top: 0;
-  left: 0;
-  right: 0;
-  bottom: 0;
-  background: rgba(0, 0, 0, 0.45);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  z-index: 9999;
-}
-
-.mask-content {
-  background: var(--ant-color-bg-elevated);
-  border-radius: 8px;
-  padding: 24px;
-  max-width: 480px;
-  width: 100%;
-  text-align: center;
-  box-shadow:
-    0 6px 16px 0 rgba(0, 0, 0, 0.08),
-    0 3px 6px -4px rgba(0, 0, 0, 0.12),
-    0 9px 28px 8px rgba(0, 0, 0, 0.05);
-  border: 1px solid var(--ant-color-border);
-}
-
-.mask-icon {
-  margin-bottom: 16px;
-}
-
-.mask-title {
-  font-size: 18px;
-  font-weight: 600;
-  margin: 0 0 8px;
-  color: var(--ant-color-text);
-}
-
-.mask-description {
-  font-size: 14px;
-  color: var(--ant-color-text-secondary);
-  margin: 0 0 24px;
-  line-height: 1.5;
-}
-
-.mask-actions {
-  display: flex;
-  justify-content: center;
 }
 </style>

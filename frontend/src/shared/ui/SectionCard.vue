@@ -338,18 +338,13 @@ html:not(.dark):not(.appearance-custom) .ui-section-card--card {
   font-size: var(--config-control-font-size, 12px);
 }
 
-/* 只统一默认浅色外观的静止控件边框，保留交互态。 */
+/* 只统一默认浅色外观的可输入控件与描边按钮边框，下拉选择框保持淡底无框。 */
 html:not(.dark):not(.appearance-custom)
   .ui-section-card--card
   :deep(
-    :is(
-        .ant-select-selector,
-        .ant-input,
-        .ant-input-affix-wrapper,
-        .ant-input-number,
-        .ant-picker,
-        .ant-btn-default
-      ):not(:hover):not(:focus-within)
+    :is(.ant-input, .ant-input-affix-wrapper, .ant-input-number, .ant-picker, .ant-btn-default):not(
+        :hover
+      ):not(:focus-within)
   ) {
   border-color: var(--ant-color-border);
 }

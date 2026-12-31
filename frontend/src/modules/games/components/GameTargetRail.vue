@@ -11,18 +11,19 @@
       </a-select-option>
     </a-select>
 
-    <button
+    <a-button
       v-if="otherOperatingTarget"
-      type="button"
+      shape="round"
+      size="small"
+      type="primary"
+      ghost
       class="narrow-other-op-pill"
       @click="emit('select', otherOperatingTarget.uid)"
     >
-      <LoadingOutlined />
-      <span>
-        {{ t('core.games.otherTargetOperating', { name: targetName(otherOperatingTarget) }) }}
-      </span>
+      <template #icon><LoadingOutlined /></template>
+      {{ t('core.games.otherTargetOperating', { name: targetName(otherOperatingTarget) }) }}
       <SwapOutlined class="swap-icon" />
-    </button>
+    </a-button>
   </div>
 
   <!-- 拖动中切到窄屏时先隐藏侧栏，等拖动库处理完 dragend 再卸载。 -->
@@ -90,14 +91,15 @@
 
           <div class="rail-item-meta">
             <span class="rail-adapter">{{ row.type.name }}</span>
-            <span
+            <a-tag
               v-if="badgeFor(row)"
               class="rail-single-badge"
-              :class="`rail-single-badge--${badgeFor(row)!.tone}`"
+              :color="badgeFor(row)!.tone"
+              :bordered="false"
             >
               <LoadingOutlined v-if="badgeFor(row)!.spinning" />
               {{ t(badgeFor(row)!.labelKey) }}
-            </span>
+            </a-tag>
             <a-tag
               v-else-if="row.document.ui?.tag?.text.trim()"
               class="rail-plugin-tag"
@@ -227,21 +229,8 @@ function badgeFor(row: GameRow): TargetPriorityBadge | null {
   max-width: 100%;
 }
 
-.narrow-other-op-pill {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  padding: 4px 10px;
-  border-radius: 999px;
-  border: 1px solid var(--ant-color-primary-border);
-  background: var(--ant-color-primary-bg);
-  color: var(--ant-color-primary);
-  font-size: 12px;
-  line-height: 20px;
-  cursor: pointer;
-}
-
 .swap-icon {
+  margin-inline-start: 4px;
   font-size: 11px;
   opacity: 0.75;
 }
@@ -399,30 +388,7 @@ html.appearance-background-custom .rail-item--active {
   align-items: center;
   gap: 4px;
   flex-shrink: 0;
-  font-size: 11px;
-  line-height: 16px;
-  padding: 0 6px;
-  border-radius: var(--ant-border-radius-sm);
-}
-
-.rail-single-badge--processing {
-  background: var(--ant-color-primary-bg);
-  color: var(--ant-color-primary);
-}
-
-.rail-single-badge--error {
-  background: var(--ant-color-error-bg);
-  color: var(--ant-color-error);
-}
-
-.rail-single-badge--warning {
-  background: var(--ant-color-warning-bg);
-  color: var(--ant-color-warning-text);
-}
-
-.rail-single-badge--success {
-  background: var(--ant-color-success-bg);
-  color: var(--ant-color-success);
+  margin-inline-end: 0;
 }
 .rail-plugin-tag {
   min-width: 0;

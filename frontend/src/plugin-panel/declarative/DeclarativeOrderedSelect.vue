@@ -40,7 +40,7 @@ const move = (index: number, offset: number) => {
         :key="`${typeof value}:${value}`"
         class="ordered-select-item"
       >
-        <span class="order-badge" aria-hidden="true">{{ index + 1 }}</span>
+        <a-tag color="processing" aria-hidden="true">{{ index + 1 }}</a-tag>
         <span class="order-label">{{
           options.find(option => option.value === value)?.label ?? value
         }}</span>
@@ -114,14 +114,6 @@ const move = (index: number, offset: number) => {
   border: 1px solid var(--ant-color-border-secondary);
   border-radius: var(--ant-border-radius);
   background: var(--ant-color-bg-container);
-}
-.order-badge {
-  min-width: 22px;
-  border-radius: var(--ant-border-radius-sm);
-  background: var(--ant-color-primary-bg);
-  color: var(--ant-color-primary);
-  text-align: center;
-  font-variant-numeric: tabular-nums;
 }
 .order-label {
   flex: 1;

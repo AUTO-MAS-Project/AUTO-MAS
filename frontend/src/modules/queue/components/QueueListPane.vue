@@ -73,14 +73,15 @@ defineExpose({
 <template>
   <div class="list-pane" :class="{ 'is-scrolled': scrolled }">
     <div v-if="queues.length && !isCompactList" class="topline">
-      <button
+      <a-button
         v-if="queues.length > 1"
-        type="button"
-        class="link fold-all"
+        type="link"
+        size="small"
+        class="fold-all"
         @click="$emit('toggleAll')"
       >
         {{ collapsed.length ? t('core.queue.flow.expandAll') : t('core.queue.flow.collapseAll') }}
-      </button>
+      </a-button>
       <div class="show-config" @click.self="$emit('update:detailed', !detailed)">
         <label for="queue-show-config">{{ t('core.queue.flow.showConfig') }}</label>
         <a-switch
