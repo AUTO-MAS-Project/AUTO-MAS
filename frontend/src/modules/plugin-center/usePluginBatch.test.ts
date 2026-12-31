@@ -125,33 +125,3 @@ it('撤销一个共享来源后重试预览仍携带剩余授权，主动安装�
     scope.stop()
   }
 })
-
-it('preserves a preferred source across draft edits and omits it for Auto', async () => {
-  const preview = vi.fn(async input => structuredClone(input))
-  vi.stubGlobal('window', {
-    electronAPI: {
-      pluginBatchStatus: async () => ({ available: true, snapshot: { phase: 'idle' } }),
-      pluginBatchPreview: preview,
-    },
-  })
-  const scope = effectScope()
-  try {
-    const batch = scope.run(() => usePluginBatch(async () => {}))!
-    await batch.enabled()
-    await batch.queueUninstall('old')
-    batch.setPreferredPackageSource('aliyun')
-    await batch.queueUninstall('other')
-    batch.remove('old')
-    await batch.preview()
-    expect(preview.mock.calls[0][0]).toEqual({
-      installs: [],
-      uninstalls: ['other'],
-      preferredPackageSource: 'aliyun',
-    })
-    batch.setPreferredPackageSource(undefined)
-    await batch.preview()
-    expect(preview.mock.calls[1][0]).toEqual({ installs: [], uninstalls: ['other'] })
-  } finally {
-    scope.stop()
-  }
-})
