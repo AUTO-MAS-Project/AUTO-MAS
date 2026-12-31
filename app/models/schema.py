@@ -289,7 +289,17 @@ class HistoryRecord(HistoryIndexItem):
     has_log_fallback: bool = False
 
 
+class HistoryDropSummary(BaseModel):
+    """按物品合并后的掉落汇总；关卡与托管分项用于查看来源分布。"""
+
+    item: str
+    count: int | float
+    by_stage: dict[str, int | float] = Field(default_factory=dict)
+    by_script: dict[str, int | float] = Field(default_factory=dict)
+
+
 class HistoryDetail(HistoryRecord):
+    drop_summary: list[HistoryDropSummary] = Field(default_factory=list)
     log_content: str | None = None
     log_available: bool = False
     log_unavailable_reason: str | None = None
@@ -320,6 +330,7 @@ class HistoryBucket(BaseModel):
     index: list[HistoryIndexItem] = Field(default_factory=list)
     data: dict[str, HistoryStatistic] = Field(default_factory=dict)
     aggregate_errors: list[HistoryAggregateError] = Field(default_factory=list)
+    drop_summary: list[HistoryDropSummary] = Field(default_factory=list)
 
 
 class HistoryRecordQuery(BaseModel):
@@ -1699,6 +1710,7 @@ __all__ = [
     "HistoryIndexItem",
     "HistoryRecord",
     "HistoryDetail",
+    "HistoryDropSummary",
     "HistoryAttachmentFile",
     "HistoryAggregationItem",
     "HistoryAggregateError",
