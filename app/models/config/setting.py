@@ -180,7 +180,7 @@ class GlobalConfig(DomainEntry):
 
         ShareAppearanceUploads: JsonDictString = Field(
             default_factory=lambda: "{}",
-            description="分享站外观上传记录：{用户名: {外观 ID: {fileId, fileKey, displayName, updatedAt}}}",
+            description="AUTO-MAS 数据中心外观上传记录：{用户名: {外观 ID: {fileId, fileKey, displayName, updatedAt}}}",
         )
 
     Data: Annotated[DataFields, ui(visibility=UiVisibility.HIDE)] = Field(

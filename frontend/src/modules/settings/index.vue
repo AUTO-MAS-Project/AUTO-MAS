@@ -27,6 +27,7 @@ const logger = window.electronAPI.getLogger('设置')
 import TabBasic from './TabBasic.vue'
 import TabFunction from './TabFunction.vue'
 import TabNotify from './TabNotify.vue'
+import TabDataCenter from './TabDataCenter.vue'
 import TabAdvanced from './TabAdvanced.vue'
 import TabOthers from './TabOthers.vue'
 import SettingsSectionLayout from './components/SettingsSectionLayout.vue'
@@ -68,6 +69,7 @@ const activeKey = ref('basic')
 watch(
   () => route.query.tab,
   tab => {
+    if (tab === 'data-center') activeKey.value = 'data-center'
     if (tab === 'function' || tab === 'desktop-session') activeKey.value = 'function'
   },
   { immediate: true }
@@ -261,6 +263,9 @@ onMounted(() => {
           :test-notify="testNotify"
           :testing-notify="testingNotify"
         />
+      </template>
+      <template #data-center>
+        <TabDataCenter v-if="activeKey === 'data-center'" />
       </template>
       <template #advanced>
         <TabAdvanced :open-dev-tools="openDevTools" />

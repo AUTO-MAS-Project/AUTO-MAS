@@ -81,10 +81,14 @@ def test_solver_input_blocks_unfinished_legacy_handoff(tmp_path):
     repo_root = Path(__file__).resolve().parents[2]
     root = tmp_path / "plugins" / "pypi"
     (root / "site-packages.previous").mkdir(parents=True)
+    version = json.loads((repo_root / "res/version.json").read_text(encoding="utf-8"))[
+        "version"
+    ]
     request = SolverInputRequest(
         operationKind="existing_install_repair",
+        catalog={"targetVersion": version},
         target=SolverTargetInput(
-            appVersion="v5.10.0-beta.5",
+            appVersion=version,
             sdkVersion=str(source_core_version(repo_root)),
             pythonVersion="3.12.13",
             platform=default_platform_id(),

@@ -81,7 +81,7 @@ export type ScriptCardAction = 'startConfig' | 'viewConfig' | 'edit' | 'addUser'
       <ConfigSourceActions
         compact
         :actions="script.configActions ?? []"
-        :config-label="t('core.plan.universal.gotoConfig')"
+        :config-label="t('core.edit.nativeSession.gotoConfig')"
         :view-label="t('core.scheduler.mode.scriptView')"
         :disabled="props.configuring"
         @start="emit('action', $event === 'view' ? 'viewConfig' : 'startConfig', script)"

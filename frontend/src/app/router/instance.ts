@@ -5,11 +5,7 @@ import {
   type RouteRecordRaw,
   type RouteLocation,
 } from 'vue-router'
-import {
-  buildScriptEditorRoutes,
-  genericEditorRoutes,
-  pluginEditorRedirects,
-} from '@/modules/scripts/scriptEditorRoutes'
+import { genericEditorRoutes, pluginEditorRedirects } from '@/modules/scripts/scriptEditorRoutes'
 import { measureStartup } from '@/core/telemetry/startupTiming'
 import { translate as t } from '@/core/i18n'
 import { navigatorFor } from '@/core/navigation/navigateTo'
@@ -108,7 +104,6 @@ const routes: RouteRecordRaw[] = [
     component: () => import('../../modules/scripts/Scripts.vue'),
     meta: { title: '脚本管理' },
   },
-  ...buildScriptEditorRoutes(),
   ...genericEditorRoutes,
   ...pluginEditorRedirects,
   {

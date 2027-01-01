@@ -119,17 +119,10 @@
 
   <ScriptCreateDialog
     v-model:open="scriptCreateVisible"
-    :templates="templates"
-    :submitting="addLoading || templateLoading"
-    :template-loading="templateLoading"
-    :template-error="templateError"
-    :template-page="templatePage"
-    :template-page-size="TEMPLATE_PAGE_SIZE"
-    :template-total="templateTotal"
+    :submitting="addLoading"
     :mfw-sources="mfwSources"
     :mfw-sources-loading="mfwSourcesLoading"
     :mfw-sources-error="mfwSourcesError"
-    @request-templates="loadTemplates"
     @request-mfw-sources="loadMfwSources"
     @submit="handleSubmitScriptCreate"
   />
@@ -151,18 +144,12 @@ import ScriptsEmptyState from '@/modules/scripts/components/ScriptsEmptyState.vu
 import { getApiErrorMessage } from '@/core/api/apiError'
 import ScriptCreateDialog from '@/modules/scripts/components/ScriptCreateDialog.vue'
 import type { ScriptListItem, ScriptListUser } from '@/modules/scripts/scriptListModel'
-import type { TemplateRequest } from '@/modules/scripts/components/scriptCreateFlow'
 import { useScriptEditorNavigation } from '@/modules/scripts/scriptEditorRoutes'
 import { useScriptApi } from '@/core/scripts/useScriptApi'
 import { getScriptUsers } from './public/users'
 import { useScriptList } from '@/modules/scripts/useScriptList'
 import { useUserApi } from '@/core/scripts/useUserApi'
 import { onTaskRuntimeEvent } from '@/core/tasks/useTaskRuntimeState'
-import {
-  TEMPLATE_PAGE_SIZE,
-  useTemplateApi,
-  type ShareTemplateItem,
-} from '@/modules/scripts/useTemplateApi'
 import { useMaaFWEmbeddedApi, type ProjectSourceItem } from '@/core/plugins/useMaaFWEmbeddedApi'
 import { Service } from '@/api/services/Service'
 import DocLink from '@/core/ui/DocLink.vue'
@@ -183,10 +170,9 @@ const {
   loadScripts,
   loading: listLoading,
   error: scriptListError,
-} = useScriptList()
+} = useScriptList({ rememberScroll: true })
 const retryingUsers = ref(new Set<string>())
 const { updateUser, deleteUser } = useUserApi()
-const { getShareTemplates, importScriptFromTemplate, error: templateError } = useTemplateApi()
 const { listEmbeddedSources, cloneEmbedded } = useMaaFWEmbeddedApi()
 
 const scriptSearchKeyword = ref('')
@@ -197,11 +183,6 @@ const filteredScripts = computed(() =>
 const scriptTableRef = ref<InstanceType<typeof ScriptTable> | null>(null)
 // 增加：标记是否已经完成过一次脚本列表加载（成功或失败都算一次）
 const scriptCreateVisible = ref(false)
-const templates = ref<ShareTemplateItem[]>([])
-const templatePage = ref(1)
-const templateTotal = ref(0)
-let templateRequestId = 0
-const templateLoading = ref(false)
 // 新建 MFW 脚本第二步「复用已有脚本的项目」的候选：有健康副本的 MFW / M9A 脚本
 const mfwSources = ref<ProjectSourceItem[]>([])
 const mfwSourcesLoading = ref(false)
@@ -286,7 +267,6 @@ const {
   closeDialog: () => {
     scriptCreateVisible.value = false
   },
-  importTemplate: importScriptFromTemplate,
   cloneProject: cloneEmbedded,
 })
 
@@ -303,28 +283,6 @@ const loadMfwSources = async () => {
     mfwSourcesError.value = t('core.scripts.toast.mfwSourcesFailed', { error: errorMsg })
   } finally {
     mfwSourcesLoading.value = false
-  }
-}
-
-const loadTemplates = async (query: TemplateRequest = { page: 1, keyword: '' }) => {
-  const requestId = ++templateRequestId
-  templateLoading.value = true
-  try {
-    const result = await getShareTemplates({
-      page: query.page,
-      pageSize: TEMPLATE_PAGE_SIZE,
-      keyword: query.keyword,
-    })
-    // 快速改关键字时请求可能乱序返回，只认最后一次
-    if (requestId !== templateRequestId) return
-    templates.value = result.items
-    templatePage.value = result.page
-    templateTotal.value = result.total
-  } catch (error) {
-    const errorMsg = error instanceof Error ? error.message : String(error)
-    logger.error(`加载模板列表失败: ${errorMsg}`)
-  } finally {
-    if (requestId === templateRequestId) templateLoading.value = false
   }
 }
 

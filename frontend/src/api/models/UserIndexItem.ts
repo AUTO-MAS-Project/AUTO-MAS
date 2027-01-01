@@ -8,7 +8,7 @@ export type UserIndexItem = {
      */
     uid: string;
     /**
-     * 配置类型
+     * 插件注册的账号类型
      */
     type: string;
 };

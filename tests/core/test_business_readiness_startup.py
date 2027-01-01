@@ -225,7 +225,7 @@ def forget_plugin(root: Path, plugin_id: str) -> None:
 
 @MODES
 def test_t05_legacy_without_maaend_fails_as_plugin_load(tmp_path, managed):
-    """T05 v2.2 旧档、MaaEnd 不在环境：按插件加载失败，三份配置与数据版本原样。
+    """T05 v2.2 缺少 MaaEnd 与通用脚本插件时按插件加载失败，三份配置与数据版本原样。
 
     旧进程内补装已退役，受管与普通启动均直接列出缺的专项。
     """
@@ -249,7 +249,8 @@ async def run():
             "plugin_load", "BUSINESS_REQUIRED_PLUGIN_MISSING"
         ), (failure, repr(error))
         assert missing_of(error) == [
-            ("maaend_adapter", "auto-mas-maaend-adapter", "not_installed")
+            ("maaend_adapter", "auto-mas-maaend-adapter", "not_installed"),
+            ("general_adapter", "auto-mas-general-adapter", "not_installed"),
         ], failure.missing
 
 asyncio.run(main(run))

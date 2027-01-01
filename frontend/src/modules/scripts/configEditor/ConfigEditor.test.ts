@@ -67,10 +67,6 @@ vi.mock('@/modules/plan/components/PlanHeader.vue', () => ({
   default: defineComponent(() => () => h('plan-header')),
 }))
 vi.mock('@/modules/plan/components/PlanSelector.vue', () => ({ default: () => null }))
-vi.mock('@/modules/plan/tables/UniversalPlanTable.vue', () => ({
-  __esModule: true,
-  default: defineComponent(() => () => h('plan-table')),
-}))
 vi.mock('@/modules/plan/components/PlanConfig.vue', () => ({
   default: defineComponent(
     (_, { slots }) =>
@@ -398,38 +394,30 @@ async function render(
   return { html, edit, save, editor: currentEditor }
 }
 
-it.each(['UniversalPlanConfig', 'Demo15PlanConfig'])(
-  '%s 详情返回 404 时先移除失效选择，再用新列表选择计划',
-  async type => {
-    registerDemoPlugin('Demo15PlanConfig')
-    const list = (planType: string, ...ids: string[]): PlanGetOut => ({
-      code: 200,
-      index: ids.map(uid => ({ uid, type: planType })),
-      data: Object.fromEntries(ids.map(uid => [uid, {}])),
-    })
-    const refresh = deferred<PlanGetOut>()
-    const get = vi
-      .spyOn(Service, 'getPlanApiPlanGetPost')
-      .mockResolvedValueOnce(list(type, 'A', 'C'))
-      .mockResolvedValueOnce({ code: 404, index: [], data: {} })
-      .mockReturnValueOnce(refresh.promise)
-    vi.spyOn(Service, 'updatePlanApiPlanUpdatePost').mockResolvedValue({ code: 200 })
-    const view = await mountEditor('/plans')
-    if (type === 'UniversalPlanConfig') {
-      // 通用表保存后回读，专项编辑器挂载时直接请求详情。
-      await vi.waitFor(() => expect(view.find('plan-table')).toBeDefined())
-      await fire(view.find('plan-table')!, 'handle-plan-change', 'Info.Mode', 'ALL', true)
-    }
-    await vi.waitFor(() => expect(get).toHaveBeenCalledTimes(3))
-    expect(get.mock.calls.map(([params]) => params)).toEqual([{}, { planId: 'A' }, {}])
-    const header = () => view.find('plan-header')!.props
-    expect(header()['active-plan-id']).toBe('')
-    expect(header()['plan-list']).toMatchObject([{ id: 'C' }])
-    expect(message.warning).toHaveBeenCalledOnce()
-    refresh.resolve(list('UniversalPlanConfig', 'B'))
-    await vi.waitFor(() => expect(header()['active-plan-id']).toBe('B'))
-  }
-)
+it('插件计划详情返回 404 时先移除失效选择，再用新列表选择计划', async () => {
+  const type = 'Demo15PlanConfig'
+  registerDemoPlugin(type)
+  const list = (planType: string, ...ids: string[]): PlanGetOut => ({
+    code: 200,
+    index: ids.map(uid => ({ uid, type: planType })),
+    data: Object.fromEntries(ids.map(uid => [uid, {}])),
+  })
+  const refresh = deferred<PlanGetOut>()
+  const get = vi
+    .spyOn(Service, 'getPlanApiPlanGetPost')
+    .mockResolvedValueOnce(list(type, 'A', 'C'))
+    .mockResolvedValueOnce({ code: 404, index: [], data: {} })
+    .mockReturnValueOnce(refresh.promise)
+  const view = await mountEditor('/plans')
+  await vi.waitFor(() => expect(get).toHaveBeenCalledTimes(3))
+  expect(get.mock.calls.map(([params]) => params)).toEqual([{}, { planId: 'A' }, {}])
+  const header = () => view.find('plan-header')!.props
+  expect(header()['active-plan-id']).toBe('')
+  expect(header()['plan-list']).toMatchObject([{ id: 'C' }])
+  expect(message.warning).toHaveBeenCalledOnce()
+  refresh.resolve(list(type, 'B'))
+  await vi.waitFor(() => expect(header()['active-plan-id']).toBe('B'))
+})
 
 describe('Demo15 配置编辑器', () => {
   const scriptPath = '/scripts/s/edit/plugin/Demo15'
@@ -2887,7 +2875,7 @@ describe('Demo15 配置编辑器', () => {
           { code: 200, locked: true }
         )
         const stopLabel =
-          session === 'view' ? 'core.edit.generalViewClose' : 'core.scripts.mask.saveConfig'
+          session === 'view' ? 'core.edit.nativeSessionClose' : 'core.scripts.mask.saveConfig'
         await vi.waitFor(() => expect(view.find('button', stopLabel)).toBeDefined(), {
           timeout: 4000,
         })
@@ -2944,25 +2932,25 @@ describe('Demo15 配置编辑器', () => {
       )
       await view.click('core.scheduler.mode.scriptView')
       await vi.waitFor(() =>
-        expect(view.find('button', 'core.edit.generalViewClose')).toBeDefined()
+        expect(view.find('button', 'core.edit.nativeSessionClose')).toBeDefined()
       )
 
       // 连续点击在停止请求未返回前只发一次请求
-      await view.click('core.edit.generalViewClose')
-      await view.click('core.edit.generalViewClose')
+      await view.click('core.edit.nativeSessionClose')
+      await view.click('core.edit.nativeSessionClose')
       expect(stop).toHaveBeenCalledTimes(1)
 
       resolveFirstStop({ code: 500, message: 'busy' })
       await vi.waitFor(() =>
-        expect(message.error).toHaveBeenCalledWith('core.plan.universal.stopFailed')
+        expect(message.error).toHaveBeenCalledWith('core.edit.nativeSession.stopFailed')
       )
       const dialog = view.all().find(node => node.props.role === 'dialog')!
       expect(dialog).toBeDefined()
       expect(view.all(dialog).find(node => node.tag === 'aside')?.props.message).toBe(
-        'core.plan.universal.stopFailed'
+        'core.edit.nativeSession.stopFailed'
       )
 
-      await view.click('core.edit.generalViewClose')
+      await view.click('core.edit.nativeSessionClose')
       await vi.waitFor(() => expect(stop).toHaveBeenCalledTimes(2))
       await vi.waitFor(() =>
         expect(view.all().find(node => node.props.role === 'dialog')).toBeUndefined()
@@ -3022,7 +3010,7 @@ describe('Demo15 配置编辑器', () => {
       await view.click('core.scripts.mask.saveConfig')
       await vi.waitFor(() => expect(stop).toHaveBeenCalledWith('subpage-session', 'save'))
       await vi.waitFor(() =>
-        expect(message.success).toHaveBeenCalledWith('core.plan.universal.sessionSaved')
+        expect(message.success).toHaveBeenCalledWith('core.edit.nativeSession.sessionSaved')
       )
     } finally {
       view.app.unmount()

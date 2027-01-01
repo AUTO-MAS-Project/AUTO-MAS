@@ -15,7 +15,7 @@ import { gameBindingDraftKey } from '@/core/games/useGameBinding'
 import { commitAccountFieldKey } from '@/plugin-panel/widgets/saveBlockField'
 import { usePluginRegistry } from '@/core/plugins/usePluginScriptTypes'
 import { indexPluginScriptTypes } from '@/core/plugins/pluginScriptTypes'
-import { SCRIPT_METADATA } from '@/core/scripts/scriptMetadata'
+import { DEFAULT_SCRIPT_ICON } from '@/core/scripts/scriptMetadata'
 import {
   resolveScriptEditorAccountReturn,
   scriptEditorAccountReturnState,
@@ -50,7 +50,7 @@ const pluginRegistry = usePluginRegistry(computed(() => props.mode !== 'plan'))
 const scriptPlugin = computed(() =>
   indexPluginScriptTypes(pluginRegistry.data.value?.data).byScriptKey.get(scriptType.value)
 )
-const scriptLogo = computed(() => scriptPlugin.value?.iconSrc ?? SCRIPT_METADATA.General.logo)
+const scriptLogo = computed(() => scriptPlugin.value?.iconSrc ?? DEFAULT_SCRIPT_ICON)
 const headingTitle = computed(() => {
   const name = draft.values.info?.name
   if (typeof name === 'string' && name.trim()) return name.trim()

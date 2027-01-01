@@ -39,7 +39,7 @@ const open = computed(() => props.mode !== null)
 const isView = computed(() => props.mode === 'view')
 const icon = computed(() => (isView.value ? EyeOutlined : SettingOutlined))
 const title = computed(() =>
-  isView.value ? t('core.edit.generalViewingTitle') : t('core.edit.configuring')
+  isView.value ? t('core.edit.nativeSessionViewingTitle') : t('core.edit.configuring')
 )
 const description = computed(() =>
   isView.value
@@ -47,7 +47,7 @@ const description = computed(() =>
     : t('core.edit.nativeGuiSession.configDescription')
 )
 const actionText = computed(() =>
-  isView.value ? t('core.edit.generalViewClose') : t('core.scripts.mask.saveConfig')
+  isView.value ? t('core.edit.nativeSessionClose') : t('core.scripts.mask.saveConfig')
 )
 const statusText = computed(() =>
   isView.value

@@ -332,14 +332,14 @@ export function usePluginNativeGuiSession() {
   return useNativeGuiSession({
     loggerName: '插件配置',
     keys: {
-      stopFailed: 'core.plan.universal.stopFailed',
-      startFailed: 'core.plan.universal.startFailed',
-      setupFailed: 'core.plan.universal.setupFailed',
-      opening: 'core.plan.universal.sessionOpening',
-      viewOpening: 'core.plan.universal.sessionOpening',
+      stopFailed: 'core.edit.nativeSession.stopFailed',
+      startFailed: 'core.edit.nativeSession.startFailed',
+      setupFailed: 'core.edit.nativeSession.setupFailed',
+      opening: 'core.edit.nativeSession.sessionOpening',
+      viewOpening: 'core.edit.nativeSession.sessionOpening',
       timeoutWarn: 'core.edit.nativeSessionClosingSoon',
-      saved: 'core.plan.universal.sessionSaved',
-      saveFailed: 'core.plan.universal.saveFailed',
+      saved: 'core.edit.nativeSession.sessionSaved',
+      saveFailed: 'core.edit.nativeSession.saveFailed',
     },
   })
 }

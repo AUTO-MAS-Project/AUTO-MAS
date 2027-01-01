@@ -13,18 +13,18 @@ test('@queue persists account selections independently for repeated tasks', asyn
     return body
   }
 
-  const { scriptId } = await post('/api/scripts/add', { type: 'General' })
+  const { scriptId } = await post('/api/scripts/add', { type: 'MAA' })
   const { queueId } = await post('/api/queue/add')
   try {
     await post('/api/scripts/update', {
       scriptId,
-      data: { Info: { Name: 'Account scope script' } },
+      data: { info: { name: 'Account scope script' } },
     })
     const userIds: string[] = []
-    for (const Name of ['Scope primary', 'Scope reserve']) {
+    for (const name of ['Scope primary', 'Scope reserve']) {
       const { userId } = await post('/api/scripts/user/add', { scriptId })
       userIds.push(userId)
-      await post('/api/scripts/user/update', { scriptId, userId, data: { Info: { Name } } })
+      await post('/api/scripts/user/update', { scriptId, userId, data: { info: { name } } })
     }
     await post('/api/queue/update', { queueId, data: { Info: { Name: 'Account scope queue' } } })
     for (let row = 0; row < 2; row++) {
@@ -37,19 +37,19 @@ test('@queue persists account selections independently for repeated tasks', asyn
     }
 
     await app.goto('/queue')
-    await page.locator('.queue-button').filter({ hasText: 'Account scope queue' }).click()
-    const rows = page.locator('.queue-item-card .draggable-row')
-    const dialog = page.getByRole('dialog', { name: 'Choose accounts to run' })
-    const firstAccount = rows.nth(0).getByRole('button', { name: 'All accounts' })
-    await firstAccount.click()
-    await dialog.getByRole('radio', { name: 'Specific accounts' }).check()
-    await expect(dialog.getByRole('button', { name: 'Save' })).toBeDisabled()
-    await dialog.getByRole('checkbox', { name: 'Scope primary' }).check()
-    await dialog.getByRole('button', { name: 'Save' }).click()
-    await expect(dialog).toHaveCount(0)
-    await expect(rows.nth(0).getByRole('button', { name: 'Scope primary' })).toBeVisible()
-    await expect(rows.nth(1).getByRole('button', { name: 'All accounts' })).toBeVisible()
-    await rows.last().scrollIntoViewIfNeeded()
+    const rows = page.locator('.group[aria-label="Account scope queue"] .row')
+    const inspector = page.locator('.queue-inspector')
+    await rows.first().locator('.open-step').click()
+    const primaryChoice = inspector.getByRole('checkbox', { name: /Scope primary/ })
+    const reserveChoice = inspector.getByRole('checkbox', { name: /Scope reserve/ })
+    await expect(primaryChoice).toBeChecked()
+    await reserveChoice.uncheck()
+    await expect(rows.first().locator('.open-step')).toHaveAccessibleName(/Scope primary/)
+    await expect(rows.last().locator('.open-step')).toHaveAccessibleName(/All accounts/)
+    await primaryChoice.uncheck()
+    await expect(inspector.getByText(/Select at least one account/)).toBeVisible()
+    await inspector.getByRole('button', { name: 'Restore' }).click()
+    await expect(primaryChoice).toBeChecked()
     await app.evidence('queue-account-scope')
 
     const snapshot = await post('/api/queue/item/get', { queueId })
@@ -80,12 +80,11 @@ test('@queue persists account selections independently for repeated tasks', asyn
 
     await app.goto('/queue')
     await page.reload()
-    await page.locator('.queue-button').filter({ hasText: 'Account scope queue' }).click()
-    await expect(rows.nth(0).getByRole('button', { name: 'Scope primary' })).toBeVisible()
+    await expect(rows.first().locator('.open-step')).toHaveAccessibleName(/Scope primary/)
     await post('/api/scripts/user/delete', { scriptId, userId: userIds[0] })
-    await expect(
-      rows.nth(0).getByRole('button', { name: 'Selected accounts unavailable' })
-    ).toBeVisible()
+    await expect(rows.first().locator('.open-step')).toHaveAccessibleName(
+      /Selected accounts unavailable/
+    )
 
     await page.setViewportSize({ width: 710, height: 630 })
     await page.evaluate(async () => {
@@ -94,8 +93,8 @@ test('@queue persists account selections independently for repeated tasks', asyn
       await useTheme().setThemeMode('dark')
     })
     await expect(page.locator('html')).toHaveClass(/dark/)
-    await rows.nth(0).getByRole('button', { name: 'Selected accounts unavailable' }).click()
-    await expect(dialog.getByText('1 selected account(s) no longer exist')).toBeVisible()
+    await rows.first().locator('.open-step').click()
+    await expect(inspector.getByText('1 selected account(s) no longer exist')).toBeVisible()
     await page.evaluate(() =>
       Promise.allSettled(
         document
@@ -105,12 +104,11 @@ test('@queue persists account selections independently for repeated tasks', asyn
       )
     )
     await app.evidence('queue-account-picker-narrow-dark')
-    await dialog.getByRole('radio', { name: 'All accounts' }).check()
-    await dialog.getByRole('button', { name: 'Save' }).click()
-    await expect(rows.nth(0).getByRole('button', { name: 'All accounts' })).toBeVisible()
+    await inspector.getByRole('button', { name: 'Select all' }).click()
+    await expect(rows.first().locator('.open-step')).toHaveAccessibleName(/All accounts/)
     await page.setViewportSize({ width: 1280, height: 720 })
     await rows.last().scrollIntoViewIfNeeded()
-    const from = await rows.first().locator('.drag-handle').boundingBox()
+    const from = await rows.first().locator('.handle').boundingBox()
     const to = await rows.last().boundingBox()
     expect(from).not.toBeNull()
     expect(to).not.toBeNull()

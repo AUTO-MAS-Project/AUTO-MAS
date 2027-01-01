@@ -140,6 +140,13 @@
       "configTypes": [
         "OkApConfig"
       ]
+    },
+    {
+      "pluginName": "general_adapter",
+      "packageName": "auto-mas-general-adapter",
+      "configTypes": [
+        "GeneralConfig"
+      ]
     }
   ],
   "companions": [
@@ -209,5 +216,7 @@
       "signflow_notes"
     ]
   },
-  "pending": []
+  "pending": [
+    "general_adapter"
+  ]
 }
