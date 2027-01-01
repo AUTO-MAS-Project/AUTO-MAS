@@ -148,9 +148,7 @@ class RuntimeMirrorBridge:
             *sub_args,
         ]
         creationflags = (
-            getattr(subprocess, "CREATE_NO_WINDOW", 0)
-            if sys.platform == "win32"
-            else 0
+            getattr(subprocess, "CREATE_NO_WINDOW", 0) if sys.platform == "win32" else 0
         )
         proc = await asyncio.create_subprocess_exec(
             *cmd,
@@ -186,7 +184,11 @@ class RuntimeMirrorBridge:
             )
         if not result_event.get("success", False):
             raise RuntimeError(
-                str(result_event.get("message") or result_event.get("code") or "runtime mirror failed")
+                str(
+                    result_event.get("message")
+                    or result_event.get("code")
+                    or "runtime mirror failed"
+                )
             )
         details = result_event.get("details")
         return details if isinstance(details, dict) else {}
@@ -206,7 +208,11 @@ class RuntimeMirrorBridge:
         """委托 Runtime 执行并发竞速测速并解析为标准 MirrorProbeOutcome 列表。"""
         from app.core.download.mirrors import MirrorProbeOutcome
 
-        if include_mirrorchyan and mirrorchyan_url and "cdk=" in mirrorchyan_url.lower():
+        if (
+            include_mirrorchyan
+            and mirrorchyan_url
+            and "cdk=" in mirrorchyan_url.lower()
+        ):
             raise ValueError("Mirror 酱测速 URL 禁止携带 CDK")
 
         args: list[str] = [

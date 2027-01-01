@@ -55,7 +55,10 @@ def _start_range_server(
                     with lock:
                         stats["range_hits"] += 1
                         hit = stats["range_hits"]
-                    if fail_after_range_hits is not None and hit > fail_after_range_hits:
+                    if (
+                        fail_after_range_hits is not None
+                        and hit > fail_after_range_hits
+                    ):
                         body = b"bad gateway"
                         self.send_response(502)
                         self.send_header("Content-Length", str(len(body)))
@@ -119,7 +122,9 @@ async def test_live_tcp_chunked_throughput_and_lossless_failover(tmp_path: Path)
         )
         dt = max(0.001, time.monotonic() - t0)
         mbps = (len(payload) / (1024 * 1024)) / dt
-        print(f"\n[LIVE BENCH] 16 MiB chunked HTTP: {dt*1000:.1f} ms ({mbps:.1f} MB/s)")
+        print(
+            f"\n[LIVE BENCH] 16 MiB chunked HTTP: {dt * 1000:.1f} ms ({mbps:.1f} MB/s)"
+        )
         assert res1.sha256 == expected_sha
         assert dest1.stat().st_size == len(payload)
     finally:
@@ -196,8 +201,8 @@ async def test_live_tcp_async_range_zip_rebuild_benchmark(tmp_path: Path):
         dt = max(0.001, time.monotonic() - t0)
         saved_pct = (res.saved_bytes / len(new_zip)) * 100
         print(
-            f"\n[LIVE RANGE ZIP] {len(new_zip)/1024**2:.1f} MiB archive rebuilt in "
-            f"{dt*1000:.1f} ms | remote={res.remote_bytes/1024:.1f} KiB | "
+            f"\n[LIVE RANGE ZIP] {len(new_zip) / 1024**2:.1f} MiB archive rebuilt in "
+            f"{dt * 1000:.1f} ms | remote={res.remote_bytes / 1024:.1f} KiB | "
             f"saved={saved_pct:.1f}% | requests={res.range_requests}"
         )
         assert res.sha256 == new_sha
@@ -243,7 +248,7 @@ async def test_live_tcp_prefetch_rate_limit_and_midflight_promote(tmp_path: Path
         tail_dt = time.monotonic() - promoted_at
         print(
             f"\n[LIVE PROMOTE] 4 MiB prefetch(1 MB/s) promoted at 450ms -> "
-            f"finished in {total_dt*1000:.0f} ms (post-promote tail: {tail_dt*1000:.0f} ms)"
+            f"finished in {total_dt * 1000:.0f} ms (post-promote tail: {tail_dt * 1000:.0f} ms)"
         )
         assert res.sha256 == expected_sha
         # 未提权按 1 MB/s 需要 ~3.75s；0.45s 提权后应迅速全速完成（< 1.8s）

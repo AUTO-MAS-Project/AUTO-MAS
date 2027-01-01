@@ -215,7 +215,10 @@ class BaselineStore:
         # 优先淘汰 prerelease（保护 stable 锚点），同渠道按最久未访问淘汰
         ordered = sorted(
             tuple(self._records.items()),
-            key=lambda item: (0 if item[1].channel == "prerelease" else 1, item[1].updated_at),
+            key=lambda item: (
+                0 if item[1].channel == "prerelease" else 1,
+                item[1].updated_at,
+            ),
         )
         for slot, rec in ordered:
             if current <= limit:

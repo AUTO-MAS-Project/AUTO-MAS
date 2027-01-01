@@ -103,7 +103,9 @@ class TokenBucket:
 class PriorityRateLimiter:
     """按任务优先级动态切换限速桶：foreground 永远不限速，prefetch 走共享预下载桶。"""
 
-    def __init__(self, prefetch_bucket: TokenBucket, priority: str = "foreground") -> None:
+    def __init__(
+        self, prefetch_bucket: TokenBucket, priority: str = "foreground"
+    ) -> None:
         self._prefetch_bucket = prefetch_bucket
         self._priority = priority
         self._promoted = asyncio.Event()

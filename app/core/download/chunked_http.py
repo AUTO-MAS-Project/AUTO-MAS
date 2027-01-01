@@ -329,7 +329,10 @@ async def download_with_mirrors(
                         supports_range=False,
                     )
                 digest = await _verify_and_finalize(
-                    partial_path, destination, total_size or stream_bytes, expected_digest
+                    partial_path,
+                    destination,
+                    total_size or stream_bytes,
+                    expected_digest,
                 )
                 sidecar_path.unlink(missing_ok=True)
                 return ChunkedDownloadResult(
@@ -360,7 +363,11 @@ async def download_with_mirrors(
                 if sidecar is not None:
                     sidecar.save()
                 continue
-            except (httpx.TransportError, httpx.HTTPStatusError, TimeoutError) as net_err:
+            except (
+                httpx.TransportError,
+                httpx.HTTPStatusError,
+                TimeoutError,
+            ) as net_err:
                 last_error = net_err
                 if health is not None:
                     health.record_failure(

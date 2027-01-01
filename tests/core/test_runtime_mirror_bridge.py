@@ -164,9 +164,7 @@ def test_runtime_bridge_live_probe_shared_health_and_report(tmp_path: Path) -> N
 
         # 4. ensure_fresh_for_mode 命中热缓存不应再次发起 HTTP 请求，且 range_zip 只排 ghfast
         hits_before = hits["good"]
-        ranked = asyncio.run(
-            prober.ensure_fresh_for_mode(candidates, mode="range_zip")
-        )
+        ranked = asyncio.run(prober.ensure_fresh_for_mode(candidates, mode="range_zip"))
         assert hits["good"] == hits_before
         assert [c.mirror_id for c in ranked] == ["ghfast"]
 

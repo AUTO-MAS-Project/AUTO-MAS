@@ -100,7 +100,9 @@ async def test_token_bucket_rate_limit_and_foreground_promotion():
 
 
 @pytest.mark.asyncio
-async def test_mirror_prober_rejects_html_poison_and_isolates_proxy_fingerprint(tmp_path):
+async def test_mirror_prober_rejects_html_poison_and_isolates_proxy_fingerprint(
+    tmp_path,
+):
     """验证 HTML 伪装页自动触发 60 分钟长熔断、代理指纹隔离，以及 Mirror 酱绝不带 CDK 测速。"""
     payload = b"PK\x03\x04" + b"A" * (64 * 1024)
 
@@ -116,7 +118,9 @@ async def test_mirror_prober_rejects_html_poison_and_isolates_proxy_fingerprint(
             return _range_response(payload, request.headers.get("range"))
         if host == "mirrorchyan.com":
             assert "cdk" not in str(request.url).lower()
-            return httpx.Response(200, json={"code": 0, "data": {"version_name": "v5.10.0"}})
+            return httpx.Response(
+                200, json={"code": 0, "data": {"version_name": "v5.10.0"}}
+            )
         return httpx.Response(503)
 
     registry = MirrorRegistry(
@@ -140,7 +144,9 @@ async def test_mirror_prober_rejects_html_poison_and_isolates_proxy_fingerprint(
     prober = MirrorProber(registry, health, timeout=3.0)
 
     candidates = [
-        MirrorCandidate("poison", "脏反代", "reverse_proxy", "https://poison.mirror/a.zip"),
+        MirrorCandidate(
+            "poison", "脏反代", "reverse_proxy", "https://poison.mirror/a.zip"
+        ),
         MirrorCandidate("fast", "快速镜像", "sync", "https://fast.mirror/a.zip"),
     ]
     async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
@@ -260,8 +266,12 @@ async def test_async_range_zip_rebuild_with_coalescing_and_mirror_failover(tmp_p
 
     dest = tmp_path / "rebuilt.zip"
     candidates = [
-        MirrorCandidate("range_a", "Range镜像A", "sync", "https://range-a.test/app.zip"),
-        MirrorCandidate("range_b", "Range镜像B", "official", "https://range-b.test/app.zip"),
+        MirrorCandidate(
+            "range_a", "Range镜像A", "sync", "https://range-a.test/app.zip"
+        ),
+        MirrorCandidate(
+            "range_b", "Range镜像B", "official", "https://range-b.test/app.zip"
+        ),
     ]
     async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
         res = await rebuild_zip_async(
@@ -297,7 +307,10 @@ async def test_router_four_tier_fallback_to_mirrorchyan_full_even_in_prefetch(
         mc_calls.append({"rid": resource_id, "cdk": cdk, **dict(params)})
         if "current_version" in params:
             # 模拟 Mirror 酱没有增量包（仅返回 full）
-            return {"code": 0, "data": {"update_type": "full", "url": "https://mc.cdn.test/full.zip"}}
+            return {
+                "code": 0,
+                "data": {"update_type": "full", "url": "https://mc.cdn.test/full.zip"},
+            }
         return {
             "code": 0,
             "data": {

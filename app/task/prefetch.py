@@ -154,7 +154,9 @@ class PrefetchSession:
                     update={
                         "priority": slot_priority,
                         "display_name": req.display_name or target,
-                        "category": "script" if req.category == "other" else req.category,
+                        "category": "script"
+                        if req.category == "other"
+                        else req.category,
                     }
                 )
                 for req in requests
@@ -170,7 +172,9 @@ class PrefetchSession:
                     update={
                         "priority": "foreground",
                         "display_name": req.display_name or script.info.name,
-                        "category": "script" if req.category == "other" else req.category,
+                        "category": "script"
+                        if req.category == "other"
+                        else req.category,
                     }
                 )
                 for req in requirements

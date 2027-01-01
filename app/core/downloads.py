@@ -418,7 +418,9 @@ class DownloadManager:
             "active_limit_kbps": self._prefetch_bucket.limit_kbps,
         }
 
-    def set_prefetch_rate_limit(self, *, enabled: bool, limit_kbps: int) -> dict[str, int | bool]:
+    def set_prefetch_rate_limit(
+        self, *, enabled: bool, limit_kbps: int
+    ) -> dict[str, int | bool]:
         """即时热更新预下载限速桶并刷新运行中预下载任务快照。"""
         normalized_kbps = max(0, min(1048576, int(limit_kbps)))
         self._prefetch_bucket.set_limit_kbps(normalized_kbps if enabled else 0)
@@ -477,7 +479,10 @@ class DownloadManager:
         if entry is None or self._closing:
             return False
         for artifact in tuple(entry.artifacts.values()):
-            if artifact.snapshot.state in {"failed", "cancelled"} and artifact.handle is None:
+            if (
+                artifact.snapshot.state in {"failed", "cancelled"}
+                and artifact.handle is None
+            ):
                 restarted = self._start(artifact.request, entry)
                 if restarted is not None:
                     entry.touched = monotonic()
@@ -490,8 +495,7 @@ class DownloadManager:
         for key, entry in tuple(self._entries.items()):
             artifacts = [*entry.artifacts.values(), *entry.retired]
             if any(
-                a.handle is not None or a.snapshot.writer_unconfirmed
-                for a in artifacts
+                a.handle is not None or a.snapshot.writer_unconfirmed for a in artifacts
             ):
                 continue
             if entry.owners:
@@ -703,7 +707,9 @@ class DownloadManager:
                     artifact.snapshot.priority = "foreground"
                     artifact.snapshot.rate_limit_kbps = 0
                     artifact.snapshot.stage_detail = "已提权为前台全速下载"
-                    artifact.snapshot.trace.append("前台请求命中进行中预下载，自动提权解除限速")
+                    artifact.snapshot.trace.append(
+                        "前台请求命中进行中预下载，自动提权解除限速"
+                    )
                     if artifact.rate_limiter is not None:
                         artifact.rate_limiter.promote_to_foreground()
                 entry.owners.add(owner)

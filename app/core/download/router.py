@@ -73,7 +73,9 @@ class ArtifactRouter:
         rate_limiter: PriorityRateLimiter | None = None,
         progress: ProgressCallback | None = None,
         on_update: SnapshotUpdateCallback | None = None,
-        fluxdown_fallback: Callable[[str, Path, ProgressCallback | None], Awaitable[int]]
+        fluxdown_fallback: Callable[
+            [str, Path, ProgressCallback | None], Awaitable[int]
+        ]
         | None = None,
         client: httpx.AsyncClient | None = None,
     ) -> RouteResult:
@@ -101,7 +103,9 @@ class ArtifactRouter:
             patch: dict[str, object] = {
                 "trace": list(trace),
                 "failover_count": failover_total,
-                "rate_limit_kbps": rate_limiter.active_limit_kbps if rate_limiter else 0,
+                "rate_limit_kbps": rate_limiter.active_limit_kbps
+                if rate_limiter
+                else 0,
             }
             if mode is not None:
                 patch["mode"] = mode
@@ -145,7 +149,9 @@ class ArtifactRouter:
                 client=client,
             )
             if ota_result is not None:
-                await self._maybe_store_baseline(request, destination, ota_result.sha256)
+                await self._maybe_store_baseline(
+                    request, destination, ota_result.sha256
+                )
                 ota_result.trace = list(trace)
                 return ota_result
 
@@ -236,7 +242,9 @@ class ArtifactRouter:
                 tier_label="第 3 级：免费镜像全量（含低速无损切源）",
             )
             if free_result is not None:
-                await self._maybe_store_baseline(request, destination, free_result.sha256)
+                await self._maybe_store_baseline(
+                    request, destination, free_result.sha256
+                )
                 free_result.trace = list(trace)
                 return free_result
 
@@ -254,7 +262,9 @@ class ArtifactRouter:
                     reason="第 4 级终极兜底：免费源不可用，自动切 Mirror酱全量",
                 )
                 if mc_result is not None:
-                    await self._maybe_store_baseline(request, destination, mc_result.sha256)
+                    await self._maybe_store_baseline(
+                        request, destination, mc_result.sha256
+                    )
                     mc_result.trace = list(trace)
                     return mc_result
 
@@ -398,7 +408,9 @@ class ArtifactRouter:
                         saved_bytes=saved,
                         sha256=res.sha256,
                     )
-                emit(note="Mirror酱无匹配增量包（仅全量），不消耗全量额度，转第 2 级 Range 重建")
+                emit(
+                    note="Mirror酱无匹配增量包（仅全量），不消耗全量额度，转第 2 级 Range 重建"
+                )
             except Exception as exc:
                 emit(note=f"Mirror酱 OTA 增量跳过（{type(exc).__name__}），转第 2 级")
 
@@ -460,7 +472,9 @@ class ArtifactRouter:
         rate_limiter: PriorityRateLimiter | None,
         progress: ProgressCallback | None,
         emit,
-        fluxdown_fallback: Callable[[str, Path, ProgressCallback | None], Awaitable[int]]
+        fluxdown_fallback: Callable[
+            [str, Path, ProgressCallback | None], Awaitable[int]
+        ]
         | None,
         client: httpx.AsyncClient | None,
         tier_label: str,

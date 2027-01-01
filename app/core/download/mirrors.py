@@ -36,12 +36,8 @@ _GITHUB_HOSTS = frozenset(
 )
 
 # 公开免 CDK 探测目标（固定大体积 GitHub Release 压缩包，真实覆盖 Release CDN 与 206 Range 能力）
-DEFAULT_GITHUB_PROBE_URL = (
-    "https://github.com/astral-sh/uv/releases/download/0.12.3/uv-x86_64-pc-windows-msvc.zip"
-)
-DEFAULT_MIRRORCHYAN_PING_URL = (
-    "https://mirrorchyan.com/api/resources/AUTO_MAS/latest?os=win&arch=x64&channel=stable&user_agent=AutoMasGui"
-)
+DEFAULT_GITHUB_PROBE_URL = "https://github.com/astral-sh/uv/releases/download/0.12.3/uv-x86_64-pc-windows-msvc.zip"
+DEFAULT_MIRRORCHYAN_PING_URL = "https://mirrorchyan.com/api/resources/AUTO_MAS/latest?os=win&arch=x64&channel=stable&user_agent=AutoMasGui"
 
 _HTML_PREFIXES = (
     b"<!doctype html",
@@ -383,7 +379,9 @@ class MirrorHealthStore:
             },
         }
         tmp = self._path.with_suffix(f".tmp.{os.getpid()}")
-        tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+        tmp.write_text(
+            json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8"
+        )
         os.replace(tmp, self._path)
         try:
             self._loaded_mtime = self._path.stat().st_mtime
@@ -701,9 +699,15 @@ class MirrorProber:
                 supports_range=metric.supports_range,
                 circuit_open=False,
                 scores={
-                    "range_zip": self._health.score_for_mode(metric, "range_zip", bias=bias),
-                    "fluxdown": self._health.score_for_mode(metric, "fluxdown", bias=bias),
-                    "httpx_full": self._health.score_for_mode(metric, "httpx_full", bias=bias),
+                    "range_zip": self._health.score_for_mode(
+                        metric, "range_zip", bias=bias
+                    ),
+                    "fluxdown": self._health.score_for_mode(
+                        metric, "fluxdown", bias=bias
+                    ),
+                    "httpx_full": self._health.score_for_mode(
+                        metric, "httpx_full", bias=bias
+                    ),
                 },
             )
         except Exception as error:

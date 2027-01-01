@@ -141,7 +141,9 @@ def _parse_eocd_and_cd_bounds(tail: bytes, total_size: int) -> tuple[int, int]:
     eocd_pos = tail.rfind(b"PK\x05\x06")
     if eocd_pos < 0 or eocd_pos + 22 > len(tail):
         raise RangeRebuildFallback("未在远端尾部找到有效的 ZIP EOCD 记录")
-    _, _, _, _, cd_size, cd_offset, _ = struct.unpack_from("<HHHHIIH", tail, eocd_pos + 4)
+    _, _, _, _, cd_size, cd_offset, _ = struct.unpack_from(
+        "<HHHHIIH", tail, eocd_pos + 4
+    )
     if cd_size == 0xFFFFFFFF or cd_offset == 0xFFFFFFFF:
         raise RangeRebuildFallback("暂不对 ZIP64 超大归档走 Range 增量，回退全量")
     if cd_offset + cd_size > total_size:
@@ -149,7 +151,9 @@ def _parse_eocd_and_cd_bounds(tail: bytes, total_size: int) -> tuple[int, int]:
     return cd_offset, cd_size
 
 
-def _parse_remote_zip_infolist(cd_and_eocd: bytes, cd_offset: int, total_size: int) -> list[zipfile.ZipInfo]:
+def _parse_remote_zip_infolist(
+    cd_and_eocd: bytes, cd_offset: int, total_size: int
+) -> list[zipfile.ZipInfo]:
     """利用标准库 zipfile 解析合成的最小虚拟 ZIP 尾部以获取完整条目表。"""
 
     class _SparseTailIO(io.RawIOBase):
@@ -288,7 +292,9 @@ async def rebuild_zip_async(
 
     try:
         if on_event is not None:
-            on_event("stage", candidates[0].mirror_id, "目录比对：探测远端 ZIP 中央目录")
+            on_event(
+                "stage", candidates[0].mirror_id, "目录比对：探测远端 ZIP 中央目录"
+            )
 
         # 1. 探测总长并拉取尾部 EOCD + 中央目录
         _, total_size = await fetch_with_failover(0, 0, total_hint=expected_size)
@@ -404,11 +410,19 @@ async def rebuild_zip_async(
                 if cursor < cd_offset:
                     plan.append(_CopySegment("remote", cursor, cd_offset - cursor))
                     remote_needed_spans.append((cursor, cd_offset - 1))
-                plan.append(_CopySegment("cd_tail", max(cursor, cd_offset), total_size - max(cursor, cd_offset)))
+                plan.append(
+                    _CopySegment(
+                        "cd_tail",
+                        max(cursor, cd_offset),
+                        total_size - max(cursor, cd_offset),
+                    )
+                )
 
         # 3. 区间合并 + 40% 流量熔断判定
         merged_remote = coalesce_ranges(remote_needed_spans)
-        planned_remote_bytes = sum(e - s + 1 for s, e in merged_remote) + len(cd_and_eocd)
+        planned_remote_bytes = sum(e - s + 1 for s, e in merged_remote) + len(
+            cd_and_eocd
+        )
         if total_size > 0 and (planned_remote_bytes / total_size) > max_remote_ratio:
             raise RangeRebuildFallback(
                 f"远端需拉取占比 {planned_remote_bytes / total_size:.1%} 超过 {max_remote_ratio:.0%} 熔断线，转全量"
@@ -490,7 +504,9 @@ async def rebuild_zip_async(
                             hasher.update(piece)
                 digest = hasher.hexdigest()
                 if tmp_path.stat().st_size != total_size or digest != digest_expected:
-                    raise RangeRebuildFallback("Range 重建产物未通过官方整包 SHA-256 校验")
+                    raise RangeRebuildFallback(
+                        "Range 重建产物未通过官方整包 SHA-256 校验"
+                    )
                 os.replace(tmp_path, destination)
                 return digest
             finally:
