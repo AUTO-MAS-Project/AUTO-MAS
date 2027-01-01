@@ -476,7 +476,7 @@ class TaskExecuteBase(ABC):
         from app.task.game import (
             BoundEmulator,
             acquire_configured_device,
-            matches_device_binding,
+            shares_script_device,
         )
 
         game_ticket = None
@@ -502,9 +502,7 @@ class TaskExecuteBase(ABC):
                         and owner is not None
                         and owner._ui_visibility("game", "game_id") != UiVisibility.HIDE
                     ):
-                        if owner.game.game_id == "@parent" or matches_device_binding(
-                            self.device, owner.game
-                        ):
+                        if shares_script_device(self.device, owner.game):
                             device = self.device
                         else:
                             game_ticket, device = await acquire_configured_device(

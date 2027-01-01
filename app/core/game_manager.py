@@ -5,24 +5,23 @@ from __future__ import annotations
 import asyncio
 import os
 from collections import deque
-from collections.abc import Awaitable, Callable, Iterable
+from collections.abc import Awaitable, Callable
 from contextvars import Context
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Literal, cast, overload
+from typing import TYPE_CHECKING, Any, Literal, overload
 from uuid import UUID
 
 from app.config import ConfigCollection
 from app.config.core.node import LockTicket
 from app.config.signals import CollectionChangeEvent
 from app.config.wire import config_contract
+from app.execution_session.services import is_worker
 from app.execution_session.services import service as _runtime_service
 from app.models.config.game import (
-    DEVICE_DELETED_REASON,
     GameDeviceEntry,
     GameEntry,
 )
-from app.models.config.game_binding import GameBindingOwner
 from app.models.config.managed_emulator import ManagedEmulatorEntry
 from app.models.config.plugin_emulator import EmulatorEntry
 from app.plugin.base.emulator import EmulatorControl
@@ -360,8 +359,12 @@ class _GameManager:
                 await entry.unlock(ticket)
 
     async def startup_maintenance(self) -> None:
-        # 删除实例 / 目标时因占用未能清理的绑定在这里补做。
-        await self.repair_dangling_bindings()
+        """移除失效的模拟器基准。设备重新出现时仍可沿用原绑定。"""
+        from app.core import Config
+
+        for game in Config.GameConfig.values():
+            if isinstance(game, ManagedEmulatorEntry):
+                await self._clear_missing_baselines(game)
 
     async def rebuild_control(self, entry: GameEntry) -> GameControl:
         """事务内替换控制器，失败恢复原实例；成功后在事务外刷新并释放旧资源。"""
@@ -538,6 +541,11 @@ class _GameManager:
         finally:
             await entry.unlock(ticket)
 
+    async def _clear_missing_baselines(self, game: ManagedEmulatorEntry) -> None:
+        active = {str(uid) for uid in game.devices.keys()}
+        for uid in set(game.info.baselines) - active:
+            await self._clear_device_baseline(game, UUID(uid), required=False)
+
     @staticmethod
     async def _clear_device_baseline(
         game: GameEntry, uid: UUID, *, required: bool
@@ -563,142 +571,20 @@ class _GameManager:
     async def on_devices_changed(
         sender: ConfigCollection, event: CollectionChangeEvent
     ) -> None:
-        """设备删除后解除引用，保留游戏选择；同编号恢复前清完旧引用。
-
-        占用中的引用延后清理；编号恢复前必须完成全部引用的清理。
-        """
-        from app.core import Config
-        from app.models.script_access import script_users
-
-        if not isinstance(sender.parent, GameEntry):
+        """同编号新设备可沿用绑定，但不能继承旧实例的订阅或模拟器基准。"""
+        game = sender.parent
+        if is_worker() or not isinstance(game, GameEntry):
             return
         assert event.uid is not None
-        uid = event.uid
-        require_all = event.kind == "add"
-        await _GameManager._clear_device_baseline(
-            sender.parent, uid, required=require_all
-        )
-
-        for script in Config.ScriptConfig.values():
-            owners = (script, *script_users(script).values())
-            if not any(
-                owner.game.game_id == sender.parent.uid and owner.game.device_id == uid
-                for owner in owners
-            ):
-                continue
-            try:
-                script._require_write_access()
-            except ValueError:
-                if require_all:
-                    raise ValueError(
-                        "引用该编号的托管仍在使用，暂不能恢复设备占位"
-                    ) from None
-                logger.info("托管正在使用，设备删除绑定留待收尾后清理")
-                continue
-            for item in owners:
-                owner = cast(GameBindingOwner, item)
-                if (
-                    owner.game.game_id == sender.parent.uid
-                    and owner.game.device_id == uid
-                ):
-                    try:
-                        owner._require_write_access()
-                    except ValueError:
-                        if require_all:
-                            raise ValueError(
-                                "引用该编号的账号仍在使用，暂不能恢复设备占位"
-                            )
-                        logger.info("账号正在使用，设备删除绑定留待收尾后清理")
-                        continue
-                    await owner.update(
-                        type(owner).model_validate(
-                            {
-                                "game": {
-                                    "device_id": "-",
-                                    "unavailable_reason": DEVICE_DELETED_REASON,
-                                }
-                            }
-                        ),
-                        check_visibility=False,
-                    )
-
-    @staticmethod
-    def _dangling_binding_patch(owner: GameBindingOwner) -> dict[str, str] | None:
-        """盘上绑定指向已不存在的设备 / 目标时，给出与删除时处理一致的规整结果。
-
-        设备条目不存在或已标记删除时，补做此前因占用而延后的清理。
-        """
-        from app.core import Config
-
-        binding = owner.game
-        if binding.game_id == "@parent":
-            return None
-        if binding.device_id == "-":
-            return None
-        cleared = {"game_id": "-", "device_id": "-", "unavailable_reason": ""}
-        if binding.game_id == "-":
-            # 目标已删除（ref 回落为「-」）：照删除整个目标时的口径清空。
-            return cleared
-        game = Config.GameConfig.get(binding.game_id)
-        if game is None:
-            return cleared
-        device = game.devices.get(binding.device_id)
-        if device is not None:
-            return None
-        return {"device_id": "-", "unavailable_reason": DEVICE_DELETED_REASON}
-
-    async def repair_dangling_bindings(
-        self, scripts: Iterable[Any] | None = None
-    ) -> None:
-        """把加载时放行的悬空绑定规整成「设备已删除」或未绑定。
-
-        删除时因占用延后的清理，以及其它途径留下的悬空绑定，
-        在启动维护与游戏退订后补做。
-        不越过其他执行者的业务锁，持锁的任务可在自身收尾时清理；已规整的不再改动。
-        """
-        from app.config import config_manager
-        from app.core import Config
-        from app.models.script_access import script_users
-
-        for game in Config.GameConfig.values():
-            if isinstance(game, ManagedEmulatorEntry):
-                active = {str(uid) for uid in game.devices.keys()}
-                for uid in set(game.info.baselines) - active:
-                    await self._clear_device_baseline(game, UUID(uid), required=False)
-
-        for script in list(
-            Config.ScriptConfig.values() if scripts is None else scripts
+        if (
+            event.kind == "add"
+            and game._game_control is not None
+            and game._control.device_usage(event.uid) is not None
         ):
-            try:
-                patches = [
-                    (owner, patch)
-                    for owner in (script, *script_users(script).values())
-                    if isinstance(owner, GameBindingOwner)
-                    and (patch := self._dangling_binding_patch(owner)) is not None
-                ]
-                if not patches:
-                    continue
-                try:
-                    script._require_write_access()
-                except ValueError:
-                    logger.info(
-                        f"托管 {script.uid} 正在使用，悬空的游戏绑定留到下次规整"
-                    )
-                    continue
-                async with config_manager.transaction(new_boundary=True):
-                    for owner, patch in patches:
-                        await owner.update(
-                            type(owner).model_validate({"game": patch}),
-                            check_visibility=False,
-                        )
-                logger.info(
-                    f"托管 {script.uid} 的游戏绑定指向已不存在的设备或目标，已规整"
-                )
-            except Exception as error:
-                logger.warning(
-                    f"规整托管 {getattr(script, 'uid', script)} 悬空的游戏绑定失败，"
-                    f"留到下次：{type(error).__name__}: {error}"
-                )
+            raise ValueError("同编号的原设备仍在使用，请在退订后刷新")
+        await _GameManager._clear_device_baseline(
+            game, event.uid, required=event.kind == "add"
+        )
 
     @staticmethod
     def create_control(
@@ -808,7 +694,28 @@ class _GameManager:
         # 不支持并行：先拿全局闸门再订设备（闸门在 subscribe 内、设备在调用方）
         gate = None
         if not entry.info.concurrent_execution:
-            gate = await self._acquire_resource(("serial", None, None), subscriber_id)
+            try:
+                gate = await self._acquire_resource(
+                    ("serial", None, None), subscriber_id
+                )
+            except DeviceSubscribeError as error:
+                if error.reason != "same_subscriber_conflict":
+                    raise
+                # 同一任务已有托管凭证。不能释放父层票据或排队等待自己。
+                current = next(
+                    (
+                        game.info.name
+                        for ticket, game in self._subs.items()
+                        if (held := self._gate_tokens.get(ticket.token)) is not None
+                        and held.subscriber_id == subscriber_id
+                    ),
+                    "当前游戏",
+                )
+                raise DeviceSubscribeError(
+                    f"串行设备冲突：已持有「{current}」，无法同时申请「{entry.info.name}」的设备。"
+                    "请改用继承托管设备，或将这两个设备分开托管。",
+                    reason=error.reason,
+                ) from error
         try:
             if Config.GameConfig.get(uid) is not entry:
                 raise DeviceSubscribeError(
@@ -865,7 +772,8 @@ class _GameManager:
                 gate = self._gate_tokens.pop(ticket.token, None)
                 if gate is not None:
                     self._release_resource(gate)
-                await self.repair_dangling_bindings()
+                if isinstance(entry, ManagedEmulatorEntry):
+                    await self._clear_missing_baselines(entry)
 
     async def search(self) -> dict[str, dict[str, Any]]:
         """逐一调用已启用插件声明的 search，暂存未激活实例并返回目录。"""

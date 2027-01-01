@@ -33,7 +33,7 @@ from ..fields import (
 )
 from ..fields.hints import UI_MASKED_VALUE, UiVisibility
 from ..fields.ref import validate_trigger_command
-from ..task_fields import _under_task_writes
+from ..task_fields import _check_task_access
 from ..types import TzMarker
 from .node import ExportContext, NodeState
 from .staging import StagedOp
@@ -93,13 +93,27 @@ class ConfigGroup(BaseModel):
         if entry is None or group is None:
             value = None if is_trigger_model_field(fields[name]) else state.get(name)
         else:
-            value = cast("ConfigEntry", entry)._resolve_field(str(group), name)
+            entry = cast("ConfigEntry", entry)
+            value = entry._resolve_field(str(group), name)
+            if entry._remote is not None:
+                return value
         if isinstance(value, datetime):
             try:
                 return value.astimezone(self._read_zone(name))
             except OverflowError as exc:
                 raise ValueError("日期时间转为读取时区后超出范围") from exc
         return value
+
+    def __eq__(self, other: Any) -> bool:
+        # Pydantic 直接比较 __dict__。任一侧为受管分组时，比较也交给持有字段的宿主。
+        if type(self) is type(other):
+            for group, peer in ((self, other), (other, self)):
+                entry = group.__dict__.get("_entry")
+                if entry is not None and entry._remote is not None:
+                    return entry._remote.group_equals(
+                        entry, group.__dict__["_group"], peer
+                    )
+        return super().__eq__(other)
 
     # ── 写路径 ──
 
@@ -118,18 +132,23 @@ class ConfigGroup(BaseModel):
         entry = cast("ConfigEntry", entry)
         assert isinstance(group, str)
 
+        # validate_update 返回的冷态对象同样依赖宿主上的完整校验上下文。
+        remote = entry._remote or entry.__dict__.get("_remote_validation")
+        if remote is not None:
+            remote.write(entry, group, name, value)
+            return
         if is_virtual_model_field(field):
             raise AttributeError(f"虚拟字段 {group}.{name} 只读")
 
         if is_trigger_model_field(field):
+            _check_task_access(entry)
             entry._apply_trigger_field(group, name, validate_trigger_command(value))
             return
 
         workspace = entry.effective
         if workspace is not entry and workspace.__dict__.get(group) is self:
             entry._require_write_access()
-            if _under_task_writes(entry):
-                raise ValueError("自动任务须在原配置对象上赋值并提交")
+            _check_task_access(entry)
             # 父层引用也只能写本边界，不能绕过局部回退直接修改父壳。
             entry._build_workspace()
             target = entry.effective.__dict__[group]
@@ -160,6 +179,8 @@ class ConfigGroup(BaseModel):
         state = object.__getattribute__(self, "__dict__")
         entry = cast("ConfigEntry | None", state.get("_entry"))
         group_name = state.get("_group")
+        if entry is not None and entry._remote is not None:
+            return entry._remote.dump_nested(entry, info, group_name)
         # 按当前对象的存储值序列化，不把整个分组隐式切换到工作区。
         data = cast(dict[str, Any], handler(self))
         # mode=python：与 audience 正交，不做响应式注入 / UI 裁剪

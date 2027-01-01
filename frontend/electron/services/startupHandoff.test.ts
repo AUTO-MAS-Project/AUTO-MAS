@@ -1,4 +1,6 @@
 import { mkdtempSync, mkdirSync, existsSync, writeFileSync, readFileSync, rmSync } from 'node:fs'
+import { spawn } from 'node:child_process'
+import { once } from 'node:events'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test'
@@ -46,6 +48,7 @@ vi.mock('./backendService', () => ({
 vi.mock('electron', () => ({
   app: { releaseSingleInstanceLock: vi.fn(), relaunch: boundary.relaunch },
   dialog: {},
+  net: { fetch: (...args: Parameters<typeof fetch>) => globalThis.fetch(...args) },
 }))
 vi.mock('./runtime', async importOriginal => ({
   ...(await importOriginal<typeof import('./runtime')>()),
@@ -137,7 +140,7 @@ const operation = vi.fn(async (action: string, id: string) => {
       backupId: id,
       archivePath: 'backup/AUTO-MAS-op-' + id + '.zip',
       archiveSha256: digest('zip'),
-      directories: ['config', 'data', 'history'],
+      directories: op.backup.directories ?? ['config', 'data', 'history'],
       completedAt: new Date().toISOString(),
       restoreRequiredBeforeConfigLoad: false,
     }
@@ -256,7 +259,7 @@ beforeEach(async () => {
     runtimePath: 'runtime.exe',
     operation,
     stop: async () => {},
-    acquireOperationLock: async () => async () => {},
+    acquireOperationLock: async () => Object.assign(async () => {}, { capabilities }),
     baselineDigest: async ({ onState }) => {
       actions.push('baseline-digest')
       onState({ stage: 'workspace.check', details: { workspace: { healthy: true, ...current } } })
@@ -384,11 +387,11 @@ it('v5.9 无后端预检入口，按跨版本字典补装并在换入后首次�
         companions: [],
         migrations: { [origin]: ['other'], 'v5.10.0-beta.1': ['test'] },
       })
-    if (url === 'https://pypi.org/pypi/auto-mas-test/2.0/json')
-      return Response.json({
-        info: { name: 'auto-mas-test', version: '2.0' },
-        urls: [{ yanked: false }],
-      })
+    if (url.endsWith('/simple/auto-mas-test/'))
+      return new Response(
+        '<!DOCTYPE html><html><body><a href="auto_mas_test-2.0-py3-none-any.whl">whl</a></body></html>',
+        { status: 200, headers: { 'Content-Type': 'text/html; charset=utf-8' } }
+      )
     throw new Error(url)
   })
   vi.stubGlobal('fetch', fetch)
@@ -598,6 +601,388 @@ it.each([false, true])(
     expect(actions.includes('verify')).toBe(!drift)
   }
 )
+
+describe('受管桌面启动自动恢复', () => {
+  async function desktop() {
+    vi.stubEnv('AUTO_MAS_RUNTIME_MODE', 'managed')
+    vi.stubEnv('AUTO_MAS_RUNTIME_EXE', process.execPath)
+    const { InitializationService } = await import('./initializationService')
+    vi.spyOn(await import('./installGuard'), 'installBlockMessage').mockResolvedValue(null)
+    current = { version, commit }
+    installedPlugin('runtime/environment/venv', 'test', '2.0')
+    writeFileSync(path('runtime/environment/venv/auto-mas-managed-plugins.marker'), '')
+    const presets = [{ pluginName: 'test', packageName: 'auto-mas-test' }]
+    writeJson(config, {
+      initializedVersion: version,
+      initializedEnvironment: {
+        appVersion: version,
+        sourceCommit: commit,
+        environmentDigest,
+        sdkVersion: sdk,
+        catalogDigest: digest([presets, [], []]),
+        installedPluginsDigest: digest([['auto-mas-test', '2.0']]),
+        excludedVersions: {},
+      },
+    })
+    const key = 'resources/preset/version-plugins.json'
+    writeJson(path(key), {
+      schema: 1,
+      targetVersion: version,
+      pending: [],
+      presets,
+      adapters: [],
+      companions: [],
+      migrations: {},
+    })
+    const manifest = readJson<{ sha256: Record<string, string> }>(
+      path('resources/preset/release.json')
+    )!
+    manifest.sha256[key] = (await sha256(path(key)))!
+    writeJson(path('resources/preset/release.json'), manifest)
+    boundary.query.mockImplementation(readReleaseMetadata)
+    return new InitializationService(root)
+  }
+  const preferences = { version, initializedVersion: version, autoUpdate: false }
+  function network(online: () => boolean) {
+    vi.stubGlobal('fetch', async (url: string) => {
+      if (url.includes('version-plugins') || !online()) throw new TypeError('offline')
+      return new Response('<a href="auto_mas_test-2.0-py3-none-any.whl">whl</a>')
+    })
+  }
+  afterEach(() => {
+    vi.unstubAllEnvs()
+    vi.useRealTimers()
+  })
+
+  it('自启时所有源断网，恢复后同一启动任务自动进入并只放行一次', async () => {
+    const init = await desktop()
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date', 'performance'] })
+    const start = Date.now()
+    network(() => Date.now() - start >= 30_000)
+    const running = init.startDesktopStartup({ ...preferences, autoStart: true })
+    expect(init.waitForDesktopStartup()).toBe(running)
+    // 目录读取仍经过真实文件系统，只推进重试等待。
+    await vi.waitFor(
+      () => {
+        vi.advanceTimersByTime(1000)
+        expect(init.getDesktopStartupSnapshot()?.state).not.toBe('running')
+      },
+      { interval: 10, timeout: 3000 }
+    )
+    expect(await running).toMatchObject({ success: true })
+    expect(actions).not.toContain('swap')
+    expect(actions.filter(action => action === 'activate')).toEqual(['activate'])
+  })
+
+  it('持续离线耗尽预算后交给原修复入口，等待中重入不会新建启动任务', async () => {
+    const init = await desktop()
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date', 'performance'] })
+    network(() => false)
+    const progress = vi.fn()
+    const running = init.startDesktopStartup(preferences, progress)
+    await vi.waitFor(() =>
+      expect(progress).toHaveBeenCalledWith(expect.objectContaining({ runtimeStatus: 'retrying' }))
+    )
+    expect(init.retryDesktopStartup()).toBe(running)
+    await vi.waitFor(
+      () => {
+        vi.advanceTimersByTime(1000)
+        expect(init.getDesktopStartupSnapshot()?.state).toBe('failed')
+      },
+      { interval: 10, timeout: 3000 }
+    )
+    const failure = await running
+    expect(failure).toMatchObject({
+      success: false,
+      code: 'YANK_QUERY_INCOMPLETE',
+      retryable: true,
+    })
+    expect(failure.runtimeFailure?.conflictReport?.queryIssues).toContainEqual(
+      expect.objectContaining({ reason: 'connection_error' })
+    )
+    expect(backend.startForHandoff).not.toHaveBeenCalled()
+    expect(init.waitForDesktopStartup()).toBe(running)
+    network(() => true)
+    expect(await init.retryDesktopStartup()).toMatchObject({ success: true })
+  })
+
+  it('关闭会立即取消等待，未生成操作的预检不写修复记录', async () => {
+    const init = await desktop()
+    network(() => false)
+    backend.stopBackendForApplicationExit.mockResolvedValueOnce({ success: true })
+    const progress = vi.fn()
+    const running = init.startDesktopStartup(preferences, progress)
+    await vi.waitFor(() =>
+      expect(progress).toHaveBeenCalledWith(expect.objectContaining({ runtimeStatus: 'retrying' }))
+    )
+    await init.stopDesktopStartup(true, 'normal')
+    expect(await running).toMatchObject({ success: false, code: 'OPERATION_CANCELLED' })
+    expect(backend.startForHandoff).not.toHaveBeenCalled()
+    expect(existsSync(file)).toBe(false)
+  })
+
+  it('所有来源均为 404 时不等待，不跳过撤包检查', async () => {
+    const init = await desktop()
+    vi.stubGlobal('fetch', async (url: string) => {
+      if (url.includes('version-plugins')) throw new TypeError('offline')
+      return new Response(null, { status: 404 })
+    })
+    const progress = vi.fn()
+    expect(await init.startDesktopStartup(preferences, progress)).toMatchObject({
+      success: false,
+      code: 'YANK_QUERY_INCOMPLETE',
+    })
+    expect(progress).not.toHaveBeenCalledWith(
+      expect.objectContaining({ runtimeStatus: 'retrying' })
+    )
+    expect(backend.startForHandoff).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    { processExited: false },
+    { processExited: true, windowsError: 5 },
+    { processExited: true, activationRequested: true },
+    { processExited: true, businessDeferred: false },
+  ])('退出未确认、权限或放行边界不安全时不重启后端 %o', async context => {
+    const init = await desktop()
+    network(() => true)
+    backend.startForHandoff.mockResolvedValueOnce({
+      success: false,
+      code: 'BACKEND_SPAWN_FAILED',
+      retryable: true,
+      runtimeFailure: { businessDeferred: true, ...context },
+    })
+    expect(await init.startDesktopStartup(preferences)).toMatchObject({
+      success: false,
+      code: 'BACKEND_SPAWN_FAILED',
+    })
+    expect(backend.startForHandoff).toHaveBeenCalledTimes(1)
+    expect(backend.activateAfterHandoff).not.toHaveBeenCalled()
+  })
+
+  it.runIf(process.platform === 'win32')(
+    '配置可读写但暂时不能替换时只重试结算',
+    async () => {
+      const init = await desktop()
+      network(() => true)
+      writeJson(config, { initializedVersion: version })
+      // Node 打开的文件允许共享删除。用独立的 Windows 句柄保留读写、阻止原子替换。
+      const reader = spawn(
+        'powershell.exe',
+        [
+          '-NoProfile',
+          '-NonInteractive',
+          '-Command',
+          "$ErrorActionPreference='Stop'; $f=[IO.File]::Open($env:TEST_CONFIG,'Open','Read','ReadWrite');" +
+            "try { [Console]::WriteLine('ready'); [Console]::ReadLine() } finally { $f.Dispose() }",
+        ],
+        { windowsHide: true, env: { ...process.env, TEST_CONFIG: config } }
+      )
+      const closed = once(reader, 'close')
+      try {
+        const [ready] = await Promise.race([once(reader.stdout, 'data'), closed])
+        expect(String(ready).trim()).toBe('ready')
+        const started = await init.startDesktopStartup(preferences, update => {
+          if (update.startupPlan) init.respondStartupPlan(update.startupPlan.operationId, true)
+          if (update.runtimeStatus === 'retrying') reader.stdin.end()
+        })
+        expect(started.success).toBe(true)
+        for (const action of ['backup-quiescent', 'swap', 'boot', 'activate'])
+          expect(actions.filter(a => a === action)).toHaveLength(1)
+        expect(readJson(config)).toMatchObject({ initializedEnvironment: { appVersion: version } })
+        expect(existsSync(file)).toBe(false)
+      } finally {
+        reader.stdin.end()
+        await closed
+      }
+    },
+    15000
+  )
+
+  it('换入记录和结算配置短暂被占用，重读配置后保存，不重复换入或启动后端', async () => {
+    const init = await desktop()
+    network(() => true)
+    writeJson(config, { initializedVersion: version })
+    const storage = await import('./startupOperation')
+    const write = storage.writeJson
+    let busy = true
+    let checkpointBusy = true
+    const persist = storage.checkpoint
+    vi.spyOn(storage, 'checkpoint').mockImplementation((root, op, stage, status) => {
+      if (checkpointBusy && stage === 'verifying_boot') {
+        checkpointBusy = false
+        throw Object.assign(new Error('busy'), { code: 'EBUSY' })
+      }
+      persist(root, op, stage, status)
+    })
+    vi.spyOn(storage, 'writeJson').mockImplementation((file, value) => {
+      if (busy && file === config) {
+        busy = false
+        write(config, { initializedVersion: version, theme: 'dark' })
+        throw Object.assign(new Error('busy'), { code: 'EBUSY' })
+      }
+      write(file, value)
+    })
+    const started = await init.startDesktopStartup(preferences, ({ startupPlan }) => {
+      if (startupPlan) init.respondStartupPlan(startupPlan.operationId, true)
+    })
+    expect(started.success).toBe(true)
+    expect(checkpointBusy).toBe(false)
+    for (const action of ['backup-quiescent', 'swap'])
+      expect(actions.filter(a => a === action)).toHaveLength(1)
+    expect(readJson(config)).toMatchObject({
+      theme: 'dark',
+      initializedEnvironment: { appVersion: version },
+    })
+    expect(backend.startForHandoff).toHaveBeenCalledTimes(1)
+    expect(backend.activateAfterHandoff).toHaveBeenCalledTimes(1)
+  })
+
+  it('候选下载短时失败后沿用已确认的锁，只换入并放行一次', async () => {
+    const init = await desktop()
+    network(() => true)
+    writeJson(config, { initializedVersion: version })
+    const base = boundary.create.getMockImplementation()!
+    const ids: string[] = []
+    boundary.create.mockImplementationOnce(opts => {
+      const client = base(opts)
+      return {
+        ...client,
+        prepareCandidate: async (args: { operationId: string }) => {
+          ids.push(args.operationId)
+          if (ids.length === 1)
+            return {
+              success: false,
+              exitCode: 1,
+              protocolErrors: [],
+              code: 'UV_DOWNLOAD_FAILED',
+              result: { retryable: true, details: { attempts: [{ failureKind: 'dns_failed' }] } },
+            }
+          return client.prepareCandidate(args)
+        },
+      }
+    })
+    const confirmations: string[] = []
+    const running = init.startDesktopStartup(preferences, ({ startupPlan }) => {
+      if (startupPlan) {
+        confirmations.push(startupPlan.operationId)
+        init.respondStartupPlan(startupPlan.operationId, true)
+      }
+    })
+    expect(await running).toMatchObject({ success: true })
+    expect(confirmations).toHaveLength(1)
+    expect(ids).toEqual([confirmations[0], confirmations[0]])
+    for (const action of ['solve', 'swap', 'activate'])
+      expect(actions.filter(a => a === action)).toHaveLength(1)
+  })
+
+  it.each([
+    { attempt: {}, httpStatus: undefined, expected: 2 },
+    { attempt: { httpStatus: 403 }, httpStatus: undefined, expected: 1 },
+    { attempt: { failureKind: 'network' }, httpStatus: 403, expected: 1 },
+  ])(
+    '首次准备源码时仅给未细分的远端查询失败一次机会 %o',
+    async ({ attempt, httpStatus, expected }) => {
+      vi.stubEnv('AUTO_MAS_RUNTIME_MODE', 'managed')
+      vi.stubEnv('AUTO_MAS_RUNTIME_EXE', process.execPath)
+      vi.spyOn(await import('./installGuard'), 'installBlockMessage').mockResolvedValue(null)
+      const { InitializationService } = await import('./initializationService')
+      const init = new InitializationService(root)
+      const factory = boundary.create.getMockImplementation()!
+      const ids: string[] = []
+      boundary.create.mockImplementationOnce(opts => {
+        const client = factory(opts)
+        return {
+          ...client,
+          run: async (args: string[]) => {
+            if (args[0] !== 'workspace' || args[1] !== 'stage') return client.run(args)
+            ids.push(active().operationId)
+            return {
+              success: false,
+              code: 'GIT_REMOTE_RESOLVE_FAILED',
+              exitCode: 30,
+              protocolErrors: [],
+              hello: { command: 'workspace stage' },
+              result: {
+                retryable: true,
+                stage: 'workspace.clone',
+                message: '无法查询目标发布分支',
+                details: {
+                  httpStatus,
+                  attempts: [
+                    { operation: 'reference_discovery', failureKind: 'resolve_failed', ...attempt },
+                  ],
+                },
+              },
+            }
+          },
+        }
+      })
+      const result = await init.startDesktopStartup({ version, autoUpdate: false }, p => {
+        if (p.startupPlan) init.respondStartupPlan(p.startupPlan.operationId, true)
+      })
+      expect(result).toMatchObject({ success: false, code: 'GIT_REMOTE_RESOLVE_FAILED' })
+      expect(ids).toHaveLength(expected)
+      expect(new Set(ids).size).toBe(1)
+      expect(actions).not.toContain('swap')
+      expect(backend.startForHandoff).not.toHaveBeenCalled()
+    }
+  )
+
+  it('接手前一持锁方刚写入的更高版本时，释放租约并阻止降级', async () => {
+    const init = await desktop()
+    network(() => true)
+    const unlock = vi.fn(async () => {})
+    const factory = boundary.create.getMockImplementation()!
+    boundary.create.mockImplementationOnce(opts => ({
+      ...factory(opts),
+      acquireOperationLock: vi
+        .fn()
+        .mockRejectedValueOnce(Object.assign(new Error('交接中'), { code: 'MUTATION_IN_PROGRESS' }))
+        .mockImplementationOnce(async () => {
+          writeJson(config, { initializedVersion: 'v5.10.0-beta.3' })
+          return Object.assign(unlock, { capabilities })
+        }),
+    }))
+    expect(await init.startDesktopStartup(preferences)).toMatchObject({
+      success: false,
+      code: 'STARTUP_BLOCKED',
+      error: expect.stringContaining('v5.10.0-beta.3'),
+    })
+    expect(unlock).toHaveBeenCalledOnce()
+    expect(backend.startForHandoff).not.toHaveBeenCalled()
+    expect(existsSync(file)).toBe(false)
+  })
+
+  it('租约握手超时和后端创建失败各自恢复，已确认退出后只重启失败环节', async () => {
+    const init = await desktop()
+    network(() => true)
+    const { RuntimeClientError } = await import('./runtime/protocol')
+    const base = boundary.create.getMockImplementation()!
+    boundary.create.mockImplementationOnce(opts => ({
+      ...base(opts),
+      acquireOperationLock: vi
+        .fn()
+        .mockImplementationOnce(async () => {
+          throw new RuntimeClientError('RUNTIME_HANDSHAKE_TIMEOUT', '超时', {
+            processExited: true,
+            command: 'operation lease',
+          })
+        })
+        .mockImplementation(base(opts).acquireOperationLock),
+    }))
+    backend.startForHandoff.mockResolvedValueOnce({
+      success: false,
+      code: 'BACKEND_SPAWN_FAILED',
+      retryable: true,
+      runtimeFailure: { businessDeferred: true, processExited: true },
+    })
+    expect(await init.startDesktopStartup(preferences)).toMatchObject({ success: true })
+    expect(backend.startForHandoff).toHaveBeenCalledTimes(2)
+    expect(backend.activateAfterHandoff).toHaveBeenCalledTimes(1)
+    expect(actions).not.toContain('swap')
+  })
+})
 
 it('整包接管查询失败后按原编号、原区间重试，已确认候选仍需复核', async () => {
   const op = await pendingUpgrade()
@@ -865,6 +1250,25 @@ it.each([true, false])('备份与换入期间丢弃窗口和托盘偏好写入�
   }
   saveWindowState(config, { maximized: false })
   expect(readJson(config)).toMatchObject({ UI: { maximized: false } })
+})
+
+it('两目录模式仅留历史附件时仍按首装写入操作清单', async () => {
+  capabilities.push('operation.two_dir_backup.v1')
+  try {
+    writeJson(path('history/kept.json'), { keep: true })
+    const boot = Promise.withResolvers<{ success: boolean }>()
+    backend.startForHandoff.mockReturnValueOnce(boot.promise)
+    const pending = service.run(version, undefined, vi.fn())
+    await vi.waitFor(() => expect(backend.startForHandoff).toHaveBeenCalledOnce())
+    const op = active()
+    boot.resolve({ success: true })
+    await pending
+    expect(op.kind).toBe('first_run')
+    expect(op.backup.directories).toEqual(['config', 'data'])
+    expect(readJson(path('history/kept.json'))).toEqual({ keep: true })
+  } finally {
+    capabilities.pop()
+  }
 })
 
 it('首次安装先取得完整预置，业务就绪后才记录版本并放行自动任务', async () => {
@@ -1423,13 +1827,14 @@ describe('运行中准备同 SDK 热更（T14）', () => {
   const launch = () =>
     ({ mode: 'managed', appRoot: root, dataRoot: root, runtimePath: 'runtime.exe' }) as const
   const oldBackend = { pid: 4242, startedAt: new Date().toISOString() }
-  const prepare = (remoteCommit = commit) =>
+  const prepare = (remoteCommit = commit, signal?: AbortSignal) =>
     prepareOnlineHotUpdate(launch(), boundary.create({ appRoot: root }), {
       appVersion: version,
       releaseVersion: version,
       baseUrl: 'http://127.0.0.1:12345',
       remoteCommit,
       oldBackend,
+      signal,
     })
   const skippedFile = () => join(dirname(file), 'skipped-commits.json')
 
@@ -1482,6 +1887,22 @@ describe('运行中准备同 SDK 热更（T14）', () => {
     expect(boundary.query).not.toHaveBeenCalled()
     expect(boundary.input).not.toHaveBeenCalled()
     expect(actions).not.toContain('solve')
+  })
+
+  it('同 SDK 热更按操作锁协商的两目录范围写入交接清单', async () => {
+    installed()
+    wheels = [{ package: 'auto-mas-test', version: '1.0' }]
+    sources()
+    capabilities.push('operation.two_dir_backup.v1')
+    try {
+      expect(await prepare()).toMatchObject({ status: 'ready' })
+      expect(active()).toMatchObject({
+        kind: 'same_sdk_hot_update',
+        backup: { directories: ['config', 'data'] },
+      })
+    } finally {
+      capabilities.pop()
+    }
   })
 
   it.each(['normal', 'restart'])('下次启动直接换入暂存源码，并保留启动来源 %s', async reason => {
@@ -1563,6 +1984,122 @@ describe('运行中准备同 SDK 热更（T14）', () => {
       target: { targetSourceCommit: commit },
       processHandoff: { oldBackend: { exitReason: reason } },
     })
+  })
+
+  it.each(['before-preview', 'during-preview', 'retry'] as const)(
+    '同 SDK 热更在联机预检完成前中断后，仍启动旧环境并可重新联机准备（%s）',
+    async mode => {
+      installed()
+      wheels = [{ package: 'auto-mas-test', version: '1.0' }]
+      const preset = path('resources/preset/solver-input.json')
+      writeJson(preset, {
+        target: { ...identity, appVersion: version, targetSourceCommit: oldCommit },
+        hostDependencies: ['dep'],
+        hostConstraints: ['dep==1'],
+      })
+      const manifest = path('resources/preset/release.json')
+      const savedManifest = readJson<{ sha256: Record<string, string> }>(manifest)!
+      savedManifest.sha256['resources/preset/solver-input.json'] = (await sha256(preset))!
+      writeJson(manifest, { ...savedManifest, sourceCommit: oldCommit })
+      const originalInput = boundary.input.getMockImplementation()!
+      const controller = new AbortController()
+      if (mode === 'before-preview') {
+        const originalQuery = boundary.query.getMockImplementation()!
+        boundary.query.mockImplementationOnce(async (...args) => {
+          await originalQuery(...args)
+          controller.abort()
+        })
+      }
+      const fetch = vi.fn(async () => {
+        controller.abort()
+        throw controller.signal.reason
+      })
+      vi.stubGlobal('fetch', fetch)
+      boundary.input.mockImplementation(readSolverInputPreview)
+      await expect(prepare(commit, controller.signal)).rejects.toMatchObject({ name: 'AbortError' })
+      expect(fetch).toHaveBeenCalledTimes(mode === 'before-preview' ? 0 : 1)
+      const op = active()
+      expect(op).toMatchObject({
+        kind: 'same_sdk_hot_update',
+        stage: 'preparing',
+        status: 'waiting_handoff',
+        target: { sdkVersion: sdk, targetSourceCommit: commit },
+        candidate: null,
+        lock: null,
+      })
+      expect(op.hostDigest).toBeUndefined()
+      expect(existsSync(join(dirname(file), op.operationId, 'solver-input.json'))).toBe(false)
+      if (mode === 'retry') {
+        // 旧版已在同一准备记录上返回过该失败，修复页的重试也应能恢复。
+        op.status = 'needs_repair'
+        op.failureEvidence.code = 'TARGET_HOST_METADATA_MISSING'
+        op.failureEvidence.failedStage = 'candidate.input'
+        writeJson(file, op)
+      }
+      actions = []
+      const restart = new StartupHandoff(launch(), backend, boundary.confirm)
+      expect(
+        await restart.run(
+          version,
+          version,
+          vi.fn(),
+          mode === 'retry' ? { operationId: op.operationId, uninstalls: [] } : undefined
+        )
+      ).toMatchObject({ success: true })
+      expect(actions).toEqual([
+        'baseline-digest',
+        'workspace verify-existing',
+        'settle',
+        'baseline-digest',
+        'boot',
+        'activate',
+      ])
+      expect(readJson(config)).toMatchObject({
+        initializedEnvironment: { sourceCommit: oldCommit },
+      })
+      expect(readJson(join(dirname(file), 'history', op.operationId + '.json'))).toMatchObject({
+        status: 'cancelled',
+        target: { targetSourceCommit: commit },
+        failureEvidence: { code: 'TARGET_HOST_METADATA_MISSING', failedStage: 'candidate.input' },
+      })
+      expect(existsSync(file)).toBe(false)
+
+      boundary.input.mockImplementation(originalInput)
+      sources()
+      expect(await prepare()).toMatchObject({ status: 'ready', confirmAtStartup: false })
+      expect(active().operationId).not.toBe(op.operationId)
+      expect(readJson(config)).toMatchObject({
+        initializedEnvironment: { sourceCommit: oldCommit },
+      })
+    }
+  )
+
+  it('已准备的热更丢失宿主求解材料时仍报告错误，不静默弃置候选', async () => {
+    installed()
+    wheels = [{ package: 'auto-mas-test', version: '1.0' }]
+    const manifest = path('resources/preset/release.json')
+    writeJson(manifest, { ...readJson<Record<string, unknown>>(manifest), sourceCommit: oldCommit })
+    sources()
+    expect(await prepare()).toMatchObject({ status: 'ready' })
+    const op = active()
+    const snapshot = join(dirname(file), op.operationId, 'solver-input.json')
+    expect(op.hostDigest).toBeTruthy()
+    expect(op.lock).toBeTruthy()
+    rmSync(snapshot)
+    boundary.input.mockImplementation(readSolverInputPreview)
+    actions = []
+    expect(await service.run(version, version, vi.fn())).toMatchObject({
+      success: false,
+      code: 'TARGET_HOST_METADATA_MISSING',
+    })
+    expect(active()).toMatchObject({
+      operationId: op.operationId,
+      status: 'needs_repair',
+      failureEvidence: { code: 'TARGET_HOST_METADATA_MISSING', failedStage: 'candidate.input' },
+    })
+    expect(actions).not.toContain('settle')
+    expect(actions).not.toContain('boot')
+    expect(actions).not.toContain('swap')
   })
 
   it.each([true, false])(
@@ -2323,7 +2860,9 @@ it.each(['auto', 'custom', 'digest-mismatch', 'changed-index'] as const)(
     })
     expect(await service.run(version, origin, vi.fn())).toMatchObject({ success: true })
     const input = join(dirname(file), op.operationId, 'solver-input.json')
-    expect(readJson<{ sources?: unknown }>(input)?.sources).toEqual(reuse ? sources : preset)
+    expect(readJson<{ sources?: unknown }>(input)?.sources).toEqual(
+      mode === 'changed-index' ? preset : reuse ? sources : undefined
+    )
     expect(actions).toContain('solve')
     expect(actions.includes('verify')).toBe(reuse)
     expect(actions.includes('prepare')).toBe(!reuse)

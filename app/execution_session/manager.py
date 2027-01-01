@@ -2,7 +2,7 @@
 
 import asyncio
 from collections import Counter
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Awaitable, Callable, Iterable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from itertools import count
@@ -352,20 +352,22 @@ class ExecutionSessionManager:
                 settings.mode = mode
                 self._local_config.write(settings)
 
-    def bind_local_channel(
-        self, bind: Callable[[list[LocalChannel]], LocalChannel]
+    async def bind_local_channel(
+        self, bind: Callable[[list[LocalChannel]], Awaitable[LocalChannel]]
     ) -> None:
         if self._local_config is None:
             raise SessionUnsupported("local_preview_unavailable")
-        settings = self._local_config.read()
-        if settings.mode != "local-rdp" or self.local_mode_busy():
-            raise SessionConflict("local_session_mode_busy")
-        channel = bind(settings.channels)
-        settings.channels = [
-            item for item in settings.channels if item.id != channel.id
-        ]
-        settings.channels.append(channel)
-        self._local_config.write(settings)
+        # 凭据与通道分文件保存。等凭据落盘期间阻止切换模式或打开会话。
+        with self.rdp_environment_operation(expected_mode="local-rdp"):
+            settings = self._local_config.read()
+            channel = await bind(settings.channels)
+            if self._quitting or self._local_config.read() != settings:
+                raise SessionConflict("local_session_mode_busy")
+            settings.channels = [
+                item for item in settings.channels if item.id != channel.id
+            ]
+            settings.channels.append(channel)
+            self._local_config.write(settings)
 
     def quit_activity(self, kind: str) -> tuple[bool, bool]:
         """Report provider occupancy and admitted tasks; do not change either."""
@@ -574,7 +576,7 @@ class ExecutionSessionManager:
         self,
         target: ExecutionSessionTarget,
         *,
-        timeout: float = 120,
+        timeout: float | None = None,
         preview: bool = False,
         for_task: bool = False,
         task_name: str = "",
@@ -583,6 +585,9 @@ class ExecutionSessionManager:
     ) -> SessionLease:
         if cancel_event and cancel_event.is_set():
             raise asyncio.CancelledError
+        if timeout is None:
+            # 本地多用户的预览和任务都需覆盖 45 秒握手、120 秒登录确认及环境检查。
+            timeout = 180 if target.kind == "local_user" else 120
         loop = asyncio.get_running_loop()
         deadline = loop.time() + timeout
         stop = asyncio.create_task(cancel_event.wait()) if cancel_event else None
@@ -981,7 +986,20 @@ class ExecutionSessionManager:
                 force=force,
                 adopted=session.adopted,
             )
-            result = await slot.provider.request_close(session, mode=mode, force=force)
+            closed = False
+            verify = getattr(slot.provider, "verify_closed", None)
+            if slot.unavailable and mode == "logoff" and callable(verify):
+                # 退出准备会取消后台复查；重试先核实原登录是否已结束，
+                # 避免已注销会话的用户名等附属查询失败永久阻断退出。
+                try:
+                    closed = bool(await verify(session))
+                except Exception:
+                    closed = False
+            result = (
+                CloseResult(True)
+                if closed
+                else await slot.provider.request_close(session, mode=mode, force=force)
+            )
             if result.closed:
                 del self._slots[target]
             elif (force or slot.closing_for_user) and mode == "logoff":
@@ -990,9 +1008,9 @@ class ExecutionSessionManager:
                 # 保留此登录以便退出时重新核对；不把新任务派回收尾失败的会话。
                 slot.unavailable = True
                 get_logger("执行会话").warning("执行会话注销未确认：{}", result.reason)
-                if (
-                    slot.closing_for_user or result.reason == "logoff_unconfirmed"
-                ) and not self._quitting:
+                # 末次查询失败也不能失去后续恢复机会；复查只读且有界，
+                # 仍由 provider 证明原登录已结束，不补发注销。
+                if not self._quitting:
                     recheck_session = session
             lifecycle_event(
                 "session_close_result",

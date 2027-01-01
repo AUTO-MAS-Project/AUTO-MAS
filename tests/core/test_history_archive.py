@@ -1,14 +1,42 @@
 """历史附件的文件所有权、故障恢复和取消边界。"""
 
+import asyncio
 import os
-from datetime import datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
 
 import app.core.history as history_module
-from app.models.schema import HistoryAttachmentInput, HistoryWrite
+from app.models.schema import (
+    HistoryAttachmentInput,
+    HistoryCounterStatistic,
+    HistoryWrite,
+)
 from tests.support.history import store as store
+
+
+@pytest.mark.asyncio
+async def test_failed_worker_start_does_not_delay_later_query_or_shutdown(
+    store, monkeypatch
+):
+    start_error = RuntimeError("can't start new thread")
+
+    def reject_start(_thread):
+        raise start_error
+
+    with monkeypatch.context() as fault:
+        fault.setattr(history_module.threading.Thread, "start", reject_start)
+        with pytest.raises(RuntimeError) as failed:
+            await store.get_latest_script_results(script_names=["synthetic-script"])
+    assert failed.value is start_error
+    assert (
+        await store.get_latest_script_results(script_names=["synthetic-script"]) == {}
+    )
+
+    # No live workers remain: shutdown must return without yielding to a deadline.
+    async with asyncio.timeout(0):
+        await store.close()
 
 
 def record_for(path, mode="move", *, kind="image"):
@@ -187,3 +215,86 @@ async def test_video_move_keeps_locked_source(store, tmp_path, monkeypatch):
     assert (await store.get_detail(record_id=saved.id)).attachments[
         0
     ].saved_via == "copy"
+
+
+def drop_record(
+    *, username="synthetic-user", script_name="synthetic-script", day, drops
+):
+    return HistoryWrite(
+        time=datetime(2026, 12, 28, 12, 0, tzinfo=timezone.utc) + timedelta(days=day),
+        username=username,
+        script_name=script_name,
+        status="success",
+        message="done",
+        logs="synthetic log",
+        data={"drop_statistics": HistoryCounterStatistic(kind="counter", value=drops)},
+    )
+
+
+@pytest.mark.asyncio
+async def test_search_merges_drop_statistics_across_stages_and_scripts(store):
+    await store.record(
+        drop_record(
+            day=0,
+            script_name="MAA-1",
+            drops={"1-7": {"固源岩": 3, "龙门币": 700}, "CE-6": {"龙门币": 800}},
+        )
+    )
+    await store.record(
+        drop_record(
+            day=0,
+            script_name="bgi",
+            drops={"龙门币": 1200, "基础作战记录": 2},
+        )
+    )
+    result = await store.search(
+        start_date=date(2026, 12, 28), end_date=date(2026, 12, 28), mode="DAILY"
+    )
+    bucket = result["2026-12-28"]["synthetic-user"]
+    assert [(d.item, d.count) for d in bucket.drop_summary] == [
+        ("龙门币", 2700),
+        ("固源岩", 3),
+        ("基础作战记录", 2),
+    ]
+    money = bucket.drop_summary[0]
+    assert money.by_stage == {"1-7": 700, "CE-6": 800}
+    assert money.by_script == {"MAA-1": 1500, "bgi": 1200}
+    # 原有聚合数据保持原样，供旧客户端兼容
+    assert bucket.data["drop_statistics"].value["CE-6"] == {"龙门币": 800}
+
+
+@pytest.mark.asyncio
+async def test_search_skips_unusable_drop_statistics_without_failing_bucket(store):
+    await store.record(
+        HistoryWrite(
+            time=datetime(2026, 12, 28, 12, 0, tzinfo=timezone.utc),
+            username="synthetic-user",
+            script_name="synthetic-script",
+            status="success",
+            message="done",
+            logs="log",
+            data={
+                "drop_statistics": HistoryCounterStatistic(kind="counter", value=12),
+                "recruit_statistics": HistoryCounterStatistic(
+                    kind="counter", value={"4★": 1}
+                ),
+            },
+        )
+    )
+    result = await store.search(
+        start_date=date(2026, 12, 28), end_date=date(2026, 12, 28), mode="DAILY"
+    )
+    bucket = result["2026-12-28"]["synthetic-user"]
+    assert bucket.drop_summary == []
+    assert bucket.data["recruit_statistics"].value == {"4★": 1}
+
+
+@pytest.mark.asyncio
+async def test_get_detail_summarizes_single_record_drops(store):
+    saved = await store.record(
+        drop_record(day=0, drops={"1-7": {"固源岩": 3}, "CE-6": {"固源岩": 2}})
+    )
+    detail = await store.get_detail(record_id=saved.id)
+    assert [(d.item, d.count, d.by_stage) for d in detail.drop_summary] == [
+        ("固源岩", 5, {"1-7": 3, "CE-6": 2})
+    ]

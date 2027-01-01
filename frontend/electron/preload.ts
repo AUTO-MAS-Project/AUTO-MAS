@@ -1,8 +1,8 @@
 import { contextBridge, ipcRenderer, type IpcRendererEvent } from 'electron'
 
-import type { RendererAnalyticsEvent } from '../src/types/analytics'
-import type { FrontendCloseRequest } from '../src/types/appLifecycle'
-import type { AppearanceCategory } from '../src/types/mascotPack'
+import type { RendererAnalyticsEvent } from '../src/core/telemetry/analyticsTypes'
+import type { FrontendCloseRequest } from '../src/core/lifecycle/appLifecycle'
+import type { AppearanceCategory } from '../src/core/types/mascotPack'
 import type {
   DesktopMascotColors,
   DesktopMascotIdleMessage,
@@ -11,7 +11,7 @@ import type {
   DesktopMascotSelection,
   DesktopMascotTaskAction,
   DesktopMascotTaskMenu,
-} from '../src/types/desktopMascot'
+} from '../src/core/types/desktopMascot'
 
 const electronAPI = {
   analytics: {
@@ -261,8 +261,6 @@ const electronAPI = {
     ipcRenderer.invoke('read-file-base64', filePath, maxBytes),
   fileExists: (filePath: string) => ipcRenderer.invoke('file-exists', filePath),
 
-  checkGeneralLocalLogFile: (target: string) =>
-    ipcRenderer.invoke('check-general-local-log-file', target),
   getAppPath: (name: string) => ipcRenderer.invoke('get-app-path', name),
 
   // 自定义外观包：主进程完成 ZIP 校验后只返回已声明素材的 data URL。
@@ -417,6 +415,26 @@ const electronAPI = {
       action,
       input[0]
     )) as import('./services/localRdpProtocol').LocalRdpInvoke,
+  onLocalRdpComponentProgress: (
+    callback: (progress: import('./services/localRdpProtocol').LocalRdpComponentProgress) => void
+  ) => {
+    const listener = (
+      _event: Electron.IpcRendererEvent,
+      progress: import('./services/localRdpProtocol').LocalRdpComponentProgress
+    ) => callback(progress)
+    ipcRenderer.on('local-rdp:component-progress', listener)
+    return () => ipcRenderer.removeListener('local-rdp:component-progress', listener)
+  },
+  onLocalRdpComponentStatus: (
+    callback: (status: import('./services/localRdpProtocol').LocalRdpComponentResult) => void
+  ) => {
+    const listener = (
+      _event: Electron.IpcRendererEvent,
+      status: import('./services/localRdpProtocol').LocalRdpComponentResult
+    ) => callback(status)
+    ipcRenderer.on('local-rdp:component-status', listener)
+    return () => ipcRenderer.removeListener('local-rdp:component-status', listener)
+  },
   localRdpWaitIdle: () => ipcRenderer.invoke('local-rdp:wait-idle'),
   localRdpOpenForTask: (channelId: string, options?: { silent?: boolean }) =>
     ipcRenderer.invoke('local-rdp:open-for-task', channelId, options),
@@ -426,7 +444,8 @@ const electronAPI = {
     ipcRenderer.invoke('desktop-session:open', input),
   desktopSessionAttachForTask: (options?: { silent?: boolean }) =>
     ipcRenderer.invoke('desktop-session:attach-for-task', options),
-  desktopSessionLogout: () => ipcRenderer.invoke('desktop-session:logout'),
+  desktopSessionLogout: (intent?: 'disable') =>
+    ipcRenderer.invoke('desktop-session:logout', intent),
   desktopSessionConnectForTask: () => ipcRenderer.invoke('desktop-session:connect-for-task'),
   desktopSessionCancelTaskConnect: (id: number) =>
     ipcRenderer.invoke('desktop-session:cancel-task-connect', id),

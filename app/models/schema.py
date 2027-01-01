@@ -68,7 +68,32 @@ from app.models.task import (
     TaskTriggerReason,
 )
 from app.utils import MSS_DEFAULT_TRIBULATION_STAGE, MSS_TRIBULATION_STAGES
+from app.utils.common.constants import PlanComboxConsumer
 from app.utils.contracts.power import PowerSignal
+
+
+class DeltaHint(BaseModel):
+    """可选的独立 OTA 增量包提示，供下载中心优先尝试。"""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+    url: str
+    base_hash: str | None = None
+    base_version: str | None = None
+    content_hash: str | None = None
+    expected_size: int | None = None
+    format: Literal["zip_delta", "full_archive", "raw"] = "zip_delta"
+
+
+class MirrorChyanHint(BaseModel):
+    """Mirror 酱延迟鉴权提示；仅声明资源参数，绝不在查更或测速阶段携带 CDK。"""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+    rid: str
+    channel: str = "stable"
+    current_version: str | None = None
+    target_version: str | None = None
+    platform_os: str = "win"
+    platform_arch: str = "x64"
 
 
 class DownloadRequest(BaseModel):
@@ -79,7 +104,20 @@ class DownloadRequest(BaseModel):
     key: str | None = Field(default=None, min_length=1)
     rid: str | None = None
     content_hash: str | None = None
-    downloader: Literal["builtin", "fluxdown"] | None = None
+    downloader: Literal["auto", "builtin", "fluxdown"] | None = None
+    display_name: str | None = None
+    category: Literal["script", "app_update", "updater", "plugin", "tool", "other"] = (
+        "other"
+    )
+    expected_size: int | None = None
+    archive_format: Literal["auto", "zip", "raw"] = "auto"
+    allow_incremental: bool = False
+    delta_hints: tuple[DeltaHint, ...] = ()
+    mirror_chyan: MirrorChyanHint | None = None
+    extra_mirrors: tuple[str, ...] = ()
+    priority: Literal["foreground", "prefetch"] = "foreground"
+    keep_as_baseline: bool | None = None
+    baseline_channel: Literal["stable", "prerelease"] | None = None
 
     @property
     def cache_key(self) -> str:
@@ -94,18 +132,6 @@ class DownloadRequest(BaseModel):
         if self.content_hash is not None:
             return ("hash", self.content_hash)
         return ("null", None)
-
-
-class PluginInstallation(BaseModel):
-    """插件安装的跨进程结果；准备完成仍须等待新进程加载确认。"""
-
-    installationId: UUID
-    metaId: UUID
-    packageName: str
-    pluginName: str
-    version: str
-    state: Literal["waiting_restart", "applying", "succeeded", "failed"]
-    message: str | None = None
 
 
 class DownloadSnapshot(BaseModel):
@@ -132,6 +158,20 @@ class DownloadSnapshot(BaseModel):
     downloaded: int = 0
     total: int = 0
     speed: float = 0
+    display_name: str | None = None
+    category: str = "other"
+    priority: Literal["foreground", "prefetch"] = "foreground"
+    mode: Literal["full", "ota_delta", "range_zip", "cache_hit"] = "full"
+    engine: str = ""
+    active_mirror: str | None = None
+    rate_limit_kbps: int = 0
+    failover_count: int = 0
+    resumed_bytes: int = 0
+    saved_bytes: int = 0
+    stage_detail: str = ""
+    trace: list[str] = Field(default_factory=list)
+    owners: list[str] = Field(default_factory=list)
+    updated_at: float = 0.0
 
 
 class TaskSelectionNode(BaseModel):
@@ -301,7 +341,17 @@ class HistoryRecord(HistoryIndexItem):
     has_log_fallback: bool = False
 
 
+class HistoryDropSummary(BaseModel):
+    """按物品合并后的掉落汇总；关卡与托管分项用于查看来源分布。"""
+
+    item: str
+    count: int | float
+    by_stage: dict[str, int | float] = Field(default_factory=dict)
+    by_script: dict[str, int | float] = Field(default_factory=dict)
+
+
 class HistoryDetail(HistoryRecord):
+    drop_summary: list[HistoryDropSummary] = Field(default_factory=list)
     log_content: str | None = None
     log_available: bool = False
     log_unavailable_reason: str | None = None
@@ -332,6 +382,7 @@ class HistoryBucket(BaseModel):
     index: list[HistoryIndexItem] = Field(default_factory=list)
     data: dict[str, HistoryStatistic] = Field(default_factory=dict)
     aggregate_errors: list[HistoryAggregateError] = Field(default_factory=list)
+    drop_summary: list[HistoryDropSummary] = Field(default_factory=list)
 
 
 class HistoryRecordQuery(BaseModel):
@@ -653,9 +704,6 @@ class UpdateDownloadSnapshot(BaseModel):
 
 class EmulatorDeleteIn(BaseModel):
     emulatorId: str = Field(..., description="模拟器 ID")
-
-
-PlanComboxConsumer = Literal["maaend", "mss", "universal", "oknte", "okww"]
 
 
 class MaaEndAutoEssencePlanKey(BaseModel):
@@ -1692,7 +1740,6 @@ __all__ = [
     "ConfigBackupEnsureOut",
     "ConfigBackupPreviewOut",
     "ConfigBackupFileOut",
-    "PluginInstallation",
     "DownloadRequest",
     "DownloadSnapshot",
     "ScriptDeleteIn",
@@ -1712,6 +1759,7 @@ __all__ = [
     "HistoryIndexItem",
     "HistoryRecord",
     "HistoryDetail",
+    "HistoryDropSummary",
     "HistoryAttachmentFile",
     "HistoryAggregationItem",
     "HistoryAggregateError",
@@ -1821,7 +1869,6 @@ __all__ = [
 ]
 
 
-PLAN_ROTATE_DAYS_DEFAULT = 7
 PLAN_ROTATE_DAYS_MAX = 31
 
 

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import weakref
 from collections.abc import Awaitable, Callable
 from contextlib import AsyncExitStack
 from importlib import import_module
@@ -18,17 +19,20 @@ if TYPE_CHECKING:
     from app.config import LockTicket
     from app.models.config.game_binding import GameBindingOwner
 
+    from .config_client import ConfigClient
+
 
 class GameReservations:
     def __init__(self) -> None:
         self.tickets: dict[str, LockTicket] = {}
-        self._script_target: tuple[UUID, UUID, object] | None = None
+        self._script_target: tuple[UUID, UUID] | None = None
 
     async def reserve(
         self, key: str, owner: GameBindingOwner, *, subscriber: UUID, usage: str
     ) -> Frame | None:
         from app.config import UiVisibility
         from app.core import Config, GameManager
+        from app.plugin.base.game import DeviceSubscribeError
 
         if owner._ui_visibility("game", "game_id") == UiVisibility.HIDE:
             return None
@@ -38,26 +42,24 @@ class GameReservations:
         game = Config.GameConfig.get(binding.game_id)
         if game is None or game.info.type != "client":
             raise SessionUnsupported("该执行会话仅支持客户端游戏")
-        if binding.device_id == "-":
-            raise SessionUnsupported("未选择客户端设备")
+        if binding.device_id == "-" or binding.device_id not in game.devices:
+            return None
         device_id = UUID(str(binding.device_id))
-        # 实际 handle 在分身内，宿主只按托管预约时的目标和期望判断。
-        if key != "script" and self._script_target is not None:
-            game_id, device, expect = self._script_target
-            if (game.uid, device_id) == (game_id, device):
-                try:
-                    if expect == binding.expect:
-                        return None
-                except Exception:
-                    # 插件期望不可比较时仍走正常预约。
-                    pass
-        script_expect = binding.expect if key == "script" else None
-        entry, ticket = await GameManager.reserve_remote_client(
-            game.uid,
-            device_id,
-            subscriber_id=subscriber,
-            usage=usage,
-        )
+        # 和分身内 L3 一致，同一设备沿用托管实际设置，不重复预约。
+        if key != "script" and self._script_target == (game.uid, device_id):
+            return None
+        try:
+            entry, ticket = await GameManager.reserve_remote_client(
+                game.uid,
+                device_id,
+                subscriber_id=subscriber,
+                usage=usage,
+            )
+        except DeviceSubscribeError as error:
+            # 预约等待期间目标消失，仍须保留账号租约供专项预检查。
+            if error.reason == "device_missing" and device_id not in game.devices:
+                return None
+            raise
         try:
             control = type(entry._control)
             frame = {
@@ -75,7 +77,7 @@ class GameReservations:
             await GameManager.unsubscribe(ticket)
             raise
         if key == "script":
-            self._script_target = (entry.uid, device_id, script_expect)
+            self._script_target = (entry.uid, device_id)
         self.tickets[key] = ticket
         return frame
 
@@ -100,8 +102,10 @@ class GameReservations:
             await GameManager.unsubscribe(ticket)
 
 
-async def mount_client(data: Frame | None, *, scope: ExitStack) -> None:
-    """首次挂载客户端，后续只在没有其他租约时同步宿主配置。"""
+async def mount_client(
+    data: Frame | None, *, client: ConfigClient, scope: ExitStack
+) -> None:
+    """控制器留在设备所在进程，配置始终挂到宿主签发的租约。"""
     if data is None:
         return
     from app.core import Config, GameManager, Plugin
@@ -110,19 +114,23 @@ async def mount_client(data: Frame | None, *, scope: ExitStack) -> None:
     worker = cast(WorkerPlugin, Plugin)
     uid = data["uid"]
     entry = games.get(uid)
-    if entry is None:
-        module, name = data["config"]
-        entry_type = getattr(import_module(module), name)
+    if entry is not None and worker._has_game_lease(entry):
+        # 托管仍持有同一客户端；内层设备归还时不能一并撤销外层配置。
+        worker._bind_game(entry, data["game_type_key"], scope=scope)
+        return
+    module, name = data["config"]
+    entry_type = getattr(import_module(module), name)
+    entry = client.mount(entry_type, data["view"], parent=games)
+    scope.callback(client.release, data["view"]["lease"])
+
+    # 控制器跟踪现场进程，独立于每次预约签发的配置引用。
+    control = worker._game_controls.get(uid)
+    if control is None:
         module, name = data["control"]
-        control = getattr(import_module(module), name)
-        games.add_type(entry_type)
-        await games.commit()
-        games.add(entry_type, uid=uid, payload=data["snapshot"])
-        await games.commit()
-        entry = games[uid]
-        GameManager.create_control(config=entry, control_class=control)
-    elif not worker._has_game_lease(entry):
-        # 两次预约之间宿主可能修改启动参数。原地更新，保留控制器跟踪的进程。
-        snapshot = type(entry).model_validate(data["snapshot"])
-        await entry.update(snapshot, check_visibility=False)
+        worker._game_controls[uid] = GameManager.create_control(
+            config=entry, control_class=getattr(import_module(module), name)
+        )
+    else:
+        entry._game_control = control
+        control._config_ref = weakref.ref(entry)
     worker._bind_game(entry, data["game_type_key"], scope=scope)

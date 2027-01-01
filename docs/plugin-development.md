@@ -1,14 +1,15 @@
 # 插件开发、联调与维护
 
-AUTO-MAS 主程序仓库维护**宿主运行时、核心 SDK（`plugins/auto_mas_core`）及少量存量内置专项**；所有新专项与已外迁专项都在独立插件仓库中开发，通过插件中心安装并在运行期动态注册。
+AUTO-MAS 主程序仓库维护宿主运行时和核心 SDK（`plugins/auto_mas_core`）。通用脚本和其他专项均在独立插件仓库中开发，通过插件中心安装并在运行期动态注册。
 
 ## 内置与外置边界
 
 | 归属 | 专项 / 计划 | 维护方式 |
 | --- | --- | --- |
-| **外置插件（默认路径）** | `MAA`、`SRC`、`Whimbox`、`BetterGI`、`MaaFW`、`M9A`、`MSS`、`MaaEnd`、`ZzzOd`、`BAAH`、`Okww`、`OkNte`、`HSR`（含各插件计划表） | 独立仓库开发，通过 `ScriptAdapterPlugin` + `ScriptTypeDecl` 动态注册，通用编辑器渲染 |
+| **外置插件（默认路径）** | `General`、`MAA`、`SRC`、`Whimbox`、`BetterGI`、`MaaFW`、`M9A`、`MSS`、`MaaEnd`、`ZzzOd`、`BAAH`、`Okww`、`OkNte`、`HSR`（含各插件计划表） | 独立仓库开发，通过 `ScriptAdapterPlugin` + `ScriptTypeDecl` 动态注册，通用编辑器渲染 |
 | **工具插件** | [计数器示例](../examples/tool-plugin-template)及外置工具 | 通过 `ToolPlugin` 和 `ToolDecl` 声明独立工具配置，支持声明式表单或自定义面板。 |
-| **存量内置（仅维护）** | `CLASS_BOOK`：`General`；`PLAN_BOOK`：`UniversalPlanConfig` | 保留在主仓 `app/models/config/`、`app/task/`、`frontend/src/views/EditView/`，**不再新增内置专项** |
+
+通用脚本与账号周轮换由 [general_adapter](https://github.com/AUTO-MAS-Project/auto-mas-plugin-script-general) 提供。首次升级会保留托管、计划和队列原件，详见[宿主兼容边界](plugin/host-maintenance.md#3-通用脚本兼容边界)。
 
 ## 目录结构
 
@@ -82,7 +83,7 @@ PLUGIN = Plugin
 
 ## 执行会话
 
-宿主支持三类执行位置引用：`main`（主桌面）、`child_session`（桌面分身）和 `local_user:<channel_id>`（Windows 本地多用户会话）。托管的 `execution_session.target`（`ExecutionSessionRef`）默认为 `main`；队列项的 `Info.ExecutionSession`（`QueueSessionRef`）默认为 `inherit`（跟随托管设置），也可显式指定上述任意位置。非临时派发时，若已保存的目标与当前本机模式不符（`mode_stale`），宿主回退到 `main` 并记录 `execution_session_fallback`（`reason="mode_changed"`）。`DesktopSession.StartOnOpen` 保存「打开分身并启动任务」时一并派发的队列和托管（按顺序排列），`DesktopSession.Targets` 仅用于旧配置迁移。原生配置编辑与查看模式（`SCRIPT_CONFIG` / `SCRIPT_VIEW`）始终仅在主桌面打开。
+宿主支持三类执行位置引用：`main`（主桌面）、`child_session`（桌面分身）和 `local_user:<channel_id>`（Windows 本地多用户会话）。托管的 `execution_session.target`（`ExecutionSessionRef`）默认为 `main`；队列项的 `Info.ExecutionSession`（`QueueSessionRef`）默认为 `inherit`（跟随托管设置），也可显式指定上述任意位置。非临时派发时，若已保存的目标与当前本机模式不符（`mode_stale`），宿主回退到 `main` 并记录 `execution_session_fallback`（`reason="mode_changed"`）。设置页的「打开桌面分身」只建立会话，旧配置中的 `DesktopSession.StartOnOpen` 和 `DesktopSession.Targets` 不会触发任务。原生配置编辑与查看模式（`SCRIPT_CONFIG` / `SCRIPT_VIEW`）始终仅在主桌面打开。
 
 手动通过临时派发入口（`app/execution_session/temporary.py`）启动时，宿主逐项检查能力且不写回常规配置：
 
@@ -107,8 +108,10 @@ def execution_session_check(script, context):
 
 宿主在子执行器中自动代理或屏蔽框架层差异：
 
-- **已由宿主代理**：`History.record`（仅本租约账号、忽略附件）、允许范围内的 `Notify` 调用、`Downloads`（经 `prefetch_paths` 与远端下载协调）、`GameMaintenance.get_active`、任务树状态镜像、账号租约与引用计划快照（`account_scope` / `account_group_scope` / `account_game_scope` / `used_slots`）、客户端游戏互斥票与本地控制器挂载、任务结果字段回写、`TASK_NOTICE` 及安装恢复事件上报。
+- **已由宿主代理**：`History.record`（仅本租约账号、忽略附件）、允许范围内的 `Notify` 调用、`Downloads`（经 `prefetch_paths` 与远端下载协调）、`GameMaintenance.get_active`、任务树状态镜像、账号租约与引用计划（`account_scope` / `account_group_scope` / `account_game_scope` / `used_slots`）、客户端游戏互斥票与本地控制器挂载、受管配置读写与显式事务、`TASK_NOTICE` 及安装恢复事件上报。
 - **子执行器限制**：仅支持客户端游戏（`game.info.type == "client"`），不支持模拟器游戏；`Config` 为受限视图（仅内存挂载当前托管与租约账号／引用计划，`managed_configs_loaded()` 与 `script_config_loaded_intact()` 恒为 `False`）；`Plugin` 为只读视图（仅开放 `services.get` / `require` / `list_services` / `accepting`，拒绝生命周期和管理操作）；宿主会按 `requires` / `wants` 装配依赖的非游戏服务插件（跳过 `GameAdapterPlugin`），但不挂载工具页。
+
+任务取得配置后可在任意阶段修改并显式提交。字段赋值按当前 Task 暂存，`commit()` 和 `update()` 在调用处返回或抛错。跨账号回滚、文件保存和子会话视图范围见[自动任务配置](plugin/host-maintenance.md#自动任务配置运行树之外的数据)。
 
 `auto_mas_core.execution_session.is_worker()` **严格限定**用于两类场景：
 

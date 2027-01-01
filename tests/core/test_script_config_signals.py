@@ -2,7 +2,9 @@
 
 import asyncio
 import json
+from datetime import date
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Annotated
 from uuid import uuid4
 
@@ -28,8 +30,6 @@ from app.config.errors import ConfigAggregateError
 from app.core import Config
 from app.core.config.manager import _update_config_entry
 from app.models.config import (
-    GeneralConfig,
-    GeneralUserConfig,
     ScriptConfigCollection,
     ScriptEntry,
     UserConfigMode,
@@ -39,13 +39,14 @@ from app.models.config import script as script_models
 from app.models.config.game_binding import AccountGameBinding
 from app.models.schema import ConfigUpdateOut
 from app.utils import io as config_io
+from tests.support.script_adapter import SampleConfig, SampleUserConfig
 
 pytestmark = pytest.mark.asyncio
 
 
 @pytest.mark.parametrize(
     "script_type,user_type",
-    [(ScriptEntry, UserEntry), (GeneralConfig, GeneralUserConfig)],
+    [(ScriptEntry, UserEntry), (SampleConfig, SampleUserConfig)],
 )
 async def test_account_webhooks_roundtrip_current_and_legacy_collections(
     monkeypatch, tmp_path, script_type, user_type
@@ -69,14 +70,10 @@ async def test_account_webhooks_roundtrip_current_and_legacy_collections(
     assert values[str(hook_uid)]["Info"]["Name"] == "账号通知"
     await config_manager.flush()
     saved = config_io.read_dict_file(path)["data"][str(script_uid)]
-    user_data = saved["users" if script_type is ScriptEntry else "UserData"]["data"][
-        str(user_uid)
-    ]
-    collection_name = (
-        "custom_webhooks" if user_type is UserEntry else "Notify_CustomWebhooks"
-    )
+    user_data = saved["users"]["data"][str(user_uid)]
     assert (
-        user_data[collection_name]["data"][str(hook_uid)]["Info"]["Name"] == "账号通知"
+        user_data["custom_webhooks"]["data"][str(hook_uid)]["Info"]["Name"]
+        == "账号通知"
     )
     await Config.del_webhook(*ids, str(hook_uid))
     assert await Config.get_webhook(*ids, None) == ([], {})
@@ -391,7 +388,7 @@ async def test_user_update_rollback_is_owned_by_the_editing_entry_point():
 
 
 async def test_add_arguments_preserve_the_actual_input():
-    scripts = ConfigCollection.build(GeneralConfig)
+    scripts = ConfigCollection.build(SampleConfig)
     await scripts.activate()
     seen = []
 
@@ -402,7 +399,7 @@ async def test_add_arguments_preserve_the_actual_input():
     source = uuid4()
     payload = {"Info": {"Name": "before"}}
     uid = scripts.add(
-        "GeneralConfig", payload=payload, source_uid=source, regenerate_uuids=True
+        "SampleConfig", payload=payload, source_uid=source, regenerate_uuids=True
     )
     payload["Info"]["Name"] = "after"
     await scripts.commit()
@@ -412,7 +409,7 @@ async def test_add_arguments_preserve_the_actual_input():
     assert args.source_uid == source
     assert args.regenerate_uuids
     assert args.payload == {"Info": {"Name": "before"}}
-    assert scripts[uid].Info.Name == "before"
+    assert scripts[uid].info.name == "before"
 
 
 class LegacyPayloadScript(ScriptEntry):
@@ -438,6 +435,7 @@ class LegacyPayloadScript(ScriptEntry):
 @pytest.mark.parametrize("directory", ["missing", "empty", "populated"])
 async def test_copy_script_with_legacy_user_data(tmp_path, monkeypatch, directory):
     monkeypatch.setattr(Config, "data_path", tmp_path)
+    monkeypatch.setattr(Config, "temp_path", tmp_path / "temp")
     scripts = ScriptConfigCollection.build(LegacyPayloadScript)
     await scripts.activate()
     source_uid = scripts.add(LegacyPayloadScript)
@@ -481,6 +479,7 @@ async def test_copy_script_with_legacy_user_data(tmp_path, monkeypatch, director
 @pytest.mark.parametrize("ambiguous", [False, True])
 async def test_copy_rejects_invalid_user_collection(tmp_path, monkeypatch, ambiguous):
     monkeypatch.setattr(Config, "data_path", tmp_path)
+    monkeypatch.setattr(Config, "temp_path", tmp_path / "temp")
     scripts = ScriptConfigCollection.build(LegacyPayloadScript)
     await scripts.activate()
     source_uid = scripts.add(LegacyPayloadScript)
@@ -506,22 +505,19 @@ async def test_copy_rejects_invalid_user_collection(tmp_path, monkeypatch, ambig
     assert list(tmp_path.iterdir()) == [root]
 
 
-@pytest.mark.parametrize(
-    "entry_type", [GeneralConfig, ScriptEntry, LegacyPayloadScript]
-)
+@pytest.mark.parametrize("entry_type", [SampleConfig, ScriptEntry, LegacyPayloadScript])
 async def test_script_copy_and_remove_restore_data_on_rollback(
     tmp_path, monkeypatch, entry_type
 ):
     monkeypatch.setattr(Config, "data_path", tmp_path)
+    monkeypatch.setattr(Config, "temp_path", tmp_path / "temp")
     scripts = ScriptConfigCollection.build(entry_type)
     await scripts.activate()
     source_uid = scripts.add(entry_type)
     await scripts.commit()
     source = scripts[source_uid]
-    users = source.users if isinstance(source, ScriptEntry) else source.UserData
-    old_uid = users.add(
-        UserEntry if isinstance(source, ScriptEntry) else GeneralUserConfig
-    )
+    users = source.users
+    old_uid = users.add(next(iter(users.entry_types.values())))
     await users.commit()
     file = tmp_path / str(source_uid) / str(old_uid) / "save.txt"
     file.parent.mkdir(parents=True)
@@ -592,7 +588,7 @@ async def test_script_copy_and_remove_restore_data_on_rollback(
     assert list(tmp_path.iterdir()) == [tmp_path / str(source_uid)]
 
 
-@pytest.mark.parametrize("entry_type", [GeneralConfig, ScriptEntry])
+@pytest.mark.parametrize("entry_type", [SampleConfig, ScriptEntry])
 async def test_account_data_removed_only_after_configuration_persists(
     tmp_path, monkeypatch, entry_type
 ):
@@ -605,10 +601,8 @@ async def test_account_data_removed_only_after_configuration_persists(
         sid = scripts.add(entry_type)
         await scripts.commit()
         script = scripts[sid]
-        users = script.users if isinstance(script, ScriptEntry) else script.UserData
-        uid = users.add(
-            UserEntry if isinstance(script, ScriptEntry) else GeneralUserConfig
-        )
+        users = script.users
+        uid = users.add(next(iter(users.entry_types.values())))
         await users.commit()
         await Config.flush()
         account_dir = Config.data_path / str(sid) / str(uid)
@@ -640,34 +634,125 @@ async def test_account_data_removed_only_after_configuration_persists(
         config_manager.unregister_root(scripts)
 
 
-async def test_restart_recovers_only_staged_data_still_referenced_by_config(
+async def test_hourly_cleanup_retries_only_confirmed_script_removals(
     tmp_path, monkeypatch
 ):
+    from app.core import timer
+
+    store = tmp_path / "scripts.yaml"
+    scripts = ScriptConfigCollection.build(SampleConfig, file=store)
+    monkeypatch.setattr(Config, "ScriptConfig", scripts)
+    monkeypatch.setattr(Config, "data_path", tmp_path)
+    monkeypatch.setattr(Config, "temp_path", tmp_path / "temp")
+    await scripts.activate()
+    monkeypatch.setattr(Config, "_script_configs_loaded", True)
+    deleted, retained = scripts.add(SampleConfig), scripts.add(SampleConfig)
+    await scripts.commit()
+    await config_manager.flush()
+    original = store.read_bytes()
+    directory = tmp_path / str(deleted)
+    directory.mkdir()
+    (directory / "save.txt").write_text("saved", encoding="utf-8")
+    with monkeypatch.context() as patch:
+        # 模拟文件占用，首次回收后目录仍在。
+        patch.setattr(script_models, "force_rmtree", lambda path: None)
+        scripts.remove(deleted)
+        await scripts.commit()
+
+    staging = tmp_path / ".script-removals"
+    pending = staging / str(deleted)
+    assert (pending / "save.txt").is_file()
+    protected = staging / str(retained)
+    protected.mkdir()
+    saved = store.read_bytes()
+    store.write_bytes(original)
+
+    clock = timer._MainTimer()
+    clock._last_cleanup_date = date.today().isoformat()
+    monkeypatch.setattr(timer._service_telemetry, "record_daily_active", lambda: False)
+
+    async def next_hour(seconds):
+        if store.read_bytes() == original:
+            # 内存虽已删除，磁盘仍引用时必须保留。
+            assert (pending / "save.txt").is_file()
+            store.write_bytes(saved)
+            return
+        raise asyncio.CancelledError
+
+    monkeypatch.setattr(
+        timer,
+        "asyncio",
+        SimpleNamespace(sleep=next_hour, CancelledError=asyncio.CancelledError),
+    )
+    with pytest.raises(asyncio.CancelledError):
+        await clock.hour_task()
+    assert not pending.exists()
+    assert protected.is_dir()
+
+
+async def test_restart_recovers_only_staged_data_still_referenced_by_config(
+    isolated_app_paths, monkeypatch
+):
+    from app.core.config.layout import finish_layout, migrate_layout
+    from app.core.config.upgrade import MIGRATION_RECORD
+
+    config = isolated_app_paths
     retained, deleted = uuid4(), uuid4()
-    scripts_file = tmp_path / "scripts.yaml"
+    scripts_file = config.config_path / "scripts.yaml"
     scripts_file.write_text(
         json.dumps(
             {
-                "order": [{"uid": str(retained), "type": "GeneralConfig"}],
+                "order": [{"uid": str(retained), "type": "SampleConfig"}],
                 "data": {str(retained): {}},
             }
         ),
         encoding="utf-8",
     )
-    staging = tmp_path / ".script-removals"
+    staging = config.data_path / ".script-removals"
     for uid in (retained, deleted):
         directory = staging / str(uid)
         directory.mkdir(parents=True)
         (directory / "data.txt").write_text("saved", encoding="utf-8")
+        archive = directory / "GeneralBackups/mas/user/20261220-123456"
+        archive.mkdir(parents=True)
+        (archive / "account.ini").write_bytes(b"account")
 
-    monkeypatch.setattr(Config, "data_path", tmp_path)
-    scripts = ScriptConfigCollection.build(GeneralConfig, file=scripts_file)
-    await scripts.activate()
+    record = config.config_path / MIGRATION_RECORD
 
-    assert (tmp_path / str(retained) / "data.txt").read_text(
+    async def restart():
+        migrate_layout(config, record)
+        scripts = ScriptConfigCollection.build(SampleConfig, file=scripts_file)
+        monkeypatch.setattr(config, "ScriptConfig", scripts, raising=False)
+        await scripts.activate()
+        await config_manager.flush()
+        finish_layout(config, record, "absent")
+        config_manager.unregister_root(scripts)
+
+    rename = Path.rename
+
+    def deny_restore(source, target):
+        if source == staging / str(retained):
+            raise PermissionError("托管目录被占用")
+        return rename(source, target)
+
+    # 首次升级未能恢复，仍被引用的唯一副本要留在数据备份范围内。
+    with monkeypatch.context() as busy:
+        busy.setattr(Path, "rename", deny_restore)
+        await restart()
+    assert (staging / str(retained) / "data.txt").is_file()
+    assert not (staging / str(deleted)).exists()
+
+    await restart()
+    assert (
+        config.backup_path
+        / str(retained)
+        / "adapters/general_adapter/mas/user/20261220-123456/account.ini"
+    ).read_bytes() == b"account"
+    assert not (config.backup_path / str(deleted) / "adapters").exists()
+    assert (config.data_path / str(retained) / "data.txt").read_text(
         encoding="utf-8"
     ) == "saved"
-    assert not (tmp_path / str(deleted)).exists()
+    assert not (config.data_path / str(deleted)).exists()
     assert not staging.exists()
 
 
@@ -679,7 +764,7 @@ async def test_restart_preserves_staged_files_when_script_index_is_incomplete(
     tmp_path, monkeypatch, invalid
 ):
     uid = str(uuid4())
-    member = {"uid": uid, "type": "GeneralConfig"}
+    member = {"uid": uid, "type": "SampleConfig"}
     document = {
         "missing_order": {"data": {uid: {}}},
         "missing_data": {"order": [member]},
@@ -694,7 +779,8 @@ async def test_restart_preserves_staged_files_when_script_index_is_incomplete(
     staged.write_text("only copy", encoding="utf-8")
 
     monkeypatch.setattr(Config, "data_path", tmp_path)
-    scripts = ScriptConfigCollection.build(GeneralConfig, file=scripts_file)
+    monkeypatch.setattr(Config, "temp_path", tmp_path / "temp")
+    scripts = ScriptConfigCollection.build(SampleConfig, file=scripts_file)
     with pytest.raises(ConfigAggregateError):
         async with config_manager.transaction():
             await scripts.activate(fast_init=True)
@@ -702,3 +788,34 @@ async def test_restart_preserves_staged_files_when_script_index_is_incomplete(
     assert staged.read_text(encoding="utf-8") == "only copy"
     assert not (tmp_path / uid).exists()
     assert json.loads(scripts_file.read_text(encoding="utf-8")) == document
+
+
+@pytest.mark.parametrize("with_data", [True, False])
+async def test_script_artifacts_follow_committed_removal(isolated_app_paths, with_data):
+    config = isolated_app_paths
+    scripts = ScriptConfigCollection.build(SampleConfig)
+    await scripts.activate()
+    uid = scripts.add(SampleConfig)
+    await scripts.commit()
+    files = [
+        config.backup_path / str(uid) / "MaaFWBackups/file",
+        config.backup_path / str(uid) / "adapters/sample/file",
+    ]
+    if with_data:
+        files.append(config.data_path / str(uid) / "Temp/file")
+    for file in files:
+        file.parent.mkdir(parents=True)
+        file.touch()
+    other = config.backup_path / str(uid) / "unrelated"
+    other.touch()
+    with pytest.raises(RuntimeError, match="abort"):
+        async with config_manager.transaction():
+            scripts.remove(uid)
+            await scripts.commit()
+            raise RuntimeError("abort")
+    assert all(file.exists() for file in files)
+    assert (config.data_path / str(uid)).exists() == with_data
+    scripts.remove(uid)
+    await scripts.commit()
+    assert not any(file.exists() for file in files)
+    assert other.exists()

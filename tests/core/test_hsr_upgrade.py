@@ -62,7 +62,9 @@ def test_retire_removes_hsr_script_accounts_and_queue_items(tmp_path):
         queues_path.read_bytes(),
     )
 
-    assert retire_legacy_hsr_configs(tmp_path) == ["星铁"]
+    assert retire_legacy_hsr_configs(
+        tmp_path, backup_dir=tmp_path / "backup/migrations"
+    ) == ["星铁"]
 
     result = io.read_dict_file(scripts_path)
     assert result["order"] == [{"uid": maa_uid, "type": "MaaConfig"}]
@@ -72,20 +74,36 @@ def test_retire_removes_hsr_script_accounts_and_queue_items(tmp_path):
     assert [item["uid"] for item in queue["order"]] == [maa_item]
     assert list(queue["data"]) == [maa_item]
 
-    archive = list((tmp_path / "retired-hsr-configs").glob("*/scripts.yaml"))
+    archive = list(
+        (tmp_path / "backup/migrations/retired-hsr-configs").glob("*/scripts.yaml")
+    )
     assert len(archive) == 1 and archive[0].read_bytes() == original_scripts
-    archive_queues = list((tmp_path / "retired-hsr-configs").glob("*/queues.yaml"))
+    archive_queues = list(
+        (tmp_path / "backup/migrations/retired-hsr-configs").glob("*/queues.yaml")
+    )
     assert len(archive_queues) == 1
     assert archive_queues[0].read_bytes() == original_queues
 
     # 重复调用幂等，不再改写文件或生成新备份。
     before_scripts, before_queues = scripts_path.read_bytes(), queues_path.read_bytes()
-    assert retire_legacy_hsr_configs(tmp_path) == []
+    assert (
+        retire_legacy_hsr_configs(tmp_path, backup_dir=tmp_path / "backup/migrations")
+        == []
+    )
     assert (scripts_path.read_bytes(), queues_path.read_bytes()) == (
         before_scripts,
         before_queues,
     )
-    assert len(list((tmp_path / "retired-hsr-configs").glob("*/scripts.yaml"))) == 1
+    assert (
+        len(
+            list(
+                (tmp_path / "backup/migrations/retired-hsr-configs").glob(
+                    "*/scripts.yaml"
+                )
+            )
+        )
+        == 1
+    )
 
 
 def test_retire_cleans_desktop_session_targets(tmp_path):
@@ -100,7 +118,9 @@ def test_retire_cleans_desktop_session_targets(tmp_path):
         {"DesktopSession": {"StartOnOpen": [hsr_uid, other], "Targets": [hsr_uid]}},
     )
 
-    assert retire_legacy_hsr_configs(tmp_path) == ["星铁"]
+    assert retire_legacy_hsr_configs(
+        tmp_path, backup_dir=tmp_path / "backup/migrations"
+    ) == ["星铁"]
 
     desktop = io.read_dict_file(setting)["DesktopSession"]
     assert desktop["StartOnOpen"] == [other]
@@ -119,7 +139,7 @@ def test_retire_keeps_active_files_when_backup_fails(tmp_path, monkeypatch):
 
     monkeypatch.setattr(io, "atomic_write", fail)
     with pytest.raises(PermissionError):
-        retire_legacy_hsr_configs(tmp_path)
+        retire_legacy_hsr_configs(tmp_path, backup_dir=tmp_path / "backup/migrations")
     assert path.read_bytes() == original
 
 
@@ -130,9 +150,12 @@ def test_retire_without_hsr_does_not_touch_files(tmp_path):
         _collection("MaaConfig", {str(uuid4()): {"Info": {"Name": "方舟"}}}),
     )
     before = path.read_bytes()
-    assert retire_legacy_hsr_configs(tmp_path) == []
+    assert (
+        retire_legacy_hsr_configs(tmp_path, backup_dir=tmp_path / "backup/migrations")
+        == []
+    )
     assert path.read_bytes() == before
-    assert not (tmp_path / "retired-hsr-configs").exists()
+    assert not (tmp_path / "backup/migrations/retired-hsr-configs").exists()
 
 
 def test_legacy_json_drops_hsr_and_retire_cleans_its_queue(tmp_path):
@@ -147,7 +170,7 @@ def test_legacy_json_drops_hsr_and_retire_cleans_its_queue(tmp_path):
     scripts = {
         "instances": [
             {"uid": hsr_uid, "type": "HSRConfig"},
-            {"uid": maa_uid, "type": "GeneralConfig"},
+            {"uid": maa_uid, "type": "SampleConfig"},
         ],
         hsr_uid: {"Info": {"Name": "星铁"}},
         maa_uid: {"Info": {"Name": "通用", "RootPath": "D:/repo"}},
@@ -171,13 +194,13 @@ def test_legacy_json_drops_hsr_and_retire_cleans_its_queue(tmp_path):
     )
     assert required_adapter_plugins(tmp_path) == {}
 
-    from app.models.config import GeneralConfig
+    from tests.support.script_adapter import SampleConfig
 
-    collection = ConfigCollection.build([GeneralConfig])
+    collection = ConfigCollection.build([SampleConfig])
     converted = convert_legacy(scripts, collection, script_collection=True)
-    assert converted["order"] == [{"uid": maa_uid, "type": "GeneralConfig"}]
+    assert converted["order"] == [{"uid": maa_uid, "type": "SampleConfig"}]
     assert list(converted["data"]) == [maa_uid]
-    assert converted["data"][maa_uid]["Info"]["Name"] == "通用"
+    assert converted["data"][maa_uid]["info"]["name"] == "通用"
 
     # JSON 原件保留在归档目录，退役时据此清理队列引用。
     archive = tmp_path / "legacy-json"
@@ -203,7 +226,9 @@ def test_legacy_json_drops_hsr_and_retire_cleans_its_queue(tmp_path):
             },
         ),
     )
-    assert retire_legacy_hsr_configs(tmp_path) == ["星铁"]
+    assert retire_legacy_hsr_configs(
+        tmp_path, backup_dir=tmp_path / "backup/migrations"
+    ) == ["星铁"]
     queue = io.read_dict_file(tmp_path / "queues.yaml")["data"][qid]["QueueItem"]
     assert [item["uid"] for item in queue["order"]] == [maa_item]
     assert list(queue["data"]) == [maa_item]
@@ -250,7 +275,10 @@ def test_retire_keeps_migrated_script_with_legacy_uid(tmp_path):
     scripts_before = (tmp_path / "scripts.yaml").read_bytes()
     queues_before = (tmp_path / "queues.yaml").read_bytes()
 
-    assert retire_legacy_hsr_configs(tmp_path) == []
+    assert (
+        retire_legacy_hsr_configs(tmp_path, backup_dir=tmp_path / "backup/migrations")
+        == []
+    )
     assert (tmp_path / "scripts.yaml").read_bytes() == scripts_before
     assert (tmp_path / "queues.yaml").read_bytes() == queues_before
 
@@ -295,7 +323,9 @@ def test_retire_resumes_after_interrupted_reference_cleanup(tmp_path):
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(io, "write_file", interrupt)
         with pytest.raises(OSError, match="中断"):
-            retire_legacy_hsr_configs(tmp_path)
+            retire_legacy_hsr_configs(
+                tmp_path, backup_dir=tmp_path / "backup/migrations"
+            )
 
     assert io.read_dict_file(tmp_path / "queues.yaml")["data"][qid]["QueueItem"] == {
         "order": [],
@@ -308,6 +338,11 @@ def test_retire_resumes_after_interrupted_reference_cleanup(tmp_path):
     assert "HSRConfig" in (tmp_path / "scripts.yaml").read_text(encoding="utf-8")
 
     # 重启后继续完成：仍能找到旧托管并移除，不依赖完成标记。
-    assert retire_legacy_hsr_configs(tmp_path) == ["星铁"]
+    assert retire_legacy_hsr_configs(
+        tmp_path, backup_dir=tmp_path / "backup/migrations"
+    ) == ["星铁"]
     assert io.read_dict_file(tmp_path / "scripts.yaml")["order"] == []
-    assert retire_legacy_hsr_configs(tmp_path) == []
+    assert (
+        retire_legacy_hsr_configs(tmp_path, backup_dir=tmp_path / "backup/migrations")
+        == []
+    )

@@ -19,15 +19,8 @@ from __future__ import annotations
 
 from app.models.config import CLASS_BOOK
 from app.task.registration import ScriptCapabilities, build_script_capabilities
-from app.utils.common.startup_timing import startup_stage
 
 
 def build_builtin_script_capabilities() -> ScriptCapabilities:
     """装配宿主当前内置的专项能力。"""
-    with startup_stage("后端/专项注册导入/general.registration"):
-        from app.task.general.registration import REGISTRATION as general
-    capabilities = build_script_capabilities(
-        (general,),
-        expected_types=CLASS_BOOK.values(),
-    )
-    return capabilities
+    return build_script_capabilities((), expected_types=CLASS_BOOK.values())

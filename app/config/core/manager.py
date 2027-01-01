@@ -10,7 +10,12 @@ import threading
 import weakref
 from collections import deque
 from collections.abc import Callable, Iterable, Iterator
-from contextlib import asynccontextmanager, contextmanager, nullcontext
+from contextlib import (
+    AbstractAsyncContextManager,
+    asynccontextmanager,
+    contextmanager,
+    nullcontext,
+)
 from contextvars import ContextVar, copy_context
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -22,6 +27,7 @@ from app.utils import get_logger
 from app.utils import io as _utils_io
 
 from ..errors import ConfigAggregateError, ConfigPersistenceError, ReportableError
+from .remote import commit_receipt, current_bridge
 
 logger = get_logger("配置持久化")
 trigger_logger = get_logger("配置触发器")
@@ -206,6 +212,8 @@ def _trigger_error_text(error: BaseException | None) -> str:
         raw = str(cause)
         if raw and raw in text:
             return text.replace(raw, _trigger_error_text(cause))
+    if not text and error is not None:
+        return type(error).__name__
     return text
 
 
@@ -295,6 +303,8 @@ class ConfigManager:
 
     def is_persisted(self, node: ConfigNode) -> bool:
         """当前工作区、已提交内存与根文件是否同步。"""
+        if node._remote is not None:
+            return node._remote.query(node, "persisted")
         record = self._roots.get(node.uid)
         if record is None or record.node is not node:
             return False
@@ -354,6 +364,8 @@ class ConfigManager:
         """按配置 UUID 定位触发器实际作用的配置。"""
         from .entry import ConfigEntry
 
+        if (bridge := current_bridge()) is not None:
+            return bridge.trigger_target(config_uid)
         pending = list(self.iter_persist_roots())
         while pending:
             node = pending.pop()
@@ -365,6 +377,10 @@ class ConfigManager:
     @contextmanager
     def collect_trigger_tasks(self, entry: ConfigEntry) -> Iterator[dict[str, UUID]]:
         """只收集本次更新实际受理的任务，兼容覆写 update 的配置类型。"""
+        if entry._remote is not None:
+            with entry._remote.collect_trigger_tasks(entry) as received:
+                yield received
+            return
         tasks: dict[str, UUID] = {}
         # 后台任务会复制上下文，仅当前写入者可以追加回执。
         owner = execution_owner()
@@ -379,6 +395,8 @@ class ConfigManager:
                 self._trigger_receipts[owner] = previous
 
     def trigger_cancelling(self, uid: UUID) -> bool:
+        if (bridge := current_bridge()) is not None:
+            return bridge.trigger_cancelling(uid)
         current = self._triggers.get(uid)
         return current is not None and current.handle.cancelling()
 
@@ -386,6 +404,11 @@ class ConfigManager:
         self, entry: ConfigEntry, group: str, field: str, value: bool | None
     ) -> None:
         """事务内推迟到根提交之后受理，回滚不产生回执。"""
+        if entry._remote is not None:
+            entry._remote.trigger(
+                node=entry, group=group, field=field, value=value, direct=False
+            )
+            return
         if value is None:
             return
         if (ctx := self.current) is not None:
@@ -422,6 +445,10 @@ class ConfigManager:
 
         if remote_plugin_change_denied(entry, group, field):
             raise TriggerUnavailable(REMOTE_PLUGIN_CHANGE_UNAVAILABLE)
+        if entry._remote is not None:
+            return entry._remote.trigger(
+                node=entry, group=group, field=field, value=value, direct=True
+            )
         value = validate_trigger_command(value)
         handler_name = type(entry)._cfg_trigger_specs.get((group, field))
         if handler_name is None:
@@ -517,8 +544,15 @@ class ConfigManager:
             task.add_done_callback(finished)
         return uid
 
+    def iter_trigger_entries(self) -> Iterator[tuple[UUID, ConfigEntry]]:
+        """宿主按配置节点过滤可见任务，无需向调用方暴露后台句柄。"""
+        for uid, running in self._triggers.items():
+            yield uid, running.entry
+
     @property
     def active_trigger_count(self) -> int:
+        if (bridge := current_bridge()) is not None:
+            return bridge.active_trigger_count()
         return len(self._triggers)
 
     def in_active_trigger(self, *, require_finish_on_cancel: bool) -> bool:
@@ -587,6 +621,8 @@ class ConfigManager:
     # ──────────────── ref 池（仅 Collection）────────────────
 
     def register_collection(self, name: str, col: ConfigCollection[Any]) -> None:
+        if col._remote is not None:
+            return col._remote.registration(col, "register_collection", name)
         self._require_registration(col)
         with self._execution_gate_sync():
             if col.deleted:
@@ -607,11 +643,15 @@ class ConfigManager:
 
         if not isinstance(col, ConfigCollection):
             return False
+        if col._remote is not None:
+            return col._remote.query(col, "registered_collection")
         return any(c is col for c in self._collections.values())
 
     # ──────────────── 持久化根（file=）────────────────
 
     def register_root(self, node: ConfigNode, path: Path) -> None:
+        if node._remote is not None:
+            return node._remote.registration(node, "register_root", str(path))
         self._require_registration(node)
         with self._execution_gate_sync():
             if node.deleted:
@@ -637,6 +677,8 @@ class ConfigManager:
         供插件配置等临时根在禁用后离开 ``flush`` / 防抖扫描集。
         调用方须先 ``commit`` 并完成对该根的落盘，再 unregister。
         """
+        if node._remote is not None:
+            return node._remote.registration(node, "unregister_root")
         self._require_registration(node)
         with self._execution_gate_sync():
             with self._execution_condition:
@@ -646,14 +688,21 @@ class ConfigManager:
                     self._save_failures.pop(node.uid, None)
 
     def get_file(self, root: ConfigNode) -> Path | None:
+        if root._remote is not None:
+            return root._remote.query(root, "file")
         rec = self._roots.get(root.uid)
         return rec.path if rec is not None and rec.node is root else None
 
     def is_persist_root(self, node: ConfigNode) -> bool:
+        if node._remote is not None:
+            return node._remote.query(node, "persist_root")
         rec = self._roots.get(node.uid)
         return rec is not None and rec.node is node
 
     def iter_persist_roots(self) -> Iterator[ConfigNode]:
+        if (bridge := current_bridge()) is not None:
+            yield from bridge.iter_persist_roots()
+            return
         for rec in list(self._roots.values()):
             yield rec.node
 
@@ -666,6 +715,8 @@ class ConfigManager:
         Args:
             target: 导出目录，保留注册文件相对公共父目录的路径结构。
         """
+        if (bridge := current_bridge()) is not None:
+            return await bridge.export(target)
         if self.in_transaction:
             raise RuntimeError("事务或初始化内不能导出，请在事务结束后导出")
         async with self.execution_gate():
@@ -705,6 +756,13 @@ class ConfigManager:
                 _utils_io.write_file(destination, payload)
 
     # ──────────────── 全局执行入口 ────────────────
+
+    @property
+    def owns_execution(self) -> bool:
+        """包括事务已回退但仍持有写入口的资源清理阶段。"""
+        if (bridge := current_bridge()) is not None:
+            return bridge.owns_execution()
+        return self._execution_owner is execution_owner()
 
     def _enter_execution(self, waiter: _ExecutionWaiter) -> bool:
         """调用方持有 Condition；新申请不得绕过已经排队的等待者。"""
@@ -754,13 +812,25 @@ class ConfigManager:
                 break
             return completed
 
+    def execution_gate(self, *, wait: bool = True) -> AbstractAsyncContextManager[None]:
+        """按真实执行者重入。跨进程调用的入口和配置事务必须由同一执行者持有。"""
+        if (bridge := current_bridge()) is not None:
+            return bridge.execution_gate(wait=wait)
+        return self._local_execution_gate(wait=wait)
+
     @asynccontextmanager
-    async def execution_gate(self) -> AsyncGenerator[None, None]:
-        """按真实执行者重入；排队时不持节点锁，取消后归还已交接的资格。"""
+    async def _local_execution_gate(
+        self, *, wait: bool = True
+    ) -> AsyncGenerator[None, None]:
+        """排队时不持节点锁，取消后归还已交接的资格。"""
         waiter = _ExecutionWaiter(execution_owner())
         with self._execution_condition:
             entered = self._enter_execution(waiter)
             if not entered:
+                if not wait:
+                    raise RuntimeError(
+                        "执行入口已占用，请使用异步 transaction，不能阻塞事件循环"
+                    )
                 waiter.future = asyncio.get_running_loop().create_future()
                 self._execution_waiters.append(waiter)
         if not entered:
@@ -813,7 +883,10 @@ class ConfigManager:
 
     @property
     def in_transaction(self) -> bool:
-        return self.current is not None
+        if self.current is not None:
+            return True
+        bridge = current_bridge()
+        return bridge is not None and bridge.in_transaction()
 
     @property
     def current(self) -> TransactionContext | None:
@@ -841,6 +914,9 @@ class ConfigManager:
     def _register_callback(
         self, callback: TransactionCallback, *, rollback: bool
     ) -> TransactionCallback:
+        if (bridge := current_bridge()) is not None and self._txn.get() is None:
+            bridge.register(callback, rollback=rollback)
+            return callback
         boundary = self._txn.get()
         if (
             boundary is None
@@ -947,9 +1023,24 @@ class ConfigManager:
 
     @asynccontextmanager
     async def transaction(
-        self, *, new_boundary: bool = False
+        self,
+        *,
+        new_boundary: bool = False,
+        _local: bool = False,
+        _synchronous: bool = False,
+        _wait: bool = True,
     ) -> AsyncGenerator[None, None]:
         """默认加入当前事务；新边界成功向父层合并，只有根事务发布 live。"""
+        if not _local and (bridge := current_bridge()) is not None:
+            await bridge.begin(new_boundary=new_boundary)
+            try:
+                yield
+            except BaseException:
+                await bridge.end(commit=False)
+                raise
+            else:
+                await bridge.end(commit=True)
+            return
         parent = self.current
         if parent is not None and not new_boundary:
             yield
@@ -957,8 +1048,10 @@ class ConfigManager:
         caller = self._txn.get()
         need_save = False
         ctx: TransactionContext | None = None
-        async with self.execution_gate() if parent is None else nullcontext():
-            ctx = TransactionContext(parent=parent)
+        async with (
+            self._local_execution_gate(wait=_wait) if parent is None else nullcontext()
+        ):
+            ctx = TransactionContext(parent=parent, asynchronous=not _synchronous)
             if caller is not None and caller.owner is ctx.owner:
                 ctx.finishing_callbacks = caller.finishing_callbacks
             token = self._txn.set(ctx)
@@ -988,9 +1081,19 @@ class ConfigManager:
 
     @contextmanager
     def transaction_sync(
-        self, *, new_boundary: bool = False
+        self, *, new_boundary: bool = False, _local: bool = False
     ) -> Generator[None, None, None]:
         """同步等价入口；事件循环内竞争时拒绝阻塞，工作线程可以排队。"""
+        if not _local and (bridge := current_bridge()) is not None:
+            bridge.begin_sync(new_boundary=new_boundary)
+            try:
+                yield
+            except BaseException:
+                bridge.end_sync(commit=False)
+                raise
+            else:
+                bridge.end_sync(commit=True)
+            return
         parent = self.current
         if parent is not None and not new_boundary:
             yield
@@ -1066,6 +1169,9 @@ class ConfigManager:
                         record.loaded_revision = record.revision
                     need_save = True
         ctx.committed = True
+        receipt = commit_receipt.get()
+        if ctx.parent is None and receipt is not None and receipt.owner is ctx.owner:
+            receipt.published = True
         return need_save
 
     def ROLLBACK(self, ctx: TransactionContext) -> None:
@@ -1087,7 +1193,7 @@ class ConfigManager:
     @asynccontextmanager
     async def node_commit(self, node: ConfigNode) -> AsyncGenerator[None, None]:
         """完整批次先取得全局入口，再取节点锁；同执行者嵌套重入。"""
-        async with self.execution_gate():
+        async with self._local_execution_gate():
             if self.in_node_commit(node):
                 yield
                 return
@@ -1204,7 +1310,7 @@ class ConfigManager:
                     pass
                 else:
                     continue
-            async with self.execution_gate():
+            async with self._local_execution_gate():
                 due = self._next_save_due()
                 if due is None or due > self._clock():
                     continue
@@ -1262,13 +1368,17 @@ class ConfigManager:
             logger.error(f"配置保存自动重试已耗尽：{record.path}")
 
     async def _debounced_save_impl(
-        self, *, full: bool = True, force: bool = False
+        self,
+        *,
+        full: bool = True,
+        force: bool = False,
+        written: set[Path] | None = None,
     ) -> list[ConfigPersistenceError]:
         """调用方持执行入口；逐根隔离失败，同步原子写入期间不让出稳定状态。"""
         errors: list[ConfigPersistenceError] = []
-        for root in self.iter_persist_roots():
-            record = self._roots.get(root.uid)
-            if record is None or record.node is not root:
+        for record in list(self._roots.values()):
+            root = record.node
+            if self._roots.get(root.uid) is not record:
                 continue
             failure = self._save_failures.get(root.uid)
             if failure is None and record.persisted_revision == record.revision:
@@ -1311,6 +1421,8 @@ class ConfigManager:
                     != payload
                 ):
                     _utils_io.write_file(record.path, payload)
+                    if written is not None:
+                        written.add(record.path.absolute())
             except Exception as exc:
                 if self._roots.get(root.uid) is not record:
                     continue
@@ -1325,8 +1437,10 @@ class ConfigManager:
                     logger.info(f"配置保存已恢复：{record.path}")
         return errors
 
-    async def flush(self) -> None:
+    async def flush(self, *, written: set[Path] | None = None) -> None:
         """跳过防抖并尝试全部根；成功代表本轮已写盘，区别于内存 commit。"""
+        if (bridge := current_bridge()) is not None:
+            return await bridge.flush(written=written)
         if self.in_transaction:
             raise RuntimeError("事务或信号回调内不能 flush，请在事务结束后保存")
         try:
@@ -1334,7 +1448,9 @@ class ConfigManager:
                 with self._execution_condition:
                     self._save_requested = False
                 try:
-                    errors = await self._debounced_save_impl(force=True)
+                    errors = await self._debounced_save_impl(
+                        force=True, written=written
+                    )
                 except BaseException:
                     with self._execution_condition:
                         self._save_requested = True

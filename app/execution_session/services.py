@@ -58,6 +58,7 @@ class WorkerPlugin:
         self.services = _WorkerServiceView(registry)
         self._script_decls: dict[type, Any] = {}
         self._game_leases: dict[object, tuple[GameEntry, str | None]] = {}
+        self._game_controls: dict[str, Any] = {}
 
     def bind_registry(self, registry: ServiceRegistry) -> None:
         self.services._registry = registry

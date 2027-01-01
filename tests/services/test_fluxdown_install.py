@@ -273,7 +273,7 @@ def test_install_from_allows_junction_data_dir_and_rejects_managed_junction(
     for name in install._REQUIRED_BINARIES:
         (extracted / name).write_bytes(b"v1-binary")
 
-    monkeypatch.setattr(install.Config, "data_path", junction_data)
+    monkeypatch.setattr(install.Config, "cache_path", junction_data)
     try:
         # 1. 上游 data 目录通过 Junction 迁盘：首装必须成功。
         target = install._install_from(extracted)
@@ -303,7 +303,7 @@ def test_install_from_allows_junction_data_dir_and_rejects_managed_junction(
         assert set(outside.iterdir()) == {sentinel}
         remove_tree(managed_link, missing_ok=True)
 
-        # 3b. 受管根 data/fluxdown 自身是 Junction：拒绝发布且不触碰外部目录。
+        # 3b. 受管根 cache/fluxdown 自身是 Junction：拒绝发布且不触碰外部目录。
         remove_tree(junction_data / "fluxdown", missing_ok=True)
         subprocess.run(
             [

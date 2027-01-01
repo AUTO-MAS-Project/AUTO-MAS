@@ -22,19 +22,22 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal
 
 from pydantic import (
     BaseModel,
     BeforeValidator,
     Field,
+    SerializationInfo,
     StringConstraints,
+    field_serializer,
     field_validator,
 )
 
 from app.config import (
     ConfigCollection,
     ConfigGroup,
+    ExportContext,
     UiVisibility,
     collection,
     encrypted,
@@ -111,13 +114,32 @@ class GlobalConfig(DomainEntry):
             le=9999,
             description="下载缓存容量上限（MB），超限时仅回收零引用文件",
         )
+        baseline_cache_mb: int = Field(
+            default=2048,
+            ge=256,
+            le=16384,
+            description="共享增量基线缓存容量上限（MB），支持 stable 基线保护",
+        )
         attempts: int = Field(default=3, ge=1, description="网络失败最大尝试次数")
         retry_delay: float = Field(default=1, ge=0, description="下载重试退避初始秒数")
+        prefetch_max_running: int = Field(
+            default=2,
+            ge=1,
+            le=8,
+            description="后台预下载最大并发槽位",
+        )
+        prefetch_rate_limit_enabled: bool = Field(
+            default=True,
+            description="是否启用后台预下载限速，避免游戏期间抢占带宽",
+        )
+        prefetch_rate_limit_kbps: int = Field(
+            default=1024,
+            ge=0,
+            le=1048576,
+            description="后台预下载限速（KB/s，默认 1024 即 1 MB/s，0 表示不限速）",
+        )
 
     class UvFields(ConfigGroup):
-        preferred_mirror: Annotated[str, ui(visibility=UiVisibility.HIDE)] = Field(
-            default="", description="插件安装最近成功的 PyPI 镜像"
-        )
         resolution_cache: Annotated[bool, ui(visibility=UiVisibility.HIDE)] = Field(
             default=True,
             description="缓存插件依赖解析结果，关闭后每次安装都会重新解析",
@@ -180,12 +202,51 @@ class GlobalConfig(DomainEntry):
 
         ShareAppearanceUploads: JsonDictString = Field(
             default_factory=lambda: "{}",
-            description="分享站外观上传记录：{用户名: {外观 ID: {fileId, fileKey, displayName, updatedAt}}}",
+            description="AUTO-MAS 数据中心外观上传记录：{用户名: {外观 ID: {fileId, fileKey, displayName, updatedAt}}}",
         )
 
     Data: Annotated[DataFields, ui(visibility=UiVisibility.HIDE)] = Field(
         default_factory=DataFields
     )
+
+    @classmethod
+    def normalize_payload(cls, data: dict[str, Any]) -> dict[str, Any]:
+        data = super().normalize_payload(data)
+        # 旧私有区显式为空时标记为不可读。缺少整个分组才表示从未保存过。
+        saved = data.get("WindowsCredentials", {})
+        if saved is None or saved == []:
+            data["WindowsCredentials"] = {"DesktopSession": None, "LocalRdp": None}
+        return data
+
+    class WindowsCredentialFields(ConfigGroup):
+        # 整个通道为 None 表示旧存储损坏，桌面分身单个账户为 None 表示已验证免密。
+        # 字符串已经由 Windows LOCAL=user 保护，不能再按普通可导出密码处理。
+        DesktopSession: Annotated[
+            dict[str, str | dict[str, Literal["credssp"]] | None] | None,
+            legacy(group="WindowsCredentials", name="desktop-session"),
+        ] = Field(
+            default_factory=dict, repr=False, description="当前用户的桌面分身登录方式"
+        )
+        LocalRdp: Annotated[
+            dict[str, str] | None,
+            legacy(group="WindowsCredentials", name="local-rdp"),
+        ] = Field(
+            default_factory=dict, repr=False, description="本地通道的 Windows 登录密文"
+        )
+
+        @field_serializer("DesktopSession", "LocalRdp", when_used="json")
+        def _persist_only(
+            self, value: dict | None, info: SerializationInfo
+        ) -> dict | None:
+            return (
+                value
+                if ExportContext.from_dump(info.context).audience == "persist"
+                else {}
+            )
+
+    WindowsCredentials: Annotated[
+        WindowsCredentialFields, ui(visibility=UiVisibility.HIDE)
+    ] = Field(default_factory=WindowsCredentialFields, repr=False)
 
     class DesktopSessionFields(ConfigGroup):
         SuppressStartupApps: bool = Field(
@@ -389,6 +450,10 @@ class GlobalConfig(DomainEntry):
 
         IfSelfStart: bool = Field(
             default_factory=lambda: False, description="是否自动启动"
+        )
+
+        SelfStartDelayMinutes: int = Field(
+            default=0, ge=0, le=120, strict=True, description="登录后延迟自启的分钟数"
         )
 
     Start: StartFields = Field(default_factory=StartFields)

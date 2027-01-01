@@ -751,7 +751,7 @@ def test_failed_non_elevated_receipt_is_reported_and_retried(helper, tmp_path):
     repair.IS_ELEVATED = False
     record = pending.save("lsm_access_denied", _PLAN, (_LOCAL_RDP,), {})
     del store[pending._BOOT, "BootToken"]
-    blocked = tmp_path / "config"
+    blocked = tmp_path / "state"
     blocked.write_bytes(b"not a directory")
     events = []
 

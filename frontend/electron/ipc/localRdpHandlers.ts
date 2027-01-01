@@ -1,4 +1,4 @@
-import { app, BrowserWindow, dialog, ipcMain } from 'electron'
+import { app, BrowserWindow, dialog, ipcMain, net } from 'electron'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import type { AppConfirmation } from '../services/desktopSessionProtocol'
@@ -8,9 +8,12 @@ import { previewSurface } from '../services/localPreviewSurface'
 import { randomUUID } from 'node:crypto'
 import { getLocalApiEndpoint } from './initializationHandlers'
 import { isApplicationWindowSender } from './analyticsHandlers'
-import { createSessionPreviewWindow } from '../services/sessionPreviewWindow'
 import {
-  guardSessionPreviewClose,
+  bindSessionPreviewLifecycle,
+  createSessionPreviewWindow,
+  revealSessionPreview,
+} from '../services/sessionPreviewWindow'
+import {
   previewHostRequest,
   retirePreviewWindow,
   PreviewReleased,
@@ -18,6 +21,16 @@ import {
 import { desktopSessionControlToken } from '../services/desktopSessionControl'
 import { startTemporaryChannelTask } from '../services/temporarySessionTasks'
 import { getBackendOwnership, getDevelopmentServerUrl } from '../services/instanceConfig'
+import { getAppRoot } from '../services/environmentService'
+import {
+  resolveLocalRdpComponentRoot,
+  resolveRuntimeDirectories,
+} from '../services/runtime/launchConfig'
+import { createNetRequestFetch } from '../services/onlineAppearanceFetch'
+import {
+  createLocalRdpComponentService,
+  LocalRdpComponentError,
+} from '../services/localRdpComponentService'
 import type {
   PreviewPrompt,
   PreviewAnswer,
@@ -25,7 +38,9 @@ import type {
   LocalRdpPreviewState,
 } from '../services/localRdpPreviewProtocol'
 import type {
+  ChildSessionState,
   LocalRdpChannel,
+  LocalRdpComponentResult,
   LocalRdpResolution,
   LocalRdpState,
 } from '../services/localRdpProtocol'
@@ -79,7 +94,8 @@ export function registerLocalRdp(
   quitPending: () => boolean = () => false,
   preferences: () => LocalRdpPreviewPreferences = () => ({}),
   icon?: string,
-  confirmInApp?: (owner: BrowserWindow, copy: AppConfirmation) => Promise<boolean | null>
+  confirmInApp?: (owner: BrowserWindow, copy: AppConfirmation) => Promise<boolean | null>,
+  componentService?: ReturnType<typeof createLocalRdpComponentService>
 ): {
   readonly pendingSystemOperations: boolean
   waitForSystemOperations: () => Promise<void>
@@ -93,6 +109,44 @@ export function registerLocalRdp(
   let statusTimer: NodeJS.Timeout | undefined
   let appQuitting = false
   const nativePromptAbort = new AbortController()
+  let components = componentService
+
+  function getComponentService(): ReturnType<typeof createLocalRdpComponentService> {
+    if (components) return components
+    components = createLocalRdpComponentService({
+      fetch: createNetRequestFetch(net),
+      targetBaseDir: () => resolveLocalRdpComponentRoot(getAppRoot()),
+      versionFilePaths: () => {
+        const appRoot = getAppRoot()
+        const repoRoot = resolveRuntimeDirectories(appRoot).repo ?? join(appRoot, 'repo')
+        return [
+          join(repoRoot, 'res', 'local-rdp-version.txt'),
+          join(appRoot, 'repo', 'res', 'local-rdp-version.txt'),
+          join(appRoot, 'res', 'local-rdp-version.txt'),
+          ...(process.resourcesPath ? [join(process.resourcesPath, 'local-rdp-version.txt')] : []),
+        ]
+      },
+      assertIdle: async () => {
+        if (appQuitting || quitPending()) throw new Error('session_app_transition')
+        if (previews.size > 0) throw new Error('local_session_mode_busy')
+        try {
+          const snapshot = await host<LocalRdpState>('local-preview/state')
+          if (
+            snapshot.busy ||
+            snapshot.channels.some(channel => channel.phase !== 'idle' && channel.phase !== 'error')
+          ) {
+            throw new Error('local_session_mode_busy')
+          }
+        } catch (error) {
+          if (error instanceof Error && error.message === 'local_session_mode_busy') {
+            throw error
+          }
+          // 后端暂不可达时仍允许从主进程完成组件补齐。
+        }
+      },
+    })
+    return components
+  }
 
   // 系统设置类操作已受理后必须结算，关闭/重启应用不能提前强杀宿主或释放互斥占用。
   function trackSystem<T>(task: Promise<T>): Promise<T> {
@@ -139,6 +193,7 @@ export function registerLocalRdp(
   function finalizePreviewForQuit(): void {
     appQuitting = true
     nativePromptAbort.abort()
+    components?.cancelDownload()
     if (statusTimer) clearTimeout(statusTimer)
     statusTimer = undefined
     // The backend has already finished its session policy. Never ask it again.
@@ -294,9 +349,7 @@ export function registerLocalRdp(
 
   function reveal(preview: Preview) {
     preview.shown = true
-    if (preview.window.isMinimized()) preview.window.restore()
-    preview.window.show()
-    preview.window.focus()
+    revealSessionPreview(preview.window)
     watchWindows()
   }
 
@@ -344,14 +397,13 @@ export function registerLocalRdp(
       released: false,
     }
     previews.set(id, preview)
-    window.webContents.on('render-process-gone', () => cancelPrompt(preview))
-    window.webContents.on('did-start-loading', () => cancelPrompt(preview))
-    window.once('closed', () => cancelPrompt(preview))
-    window.on('unresponsive', () => cancelPrompt(preview))
-    guardSessionPreviewClose(
-      window,
-      () => preview.released || appQuitting,
-      async () => {
+    const cancel = () => cancelPrompt(preview)
+    window.webContents.on('did-start-loading', cancel)
+    bindSessionPreviewLifecycle(window, {
+      released: () => preview.released || appQuitting,
+      rendererGone: cancel,
+      unresponsive: cancel,
+      requestClose: async () => {
         if (quitPending() || preview.retiring) return
         if (!preview.connected) {
           await waitOnHost(id, preview, detach(id, preview))
@@ -440,13 +492,14 @@ export function registerLocalRdp(
         } finally {
           restore()
         }
-      }
-    )
-    window.on('closed', () => {
-      if (previews.get(id) === preview) previews.delete(id)
-      if (!preview.released && !preview.detaching && !appQuitting) {
-        void detach(id, preview).catch(() => undefined)
-      }
+      },
+      closed: () => {
+        cancel()
+        if (previews.get(id) === preview) previews.delete(id)
+        if (!preview.released && !preview.detaching && !appQuitting) {
+          void detach(id, preview).catch(() => undefined)
+        }
+      },
     })
     try {
       if (devServer) await window.loadURL(toolbarUrl)
@@ -468,7 +521,9 @@ export function registerLocalRdp(
           parentPid: process.pid,
           resolution,
         },
-        preview.abort.signal
+        preview.abort.signal,
+        // 后端本地多用户会话申请最多等待 180 秒，另留预览挂接时间。
+        190000
       )
       // Detach can own the window even while its acknowledgement is in flight.
       if (
@@ -551,13 +606,62 @@ export function registerLocalRdp(
       const { mode } = await host<Pick<LocalRdpState, 'mode'>>('local-mode')
       return { supported: true, mode }
     }
+    if (action === 'componentStatus') return getComponentService().getStatus()
     if (!supported) throw new Error('local_preview_unavailable')
+    if (action === 'downloadComponent') {
+      if (appQuitting || quitPending()) throw new Error('session_app_transition')
+      const notifyStatus = (status: LocalRdpComponentResult) => {
+        const currentOwner = mainWindow()
+        if (
+          currentOwner &&
+          !currentOwner.isDestroyed() &&
+          !currentOwner.webContents.isDestroyed()
+        ) {
+          currentOwner.webContents.send('local-rdp:component-status', status)
+        }
+      }
+      return trackSystem(
+        getComponentService()
+          .downloadComponent(progress => {
+            const currentOwner = mainWindow()
+            if (
+              currentOwner &&
+              !currentOwner.isDestroyed() &&
+              !currentOwner.webContents.isDestroyed()
+            ) {
+              currentOwner.webContents.send('local-rdp:component-progress', progress)
+            }
+          })
+          .then(
+            status => {
+              notifyStatus({ ...status, outcome: 'installed' })
+              return status
+            },
+            error => {
+              const cancelled =
+                error instanceof LocalRdpComponentError &&
+                error.code === 'local_rdp_component_cancelled'
+              notifyStatus({
+                ...getComponentService().getStatus(),
+                outcome: cancelled ? 'cancelled' : 'failed',
+              })
+              throw error
+            }
+          )
+      )
+    }
+    if (action === 'cancelComponentDownload') return getComponentService().cancelDownload()
     const input = payload && typeof payload === 'object' ? payload : {}
     if (action === 'childState') {
       if (getBackendOwnership() !== 'owned') throw new Error('host_unavailable')
-      const result = await host<{ enabled?: boolean }>('local-mode/child')
-      if (typeof result.enabled !== 'boolean') throw new Error('session_mode_unknown')
-      return { enabled: result.enabled }
+      const { enabled, session } = await host<Partial<ChildSessionState>>('local-mode/child')
+      if (
+        typeof enabled !== 'boolean' ||
+        !session ||
+        !['none', 'unmanaged', 'connected', 'busy'].includes(session)
+      )
+        throw new Error('session_mode_unknown')
+      return { enabled, session }
     }
     if (action === 'disableChildForSwitch' || action === 'enableChild') {
       if (!('expectedMode' in input) || input.expectedMode !== 'desktop-session') {

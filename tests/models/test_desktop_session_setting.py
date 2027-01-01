@@ -52,6 +52,17 @@ async def test_targets_round_trip_through_setting_api(monkeypatch, tmp_path):
         "StartOnOpen": [queue, script],
     }
 
+    result = await update_script(
+        SettingUpdateIn.model_validate(
+            {"data": {"DesktopSession": {"SuppressStartupApps": False}}}
+        )
+    )
+    assert result.code == 200, result.message
+    await activate_config(setting)
+    saved = config_io.read_dict_file(path)["DesktopSession"]
+    assert saved["SuppressStartupApps"] is False
+    assert saved["StartOnOpen"] == [queue, script]
+
 
 @pytest.mark.parametrize(
     ("field", "targets"),

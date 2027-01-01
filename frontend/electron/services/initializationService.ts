@@ -35,6 +35,7 @@ import { StartupHandoff } from './startupHandoff'
 import { hasStartupOperation } from './startupOperation'
 import type { StartupRetry, StartupPlan } from './runtime/pluginConflictReport'
 import { canRetryStartup } from './startupRecovery'
+import { StartupRetries, temporaryError } from './startupRetry'
 import { localStartupAttempt, inStartupOperation } from './startupHardware/monitor'
 const logger = getLogger('初始化服务')
 
@@ -97,6 +98,13 @@ export interface InitializationResult {
   runtimeFailure?: BackendStartResult['runtimeFailure']
 }
 
+interface StartupPreferences {
+  version: string
+  initializedVersion?: string
+  autoUpdate: boolean
+  autoStart?: boolean
+}
+
 interface DesktopStartupAttempt {
   attempt: number
   durationMs: number
@@ -127,7 +135,7 @@ export class InitializationService {
       throw new Error('启动方案已变化')
     this.pendingPlan.finish(accepted)
   }
-  private startupPreferences?: { version: string; initializedVersion?: string; autoUpdate: boolean }
+  private startupPreferences?: StartupPreferences
   private startupInstallBlock: string | null = null
   private desktopState: {
     runtimeMode: RuntimeLaunchMode
@@ -144,7 +152,7 @@ export class InitializationService {
 
   /** 进程拥有启动任务；晚到的窗口读取快照并接回同一结果，包括失败。 */
   startDesktopStartup(
-    preferences: { version: string; initializedVersion?: string; autoUpdate: boolean },
+    preferences: StartupPreferences,
     onProgress?: InitializationProgressCallback,
     retry?: StartupRetry
   ): Promise<InitializationResult> {
@@ -190,7 +198,8 @@ export class InitializationService {
               const progress = (
                 message: string,
                 transfer?: RuntimeProgressEvent,
-                startupPlan?: StartupPlan
+                startupPlan?: StartupPlan,
+                runtimeStatus: string | undefined = transfer?.status
               ) =>
                 publish({
                   stage: 'dependency',
@@ -201,7 +210,7 @@ export class InitializationService {
                   status: 'running',
                   message,
                   runtimeStage: transfer?.stage,
-                  runtimeStatus: transfer?.status,
+                  runtimeStatus,
                   item: transfer?.item,
                   source: transfer?.source,
                   current: transfer?.current,
@@ -226,7 +235,10 @@ export class InitializationService {
                     signal.addEventListener('abort', abort, { once: true })
                     progress('', undefined, plan)
                   })
-                }
+                },
+                new StartupRetries(preferences.autoStart === true, () =>
+                  progress('正在重新尝试启动', undefined, undefined, 'retrying')
+                )
               )
               currentHandoff = handoff
               this.handoff = handoff
@@ -244,11 +256,14 @@ export class InitializationService {
                 if (this.handoffCompletion === handoffCompletion) this.handoffCompletion = undefined
               })
               const result = await completion
+              if (this.closing) return this.cancelledStartup()
               state.attempts.push({ attempt: 1, durationMs: performance.now() - startedAt, result })
               return result
             }
           } catch (error) {
+            if (this.closing) return this.cancelledStartup()
             this.startupInstallBlock = error instanceof Error ? error.message : String(error)
+            const retryable = !!currentHandoff && !!temporaryError(error)
             return {
               success: false,
               completedStages: [],
@@ -256,7 +271,8 @@ export class InitializationService {
               code: 'STARTUP_BLOCKED',
               ...currentHandoff?.installNotice,
               error: this.startupInstallBlock,
-              retryable: false,
+              retryable,
+              remediation: retryable ? ['retry', 'open-log'] : undefined,
             }
           }
         }
@@ -360,7 +376,11 @@ export class InitializationService {
       return this.desktopStartup ?? Promise.resolve({ success: true, completedStages: ['backend'] })
     this.resetDesktopStartup()
     this.startupInstallBlock = null
-    return this.startDesktopStartup(this.startupPreferences, onProgress, retry)
+    return this.startDesktopStartup(
+      { ...this.startupPreferences, autoStart: false },
+      onProgress,
+      retry
+    )
   }
 
   get managedHandoff() {
@@ -393,7 +413,7 @@ export class InitializationService {
     return this.environmentOperation !== null || this.runtimeService?.isBusy === true
   }
 
-  localWindowExitProof(): symbol | undefined {
+  localWindowExitProof(allowUnknown = false): symbol | undefined {
     if (
       !this.ownsBackend ||
       this.closing ||
@@ -403,11 +423,14 @@ export class InitializationService {
       this.desktopState?.state === 'running'
     )
       return undefined
-    return this.backendService.localWindowExitProof()
+    return this.backendService.localWindowExitProof(allowUnknown)
   }
 
   reserveLocalWindowExit(proof: symbol): boolean {
-    if (this.localWindowExitProof() !== proof || !this.backendService.reserveLocalWindowExit(proof))
+    if (
+      this.localWindowExitProof(true) !== proof ||
+      !this.backendService.reserveLocalWindowExit(proof)
+    )
       return false
     this.closing = true
     this.shutdownRequested = true
@@ -453,14 +476,14 @@ export class InitializationService {
     this.shutdownRequested ||= shutdown
     this.closing = true
     this.handoff?.cancel()
-    const deadline = Date.now() + RUNTIME_STOP_TIMEOUT_MS + RUNTIME_KILL_WAIT_MS
     this.stopFlight = (async () => {
       const stop = async () => {
         if (reason) {
           const result = await this.backendService.stopBackendForApplicationExit(
             reason,
             automatic,
-            sessionPolicy
+            sessionPolicy,
+            shutdown && allowUncleanExit
           )
           if (!result.success) throw new Error(result.error || '无法停止后端')
           await this.runtimeService?.shutdown()
@@ -479,11 +502,12 @@ export class InitializationService {
           this.handoffCompletion,
           this.environmentOperation,
         ]),
-        Math.max(0, deadline - Date.now())
+        // 停止后端有独立时限，不能消耗其余环境操作的清理预算。
+        RUNTIME_STOP_TIMEOUT_MS + RUNTIME_KILL_WAIT_MS
       )
       if (!settled) throw new Error('无法确认运行环境操作已结束，请重试退出。')
       if (!result.success) {
-        // 只有最终强退可以接受已证实退出但未正常落盘的实例。安装、重启和正常停止仍返回失败。
+        // 无退出原因的最终清理只负责结束本地窗口。
         if (!shutdown || !allowUncleanExit || !result.processExited)
           throw new Error(result.error || '无法停止后端')
         logger.warn('后端已异常退出，仅结束前端，未确认数据落盘', result.termination)

@@ -1,12 +1,40 @@
-"""Low-frequency graphics diagnostics. Never log arbitrary native messages."""
+"""Local login and graphics diagnostics. Never log arbitrary native messages."""
 
 import re
+from datetime import datetime
 from time import monotonic
 
 _METRICS = re.compile(
     r"\b(live_sessions|load_addins|static_ch|dyn_ch|gfx_state|gfx_init|hw_compiled|hw_init|hwactive|hw_frames|sw_frames|decode_fail|recovery_pending|fallback|decode_error|decode_codec|decode_policy|decode_effective|teardown_stage)=(\d{1,16})\b"
 )
 _DECODER = re.compile(r"\bdecoder=\[(d3d11va|dxva2|software|ffmpeg|none)\]", re.I)
+
+
+def login_diagnostics(started: datetime, username: str, sid: str) -> dict:
+    """仅记录目标账户的失败码和同一时段的系统配置文件事件编号。"""
+    result: dict[str, object] = {}
+    try:
+        import win32api
+
+        from ..child_session.logon_events import recent_failure
+
+        account = f"{win32api.GetComputerName()}\\{username}"
+        failure = recent_failure(started, account, sid, remote=True)
+        if failure:
+            result["logonFailure"] = (failure["status"], failure["substatus"])
+    except Exception as exc:
+        result["logonQueryError"] = type(exc).__name__
+    try:
+        from ..child_session.system_diagnostics import recent_events
+
+        # 配置文件日志是系统范围的，只作时间线参考，不据此判断登录结果。
+        events = recent_events(
+            "Microsoft-Windows-User Profile Service/Operational", started
+        )
+        result["systemProfileEvents"] = [row["id"] for row in events["events"]]
+    except Exception as exc:
+        result["profileQueryError"] = type(exc).__name__
+    return result
 
 
 class PreviewDiagnostics:

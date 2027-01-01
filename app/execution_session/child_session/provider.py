@@ -184,6 +184,7 @@ class ChildSessionProvider:
             return
         if event["event"] in (
             "diagnostics",
+            "credential_verified",
             "repair_finished",
             "ready",
             "state",
@@ -231,11 +232,28 @@ class ChildSessionProvider:
         self.reader = asyncio.create_task(self._read(self.host.stdout))
         await self._event("ready")
 
-    async def _event(self, name: str) -> dict[str, Any]:
+    async def _event(
+        self, name: str, *, login: LoginReply | None = None
+    ) -> dict[str, Any]:
         while True:
             event = await self.events.get()
             if event["event"] in ("eof", "command_error"):
                 raise SessionUnavailable(event.get("code", "host_unavailable"))
+            if event["event"] == "credential_verified" and login is not None:
+                from . import credentials
+
+                try:
+                    await credentials.save(
+                        credentials.LoginChoice(login["authMode"], login["password"])
+                    )
+                except Exception:
+                    from app.utils import get_logger
+
+                    get_logger("桌面分身").warning(
+                        "无法保存 Windows 登录凭据，下次连接需重新输入"
+                    )
+                login = None
+                continue
             if event["event"] == "diagnostics":
                 checks = {row["code"]: row for row in event["checks"]}
                 source = next(
@@ -264,6 +282,14 @@ class ChildSessionProvider:
     async def send(self, action: str, **kwargs: Any) -> None:
         if not self.host or not self.host.stdin or self.host.returncode is not None:
             raise SessionUnavailable("session_closed")
+        if (
+            action == "connect"
+            and "authMode" not in kwargs
+            and "password" not in kwargs
+        ):
+            from .credentials import saved_login
+
+            kwargs.update(saved_login())
         self.host.stdin.write(json.dumps({"action": action, **kwargs}).encode() + b"\n")
         await self.host.stdin.drain()
 
@@ -402,13 +428,14 @@ class ChildSessionProvider:
             "resolution": "1080p",
             "interactive": True,
             "controlMode": mode,
-            "suppressStartupApps": Config.setting.DesktopSession.SuppressStartupApps,
             **preview,
+            "suppressStartupApps": Config.setting.DesktopSession.SuppressStartupApps,
         }
+        login: LoginReply | None = None
         while True:
             self._may_have_new_login = "adoptSessionId" not in command
             await self.send("connect", **command)
-            event = await self._event("state")
+            event = await self._event("state", login=login)
             code = event.get("code", "")
             if event["state"] == "connected":
                 self.size = tuple(event["size"])
@@ -437,6 +464,7 @@ class ChildSessionProvider:
             elif code in _AUTH_RETRY_CODES:
                 response = await self._ask("waiting_auth", deadline, code)
                 assert isinstance(response, dict)
+                login = response
                 command.update(response)
             else:
                 raise SessionUnavailable(code or "connection_failed")

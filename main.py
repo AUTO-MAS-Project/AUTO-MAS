@@ -399,7 +399,7 @@ def main():
                 )
                 options = Config.setting.download
                 Downloads.initialize(
-                    directory=Config.data_path / "downloads",
+                    directory=Config.cache_path / "downloads",
                     max_running=options.max_running,
                     attempts=options.attempts,
                     retry_delay=options.retry_delay,
@@ -551,6 +551,7 @@ def main():
                     await History.prune(
                         today=datetime.now(tz=UTC4).date(),
                         retention_days=Config.setting.Function.HistoryRetentionTime,
+                        startup=True,
                     )
 
                 # 调度可能立即启动任务，先清理已删除设备的残留绑定。
@@ -799,7 +800,6 @@ def main():
                 "/internal/execution-session/quit/pending",
                 "/internal/execution-session/quit/claim",
                 "/api/core/startup/activate",
-                "/api/plugin/installation/get",
                 "/openapi.json",
             ):
                 return JSONResponse(

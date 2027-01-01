@@ -97,6 +97,18 @@ it('脱敏应用、分身和单独 Runtime 根目录中的日志与轮转，不�
       'Runtime attempt token=fixture-runtime',
       'Runtime attempt token=***',
     ],
+    [
+      runtime,
+      'runtime/operation baseline-digest-20261230.log',
+      'Runtime operation failed: INTERNAL_ERROR',
+      'Runtime operation failed: INTERNAL_ERROR',
+    ],
+    [
+      runtime,
+      'runtime/candidate prepare-20261230.001.log',
+      'Runtime candidate preparation failed',
+      'Runtime candidate preparation failed',
+    ],
     [runtime, 'runtime/m5.log', 'managed backend secret=fixture-m5', 'managed backend secret=***'],
   ] as const
   for (const [root, name, content] of admitted) {
@@ -105,6 +117,8 @@ it('脱敏应用、分身和单独 Runtime 根目录中的日志与轮转，不�
   await put(application, 'debug/frontend.log', homedir() + '/fixture\n')
   await put(application, 'debug/runtime/m5.log', 'wrong Runtime root token=fixture-old')
   await put(runtime, 'debug/frontend.log', 'outside the Runtime subdirectory')
+  await put(runtime, 'debug/runtime/operation lease-20261230.log', 'not a startup diagnostic')
+  await put(runtime, 'debug/runtime/candidate unknown-20261230.log', 'unregistered candidate')
   await put(application, 'debug/login.env', 'sensitive non-log data')
   await put(application, 'debug/desktop-session/host.lock', 'not a log')
   await put(application, 'debug/desktop-session/crash.dmp', 'not a log')

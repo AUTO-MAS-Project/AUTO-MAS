@@ -345,6 +345,7 @@ class ProcessManager:
         breakaway: bool = False,
         owned: bool = True,
         env: dict[str, str] | None = None,
+        target_timeout: float = 60.0,
     ) -> None:
         """
         启动子进程并跟踪目标进程
@@ -362,6 +363,7 @@ class ProcessManager:
             breakaway (bool): 若为 True 且在 Windows 上, 让子进程脱离监督器的 Job Object（CREATE_BREAKAWAY_FROM_JOB）。只给游戏/模拟器这类不该随后端退出的进程用, 脚本本体、MAA、agent 等保持默认 False。
             owned (bool): 是否加入任务清理；游戏由调用方按关闭选项收尾时传 False，进程管理器仍保留跟踪及显式关闭能力。
             env (dict[str, str] | None): 子进程环境变量, 默认 None 表示继承当前进程; 传入时会整体替换, 需要保留现有环境的调用点自行并上 os.environ。elevated 走 ShellExecute, 该分支不支持指定环境。
+            target_timeout (float): 指定 ``target_process`` 时等待目标进程出现的超时秒数，默认 60 秒。
         """
 
         if await self.is_running():
@@ -396,7 +398,7 @@ class ProcessManager:
             if target_process is not None:
                 await self.search_process(
                     target_process,
-                    60.0,
+                    target_timeout,
                     min_create_time=time.time(),
                     owned=owned,
                 )
@@ -434,7 +436,7 @@ class ProcessManager:
         if target_process is not None:
             await self.search_process(
                 target_process,
-                60.0,
+                target_timeout,
                 min_create_time=time.time(),
                 owned=owned,
             )
@@ -455,7 +457,11 @@ class ProcessManager:
             pass
 
     async def open_protocol(
-        self, protocol_url: str, target_process: ProcessInfo
+        self,
+        protocol_url: str,
+        target_process: ProcessInfo,
+        *,
+        target_timeout: float = 60.0,
     ) -> None:
         """
         使用自定义协议启动子进程, 需要目标进程信息进行跟踪
@@ -463,6 +469,7 @@ class ProcessManager:
         Args:
             protocol_url (str): 自定义协议 URL
             target_process (ProcessInfo): 期望目标进程信息
+            target_timeout (float): 等待目标进程出现的超时秒数，默认 60 秒
         """
 
         started = time.time()
@@ -475,7 +482,7 @@ class ProcessManager:
 
         await self.search_process(
             target_process,
-            60.0,
+            target_timeout,
             min_create_time=started,
         )
 

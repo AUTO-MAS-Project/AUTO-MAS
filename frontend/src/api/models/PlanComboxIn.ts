@@ -15,7 +15,6 @@ export namespace PlanComboxIn {
     export enum consumer {
         MAAEND = 'maaend',
         MSS = 'mss',
-        UNIVERSAL = 'universal',
         OKNTE = 'oknte',
         OKWW = 'okww',
     }

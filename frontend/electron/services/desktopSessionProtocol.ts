@@ -11,8 +11,6 @@ export interface DesktopRdpStatus {
   listener: 'listening' | 'not-listening' | 'unknown'
 }
 
-export const MAX_DESKTOP_SESSION_TARGETS = 100
-
 export const DESKTOP_SESSION_CREDENTIAL_ERRORS: ReadonlySet<string> = new Set([
   'password_required',
   'password_invalid',
@@ -64,7 +62,6 @@ export function desktopSessionRebootCode(status: DesktopSessionPendingReboot['st
 }
 
 export interface DesktopSessionRequest {
-  queueIds: string[]
   resolution: '1080p' | '1440p' | 'primary'
 }
 
@@ -111,8 +108,6 @@ export interface DesktopQueueResult {
   executionSession?: 'main'
 }
 
-export type DesktopSessionPromptTarget = Pick<DesktopQueueResult, 'label' | 'targetKind' | 'reason'>
-
 export interface DesktopSessionCloseRisk {
   pendingTasks?: boolean
   activeTaskNames?: string[]
@@ -122,6 +117,52 @@ export interface DesktopSessionCloseRisk {
   adopted?: boolean
   localSessionsActive?: boolean
   controlMode: DesktopSessionControlMode | null
+}
+
+export type DesktopSessionLogoutOutcome =
+  | 'closed'
+  | 'blocked'
+  | 'unverified'
+  | 'cancelled'
+  | 'idle'
+  | 'logged-off'
+  | 'in-use'
+
+export type DesktopSessionCloseKind =
+  | 'close'
+  | 'disable'
+  | 'close-running'
+  | 'close-idle'
+  | 'close-adopted'
+  | 'quit'
+
+// 原生回退和 Vue 弹窗必须说明相同的操作与风险。
+export function desktopSessionCloseCopy(
+  kind: DesktopSessionCloseKind,
+  risk: DesktopSessionCloseRisk
+) {
+  if (kind === 'disable') {
+    return {
+      title: 'disableConfirm',
+      question: 'disableQuestion',
+      confirm: 'disableConfirm',
+    } as const
+  }
+  if (kind === 'quit') {
+    const question = risk.localSessionsActive
+      ? 'quitWithLocalSessionsQuestion'
+      : risk.controlMode === 'mas'
+        ? 'quitWithDesktopQuestion'
+        : 'quitAdoptedQuestion'
+    return { title: 'quitWithDesktopTitle', question, confirm: 'quitWithDesktopContinue' } as const
+  }
+  const question = {
+    close: 'closeQuestion',
+    'close-idle': 'closeQuestion',
+    'close-adopted': 'closeAdoptedQuestion',
+    'close-running': 'closeRunningQuestion',
+  } as const
+  return { title: 'closeTitle', question: question[kind], confirm: 'closeLogoff' } as const
 }
 
 export function desktopSessionDetachLabel(risk: DesktopSessionCloseRisk) {
@@ -138,14 +179,28 @@ export interface AppConfirmation {
   danger: boolean
 }
 
+export const closeFailureKeys = {
+  session_in_use: 'childSwitch.inUse',
+  session_changed: 'closeChanged',
+  local_session_mode_busy: 'errors.busy',
+  session_closing: 'errors.busy',
+  session_app_transition: 'errors.busy',
+  close_unverified: 'closeUnverified',
+} as const
+
+export type DesktopSessionCloseReason = keyof typeof closeFailureKeys
+export function isCloseReason(reason: unknown): reason is DesktopSessionCloseReason {
+  return typeof reason === 'string' && Object.keys(closeFailureKeys).includes(reason)
+}
+
 export type DesktopSessionPromptContent =
   | ({ kind: 'confirmation' } & AppConfirmation)
-  | { kind: 'dispatch'; main: DesktopSessionPromptTarget[]; desktop: DesktopSessionPromptTarget[] }
   | {
-      kind: 'close' | 'close-running' | 'close-idle' | 'close-adopted' | 'quit'
+      kind: DesktopSessionCloseKind
       risk: DesktopSessionCloseRisk
     }
-  | { kind: 'takeover' | 'close-failed' }
+  | { kind: 'takeover' }
+  | { kind: 'close-failed'; reason?: DesktopSessionCloseReason }
 
 export type DesktopSessionPrompt = DesktopSessionPromptContent & { id: number }
 
@@ -153,8 +208,6 @@ export type DesktopSessionPromptAction =
   | 'confirm'
   | 'cancel'
   | 'acknowledge'
-  | 'split'
-  | 'desktop'
   | 'takeover'
   | 'detach'
   | 'logoff'
@@ -169,5 +222,4 @@ export interface DesktopSessionQuitConsent {
 
 export interface DesktopSessionStartResult {
   code?: string
-  queues: DesktopQueueResult[]
 }

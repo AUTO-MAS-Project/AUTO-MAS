@@ -7,7 +7,6 @@ import pytest_asyncio
 from pydantic import ValidationError
 
 from app.config import ConfigCollection, config_manager
-from app.config.errors import ConfigAggregateError
 from app.core.config.upgrade import migrate_game_parent_bindings
 from app.models.config import ScriptEntry, UserEntry
 from app.models.config.game import GameDeviceEntry, GameEntry
@@ -38,7 +37,7 @@ async def bindings(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_account_can_inherit_only_from_selected_script(bindings):
+async def test_inheritance_can_remain_pending_without_selected_script_game(bindings):
     _, scripts, selected, _, _ = bindings
     selected.users.add(UserEntry, payload={"game": {"game_id": "@parent"}})
     await selected.users.commit()
@@ -46,15 +45,14 @@ async def test_account_can_inherit_only_from_selected_script(bindings):
     await scripts.commit()
     empty = scripts[empty_uid]
     empty.users.add(UserEntry, payload={"game": {"game_id": "@parent"}})
-    with pytest.raises(ConfigAggregateError, match="托管未选择游戏"):
-        await empty.users.commit()
-    assert not empty.users
+    await empty.users.commit()
+    assert next(iter(empty.users.values())).game.game_id == "@parent"
     with pytest.raises(ValidationError):
         ScriptEntry.model_validate({"game": {"game_id": "@parent"}})
 
 
 @pytest.mark.asyncio
-async def test_clearing_script_resets_only_inherited_accounts_without_restoring(
+async def test_clearing_script_keeps_account_choices(
     bindings,
 ):
     _, _, script, first, second = bindings
@@ -71,18 +69,18 @@ async def test_clearing_script_resets_only_inherited_accounts_without_restoring(
     script.game.game_id = "-"
     script.game.device_id = "-"
     await script.commit()
-    assert script.users[inherited_uid].game.game_id == "-"
+    assert script.users[inherited_uid].game.game_id == "@parent"
     assert script.users[inherited_uid].game.device_id == "-"
     assert script.users[independent_uid].game.game_id == second.uid
     assert script.users[independent_uid].game.device_id == own_device
     assert script.users[none_uid].game.game_id == "-"
     script.game.game_id = first.uid
     await script.commit()
-    assert script.users[inherited_uid].game.game_id == "-"
+    assert script.users[inherited_uid].game.game_id == "@parent"
 
 
 @pytest.mark.asyncio
-async def test_inherited_account_lock_rolls_back_entire_parent_clear(bindings):
+async def test_parent_clear_does_not_write_locked_inherited_account(bindings):
     _, _, script, first, _ = bindings
     user_uid = script.users.add(UserEntry, payload={"game": {"game_id": "@parent"}})
     await script.users.commit()
@@ -90,9 +88,9 @@ async def test_inherited_account_lock_rolls_back_entire_parent_clear(bindings):
     ticket = await user.lock_s()
     try:
         script.game.game_id = "-"
-        with pytest.raises(ConfigAggregateError):
-            await script.commit()
-        assert script.game.game_id == first.uid
+        script.game.device_id = "-"
+        await script.commit()
+        assert script.game.game_id == "-"
         assert user.game.game_id == "@parent"
     finally:
         await user.unlock(ticket)
@@ -193,7 +191,7 @@ async def test_explicit_same_target_binding_survives_migration_and_parent_change
     await script.commit()
     assert script.users[explicit_same].game.game_id == first.uid
     assert script.users[explicit_same].game.device_id == first_device
-    assert script.users[inherited].game.game_id == "-"
+    assert script.users[inherited].game.game_id == "@parent"
     assert script.users[inherited].game.device_id == "-"
 
 

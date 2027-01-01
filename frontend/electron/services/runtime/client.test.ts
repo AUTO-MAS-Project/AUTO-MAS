@@ -145,6 +145,42 @@ it('passes operation identity and independent data root to Runtime without chang
   expect(run.result.details.oldBackendExited).toBe(true)
 })
 
+it('租约握手超时后可重新获取，只有持锁后异常退出才通知丢锁', async () => {
+  vi.useFakeTimers()
+  const client = createClient({ handshakeTimeoutMs: 20 })
+  const lost = vi.fn()
+  mockSpawn()
+  const first = expect(client.acquireOperationLock(lost)).rejects.toMatchObject({
+    code: 'RUNTIME_HANDSHAKE_TIMEOUT',
+    details: { processExited: true },
+  })
+  await vi.advanceTimersByTimeAsync(20)
+  await first
+  expect(lost).not.toHaveBeenCalled()
+
+  const child = mockSpawn()
+  const ready = client.acquireOperationLock(lost)
+  const hello = JSON.parse(fixture('version.ndjson').split('\n')[0])
+  child.stdout.feed(
+    line({ ...hello, command: 'operation lease' }) +
+      line({
+        protocol: 1,
+        type: 'state',
+        operationId: hello.operationId,
+        sequence: 2,
+        timestamp: hello.timestamp,
+        stage: 'operation.lease',
+        status: 'running',
+        message: 'locked',
+        details: { locked: true },
+      })
+  )
+  await ready
+  child.close(1)
+  await vi.advanceTimersByTimeAsync(0)
+  expect(lost).toHaveBeenCalledTimes(1)
+})
+
 describe('一次性命令退出', () => {
   it('无法确认退出时有界失败，迟到 hello 不交出控制权并保留进程供再次清理', async () => {
     vi.useFakeTimers()

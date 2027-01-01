@@ -4,5 +4,4 @@
 /* eslint-disable */
 export type PlanCreateIn = {
     type: string;
-    scriptId?: (string | null);
 };

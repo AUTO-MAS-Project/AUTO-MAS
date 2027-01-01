@@ -21,15 +21,16 @@ from app.config import (
     ConfigManager,
     Trigger,
     config_manager,
+    legacy,
     select,
     trigger,
     trigger_field,
+    ui,
 )
 from app.core import Config, Plugin
 from app.core.background_tasks import BackgroundTaskRegistry
 from app.models.config import (
-    GeneralConfig,
-    GeneralUserConfig,
+    PlanEntry,
     PluginRecord,
     PluginRegistryCollection,
 )
@@ -55,13 +56,32 @@ async def editor_client():
         yield client
 
 
+async def test_ordinary_plan_keeps_its_own_script_id(editor_client, monkeypatch):
+    class IndependentPlan(PlanEntry):
+        class Metadata(PlanEntry.Info):
+            script_id: Annotated[str, legacy(group="Info", name="ScriptId")] = "local"
+
+        info: Annotated[Metadata, ui(span=12)] = Field(default_factory=Metadata)
+
+    plans = ConfigCollection.build([IndependentPlan])
+    await plans.activate()
+    monkeypatch.setattr(Config, "PlanConfig", plans)
+    for unrelated in ("", "foreign"):
+        response = await editor_client.post(
+            "plan/add", json={"type": "IndependentPlan", "scriptId": unrelated}
+        )
+        assert response.json()["code"] == 200, response.text
+        assert response.json()["data"]["info"]["script_id"] == "local"
+        assert "Info" not in response.json()["data"]
+
+
 @pytest_asyncio.fixture
 async def editors(monkeypatch, editor_client, isolated_app_paths):
     monkeypatch.syspath_prepend(Config.source_path / "examples/demo15/src")
     from demo15 import PLUGIN
 
     scripts = ConfigCollection.build(
-        [GeneralConfig],
+        [],
         file=Config.config_path / "scripts.yaml",
     )
     plans = ConfigCollection.build()
@@ -568,15 +588,12 @@ async def test_backup_account_scope(
 async def test_cross_base_restore_keeps_original_files_on_failure(
     editors, monkeypatch, tmp_path, failure
 ):
-    post, _ = editors
-    script_uid = Config.ScriptConfig.add(GeneralConfig)
-    await Config.ScriptConfig.commit()
-    script = Config.ScriptConfig[script_uid]
-    assert isinstance(script, GeneralConfig)
-    users = script.UserData
-    user_uid = users.add(GeneralUserConfig, payload={"Info": {"Base": "independent"}})
-    await users.commit()
-    user = users[user_uid]
+    post, targets = editors
+    _, script = targets["scripts"]
+    _, user = targets["scripts/user"]
+    script_uid, user_uid = script.uid, user.uid
+    user.info.mode = "independent"
+    await user.commit()
     root, live = tmp_path / "snapshots", tmp_path / "live"
     snapshot = archive.archive_files(
         {"engine/settings/run": "saved", "root.txt": "saved"}, root
@@ -598,11 +615,11 @@ async def test_cross_base_restore_keeps_original_files_on_failure(
         return root
 
     async def set_base(ctx, base):
-        user.Info.Base = base
+        user.info.mode = base
         await user.commit()
 
     async def restore(ctx, ts):
-        assert user.Info.Base == "shared"
+        assert user.info.mode == "shared"
         archive.restore_dir(root, ts, live / "whole")
         if failure == "copy":
             copyfile = archive.shutil.copyfile
@@ -625,7 +642,12 @@ async def test_cross_base_restore_keeps_original_files_on_failure(
         set_base=set_base,
         restore=restore,
     )
-    monkeypatch.setattr(Config, "_restore_pool_resolver", lambda _: [pool])
+    owner = Plugin.trigger_owner(script)
+    assert owner is not None
+    decl = Plugin.script_types[owner]
+    monkeypatch.setitem(
+        Plugin.script_types, owner, replace(decl, restore_pools=(pool,))
+    )
     response = await post(
         "scripts/backup/restore",
         scriptId=str(script_uid),
@@ -635,10 +657,10 @@ async def test_cross_base_restore_keeps_original_files_on_failure(
     )
     files = {key: path.read_bytes() for key, path in archive.dir_files(live).items()}
     if failure:
-        assert response["status"] == "error" and user.Info.Base == "independent"
+        assert response["status"] == "error" and user.info.mode == "independent"
         assert files == original
     else:
-        assert response["code"] == 200 and user.Info.Base == "shared"
+        assert response["code"] == 200 and user.info.mode == "shared"
         assert files == {
             "engine/settings/run": b"saved",
             "engine/unmanaged": b"keep",

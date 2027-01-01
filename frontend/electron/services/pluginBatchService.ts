@@ -431,9 +431,18 @@ export class PluginBatchService {
       branchAbort.abort(new Error('本批操作锁已释放'))
     })
     signal.addEventListener('abort', stop)
-    const op = newOperation(version, saved.initializedVersion, undefined, false, {
-      ...saved.initializedEnvironment?.excludedVersions,
-    })
+    const op = newOperation(
+      version,
+      saved.initializedVersion,
+      undefined,
+      false,
+      {
+        ...saved.initializedEnvironment?.excludedVersions,
+      },
+      false,
+      capabilities.hello.capabilities
+    )
+    const twoDir = capabilities.hello.capabilities.includes('operation.two_dir_backup.v1')
     op.kind = 'online_plugin_batch'
     const newId = op.operationId
     let id = existingId ?? newId
@@ -717,17 +726,25 @@ export class PluginBatchService {
 
       // 在线归档、拆卸后的清单和换入前复核都包含前端配置。预览与等待任务期间仍正常保存。
       resumeWindowState = pauseWindowStateSaves(join(dataRoot, 'config/frontend_config.json'))
+      checkpoint(appRoot, op, 'backing_up')
+      if (capabilities.hello.capabilities.includes('operation.rotation.v1')) {
+        progress('正在检查历史操作备份')
+        await handoff.pruneBackups().catch(error => logger.warn('历史操作备份轮换未完成', error))
+        signal.throwIfAborted()
+      }
       // 发出的归档请求须等到明确结果，期间可登记取消，禁止提前解封。
       backupUnconfirmed = true
       progress('正在刷盘并保存本批数据备份')
-      checkpoint(appRoot, op, 'backing_up')
       op.failureEvidence.lastSuccessfulStage = 'candidate_verify'
-      op.backup = await onlineBackup({ operationId: id, ownerId, instanceId }, (endpoint, body) =>
-        backend.requestHandoffControl(endpoint, {
-          ...body,
-          leaseId,
-          planDigest: confirmed?.lifecycle?.digest,
-        })
+      op.backup = await onlineBackup(
+        { operationId: id, ownerId, instanceId },
+        (endpoint, body) =>
+          backend.requestHandoffControl(endpoint, {
+            ...body,
+            leaseId,
+            planDigest: confirmed?.lifecycle?.digest,
+          }),
+        twoDir
       )
       backupUnconfirmed = false
       signal.throwIfAborted()
@@ -756,7 +773,8 @@ export class PluginBatchService {
       }
       progress('正在受控停止旧后端')
       op.failureEvidence.lastSuccessfulStage = 'change_drain_backup'
-      await backend.stopForUpgrade(pid, leaseId)
+      // 后端在退出时还需对完整数据目录计算执行后摘要。
+      await backend.stopForUpgrade(pid, leaseId, { shutdownTimeoutSeconds: 120 })
       signal.throwIfAborted()
       await handoff.verifyTakeover()
       op.processHandoff.oldBackend.exitedAt = new Date().toISOString()
@@ -770,7 +788,7 @@ export class PluginBatchService {
       checkpoint(appRoot, op, 'backing_up')
       progress('正在核对关停前的最后写入与备份')
       op.failureEvidence.lastSuccessfulStage = 'verify_takeover'
-      op.backup = await handoff.quiescentBackup(op.kind)
+      op.backup = await handoff.quiescentBackup(op.kind, op.backup.directories)
       op.failureEvidence.lastSuccessfulStage = 'backup_quiescent'
       if (receipt.success !== true || receipt.items.some(i => i.status !== 'done')) {
         if (!op.pluginBatch!.lifecycleError && lifecycleError instanceof Error)
@@ -853,13 +871,15 @@ export class PluginBatchService {
                   : undefined,
             }
           : undefined
+      const message = issues instanceof Error ? issues.message : String(issues)
+      if (repair && report?.code === 'INSUFFICIENT_DISK_SPACE') report.message = message
       this.set({
         ...this.snapshot,
         operationId: id,
         phase: repair ? 'repair' : batch.controller.signal.aborted ? 'cancelled' : 'failed',
         canEnterRepair:
           repair && !!op.processHandoff.oldBackend?.exitedAt && !backend.getStatus().isRunning,
-        message: issues instanceof Error ? issues.message : String(issues),
+        message,
         report,
       })
     } finally {

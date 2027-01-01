@@ -37,12 +37,14 @@ from app.utils import io as _utils_io
 # 不进备份包: MaaFW 运行环境池、内嵌副本与共用库 (都可由来源 / 更新重建, 生产可达 GB 级;
 # 副本里的共用库是硬链接, 按路径逐个读会把同一份字节打进去两遍)、更新包下载缓存 (每个
 # 200 MB 上下, 重下即可) 与原生日志 (单个可达百 MB)
+# 仅用于旧布局的手动备份与导出。操作备份全量扫描 config、data，新缓存应直接移出。
 _EXCLUDED_DIRS = {
     "data/replays",
     "data/history-capture",
     "config/maafw_runtime_pool",
     "config/maafw_agent_venvs",
     "config/desktop-session",
+    "config/local-rdp",
     "data/mfw",
     "data/maafw_blobs",
     "data/maafw_update_cache",

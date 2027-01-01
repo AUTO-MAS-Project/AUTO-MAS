@@ -176,7 +176,7 @@ yarn e2e:real:all --only MaaConfig,SrcConfig  # 仅运行指定专项
 
 - 在 `frontend/e2e/<场景>.pw.ts` 中从 `./fixtures` 导入 `test` 与 `expect`，通过 `app.goto()`、`app.evidence()` 按真实用户路径操作，避免直接篡改内部状态。
 - 用 `test.describe('@标签', ...)` 命名；有真实游戏副作用的必须带 `@real`。
-- **用例准入原则（改坏必须变红）**：新增或修改用例后，先临时把被测行为改坏、确认用例会失败，再还原代码确认通过。永远不红的用例不应保留。
+- **用例准入原则（改坏必须变红）**：新增或修改用例后，先临时把被测行为改坏、确认用例会失败，再还原代码确认通过。改坏行为仍通过的用例不应保留。
 - 一次性浏览器探针跑完取证后在合并前删除；稳定、可复用的用户路径转为长期用例。
 
 最小示例：
@@ -204,18 +204,11 @@ test.describe('@my-feature', () => {
 - 用可见状态、API 响应、公开任务终态或带超时轮询等待，不用固定长 `sleep`。
 - 绑定模拟器时，`POST /api/emulator/operate` 返回 200 只表示已排队，须等待 `EmulatorManager:emulator.operation.finished` 再确认设备状态。
 - 调度初始状态读 `GET /api/dispatch/runtime-snapshot`，增量走 WebSocket，终态查 `GET /api/dispatch/task/{task_id}`。
-- 严禁将密码、Cookie、Token 或未检查的完整 `real/` 报告直接贴入 PR；真实模式只分享经过人工检查的精选截图与 `real-e2e-summary.json` 关键字段。
+- 禁止将密码、Cookie、Token 或未检查的完整 `real/` 报告直接贴入 PR；真实模式只分享经过人工检查的精选截图与 `real-e2e-summary.json` 关键字段。
 
-### PR 验证记录模板
+### PR 验证记录
 
-```text
-- E2E 场景：<验证的用户功能与路径>
-- 命令：`<实际执行的命令>`
-- Commit：`<完整 SHA>`；工作区：<clean / dirty（说明差异）>
-- 结果：<通过/失败/未运行及实际观察>
-- 证据：<截图和/或 real-e2e-summary.json 路径>
-- 限制：<未覆盖场景、环境前置条件或无>
-```
+按[开发规范的验证记录](https://doc.auto-mas.top/developer/getting-start/development-specifications.html#pr-验证记录)写清实际跑通的场景和未测范围。浏览器测试和 `@real` 分开说。真实流程只附核对过的脱敏证据，命令和环境可折叠。
 
 ## 常见失败排查
 
@@ -236,8 +229,8 @@ test.describe('@my-feature', () => {
 
 ## 核心源码入口
 
-- 页面与路由：[`frontend/src/router/index.ts`](../../frontend/src/router/index.ts)、[`useHomeQuickStart.ts`](../../frontend/src/views/home/useHomeQuickStart.ts)
-- 队列配置：[`queue/index.vue`](../../frontend/src/views/queue/index.vue)、[`app/api/queue.py`](../../app/api/queue.py)
-- 调度与运行态：[`useSchedulerLogic.ts`](../../frontend/src/views/scheduler/useSchedulerLogic.ts)、[`useTaskRuntimeState.ts`](../../frontend/src/composables/useTaskRuntimeState.ts)、[`app/api/dispatch.py`](../../app/api/dispatch.py)、[`app/core/task_manager.py`](../../app/core/task_manager.py)
+- 页面与路由：[`frontend/src/app/router/index.ts`](../../frontend/src/app/router/index.ts)、[`useHomeQuickStart.ts`](../../frontend/src/modules/home/useHomeQuickStart.ts)
+- 队列配置：[`queue/index.vue`](../../frontend/src/modules/queue/index.vue)、[`app/api/queue.py`](../../app/api/queue.py)
+- 调度与运行态：[`useSchedulerLogic.ts`](../../frontend/src/modules/scheduler/useSchedulerLogic.ts)、[`useTaskRuntimeState.ts`](../../frontend/src/core/tasks/useTaskRuntimeState.ts)、[`app/api/dispatch.py`](../../app/api/dispatch.py)、[`app/core/task_manager.py`](../../app/core/task_manager.py)
 - 模拟器与账号：[`app/api/games.py`](../../app/api/games.py)、[`app/api/scripts/`](../../app/api/scripts/)
-- 历史与设置：[`useHistoryLogic.ts`](../../frontend/src/views/history/useHistoryLogic.ts)、[`app/api/history.py`](../../app/api/history.py)、[`setting/index.vue`](../../frontend/src/views/setting/index.vue)、[`app/api/setting.py`](../../app/api/setting.py)
+- 历史与设置：[`useHistoryLogic.ts`](../../frontend/src/modules/history/useHistoryLogic.ts)、[`app/api/history.py`](../../app/api/history.py)、[`setting/index.vue`](../../frontend/src/modules/settings/index.vue)、[`app/api/setting.py`](../../app/api/setting.py)

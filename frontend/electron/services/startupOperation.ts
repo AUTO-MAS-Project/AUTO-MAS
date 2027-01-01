@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto'
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
-import { activeManifest } from './operationHandoffService'
+import { activeManifest, backupDirectories } from './operationHandoffService'
 import { createCommandId, type RuntimeSolverInput } from './runtime'
 import type {
   LifecyclePlan,
@@ -229,7 +229,16 @@ export function writeJson(file: string, value: unknown) {
   mkdirSync(dirname(file), { recursive: true })
   const tmp = file + '.' + randomUUID() + '.tmp'
   writeFileSync(tmp, JSON.stringify(value, null, 2) + '\n', { flag: 'wx' })
-  renameSync(tmp, file)
+  try {
+    renameSync(tmp, file)
+  } catch (error) {
+    try {
+      rmSync(tmp, { force: true })
+    } catch {
+      // 临时文件也可能正被占用，保留导致写入失败的原始错误。
+    }
+    throw error
+  }
 }
 
 export function readJson<T>(file: string): T | undefined {
@@ -279,7 +288,8 @@ export function newOperation(
   release: InstalledRelease | undefined,
   first: boolean,
   excludedVersions: Record<string, string[]>,
-  probe = false
+  probe = false,
+  capabilities?: readonly string[]
 ): StartupOperation {
   const now = new Date().toISOString()
   const appVersion = tag(version)
@@ -315,7 +325,7 @@ export function newOperation(
     processHandoff: { owner, oldBackend: null, changeGateOwnerId: null },
     backup: {
       executor: 'none',
-      directories: ['config', 'data', 'history'],
+      directories: backupDirectories(capabilities),
       verifiedAtStop: 'pending',
     },
     failureEvidence: { outcome: 'none', excludedVersions, recoveryResult: 'not_needed' },

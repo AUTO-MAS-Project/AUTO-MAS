@@ -11,7 +11,6 @@ import subprocess
 import sys
 from importlib import metadata
 from pathlib import Path
-from types import SimpleNamespace
 from typing import Any
 
 import httpx
@@ -40,6 +39,14 @@ ROOT = Path(__file__).resolve().parents[2]
 HOST_APP_VERSION: str = json.loads(
     (ROOT / "res" / "version.json").read_text(encoding="utf-8")
 )["version"]
+# 这些测试只验证宿主依赖或安装状态，与工作树是否有待封版的补装项无关。
+HOST_CATALOG = {
+    "targetVersion": HOST_APP_VERSION,
+    "presets": [],
+    "adapters": [],
+    "companions": [],
+    "migrations": {},
+}
 
 
 @pytest.fixture
@@ -113,11 +120,9 @@ def _build_fixture_data_root(
     for d in (config_dir, plugins_site, data_dir, history_dir):
         d.mkdir(parents=True, exist_ok=True)
 
-    # 1) setting.yaml 指定首选镜像
+    # 1) 旧设置中的镜像记录不参与选源
     (config_dir / "setting.yaml").write_text(
-        json.dumps(
-            {"uv": {"preferred_mirror": "https://pypi.tuna.tsinghua.edu.cn/simple/"}}
-        ),
+        json.dumps({"uv": {"preferred_mirror": "https://legacy.example/simple/"}}),
         encoding="utf-8",
     )
 
@@ -436,15 +441,8 @@ async def test_online_and_offline_produce_equivalent_solver_input(
         for uid, entry in cat_doc["data"].items()
     }
 
-    class _FakeUv:
-        preferred_mirror = "https://pypi.tuna.tsinghua.edu.cn/simple/"
-
-    class _FakeSetting:
-        uv = _FakeUv()
-
     monkeypatch.setattr(Config, "plugin_registry", fake_registry)
     monkeypatch.setattr(Config, "plugin_catalog", fake_catalog)
-    monkeypatch.setattr(Config, "setting", _FakeSetting())
     monkeypatch.setattr(Config, "config_path", data_root / "config")
     monkeypatch.setattr(Config, "plugins_path", data_root / "plugins")
     monkeypatch.setattr(Config, "source_path", ROOT)
@@ -721,6 +719,7 @@ def test_cross_platform_host_constraints_from_repo_lock(tmp_path: Path):
 
     win_res = build_offline_solver_input(
         SolverInputRequest(
+            catalog=HOST_CATALOG,
             target={"pythonVersion": "3.12.13", "platform": "win32-x64"},
         ),
         data_root=data_root,
@@ -728,6 +727,7 @@ def test_cross_platform_host_constraints_from_repo_lock(tmp_path: Path):
     )
     linux_res = build_offline_solver_input(
         SolverInputRequest(
+            catalog=HOST_CATALOG,
             target={"pythonVersion": "3.12.13", "platform": "linux-x64"},
         ),
         data_root=data_root,
@@ -747,6 +747,7 @@ def test_cross_platform_host_constraints_from_repo_lock(tmp_path: Path):
     def replay(pins):
         return build_offline_solver_input(
             SolverInputRequest(
+                catalog=HOST_CATALOG,
                 target={"pythonVersion": "3.12.13", "platform": "win32-x64"},
                 hostDependencies=solver["hostDependencies"],
                 hostConstraints=pins,
@@ -756,7 +757,7 @@ def test_cross_platform_host_constraints_from_repo_lock(tmp_path: Path):
         )["solverInput"]["hostConstraints"]
 
     assert replay(list(reversed(constraints))) == constraints
-    # 当前提交未声明迁移下限，回放时也不能夹带旧宿主的插件约束。
+    # 测试清单未声明迁移下限，回放时也不能夹带旧宿主的插件约束。
     for changed in (
         constraints[1:],
         constraints + ["unknown-dependency==2"],
@@ -1192,8 +1193,8 @@ print(json.dumps({"precheck": out1, "recalc": out2}))
     assert _snapshot_tree(data_root) == before_snapshot
 
 
-def test_corrupt_registry_or_setting_fails_closed_without_mutation(tmp_path: Path):
-    """损坏的注册表或设置文件必须失败关闭，不回退默认值且不改动原文件。"""
+def test_corrupt_registry_fails_closed_without_mutation(tmp_path: Path):
+    """损坏的注册表必须失败关闭，不回退默认值且不改动原文件。"""
     data_root = tmp_path / "corrupt"
     config_dir = data_root / "config"
     config_dir.mkdir(parents=True)
@@ -1250,7 +1251,7 @@ async def test_online_endpoint_rejects_cross_origin_and_invalid_selection():
 
         uninstall_core = await client.post(
             "/api/plugin/solver-input",
-            json={"confirmedUninstalls": ["auto_mas_core"]},
+            json={"catalog": HOST_CATALOG, "confirmedUninstalls": ["auto_mas_core"]},
         )
         assert uninstall_core.status_code == 422
         assert uninstall_core.json()["detail"]["code"] == "CANNOT_UNINSTALL_CORE"
@@ -1258,7 +1259,7 @@ async def test_online_endpoint_rejects_cross_origin_and_invalid_selection():
 
 @pytest.mark.asyncio
 async def test_t15_online_batch_checks_current_market_and_config(tmp_path, monkeypatch):
-    root, _ = _build_fixture_data_root(tmp_path)
+    root, release = _build_fixture_data_root(tmp_path, app_version=HOST_APP_VERSION)
     # 受管启动从已核验的源码加载 Core，不需要一个合成发行包或 dist-info。
     initialized_sdk = str(source_core_version(ROOT))
     monkeypatch.setattr(Plugin, "_core_pep440", initialized_sdk)
@@ -1303,9 +1304,6 @@ async def test_t15_online_batch_checks_current_market_and_config(tmp_path, monke
     monkeypatch.setattr(Config, "config_path", root / "config")
     monkeypatch.setattr(Config, "plugins_path", root / "plugins")
     monkeypatch.setattr(Config, "ToolConfig", {1: type("FixtureTool", (), {})()})
-    monkeypatch.setattr(
-        Config, "setting", SimpleNamespace(uv=SimpleNamespace(preferred_mirror=""))
-    )
     op_id = "01K9T1S000B2C3D4E5F6G7H8J9"
     change = {
         "catalogUid": str(uid),
@@ -1317,6 +1315,7 @@ async def test_t15_online_batch_checks_current_market_and_config(tmp_path, monke
         "operationId": op_id,
         "operationKind": "online_plugin_batch",
         "onlineBatchApply": True,
+        "catalog": {**release, "status": "ok", "originVersion": None, "migrations": {}},
         "includePresets": False,
         "requestedInstalls": [change],
     }
@@ -1351,14 +1350,15 @@ async def test_t15_online_batch_checks_current_market_and_config(tmp_path, monke
             managed.setenv("AUTO_MAS_EXPECTED_COMMIT", commit)
             managed.setenv("PATH", "")
             target = {"appVersion": HOST_APP_VERSION, "targetSourceCommit": commit}
-            pinned = await client.post(path, json={**payload, "target": target})
+            pinned_payload = {**payload, "target": target}
+            pinned = await client.post(path, json=pinned_payload)
             assert pinned.status_code == 200, pinned.text
             assert (
                 pinned.json()["solverInput"]["target"]["sdkVersion"] == initialized_sdk
             )
             assert pinned.json()["solverInput"]["hostConstraints"]
             target["targetSourceCommit"] = "f" * 40
-            stale = await client.post(path, json={**payload, "target": target})
+            stale = await client.post(path, json=pinned_payload)
             assert stale.status_code == 422
             assert stale.json()["detail"]["code"] == "SOURCE_MISMATCH"
 
@@ -1627,7 +1627,9 @@ def test_repair_blocks_uninstall_when_provider_declaration_requires_execution(
     )
     with pytest.raises(SolverInputError) as error:
         build_offline_solver_input(
-            SolverInputRequest(confirmedUninstalls=["maa_adapter"]),
+            SolverInputRequest(
+                catalog=HOST_CATALOG, confirmedUninstalls=["maa_adapter"]
+            ),
             data_root=data_root,
             repo_root=ROOT,
         )
@@ -1749,6 +1751,7 @@ async def test_solver_reads_plugins_from_the_active_layout(
     monkeypatch.setattr(Config, "plugins_path", tmp_path / "plugins")
     monkeypatch.setattr(Config, "source_path", ROOT)
     body = {
+        "catalog": HOST_CATALOG,
         "operationId": "01K9T1S000B2C3D4E5F6G7H8J9",
         "sources": ["https://pypi.org/simple/"],
         "hostDependencies": [],
@@ -1841,6 +1844,7 @@ def test_upgrade_rejects_other_release_source_before_sdk_resolution(tmp_path, ca
 def test_exact_plugin_request_uses_yank_safe_bounds(tmp_path, requested):
     result = build_offline_solver_input(
         SolverInputRequest(
+            catalog=HOST_CATALOG,
             hostDependencies=[],
             hostConstraints=[],
             requestedInstalls=[{"packageName": "new-plugin", **requested}],
@@ -1865,6 +1869,8 @@ async def test_online_rejects_invalid_host_lock(monkeypatch, broken):
 name = "auto-mas"
 version = "1"
 dependencies = [{name = "example", marker = "sys_platform == 'win32'"}]
+[package.metadata]
+requires-dist = [{name = "example"}]
 [[package]]
 name = "example"
 version = "1"
@@ -1911,7 +1917,9 @@ def test_flat_legacy_users_do_not_block_preflight(tmp_path):
         encoding="utf-8",
     )
     result = build_offline_solver_input(
-        SolverInputRequest(hostDependencies=[], hostConstraints=[]),
+        SolverInputRequest(
+            catalog=HOST_CATALOG, hostDependencies=[], hostConstraints=[]
+        ),
         data_root=tmp_path,
         repo_root=ROOT,
     )
@@ -2208,6 +2216,8 @@ def _write_minimal_repo(
             f'[[package]]\nname = "auto-mas"\nversion = "{project_version}"\n'
             'source = { virtual = "." }\n'
             'dependencies = [{name = "example"}]\n'
+            "[package.metadata]\n"
+            'requires-dist = [{name = "example", specifier = ">=1"}]\n'
             '[[package]]\nname = "example"\nversion = "1.0.0"\n',
             encoding="utf-8",
         )
@@ -2226,9 +2236,58 @@ def _release_host_files(
         f'[[package]]\nname = "auto-mas"\nversion = "{app_version}"\n'
         'source = { virtual = "." }\n'
         f'dependencies = [{{name = "{dependency}"}}]\n'
+        "[package.metadata]\n"
+        f'requires-dist = [{{name = "{dependency}"}}]\n'
         f'[[package]]\nname = "{dependency}"\nversion = "{version}"\n'
     )
     return pyproject, lock
+
+
+def _pending_manifest() -> str:
+    return json.dumps(
+        {
+            "schema": 1,
+            "targetVersion": "v5.10.0-beta.1",
+            "presets": [
+                {
+                    "pluginName": "mumu_adapter",
+                    "packageName": "auto-mas-mumu-adapter",
+                }
+            ],
+            "adapters": [],
+            "companions": [],
+            "migrations": {},
+            "pending": ["mumu_adapter"],
+        }
+    )
+
+
+def test_pending_only_allowed_for_current_development_source(tmp_path, monkeypatch):
+    from app.plugin.runtime import solver_input
+
+    repo = tmp_path / "repo"
+    _write_minimal_repo(repo, version_plugins_text=_pending_manifest())
+    manifest = repo / "res/version-plugins.json"
+    monkeypatch.setattr(solver_input, "MANIFEST", manifest)
+    monkeypatch.setenv("AUTO_MAS_ENV", "development")
+    request = SolverInputRequest()
+    result = build_offline_solver_input(request, data_root=tmp_path, repo_root=repo)
+    assert not any(
+        "mumu-adapter" in req for req in result["solverInput"]["requirements"]
+    )
+    assert json.loads(manifest.read_text(encoding="utf-8"))["pending"] == [
+        "mumu_adapter"
+    ]
+
+    with pytest.raises(SolverInputError) as staged:
+        build_offline_solver_input(
+            request, data_root=tmp_path, repo_root=repo, staged_source_root=repo
+        )
+    assert staged.value.code == "QUERY_INCOMPLETE"
+    monkeypatch.setenv("AUTO_MAS_ENV", "production")
+    with pytest.raises(SolverInputError) as production:
+        build_offline_solver_input(request, data_root=tmp_path, repo_root=repo)
+    assert production.value.code == "QUERY_INCOMPLETE"
 
 
 @pytest.mark.asyncio
@@ -2243,25 +2302,9 @@ async def test_broken_bundled_manifest_sets_query_incomplete_online_and_offline(
     repo_root = tmp_path / "repo"
     data_root = tmp_path / "data"
     (data_root / "config").mkdir(parents=True)
-    if manifest_kind == "corrupt_json":
-        manifest_text = "{invalid-json"
-    else:
-        manifest_text = json.dumps(
-            {
-                "schema": 1,
-                "targetVersion": "v5.10.0-beta.1",
-                "presets": [
-                    {
-                        "pluginName": "mumu_adapter",
-                        "packageName": "auto-mas-mumu-adapter",
-                    }
-                ],
-                "adapters": [],
-                "companions": [],
-                "migrations": {},
-                "pending": ["mumu_adapter"],
-            }
-        )
+    manifest_text = (
+        "{invalid-json" if manifest_kind == "corrupt_json" else _pending_manifest()
+    )
     _write_minimal_repo(repo_root, version_plugins_text=manifest_text)
 
     proc = subprocess.run(
@@ -2598,33 +2641,17 @@ def test_all_interval_nodes_are_required_even_without_references(tmp_path):
     assert all("maafw-adapter" not in req for req in requirements)
 
 
-def test_default_sources_use_runtime_speed_ranking(tmp_path):
+def test_default_sources_ignore_legacy_mirror(tmp_path):
     from app.plugin.runtime.solver_input import resolve_sources
 
     assert resolve_sources(None) == []
-    assert resolve_sources(None, preferred_mirror=" ") == []
-    for url in (
-        "https://pypi.org/simple",
-        "https://pypi.tuna.tsinghua.edu.cn/simple/",
-        "https://mirrors.aliyun.com/pypi/simple/",
-        "https://pypi.mirrors.ustc.edu.cn/simple/",
-        "https://mirrors.cloud.tencent.com/pypi/simple/",
-        "https://mirrors.huaweicloud.com/repository/pypi/simple/",
-    ):
-        assert resolve_sources(None, preferred_mirror=url) == []
-        assert len(resolve_sources([url])) == 1
-    custom = "https://example.org/simple"
-    assert len(resolve_sources(None, preferred_mirror=custom)) == 1
-    assert (
-        resolve_sources(None, preferred_mirror=custom)[0]["simpleUrl"].rstrip("/")
-        == custom
-    )
-    assert len(resolve_sources([custom])) == 1
+    custom = "https://example.org/simple/"
+    assert resolve_sources([custom])[0]["simpleUrl"] == custom
     data, catalog = _build_fixture_data_root(tmp_path, app_version=HOST_APP_VERSION)
-    (data / "config/setting.yaml").unlink()
     result = build_offline_solver_input(
         SolverInputRequest(
             operationKind="existing_install_repair",
+            catalog={**HOST_CATALOG, "originVersion": HOST_APP_VERSION},
             target={
                 "appVersion": catalog["targetVersion"],
                 "originAppVersion": catalog["targetVersion"],

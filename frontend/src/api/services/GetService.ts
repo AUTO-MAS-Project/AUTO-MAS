@@ -43,8 +43,6 @@ import type { PluginCatalogGetIn } from '../models/PluginCatalogGetIn';
 import type { PluginCatalogGetOut } from '../models/PluginCatalogGetOut';
 import type { PluginConfigGetIn } from '../models/PluginConfigGetIn';
 import type { PluginConfigGetOut } from '../models/PluginConfigGetOut';
-import type { PluginInstallationGetIn } from '../models/PluginInstallationGetIn';
-import type { PluginInstallationOut } from '../models/PluginInstallationOut';
 import type { PluginRegistryGetIn } from '../models/PluginRegistryGetIn';
 import type { PluginRegistryGetOut } from '../models/PluginRegistryGetOut';
 import type { PluginRuntimeListOut } from '../models/PluginRuntimeListOut';
@@ -58,7 +56,6 @@ import type { ScriptGetIn } from '../models/ScriptGetIn';
 import type { ScriptGetOut } from '../models/ScriptGetOut';
 import type { ScriptLockIn } from '../models/ScriptLockIn';
 import type { ScriptLockOut } from '../models/ScriptLockOut';
-import type { ScriptShareInspectIn } from '../models/ScriptShareInspectIn';
 import type { ScriptStatusOverviewOut } from '../models/ScriptStatusOverviewOut';
 import type { ScriptTypesOut } from '../models/ScriptTypesOut';
 import type { SettingGetOut } from '../models/SettingGetOut';
@@ -70,9 +67,11 @@ import type { ShareAppearanceCoverOut } from '../models/ShareAppearanceCoverOut'
 import type { ShareAppearanceMineOut } from '../models/ShareAppearanceMineOut';
 import type { ShareAppearanceUploadsOut } from '../models/ShareAppearanceUploadsOut';
 import type { ShareAuthStatusOut } from '../models/ShareAuthStatusOut';
-import type { ShareInspectOut } from '../models/ShareInspectOut';
-import type { ShareTemplateListIn } from '../models/ShareTemplateListIn';
-import type { ShareTemplateListOut } from '../models/ShareTemplateListOut';
+import type { ShareCategoriesOut } from '../models/ShareCategoriesOut';
+import type { ShareFileIn } from '../models/ShareFileIn';
+import type { ShareFilesIn } from '../models/ShareFilesIn';
+import type { ShareFilesOut } from '../models/ShareFilesOut';
+import type { ShareVersionsOut } from '../models/ShareVersionsOut';
 import type { TaskboardStateOut } from '../models/TaskboardStateOut';
 import type { TaskFinishedSnapshot } from '../models/TaskFinishedSnapshot';
 import type { TaskGetIn } from '../models/TaskGetIn';
@@ -84,8 +83,6 @@ import type { TimeSetGetOut } from '../models/TimeSetGetOut';
 import type { ToolGetIn } from '../models/ToolGetIn';
 import type { ToolGetOut } from '../models/ToolGetOut';
 import type { ToolListOut } from '../models/ToolListOut';
-import type { UniversalPlanStateIn } from '../models/UniversalPlanStateIn';
-import type { UniversalPlanStateOut } from '../models/UniversalPlanStateOut';
 import type { UserConfigDirIn } from '../models/UserConfigDirIn';
 import type { UserConfigDirOut } from '../models/UserConfigDirOut';
 import type { UserGetIn } from '../models/UserGetIn';
@@ -233,31 +230,6 @@ export class GetService {
             query: {
                 'locale': locale,
             },
-            errors: {
-                422: `Validation Error`,
-            },
-        });
-    }
-    /**
-     * Get Plugin Installation
-     * 读取本次市场安装的持久结果，后端业务初始化失败时也允许查询。
-     * @param requestBody
-     * @param locale
-     * @returns PluginInstallationOut Successful Response
-     * @throws ApiError
-     */
-    public static getPluginInstallationApiPluginInstallationGetPost(
-        requestBody: PluginInstallationGetIn,
-        locale: 'zh-CN' | 'zh-TW' | 'en-US' | 'ja-JP' | 'de-DE' | 'sv-SE' = 'zh-CN',
-    ): CancelablePromise<PluginInstallationOut> {
-        return __request(OpenAPI, {
-            method: 'POST',
-            url: '/api/plugin/installation/get',
-            query: {
-                'locale': locale,
-            },
-            body: requestBody,
-            mediaType: 'application/json',
             errors: {
                 422: `Validation Error`,
             },
@@ -660,25 +632,6 @@ export class GetService {
         });
     }
     /**
-     * 分享前检查托管配置中的隐私风险
-     * @param requestBody
-     * @returns ShareInspectOut Successful Response
-     * @throws ApiError
-     */
-    public static inspectScriptShareApiScriptsShareInspectPost(
-        requestBody: ScriptShareInspectIn,
-    ): CancelablePromise<ShareInspectOut> {
-        return __request(OpenAPI, {
-            method: 'POST',
-            url: '/api/scripts/share/inspect',
-            body: requestBody,
-            mediaType: 'application/json',
-            errors: {
-                422: `Validation Error`,
-            },
-        });
-    }
-    /**
      * 查询计划表
      * @param requestBody
      * @returns PlanGetOut Successful Response
@@ -690,25 +643,6 @@ export class GetService {
         return __request(OpenAPI, {
             method: 'POST',
             url: '/api/plan/get',
-            body: requestBody,
-            mediaType: 'application/json',
-            errors: {
-                422: `Validation Error`,
-            },
-        });
-    }
-    /**
-     * 查询通用脚本计划表已配置的日期
-     * @param requestBody
-     * @returns UniversalPlanStateOut Successful Response
-     * @throws ApiError
-     */
-    public static getUniversalPlanStateApiPlanUniversalStatePost(
-        requestBody: UniversalPlanStateIn,
-    ): CancelablePromise<UniversalPlanStateOut> {
-        return __request(OpenAPI, {
-            method: 'POST',
-            url: '/api/plan/universal-state',
             body: requestBody,
             mediaType: 'application/json',
             errors: {
@@ -1069,26 +1003,7 @@ export class GetService {
         });
     }
     /**
-     * 获取配置中心已发布的通用脚本配置
-     * @param requestBody
-     * @returns ShareTemplateListOut Successful Response
-     * @throws ApiError
-     */
-    public static listShareTemplatesApiShareTemplatesPost(
-        requestBody: ShareTemplateListIn,
-    ): CancelablePromise<ShareTemplateListOut> {
-        return __request(OpenAPI, {
-            method: 'POST',
-            url: '/api/share/templates',
-            body: requestBody,
-            mediaType: 'application/json',
-            errors: {
-                422: `Validation Error`,
-            },
-        });
-    }
-    /**
-     * 获取配置中心授权状态
+     * 获取AUTO-MAS 数据中心授权状态
      * @returns ShareAuthStatusOut Successful Response
      * @throws ApiError
      */
@@ -1099,14 +1014,52 @@ export class GetService {
         });
     }
     /**
-     * 轮询配置中心授权结果
-     * @returns ShareAuthStatusOut Successful Response
+     * 获取数据中心项目的资源分类
+     * @returns ShareCategoriesOut Successful Response
      * @throws ApiError
      */
-    public static pollShareAuthApiShareAuthPollPost(): CancelablePromise<ShareAuthStatusOut> {
+    public static listShareCategoriesApiShareFilesCategoriesPost(): CancelablePromise<ShareCategoriesOut> {
         return __request(OpenAPI, {
             method: 'POST',
-            url: '/api/share/auth/poll',
+            url: '/api/share/files/categories',
+        });
+    }
+    /**
+     * 分页查询本人共享的资源
+     * @param requestBody
+     * @returns ShareFilesOut Successful Response
+     * @throws ApiError
+     */
+    public static listShareFilesApiShareFilesMinePost(
+        requestBody: ShareFilesIn,
+    ): CancelablePromise<ShareFilesOut> {
+        return __request(OpenAPI, {
+            method: 'POST',
+            url: '/api/share/files/mine',
+            body: requestBody,
+            mediaType: 'application/json',
+            errors: {
+                422: `Validation Error`,
+            },
+        });
+    }
+    /**
+     * 查看本人共享资源的版本记录及审核意见
+     * @param requestBody
+     * @returns ShareVersionsOut Successful Response
+     * @throws ApiError
+     */
+    public static listShareVersionsApiShareFilesVersionsPost(
+        requestBody: ShareFileIn,
+    ): CancelablePromise<ShareVersionsOut> {
+        return __request(OpenAPI, {
+            method: 'POST',
+            url: '/api/share/files/versions',
+            body: requestBody,
+            mediaType: 'application/json',
+            errors: {
+                422: `Validation Error`,
+            },
         });
     }
     /**
@@ -1129,7 +1082,7 @@ export class GetService {
         });
     }
     /**
-     * 获取当前账号在分享站上的全部外观
+     * 获取当前账号在AUTO-MAS 数据中心上的全部外观
      * @param requestBody
      * @returns ShareAppearanceMineOut Successful Response
      * @throws ApiError
