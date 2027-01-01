@@ -22,17 +22,14 @@
 from __future__ import annotations
 
 import calendar
-from datetime import datetime, timedelta
+from datetime import datetime
 from typing import Annotated, Literal
-from uuid import UUID
 
 from pydantic import Field
 
 from app.config import (
     ConfigEntry,
     ConfigGroup,
-    UiVisibility,
-    ui,
 )
 from app.utils import constants as _utils_constants
 
@@ -211,36 +208,6 @@ class MaaEndPlanConfig(WeeklyKeyPlan):
         return normalized_data
 
 
-class UniversalPlanConfig(PlanDaysConfig):
-    """通用脚本完整原生配置的按日轮换。"""
-
-    class InfoFields(ConfigGroup):
-        Name: str = Field(default="新通用脚本计划表", description="计划表名称")
-        Mode: Literal["ALL", "Weekly", "Rotate"] = Field(
-            default="Weekly", description="计划表模式"
-        )
-        RotateDays: Annotated[int, Field(ge=1, le=31)] = Field(
-            default=7, description="多天轮换天数"
-        )
-        ResetHour: Annotated[int, Field(ge=0, le=23)] = Field(
-            default=4, description="本地换日小时"
-        )
-        ResetMinute: Annotated[int, Field(ge=0, le=59)] = Field(
-            default=0, description="本地换日分钟"
-        )
-        ScriptId: Annotated[UUID | None, ui(visibility=UiVisibility.DISABLE)] = Field(
-            default=None, description="所属脚本"
-        )
-
-    Info: InfoFields = Field(default_factory=InfoFields)
-
-    def current_group(self, now: datetime) -> str:
-        shifted = now - timedelta(
-            hours=self.Info.ResetHour, minutes=self.Info.ResetMinute
-        )
-        return super().current_group(shifted)
-
-
 class OkNtePlanConfig(WeeklyKeyPlan):
     """按北京时间 05:00 切日，叠加当日任务设置。"""
 
@@ -303,16 +270,13 @@ class OkNtePlanConfig(WeeklyKeyPlan):
     Info: InfoFields = Field(default_factory=InfoFields)
 
 
-type PlanConfigType = (
-    PlanEntry | MaaEndPlanConfig | UniversalPlanConfig | OkNtePlanConfig
-)
+type PlanConfigType = PlanEntry | MaaEndPlanConfig | OkNtePlanConfig
 
 
 __all__ = [
     "PlanEntry",
     "PlanConfigType",
     "OkNtePlanConfig",
-    "UniversalPlanConfig",
     "WeeklyKeyPlan",
     "MaaEndPlanConfig",
 ]

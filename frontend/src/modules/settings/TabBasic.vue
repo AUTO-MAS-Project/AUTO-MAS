@@ -208,7 +208,7 @@ const handleLocaleChange = (value: unknown): void => {
         </a-select>
       </SettingRow>
 
-      <SettingRow :label="t('core.setting.basic.appearancePreset')" stacked>
+      <SettingRow :label="t('core.setting.basic.appearancePreset')">
         <a-select
           class="row-select appearance-select"
           :value="appearanceValue.startsWith('appearance:') ? appearanceValue : 'default'"
@@ -339,12 +339,11 @@ const handleLocaleChange = (value: unknown): void => {
 }
 
 .row-select {
-  width: 280px;
-  max-width: 100%;
+  width: 100%;
 }
 
 .appearance-select {
-  width: 440px;
+  width: 100%;
 }
 
 .theme-color-row :deep(.ui-row-control) {

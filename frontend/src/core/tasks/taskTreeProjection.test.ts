@@ -67,7 +67,23 @@ it('overview and current details follow each runtime UID and display explicit re
         })
     )
   )
-  view.stub({ ATag: 'tag', ATooltip: 'tip' })
+  view.stub({
+    ATag: 'tag',
+    ATooltip: 'tip',
+    ACollapse: 'div',
+    AList: 'ul',
+    AListItem: 'li',
+    AFlex: 'div',
+    ATypographyText: 'span',
+  })
+  view.app.component(
+    'ACollapsePanel',
+    defineComponent(
+      (_, { slots }) =>
+        () =>
+          h('section', [slots.header?.(), slots.default?.()])
+    )
+  )
   view.app.use(
     createI18n({ legacy: false, locale: 'zh', flatJson: true, messages: { zh: { ...zh } } })
   )

@@ -32,163 +32,12 @@
           <StepHeading :title="t('core.scripts.create.mfwSourceHeading')" />
           <MaaFWSourceStep
             v-model:value="selectedMfwChoice"
-            :type="createMfwType"
+            :type="selectedType"
             :choices="mfwReuseChoices"
             :loading="mfwSourcesLoading"
             :error="mfwSourcesError"
             @retry="emit('request-mfw-sources')"
           />
-        </template>
-
-        <template v-else-if="currentStep === 'config'">
-          <template v-if="configView === 'choice'">
-            <StepHeading
-              :title="t('core.scripts.create.sourceHeading')"
-              :description="t('core.scripts.create.sourceHeadingDesc')"
-            />
-            <SelectableOptionList v-model="selectedConfigMode">
-              <SelectableOptionCard
-                value="template"
-                :title="t('core.scripts.create.fromTemplate')"
-                :description="t('core.scripts.create.fromTemplateDesc')"
-                :selected="selectedConfigMode === 'template'"
-              >
-                <template #icon>
-                  <span class="selectable-option-icon"><DatabaseOutlined /></span>
-                </template>
-              </SelectableOptionCard>
-              <SelectableOptionCard
-                value="custom"
-                :title="t('core.scripts.create.custom')"
-                :description="t('core.scripts.create.customDesc')"
-                :selected="selectedConfigMode === 'custom'"
-              >
-                <template #icon>
-                  <span class="selectable-option-icon"><SettingOutlined /></span>
-                </template>
-              </SelectableOptionCard>
-            </SelectableOptionList>
-          </template>
-
-          <template v-else>
-            <StepHeading
-              :title="t('core.scripts.create.templateHeading')"
-              :description="t('core.scripts.create.templateHeadingDesc')"
-            />
-            <div class="list-toolbar single">
-              <a-input
-                v-model:value="templateKeyword"
-                allow-clear
-                :placeholder="t('core.scripts.create.templateSearch')"
-                @update:value="scheduleTemplateSearch"
-                @press-enter="requestTemplates(1)"
-              >
-                <template #prefix><SearchOutlined /></template>
-              </a-input>
-              <a-button :loading="templateLoading" @click="requestTemplates(templatePage)">{{
-                t('core.scripts.create.reload')
-              }}</a-button>
-            </div>
-            <a-alert
-              v-if="templateError"
-              type="error"
-              show-icon
-              :message="templateError"
-              class="template-alert"
-            >
-              <template #action>
-                <a-button size="small" @click="requestTemplates(templatePage)">{{
-                  t('core.scripts.create.retry')
-                }}</a-button>
-              </template>
-            </a-alert>
-            <div v-if="templateLoading" class="template-loading-state">
-              <a-spin size="large" :tip="t('core.scripts.create.templateLoading')" />
-            </div>
-            <template v-else-if="templates.length">
-              <SelectableOptionList v-model="selectedTemplateKey">
-                <SelectableOptionCard
-                  v-for="template in templates"
-                  :key="template.configKey"
-                  :value="template.configKey"
-                  :title="template.displayName"
-                  :selected="selectedTemplateKey === template.configKey"
-                  align="start"
-                  radio-position="end"
-                >
-                  <template #meta>
-                    <span class="template-meta">
-                      <span
-                        ><UserOutlined />
-                        {{
-                          template.ownerUsername || t('core.scripts.template.unknownAuthor')
-                        }}</span
-                      >
-                      <span
-                        ><ClockCircleOutlined /> {{ formatPublishedAt(template.publishedAt) }}</span
-                      >
-                    </span>
-                  </template>
-                  <template #description>
-                    <span class="template-description">{{
-                      template.description || t('core.scripts.noDescription')
-                    }}</span>
-                  </template>
-                </SelectableOptionCard>
-              </SelectableOptionList>
-              <div v-if="templateTotal > templatePageSize" class="template-pagination">
-                <a-pagination
-                  size="small"
-                  :current="templatePage"
-                  :page-size="templatePageSize"
-                  :total="templateTotal"
-                  :show-size-changer="false"
-                  :disabled="templateLoading"
-                  @change="requestTemplates"
-                />
-              </div>
-            </template>
-            <NoData
-              v-else
-              :description="
-                templateKeyword
-                  ? t('core.scripts.create.noTemplateMatch')
-                  : t('core.scripts.create.noTemplates')
-              "
-            >
-              <a-button v-if="templateKeyword" @click="clearTemplateKeyword">{{
-                t('core.scripts.clearSearch')
-              }}</a-button>
-              <a-button v-else @click="chooseCustomConfig">{{
-                t('core.scripts.create.switchToCustom')
-              }}</a-button>
-            </NoData>
-          </template>
-        </template>
-
-        <template v-else>
-          <StepHeading
-            :title="t('core.scripts.create.confirmHeading')"
-            :description="t('core.scripts.create.confirmHeadingDesc')"
-          />
-          <a-descriptions bordered :column="1" class="confirm-summary">
-            <a-descriptions-item :label="t('core.scripts.create.labelMode')">
-              {{ t('core.scripts.create.modeNew') }}
-            </a-descriptions-item>
-            <a-descriptions-item :label="t('core.scripts.create.labelType')">
-              {{ availableTypes.find(option => option.value === selectedType)?.title }}
-            </a-descriptions-item>
-            <a-descriptions-item
-              v-if="selectedType === 'General'"
-              :label="t('core.scripts.create.labelSource')"
-            >
-              {{
-                selectedConfigMode === 'custom'
-                  ? t('core.scripts.create.custom')
-                  : t('core.scripts.create.sourceTemplate', { name: selectedTemplate?.displayName })
-              }}
-            </a-descriptions-item>
-          </a-descriptions>
         </template>
       </section>
     </div>
@@ -222,21 +71,9 @@ import { useI18n } from 'vue-i18n'
 import ScriptTypeStep from './ScriptTypeStep.vue'
 import { isBuiltinScriptType } from '@/core/scripts/scriptMetadata'
 import { useScriptCapabilities } from '@/core/plugins/useScriptCapabilities'
-import { computed, defineComponent, h, onBeforeUnmount, ref, toRef, watch } from 'vue'
-import {
-  ArrowLeftOutlined,
-  ClockCircleOutlined,
-  DatabaseOutlined,
-  SearchOutlined,
-  SettingOutlined,
-  UserOutlined,
-} from '@ant-design/icons-vue'
-import type { ShareTemplateItem } from '@/modules/scripts/useTemplateApi'
-import { formatBackendDateTime } from '@/core/i18n/dateDisplay'
+import { computed, defineComponent, h, ref, toRef, watch } from 'vue'
+import { ArrowLeftOutlined } from '@ant-design/icons-vue'
 import type { ProjectSourceItem } from '@/core/plugins/useMaaFWEmbeddedApi'
-import { maafwTypeOrDefault } from '@/core/scripts/maafwFamily'
-import SelectableOptionCard from '@/core/ui/SelectableOptionCard.vue'
-import SelectableOptionList from '@/core/ui/SelectableOptionList.vue'
 import AppModal from '@/shared/ui/AppModal.vue'
 import MaaFWSourceStep from './MaaFWSourceStep.vue'
 import {
@@ -244,10 +81,8 @@ import {
   buildCreateSteps,
   isMfwFamily,
   getScriptTypeOptions,
-  type ConfigMode,
   type CreateStepKey,
   type ScriptCreateRequest,
-  type TemplateRequest,
 } from './scriptCreateFlow'
 import { useMfwCreateSource } from './useMfwCreateSource'
 
@@ -263,13 +98,7 @@ const StepHeading = defineComponent({
 
 const props = defineProps<{
   open: boolean
-  templates: ShareTemplateItem[]
   submitting: boolean
-  templateLoading: boolean
-  templateError: string | null
-  templatePage: number
-  templatePageSize: number
-  templateTotal: number
   /** 有健康副本的 MFW 家族脚本：MFW 家族第二步「复用已有脚本的项目」的候选（按类型筛在这里做） */
   mfwSources: ProjectSourceItem[]
   mfwSourcesLoading: boolean
@@ -279,19 +108,12 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   'update:open': [open: boolean]
-  'request-templates': [query: TemplateRequest]
   'request-mfw-sources': []
   submit: [request: ScriptCreateRequest]
 }>()
 
-// 关键字输入后的静默期，避免每敲一个字就打一次配置中心
-const TEMPLATE_SEARCH_DEBOUNCE = 400
-
 const currentStep = ref<CreateStepKey>('type')
 const selectedType = ref('MAA')
-const selectedConfigMode = ref<ConfigMode>('template')
-const selectedTemplateKey = ref<string | null>(null)
-const configView = ref<'choice' | 'templates'>('choice')
 const { selectedMfwChoice, mfwReuseChoices, selectedMfwReuse, skipMfwSourceStep, resetMfwSource } =
   useMfwCreateSource({
     selectedType,
@@ -301,9 +123,6 @@ const { selectedMfwChoice, mfwReuseChoices, selectedMfwReuse, skipMfwSourceStep,
     sourcesError: () => props.mfwSourcesError,
     requestSources: () => emit('request-mfw-sources'),
   })
-const templateKeyword = ref('')
-let searchTimer: ReturnType<typeof setTimeout> | null = null
-
 const steps = computed(() => buildCreateSteps({ type: selectedType.value }))
 const currentStepIndex = computed(() =>
   Math.max(
@@ -311,11 +130,7 @@ const currentStepIndex = computed(() =>
     steps.value.findIndex(step => step.key === currentStep.value)
   )
 )
-const canGoBack = computed(
-  () =>
-    currentStepIndex.value > 0 ||
-    (currentStep.value === 'config' && configView.value === 'templates')
-)
+const canGoBack = computed(() => currentStepIndex.value > 0)
 const capabilities = useScriptCapabilities(toRef(props, 'open'))
 const availableTypes = computed(() =>
   getScriptTypeOptions(capabilities.types.value, capabilities.provided.value, t)
@@ -325,22 +140,14 @@ watch(capabilities.error, error => {
   if (error && props.open) currentStep.value = 'type'
 })
 watch(availableTypes, options => {
-  // 原类型被停用时退回类型选择，清除该类型的模板和复用选择。
+  // 原类型被停用时退回类型选择，清除该类型的复用选择。
   if (!options.some(option => option.value === selectedType.value)) {
-    selectedType.value = options[0]?.value ?? 'General'
+    selectedType.value = options[0]?.value ?? ''
     currentStep.value = 'type'
-    selectedTemplateKey.value = null
     selectedMfwChoice.value = 'new'
-    selectedConfigMode.value = 'template'
-    configView.value = 'choice'
   }
 })
-const selectedTemplate = computed(() =>
-  props.templates.find(template => template.configKey === selectedTemplateKey.value)
-)
 const isMfwStep = computed(() => currentStep.value === 'config' && isMfwFamily(selectedType.value))
-// MFW 家族第二步：只列与选中的类型卡片同类型的项目
-const createMfwType = computed(() => maafwTypeOrDefault(selectedType.value))
 const nextDisabled = computed(() => {
   if (
     props.submitting ||
@@ -351,9 +158,6 @@ const nextDisabled = computed(() => {
     return true
   if (isMfwStep.value) {
     return selectedMfwChoice.value !== 'new' && (props.mfwSourcesLoading || !selectedMfwReuse.value)
-  }
-  if (currentStep.value === 'config' && configView.value === 'templates') {
-    return !selectedTemplateKey.value
   }
   return false
 })
@@ -369,12 +173,6 @@ const primaryButtonText = computed(() => {
       ? t('core.scripts.create.createAndReuse')
       : t('core.scripts.create.createAndConfigure')
   }
-  if (currentStep.value === 'config' && selectedConfigMode.value === 'custom') {
-    return t('core.scripts.create.createAndConfigure')
-  }
-  if (currentStep.value === 'config' && configView.value === 'templates') {
-    return t('core.scripts.create.createFromTemplate')
-  }
   return t('core.scripts.create.next')
 })
 
@@ -386,53 +184,15 @@ watch(
 )
 
 const resetDialog = () => {
-  cancelScheduledSearch()
   currentStep.value = 'type'
   selectedType.value = availableTypes.value.some(option => option.value === 'MAA')
     ? 'MAA'
     : (availableTypes.value[0]?.value ?? 'MAA')
-  selectedConfigMode.value = 'template'
-  selectedTemplateKey.value = null
-  configView.value = 'choice'
   resetMfwSource()
-  templateKeyword.value = ''
 }
-
-const cancelScheduledSearch = () => {
-  if (searchTimer !== null) {
-    clearTimeout(searchTimer)
-    searchTimer = null
-  }
-}
-
-const requestTemplates = (page: number) => {
-  cancelScheduledSearch()
-  selectedTemplateKey.value = null
-  emit('request-templates', { page, keyword: templateKeyword.value.trim() })
-}
-
-const scheduleTemplateSearch = () => {
-  cancelScheduledSearch()
-  searchTimer = setTimeout(() => requestTemplates(1), TEMPLATE_SEARCH_DEBOUNCE)
-}
-
-const clearTemplateKeyword = () => {
-  templateKeyword.value = ''
-  requestTemplates(1)
-}
-
-// 发布时间来自配置中心，按本机时区展示
-const formatPublishedAt = (publishedAt: string | undefined) =>
-  publishedAt ? formatBackendDateTime(publishedAt) : t('core.scripts.template.unknownTime')
-
-onBeforeUnmount(cancelScheduledSearch)
 
 const handleBack = () => {
   if (props.submitting) return
-  if (currentStep.value === 'config' && configView.value === 'templates') {
-    configView.value = 'choice'
-    return
-  }
   const previousStep = steps.value[currentStepIndex.value - 1]
   if (previousStep) currentStep.value = previousStep.key
 }
@@ -451,26 +211,12 @@ const handleNext = () => {
     }
     return
   }
-  if (isMfwStep.value) {
-    submitCurrentSelection()
-    return
-  }
-  if (currentStep.value === 'config') {
-    if (configView.value === 'choice' && selectedConfigMode.value === 'template') {
-      configView.value = 'templates'
-      requestTemplates(1)
-      return
-    }
-    if (selectedConfigMode.value === 'custom' || selectedTemplateKey.value) submitCurrentSelection()
-    return
-  }
+  if (isMfwStep.value) submitCurrentSelection()
 }
 
 const submitCurrentSelection = () => {
   const request = buildCreateRequest({
     type: selectedType.value,
-    configMode: selectedConfigMode.value,
-    template: selectedTemplate.value ?? null,
     mfwSourceMode: selectedMfwChoice.value === 'new' ? 'new' : 'reuse',
     mfwSourceScriptId: selectedMfwReuse.value?.scriptId ?? null,
   })
@@ -478,11 +224,6 @@ const submitCurrentSelection = () => {
 }
 
 const handleCancel = () => emit('update:open', false)
-
-const chooseCustomConfig = () => {
-  selectedConfigMode.value = 'custom'
-  configView.value = 'choice'
-}
 </script>
 
 <style scoped>
@@ -515,76 +256,8 @@ const chooseCustomConfig = () => {
   color: var(--ant-color-text-secondary);
 }
 
-.list-toolbar {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  gap: 10px;
-  margin-bottom: 16px;
-}
-
-.list-toolbar.single {
-  grid-template-columns: minmax(0, 1fr) auto;
-}
-
-.ellipsis {
-  display: block;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.template-meta {
-  display: flex;
-  gap: 16px;
-  margin-top: 4px;
-  color: var(--ant-color-text-tertiary);
-  font-size: 11px;
-}
-
-.template-description {
-  margin-top: 7px;
-  color: var(--ant-color-text-secondary);
-  font-size: 12px;
-  line-height: 1.5;
-}
-
-.template-description :deep(p) {
-  margin: 0;
-}
-
-.template-alert {
-  margin-bottom: 12px;
-}
-
-.template-pagination {
-  display: flex;
-  justify-content: flex-end;
-  margin-top: 12px;
-}
-
-.template-description {
-  white-space: pre-line;
-}
-
-.template-loading-state {
-  display: flex;
-  min-height: 240px;
-  align-items: center;
-  justify-content: center;
-}
-
-.confirm-summary {
-  margin-top: 20px;
-}
-
 .dialog-footer {
   display: flex;
   justify-content: space-between;
-}
-
-@media (max-width: 760px) {
-  .list-toolbar {
-    grid-template-columns: 1fr;
-  }
 }
 </style>

@@ -22,7 +22,6 @@ export function analyticsPlanType(type: string): AnalyticsPlanType {
     case 'MaaPlanConfig':
     case 'MaaEndPlanConfig':
     case 'MSSPlanConfig':
-    case 'UniversalPlanConfig':
       return type
     default:
       return 'unknown'
@@ -59,7 +58,7 @@ export function usePlanApi() {
   }
 
   // 创建计划
-  const createPlan = async (plan: PlanCreateTarget, owner?: { scriptId: string }) => {
+  const createPlan = async (plan: PlanCreateTarget) => {
     const operation = beginAnalyticsOperation('plan_manage_finished')
     const dimensions = {
       action: 'create' as const,
@@ -68,7 +67,7 @@ export function usePlanApi() {
     }
     loading.value = true
     try {
-      const params: PlanCreateIn = { type: plan.createType, ...owner }
+      const params: PlanCreateIn = { type: plan.createType }
       const response = await requestApi(
         () => Service.addPlanApiPlanAddPost(params),
         t('core.misc.couldNotCreatePlan')
@@ -93,27 +92,21 @@ export function usePlanApi() {
   }
 
   // 更新计划
-  const updatePlan = async (
-    planId: string,
-    data: PlanUpdateIn['data'],
-    viewKind: 'simple' | 'complex' | 'unknown' = 'unknown',
-    analyticsBatch = false
-  ) => {
+  const updatePlan = async (planId: string, data: PlanUpdateIn['data']) => {
     const editOperation =
-      !analyticsBatch &&
-      (Object.keys(data).some(key => key !== 'info' && key !== 'Info') ||
-        Object.keys(
-          'Info' in data ? (data.Info ?? {}) : 'info' in data ? (data.info ?? {}) : {}
-        ).some(key => key !== 'name' && key !== 'Name'))
+      Object.keys(data).some(key => key !== 'info' && key !== 'Info') ||
+      Object.keys(
+        'info' in data ? (data.info ?? {}) : 'Info' in data ? (data.Info ?? {}) : {}
+      ).some(key => key !== 'name' && key !== 'Name')
         ? beginAnalyticsOperation('plan_edit_finished')
         : null
     const editProps = {
       plan_type: planTypes.get(planId) ?? 'unknown',
-      view_kind: viewKind,
+      view_kind: 'complex' as const,
       operation_kind: 'save' as const,
     }
     const operation =
-      ('Info' in data ? data.Info?.Name : 'info' in data ? data.info?.name : undefined) !==
+      ('info' in data ? data.info?.name : 'Info' in data ? data.Info?.Name : undefined) !==
       undefined
         ? beginAnalyticsOperation('plan_manage_finished')
         : null
@@ -222,11 +215,4 @@ export function usePlanApi() {
     deletePlan,
     reorderPlans,
   }
-}
-
-export async function readUniversalPlanState(planId: string): Promise<string[]> {
-  const response = await Service.getUniversalPlanStateApiPlanUniversalStatePost({ planId })
-  if (response.code !== 200)
-    throw new Error(response.message || t('core.plan.universal.stateFailed'))
-  return response.configuredDays ?? []
 }

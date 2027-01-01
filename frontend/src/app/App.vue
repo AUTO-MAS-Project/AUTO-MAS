@@ -20,6 +20,7 @@ import BackendStartupOverlay from './layout/BackendStartupOverlay.vue'
 import CursorEffectLayer from './layout/CursorEffectLayer.vue'
 import AppearanceDecoration from './layout/AppearanceDecoration.vue'
 import AppearanceTryOnDock from './layout/AppearanceTryOnDock.vue'
+import DownloadCenterDock from './layout/DownloadCenterDock.vue'
 import NewYearCelebration from './layout/NewYearCelebration.vue'
 import ThemeTokenBridge from './layout/ThemeTokenBridge'
 import SessionConnectionPrompt from './layout/SessionConnectionPrompt.vue'
@@ -174,6 +175,7 @@ onMounted(async () => {
       />
       <I18nResourceGate v-else @retry="retryAppEntry" @recover="recoverInitialization" />
       <AppearanceTryOnDock v-if="languageResources.ready && performanceStore.initialized" />
+      <DownloadCenterDock v-if="languageResources.ready && performanceStore.initialized" />
     </div>
 
     <!-- 开发构建才带调试面板；独立小窗口（日志、桌面分身）里它会盖住内容，不挂 -->

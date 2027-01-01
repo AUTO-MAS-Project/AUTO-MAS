@@ -12,7 +12,7 @@
 | --- | --- |
 | 启动接入 | `main.py` 调用 `Plugin.initialize()`，绑定 `TaskManager.plugin_expander = Plugin.resolve_script_expander`，并调用 `Plugin.http.bind_app(app)`、`bind_openapi(app)` |
 | 生命周期管理 | `app/core/plugin/manager.py::_PluginManager`（加载、启停、依赖树、配置根、HTTP/UI 挂载、`resolve_extra_frontend_pages`、能力变更广播）；`app/plugin/calls.py::CallGate`（在途调用准入与拆卸预检） |
-| 实际 SDK 版本 | `app/plugin/runtime/core_version.py`：源码宿主读取 Core `[project].version`，发行安装读取 METADATA；插件登记、合规与环境记录共用实际身份。`effective_core_version()` 是兼容入口，新代码应改用 `current_core_version()`，待 manager 与 uv 调用方迁移后移除。目标提交按其实际声明核对，见[插件环境变更](environment-changes.md)。合并修订分配与发行同步分别由 T20 #2520、T21 #2521 跟进。 |
+| 实际 SDK 版本 | `app/plugin/runtime/core_version.py`：源码宿主读取 Core `[project].version`，发行安装读取 METADATA；插件登记、合规与环境记录共用实际身份。目标提交按其实际声明核对，见[插件环境变更](environment-changes.md)。合并修订分配与发行同步分别由 T20 #2520、T21 #2521 跟进。 |
 | 专项运行时注册 | `app/core/plugin/extensions.py::ScriptAdapterRuntime`（`register_initial_type` / `add_type` / `reload_type` / 停用与回滚） |
 | 公共 CRUD 与 UI 投影 | `app/api/scripts/{management,users}.py`、`app/api/plan.py`、`app/api/_config_editors.py`（`config_detail_ui`、`config_update_data`、`config_editor_context`、`frontend_session`、`require_frontend_activation`） |
 | 插件中心与选项 | `app/api/plugin.py`：`/api/plugin_registry/get`（兼容别名 `/api/plugin/registry/get`）、`/api/plugin_catalog/*`、`/api/plugin_config/*`、`/api/plugin/options/{games,devices,plans}` |
@@ -27,14 +27,28 @@
 
 ### 自动任务配置：运行树之外的数据
 
-L2 选择执行器时交接 L3/L4 运行树，负责运行状态、日志与结果展示。托管及账号配置是另一条链路：主桌面在原 X 锁内使用真实配置，分身按托管与账号租约读取投影。事实源、对象身份和锁仍归宿主；执行器不增加配置授权。
+主桌面与子会话都在取得配置及相应权限后使用原生 API。候选会话探测 `execution_session_check` 只读。任务受理后，构造、检查、准备、执行、重试、停止检查和收尾都可以提交。字段的输入、结果等标注不决定写权限。
 
-- **任务输入**供任务读取，不回写。宿主管理的基本信息、设备选择与调度设置由拥有者声明。临时补齐设备及它引发的本地信号联动只改分身当前内存，不回传、不落盘。
-- **任务结果**在两个自动任务入口使用同一配置模型。普通有类型的持久字段不需要再登记；旧别名、引用、响应式字段及不可完整替换的嵌套文档不能作为结果。运行构造、准备、执行和收尾都沿该边界；候选检查只读取。设置页、原生配置编辑和升级仍走原入口。
-- **专用编辑输入**可按需读取，保存须经拥有者的编辑或准备流程。**宿主私有值**不下发；通知地址、Webhooks 与密钥归宿主通知域。已有账号执行输入按原租约语义读取，嵌套配置集合按真实声明仅供读取，只有公开任务输入引用的计划才随租约下发。本标准不把同进程插件当作沙箱。
-- 分身仅发送已发布根事务的字段差量，含本次热校验衍生的实际结果改动。宿主复核原对象、原锁，用真实模型提交并回执；类型有损、字段未完整下发或宿主值被更改时明确失败。不回传快照。回执确认内存提交，文件仍由配置层合并保存。
-
-这些声明目前仅供宿主内部使用，不改变公开 SDK。未声明用途的旧 JSON 字符串先保持存量行为：已有周期记录须继续写入，旧专用编辑文档不得绕过准备流程。这段兼容只处理旧编码列，不决定普通字段；等配套插件分别声明结果、专用编辑或宿主私有后移除，不再按插件名、分组名或业务字段加特例。
+- 普通热态字段赋值只暂存。由产生修改的 Task 调用 `await entry.commit()`。普通提交逐项处理，汇总错误时合法项可能已经生效。收尾 Task 不会替主流程提交，也不自动提交自身的暂存。
+- `await entry.update(other)` 按冷态对象及各分组的 `model_fields_set` 确定写入范围。可传自行构造的同类对象，也可用 `entry.validate_update(data)` 补齐校验所需的值。补齐的字段只有在显式赋值后才参与写入。
+- 成组派发时，`account_group_scope` 已在宿主取得账号排他锁。将返回的账号映射设为 `group_entries` 后复用 `lock_user_group()`，退出时清空映射。对已持锁账号再次调用 `try_lock_x()` 会失败。
+- 跨账号修改需要一起成功时，在同一 `account_group_scope` 中用 `async with config_manager.transaction()` 包住各次提交。每次提交当场运行校验和信号，最外层正常退出才发布。事务须在归还账号前结束。归还账号时仍持有该账号的事务会被中止，子会话中的该 Task 也无法继续提交。事务持有宿主配置执行入口，避免在其中等待游戏操作或其他写入任务。
+- 本次托管的状态、当前账号、进度和日志同样在宿主运行树上修改。事务或观察回调失败时，这些修改随对应边界回滚。运行清单和账号身份仍由调度器确定。
+- 配置联动在宿主登记。`entry.connect()` 绑定的实例回调在原生信号点执行，提交会等待异步回调完成。回调读到本次修改的工作区，抛错由宿主按原有事务规则处理。需要等根事务成功后再做的事，使用 `config_manager.on_commit()`。
+- 专项中依赖宿主资源的异步配置方法可以从 `auto_mas_core` 导入 `host_operation` 标记。方法应声明具体的参数和返回类型。子会话只传实参，宿主在对应配置实例上调用该方法。传入受管配置分组时，宿主按当前租约解析原分组。如果只能访问部分字段，请单独传入所需的可见值。
+- `await config_manager.flush()` 由宿主检查事务状态，事务内拒绝，事务外返回实际保存结果。传入 `written` 时，只回填本次实际写入且在租约内的持久化根路径，部分失败也保留已写入项。子执行器退出时只清理自身的运行数据，不会替专项调用宿主的全量保存。
+- `iter_persist_roots()` 和 `persist_path` 由宿主返回本次授权的持久化根及其路径。`config_manager.export(target)` 是整库明文备份，任务租约没有整库权限，宿主拒绝并返回 `PermissionError`，不会创建空备份。受管根的文件与引用池登记也由宿主维护，任务租约不能更改。导出受管对象的可见数据使用 `model_dump()`。
+- 执行协议 v3 通过连接、租约、节点和执行者标识定位宿主对象。子会话的配置接口只转发请求和返回结果。宿主读取字段、计算虚拟值（含设备期望）、校验、提交、回滚、保存并决定集合成员和顺序。取消提交后，尚未应用的暂存仍归原执行者。断连时如果无法确认操作结果，不要自动重发。
+- 显式使用 `execution_gate()` 时，宿主在同一执行者上取得入口。门内可独立提交，已发布事务的 `on_commit` 等到最外层释放入口后执行。
+- 实例订阅、类订阅和事务回调都在宿主登记，宿主按原生顺序派发、等待和处理异常。专项运行时传入的函数以引用登记，宿主通过反向调用访问原函数捕获的变量。函数内的配置操作仍逐次转发给宿主。同一专项为同一配置类或实例登记过的命名函数按宿主原声明处理，重复订阅和解订均作用于宿主原接收者。
+- 按类订阅只传类型，宿主按实际发送者的租约投递事件。`send(sender=..., event=...)` 在宿主派发，事件须来自同一配置节点。只能手动派发可见的普通字段或自有集合的事件。宿主根集合、账号名单和运行树集合的结构事件随真实操作产生，避免单独通知触发资源复制或清理。
+- 通过条目或 `config_manager.write_trigger()` 发出的触发器命令在宿主受理。`collect_trigger_tasks()` 在实际受理时收到编号，事务回滚不产生回执。任务计数和取消状态只覆盖可见配置。
+- 宿主区分事务的发布结果和后续动作的错误。例如，触发器在发布后因账号锁拒绝启动，配置和运行状态仍然提交，执行提交回调后再向调用者报告错误。此时重试整笔事务可能重复执行已生效的操作。
+- 连续遍历一次从宿主取得可见成员和顺序。跨异步等待或写入后，剩余位置按原编号向宿主解析，跳过已删除项。普通线程可以在两次取值之间阻塞，首项后的成员逐个向宿主确认。事务内可分别读取集合的 `data` 和 `effective.data` 来比较已发布成员与当前工作区。工作区引用只在相应事务内使用。
+- 专项在子进程自行构造并激活的临时对象没有宿主租约。宿主事务只回退受管对象，无法撤销这些临时对象已经执行的本地提交。
+- 集合观察者按实例句柄区分同一 UID 的多次重建。观察回调中读取的成员和顺序对应当次事件，回调结束后以当前配置为准。不要把回调中的成员引用当成长期有效的句柄。
+- 账号按租约挂载，计划按可见引用装配。禁止把 `script.users` 的局部视图当作全部账号覆盖。通知地址、密钥及宿主私有依赖留在宿主。临时补齐的设备绑定只在当前执行现场使用。
+- 窗口与设备操作在选定会话执行。配置校验、持久化及配置联动在宿主执行。依赖现场的业务值应作为明确的输入提交。可变字段仍需复制、修改并整字段赋值。
 
 ## 2. 宿主前端关键触点
 
@@ -46,15 +60,16 @@ L2 选择执行器时交接 L3/L4 运行树，负责运行状态、日志与结�
 | 通用编辑器外壳 | `frontend/src/views/configEditor/{ConfigEditor.vue,useDeclarativeConfigEditor.ts,PluginUserAdd.vue}`（`ConfigBlockList.vue` 为未迁整页的存量面板兼容入口） |
 | 插件中心 | `frontend/src/views/pluginCenter/{PluginsView.vue,PluginSettingsPage.vue,installed/,market/,updates/,settings/,components/}` |
 | 声明式引擎 | `frontend/src/components/declarative/{DeclarativeForm,DeclarativeField,DeclarativeControl,DeclarativeOrderedSelect,DeclarativeTable}.vue`、`declarativeI18n.ts`、`useDeclarativeOptions.ts`、`useDeclarativeActions.ts` |
-| 路由解析与独立子页 | `frontend/src/router/scriptEditorRoutes.ts::{resolveScriptPanelRoute,genericEditorRoutes,pluginEditorRedirects}`（含 `GenericScriptSubPage` 与 `GenericUserSubPage`） |
-| 外置专项元数据 | `frontend/src/composables/usePluginScriptTypes.ts` 读取注册表，`frontend/src/utils/pluginScriptTypes.ts` 使用 `frontend.bindings[].scriptType` / `planType`、`providedScript` 和 `iconPng`（包内 `auto_mas_icon.png`）。Web 面板要求 `panelApi === 2`。 |
-| 计划类型接入 | `frontend/src/utils/planTypeRegistry.ts::{getPlanTypeOption,getAvailablePlanTypes}`、`frontend/src/views/plan/components/PlanEditorBody.vue` |
+| 路由解析与独立子页 | `frontend/src/modules/scripts/scriptEditorRoutes.ts::{genericEditorRoutes,pluginEditorRedirects}`（含 `GenericScriptSubPage` 与 `GenericUserSubPage`） |
+| 外置专项元数据 | `frontend/src/core/plugins/usePluginScriptTypes.ts` 读取注册表，`frontend/src/core/plugins/pluginScriptTypes.ts` 使用 `frontend.bindings[].scriptType` / `planType`、`providedScript` 和 `iconPng`（包内 `auto_mas_icon.png`）。Web 面板要求 `panelApi === 2`。 |
+| 计划类型接入 | `frontend/src/modules/plan/planTypeRegistry.ts::{getPlanTypeOption,getAvailablePlanTypes}`、`frontend/src/modules/plan/components/PlanEditorBody.vue` |
 
-## 3. 存量内置专项兼容边界
+## 3. 通用脚本兼容边界
 
-以下内置路径仍在生产运行，维护时保持向后兼容，但**不再接受新增专项**：
+通用脚本的托管和账号由插件提供。发行清单保留存量配置触发的补装规则。预装列表独立管理，预装不能替代升级时的检查。升级时先保留用户的停用选择和首次转换前的原件。单文件存档位于 `backup/migrations/legacy-general-plugin/`，更早的分目录存档由 `preserve_pre_upgrade` 留存。旧周计划按托管和账号逐日复制，保留本地换日时间。其他账号继续使用固定配置。原计划目录留存，不再参与调度。其他插件的计划保持原样。
 
-- 后端配置与计划：`app/models/config/__init__.py::{CLASS_BOOK,PLAN_BOOK}`（内置 `General` 专项与 `UniversalPlanConfig` 计划）。
-- 后端任务：`app/task/general/`。
-- 前端编辑页与表格：`frontend/src/views/EditView/{Script,User}/`、`frontend/src/views/plan/tables/`。
+旧编辑链接按已启用的插件类型跳到对应面板。新建托管共用一个类型列表，宿主按已有的首账号向导声明打开插件面板。插件负责来源选择、模板导入、取消清理、分享、项目提示和日志预览。模板格式和数据中心分类键由插件保留。面板通过 `DataCenterAccount` 复用宿主授权，插件通过 `auto_mas_core.data_center` 读写资源。旧的 `host.services.ConfigCenter` 已移除。
+
+仅在开发环境直接运行当前源码、没有外部发行清单时，求解器可以读取带 `pending` 的内置清单，且只计算已发布的迁移节点。固定提交、暂存目录和生产环境仍要求完整的发行清单。发行查询用 `catalog --fallback` 回退到本地时，仍与预置包构建一样要求本地清单已封版。
+
 - 问题包诊断目录白名单：`frontend/electron/services/issueReportCore.ts::ADAPTER_DEBUG_SUBDIRS`（目前仍由宿主侧统一维护）。

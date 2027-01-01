@@ -27,6 +27,7 @@ from app.task.game import (
     BoundEmulator,
     acquire_configured_device,
     matches_device_binding,
+    shares_script_device,
 )
 from app.task.history_core import record_resource_failure
 from app.task.lifecycle import TaskBase
@@ -77,7 +78,7 @@ def _automatic_task_config(entry: object, mode: TaskMode, *, read_only: bool = F
     from app.config.task_fields import _task_writes
 
     if mode == TaskMode.AUTO_PROXY and isinstance(entry, ScriptEntry):
-        return _task_writes(entry, accounts=entry.users, read_only=read_only)
+        return _task_writes(entry, read_only=read_only)
     return nullcontext()
 
 
@@ -123,7 +124,10 @@ class UserExpander[ScriptConfigT: ScriptConfigType | ScriptEntry](TaskBase):
             | None
         ) = None
         self.account_game_scope: (
-            Callable[[TaskUserItem], AbstractAsyncContextManager[None]] | None
+            Callable[
+                [TaskUserItem], AbstractAsyncContextManager[tuple[UUID, UUID] | None]
+            ]
+            | None
         ) = None
         self.group_entries: dict[str, UserEntry] = {}
         self.used_slots: Callable[[list[str]], Awaitable[set[int]]] | None = None
@@ -247,6 +251,10 @@ class UserExpander[ScriptConfigT: ScriptConfigType | ScriptEntry](TaskBase):
                             user, status="异常", reason="用户配置已删除或替换"
                         )
                         break
+                    if self.account_scope is not None:
+                        # 分身已在宿主取得整轮账号票据，不在镜像上重复加锁。
+                        self._user_config = entry
+                        break
                     ticket = await entry.try_lock_x(cascade=True)
                     if ticket is not None:
                         self._user_config = entry
@@ -268,7 +276,7 @@ class UserExpander[ScriptConfigT: ScriptConfigType | ScriptEntry](TaskBase):
                         await self.script_info.commit()
                         last_wait_message = message
                     await asyncio.sleep(1)
-                if self._user_ticket is None:
+                if self._user_config is None:
                     continue
             try:
                 if self._user_config is not None:
@@ -305,7 +313,7 @@ class UserExpander[ScriptConfigT: ScriptConfigType | ScriptEntry](TaskBase):
             return True
 
         binding = self._user_config.game
-        if binding.game_id == "@parent" or matches_device_binding(self.device, binding):
+        if shares_script_device(self.device, binding):
             if self._user_device is not self.device:
                 await self._finish_dispatch_device()
             self._user_device = self.device
@@ -317,17 +325,24 @@ class UserExpander[ScriptConfigT: ScriptConfigType | ScriptEntry](TaskBase):
         await self._finish_dispatch_device()
         try:
             async with AsyncExitStack() as pending:
+                reserved = None
                 if self.account_game_scope is not None:
                     try:
-                        await pending.enter_async_context(self.account_game_scope(user))
+                        reserved = await pending.enter_async_context(
+                            self.account_game_scope(user)
+                        )
                     except SessionUnsupported as error:
                         # 宿主已结算失败历史并撤销账号租约。
                         await self.record_user_state(
                             user, status="异常", reason=str(error)
                         )
                         return False
+                    # 宿主未预约设备时，不按子会话中的配置重新申请。
+                    if reserved is None:
+                        return True
                 ticket, device = await acquire_configured_device(
                     self._user_config,
+                    reserved=reserved,
                     subscriber_id=self.task_info.uid,
                     usage=f"{self.script_info.info.name} / {user.info.name}",
                 )
@@ -399,11 +414,12 @@ class UserExpander[ScriptConfigT: ScriptConfigType | ScriptEntry](TaskBase):
                             user, status="异常", reason="用户配置已删除或替换"
                         )
                         continue
-                    ticket = await entry.try_lock_x(cascade=True)
-                    if ticket is None:
-                        waiting = user
-                        break
-                    stack.push_async_callback(entry.unlock, ticket)
+                    if not self.group_entries:
+                        ticket = await entry.try_lock_x(cascade=True)
+                        if ticket is None:
+                            waiting = user
+                            break
+                        stack.push_async_callback(entry.unlock, ticket)
                     if self.resolve_user(user) is not entry:
                         remaining.pop(user.info.user_id)
                         await self.record_user_state(
@@ -456,7 +472,7 @@ class UserExpander[ScriptConfigT: ScriptConfigType | ScriptEntry](TaskBase):
             assert self._user_config is not None
             await self._user_config.unlock(self._user_ticket)
             self._user_ticket = None
-            self._user_config = None
+        self._user_config = None
 
     async def _skip_script(self, reason: str) -> None:
         """良性跳过：未开始的账号记「跳过」，向任务发一条 warning；托管状态由收尾写。"""
@@ -515,10 +531,7 @@ class UserExpander[ScriptConfigT: ScriptConfigType | ScriptEntry](TaskBase):
                     await self.finish()
             finally:
                 # 游戏释放位置：插件恢复后归还订阅；托管锁仍由 L2 持有至本层收尾结束。
-                try:
-                    await self.script_config.commit()
-                finally:
-                    await self._release_user_lock()
+                await self._release_user_lock()
             await self.script_info.set_state(
                 status="已取消"
                 if self.cancelled

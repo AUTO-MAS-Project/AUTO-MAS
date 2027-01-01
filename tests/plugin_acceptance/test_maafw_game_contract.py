@@ -224,15 +224,12 @@ async def test_manager_account_loop_preserves_explicit_device_ownership(
                 await running
         else:
             await running
-            assert len(observed) == 4
-            assert observed[0] is parent and observed[-1] is parent
+            # 显式指向托管设备与 @parent 都应复用当前句柄，不发起第二次订阅。
+            assert len(observed) == len(bindings)
+            assert observed[0] is observed[2] is observed[4] is parent
             assert observed[1].device_uid == own_uid
-            assert observed[2] is None
-            assert history.await_count == 1
-            assert "同一订阅者" in history.call_args.args[0].message
-            assert history.call_args.args[0].username == "2"
-            assert history.call_args.args[0].status == "error"
-            assert history.call_args.args[0].attachments == []
+            assert observed[3] is None
+            history.assert_not_awaited()
         assert manager.error is None
         first = next(iter(config.users.values()))
         assert node.user_list[0].status == "完成"
@@ -242,7 +239,7 @@ async def test_manager_account_loop_preserves_explicit_device_ownership(
         assert closed == (
             [parent_uid, own_uid]
             if cancel
-            else [parent_uid, own_uid, parent_uid, parent_uid]
+            else [parent_uid, own_uid, parent_uid, parent_uid, parent_uid]
         )
         assert not any(account.is_locked for account in config.users.values())
         assert own_game._control.device_usage(own_uid) is None

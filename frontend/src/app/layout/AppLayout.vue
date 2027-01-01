@@ -58,7 +58,11 @@
       }"
       style="flex: 1; min-width: 0; background: transparent"
     >
-      <a-layout-content class="content-area" data-mas-popup-scope>
+      <a-layout-content
+        class="content-area"
+        :class="{ 'content-area--resource-center': isResourceCenterRoute }"
+        data-mas-popup-scope
+      >
         <a-alert
           v-if="languageResources.error"
           type="warning"
@@ -72,8 +76,13 @@
             </a-button>
           </template>
         </a-alert>
+        <!-- 资源中心聚合页顶栏（插件市场 / 外观市场 / 下载管理） -->
+        <ResourceCenterBar />
         <!-- 独立承载 RouterView，防止外部直接向 .content-area 追加节点污染路由切换锚点。 -->
-        <div class="router-view-host">
+        <div
+          class="router-view-host"
+          :class="{ 'router-view-host--fill': isResourceCenterRoute }"
+        >
           <router-view v-slot="{ Component, route: currentRoute }">
             <keep-alive :include="['SchedulerPage']">
               <component
@@ -96,6 +105,7 @@ import { isDevelopmentEnvironment as isDev, isRemoteWeb } from '@/core/runtime/e
 import { useMediaQuery } from '@vueuse/core'
 import { useI18n } from 'vue-i18n'
 import {
+  AppstoreOutlined,
   BugOutlined,
   CalendarOutlined,
   ControlOutlined,
@@ -104,7 +114,6 @@ import {
   HistoryOutlined,
   HomeOutlined,
   SettingOutlined,
-  SkinOutlined,
   UnorderedListOutlined,
   ToolOutlined,
 } from '@ant-design/icons-vue'
@@ -116,6 +125,7 @@ import { useRouteLock } from '@/core/navigation/useRouteLock'
 import type { MenuProps } from 'ant-design-vue'
 import type { AppearanceMenuIconKey } from '@/core/appearance/appearance'
 import { createAppearanceMenuIcon } from './appearanceMenuIcon'
+import ResourceCenterBar from './ResourceCenterBar.vue'
 import { useBackendI18nStore } from '@/core/i18n/backendI18n'
 import { resetContentScroll } from '@/modules/scripts/scriptListScroll'
 import { routeViewKey } from '@/core/navigation/editorNavigation'
@@ -194,8 +204,11 @@ const devMenuItems = computed(() => [
 const bottomMenuItems = computed(() => [
   { key: '/tools', label: t('core.tools.title'), icon: icon('tools', ToolOutlined) },
   { key: '/history', label: t('core.comp.history'), icon: icon('history', HistoryOutlined) },
-  { key: '/theme-store', label: t('core.comp.themeStore'), icon: icon('themeStore', SkinOutlined) },
-  { key: '/plugins', label: t('core.plugins.title'), icon: icon('plugins', ControlOutlined) },
+  {
+    key: '/resources',
+    label: t('core.resourceCenter.title'),
+    icon: icon('themeStore', AppstoreOutlined),
+  },
   { key: '/settings', label: t('core.comp.settings'), icon: icon('settings', SettingOutlined) },
 ])
 
@@ -225,9 +238,29 @@ const allItems = computed(() => [
 
 const flatItems = computed(() => flattenMenuItems(allItems.value))
 
-// 选中项：优先精确匹配，再按路径边界匹配当前菜单。
+const isResourceCenterRoute = computed(() => {
+  const path = route.path
+  return (
+    path === '/plugins' ||
+    path === '/plugins/market' ||
+    path === '/plugins/updates' ||
+    path === '/theme-store' ||
+    path === '/downloads'
+  )
+})
+
+// 选中项：优先精确匹配，再按路径边界匹配当前菜单（插件市场/外观市场/下载管理统一归属资源中心）。
 const selectedKeys = computed(() => {
   const path = route.path
+  if (
+    path === '/resources' ||
+    path === '/theme-store' ||
+    path === '/downloads' ||
+    path === '/plugins' ||
+    path.startsWith('/plugins/')
+  ) {
+    return ['/resources']
+  }
   const matched = flatItems.value
     .filter(hasMenuKey)
     .filter(item => {
@@ -465,9 +498,88 @@ html.appearance-background-custom .app-body::before {
   display: none;
 }
 
+.content-area--resource-center {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
 .router-view-host,
 .content-popup-host {
   display: contents;
+}
+
+.router-view-host--fill {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+  overflow: hidden;
+}
+
+/* 资源中心子页的 PageHeader 降级为紧凑单行标题+页签工具栏 */
+.router-view-host--fill :deep(.app-page-header) {
+  margin-bottom: 8px;
+  align-items: center;
+}
+
+.router-view-host--fill :deep(.app-page-header .app-page-title) {
+  font-size: 16px;
+  line-height: 22px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.router-view-host--fill :deep(.page-header-meta) {
+  flex-wrap: wrap;
+  gap: 12px;
+}
+
+.router-view-host--fill :deep(.resource-sub-divider) {
+  flex: 0 0 auto;
+  width: 1px;
+  height: 14px;
+  background: var(--ant-color-border-secondary);
+}
+
+.router-view-host--fill :deep(.resource-sub-tabs) {
+  flex: 0 1 auto;
+  min-width: 0;
+}
+
+.router-view-host--fill :deep(.resource-sub-tabs .ant-tabs-nav) {
+  margin: 0;
+}
+
+.router-view-host--fill :deep(.resource-sub-tabs .ant-tabs-nav::before) {
+  display: none;
+}
+
+.router-view-host--fill :deep(.resource-sub-tabs .ant-tabs-content-holder) {
+  display: none;
+}
+
+.router-view-host--fill :deep(.resource-sub-tabs .ant-tabs-tab) {
+  padding: 5px 0;
+  color: var(--ant-color-text-secondary);
+  font-size: 13px;
+  line-height: 20px;
+  transition: color 0.16s ease;
+}
+
+.router-view-host--fill :deep(.resource-sub-tabs .ant-tabs-tab + .ant-tabs-tab) {
+  margin-left: 18px;
+}
+
+.router-view-host--fill :deep(.resource-sub-tabs .ant-tabs-tab:hover),
+.router-view-host--fill :deep(.resource-sub-tabs .ant-tabs-tab-active .ant-tabs-tab-btn) {
+  color: var(--ant-color-primary);
+}
+
+.router-view-host--fill :deep(.resource-sub-tabs .ant-tabs-ink-bar) {
+  height: 2px;
+  border-radius: 1px;
+  background: var(--ant-color-primary);
 }
 </style>
 

@@ -225,10 +225,9 @@ def forget_plugin(root: Path, plugin_id: str) -> None:
 
 @MODES
 def test_t05_legacy_without_maaend_fails_as_plugin_load(tmp_path, managed):
-    """T05 v2.2 旧档、MaaEnd 不在环境：按插件加载失败，三份配置与数据版本原样。
+    """T05 v2.2 缺少 MaaEnd 与通用脚本插件时按插件加载失败，三份配置与数据版本原样。
 
-    受管启动不在进程内装包，直接列出缺的专项；普通启动仍走旧档升级的进程内补装，
-    装不上时同样列出缺的专项。
+    旧进程内补装已退役，受管与普通启动均直接列出缺的专项。
     """
     root = legacy_root(tmp_path / "user")
     original = snapshot(root)
@@ -236,11 +235,10 @@ def test_t05_legacy_without_maaend_fails_as_plugin_load(tmp_path, managed):
     site.mkdir()
     body = r"""
 require_absent("auto-mas-maaend-adapter")
-managed = bool(os.getenv("AUTO_MAS_OPERATION_ID"))
 
 async def run():
     try:
-        with no_install(unavailable=not managed):
+        with no_install():
             await Config.check_data(prepare_plugins=Plugin.initialize)
         raise AssertionError("缺必需插件未中止启动")
     except AssertionError:
@@ -251,9 +249,9 @@ async def run():
             "plugin_load", "BUSINESS_REQUIRED_PLUGIN_MISSING"
         ), (failure, repr(error))
         assert missing_of(error) == [
-            ("maaend_adapter", "auto-mas-maaend-adapter", "not_installed")
+            ("maaend_adapter", "auto-mas-maaend-adapter", "not_installed"),
+            ("general_adapter", "auto-mas-general-adapter", "not_installed"),
         ], failure.missing
-        assert installs == ([] if managed else ["install"]), installs
 
 asyncio.run(main(run))
 """
@@ -262,14 +260,13 @@ asyncio.run(main(run))
     assert data_version(root) == "v2.2"
 
 
-@MODES
-def test_reinstall_after_registry_loses_record_is_enabled(tmp_path, managed):
+def test_reinstall_after_registry_loses_record_is_enabled(tmp_path):
     """补包就绪 → 撤包 → 注册表也没有了记录再补包：按存量配置要求启用，照常就绪。
 
     原注册表里没有记录就没有用户的停用意图；撤包期间的启动按 ``not_installed`` 拦住。
     """
     root = game_root(tmp_path / "user", "MuMuGame")
-    site = site_of(root, managed)
+    site = site_of(root, managed=True)
     install_plugin(
         site,
         MUMU_PACKAGE,
@@ -301,7 +298,7 @@ async def run():
 
 asyncio.run(main(run))
 """
-    kwargs = {"managed": managed, "managed_site": site if managed else None}
+    kwargs = {"managed": True, "managed_site": site}
     run_startup(root, ready, **kwargs)
     assert data_version(root) == "v2.5"
     baseline = game_snapshot(root)
@@ -439,8 +436,9 @@ asyncio.run(main(run))
 
 def test_failed_tool_reload_cleans_config_before_disable(tmp_path):
     """预检拒绝时保留数据，重载失败后立即清理，停用后可正常重启。"""
+    site = site_of(tmp_path, managed=True)
     install_plugin(
-        site_of(tmp_path, False),
+        site,
         "auto-mas-probe-tool",
         "probe_tool",
         "1.0.0",
@@ -480,7 +478,7 @@ async def run():
 
 asyncio.run(main(run))
 """
-    run_startup(tmp_path, setup)
+    run_startup(tmp_path, setup, managed=True, managed_site=site)
     health = start_main(tmp_path, "restart")["health"]
     assert health["businessStatus"] == "ready", health
 
@@ -617,16 +615,15 @@ asyncio.run(main(run))
     run_startup(tmp_path, check, managed=True, managed_site=site)
 
 
-@MODES
-def test_stale_package_then_compliant_package_is_taken_over(tmp_path, managed):
+def test_stale_package_then_compliant_package_is_taken_over(tmp_path):
     """先补到低于下限的旧包失败、正常退出 → 换合规包重启：应就绪并启用。
 
     注册表原本没有这条记录：失败那次由发现自动登记成停用记录并随正常退出刷盘，
     标记说明它不是用户停用的。
     """
     root = game_root(tmp_path / "user", "MuMuGame")
-    site = site_of(root, managed)
-    kwargs = {"managed": managed, "managed_site": site if managed else None}
+    site = site_of(root, managed=True)
+    kwargs = {"managed": True, "managed_site": site}
     baseline = game_snapshot(root)
     install_plugin(
         site,
@@ -638,7 +635,7 @@ def test_stale_package_then_compliant_package_is_taken_over(tmp_path, managed):
     stale = r"""
 async def run():
     try:
-        with no_install(unavailable=True):
+        with no_install():
             await Config.check_data(prepare_plugins=Plugin.initialize)
         raise AssertionError("低于下限的旧包未中止启动")
     except BusinessStartupError as error:
@@ -681,7 +678,8 @@ asyncio.run(main(run))
 def test_user_disabled_discovered_adapter_stays_disabled(tmp_path):
     """自动登记的记录被用户点过停用：换合规包重启也不替用户启用，照报 disabled。"""
     root = game_root(tmp_path / "user", "MuMuGame")
-    site = site_of(root, managed=False)
+    site = site_of(root, managed=True)
+    kwargs = {"managed": True, "managed_site": site}
     baseline = game_snapshot(root)
     install_plugin(
         site,
@@ -693,7 +691,7 @@ def test_user_disabled_discovered_adapter_stays_disabled(tmp_path):
     stale = r"""
 async def run():
     try:
-        with no_install(unavailable=True):
+        with no_install():
             await Config.check_data(prepare_plugins=Plugin.initialize)
         raise AssertionError("低于下限的旧包未中止启动")
     except BusinessStartupError as error:
@@ -710,7 +708,7 @@ async def run():
 
 asyncio.run(main(run))
 """
-    run_startup(root, stale)
+    run_startup(root, stale, **kwargs)
     assert game_snapshot(root) == baseline
 
     install_plugin(
@@ -733,7 +731,7 @@ async def run():
 
 asyncio.run(main(run))
 """
-    run_startup(root, disabled)
+    run_startup(root, disabled, **kwargs)
     assert game_snapshot(root) == baseline
 
 
@@ -777,7 +775,7 @@ asyncio.run(main(run))
 
 
 def test_maafw_layout_waits_for_ordinary_plugin_environment(tmp_path):
-    """普通安装到 Plugin.initialize 才挂载共享环境，不能在此之前搬走旧视图。"""
+    """单一受管插件环境就绪前不提前搬走旧视图，待新 MaaFW 声明 cache_root 后再迁移。"""
     (tmp_path / "data").mkdir()
     with closing(sqlite3.connect(tmp_path / "data/data.db")) as db, db:
         db.execute("CREATE TABLE version(v text)")
@@ -789,9 +787,11 @@ async def run():
 
 asyncio.run(main(run))
 """
-    # 空白宿主完成过通用迁移，随后才安装旧插件。
-    run_startup(tmp_path, startup)
-    site = site_of(tmp_path, managed=False)
+    site = site_of(tmp_path, managed=True)
+    site.mkdir(parents=True, exist_ok=True)
+    kwargs = {"managed": True, "managed_site": site}
+    # 空白宿主完成过通用迁移，随后才在受管环境中安装旧插件。
+    run_startup(tmp_path, startup, **kwargs)
     package = site / "maafw_interface"
     native = package / "native"
     native.mkdir(parents=True)
@@ -802,7 +802,7 @@ asyncio.run(main(run))
     view = tmp_path / "data/mfw/1234567890ab/interface.json"
     view.parent.mkdir(parents=True)
     view.write_bytes(b"original")
-    run_startup(tmp_path, startup)
+    run_startup(tmp_path, startup, **kwargs)
     assert view.read_bytes() == b"original"
     regenerated = {
         "config/maafw_runtime_pool": "cache/maafw_runtime_pool",
@@ -814,7 +814,7 @@ asyncio.run(main(run))
         directory.mkdir(parents=True, exist_ok=True)
         (directory / "marker").touch()
     layout.write_text('def cache_root(base): return base / "cache"', encoding="utf-8")
-    run_startup(tmp_path, startup)
+    run_startup(tmp_path, startup, **kwargs)
     assert not view.exists()
     for source, target in regenerated.items():
         assert not (tmp_path / source).exists()

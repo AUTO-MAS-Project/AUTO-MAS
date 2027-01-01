@@ -103,7 +103,12 @@
       </template>
     </div>
 
-    <HomeBackToTop />
+    <a-back-top
+      type="primary"
+      :visibility-height="300"
+      :target="scrollTarget"
+      :aria-label="t('core.home.backToTop')"
+    />
   </div>
 </template>
 
@@ -118,7 +123,6 @@ import SatelliteClassic from '@/modules/home/components/SatelliteClassic.vue'
 import { useAppInitialization } from '@/core/lifecycle/useAppInitialization'
 import { usePluginRegistry } from '@/core/plugins/usePluginScriptTypes'
 import HomeActivityCarousel from '@/modules/home/components/HomeActivityCarousel.vue'
-import HomeBackToTop from '@/modules/home/components/HomeBackToTop.vue'
 import HomeCommandCard from '@/modules/home/components/HomeCommandCard.vue'
 import HomeLayoutDrawer from '@/modules/home/components/HomeLayoutDrawer.vue'
 import HomeProxyCard from '@/modules/home/components/HomeProxyCard.vue'
@@ -137,12 +141,14 @@ defineOptions({
 
 const { isBootstrapping } = useAppInitialization()
 const pluginRegistry = usePluginRegistry(computed(() => !isBootstrapping.value))
-// 复用注册表的配置更新通知；启停改变游戏声明时重建现有卫星组件。
+// 复用注册表的配置更新通知；专项启停、升级或图标可用性改变时重建现有卫星组件。
 const satelliteDeclarationsKey = computed(() =>
   Object.values(pluginRegistry.data.value?.data ?? {})
-    .flatMap(({ providedScript }) =>
+    .flatMap(({ providedScript, info, iconPng }) =>
       providedScript?.activityGame
-        ? [`${providedScript.scriptKey}:${providedScript.activityGame}`]
+        ? [
+            `${providedScript.scriptKey}:${providedScript.activityGame}:${info?.version ?? ''}:${Boolean(iconPng)}`,
+          ]
         : []
     )
     .sort()
@@ -197,6 +203,7 @@ const {
 } = useHomeOverview()
 
 const { t } = useI18n()
+const scrollTarget = () => document.querySelector<HTMLElement>('.content-area')!
 
 const activities = useHomeActivities({
   visibleKeys: visibleActivityKeys,

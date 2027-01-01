@@ -75,14 +75,12 @@
             </a-descriptions>
             <h4 class="preview-section-title">{{ t('core.edit.configRestorePreviewTasks') }}</h4>
             <div v-if="previewData.tasks.length" class="preview-task-list">
-              <span
+              <a-tag
                 v-for="task in previewData.tasks"
                 :key="task.app_id"
-                class="preview-task-tag"
-                :class="{ active: task.enabled }"
+                :color="task.enabled ? 'processing' : undefined"
+                >{{ task.app_name }}</a-tag
               >
-                {{ task.app_name }}
-              </span>
             </div>
             <NoData v-else :description="t('core.edit.configRestorePreviewNoTasks')" />
           </template>
@@ -114,14 +112,12 @@
                 </a-descriptions-item>
               </a-descriptions>
               <div v-if="inst.tasks.length" class="preview-task-list">
-                <span
+                <a-tag
                   v-for="task in inst.tasks"
                   :key="task.app_id"
-                  class="preview-task-tag"
-                  :class="{ active: task.enabled }"
+                  :color="task.enabled ? 'processing' : undefined"
+                  >{{ task.app_name }}</a-tag
                 >
-                  {{ task.app_name }}
-                </span>
               </div>
             </a-collapse-panel>
           </a-collapse>
@@ -139,16 +135,16 @@
             </span>
           </template>
           <div class="preview-file-list">
-            <button
+            <a-button
+              block
               v-for="f in previewFiles"
               :key="f.path"
-              type="button"
               class="preview-file-link"
               @click="fileItem = f"
             >
               <span class="preview-file-path">{{ f.path }}</span>
               <span class="preview-file-size">{{ formatFileSize(f.size) }}</span>
-            </button>
+            </a-button>
           </div>
         </a-collapse-panel>
       </a-collapse>
@@ -320,19 +316,6 @@ async function handlePreviewDetail() {
   gap: 8px;
 }
 
-.preview-task-tag {
-  padding: 2px 10px;
-  border: 1px solid var(--ant-color-border-secondary);
-  border-radius: 4px;
-  color: var(--ant-color-text-tertiary);
-  font-size: 13px;
-}
-
-.preview-task-tag.active {
-  color: var(--ant-color-text);
-  border-color: var(--ant-color-primary);
-}
-
 /* 脚本级预览：实例折叠列表与弹窗底部操作区 */
 .preview-instance-list {
   background: transparent;
@@ -364,23 +347,12 @@ async function handlePreviewDetail() {
 
 .preview-file-link {
   display: flex;
-  align-items: center;
   justify-content: space-between;
   gap: 12px;
-  width: 100%;
-  padding: 6px 10px;
-  border: 1px solid var(--ant-color-border-secondary);
-  border-radius: 6px;
-  background: transparent;
-  cursor: pointer;
+  height: auto;
   text-align: left;
-  transition: border-color 0.2s;
+  white-space: normal;
 }
-
-.preview-file-link:hover {
-  border-color: var(--ant-color-primary);
-}
-
 .preview-file-path {
   color: var(--ant-color-primary);
   word-break: break-all;

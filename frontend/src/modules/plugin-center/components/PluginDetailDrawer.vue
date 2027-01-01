@@ -1,8 +1,8 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRouter } from 'vue-router'
-import { RightOutlined, SettingOutlined } from '@ant-design/icons-vue'
+import { SettingOutlined } from '@ant-design/icons-vue'
 import PluginAvatar from './PluginAvatar.vue'
 import PluginDetailFields from './PluginDetailFields.vue'
 import PluginOriginTag from './PluginOriginTag.vue'
@@ -38,14 +38,6 @@ const emit = defineEmits<{
 const { t } = useI18n()
 const router = useRouter()
 const { data, installation, lock } = usePluginCenter()
-
-const diagnosticsOpen = ref(false)
-watch(
-  () => props.view?.uid,
-  () => {
-    diagnosticsOpen.value = false
-  }
-)
 
 // 避让 Electron 顶部 32px 自定义标题栏；zIndex 写在 rootStyle 避免遮罩盖住内容。
 const drawerRootStyle = computed(() => ({
@@ -228,29 +220,15 @@ const handleInstall = () => {
       <PluginDetailFields :view="view" :min-column-width="160">
         <PluginReleaseNotes :key="view.uid" :notes="releaseNotes" :upgrade="isUpgradeNotes" />
 
-        <div v-if="installedView?.diagnostics.length" class="drawer-diagnostics">
-          <a-button
-            type="text"
-            size="small"
-            class="drawer-diagnostics-toggle"
-            :aria-expanded="diagnosticsOpen"
-            @click="diagnosticsOpen = !diagnosticsOpen"
-          >
-            <template #icon>
-              <RightOutlined
-                class="drawer-diagnostics-chevron"
-                :class="{ 'is-open': diagnosticsOpen }"
-              />
-            </template>
-            {{ t('core.plugins.diagnostics') }}
-          </a-button>
-          <a-typography-paragraph
-            v-if="diagnosticsOpen"
-            class="drawer-diagnostics-text"
-            :copyable="{ text: diagnosticsText }"
-            >{{ diagnosticsText }}</a-typography-paragraph
-          >
-        </div>
+        <a-collapse v-if="installedView?.diagnostics.length" :key="`diagnostics-${view.uid}`" ghost>
+          <a-collapse-panel key="diagnostics" :header="t('core.plugins.diagnostics')">
+            <a-typography-paragraph
+              class="drawer-diagnostics-text"
+              :copyable="{ text: diagnosticsText }"
+              >{{ diagnosticsText }}</a-typography-paragraph
+            >
+          </a-collapse-panel></a-collapse
+        >
       </PluginDetailFields>
     </div>
 
@@ -353,28 +331,6 @@ const handleInstall = () => {
 .drawer-core-hint {
   color: var(--ant-color-text-tertiary);
   font-size: 12px;
-}
-
-.drawer-diagnostics {
-  display: flex;
-  padding-top: 12px;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 8px;
-  border-top: 1px solid var(--ant-color-border-secondary);
-}
-
-.drawer-diagnostics-toggle {
-  padding-inline: 0;
-  color: var(--ant-color-text-secondary);
-}
-
-.drawer-diagnostics-chevron {
-  transition: transform 0.15s;
-}
-
-.drawer-diagnostics-chevron.is-open {
-  transform: rotate(90deg);
 }
 
 .drawer-diagnostics-text {

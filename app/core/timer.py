@@ -28,9 +28,7 @@ from functools import partial
 from pathlib import Path
 from typing import Any
 
-from app.config import config_manager
 from app.core import Startup
-from app.core.auto_start_countdown import AutoStartCountdowns, TimedSlot, TriggerKey
 from app.core.change_drain import ChangeGate, TaskAdmissionClosed
 from app.models.schema import TaskSelectionNode
 from app.models.task import TaskMode, TaskTriggerReason
@@ -46,6 +44,9 @@ logger = get_logger("主业务定时器")
 # 定时错过后的补跑宽限：计划时刻过去不超过这么久（按真实流逝时间）才补跑一次。
 # 只兜住短暂的睡眠 / 卡顿与春季跳表，不补长时间关机或整夜睡眠错过的定时。
 TIMED_START_GRACE = timedelta(minutes=10)
+
+# 普通步骤可能返回 None 或 False。只有显式标记为待重试时才保留上次错误。
+_STEP_PENDING = object()
 
 
 def _local_now() -> datetime:
@@ -95,7 +96,6 @@ class _MainTimer:
         self._wakeup_notice_sent = False
         self._resume_wakeup: bool | None = None
         self.startup_task: asyncio.Task[None] | None = None
-        self.countdowns = AutoStartCountdowns()
         self._startup_dispatched = False
         self._startup_scan_pending = False
         self._startup_attempted: set[str] = set()
@@ -182,7 +182,7 @@ class _MainTimer:
                     if planned > last_run and planned.strftime("%A") in slot.Info.Days:
                         yield planned
 
-    async def sync_scheduled_wakeup(self, *, force: bool = False) -> None:
+    async def sync_scheduled_wakeup(self, *, force: bool = False) -> object | None:
         """把已提交的队列定时同步到系统；开发环境不改系统任务。"""
         if _utils_environment.is_development_environment() or not startup.supported:
             return
@@ -220,7 +220,7 @@ class _MainTimer:
             and signature == self._wakeup_attempt
             and monotonic_time.monotonic() < self._wakeup_retry_at
         ):
-            return
+            return _STEP_PENDING
         if signature != self._wakeup_attempt:
             self._wakeup_notice_sent = False
         report_failure = Config.setting.Start.IfScheduledWakeUp or bool(
@@ -246,7 +246,7 @@ class _MainTimer:
             if not report_failure:
                 # 首次关闭状态仍尝试清理旧任务；系统服务不可用时安静地等待重试。
                 logger.debug(f"定时唤醒未启用，清理旧任务失败，稍后重试: {exc}")
-                return
+                return _STEP_PENDING
             if not self._wakeup_notice_sent:
                 from app.core import Notify
 
@@ -313,13 +313,11 @@ class _MainTimer:
             if self.started:
                 # 最后一次修改后立即退出时，也要把新计划或取消结果同步完。
 
-                async def final_wakeup_sync() -> None:
-                    await self.sync_scheduled_wakeup(force=True)
-
-                await self._run_loop_step("定时唤醒同步", final_wakeup_sync)
+                await self._run_loop_step(
+                    "定时唤醒同步", partial(self.sync_scheduled_wakeup, force=True)
+                )
         finally:
             self.started = False
-            await self.countdowns.publish(set())
 
     async def second_task(self):
         """每秒定期任务"""
@@ -419,7 +417,8 @@ class _MainTimer:
         """
 
         try:
-            await step()
+            if await step() is _STEP_PENDING:
+                return
         except asyncio.CancelledError:
             raise
         except Exception as error:
@@ -442,8 +441,7 @@ class _MainTimer:
         卡顿错过的定时都会在下一次检查时补上。区间左端始终不晚于当前分钟的零秒，
         与逐分钟精确匹配一致：这一分钟中途才设好的定时仍在本分钟内触发，同一分钟
         的重复命中由已触发记录挡住。补跑只在迟到不超过 ``TIMED_START_GRACE``
-        时进行。本轮倒计时不占用补跑窗口。超过窗口的时段记日志放弃。
-        星期按计划时刻所在的本地日期判定。
+        时进行，超出的记日志放弃。星期按计划时刻所在的本地日期判定。
         """
 
         from app.core import TaskManager
@@ -470,15 +468,12 @@ class _MainTimer:
             resume_wall = resume.replace(tzinfo=None)
             if minute_floor < resume_wall <= now_wall or prev == resume:
                 prev_wall = max(prev_wall, resume_wall)
+        real_elapsed = now.astimezone(timezone.utc) - prev.astimezone(timezone.utc)
         self._startup_scan_pending |= (
             startup and Startup.start_reason != "update_restart"
         )
         if not ChangeGate.accepting or TaskManager.stopping_all:
-            await self.countdowns.pause()
             return
-
-        waiting: set[TriggerKey] = set()
-        seconds = Config.setting.Function.AutoStartCountdown
 
         # 已触发记录只需覆盖秋季回拨的重复钟点，保留前一天即可
         self._timed_fired = {
@@ -491,7 +486,9 @@ class _MainTimer:
             if not ChangeGate.accepting or TaskManager.stopping_all:
                 return
             try:
-                due, expired = self._due_timed_slots(uid, queue, prev_wall, prev, now)
+                due = self._due_timed_slots(
+                    uid, queue, prev_wall, now_wall, real_elapsed
+                )
                 startup_due = (
                     self._startup_scan_pending
                     and str(uid) not in self._startup_attempted
@@ -510,44 +507,15 @@ class _MainTimer:
                     next_cycle is None or next_cycle <= now
                 )
                 # 各触发条件独立创建普通任务；每项任务只有一个原因，不合并派发。
-                keys: list[TriggerKey] = []
-                if startup_due:
-                    keys.append(
-                        (str(uid), TaskTriggerReason.STARTUP, queue.Info.StartUpMode)
-                    )
-                for batch in self.countdowns.timed_batches(str(uid), due, expired):
-                    keys.append((str(uid), TaskTriggerReason.TIMED, tuple(batch)))
-                if cycle_due:
-                    keys.append((str(uid), TaskTriggerReason.CYCLE, next_cycle))
-                for key in keys:
+                for reason, matched in (
+                    (TaskTriggerReason.STARTUP, startup_due),
+                    (TaskTriggerReason.TIMED, bool(due)),
+                    (TaskTriggerReason.CYCLE, cycle_due),
+                ):
+                    if not matched:
+                        continue
                     if not ChangeGate.accepting or TaskManager.stopping_all:
                         return
-                    _, reason, schedule = key
-                    slots = schedule if isinstance(schedule, tuple) else ()
-                    decision = self.countdowns.check(
-                        key, queue.Info.Name, seconds, scan_from=prev if slots else None
-                    )
-                    if decision is None:
-                        waiting.add(key)
-                        continue
-                    if decision == "skip":
-                        if reason == TaskTriggerReason.CYCLE:
-                            # 只消费仍然到期的这轮，不覆盖用户刚设的新时间。
-                            async with config_manager.transaction():
-                                if (
-                                    Config.QueueConfig.get(uid) is queue
-                                    and queue.Info.CycleEnabled
-                                    and queue.Cycle.NextRunAt == next_cycle
-                                ):
-                                    queue.advance_cycle_timer(now)
-                                    await queue.commit()
-                        elif reason == TaskTriggerReason.TIMED:
-                            for time_set_id, planned in slots:
-                                self._timed_fired.add((str(uid), time_set_id, planned))
-                        else:
-                            self._startup_attempted.add(str(uid))
-                        logger.info(f"已跳过本次队列自动启动：{uid} ({reason.value})")
-                        continue
                     try:
                         await TaskManager.start(
                             TaskMode.AUTO_PROXY,
@@ -563,15 +531,12 @@ class _MainTimer:
                     except Exception as error:
                         if TaskManager.stopping_all:
                             return
-                        if reason == TaskTriggerReason.CYCLE:
-                            # 未受理时排期不前进，重试同一轮沿用已完成的倒计时。
-                            waiting.add(key)
                         logger.opt(exception=error).error(
                             f"队列 {reason.value} 触发失败：{uid}"
                         )
                     else:
                         if reason == TaskTriggerReason.TIMED:
-                            for time_set_id, planned in slots:
+                            for time_set_id, planned in due:
                                 self._timed_fired.add((str(uid), time_set_id, planned))
                     # 一般失败都已尝试启动；封口拒绝在上面返回，保留重试资格。
                     if reason == TaskTriggerReason.STARTUP:
@@ -581,68 +546,45 @@ class _MainTimer:
 
         if not ChangeGate.accepting or TaskManager.stopping_all:
             return
-        # 倒计时仅保留已命中的具体时段，不能延长其他队列或新排期的补跑窗口。
         self._timed_cursor = now
-        self._startup_scan_pending = any(
-            reason == TaskTriggerReason.STARTUP for _, reason, _ in waiting
-        )
-        await self.countdowns.publish(waiting)
+        self._startup_scan_pending = False
 
     def _due_timed_slots(
         self,
         uid,
         queue,
         prev_wall: datetime,
-        prev: datetime,
-        now: datetime,
-    ) -> tuple[list[TimedSlot], set[TimedSlot]]:
-        """区分仍可补跑和自然超时的时段，避免把删除、禁用或改期当成过期。"""
+        now_wall: datetime,
+        real_elapsed: timedelta,
+    ) -> list[tuple[str, datetime]]:
+        """列出队列在本次检查区间内到点、且仍在补跑窗口内的 (时间槽, 计划时刻)。"""
 
         if not queue.Info.TimeEnabled:
-            return [], set()
+            return []
 
-        now_wall = now.replace(tzinfo=None)
-        now_utc = now.astimezone(timezone.utc)
         last_timed_start = queue.Data.LastTimedStart.replace(tzinfo=None)
-        due: list[TimedSlot] = []
-        expired: set[TimedSlot] = set()
+        due: list[tuple[str, datetime]] = []
 
         for time_set_id, time_set in queue.TimeSet.items():
             if not time_set.Info.Enabled:
                 continue
 
-            pending = self.countdowns.timed_slots(str(uid), str(time_set_id))
-            scheduled = time_set.Info.Time
-            plans = _timed_slots_in_window(prev_wall, now_wall, scheduled)
-            # 跨分钟后只补回仍与当前排期一致的原时刻。改期、禁用和删除都不续用。
-            plans.extend(
-                planned
-                for planned in pending
-                if planned <= prev_wall
-                and planned <= now_wall
-                and planned.time() == scheduled.time()
-            )
-            for planned in plans:
+            for planned in _timed_slots_in_window(
+                prev_wall, now_wall, time_set.Info.Time
+            ):
                 if planned.strftime("%A") not in time_set.Info.Days:
                     continue
 
                 key = (str(uid), str(time_set_id), planned)
                 # 避免重复调起任务：本次运行内按时间槽与计划时刻去重（当天改了时间的
                 # 槽按新时刻照常触发），重启后由专属 LastTimedStart 去重，其他原因不占用定时槽。
-                if key in self._timed_fired:
-                    continue
-                # 上一轮延迟受理的时间可能晚于下一轮计划，已开始倒计时的下一轮仍有效。
-                countdown_seconds, scan_from = pending.get(planned, (0, prev))
-                if planned <= last_timed_start and not countdown_seconds:
+                if key in self._timed_fired or planned <= last_timed_start:
                     continue
 
                 # 迟到时长按真实流逝时间封顶：春季跳表时墙钟跨过一小时，真实只过了一瞬
-                real_elapsed = now_utc - scan_from.astimezone(timezone.utc)
                 lateness = min(now_wall - planned, real_elapsed)
-                # 只扣除本轮主动等待的时长，不能让倒计时期间的长时间休眠绕过补跑上限。
-                if lateness > TIMED_START_GRACE + timedelta(seconds=countdown_seconds):
+                if lateness > TIMED_START_GRACE:
                     self._timed_fired.add(key)
-                    expired.add((str(time_set_id), planned))
                     logger.info(
                         f"定时 {planned:%Y-%m-%d %H:%M} 已错过 {lateness}，"
                         f"超出补跑窗口，不再唤起队列：{uid}"
@@ -651,7 +593,7 @@ class _MainTimer:
 
                 due.append((str(time_set_id), planned))
 
-        return due, expired
+        return due
 
 
 MainTimer = _MainTimer()

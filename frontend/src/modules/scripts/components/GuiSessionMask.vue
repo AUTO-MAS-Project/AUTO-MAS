@@ -1,6 +1,6 @@
 <template>
   <teleport to="body">
-    <div v-if="open" class="gui-session-mask">
+    <div v-if="open" class="gui-session-mask" :style="{ zIndex }">
       <div class="mask-content">
         <div v-if="icon" class="mask-icon">
           <component :is="icon" :style="{ fontSize: '48px', color: 'var(--ant-color-primary)' }" />
@@ -32,6 +32,7 @@ withDefaults(
   defineProps<{
     /** 是否显示遮罩（由专项会话状态驱动，如 useXxxGuiSession 的 showXxxMask） */
     open: boolean
+    zIndex?: number
     /** 遮罩标题 */
     title: string
     /** 图标组件（如 SettingOutlined / EyeOutlined）；不传则不显示 */
@@ -40,6 +41,7 @@ withDefaults(
     description?: string
   }>(),
   {
+    zIndex: 1000,
     icon: undefined,
     description: '',
   }
@@ -50,7 +52,6 @@ withDefaults(
 .gui-session-mask {
   position: fixed;
   inset: 0;
-  z-index: 1000;
   background: rgba(0, 0, 0, 0.65);
   backdrop-filter: blur(4px);
   display: flex;

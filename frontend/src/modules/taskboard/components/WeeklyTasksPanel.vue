@@ -224,7 +224,15 @@ const hideCover = (event: Event) => {
 .tb-weekly-card.done .tb-weekly-name {
   color: var(--ant-color-text-secondary);
 }
-</style>
 
-@media (prefers-reduced-motion: reduce) { .tb-weekly-card, .tb-weekly-cover img { transition: none;
-} .tb-weekly-card:hover, .tb-weekly-card:active { transform: none; } }
+@media (prefers-reduced-motion: reduce) {
+  .tb-weekly-card,
+  .tb-weekly-cover img {
+    transition: none;
+  }
+  .tb-weekly-card:hover,
+  .tb-weekly-card:active {
+    transform: none;
+  }
+}
+</style>

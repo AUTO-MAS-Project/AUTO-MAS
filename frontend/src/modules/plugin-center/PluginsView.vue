@@ -6,9 +6,8 @@ import { message } from 'ant-design-vue'
 import { ReloadOutlined, SearchOutlined } from '@ant-design/icons-vue'
 import { AppPage, PageHeader, PageSurface } from '@/shared/ui'
 import ApiRetryAlert from '@/shared/ui/ApiRetryAlert.vue'
-import AppModal from '@/shared/ui/AppModal.vue'
 import PluginBatchDialog from './components/PluginBatchDialog.vue'
-import PluginConflictPanel from '@/core/plugins/PluginConflictPanel.vue'
+
 import { apiErrorMessage } from '@/core/api/apiResult'
 import { isRemoteWeb } from '@/core/runtime/environment'
 import InstalledPane from '@/modules/plugin-center/installed/InstalledPane.vue'
@@ -61,15 +60,6 @@ const {
   marketTag,
   marketHideInstalled,
 } = center
-const {
-  conflictFailure,
-  previewBusy,
-  canRetryPreview,
-  closeConflict,
-  retryConflict,
-  previewUninstalls,
-} = center.installation
-
 const tab = computed<PluginCenterTab>(() =>
   route.name === 'PluginMarket'
     ? 'market'
@@ -125,8 +115,6 @@ const installedCategoryOptions = computed(() =>
     value,
     label: t(INSTALLED_CATEGORY_LABELS[value]),
     count: installedCategoryCounts.value[value],
-    active: installedCategory.value === value,
-    pick: () => (installedCategory.value = value),
   }))
 )
 watch(installedCategoryOptions, options => {
@@ -197,6 +185,29 @@ watch(
 <template>
   <AppPage layout="fill" class="plugins-page">
     <PageHeader :title="t('core.plugins.title')">
+      <template #meta>
+        <span class="resource-sub-divider" aria-hidden="true" />
+        <a-tabs
+          :active-key="tab"
+          :animated="false"
+          class="resource-sub-tabs"
+          @change="selectTab"
+        >
+          <a-tab-pane v-for="item in tabOptions" :key="item.value">
+            <template #tab>
+              <span class="plugin-center-tab">
+                <span>{{ t(`core.plugins.tab.${item.value}`) }}</span>
+                <a-tag
+                  v-if="item.payload.count != null"
+                  :color="item.payload.accent ? 'processing' : undefined"
+                  class="plugin-center-tab-tag"
+                  >{{ item.payload.count }}</a-tag
+                >
+              </span>
+            </template>
+          </a-tab-pane>
+        </a-tabs>
+      </template>
       <template #actions>
         <a-button
           v-if="
@@ -227,77 +238,58 @@ watch(
     </PageHeader>
     <PageSurface>
       <div class="plugin-center">
-        <div class="plugin-center-header">
-          <div class="plugin-center-tabs-row">
-            <a-segmented :value="tab" :options="tabOptions" @change="selectTab">
-              <template #label="{ value, payload }">
-                <span class="plugin-center-tab">
-                  <span>{{ t(`core.plugins.tab.${value}`) }}</span>
-                  <span
-                    v-if="payload?.count !== null && payload?.count !== undefined"
-                    class="plugin-center-tab-badge"
-                    :class="{ 'is-accent': payload?.accent }"
-                    >{{ payload.count }}</span
-                  >
-                </span>
-              </template>
-            </a-segmented>
+        <div v-if="tab !== 'updates'" class="plugin-center-toolbar">
+          <div v-if="tab === 'installed'" class="plugin-center-filters">
+            <a-button
+              v-for="option in installedCategoryOptions"
+              :key="option.value"
+              size="small"
+              shape="round"
+              :type="installedCategory === option.value ? 'primary' : 'default'"
+              :aria-pressed="installedCategory === option.value"
+              @click="installedCategory = option.value"
+            >
+              {{ option.label }} ({{ option.count }})
+            </a-button>
+          </div>
+          <div v-else class="plugin-center-filters">
+            <a-select
+              v-if="marketTagOptions.length"
+              v-model:value="marketTag"
+              size="middle"
+              allow-clear
+              show-search
+              class="plugin-tag-select"
+              :placeholder="t('core.plugins.filterByTag')"
+              :filter-option="filterTagOption"
+              :options="marketTagOptions"
+            />
+            <a-checkbox v-model:checked="marketHideInstalled" class="plugin-hide-installed">{{
+              t('core.plugins.hideInstalled')
+            }}</a-checkbox>
           </div>
 
-          <div v-if="tab !== 'updates'" class="plugin-center-toolbar">
-            <div v-if="tab === 'installed'" class="plugin-center-filters">
-              <button
-                v-for="option in installedCategoryOptions"
-                :key="option.value"
-                type="button"
-                class="plugin-filter-pill"
-                :class="{ 'is-active': option.active }"
-                :aria-pressed="option.active"
-                @click="option.pick()"
-              >
-                <span>{{ option.label }}</span>
-                <span class="plugin-filter-pill-count">{{ option.count }}</span>
-              </button>
-            </div>
-            <div v-else class="plugin-center-filters">
-              <a-select
-                v-if="marketTagOptions.length"
-                v-model:value="marketTag"
-                size="middle"
-                allow-clear
-                show-search
-                class="plugin-tag-select"
-                :placeholder="t('core.plugins.filterByTag')"
-                :filter-option="filterTagOption"
-                :options="marketTagOptions"
-              />
-              <a-checkbox v-model:checked="marketHideInstalled" class="plugin-hide-installed">{{
-                t('core.plugins.hideInstalled')
-              }}</a-checkbox>
-            </div>
-
-            <div class="plugin-center-controls">
-              <a-select
-                v-if="tab === 'installed'"
-                v-model:value="installedStatus"
-                size="middle"
-                class="plugin-status-select"
-                :options="installedStatusOptions"
-              />
-              <a-input
-                v-model:value="query"
-                class="plugin-center-search"
-                allow-clear
-                :aria-label="
-                  t(tab === 'market' ? 'core.plugins.searchMarket' : 'core.plugins.searchInstalled')
-                "
-                :placeholder="
-                  t(tab === 'market' ? 'core.plugins.searchMarket' : 'core.plugins.searchInstalled')
-                "
-              >
-                <template #prefix><SearchOutlined /></template>
-              </a-input>
-            </div>
+          <div class="plugin-center-controls">
+            <a-select
+              v-if="tab === 'installed'"
+              v-model:value="installedStatus"
+              size="middle"
+              class="plugin-status-select"
+              :options="installedStatusOptions"
+            />
+            <a-input
+              v-model:value="query"
+              class="plugin-center-search"
+              allow-clear
+              :aria-label="
+                t(tab === 'market' ? 'core.plugins.searchMarket' : 'core.plugins.searchInstalled')
+              "
+              :placeholder="
+                t(tab === 'market' ? 'core.plugins.searchMarket' : 'core.plugins.searchInstalled')
+              "
+            >
+              <template #prefix><SearchOutlined /></template>
+            </a-input>
           </div>
         </div>
 
@@ -314,82 +306,15 @@ watch(
       </div>
     </PageSurface>
     <PluginBatchDialog :batch="batch" @show-installed="selectTab('installed')" />
-    <AppModal
-      :open="Boolean(conflictFailure)"
-      :title="t('core.plugins.actionFailed')"
-      footer="none"
-      @cancel="closeConflict"
-    >
-      <template v-if="conflictFailure">
-        <PluginConflictPanel
-          :report="conflictFailure.report"
-          :uninstall-choices="conflictFailure.preview?.choices"
-          :changes="
-            conflictFailure.preview && 'changes' in conflictFailure.preview
-              ? conflictFailure.preview.changes
-              : undefined
-          "
-          :request-preview="previewUninstalls"
-          :busy="previewBusy"
-          allow-cleared-selection
-        />
-        <a-alert
-          v-if="conflictFailure.preview && 'availability' in conflictFailure.preview"
-          type="info"
-          :message="t('bootstrap.pluginConflict.runtimeUnsupported')"
-        />
-        <div class="conflict-actions">
-          <a-button @click="closeConflict">{{ t('bootstrap.comp.close') }}</a-button>
-          <a-button
-            v-if="
-              conflictFailure.report.retryable &&
-              !(conflictFailure.preview && 'changes' in conflictFailure.preview)
-            "
-            :disabled="previewBusy"
-            type="primary"
-            @click="retryConflict"
-          >
-            {{
-              t(
-                canRetryPreview
-                  ? 'bootstrap.pluginConflict.retryOriginalPreview'
-                  : 'bootstrap.pluginConflict.retryInstall'
-              )
-            }}
-          </a-button>
-        </div>
-      </template>
-    </AppModal>
   </AppPage>
 </template>
 
 <style scoped>
-.conflict-actions {
-  display: flex;
-  justify-content: flex-end;
-  gap: 8px;
-  margin-top: 16px;
-}
-
 .plugin-center {
   display: flex;
   min-width: 0;
   flex-direction: column;
   gap: 16px;
-}
-
-.plugin-center-header {
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-}
-
-.plugin-center-tabs-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  flex-wrap: wrap;
-  gap: 12px;
 }
 
 .plugin-center-tab {
@@ -398,30 +323,12 @@ watch(
   gap: 6px;
 }
 
-.plugin-center-tab-badge {
-  display: inline-flex;
-  min-width: 18px;
-  height: 18px;
-  padding: 0 5px;
-  align-items: center;
-  justify-content: center;
-  border-radius: 999px;
-  background: var(--ant-color-fill-secondary);
-  color: var(--ant-color-text-secondary);
-  font-family: var(--font-monospace);
-  font-size: 11px;
-  line-height: 1;
-}
-
-.plugin-center-tab-badge.is-accent {
-  background: var(--ant-color-primary);
-  color: #fff;
+.plugin-center-tab-tag {
+  margin-inline-end: 0;
 }
 
 .plugin-center-toolbar {
   display: flex;
-  padding-top: 12px;
-  border-top: 1px solid var(--ant-color-border-secondary);
   align-items: center;
   justify-content: space-between;
   flex-wrap: wrap;
@@ -433,42 +340,6 @@ watch(
   align-items: center;
   flex-wrap: wrap;
   gap: 6px;
-}
-
-.plugin-filter-pill {
-  display: inline-flex;
-  padding: 4px 12px;
-  align-items: center;
-  gap: 5px;
-  border: 1px solid transparent;
-  border-radius: 999px;
-  background: var(--ant-color-fill-tertiary);
-  color: var(--ant-color-text-secondary);
-  font-size: 12px;
-  font-weight: 500;
-  line-height: 20px;
-  cursor: pointer;
-  transition:
-    background-color 0.15s,
-    color 0.15s,
-    border-color 0.15s;
-}
-
-.plugin-filter-pill-count {
-  font-family: var(--font-monospace);
-  font-size: 11px;
-  opacity: 0.72;
-}
-
-.plugin-filter-pill:hover {
-  background: var(--ant-color-fill-secondary);
-  color: var(--ant-color-text);
-}
-
-.plugin-filter-pill.is-active {
-  border-color: var(--ant-color-primary-border);
-  background: var(--ant-color-primary-bg);
-  color: var(--ant-color-primary);
 }
 
 .plugin-center-controls {

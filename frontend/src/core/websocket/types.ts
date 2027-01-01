@@ -1,10 +1,5 @@
 export type { WSTaskPrefetchData } from '@/api'
-import type {
-  AutoStartCountdownSnapshot,
-  PowerSignal,
-  SchedulerTaskTree,
-  TaskTriggerReason,
-} from '@/api'
+import type { PowerSignal, SchedulerTaskTree, TaskTriggerReason } from '@/api'
 // WebSocket 统一消息协议类型
 import type { FrontendCloseRequest } from '../lifecycle/appLifecycle'
 // 与后端 app/core/ws/protocol.py、app/models/schema.py 保持一致
@@ -62,7 +57,6 @@ export const WS_BACKEND_SHUTDOWN_READY = 'backend.shutdown.ready'
 export const WS_FRONTEND_CLOSE_REQUESTED = 'frontend.close.requested'
 // 与上一条同理，只是收尾后由 Electron 重新拉起：队列的「完成后操作」选了重启软件
 export const WS_FRONTEND_RESTART_REQUESTED = 'frontend.restart.requested'
-export const WS_AUTO_START_COUNTDOWN = 'dispatch.auto-start.countdown'
 export const WS_POWER_COUNTDOWN_UPDATED = 'power.countdown.updated'
 export const WS_POWER_COUNTDOWN_CANCELLED = 'power.countdown.cancelled'
 export const WS_POWER_SIGN_UPDATED = 'power.sign.updated'
@@ -322,7 +316,6 @@ interface WSMessageDataMap {
   [WS_BACKEND_SHUTDOWN_READY]: WSEmptyData
   [WS_FRONTEND_CLOSE_REQUESTED]: FrontendCloseRequest
   [WS_FRONTEND_RESTART_REQUESTED]: FrontendCloseRequest
-  [WS_AUTO_START_COUNTDOWN]: AutoStartCountdownSnapshot
   [WS_POWER_COUNTDOWN_UPDATED]: WSPowerCountdownData
   [WS_POWER_COUNTDOWN_CANCELLED]: WSEmptyData
   [WS_POWER_SIGN_UPDATED]: WSPowerSignData

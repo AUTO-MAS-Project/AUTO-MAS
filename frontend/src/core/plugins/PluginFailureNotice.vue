@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { ExclamationCircleFilled, CloseCircleFilled, BulbOutlined } from '@ant-design/icons-vue'
+import { BulbOutlined } from '@ant-design/icons-vue'
 import type { PluginConflictReport } from '../../../electron/services/runtime/pluginConflictReport'
 import { failureKind, isPreviewFailure } from './pluginFailure'
 
@@ -36,11 +36,9 @@ const showMessage = computed(
 const queryDetails = computed(() => {
   if (kind.value !== 'catalog' && kind.value !== 'yanks') return []
   return props.report.queryIssues?.map(issue => {
-    const label = [issue.packageName, issue.version].filter(Boolean).join(' ')
+    const item = [issue.packageName, issue.version].filter(Boolean).join(' ')
     const reason = t(`bootstrap.failure.queryReason.${issue.reason}`)
-    return [label, reason, issue.httpStatus && 'HTTP ' + issue.httpStatus]
-      .filter(Boolean)
-      .join(' · ')
+    return [item, reason, issue.httpStatus && 'HTTP ' + issue.httpStatus].filter(Boolean).join(' · ')
   })
 })
 const affected = computed(() =>
@@ -57,126 +55,113 @@ const sourceLabel = (key: string) => {
   return te(name) ? t(name) : t('bootstrap.failure.sources.other')
 }
 </script>
+
 <template>
-  <section class="notice" :class="{ severe }" role="alert">
-    <div class="lead">
-      <CloseCircleFilled v-if="severe" /><ExclamationCircleFilled v-else />
-      <strong>{{ t(`bootstrap.failure.${kind}`) }}</strong>
-    </div>
-    <p v-if="showMessage && report.message">{{ report.message }}</p>
-    <div v-if="queryDetails?.length" class="query-details">
-      <p v-for="detail in queryDetails" :key="detail">{{ detail }}</p>
-    </div>
-    <p v-if="affected">{{ affected }}</p>
-    <p
-      v-for="pair in report.diagnostics?.references"
-      :key="pair.dependent + '-' + pair.plugin"
-      class="reference"
-    >
-      {{
-        t('bootstrap.failure.references', {
-          dependent: label(pair.dependent),
-          plugin: label(pair.plugin),
-        })
-      }}
-    </p>
-    <div class="next">
-      <BulbOutlined /><span>{{ t(`bootstrap.failure.${kind}Next`) }}</span>
-    </div>
-    <p v-if="preflight" class="impact">{{ t('bootstrap.failure.unchanged') }}</p>
-    <details v-if="sources.length" class="sources">
-      <summary>{{ t('bootstrap.failure.index') }} · {{ sources.length }}</summary>
-      <div v-for="(s, i) in sources" :key="i" class="source">
-        <b>{{ sourceLabel(s.source) }}</b>
-        <span :class="{ denied: s.reason === 'access' || s.reason === 'limited' }"
-          >{{ t(`bootstrap.failure.source.${s.reason}`)
-          }}<template v-if="s.httpStatus"> · HTTP {{ s.httpStatus }}</template></span
-        >
+  <a-alert
+    class="plugin-failure-notice"
+    :type="severe ? 'error' : 'warning'"
+    show-icon
+    :message="t(`bootstrap.failure.${kind}`)"
+  >
+    <template #description>
+      <div class="notice-body">
+        <p v-if="showMessage && report.message">{{ report.message }}</p>
+        <div v-if="queryDetails?.length" class="query-details">
+          <p v-for="detail in queryDetails" :key="detail">{{ detail }}</p>
+        </div>
+        <p v-if="affected">{{ affected }}</p>
+        <p v-for="pair in report.diagnostics?.references" :key="pair.dependent + '-' + pair.plugin">
+          {{
+            t('bootstrap.failure.references', {
+              dependent: label(pair.dependent),
+              plugin: label(pair.plugin),
+            })
+          }}
+        </p>
+        <div class="next-step">
+          <BulbOutlined />
+          <span>{{ t(`bootstrap.failure.${kind}Next`) }}</span>
+        </div>
+        <p v-if="preflight" class="impact">{{ t('bootstrap.failure.unchanged') }}</p>
+        <a-collapse v-if="sources.length" ghost size="small" class="sources-collapse">
+          <a-collapse-panel key="sources" :header="`${t('bootstrap.failure.index')} · ${sources.length}`">
+            <div v-for="(s, i) in sources" :key="i" class="source-row">
+              <span class="source-name">{{ sourceLabel(s.source) }}</span>
+              <a-tag
+                :color="s.reason === 'access' || s.reason === 'limited' ? 'error' : 'default'"
+                :bordered="false"
+                class="source-tag"
+              >
+                {{ t(`bootstrap.failure.source.${s.reason}`) }}
+                <template v-if="s.httpStatus"> · HTTP {{ s.httpStatus }}</template>
+              </a-tag>
+            </div>
+          </a-collapse-panel>
+        </a-collapse>
       </div>
-    </details>
-  </section>
+    </template>
+  </a-alert>
 </template>
+
 <style scoped>
-.notice {
-  --tone: var(--ant-color-warning);
-  --outline: var(--ant-color-warning-border);
-  --wash: var(--ant-color-warning-bg);
-  color: var(--ant-color-text);
-  background: var(--wash);
-  border: 1px solid var(--outline);
-  border-inline-start: 4px solid var(--tone);
-  border-radius: 10px;
-  padding: 14px 16px;
-  line-height: 1.6;
-  font-size: 14px;
+.plugin-failure-notice {
   margin: 0 0 14px;
   text-align: start;
   overflow-wrap: anywhere;
 }
-.severe {
-  --tone: var(--ant-color-error);
-  --outline: var(--ant-color-error-border);
-  --wash: var(--ant-color-error-bg);
+
+.notice-body p {
+  margin: 4px 0 0;
 }
-.lead,
-.next {
+
+.next-step {
   display: flex;
-  gap: 9px;
   align-items: flex-start;
+  gap: 8px;
+  margin-top: 8px;
 }
-.lead {
-  font-size: 15px;
-}
-.lead .anticon {
-  color: var(--tone);
-  margin-top: 4px;
-  font-size: 16px;
-}
-.next {
-  margin-top: 9px;
-}
-.next .anticon {
+
+.next-step .anticon {
   margin-top: 4px;
 }
+
 .query-details {
   max-height: 25vh;
   overflow-y: auto;
 }
-p {
-  margin: 6px 0 0;
-}
+
 .impact {
-  font-size: 13px;
   color: var(--ant-color-text-secondary);
 }
-.sources {
-  border-top: 1px solid var(--outline);
-  padding-top: 8px;
-  margin-top: 10px;
-  font-size: 13px;
+
+.sources-collapse {
+  margin-top: 8px;
+  border-top: 1px solid var(--ant-color-border-secondary);
 }
-summary {
-  cursor: pointer;
+
+.sources-collapse :deep(.ant-collapse-header) {
+  padding-inline: 0 !important;
 }
-.source {
+
+.sources-collapse :deep(.ant-collapse-content-box) {
+  padding-inline: 0 !important;
+  padding-block: 4px !important;
+}
+
+.source-row {
   display: flex;
   flex-wrap: wrap;
   align-items: baseline;
   justify-content: space-between;
-  gap: 3px 12px;
-  padding: 5px 0;
+  gap: 4px 12px;
+  padding: 4px 0;
 }
-.source b {
+
+.source-name {
   font-weight: 500;
 }
-.source span {
-  background: var(--ant-color-fill-tertiary);
-  border: 1px solid transparent;
-  border-radius: 6px;
-  padding: 1px 7px;
-}
-.source .denied {
-  background: var(--ant-color-error-bg);
-  border-color: var(--ant-color-error-border);
+
+.source-tag {
+  margin-inline-end: 0;
 }
 </style>

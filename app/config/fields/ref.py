@@ -204,7 +204,10 @@ def parse_field_path(path: str) -> tuple[str, str]:
 
 @dataclass(frozen=True)
 class NestedCollectionMarker:
-    """``collection()`` 打在 FieldInfo.metadata 上的标记；Entry 类定义期校验用。"""
+    """保留嵌套成员的声明，即使集合尚未加载也能定位类订阅。"""
+
+    entry_types: tuple[type[ConfigNode], ...]
+    collection_type: type[ConfigNode]
 
 
 @dataclass(frozen=True)

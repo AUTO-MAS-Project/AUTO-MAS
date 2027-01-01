@@ -50,14 +50,14 @@ export function pickUploadTarget(options: {
 }
 
 /**
- * 不带封面发新版本时分享站会沿用的那张封面：正在查（loading）、查到了（ready）、没有（none）。
- * 分享站沿用的是最近一个未被驳回且带封面的版本，不一定是最新版本，所以要单独查，不能看 latestHasCover。
+ * 不带封面发新版本时数据中心会沿用的那张封面：正在查（loading）、查到了（ready）、没有（none）。
+ * 数据中心沿用的是最近一个未被驳回且带封面的版本，不一定是最新版本，所以要单独查，不能看 latestHasCover。
  */
 export type InheritCoverState = 'loading' | 'ready' | 'none'
 
 /**
  * 当前可选的封面来源，按默认优先级排列：
- * 更新且分享站有可沿用的封面（或还在查）时可沿用；包里有预览图时可用预览图；自选图片始终可选。
+ * 更新且数据中心有可沿用的封面（或还在查）时可沿用；包里有预览图时可用预览图；自选图片始终可选。
  */
 export function getCoverModes(options: {
   updating: boolean
@@ -82,7 +82,7 @@ export function isCoverReady(
   return mode !== 'custom' || options.customPicked
 }
 
-/** 「在商店查看」时先用自己的条目垫一份详情，打开后会被分享站的公开详情替换。 */
+/** 「在商店查看」时先用自己的条目垫一份详情，打开后会被数据中心的公开详情替换。 */
 export function toStoreItem(item: MyAppearanceItem, ownerUsername: string): OnlineAppearanceItem {
   return {
     ...(item.categoryKey ? { categoryKey: item.categoryKey } : {}),

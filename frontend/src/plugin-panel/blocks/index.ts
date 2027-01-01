@@ -1,3 +1,4 @@
+export { default as DataCenterAccount } from './DataCenterAccount.vue'
 export { default as BasicInfoBlock } from './BasicInfoBlock.vue'
 export { default as ConfigSourceBlock } from './ConfigSourceBlock.vue'
 export { default as DeclarativeGroup } from './DeclarativeGroup.vue'

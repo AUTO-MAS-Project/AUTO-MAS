@@ -23,11 +23,6 @@ const { t } = useI18n()
 
 const icon = computed(() => channelIcon(props.channel.icon))
 const iconColor = computed(() => channelIconColor(props.channel.icon))
-const groupTag = computed(() =>
-  normalizeGroup(props.channel.group) === 'custom'
-    ? t('core.setting.notify.customGroup')
-    : t('core.setting.notify.channelsGroup')
-)
 const hintText = computed(() =>
   props.channel.customBlock === 'webhook_list'
     ? t('core.setting.notify.manage')
@@ -36,64 +31,46 @@ const hintText = computed(() =>
 </script>
 
 <template>
-  <div
-    v-if="variant === 'row'"
-    class="chan-row"
-    role="button"
-    tabindex="0"
-    @click="emit('open', channel.key)"
-    @keydown.enter.prevent="emit('open', channel.key)"
-    @keydown.space.prevent="emit('open', channel.key)"
-  >
+  <a-button v-if="variant === 'row'" block class="chan-row" @click="emit('open', channel.key)">
     <span class="chan-icon sm" :style="{ '--c': iconColor, color: iconColor }">
       <component :is="icon" />
     </span>
     <span class="row-name">{{ t(channel.nameKey) }}</span>
-    <span class="state idle"><i class="dot off" />{{ stateText }}</span>
-  </div>
+    <a-badge status="default" :text="stateText" />
+  </a-button>
 
-  <button v-else type="button" class="chan-card" @click="emit('open', channel.key)">
-    <div class="chan-card-top">
+  <a-button v-else block class="chan-card" @click="emit('open', channel.key)">
+    <span class="chan-card-top">
       <span class="chan-icon" :style="{ '--c': iconColor, color: iconColor }">
         <component :is="icon" />
       </span>
       <span class="chan-name">{{ t(channel.nameKey) }}</span>
-      <span class="state" :class="{ idle: !stateActive }">
-        <i class="dot" :class="{ off: !stateActive }" />{{ stateText }}
-      </span>
-    </div>
-    <span v-if="normalizeGroup(channel.group) === 'custom'" class="tag">{{ groupTag }}</span>
-    <div v-if="channel.descKey" class="chan-description">{{ t(channel.descKey) }}</div>
-    <div v-if="summary" class="chan-summary" :title="summary">{{ summary }}</div>
-    <div class="chan-hint">{{ hintText }} ›</div>
-  </button>
+      <a-badge :status="stateActive ? 'success' : 'default'" :text="stateText" />
+    </span>
+    <a-tag v-if="normalizeGroup(channel.group) === 'custom'">{{
+      t('core.setting.notify.customGroup')
+    }}</a-tag>
+    <span v-if="channel.descKey" class="chan-description">{{ t(channel.descKey) }}</span>
+    <span v-if="summary" class="chan-summary" :title="summary">{{ summary }}</span>
+    <span class="chan-hint">{{ hintText }} ›</span>
+  </a-button>
 </template>
-
-<style scoped src="./notifyChannel.css"></style>
 
 <style scoped>
 .chan-card {
-  text-align: left;
-  border: 1px solid var(--ant-color-border-secondary);
-  background: var(--ant-color-bg-container);
-  border-radius: var(--ant-border-radius-lg);
-  padding: 14px 16px;
+  height: auto;
+  min-height: 148px;
   display: flex;
   flex-direction: column;
+  align-items: stretch;
   gap: 8px;
-  min-height: 148px;
-  cursor: pointer;
-  color: inherit;
-  font: inherit;
-  transition:
-    border-color 0.16s ease,
-    box-shadow 0.16s ease;
+  padding: 14px 16px;
+  text-align: left;
+  white-space: normal;
 }
 
-.chan-card:hover,
-.chan-card:focus-visible {
-  border-color: var(--ant-color-primary);
-  box-shadow: 0 2px 8px rgba(22, 119, 255, 0.12);
+.chan-card > .ant-tag {
+  align-self: flex-start;
 }
 
 .chan-card-top {
@@ -122,32 +99,6 @@ const hintText = computed(() =>
   font-size: 15px;
 }
 
-.state {
-  font-size: 12px;
-  color: var(--ant-color-success);
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  white-space: nowrap;
-}
-
-.state.idle {
-  color: var(--ant-color-text-tertiary);
-}
-
-.dot {
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  background: var(--ant-color-success);
-  display: inline-block;
-}
-
-.dot.off {
-  background: var(--ant-color-text-tertiary);
-  opacity: 0.5;
-}
-
 .chan-name {
   display: flex;
   flex: 1;
@@ -157,10 +108,6 @@ const hintText = computed(() =>
   font-size: 14px;
   font-weight: 500;
   color: var(--ant-color-text);
-}
-
-.tag {
-  font-weight: 400;
 }
 
 .chan-summary {
@@ -187,21 +134,9 @@ const hintText = computed(() =>
   display: flex;
   align-items: center;
   gap: 10px;
-  border: 1px solid var(--ant-color-border-secondary);
-  background: var(--ant-color-bg-container);
-  border-radius: var(--ant-border-radius-lg);
-  padding: 8px 12px;
+  height: auto;
   min-height: 44px;
-  cursor: pointer;
-  transition:
-    border-color 0.16s ease,
-    box-shadow 0.16s ease;
-}
-
-.chan-row:hover,
-.chan-row:focus-visible {
-  border-color: var(--ant-color-primary);
-  box-shadow: 0 2px 8px rgba(22, 119, 255, 0.12);
+  text-align: left;
 }
 
 .row-name {

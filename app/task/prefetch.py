@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from typing import Literal
 from uuid import UUID
 
 from app.core import BackgroundTaskManager, Config, Downloads, Plugin
@@ -113,10 +114,22 @@ class PrefetchSession:
             await script.set_log(f"预下载检查失败，运行时将重新准备：{error}")
             return None
 
-    async def _acquire(self, target: str, requests: list[DownloadRequest]) -> None:
+    async def _acquire(
+        self,
+        target: str,
+        requests: list[DownloadRequest],
+        *,
+        priority: Literal["foreground", "prefetch"] | None = None,
+    ) -> None:
         """逐项申请下载，忙时等待重试直到受理；登记待释放引用，并为本 L2 启动进度汇总任务。"""
         for request in requests:
-            while not self.downloads.request(request, owner=self.owner):
+            while not self.downloads.request(
+                request,
+                owner=self.owner,
+                priority=priority,
+                display_name=target,
+                category="script",
+            ):
                 await asyncio.sleep(1)
             # 被拒绝的申请不计入；同一资源复查改变地址或身份仍只保留一份引用。
             key = request.cache_key
@@ -146,14 +159,21 @@ class PrefetchSession:
                 requirements = await self._requirements(script, entry)
                 if requirements is not None:
                     collected.append((script.info.name, requirements))
-        for target, requests in collected:
-            await self._acquire(target, requests)
+        for idx, (target, requests) in enumerate(collected):
+            # 第 1 个待执行脚本直接以 foreground 全速准备，第 2 个及后续脚本走后台 prefetch（受预下载限速保护）
+            slot_priority: Literal["foreground", "prefetch"] = (
+                "foreground" if idx == 0 else "prefetch"
+            )
+            await self._acquire(target, requests, priority=slot_priority)
 
     async def prepare(self, script, entry) -> dict[str, str]:
         """在调用者已取得 X 锁后复查并等待需求；不再需要的资源引用留到 L2 final 释放。"""
         requirements = await self._requirements(script, entry)
         if requirements is not None:
-            await self._acquire(script.info.name, requirements)
+            await self._acquire(script.info.name, requirements, priority="foreground")
+            for req in requirements:
+                if hasattr(self.downloads, "promote"):
+                    self.downloads.promote(req.cache_key)
         paths: dict[str, str] = {}
         for request in requirements or ():
             result = await self.downloads.wait(request)

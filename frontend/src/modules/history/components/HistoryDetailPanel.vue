@@ -23,7 +23,7 @@
       <!-- 统计信息卡片 -->
       <UserStatisticsCard
         :recruit-statistics="recruitStatistics"
-        :drop-statistics="dropStatistics"
+        :drop-summary="dropSummary"
         :matrix-statistics="matrixStatistics"
         :pull-count-statistics="pullCountStatistics"
       />
@@ -43,7 +43,7 @@ import { useI18n } from 'vue-i18n'
 import HistoryRecordList from './HistoryRecordList.vue'
 import UserStatisticsCard from './UserStatisticsCard.vue'
 import type { PullCountStatistics } from '@/modules/history/history'
-import type { HistoryIndexItem, HistoryAggregateError } from '@/api'
+import type { HistoryDropSummary, HistoryIndexItem, HistoryAggregateError } from '@/api'
 
 const { t } = useI18n()
 
@@ -53,7 +53,7 @@ interface Props {
   records: HistoryIndexItem[]
   selectedRecordIndex: number
   recruitStatistics: Record<string, number> | null
-  dropStatistics: Record<string, Record<string, number>> | null
+  dropSummary: HistoryDropSummary[]
   matrixStatistics: Record<string, string> | null
   pullCountStatistics: PullCountStatistics | null
 }

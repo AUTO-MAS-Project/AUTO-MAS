@@ -6,7 +6,6 @@ import {
   CheckCircleFilled,
   ExclamationCircleFilled,
   LoadingOutlined,
-  RightOutlined,
 } from '@ant-design/icons-vue'
 import AppModal from '@/shared/ui/AppModal.vue'
 import OperationProgress from '@/core/plugins/OperationProgress.vue'
@@ -86,13 +85,15 @@ function openRepair() {
     <div class="review" :key="phase">
       <template v-if="reviewing">
         <PluginConflictPanel v-if="failedReport" batch :report="failedReport" :names="names" />
-        <div v-else-if="phase === 'failed'" class="warn" role="alert">
-          <ExclamationCircleFilled />
-          <div>
-            <b>{{ state.message || t('core.plugins.actionFailed') }}</b>
-            <p>{{ t('bootstrap.failure.otherNext') }}</p>
-          </div>
-        </div>
+        <a-alert
+          v-else-if="phase === 'failed'"
+          type="warning"
+          show-icon
+          class="warn"
+          role="alert"
+          :message="state.message || t('core.plugins.actionFailed')"
+          :description="t('bootstrap.failure.otherNext')"
+        />
         <PluginBatchReview :batch="batch" v-model:policy="policy" />
       </template>
       <div v-else class="feedback" role="status">
@@ -147,15 +148,11 @@ function openRepair() {
       <p v-if="state.cleanupPending">{{ t('bootstrap.pluginBatch.cleanupPending') }}</p>
       <p v-for="(error, index) in state.cleanupErrors" :key="index">{{ error }}</p>
       <PluginConflictPanel v-if="phase === 'repair' && state.report" :report="state.report" />
-      <details
-        v-if="operation && !failedReport && !(phase === 'repair' && state.report)"
-        class="technical"
-      >
-        <summary><RightOutlined />{{ t('bootstrap.pluginBatch.details') }}</summary>
-        <div class="meta">
-          <div v-if="operation">{{ t('bootstrap.pluginBatch.operation', { id: operation }) }}</div>
-        </div>
-      </details>
+      <a-collapse v-if="operation && !failedReport && !(phase === 'repair' && state.report)" ghost>
+        <a-collapse-panel key="operation" :header="t('bootstrap.pluginBatch.details')">
+          <div class="meta">{{ t('bootstrap.pluginBatch.operation', { id: operation }) }}</div>
+        </a-collapse-panel>
+      </a-collapse>
     </div>
     <template #footer>
       <a-space wrap>
@@ -219,41 +216,13 @@ function openRepair() {
 .review :deep(b) {
   font-weight: 600;
 }
-.review > .technical,
-.review :deep(.dependencies) {
-  margin-top: 16px;
-  padding-top: 10px;
-  border-top: 1px solid var(--ant-color-border-secondary);
-}
-.review :deep(.dependencies + .technical) {
-  margin: 0;
-  padding: 0;
-  border: 0;
-}
-.review > .technical > summary,
-.review :deep(.dependencies summary) {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  cursor: pointer;
-  padding: 6px 0;
-  font-size: 13px;
-  color: var(--ant-color-text-secondary);
-}
-.review :deep(summary .anticon) {
-  font-size: 10px;
-}
-.review :deep(details[open] summary .anticon) {
-  transform: rotate(90deg);
-}
 .meta {
   color: var(--ant-color-text-secondary);
   font-size: 12px;
   padding: 4px 18px;
   user-select: text;
 }
-.feedback,
-.warn {
+.feedback {
   display: flex;
   align-items: center;
   gap: 12px;
@@ -273,16 +242,7 @@ function openRepair() {
   color: var(--ant-color-error);
 }
 .warn {
-  background: var(--ant-color-warning-bg);
-  border-radius: var(--ant-border-radius);
-  padding: 12px 16px;
   margin-bottom: 18px;
-  align-items: flex-start;
-}
-.warn > .anticon {
-  color: var(--ant-color-warning);
-  font-size: 17px;
-  margin-top: 2px;
 }
 p {
   font-size: 13px;

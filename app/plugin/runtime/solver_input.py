@@ -36,6 +36,7 @@ from pydantic import (
     Field,
 )
 
+from app.plugin.errors import PluginError
 from app.plugin.package_indexes import DEFAULT_MIRRORS
 from app.plugin.requirements import (
     active_requirements,
@@ -68,6 +69,7 @@ from app.plugin.runtime.registry_read import (
 )
 from app.plugin.runtime.service_declarations import scan_static_plugin_services
 from app.plugin.runtime.version_plugins import (
+    MANIFEST,
     VersionPlugins,
     config_signal_constraints,
     config_signal_minimums,
@@ -77,6 +79,7 @@ from app.plugin.types import (
     CORE_DISTRIBUTION_NAME,
     CORE_PLUGIN_NAME,
 )
+from app.utils.common.environment import is_development_environment
 
 OperationKind = Literal[
     "first_run",
@@ -1784,6 +1787,15 @@ def _resolve_solver_target(
         and bundled_table is not None
         and target.appVersion == bundled_table.targetVersion
     ):
+        # 仅开发态的当前源码允许待发版项。忽略未封版的补装节点，仍严格核对版本和已发布节点。
+        if (
+            bundled_table.pending
+            and source_sha is None
+            and staged_source_root is None
+            and is_development_environment()
+            and source_root_for_host.resolve() == MANIFEST.parents[1]
+        ):
+            bundled_table = bundled_table.model_copy(update={"pending": []})
         try:
             plan = bundled_table.upgrade_plan(
                 target.appVersion, target.originAppVersion
@@ -2527,6 +2539,19 @@ def build_solver_input(
         plugins_site_dir = _default_legacy_plugin_site(
             legacy_plugins_site_dir, host_site_dirs
         )
+        if (
+            plugins_site_dir is not None
+            and plugins_site_dir.name == "site-packages"
+            and plugins_site_dir.parent.name == "pypi"
+        ):
+            from app.plugin.uv.environment import check_legacy_installation
+
+            try:
+                check_legacy_installation(plugins_site_dir.parent.parent)
+            except PluginError as error:
+                raise SolverInputError(
+                    "LEGACY_INSTALLATION_INCOMPLETE", str(error)
+                ) from error
     site_dirs = tuple(
         dict.fromkeys(
             (

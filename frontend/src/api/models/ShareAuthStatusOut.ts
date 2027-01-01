@@ -16,7 +16,7 @@ export type ShareAuthStatusOut = {
      */
     message?: string;
     /**
-     * 配置中心授权状态
+     * AUTO-MAS 数据中心授权状态
      */
     authStatus: ShareAuthStatusOut.authStatus;
     /**
@@ -46,7 +46,7 @@ export type ShareAuthStatusOut = {
 };
 export namespace ShareAuthStatusOut {
     /**
-     * 配置中心授权状态
+     * AUTO-MAS 数据中心授权状态
      */
     export enum authStatus {
         IDLE = 'idle',

@@ -48,7 +48,7 @@ export interface AppearanceCleanupResult {
   error?: string
 }
 
-/** 分享站上的外观包在本机的安装状态；只认通过在线安装装上、且目录仍在的包。 */
+/** 数据中心上的外观包在本机的安装状态；只认通过在线安装装上、且目录仍在的包。 */
 export interface OnlineAppearanceInstalled {
   appearanceId: string
   versionNo: number
@@ -82,9 +82,9 @@ export interface OnlineAppearanceItem {
   installed: OnlineAppearanceInstalled | null
   /** 发布版本有没有封面；有才去取 getOnlineAppearanceCover。 */
   hasCover: boolean
-  /** 分享站累计下载次数；旧接口缺省时按 0 处理。 */
+  /** 数据中心累计下载次数；旧接口缺省时按 0 处理。 */
   downloadCount?: number
-  /** 分享站标签名称列表。 */
+  /** 数据中心标签名称列表。 */
   tags?: string[]
 }
 

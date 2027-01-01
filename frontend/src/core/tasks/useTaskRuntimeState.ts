@@ -50,6 +50,7 @@ export interface TaskRuntimeState {
   taskInfo: WSTaskScriptInfoData[]
   /** 本轮日志的唯一缓冲与序号；标签页只绑定运行 UUID。 */
   log: string
+  countdownDeadline?: string | null
   prefetch: WSTaskPrefetchData | null
   logSeq?: number
   logFirstLine?: number
@@ -140,6 +141,7 @@ const createUnknownTaskState = (taskId: string): TaskRuntimeState => ({
   scripts: [],
   taskInfo: [],
   log: '',
+  countdownDeadline: null,
   prefetch: null,
   phase: 'created',
   taskName: null,
@@ -178,6 +180,10 @@ const ensureTaskSubscriptions = (taskId: string): void => {
         mode: message.data.info?.mode ?? current?.mode ?? null,
         trigger: message.data.info?.trigger ?? current?.trigger ?? TaskTriggerReason.MANUAL,
         taskInfo: projectTaskTree(message.data),
+        countdownDeadline:
+          message.data.info?.status === 'cancelled'
+            ? null
+            : (message.data.current?.countdown_deadline ?? null),
         prefetch: message.data.current?.prefetch ?? null,
         taskName: message.data.info?.name ?? current?.taskName ?? null,
       }
@@ -225,6 +231,7 @@ const handleTaskCompleted = (taskId: string, data: WSTaskCompletedData): void =>
   const state: TaskRuntimeState = {
     ...(current ?? createUnknownTaskState(taskId)),
     phase: 'completed',
+    countdownDeadline: null,
     prefetch: null,
     taskInfo: projectTaskTree(data.task),
     taskName: data.task.info?.name ?? current?.taskName ?? null,
@@ -255,6 +262,10 @@ const stateFromSnapshot = (
     trigger: item.trigger ?? item.task.info?.trigger ?? TaskTriggerReason.MANUAL,
     scripts: cloneScripts(item.scripts),
     taskInfo: projectTaskTree(item.task),
+    countdownDeadline:
+      item.task.info?.status === 'cancelled'
+        ? null
+        : (item.task.current?.countdown_deadline ?? null),
     prefetch: item.task.current?.prefetch ?? null,
     taskName: item.task.info?.name ?? current?.taskName ?? null,
     phase: 'active',
@@ -278,6 +289,7 @@ const stateFromSnapshot = (
 
 const stateFromFinished = (item: TaskFinishedSnapshotItem): TaskRuntimeState => ({
   ...stateFromSnapshot(item),
+  countdownDeadline: null,
   prefetch: null,
   phase: 'completed',
   result: item.result ?? null,
@@ -353,7 +365,13 @@ const loadTaskRuntimeSnapshot = async (
     for (const [taskId, state] of next) {
       if (state.phase === 'completed' || activeTaskIds.has(taskId)) continue
       // 无完成消息时只确认“不再运行”，保留已显示内容，不编造任务结果。
-      next.set(taskId, { ...state, prefetch: null, phase: 'completed', completedAt: Date.now() })
+      next.set(taskId, {
+        ...state,
+        countdownDeadline: null,
+        prefetch: null,
+        phase: 'completed',
+        completedAt: Date.now(),
+      })
       releaseTaskSubscriptions(taskId)
       removedTaskIds.push(taskId)
     }

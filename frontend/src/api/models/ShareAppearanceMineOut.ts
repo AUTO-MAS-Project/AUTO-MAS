@@ -2,7 +2,7 @@
 /* istanbul ignore file */
 /* tslint:disable */
 /* eslint-disable */
-import type { ShareAppearanceMineItem } from './ShareAppearanceMineItem';
+import type { ShareFileItem } from './ShareFileItem';
 export type ShareAppearanceMineOut = {
     /**
      * 状态码
@@ -17,7 +17,7 @@ export type ShareAppearanceMineOut = {
      */
     message?: string;
     /**
-     * 当前账号在分享站上的全部外观
+     * 当前账号在AUTO-MAS 数据中心上的全部外观
      */
-    data?: Array<ShareAppearanceMineItem>;
+    data?: Array<ShareFileItem>;
 };

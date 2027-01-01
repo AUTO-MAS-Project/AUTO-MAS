@@ -8,7 +8,7 @@ import os
 import shutil
 import sqlite3
 import threading
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from contextlib import closing, suppress
 from datetime import date, datetime, timedelta
 from pathlib import Path
@@ -29,6 +29,7 @@ from app.models.schema import (
     HistoryCounterStatistic,
     HistoryCounterValue,
     HistoryDetail,
+    HistoryDropSummary,
     HistoryIndexItem,
     HistoryKeyedSnapshotStatistic,
     HistoryRecord,
@@ -142,6 +143,73 @@ def aggregate_data(records: Sequence[HistoryAggregationItem]) -> HistoryAggregat
     return result
 
 
+def _is_number(value: object) -> bool:
+    """计数叶子只接受有限数值。"""
+
+    if type(value) not in (int, float):
+        return False
+    return not (isinstance(value, float) and not math.isfinite(value))
+
+
+def _walk_drop_stages(
+    node: Mapping[str, object], chain: tuple[str, ...] = ()
+) -> list[tuple[str, str, int | float]]:
+    """展开掉落计数树为 (关卡, 物品, 数量)；兼容一级 {物品: 数量} 与 MAA 两级形态。"""
+
+    entries: list[tuple[str, str, int | float]] = []
+    for key, value in node.items():
+        if _is_number(value):
+            stage = "/".join(chain) if chain else ""
+            entries.append((stage, key, cast(int | float, value)))
+        elif isinstance(value, Mapping):
+            entries.extend(_walk_drop_stages(value, (*chain, key)))
+    return entries
+
+
+def _drop_contributions(
+    data: Mapping[str, HistoryStatistic], script_name: str
+) -> list[tuple[str, str, str, int | float]]:
+    """从单条记录的统计中取出掉落贡献；非计量或异常形状跳过并提示。"""
+
+    statistic = data.get("drop_statistics")
+    if not isinstance(statistic, HistoryCounterStatistic):
+        return []
+    if not isinstance(statistic.value, Mapping):
+        logger.debug("掉落统计不是关卡或物品映射，已跳过汇总")
+        return []
+    return [
+        (stage, item, script_name, count)
+        for stage, item, count in _walk_drop_stages(statistic.value)
+    ]
+
+
+def summarize_drops(
+    records: Sequence[tuple[str, Mapping[str, HistoryStatistic]]],
+) -> list[HistoryDropSummary]:
+    """合并多条记录的掉落统计；按总数降序、同名稳定排序，输入保持不变。"""
+
+    totals: dict[str, int | float] = {}
+    stages: dict[str, dict[str, int | float]] = {}
+    scripts: dict[str, dict[str, int | float]] = {}
+    for script_name, data in records:
+        for stage, item, script, count in _drop_contributions(data, script_name):
+            totals[item] = totals.get(item, 0) + count
+            stage_counts = stages.setdefault(item, {})
+            if stage:
+                stage_counts[stage] = stage_counts.get(stage, 0) + count
+            script_counts = scripts.setdefault(item, {})
+            script_counts[script] = script_counts.get(script, 0) + count
+    return [
+        HistoryDropSummary(
+            item=item,
+            count=count,
+            by_stage=stages.get(item, {}),
+            by_script=scripts.get(item, {}),
+        )
+        for item, count in sorted(totals.items(), key=lambda pair: (-pair[1], pair[0]))
+    ]
+
+
 class HistoryStore:
     VERSION: ClassVar[int] = 1
     CLOSE_TIMEOUT: ClassVar[float] = 2.0
@@ -215,12 +283,15 @@ class HistoryStore:
                 if interrupted is not None:
                     raise interrupted
 
-    def _connect(self, cancel: threading.Event) -> sqlite3.Connection:
+    def _connect(
+        self, cancel: threading.Event, *, startup: bool = False
+    ) -> sqlite3.Connection:
         """创建启用外键和取消检查的 SQLite 连接。"""
 
         if cancel.is_set():
             raise HistoryStorageError("历史服务正在关闭，归档已停止")
-        connection = sqlite3.connect(self.database, timeout=1)
+        # 启动时由 SQLite 在原语句内重试短暂锁冲突，避免重复清理附件或重放事务。
+        connection = sqlite3.connect(self.database, timeout=3.25 if startup else 1)
         connection.row_factory = sqlite3.Row
         # 每条虚拟机指令尽早检查关闭信号；已进入底层 I/O 的提交仍可能完成，
         # 因此关闭超时只能报告保存状态未确认。
@@ -241,7 +312,7 @@ class HistoryStore:
 
             self.database.parent.mkdir(parents=True, exist_ok=True)
             self.root.mkdir(parents=True, exist_ok=True)
-            with closing(self._connect(cancel)) as connection:
+            with closing(self._connect(cancel, startup=True)) as connection:
                 version = cast(
                     int, connection.execute("PRAGMA user_version").fetchone()[0]
                 )
@@ -364,7 +435,7 @@ class HistoryStore:
             if cancel.is_set():
                 raise HistoryStorageError("历史服务正在关闭，归档已停止")
             self._video_limit = limit
-            with closing(self._connect(cancel)) as connection:
+            with closing(self._connect(cancel, startup=True)) as connection:
                 report = self._enforce_quota(connection, cancel=cancel)
                 if report.errors:
                     logger.warning(f"启动清理历史视频失败：{len(report.errors)} 项")
@@ -830,6 +901,9 @@ class HistoryStore:
                         "attachments": attachments,
                     }
                 )
+                detail.drop_summary = summarize_drops(
+                    [(detail.script_name, detail.data)]
+                )
                 reason = None
                 if detail.log_path is not None:
                     try:
@@ -951,18 +1025,17 @@ class HistoryStore:
                 for day, users in groups.items():
                     result[day] = {}
                     for user, entries in users.items():
-                        aggregate = aggregate_data(
-                            [
-                                HistoryAggregationItem(
-                                    time=datetime.fromisoformat(cast(str, row["time"])),
-                                    data=cast(
-                                        dict[str, HistoryStatistic],
-                                        json.loads(cast(str, row["data"])),
-                                    ),
-                                )
-                                for row in entries
-                            ]
-                        )
+                        aggregation_items = [
+                            HistoryAggregationItem(
+                                time=datetime.fromisoformat(cast(str, row["time"])),
+                                data=cast(
+                                    dict[str, HistoryStatistic],
+                                    json.loads(cast(str, row["data"])),
+                                ),
+                            )
+                            for row in entries
+                        ]
+                        aggregate = aggregate_data(aggregation_items)
                         for error in aggregate.errors:
                             error.record_ids = [
                                 UUID(cast(str, entries[index]["id"]))
@@ -998,6 +1071,12 @@ class HistoryStore:
                             ],
                             data=aggregate.data,
                             aggregate_errors=aggregate.errors,
+                            drop_summary=summarize_drops(
+                                [
+                                    (cast(str, row["script_name"]), item.data)
+                                    for row, item in zip(entries, aggregation_items)
+                                ]
+                            ),
                         )
                 return result
 
@@ -1241,7 +1320,9 @@ class HistoryStore:
 
         return await self._run(maintain)
 
-    async def prune(self, *, today: date, retention_days: int) -> HistoryCleanupReport:
+    async def prune(
+        self, *, today: date, retention_days: int, startup: bool = False
+    ) -> HistoryCleanupReport:
         """删除超过保留期限的记录目录和数据库记录。"""
 
         if not self._initialized:
@@ -1252,7 +1333,7 @@ class HistoryStore:
             if retention_days == 0:
                 return report
             cutoff = (today - timedelta(days=retention_days)).isoformat()
-            with closing(self._connect(cancel)) as connection:
+            with closing(self._connect(cancel, startup=startup)) as connection:
                 for row in cast(
                     list[sqlite3.Row],
                     connection.execute(

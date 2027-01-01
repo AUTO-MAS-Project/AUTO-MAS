@@ -87,7 +87,7 @@ def collection(
             repr=False,
         ),
     )
-    info.metadata.append(NestedCollectionMarker())
+    info.metadata.append(NestedCollectionMarker(entry_types, collection_type))
     return cast(ConfigCollection[Any], info)
 
 

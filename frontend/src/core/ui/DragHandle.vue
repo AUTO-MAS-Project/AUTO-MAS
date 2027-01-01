@@ -17,6 +17,7 @@ defineProps<Props>()
 
 <style scoped>
 .drag-handle {
+  flex-shrink: 0;
   width: 16px;
   height: 20px;
   display: inline-flex;

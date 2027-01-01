@@ -7,7 +7,7 @@
 - 解锁与未解锁只在同一个状态源上取反，不依赖请求参数；
 - 名单来自随仓库分发的 res/plugin_restricted.json，可由环境变量整体覆盖。
 
-破坏方式：去掉 get_plugin_catalog 的过滤、把 on_install 的门禁挪到 Plugin.install 之后、
+破坏方式：去掉 get_plugin_catalog 的过滤、
 或把 manager.enable 里的门禁挪到 _is_enabled 早退之前，对应用例随即变红。
 """
 
@@ -180,7 +180,7 @@ def test_restricted_plugin_policy_file_rejects_invalid_documents(tmp_path):
 
 @pytest.mark.asyncio
 async def test_restricted_plugin_install_rejected_until_unlocked(market, monkeypatch):
-    """绕过市场直接提交安装触发器时，未解锁仍旧拒绝且不进入装包流程。"""
+    """未解锁时受控插件不可见，直接请求安装目录更新接口返回 404 且不进入装包流程。"""
     restricted = next(
         item
         for item in market.values()
@@ -188,9 +188,12 @@ async def test_restricted_plugin_install_rejected_until_unlocked(market, monkeyp
     )
 
     _use_gate(monkeypatch, unlocked=False)
-    with pytest.raises(PluginPrecheckError) as error:
-        await restricted.on_install()
-    assert "神秘入口" in str(error.value)
+    out = await plugin_api.update_plugin_catalog(
+        plugin_api.PluginCatalogUpdateIn(
+            metaId=str(restricted.uid), data={"info": {"install": True}}
+        )
+    )
+    assert out.code == 404
 
 
 class _Plain(BasePlugin):

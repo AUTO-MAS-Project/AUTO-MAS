@@ -14,7 +14,12 @@ import {
 import { pypiSources, rememberPypiSource } from './pypiSource'
 import { compareVersions } from '../updateVersion'
 import type { RuntimeSolverInput } from './client'
-import { canonicalPackage, REQUIREMENT_PACKAGE, type ConflictPlugin } from './pluginConflictReport'
+import {
+  canonicalPackage,
+  REQUIREMENT_PACKAGE,
+  type ConflictPlugin,
+  type ReleaseQueryIssue,
+} from './pluginConflictReport'
 import type { SolverInputPreview } from './solverInputPreview'
 
 const url = 'https://data.auto-mas.top/api/v1/files/auto-mas/Client/version-plugins/download'
@@ -103,11 +108,13 @@ export function sliceCatalog(table: Table, target: Target) {
 export async function fetchCatalog(
   root: string,
   target: Target,
-  signal: AbortSignal
+  signal: AbortSignal,
+  timeoutMs = 60_000
 ): Promise<Record<string, unknown>> {
   let content: string
   let local = false
-  const timeout = AbortSignal.timeout(60000)
+  const timeout = AbortSignal.timeout(Math.min(60_000, Math.ceil(timeoutMs)))
+  let httpStatus: number | undefined
   try {
     const result = await fetch(url, {
       signal: AbortSignal.any([signal, timeout]),
@@ -119,6 +126,7 @@ export async function fetchCatalog(
           reason: result.status === 404 ? 'not_found' : 'http_error',
           httpStatus: result.status,
         }
+      httpStatus = result.status
       throw new Error('unavailable')
     }
     content = await result.text()
@@ -140,7 +148,9 @@ export async function fetchCatalog(
       )
         return { status: 'incomplete', reason: 'invalid_manifest' }
       content = data.toString('utf8')
-    } catch {
+    } catch (error) {
+      if (error instanceof SyntaxError) return { status: 'incomplete', reason: 'invalid_manifest' }
+      if (httpStatus) return { status: 'incomplete', reason: 'http_error', httpStatus }
       return { status: 'incomplete', reason: timeout.aborted ? 'timeout' : 'connection_error' }
     }
   }
@@ -354,21 +364,42 @@ function parseSimpleLinks(
   return files
 }
 
+/** 仅在同一个启动检查点内复用已确认的版本。换入、回退和新一轮复查都要重新查询。 */
+export interface ReleaseQueryRetry {
+  confirmed: Map<string, 'ok' | 'yanked'>
+  timeoutMs?: number
+}
+
+export const temporaryHttp = (status?: number) =>
+  status !== undefined && [408, 429, 500, 502, 503, 504].includes(status)
+
+export function isTemporaryQueryIssue(issue: ReleaseQueryIssue) {
+  return (
+    issue.reason === 'timeout' ||
+    issue.reason === 'connection_error' ||
+    (issue.reason === 'http_error' && temporaryHttp(issue.httpStatus))
+  )
+}
+
 // 一轮只访问一个源，同源不同包并发。只为尚未查清的版本切源。
 export async function checkReleaseYanks(
   pins: readonly { packageName: string; version: string }[],
   signal: AbortSignal,
-  userData?: string
+  userData?: string,
+  retry?: ReleaseQueryRetry
 ): Promise<Record<string, unknown>> {
   type Pin = { packageName: string; version: string }
-  type Outcome = Pin & {
-    status: 'ok' | 'yanked' | 'incomplete'
-    reason?: string
-    httpStatus?: number
-  }
+  type Outcome = Pin &
+    ({ status: 'ok' | 'yanked' } | ({ status: 'incomplete' } & ReleaseQueryIssue))
   const unique = new Map<string, Pin>()
   const groups = new Map<string, Pin[]>()
   const outcomes = new Map<Pin, Outcome>()
+  // 只要还有一个源可能恢复，就保留该版本的临时失败，直到任一源查清它。
+  function incomplete(pin: Pin, reason: ReleaseQueryIssue['reason'], httpStatus?: number) {
+    const previous = outcomes.get(pin)
+    if (previous?.status === 'incomplete' && isTemporaryQueryIssue(previous)) return
+    outcomes.set(pin, { ...pin, status: 'incomplete', reason, httpStatus })
+  }
   const excludedVersions: Record<string, string[]> = Object.create(null)
   for (const pin of pins) {
     const name = canonicalPackage(pin.packageName)
@@ -379,6 +410,12 @@ export async function checkReleaseYanks(
       outcomes.set(pin, { ...pin, status: 'incomplete', reason: 'invalid_input' })
       continue
     }
+    const confirmed = retry?.confirmed.get(key)
+    if (confirmed) {
+      if (confirmed === 'yanked') (excludedVersions[name] ??= []).push(pin.version)
+      outcomes.set(pin, { ...pin, status: confirmed })
+      continue
+    }
     const group = groups.get(name) ?? []
     group.push(pin)
     groups.set(name, group)
@@ -386,7 +423,7 @@ export async function checkReleaseYanks(
   const sources = await pypiSources(userData)
   // 默认随系统代理请求，保留显式开启的 Node 环境变量代理。
   const request = process.env.NODE_USE_ENV_PROXY === '1' ? fetch : net.fetch
-  const deadline = Date.now() + YANK_TOTAL_TIMEOUT_MS
+  const deadline = Date.now() + Math.min(YANK_TOTAL_TIMEOUT_MS, retry?.timeoutMs ?? Infinity)
   let left = sources.size
   for (const [key, index] of sources) {
     signal.throwIfAborted()
@@ -400,9 +437,8 @@ export async function checkReleaseYanks(
     try {
       await Promise.all(
         [...groups].map(async ([name, group]) => {
-          const fail = (reason: string, httpStatus?: number) => {
-            for (const pin of group)
-              outcomes.set(pin, { ...pin, status: 'incomplete', reason, httpStatus })
+          const fail = (reason: ReleaseQueryIssue['reason'], httpStatus?: number) => {
+            for (const pin of group) incomplete(pin, reason, httpStatus)
           }
           try {
             const response = await request(index + name + '/', {
@@ -422,12 +458,14 @@ export async function checkReleaseYanks(
               const matches = files.filter(file => sameVersion(file.version, pin.version))
               if (!matches.length) {
                 remaining.push(pin)
-                outcomes.set(pin, { ...pin, status: 'incomplete', reason: 'not_found' })
+                incomplete(pin, 'not_found')
                 continue
               }
               const yanked = matches.every(file => file.yanked)
               if (yanked) (excludedVersions[name] ??= []).push(pin.version)
-              outcomes.set(pin, { ...pin, status: yanked ? 'yanked' : 'ok' })
+              const status = yanked ? 'yanked' : 'ok'
+              retry?.confirmed.set(name + '==' + pin.version, status)
+              outcomes.set(pin, { ...pin, status })
             }
             if (remaining.length) groups.set(name, remaining)
             else groups.delete(name)

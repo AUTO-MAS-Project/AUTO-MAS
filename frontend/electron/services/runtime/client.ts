@@ -83,6 +83,7 @@ const DIAGNOSTIC_COMMANDS = new Set([
   'repair',
   'cleanup',
   'workspace check',
+  'workspace stage',
   'workspace sync',
   'workspace recover',
   'environment ensure',
@@ -1128,6 +1129,7 @@ export class RuntimeClient extends EventEmitter {
 
   /** 租约单独占用标准输入，普通任务取消或结束都不能提前释放它。 */
   async acquireOperationLock(onLost: () => void) {
+    let acquired = false
     let resolve!: () => void
     let reject!: (error: unknown) => void
     const ready = new Promise<void>((ok, fail) => {
@@ -1139,7 +1141,10 @@ export class RuntimeClient extends EventEmitter {
       ['operation', 'lease'],
       {
         onState: e => {
-          if (e.status === 'running' && e.details?.locked === true) resolve()
+          if (e.status === 'running' && e.details?.locked === true) {
+            acquired = true
+            resolve()
+          }
         },
       },
       this
@@ -1148,13 +1153,18 @@ export class RuntimeClient extends EventEmitter {
     const ended = session.completion.then(
       r => {
         if (!closing) {
-          onLost()
-          reject(new Error(r.result.message || '启动操作锁已释放'))
+          // 未持锁就退出时由调用方决定是否重试；持锁后失联必须立即停止当前操作。
+          if (acquired) onLost()
+          reject(
+            Object.assign(new Error(r.result.message || '启动操作锁已释放'), {
+              code: !r.protocolErrors.length && r.result.retryable ? r.code : undefined,
+            })
+          )
         }
       },
       error => {
         if (!closing) {
-          onLost()
+          if (acquired) onLost()
           reject(error)
         }
       }

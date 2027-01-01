@@ -34,10 +34,9 @@ from pydantic import (
     field_validator,
 )
 
-from app.core import MainTimer, Power, TaskManager
+from app.core import Power, TaskManager
 from app.core.change_drain import ChangeGate, TaskAdmissionClosed
 from app.models.schema import (
-    AutoStartCountdownSnapshot,
     OutBase,
     PowerCountdownSnapshot,
     TaskFinishedSnapshot,
@@ -63,6 +62,11 @@ class DispatchIn(BaseModel):
         ...,
         description="目标任务ID, 设置类任务可选对应托管ID或账号ID, 代理类任务可选对应队列ID或托管ID",
     )
+
+
+class CountdownFinishIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    taskId: UUID
 
 
 class TaskCreateIn(BaseModel):
@@ -239,25 +243,6 @@ async def get_tasks(
     return TaskGetOut(index=[TaskIndexItem(uid=uid) for uid in data], data=data)
 
 
-class AutoStartDecision(BaseModel):
-    token: str
-    action: Literal["run", "skip"]
-
-
-@router.get("/auto-start/countdown", tags=["Get"], summary="获取自动启动倒计时")
-async def get_auto_start_countdown() -> AutoStartCountdownSnapshot:
-    return MainTimer.countdowns.snapshot()
-
-
-@router.post(
-    "/auto-start/decide", tags=["Action"], summary="立即运行或跳过本次自动启动"
-)
-async def decide_auto_start(body: AutoStartDecision) -> OutBase:
-    if not MainTimer.countdowns.decide(body.token, body.action):
-        return OutBase(code=409, status="error", message="本次自动启动倒计时已结束")
-    return OutBase()
-
-
 @router.get(
     "/power/countdown-snapshot",
     tags=["Get"],
@@ -295,6 +280,13 @@ async def add_task(task: TaskCreateIn = Body(...)) -> TaskCreateOut:
             code=500, status="error", message=f"{type(e).__name__}: {str(e)}", taskId=""
         )
     return TaskCreateOut(taskId=str(task_id))
+
+
+@router.post("/countdown/finish", tags=["Action"], summary="立即结束本轮自动启动倒计时")
+async def finish_countdown(body: CountdownFinishIn) -> OutBase:
+    if not TaskManager.finish_countdown(body.taskId):
+        return OutBase(code=404, status="error", message="任务不存在")
+    return OutBase()
 
 
 @router.post(

@@ -1,6 +1,5 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { message } from 'ant-design-vue'
 import { UploadOutlined } from '@ant-design/icons-vue'
 import { useI18n } from 'vue-i18n'
 
@@ -14,13 +13,13 @@ import AppearanceUploadModal from './components/AppearanceUploadModal.vue'
 import MyAppearanceList from './components/MyAppearanceList.vue'
 import OnlineAppearanceDetailDrawer from './components/OnlineAppearanceDetailDrawer.vue'
 import OnlineAppearanceList from './components/OnlineAppearanceList.vue'
-import ThemeStoreAccount from './components/ThemeStoreAccount.vue'
+import DataCenterAccount from '@/plugin-panel/blocks/DataCenterAccount.vue'
 import ThemeStoreLocalStatus from './components/ThemeStoreLocalStatus.vue'
 import { toStoreItem } from './myAppearance'
 import { useMyAppearances } from './useMyAppearances'
 import { useOnlineAppearance } from './useOnlineAppearance'
 import { useOutdatedAppearances } from './useOutdatedAppearances'
-import { useShareAccount } from './useShareAccount'
+import { useShareAccount } from '@/core/config/useShareAccount'
 
 defineOptions({ name: 'ThemeStorePage' })
 
@@ -29,13 +28,7 @@ type ThemeStoreTab = 'all' | AppearanceCategory | 'installed' | 'mine'
 const { t } = useI18n()
 // 覆盖确认、失败提示和「预览 → 应用外观」沿用设置页那一套，所有窗口一起同步。
 const { modalContextHolder, installPreparedOnlineAppearance } = useAppearanceSettings()
-const account = useShareAccount({
-  onAuthorized: state =>
-    message.success(
-      t('core.themeStore.account.authorized', { name: state.displayName || state.username })
-    ),
-  onError: text => message.error(text),
-})
+const account = useShareAccount()
 
 const refreshOutdated = (): void => {
   void outdated.refresh()
@@ -116,6 +109,11 @@ const tabOptions = computed(() => [
   { value: 'mine', label: t('core.themeStore.tabs.mine') },
 ])
 
+const selectTab = (value: string | number): void => {
+  if (uploadOpen.value || installing.value) return
+  tab.value = String(value) as ThemeStoreTab
+}
+
 // 当前登录的账号；未登录为空。换账号或退出时之前账号的列表和封面都不能再用。
 const accountKey = computed(() => (authorized.value ? `user:${accountState.value.username}` : ''))
 const uploadOpen = ref(false)
@@ -186,7 +184,6 @@ let unsubMascot: (() => void) | undefined
 onMounted(() => {
   contexts.all.store.open()
   void outdated.refresh()
-  void account.refresh()
   unsubAppearance = window.electronAPI.onAppearanceChanged?.(() => {
     if (!outdated.updatingAll.value) void outdated.refresh()
   })
@@ -205,20 +202,33 @@ onBeforeUnmount(() => {
   contexts.mascot.mine.reset()
   allMine.reset()
   outdated.reset()
-  account.dispose()
 })
 </script>
 
 <template>
-  <AppPage layout="scroll">
+  <AppPage layout="fill">
     <component :is="modalContextHolder" />
     <PageHeader :title="t('core.themeStore.title')">
       <template #meta>
+        <span class="resource-sub-divider" aria-hidden="true" />
+        <a-tabs
+          :active-key="tab"
+          :animated="false"
+          class="resource-sub-tabs"
+          @change="selectTab"
+        >
+          <a-tab-pane
+            v-for="item in tabOptions"
+            :key="item.value"
+            :tab="item.label"
+            :disabled="uploadOpen || installing"
+          />
+        </a-tabs>
         <!-- 文档站暂无英文版外观指南，先固定打开中文页。 -->
         <DocLink :url="MAS_DOC_URLS.appearance" :label="t('core.themeStore.openDocs')" direct />
       </template>
       <template #actions>
-        <ThemeStoreAccount :account="account" />
+        <DataCenterAccount />
         <a-button type="primary" @click="openUpload()">
           <template #icon><UploadOutlined /></template>
           {{ t('core.themeStore.upload.open') }}
@@ -226,18 +236,11 @@ onBeforeUnmount(() => {
       </template>
     </PageHeader>
 
-    <PageSurface :scrollable="false" class="theme-store-content">
+    <PageSurface class="theme-store-content">
       <ThemeStoreLocalStatus
         :outdated-count="outdated.items.value.length"
         :updating-all="outdated.updatingAll.value"
         @update-all="void outdated.updateAll()"
-      />
-
-      <a-segmented
-        v-model:value="tab"
-        :options="tabOptions"
-        :disabled="uploadOpen || installing"
-        class="theme-store-tabs"
       />
 
       <template v-if="tab !== 'mine'">
@@ -256,7 +259,7 @@ onBeforeUnmount(() => {
       </template>
       <div v-else-if="!authorized" class="theme-store-login">
         <NoData :description="t('core.themeStore.mine.loginRequired')">
-          <ThemeStoreAccount :account="account" class="theme-store-login-account" />
+          <DataCenterAccount class="theme-store-login-account" />
         </NoData>
       </div>
       <MyAppearanceList
@@ -285,11 +288,6 @@ onBeforeUnmount(() => {
 .theme-store-content {
   display: flex;
   flex-direction: column;
-}
-
-.theme-store-tabs {
-  align-self: flex-start;
-  margin-bottom: 16px;
 }
 
 .theme-store-login {

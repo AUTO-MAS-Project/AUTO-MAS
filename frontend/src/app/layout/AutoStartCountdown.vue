@@ -1,103 +1,99 @@
 <script setup lang="ts">
-import { onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { message } from 'ant-design-vue'
-import {
-  AutoStartDecision,
-  Service,
-  type AutoStartCountdownItem,
-  type AutoStartCountdownSnapshot,
-} from '@/api'
-import { onConnected, onDisconnected } from '@/core/websocket/connection'
-import { subscribe, unsubscribe } from '@/core/websocket/subscriptions'
-import { WS_AUTO_START_COUNTDOWN, WS_ID_MAIN } from '@/core/websocket/types'
+import { CloseOutlined } from '@ant-design/icons-vue'
+import { Service } from '@/api'
+import { useTaskApi } from '@/core/tasks/useTaskApi'
+import { useTaskRuntimeState } from '@/core/tasks/useTaskRuntimeState'
+import { connectionState } from '@/core/websocket/connection'
 import AppModal from '@/shared/ui/AppModal.vue'
 
 const { t } = useI18n()
-const items = ref<AutoStartCountdownItem[]>([])
+const { tasks } = useTaskRuntimeState()
+const { stopTask } = useTaskApi()
+const connection = connectionState()
 const sending = ref(new Set<string>())
 const reasons: Record<string, string> = {
   startup: 'core.queue.runOnStart',
   timed: 'core.queue.scheduled',
   cycle: 'core.queue.triggers.cycleEnabled',
 }
-let revision = 0
-let stale: ReturnType<typeof setTimeout> | undefined
-let notice: Notification | undefined
 
-function clear() {
-  revision++
-  items.value = []
-  clearTimeout(stale)
-  notice?.close()
-  notice = undefined
-}
+// 运行树由常驻订阅与重连快照统一维护。这里只刷新显示，绝不在本地到点时派发任务。
+const now = ref(Date.now())
+const pending = computed(() => {
+  if (connection.value !== 'open') return []
+  return [...tasks.value.values()].flatMap(task => {
+    if (task.phase !== 'active' || task.stopping || !task.countdownDeadline) return []
+    return [
+      {
+        taskId: task.taskId,
+        name: task.taskName,
+        trigger: task.trigger,
+        deadline: Date.parse(task.countdownDeadline),
+      },
+    ]
+  })
+})
+const items = computed(() =>
+  pending.value.flatMap(task => {
+    const remaining = Math.ceil((task.deadline - now.value) / 1000)
+    return remaining > 0 ? [{ ...task, remaining }] : []
+  })
+)
 
-function update(snapshot: AutoStartCountdownSnapshot) {
-  if (!snapshot.items.length) return clear()
-  revision++
-  const first = !items.value.length
-  items.value = snapshot.items
-  clearTimeout(stale)
-  stale = setTimeout(clear, 3500)
-  // 全屏游戏中不主动抢焦点；点击系统通知才恢复窗口。
-  if (
-    first &&
-    !document.hasFocus() &&
-    window.electronAPI?.windowFocus &&
-    typeof Notification !== 'undefined' &&
-    Notification.permission === 'granted'
-  ) {
-    notice = new Notification(t('core.autoStart.title'), {
+watch(
+  () => pending.value.length > 0,
+  (active, _, cleanup) => {
+    if (!active) return
+    now.value = Date.now()
+    const timer = setInterval(() => {
+      now.value = Date.now()
+    }, 250)
+    cleanup(() => clearInterval(timer))
+  },
+  { immediate: true }
+)
+
+watch(
+  () => items.value.map(item => item.taskId).join(','),
+  (_, __, cleanup) => {
+    if (
+      !items.value.length ||
+      document.hasFocus() ||
+      !window.electronAPI?.windowFocus ||
+      typeof Notification === 'undefined' ||
+      Notification.permission !== 'granted'
+    )
+      return
+    const notice = new Notification(t('core.autoStart.title'), {
       body: items.value.map(item => item.name).join('、'),
       silent: true,
     })
     notice.onclick = () => void window.electronAPI.windowFocus()
-  }
-}
+    cleanup(() => notice.close())
+  },
+  { immediate: true }
+)
 
-async function restore() {
-  const version = ++revision
+async function decide(taskId: string, action: 'run' | 'skip') {
+  if (sending.value.has(taskId)) return
+  sending.value.add(taskId)
   try {
-    const snapshot = await Service.getAutoStartCountdownApiDispatchAutoStartCountdownGet()
-    if (revision === version) update(snapshot)
-  } catch {
-    // 断线后由下一次逐秒推送恢复，旧快照不能覆盖更新的选择。
-  }
-}
-
-async function decide(token: string, action: AutoStartDecision.action) {
-  if (sending.value.has(token)) return
-  sending.value.add(token)
-  try {
-    const result = await Service.decideAutoStartApiDispatchAutoStartDecidePost({ token, action })
-    if (result.code !== 200) {
-      void restore()
-      message.warning(t('core.autoStart.expired'))
+    if (action === 'skip') {
+      await stopTask(taskId)
       return
     }
-    revision++
-    items.value = items.value.filter(item => item.token !== token)
-    if (!items.value.length) clear()
+    const result = await Service.finishCountdownApiDispatchCountdownFinishPost({ taskId })
+    if (result.code === 404) message.warning(t('core.autoStart.expired'))
+    else if (result.code !== 200) message.error(t('core.autoStart.failed'))
   } catch {
     message.error(t('core.autoStart.failed'))
   } finally {
-    sending.value.delete(token)
+    sending.value.delete(taskId)
   }
 }
-
-const subscription = subscribe({ id: WS_ID_MAIN, type: WS_AUTO_START_COUNTDOWN }, event =>
-  update(event.data)
-)
-const disposeConnected = onConnected(restore)
-const disposeDisconnected = onDisconnected(clear)
-onMounted(restore)
-onBeforeUnmount(() => {
-  disposeConnected()
-  disposeDisconnected()
-  unsubscribe(subscription)
-  clear()
-})
 </script>
 
 <template>
@@ -106,29 +102,40 @@ onBeforeUnmount(() => {
     :title="t('core.autoStart.title')"
     size="sm"
     footer="none"
-    :closable="false"
-    :keyboard="false"
+    :closable="items.length === 1"
+    :keyboard="items.length === 1"
     :mask-closable="false"
+    @cancel="items.length === 1 && decide(items[0].taskId, 'skip')"
   >
-    <section v-for="item in items" :key="item.token" class="auto-start">
-      <b>{{ item.name }}</b> · {{ t(reasons[item.trigger]) }}
+    <section v-for="item in items" :key="item.taskId" class="auto-start">
+      <div class="heading">
+        <span
+          ><b>{{ item.name }}</b> · {{ t(reasons[item.trigger]) }}</span
+        >
+        <a-button
+          v-if="items.length > 1"
+          type="text"
+          size="small"
+          :aria-label="t('core.autoStart.skip') + ' · ' + item.name"
+          :disabled="sending.has(item.taskId)"
+          @click="decide(item.taskId, 'skip')"
+        >
+          <CloseOutlined />
+        </a-button>
+      </div>
       <i18n-t keypath="core.autoStart.remaining" tag="p" scope="global">
         <template #count
           ><strong>{{ item.remaining }}</strong></template
         >
       </i18n-t>
-      <a-progress :percent="(100 * item.remaining) / item.duration" :show-info="false" />
       <div class="actions">
-        <a-button
-          :disabled="sending.has(item.token)"
-          @click="decide(item.token, AutoStartDecision.action.SKIP)"
-        >
+        <a-button :disabled="sending.has(item.taskId)" @click="decide(item.taskId, 'skip')">
           {{ t('core.autoStart.skip') }}
         </a-button>
         <a-button
           type="primary"
-          :disabled="sending.has(item.token)"
-          @click="decide(item.token, AutoStartDecision.action.RUN)"
+          :disabled="sending.has(item.taskId)"
+          @click="decide(item.taskId, 'run')"
         >
           {{ t('core.autoStart.run') }}
         </a-button>
@@ -136,7 +143,6 @@ onBeforeUnmount(() => {
     </section>
   </AppModal>
 </template>
-
 <style scoped>
 .auto-start {
   overflow-wrap: anywhere;
@@ -144,11 +150,14 @@ onBeforeUnmount(() => {
 .auto-start + .auto-start {
   margin-top: 24px;
 }
+.heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
 .auto-start :deep(p) {
   margin: 8px 0;
-}
-.auto-start :deep(.ant-progress) {
-  margin-inline-end: 0;
 }
 strong {
   color: var(--ant-color-primary);
