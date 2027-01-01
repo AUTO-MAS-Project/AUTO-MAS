@@ -13,6 +13,7 @@ interface RendererRecoveryOptions {
   isQuitting(): boolean
   onRendererGone(): void
   onReload(): void
+  onGiveUp(): void
 }
 
 /** 一次重载只结算一次；窗口与系统退出均由主进程确认。 */
@@ -113,7 +114,10 @@ export function attachRendererRecovery(win: BrowserWindow, options: RendererReco
       count_bucket: mainCountBucket(decision.crashCount),
       outcome: 'accepted',
     })
-    if (decision.action === 'give-up') return
+    if (decision.action === 'give-up') {
+      options.onGiveUp()
+      return
+    }
 
     const startedAt = performance.now()
     const analytics = beginMainFeature('renderer_recovery_finished')

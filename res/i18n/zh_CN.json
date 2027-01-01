@@ -18,6 +18,7 @@
   "core.apiErrors.userLoadRetry": "账号读取失败：{reason}",
   "core.apiErrors.userOrderFailed": "账号排序失败",
   "core.apiErrors.userSaveFailed": "更新账号失败",
+  "core.app.startupDuration": "本次启动耗时 {seconds} 秒",
   "core.common.cancel": "取消",
   "core.common.close": "关闭",
   "core.common.confirm": "确定",

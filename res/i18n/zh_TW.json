@@ -18,6 +18,7 @@
   "core.apiErrors.userLoadRetry": "帳號讀取失敗：{reason}",
   "core.apiErrors.userOrderFailed": "帳號排序失敗",
   "core.apiErrors.userSaveFailed": "更新帳號失敗",
+  "core.app.startupDuration": "本次啟動耗時 {seconds} 秒",
   "core.common.cancel": "取消",
   "core.common.close": "關閉",
   "core.common.confirm": "確定",

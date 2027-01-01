@@ -3,13 +3,21 @@ import { EventEmitter } from 'node:events'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test'
 import { analyticsService } from './analyticsService'
 import { attachRendererRecovery, RENDERER_RELOAD_TIMEOUT_MS } from './rendererRecoveryService'
+import { beginDesktopLaunchTiming } from './startupTiming'
 
 const reports = vi.hoisted(() => ({
   crash: vi.fn(),
   reload: vi.fn(),
   send: vi.fn(async () => {}),
+  startupInfo: vi.fn(),
+  startupWarn: vi.fn(),
 }))
-vi.mock('./logger', () => ({ getLogger: () => ({ info: vi.fn(), error: vi.fn() }) }))
+vi.mock('./logger', () => ({
+  getLogger: (name: string) =>
+    name === '启动计时'
+      ? { info: reports.startupInfo, warn: reports.startupWarn }
+      : { info: vi.fn(), error: vi.fn() },
+}))
 vi.mock('./sentry', () => ({
   captureMainRendererCrash: reports.crash,
   beginMainRendererReload: () => reports.reload,
@@ -50,6 +58,15 @@ let win: TestWindow
 let recovery: ReturnType<typeof attachRendererRecovery>
 let quitting: boolean
 let crashHistory: number[]
+let onGiveUp: () => void
+const attachRecovery = (history = crashHistory) =>
+  attachRendererRecovery(win as unknown as BrowserWindow, {
+    crashHistory: history,
+    isQuitting: () => quitting,
+    onRendererGone: vi.fn(),
+    onReload: vi.fn(),
+    onGiveUp: () => onGiveUp(),
+  })
 const originalPlatform = Object.getOwnPropertyDescriptor(process, 'platform')!
 const crash = () =>
   win.webContents.emit('render-process-gone', {}, { reason: 'killed', exitCode: 1073807364 })
@@ -70,12 +87,8 @@ beforeEach(() => {
   win = new TestWindow()
   quitting = false
   crashHistory = []
-  recovery = attachRendererRecovery(win as unknown as BrowserWindow, {
-    crashHistory,
-    isQuitting: () => quitting,
-    onRendererGone: vi.fn(),
-    onReload: vi.fn(),
-  })
+  onGiveUp = vi.fn()
+  recovery = attachRecovery()
 })
 afterEach(() => {
   win.emit('closed')
@@ -85,6 +98,68 @@ afterEach(() => {
 })
 
 describe('渲染进程恢复结果', () => {
+  it('启动阶段耗尽重载次数结案为失败，后续重载消息或退出不能再结案', async () => {
+    const timing = beginDesktopLaunchTiming()
+    onGiveUp = timing.rendererRecoveryGaveUp
+    timing.finishStartup({ success: true }, true)
+    const receipt = timing.takeForWindow(() => true)
+
+    for (let attempt = 0; attempt < 3; attempt++) crash()
+    expect(win.webContents.reload).toHaveBeenCalledTimes(3)
+    expect(reports.startupWarn).not.toHaveBeenCalled()
+    vi.advanceTimersByTime(1251)
+    crash()
+    crash()
+
+    expect(reports.startupInfo).toHaveBeenCalledExactlyOnceWith(
+      expect.stringContaining('本次启动开始')
+    )
+    expect(reports.startupWarn).toHaveBeenCalledExactlyOnceWith(
+      `[启动计时] 桌面/本次启动失败，PID ${process.pid}，耗时 1.3 秒：RENDERER_RECOVERY_GAVE_UP`
+    )
+    ready()
+    timing.markWindowUsable()
+    timing.cancelIfPending()
+    expect(await receipt).toBeNull()
+    expect(reports.startupWarn).toHaveBeenCalledTimes(1)
+    expect(win.webContents.reload).toHaveBeenCalledTimes(3)
+  })
+
+  it.each([true, false])(
+    '已进入主界面后的崩溃不改变启动结果（后端先完成：%s）',
+    async backendFirst => {
+      const timing = beginDesktopLaunchTiming()
+      onGiveUp = timing.rendererRecoveryGaveUp
+      if (backendFirst) timing.finishStartup({ success: true }, true)
+      crash()
+      ready()
+      timing.markWindowUsable()
+      for (let attempt = 0; attempt < 3; attempt++) crash()
+      if (!backendFirst) timing.finishStartup({ success: true }, true)
+
+      expect(await timing.takeForWindow(() => true)).toMatch(/^\d+\.\d$/)
+      // 普通刷新没有 render-process-gone，也不会重播启动提示。
+      win.webContents.reload()
+      ready()
+      expect(await timing.takeForWindow(() => true)).toBeNull()
+      expect(reports.startupInfo).toHaveBeenCalledTimes(2)
+      expect(reports.startupWarn).not.toHaveBeenCalled()
+    }
+  )
+
+  it('启动期间普通退出仍然是取消，既不重载也不提示成功', async () => {
+    const timing = beginDesktopLaunchTiming()
+    onGiveUp = timing.rendererRecoveryGaveUp
+    quitting = true
+    crash()
+    timing.cancelIfPending()
+    expect(win.webContents.reload).not.toHaveBeenCalled()
+    expect(await timing.takeForWindow(() => true)).toBeNull()
+    expect(reports.startupWarn).toHaveBeenCalledExactlyOnceWith(
+      expect.stringContaining('本次启动取消')
+    )
+  })
+
   it('再次退出先结束旧尝试，连续退出最多重载三次', async () => {
     crash()
     crash()
@@ -94,12 +169,7 @@ describe('渲染进程恢复结果', () => {
     const firstWindow = win
     win.emit('closed')
     win = new TestWindow()
-    recovery = attachRendererRecovery(win as unknown as BrowserWindow, {
-      crashHistory,
-      isQuitting: () => quitting,
-      onRendererGone: vi.fn(),
-      onReload: vi.fn(),
-    })
+    recovery = attachRecovery()
     crash()
     crash()
     expect(firstWindow.webContents.reload).toHaveBeenCalledTimes(2)
@@ -113,12 +183,7 @@ describe('渲染进程恢复结果', () => {
     win.emit('closed')
     win = new TestWindow()
     const sessionCrashHistory: number[] = []
-    recovery = attachRendererRecovery(win as unknown as BrowserWindow, {
-      crashHistory: sessionCrashHistory,
-      isQuitting: () => quitting,
-      onRendererGone: vi.fn(),
-      onReload: vi.fn(),
-    })
+    recovery = attachRecovery(sessionCrashHistory)
     reports.crash.mockClear()
     reports.reload.mockClear()
     win.webContents.emit('render-process-gone', {}, { reason: 'clean-exit', exitCode: 0 })
