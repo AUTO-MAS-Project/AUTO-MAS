@@ -277,7 +277,6 @@ onMounted(() => {
           :settings="settings"
           :handle-setting-change="handleSettingChange"
           :check-update="checkUpdate"
-          @fluxdown-installed="refreshSettings"
         />
       </template>
     </SettingsSectionLayout>

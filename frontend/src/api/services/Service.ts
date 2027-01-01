@@ -24,6 +24,10 @@ import type { DownloadAcquireOut } from '../models/DownloadAcquireOut';
 import type { DownloadListIn } from '../models/DownloadListIn';
 import type { DownloadListOut } from '../models/DownloadListOut';
 import type { DownloadOut } from '../models/DownloadOut';
+import type { DownloadOverviewOut } from '../models/DownloadOverviewOut';
+import type { DownloadRateLimitIn } from '../models/DownloadRateLimitIn';
+import type { DownloadRateLimitOut } from '../models/DownloadRateLimitOut';
+import type { DownloadReferenceIn } from '../models/DownloadReferenceIn';
 import type { DownloadReleaseIn } from '../models/DownloadReleaseIn';
 import type { DownloadRequest } from '../models/DownloadRequest';
 import type { FluxdownDetectOut } from '../models/FluxdownDetectOut';
@@ -55,6 +59,7 @@ import type { HomeResourceStagesOut } from '../models/HomeResourceStagesOut';
 import type { I18nLocalesOut } from '../models/I18nLocalesOut';
 import type { I18nMessagesOut } from '../models/I18nMessagesOut';
 import type { InfoOut } from '../models/InfoOut';
+import type { MirrorProbeIn } from '../models/MirrorProbeIn';
 import type { NoticeOut } from '../models/NoticeOut';
 import type { NotifyChannelsOut } from '../models/NotifyChannelsOut';
 import type { OutBase } from '../models/OutBase';
@@ -130,6 +135,7 @@ import type { ShareFileIn } from '../models/ShareFileIn';
 import type { ShareFilesIn } from '../models/ShareFilesIn';
 import type { ShareFilesOut } from '../models/ShareFilesOut';
 import type { ShareVersionsOut } from '../models/ShareVersionsOut';
+import type { StoragePruneIn } from '../models/StoragePruneIn';
 import type { TaskboardArchiveIn } from '../models/TaskboardArchiveIn';
 import type { TaskboardDoneAtIn } from '../models/TaskboardDoneAtIn';
 import type { TaskboardSelectionIn } from '../models/TaskboardSelectionIn';
@@ -625,6 +631,186 @@ export class Service {
         return __request(OpenAPI, {
             method: 'POST',
             url: '/api/download/release',
+            body: requestBody,
+            mediaType: 'application/json',
+            errors: {
+                422: `Validation Error`,
+            },
+        });
+    }
+    /**
+     * Get Download Overview
+     * 全局悬浮下载中心聚合接口：一次返回全部任务、汇总速率、限速配置、镜像健康与存储占用。
+     * @returns DownloadOverviewOut Successful Response
+     * @throws ApiError
+     */
+    public static getDownloadOverviewApiDownloadOverviewGet(): CancelablePromise<DownloadOverviewOut> {
+        return __request(OpenAPI, {
+            method: 'GET',
+            url: '/api/download/overview',
+        });
+    }
+    /**
+     * Promote Download
+     * 将后台预下载任务立刻提权为前台全速下载（解除预下载限速）。
+     * @param requestBody
+     * @returns OutBase Successful Response
+     * @throws ApiError
+     */
+    public static promoteDownloadApiDownloadPromotePost(
+        requestBody: DownloadReferenceIn,
+    ): CancelablePromise<OutBase> {
+        return __request(OpenAPI, {
+            method: 'POST',
+            url: '/api/download/promote',
+            body: requestBody,
+            mediaType: 'application/json',
+            errors: {
+                422: `Validation Error`,
+            },
+        });
+    }
+    /**
+     * Cancel Download
+     * 从全局下载中心安全取消指定任务并确认停写。
+     * @param requestBody
+     * @returns OutBase Successful Response
+     * @throws ApiError
+     */
+    public static cancelDownloadApiDownloadCancelPost(
+        requestBody: DownloadReferenceIn,
+    ): CancelablePromise<OutBase> {
+        return __request(OpenAPI, {
+            method: 'POST',
+            url: '/api/download/cancel',
+            body: requestBody,
+            mediaType: 'application/json',
+            errors: {
+                422: `Validation Error`,
+            },
+        });
+    }
+    /**
+     * Retry Download
+     * 重试已失败或已取消的下载任务。
+     * @param requestBody
+     * @returns OutBase Successful Response
+     * @throws ApiError
+     */
+    public static retryDownloadApiDownloadRetryPost(
+        requestBody: DownloadReferenceIn,
+    ): CancelablePromise<OutBase> {
+        return __request(OpenAPI, {
+            method: 'POST',
+            url: '/api/download/retry',
+            body: requestBody,
+            mediaType: 'application/json',
+            errors: {
+                422: `Validation Error`,
+            },
+        });
+    }
+    /**
+     * Clear Finished Downloads
+     * 清理已完成且无活跃占用的下载记录。
+     * @returns DownloadOverviewOut Successful Response
+     * @throws ApiError
+     */
+    public static clearFinishedDownloadsApiDownloadClearFinishedPost(): CancelablePromise<DownloadOverviewOut> {
+        return __request(OpenAPI, {
+            method: 'POST',
+            url: '/api/download/clear-finished',
+        });
+    }
+    /**
+     * Get Download Settings
+     * 读取当前后台预下载限速配置。
+     * @returns DownloadRateLimitOut Successful Response
+     * @throws ApiError
+     */
+    public static getDownloadSettingsApiDownloadSettingsGet(): CancelablePromise<DownloadRateLimitOut> {
+        return __request(OpenAPI, {
+            method: 'GET',
+            url: '/api/download/settings',
+        });
+    }
+    /**
+     * Update Download Settings
+     * 热更新并持久化后台预下载限速配置，立即作用于运行中的预下载任务。
+     * @param requestBody
+     * @returns DownloadRateLimitOut Successful Response
+     * @throws ApiError
+     */
+    public static updateDownloadSettingsApiDownloadSettingsPost(
+        requestBody: DownloadRateLimitIn,
+    ): CancelablePromise<DownloadRateLimitOut> {
+        return __request(OpenAPI, {
+            method: 'POST',
+            url: '/api/download/settings',
+            body: requestBody,
+            mediaType: 'application/json',
+            errors: {
+                422: `Validation Error`,
+            },
+        });
+    }
+    /**
+     * Get Mirrors Status
+     * 返回当前网络指纹下的全部镜像指标、熔断状态与分模式推荐得分。
+     * @returns DownloadOverviewOut Successful Response
+     * @throws ApiError
+     */
+    public static getMirrorsStatusApiDownloadMirrorsStatusGet(): CancelablePromise<DownloadOverviewOut> {
+        return __request(OpenAPI, {
+            method: 'GET',
+            url: '/api/download/mirrors/status',
+        });
+    }
+    /**
+     * Probe Mirrors
+     * 触发当前网络指纹下的全镜像轻量并发测速（Mirror 酱绝不带 CDK）。
+     * @param requestBody
+     * @returns DownloadOverviewOut Successful Response
+     * @throws ApiError
+     */
+    public static probeMirrorsApiDownloadMirrorsProbePost(
+        requestBody?: (MirrorProbeIn | null),
+    ): CancelablePromise<DownloadOverviewOut> {
+        return __request(OpenAPI, {
+            method: 'POST',
+            url: '/api/download/mirrors/probe',
+            body: requestBody,
+            mediaType: 'application/json',
+            errors: {
+                422: `Validation Error`,
+            },
+        });
+    }
+    /**
+     * Get Download Storage
+     * 返回成品缓存池与共享基线池的磁盘占用汇总。
+     * @returns DownloadOverviewOut Successful Response
+     * @throws ApiError
+     */
+    public static getDownloadStorageApiDownloadStorageGet(): CancelablePromise<DownloadOverviewOut> {
+        return __request(OpenAPI, {
+            method: 'GET',
+            url: '/api/download/storage',
+        });
+    }
+    /**
+     * Prune Download Storage
+     * 按需清理成品缓存池与/或共享基线池。
+     * @param requestBody
+     * @returns DownloadOverviewOut Successful Response
+     * @throws ApiError
+     */
+    public static pruneDownloadStorageApiDownloadStoragePrunePost(
+        requestBody: StoragePruneIn,
+    ): CancelablePromise<DownloadOverviewOut> {
+        return __request(OpenAPI, {
+            method: 'POST',
+            url: '/api/download/storage/prune',
             body: requestBody,
             mediaType: 'application/json',
             errors: {
