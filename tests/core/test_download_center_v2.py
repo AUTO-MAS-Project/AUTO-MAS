@@ -424,14 +424,34 @@ async def test_download_center_v2_api_overview_promote_settings_and_storage(
             assert overview["tasks"][0]["priority"] == "prefetch"
             assert overview["tasks"][0]["rate_limit_kbps"] == 1024
 
-            # 2. 热更新限速到 512 KB/s
-            upd = (
+            # 2. 持久化并热更新限速到 512 KB/s
+            upd_resp = (
                 await client.post(
                     "/api/download/settings",
                     json={"enabled": True, "limit_kbps": 512},
                 )
-            ).json()["data"]
-            assert upd["active_limit_kbps"] == 512
+            ).json()
+            assert upd_resp["code"] == 200
+            assert upd_resp["data"]["active_limit_kbps"] == 512
+            assert Config.setting.download.prefetch_rate_limit_enabled is True
+            assert Config.setting.download.prefetch_rate_limit_kbps == 512
+            assert manager.query(req).rate_limit_kbps == 512
+
+            # 2.1 持久化失败时明确返回错误且不提前改写内存限速
+            async def _fail_update(*args, **kwargs):
+                raise RuntimeError("disk full")
+
+            monkeypatch.setattr(type(Config.setting), "update", _fail_update)
+            fail_resp = (
+                await client.post(
+                    "/api/download/settings",
+                    json={"enabled": True, "limit_kbps": 256},
+                )
+            ).json()
+            assert fail_resp["code"] == 500
+            assert fail_resp["status"] == "error"
+            assert fail_resp["data"]["active_limit_kbps"] == 512
+            assert Config.setting.download.prefetch_rate_limit_kbps == 512
             assert manager.query(req).rate_limit_kbps == 512
 
             # 3. 前台一键提权，立刻解除限速

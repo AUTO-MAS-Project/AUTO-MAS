@@ -9,7 +9,10 @@ from app.config import config_manager
 from app.core import Config
 from app.core.downloads import Downloads
 from app.models.schema import DownloadRequest, DownloadSnapshot, OutBase
+from app.utils import get_logger
 from app.utils.common.fluxdown_cli import FluxdownCancelUnconfirmed
+
+logger = get_logger("下载管理")
 
 
 class DownloadAcquireIn(BaseModel):
@@ -190,10 +193,8 @@ async def get_download_settings() -> DownloadRateLimitOut:
 
 @router.post("/settings", response_model=DownloadRateLimitOut)
 async def update_download_settings(body: DownloadRateLimitIn) -> DownloadRateLimitOut:
-    """热更新并持久化后台预下载限速配置，立即作用于运行中的预下载任务。"""
-    result = Downloads.set_prefetch_rate_limit(
-        enabled=body.enabled, limit_kbps=body.limit_kbps
-    )
+    """持久化并热更新后台预下载限速配置；先落盘成功再生效，避免重启回退旧值。"""
+    normalized_kbps = max(0, min(1048576, int(body.limit_kbps)))
     try:
         async with config_manager.transaction():
             await Config.setting.update(
@@ -201,15 +202,23 @@ async def update_download_settings(body: DownloadRateLimitIn) -> DownloadRateLim
                     {
                         "download": {
                             "prefetch_rate_limit_enabled": body.enabled,
-                            "prefetch_rate_limit_kbps": body.limit_kbps,
+                            "prefetch_rate_limit_kbps": normalized_kbps,
                         }
                     }
                 ),
                 check_visibility=False,
             )
-    except Exception:
-        # 测试或只读配置上下文下仍保持内存限速生效
-        pass
+    except Exception as error:
+        logger.error(f"保存预下载限速配置失败: {error}")
+        return DownloadRateLimitOut(
+            code=500,
+            status="error",
+            message=f"保存预下载限速配置失败: {error}",
+            data=Downloads.get_prefetch_rate_limit(),
+        )
+    result = Downloads.set_prefetch_rate_limit(
+        enabled=body.enabled, limit_kbps=normalized_kbps
+    )
     return DownloadRateLimitOut(data=result)
 
 

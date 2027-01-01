@@ -1,5 +1,5 @@
 import { defineStore } from 'pinia'
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import {
   downloadCenterApi,
   type DownloadStorageSummary,
@@ -126,7 +126,14 @@ export const useDownloadCenterStore = defineStore('download-center-v2', () => {
         tasks.value = data.tasks ?? []
         activeCount.value = data.active_count ?? activeTasks.value.length
         totalSpeed.value = data.total_speed ?? 0
-        if (data.rate_limit) rateLimit.value = data.rate_limit
+        if (
+          data.rate_limit &&
+          (data.rate_limit.enabled !== rateLimit.value.enabled ||
+            data.rate_limit.limit_kbps !== rateLimit.value.limit_kbps ||
+            data.rate_limit.active_limit_kbps !== rateLimit.value.active_limit_kbps)
+        ) {
+          rateLimit.value = data.rate_limit
+        }
         if (data.mirrors) {
           networkFingerprint.value = data.mirrors.network_fingerprint || 'direct'
           mirrors.value = data.mirrors.mirrors ?? []
@@ -217,15 +224,23 @@ export const useDownloadCenterStore = defineStore('download-center-v2', () => {
     }
   }
 
-  async function saveRateLimit(enabled: boolean, limitKbps: number): Promise<void> {
+  async function saveRateLimit(enabled: boolean, limitKbps: number): Promise<boolean> {
     savingSettings.value = true
     try {
-      const normalized = Math.max(0, Math.min(1048576, Math.round(limitKbps)))
+      const safeKbps = Number.isFinite(limitKbps) ? limitKbps : 0
+      const normalized = Math.max(0, Math.min(1048576, Math.round(safeKbps)))
       const res = await downloadCenterApi.updateRateLimit(enabled, normalized)
       if (res.code === 200 && res.data) {
         rateLimit.value = res.data
+        lastError.value = null
+        await refresh()
+        return true
       }
-      await refresh()
+      lastError.value = res.message || '保存失败'
+      return false
+    } catch (error) {
+      lastError.value = error instanceof Error ? error.message : String(error)
+      return false
     } finally {
       savingSettings.value = false
     }
@@ -279,3 +294,74 @@ export const useDownloadCenterStore = defineStore('download-center-v2', () => {
     pruneStorage,
   }
 })
+
+/**
+ * 限速草稿控制器：仅在草稿干净或保存成功后与服务端同步，避免周期轮询覆盖用户正在输入的自定义值。
+ */
+export function useRateLimitDraft(store: ReturnType<typeof useDownloadCenterStore>) {
+  const draftEnabled = ref(store.rateLimit.enabled)
+  const draftKbps = ref(store.rateLimit.limit_kbps)
+  const isKbpsDirty = ref(false)
+
+  watch(
+    () => [store.rateLimit.enabled, store.rateLimit.limit_kbps] as const,
+    ([enabled, limitKbps]) => {
+      if (!store.savingSettings) {
+        draftEnabled.value = enabled
+      }
+      if (!isKbpsDirty.value) {
+        draftKbps.value = limitKbps
+      }
+    },
+    { immediate: true }
+  )
+
+  function updateDraftKbps(value: number | string | null): void {
+    const parsed = typeof value === 'number' ? value : Number(value)
+    draftKbps.value = Number.isFinite(parsed) ? parsed : 0
+    isKbpsDirty.value = draftKbps.value !== store.rateLimit.limit_kbps
+  }
+
+  async function toggleEnabled(enabled: boolean): Promise<boolean> {
+    draftEnabled.value = enabled
+    const ok = await store.saveRateLimit(enabled, store.rateLimit.limit_kbps)
+    draftEnabled.value = store.rateLimit.enabled
+    return ok
+  }
+
+  async function applyPreset(kbps: number): Promise<boolean> {
+    const prevKbps = draftKbps.value
+    draftEnabled.value = true
+    draftKbps.value = kbps
+    const ok = await store.saveRateLimit(true, kbps)
+    if (ok) {
+      isKbpsDirty.value = false
+      draftEnabled.value = store.rateLimit.enabled
+      draftKbps.value = store.rateLimit.limit_kbps
+    } else {
+      draftEnabled.value = store.rateLimit.enabled
+      draftKbps.value = isKbpsDirty.value ? prevKbps : store.rateLimit.limit_kbps
+    }
+    return ok
+  }
+
+  async function applyCustom(): Promise<boolean> {
+    const ok = await store.saveRateLimit(draftEnabled.value, draftKbps.value)
+    if (ok) {
+      isKbpsDirty.value = false
+      draftEnabled.value = store.rateLimit.enabled
+      draftKbps.value = store.rateLimit.limit_kbps
+    }
+    return ok
+  }
+
+  return {
+    draftEnabled,
+    draftKbps,
+    isKbpsDirty,
+    updateDraftKbps,
+    toggleEnabled,
+    applyPreset,
+    applyCustom,
+  }
+}

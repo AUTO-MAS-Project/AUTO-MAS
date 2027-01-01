@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, reactive, ref, toRaw, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import {
   CloudDownloadOutlined,
@@ -17,8 +17,7 @@ import {
 } from '@ant-design/icons-vue'
 import { message } from 'ant-design-vue'
 import type { GlobalConfig } from '@/api'
-import type { SettingChangeHandler } from '@/core/config/settings'
-import { useSettingsApi } from '@/core/config/useSettingsApi'
+import { useSettingPersistence } from '@/modules/settings/public/useSettingPersistence'
 import {
   AppPage,
   NoData,
@@ -34,6 +33,7 @@ import {
   isTaskActive,
   taskProgressPercent,
   useDownloadCenterStore,
+  useRateLimitDraft,
   type TaskFilter,
 } from '@/core/download/useDownloadCenter'
 import type { DownloadTaskSnapshot, MirrorStatusItem } from '@/core/download/downloadCenterApi'
@@ -45,54 +45,26 @@ type PageTab = 'tasks' | 'mirrors' | 'config'
 
 const { t } = useI18n()
 const store = useDownloadCenterStore()
-const { getSettings, updateSettings } = useSettingsApi()
 
 const globalSettings = reactive<GlobalConfig>({})
-
-async function refreshGlobalSettings(): Promise<void> {
-  const data = await getSettings()
-  if (data) {
-    Object.assign(globalSettings, structuredClone(data))
-  }
-}
-
-const handleGlobalSettingChange: SettingChangeHandler = async (category, key, value) => {
-  const ok = await updateSettings({ [category]: { [key]: value } } as GlobalConfig)
-  if (!ok) {
-    message.error(t('core.setting.toast.saveFailed'))
-    return false
-  }
-  const section = globalSettings[category] as Record<string, unknown> | undefined
-  if (section) {
-    section[key] = value
-  } else {
-    await refreshGlobalSettings()
-  }
-  if (category === 'Update' && window.electronAPI?.syncBackendConfig && globalSettings.Update) {
-    try {
-      await window.electronAPI.syncBackendConfig({ Update: toRaw(globalSettings.Update) })
-    } catch {
-      // 浏览器开发态或未接管 Electron 时忽略同步异常
-    }
-  }
-  return true
-}
+// 复用设置页统一的串行保存队列、Electron 同步与跨窗 configUiSync 订阅
+const {
+  refreshSettings: refreshGlobalSettings,
+  handleSettingChange: handleGlobalSettingChange,
+} = useSettingPersistence(globalSettings, async () => {})
 
 const activeTab = ref<PageTab>('tasks')
 const expandedTraces = ref<Record<string, boolean>>({})
-const draftEnabled = ref(true)
-const draftKbps = ref(1024)
+const {
+  draftEnabled,
+  draftKbps,
+  updateDraftKbps,
+  toggleEnabled,
+  applyPreset,
+  applyCustom,
+} = useRateLimitDraft(store)
 
 const PRESET_VALUES = [512, 1024, 2048, 5120] as const
-
-watch(
-  () => store.rateLimit,
-  val => {
-    draftEnabled.value = val.enabled
-    draftKbps.value = val.limit_kbps
-  },
-  { immediate: true, deep: true }
-)
 
 onMounted(() => {
   store.start()
@@ -139,9 +111,7 @@ const selectedPreset = computed<number>({
     (PRESET_VALUES as readonly number[]).includes(draftKbps.value) ? draftKbps.value : -1,
   set: value => {
     if (value > 0) {
-      draftEnabled.value = true
-      draftKbps.value = value
-      void store.saveRateLimit(true, value)
+      void handleApplyPreset(value)
     }
   },
 })
@@ -266,14 +236,22 @@ function handleTabChange(key: string | number): void {
   activeTab.value = String(key) as PageTab
 }
 
+async function handleApplyPreset(kbps: number): Promise<void> {
+  if (!(await applyPreset(kbps))) {
+    message.error(store.lastError || t('core.setting.toast.saveFailed'))
+  }
+}
+
 async function handleToggleRateLimit(checked: boolean | string | number): Promise<void> {
-  const enabled = Boolean(checked)
-  draftEnabled.value = enabled
-  await store.saveRateLimit(enabled, draftKbps.value)
+  if (!(await toggleEnabled(Boolean(checked)))) {
+    message.error(store.lastError || t('core.setting.toast.saveFailed'))
+  }
 }
 
 async function applyCustomRateLimit(): Promise<void> {
-  await store.saveRateLimit(draftEnabled.value, draftKbps.value)
+  if (!(await applyCustom())) {
+    message.error(store.lastError || t('core.setting.toast.saveFailed'))
+  }
 }
 </script>
 
@@ -625,13 +603,14 @@ async function applyCustomRateLimit(): Promise<void> {
             >
               <div class="downloads-inline-control">
                 <a-input-number
-                  v-model:value="draftKbps"
+                  :value="draftKbps"
                   :min="0"
                   :max="1048576"
                   :step="128"
                   :disabled="!draftEnabled"
                   addon-after="KB/s"
                   style="width: 170px"
+                  @update:value="updateDraftKbps"
                 />
                 <a-button
                   type="primary"

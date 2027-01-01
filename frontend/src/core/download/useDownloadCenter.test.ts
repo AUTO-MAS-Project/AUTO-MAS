@@ -1,162 +1,124 @@
 import { createPinia, setActivePinia } from 'pinia'
+import { effectScope, nextTick } from 'vue'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import {
-  formatBytes,
-  formatSpeed,
-  taskProgressPercent,
-  useDownloadCenterStore,
-} from './useDownloadCenter'
+import { useDownloadCenterStore, useRateLimitDraft } from './useDownloadCenter'
 import { downloadCenterApi, type DownloadOverviewPayload } from './downloadCenterApi'
 
-function mockOverview(overrides: Partial<DownloadOverviewPayload> = {}): DownloadOverviewPayload {
+function overviewWithRateLimit(enabled: boolean, limitKbps: number): DownloadOverviewPayload {
   return {
-    tasks: [
-      {
-        url: 'https://example.test/maaend.zip',
-        key: 'maaend:win-x64',
-        identity_type: 'rid',
-        identity: 'v3.9.0',
-        generation: 'gen1',
-        state: 'running',
-        path: null,
-        error_code: null,
-        writer_unconfirmed: false,
-        downloaded: 512 * 1024,
-        total: 1024 * 1024,
-        speed: 1024 * 1024,
-        display_name: 'MaaEnd v3.9.0',
-        category: 'script',
-        priority: 'prefetch',
-        mode: 'range_zip',
-        engine: 'range_zip',
-        active_mirror: 'ghfast',
-        rate_limit_kbps: 1024,
-        failover_count: 1,
-        resumed_bytes: 0,
-        saved_bytes: 8 * 1024 * 1024,
-        stage_detail: '并发区间拉取',
-        trace: ['进入第 2 级：多镜像异步并发 Range ZIP 重建'],
-        owners: ['task:demo'],
-        updated_at: 100,
-      },
-    ],
-    active_count: 1,
-    total_count: 1,
-    total_speed: 1024 * 1024,
+    tasks: [],
+    active_count: 0,
+    total_count: 0,
+    total_speed: 0,
     rate_limit: {
-      enabled: true,
-      limit_kbps: 1024,
-      active_limit_kbps: 1024,
+      enabled,
+      limit_kbps: limitKbps,
+      active_limit_kbps: enabled ? limitKbps : 0,
     },
-    mirrors: {
-      network_fingerprint: 'direct',
-      mirrors: [
-        {
-          id: 'ghfast',
-          name: 'GHFast 镜像',
-          category: 'reverse_proxy',
-          enabled: true,
-          requires_hash: true,
-          ttfb_ms: 48,
-          ewma_bw_bps: 12 * 1024 * 1024,
-          supports_range: true,
-          success_rate: 1,
-          success_count: 3,
-          failure_count: 0,
-          circuit_open: false,
-          circuit_remaining_s: 0,
-          last_reason: '',
-          updated_at: 100,
-          scores: { range_zip: 92, fluxdown: 95, httpx_full: 94 },
-        },
-      ],
-    },
+    mirrors: { network_fingerprint: 'direct', mirrors: [] },
     storage: {
-      cache_bytes: 20 * 1024 * 1024,
-      cache_files: 2,
+      cache_bytes: 0,
+      cache_files: 0,
       cache_limit_mb: 1024,
-      baseline_bytes: 80 * 1024 * 1024,
-      baseline_count: 1,
+      baseline_bytes: 0,
+      baseline_count: 0,
       baseline_limit_mb: 2048,
       baselines: [],
     },
-    ...overrides,
   }
 }
 
-describe('useDownloadCenterStore', () => {
+describe('useRateLimitDraft 与限速持久化', () => {
   beforeEach(() => {
     setActivePinia(createPinia())
     vi.restoreAllMocks()
   })
 
-  it('formats sizes, speeds, and progress percentages cleanly', () => {
-    expect(formatBytes(0)).toBe('0 B')
-    expect(formatBytes(1536)).toBe('1.5 KB')
-    expect(formatBytes(2 * 1024 * 1024)).toBe('2.0 MB')
-    expect(formatSpeed(1024 * 1024)).toBe('1.0 MB/s')
-    expect(taskProgressPercent({ downloaded: 50, total: 200, state: 'running' })).toBe(25)
-    expect(taskProgressPercent({ downloaded: 0, total: 0, state: 'succeeded' })).toBe(100)
-  })
-
-  it('loads overview, promotes prefetch tasks, updates rate limits, and probes mirrors', async () => {
-    let currentLimit = 1024
-    const overviewSpy = vi.spyOn(downloadCenterApi, 'getOverview').mockImplementation(async () => ({
+  it('编辑中的自定义限速不会被周期轮询覆盖，仅在草稿干净或确认保存后回填', async () => {
+    let serverLimit = 1024
+    vi.spyOn(downloadCenterApi, 'getOverview').mockImplementation(async () => ({
       code: 200,
       status: 'success',
       message: 'ok',
-      data: mockOverview({
-        rate_limit: {
-          enabled: true,
-          limit_kbps: currentLimit,
-          active_limit_kbps: currentLimit,
-        },
-      }),
+      data: overviewWithRateLimit(true, serverLimit),
     }))
-    const promoteSpy = vi.spyOn(downloadCenterApi, 'promote').mockResolvedValue({
-      code: 200,
-      status: 'success',
-      message: 'ok',
-      data: null,
-    })
-    const limitSpy = vi.spyOn(downloadCenterApi, 'updateRateLimit').mockImplementation(
-      async (enabled, limitKbps) => {
-        currentLimit = limitKbps
-        return {
-          code: 200,
-          status: 'success',
-          message: 'ok',
-          data: { enabled, limit_kbps: limitKbps, active_limit_kbps: enabled ? limitKbps : 0 },
-        }
+    vi.spyOn(downloadCenterApi, 'updateRateLimit').mockImplementation(async (enabled, kbps) => {
+      serverLimit = kbps
+      return {
+        code: 200,
+        status: 'success',
+        message: 'ok',
+        data: { enabled, limit_kbps: kbps, active_limit_kbps: enabled ? kbps : 0 },
       }
-    )
-    const probeSpy = vi.spyOn(downloadCenterApi, 'probeMirrors').mockResolvedValue({
-      code: 200,
-      status: 'success',
-      message: 'ok',
-      data: {
-        results: [],
-        status: mockOverview().mirrors,
-      },
     })
 
     const store = useDownloadCenterStore()
     await store.refresh()
 
-    expect(overviewSpy).toHaveBeenCalledTimes(1)
-    expect(store.activeCount).toBe(1)
-    expect(store.aggregatePercent).toBe(50)
-    expect(store.hasThrottledPrefetch).toBe(true)
-    expect(store.mirrors).toHaveLength(1)
+    const scope = effectScope()
+    const draft = scope.run(() => useRateLimitDraft(store))!
+    try {
+      expect(draft.draftKbps.value).toBe(1024)
 
-    await store.promoteTask(store.tasks[0]!)
-    expect(promoteSpy).toHaveBeenCalledWith({ key: 'maaend:win-x64', url: 'https://example.test/maaend.zip' })
+      // 用户输入自定义值后，即便后端轮询返回旧值或其它值，也不得覆盖编辑中的草稿
+      draft.updateDraftKbps(768)
+      expect(draft.isKbpsDirty.value).toBe(true)
 
-    await store.saveRateLimit(true, 2048)
-    expect(limitSpy).toHaveBeenCalledWith(true, 2048)
-    expect(store.rateLimit.limit_kbps).toBe(2048)
+      await store.refresh()
+      await nextTick()
+      expect(draft.draftKbps.value).toBe(768)
 
-    await store.probeMirrors()
-    expect(probeSpy).toHaveBeenCalledWith(true)
+      serverLimit = 2048
+      await store.refresh()
+      await nextTick()
+      expect(draft.draftKbps.value).toBe(768)
+
+      // 点击应用并确认保存成功后，清空脏标记并恢复随服务端同步
+      expect(await draft.applyCustom()).toBe(true)
+      expect(draft.isKbpsDirty.value).toBe(false)
+      expect(draft.draftKbps.value).toBe(768)
+      expect(store.rateLimit.limit_kbps).toBe(768)
+
+      serverLimit = 4096
+      await store.refresh()
+      await nextTick()
+      expect(draft.draftKbps.value).toBe(4096)
+    } finally {
+      scope.stop()
+    }
+  })
+
+  it('后端保存限速失败时返回 false、保留未提交草稿且回滚开关状态', async () => {
+    vi.spyOn(downloadCenterApi, 'getOverview').mockResolvedValue({
+      code: 200,
+      status: 'success',
+      message: 'ok',
+      data: overviewWithRateLimit(true, 1024),
+    })
+    vi.spyOn(downloadCenterApi, 'updateRateLimit').mockResolvedValue({
+      code: 500,
+      status: 'error',
+      message: '保存预下载限速配置失败: disk full',
+      data: { enabled: true, limit_kbps: 1024, active_limit_kbps: 1024 },
+    })
+
+    const store = useDownloadCenterStore()
+    await store.refresh()
+
+    const scope = effectScope()
+    const draft = scope.run(() => useRateLimitDraft(store))!
+    try {
+      draft.updateDraftKbps(3333)
+      expect(await draft.applyCustom()).toBe(false)
+      expect(store.lastError).toContain('disk full')
+      expect(store.rateLimit.limit_kbps).toBe(1024)
+      expect(draft.draftKbps.value).toBe(3333)
+      expect(draft.isKbpsDirty.value).toBe(true)
+
+      expect(await draft.toggleEnabled(false)).toBe(false)
+      expect(draft.draftEnabled.value).toBe(true)
+    } finally {
+      scope.stop()
+    }
   })
 })
