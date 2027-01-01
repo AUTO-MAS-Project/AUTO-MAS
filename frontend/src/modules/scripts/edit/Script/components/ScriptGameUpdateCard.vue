@@ -67,7 +67,6 @@ async function saveTimeLimit() {
             :min="1"
             :max="9999"
             :disabled="!checkUpdate"
-            class="modern-number-input"
             style="width: 100%"
             @update:value="emit('update:timeLimit', $event)"
             @blur="saveTimeLimit"
@@ -77,8 +76,6 @@ async function saveTimeLimit() {
     </a-row>
   </SectionCard>
 </template>
-
-<style scoped src="@/shared/styles/scriptEdit.css"></style>
 
 <style scoped>
 .switch-tile-row {

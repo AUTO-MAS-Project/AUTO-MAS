@@ -30,6 +30,7 @@ import zipfile
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any, Dict, List, Literal, Optional, Tuple
+from urllib.parse import quote
 
 import httpx
 from PIL import Image, ImageOps
@@ -39,21 +40,14 @@ from app.services.common.config_center.errors import (
 )
 from app.utils import LazyProxy, get_logger
 
-logger = get_logger("配置中心")
+logger = get_logger("AUTO-MAS 数据中心")
 
 # 延迟加载 Config，避免 app.services 初始化期间触发 app.core 循环导入
 Config = LazyProxy("app.core", "Config")
 
 
 # ==================== 部署参数 ====================
-# 新配置中心的后端地址、以及「通用脚本」对应的 project/category，在三个仓库里都没有写死的
-# 生产值，统一收敛到这里；部署方用环境变量覆盖即可，不需要改代码。
-# 默认指向数据管理中心（data.auto-mas.top）的 /api/v1。旧分享站是 /api/list/... 与
-# /api/upload/...，两边路径完全不重叠，误指向旧站时只会得到明确的失败提示，不会误写旧服务。
-#
-# 命名对照：数据管理中心在 38f868b 起把 config 域整体改名为 file 域，同一个值在本项目里
-# 叫 configKey / config_key（沿用桌面端与前端既有的 API 字段名），在数据中心侧叫 file_key。
-# 线上格式一律按数据中心为准，转换只发生在本文件。
+# 数据中心地址、项目和外观分类允许由部署方覆盖。
 API_BASE_URL = os.environ.get(
     "AUTO_MAS_CONFIG_CENTER_API", "https://data.auto-mas.top/api/v1"
 ).rstrip("/")
@@ -65,9 +59,6 @@ API_BASE_URL = os.environ.get(
 # 经常在第一跳就失败；所以跳过一次之后记下新地址，后面的请求直接发过去。
 TOKEN_REDIRECT_HOST = re.compile(r"data\d*\.auto-mas\.top")
 PROJECT_KEY = os.environ.get("AUTO_MAS_CONFIG_CENTER_PROJECT", "auto-mas")
-# 数据中心里通用脚本模板所在的分类键是 GeneralConfig，且该键大小写敏感：写成 general
-# 不会报错，只会静默返回 0 条，模板列表就永远是空的。通用脚本模板都发布在这个分类下。
-CATEGORY_KEY = os.environ.get("AUTO_MAS_CONFIG_CENTER_CATEGORY", "GeneralConfig")
 # 外观包所在的分类键，同样大小写敏感。必须与 Electron 主进程
 # frontend/electron/services/onlineAppearanceService.ts 里的 categoryKey 一致，
 # 否则这里传上去的外观在主题商店里看不到。
@@ -79,8 +70,6 @@ APPEARANCE_CATEGORIES = {
     "mascot": os.environ.get("AUTO_MAS_CONFIG_CENTER_MASCOT_CATEGORY", "mascot"),
 }
 
-# 通用脚本配置实际只有几 KiB，2 MiB 足够留出余量，同时挡住异常的超大响应
-MAX_DOWNLOAD_BYTES = 2 * 1024 * 1024
 REQUEST_TIMEOUT = 15.0
 # 桌面令牌到期前留出的余量，避免上传到一半才失效
 TOKEN_EXPIRE_MARGIN = timedelta(seconds=30)
@@ -98,15 +87,14 @@ COVER_MAX_BYTES = 2 * 1024 * 1024
 # 实际作者包的预览图常有 2–3 MB，上传前统一缩成商店用的小图，列表翻页才不至于动辄几十 MB。
 COVER_MAX_SIZE = (1280, 800)
 COVER_WEBP_QUALITY = (85, 70)
-# 外观包体积远大于通用脚本配置，上传给更长的超时
+# 外观包体积远大于配置，上传给更长的超时
 UPLOAD_TIMEOUT = 120.0
-# 「我的外观」按页取全；页数上限只防分享站分页异常时无限翻页
+# 数据中心单页最多 100 项。上游分页包含回收站，和界面分页独立。
 MY_FILES_PAGE_SIZE = 100
-MY_FILES_MAX_PAGES = 50
 
 
 class ConfigCenterClient:
-    """新版 AUTO-MAS 配置中心的客户端，兼管桌面端授权状态。
+    """AUTO-MAS 数据中心的客户端，兼管桌面端授权状态。
 
     设备码与桌面令牌只保存在内存中：不写入配置文件、不进日志、不进 URL 查询串，
     进程退出即失效。
@@ -127,112 +115,30 @@ class ConfigCenterClient:
         self._username: str = ""
         self._display_name: str = ""
 
-        ## 实际请求的 API 地址: 分享站把 API 跳到别的 data 主机后改成跳转后的地址
+        ## 实际请求的 API 地址: 数据中心把 API 跳到别的 data 主机后改成跳转后的地址
         self._api_base: str = API_BASE_URL
 
         self._lock = asyncio.Lock()
-
-    # ==================== 模板浏览 ====================
-
-    async def list_templates(
-        self, page: int, page_size: int, keyword: Optional[str]
-    ) -> Tuple[List[Dict[str, Any]], Dict[str, Any]]:
-        """拉取已发布的通用脚本配置列表。
-
-        Args:
-            page: 页码, 从 1 开始。
-            page_size: 每页条数。
-            keyword: 搜索关键字, 为空表示不过滤。
-
-        Returns:
-            (配置条目列表, 分页信息)。
-        """
-
-        params: Dict[str, Any] = {
-            "project_key": PROJECT_KEY,
-            "category_key": CATEGORY_KEY,
-            "page": page,
-            "page_size": page_size,
-        }
-        if keyword:
-            params["keyword"] = keyword
-
-        data = await self._request("GET", "/files", params=params)
-        items = [self._build_template_item(_) for _ in data.get("items", []) or []]
-        pagination = data.get("pagination", {}) or {}
-
-        return items, {
-            "page": int(pagination.get("page", page)),
-            "pageSize": int(pagination.get("page_size", page_size)),
-            "total": int(pagination.get("total", len(items))),
-            "hasNext": bool(pagination.get("has_next", False)),
-        }
-
-    async def download_template(
-        self, config_key: str, version_no: Optional[int]
-    ) -> Any:
-        """下载指定模板的已发布版本并解析 JSON，业务校验由调用方负责。
-
-        Args:
-            config_key: 配置中心的配置标识。
-            version_no: 版本号, 为空表示已发布的最新版本。
-
-        Returns:
-            解析后的 JSON 内容。
-
-        Raises:
-            ConfigCenterError: 下载失败、体积超限或内容不是有效的 JSON。
-        """
-
-        params = {"version_no": version_no} if version_no else None
-        path = f"/files/{PROJECT_KEY}/{CATEGORY_KEY}/{config_key}/download"
-
-        async with self._client(REQUEST_TIMEOUT, None) as client:
-            try:
-                async with client.stream(
-                    "GET", f"{self._api_base}{path}", params=params
-                ) as response:
-                    self._remember_api_base(response, path)
-                    if response.status_code != 200:
-                        await response.aread()
-                        raise ConfigCenterError(
-                            self._describe_failure(response, "下载配置失败")
-                        )
-
-                    chunks: List[bytes] = []
-                    total = 0
-                    async for chunk in response.aiter_bytes():
-                        total += len(chunk)
-                        if total > MAX_DOWNLOAD_BYTES:
-                            raise ConfigCenterError(
-                                f"配置文件超过 {MAX_DOWNLOAD_BYTES // 1024 // 1024} MB, 已终止下载"
-                            )
-                        chunks.append(chunk)
-            except httpx.HTTPError as e:
-                raise self._connection_error("GET", path, e) from e
-
-        try:
-            data = json.loads(b"".join(chunks).decode("utf-8"))
-        except (UnicodeDecodeError, json.JSONDecodeError) as e:
-            raise ConfigCenterError("配置文件不是有效的 JSON, 无法导入") from e
-
-        return data
+        self._auth_task: asyncio.Task[None] | None = None
+        self._terminal: Dict[str, Any] | None = None
 
     # ==================== 设备授权 ====================
 
     async def start_authorization(self) -> Dict[str, Any]:
-        """向配置中心申请设备码, 返回给前端用于引导用户到浏览器授权。"""
+        """向数据中心申请设备码, 返回给前端用于引导用户到浏览器授权。"""
 
         async with self._lock:
+            status = self._build_status()
+            if status["status"] in ("pending", "authorized"):
+                return status
             data = await self._request(
                 "POST", "/auth/device/code", json_body={"client_name": "AUTO-MAS"}
             )
 
             device_code = str(data.get("device_code", ""))
             if not device_code:
-                raise ConfigCenterError("配置中心未返回设备码")
+                raise ConfigCenterError("数据中心未返回设备码")
 
-            self._device_code = device_code
             self._user_code = str(data.get("user_code", ""))
             self._verification_uri = str(
                 data.get("verification_uri_complete")
@@ -241,18 +147,49 @@ class ConfigCenterClient:
             )
             self._poll_interval = max(int(data.get("interval", 5) or 5), 1)
             expires_in = max(int(data.get("expires_in", 600) or 600), 1)
+            self._device_code = device_code
             self._device_expires_at = datetime.now() + timedelta(seconds=expires_in)
 
-            logger.info(f"已申请配置中心设备授权码: {self._user_code}")
+            self._terminal = None
+            # 一个设备会话只有宿主后端轮询。页面只读取本机状态，离页不撤销授权。
+            self._auth_task = asyncio.create_task(self._wait_for_approval(device_code))
+            return self._build_status()
 
-            return {
-                "userCode": self._user_code,
-                "verificationUri": self._verification_uri,
-                "expiresIn": expires_in,
-                "interval": self._poll_interval,
-            }
+    async def _wait_for_approval(self, code: str) -> None:
+        while self._device_code == code:
+            await asyncio.sleep(self._poll_interval)
+            if self._device_code != code:
+                return
+            try:
+                outcome = await self._poll_authorization()
+            except ConfigCenterError as exc:
+                if self._device_code != code:
+                    return
+                if exc.status_code in (429, 502, 503, 504):
+                    self._poll_interval = min(max(self._poll_interval * 2, 5), 30)
+                    continue
+                self._reset_device_session()
+                outcome = {"status": "denied", "message": str(exc)}
+            except (ValueError, TypeError, OverflowError):
+                if self._device_code != code:
+                    return
+                self._reset_device_session()
+                outcome = {
+                    "status": "denied",
+                    "message": "数据中心授权失败，请重试",
+                }
+            if outcome["status"] in ("denied", "expired"):
+                self._terminal = outcome
+                return
 
-    async def poll_authorization(self) -> Dict[str, Any]:
+    async def logout(self) -> None:
+        """只结束本机的会话，浏览器登录状态不受影响。"""
+        async with self._lock:
+            self._reset_device_session()
+            self._clear_token()
+            self._terminal = None
+
+    async def _poll_authorization(self) -> Dict[str, Any]:
         """轮询一次授权结果。
 
         Returns:
@@ -285,13 +222,15 @@ class ConfigCenterClient:
             status = str(data.get("status", "pending"))
 
             if status == "authorized":
-                self._token = str(data.get("access_token", ""))
+                if not data.get("access_token") or not data.get("username"):
+                    raise ConfigCenterError("授权响应缺少用户或凭据")
                 expires_in = max(int(data.get("expires_in", 1800) or 1800), 1)
                 self._token_expires_at = datetime.now() + timedelta(seconds=expires_in)
+                self._token = str(data["access_token"])
                 self._username = str(data.get("username", ""))
                 self._display_name = str(data.get("display_name") or self._username)
                 self._reset_device_session()
-                logger.success(f"配置中心授权成功: {self._username}")
+                logger.success(f"数据中心授权成功: {self._username}")
                 return self._build_status()
 
             if status in ("denied", "expired"):
@@ -318,8 +257,9 @@ class ConfigCenterClient:
 
         async with self._lock:
             if self._device_code:
-                logger.info("用户取消了配置中心授权")
+                logger.info("用户取消了数据中心授权")
             self._reset_device_session()
+            self._terminal = None
 
     def get_status(self) -> Dict[str, Any]:
         """返回当前授权状态, 供前端渲染分享弹窗。"""
@@ -328,139 +268,61 @@ class ConfigCenterClient:
 
     # ==================== 上传 ====================
 
-    async def upload_config(
-        self, display_name: str, description: str, config: Dict[str, Any]
-    ) -> Dict[str, Any]:
-        """以当前登录用户的身份提交一份新配置, 进入配置中心的待审核流程。
-
-        Args:
-            display_name: 配置名称。
-            description: 配置描述。
-            config: 已完成脱敏的通用脚本配置字典。
-
-        Returns:
-            配置中心返回的配置信息。
-
-        Raises:
-            ConfigCenterError: 未登录、登录已过期或上传被拒绝。
-        """
-
-        content = json.dumps(config, ensure_ascii=False).encode("utf-8")
-
-        data = await self.upload_file(
-            category_key=CATEGORY_KEY,
-            display_name=display_name,
-            description=description,
-            change_note="来自 AUTO-MAS 桌面端分享",
-            filename=f"{display_name}.json",
-            content=content,
-            content_type="application/json",
-            conflict_message="该配置名称已被占用, 请换一个名称",
-        )
-
-        logger.success(f"配置已提交配置中心待审核: {display_name}")
-        return data
-
-    async def upload_file(
+    async def publish_file(
         self,
         *,
         category_key: str,
+        username: str,
         display_name: str,
         description: str,
         change_note: str,
         filename: str,
         content: bytes,
         content_type: str,
-        conflict_message: Optional[str] = None,
-        too_large_message: Optional[str] = None,
-        cover: Optional[Tuple[str, bytes, str]] = None,
+        file_id: int | None = None,
+        conflict_message: str | None = None,
+        too_large_message: str | None = None,
+        cover: tuple[str, bytes, str] | None = None,
     ) -> Dict[str, Any]:
-        """以当前登录用户的身份在指定分类下新建一个文件, 首个版本进入待审核流程。
-
-        Args:
-            category_key: 配置中心分类键。
-            display_name: 文件名称, 配置中心据此生成 file_key。
-            description: 文件描述。
-            change_note: 首个版本的变更说明。
-            filename: 上传的源文件名。
-            content: 文件内容。
-            content_type: 文件 MIME 类型。
-            conflict_message: 名称被占用 (409) 时展示的提示, 为空则用通用提示。
-            too_large_message: 超过体积上限 (413) 时展示的提示, 为空则用通用提示。
-            cover: 封面图片 (文件名, 内容, MIME), 作为 multipart 的 cover 部分一并上传。
-
-        Returns:
-            配置中心返回的文件信息, 含 id / file_key / version 等字段。
-
-        Raises:
-            ConfigCenterError: 未登录、登录已过期或上传被拒绝。
-        """
-
+        """新建或给本人同项目、同分类的资源追加版本。始终以确认时的账号提交。"""
         token = self._require_token()
-        files: Dict[str, Any] = {"file": (filename, content, content_type)}
-        if cover is not None:
-            files["cover"] = cover
-
-        return await self._request(
-            "POST",
-            "/user/files",
-            token=token,
-            files=files,
-            data={
+        if self._username != username:
+            raise ConfigCenterError("登录账号已变更，请重新确认", status_code=401)
+        if file_id is not None:
+            if file_id <= 0:
+                raise ConfigCenterError("资源标识无效", status_code=400)
+            target = await self._request("GET", f"/user/files/{file_id}", token=token)
+            if (
+                target.get("project_key") != PROJECT_KEY
+                or target.get("category_key") != category_key
+            ):
+                raise ConfigCenterError(
+                    "上传文件与所选分类不一致",
+                    status_code=400,
+                    reason="categoryMismatch",
+                )
+            if token != self._require_token():
+                raise ConfigCenterError("登录账号已变更，请重新确认", status_code=401)
+            path = f"/user/files/{file_id}/versions"
+            fields = {"change_note": change_note}
+        else:
+            path = "/user/files"
+            fields = {
                 "project_key": PROJECT_KEY,
                 "category_key": category_key,
                 "display_name": display_name,
                 "description": description,
                 "change_note": change_note,
-            },
-            conflict_message=conflict_message,
-            too_large_message=too_large_message,
-            timeout=UPLOAD_TIMEOUT,
-        )
-
-    async def upload_file_version(
-        self,
-        *,
-        file_id: int,
-        filename: str,
-        content: bytes,
-        content_type: str,
-        change_note: str,
-        conflict_message: Optional[str] = None,
-        too_large_message: Optional[str] = None,
-        cover: Optional[Tuple[str, bytes, str]] = None,
-    ) -> Dict[str, Any]:
-        """以当前登录用户的身份给自己已上传的文件提交新版本, 进入待审核流程。
-
-        Args:
-            file_id: 配置中心的文件 id。
-            filename: 上传的源文件名。
-            content: 文件内容。
-            content_type: 文件 MIME 类型。
-            change_note: 本版本的变更说明。
-            conflict_message: 内容与已有版本相同 (409) 时展示的提示, 为空则用通用提示。
-            too_large_message: 超过体积上限 (413) 时展示的提示, 为空则用通用提示。
-            cover: 封面图片 (文件名, 内容, MIME), 作为 multipart 的 cover 部分一并上传;
-                为空时由配置中心沿用之前版本的封面。
-
-        Returns:
-            配置中心返回的文件信息, 含 id / file_key / version 等字段。
-
-        Raises:
-            ConfigCenterError: 未登录、登录已过期或上传被拒绝。
-        """
-
-        token = self._require_token()
+            }
         files: Dict[str, Any] = {"file": (filename, content, content_type)}
         if cover is not None:
             files["cover"] = cover
-
         return await self._request(
             "POST",
-            f"/user/files/{file_id}/versions",
+            path,
             token=token,
             files=files,
-            data={"change_note": change_note},
+            data=fields,
             conflict_message=conflict_message,
             too_large_message=too_large_message,
             timeout=UPLOAD_TIMEOUT,
@@ -473,6 +335,7 @@ class ConfigCenterClient:
         *,
         zip_path: str,
         display_name: str,
+        expected_username: str | None = None,
         description: str,
         change_note: str,
         file_id: Optional[int],
@@ -480,7 +343,7 @@ class ConfigCenterClient:
         cover_mode: Optional[str] = None,
         category_key: Literal["theme", "mascot"] = "theme",
     ) -> Dict[str, Any]:
-        """把本地外观包上传到分享站; file_id 非空时给已上传的那个文件发新版本。
+        """把本地外观包上传到数据中心; file_id 非空时给已上传的那个文件发新版本。
 
         Args:
             zip_path: 本地外观 ZIP 路径。
@@ -490,7 +353,7 @@ class ConfigCenterClient:
             file_id: 已上传文件的 id, 为空表示新建。
             cover_path: 封面图片路径, cover_mode 为 custom 时使用。
             cover_mode: 封面来源, package 用包里 theme.json 的 preview, custom 用 cover_path,
-                inherit 不发封面、由分享站沿用之前版本的封面 (只能用于新版本);
+                inherit 不发封面、由数据中心沿用之前版本的封面 (只能用于新版本);
                 为空时有 cover_path 按 custom, 否则按 package。
             category_key: 主题或独立桌宠分类, 默认主题以兼容旧客户端。
 
@@ -504,9 +367,10 @@ class ConfigCenterClient:
         mode = cover_mode or ("custom" if cover_path else "package")
         if mode == "inherit" and file_id is None:
             raise ConfigCenterError(
-                "只有发新版本时才能沿用分享站上的封面", status_code=400
+                "只有发新版本时才能沿用数据中心上的封面", status_code=400
             )
 
+        username = self._username if expected_username is None else expected_username
         # 第一步：本地轻量校验，不合法就不发任何请求
         appearance_id, content, cover = await asyncio.to_thread(
             self._read_appearance_package,
@@ -515,53 +379,27 @@ class ConfigCenterClient:
             mode != "inherit",
             category_key=category_key,
         )
-        username = self._username
-        filename = f"{appearance_id}.zip"
-        too_large_message = "外观包超过分享站的体积上限"
-
-        # 第二步：新建文件或追加版本
-        if file_id is None:
-            data = await self.upload_file(
+        try:
+            data = await self.publish_file(
+                username=username,
                 category_key=APPEARANCE_CATEGORIES[category_key],
                 display_name=display_name,
                 description=description,
                 change_note=change_note,
-                filename=filename,
+                filename=f"{appearance_id}.zip",
                 content=content,
                 content_type="application/zip",
-                conflict_message="这个外观名称已被占用, 请换一个名称",
-                too_large_message=too_large_message,
+                file_id=file_id,
                 cover=cover,
+                too_large_message="外观包超过数据中心的体积上限",
+                conflict_message="这个外观名称已被占用, 请换一个名称"
+                if file_id is None
+                else "外观包和封面都与数据中心上的版本相同, 无需重复上传",
             )
-        else:
-            try:
-                target = await self._request(
-                    "GET", f"/user/files/{file_id}", token=self._require_token()
-                )
-                if (
-                    target.get("project_key") != PROJECT_KEY
-                    or target.get("category_key") != APPEARANCE_CATEGORIES[category_key]
-                ):
-                    raise ConfigCenterError(
-                        "上传文件与所选分类不一致",
-                        status_code=400,
-                        reason="categoryMismatch",
-                    )
-                data = await self.upload_file_version(
-                    file_id=file_id,
-                    filename=filename,
-                    content=content,
-                    content_type="application/zip",
-                    change_note=change_note,
-                    conflict_message="外观包和封面都与分享站上的版本相同, 无需重复上传",
-                    too_large_message=too_large_message,
-                    cover=cover,
-                )
-            except ConfigCenterError as e:
-                # 站上那个文件已经删了或不归这个账号：本机指向它的记录作废
-                if e.status_code in (403, 404):
-                    await self._forget_appearance_upload(username, file_id)
-                raise
+        except ConfigCenterError as exc:
+            if file_id is not None and exc.status_code in (403, 404):
+                await self._forget_appearance_upload(username, file_id)
+            raise
 
         version = data.get("version")
         version = version if isinstance(version, dict) else {}
@@ -577,7 +415,7 @@ class ConfigCenterClient:
             "appearanceId": appearance_id,
         }
         logger.success(
-            f"外观包已上传分享站: {appearance_id} -> 文件 {result['fileId']} 版本 {result['versionNo']} ({result['reviewStatus']})"
+            f"外观包已上传数据中心: {appearance_id} -> 文件 {result['fileId']} 版本 {result['versionNo']} ({result['reviewStatus']})"
         )
 
         # 第三步：记下这个账号把哪个外观传成了哪个文件，下次直接发新版本
@@ -629,47 +467,136 @@ class ConfigCenterClient:
         items.sort(key=lambda item: item["updatedAt"], reverse=True)
         return items
 
-    # ==================== 我的外观 ====================
+    # ==================== 我的共享 ====================
+
+    async def list_categories(self) -> dict[str, str]:
+        """使用数据中心维护的项目分类名称，宿主不推断插件的业务分类。"""
+        rows = await self._request_data(
+            "GET", f"/projects/{quote(PROJECT_KEY, safe='')}/categories"
+        )
+        if not isinstance(rows, list):
+            raise ConfigCenterError("数据中心返回的资源分类格式错误")
+        return {
+            row["category_key"]: row["category_name"]
+            for row in rows
+            if isinstance(row, dict)
+            and isinstance(row.get("category_key"), str)
+            and isinstance(row.get("category_name"), str)
+        }
+
+    async def _visible_files(
+        self, *, category_key: str, keyword: str = "", stop: int | None = None
+    ) -> tuple[list[dict[str, Any]], int]:
+        """按服务端顺序读取未回收的资源。商店取全，分页调用只读到所需条数。"""
+        token = self._require_token()
+        filters = {"project_key": PROJECT_KEY}
+        if category_key:
+            filters["category_key"] = category_key
+        if keyword.strip():
+            filters["keyword"] = keyword.strip()
+
+        async def fetch(
+            page: int, *, recycled: bool = False
+        ) -> tuple[list[dict[str, Any]], int]:
+            params: dict[str, Any] = {
+                **filters,
+                "page": page,
+                "page_size": 1 if recycled else MY_FILES_PAGE_SIZE,
+            }
+            if recycled:
+                params["status"] = "recycled"
+            data = await self._request("GET", "/user/files", token=token, params=params)
+            if token != self._token:
+                raise ConfigCenterError("登录账号已变更，请刷新", status_code=401)
+            rows = data.get("items")
+            pagination = data.get("pagination", {})
+            if not isinstance(rows, list) or not isinstance(pagination, dict):
+                raise ConfigCenterError("共享资源列表格式错误")
+            total = pagination.get("total", len(rows))
+            if not isinstance(total, int) or total < 0:
+                raise ConfigCenterError("共享资源总数格式错误")
+            return rows, total
+
+        # 数据中心只支持按单个状态筛选，不能只取 active，归档和停用项仍应可见。
+        items: list[dict[str, Any]] = []
+        rows, total = await fetch(1)
+        page = 1
+        while True:
+            items.extend(
+                self._build_my_file(row)
+                for row in rows
+                if isinstance(row, dict)
+                and row.get("status") != "recycled"
+                and row.get("project_key", PROJECT_KEY) == PROJECT_KEY
+                and (
+                    not category_key
+                    or row.get("category_key", category_key) == category_key
+                )
+            )
+            if not rows or page * MY_FILES_PAGE_SIZE >= total:
+                return items, len(items)
+            if stop is not None and len(items) >= stop:
+                # 还有未读页时只查回收站总数，避免为显示第一屏下载所有资源。
+                _, hidden = await fetch(1, recycled=True)
+                return items, max(len(items), total - hidden)
+            page += 1
+            rows, _ = await fetch(page)
+
+    async def list_my_files(
+        self,
+        *,
+        category_key: str = "",
+        keyword: str = "",
+        page: int = 1,
+        page_size: int = 20,
+    ) -> Dict[str, Any]:
+        """先排除回收站，再按可见资源计算当前页、总数和下一页。"""
+        if page < 1 or not 1 <= page_size <= MY_FILES_PAGE_SIZE:
+            raise ConfigCenterError("共享资源分页参数无效", status_code=400)
+        stop = page * page_size
+        items, total = await self._visible_files(
+            category_key=category_key, keyword=keyword, stop=stop
+        )
+        return {
+            "items": items[stop - page_size : stop],
+            "total": total,
+            "hasNext": stop < total,
+        }
+
+    async def list_my_versions(self, file_id: int) -> List[Dict[str, Any]]:
+        token = self._require_token()
+        rows = await self._request_data(
+            "GET", f"/user/files/{file_id}/versions", token=token
+        )
+        if self._token != token:
+            raise ConfigCenterError("登录账号已变更，请刷新", status_code=401)
+        if not isinstance(rows, list):
+            raise ConfigCenterError("版本记录格式错误")
+        return [
+            {
+                "versionNo": int(row["version_no"]),
+                "changeNote": str(row.get("change_note") or ""),
+                "reviewStatus": str(row.get("review_status") or ""),
+                "reviewComment": str(row.get("review_comment") or ""),
+                "createdAt": str(row.get("created_at") or ""),
+            }
+            for row in rows
+        ]
 
     async def list_my_appearances(
         self, *, category_key: Literal["theme", "mascot"] = "theme"
     ) -> List[Dict[str, Any]]:
-        """当前登录账号在分享站外观分类下的全部文件, 含待审核和被驳回的。
+        """当前登录账号在数据中心外观分类下的全部文件, 含待审核和被驳回的。
 
         作者自己删掉 (回收站里) 的不列出。
 
         Raises:
-            ConfigCenterError: 未登录、登录已过期或分享站拒绝。
+            ConfigCenterError: 未登录、登录已过期或数据中心拒绝。
         """
 
-        token = self._require_token()
-        items: List[Dict[str, Any]] = []
-        for page in range(1, MY_FILES_MAX_PAGES + 1):
-            data = await self._request(
-                "GET",
-                "/user/files",
-                token=token,
-                params={
-                    "project_key": PROJECT_KEY,
-                    "category_key": APPEARANCE_CATEGORIES[category_key],
-                    "page": page,
-                    "page_size": MY_FILES_PAGE_SIZE,
-                },
-            )
-            page_items = data.get("items", []) or []
-            items.extend(
-                self._build_my_appearance(item)
-                for item in page_items
-                if isinstance(item, dict) and item.get("status") != "recycled"
-            )
-            pagination = data.get("pagination", {}) or {}
-            if not pagination.get("has_next") or not page_items:
-                break
-        else:
-            logger.warning(
-                f"我的外观超过 {MY_FILES_MAX_PAGES} 页, 只取前 {len(items)} 个"
-            )
-
+        items, _ = await self._visible_files(
+            category_key=APPEARANCE_CATEGORIES[category_key]
+        )
         return items
 
     async def get_my_appearance_cover(
@@ -678,9 +605,9 @@ class ConfigCenterClient:
         """取自己某个外观任一版本的封面 (含待审核和被驳回的版本)。
 
         Args:
-            file_id: 分享站文件 id。
+            file_id: 数据中心文件 id。
             version_no: 版本号, 为空表示最新版本; inheritable 为真时忽略。
-            inheritable: 为真时取「不带封面发新版本时分享站会沿用的那张」:
+            inheritable: 为真时取「不带封面发新版本时数据中心会沿用的那张」:
                 最近一个未被驳回 (已通过或待审核) 且带封面的版本。
 
         Returns:
@@ -701,9 +628,9 @@ class ConfigCenterClient:
     async def _find_inheritable_cover_version(
         self, file_id: int, token: str
     ) -> Optional[int]:
-        """按分享站给普通用户上传沿用封面的规则, 找出会被沿用的封面所在版本。
+        """按数据中心给普通用户上传沿用封面的规则, 找出会被沿用的封面所在版本。
 
-        规则与分享站一致: 新版本不带封面时, 取最近一个未被驳回 (已通过或待审核) 且带封面的版本。
+        规则与数据中心一致: 新版本不带封面时, 取最近一个未被驳回 (已通过或待审核) 且带封面的版本。
         作者给自己的文件发新版本走的就是这条规则。
         """
 
@@ -756,16 +683,16 @@ class ConfigCenterClient:
         data = b"".join(chunks)
         mime = self._sniff_image(data)
         if mime is None:
-            raise ConfigCenterError("分享站返回的封面不是 PNG、JPEG 或 WebP 图片")
+            raise ConfigCenterError("数据中心返回的封面不是 PNG、JPEG 或 WebP 图片")
         return f"data:{mime};base64,{base64.b64encode(data).decode('ascii')}"
 
-    async def update_my_appearance_description(
+    async def update_my_file_description(
         self, file_id: int, description: str
     ) -> Dict[str, Any]:
-        """修改自己某个外观的描述, 分享站上免审核直接生效; 返回更新后的条目。
+        """修改自己某个资源的描述, 数据中心上免审核直接生效; 返回更新后的条目。
 
         Raises:
-            ConfigCenterError: 未登录、不是自己的文件或分享站拒绝。
+            ConfigCenterError: 未登录、不是自己的文件或数据中心拒绝。
         """
 
         token = self._require_token()
@@ -775,11 +702,11 @@ class ConfigCenterClient:
             token=token,
             json_body={"description": description},
         )
-        return self._build_my_appearance(data)
+        return self._build_my_file(data)
 
     @staticmethod
-    def _build_my_appearance(item: Dict[str, Any]) -> Dict[str, Any]:
-        """把分享站的用户文件 (列表项或详情) 转成「我的外观」条目。
+    def _build_my_file(item: Dict[str, Any]) -> Dict[str, Any]:
+        """把数据中心的用户文件 (列表项或详情) 转成「我的外观」条目。
 
         列表项直接带 latest_review_status / latest_review_comment / latest_has_cover;
         详情没有这几个字段, 从 latest_version 里取。
@@ -795,6 +722,7 @@ class ConfigCenterClient:
         published = item.get("published_version_no")
 
         return {
+            "categoryKey": str(item.get("category_key") or ""),
             "fileId": int(item.get("id") or 0),
             "fileKey": str(item.get("file_key") or ""),
             "displayName": str(item.get("display_name") or ""),
@@ -949,7 +877,7 @@ class ConfigCenterClient:
         Args:
             zip_path: 本地外观 ZIP 路径。
             cover_path: 指定的封面图片路径, 为空时取 theme.json 的 preview。
-            need_cover: 为 False 时不读封面 (沿用分享站上的封面), 返回的封面为空。
+            need_cover: 为 False 时不读封面 (沿用数据中心上的封面), 返回的封面为空。
             category_key: 所选资源分类, 决定读取主题还是独立桌宠清单。
 
         Returns:
@@ -1105,7 +1033,7 @@ class ConfigCenterClient:
         """写入一条外观上传记录; 失败只记日志, 不影响已经成功的上传。"""
 
         if not username:
-            logger.warning(f"未取得分享站用户名, 不记录外观上传: {appearance_id}")
+            logger.warning(f"未取得数据中心用户名, 不记录外观上传: {appearance_id}")
             return
 
         data = self._load_appearance_uploads()
@@ -1153,7 +1081,7 @@ class ConfigCenterClient:
                 ),
                 check_visibility=False,
             )
-            logger.info(f"分享站上已没有文件 {file_id}, 删除本机上传记录: {stale}")
+            logger.info(f"数据中心上已没有文件 {file_id}, 删除本机上传记录: {stale}")
         except Exception as e:
             logger.warning(f"删除外观上传记录失败: 文件 {file_id}, {e}")
 
@@ -1164,12 +1092,12 @@ class ConfigCenterClient:
 
         if not self._token or self._token_expires_at is None:
             raise ConfigCenterError(
-                "尚未登录配置中心, 请先完成浏览器授权", status_code=401
+                "尚未登录数据中心, 请先完成浏览器授权", status_code=401
             )
         if datetime.now() + TOKEN_EXPIRE_MARGIN >= self._token_expires_at:
             self._clear_token()
             raise ConfigCenterError(
-                "配置中心登录状态已过期, 请重新授权", status_code=401
+                "数据中心登录状态已过期, 请重新授权", status_code=401
             )
         return self._token
 
@@ -1204,33 +1132,21 @@ class ConfigCenterClient:
                 "interval": self._poll_interval,
             }
 
-        return {"status": "idle"}
+        return self._terminal or {"status": "idle"}
 
     def _reset_device_session(self) -> None:
         """清空未完成的设备授权会话。"""
 
+        if (
+            self._auth_task is not None
+            and self._auth_task is not asyncio.current_task()
+        ):
+            self._auth_task.cancel()
+        self._auth_task = None
         self._device_code = None
         self._device_expires_at = None
         self._user_code = ""
         self._verification_uri = ""
-
-    def _build_template_item(self, item: Dict[str, Any]) -> Dict[str, Any]:
-        """把配置中心的列表项转成前端使用的形状。
-
-        名称、描述、作者都是外部数据, 这里只做类型收敛, 渲染侧按纯文本处理。
-        """
-
-        return {
-            "projectKey": str(item.get("project_key", PROJECT_KEY)),
-            "categoryKey": str(item.get("category_key", CATEGORY_KEY)),
-            "configKey": str(item.get("file_key", "")),
-            "displayName": str(item.get("display_name", "")),
-            "description": str(item.get("description") or ""),
-            "ownerUsername": str(item.get("owner_username") or ""),
-            "publishedVersionNo": item.get("published_version_no"),
-            "publishedAt": str(item.get("published_at") or ""),
-            "updatedAt": str(item.get("updated_at") or ""),
-        }
 
     async def _request(
         self,
@@ -1246,10 +1162,10 @@ class ConfigCenterClient:
         too_large_message: Optional[str] = None,
         timeout: float = REQUEST_TIMEOUT,
     ) -> Dict[str, Any]:
-        """调用配置中心接口并拆掉 {code, message, data} 信封, data 不是对象时按空对象处理。
+        """调用数据中心接口并拆掉 {code, message, data} 信封, data 不是对象时按空对象处理。
 
         Raises:
-            ConfigCenterError: 网络失败或配置中心返回错误。
+            ConfigCenterError: 网络失败或数据中心返回错误。
         """
 
         result = await self._request_data(
@@ -1268,7 +1184,7 @@ class ConfigCenterClient:
 
     @staticmethod
     def _client(timeout: float, token: Optional[str]) -> httpx.AsyncClient:
-        """建立请求配置中心的客户端; 带令牌时, 跟随分享站自己的跨主机跳转仍带上令牌。
+        """建立请求数据中心的客户端; 带令牌时, 跟随数据中心自己的跨主机跳转仍带上令牌。
 
         首跳的令牌由调用方放进请求头; 这里只补 httpx 跨域跳转时删掉的那份。
         请求钩子每一跳都会调用, 307 / 308 的请求体 (含 multipart) 由 httpx 原样重发。
@@ -1287,11 +1203,11 @@ class ConfigCenterClient:
                     or request.url.scheme != "https"
                     or not TOKEN_REDIRECT_HOST.fullmatch(host)
                 ):
-                    # 中途到过别的主机, 后面去哪就由它说了算, 跳回分享站也不再补
+                    # 中途到过别的主机, 后面去哪就由它说了算, 跳回数据中心也不再补
                     left_trusted = True
                     return
                 if "Authorization" not in request.headers:
-                    logger.debug(f"配置中心请求跳转到 {host}, 补回令牌")
+                    logger.debug(f"数据中心请求跳转到 {host}, 补回令牌")
                 request.headers["Authorization"] = f"Bearer {token}"
 
             event_hooks = {"request": [keep_token]}
@@ -1304,7 +1220,7 @@ class ConfigCenterClient:
         )
 
     def _remember_api_base(self, response: httpx.Response, path: str) -> None:
-        """分享站把 API 跳到别的 data 主机时记下跳转后的地址, 之后的请求直接发过去。
+        """数据中心把 API 跳到别的 data 主机时记下跳转后的地址, 之后的请求直接发过去。
 
         只认 https、路径不变、前后都是 data 主机的跳转; 自定义 API 地址不跟。
         """
@@ -1321,7 +1237,7 @@ class ConfigCenterClient:
             return
         api_base = f"https://{final.netloc.decode('ascii')}{final.path[: -len(path)]}"
         if api_base != self._api_base:
-            logger.info(f"配置中心 API 已跳转到 {api_base}, 之后直接请求该地址")
+            logger.info(f"数据中心 API 已跳转到 {api_base}, 之后直接请求该地址")
             self._api_base = api_base
 
     def _connection_error(
@@ -1334,7 +1250,7 @@ class ConfigCenterClient:
         """
 
         logger.warning(
-            f"请求配置中心失败: {method} {self._api_base}{path} - {type(error).__name__}: {error}"
+            f"请求数据中心失败: {method} {self._api_base}{path} - {type(error).__name__}: {error}"
         )
         if (
             isinstance(error, (httpx.ConnectError, httpx.ConnectTimeout))
@@ -1343,7 +1259,8 @@ class ConfigCenterClient:
             logger.info(f"连不上 {self._api_base}, 退回 {API_BASE_URL}")
             self._api_base = API_BASE_URL
         return ConfigCenterError(
-            f"无法连接配置中心: {str(error) or type(error).__name__}", status_code=503
+            f"无法连接数据中心: {str(error) or type(error).__name__}",
+            status_code=503,
         )
 
     async def _request_data(
@@ -1360,10 +1277,10 @@ class ConfigCenterClient:
         too_large_message: Optional[str] = None,
         timeout: float = REQUEST_TIMEOUT,
     ) -> Any:
-        """调用配置中心接口, 原样返回信封里的 data (可能是对象、列表或空)。
+        """调用数据中心接口, 原样返回信封里的 data (可能是对象、列表或空)。
 
         Raises:
-            ConfigCenterError: 网络失败或配置中心返回错误。
+            ConfigCenterError: 网络失败或数据中心返回错误。
         """
 
         headers = {"Authorization": f"Bearer {token}"} if token else None
@@ -1387,7 +1304,7 @@ class ConfigCenterClient:
             raise self._failure_error(
                 response,
                 token,
-                "配置中心请求失败",
+                "数据中心请求失败",
                 conflict_message=conflict_message,
                 too_large_message=too_large_message,
             )
@@ -1395,10 +1312,10 @@ class ConfigCenterClient:
         try:
             payload = response.json()
         except ValueError as e:
-            raise ConfigCenterError("配置中心返回了无法解析的内容") from e
+            raise ConfigCenterError("数据中心返回了无法解析的内容") from e
 
         if not isinstance(payload, dict):
-            raise ConfigCenterError("配置中心返回了无法解析的内容")
+            raise ConfigCenterError("数据中心返回了无法解析的内容")
 
         return payload.get("data")
 
@@ -1411,10 +1328,10 @@ class ConfigCenterClient:
         conflict_message: Optional[str] = None,
         too_large_message: Optional[str] = None,
     ) -> ConfigCenterError:
-        """把配置中心的错误响应转成 ConfigCenterError; 带令牌的请求被拒 401 时丢弃令牌。"""
+        """把数据中心的错误响应转成 ConfigCenterError; 带令牌的请求被拒 401 时丢弃令牌。"""
 
         # 服务端说令牌不认了就别再留着，否则界面会一直显示已登录
-        if response.status_code == 401 and token:
+        if response.status_code == 401 and token and token == self._token:
             self._clear_token()
 
         reason: Optional[str] = None
@@ -1453,10 +1370,10 @@ class ConfigCenterClient:
         conflict_message: Optional[str] = None,
         too_large_message: Optional[str] = None,
     ) -> str:
-        """把配置中心的错误响应整理成一句可展示的中文提示。
+        """把数据中心的错误响应整理成一句可展示的中文提示。
 
         Args:
-            response: 配置中心的错误响应。
+            response: 数据中心的错误响应。
             fallback: 没有更具体提示时的前缀。
             conflict_message: 409 且不是待审核超限时展示的提示, 由调用方按端点语义给出。
             too_large_message: 413 时展示的提示, 由调用方按上传内容给出。
@@ -1473,7 +1390,7 @@ class ConfigCenterClient:
             message = ""
 
         if response.status_code == 401:
-            return "配置中心登录状态已失效, 请重新授权"
+            return "数据中心登录状态已失效, 请重新授权"
         if response.status_code == 409:
             # 上传端点的 409 有两种：待审核数超限（data 带 limit/current），以及端点自己的冲突
             # （新建时同名、追加版本时内容未变）。服务端消息是英文的，一律给中文提示
@@ -1482,7 +1399,7 @@ class ConfigCenterClient:
             return conflict_message or f"{fallback}: {message or response.status_code}"
         if response.status_code == 413:
             # 服务端消息是英文的，调用方给了提示就用调用方的
-            return too_large_message or message or "配置文件超过配置中心的体积上限"
+            return too_large_message or message or "配置文件超过数据中心的体积上限"
         if response.status_code == 429:
             return message or "操作过于频繁, 请稍后再试"
 

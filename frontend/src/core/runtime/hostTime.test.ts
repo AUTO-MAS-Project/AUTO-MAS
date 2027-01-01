@@ -1,10 +1,11 @@
 import { afterEach, describe, expect, it, vi } from 'vite-plus/test'
 import { parseConfigTime, serializeConfigTime } from './configDateTime'
-import { formatBackendDateTime, formatHistoryDateTime } from '../i18n/dateDisplay'
 import {
-  hostZoneLabel,
-  setHostUtcOffset,
-} from './hostTime'
+  formatBackendDateTime,
+  formatDataCenterTime,
+  formatHistoryDateTime,
+} from '../i18n/dateDisplay'
+import { hostZoneLabel, setHostUtcOffset } from './hostTime'
 
 vi.mock('@/core/i18n', () => ({
   translate: (_key: string, p: Record<string, string>) => `${p.y}-${p.mo}-${p.d} ${p.h}:${p.mi}`,
@@ -31,6 +32,21 @@ describe('远程网页按主机时区显示时间', () => {
     expect(formatHistoryDateTime('2026-12-04T02:00:00.123456+0800')).toBe('2026-12-04 02:00:00')
     expect(formatBackendDateTime('2026-12-04T02:00:00+08:00')).toBe('2026-12-04 02:00')
     expect(formatHistoryDateTime('2026-12-03T18:00:00Z')).toBe('2026-12-04 02:00:00')
+  })
+
+  it('数据中心无偏移时间按 UTC 解释，带偏移的值只转换一次', () => {
+    setHostUtcOffset(BEIJING)
+    for (const value of [
+      '2026-12-03T18:00:00.123456',
+      '2026-12-03T18:00:00Z',
+      '2026-12-04T02:00:00+08:00',
+      '2026-12-03T13:00:00-05:00',
+    ]) {
+      expect(formatDataCenterTime(value)).toBe('2026-12-04 02:00')
+    }
+    setHostUtcOffset(-210)
+    expect(formatDataCenterTime('2026-12-03 18:00:00')).toBe('2026-12-03 14:30')
+    expect(formatDataCenterTime('')).toBe('')
   })
 
   it('无偏移的本地钟点按字面显示，落在浏览器夏令时跳过的钟点也不推后', () => {

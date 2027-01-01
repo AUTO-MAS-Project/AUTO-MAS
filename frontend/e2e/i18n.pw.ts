@@ -49,6 +49,25 @@ test.describe('@i18n language resources', () => {
     await app.evidence('i18n-language-reloaded')
   })
 
+  test('recovers from a transient translation failure during entry without a click', async ({
+    app,
+    page,
+  }) => {
+    const pattern = '**/api/i18n/messages?*'
+    let interrupted = false
+    await page.route(
+      pattern,
+      route => {
+        interrupted = true
+        return route.fulfill({ status: 503, body: 'Temporarily unavailable' })
+      },
+      { times: 1 }
+    )
+    await app.goto('/home')
+    await expect(page.locator('.home-title')).toBeVisible()
+    expect(interrupted).toBe(true)
+  })
+
   test('retries initial resource loading after the catalog fails', async ({ app, page }) => {
     const routePattern = '**/api/i18n/locales'
     await page.route(routePattern, route =>

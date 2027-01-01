@@ -92,18 +92,16 @@ async def test_dual_mode_upload_keeps_one_package(tmp_path, monkeypatch):
     client = ConfigCenterClient()
     monkeypatch.setattr(client, "_require_token", lambda: "test-token")
     monkeypatch.setattr(client, "_save_appearance_upload", AsyncMock())
-    monkeypatch.setattr(
-        client,
-        "_request",
-        AsyncMock(
-            return_value={
+    upload = AsyncMock(
+        side_effect=[
+            {
                 "project_key": PROJECT_KEY,
                 "category_key": APPEARANCE_CATEGORIES["theme"],
-            }
-        ),
+            },
+            {"id": 42, "version": {"version_no": 2}},
+        ]
     )
-    upload = AsyncMock(return_value={"id": 42, "version": {"version_no": 2}})
-    monkeypatch.setattr(client, "upload_file_version", upload)
+    monkeypatch.setattr(client, "_request", upload)
     result = await client.upload_appearance(
         zip_path=str(package),
         display_name="Test theme",
@@ -113,4 +111,5 @@ async def test_dual_mode_upload_keeps_one_package(tmp_path, monkeypatch):
         cover_mode="inherit",
     )
     assert result["appearanceId"] == "dual-theme"
-    assert upload.await_args.kwargs["content"] == package.read_bytes()
+    assert upload.await_args.args == ("POST", "/user/files/42/versions")
+    assert upload.await_args.kwargs["files"]["file"][1] == package.read_bytes()

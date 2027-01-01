@@ -15,7 +15,7 @@ import { gameBindingDraftKey } from '@/core/games/useGameBinding'
 import { commitAccountFieldKey } from '@/plugin-panel/widgets/saveBlockField'
 import { usePluginRegistry } from '@/core/plugins/usePluginScriptTypes'
 import { indexPluginScriptTypes } from '@/core/plugins/pluginScriptTypes'
-import { SCRIPT_METADATA } from '@/core/scripts/scriptMetadata'
+import { DEFAULT_SCRIPT_ICON } from '@/core/scripts/scriptMetadata'
 import {
   resolveScriptEditorAccountReturn,
   scriptEditorAccountReturnState,
@@ -50,7 +50,7 @@ const pluginRegistry = usePluginRegistry(computed(() => props.mode !== 'plan'))
 const scriptPlugin = computed(() =>
   indexPluginScriptTypes(pluginRegistry.data.value?.data).byScriptKey.get(scriptType.value)
 )
-const scriptLogo = computed(() => scriptPlugin.value?.iconSrc ?? SCRIPT_METADATA.General.logo)
+const scriptLogo = computed(() => scriptPlugin.value?.iconSrc ?? DEFAULT_SCRIPT_ICON)
 const headingTitle = computed(() => {
   const name = draft.values.info?.name
   if (typeof name === 'string' && name.trim()) return name.trim()
@@ -338,9 +338,15 @@ defineExpose({
     />
   </DefineSave>
   <DefineErrors>
-    <div v-if="failed" class="save-errors" role="alert">
-      <div class="save-reason">
-        <strong>{{ saveError || t('core.plugins.saveFailed') }}</strong>
+    <a-alert
+      v-if="failed"
+      class="save-errors"
+      role="alert"
+      type="error"
+      show-icon
+      :message="saveError || t('core.plugins.saveFailed')"
+    >
+      <template #description>
         <ul v-if="panelErrors.length" class="panel-errors">
           <li v-for="{ key, label, group, field, error } in panelErrors" :key="key">
             <strong v-if="label">{{ label }}</strong>
@@ -356,14 +362,16 @@ defineExpose({
             <template v-else>{{ error }}</template>
           </li>
         </ul>
-      </div>
-      <a-button danger :disabled="disabled" @click="draft.discard">{{
-        t('core.edit.discardChanges')
-      }}</a-button>
-      <a-button type="primary" :disabled="disabled || !canSave" @click="save()">{{
-        t('core.common.retry')
-      }}</a-button>
-    </div>
+        <a-space wrap>
+          <a-button danger :disabled="disabled" @click="draft.discard">{{
+            t('core.edit.discardChanges')
+          }}</a-button>
+          <a-button type="primary" :disabled="disabled || !canSave" @click="save()">{{
+            t('core.common.retry')
+          }}</a-button>
+        </a-space>
+      </template>
+    </a-alert>
   </DefineErrors>
   <DefineFallback v-slot="{ locked }">
     <a-alert
@@ -610,26 +618,8 @@ defineExpose({
   position: sticky;
   top: var(--plan-editor-header-height, 0px);
   z-index: 2;
-  display: flex;
-  flex-wrap: wrap;
-  gap: 10px;
-  align-items: center;
   margin-bottom: 16px;
-  padding: 10px 14px;
-  border: 1px solid var(--ant-color-error-border);
-  border-radius: var(--ant-border-radius-lg);
-  background: var(--ant-color-error-bg);
-  color: color-mix(in srgb, var(--ant-color-error) 65%, var(--ant-color-text));
-  font-size: 14px;
-  line-height: 1.55;
-}
-.save-reason {
-  flex: 1 1 220px;
   overflow-wrap: anywhere;
-  display: flex;
-  align-items: baseline;
-  gap: 8px;
-  flex-wrap: wrap;
 }
 
 .config-editor-content {

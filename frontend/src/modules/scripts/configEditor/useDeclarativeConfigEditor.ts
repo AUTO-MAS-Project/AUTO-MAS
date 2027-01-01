@@ -566,14 +566,14 @@ export function useDeclarativeConfigEditor(
     if (native.currentSessionViewOnly.value) {
       const stopped = await native.stopSession(true)
       if (!stopped && native.taskId.value) {
-        const errorText = t('core.plan.universal.stopFailed')
+        const errorText = t('core.edit.nativeSession.stopFailed')
         nativeStopError.value = errorText
         message.error(errorText)
       }
     } else {
       await native.saveSession()
       if (native.taskId.value) {
-        nativeStopError.value = t('core.plan.universal.saveFailed')
+        nativeStopError.value = t('core.edit.nativeSession.saveFailed')
       }
     }
     if (isCurrent(selected) && !native.taskId.value) await detail.refetch()

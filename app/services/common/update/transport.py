@@ -38,6 +38,12 @@ from app.utils import update_files as _utils_update_files
 DownloadProgress = Callable[[int, int, float], Awaitable[None]]
 
 
+class RateLimiter(Protocol):
+    """可选的字节级异步限速器接口，供后台预下载限速与动态提权复用。"""
+
+    async def consume(self, nbytes: int) -> None: ...
+
+
 class BuiltinDownload(Protocol):
     """下载分发层可注入的内置 HTTP 实现，仍受统一写入权保护。"""
 
@@ -250,6 +256,7 @@ async def download_file(
     proxy: httpx.Proxy | None = None,
     progress: DownloadProgress | None = None,
     max_bytes: int | None = None,
+    rate_limiter: RateLimiter | None = None,
 ) -> int:
     """流式写入目标文件，返回字节数；进度每秒上报并在开始、结束时上报。
 
@@ -279,6 +286,8 @@ async def download_file(
             window_start = time.monotonic()
             async with _download_sink(destination, "wb") as handle:
                 async for chunk in response.aiter_bytes(chunk_size=8192):
+                    if rate_limiter is not None:
+                        await rate_limiter.consume(len(chunk))
                     if max_bytes is not None and downloaded + len(chunk) > max_bytes:
                         raise ValueError("下载大小超过上限")
                     await _run_file_worker(handle.write, chunk)

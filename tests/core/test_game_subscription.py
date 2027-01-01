@@ -1088,15 +1088,15 @@ async def test_plugin_pre_dispatch_failure_marks_waiting_accounts_failed(
 @pytest.mark.asyncio
 async def test_legacy_factory_failure_keeps_waiting_accounts(scheduler, monkeypatch):
     """插件解析器不接手、改走旧工厂后失败：账号照内置口径留在「等待」，不跟插件路径记「异常」。"""
-    from app.models.config import GeneralConfig
     from app.models.task import TaskMode
+    from tests.support.script_adapter import SampleConfig
 
     manager, _, _, sid = scheduler
     monkeypatch.setattr(
         manager, "plugin_expander", lambda script, config, *, device=None: None
     )
     monkeypatch.setattr(
-        manager, "manager_factories", {GeneralConfig: lambda script: None}
+        manager, "manager_factories", {SampleConfig: lambda script: None}
     )
     uid = await manager.start(
         TaskMode.AUTO_PROXY, {0: {"uid": "-", "children": {0: {"uid": str(sid)}}}}

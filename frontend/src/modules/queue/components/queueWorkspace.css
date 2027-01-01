@@ -108,34 +108,6 @@
   padding-block: 6px;
 }
 
-.queue-workspace .link {
-  color: var(--accent);
-  font-size: 13px;
-  white-space: nowrap;
-}
-
-.queue-workspace .link:hover:not(:disabled) {
-  text-decoration: underline;
-}
-
-.queue-workspace .link:disabled {
-  opacity: 0.45;
-  cursor: not-allowed;
-}
-
-.queue-workspace .fold-all {
-  display: inline-flex;
-  color: var(--soft);
-  padding: 10px 8px;
-  margin: -10px -8px;
-  border-radius: 6px;
-}
-
-.queue-workspace .fold-all:hover {
-  background: var(--hover);
-  text-decoration: none;
-}
-
 .show-config,
 .cycle-heading,
 .row-name {
@@ -258,7 +230,10 @@
   cursor: grab;
   touch-action: none;
   color: var(--soft);
-  transition: opacity 0.12s ease, background 0.12s ease, color 0.12s ease;
+  transition:
+    opacity 0.12s ease,
+    background 0.12s ease,
+    color 0.12s ease;
   flex: none;
   border-radius: 6px;
 }
@@ -493,8 +468,7 @@
   font-size: 13px;
 }
 
-.open-step > span.warning,
-.warning {
+.open-step > span.warning {
   color: var(--ant-color-warning-text);
   font-size: 13px;
 }
@@ -519,7 +493,10 @@
   border: 1px solid var(--ant-color-border);
   color: var(--soft);
   font-variant-numeric: tabular-nums;
-  transition: background 0.12s, border-color 0.12s, color 0.12s;
+  transition:
+    background 0.12s,
+    border-color 0.12s,
+    color 0.12s;
 }
 
 .chosen .order {
@@ -587,7 +564,9 @@
   display: flex;
   align-items: center;
   border-radius: 6px;
-  transition: background 0.14s ease, color 0.14s ease;
+  transition:
+    background 0.14s ease,
+    color 0.14s ease;
 }
 
 .group button.finish:hover {
@@ -843,7 +822,6 @@
 
 .account-warning {
   margin-top: 8px;
-  line-height: 1.6;
 }
 
 .cycle-heading {
@@ -859,20 +837,7 @@
 
 .shortcuts {
   display: flex;
-  gap: 14px;
-}
-
-.shortcuts .link,
-.editor-body .account-actions button:not(:disabled),
-.editor-body .detail-title > .link {
-  color: var(--soft);
-  font-size: 13px;
-}
-
-.shortcuts .link:hover,
-.editor-body .account-actions button:not(:disabled):hover,
-.editor-body .detail-title > .link:hover {
-  color: var(--accent);
+  flex-wrap: wrap;
 }
 
 .editor-body .week {
@@ -887,7 +852,10 @@
   border-radius: 8px;
   height: 42px;
   font-size: 15px;
-  transition: border-color 0.14s, background 0.14s, color 0.14s;
+  transition:
+    border-color 0.14s,
+    background 0.14s,
+    color 0.14s;
 }
 
 .editor-body .week button[aria-pressed='true'] {
@@ -926,116 +894,6 @@
   background: var(--focus);
 }
 
-.editor-body .ant-input,
-.editor-body .ant-input-affix-wrapper,
-.editor-body .ant-input-number,
-.editor-body .ant-picker,
-.editor-body .ant-select .ant-select-selector,
-.editor-body .week-box,
-.queue-workspace .search.ant-input-affix-wrapper {
-  background: var(--ant-color-fill-tertiary);
-  border-color: transparent;
-  box-shadow: none;
-  transition: background 0.14s ease, border-color 0.14s ease;
-}
-
-.editor-body .ant-input-number-group-addon,
-.editor-body .ant-input-group-addon {
-  background: var(--ant-color-fill-quaternary);
-  border-color: transparent;
-  color: var(--soft);
-}
-
-.editor-body .ant-input:hover,
-.editor-body .ant-input-affix-wrapper:hover,
-.editor-body .ant-input-number:hover,
-.editor-body .ant-picker:hover,
-.editor-body .ant-select:not(.ant-select-disabled):hover .ant-select-selector,
-.editor-body .week-box:hover,
-.queue-workspace .search.ant-input-affix-wrapper:hover {
-  background: var(--ant-color-fill-secondary);
-  border-color: transparent;
-}
-
-.editor-body .ant-input:focus,
-.editor-body .ant-input-affix-wrapper-focused,
-.editor-body .ant-input-number-focused,
-.editor-body .ant-picker-focused,
-.editor-body .ant-select-focused .ant-select-selector,
-.editor-body .ant-select-open .ant-select-selector,
-.editor-body .week-box:focus-within,
-.queue-workspace .search.ant-input-affix-wrapper-focused {
-  background: var(--ant-color-fill-quaternary);
-  border-color: var(--accent);
-  box-shadow: none;
-}
-
-.editor-body .ant-input-status-error,
-.editor-body .ant-picker-status-error {
-  border-color: var(--ant-color-error);
-}
-
-/* 路径选择器等组合按钮也去掉生硬灰描边，与填充面输入统一质感 */
-.editor-body .ant-btn-default:not(.ant-btn-dangerous) {
-  background: var(--ant-color-fill-tertiary);
-  border-color: transparent;
-  box-shadow: none;
-}
-
-.editor-body .ant-btn-default:not(.ant-btn-dangerous):not(:disabled):hover {
-  background: var(--ant-color-fill-secondary);
-  border-color: transparent;
-  color: var(--ink);
-}
-
-.editor-body .ant-btn-default:not(.ant-btn-dangerous):focus-visible {
-  border-color: var(--accent);
-}
-
-.editor-body .ant-input-affix-wrapper .ant-input,
-.queue-workspace .ant-input-affix-wrapper .ant-input {
-  background: transparent;
-  border-color: transparent;
-}
-
-.editor-body .ant-input,
-.editor-body .ant-input-number,
-.editor-body .ant-select-selector {
-  min-height: 40px;
-  font-size: 14px;
-}
-
-/* 明确对齐输入框、数字框、下拉框内部文本的垂直中线，避免 min-height 撑高后文字偏上 */
-.editor-body .ant-input-number {
-  height: 40px;
-}
-
-.editor-body .ant-input-number .ant-input-number-input-wrap {
-  height: 100%;
-  display: flex;
-  align-items: center;
-}
-
-.editor-body .ant-input-number .ant-input-number-input {
-  height: 100%;
-  padding-block: 0;
-  line-height: 38px;
-}
-
-.editor-body .ant-select-single .ant-select-selector {
-  height: 40px;
-  display: flex;
-  align-items: center;
-}
-
-.editor-body .ant-select-single .ant-select-selector .ant-select-selection-item,
-.editor-body .ant-select-single .ant-select-selector .ant-select-selection-placeholder {
-  line-height: 38px;
-  font-size: 14px;
-  display: flex;
-  align-items: center;
-}
-
 .editor-body .ant-select {
   width: 100%;
 }
@@ -1067,28 +925,6 @@
 .week-box {
   flex: 1;
   min-width: 120px;
-  min-height: 40px;
-  display: flex;
-  align-items: center;
-  border: 1px solid transparent;
-  border-radius: 6px;
-  padding: 2px 6px;
-}
-
-.week-box .ant-select .ant-select-selector,
-.week-box .ant-select:not(.ant-select-disabled):hover .ant-select-selector,
-.week-box .ant-select-focused .ant-select-selector {
-  background: transparent;
-  border-color: transparent;
-}
-
-.week-box .ant-select-selector {
-  min-height: 32px;
-}
-
-.week-box .ant-select-selection-item {
-  line-height: 28px;
-  font-size: 13px;
 }
 
 .cycle-controls {
@@ -1266,16 +1102,12 @@
 }
 
 /* 透明点击热区：不改外观，放大可点击范围 */
-.shortcuts .link,
 .account-actions .ant-btn,
-.editor-body .detail-title > .link,
 .side-top .jump-queue {
   position: relative;
 }
 
-.shortcuts .link::before,
 .account-actions .ant-btn::before,
-.editor-body .detail-title > .link::before,
 .side-top .jump-queue::before {
   content: '';
   position: absolute;
@@ -1493,9 +1325,6 @@
   .queue-workspace .editor-body .week button {
     height: 38px;
     font-size: 14px;
-  }
-  .queue-workspace .shortcuts {
-    gap: 10px;
   }
   .queue-workspace .search {
     width: auto;

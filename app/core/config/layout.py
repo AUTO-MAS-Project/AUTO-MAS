@@ -338,7 +338,15 @@ def finish_layout(config: AppConfig, record_path: Path, maafw: MaaFWLayout) -> N
     progress = record.setdefault("steps", {}).setdefault(STEP, {})
     complete = progress.get("state") == "complete"
     deferred = maafw != "current"
-    if complete and progress.get("maafw_pending", False) == deferred:
+    # 已完成旧布局的存档仍可能使用分散在 backup/<uid>/ 下的旧专项目录。
+    if not progress.get("adapter_backups"):
+        for script in _script_dirs(config.backup_path):
+            move_legacy_path(
+                script / "GeneralBackups",
+                script / "adapters" / "general_adapter",
+                config.work_path,
+            )
+    elif complete and progress.get("maafw_pending", False) == deferred:
         return
 
     names = []
@@ -350,7 +358,11 @@ def finish_layout(config: AppConfig, record_path: Path, maafw: MaaFWLayout) -> N
     for script in _script_dirs(config.data_path):
         for name in names:
             move_legacy_path(
-                script / name, config.backup_path / script.name / name, config.work_path
+                script / name,
+                config.backup_path
+                / script.name
+                / ("adapters/general_adapter" if name == "GeneralBackups" else name),
+                config.work_path,
             )
 
     # 仍被引用的托管可能因文件占用未能恢复，等下次启动再迁移其还原点。
@@ -360,6 +372,7 @@ def finish_layout(config: AppConfig, record_path: Path, maafw: MaaFWLayout) -> N
         ):
             return
 
+    progress["adapter_backups"] = True
     if deferred:
         progress["maafw_pending"] = True
     else:

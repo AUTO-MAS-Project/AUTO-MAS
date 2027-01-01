@@ -24,9 +24,7 @@ const state = computed(() => {
   if (!props.count) return 'success'
   return props.failed ? 'error' : 'default'
 })
-const actionText = computed(() =>
-  props.failed ? t('core.edit.retrySave') : t('core.edit.saveNow')
-)
+const canRetry = computed(() => props.failed && !saveDisabled.value)
 const open = ref(false)
 watch([() => props.disabled, () => props.count, () => props.saving], () => {
   open.value = false
@@ -49,7 +47,7 @@ watch([() => props.disabled, () => props.count, () => props.saving], () => {
           <div class="save-popover" @keydown.esc="open = false">
             <div class="save-row">
               <strong>{{ t('core.edit.youHaveUnsavedChanges') }}</strong>
-              <kbd>Ctrl + S</kbd>
+              <a-typography-text keyboard>Ctrl + S</a-typography-text>
             </div>
             <a-button type="text" size="small" :disabled="disabled" @click="emit('discard')">
               {{ t('core.edit.discardChanges') }}
@@ -60,19 +58,19 @@ watch([() => props.disabled, () => props.count, () => props.saving], () => {
           type="primary"
           ghost
           size="small"
-          :danger="failed"
+          :danger="canRetry"
           :disabled="saveDisabled"
           :loading="saving"
           aria-keyshortcuts="Control+s Meta+s"
           @click="!saveDisabled && emit('save')"
           @keydown.esc="open = false"
         >
-          {{ actionText }}
+          {{ canRetry ? t('core.edit.retrySave') : t('core.edit.saveNow') }}
         </a-button>
       </a-popover>
     </span>
-    <span v-if="failed" class="save-hint">{{ t('core.edit.saveFailureHint') }}</span>
-    <span v-else-if="!count || canSave" class="save-hint">{{
+    <span v-if="canRetry" class="save-hint">{{ t('core.edit.saveFailureHint') }}</span>
+    <span v-else-if="!failed && (!count || canSave)" class="save-hint">{{
       t('core.plugins.unsavedOnLeave')
     }}</span>
   </span>
@@ -108,12 +106,5 @@ watch([() => props.disabled, () => props.count, () => props.saving], () => {
 }
 .save-popover > .ant-btn {
   margin-top: 8px;
-}
-kbd {
-  padding-inline: 5px;
-  background: var(--ant-color-fill-tertiary);
-  border-radius: 4px;
-  font-size: 12px;
-  white-space: nowrap;
 }
 </style>

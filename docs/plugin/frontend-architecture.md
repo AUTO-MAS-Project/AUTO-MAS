@@ -61,7 +61,7 @@
 
 ### 3.2 宿主不负责（也不许知道）
 
-以下内容禁止再进入宿主前端（除内置 `General` 专项与 `UniversalPlanConfig` 存量兼容外）：
+旧编辑地址通过已启用的脚本类型跳转到插件面板。插件配置 `first_account_mode="wizard"` 并提供 `setup` 面板后，用户从新建入口进入该向导，完成后创建首个账号。来源选择、模板导入和取消处理由插件面板自行实现。专项编辑与计划展示遵循下列边界。
 
 - **不认识 `pluginId` / `scriptType` / `planType`**：专项与外置计划元数据统一由插件 `manifest.json` 的 `bindings` 与包图标提供。
 - **不按专项分支写遥测、HTTP 路由或业务特判**：私有接口全部由插件提供并经 `panel.request` 转发。

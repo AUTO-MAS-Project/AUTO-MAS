@@ -4,6 +4,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable
 from typing import Any, Literal
 
 from fastapi import Depends, HTTPException, Request
+from pydantic import BaseModel
 
 from app.config import (
     ConfigEntry,
@@ -16,7 +17,10 @@ from app.config.core.manager import TriggerChangePending, TriggerUnavailable
 from app.config.errors import ConfigAggregateError
 from app.config.wire import config_contract
 from app.core import Plugin
-from app.models.config import ScriptEntry, UserEntry
+from app.models.config import (
+    ScriptEntry,
+    UserEntry,
+)
 from app.models.schema import (
     BackupTargetHint,
     ConfigBlockOut,
@@ -136,6 +140,15 @@ async def require_frontend_activation(
         raise HTTPException(status_code=403, detail="页面未绑定到此配置")
 
     return authorize
+
+
+def config_read_data(
+    entry: ConfigEntry, document: dict[str, Any] | None = None
+) -> BaseModel:
+    """按已注册的配置类型从 API 可见快照生成响应。"""
+    if document is None:
+        document = entry.model_dump(context={"audience": "api"})
+    return config_contract(type(entry)).model_validate(document)
 
 
 def config_update_data(

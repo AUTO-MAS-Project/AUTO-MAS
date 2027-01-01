@@ -69,12 +69,13 @@ it('部分撤包查询失败时保留已确认的排除项并返回 YANK_QUERY_I
     url.includes('/simple/plugin-x/') ? new Response('secret', { status: 503 }) : revoked(url)
   )
   const state = { excludedVersions: { installed: ['0.9'] } }
-  const error = await readReleaseMetadata(
-    source,
-    state,
-    { checkYanks: true, requestedInstalls: [{ packageName: 'plugin-x', version: '2.0' }] },
-    new AbortController().signal
-  )
+  const options = {
+    checkYanks: true,
+    requestedInstalls: [{ packageName: 'plugin-x', version: '2.0' }],
+    retry: { confirmed: new Map<string, 'ok' | 'yanked'>() },
+  }
+  const signal = new AbortController().signal
+  const error = await readReleaseMetadata(source, state, options, signal)
   expect(error).toMatchObject({
     code: 'YANK_QUERY_INCOMPLETE',
     queryIncomplete: true,
@@ -89,7 +90,38 @@ it('部分撤包查询失败时保留已确认的排除项并返回 YANK_QUERY_I
     excludedVersions: { installed: ['0.9', '1.0'] },
     yanksStatus: 'incomplete',
   })
+  const recovered = vi.fn(
+    async () => new Response('<a href="plugin_x-2.0-py3-none-any.whl">whl</a>')
+  )
+  vi.stubGlobal('fetch', recovered)
+  expect(await readReleaseMetadata(source, state, options, signal)).toBeUndefined()
+  expect(recovered).toHaveBeenCalledTimes(1)
+  expect(state).toMatchObject({
+    yanksChecked: true,
+    yanksStatus: 'yanked',
+    excludedVersions: { installed: ['0.9', '1.0'] },
+  })
 })
+
+it.each(['pypi.org', 'mirrors.huaweicloud.com'])(
+  '同一版本的暂时失败来自 %s 时，其他镜像缺版本不应盖掉重试依据',
+  async host => {
+    vi.stubGlobal('fetch', async (url: string) => {
+      if (new URL(url).hostname === host) return new Response(null, { status: 503 })
+      if (url.includes('aliyun')) return revoked(url, ['0.9'])
+      return new Response(null, { status: 404 })
+    })
+    const error = await readReleaseMetadata(
+      source,
+      { excludedVersions: {} },
+      { checkYanks: true },
+      new AbortController().signal
+    )
+    expect(error?.queryIssues).toEqual([
+      { packageName: 'installed', version: '1.0', reason: 'http_error', httpStatus: 503 },
+    ])
+  }
+)
 
 it('撤包超时、断网、404 与无效响应均返回未查清', async () => {
   vi.stubGlobal(

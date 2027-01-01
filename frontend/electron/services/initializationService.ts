@@ -35,6 +35,7 @@ import { StartupHandoff } from './startupHandoff'
 import { hasStartupOperation } from './startupOperation'
 import type { StartupRetry, StartupPlan } from './runtime/pluginConflictReport'
 import { canRetryStartup } from './startupRecovery'
+import { StartupRetries, temporaryError } from './startupRetry'
 import { localStartupAttempt, inStartupOperation } from './startupHardware/monitor'
 const logger = getLogger('初始化服务')
 
@@ -97,6 +98,13 @@ export interface InitializationResult {
   runtimeFailure?: BackendStartResult['runtimeFailure']
 }
 
+interface StartupPreferences {
+  version: string
+  initializedVersion?: string
+  autoUpdate: boolean
+  autoStart?: boolean
+}
+
 interface DesktopStartupAttempt {
   attempt: number
   durationMs: number
@@ -127,7 +135,7 @@ export class InitializationService {
       throw new Error('启动方案已变化')
     this.pendingPlan.finish(accepted)
   }
-  private startupPreferences?: { version: string; initializedVersion?: string; autoUpdate: boolean }
+  private startupPreferences?: StartupPreferences
   private startupInstallBlock: string | null = null
   private desktopState: {
     runtimeMode: RuntimeLaunchMode
@@ -144,7 +152,7 @@ export class InitializationService {
 
   /** 进程拥有启动任务；晚到的窗口读取快照并接回同一结果，包括失败。 */
   startDesktopStartup(
-    preferences: { version: string; initializedVersion?: string; autoUpdate: boolean },
+    preferences: StartupPreferences,
     onProgress?: InitializationProgressCallback,
     retry?: StartupRetry
   ): Promise<InitializationResult> {
@@ -190,7 +198,8 @@ export class InitializationService {
               const progress = (
                 message: string,
                 transfer?: RuntimeProgressEvent,
-                startupPlan?: StartupPlan
+                startupPlan?: StartupPlan,
+                runtimeStatus: string | undefined = transfer?.status
               ) =>
                 publish({
                   stage: 'dependency',
@@ -201,7 +210,7 @@ export class InitializationService {
                   status: 'running',
                   message,
                   runtimeStage: transfer?.stage,
-                  runtimeStatus: transfer?.status,
+                  runtimeStatus,
                   item: transfer?.item,
                   source: transfer?.source,
                   current: transfer?.current,
@@ -226,7 +235,10 @@ export class InitializationService {
                     signal.addEventListener('abort', abort, { once: true })
                     progress('', undefined, plan)
                   })
-                }
+                },
+                new StartupRetries(preferences.autoStart === true, () =>
+                  progress('正在重新尝试启动', undefined, undefined, 'retrying')
+                )
               )
               currentHandoff = handoff
               this.handoff = handoff
@@ -244,11 +256,14 @@ export class InitializationService {
                 if (this.handoffCompletion === handoffCompletion) this.handoffCompletion = undefined
               })
               const result = await completion
+              if (this.closing) return this.cancelledStartup()
               state.attempts.push({ attempt: 1, durationMs: performance.now() - startedAt, result })
               return result
             }
           } catch (error) {
+            if (this.closing) return this.cancelledStartup()
             this.startupInstallBlock = error instanceof Error ? error.message : String(error)
+            const retryable = !!currentHandoff && !!temporaryError(error)
             return {
               success: false,
               completedStages: [],
@@ -256,7 +271,8 @@ export class InitializationService {
               code: 'STARTUP_BLOCKED',
               ...currentHandoff?.installNotice,
               error: this.startupInstallBlock,
-              retryable: false,
+              retryable,
+              remediation: retryable ? ['retry', 'open-log'] : undefined,
             }
           }
         }
@@ -360,7 +376,11 @@ export class InitializationService {
       return this.desktopStartup ?? Promise.resolve({ success: true, completedStages: ['backend'] })
     this.resetDesktopStartup()
     this.startupInstallBlock = null
-    return this.startDesktopStartup(this.startupPreferences, onProgress, retry)
+    return this.startDesktopStartup(
+      { ...this.startupPreferences, autoStart: false },
+      onProgress,
+      retry
+    )
   }
 
   get managedHandoff() {

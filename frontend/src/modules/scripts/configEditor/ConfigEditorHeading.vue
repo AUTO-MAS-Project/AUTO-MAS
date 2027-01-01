@@ -2,7 +2,7 @@
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import DocLink from '@/core/ui/DocLink.vue'
-import { SCRIPT_METADATA } from '@/core/scripts/scriptMetadata'
+import { DEFAULT_SCRIPT_ICON } from '@/core/scripts/scriptMetadata'
 import { fallbackToMaaFWLogo } from '@/core/plugins/maafwProjectIcon'
 import {
   createDeclarativeI18n,
@@ -29,7 +29,7 @@ const docUrl = computed(() =>
       :src="logoSrc"
       :alt="scriptType"
       class="editor-hero-icon"
-      @error="fallbackToMaaFWLogo($event, SCRIPT_METADATA.General.logo)"
+      @error="fallbackToMaaFWLogo($event, DEFAULT_SCRIPT_ICON)"
     />
     <div class="editor-hero-meta">
       <h1>{{ title }}</h1>

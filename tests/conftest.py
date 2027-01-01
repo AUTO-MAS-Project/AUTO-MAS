@@ -6,6 +6,7 @@ from pathlib import Path
 
 # 默认只收集宿主测试。真实配套批次必须显式指定 tests/plugin_acceptance。
 collect_ignore = ["plugin_acceptance"]
+pytest_plugins = ["tests.support.config_loopback"]
 
 root = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(root / "plugins/auto_mas_core/src"))

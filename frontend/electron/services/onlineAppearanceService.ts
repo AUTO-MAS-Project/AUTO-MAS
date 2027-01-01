@@ -40,11 +40,11 @@ export interface OnlineAppearanceItem {
   publishedAt: string
   updatedAt: string
   installed: OnlineAppearanceInstalled | null
-  /** 发布版本有没有封面；分享站没给这个字段时为 false。 */
+  /** 发布版本有没有封面；AUTO-MAS 数据中心没给这个字段时为 false。 */
   hasCover: boolean
-  /** 分享站累计下载次数。 */
+  /** AUTO-MAS 数据中心累计下载次数。 */
   downloadCount?: number
-  /** 分享站标签名称列表。 */
+  /** AUTO-MAS 数据中心标签名称列表。 */
   tags?: string[]
 }
 
@@ -254,7 +254,7 @@ function hasControlChar(value: string): boolean {
   return [...value].some(char => char.charCodeAt(0) < 0x20 || char === '\u007f')
 }
 
-/** 分享站 file_key 只用作 URL 段，拒绝任何能改变路径或查询的字符。 */
+/** AUTO-MAS 数据中心 file_key 只用作 URL 段，拒绝任何能改变路径或查询的字符。 */
 export function isValidOnlineFileKey(value: unknown): value is string {
   return (
     typeof value === 'string' &&
@@ -487,18 +487,18 @@ export function createOnlineAppearanceService(
     new OnlineAppearanceError(
       'NETWORK',
       timedOut
-        ? '连接分享站超时，请稍后重试'
+        ? '连接AUTO-MAS 数据中心超时，请稍后重试'
         : interrupted
-          ? '与分享站的连接中断，请检查网络后重试'
-          : '无法连接分享站，请检查网络后重试'
+          ? '与AUTO-MAS 数据中心的连接中断，请检查网络后重试'
+          : '无法连接AUTO-MAS 数据中心，请检查网络后重试'
     )
 
   const statusError = (status: number, notFound: string): OnlineAppearanceError => {
     if (status === 404) return new OnlineAppearanceError('NOT_FOUND', notFound)
     if (status >= 500) {
-      return new OnlineAppearanceError('NETWORK', `分享站暂时不可用（HTTP ${status}），请稍后重试`)
+      return new OnlineAppearanceError('NETWORK', `AUTO-MAS 数据中心暂时不可用（HTTP ${status}），请稍后重试`)
     }
-    return new OnlineAppearanceError('BAD_RESPONSE', `分享站返回了异常响应（HTTP ${status}）`)
+    return new OnlineAppearanceError('BAD_RESPONSE', `AUTO-MAS 数据中心返回了异常响应（HTTP ${status}）`)
   }
 
   const cancelBody = (response: OnlineResponseLike | undefined): void => {
@@ -531,14 +531,14 @@ export function createOnlineAppearanceService(
         if (!location) throw new Error('缺少 Location')
         next = new URL(location, current)
       } catch {
-        throw new OnlineAppearanceError('BAD_RESPONSE', '分享站返回了无效的重定向')
+        throw new OnlineAppearanceError('BAD_RESPONSE', 'AUTO-MAS 数据中心返回了无效的重定向')
       }
       if (next.protocol !== 'https:' && (baseIsHttps || next.protocol !== 'http:')) {
-        logger.warn(`已拒绝分享站重定向: ${current} -> ${next.toString()}`)
-        throw new OnlineAppearanceError('BAD_RESPONSE', '分享站被重定向到了不安全的地址，已拒绝')
+        logger.warn(`已拒绝AUTO-MAS 数据中心重定向: ${current} -> ${next.toString()}`)
+        throw new OnlineAppearanceError('BAD_RESPONSE', 'AUTO-MAS 数据中心被重定向到了不安全的地址，已拒绝')
       }
       if (hops >= MAX_REDIRECTS) {
-        throw new OnlineAppearanceError('BAD_RESPONSE', '分享站重定向次数过多')
+        throw new OnlineAppearanceError('BAD_RESPONSE', 'AUTO-MAS 数据中心重定向次数过多')
       }
       current = next.toString()
     }
@@ -560,7 +560,7 @@ export function createOnlineAppearanceService(
         () => timedOut
       )
       if (response.status !== 200) throw statusError(response.status, notFound)
-      if (!response.body) throw new OnlineAppearanceError('BAD_RESPONSE', '分享站返回了空响应')
+      if (!response.body) throw new OnlineAppearanceError('BAD_RESPONSE', 'AUTO-MAS 数据中心返回了空响应')
       const reader = response.body.getReader()
       const chunks: Buffer[] = []
       let total = 0
@@ -576,7 +576,7 @@ export function createOnlineAppearanceService(
         total += chunk.value.byteLength
         if (total > settings.metadataBytes) {
           void reader.cancel().catch(() => undefined)
-          throw new OnlineAppearanceError('BAD_RESPONSE', '分享站返回的数据过大')
+          throw new OnlineAppearanceError('BAD_RESPONSE', 'AUTO-MAS 数据中心返回的数据过大')
         }
         chunks.push(Buffer.from(chunk.value))
       }
@@ -588,10 +588,10 @@ export function createOnlineAppearanceService(
             .replace(/^\uFEFF/, '')
         )
       } catch {
-        throw new OnlineAppearanceError('BAD_RESPONSE', '分享站返回的数据无法解析')
+        throw new OnlineAppearanceError('BAD_RESPONSE', 'AUTO-MAS 数据中心返回的数据无法解析')
       }
       if (!isPlainObject(envelope) || envelope.code !== 0 || !('data' in envelope)) {
-        throw new OnlineAppearanceError('BAD_RESPONSE', '分享站返回的数据格式不正确')
+        throw new OnlineAppearanceError('BAD_RESPONSE', 'AUTO-MAS 数据中心返回的数据格式不正确')
       }
       return envelope.data
     } catch (error) {
@@ -684,7 +684,7 @@ export function createOnlineAppearanceService(
   /** 单个版本字段不合法时丢弃该版本；版本号重复则整个列表视为异常。 */
   const mapVersions = (data: unknown, fileKey: string): OnlineAppearanceVersion[] => {
     if (!Array.isArray(data)) {
-      throw new OnlineAppearanceError('BAD_RESPONSE', '分享站返回的版本列表格式不正确')
+      throw new OnlineAppearanceError('BAD_RESPONSE', 'AUTO-MAS 数据中心返回的版本列表格式不正确')
     }
     const versions: OnlineAppearanceVersion[] = []
     const seen = new Set<number>()
@@ -706,7 +706,7 @@ export function createOnlineAppearanceService(
         continue
       }
       if (seen.has(versionNo)) {
-        throw new OnlineAppearanceError('BAD_RESPONSE', '分享站返回的版本列表有重复版本号')
+        throw new OnlineAppearanceError('BAD_RESPONSE', 'AUTO-MAS 数据中心返回的版本列表有重复版本号')
       }
       seen.add(versionNo)
       versions.push({
@@ -724,7 +724,7 @@ export function createOnlineAppearanceService(
 
   const fetchVersions = async (fileKey: string): Promise<OnlineAppearanceVersion[]> =>
     mapVersions(
-      await requestJson(`${fileUrl(fileKey)}/versions`, '分享站上找不到这个外观包'),
+      await requestJson(`${fileUrl(fileKey)}/versions`, 'AUTO-MAS 数据中心上找不到这个外观包'),
       fileKey
     )
 
@@ -783,7 +783,7 @@ export function createOnlineAppearanceService(
         { signal: controller.signal, headers: { Accept: 'application/octet-stream' } },
         () => timedOut
       )
-      if (response.status !== 200) throw statusError(response.status, '分享站上找不到这个版本')
+      if (response.status !== 200) throw statusError(response.status, 'AUTO-MAS 数据中心上找不到这个版本')
       const declared = response.headers.get('content-length')
       if (declared !== null && /^\d+$/.test(declared.trim()) && Number(declared) > limit) {
         throw new OnlineAppearanceError(
@@ -791,7 +791,7 @@ export function createOnlineAppearanceService(
           `资源包超过 ${ASSET_CATEGORY_LIMITS[kind].archiveBytes / 1024 / 1024} MiB 上限`
         )
       }
-      if (!response.body) throw new OnlineAppearanceError('BAD_RESPONSE', '分享站返回了空响应')
+      if (!response.body) throw new OnlineAppearanceError('BAD_RESPONSE', 'AUTO-MAS 数据中心返回了空响应')
       reader = response.body.getReader()
       fs.mkdirSync(path.dirname(partPath), { recursive: true })
       handle = await fs.promises.open(partPath, 'wx')
@@ -818,7 +818,7 @@ export function createOnlineAppearanceService(
         if (bytes > expectedBytes) {
           throw new OnlineAppearanceError(
             'CHECKSUM_MISMATCH',
-            '下载内容比分享站登记的大小更大，已停止下载'
+            '下载内容比AUTO-MAS 数据中心登记的大小更大，已停止下载'
           )
         }
         hash.update(chunk.value)
@@ -865,9 +865,9 @@ export function createOnlineAppearanceService(
     url.searchParams.set('page_size', String(pageSize))
     if (keyword) url.searchParams.set('keyword', keyword)
     try {
-      const data = await requestJson(url.toString(), '分享站上找不到外观分类')
+      const data = await requestJson(url.toString(), 'AUTO-MAS 数据中心上找不到外观分类')
       if (!isPlainObject(data) || !Array.isArray(data.items)) {
-        throw new OnlineAppearanceError('BAD_RESPONSE', '分享站返回的列表格式不正确')
+        throw new OnlineAppearanceError('BAD_RESPONSE', 'AUTO-MAS 数据中心返回的列表格式不正确')
       }
       const sources = readAppearanceSources(options.userDataPath(), logger, kind)
       const items = data.items
@@ -898,12 +898,12 @@ export function createOnlineAppearanceService(
     if (!isValidOnlineFileKey(fileKey)) return invalidArgument('外观包标识无效')
     try {
       const [data, versions] = await Promise.all([
-        requestJson(fileUrl(fileKey), '分享站上找不到这个外观包'),
+        requestJson(fileUrl(fileKey), 'AUTO-MAS 数据中心上找不到这个外观包'),
         fetchVersions(fileKey),
       ])
       const item = mapItem(data, readAppearanceSources(options.userDataPath(), logger, kind))
       if (!item || item.fileKey !== fileKey) {
-        throw new OnlineAppearanceError('BAD_RESPONSE', '分享站返回的外观信息格式不正确')
+        throw new OnlineAppearanceError('BAD_RESPONSE', 'AUTO-MAS 数据中心返回的外观信息格式不正确')
       }
       return { success: true, item, versions }
     } catch (error) {
@@ -942,7 +942,7 @@ export function createOnlineAppearanceService(
       const versions = await fetchVersions(fileKey)
       const version = versions.find(item => item.versionNo === pinnedVersion)
       if (!version) {
-        throw new OnlineAppearanceError('NOT_FOUND', '分享站上找不到这个版本')
+        throw new OnlineAppearanceError('NOT_FOUND', 'AUTO-MAS 数据中心上找不到这个版本')
       }
       if (version.fileSize > ASSET_CATEGORY_LIMITS[kind].archiveBytes) {
         throw new OnlineAppearanceError(
@@ -1186,7 +1186,7 @@ export function createOnlineAppearanceService(
       if (declared !== null && /^\d+$/.test(declared.trim()) && Number(declared) > limit) {
         throw new OnlineAppearanceError('TOO_LARGE', `封面超过 ${limitText} 上限`)
       }
-      if (!response.body) throw new OnlineAppearanceError('BAD_RESPONSE', '分享站返回了空响应')
+      if (!response.body) throw new OnlineAppearanceError('BAD_RESPONSE', 'AUTO-MAS 数据中心返回了空响应')
       reader = response.body.getReader()
       const chunks: Buffer[] = []
       let total = 0
@@ -1210,7 +1210,7 @@ export function createOnlineAppearanceService(
       if (!mime) {
         throw new OnlineAppearanceError(
           'BAD_RESPONSE',
-          '分享站返回的封面不是 PNG、JPEG 或 WebP 图片'
+          'AUTO-MAS 数据中心返回的封面不是 PNG、JPEG 或 WebP 图片'
         )
       }
       return `data:${mime};base64,${data.toString('base64')}`

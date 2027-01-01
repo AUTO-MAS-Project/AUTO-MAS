@@ -10,7 +10,7 @@ export const MY_APPEARANCE_COVER_CONCURRENCY = 3
 const UNAUTHORIZED = 401
 
 /**
- * 当前账号在分享站上的外观（「我的主题」页、上传对话框和详情页共用一份）。
+ * 当前账号在数据中心上的外观（「我的主题」页、上传对话框和详情页共用一份）。
  * 封面取的是最新版本的，待审核、被驳回的版本也能看到。
  */
 export function useMyAppearances(
@@ -21,7 +21,7 @@ export function useMyAppearances(
   } = {}
 ) {
   const logger = window.electronAPI.getLogger('主题商店')
-  const { listMyAppearances, getMyAppearanceCover, updateMyAppearanceDescription } = useShareApi()
+  const { listMyAppearances, getMyAppearanceCover, updateMyFileDescription } = useShareApi()
 
   const items = ref<MyAppearanceItem[]>([])
   const loading = ref(false)
@@ -124,7 +124,7 @@ export function useMyAppearances(
     fileId: number,
     description: string
   ): Promise<{ ok: true } | { ok: false; message: string }> => {
-    const result = await updateMyAppearanceDescription(fileId, description)
+    const result = await updateMyFileDescription(fileId, description)
     if (!result.ok) {
       logger.warn(`修改外观简介失败: ${fileId}，${result.code} ${result.message}`)
       if (result.code === UNAUTHORIZED) options.onUnauthorized?.()

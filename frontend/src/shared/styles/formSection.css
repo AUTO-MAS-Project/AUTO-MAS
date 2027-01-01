@@ -48,60 +48,6 @@
   background: var(--ant-color-primary);
 }
 
-.section-header--compact {
-  justify-content: flex-start;
-  margin-bottom: 12px;
-  border-bottom-width: 1px;
-}
-
-.section-header--compact h3 {
-  gap: 8px;
-  font-size: 15px;
-}
-
-.section-header--compact h3::before {
-  height: 15px;
-  background: var(--ant-color-primary);
-}
-
-.section-header-actions {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-
-/* 嵌在表单分区内部的子配置块标题（如 日志预处理）：
-   级别介于 .section-header（20px + 通栏分隔线）与表单标签（14px）之间；
-   不带通栏分隔线——子块后面紧跟着普通表单行时，不会被误读进子块的范围 */
-.sub-section-header {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  gap: 12px;
-  margin-bottom: 16px;
-  padding: 8px 12px;
-  border: 1px solid var(--ant-color-border-secondary);
-  border-radius: 8px;
-  background: var(--ant-color-fill-quaternary);
-}
-
-.sub-section-header h3 {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  margin: 0;
-  font-size: 14px;
-  font-weight: 600;
-  color: var(--ant-color-text);
-}
-
-/* 开关右侧的补充说明文案 */
-.switch-description {
-  margin-left: 12px;
-  font-size: 13px;
-  color: var(--ant-color-text-secondary);
-}
-
 /* 用户编辑卡片的末项由卡片内边距留白，避免叠加分区和表单尾距。 */
 .user-edit-content .config-form > .form-section:last-child,
 .user-edit-content .config-form > .form-section:last-child > .ant-row:last-child .ant-form-item {

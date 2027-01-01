@@ -153,6 +153,13 @@ if not Config.managed_configs_loaded():
 
   只有它为真时，按托管集合回答「不在了」才算数。插件可能早于托管集合完成激活便启动维护任务，因此每轮清理前仍须确认加载状态；尚未完成时跳过清理，不根据未就绪的集合删除外部资源。
 
+## 在 AUTO-MAS 数据中心共享
+
+- 插件面板从 `@auto-mas/blocks` 引入 `DataCenterAccount`。它与设置、资源商店共用登录会话，`change` 事件只返回当前用户名，未登录时为空。切换账号后清空原账号的资源选择。页面卸载时由宿主继续等待浏览器确认。
+- Python 使用 `from auto_mas_core import data_center`。按 `category_key` 调用 `list_public_files` 和 `download_public_json` 匿名浏览、下载指定版本，调用 `list_my_files` 分页获取本人资源。公开 JSON 默认上限为 2 MiB。
+- 公开前由插件生成可共享的内容，检查隐私风险并让用户确认。调用 `publish_file` 时传入确认时的 `username`、分类、名称、简介、更新说明和文件内容。新资源省略 `file_id`，追加版本时传入本人的同项目、同分类资源 ID。异常通过 `data_center.DataCenterError` 返回，宿主负责校验账号和发送凭据。
+- 此入口替代 `auto_mas_core.host.services` 过去导出的 `ConfigCenter`、`ConfigCenterError` 和 `config_center`。使用旧入口的插件需要随宿主更新，插件无需自行申请、轮询或取消授权。
+
 ## 宿主服务与通知
 
 - `auto_mas_core.services` 导出宿主的 `BackgroundTaskManager`、`Downloads`、`Notify` 与 `run_in_worker`。

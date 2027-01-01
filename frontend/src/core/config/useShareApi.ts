@@ -4,18 +4,15 @@ import { ref } from 'vue'
 import {
   ApiError,
   Service,
-  type ShareAppearanceMineItem,
+  type ShareFileItem,
   type ShareAppearanceUploadItem,
   ShareAppearanceUploadOut,
   ShareAppearanceUploadIn,
   ShareAppearanceCategoryIn,
   type ShareAuthStatusOut,
-  type ShareRiskItem,
 } from '@/api'
 import { translate as t } from '@/core/i18n'
 import type { AppearanceCategory } from '@/core/types/mascotPack'
-
-export type { ShareRiskItem }
 
 /** 当前登录账号在本机的外观上传记录，用于下次给同一外观发新版本。 */
 export interface AppearanceUploadRecord {
@@ -27,6 +24,7 @@ export interface AppearanceUploadRecord {
 }
 
 export interface AppearanceUploadPayload {
+  username: string
   categoryKey?: AppearanceCategory
   zipPath: string
   displayName: string
@@ -34,7 +32,7 @@ export interface AppearanceUploadPayload {
   changeNote: string
   /** 已上传文件的 ID；传了就给那个文件发新版本。 */
   fileId?: number | null
-  /** 封面来源：package 包里的 preview，custom 用 coverPath，inherit 沿用分享站上的封面（只能发新版本）。 */
+  /** 封面来源：package 包里的 preview，custom 用 coverPath，inherit 沿用数据中心上的封面（只能发新版本）。 */
   coverMode: AppearanceCoverMode
   /** 封面图片路径，coverMode 为 custom 时使用。 */
   coverPath?: string | null
@@ -42,7 +40,7 @@ export interface AppearanceUploadPayload {
 
 export type AppearanceCoverMode = 'package' | 'custom' | 'inherit'
 
-/** 分享站拒绝上传的类别：待审核数超限、名称被占用或内容未变、超过体积上限。 */
+/** 数据中心拒绝上传的类别：待审核数超限、名称被占用或内容未变、超过体积上限。 */
 export type AppearanceUploadRejection =
   | 'pendingLimit'
   | 'conflict'
@@ -51,7 +49,7 @@ export type AppearanceUploadRejection =
 
 export type MyAppearanceReviewStatus = 'pending' | 'approved' | 'rejected'
 
-/** 当前账号在分享站上的一个外观（含待审核、被驳回的）。 */
+/** 当前账号在数据中心上的一个外观（含待审核、被驳回的）。 */
 export interface MyAppearanceItem {
   categoryKey?: AppearanceCategory
   fileId: number
@@ -67,7 +65,7 @@ export interface MyAppearanceItem {
   updatedAt: string
 }
 
-/** code 沿用后端：401 未登录或已过期，其余为分享站状态码或本地错误。 */
+/** code 沿用后端：401 未登录或已过期，其余为数据中心状态码或本地错误。 */
 export type ShareCallResult<T> =
   | { ok: true; data: T }
   | { ok: false; code: number; message: string }
@@ -81,7 +79,7 @@ export interface AppearanceUploadData {
   appearanceId: string
 }
 
-/** code 沿用后端：400 外观包不合法、401 未登录或已过期、409/413/429 分享站拒绝、503 网络失败。 */
+/** code 沿用后端：400 外观包不合法、401 未登录或已过期、409/413/429 数据中心拒绝、503 网络失败。 */
 export type AppearanceUploadResult =
   | { ok: true; data: AppearanceUploadData }
   | { ok: false; code: number; message: string; reason?: AppearanceUploadRejection }
@@ -102,7 +100,7 @@ const apiErrorMessage = (err: unknown, fallback: string): { code: number; messag
   return { code: 0, message: err instanceof Error ? err.message : fallback }
 }
 
-const toMyAppearance = (item: ShareAppearanceMineItem): MyAppearanceItem => ({
+const toMyAppearance = (item: ShareFileItem): MyAppearanceItem => ({
   fileId: item.fileId,
   fileKey: item.fileKey ?? '',
   displayName: item.displayName ?? '',
@@ -125,6 +123,7 @@ export interface ShareAuthState {
   userCode: string
   verificationUri: string
   interval: number
+  expiresIn: number
   message: string
 }
 
@@ -135,6 +134,7 @@ export const IDLE_SHARE_AUTH: ShareAuthState = {
   userCode: '',
   verificationUri: '',
   interval: 5,
+  expiresIn: 0,
   message: '',
 }
 
@@ -148,6 +148,7 @@ const toAuthState = (response: ShareAuthStatusOut): ShareAuthState => ({
   userCode: response.userCode ?? '',
   verificationUri: response.verificationUri ?? '',
   interval: response.interval ?? 5,
+  expiresIn: response.expiresIn ?? 0,
   message: RESULT_STATUSES.includes(response.authStatus) ? (response.message ?? '') : '',
 })
 
@@ -174,12 +175,12 @@ export function useShareApi() {
     try {
       const response = await call()
       if (response.code !== 200) {
-        error.value = response.message || t('core.edit.share.startFailed')
+        error.value = response.message || t('core.dataCenter.account.startFailed')
         return null
       }
       return toAuthState(response)
     } catch (err) {
-      error.value = err instanceof Error ? err.message : t('core.edit.share.startFailed')
+      error.value = err instanceof Error ? err.message : t('core.dataCenter.account.startFailed')
       return null
     }
   }
@@ -200,61 +201,11 @@ export function useShareApi() {
     }
   }
 
-  // 轮询不占用变更队列，慢轮询期间仍可取消；后端会丢弃过期设备会话的结果。
-  const pollShareAuth = () => runAuthCall(() => Service.pollShareAuthApiShareAuthPollPost())
+  const logoutShareAuth = () =>
+    queueShareAuthAction(() => runAuthCall(() => Service.logoutShareAuthApiShareAuthLogoutPost()))
 
   const cancelShareAuth = () =>
     queueShareAuthAction(() => runAuthCall(() => Service.cancelShareAuthApiShareAuthCancelPost()))
-
-  // 分享前检查：返回自动脱敏后仍然可疑的配置项，由用户确认
-  const inspectShare = async (
-    scriptId: string,
-    configName: string
-  ): Promise<ShareRiskItem[] | null> => {
-    error.value = null
-    try {
-      const response = await Service.inspectScriptShareApiScriptsShareInspectPost({
-        scriptId,
-        config_name: configName,
-      })
-      if (response.code !== 200) {
-        error.value = response.message || t('core.edit.share.preflightFailed')
-        return null
-      }
-      return response.risks ?? []
-    } catch (err) {
-      error.value = err instanceof Error ? err.message : t('core.edit.share.preflightFailed')
-      return null
-    }
-  }
-
-  const uploadShare = async (payload: {
-    scriptId: string
-    configName: string
-    description: string
-    acknowledged: boolean
-  }): Promise<boolean> => {
-    loading.value = true
-    error.value = null
-    try {
-      const response = await Service.uploadScriptToWebApiScriptsUploadWebPost({
-        scriptId: payload.scriptId,
-        config_name: payload.configName,
-        description: payload.description,
-        acknowledged: payload.acknowledged,
-      })
-      if (response.code !== 200) {
-        error.value = response.message || t('core.edit.uploadFailedCheckYour')
-        return false
-      }
-      return true
-    } catch (err) {
-      error.value = err instanceof Error ? err.message : t('core.edit.uploadFailedCheckYour')
-      return false
-    } finally {
-      loading.value = false
-    }
-  }
 
   // 外观包上传：失败不抛异常，把状态码和可展示的原因交给调用方决定怎么提示
   const uploadAppearance = async (
@@ -276,6 +227,7 @@ export function useShareApi() {
                       : ShareAppearanceUploadIn.categoryKey.THEME,
                 }
               : {}),
+            username: payload.username,
             zipPath: payload.zipPath,
             displayName: payload.displayName,
             description: payload.description,
@@ -344,7 +296,7 @@ export function useShareApi() {
     }
   }
 
-  /** 当前账号在分享站上的全部外观；失败时把状态码交给调用方（401 要刷新登录状态）。 */
+  /** 当前账号在数据中心上的全部外观；失败时把状态码交给调用方（401 要刷新登录状态）。 */
   const listMyAppearances = async (
     categoryKey?: AppearanceCategory
   ): Promise<ShareCallResult<MyAppearanceItem[]>> => {
@@ -390,7 +342,7 @@ export function useShareApi() {
   }
 
   /**
-   * 不带封面发新版本时分享站会沿用的那张封面（最近一个未被驳回且带封面的版本）；
+   * 不带封面发新版本时数据中心会沿用的那张封面（最近一个未被驳回且带封面的版本）；
    * 没有可沿用的封面时 code 为 404。
    */
   const getInheritableAppearanceCover = async (
@@ -413,16 +365,15 @@ export function useShareApi() {
     }
   }
 
-  const updateMyAppearanceDescription = async (
+  const updateMyFileDescription = async (
     fileId: number,
     description: string
   ): Promise<ShareCallResult<MyAppearanceItem>> => {
     try {
-      const response =
-        await Service.updateMyShareAppearanceDescriptionApiShareAppearanceDescriptionPost({
-          fileId,
-          description,
-        })
+      const response = await Service.updateMyShareFileDescriptionApiShareFilesDescriptionPost({
+        fileId,
+        description,
+      })
       if (response.code !== 200 || !response.data) {
         return {
           ok: false,
@@ -441,15 +392,13 @@ export function useShareApi() {
     error,
     getShareAuthStatus,
     startShareAuth,
-    pollShareAuth,
+    logoutShareAuth,
     cancelShareAuth,
-    inspectShare,
-    uploadShare,
     uploadAppearance,
     listAppearanceUploads,
     listMyAppearances,
     getMyAppearanceCover,
     getInheritableAppearanceCover,
-    updateMyAppearanceDescription,
+    updateMyFileDescription,
   }
 }

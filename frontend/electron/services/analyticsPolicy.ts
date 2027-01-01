@@ -7,7 +7,6 @@ const script = [
   'SRC',
   'MaaEnd',
   'HSR',
-  'General',
   'BAAH',
   'MaaFW',
   'M9A',
@@ -256,14 +255,7 @@ const schemas: Record<AnalyticsEventName, Record<string, readonly string[]>> = {
   },
   plan_manage_finished: {
     action: ['create', 'delete', 'rename', 'reorder'],
-    plan_type: [
-      'MaaPlanConfig',
-      'MaaEndPlanConfig',
-      'MSSPlanConfig',
-      'UniversalPlanConfig',
-      'multi',
-      'unknown',
-    ],
+    plan_type: ['MaaPlanConfig', 'MaaEndPlanConfig', 'MSSPlanConfig', 'multi', 'unknown'],
     count_bucket: ['0', '1', '2-5', '6-20', '20+'],
     outcome: ['success', 'failure'],
     duration_bucket: duration,

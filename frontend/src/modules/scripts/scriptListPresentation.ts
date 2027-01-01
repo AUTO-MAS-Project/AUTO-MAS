@@ -1,6 +1,6 @@
 import { createDeclarativeI18n } from '@/plugin-panel/declarative/declarativeI18n'
 import { i18n, normalizeLocale, translate as t } from '@/core/i18n'
-import { SCRIPT_METADATA } from '@/core/scripts/scriptMetadata'
+import { DEFAULT_SCRIPT_ICON } from '@/core/scripts/scriptMetadata'
 import type { ScriptListItem, ScriptListUser } from '@/modules/scripts/scriptListModel'
 import {
   isMaaFWFamily,
@@ -10,7 +10,7 @@ import {
   type MaaFWFamilyType,
 } from '@/core/scripts/maafwFamily'
 import { buildMaaFWScriptIconUrl } from '@/core/plugins/maafwProjectIcon'
-export const getScriptLogo = () => SCRIPT_METADATA.General.logo
+export const getScriptLogo = () => DEFAULT_SCRIPT_ICON
 
 /** MaaFW 家族的头像：M9A、MSS 用适配条目上的图标；通用 MFW 用项目自己的图标，取不到由调用方回退 */
 export const getMaaFWScriptLogo = (

@@ -4,6 +4,7 @@
 /* eslint-disable */
 import type { HistoryAttachment } from './HistoryAttachment';
 import type { HistoryCounterStatistic } from './HistoryCounterStatistic';
+import type { HistoryDropSummary } from './HistoryDropSummary';
 import type { HistoryKeyedSnapshotStatistic } from './HistoryKeyedSnapshotStatistic';
 import type { HistorySnapshotStatistic } from './HistorySnapshotStatistic';
 import type { HistoryStorageIssue } from './HistoryStorageIssue';
@@ -20,6 +21,7 @@ export type HistoryDetail = {
     storage_errors?: Array<HistoryStorageIssue>;
     log_path?: (string | null);
     has_log_fallback?: boolean;
+    drop_summary?: Array<HistoryDropSummary>;
     log_content?: (string | null);
     log_available?: boolean;
     log_unavailable_reason?: (string | null);
