@@ -38,9 +38,12 @@ import { isApplicationWindowSender } from './analyticsHandlers'
 import { createHmac } from 'node:crypto'
 import { desktopSessionControlToken } from '../services/desktopSessionControl'
 import { getLocalApiEndpoint } from './initializationHandlers'
-import { createSessionPreviewWindow } from '../services/sessionPreviewWindow'
 import {
-  guardSessionPreviewClose,
+  bindSessionPreviewLifecycle,
+  createSessionPreviewWindow,
+  revealSessionPreview,
+} from '../services/sessionPreviewWindow'
+import {
   previewHostRequest,
   retirePreviewWindow,
   PreviewReleased,
@@ -706,9 +709,7 @@ export function registerDesktopSession(
       }
       trayHidden = false
       preview.setSkipTaskbar(false)
-      if (preview.isMinimized()) preview.restore()
-      preview.show()
-      preview.focus()
+      revealSessionPreview(preview)
       updateBounds()
       updateWindowState()
       tray.refresh()
@@ -746,29 +747,28 @@ export function registerDesktopSession(
         () => {}
       )
     })
-    guardSessionPreviewClose(
-      window,
-      () => previewFinalized,
-      () => confirmClose()
-    )
-    window.webContents.on('render-process-gone', () => {
-      if (preview === window) finishAutoConnect('failed')
+    bindSessionPreviewLifecycle(window, {
+      released: () => previewFinalized,
+      requestClose: () => confirmClose(),
+      rendererGone: () => {
+        if (preview === window) finishAutoConnect('failed')
+      },
+      unresponsive: () => setRendererResponsive(window, false),
+      responsive: () => setRendererResponsive(window, true),
+      closed: () => {
+        if (retiring === window) {
+          retiring = null
+          retryRetiring = undefined
+        }
+        if (preview === window) {
+          preview = null
+          trayHidden = false
+          tray.refresh()
+          pending.length = 0
+          finishAutoConnect('cancelled')
+        }
+      },
     })
-    window.on('closed', () => {
-      if (retiring === window) {
-        retiring = null
-        retryRetiring = undefined
-      }
-      if (preview === window) {
-        preview = null
-        trayHidden = false
-        tray.refresh()
-        pending.length = 0
-        finishAutoConnect('cancelled')
-      }
-    })
-    window.on('unresponsive', () => setRendererResponsive(window, false))
-    window.on('responsive', () => setRendererResponsive(window, true))
     window.on('move', updateBounds)
     window.on('resize', updateBounds)
     window.on('minimize', updateWindowState)

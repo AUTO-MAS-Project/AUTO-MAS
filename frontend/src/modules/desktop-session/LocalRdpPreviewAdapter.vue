@@ -12,16 +12,17 @@ import type {
   LocalRdpPreviewState,
   LocalRdpPreviewTarget,
 } from '../../../electron/services/localRdpPreviewProtocol'
-import SessionPreviewFrame from './SessionPreviewFrame.vue'
-import SessionPreviewControl from './SessionPreviewControl.vue'
+import SessionPreviewWindow from './SessionPreviewWindow.vue'
+import { useSessionPreviewBounds } from './useSessionPreviewBounds'
+import { useSessionPreviewControl } from './useSessionPreviewControl'
 
 const api = (window as Window & { rdpToolbar?: LocalRdpPreviewBridge }).rdpToolbar
 const state = shallowRef<LocalRdpPreviewState>()
-const preview = ref<InstanceType<typeof SessionPreviewFrame>>()
+const preview = ref<InstanceType<typeof SessionPreviewWindow>>()
 const busy = ref(false)
 const picker = ref(false)
 const restoring = ref(false)
-const error = ref<'task' | 'control' | 'close'>()
+const error = ref<'task' | 'close'>()
 const taskErrorCode = ref('')
 const taskErrorText = computed(() => {
   const labels = state.value?.labels
@@ -30,8 +31,11 @@ const taskErrorText = computed(() => {
     ? labels.taskErrors[taskErrorCode.value]
     : labels.taskFailed
 })
-const showMasHint = ref(false)
-let hintTimer: ReturnType<typeof setTimeout> | undefined
+const { controlNotice, changeControlMode, clearControlNotice } = useSessionPreviewControl(
+  () => state.value?.mode,
+  // 取消接管时主进程返回空值，切换失败则拒绝请求。
+  async mode => (await api?.control(mode)) ?? 'cancelled'
+)
 const prompt = shallowRef<PreviewPrompt>()
 const promptOpen = ref(false)
 let answer: PreviewAnswer = 'cancel'
@@ -95,18 +99,13 @@ watchEffect(() => {
 })
 
 let timer: ReturnType<typeof setInterval> | undefined
-let frame = 0
-let lastBounds = ''
 let stateRequest = 0
-function reportBounds() {
-  if (frame || !api) return
-  frame = requestAnimationFrame(() => {
-    frame = 0
-    const rect = preview.value?.viewport?.getBoundingClientRect()
-    if (!rect) return
+const { reportBounds } = useSessionPreviewBounds(
+  () => preview.value?.viewport,
+  rect => {
     const x = Math.ceil(rect.left)
     const y = Math.ceil(rect.top)
-    const bounds = {
+    return {
       x,
       y,
       width: Math.floor(rect.right) - x,
@@ -114,15 +113,9 @@ function reportBounds() {
       clientWidth: document.documentElement.clientWidth,
       clientHeight: document.documentElement.clientHeight,
     }
-    const key = JSON.stringify(bounds)
-    if (key !== lastBounds && bounds.width > 0 && bounds.height > 0) {
-      lastBounds = key
-      void api.bounds(bounds).catch(() => {
-        if (lastBounds === key) lastBounds = ''
-      })
-    }
-  })
-}
+  },
+  bounds => api?.bounds(bounds)
+)
 
 async function refresh() {
   if (!api) return
@@ -137,18 +130,18 @@ async function refresh() {
   }
 }
 
-async function act(action: () => Promise<void>, kind: 'task' | 'control' = 'task') {
+async function act(action: () => Promise<void>) {
   if (busy.value) return
   busy.value = true
   stateRequest++
   error.value = undefined
   taskErrorCode.value = ''
-  showMasHint.value = false
+  clearControlNotice()
   try {
     await action()
   } catch (cause) {
-    if (kind === 'task') taskErrorCode.value = String(cause).split(': ').at(-1) ?? ''
-    error.value = kind
+    taskErrorCode.value = String(cause).split(': ').at(-1) ?? ''
+    error.value = 'task'
   } finally {
     await refresh()
     busy.value = false
@@ -157,16 +150,7 @@ async function act(action: () => Promise<void>, kind: 'task' | 'control' = 'task
 
 function changeMode(mode: LocalRdpPreviewMode) {
   if (!api || locked.value || state.value?.mode === mode) return
-  void act(async () => {
-    const confirmed = await api.control(mode)
-    if (confirmed === 'mas') {
-      showMasHint.value = true
-      clearTimeout(hintTimer)
-      hintTimer = setTimeout(() => {
-        showMasHint.value = false
-      }, 6000)
-    }
-  }, 'control')
+  void act(() => changeControlMode(mode))
 }
 
 function openPicker() {
@@ -224,10 +208,8 @@ onMounted(() => {
 
 onBeforeUnmount(() => {
   unsubscribe?.()
-  clearTimeout(hintTimer)
   stateRequest++
   clearInterval(timer)
-  cancelAnimationFrame(frame)
   media.removeEventListener('change', systemThemeChanged)
   window.removeEventListener('resize', reportBounds)
 })
@@ -235,48 +217,40 @@ onBeforeUnmount(() => {
 
 <template>
   <ConfigProvider :theme="palette">
-    <SessionPreviewFrame
+    <SessionPreviewWindow
       ref="preview"
       class="local-preview"
       :status="state?.mode ? 'success' : 'default'"
       :text="status"
       :size="state?.mode ? state.size : undefined"
+      :control="
+        state?.mode
+          ? {
+              mode: state.mode,
+              masLabel: state.labels.controlMas,
+              manualLabel: state.labels.controlManual,
+              masHint: state.labels.switchToMas,
+              manualHint: state.labels.switchToManual,
+              failure: state.labels.controlFailed,
+              disabled: locked,
+              notice: picker ? undefined : controlNotice,
+            }
+          : undefined
+      "
+      :warning="
+        state && error && !picker
+          ? error === 'close'
+            ? state.labels.dialog.failed
+            : taskErrorText
+          : undefined
+      "
+      @change="changeMode"
       @resize="reportBounds"
     >
       <template v-if="state" #actions>
-        <SessionPreviewControl
-          v-if="state.mode"
-          :mode="state.mode"
-          :mas-label="state.labels.controlMas"
-          :manual-label="state.labels.controlManual"
-          :mas-hint="state.labels.switchToMas"
-          :manual-hint="state.labels.switchToManual"
-          :disabled="locked"
-          @change="changeMode"
-        />
         <Button :disabled="locked" @click="openPicker">{{ state.labels.runOnce }}</Button>
       </template>
-      <template #alerts>
-        <Alert
-          v-if="state && error && !picker"
-          type="warning"
-          show-icon
-          :message="
-            error === 'control'
-              ? state.labels.controlFailed
-              : error === 'close'
-                ? state.labels.dialog.failed
-                : taskErrorText
-          "
-        />
-        <Alert
-          v-else-if="showMasHint && state?.mode === 'mas'"
-          type="info"
-          show-icon
-          :message="state.labels.switchToMas"
-        />
-      </template>
-    </SessionPreviewFrame>
+    </SessionPreviewWindow>
     <AppModal
       v-if="state"
       v-model:open="picker"
