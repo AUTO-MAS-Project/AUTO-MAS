@@ -1,17 +1,28 @@
-"""分身登录期间临时抑制当前用户（HKCU）自启，并在退出、超时或下次启动时恢复。"""
+"""新建同账号分身时临时关停自启，超时、失败或取消时按原值恢复。"""
 
+# 部分自启动抑制和恢复机制参考 batvbs/DesktopTwin 项目 https://github.com/batvbs/DesktopTwin
+# 参考 v0.6.1 StartupSnoozeService.cs、ExplorerRunPolicyStore.cs 的时序与四项策略。
+# 只修改策略及启动批准状态，不移动启动目录文件，不删除 RunOnce 登记。
 import base64
 import json
 import os
+import re
 import struct
 import time
 import winreg
+from functools import partial
 from pathlib import Path
 from typing import Any
+from uuid import uuid4
 
 import psutil
 from win32com.shell import shell, shellcon
 
+from app.utils.windows.host import IS_ELEVATED
+
+from . import startup_extensions, startup_packages, startup_sources
+from . import startup_recovery as recovery
+from .credentials import current_identity
 from .native import process_session
 
 _GRACE = 180
@@ -22,7 +33,14 @@ _FOLDER = (
     r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\StartupFolder"
 )
 _JOURNAL = r"Software\AUTO-MAS\DesktopSession\StartupGuard"
-_JOURNAL_VALUE = "Pending"
+_HIVES = {"user": winreg.HKEY_CURRENT_USER, "machine": winreg.HKEY_LOCAL_MACHINE}
+_TARGETS = (
+    ("user", _POLICY, "DisableCurrentUserRun"),
+    ("user", _POLICY, "DisableCurrentUserRunOnce"),
+    ("user", _CLICK, "DisableClickToDo"),
+    ("machine", _POLICY, "DisableLocalMachineRun"),
+    ("machine", _POLICY, "DisableLocalMachineRunOnce"),
+)
 
 
 def login_time() -> float:
@@ -36,12 +54,14 @@ def login_time() -> float:
                     times.append(proc.create_time())
             except (OSError, psutil.Error):
                 continue
-    return min(times) if times else psutil.boot_time()
+    return min(times) if times else time.time()
 
 
-def _read(path: str, name: str) -> list[Any] | None:
+def _read(hive: str, path: str, name: str) -> list[Any] | None:
     try:
-        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, path) as key:
+        with winreg.OpenKey(
+            _HIVES[hive], path, 0, winreg.KEY_READ | winreg.KEY_WOW64_64KEY
+        ) as key:
             value, kind = winreg.QueryValueEx(key, name)
     except FileNotFoundError:
         return None
@@ -50,150 +70,415 @@ def _read(path: str, name: str) -> list[Any] | None:
     return [kind, value]
 
 
-def _write(path: str, name: str, data: list[Any] | None) -> None:
-    with winreg.CreateKeyEx(
-        winreg.HKEY_CURRENT_USER, path, 0, winreg.KEY_SET_VALUE
+def _write(hive: str, path: str, name: str, data: list[Any] | None) -> None:
+    opener = winreg.OpenKey if name == "State" else winreg.CreateKeyEx
+    with opener(
+        _HIVES[hive],
+        path,
+        0,
+        winreg.KEY_QUERY_VALUE | winreg.KEY_SET_VALUE | winreg.KEY_WOW64_64KEY,
     ) as key:
         if data is None:
             try:
                 winreg.DeleteValue(key, name)
             except FileNotFoundError:
                 pass
-            return
-        kind, value = data
-        if kind == winreg.REG_BINARY:
-            value = base64.b64decode(value, validate=True)
-        winreg.SetValueEx(key, name, 0, kind, value)
+        else:
+            kind, value = data
+            if kind == winreg.REG_BINARY:
+                value = base64.b64decode(value, validate=True)
+            winreg.SetValueEx(key, name, 0, kind, value)
+        winreg.FlushKey(key)
+    if _read(hive, path, name) != data:
+        raise OSError("registry verification failed")
 
 
-def _is_folder_enabled(value: list[Any]) -> bool:
-    """StartupApproved 二进制值首字节为 2 或 6 时，启动项当前是启用的。"""
-    return value[0] == winreg.REG_BINARY and base64.b64decode(value[1])[:1] in (
-        b"\x02",
-        b"\x06",
-    )
+def _approval(value: Any, states: tuple[int, ...]) -> bool:
+    if (
+        not isinstance(value, list)
+        or len(value) != 2
+        or value[0] != winreg.REG_BINARY
+        or not isinstance(value[1], str)
+    ):
+        return False
+    raw = base64.b64decode(value[1], validate=True)
+    return len(raw) == 12 and struct.unpack_from("<I", raw)[0] in states
+
+
+def _validate(rows: Any) -> None:
+    if not isinstance(rows, list) or not rows:
+        raise ValueError
+    seen = set()
+    for row in rows:
+        if "task" in row:
+            startup_extensions.validate(row)
+            continue
+        if set(row) != {"hive", "path", "name", "applied", "previous"}:
+            raise ValueError
+        hive, path, name = row["hive"], row["path"], row["name"]
+        before, after = row["previous"], row["applied"]
+        target = (hive, path, name)
+        if hive not in _HIVES or target in seen:
+            raise ValueError
+        seen.add(target)
+        if name == "State":
+            if not startup_packages.valid_row(row):
+                raise ValueError
+        elif path == _FOLDER:
+            if (
+                not isinstance(name, str)
+                or not name
+                or len(name) > 255
+                or any(c in name for c in (chr(0), chr(92), "/", ":"))
+            ):
+                raise ValueError
+            if (
+                not _approval(after, (3,))
+                or before is not None
+                and not _approval(before, (2, 6))
+            ):
+                raise ValueError
+        elif (
+            target not in _TARGETS
+            or after != _ENABLED
+            or before not in (None, [winreg.REG_DWORD, 0])
+        ):
+            raise ValueError
+
+
+def _restore(rows: list[dict[str, Any]], sid: str) -> bool:
+    _validate(rows)
+    complete = True
+    for row in rows:
+        try:
+            if "task" in row:
+                startup_extensions.change(row, sid, restore=True)
+                continue
+            key = row["hive"], row["path"], row["name"]
+            if _read(*key) == row["applied"]:
+                _write(*key, row["previous"])
+        except Exception:
+            complete = False
+    return complete
+
+
+def _legacy(sid: str, *, repair: bool) -> bool:
+    """旧版没有保护任务身份和机器级记录，绝不根据旧日志执行任意高权限写入。"""
+    if _read("machine", _JOURNAL, sid) is not None:
+        raise ValueError("legacy machine journal needs review")
+    for name in ("Pending", sid):
+        raw = _read("user", _JOURNAL, name)
+        if raw is None:
+            continue
+        if raw[0] != winreg.REG_SZ or len(raw[1]) > 262144:
+            raise ValueError
+        rows = json.loads(raw[1])
+        if not isinstance(rows, list):
+            raise ValueError
+        for row in rows:
+            if name == "Pending" and "hive" not in row:
+                row["hive"] = "user"
+            if (
+                row.get("hive") != "user"
+                or "task" in row
+                or row.get("name") in ("DisableCurrentUserRunOnce", "State")
+            ):
+                raise ValueError("unverified legacy target")
+        _validate(rows)
+        if (
+            not repair
+            or not _restore(rows, sid)
+            or _read("user", _JOURNAL, name) != raw
+        ):
+            return False
+        _write("user", _JOURNAL, name, None)
+    return True
+
+
+def _active(data: dict[str, Any]) -> bool:
+    if any(
+        type(data[key]) is not int or data[key] <= 0
+        for key in ("pid", "started", "until")
+    ):
+        raise ValueError
+    if not re.fullmatch(r"S-1-5-21-(?:[0-9]+-){3}[0-9]+", data["sid"]):
+        raise ValueError
+    _validate(data["rows"])
+    try:
+        process = psutil.Process(data["pid"])
+        return (
+            time.time() * 1000 < data["until"]
+            and int(process.create_time() * 1000) == data["started"]
+        )
+    except psutil.NoSuchProcess:
+        return False
+
+
+def _recover(sid: str, *, repair: bool, owner: str | None = None) -> str:
+    data = recovery.load()
+    if data is not None:
+        live = _active(data)
+        if (owner or live) and data["id"] != owner:
+            return "active"
+        if data["sid"] != sid or not IS_ELEVATED:
+            return "blocked"
+        rows = data["rows"]
+        mask = recovery.intent(len(rows))
+        pending = [row for row, marked in zip(rows, mask, strict=True) if marked == "1"]
+        if not repair or pending and not _restore(pending, sid):
+            return "pending"
+        recovery.finish(data["id"])
+    if owner is None and not _legacy(sid, repair=repair):
+        return "pending"
+    return "idle"
+
+
+def startup_status() -> str:
+    try:
+        return _recover(current_identity()[1], repair=False)
+    except Exception:
+        return "blocked"
+
+
+def recover_startup() -> str:
+    from app.utils import get_logger
+
+    try:
+        with recovery.serialized():
+            status = _recover(current_identity()[1], repair=True)
+    except TimeoutError:
+        status = "active"
+    except Exception:
+        status = "blocked"
+    if status in ("pending", "blocked"):
+        get_logger("桌面分身").warning("自启恢复未完成：{}", status)
+    return status
 
 
 class StartupAppsLogonGuard:
-    """分身登录期间临时关停当前用户开机自启，退出、超时或下次启动时恢复原状。
-
-    只写入 HKCU 并使用固定值名记录原值，不依赖管理员权限或 SID，避免崩溃后锁死整机自启。
-    """
-
     def __init__(self, log: Any):
         self.log = log
         self.deadline: float | None = None
-        self.pending: list[dict[str, Any]] = []
+        self.operation: str | None = None
+        self.next_check = 0.0
+        self.sid = ""
+        self.shared = False
 
     def _warn(self, reason: str) -> None:
         self.log("startup_guard", level="warning", reason=reason)
 
-    def _save_journal(self, rows: list[dict[str, Any]]) -> None:
-        data = [winreg.REG_SZ, json.dumps(rows)] if rows else None
-        _write(_JOURNAL, _JOURNAL_VALUE, data)
-
     def _collect(self) -> list[dict[str, Any]]:
-        changes: list[dict[str, Any]] = []
-        for path, name in (
-            (_POLICY, "DisableCurrentUserRun"),
-            (_CLICK, "DisableClickToDo"),
-        ):
-            before = _read(path, name)
-            if before != _ENABLED:
-                changes.append(
-                    dict(path=path, name=name, previous=before, applied=_ENABLED)
-                )
+        from .startup_sources import folder_allowed, local_path, machine_policy_allowed
 
+        shared = False
+        if self.shared:
+            try:
+                shared = startup_sources.exclusive_desktop()
+            except Exception:
+                pass
+            if not shared:
+                self._warn("suppression_incomplete")
+        changes = []
+        for hive, path, name in _TARGETS:
+            try:
+                if hive == "machine" and (
+                    not shared or not machine_policy_allowed(name)
+                ):
+                    continue
+                before = _read(hive, path, name)
+                if before in (None, [winreg.REG_DWORD, 0]):
+                    changes.append(
+                        dict(
+                            hive=hive,
+                            path=path,
+                            name=name,
+                            previous=before,
+                            applied=_ENABLED,
+                        )
+                    )
+                elif before != _ENABLED:
+                    self._warn("suppression_incomplete")
+            except Exception:
+                self._warn("suppression_incomplete")
         stamp = int((time.time() + 11644473600) * 10_000_000)
         approved = [
             winreg.REG_BINARY,
             base64.b64encode(struct.pack("<IQ", 3, stamp)).decode(),
         ]
-        try:
-            folder = Path(shell.SHGetFolderPath(0, shellcon.CSIDL_STARTUP, 0, 0))
-            for item in folder.iterdir():
-                if item.name.lower() == "desktop.ini" or not item.is_file():
+        for hive, source in (
+            ("user", shellcon.CSIDL_STARTUP),
+            ("machine", shellcon.CSIDL_COMMON_STARTUP),
+        ):
+            if hive == "machine" and not shared:
+                continue
+            try:
+                folder = Path(shell.SHGetFolderPath(0, source, 0, 0))
+                if not local_path(folder):
+                    self._warn("startup_folder_unavailable")
                     continue
-                before = _read(_FOLDER, item.name)
-                if before is not None and not _is_folder_enabled(before):
-                    continue
-                if before != approved:
-                    changes.append(
-                        dict(
-                            path=_FOLDER,
-                            name=item.name,
-                            previous=before,
-                            applied=approved,
+                for item in folder.iterdir():
+                    if item.name.lower() == "desktop.ini" or not folder_allowed(
+                        item, hive == "machine"
+                    ):
+                        continue
+                    before = _read(hive, _FOLDER, item.name)
+                    if before is None or _approval(before, (2, 6)):
+                        changes.append(
+                            dict(
+                                hive=hive,
+                                path=_FOLDER,
+                                name=item.name,
+                                previous=before,
+                                applied=approved,
+                            )
                         )
-                    )
-        except Exception:
-            self._warn("startup_folder_unavailable")
+            except Exception:
+                self._warn("startup_folder_unavailable")
+        if shared:
+            try:
+                changes.extend(startup_extensions.collect(self.sid))
+            except Exception:
+                self._warn("suppression_incomplete")
+            try:
+                changes.extend(startup_packages.collect())
+            except Exception:
+                self._warn("suppression_incomplete")
         return changes
 
     def begin(self) -> None:
-        if not self.restore_pending():
+        if self.operation is not None:
+            return
+        if not IS_ELEVATED:
+            self._warn("recovery_unavailable")
             return
         try:
-            if time.time() - login_time() < _GRACE:
-                self._warn("primary_logon_grace")
-                return
-            changes = self._collect()
+            self.sid = current_identity()[1]
+            with recovery.serialized():
+                status = _recover(self.sid, repair=True)
+                if status != "idle":
+                    self._warn(
+                        "guard_busy" if status == "active" else "restore_incomplete"
+                    )
+                    return
+                if time.time() - login_time() < _GRACE:
+                    self._warn("primary_logon_grace")
+                    return
+                changes = self._collect()
+                if not changes:
+                    return
+                self.deadline = time.monotonic() + _GRACE
+                data: dict[str, Any] = dict(
+                    id=uuid4().hex,
+                    sid=self.sid,
+                    pid=os.getpid(),
+                    started=int(psutil.Process().create_time() * 1000),
+                    until=int((time.time() + _GRACE) * 1000),
+                    rows=changes,
+                )
+                if not _active(data):
+                    raise ValueError
+                # 必须先落盘并确认独立助手已就绪。助手或任务注册失败时不动任何启动项。
+                recovery.save(data)
+                self.operation = data["id"]
+                try:
+                    recovery.arm(data)
+                except Exception:
+                    recovery.finish(data["id"])
+                    self.operation = None
+                    self._warn("recovery_unavailable")
+                    return
+                mask = "0" * len(changes)
+                for index, row in enumerate(changes):
+                    if time.monotonic() >= self.deadline:
+                        raise TimeoutError
+                    intended = mask[:index] + "1" + mask[index + 1 :]
+                    if "task" in row or row["hive"] == "machine":
+                        try:
+                            if not startup_sources.exclusive_desktop() or (
+                                row.get("path") == _POLICY
+                                and not startup_sources.machine_policy_allowed(
+                                    row["name"]
+                                )
+                            ):
+                                self._warn("suppression_incomplete")
+                                continue
+                        except Exception:
+                            self._warn("suppression_incomplete")
+                            continue
+                    if "task" in row:
+                        try:
+                            startup_extensions.change(
+                                row,
+                                self.sid,
+                                restore=False,
+                                mark=partial(recovery.mark, intended),
+                            )
+                        except Exception:
+                            self._warn("suppression_incomplete")
+                        mask = recovery.intent(len(changes))
+                        continue
+                    key = row["hive"], row["path"], row["name"]
+                    try:
+                        if _read(*key) != row["previous"]:
+                            self._warn("suppression_incomplete")
+                            continue
+                    except OSError:
+                        self._warn("suppression_incomplete")
+                        continue
+                    recovery.mark(intended)
+                    mask = intended
+                    try:
+                        _write(*key, row["applied"])
+                    except OSError:
+                        self._warn("registry_write_failed")
+        except TimeoutError:
+            self._warn("guard_busy")
+            self.restore_pending()
         except Exception:
-            self._warn("suppression_incomplete")
-            return
-        if not changes:
-            return
-        try:
-            # 先把原值写进日志，再动系统；日志写不进去就一个值都不改。
-            self._save_journal(changes)
-        except Exception:
-            self._warn("suppression_incomplete")
-            return
-        self.pending = changes
-        self.deadline = time.monotonic() + _GRACE
-        for change in changes:
-            try:
-                _write(change["path"], change["name"], change["applied"])
-            except Exception:
-                self._warn("registry_write_failed")
-
-    def tick(self) -> None:
-        if self.deadline is not None and time.monotonic() >= self.deadline:
+            self._warn(
+                "journal_unavailable"
+                if self.operation is None
+                else "suppression_incomplete"
+            )
             self.restore_pending()
 
-    def restore_pending(self) -> bool:
-        self.deadline = None
-        try:
-            raw = _read(_JOURNAL, _JOURNAL_VALUE)
-            if not raw:
-                self.pending = []
-                return True
-            rows = json.loads(raw[1])
-            if not isinstance(rows, list):
-                raise ValueError
-            remaining: list[dict[str, Any]] = []
-            for row in rows:
+    def on_connected(self) -> None:
+        if self.operation and self.deadline is not None:
+            self.deadline = min(self.deadline, time.monotonic() + 30)
+            try:
+                recovery.shorten(
+                    self.operation, max(0, self.deadline - time.monotonic())
+                )
+            except Exception:
+                self._warn("recovery_unavailable")
+                self.restore_pending()
+
+    def tick(self) -> None:
+        if self.operation and self.deadline is not None:
+            now = time.monotonic()
+            if now >= self.deadline:
+                self.restore_pending()
+            elif now >= self.next_check:
+                self.next_check = now + 2
                 try:
-                    path, name = row["path"], row["name"]
-                    if path not in (_POLICY, _CLICK, _FOLDER):
-                        raise ValueError
-                    if _read(path, name) == row["applied"]:
-                        _write(path, name, row["previous"])
+                    if recovery.alive(self.operation):
+                        return
                 except Exception:
-                    remaining.append(row)
-                    self._warn("restore_incomplete")
-            self._save_journal(remaining)
-            self.pending = remaining
-            return not remaining
+                    pass
+                self._warn("recovery_unavailable")
+                self.restore_pending()
+
+    def restore_pending(self) -> bool:
+        if not self.operation:
+            return True
+        try:
+            with recovery.serialized():
+                if _recover(self.sid, repair=True, owner=self.operation) == "idle":
+                    self.operation = None
+                    self.deadline = None
+                    return True
         except Exception:
-            self._warn("journal_unavailable")
-            return False
-
-
-def recover_startup() -> None:
-    from app.utils import get_logger
-
-    logger = get_logger("桌面分身")
-    StartupAppsLogonGuard(
-        lambda event, **fields: logger.warning("自启恢复：{}", fields["reason"]),
-    ).restore_pending()
+            pass
+        self.deadline = time.monotonic() + 2
+        self._warn("restore_incomplete")
+        return False

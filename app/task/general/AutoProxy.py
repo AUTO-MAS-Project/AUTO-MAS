@@ -728,7 +728,16 @@ class AutoProxyTask(ScriptAutoProxyBase[GeneralConfig, GeneralUserConfig]):
         if not (target.name or target.exe):
             await asyncio.sleep(2)
             return
-        await wait_process_window_ready(target, self.script_config.Game.WaitTime)
+        if (
+            await wait_process_window_ready(target, self.script_config.Game.WaitTime)
+            and sys.platform == "win32"
+        ):
+            from app.execution_session.child_session.startup_observer import (
+                wait_game_visible,
+            )
+
+            if not await wait_game_visible(target):
+                logger.warning("游戏窗口未稳定处于前台或被遮挡，首屏识别可能受影响")
 
     async def set_general(self) -> None:
         """配置通用脚本运行参数"""

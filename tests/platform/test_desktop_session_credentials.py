@@ -299,6 +299,11 @@ async def test_failed_credssp_publishes_local_account_hints_and_allows_password(
     monkeypatch.setattr(provider, "send", send)
     monkeypatch.setattr(provider, "_command", command)
     monkeypatch.setattr(Publisher, "send", publish)
+    monkeypatch.setattr("app.utils.windows.host.is_admin", lambda: False)
+    with pytest.raises(SessionUnavailable, match="child_admin_required"):
+        await provider.ensure_ready(target)
+    assert not attempts and not prompts
+    monkeypatch.setattr("app.utils.windows.host.is_admin", lambda: True)
     with pytest.raises(SessionUnavailable, match="test_finished"):
         await provider.ensure_ready(target)
     assert prompts[0] == {

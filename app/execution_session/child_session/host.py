@@ -255,6 +255,9 @@ class Host:
     def start(self, command: dict) -> None:
         password = command.pop("password", None)
         auth_mode = command.pop("authMode", None)
+        if not IS_ELEVATED:
+            self.report("state", state="idle", code="child_admin_required")
+            return
         self.report_environment("connect")
         if self.viewer is not None:
             raise RuntimeError("already_started")
@@ -320,6 +323,8 @@ class Host:
             self.log(event, **fields)
             return
         if event == "state":
+            if fields["state"] == "disconnected":
+                self.restore_startup()
             self.log("viewer_state", state=fields["state"], code=fields.get("code"))
             self.system.request("viewer_state", self.session_id)
             self.next_diagnostics = time.monotonic() + 5
@@ -573,6 +578,8 @@ class Host:
             self.report("credential_verified")
 
         def connected() -> None:
+            if self.startup_guard:
+                self.startup_guard.on_connected()
             if explicit and choice.mode != "password":
                 self.report("credential_verified")
             assert self.viewer is not None
@@ -608,16 +615,16 @@ class Host:
             parentSessionId=self.viewer.parent_session,
         )
         self.rdp_logon = (datetime.now(UTC), account, sid)
-        if approved is None:
-            self.startup_guard = StartupAppsLogonGuard(self.log)
+        if approved is None and command.get("suppressStartup") is True:
+            self.startup_guard = StartupAppsLogonGuard(self.startup_warning)
+            if command.get("suppressSharedStartup") is True:
+                self.startup_guard.shared = True
             self.startup_guard.begin()
         self.log("viewer_open")
         try:
             self.viewer.open(credential)
         except BaseException as exc:
-            if self.startup_guard is not None:
-                self.startup_guard.restore_pending()
-                self.startup_guard = None
+            self.restore_startup()
             if isinstance(exc, comtypes.COMError) and choice.mode == "credssp":
                 raise credentials.CredentialError(
                     "credssp_login_failed", native_code=exc.hresult
@@ -644,10 +651,16 @@ class Host:
         self._unverified_login = False
         self.report("state", state="idle")
 
-    def close_session(self) -> None:
-        if self.startup_guard:
-            self.startup_guard.restore_pending()
+    def startup_warning(self, event: str, *, level: str, reason: str) -> None:
+        self.log(event, level=level, reason=reason)
+        self.report(event, reason=reason)
+
+    def restore_startup(self) -> None:
+        if self.startup_guard and self.startup_guard.restore_pending():
             self.startup_guard = None
+
+    def close_session(self) -> None:
+        self.restore_startup()
         self.log("session_close", sessionId=self.session_id)
         viewer = self.viewer
         if viewer is not None:
@@ -860,6 +873,12 @@ class Host:
                 self.report("audio", volume=current[0], sessions=current[1])
 
     def run(self) -> None:
+        try:
+            self._run()
+        finally:
+            self.restore_startup()
+
+    def _run(self) -> None:
         self._pump_thread_id = threading.get_native_id()
         threading.Thread(target=self.read_commands, daemon=True).start()
         self.report("ready", pid=os.getpid())

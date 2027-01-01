@@ -797,6 +797,14 @@ export function registerDesktopSession(
     openPreview()
   }
 
+  ipcMain.handle('desktop-session:startup-guard', (event, retry: unknown) =>
+    typeof retry === 'boolean' &&
+    supportsDesktopSession() &&
+    isApplicationWindowSender(event, getMainWindow(), { allowDevelopment: true })
+      ? service.startupGuard(retry)
+      : { code: 'invalid_request' }
+  )
+
   ipcMain.handle('desktop-session:clear-credentials', event =>
     supportsDesktopSession() &&
     isApplicationWindowSender(event, getMainWindow(), { allowDevelopment: true })
@@ -995,6 +1003,12 @@ export function registerDesktopSession(
       taskConnect.phase = 'connecting'
     }
     const result = await start
+    if (!taskConnect && result.code === 'child_admin_required' && !window.isDestroyed()) {
+      await showNativePrompt(window, {
+        type: 'warning',
+        message: labels().errors.child_admin_required,
+      })
+    }
     if (!taskConnect || autoConnect !== taskConnect) return result
 
     if (!result.code) {

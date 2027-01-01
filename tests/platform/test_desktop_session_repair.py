@@ -285,6 +285,7 @@ def test_environment_repair_finishes_before_connection(
         host.credentials, "current_identity", lambda: ("account", "sid")
     )
     monkeypatch.setattr(host, "RdpViewer", viewer)
+    monkeypatch.setattr(host, "IS_ELEVATED", True)
     instance = host.Host(tmp_path)
     instance.report_environment = lambda _: None
     instance.report = lambda event, **fields: reports.append((event, fields))
@@ -395,6 +396,7 @@ def test_waiting_windows_reboot_blocks_retry_and_connect(
     reports = []
     checks = [{"code": "rdp_listener", "required": True, "ok": False}]
     pending = {"status": status, "recordId": "sample"}
+    monkeypatch.setattr(host, "IS_ELEVATED", True)
     instance = host.Host(tmp_path)
     instance.report_environment = lambda _: None
     instance.report = lambda event, **fields: reports.append((event, fields))
@@ -421,6 +423,7 @@ def test_retired_record_does_not_allow_connection_but_can_start_a_new_repair(
     initial = [{"code": "rdp_local_disabled", "required": True, "ok": False}]
     refreshed = [{"code": "rdp_policy", "required": True, "ok": True}]
     record_id = "b" * 32
+    monkeypatch.setattr(host, "IS_ELEVATED", True)
     instance = host.Host(tmp_path)
     instance.report_environment = lambda _: None
     instance.report = lambda event, **fields: reports.append((event, fields))
@@ -483,6 +486,7 @@ def test_home_connection_failure_keeps_only_verified_credentials(
         host.credentials, "current_identity", lambda: ("account", "sid")
     )
     monkeypatch.setattr(host.credentials, "validate", validate)
+    monkeypatch.setattr(host, "IS_ELEVATED", True)
     instance = host.Host(tmp_path)
     instance.report_environment = lambda _: None
     instance.report = lambda event, **fields: reports.append((event, fields))
@@ -534,6 +538,7 @@ def test_automatic_connection_keeps_password_prompt_available(
         return SimpleNamespace(parent_session=1, open=open_viewer)
 
     reports = []
+    monkeypatch.setattr(host, "IS_ELEVATED", True)
     instance = host.Host(tmp_path)
     instance.report_environment = lambda _: None
     instance.report = lambda event, **fields: reports.append((event, fields))

@@ -14,6 +14,9 @@ class DisabledStartupGuard:
     def begin(self):
         pass
 
+    def on_connected(self):
+        pass
+
     def tick(self):
         pass
 
@@ -37,7 +40,8 @@ def isolated_windows_startup(monkeypatch=None):
 
     targets = (
         (host, "StartupAppsLogonGuard", DisabledStartupGuard),
-        (startup_guard, "recover_startup", lambda: None),
+        (startup_guard, "recover_startup", lambda: "idle"),
+        (startup_guard, "startup_status", lambda: "idle"),
         (windows_startup, "set_enabled", _noop_set_enabled),
     )
     if monkeypatch is None:

@@ -93,6 +93,8 @@ def test_upgrade_absorbs_legacy_execution_session_once(tmp_path):
     )
     # 新装：没有托管时直接置位，清单为空。
     assert _desktop_session(config) == {
+        "SuppressStartupApps": False,
+        "SuppressSharedStartup": False,
         "Targets": [],
         "StartOnOpen": [],
         "LegacyMigrated": True,
@@ -103,6 +105,8 @@ def test_upgrade_absorbs_legacy_execution_session_once(tmp_path):
 
     _run_config_startup(tmp_path, _START)
     assert _desktop_session(config) == {
+        "SuppressStartupApps": False,
+        "SuppressSharedStartup": False,
         "Targets": [],
         "StartOnOpen": [],
         "LegacyMigrated": True,
@@ -121,6 +125,8 @@ def test_upgrade_absorbs_legacy_execution_session_once(tmp_path):
     config_io.write_file(config / "setting.yaml", setting)
     _run_config_startup(tmp_path, _START)
     assert _desktop_session(config) == {
+        "SuppressStartupApps": False,
+        "SuppressSharedStartup": False,
         "Targets": [],
         "StartOnOpen": [],
         "LegacyMigrated": True,
@@ -137,12 +143,30 @@ def test_upgrade_preserves_missing_packages_at_legacy_limit(tmp_path):
     _run_config_startup(tmp_path, _START)
     # 通用托管回到主桌面，缺包的 99 个档案仍保留。
     assert _desktop_session(config) == {
+        "SuppressStartupApps": True,
+        "SuppressSharedStartup": False,
         "Targets": existing,
         "StartOnOpen": [],
         "LegacyMigrated": True,
         "QueueSessionsMigrated": True,
     }
     assert extra not in _desktop_session(config)["Targets"]
+
+
+def test_upgrade_keeps_existing_guard_but_honors_saved_choice(tmp_path):
+    config = tmp_path / "config"
+    _seed(tmp_path, [])
+    path = config / "setting.yaml"
+    for stored, expected in [(None, True), (False, False), (True, True)]:
+        setting = config_io.read_dict_file(path)
+        if stored is None:
+            # 原版本在新建分身时自动保护，尚未提供开关。
+            del setting["DesktopSession"]["SuppressStartupApps"]
+        else:
+            setting["DesktopSession"]["SuppressStartupApps"] = stored
+        config_io.write_file(path, setting)
+        _run_config_startup(tmp_path, _START)
+        assert _desktop_session(config)["SuppressStartupApps"] is expected
 
 
 def test_deleting_targets_cleans_list_without_failing_deletion(tmp_path):

@@ -59,6 +59,7 @@ def run(pipe) -> None:
             "has_process_window",
             "wait_process_window_ready",
             "input_desktop_unavailable",
+            "observe_startup",
             "dismiss_cross_device_error",
         }
         _log(
@@ -73,6 +74,13 @@ def run(pipe) -> None:
         send(pipe, {"pid": os.getpid()})
         code = run_window_action(action, launch["arguments"])
         send(pipe, {"returnCode": code})
+        return
+    if action == "observe_startup":
+        from .startup_observer import observe
+
+        send(pipe, {"pid": os.getpid()})
+        observe(**launch["arguments"], report=lambda event: send(pipe, {"log": event}))
+        send(pipe, {"returnCode": 0})
         return
     if action == "dismiss_cross_device_error":
         from .logon_dialog import dismiss_cross_device_error

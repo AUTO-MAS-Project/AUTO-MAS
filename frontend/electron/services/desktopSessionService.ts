@@ -351,7 +351,11 @@ export class DesktopSessionService {
         code === 'environment_repair_interrupted'
       operation?.finish({
         outcome: signal.aborted ? 'cancelled' : 'failure',
-        reason_kind: signal.aborted ? 'none' : needsRecheck ? 'environment' : 'connection',
+        reason_kind: signal.aborted
+          ? 'none'
+          : needsRecheck || code === 'child_admin_required'
+            ? 'environment'
+            : 'connection',
       })
       if (!this.snapshot.sessionId) {
         if (needsRecheck) await this.check()
@@ -482,6 +486,14 @@ export class DesktopSessionService {
       windowState: 'hidden',
     })
   }
+  startupGuard(retry: boolean) {
+    return command<{ state: string; notice?: string; code?: string }>(
+      'startup-guard',
+      { retry },
+      AbortSignal.timeout(12000)
+    )
+  }
+
   clearCredentials() {
     return command<{ cleared?: boolean; code?: string }>('credentials/clear')
   }

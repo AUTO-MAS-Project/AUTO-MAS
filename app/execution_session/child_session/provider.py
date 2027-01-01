@@ -59,6 +59,8 @@ _CLOSE_COMMANDS = frozenset({"abort", "close", "detach"})
 class ChildSessionProvider:
     kind: ClassVar[str] = "child_session"
 
+    startup_notice = ""
+
     def __init__(self) -> None:
         self.baseline: dict[int, float] = {}
         self.size: tuple[int, int] | None = None
@@ -69,6 +71,7 @@ class ChildSessionProvider:
         self.events: asyncio.Queue[dict[str, Any]] = asyncio.Queue()
         self._pending: dict[str, tuple[str, asyncio.Future[dict[str, Any]]]] = {}
         self._dismiss_task: asyncio.Task[None] | None = None
+        self._observer: asyncio.Task[None] | None = None
         self.session: ReadySession | None = None
         self.adopted = False
         self.control_mode: SessionControlMode | None = None
@@ -116,6 +119,8 @@ class ChildSessionProvider:
     async def set_control_mode(self, mode: SessionControlMode) -> None:
         await self.preview_command("control_mode", controlMode=mode)
         self.control_mode = mode
+        if mode == "manual":
+            await self._stop_observer()
 
     async def _command(self, action: str, event: str, **options: Any) -> dict[str, Any]:
         request_id = uuid4().hex
@@ -159,6 +164,11 @@ class ChildSessionProvider:
                 future.set_exception(SessionUnavailable(code))
 
     def _dispatch_event(self, event: dict[str, Any]) -> None:
+        if event.get("event") == "startup_guard":
+            self.startup_notice = (
+                "grace" if event.get("reason") == "primary_logon_grace" else "partial"
+            )
+            return
         if (
             event.get("state") == "disconnected"
             and event.get("code") != "logoff_failed"
@@ -293,7 +303,55 @@ class ChildSessionProvider:
         self.host.stdin.write(json.dumps({"action": action, **kwargs}).encode() + b"\n")
         await self.host.stdin.drain()
 
+    async def _observe_startup(self, session: ReadySession) -> None:
+        from app.core import Config
+        from app.utils import get_logger
+
+        from .process_runner import run_desktop_action
+        from .target import DesktopProcessTarget
+
+        loop = asyncio.get_running_loop()
+        log = get_logger("桌面分身")
+
+        def record(kind: str) -> None:
+            if self.session is not session or self.control_mode != "mas":
+                return
+            if kind in ("dialog", "overlap", "focus"):
+                log.info("分身登录期间窗口事件：{}", kind)
+                if kind != "focus" and not self.startup_notice:
+                    self.startup_notice = "interference"
+
+        try:
+            if (
+                await asyncio.to_thread(identity, session.target, session.session_id)
+                != session
+            ):
+                return
+            desktop = DesktopProcessTarget(
+                session.session_id, Config.source_path, Config.work_path
+            )
+            async with asyncio.timeout(135):
+                await run_desktop_action(
+                    desktop,
+                    "observe_startup",
+                    {
+                        "session": session.session_id,
+                        "sid": session.user_sid,
+                        "logon": session.logon_id,
+                    },
+                    on_log=lambda kind: loop.call_soon_threadsafe(record, kind),
+                )
+        except Exception as exc:
+            log.warning("分身窗口观察已停止：{}", type(exc).__name__)
+
+    async def _stop_observer(self) -> None:
+        task, self._observer = self._observer, None
+        if task and not task.done():
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
     async def _stop_dismiss_task(self) -> None:
+        await self._stop_observer()
         task = self._dismiss_task
         self._dismiss_task = None
         if task is not None and not task.done():
@@ -416,7 +474,14 @@ class ChildSessionProvider:
     async def _connect(
         self, target: ExecutionSessionTarget, deadline: float, mode: SessionControlMode
     ) -> ReadySession:
+        from app.core import Config
+        from app.utils.windows.host import is_admin
+
         from .inventory import login_baseline
+
+        if not is_admin():
+            raise SessionUnavailable("child_admin_required")
+        self.startup_notice = ""
 
         preview = self._preview.get()
         self._preview.set({})
@@ -427,6 +492,8 @@ class ChildSessionProvider:
             "interactive": True,
             "controlMode": mode,
             **preview,
+            "suppressStartup": Config.setting.DesktopSession.SuppressStartupApps,
+            "suppressSharedStartup": Config.setting.DesktopSession.SuppressSharedStartup,
         }
         login: LoginReply | None = None
         while True:
@@ -449,6 +516,10 @@ class ChildSessionProvider:
                     self._dismiss_task = asyncio.create_task(
                         self._dismiss_cross_device_error(ready.session_id)
                     )
+                    if mode == "mas" and command["suppressStartup"]:
+                        self._observer = asyncio.create_task(
+                            self._observe_startup(self.session)
+                        )
                 return self.session
             if event["state"] == "disconnected" or event.get("viewerStarted") is True:
                 # 登录失败也可能留下本次新建的分身，重试前回收它。
