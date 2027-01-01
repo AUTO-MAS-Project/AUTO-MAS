@@ -217,6 +217,20 @@ class TaskProcessScope:
     def creation_flags(self) -> int:
         return self._job.creation_flags if self._job is not None else 0
 
+    def tracked_pids(self) -> set[int]:
+        """只读返回当前任务范围内已跟踪的进程 PID 集合。"""
+        if self.closed:
+            return set()
+        pids: set[int] = set()
+        if self._job is not None:
+            with suppress(Exception):
+                pids.update(self._job.process_ids())
+        for handle, process in tuple(self._processes.values()):
+            pid = getattr(process, "pid", None) or getattr(handle, "pid", None)
+            if isinstance(pid, int) and pid > 0:
+                pids.add(pid)
+        return pids
+
     def track(self, process: psutil.Process) -> None:
         """接管通过扫描找到的进程前核验它所在的会话。"""
         from .session import process_in_scope
