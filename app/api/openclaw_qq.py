@@ -65,10 +65,16 @@ class OpenClawQQStatusOut(OutBase):
     """QQ 官方机器人通知绑定状态，不返回任何凭据。"""
 
     enabled: bool = Field(default=False, description="是否启用 QQ 官方机器人通知")
-    connected: bool = Field(default=False, description="是否已绑定 QQ 官方机器人")
+    connected: bool = Field(
+        default=False, description="QQ 官方机器人是否已绑定且凭据可用"
+    )
     state: str = Field(
         default="disconnected",
-        description="消息网关状态：disconnected、connecting、connected 或 reconnecting",
+        description="消息网关状态：disconnected、connecting、connected、reconnecting 或 error",
+    )
+    errorCode: str = Field(
+        default="",
+        description="可本地化的错误标识；凭据被平台拒绝时为 invalid_credentials",
     )
 
 
@@ -212,7 +218,8 @@ async def set_target(body: OpenClawQQTargetIn = Body(...)) -> OpenClawQQGroupsOu
 async def get_status() -> OpenClawQQStatusOut:
     """返回 QQ 绑定及网关状态，不返回协议凭据。
 
-    connected 表示凭据已绑定；state 表示网关是连接中、已连接还是重连中。
+    connected 表示凭据已绑定且未被平台拒绝；state 表示网关是连接中、
+    已连接、重连中还是凭据错误；凭据错误时 errorCode 为 invalid_credentials。
     """
 
     try:
@@ -231,6 +238,7 @@ async def get_status() -> OpenClawQQStatusOut:
         connected=state.connected,
         state=state.state,
         message=state.message,
+        errorCode=state.error_code,
     )
 
 

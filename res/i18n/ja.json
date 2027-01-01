@@ -2111,6 +2111,7 @@
   "core.setting.notify.openclawQqGroupHint": "個別チャットは紐付けたユーザーへ、グループは検出した全グループへ、すべては両方へ送信します。最新版 QQ でグループ管理者が自分のボットを追加し、能動的な発言を許可してください。MAS がオンラインの状態で追加またはメンションするとグループを記録し、退出や受信拒否で削除します。QQ の権限と送信頻度制限が適用されます。",
   "core.setting.notify.openclawQqGroupTarget": "グループ",
   "core.setting.notify.openclawQqGroupsError": "グループ状態を取得できませんでした。更新して再試行してください。",
+  "core.setting.notify.openclawQqInvalidCredentials": "認証情報が無効",
   "core.setting.notify.openclawQqLoginTitle": "QR コードで QQ 公式ボットと連携",
   "core.setting.notify.openclawQqManualHint": "QQ の AppID、AppSecret と個人宛先 OpenID（QQ 番号ではありません）を入力してください。ボット変更時は OpenID も変更し、先にボットを友だちに追加してください。保存すると現在の連携を置き換えます。宛先はテスト通知で確認してください。",
   "core.setting.notify.openclawQqManualKeepSecret": "空欄で現在のシークレットを保持",

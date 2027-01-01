@@ -51,7 +51,8 @@ export class QqService {
      * 查询 QQ 官方机器人绑定状态
      * 返回 QQ 绑定及网关状态，不返回协议凭据。
      *
-     * connected 表示凭据已绑定；state 表示网关是连接中、已连接还是重连中。
+     * connected 表示凭据已绑定且未被平台拒绝；state 表示网关是连接中、
+     * 已连接、重连中还是凭据错误；凭据错误时 errorCode 为 invalid_credentials。
      * @returns OpenClawQQStatusOut Successful Response
      * @throws ApiError
      */

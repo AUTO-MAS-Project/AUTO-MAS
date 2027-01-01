@@ -23,11 +23,15 @@ export type OpenClawQQStatusOut = {
      */
     enabled?: boolean;
     /**
-     * 是否已绑定 QQ 官方机器人
+     * QQ 官方机器人是否已绑定且凭据可用
      */
     connected?: boolean;
     /**
-     * 消息网关状态：disconnected、connecting、connected 或 reconnecting
+     * 消息网关状态：disconnected、connecting、connected、reconnecting 或 error
      */
     state?: string;
+    /**
+     * 可本地化的错误标识；凭据被平台拒绝时为 invalid_credentials
+     */
+    errorCode?: string;
 };

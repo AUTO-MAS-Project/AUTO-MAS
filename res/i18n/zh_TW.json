@@ -2111,6 +2111,7 @@
   "core.setting.notify.openclawQqGroupHint": "私聊傳送給繫結人，群聊傳送到所有已識別群，全部同時傳送。使用最新版 QQ，由群主新增自己建立的機器人並允許主動發言。MAS 線上時透過加群或群內提及機器人自動記錄群，退群或關閉接收時自動移除。推送受 QQ 許可權和頻率限制。",
   "core.setting.notify.openclawQqGroupTarget": "群聊",
   "core.setting.notify.openclawQqGroupsError": "讀取群狀態失敗，請重新整理後重試。",
+  "core.setting.notify.openclawQqInvalidCredentials": "憑據無效",
   "core.setting.notify.openclawQqLoginTitle": "掃碼繫結 QQ 官方機器人",
   "core.setting.notify.openclawQqManualHint": "填寫 QQ 開放平臺的 AppID、AppSecret 和私聊接收者 OpenID（不是 QQ 號）。更換機器人時請同時更換 OpenID，並先將機器人新增為好友；儲存會替換當前繫結，接收者是否可用請透過測試通知確認。",
   "core.setting.notify.openclawQqManualKeepSecret": "留空保留現有金鑰",

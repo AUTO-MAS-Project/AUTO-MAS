@@ -2111,6 +2111,7 @@
   "core.setting.notify.openclawQqGroupHint": "私聊发送给绑定人，群聊发送到所有已识别群，全部同时发送。使用最新版 QQ，由群主添加自己创建的机器人并允许主动发言。MAS 在线时通过加群或群内提及机器人自动记录群，退群或关闭接收时自动移除。推送受 QQ 权限和频率限制。",
   "core.setting.notify.openclawQqGroupTarget": "群聊",
   "core.setting.notify.openclawQqGroupsError": "读取群状态失败，请刷新后重试。",
+  "core.setting.notify.openclawQqInvalidCredentials": "凭据无效",
   "core.setting.notify.openclawQqLoginTitle": "扫码绑定 QQ 官方机器人",
   "core.setting.notify.openclawQqManualHint": "填写 QQ 开放平台的 AppID、AppSecret 和私聊接收者 OpenID（不是 QQ 号）。更换机器人时请同时更换 OpenID，并先将机器人添加为好友；保存会替换当前绑定，接收者是否可用请通过测试通知确认。",
   "core.setting.notify.openclawQqManualKeepSecret": "留空保留现有密钥",
