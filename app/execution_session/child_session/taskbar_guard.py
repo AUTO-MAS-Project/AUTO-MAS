@@ -738,6 +738,12 @@ class _SessionGuardLock:
             self._handle = None
 
 
+def _current_process_session_id() -> int:
+    from .native import process_session
+
+    return int(process_session(os.getpid()))
+
+
 def _active_console_session_id() -> int:
     from ctypes import wintypes as W
 
@@ -757,9 +763,7 @@ def watch(
     if os.name != "nt":
         return
     try:
-        from .native import process_session
-
-        session_id = int(process_session(os.getpid()))
+        session_id = _current_process_session_id()
         if session_id <= 0 or session_id == _active_console_session_id():
             return
 

@@ -347,9 +347,7 @@ def test_monitor_disabled_and_watch_skips_console_session(
     called.assert_not_called()
 
     monkeypatch.setattr(tg.os, "name", "nt")
-    import app.execution_session.child_session.native as native_mod
-
-    monkeypatch.setattr(native_mod, "process_session", lambda _pid: 1)
+    monkeypatch.setattr(tg, "_current_process_session_id", lambda: 1)
     monkeypatch.setattr(tg, "_active_console_session_id", lambda: 1)
     lock_ctor = Mock()
     monkeypatch.setattr(tg, "_SessionGuardLock", lock_ctor)
@@ -361,9 +359,7 @@ def test_watch_waits_for_session_lock_and_takes_over(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(tg.os, "name", "nt")
-    import app.execution_session.child_session.native as native_mod
-
-    monkeypatch.setattr(native_mod, "process_session", lambda _pid: 4)
+    monkeypatch.setattr(tg, "_current_process_session_id", lambda: 4)
     monkeypatch.setattr(tg, "_active_console_session_id", lambda: 1)
 
     attempts = 0
