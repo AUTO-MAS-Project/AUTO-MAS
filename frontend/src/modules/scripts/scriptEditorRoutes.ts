@@ -1,6 +1,5 @@
 import { useRouter, type HistoryState, type Router, type RouteRecordRaw } from 'vue-router'
-import { isMaaFWFamily } from '@/core/scripts/maafwFamily'
-import { PLUGIN_EDITOR_SCRIPT_TYPES } from '@/core/scripts/script'
+import { MAAFW_FAMILY } from '@/core/scripts/maafwFamily'
 
 const editorPaths = {
   script: (suffix: string) => `/scripts/:id/edit/${suffix}`,
@@ -83,7 +82,7 @@ export const pluginEditorRedirects: RouteRecordRaw[] = [
       },
     }),
   })),
-  ...PLUGIN_EDITOR_SCRIPT_TYPES.filter(isMaaFWFamily).map<RouteRecordRaw>(scriptType => ({
+  ...MAAFW_FAMILY.map<RouteRecordRaw>(scriptType => ({
     path: '/scripts/:id/setup/' + scriptType.toLowerCase(),
     redirect: to => ({
       name: genericPanelRoute.setup,

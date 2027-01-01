@@ -18,8 +18,7 @@ from uuid import UUID
 
 from app.config import LockTicket, UiVisibility
 from app.core.background_tasks import wait_until_settled
-from app.models.config import ScriptConfigType, ScriptEntry, UserConfigType, UserEntry
-from app.models.config.shared import AccountNameFields
+from app.models.config import ScriptEntry, UserEntry
 from app.models.task import LogRecord, TaskMode, TaskScriptItem, TaskUserItem
 from app.plugin.base.game import DeviceHandle
 from app.task.context import TaskContext
@@ -39,14 +38,12 @@ if TYPE_CHECKING:
 
 
 class _UserLookup(Protocol):
-    def get(self, uid: UUID | str) -> UserConfigType | UserEntry | None:
-        """按用户标识查询配置条目，兼容旧专项和插件用户模型，不存在时返回 None。"""
+    def get(self, uid: UUID | str) -> UserEntry | None:
+        """按用户标识查询配置条目，不存在时返回 None。"""
         ...
 
 
-def resolve_task_user(
-    users: _UserLookup, user: TaskUserItem
-) -> UserConfigType | UserEntry | None:
+def resolve_task_user(users: _UserLookup, user: TaskUserItem) -> UserEntry | None:
     """从当前托管重新查找受理的账号，排除已删除或替换的配置。"""
     entry = users.get(user.info.user_id)
     if entry is not None and (user._config_ref is None or user._config_ref() is entry):
@@ -54,17 +51,9 @@ def resolve_task_user(
     return None
 
 
-def can_run_task_user(entry: UserConfigType | UserEntry, mode: TaskMode) -> bool:
-    """按运行模式及新旧用户配置的启用条件判断默认准入。"""
-    if mode != TaskMode.AUTO_PROXY:
-        return True
-    if isinstance(entry, UserEntry):
-        # 兼容仍保留 SDK 旧账号字段的 UserEntry 专项（如 MaaFW）。
-        legacy_info = entry.Info
-        if isinstance(legacy_info, AccountNameFields):
-            return legacy_info.Status and legacy_info.RemainedDay != 0
-        return entry.info.enabled
-    return entry.Info.Status and entry.Info.RemainedDay != 0
+def can_run_task_user(entry: UserEntry, mode: TaskMode) -> bool:
+    """自动代理使用插件账号的启用条件，配置和查看模式不筛号。"""
+    return mode != TaskMode.AUTO_PROXY or entry.info.enabled
 
 
 @dataclass(frozen=True)
@@ -74,10 +63,12 @@ class ScriptSkip:
     reason: str
 
 
-def _automatic_task_config(entry: object, mode: TaskMode, *, read_only: bool = False):
+def _automatic_task_config(
+    entry: ScriptEntry, mode: TaskMode, *, read_only: bool = False
+):
     from app.config.task_fields import _task_writes
 
-    if mode == TaskMode.AUTO_PROXY and isinstance(entry, ScriptEntry):
+    if mode == TaskMode.AUTO_PROXY:
         return _task_writes(entry, read_only=read_only)
     return nullcontext()
 
@@ -90,7 +81,7 @@ async def _run_with_task_config(
         await run()
 
 
-class UserExpander[ScriptConfigT: ScriptConfigType | ScriptEntry](TaskBase):
+class UserExpander[ScriptConfigT: ScriptEntry](TaskBase):
     history: TaskHistorySession
 
     def __init__(
@@ -109,7 +100,7 @@ class UserExpander[ScriptConfigT: ScriptConfigType | ScriptEntry](TaskBase):
         self.task_info = root
         self.context = TaskContext().with_params(script.info.params)
         self.script_config = config
-        self._user_config: UserConfigType | UserEntry | None = None
+        self._user_config: UserEntry | None = None
         # 跨进程时在主机锁内获取最新账号，本地执行沿用原集合。
         self.account_scope: (
             Callable[[TaskUserItem], AbstractAsyncContextManager[UserEntry | None]]
@@ -153,18 +144,17 @@ class UserExpander[ScriptConfigT: ScriptConfigType | ScriptEntry](TaskBase):
         )
 
     def user_collection(self, script: ScriptConfigT) -> _UserLookup:
-        # 插件配置接入位置：由真实插件声明提供公开配置访问，不推断私有格式。
-        """按脚本配置类型取得用户集合，统一插件 users 与旧专项 UserData 的访问入口。"""
-        return script.users if isinstance(script, ScriptEntry) else script.UserData
+        """取得当前托管声明的账号集合。"""
+        return script.users
 
-    def resolve_user(self, user: TaskUserItem) -> UserConfigType | UserEntry | None:
+    def resolve_user(self, user: TaskUserItem) -> UserEntry | None:
         """从当前脚本中重新查找用户，并核对任务创建时的配置身份，删除或替换后返回 None。"""
         if self.account_scope is not None:
             return self.group_entries.get(user.info.user_id, self._account_snapshot)
         return resolve_task_user(self.user_collection(self.script_config), user)
 
-    def can_run_user(self, entry: UserConfigType | UserEntry) -> bool:
-        """按运行模式及新旧用户配置的启用条件，判断当前用户是否应进入实际执行。"""
+    def can_run_user(self, entry: UserEntry) -> bool:
+        """按运行模式和插件账号的启用状态判断是否执行。"""
         return can_run_task_user(entry, self.task_info.mode)
 
     async def record_user_state(
@@ -263,11 +253,7 @@ class UserExpander[ScriptConfigT: ScriptConfigType | ScriptEntry](TaskBase):
                     from app.core.task_manager import TaskManager
 
                     holders = TaskManager.describe_lock_holders(entry, cascade=True)
-                    name = (
-                        entry.info.name
-                        if isinstance(entry, UserEntry)
-                        else entry.Info.Name
-                    )
+                    name = entry.info.name
                     message = f"等待用户配置「{name}」的 X 锁，当前占用：{holders}。"
                     if message != last_wait_message:
                         self.script_info.current.log = (
@@ -392,7 +378,7 @@ class UserExpander[ScriptConfigT: ScriptConfigType | ScriptEntry](TaskBase):
     @asynccontextmanager
     async def lock_user_group(
         self, users: tuple[TaskUserItem, ...]
-    ) -> AsyncIterator[tuple[tuple[TaskUserItem, UserConfigType | UserEntry], ...]]:
+    ) -> AsyncIterator[tuple[tuple[TaskUserItem, UserEntry], ...]]:
         """依同一轮实际运行锁住一个批次。遇到占用先释放已取得的票据，再等待。"""
         remaining = dict.fromkeys(user.info.user_id for user in users)
         if len(remaining) != len(users) or "default" in remaining:
@@ -502,7 +488,7 @@ class UserExpander[ScriptConfigT: ScriptConfigType | ScriptEntry](TaskBase):
     def build_worker(
         self,
         user: TaskUserItem,
-        config: UserConfigType | UserEntry | None,
+        config: UserEntry | None,
         *,
         device: DeviceHandle | None,
     ) -> ModeWorker:

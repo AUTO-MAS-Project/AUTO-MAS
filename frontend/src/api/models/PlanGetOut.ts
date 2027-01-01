@@ -3,7 +3,7 @@
 /* tslint:disable */
 /* eslint-disable */
 import type { ConfigEditorContext } from './ConfigEditorContext';
-import type { PlanConfigData } from './PlanConfigData';
+import type { PlanEntry } from './PlanEntry';
 import type { PlanIndexItem } from './PlanIndexItem';
 export type PlanGetOut = {
     /**
@@ -27,5 +27,5 @@ export type PlanGetOut = {
     /**
      * 计划列表或单个计划数据
      */
-    data: Record<string, PlanConfigData>;
+    data: Record<string, PlanEntry>;
 };

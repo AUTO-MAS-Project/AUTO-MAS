@@ -53,7 +53,10 @@ describe('任务配置读取', () => {
       code: 200,
       index: [{ uid: 'first' }, { uid: 'second' }],
       data: {
-        first: { info: { name: '账号一', enabled: false } },
+        first: {
+          info: { name: '账号一', enabled: false },
+          Info: { Name: '私有分组', Status: true },
+        },
         second: { info: { name: '', enabled: true } },
       },
     })
@@ -69,28 +72,8 @@ describe('任务配置读取', () => {
     const scope = await fetchTaskScope(snapshot.targets[0], snapshot.targets)
     expect(scope.entries).toHaveLength(1)
     expect(scope.entries[0].users).toEqual([
-      { uid: 'first', name: '账号一', enabled: false, remainedDay: -1 },
-      { uid: 'second', name: 'second', enabled: true, remainedDay: -1 },
-    ])
-  })
-
-  it('原生专项仍按 Info.Name / Info.Status 读取账号', async () => {
-    api.queues.mockResolvedValue({ code: 200, index: [], data: {} })
-    api.scripts.mockResolvedValue({
-      code: 200,
-      index: [{ uid: 'maa' }],
-      data: { maa: { Info: { Name: 'MAA 托管' } } },
-    })
-    api.users.mockResolvedValue({
-      code: 200,
-      index: [{ uid: 'legacy' }],
-      data: { legacy: { Info: { Name: '旧账号', Status: false, RemainedDay: 3 } } },
-    })
-    const snapshot = await fetchTaskTargetSnapshot()
-    expect(snapshot.targets[0].name).toBe('MAA 托管')
-    const scope = await fetchTaskScope(snapshot.targets[0], snapshot.targets)
-    expect(scope.entries[0].users).toEqual([
-      { uid: 'legacy', name: '旧账号', enabled: false, remainedDay: 3 },
+      { uid: 'first', name: '账号一', enabled: false },
+      { uid: 'second', name: 'second', enabled: true },
     ])
   })
 })

@@ -51,14 +51,13 @@ pytestmark = pytest.mark.asyncio
 async def test_account_webhooks_roundtrip_current_and_legacy_collections(
     monkeypatch, tmp_path, script_type, user_type
 ):
-    from app.models.script_access import script_users
 
     path = tmp_path / "scripts.yaml"
     scripts = ConfigCollection.build([script_type], file=path)
     await scripts.activate()
     script_uid = scripts.add(script_type)
     await scripts.commit()
-    users = script_users(scripts[script_uid])
+    users = scripts[script_uid].users
     user_uid = users.add(user_type)
     await users.commit()
     monkeypatch.setattr(Config, "ScriptConfig", scripts)

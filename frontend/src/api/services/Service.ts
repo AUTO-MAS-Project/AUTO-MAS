@@ -160,8 +160,6 @@ import type { ToolGetIn } from '../models/ToolGetIn';
 import type { ToolGetOut } from '../models/ToolGetOut';
 import type { ToolListOut } from '../models/ToolListOut';
 import type { ToolUpdateIn } from '../models/ToolUpdateIn';
-import type { UserConfigDirIn } from '../models/UserConfigDirIn';
-import type { UserConfigDirOut } from '../models/UserConfigDirOut';
 import type { UserCreateIn } from '../models/UserCreateIn';
 import type { UserCreateOut } from '../models/UserCreateOut';
 import type { UserDeleteIn } from '../models/UserDeleteIn';
@@ -736,7 +734,7 @@ export class Service {
     }
     /**
      * Update Download Settings
-     * 热更新并持久化后台预下载限速配置，立即作用于运行中的预下载任务。
+     * 持久化并热更新后台预下载限速配置；先落盘成功再生效，避免重启回退旧值。
      * @param requestBody
      * @returns DownloadRateLimitOut Successful Response
      * @throws ApiError
@@ -1297,7 +1295,7 @@ export class Service {
     }
     /**
      * Get Script Types
-     * 返回当前已启用的内置和插件托管类型，供新建页面实时筛选能力。
+     * 返回已启用插件提供的托管类型，供新建页面实时筛选能力。
      * @returns ScriptTypesOut Successful Response
      * @throws ApiError
      */
@@ -1491,26 +1489,6 @@ export class Service {
         return __request(OpenAPI, {
             method: 'POST',
             url: '/api/scripts/user/get',
-            body: requestBody,
-            mediaType: 'application/json',
-            errors: {
-                422: `Validation Error`,
-            },
-        });
-    }
-    /**
-     * 获取账号配置目录
-     * [兼容旧前端，待移除] 新编辑器通过专项声明的通用触发器打开目录。
-     * @param requestBody
-     * @returns UserConfigDirOut Successful Response
-     * @throws ApiError
-     */
-    public static getUserConfigDirApiScriptsUserConfigDirPost(
-        requestBody: UserConfigDirIn,
-    ): CancelablePromise<UserConfigDirOut> {
-        return __request(OpenAPI, {
-            method: 'POST',
-            url: '/api/scripts/user/config-dir',
             body: requestBody,
             mediaType: 'application/json',
             errors: {

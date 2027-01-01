@@ -5,11 +5,10 @@ from __future__ import annotations
 import weakref
 from collections.abc import Iterable
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, cast
+from typing import TYPE_CHECKING
 
 from app.config import (
     ConfigCollection,
-    ConfigEntry,
     ConfigNode,
     NodeState,
     config_manager,
@@ -322,9 +321,8 @@ class ScriptAdapterRuntime(_ExtensionRuntime):
             return
         script_type = self.script_type
         script_type.bind_runtime_signals()
-        # [兼容旧专项] 根集合仍以旧专项联合类型公开；这里仅操作动态类型表。
-        scripts = cast(ConfigCollection[ConfigEntry], Config.ScriptConfig)
-        plans = cast(ConfigCollection[ConfigEntry], Config.PlanConfig)
+        scripts = Config.ScriptConfig
+        plans = Config.PlanConfig
 
         rb = ScriptRegistrationSnapshot(Plugin.script_types.get(self.record.uid))
         self._system_rollback = rb
@@ -353,9 +351,8 @@ class ScriptAdapterRuntime(_ExtensionRuntime):
 
         script_type = self.script_type
         script_type.bind_runtime_signals()
-        # [兼容旧专项] 根集合仍以旧专项联合类型公开；这里仅操作动态类型表。
-        scripts = cast(ConfigCollection[ConfigEntry], Config.ScriptConfig)
-        plans = cast(ConfigCollection[ConfigEntry], Config.PlanConfig)
+        scripts = Config.ScriptConfig
+        plans = Config.PlanConfig
         async with config_manager.transaction():
             await _remove_type(scripts, script_type)
             if self.plan_type is not None:
@@ -379,9 +376,8 @@ class ScriptAdapterRuntime(_ExtensionRuntime):
         rb = self._system_rollback
         script_type = self.script_type
         script_type.bind_runtime_signals()
-        # [兼容旧专项] 根集合仍以旧专项联合类型公开；这里仅操作动态类型表。
-        scripts = cast(ConfigCollection[ConfigEntry], Config.ScriptConfig)
-        plans = cast(ConfigCollection[ConfigEntry], Config.PlanConfig)
+        scripts = Config.ScriptConfig
+        plans = Config.PlanConfig
 
         if during == PluginState.ENABLING:
             if rb is None or lifecycle_context == LifecycleContext.RELOAD_CASCADE:

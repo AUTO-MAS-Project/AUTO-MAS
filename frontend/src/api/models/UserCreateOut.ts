@@ -2,9 +2,6 @@
 /* istanbul ignore file */
 /* tslint:disable */
 /* eslint-disable */
-import type { BAAHUserConfig } from './BAAHUserConfig';
-import type { MaaEndUserConfig } from './MaaEndUserConfig';
-import type { OkNteUserConfig } from './OkNteUserConfig';
 import type { UserEntry } from './UserEntry';
 export type UserCreateOut = {
     /**
@@ -26,5 +23,5 @@ export type UserCreateOut = {
     /**
      * 账号配置数据
      */
-    data: (OkNteUserConfig | MaaEndUserConfig | BAAHUserConfig | UserEntry);
+    data: UserEntry;
 };

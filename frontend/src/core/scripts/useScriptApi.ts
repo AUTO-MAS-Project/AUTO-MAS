@@ -14,7 +14,6 @@ import {
 import type { ScriptDetail, ScriptType } from '@/core/scripts/script'
 import { fetchPluginScriptTypes } from '@/core/plugins/usePluginScriptTypes'
 import { useAudioPlayer } from '@/core/services/useAudioPlayer'
-import { maafwScriptTypeByConfigType } from '@/core/scripts/maafwFamily'
 import {
   analyticsConfigSection,
   analyticsCountBucket,
@@ -30,51 +29,19 @@ interface ScriptListRequest {
 }
 let scriptListRequest: ScriptListRequest | null = null
 
-const SCRIPT_TYPE_BY_CONFIG_TYPE: Record<string, ScriptType> = {
-  MaaConfig: 'MAA',
-  SrcConfig: 'SRC',
-  OkwwConfig: 'Okww',
-  OkNteConfig: 'OkNte',
-  MaaEndConfig: 'MaaEnd',
-  HSRConfig: 'HSR',
-  BetterGIConfig: 'BetterGI',
-  ZzzOdConfig: 'ZzzOd',
-  BAAHConfig: 'BAAH',
-  WhimboxConfig: 'Whimbox',
-  // MaaFW 家族（MaaFW / M9A / MSS）的配置类名登记在适配条目上
-  ...maafwScriptTypeByConfigType(),
-}
-
-const builtinScriptKey = (configType: string) =>
-  Object.prototype.hasOwnProperty.call(SCRIPT_TYPE_BY_CONFIG_TYPE, configType)
-    ? SCRIPT_TYPE_BY_CONFIG_TYPE[configType]
-    : undefined
-
 async function projectScriptDetails(response: ScriptGetOut): Promise<ScriptDetail[]> {
-  const plugins = response.index.some(item => !builtinScriptKey(item.type))
-    ? await fetchPluginScriptTypes()
-    : undefined
+  if (!response.index.length) return []
+  const plugins = await fetchPluginScriptTypes()
   return response.index.map(item => {
-    const type =
-      builtinScriptKey(item.type) ??
-      plugins?.byScriptConfigType.get(item.type)?.scriptKey ??
-      item.type
+    const type = plugins.byScriptConfigType.get(item.type)?.scriptKey ?? item.type
     const config = response.data[item.uid]
     rememberAnalyticsScriptType(item.uid, type)
-    const metadata = config && 'info' in config ? config.info : undefined
-    const declaredName =
-      metadata &&
-      typeof metadata === 'object' &&
-      'name' in metadata &&
-      typeof metadata.name === 'string'
-        ? metadata.name
-        : undefined
     return {
       uid: item.uid,
       type,
       scriptConfigType: item.type,
       activityGame: item.activityGame,
-      name: declaredName || `${item.type}脚本`,
+      name: config?.info?.name || `${item.type}脚本`,
       config,
     }
   })
@@ -258,8 +225,8 @@ export function useScriptApi() {
     try {
       // 脚本保存只提交字段，嵌套用户和通知配置由各自接口维护。
       const dataToSend: Record<string, unknown> = { ...data }
-      delete dataToSend.UserData
-      delete dataToSend.Notify_CustomWebhooks
+      delete dataToSend.users
+      delete dataToSend.custom_webhooks
       delete dataToSend.ui
 
       const response = await Service.updateScriptApiScriptsUpdatePost({

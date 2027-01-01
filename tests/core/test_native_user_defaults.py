@@ -8,7 +8,6 @@ from pydantic import Field
 
 from app.config import (
     ConfigCollection,
-    ConfigGroup,
     UiVisibility,
     collection,
     config_manager,
@@ -22,40 +21,32 @@ from app.utils import BASE_NATIVE, BASE_SHARED
 from tests.support.script_adapter import SampleConfig
 
 
-class LegacyUser(UserEntry):
-    class LegacyInfo(ConfigGroup):
-        Base: str = BASE_SHARED
-        IfQuickConfig: bool = True
-
-    Info: LegacyInfo = Field(default_factory=LegacyInfo)
-
-
-class LegacyScript(ScriptEntry):
-    users: ConfigCollection[LegacyUser] = collection(LegacyUser)
-
-
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("script_key", "expected"),
     [
+        ("MAA", (BASE_NATIVE, False)),
+        ("Whimbox", (BASE_NATIVE, False)),
+        ("SRC", (BASE_NATIVE, False)),
+        ("BetterGI", (BASE_NATIVE, False)),
         ("MaaEnd", (BASE_NATIVE, False)),
         ("OkNte", (BASE_NATIVE, False)),
         ("Other", (BASE_SHARED, True)),
     ],
 )
-async def test_legacy_plugin_native_defaults_on_account_creation(
+async def test_native_defaults_for_plugins_without_declared_defaults(
     monkeypatch, script_key, expected
 ):
-    scripts = ConfigCollection.build([LegacyScript])
+    scripts = ConfigCollection.build([ScriptEntry])
     await scripts.activate()
-    script_id = scripts.add(LegacyScript)
+    script_id = scripts.add(ScriptEntry)
     await scripts.commit()
     monkeypatch.setattr(Config, "ScriptConfig", scripts)
-    monkeypatch.setattr(Plugin, "script_classes", lambda: {script_key: LegacyScript})
+    monkeypatch.setattr(Plugin, "script_classes", lambda: {script_key: ScriptEntry})
     monkeypatch.setattr(Plugin, "script_types", {})
 
     _, user = await Config.add_user(str(script_id), native_defaults=True)
-    assert (user.Info.Base, user.Info.IfQuickConfig) == expected
+    assert (user.info.mode, user.info.if_quick_config) == expected
 
 
 class HiddenGameUser(UserEntry):
@@ -76,10 +67,10 @@ async def game_host(monkeypatch):
     first = games.add(GameEntry)
     second = games.add(GameEntry)
     await games.commit()
-    scripts = ConfigCollection.build([LegacyScript, HiddenGameScript, SampleConfig])
+    scripts = ConfigCollection.build([ScriptEntry, HiddenGameScript, SampleConfig])
     await scripts.activate()
     monkeypatch.setattr(Config, "ScriptConfig", scripts)
-    monkeypatch.setattr(Plugin, "script_classes", lambda: {"OkNte": LegacyScript})
+    monkeypatch.setattr(Plugin, "script_classes", lambda: {"OkNte": ScriptEntry})
     monkeypatch.setattr(Plugin, "script_types", {})
     return scripts, games[first], second
 
@@ -91,7 +82,7 @@ async def test_add_user_inherits_game_without_device(game_host, native_defaults)
     device_id = game.devices.add(GameDeviceEntry)
     await game.devices.commit()
     uid = scripts.add(
-        LegacyScript,
+        ScriptEntry,
         payload={"game": {"game_id": str(game.uid), "device_id": str(device_id)}},
     )
     await scripts.commit()
@@ -101,13 +92,13 @@ async def test_add_user_inherits_game_without_device(game_host, native_defaults)
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("script_type", [LegacyScript, HiddenGameScript, SampleConfig])
+@pytest.mark.parametrize("script_type", [ScriptEntry, HiddenGameScript, SampleConfig])
 async def test_add_user_skips_missing_or_hidden_game(game_host, script_type):
     scripts, game, _ = game_host
     uid = scripts.add(script_type)
     await scripts.commit()
     script = scripts[uid]
-    if script_type is not LegacyScript:
+    if script_type is not ScriptEntry:
         script.game.game_id = game.uid
         await script.commit()
         assert script.game.game_id == game.uid
@@ -119,7 +110,7 @@ async def test_add_user_skips_missing_or_hidden_game(game_host, script_type):
 @pytest.mark.asyncio
 async def test_add_user_preserves_explicit_game_and_existing_account(game_host):
     scripts, first, second = game_host
-    uid = scripts.add(LegacyScript, payload={"game": {"game_id": str(first.uid)}})
+    uid = scripts.add(ScriptEntry, payload={"game": {"game_id": str(first.uid)}})
     await scripts.commit()
 
     user_id, user = await Config.add_user(str(uid), payload={"game": {"game_id": "-"}})

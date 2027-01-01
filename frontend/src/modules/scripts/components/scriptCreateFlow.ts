@@ -1,13 +1,8 @@
 import type { ProjectSourceItem } from '@/core/plugins/useMaaFWEmbeddedApi'
-import { fallbackLocales, i18n } from '@/core/i18n'
 import { isMaaFWFamily, type MaaFWFamilyType } from '@/core/scripts/maafwFamily'
 import type { ScriptType } from '@/core/scripts/script'
 import type { PluginScriptTypes } from '@/core/plugins/pluginScriptTypes'
-import {
-  DEFAULT_SCRIPT_ICON,
-  SCRIPT_METADATA,
-  type ScriptMetadata,
-} from '@/core/scripts/scriptMetadata'
+import DEFAULT_SCRIPT_ICON from '@/shared/assets/AUTO-MAS.ico'
 
 /** MFW 家族新建时项目从哪来：进引导页选目录导入，还是直接复用已有脚本的副本 */
 export type MfwSourceMode = 'new' | 'reuse'
@@ -42,33 +37,11 @@ export type ScriptCreateRequest =
   /** 同一个 MFW 项目再建一个脚本：建好后从 sourceScriptId 的副本克隆，不再选目录 */
   | { kind: 'mfw-reuse'; type: MfwFamilyType; sourceScriptId: string }
 
-// 已有插件声明的类型使用注册信息，其余内置类型沿用静态资料。
-const builtinOptions = (Object.entries(SCRIPT_METADATA) as Array<[string, ScriptMetadata]>).sort(
-  ([, left], [, right]) => (left.createOrder ?? Infinity) - (right.createOrder ?? Infinity)
-)
-
 export function getScriptTypeOptions(
   enabled: readonly string[],
-  plugins: PluginScriptTypes,
-  t: (key: string) => string
+  plugins: PluginScriptTypes
 ): ScriptTypeOption[] {
-  const { locale, te } = i18n.global
-  const locales = fallbackLocales(locale.value)
-  const translateIfPresent = (key: string) =>
-    locales.some(loc => te(key, loc)) ? t(key) : undefined
-  const options: ScriptTypeOption[] = builtinOptions.flatMap(([value, { create, label, logo }]) =>
-    create && enabled.includes(value) && !plugins.byScriptKey.has(value)
-      ? [
-          {
-            value,
-            title: translateIfPresent(create.titleKey) ?? label,
-            description: translateIfPresent(create.descriptionKey) ?? '',
-            keywords: create.keywords,
-            icon: plugins.byScriptKey.get(value)?.iconSrc ?? logo,
-          },
-        ]
-      : []
-  )
+  const options: ScriptTypeOption[] = []
   for (const {
     scriptKey,
     displayName,

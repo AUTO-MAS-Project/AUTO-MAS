@@ -2,7 +2,7 @@
 /* istanbul ignore file */
 /* tslint:disable */
 /* eslint-disable */
-import type { PlanConfigDataInput } from './PlanConfigDataInput';
+import type { PlanEntryInput } from './PlanEntryInput';
 export type PlanUpdateIn = {
     /**
      * 计划ID
@@ -11,5 +11,5 @@ export type PlanUpdateIn = {
     /**
      * 计划更新数据
      */
-    data: PlanConfigDataInput;
+    data: PlanEntryInput;
 };

@@ -106,12 +106,9 @@ class TargetConfigView:
     """统一读取新用户和既有 Notify 分组；渠道只接触通知字段。"""
 
     def __init__(self, config: NotificationSourceConfig | UserEntry) -> None:
-        """绑定通知来源配置，识别实际声明的通知分组，兼容新插件小写字段与旧专项大写字段。"""
+        """全局通知使用设置分组，账号通知使用插件公共字段。"""
         self.__config = config
-        # 迁入的专项若仍声明实际 Notify 分组，继续使用该组的既有配置。
-        self.__lowercase = (
-            isinstance(config, UserEntry) and "Notify" not in type(config).model_fields
-        )
+        self.__lowercase = isinstance(config, UserEntry)
 
     def get(self, group: str, name: str) -> Any:
         """按统一通知字段名称读取对应配置值，拒绝访问通知分组之外的内容。"""

@@ -42,7 +42,7 @@ async def test_mac_idle_hold_follows_each_running_task_through_finalization(
 
     monkeypatch.setattr(ScriptExpander, "main_task", run_task)
     monkeypatch.setattr(ScriptExpander, "final_task", finalize)
-    manager = SimpleNamespace(manager_factories={})
+    manager = SimpleNamespace()
     tasks = []
     for mode, failing in [
         (TaskMode.AUTO_PROXY, False),

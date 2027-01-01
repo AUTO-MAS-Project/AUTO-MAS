@@ -12,7 +12,7 @@ from app.core.background_tasks import BackgroundTaskRegistry
 from app.core.task_manager import _TaskManager
 from app.models.config import (
     QueueConfig,
-    ScriptConfigType,
+    ScriptEntry,
 )
 from app.task.user_expander import UserExpander
 from tests.support.script_adapter import SampleConfig, SampleUserConfig
@@ -81,7 +81,7 @@ async def scheduler(monkeypatch):
     record._plugin_cls = SampleAdapter
     monkeypatch.setattr(Plugin, "script_types", {record.uid: SampleAdapter.decl})
     monkeypatch.setattr(Plugin, "_calls", {record.uid: CallGate()})
-    scripts = ConfigCollection[ScriptConfigType].build([SampleConfig])
+    scripts = ConfigCollection[ScriptEntry].build([SampleConfig])
     queues = ConfigCollection[QueueConfig].build([QueueConfig])
     await scripts.activate()
     await queues.activate()

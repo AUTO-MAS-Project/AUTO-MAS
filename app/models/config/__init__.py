@@ -19,8 +19,6 @@
 #   Contact: DLmaster_361@163.com
 
 
-from typing import TypedDict
-
 from .emulator import *
 from .game import *
 from .plan import *
@@ -36,17 +34,3 @@ from .shared import (
     _normalize_maaend_sanity_task_type as _normalize_maaend_sanity_task_type,
 )
 from .tools import *
-
-CLASS_BOOK: dict[str, type[ScriptConfigType]] = {}
-
-
-class _PlanRegistration(TypedDict):
-    create_type: str
-    config_class: type[PlanConfigType]
-    consumer: str
-    script_class: type[ScriptConfigType]
-    field_group: str
-    field_name: str
-
-
-PLAN_BOOK: dict[str, _PlanRegistration] = {}

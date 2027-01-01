@@ -23,7 +23,6 @@ from typing import (
     Dict,
     List,
     Optional,
-    Union,
 )
 
 from fastapi import APIRouter, Body, Depends, HTTPException
@@ -36,7 +35,6 @@ from pydantic import (
     ValidationError,
 )
 
-import app.models.config as _config_models
 from app.api._config_editors import (
     FrontendWriteGuard,
     config_editor_context,
@@ -47,7 +45,6 @@ from app.api._config_editors import (
 )
 from app.api._error_codes import config_error_code
 from app.config.errors import ConfigAggregateError
-from app.config.wire import ConfigInput, ConfigPayload
 from app.core import Config
 from app.models.schema import (
     ConfigUpdateOut,
@@ -56,38 +53,12 @@ from app.models.schema import (
     UserDeleteIn,
     UserInBase,
 )
-from app.models.script_access import script_users
 from app.utils import get_logger
-
-BAAHUserConfig = ConfigPayload[_config_models.BAAHUserConfig]
-
-
-BAAHUserConfigInput = ConfigInput[_config_models.BAAHUserConfig]
-
-
-MaaEndUserConfig = ConfigPayload[_config_models.MaaEndUserConfig]
-
-
-MaaEndUserConfigInput = ConfigInput[_config_models.MaaEndUserConfig]
-
-
-OkNteUserConfig = ConfigPayload[_config_models.OkNteUserConfig]
-
-
-OkNteUserConfigInput = ConfigInput[_config_models.OkNteUserConfig]
 
 
 class UserIndexItem(BaseModel):
     uid: str = Field(..., description="唯一标识符")
     type: str = Field(..., description="插件注册的账号类型")
-
-
-class UserConfigDirIn(UserInBase):
-    userId: str = Field(..., description="账号ID")
-
-
-class UserConfigDirOut(OutBase):
-    path: Optional[str] = Field(default=None, description="账号配置目录绝对路径")
 
 
 class UserGetIn(UserInBase):
@@ -100,12 +71,7 @@ class UserGetOut(DeclarativeConfigGetOut):
     index: List[UserIndexItem] = Field(..., description="账号索引列表")
     data: Dict[
         str,
-        Union[
-            SerializeAsAny[BaseModel],
-            OkNteUserConfig,
-            MaaEndUserConfig,
-            BAAHUserConfig,
-        ],
+        SerializeAsAny[BaseModel],
     ] = Field(..., description="账号数据字典, key来自于index列表的uid")
 
 
@@ -115,24 +81,14 @@ class UserCreateIn(UserInBase):
 
 class UserCreateOut(OutBase):
     userId: str = Field(..., description="账号ID")
-    data: Union[
-        SerializeAsAny[BaseModel],
-        OkNteUserConfig,
-        MaaEndUserConfig,
-        BAAHUserConfig,
-    ] = Field(..., description="账号配置数据")
+    data: SerializeAsAny[BaseModel] = Field(..., description="账号配置数据")
 
 
 class UserUpdateIn(UserInBase):
     userId: str = Field(..., description="账号ID")
-    data: SkipValidation[
-        Union[
-            SerializeAsAny[BaseModel],
-            OkNteUserConfigInput,
-            MaaEndUserConfigInput,
-            BAAHUserConfigInput,
-        ]
-    ] = Field(..., description="账号更新数据")
+    data: SkipValidation[SerializeAsAny[BaseModel]] = Field(
+        ..., description="账号更新数据"
+    )
 
 
 class UserReorderIn(UserInBase):
@@ -156,7 +112,7 @@ async def get_user(user: UserGetIn = Body(...)) -> UserGetOut:
         index, data = await Config.get_user(user.scriptId, user.userId)
         index = [UserIndexItem(**_) for _ in index]
         script = Config.ScriptConfig[uuid.UUID(user.scriptId)]
-        user_configs = script_users(script)
+        user_configs = script.users
         editor = (
             config_editor_context(user_configs[user.userId]) if user.userId else None
         )
@@ -181,31 +137,6 @@ async def get_user(user: UserGetIn = Body(...)) -> UserGetOut:
             "uiSources": [uuid.UUID(user.userId) if user.userId else user_configs.uid],
         }
     )
-
-
-@router.post(
-    "/user/config-dir",
-    tags=["Get"],
-    summary="获取账号配置目录",
-    response_model=UserConfigDirOut,
-    status_code=200,
-)
-async def get_user_config_dir(user: UserConfigDirIn = Body(...)) -> UserConfigDirOut:
-    """[兼容旧前端，待移除] 新编辑器通过专项声明的通用触发器打开目录。"""
-
-    try:
-        user_config_dir = await Config.get_user_config_dir(user.scriptId, user.userId)
-    except Exception as e:
-        logger.opt(exception=True).warning(
-            f"get_user_config_dir失败: {type(e).__name__}: {e}"
-        )
-        return UserConfigDirOut(
-            code=500,
-            status="error",
-            message=f"{type(e).__name__}: {str(e)}",
-            path="",
-        )
-    return UserConfigDirOut(message="账号配置目录获取成功", path=str(user_config_dir))
 
 
 @router.post(
@@ -256,7 +187,7 @@ async def update_user(
     ),
 ) -> ConfigUpdateOut:
     try:
-        entry = script_users(Config.ScriptConfig[user.scriptId])[user.userId]
+        entry = Config.ScriptConfig[user.scriptId].users[user.userId]
         if guard is not None:
             guard(entry)
         data = config_update_data(entry, user.data)

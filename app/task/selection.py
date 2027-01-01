@@ -9,7 +9,7 @@ from uuid import UUID
 
 if TYPE_CHECKING:
     from app.config import ConfigCollection
-    from app.models.config import QueueConfig, ScriptConfigType
+    from app.models.config import QueueConfig, ScriptEntry
 
 
 def current_schedule_day() -> str:
@@ -31,13 +31,12 @@ def resolve_saved_queue_users(
 
 def effective_queue_entries(
     queue: QueueConfig,
-    scripts: ConfigCollection[ScriptConfigType],
+    scripts: ConfigCollection[ScriptEntry],
     day: str,
     *,
     only: Collection[UUID] | None = None,
-) -> Iterator[tuple[UUID, ScriptConfigType]]:
+) -> Iterator[tuple[UUID, ScriptEntry]]:
     """临时预览与正式受理复核同一队列项范围；不展开、裁剪插件看到的配置。"""
-    from app.models.script_access import script_users
 
     for uid, item in queue.QueueItem.items():
         if only is not None and uid not in only:
@@ -50,7 +49,7 @@ def effective_queue_entries(
             raise ValueError(f"托管不存在：{sid}")
         saved = item.Info.UserIds
         if saved is not None:
-            matches, _ = resolve_saved_queue_users(saved, script_users(entry).keys())
+            matches, _ = resolve_saved_queue_users(saved, entry.users.keys())
             if not matches:
                 continue
         yield uid, entry

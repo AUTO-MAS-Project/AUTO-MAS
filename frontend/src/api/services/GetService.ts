@@ -83,8 +83,6 @@ import type { TimeSetGetOut } from '../models/TimeSetGetOut';
 import type { ToolGetIn } from '../models/ToolGetIn';
 import type { ToolGetOut } from '../models/ToolGetOut';
 import type { ToolListOut } from '../models/ToolListOut';
-import type { UserConfigDirIn } from '../models/UserConfigDirIn';
-import type { UserConfigDirOut } from '../models/UserConfigDirOut';
 import type { UserGetIn } from '../models/UserGetIn';
 import type { UserGetOut } from '../models/UserGetOut';
 import type { VersionOut } from '../models/VersionOut';
@@ -525,7 +523,7 @@ export class GetService {
     }
     /**
      * Get Script Types
-     * 返回当前已启用的内置和插件托管类型，供新建页面实时筛选能力。
+     * 返回已启用插件提供的托管类型，供新建页面实时筛选能力。
      * @returns ScriptTypesOut Successful Response
      * @throws ApiError
      */
@@ -585,26 +583,6 @@ export class GetService {
         return __request(OpenAPI, {
             method: 'POST',
             url: '/api/scripts/user/get',
-            body: requestBody,
-            mediaType: 'application/json',
-            errors: {
-                422: `Validation Error`,
-            },
-        });
-    }
-    /**
-     * 获取账号配置目录
-     * [兼容旧前端，待移除] 新编辑器通过专项声明的通用触发器打开目录。
-     * @param requestBody
-     * @returns UserConfigDirOut Successful Response
-     * @throws ApiError
-     */
-    public static getUserConfigDirApiScriptsUserConfigDirPost(
-        requestBody: UserConfigDirIn,
-    ): CancelablePromise<UserConfigDirOut> {
-        return __request(OpenAPI, {
-            method: 'POST',
-            url: '/api/scripts/user/config-dir',
             body: requestBody,
             mediaType: 'application/json',
             errors: {

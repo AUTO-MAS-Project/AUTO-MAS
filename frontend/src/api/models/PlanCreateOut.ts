@@ -2,7 +2,7 @@
 /* istanbul ignore file */
 /* tslint:disable */
 /* eslint-disable */
-import type { PlanConfigData } from './PlanConfigData';
+import type { PlanEntry } from './PlanEntry';
 export type PlanCreateOut = {
     /**
      * 状态码
@@ -23,5 +23,5 @@ export type PlanCreateOut = {
     /**
      * 计划配置数据
      */
-    data: PlanConfigData;
+    data: PlanEntry;
 };

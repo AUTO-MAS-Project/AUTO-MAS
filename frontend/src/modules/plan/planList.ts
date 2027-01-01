@@ -11,21 +11,10 @@ export interface PlanListItem {
   typeLabel: string
 }
 
-/** 兼容读响应可以同时带两种字段。优先修改插件的当前字段，避免编辑后读回旧别名。 */
-export function nameField(data: PlanConfigData) {
-  if ('info' in data && data.info) return { path: 'info.name', value: data.info.name }
-  return 'Info' in data
-    ? { path: 'Info.Name', value: data.Info?.Name }
-    : { path: 'info.name', value: undefined }
-}
-
-type PlanSchedule = { mode?: PlanMode | null; rotate_days?: number | null; legacy?: boolean }
+type PlanSchedule = { mode?: PlanMode | null; rotate_days?: number | null }
 
 export function scheduleFields(data: PlanConfigData | null): PlanSchedule {
-  if (data && 'info' in data && data.info) return data.info as PlanSchedule
-  if (data && 'Info' in data)
-    return { mode: data.Info?.Mode, rotate_days: data.Info?.RotateDays, legacy: true }
-  return {}
+  return (data?.info as PlanSchedule | undefined) ?? {}
 }
 
 export function projectPlanList(
@@ -52,7 +41,7 @@ export function projectPlanList(
       return
     }
 
-    let planName = nameField(planData).value || ''
+    let planName = planData.info?.name || ''
     if (!planName || planName === planDescriptor.defaultName) {
       planName = generateUniquePlanName(planDescriptor.defaultName, allPlanNames)
     }

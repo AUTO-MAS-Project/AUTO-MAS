@@ -5,7 +5,6 @@ import pytest
 
 from app.config import ConfigCollection
 from app.models.config import ScriptEntry, UserEntry
-from app.models.config.script import MaaEndConfig, MaaEndUserConfig
 from app.utils.common.config.archive import write_backup_base
 from app.utils.common.config.restore import (
     ConfigRestorePool,
@@ -21,10 +20,8 @@ async def restore_context(model=ScriptEntry):
     sid = scripts.add(model)
     await scripts.commit()
     script = scripts[sid]
-    users = script.UserData if model is MaaEndConfig else script.users
-    if model is MaaEndConfig:
-        uid = users.add(MaaEndUserConfig, payload={"Info": {"Base": "native"}})
-    elif model is SampleConfig:
+    users = script.users
+    if model is SampleConfig:
         uid = users.add(SampleUserConfig, payload={"Info": {"Base": "native"}})
     else:
         uid = users.add(UserEntry, payload={"info": {"mode": "independent"}})
@@ -37,7 +34,7 @@ async def restore_context(model=ScriptEntry):
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("model", "expected"),
-    [(ScriptEntry, "independent"), (MaaEndConfig, "native"), (SampleConfig, "native")],
+    [(ScriptEntry, "independent"), (SampleConfig, "native")],
 )
 async def test_restore_source_and_explicit_override(model, expected):
     ctx = await restore_context(model)

@@ -1,6 +1,7 @@
 """MAA 插件配置和契约的集成回归。"""
 
 from pathlib import Path
+from unittest.mock import AsyncMock
 from uuid import uuid4
 
 import httpx
@@ -11,12 +12,14 @@ from maa_adapter.config.plan import MaaPlanConfig
 from maa_adapter.config.script import MaaConfig
 from maa_adapter.plugin import Plugin as MaaPlugin
 
-from app.config import ConfigCollection, config_manager
+from app.config import ConfigCollection, ConfigManager, config_manager
 from app.core import Config, Plugin
+from app.core.background_tasks import BackgroundTaskRegistry
 from app.core.config.upgrade import convert_legacy
 from app.models.config import PluginRecord
 from app.plugin.openapi import bind_openapi
 from app.plugin.types import PluginState
+from app.utils import process_platform
 
 
 @pytest_asyncio.fixture
@@ -163,7 +166,7 @@ async def test_plugin_plan_type_filter_and_locked_reference_rollback(maa_host):
 
 @pytest.mark.asyncio
 async def test_config_directory_uses_plugin_path_and_creates_it(
-    maa_host, tmp_path_factory
+    maa_host, tmp_path_factory, monkeypatch
 ):
     client, _ = maa_host
     sid = (await client.post("/api/scripts/add", json={"type": "MAA"})).json()[
@@ -172,22 +175,49 @@ async def test_config_directory_uses_plugin_path_and_creates_it(
     uid = (await client.post("/api/scripts/user/add", json={"scriptId": sid})).json()[
         "userId"
     ]
-    params = {"scriptId": sid, "userId": uid}
-    endpoint = "/api/scripts/user/config-dir"
+    opened = AsyncMock()
+    monkeypatch.setattr(process_platform.platform_process, "open_protocol", opened)
+    manager = ConfigManager()
+    background = BackgroundTaskRegistry()
+    manager.initialize_triggers(
+        background, max_running=1, resolve_owner=Plugin.trigger_owner
+    )
+    monkeypatch.setattr(config_manager, "_trigger_group", manager._trigger_group)
+    monkeypatch.setattr(config_manager, "_trigger_owner", Plugin.trigger_owner)
+    group = background.get_group("config-triggers")
+    assert group is not None
 
-    absent = (await client.post(endpoint, json=params)).json()
-    assert absent["code"] == 500 and absent["path"] == ""
+    async def open_directory():
+        result = await client.post(
+            "/api/scripts/user/update",
+            json={
+                "scriptId": sid,
+                "userId": uid,
+                "data": {"action": {"open_config_folder": True}},
+            },
+        )
+        assert await group.drain(3)
+        return result.json()
 
-    script = Config.ScriptConfig[sid]
-    script.info.path = tmp_path_factory.mktemp("maa-native-config")
-    await script.commit()
-    declared_path = script.users[uid].info.config_path
-    assert declared_path
-    directory = Path(declared_path)
-    assert not directory.exists()
-    result = (await client.post(endpoint, json=params)).json()
-    assert result["code"] == 200 and Path(result["path"]) == directory
-    assert directory.is_dir()
+    try:
+        absent = await open_directory()
+        assert absent["code"] != 200 or not absent.get("triggerTasks")
+        opened.assert_not_awaited()
+
+        script = Config.ScriptConfig[sid]
+        script.info.path = tmp_path_factory.mktemp("maa-native-config")
+        await script.commit()
+        declared_path = script.users[uid].info.config_path
+        assert declared_path
+        directory = Path(declared_path)
+        assert not directory.exists()
+        result = await open_directory()
+        assert result["code"] == 200, result
+        assert result["triggerTasks"]["action.open_config_folder"]
+        assert directory.is_dir()
+        opened.assert_awaited_once_with(str(directory))
+    finally:
+        await manager.shutdown_triggers()
 
 
 @pytest.mark.asyncio

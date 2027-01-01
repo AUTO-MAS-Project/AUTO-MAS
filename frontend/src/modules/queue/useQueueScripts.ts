@@ -1,10 +1,7 @@
 import { computed, ref } from 'vue'
 import { Service } from '@/api'
-import {
-  DEFAULT_SCRIPT_ICON,
-  SCRIPT_METADATA,
-  isBuiltinScriptType,
-} from '@/core/scripts/scriptMetadata'
+import DEFAULT_SCRIPT_ICON from '@/shared/assets/AUTO-MAS.ico'
+import { fetchPluginScriptTypes } from '@/core/plugins/usePluginScriptTypes'
 import {
   isMaaFWFamily,
   maafwLabel,
@@ -23,35 +20,15 @@ export interface QueueScriptCatalogItem {
   fallbackIconUrl: string
 }
 
-interface RawScriptEntry {
-  Info?: {
-    Name?: string | null
-    ProjectLabel?: string | null
-  }
-}
-
-const DEFAULT_FALLBACK_ICON = DEFAULT_SCRIPT_ICON
-
 export function resolveScriptIcon(
   id: string,
-  type: string
+  type: string,
+  iconSrc?: string
 ): { iconUrl: string; fallbackIconUrl: string } {
-  if (isMaaFWFamily(type)) {
-    const logo = maafwLogo(type)
-    return maafwUsesProjectIcon(type)
-      ? { iconUrl: buildMaaFWScriptIconUrl(id), fallbackIconUrl: logo }
-      : { iconUrl: logo, fallbackIconUrl: DEFAULT_FALLBACK_ICON }
-  }
-  if (isBuiltinScriptType(type)) {
-    return { iconUrl: SCRIPT_METADATA[type].logo, fallbackIconUrl: DEFAULT_FALLBACK_ICON }
-  }
-  return { iconUrl: DEFAULT_FALLBACK_ICON, fallbackIconUrl: DEFAULT_FALLBACK_ICON }
-}
-
-function resolveTypeLabel(type: string, projectLabel?: string | null): string {
-  if (isMaaFWFamily(type)) return projectLabel?.trim() || maafwLabel(type)
-  if (isBuiltinScriptType(type)) return SCRIPT_METADATA[type].label
-  return type || t('core.queue.item.selectScript')
+  const logo = iconSrc ?? (isMaaFWFamily(type) ? maafwLogo(type) : DEFAULT_SCRIPT_ICON)
+  return maafwUsesProjectIcon(type)
+    ? { iconUrl: buildMaaFWScriptIconUrl(id), fallbackIconUrl: logo }
+    : { iconUrl: logo, fallbackIconUrl: DEFAULT_SCRIPT_ICON }
 }
 
 // 跨页面重挂载缓存，避免每次切回调度队列先闪空白图标和原始 ID。
@@ -77,35 +54,34 @@ export function useQueueScripts() {
     catalogLoading.value = true
     catalogFailed.value = false
     try {
-      const [scriptsRes, comboxRes] = await Promise.all([
+      const [scriptsRes, plugins] = await Promise.all([
         Service.getScriptApiScriptsGetPost({}),
-        Service.getScriptComboxApiInfoComboxScriptPost().catch(() => null),
+        fetchPluginScriptTypes(),
       ])
       if (scriptsRes.code !== 200) {
         catalogFailed.value = true
         return
       }
-      const labelById = new Map<string, string>()
-      if (comboxRes?.code === 200 && Array.isArray(comboxRes.data)) {
-        for (const option of comboxRes.data) {
-          if (typeof option.value === 'string' && option.label) {
-            labelById.set(option.value, option.label)
-          }
-        }
-      }
-      const dataMap = (scriptsRes.data ?? {}) as Record<string, RawScriptEntry>
-      const items: QueueScriptCatalogItem[] = (scriptsRes.index ?? []).map(entry => {
-        const raw = dataMap[entry.uid]
-        const type = entry.type || ''
-        const name = raw?.Info?.Name?.trim() || labelById.get(entry.uid) || entry.uid
-        const { iconUrl, fallbackIconUrl } = resolveScriptIcon(entry.uid, type)
+      const items: QueueScriptCatalogItem[] = scriptsRes.index.map(entry => {
+        const info = scriptsRes.data[entry.uid]?.info
+        const provided = plugins.byScriptConfigType.get(entry.type)
+        const type = provided?.scriptKey ?? entry.type
+        const projectLabel =
+          isMaaFWFamily(type) &&
+          info &&
+          'project_label' in info &&
+          typeof info.project_label === 'string'
+            ? info.project_label.trim()
+            : ''
         return {
           id: entry.uid,
-          name,
+          name: info?.name?.trim() || entry.uid,
           type,
-          typeLabel: resolveTypeLabel(type, raw?.Info?.ProjectLabel),
-          iconUrl,
-          fallbackIconUrl,
+          typeLabel:
+            projectLabel ||
+            provided?.displayName ||
+            (isMaaFWFamily(type) ? maafwLabel(type) : type),
+          ...resolveScriptIcon(entry.uid, type, provided?.iconSrc),
         }
       })
       catalog.value = items

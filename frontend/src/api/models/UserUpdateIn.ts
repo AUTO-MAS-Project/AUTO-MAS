@@ -2,9 +2,6 @@
 /* istanbul ignore file */
 /* tslint:disable */
 /* eslint-disable */
-import type { BAAHUserConfigInput } from './BAAHUserConfigInput';
-import type { MaaEndUserConfigInput } from './MaaEndUserConfigInput';
-import type { OkNteUserConfigInput } from './OkNteUserConfigInput';
 import type { UserEntryInput } from './UserEntryInput';
 export type UserUpdateIn = {
     /**
@@ -18,5 +15,5 @@ export type UserUpdateIn = {
     /**
      * 账号更新数据
      */
-    data: (OkNteUserConfigInput | MaaEndUserConfigInput | BAAHUserConfigInput | UserEntryInput);
+    data: UserEntryInput;
 };

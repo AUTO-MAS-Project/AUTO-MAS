@@ -2,7 +2,7 @@ import { GetService, TaskMode, type PowerSignal, type TaskCreateIn } from '@/api
 import { queryClient } from '@/core/services/queryClient'
 import { queryRequest } from '@/core/api/queryRequest'
 import { translate as t } from '@/core/i18n'
-import { indexed, targetRequest, type TaskScopeDraft, type TaskScopeEntry } from './taskSelection'
+import { targetRequest, type TaskScopeDraft, type TaskScopeEntry } from './taskSelection'
 import type { ConfigSnapshot } from '@/core/config/configUiSync'
 
 export interface TaskTarget {
@@ -15,27 +15,6 @@ export interface TaskTarget {
 
 export interface TaskTargetSnapshot extends ConfigSnapshot {
   targets: TaskTarget[]
-}
-
-/** 声明式插件按声明字段名返回（info.name / info.enabled），原生专项仍是 Info.Name / Info.Status。 */
-interface ContractAccountInfo {
-  Name?: string | null
-  name?: string | null
-  Status?: boolean | null
-  enabled?: boolean | null
-  RemainedDay?: number | null
-}
-
-const readAccountInfo = (config: unknown) => {
-  const declared = config as
-    | { Info?: ContractAccountInfo; info?: ContractAccountInfo }
-    | undefined
-  const info = declared?.Info ?? declared?.info ?? {}
-  return {
-    name: info.Name ?? info.name ?? '',
-    enabled: (info.Status ?? info.enabled) !== false,
-    remainedDay: info.RemainedDay ?? -1,
-  }
 }
 
 /** 队列与托管候选来自同一次读取。 */
@@ -59,7 +38,7 @@ export function fetchTaskTargetSnapshot(): Promise<TaskTargetSnapshot> {
           afterAccomplish: queues.data[item.uid]?.Info?.AfterAccomplish ?? undefined,
         })),
         ...scripts.index.map(item => {
-          const name = readAccountInfo(scripts.data[item.uid]).name || item.uid
+          const name = scripts.data[item.uid]?.info?.name || item.uid
           return {
             value: item.uid,
             name,
@@ -106,12 +85,11 @@ export function fetchTaskUsers(scriptId: string) {
       const users: TaskScopeEntry['users'] = response.index.map(item => {
         const config = response.data[item.uid]
         if (!config) throw new Error(t('core.scheduler.scope.targetMissing'))
-        const info = readAccountInfo(config)
+        const info = config.info
         return {
           uid: item.uid,
-          name: info.name || item.uid,
-          enabled: info.enabled,
-          remainedDay: info.remainedDay,
+          name: info?.name || item.uid,
+          enabled: info?.enabled !== false,
         }
       })
       return { users, uiSources: response.uiSources }
@@ -159,25 +137,4 @@ export async function fetchTaskScope(target: TaskTarget, targets: TaskTarget[]) 
     ),
   }
   return scope
-}
-
-/** [兼容旧专项] 存量配置按钮只携带目标 UUID；插件入口直接提供托管及用户要求树。 */
-export async function configSessionRequest(
-  uid: string,
-  mode: TaskMode,
-  kind: 'queue' | 'script' | 'user' | 'unknown',
-  params: NonNullable<TaskCreateIn['tasks']['0']['params']> = {}
-): Promise<TaskCreateIn> {
-  const targets = await fetchTaskTargets()
-  const script = targets.find(item => item.kind === 'script' && item.value === uid)
-  if (script && kind !== 'user')
-    return { mode, tasks: indexed([{ uid, params, children: indexed([{ uid: 'default' }]) }]) }
-  for (const target of targets.filter(item => item.kind === 'script')) {
-    const response = await GetService.getUserApiScriptsUserGetPost({ scriptId: target.value })
-    if (response.code !== 200) throw new Error(response.message)
-    if (response.index.some(item => item.uid === uid)) {
-      return { mode, tasks: indexed([{ uid: target.value, params, children: indexed([{ uid }]) }]) }
-    }
-  }
-  throw new Error(t('core.scheduler.scope.targetMissing'))
 }

@@ -21,8 +21,8 @@ import sys
 import time
 import uuid
 from collections import Counter
-from collections.abc import Callable, Iterator, Sequence
-from contextlib import AbstractContextManager, contextmanager, nullcontext
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager, nullcontext
 from datetime import datetime, timedelta
 from functools import partial
 from pathlib import Path
@@ -59,16 +59,12 @@ from app.core.config.upgrade import (
     upgrade_data,
 )
 from app.models.config import (
-    CLASS_BOOK,
-    PLAN_BOOK,
     EmulatorConfig,
     GlobalConfig,
-    PlanConfigType,
     PlanEntry,
     QueueConfig,
     QueueItem,
     ScriptConfigCollection,
-    ScriptConfigType,
     ScriptEntry,
     TimeSet,
     ToolsConfig,
@@ -77,8 +73,6 @@ from app.models.config import (
 )
 from app.models.config.game_binding import AccountGameBinding, GameBindingOwner
 from app.models.schema import PlanComboxConsumer, ScriptStatusOverviewItem
-from app.models.script_access import entry_name, script_users
-from app.models.script_contracts import ScriptConfigHandler
 from app.utils import constants as _utils_constants
 from app.utils import get_logger, is_supervised
 from app.utils import io as _utils_io
@@ -125,8 +119,6 @@ def normalize_proxy_address(raw: str | None) -> str | None:
 
 def _script_config_access(entry_type: type):
     """配置写入期间借用所属插件的既有调用门。"""
-    if not issubclass(entry_type, ScriptEntry):
-        return nullcontext()
     from app.core import Plugin
 
     for uid, decl in Plugin.script_types.items():
@@ -220,14 +212,6 @@ class AppConfig:
             else self.work_path
         )
 
-        # [兼容旧专项] 存量配置回调索引；专项插件化后由配置自身处理，随旧入口一并移除。
-        self._script_config_handlers: dict[
-            type[ConfigEntry], ScriptConfigHandler | None
-        ] = {}
-        self._restore_pool_resolver: (
-            Callable[["ConfigEntry"], list["_utils_config_restore.ConfigRestorePool"]]
-            | None
-        ) = None
         # 不同托管也可能指向同一脚本目录，失败回滚不能覆盖另一份已恢复的文件。
         self._backup_restore_lock = asyncio.Lock()
 
@@ -276,13 +260,8 @@ class AppConfig:
         self._legacy_emulators = ConfigCollection[EmulatorConfig].build(
             [EmulatorConfig]
         )
-        self.PlanConfig = ConfigCollection[PlanConfigType].build(
-            [item["config_class"] for item in PLAN_BOOK.values()],
-            name="PlanConfig",
-        )
-        self.ScriptConfig = ScriptConfigCollection.build(
-            list(CLASS_BOOK.values()), name="ScriptConfig"
-        )
+        self.PlanConfig = ConfigCollection[PlanEntry].build([], name="PlanConfig")
+        self.ScriptConfig = ScriptConfigCollection.build([], name="ScriptConfig")
         self.QueueConfig = ConfigCollection[QueueConfig].build(
             [QueueConfig], name="QueueConfig"
         )
@@ -299,19 +278,13 @@ class AppConfig:
         }
         # ACTIVE 也可能是部分激活的结果；只有加载成功返回后才允许按引用回收。
         self._script_configs_loaded = False
-        for model in (
-            *CLASS_BOOK.values(),
-            QueueItem,
-        ):
-            related_config = getattr(model, "related_config", None)
-            if related_config is not None:
-                related_config.update(
-                    {
-                        "EmulatorConfig": self._legacy_emulators,
-                        "PlanConfig": self.PlanConfig,
-                        "ScriptConfig": self.ScriptConfig,
-                    }
-                )
+        QueueItem.related_config.update(
+            {
+                "EmulatorConfig": self._legacy_emulators,
+                "PlanConfig": self.PlanConfig,
+                "ScriptConfig": self.ScriptConfig,
+            }
+        )
 
         # Git 仓库延迟初始化，避免启动时导入 GitPython
         self._repo: Any = None
@@ -574,10 +547,10 @@ class AppConfig:
 
     @property
     def script_classes(self):
-        """合并内置专项与当前启用插件的脚本类型，作为 CRUD 和展示的唯一目录。"""
+        """返回当前启用插件声明的托管类型。"""
         from app.core.plugin import Plugin
 
-        return {**CLASS_BOOK, **Plugin.script_classes()}
+        return Plugin.script_classes()
 
     async def add_script(
         self,
@@ -585,7 +558,7 @@ class AppConfig:
         script_id: str | None = None,
         *,
         payload: dict[str, Any] | None = None,
-    ) -> tuple[uuid.UUID, ScriptConfigType]:
+    ) -> tuple[uuid.UUID, ScriptEntry]:
         """添加托管配置"""
 
         logger.info(f"添加托管配置: {script}, 从 {script_id} 复制")
@@ -704,10 +677,10 @@ class AppConfig:
         script_config = self.ScriptConfig[uid]
         if user_id is None:
             # 获取全部账号配置
-            data = script_users(script_config).model_dump(context={"audience": "api"})
+            data = script_config.users.model_dump(context={"audience": "api"})
         else:
             # 获取指定账号配置
-            entry = script_users(script_config)[uuid.UUID(user_id)]
+            entry = script_config.users[uuid.UUID(user_id)]
             return (
                 [{"uid": str(entry.uid), "type": type(entry).__name__}],
                 {str(entry.uid): entry.model_dump(context={"audience": "api"})},
@@ -716,28 +689,24 @@ class AppConfig:
         index = data["order"]
         return list(index), data["data"]
 
-    def _native_user_defaults(self, script: ConfigEntry) -> dict[str, Any] | None:
+    def _native_user_defaults(self, script: ScriptEntry) -> dict[str, Any] | None:
         """返回常规建号的初始来源，不修改配置模型的存量缺省值。"""
-        if isinstance(script, ScriptEntry):
-            from app.core import Plugin
+        from app.core import Plugin
 
-            decl = Plugin.script_decl(script)
-            if decl is not None and decl.new_user_defaults is not None:
-                return decl.new_user_defaults()
+        decl = Plugin.script_decl(script)
+        if decl is not None and decl.new_user_defaults is not None:
+            return decl.new_user_defaults()
 
-        # 没有自行声明默认值的插件，仅对名单内的专项保留原生配置默认值。
-        plugin_defaults = isinstance(script, ScriptEntry) and type(script) in (
-            self.script_classes.get("MAA"),
-            self.script_classes.get("Whimbox"),
-            self.script_classes.get("SRC"),
-            self.script_classes.get("BetterGI"),
-            self.script_classes.get("MaaEnd"),
-            self.script_classes.get("OkNte"),
-        )
-        if not plugin_defaults:
-            return None
-
-        return {"Info": {"Base": _utils_constants.BASE_NATIVE, "IfQuickConfig": False}}
+        # 这些已发布的插件尚未提供 new_user_defaults，需保留常规建号的原生来源。
+        types = self.script_classes
+        if any(
+            types.get(key) is type(script)
+            for key in ("MAA", "Whimbox", "SRC", "BetterGI", "MaaEnd", "OkNte")
+        ):
+            return {
+                "info": {"mode": _utils_constants.BASE_NATIVE, "if_quick_config": False}
+            }
+        return None
 
     async def add_user(
         self,
@@ -757,18 +726,11 @@ class AppConfig:
         script_config = self.ScriptConfig[uuid.UUID(script_id)]
         with _script_config_access(type(script_config)):
             async with config_manager.transaction():
-                users = script_users(script_config)
+                users = script_config.users
                 if first_only and (existing := next(users.items(), None)) is not None:
                     return existing
 
-                if isinstance(script_config, ScriptEntry):
-                    # 插件用户集合在类型声明时已收窄，不再通过另一份处理器登记账号类。
-                    user_class = next(iter(script_config.users.entry_types.values()))
-                else:
-                    handler = self._get_script_config_handler(script_config)
-                    user_class = (
-                        handler.user_config_class if handler is not None else None
-                    )
+                user_class = next(iter(users.entry_types.values()), None)
                 if user_class is None:
                     raise TypeError(f"不支持的托管配置类型: {type(script_config)}")
 
@@ -789,49 +751,25 @@ class AppConfig:
         """等待已提交配置落盘，供注入的专项服务使用。"""
         await config_manager.flush()
 
-    # ════════════ 配置恢复（宿主注入池解析，门面绑定上下文） ════════════
-
-    def set_restore_pool_resolver(
-        self,
-        resolver: Callable[
-            ["ConfigEntry"], list["_utils_config_restore.ConfigRestorePool"]
-        ],
-    ) -> None:
-        """[兼容旧专项] 装配旧专项恢复池解析函数；插件自行提供恢复接口。"""
-
-        self._restore_pool_resolver = resolver
+    # ════════════ 配置恢复 ════════════
 
     @contextmanager
     def _using_restore_service(
         self, script_id: str, user_id: str | None, target: str, *, force: bool = False
     ) -> Iterator["_utils_config_restore.ConfigRestoreService"]:
-        """[兼容旧专项] 通过原有解析函数取得恢复池并构建运行时服务。
-
-        专项只声明池表（普通函数，显式收 :class:`RestoreContext`），由宿主
-        负责选择。``force`` 随上下文下发，供专项池的恢复函数读取
-        （当前仅 ZzzOd 消费）。
-        """
-
+        """在所属插件的调用保护范围内选取恢复池并执行恢复。"""
+        from app.core import Plugin
         from app.utils.common.config import restore as _utils_config_restore
 
         script_config = self.ScriptConfig[uuid.UUID(script_id)]
-        scope: AbstractContextManager[Sequence[_utils_config_restore.ConfigRestorePool]]
-        if isinstance(script_config, ScriptEntry):
-            from app.core import Plugin
-
-            scope = Plugin.use_script_restore_pools(script_config)
-        else:
-            if self._restore_pool_resolver is None:
-                raise RuntimeError("配置恢复未初始化：请先由宿主装配恢复池解析函数")
-            scope = nullcontext(self._restore_pool_resolver(script_config))
-        with scope as pools:
+        with Plugin.use_script_restore_pools(script_config) as pools:
             pool = next((pool for pool in pools if pool.key == target), None)
             if pool is None:
                 raise ValueError(f"不支持的恢复目标: {target}")
             if user_id is None:
                 if pool.editor_scope != "script":
                     raise ValueError(f"恢复目标 {target} 需要 userId")
-            elif user_id not in script_users(script_config):
+            elif user_id not in script_config.users:
                 raise ValueError(f"账号 {user_id} 不属于托管 {script_id}")
             yield _utils_config_restore.build_restore_service(
                 _utils_config_restore.RestoreContext(
@@ -884,7 +822,7 @@ class AppConfig:
         """把指定备份恢复到目标位置（恢复前存底、跨来源切换由服务层自理）。
 
         恢复是覆盖性写配置操作：托管锁着（任务/配置会话运行中）时拒绝，
-        否则 mas 池「先换目录再回填 UserData」会在 update 处撞锁，留下
+        否则 mas 池「先换目录再回填账号」会在 update 处撞锁，留下
         目录已换、字段未回填的半恢复现场。
 
         ``force`` 随上下文下发到专项池恢复函数（当前仅 ZzzOd 消费：跳过
@@ -943,10 +881,10 @@ class AppConfig:
         script_uid = uuid.UUID(script_id)
         user_uid = uuid.UUID(user_id)
         script_config = self.ScriptConfig[script_uid]
-        user_config = script_users(script_config)[user_uid]
+        user_config = script_config.users[user_uid]
 
         with _script_config_access(type(script_config)):
-            if isinstance(user_config, UserEntry) and precondition is None:
+            if precondition is None:
                 await _update_config_entry(user_config, data)
                 return True
             async with config_manager.execution_gate():
@@ -955,41 +893,12 @@ class AppConfig:
                 await _update_config_entry(user_config, data)
         return True
 
-    def bind_script_config_handler(
-        self, entry_type: type[ConfigEntry], handler: ScriptConfigHandler | None
-    ) -> None:
-        """[兼容旧专项] 绑定存量配置回调，待插件配置能力接管后移除。
+    def script_supports_mod_avd(self, script: ScriptEntry) -> bool:
+        """读取所属插件的设备修改能力声明。"""
+        from app.core import Plugin
 
-        新插件通过配置类型、信号及自身任务实现业务，不新增此兼容绑定。
-        """
-        if entry_type in self._script_config_handlers:
-            raise ValueError(f"重复的配置处理器登记: {entry_type.__name__}")
-        self._script_config_handlers[entry_type] = handler
-
-    def _get_script_config_handler(
-        self, script: ConfigEntry
-    ) -> ScriptConfigHandler | None:
-        """查找旧专项登记的配置回调。"""
-        if isinstance(script, ScriptEntry):
-            return None
-        # 按确切类型查：子类不因父类登记过就拿到父类的回调（M9A、MSS 各自登记）。
-        entry_type = type(script)
-        if entry_type in self._script_config_handlers:
-            return self._script_config_handlers[entry_type]
-        raise RuntimeError(f"专项配置处理器未登记: {type(script).__name__}")
-
-    def script_supports_mod_avd(self, script: ConfigEntry) -> bool:
-        """[兼容旧专项] 读取旧设备表单的能力标记；插件由自身配置和任务校验设备。"""
-        if isinstance(script, ScriptEntry):
-            from app.core import Plugin
-
-            return next(
-                d.supports_mod_avd
-                for d in Plugin.script_types.values()
-                if type(script) is d.script_type
-            )
-        handler = self._get_script_config_handler(script)
-        return handler is not None and handler.supports_mod_avd
+        decl = Plugin.script_decl(script)
+        return decl is not None and decl.supports_mod_avd
 
     async def _remove_start_on_open(self, uid: uuid.UUID) -> None:
         """删除托管或队列后尽力从分身临时启动清单移除；失败只记日志，不影响删除。"""
@@ -1017,41 +926,12 @@ class AppConfig:
         user_uid = uuid.UUID(user_id)
         script_config = self.ScriptConfig[script_uid]
 
-        users = script_users(script_config)
+        users = script_config.users
 
         with _script_config_access(type(script_config)):
             async with config_manager.transaction():
                 users.remove(user_uid)
                 await users.commit()
-
-    async def get_user_config_dir(self, script_id: str, user_id: str) -> Path:
-        """获取专项声明的生效配置目录，未声明时沿用账号数据目录。"""
-
-        logger.info(f"{script_id} 获取账号配置目录: {user_id}")
-
-        script_uid = uuid.UUID(script_id)
-        user_uid = uuid.UUID(user_id)
-        script_config = self.ScriptConfig[script_uid]
-        if user_uid not in script_users(script_config):
-            raise ValueError("账号不存在")
-
-        user_config_dir = self.data_path / f"{script_id}/{user_id}"
-        handler = self._get_script_config_handler(script_config)
-        user = script_users(script_config)[user_uid]
-        if isinstance(user, UserEntry):
-            directory = user.info.config_path
-            if not directory:
-                raise ValueError("账号尚未提供可用的配置目录")
-            user_config_dir = Path(directory)
-        elif handler is not None and handler.user_config_directory is not None:
-            user_config_dir = handler.user_config_directory(
-                script_config,
-                script_users(script_config)[user_uid],
-                data_path=self.data_path,
-            )
-        user_config_dir.mkdir(parents=True, exist_ok=True)
-
-        return user_config_dir
 
     async def reorder_user(self, script_id: str, index_list: list[str]) -> None:
         """重新排序账号"""
@@ -1060,10 +940,8 @@ class AppConfig:
 
         script_uid = uuid.UUID(script_id)
 
-        script_users(self.ScriptConfig[script_uid]).set_order(
-            list(map(uuid.UUID, index_list))
-        )
-        await script_users(self.ScriptConfig[script_uid]).commit()
+        self.ScriptConfig[script_uid].users.set_order(list(map(uuid.UUID, index_list)))
+        await self.ScriptConfig[script_uid].users.commit()
 
     async def add_plan(
         self,
@@ -1071,7 +949,7 @@ class AppConfig:
         *,
         payload: dict[str, Any] | None = None,
         script_id: str | None = None,
-    ) -> tuple[uuid.UUID, PlanConfigType]:
+    ) -> tuple[uuid.UUID, PlanEntry]:
         """添加计划表。保留旧调用方使用的 script_id 关键字参数。"""
 
         logger.info(f"添加计划表: {script}")
@@ -1148,14 +1026,14 @@ class AppConfig:
     async def get_script_status_overview(self) -> list[ScriptStatusOverviewItem]:
         """汇总托管排期配置和持久化历史，供卫星等配置展示查询。
 
-        历史沿用 script_name 与当前 Info.Name 的关联；同名配置无法区分时保留未知。
+        历史沿用 script_name 与当前 info.name 的关联；同名配置无法区分时保留未知。
         仅捕获本次查询的配置值，不访问任务运行表或写入排期时间。
         """
         from app.core import History
 
         types = {value: key for key, value in self.script_classes.items()}
         scripts = [
-            (str(uid), entry_name(script), types.get(type(script), "unknown"))
+            (str(uid), script.info.name, types.get(type(script), "unknown"))
             for uid, script in self.ScriptConfig.items()
         ]
         scheduled: set[str] = set()
@@ -1385,9 +1263,7 @@ class AppConfig:
             if "UserIds" in info and patch.Info.UserIds is not None:
                 script = self.ScriptConfig.get(script_id) if script_id != "-" else None
                 users = patch.Info.UserIds
-                if script is None or any(
-                    uid not in script_users(script) for uid in users
-                ):
+                if script is None or any(uid not in script.users for uid in users):
                     raise ValueError("指定账号必须属于当前托管，请刷新后重新选择账号")
                 if len(set(users)) != len(users):
                     raise ValueError("指定账号不能重复")
@@ -1455,10 +1331,7 @@ class AppConfig:
         """定位全局或账号的 Webhook 集合，不依赖专项字段大小写。"""
         if script_id is None and user_id is None:
             return self.setting.Notify_CustomWebhooks
-        user = script_users(self.ScriptConfig[uuid.UUID(script_id)])[uuid.UUID(user_id)]
-        # 即将移除：尚未迁移的存量专项仍以旧集合名保存通知配置。
-        if "Notify_CustomWebhooks" in type(user).model_fields:
-            return user.Notify_CustomWebhooks
+        user = self.ScriptConfig[uuid.UUID(script_id)].users[uuid.UUID(user_id)]
         return user.custom_webhooks
 
     async def get_webhook(
@@ -1596,7 +1469,7 @@ class AppConfig:
             )
             data.append(
                 {
-                    "label": f"{label} - {entry_name(script)}",
+                    "label": f"{label} - {script.info.name}",
                     "value": str(uid),
                 }
             )
@@ -1618,9 +1491,7 @@ class AppConfig:
             if plan_class is not None and isinstance(plan, plan_class):
                 data.append(
                     {
-                        "label": plan.info.name
-                        if isinstance(plan, PlanEntry)
-                        else plan.Info.Name,
+                        "label": plan.info.name,
                         "value": str(uid),
                     }
                 )

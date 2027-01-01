@@ -7,6 +7,7 @@ from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
 from pydantic import Field
 
+from app.api import plan_router, scripts_router
 from app.api.plugin import router
 from app.config import ConfigCollection, collection
 from app.core import Config, Plugin
@@ -21,6 +22,7 @@ from app.plugin.base.extension import ExtensionPlugin
 from app.plugin.base.game import GameAdapterPlugin
 from app.plugin.base.script import ScriptAdapterPlugin, ScriptTypeDecl
 from app.plugin.base.tool import ToolPlugin
+from app.plugin.openapi import bind_openapi
 from app.task.user_expander import UserExpander
 
 
@@ -81,6 +83,9 @@ async def test_registry_provided_script(monkeypatch, with_plan):
 
     app = FastAPI()
     app.include_router(router)
+    app.include_router(scripts_router)
+    app.include_router(plan_router)
+    bind_openapi(app)
     async with AsyncClient(
         transport=ASGITransport(app=app), base_url="http://test"
     ) as client:
@@ -98,6 +103,32 @@ async def test_registry_provided_script(monkeypatch, with_plan):
         await Plugin.enable(record)
         try:
             provided = await ownership("/api/plugin/registry/get")
+            schemas = (await client.get("/openapi.json")).json()["components"][
+                "schemas"
+            ]
+            for scope, model in (
+                ("Script", DemoRunnerConfig),
+                ("User", user_type),
+                ("Plan", Demo15Plugin.decl.plan_type),
+            ):
+                index = schemas[f"{scope}IndexItem"]["properties"]["type"]
+                if model is None:
+                    assert not index.get("enum")
+                    continue
+                assert index["enum"] == [model.__name__]
+                output = [{"$ref": f"#/components/schemas/{model.__name__}"}]
+                inputs = [{"$ref": f"#/components/schemas/{model.__name__}Input"}]
+                created = schemas[f"{scope}CreateOut"]["properties"]["data"]
+                listed = schemas[f"{scope}GetOut"]["properties"]["data"]
+                updated = schemas[f"{scope}UpdateIn"]["properties"]["data"]
+                assert (
+                    created["anyOf"]
+                    == listed["additionalProperties"]["anyOf"]
+                    == output
+                )
+                assert updated["anyOf"] == inputs
+                assert "$ref" not in created and "$ref" not in updated
+
             # 注册表从账号类型提供来源定义，不要求先创建真实账号。
             hints = provided.pop("userConfigHints")
             if with_plan:

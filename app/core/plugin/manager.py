@@ -1773,11 +1773,7 @@ class _PluginManager:
             yield decl.restore_pools
 
     def resolve_script_expander(self, script, config, *, device=None):
-        """托管锁内按实际启用声明分派；旧类型由调用方继续走旧工厂。"""
-        from app.models.config import ScriptEntry
-
-        if not isinstance(config, ScriptEntry):
-            return None
+        """在托管锁内按当前启用的声明分派。"""
         for record in self.list_plugins():
             decl = self.script_types.get(record.uid)
             if record.info.state != PluginState.ENABLED or decl is None:
