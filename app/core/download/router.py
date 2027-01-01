@@ -573,11 +573,11 @@ class ArtifactRouter:
         )
         candidates = ranked or all_candidates
 
-        # 前台无外部限速且显式要求 FluxDown 且无认证代理时，允许优先 FluxDown（否则统一走内置异步分块引擎以保证精确限速+无损切镜）
+        # 仅前台且显式要求 FluxDown 且无认证代理时允许 FluxDown；后台预下载统一走内置可动态限速引擎
         use_fluxdown = (
             fluxdown_fallback is not None
             and request.downloader == "fluxdown"
-            and (rate_limiter is None or rate_limiter.active_limit_bps <= 0)
+            and (rate_limiter is None or rate_limiter.priority != "prefetch")
             and (proxy is None or proxy.auth is None)
         )
         if use_fluxdown and candidates:

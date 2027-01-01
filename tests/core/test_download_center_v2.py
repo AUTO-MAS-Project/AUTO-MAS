@@ -7,6 +7,7 @@ import hashlib
 import io
 import time
 import zipfile
+from pathlib import Path
 
 import httpx
 import pytest
@@ -469,6 +470,89 @@ async def test_router_rejects_mismatched_artifact_identity_and_propagates_unconf
                 client=client,
             )
     assert fallback_http_hit is False
+
+
+@pytest.mark.asyncio
+async def test_download_manager_isolates_ota_delta_cache_from_full_and_other_base_requests(
+    tmp_path, monkeypatch
+):
+    """同 key/rid 无 content_hash 时，OTA 增量缓存绝不能被全量请求或其他基线版本的增量请求误复用。"""
+    monkeypatch.setattr(Config, "setting", await activate_config(GlobalConfig.build()))
+    registry = BackgroundTaskRegistry()
+    manager = DownloadManager()
+
+    ota_blob = b"DELTA-V1-TO-V2-PATCH"
+    full_blob = b"FULL-V2-ARCHIVE-PAYLOAD"
+    fetched: list[str] = []
+
+    async def fake_transfer(request: DownloadRequest, path: Path, progress):
+        if request.allow_incremental and request.mirror_chyan is not None:
+            fetched.append(f"ota:{request.mirror_chyan.current_version}")
+            path.write_bytes(ota_blob)
+            await progress(len(ota_blob), len(ota_blob), 0)
+        else:
+            fetched.append("full")
+            path.write_bytes(full_blob)
+            await progress(len(full_blob), len(full_blob), 0)
+
+    manager.initialize(
+        directory=tmp_path / "downloads",
+        max_running=2,
+        attempts=1,
+        retry_delay=0,
+        background=registry,
+        transfer=fake_transfer,
+    )
+    try:
+        ota_v1_req = DownloadRequest(
+            url="https://example.test/app-v2.zip",
+            key="maaend:win-x64",
+            rid="v2",
+            allow_incremental=True,
+            mirror_chyan=MirrorChyanHint(
+                rid="MaaEnd", channel="beta", current_version="v1", target_version="v2"
+            ),
+        )
+        ota_v0_req = DownloadRequest(
+            url="https://example.test/app-v2.zip",
+            key="maaend:win-x64",
+            rid="v2",
+            allow_incremental=True,
+            mirror_chyan=MirrorChyanHint(
+                rid="MaaEnd", channel="beta", current_version="v0", target_version="v2"
+            ),
+        )
+        full_req = DownloadRequest(
+            url="https://example.test/app-v2.zip",
+            key="maaend:win-x64",
+            rid="v2",
+            allow_incremental=False,
+        )
+
+        # 1. v1 -> v2 OTA 请求完成后，不同基线（v0 -> v2）与全量请求均不得命中 v1 补丁缓存
+        assert manager.request(ota_v1_req, owner="task:ota-v1")
+        snap_v1 = await manager.wait(ota_v1_req)
+        assert snap_v1.state == "succeeded" and snap_v1.path
+        assert Path(snap_v1.path).read_bytes() == ota_blob
+
+        assert manager.query(ota_v0_req).state == "not_found"
+        assert manager.query(full_req).state == "not_found"
+
+        # 2. 同 key/rid 的全量请求触发独立下载，交付真正的全量包而非 v1 补丁
+        assert manager.request(full_req, owner="task:full")
+        snap_full = await manager.wait(full_req)
+        assert snap_full.state == "succeeded" and snap_full.path
+        assert Path(snap_full.path).read_bytes() == full_blob
+        assert snap_full.path != snap_v1.path
+        assert fetched == ["ota:v1", "full"]
+
+        # 3. 已有完整目标包后，v0 -> v2 增量请求可安全复用完整目标包，但绝不复用 v1 补丁
+        reused = manager.query(ota_v0_req)
+        assert reused.state == "succeeded"
+        assert reused.path == snap_full.path
+    finally:
+        assert await manager.shutdown_all()
+        assert await registry.shutdown(timeout=2)
 
 
 @pytest.mark.asyncio

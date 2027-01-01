@@ -240,10 +240,10 @@ async def download_file(
         http_diagnostic = await inspect_package(destination)
         return size
 
-    # 处于后台预下载限速状态时切走内置 httpx 流式传输，避免外部 FluxDown 进程绕过限速桶
+    # 后台预下载统一走内置可动态限速传输，确保运行中开启/调整限速即时生效而非被外部 FluxDown 进程绕过
     effective_downloader = (
         "builtin"
-        if rate_limiter is not None and rate_limiter.active_limit_bps > 0
+        if rate_limiter is not None and rate_limiter.priority == "prefetch"
         else downloader
     )
 
@@ -303,9 +303,42 @@ class _Artifact:
 class _Entry:
     owners: set[str] = field(default_factory=set)
     scoped_owners: dict[str, DownloadRequest] = field(default_factory=dict)
-    artifacts: dict[tuple[str, str | None], _Artifact] = field(default_factory=dict)
+    artifacts: dict[tuple[str, str | None, str | None], _Artifact] = field(
+        default_factory=dict
+    )
     retired: list[_Artifact] = field(default_factory=list)
     touched: float = field(default_factory=monotonic)
+
+
+def _artifact_slot(request: DownloadRequest) -> tuple[str, str | None, str | None]:
+    """构造制品缓存槽位键，严格隔离完整目标制品与依赖特定基线的 OTA 增量制品。"""
+    kind, identity = request.identity
+    if not request.allow_incremental or request.content_hash:
+        return (kind, identity, None)
+    if request.mirror_chyan is not None and request.mirror_chyan.current_version:
+        return (kind, identity, f"mc:{request.mirror_chyan.current_version.strip()}")
+    for hint in request.delta_hints:
+        if hint.format != "full_archive":
+            base_tag = hint.base_hash or hint.base_version or hint.url
+            return (kind, identity, f"dh:{base_tag}")
+    return (kind, identity, None)
+
+
+def _lookup_artifact(
+    entry: _Entry | None, request: DownloadRequest
+) -> _Artifact | None:
+    if entry is None:
+        return None
+    slot = _artifact_slot(request)
+    hit = entry.artifacts.get(slot)
+    if hit is not None:
+        return hit
+    # 增量请求可安全复用同身份的完整目标制品；全量请求或不同基线的增量请求绝不命中 ota_delta 槽位
+    if slot[2] is not None:
+        full_hit = entry.artifacts.get((slot[0], slot[1], None))
+        if full_hit is not None and full_hit.snapshot.mode != "ota_delta":
+            return full_hit
+    return None
 
 
 def _sha256_file(path: Path) -> str:
@@ -722,7 +755,7 @@ class DownloadManager:
             for item in [*entry.artifacts.values(), *entry.retired]
         ):
             raise FluxdownCancelUnconfirmed("download_writer_unconfirmed")
-        artifact = entry.artifacts.get(request.identity) if entry else None
+        artifact = _lookup_artifact(entry, request)
         if (
             entry is not None
             and entry.owners - {owner}
@@ -809,8 +842,9 @@ class DownloadManager:
         generation = uuid4().hex
         resource_key = hashlib.sha256(request.cache_key.encode()).hexdigest()
         kind, identity = request.identity
-        identity_key = hashlib.sha256(json.dumps(request.identity).encode()).hexdigest()
-        old = entry.artifacts.get(request.identity)
+        slot = _artifact_slot(request)
+        identity_key = hashlib.sha256(json.dumps(slot).encode()).hexdigest()
+        old = entry.artifacts.get(slot)
         paused = old.resume_request if old is not None else None
         resume = (
             old is not None
@@ -877,11 +911,11 @@ class DownloadManager:
             return None
         for previous in obsolete:
             previous.discard_pending = True
-            del entry.artifacts[previous.request.identity]
+            entry.artifacts.pop(_artifact_slot(previous.request), None)
             entry.retired.append(previous)
         if old is not None and not resume and old not in obsolete:
             entry.retired.append(old)
-        entry.artifacts[request.identity] = artifact
+        entry.artifacts[slot] = artifact
         artifact.handle = handle
         handle.add_done_callback(lambda done: self._complete(artifact, done))
         return artifact
@@ -1087,7 +1121,7 @@ class DownloadManager:
     def transfer_method(self, request: DownloadRequest) -> str:
         """返回此文件最近一次观察到的实际下载器，尚未观察到传输时留空。"""
         entry = self._entries.get(request.cache_key)
-        artifact = entry.artifacts.get(request.identity) if entry else None
+        artifact = _lookup_artifact(entry, request)
         return artifact.method if artifact is not None else ""
 
     def query(
@@ -1095,7 +1129,7 @@ class DownloadManager:
     ) -> DownloadSnapshot:
         """返回指定文件身份的状态副本；成功文件已丢失且仍有使用者时，尝试补交下载。"""
         entry = self._entries.get(request.cache_key)
-        artifact = entry.artifacts.get(request.identity) if entry else None
+        artifact = _lookup_artifact(entry, request)
         if owner is not None and (
             entry is None
             or owner not in entry.owners
@@ -1135,7 +1169,9 @@ class DownloadManager:
             if snapshot.state not in {"pending", "running", "retrying", "cancelling"}:
                 return snapshot
             entry = self._entries[request.cache_key]
-            artifact = entry.artifacts[request.identity]
+            artifact = _lookup_artifact(entry, request)
+            if artifact is None:
+                return snapshot
             if artifact.handle is not None:
                 await artifact.handle.wait_done()
                 # 绑定本次执行，其他需求的新轮次不会替换这个结果。
