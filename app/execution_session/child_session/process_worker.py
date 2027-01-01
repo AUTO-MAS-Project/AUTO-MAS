@@ -276,11 +276,7 @@ def run_process(pipe, launch: dict, stdout, stderr) -> None:
             ).start()
         from .taskbar_guard import monitor
 
-        with monitor(
-            not launch.get("capture"),
-            _log,
-            owned_pids=getattr(job, "process_ids", None),
-        ):
+        with monitor(not launch.get("capture"), _log):
             if output is not None:
                 supervise_streamed_process(pipe, launch, process, job, output, readers)
                 return

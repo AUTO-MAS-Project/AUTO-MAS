@@ -315,7 +315,7 @@ async def execute(
         run = asyncio.create_task(run_expander())
         stop = asyncio.create_task(bridge.stop.wait())
         try:
-            with monitor(os.name == "nt", log, owned_pids=scope.tracked_pids):
+            with monitor(os.name == "nt", log):
                 done, _ = await asyncio.wait(
                     [run, stop], return_when=asyncio.FIRST_COMPLETED
                 )

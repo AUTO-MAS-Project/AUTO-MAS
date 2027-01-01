@@ -4,13 +4,11 @@ from __future__ import annotations
 
 import threading
 from dataclasses import dataclass, field
-from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
 
 from app.execution_session.child_session import taskbar_guard as tg
-from app.utils.common.process.scope import TaskProcessScope
 
 
 @dataclass
@@ -39,10 +37,8 @@ class _FakeBackend:
     point_hits: dict[tuple[int, int], int] = field(default_factory=dict)
     default_hit: int = 2
     children: set[tuple[int, int]] = field(default_factory=set)
-    idle_ms: int | None = 5000
     shell: Mock = field(default_factory=Mock)
     topmost_calls: list[tuple[int, bool]] = field(default_factory=list)
-    foreground_calls: list[int] = field(default_factory=list)
     raise_on_topmost_restore: bool = False
     closed: bool = False
 
@@ -99,9 +95,6 @@ class _FakeBackend:
     def foreground_window(self) -> int:
         return self.foreground
 
-    def enum_windows(self) -> list[int]:
-        return list(self.windows.keys())
-
     def find_taskbars(self) -> list[int]:
         return list(self.taskbars)
 
@@ -118,13 +111,10 @@ class _FakeBackend:
         self.topmost_calls.append((hwnd, topmost))
         if not topmost and self.raise_on_topmost_restore:
             raise OSError(0, "SetWindowPos", None, 5)
-
-    def set_foreground_window(self, hwnd: int) -> None:
-        self.foreground_calls.append(hwnd)
-        self.foreground = hwnd
-
-    def user_idle_ms(self) -> int | None:
-        return self.idle_ms
+        if topmost:
+            self.windows[hwnd].ex_style |= tg._WS_EX_TOPMOST
+        else:
+            self.windows[hwnd].ex_style &= ~tg._WS_EX_TOPMOST
 
     def create_taskbar_api(self) -> Mock:
         return self.shell
@@ -241,7 +231,7 @@ def test_preserves_preexisting_topmost_window() -> None:
 
 def test_focus_loss_to_unrelated_app_restores_without_stealing_focus() -> None:
     backend = _make_backend()
-    guard = tg.FullscreenTaskbarGuard(backend, Mock(), owned_pids=lambda: {300})
+    guard = tg.FullscreenTaskbarGuard(backend, Mock())
 
     _tick(guard, 5)
     assert backend.topmost_calls == [(1, True)]
@@ -251,28 +241,18 @@ def test_focus_loss_to_unrelated_app_restores_without_stealing_focus() -> None:
 
     assert backend.topmost_calls == [(1, True), (1, False)]
     assert backend.shell.MarkFullscreenWindow.call_args_list[-1].args == (1, False)
-    assert backend.foreground_calls == []
+    assert backend.foreground == 4
 
 
-def test_recovers_focus_once_from_owned_process_only_when_user_idle() -> None:
+def test_manual_switch_to_launcher_keeps_focus_after_user_becomes_idle() -> None:
     backend = _make_backend()
+    guard = tg.FullscreenTaskbarGuard(backend, Mock())
+    _tick(guard, 5)
     backend.foreground = 3
-    backend.idle_ms = 500
-    guard = tg.FullscreenTaskbarGuard(backend, Mock(), owned_pids=lambda: {300})
+    _tick(guard, 4)
 
-    # 用户刚操作过，不抢焦点。
-    _tick(guard, 3)
-    assert backend.foreground_calls == []
-
-    # 用户空闲后，仅从本任务派生进程尝试恢复一次焦点。
-    backend.idle_ms = 3000
-    guard.tick()
-    assert backend.foreground_calls == [1]
-
-    # 若脚本窗口再次抢走焦点，同一 (game, fg) 组合不再重复抢夺。
-    backend.foreground = 3
-    _tick(guard, 3)
-    assert backend.foreground_calls == [1]
+    assert backend.foreground == 3
+    assert not backend.windows[1].ex_style & tg._WS_EX_TOPMOST
 
 
 def test_skips_windowed_shell_and_cross_monitor_taskbar() -> None:
@@ -316,25 +296,81 @@ def test_skips_restore_when_pid_or_create_time_reused() -> None:
     _tick(guard, 5)
     assert backend.topmost_calls == [(1, True)]
 
-    # 同一 HWND 与 PID 被新进程复用（create_time 改变）时，不得误操作新窗口。
+    backend.raise_on_topmost_restore = True
+    guard.release()
+    assert backend.windows[1].ex_style & tg._WS_EX_TOPMOST
+
+    # 清理期间同一 HWND 和 PID 被新进程复用，不得撤销新窗口自己的置顶。
+    backend.raise_on_topmost_restore = False
     backend.windows[1].create_time = 999.0
     guard.release()
-    assert backend.topmost_calls == [(1, True)]
-    assert backend.shell.MarkFullscreenWindow.call_count == 1
+    assert backend.topmost_calls == [(1, True), (1, False)]
+    assert backend.windows[1].ex_style & tg._WS_EX_TOPMOST
 
 
-def test_release_unmarks_even_if_topmost_restore_fails() -> None:
+def test_switch_to_another_fullscreen_retries_topmost_restore() -> None:
     backend = _make_backend()
     backend.raise_on_topmost_restore = True
+    backend.windows[5] = _FakeWindow(hwnd=5, pid=500)
     events: list[str] = []
     guard = tg.FullscreenTaskbarGuard(backend, lambda event, **_: events.append(event))
 
     _tick(guard, 5)
-    guard.release()
+    backend.foreground = 5
+    guard.tick()
 
     assert backend.shell.MarkFullscreenWindow.call_args_list[-1].args == (1, False)
     assert "taskbar_release_error" in events
     assert "taskbar_unmarked" in events
+    assert backend.windows[1].ex_style & tg._WS_EX_TOPMOST
+
+    backend.raise_on_topmost_restore = False
+    _tick(guard, 2)
+
+    assert not backend.windows[1].ex_style & tg._WS_EX_TOPMOST
+    assert backend.shell.MarkFullscreenWindow.call_args_list[-1].args == (5, True)
+
+
+def test_release_retries_only_the_failed_fullscreen_unmark() -> None:
+    backend = _make_backend()
+    backend.shell.MarkFullscreenWindow.side_effect = [
+        None,
+        OSError("Explorer is temporarily unavailable"),
+        None,
+    ]
+    guard = tg.FullscreenTaskbarGuard(backend, Mock())
+    _tick(guard, 5)
+
+    guard.release()
+    guard.release()
+
+    assert backend.topmost_calls == [(1, True), (1, False)]
+    assert [
+        call.args for call in backend.shell.MarkFullscreenWindow.call_args_list
+    ] == [
+        (1, True),
+        (1, False),
+        (1, False),
+    ]
+
+
+def test_persistent_restore_failure_stops_retrying() -> None:
+    backend = _make_backend()
+    backend.raise_on_topmost_restore = True
+    log = Mock()
+    guard = tg.FullscreenTaskbarGuard(backend, log)
+    _tick(guard, 5)
+
+    backend.foreground = 3
+    _tick(guard, 10)
+
+    assert backend.topmost_calls == [(1, True), (1, False), (1, False), (1, False)]
+    log.assert_called_with(
+        "taskbar_release_exhausted",
+        gamePid=100,
+        topmostPending=True,
+        fullscreenMarkPending=False,
+    )
 
 
 def test_monitor_disabled_and_watch_skips_console_session(
@@ -355,7 +391,7 @@ def test_monitor_disabled_and_watch_skips_console_session(
     lock_ctor.assert_not_called()
 
 
-def test_watch_waits_for_session_lock_and_takes_over(
+def test_watch_waits_for_lock_and_retries_restore_before_handoff(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(tg.os, "name", "nt")
@@ -376,32 +412,29 @@ def test_watch_waits_for_session_lock_and_takes_over(
 
         def close(self) -> None:
             nonlocal closed
+            assert not fake_backend.windows[1].ex_style & tg._WS_EX_TOPMOST
+            assert fake_backend.closed
             closed = True
 
     fake_backend = _make_backend()
+    fake_backend.raise_on_topmost_restore = True
     stop = threading.Event()
     events: list[str] = []
 
     def _log(event: str, **_: object) -> None:
         events.append(event)
-        if event == "taskbar_watch_started":
+        if event == "taskbar_raised":
             stop.set()
+        if event == "taskbar_release_error":
+            fake_backend.raise_on_topmost_restore = False
 
     monkeypatch.setattr(tg, "_SessionGuardLock", _FakeLock)
     monkeypatch.setattr(tg, "_Win32Backend", lambda _sid: fake_backend)
 
     tg.watch(stop, _log, interval=0.005)
     assert attempts == 2
-    assert events == ["taskbar_watch_started", "taskbar_watch_stopped"]
+    assert events[0] == "taskbar_watch_started"
+    assert events[-1] == "taskbar_watch_stopped"
+    assert fake_backend.topmost_calls == [(1, True), (1, False), (1, False)]
     assert fake_backend.closed
     assert closed
-
-
-def test_task_process_scope_tracked_pids() -> None:
-    scope = TaskProcessScope()
-    scope._job = SimpleNamespace(process_ids=lambda: {101, 102})
-    scope._processes[1] = (SimpleNamespace(pid=103), None)
-    assert scope.tracked_pids() == {101, 102, 103}
-
-    scope.closed = True
-    assert scope.tracked_pids() == set()
