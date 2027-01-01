@@ -986,7 +986,20 @@ class ExecutionSessionManager:
                 force=force,
                 adopted=session.adopted,
             )
-            result = await slot.provider.request_close(session, mode=mode, force=force)
+            closed = False
+            verify = getattr(slot.provider, "verify_closed", None)
+            if slot.unavailable and mode == "logoff" and callable(verify):
+                # 退出准备会取消后台复查；重试先核实原登录是否已结束，
+                # 避免已注销会话的用户名等附属查询失败永久阻断退出。
+                try:
+                    closed = bool(await verify(session))
+                except Exception:
+                    closed = False
+            result = (
+                CloseResult(True)
+                if closed
+                else await slot.provider.request_close(session, mode=mode, force=force)
+            )
             if result.closed:
                 del self._slots[target]
             elif (force or slot.closing_for_user) and mode == "logoff":
@@ -995,9 +1008,9 @@ class ExecutionSessionManager:
                 # 保留此登录以便退出时重新核对；不把新任务派回收尾失败的会话。
                 slot.unavailable = True
                 get_logger("执行会话").warning("执行会话注销未确认：{}", result.reason)
-                if (
-                    slot.closing_for_user or result.reason == "logoff_unconfirmed"
-                ) and not self._quitting:
+                # 末次查询失败也不能失去后续恢复机会；复查只读且有界，
+                # 仍由 provider 证明原登录已结束，不补发注销。
+                if not self._quitting:
                     recheck_session = session
             lifecycle_event(
                 "session_close_result",
