@@ -551,6 +551,7 @@ def main():
                     await History.prune(
                         today=datetime.now(tz=UTC4).date(),
                         retention_days=Config.setting.Function.HistoryRetentionTime,
+                        startup=True,
                     )
 
                 # 调度可能立即启动任务，先清理已删除设备的残留绑定。

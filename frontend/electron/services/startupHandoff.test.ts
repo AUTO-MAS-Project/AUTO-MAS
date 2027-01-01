@@ -600,6 +600,271 @@ it.each([false, true])(
   }
 )
 
+describe('受管桌面启动自动恢复', () => {
+  async function desktop() {
+    vi.stubEnv('AUTO_MAS_RUNTIME_MODE', 'managed')
+    vi.stubEnv('AUTO_MAS_RUNTIME_EXE', process.execPath)
+    const { InitializationService } = await import('./initializationService')
+    vi.spyOn(await import('./installGuard'), 'installBlockMessage').mockResolvedValue(null)
+    current = { version, commit }
+    installedPlugin('runtime/environment/venv', 'test', '2.0')
+    writeFileSync(path('runtime/environment/venv/auto-mas-managed-plugins.marker'), '')
+    const presets = [{ pluginName: 'test', packageName: 'auto-mas-test' }]
+    writeJson(config, {
+      initializedVersion: version,
+      initializedEnvironment: {
+        appVersion: version,
+        sourceCommit: commit,
+        environmentDigest,
+        sdkVersion: sdk,
+        catalogDigest: digest([presets, [], []]),
+        installedPluginsDigest: digest([['auto-mas-test', '2.0']]),
+        excludedVersions: {},
+      },
+    })
+    const key = 'resources/preset/version-plugins.json'
+    writeJson(path(key), {
+      schema: 1,
+      targetVersion: version,
+      pending: [],
+      presets,
+      adapters: [],
+      companions: [],
+      migrations: {},
+    })
+    const manifest = readJson<{ sha256: Record<string, string> }>(
+      path('resources/preset/release.json')
+    )!
+    manifest.sha256[key] = (await sha256(path(key)))!
+    writeJson(path('resources/preset/release.json'), manifest)
+    boundary.query.mockImplementation(readReleaseMetadata)
+    return new InitializationService(root)
+  }
+  const preferences = { version, initializedVersion: version, autoUpdate: false }
+  function network(online: () => boolean) {
+    vi.stubGlobal('fetch', async (url: string) => {
+      if (url.includes('version-plugins') || !online()) throw new TypeError('offline')
+      return new Response('<a href="auto_mas_test-2.0-py3-none-any.whl">whl</a>')
+    })
+  }
+  afterEach(() => {
+    vi.unstubAllEnvs()
+    vi.useRealTimers()
+  })
+
+  it('自启时所有源断网，恢复后同一启动任务自动进入并只放行一次', async () => {
+    const init = await desktop()
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date', 'performance'] })
+    const start = Date.now()
+    network(() => Date.now() - start >= 30_000)
+    const running = init.startDesktopStartup({ ...preferences, autoStart: true })
+    expect(init.waitForDesktopStartup()).toBe(running)
+    // 目录读取仍经过真实文件系统，只推进重试等待。
+    await vi.waitFor(
+      () => {
+        vi.advanceTimersByTime(1000)
+        expect(init.getDesktopStartupSnapshot()?.state).not.toBe('running')
+      },
+      { interval: 10, timeout: 3000 }
+    )
+    expect(await running).toMatchObject({ success: true })
+    expect(actions).not.toContain('swap')
+    expect(actions.filter(action => action === 'activate')).toEqual(['activate'])
+  })
+
+  it('持续离线耗尽预算后交给原修复入口，等待中重入不会新建启动任务', async () => {
+    const init = await desktop()
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date', 'performance'] })
+    network(() => false)
+    const progress = vi.fn()
+    const running = init.startDesktopStartup(preferences, progress)
+    await vi.waitFor(() =>
+      expect(progress).toHaveBeenCalledWith(expect.objectContaining({ runtimeStatus: 'retrying' }))
+    )
+    expect(init.retryDesktopStartup()).toBe(running)
+    await vi.waitFor(
+      () => {
+        vi.advanceTimersByTime(1000)
+        expect(init.getDesktopStartupSnapshot()?.state).toBe('failed')
+      },
+      { interval: 10, timeout: 3000 }
+    )
+    const failure = await running
+    expect(failure).toMatchObject({
+      success: false,
+      code: 'YANK_QUERY_INCOMPLETE',
+      retryable: true,
+    })
+    expect(failure.runtimeFailure?.conflictReport?.queryIssues).toContainEqual(
+      expect.objectContaining({ reason: 'connection_error' })
+    )
+    expect(backend.startForHandoff).not.toHaveBeenCalled()
+    expect(init.waitForDesktopStartup()).toBe(running)
+    network(() => true)
+    expect(await init.retryDesktopStartup()).toMatchObject({ success: true })
+  })
+
+  it('关闭会立即取消等待，未生成操作的预检不写修复记录', async () => {
+    const init = await desktop()
+    network(() => false)
+    backend.stopBackendForApplicationExit.mockResolvedValueOnce({ success: true })
+    const progress = vi.fn()
+    const running = init.startDesktopStartup(preferences, progress)
+    await vi.waitFor(() =>
+      expect(progress).toHaveBeenCalledWith(expect.objectContaining({ runtimeStatus: 'retrying' }))
+    )
+    await init.stopDesktopStartup(true, 'normal')
+    expect(await running).toMatchObject({ success: false, code: 'OPERATION_CANCELLED' })
+    expect(backend.startForHandoff).not.toHaveBeenCalled()
+    expect(existsSync(file)).toBe(false)
+  })
+
+  it('所有来源均为 404 时不等待，不跳过撤包检查', async () => {
+    const init = await desktop()
+    vi.stubGlobal('fetch', async (url: string) => {
+      if (url.includes('version-plugins')) throw new TypeError('offline')
+      return new Response(null, { status: 404 })
+    })
+    const progress = vi.fn()
+    expect(await init.startDesktopStartup(preferences, progress)).toMatchObject({
+      success: false,
+      code: 'YANK_QUERY_INCOMPLETE',
+    })
+    expect(progress).not.toHaveBeenCalledWith(
+      expect.objectContaining({ runtimeStatus: 'retrying' })
+    )
+    expect(backend.startForHandoff).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    { processExited: false },
+    { processExited: true, windowsError: 5 },
+    { processExited: true, activationRequested: true },
+    { processExited: true, businessDeferred: false },
+  ])('退出未确认、权限或放行边界不安全时不重启后端 %o', async context => {
+    const init = await desktop()
+    network(() => true)
+    backend.startForHandoff.mockResolvedValueOnce({
+      success: false,
+      code: 'BACKEND_SPAWN_FAILED',
+      retryable: true,
+      runtimeFailure: { businessDeferred: true, ...context },
+    })
+    expect(await init.startDesktopStartup(preferences)).toMatchObject({
+      success: false,
+      code: 'BACKEND_SPAWN_FAILED',
+    })
+    expect(backend.startForHandoff).toHaveBeenCalledTimes(1)
+    expect(backend.activateAfterHandoff).not.toHaveBeenCalled()
+  })
+
+  it('换入记录和结算配置短暂被占用，重读配置后保存，不重复换入或启动后端', async () => {
+    const init = await desktop()
+    network(() => true)
+    writeJson(config, { initializedVersion: version })
+    const storage = await import('./startupOperation')
+    const write = storage.writeJson
+    let busy = true
+    let checkpointBusy = true
+    const persist = storage.checkpoint
+    vi.spyOn(storage, 'checkpoint').mockImplementation((root, op, stage, status) => {
+      if (checkpointBusy && stage === 'verifying_boot') {
+        checkpointBusy = false
+        throw Object.assign(new Error('busy'), { code: 'EBUSY' })
+      }
+      persist(root, op, stage, status)
+    })
+    vi.spyOn(storage, 'writeJson').mockImplementation((file, value) => {
+      if (busy && file === config) {
+        busy = false
+        write(config, { initializedVersion: version, theme: 'dark' })
+        throw Object.assign(new Error('busy'), { code: 'EBUSY' })
+      }
+      write(file, value)
+    })
+    const started = await init.startDesktopStartup(preferences, ({ startupPlan }) => {
+      if (startupPlan) init.respondStartupPlan(startupPlan.operationId, true)
+    })
+    expect(started.success).toBe(true)
+    expect(checkpointBusy).toBe(false)
+    for (const action of ['backup-quiescent', 'swap'])
+      expect(actions.filter(a => a === action)).toHaveLength(1)
+    expect(readJson(config)).toMatchObject({
+      theme: 'dark',
+      initializedEnvironment: { appVersion: version },
+    })
+    expect(backend.startForHandoff).toHaveBeenCalledTimes(1)
+    expect(backend.activateAfterHandoff).toHaveBeenCalledTimes(1)
+  })
+
+  it('候选下载短时失败后沿用已确认的锁，只换入并放行一次', async () => {
+    const init = await desktop()
+    network(() => true)
+    writeJson(config, { initializedVersion: version })
+    const base = boundary.create.getMockImplementation()!
+    const ids: string[] = []
+    boundary.create.mockImplementationOnce(opts => {
+      const client = base(opts)
+      return {
+        ...client,
+        prepareCandidate: async (args: { operationId: string }) => {
+          ids.push(args.operationId)
+          if (ids.length === 1)
+            return {
+              success: false,
+              exitCode: 1,
+              protocolErrors: [],
+              code: 'UV_DOWNLOAD_FAILED',
+              result: { retryable: true, details: { attempts: [{ failureKind: 'dns_failed' }] } },
+            }
+          return client.prepareCandidate(args)
+        },
+      }
+    })
+    const confirmations: string[] = []
+    const running = init.startDesktopStartup(preferences, ({ startupPlan }) => {
+      if (startupPlan) {
+        confirmations.push(startupPlan.operationId)
+        init.respondStartupPlan(startupPlan.operationId, true)
+      }
+    })
+    expect(await running).toMatchObject({ success: true })
+    expect(confirmations).toHaveLength(1)
+    expect(ids).toEqual([confirmations[0], confirmations[0]])
+    for (const action of ['solve', 'swap', 'activate'])
+      expect(actions.filter(a => a === action)).toHaveLength(1)
+  })
+
+  it('租约握手超时和后端创建失败各自恢复，已确认退出后只重启失败环节', async () => {
+    const init = await desktop()
+    network(() => true)
+    const { RuntimeClientError } = await import('./runtime/protocol')
+    const base = boundary.create.getMockImplementation()!
+    boundary.create.mockImplementationOnce(opts => ({
+      ...base(opts),
+      acquireOperationLock: vi
+        .fn()
+        .mockImplementationOnce(async () => {
+          throw new RuntimeClientError('RUNTIME_HANDSHAKE_TIMEOUT', '超时', {
+            processExited: true,
+            command: 'operation lease',
+          })
+        })
+        .mockImplementation(base(opts).acquireOperationLock),
+    }))
+    backend.startForHandoff.mockResolvedValueOnce({
+      success: false,
+      code: 'BACKEND_SPAWN_FAILED',
+      retryable: true,
+      runtimeFailure: { businessDeferred: true, processExited: true },
+    })
+    expect(await init.startDesktopStartup(preferences)).toMatchObject({ success: true })
+    expect(backend.startForHandoff).toHaveBeenCalledTimes(2)
+    expect(backend.activateAfterHandoff).toHaveBeenCalledTimes(1)
+    expect(actions).not.toContain('swap')
+  })
+})
+
 it('整包接管查询失败后按原编号、原区间重试，已确认候选仍需复核', async () => {
   const op = await pendingUpgrade()
   const queryIssues = [{ packageName: 'plugin-x', version: '1.0.0b4', reason: 'timeout' }]

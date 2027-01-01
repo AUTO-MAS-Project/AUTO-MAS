@@ -103,11 +103,13 @@ export function sliceCatalog(table: Table, target: Target) {
 export async function fetchCatalog(
   root: string,
   target: Target,
-  signal: AbortSignal
+  signal: AbortSignal,
+  timeoutMs = 60_000
 ): Promise<Record<string, unknown>> {
   let content: string
   let local = false
-  const timeout = AbortSignal.timeout(60000)
+  const timeout = AbortSignal.timeout(Math.min(60_000, Math.ceil(timeoutMs)))
+  let httpStatus: number | undefined
   try {
     const result = await fetch(url, {
       signal: AbortSignal.any([signal, timeout]),
@@ -119,6 +121,7 @@ export async function fetchCatalog(
           reason: result.status === 404 ? 'not_found' : 'http_error',
           httpStatus: result.status,
         }
+      httpStatus = result.status
       throw new Error('unavailable')
     }
     content = await result.text()
@@ -140,7 +143,9 @@ export async function fetchCatalog(
       )
         return { status: 'incomplete', reason: 'invalid_manifest' }
       content = data.toString('utf8')
-    } catch {
+    } catch (error) {
+      if (error instanceof SyntaxError) return { status: 'incomplete', reason: 'invalid_manifest' }
+      if (httpStatus) return { status: 'incomplete', reason: 'http_error', httpStatus }
       return { status: 'incomplete', reason: timeout.aborted ? 'timeout' : 'connection_error' }
     }
   }
@@ -354,11 +359,18 @@ function parseSimpleLinks(
   return files
 }
 
+/** 仅在同一个启动检查点内复用已确认的版本。换入、回退和新一轮复查都要重新查询。 */
+export interface ReleaseQueryRetry {
+  confirmed: Map<string, 'ok' | 'yanked'>
+  timeoutMs?: number
+}
+
 // 一轮只访问一个源，同源不同包并发。只为尚未查清的版本切源。
 export async function checkReleaseYanks(
   pins: readonly { packageName: string; version: string }[],
   signal: AbortSignal,
-  userData?: string
+  userData?: string,
+  retry?: ReleaseQueryRetry
 ): Promise<Record<string, unknown>> {
   type Pin = { packageName: string; version: string }
   type Outcome = Pin & {
@@ -379,6 +391,12 @@ export async function checkReleaseYanks(
       outcomes.set(pin, { ...pin, status: 'incomplete', reason: 'invalid_input' })
       continue
     }
+    const confirmed = retry?.confirmed.get(key)
+    if (confirmed) {
+      if (confirmed === 'yanked') (excludedVersions[name] ??= []).push(pin.version)
+      outcomes.set(pin, { ...pin, status: confirmed })
+      continue
+    }
     const group = groups.get(name) ?? []
     group.push(pin)
     groups.set(name, group)
@@ -386,7 +404,7 @@ export async function checkReleaseYanks(
   const sources = await pypiSources(userData)
   // 默认随系统代理请求，保留显式开启的 Node 环境变量代理。
   const request = process.env.NODE_USE_ENV_PROXY === '1' ? fetch : net.fetch
-  const deadline = Date.now() + YANK_TOTAL_TIMEOUT_MS
+  const deadline = Date.now() + Math.min(YANK_TOTAL_TIMEOUT_MS, retry?.timeoutMs ?? Infinity)
   let left = sources.size
   for (const [key, index] of sources) {
     signal.throwIfAborted()
@@ -427,7 +445,9 @@ export async function checkReleaseYanks(
               }
               const yanked = matches.every(file => file.yanked)
               if (yanked) (excludedVersions[name] ??= []).push(pin.version)
-              outcomes.set(pin, { ...pin, status: yanked ? 'yanked' : 'ok' })
+              const status = yanked ? 'yanked' : 'ok'
+              retry?.confirmed.set(name + '==' + pin.version, status)
+              outcomes.set(pin, { ...pin, status })
             }
             if (remaining.length) groups.set(name, remaining)
             else groups.delete(name)

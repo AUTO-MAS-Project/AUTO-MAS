@@ -283,12 +283,15 @@ class HistoryStore:
                 if interrupted is not None:
                     raise interrupted
 
-    def _connect(self, cancel: threading.Event) -> sqlite3.Connection:
+    def _connect(
+        self, cancel: threading.Event, *, startup: bool = False
+    ) -> sqlite3.Connection:
         """创建启用外键和取消检查的 SQLite 连接。"""
 
         if cancel.is_set():
             raise HistoryStorageError("历史服务正在关闭，归档已停止")
-        connection = sqlite3.connect(self.database, timeout=1)
+        # 启动时由 SQLite 在原语句内重试短暂锁冲突，避免重复清理附件或重放事务。
+        connection = sqlite3.connect(self.database, timeout=3.25 if startup else 1)
         connection.row_factory = sqlite3.Row
         # 每条虚拟机指令尽早检查关闭信号；已进入底层 I/O 的提交仍可能完成，
         # 因此关闭超时只能报告保存状态未确认。
@@ -309,7 +312,7 @@ class HistoryStore:
 
             self.database.parent.mkdir(parents=True, exist_ok=True)
             self.root.mkdir(parents=True, exist_ok=True)
-            with closing(self._connect(cancel)) as connection:
+            with closing(self._connect(cancel, startup=True)) as connection:
                 version = cast(
                     int, connection.execute("PRAGMA user_version").fetchone()[0]
                 )
@@ -432,7 +435,7 @@ class HistoryStore:
             if cancel.is_set():
                 raise HistoryStorageError("历史服务正在关闭，归档已停止")
             self._video_limit = limit
-            with closing(self._connect(cancel)) as connection:
+            with closing(self._connect(cancel, startup=True)) as connection:
                 report = self._enforce_quota(connection, cancel=cancel)
                 if report.errors:
                     logger.warning(f"启动清理历史视频失败：{len(report.errors)} 项")
@@ -1317,7 +1320,9 @@ class HistoryStore:
 
         return await self._run(maintain)
 
-    async def prune(self, *, today: date, retention_days: int) -> HistoryCleanupReport:
+    async def prune(
+        self, *, today: date, retention_days: int, startup: bool = False
+    ) -> HistoryCleanupReport:
         """删除超过保留期限的记录目录和数据库记录。"""
 
         if not self._initialized:
@@ -1328,7 +1333,7 @@ class HistoryStore:
             if retention_days == 0:
                 return report
             cutoff = (today - timedelta(days=retention_days)).isoformat()
-            with closing(self._connect(cancel)) as connection:
+            with closing(self._connect(cancel, startup=startup)) as connection:
                 for row in cast(
                     list[sqlite3.Row],
                     connection.execute(

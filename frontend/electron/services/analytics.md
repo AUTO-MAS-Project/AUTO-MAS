@@ -116,7 +116,7 @@ Aptabase [按会话缓存匿名用户标识](https://github.com/aptabase/aptabas
 
 ### 业务事件
 
-- **初始化 v2**：从 `v2` 起将取消独立记为 `cancelled`，Runtime 对齐失败记为 `runtime_binary`；确认主连接可用且业务词表就绪才计为成功。自动恢复最多两轮，不计为用户恢复动作；缺失 Runtime 触发的补装按 `flow_kind=update` 记录。
+- **初始化 v2**：从 `v2` 起将取消独立记为 `cancelled`，Runtime 对齐失败记为 `runtime_binary`；确认主连接可用且业务词表就绪才计为成功。受管接管在可恢复的步骤内有限重试，旧流程最多尝试两轮，均不计为用户恢复动作；缺失 Runtime 触发的补装按 `flow_kind=update` 记录。
 - **渲染进程恢复**：由主进程 `rendererRecoveryService.ts` 唯一观察，页面加载完成且收到 Vue 挂载就绪 IPC 才记 `success`（30 秒未确认记 `unknown`，退出/关机打断记 `cancelled`）。
 - **任务与逐脚本观察**：整任务 `success` 仅表示执行器正常收尾，不代表每个账号成功；逐脚本 `script_run_finished` 另带 `partial_failure`（`yes` / `no` / `unknown`）。恢复快照不补报样本，仅按成对收到的开始/完成事件计数。
 - **请求受理 vs 执行完成**：安装启动、停止任务、原生配置保存等无可靠终态信号的接口只记录请求受理（`accepted` / `rejected` / `unknown`），不伪造执行成功。

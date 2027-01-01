@@ -69,12 +69,13 @@ it('部分撤包查询失败时保留已确认的排除项并返回 YANK_QUERY_I
     url.includes('/simple/plugin-x/') ? new Response('secret', { status: 503 }) : revoked(url)
   )
   const state = { excludedVersions: { installed: ['0.9'] } }
-  const error = await readReleaseMetadata(
-    source,
-    state,
-    { checkYanks: true, requestedInstalls: [{ packageName: 'plugin-x', version: '2.0' }] },
-    new AbortController().signal
-  )
+  const options = {
+    checkYanks: true,
+    requestedInstalls: [{ packageName: 'plugin-x', version: '2.0' }],
+    retry: { confirmed: new Map<string, 'ok' | 'yanked'>() },
+  }
+  const signal = new AbortController().signal
+  const error = await readReleaseMetadata(source, state, options, signal)
   expect(error).toMatchObject({
     code: 'YANK_QUERY_INCOMPLETE',
     queryIncomplete: true,
@@ -88,6 +89,17 @@ it('部分撤包查询失败时保留已确认的排除项并返回 YANK_QUERY_I
   expect(state).toMatchObject({
     excludedVersions: { installed: ['0.9', '1.0'] },
     yanksStatus: 'incomplete',
+  })
+  const recovered = vi.fn(
+    async () => new Response('<a href="plugin_x-2.0-py3-none-any.whl">whl</a>')
+  )
+  vi.stubGlobal('fetch', recovered)
+  expect(await readReleaseMetadata(source, state, options, signal)).toBeUndefined()
+  expect(recovered).toHaveBeenCalledTimes(1)
+  expect(state).toMatchObject({
+    yanksChecked: true,
+    yanksStatus: 'yanked',
+    excludedVersions: { installed: ['0.9', '1.0'] },
   })
 })
 

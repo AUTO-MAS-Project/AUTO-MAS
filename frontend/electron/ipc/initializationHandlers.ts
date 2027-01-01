@@ -113,6 +113,7 @@ export function startDesktopStartup(
     version: string
     initializedVersion?: string
     autoUpdate: boolean
+    autoStart?: boolean
   },
   onPlan?: () => void
 ) {
