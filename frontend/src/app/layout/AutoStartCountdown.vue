@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { message } from 'ant-design-vue'
 import { CloseOutlined } from '@ant-design/icons-vue'
@@ -13,7 +13,8 @@ const { t } = useI18n()
 const { tasks } = useTaskRuntimeState()
 const { stopTask } = useTaskApi()
 const connection = connectionState()
-const sending = ref(new Set<string>())
+// 按操作和运行 UUID 去重，结束等待的请求不能挡住停止请求。
+const sending = reactive({ run: new Set<string>(), skip: new Set<string>() })
 const reasons: Record<string, string> = {
   startup: 'core.queue.runOnStart',
   timed: 'core.queue.scheduled',
@@ -78,8 +79,9 @@ watch(
 )
 
 async function decide(taskId: string, action: 'run' | 'skip') {
-  if (sending.value.has(taskId)) return
-  sending.value.add(taskId)
+  const inFlight = sending[action]
+  if (inFlight.has(taskId)) return
+  inFlight.add(taskId)
   try {
     if (action === 'skip') {
       await stopTask(taskId)
@@ -91,7 +93,7 @@ async function decide(taskId: string, action: 'run' | 'skip') {
   } catch {
     message.error(t('core.autoStart.failed'))
   } finally {
-    sending.value.delete(taskId)
+    inFlight.delete(taskId)
   }
 }
 </script>
@@ -117,7 +119,7 @@ async function decide(taskId: string, action: 'run' | 'skip') {
           type="text"
           size="small"
           :aria-label="t('core.autoStart.skip') + ' · ' + item.name"
-          :disabled="sending.has(item.taskId)"
+          :disabled="sending.skip.has(item.taskId)"
           @click="decide(item.taskId, 'skip')"
         >
           <CloseOutlined />
@@ -129,12 +131,12 @@ async function decide(taskId: string, action: 'run' | 'skip') {
         >
       </i18n-t>
       <div class="actions">
-        <a-button :disabled="sending.has(item.taskId)" @click="decide(item.taskId, 'skip')">
+        <a-button :disabled="sending.skip.has(item.taskId)" @click="decide(item.taskId, 'skip')">
           {{ t('core.autoStart.skip') }}
         </a-button>
         <a-button
           type="primary"
-          :disabled="sending.has(item.taskId)"
+          :disabled="sending.run.has(item.taskId)"
           @click="decide(item.taskId, 'run')"
         >
           {{ t('core.autoStart.run') }}

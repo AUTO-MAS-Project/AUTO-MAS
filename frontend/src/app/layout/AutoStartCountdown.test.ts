@@ -76,13 +76,27 @@ it('重连恢复两轮倒计时，立即运行、停止与关闭只操作对应�
       type: WS_TASK_INFO_UPDATED,
       data: { current: { countdown_deadline: null } },
     })
-    reply.resolve({ code: 200 })
-    await reply.promise
     await nextTick()
     expect(view.text()).not.toContain('早班')
     expect(view.text()).toContain('晚班')
+
+    // 两次立即运行均未回包时，关闭仍须停止晚班。关闭与跳过共用一次停止请求。
+    const stopped = deferred<void>()
+    stopTask.mockReturnValueOnce(stopped.promise)
+    await fire(view.find('button', 'core.autoStart.run')!, 'onClick')
+    expect(finish).toHaveBeenLastCalledWith({ taskId: 'second' })
+    const skip = view.find('button', 'core.autoStart.skip')!
+    expect(skip.props.disabled).toBe(false)
     await fire(view.find('button', 'close')!, 'onClick')
     expect(stopTask).toHaveBeenCalledExactlyOnceWith('second')
+    reply.resolve({ code: 200 })
+    await reply.promise
+    await nextTick()
+    expect(skip.props.disabled).toBe(true)
+    await fire(skip, 'onClick')
+    expect(stopTask).toHaveBeenCalledTimes(1)
+    stopped.resolve()
+    await stopped.promise
     dispatchMessage({
       id: 'second',
       type: WS_TASK_INFO_UPDATED,
