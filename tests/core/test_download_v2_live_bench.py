@@ -256,3 +256,139 @@ async def test_live_tcp_prefetch_rate_limit_and_midflight_promote(tmp_path: Path
     finally:
         srv.shutdown()
         srv.server_close()
+
+
+@pytest.mark.asyncio
+async def test_live_tcp_chunked_cancel_drains_active_write_threads(
+    tmp_path: Path, monkeypatch
+):
+    """取消分块下载时必须强收口等待全部写线程退出，返回后不再发生任何落盘写入。"""
+    from app.core.download import chunked_http
+
+    payload = (bytes(range(256)) * 16) * 1024  # 4 MiB
+    expected_sha = hashlib.sha256(payload).hexdigest()
+    srv, url, _ = _start_range_server(payload)
+
+    write_started = threading.Event()
+    allow_write_finish = threading.Event()
+    active_writers = 0
+    writes_after_cancel = 0
+    cancel_returned = False
+    state_lock = threading.Lock()
+    orig_worker = chunked_http._run_file_worker
+
+    async def tracked_worker(fn, *args):
+        def wrapped():
+            nonlocal active_writers, writes_after_cancel
+            with state_lock:
+                active_writers += 1
+                if cancel_returned:
+                    writes_after_cancel += 1
+            if fn.__name__ == "_write":
+                write_started.set()
+                allow_write_finish.wait(timeout=5.0)
+            try:
+                return fn(*args)
+            finally:
+                with state_lock:
+                    active_writers -= 1
+
+        return await orig_worker(wrapped)
+
+    monkeypatch.setattr(chunked_http, "_run_file_worker", tracked_worker)
+
+    try:
+        dest = tmp_path / "cancelled.bin"
+        task = asyncio.create_task(
+            download_with_mirrors(
+                [MirrorCandidate("local_cancel", "本机取消测试源", "sync", url)],
+                dest,
+                expected_size=len(payload),
+                expected_sha256=expected_sha,
+                chunk_size=512 * 1024,
+                max_concurrency=2,
+            )
+        )
+        await asyncio.to_thread(write_started.wait, 5.0)
+        assert write_started.is_set()
+
+        task.cancel()
+        # 写线程尚未放行前，下载协程不得提前结束
+        await asyncio.sleep(0.08)
+        assert not task.done()
+
+        allow_write_finish.set()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        with state_lock:
+            cancel_returned = True
+            still_writing = active_writers
+        assert still_writing == 0
+        await asyncio.sleep(0.05)
+        assert writes_after_cancel == 0
+    finally:
+        allow_write_finish.set()
+        srv.shutdown()
+        srv.server_close()
+
+
+@pytest.mark.asyncio
+async def test_live_tcp_legacy_prefetch_request_throttled_and_promoted(
+    tmp_path: Path, monkeypatch
+):
+    """存量插件请求（仅 url + rid，无 v2 字段）走默认传输时，后台预下载真实限速且提权后立刻全速完成。"""
+    from app.core import Config
+    from app.core.background_tasks import BackgroundTaskRegistry
+    from app.core.downloads import DownloadManager
+    from app.models.config import GlobalConfig
+    from app.models.schema import DownloadRequest
+    from tests.config_support import activate_config
+
+    monkeypatch.setattr(Config, "setting", await activate_config(GlobalConfig.build()))
+    payload = b"L" * (1024 * 1024)  # 1 MiB
+    srv, url, _ = _start_range_server(payload)
+    registry = BackgroundTaskRegistry()
+    manager = DownloadManager()
+    manager.initialize(
+        directory=tmp_path / "downloads",
+        max_running=2,
+        attempts=1,
+        retry_delay=0,
+        background=registry,
+    )
+    # 设为 256 KB/s（不提权 1 MiB 需要约 3.5~4s）
+    manager.set_prefetch_rate_limit(enabled=True, limit_kbps=256)
+
+    try:
+        legacy_req = DownloadRequest(url=url, rid="v1.0.0")
+        assert manager.request(
+            legacy_req,
+            owner="task:legacy-maa",
+            priority="prefetch",
+            display_name="MAA 资源",
+            category="script",
+        )
+        # 0.35s 时必然仍在限速传输中（不会像无限制回环那样 ~20ms 完成）
+        await asyncio.sleep(0.35)
+        mid = manager.query(legacy_req)
+        assert mid.state == "running"
+        assert mid.priority == "prefetch"
+        assert mid.rate_limit_kbps == 256
+
+        t_promote = time.monotonic()
+        assert manager.promote(legacy_req.cache_key)
+        final_snap = await manager.wait(legacy_req)
+        tail_dt = time.monotonic() - t_promote
+
+        assert final_snap.state == "succeeded"
+        assert final_snap.path is not None
+        assert Path(final_snap.path).read_bytes() == payload
+        assert final_snap.priority == "foreground"
+        assert final_snap.rate_limit_kbps == 0
+        # 提权后剩余部分应在 1.2s 内全速收尾
+        assert tail_dt < 1.2
+    finally:
+        assert await manager.shutdown_all()
+        assert await registry.shutdown(timeout=2)
+        srv.shutdown()
+        srv.server_close()

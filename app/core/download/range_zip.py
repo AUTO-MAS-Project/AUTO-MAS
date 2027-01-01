@@ -23,6 +23,7 @@ from app.core.download.mirrors import (
     proxy_fingerprint,
 )
 from app.core.download.rate_limiter import PriorityRateLimiter
+from app.services.common.update.transport import _run_file_worker
 from app.utils.common.zip_range import parse_content_range
 
 ProgressCallback = Callable[[int, int, float], Awaitable[None]]
@@ -512,7 +513,7 @@ async def rebuild_zip_async(
             finally:
                 tmp_path.unlink(missing_ok=True)
 
-        actual_digest = await asyncio.to_thread(_assemble_and_hash)
+        actual_digest = await _run_file_worker(_assemble_and_hash)
         active_id = candidates[min(mirror_idx, len(candidates) - 1)].mirror_id
         saved_bytes = max(0, total_size - planned_remote_bytes)
         if progress is not None:

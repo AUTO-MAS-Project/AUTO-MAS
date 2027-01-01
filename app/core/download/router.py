@@ -25,6 +25,10 @@ from app.core.download.range_zip import RangeRebuildFallback, rebuild_zip_async
 from app.core.download.rate_limiter import PriorityRateLimiter
 from app.models.schema import DownloadRequest
 from app.services.common.update import transport as _update_transport
+from app.utils.common.fluxdown_cli import (
+    FluxdownCancelConfirmed,
+    FluxdownCancelUnconfirmed,
+)
 
 ProgressCallback = Callable[[int, int, float], Awaitable[None]]
 SnapshotUpdateCallback = Callable[[dict[str, object]], None]
@@ -149,9 +153,11 @@ class ArtifactRouter:
                 client=client,
             )
             if ota_result is not None:
-                await self._maybe_store_baseline(
-                    request, destination, ota_result.sha256
-                )
+                # 仅完整归档可沉淀进全量基线池，OTA 增量包绝不能污染全量基线
+                if ota_result.mode == "full":
+                    await self._maybe_store_baseline(
+                        request, destination, ota_result.sha256
+                    )
                 ota_result.trace = list(trace)
                 return ota_result
 
@@ -341,89 +347,161 @@ class ArtifactRouter:
         emit,
         client: httpx.AsyncClient | None,
     ) -> RouteResult | None:
-        # 1a. Mirror 酱 OTA 增量（仅当明确有 current_version 且服务端返回 incremental 时才走）
+        # 1a. Mirror 酱 OTA 增量（仅当明确有 current_version、未钉扎全量哈希且目标版本一致时才走）
         if mirror_cdk and request.mirror_chyan and request.mirror_chyan.current_version:
             hint = request.mirror_chyan
-            try:
+            if request.content_hash:
+                # 调用方已钉扎目标全量哈希，未重建的增量包无法满足该制品身份，直接转第 2 级 Range 重建
                 emit(
-                    mode="ota_delta",
-                    active_mirror="mirrorchyan",
-                    stage_detail="Mirror酱增量授权中",
-                    note="第 1 级：尝试 Mirror酱 OTA 增量包",
+                    note="调用方已钉扎目标全量哈希，跳过未重建的 OTA 增量包，转第 2 级 Range 重建"
                 )
-                payload = await _update_transport.authorize_mirror_download(
-                    hint.rid,
-                    cdk=mirror_cdk,
-                    params={
-                        "os": hint.platform_os,
-                        "arch": hint.platform_arch,
-                        "channel": hint.channel,
-                        "current_version": hint.current_version,
-                    },
-                    proxy=proxy,
-                )
-                data = payload.get("data") if isinstance(payload, dict) else None
-                if (
-                    isinstance(data, dict)
-                    and data.get("update_type") == "incremental"
-                    and isinstance(data.get("url"), str)
-                    and data["url"].strip()
-                ):
-                    ota_url = data["url"].strip()
-                    ota_sha = str(data.get("sha256") or "").strip().lower() or None
-                    ota_size = int(data.get("filesize") or 0) or None
-                    res = await download_with_mirrors(
-                        [
-                            MirrorCandidate(
-                                mirror_id="mirrorchyan",
-                                name="Mirror酱",
-                                category="credential",
-                                url=ota_url,
-                            )
-                        ],
-                        destination,
-                        expected_size=ota_size,
-                        expected_sha256=ota_sha,
-                        proxy=proxy,
-                        max_concurrency=1,
-                        rate_limiter=rate_limiter,
-                        health=self._health,
-                        progress=progress,
-                        client=client,
-                    )
-                    saved = max(0, (request.expected_size or res.size) - res.size)
+            else:
+                try:
                     emit(
                         mode="ota_delta",
-                        engine=res.engine,
                         active_mirror="mirrorchyan",
-                        saved_bytes=saved,
-                        stage_detail="Mirror酱 OTA 增量包完成",
-                        note=f"Mirror酱 OTA 增量包下载成功（{res.size / 1024**2:.1f} MiB）",
+                        stage_detail="Mirror酱增量授权中",
+                        note="第 1 级：尝试 Mirror酱 OTA 增量包",
                     )
-                    return RouteResult(
-                        size=res.size,
-                        mode="ota_delta",
-                        engine=res.engine,
-                        active_mirror="mirrorchyan",
-                        saved_bytes=saved,
-                        sha256=res.sha256,
+                    payload = await _update_transport.authorize_mirror_download(
+                        hint.rid,
+                        cdk=mirror_cdk,
+                        params={
+                            "os": hint.platform_os,
+                            "arch": hint.platform_arch,
+                            "channel": hint.channel,
+                            "current_version": hint.current_version,
+                        },
+                        proxy=proxy,
                     )
-                emit(
-                    note="Mirror酱无匹配增量包（仅全量），不消耗全量额度，转第 2 级 Range 重建"
-                )
-            except Exception as exc:
-                emit(note=f"Mirror酱 OTA 增量跳过（{type(exc).__name__}），转第 2 级")
+                    data = payload.get("data") if isinstance(payload, dict) else None
+                    returned_version = (
+                        str(data.get("version_name") or "").strip()
+                        if isinstance(data, dict)
+                        else ""
+                    )
+                    if (
+                        hint.target_version
+                        and returned_version != hint.target_version.strip()
+                    ):
+                        emit(
+                            note=(
+                                f"Mirror酱返回版本 {returned_version} 与目标版本 "
+                                f"{hint.target_version} 不符，跳过 OTA"
+                            )
+                        )
+                    elif (
+                        isinstance(data, dict)
+                        and data.get("update_type") == "incremental"
+                        and isinstance(data.get("url"), str)
+                        and data["url"].strip()
+                    ):
+                        ota_url = data["url"].strip()
+                        ota_sha = str(data.get("sha256") or "").strip().lower() or None
+                        ota_size = int(data.get("filesize") or 0) or None
+                        res = await download_with_mirrors(
+                            [
+                                MirrorCandidate(
+                                    mirror_id="mirrorchyan",
+                                    name="Mirror酱",
+                                    category="credential",
+                                    url=ota_url,
+                                )
+                            ],
+                            destination,
+                            expected_size=ota_size,
+                            expected_sha256=ota_sha,
+                            proxy=proxy,
+                            max_concurrency=1,
+                            rate_limiter=rate_limiter,
+                            health=self._health,
+                            progress=progress,
+                            client=client,
+                        )
+                        saved = max(0, (request.expected_size or res.size) - res.size)
+                        emit(
+                            mode="ota_delta",
+                            engine=res.engine,
+                            active_mirror="mirrorchyan",
+                            saved_bytes=saved,
+                            stage_detail="Mirror酱 OTA 增量包完成",
+                            note=f"Mirror酱 OTA 增量包下载成功（{res.size / 1024**2:.1f} MiB）",
+                        )
+                        return RouteResult(
+                            size=res.size,
+                            mode="ota_delta",
+                            engine=res.engine,
+                            active_mirror="mirrorchyan",
+                            saved_bytes=saved,
+                            sha256=res.sha256,
+                        )
+                    else:
+                        emit(
+                            note="Mirror酱无匹配增量包（仅全量），不消耗全量额度，转第 2 级 Range 重建"
+                        )
+                except (FluxdownCancelUnconfirmed, FluxdownCancelConfirmed):
+                    raise
+                except Exception as exc:
+                    emit(
+                        note=f"Mirror酱 OTA 增量跳过（{type(exc).__name__}），转第 2 级"
+                    )
 
-        # 1b. 调用方上报的 delta_hints
+        # 1b. 调用方上报的 delta_hints（严格核对基线约束与成品哈希身份）
+        req_sha = (request.content_hash or "").strip().lower() or None
         for hint in request.delta_hints:
+            hint_sha = (hint.content_hash or "").strip().lower() or None
+            if hint.base_hash or hint.base_version:
+                baseline_hit = (
+                    self._baselines.get(
+                        request.key, preferred_channel=request.baseline_channel
+                    )
+                    if request.key
+                    else None
+                )
+                if baseline_hit is None:
+                    emit(note="缺少匹配基线，跳过带基线前置条件的 delta_hint")
+                    continue
+                _, base_record = baseline_hit
+                if hint.base_hash and (
+                    not base_record.sha256
+                    or base_record.sha256.lower() != hint.base_hash.strip().lower()
+                ):
+                    emit(note="本地基线哈希与 delta_hint.base_hash 不符，跳过")
+                    continue
+                if hint.base_version and (
+                    not base_record.version
+                    or base_record.version.strip() != hint.base_version.strip()
+                ):
+                    emit(note="本地基线版本与 delta_hint.base_version 不符，跳过")
+                    continue
+
+            if (
+                hint.format == "zip_delta"
+                and req_sha is not None
+                and hint_sha != req_sha
+            ):
+                emit(
+                    note="调用方已钉扎目标全量哈希，跳过未重建的 zip_delta hint，转 Range 重建"
+                )
+                continue
+            if req_sha is not None and hint_sha is not None and hint_sha != req_sha:
+                emit(note="delta_hint 哈希与请求已确认哈希不一致，跳过")
+                continue
+
+            deliver_mode: Literal["full", "ota_delta"] = (
+                "full" if hint.format == "full_archive" else "ota_delta"
+            )
+            expected_sha = req_sha or hint_sha
             try:
                 emit(
-                    mode="ota_delta",
-                    stage_detail="下载独立 OTA 增量包",
+                    mode=deliver_mode,
+                    stage_detail="下载独立 OTA 增量包"
+                    if deliver_mode == "ota_delta"
+                    else "下载独立归档包",
                     note="第 1 级：尝试调用方声明的独立 OTA 增量包",
                 )
                 candidates = self._registry.build_candidates(
-                    hint.url, content_hash=hint.content_hash
+                    hint.url, content_hash=expected_sha
                 )
                 ranked = await self._prober.ensure_fresh_for_mode(
                     candidates, mode="httpx_full", proxy=proxy, client=client
@@ -431,26 +509,34 @@ class ArtifactRouter:
                 res = await download_with_mirrors(
                     ranked or candidates,
                     destination,
-                    expected_size=hint.expected_size,
-                    expected_sha256=hint.content_hash,
+                    expected_size=hint.expected_size
+                    if deliver_mode == "ota_delta"
+                    else (request.expected_size or hint.expected_size),
+                    expected_sha256=expected_sha,
                     proxy=proxy,
                     rate_limiter=rate_limiter,
                     health=self._health,
                     progress=progress,
                     client=client,
                 )
-                saved = max(0, (request.expected_size or res.size) - res.size)
+                saved = (
+                    max(0, (request.expected_size or res.size) - res.size)
+                    if deliver_mode == "ota_delta"
+                    else 0
+                )
                 emit(
-                    mode="ota_delta",
+                    mode=deliver_mode,
                     engine=res.engine,
                     active_mirror=res.active_mirror,
                     saved_bytes=saved,
-                    stage_detail="独立 OTA 增量包完成",
+                    stage_detail="独立 OTA 增量包完成"
+                    if deliver_mode == "ota_delta"
+                    else "独立归档下载完成",
                     note=f"独立 OTA 增量包下载成功（{res.size / 1024**2:.1f} MiB）",
                 )
                 return RouteResult(
                     size=res.size,
-                    mode="ota_delta",
+                    mode=deliver_mode,
                     engine=res.engine,
                     active_mirror=res.active_mirror,
                     failover_count=res.failover_count,
@@ -458,6 +544,8 @@ class ArtifactRouter:
                     saved_bytes=saved,
                     sha256=res.sha256,
                 )
+            except (FluxdownCancelUnconfirmed, FluxdownCancelConfirmed):
+                raise
             except Exception as exc:
                 emit(note=f"独立 OTA 增量包失败（{type(exc).__name__}），继续降级")
         return None
@@ -521,6 +609,9 @@ class ArtifactRouter:
                     active_mirror=top.mirror_id,
                     sha256=digest,
                 )
+            except (FluxdownCancelUnconfirmed, FluxdownCancelConfirmed):
+                # 停写未确认或取消确认必须原样传播给 DownloadManager，禁止吞错后启动新写入者
+                raise
             except Exception as exc:
                 emit(note=f"FluxDown 失败（{type(exc).__name__}），降级内置分块引擎")
 
@@ -601,12 +692,28 @@ class ArtifactRouter:
             dl_url = data.get("url") if isinstance(data, dict) else None
             if not isinstance(dl_url, str) or not dl_url.strip():
                 raise RuntimeError("Mirror酱未返回全量下载直链")
-            sha = (
-                str(data.get("sha256") or "").strip().lower()
-                or (request.content_hash or "").strip().lower()
-                or None
+            returned_version = (
+                str(data.get("version_name") or "").strip()
+                if isinstance(data, dict)
+                else ""
             )
-            size_hint = int(data.get("filesize") or 0) or request.expected_size
+            if hint.target_version and returned_version != hint.target_version.strip():
+                raise RuntimeError(
+                    f"Mirror酱返回版本与目标不一致: {returned_version} != {hint.target_version}"
+                )
+            req_sha = (request.content_hash or "").strip().lower() or None
+            server_sha = str(data.get("sha256") or "").strip().lower() or None
+            if req_sha is not None and server_sha is not None and req_sha != server_sha:
+                raise RuntimeError("Mirror酱返回 SHA-256 与请求已确认哈希不符")
+            sha = req_sha or server_sha
+            server_size = int(data.get("filesize") or 0) or None
+            if (
+                request.expected_size is not None
+                and server_size is not None
+                and server_size != request.expected_size
+            ):
+                raise RuntimeError("Mirror酱返回文件大小与请求预期不符")
+            size_hint = request.expected_size or server_size
             res = await download_with_mirrors(
                 [
                     MirrorCandidate(
@@ -640,6 +747,8 @@ class ArtifactRouter:
                 active_mirror="mirrorchyan",
                 sha256=res.sha256,
             )
+        except (FluxdownCancelUnconfirmed, FluxdownCancelConfirmed):
+            raise
         except Exception as exc:
             emit(note=f"Mirror酱全量兜底失败（{type(exc).__name__}）")
             return None
@@ -655,6 +764,12 @@ class ArtifactRouter:
             )
             should_store = bool(request.allow_incremental and is_zip and request.key)
         if not should_store or not request.key or not path.is_file():
+            return
+        if (
+            request.content_hash
+            and sha256
+            and sha256.lower() != request.content_hash.strip().lower()
+        ):
             return
         channel = request.baseline_channel or "stable"
         await asyncio.to_thread(

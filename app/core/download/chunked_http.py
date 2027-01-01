@@ -21,6 +21,7 @@ from app.core.download.mirrors import (
     proxy_fingerprint,
 )
 from app.core.download.rate_limiter import PriorityRateLimiter
+from app.services.common.update.transport import _download_sink, _run_file_worker
 from app.utils.common.zip_range import parse_content_range
 
 ProgressCallback = Callable[[int, int, float], Awaitable[None]]
@@ -258,8 +259,12 @@ async def download_with_mirrors(
                         )
                         resumed_bytes = sidecar.load_if_compatible(partial_path)
                         if resumed_bytes == 0:
-                            with partial_path.open("wb") as handle:
-                                handle.truncate(total_size)
+
+                            def _preallocate() -> None:
+                                with partial_path.open("wb") as handle:
+                                    handle.truncate(total_size)
+
+                            await _run_file_worker(_preallocate)
                             sidecar.save()
 
                     has_faster_alternative = (idx + 1) < len(candidates)
@@ -443,7 +448,7 @@ async def _run_chunked_on_mirror(
                 handle.write(payload)
 
         async with file_lock:
-            await asyncio.to_thread(_write)
+            await _run_file_worker(_write)
 
     async def worker() -> None:
         nonlocal completed_so_far, mirror_received, last_report_at
@@ -579,23 +584,36 @@ async def _run_chunked_on_mirror(
     worker_count = max(1, min(max_concurrency, len(pending)))
     workers = [asyncio.create_task(worker()) for _ in range(worker_count)]
     monitor = asyncio.create_task(monitor_slow())
+    abort_wait = asyncio.create_task(abort_event.wait())
+    done_workers = asyncio.gather(*workers)
     try:
-        done_workers = asyncio.gather(*workers)
-        abort_wait = asyncio.create_task(abort_event.wait())
         finished, _ = await asyncio.wait(
             {done_workers, abort_wait}, return_when=asyncio.FIRST_COMPLETED
         )
         if abort_wait in finished and abort_event.is_set():
             for w in workers:
                 w.cancel()
-            await asyncio.gather(*workers, return_exceptions=True)
         else:
             abort_wait.cancel()
-            await asyncio.gather(abort_wait, return_exceptions=True)
-            await done_workers
     finally:
+        abort_event.set()
         monitor.cancel()
-        await asyncio.gather(monitor, return_exceptions=True)
+        abort_wait.cancel()
+        for w in workers:
+            if not w.done():
+                w.cancel()
+        # 强收口：反复屏蔽取消，确认 monitor、abort_wait 与所有分块写线程全部结束后再切源或返回
+        all_tasks = [*workers, monitor, abort_wait]
+        pending_cancel: asyncio.CancelledError | None = None
+        while any(not task.done() for task in all_tasks):
+            try:
+                await asyncio.shield(asyncio.gather(*all_tasks, return_exceptions=True))
+            except asyncio.CancelledError as err:
+                pending_cancel = err
+        if done_workers.done() and not done_workers.cancelled():
+            done_workers.exception()
+        if pending_cancel is not None:
+            raise pending_cancel
 
     if abort_error:
         raise abort_error[0]
@@ -622,7 +640,7 @@ async def _run_single_stream(
         total = expected_size or int(resp.headers.get("content-length") or 0)
         ct = resp.headers.get("content-type", "")
         checked_magic = False
-        with partial_path.open("wb") as handle:
+        async with _download_sink(partial_path, "wb") as handle:
             async for piece in resp.aiter_bytes(chunk_size=65536):
                 if rate_limiter is not None:
                     await rate_limiter.consume(len(piece))
@@ -632,7 +650,7 @@ async def _run_single_stream(
                         raise MirrorSwitchRequested(
                             "单流响应命中 HTML/错误页特征", poisoned=True
                         )
-                handle.write(piece)
+                await _run_file_worker(handle.write, piece)
                 downloaded += len(piece)
                 now = time.monotonic()
                 if progress is not None and (now - last_report) >= 0.2:
@@ -661,7 +679,7 @@ async def _verify_and_finalize(
             digest = hashlib.file_digest(stream, "sha256").hexdigest()
         return size, digest
 
-    actual_size, actual_digest = await asyncio.to_thread(_hash)
+    actual_size, actual_digest = await _run_file_worker(_hash)
     if expected_size > 0 and actual_size != expected_size:
         raise MirrorSwitchRequested(
             f"落盘大小不符 ({actual_size} != {expected_size})", poisoned=True

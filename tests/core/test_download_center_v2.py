@@ -309,12 +309,17 @@ async def test_router_four_tier_fallback_to_mirrorchyan_full_even_in_prefetch(
             # 模拟 Mirror 酱没有增量包（仅返回 full）
             return {
                 "code": 0,
-                "data": {"update_type": "full", "url": "https://mc.cdn.test/full.zip"},
+                "data": {
+                    "update_type": "full",
+                    "version_name": "v2",
+                    "url": "https://mc.cdn.test/full.zip",
+                },
             }
         return {
             "code": 0,
             "data": {
                 "update_type": "full",
+                "version_name": "v2",
                 "url": "https://mc.cdn.test/full.zip",
                 "sha256": full_sha,
                 "filesize": len(full_blob),
@@ -365,9 +370,105 @@ async def test_router_four_tier_fallback_to_mirrorchyan_full_even_in_prefetch(
     assert dest.read_bytes() == full_blob
     assert result.active_mirror == "mirrorchyan"
     assert result.mode == "full"
-    # 确认先查增量未果，最后走 Mirror 酱全量兜底，并且成功沉淀基线
-    assert len(mc_calls) == 2
+    # 调用方已钉扎全量 SHA，跳过未重建 OTA 直接进入 Range/免费全量并最终由 Mirror 酱全量兜底沉淀基线
+    assert len(mc_calls) == 1
     assert baselines.get("maaend:win-x64") is not None
+
+
+@pytest.mark.asyncio
+async def test_router_rejects_mismatched_artifact_identity_and_propagates_unconfirmed_cancel(
+    tmp_path, monkeypatch
+):
+    """验证契约红线：不交付/缓存不匹配身份的制品，且 FluxdownCancelUnconfirmed 原样传播不启动新写入者。"""
+    from app.services.common.update import transport as update_transport
+    from app.utils.common.fluxdown_cli import FluxdownCancelUnconfirmed
+
+    target_blob = b"PK\x03\x04EXPECTED-FULL-ARCHIVE" * 128
+    target_sha = hashlib.sha256(target_blob).hexdigest()
+    wrong_blob = b"PK\x03\x04DIFFERENT-ARCHIVE-DATA" * 128
+    wrong_sha = hashlib.sha256(wrong_blob).hexdigest()
+
+    # 1. Mirror 酱返回错误版本或错误 SHA 时必须拒绝，不得以原身份交付或写入基线
+    async def bad_authorize(resource_id, *, cdk, params, proxy=None, timeout=10):
+        return {
+            "code": 0,
+            "data": {
+                "update_type": "full",
+                "version_name": "v999-wrong",
+                "url": "https://mc.cdn.test/wrong.zip",
+                "sha256": wrong_sha,
+                "filesize": len(wrong_blob),
+            },
+        }
+
+    monkeypatch.setattr(update_transport, "authorize_mirror_download", bad_authorize)
+
+    def fail_handler(request: httpx.Request) -> httpx.Response:
+        if request.url.host == "mc.cdn.test":
+            return _range_response(wrong_blob, request.headers.get("range"))
+        return httpx.Response(503)
+
+    registry = MirrorRegistry(
+        [MirrorDefinition(id="official", name="GitHub 直连", category="official")]
+    )
+    health = MirrorHealthStore(tmp_path / "h-id.json")
+    prober = MirrorProber(registry, health, timeout=2.0)
+    baselines = BaselineStore(tmp_path / "baselines-id")
+    router = ArtifactRouter(
+        registry=registry, health=health, prober=prober, baselines=baselines
+    )
+
+    req = DownloadRequest(
+        url="https://github.com/org/repo/releases/download/v2/app.zip",
+        key="maaend:win-x64",
+        rid="v2",
+        content_hash=target_sha,
+        expected_size=len(target_blob),
+        allow_incremental=True,
+        mirror_chyan=MirrorChyanHint(
+            rid="MaaEnd", channel="beta", current_version="v1", target_version="v2"
+        ),
+    )
+    dest = tmp_path / "must-not-succeed.zip"
+    async with httpx.AsyncClient(transport=httpx.MockTransport(fail_handler)) as client:
+        with pytest.raises(RuntimeError):
+            await router.execute(req, dest, mirror_cdk="secret-cdk", client=client)
+    assert not dest.exists()
+    assert baselines.get("maaend:win-x64") is None
+
+    # 2. FluxdownCancelUnconfirmed 必须原样传播，不得被吞进普通降级后继续发起 httpx 写入
+    fallback_http_hit = False
+
+    def track_handler(request: httpx.Request) -> httpx.Response:
+        nonlocal fallback_http_hit
+        fallback_http_hit = True
+        return _range_response(target_blob, request.headers.get("range"))
+
+    async def unconfirmed_fluxdown(dl_url, out_path, cb):
+        raise FluxdownCancelUnconfirmed("daemon still writing")
+
+    req_flux = DownloadRequest(
+        url="https://github.com/org/repo/releases/download/v2/app.zip",
+        key="maaend:win-x64",
+        rid="v2",
+        content_hash=target_sha,
+        downloader="fluxdown",
+    )
+    # 预先写入官方镜像健康记录，避免进入探测分支
+    health.record_success(
+        "direct", "official", ttfb_ms=20.0, bw_bps=10_000_000.0, supports_range=True
+    )
+    async with httpx.AsyncClient(
+        transport=httpx.MockTransport(track_handler)
+    ) as client:
+        with pytest.raises(FluxdownCancelUnconfirmed):
+            await router.execute(
+                req_flux,
+                tmp_path / "flux.zip",
+                fluxdown_fallback=unconfirmed_fluxdown,
+                client=client,
+            )
+    assert fallback_http_hit is False
 
 
 @pytest.mark.asyncio

@@ -104,6 +104,7 @@ async def download_file(
     key: str | None = None,
     rid: str | None = None,
     content_hash: str | None = None,
+    rate_limiter: PriorityRateLimiter | None = None,
 ) -> int:
     """复用当前任务的预下载产物，或按宿主配置传输文件；保留来源与下载器覆盖并记录历史和进度。"""
     from app.services.common.update.prefetch import copy_prefetched, prefetch_paths
@@ -219,12 +220,32 @@ async def download_file(
                 observer(destination, 0, 0, 0.0)
             finally:
                 download_method.reset(token)
-        size = await original_http_download(
-            url, destination, timeout=timeout, proxy=proxy, progress=progress
-        )
+        if (
+            rate_limiter is not None
+            and original_http_download is _service_update_transport.download_file
+        ):
+            size = await _service_update_transport.download_file(
+                url,
+                destination,
+                timeout=timeout,
+                proxy=proxy,
+                progress=progress,
+                rate_limiter=rate_limiter,
+            )
+        else:
+            size = await original_http_download(
+                url, destination, timeout=timeout, proxy=proxy, progress=progress
+            )
         # 此时还持有目标文件锁，后续同路径重试不能替换正在检查的包。
         http_diagnostic = await inspect_package(destination)
         return size
+
+    # 处于后台预下载限速状态时切走内置 httpx 流式传输，避免外部 FluxDown 进程绕过限速桶
+    effective_downloader = (
+        "builtin"
+        if rate_limiter is not None and rate_limiter.active_limit_bps > 0
+        else downloader
+    )
 
     try:
         size = await _service_update_fluxdown.download_file(
@@ -233,7 +254,7 @@ async def download_file(
             timeout=timeout,
             proxy=proxy,
             progress=progress,
-            downloader=downloader,
+            downloader=effective_downloader,
             source=source,
             http_download=observed_http_download,
             options=_service_update_fluxdown.FluxdownOptions(
@@ -287,6 +308,11 @@ class _Entry:
     touched: float = field(default_factory=monotonic)
 
 
+def _sha256_file(path: Path) -> str:
+    with path.open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
 def _uses_v2_router(request: DownloadRequest) -> bool:
     """判断请求是否启用下载中心 v2 的智能路由与多镜像能力。"""
     return bool(
@@ -301,8 +327,14 @@ def _uses_v2_router(request: DownloadRequest) -> bool:
     )
 
 
-async def _transfer(request: DownloadRequest, path: Path, progress: Progress) -> None:
-    """按请求指定的下载渠道和宿主代理下载到目标文件，通过回调上报传输进度。"""
+async def _transfer(
+    request: DownloadRequest,
+    path: Path,
+    progress: Progress,
+    *,
+    rate_limiter: PriorityRateLimiter | None = None,
+) -> None:
+    """按请求指定的下载渠道和宿主代理下载到目标文件，通过回调上报传输进度并落实后台限速。"""
     await download_file(
         request.url,
         path,
@@ -311,6 +343,7 @@ async def _transfer(request: DownloadRequest, path: Path, progress: Progress) ->
         progress=progress,
         downloader=request.downloader or "fluxdown",
         source="",
+        rate_limiter=rate_limiter,
     )
 
 
@@ -966,6 +999,13 @@ class DownloadManager:
                         artifact.snapshot.trace = list(route_result.trace)
                         artifact.snapshot.downloaded = route_result.size
                         artifact.snapshot.total = route_result.size
+                    elif self._uses_default_transfer:
+                        await _transfer(
+                            request,
+                            artifact.path,
+                            progress,
+                            rate_limiter=artifact.rate_limiter,
+                        )
                     else:
                         await self._transfer(request, artifact.path, progress)
                 except _utils_fluxdown_cli.FluxdownCancelConfirmed:
@@ -975,6 +1015,12 @@ class DownloadManager:
                     download_observer.reset(observer_token)
                 if not artifact.path.is_file():
                     raise FileNotFoundError("下载完成但文件不存在")
+                if self._uses_default_transfer and request.content_hash:
+                    expected_digest = request.content_hash.strip().lower()
+                    actual_digest = await asyncio.to_thread(_sha256_file, artifact.path)
+                    if actual_digest != expected_digest:
+                        artifact.path.unlink(missing_ok=True)
+                        raise RuntimeError("下载成品 SHA-256 与请求身份不符")
                 return
             except (
                 httpx.TransportError,
