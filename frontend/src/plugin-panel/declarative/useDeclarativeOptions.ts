@@ -4,7 +4,6 @@ import { ExecutionSessionService } from '@/api/services/ExecutionSessionService'
 import { useI18n } from 'vue-i18n'
 import {
   OpenAPI,
-  PlanComboxIn,
   Service,
   type ComboBoxItem,
   type ComponentHint,
@@ -64,10 +63,6 @@ export function useDeclarativeOptions(target: ComputedRef<OptionsTarget>) {
           undefined,
           hint.plan_type ? { type: hint.plan_type } : undefined
         )
-      case '/api/info/combox/plan':
-        return Service.getPlanComboxApiInfoComboxPlanPost({
-          consumer: PlanComboxIn.consumer.UNIVERSAL,
-        })
       default:
         throw new Error(t('core.scripts.unsupportedOptionsEndpoint', { endpoint: hint.endpoint }))
     }

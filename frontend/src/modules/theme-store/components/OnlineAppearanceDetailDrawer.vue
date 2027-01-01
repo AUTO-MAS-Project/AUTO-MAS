@@ -20,7 +20,7 @@ import {
   type OnlineAppearanceStore,
 } from '../useOnlineAppearance'
 import type { MyAppearanceStore } from '../useMyAppearances'
-import type { ShareAccount } from '../useShareAccount'
+import type { ShareAccount } from '@/core/config/useShareAccount'
 import OnlineAppearancePreviewBox from './OnlineAppearancePreviewBox.vue'
 
 const props = defineProps<{

@@ -11,7 +11,7 @@ export type PushLogPattern = {
      */
     type: PushLogPattern.type;
     /**
-     * 规则标题（供分享站展示/说明）
+     * 规则标题（供 AUTO-MAS 数据中心展示）
      */
     name?: (string | null);
     /**

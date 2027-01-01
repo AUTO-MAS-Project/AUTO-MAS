@@ -1,7 +1,6 @@
 """用真实文件和进程守住实时可见、尾部冲刷及超时释放。"""
 
 import asyncio
-import json
 import os
 import shutil
 import sys
@@ -32,10 +31,7 @@ from app.utils.common.log_flow.contracts import (
     WorkerFactorySpec,
     WorkerPluginPackage,
 )
-from app.utils.common.log_flow.declaration import (
-    GeneralFlowDeclaration,
-    SimpleFlowDeclaration,
-)
+from app.utils.common.log_flow.declaration import SimpleFlowDeclaration
 from app.utils.common.log_flow.observation import (
     InvalidObservationCursor,
     NodeObservation,
@@ -742,24 +738,6 @@ async def test_native_file_monitor_keeps_offset_when_open_races_rotation(
         "last0",
         "new00",
         "new01",
-    ]
-
-
-@pytest.mark.asyncio
-async def test_webui_flow_counts_blank_lines_in_multiline_windows():
-    pattern = {"type": "multiline", "start": "^BEGIN", "end": "^END", "maxLines": 3}
-    declaration = GeneralFlowDeclaration(patterns=json.dumps([pattern]))
-    async with analyze_logs(
-        declaration, accept_push=True, close_timeout=WORKER_TEST_TIMEOUT
-    ) as flow:
-        assert flow.reporter is not None
-        for line in ["BEGIN", " ", "part", "END", "BEGIN", "unclosed"]:
-            assert flow.reporter.text(line + "\r\n") is SubmitResult.ACCEPTED
-    snapshot = flow._observation.capture()
-    assert snapshot.close_reason == "complete"
-    assert [node.text for node in snapshot.nodes] == [
-        "BEGIN\n\npart",
-        "BEGIN\nunclosed",
     ]
 
 

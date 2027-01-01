@@ -31,7 +31,6 @@ interface ScriptListRequest {
 let scriptListRequest: ScriptListRequest | null = null
 
 const SCRIPT_TYPE_BY_CONFIG_TYPE: Record<string, ScriptType> = {
-  GeneralConfig: 'General',
   MaaConfig: 'MAA',
   SrcConfig: 'SRC',
   OkwwConfig: 'Okww',
@@ -69,9 +68,7 @@ async function projectScriptDetails(response: ScriptGetOut): Promise<ScriptDetai
       'name' in metadata &&
       typeof metadata.name === 'string'
         ? metadata.name
-        : item.type === 'GeneralConfig' && config && 'Info' in config
-          ? config.Info?.Name
-          : undefined
+        : undefined
     return {
       uid: item.uid,
       type,

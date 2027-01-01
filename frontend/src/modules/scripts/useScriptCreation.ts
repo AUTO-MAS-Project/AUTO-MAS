@@ -4,7 +4,6 @@ import { translate as t } from '@/core/i18n'
 import { useScriptApi } from '@/core/scripts/useScriptApi'
 import { useUserApi } from '@/core/scripts/useUserApi'
 import { fetchPluginScriptTypes } from '@/core/plugins/usePluginScriptTypes'
-import type { useTemplateApi } from '@/modules/scripts/useTemplateApi'
 import type { useMaaFWEmbeddedApi } from '@/core/plugins/useMaaFWEmbeddedApi'
 import { useScriptEditorNavigation } from '@/modules/scripts/scriptEditorRoutes'
 import { isMfwFamily, type ScriptCreateRequest } from './components/scriptCreateFlow'
@@ -16,17 +15,16 @@ import type { AnalyticsEventProps } from '@/core/telemetry/analyticsTypes'
 interface CreationOptions {
   reloadScripts(): Promise<void>
   closeDialog(): void
-  importTemplate: ReturnType<typeof useTemplateApi>['importScriptFromTemplate']
   cloneProject: ReturnType<typeof useMaaFWEmbeddedApi>['cloneEmbedded']
 }
 
 const usesFirstAccountWizard = async (type: ScriptType) =>
   (await fetchPluginScriptTypes()).byScriptKey.get(type)?.firstAccountMode === 'wizard'
 
-/** 新建、模板导入、项目复用与复制的完整流程；基础记录创建不等于导入完成。 */
+/** 托管创建、项目复用和复制。专项引导由自己的 setup 页面完成。 */
 export function useScriptCreation(options: CreationOptions) {
   const openEditor = useScriptEditorNavigation()
-  const { addScript, deleteScript } = useScriptApi()
+  const { addScript } = useScriptApi()
   const { addUser } = useUserApi()
   const logger = window.electronAPI.getLogger('脚本创建')
   const addLoading = ref(false)
@@ -40,13 +38,8 @@ export function useScriptCreation(options: CreationOptions) {
 
   const submit = async (request: ScriptCreateRequest) => {
     const operation = beginAnalyticsOperation('script_create_finished')
-    const type = request.kind === 'new' || request.kind === 'mfw-reuse' ? request.type : 'General'
-    const create_kind =
-      request.kind === 'general-template'
-        ? 'template'
-        : request.kind === 'mfw-reuse'
-          ? 'reuse'
-          : 'new'
+    const type = request.type
+    const create_kind = request.kind === 'mfw-reuse' ? 'reuse' : 'new'
     let outcome: AnalyticsEventProps['script_create_finished']['outcome'] = 'failure'
     addLoading.value = true
     try {
@@ -78,27 +71,14 @@ export function useScriptCreation(options: CreationOptions) {
         navigate(result.scriptId, type)
         return
       }
-      if (request.kind === 'general-template') {
-        const imported = await options.importTemplate(result.scriptId, request.template)
-        if (!imported) {
-          outcome = (await deleteScript(result.scriptId)) ? 'failure' : 'partial'
-          await options.reloadScripts()
-          return
-        }
-        message.success(
-          t('core.scripts.toast.createdFromTemplate', { name: request.template.displayName })
-        )
-      }
-
       // MFW 由引导末尾创建或导入首个账号，普通托管在进入配置前创建。
       if (
         isMfwFamily(type) ||
         (await addUser(result.scriptId, { playSuccessSound: false }))?.userId
       )
         outcome = 'success'
-      if (request.kind === 'general-template') await options.reloadScripts()
       options.closeDialog()
-      navigate(result.scriptId, type, request.kind === 'general-template' ? undefined : result.data)
+      navigate(result.scriptId, type, result.data)
     } catch (error) {
       logger.error(`创建脚本失败: ${error instanceof Error ? error.message : String(error)}`)
     } finally {
@@ -122,9 +102,7 @@ export function useScriptCreation(options: CreationOptions) {
         openEditor(script.type, 'setup', { id: scriptId })
         return
       }
-      if (openEditor(script.type, 'userAdd', { scriptId })) return
-      const user = await addUser(scriptId)
-      if (user?.userId) openEditor(script.type, 'user', { scriptId, userId: user.userId })
+      openEditor(script.type, 'userAdd', { scriptId })
     } finally {
       addLoading.value = false
     }

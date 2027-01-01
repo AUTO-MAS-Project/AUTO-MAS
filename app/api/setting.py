@@ -88,7 +88,7 @@ class PushLogPattern(BaseModel):
 
     type: Literal["split", "regex", "multiline"] = Field(..., description="匹配类型")
     name: Optional[str] = Field(
-        default=None, description="规则标题（供分享站展示/说明）"
+        default=None, description="规则标题（供 AUTO-MAS 数据中心展示）"
     )
     enabled: Optional[bool] = Field(
         default=None, description="单条规则启用/停用开关：停用时保留配置但不参与采集"

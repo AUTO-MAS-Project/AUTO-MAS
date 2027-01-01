@@ -8,7 +8,7 @@ import type {
   DeclarativeOption,
   DeclarativeOptions,
 } from '@/plugin-panel/declarative/useDeclarativeOptions'
-import GeneralConfigModeSelector from '@/plugin-panel/widgets/GeneralConfigModeSelector.vue'
+import ConfigModeSelector from '@/plugin-panel/widgets/ConfigModeSelector.vue'
 import { overlayValues, sourceCards } from '@/plugin-panel/widgets/configSourceFields'
 const props = defineProps<{
   variant: 'plain' | 'card'
@@ -61,7 +61,7 @@ function change(field: string, value: unknown) {
       <ConfigPageActions position="@config_source" :disabled="disabled" />
     </template>
     <a-form layout="vertical" class="account-config-source">
-      <GeneralConfigModeSelector
+      <ConfigModeSelector
         :model-value="String(values.mode ?? '')"
         :options="sources"
         :quick-config="quickConfig"

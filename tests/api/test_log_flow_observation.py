@@ -9,7 +9,6 @@ from fastapi import FastAPI
 from app.api import dispatch
 from app.core import task_manager
 from app.core.ws import Publisher, protocol
-from app.models.config import GeneralConfig
 from app.models.task import TaskMode
 from app.utils.common.log_flow.analysis import analyze_logs
 from app.utils.common.log_flow.declaration import SimpleFlowDeclaration
@@ -87,7 +86,7 @@ async def test_final_results_follow_account_run_in_dispatch_tree(
                     await finish.wait()
             await super().main_task()
 
-    monkeypatch.setattr(manager, "manager_factories", {GeneralConfig: AnalyzingScript})
+    monkeypatch.setattr(manager, "plugin_expander", AnalyzingScript)
     task_id = await manager.start(
         TaskMode.AUTO_PROXY,
         {0: {"uid": "-", "children": {0: {"uid": str(script_id)}}}},
@@ -217,7 +216,7 @@ async def test_explicit_account_query_reads_published_live_tree(scheduler, monke
             await flow.run()
             await super().main_task()
 
-    monkeypatch.setattr(manager, "manager_factories", {GeneralConfig: AnalyzingScript})
+    monkeypatch.setattr(manager, "plugin_expander", AnalyzingScript)
     task_id = await manager.start(
         TaskMode.AUTO_PROXY,
         {0: {"uid": "-", "children": {0: {"uid": str(script_id)}}}},

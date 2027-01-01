@@ -16,11 +16,11 @@ export type ShareAppearanceUploadOut = {
      */
     message?: string;
     /**
-     * 分享站文件 ID
+     * AUTO-MAS 数据中心文件 ID
      */
     fileId?: number;
     /**
-     * 分享站文件标识
+     * AUTO-MAS 数据中心文件标识
      */
     fileKey?: string;
     /**

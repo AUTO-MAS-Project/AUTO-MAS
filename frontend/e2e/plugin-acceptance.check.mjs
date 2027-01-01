@@ -40,16 +40,18 @@ test('固定 SDK 的真实配套插件与历史种子可以初始化', async () 
       assert.equal(oknte?.source, 'installed')
     }
     const extraWheels = (process.env.AUTO_MAS_E2E_EXTRA_WHEELS ?? '').split(path.delimiter)
-    for (const name of [
+    const gameAdapters = [
       'mumu_adapter',
       'ldplayer_adapter',
       'mod_avd_adapter',
       'general_emulator_adapter',
       'win_process_adapter',
-    ]) {
-      if (process.platform !== 'win32' && name !== 'general_emulator_adapter') {
-        continue
-      }
+    ]
+    const supported = name =>
+      process.platform === 'win32' ||
+      !gameAdapters.includes(name) ||
+      name === 'general_emulator_adapter'
+    for (const name of gameAdapters.filter(supported)) {
       if (extraWheels.some(wheel => path.basename(wheel).startsWith(`auto_mas_${name}-`))) {
         const game = enabledPlugins.find(plugin => plugin.plugin_name === name)
         assert.equal(game?.source, 'installed', `${name} 应从提供的 wheel 启用`)
@@ -97,16 +99,10 @@ test('固定 SDK 的真实配套插件与历史种子可以初始化', async () 
         const id = keywords.find(keyword => keyword.startsWith('auto-mas-id:'))
         const name = id?.slice('auto-mas-id:'.length)
         if (
-          [
-            'maaend_adapter',
-            'oknte_adapter',
-            'okww_adapter',
-            'mumu_adapter',
-            'ldplayer_adapter',
-            'mod_avd_adapter',
-            'general_emulator_adapter',
-            'win_process_adapter',
-          ].includes(name)
+          keywords.includes('auto-mas-plugin') &&
+          name &&
+          name !== 'auto_mas_core' &&
+          supported(name)
         ) {
           assert.ok(
             enabledPlugins.some(plugin => plugin.plugin_name === name && plugin.source === 'local'),

@@ -481,7 +481,7 @@ test.describe('@plugins plugin foundation', () => {
     try {
       await app.goto('/scripts')
       const activeScript = page.locator('.script-card').filter({
-        has: page.getByText('MAA', { exact: true }),
+        has: page.getByRole('heading', { name: created.data.info.name, exact: true }),
       })
       await activeScript.getByRole('button', { name: /More$/ }).click()
       // 浏览器预览没有 Electron 的静态问题包 IPC，不展示桌面导出入口。
@@ -552,14 +552,14 @@ test.describe('@plugins plugin foundation', () => {
       await app.goto('/scripts')
       await page.getByRole('button', { name: /New managed script$/ }).click()
       const dialog = page.getByRole('dialog', { name: /New managed script$/ })
-      await expect(dialog.getByRole('radio', { name: /^General / })).toBeVisible()
+      await expect(dialog.getByRole('radio').first()).toBeVisible()
       await expect(dialog.getByRole('radio', { name: /^MAA / })).toHaveCount(0)
       await command('enable')
       await expect(dialog.getByRole('radio', { name: /^MAA / })).toBeVisible()
       await dialog.getByRole('radio', { name: /^MAA / }).check()
       await command('disable')
       await expect(dialog.getByRole('radio', { name: /^MAA / })).toHaveCount(0)
-      await expect(dialog.getByRole('radio', { name: /^General / })).toBeChecked()
+      await expect(dialog.getByRole('radio', { checked: true })).toHaveCount(1)
       await command('enable')
       await expect(dialog.getByRole('radio', { name: /^MAA / })).toBeVisible()
       await app.evidence('plugins-live-script-capabilities')

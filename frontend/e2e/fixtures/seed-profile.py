@@ -43,14 +43,19 @@ GAME_ADAPTERS = (
     "general_emulator_adapter",
     "win_process_adapter",
 )
-if sys.platform != "win32":
-    # 隔离浏览器种子只启用本平台可运行的设备插件，保留各插件的真实平台检查。
-    GAME_ADAPTERS = ("general_emulator_adapter",)
+# 隔离浏览器只启用当前平台可运行的设备插件，显式指定的源码也遵守同一限制。
+UNSUPPORTED_ADAPTERS = (
+    set(GAME_ADAPTERS) - {"general_emulator_adapter"}
+    if sys.platform != "win32"
+    else set()
+)
+GAME_ADAPTERS = tuple(
+    name for name in GAME_ADAPTERS if name not in UNSUPPORTED_ADAPTERS
+)
 MAAEND_ADAPTER = "maaend_adapter"
-OKNTE_ADAPTER = "oknte_adapter"
 
 
-def copy_source_projects(projects_root: Path, repo_plugins: Path) -> None:
+def copy_source_projects(projects_root: Path, repo_plugins: Path) -> set[str]:
     """把源码工程复制到隔离根，已经由宿主源码发现的工程不重复复制。"""
     projects = (
         [projects_root]
@@ -63,7 +68,9 @@ def copy_source_projects(projects_root: Path, repo_plugins: Path) -> None:
     if not projects:
         raise RuntimeError(f"未找到插件源码工程：{projects_root}")
     repo_projects = {project.resolve() for project in repo_plugins.iterdir()}
+    requested = set()
     for project in projects:
+        requested.update(project_plugin_names(project))
         if project.name == "auto_mas_core" or project.resolve() in repo_projects:
             continue
         shutil.copytree(
@@ -71,25 +78,29 @@ def copy_source_projects(projects_root: Path, repo_plugins: Path) -> None:
             Config.plugins_path / project.name,
             dirs_exist_ok=True,
             ignore=shutil.ignore_patterns(
-                ".git", ".venv", "build", "dist", "*.egg-info", "__pycache__"
+                ".git",
+                ".venv",
+                "build",
+                "dist",
+                "*.egg-info",
+                "__pycache__",
+                "node_modules",
             ),
         )
+    return requested
 
 
-def source_adapter_names(*roots: Path) -> set[str]:
-    """按项目声明识别插件，允许使用普通 Git 检出目录名。"""
-    names = set()
-    for root in roots:
-        for pyproject in root.glob("*/pyproject.toml"):
-            with pyproject.open("rb") as file:
-                keywords = tomllib.load(file).get("project", {}).get("keywords", [])
-            if "auto-mas-plugin" in keywords:
-                names.update(
-                    keyword.removeprefix("auto-mas-id:")
-                    for keyword in keywords
-                    if keyword.startswith("auto-mas-id:")
-                )
-    return names
+def project_plugin_names(project: Path) -> set[str]:
+    """按项目声明识别插件，不依赖 Git 检出目录名。"""
+    with (project / "pyproject.toml").open("rb") as file:
+        keywords = tomllib.load(file).get("project", {}).get("keywords", [])
+    if "auto-mas-plugin" not in keywords:
+        return set()
+    return {
+        keyword.removeprefix("auto-mas-id:")
+        for keyword in keywords
+        if keyword.startswith("auto-mas-id:")
+    }
 
 
 def install_fixture_wheels(
@@ -127,15 +138,6 @@ def install_fixture_wheels(
     )
 
 
-def bind_script_handlers() -> None:
-    """有托管的隔离副本和后端启动使用相同的专项初始化入口。"""
-    from app.task.builtin_registration import build_builtin_script_capabilities
-
-    capabilities = build_builtin_script_capabilities()
-    for entry_type, handler in capabilities.config_handlers:
-        Config.bind_script_config_handler(entry_type, handler)
-
-
 async def main() -> None:
     """从隔离测试发行包装配浏览器环境，保留正常插件初始化、启用和配置写盘流程。"""
     test_plugins = Path(__file__).resolve().parents[3] / ".test-plugins"
@@ -143,14 +145,23 @@ async def main() -> None:
     wheel_root = Config.plugins_path / "pypi"
     site_packages = Path(sysconfig.get_path("purelib"))
     plugins_only = "--plugins-only" in sys.argv
+    requested = set()
     if source_projects := os.environ.get("AUTO_MAS_E2E_PLUGIN_PROJECTS"):
-        copy_source_projects(Path(source_projects), repo_plugins)
-    local = source_adapter_names(repo_plugins, Config.plugins_path)
-    names = [name for name in GAME_ADAPTERS if name in local]
-    names.extend(
+        requested.update(copy_source_projects(Path(source_projects), repo_plugins))
+    if not plugins_only:
+        requested.update(
+            copy_source_projects(Path(__file__).parent / "sample-adapter", repo_plugins)
+        )
+    local = {
         name
-        for name in (MAAEND_ADAPTER, "zzzod_adapter", OKNTE_ADAPTER)
-        if name in local
+        for root in (repo_plugins, Config.plugins_path)
+        for file in root.glob("*/pyproject.toml")
+        for name in project_plugin_names(file.parent)
+    }
+    names = [name for name in GAME_ADAPTERS if name in local]
+    # 仅自动启用显式指定的源码和本平台夹具，避免误启用宿主目录内的其他工程。
+    names.extend(
+        sorted(requested - {"auto_mas_core"} - UNSUPPORTED_ADAPTERS - set(names))
     )
     wheel_sources = {}
     for name, package, variable in (
@@ -198,7 +209,11 @@ async def main() -> None:
             names.append(name)
             continue
         if name not in local and not plugins_only:
-            if not (test_plugins / name).is_dir():
+            # 发行包可使用带 auto_mas_ 前缀的导入名，插件 ID 不随之改变。
+            if not any(
+                (test_plugins / module).is_dir()
+                for module in (name, f"auto_mas_{name}")
+            ):
                 raise RuntimeError(
                     "请先运行 uv run --no-sync python scripts/prepare_test_plugins.py --wheel-dir <配套包目录>"
                 )
@@ -213,7 +228,6 @@ async def main() -> None:
         if name in local or not plugins_only:
             names.append(name)
     # 首次配置升级会清理旧历史，先走正式迁移，再写入现行格式的种子。
-    bind_script_handlers()
     await Config.check_data(prepare_plugins=Plugin.initialize)
     for name in names:
         record = Config.plugin_registry.by_name(name)
