@@ -103,6 +103,26 @@ it('部分撤包查询失败时保留已确认的排除项并返回 YANK_QUERY_I
   })
 })
 
+it.each(['pypi.org', 'mirrors.huaweicloud.com'])(
+  '同一版本的暂时失败来自 %s 时，其他镜像缺版本不应盖掉重试依据',
+  async host => {
+    vi.stubGlobal('fetch', async (url: string) => {
+      if (new URL(url).hostname === host) return new Response(null, { status: 503 })
+      if (url.includes('aliyun')) return revoked(url, ['0.9'])
+      return new Response(null, { status: 404 })
+    })
+    const error = await readReleaseMetadata(
+      source,
+      { excludedVersions: {} },
+      { checkYanks: true },
+      new AbortController().signal
+    )
+    expect(error?.queryIssues).toEqual([
+      { packageName: 'installed', version: '1.0', reason: 'http_error', httpStatus: 503 },
+    ])
+  }
+)
+
 it('撤包超时、断网、404 与无效响应均返回未查清', async () => {
   vi.stubGlobal(
     'fetch',

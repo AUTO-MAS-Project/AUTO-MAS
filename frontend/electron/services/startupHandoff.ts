@@ -708,14 +708,12 @@ export class StartupHandoff {
     this.pendingDiscard = undefined
     const configFile = join(dataRoot, 'config/frontend_config.json')
     const signal = this.controller.signal
-    let saved =
-      (await startupStep(this.retries, signal, 'config', () =>
-        readJson<StartupConfig>(configFile)
-      )) ?? {}
-    initialized = saved.initializedVersion || initialized
-    checkStartupVersion(version, initialized)
-    const blocked = await installBlockMessage(appRoot)
-    if (blocked) throw new Error(blocked)
+    const checkInstallation = async () => {
+      const blocked = await installBlockMessage(appRoot)
+      if (blocked) throw new Error(blocked)
+    }
+    // 安装程序可能正在替换 Runtime，启动租约进程前先检查一次。
+    await checkInstallation()
     const client = this.client()
     let lostLock = false
     const unlock = await startupStep(this.retries, signal, 'operation.lease', () =>
@@ -726,6 +724,14 @@ export class StartupHandoff {
     )
     let resumeWindowState: ReturnType<typeof pauseWindowStateSaves> | undefined
     try {
+      // 前一持锁方可能刚提交了新版本或撤包清单。接管决策只用拿到锁后读到的配置。
+      let saved =
+        (await startupStep(this.retries, signal, 'config', () =>
+          readJson<StartupConfig>(configFile)
+        )) ?? {}
+      initialized = saved.initializedVersion || initialized
+      checkStartupVersion(version, initialized)
+      await checkInstallation()
       const installed = await startupStep(this.retries, signal, 'installed.release', () =>
         readInstalledRelease(appRoot, version, initialized)
       )

@@ -1,4 +1,6 @@
 import { mkdtempSync, mkdirSync, existsSync, writeFileSync, readFileSync, rmSync } from 'node:fs'
+import { spawn } from 'node:child_process'
+import { once } from 'node:events'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test'
@@ -758,6 +760,45 @@ describe('受管桌面启动自动恢复', () => {
     expect(backend.activateAfterHandoff).not.toHaveBeenCalled()
   })
 
+  it.runIf(process.platform === 'win32')(
+    '配置可读写但暂时不能替换时只重试结算',
+    async () => {
+      const init = await desktop()
+      network(() => true)
+      writeJson(config, { initializedVersion: version })
+      // Node 打开的文件允许共享删除。用独立的 Windows 句柄保留读写、阻止原子替换。
+      const reader = spawn(
+        'powershell.exe',
+        [
+          '-NoProfile',
+          '-NonInteractive',
+          '-Command',
+          "$ErrorActionPreference='Stop'; $f=[IO.File]::Open($env:TEST_CONFIG,'Open','Read','ReadWrite');" +
+            "try { [Console]::WriteLine('ready'); [Console]::ReadLine() } finally { $f.Dispose() }",
+        ],
+        { windowsHide: true, env: { ...process.env, TEST_CONFIG: config } }
+      )
+      const closed = once(reader, 'close')
+      try {
+        const [ready] = await Promise.race([once(reader.stdout, 'data'), closed])
+        expect(String(ready).trim()).toBe('ready')
+        const started = await init.startDesktopStartup(preferences, update => {
+          if (update.startupPlan) init.respondStartupPlan(update.startupPlan.operationId, true)
+          if (update.runtimeStatus === 'retrying') reader.stdin.end()
+        })
+        expect(started.success).toBe(true)
+        for (const action of ['backup-quiescent', 'swap', 'boot', 'activate'])
+          expect(actions.filter(a => a === action)).toHaveLength(1)
+        expect(readJson(config)).toMatchObject({ initializedEnvironment: { appVersion: version } })
+        expect(existsSync(file)).toBe(false)
+      } finally {
+        reader.stdin.end()
+        await closed
+      }
+    },
+    15000
+  )
+
   it('换入记录和结算配置短暂被占用，重读配置后保存，不重复换入或启动后端', async () => {
     const init = await desktop()
     network(() => true)
@@ -833,6 +874,84 @@ describe('受管桌面启动自动恢复', () => {
     expect(ids).toEqual([confirmations[0], confirmations[0]])
     for (const action of ['solve', 'swap', 'activate'])
       expect(actions.filter(a => a === action)).toHaveLength(1)
+  })
+
+  it.each([
+    { attempt: {}, httpStatus: undefined, expected: 2 },
+    { attempt: { httpStatus: 403 }, httpStatus: undefined, expected: 1 },
+    { attempt: { failureKind: 'network' }, httpStatus: 403, expected: 1 },
+  ])(
+    '首次准备源码时仅给未细分的远端查询失败一次机会 %o',
+    async ({ attempt, httpStatus, expected }) => {
+      vi.stubEnv('AUTO_MAS_RUNTIME_MODE', 'managed')
+      vi.stubEnv('AUTO_MAS_RUNTIME_EXE', process.execPath)
+      vi.spyOn(await import('./installGuard'), 'installBlockMessage').mockResolvedValue(null)
+      const { InitializationService } = await import('./initializationService')
+      const init = new InitializationService(root)
+      const factory = boundary.create.getMockImplementation()!
+      const ids: string[] = []
+      boundary.create.mockImplementationOnce(opts => {
+        const client = factory(opts)
+        return {
+          ...client,
+          run: async (args: string[]) => {
+            if (args[0] !== 'workspace' || args[1] !== 'stage') return client.run(args)
+            ids.push(active().operationId)
+            return {
+              success: false,
+              code: 'GIT_REMOTE_RESOLVE_FAILED',
+              exitCode: 30,
+              protocolErrors: [],
+              hello: { command: 'workspace stage' },
+              result: {
+                retryable: true,
+                stage: 'workspace.clone',
+                message: '无法查询目标发布分支',
+                details: {
+                  httpStatus,
+                  attempts: [
+                    { operation: 'reference_discovery', failureKind: 'resolve_failed', ...attempt },
+                  ],
+                },
+              },
+            }
+          },
+        }
+      })
+      const result = await init.startDesktopStartup({ version, autoUpdate: false }, p => {
+        if (p.startupPlan) init.respondStartupPlan(p.startupPlan.operationId, true)
+      })
+      expect(result).toMatchObject({ success: false, code: 'GIT_REMOTE_RESOLVE_FAILED' })
+      expect(ids).toHaveLength(expected)
+      expect(new Set(ids).size).toBe(1)
+      expect(actions).not.toContain('swap')
+      expect(backend.startForHandoff).not.toHaveBeenCalled()
+    }
+  )
+
+  it('接手前一持锁方刚写入的更高版本时，释放租约并阻止降级', async () => {
+    const init = await desktop()
+    network(() => true)
+    const unlock = vi.fn(async () => {})
+    const factory = boundary.create.getMockImplementation()!
+    boundary.create.mockImplementationOnce(opts => ({
+      ...factory(opts),
+      acquireOperationLock: vi
+        .fn()
+        .mockRejectedValueOnce(Object.assign(new Error('交接中'), { code: 'MUTATION_IN_PROGRESS' }))
+        .mockImplementationOnce(async () => {
+          writeJson(config, { initializedVersion: 'v5.10.0-beta.3' })
+          return Object.assign(unlock, { capabilities })
+        }),
+    }))
+    expect(await init.startDesktopStartup(preferences)).toMatchObject({
+      success: false,
+      code: 'STARTUP_BLOCKED',
+      error: expect.stringContaining('v5.10.0-beta.3'),
+    })
+    expect(unlock).toHaveBeenCalledOnce()
+    expect(backend.startForHandoff).not.toHaveBeenCalled()
+    expect(existsSync(file)).toBe(false)
   })
 
   it('租约握手超时和后端创建失败各自恢复，已确认退出后只重启失败环节', async () => {

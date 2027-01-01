@@ -1,6 +1,8 @@
+import { existsSync } from 'node:fs'
 import { OperationFailure } from './operationHandoffService'
 import { getLogger } from './logger'
 import { isRuntimeClientError } from './runtime/protocol'
+import { isTemporaryQueryIssue, temporaryHttp } from './runtime/releaseCatalog'
 import type { RuntimeRunResult } from './runtime/client'
 import type { ReleaseQueryIssue } from './runtime/pluginConflictReport'
 import { waitForHealthPoll } from './startupHealth'
@@ -8,20 +10,9 @@ import { waitForHealthPoll } from './startupHealth'
 const NETWORK_DELAYS = [2_000, 5_000, 10_000, 20_000, 30_000]
 const BUSY_DELAYS = [250, 1_000, 2_000]
 type RetryKind = 'network' | 'busy' | 'process'
-const temporaryHttp = (status?: number) =>
-  status !== undefined && [408, 429, 500, 502, 503, 504].includes(status)
 
 export function temporaryQuery(issues?: readonly ReleaseQueryIssue[]): RetryKind | undefined {
-  if (
-    issues?.length &&
-    issues.every(
-      issue =>
-        issue.reason === 'timeout' ||
-        issue.reason === 'connection_error' ||
-        (issue.reason === 'http_error' && temporaryHttp(issue.httpStatus))
-    )
-  )
-    return 'network'
+  if (issues?.length && issues.every(isTemporaryQueryIssue)) return 'network'
 }
 
 const transientTransport = new Set([
@@ -37,7 +28,7 @@ const transientTransport = new Set([
 ])
 
 /** 同一错误码也可能是缺包、锁损坏或制品校验失败，按 Runtime 的具体诊断分类。 */
-export function preparationFailure(run: RuntimeRunResult): RetryKind | undefined {
+export function preparationFailure(run: RuntimeRunResult, index = 0): RetryKind | undefined {
   if (
     run.success ||
     run.signal ||
@@ -68,17 +59,25 @@ export function preparationFailure(run: RuntimeRunResult): RetryKind | undefined
   )
     return 'process'
   const attempts = Array.isArray(details.attempts) ? details.attempts : [details]
-  if (
-    attempts.length &&
-    attempts.every(
-      attempt =>
-        attempt &&
-        (attempt.httpStatus
-          ? temporaryHttp(attempt.httpStatus)
-          : transientTransport.has(attempt.failureKind))
+  // Runtime v0.1.33 的代理隧道失败可能只有 resolve_failed，无法区分 403 与 503。
+  // 只在首次查询远端引用、无明确拒绝证据时，允许在原网络预算内再试一次。
+  const retryDiscovery =
+    index === 0 &&
+    run.code === 'GIT_REMOTE_RESOLVE_FAILED' &&
+    run.hello.command === 'workspace stage'
+  if (!attempts.length) return
+  const temporary = attempts.every(attempt => {
+    if (!attempt) return false
+    const status = attempt.httpStatus ?? details.httpStatus
+    if (status) return temporaryHttp(status)
+    if (transientTransport.has(attempt.failureKind)) return true
+    return (
+      retryDiscovery &&
+      attempt.operation === 'reference_discovery' &&
+      attempt.failureKind === 'resolve_failed'
     )
-  )
-    return 'network'
+  })
+  if (temporary) return 'network'
 }
 
 export function temporaryError(error: unknown): RetryKind | undefined {
@@ -98,10 +97,19 @@ export function temporaryError(error: unknown): RetryKind | undefined {
 }
 
 function isBusy(error: unknown) {
+  if (!(error instanceof Error)) return false
+  const { code, syscall, path, dest } = error as NodeJS.ErrnoException & { dest?: string }
+  if (code === 'EBUSY' || code === 'EAGAIN' || code === 'MUTATION_IN_PROGRESS') return true
+  // Windows 读句柄未共享删除时，原子替换返回 EPERM。只匹配 writeJson 的同目录临时文件。
   return (
-    error instanceof Error &&
-    'code' in error &&
-    (error.code === 'EBUSY' || error.code === 'EAGAIN' || error.code === 'MUTATION_IN_PROGRESS')
+    process.platform === 'win32' &&
+    code === 'EPERM' &&
+    syscall === 'rename' &&
+    typeof dest === 'string' &&
+    typeof path === 'string' &&
+    path.startsWith(dest + '.') &&
+    path.endsWith('.tmp') &&
+    existsSync(dest)
   )
 }
 
@@ -150,7 +158,7 @@ export async function startupStep<T>(
   signal: AbortSignal,
   stage: string,
   run: (index: number) => T | Promise<T>,
-  classify?: (result: T) => RetryKind | undefined
+  classify?: (result: T, index: number) => RetryKind | undefined
 ): Promise<T> {
   if (!retries) return run(0)
   for (let index = 0; ; index++) {
@@ -163,7 +171,7 @@ export async function startupStep<T>(
       if (!kind || !(await retries.wait(kind, stage, index, signal))) throw error
       continue
     }
-    const kind = classify?.(result)
+    const kind = classify?.(result, index)
     if (!kind || !(await retries.wait(kind, stage, index, signal))) return result
   }
 }

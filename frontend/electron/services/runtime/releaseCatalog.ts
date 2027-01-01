@@ -14,7 +14,12 @@ import {
 import { pypiSources, rememberPypiSource } from './pypiSource'
 import { compareVersions } from '../updateVersion'
 import type { RuntimeSolverInput } from './client'
-import { canonicalPackage, REQUIREMENT_PACKAGE, type ConflictPlugin } from './pluginConflictReport'
+import {
+  canonicalPackage,
+  REQUIREMENT_PACKAGE,
+  type ConflictPlugin,
+  type ReleaseQueryIssue,
+} from './pluginConflictReport'
 import type { SolverInputPreview } from './solverInputPreview'
 
 const url = 'https://data.auto-mas.top/api/v1/files/auto-mas/Client/version-plugins/download'
@@ -365,6 +370,17 @@ export interface ReleaseQueryRetry {
   timeoutMs?: number
 }
 
+export const temporaryHttp = (status?: number) =>
+  status !== undefined && [408, 429, 500, 502, 503, 504].includes(status)
+
+export function isTemporaryQueryIssue(issue: ReleaseQueryIssue) {
+  return (
+    issue.reason === 'timeout' ||
+    issue.reason === 'connection_error' ||
+    (issue.reason === 'http_error' && temporaryHttp(issue.httpStatus))
+  )
+}
+
 // 一轮只访问一个源，同源不同包并发。只为尚未查清的版本切源。
 export async function checkReleaseYanks(
   pins: readonly { packageName: string; version: string }[],
@@ -373,14 +389,17 @@ export async function checkReleaseYanks(
   retry?: ReleaseQueryRetry
 ): Promise<Record<string, unknown>> {
   type Pin = { packageName: string; version: string }
-  type Outcome = Pin & {
-    status: 'ok' | 'yanked' | 'incomplete'
-    reason?: string
-    httpStatus?: number
-  }
+  type Outcome = Pin &
+    ({ status: 'ok' | 'yanked' } | ({ status: 'incomplete' } & ReleaseQueryIssue))
   const unique = new Map<string, Pin>()
   const groups = new Map<string, Pin[]>()
   const outcomes = new Map<Pin, Outcome>()
+  // 只要还有一个源可能恢复，就保留该版本的临时失败，直到任一源查清它。
+  function incomplete(pin: Pin, reason: ReleaseQueryIssue['reason'], httpStatus?: number) {
+    const previous = outcomes.get(pin)
+    if (previous?.status === 'incomplete' && isTemporaryQueryIssue(previous)) return
+    outcomes.set(pin, { ...pin, status: 'incomplete', reason, httpStatus })
+  }
   const excludedVersions: Record<string, string[]> = Object.create(null)
   for (const pin of pins) {
     const name = canonicalPackage(pin.packageName)
@@ -418,9 +437,8 @@ export async function checkReleaseYanks(
     try {
       await Promise.all(
         [...groups].map(async ([name, group]) => {
-          const fail = (reason: string, httpStatus?: number) => {
-            for (const pin of group)
-              outcomes.set(pin, { ...pin, status: 'incomplete', reason, httpStatus })
+          const fail = (reason: ReleaseQueryIssue['reason'], httpStatus?: number) => {
+            for (const pin of group) incomplete(pin, reason, httpStatus)
           }
           try {
             const response = await request(index + name + '/', {
@@ -440,7 +458,7 @@ export async function checkReleaseYanks(
               const matches = files.filter(file => sameVersion(file.version, pin.version))
               if (!matches.length) {
                 remaining.push(pin)
-                outcomes.set(pin, { ...pin, status: 'incomplete', reason: 'not_found' })
+                incomplete(pin, 'not_found')
                 continue
               }
               const yanked = matches.every(file => file.yanked)
