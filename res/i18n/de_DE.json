@@ -2157,6 +2157,7 @@
   "core.setting.notify.openclawQqGroupHint": "Privatchat sendet an den verknüpften Benutzer, Gruppen an alle erkannten Gruppen und Alle an beide. In der aktuellen QQ-Version kann der Gruppeninhaber einen eigenen Bot hinzufügen und proaktive Nachrichten erlauben. Lassen Sie MAS online, wenn Sie den Bot hinzufügen oder erwähnen, damit die Gruppe erkannt wird. Wenn Sie eine Gruppe verlassen oder den Empfang deaktivieren, wird die Gruppe entfernt. Die Berechtigungen und Ratenlimits von QQ gelten weiterhin.",
   "core.setting.notify.openclawQqGroupTarget": "Gruppen",
   "core.setting.notify.openclawQqGroupsError": "Der Gruppenstatus kann nicht geladen werden. Aktualisieren, um es erneut zu versuchen.",
+  "core.setting.notify.openclawQqInvalidCredentials": "Ungültige Zugangsdaten",
   "core.setting.notify.openclawQqLoginTitle": "Bind QQ Official Bot mit QR-Code",
   "core.setting.notify.openclawQqManualHint": "Geben Sie AppID, AppSecret und die OpenID des privaten Empfängers aus QQ ein (nicht die QQ-Nummer). Aktualisieren Sie die OpenID bei einem Bot-Wechsel und fügen Sie den Bot zuerst als Freund hinzu. Beim Speichern wird die aktuelle Verknüpfung ersetzt. Prüfen Sie den Empfänger mit einer Testbenachrichtigung.",
   "core.setting.notify.openclawQqManualKeepSecret": "Leer lassen, um das vorhandene Geheimnis zu bewahren",

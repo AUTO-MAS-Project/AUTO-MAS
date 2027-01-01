@@ -34,13 +34,20 @@ const onEscCapture = (event: KeyboardEvent) => {
 }
 // 启停开关在配置弹窗的开关行里，这里只留绑定状态与操作
 const connected = computed(() => !!binding.value.status?.connected)
+// 凭据被平台拒绝时仍视为已绑定：保留重新绑定、解绑与高级配置入口，只展示错误态。
+const bound = computed(
+  () => connected.value || binding.value.status?.state === 'error'
+)
 const targetOptions = computed(() => [
   { value: 'c2c', label: binding.value.label('PrivateTarget') },
   { value: 'group', label: binding.value.label('GroupTarget') },
   { value: 'all', label: binding.value.label('AllTarget') },
 ])
 const statusLabel = computed(() => {
-  if (!connected.value) return binding.value.label('Unbound')
+  if (!bound.value) return binding.value.label('Unbound')
+  if (binding.value.status?.state === 'error') {
+    return binding.value.label('InvalidCredentials')
+  }
   if (binding.value.status?.state === 'reconnecting') {
     return binding.value.label('Reconnecting')
   }
@@ -50,7 +57,8 @@ const statusLabel = computed(() => {
   return binding.value.label('Bound')
 })
 const statusColor = computed(() => {
-  if (!connected.value) return 'default'
+  if (!bound.value) return 'default'
+  if (binding.value.status?.state === 'error') return 'error'
   return binding.value.status?.state !== 'connected' ? 'processing' : 'success'
 })
 let groupsTimer: ReturnType<typeof setInterval> | undefined
@@ -91,7 +99,7 @@ onBeforeUnmount(() => clearInterval(groupsTimer))
         </a-space>
         <a-space wrap>
           <a-button
-            :type="connected ? 'default' : 'primary'"
+            :type="bound ? 'default' : 'primary'"
             :disabled="
               binding.statusLoading ||
               binding.unbinding ||
@@ -101,10 +109,10 @@ onBeforeUnmount(() => clearInterval(groupsTimer))
             @click="binding.start"
           >
             <template #icon><QrcodeOutlined /></template>
-            {{ binding.label(connected ? 'Rebind' : 'Bind') }}
+            {{ binding.label(bound ? 'Rebind' : 'Bind') }}
           </a-button>
           <a-popconfirm
-            v-if="connected"
+            v-if="bound"
             v-model:open="unbindConfirmOpen"
             :title="binding.label('UnbindConfirm')"
             :get-popup-container="getContainer"
@@ -120,8 +128,14 @@ onBeforeUnmount(() => clearInterval(groupsTimer))
         </a-space>
       </div>
     </div>
+    <a-alert
+      v-if="binding.status?.state === 'error' && binding.status.message"
+      type="error"
+      show-icon
+      :message="binding.status.message"
+    />
     <QQManualCredentials :binding="binding" />
-    <a-form v-if="connected" layout="vertical" class="target-form">
+    <a-form v-if="bound" layout="vertical" class="target-form">
       <a-form-item :label="binding.label('TargetLabel')" html-for="qq-notification-target">
         <div class="target-row">
           <a-select

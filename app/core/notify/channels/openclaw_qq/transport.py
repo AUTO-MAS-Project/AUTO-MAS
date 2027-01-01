@@ -50,6 +50,7 @@ if TYPE_CHECKING:
 from app.core.notify.channels.common import RemoteHTTPError, split_text
 from app.models.notification import NotificationImage
 from app.models.notification.channel import (
+    DeliveryErrorKind,
     NotificationCommandAction,
     NotificationDeliveryError,
     QQSessionDependencies,
@@ -112,6 +113,10 @@ GROUP_MESSAGE_INTERVAL_SECONDS = 3.1
 GROUP_RATE_LIMIT_COOLDOWN_SECONDS = 60
 # Identify 连续被拒达到该次数后，降级为最小事件订阅保住网关连接
 GATEWAY_IDENTIFY_FALLBACK_AFTER = 3
+# 平台明确拒绝 AppID/AppSecret 时属于配置错误，状态接口应展示错误态并提示重新绑定
+_CREDENTIAL_REJECTED_CODES = frozenset({401, 401001, 11200, 11201, 100016})
+_CREDENTIAL_REJECTED_HINT = "invalid appid or secret"
+_GATEWAY_ERROR_INVALID_CREDENTIALS = "invalid_credentials"
 # 平台审查拒绝正文含链接时，把链接替换为该占位文本后补发
 _URL_PATTERN = re.compile(r"https?://[^\s]+|www\.[^\s]+", re.IGNORECASE)
 _URL_PLACEHOLDER = "[链接已省略]"
@@ -166,6 +171,7 @@ class QQStatus:
     connected: bool
     state: str
     message: str
+    error_code: str = ""
 
 
 @dataclass(frozen=True)
@@ -255,6 +261,36 @@ def _business_message(payload: dict[str, Any]) -> str:
     return "未知错误"
 
 
+def _is_credential_rejected(code: int | None, message: str) -> bool:
+    """判断错误是否表示平台拒绝了 AppID/AppSecret。"""
+
+    if code in _CREDENTIAL_REJECTED_CODES:
+        return True
+    normalized = message.lower()
+    if _CREDENTIAL_REJECTED_HINT in normalized:
+        return True
+    return any(
+        str(item) in message for item in _CREDENTIAL_REJECTED_CODES if item >= 100000
+    )
+
+
+class _QQTokenError(NotificationDeliveryError):
+    """换取 access_token 时平台返回的业务错误，保留错误码供状态与日志展示。"""
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        code: int | None,
+        reason: str,
+        kind: DeliveryErrorKind,
+        retryable: bool,
+    ) -> None:
+        super().__init__(message, kind=kind, retryable=retryable)
+        self.code = code
+        self.reason = reason
+
+
 def _decrypt_client_secret(encrypted: str, key: bytes) -> str:
     """解密官方扫码返回的 AES-256-GCM 客户端密钥。"""
 
@@ -310,6 +346,8 @@ class Sender:
         self._gateway_ready = asyncio.Event()
         self._gateway_online = False
         self._gateway_seen_ready = False
+        self._gateway_error_code = ""
+        self._gateway_error_message = ""
         self._binding_id = uuid.uuid4().hex
         self._groups: dict[str, datetime] = {}
         self._removed_groups: set[str] = set()
@@ -612,12 +650,50 @@ class Sender:
             str(self._config_value("OpenClawQQTargetOpenId") or "").strip(),
         )
 
+    def _clear_gateway_error(self) -> None:
+        """凭据恢复可用或重新绑定时清空上一次配置错误。"""
+
+        self._gateway_error_code = ""
+        self._gateway_error_message = ""
+
+    def _record_gateway_failure(self, exc: Exception) -> None:
+        """记录不可重试的凭据配置错误，供状态接口直接展示。"""
+
+        if (
+            isinstance(exc, _QQTokenError)
+            and exc.kind == "configuration"
+            and not exc.retryable
+        ):
+            self._gateway_error_code = _GATEWAY_ERROR_INVALID_CREDENTIALS
+            detail = exc.reason or str(exc)
+            self._gateway_error_message = (
+                f"{detail}（错误码 {exc.code}）" if exc.code is not None else detail
+            )
+
     def status(self) -> QQStatus:
-        """返回 QQ 绑定状态，不回传 App ID、Secret 或 OpenID。"""
+        """返回 QQ 绑定状态，不回传 App ID、Secret 或 OpenID。
+
+        只有凭据完整且未被平台拒绝时才视为已连接；凭据被拒绝时返回
+        state=error、connected=false 以及可本地化的 errorCode。
+        """
 
         app_id, client_secret, user_openid = self._credentials()
-        connected = bool(app_id and client_secret and user_openid)
-        if connected:
+        bound = bool(app_id and client_secret and user_openid)
+        error_code = ""
+        if not bound:
+            connected = False
+            state = "disconnected"
+            message = "请扫码绑定 QQ 官方机器人"
+        elif self._gateway_error_code:
+            connected = False
+            state = "error"
+            error_code = self._gateway_error_code
+            message = (
+                f"QQ 官方机器人凭据无效：{self._gateway_error_message}。"
+                "请重新扫码绑定，或在“高级：手动配置机器人”中重置 AppSecret"
+            )
+        else:
+            connected = True
             state = (
                 "connected"
                 if self._gateway_online
@@ -630,14 +706,12 @@ class Sender:
                 if self._gateway_online
                 else "QQ 官方机器人已绑定，正在连接消息网关"
             )
-        else:
-            state = "disconnected"
-            message = "请扫码绑定 QQ 官方机器人"
         return QQStatus(
             enabled=self._enabled(),
             connected=connected,
             state=state,
             message=message,
+            error_code=error_code,
         )
 
     async def start_login(self) -> QrStartResult:
@@ -971,6 +1045,7 @@ class Sender:
         async with self._gateway_lock:
             await self._stop_gateway_locked()
             self._gateway_seen_ready = False
+            self._clear_gateway_error()
             self._gateway_task = asyncio.create_task(
                 self._run_gateway(app_id, client_secret), name="openclaw-qq-gateway"
             )
@@ -990,6 +1065,7 @@ class Sender:
                 await task
         self._gateway_online = False
         self._gateway_ready.clear()
+        self._clear_gateway_error()
 
     async def _run_gateway(self, app_id: str, client_secret: str) -> None:
         """维持官方网关会话；断线后重新鉴权并连接。"""
@@ -1003,6 +1079,7 @@ class Sender:
             rejected = False
             try:
                 token = await self._ensure_access_token(app_id, client_secret)
+                self._clear_gateway_error()
                 gateway = await self._request_json(
                     "GET",
                     f"{API_BASE_URL}/gateway",
@@ -1118,6 +1195,9 @@ class Sender:
                 if exc.code == 4004:
                     self._invalidate_access_token()
                 logger.warning(f"QQ 消息网关断开，关闭码：{exc.code}")
+            except NotificationDeliveryError as exc:
+                self._record_gateway_failure(exc)
+                logger.warning(f"QQ 消息网关连接失败：NotificationDeliveryError: {exc}")
             except Exception as exc:
                 logger.warning(f"QQ 消息网关连接失败：{type(exc).__name__}")
             finally:
@@ -1407,21 +1487,40 @@ class Sender:
         if self._access_token and self._access_token_expires_at > now + 60:
             return self._access_token
 
-        response = await self._request_json(
-            "POST",
-            TOKEN_URL,
-            body={"appId": app_id, "clientSecret": client_secret},
-            headers=_headers(),
-            timeout=API_REQUEST_TIMEOUT_SECONDS,
-        )
+        try:
+            response = await self._request_json(
+                "POST",
+                TOKEN_URL,
+                body={"appId": app_id, "clientSecret": client_secret},
+                headers=_headers(),
+                timeout=API_REQUEST_TIMEOUT_SECONDS,
+            )
+        except RemoteHTTPError as exc:
+            detail = str(exc)
+            if _is_credential_rejected(None, detail):
+                raise _QQTokenError(
+                    f"QQ access_token 获取失败：{detail}",
+                    code=None,
+                    reason=detail,
+                    kind="configuration",
+                    retryable=False,
+                ) from exc
+            raise
         code = _business_code(response)
         if code not in (None, 0):
-            raise NotificationDeliveryError(
-                f"QQ access_token 获取失败：{_business_message(response)}",
-                kind="configuration"
-                if code in (401, 401001, 11200, 11201)
-                else "rejected",
-                retryable=code not in (401, 401001, 11200, 11201),
+            reason = _business_message(response)
+            rejected = _is_credential_rejected(code, reason)
+            detail = (
+                f"QQ access_token 获取失败（错误码 {code}）：{reason}"
+                if code is not None
+                else f"QQ access_token 获取失败：{reason}"
+            )
+            raise _QQTokenError(
+                detail,
+                code=code,
+                reason=reason,
+                kind="configuration" if rejected else "rejected",
+                retryable=not rejected,
             )
         access_token = str(response.get("access_token") or "").strip()
         if not access_token:

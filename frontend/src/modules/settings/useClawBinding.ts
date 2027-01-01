@@ -152,12 +152,13 @@ export function useClawBinding(
       const result = await api.status()
       checkResponse(result)
       status.value = result
-      isBound = !!result.connected
+      isBound = !!result.connected || result.state === 'error'
       if (!result.connected || result.state === 'connected') {
         qqBindingObserved = false
       }
       // 后端发现凭据不完整时同时关闭旧的通知开关，避免继续向失效渠道投递。
-      if (result.enabled && !result.connected) {
+      // 凭据被平台拒绝（error）仍保留绑定信息与开关，由界面展示错误并引导重置密钥。
+      if (result.enabled && !result.connected && result.state !== 'error') {
         await onBoundChange(false)
         status.value = { ...result, enabled: false }
       }
@@ -231,7 +232,7 @@ export function useClawBinding(
     if (targetSaving.value || manualSaving.value) return
     groupsRunId++
     groupsLoading.value = false
-    isBound ||= status.value?.connected === true
+    isBound ||= status.value?.connected === true || status.value?.state === 'error'
     enableAfterBind = !isBound
     closeAttempt('replaced')
     bindingAction = isBound ? 'rebind' : 'bind'
