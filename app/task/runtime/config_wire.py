@@ -1,4 +1,4 @@
-"""配置 RPC 的值编码。标签与用户字典分开，解码不接受模块名或可执行对象。"""
+"""配置 RPC 的通用值编解码。标签与用户字典分开，解码不接受模块名或可执行对象。"""
 
 from __future__ import annotations
 
@@ -6,22 +6,22 @@ import math
 import sys
 from collections import deque
 from collections.abc import Callable, Mapping
+from dataclasses import fields as dataclass_fields
+from dataclasses import is_dataclass
 from enum import Enum
-from pathlib import Path
-from types import UnionType
-from typing import TYPE_CHECKING, Annotated, Any, Literal, Union, get_args, get_origin
+from ipaddress import (
+    IPv4Address,
+    IPv4Interface,
+    IPv4Network,
+    IPv6Address,
+    IPv6Interface,
+    IPv6Network,
+)
+from pathlib import Path, PurePosixPath, PureWindowsPath
+from typing import TYPE_CHECKING, Any, get_args, get_type_hints
 from uuid import UUID
 
-from pydantic import (
-    AfterValidator,
-    BaseModel,
-    BeforeValidator,
-    InstanceOf,
-    PlainValidator,
-    TypeAdapter,
-    ValidationError,
-    WrapValidator,
-)
+from pydantic import AnyHttpUrl, AnyUrl, BaseModel, HttpUrl, ValidationError
 
 from app.config import ConfigCollection, ConfigEntry
 from app.config.core.collection import CollectionOrderItem
@@ -35,9 +35,7 @@ from app.config.errors import (
     ConfigRemoveRejected,
     DeletedNodeError,
 )
-from app.config.fields import is_reactive_model_field
 from app.config.fields.ann import unwrap_ann
-from app.config.fields.exposure import is_secret_field
 from app.config.fields.ref import NestedCollectionMarker
 from app.config.signals import (
     CollectionAddArguments,
@@ -45,9 +43,6 @@ from app.config.signals import (
     ConfigEvent,
     FieldChangeEvent,
 )
-from app.config.task_fields import _same_task_value
-from app.config.task_roles import TaskField
-from app.config.task_values import TEXT_TYPES
 from app.execution_session.errors import SessionUnavailable
 from app.execution_session.protocol import (
     SCALAR_TYPES,
@@ -55,7 +50,6 @@ from app.execution_session.protocol import (
     decode_scalar,
     encode_scalar,
 )
-from app.plugin.base.emulator import EmulatorExpect
 
 if TYPE_CHECKING:
     from app.config.core.node import ConfigNode
@@ -63,9 +57,23 @@ if TYPE_CHECKING:
     from .config_view import Lease
 
 
+# 内建有规范文本表示且按固定构造器复原的值。不从消息导入类型。
+_TEXT_TYPES = (
+    AnyUrl,
+    AnyHttpUrl,
+    HttpUrl,
+    PurePosixPath,
+    PureWindowsPath,
+    IPv4Address,
+    IPv6Address,
+    IPv4Network,
+    IPv6Network,
+    IPv4Interface,
+    IPv6Interface,
+)
 _SEQUENCES = {"list": list, "tuple": tuple, "set": set, "frozenset": frozenset}
 _SCALARS: dict[str, Callable[..., Any]] = {
-    **{cls.__name__: cls for cls in TEXT_TYPES},
+    **{cls.__name__: cls for cls in _TEXT_TYPES},
     "path": Path,
     "float": float,
 }
@@ -225,12 +233,16 @@ def unpack_event(
     )
 
 
-def pack(value: Any, *, static_default: bool = False) -> Any:
+class _UnsupportedValue(TypeError):
+    pass
+
+
+def pack(value: Any) -> Any:
     if value is None or type(value) in (bool, int, str):
         return value
     if value is Ellipsis:
         return ["ellipsis", None]
-    if type(value) in TEXT_TYPES:
+    if type(value) in _TEXT_TYPES:
         return [type(value).__name__, str(value)]
     if type(value) is float:
         return value if math.isfinite(value) else ["float", str(value)]
@@ -248,8 +260,12 @@ def pack(value: Any, *, static_default: bool = False) -> Any:
         return ["dict", [[pack(k), pack(v)] for k, v in value.items()]]
     if type(value) is ExportContext:
         return ["export_context", pack(vars(value))]
-    if type(value) is EmulatorExpect:
-        return ["emulator_expect", pack(vars(value))]
+    if is_dataclass(value) and not isinstance(value, type):
+        return [
+            "dataclass",
+            type_key(type(value)),
+            pack({f.name: getattr(value, f.name) for f in dataclass_fields(value)}),
+        ]
     if isinstance(value, ConfigGroup):
         # 现场代理没有受管字段的副本。作为方法参数时由宿主解析原分组。
         entry = value.__dict__.get("_entry")
@@ -259,8 +275,9 @@ def pack(value: Any, *, static_default: bool = False) -> Any:
                 entry._remote.group_reference(entry, value.__dict__["_group"]),
             ]
     if isinstance(value, BaseModel):
-        fields = _model_fields(type(value), static_default=static_default)
-        content = {name: pack(value.__dict__[name]) for name in fields}
+        content = {
+            name: pack(value.__dict__[name]) for name in type(value).model_fields
+        }
         return [
             "model",
             type_key(type(value)),
@@ -268,52 +285,7 @@ def pack(value: Any, *, static_default: bool = False) -> Any:
             sorted(value.model_fields_set),
             pack(value.model_extra),
         ]
-    raise TypeError(f"配置值不支持跨会话传输：{type(value).__name__}")
-
-
-class _ProtectedModel(TypeError):
-    pass
-
-
-def _model_fields(cls: type[BaseModel], *, static_default: bool = False) -> dict:
-    fields = cls.model_fields
-    if any(
-        is_secret_field(f)
-        or f.exclude
-        or (not static_default and TaskField.HOST in f.metadata)
-        for f in fields.values()
-    ):
-        raise _ProtectedModel("嵌套模型包含受保护字段")
-    return fields
-
-
-def _stored_type(annotation: Any, enum_values: bool) -> Any:
-    """校验已构造模型的存储类型和声明约束，输入转换只在原生构造时执行。"""
-    origin = get_origin(annotation)
-    if origin is Annotated:
-        base, *metadata = get_args(annotation)
-        constraints: list[Any] = []
-        for item in metadata:
-            # 已构造的值可能已换算单位。转换前的约束只适用于输入，保留其后的存储约束。
-            if isinstance(item, (AfterValidator, PlainValidator, WrapValidator)):
-                constraints.clear()
-            elif not isinstance(item, BeforeValidator):
-                constraints.append(item)
-        value = _stored_type(base, enum_values)
-        return Annotated[value, *constraints] if constraints else value
-    if origin in (list, tuple, dict, set, frozenset, UnionType, Union):
-        container = Union if origin is UnionType else origin
-        return container[
-            tuple(_stored_type(arg, enum_values) for arg in get_args(annotation))
-        ]
-    if enum_values and isinstance(annotation, type) and issubclass(annotation, Enum):
-        # use_enum_values 存放枚举原值。未开启默认值校验时，静态默认仍可能是枚举成员。
-        values = tuple(item.value for item in annotation)
-        return Annotated[annotation, InstanceOf()] | Literal[values]
-    if isinstance(annotation, type) and issubclass(annotation, BaseModel):
-        # 子模型在解包时已逐字段核验，不能再次运行其模型校验器。
-        return Annotated[annotation, InstanceOf()]
-    return annotation
+    raise _UnsupportedValue("配置值类型不支持跨会话传输")
 
 
 def _restore_model(
@@ -324,35 +296,17 @@ def _restore_model(
     *,
     trusted: bool,
 ) -> BaseModel:
-    # model 标签表示已构造的模型，原始字典仍走原生输入校验。按声明检查规范字段值，
-    # 避免把嵌套对象再次当作带输入别名和单位转换的表单解析。
+    # model 标签表示已构造的模型，原始字典仍走原生输入校验。这里只检查基本结构，
+    # 不重建 Pydantic 字段约束；最终校验由宿主原生配置系统决定。
     allow_extra = cls.model_config.get("extra") == "allow"
     if not trusted:
-        fields = _model_fields(cls)
+        fields = cls.model_fields
         if (
             values.keys() != fields.keys()
             or (extra and not allow_extra)
             or not supplied.issubset(values.keys() | extra.keys())
         ):
             raise TypeError("嵌套模型字段与声明不符")
-        enum_values = cls.model_config.get("use_enum_values", False)
-        # 装饰器声明的转换位于 Annotated 元数据之后。其输入约束同样不适用于转换后的值。
-        converted = {
-            name
-            for validator in cls.__pydantic_decorators__.field_validators.values()
-            if validator.info.mode != "before"
-            for name in validator.info.fields
-        }
-        for name, spec in fields.items():
-            annotation = (
-                spec.annotation
-                if name in converted or "*" in converted
-                else spec.rebuild_annotation()
-            )
-            adapter = TypeAdapter(_stored_type(annotation, enum_values))
-            values[name] = adapter.validate_python(values[name], strict=True)
-    # 只用本地模型初始化派生的私有缓存。规范字段已转换过，不能让 post_init
-    # 对它们做第二次单位换算，也不能从对端接受任意私有状态。
     private = None
     if cls.__private_attributes__:
         from copy import deepcopy
@@ -398,7 +352,9 @@ def _declared_types(
         annotation = type(annotation)
     if annotation in parents:
         return
-    if isinstance(annotation, type) and issubclass(annotation, (BaseModel, Enum)):
+    if isinstance(annotation, type) and (
+        issubclass(annotation, (BaseModel, Enum)) or is_dataclass(annotation)
+    ):
         identity = type_key(annotation)
         if identity in types:
             if types[identity] is not annotation:
@@ -408,6 +364,13 @@ def _declared_types(
         if issubclass(annotation, BaseModel):
             for spec in annotation.model_fields.values():
                 _declared_types(spec.annotation, types)
+        elif is_dataclass(annotation):
+            try:
+                hints = get_type_hints(annotation)
+            except Exception:
+                hints = {}
+            for field in dataclass_fields(annotation):
+                _declared_types(hints.get(field.name, field.type), types)
     else:
         for arg in get_args(annotation):
             _declared_types(arg, types, (*parents, annotation))
@@ -420,7 +383,7 @@ def unpack(
     trusted: bool = False,
     scope: list[Lease] | None = None,
 ) -> Any:
-    """类型只从调用字段的声明解析。宿主始终校验执行器发来的模型。"""
+    """类型只从调用字段的声明解析，不按消息动态导入模块。"""
     types: dict[str, type] = {}
 
     def decode(item: Any) -> Any:
@@ -435,8 +398,16 @@ def unpack(
             return _SCALARS[tag](value)
         if tag == "export_context":
             return ExportContext(**decode(value))
-        if tag == "emulator_expect" and trusted:
-            return EmulatorExpect(**decode(value))
+        if tag == "dataclass":
+            if not types:
+                _declared_types(annotation, types)
+            cls = types.get(value)
+            if cls is None or not is_dataclass(cls):
+                raise TypeError("字段未声明该数据类类型")
+            data = decode(rest[0])
+            if not isinstance(data, dict):
+                raise TypeError("无效的数据类载荷")
+            return cls(**data)
         if tag == "group":
             if scope is not None:
                 for lease in scope:
@@ -503,105 +474,6 @@ def unpack(
     return decode(raw)
 
 
-def encode_fields(entry: ConfigEntry, fields: dict, *, cold: bool = False) -> Frame:
-    result = {}
-    for group, names in fields.items():
-        obj = entry.effective.__dict__[group]
-        row = {}
-        for key in names:
-            spec = type(obj).model_fields[key]
-            # 热态响应式字段按需读取。冷态只携带输入本身，保留原生 fields_set，
-            # 不求值虚拟属性，是否写入由宿主的 ConfigEntry.update 决定。
-            if is_reactive_model_field(spec) and not (
-                cold and key in obj.model_fields_set
-            ):
-                continue
-            value = obj.__dict__.get(key)
-            try:
-                row[key] = pack(value)
-            except _ProtectedModel:
-                # 权限之外的成员不能通过冷态副本泄漏。
-                continue
-            except TypeError as exc:
-                raise TypeError(
-                    f"配置字段无法编码：{type(obj).__name__}.{key}"
-                ) from exc
-        result[group] = row
-    return result
-
-
-def restore_fields(entry: ConfigEntry, fields: Frame, *, trusted: bool) -> None:
-    for group, values in fields.items():
-        model = entry.__dict__[group]
-        for name, raw in values.items():
-            spec = type(model).model_fields[name]
-            model.__dict__[name] = unpack(raw, spec.annotation, trusted=trusted)
-
-
-def _require_fields(
-    fields: dict, available: dict, *, groups: set[str] | None = None
-) -> None:
-    if (groups and not groups.issubset(available)) or any(
-        group not in available or not set(names).issubset(available[group])
-        for group, names in fields.items()
-    ):
-        raise SessionUnavailable("不能访问该配置字段")
-
-
-def changed_fields(fields: Frame, baseline: Frame) -> Frame:
-    """按传输类型比较已编码的字段。只发送相对同一节点上一份视图的变化。"""
-    result = {}
-    for group, row in fields.items():
-        original = baseline.get(group, {})
-        changes = {
-            name: value
-            for name, value in row.items()
-            if name not in original or not _same_task_value(value, original[name])
-        }
-        if changes:
-            result[group] = changes
-    return result
-
-
-def encode_update(
-    entry: ConfigEntry, visible: dict, *, baseline: Frame | None = None
-) -> Frame:
-    """冷态值包含校验所需的上下文，只有显式赋值的字段才参与更新。"""
-    fields = encode_fields(entry, visible, cold=True)
-    # 给分组内的字段赋值不会自动选中父组。单独导出分组和更新整项需要各自的标记。
-    groups = entry.model_fields_set.intersection(type(entry)._cfg_group_fields)
-    supplied = {}
-    for name, row in fields.items():
-        marked = entry.__dict__[name].model_fields_set
-        if name not in groups:
-            marked = marked.intersection(row)
-        if marked:
-            supplied[name] = sorted(marked)
-    _require_fields(supplied, fields, groups=groups)
-    # 复用同节点校验结果时，未修改的值留在宿主。显式字段集仍然完整传递，
-    # 即使调用者将某字段显式设成了校验时的补全值。
-    if baseline is not None:
-        fields = changed_fields(fields, baseline)
-    return {"fields": fields, "groups": sorted(groups), "supplied": supplied}
-
-
-def restore_update(entry: ConfigEntry, data: Frame, *, allowed: dict | None) -> None:
-    """按字段名还原已构造的值，避免再次应用输入别名和冷态转换。"""
-    fields, supplied = data["fields"], data["supplied"]
-    groups = set(data["groups"])
-    if allowed is not None:
-        _require_fields(fields, allowed)
-        available = allowed if data.get("ref") is not None else fields
-        _require_fields(supplied, available, groups=groups)
-    restore_fields(entry, fields, trusted=allowed is None)
-    entry.model_fields_set.clear()
-    entry.model_fields_set.update(groups)
-    for name in type(entry)._cfg_group_fields:
-        group = entry.__dict__[name]
-        group.model_fields_set.clear()
-        group.model_fields_set.update(supplied.get(name, ()))
-
-
 _ERRORS = {
     cls.__name__: cls
     for cls in (
@@ -635,6 +507,8 @@ _TRIGGER_REASONS = {
 
 def pack_error(error: Exception) -> Frame:
     """异常只传分类与字段位置。校验输入、插件原文及宿主文件路径留在宿主。"""
+    if isinstance(error, _UnsupportedValue):
+        return {"kind": "TypeError", "reason": "unsupported_value"}
     if isinstance(error, ConfigAggregateError):
         return {
             "kind": "ConfigAggregateError",
@@ -670,6 +544,8 @@ def pack_error(error: Exception) -> Frame:
 
 def unpack_error(data: Frame) -> Exception:
     kind = data["kind"]
+    if kind == "TypeError" and data.get("reason") == "unsupported_value":
+        return TypeError("配置值类型不支持跨会话传输")
     if kind == "ConfigAggregateError":
         return ConfigAggregateError(
             [unpack_error(e) for e in data["errors"]],

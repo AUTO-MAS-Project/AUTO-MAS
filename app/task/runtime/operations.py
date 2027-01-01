@@ -66,6 +66,52 @@ async def dispatch_service(script, held, method: str, data: Frame) -> object:
 
         await Notify.send_notice(LocalNotice(**data["notice"]))
         return None
+    if method == "notify_targets":
+        from app.core import Notify
+
+        kind = data["kind"]
+        if kind == "failure":
+            return [{"scope": "failure"}] if Notify.failure_targets() else []
+        if kind == "user_statistic":
+            uid = data.get("uid")
+            entry = next(
+                (item for item, _ in held.values() if str(item.uid) == uid), None
+            )
+            if entry is None or not Notify.user_statistic_targets(entry):
+                return []
+            return [{"scope": "user_statistic", "uid": str(entry.uid)}]
+        if kind == "statistic":
+            uid = data.get("uid")
+            entry = (
+                next((item for item, _ in held.values() if str(item.uid) == uid), None)
+                if uid is not None
+                else None
+            )
+            empty_policy = data.get("global_empty_policy", "send")
+            compact_summary = bool(data.get("compact_summary", False))
+            targets: list[Frame] = []
+            if Notify.statistic_targets(
+                None,
+                global_empty_policy=empty_policy,
+                compact_summary=compact_summary,
+            ):
+                targets.append(
+                    {
+                        "scope": "global",
+                        "empty_policy": empty_policy,
+                        "compact_summary": compact_summary,
+                    }
+                )
+            if entry is not None and Notify.user_statistic_targets(entry):
+                targets.append(
+                    {
+                        "scope": "user_statistic",
+                        "uid": str(entry.uid),
+                        "compact_summary": compact_summary,
+                    }
+                )
+            return targets
+        raise SessionUnavailable("未授权的通知目标查询")
     if method in {"statistics", "notify", "proxy_result"}:
         from app.core import Notify
         from app.models.notification import resolve_content
@@ -127,19 +173,25 @@ async def dispatch_service(script, held, method: str, data: Frame) -> object:
             targets = []
             for target in data["targets"]:
                 if target["scope"] == "global":
+                    item = Notify.global_target(
+                        empty_policy=target.get("empty_policy", "send"),
+                        include_system=target.get("include_system", False),
+                        system_timeout_seconds=target.get("system_timeout_seconds"),
+                    )
                     targets.append(
-                        Notify.global_target(
-                            empty_policy=target.get("empty_policy", "send"),
-                            include_system=target.get("include_system", False),
-                            system_timeout_seconds=target.get("system_timeout_seconds"),
-                        )
+                        Notify._prefer_compact_summaries(item)
+                        if target.get("compact_summary")
+                        else item
                     )
                 elif target["scope"] == "failure":
                     targets.extend(Notify.failure_targets())
                 elif target["scope"] == "user_statistic":
-                    targets.extend(
-                        Notify.user_statistic_targets(held_account(target["uid"]))
-                    )
+                    items = Notify.user_statistic_targets(held_account(target["uid"]))
+                    if target.get("compact_summary"):
+                        items = [
+                            Notify._prefer_compact_summaries(item) for item in items
+                        ]
+                    targets.extend(items)
                 elif target["scope"] == "user":
                     targets.append(Notify.user_target(held_account(target["uid"])))
                 else:

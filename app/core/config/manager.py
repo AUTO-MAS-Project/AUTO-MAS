@@ -34,6 +34,7 @@ from typing import (
     Optional,
     cast,
 )
+from urllib.parse import urlsplit
 
 import httpx
 import truststore
@@ -127,6 +128,24 @@ def normalize_proxy_address(raw: str | None) -> str | None:
     if not text.lower().startswith(_PROXY_URL_SCHEMES):
         text = f"http://{text}"
     return text
+
+
+def sanitize_proxy_address(raw: str | None) -> str | None:
+    """仅放行不含凭据的规范代理地址，带 userinfo 或非法格式一律剥离为 ``None``。"""
+    normalized = normalize_proxy_address(raw)
+    if not normalized:
+        return None
+    try:
+        parsed = urlsplit(normalized)
+    except ValueError:
+        return None
+    if (
+        not parsed.hostname
+        or parsed.username is not None
+        or parsed.password is not None
+    ):
+        return None
+    return normalized
 
 
 def _script_config_access(entry_type: type):
@@ -1702,6 +1721,11 @@ class AppConfig:
         """
 
         return normalize_proxy_address(self.setting.Update.ProxyAddress)
+
+    @property
+    def safe_proxy_url(self) -> Optional[str]:
+        """剥离凭据后的规范代理地址，供隔离执行会话等外部边界按需读取。"""
+        return sanitize_proxy_address(self.setting.Update.ProxyAddress)
 
     async def get_proxy_overview(self) -> Dict[str, Any]:
         """获取代理情况概览信息"""

@@ -44,7 +44,6 @@ from .config_methods import TRANSACTION_SERVICES
 class Bridge(Channel):
     def __init__(self, reader: Reader, writer: Writer):
         super().__init__(reader, writer)
-        self.statistics: set[str] = set()
         self.config: TransactionBridge | None = None
 
     def emit(self, message: Frame) -> None:
@@ -148,9 +147,8 @@ def unpack_payload(content: Frame) -> NotifyPayload:
 
 
 class Notifications:
-    def __init__(self, bridge: Bridge, global_statistics: bool):
+    def __init__(self, bridge: Bridge):
         self.bridge = bridge
-        self.global_statistics = global_statistics
 
     def global_target(self, **options: object) -> Frame:
         return {"scope": "global", **options}
@@ -158,17 +156,24 @@ class Notifications:
     def user_target(self, user_config: UserEntry) -> Frame:
         return {"scope": "user", "uid": str(user_config.uid)}
 
-    def failure_targets(self) -> list[Frame]:
-        from app.core import Config
+    def _query_targets(self, kind: str, **data: object) -> list[Frame]:
+        from .config_client import ConfigClient
 
-        if Config.setting.Notify.SendTaskResultTime == "不推送":
-            return []
-        return [{"scope": "failure"}]
+        payload: Frame = {"kind": kind, **data}
+        client = ConfigClient.current()
+        if client is not None:
+            if client.in_transaction():
+                return client.service_sync("notify_targets", payload)
+            payload["account_leases"] = list(client.account_leases.get())
+        return self.bridge.call_sync("notify_targets", payload)
+
+    def failure_targets(self) -> list[Frame]:
+        return self._query_targets("failure")
 
     def user_statistic_targets(self, user_config: UserEntry | None) -> list[Frame]:
-        if user_config is None or str(user_config.uid) not in self.bridge.statistics:
+        if user_config is None:
             return []
-        return [{"scope": "user_statistic", "uid": str(user_config.uid)}]
+        return self._query_targets("user_statistic", uid=self._account_uid(user_config))
 
     def statistic_targets(
         self,
@@ -177,13 +182,12 @@ class Notifications:
         global_empty_policy: str = "send",
         compact_summary: bool = False,
     ) -> list[Frame]:
-        targets = (
-            [self.global_target(empty_policy=global_empty_policy)]
-            if self.global_statistics
-            else []
+        return self._query_targets(
+            "statistic",
+            uid=self._account_uid(user_config) if user_config is not None else None,
+            global_empty_policy=global_empty_policy,
+            compact_summary=compact_summary,
         )
-        targets.extend(self.user_statistic_targets(user_config))
-        return targets
 
     async def send_notice(self, notice: LocalNotice) -> None:
         await self.bridge.call("local_notice", notice=asdict(notice))
@@ -291,13 +295,9 @@ class Notifications:
         task_info: TaskItem,
         compact_summary: bool = False,
     ) -> DispatchResult:
-        if not self.statistic_targets(user_config):
-            from app.models.notification.channel import DispatchResult
-
-            return DispatchResult()
         return await self._deliver(
             "statistics",
-            user_id=str(user_config.uid) if user_config else None,
+            user_id=self._account_uid(user_config) if user_config is not None else None,
             payload=pack_payload(payload),
             compact_summary=compact_summary,
         )
@@ -329,7 +329,7 @@ class Notifications:
 
 
 class Accounts:
-    """账号按需热读。子进程只持有当前账号快照，不接收主进程锁票据。"""
+    """子进程按需挂载账号句柄，主进程持有真实锁票据。"""
 
     def __init__(
         self,
@@ -393,7 +393,7 @@ class Accounts:
 
         uid = str(user.uid)
         if uid not in self._mounted_users:
-            raise SessionUnavailable("账号快照尚未挂载")
+            raise SessionUnavailable("账号租约尚未挂载")
         lease = self._mounted_users[uid][1]
         result = await self.bridge.call("acquire_user_game", uid=uid, lease=lease)
         if "unsupported" in result:
@@ -425,7 +425,6 @@ class Accounts:
                 del users.data[entry.uid]
                 users.order[:] = [item for item in users.order if item.uid != entry.uid]
             entry._parent_ref = None
-        self.bridge.statistics.discard(user.info.user_id)
 
     @asynccontextmanager
     async def _mount(
@@ -448,8 +447,6 @@ class Accounts:
                 account=True,
             )
             self._mounted_users[uid] = entry, result["view"]["lease"]
-            if result["statistics"]:
-                self.bridge.statistics.add(user.info.user_id)
             if users is not None and users._remote is None:
                 # 仅在子执行器内存挂载到 script_entry.users，不触发集合增删信号或宿主落盘。
                 users.data[entry.uid] = entry

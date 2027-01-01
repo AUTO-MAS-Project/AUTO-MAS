@@ -33,14 +33,12 @@ def service_plan(plugin, request, specs):
             yield (
                 request.get("plugin_name") or plugin.__name__,
                 plugin,
-                request.get("plugin_config"),
             )
         for item in specs:
             if item.get("phase", "before") == phase:
                 yield (
                     item["name"],
                     _import_plugin_class(item["module"]),
-                    item.get("config"),
                 )
 
 
@@ -53,7 +51,6 @@ async def _enable_worker_plugin(
     *,
     name: str,
     plugin_cls: type,
-    config_payload: Frame | None,
     configs: Frame | None = None,
     service_registry: object,
     worker_plugin: WorkerPlugin,
@@ -67,13 +64,9 @@ async def _enable_worker_plugin(
         managed = (configs or {}).get(name)
         from .config_client import ConfigClient
 
-        if managed and (client := ConfigClient.current()) is not None:
-            plugin_config = client.mount(cls=config_cls, view=managed)
-        else:
-            if config_payload is None:
-                raise SessionUnavailable("缺少服务插件配置")
-            plugin_config = config_cls.build(payload=config_payload)
-            await plugin_config.activate()
+        if not managed or (client := ConfigClient.current()) is None:
+            raise SessionUnavailable("缺少服务插件配置")
+        plugin_config = client.mount(cls=config_cls, view=managed)
     instance = plugin_cls(config=plugin_config)
     bg_group = BackgroundTaskManager.register_group(
         f"worker-plugin:{name}:{uuid4()}",
@@ -209,11 +202,9 @@ def collect_worker_import_roots(local_plugins: Iterable[Frame] = ()) -> list[str
 
 def collect_service_plugins(
     entry: "ScriptEntry",
-) -> tuple[str | None, list[Frame], Frame | None]:
-    """收集当前托管适配器在子执行器内所需的已启用依赖服务/引擎插件（含脱敏只读配置）。"""
-    from app.config.task_projection import task_snapshot
+) -> tuple[str | None, list[Frame]]:
+    """收集当前托管适配器在子执行器内所需的已启用依赖服务/引擎插件。"""
     from app.core import Plugin
-    from app.models.notification import report_view
     from app.plugin.base.extension import ExtensionPlugin
     from app.plugin.base.game import GameAdapterPlugin
     from app.plugin.base.script import ScriptAdapterPlugin
@@ -233,7 +224,7 @@ def collect_service_plugins(
             root_record = record
             break
     if root_record is None:
-        return None, [], None
+        return None, []
 
     provider_by_service: dict[str, object] = {}
     for record in enabled:
@@ -308,18 +299,6 @@ def collect_service_plugins(
                 "name": record.info.plugin_name,
                 "module": f"{cls.__module__}:{cls.__name__}",
                 "phase": phase,
-                "config": task_snapshot(
-                    record._config, "service", excluded_groups=report_view.SOURCE_GROUPS
-                )
-                if record._config is not None
-                else None,
             }
         )
-    # 根服务也从插件配置构造，不能用托管配置或默认值替代。只下发服务所需的脱敏快照。
-    cls = root_record._plugin_cls
-    root_config = None
-    if root_record._config is not None and _uses_services(cls):
-        root_config = task_snapshot(
-            root_record._config, "service", excluded_groups=report_view.SOURCE_GROUPS
-        )
-    return root_record.info.plugin_name, serialized, root_config
+    return root_record.info.plugin_name, serialized

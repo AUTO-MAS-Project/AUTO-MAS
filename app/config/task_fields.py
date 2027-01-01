@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections import deque
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
@@ -19,12 +19,13 @@ from .fields import (
     UiVisibility,
     unwrap_ann,
 )
-from .fields.exposure import _has_opaque_type, is_secret_field
+from .fields.exposure import _has_opaque_type, _is_secret_type, is_secret_field
 from .task_roles import TaskField as _TaskField
 
 if TYPE_CHECKING:
     from pydantic.fields import FieldInfo
 
+    from .core.collection import ConfigCollection
     from .core.entry import ConfigEntry
     from .core.group import ConfigGroup
     from .core.node import ConfigNode
@@ -207,7 +208,7 @@ def _legacy_aliases(
 
 
 def _contains_private_member(annotation: object, parents=()) -> bool:
-    """含宿主私有成员的整字段不能下发或用缺省值覆盖。"""
+    """含宿主私有或受保护声明的整字段不在普通任务权限内。"""
     if annotation in parents:
         return False
     base, extra = unwrap_ann(annotation)
@@ -217,6 +218,7 @@ def _contains_private_member(annotation: object, parents=()) -> bool:
     if isinstance(base, type) and issubclass(base, BaseModel):
         return any(
             _TaskField.HOST in field.metadata
+            or is_secret_field(field)
             or _contains_private_member(field.annotation, lineage)
             for model in base.__mro__
             for field in getattr(model, "model_fields", {}).values()
@@ -224,19 +226,20 @@ def _contains_private_member(annotation: object, parents=()) -> bool:
     return any(_contains_private_member(arg, lineage) for arg in get_args(base))
 
 
+def _blocked(excluded: dict[str, Any], group: str, name: str | None = None) -> bool:
+    rule = excluded.get(group)
+    return rule is True or (isinstance(rule, set) and name in rule)
+
+
 def _private_task_inputs(entry: ConfigEntry, *, masked: bool = False) -> dict[str, Any]:
-    """明确宿主私有的值不下发；其它已租用账号输入沿用原读取方式。"""
+    """统一依据宿主模型声明计算不可访问的组、集合与字段。"""
     cls = type(entry)
-    excluded: dict[str, Any] = dict.fromkeys(cls._task_host_private_groups, True)
+    excluded: dict[str, Any] = {}
     for group in (*cls._cfg_group_fields, *cls._cfg_collection_fields):
         if (
-            excluded.get(group) is True
-            or _TaskField.HOST in _group_roles(cls, group)
+            _TaskField.HOST in _group_roles(cls, group)
             or group in cls._cfg_group_fields
-            and any(
-                spec.exclude or is_secret_field(spec)
-                for spec in _group_specs(cls, group)
-            )
+            and any(is_secret_field(spec) for spec in _group_specs(cls, group))
         ):
             excluded[group] = True
         elif group in cls._cfg_group_fields:
@@ -253,7 +256,7 @@ def _private_task_inputs(entry: ConfigEntry, *, masked: bool = False) -> dict[st
                 )
                 and (
                     any(
-                        spec.exclude or is_secret_field(spec)
+                        is_secret_field(spec)
                         for spec in _field_specs(cls, model, group, name)
                     )
                     or entry._ui_visibility(group, name) == UiVisibility.MASKED
@@ -263,14 +266,60 @@ def _private_task_inputs(entry: ConfigEntry, *, masked: bool = False) -> dict[st
                 excluded[group] = names
     for (group, name), targets in _legacy_aliases(cls).items():
         if (
-            any(
-                (rule := excluded.get(g)) is True or isinstance(rule, set) and n in rule
-                for g, n in targets
-            )
+            any(_blocked(excluded, g, n) for g, n in targets)
             and excluded.get(group) is not True
         ):
             excluded.setdefault(group, set()).add(name)
     return excluded
+
+
+def authorized_fields(
+    entry: ConfigEntry,
+    *,
+    allowed: Mapping[str, Any] | None = None,
+) -> dict[str, dict[str, FieldInfo]]:
+    """宿主的唯一字段权限判定入口。"""
+    excluded = _private_task_inputs(entry, masked=True)
+    fields: dict[str, dict[str, FieldInfo]] = {}
+    for group in type(entry)._cfg_group_fields:
+        if _blocked(excluded, group):
+            continue
+        model = entry.__dict__[group]
+        group_allowed = allowed.get(group) if allowed is not None else None
+        fields[group] = {
+            key: spec
+            for key, spec in type(model).model_fields.items()
+            if not _blocked(excluded, group, key)
+            and (
+                allowed is None or (group_allowed is not None and key in group_allowed)
+            )
+        }
+    return fields
+
+
+def authorized_collections(
+    entry: ConfigEntry,
+    *,
+    allowed: Mapping[str, Any] | None = None,
+) -> dict[str, ConfigCollection]:
+    """宿主的唯一嵌套集合权限判定入口。"""
+    excluded = _private_task_inputs(entry, masked=True)
+    return {
+        name: entry.__dict__[name]
+        for name in type(entry)._cfg_collection_fields
+        if not _blocked(excluded, name) and (allowed is None or name in allowed)
+    }
+
+
+def can_read_credential(entry: ConfigEntry, group: str, name: str) -> bool:
+    """仅允许账号/设备根租约按需只读运行凭据；凭据不进入导出或写权限。"""
+    spec = type(entry.__dict__[group]).model_fields[name]
+    return (
+        is_secret_field(spec)
+        and not _is_secret_type(spec.annotation)
+        and not _has_opaque_type(spec.annotation)
+        and not _blocked(_private_task_inputs(entry), group, name)
+    )
 
 
 type _TaskValues = dict[str, tuple[dict[str, Any], dict[str, Any]]]

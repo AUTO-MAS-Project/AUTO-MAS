@@ -1947,20 +1947,15 @@ def worker_test_secret_provider(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_worker_config_exposes_readonly_globals_and_strips_secrets(
-    tmp_path, worker_test_secret_provider
+    tmp_path, worker_test_secret_provider, config_loopback
 ):
-    import os
-    import subprocess
-    import sys
-    from pathlib import Path
+    import json
 
-    from app.execution_session.protocol import encode
+    from app.core.config.manager import sanitize_proxy_address
     from app.models.config import GlobalConfig
     from app.models.config.queue import Webhook
-    from app.task.runtime.host import (
-        sanitize_global_setting,
-        sanitize_proxy_address,
-    )
+    from app.task.runtime.config_client import ConfigClient
+    from app.task.runtime.config_host import ConfigSession
 
     setting = GlobalConfig.build(
         payload={
@@ -1980,7 +1975,7 @@ async def test_worker_config_exposes_readonly_globals_and_strips_secrets(
                 "FromAddress": "from-secret@example.invalid",
                 "ToAddress": "to-secret@example.invalid",
             },
-            "Replay": {"Password": "obs-password-secret"},
+            "WindowsCredentials": {"DesktopSession": {"user": "win-cred-secret"}},
             "Data": {
                 "ShareAppearanceUploads": '{"u": {"a": {"fileKey": "share-secret"}}}'
             },
@@ -1998,107 +1993,80 @@ async def test_worker_config_exposes_readonly_globals_and_strips_secrets(
     )
     await setting.Notify_CustomWebhooks.commit()
 
-    sanitized = sanitize_global_setting(setting)
-    assert "MirrorChyanCDK" not in sanitized["Update"]
-    assert "Replay" not in sanitized
-    # 核对实际通道的帧，并让独立执行器按相同协议读回时间等标量。
-    frame = encode({"type": "run", "setting": sanitized})
-    serialized = frame[4:].decode("utf-8")
-    for secret in (
-        "cdk-top-secret-value",
-        "alice",
-        "hunter2",
-        "mail-auth-secret",
-        "cmcc-api-secret",
-        "koishi-token-secret",
-        "serverchan-secret-key",
-        "qq-client-secret",
-        "from-secret@example.invalid",
-        "to-secret@example.invalid",
-        "obs-password-secret",
-        "share-secret",
-        "webhook-secret-token",
-        "webhook-secret",
-    ):
-        assert secret not in serialized
-
-    assert sanitized["Function"]["IfSilence"] is True
-    assert sanitized["Update"]["GitHubMirror"] == "Off"
-    assert sanitized["Update"]["ProxyAddress"] == ""
-    assert sanitized["Notify"]["IfSendStatistic"] is True
     assert sanitize_proxy_address("http://alice:hunter2@127.0.0.1:7890") is None
     assert sanitize_proxy_address("127.0.0.1:7890") == "http://127.0.0.1:7890"
     assert (
         sanitize_proxy_address("socks5://127.0.0.1:1080") == "socks5://127.0.0.1:1080"
     )
 
-    root = Path(__file__).resolve().parents[2]
-    paths = [root, root / "plugins/auto_mas_core/src"]
-    code = f"""
-import asyncio
-from pathlib import Path
-from io import BytesIO
-from app.execution_session.protocol import read_frame
-from app.task.runtime.worker import _build_worker_config
-from app.task.runtime.services import WorkerServices, install_worker_services
-from app.models.config import GlobalConfig
-
-request = {{
-    "paths": {{
-        "source_root": {str(tmp_path / "src")!r},
-        "work_path": {str(tmp_path / "work")!r},
-        "data_path": {str(tmp_path / "data")!r},
-        "cwd": {str(tmp_path)!r},
-        "config_path": {str(tmp_path / "work" / "config")!r},
-        "resource_path": {str(tmp_path / "src" / "res")!r},
-    }},
-    "version": "v5.10.0-test",
-    "proxy": "http://127.0.0.1:7890",
-    "setting": read_frame(BytesIO({frame!r}))["setting"],
-}}
-config = _build_worker_config(request)
-install_worker_services(
-    WorkerServices(
-        config=config,
-        publisher=object(),
-        history=object(),
-        notify=object(),
-        game_manager=None,
-        game_maintenance=object(),
-        downloads=object(),
+    session = ConfigSession()
+    view = session.attach(
+        setting,
+        current=lambda: True,
+        inputs={
+            "Update": {
+                "ProxyAddress": lambda: (
+                    sanitize_proxy_address(setting.Update.ProxyAddress) or ""
+                )
+            }
+        },
+        shared=True,
     )
-)
-from auto_mas_core import Config
 
-async def check():
-    config.setting = GlobalConfig.build(payload=request["setting"])
-    await config.setting.activate()
-    await config.setting.lock_s()
-    assert Config.source_path == Path(request["paths"]["source_root"])
-    assert Config.config_path == Path(request["paths"]["config_path"])
-    assert Config.resource_path == Path(request["paths"]["resource_path"])
-    assert Config.VERSION == "v5.10.0-test"
-    assert Config.proxy == "http://127.0.0.1:7890"
-    assert Config.proxy_url == "http://127.0.0.1:7890"
-    assert Config.setting.Function.IfSilence is True
-    assert Config.setting.Update.MirrorChyanCDK == ""
-    assert Config.setting.Notify.ServerChanKey == ""
-    assert not hasattr(Config.setting, "Replay")
-    assert len(Config.setting.Notify_CustomWebhooks) == 0
+    class _SessionHost:
+        def __init__(self, cfg: ConfigSession) -> None:
+            self.config = cfg
+
+        async def dispatch(self, method: str, data: dict):
+            return await self.config.dispatch(method, data)
+
+    from tests.core.test_execution_session_account_resources import Loopback
+
+    host_stub = _SessionHost(session)
+    bridge = config_loopback(Loopback(host_stub), host_stub)
+    client = ConfigClient(bridge)
+    remote = client.mount(cls=GlobalConfig, view=view)
     try:
-        Config.setting.Function.IfSilence = False
-    except ValueError:
-        pass
-    else:
-        raise AssertionError("Config.setting should be read-only")
+        assert remote.Function.IfSilence is True
+        assert remote.Update.GitHubMirror == "Off"
+        assert remote.Update.ProxyAddress == ""
+        setting.Update.ProxyAddress = "127.0.0.1:7890"
+        await setting.commit()
+        assert remote.Update.ProxyAddress == "http://127.0.0.1:7890"
+        setting.Update.ProxyAddress = "http://alice:hunter2@127.0.0.1:7890"
+        await setting.commit()
+        assert remote.Update.ProxyAddress == ""
+        assert remote.Update.MirrorChyanCDK == ""
+        assert remote.Notify.IfSendStatistic is True
+        assert remote.Notify.ServerChanKey == ""
+        assert remote.Notify.AuthorizationCode == ""
+        assert remote.Notify.ToAddress == ""
+        assert not remote.WindowsCredentials.DesktopSession
+        assert not remote.Data.ShareAppearanceUploads
+        assert len(remote.Notify_CustomWebhooks) == 0
 
-asyncio.run(check())
-"""
-    env = os.environ.copy()
-    env["PYTHONPATH"] = os.pathsep.join([*map(str, paths), env.get("PYTHONPATH", "")])
-    subprocess.run(
-        [sys.executable, "-c", code], cwd=tmp_path, env=env, check=True, timeout=30
-    )
+        dumped = json.dumps(remote.model_dump(mode="json"), ensure_ascii=False)
+        dumped_json = remote.model_dump_json()
+        for text in (json.dumps(view), dumped, dumped_json):
+            for secret in (
+                "cdk-top-secret-value",
+                "alice",
+                "hunter2",
+                "mail-auth-secret",
+                "cmcc-api-secret",
+                "koishi-token-secret",
+                "serverchan-secret-key",
+                "qq-client-secret",
+                "from-secret@example.invalid",
+                "to-secret@example.invalid",
+                "win-cred-secret",
+                "share-secret",
+                "webhook-secret-token",
+                "webhook-secret",
+            ):
+                assert secret not in text
+    finally:
+        await session.close()
 
 
 @pytest.mark.asyncio
@@ -2350,16 +2318,14 @@ class DemoScriptPlugin(ScriptAdapterPlugin):
 
         entry = demo.DemoScript.build(uid=uuid4())
         await entry.activate()
-        plugin_name, specs, root_config = collect_service_plugins(entry)
-        assert "api_token" not in root_config["info"]
+        plugin_name, specs = collect_service_plugins(entry)
         assert plugin_name == "demo_script"
         assert [(item["name"], item["phase"]) for item in specs] == [
             ("demo_upstream", "before"),
             ("demo_optional", "before"),
             ("demo_engine", "after"),
         ]
-        assert specs[0]["config"]["info"]["endpoint"] == "https://service.example"
-        assert "api_token" not in specs[0]["config"]["info"]
+        assert all("config" not in spec for spec in specs)
 
         task = TaskItem.build()
         await task.activate()
@@ -2378,6 +2344,12 @@ class DemoScriptPlugin(ScriptAdapterPlugin):
         runner = RemoteL3Runner(task.scripts[sid], entry)
         tree_snapshot = mirror.snapshot(task.scripts[sid], runner.config)
         script_view = runner.config.attach(entry, current=lambda: True)
+        views = {
+            rec.info.plugin_name: runner.config.attach(
+                rec._config, current=lambda: True, shared=True
+            )
+            for rec in (upstream_rec, script_rec)
+        }
     finally:
         sys.modules.pop("demo_service_plugins", None)
 
@@ -2391,8 +2363,7 @@ class DemoScriptPlugin(ScriptAdapterPlugin):
     request = {
         "type": "run",
         "game": None,
-        "global_statistics": False,
-        "plugin_config": root_config,
+        "plugin_configs": views,
         "module": "demo_service_plugins:DemoScriptPlugin",
         "plugin_name": "demo_script",
         "service_plugins": specs,

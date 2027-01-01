@@ -4,15 +4,12 @@ import asyncio
 import secrets
 from contextlib import AsyncExitStack
 from typing import TYPE_CHECKING
-from urllib.parse import urlsplit
 
-from app.config.task_projection import task_snapshot
 from app.execution_session.errors import SessionUnavailable, SessionUnsupported
 from app.execution_session.manager import SessionLease
 from app.execution_session.protocol import Frame
 from app.execution_session.transport import WorkerChannel
 from app.execution_session.types import WorkerLaunchSpec
-from app.models.notification import report_view
 
 from . import mirror
 from .config_host import ConfigSession
@@ -28,53 +25,9 @@ from .plugins import (
 
 if TYPE_CHECKING:
     from app.config import LockTicket
-    from app.models.config import GlobalConfig, ScriptEntry, UserEntry
+    from app.models.config import ScriptEntry, UserEntry
     from app.models.schema import DownloadRequest
     from app.models.task import TaskScriptItem
-
-
-def sanitize_proxy_address(raw: str | None) -> str | None:
-    """仅放行不含凭据的规范代理地址，带 userinfo 或非法格式一律剥离为 None。"""
-    from app.core.config.manager import normalize_proxy_address
-
-    normalized = normalize_proxy_address(raw)
-    if not normalized:
-        return None
-    try:
-        parsed = urlsplit(normalized)
-    except ValueError:
-        return None
-    if (
-        not parsed.hostname
-        or parsed.username is not None
-        or parsed.password is not None
-    ):
-        return None
-    return normalized
-
-
-def sanitize_global_setting(setting: "GlobalConfig") -> Frame:
-    """构建子执行器可用的只读全局设置快照，严格剥离全部凭据与通道密钥。"""
-    payload = task_snapshot(
-        setting, "global", excluded_groups=report_view.SOURCE_GROUPS
-    )
-    payload.update(report_view.global_view(setting))
-    update = payload.get("Update")
-    if isinstance(update, dict):
-        update.pop("MirrorChyanCDK", None)
-        update.pop("LastUpdateHistory", None)
-        update["ProxyAddress"] = (
-            sanitize_proxy_address(setting.Update.ProxyAddress) or ""
-        )
-    payload.pop("Replay", None)
-    data = payload.get("Data")
-    if isinstance(data, dict):
-        data.pop("ShareAppearanceUploads", None)
-    return payload
-
-
-def project_worker_script(entry: "ScriptEntry") -> Frame:
-    return task_snapshot(entry, "script")
 
 
 class RemoteL3Runner(WorkerChannel):
@@ -131,11 +84,8 @@ class RemoteL3Runner(WorkerChannel):
             await self._release(uid)
         return {"unsupported": str(error)}
 
-    async def _snapshot_user(self, uid: str) -> Frame:
-        from app.core import Notify
-
+    async def _attach_user(self, uid: str) -> Frame:
         entry, _ = self._held[uid]
-        payload = task_snapshot(entry, "account")
         try:
             view = self.config.attach(
                 entry,
@@ -143,18 +93,11 @@ class RemoteL3Runner(WorkerChannel):
                     self.entry.users.get(entry.uid) is entry and uid in self._held
                 ),
                 token=self._held[uid][1].token,
-                projection=payload,
-                inputs=report_view.mount_task_policy(
-                    type(entry), payload, report_view.task_policy(entry)
-                ),
             )
         except SessionUnsupported as error:
             return await self._failed_user_resource(uid, error)
         self._user_views[uid] = view["lease"]
-        return {
-            "view": view,
-            "statistics": bool(Notify.user_statistic_targets(entry)),
-        }
+        return {"view": view}
 
     def _bind_game(self, owner: str, payload: Frame | None) -> None:
         if payload is None:
@@ -164,8 +107,6 @@ class RemoteL3Runner(WorkerChannel):
         game = Config.GameConfig[payload["uid"]]
         view = self.config.attach(
             game,
-            projection=payload["snapshot"],
-            inputs=payload.pop("snapshot"),
             current=lambda: (
                 owner in self.games.tickets and Config.GameConfig.get(game.uid) is game
             ),
@@ -194,7 +135,7 @@ class RemoteL3Runner(WorkerChannel):
         except (SessionUnsupported, DeviceSubscribeError) as error:
             generation = self._user_views[uid]
             failure = await self._failed_user_resource(uid, error)
-            # 快照可能仍挂在分身；只允许它收尾，不再授权历史、通知或设备。
+            # 账号句柄可能仍挂在分身；只允许它收尾，不再授权历史、通知或设备。
             self._failed_game_leases[uid] = generation
             return failure
         self._game_leases[uid] = self._user_views[uid]
@@ -291,10 +232,10 @@ class RemoteL3Runner(WorkerChannel):
                     if locked:
                         partial.push_async_callback(self._release_held_user, key)
                     rows[key] = None
-                # 全组锁成功后再生成快照；避免后续账号忙时重复结算前缀失败。
+                # 全组锁成功后再签发账号租约；避免后续账号忙时重复结算前缀失败。
                 for key in keys:
                     if key in self._held:
-                        rows[key] = await self._snapshot_user(key)
+                        rows[key] = await self._attach_user(key)
                 partial.pop_all()
             return rows
         if method == "try_user":
@@ -303,7 +244,7 @@ class RemoteL3Runner(WorkerChannel):
             if locked is not True:
                 return "busy" if locked == "busy" else None
             try:
-                return await self._snapshot_user(uid)
+                return await self._attach_user(uid)
             except BaseException:
                 await self._release_held_user(uid)
                 raise
@@ -372,7 +313,11 @@ class RemoteL3Runner(WorkerChannel):
 
     def concurrent(self, message: Frame) -> bool:
         return message["type"] == "close_owner" or (
-            message["type"] == "call" and message["method"].startswith("cfg.")
+            message["type"] == "call"
+            and (
+                message["method"].startswith("cfg.")
+                or message["method"] == "notify_targets"
+            )
         )
 
     def watch_progress(self, progress):
@@ -454,9 +399,7 @@ class RemoteL3Runner(WorkerChannel):
     ) -> None:
         from app.core import Config
 
-        plugin_name, service_plugins, plugin_config = collect_service_plugins(
-            self.entry
-        )
+        plugin_name, service_plugins = collect_service_plugins(self.entry)
         used_plugins = [
             name
             for name in (plugin_name, *(item["name"] for item in service_plugins))
@@ -476,29 +419,18 @@ class RemoteL3Runner(WorkerChannel):
             tuple(PluginSourceRoot.model_validate(item) for item in local_plugins),
             tuple(sorted(installed)),
         )
-        setting_snapshot = (
-            sanitize_global_setting(Config.setting)
-            if hasattr(Config, "setting")
-            else {}
-        )
-        proxy = (
-            sanitize_proxy_address(Config.setting.Update.ProxyAddress)
-            if hasattr(Config, "setting")
-            else None
-        )
-        config_snapshot = project_worker_script(self.entry)
+        from app.core.config.manager import sanitize_proxy_address
+
+        proxy = Config.safe_proxy_url if hasattr(Config, "setting") else None
         request: Frame = {
             "plugin_imports": catalog.model_dump(mode="json") if catalog else None,
             "game": game,
-            "global_statistics": report_view.global_statistics_enabled(Config.setting),
             "type": "run",
             "module": module,
             "plugin_name": plugin_name,
             "service_plugins": service_plugins,
-            "plugin_config": plugin_config,
             "version": getattr(Config, "VERSION", ""),
             "proxy": proxy,
-            "setting": setting_snapshot,
             "local_plugins": local_plugins,
             # 任务计划程序启动的解释器不会继承宿主挂载的 SDK、插件库与本地源码插件目录。
             "import_roots": collect_worker_import_roots(local_plugins),
@@ -531,33 +463,14 @@ class RemoteL3Runner(WorkerChannel):
                     plugin_config, ConfigEntry
                 ):
                     continue
-                payload = task_snapshot(
-                    plugin_config, "service", excluded_groups=report_view.SOURCE_GROUPS
-                )
-
-                def current_plugin(r=record, cfg=plugin_config) -> bool:
-                    return r._config is cfg
-
                 request.setdefault("plugin_configs", {})[name] = self.config.attach(
                     plugin_config,
-                    current=current_plugin,
+                    current=lambda r=record, cfg=plugin_config: r._config is cfg,
                     shared=True,
-                    allowed=payload,
-                    inputs=payload,
-                    projection=payload,
                 )
-        if plugin_name in request.get("plugin_configs", {}):
-            request.pop("plugin_config", None)
-        for service in service_plugins:
-            if service["name"] in request.get("plugin_configs", {}):
-                service.pop("config", None)
         request["script_view"] = self.config.attach(
             self.entry,
             token=self._script_token,
-            projection=config_snapshot,
-            inputs=report_view.mount_task_policy(
-                type(self.entry), config_snapshot, report_view.task_policy(self.entry)
-            ),
             current=lambda: (
                 self._script_token is not None
                 and Config.ScriptConfig.get(self.script.info.script_id) is self.entry
@@ -565,17 +478,16 @@ class RemoteL3Runner(WorkerChannel):
         )
         if isinstance(getattr(Config, "setting", None), ConfigEntry):
             setting = Config.setting
-            allowed = {
-                name: dict(fields)
-                for name, fields in setting_snapshot.items()
-                if isinstance(fields, dict) and name not in report_view.SOURCE_GROUPS
-            }
-            allowed.get("Update", {}).pop("ProxyAddress", None)
             request["setting_view"] = self.config.attach(
                 setting,
                 current=lambda: Config.setting is setting,
-                allowed=allowed,
-                inputs=request.pop("setting"),
+                inputs={
+                    "Update": {
+                        "ProxyAddress": lambda: (
+                            sanitize_proxy_address(setting.Update.ProxyAddress) or ""
+                        )
+                    }
+                },
                 shared=True,
             )
         # 从快照到取得读租约之间没有 await。远端可能随时再派生分析进程。

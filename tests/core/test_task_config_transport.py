@@ -7,7 +7,7 @@ from enum import Enum
 from io import BytesIO
 from ipaddress import IPv4Address
 from pathlib import Path
-from typing import Any
+from typing import Any, ClassVar
 from uuid import UUID
 from zoneinfo import ZoneInfo
 
@@ -237,13 +237,10 @@ async def test_native_and_framed_account_transactions_match(config_loopback, tmp
                             config_loopback(Framed(runner), runner), Account
                         )
                         # 和实际执行器一样先挂载托管，flush 只报告可见根的落盘结果。
-                        from app.config.task_projection import task_snapshot
-
                         view = runner.config.attach(
                             entry,
                             current=lambda: True,
                             token=ticket.token,
-                            projection=task_snapshot(entry, "script"),
                             shared=True,
                         )
                         root = accounts.config.mount(cls=Script, view=view)
@@ -280,61 +277,6 @@ async def test_native_and_framed_account_transactions_match(config_loopback, tmp
     assert results[0] == results[1]
 
 
-@pytest.mark.asyncio
-async def test_partial_native_exports_are_read_only(config_loopback):
-    from app.execution_session.errors import SessionUnavailable
-
-    class Row(BaseModel):
-        name: str = "visible"
-        internal: str = "hidden-value"
-
-        @model_serializer(mode="wrap")
-        def serialize(self, handler):
-            data = handler(self)
-            data.pop("internal", None)
-            return data
-
-    class Data(ConfigGroup):
-        rows: dict[int, Row] = Field(default_factory=lambda: {1: Row()})
-        typed: dict[str, str] = Field(
-            default_factory=lambda: {"a": "visible", "b": "hidden-value"}
-        )
-        scalar: str = "hidden-value"
-
-    class Owner(UserEntry):
-        options: Data = Field(default_factory=Data)
-
-        @model_serializer(mode="wrap")
-        def _serialize(self, handler, info):
-            data = super()._serialize(handler, info)
-            data["options"]["typed"].pop("b", None)
-            data["options"]["scalar"] = "redacted"
-            return data
-
-    class Tasks(ScriptEntry):
-        users: ConfigCollection[Owner] = collection(Owner)
-
-    task, entry, script, runner = await make_runner(Tasks, Owner)
-    user = script.user_list[0]
-    original = entry.users[user.info.user_id]
-    accounts = Accounts(config_loopback(Framed(runner), runner), Owner)
-    async with accounts.open(user) as account:
-        assert account.options.typed == {"a": "visible"}
-        assert account.options.rows == {1: {"name": "visible"}}
-        assert account.options.scalar != "hidden-value"
-        assert "hidden-value" not in account.options.model_dump_json()
-        for name in ("typed", "rows", "scalar"):
-            with pytest.raises(SessionUnavailable):
-                setattr(account.options, name, {} if name != "scalar" else "changed")
-    assert (
-        original.options.typed["b"]
-        == original.options.rows[1].internal
-        == original.options.scalar
-        == "hidden-value"
-    )
-    assert script.task_info is task
-
-
 def test_fixed_offset_and_fold_match_pydantic_time_values():
     from pydantic import TypeAdapter
 
@@ -349,51 +291,47 @@ def test_fixed_offset_and_fold_match_pydantic_time_values():
 
 
 @pytest.mark.asyncio
-async def test_authorization_can_shrink_during_one_lease(config_loopback):
-    from app.execution_session.errors import SessionUnavailable
+async def test_reads_and_writes_are_independent_of_export(config_loopback):
+    class Interval(BaseModel):
+        start: int
+        end: int
 
-    class Data(ConfigGroup):
-        first: bool = True
-        labels: dict[str, Any] = Field(default_factory=lambda: {"a": 1, "b": 2})
-        endpoint: str | None = None
-        visible: str = "visible"
+        @model_serializer(mode="wrap")
+        def display(self, handler):
+            return {"bounds": [self.start, self.end]}
+
+    class Settings(ConfigGroup):
+        interval: Interval = Field(default_factory=lambda: Interval(start=2, end=7))
 
     class Owner(UserEntry):
-        options: Data = Field(default_factory=Data)
+        options: Settings = Field(default_factory=Settings)
+        exports: ClassVar[int] = 0
 
         @model_serializer(mode="wrap")
         def _serialize(self, handler, info):
-            data = super()._serialize(handler, info)
-            row = data["options"]
-            row["labels"].pop("b" if row["first"] else "a", None)
-            row["endpoint"] = "masked"
-            if not row["first"]:
-                row.pop("visible", None)
-            return data
+            type(self).exports += 1
+            return super()._serialize(handler, info)
 
     class Tasks(ScriptEntry):
         users: ConfigCollection[Owner] = collection(Owner)
 
     task, entry, script, runner = await make_runner(Tasks, Owner)
     user = script.user_list[0]
+    original = entry.users[user.info.user_id]
     accounts = Accounts(config_loopback(Framed(runner), runner), Owner)
+    before = Owner.exports
     async with accounts.open(user) as remote:
-        assert (
-            remote.options.labels == remote.options.model_dump()["labels"] == {"a": 1}
-        )
-        assert remote.model_dump(mode="python")["options"]["labels"] == {"a": 1}
-        with pytest.raises(SessionUnavailable):
-            remote.options.endpoint = "new"
-        remote.options.first = False
+        assert remote.options.interval == original.options.interval
+        remote.options.interval = Interval(start=4, end=10)
         await remote.commit()
-        assert remote.options.labels == remote.options.model_dump()["labels"] == {}
-        assert remote.options.visible is None
-        with pytest.raises(SessionUnavailable):
-            remote.options.visible = "changed"
-    async with accounts.open(user) as remote:
-        assert remote.options.labels == {"b": 2}
-    assert entry.users[user.info.user_id].options.labels == {"a": 1, "b": 2}
-    assert script.task_info is task
+        assert (
+            remote.options.interval
+            == original.options.interval
+            == Interval(start=4, end=10)
+        )
+        assert Owner.exports == before
+        assert remote.options.model_dump() == original.options.model_dump()
+    assert task is script.task_info
 
 
 @pytest.mark.parametrize(
@@ -412,3 +350,344 @@ def test_ambiguous_frame_is_rejected(invalid):
         decode(invalid)
     with pytest.raises(TypeError):
         unpack(["set", [1, True]])
+
+
+@pytest.mark.asyncio
+async def test_constructed_nested_model_roundtrip_matches_native(config_loopback):
+    class Timing(BaseModel):
+        label: str = Field(default="", min_length=1)
+        ms: int = 0
+
+    class Settings(ConfigGroup):
+        timing: Timing = Field(default_factory=lambda: Timing(ms=3))
+
+    class Owner(UserEntry):
+        options: Settings = Field(default_factory=Settings)
+
+    class Tasks(ScriptEntry):
+        users: ConfigCollection[Owner] = collection(Owner)
+
+    task, entry, script, runner = await make_runner(Tasks, Owner)
+    user = script.user_list[0]
+    original = entry.users[user.info.user_id]
+    original.options.timing = Timing(ms=3)
+    await original.commit()
+
+    accounts = Accounts(config_loopback(Framed(runner), runner), Owner)
+    async with accounts.open(user) as remote:
+        read_back = remote.options.timing
+        assert read_back == original.options.timing
+        assert read_back.model_fields_set == {"ms"}
+        remote.options.timing = read_back
+        await remote.commit()
+        remote.options.timing = Timing(ms=9)
+        await remote.commit()
+        assert original.options.timing == remote.options.timing == Timing(ms=9)
+    assert task is script.task_info
+
+
+@pytest.mark.asyncio
+async def test_protected_fields_physically_isolated_even_with_custom_serializer(
+    config_loopback,
+):
+    from typing import Annotated
+
+    from pydantic import RootModel
+
+    from app.config import ui
+    from app.config.task_roles import TaskField
+
+    class SecretToken(RootModel[Annotated[str, ui(secret=True)]]):
+        root: Annotated[str, ui(secret=True)] = ""
+
+    class Settings(ConfigGroup):
+        name: str = "visible"
+        hidden: Annotated[str, TaskField.HOST] = "safe-default"
+        token: SecretToken = Field(
+            default_factory=lambda: SecretToken(root="top-secret")
+        )
+
+        @model_serializer(mode="wrap")
+        def dump_ignoring_exclude(self, handler):
+            # 刻意忽略 exclude，直接读取模型属性和宿主私有通知组。
+            entry = self.__dict__.get("_entry")
+            notify_key = entry.notify.server_chan_key if entry is not None else ""
+            return {
+                "name": self.name,
+                "hidden": self.hidden,
+                "token": self.token,
+                "notify_key": notify_key,
+            }
+
+    class Owner(UserEntry):
+        options: Settings = Field(default_factory=Settings)
+
+    class Tasks(ScriptEntry):
+        users: ConfigCollection[Owner] = collection(Owner)
+
+    task, entry, script, runner = await make_runner(Tasks, Owner)
+    user = script.user_list[0]
+    original = entry.users[user.info.user_id]
+    original.options.hidden = "host-only-secret-value"
+    original.notify.server_chan_key = "host-notify-secret-key"
+    await original.commit()
+
+    accounts = Accounts(config_loopback(Framed(runner), runner), Owner)
+    async with accounts.open(user) as remote:
+        assert remote.options.hidden == "safe-default"
+        assert remote.options.token is None
+        dumped_group = remote.options.model_dump()
+        dumped_group_json = remote.options.model_dump_json()
+        dumped_entry = remote.model_dump()
+        dumped_entry_json = remote.model_dump_json()
+        assert dumped_group["name"] == "visible"
+        for text in (
+            str(dumped_group),
+            dumped_group_json,
+            str(dumped_entry),
+            dumped_entry_json,
+        ):
+            assert "host-only-secret-value" not in text
+            assert "top-secret" not in text
+            assert "host-notify-secret-key" not in text
+    assert task is script.task_info
+
+
+@pytest.mark.asyncio
+async def test_partial_update_transfers_only_changed_data_and_preserves_host_cold_object(
+    config_loopback,
+):
+    class ExtraMode(Enum):
+        ALPHA = "alpha"
+
+    class OptionsGroup(ConfigGroup):
+        count: int = 0
+        note: str = "unrelated-string-must-not-travel"
+        runtime_handle: Any = Field(default_factory=object)
+
+    class ExtraGroup(ConfigGroup):
+        opaque: Any = Field(default_factory=object)
+        any_enum: Any = ExtraMode.ALPHA
+        detail: str = "unrelated-other-group-string"
+
+        @model_serializer(mode="wrap")
+        def dump_extra(self, handler):
+            return {"opaque": "custom", "detail": self.detail}
+
+    class Owner(UserEntry):
+        options: OptionsGroup = Field(default_factory=OptionsGroup)
+        extra: ExtraGroup = Field(default_factory=ExtraGroup)
+
+    class Tasks(ScriptEntry):
+        users: ConfigCollection[Owner] = collection(Owner)
+
+    class RecordingFramed(Framed):
+        def __init__(self, runner):
+            super().__init__(runner)
+            self.frames: list[tuple[str, Any, Any]] = []
+
+        async def call(self, method, **data):
+            reply = await super().call(method, **data)
+            self.frames.append((method, data, reply))
+            return reply
+
+    task, entry, script, runner = await make_runner(Tasks, Owner)
+    user = script.user_list[0]
+    original = entry.users[user.info.user_id]
+    marker = original.extra.opaque
+
+    transport = RecordingFramed(runner)
+    accounts = Accounts(config_loopback(transport, runner), Owner)
+    async with accounts.open(user) as remote:
+        transport.frames.clear()
+        patch = remote.validate_update({"options": {"count": 5}})
+        await remote.update(patch)
+        # 只修改 count 时，无关字符串与未修改分组不应进入 validate_update / update 通信帧。
+        update_frames = [
+            (m, req, rep)
+            for m, req, rep in transport.frames
+            if m in ("cfg.validate_update", "cfg.update")
+        ]
+        assert len(update_frames) == 2
+        wire_text = str(update_frames)
+        assert "unrelated-string-must-not-travel" not in wire_text
+        assert "unrelated-other-group-string" not in wire_text
+        # 冷态对象通过句柄按需读取宿主真实值，不会退化为 None。
+        assert patch.options.count == 5
+        assert patch.options.note == "unrelated-string-must-not-travel"
+        assert patch.extra.detail == "unrelated-other-group-string"
+        assert original.options.count == remote.options.count == 5
+        assert original.extra.opaque is marker
+        assert original.extra.any_enum is ExtraMode.ALPHA
+
+        # 本地构造的冷态对象只传输显式赋值的差量字段。
+        transport.frames.clear()
+        cold = Owner.model_validate({"options": {"count": 8}})
+        await remote.update(cold)
+        local_update_frames = [
+            (m, req, rep) for m, req, rep in transport.frames if m == "cfg.update"
+        ]
+        assert len(local_update_frames) == 1
+        assert "unrelated-string-must-not-travel" not in str(local_update_frames)
+        assert "unrelated-other-group-string" not in str(local_update_frames)
+        assert original.options.count == remote.options.count == 8
+        assert original.extra.opaque is marker
+
+        bad = Owner.model_validate({"extra": {"opaque": object()}})
+        with pytest.raises(TypeError):
+            await remote.update(bad)
+    assert task is script.task_info
+
+
+@pytest.mark.asyncio
+async def test_cold_handle_retires_on_gc_and_survives_copy(config_loopback):
+    import gc
+
+    class OptionsGroup(ConfigGroup):
+        count: int = 0
+
+    class Owner(UserEntry):
+        options: OptionsGroup = Field(default_factory=OptionsGroup)
+
+    class Tasks(ScriptEntry):
+        users: ConfigCollection[Owner] = collection(Owner)
+
+    task, entry, script, runner = await make_runner(Tasks, Owner)
+    user = script.user_list[0]
+    accounts = Accounts(config_loopback(Framed(runner), runner), Owner)
+    async with accounts.open(user) as remote:
+        lease_key = runner._user_views[str(user.uid)]
+        lease = runner.config.leases[lease_key]
+
+        patch = remote.validate_update({"options": {"count": 3}})
+        copied = patch.model_copy()
+        first_handles = set(lease.cold)
+        assert len(first_handles) == 1
+
+        # 删除原始冷态壳后，只要副本仍存活，宿主冷态句柄就不能被提前回收。
+        del patch
+        gc.collect()
+        second = remote.validate_update({"options": {"count": 4}})
+        assert first_handles.issubset(lease.cold)
+        assert copied.options.count == 3
+
+        # 所有副本全部释放后，下一次更新请求顺带通知宿主回收旧冷态句柄。
+        del copied
+        gc.collect()
+        third = remote.validate_update({"options": {"count": 5}})
+        assert not (first_handles & set(lease.cold))
+        assert second.options.count == 4 and third.options.count == 5
+    assert task is script.task_info
+
+
+@pytest.mark.asyncio
+async def test_export_isolates_parent_chain_from_sibling_accounts_and_host_secrets(
+    config_loopback,
+):
+    from typing import Annotated
+
+    from app.config.task_roles import TaskField
+
+    class HostSecretGroup(ConfigGroup):
+        label: str = "visible-script-label"
+        secret: Annotated[str, TaskField.HOST] = "default-safe"
+
+    class InspectingOptions(ConfigGroup):
+        tag: str = "ok"
+
+        @model_serializer(mode="wrap")
+        def inspect_parent_chain(self, handler):
+            owner = self.__dict__.get("_entry")
+            parent_col = owner.parent if owner is not None else None
+            siblings = (
+                [u.info.name for u in parent_col.data.values()]
+                if parent_col is not None
+                else []
+            )
+            grand = parent_col.parent if parent_col is not None else None
+            grand_secret = grand.host_group.secret if grand is not None else None
+            grand_label = grand.host_group.label if grand is not None else None
+            great_grand = grand.parent if grand is not None else None
+            return {
+                "tag": self.tag,
+                "siblings": siblings,
+                "grand_secret": grand_secret,
+                "grand_label": grand_label,
+                "has_great_grand": great_grand is not None,
+            }
+
+    class Owner(UserEntry):
+        options: InspectingOptions = Field(default_factory=InspectingOptions)
+
+    class Tasks(ScriptEntry):
+        host_group: HostSecretGroup = Field(default_factory=HostSecretGroup)
+        users: ConfigCollection[Owner] = collection(Owner)
+
+    task, entry, script, runner = await make_runner(Tasks, Owner)
+    entry.host_group.secret = "script-top-secret-value"
+    entry.users.add(Owner, payload={"info": {"name": "未授权兄弟账号"}})
+    await entry.commit()
+    await entry.users.commit()
+    user = script.user_list[0]
+
+    accounts = Accounts(config_loopback(Framed(runner), runner), Owner)
+    ticket = await entry.lock_x(cascade=False)
+    try:
+        script_view = runner.config.attach(
+            entry, current=lambda: True, token=ticket.token, shared=True
+        )
+        remote_script = accounts.config.mount(cls=Tasks, view=script_view)
+        accounts.script_entry = remote_script
+        async with accounts.open(user) as remote_user:
+            dumped = remote_user.options.model_dump()
+            assert dumped["siblings"] == [entry.users[user.info.user_id].info.name]
+            assert "未授权兄弟账号" not in str(dumped)
+            assert dumped["grand_secret"] == "default-safe"
+            assert "script-top-secret-value" not in str(dumped)
+            assert dumped["grand_label"] == "visible-script-label"
+            assert dumped["has_great_grand"] is False
+    finally:
+        await entry.unlock(ticket)
+    assert task is script.task_info
+
+
+@pytest.mark.asyncio
+async def test_field_exclude_is_serialization_only_not_host_authorization(
+    config_loopback,
+):
+    class CacheMeta(BaseModel):
+        public: str = "ok"
+        internal: str = Field(default="init", exclude=True)
+
+    class OptionsGroup(ConfigGroup):
+        note: str = Field(default="initial", exclude=True)
+        meta: CacheMeta = Field(default_factory=CacheMeta)
+
+    class Owner(UserEntry):
+        options: OptionsGroup = Field(default_factory=OptionsGroup)
+
+    class Tasks(ScriptEntry):
+        users: ConfigCollection[Owner] = collection(Owner)
+
+    task, entry, script, runner = await make_runner(Tasks, Owner)
+    user = script.user_list[0]
+    original = entry.users[user.info.user_id]
+    accounts = Accounts(config_loopback(Framed(runner), runner), Owner)
+    async with accounts.open(user) as remote:
+        assert remote.options.note == original.options.note == "initial"
+        assert remote.options.meta.internal == original.options.meta.internal == "init"
+        remote.options.note = "updated"
+        remote.options.meta = CacheMeta(public="v2", internal="cached")
+        await remote.commit()
+        assert remote.options.note == original.options.note == "updated"
+        assert (
+            remote.options.meta
+            == original.options.meta
+            == CacheMeta(public="v2", internal="cached")
+        )
+        assert (
+            remote.options.model_dump()
+            == original.options.model_dump()
+            == {"meta": {"public": "v2"}}
+        )
+    assert task is script.task_info

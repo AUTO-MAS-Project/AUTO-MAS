@@ -14,7 +14,7 @@ from app.models.config import GlobalConfig
 from app.models.notification.channel import DispatchResult
 from app.models.task import TaskItem, TaskScriptItem, TaskUserItem
 from app.task.runtime.clients import Accounts, Notifications
-from app.task.runtime.host import RemoteL3Runner, project_worker_script
+from app.task.runtime.host import RemoteL3Runner
 
 
 @pytest.mark.asyncio
@@ -60,7 +60,7 @@ async def test_signal_notifications_in_account_scope(
         ]
     )
     runner = RemoteL3Runner(node, entry)
-    child = decl.script_type.build(uid=entry.uid, payload=project_worker_script(entry))
+    child = decl.script_type.build(uid=entry.uid)
     await child.activate()
     setting = GlobalConfig.build(payload={"Notify": {"SendTaskResultTime": "仅失败时"}})
     await setting.activate()
@@ -79,14 +79,16 @@ async def test_signal_notifications_in_account_scope(
 
     monkeypatch.setattr(host, "dispatch_task_notification", deliver)
 
-    class Loopback:
-        statistics = set()
+    from functools import partial
 
+    from anyio.from_thread import start_blocking_portal
+
+    class Loopback:
         async def call(self, method, **data):
             return await runner.dispatch(method, data)
 
     bridge = Loopback()
-    monkeypatch.setattr(sdk, "Notify", Notifications(bridge, global_statistics=False))
+    monkeypatch.setattr(sdk, "Notify", Notifications(bridge))
     manager = decl.expander_class(node, child)
     accounts = Accounts(bridge, decl.user_type, script_entry=child)
     manager._check = AsyncMock(return_value="Pass")
@@ -146,10 +148,14 @@ async def test_signal_notifications_in_account_scope(
     manager.build_worker = build_worker
     from app.task.runtime.services import bind_account_leases
 
-    with bind_account_leases(accounts):
-        await manager.run()
+    with start_blocking_portal() as portal:
+        bridge.call_sync = lambda method, data: portal.call(
+            partial(bridge.call, method, **data)
+        )
+        with bind_account_leases(accounts):
+            await manager.run()
     assert manager.error is None
-    assert not bridge.statistics and not child.users and not runner._held
+    assert not child.users and not runner._held
     assert [(t, locked, mounted) for t, locked, mounted, _ in deliveries] == [
         ([names[0]], [names[0]], [names[0]]),
         ([names[1]], [names[1]], [names[1]]),

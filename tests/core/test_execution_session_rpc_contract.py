@@ -57,7 +57,7 @@ async def test_public_notification_calls(remote, method, monkeypatch):
             )
         ),
     )
-    notify = Notifications(Local(), True) if remote else host
+    notify = Notifications(Local()) if remote else host
     payload = NotifyPayload(title="title", text="body")
     retry = {"attempts": 2, "retry_delay": 0.25}
     if method == "send_global":

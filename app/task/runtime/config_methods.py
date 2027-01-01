@@ -16,6 +16,7 @@ TRANSACTION_SERVICES = frozenset(
         "user_history",
         "record_history",
         "local_notice",
+        "notify_targets",
         "statistics",
         "notify",
         "proxy_result",

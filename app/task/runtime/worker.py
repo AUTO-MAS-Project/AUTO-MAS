@@ -128,7 +128,7 @@ async def execute(
             config=config,
             publisher=bridge,
             history=history_session,
-            notify=Notifications(bridge, request["global_statistics"]),
+            notify=Notifications(bridge),
             game_manager=None,
             game_maintenance=Maintenance(bridge),
             downloads=WorkerDownloads(bridge),
@@ -215,12 +215,11 @@ async def execute(
         )
     try:
         await mount_client(request["game"], client=config_client, scope=config_scope)
-        for name, cls, payload in service_plan(plugin, request, service_specs):
+        for name, cls in service_plan(plugin, request, service_specs):
             assembled_plugins.append(
                 await _enable_worker_plugin(
                     name=name,
                     plugin_cls=cls,
-                    config_payload=payload,
                     configs=request.get("plugin_configs", {}),
                     service_registry=service_registry,
                     worker_plugin=worker_plugin,

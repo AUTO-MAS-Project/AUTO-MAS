@@ -8,12 +8,12 @@ import pytest
 from pydantic import Field, SecretStr
 
 from app.config import ConfigGroup, JsonDictString
-from app.config.task_projection import task_snapshot
 from app.config.task_roles import TaskField
 from app.execution_session.errors import SessionUnavailable, SessionUnsupported
 from app.execution_session.protocol import decode, encode, read_frame
 from app.execution_session.worker_entry import start
 from app.models.config import UserEntry
+from app.task.runtime.config_view import Lease
 
 
 def test_transport_preserves_private_values_even_if_tag_matches_protocol():
@@ -64,13 +64,8 @@ async def test_document_ownership_is_independent_of_editor_methods():
 
     account = Account.build(payload={"options": {"source": ' { "插件": 0 } '}})
     await account.activate()
-    for scope in ("service", "script"):
-        snapshot = task_snapshot(account, scope)
-        assert snapshot["options"] == {
-            "source": ' { "插件": 0 } ',
-            "result": "{}",
-            "blobs": {b"\xff"},
-        }
+    lease = Lease(account, current=lambda: True)
+    assert set(lease.fields(account)["options"]) == {"source", "result", "blobs"}
 
 
 @pytest.mark.asyncio
@@ -85,45 +80,10 @@ async def test_declared_service_config_cannot_fall_back_to_defaults():
         await _enable_worker_plugin(
             name="synthetic",
             plugin_cls=Provider,
-            config_payload=None,
             service_registry=object(),
             worker_plugin=WorkerPlugin(),
             max_operations=1,
         )
-
-
-@pytest.mark.asyncio
-async def test_dynamic_input_does_not_bypass_credentials_or_expand_result_rights():
-    from typing import Any
-
-    from app.config import ui
-
-    class Options(ConfigGroup):
-        config: dict[str, Any] = Field(default_factory=dict)
-        hidden: Annotated[dict[str, Any], ui(secret=True)] = Field(default_factory=dict)
-        opaque: Any = None
-
-    class Entry(UserEntry):
-        options: Options = Field(default_factory=Options)
-
-    instance = Entry.build(
-        payload={
-            "options": {
-                "config": {"n": [False, 0, None]},
-                "hidden": {"token": "synthetic"},
-                "opaque": {"a": 1},
-            }
-        }
-    )
-    await instance.activate()
-    for scope in ("script", "service", "account"):
-        snapshot = task_snapshot(instance, scope)
-        assert snapshot["options"] == {"config": {"n": [False, 0, None]}}
-    assert task_snapshot(instance, "global")["options"] == {}
-    instance.options.config = {"nested": [SecretStr("synthetic")]}
-    await instance.commit()
-    with pytest.raises(ValueError, match="options|Options"):
-        task_snapshot(instance, "script")
 
 
 def test_scalar_tags_preserve_types_and_literal_user_tags():
