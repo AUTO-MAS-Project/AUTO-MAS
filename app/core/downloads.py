@@ -10,6 +10,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass, field
 from pathlib import Path
 from time import monotonic, time
+from typing import Literal
 from uuid import uuid4
 
 import httpx
@@ -483,7 +484,13 @@ class DownloadManager:
                 artifact.snapshot.state in {"failed", "cancelled"}
                 and artifact.handle is None
             ):
-                restarted = self._start(artifact.request, entry)
+                restarted = self._start(
+                    artifact.request,
+                    entry,
+                    priority=artifact.snapshot.priority,
+                    display_name=artifact.snapshot.display_name,
+                    category=artifact.snapshot.category,
+                )
                 if restarted is not None:
                     entry.touched = monotonic()
                     return True
@@ -655,13 +662,27 @@ class DownloadManager:
         return self._closing
 
     def request(
-        self, request: DownloadRequest, *, owner: str, scoped: bool = False
+        self,
+        request: DownloadRequest,
+        *,
+        owner: str,
+        scoped: bool = False,
+        priority: Literal["foreground", "prefetch"] | None = None,
+        display_name: str | None = None,
+        category: str | None = None,
     ) -> bool:
         """按自定义 key 或 URL 及文件身份复用下载，成功后登记使用者；文件丢失时补下，容量忙时拒绝。"""
         if self._closing:
             raise RuntimeError("download_manager_closed")
         if self._group is None or self._root is None:
             raise RuntimeError("下载中心未初始化")
+        effective_priority = priority or request.priority
+        effective_display_name = request.display_name or display_name
+        effective_category = (
+            category
+            if category is not None and request.category == "other"
+            else request.category
+        )
         entry = self._entries.get(request.cache_key)
         if entry is not None and any(
             item.snapshot.writer_unconfirmed
@@ -700,8 +721,12 @@ class DownloadManager:
                 artifact.request = request
                 artifact.snapshot.url = request.url
                 artifact.snapshot.key = request.key
+                if effective_display_name:
+                    artifact.snapshot.display_name = effective_display_name
+                if effective_category != "other":
+                    artifact.snapshot.category = effective_category
                 if (
-                    request.priority == "foreground"
+                    effective_priority == "foreground"
                     and artifact.snapshot.priority == "prefetch"
                 ):
                     artifact.snapshot.priority = "foreground"
@@ -720,7 +745,13 @@ class DownloadManager:
                 entry.touched = monotonic()
                 return True
         entry = entry or _Entry()
-        artifact = self._start(request, entry)
+        artifact = self._start(
+            request,
+            entry,
+            priority=effective_priority,
+            display_name=effective_display_name,
+            category=effective_category,
+        )
         if artifact is None:
             return False
         entry.owners.add(owner)
@@ -731,7 +762,15 @@ class DownloadManager:
         self._entries[request.cache_key] = entry
         return True
 
-    def _start(self, request: DownloadRequest, entry: _Entry) -> _Artifact | None:
+    def _start(
+        self,
+        request: DownloadRequest,
+        entry: _Entry,
+        *,
+        priority: Literal["foreground", "prefetch"] | None = None,
+        display_name: str | None = None,
+        category: str | None = None,
+    ) -> _Artifact | None:
         """为指定文件身份建立独立下载轮次和路径，提交背景任务；未被受理时不修改现有产物记录。"""
         assert self._root is not None and self._group is not None
         generation = uuid4().hex
@@ -767,11 +806,14 @@ class DownloadManager:
             if previous.snapshot.state == "cancelled"
             and (previous is not old or not resume)
         ]
+        effective_priority = priority or request.priority
+        effective_category = category or request.category
         rate_limiter = PriorityRateLimiter(
-            self._prefetch_bucket, priority=request.priority
+            self._prefetch_bucket, priority=effective_priority
         )
         fallback_name = (
-            request.display_name
+            display_name
+            or request.display_name
             or request.key
             or Path(request.url.split("?", 1)[0]).name
             or request.url
@@ -787,8 +829,8 @@ class DownloadManager:
                 generation=generation,
                 state="pending",
                 display_name=fallback_name,
-                category=request.category,
-                priority=request.priority,
+                category=effective_category,
+                priority=effective_priority,
                 mode="range_zip" if request.allow_incremental else "full",
                 rate_limit_kbps=rate_limiter.active_limit_kbps,
                 owners=sorted(entry.owners),
