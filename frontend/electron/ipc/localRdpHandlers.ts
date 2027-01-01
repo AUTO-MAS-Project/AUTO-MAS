@@ -520,7 +520,9 @@ export function registerLocalRdp(
           parentPid: process.pid,
           resolution,
         },
-        preview.abort.signal
+        preview.abort.signal,
+        // 后端会话申请最多等待 120 秒（含握手和新登录确认），另留预览挂接时间。
+        130000
       )
       // Detach can own the window even while its acknowledgement is in flight.
       if (
