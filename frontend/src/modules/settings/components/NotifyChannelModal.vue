@@ -62,14 +62,19 @@ const enabled = computed(() => {
 })
 const isClaw = computed(() => (props.channel?.customBlock ?? '').startsWith('claw:'))
 const clawConnected = computed(() => !!props.clawBinding?.status?.connected)
-const switchChecked = computed(() => enabled.value && (!isClaw.value || clawConnected.value))
+// 开关展示实际启停配置，不能拿连接状态覆盖，否则凭据错误时已开启的渠道会显示为关闭。
+const switchChecked = computed(() => enabled.value)
 const stateText = computed(() =>
   t(switchChecked.value ? 'core.setting.notify.stateEnabled' : 'core.setting.notify.stateDisabled')
 )
-// 未绑定时开关不可点（沿用 ClawBinding 原逻辑：未连接 / 查询中 / 解绑中都禁用）
+// 已开启者即使连接失败也允许关闭；未连接时不能从关闭状态重新开启。
 const switchDisabled = computed(() => {
   if (isClaw.value && props.clawBinding) {
-    return !clawConnected.value || props.clawBinding.statusLoading || props.clawBinding.unbinding
+    return (
+      props.clawBinding.statusLoading ||
+      props.clawBinding.unbinding ||
+      (!enabled.value && !clawConnected.value)
+    )
   }
   return false
 })
