@@ -14,7 +14,7 @@ import {
   type WSFluxdownInstallProgressData,
 } from '@/core/websocket/types'
 import SettingRow from '@/shared/ui/SettingRow.vue'
-import DownloadHistorySettings from './components/DownloadHistorySettings.vue'
+import DownloadHistorySettings from './DownloadHistorySettings.vue'
 import { handleExternalLink } from '@/core/runtime/openExternal'
 import { isRemoteWeb } from '@/core/runtime/environment'
 
@@ -122,7 +122,6 @@ const mirrorOptions = computed(() => [
   { label: t('core.setting.others.fluxdownMirrorAuto'), value: 'auto' },
   { label: t('core.setting.others.fluxdownMirrorOfficial'), value: 'official' },
   { label: t('core.setting.others.fluxdownMirrorGhproxy'), value: 'ghproxy' },
-  { label: t('core.setting.others.fluxdownMirrorGhfast'), value: 'ghfast' },
   { label: t('core.setting.others.fluxdownMirrorGithub'), value: 'github' },
 ])
 // 下载器二选一：两项都短，用分段控件直接摊开，省一次下拉展开

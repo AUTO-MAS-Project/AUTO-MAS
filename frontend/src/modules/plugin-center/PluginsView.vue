@@ -187,6 +187,29 @@ watch(
 <template>
   <AppPage layout="fill" class="plugins-page">
     <PageHeader :title="t('core.plugins.title')">
+      <template #meta>
+        <span class="resource-sub-divider" aria-hidden="true" />
+        <a-tabs
+          :active-key="tab"
+          :animated="false"
+          class="resource-sub-tabs"
+          @change="selectTab"
+        >
+          <a-tab-pane v-for="item in tabOptions" :key="item.value">
+            <template #tab>
+              <span class="plugin-center-tab">
+                <span>{{ t(`core.plugins.tab.${item.value}`) }}</span>
+                <span
+                  v-if="item.payload.count !== null && item.payload.count !== undefined"
+                  class="plugin-center-tab-badge"
+                  :class="{ 'is-accent': item.payload.accent }"
+                  >{{ item.payload.count }}</span
+                >
+              </span>
+            </template>
+          </a-tab-pane>
+        </a-tabs>
+      </template>
       <template #actions>
         <a-button
           v-if="
@@ -217,77 +240,59 @@ watch(
     </PageHeader>
     <PageSurface>
       <div class="plugin-center">
-        <div class="plugin-center-header">
-          <div class="plugin-center-tabs-row">
-            <a-segmented :value="tab" :options="tabOptions" @change="selectTab">
-              <template #label="{ value, payload }">
-                <span class="plugin-center-tab">
-                  <span>{{ t(`core.plugins.tab.${value}`) }}</span>
-                  <span
-                    v-if="payload?.count !== null && payload?.count !== undefined"
-                    class="plugin-center-tab-badge"
-                    :class="{ 'is-accent': payload?.accent }"
-                    >{{ payload.count }}</span
-                  >
-                </span>
-              </template>
-            </a-segmented>
+        <div v-if="tab !== 'updates'" class="plugin-center-toolbar">
+          <div v-if="tab === 'installed'" class="plugin-center-filters">
+            <button
+              v-for="option in installedCategoryOptions"
+              :key="option.value"
+              type="button"
+              class="plugin-filter-pill"
+              :class="{ 'is-active': option.active }"
+              :aria-pressed="option.active"
+              @click="option.pick()"
+            >
+              <span>{{ option.label }}</span>
+              <span class="plugin-filter-pill-count">{{ option.count }}</span>
+            </button>
+          </div>
+          <div v-else class="plugin-center-filters">
+            <a-select
+              v-if="marketTagOptions.length"
+              v-model:value="marketTag"
+              size="middle"
+              allow-clear
+              show-search
+              class="plugin-tag-select"
+              :placeholder="t('core.plugins.filterByTag')"
+              :filter-option="filterTagOption"
+              :options="marketTagOptions"
+            />
+            <a-checkbox v-model:checked="marketHideInstalled" class="plugin-hide-installed">{{
+              t('core.plugins.hideInstalled')
+            }}</a-checkbox>
           </div>
 
-          <div v-if="tab !== 'updates'" class="plugin-center-toolbar">
-            <div v-if="tab === 'installed'" class="plugin-center-filters">
-              <button
-                v-for="option in installedCategoryOptions"
-                :key="option.value"
-                type="button"
-                class="plugin-filter-pill"
-                :class="{ 'is-active': option.active }"
-                :aria-pressed="option.active"
-                @click="option.pick()"
-              >
-                <span>{{ option.label }}</span>
-                <span class="plugin-filter-pill-count">{{ option.count }}</span>
-              </button>
-            </div>
-            <div v-else class="plugin-center-filters">
-              <a-select
-                v-if="marketTagOptions.length"
-                v-model:value="marketTag"
-                size="middle"
-                allow-clear
-                show-search
-                class="plugin-tag-select"
-                :placeholder="t('core.plugins.filterByTag')"
-                :filter-option="filterTagOption"
-                :options="marketTagOptions"
-              />
-              <a-checkbox v-model:checked="marketHideInstalled" class="plugin-hide-installed">{{
-                t('core.plugins.hideInstalled')
-              }}</a-checkbox>
-            </div>
-
-            <div class="plugin-center-controls">
-              <a-select
-                v-if="tab === 'installed'"
-                v-model:value="installedStatus"
-                size="middle"
-                class="plugin-status-select"
-                :options="installedStatusOptions"
-              />
-              <a-input
-                v-model:value="query"
-                class="plugin-center-search"
-                allow-clear
-                :aria-label="
-                  t(tab === 'market' ? 'core.plugins.searchMarket' : 'core.plugins.searchInstalled')
-                "
-                :placeholder="
-                  t(tab === 'market' ? 'core.plugins.searchMarket' : 'core.plugins.searchInstalled')
-                "
-              >
-                <template #prefix><SearchOutlined /></template>
-              </a-input>
-            </div>
+          <div class="plugin-center-controls">
+            <a-select
+              v-if="tab === 'installed'"
+              v-model:value="installedStatus"
+              size="middle"
+              class="plugin-status-select"
+              :options="installedStatusOptions"
+            />
+            <a-input
+              v-model:value="query"
+              class="plugin-center-search"
+              allow-clear
+              :aria-label="
+                t(tab === 'market' ? 'core.plugins.searchMarket' : 'core.plugins.searchInstalled')
+              "
+              :placeholder="
+                t(tab === 'market' ? 'core.plugins.searchMarket' : 'core.plugins.searchInstalled')
+              "
+            >
+              <template #prefix><SearchOutlined /></template>
+            </a-input>
           </div>
         </div>
 
@@ -313,20 +318,6 @@ watch(
   min-width: 0;
   flex-direction: column;
   gap: 16px;
-}
-
-.plugin-center-header {
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-}
-
-.plugin-center-tabs-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  flex-wrap: wrap;
-  gap: 12px;
 }
 
 .plugin-center-tab {
@@ -357,8 +348,6 @@ watch(
 
 .plugin-center-toolbar {
   display: flex;
-  padding-top: 12px;
-  border-top: 1px solid var(--ant-color-border-secondary);
   align-items: center;
   justify-content: space-between;
   flex-wrap: wrap;

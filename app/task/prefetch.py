@@ -146,14 +146,40 @@ class PrefetchSession:
                 requirements = await self._requirements(script, entry)
                 if requirements is not None:
                     collected.append((script.info.name, requirements))
-        for target, requests in collected:
-            await self._acquire(target, requests)
+        for idx, (target, requests) in enumerate(collected):
+            # 第 1 个待执行脚本直接以 foreground 全速准备，第 2 个及后续脚本走后台 prefetch（受预下载限速保护）
+            slot_priority = "foreground" if idx == 0 else "prefetch"
+            prioritized = [
+                req.model_copy(
+                    update={
+                        "priority": slot_priority,
+                        "display_name": req.display_name or target,
+                        "category": "script" if req.category == "other" else req.category,
+                    }
+                )
+                for req in requests
+            ]
+            await self._acquire(target, prioritized)
 
     async def prepare(self, script, entry) -> dict[str, str]:
         """在调用者已取得 X 锁后复查并等待需求；不再需要的资源引用留到 L2 final 释放。"""
         requirements = await self._requirements(script, entry)
         if requirements is not None:
-            await self._acquire(script.info.name, requirements)
+            promoted_requests = [
+                req.model_copy(
+                    update={
+                        "priority": "foreground",
+                        "display_name": req.display_name or script.info.name,
+                        "category": "script" if req.category == "other" else req.category,
+                    }
+                )
+                for req in requirements
+            ]
+            await self._acquire(script.info.name, promoted_requests)
+            for req in promoted_requests:
+                if hasattr(self.downloads, "promote"):
+                    self.downloads.promote(req.cache_key)
+            requirements = promoted_requests
         paths: dict[str, str] = {}
         for request in requirements or ():
             result = await self.downloads.wait(request)

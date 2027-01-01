@@ -9,7 +9,7 @@ from collections.abc import Awaitable, Callable
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from pathlib import Path
-from time import monotonic
+from time import monotonic, time
 from uuid import uuid4
 
 import httpx
@@ -23,6 +23,19 @@ from app.core.background_tasks import (
     BackgroundTaskRegistry,
     BackgroundTaskState,
     TaskOutcome,
+)
+from app.core.download import (
+    DEFAULT_GITHUB_PROBE_URL,
+    ArtifactRouter,
+    BaselineStore,
+    MirrorHealthStore,
+    MirrorProbeOutcome,
+    MirrorProber,
+    MirrorRegistry,
+    PriorityRateLimiter,
+    RuntimeMirrorBridge,
+    TokenBucket,
+    proxy_fingerprint,
 )
 from app.core.download_diagnostics import (
     describe_package,
@@ -261,6 +274,7 @@ class _Artifact:
     method: str = ""
     resume_request: DownloadRequest | None = None
     discard_pending: bool = False
+    rate_limiter: PriorityRateLimiter | None = None
 
 
 @dataclass
@@ -270,6 +284,20 @@ class _Entry:
     artifacts: dict[tuple[str, str | None], _Artifact] = field(default_factory=dict)
     retired: list[_Artifact] = field(default_factory=list)
     touched: float = field(default_factory=monotonic)
+
+
+def _uses_v2_router(request: DownloadRequest) -> bool:
+    """判断请求是否启用下载中心 v2 的智能路由与多镜像能力。"""
+    return bool(
+        request.allow_incremental
+        or request.delta_hints
+        or request.mirror_chyan is not None
+        or request.extra_mirrors
+        or request.expected_size is not None
+        or request.downloader == "auto"
+        or request.keep_as_baseline is not None
+        or request.baseline_channel is not None
+    )
 
 
 async def _transfer(request: DownloadRequest, path: Path, progress: Progress) -> None:
@@ -295,9 +323,17 @@ class DownloadManager:
         self._background: BackgroundTaskRegistry | None = None
         self._root: Path | None = None
         self._transfer: Transfer = _transfer
+        self._uses_default_transfer = True
         self._attempts = 1
         self._retry_delay = 0.0
         self._closing = False
+        self._registry = MirrorRegistry()
+        self._runtime_bridge: RuntimeMirrorBridge | None = None
+        self._health = MirrorHealthStore()
+        self._prober = MirrorProber(self._registry, self._health)
+        self._baselines: BaselineStore | None = None
+        self._router: ArtifactRouter | None = None
+        self._prefetch_bucket = TokenBucket(limit_bps=1024 * 1024)
 
     def initialize(
         self,
@@ -320,9 +356,294 @@ class DownloadManager:
         self._retry_delay = retry_delay
         self._background = background
         self._transfer = transfer
+        self._uses_default_transfer = transfer is _transfer
+        self._runtime_bridge = RuntimeMirrorBridge.discover(app_root=self._root)
+        health_path = (
+            self._runtime_bridge.health_file
+            if self._runtime_bridge.available
+            else self._root / "mirror_health.json"
+        )
+        self._health = MirrorHealthStore(health_path)
+        self._prober = MirrorProber(
+            self._registry,
+            self._health,
+            runtime_bridge=self._runtime_bridge,
+        )
+        baseline_mb = getattr(Config.setting.download, "baseline_cache_mb", 2048)
+        self._baselines = BaselineStore(
+            self._root / "baselines", max_bytes=baseline_mb * 1024**2
+        )
+        self._router = ArtifactRouter(
+            registry=self._registry,
+            health=self._health,
+            prober=self._prober,
+            baselines=self._baselines,
+        )
+        self.sync_prefetch_rate_limit_from_config()
         self._group = background.register_group(
             "downloads", max_running=max_running, max_retained=max_running
         )
+
+    @property
+    def mirror_registry(self) -> MirrorRegistry:
+        return self._registry
+
+    @property
+    def mirror_health(self) -> MirrorHealthStore:
+        return self._health
+
+    @property
+    def mirror_prober(self) -> MirrorProber:
+        return self._prober
+
+    @property
+    def baseline_store(self) -> BaselineStore | None:
+        return self._baselines
+
+    def sync_prefetch_rate_limit_from_config(self) -> tuple[bool, int]:
+        """从全局设置同步后台预下载限速开关与速率（默认开启 1024 KB/s）。"""
+        dl = getattr(Config.setting, "download", None)
+        enabled = bool(getattr(dl, "prefetch_rate_limit_enabled", True))
+        kbps = int(getattr(dl, "prefetch_rate_limit_kbps", 1024))
+        self._prefetch_bucket.set_limit_kbps(kbps if enabled else 0)
+        return enabled, kbps
+
+    def get_prefetch_rate_limit(self) -> dict[str, int | bool]:
+        dl = getattr(Config.setting, "download", None)
+        enabled = bool(getattr(dl, "prefetch_rate_limit_enabled", True))
+        kbps = int(getattr(dl, "prefetch_rate_limit_kbps", 1024))
+        return {
+            "enabled": enabled,
+            "limit_kbps": kbps,
+            "active_limit_kbps": self._prefetch_bucket.limit_kbps,
+        }
+
+    def set_prefetch_rate_limit(self, *, enabled: bool, limit_kbps: int) -> dict[str, int | bool]:
+        """即时热更新预下载限速桶并刷新运行中预下载任务快照。"""
+        normalized_kbps = max(0, min(1048576, int(limit_kbps)))
+        self._prefetch_bucket.set_limit_kbps(normalized_kbps if enabled else 0)
+        effective_kbps = normalized_kbps if enabled else 0
+        for entry in self._entries.values():
+            for artifact in entry.artifacts.values():
+                if artifact.snapshot.priority == "prefetch":
+                    artifact.snapshot.rate_limit_kbps = effective_kbps
+                    artifact.snapshot.updated_at = time()
+        return {
+            "enabled": bool(enabled),
+            "limit_kbps": normalized_kbps,
+            "active_limit_kbps": effective_kbps,
+        }
+
+    def promote(self, reference: str) -> bool:
+        """将运行中或排队中的预下载任务动态提权为前台全速，立即解除预下载限速。"""
+        entry = self._entries.get(reference)
+        if entry is None:
+            return False
+        promoted_any = False
+        for artifact in entry.artifacts.values():
+            if artifact.snapshot.priority != "foreground":
+                artifact.snapshot.priority = "foreground"
+                artifact.snapshot.rate_limit_kbps = 0
+                artifact.snapshot.stage_detail = "已提权为前台全速下载"
+                artifact.snapshot.trace.append("动态提权为前台，已立即解除预下载限速")
+                artifact.snapshot.updated_at = time()
+                if artifact.rate_limiter is not None:
+                    artifact.rate_limiter.promote_to_foreground()
+                promoted_any = True
+        return promoted_any
+
+    async def cancel_task(self, reference: str) -> bool:
+        """从下载中心主动取消指定资源键的在途任务并等待停写确认。"""
+        entry = self._entries.get(reference)
+        if entry is None:
+            return False
+        artifacts = [*entry.artifacts.values(), *entry.retired]
+        for artifact in artifacts:
+            if artifact.handle is not None:
+                artifact.snapshot.state = "cancelling"
+                artifact.snapshot.stage_detail = "正在安全停止写入"
+                artifact.snapshot.updated_at = time()
+                artifact.handle.cancel()
+        for artifact in artifacts:
+            if artifact.handle is not None:
+                await artifact.handle.wait_done()
+        if any(item.snapshot.writer_unconfirmed for item in artifacts):
+            return False
+        return True
+
+    def retry_task(self, reference: str) -> bool:
+        """重新触发已失败或已取消的资源下载。"""
+        entry = self._entries.get(reference)
+        if entry is None or self._closing:
+            return False
+        for artifact in tuple(entry.artifacts.values()):
+            if artifact.snapshot.state in {"failed", "cancelled"} and artifact.handle is None:
+                restarted = self._start(artifact.request, entry)
+                if restarted is not None:
+                    entry.touched = monotonic()
+                    return True
+        return False
+
+    def clear_finished(self) -> int:
+        """清理所有已结束（成功/失败/取消）且无活跃占用者的条目。"""
+        removed = 0
+        for key, entry in tuple(self._entries.items()):
+            artifacts = [*entry.artifacts.values(), *entry.retired]
+            if any(
+                a.handle is not None or a.snapshot.writer_unconfirmed
+                for a in artifacts
+            ):
+                continue
+            if entry.owners:
+                # 若仅剩已完成的条目，UI 清理不应破坏活跃租约；跳过仍有 owner 的条目
+                continue
+            for a in artifacts:
+                if not a.discard_pending:
+                    a.path.unlink(missing_ok=True)
+            del self._entries[key]
+            removed += 1
+        return removed
+
+    def mirror_status(self, *, proxy: httpx.Proxy | None = None) -> dict[str, object]:
+        """返回当前网络指纹下所有已注册镜像的健康指标与分场景排名。"""
+        active_proxy = Config.proxy if proxy is None else proxy
+        fp = proxy_fingerprint(active_proxy)
+        items: list[dict[str, object]] = []
+        now = time()
+        for defn in self._registry.list_definitions():
+            metric = self._health.get_metric(fp, defn.id)
+            circuit_open = metric.is_circuit_open(now)
+            scores = {
+                "range_zip": self._health.score_for_mode(
+                    metric, "range_zip", bias=defn.priority_bias
+                )
+                if defn.category != "credential"
+                else -1.0,
+                "fluxdown": self._health.score_for_mode(
+                    metric, "fluxdown", bias=defn.priority_bias
+                )
+                if defn.category != "credential"
+                else -1.0,
+                "httpx_full": self._health.score_for_mode(
+                    metric, "httpx_full", bias=defn.priority_bias
+                ),
+            }
+            items.append(
+                {
+                    "id": defn.id,
+                    "name": defn.name,
+                    "category": defn.category,
+                    "enabled": defn.enabled,
+                    "requires_hash": defn.requires_hash,
+                    "ttfb_ms": round(metric.ttfb_ms, 1)
+                    if metric.ttfb_ms is not None
+                    else None,
+                    "ewma_bw_bps": round(metric.ewma_bw_bps, 1)
+                    if metric.ewma_bw_bps is not None
+                    else None,
+                    "supports_range": metric.supports_range,
+                    "success_rate": round(metric.success_rate, 3),
+                    "success_count": metric.success_count,
+                    "failure_count": metric.failure_count,
+                    "circuit_open": circuit_open,
+                    "circuit_remaining_s": max(0, int(metric.circuit_open_until - now))
+                    if circuit_open
+                    else 0,
+                    "last_reason": metric.last_reason,
+                    "updated_at": metric.updated_at,
+                    "scores": scores,
+                }
+            )
+        items.sort(key=lambda x: float(x["scores"]["httpx_full"]), reverse=True)
+        return {
+            "network_fingerprint": fp,
+            "probe_engine": self._prober.active_engine,
+            "mirrors": items,
+        }
+
+    async def probe_mirrors(
+        self,
+        *,
+        probe_url: str = DEFAULT_GITHUB_PROBE_URL,
+        proxy: httpx.Proxy | None = None,
+        include_mirrorchyan: bool = True,
+    ) -> list[MirrorProbeOutcome]:
+        """一键并发轻量探测所有已注册镜像（Mirror 酱绝不带 CDK）。"""
+        active_proxy = Config.proxy if proxy is None else proxy
+        candidates = self._registry.build_candidates(
+            probe_url,
+            content_hash="probe-only",
+            allow_reverse_proxies=True,
+        )
+        return await self._prober.probe_candidates(
+            candidates,
+            proxy=active_proxy,
+            sample_throughput=True,
+            expect_binary=True,
+            include_mirrorchyan=include_mirrorchyan,
+        )
+
+    def storage_summary(self) -> dict[str, object]:
+        """返回成品缓存池与共享增量基线池的磁盘占用汇总。"""
+        cache_bytes = 0
+        cache_files = 0
+        for entry in self._entries.values():
+            for artifact in [*entry.artifacts.values(), *entry.retired]:
+                if artifact.path.is_file():
+                    cache_bytes += artifact.path.stat().st_size
+                    cache_files += 1
+        baseline_bytes = self._baselines.total_bytes() if self._baselines else 0
+        baseline_records = self._baselines.list_records() if self._baselines else []
+        return {
+            "cache_bytes": cache_bytes,
+            "cache_files": cache_files,
+            "cache_limit_mb": int(getattr(Config.setting.download, "cache_mb", 1024)),
+            "baseline_bytes": baseline_bytes,
+            "baseline_count": len(baseline_records),
+            "baseline_limit_mb": int(
+                getattr(Config.setting.download, "baseline_cache_mb", 2048)
+            ),
+            "baselines": [
+                {
+                    "key": rec.key,
+                    "channel": rec.channel,
+                    "size": rec.size,
+                    "sha256": rec.sha256[:12],
+                    "version": rec.version,
+                    "updated_at": rec.updated_at,
+                }
+                for rec in baseline_records
+            ],
+        }
+
+    def prune_storage(
+        self, *, include_cache: bool = True, include_baselines: bool = False
+    ) -> dict[str, int]:
+        """一键回收零引用成品缓存与/或基线池，返回释放字节数。"""
+        freed_cache = 0
+        freed_baselines = 0
+        if include_cache:
+            for key, entry in tuple(self._entries.items()):
+                artifacts = [*entry.artifacts.values(), *entry.retired]
+                if entry.owners or any(
+                    a.handle is not None or a.snapshot.writer_unconfirmed
+                    for a in artifacts
+                ):
+                    continue
+                for a in artifacts:
+                    if not a.discard_pending and a.path.is_file():
+                        freed_cache += a.path.stat().st_size
+                        a.path.unlink(missing_ok=True)
+                entry.artifacts.clear()
+                entry.retired[:] = [a for a in entry.retired if a.discard_pending]
+                if not entry.retired:
+                    del self._entries[key]
+        if include_baselines and self._baselines is not None:
+            freed_baselines = self._baselines.clear_all()
+        return {
+            "freed_cache_bytes": freed_cache,
+            "freed_baseline_bytes": freed_baselines,
+        }
 
     @property
     def closing(self) -> bool:
@@ -375,7 +696,19 @@ class DownloadManager:
                 artifact.request = request
                 artifact.snapshot.url = request.url
                 artifact.snapshot.key = request.key
+                if (
+                    request.priority == "foreground"
+                    and artifact.snapshot.priority == "prefetch"
+                ):
+                    artifact.snapshot.priority = "foreground"
+                    artifact.snapshot.rate_limit_kbps = 0
+                    artifact.snapshot.stage_detail = "已提权为前台全速下载"
+                    artifact.snapshot.trace.append("前台请求命中进行中预下载，自动提权解除限速")
+                    if artifact.rate_limiter is not None:
+                        artifact.rate_limiter.promote_to_foreground()
                 entry.owners.add(owner)
+                artifact.snapshot.owners = sorted(entry.owners)
+                artifact.snapshot.updated_at = time()
                 if scoped:
                     entry.scoped_owners[owner] = request
                 entry.touched = monotonic()
@@ -385,6 +718,7 @@ class DownloadManager:
         if artifact is None:
             return False
         entry.owners.add(owner)
+        artifact.snapshot.owners = sorted(entry.owners)
         if scoped:
             entry.scoped_owners[owner] = request
         entry.touched = monotonic()
@@ -427,6 +761,15 @@ class DownloadManager:
             if previous.snapshot.state == "cancelled"
             and (previous is not old or not resume)
         ]
+        rate_limiter = PriorityRateLimiter(
+            self._prefetch_bucket, priority=request.priority
+        )
+        fallback_name = (
+            request.display_name
+            or request.key
+            or Path(request.url.split("?", 1)[0]).name
+            or request.url
+        )
         artifact = _Artifact(
             request,
             path,
@@ -437,8 +780,16 @@ class DownloadManager:
                 identity=identity,
                 generation=generation,
                 state="pending",
+                display_name=fallback_name,
+                category=request.category,
+                priority=request.priority,
+                mode="range_zip" if request.allow_incremental else "full",
+                rate_limit_kbps=rate_limiter.active_limit_kbps,
+                owners=sorted(entry.owners),
+                updated_at=time(),
             ),
             resume_request=paused if resume else None,
+            rate_limiter=rate_limiter,
         )
         handle = self._group.spawn(lambda: self._run(artifact, entry))
         if handle is None:
@@ -463,6 +814,7 @@ class DownloadManager:
         def observe(path: Path, downloaded: int, total: int, speed: float) -> None:
             """记录传输实际使用的下载器，包括 FluxDown 回退到内置下载。"""
             artifact.method = download_method.get()
+            artifact.snapshot.engine = artifact.method
             if upstream_observer is not None:
                 upstream_observer(path, downloaded, total, speed)
 
@@ -471,6 +823,19 @@ class DownloadManager:
             artifact.snapshot.downloaded = downloaded
             artifact.snapshot.total = total
             artifact.snapshot.speed = speed
+            if artifact.rate_limiter is not None:
+                artifact.snapshot.rate_limit_kbps = (
+                    artifact.rate_limiter.active_limit_kbps
+                )
+            artifact.snapshot.updated_at = time()
+
+        def apply_router_patch(patch: dict[str, object]) -> None:
+            for field_name, value in patch.items():
+                if hasattr(artifact.snapshot, field_name):
+                    setattr(artifact.snapshot, field_name, value)
+            if "engine" in patch and isinstance(patch["engine"], str):
+                artifact.method = patch["engine"]
+            artifact.snapshot.updated_at = time()
 
         for previous in tuple(entry.retired):
             if not previous.discard_pending:
@@ -498,7 +863,63 @@ class DownloadManager:
                 request = artifact.request
                 artifact.resume_request = None
                 try:
-                    await self._transfer(request, artifact.path, progress)
+                    if (
+                        self._uses_default_transfer
+                        and self._router is not None
+                        and _uses_v2_router(request)
+                    ):
+                        update_cfg = getattr(Config.setting, "Update", None)
+                        mirror_cdk = str(
+                            getattr(update_cfg, "MirrorChyanCDK", "") or ""
+                        )
+                        prefer_mc = (
+                            str(getattr(update_cfg, "Source", "") or "")
+                            == "MirrorChyan"
+                        )
+                        allow_rp = (
+                            str(getattr(update_cfg, "GitHubMirror", "Auto") or "Auto")
+                            != "Off"
+                        )
+
+                        async def _flux_cb(
+                            dl_url: str,
+                            dest: Path,
+                            cb: Progress | None,
+                        ) -> int:
+                            return await download_file(
+                                dl_url,
+                                dest,
+                                timeout=60,
+                                proxy=Config.proxy,
+                                progress=cb,
+                                downloader="fluxdown",
+                                source="",
+                            )
+
+                        route_result = await self._router.execute(
+                            request,
+                            artifact.path,
+                            proxy=Config.proxy,
+                            mirror_cdk=mirror_cdk,
+                            prefer_mirrorchyan=prefer_mc,
+                            allow_reverse_proxies=allow_rp,
+                            rate_limiter=artifact.rate_limiter,
+                            progress=progress,
+                            on_update=apply_router_patch,
+                            fluxdown_fallback=_flux_cb,
+                        )
+                        artifact.method = route_result.engine
+                        artifact.snapshot.engine = route_result.engine
+                        artifact.snapshot.mode = route_result.mode
+                        artifact.snapshot.active_mirror = route_result.active_mirror
+                        artifact.snapshot.failover_count = route_result.failover_count
+                        artifact.snapshot.resumed_bytes = route_result.resumed_bytes
+                        artifact.snapshot.saved_bytes = route_result.saved_bytes
+                        artifact.snapshot.trace = list(route_result.trace)
+                        artifact.snapshot.downloaded = route_result.size
+                        artifact.snapshot.total = route_result.size
+                    else:
+                        await self._transfer(request, artifact.path, progress)
                 except _utils_fluxdown_cli.FluxdownCancelConfirmed:
                     artifact.resume_request = request
                     raise
@@ -564,6 +985,8 @@ class DownloadManager:
         artifact.snapshot.path = (
             str(artifact.path) if artifact.snapshot.state == "succeeded" else None
         )
+        artifact.snapshot.speed = 0.0
+        artifact.snapshot.updated_at = time()
 
         self._evict()
 
@@ -649,6 +1072,8 @@ class DownloadManager:
             return True
         entry.owners.discard(owner)
         entry.scoped_owners.pop(owner, None)
+        for item in entry.artifacts.values():
+            item.snapshot.owners = sorted(entry.owners)
         if entry.owners:
             return True
         artifacts = [*entry.artifacts.values(), *entry.retired]

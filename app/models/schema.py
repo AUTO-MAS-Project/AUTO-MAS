@@ -71,6 +71,30 @@ from app.utils import MSS_DEFAULT_TRIBULATION_STAGE, MSS_TRIBULATION_STAGES
 from app.utils.contracts.power import PowerSignal
 
 
+class DeltaHint(BaseModel):
+    """可选的独立 OTA 增量包提示，供下载中心优先尝试。"""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+    url: str
+    base_hash: str | None = None
+    base_version: str | None = None
+    content_hash: str | None = None
+    expected_size: int | None = None
+    format: Literal["zip_delta", "full_archive", "raw"] = "zip_delta"
+
+
+class MirrorChyanHint(BaseModel):
+    """Mirror 酱延迟鉴权提示；仅声明资源参数，绝不在查更或测速阶段携带 CDK。"""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+    rid: str
+    channel: str = "stable"
+    current_version: str | None = None
+    target_version: str | None = None
+    platform_os: str = "win"
+    platform_arch: str = "x64"
+
+
 class DownloadRequest(BaseModel):
     """文件需求；自定义 key 替代 URL 定位资源，内容身份仍按 rid、哈希、null 确定。"""
 
@@ -79,7 +103,20 @@ class DownloadRequest(BaseModel):
     key: str | None = Field(default=None, min_length=1)
     rid: str | None = None
     content_hash: str | None = None
-    downloader: Literal["builtin", "fluxdown"] | None = None
+    downloader: Literal["auto", "builtin", "fluxdown"] | None = None
+    display_name: str | None = None
+    category: Literal["script", "app_update", "updater", "plugin", "tool", "other"] = (
+        "other"
+    )
+    expected_size: int | None = None
+    archive_format: Literal["auto", "zip", "raw"] = "auto"
+    allow_incremental: bool = False
+    delta_hints: tuple[DeltaHint, ...] = ()
+    mirror_chyan: MirrorChyanHint | None = None
+    extra_mirrors: tuple[str, ...] = ()
+    priority: Literal["foreground", "prefetch"] = "foreground"
+    keep_as_baseline: bool | None = None
+    baseline_channel: Literal["stable", "prerelease"] | None = None
 
     @property
     def cache_key(self) -> str:
@@ -120,6 +157,20 @@ class DownloadSnapshot(BaseModel):
     downloaded: int = 0
     total: int = 0
     speed: float = 0
+    display_name: str | None = None
+    category: str = "other"
+    priority: Literal["foreground", "prefetch"] = "foreground"
+    mode: Literal["full", "ota_delta", "range_zip", "cache_hit"] = "full"
+    engine: str = ""
+    active_mirror: str | None = None
+    rate_limit_kbps: int = 0
+    failover_count: int = 0
+    resumed_bytes: int = 0
+    saved_bytes: int = 0
+    stage_detail: str = ""
+    trace: list[str] = Field(default_factory=list)
+    owners: list[str] = Field(default_factory=list)
+    updated_at: float = 0.0
 
 
 class TaskSelectionNode(BaseModel):

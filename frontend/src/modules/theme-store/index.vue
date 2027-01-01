@@ -116,6 +116,11 @@ const tabOptions = computed(() => [
   { value: 'mine', label: t('core.themeStore.tabs.mine') },
 ])
 
+const selectTab = (value: string | number): void => {
+  if (uploadOpen.value || installing.value) return
+  tab.value = String(value) as ThemeStoreTab
+}
+
 // 当前登录的账号；未登录为空。换账号或退出时之前账号的列表和封面都不能再用。
 const accountKey = computed(() => (authorized.value ? `user:${accountState.value.username}` : ''))
 const uploadOpen = ref(false)
@@ -210,10 +215,24 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <AppPage layout="scroll">
+  <AppPage layout="fill">
     <component :is="modalContextHolder" />
     <PageHeader :title="t('core.themeStore.title')">
       <template #meta>
+        <span class="resource-sub-divider" aria-hidden="true" />
+        <a-tabs
+          :active-key="tab"
+          :animated="false"
+          class="resource-sub-tabs"
+          @change="selectTab"
+        >
+          <a-tab-pane
+            v-for="item in tabOptions"
+            :key="item.value"
+            :tab="item.label"
+            :disabled="uploadOpen || installing"
+          />
+        </a-tabs>
         <!-- 文档站暂无英文版外观指南，先固定打开中文页。 -->
         <DocLink :url="MAS_DOC_URLS.appearance" :label="t('core.themeStore.openDocs')" direct />
       </template>
@@ -226,18 +245,11 @@ onBeforeUnmount(() => {
       </template>
     </PageHeader>
 
-    <PageSurface :scrollable="false" class="theme-store-content">
+    <PageSurface class="theme-store-content">
       <ThemeStoreLocalStatus
         :outdated-count="outdated.items.value.length"
         :updating-all="outdated.updatingAll.value"
         @update-all="void outdated.updateAll()"
-      />
-
-      <a-segmented
-        v-model:value="tab"
-        :options="tabOptions"
-        :disabled="uploadOpen || installing"
-        class="theme-store-tabs"
       />
 
       <template v-if="tab !== 'mine'">
@@ -285,11 +297,6 @@ onBeforeUnmount(() => {
 .theme-store-content {
   display: flex;
   flex-direction: column;
-}
-
-.theme-store-tabs {
-  align-self: flex-start;
-  margin-bottom: 16px;
 }
 
 .theme-store-login {

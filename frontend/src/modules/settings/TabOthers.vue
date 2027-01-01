@@ -25,7 +25,6 @@ import {
 const logger = window.electronAPI.getLogger('设置-其他')
 
 const { t } = useI18n()
-const emit = defineEmits<{ fluxdownInstalled: [] }>()
 
 const { version, backendUpdateInfo, settings, handleSettingChange, checkUpdate } = defineProps<{
   version: string
@@ -114,7 +113,6 @@ const copyAllInfo = async () => {
           :settings="settings"
           :handle-setting-change="handleSettingChange"
           :check-update="checkUpdate"
-          @fluxdown-installed="emit('fluxdownInstalled')"
         />
       </div>
       <aside class="about-sidebar">
