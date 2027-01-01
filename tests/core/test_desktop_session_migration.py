@@ -95,6 +95,7 @@ def test_upgrade_absorbs_legacy_execution_session_once(tmp_path):
     )
     # 新装：没有托管时直接置位，清单为空。
     assert _desktop_session(config) == {
+        "SuppressStartupApps": False,
         "Targets": [],
         "StartOnOpen": [],
         "LegacyMigrated": True,
@@ -105,6 +106,7 @@ def test_upgrade_absorbs_legacy_execution_session_once(tmp_path):
 
     _run_config_startup(tmp_path, _START)
     assert _desktop_session(config) == {
+        "SuppressStartupApps": False,
         "Targets": [],
         "StartOnOpen": [],
         "LegacyMigrated": True,
@@ -123,6 +125,7 @@ def test_upgrade_absorbs_legacy_execution_session_once(tmp_path):
     config_io.write_file(config / "setting.yaml", setting)
     _run_config_startup(tmp_path, _START)
     assert _desktop_session(config) == {
+        "SuppressStartupApps": False,
         "Targets": [],
         "StartOnOpen": [],
         "LegacyMigrated": True,
@@ -139,6 +142,7 @@ def test_upgrade_preserves_missing_packages_at_legacy_limit(tmp_path):
     _run_config_startup(tmp_path, _START)
     # 通用托管回到主桌面，缺包的 99 个档案仍保留。
     assert _desktop_session(config) == {
+        "SuppressStartupApps": False,
         "Targets": existing,
         "StartOnOpen": [],
         "LegacyMigrated": True,
