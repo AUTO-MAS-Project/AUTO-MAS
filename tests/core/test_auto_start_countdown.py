@@ -240,6 +240,45 @@ async def test_timed_countdown_crosses_minute_and_expires_once(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("pause", ["stop_all", "change_gate"])
+async def test_paused_timed_countdown_keeps_original_deadline_across_minute(
+    clock, scheduler, monkeypatch, pause
+):
+    manager, _, queues, sid = scheduler
+    now = datetime.now().astimezone().replace(second=58, microsecond=0)
+    monkeypatch.setattr(timer, "_local_now", lambda: now)
+    monkeypatch.setattr(auto_start_countdown, "monotonic", lambda: now.timestamp())
+    await make_queue(queues, sid, now=now, timed=True, cycle=False)
+    await clock.timed_start()
+    (original,) = clock.countdowns.snapshot().items
+    now += timedelta(seconds=2)
+    with monkeypatch.context() as paused:
+        if pause == "stop_all":
+            paused.setattr(manager, "_stopping_all", True)
+        else:
+            paused.setattr(
+                type(timer.ChangeGate), "accepting", property(lambda _: False)
+            )
+        await clock.timed_start()
+        assert not clock.countdowns.snapshot().items
+        assert not clock.countdowns.decide(original.token, "skip")
+        now += timedelta(seconds=1)
+        await clock.timed_start()
+
+    now += timedelta(seconds=1)
+    await clock.timed_start()
+    (resumed,) = clock.countdowns.snapshot().items
+    assert resumed.remaining == 1 and resumed.token != original.token
+    assert not clock.countdowns.decide(original.token, "run")
+    assert not manager.task_info
+    now += timedelta(seconds=1)
+    await clock.timed_start()
+    await clock.timed_start()
+    assert len(manager.task_info) == 1
+    assert not clock.countdowns.snapshot().items
+
+
+@pytest.mark.asyncio
 async def test_pending_countdown_does_not_replay_another_queues_past_minute(
     clock, scheduler, monkeypatch
 ):

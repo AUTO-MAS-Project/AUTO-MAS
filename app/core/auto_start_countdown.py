@@ -25,6 +25,7 @@ class _Pending:
     deadline: float
     scan_from: datetime | None = None
     decision: Decision | None = None
+    suspended: bool = False
 
 
 class AutoStartCountdowns:
@@ -83,6 +84,7 @@ class AutoStartCountdowns:
         for entry in self._pending.values():
             if (
                 entry.item.token == token
+                and not entry.suspended
                 and entry.decision is None
                 and monotonic() < entry.deadline
             ):
@@ -103,6 +105,10 @@ class AutoStartCountdowns:
         if entry is not None:
             entry.item.name = name
             if entry.decision is None and now < entry.deadline:
+                if entry.suspended:
+                    # 只有重新命中原排期才恢复展示，暂停前的弹窗不能再操作它。
+                    entry.item.token = uuid4().hex
+                    entry.suspended = False
                 return None
             if key[1] == TaskTriggerReason.CYCLE and entry.decision != "skip":
                 # 已到期或已选择立即运行。由本次扫描结束时的 publish 清除已受理的轮次。
@@ -131,15 +137,23 @@ class AutoStartCountdowns:
             items=[
                 entry.item.model_copy(update={"remaining": ceil(entry.deadline - now)})
                 for entry in self._pending.values()
-                if entry.decision is None and entry.deadline > now
+                if not entry.suspended
+                and entry.decision is None
+                and entry.deadline > now
             ]
         )
 
     async def pause(self) -> None:
-        # 暂停接单不代表排期失效。撤下弹窗，仅保留已受理的跳过，恢复扫描时按原排期核对。
-        await self.publish(
-            {key for key, entry in self._pending.items() if entry.decision == "skip"}
-        )
+        # 游标已越过命中的定时时段。暂停只撤下弹窗，保留原截止和补跑起点，
+        # 恢复后仍由正常扫描剔除禁用、改期或超出宽限的时段。
+        waiting: set[TriggerKey] = set()
+        for key, entry in self._pending.items():
+            if entry.decision == "skip":
+                waiting.add(key)
+            elif key[1] == TaskTriggerReason.TIMED and entry.decision is None:
+                entry.suspended = True
+                waiting.add(key)
+        await self.publish(waiting)
 
     async def publish(self, waiting: set[TriggerKey]) -> None:
         # 本轮不再到期（禁用、删除或改期）的入口直接失效。
