@@ -607,7 +607,7 @@ async function applyCustomRateLimit(): Promise<void> {
                   :min="0"
                   :max="1048576"
                   :step="128"
-                  :disabled="!draftEnabled"
+                  :disabled="!draftEnabled || store.savingSettings"
                   addon-after="KB/s"
                   style="width: 170px"
                   @update:value="updateDraftKbps"

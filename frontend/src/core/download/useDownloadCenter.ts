@@ -346,11 +346,14 @@ export function useRateLimitDraft(store: ReturnType<typeof useDownloadCenterStor
   }
 
   async function applyCustom(): Promise<boolean> {
-    const ok = await store.saveRateLimit(draftEnabled.value, draftKbps.value)
+    const submittedKbps = draftKbps.value
+    const ok = await store.saveRateLimit(draftEnabled.value, submittedKbps)
     if (ok) {
-      isKbpsDirty.value = false
       draftEnabled.value = store.rateLimit.enabled
-      draftKbps.value = store.rateLimit.limit_kbps
+      if (draftKbps.value === submittedKbps) {
+        isKbpsDirty.value = false
+        draftKbps.value = store.rateLimit.limit_kbps
+      }
     }
     return ok
   }
