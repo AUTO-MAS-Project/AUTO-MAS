@@ -2507,6 +2507,7 @@ app.whenReady().then(async () => {
           ? startupConfig.initializedVersion
           : undefined,
       autoUpdate: startupConfig.Update.IfAutoUpdate,
+      autoStart: isAutoStart,
     },
     () => {
       // 确认可能早于窗口加载结束，页面就绪后也不能再次藏到托盘。

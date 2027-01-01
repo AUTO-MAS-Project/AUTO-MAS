@@ -29,20 +29,18 @@ test.describe('@init backend cold start', () => {
     const warnings = Array.isArray(health.backgroundWarnings)
       ? health.backgroundWarnings.map(String)
       : []
-    const toolsResponse = await page.request.post(`${backendUrl}/api/tools/get`)
+    const toolsResponse = await page.request.get(`${backendUrl}/api/tool_config/list`)
     expect(toolsResponse.ok()).toBe(true)
     const tools = (await toolsResponse.json()) as {
       code?: number
-      data?: { ArknightsPC?: { Enabled?: boolean } }
+      data: { toolType: string }[]
     }
     expect(tools.code).toBe(200)
-    const arknightsPcEnabled = tools.data?.ArknightsPC?.Enabled === true
+    expect(Array.isArray(tools.data)).toBe(true)
 
     expect(dataRoot).toBeTruthy()
     if (!inPlace) {
-      // 隔离模式的数据根是新建的：run.mjs 关掉了明日方舟 PC 工具，它必须不初始化、也不写 maa_option.json。
-      // 就地模式用的是开发者自己的工具配置，才需要看本机实际设置。
-      expect(arknightsPcEnabled).toBe(false)
+      // 工具已插件化，隔离环境冷启动不应再初始化旧版 PC 工具或写入 MAA 配置。
       expect(warnings.some(warning => warning.startsWith('明日方舟 PC 工具初始化'))).toBe(false)
       await expect
         .poll(
@@ -67,8 +65,8 @@ test.describe('@init backend cold start', () => {
             ready: health.ready,
             backgroundStatus: health.backgroundStatus,
             backgroundWarnings: warnings,
-            arknightsPcEnabled,
-            maaOptionCreated: arknightsPcEnabled ? 'not-checked' : false,
+            toolTypes: tools.data.map(tool => tool.toolType),
+            maaOptionCreated: inPlace ? 'not-checked' : false,
           },
           null,
           2

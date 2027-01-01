@@ -3,7 +3,7 @@ import { join, relative } from 'node:path'
 import { app } from 'electron'
 import { validVersion, type InstalledReleasePlugin } from './releaseRegistry'
 import { localPreview, readLocalPackages } from './startupPreview'
-import { fetchCatalog, checkReleaseYanks } from './releaseCatalog'
+import { fetchCatalog, checkReleaseYanks, type ReleaseQueryRetry } from './releaseCatalog'
 import { getLogger } from '../logger'
 import type { RuntimeClient, RuntimeSolverInput } from './client'
 import type { RuntimeLaunchConfig } from './launchConfig'
@@ -218,13 +218,16 @@ export async function readReleaseMetadata(
     requestedInstalls?: readonly Pick<PluginPreviewTarget, 'packageName' | 'version'>[]
     pinsOnly?: boolean
     checkYanks: boolean
+    retry?: ReleaseQueryRetry
   },
   signal: AbortSignal
 ): Promise<Extract<SolverInputPreview, { status: 'error' }> | undefined> {
   const target = options.catalogTarget
   const checkYanks = options.checkYanks && !state.yanksChecked
   const catalogRequest =
-    target && !state.catalog ? fetchCatalog(source.appRoot, target, signal) : undefined
+    target && !state.catalog
+      ? fetchCatalog(source.appRoot, target, signal, options.retry?.timeoutMs)
+      : undefined
   const queryYanks = async (): Promise<Record<string, unknown> | undefined> => {
     const pins = options.requestedInstalls ?? []
     let installed = source.onlinePlugins
@@ -232,15 +235,16 @@ export async function readReleaseMetadata(
       try {
         // 首次查询和求解输入共用同一份只读快照。换入或回退后用新 source 重读。
         installed = (await readLocalPackages(source, signal)).installed
-      } catch {
+      } catch (error) {
         signal.throwIfAborted()
-        return { status: 'incomplete', reason: 'invalid_registry' }
+        return { status: 'incomplete', reason: 'invalid_registry', error }
       }
     }
     return checkReleaseYanks(
       [...(options.pinsOnly ? [] : (installed ?? [])), ...pins],
       signal,
-      app?.getPath?.('userData')
+      app?.getPath?.('userData'),
+      options.retry
     )
   }
   const [catalog, yanks] = await Promise.all([
@@ -272,7 +276,13 @@ export async function readReleaseMetadata(
       (yanks.status === 'yanked' && !Object.keys(excluded).length)
     ) {
       state.yanksStatus = 'incomplete'
-      return catalogError ?? queryFailure('YANK_QUERY_INCOMPLETE', yanks)
+      // 两个查询都已结束。保留并发错误，不能用网络失败掩盖无效的本地登记。
+      const local = yanks?.error as NodeJS.ErrnoException | undefined
+      if (!catalogError && options.retry && (local?.code === 'EBUSY' || local?.code === 'EAGAIN'))
+        throw local
+      const failure = queryFailure('YANK_QUERY_INCOMPLETE', yanks)
+      if (!catalogError) return failure
+      return { ...catalogError, queryIssues: [...catalogError.queryIssues, ...failure.queryIssues] }
     }
     if (
       Array.isArray(yanks.packages) &&
