@@ -138,8 +138,10 @@ class TimeSetUpdateIn(QueueSetInBase):
         data = value.get("data") if isinstance(value, dict) else None
         info = data.get("Info") if isinstance(data, dict) else None
         if isinstance(info, dict):
-            for name in ("schedule_type", "start_date", "interval_days"):
+            for name in ("schedule_type", "start_date", "interval_days", "local_time"):
                 if name in info:
+                    if name == "local_time" and info[name] is None:
+                        raise ValueError("执行钟点不能为空")
                     field = _config_models.TimeSet.InfoFields.model_fields[name]
                     TypeAdapter(field.rebuild_annotation()).validate_python(info[name])
         return value

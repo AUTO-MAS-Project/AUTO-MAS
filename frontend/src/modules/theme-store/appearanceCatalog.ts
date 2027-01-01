@@ -49,7 +49,7 @@ export async function loadAllOutdatedOnlineAppearances(
   }
 }
 
-/** 分享站按单个分类分页；取两类的前 N 项，再按发布时间合成当前页。 */
+/** 数据中心按单个分类分页；取两类的前 N 项，再按发布时间合成当前页。 */
 export async function loadAppearanceCatalog(
   query: OnlineAppearanceQuery,
   list: (

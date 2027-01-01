@@ -21,7 +21,7 @@ from app.models.task import TaskItem, TaskScriptItem, TaskUserItem
 @pytest.mark.parametrize("package", ["maafw_adapter", "m9a_adapter", "mss_adapter"])
 @pytest.mark.parametrize("signal", ["server_maintenance", "client_update_required"])
 async def test_signal_notifications_in_account_scope(
-    isolated_app_paths, monkeypatch, package, signal, tmp_path
+    isolated_app_paths, monkeypatch, package, signal, tmp_path, config_loopback
 ):
     import auto_mas_core.notify as sdk
     from maafw_interface.host import lifecycle
@@ -86,7 +86,9 @@ async def test_signal_notifications_in_account_scope(
         async def call(self, method, **data):
             return await runner.dispatch(method, data)
 
-    bridge = Loopback()
+        close_owner = Mock()
+
+    bridge = config_loopback(Loopback(), runner)
     monkeypatch.setattr(sdk, "Notify", Notifications(bridge, global_statistics=False))
     monkeypatch.setattr(lifecycle, "is_worker", lambda: True)
     manager = decl.expander_class(node, child)

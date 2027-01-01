@@ -16,6 +16,10 @@ export type TimeSet_Info = {
      */
     interval_days?: (number | null);
     /**
+     * 日历定时的本地钟点，不带日期或时区；空值兼容旧配置的 Time
+     */
+    local_time?: (string | null);
+    /**
      * 下一次定时执行的完整日期时间
      */
     readonly next_run_at?: (string | null);

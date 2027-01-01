@@ -22,7 +22,7 @@
 from __future__ import annotations
 
 from copy import deepcopy
-from datetime import date, datetime, timedelta, timezone
+from datetime import date, datetime, time, timedelta, timezone
 from typing import Annotated, ClassVar, Literal
 from uuid import UUID
 
@@ -93,6 +93,18 @@ def _local_schedule_datetime(planned: datetime) -> datetime:
         planned = planned.replace(second=0, microsecond=0) + timedelta(minutes=1)
         local = planned.astimezone()
     return local
+
+
+def _calendar_time(value: object) -> time:
+    """日历钟点不关联日期或偏移，避免完整 datetime 的 UTC 归一改变钟点。"""
+    if isinstance(value, str):
+        try:
+            value = time.fromisoformat(value)
+        except ValueError:
+            pass
+    if isinstance(value, time) and value.tzinfo is None:
+        return value
+    raise ValueError("执行钟点必须为不带时区的有效本地时间")
 
 
 class Webhook(DomainEntry):
@@ -183,6 +195,10 @@ class TimeSet(DomainEntry):
         interval_days: Annotated[int, Field(strict=True, ge=1, le=365)] = Field(
             default=2, description="日历定时间隔天数，按本地日期计算"
         )
+        local_time: Annotated[time, BeforeValidator(_calendar_time)] | None = Field(
+            default=None,
+            description="日历定时的本地钟点，不带日期或时区；空值兼容旧配置的 Time",
+        )
         next_run_at: Annotated[
             Virtual[datetime | None],
             tz(local_timezone),
@@ -220,6 +236,15 @@ class TimeSet(DomainEntry):
             return elapsed >= 0 and elapsed % self.Info.interval_days == 0
         return day.strftime("%A") in self.Info.Days
 
+    def scheduled_time(self) -> time:
+        """统一预告、实际派发与唤醒使用的钟点；每周定时保留原 Time 语义。"""
+        if (
+            self.Info.schedule_type == "calendar_interval"
+            and self.Info.local_time is not None
+        ):
+            return self.Info.local_time
+        return self.Info.Time.time()
+
     def next_run_after(self, now: datetime) -> datetime | None:
         """只计算未来排期供界面展示；受理去重仍由定时器独立处理。"""
         queue = self.parent.parent if self.parent is not None else None
@@ -240,7 +265,7 @@ class TimeSet(DomainEntry):
                 return None
             while ordinal <= date.max.toordinal():
                 planned = _local_schedule_datetime(
-                    datetime.combine(date.fromordinal(ordinal), self.Info.Time.time())
+                    datetime.combine(date.fromordinal(ordinal), self.scheduled_time())
                 )
                 # 秋季重复钟点只排一次；第二遍墙钟尚未到点时，第一遍的
                 # 同名钟点也已经过去，不能作为下一次执行时间返回。
@@ -255,7 +280,7 @@ class TimeSet(DomainEntry):
             candidate = date.fromordinal(ordinal)
             if self.matches_date(candidate):
                 planned = _local_schedule_datetime(
-                    datetime.combine(candidate, self.Info.Time.time())
+                    datetime.combine(candidate, self.scheduled_time())
                 )
                 if planned.astimezone(timezone.utc) > now_utc:
                     return planned

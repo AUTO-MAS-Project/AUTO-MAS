@@ -174,7 +174,7 @@ class _MainTimer:
                     continue
                 for day_offset in range(-1, 8):
                     day = now_wall.date() + timedelta(days=day_offset)
-                    planned = datetime.combine(day, slot.Info.Time.time())
+                    planned = datetime.combine(day, slot.scheduled_time())
                     if planned > last_run and slot.matches_date(day):
                         yield planned
 
@@ -202,7 +202,7 @@ class _MainTimer:
                         continue
                     if slot.Info.schedule_type == "calendar_interval":
                         planned = datetime.combine(
-                            slot.Info.start_date, slot.Info.Time.time()
+                            slot.Info.start_date, slot.scheduled_time()
                         )
                         if planned < datetime.min + timedelta(minutes=5):
                             # date.min 的午夜前五分钟无法表示，保留下一次有效唤醒。
@@ -220,8 +220,8 @@ class _MainTimer:
                     for day in slot.Info.Days:
                         planned = datetime(2000, 1, 3) + timedelta(
                             days=weekdays.index(day),
-                            hours=slot.Info.Time.hour,
-                            minutes=slot.Info.Time.minute,
+                            hours=slot.scheduled_time().hour,
+                            minutes=slot.scheduled_time().minute,
                         )
                         wake = planned - timedelta(minutes=5)
                         times.add((wake.weekday(), wake.hour, wake.minute))
@@ -591,7 +591,7 @@ class _MainTimer:
                 continue
 
             for planned in _timed_slots_in_window(
-                prev_wall, now_wall, time_set.Info.Time
+                prev_wall, now_wall, time_set.scheduled_time()
             ):
                 if not time_set.matches_date(planned.date()):
                     continue

@@ -6,6 +6,7 @@ import { useQueueScopedList } from './useQueueScopedList'
 export type QueueTimeSet = {
   id: string
   time: string
+  localTime?: string
   enabled: boolean
   days: NonNullable<TimeSet_Info['Days']>
   scheduleType?: 'weekly' | 'calendar_interval'
@@ -71,6 +72,7 @@ export function useQueueTimeSets(activeQueueId: Ref<string>, pageInstance: numbe
                 timeSets.push({
                   id: timeSetId,
                   time: timeString,
+                  localTime: timeSetData.Info.local_time ?? undefined,
                   enabled: Boolean(timeSetData.Info.Enabled),
                   days: timeSetData.Info.Days || [],
                   scheduleType: timeSetData.Info.schedule_type ?? undefined,

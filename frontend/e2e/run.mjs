@@ -18,6 +18,7 @@ const configuredTempParent = path.resolve(tmpdir())
 const tempBase = isPathInside(frontendRoot, configuredTempParent)
   ? path.dirname(repositoryRoot)
   : configuredTempParent
+// 真实运行只允许已验证的托管类型。插件可安装不等于已获准选为真实运行目标。
 const supportedScriptTypes = new Set([
   'MaaConfig',
   'GeneralConfig',
@@ -176,6 +177,9 @@ const uuidPattern = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i
 const describeSelection = candidate =>
   `${candidate.accountName}（${candidate.scriptType} 脚本 ${candidate.scriptId} / 用户 ${candidate.userId}）`
 
+const accountInfo = account =>
+  account?.info ?? { name: account?.Info?.Name, enabled: account?.Info?.Status }
+
 // 开发者在应用里调好的第一个已启用用户就是默认真实 E2E 目标，避免为跑一次测试再抄三个 UUID。
 export const listRealCandidates = scriptConfig => {
   const candidates = []
@@ -184,13 +188,13 @@ export const listRealCandidates = scriptConfig => {
     const script = collectionValue(scriptConfig, instance.uid)
     const users = userCollections(script)[0]?.value ?? {}
     for (const entry of collectionOrder(users)) {
-      const info = collectionValue(users, entry.uid)?.Info
-      if (info?.Status !== true || !info.Name?.trim()) continue
+      const info = accountInfo(collectionValue(users, entry.uid))
+      if (info.enabled !== true || !info.name?.trim()) continue
       candidates.push({
         scriptId: instance.uid,
         scriptType: instance.type,
         userId: entry.uid,
-        accountName: info.Name,
+        accountName: info.name,
       })
     }
   }
@@ -226,7 +230,7 @@ const resolveRealSelection = (candidates, requested) => {
 
 // 计划引用按分组读取：MAA 现行格式把 StageMode 放在 Stage，其余专项与旧格式在 Info。
 const readPlanId = (user, field) => {
-  for (const group of ['Stage', 'Info']) {
+  for (const group of ['info', 'Stage', 'Info']) {
     const value = user?.[group]?.[field]
     if (typeof value === 'string' && !['Fixed', 'Native', '-', ''].includes(value)) return value
   }
@@ -269,7 +273,8 @@ export async function resolveRealTarget(sourceRoot, env) {
   }
   const users = selectEntries(userCollections(script)[0]?.value ?? {}, [selection.userId])
   const account = collectionValue(users, selection.userId)
-  if (account.Info?.Name !== selection.accountName || account.Info?.Status !== true) {
+  const info = accountInfo(account)
+  if (info.name !== selection.accountName || info.enabled !== true) {
     throw new Error('所选用户名称不匹配或用户未启用')
   }
   // 现行账号仅 @parent 借用托管；缺少 game 分组的历史配置仍由启动升级处理。
@@ -291,14 +296,14 @@ export async function resolveRealTarget(sourceRoot, env) {
         Id: usesManagedEmulator ? gameId : '-',
         Index: usesManagedEmulator ? selectedBinding.device_id : '-',
       }
-    : ['GeneralConfig', 'MaaEndConfig'].includes(scriptType)
-      ? { Id: script.Game?.EmulatorId, Index: script.Game?.EmulatorIndex }
-      : script.Emulator
+    : (script.Emulator ?? { Id: script.Game?.EmulatorId, Index: script.Game?.EmulatorIndex })
   const emulatorConfigId = typeof binding?.Id === 'string' && binding.Id !== '-' ? binding.Id : ''
-  // 通用脚本可保留未使用的绑定；复制引用，但只为启用了模拟器游戏的目标启动实例。
-  const usesEmulator =
-    scriptType !== 'GeneralConfig' ||
-    (script.Game?.Enabled === true && script.Game?.Type === 'Emulator')
+  // 可选游戏关闭或切换为客户端后仍会保留设备引用，只为实际使用的模拟器启动实例。
+  const options = script.game_options
+  const usesEmulator = options
+    ? options.enabled === true && options.type === 'Emulator'
+    : script.Game?.Enabled == null ||
+      (script.Game.Enabled === true && script.Game.Type === 'Emulator')
   const emulatorId = usesEmulator ? emulatorConfigId : ''
   const emulatorIndex =
     !usesEmulator || binding?.Index == null || binding.Index === '-' ? '' : String(binding.Index)
@@ -353,6 +358,8 @@ export async function seedRealProfile(sourceRoot, dataRoot, env) {
   for (const { owner, key } of otherUsers) delete owner[key]
   const user = collectionValue(users, userId)
   // 移除所有通知配置，避免测试发送真实通知
+  delete user.notify
+  delete user.custom_webhooks
   for (const key of Object.keys(user)) {
     if (key.includes('Notify')) delete user[key]
   }
@@ -476,6 +483,9 @@ export async function seedRealProfile(sourceRoot, dataRoot, env) {
     for (const directory of dataDirectories) {
       await copyDirectory(path.join('data', scriptId, owner, directory))
     }
+  }
+  if (user.weekly?.enabled) {
+    await copyDirectory(path.join('data', scriptId, userId, 'Weekly'))
   }
   if (embeddedScriptTypes.has(scriptType)) {
     await copyDirectory(

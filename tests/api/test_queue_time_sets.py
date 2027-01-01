@@ -113,7 +113,11 @@ async def test_calendar_schedule_api_round_trip_preserves_legacy_weekdays(time_a
         {"start_date": value}
         for value in (None, True, "2028-02-30", "2028-01-01T00:00:00", 0)
     ]
-    + [{"schedule_type": None}, {"schedule_type": "unknown"}],
+    + [{"schedule_type": None}, {"schedule_type": "unknown"}]
+    + [
+        {"local_time": value}
+        for value in (None, True, 0, 28800, "25:00", "08:00+01:00", "08:00Z")
+    ],
 )
 async def test_invalid_calendar_input_is_rejected_without_changing_schedule(
     time_api, invalid
@@ -124,3 +128,36 @@ async def test_invalid_calendar_input_is_rejected_without_changing_schedule(
     await post("update", expected_status=422, timeSetId=slot_id, data={"Info": invalid})
     after = (await post("get", timeSetId=slot_id))["data"][slot_id]["Info"]
     assert after == before
+
+
+async def test_calendar_clock_compatibility_and_mode_switch_defaults(time_api):
+    from datetime import datetime, time
+
+    queue_id, post = time_api
+    slot_id = (await post("add"))["timeSetId"]
+
+    async def update(info):
+        result = await post("update", timeSetId=slot_id, data={"Info": info})
+        assert result["code"] == 200
+        return (await post("get", timeSetId=slot_id))["data"][slot_id]["Info"]
+
+    def legacy_clock(hour):
+        return datetime(2000, 1, 1, hour).astimezone().isoformat()
+
+    # 旧客户端切入日历模式和后续只传 Time 的更新仍会修改有效钟点。
+    info = await update({"schedule_type": "calendar_interval", "Time": legacy_clock(8)})
+    assert info["local_time"] == "08:00:00"
+    info = await update({"Time": legacy_clock(9)})
+    assert info["local_time"] == "09:00:00"
+    # 新客户端同时传入两种字段时，日历钟点明确优先。
+    info = await update({"local_time": "10:00", "Time": legacy_clock(11)})
+    assert info["local_time"] == "10:00:00"
+    await update({"schedule_type": "weekly", "Time": legacy_clock(12)})
+    slot = Config.QueueConfig[queue_id].TimeSet[slot_id]
+    assert slot.scheduled_time() == time(12)
+    info = await update({"schedule_type": "calendar_interval"})
+    assert info["local_time"] == "12:00:00"
+    # 领域入口同样拒绝显式空值，并保留原排期。
+    with pytest.raises(ValueError, match="不能为空"):
+        await Config.update_time_set(queue_id, slot_id, {"Info": {"local_time": None}})
+    assert slot.scheduled_time() == time(12)

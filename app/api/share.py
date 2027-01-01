@@ -37,42 +37,12 @@ from pydantic import (
 )
 
 from app.models.schema import OutBase
-from app.services import ConfigCenter, ConfigCenterError
-
-
-class ShareTemplateListIn(BaseModel):
-    page: int = Field(default=1, ge=1, description="页码, 从 1 开始")
-    pageSize: int = Field(default=20, ge=1, le=100, description="每页条数")
-    keyword: Optional[str] = Field(default=None, description="搜索关键字")
-
-
-class ShareTemplateItem(BaseModel):
-    projectKey: str = Field(..., description="配置中心项目标识")
-    categoryKey: str = Field(..., description="配置中心分类标识")
-    configKey: str = Field(..., description="配置中心配置标识")
-    displayName: str = Field(..., description="配置名称")
-    description: str = Field(default="", description="配置描述")
-    ownerUsername: str = Field(default="", description="分享者用户名")
-    publishedVersionNo: Optional[int] = Field(
-        default=None, description="已发布的版本号"
-    )
-    publishedAt: str = Field(default="", description="发布时间")
-    updatedAt: str = Field(default="", description="更新时间")
-
-
-class ShareTemplateListOut(OutBase):
-    items: List[ShareTemplateItem] = Field(
-        default_factory=list, description="配置模板列表"
-    )
-    page: int = Field(default=1, description="当前页码")
-    pageSize: int = Field(default=20, description="每页条数")
-    total: int = Field(default=0, description="模板总数")
-    hasNext: bool = Field(default=False, description="是否还有下一页")
+from app.services.common.config_center import ConfigCenter, ConfigCenterError
 
 
 class ShareAuthStatusOut(OutBase):
     authStatus: Literal["idle", "pending", "authorized", "denied", "expired"] = Field(
-        ..., description="配置中心授权状态"
+        ..., description="AUTO-MAS 数据中心授权状态"
     )
     username: str = Field(default="", description="已授权用户的用户名")
     displayName: str = Field(default="", description="已授权用户的显示名")
@@ -89,11 +59,12 @@ class ShareAppearanceCategoryIn(BaseModel):
 
 
 class ShareAppearanceUploadIn(ShareAppearanceCategoryIn):
+    username: str | None = Field(default=None, description="确认上传时的数据中心账号")
     zipPath: str = Field(..., description="本地外观 ZIP 路径")
     displayName: str = Field(
         default="", max_length=60, description="外观名称, 只在新建时使用"
     )
-    description: str = Field(default="", max_length=2000, description="外观描述")
+    description: str = Field(default="", max_length=2000, description="资源描述")
     changeNote: str = Field(default="", max_length=500, description="变更说明")
     fileId: Optional[int] = Field(
         default=None, description="已上传文件的 ID, 非空表示给该文件发新版本"
@@ -104,7 +75,7 @@ class ShareAppearanceUploadIn(ShareAppearanceCategoryIn):
     )
     coverMode: Optional[Literal["package", "custom", "inherit"]] = Field(
         default=None,
-        description="封面来源: package 用外观包的 preview, custom 用 coverPath, inherit 沿用分享站上的封面 (只能用于新版本); 为空时有 coverPath 按 custom, 否则按 package",
+        description="封面来源: package 用外观包的 preview, custom 用 coverPath, inherit 沿用AUTO-MAS 数据中心上的封面 (只能用于新版本); 为空时有 coverPath 按 custom, 否则按 package",
     )
 
     @field_validator("displayName", mode="before")
@@ -117,15 +88,15 @@ class ShareAppearanceUploadIn(ShareAppearanceCategoryIn):
         if self.fileId is None and not self.displayName:
             raise ValueError("新建外观时名称不能为空")
         if self.coverMode == "inherit" and self.fileId is None:
-            raise ValueError("只有发新版本时才能沿用分享站上的封面")
+            raise ValueError("只有发新版本时才能沿用AUTO-MAS 数据中心上的封面")
         if self.coverMode == "custom" and not self.coverPath:
             raise ValueError("请选择封面图片")
         return self
 
 
 class ShareAppearanceUploadOut(OutBase):
-    fileId: int = Field(default=0, description="分享站文件 ID")
-    fileKey: str = Field(default="", description="分享站文件标识")
+    fileId: int = Field(default=0, description="AUTO-MAS 数据中心文件 ID")
+    fileKey: str = Field(default="", description="AUTO-MAS 数据中心文件标识")
     versionNo: int = Field(default=0, description="本次上传的版本号")
     reviewStatus: Literal["pending", "approved"] = Field(
         default="pending", description="审核状态, 管理员上传自动通过"
@@ -142,9 +113,9 @@ class ShareAppearanceUploadOut(OutBase):
 
 class ShareAppearanceUploadItem(BaseModel):
     appearanceId: str = Field(..., description="外观 ID")
-    fileId: int = Field(..., description="分享站文件 ID")
-    fileKey: str = Field(default="", description="分享站文件标识")
-    displayName: str = Field(default="", description="外观名称")
+    fileId: int = Field(..., description="AUTO-MAS 数据中心文件 ID")
+    fileKey: str = Field(default="", description="AUTO-MAS 数据中心文件标识")
+    displayName: str = Field(default="", description="资源名称")
     updatedAt: str = Field(default="", description="最近一次上传时间")
 
 
@@ -154,11 +125,12 @@ class ShareAppearanceUploadsOut(OutBase):
     )
 
 
-class ShareAppearanceMineItem(BaseModel):
-    fileId: int = Field(..., description="分享站文件 ID")
-    fileKey: str = Field(default="", description="分享站文件标识")
-    displayName: str = Field(default="", description="外观名称")
-    description: str = Field(default="", description="外观描述")
+class ShareFileItem(BaseModel):
+    categoryKey: str = Field(default="", description="数据中心资源分类")
+    fileId: int = Field(..., description="AUTO-MAS 数据中心文件 ID")
+    fileKey: str = Field(default="", description="AUTO-MAS 数据中心文件标识")
+    displayName: str = Field(default="", description="资源名称")
+    description: str = Field(default="", description="资源描述")
     status: str = Field(default="", description="文件状态")
     publishedVersionNo: Optional[int] = Field(
         default=None, description="已发布的版本号, 没有已发布版本时为空"
@@ -175,13 +147,13 @@ class ShareAppearanceMineItem(BaseModel):
 
 
 class ShareAppearanceMineOut(OutBase):
-    data: List[ShareAppearanceMineItem] = Field(
-        default_factory=list, description="当前账号在分享站上的全部外观"
+    data: List[ShareFileItem] = Field(
+        default_factory=list, description="当前账号在AUTO-MAS 数据中心上的全部外观"
     )
 
 
 class ShareAppearanceCoverIn(BaseModel):
-    fileId: int = Field(..., description="分享站文件 ID")
+    fileId: int = Field(..., description="AUTO-MAS 数据中心文件 ID")
     versionNo: Optional[int] = Field(
         default=None,
         ge=1,
@@ -189,7 +161,7 @@ class ShareAppearanceCoverIn(BaseModel):
     )
     inheritable: bool = Field(
         default=False,
-        description="为真时取发新版本不带封面时分享站会沿用的那张: 最近一个未被驳回且带封面的版本",
+        description="为真时取发新版本不带封面时AUTO-MAS 数据中心会沿用的那张: 最近一个未被驳回且带封面的版本",
     )
 
 
@@ -200,22 +172,55 @@ class ShareAppearanceCoverOut(OutBase):
     )
 
 
-class ShareAppearanceDescriptionIn(BaseModel):
-    fileId: int = Field(..., description="分享站文件 ID")
-    description: str = Field(..., max_length=2000, description="新的外观描述")
-
-
-class ShareAppearanceDescriptionOut(OutBase):
-    data: Optional[ShareAppearanceMineItem] = Field(
-        default=None, description="更新后的外观"
+class ShareCategoriesOut(OutBase):
+    categories: Dict[str, str] = Field(
+        default_factory=dict, description="数据中心分类键与名称"
     )
 
 
-router = APIRouter(prefix="/api/share", tags=["配置中心"])
+class ShareFilesIn(BaseModel):
+    categoryKey: str = Field(default="", max_length=256)
+    keyword: str = Field(default="", max_length=256)
+    page: int = Field(default=1, ge=1)
+    pageSize: int = Field(default=20, ge=1, le=100)
+
+
+class ShareFilesOut(OutBase):
+    items: List[ShareFileItem] = Field(default_factory=list)
+    total: int = 0
+    hasNext: bool = False
+
+
+class ShareFileIn(BaseModel):
+    fileId: int = Field(gt=0, description="本人共享的资源 ID")
+
+
+class ShareVersionItem(BaseModel):
+    versionNo: int
+    changeNote: str
+    reviewStatus: str
+    reviewComment: str
+    createdAt: str
+
+
+class ShareVersionsOut(OutBase):
+    items: List[ShareVersionItem] = Field(default_factory=list)
+
+
+class ShareFileDescriptionIn(BaseModel):
+    fileId: int = Field(..., gt=0, description="AUTO-MAS 数据中心文件 ID")
+    description: str = Field(..., max_length=2000, description="新的资源描述")
+
+
+class ShareFileDescriptionOut(OutBase):
+    data: Optional[ShareFileItem] = Field(default=None, description="更新后的资源")
+
+
+router = APIRouter(prefix="/api/share", tags=["数据中心"])
 
 
 def _build_auth_status(status: Dict[str, Any]) -> ShareAuthStatusOut:
-    """把配置中心客户端的状态字典映射成响应模型"""
+    """把AUTO-MAS 数据中心客户端的状态字典映射成响应模型"""
 
     return ShareAuthStatusOut(
         message=status.get("message", "操作成功"),
@@ -230,40 +235,9 @@ def _build_auth_status(status: Dict[str, Any]) -> ShareAuthStatusOut:
 
 
 @router.post(
-    "/templates",
-    tags=["Get"],
-    summary="获取配置中心已发布的通用脚本配置",
-    response_model=ShareTemplateListOut,
-    status_code=200,
-)
-async def list_share_templates(
-    query: ShareTemplateListIn = Body(...),
-) -> ShareTemplateListOut:
-
-    try:
-        items, pagination = await ConfigCenter.list_templates(
-            query.page, query.pageSize, query.keyword
-        )
-    except ConfigCenterError as e:
-        return ShareTemplateListOut(code=500, status="error", message=str(e))
-    except Exception as e:
-        return ShareTemplateListOut(
-            code=500, status="error", message=f"{type(e).__name__}: {str(e)}"
-        )
-
-    return ShareTemplateListOut(
-        items=[ShareTemplateItem(**_) for _ in items],
-        page=pagination["page"],
-        pageSize=pagination["pageSize"],
-        total=pagination["total"],
-        hasNext=pagination["hasNext"],
-    )
-
-
-@router.post(
     "/auth/status",
     tags=["Get"],
-    summary="获取配置中心授权状态",
+    summary="获取AUTO-MAS 数据中心授权状态",
     response_model=ShareAuthStatusOut,
     status_code=200,
 )
@@ -275,7 +249,7 @@ async def get_share_auth_status() -> ShareAuthStatusOut:
 @router.post(
     "/auth/start",
     tags=["Action"],
-    summary="发起配置中心浏览器授权",
+    summary="发起AUTO-MAS 数据中心浏览器授权",
     response_model=ShareAuthStatusOut,
     status_code=200,
 )
@@ -295,39 +269,54 @@ async def start_share_auth() -> ShareAuthStatusOut:
             authStatus="idle",
         )
 
-    return _build_auth_status({"status": "pending", **data})
+    return _build_auth_status(data)
+
+
+@router.post("/auth/logout", tags=["Action"], summary="退出本机数据中心账号")
+async def logout_share_auth() -> ShareAuthStatusOut:
+    await ConfigCenter.logout()
+    return _build_auth_status(ConfigCenter.get_status())
+
+
+@router.post("/files/categories", tags=["Get"], summary="获取数据中心项目的资源分类")
+async def list_share_categories() -> ShareCategoriesOut:
+    try:
+        return ShareCategoriesOut(categories=await ConfigCenter.list_categories())
+    except ConfigCenterError as exc:
+        return ShareCategoriesOut(
+            code=exc.status_code, status="error", message=str(exc)
+        )
+
+
+@router.post("/files/mine", tags=["Get"], summary="分页查询本人共享的资源")
+async def list_share_files(query: ShareFilesIn) -> ShareFilesOut:
+    try:
+        page = await ConfigCenter.list_my_files(
+            category_key=query.categoryKey,
+            keyword=query.keyword,
+            page=query.page,
+            page_size=query.pageSize,
+        )
+        return ShareFilesOut(**page)
+    except ConfigCenterError as exc:
+        return ShareFilesOut(code=exc.status_code, status="error", message=str(exc))
 
 
 @router.post(
-    "/auth/poll",
-    tags=["Get"],
-    summary="轮询配置中心授权结果",
-    response_model=ShareAuthStatusOut,
-    status_code=200,
+    "/files/versions", tags=["Get"], summary="查看本人共享资源的版本记录及审核意见"
 )
-async def poll_share_auth() -> ShareAuthStatusOut:
-
+async def list_share_versions(query: ShareFileIn) -> ShareVersionsOut:
     try:
-        status = await ConfigCenter.poll_authorization()
-    except ConfigCenterError as e:
-        return ShareAuthStatusOut(
-            code=500, status="error", message=str(e), authStatus="idle"
-        )
-    except Exception as e:
-        return ShareAuthStatusOut(
-            code=500,
-            status="error",
-            message=f"{type(e).__name__}: {str(e)}",
-            authStatus="idle",
-        )
-
-    return _build_auth_status(status)
+        rows = await ConfigCenter.list_my_versions(query.fileId)
+        return ShareVersionsOut(items=[ShareVersionItem(**row) for row in rows])
+    except ConfigCenterError as exc:
+        return ShareVersionsOut(code=exc.status_code, status="error", message=str(exc))
 
 
 @router.post(
     "/auth/cancel",
     tags=["Action"],
-    summary="取消等待中的配置中心授权",
+    summary="取消等待中的AUTO-MAS 数据中心授权",
     response_model=ShareAuthStatusOut,
     status_code=200,
 )
@@ -340,7 +329,7 @@ async def cancel_share_auth() -> ShareAuthStatusOut:
 @router.post(
     "/appearance/upload",
     tags=["Action"],
-    summary="上传外观包到分享站",
+    summary="上传外观包到AUTO-MAS 数据中心",
     response_model=ShareAppearanceUploadOut,
     status_code=200,
 )
@@ -351,6 +340,7 @@ async def upload_share_appearance(
     try:
         result = await ConfigCenter.upload_appearance(
             zip_path=upload.zipPath,
+            expected_username=upload.username,
             display_name=upload.displayName,
             description=upload.description,
             change_note=upload.changeNote,
@@ -395,7 +385,7 @@ async def list_share_appearance_uploads(
 @router.post(
     "/appearance/mine",
     tags=["Get"],
-    summary="获取当前账号在分享站上的全部外观",
+    summary="获取当前账号在AUTO-MAS 数据中心上的全部外观",
     response_model=ShareAppearanceMineOut,
     status_code=200,
 )
@@ -414,7 +404,7 @@ async def list_my_share_appearances(
             code=500, status="error", message=f"{type(e).__name__}: {str(e)}"
         )
 
-    return ShareAppearanceMineOut(data=[ShareAppearanceMineItem(**_) for _ in items])
+    return ShareAppearanceMineOut(data=[ShareFileItem(**_) for _ in items])
 
 
 @router.post(
@@ -445,27 +435,27 @@ async def get_my_share_appearance_cover(
 
 
 @router.post(
-    "/appearance/description",
+    "/files/description",
     tags=["Action"],
-    summary="修改自己外观的描述",
-    response_model=ShareAppearanceDescriptionOut,
+    summary="修改自己共享的资源描述",
+    response_model=ShareFileDescriptionOut,
     status_code=200,
 )
-async def update_my_share_appearance_description(
-    update: ShareAppearanceDescriptionIn = Body(...),
-) -> ShareAppearanceDescriptionOut:
+async def update_my_share_file_description(
+    update: ShareFileDescriptionIn = Body(...),
+) -> ShareFileDescriptionOut:
 
     try:
-        item = await ConfigCenter.update_my_appearance_description(
+        item = await ConfigCenter.update_my_file_description(
             update.fileId, update.description
         )
     except ConfigCenterError as e:
-        return ShareAppearanceDescriptionOut(
+        return ShareFileDescriptionOut(
             code=e.status_code, status="error", message=str(e)
         )
     except Exception as e:
-        return ShareAppearanceDescriptionOut(
+        return ShareFileDescriptionOut(
             code=500, status="error", message=f"{type(e).__name__}: {str(e)}"
         )
 
-    return ShareAppearanceDescriptionOut(data=ShareAppearanceMineItem(**item))
+    return ShareFileDescriptionOut(data=ShareFileItem(**item))

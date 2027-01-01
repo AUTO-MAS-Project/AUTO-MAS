@@ -47,7 +47,6 @@ from .observation import (
     ReportEntry,
 )
 from .processor import (
-    GeneralRuleProcessor,
     OpenableProcessor,
     ProcessorOutput,
     RuleNodeProcessor,
@@ -149,12 +148,6 @@ def _run_pipeline(
             cleanup.callback(release_processor, source_name)
             if isinstance(processor, OpenableProcessor):
                 processor.open()
-        elif config.general_patterns is not None:
-            processors[source_name] = GeneralRuleProcessor(
-                config.general_patterns,
-                config.general_hooks,
-                log_time=config.general_log_time if source_name == "mas" else None,
-            )
         else:
             processors[source_name] = RuleNodeProcessor(config, functions)
 

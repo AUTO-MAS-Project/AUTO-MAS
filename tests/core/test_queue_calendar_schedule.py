@@ -1,12 +1,15 @@
 """日历定时保持固定日期锚点，并复用队列定时的补跑与去重规则。"""
 
-from datetime import date, datetime, timedelta, timezone
+from datetime import date, datetime, time, timedelta, timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 from zoneinfo import ZoneInfo
 
 import pytest
+from fastapi import FastAPI
+from httpx import ASGITransport, AsyncClient
 
+from app.config import ConfigCollection, config_manager
 from app.models.config import QueueConfig, QueueItem, TimeSet
 from app.models.task import TaskTriggerReason
 from tests.config_support import activate_config
@@ -27,9 +30,7 @@ async def _calendar_queue(scheduler, *, start="2028-01-01", interval=2, clock="0
                 "schedule_type": "calendar_interval",
                 "start_date": start,
                 "interval_days": interval,
-                "Time": datetime.fromisoformat(f"2000-01-01T{clock}:00")
-                .astimezone()
-                .isoformat(),
+                "local_time": clock,
                 # 日历模式必须忽略星期筛选。
                 "Days": [],
             }
@@ -146,7 +147,7 @@ async def test_next_run_uses_local_dst_rules(
                 "schedule_type": "calendar_interval",
                 "start_date": start,
                 "interval_days": 2,
-                "Time": datetime.fromisoformat(f"2000-01-01T{clock}:00").astimezone(),
+                "local_time": clock,
             }
         }
     )
@@ -358,3 +359,112 @@ async def test_calendar_wakeup_keeps_interval_and_previous_day_anchor(
     await clock.sync_scheduled_wakeup()
     assert sync.await_args.kwargs["times"] == ()
     assert "calendar_times" not in sync.await_args.kwargs
+
+
+@pytest.mark.asyncio
+async def test_calendar_clock_survives_winter_save_and_summer_reload(
+    scheduler, monkeypatch, tmp_path, local_datetime
+):
+    from app.api import queue_router
+    from app.core import Config, timer
+    from app.models.config import queue as queue_model
+
+    manager, _, queues, _ = scheduler
+    qid, queue, slot = await _calendar_queue(
+        scheduler, start="2028-07-01", interval=2, clock="08:00"
+    )
+    path = tmp_path / "QueueConfig.yaml"
+    await activate_config(queues, path)
+    # 配置框架对 datetime 采用读取时的固定偏移，模拟冬季写入和夏季读取。
+    offset = {"hours": -5}
+    monkeypatch.setattr(
+        TimeSet.InfoFields,
+        "_read_zone",
+        lambda self, name: timezone(timedelta(hours=offset["hours"])),
+    )
+    app = FastAPI()
+    app.include_router(queue_router)
+    async with AsyncClient(
+        transport=ASGITransport(app=app), base_url="http://test/api/queue/time/"
+    ) as client:
+        response = await client.post(
+            "update",
+            json={
+                "queueId": str(qid),
+                "timeSetId": str(slot.uid),
+                "data": {
+                    "Info": {
+                        "local_time": "08:00",
+                        "Time": "2000-01-01T08:00:00-05:00",
+                    }
+                },
+            },
+        )
+        assert response.status_code == 200 and response.json()["code"] == 200
+        weekly_id = queue.TimeSet.add(
+            TimeSet,
+            payload={"Info": {"Time": "2000-01-01T08:00:00-05:00", "Days": ["Monday"]}},
+        )
+        await queue.TimeSet.commit()
+        await config_manager.flush()
+        assert "08:00:00" in path.read_text(encoding="utf-8")
+
+        offset["hours"] = -4
+        reloaded = ConfigCollection[QueueConfig].build([QueueConfig])
+        await activate_config(reloaded, path)
+        monkeypatch.setattr(Config, "QueueConfig", reloaded)
+        queue = reloaded[qid]
+        slot = queue.TimeSet[slot.uid]
+        assert slot.Info.Time.hour == 9  # 对照原 datetime 的季节偏移。
+        assert slot.scheduled_time() == time(8)
+        assert queue.TimeSet[weekly_id].scheduled_time() == time(9)
+
+        class SummerDateTime(local_datetime):
+            @classmethod
+            def now(cls, tz=None):
+                return cls.fromisoformat("2028-07-01T07:55:00-04:00").astimezone(tz)
+
+        monkeypatch.setattr(queue_model, "datetime", SummerDateTime)
+        response = await client.post(
+            "get", json={"queueId": str(qid), "timeSetId": str(slot.uid)}
+        )
+        assert response.status_code == 200 and response.json()["code"] == 200
+        info = response.json()["data"][str(slot.uid)]["Info"]
+        assert info["local_time"] == "08:00:00"
+        assert info["next_run_at"] == "2028-07-01T08:00:00-04:00"
+
+    sync = AsyncMock()
+    monkeypatch.setattr(
+        Config,
+        "setting",
+        SimpleNamespace(Start=SimpleNamespace(IfScheduledWakeUp=True)),
+    )
+    monkeypatch.setattr(
+        timer, "startup", SimpleNamespace(supported=True, sync_wakeup=sync)
+    )
+    monkeypatch.setattr(
+        timer._utils_environment, "is_development_environment", lambda: False
+    )
+    monkeypatch.setattr(Config, "work_path", tmp_path)
+    (tmp_path / "AUTO-MAS.exe").touch()
+    clock = timer._MainTimer()
+    at = local_datetime.fromisoformat("2028-07-01T07:55:00-04:00")
+    assert clock.has_pending_wakeup_schedule(at)
+    assert datetime(2028, 7, 1, 8) in list(clock._pending_wakeup_slots(at))
+    await clock.sync_scheduled_wakeup()
+    assert sync.await_args.kwargs["calendar_times"] == ((date(2028, 7, 1), 2, 7, 55),)
+    assert sync.await_args.kwargs["times"] == ((0, 8, 55),)
+
+    monkeypatch.setattr("app.core.TaskManager", manager)
+    monkeypatch.setenv("AUTO_MAS_DEVELOPER_AUTOMATION", "1")
+    monkeypatch.setattr(
+        timer,
+        "_local_now",
+        lambda: local_datetime.fromisoformat("2028-07-01T08:00:01-04:00"),
+    )
+    clock._timed_cursor = local_datetime.fromisoformat("2028-07-01T07:59:59-04:00")
+    await clock.timed_start()
+    assert len(manager.task_info) == 1
+    assert (
+        next(iter(manager.task_info.values())).info.trigger == TaskTriggerReason.TIMED
+    )

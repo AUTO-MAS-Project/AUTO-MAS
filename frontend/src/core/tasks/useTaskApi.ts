@@ -69,7 +69,7 @@ export async function stopNativeConfig(
     let response: OutBase
     while (true) {
       const remaining = retryUntil - Date.now()
-      if (retryUntil && remaining <= 0) throw new Error(t('core.plan.universal.stopFailed'))
+      if (retryUntil && remaining <= 0) throw new Error(t('core.edit.nativeSession.stopFailed'))
       try {
         const request = Service.stopTaskApiDispatchStopPost({ taskId, nativeConfigAction: action })
         response = await (retryUntil

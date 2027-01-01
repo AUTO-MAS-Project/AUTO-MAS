@@ -5,6 +5,12 @@ import { CloseOutlined } from '@ant-design/icons-vue'
 import { parseConfigTime } from '@/core/runtime/configDateTime'
 import type { QueueTimeSet, QueueTimeSetPatch } from '../useQueueTimeSets'
 import { formatWeekdaySummary, normalizeClockInput, sortWeekdays } from '../queueFormat'
+import {
+  timeSetClock,
+  timeSetDraftValues,
+  timeSetDraftPatch,
+  type QueueTimeDraftField,
+} from '../queueTimeDraft'
 import QueueWeekdaysSelect from './QueueWeekdaysSelect.vue'
 
 const props = defineProps<{
@@ -22,34 +28,21 @@ const props = defineProps<{
 
 const { t } = useI18n()
 const busy = ref(false)
-const dirty = ref(false)
+const edited = reactive(new Set<QueueTimeDraftField>())
+const dirty = computed(() => edited.size > 0)
 const failed = ref(false)
 const attempted = ref(false)
-const draft = reactive({
-  enabled: true,
-  scheduleType: 'weekly' as 'weekly' | 'calendar_interval',
-  startDate: '',
-  intervalDays: 2 as number | null,
-  timeHHmm: '',
-  days: [] as string[],
-})
+const draft = reactive(timeSetDraftValues(props.timeSet, props.displayTime))
 
-watch(
-  () => props.timeSet,
-  ts => {
-    // 保存失败或未完成的输入保留在当前条目，不被后台刷新覆盖。
-    if (dirty.value) return
-    Object.assign(draft, {
-      enabled: ts.enabled,
-      scheduleType: ts.scheduleType ?? 'weekly',
-      startDate: ts.startDate ?? '',
-      intervalDays: ts.intervalDays ?? 2,
-      timeHHmm: props.displayTime(ts.time),
-      days: [...ts.days],
-    })
-  },
-  { immediate: true, deep: true }
-)
+function syncDraft() {
+  const latest = timeSetDraftValues(props.timeSet, props.displayTime)
+  for (const key of Object.keys(latest) as QueueTimeDraftField[]) {
+    // 保护本窗口正在编辑的字段，其他窗口修改的启用状态和日期仍及时回显。
+    if (!edited.has(key)) Object.assign(draft, { [key]: latest[key] })
+  }
+}
+
+watch(() => props.timeSet, syncDraft, { immediate: true, deep: true })
 
 const modes = computed(() => [
   { value: 'weekly', label: t('core.queue.calendar.modeWeekly') },
@@ -81,36 +74,70 @@ function describe(ts: QueueTimeSet) {
     ? t('core.queue.calendar.summary', {
         start: ts.startDate ?? '',
         days: ts.intervalDays ?? 2,
-        time: props.displayTime(ts.time),
+        time: timeSetClock(ts, props.displayTime),
       })
     : formatWeekdaySummary(ts.days, t) + ' ' + props.displayTime(ts.time)
 }
 
-function edit() {
-  dirty.value = true
-  failed.value = false
+function edit(field: QueueTimeDraftField) {
+  edited.add(field)
 }
 
-async function save() {
-  if (busy.value || !dirty.value) return
-  attempted.value = true
-  if (!validClock.value || (calendarMode.value && (!validDate.value || !validInterval.value)))
-    return
-  draft.timeHHmm = validClock.value
-  const patch: QueueTimeSetPatch = {
-    enabled: draft.enabled,
-    days: sortWeekdays(draft.days),
-    timeHHmm: draft.timeHHmm,
-    scheduleType: draft.scheduleType,
-    ...(calendarMode.value
-      ? { startDate: draft.startDate, intervalDays: Number(draft.intervalDays) }
-      : {}),
+function editAndSave(field: QueueTimeDraftField) {
+  edit(field)
+  void save([field])
+}
+
+// 启停只跟随已保存的规则，不能被未完成的时间草稿阻止或在重试时重放。
+async function setEnabled(enabled: boolean) {
+  if (busy.value) return
+  const label = (value: boolean) =>
+    value ? t('core.queue.flow.enabled') : t('core.queue.flow.disabled')
+  busy.value = true
+  try {
+    await props.updateTime(
+      props.timeSet,
+      { enabled },
+      t('core.queue.time.colStatus'),
+      label(props.timeSet.enabled),
+      label(enabled)
+    )
+  } finally {
+    busy.value = false
   }
+}
+
+async function save(fields?: QueueTimeDraftField[]) {
+  if (busy.value) return
+  const saving = new Set(fields ? fields.filter(field => edited.has(field)) : edited)
+  if (!saving.size) return
+  if (edited.has('scheduleType')) {
+    saving.add('scheduleType')
+    saving.add('timeHHmm')
+    if (calendarMode.value) {
+      saving.add('startDate')
+      saving.add('intervalDays')
+    }
+  }
+  attempted.value = true
+  if (
+    (saving.has('timeHHmm') && !validClock.value) ||
+    (saving.has('startDate') && !validDate.value) ||
+    (saving.has('intervalDays') && !validInterval.value)
+  )
+    return
+  if (saving.has('timeHHmm')) {
+    const clock = validClock.value
+    if (!clock) return
+    draft.timeHHmm = clock
+  }
+  const patch = timeSetDraftPatch(draft, saving)
   const after = describe({
     ...props.timeSet,
     ...patch,
-    time: draft.timeHHmm,
-    days: sortWeekdays(draft.days),
+    time: patch.timeHHmm ?? props.timeSet.time,
+    localTime: calendarMode.value && patch.timeHHmm ? patch.timeHHmm : props.timeSet.localTime,
+    days: patch.days ? sortWeekdays(patch.days) : props.timeSet.days,
   })
   busy.value = true
   try {
@@ -121,10 +148,19 @@ async function save() {
       describe(props.timeSet),
       after
     )
-    failed.value = !ok
     if (ok) {
-      dirty.value = false
-      attempted.value = false
+      for (const field of saving) edited.delete(field)
+      if (saving.has('scheduleType') && !calendarMode.value) {
+        edited.delete('startDate')
+        edited.delete('intervalDays')
+      }
+      syncDraft()
+      if (!dirty.value) {
+        failed.value = false
+        attempted.value = false
+      }
+    } else {
+      failed.value = true
     }
   } catch {
     failed.value = true
@@ -135,14 +171,12 @@ async function save() {
 
 function setMode(value: string | number) {
   draft.scheduleType = value as typeof draft.scheduleType
-  edit()
-  void save()
+  editAndSave('scheduleType')
 }
 
 function setDays(days: string[]) {
   draft.days = days
-  edit()
-  void save()
+  editAndSave('days')
 }
 
 async function remove() {
@@ -160,13 +194,10 @@ async function remove() {
   <div class="time-rule" :aria-busy="busy">
     <div class="rule-heading">
       <a-checkbox
-        v-model:checked="draft.enabled"
+        :checked="timeSet.enabled"
         :disabled="busy"
         :aria-label="t('core.queue.time.colStatus')"
-        @change="
-          edit()
-          save()
-        "
+        @update:checked="setEnabled"
       />
       <a-segmented
         block
@@ -199,10 +230,7 @@ async function remove() {
             :disabled="busy"
             :status="attempted && !validDate ? 'error' : undefined"
             :aria-label="t('core.queue.calendar.startDate')"
-            @change="
-              edit()
-              save()
-            "
+            @change="editAndSave('startDate')"
           />
         </label>
         <label>
@@ -216,9 +244,9 @@ async function remove() {
             :status="attempted && !validInterval ? 'error' : undefined"
             :addon-after="t('core.queue.calendar.dayUnit')"
             :aria-label="t('core.queue.calendar.intervalDays')"
-            @change="edit"
-            @blur="save"
-            @press-enter="save"
+            @change="edit('intervalDays')"
+            @blur="save(['intervalDays'])"
+            @press-enter="save(['intervalDays'])"
           />
         </label>
       </template>
@@ -236,9 +264,9 @@ async function remove() {
           :disabled="busy"
           :status="attempted && !validClock ? 'error' : undefined"
           :aria-label="t('core.queue.time.colTime')"
-          @input="edit"
-          @blur="save"
-          @press-enter="save"
+          @input="edit('timeHHmm')"
+          @blur="save(['timeHHmm'])"
+          @press-enter="save(['timeHHmm'])"
         />
       </label>
     </div>
@@ -263,7 +291,7 @@ async function remove() {
     </div>
     <div v-if="failed" class="rule-retry warning" role="status">
       <span>{{ t('core.queue.calendar.saveFailed') }}</span>
-      <a-button size="small" :loading="busy" @click="save">{{ t('core.common.retry') }}</a-button>
+      <a-button size="small" :loading="busy" @click="save()">{{ t('core.common.retry') }}</a-button>
     </div>
   </div>
 </template>

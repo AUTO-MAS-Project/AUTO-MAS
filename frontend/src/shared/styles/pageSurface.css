@@ -62,3 +62,46 @@
   border-radius: var(--app-page-surface-radius);
   box-shadow: none;
 }
+
+/* 默认浅/暗色模式：只读下拉选择框（Select）改用淡底无框；
+   可手写输入控件（Input / InputNumber / Picker）保留柔和细线边框，与主题 border token 一致。 */
+html:not(.appearance-custom)
+  .ant-select:not(.ant-select-customize-input):not(.ant-select-borderless):not(
+    .ant-select-disabled
+  ):not(.ant-select-status-error)
+  .ant-select-selector {
+  background-color: var(--ant-color-fill-tertiary);
+  border-color: transparent;
+  box-shadow: none;
+}
+
+html:not(.appearance-custom)
+  .ant-select:not(.ant-select-customize-input):not(.ant-select-borderless):not(
+    .ant-select-disabled
+  ):not(.ant-select-status-error):hover
+  .ant-select-selector,
+html:not(.appearance-custom)
+  .ant-select-open:not(.ant-select-customize-input):not(.ant-select-borderless):not(
+    .ant-select-disabled
+  ):not(.ant-select-status-error)
+  .ant-select-selector {
+  background-color: var(--ant-color-fill-secondary);
+  border-color: transparent;
+  box-shadow: none;
+}
+
+/* 键盘焦点保留柔和指示环，鼠标点击不残留蓝框 */
+html:not(.appearance-custom)
+  .ant-select:not(.ant-select-disabled):has(.ant-select-selection-search-input:focus-visible)
+  .ant-select-selector {
+  outline: 2px solid color-mix(in srgb, var(--ant-color-primary) 50%, transparent);
+  outline-offset: 1px;
+}
+
+/* 鼠标点击聚焦时关闭浏览器默认 outline（仅保留上面 :focus-visible 分支） */
+html:not(.appearance-custom)
+  .ant-select-focused:not(.ant-select-status-error):not(.ant-select-disabled)
+  .ant-select-selector {
+  box-shadow: none;
+  border-color: transparent;
+}

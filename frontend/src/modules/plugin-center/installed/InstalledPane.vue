@@ -6,7 +6,7 @@
 import { computed, reactive, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRouter } from 'vue-router'
-import { DownOutlined, RightOutlined } from '@ant-design/icons-vue'
+import SectionCard from '@/shared/ui/SectionCard.vue'
 import NoData from '@/shared/ui/NoData.vue'
 import PluginDetailDrawer from '../components/PluginDetailDrawer.vue'
 import {
@@ -35,10 +35,6 @@ const collapsed = reactive<Record<PluginCategory, boolean>>({
   extension: false,
   local: false,
 })
-const toggleGroup = (category: PluginCategory) => {
-  collapsed[category] = !collapsed[category]
-}
-
 // 详情跟随列表回读：记录 uid，卸载/消失时自动关闭抽屉。
 const detailUid = ref<string | null>(null)
 const detailView = computed(
@@ -103,20 +99,19 @@ const handleDrawerInstall = (entry: MarketEntryView) => {
     </div>
 
     <template v-else>
-      <section v-for="group in groups" :key="group.category" class="installed-group">
-        <button
-          type="button"
-          class="installed-group-header"
-          :aria-expanded="!collapsed[group.category]"
-          @click="toggleGroup(group.category)"
+      <SectionCard
+        v-for="group in groups"
+        :key="group.category"
+        v-model:collapsed="collapsed[group.category]"
+        variant="plain"
+        density="compact"
+        collapsible="header"
+      >
+        <template #title
+          >{{ t(`core.plugins.group.${group.category}`) }}
+          <a-tag>{{ group.views.length }}</a-tag></template
         >
-          <RightOutlined v-if="collapsed[group.category]" class="installed-group-chevron" />
-          <DownOutlined v-else class="installed-group-chevron" />
-          <span class="installed-group-title">{{ t(`core.plugins.group.${group.category}`) }}</span>
-          <span class="installed-group-count">{{ group.views.length }}</span>
-        </button>
-
-        <div v-show="!collapsed[group.category]" class="installed-grid">
+        <div class="installed-grid">
           <InstalledRow
             v-for="view in group.views"
             :key="view.uid"
@@ -126,7 +121,7 @@ const handleDrawerInstall = (entry: MarketEntryView) => {
             @upgrade="actions.upgrade(view)"
           />
         </div>
-      </section>
+      </SectionCard>
 
       <NoData
         v-if="empty"
@@ -170,56 +165,6 @@ const handleDrawerInstall = (entry: MarketEntryView) => {
   min-width: 0;
   flex-direction: column;
   gap: 20px;
-}
-
-.installed-group {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-}
-
-.installed-group-header {
-  display: inline-flex;
-  width: fit-content;
-  padding: 2px 4px;
-  align-items: center;
-  gap: 8px;
-  border: 0;
-  border-radius: 6px;
-  background: none;
-  color: var(--ant-color-text);
-  cursor: pointer;
-  transition: color 0.15s;
-}
-
-.installed-group-header:hover {
-  color: var(--ant-color-primary);
-}
-
-.installed-group-chevron {
-  color: var(--ant-color-text-tertiary);
-  font-size: 11px;
-}
-
-.installed-group-title {
-  font-size: 13px;
-  font-weight: 600;
-  line-height: 20px;
-}
-
-.installed-group-count {
-  display: inline-flex;
-  min-width: 20px;
-  height: 18px;
-  padding: 0 6px;
-  align-items: center;
-  justify-content: center;
-  border-radius: 999px;
-  background: var(--ant-color-fill-secondary);
-  color: var(--ant-color-text-secondary);
-  font-family: var(--font-monospace);
-  font-size: 11px;
-  line-height: 1;
 }
 
 .installed-grid {

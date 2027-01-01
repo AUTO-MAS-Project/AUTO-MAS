@@ -69,6 +69,7 @@ from app.plugin.runtime.registry_read import (
 )
 from app.plugin.runtime.service_declarations import scan_static_plugin_services
 from app.plugin.runtime.version_plugins import (
+    MANIFEST,
     VersionPlugins,
     config_signal_constraints,
     config_signal_minimums,
@@ -78,6 +79,7 @@ from app.plugin.types import (
     CORE_DISTRIBUTION_NAME,
     CORE_PLUGIN_NAME,
 )
+from app.utils.common.environment import is_development_environment
 
 OperationKind = Literal[
     "first_run",
@@ -1785,6 +1787,15 @@ def _resolve_solver_target(
         and bundled_table is not None
         and target.appVersion == bundled_table.targetVersion
     ):
+        # 仅开发态的当前源码允许待发版项。忽略未封版的补装节点，仍严格核对版本和已发布节点。
+        if (
+            bundled_table.pending
+            and source_sha is None
+            and staged_source_root is None
+            and is_development_environment()
+            and source_root_for_host.resolve() == MANIFEST.parents[1]
+        ):
+            bundled_table = bundled_table.model_copy(update={"pending": []})
         try:
             plan = bundled_table.upgrade_plan(
                 target.appVersion, target.originAppVersion

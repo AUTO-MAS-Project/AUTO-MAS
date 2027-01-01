@@ -18,7 +18,7 @@
 
 每项任务的「任务允许执行日期」只决定队列启动后，该任务在当天是否允许执行，不会启动队列。跨午夜补跑时，队列按原计划日期匹配定时，任务按实际受理日期检查允许执行的星期。
 
-日期和固定时刻按主机当地时区解释。启用系统定时唤醒时，日历间隔规则也会提前五分钟唤醒；午夜附近的唤醒日期会相应前移。
+日期和固定时刻按主机当地时区解释。多天轮换保存本地钟点，跨夏令时后仍按相同钟点触发。启用系统定时唤醒时，日历间隔规则也会提前五分钟唤醒；午夜附近的唤醒日期会相应前移。
 
 ## 四级执行骨架（L1–L4）
 
@@ -27,7 +27,7 @@ L1  TaskManager.start(mode, tasks, trigger=...)
     校验要求树 → 构建唯一运行树 → 登记并广播 task.created
     └─ L2 ScriptExpander
        按托管快照顺序派发；插件分支持有托管配置锁
-       ├─ 内建专项（当前仅 General）：factory → manager._execute_task()
+       ├─ 旧版兼容路径（当前无内建专项）：factory → manager._execute_task()
        │  └─ 由专项 manager 自行校验、持锁、展开账号并收尾
        └─ 插件专项：plugin_expander → UserExpander
           └─ L3 UserExpander：准备运行环境、逐账号持锁派发
@@ -51,7 +51,7 @@ L1  TaskManager.start(mode, tasks, trigger=...)
 | `app/task/script_expander.py` | L2 托管展开与内建 / 插件分叉 |
 | `app/task/user_expander.py` | L3 插件托管执行骨架 |
 | `app/task/mode_worker.py` | L4 三种模式的抽象执行骨架 |
-| `app/task/general/adapter.py` | 通用托管的配置、执行、恢复池和分身能力声明 |
+| [通用脚本插件](https://github.com/AUTO-MAS-Project/auto-mas-plugin-script-general) | 通过 `UserExpander` 在主桌面运行，负责账号切换、日志判定和原生配置恢复 |
 | `frontend/src/core/tasks/useTaskApi.ts` | 前端任务提交、停止与错误转译 |
 | `frontend/src/core/tasks/useTaskRuntimeState.ts` | HTTP 快照与 WebSocket 增量运行态缓存 |
 | `frontend/src/modules/scheduler/` | 调度台界面、实时日志与恢复入口 |

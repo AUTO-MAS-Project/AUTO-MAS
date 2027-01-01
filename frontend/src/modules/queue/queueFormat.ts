@@ -70,6 +70,7 @@ export function formatQueueTimingSummary(
   cycleMinutes: number | null | undefined,
   times: readonly {
     time: string
+    localTime?: string
     enabled: boolean
     days: readonly string[]
     scheduleType?: 'weekly' | 'calendar_interval'
@@ -92,7 +93,7 @@ export function formatQueueTimingSummary(
               ? t('core.queue.calendar.summary', {
                   start: item.startDate ?? '',
                   days: item.intervalDays ?? 2,
-                  time: displayTime(item.time),
+                  time: item.localTime?.slice(0, 5) ?? displayTime(item.time),
                 })
               : `${formatWeekdaySummary(item.days, t)} ${displayTime(item.time)}`
           )

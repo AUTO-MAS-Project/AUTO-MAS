@@ -7,6 +7,7 @@ import re
 import subprocess
 from collections.abc import Callable
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from pathlib import Path
 from uuid import UUID
 
@@ -30,7 +31,8 @@ from ..types import (
 from .settings import LocalChannel
 
 VIEW_ACK_TIMEOUT = 4.0
-SESSION_CONFIRM_TIMEOUT = 6.0
+SESSION_CONFIRM_TIMEOUT = 10.0
+NEW_LOGIN_CONFIRM_TIMEOUT = 120.0
 SESSION_POLL_INTERVAL = 0.2
 DEFAULT_SIZE = (1920, 1080)
 RESOLUTION_SIZES = {"1080p": DEFAULT_SIZE, "1440p": (2560, 1440)}
@@ -245,6 +247,7 @@ class LocalPreview:
             self._reader = asyncio.create_task(self._read(self._process))
             pipe = self._process.stdin
             assert pipe is not None
+            started = datetime.now(UTC)
             pipe.write(payload)
             submitted = True
             del payload
@@ -260,7 +263,9 @@ class LocalPreview:
                 raise SessionUnavailable("local_preview_connect_timeout")
             if error := self._ready.result():
                 raise SessionUnavailable(error)
-            ready = await self._confirm_session(target, previous, stop, self._reader)
+            ready = await self._confirm_session(
+                target, previous, stop, self._reader, started
+            )
             from ..windows_session import verify_local_login
 
             await asyncio.to_thread(verify_local_login, ready, self.channel.sid)
@@ -315,12 +320,15 @@ class LocalPreview:
         previous: dict[int, AccountSession],
         stop: asyncio.Task[bool],
         reader: asyncio.Task[None],
+        started: datetime,
     ) -> ReadySession:
         from app.utils import get_logger
 
-        # FreeRDP PostConnect 早于 Windows 发布登录或重连状态。
+        # FreeRDP PostConnect 早于 Windows 发布登录或重连状态。没有已有登录时，
+        # Windows 还可能在初始化用户配置文件，重连则沿用较短的确认时限。
         loop = asyncio.get_running_loop()
-        deadline = loop.time() + SESSION_CONFIRM_TIMEOUT
+        timeout = SESSION_CONFIRM_TIMEOUT if previous else NEW_LOGIN_CONFIRM_TIMEOUT
+        deadline = loop.time() + timeout
         query_error = None
         current = {}
         while True:
@@ -349,12 +357,24 @@ class LocalPreview:
                 timeout=min(SESSION_POLL_INTERVAL, remaining),
                 return_when=asyncio.FIRST_COMPLETED,
             )
+        from .preview_diagnostics import login_diagnostics
+
+        # Windows 事件服务无响应时也要及时释放预览进程。
+        try:
+            async with asyncio.timeout(1):
+                diagnostics = await asyncio.to_thread(
+                    login_diagnostics, started, self.channel.username, self.channel.sid
+                )
+        except TimeoutError:
+            diagnostics = {"timeout": True}
         get_logger("本地多用户").warning(
-            "FreeRDP 握手后未确认 Windows 会话，申请={}，连接前={}，最后查询={}，查询错误={}",
+            "FreeRDP 握手后未确认 Windows 会话，申请={}，确认时限={}秒，连接前={}，最后查询={}，查询错误={}，登录诊断={}",
             self.request_id,
+            timeout,
             previous,
             current,
             query_error,
+            diagnostics,
         )
         raise SessionUnavailable("local_preview_session_unverified")
 

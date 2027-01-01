@@ -207,6 +207,19 @@ describe('useQueueWorkspaceMutations consistency', () => {
     expect(ts.intervalDays).toBe(3)
   })
 
+  it('日历只写本地钟点且不重启被其他窗口停用的规则，失败仅回滚本地钟点', async () => {
+    const q = makeQueue()
+    const ts = q.times[0]
+    Object.assign(ts, { scheduleType: 'calendar_interval', localTime: '08:00:00' })
+    const { mutations } = createMutations(q)
+    mocks.updateTimeSet.mockResolvedValueOnce({ code: 200 }).mockResolvedValueOnce({ code: 500 })
+    expect(await mutations.updateTimeSet(q, ts, { timeHHmm: '09:00' }, '', '', '')).toBe(true)
+    expect(mocks.updateTimeSet.mock.lastCall?.[0].data.Info).toEqual({ local_time: '09:00:00' })
+    expect(ts).toMatchObject({ enabled: false, time: '08:00', localTime: '09:00:00' })
+    expect(await mutations.updateTimeSet(q, ts, { timeHHmm: '10:00' }, '', '', '')).toBe(false)
+    expect(ts).toMatchObject({ enabled: false, time: '08:00', localTime: '09:00:00' })
+  })
+
   it('同一行先失败后成功的连续乐观编辑保留成功值，且不回滚其他字段', async () => {
     const q = makeQueue()
     const { mutations } = createMutations(q)

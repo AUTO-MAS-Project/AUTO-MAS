@@ -112,14 +112,14 @@
       </legend>
       <p v-if="temporary">{{ t('bootstrap.pluginBatch.temporaryHint') }}</p>
       <p v-if="linked.size">{{ t('bootstrap.pluginBatch.mayRemove') }}</p>
-      <label v-for="choice in uninstallChoices" :key="choice.pluginName">
-        <input
-          type="checkbox"
-          :disabled="protectedChoice(choice)"
-          :indeterminate="linked.has(choice.pluginName) && !selected.includes(choice.pluginName)"
-          :checked="selected.includes(choice.pluginName)"
-          @change="selectUninstall(choice.pluginName, ($event.target as HTMLInputElement).checked)"
-        />
+      <a-checkbox
+        v-for="choice in uninstallChoices"
+        :key="choice.pluginName"
+        :disabled="protectedChoice(choice)"
+        :indeterminate="linked.has(choice.pluginName) && !selected.includes(choice.pluginName)"
+        :checked="selected.includes(choice.pluginName)"
+        @change="selectUninstall(choice.pluginName, $event.target.checked)"
+      >
         <span>
           <strong>{{ choice.displayName }}</strong> <code>{{ choice.installedVersion }}</code>
           <small>{{ affectedCounts(choice) }}</small>
@@ -128,15 +128,17 @@
             >{{ linked.get(choice.pluginName)?.join(', ') }} → {{ choice.displayName }}</small
           >
         </span>
-      </label>
-      <template v-if="temporary">
-        <template v-for="choice in uninstallChoices" :key="'linked-' + choice.pluginName">
-          <label v-if="linked.has(choice.pluginName) && !protectedChoice(choice)">
-            <input v-model="allowed" type="checkbox" :value="choice.pluginName" />
+      </a-checkbox>
+      <a-checkbox-group v-if="temporary" v-model:value="allowed">
+        <template v-for="choice in uninstallChoices" :key="choice.pluginName">
+          <a-checkbox
+            v-if="linked.has(choice.pluginName) && !protectedChoice(choice)"
+            :value="choice.pluginName"
+          >
             {{ t('bootstrap.pluginBatch.allowLinked') }} · {{ choice.displayName }}
-          </label>
+          </a-checkbox>
         </template>
-      </template>
+      </a-checkbox-group>
       <a-button
         type="primary"
         :loading="busy"
@@ -356,15 +358,8 @@ legend {
   padding: 0 4px;
   font-size: inherit;
 }
-label {
+fieldset .ant-checkbox-wrapper {
   display: flex;
-  align-items: start;
-  gap: 8px;
-  margin-bottom: 8px;
-  cursor: pointer;
-}
-input {
-  accent-color: var(--ant-color-primary);
-  margin-top: 4px;
+  margin: 0 0 8px;
 }
 </style>

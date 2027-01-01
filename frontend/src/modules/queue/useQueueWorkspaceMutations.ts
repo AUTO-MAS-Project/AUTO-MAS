@@ -12,7 +12,7 @@ import {
   type QueueChangeLog,
   type QueueWorkspaceRecord,
 } from './useQueueWorkspace'
-import { sortWeekdays } from './queueFormat'
+import { sortWeekdays, normalizeClockInput } from './queueFormat'
 
 export interface WorkspaceMutationDeps {
   queues: { value: QueueWorkspaceRecord[] }
@@ -79,6 +79,7 @@ export function useQueueWorkspaceMutations(deps: WorkspaceMutationDeps) {
     if (!entry) {
       entry = {
         time: ts.time,
+        localTime: ts.localTime,
         enabled: ts.enabled,
         days: [...ts.days],
         scheduleType: ts.scheduleType,
@@ -540,6 +541,7 @@ export function useQueueWorkspaceMutations(deps: WorkspaceMutationDeps) {
       const created: QueueTimeSet = {
         id: res.timeSetId,
         time: res.data?.Info?.Time || '09:00',
+        localTime: res.data?.Info?.local_time ?? undefined,
         enabled: Boolean(res.data?.Info?.Enabled ?? true),
         days: sortWeekdays(res.data?.Info?.Days ?? []),
         scheduleType: res.data?.Info?.schedule_type ?? 'weekly',
@@ -577,6 +579,7 @@ export function useQueueWorkspaceMutations(deps: WorkspaceMutationDeps) {
     let nextEnabled: boolean | undefined
     let nextDays: QueueTimeSet['days'] | undefined
     let nextTime: string | undefined
+    let nextLocalTime: string | undefined
     if (patch.enabled !== undefined) {
       nextEnabled = patch.enabled
       ts.enabled = nextEnabled
@@ -588,12 +591,20 @@ export function useQueueWorkspaceMutations(deps: WorkspaceMutationDeps) {
       apiInfo.Days = [...nextDays]
     }
     if (patch.timeHHmm !== undefined) {
-      const offset = displayUtcOffset()
-      const parsed = parseConfigTime(patch.timeHHmm, offset)
-      if (!parsed?.isValid()) return false
-      nextTime = serializeConfigTime(parsed, ts.time, offset)
-      ts.time = nextTime
-      apiInfo.Time = nextTime
+      if ((patch.scheduleType ?? ts.scheduleType) === 'calendar_interval') {
+        const clock = normalizeClockInput(patch.timeHHmm)
+        if (!clock) return false
+        nextLocalTime = `${clock}:00`
+        ts.localTime = nextLocalTime
+        apiInfo.local_time = nextLocalTime
+      } else {
+        const offset = displayUtcOffset()
+        const parsed = parseConfigTime(patch.timeHHmm, offset)
+        if (!parsed?.isValid()) return false
+        nextTime = serializeConfigTime(parsed, ts.time, offset)
+        ts.time = nextTime
+        apiInfo.Time = nextTime
+      }
     }
     const calendarKeys = ['scheduleType', 'startDate', 'intervalDays'] as const
     const apiKeys = {
@@ -631,6 +642,10 @@ export function useQueueWorkspaceMutations(deps: WorkspaceMutationDeps) {
           confirmed.time = nextTime
           ts.time = nextTime
         }
+        if (nextLocalTime !== undefined) {
+          confirmed.localTime = nextLocalTime
+          ts.localTime = nextLocalTime
+        }
         for (const key of calendarKeys) {
           if (patch[key] !== undefined) {
             Object.assign(confirmed, { [key]: patch[key] })
@@ -662,6 +677,7 @@ export function useQueueWorkspaceMutations(deps: WorkspaceMutationDeps) {
         if (nextEnabled !== undefined) ts.enabled = confirmed.enabled
         if (nextDays !== undefined) ts.days = [...confirmed.days]
         if (nextTime !== undefined) ts.time = confirmed.time
+        if (nextLocalTime !== undefined) ts.localTime = confirmed.localTime
         for (const key of calendarKeys) {
           if (patch[key] !== undefined) Object.assign(ts, { [key]: confirmed[key] })
         }

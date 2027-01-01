@@ -11,8 +11,9 @@ import {
   sortWeekdays,
 } from './queueFormat'
 import { normalizeQueueItems, normalizeQueueTimeSets } from './queueNormalize'
+import { timeSetDraftPatch, timeSetDraftValues, timeSetClock } from './queueTimeDraft'
 import { resolveScriptIcon } from './useQueueScripts'
-import { SCRIPT_METADATA } from '@/core/scripts/scriptMetadata'
+import { DEFAULT_SCRIPT_ICON, SCRIPT_METADATA } from '@/core/scripts/scriptMetadata'
 import { maafwUsesProjectIcon } from '@/core/scripts/maafwFamily'
 
 const t = (key: string, params?: Record<string, unknown>) => {
@@ -46,6 +47,35 @@ const t = (key: string, params?: Record<string, unknown>) => {
   }
   return text
 }
+
+describe('time rule draft concurrent edits', () => {
+  it('本窗口仅修改时间，不提交其他窗口已变更的启用状态与星期', () => {
+    const draft = timeSetDraftValues(
+      { id: 't1', enabled: true, time: '08:00', days: ['Monday'] },
+      raw => raw
+    )
+    draft.timeHHmm = '09:00'
+    expect(timeSetDraftPatch(draft, new Set(['timeHHmm']))).toEqual({ timeHHmm: '09:00' })
+    draft.scheduleType = 'calendar_interval'
+    draft.startDate = '2027-01-01'
+    expect(timeSetDraftPatch(draft, new Set(['scheduleType']))).toEqual({
+      scheduleType: 'calendar_interval',
+      startDate: '2027-01-01',
+      intervalDays: 2,
+      timeHHmm: '09:00',
+    })
+  })
+
+  it('日历钟点不按当前 UTC 偏移重新投影，每周定时继续使用原显示转换', () => {
+    const rule = {
+      time: '2000-01-01T13:00:00Z',
+      localTime: '08:00:00',
+      scheduleType: 'calendar_interval' as const,
+    }
+    expect(timeSetClock(rule, () => '09:00')).toBe('08:00')
+    expect(timeSetClock({ ...rule, scheduleType: 'weekly' }, () => '09:00')).toBe('09:00')
+  })
+})
 
 describe('queueOrder', () => {
   it('按本地保存顺序重排队列，新增队列保持后端相对顺序接在末尾', () => {
@@ -179,27 +209,27 @@ describe('resolveScriptIcon & maafwUsesProjectIcon', () => {
     expect(maafwUsesProjectIcon(undefined)).toBe(false)
 
     expect(resolveScriptIcon('s-gen', 'General')).toEqual({
-      iconUrl: SCRIPT_METADATA.General.logo,
-      fallbackIconUrl: SCRIPT_METADATA.General.logo,
+      iconUrl: DEFAULT_SCRIPT_ICON,
+      fallbackIconUrl: DEFAULT_SCRIPT_ICON,
     })
     expect(resolveScriptIcon('s-hsr', 'HSR')).toEqual({
       iconUrl: SCRIPT_METADATA.HSR.logo,
-      fallbackIconUrl: SCRIPT_METADATA.General.logo,
+      fallbackIconUrl: DEFAULT_SCRIPT_ICON,
     })
     expect(resolveScriptIcon('s-m9a', 'M9A')).toEqual({
       iconUrl: SCRIPT_METADATA.M9A.logo,
-      fallbackIconUrl: SCRIPT_METADATA.General.logo,
+      fallbackIconUrl: DEFAULT_SCRIPT_ICON,
     })
     expect(resolveScriptIcon('s-mss', 'MSS')).toEqual({
       iconUrl: SCRIPT_METADATA.MSS.logo,
-      fallbackIconUrl: SCRIPT_METADATA.General.logo,
+      fallbackIconUrl: DEFAULT_SCRIPT_ICON,
     })
     const maafw = resolveScriptIcon('s-mfw', 'MaaFW')
     expect(maafw.iconUrl).toContain('/api/scripts/project-icon?scriptId=s-mfw')
     expect(maafw.fallbackIconUrl).toBe(SCRIPT_METADATA.MaaFW.logo)
     expect(resolveScriptIcon('s-custom', 'CustomPlugin')).toEqual({
-      iconUrl: SCRIPT_METADATA.General.logo,
-      fallbackIconUrl: SCRIPT_METADATA.General.logo,
+      iconUrl: DEFAULT_SCRIPT_ICON,
+      fallbackIconUrl: DEFAULT_SCRIPT_ICON,
     })
   })
 })

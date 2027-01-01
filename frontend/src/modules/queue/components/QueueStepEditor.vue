@@ -176,21 +176,21 @@ const shortDayFallback = (day: string, index: number) =>
       <QueueTaskIcon :script="script" />
       <div class="task-heading">
         <h2>{{ scriptName }}</h2>
-        <button
+        <a-button
           v-if="stepIndex === 0 && queueIsManual"
-          type="button"
-          class="link start-config"
+          type="link"
+          size="small"
           @click="$emit('openRules')"
         >
           {{ t('core.queue.flow.setStartTime') }}
-        </button>
+        </a-button>
         <span v-else-if="script && script.typeLabel !== scriptName" class="context">
           {{ script.typeLabel }}
         </span>
       </div>
-      <button type="button" class="link" :disabled="disabled" @click="$emit('replace')">
+      <a-button type="link" size="small" :disabled="disabled" @click="$emit('replace')">
         <EditOutlined /> {{ t('core.queue.flow.replaceScript') }}
-      </button>
+      </a-button>
     </div>
 
     <div class="field">
@@ -251,40 +251,52 @@ const shortDayFallback = (day: string, index: number) =>
         </a-checkbox>
       </a-checkbox-group>
 
-      <div v-if="clearingAccounts" class="warning account-warning" role="status">
-        {{ t('core.queue.flow.atLeastOneAccount') }}
-        <button type="button" class="link" @click="restoreAccounts">
-          {{ t('core.queue.flow.restore') }}
-        </button>
-      </div>
-      <div v-else-if="!usersFailed && !usersLoading && missingCount" class="warning">
-        {{ t('core.queue.accounts.missing', { count: missingCount }) }}
-      </div>
+      <a-alert
+        v-if="clearingAccounts"
+        type="warning"
+        show-icon
+        class="account-warning"
+        role="status"
+        :message="t('core.queue.flow.atLeastOneAccount')"
+      >
+        <template #action>
+          <a-button type="link" size="small" @click="restoreAccounts">{{
+            t('core.queue.flow.restore')
+          }}</a-button>
+        </template>
+      </a-alert>
+      <a-alert
+        v-else-if="!usersFailed && !usersLoading && missingCount"
+        type="warning"
+        show-icon
+        class="account-warning"
+        :message="t('core.queue.accounts.missing', { count: missingCount })"
+      />
     </div>
 
     <div class="field">
       <div class="cycle-heading">
         <h4>{{ t('core.queue.item.colDays') }}</h4>
         <div class="shortcuts">
-          <button
-            type="button"
-            class="link"
+          <a-button
+            type="link"
+            size="small"
             :disabled="disabled"
             @click="commitDays(WEEKDAY_ORDER)"
           >
             {{ t('core.queue.flow.everyDay') }}
-          </button>
-          <button
-            type="button"
-            class="link"
+          </a-button>
+          <a-button
+            type="link"
+            size="small"
             :disabled="disabled"
             @click="commitDays(WEEKDAYS_ONLY)"
           >
             {{ t('core.queue.flow.weekdays') }}
-          </button>
-          <button type="button" class="link" :disabled="disabled" @click="commitDays(WEEKEND_ONLY)">
+          </a-button>
+          <a-button type="link" size="small" :disabled="disabled" @click="commitDays(WEEKEND_ONLY)">
             {{ t('core.queue.flow.weekend') }}
-          </button>
+          </a-button>
         </div>
       </div>
       <p class="context">{{ t('core.queue.calendar.taskHint') }}</p>
@@ -300,7 +312,12 @@ const shortDayFallback = (day: string, index: number) =>
           {{ shortDayFallback(day, index) }}
         </button>
       </div>
-      <div v-if="!days.length" class="warning">{{ t('core.queue.flow.noDaysWarning') }}</div>
+      <a-alert
+        v-if="!days.length"
+        type="warning"
+        show-icon
+        :message="t('core.queue.flow.noDaysWarning')"
+      />
     </div>
 
     <div class="field">

@@ -1,0 +1,6 @@
+[project]
+name = "auto-mas-sample-adapter"
+version = "0.1.0"
+description = "Browser game binding fixture"
+keywords = ["auto-mas-plugin", "auto-mas-id:sample_adapter"]
+dependencies = ["auto-mas-core>=5.10.0b1,<6"]

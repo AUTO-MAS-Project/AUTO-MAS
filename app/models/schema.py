@@ -68,6 +68,7 @@ from app.models.task import (
     TaskTriggerReason,
 )
 from app.utils import MSS_DEFAULT_TRIBULATION_STAGE, MSS_TRIBULATION_STAGES
+from app.utils.common.constants import PlanComboxConsumer
 from app.utils.contracts.power import PowerSignal
 
 
@@ -652,9 +653,6 @@ class UpdateDownloadSnapshot(BaseModel):
 
 class EmulatorDeleteIn(BaseModel):
     emulatorId: str = Field(..., description="模拟器 ID")
-
-
-PlanComboxConsumer = Literal["maaend", "mss", "universal", "oknte", "okww"]
 
 
 class MaaEndAutoEssencePlanKey(BaseModel):
@@ -1820,7 +1818,6 @@ __all__ = [
 ]
 
 
-PLAN_ROTATE_DAYS_DEFAULT = 7
 PLAN_ROTATE_DAYS_MAX = 31
 
 

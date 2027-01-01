@@ -109,7 +109,6 @@ const scriptTypes = new Set([
   'SRC',
   'MaaEnd',
   'HSR',
-  'General',
   'BAAH',
   'MaaFW',
   'M9A',

@@ -38,6 +38,7 @@ export function normalizeQueueTimeSets(response: {
     list.push({
       id: entry.uid,
       time: raw.Info.Time || '00:00',
+      localTime: raw.Info.local_time ?? undefined,
       enabled: Boolean(raw.Info.Enabled),
       days: sortWeekdays(raw.Info.Days || []),
       scheduleType: raw.Info.schedule_type,

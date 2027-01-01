@@ -275,7 +275,7 @@ async function onExtraScriptSave(key: string, value: boolean | string) {
           :update-time="updateTime"
           :delete-time="deleteTime"
         />
-        <a-button type="link" @click="addTime">
+        <a-button type="link" size="small" @click="addTime">
           <PlusOutlined /> {{ t('core.queue.time.add') }}
         </a-button>
       </template>
@@ -334,14 +334,14 @@ async function onExtraScriptSave(key: string, value: boolean | string) {
                   : t('core.queue.cycle.autoHint')
               }}
             </span>
-            <button
+            <a-button
               v-if="queue.cycle?.NextRunAtOverride"
-              type="button"
-              class="link"
+              type="link"
+              size="small"
               @click="saveNextRun(null)"
             >
               {{ t('core.queue.cycle.followInterval') }}
-            </button>
+            </a-button>
           </small>
         </div>
       </div>

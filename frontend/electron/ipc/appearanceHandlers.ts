@@ -37,11 +37,11 @@ const COVER_SOURCE_MAX_BYTES = 8 * 1024 * 1024
 
 export interface AppearanceHandlerOptions {
   onChanged?(): void
-  /** 仅供测试替换分享站地址、fetch 实现与目录。 */
+  /** 仅供测试替换AUTO-MAS 数据中心地址、fetch 实现与目录。 */
   online?: Partial<OnlineAppearanceServiceOptions>
 }
 
-/** 外观不再是分享站那份（本地导入覆盖或被移除）时删掉来源记录。 */
+/** 外观不再是AUTO-MAS 数据中心那份（本地导入覆盖或被移除）时删掉来源记录。 */
 function forgetAppearanceSource(id: string): void {
   try {
     if (removeAppearanceSource(userDataPath(), id, logger)) {
@@ -198,7 +198,7 @@ export function registerAppearanceHandlers(options: AppearanceHandlerOptions = {
     })
   )
 
-  // ==================== 在线外观（分享站） ====================
+  // ==================== 在线外观（AUTO-MAS 数据中心） ====================
   // 渲染进程只能传查询条件、file_key、版本号和 token；URL、路径、哈希一律由主进程决定。
 
   ipcMain.handle('appearance:online-list', (_event, query: unknown, category: unknown) => {

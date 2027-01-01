@@ -1,11 +1,6 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import {
-  DeleteOutlined,
-  QuestionCircleOutlined,
-  SmileOutlined,
-  UploadOutlined,
-} from '@ant-design/icons-vue'
+import { DeleteOutlined, SmileOutlined, UploadOutlined } from '@ant-design/icons-vue'
 import type { SelectValue } from 'ant-design-vue/es/select'
 import { useI18n } from 'vue-i18n'
 import SectionCard from '@/shared/ui/SectionCard.vue'
@@ -100,25 +95,16 @@ const fpsOptions = [8, 16, 24, 30, 60, 120].map(value => ({ label: `${value} FPS
       </div>
     </SettingRow>
 
-    <SettingRow :label="t('core.setting.basic.desktopMascot')">
-      <template #label>
-        <span class="row-label">
-          {{ t('core.setting.basic.desktopMascot') }}
-          <a-tooltip :trigger="['hover', 'focus']">
-            <template #title>
-              <div>{{ t('core.setting.basic.desktopMascotTip') }}</div>
-              <div v-if="!available && !loading && !loadFailed">
-                {{ t('core.setting.basic.mascotUnavailable') }}
-              </div>
-            </template>
-            <QuestionCircleOutlined
-              class="help-icon"
-              tabindex="0"
-              :aria-label="t('core.setting.basic.desktopMascot')"
-            />
-          </a-tooltip>
-        </span>
-      </template>
+    <SettingRow
+      :label="t('core.setting.basic.desktopMascot')"
+      :hint="
+        !available && !loading && !loadFailed
+          ? t('core.setting.basic.desktopMascotTip') +
+            ' ' +
+            t('core.setting.basic.mascotUnavailable')
+          : t('core.setting.basic.desktopMascotTip')
+      "
+    >
       <a-switch
         :checked="enabled"
         :loading="toggling"
@@ -183,26 +169,5 @@ const fpsOptions = [8, 16, 24, 30, 60, 120].map(value => ({ label: `${value} FPS
 
 .mascot-fps-select {
   width: 112px;
-}
-
-.row-label {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  color: var(--ant-color-text);
-  font-size: 14px;
-  font-weight: 600;
-}
-
-.help-icon:focus-visible {
-  border-radius: 3px;
-  outline: 2px solid var(--ant-color-primary);
-  outline-offset: 2px;
-}
-
-.help-icon {
-  color: var(--ant-color-text-tertiary);
-  font-size: 14px;
-  cursor: help;
 }
 </style>

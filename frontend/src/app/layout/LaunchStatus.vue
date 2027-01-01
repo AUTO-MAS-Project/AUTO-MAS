@@ -7,37 +7,43 @@
       <li v-for="(line, index) in details" :key="index" class="launch-detail">{{ line }}</li>
     </ul>
 
-    <ol v-if="steps.length > 0" class="launch-track">
-      <li
-        v-for="(step, index) in steps"
+    <a-steps
+      v-if="steps.length"
+      size="small"
+      label-placement="vertical"
+      :responsive="false"
+      class="launch-track"
+    >
+      <a-step
+        v-for="step in steps"
         :key="step.key"
-        class="launch-node"
-        :class="step.state"
+        :status="stepStatus[step.state]"
         :aria-current="step.state === 'current' ? 'step' : undefined"
-      >
-        <span class="launch-node-body">
-          <CheckOutlined v-if="step.state === 'done'" class="launch-tick" aria-hidden="true" />
-          <i v-else class="launch-dot" aria-hidden="true"></i>
-          {{ step.label }}
-        </span>
-        <span v-if="index < steps.length - 1" class="launch-link" aria-hidden="true"></span>
-      </li>
-    </ol>
+        :title="step.label"
+      />
+    </a-steps>
 
     <p v-if="hint" class="launch-hint">{{ hint }}</p>
 
-    <button v-if="actionLabel" type="button" class="launch-action" @click="emit('action')">
+    <a-button
+      v-if="actionLabel"
+      type="link"
+      size="small"
+      class="launch-action"
+      @click="emit('action')"
+    >
       {{ actionLabel }}
-    </button>
+    </a-button>
   </div>
 </template>
 
 <script setup lang="ts">
 import OperationProgress from '../../core/plugins/OperationProgress.vue'
-import { CheckOutlined } from '@ant-design/icons-vue'
 import type { LaunchStep } from '@/core/runtime/launchTypes'
 
 defineOptions({ name: 'LaunchStatus' })
+
+const stepStatus = { done: 'finish', current: 'process', todo: 'wait' } as const
 
 interface Props {
   /** 主状态句，例如「正在安装依赖」。 */
@@ -103,57 +109,7 @@ const emit = defineEmits<{ action: [] }>()
 }
 
 .launch-track {
-  display: flex;
-  align-items: center;
-  margin: 20px 0 0;
-  padding: 0;
-  list-style: none;
-}
-
-.launch-node {
-  display: contents;
-}
-
-.launch-node-body {
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
-  color: var(--ant-color-text-quaternary);
-  font-size: 12px;
-  white-space: nowrap;
-}
-
-.launch-node.done .launch-node-body {
-  color: var(--ant-color-text-tertiary);
-}
-
-.launch-node.current .launch-node-body {
-  color: var(--ant-color-text);
-  font-weight: 500;
-}
-
-.launch-dot {
-  width: 6px;
-  height: 6px;
-  border: 1px solid currentcolor;
-  border-radius: 50%;
-}
-
-.launch-node.current .launch-dot {
-  border-color: var(--ant-color-primary);
-  background: var(--ant-color-primary);
-}
-
-.launch-tick {
-  color: var(--ant-color-success);
-  font-size: 11px;
-}
-
-.launch-link {
-  flex: 1;
-  height: 1px;
-  margin: 0 9px;
-  background: var(--ant-color-fill-secondary);
+  margin-top: 20px;
 }
 
 .launch-hint {
@@ -165,16 +121,5 @@ const emit = defineEmits<{ action: [] }>()
 
 .launch-action {
   margin-top: 14px;
-  padding: 0;
-  border: 0;
-  background: none;
-  color: var(--ant-color-primary);
-  font: inherit;
-  font-size: 12.5px;
-  cursor: pointer;
-}
-
-.launch-action:hover {
-  color: var(--ant-color-primary-hover);
 }
 </style>

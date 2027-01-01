@@ -256,9 +256,14 @@ useEventListener(window, 'beforeunload', event => {
         </template>
         <template #bodyCell="{ column, record }">
           <template v-if="column.key === 'key'">
-            <button class="devtools-route-button" @click.stop="selectEntry(record)">
+            <a-button
+              type="link"
+              size="small"
+              class="devtools-route-button"
+              @click.stop="selectEntry(record)"
+            >
               {{ record.key || '""' }}
-            </button>
+            </a-button>
             <div class="storage-preview">{{ record.value.slice(0, 90) }}</div>
           </template>
           <div v-else-if="column.key === 'type'" class="storage-type">

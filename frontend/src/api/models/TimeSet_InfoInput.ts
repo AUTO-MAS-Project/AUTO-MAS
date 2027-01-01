@@ -16,6 +16,10 @@ export type TimeSet_InfoInput = {
      */
     interval_days?: (number | null);
     /**
+     * 日历定时的本地钟点，不带日期或时区；空值兼容旧配置的 Time
+     */
+    local_time?: (string | null);
+    /**
      * 执行周期
      */
     Days?: (Array<'Monday' | 'Tuesday' | 'Wednesday' | 'Thursday' | 'Friday' | 'Saturday' | 'Sunday'> | null);

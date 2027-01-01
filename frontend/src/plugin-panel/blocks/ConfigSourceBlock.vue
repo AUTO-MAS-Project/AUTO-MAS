@@ -2,7 +2,7 @@
 import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { SectionCard } from '@/shared/ui'
-import GeneralConfigModeSelector from '@/plugin-panel/widgets/GeneralConfigModeSelector.vue'
+import ConfigModeSelector from '@/plugin-panel/widgets/ConfigModeSelector.vue'
 import ConfigPageActions from '@/plugin-panel/declarative/ConfigPageActions.vue'
 import '@/core/ui/declarativeTypography.css'
 import type { ConfigModeOption } from '@/plugin-panel/widgets/configModeOptions'
@@ -151,7 +151,7 @@ async function handleQuickConfigChange(value: boolean) {
 
 <template>
   <template v-if="embedded && (modeOptions.length || quickOptions.length)">
-    <GeneralConfigModeSelector
+    <ConfigModeSelector
       :model-value="baseValue"
       :options="modeOptions"
       :disabled="disabled"
@@ -177,7 +177,7 @@ async function handleQuickConfigChange(value: boolean) {
       <ConfigPageActions position="@config_source" :disabled="disabled || savingMode" />
     </template>
     <a-form layout="vertical" class="config-source-block-form">
-      <GeneralConfigModeSelector
+      <ConfigModeSelector
         :model-value="baseValue"
         :options="modeOptions"
         :disabled="disabled"

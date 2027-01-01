@@ -36,7 +36,7 @@ export function pluginBatchRows(
       target?.installedVersion ??
       choice?.installedVersion ??
       (plan ? null : view?.kind === 'installed' ? view.version : view?.installedVersion)
-    const action = !target
+    const action: 'install' | 'update' | 'uninstall' = !target
       ? 'uninstall'
       : previous || (!plan && (view?.kind === 'installed' || view?.installed))
         ? 'update'

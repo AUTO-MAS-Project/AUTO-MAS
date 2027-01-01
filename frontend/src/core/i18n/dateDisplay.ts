@@ -4,6 +4,7 @@ import { displayUtcOffset, usesHostZone } from '../runtime/hostTime'
 const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/
 const ISO_MONTH_RE = /^\d{4}-\d{2}$/
 const ISO_WEEK_RE = /^(\d{4})-W(\d{2})$/
+const ISO_OFFSET_RE = /(?:Z|[+-]\d{2}:?\d{2})$/
 const ISO_DATETIME_RE =
   /^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2})(?::(\d{2}))?(?:\.(\d+))?(?:Z|[+-]\d{2}:?\d{2})?$/
 const CN_DATETIME_RE = /^(\d{4})年\s*(\d{1,2})月\s*(\d{1,2})日\s*(\d{1,2}):(\d{2})(?::(\d{2}))?$/
@@ -65,7 +66,7 @@ interface WallClock {
 // 夏令时跳过的那一小时里会被推后一小时）
 const toHostWallClock = (date: Date, value: string): WallClock => {
   const text = value.trim()
-  const hasOffset = /(?:Z|[+-]\d{2}:?\d{2})$/.test(text)
+  const hasOffset = ISO_OFFSET_RE.test(text)
   if (!hasOffset) {
     const match = text.match(ISO_DATETIME_RE) ?? text.match(CN_DATETIME_RE)
     if (match) {
@@ -114,6 +115,13 @@ export const formatBackendDateTime = (value: string): string => {
     mi: pad2(c.mi),
     s: pad2(c.s),
   })
+}
+
+/** 数据中心存储 UTC。SQLite 返回的时间可能不带偏移，不能按本地钟点解析。 */
+export const formatDataCenterTime = (value: string): string => {
+  const text = value.trim()
+  const missingZone = ISO_DATETIME_RE.test(text) && !ISO_OFFSET_RE.test(text)
+  return formatBackendDateTime(missingZone ? text + 'Z' : text)
 }
 
 export const formatHistoryGroupLabel = (value: string): string => {

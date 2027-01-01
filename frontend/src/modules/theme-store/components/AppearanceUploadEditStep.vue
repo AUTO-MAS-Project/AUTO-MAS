@@ -5,16 +5,14 @@ import type { AppearanceCoverMode } from '@/core/config/useShareApi'
 import type { OnlineAppearancePreview } from '@/core/appearance/appearance'
 import type { AppearanceCategory } from '@/core/types/mascotPack'
 import type { UploadPrecheckResult, UploadSubmissionMode } from '../uploadPrecheck'
-import type { ShareAccount } from '../useShareAccount'
 import AppearancePackagePicker from './AppearancePackagePicker.vue'
 import AppearanceUploadCoverField from './AppearanceUploadCoverField.vue'
-import ThemeStoreAccount from './ThemeStoreAccount.vue'
+import DataCenterAccount from '@/plugin-panel/blocks/DataCenterAccount.vue'
 import UploadModeSelector from './UploadModeSelector.vue'
 import UploadPrecheckPanel from './UploadPrecheckPanel.vue'
 
 defineProps<{
   authorized: boolean
-  account: ShareAccount
   category: AppearanceCategory
   allowCategoryChange: boolean
   submitting: boolean
@@ -70,7 +68,7 @@ const { t } = useI18n()
       :message="t('core.themeStore.upload.loginRequired')"
     >
       <template #description>
-        <ThemeStoreAccount :account="account" class="upload-account" />
+        <DataCenterAccount class="upload-account" />
       </template>
     </a-alert>
 
