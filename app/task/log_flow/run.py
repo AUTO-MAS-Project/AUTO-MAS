@@ -12,10 +12,7 @@ from app.utils.common.log_flow.contracts import (
     WorkerFactorySpec,
     WorkerPluginPackage,
 )
-from app.utils.common.log_flow.declaration import (
-    GeneralFlowDeclaration,
-    SimpleFlowDeclaration,
-)
+from app.utils.common.log_flow.declaration import SimpleFlowDeclaration
 from app.utils.common.log_flow.observation import SessionSummary
 from app.utils.common.log_flow.push import PushReporter
 
@@ -29,7 +26,7 @@ class LogFlow(TaskBase):
         self,
         monitor: LogFlowMonitor,
         user_info: TaskUserItem,
-        declaration: SimpleFlowDeclaration | GeneralFlowDeclaration,
+        declaration: SimpleFlowDeclaration,
         *,
         file: FileInput | None = None,
         accept_push: bool = False,

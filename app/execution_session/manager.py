@@ -576,7 +576,7 @@ class ExecutionSessionManager:
         self,
         target: ExecutionSessionTarget,
         *,
-        timeout: float = 120,
+        timeout: float | None = None,
         preview: bool = False,
         for_task: bool = False,
         task_name: str = "",
@@ -585,6 +585,9 @@ class ExecutionSessionManager:
     ) -> SessionLease:
         if cancel_event and cancel_event.is_set():
             raise asyncio.CancelledError
+        if timeout is None:
+            # 本地多用户的预览和任务都需覆盖 45 秒握手、120 秒登录确认及环境检查。
+            timeout = 180 if target.kind == "local_user" else 120
         loop = asyncio.get_running_loop()
         deadline = loop.time() + timeout
         stop = asyncio.create_task(cancel_event.wait()) if cancel_event else None

@@ -11,7 +11,7 @@ from contextlib import chdir, closing
 from multiprocessing import get_context
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from unittest.mock import AsyncMock, patch
+from unittest.mock import patch
 
 HERE = Path(__file__).resolve().parent
 FIXTURE = HERE / "legacy-maaend"
@@ -53,14 +53,14 @@ async def check_installed(version: str) -> None:
         assert (SCRIPT in scripts) == migrated
         assert (PLAN in plans) == migrated
         if migrated:
-            account = scripts[SCRIPT]["UserData"]["data"][ACCOUNT]
-            assert account["Info"]["SanityMode"] == PLAN
-            assert Config.PlanConfig[PLAN].ALL.Key.OperatorProgression == "T-Creds"
+            account = scripts[SCRIPT]["users"]["data"][ACCOUNT]
+            assert account["info"]["sanity_mode"] == PLAN
+            assert Config.PlanConfig[PLAN].all.key.operator_progression == "T-Creds"
         items = queues[QUEUE]["QueueItem"]
         assert [item["uid"] for item in items["order"]] == [ITEM, CONTROL]
         assert items["data"][ITEM]["Info"]["ScriptId"] == (SCRIPT if migrated else "-")
         assert items["data"][CONTROL]["Info"]["ScriptId"] == GENERAL
-        check_originals(Config.config_path / "legacy-maaend-plugin")
+        check_originals(Config.backup_path / "migrations/legacy-maaend-plugin")
 
 
 async def verify(version: str | None) -> None:
@@ -68,25 +68,31 @@ async def verify(version: str | None) -> None:
 
     from app.config import config_manager
     from app.core import Config, Plugin
-    from app.models.config import GeneralConfig
-    from app.plugin import uv
-    from app.task.general.registration import build_config_handler
+    from app.core.business_readiness import (
+        REQUIRED_PLUGIN_MISSING,
+        BusinessStartupError,
+    )
+    from app.plugin.runtime import discover
+    from app.task.builtin_registration import build_builtin_script_capabilities
 
-    Config.bind_script_config_handler(GeneralConfig, build_config_handler())
+    for model, handler in build_builtin_script_capabilities().config_handlers:
+        Config.bind_script_config_handler(model, handler)
     try:
-        with patch.object(uv, "prepare_environment", AsyncMock()):
+        site = Path.cwd() / "plugins/pypi/site-packages"
+        sys.path.insert(0, str(site))
+        with patch.object(discover.site, "getsitepackages", return_value=[str(site)]):
             if version is None:
-                missing = AsyncMock(side_effect=OSError("MaaEnd wheel unavailable"))
-                with (
-                    patch.object(uv, "install", missing),
-                    pytest.raises(OSError, match="MaaEnd wheel unavailable"),
-                ):
+                with pytest.raises(BusinessStartupError) as missing:
                     await Config.check_data(prepare_plugins=Plugin.initialize)
+                assert missing.value.code == REQUIRED_PLUGIN_MISSING
+                assert [item.plugin_name for item in missing.value.missing] == [
+                    "maaend_adapter"
+                ]
                 check_originals(Config.config_path)
             else:
                 await check_installed(version)
         with closing(sqlite3.connect("data/data.db")) as db:
-            expected = "v2.4" if version else "v2.2"
+            expected = "v2.5" if version else "v2.2"
             assert db.execute("SELECT v FROM version").fetchone() == (expected,)
     finally:
         await Plugin.shutdown()
@@ -100,7 +106,10 @@ def run_sample(root: Path, version: str | None) -> None:
     os.environ.update(AUTO_MAS_ENV="development")
     sys.path.insert(0, str(HERE.parents[2]))
     with chdir(root):
-        asyncio.run(verify(version))
+        from tests.support.windows_startup import isolated_windows_startup
+
+        with isolated_windows_startup():
+            asyncio.run(verify(version))
 
 
 if __name__ == "__main__":
@@ -109,6 +118,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("adapter", type=Path)
     parser.add_argument("interface", type=Path)
+    parser.add_argument("control", type=Path, help="旧档中对照托管的适配插件 wheel")
     args = parser.parse_args()
     name, version, _, _ = parse_wheel_filename(args.adapter.name)
     if name != "auto-mas-maaend-adapter":
@@ -121,23 +131,24 @@ if __name__ == "__main__":
             with closing(sqlite3.connect(root / "data/data.db")) as db, db:
                 db.execute("CREATE TABLE version(v text)")
                 db.execute("INSERT INTO version VALUES ('v2.2')")
+            wheels = [args.control]
             if installed:
-                subprocess.run(
-                    [
-                        "uv",
-                        "pip",
-                        "install",
-                        "--python",
-                        sys.executable,
-                        "--offline",
-                        "--no-deps",
-                        "--target",
-                        str(root / "plugins/pypi/site-packages"),
-                        args.adapter,
-                        args.interface,
-                    ],
-                    check=True,
-                )
+                wheels.extend((args.adapter, args.interface))
+            subprocess.run(
+                [
+                    "uv",
+                    "pip",
+                    "install",
+                    "--python",
+                    sys.executable,
+                    "--offline",
+                    "--no-deps",
+                    "--target",
+                    str(root / "plugins/pypi/site-packages"),
+                    *wheels,
+                ],
+                check=True,
+            )
             child = get_context("spawn").Process(
                 target=run_sample, args=(root, str(version) if installed else None)
             )

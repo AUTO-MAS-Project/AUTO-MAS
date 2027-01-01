@@ -73,10 +73,10 @@ const install = (entry: MarketEntryView) => {
     <section v-if="!firstLoad && featuredEntries.length" class="market-featured">
       <div class="market-featured-head">
         <div class="market-featured-title">
-          <span class="market-featured-badge">
+          <a-tag color="processing">
             <StarOutlined />
             <span>{{ t('core.plugins.featured.title') }}</span>
-          </span>
+          </a-tag>
           <span class="market-featured-hint">{{ t('core.plugins.featured.hint') }}</span>
         </div>
         <a-button
@@ -186,18 +186,6 @@ const install = (entry: MarketEntryView) => {
   align-items: center;
   flex-wrap: wrap;
   gap: 8px;
-}
-
-.market-featured-badge {
-  display: inline-flex;
-  padding: 2px 8px;
-  align-items: center;
-  gap: 4px;
-  border-radius: 6px;
-  background: var(--ant-color-bg-container);
-  color: var(--ant-color-primary);
-  font-size: 12px;
-  font-weight: 600;
 }
 
 .market-featured-hint {

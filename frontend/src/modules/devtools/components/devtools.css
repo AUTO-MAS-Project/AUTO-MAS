@@ -82,12 +82,10 @@
   display: block;
   max-width: 100%;
   padding: 0;
-  border: 0;
-  background: none;
-  color: var(--ant-color-primary);
+  height: auto;
+  white-space: normal;
   text-align: left;
   overflow-wrap: anywhere;
-  cursor: pointer;
   font-family: var(--font-monospace);
   font-size: 12px;
 }

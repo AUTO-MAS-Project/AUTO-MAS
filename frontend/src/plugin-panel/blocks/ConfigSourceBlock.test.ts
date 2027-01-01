@@ -16,11 +16,11 @@ vi.mock('vue-i18n', async () => {
   return { useI18n: () => ({ t: (key: string) => key, locale: ref('zh-CN') }) }
 })
 
-vi.mock('@/plugin-panel/widgets/GeneralConfigModeSelector.vue', async () => {
+vi.mock('@/plugin-panel/widgets/ConfigModeSelector.vue', async () => {
   const { defineComponent, h } = await import('vue')
   return {
     default: defineComponent({
-      name: 'GeneralConfigModeSelector',
+      name: 'ConfigModeSelector',
       props: {
         modelValue: { type: [Boolean, String], default: undefined },
         options: { type: Array, default: () => [] },

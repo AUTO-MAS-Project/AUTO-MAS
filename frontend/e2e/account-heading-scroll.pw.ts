@@ -1,9 +1,6 @@
 import { expect, test } from './fixtures'
 
-test('@account-heading-scroll keeps the General account name above game binding', async ({
-  app,
-  page,
-}) => {
+test('@account-heading-scroll keeps the account name above game binding', async ({ app, page }) => {
   const backend = `http://127.0.0.1:${process.env.AUTO_MAS_E2E_BACKEND_PORT ?? 36174}`
   const post = async (path: string, data: object) => {
     const response = await page.request.post(`${backend}${path}`, { data })
@@ -11,22 +8,22 @@ test('@account-heading-scroll keeps the General account name above game binding'
     expect(body.code, body.message).toBe(200)
     return body
   }
-  const { scriptId } = await post('/api/scripts/add', { type: 'General' })
+  const { scriptId } = await post('/api/scripts/add', { type: 'Sample' })
   try {
     await post('/api/scripts/update', { scriptId, data: { Game: { Enabled: true } } })
     const { userId } = await post('/api/scripts/user/add', { scriptId })
-    const accountName = 'General scroll test'
+    const accountName = 'Account scroll test'
     await post('/api/scripts/user/update', {
       scriptId,
       userId,
-      data: { Info: { Name: accountName }, game: { game_id: '-', device_id: '-' } },
+      data: { info: { name: accountName }, game: { game_id: '-', device_id: '-' } },
     })
 
-    await page.setViewportSize({ width: 700, height: 250 })
-    await app.goto(`/scripts/${scriptId}/users/${userId}/edit/general`)
+    await page.setViewportSize({ width: 900, height: 360 })
+    await app.goto(`/scripts/${scriptId}/users/${userId}/edit/plugin/Sample`)
     const heading = page.getByRole('heading', { name: accountName, exact: true })
     await expect(heading).toBeVisible()
-    const content = page.locator('.content-area')
+    const content = page.locator('.config-edit-shell__surface')
     const fields = content.locator('.game-binding-card').getByRole('combobox')
     await expect(fields).toHaveCount(2)
     await expect(fields.first()).toBeEnabled()
@@ -46,6 +43,7 @@ test('@account-heading-scroll keeps the General account name above game binding'
         content.evaluate(el => Math.abs(el.scrollHeight - el.clientHeight - el.scrollTop))
       )
       .toBeLessThanOrEqual(1)
+    await fields.first().scrollIntoViewIfNeeded()
     await expect(fields.first()).toBeInViewport()
     await expect(heading).toBeInViewport({ ratio: 1 })
     expect(

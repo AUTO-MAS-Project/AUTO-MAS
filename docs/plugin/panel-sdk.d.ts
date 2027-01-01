@@ -619,6 +619,10 @@ declare module '@auto-mas/blocks' {
     disabledReason?: string
   }
 
+  /** 由宿主发起或继续数据中心授权。只通知已登录用户名，未登录时为空字符串。 */
+  export const DataCenterAccount: DefineSetupFnComponent<{
+    onChange?: (username: string) => void
+  }>
   export const BasicInfoBlock: DefineSetupFnComponent<
     PanelProps & { heading?: BasicInfoHeading; extraFields?: Array<string | BasicInfoExtraField> },
     {},

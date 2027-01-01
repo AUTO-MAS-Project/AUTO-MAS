@@ -17,7 +17,7 @@ from app.execution_session import (
     windows_session,
 )
 from app.execution_session.errors import SessionConflict
-from app.execution_session.local_user_session import preview
+from app.execution_session.local_user_session import preview, preview_diagnostics
 from app.execution_session.local_user_session.provider import LocalUserSessionProvider
 from app.execution_session.local_user_session.settings import LocalSessionConfig
 from app.execution_session.types import CloseResult
@@ -171,6 +171,10 @@ async def test_bind_channel_publishes_only_after_credentials_are_saved(
         "cancel_confirmation",
         "disconnect",
         "owned_transport_eof",
+        "slow_login",
+        "slow_reconnect",
+        "login_timeout",
+        "reconnect_timeout",
         "stale_session",
         "ambiguous_session",
         "queue_window",
@@ -195,11 +199,31 @@ async def test_local_attach_controls_input_and_releases_only_the_current_preview
     reconnected = {4: preview.AccountSession(True, True, 19, 17)}
     if finish == "stale_session":
         previous = reconnected
-    if finish == "owned_transport_eof":
+    if finish in {
+        "owned_transport_eof",
+        "slow_login",
+        "login_timeout",
+        "cancel_confirmation",
+    }:
         previous = {}  # A newly established, not adopted, login.
     snapshots = iter([previous, reconnected])
+    # 首次查询尚未看到登录，推进时钟模拟 Windows 准备用户配置或重连。
+    elapsed = {
+        "slow_login": 119,
+        "login_timeout": 121,
+        "slow_reconnect": 9,
+        "reconnect_timeout": 11,
+    }.get(finish)
+    handshake = 40 if elapsed else 0
+    clock = loop.time
+    offset = 0
+    if elapsed:
+        monkeypatch.setattr(loop, "time", lambda: clock() + offset)
 
     def query(username):
+        nonlocal offset
+        if elapsed:
+            offset = handshake + elapsed
         if finish == "cancel_confirmation":
             loop.call_soon_threadsafe(queried.set)
             return previous
@@ -209,6 +233,7 @@ async def test_local_attach_controls_input_and_releases_only_the_current_preview
 
     monkeypatch.setattr(preview, "_parameters", lambda *args: (b"test\n", previous))
     monkeypatch.setattr(preview, "_account_sessions", query)
+    monkeypatch.setattr(preview_diagnostics, "login_diagnostics", lambda *args: {})
     monkeypatch.setattr(preview, "SESSION_POLL_INTERVAL", 0.01)
     if finish in {"stale_session", "ambiguous_session"}:
         monkeypatch.setattr(preview, "SESSION_CONFIRM_TIMEOUT", 0.3)
@@ -246,6 +271,8 @@ async def test_local_attach_controls_input_and_releases_only_the_current_preview
             )
             assert denied.json() == {"code": "local_session_mode_busy"}
             if finish != "cancel":
+                # 握手也占用申请会话的总时限，不能挤占登录确认时间。
+                offset = handshake
                 process.stdout.feed_data(b'{"state":"connected"}\n')
             if finish == "cancel_confirmation":
                 await asyncio.wait_for(queried.wait(), 3)
@@ -261,12 +288,20 @@ async def test_local_attach_controls_input_and_releases_only_the_current_preview
                     "phase"
                 ] == "idle"
                 return
-            attached = (await asyncio.wait_for(attaching, 3)).json()
-            if finish in {"stale_session", "ambiguous_session"}:
+            attached = (await asyncio.wait_for(attaching, (elapsed or 0) + 3)).json()
+            if finish in {
+                "stale_session",
+                "ambiguous_session",
+                "login_timeout",
+                "reconnect_timeout",
+            }:
                 assert attached == {"code": "local_preview_session_unverified"}
                 assert process.exited.is_set() and not manager.active
                 return
             assert attached["channels"][0]["controlMode"] == "manual"
+            if finish in {"slow_login", "slow_reconnect"}:
+                assert attached["channels"][0]["phase"] == "connected"
+                return
             if finish == "owned_transport_eof":
                 from unittest.mock import Mock
 

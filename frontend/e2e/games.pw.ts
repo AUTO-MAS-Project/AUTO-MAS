@@ -167,10 +167,12 @@ test.describe('@games game targets', () => {
     const deviceId = '54b0e3aa-5d95-42cc-905f-2f619491720f'
     const otherId = '20486298-6ca1-4e55-8f91-1fb8b009e7b7'
     const taskId = 'c80cf662-ea2f-40d3-8197-7b9f65dba1cc'
-    let active: 'show' | 'hide' | undefined
+    let active: string | undefined
     function hints(fields: string[], running?: string) {
       return fields.map(field => ({
         field,
+        component: 'button',
+        description: field === 'repair_cache' ? 'Repair cache' : undefined,
         editable: active === undefined,
         cancellable: false,
         state: running === field ? 'busy' : 'idle',
@@ -208,7 +210,14 @@ test.describe('@games game targets', () => {
                 data: {
                   [deviceId]: {
                     info: { name: 'First device', status: 0 },
-                    ui: { hints: { action: hints(['close', 'show', 'hide', 'minimize'], active) } },
+                    ui: {
+                      hints: {
+                        action: hints(
+                          ['close', 'show', 'hide', 'minimize', 'repair_cache'],
+                          active
+                        ),
+                      },
+                    },
                   },
                   [otherId]: {
                     info: { name: 'Other device', status: 1 },
@@ -227,8 +236,8 @@ test.describe('@games game targets', () => {
       expect(command.deviceId).toBe(deviceId)
       const [field] = Object.keys(command.data.action)
       expect(command.data).toEqual({ action: { [field]: true } })
-      expect(['show', 'hide']).toContain(field)
-      active = field as 'show' | 'hide'
+      expect(['show', 'hide', 'repair_cache']).toContain(field)
+      active = field
       return route.fulfill({ json: { code: 200, triggerTasks: { [`action.${field}`]: taskId } } })
     })
     await page.route('**/api/background_tasks/get', route =>
@@ -271,6 +280,15 @@ test.describe('@games game targets', () => {
     await expect(close).toBeDisabled()
     active = undefined
     await expect(open).toBeEnabled()
+    await expect(more).toHaveAttribute('aria-busy', 'false')
+
+    // 插件自定义命令从设备声明中取名，沿用同一入口、忙碌状态和互斥规则。
+    await more.click()
+    await page.getByRole('menuitem', { name: 'Repair cache', exact: true }).click()
+    await expect(more).toHaveAttribute('title', 'Repair cache')
+    await expect(close).toBeDisabled()
+    await expect(open).toBeDisabled()
+    active = undefined
     await expect(more).toHaveAttribute('aria-busy', 'false')
   })
 
@@ -375,8 +393,8 @@ test.describe('@games game targets', () => {
       data: { info: { name: 'Account override target' } },
     })
     const overrideId = second.order[0].uid
-    // SRC 只绑定托管级模拟器。用支持账号独立绑定的通用脚本验证覆盖关系。
-    const script = await post('/api/scripts/add', { type: 'General' })
+    // 使用同时支持托管、账号绑定的测试专项验证覆盖关系。
+    const script = await post('/api/scripts/add', { type: 'Sample' })
     const account = await post('/api/scripts/user/add', { scriptId: script.scriptId })
     await post('/api/scripts/update', {
       scriptId: script.scriptId,
@@ -387,7 +405,7 @@ test.describe('@games game targets', () => {
       userId: account.userId,
       data: { game: { game_id: overrideId, device_id: '-' } },
     })
-    await app.goto(`/scripts/${script.scriptId}/users/${account.userId}/edit/general`)
+    await app.goto(`/scripts/${script.scriptId}/users/${account.userId}/edit/plugin/Sample`)
     await expect(page.locator('.game-binding-card')).toContainText('Account override target')
     await app.evidence('games-account-override-dark')
     await post('/api/games/delete', { gameId: defaultId })

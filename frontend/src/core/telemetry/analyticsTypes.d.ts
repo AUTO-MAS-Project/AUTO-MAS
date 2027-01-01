@@ -12,7 +12,6 @@ export type AnalyticsPlanType =
   | 'MSSPlanConfig'
   | 'OkwwPlanConfig'
   | 'OkNtePlanConfig'
-  | 'UniversalPlanConfig'
   | 'multi'
   | 'unknown'
 
@@ -22,7 +21,6 @@ export type AnalyticsScriptType =
   | 'SRC'
   | 'MaaEnd'
   | 'HSR'
-  | 'General'
   | 'BAAH'
   | 'MaaFW'
   | 'M9A'

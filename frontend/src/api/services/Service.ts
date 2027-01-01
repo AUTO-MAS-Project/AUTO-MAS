@@ -18,8 +18,6 @@ import type { ConfigBackupRestoreOut } from '../models/ConfigBackupRestoreOut';
 import type { ConfigUpdateOut } from '../models/ConfigUpdateOut';
 import type { CoreUpgradePrecheckIn } from '../models/CoreUpgradePrecheckIn';
 import type { CoreUpgradePrecheckOut } from '../models/CoreUpgradePrecheckOut';
-import type { DetectProjectIn } from '../models/DetectProjectIn';
-import type { DetectProjectOut } from '../models/DetectProjectOut';
 import type { DispatchIn } from '../models/DispatchIn';
 import type { DownloadAcquireIn } from '../models/DownloadAcquireIn';
 import type { DownloadAcquireOut } from '../models/DownloadAcquireOut';
@@ -56,10 +54,7 @@ import type { HistorySearchOut } from '../models/HistorySearchOut';
 import type { HomeResourceStagesOut } from '../models/HomeResourceStagesOut';
 import type { I18nLocalesOut } from '../models/I18nLocalesOut';
 import type { I18nMessagesOut } from '../models/I18nMessagesOut';
-import type { ImportProjectIn } from '../models/ImportProjectIn';
 import type { InfoOut } from '../models/InfoOut';
-import type { LogPreviewIn } from '../models/LogPreviewIn';
-import type { LogPreviewOut } from '../models/LogPreviewOut';
 import type { NoticeOut } from '../models/NoticeOut';
 import type { NotifyChannelsOut } from '../models/NotifyChannelsOut';
 import type { OutBase } from '../models/OutBase';
@@ -113,12 +108,9 @@ import type { ScriptGetOut } from '../models/ScriptGetOut';
 import type { ScriptLockIn } from '../models/ScriptLockIn';
 import type { ScriptLockOut } from '../models/ScriptLockOut';
 import type { ScriptReorderIn } from '../models/ScriptReorderIn';
-import type { ScriptShareInspectIn } from '../models/ScriptShareInspectIn';
 import type { ScriptStatusOverviewOut } from '../models/ScriptStatusOverviewOut';
-import type { ScriptTemplateImportIn } from '../models/ScriptTemplateImportIn';
 import type { ScriptTypesOut } from '../models/ScriptTypesOut';
 import type { ScriptUpdateIn } from '../models/ScriptUpdateIn';
-import type { ScriptUploadIn } from '../models/ScriptUploadIn';
 import type { SettingGetOut } from '../models/SettingGetOut';
 import type { SettingMirrorCdkIn } from '../models/SettingMirrorCdkIn';
 import type { SettingMirrorCdkOut } from '../models/SettingMirrorCdkOut';
@@ -126,16 +118,18 @@ import type { SettingUpdateIn } from '../models/SettingUpdateIn';
 import type { ShareAppearanceCategoryIn } from '../models/ShareAppearanceCategoryIn';
 import type { ShareAppearanceCoverIn } from '../models/ShareAppearanceCoverIn';
 import type { ShareAppearanceCoverOut } from '../models/ShareAppearanceCoverOut';
-import type { ShareAppearanceDescriptionIn } from '../models/ShareAppearanceDescriptionIn';
-import type { ShareAppearanceDescriptionOut } from '../models/ShareAppearanceDescriptionOut';
 import type { ShareAppearanceMineOut } from '../models/ShareAppearanceMineOut';
 import type { ShareAppearanceUploadIn } from '../models/ShareAppearanceUploadIn';
 import type { ShareAppearanceUploadOut } from '../models/ShareAppearanceUploadOut';
 import type { ShareAppearanceUploadsOut } from '../models/ShareAppearanceUploadsOut';
 import type { ShareAuthStatusOut } from '../models/ShareAuthStatusOut';
-import type { ShareInspectOut } from '../models/ShareInspectOut';
-import type { ShareTemplateListIn } from '../models/ShareTemplateListIn';
-import type { ShareTemplateListOut } from '../models/ShareTemplateListOut';
+import type { ShareCategoriesOut } from '../models/ShareCategoriesOut';
+import type { ShareFileDescriptionIn } from '../models/ShareFileDescriptionIn';
+import type { ShareFileDescriptionOut } from '../models/ShareFileDescriptionOut';
+import type { ShareFileIn } from '../models/ShareFileIn';
+import type { ShareFilesIn } from '../models/ShareFilesIn';
+import type { ShareFilesOut } from '../models/ShareFilesOut';
+import type { ShareVersionsOut } from '../models/ShareVersionsOut';
 import type { TaskboardArchiveIn } from '../models/TaskboardArchiveIn';
 import type { TaskboardDoneAtIn } from '../models/TaskboardDoneAtIn';
 import type { TaskboardSelectionIn } from '../models/TaskboardSelectionIn';
@@ -160,8 +154,6 @@ import type { ToolGetIn } from '../models/ToolGetIn';
 import type { ToolGetOut } from '../models/ToolGetOut';
 import type { ToolListOut } from '../models/ToolListOut';
 import type { ToolUpdateIn } from '../models/ToolUpdateIn';
-import type { UniversalPlanStateIn } from '../models/UniversalPlanStateIn';
-import type { UniversalPlanStateOut } from '../models/UniversalPlanStateOut';
 import type { UserConfigDirIn } from '../models/UserConfigDirIn';
 import type { UserConfigDirOut } from '../models/UserConfigDirOut';
 import type { UserCreateIn } from '../models/UserCreateIn';
@@ -1244,30 +1236,6 @@ export class Service {
         });
     }
     /**
-     * Preview General Log
-     * @param requestBody
-     * @param xMasLocalTool
-     * @returns LogPreviewOut Successful Response
-     * @throws ApiError
-     */
-    public static previewGeneralLogApiScriptsGeneralLogPreviewPost(
-        requestBody: LogPreviewIn,
-        xMasLocalTool?: (string | null),
-    ): CancelablePromise<LogPreviewOut> {
-        return __request(OpenAPI, {
-            method: 'POST',
-            url: '/api/scripts/general/log-preview',
-            headers: {
-                'X-MAS-Local-Tool': xMasLocalTool,
-            },
-            body: requestBody,
-            mediaType: 'application/json',
-            errors: {
-                422: `Validation Error`,
-            },
-        });
-    }
-    /**
      * 读取脚本的项目图标
      * @param scriptId
      * @returns any Successful Response
@@ -1318,44 +1286,6 @@ export class Service {
         return __request(OpenAPI, {
             method: 'POST',
             url: '/api/scripts/creation/reuse-project',
-            body: requestBody,
-            mediaType: 'application/json',
-            errors: {
-                422: `Validation Error`,
-            },
-        });
-    }
-    /**
-     * 从通用脚本的项目提示导入项目
-     * @param requestBody
-     * @returns OutBase Successful Response
-     * @throws ApiError
-     */
-    public static importHintedProjectApiScriptsProjectHintImportPost(
-        requestBody: ImportProjectIn,
-    ): CancelablePromise<OutBase> {
-        return __request(OpenAPI, {
-            method: 'POST',
-            url: '/api/scripts/project-hint/import',
-            body: requestBody,
-            mediaType: 'application/json',
-            errors: {
-                422: `Validation Error`,
-            },
-        });
-    }
-    /**
-     * 检查通用脚本目录是否能导入为项目
-     * @param requestBody
-     * @returns DetectProjectOut Successful Response
-     * @throws ApiError
-     */
-    public static detectHintedProjectApiScriptsProjectHintDetectPost(
-        requestBody: DetectProjectIn,
-    ): CancelablePromise<DetectProjectOut> {
-        return __request(OpenAPI, {
-            method: 'POST',
-            url: '/api/scripts/project-hint/detect',
             body: requestBody,
             mediaType: 'application/json',
             errors: {
@@ -1547,63 +1477,6 @@ export class Service {
         return __request(OpenAPI, {
             method: 'POST',
             url: '/api/scripts/webhook/delete',
-            body: requestBody,
-            mediaType: 'application/json',
-            errors: {
-                422: `Validation Error`,
-            },
-        });
-    }
-    /**
-     * 从配置中心导入托管配置
-     * @param requestBody
-     * @returns OutBase Successful Response
-     * @throws ApiError
-     */
-    public static importScriptFromWebApiScriptsImportWebPost(
-        requestBody: ScriptTemplateImportIn,
-    ): CancelablePromise<OutBase> {
-        return __request(OpenAPI, {
-            method: 'POST',
-            url: '/api/scripts/import/web',
-            body: requestBody,
-            mediaType: 'application/json',
-            errors: {
-                422: `Validation Error`,
-            },
-        });
-    }
-    /**
-     * 分享前检查托管配置中的隐私风险
-     * @param requestBody
-     * @returns ShareInspectOut Successful Response
-     * @throws ApiError
-     */
-    public static inspectScriptShareApiScriptsShareInspectPost(
-        requestBody: ScriptShareInspectIn,
-    ): CancelablePromise<ShareInspectOut> {
-        return __request(OpenAPI, {
-            method: 'POST',
-            url: '/api/scripts/share/inspect',
-            body: requestBody,
-            mediaType: 'application/json',
-            errors: {
-                422: `Validation Error`,
-            },
-        });
-    }
-    /**
-     * 分享托管配置到配置中心
-     * @param requestBody
-     * @returns OutBase Successful Response
-     * @throws ApiError
-     */
-    public static uploadScriptToWebApiScriptsUploadWebPost(
-        requestBody: ScriptUploadIn,
-    ): CancelablePromise<OutBase> {
-        return __request(OpenAPI, {
-            method: 'POST',
-            url: '/api/scripts/Upload/web',
             body: requestBody,
             mediaType: 'application/json',
             errors: {
@@ -1833,25 +1706,6 @@ export class Service {
         return __request(OpenAPI, {
             method: 'POST',
             url: '/api/plan/order',
-            body: requestBody,
-            mediaType: 'application/json',
-            errors: {
-                422: `Validation Error`,
-            },
-        });
-    }
-    /**
-     * 查询通用脚本计划表已配置的日期
-     * @param requestBody
-     * @returns UniversalPlanStateOut Successful Response
-     * @throws ApiError
-     */
-    public static getUniversalPlanStateApiPlanUniversalStatePost(
-        requestBody: UniversalPlanStateIn,
-    ): CancelablePromise<UniversalPlanStateOut> {
-        return __request(OpenAPI, {
-            method: 'POST',
-            url: '/api/plan/universal-state',
             body: requestBody,
             mediaType: 'application/json',
             errors: {
@@ -2820,26 +2674,7 @@ export class Service {
         });
     }
     /**
-     * 获取配置中心已发布的通用脚本配置
-     * @param requestBody
-     * @returns ShareTemplateListOut Successful Response
-     * @throws ApiError
-     */
-    public static listShareTemplatesApiShareTemplatesPost(
-        requestBody: ShareTemplateListIn,
-    ): CancelablePromise<ShareTemplateListOut> {
-        return __request(OpenAPI, {
-            method: 'POST',
-            url: '/api/share/templates',
-            body: requestBody,
-            mediaType: 'application/json',
-            errors: {
-                422: `Validation Error`,
-            },
-        });
-    }
-    /**
-     * 获取配置中心授权状态
+     * 获取AUTO-MAS 数据中心授权状态
      * @returns ShareAuthStatusOut Successful Response
      * @throws ApiError
      */
@@ -2850,7 +2685,7 @@ export class Service {
         });
     }
     /**
-     * 发起配置中心浏览器授权
+     * 发起AUTO-MAS 数据中心浏览器授权
      * @returns ShareAuthStatusOut Successful Response
      * @throws ApiError
      */
@@ -2861,18 +2696,67 @@ export class Service {
         });
     }
     /**
-     * 轮询配置中心授权结果
+     * 退出本机数据中心账号
      * @returns ShareAuthStatusOut Successful Response
      * @throws ApiError
      */
-    public static pollShareAuthApiShareAuthPollPost(): CancelablePromise<ShareAuthStatusOut> {
+    public static logoutShareAuthApiShareAuthLogoutPost(): CancelablePromise<ShareAuthStatusOut> {
         return __request(OpenAPI, {
             method: 'POST',
-            url: '/api/share/auth/poll',
+            url: '/api/share/auth/logout',
         });
     }
     /**
-     * 取消等待中的配置中心授权
+     * 获取数据中心项目的资源分类
+     * @returns ShareCategoriesOut Successful Response
+     * @throws ApiError
+     */
+    public static listShareCategoriesApiShareFilesCategoriesPost(): CancelablePromise<ShareCategoriesOut> {
+        return __request(OpenAPI, {
+            method: 'POST',
+            url: '/api/share/files/categories',
+        });
+    }
+    /**
+     * 分页查询本人共享的资源
+     * @param requestBody
+     * @returns ShareFilesOut Successful Response
+     * @throws ApiError
+     */
+    public static listShareFilesApiShareFilesMinePost(
+        requestBody: ShareFilesIn,
+    ): CancelablePromise<ShareFilesOut> {
+        return __request(OpenAPI, {
+            method: 'POST',
+            url: '/api/share/files/mine',
+            body: requestBody,
+            mediaType: 'application/json',
+            errors: {
+                422: `Validation Error`,
+            },
+        });
+    }
+    /**
+     * 查看本人共享资源的版本记录及审核意见
+     * @param requestBody
+     * @returns ShareVersionsOut Successful Response
+     * @throws ApiError
+     */
+    public static listShareVersionsApiShareFilesVersionsPost(
+        requestBody: ShareFileIn,
+    ): CancelablePromise<ShareVersionsOut> {
+        return __request(OpenAPI, {
+            method: 'POST',
+            url: '/api/share/files/versions',
+            body: requestBody,
+            mediaType: 'application/json',
+            errors: {
+                422: `Validation Error`,
+            },
+        });
+    }
+    /**
+     * 取消等待中的AUTO-MAS 数据中心授权
      * @returns ShareAuthStatusOut Successful Response
      * @throws ApiError
      */
@@ -2883,7 +2767,7 @@ export class Service {
         });
     }
     /**
-     * 上传外观包到分享站
+     * 上传外观包到AUTO-MAS 数据中心
      * @param requestBody
      * @returns ShareAppearanceUploadOut Successful Response
      * @throws ApiError
@@ -2921,7 +2805,7 @@ export class Service {
         });
     }
     /**
-     * 获取当前账号在分享站上的全部外观
+     * 获取当前账号在AUTO-MAS 数据中心上的全部外观
      * @param requestBody
      * @returns ShareAppearanceMineOut Successful Response
      * @throws ApiError
@@ -2959,17 +2843,17 @@ export class Service {
         });
     }
     /**
-     * 修改自己外观的描述
+     * 修改自己共享的资源描述
      * @param requestBody
-     * @returns ShareAppearanceDescriptionOut Successful Response
+     * @returns ShareFileDescriptionOut Successful Response
      * @throws ApiError
      */
-    public static updateMyShareAppearanceDescriptionApiShareAppearanceDescriptionPost(
-        requestBody: ShareAppearanceDescriptionIn,
-    ): CancelablePromise<ShareAppearanceDescriptionOut> {
+    public static updateMyShareFileDescriptionApiShareFilesDescriptionPost(
+        requestBody: ShareFileDescriptionIn,
+    ): CancelablePromise<ShareFileDescriptionOut> {
         return __request(OpenAPI, {
             method: 'POST',
-            url: '/api/share/appearance/description',
+            url: '/api/share/files/description',
             body: requestBody,
             mediaType: 'application/json',
             errors: {

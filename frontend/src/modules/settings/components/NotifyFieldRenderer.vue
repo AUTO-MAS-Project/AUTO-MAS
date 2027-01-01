@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { QuestionCircleOutlined } from '@ant-design/icons-vue'
+import FieldLabelWithHint from '@/shared/ui/FieldLabelWithHint.vue'
 import type { NotifyChannelFieldOut } from '@/api/models/NotifyChannelFieldOut'
 import { normalizeControl } from '../notifyChannelView'
 
@@ -42,16 +42,13 @@ const onInputSave = (event: FocusEvent) => {
 
 <template>
   <div class="field-item" :class="{ inline }">
-    <div class="field-label-wrapper">
-      <span class="field-label">{{ t(field.labelKey) }}</span>
-      <a-tooltip
-        v-if="field.tipKey"
-        :title="t(field.tipKey)"
-        :get-popup-container="getPopupContainer"
-      >
-        <QuestionCircleOutlined class="help-icon" />
-      </a-tooltip>
-    </div>
+    <a-config-provider :get-popup-container="getPopupContainer">
+      <FieldLabelWithHint
+        :text="t(field.labelKey)"
+        :hint="field.tipKey ? t(field.tipKey) : undefined"
+        variant="form"
+      />
+    </a-config-provider>
 
     <a-switch
       v-if="control === 'bool'"
@@ -120,22 +117,5 @@ const onInputSave = (event: FocusEvent) => {
 .field-item.inline > :deep(.ant-input-number) {
   flex: 0 0 auto;
   width: 180px;
-}
-
-.field-label-wrapper {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-
-.field-label {
-  font-weight: 500;
-  color: var(--ant-color-text);
-  font-size: 14px;
-}
-
-.help-icon {
-  color: var(--ant-color-text-secondary);
-  font-size: 14px;
 }
 </style>

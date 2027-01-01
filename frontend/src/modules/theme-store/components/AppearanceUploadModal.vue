@@ -28,7 +28,7 @@ import {
   type UploadSubmissionMode,
 } from '../uploadPrecheck'
 import type { MyAppearanceStore } from '../useMyAppearances'
-import type { ShareAccount } from '../useShareAccount'
+import type { ShareAccount } from '@/core/config/useShareAccount'
 import AppearanceUploadEditStep from './AppearanceUploadEditStep.vue'
 import UploadPreviewStep from './UploadPreviewStep.vue'
 
@@ -310,6 +310,7 @@ const submit = async (): Promise<void> => {
   submitting.value = true
   try {
     const result = await uploadAppearance({
+      username: accountState.value.username,
       categoryKey: props.categoryKey,
       zipPath: zipPath.value,
       displayName: updating.value ? '' : form.displayName.trim(),
@@ -424,7 +425,6 @@ watch(authorized, isAuthorized => {
     <AppearanceUploadEditStep
       v-if="step === 'edit'"
       :authorized="authorized"
-      :account="account"
       :category="resolvedCategory"
       :allow-category-change="allowCategoryChange ?? false"
       :submitting="submitting"

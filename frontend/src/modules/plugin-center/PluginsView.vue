@@ -115,8 +115,6 @@ const installedCategoryOptions = computed(() =>
     value,
     label: t(INSTALLED_CATEGORY_LABELS[value]),
     count: installedCategoryCounts.value[value],
-    active: installedCategory.value === value,
-    pick: () => (installedCategory.value = value),
   }))
 )
 watch(installedCategoryOptions, options => {
@@ -199,11 +197,11 @@ watch(
             <template #tab>
               <span class="plugin-center-tab">
                 <span>{{ t(`core.plugins.tab.${item.value}`) }}</span>
-                <span
-                  v-if="item.payload.count !== null && item.payload.count !== undefined"
-                  class="plugin-center-tab-badge"
-                  :class="{ 'is-accent': item.payload.accent }"
-                  >{{ item.payload.count }}</span
+                <a-tag
+                  v-if="item.payload.count != null"
+                  :color="item.payload.accent ? 'processing' : undefined"
+                  class="plugin-center-tab-tag"
+                  >{{ item.payload.count }}</a-tag
                 >
               </span>
             </template>
@@ -242,18 +240,17 @@ watch(
       <div class="plugin-center">
         <div v-if="tab !== 'updates'" class="plugin-center-toolbar">
           <div v-if="tab === 'installed'" class="plugin-center-filters">
-            <button
+            <a-button
               v-for="option in installedCategoryOptions"
               :key="option.value"
-              type="button"
-              class="plugin-filter-pill"
-              :class="{ 'is-active': option.active }"
-              :aria-pressed="option.active"
-              @click="option.pick()"
+              size="small"
+              shape="round"
+              :type="installedCategory === option.value ? 'primary' : 'default'"
+              :aria-pressed="installedCategory === option.value"
+              @click="installedCategory = option.value"
             >
-              <span>{{ option.label }}</span>
-              <span class="plugin-filter-pill-count">{{ option.count }}</span>
-            </button>
+              {{ option.label }} ({{ option.count }})
+            </a-button>
           </div>
           <div v-else class="plugin-center-filters">
             <a-select
@@ -326,24 +323,8 @@ watch(
   gap: 6px;
 }
 
-.plugin-center-tab-badge {
-  display: inline-flex;
-  min-width: 18px;
-  height: 18px;
-  padding: 0 5px;
-  align-items: center;
-  justify-content: center;
-  border-radius: 999px;
-  background: var(--ant-color-fill-secondary);
-  color: var(--ant-color-text-secondary);
-  font-family: var(--font-monospace);
-  font-size: 11px;
-  line-height: 1;
-}
-
-.plugin-center-tab-badge.is-accent {
-  background: var(--ant-color-primary);
-  color: #fff;
+.plugin-center-tab-tag {
+  margin-inline-end: 0;
 }
 
 .plugin-center-toolbar {
@@ -359,42 +340,6 @@ watch(
   align-items: center;
   flex-wrap: wrap;
   gap: 6px;
-}
-
-.plugin-filter-pill {
-  display: inline-flex;
-  padding: 4px 12px;
-  align-items: center;
-  gap: 5px;
-  border: 1px solid transparent;
-  border-radius: 999px;
-  background: var(--ant-color-fill-tertiary);
-  color: var(--ant-color-text-secondary);
-  font-size: 12px;
-  font-weight: 500;
-  line-height: 20px;
-  cursor: pointer;
-  transition:
-    background-color 0.15s,
-    color 0.15s,
-    border-color 0.15s;
-}
-
-.plugin-filter-pill-count {
-  font-family: var(--font-monospace);
-  font-size: 11px;
-  opacity: 0.72;
-}
-
-.plugin-filter-pill:hover {
-  background: var(--ant-color-fill-secondary);
-  color: var(--ant-color-text);
-}
-
-.plugin-filter-pill.is-active {
-  border-color: var(--ant-color-primary-border);
-  background: var(--ant-color-primary-bg);
-  color: var(--ant-color-primary);
 }
 
 .plugin-center-controls {

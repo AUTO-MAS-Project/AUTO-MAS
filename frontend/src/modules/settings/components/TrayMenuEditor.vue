@@ -1,8 +1,9 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
-import { EditOutlined, QuestionCircleOutlined } from '@ant-design/icons-vue'
+import { EditOutlined } from '@ant-design/icons-vue'
 import { useI18n } from 'vue-i18n'
 import { DEFAULT_TRAY_ITEMS, TRAY_ACTION_OPTIONS, type TrayMenuItem } from '@/core/types/tray'
+import FieldLabelWithHint from '@/shared/ui/FieldLabelWithHint.vue'
 import SettingRow from '@/shared/ui/SettingRow.vue'
 import TrayMenuDialog from './TrayMenuDialog.vue'
 
@@ -69,12 +70,11 @@ onBeforeUnmount(() => {
 <template>
   <SettingRow :aria-busy="loading">
     <template #label>
-      <span class="tray-menu-label">
-        {{ t('core.setting.tray.section') }}
-        <a-tooltip :title="t('core.setting.tray.sectionTip')" :trigger="['hover', 'focus']">
-          <QuestionCircleOutlined class="tray-menu-hint" tabindex="0" />
-        </a-tooltip>
-      </span>
+      <FieldLabelWithHint
+        :text="t('core.setting.tray.section')"
+        :hint="t('core.setting.tray.sectionTip')"
+        variant="form"
+      />
       <p
         class="tray-menu-description"
         :class="{ 'tray-menu-description--error': loadFailed }"
@@ -102,26 +102,6 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
-.tray-menu-label {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  color: var(--ant-color-text);
-  font-size: 14px;
-  font-weight: 600;
-}
-
-.tray-menu-hint {
-  color: var(--ant-color-text-quaternary);
-  font-size: 14px;
-  cursor: help;
-}
-
-.tray-menu-hint:hover,
-.tray-menu-hint:focus-visible {
-  color: var(--ant-color-primary);
-}
-
 .tray-menu-description {
   flex-basis: 100%;
   margin: 2px 0 0;

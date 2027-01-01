@@ -5,10 +5,10 @@
     :body-style="{ padding: 0 }"
   >
     <section class="quick-actions" :aria-label="t('core.home.quick.aria')">
-      <button
+      <a-button
         v-for="action in quickActions"
         :key="action.path"
-        type="button"
+        type="text"
         class="quick-action"
         @click="navigateTo(action.path)"
       >
@@ -19,7 +19,7 @@
           <span class="quick-action-title">{{ action.title }}</span>
           <span class="quick-action-desc">{{ action.description }}</span>
         </span>
-      </button>
+      </a-button>
     </section>
   </a-card>
 </template>
@@ -88,28 +88,8 @@ const quickActions = computed(() => [
   align-items: center;
   gap: 14px;
   text-align: left;
-  color: var(--ant-color-text);
-  background: transparent;
-  border: none;
-  border-right: 1px solid var(--ant-color-border-secondary);
-  cursor: pointer;
-  transition:
-    color 0.16s ease,
-    transform 0.16s ease;
-}
-
-.quick-action:last-child {
-  border-right: none;
-}
-
-.quick-action:hover {
-  color: var(--ant-color-primary);
-  transform: translateY(-1px);
-}
-
-.quick-action:focus-visible {
-  outline: 2px solid var(--ant-color-primary);
-  outline-offset: 2px;
+  height: auto;
+  white-space: normal;
 }
 
 .quick-action-icon {
@@ -148,51 +128,18 @@ const quickActions = computed(() => [
   .quick-actions {
     grid-template-columns: repeat(3, minmax(0, 1fr));
   }
-
-  .quick-action:nth-child(3n) {
-    border-right: none;
-  }
-
-  .quick-action:nth-child(n + 4) {
-    border-top: 1px solid var(--ant-color-border-secondary);
-  }
 }
-
 @media (max-width: 800px) {
   .quick-actions {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
-
-  .quick-action:nth-child(2n) {
-    border-right: none;
-  }
-
-  .quick-action:nth-child(3n) {
-    border-right: 1px solid var(--ant-color-border-secondary);
-  }
-
-  .quick-action:nth-child(n + 3) {
-    border-top: 1px solid var(--ant-color-border-secondary);
-  }
 }
-
 @media (max-width: 560px) {
   .quick-actions {
     grid-template-columns: 1fr;
   }
-
   .quick-action {
     min-height: 82px;
-    border-right: none;
-    border-top: 1px solid var(--ant-color-border-secondary);
-  }
-
-  .quick-action:nth-child(3n) {
-    border-right: none;
-  }
-
-  .quick-action:first-child {
-    border-top: none;
   }
 }
 </style>

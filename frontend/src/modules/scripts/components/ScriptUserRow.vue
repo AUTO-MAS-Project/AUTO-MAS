@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import DragHandle from '@/core/ui/DragHandle.vue'
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { message } from 'ant-design-vue'
@@ -83,28 +84,28 @@ const getPasswordDisplayText = (user: ScriptListUser): string => {
 </script>
 <template>
   <div :key="user.id" class="user-item" :class="{ 'is-disabled': user.info.enabled === false }">
-    <span
-      class="user-drag-handle"
-      :title="t('core.comp.dragReorder')"
-      :aria-label="t('core.comp.dragReorder')"
-    >
-      <span class="script-drag-dots" aria-hidden="true"></span>
-    </span>
+    <DragHandle class="user-drag-handle" :title="t('core.comp.dragReorder')" />
     <div class="user-info">
       <div class="user-details-row">
         <div class="user-name-section">
           <span class="user-name">{{ user.info.name }}</span>
-          <a-tag v-if="user.showAccount" class="clickable-tag" @click="handleUserIdClick(user)">
+          <a-button
+            v-if="user.showAccount"
+            type="link"
+            size="small"
+            @click="handleUserIdClick(user)"
+          >
             {{ getUserIdDisplayText(user) }}
-          </a-tag>
+          </a-button>
 
-          <a-tag
+          <a-button
             v-if="user.info.password !== undefined"
-            class="clickable-tag"
+            type="link"
+            size="small"
             @click="handlePasswordClick(user)"
           >
             {{ getPasswordDisplayText(user) }}
-          </a-tag>
+          </a-button>
 
           <span v-if="getUserConfigSummary(user)" class="user-config-summary">
             {{ getUserConfigSummary(user) }}
@@ -160,4 +161,3 @@ const getPasswordDisplayText = (user: ScriptListUser): string => {
   </div>
 </template>
 <style scoped src="./scriptUserRow.css"></style>
-<style scoped src="./scriptListDrag.css"></style>

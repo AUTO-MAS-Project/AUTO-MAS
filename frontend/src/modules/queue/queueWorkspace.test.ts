@@ -12,7 +12,7 @@ import {
 } from './queueFormat'
 import { normalizeQueueItems, normalizeQueueTimeSets } from './queueNormalize'
 import { resolveScriptIcon } from './useQueueScripts'
-import { SCRIPT_METADATA } from '@/core/scripts/scriptMetadata'
+import { DEFAULT_SCRIPT_ICON, SCRIPT_METADATA } from '@/core/scripts/scriptMetadata'
 import { maafwUsesProjectIcon } from '@/core/scripts/maafwFamily'
 
 const t = (key: string, params?: Record<string, unknown>) => {
@@ -179,27 +179,27 @@ describe('resolveScriptIcon & maafwUsesProjectIcon', () => {
     expect(maafwUsesProjectIcon(undefined)).toBe(false)
 
     expect(resolveScriptIcon('s-gen', 'General')).toEqual({
-      iconUrl: SCRIPT_METADATA.General.logo,
-      fallbackIconUrl: SCRIPT_METADATA.General.logo,
+      iconUrl: DEFAULT_SCRIPT_ICON,
+      fallbackIconUrl: DEFAULT_SCRIPT_ICON,
     })
     expect(resolveScriptIcon('s-hsr', 'HSR')).toEqual({
       iconUrl: SCRIPT_METADATA.HSR.logo,
-      fallbackIconUrl: SCRIPT_METADATA.General.logo,
+      fallbackIconUrl: DEFAULT_SCRIPT_ICON,
     })
     expect(resolveScriptIcon('s-m9a', 'M9A')).toEqual({
       iconUrl: SCRIPT_METADATA.M9A.logo,
-      fallbackIconUrl: SCRIPT_METADATA.General.logo,
+      fallbackIconUrl: DEFAULT_SCRIPT_ICON,
     })
     expect(resolveScriptIcon('s-mss', 'MSS')).toEqual({
       iconUrl: SCRIPT_METADATA.MSS.logo,
-      fallbackIconUrl: SCRIPT_METADATA.General.logo,
+      fallbackIconUrl: DEFAULT_SCRIPT_ICON,
     })
     const maafw = resolveScriptIcon('s-mfw', 'MaaFW')
     expect(maafw.iconUrl).toContain('/api/scripts/project-icon?scriptId=s-mfw')
     expect(maafw.fallbackIconUrl).toBe(SCRIPT_METADATA.MaaFW.logo)
     expect(resolveScriptIcon('s-custom', 'CustomPlugin')).toEqual({
-      iconUrl: SCRIPT_METADATA.General.logo,
-      fallbackIconUrl: SCRIPT_METADATA.General.logo,
+      iconUrl: DEFAULT_SCRIPT_ICON,
+      fallbackIconUrl: DEFAULT_SCRIPT_ICON,
     })
   })
 })

@@ -9,7 +9,7 @@ import { useTheme } from '@/core/appearance/useTheme'
 import { useAppearanceTryOnStore } from '@/core/appearance/appearanceTryOn'
 
 import { translate as t } from '@/core/i18n'
-import { formatBackendDateTime } from '@/core/i18n/dateDisplay'
+import { formatDataCenterTime } from '@/core/i18n/dateDisplay'
 import type {
   OnlineAppearanceInstallOptions,
   OnlineAppearanceInstallOutcome,
@@ -79,9 +79,9 @@ export function formatPrepareProgressText(
   })
 }
 
-// 时间来自分享站，按本机时区展示
+// 和设置页的版本记录使用同一显示时区。
 export function formatOnlineAppearanceTime(value: string): string {
-  return value ? formatBackendDateTime(value) : t('core.themeStore.unknownTime')
+  return value ? formatDataCenterTime(value) : t('core.themeStore.unknownTime')
 }
 
 export function pickDefaultVersion(
@@ -180,7 +180,7 @@ export function useOnlineAppearance(options: {
   )
 
   // 封面按「file_key@版本」缓存在本页会话里，条数有上限；主进程另有一层缓存，翻页回来不会重复下载。
-  // 一次最多并发 3 张，列表很长时也不会把分享站一下打满；重新加载列表时旧列表没开始的封面作废。
+  // 一次最多并发 3 张，列表很长时也不会把数据中心一下打满；重新加载列表时旧列表没开始的封面作废。
   const coverLoader = createCoverLoader({
     limit: ONLINE_APPEARANCE_COVER_CACHE_LIMIT,
     concurrency: ONLINE_APPEARANCE_COVER_CONCURRENCY,

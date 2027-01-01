@@ -21,7 +21,6 @@ const script = [
   'SRC',
   'MaaEnd',
   'HSR',
-  'General',
   'BAAH',
   'MaaFW',
   'M9A',
@@ -67,7 +66,6 @@ const plan = [
   'MSSPlanConfig',
   'OkwwPlanConfig',
   'OkNtePlanConfig',
-  'UniversalPlanConfig',
   'multi',
   'unknown',
 ] as const

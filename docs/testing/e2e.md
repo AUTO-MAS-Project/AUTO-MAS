@@ -206,16 +206,9 @@ test.describe('@my-feature', () => {
 - 调度初始状态读 `GET /api/dispatch/runtime-snapshot`，增量走 WebSocket，终态查 `GET /api/dispatch/task/{task_id}`。
 - 禁止将密码、Cookie、Token 或未检查的完整 `real/` 报告直接贴入 PR；真实模式只分享经过人工检查的精选截图与 `real-e2e-summary.json` 关键字段。
 
-### PR 验证记录模板
+### PR 验证记录
 
-```text
-- E2E 场景：<验证的用户功能与路径>
-- 命令：`<实际执行的命令>`
-- Commit：`<完整 SHA>`；工作区：<clean / dirty（说明差异）>
-- 结果：<通过/失败/未运行及实际观察>
-- 证据：<截图和/或 real-e2e-summary.json 路径>
-- 限制：<未覆盖场景、环境前置条件或无>
-```
+按[开发规范的验证记录](https://doc.auto-mas.top/developer/getting-start/development-specifications.html#pr-验证记录)写清实际跑通的场景和未测范围。浏览器测试和 `@real` 分开说。真实流程只附核对过的脱敏证据，命令和环境可折叠。
 
 ## 常见失败排查
 

@@ -150,20 +150,15 @@ const copyAllInfo = async () => {
         </SectionCard>
 
         <SectionCard :title="t('core.setting.others.appSection')" :icon="InfoCircleOutlined">
-          <dl class="info-grid">
-            <div class="info-item">
-              <dt>{{ t('core.setting.others.appName') }}</dt>
-              <dd>AUTO-MAS</dd>
-            </div>
-            <div class="info-item">
-              <dt>{{ t('core.setting.others.developer') }}</dt>
-              <dd>AUTO-MAS Team</dd>
-            </div>
-            <div class="info-item">
-              <dt>{{ t('core.setting.others.license') }}</dt>
-              <dd>AGPL-3.0</dd>
-            </div>
-          </dl>
+          <a-descriptions :column="1" size="small"
+            ><a-descriptions-item :label="t('core.setting.others.appName')"
+              >AUTO-MAS</a-descriptions-item
+            ><a-descriptions-item :label="t('core.setting.others.developer')"
+              >AUTO-MAS Team</a-descriptions-item
+            ><a-descriptions-item :label="t('core.setting.others.license')"
+              >AGPL-3.0</a-descriptions-item
+            ></a-descriptions
+          >
         </SectionCard>
       </aside>
     </div>
@@ -307,31 +302,6 @@ const copyAllInfo = async () => {
   align-self: center;
   color: var(--ant-color-text-secondary);
   font-size: 12px;
-}
-
-.info-grid {
-  margin: 0;
-}
-
-.info-item {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  min-height: 40px;
-  gap: 16px;
-  padding: 8px 0;
-  font-size: 12px;
-}
-
-.info-item dt {
-  color: var(--ant-color-text-secondary);
-}
-
-.info-item dd {
-  margin: 0;
-  color: var(--ant-color-text);
-  text-align: right;
-  overflow-wrap: anywhere;
 }
 
 .changelog-modal-body {

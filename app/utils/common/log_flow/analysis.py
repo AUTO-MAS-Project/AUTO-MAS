@@ -8,8 +8,13 @@ from pathlib import Path
 from app.execution_session.services import plugin_imports
 from app.utils.common.log.flow_monitor import LogFlowMonitor
 
-from .contracts import FileInput, PipelineSpec, WorkerFactorySpec, WorkerPluginPackage
-from .declaration import GeneralFlowDeclaration, SimpleFlowDeclaration
+from .contracts import (
+    FileInput,
+    PipelineSpec,
+    WorkerFactorySpec,
+    WorkerPluginPackage,
+)
+from .declaration import SimpleFlowDeclaration
 from .observation import NodeObservation, SessionSummary
 from .push import GuardedReporter, PushReporter
 from .report import ReportMode, render_node_details
@@ -41,7 +46,7 @@ class LogAnalysis:
 
 @asynccontextmanager
 async def analyze_logs(
-    declaration: SimpleFlowDeclaration | GeneralFlowDeclaration,
+    declaration: SimpleFlowDeclaration,
     *,
     monitor: LogFlowMonitor | None = None,
     file: FileInput | None = None,
@@ -57,10 +62,6 @@ async def analyze_logs(
         monitor.on_raw_line is not None or monitor.on_raw_incomplete is not None
     ):
         raise ValueError("日志监控器已有原始行消费者")
-    specialized = (
-        declaration if isinstance(declaration, SimpleFlowDeclaration) else None
-    )
-    webui = declaration if isinstance(declaration, GeneralFlowDeclaration) else None
     if file is not None:
         file = file.model_copy(update={"path": str(Path(file.path).absolute())})
     config = PipelineSpec(
@@ -69,22 +70,13 @@ async def analyze_logs(
         accept_push=accept_push,
         source=source,
         sink=sink,
-        rules=specialized.rules if specialized is not None else (),
-        windows=specialized.windows if specialized is not None else (),
-        preprocess=specialized.preprocess if specialized is not None else None,
-        postprocess=specialized.postprocess
-        if specialized is not None and prepare_report
-        else None,
-        report_order=specialized.report_order
-        if specialized is not None
-        else "first_seen",
-        functions=specialized.functions if specialized is not None else (),
-        processor=specialized.processor if specialized is not None else None,
-        general_patterns=webui.patterns if webui is not None else None,
-        general_hooks=webui.hooks if webui is not None else "",
-        general_log_time=(monitor.time_start, monitor.time_end, monitor.time_format)
-        if webui is not None and monitor is not None and monitor.time_format
-        else None,
+        rules=declaration.rules,
+        windows=declaration.windows,
+        preprocess=declaration.preprocess,
+        postprocess=declaration.postprocess if prepare_report else None,
+        report_order=declaration.report_order,
+        functions=declaration.functions,
+        processor=declaration.processor,
         plugin_package=plugin_package,
     )
     observation = NodeObservation()
