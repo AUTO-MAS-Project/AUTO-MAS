@@ -1928,6 +1928,45 @@ async def test_account_values_survive_repeated_leases_and_real_frames(
 
 
 @pytest.mark.asyncio
+async def test_same_account_reacquired_cannot_use_previous_lease():
+    task, entry, script, runner = await make_runner()
+    user = next(iter(script.users.values()))
+    uid = str(user.uid)
+    original = entry.users[user.info.user_id]
+    previous = (await runner.dispatch("try_user", {"uid": uid}))["view"]
+    stale = {"uid": uid, "lease": previous["lease"]}
+    await runner.dispatch("release_user", stale)
+    fresh = (await runner.dispatch("try_user", {"uid": uid}))["view"]
+    try:
+        assert fresh["lease"] != previous["lease"]
+        with pytest.raises(SessionUnavailable):
+            await runner.dispatch(
+                "cfg.write", _account_write(previous, "info", "last_result", "stale")
+            )
+        for method in ("release_user", "acquire_user_game"):
+            with pytest.raises(SessionUnavailable):
+                await runner.dispatch(method, stale)
+        reply = await runner.handle_message(
+            {
+                "type": "call",
+                "id": 1,
+                "method": "user_history",
+                "data": {
+                    "uid": uid,
+                    "records": [],
+                    "account_leases": [previous["lease"]],
+                },
+            }
+        )
+        assert "error" in reply
+        assert original.is_locked and original.info.last_result != "stale"
+    finally:
+        await runner.dispatch("release_user", {"uid": uid, "lease": fresh["lease"]})
+        await runner.config.close()
+    assert not original.is_locked and task is script.task_info
+
+
+@pytest.mark.asyncio
 async def test_config_operations_keep_union_branches_and_mapping_order(config_loopback):
     from datetime import time
     from enum import Enum

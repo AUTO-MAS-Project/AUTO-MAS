@@ -174,6 +174,16 @@ class RemoteL3Runner(WorkerChannel):
                 if key in scope:
                     self.config.leases[key].check()
                     held[uid] = self._held[uid]
+        if method in {"acquire_user_game", "release_user_game", "release_user"}:
+            uid = data["uid"]
+            generation = (
+                self._game_leases.get(uid)
+                if method == "release_user_game"
+                else self._user_views.get(uid) or self._failed_game_leases.get(uid)
+            )
+            if not generation or data.get("lease") != generation:
+                raise SessionUnavailable("账号租约已失效")
+
         if method == "download":
             from app.core import Downloads
             from app.models.schema import DownloadRequest
