@@ -94,6 +94,14 @@ class ExampleAdapterPlugin(ScriptAdapterPlugin):
 
 - 涉及非主执行会话（桌面分身／本地多用户）时，必须通过 `auto_mas_core.utils.ProcessRunner.run_process()` 或 `ProcessManager.open_process()` 拉起外部进程，并在收尾时 `await manager.kill()`，不要直接用裸 `subprocess` 启动（子执行器通过 `TaskProcessScope` 统一跟踪并在停止或断连时回收）。执行会话能力、主进程准备与 `is_worker()` 边界见[插件开发、联调与维护](../plugin-development.md#执行会话)。
 
+### 单次托管进程归属
+
+Windows 直接托管脚本可在当前任务的进程作用域内选择 `await manager.open_process(program, *args, owned_tree=True)`。宿主在恢复启动线程之前把进程归入任务 Job 和本次启动的专用 Job；即使启动器先退出，后代仍属于本次启动。`owned_tree` 默认 `False`，原有调用及平台行为不变。该选项只支持直接拥有的普通进程，不与 `elevated=True`、`breakaway=True`、`owned=False` 或 `target_process` 混用；没有当前任务或平台不支持时明确报错，不自动提权或回退到另一种启动方式。专用 Job 禁止子进程显式脱离；应用若需要脱离该进程组（例如通过 `CREATE_BREAKAWAY_FROM_JOB`），不支持使用此选项。普通托管 Job 原有脱离策略不变。
+
+结束一次账号运行时调用并等待 `manager.kill()`（或 `manager.clear()`）。选择本选项后，两者须确认专用 Job 内全部进程退出才释放归属；`manager.is_running()` 只反映根或目标进程，不能代替收尾确认。`manager.owned_tree_pending` 为真或收尾抛出 `auto_mas_core.utils.ProcessCleanupUnconfirmed` 时，不应恢复仍可能被该进程使用的原生配置，也不应派发下一账号或重试。保留现有任务失败和外层收尾流程，不按安装路径或进程名扫杀其他实例，不用整个任务作用域的强制关闭替代单次收尾。
+
+迁移已有适配器时，只在确需拥有本次直接启动的整棵进程树的路径启用。调用新参数的插件应依赖首次发布此契约的 Core SDK 版本，并按相应 `sdk/v*` 标签联调；不能在旧 SDK 下捕获参数错误后继续按路径扫杀。普通 SDK 变更按 [SDK 开发修订与发行 CI](sdk-version-ci.md) 标记 `sdk-change`，不手工改版本号。
+
 ### 显式设备参数与归属
 
 L2 锁住托管并为 L3 准备 `DeviceHandle | None`，L3 通过 `build_worker(user, config, *, device=None)` 交给 L4。句柄只转发设备操作并补入凭据，不管理配置或订阅生命周期。

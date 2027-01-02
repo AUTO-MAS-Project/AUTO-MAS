@@ -12,6 +12,8 @@ from typing import Any, Literal
 
 import psutil
 
+from app.utils.contracts.process import TaskProcessJob
+
 from .platform import breakaway_rejected
 
 
@@ -21,6 +23,54 @@ class StopCheck:
     run: Callable[[], Awaitable[None]]
     timeout: float
     status: Literal["pending", "passed", "timed_out", "failed"] = "pending"
+
+
+class OwnedLaunch:
+    """本次直接启动的专有 Job，保留到已确认全部成员退出，不依赖根 PID。"""
+
+    def __init__(self, scope: TaskProcessScope, job: TaskProcessJob) -> None:
+        self.scope = scope
+        self.job = job
+        self.process: asyncio.subprocess.Process | None = None
+        self.confirmed = False
+        self.closed = False
+        self._stop_task: asyncio.Task[None] | None = None
+
+    async def _kill(self) -> None:
+        await asyncio.to_thread(self.job.kill)
+        self.job.close()
+        self.closed = True
+        self.confirmed = True
+        self.scope._owned_launches.discard(self)
+
+    async def stop(self) -> None:
+        from .runner import ProcessCleanupUnconfirmed
+
+        if self.confirmed:
+            return
+        if self.closed:
+            raise ProcessCleanupUnconfirmed("本次启动的进程树未确认停止")
+        task = self._stop_task
+        if task is None or (
+            task.done() and (task.cancelled() or task.exception() is not None)
+        ):
+            task = asyncio.create_task(self._kill(), context=detached_process_context())
+            self._stop_task = task
+            self.scope.retain_worker(task)
+        await asyncio.shield(task)
+
+    def close_unconfirmed(self) -> None:
+        """整个外层任务收尾仍失败时释放专有 Job 句柄，不伪造停止确认。"""
+        if self.closed:
+            return
+        task = self._stop_task
+        if task is not None and not task.done():
+            # 外层结束与当前收尾可能相交；不能在正在确认的 Job.kill 前
+            # 关闭句柄，让后者把已关闭的 Job 当成成功确认。
+            task.add_done_callback(lambda _: self.close_unconfirmed())
+            return
+        self.closed = True
+        self.job.close()
 
 
 class TaskProcessScope:
@@ -46,6 +96,23 @@ class TaskProcessScope:
         self._processes: dict[int, tuple[Any, psutil.Process | None]] = {}
         self._writers: dict[int, Any] = {}
         self._external_processes: dict[int, tuple[Any, psutil.Process | None]] = {}
+        self._owned_launches: set[OwnedLaunch] = set()
+
+    def create_owned_launch(self) -> OwnedLaunch:
+        """只支持能够在启动前登记进程树的宿主 Job，不改普通进程策略。"""
+        from app.utils import process_platform
+
+        self.ensure_can_start()
+        if self._job is None or not self.creation_flags:
+            raise NotImplementedError("当前平台不支持独立托管的本次启动进程树")
+        job = process_platform.platform_process.create_task_job(
+            kill_on_close=True, allow_breakaway=False
+        )
+        if job is None:
+            raise NotImplementedError("当前平台不支持独立托管的本次启动进程树")
+        launch = OwnedLaunch(self, job)
+        self._owned_launches.add(launch)
+        return launch
 
     def add_check(
         self, name: str, run: Callable[[], Awaitable[None]], *, timeout: float
@@ -232,9 +299,16 @@ class TaskProcessScope:
         suspended: bool,
         writer: bool,
         breakaway: bool,
+        owned_launch: OwnedLaunch | None = None,
     ) -> None:
         """登记本任务直接创建并持有句柄的进程，包括在主会话运行的更新工具。"""
-        self._track(process, suspended=suspended, writer=writer, breakaway=breakaway)
+        self._track(
+            process,
+            suspended=suspended,
+            writer=writer,
+            breakaway=breakaway,
+            owned_launch=owned_launch,
+        )
 
     def _track(
         self,
@@ -243,6 +317,7 @@ class TaskProcessScope:
         suspended: bool = False,
         writer: bool = False,
         breakaway: bool = False,
+        owned_launch: OwnedLaunch | None = None,
     ) -> None:
         if self.closed:
             raise asyncio.CancelledError
@@ -271,7 +346,16 @@ class TaskProcessScope:
         # 登记失败仍保留已知身份供停止清理；成功标记后由 Job 接管。
         self._external_processes[id(handle)] = (handle, process)
         try:
-            if suspended:
+            if owned_launch is not None:
+                if not suspended or owned_launch not in self._owned_launches:
+                    raise RuntimeError("本次启动进程树未能在恢复线程前登记")
+                self._job.assign(
+                    pid,
+                    suspended=True,
+                    breakaway=breakaway,
+                    launch_job=owned_launch.job,
+                )
+            elif suspended:
                 self._job.assign(pid, suspended=True, breakaway=breakaway)
             elif not already_owned:
                 if process is None:
@@ -350,6 +434,7 @@ class TaskProcessScope:
         """只强杀本任务记录的进程树，并直接关闭其管道。"""
         self.closed = True
         owned = tuple(self._processes.values())
+        launches = tuple(self._owned_launches)
 
         def kill(handle: Any, process: psutil.Process | None) -> None:
             if process is None:
@@ -378,6 +463,8 @@ class TaskProcessScope:
             cleanups.extend(
                 asyncio.to_thread(kill, handle, process) for handle, process in targets
             )
+            # 同一专有子 Job 的停止协程可被 ProcessManager 和外层收尾共同等待。
+            cleanups.extend(launch.stop() for launch in launches)
             results = await asyncio.gather(*cleanups, return_exceptions=True)
             if self._job is not None and isinstance(results[0], BaseException):
                 raise results[0]
@@ -400,8 +487,14 @@ class TaskProcessScope:
             self._processes.clear()
             self._writers.clear()
             self._external_processes.clear()
-            if self._job is not None:
-                self._job.close()
+            self._owned_launches.clear()
+            try:
+                for launch in launches:
+                    if not launch.confirmed:
+                        launch.close_unconfirmed()
+            finally:
+                if self._job is not None:
+                    self._job.close()
 
 
 def _consume_result(task: asyncio.Future) -> None:
