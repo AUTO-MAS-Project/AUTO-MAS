@@ -483,7 +483,8 @@ export interface RuntimeBinaryDownloadProgress {
 export type RuntimeBinaryDownloader = (
   url: string,
   savePath: string,
-  onProgress?: (progress: RuntimeBinaryDownloadProgress) => void
+  onProgress?: (progress: RuntimeBinaryDownloadProgress) => void,
+  signal?: AbortSignal
 ) => Promise<{ success: boolean; error?: string; networkUnavailable?: true }>
 
 export interface RuntimeBinarySyncOptions {
@@ -497,7 +498,7 @@ export interface RuntimeBinarySyncOptions {
   /**
    * 调用方的取消判据：每换一个源、每下完一个文件都问一次，为真就不再往下走。
    *
-   * 下载器没有取消接口，在途的那次下载会继续跑到结束，只是不再等它、也不用它的结果。
+   * 默认下载器确认停写后返回；注入的下载器若不支持取消，则不再等它、也不用它的结果。
    */
   isCancelled?: () => boolean
   /** 本轮同步的总时间预算，缺省 {@link RUNTIME_BINARY_SYNC_BUDGET_MS}。 */
@@ -517,7 +518,7 @@ export interface RuntimeBinarySyncOptions {
 /**
  * 下载中的临时文件与让路后的旧文件都用固定后缀，便于下次同步清扫残留。
  *
- * 临时文件名是 `<exe>.download-<token>`，每次向一个源发起下载都换一个：下载器不支持取消，
+ * 临时文件名是 `<exe>.download-<token>`，每次向一个源发起下载都换一个：注入的下载器可能不支持取消，
  * 放弃一个慢源之后它仍在后台往自己的文件里写，若各源共用一个文件名，它会在下一个源
  * 校验通过之后把文件截断重写，让一个没校验过的文件盖到 exe 上。
  */
@@ -538,13 +539,13 @@ export const RUNTIME_BINARY_SYNC_BUDGET_MS = 10 * 60 * 1000
  * 单个下载源的时长上限，与剩余预算取小。
  *
  * 取总预算的一半：一个被限速到十几 KB/s 的源最多只能吃掉半份预算，保证至少还有机会换
- * 一个源。超时后只是不再等它——下载器没有取消接口，那次下载会继续跑到自己结束为止，
+ * 一个源。默认下载器超时后确认停写再换源；注入的下载器若不支持取消，仍会跑到自己结束为止，
  * 所以每次尝试都写自己的临时文件（见 {@link DOWNLOAD_SUFFIX}），结束后再顺手清掉。
  */
 export const RUNTIME_BINARY_SOURCE_TIMEOUT_MS = RUNTIME_BINARY_SYNC_BUDGET_MS / 2
 
-const defaultDownload: RuntimeBinaryDownloader = (url, savePath, onProgress) =>
-  new SmartDownloader().download(url, savePath, onProgress)
+const defaultDownload: RuntimeBinaryDownloader = (url, savePath, onProgress, signal) =>
+  new SmartDownloader().download(url, savePath, onProgress, signal)
 
 /** 正在进行的那一次同步；后来者复用它的结果而不是再开一份下载。 */
 interface SyncFlight {
@@ -994,6 +995,18 @@ async function downloadTarget(
     if (!result.success) {
       onlyNetworkFailures &&= result.networkUnavailable === true
       failures.push(`${source.name}: ${result.error}`)
+      if (!isCancelled() && index + 1 < sources.length && Date.now() < deadline) {
+        // Only log controlled categories; downloader error text may contain signed URLs or secrets.
+        const httpStatus = /^HTTP ([1-5]\d{2})$/.exec(result.error ?? '')?.[1]
+        const reason = result.abandoned
+          ? '下载超时'
+          : result.networkUnavailable
+            ? '网络连接或传输失败'
+            : httpStatus
+              ? `HTTP ${httpStatus}`
+              : '下载或写入失败'
+        logger.warn(`${label} 下载失败: ${reason}`)
+      }
       // 超时放弃的那次仍在后台写自己的文件，等它自己结束时再清；这里删了也会被写回来。
       if (!result.abandoned) removeQuietly(downloadPath)
       continue
@@ -1031,14 +1044,14 @@ function nextDownloadPath(runtimePath: string): string {
   return `${runtimePath}${DOWNLOAD_SUFFIX}-${token}`
 }
 
-/** 取消判据的轮询间隔：下载器没有取消接口，只能在等它的同时定期问一次调用方。 */
+/** 取消判据的轮询间隔：等待下载时定期问一次调用方。 */
 const CANCEL_POLL_INTERVAL_MS = 250
 
 interface AttemptResult {
   success: boolean
   error?: string
   networkUnavailable?: true
-  /** 超时或取消后放弃了这次下载：它仍在后台写文件，结束后由这里顺手清掉。 */
+  /** 超时或取消后放弃了这次下载；临时文件由 downloadWithTimeout 回收。 */
   abandoned?: boolean
   cancelled?: boolean
 }
@@ -1046,7 +1059,7 @@ interface AttemptResult {
 /**
  * 给一次下载加时长上限与取消判据。
  *
- * 下载器没有取消接口，超时或取消后只是不再等它：在途的那次会继续把数据写进 `savePath`，
+ * 注入的下载器可能不支持取消，超时或取消后只是不再等它：在途的那次会继续把数据写进 `savePath`，
  * 跑完后才由这里顺手删掉；它的进度也不再往上报，免得界面上出现两个源的进度交错跳动。
  */
 async function downloadWithTimeout(
@@ -1058,11 +1071,16 @@ async function downloadWithTimeout(
   isCancelled: () => boolean
 ): Promise<AttemptResult> {
   let abandoned = false
+  // 默认下载器可以确认停写；注入下载器仍沿用原来的独立临时文件。
+  const controller = download === defaultDownload ? new AbortController() : undefined
   let attempt: ReturnType<RuntimeBinaryDownloader>
   try {
-    attempt = download(url, savePath, progress => {
+    const observe = (progress: RuntimeBinaryDownloadProgress) => {
       if (!abandoned) onProgress(progress)
-    })
+    }
+    attempt = controller
+      ? download(url, savePath, observe, controller.signal)
+      : download(url, savePath, observe)
   } catch (error) {
     return { success: false, error: error instanceof Error ? error.message : String(error) }
   }
@@ -1095,10 +1113,16 @@ async function downloadWithTimeout(
     const result = await Promise.race([settled, timeout, cancel])
     if (result.abandoned) {
       abandoned = true
-      logger.warn(
-        `${url} 下载${result.cancelled ? '已取消' : '超时'}，不再等它；在途的下载结束后会清掉 ${savePath}`
-      )
-      void settled.then(() => removeQuietly(savePath))
+      if (controller) {
+        controller.abort()
+        await settled
+        removeQuietly(savePath)
+      } else {
+        logger.warn(
+          `${url} 下载${result.cancelled ? '已取消' : '超时'}，不再等它；在途的下载结束后会清掉 ${savePath}`
+        )
+        void settled.then(() => removeQuietly(savePath))
+      }
     }
     return result
   } finally {

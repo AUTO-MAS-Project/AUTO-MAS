@@ -46,10 +46,11 @@ vi.mock('fs', async importOriginal => {
     },
   }
 })
+const warnLog = vi.hoisted(() => vi.fn())
 vi.mock('./logger', () => ({
   getLogger: () => ({
     error: vi.fn(),
-    warn: vi.fn(),
+    warn: warnLog,
     info: vi.fn(),
     verbose: vi.fn(),
     debug: vi.fn(),
@@ -150,6 +151,7 @@ beforeEach(() => {
   runtimePath = path.join(workspace, 'resources', 'auto-mas-runtime.exe')
   newBinaryVersion = TARGET_VERSION
   readVersion.mockClear()
+  warnLog.mockClear()
   fs.mkdirSync(path.dirname(runtimePath), { recursive: true })
   fs.writeFileSync(runtimePath, OLD_BINARY, 'utf8')
   delete process.env[RUNTIME_EXE_ENV]
@@ -167,6 +169,46 @@ afterEach(() => {
 // ==================== 同步 ====================
 
 describe('syncRuntimeBinary', () => {
+  it.each([
+    ['HTTP 503', 'HTTP 503'],
+    ['request https://example.invalid/?token=secret-diagnostic', '下载或写入失败'],
+  ])('records a bounded reason for a failed source before success: %s', async (error, reason) => {
+    const stub = createDownload(url =>
+      isCnbUrl(url) ? { success: false, error } : { success: true, content: NEW_BINARY }
+    )
+    const outcome = await syncRuntimeBinary(syncOptions({ download: stub.download }))
+    expect(outcome.status).toBe('upgraded')
+    expect(stub.download).toHaveBeenCalledTimes(2)
+    expect(warnLog.mock.calls).toContainEqual([
+      expect.stringContaining(`CNB（1/5） 下载失败: ${reason}`),
+    ])
+    expect(JSON.stringify(warnLog.mock.calls)).not.toContain('secret-diagnostic')
+    expect(fs.readFileSync(runtimePath, 'utf8')).toBe(NEW_BINARY)
+  })
+
+  it('warns once per source switch, not before returning the final aggregated failure', async () => {
+    const stub = createDownload(() => ({ success: false, error: 'HTTP 503' }))
+    const outcome = await syncRuntimeBinary(syncOptions({ download: stub.download }))
+    expect(outcome.code).toBe(RUNTIME_BINARY_DOWNLOAD_FAILED)
+    expect(stub.download).toHaveBeenCalledTimes(5)
+    expect(warnLog.mock.calls).toHaveLength(4)
+    expect(JSON.stringify(warnLog.mock.calls)).not.toContain('5/5')
+    expect(fs.readFileSync(runtimePath, 'utf8')).toBe(OLD_BINARY)
+  })
+
+  it('does not warn about intentional cancellation after a failed source', async () => {
+    let cancelled = false
+    const download = vi.fn(async () => {
+      cancelled = true
+      return { success: false, error: 'HTTP 503' }
+    })
+    const outcome = await syncRuntimeBinary(syncOptions({ download, isCancelled: () => cancelled }))
+    expect(outcome.code).toBe(RUNTIME_BINARY_CANCELLED)
+    expect(download).toHaveBeenCalledTimes(1)
+    expect(warnLog).not.toHaveBeenCalled()
+    expect(fs.readFileSync(runtimePath, 'utf8')).toBe(OLD_BINARY)
+  })
+
   it('开发环境跳过指定文件的更新检查，普通安装版仍会检查同一文件', async () => {
     vi.stubEnv('AUTO_MAS_BACKEND_REPO', undefined)
     process.env[RUNTIME_EXE_ENV] = runtimePath

@@ -6,6 +6,7 @@
 import * as fs from 'fs'
 import * as https from 'https'
 import * as http from 'http'
+import { pipeline } from 'node:stream/promises'
 
 // 导入日志服务
 import { getLogger } from './logger'
@@ -50,15 +51,18 @@ export class SmartDownloader {
   async download(
     url: string,
     savePath: string,
-    onProgress?: ProgressCallback
+    onProgress?: ProgressCallback,
+    signal?: AbortSignal
   ): Promise<DownloadResult> {
     logger.info('=== 开始智能下载 ===')
     logger.info(`URL: ${url}`)
     logger.info(`保存路径: ${savePath}`)
 
     try {
+      signal?.throwIfAborted()
       // 1. 获取文件头信息
-      const fileInfo = await this.getFileInfo(url)
+      const fileInfo = await this.getFileInfo(url, signal)
+      signal?.throwIfAborted()
 
       if (!fileInfo.isFile) {
         throw new Error('URL 返回的不是文件类型')
@@ -72,10 +76,10 @@ export class SmartDownloader {
 
       if (useMultiThread) {
         logger.info('使用多线程下载')
-        return await this.multiThreadDownload(url, savePath, fileInfo.size, onProgress)
+        return await this.multiThreadDownload(url, savePath, fileInfo.size, onProgress, signal)
       } else {
         logger.info('使用单线程下载')
-        return await this.singleThreadDownload(url, savePath, fileInfo.size, onProgress)
+        return await this.singleThreadDownload(url, savePath, fileInfo.size, onProgress, signal)
       }
     } catch (error) {
       const errorMsg = error instanceof Error ? error.message : String(error)
@@ -91,7 +95,10 @@ export class SmartDownloader {
   /**
    * 获取文件信息
    */
-  private getFileInfo(url: string): Promise<{
+  private getFileInfo(
+    url: string,
+    signal?: AbortSignal
+  ): Promise<{
     isFile: boolean
     size: number
     supportsRange: boolean
@@ -99,14 +106,16 @@ export class SmartDownloader {
     return new Promise((resolve, reject) => {
       const client = url.startsWith('https') ? https : http
 
-      const req = client.request(url, { method: 'HEAD', timeout: 10000 }, response => {
+      let redirected = false
+      const req = client.request(url, { method: 'HEAD', timeout: 10000, signal }, response => {
         // 处理重定向 (301, 302, 307, 308)
         if (response.statusCode && [301, 302, 307, 308].includes(response.statusCode)) {
           const redirectUrl = response.headers.location
           if (redirectUrl) {
             logger.debug(`跟随重定向: ${response.statusCode} -> ${redirectUrl}`)
-            req.destroy() // 销毁原请求
-            this.getFileInfo(redirectUrl).then(resolve).catch(reject)
+            redirected = true
+            response.destroy()
+            this.getFileInfo(redirectUrl, signal).then(resolve).catch(reject)
             return
           }
         }
@@ -125,7 +134,9 @@ export class SmartDownloader {
         })
       })
 
-      req.on('error', error => reject(new DownloadNetworkError(error.message)))
+      req.on('error', error => {
+        if (!redirected) reject(new DownloadNetworkError(error.message))
+      })
       req.on('timeout', () => {
         req.destroy()
         reject(new DownloadNetworkError('获取文件信息超时'))
@@ -141,130 +152,111 @@ export class SmartDownloader {
     url: string,
     savePath: string,
     totalSize: number,
-    onProgress?: ProgressCallback
+    onProgress?: ProgressCallback,
+    signal?: AbortSignal
   ): Promise<DownloadResult> {
     return new Promise(resolve => {
       const client = url.startsWith('https') ? https : http
-      const file = fs.createWriteStream(savePath)
-
-      let downloadedSize = 0
-      let lastTime = Date.now()
-      let lastDownloaded = 0
-
-      const req = client.get(url, response => {
-        // 处理重定向 (301, 302, 307, 308)
+      let responseStarted = false
+      const req = client.get(url, { signal }, response => {
+        responseStarted = true
+        // 重定向和 HTTP 失败均不创建文件，避免两个写入流使用同一路径。
         if (response.statusCode && [301, 302, 307, 308].includes(response.statusCode)) {
           const redirectUrl = response.headers.location
           if (redirectUrl) {
-            logger.info(`跟随重定向: ${response.statusCode} -> ${redirectUrl}`)
-            req.destroy() // 销毁原请求
-            file.close()
-            this.singleThreadDownload(redirectUrl, savePath, totalSize, onProgress)
+            response.destroy()
+            this.singleThreadDownload(redirectUrl, savePath, totalSize, onProgress, signal)
               .then(resolve)
               .catch(error => resolve({ success: false, error: error.message }))
             return
           }
         }
-
         if (response.statusCode !== 200) {
-          file.close()
-          fs.unlinkSync(savePath)
-          resolve({ success: false, error: `HTTP ${response.statusCode}` })
+          response.destroy()
+          resolve({ success: false, error: 'HTTP ' + response.statusCode })
           return
         }
-
-        response.pipe(file)
-
-        response.on('data', (chunk: Buffer) => {
-          downloadedSize += chunk.length
-
-          // 计算进度和速度
-          const currentTime = Date.now()
-          const timeDiff = (currentTime - lastTime) / 1000
-
-          if (timeDiff >= 0.5 && onProgress) {
-            const speed = (downloadedSize - lastDownloaded) / timeDiff
-            const progress = totalSize > 0 ? (downloadedSize / totalSize) * 100 : 0
-
-            onProgress({
-              progress: Math.min(progress, 100),
-              speed,
-              downloadedSize,
-              totalSize,
-            })
-
-            lastTime = currentTime
-            lastDownloaded = downloadedSize
+        // 响应开始写文件后，仅 pipeline 结束才返回；取消时不能提前释放写入流。
+        void this.writeResponse(response, savePath, totalSize, onProgress, signal).then(
+          resolve,
+          error => {
+            response.destroy()
+            resolve({ success: false, error: String(error) })
           }
-        })
-
-        response.on('end', () => {
-          // response 的 end 事件会在数据传输完成时触发
-          // 但 file 的 finish 事件会在文件写入完成时触发
-          // 需要等待 file.close() 或 file.end() 触发 finish
-        })
-
-        response.on('error', err => {
-          logger.error(`响应流错误: ${err.message}`)
-          req.destroy()
-          file.close()
-          if (fs.existsSync(savePath)) {
-            fs.unlinkSync(savePath)
-          }
-          resolve({ success: false, error: `网络错误: ${err.message}`, networkUnavailable: true })
-        })
-
-        file.on('finish', () => {
-          file.close()
-
-          // 下载完成时，无论是否达到上报间隔，都执行最后一次进度上报
-          if (onProgress) {
-            const currentTime = Date.now()
-            const timeDiff = (currentTime - lastTime) / 1000
-            const speed = timeDiff > 0 ? (downloadedSize - lastDownloaded) / timeDiff : 0
-
-            onProgress({
-              progress: 100,
-              speed,
-              downloadedSize,
-              totalSize,
-            })
-          }
-
-          logger.info('单线程下载完成')
-          resolve({ success: true })
-        })
-
-        file.on('error', err => {
-          logger.error(`文件写入错误: ${err.message}`)
-          req.destroy()
-          file.close()
-          if (fs.existsSync(savePath)) {
-            fs.unlinkSync(savePath)
-          }
-          resolve({ success: false, error: `文件写入错误: ${err.message}` })
-        })
+        )
       })
-
       req.on('error', err => {
-        logger.error(`请求错误: ${err.message}`)
-        file.close()
-        if (fs.existsSync(savePath)) {
-          fs.unlinkSync(savePath)
-        }
-        resolve({ success: false, error: `网络连接错误: ${err.message}`, networkUnavailable: true })
+        if (!responseStarted)
+          resolve({
+            success: false,
+            error: '网络连接错误: ' + err.message,
+            networkUnavailable: true,
+          })
       })
-
       req.on('timeout', () => {
-        logger.warn('请求超时')
-        req.destroy()
-        file.close()
-        if (fs.existsSync(savePath)) {
-          fs.unlinkSync(savePath)
-        }
-        resolve({ success: false, error: '下载超时', networkUnavailable: true })
+        req.destroy(new Error('下载超时'))
       })
     })
+  }
+
+  private async writeResponse(
+    response: http.IncomingMessage,
+    savePath: string,
+    totalSize: number,
+    onProgress?: ProgressCallback,
+    signal?: AbortSignal
+  ): Promise<DownloadResult> {
+    const file = fs.createWriteStream(savePath)
+    let downloadedSize = 0
+    let lastTime = Date.now()
+    let lastDownloaded = 0
+    let networkError = false
+    let fileError = false
+    response.on('error', () => {
+      if (!fileError) networkError = true
+    })
+    file.on('error', () => {
+      if (!networkError) fileError = true
+    })
+    response.on('data', (chunk: Buffer) => {
+      downloadedSize += chunk.length
+      const currentTime = Date.now()
+      const timeDiff = (currentTime - lastTime) / 1000
+      if (timeDiff >= 0.5 && onProgress) {
+        onProgress({
+          progress: totalSize > 0 ? Math.min((downloadedSize / totalSize) * 100, 100) : 0,
+          speed: (downloadedSize - lastDownloaded) / timeDiff,
+          downloadedSize,
+          totalSize,
+        })
+        lastTime = currentTime
+        lastDownloaded = downloadedSize
+      }
+    })
+    try {
+      await pipeline(response, file, { signal })
+    } catch (error) {
+      // pipeline 等待流停写后才清理。
+      await fs.promises.rm(savePath, { force: true })
+      return {
+        success: false,
+        error:
+          (networkError ? '网络错误: ' : '文件写入错误: ') +
+          (error instanceof Error ? error.message : String(error)),
+        ...(networkError ? { networkUnavailable: true as const } : {}),
+      }
+    }
+    if (onProgress) {
+      const timeDiff = (Date.now() - lastTime) / 1000
+      onProgress({
+        progress: 100,
+        speed: timeDiff > 0 ? (downloadedSize - lastDownloaded) / timeDiff : 0,
+        downloadedSize,
+        totalSize,
+      })
+    }
+    logger.info('单线程下载完成')
+    return { success: true }
   }
 
   /**
@@ -275,6 +267,7 @@ export class SmartDownloader {
     savePath: string,
     totalSize: number,
     onProgress?: ProgressCallback,
+    signal?: AbortSignal,
     threadCount: number = 4
   ): Promise<DownloadResult> {
     try {
@@ -327,7 +320,7 @@ export class SmartDownloader {
 
       try {
         // 并行下载所有分片
-        const downloadPromises = chunks.map(chunk => this.downloadChunk(url, chunk))
+        const downloadPromises = chunks.map(chunk => this.downloadChunk(url, chunk, signal))
         const outcomes = await Promise.allSettled(downloadPromises)
         const failure =
           outcomes.find(
@@ -335,6 +328,7 @@ export class SmartDownloader {
               result.status === 'rejected' && !(result.reason instanceof DownloadNetworkError)
           ) ?? outcomes.find(result => result.status === 'rejected')
         if (failure?.status === 'rejected') throw failure.reason
+        signal?.throwIfAborted()
 
         clearInterval(progressInterval)
 
@@ -358,19 +352,11 @@ export class SmartDownloader {
 
         // 合并分片
         logger.info('开始合并分片...')
-        const writeStream = fs.createWriteStream(savePath)
-
-        for (const chunk of chunks) {
-          for (const buffer of chunk.data) {
-            writeStream.write(buffer)
-          }
-        }
-
-        await new Promise<void>((resolve, reject) => {
-          writeStream.end()
-          writeStream.on('finish', resolve)
-          writeStream.on('error', reject)
-        })
+        await pipeline(
+          chunks.flatMap(chunk => chunk.data),
+          fs.createWriteStream(savePath),
+          { signal }
+        )
 
         logger.info('多线程下载完成')
         return { success: true }
@@ -403,7 +389,7 @@ export class SmartDownloader {
   /**
    * 下载单个分片
    */
-  private downloadChunk(url: string, chunk: DownloadChunk): Promise<void> {
+  private downloadChunk(url: string, chunk: DownloadChunk, signal?: AbortSignal): Promise<void> {
     return new Promise((resolve, reject) => {
       const client = url.startsWith('https') ? https : http
 
@@ -412,21 +398,25 @@ export class SmartDownloader {
           Range: `bytes=${chunk.start}-${chunk.end}`,
         },
         timeout: 30000,
+        signal,
       }
 
+      let redirected = false
       const req = client.get(url, options, response => {
         // 处理重定向 (301, 302, 307, 308)
         if (response.statusCode && [301, 302, 307, 308].includes(response.statusCode)) {
           const redirectUrl = response.headers.location
           if (redirectUrl) {
             logger.debug(`分片 ${chunk.index} 跟随重定向: ${response.statusCode} -> ${redirectUrl}`)
-            req.destroy() // 销毁原请求
-            this.downloadChunk(redirectUrl, chunk).then(resolve).catch(reject)
+            redirected = true
+            response.destroy()
+            this.downloadChunk(redirectUrl, chunk, signal).then(resolve).catch(reject)
             return
           }
         }
 
         if (response.statusCode !== 206) {
+          response.destroy()
           reject(new Error(`分片下载失败，状态码: ${response.statusCode}`))
           return
         }
@@ -450,6 +440,7 @@ export class SmartDownloader {
       })
 
       req.on('error', err => {
+        if (redirected) return
         logger.error(`分片 ${chunk.index} 请求错误: ${err.message}`)
         reject(new DownloadNetworkError(`分片 ${chunk.index} 网络连接错误: ${err.message}`))
       })
