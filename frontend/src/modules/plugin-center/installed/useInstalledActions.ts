@@ -16,7 +16,7 @@ import {
 } from '../pluginCenterModel'
 import { usePluginCenter } from '../usePluginCenter'
 
-export type GuardedAction = 'disable' | 'uninstall'
+export type GuardedAction = 'disable'
 
 interface LifecycleGuard {
   uid: string
@@ -29,7 +29,7 @@ const isBlocked = (decision: LifecycleDecision) =>
   decision.kind === 'blockedUnknown'
 
 /**
- * 已安装页签的操作编排：启用、重载直接提交；停用、卸载先按 lifecycleDecision 拦截或确认。
+ * 已安装页签的操作编排：启用、重载直接提交；卸载进入 Runtime 批次，停用按 lifecycleDecision 拦截或确认。
  * 能对上托管类型的插件、会连带停用下游专项的插件在判断前先重取一次用量。
  * 拦截弹层打开期间，用量重新读到后若已不再拦截，就关掉弹层接着走确认或直接执行。
  */
@@ -56,15 +56,17 @@ export function useInstalledActions() {
   )
 
   /** 确认文案后面列出本插件及连带范围里各专项名下会一并删除的托管与计划表。 */
-  const confirmContent = (
-    view: InstalledPluginView,
-    scopes: DisableScope[]
-  ) => {
+  const confirmContent = (view: InstalledPluginView, scopes: DisableScope[]) => {
     const text = t('core.plugins.disableConfirmContent', {
       name: view.name,
       scopes: scopes.map(scope => t(`core.plugins.disableScope.${scope}`)).join(' / '),
     })
-    const { scripts, plans } = lifecycleAffected('disable', view, data.installed.value, data.usageOf)
+    const { scripts, plans } = lifecycleAffected(
+      'disable',
+      view,
+      data.installed.value,
+      data.usageOf
+    )
     if (!scripts.length && !plans) return text
     const items = [
       ...scripts,
@@ -101,10 +103,6 @@ export function useInstalledActions() {
       guard.value = { uid: view.uid, action }
       return false
     }
-    if (action === 'uninstall')
-      return !!view.pluginId && view.drift !== 'package_removed' && actionEditable(view, action)
-        ? batch.queueUninstall(view.pluginId)
-        : false
     if (decision.kind === 'confirm' && !(await confirm(view, decision.scopes))) return false
     return runLifecycle(view, action)
   }
@@ -120,9 +118,13 @@ export function useInstalledActions() {
       if (confirmed) await navigateTo('/plugins/market')
       return false
     }
+    if (action === 'uninstall')
+      return !!view.pluginId && actionEditable(view, action)
+        ? batch.queueUninstall(view.pluginId)
+        : false
     if (action === 'enable' || action === 'reload') return runLifecycle(view, action)
     let target = view
-    // 连带停用或卸载下游专项时，确认框要列出它们名下的托管，同样先重取一次用量。
+    // 连带停用下游专项时，确认框要列出它们名下的托管，同样先重取一次用量。
     const cascades = lifecycleCascade(action, view).length > 0
     if (view.binding || cascades) {
       // 用量是进页时取的快照，托管可能已在别处新建：判断前重取一次。
