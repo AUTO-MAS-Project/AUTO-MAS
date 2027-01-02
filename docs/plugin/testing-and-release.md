@@ -19,8 +19,8 @@ PR 和合并队列只使用本次宿主源码及测试自建的插件，保留�
 ```powershell
 uv run --no-sync python -m pytest tests -q
 Set-Location frontend
-yarn audit:i18n --check
-yarn e2e:check
+vp run audit:i18n --check
+vp run e2e:check
 ```
 
 宿主合并并完成 SDK 分号后，使用[配套验收工作流](../testing/e2e.md)固定宿主提交和同一批 wheel。[验收清单](../../tests/plugin_acceptance/packages.toml) 将插件发行名映射到预期插件 ID，另列只需安装的共享库。实际版本和摘要从本批文件读取。插件须声明与清单一致的 ID，并声明包含宿主 SDK 版本的有效依赖范围。准备脚本离线安装，不会拉取历史源码、改写依赖或从索引补包。若工作树有旧版脚本留下的 `.test-plugins`，先移走旧目录。
@@ -33,8 +33,8 @@ uv run --no-sync python -m pytest tests/plugin_acceptance -q
 $env:AUTO_MAS_E2E_REQUIRE_ALL_PLUGINS = '1'
 $env:AUTO_MAS_E2E_EXTRA_WHEELS = (Get-ChildItem acceptance-wheels -Recurse -File -Filter '*.whl').FullName -join [IO.Path]::PathSeparator
 Set-Location frontend
-yarn audit:i18n:plugins --check
-yarn e2e:plugins:check
+vp run audit:i18n:plugins --check
+vp run e2e:plugins:check
 ```
 
 ### 2.2 双下游真实联调（防漂移门禁）
@@ -68,7 +68,7 @@ uv run --no-sync python -m pytest plugins/src_adapter/tests/ -v
 
 ### 2.3 宿主面板与保存队列回归
 
-在 `frontend/` 运行 `yarn test src/host src/core/config/useSaveQueue.test.ts`。`src/plugin-panel/runtime/PluginUiMount.test.ts` 覆盖以下契约：
+在 `frontend/` 运行 `vp test src/plugin-panel src/core/config/useSaveQueue.test.ts`。`src/plugin-panel/runtime/PluginUiMount.test.ts` 覆盖以下契约：
 
 - 安装宿主运行时后，`globalThis.__AUTO_MAS_HOST__.host.usePanel` 可调用，原有注入键仍可用。
 - 宿主注入的 `panel.saveConfig` 与 `usePanel(panel).saveConfig` 都经过同一条 `useSaveQueue`。
@@ -113,4 +113,4 @@ SDK 契约变更合入 `dev` 并完成分号后，按宿主实际 SDK 版本验�
    ```powershell
    gh workflow run ci-package.yml --repo AUTO-MAS-Project/AUTO-MAS --ref dev -f alpha=true
    ```
-4. 完整发版步骤见[插件发布指南](https://doc.auto-mas.top/plugin/start/publish.html)。
+4. 完整发版步骤见[插件发布指南](https://doc.auto-mas.top/developer/plugins/fundamentals/publish.html)。

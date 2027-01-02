@@ -2,19 +2,19 @@
 
 ## 本地开发环境诊断与辅助（`dev_doctor.py`）
 
-检查依赖就绪状态、开发端口（默认 `36164`；不探测正式版 `36163`）和当前仓库残留的开发后端进程，支持按需清理开发后端或生成可选的 `.vscode/launch.json` 模板：
+检查依赖就绪状态（后端 `uv`/`.venv`、前端 `vp`、`frontend/node_modules`、Windows Runtime 缓存、根目录残留 `.env` 提示）、开发端口（默认 `36164`；不探测正式版 `36163`）和当前仓库残留的开发后端进程，支持按需清理开发后端或生成可选的 `.vscode/launch.json` 模板。若本地插件合规预检触发 `BASE-S03`，会直接给出临时跳过环境变量提示。
 
 ```powershell
-python scripts/dev_doctor.py                # 诊断依赖、端口与当前仓库开发后端
+python scripts/dev_doctor.py                # 诊断依赖、端口、Runtime 缓存与当前仓库开发后端
 python scripts/dev_doctor.py --kill-dev     # 仅清理当前仓库的 main.py 开发后端（绝不触碰正式版）
 python scripts/dev_doctor.py --init-vscode  # 按需生成极简 .vscode/launch.json（不覆盖已有文件）
 ```
 
-设置 `AUTO_MAS_DEV_ENV_ROOT` 后，诊断与 VS Code 配置共用 [worktree 预检](../docs/developer-backend.md#精简-worktree可选)。只有通过预检的共享解释器才会写入 `launch.json`；该模板只提供后端断点入口，不使用可能创建工作树 `.venv` 的 `yarn dev`。未使用共享池时保持独立开发模板。
+设置 `AUTO_MAS_DEV_ENV_ROOT` 后，诊断与 VS Code 配置共用 [worktree 预检](../docs/developer-backend.md#精简-worktree可选)。只有通过预检的共享解释器才会写入 `launch.json`；该模板只提供后端断点入口，不使用可能创建工作树 `.venv` 的 `vp run dev`。未使用共享池时保持独立开发模板。
 
 ## CI 检查真源与本地 PR 预检（`.github/ci-checks.toml` / `ci_checks.py`）
 
-所有 PR 检查项统一声明在 [`.github/ci-checks.toml`](../.github/ci-checks.toml) 中，由单一脚本 [`scripts/ci_checks.py`](ci_checks.py) 执行（`scripts/pr_check.py` 保留为兼容转发入口）：
+所有 PR 检查项统一声明在 [`.github/ci-checks.toml`](../.github/ci-checks.toml) 中，由单一脚本 [`scripts/ci_checks.py`](ci_checks.py) 执行（`scripts/pr_check.py` 保留为兼容转发入口）。前端检查命令统一通过 `vp` 执行：
 
 - GitHub Actions 各独立工作流通过 `scripts/ci_checks.py run <ID>` 执行表内检查；
 - 本地通过 `scripts/ci_checks.py check`（或 `scripts/pr_check.py`）按当前改动路径自动串联对应门禁；检查项分为 `fast`（秒级静态/规范/元数据）与 `full`（含完整单测与构建）两档；

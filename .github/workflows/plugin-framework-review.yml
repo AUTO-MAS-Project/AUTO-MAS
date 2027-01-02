@@ -176,33 +176,17 @@ jobs:
             tests/core/test_operation_backup.py \
             tests/core/test_operation_handoff_fixtures.py
 
-      - name: 设置 Node.js 环境（Electron 交接类型检查）
+      - name: 设置 Vite+ (vp) 并安装前端依赖
         if: steps.scope.outputs.in_scope == 'true' && steps.scope.outputs.run_electron == 'true'
-        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        uses: voidzero-dev/setup-vp@4cbb64a53e7dfdd97c7d96a8ba859a70b38ed060 # v1.23.3
         with:
-          node-version: '24'
+          working-directory: frontend
+          node-version-file: .node-version
+          cache: true
+          run-install: |
+            args: ['--frozen-lockfile', '--ignore-scripts']
 
-      - name: 设置 Yarn
-        id: yarn-cache
+      - name: 检查 Electron 主进程类型
         if: steps.scope.outputs.in_scope == 'true' && steps.scope.outputs.run_electron == 'true'
         working-directory: frontend
-        run: |
-          corepack enable
-          corepack prepare yarn@4.18.1 --activate
-          echo "dir=$(yarn config get cacheFolder)" >> "$GITHUB_OUTPUT"
-
-      - name: 缓存 Yarn 依赖包
-        if: steps.scope.outputs.in_scope == 'true' && steps.scope.outputs.run_electron == 'true'
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ steps.yarn-cache.outputs.dir }}
-          key: ${{ runner.os }}-yarn4-${{ hashFiles('frontend/yarn.lock') }}
-          restore-keys: |
-            ${{ runner.os }}-yarn4-
-
-      - name: 安装前端依赖并检查 Electron 主进程类型
-        if: steps.scope.outputs.in_scope == 'true' && steps.scope.outputs.run_electron == 'true'
-        working-directory: frontend
-        run: |
-          yarn install --immutable --mode=skip-build
-          yarn build:main
+        run: vp run build:main

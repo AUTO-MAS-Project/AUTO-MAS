@@ -446,4 +446,11 @@ def ensure_required_plugins(config_path: Path) -> None:
         load_errors=Plugin.startup_errors,
     )
     if missing:
-        raise missing_plugins_error(missing)
+        sdk_mismatches = getattr(Plugin, "startup_sdk_mismatches", ())
+        note = (
+            "本地 plugins/ 中有插件与当前宿主 SDK 版本不一致（BASE-S03），"
+            "请更新对应插件仓库，或运行 python scripts/dev_doctor.py 查看明细"
+            if any(item.plugin_name in sdk_mismatches for item in missing)
+            else None
+        )
+        raise missing_plugins_error(missing, note=note)

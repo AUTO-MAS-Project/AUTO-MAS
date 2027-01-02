@@ -169,6 +169,8 @@ class _PluginManager:
         self._held_back: frozenset[str] = frozenset()
         # 启动时单个插件加载或启用失败的摘要（插件 ID → 异常），供业务就绪核对必需插件。
         self.startup_errors: dict[str, str] = {}
+        # 启动时因本地插件 SDK 版本与当前宿主不匹配（BASE-S03）被拦截的插件 ID。
+        self.startup_sdk_mismatches: set[str] = set()
 
     def trigger_owner(self, entry: ConfigEntry) -> UUID | None:
         """从插件记录、专属配置及游戏、工具或脚本声明中确定配置节点所属插件，未归属插件时返回 None。"""
@@ -442,6 +444,12 @@ class _PluginManager:
         只进日志。"""
         if name := record.info.plugin_name:
             self.startup_errors[name] = type(error).__name__
+            if isinstance(error, PluginPrecheckError):
+                findings = (error.payload or {}).get("findings") or ()
+                if any(
+                    "BASE-S03/CORE_VERSION_MISMATCH" in str(item) for item in findings
+                ):
+                    self.startup_sdk_mismatches.add(name)
 
     def seal_entries(self) -> None:
         """退出开始只封外部入口：插件 HTTP 网关和新的生命周期操作。

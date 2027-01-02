@@ -62,8 +62,9 @@ Visit the official AUTO-MAS documentation site for user guides and additional pr
 
 ## Contributing
 
-To participate in development or contribute to the project, please read the development and contribution guide first:
+To participate in development or contribute to the project, please read the quick start and development guide first:
 
+- [Quick Start (`CONTRIBUTING.md`)](CONTRIBUTING.md)
 - [Development and Contribution Guide](https://doc.auto-mas.top/developer/)
 
 ## Code Signing Policy

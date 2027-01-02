@@ -314,6 +314,10 @@ def resolve_executable(command: tuple[str, ...]) -> tuple[str, ...]:
         return (sys.executable, *command[1:])
     resolved = shutil.which(exe)
     if resolved is None:
+        if exe == "vp":
+            raise FileNotFoundError(
+                "未找到全局 'vp' 命令。请安装 Vite+（https://viteplus.dev/）并确认已加入 PATH。"
+            )
         raise FileNotFoundError(
             f"未找到可执行命令 '{exe}'，请确认对应工具链已安装并加入 PATH。"
         )

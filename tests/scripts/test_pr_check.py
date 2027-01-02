@@ -42,6 +42,14 @@ BYPASS_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("yarn typecheck", re.compile(r"\byarn\s+typecheck\b")),
     ("yarn test", re.compile(r"\byarn\s+test\b")),
     ("yarn audit:i18n", re.compile(r"\byarn\s+audit:i18n\b")),
+    ("vp lint", re.compile(r"\bvp\s+(?:run\s+)?lint(?::md)?\b")),
+    ("vp format:check", re.compile(r"\bvp\s+(?:run\s+)?format:check\b")),
+    ("vp fmt --check", re.compile(r"\bvp\s+fmt\b.*--check\b")),
+    ("vp check", re.compile(r"\bvp\s+check\b")),
+    ("vp build:main", re.compile(r"\bvp\s+run\s+build:main\b")),
+    ("vp typecheck", re.compile(r"\bvp\s+run\s+typecheck\b")),
+    ("vp test", re.compile(r"\bvp\s+(?:run\s+)?test\b")),
+    ("vp audit:i18n", re.compile(r"\bvp\s+run\s+audit:i18n\b")),
     ("e2e/harness.check.mjs", re.compile(r"e2e/harness\.check\.mjs")),
     ("sdk_version.py check-pr", re.compile(r"scripts/sdk_version\.py\s+check-pr\b")),
     ("changelog.py check", re.compile(r"scripts/changelog\.py\s+check\b")),
@@ -90,8 +98,15 @@ def test_host_checks_do_not_require_adapter_packages(tmp_path: Path) -> None:
         )
     }
     assert "--ignore=tests/plugin_acceptance" in gates["BACKEND-TEST"]
-    assert gates["I18N-AUDIT"] == ("yarn", "audit:i18n", "--check")
+    assert gates["I18N-AUDIT"] == ("vp", "run", "audit:i18n", "--check")
     assert "PLUGIN-COMPLIANCE" not in gates
+
+
+def test_resolve_executable_guides_missing_vp(monkeypatch) -> None:
+    """缺少全局 vp 时，应直接给出明确的 Vite+ 安装提示而非静默回退。"""
+    monkeypatch.setattr(ci_checks.shutil, "which", lambda _name: None)
+    with pytest.raises(FileNotFoundError, match=r"viteplus\.dev"):
+        ci_checks.resolve_executable(("vp", "run", "typecheck"))
 
 
 def test_ruff_format_only_checks_existing_changed_python_paths(tmp_path: Path) -> None:

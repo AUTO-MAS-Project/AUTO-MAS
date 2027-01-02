@@ -47,11 +47,8 @@ foreach ($requiredFile in @(
     }
 }
 
-if (-not (Get-Command node -ErrorAction SilentlyContinue)) {
-    throw "未找到 Node.js，请先安装项目要求的 Node.js 环境。"
-}
-if (-not (Get-Command yarn -ErrorAction SilentlyContinue)) {
-    throw "未找到 Yarn，请先执行：corepack prepare yarn@4.18.1 --activate"
+if (-not (Get-Command vp -ErrorAction SilentlyContinue)) {
+    throw "未找到 vp（Vite+），请先安装 Vite+（https://viteplus.dev/）并重新打开终端。"
 }
 
 # 版本一致性由 scripts/changelog.py 判定，这里需要一个可用的 Python。
@@ -176,7 +173,7 @@ try {
     Push-Location $frontendRoot
     try {
         if (-not $SkipInstall) {
-            Invoke-NativeCommand -Command "yarn" -Arguments @("install", "--immutable")
+            Invoke-NativeCommand -Command "vp" -Arguments @("install", "--frozen-lockfile")
         }
 
         [Environment]::SetEnvironmentVariable("SENTRY_AUTH_TOKEN", $null, "Process")
@@ -184,7 +181,7 @@ try {
         [Environment]::SetEnvironmentVariable("SENTRY_PROJECT", $null, "Process")
         [Environment]::SetEnvironmentVariable("CSC_IDENTITY_AUTO_DISCOVERY", "false", "Process")
 
-        Invoke-NativeCommand -Command "yarn" -Arguments @("build")
+        Invoke-NativeCommand -Command "vp" -Arguments @("run", "build")
 
         $unpackedDirectory = Join-Path $frontendRoot "dist\win-unpacked"
         $runtimeTarget = Join-Path $unpackedDirectory "resources\auto-mas-runtime.exe"
@@ -204,8 +201,9 @@ try {
         }
 
         Invoke-NativeCommand `
-            -Command "yarn" `
+            -Command "vp" `
             -Arguments @(
+                "exec",
                 "electron-builder",
                 "--prepackaged",
                 "dist/win-unpacked",

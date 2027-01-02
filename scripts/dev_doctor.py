@@ -163,17 +163,17 @@ def build_vscode_launch_config(
         )
     )
     configurations = []
+    compounds = []
     # 源码 Electron 入口可能为独立模式准备 .venv，不能用于承诺只复用共享池的配置。
     if shared_python is None:
         configurations.append(
             {
-                "name": "Dev: 全栈启动（Electron + Runtime）",
+                "name": "Electron + Runtime",
                 "type": "node-terminal",
                 "request": "launch",
-                "command": "yarn dev",
+                "command": "vp run dev",
                 "cwd": "${workspaceFolder}/frontend",
                 "env": {
-                    "COREPACK_ENABLE_DOWNLOAD_PROMPT": "0",
                     "AUTO_MAS_HTTP_PORT": port,
                 },
                 "autoAttachChildProcesses": False,
@@ -181,7 +181,7 @@ def build_vscode_launch_config(
         )
     configurations.append(
         {
-            "name": "Dev: 后端断点调试（独立后端）",
+            "name": "Python (debugpy)",
             "type": "debugpy",
             "request": "launch",
             "program": "${workspaceFolder}/main.py",
@@ -196,7 +196,34 @@ def build_vscode_launch_config(
             },
         }
     )
-    return {"version": "0.2.0", "configurations": configurations}
+    if shared_python is None:
+        configurations.append(
+            {
+                "name": "Frontend (dev)",
+                "type": "node-terminal",
+                "request": "launch",
+                "command": "vp run dev:frontend",
+                "cwd": "${workspaceFolder}/frontend",
+                "env": {
+                    "AUTO_MAS_HTTP_PORT": port,
+                },
+                "autoAttachChildProcesses": False,
+            }
+        )
+        compounds.append(
+            {
+                "name": "Fullstack (debugpy)",
+                "configurations": [
+                    "Python (debugpy)",
+                    "Frontend (dev)",
+                ],
+                "stopAll": True,
+            }
+        )
+    config: dict[str, object] = {"version": "0.2.0", "configurations": configurations}
+    if compounds:
+        config["compounds"] = compounds
+    return config
 
 
 def run_doctor(dev_port: int) -> int:
@@ -219,15 +246,40 @@ def run_doctor(dev_port: int) -> int:
         )
     checks = [
         ("uv", shutil.which("uv") is not None, "安装 uv 或确认其在 PATH 中"),
-        ("node", shutil.which("node") is not None, "安装 Node 24+"),
-        ("yarn", shutil.which("yarn") is not None, "启用 Corepack / Yarn 4"),
+        (
+            "vp (Vite+)",
+            shutil.which("vp") is not None,
+            "安装 Vite+（https://viteplus.dev/）并重新打开终端",
+        ),
         python_check,
         (
             "frontend/node_modules",
             (FRONTEND_DIR / "node_modules").exists(),
-            "cd frontend && yarn install --immutable",
+            "cd frontend && vp install --frozen-lockfile",
         ),
     ]
+    runtime_version_file = REPO_ROOT / "res" / "runtime-version.txt"
+    if runtime_version_file.is_file():
+        runtime_version = runtime_version_file.read_text(encoding="utf-8").strip()
+        runtime_exe = (
+            FRONTEND_DIR
+            / "node_modules"
+            / ".cache"
+            / "auto-mas-runtime"
+            / runtime_version
+            / "auto-mas-runtime.exe"
+        )
+        runtime_override = os.getenv("AUTO_MAS_RUNTIME_EXE", "").strip()
+        if os.name == "nt" and not shared:
+            checks.append(
+                (
+                    f"Runtime 缓存 ({runtime_version})",
+                    bool(runtime_override) or runtime_exe.is_file(),
+                    "首次运行 vp run dev 会从 GitHub Releases 自动下载；若超时可手动下载后设置 AUTO_MAS_RUNTIME_EXE",
+                )
+            )
+    if (REPO_ROOT / ".env").is_file():
+        print("  [NOTE] 检测到根目录 .env（当前版本不再读取 .env，可按需清理）")
     missing = 0
     for name, ok, hint in checks:
         print(f"  [{'OK  ' if ok else 'WARN'}] {name}" + ("" if ok else f" — {hint}"))
@@ -276,9 +328,16 @@ def run_doctor(dev_port: int) -> int:
             errors="replace",
             check=False,
         )
-        for line in (comp.stdout or "").strip().splitlines()[-10:]:
+        comp_lines = (comp.stdout or "").strip().splitlines()
+        for line in comp_lines[-10:]:
             print(f"  {line}")
         if comp.returncode != 0:
+            if any("BASE-S03/CORE_VERSION_MISMATCH" in line for line in comp_lines):
+                print(
+                    "  [HINT] 检测到本地插件 SDK 版本与当前宿主不一致（BASE-S03）。"
+                    "只改主仓源码时可临时设置 AUTO_MAS_PLUGIN_DEV_COMPLIANCE=0 启动，"
+                    "或更新 plugins/ 下对应插件仓库；排查步骤见 CONTRIBUTING.md。"
+                )
             missing += 1
     return 1 if missing else 0
 

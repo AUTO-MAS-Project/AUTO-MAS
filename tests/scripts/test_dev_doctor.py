@@ -56,3 +56,23 @@ def test_worktree_doctor_checks_development_ports_only(tmp_path, monkeypatch):
 
     monkeypatch.setattr(dev_doctor, "is_port_open", dev_port_only)
     dev_doctor.main(["--port", "36165"])
+
+
+def test_standalone_vscode_config_includes_vp_and_compound(tmp_path, monkeypatch):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    monkeypatch.setattr(dev_doctor, "REPO_ROOT", repo)
+    monkeypatch.setattr(dev_doctor, "verified_shared_python", lambda: None)
+
+    assert dev_doctor.main(["--init-vscode", "--port", "36164"]) == 0
+
+    launch = json.loads((repo / ".vscode/launch.json").read_text(encoding="utf-8"))
+    names = [item["name"] for item in launch["configurations"]]
+    assert "Electron + Runtime" in names
+    assert "Python (debugpy)" in names
+    assert "Frontend (dev)" in names
+    assert launch["configurations"][0]["command"] == "vp run dev"
+    (compound,) = launch["compounds"]
+    assert compound["name"] == "Fullstack (debugpy)"
+    assert compound["stopAll"] is True
+    assert set(compound["configurations"]).issubset(names)

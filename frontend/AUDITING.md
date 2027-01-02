@@ -1,13 +1,13 @@
 # 前端本地治理工具
 
-在 `frontend/` 下使用项目 Yarn 4 运行（先执行 `yarn install --immutable`）。下列命令用于本地定位冗余与重复代码候选，**不是 CI 门槛，也不会自动删除文件**。
+在 `frontend/` 下使用 `vp` 运行（先执行 `vp install --frozen-lockfile`）。下列命令用于本地定位冗余与重复代码候选，**不是 CI 门槛，也不会自动删除文件**。
 
 ```powershell
 New-Item -ItemType Directory -Force ../.dev/frontend-governance
 
-yarn audit:unused
-yarn audit:unused --reporter json > ../.dev/frontend-governance/knip.json
-yarn audit:duplicates
+vp run audit:unused
+vp run audit:unused --reporter json > ../.dev/frontend-governance/knip.json
+vp run audit:duplicates
 ```
 
 原始报告保存在 Git 忽略的 `.dev/frontend-governance/` 中，不提交入库。
@@ -26,6 +26,6 @@ yarn audit:duplicates
 
 ## 治理后验证
 
-常规前端静态检查（`yarn lint`、`yarn typecheck`、`yarn format:check`、`audit:i18n`）可在仓库根目录统一运行 `uv run --no-sync python scripts/pr_check.py`；行为测试按需在 `frontend/` 运行 `yarn test` 与相关 `yarn e2e`，一次性探针规则同 [TESTING.md](TESTING.md)。
+常规前端检查中，`scripts/pr_check.py` 会在根目录自动串联 `ELECTRON-BUILD-MAIN`、`VUE-TYPECHECK`、`FRONTEND-TEST`、`I18N-AUDIT` 与 `E2E-HARNESS`；Lint 与格式检查可在 `frontend/` 下单独运行 `vp check`（或 `vp lint`、`vp fmt --check`）。一次性探针规则同 [TESTING.md](TESTING.md)。
 
-`yarn audit:i18n --check` 只检查宿主。`yarn audit:i18n:plugins --check` 额外读取已准备的配套 wheel，见[配套验收](../docs/plugin/testing-and-release.md)。
+`vp run audit:i18n --check` 只检查宿主。`vp run audit:i18n:plugins --check` 额外读取已准备的配套 wheel，见[配套验收](../docs/plugin/testing-and-release.md)。
