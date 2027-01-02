@@ -4,6 +4,7 @@ const HEALTH_REQUEST_TIMEOUT_MS = 30_000
 export const HEALTH_POLL_INTERVAL_MS = 500
 
 export interface StartupHealth {
+  ready?: boolean
   version?: string
   commit?: string
   businessFailure?: {

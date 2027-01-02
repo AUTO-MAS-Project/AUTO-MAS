@@ -1,8 +1,8 @@
 # AUTO-MAS CI 检查清单（单一真源）
 #
 # - GitHub Actions 工作流通过 `scripts/ci_checks.py run <ID>` 执行本表中的检查项。
-# - 本地检查通过 `scripts/ci_checks.py check`（或兼容入口 `scripts/pr_check.py`）读取本表。
-# - `tests/scripts/test_pr_check.py` 校验本表与 `.github/workflows/*.yml` 的双向一致性：
+# - 本地检查通过 `scripts/ci_checks.py check` 读取本表。
+# - `tests/scripts/test_ci_checks.py` 校验本表与 `.github/workflows/*.yml` 的双向一致性：
 #   新增或修改 PR 检查时，先更新本表，再在对应工作流中调用 `scripts/ci_checks.py run <ID>`。
 
 [meta]
@@ -88,7 +88,7 @@ title = "Electron 主进程类型与启动探针构建"
 workflow = "format-check.yml"
 suite = "frontend"
 cwd = "frontend"
-command = ["yarn", "build:main"]
+command = ["vp", "run", "build:main"]
 env = "frontend"
 tier = "full"
 globs = [
@@ -96,8 +96,8 @@ globs = [
   "res/**",
   ".github/workflows/format-check.yml",
 ]
-forbid = "yarn typecheck 不覆盖 frontend/electron/，禁止跳过主进程类型与构建检查。"
-fix = "修复 frontend/electron/ 类型或构建错误后在 frontend/ 下重跑 yarn build:main。"
+forbid = "vp run typecheck 不覆盖 frontend/electron/，禁止跳过主进程类型与构建检查。"
+fix = "修复 frontend/electron/ 类型或构建错误后在 frontend/ 下重跑 vp run build:main。"
 
 [[checks]]
 id = "VUE-TYPECHECK"
@@ -105,7 +105,7 @@ title = "Vue 应用与生成 API 的类型检查"
 workflow = "format-check.yml"
 suite = "frontend"
 cwd = "frontend"
-command = ["yarn", "typecheck"]
+command = ["vp", "run", "typecheck"]
 env = "frontend"
 tier = "fast"
 globs = [
@@ -130,7 +130,7 @@ exclude_globs = [
   "frontend/src/**/*.spec.vue",
 ]
 forbid = "禁止通过强制类型转换掩盖生成 API 与调用方的类型不一致。"
-fix = "修正调用方的类型处理或从后端模型重新生成 API，再于 frontend/ 下运行 yarn typecheck。"
+fix = "修正调用方的类型处理或从后端模型重新生成 API，再于 frontend/ 下运行 vp run typecheck。"
 
 [[checks]]
 id = "FRONTEND-TEST"
@@ -138,7 +138,7 @@ title = "前端单元测试"
 workflow = "format-check.yml"
 suite = "frontend"
 cwd = "frontend"
-command = ["yarn", "test"]
+command = ["vp", "run", "test"]
 env = "frontend"
 tier = "full"
 globs = [
@@ -147,7 +147,7 @@ globs = [
   ".github/workflows/format-check.yml",
 ]
 forbid = "禁止为了通过测试删掉断言或跳过用例；失败先确认是本次改动引入还是既有偶发。"
-fix = "按失败用例修复实现或补正期望值后在 frontend/ 下重跑 yarn test；既有偶发单跑该文件复核。"
+fix = "按失败用例修复实现或补正期望值后在 frontend/ 下重跑 vp run test；既有偶发单跑该文件复核。"
 
 [[checks]]
 id = "I18N-AUDIT"
@@ -155,7 +155,7 @@ title = "多语言词表完整性检查"
 workflow = "format-check.yml"
 suite = "frontend"
 cwd = "frontend"
-command = ["yarn", "audit:i18n", "--check"]
+command = ["vp", "run", "audit:i18n", "--check"]
 env = "frontend"
 tier = "fast"
 globs = [
@@ -164,7 +164,7 @@ globs = [
   ".github/workflows/format-check.yml",
 ]
 forbid = "禁止只改中文漏翻其他语言，也禁止翻译驱动逻辑的中文字面量（如 '运行'）。"
-fix = "同步补齐词条后，在 frontend/ 下重跑 yarn audit:i18n --check。"
+fix = "同步补齐词条后，在 frontend/ 下重跑 vp run audit:i18n --check。"
 
 [[checks]]
 id = "E2E-HARNESS"
@@ -181,7 +181,7 @@ globs = [
   ".github/workflows/format-check.yml",
 ]
 forbid = "禁止绕过 frontend/e2e/run.mjs 或破坏数据根隔离与真实运行锁。"
-fix = "按失败输出修复 frontend/e2e/ 契约后在 frontend/ 下重跑 yarn e2e:check。"
+fix = "按失败输出修复 frontend/e2e/ 契约后在 frontend/ 下重跑 vp run e2e:check。"
 
 [[checks]]
 id = "BACKEND-TEST"
@@ -207,7 +207,7 @@ command = [
 env = "python"
 tier = "full"
 # 宿主契约和插件包元数据是显式输入。其余路径默认执行，仅跳过下列文档和配置。
-# 工作流与清单的双向契约由 tests/scripts/test_pr_check.py 校验，工作流变更不得跳过。
+# 工作流与清单的双向契约由 tests/scripts/test_ci_checks.py 校验，工作流变更不得跳过。
 globs = ["frontend/src/plugin-panel/**", "plugins/*/README.md"]
 exclude_globs = [
   "frontend/src/plugin-panel/**/*.test.ts",

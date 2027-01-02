@@ -10,6 +10,7 @@ import { useUpdateModal } from '../core/update/useUpdateChecker.ts'
 import { useAppClosing } from '../core/lifecycle/useAppClosing.ts'
 import { useAudioPlayer } from '../core/services/useAudioPlayer.ts'
 import { useAppInitialization } from '../core/lifecycle/useAppInitialization.ts'
+import { offerInitializationRetry } from '../core/lifecycle/useAppLifecycle'
 import AppLayout from './layout/AppLayout.vue'
 import TitleBar from './layout/TitleBar.vue'
 import UpdateModal from './layout/UpdateModal.vue'
@@ -55,7 +56,8 @@ const { antdLocale } = useLocale()
 const { updateVisible, updateData, latestVersion, onUpdateConfirmed } = useUpdateModal()
 const { isClosing } = useAppClosing()
 const { playSound } = useAudioPlayer()
-const { isInitialized, isBootstrapping, isAppReady } = useAppInitialization()
+const { isInitialized, isBootstrapping, isAppReady, resetInitializationStatus } =
+  useAppInitialization()
 const cursorEffectStore = useCursorEffectStore()
 const performanceStore = usePerformanceStore()
 const languageResources = useBackendI18nStore()
@@ -114,13 +116,35 @@ watch(
     }
   }
 )
-async function recoverInitialization() {
+async function recoverInitialization(): Promise<boolean> {
+  // 离开守卫可能要等用户处理草稿。提前重置会把页面和它的确认框一起卸载。
+  sessionStorage.setItem('disableInitializationSkip', 'true')
+  try {
+    await navigateTo('/initialization', { replace: true })
+  } catch (error) {
+    logger.error(`返回初始化页失败: ${String(error)}`)
+  } finally {
+    sessionStorage.removeItem('disableInitializationSkip')
+  }
+  if (!isInitializationPage.value) return false
   cancelAppEntry()
   languageResources.cancelEntry()
-  sessionStorage.setItem('disableInitializationSkip', 'true')
-  useAppInitialization().resetInitializationStatus()
-  await navigateTo('/initialization', { replace: true })
+  resetInitializationStatus()
+  return true
 }
+
+// 成功进入初始化页时由页面接回方案。留在编辑器时只拒绝本轮方案，释放交接锁。
+const disposeRestartPlan = window.electronAPI?.onDesktopStartupPlanRequired?.(async operationId => {
+  if (isStandalonePage.value || isInitializationPage.value || (await recoverInitialization()))
+    return
+  try {
+    await window.electronAPI.respondStartupPlan(operationId, false)
+  } catch (error) {
+    logger.warn(`拒绝启动方案失败: ${String(error)}`)
+  }
+  if (!isInitializationPage.value) offerInitializationRetry(recoverInitialization)
+})
+onBeforeUnmount(() => disposeRestartPlan?.())
 
 onMounted(async () => {
   logger.info('App组件已挂载')

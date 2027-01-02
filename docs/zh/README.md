@@ -62,8 +62,10 @@
 
 ## 参与贡献
 
-如需参与项目开发或提交贡献，请先阅读开发与贡献指南：
+如需参与项目开发或提交贡献，请先阅读快速起步与开发指南：
 
+- [主仓快速起步（`CONTRIBUTING.md`）](../../CONTRIBUTING.md)
+- [开发文档索引（`docs/README.md`）](../README.md)
 - [开发与贡献指南](https://doc.auto-mas.top/developer/)
 
 ## 代码签名策略
