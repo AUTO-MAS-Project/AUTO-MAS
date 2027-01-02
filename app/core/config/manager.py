@@ -33,6 +33,7 @@ from typing import (
     List,
     Optional,
 )
+from urllib.parse import urlsplit
 
 import httpx
 import truststore
@@ -121,6 +122,24 @@ def normalize_proxy_address(raw: str | None) -> str | None:
     if not text.lower().startswith(_PROXY_URL_SCHEMES):
         text = f"http://{text}"
     return text
+
+
+def sanitize_proxy_address(raw: str | None) -> str | None:
+    """仅放行不含凭据的规范代理地址，带 userinfo 或非法格式一律剥离为 ``None``。"""
+    normalized = normalize_proxy_address(raw)
+    if not normalized:
+        return None
+    try:
+        parsed = urlsplit(normalized)
+    except ValueError:
+        return None
+    if (
+        not parsed.hostname
+        or parsed.username is not None
+        or parsed.password is not None
+    ):
+        return None
+    return normalized
 
 
 def _script_config_access(entry_type: type):

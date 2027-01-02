@@ -152,6 +152,9 @@ class PrefetchSession:
                 continue
             if not self.task.scheduled_this_run(script):
                 continue
+            # 非主桌面等待登录和取锁期间绑定可能变化，仅在锁内复核后申请下载。
+            if script.info.execution_session.kind != "main":
+                continue
             entry = Config.ScriptConfig.get(UUID(script.script_id))
             if entry is not None and (
                 script._config_ref is None or script._config_ref() is entry

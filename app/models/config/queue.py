@@ -44,6 +44,7 @@ from app.config import (
     ui,
     virtual_field,
 )
+from app.config.task_roles import TaskField
 from app.config.types import (
     FilePath,
     JsonDictString,
@@ -88,7 +89,7 @@ class Webhook(DomainEntry):
             default_factory=lambda: "", description="Webhook URL 地址"
         )
 
-    Data: DataFields = Field(default_factory=DataFields)
+    Data: Annotated[DataFields, TaskField.HOST] = Field(default_factory=DataFields)
 
     class InfoFields(ConfigGroup):
         Enabled: bool = Field(default_factory=lambda: True, description="是否启用")
@@ -97,7 +98,7 @@ class Webhook(DomainEntry):
             default_factory=lambda: "新自定义 Webhook 通知", description="Webhook 名称"
         )
 
-    Info: InfoFields = Field(default_factory=InfoFields)
+    Info: Annotated[InfoFields, TaskField.HOST] = Field(default_factory=InfoFields)
 
 
 class QueueItem(DomainEntry):

@@ -45,6 +45,7 @@ from app.config import (
     tz,
     ui,
 )
+from app.config.task_roles import TaskField
 from app.config.types import (
     JsonDictString,
     UrlString,
@@ -200,7 +201,7 @@ class GlobalConfig(DomainEntry):
             default_factory=lambda: "", description="公告的版本标识符"
         )
 
-        ShareAppearanceUploads: JsonDictString = Field(
+        ShareAppearanceUploads: Annotated[JsonDictString, TaskField.HOST] = Field(
             default_factory=lambda: "{}",
             description="AUTO-MAS 数据中心外观上传记录：{用户名: {外观 ID: {fileId, fileKey, displayName, updatedAt}}}",
         )
@@ -245,7 +246,7 @@ class GlobalConfig(DomainEntry):
             )
 
     WindowsCredentials: Annotated[
-        WindowsCredentialFields, ui(visibility=UiVisibility.HIDE)
+        WindowsCredentialFields, ui(visibility=UiVisibility.HIDE), TaskField.HOST
     ] = Field(default_factory=WindowsCredentialFields, repr=False)
 
     class DesktopSessionFields(ConfigGroup):
@@ -318,23 +319,25 @@ class GlobalConfig(DomainEntry):
     Function: FunctionFields = Field(default_factory=FunctionFields)
 
     class NotifyFields(ConfigGroup):
-        AuthorizationCode: Annotated[str, encrypted()] = Field(
+        AuthorizationCode: Annotated[str, encrypted(), TaskField.HOST] = Field(
             default_factory=lambda: "", description="邮箱授权码"
         )
-        CMCCNewMsgApiKey: Annotated[str, encrypted()] = Field(
+        CMCCNewMsgApiKey: Annotated[str, encrypted(), TaskField.HOST] = Field(
             default_factory=lambda: "", description="中国移动新消息 Channel API Key"
         )
-        FromAddress: str = Field(default_factory=lambda: "", description="发件地址")
+        FromAddress: Annotated[str, TaskField.HOST] = Field(
+            default_factory=lambda: "", description="发件地址"
+        )
 
-        IfCMCCNewMsg: bool = Field(
+        IfCMCCNewMsg: Annotated[bool, TaskField.HOST] = Field(
             default_factory=lambda: False, description="是否启用中国移动新消息通知"
         )
 
-        IfKoishiSupport: bool = Field(
+        IfKoishiSupport: Annotated[bool, TaskField.HOST] = Field(
             default_factory=lambda: False, description="是否发送Koishi通知"
         )
 
-        IfOpenClawQQ: bool = Field(
+        IfOpenClawQQ: Annotated[bool, TaskField.HOST] = Field(
             default_factory=lambda: False,
             description="是否启用 QQ 官方机器人通知（凭据由扫码登录流程管理）",
         )
@@ -343,7 +346,7 @@ class GlobalConfig(DomainEntry):
             default_factory=lambda: False, description="是否推送系统通知"
         )
 
-        IfSendMail: bool = Field(
+        IfSendMail: Annotated[bool, TaskField.HOST] = Field(
             default_factory=lambda: False, description="是否发送邮件"
         )
 
@@ -355,41 +358,49 @@ class GlobalConfig(DomainEntry):
             default_factory=lambda: False, description="是否发送统计信息"
         )
 
-        IfServerChan: bool = Field(
+        IfServerChan: Annotated[bool, TaskField.HOST] = Field(
             default_factory=lambda: False, description="是否启用 Server 酱"
         )
 
-        KoishiServerAddress: UrlString = Field(
+        KoishiServerAddress: Annotated[UrlString, TaskField.HOST] = Field(
             default_factory=lambda: "ws://localhost:5140/AUTO_MAS",
             description="Koishi WebSocket 服务器地址",
         )
 
-        KoishiToken: str = Field(default_factory=lambda: "", description="Koishi Token")
+        KoishiToken: Annotated[str, TaskField.HOST] = Field(
+            default_factory=lambda: "", description="Koishi Token"
+        )
 
-        OpenClawQQAppId: Annotated[str, ui(visibility=UiVisibility.HIDE)] = Field(
+        OpenClawQQAppId: Annotated[
+            str, ui(visibility=UiVisibility.HIDE), TaskField.HOST
+        ] = Field(
             default_factory=lambda: "",
             description="QQ 官方机器人应用 ID（由扫码登录响应返回）",
         )
 
         OpenClawQQClientSecret: Annotated[
-            Annotated[str, encrypted()], ui(visibility=UiVisibility.HIDE)
+            Annotated[str, encrypted()],
+            ui(visibility=UiVisibility.HIDE),
+            TaskField.HOST,
         ] = Field(
             default_factory=lambda: "",
             description="QQ 官方机器人客户端密钥（由扫码登录响应返回）",
         )
-        OpenClawQQTargetOpenId: Annotated[str, ui(visibility=UiVisibility.HIDE)] = (
-            Field(
-                default_factory=lambda: "",
-                description="QQ 官方机器人目标用户 OpenID（由扫码登录响应返回）",
-            )
+        OpenClawQQTargetOpenId: Annotated[
+            str, ui(visibility=UiVisibility.HIDE), TaskField.HOST
+        ] = Field(
+            default_factory=lambda: "",
+            description="QQ 官方机器人目标用户 OpenID（由扫码登录响应返回）",
         )
 
-        SMTPServerAddress: str = Field(
+        SMTPServerAddress: Annotated[str, TaskField.HOST] = Field(
             default_factory=lambda: "", description="SMTP 服务器地址"
         )
 
         OpenClawQQTargetType: Annotated[
-            Literal["c2c", "group", "all"], ui(visibility=UiVisibility.HIDE)
+            Literal["c2c", "group", "all"],
+            ui(visibility=UiVisibility.HIDE),
+            TaskField.HOST,
         ] = Field(default="c2c", description="QQ 官方机器人通知接收位置")
         OpenClawQQGroupOpenIds: Annotated[
             list[str],
@@ -399,15 +410,16 @@ class GlobalConfig(DomainEntry):
                 name="OpenClawQQGroupOpenId",
                 convert=lambda value: [value] if value else [],
             ),
+            TaskField.HOST,
         ] = Field(default_factory=list, description="QQ 官方机器人自动发现的群 OpenID")
         OpenClawQQGroupCommandWhitelist: Annotated[
-            QQGroupCommandWhitelist, ui(visibility=UiVisibility.HIDE)
+            QQGroupCommandWhitelist, ui(visibility=UiVisibility.HIDE), TaskField.HOST
         ] = Field(
             default_factory=list,
             description="QQ 群控制成员 OpenID 白名单，留空允许所有群成员",
         )
         OpenClawQQRejectedGroupOpenIds: Annotated[
-            list[str], ui(visibility=UiVisibility.HIDE)
+            list[str], ui(visibility=UiVisibility.HIDE), TaskField.HOST
         ] = Field(
             default_factory=list, description="QQ 官方机器人已明确拒收的群 OpenID"
         )
@@ -416,11 +428,13 @@ class GlobalConfig(DomainEntry):
             default_factory=lambda: "不推送", description="任务结果推送时间"
         )
 
-        ServerChanKey: str = Field(
+        ServerChanKey: Annotated[str, TaskField.HOST] = Field(
             default_factory=lambda: "", description="Server 酱密钥"
         )
 
-        ToAddress: str = Field(default_factory=lambda: "", description="收件地址")
+        ToAddress: Annotated[str, TaskField.HOST] = Field(
+            default_factory=lambda: "", description="收件地址"
+        )
 
     Notify: NotifyFields = Field(default_factory=NotifyFields)
 
@@ -515,11 +529,11 @@ class GlobalConfig(DomainEntry):
             default_factory=lambda: False, description="是否自动更新"
         )
 
-        LastUpdateHistory: list[FluxdownRecord] = Field(
+        LastUpdateHistory: Annotated[list[FluxdownRecord], TaskField.HOST] = Field(
             default_factory=list, description="最近的下载历史记录（最多保留 50 条）"
         )
 
-        MirrorChyanCDK: Annotated[str, encrypted()] = Field(
+        MirrorChyanCDK: Annotated[str, encrypted(), TaskField.HOST] = Field(
             default_factory=lambda: "", description="镜像站 CDK"
         )
         PauseUntil: Annotated[
@@ -529,7 +543,9 @@ class GlobalConfig(DomainEntry):
             description="暂停更新截止时间，截止日期当天恢复；空值表示未暂停",
         )
 
-        ProxyAddress: str = Field(default_factory=lambda: "", description="代理地址")
+        ProxyAddress: Annotated[str, TaskField.HOST] = Field(
+            default_factory=lambda: "", description="代理地址"
+        )
 
         Source: Literal["GitHub", "MirrorChyan", "AutoSite", "CNB"] = Field(
             default_factory=lambda: "GitHub", description="更新源"
@@ -545,7 +561,9 @@ class GlobalConfig(DomainEntry):
         )
 
     Voice: VoiceFields = Field(default_factory=VoiceFields)
-    Notify_CustomWebhooks: ConfigCollection[Webhook] = collection(Webhook)
+    Notify_CustomWebhooks: Annotated[ConfigCollection[Webhook], TaskField.HOST] = (
+        collection(Webhook)
+    )
     startup_notices: list = Field(default_factory=list, exclude=True)
 
 

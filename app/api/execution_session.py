@@ -36,7 +36,7 @@ async def execution_session_options(
 ) -> SessionOptionsOut:
     """列出稳定的会话目录并标注所选托管当前可选的通道；不连接、也不修改配置。"""
     from app.core import Config
-    from app.execution_session.admission import query_task_reason
+    from app.task.runtime.admission import query_task_reason
 
     # 旧原生配置／查看没有宿主持久化契约，始终仅在主桌面打开。
     if scope == "script" and mode in (TaskMode.SCRIPT_CONFIG, TaskMode.SCRIPT_VIEW):
@@ -53,11 +53,13 @@ async def execution_session_options(
             if entry is None:
                 reason = "unavailable"
             else:
-                capability = await query_task_reason(
+                capability = query_task_reason(
                     entry, ExecutionSessionSpec.resolve(option.value)
                 )
                 if capability == "unsupported_config":
                     reason = "unsupported"
+                elif capability in ("invalid_device", "plugin_unsupported"):
+                    reason = capability
                 elif capability is not None:
                     reason = "unavailable"
         reasons[option.value] = reason

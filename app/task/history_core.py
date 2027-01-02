@@ -29,7 +29,7 @@ async def record_resource_failure(
     history: object | None = None,
 ) -> None:
     """仅为未进入账号执行的资源失败保存真实历史，不采集游戏附件。"""
-    from app.execution_session.services import is_worker
+    from app.task.runtime.services import is_worker
 
     message = f"{stage}游戏资源准备失败，账号未开始执行：{error}"
     record = HistoryWrite(

@@ -16,7 +16,6 @@ from typing import ClassVar, Literal, TypeVar, cast
 from uuid import UUID, uuid4
 
 from app.core import Config
-from app.execution_session.services import service as _runtime_service
 from app.models.schema import (
     HistoryAggregate,
     HistoryAggregateError,
@@ -41,6 +40,7 @@ from app.models.schema import (
     HistoryUserOverview,
     HistoryWrite,
 )
+from app.task.runtime.services import service as _runtime_service
 from app.utils import get_logger
 from app.utils import io as _utils_io
 

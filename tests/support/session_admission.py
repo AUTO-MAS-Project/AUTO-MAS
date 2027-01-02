@@ -26,7 +26,7 @@ def mock_session_catalog(monkeypatch, *, local_config=None):
         "app.core.task_manager",
         "app.task.script_expander",
         "app.api.desktop_session",
-        "app.execution_session.temporary",
+        "app.task.runtime.temporary",
         "app.api.execution_session",
     ):
         monkeypatch.setattr(f"{module}.sessions", catalog)
@@ -34,9 +34,13 @@ def mock_session_catalog(monkeypatch, *, local_config=None):
 
 
 def mock_adapter_capability(monkeypatch):
-    check = AsyncMock(return_value=None)
-    declaration = Mock(execution_session_reason=check)
+    from app.models.task import TaskMode
+
+    declaration = Mock(
+        supported_modes=(TaskMode.AUTO_PROXY,),
+        unsupported_execution_sessions=None,
+    )
     monkeypatch.setattr(
         Plugin, "execution_adapter", lambda entry: nullcontext((declaration, "test"))
     )
-    return check
+    return declaration
