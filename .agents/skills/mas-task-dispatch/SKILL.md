@@ -22,4 +22,4 @@ description: "Use for changes to task acceptance, runtime trees, L1–L4 schedul
 
 ## 分身历史写入
 
-L4 启动至收尾期间绑定 `history_user_uid`，在同一协程复位。主进程按运行 UID 校验账号租约，重建脚本名、用户名并排除文件附件。提前的资源失败仍由原有资源失败入口记账。分身内装配工具服务时没有工具页实例，插件应先用 `is_worker()` 判断本机资源是否适用。
+L4 启动至收尾期间绑定 `history_user_uid`，在同一协程复位。主进程按运行 UID 校验账号租约，重建脚本名、用户名并排除文件附件。提前的资源失败仍由原有资源失败入口记账。任务依赖的服务须能在未挂载工具页时独立工作。

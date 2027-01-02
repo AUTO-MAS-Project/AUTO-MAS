@@ -109,8 +109,12 @@ async function start() {
     const code = String(cause).split(': ').at(-1)
     const dispatchKey = `bootstrap.desktopSession.dispatchReasons.${code}`
     if (code && te(dispatchKey)) error.value = t(dispatchKey)
-    else if (code === 'plugin_unavailable')
-      error.value = t('bootstrap.desktopSession.reasons.plugin_unavailable')
+    else if (
+      code === 'plugin_unavailable' ||
+      code === 'invalid_device' ||
+      code === 'plugin_unsupported'
+    )
+      error.value = t(`bootstrap.desktopSession.reasons.${code}`)
     else
       error.value = text(
         code === 'local_channel_unavailable'

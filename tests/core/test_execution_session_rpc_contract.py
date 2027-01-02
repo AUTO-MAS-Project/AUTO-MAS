@@ -8,12 +8,12 @@ import pytest
 
 import app.core as core
 from app.core.notify.manager import NotificationManager
-from app.execution_session.remote_runner import RemoteL3Runner
-from app.execution_session.rpc_bridge import Notifications
 from app.models.config import UserEntry
 from app.models.notification import LocalNotice, NotifyPayload
 from app.models.notification.channel import DispatchResult, NotifyTarget
 from app.models.notification.report import TaskResultReport
+from app.task.runtime.clients import Notifications
+from app.task.runtime.host import RemoteL3Runner
 
 
 @pytest.mark.asyncio
@@ -57,7 +57,7 @@ async def test_public_notification_calls(remote, method, monkeypatch):
             )
         ),
     )
-    notify = Notifications(Local(), True) if remote else host
+    notify = Notifications(Local()) if remote else host
     payload = NotifyPayload(title="title", text="body")
     retry = {"attempts": 2, "retry_delay": 0.25}
     if method == "send_global":

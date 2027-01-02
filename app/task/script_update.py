@@ -29,7 +29,7 @@ _current_recovery_session: ContextVar["ScriptRecoverySession | None"] = ContextV
 
 def record_recovery_event(event: RecoveryIncident) -> None:
     """将安装恢复事件加入当前任务的恢复会话，未绑定会话时记录警告以保留诊断线索。"""
-    from app.execution_session.services import is_worker
+    from app.task.runtime.services import is_worker
 
     if is_worker():
         from dataclasses import asdict

@@ -20,6 +20,7 @@ from app.config import (
 from app.config.fields.hints import UiHintsMap
 from app.config.fields.ref import RefDeleteAction
 from app.config.task_fields import _TaskField
+from app.plugin.base.emulator import EmulatorExpect
 
 
 async def clear_deleted_target(entry, event):
@@ -45,7 +46,9 @@ class _GameBindingFields(ConfigGroup):
             on_delete_callback=clear_deleted_target,
         ),
     ] = Field(default="-", description="游戏目标；- 表示未选择")
-    expect: Virtual[object] = Field(default=None, description="当前配置的设备期望")
+    expect: Virtual[EmulatorExpect | None] = Field(
+        default=None, description="当前配置的设备期望"
+    )
     device_id: Annotated[
         UUID | Literal["-"],
         select(endpoint="/api/plugin/options/devices"),

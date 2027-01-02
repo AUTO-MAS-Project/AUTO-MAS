@@ -55,6 +55,7 @@ class _Slot:
     control_mode: SessionControlMode = "mas"
     task_finished: bool = False
     unavailable: bool = False
+    unconfirmed_workers: list[WorkerHandle] = field(default_factory=list)
     control_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     idle: asyncio.TimerHandle | None = None
     closing: asyncio.Task[CloseResult] | None = None
@@ -143,7 +144,24 @@ class SessionLease:
             or self._manager._quitting
         ):
             raise SessionUnavailable("执行会话租约已失效")
-        return await slot.provider.spawn_worker(self.session, worker_spec=spec)
+        try:
+            return await slot.provider.spawn_worker(self.session, worker_spec=spec)
+        except SessionCleanupUnconfirmed:
+            self.worker_cleanup_failed()
+            raise
+
+    def worker_cleanup_failed(self, worker: WorkerHandle | None = None) -> None:
+        """隔离当前登录代次。已签发的其他租约也不能继续启动执行器。"""
+        slot = self._slot
+        if self._manager._slots.get(self.session.target) is not slot:
+            return
+        slot.unavailable = True
+        slot.logoff_error = "worker_cleanup_unverified"
+        if worker is not None:
+            slot.unconfirmed_workers.append(worker)
+        if slot.idle:
+            slot.idle.cancel()
+            slot.idle = None
 
 
 class ExecutionSessionManager:
@@ -768,6 +786,8 @@ class ExecutionSessionManager:
     async def settle_idle(self) -> None:
         for target, slot in list(self._slots.items()):
             # 其他任务的完成动作不能提前结束只读预览的交接缓冲期。
+            if slot.logoff_error == "worker_cleanup_unverified" and not slot.closing:
+                raise SessionCleanupUnconfirmed(slot.logoff_error)
             if slot.control_mode == "mas" and slot.task_finished and self._idle(slot):
                 self._expire(target, slot)
             if slot.closing:
@@ -938,6 +958,14 @@ class ExecutionSessionManager:
                 slot.idle = None
             self._cancel_recheck(slot)
             await slot.drained.wait()
+            # 仅重查本代已持有的进程句柄，不按 PID 猜测或终止其他进程。
+            while slot.unconfirmed_workers:
+                try:
+                    async with asyncio.timeout(5):
+                        await slot.unconfirmed_workers[-1].wait()
+                except Exception:
+                    return CloseResult(False, "worker_cleanup_unverified")
+                slot.unconfirmed_workers.pop()
             phase = "resolve_session"
             try:
                 session = await slot.ready

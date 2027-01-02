@@ -9,9 +9,9 @@ from importlib import import_module
 from typing import TYPE_CHECKING, cast
 from uuid import UUID
 
-from .errors import SessionUnsupported
-from .protocol import Frame
-from .services import WorkerPlugin
+from app.execution_session.errors import SessionUnsupported
+from app.execution_session.protocol import Frame
+from app.task.runtime.services import WorkerPlugin
 
 if TYPE_CHECKING:
     from contextlib import ExitStack
@@ -22,6 +22,33 @@ if TYPE_CHECKING:
     from .config_client import ConfigClient
 
 
+def remote_binding(
+    owner: GameBindingOwner, *, allow_missing: bool = False
+) -> tuple[UUID, UUID] | None:
+    """只读解析当前绑定。账号继承沿用托管票据，实际竞争仍在预约时仲裁。"""
+    from app.config import UiVisibility
+    from app.core import Config
+
+    if owner._ui_visibility("game", "game_id") == UiVisibility.HIDE:
+        return None
+    binding = owner.game
+    if binding.game_id in ("-", "@parent"):
+        return None
+    game = Config.GameConfig.get(binding.game_id)
+    if game is None or game.info.type != "client":
+        raise SessionUnsupported("该执行会话仅支持客户端游戏")
+    if binding.device_id == "-":
+        if allow_missing:
+            return None
+        raise SessionUnsupported("未选择客户端设备")
+    device_id = UUID(str(binding.device_id))
+    if device_id not in game.devices:
+        if allow_missing:
+            return None
+        raise SessionUnsupported("客户端设备不存在或已删除")
+    return game.uid, device_id
+
+
 class GameReservations:
     def __init__(self) -> None:
         self.tickets: dict[str, LockTicket] = {}
@@ -30,27 +57,21 @@ class GameReservations:
     async def reserve(
         self, key: str, owner: GameBindingOwner, *, subscriber: UUID, usage: str
     ) -> Frame | None:
-        from app.config import UiVisibility
         from app.core import Config, GameManager
         from app.plugin.base.game import DeviceSubscribeError
 
-        if owner._ui_visibility("game", "game_id") == UiVisibility.HIDE:
+        # 准入阶段严格校验。预约时若绑定已消失，沿用上游的专项预检查路径。
+        target = remote_binding(owner, allow_missing=True)
+        if target is None:
             return None
-        binding = owner.game
-        if binding.game_id in ("-", "@parent"):
-            return None
-        game = Config.GameConfig.get(binding.game_id)
-        if game is None or game.info.type != "client":
-            raise SessionUnsupported("该执行会话仅支持客户端游戏")
-        if binding.device_id == "-" or binding.device_id not in game.devices:
-            return None
-        device_id = UUID(str(binding.device_id))
+        game_id, device_id = target
+        game = Config.GameConfig[game_id]
         # 和分身内 L3 一致，同一设备沿用托管实际设置，不重复预约。
-        if key != "script" and self._script_target == (game.uid, device_id):
+        if key != "script" and self._script_target == (game_id, device_id):
             return None
         try:
             entry, ticket = await GameManager.reserve_remote_client(
-                game.uid,
+                game_id,
                 device_id,
                 subscriber_id=subscriber,
                 usage=usage,
@@ -68,12 +89,9 @@ class GameReservations:
                 "device_id": str(device_id),
                 "config": [type(entry).__module__, type(entry).__name__],
                 "control": [control.__module__, control.__name__],
-                "snapshot": entry.model_dump(
-                    mode="json", context={"audience": "export"}
-                ),
             }
         except BaseException:
-            # 授权快照未交付，调用方尚未登记释放回调。
+            # 设备票尚未交付，调用方尚未登记释放回调。
             await GameManager.unsubscribe(ticket)
             raise
         if key == "script":
