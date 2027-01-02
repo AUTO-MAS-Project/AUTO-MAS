@@ -30,16 +30,16 @@ BWIKI：它的「活动日历」页是维基文本，每条写着 ``[[页面|「
 那份日历只有月日、没有时刻，所以开始按当天 10:00、结束按 23:59 落到北京时间，
 误差最多几个小时——对「还剩几天」的显示足够，精确到分钟的场合不要用它。
 
-活动封面用两张固定图：日历页与条目页都没有能直接用的活动宣传图（头图在维基里
-还是红链，条目页里的图是换装立绘和头像），所以「世界巡游」单独一张、其余活动共用
-一张。两张都放在 B 站图床，前端引用时带 no-referrer，否则会被对方的防盗链挡掉。
+活动日历没有封面字段。仅对当前的主活动专题查询同名头图和活动计时，
+再由 WIKI 文件信息验证本次活动的图片；无法确认时保留无图卡片。
 """
 
+import asyncio
 import re
 import time
 from datetime import datetime, timedelta, timezone
 from typing import Any
-from urllib.parse import quote
+from urllib.parse import quote, urlsplit
 
 import httpx
 
@@ -54,6 +54,9 @@ CALENDAR_PAGE = "活动日历"
 
 CACHE_TTL_SECONDS = 600
 REQUEST_TIMEOUT_SECONDS = 20
+COVER_TIMEOUT_SECONDS = 3
+# 前端 useAzurlaneActivitySource 的总等待为 20 秒；可选封面需留出返回日历的余量。
+COVER_RESPONSE_RESERVE_SECONDS = 1
 
 ## 那个 WIKI 前面有 WAF：UA 只写到一半、或者缺 Accept 这一套，它直接回 567
 WIKI_HEADERS = {
@@ -68,16 +71,6 @@ WIKI_HEADERS = {
 
 BEIJING = timezone(timedelta(hours=8))
 
-## 活动封面：「世界巡游」单独一张，其余活动共用一张
-DEFAULT_COVER = (
-    "https://i0.hdslb.com/bfs/new_dyn/7be0c3be64a99903ee5f13d41236121e233114659.jpg"
-)
-WORLD_PATROL_COVER = (
-    "https://i0.hdslb.com/bfs/new_dyn/67bf8f9d99263e6aef28c0682903ae2f233114659.png"
-)
-## 名字里带这个的活动（如「世界巡游-第三十一期」）用上面那张单独的图
-WORLD_PATROL_KEYWORD = "世界巡游"
-
 ## [[页面|「活动名」]]<small>10.15-11.05</small>
 ## 页面名里可能带 #锚点，显示文本可能缺省（此时退回页面名）
 CALENDAR_ROW = re.compile(
@@ -85,12 +78,15 @@ CALENDAR_ROW = re.compile(
     r"<small>\s*(?P<start_month>\d{1,2})\.(?P<start_day>\d{1,2})\s*"
     r"-\s*(?P<end_month>\d{1,2})\.(?P<end_day>\d{1,2})\s*</small>"
 )
-## 活动日历只给活动名和月日，条目页里的图是换装、头像、logo 这类杂图，
-## 真正当封面的头图在维基里还是红链（文件没上传），所以这一版不给封面：
-## 卡片没有图会走素色样式，比放一张换装立绘好看
 WIKI_COMMENT = re.compile(r"<!--.*?-->", re.S)
 ## 活动名统一从书名号里取，取不到再退回页面名
 QUOTED_NAME = re.compile(r"「(?P<name>[^「」]+)」")
+## 专题首部海域活动计时包含实际年份，区分同名复刻。
+TOPIC_TIMER = re.compile(
+    r"\{\{活动计时\|海域活动\|(\d{4}/\d{1,2}/\d{1,2}) \d{1,2}:\d{2}"
+    r"\|(\d{4}/\d{1,2}/\d{1,2}) \d{1,2}:\d{2}\}\}"
+)
+
 
 _cache: tuple[float, dict[str, Any]] | None = None
 
@@ -181,17 +177,127 @@ def _build_activity(row: re.Match[str], now: datetime) -> dict[str, Any] | None:
 
         start, end = min(candidates, key=distance)
 
-    cover = WORLD_PATROL_COVER if WORLD_PATROL_KEYWORD in name else DEFAULT_COVER
-
     return {
         "name": name,
         "description": "",
         "startTime": start.isoformat(),
         "endTime": end.isoformat(),
-        "cover": cover,
+        "cover": "",
         "kind": "",
         "url": f"{WIKI_BASE}/{quote(page)}",
     }
+
+
+def _topic_page(activity: dict[str, Any]) -> str:
+    """仅允许日历直接链接的同名主活动专题，不给其下的子活动借图。"""
+    page = f"碧蓝海事局{activity['name']}活动专题"
+    return page if activity["url"] == f"{WIKI_BASE}/{quote(page)}" else ""
+
+
+async def _topic_cover(
+    client: httpx.AsyncClient, activity: dict[str, Any], page: str
+) -> str:
+    text = WIKI_COMMENT.sub("", await _wikitext(client, page)).lstrip()
+    # 只认专题显式标注、与日历活动同名的头图，不从杂图列表猜测。
+    header = re.fullmatch(
+        r"\[\[(?:File|文件):(?P<file>"
+        + re.escape(activity["name"])
+        + r"头图\.(?i:jpg|jpeg|png|webp))(?:\|[^\]\r\n]*)?\]\]",
+        text.partition("\n")[0].strip(),
+    )
+    timers = TOPIC_TIMER.findall(text)
+    if header is None or len(timers) != 1:
+        return ""
+
+    start = datetime.fromisoformat(activity["startTime"]).date()
+    end = datetime.fromisoformat(activity["endTime"]).date()
+    dates = tuple(datetime.strptime(value, "%Y/%m/%d").date() for value in timers[0])
+    if dates != (start, end):
+        return ""
+
+    filename = header.group("file")
+    response = await client.get(
+        WIKI_API,
+        params={
+            "action": "query",
+            "titles": f"File:{filename}",
+            "prop": "imageinfo",
+            "iiprop": "url|mime|timestamp",
+            "format": "json",
+            "formatversion": "2",
+        },
+    )
+    response.raise_for_status()
+    pages = response.json()["query"]["pages"]
+    if not isinstance(pages, list) or len(pages) != 1:
+        return ""
+    image_page = pages[0]
+    if (
+        not isinstance(image_page, dict)
+        or image_page.get("imagerepository") != "local"
+        or image_page.get("title") not in (f"文件:{filename}", f"File:{filename}")
+    ):
+        return ""
+    images = image_page.get("imageinfo")
+    if not isinstance(images, list) or len(images) != 1:
+        return ""
+    image = images[0]
+    if not isinstance(image, dict) or image.get("mime") not in (
+        "image/jpeg",
+        "image/png",
+        "image/webp",
+    ):
+        return ""
+    uploaded = datetime.fromisoformat(image["timestamp"])
+    if (
+        uploaded.tzinfo is None
+        or not start <= uploaded.astimezone(BEIJING).date() <= end
+    ):
+        return ""
+    url = image["url"]
+    parsed = urlsplit(url)
+    if (
+        parsed.scheme != "https"
+        or parsed.netloc != "patchwiki.biligame.com"
+        or not parsed.path.startswith("/images/blhx/")
+    ):
+        return ""
+    return url
+
+
+async def _fill_current_cover(
+    client: httpx.AsyncClient,
+    activities: list[dict[str, Any]],
+    now: datetime,
+    request_started: float,
+) -> None:
+    """同一轮最多补取一个正在进行的主活动封面，不让图片拖慢日历。"""
+    current = max(
+        (
+            activity
+            for activity in activities
+            if _topic_page(activity)
+            and datetime.fromisoformat(activity["startTime"])
+            <= now
+            < datetime.fromisoformat(activity["endTime"])
+        ),
+        key=lambda activity: activity["startTime"],
+        default=None,
+    )
+    remaining = min(
+        COVER_TIMEOUT_SECONDS,
+        REQUEST_TIMEOUT_SECONDS
+        - COVER_RESPONSE_RESERVE_SECONDS
+        - (time.monotonic() - request_started),
+    )
+    if current is None or remaining <= 0:
+        return
+    try:
+        async with asyncio.timeout(remaining):
+            current["cover"] = await _topic_cover(client, current, _topic_page(current))
+    except (httpx.HTTPError, ValueError, KeyError, TypeError, TimeoutError):
+        # 日历已成功，红链、错误的文件元数据或封面超时仅降级为无图。
+        return
 
 
 async def fetch_azurlane_activities(*, force: bool = False) -> dict[str, Any] | None:
@@ -206,6 +312,7 @@ async def fetch_azurlane_activities(*, force: bool = False) -> dict[str, Any] | 
         return _cache[1]
 
     now = datetime.now(BEIJING)
+    request_started = time.monotonic()
     headers = WIKI_HEADERS
     try:
         async with httpx.AsyncClient(
@@ -230,6 +337,7 @@ async def fetch_azurlane_activities(*, force: bool = False) -> dict[str, Any] | 
 
             if not activities:
                 raise ValueError("活动日历页没有解析出活动")
+            await _fill_current_cover(client, activities, now, request_started)
 
     except Exception as e:
         logger.opt(exception=True).warning(

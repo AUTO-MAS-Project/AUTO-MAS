@@ -18,6 +18,9 @@ export const buildAzurlaneActivityPresentation = (
   context: SraPresentationContext
 ): ActivityPresentation => {
   const presentation = buildSraActivityPresentation(context)
+  // 专题头图只属于对应活动；无图或载入失败时不能借用另一活动的海报。
+  presentation.cover = context.overview.cover ?? ''
+  for (const entry of presentation.activities.items) entry.fallbackImage = ''
   presentation.activities.source = {
     label: context.t('core.home.sra.poweredBy', {
       name: context.t('core.home.azurlane.sourceName'),
