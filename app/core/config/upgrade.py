@@ -2657,16 +2657,26 @@ def _client_info(kind, script, path):
                 if executable.parent.name.casefold() in _OKNTE_LAUNCHER_DIRS
                 else executable.parent
             )
-            candidates = (
-                list((install / "Client").rglob("HTGame.exe"))
-                if (install / "Client").is_dir()
-                else []
-            )
+            roots = [install / "Client"]
+            if install.is_dir():
+                roots.extend(
+                    child / "Client"
+                    for child in sorted(install.iterdir())
+                    if child.name.casefold() not in _OKNTE_LAUNCHER_DIRS
+                    and child.is_dir()
+                )
+            candidates = {}
+            for root in roots:
+                if root.is_dir():
+                    for candidate in sorted(root.rglob("HTGame.exe")):
+                        if candidate.is_file():
+                            key = os.path.normcase(str(candidate.resolve()))
+                            candidates.setdefault(key, candidate)
             if len(candidates) != 1:
                 raise ValueError(
                     "无法从异环启动器确定唯一客户端路径，请在游戏管理中重新选择客户端"
                 )
-            executable = candidates[0]
+            executable = next(iter(candidates.values()))
         elif not launcher:
             launcher = _find_oknte_launcher_from_client(executable)
     arguments = game.get("Arguments") or ""
