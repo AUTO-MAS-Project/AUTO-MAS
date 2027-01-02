@@ -5,5 +5,11 @@
 import type { ExecutionSessionSpec } from './ExecutionSessionSpec';
 export type ExecutionSessionFallback = {
     requested: ExecutionSessionSpec;
-    reason?: string;
+    reason?: ExecutionSessionFallback.reason;
 };
+export namespace ExecutionSessionFallback {
+    export enum reason {
+        MODE_CHANGED = 'mode_changed',
+        PLATFORM_UNSUPPORTED = 'platform_unsupported',
+    }
+}

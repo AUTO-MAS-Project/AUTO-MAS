@@ -1783,6 +1783,7 @@
   "core.scheduler.session.localUnknown": "Lokal användarsession",
   "core.scheduler.session.main": "Huvudskrivbord",
   "core.scheduler.session.modeChanged": "Sessionsläget har ändrats. Den här körningen använder huvudskrivbordet.",
+  "core.scheduler.session.platformUnsupported": "Den här plattformen stöder endast huvudskrivbordet. Den här körningen använder huvudskrivbordet.",
   "core.scheduler.session.status": "Status",
   "core.scheduler.session.temporary": "{target} (tillfällig)",
   "core.scheduler.session.unknownReason": "Orsaken till bytet har inte angetts.",

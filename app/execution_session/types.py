@@ -11,6 +11,7 @@ SessionControlMode = Literal["mas", "manual"]
 CloseMode = Literal["disconnect", "logoff"]
 AuthMode = Literal["password", "credssp", "passwordless"]
 
+ExecutionSessionKind = Literal["main", "child_session", "local_user"]
 ExecutionSessionRef = Annotated[
     str, Field(pattern=r"^(main|child_session|local_user:[^:\s]+)$")
 ]
@@ -19,7 +20,7 @@ _ref = TypeAdapter(ExecutionSessionRef)
 
 
 class ExecutionSessionSpec(BaseModel, frozen=True, extra="forbid"):
-    kind: Literal["main", "child_session", "local_user"] = "main"
+    kind: ExecutionSessionKind = "main"
     channel_id: str | None = None
 
     def model_post_init(self, context: object) -> None:
@@ -45,15 +46,24 @@ class ExecutionSessionSpec(BaseModel, frozen=True, extra="forbid"):
         return cls(kind="child_session") if ref == "child_session" else cls()
 
 
+ExecutionSessionFallbackReason = Literal["mode_changed", "platform_unsupported"]
+
+
 class ExecutionSessionFallback(BaseModel, frozen=True, extra="forbid"):
     requested: ExecutionSessionSpec
-    reason: Literal["mode_changed"] = "mode_changed"
+    reason: ExecutionSessionFallbackReason = "mode_changed"
 
 
 ExecutionSessionTarget = ExecutionSessionSpec
 
 
-ExecutionSessionDisabledReason = Literal["mode_mismatch", "unsupported", "unavailable"]
+ExecutionSessionDisabledReason = Literal[
+    "mode_mismatch",
+    "unsupported",
+    "plugin_unsupported",
+    "unavailable",
+    "invalid_device",
+]
 
 
 @dataclass(frozen=True)

@@ -1783,6 +1783,7 @@
   "core.scheduler.session.localUnknown": "本機使用者工作階段",
   "core.scheduler.session.main": "主桌面",
   "core.scheduler.session.modeChanged": "工作階段模式已變更，本次改在主桌面執行。",
+  "core.scheduler.session.platformUnsupported": "目前系統僅支援主桌面，本次改在主桌面執行。",
   "core.scheduler.session.status": "執行狀態",
   "core.scheduler.session.temporary": "{target}（臨時）",
   "core.scheduler.session.unknownReason": "未提供改用主桌面的原因。",

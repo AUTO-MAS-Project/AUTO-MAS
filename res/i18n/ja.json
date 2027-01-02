@@ -1783,6 +1783,7 @@
   "core.scheduler.session.localUnknown": "ローカルユーザーセッション",
   "core.scheduler.session.main": "メインデスクトップ",
   "core.scheduler.session.modeChanged": "セッションモードが変更されたため、今回はメインデスクトップで実行します。",
+  "core.scheduler.session.platformUnsupported": "現在のプラットフォームではメインデスクトップのみ対応しているため、今回はメインデスクトップで実行します。",
   "core.scheduler.session.status": "実行状態",
   "core.scheduler.session.temporary": "{target}（一時指定）",
   "core.scheduler.session.unknownReason": "切り替えの理由は指定されていません。",

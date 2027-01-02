@@ -19,6 +19,7 @@ const explanation = computed(() => {
   if (!fallback) return ''
   const reasons = {
     mode_changed: 'core.scheduler.session.modeChanged',
+    platform_unsupported: 'core.scheduler.session.platformUnsupported',
     unsupported_config: 'core.scheduler.session.confirmedMain',
     unknown: 'core.scheduler.session.unknownReason',
   } as const

@@ -979,6 +979,24 @@ class ConfigNode(BaseModel):
         无 ``context`` 时默认 ``audience=api``（FastAPI / 冷态响应）。
         落盘请用 ``to_dict`` 或显式 ``ExportContext(audience="persist")``。
         """
+        if self._remote is not None:
+            return self._remote.dump(
+                self,
+                None,
+                False,
+                mode=mode,
+                include=include,
+                exclude=exclude,
+                context=context,
+                by_alias=by_alias,
+                exclude_unset=exclude_unset,
+                exclude_defaults=exclude_defaults,
+                exclude_none=exclude_none,
+                round_trip=round_trip,
+                warnings=warnings,
+                serialize_as_any=serialize_as_any,
+                fallback=fallback,
+            )
         ctx = ExportContext.from_dump(context)
         source = self.effective if ctx.use_workspace else self
         return super(ConfigNode, source).model_dump(
@@ -995,6 +1013,11 @@ class ConfigNode(BaseModel):
             serialize_as_any=serialize_as_any,
             fallback=fallback,
         )
+
+    def model_dump_json(self, **kwargs: Any) -> str:
+        if self._remote is not None:
+            return self._remote.dump(self, None, True, **kwargs)
+        return super().model_dump_json(**kwargs)
 
     async def to_dict(self) -> dict[str, Any]:
         """已激活节点导出 / 落盘。

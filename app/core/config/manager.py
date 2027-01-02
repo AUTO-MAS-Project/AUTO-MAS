@@ -33,6 +33,7 @@ from typing import (
     List,
     Optional,
 )
+from urllib.parse import urlsplit
 
 import httpx
 import truststore
@@ -45,6 +46,7 @@ if TYPE_CHECKING:
 
     from app.config import ConfigEntry
     from app.utils.common.config import restore as _utils_config_restore
+    from app.utils.common.log_flow.runtime_env import PluginImportCatalog
 
 from app.config import (
     ConfigCollection,
@@ -121,6 +123,24 @@ def normalize_proxy_address(raw: str | None) -> str | None:
     if not text.lower().startswith(_PROXY_URL_SCHEMES):
         text = f"http://{text}"
     return text
+
+
+def sanitize_proxy_address(raw: str | None) -> str | None:
+    """仅放行不含凭据的规范代理地址，带 userinfo 或非法格式一律剥离为 ``None``。"""
+    normalized = normalize_proxy_address(raw)
+    if not normalized:
+        return None
+    try:
+        parsed = urlsplit(normalized)
+    except ValueError:
+        return None
+    if (
+        not parsed.hostname
+        or parsed.username is not None
+        or parsed.password is not None
+    ):
+        return None
+    return normalized
 
 
 def _script_config_access(entry_type: type):
@@ -788,6 +808,37 @@ class AppConfig:
     async def flush(self) -> None:
         """等待已提交配置落盘，供注入的专项服务使用。"""
         await config_manager.flush()
+
+    def plugin_import_catalog(
+        self,
+        names: frozenset[str] | None = None,
+    ) -> Optional["PluginImportCatalog"]:
+        """按需从宿主插件注册表生成当前可用的 LogFlow 插件导入目录。"""
+        from app.utils.common.log_flow.contracts import PluginSourceRoot
+        from app.utils.common.log_flow.runtime_env import capture_catalog
+
+        sources = []
+        installed = []
+        for record in self.plugin_registry.values():
+            name = record.info.import_name
+            if not name or record._plugin_cls is None or record._project_dir is None:
+                continue
+            if names is not None and name not in names:
+                continue
+            if record.info.source == "local":
+                try:
+                    root = str(record._project_dir.resolve())
+                except (OSError, ValueError, RuntimeError):
+                    return None
+                sources.append(PluginSourceRoot(name=name, import_root=root))
+            else:
+                installed.append(name)
+        return capture_catalog(
+            tuple(sources),
+            tuple(installed),
+            sdk_root=self.source_path / "plugins" / "auto_mas_core" / "src",
+            restricted=False,
+        )
 
     # ════════════ 配置恢复（宿主注入池解析，门面绑定上下文） ════════════
 

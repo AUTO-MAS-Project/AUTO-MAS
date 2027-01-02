@@ -1,6 +1,9 @@
-"""宿主确定插件环境，执行器只从本轮授权快照选择分析所需的入口。"""
+"""插件导入目录的查询与解析。运行环境由宿主或执行器装配，本模块不依赖应用层。"""
 
+import sys
 import sysconfig
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from pathlib import Path
 
 from pydantic import BaseModel, ValidationError
@@ -24,18 +27,49 @@ class PluginImportCatalog(BaseModel, frozen=True):
     restricted: bool = True
 
 
+type CatalogProvider = Callable[[frozenset[str] | None], PluginImportCatalog | None]
+
+_catalog_provider: CatalogProvider | None = None
+
+
+def set_catalog_provider(provider: CatalogProvider | None) -> None:
+    """注册当前进程的插件导入目录查询入口。"""
+    global _catalog_provider
+    _catalog_provider = provider
+
+
+@contextmanager
+def bind_catalog_provider(provider: CatalogProvider | None) -> Iterator[None]:
+    """在上下文内临时替换插件导入目录查询入口，退出时恢复原提供方。"""
+    global _catalog_provider
+    previous = _catalog_provider
+    _catalog_provider = provider
+    try:
+        yield
+    finally:
+        _catalog_provider = previous
+
+
+def plugin_import_catalog(
+    names: frozenset[str] | None = None,
+) -> PluginImportCatalog | None:
+    """通过当前进程已装配的入口查询插件导入目录。"""
+    if _catalog_provider is None:
+        return None
+    return _catalog_provider(names)
+
+
 def capture_catalog(
     sources: tuple[PluginSourceRoot, ...],
     installed: tuple[str, ...],
     *,
+    sdk_root: Path | str,
     restricted: bool = True,
 ) -> PluginImportCatalog | None:
-    from app.core.config import Config
-
     try:
         dependencies = Path(sysconfig.get_path("purelib"))
         return PluginImportCatalog(
-            sdk_root=str(Config.source_path / "plugins" / "auto_mas_core" / "src"),
+            sdk_root=str(sdk_root),
             dependency_root=str(dependencies.resolve()),
             sources=sources,
             installed=installed,
@@ -43,30 +77,6 @@ def capture_catalog(
         )
     except (OSError, ValueError, RuntimeError):
         return None
-
-
-def host_catalog(
-    names: frozenset[str] | None = None,
-) -> PluginImportCatalog | None:
-    from app.core.config import Config
-
-    sources = []
-    installed = []
-    for record in Config.plugin_registry.values():
-        name = record.info.import_name
-        if not name or record._plugin_cls is None or record._project_dir is None:
-            continue
-        if names is not None and name not in names:
-            continue
-        if record.info.source == "local":
-            try:
-                root = str(record._project_dir.resolve())
-            except (OSError, ValueError, RuntimeError):
-                return None
-            sources.append(PluginSourceRoot(name=name, import_root=root))
-        else:
-            installed.append(name)
-    return capture_catalog(tuple(sources), tuple(installed), restricted=False)
 
 
 def restore_catalog(payload: object) -> PluginImportCatalog | None:
@@ -97,6 +107,17 @@ def referenced_packages(config: PipelineSpec) -> frozenset[str]:
         spec.factory for spec in (config.source, config.sink, config.processor) if spec
     )
     return frozenset(ref.module.partition(".")[0] for ref in refs)
+
+
+def resolve_process_import_plan(names: frozenset[str]) -> WorkerImportPlan | None:
+    """解析当前进程的日志分析导入计划；未装配目录提供方时放行纯宿主/标准库引用。"""
+    if not names:
+        return None
+    if _catalog_provider is None:
+        if names.issubset(frozenset({"app"}) | sys.stdlib_module_names):
+            return None
+        raise SessionOpenError("本轮插件导入环境不可用")
+    return resolve_import_plan(names, _catalog_provider(names))
 
 
 def resolve_import_plan(

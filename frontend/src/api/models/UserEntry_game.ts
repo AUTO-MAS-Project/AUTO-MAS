@@ -2,6 +2,7 @@
 /* istanbul ignore file */
 /* tslint:disable */
 /* eslint-disable */
+import type { EmulatorExpect } from './EmulatorExpect';
 export type UserEntry_game = {
     /**
      * 升级时无法解析的目标，需重新选择
@@ -14,7 +15,7 @@ export type UserEntry_game = {
     /**
      * 当前配置的设备期望
      */
-    readonly expect?: null;
+    readonly expect?: (EmulatorExpect | null);
     /**
      * 所选游戏的设备
      */

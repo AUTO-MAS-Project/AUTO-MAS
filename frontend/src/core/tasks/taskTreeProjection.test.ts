@@ -2,7 +2,12 @@
 import { expect, it, vi } from 'vite-plus/test'
 import { defineComponent, h, nextTick, ref } from 'vue'
 import { createI18n } from 'vue-i18n'
-import { ExecutionSessionSpec, type SchedulerTaskTree, type TaskScriptItem_info } from '@/api'
+import {
+  ExecutionSessionFallback,
+  ExecutionSessionSpec,
+  type SchedulerTaskTree,
+  type TaskScriptItem_info,
+} from '@/api'
 import { testView } from '../../../tests/vueRenderer'
 import TaskOverviewPanel from '@/modules/scheduler/TaskOverviewPanel.vue'
 import { projectTaskTree } from './taskTreeProjection'
@@ -53,9 +58,19 @@ it('overview and current details follow each runtime UID and display explicit re
     },
     {
       execution_session: main,
-      execution_session_fallback: { requested: local, reason: 'mode_changed' },
+      execution_session_fallback: {
+        requested: local,
+        reason: ExecutionSessionFallback.reason.MODE_CHANGED,
+      },
     },
     { execution_session: main },
+    {
+      execution_session: main,
+      execution_session_fallback: {
+        requested: child,
+        reason: ExecutionSessionFallback.reason.PLATFORM_UNSUPPORTED,
+      },
+    },
   ]
   const snapshot = ref(tree(rows, '2'))
   const view = testView(
@@ -104,6 +119,9 @@ it('overview and current details follow each runtime UID and display explicit re
     ).toBe(true)
     expect(
       view.all().some(n => String(n.props.title).includes('原计划：子会话。该托管不支持'))
+    ).toBe(true)
+    expect(
+      view.all().some(n => String(n.props.title).includes('原计划：子会话。当前系统仅支持主桌面'))
     ).toBe(true)
     snapshot.value = tree(rows, '1')
     await nextTick()

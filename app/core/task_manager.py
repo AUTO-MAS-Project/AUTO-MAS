@@ -252,7 +252,7 @@ class _TaskManager:
                 day = original_day or current_schedule_day()
                 prepared = None
                 if temporary_sessions is not None:
-                    from app.execution_session.temporary import (
+                    from app.task.runtime.temporary import (
                         PreparedTemporarySessions,
                     )
 
@@ -357,17 +357,22 @@ class _TaskManager:
                         if not override or override[0] != entry.uid:
                             raise ValueError("临时分身启动项已变化，请重新确认")
                         target = override[1]
+                        if sessions.main_only and target.kind != "main":
+                            raise ValueError("当前平台仅支持主桌面")
                         temporary_request = (
                             prepared.session if prepared is not None else target
                         )
-                    if (
-                        temporary_sessions is None
-                        and target.kind != "main"
-                        and (settings := saved_settings()) is not None
-                        and settings.mode_stale(target)
-                    ):
-                        fallback = ExecutionSessionFallback(requested=target)
-                        target = ExecutionSessionSpec()
+                    if temporary_sessions is None and target.kind != "main":
+                        if sessions.main_only:
+                            fallback = ExecutionSessionFallback(
+                                requested=target, reason="platform_unsupported"
+                            )
+                            target = ExecutionSessionSpec()
+                        elif (
+                            settings := saved_settings()
+                        ) is not None and settings.mode_stale(target):
+                            fallback = ExecutionSessionFallback(requested=target)
+                            target = ExecutionSessionSpec()
                     # 仅解析这次实际/原计划涉及的本地通道。普通主桌面任务不读取 RDP 配置。
                     display_request = (
                         fallback.requested if fallback else temporary_request or target
@@ -476,7 +481,8 @@ class _TaskManager:
                         queue.Info.AfterAccomplishDelay
                     )
                 # 仅复核本轮要运行的项；过期名单或今天不运行的项不能挡住其他托管。
-                from app.execution_session.admission import (
+                from app.task.runtime.admission import (
+                    CONFIRMABLE_REASONS,
                     query_task_reason,
                     reason_message,
                 )
@@ -494,22 +500,22 @@ class _TaskManager:
                     if target.kind == "main" and confirmed_from is not None:
                         # 明确授权只允许将当时不兼容的项发到主桌面。能力恢复、
                         # 插件卸载或检查异常都不能沿用这个授权。
-                        reason = await query_task_reason(entry, confirmed_from)
-                        if reason != "unsupported_config":
-                            from app.execution_session.temporary import (
+                        reason = query_task_reason(entry, confirmed_from)
+                        if reason not in CONFIRMABLE_REASONS:
+                            from app.task.runtime.temporary import (
                                 TemporaryPlanChanged,
                             )
 
                             raise TemporaryPlanChanged()
-                    elif reason := await query_task_reason(entry, target):
+                    elif reason := query_task_reason(entry, target):
                         if confirmed_from is not None:
-                            from app.execution_session.temporary import (
+                            from app.task.runtime.temporary import (
                                 TemporaryPlanChanged,
                             )
 
                             raise TemporaryPlanChanged()
                         raise ValueError(reason_message(reason))
-                # 插件探测期间模式可独立切换。纯主桌面确认不占用分身，
+                # 建树期间模式可独立切换。纯主桌面确认不占用分身，
                 # 也要在最后一次等待后确认仍是同一份计划。
                 if prepared is not None:
                     prepared.validate(day=day)

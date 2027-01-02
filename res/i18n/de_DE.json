@@ -1783,6 +1783,7 @@
   "core.scheduler.session.localUnknown": "Lokale Benutzersitzung",
   "core.scheduler.session.main": "Hauptdesktop",
   "core.scheduler.session.modeChanged": "Der Sitzungsmodus wurde geändert. Dieser Lauf verwendet den Hauptdesktop.",
+  "core.scheduler.session.platformUnsupported": "Diese Plattform unterstützt nur den Hauptdesktop. Dieser Lauf verwendet den Hauptdesktop.",
   "core.scheduler.session.status": "Status",
   "core.scheduler.session.temporary": "{target} (temporär)",
   "core.scheduler.session.unknownReason": "Es wurde kein Grund für den Wechsel angegeben.",

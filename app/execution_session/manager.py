@@ -151,12 +151,15 @@ class ExecutionSessionManager:
         self,
         *,
         grace: float = 60,
+        main_only: bool = False,
         local_config: LocalSessionConfig | None = None,
         recheck_interval: float = 1.0,
         recheck_timeout: float = 60.0,
         on_task_session_ready: Callable[[ReadySession], None] | None = None,
     ) -> None:
         self._grace = grace
+        # 平台限制与会话是否空闲、提供方是否就绪相互独立。
+        self.main_only = main_only
         self._local_config = local_config
         self._recheck_interval = recheck_interval
         self._recheck_timeout = recheck_timeout
@@ -171,6 +174,8 @@ class ExecutionSessionManager:
         self._quitting = False
 
     def register(self, provider: ExecutionSessionProvider) -> None:
+        if self.main_only:
+            raise SessionUnsupported("当前平台仅支持主桌面")
         if provider.kind in self._providers:
             raise ValueError(f"重复注册执行会话：{provider.kind}")
         self._providers[provider.kind] = provider
@@ -179,6 +184,8 @@ class ExecutionSessionManager:
         options = [ExecutionSessionOption("main", "主桌面")]
         if queue_item:
             options.insert(0, ExecutionSessionOption("inherit", "跟随托管设置"))
+        if self.main_only:
+            return options
         # 列表是配置目录，不是准入凭证。忙、模式不符或本次不可用时不隐藏已保存目标。
         settings = self.configured_settings()
         catalog = {"child_session": "桌面分身"}

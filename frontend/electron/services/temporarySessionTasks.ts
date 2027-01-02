@@ -84,6 +84,8 @@ export async function startTemporaryChannelTask(
   if (row.code)
     throw new Error(row.code === 'unsupported_target' ? row.reason || row.code : row.code)
   if (!row.items?.length) throw new Error('no_runnable_tasks')
+  if (row.items.some(item => item.reason === 'plugin_unsupported'))
+    throw new Error('plugin_unsupported')
   if (row.items.some(item => item.reason)) throw new Error('unsupported_target')
   if (!stillAllowed()) throw new Error('local_channel_unavailable')
   const [started] = await dispatchTargets(post, [row], [], options)

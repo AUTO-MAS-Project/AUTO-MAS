@@ -132,10 +132,8 @@ class ConfigGroup(BaseModel):
         entry = cast("ConfigEntry", entry)
         assert isinstance(group, str)
 
-        # validate_update 返回的冷态对象同样依赖宿主上的完整校验上下文。
-        remote = entry._remote or entry.__dict__.get("_remote_validation")
-        if remote is not None:
-            remote.write(entry, group, name, value)
+        if entry._remote is not None:
+            entry._remote.write(entry, group, name, value)
             return
         if is_virtual_model_field(field):
             raise AttributeError(f"虚拟字段 {group}.{name} 只读")
@@ -168,6 +166,30 @@ class ConfigGroup(BaseModel):
         entry._stage(StagedOp.field_set(group, name, value))
 
     # ── 导出：官方 model_serializer ────────────────
+
+    def model_dump(self, **kwargs: Any) -> dict[str, Any]:
+        state = object.__getattribute__(self, "__dict__")
+        entry = cast("ConfigEntry | None", state.get("_entry"))
+        group_name = state.get("_group")
+        if (
+            entry is not None
+            and entry._remote is not None
+            and isinstance(group_name, str)
+        ):
+            return entry._remote.dump(entry, group_name, False, **kwargs)
+        return super().model_dump(**kwargs)
+
+    def model_dump_json(self, **kwargs: Any) -> str:
+        state = object.__getattribute__(self, "__dict__")
+        entry = cast("ConfigEntry | None", state.get("_entry"))
+        group_name = state.get("_group")
+        if (
+            entry is not None
+            and entry._remote is not None
+            and isinstance(group_name, str)
+        ):
+            return entry._remote.dump(entry, group_name, True, **kwargs)
+        return super().model_dump_json(**kwargs)
 
     @model_serializer(mode="wrap")
     def _serialize(

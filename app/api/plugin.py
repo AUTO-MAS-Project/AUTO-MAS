@@ -78,6 +78,7 @@ from app.core.plugin import Plugin
 from app.core.plugin.solver_input import (
     build_online_solver_input as build_online_solver_input_snapshot,
 )
+from app.execution_session import sessions
 from app.models.config import PluginMeta, PluginRecord
 from app.models.schema import (
     ComboBoxItem,
@@ -323,8 +324,9 @@ def _provided_script(record: PluginRecord) -> PluginProvidedScriptType | None:
         scriptConfigType=decl.script_type.__name__,
         userConfigType=decl.user_type.__name__,
         planConfigType=decl.plan_type.__name__ if decl.plan_type else None,
-        supportsDesktopSession=TaskMode.AUTO_PROXY in decl.supported_modes
-        and decl.execution_session_check is not None,
+        supportsDesktopSession=not sessions.main_only
+        and TaskMode.AUTO_PROXY in decl.supported_modes
+        and "child_session" not in (decl.unsupported_execution_sessions or ()),
         hasAccountField="id" in info_fields,
         hasPasswordField="password" in info_fields,
         userConfigHints={

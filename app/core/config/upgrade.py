@@ -935,8 +935,8 @@ async def migrate_execution_sessions(config: AppConfig) -> None:
     def requires_main(entry: object) -> bool:
         decl = Plugin.script_decl(entry)
         return decl is not None and (
-            decl.execution_session_check is None
-            or TaskMode.AUTO_PROXY not in decl.supported_modes
+            TaskMode.AUTO_PROXY not in decl.supported_modes
+            or "child_session" in (decl.unsupported_execution_sessions or ())
         )
 
     group = config.setting.DesktopSession
