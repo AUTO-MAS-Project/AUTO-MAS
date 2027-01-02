@@ -522,8 +522,8 @@ const electronAPI = {
   backendRestart: (reason?: 'manual' | 'recovery' | 'update') =>
     ipcRenderer.invoke('backend-restart', reason),
   backendStatus: (checkHealth?: boolean) => ipcRenderer.invoke('backend-status', checkHealth),
-  onDesktopStartupPlanRequired: (callback: () => void) => {
-    const listener = () => callback()
+  onDesktopStartupPlanRequired: (callback: (operationId: string) => void) => {
+    const listener = (_event: IpcRendererEvent, operationId: string) => callback(operationId)
     ipcRenderer.on('desktop-startup-plan-required', listener)
     return () => ipcRenderer.removeListener('desktop-startup-plan-required', listener)
   },

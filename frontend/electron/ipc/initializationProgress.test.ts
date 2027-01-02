@@ -3,6 +3,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vite-p
 import { InitializationService } from '../services/initializationService'
 import { registerInitializationHandlers, startDesktopStartup } from './initializationHandlers'
 import { StartupHandoff } from '../services/startupHandoff'
+import { analyticsService } from '../services/analyticsService'
 
 type Handler = (event: IpcMainInvokeEvent, ...args: unknown[]) => unknown
 const bridge = vi.hoisted(() => ({
@@ -121,6 +122,7 @@ describe('initialization recovery through preload and IPC', () => {
 
 it('restarts an already-running managed environment through the same startup handoff', async () => {
   bridge.packaged = true
+  const records = vi.spyOn(analyticsService, 'recordMainEvent').mockImplementation(() => {})
   const run = vi.spyOn(StartupHandoff.prototype, 'run').mockImplementation(async () => {
     bridge.running = true
     return { success: true, completedStages: ['backend'] }
@@ -187,6 +189,7 @@ it('restarts an already-running managed environment through the same startup han
     })
     const late = bridge.api!.backendRestart('recovery')
     await vi.waitFor(() => expect(receive).toHaveBeenCalledOnce())
+    expect(receive).toHaveBeenCalledWith(plan.operationId)
     expect(showPlan).toHaveBeenCalledOnce()
     await expect(bridge.api!.desktopStartupStatus()).resolves.toMatchObject({
       state: 'running',
@@ -198,6 +201,21 @@ it('restarts an already-running managed environment through the same startup han
     await expect(late).resolves.toMatchObject({ success: true })
     unsubscribe()
     expect(bridge.listeners.has('desktop-startup-plan-required')).toBe(false)
+
+    run.mockResolvedValueOnce({ success: false, code: 'OPERATION_CANCELLED', completedStages: [] })
+    await expect(bridge.api!.backendRestart('recovery')).resolves.toMatchObject({
+      code: 'OPERATION_CANCELLED',
+    })
+    const restarts = records.mock.calls
+      .map(([, event]) => event)
+      .filter(event => event.name === 'backend_restart_finished')
+    expect(restarts.map(event => event.props)).toMatchObject([
+      { reason_kind: 'recovery', outcome: 'success' },
+      { reason_kind: 'manual', outcome: 'failure' },
+      { reason_kind: 'update', outcome: 'success' },
+      { reason_kind: 'recovery', outcome: 'success' },
+      { reason_kind: 'recovery', outcome: 'cancelled' },
+    ])
   } finally {
     bridge.packaged = false
   }

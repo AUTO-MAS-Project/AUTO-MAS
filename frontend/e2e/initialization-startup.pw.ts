@@ -133,11 +133,8 @@ test.describe('@init main-process startup status', () => {
 })
 
 test.describe('@init managed recovery late confirmation', () => {
-  for (const accepted of [true, false]) {
-    test(`opens the existing plan review and returns the user's ${accepted ? 'approval' : 'rejection'}`, async ({
-      app,
-      page,
-    }) => {
+  for (const scenario of ['approval', 'rejection', 'keep editing', 'failed save'] as const) {
+    test(`handles a recovery plan after ${scenario}`, async ({ app, page }) => {
       await page.addInitScript(() => {
         Object.defineProperty(window, '__AUTO_MAS_BROWSER_DEV_MODE__', {
           get: () => false,
@@ -164,13 +161,18 @@ test.describe('@init managed recovery late confirmation', () => {
             resolved: [],
           },
         }
-        let pending = false
-        let attention: (() => void) | undefined
+        let state: 'running' | 'ready' | 'failed' = 'ready'
+        let finish!: (result: InstallStageResult) => void
+        const recovery = new Promise<InstallStageResult>(resolve => {
+          finish = resolve
+        })
+        const startupResult = async () => (state === 'ready' ? { success: true } : recovery)
+        let attention: ((operationId: string) => void) | undefined
         const answers: { id: string; accepted: boolean }[] = []
         window.resumePlanProbe = {
           request: () => {
-            pending = true
-            attention?.()
+            state = 'running'
+            attention?.(plan.operationId)
           },
           answers,
         }
@@ -185,27 +187,30 @@ test.describe('@init managed recovery late confirmation', () => {
               getRuntimeInitContext: async () => ({ mode: 'managed', fallbackLogPath: '' }),
               desktopStartupStatus: async () => ({
                 runtimeMode: 'managed',
-                flowKind: 'startup',
-                fullInitialization: pending,
-                state: pending ? 'running' : 'ready',
-                progress: pending
-                  ? [
-                      {
-                        stage: 'dependency',
-                        stageIndex: 6,
-                        totalStages: 7,
-                        progress: 0,
-                        status: 'running',
-                        message: '',
-                        startupPlan: plan,
-                      },
-                    ]
-                  : [],
+                flowKind: state === 'ready' ? 'startup' : 'update',
+                fullInitialization: state !== 'ready',
+                state,
+                progress:
+                  state === 'running'
+                    ? [
+                        {
+                          stage: 'dependency',
+                          stageIndex: 6,
+                          totalStages: 7,
+                          progress: 0,
+                          status: 'running',
+                          message: '',
+                          startupPlan: plan,
+                        },
+                      ]
+                    : [],
               }),
-              waitDesktopStartup: async () =>
-                pending ? new Promise<InstallStageResult>(() => {}) : { success: true },
-              backendStatus: async () => ({ isRunning: !pending, runtimeSupervised: true }),
-              backendStart: async () => ({ success: true }),
+              waitDesktopStartup: startupResult,
+              backendStatus: async () => ({
+                isRunning: state === 'ready',
+                runtimeSupervised: true,
+              }),
+              backendStart: startupResult,
               onInitializationProgress: () => {},
               removeInitializationProgressListener: () => {},
               onDesktopStartupPlanRequired: listener => {
@@ -216,26 +221,100 @@ test.describe('@init managed recovery late confirmation', () => {
               },
               respondStartupPlan: async (id, accepted) => {
                 answers.push({ id, accepted })
+                state = accepted ? 'ready' : 'failed'
+                finish(
+                  accepted
+                    ? { success: true }
+                    : {
+                        success: false,
+                        failedStage: 'backend',
+                        code: 'OPERATION_CANCELLED',
+                        error: 'Cancelled',
+                        retryable: true,
+                      }
+                )
               },
             }
           },
         })
       })
       await app.goto('/home')
-      await expect(page.locator('.app-body')).toBeVisible()
+      await expect(page.getByRole('button', { name: 'Edit layout' })).toBeVisible()
+      const field = page.locator('.plugin-settings-content input')
+      const hasDraft = scenario !== 'rejection'
+      const stay = scenario === 'keep editing' || scenario === 'failed save'
+      if (hasDraft) {
+        const recordId = '47b17e9c-e285-4ef7-9002-676643210333'
+        await page.route('**/api/plugin_registry/get?*', route =>
+          route.fulfill({
+            json: {
+              code: 200,
+              data: {
+                [recordId]: { info: { plugin_name: 'fixture' } },
+              },
+            },
+          })
+        )
+        await page.route('**/api/plugin_config/get?*', route =>
+          route.fulfill({
+            json: {
+              code: 200,
+              data: {
+                uid: '47b17e9c-e285-4ef7-9002-676643210444',
+                setup: { notes: 'old' },
+                ui: {
+                  hints: { setup: [{ field: 'notes', component: 'input', editable: true }] },
+                  tables: [],
+                },
+              },
+            },
+          })
+        )
+        if (scenario === 'failed save') {
+          await page.route('**/api/plugin_config/update?*', route =>
+            route.abort('connectionrefused')
+          )
+        }
+        await app.goto(`/plugins/${recordId}/settings`)
+        await field.fill('unsaved')
+        await field.blur()
+        await expect(page.getByRole('button', { name: 'Save', exact: true })).toBeVisible()
+      }
       await page.evaluate(() => window.resumePlanProbe.request())
+      const answers = () => page.evaluate(() => window.resumePlanProbe.answers)
+      if (hasDraft) {
+        await expect(page.getByText('You have unsaved changes', { exact: true })).toBeVisible()
+        expect(await answers()).toEqual([])
+        if (stay) {
+          const name = scenario === 'failed save' ? 'Save and leave' : 'Keep editing'
+          await page.getByRole('button', { name }).click()
+          await expect.poll(answers).toEqual([{ id: 'resume-plan-fixture', accepted: false }])
+          await expect(field).toHaveValue('unsaved')
+          const back = page.getByRole('button', { name: 'Back to initialization' })
+          await expect(back).toBeInViewport({ ratio: 1 })
+          await app.evidence(`managed-recovery-draft-${scenario.replace(' ', '-')}`)
+          await back.click()
+        }
+        await page.getByRole('button', { name: 'Discard and leave' }).click()
+      }
       await expect(page).toHaveURL(/#\/initialization$/)
+      if (stay) {
+        await expect(page.getByRole('button', { name: 'Retry', exact: true })).toBeVisible()
+        expect(await answers()).toHaveLength(1)
+        return
+      }
+      const accepted = scenario === 'approval'
       const review = page.locator('.startup-plan')
       await expect(review).toBeVisible()
       await expect(review.locator('.timer')).toHaveCount(0)
-      expect(await page.evaluate(() => window.resumePlanProbe.answers)).toEqual([])
+      expect(await answers()).toEqual([])
       await app.evidence(`managed-recovery-plan-${accepted ? 'approve' : 'reject'}`)
       await review
         .getByRole('button', { name: accepted ? 'Apply and start' : 'Cancel', exact: true })
         .click()
-      await expect
-        .poll(() => page.evaluate(() => window.resumePlanProbe.answers))
-        .toEqual([{ id: 'resume-plan-fixture', accepted }])
+      await expect.poll(answers).toEqual([{ id: 'resume-plan-fixture', accepted }])
+      if (accepted) await expect(page).toHaveURL(/#\/home$/)
+      else await expect(page.getByRole('button', { name: 'Retry', exact: true })).toBeVisible()
     })
   }
 })

@@ -5,8 +5,8 @@
 
 import { translate as t } from '@/core/i18n'
 import { pluginBatchHandoff } from '@/core/plugins/pluginHandoff'
-import { ref, type Ref } from 'vue'
-import { Modal, notification } from 'ant-design-vue'
+import { h, ref, type Ref } from 'vue'
+import { Button, Modal, notification } from 'ant-design-vue'
 import { Service } from '@/api'
 import { isRemoteWeb, managesBackendProcess } from '@/core/runtime/environment'
 import { beginAnalyticsOperation } from '@/core/telemetry/analytics'
@@ -72,6 +72,8 @@ const INTENTIONAL_RESTART_TIMEOUT = 600000
 const POWER_COUNTDOWN_STALE_MS = 3000
 // 断开提示的通知 key：同一次断开只保留一条，重连成功后按 key 收起
 const DISCONNECT_NOTICE_KEY = 'app-lifecycle-disconnect'
+// 用户保留草稿的回执可能早于重启结束，收起自动恢复提示时要保留手动入口。
+const INITIALIZATION_RETRY_NOTICE_KEY = 'app-lifecycle-initialization-retry'
 // 被另一个前端窗口接管的提示 key：同样只保留一条，重新连上后收起
 const SUPERSEDED_NOTICE_KEY = 'app-lifecycle-superseded'
 
@@ -529,8 +531,9 @@ const restartBackendFlow = (): Promise<void> => {
       if (isClosing()) return
 
       if (result?.success === false && result.code === 'OPERATION_CANCELLED') {
-        // 用户拒绝启动方案后由原初始化页接管，不再自动重放被拒绝的操作。
+        // 拒绝启动方案或选择留在编辑器后，等待用户手动重试。
         stopAutomaticRecovery()
+        dismissAutomaticRecoveryNotice()
         return
       }
       if (!result?.success) {
@@ -647,6 +650,27 @@ const showDisconnectNotice = (event: WSDisconnectEvent): void => {
   })
 }
 
+const dismissAutomaticRecoveryNotice = (): void => {
+  disconnectIncidentShown = false
+  notification.close(DISCONNECT_NOTICE_KEY)
+  closeDisconnectModal?.()
+  closeDisconnectModal = null
+}
+
+// 用户保留草稿时后端可能已停止，允许处理完草稿后再回到初始化页。
+export function offerInitializationRetry(recover: () => Promise<boolean>): void {
+  if (isClosing()) return
+  const onClick = async () => {
+    if (await recover()) notification.close(INITIALIZATION_RETRY_NOTICE_KEY)
+  }
+  notification.warning({
+    key: INITIALIZATION_RETRY_NOTICE_KEY,
+    message: t('bootstrap.misc.lostConnectionBackend'),
+    btn: () => h(Button, { onClick }, () => t('bootstrap.i18n.recover')),
+    duration: null,
+  })
+}
+
 const escalateDisconnectIncident = (): void => {
   // 只升级由断开事件开启的事故；开发模式与已升级过的事故不重复弹
   if (!disconnectIncidentShown || closeDisconnectModal || !managesBackendProcess()) return
@@ -663,11 +687,9 @@ const escalateDisconnectIncident = (): void => {
 
 const dismissDisconnectIncident = (): void => {
   incidentAnalytics = null
-  disconnectIncidentShown = false
-  notification.close(DISCONNECT_NOTICE_KEY)
+  dismissAutomaticRecoveryNotice()
+  notification.close(INITIALIZATION_RETRY_NOTICE_KEY)
   notification.close(SUPERSEDED_NOTICE_KEY)
-  closeDisconnectModal?.()
-  closeDisconnectModal = null
 }
 
 const showSupersededNotice = (event: WSDisconnectEvent): void => {
@@ -719,6 +741,7 @@ const handleDisconnected = (event: WSDisconnectEvent): void => {
     backendStatus.value = 'starting'
     return
   }
+  if (automaticRecoveryStopped) return
   backendStatus.value = 'stopped'
   showDisconnectNotice(event)
   void recoverAfterDisconnect()

@@ -617,7 +617,7 @@ export interface ElectronAPI extends DesktopMascotHostAPI, DesktopMascotTaskHost
   ) => Promise<InstallStageResult>
   backendRestart: (reason?: 'manual' | 'recovery' | 'update') => Promise<InstallStageResult>
   backendStatus: (checkHealth?: boolean) => Promise<BackendStatus>
-  onDesktopStartupPlanRequired: (callback: () => void) => () => void
+  onDesktopStartupPlanRequired: (callback: (operationId: string) => void) => () => void
   checkRuntimeBackendUpdate: () => Promise<{
     updateAvailable: boolean
     precheckError?: string

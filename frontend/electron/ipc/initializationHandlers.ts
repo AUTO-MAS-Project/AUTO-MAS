@@ -444,13 +444,18 @@ export function registerInitializationHandlers(mainWindow: BrowserWindow) {
             if (progress.startupPlan) {
               requestStartupPlan?.()
               const sender = initializationWindow?.webContents
-              if (sender && !sender.isDestroyed()) sender.send('desktop-startup-plan-required')
+              if (sender && !sender.isDestroyed())
+                sender.send('desktop-startup-plan-required', progress.startupPlan.operationId)
             }
           })
         })
         telemetry?.finish({
           reason_kind: reasonKind,
-          outcome: result.success ? 'success' : 'failure',
+          outcome: result.success
+            ? 'success'
+            : 'code' in result && result.code === 'OPERATION_CANCELLED'
+              ? 'cancelled'
+              : 'failure',
         })
         return result
       } catch (error) {

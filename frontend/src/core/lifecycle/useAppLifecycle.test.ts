@@ -16,6 +16,7 @@ const hideClosingOverlay = vi.fn()
 const showClosingOverlay = vi.fn()
 const appRestart = vi.fn()
 const restartFailureDialog = vi.hoisted(() => vi.fn<(options: { onOk: () => void }) => void>())
+const notices = vi.hoisted(() => ({ warning: vi.fn(), info: vi.fn(), close: vi.fn() }))
 const killAllProcesses = vi.fn()
 const appQuit = vi.fn()
 const observeBackendClose = vi.fn()
@@ -46,8 +47,7 @@ const subscriptionMocks = vi.hoisted(() => ({
 vi.mock('@/core/i18n', () => ({ translate: (key: string) => key }))
 vi.mock('ant-design-vue', () => ({
   Modal: { error: restartFailureDialog, warning: vi.fn(() => ({ destroy: vi.fn() })) },
-  // 断开提示走非阻塞 notification，关闭流程用例本身不断言它，但协调器会调用
-  notification: { warning: vi.fn(), info: vi.fn(), close: vi.fn() },
+  notification: notices,
 }))
 vi.mock('@/api', () => ({
   Service: {
@@ -206,19 +206,32 @@ describe('useAppLifecycle 关闭流程', () => {
 
   it('stops automatic recovery after declined managed recovery while preserving manual reconnect', async () => {
     backendStatus.mockResolvedValue({ isRunning: false })
-    backendRestart.mockResolvedValueOnce({ success: false, code: 'OPERATION_CANCELLED' })
+    const pending = deferred<{ success: boolean; code: string }>()
+    backendRestart.mockReturnValueOnce(pending.promise)
     backendRestart.mockResolvedValue({ success: false })
+    connectionMocks.connectionState.mockReturnValue({ value: 'closed' })
     const lifecycle = await loadLifecycle()
     const cycleFailed = connectionMocks.onReconnectCycleFailed.mock.lastCall![0]
-    cycleFailed()
+    const disconnect = connectionMocks.onDisconnected.mock.lastCall![0]
+    disconnect({ code: 1012, reason: '' })
+    await vi.waitFor(() => expect(backendRestart).toHaveBeenCalledOnce())
+    const automaticNotice = notices.warning.mock.lastCall![0]
+    // 渲染进程可先收到拒绝确认的回执，稍后才收到后台重启的最终结果。
+    lifecycle.offerInitializationRetry(async () => true)
+    const manualNotice = notices.warning.mock.lastCall![0]
+    pending.resolve({ success: false, code: 'OPERATION_CANCELLED' })
     await vi.waitFor(() => expect(connectionMocks.stopReconnect).toHaveBeenCalledOnce())
+    expect(notices.close).toHaveBeenCalledWith(automaticNotice.key)
+    expect(notices.close).not.toHaveBeenCalledWith(manualNotice.key)
     expect(backendRestart).toHaveBeenCalledOnce()
     expect(connectionMocks.scheduleReconnect).not.toHaveBeenCalled()
     expect(restartFailureDialog).not.toHaveBeenCalled()
     // A late reconnect-cycle event must not revive the rejected plan.
+    disconnect({ code: 1012, reason: '' })
     cycleFailed()
     await Promise.resolve()
     expect(backendRestart).toHaveBeenCalledOnce()
+    expect(notices.warning).toHaveBeenCalledTimes(2)
 
     expect(await lifecycle.manualReconnect()).toBe(true)
     cycleFailed()
