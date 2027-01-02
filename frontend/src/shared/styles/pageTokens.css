@@ -1,9 +1,9 @@
 /* 主页面的尺寸只在这里定义，表面颜色、圆角和阴影沿用主题 token。 */
 :root {
   --app-page-gutter: 32px;
-  --app-page-title-size: 32px;
-  --app-page-title-line-height: 40px;
-  --app-page-title-weight: 700;
+  --app-page-title-size: 28px;
+  --app-page-title-line-height: 36px;
+  --app-page-title-weight: 600;
   --app-page-header-height: 48px;
   --app-page-header-gap: 16px;
   --app-page-content-gap: 16px;

@@ -4,7 +4,6 @@
       <a-col :xs="24" :md="8">
         <a-form-item :name="namePath" :label="t('core.edit.username')" required>
           <a-input
-            size="large"
             v-model:value="userName"
             :placeholder="t('core.edit.enterUsername')"
             :disabled="disabled"
@@ -15,7 +14,6 @@
       <a-col :xs="24" :md="8">
         <a-form-item :label="t('core.edit.enabled')">
           <a-select
-            size="large"
             :value="status ? 'on' : 'off'"
             :disabled="disabled"
             :options="statusOptions"
@@ -32,7 +30,6 @@
               variant="form"
           /></template>
           <a-input-number
-            size="large"
             v-model:value="remainedDay"
             :min="-1"
             :max="9999"
@@ -45,7 +42,6 @@
     </a-row>
     <a-form-item :label="t('core.edit.note')">
       <a-textarea
-        size="large"
         v-model:value="notes"
         :placeholder="t('core.edit.enterNote')"
         :auto-size="{ minRows: 2, maxRows: 4 }"

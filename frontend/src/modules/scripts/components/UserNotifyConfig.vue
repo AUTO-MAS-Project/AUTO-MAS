@@ -96,7 +96,6 @@
           <a-select
             v-model:value="notify.PushLogMode"
             :options="pushLogModeOptions"
-            size="large"
             @change="emitSave('Notify.PushLogMode', notify.PushLogMode)"
           />
         </div>
@@ -119,7 +118,6 @@
               inputmode="email"
               autocomplete="email"
               :placeholder="t('core.edit.enterRecipientAddress')"
-              size="large"
               :disabled="loading || !notify.Enabled"
               @blur="emitSave('Notify.ToAddress', notify.ToAddress)"
             />
@@ -142,7 +140,6 @@
               v-model:value="notify.ServerChanKey"
               autocomplete="off"
               :placeholder="t('core.edit.enterSendkey')"
-              size="large"
               :disabled="loading || !notify.Enabled"
               @blur="emitSave('Notify.ServerChanKey', notify.ServerChanKey)"
             />

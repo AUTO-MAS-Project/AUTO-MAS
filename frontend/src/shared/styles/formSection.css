@@ -22,30 +22,20 @@
   display: flex;
   justify-content: space-between;
   align-items: center;
-  margin-bottom: 20px;
-  padding-bottom: 10px;
+  margin-bottom: 16px;
+  padding-bottom: 8px;
   border-bottom: 1px solid var(--ant-color-border-secondary);
 }
 
 .section-header h3 {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
   margin: 0;
-  font-size: 18px;
-  font-weight: 700;
-  line-height: 26px;
-  color: var(--ant-color-text);
-}
-
-/* 标题左侧的主题色竖条 */
-.section-header h3::before {
-  content: '';
-  flex: none;
-  width: 4px;
-  height: 20px;
-  border-radius: 2px;
-  background: var(--ant-color-primary);
+  font-size: 16px;
+  font-weight: 600;
+  line-height: 24px;
+  color: var(--ant-color-text-heading);
 }
 
 /* 用户编辑卡片的末项由卡片内边距留白，避免叠加分区和表单尾距。 */

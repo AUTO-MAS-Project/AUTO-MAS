@@ -64,16 +64,21 @@
 }
 
 .info-tag {
-  display: inline-block;
   max-width: 120px;
   font-size: 11px;
   font-weight: 500;
-  border-radius: 4px;
   margin: 0;
-  border: 1px solid rgba(0, 0, 0, 0.15);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.clickable-tag {
+  margin: 0;
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+  user-select: none;
 }
 
 /* 仅压暗已禁用账号的信息，保留操作按钮的可读性 */

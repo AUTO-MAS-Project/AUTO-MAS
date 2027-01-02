@@ -2569,6 +2569,94 @@ it.each(['ready', 'failed'] as const)('插件与业务初始化 %s 后才决定�
   backend.close(0)
 })
 
+it('业务初始化返回结构化失败时透传原因，重试时关闭失败实例并重新启动', async () => {
+  process.env[RUNTIME_MODE_ENV] = 'development'
+  process.env[RUNTIME_EXE_ENV] = EXISTING_EXE
+  mockSpawn()
+  const service = createService()
+  const businessFailure = {
+    stage: 'plugin_load',
+    code: 'BUSINESS_REQUIRED_PLUGIN_MISSING',
+    message: '缺少必需插件：maa_adapter 等 11 个',
+    missingPackages: [{ packageName: 'auto-mas-maa-adapter' }],
+  }
+  let businessStatus: 'failed' | 'ready' = 'failed'
+  fetchMock.mockImplementation(async () =>
+    Response.json({
+      version: 'v5.10.0-beta.5',
+      backgroundStatus: 'ready',
+      businessStatus,
+      backgroundError: null,
+      businessFailure: businessStatus === 'failed' ? businessFailure : null,
+    })
+  )
+
+  const firstAttempt = service.startBackend()
+  const failedBackend = await passEnvironmentEnsure()
+  failedBackend.stdout.feed(
+    helloLine.replace('"stdin.status"', '"stdin.status","stdin.activate"') +
+      line({
+        ...base,
+        type: 'state',
+        sequence: 3,
+        stage: 'backend.run',
+        status: 'running',
+        message: 'core ready',
+        details: { baseUrl: 'http://127.0.0.1:36163', startupActivation: 'pending' },
+      })
+  )
+
+  expect(await firstAttempt).toMatchObject({
+    success: false,
+    code: 'BACKEND_ACTIVATION_UNKNOWN',
+    error: businessFailure.message,
+    businessFailure,
+  })
+  expect(failedBackend.stdin.chunks.join('')).not.toContain('"command":"activate"')
+
+  businessStatus = 'ready'
+  const retryAttempt = service.startBackend()
+  await vi.waitFor(() =>
+    expect(failedBackend.stdin.chunks.join('')).toContain('"command":"shutdown"')
+  )
+  expect(failedBackend.stdin.chunks.join('')).not.toContain('"command":"status"')
+  expect(failedBackend.stdin.chunks.join('')).not.toContain('"command":"activate"')
+  failedBackend.stdout.feed(stoppedResultLine)
+  failedBackend.close(0)
+
+  const recoveredBackend = await passEnvironmentEnsure(2)
+  recoveredBackend.stdout.feed(
+    helloLine.replace('"stdin.status"', '"stdin.status","stdin.activate"') +
+      line({
+        ...base,
+        type: 'state',
+        sequence: 3,
+        stage: 'backend.run',
+        status: 'running',
+        message: 'core ready',
+        details: { baseUrl: 'http://127.0.0.1:36163', startupActivation: 'pending' },
+      })
+  )
+  await vi.waitFor(() =>
+    expect(recoveredBackend.stdin.chunks.join('')).toContain('"command":"activate"')
+  )
+  recoveredBackend.stdout.feed(
+    line({
+      ...base,
+      type: 'state',
+      sequence: 4,
+      stage: 'backend.run',
+      status: 'running',
+      message: 'active',
+      details: { baseUrl: 'http://127.0.0.1:36163', startupActivation: 'active' },
+    })
+  )
+
+  expect(await retryAttempt).toMatchObject({ success: true })
+  recoveredBackend.stdout.feed(stoppedResultLine)
+  recoveredBackend.close(0)
+})
+
 it('跟随 dev 的 alpha 安装不准备同 SDK 热更', async () => {
   process.env[RUNTIME_MODE_ENV] = 'managed'
   process.env[RUNTIME_EXE_ENV] = EXISTING_EXE

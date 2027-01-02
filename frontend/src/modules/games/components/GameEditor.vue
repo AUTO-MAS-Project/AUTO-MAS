@@ -54,7 +54,6 @@
         :options="types.map(item => ({ value: item.type, label: item.name }))"
         :aria-label="t('core.games.adapter')"
         :disabled="saving"
-        size="large"
       />
     </div>
     <DeclarativeForm

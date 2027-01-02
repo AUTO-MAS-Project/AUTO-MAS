@@ -47,7 +47,6 @@
 
 .queue-workspace .search {
   width: 235px;
-  height: 36px;
 }
 
 .queue-workspace .search .anticon {
@@ -99,7 +98,7 @@
 .queue-workspace .topline,
 .side-top {
   border-bottom: 1px solid var(--line);
-  font-size: 13px;
+  font-size: 14px;
 }
 
 .queue-workspace .topline {
@@ -303,7 +302,7 @@
 .times,
 .adder,
 .finish {
-  font-size: 13px;
+  font-size: 14px;
   white-space: nowrap;
 }
 
@@ -465,12 +464,12 @@
 
 .open-step > span:not(.row-name):not(.order):not(.anticon):not(.warning) {
   color: var(--soft);
-  font-size: 13px;
+  font-size: 12px;
 }
 
 .open-step > span.warning {
   color: var(--ant-color-warning-text);
-  font-size: 13px;
+  font-size: 12px;
 }
 
 .open-step .note {
@@ -506,7 +505,7 @@
 }
 
 .row-name {
-  font-size: 15px;
+  font-size: 14px;
   font-weight: 500;
   padding-right: 6px;
 }
@@ -523,7 +522,7 @@
 
 .row.chosen .row-name {
   font-weight: 600;
-  color: color-mix(in srgb, var(--accent) 72%, var(--ink));
+  color: var(--ant-color-link);
 }
 
 .hit .row-name {
@@ -612,7 +611,7 @@
 .qghost {
   opacity: 0.6;
   background: var(--focus);
-  outline: 1px dashed color-mix(in srgb, var(--accent) 45%, transparent);
+  outline: 1px dashed var(--ant-color-primary-border);
   outline-offset: -1px;
   border-radius: 8px;
 }
@@ -623,7 +622,7 @@
 
 .queue-inspector footer {
   border-top: 1px solid var(--line);
-  font-size: 13px;
+  font-size: 14px;
   min-height: 54px;
 }
 
@@ -641,18 +640,22 @@
   animation: focus-fresh 1.4s ease-out both;
 }
 
+.open-step > .fresh:not(.note) {
+  justify-self: start;
+  max-width: calc(100% + 8px);
+  padding: 2px 4px;
+  margin-inline: -4px;
+}
+
 @keyframes focus-fresh {
   0% {
     background-color: color-mix(in srgb, var(--ant-color-success) 22%, transparent);
-    box-shadow: 0 0 0 4px color-mix(in srgb, var(--ant-color-success) 14%, transparent);
   }
   60% {
     background-color: color-mix(in srgb, var(--ant-color-success) 10%, transparent);
-    box-shadow: 0 0 0 4px transparent;
   }
   100% {
     background-color: transparent;
-    box-shadow: none;
   }
 }
 
@@ -702,9 +705,9 @@
 }
 
 .side-top .actions .ant-btn {
-  width: 40px;
-  height: 40px;
-  min-width: 40px;
+  width: 32px;
+  height: 32px;
+  min-width: 32px;
 }
 
 .side-top .queue-name,
@@ -728,9 +731,9 @@
 }
 
 .editor-body h2 {
-  font-size: 24px;
+  font-size: 20px;
   font-weight: 600;
-  line-height: 32px;
+  line-height: 28px;
   margin: 0;
   overflow-wrap: anywhere;
 }
@@ -740,7 +743,7 @@
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  font-size: 15px;
+  font-size: 14px;
   margin: 0 0 12px;
   font-weight: 600;
 }
@@ -778,13 +781,13 @@
 .account-heading h4 {
   margin: 0;
   justify-content: flex-start;
-  font-size: 15px;
+  font-size: 14px;
 }
 
 .account-ratio {
   color: var(--soft);
   font-weight: 400;
-  font-size: 13px;
+  font-size: 12px;
   font-variant-numeric: tabular-nums;
 }
 
@@ -796,7 +799,7 @@
 
 .account-actions .ant-btn {
   padding: 0;
-  font-size: 13px;
+  font-size: 14px;
 }
 
 .accounts {
@@ -847,26 +850,27 @@
 }
 
 .editor-body .week button {
-  background: var(--ant-color-fill-tertiary);
-  border: 1px solid transparent;
-  border-radius: 8px;
-  height: 42px;
-  font-size: 15px;
+  background: var(--ant-color-bg-container);
+  border: 1px solid var(--ant-color-border);
+  border-radius: var(--ant-border-radius);
+  height: 32px;
+  font-size: 14px;
   transition:
-    border-color 0.14s,
-    background 0.14s,
-    color 0.14s;
+    border-color 0.2s,
+    background 0.2s,
+    color 0.2s;
 }
 
 .editor-body .week button[aria-pressed='true'] {
-  background: var(--focus);
-  border-color: transparent;
-  color: color-mix(in srgb, var(--accent) 78%, var(--ink));
-  font-weight: 600;
+  background: var(--ant-color-primary-bg);
+  border-color: var(--ant-color-primary-border);
+  color: var(--ant-color-primary);
+  font-weight: 500;
 }
 
 .editor-body .week button:hover:not(:disabled) {
-  background: var(--ant-color-fill-secondary);
+  border-color: var(--ant-color-primary-hover);
+  color: var(--ant-color-primary-hover);
 }
 
 .editor-body .week button:focus-visible {
@@ -880,18 +884,11 @@
 
 .editor-body .session .ant-radio-button-wrapper {
   flex: 1;
-  height: 40px;
-  line-height: 38px;
   padding: 0 6px;
-  font-size: 14px;
   text-align: center;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-}
-
-.editor-body .session .ant-radio-button-wrapper-checked {
-  background: var(--focus);
 }
 
 .editor-body .ant-select {
@@ -917,7 +914,7 @@
 
 .clock-line .clock {
   width: 96px;
-  font-size: 15px;
+  font-size: 14px;
   text-align: center;
   font-variant-numeric: tabular-nums;
 }
@@ -967,7 +964,7 @@
 }
 
 .cycle-label {
-  font-size: 13px;
+  font-size: 14px;
   color: var(--soft);
 }
 
@@ -988,7 +985,7 @@
 .choice {
   width: 100%;
   height: 56px;
-  font-size: 15px;
+  font-size: 14px;
   gap: 10px;
   display: flex;
   align-items: center;
@@ -1006,7 +1003,7 @@
 .choice-game {
   color: var(--soft);
   margin-left: auto;
-  font-size: 13px;
+  font-size: 12px;
   white-space: nowrap;
 }
 
@@ -1028,14 +1025,14 @@
 }
 
 .start h2 {
-  font-size: 24px;
+  font-size: 20px;
   font-weight: 600;
   margin-bottom: 12px;
 }
 
 .start p {
   color: var(--soft);
-  font-size: 15px;
+  font-size: 14px;
   line-height: 1.8;
   margin-bottom: 24px;
 }
@@ -1044,7 +1041,7 @@
   display: grid;
   gap: 20px;
   min-width: 228px;
-  font-size: 15px;
+  font-size: 14px;
   background: var(--hover);
   padding: 24px 30px;
   border-radius: 10px;
@@ -1052,7 +1049,7 @@
 
 .example small {
   color: var(--soft);
-  font-size: 13px;
+  font-size: 12px;
 }
 
 .example div {
@@ -1081,7 +1078,7 @@
 }
 
 .example i {
-  font-size: 13px;
+  font-size: 12px;
   background: var(--focus);
   font-style: normal;
   height: 23px;
@@ -1118,11 +1115,6 @@
   content: '';
   position: absolute;
   inset: -5px;
-}
-
-.queue-inspector footer .ant-btn {
-  height: 34px;
-  font-size: 14px;
 }
 
 .queue-inspector footer .ant-btn:not(:hover) {
@@ -1281,7 +1273,7 @@
     align-content: center;
   }
   .queue-workspace .trigger strong {
-    font-size: 15px;
+    font-size: 14px;
     max-width: 100%;
   }
   .workspace-body:not(.detailed) .times {
@@ -1321,10 +1313,6 @@
   }
   .queue-workspace .editor-body .week {
     gap: 4px;
-  }
-  .queue-workspace .editor-body .week button {
-    height: 38px;
-    font-size: 14px;
   }
   .queue-workspace .search {
     width: auto;

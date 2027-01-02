@@ -338,6 +338,7 @@ onMounted(async () => {
           v-if="queues.length"
           v-model:value="search"
           allow-clear
+          size="large"
           class="search"
           :placeholder="t('core.queue.flow.searchPlaceholder')"
           @press-enter="selectFirstHit"

@@ -181,11 +181,8 @@ async function toggleNavigation() {
   position: relative;
   display: flex;
   flex: 1;
-  justify-content: center;
   width: 100%;
-  max-width: 1440px;
   min-height: 0;
-  margin: 0 auto;
 }
 
 .settings-shell-main {
@@ -239,27 +236,12 @@ async function toggleNavigation() {
   margin-right: 184px;
 }
 
-/* 页签：无边框、无填充，只用字重与下划线指示当前项 */
 .settings-tabs :deep(.ant-tabs-tab) {
   padding: 10px 0 14px;
-  color: var(--ant-color-text-secondary);
-  font-size: 14px;
-  transition: color 0.16s ease;
 }
 
 .settings-tabs :deep(.ant-tabs-tab + .ant-tabs-tab) {
   margin-left: 28px;
-}
-
-.settings-tabs :deep(.ant-tabs-tab:hover),
-.settings-tabs :deep(.ant-tabs-tab-active .ant-tabs-tab-btn) {
-  color: var(--ant-color-primary);
-}
-
-.settings-tabs :deep(.ant-tabs-ink-bar) {
-  height: 2px;
-  border-radius: 1px;
-  background: var(--ant-color-primary);
 }
 
 .settings-tabs :deep(.tab-content) {
