@@ -20,14 +20,13 @@ from app.core.background_tasks import (
 )
 from app.core.ws import protocol
 from app.models.schema import WSTaskNoticeData
-from app.models.script_access import script_users
 from app.models.task import TaskMode
 from app.task.lifecycle import TaskBase
 from app.utils import get_logger
 from app.utils.common.log_box.results import Entry, LogEntry
 
 if TYPE_CHECKING:
-    from app.models.config import ScriptConfigType
+    from app.models.config import ScriptEntry
     from app.models.task import TaskItem, TaskScriptItem, TaskUserItem
     from app.task.context import TaskContext
     from app.task.history_core import TaskHistorySession
@@ -300,7 +299,7 @@ class TaskExecuteBase(ABC):
     task_info: TaskItem
     history: TaskHistorySession
     # [兼容旧专项] L2 注入锁后预下载复核；新插件在 L3 派发前由 L2 直接准备。
-    after_config_lock: Callable[[ScriptConfigType], Awaitable[None]] | None = None
+    after_config_lock: Callable[[ScriptEntry], Awaitable[None]] | None = None
     # [兼容旧专项] 停止确认阶段限时等待已开始的收尾，不改变来源 TaskBase。
     stop_finalizer_timeout: float | None = 10.0
     STOP_CHECK_TIMEOUTS = {"update": 30.0, "finalize": 10.0}
@@ -489,7 +488,7 @@ class TaskExecuteBase(ABC):
                 index = script.current_index
                 user = script.user_list[index] if index >= 0 else None
                 owner = (
-                    script_users(config).get(user.info.user_id)
+                    config.users.get(user.info.user_id)
                     if config is not None
                     and user is not None
                     and user.info.user_id != "default"

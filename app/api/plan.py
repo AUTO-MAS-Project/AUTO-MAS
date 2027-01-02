@@ -19,7 +19,6 @@ from typing import (
     Dict,
     List,
     Optional,
-    cast,
 )
 from uuid import UUID
 
@@ -33,7 +32,6 @@ from pydantic import (
     ValidationError,
 )
 
-import app.models.config as _config_models
 from app.api._config_editors import (
     FrontendWriteGuard,
     config_editor_context,
@@ -44,7 +42,6 @@ from app.api._config_editors import (
 )
 from app.api._error_codes import config_error_code
 from app.config.errors import ConfigAggregateError
-from app.config.wire import ConfigPayload, StrictConfigInput
 from app.core import Config
 from app.models.schema import (
     ConfigUpdateOut,
@@ -52,42 +49,20 @@ from app.models.schema import (
     OutBase,
 )
 from app.utils import get_logger
-from app.utils.common.constants import PLAN_ALIASES, PLAN_CREATE_TYPES
-
-OkNtePlanConfig = ConfigPayload[_config_models.OkNtePlanConfig]
-OkNtePlanConfigInput = StrictConfigInput[_config_models.OkNtePlanConfig]
-
-
-MaaEndPlanConfig = ConfigPayload[_config_models.MaaEndPlanConfig]
-MaaEndPlanConfigInput = StrictConfigInput[_config_models.MaaEndPlanConfig]
-
-PlanConfigType = str
 
 
 class PlanIndexItem(BaseModel):
     uid: str = Field(..., description="唯一标识符")
-    type: PlanConfigType = Field(
-        json_schema_extra={
-            "enum": [PLAN_ALIASES[alias] for alias in PLAN_CREATE_TYPES]
-        },
-        default=...,
-        description="配置类型",
-    )
-
-
-type PlanConfigData = SerializeAsAny[BaseModel] | MaaEndPlanConfig | OkNtePlanConfig
-type PlanConfigDataInput = SkipValidation[
-    SerializeAsAny[BaseModel] | MaaEndPlanConfigInput | OkNtePlanConfigInput
-]
+    type: str = Field(..., description="插件注册的计划表类型")
 
 
 class PlanCreateIn(BaseModel):
-    type: str = Field(json_schema_extra={"enum": list(PLAN_CREATE_TYPES)})
+    type: str = Field(..., description="插件注册的计划表类型")
 
 
 class PlanCreateOut(OutBase):
     planId: str = Field(..., description="新创建的计划ID")
-    data: PlanConfigData = Field(..., description="计划配置数据")
+    data: SerializeAsAny[BaseModel] = Field(..., description="计划配置数据")
 
 
 class PlanGetIn(BaseModel):
@@ -98,12 +73,16 @@ class PlanGetIn(BaseModel):
 
 class PlanGetOut(DeclarativeConfigGetOut):
     index: List[PlanIndexItem] = Field(..., description="计划索引列表")
-    data: Dict[str, PlanConfigData] = Field(..., description="计划列表或单个计划数据")
+    data: Dict[str, SerializeAsAny[BaseModel]] = Field(
+        ..., description="计划列表或单个计划数据"
+    )
 
 
 class PlanUpdateIn(BaseModel):
     planId: str = Field(..., description="计划ID")
-    data: PlanConfigDataInput = Field(..., description="计划更新数据")
+    data: SkipValidation[SerializeAsAny[BaseModel]] = Field(
+        ..., description="计划更新数据"
+    )
 
 
 class PlanDeleteIn(BaseModel):
@@ -137,7 +116,7 @@ async def add_plan(plan: PlanCreateIn = Body(...)) -> PlanCreateOut:
             status="error",
             message=f"{type(e).__name__}: {str(e)}",
             planId="",
-            data=cast(PlanConfigData, RootModel[dict[str, Any]]({})),
+            data=RootModel[dict[str, Any]]({}),
         )
     return PlanCreateOut(planId=str(uid), data=data)
 

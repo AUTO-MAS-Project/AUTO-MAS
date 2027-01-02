@@ -73,10 +73,7 @@ async def verify(version: str | None) -> None:
         BusinessStartupError,
     )
     from app.plugin.runtime import discover
-    from app.task.builtin_registration import build_builtin_script_capabilities
 
-    for model, handler in build_builtin_script_capabilities().config_handlers:
-        Config.bind_script_config_handler(model, handler)
     try:
         site = Path.cwd() / "plugins/pypi/site-packages"
         sys.path.insert(0, str(site))

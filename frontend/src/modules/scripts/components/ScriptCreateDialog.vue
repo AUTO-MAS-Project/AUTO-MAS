@@ -69,7 +69,6 @@
 <script setup lang="ts">
 import { useI18n } from 'vue-i18n'
 import ScriptTypeStep from './ScriptTypeStep.vue'
-import { isBuiltinScriptType } from '@/core/scripts/scriptMetadata'
 import { useScriptCapabilities } from '@/core/plugins/useScriptCapabilities'
 import { computed, defineComponent, h, ref, toRef, watch } from 'vue'
 import { ArrowLeftOutlined } from '@ant-design/icons-vue'
@@ -113,7 +112,7 @@ const emit = defineEmits<{
 }>()
 
 const currentStep = ref<CreateStepKey>('type')
-const selectedType = ref('MAA')
+const selectedType = ref('')
 const { selectedMfwChoice, mfwReuseChoices, selectedMfwReuse, skipMfwSourceStep, resetMfwSource } =
   useMfwCreateSource({
     selectedType,
@@ -133,7 +132,7 @@ const currentStepIndex = computed(() =>
 const canGoBack = computed(() => currentStepIndex.value > 0)
 const capabilities = useScriptCapabilities(toRef(props, 'open'))
 const availableTypes = computed(() =>
-  getScriptTypeOptions(capabilities.types.value, capabilities.provided.value, t)
+  getScriptTypeOptions(capabilities.types.value, capabilities.provided.value)
 )
 watch(capabilities.error, error => {
   // 能力读取失败时返回带重试入口的步骤，避免配置步骤只剩不可用的下一步按钮。
@@ -163,8 +162,8 @@ const nextDisabled = computed(() => {
 })
 const primaryButtonText = computed(() => {
   if (currentStep.value === 'type') {
-    if (!isBuiltinScriptType(selectedType.value)) return t('core.scripts.create.title')
-    return steps.value.length > 1 && !skipMfwSourceStep.value
+    if (steps.value.length === 1) return t('core.scripts.create.title')
+    return !skipMfwSourceStep.value
       ? t('core.scripts.create.next')
       : t('core.scripts.create.createAndConfigure')
   }
@@ -185,9 +184,7 @@ watch(
 
 const resetDialog = () => {
   currentStep.value = 'type'
-  selectedType.value = availableTypes.value.some(option => option.value === 'MAA')
-    ? 'MAA'
-    : (availableTypes.value[0]?.value ?? 'MAA')
+  selectedType.value = availableTypes.value[0]?.value ?? ''
   resetMfwSource()
 }
 

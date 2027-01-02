@@ -12,7 +12,7 @@ from app.config import ConfigCollection
 from app.core import Config, TaskManager
 from app.core.notify.channels.openclaw_qq import transport
 from app.core.notify.commands import execute_notification_command
-from app.models.config import QueueConfig, ScriptConfigType, ScriptEntry
+from app.models.config import QueueConfig, ScriptEntry
 from app.models.notification.channel import QQSessionDependencies
 from app.models.schema import TaskSelectionNode
 from app.models.task import TaskMode, TaskTriggerReason
@@ -35,7 +35,7 @@ def message(content, *, group=False, author="owner", age=0, message_id=None):
 
 @pytest_asyncio.fixture
 async def commands(monkeypatch):
-    scripts = ConfigCollection[ScriptConfigType].build([SampleConfig, PluginScript])
+    scripts = ConfigCollection[ScriptEntry].build([SampleConfig, PluginScript])
     queues = ConfigCollection[QueueConfig].build([QueueConfig])
     await scripts.activate()
     await queues.activate()

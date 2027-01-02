@@ -7,7 +7,6 @@ export interface TaskScopeUser {
   uid: string
   name: string
   enabled: boolean
-  remainedDay: number
   params?: TaskParams
 }
 export interface TaskScopeEntry {

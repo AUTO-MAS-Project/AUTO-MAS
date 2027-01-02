@@ -27,12 +27,12 @@ test.describe('@account-editors', () => {
         const days = page.getByRole('spinbutton', { name: /^Days (left|remaining)$/ })
         const fields = page.locator('.ui-section-card').filter({ has: days })
         const name = fields.getByRole('textbox').first()
-        const enabled = (pressed: boolean) =>
-          fields.getByRole('button', { name: /^(Enabled|Enable account)$/, pressed })
+        const enabled = (checked: boolean) =>
+          fields.getByRole('switch', { name: /^(Enabled|Enable account)$/, checked })
         const notes = fields.locator('textarea')
         const saveDraft = async () => {
           await page.keyboard.press('Control+s')
-          await expect(page.locator('.save-status .saved')).toBeVisible()
+          await expect(page.getByRole('status').filter({ hasText: /^Saved$/ })).toBeVisible()
         }
         await expect(days).toHaveValue('7')
         await expect(notes).toHaveValue(initial.notes)

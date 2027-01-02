@@ -321,7 +321,6 @@ class TemporaryStart(BaseModel):
 @router.post("/temporary")
 async def temporary_start(selection: TemporaryStart) -> dict[str, Any]:
     from app.core import Config
-    from app.core.task_manager import script_config_name
 
     session = (
         ExecutionSessionSpec(kind="local_user", channel_id=selection.channelId)
@@ -348,7 +347,7 @@ async def temporary_start(selection: TemporaryStart) -> dict[str, Any]:
             else "unknown",
             label=queue.Info.Name
             if queue is not None
-            else script_config_name(script)
+            else script.info.name
             if script is not None
             else str(uid),
         )

@@ -16,8 +16,8 @@ const entry = (uid: string, scriptId = 'script'): TaskScopeEntry => ({
   selected: [],
   params: {},
   users: [
-    { uid: 'u1', name: 'first', enabled: true, remainedDay: -1 },
-    { uid: 'u2', name: 'second', enabled: false, remainedDay: 0 },
+    { uid: 'u1', name: 'first', enabled: true },
+    { uid: 'u2', name: 'second', enabled: false },
   ],
 })
 const queue = (): TaskScopeDraft => ({
@@ -57,9 +57,7 @@ describe('任务范围要求树', () => {
     draft.entries[0].params = { custom: 'script' }
     draft.entries[0].users[0].params = { custom: { nested: true } }
     const freshUsers = queue()
-    freshUsers.entries.forEach(item =>
-      item.users.push({ uid: 'u3', name: 'new', enabled: true, remainedDay: -1 })
-    )
+    freshUsers.entries.forEach(item => item.users.push({ uid: 'u3', name: 'new', enabled: true }))
     const preserved = reconcileScope(freshUsers, draft)
     expect(scopeRequest(preserved).tasks['0'].params).toEqual({ custom: 'queue' })
     expect(children(preserved)['0'].params).toEqual({ custom: 'script' })

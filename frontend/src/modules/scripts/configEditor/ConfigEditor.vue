@@ -15,7 +15,7 @@ import { gameBindingDraftKey } from '@/core/games/useGameBinding'
 import { commitAccountFieldKey } from '@/plugin-panel/widgets/saveBlockField'
 import { usePluginRegistry } from '@/core/plugins/usePluginScriptTypes'
 import { indexPluginScriptTypes } from '@/core/plugins/pluginScriptTypes'
-import { DEFAULT_SCRIPT_ICON } from '@/core/scripts/scriptMetadata'
+import DEFAULT_SCRIPT_ICON from '@/shared/assets/AUTO-MAS.ico'
 import {
   resolveScriptEditorAccountReturn,
   scriptEditorAccountReturnState,

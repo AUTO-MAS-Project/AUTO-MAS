@@ -22,15 +22,7 @@ def host_openapi() -> dict:
 
     document = base_openapi(host)
     schemas = document["components"]["schemas"]
-    # 类型键由运行时登记，内置选项不能作为静态客户端的完整枚举。
-    for name in (
-        "ScriptCreateIn",
-        "ScriptIndexItem",
-        "UserIndexItem",
-        "PlanCreateIn",
-        "PlanIndexItem",
-    ):
-        schemas[name]["properties"]["type"].pop("enum", None)
+    # 静态客户端只使用宿主公开的配置基类，运行时再加入已启用的插件类型。
     add_script_contract(schemas, ScriptEntry, "script")
     add_script_contract(schemas, UserEntry, "user")
     add_script_contract(schemas, PlanEntry, "plan")

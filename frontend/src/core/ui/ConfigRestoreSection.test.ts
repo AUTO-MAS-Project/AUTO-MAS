@@ -1,11 +1,10 @@
 // @vitest-environment vue-client
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test'
-import { defineComponent, h, nextTick, ref, type Component } from 'vue'
+import { defineComponent, h, nextTick, ref } from 'vue'
 import { createI18n } from 'vue-i18n'
 import { Service, type ConfigBackupPreviewOut, type ConfigBackupRestoreOut } from '@/api'
 import { useConfigBackupApi } from '@/core/config/useConfigBackupApi'
 import type { ConfirmOptions } from '@/shared/composables/useConfirm'
-import LegacyRestore from '@/modules/scripts/edit/User/components/ConfigRestoreSection.vue'
 import { deferred, testView } from '../../../tests/vueRenderer'
 import SharedRestore from './ConfigRestoreSection.vue'
 
@@ -51,7 +50,7 @@ const list = () =>
 const previewResponse = (name: string) => ({ code: 200, target: 'a', time, data: { name } })
 const timestamp = '2026-11-25 10:11:12'
 
-function mount(component: Component = SharedRestore, embedded = false) {
+function mount(embedded = false) {
   const user = ref<string | null>(null)
   const open = ref(!embedded)
   const detail = vi.fn().mockResolvedValue(true)
@@ -66,7 +65,7 @@ function mount(component: Component = SharedRestore, embedded = false) {
         })
         return () =>
           h(
-            component,
+            SharedRestore,
             {
               scriptId: 's',
               userId: user.value,
@@ -187,7 +186,7 @@ describe('配置恢复', () => {
       .mockResolvedValueOnce({ code: 409, target: 'a', message: 'damaged' })
       .mockResolvedValueOnce({ code: 409, target: 'a', message: 'damaged' })
       .mockResolvedValue({ code: 200, target: 'a' })
-    const view = mount(LegacyRestore)
+    const view = mount()
     try {
       await vi.waitFor(() => expect(view.text()).toContain(timestamp))
       await view.click('core.edit.configRestoreAction')
@@ -229,7 +228,7 @@ describe('配置恢复', () => {
       vi.spyOn(Service, 'restoreConfigBackupApiApiScriptsBackupRestorePost').mockReturnValue(
         pending.promise
       )
-      const view = mount(SharedRestore, embedded)
+      const view = mount(embedded)
       try {
         await vi.waitFor(() => expect(view.text()).toContain(timestamp))
         await view.click('core.edit.configRestoreAction')

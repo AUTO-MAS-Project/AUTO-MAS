@@ -104,6 +104,7 @@ test.describe('@plugins @plugin-dynamic-ui demo15 dynamic UI end-to-end', () => 
         const saved = page.waitForResponse('**/api/scripts/update')
         await retries.fill('3')
         await retries.blur()
+        await page.keyboard.press('Control+s')
         expect(await (await saved).json()).toMatchObject({ code: 200 })
 
         await page.reload()

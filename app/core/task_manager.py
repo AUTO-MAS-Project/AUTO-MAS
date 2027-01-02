@@ -19,13 +19,12 @@ from weakref import ref
 from blinker import Signal
 from pydantic import TypeAdapter
 
-from app.config import ConfigEntry, ConfigNode, config_manager
+from app.config import ConfigNode, config_manager
 from app.core import Config, Publisher
 from app.core.change_drain import ChangeGate
 from app.core.ws import protocol
 from app.execution_session import ExecutionSessionSpec, sessions
 from app.execution_session.types import ExecutionSessionFallback
-from app.models.config import ScriptEntry, UserEntry
 from app.models.schema import (
     SchedulerSessionHint,
     TaskFinishedSnapshot,
@@ -40,7 +39,6 @@ from app.models.schema import (
     WSTaskScriptIdentityData,
     scheduler_tree,
 )
-from app.models.script_access import script_users
 from app.models.task import (
     NativeConfigStopAction,
     TaskItem,
@@ -49,7 +47,6 @@ from app.models.task import (
     TaskTriggerReason,
     TaskUserItem,
 )
-from app.task.registration import ManagerFactory
 from app.task.script_expander import ScriptExpander
 from app.task.selection import (
     current_schedule_day,
@@ -81,7 +78,7 @@ class _RecentTask:
 
 
 if TYPE_CHECKING:
-    from app.models.config import QueueConfig, ScriptConfigType
+    from app.models.config import QueueConfig, ScriptEntry
     from app.models.task import TaskScriptItem
     from app.plugin.base.game import DeviceHandle
     from app.task.user_expander import UserExpander
@@ -91,14 +88,10 @@ class PluginExpander(Protocol):
     def __call__(
         self,
         script: TaskScriptItem,
-        config: ScriptConfigType,
+        config: ScriptEntry,
         *,
         device: DeviceHandle | None,
-    ) -> UserExpander | None: ...
-
-
-def script_config_name(entry: ScriptConfigType) -> str:
-    return entry.info.name if isinstance(entry, ScriptEntry) else entry.Info.Name
+    ) -> UserExpander: ...
 
 
 class CycleScheduleChanged(RuntimeError):
@@ -120,10 +113,6 @@ class _TaskManager:
     def __init__(self, *, plugin_expander: PluginExpander | None = None) -> None:
         """初始化执行能力、运行登记、终态缓存，以及创建与停止全部的同步状态。"""
         self.plugin_expander = plugin_expander
-        self.manager_factories: Mapping[type[ConfigEntry], ManagerFactory | None] = (
-            MappingProxyType({})
-        )
-        self._factories_bound = False
         self._running: dict[UUID, ScriptExpander] = {}
         self._recent: OrderedDict[UUID, _RecentTask] = OrderedDict()
         self._finishing: set[UUID] = set()
@@ -139,18 +128,6 @@ class _TaskManager:
         self._stop_task: asyncio.Task[None] | None = None
         self._all_stopped_tasks: set[asyncio.Task[None]] = set()
         ScriptExpander.ended.connect(self.drop)
-
-    def bind_manager_factories(
-        self, factories: Mapping[type[ConfigEntry], ManagerFactory | None]
-    ) -> None:
-        """[兼容旧专项] 仅供现有宿主绑定旧 manager 工厂；新插件执行能力接入 L3/L4。
-
-        复制为只读映射，且只允许装配一次，避免执行期间更换旧专项分派规则。
-        """
-        if self._factories_bound:
-            raise RuntimeError("专项工厂只能在宿主装配时绑定一次")
-        self.manager_factories = MappingProxyType(dict(factories))
-        self._factories_bound = True
 
     @property
     def task_info(self) -> Mapping[UUID, TaskItem]:
@@ -179,8 +156,8 @@ class _TaskManager:
             raise RuntimeError("正在停止全部任务，暂不接受新任务")
         if Power.power_task is not None:
             raise RuntimeError("电源任务已进入倒计时，本次任务不再创建")
-        if not self._factories_bound and self.plugin_expander is None:
-            raise RuntimeError("宿主尚未绑定专项执行工厂")
+        if self.plugin_expander is None:
+            raise RuntimeError("宿主尚未绑定插件执行入口")
 
     async def start(
         self,
@@ -344,9 +321,7 @@ class _TaskManager:
                         ExecutionSessionSpec()
                         if session
                         else ExecutionSessionSpec.resolve(
-                            entry.execution_session.target
-                            if isinstance(entry, ScriptEntry)
-                            else "main",
+                            entry.execution_session.target,
                             item.Info.ExecutionSession if item else "inherit",
                         )
                     )
@@ -387,7 +362,7 @@ class _TaskManager:
                                     ),
                                     type(entry).__name__,
                                 ),
-                                "name": script_config_name(entry),
+                                "name": entry.info.name,
                                 "params": deepcopy(selected.params),
                             }
                         },
@@ -412,7 +387,7 @@ class _TaskManager:
                     script._queue_user_scope = item is not None and (
                         saved_users is not None or bool(selected.children)
                     )
-                    user_configs = script_users(entry)
+                    user_configs = entry.users
                     users: Iterable[TaskSelectionNode]
                     if session:
                         users = selected.children.values()
@@ -439,11 +414,7 @@ class _TaskManager:
                                     "user_id": "default"
                                     if shared
                                     else str(UUID(user.uid)),
-                                    "name": (
-                                        config.info.name
-                                        if isinstance(config, UserEntry)
-                                        else config.Info.Name
-                                    )
+                                    "name": config.info.name
                                     if config is not None
                                     else default_user_name,
                                     "params": deepcopy(user.params),
@@ -750,8 +721,6 @@ class _TaskManager:
             tickets = [run._script_ticket]
             if run._plugin is not None:
                 tickets.append(run._plugin._user_ticket)
-            if run._manager is not None:
-                tickets.extend(run._manager.config_locks.values())
             matched = {
                 ticket.token for ticket in tickets if ticket is not None
             } & tokens

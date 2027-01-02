@@ -94,10 +94,8 @@ export function usePlanApi() {
   // 更新计划
   const updatePlan = async (planId: string, data: PlanUpdateIn['data']) => {
     const editOperation =
-      Object.keys(data).some(key => key !== 'info' && key !== 'Info') ||
-      Object.keys(
-        'info' in data ? (data.info ?? {}) : 'Info' in data ? (data.Info ?? {}) : {}
-      ).some(key => key !== 'name' && key !== 'Name')
+      Object.keys(data).some(key => key !== 'info') ||
+      Object.keys(data.info ?? {}).some(key => key !== 'name')
         ? beginAnalyticsOperation('plan_edit_finished')
         : null
     const editProps = {
@@ -106,10 +104,7 @@ export function usePlanApi() {
       operation_kind: 'save' as const,
     }
     const operation =
-      ('info' in data ? data.info?.name : 'Info' in data ? data.Info?.Name : undefined) !==
-      undefined
-        ? beginAnalyticsOperation('plan_manage_finished')
-        : null
+      data.info?.name !== undefined ? beginAnalyticsOperation('plan_manage_finished') : null
     const dimensions = {
       action: 'rename' as const,
       plan_type: planTypes.get(planId) ?? 'unknown',

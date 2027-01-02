@@ -35,3 +35,9 @@ export async function fetchPluginScriptTypes(read?: (snapshot: ConfigSnapshot) =
   read?.(registry)
   return indexPluginScriptTypes(registry.data)
 }
+
+// 仅为已有托管补充名称和图标。新建、执行等能力判断仍需完整注册表。
+export async function fetchScriptDisplayMetadata() {
+  const plugins = await fetchPluginScriptTypes().catch(() => null)
+  return plugins?.byScriptConfigType
+}
