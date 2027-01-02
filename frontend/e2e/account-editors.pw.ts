@@ -3,7 +3,6 @@ import { expect, test } from './fixtures'
 const backend = `http://127.0.0.1:${process.env.AUTO_MAS_E2E_BACKEND_PORT ?? 36174}`
 const adapters = [
   ['SRC', 'src'],
-  ['General', 'general'],
   ['Whimbox', 'whimbox'],
 ]
 
@@ -20,35 +19,40 @@ test.describe('@account-editors', () => {
       try {
         const { userId } = await post('/api/scripts/user/add', { scriptId })
         const target = { scriptId, userId }
-        await post('/api/scripts/user/update', {
-          ...target,
-          data: { Info: { Status: true, RemainedDay: 7, Notes: 'Temporary account note' } },
-        })
-        const saved = async () => (await post('/api/scripts/user/get', target)).data[userId].Info
+        const initial = { enabled: true, remained_day: 7, notes: 'Temporary account note' }
+        await post('/api/scripts/user/update', { ...target, data: { info: initial } })
+        const saved = async () => (await post('/api/scripts/user/get', target)).data[userId].info
+        expect(await saved()).toMatchObject(initial)
         await app.goto(`/scripts/${scriptId}/users/${userId}/edit/${segment}`)
-        const fields = page.locator('.user-basic-info-fields')
-        const name = fields.getByRole('textbox', { name: /Account name/ })
+        const days = page.getByRole('spinbutton', { name: /^Days (left|remaining)$/ })
+        const fields = page.locator('.ui-section-card').filter({ has: days })
+        const name = fields.getByRole('textbox').first()
+        const enabled = (pressed: boolean) =>
+          fields.getByRole('button', { name: /^(Enabled|Enable account)$/, pressed })
+        const notes = fields.locator('textarea')
+        const saveDraft = async () => {
+          await page.keyboard.press('Control+s')
+          await expect(page.locator('.save-status .saved')).toBeVisible()
+        }
+        await expect(days).toHaveValue('7')
+        await expect(notes).toHaveValue(initial.notes)
         const accountName = `${type} account`
         await name.fill(accountName)
-        await name.blur()
-        await expect.poll(async () => (await saved()).Name).toBe(accountName)
-        await fields.getByText('Enabled', { exact: true }).last().click()
-        await page
-          .locator('.ant-select-dropdown:visible')
-          .getByText('Disabled', { exact: true })
-          .click()
-        await expect.poll(async () => (await saved()).Status).toBe(false)
-        const days = fields.getByRole('spinbutton')
+        // 连续编辑后整页提交，校验后一次输入没有被上一次保存的回读覆盖。
+        await enabled(true).click()
         await days.fill('-1')
-        await days.blur()
-        await expect.poll(async () => (await saved()).RemainedDay).toBe(-1)
-        const notes = fields.getByPlaceholder('Enter a note')
         await notes.clear()
         await notes.blur()
-        await expect.poll(async () => (await saved()).Notes).toBe('')
+        await saveDraft()
+        await expect.poll(saved).toMatchObject({
+          name: accountName,
+          enabled: false,
+          remained_day: -1,
+          notes: '',
+        })
         await page.reload()
         await expect(name).toHaveValue(accountName)
-        await expect(fields.getByText('Disabled', { exact: true })).toBeVisible()
+        await expect(enabled(false)).toBeVisible()
         await expect(days).toHaveValue('-1')
         await expect(notes).toHaveValue('')
       } finally {

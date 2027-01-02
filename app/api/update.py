@@ -142,12 +142,12 @@ async def precheck_core_upgrade(
     from dataclasses import asdict
 
     from packaging.specifiers import SpecifierSet
+    from packaging.version import Version
 
     from app.core import Plugin
     from app.plugin.errors import PluginError
     from app.plugin.uv import precheck_core_bump
     from app.plugin.uv.precheck import locked_dependencies
-    from app.utils.common.tools import to_pep440
 
     owner = asyncio.current_task()
     assert owner is not None
@@ -162,7 +162,7 @@ async def precheck_core_upgrade(
     try:
         async with Plugin._hold():
             project = tomllib.loads(body.project)["project"]
-            if project["version"] != to_pep440(body.version) or not SpecifierSet(
+            if Version(project["version"]) != Version(body.version) or not SpecifierSet(
                 project["requires-python"]
             ).contains(body.python_version):
                 raise ValueError("目标版本或 Python 声明不一致")
@@ -211,7 +211,7 @@ async def detect_fluxdown() -> FluxdownDetectOut:
         result = await asyncio.to_thread(
             _utils_fluxdown_cli.fluxdown_detect,
             configured,
-            managed_dir=Config.data_path / "fluxdown" / "bin",
+            managed_dir=Config.cache_path / "fluxdown" / "bin",
         )
         return FluxdownDetectOut(**result)
     except Exception as e:

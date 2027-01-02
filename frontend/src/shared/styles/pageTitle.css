@@ -1,0 +1,22 @@
+.app-page-title {
+  color: var(--app-page-title-color, var(--ant-color-text-heading));
+  font-size: var(--app-page-title-size);
+  font-weight: var(--app-page-title-weight);
+}
+
+/* 页面外边距由 AppLayout 提供，页头只负责标题与操作区的排布。 */
+.app-page-header {
+  min-height: var(--app-page-header-height);
+  display: flex;
+  flex-shrink: 0;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--app-page-header-gap);
+  margin-bottom: var(--app-page-header-gap);
+}
+
+.app-page-header .app-page-title {
+  margin: 0;
+  line-height: var(--app-page-title-line-height);
+  overflow-wrap: anywhere;
+}

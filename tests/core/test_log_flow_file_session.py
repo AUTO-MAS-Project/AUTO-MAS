@@ -1,7 +1,6 @@
 """用真实文件和进程守住实时可见、尾部冲刷及超时释放。"""
 
 import asyncio
-import json
 import os
 import shutil
 import sys
@@ -14,9 +13,9 @@ import pytest
 from auto_mas_core.log_flow import SubmitResult
 
 from app.models.task import TaskUserItem
-from app.utils.common.log_flow.analysis import analyze_logs
 from app.utils.common.log.flow_file import FlowFileSource
 from app.utils.common.log.flow_monitor import LogFlowMonitor as LogMonitor
+from app.utils.common.log_flow.analysis import analyze_logs
 from app.utils.common.log_flow.contracts import (
     MAX_NATIVE_PENDING_RECORDS,
     MAX_NODE_FRAMES,
@@ -32,10 +31,7 @@ from app.utils.common.log_flow.contracts import (
     WorkerFactorySpec,
     WorkerPluginPackage,
 )
-from app.utils.common.log_flow.declaration import (
-    GeneralFlowDeclaration,
-    SimpleFlowDeclaration,
-)
+from app.utils.common.log_flow.declaration import SimpleFlowDeclaration
 from app.utils.common.log_flow.observation import (
     InvalidObservationCursor,
     NodeObservation,
@@ -44,7 +40,6 @@ from app.utils.common.log_flow.observation import (
 )
 from app.utils.common.log_flow.report import render_node_details
 from app.utils.common.log_flow.session import LogFlowSession
-
 
 WORKER_TEST_TIMEOUT = 10
 
@@ -618,33 +613,56 @@ async def test_native_file_flow_keeps_incomplete_lines_until_they_are_written(tm
 
 
 @pytest.mark.asyncio
-async def test_native_file_lost_rotation_marks_gap_and_still_reads_new_file(tmp_path):
+async def test_native_file_lost_rotation_marks_gap_and_still_reads_new_file(
+    tmp_path, monkeypatch
+):
     path = tmp_path / "script.log"
     replacement = tmp_path / "replacement.log"
     now = datetime.now()
     stamp = now.strftime("%Y-%m-%d %H:%M:%S")
     append(path, f"{stamp} first\n")
-    replaced = asyncio.Event()
+    rotated = False
     gaps = []
 
     async def display(lines, _latest_time):
-        if len(lines) == 1 and not replacement.exists():
+        nonlocal rotated
+        if len(lines) == 1 and not rotated:
             append(path, f"{stamp} lost\n")
             append(replacement, f"{stamp} next\n")
             os.replace(replacement, path)
-        elif len(lines) == 2:
-            replaced.set()
+            rotated = True
 
     raw = []
     monitor = LogMonitor((0, 19), "%Y-%m-%d %H:%M:%S", display, on_raw_line=raw.append)
     monitor.on_raw_incomplete = gaps.append
     await monitor.start_monitor_file(lambda: path, now - timedelta(seconds=10))
+    stop_event = monitor._file_stop
+    task = monitor.task
+    assert stop_event is not None and task is not None
+    live_polls = 0
+    live_lines = []
+
+    async def advance_poll():
+        nonlocal live_polls, live_lines
+        # Run the first read and the rotation read without relying on wall time.
+        # Snapshot the live reads before the shutdown drain can supply new lines.
+        if not stop_event.is_set():
+            live_polls += 1
+            if live_polls == 2:
+                live_lines = raw.copy()
+                stop_event.set()
+        return stop_event.is_set()
+
+    monkeypatch.setattr(stop_event, "wait", advance_poll)
     try:
-        await asyncio.wait_for(replaced.wait(), 4)
-        assert [line.split()[-1] for line in raw] == ["first", "next"]
+        async with asyncio.timeout(WORKER_TEST_TIMEOUT):
+            await task
     finally:
         await monitor.stop()
-    assert gaps
+
+    assert [line.split()[-1] for line in live_lines] == ["first", "next"]
+    assert raw == live_lines
+    assert gaps == ["原生文件日志未能完成末次读取"]
 
 
 @pytest.mark.asyncio
@@ -720,24 +738,6 @@ async def test_native_file_monitor_keeps_offset_when_open_races_rotation(
         "last0",
         "new00",
         "new01",
-    ]
-
-
-@pytest.mark.asyncio
-async def test_webui_flow_counts_blank_lines_in_multiline_windows():
-    pattern = {"type": "multiline", "start": "^BEGIN", "end": "^END", "maxLines": 3}
-    declaration = GeneralFlowDeclaration(patterns=json.dumps([pattern]))
-    async with analyze_logs(
-        declaration, accept_push=True, close_timeout=WORKER_TEST_TIMEOUT
-    ) as flow:
-        assert flow.reporter is not None
-        for line in ["BEGIN", " ", "part", "END", "BEGIN", "unclosed"]:
-            assert flow.reporter.text(line + "\r\n") is SubmitResult.ACCEPTED
-    snapshot = flow._observation.capture()
-    assert snapshot.close_reason == "complete"
-    assert [node.text for node in snapshot.nodes] == [
-        "BEGIN\n\npart",
-        "BEGIN\nunclosed",
     ]
 
 

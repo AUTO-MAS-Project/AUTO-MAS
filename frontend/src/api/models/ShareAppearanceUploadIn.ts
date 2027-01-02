@@ -8,6 +8,10 @@ export type ShareAppearanceUploadIn = {
      */
     categoryKey?: ShareAppearanceUploadIn.categoryKey;
     /**
+     * 确认上传时的数据中心账号
+     */
+    username?: (string | null);
+    /**
      * 本地外观 ZIP 路径
      */
     zipPath: string;
@@ -16,7 +20,7 @@ export type ShareAppearanceUploadIn = {
      */
     displayName?: string;
     /**
-     * 外观描述
+     * 资源描述
      */
     description?: string;
     /**
@@ -32,7 +36,7 @@ export type ShareAppearanceUploadIn = {
      */
     coverPath?: (string | null);
     /**
-     * 封面来源: package 用外观包的 preview, custom 用 coverPath, inherit 沿用分享站上的封面 (只能用于新版本); 为空时有 coverPath 按 custom, 否则按 package
+     * 封面来源: package 用外观包的 preview, custom 用 coverPath, inherit 沿用AUTO-MAS 数据中心上的封面 (只能用于新版本); 为空时有 coverPath 按 custom, 否则按 package
      */
     coverMode?: ('package' | 'custom' | 'inherit' | null);
 };

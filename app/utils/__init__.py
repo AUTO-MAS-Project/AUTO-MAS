@@ -215,7 +215,6 @@ _LAZY_EXPORTS = {
     "compile_log_signs": (".common.log.patterns", "compile_log_signs"),
     "decode_bytes": (".common.tools", "decode_bytes"),
     "busy_wait": (".common.tools", "busy_wait"),
-    "to_pep440": (".common.tools", "to_pep440"),
     "WebSocketClient": (".common.websocket", "WebSocketClient"),
     "MirrorChyanError": (".common.mirrorchyan", "MirrorChyanError"),
     "compare_mirrorchyan_versions": (

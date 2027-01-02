@@ -1,8 +1,8 @@
 import { contextBridge, ipcRenderer, type IpcRendererEvent } from 'electron'
 
-import type { RendererAnalyticsEvent } from '../src/types/analytics'
-import type { FrontendCloseRequest } from '../src/types/appLifecycle'
-import type { AppearanceCategory } from '../src/types/mascotPack'
+import type { RendererAnalyticsEvent } from '../src/core/telemetry/analyticsTypes'
+import type { FrontendCloseRequest } from '../src/core/lifecycle/appLifecycle'
+import type { AppearanceCategory } from '../src/core/types/mascotPack'
 import type {
   DesktopMascotColors,
   DesktopMascotIdleMessage,
@@ -11,7 +11,7 @@ import type {
   DesktopMascotSelection,
   DesktopMascotTaskAction,
   DesktopMascotTaskMenu,
-} from '../src/types/desktopMascot'
+} from '../src/core/types/desktopMascot'
 
 const electronAPI = {
   analytics: {
@@ -115,6 +115,11 @@ const electronAPI = {
   powerWarningEnd: () => ipcRenderer.invoke('power-warning:end'),
   appQuit: () => ipcRenderer.invoke('app-quit'),
   appStopBackendForQuit: () => ipcRenderer.invoke('app-stop-backend-for-quit'),
+  onWaitingForBackup: (callback: (waiting: boolean) => void) => {
+    const listener = (_event: Electron.IpcRendererEvent, waiting: boolean) => callback(waiting)
+    ipcRenderer.on('app-waiting-for-backup', listener)
+    return () => ipcRenderer.removeListener('app-waiting-for-backup', listener)
+  },
   appObserveBackendClose: (request?: FrontendCloseRequest) =>
     ipcRenderer.send('app-backend-close-observed', request),
   appWaitForQuitConfirmation: () => ipcRenderer.invoke('app-wait-for-quit-confirmation'),
@@ -252,7 +257,6 @@ const electronAPI = {
   // 文件系统操作
   openFile: (filePath: string) => ipcRenderer.invoke('open-file', filePath),
   showItemInFolder: (filePath: string) => ipcRenderer.invoke('show-item-in-folder', filePath),
-  readFile: (filePath: string) => ipcRenderer.invoke('read-file', filePath),
   readFileBase64: (filePath: string, maxBytes?: number) =>
     ipcRenderer.invoke('read-file-base64', filePath, maxBytes),
   fileExists: (filePath: string) => ipcRenderer.invoke('file-exists', filePath),
@@ -332,8 +336,12 @@ const electronAPI = {
     selection: import('./services/runtime/pluginConflictReport').PluginBatchSelection,
     operationId?: string
   ) => ipcRenderer.invoke('plugin-batch:preview', selection, operationId),
-  pluginBatchConfirm: (operationId: string, lockSha256: string, policy: 'wait' | 'stop') =>
-    ipcRenderer.invoke('plugin-batch:confirm', operationId, lockSha256, policy),
+  pluginBatchConfirm: (
+    operationId: string,
+    lockSha256: string,
+    policy: 'wait' | 'stop',
+    planDigest?: string
+  ) => ipcRenderer.invoke('plugin-batch:confirm', operationId, lockSha256, policy, planDigest),
   pluginBatchCancel: (operationId?: string) =>
     ipcRenderer.invoke('plugin-batch:cancel', operationId),
   onPluginBatch: (
@@ -354,8 +362,8 @@ const electronAPI = {
   pluginPreviewCancel: () => ipcRenderer.invoke('plugin-preview:cancel'),
   appUpdateCancelPreview: (operationId: string) =>
     ipcRenderer.invoke('app-update:cancel-preview', operationId),
-  appUpdateRecalculate: (operationId: string, uninstalls?: readonly string[]) =>
-    ipcRenderer.invoke('app-update:recalculate', operationId, uninstalls),
+  appUpdateRecalculate: (operationId: string) =>
+    ipcRenderer.invoke('app-update:recalculate', operationId),
   appUpdateStart: (
     version: string,
     input: import('./services/appUpdateTypes').AppUpdateSettings,
@@ -407,6 +415,26 @@ const electronAPI = {
       action,
       input[0]
     )) as import('./services/localRdpProtocol').LocalRdpInvoke,
+  onLocalRdpComponentProgress: (
+    callback: (progress: import('./services/localRdpProtocol').LocalRdpComponentProgress) => void
+  ) => {
+    const listener = (
+      _event: Electron.IpcRendererEvent,
+      progress: import('./services/localRdpProtocol').LocalRdpComponentProgress
+    ) => callback(progress)
+    ipcRenderer.on('local-rdp:component-progress', listener)
+    return () => ipcRenderer.removeListener('local-rdp:component-progress', listener)
+  },
+  onLocalRdpComponentStatus: (
+    callback: (status: import('./services/localRdpProtocol').LocalRdpComponentResult) => void
+  ) => {
+    const listener = (
+      _event: Electron.IpcRendererEvent,
+      status: import('./services/localRdpProtocol').LocalRdpComponentResult
+    ) => callback(status)
+    ipcRenderer.on('local-rdp:component-status', listener)
+    return () => ipcRenderer.removeListener('local-rdp:component-status', listener)
+  },
   localRdpWaitIdle: () => ipcRenderer.invoke('local-rdp:wait-idle'),
   localRdpOpenForTask: (channelId: string, options?: { silent?: boolean }) =>
     ipcRenderer.invoke('local-rdp:open-for-task', channelId, options),
@@ -416,7 +444,8 @@ const electronAPI = {
     ipcRenderer.invoke('desktop-session:open', input),
   desktopSessionAttachForTask: (options?: { silent?: boolean }) =>
     ipcRenderer.invoke('desktop-session:attach-for-task', options),
-  desktopSessionLogout: () => ipcRenderer.invoke('desktop-session:logout'),
+  desktopSessionLogout: (intent?: 'disable') =>
+    ipcRenderer.invoke('desktop-session:logout', intent),
   desktopSessionConnectForTask: () => ipcRenderer.invoke('desktop-session:connect-for-task'),
   desktopSessionCancelTaskConnect: (id: number) =>
     ipcRenderer.invoke('desktop-session:cancel-task-connect', id),
@@ -490,7 +519,12 @@ const electronAPI = {
   ) => ipcRenderer.invoke('backend-start', retry, repair),
   backendRestart: (reason?: 'manual' | 'recovery' | 'update') =>
     ipcRenderer.invoke('backend-restart', reason),
-  backendStatus: () => ipcRenderer.invoke('backend-status'),
+  backendStatus: (checkHealth?: boolean) => ipcRenderer.invoke('backend-status', checkHealth),
+  onDesktopStartupPlanRequired: (callback: (operationId: string) => void) => {
+    const listener = (_event: IpcRendererEvent, operationId: string) => callback(operationId)
+    ipcRenderer.on('desktop-startup-plan-required', listener)
+    return () => ipcRenderer.removeListener('desktop-startup-plan-required', listener)
+  },
   checkRuntimeBackendUpdate: () => ipcRenderer.invoke('check-runtime-backend-update'),
 
   // Runtime 链路的后端更新（启动模式复用上面的 getRuntimeLaunchMode）

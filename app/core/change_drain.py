@@ -11,7 +11,6 @@ from app.config import config_manager
 from app.utils import get_logger
 
 ChangePolicy = Literal["wait", "stop"]
-ChangeSource = Literal["change", "legacy_plugin"]
 logger = get_logger("环境变更")
 
 
@@ -35,9 +34,9 @@ class ChangeConflict(RuntimeError):
 class ActiveChange:
     owner_id: str
     policy: ChangePolicy
-    source: ChangeSource = "change"
     lease_id: str = field(default_factory=lambda: str(uuid4()))
     update_exit_prepared: bool = False
+    lifecycle_committed: bool = False
 
 
 class _ChangeGate:
@@ -198,11 +197,8 @@ class _ChangeGate:
         ):
             raise ChangeConflict("exit_pending", "后端已开始退出")
 
-    def _owned(self, owner_id: str, source: ChangeSource) -> ActiveChange:
-        if self.active is None or (self.active.owner_id, self.active.source) != (
-            owner_id,
-            source,
-        ):
+    def _owned(self, owner_id: str) -> ActiveChange:
+        if self.active is None or self.active.owner_id != owner_id:
             raise ChangeConflict("change_in_progress", "当前请求未持有环境变更资格")
         return self.active
 
@@ -212,43 +208,38 @@ class _ChangeGate:
         policy: ChangePolicy,
         *,
         require_idle: bool = False,
-        source: ChangeSource = "change",
     ) -> ActiveChange | Literal[False]:
         from app.core import MainTimer, Power
 
         self._check_exit()
         if Power.power_task is not None:
             raise ChangeConflict("power_countdown_active", "电源倒计时已开始")
-        current = self._owned(owner_id, source) if self.active is not None else None
+        current = self._owned(owner_id) if self.active is not None else None
         if require_idle and not self.is_drained:
             return False
         if current is not None:
             if current.policy == policy:
                 return current
             if current.policy == "wait" and policy == "stop":
-                return self.upgrade_to_stop(owner_id, source=source)
+                return self.upgrade_to_stop(owner_id)
             raise ChangeConflict(
                 "policy_downgrade", "已进入停止排空，不能降级为等待排空"
             )
 
         # 与 L1 受理及 trigger 登记共用事件循环，检查到安装封口之间没有 await。
         MainTimer.ensure_timed_cursor()
-        self._active = ActiveChange(owner_id, "wait", source=source)
+        self._active = ActiveChange(owner_id, "wait")
         config_manager.set_change_pending(True)
         Power.clear_pending_signal()
-        return (
-            self.upgrade_to_stop(owner_id, source=source)
-            if policy == "stop"
-            else self._active
-        )
+        return self.upgrade_to_stop(owner_id) if policy == "stop" else self._active
 
-    def upgrade_to_stop(
-        self, owner_id: str, *, source: ChangeSource = "change"
-    ) -> ActiveChange:
+    def upgrade_to_stop(self, owner_id: str) -> ActiveChange:
         from app.core import TaskManager
 
         self._check_exit()
-        current = self._owned(owner_id, source)
+        current = self._owned(owner_id)
+        if current.lifecycle_committed:
+            raise ChangeConflict("lifecycle_committed", "插件已开始拆卸，不能撤销封口")
         if self.backup_in_progress:
             raise ChangeConflict("backup_in_progress", "正在备份操作数据")
         # 重试先清除上次失败并取消登录等待，空闲或已在停止时也必须执行。
@@ -283,7 +274,7 @@ class _ChangeGate:
     @contextmanager
     def backup_window(self, owner_id: str) -> Iterator[None]:
         self._check_exit()
-        self._owned(owner_id, "change")
+        self._owned(owner_id)
         if (
             self.backup_in_progress
             or not self.is_drained
@@ -301,11 +292,7 @@ class _ChangeGate:
         """同名操作重新封口也会更换租约；校验后立即锁存退出原因。"""
         self._check_exit()
         current = self.active
-        if (
-            current is None
-            or current.lease_id != lease_id
-            or current.source != "change"
-        ):
+        if current is None or current.lease_id != lease_id:
             raise ChangeConflict("change_in_progress", "本轮升级的封口已失效")
         if self._stop_task is not None or self._stop_error is not None:
             raise ChangeConflict("change_not_drained", "停止在途任务尚未成功")
@@ -318,10 +305,17 @@ class _ChangeGate:
         assert self.active is not None
         self._active = replace(self.active, update_exit_prepared=True)
 
+    def commit_lifecycle(self, owner_id: str, lease_id: str) -> None:
+        """一旦授权执行，当前实例只能受控退出，禁止恢复接单。"""
+        current = self._owned(owner_id)
+        if current.lease_id != lease_id:
+            raise ChangeConflict("change_in_progress", "变更租约已变化")
+        self._active = replace(current, lifecycle_committed=True)
+
     async def abort_online(self, owner_id: str, lease_id: str | None) -> None:
         """先等已经发出的停止和会话关闭请求收尾，不能带着旧关闭请求重新接单。"""
         self._check_exit()
-        current = self._owned(owner_id, "change")
+        current = self._owned(owner_id)
         if lease_id is not None and current.lease_id != lease_id:
             raise ChangeConflict("change_in_progress", "本轮升级的封口已失效")
         while pending := [
@@ -338,11 +332,12 @@ class _ChangeGate:
         self,
         owner_id: str,
         *,
-        source: ChangeSource = "change",
         lease_id: str | None = None,
     ) -> None:
         self._check_exit()
-        current = self._owned(owner_id, source)
+        current = self._owned(owner_id)
+        if current.lifecycle_committed:
+            raise ChangeConflict("lifecycle_committed", "插件已开始拆卸，不能撤销封口")
         if self.backup_in_progress:
             raise ChangeConflict("backup_in_progress", "正在备份操作数据")
         if lease_id is not None and current.lease_id != lease_id:

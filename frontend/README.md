@@ -6,41 +6,102 @@
 
 - **框架**：Vue 3 + TypeScript + Vue Router 4
 - **UI 组件**：Ant Design Vue 4.x、`@ant-design/icons-vue`
-- **工具链**：Vite+（Vite、Vitest、Oxlint、Oxfmt）、Yarn 4
+- **工具链**：Vite+（`vp` CLI：环境管理、Vite、Vitest、Oxlint、Oxfmt），底层锁文件保持 Yarn 4（`packageManager: "yarn@4.18.1"` + `yarn.lock`）
 - **桌面端**：Electron
 
 ## 目录结构
 
 ```text
 src/
-├── api/            # OpenAPI 自动生成的后端客户端（勿手改）
-├── host/           # 插件挂载运行时（installHostRuntime、usePluginUiRuntime、PluginUiMount）
-├── components/
-│   ├── ui/         # @auto-mas/ui 小控件（不认 panel）
-│   ├── blocks/     # @auto-mas/blocks 整块（认 panel）
-│   └── declarative/  # 宿主声明式渲染器
-├── composables/    # 组合式函数（含唯一写队列 useSaveQueue）
-├── i18n/           # 启动期词表与国际化封装
-├── plugins/        # 现行专项辅助入口（声明元数据已由插件 manifest bindings 提供）
-├── router/         # 路由配置
-├── services/       # WebSocket、快照与前端服务
-├── styles/         # 全局样式与外观变量
-├── views/          # 宿主自己的页面（配置编辑器、插件中心、设置、队列等）
-└── main.ts         # 渲染进程入口
+├── api/                 # OpenAPI 自动生成的后端客户端（勿手改）
+│   ├── core/
+│   ├── models/
+│   └── services/
+├── app/                 # 组装层：可引下面所有层
+│   ├── bootstrap/
+│   ├── initialization/
+│   ├── layout/
+│   ├── lifecycle/
+│   ├── router/
+│   └── App.vue
+├── core/                # 宿主基础设施与跨模块共享数据（不对插件公开）
+│   ├── api/
+│   ├── appearance/
+│   ├── config/
+│   ├── games/
+│   ├── i18n/
+│   ├── lifecycle/
+│   ├── logs/
+│   ├── navigation/
+│   ├── notifications/
+│   ├── plans/
+│   ├── plugins/
+│   ├── runtime/
+│   ├── scripts/
+│   ├── services/
+│   ├── tasks/
+│   ├── telemetry/
+│   ├── types/
+│   ├── ui/
+│   ├── update/
+│   └── websocket/
+├── modules/             # 业务功能模块，跨模块只走 public 入口
+│   ├── activity/
+│   ├── desktop-session/
+│   ├── devtools/
+│   ├── games/
+│   ├── history/
+│   ├── home/
+│   ├── logs/
+│   ├── mascot/
+│   ├── mystery/
+│   ├── plan/
+│   ├── plugin-center/
+│   ├── queue/
+│   ├── scheduler/
+│   ├── scripts/
+│   ├── settings/
+│   ├── taskboard/
+│   ├── theme-store/
+│   ├── tools/
+│   └── update/
+├── plugin-panel/        # 插件边界层
+│   ├── blocks/
+│   ├── declarative/
+│   ├── runtime/
+│   ├── widgets/
+│   ├── installHostRuntime.ts
+│   ├── pluginControls.test.ts
+│   └── pluginControls.ts
+├── shared/              # 最底层通用积木（ui/ 对外对应 @auto-mas/ui）
+│   ├── assets/
+│   ├── composables/
+│   ├── styles/
+│   ├── ui/
+│   └── utils/
+├── desktopMascot.ts
+├── desktopMascotMenu.ts
+├── env.d.ts
+├── localRdpPreview.ts
+├── main.ts
+└── remoteEntry.ts
 ```
 
-插件前端唯一规范见 [`docs/plugin/frontend-architecture.md`](../docs/plugin/frontend-architecture.md)。宿主通过 `host` 键注入 `@auto-mas/host`（导出 `usePanel`），`@auto-mas/ui` 与 `@auto-mas/blocks` 控件已归位至 `components/ui/` 与 `components/blocks/`。
+完整分层与依赖边界见 [`ARCHITECTURE.md`](ARCHITECTURE.md)；插件前端接入见 [`docs/plugin/frontend-architecture.md`](../docs/plugin/frontend-architecture.md)。宿主通过 `host` 键注入 `@auto-mas/host`（导出 `usePanel`），`@auto-mas/ui` 与 `@auto-mas/blocks` 分别位于 `shared/ui/` 与 `plugin-panel/blocks/`。
 
 ## 安装依赖
 
+推荐安装全局 [Vite+ (`vp`)](https://viteplus.dev/)，Node.js 版本由 `.node-version` 声明（当前 `24`），`vp` 会自动调用仓库声明的 Yarn 4。
+
 ```powershell
-yarn install
+vp install --frozen-lockfile
 ```
 
 如果 Electron 二进制下载缓慢或失败，可使用 npmmirror 镜像安装：
 
 ```powershell
-yarn cross-env ELECTRON_MIRROR="https://npmmirror.com/mirrors/electron/" yarn install
+$env:ELECTRON_MIRROR = "https://npmmirror.com/mirrors/electron/"
+vp install --frozen-lockfile
 ```
 
 ## 开发调试
@@ -53,19 +114,19 @@ yarn cross-env ELECTRON_MIRROR="https://npmmirror.com/mirrors/electron/" yarn in
 
 ```powershell
 # 仓库根目录
-uv sync --locked --group dev
+uv sync --locked
 
 # 进入 frontend/ 启动桌面端（Windows 首次会自动下载并校验缓存 Runtime）
 Set-Location frontend
-yarn dev
+vp run dev
 ```
 
-- 如需使用本地编译的 Runtime，再显式设置 `$env:AUTO_MAS_RUNTIME_EXE = '<path/to/auto-mas-runtime.exe>'` 覆盖默认缓存。
-- `yarn dev`（与 `yarn dev:fullstack` 相同）会自动屏蔽宿主 IDE 可能注入的 `ELECTRON_RUN_AS_NODE`，使用 Rolldown 编译主进程并并行启动 Vite 与 Electron，后台持续运行 Electron 类型检查。
+- 如需使用本地编译的 Runtime，在开发终端设置 `$env:AUTO_MAS_RUNTIME_EXE = '<path/to/auto-mas-runtime.exe>'` 覆盖默认缓存。该变量仅在源码启动、显式选择开发后端或使用本地验证包时生效。日常安装版使用随包 Runtime。
+- `vp run dev`（与 `vp run dev:fullstack` 相同）会自动屏蔽宿主 IDE 可能注入的 `ELECTRON_RUN_AS_NODE`，使用 Rolldown 编译主进程并并行启动 Vite 与 Electron，后台持续运行 Electron 类型检查。
 - 渲染层支持 Vite HMR；修改 Electron 主进程代码后需重启 Electron 生效。
-- 默认通过 `AUTO_MAS_HTTP_PORT` 指定端口（1024–65535，默认 `36164`）；退出 Electron 时会经 Runtime 一并关闭后端进程树。如需多 worktree 并行预览，因 `yarn dev` 固定监听 Vite `5173`，请对第二个 worktree 使用 `yarn backend` + `yarn web -- --port <其他端口>`。
+- 默认通过 `AUTO_MAS_HTTP_PORT` 指定端口（1024–65535，默认 `36164`）；退出 Electron 时会经 Runtime 一并关闭后端进程树。如需多 worktree 并行预览，因 `vp run dev` 固定监听 Vite `5173`，请对第二个 worktree 使用 `vp run backend` + `vp run web -- --port <其他端口>`。
 
-在 Apple Silicon Mac 上，先按照上述步骤准备源码依赖。开发环境需要包含 [Runtime #53](https://github.com/AUTO-MAS-Project/AUTO-MAS-Runtime/pull/53) 的 arm64 Runtime。进入对应版本的 AUTO-MAS-Runtime 源码目录，运行以下命令安装到个人工具目录，然后在主项目的 `frontend/` 运行 `yarn dev`。
+在 Apple Silicon Mac 上，先按照上述步骤准备源码依赖。开发环境需要包含 [Runtime #53](https://github.com/AUTO-MAS-Project/AUTO-MAS-Runtime/pull/53) 的 arm64 Runtime。进入对应版本的 AUTO-MAS-Runtime 源码目录，运行以下命令安装到个人工具目录，然后在主项目的 `frontend/` 运行 `vp run dev`。
 
 ```sh
 mkdir -p ~/.local/bin
@@ -80,10 +141,10 @@ go build -o ~/.local/bin/auto-mas-runtime ./cmd/auto-mas-runtime
 
 ```powershell
 # 终端一（frontend/ 目录）：启动独立后端，默认端口 36164
-yarn backend
+vp run backend
 
 # 终端二（frontend/ 目录）：启动浏览器预览
-yarn web
+vp run web
 ```
 
 如需使用 80 等低端口，在两个终端手动指定端口启动：
@@ -95,7 +156,7 @@ uv run --locked python main.py
 
 # 终端二（frontend/ 目录）
 $env:AUTO_MAS_HTTP_PORT = '80'
-yarn web
+vp run web
 ```
 
 关闭浏览器标签页不会停止独立后端，由终端自行管理。
@@ -106,21 +167,23 @@ yarn web
 
 ```powershell
 # 终端一（frontend/ 目录）
-yarn backend
+vp run backend
 
 # 终端二（frontend/ 目录）：只启动 Electron、Vite 与主进程编译
-yarn dev:frontend
+vp run dev:frontend
 ```
 
-若 Vite 已启动，可用 `yarn electron-dev:frontend` 单独拉起 Electron。该入口传入 `--connect-existing-backend`（默认连接 36164，可用 `AUTO_MAS_HTTP_PORT` 覆盖），退出时只断开连接，保留后端及其运行中的任务。
+若 Vite 已启动，可用 `vp run electron-dev:frontend` 单独拉起 Electron。该入口传入 `--connect-existing-backend`（默认连接 36164，可用 `AUTO_MAS_HTTP_PORT` 覆盖），退出时只断开连接，保留后端及其运行中的任务。
 
 ## 常用命令
 
+前端单测准入清单与 6 条禁止项见[前端测试指南](./TESTING.md)。
+
 ```powershell
-yarn build         # 构建桌面端产物
-yarn lint          # Oxlint 静态检查
-yarn lint:fix      # 自动修复 lint 问题
-yarn format        # Oxfmt 格式化
-yarn typecheck     # Vue 渲染层类型检查
-yarn test          # 运行 Vitest 单元测试
+vp run build       # 构建桌面端产物
+vp lint            # Oxlint 静态检查（或 vp run lint）
+vp lint --fix      # 自动修复 lint 问题（或 vp run lint:fix）
+vp fmt             # Oxfmt 格式化（或 vp run format）
+vp run typecheck   # Vue 渲染层类型检查与边界检查
+vp test            # 运行 Vitest 单元测试（或 vp run test）
 ```

@@ -6,11 +6,12 @@ import argparse
 import subprocess
 from pathlib import Path
 
-from changelog import PRE_RELEASE_PATTERN, to_pep440
-from sdk_version import git, parse_version, read_core_version
+from core_version import development_receipts, read_core_version
+from packaging.version import Version
+from version_tags import git, parsed_versions
 
 PREFIX = "refs/tags/sdk/v"
-FIRST_RELEASE = parse_version("5.10.0b1")
+FIRST_RELEASE = Version("5.10.0b1")
 
 
 def sdk_targets(root: Path, dev: str, releases: list[str]) -> dict[str, str]:
@@ -25,36 +26,14 @@ def sdk_targets(root: Path, dev: str, releases: list[str]) -> dict[str, str]:
             raise ValueError(f"{ref} 对应多个提交，拒绝创建")
 
     # PR 里的版本只是申请值。批量分配时只有最终回写的版本有独立源码。
-    receipts = git(
-        root,
-        "log",
-        "--first-parent",
-        "--committer=auto-mas-sdk-bot\\[bot\\]@users.noreply.github.com",
-        "--grep=^SDK-Version-Checkpoint:",
-        "--format=%H",
-        dev,
-    )
-    for commit in receipts.splitlines():
-        message = git(root, "show", "-s", "--format=%B", commit)
-        subject, *body = message.splitlines()
-        if not subject.startswith("ci(sdk): assign "):
-            raise ValueError(f"{commit} 的 SDK 回写标题无效")
-        version = parse_version(subject.removeprefix("ci(sdk): assign "))
-        if (
-            version.dev is None
-            or f"SDK-Version-Checkpoint: {version.value}" not in body
-        ):
-            raise ValueError(f"{commit} 的 SDK 回执与开发版本不符")
+    for commit, version in development_receipts(root, dev):
         register(version.value, commit)
 
-    for tag in releases:
-        if not PRE_RELEASE_PATTERN.fullmatch(tag):
-            continue
-        version = parse_version(to_pep440(tag))
-        if version.order_key < FIRST_RELEASE.order_key:
+    for tag, version in parsed_versions(releases):
+        if version < FIRST_RELEASE:
             continue
         commit = git(root, "rev-parse", "--verify", f"refs/tags/{tag}^{{commit}}")
-        register(version.value, commit)
+        register(str(version), commit)
     return targets
 
 

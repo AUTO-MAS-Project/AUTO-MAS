@@ -393,6 +393,5 @@ def test_localized_statistics_keep_custom_title_and_script_details():
     )
     assert payload.title == title
     assert (
-        payload.text
-        == "開始時刻: 10:00\n終了時刻: 10:05\n汎用スクリプトの実行結果: 错误 {title}\n\n"
+        payload.text == "開始時刻: 10:00\n終了時刻: 10:05\n実行結果: 错误 {title}\n\n"
     )

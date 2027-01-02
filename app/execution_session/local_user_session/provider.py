@@ -226,7 +226,8 @@ class LocalUserConnection(LocalUserSessionProvider):
                 logoff_local_login,
                 session,
                 self._channel.sid,
-                explicit=not force or self._managed_adopted,
+                # 应用退出和手动注销均明确要求注销；logoff_local_login 仍核对 SID 与登录代次。
+                explicit=True,
             )
             if not result.closed:
                 return result

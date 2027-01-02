@@ -10,6 +10,7 @@ import asyncio
 import html
 import os
 import re
+from time import monotonic
 from typing import Any
 from zipfile import BadZipFile
 
@@ -18,9 +19,10 @@ import httpx
 from app.config import config_manager
 from app.core.config import Config
 from app.models.config import PluginMeta
-from app.plugin.runtime.metadata import parse_to_plugin_meta
-from app.plugin.uv.ops import candidates
+from app.plugin.package_indexes import OFFICIAL_MIRROR, index_candidates
+from app.plugin.runtime.metadata import license_expression, parse_to_plugin_meta
 from app.utils import get_logger
+from app.utils.common.proxy_env import proxy_fingerprint
 
 from . import catalog, market_index
 from .catalog_protocol import (
@@ -35,14 +37,29 @@ logger = get_logger("插件市场")
 _SIMPLE_ANCHOR = re.compile(r">(?P<name>[^<]+)</a>", re.IGNORECASE)
 _NAME_HINTS = ("automas", "auto-mas", "auto_mas")
 _FETCH_CONCURRENCY = 8
-_SIMPLE_TIMEOUT = 45.0
+_SIMPLE_TIMEOUT = httpx.Timeout(15.0, connect=5.0)
 _PYPI = "https://pypi.org"
 _CATALOG_URL = "https://data.auto-mas.top/api/v1/files/auto-mas/Client/plugins/download"
 _TRUSTED_CATALOG_HOSTS = frozenset({"data.auto-mas.top", "data2.auto-mas.top"})
-_ATTEMPTS = 3
+_ATTEMPTS = 2
+# supervise 注入的顺序在本进程内固定。只为市场刷新短暂推迟连接失败的源，不落盘。
+_BACKOFF_ERRORS = (httpx.ConnectError, httpx.TimeoutException)
+_BACKOFF_SECONDS = 60
+_unreachable_until: dict[tuple[str, str], float] = {}
 # 开发用：刚发到 PyPI 的插件，数据站目录和 PyPI 总索引都可能还没收录。默认不设（不补）；
 # 设为逗号分隔的发行包名时，刷新目录逐个读 PyPI 单包元数据补进目录，插件中心才能看到并安装。
 _EXTRA_PACKAGES_ENV = "AUTO_MAS_PLUGIN_EXTRA_PACKAGES"
+
+
+def _ordered_sources(network: str) -> list[str]:
+    """按当前代理的短期失败记录稳定后移来源，不改动 Runtime 下发的候选集合。"""
+    now = monotonic()
+    for key, until in list(_unreachable_until.items()):
+        if until <= now:
+            del _unreachable_until[key]
+    return sorted(
+        index_candidates(), key=lambda url: (network, url) in _unreachable_until
+    )
 
 
 def _extra_packages() -> list[str]:
@@ -65,29 +82,44 @@ def _pypi_payload(response: httpx.Response, package: str) -> dict[str, Any]:
 
 
 async def _extra_drafts(present: set[str]) -> list[PluginMeta]:
-    """按包名从 PyPI 补充插件，访问失败记日志，格式无效中止刷新。"""
+    """按包名从 PyPI 补充插件，从首个可用源获取元数据。"""
     names = [name for name in _extra_packages() if name not in present]
     if not names:
         return []
     drafts: list[PluginMeta] = []
+    proxy = Config.proxy
+    network = proxy_fingerprint(proxy)
     async with httpx.AsyncClient(
-        timeout=httpx.Timeout(15.0), follow_redirects=True, proxy=Config.proxy
+        timeout=_SIMPLE_TIMEOUT, follow_redirects=True, proxy=proxy
     ) as client:
         for name in names:
-            try:
-                response = await client.get(
-                    f"{_PYPI}/pypi/{name}/json",
-                    headers={"User-Agent": "AUTO-MAS-PluginMarket/2.0"},
-                )
-                response.raise_for_status()
-            except httpx.HTTPError as error:
-                logger.warning(f"按包名补充插件目录失败：{name}: {error}")
-                continue
-            draft = parse_to_plugin_meta(_pypi_payload(response, name))
-            if draft is None:
-                logger.warning(f"按包名补充插件目录跳过：{name} 不是插件发行包")
-                continue
-            drafts.append(draft)
+            for source in _ordered_sources(network):
+                try:
+                    if source == OFFICIAL_MIRROR:
+                        response = await client.get(
+                            f"{_PYPI}/pypi/{name}/json",
+                            headers={"User-Agent": "AUTO-MAS-PluginMarket/2.0"},
+                        )
+                        response.raise_for_status()
+                        payload = _pypi_payload(response, name)
+                    else:
+                        payload = await market_index.fetch_metadata(
+                            client, source, name, proxy=proxy
+                        )
+                        if payload is None:
+                            continue
+                    draft = parse_to_plugin_meta(payload)
+                except _BACKOFF_ERRORS:
+                    _unreachable_until[network, source] = monotonic() + _BACKOFF_SECONDS
+                    continue
+                except (httpx.HTTPError, ValueError, BadZipFile, EOFError, OSError):
+                    continue
+                _unreachable_until.pop((network, source), None)
+                if draft is not None:
+                    drafts.append(draft)
+                break
+            else:
+                logger.warning(f"按包名补充插件目录失败：{name}")
     if drafts:
         logger.info(
             f"按包名从 PyPI 补充插件目录：{', '.join(d.info.package_name for d in drafts)}"
@@ -96,13 +128,13 @@ async def _extra_drafts(present: set[str]) -> list[PluginMeta]:
 
 
 async def refresh() -> None:
-    """依次读取数据站、官方源和镜像源，首个完整结果作为本次目录的唯一依据。"""
+    """先读数据站，失败时按元数据顺序查询发行源，首个完整结果作为本次目录的唯一依据。"""
     official = "AUTO_MAS_PLUGIN_INDEX_URL" not in os.environ
     url = os.environ.get("AUTO_MAS_PLUGIN_INDEX_URL", _CATALOG_URL).strip()
     last_organizations: dict[tuple[str, str], str] = {}
     if url:
         # 自定义地址可与内置地址相同，只有经过可信跳转校验的缓存能提供官方标识。
-        cache = Config.data_path / (
+        cache = Config.cache_path / (
             "plugin-market-official-v2-cache.json"
             if official
             else "plugin-market-cache.json"
@@ -136,6 +168,7 @@ async def refresh() -> None:
                 PluginMeta.build(
                     info={
                         **{key: entry[key] for key in ENTRY_FIELDS},
+                        "license": license_expression(entry["license"]),
                         "icon_png": entry.get("icon_png"),
                         "publisher_organization": entry.get("publisher_organization")
                         if official
@@ -205,9 +238,9 @@ async def _replace_catalog(
 async def _refresh_pypi(
     *, last_organizations: dict[tuple[str, str], str] | None = None
 ) -> None:
-    """逐级读取官方源及候选镜像，任一候选读取失败便放弃本级结果。
+    """按元数据源顺序依次读取，任一候选读取失败便放弃本级结果。
 
-    总索引只补充新包名；失败后仍独立查询已知包。全部来源失败才保留旧目录，
+    总索引只补充新包名。连接失败或超时直接换源，索引格式等问题仍可单查已知包。
     首个查询完整的来源直接替换目录，包括空结果，不与其他来源或旧版本混合。
     """
     col = Config.plugin_catalog
@@ -225,12 +258,14 @@ async def _refresh_pypi(
             seed.add(package_key(text))
     seed.update(_extra_packages())
 
-    timeout = httpx.Timeout(_SIMPLE_TIMEOUT)
     proxy = Config.proxy
-    mirrors = [url for url in candidates() if url.rstrip("/") != f"{_PYPI}/simple"]
+    network = proxy_fingerprint(proxy)
+    sources = _ordered_sources(network)
+    if not sources:
+        raise RuntimeError("没有可用的发行源，已保留原目录")
 
     async with httpx.AsyncClient(
-        timeout=timeout, follow_redirects=True, proxy=proxy
+        timeout=_SIMPLE_TIMEOUT, follow_redirects=True, proxy=proxy
     ) as client:
 
         async def list_simple(simple_url: str) -> list[str]:
@@ -263,7 +298,11 @@ async def _refresh_pypi(
                                     continue
                                 seen.add(key)
                                 names.append(name)
+                    if not names:
+                        raise ValueError("发行源总索引未找到候选项目")
                     break
+                except _BACKOFF_ERRORS:
+                    raise
                 except httpx.TransportError:
                     if attempt == _ATTEMPTS - 1:
                         raise
@@ -271,13 +310,15 @@ async def _refresh_pypi(
             return names
 
         async def fetch_pypi(package: str) -> dict[str, Any] | None:
-            """读取官方包元数据，短暂传输失败最多尝试三次，真实下架返回 None。"""
+            """读取官方包元数据，短暂传输失败重试一次，真实下架返回 None。"""
             for attempt in range(_ATTEMPTS):
                 try:
                     response = await client.get(
                         f"{_PYPI}/pypi/{package}/json",
                         headers={"User-Agent": "AUTO-MAS-PluginMarket/2.0"},
                     )
+                except _BACKOFF_ERRORS:
+                    raise
                 except httpx.TransportError:
                     if attempt == _ATTEMPTS - 1:
                         raise
@@ -290,10 +331,13 @@ async def _refresh_pypi(
             return None
 
         last_error: Exception | None = None
-        for source in [f"{_PYPI}/simple/", *mirrors]:
+        for source in sources:
             try:
                 try:
                     hinted = await list_simple(source)
+                except _BACKOFF_ERRORS:
+                    # 连接失败或读流超时后，不对同一慢源并发补查已知包。
+                    raise
                 except (httpx.HTTPError, ValueError) as error:
                     # 发现新包失败不等于单包接口失效；无已知候选时才无法继续本级查询。
                     logger.debug(f"市场索引暂不可用：{source}: {type(error).__name__}")
@@ -308,7 +352,7 @@ async def _refresh_pypi(
                     async with sem:
                         payload = (
                             await fetch_pypi(name)
-                            if source == f"{_PYPI}/simple/"
+                            if source == OFFICIAL_MIRROR
                             else await market_index.fetch_metadata(
                                 client, source, name, proxy=proxy
                             )
@@ -340,12 +384,15 @@ async def _refresh_pypi(
                 EOFError,
                 OSError,
             ) as error:
+                if isinstance(error, _BACKOFF_ERRORS):
+                    _unreachable_until[network, source] = monotonic() + _BACKOFF_SECONDS
                 last_error = error
                 logger.warning(
                     f"市场来源读取未完成，尝试下一来源：{source}: {type(error).__name__}"
                 )
                 continue
 
+            _unreachable_until.pop((network, source), None)
             # 来源读取与提交分开：提交失败直接上抛，不能伪装成来源不可用再覆盖一次。
             await _replace_catalog(drafts, last_organizations=last_organizations)
             logger.info(f"插件市场刷新完成：{len(drafts)} 个插件，来源：{source}")

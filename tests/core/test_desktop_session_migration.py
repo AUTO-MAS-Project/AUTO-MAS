@@ -34,13 +34,14 @@ _SEED = """
 import asyncio, json
 from app.config import config_manager
 from app.core import Config
-from app.models.config import GeneralConfig
+from tests.support.script_adapter import SampleConfig
+Config.ScriptConfig.register_initial_type(SampleConfig)
 
 async def run():
     await Config.check_data()
     ids = [
         Config.ScriptConfig.add(
-            GeneralConfig,
+            SampleConfig,
             payload={"Info": {"Name": name}, "Run": {"ExecutionSession": session}},
         )
         for name, session in __SCRIPTS__
@@ -56,9 +57,10 @@ _START = """
 import asyncio
 from app.config import config_manager
 from app.core import Config
+from tests.support.script_adapter import SampleConfig
+Config.ScriptConfig.register_initial_type(SampleConfig)
 
 # 专项配置回调由 main.py 绑定，这里只走配置启动链。
-Config._get_script_config_handler = lambda script: None
 
 async def run():
     await Config.check_data()
@@ -93,6 +95,7 @@ def test_upgrade_absorbs_legacy_execution_session_once(tmp_path):
     )
     # 新装：没有托管时直接置位，清单为空。
     assert _desktop_session(config) == {
+        "SuppressStartupApps": False,
         "Targets": [],
         "StartOnOpen": [],
         "LegacyMigrated": True,
@@ -103,6 +106,7 @@ def test_upgrade_absorbs_legacy_execution_session_once(tmp_path):
 
     _run_config_startup(tmp_path, _START)
     assert _desktop_session(config) == {
+        "SuppressStartupApps": False,
         "Targets": [],
         "StartOnOpen": [],
         "LegacyMigrated": True,
@@ -121,6 +125,7 @@ def test_upgrade_absorbs_legacy_execution_session_once(tmp_path):
     config_io.write_file(config / "setting.yaml", setting)
     _run_config_startup(tmp_path, _START)
     assert _desktop_session(config) == {
+        "SuppressStartupApps": False,
         "Targets": [],
         "StartOnOpen": [],
         "LegacyMigrated": True,
@@ -137,6 +142,7 @@ def test_upgrade_preserves_missing_packages_at_legacy_limit(tmp_path):
     _run_config_startup(tmp_path, _START)
     # 通用托管回到主桌面，缺包的 99 个档案仍保留。
     assert _desktop_session(config) == {
+        "SuppressStartupApps": False,
         "Targets": existing,
         "StartOnOpen": [],
         "LegacyMigrated": True,
@@ -151,15 +157,16 @@ import asyncio
 from unittest.mock import patch
 from app.config import config_manager
 from app.core import Config
-from app.models.config import GeneralConfig, GlobalConfig
+from tests.support.script_adapter import SampleConfig
+Config.ScriptConfig.register_initial_type(SampleConfig)
+from app.models.config import GlobalConfig
 
-Config._get_script_config_handler = lambda script: None
 
 async def add_targets():
-    sid = Config.ScriptConfig.add(GeneralConfig, payload={"Info": {"Name": "S"}})
+    sid = Config.ScriptConfig.add(SampleConfig, payload={"Info": {"Name": "S"}})
     await Config.ScriptConfig.commit()
     qid, _queue = await Config.add_queue(payload={"Info": {"Name": "Q"}})
-    keep = Config.ScriptConfig.add(GeneralConfig, payload={"Info": {"Name": "K"}})
+    keep = Config.ScriptConfig.add(SampleConfig, payload={"Info": {"Name": "K"}})
     await Config.ScriptConfig.commit()
     ids = [str(sid), str(qid), str(keep)]
     await Config.update_setting(

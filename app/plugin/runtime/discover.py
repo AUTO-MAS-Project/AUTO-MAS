@@ -148,9 +148,7 @@ def local_libraries() -> list[Path]:
     return libraries
 
 
-async def refresh(
-    *, scope: RefreshScope | None = None, installed_path: Path | None = None
-) -> None:
+async def refresh(*, scope: RefreshScope | None = None) -> None:
     """发现插件元数据并统一应用到注册表，不导入插件代码。"""
     importlib.invalidate_caches()
     importlib_metadata.MetadataPathFinder.invalidate_caches()
@@ -159,24 +157,10 @@ async def refresh(
         registry = Config.plugin_registry
         candidates: list[PluginRecord] = []
         seen: set[Path] = set()
-        from ..uv.environment import active_plugin_discovery_mode
-
-        managed = active_plugin_discovery_mode() == "managed_venv"
-        distributions = (
-            importlib_metadata.distributions(path=site.getsitepackages())
-            if managed
-            else importlib_metadata.distributions()
-            if installed_path is None
-            else importlib_metadata.distributions(
-                path=[str(installed_path), *site.getsitepackages()]
-            )
-        )
-        for dist in distributions:
+        # 只发现当前解释器环境中的发行包，源码项目沿用显式挂载。
+        for dist in importlib_metadata.distributions(path=site.getsitepackages()):
             try:
-                if (
-                    managed
-                    and canonicalize_name(dist.name or "") == CORE_DISTRIBUTION_NAME
-                ):
+                if canonicalize_name(dist.name or "") == CORE_DISTRIBUTION_NAME:
                     continue  # Load the host SDK plugin from the source project.
                 dist_path = getattr(dist, "_path", None)
                 if dist_path is None:
@@ -327,6 +311,27 @@ async def refresh(
                     or source_changed
                 ):
                     drift = PluginCodeDrift.NEEDS_RELOAD
+                    if existing.info.code_drift != PluginCodeDrift.NEEDS_RELOAD:
+                        reasons = [
+                            label
+                            for flag, label in (
+                                (
+                                    existing.info.code_drift
+                                    == PluginCodeDrift.PACKAGE_REMOVED,
+                                    "existing_removed",
+                                ),
+                                (
+                                    draft_drift == PluginCodeDrift.NEEDS_RELOAD,
+                                    "draft_needs_reload",
+                                ),
+                                (code_touched, "code_touched"),
+                                (source_changed, "source_changed"),
+                            )
+                            if flag
+                        ]
+                        logger.debug(
+                            f"插件 `{name}` 标记为 needs_reload，原因: {','.join(reasons)}"
+                        )
                 else:
                     drift = PluginCodeDrift.NORMAL
                 # 发现负责维护元数据，包括界面不允许编辑的多语言字段。

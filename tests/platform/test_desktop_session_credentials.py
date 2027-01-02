@@ -1,114 +1,209 @@
 """登录方式、凭据委派和 Windows 空密码政策的回归覆盖。"""
 
-import json
 import sys
+from contextlib import nullcontext
 from datetime import UTC, datetime
-from uuid import uuid4
+from types import SimpleNamespace
 
 import pytest
 
 pytestmark = pytest.mark.skipif(sys.platform != "win32", reason="需要 Windows")
 
 
-def test_credentials_accept_legacy_entries_and_clear_only_current_account(tmp_path):
+@pytest.mark.asyncio
+async def test_credentials_accept_legacy_entries_and_clear_only_current_account(
+    isolated_app_paths, monkeypatch
+):
+    from app.api.desktop_session import clear_credentials
+    from app.config import config_manager
+    from app.core.config.layout import migrate_windows_credentials
     from app.execution_session.child_session import credentials
+    from app.models.config import GlobalConfig
+    from app.utils.common.io import read_dict_file, write_file
+    from app.utils.windows.local_rdp import accounts
 
-    path = credentials.credential_path(tmp_path)
-    path.parent.mkdir(parents=True)
+    config = isolated_app_paths
+    path = config.config_path / "setting.yaml"
+    monkeypatch.setattr(config, "setting", GlobalConfig.build(file=path))
+    monkeypatch.setattr(credentials, "current_identity", lambda: ("local-a", "sid"))
+    monkeypatch.setattr(accounts, "_current_sid", lambda: "sid")
+    await config.setting.activate()
     password = credentials.LoginChoice("password", "example-password")
     encoded = credentials.encode(credentials.Credential("local-a", "example-password"))
-    path.write_text(json.dumps({"local-a": encoded, "local-b": None}), encoding="utf-8")
-    assert credentials.load(path, "local-a") == password
-    assert credentials.load(path, "local-b") == credentials.LoginChoice("passwordless")
+    write_file(
+        config.config_path / "desktop-session/credentials.json",
+        {"local-a": encoded, "local-b": None},
+    )
+    await migrate_windows_credentials(config)
+    assert credentials.saved_login() == {"savedLogin": {"local-a": encoded}}
+    assert credentials.decode(encoded) == password
 
-    credentials.save(path, "local-a", credentials.LoginChoice("credssp"))
-    assert json.loads(path.read_text(encoding="utf-8")) == {
+    async with config_manager.transaction():
+        accounts._stage_password("target", "rdp-password")
+        await config.setting.commit()
+    await credentials.save(credentials.LoginChoice("credssp"))
+    assert read_dict_file(path)["WindowsCredentials"]["DesktopSession"] == {
         "local-a": {"mode": "credssp"},
         "local-b": None,
     }
-    assert credentials.load(path, "local-a") == credentials.LoginChoice("credssp")
-    assert credentials.clear(path, "local-a")
-    assert not credentials.clear(path, "local-a")
-    assert credentials.load(path, "local-b") == credentials.LoginChoice("passwordless")
-    with pytest.raises(credentials.CredentialError, match="password_required"):
-        credentials.load(path, "local-a")
+    assert accounts._load_password("target") == "rdp-password"
+    assert await clear_credentials() == {"cleared": True}
+    assert await clear_credentials() == {"cleared": False}
+    assert config.setting.WindowsCredentials.DesktopSession == {"local-b": None}
+    assert accounts._load_password("target") == "rdp-password"
 
-    credentials.save(path, "local-a", password)
-    assert credentials.load(path, "local-a") == password
-    credentials.save(path, "local-a", credentials.LoginChoice("passwordless"))
-    assert credentials.load(path, "local-a") == credentials.LoginChoice("passwordless")
+    await credentials.save(password)
+    assert (
+        credentials.decode(config.setting.WindowsCredentials.DesktopSession["local-a"])
+        == password
+    )
+    await credentials.save(credentials.LoginChoice("passwordless"))
+    assert credentials.saved_login() == {"savedLogin": {"local-a": None}}
+    assert "rdp-password" not in path.read_text(encoding="utf-8")
+    monkeypatch.setattr(accounts, "_current_sid", lambda: "different-sid")
+    with pytest.raises(RuntimeError, match="缺少"):
+        accounts._load_password("target")
+
+
+@pytest.mark.asyncio
+async def test_credentials_foreign_or_unreadable_never_selects_passwordless(
+    isolated_app_paths, monkeypatch
+):
+    from app.execution_session.child_session import credentials
+    from app.models.config import GlobalConfig
+
+    config = isolated_app_paths
+    setting = GlobalConfig.build(
+        payload={"WindowsCredentials": {"desktop-session": {"local": "AQID"}}}
+    )
+    monkeypatch.setattr(config, "setting", setting)
+    await setting.activate()
+    monkeypatch.setattr(credentials, "current_identity", lambda: ("foreign", "sid"))
+    assert credentials.saved_login() == {"passwordRequired": True}
+    with pytest.raises(credentials.CredentialError, match="credential_unreadable"):
+        credentials.decode(setting.WindowsCredentials.DesktopSession["local"])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "broken", [None, [], {"local-rdp": None, "desktop-session": {"a": None}}]
+)
+async def test_unreadable_channel_requires_reentry_and_preserves_other_accounts(
+    isolated_app_paths, monkeypatch, broken
+):
+    from app.config import config_manager
+    from app.execution_session.child_session import credentials
+    from app.models.config import GlobalConfig
+    from app.utils.common.io import read_dict_file, write_file
+    from app.utils.windows.local_rdp import accounts
+
+    config = isolated_app_paths
+    path = config.config_path / "setting.yaml"
+    write_file(path, {"WindowsCredentials": broken})
+    monkeypatch.setattr(config, "setting", GlobalConfig.build(file=path))
+    monkeypatch.setattr(accounts, "_current_sid", lambda: "sid")
+    monkeypatch.setattr(credentials, "current_identity", lambda: ("a", "sid"))
+    await config.setting.activate()
+    config.setting.Voice.Enabled = False
+    await config.setting.commit()
+    await config_manager.flush()
+    with pytest.raises(RuntimeError, match="无法读取"):
+        accounts._load_password("target")
+    assert read_dict_file(path)["WindowsCredentials"]["LocalRdp"] is None
+    async with config_manager.transaction():
+        accounts._stage_password("target", "new-password")
+        await config.setting.commit()
+    await config_manager.flush()
+    assert accounts._load_password("target") == "new-password"
+    assert not read_dict_file(path)["Voice"]["Enabled"]
+    if isinstance(broken, dict):
+        assert credentials.saved_login() == {"savedLogin": {"a": None}}
+    else:
+        assert credentials.saved_login() == {"savedLogin": None}
 
 
 @pytest.fixture
-def policy_key(monkeypatch):
+def policy_registry(monkeypatch):
+    """只模拟策略读写所需的 winreg 操作，保留真实的合并、复检和回滚流程。"""
     import winreg
 
     from app.execution_session.child_session import credssp
 
-    key = rf"SOFTWARE\AUTO-MAS-test-{uuid4().hex}"
-    monkeypatch.setattr(credssp, "KEY", key)
-    monkeypatch.setattr(credssp.winreg, "HKEY_LOCAL_MACHINE", winreg.HKEY_CURRENT_USER)
-    try:
-        yield key
-    finally:
-        for path in [*(key + "\\" + policy for policy, _ in credssp.POLICIES), key]:
-            try:
-                winreg.DeleteKeyEx(
-                    winreg.HKEY_CURRENT_USER, path, winreg.KEY_WOW64_64KEY
-                )
-            except FileNotFoundError:
-                pass
+    keys = {}
+
+    def open_key(root, path, *_):
+        if path not in keys:
+            raise FileNotFoundError(path)
+        return nullcontext(keys[path])
+
+    def create_key(root, path, *_):
+        return nullcontext(keys.setdefault(path, {}))
+
+    def set_value(key, name, reserved, kind, value):
+        key[name.casefold()] = value, kind
+
+    def enum_value(key, index):
+        name = list(key)[index]
+        return name, *key[name]
+
+    registry = SimpleNamespace(
+        HKEY_LOCAL_MACHINE=winreg.HKEY_LOCAL_MACHINE,
+        KEY_WOW64_64KEY=winreg.KEY_WOW64_64KEY,
+        REG_DWORD=winreg.REG_DWORD,
+        REG_SZ=winreg.REG_SZ,
+        OpenKey=open_key,
+        CreateKeyEx=create_key,
+        DeleteKeyEx=lambda root, path, *_: keys.pop(path),
+        QueryInfoKey=lambda key: (0, len(key), 0),
+        EnumValue=enum_value,
+        SetValueEx=set_value,
+        DeleteValue=lambda key, name: key.pop(name.casefold()),
+    )
+    monkeypatch.setattr(credssp, "winreg", registry)
+    return keys
 
 
-def test_credssp_adds_loopback_for_both_policies_without_overwriting(policy_key):
+def test_credssp_adds_loopback_for_both_policies_without_overwriting(policy_registry):
     import winreg
 
     from app.execution_session.child_session import credssp
 
-    root = winreg.HKEY_CURRENT_USER
-    access = winreg.KEY_ALL_ACCESS | winreg.KEY_WOW64_64KEY
-    with winreg.CreateKeyEx(root, policy_key, 0, access) as handle:
-        for policy, _ in credssp.POLICIES:
-            winreg.SetValueEx(handle, policy.lower(), 0, winreg.REG_DWORD, 1)
-            with winreg.CreateKeyEx(handle, policy, 0, access) as entries:
-                winreg.SetValueEx(
-                    entries, "1", 0, winreg.REG_SZ, "TERMSRV/example.test"
-                )
-                winreg.SetValueEx(entries, "3", 0, winreg.REG_SZ, "termsrv/localhost")
+    root = policy_registry[credssp.KEY] = {}
+    for policy, _ in credssp.POLICIES:
+        root[policy.lower()] = (1, winreg.REG_DWORD)
+        policy_registry[credssp.KEY + "\\" + policy] = {
+            "1": ("TERMSRV/example.test", winreg.REG_SZ),
+            "3": ("termsrv/localhost", winreg.REG_SZ),
+        }
 
     assert not credssp.ready()
     for _ in range(2):
         with credssp.configure():
             assert credssp.ready()
-    with winreg.OpenKey(root, policy_key, 0, access) as handle:
-        for policy, concatenate in credssp.POLICIES:
-            assert winreg.QueryValueEx(handle, concatenate) == (1, winreg.REG_DWORD)
-            with winreg.OpenKey(handle, policy, 0, access) as entries:
-                assert winreg.QueryInfoKey(entries)[1] == 3
-                assert winreg.QueryValueEx(entries, "1")[0] == "TERMSRV/example.test"
-                assert winreg.QueryValueEx(entries, "2")[0] == "TERMSRV/127.0.0.1"
-                assert winreg.QueryValueEx(entries, "3")[0] == "termsrv/localhost"
+    for policy, concatenate in credssp.POLICIES:
+        assert root[concatenate.casefold()] == (1, winreg.REG_DWORD)
+        assert policy_registry[credssp.KEY + "\\" + policy] == {
+            "1": ("TERMSRV/example.test", winreg.REG_SZ),
+            "2": ("TERMSRV/127.0.0.1", winreg.REG_SZ),
+            "3": ("termsrv/localhost", winreg.REG_SZ),
+        }
 
 
-def test_credssp_respects_explicitly_disabled_policy(policy_key):
+def test_credssp_respects_explicitly_disabled_policy(policy_registry):
     import winreg
 
     from app.execution_session.child_session import credssp
 
     policy, _ = credssp.POLICIES[1]
-    access = winreg.KEY_ALL_ACCESS | winreg.KEY_WOW64_64KEY
-    with winreg.CreateKeyEx(winreg.HKEY_CURRENT_USER, policy_key, 0, access) as key:
-        winreg.SetValueEx(key, policy, 0, winreg.REG_DWORD, 0)
-        with pytest.raises(credssp.PolicyError, match="credssp_policy_blocked"):
-            with credssp.configure():
-                pytest.fail("Disabled policy was overridden")
-        assert winreg.QueryInfoKey(key)[:2] == (0, 1)
+    policy_registry[credssp.KEY] = {policy.casefold(): (0, winreg.REG_DWORD)}
+    with pytest.raises(credssp.PolicyError, match="credssp_policy_blocked"):
+        with credssp.configure():
+            pytest.fail("Disabled policy was overridden")
+    assert policy_registry == {credssp.KEY: {policy.casefold(): (0, winreg.REG_DWORD)}}
     assert not credssp.ready()
 
 
-def test_credssp_rolls_back_a_cancelled_policy_change(policy_key):
-    import winreg
-
+def test_credssp_rolls_back_a_cancelled_policy_change(policy_registry):
     from app.execution_session.child_session import credssp
 
     with pytest.raises(RuntimeError, match="cancelled"):
@@ -116,8 +211,7 @@ def test_credssp_rolls_back_a_cancelled_policy_change(policy_key):
             assert credssp.ready()
             raise RuntimeError("cancelled")
     assert not credssp.ready()
-    with pytest.raises(FileNotFoundError):
-        winreg.OpenKey(winreg.HKEY_CURRENT_USER, policy_key)
+    assert not policy_registry
 
 
 def test_child_session_ignores_stale_wts_id(monkeypatch):
@@ -137,16 +231,24 @@ def test_child_session_ignores_stale_wts_id(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_failed_credssp_publishes_local_account_hints_and_allows_password(
+    isolated_app_paths,
     monkeypatch,
 ):
     from app.core import Publisher
     from app.execution_session import ExecutionSessionSpec
+    from app.execution_session.child_session import credentials
     from app.execution_session.child_session.provider import (
         ChildSessionProvider,
         LoginReply,
     )
     from app.execution_session.errors import SessionUnavailable
+    from app.models.config import GlobalConfig
+    from app.utils.common.io import read_dict_file
 
+    path = isolated_app_paths.config_path / "setting.yaml"
+    monkeypatch.setattr(isolated_app_paths, "setting", GlobalConfig.build(file=path))
+    monkeypatch.setattr(credentials, "current_identity", lambda: ("a", "sid"))
+    await isolated_app_paths.setting.activate()
     provider = ChildSessionProvider()
     target = ExecutionSessionSpec.resolve("child_session")
     attempts = []
@@ -164,6 +266,8 @@ async def test_failed_credssp_publishes_local_account_hints_and_allows_password(
     async def send(action, **options):
         assert action == "connect"
         attempts.append(options)
+        if len(attempts) == 2:
+            provider._dispatch_event({"event": "credential_verified"})
         provider.events.put_nowait({"event": "diagnostics", "checks": checks})
         provider.events.put_nowait(
             {
@@ -210,6 +314,11 @@ async def test_failed_credssp_publishes_local_account_hints_and_allows_password(
     assert prompts[1] == {"state": "idle"}
     assert "authMode" not in attempts[0]
     assert attempts[1]["authMode"] == "password"
+    saved = read_dict_file(path)["WindowsCredentials"]["DesktopSession"]["a"]
+    assert saved != "test-input"
+    assert credentials.decode(saved) == credentials.LoginChoice(
+        "password", "test-input"
+    )
 
 
 @pytest.mark.parametrize("limit", [0, 1])

@@ -8,7 +8,7 @@ export type ScriptIndexItem = {
      */
     uid: string;
     /**
-     * 配置类型
+     * 插件注册的配置类型
      */
     type: string;
     /**

@@ -7,7 +7,9 @@ import sys
 import time
 from contextlib import ExitStack
 from importlib import import_module
+from importlib.machinery import PathFinder
 from io import BufferedWriter
+from pathlib import Path
 from queue import Empty, Queue
 from threading import Thread
 from typing import cast
@@ -45,7 +47,6 @@ from .observation import (
     ReportEntry,
 )
 from .processor import (
-    GeneralRuleProcessor,
     OpenableProcessor,
     ProcessorOutput,
     RuleNodeProcessor,
@@ -85,9 +86,21 @@ def _read_inbox(inbox: Queue[InputRecord | Exception | None]) -> None:
 
 
 def _collect(config: PipelineSpec, pipe: BufferedWriter) -> None:
-    if (package := config.plugin_package) is not None:
-        from pathlib import Path
-
+    if (plan := config.import_plan) is not None:
+        roots = dict.fromkeys(source.import_root for source in plan.sources)
+        sys.path[:0] = [plan.sdk_root, *roots, plan.dependency_root]
+        for source in plan.sources:
+            root = Path(source.import_root).resolve()
+            # 另一源码根或已安装的旧 wheel 不得替代本轮已核验的包。
+            spec = PathFinder.find_spec(source.name)
+            if (
+                spec is None
+                or not spec.origin
+                or not Path(spec.origin).resolve().is_relative_to(root)
+            ):
+                raise ImportError("本地插件源码入口缺失或被同名模块遮蔽")
+            prefer_package_source(source.name, root)
+    elif (package := config.plugin_package) is not None:
         root = Path(package.import_root)
         sys.path[:0] = [package.sdk_root, package.import_root, package.dependency_root]
         prefer_package_source(package.name, root)
@@ -135,12 +148,6 @@ def _run_pipeline(
             cleanup.callback(release_processor, source_name)
             if isinstance(processor, OpenableProcessor):
                 processor.open()
-        elif config.general_patterns is not None:
-            processors[source_name] = GeneralRuleProcessor(
-                config.general_patterns,
-                config.general_hooks,
-                log_time=config.general_log_time if source_name == "mas" else None,
-            )
         else:
             processors[source_name] = RuleNodeProcessor(config, functions)
 

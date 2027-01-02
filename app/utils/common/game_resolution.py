@@ -24,7 +24,7 @@ Unity 播放器把 PlayerPrefs 存在 ``HKCU\\Software\\<公司名>\\<产品名>
   各自的账号流程里（照 M9A ``account_run`` 调游戏更新的样子）。
 - 游戏正常退出时 Unity 会把当时的分辨率写回这些值，所以恢复不能只删自己写的那几个，
   必须按快照把原值与原类型整表写回、原本不存在的删掉。
-- 快照写目标值之前先落盘（``data/maafw_resolution_journal/<键路径哈希>.json``），恢复成功才删。
+- 快照写目标值之前先落盘（``state/maafw_resolution_journal/<键路径哈希>.json``），恢复成功才删。
   MAS 中途崩溃、被强杀时游戏还开着、退出时把目标值写回注册表；下次 ``apply`` 看到残留的
   快照就先按它恢复原值、再重新快照，否则改过的值会被当成原值，用户的分辨率再也回不来。
 """
@@ -217,7 +217,9 @@ class _RegistryValueSnapshot:
 
 
 def _default_journal_dir() -> Path:
-    return Path.cwd() / "data" / "maafw_resolution_journal"
+    from .environment import state_directory
+
+    return state_directory() / "maafw_resolution_journal"
 
 
 def resolve_unity_registry_path(exe_path: Path) -> str | None:
@@ -301,7 +303,7 @@ class UnityGameResolutionOverride:
 
             try:
                 if not self._key_exists(registry):
-                    raise RuntimeError(
+                    raise FileNotFoundError(
                         f"未找到注册表键 HKCU\\{self.registry_path}，"
                         "游戏可能尚未首次运行过"
                     )

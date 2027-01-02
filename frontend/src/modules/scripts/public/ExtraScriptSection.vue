@@ -1,0 +1,168 @@
+<template>
+  <SectionCard
+    variant="plain"
+    :title="hideSectionHeader ? undefined : t('core.comp.extraScripts')"
+    :class="{ 'extra-script-section--bare': hideSectionHeader }"
+  >
+    <a-form-item name="scriptBeforeTask">
+      <template #label>
+        <FieldLabelWithHint
+          variant="form"
+          :text="
+            t(scope === 'queue' ? 'core.queue.runScriptBefore' : 'core.comp.runScriptBeforeTask')
+          "
+          :hint="
+            t(
+              scope === 'queue'
+                ? 'core.queue.runCustomScriptBefore'
+                : 'core.comp.runCustomScriptBefore'
+            )
+          "
+        />
+      </template>
+      <div class="extra-script-row">
+        <a-switch
+          v-model:checked="formData.Info.IfScriptBeforeTask"
+          class="extra-script-switch"
+          :disabled="loading"
+          size="default"
+          @change="emitSave('Info.IfScriptBeforeTask', formData.Info.IfScriptBeforeTask)"
+        />
+        <div class="extra-script-picker">
+          <PathPickerField
+            v-model="formData.Info.ScriptBeforeTask"
+            mode="file"
+            :placeholder="t('core.comp.pickScriptFile')"
+            :pick-label="t('core.comp.pickFile')"
+            :disabled="loading || !formData.Info.IfScriptBeforeTask"
+            @pick="selectScriptBeforeTask"
+          />
+        </div>
+      </div>
+    </a-form-item>
+    <a-form-item name="scriptAfterTask">
+      <template #label>
+        <FieldLabelWithHint
+          variant="form"
+          :text="
+            t(scope === 'queue' ? 'core.queue.runScriptAfter' : 'core.comp.runScriptAfterTask')
+          "
+          :hint="
+            t(
+              scope === 'queue'
+                ? 'core.queue.runCustomScriptAfter'
+                : 'core.comp.runCustomScriptAfter'
+            )
+          "
+        />
+      </template>
+      <div class="extra-script-row">
+        <a-switch
+          v-model:checked="formData.Info.IfScriptAfterTask"
+          class="extra-script-switch"
+          :disabled="loading"
+          size="default"
+          @change="emitSave('Info.IfScriptAfterTask', formData.Info.IfScriptAfterTask)"
+        />
+        <div class="extra-script-picker">
+          <PathPickerField
+            v-model="formData.Info.ScriptAfterTask"
+            mode="file"
+            :placeholder="t('core.comp.pickScriptFile')"
+            :pick-label="t('core.comp.pickFile')"
+            :disabled="loading || !formData.Info.IfScriptAfterTask"
+            @pick="selectScriptAfterTask"
+          />
+        </div>
+      </div>
+    </a-form-item>
+  </SectionCard>
+</template>
+
+<script setup lang="ts">
+import { useI18n } from 'vue-i18n'
+import { message } from 'ant-design-vue'
+import FieldLabelWithHint from '@/shared/ui/FieldLabelWithHint.vue'
+import PathPickerField from '@/shared/ui/PathPickerField.vue'
+import { SectionCard } from '@/shared/ui'
+import { scriptFileFilters } from '@/shared/utils/scriptFileFilters'
+
+const { t } = useI18n()
+
+const logger = window.electronAPI.getLogger('额外脚本配置')
+
+const formData = defineModel<any>('formData', { required: true })
+const props = defineProps<{
+  loading: boolean
+  scope?: 'task' | 'queue'
+  // 卡片化页面（如 MaaEnd 用户编辑页）由外层卡片提供标题时隐藏内部标题
+  hideSectionHeader?: boolean
+}>()
+
+const emit = defineEmits<{
+  save: [key: string, value: any]
+}>()
+
+const emitSave = (key: string, value: any) => {
+  emit('save', key, value)
+}
+
+const selectScriptBeforeTask = async () => {
+  try {
+    const path = await window.electronAPI?.selectFile(scriptFileFilters(t))
+
+    if (path && path.length > 0) {
+      formData.value.Info.ScriptBeforeTask = path[0]
+      message.success(
+        t(props.scope === 'queue' ? 'core.queue.preTaskScriptPath' : 'core.comp.preTaskScriptPath')
+      )
+      emitSave('Info.ScriptBeforeTask', path[0])
+    }
+  } catch (error) {
+    const errorMsg = error instanceof Error ? error.message : String(error)
+    logger.error(`选择任务前脚本失败: ${errorMsg}`)
+    message.error(t('core.comp.couldNotPickFile'))
+  }
+}
+
+const selectScriptAfterTask = async () => {
+  try {
+    const path = await window.electronAPI?.selectFile(scriptFileFilters(t))
+
+    if (path && path.length > 0) {
+      formData.value.Info.ScriptAfterTask = path[0]
+      message.success(
+        t(
+          props.scope === 'queue' ? 'core.queue.postTaskScriptPath' : 'core.comp.postTaskScriptPath'
+        )
+      )
+      emitSave('Info.ScriptAfterTask', path[0])
+    }
+  } catch (error) {
+    const errorMsg = error instanceof Error ? error.message : String(error)
+    logger.error(`选择任务后脚本失败: ${errorMsg}`)
+    message.error(t('core.comp.couldNotPickFile'))
+  }
+}
+</script>
+
+<style scoped>
+.extra-script-section--bare {
+  margin-bottom: 0;
+}
+
+.extra-script-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.extra-script-switch {
+  flex: none;
+}
+
+.extra-script-picker {
+  flex: 1;
+  min-width: 0;
+}
+</style>

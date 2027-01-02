@@ -5,6 +5,7 @@
 import type { ClickImageIn } from '../models/ClickImageIn';
 import type { ClickOut } from '../models/ClickOut';
 import type { ClickTextIn } from '../models/ClickTextIn';
+import type { CountdownFinishIn } from '../models/CountdownFinishIn';
 import type { DispatchIn } from '../models/DispatchIn';
 import type { GameBatchIn } from '../models/GameBatchIn';
 import type { GameCreateIn } from '../models/GameCreateIn';
@@ -16,15 +17,12 @@ import type { OutBase } from '../models/OutBase';
 import type { PatternDebugIn } from '../models/PatternDebugIn';
 import type { PatternDebugOut } from '../models/PatternDebugOut';
 import type { PluginCatalogRefreshIn } from '../models/PluginCatalogRefreshIn';
-import type { PluginInstallationOut } from '../models/PluginInstallationOut';
-import type { PluginInstallationRestartIn } from '../models/PluginInstallationRestartIn';
 import type { PowerIn } from '../models/PowerIn';
-import type { ScriptUploadIn } from '../models/ScriptUploadIn';
-import type { ShareAppearanceDescriptionIn } from '../models/ShareAppearanceDescriptionIn';
-import type { ShareAppearanceDescriptionOut } from '../models/ShareAppearanceDescriptionOut';
 import type { ShareAppearanceUploadIn } from '../models/ShareAppearanceUploadIn';
 import type { ShareAppearanceUploadOut } from '../models/ShareAppearanceUploadOut';
 import type { ShareAuthStatusOut } from '../models/ShareAuthStatusOut';
+import type { ShareFileDescriptionIn } from '../models/ShareFileDescriptionIn';
+import type { ShareFileDescriptionOut } from '../models/ShareFileDescriptionOut';
 import type { TaskCreateIn } from '../models/TaskCreateIn';
 import type { TaskCreateOut } from '../models/TaskCreateOut';
 import type { WebhookTestIn } from '../models/WebhookTestIn';
@@ -58,56 +56,6 @@ export class ActionService {
         });
     }
     /**
-     * Prepare Plugin Installation Restart
-     * 业务忙时保持等待；空闲后取得重启资格并暂停新任务和插件命令。
-     * @param requestBody
-     * @param locale
-     * @returns PluginInstallationOut Successful Response
-     * @throws ApiError
-     */
-    public static preparePluginInstallationRestartApiPluginInstallationRestartPost(
-        requestBody: PluginInstallationRestartIn,
-        locale: 'zh-CN' | 'zh-TW' | 'en-US' | 'ja-JP' | 'de-DE' | 'sv-SE' = 'zh-CN',
-    ): CancelablePromise<PluginInstallationOut> {
-        return __request(OpenAPI, {
-            method: 'POST',
-            url: '/api/plugin/installation/restart',
-            query: {
-                'locale': locale,
-            },
-            body: requestBody,
-            mediaType: 'application/json',
-            errors: {
-                422: `Validation Error`,
-            },
-        });
-    }
-    /**
-     * Resume After Plugin Installation Restart
-     * 前端未能重启后端时归还资格，候选环境继续保留。
-     * @param requestBody
-     * @param locale
-     * @returns OutBase Successful Response
-     * @throws ApiError
-     */
-    public static resumeAfterPluginInstallationRestartApiPluginInstallationResumePost(
-        requestBody: PluginInstallationRestartIn,
-        locale: 'zh-CN' | 'zh-TW' | 'en-US' | 'ja-JP' | 'de-DE' | 'sv-SE' = 'zh-CN',
-    ): CancelablePromise<OutBase> {
-        return __request(OpenAPI, {
-            method: 'POST',
-            url: '/api/plugin/installation/resume',
-            query: {
-                'locale': locale,
-            },
-            body: requestBody,
-            mediaType: 'application/json',
-            errors: {
-                422: `Validation Error`,
-            },
-        });
-    }
-    /**
      * 确认通知
      * @returns OutBase Successful Response
      * @throws ApiError
@@ -116,25 +64,6 @@ export class ActionService {
         return __request(OpenAPI, {
             method: 'POST',
             url: '/api/info/notice/confirm',
-        });
-    }
-    /**
-     * 分享托管配置到配置中心
-     * @param requestBody
-     * @returns OutBase Successful Response
-     * @throws ApiError
-     */
-    public static uploadScriptToWebApiScriptsUploadWebPost(
-        requestBody: ScriptUploadIn,
-    ): CancelablePromise<OutBase> {
-        return __request(OpenAPI, {
-            method: 'POST',
-            url: '/api/scripts/Upload/web',
-            body: requestBody,
-            mediaType: 'application/json',
-            errors: {
-                422: `Validation Error`,
-            },
         });
     }
     /**
@@ -236,6 +165,25 @@ export class ActionService {
         return __request(OpenAPI, {
             method: 'POST',
             url: '/api/dispatch/start',
+            body: requestBody,
+            mediaType: 'application/json',
+            errors: {
+                422: `Validation Error`,
+            },
+        });
+    }
+    /**
+     * 立即结束本轮自动启动倒计时
+     * @param requestBody
+     * @returns OutBase Successful Response
+     * @throws ApiError
+     */
+    public static finishCountdownApiDispatchCountdownFinishPost(
+        requestBody: CountdownFinishIn,
+    ): CancelablePromise<OutBase> {
+        return __request(OpenAPI, {
+            method: 'POST',
+            url: '/api/dispatch/countdown/finish',
             body: requestBody,
             mediaType: 'application/json',
             errors: {
@@ -348,7 +296,7 @@ export class ActionService {
         });
     }
     /**
-     * 发起配置中心浏览器授权
+     * 发起AUTO-MAS 数据中心浏览器授权
      * @returns ShareAuthStatusOut Successful Response
      * @throws ApiError
      */
@@ -359,7 +307,18 @@ export class ActionService {
         });
     }
     /**
-     * 取消等待中的配置中心授权
+     * 退出本机数据中心账号
+     * @returns ShareAuthStatusOut Successful Response
+     * @throws ApiError
+     */
+    public static logoutShareAuthApiShareAuthLogoutPost(): CancelablePromise<ShareAuthStatusOut> {
+        return __request(OpenAPI, {
+            method: 'POST',
+            url: '/api/share/auth/logout',
+        });
+    }
+    /**
+     * 取消等待中的AUTO-MAS 数据中心授权
      * @returns ShareAuthStatusOut Successful Response
      * @throws ApiError
      */
@@ -370,7 +329,7 @@ export class ActionService {
         });
     }
     /**
-     * 上传外观包到分享站
+     * 上传外观包到AUTO-MAS 数据中心
      * @param requestBody
      * @returns ShareAppearanceUploadOut Successful Response
      * @throws ApiError
@@ -389,17 +348,17 @@ export class ActionService {
         });
     }
     /**
-     * 修改自己外观的描述
+     * 修改自己共享的资源描述
      * @param requestBody
-     * @returns ShareAppearanceDescriptionOut Successful Response
+     * @returns ShareFileDescriptionOut Successful Response
      * @throws ApiError
      */
-    public static updateMyShareAppearanceDescriptionApiShareAppearanceDescriptionPost(
-        requestBody: ShareAppearanceDescriptionIn,
-    ): CancelablePromise<ShareAppearanceDescriptionOut> {
+    public static updateMyShareFileDescriptionApiShareFilesDescriptionPost(
+        requestBody: ShareFileDescriptionIn,
+    ): CancelablePromise<ShareFileDescriptionOut> {
         return __request(OpenAPI, {
             method: 'POST',
-            url: '/api/share/appearance/description',
+            url: '/api/share/files/description',
             body: requestBody,
             mediaType: 'application/json',
             errors: {

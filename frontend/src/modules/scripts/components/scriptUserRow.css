@@ -1,0 +1,128 @@
+.user-item {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px var(--app-page-content-padding);
+  border-bottom: 1px solid var(--app-page-divider-color);
+  min-height: 72px;
+  transition: background-color 0.15s;
+}
+
+/* 行很宽，悬停时整行提亮，从左边的信息看到右边的操作不串行 */
+.user-item:hover {
+  background: var(--ant-color-fill-quaternary);
+}
+
+.user-item:last-child {
+  border-bottom: none;
+}
+
+.user-info {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.user-details-row {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.user-name-section {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 12px;
+}
+
+.user-name {
+  font-size: 16px;
+  font-weight: 600;
+  line-height: 24px;
+  color: var(--ant-color-text);
+}
+
+.user-info-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+}
+
+.user-config-summary {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--ant-color-text-secondary);
+  white-space: normal;
+}
+
+.info-tag {
+  max-width: 120px;
+  font-size: 11px;
+  font-weight: 500;
+  margin: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.clickable-tag {
+  margin: 0;
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+  user-select: none;
+}
+
+/* 仅压暗已禁用账号的信息，保留操作按钮的可读性 */
+.user-item.is-disabled .user-info {
+  opacity: 0.5;
+}
+
+.user-controls {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.status-button {
+  --config-control-font-weight: 400;
+  margin-right: 8px;
+}
+
+@media (max-width: 576px) {
+  .user-item {
+    padding: 12px;
+  }
+
+  .user-details-row {
+    gap: 6px;
+  }
+
+  .user-name-section {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 4px;
+  }
+
+  .user-name {
+    font-size: 15px;
+  }
+
+  .user-info-tags {
+    gap: 4px;
+  }
+
+  .info-tag {
+    font-size: 10px;
+    max-width: 100px;
+  }
+}

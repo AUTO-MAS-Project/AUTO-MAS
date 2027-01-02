@@ -13,7 +13,7 @@ from uuid import uuid4
 
 from ..errors import SessionCleanupUnconfirmed, SessionUnavailable
 from ..lifecycle_log import lifecycle_event, lifecycle_scope
-from ..provider import WorkerHandle
+from ..provider import OpeningCancellation, WorkerHandle
 from ..types import (
     AuthMode,
     CloseMode,
@@ -101,12 +101,17 @@ class ChildSessionProvider:
         finally:
             self._preview.reset(token)
 
-    async def preview_command(self, action: str, **options: Any) -> None:
+    async def preview_command(
+        self, action: str, *, expected: ReadySession | None = None, **options: Any
+    ) -> bool:
         async with self._view_lock:
             async with asyncio.timeout(5):
+                if expected is not None and self.session is not expected:
+                    return False
                 if self.session is None:
                     raise SessionUnavailable("session_closed")
-                await self._command(action, "view_ok", **options)
+                result = await self._command(action, "view_ok", **options)
+                return result.get("applied") is not False
 
     async def set_control_mode(self, mode: SessionControlMode) -> None:
         await self.preview_command("control_mode", controlMode=mode)
@@ -179,6 +184,7 @@ class ChildSessionProvider:
             return
         if event["event"] in (
             "diagnostics",
+            "credential_verified",
             "repair_finished",
             "ready",
             "state",
@@ -191,7 +197,7 @@ class ChildSessionProvider:
         from app.execution_session import sessions
 
         if self.session:
-            sessions.invalidate(self.session.target)
+            sessions.preview_transport_lost(self.session.target)
 
     async def _read(self, stream: asyncio.StreamReader) -> None:
         try:
@@ -226,11 +232,28 @@ class ChildSessionProvider:
         self.reader = asyncio.create_task(self._read(self.host.stdout))
         await self._event("ready")
 
-    async def _event(self, name: str) -> dict[str, Any]:
+    async def _event(
+        self, name: str, *, login: LoginReply | None = None
+    ) -> dict[str, Any]:
         while True:
             event = await self.events.get()
             if event["event"] in ("eof", "command_error"):
                 raise SessionUnavailable(event.get("code", "host_unavailable"))
+            if event["event"] == "credential_verified" and login is not None:
+                from . import credentials
+
+                try:
+                    await credentials.save(
+                        credentials.LoginChoice(login["authMode"], login["password"])
+                    )
+                except Exception:
+                    from app.utils import get_logger
+
+                    get_logger("桌面分身").warning(
+                        "无法保存 Windows 登录凭据，下次连接需重新输入"
+                    )
+                login = None
+                continue
             if event["event"] == "diagnostics":
                 checks = {row["code"]: row for row in event["checks"]}
                 source = next(
@@ -259,6 +282,14 @@ class ChildSessionProvider:
     async def send(self, action: str, **kwargs: Any) -> None:
         if not self.host or not self.host.stdin or self.host.returncode is not None:
             raise SessionUnavailable("session_closed")
+        if (
+            action == "connect"
+            and "authMode" not in kwargs
+            and "password" not in kwargs
+        ):
+            from .credentials import saved_login
+
+            kwargs.update(saved_login())
         self.host.stdin.write(json.dumps({"action": action, **kwargs}).encode() + b"\n")
         await self.host.stdin.drain()
 
@@ -385,6 +416,8 @@ class ChildSessionProvider:
     async def _connect(
         self, target: ExecutionSessionTarget, deadline: float, mode: SessionControlMode
     ) -> ReadySession:
+        from app.core import Config
+
         from .inventory import login_baseline
 
         preview = self._preview.get()
@@ -396,11 +429,13 @@ class ChildSessionProvider:
             "interactive": True,
             "controlMode": mode,
             **preview,
+            "suppressStartupApps": Config.setting.DesktopSession.SuppressStartupApps,
         }
+        login: LoginReply | None = None
         while True:
             self._may_have_new_login = "adoptSessionId" not in command
             await self.send("connect", **command)
-            event = await self._event("state")
+            event = await self._event("state", login=login)
             code = event.get("code", "")
             if event["state"] == "connected":
                 self.size = tuple(event["size"])
@@ -429,6 +464,7 @@ class ChildSessionProvider:
             elif code in _AUTH_RETRY_CODES:
                 response = await self._ask("waiting_auth", deadline, code)
                 assert isinstance(response, dict)
+                login = response
                 command.update(response)
             else:
                 raise SessionUnavailable(code or "connection_failed")
@@ -463,12 +499,19 @@ class ChildSessionProvider:
                         raise asyncio.CancelledError
                 return await opening
         except BaseException as opening_error:
+            # A view disappearing is not a request to remove a login that may
+            # already have been established before the readiness ACK.
+            cleanup_mode = (
+                "manual"
+                if OpeningCancellation.preserves_login(cancel_event, opening_error)
+                else control_mode
+            )
             opening.cancel()
             await asyncio.gather(opening, return_exceptions=True)
             try:
                 if self.is_active():
                     async with asyncio.timeout(45):
-                        await self._abort_opening(control_mode)
+                        await self._abort_opening(cleanup_mode)
             except (TimeoutError, OSError, SessionUnavailable):
                 from app.utils import get_logger
 
@@ -480,7 +523,7 @@ class ChildSessionProvider:
 
                     def opening_gone() -> bool:
                         return not self.is_active() and (
-                            control_mode == "manual"
+                            cleanup_mode == "manual"
                             or not self._may_have_new_login
                             or no_child_session()
                         )
@@ -489,7 +532,7 @@ class ChildSessionProvider:
                         "close_unverified", is_gone=opening_gone
                     ) from shutdown_error
             if (
-                control_mode == "mas"
+                cleanup_mode == "mas"
                 and self._may_have_new_login
                 and not await asyncio.to_thread(no_child_session)
             ):

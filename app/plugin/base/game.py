@@ -171,6 +171,25 @@ class GameControl(ABC, Generic[TGame, TDevice]):
         sub = self._subs.get(uid)
         return sub.usage if sub is not None else None
 
+    def _active_subscription(self, handle: DeviceHandle) -> DeviceSubscription | None:
+        sub = self._subs.get(handle.device_uid)
+        if (
+            handle._released
+            or handle.device_uid not in self.config.devices
+            or sub is None
+            or sub.ticket != handle.ticket
+            or sub.releasing
+        ):
+            return None
+        return sub
+
+    def _matches_device_expect(
+        self, handle: DeviceHandle, expect: object | None
+    ) -> bool:
+        """独立设备在不同账号之间交接时，核对票据实际应用的设置。"""
+        sub = self._active_subscription(handle)
+        return sub is not None and sub.expect == expect
+
     @property
     def maintenance_snapshot(self) -> dict:
         return {}

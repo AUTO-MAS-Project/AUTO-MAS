@@ -3,7 +3,6 @@
 import asyncio
 import sys
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
 
 import psutil
 import pytest
@@ -65,9 +64,9 @@ async def test_upgrade_precheck_keeps_import_failed_plugin_constraints(
 
     monkeypatch.setattr(precheck.ProcessRunner, "run_process", execute)
     monkeypatch.setattr(precheck, "ensure", lambda: "uv")
-    monkeypatch.setattr(precheck, "candidates", lambda: ["https://index.test/simple"])
-    # 不读写镜像偏好；待测逻辑仍运行真实目标构建、联合解析及 API 结果组装。
-    monkeypatch.setattr(precheck, "mark_ok", AsyncMock())
+    monkeypatch.setattr(
+        precheck, "index_candidates", lambda: ["https://index.test/simple"]
+    )
     result = await precheck_core_upgrade(
         CoreUpgradePrecheckIn(
             version="v5.9.0-beta.1",
@@ -125,9 +124,10 @@ async def test_precheck_distinguishes_incomplete_from_incompatible(
     monkeypatch.setattr(precheck.ProcessRunner, "run_process", execute)
     monkeypatch.setattr(precheck, "ensure", lambda: "uv")
     monkeypatch.setattr(
-        precheck, "candidates", lambda: [f"mirror-{i}" for i in range(len(outcomes))]
+        precheck,
+        "index_candidates",
+        lambda: [f"mirror-{i}" for i in range(len(outcomes))],
     )
-    monkeypatch.setattr(precheck, "mark_ok", AsyncMock())
     body = {
         "version": "v5.9.0",
         "python_version": "3.12.13",
@@ -191,7 +191,7 @@ async def test_disconnected_precheck_stops_solver_before_releasing_plugin_lock(
 
     monkeypatch.setattr(runner, "create_subprocess", execute)
     monkeypatch.setattr(precheck, "ensure", lambda: "uv")
-    monkeypatch.setattr(precheck, "candidates", lambda: ["first", "second"])
+    monkeypatch.setattr(precheck, "index_candidates", lambda: ["first", "second"])
     task = asyncio.create_task(
         precheck_core_upgrade(
             CoreUpgradePrecheckIn(

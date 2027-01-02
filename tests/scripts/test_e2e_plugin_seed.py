@@ -5,6 +5,8 @@ import os
 import runpy
 import subprocess
 import sys
+import sysconfig
+import venv
 import zipfile
 from pathlib import Path
 
@@ -78,6 +80,27 @@ def test_extra_wheel_enables_declared_plugin_and_checks_batch(tmp_path):
 
     data = tmp_path / "data"
     data.mkdir()
+    env_dir = tmp_path / "venv"
+    venv.create(env_dir, with_pip=False)
+    venv_python = env_dir / (
+        "Scripts/python.exe" if sys.platform == "win32" else "bin/python"
+    )
+    venv_site = Path(
+        subprocess.check_output(
+            [
+                str(venv_python),
+                "-c",
+                "import sysconfig; print(sysconfig.get_path('purelib'))",
+            ],
+            text=True,
+        ).strip()
+    )
+    # 继承当前解释器依赖（含 pywin32.pth 等嵌套 .pth）以导入宿主代码，同时让
+    # site.getsitepackages() 只扫描隔离 venv 自身的 site-packages，避免污染当前环境。
+    (venv_site / "_test_parent_deps.pth").write_text(
+        f"import site; site.addsitedir({sysconfig.get_path('purelib')!r})\n",
+        encoding="utf-8",
+    )
     env = {
         key: value
         for key, value in os.environ.items()
@@ -88,7 +111,7 @@ def test_extra_wheel_enables_declared_plugin_and_checks_batch(tmp_path):
     env["UV_OVERRIDE"] = (data / "plugins/pypi/e2e-wheel-requirements.txt").as_uri()
     result = subprocess.run(
         [
-            sys.executable,
+            str(venv_python),
             "-X",
             "utf8",
             str(FIXTURES / "seed-profile.py"),
@@ -102,6 +125,8 @@ def test_extra_wheel_enables_declared_plugin_and_checks_batch(tmp_path):
         timeout=120,
     )
     assert result.returncode == 0, result.stdout + result.stderr
+    assert not (data / "plugins/pypi/site-packages").exists()
+    assert (venv_site / "e2e_probe_adapter/__init__.py").is_file()
     registry = yaml.safe_load(
         (data / "config/plugin_registry.yaml").read_text(encoding="utf-8")
     )

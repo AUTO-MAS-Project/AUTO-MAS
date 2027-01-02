@@ -1,6 +1,7 @@
 import { spawn } from 'child_process'
 import { BrowserWindow } from 'electron'
 import { EventEmitter } from 'node:events'
+import { createServer } from 'node:http'
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
@@ -12,7 +13,7 @@ import type { OwnedAutomaticApplicationExit } from './applicationExit'
 import { getFluxdownInstallEnvironment } from './fluxdownInstallService'
 import { InitializationService } from './initializationService'
 import { activeManifest } from './operationHandoffService'
-import { RUNTIME_EXE_ENV, RUNTIME_MODE_ENV } from './runtime'
+import { RUNTIME_EXECUTABLE_NAME, RUNTIME_EXE_ENV, RUNTIME_MODE_ENV } from './runtime'
 import { prepareSystemResumeRecovery } from './scheduledWakeup'
 
 // 更新准备本身由下载/预检集成测试守护；这里继续覆盖 Runtime 提交后的关闭协议。
@@ -41,8 +42,6 @@ vi.mock('./updateStaging', async importOriginal => ({
   ...(await importOriginal<typeof import('./updateStaging')>()),
   processStart: async (pid: number) => (pid === 9001 ? BACKEND_STARTED_AT : undefined),
 }))
-// 更新弹窗的检查不渲染 DOM；启动、更新状态与退出协调仍运行生产代码。
-vi.mock('ant-design-vue', () => ({ Modal: {}, message: {}, notification: {} }))
 vi.mock('https', () => ({
   get: () => {
     const request = new EventEmitter()
@@ -201,7 +200,7 @@ function mockSpawn(): void {
 let appRoot: string
 /** 模拟 Electron 的仓外 userData，隔离开发模式的 Runtime 根目录。 */
 let runtimeRoot: string
-// Runtime 可执行文件的存在性都用 fs 判断，借用一定存在的 node 自身路径。
+// 用 node 自身路径模拟环境变量指定的开发版 Runtime。
 const EXISTING_EXE = process.execPath
 
 function createService(): BackendService {
@@ -233,6 +232,18 @@ const runningStateLine = line({
   status: 'running',
   message: '后端运行中',
   details: { baseUrl: 'http://127.0.0.1:36163', pid: 9001 },
+})
+
+const forcedWarningLine = line({
+  ...base,
+  type: 'warning',
+  sequence: 8,
+  stage: 'backend.shutdown',
+  code: 'BACKEND_FORCE_TERMINATED',
+  message: 'forced',
+  retryable: false,
+  remediation: [],
+  details: {},
 })
 
 const stoppedResultLine = line({
@@ -312,6 +323,7 @@ async function passManagedPreparation(offset = 0, installedVersion?: string): Pr
 }
 
 const fetchMock = vi.fn()
+const realFetch = globalThis.fetch
 
 function lifecycleRows() {
   const filename = join(appRoot, 'debug', 'frontend-lifecycle.log')
@@ -331,6 +343,7 @@ beforeEach(() => {
   installGuard.check.mockResolvedValue(null)
   killAllMock.mockClear()
   vi.stubEnv('AUTO_MAS_HTTP_PORT', undefined)
+  vi.stubEnv('AUTO_MAS_BACKEND_REPO', undefined)
   fetchMock.mockReset()
   logWarning.mockClear()
   lifecycleAppend.mockReset().mockResolvedValue(undefined)
@@ -367,8 +380,21 @@ afterEach(() => {
 
 describe('Runtime 启动与退出', () => {
   beforeEach(() => {
+    const resourcesPath = join(appRoot, 'resources')
+    mkdirSync(resourcesPath)
+    writeFileSync(join(resourcesPath, RUNTIME_EXECUTABLE_NAME), 'bundled')
+    vi.stubGlobal('process', Object.create(process, { resourcesPath: { value: resourcesPath } }))
     process.env[RUNTIME_MODE_ENV] = 'development'
     process.env[RUNTIME_EXE_ENV] = EXISTING_EXE
+  })
+
+  it('安装版仅切换监督模式时，缺失随包 Runtime 不提示设置开发路径', async () => {
+    appState.isPackaged = true
+    rmSync(join(appRoot, 'resources', RUNTIME_EXECUTABLE_NAME))
+    const result = await createService().startBackend()
+    expect(result).toMatchObject({ success: false, code: 'RUNTIME_NOT_FOUND' })
+    expect(result.error).not.toContain(RUNTIME_EXE_ENV)
+    expect(spawnMock).not.toHaveBeenCalled()
   })
 
   it.each([
@@ -482,6 +508,7 @@ describe('Runtime 启动与退出', () => {
 
   it.each([
     'proof',
+    'current',
     'unknown',
     'wrong-pid',
     'wrong-version',
@@ -490,15 +517,15 @@ describe('Runtime 启动与退出', () => {
     'same-handle-B',
     'stale-A-terminal',
     'replacement-PID-missing',
-  ] as const)('仅安装版且有本代后端退出凭证才允许只关本地窗口（%s）', async scenario => {
-    vi.stubEnv('AUTO_MAS_BACKEND_REPO', undefined)
+  ] as const)('仅确认本代后端退出后才可直接退出或重启（%s）', async scenario => {
     appState.isPackaged = scenario !== 'developer-managed'
     process.env[RUNTIME_MODE_ENV] = 'managed'
     mockSpawn()
     const service = createService()
     const startup = service.startBackend()
     const child = await passManagedPreparation()
-    const version = scenario === 'wrong-version' ? 'v0.1.30' : 'v0.1.31'
+    const version =
+      scenario === 'wrong-version' ? 'v0.1.30' : scenario === 'current' ? 'v0.1.32' : 'v0.1.31'
     child.stdout.feed(helloLine.replace('"dev"', JSON.stringify(version)) + runningStateLine)
     expect(await startup).toEqual({ success: true })
     expect(spawnedArgs(2)).toEqual(expect.arrayContaining(['--mode', 'managed']))
@@ -564,11 +591,27 @@ describe('Runtime 启动与退出', () => {
       expect(service.localWindowExitProof()).toBeUndefined()
     }
     child.close(50)
+    if (scenario === 'current' || scenario === 'developer-managed') {
+      await vi.waitFor(() => expect(typeof service.localWindowExitProof()).toBe('symbol'))
+      fetchMock.mockClear()
+      expect(
+        (await service.stopBackendForApplicationExit('restart', undefined, 'default', true)).success
+      ).toBe(true)
+      expect(fetchMock).not.toHaveBeenCalled()
+      return
+    }
     if (scenario === 'proof' || scenario === 'replacement' || scenario === 'same-handle-B') {
       await vi.waitFor(() => expect(typeof service.localWindowExitProof()).toBe('symbol'))
     } else {
       await new Promise<void>(resolve => setImmediate(resolve))
       expect(service.localWindowExitProof()).toBeUndefined()
+      if (scenario === 'unknown') {
+        expect(typeof service.localWindowExitProof(true)).toBe('symbol')
+        expect(
+          (await service.stopBackendForApplicationExit('restart', undefined, 'default', true))
+            .success
+        ).toBe(false)
+      }
       return
     }
     const proof = service.localWindowExitProof()!
@@ -611,11 +654,12 @@ describe('Runtime 启动与退出', () => {
     'correlated-result',
     'wrong-terminal-status',
   ] as const)('同一 Runtime 重启前检失败只接受可验证的旧进程退出事实（%s）', async scenario => {
-    vi.stubEnv('AUTO_MAS_BACKEND_REPO', undefined)
     appState.isPackaged = true
     process.env[RUNTIME_MODE_ENV] = 'managed'
     mockSpawn()
     const service = createService()
+    const onExit = vi.fn()
+    service.setPreviewOwnerExitObserver(onExit)
     const startup = service.startBackend()
     const runtime = await passManagedPreparation()
     const foreignOperation = operationId.replace(/N$/, 'P')
@@ -705,6 +749,7 @@ describe('Runtime 启动与退出', () => {
     if (scenario === 'interrupted-supervisor') runtime.close(null, 'SIGTERM')
     else runtime.close(scenario === 'wrong-supervisor-exit-code' ? 50 : 60)
     if (scenario === 'verified-preflight') {
+      await vi.waitFor(() => expect(onExit).toHaveBeenCalled())
       await vi.waitFor(() => expect(typeof service.localWindowExitProof()).toBe('symbol'))
       await vi.waitFor(() => expect(lifecycleRows().join('\n')).toContain('backend_exit_verified'))
       const line = lifecycleRows().find(message => message.includes('backend_exit_verified'))
@@ -725,13 +770,49 @@ describe('Runtime 启动与退出', () => {
   })
 
   it.each([
+    ['v0.1.31', true],
+    ['0.1.31', true],
+    ['v0.1.30', false],
+    ['dev', false],
+  ] as const)(
+    'Runtime %s 自发重启时按最低版本要求释放预览窗口（%s）',
+    async (version, expected) => {
+      appState.isPackaged = true
+      process.env[RUNTIME_MODE_ENV] = 'managed'
+      mockSpawn()
+      const service = createService()
+      const onExit = vi.fn()
+      service.setPreviewOwnerExitObserver(onExit)
+      const startup = service.startBackend()
+      const runtime = await passManagedPreparation()
+      runtime.stdout.feed(helloLine.replace('"dev"', `"${version}"`) + runningStateLine)
+      expect(await startup).toEqual({ success: true })
+
+      runtime.stdout.feed(
+        line({
+          ...base,
+          type: 'state',
+          sequence: 5,
+          operationId,
+          stage: 'backend.restart',
+          status: 'restarting',
+          message: 'Fixture: backing process reaped before restart',
+          details: {},
+        })
+      )
+      await new Promise<void>(resolve => setImmediate(resolve))
+      expect(onExit).toHaveBeenCalledTimes(expected ? 1 : 0)
+      runtime.close(50)
+    }
+  )
+
+  it.each([
     'before-spawn',
     'runtime-not-found',
     'ambiguous-spawn',
     'contradictory-preflight',
     'unknown-supervisor',
   ] as const)('仅有可核实的未启动事实才保留前次退出凭证（%s）', async scenario => {
-    vi.stubEnv('AUTO_MAS_BACKEND_REPO', undefined)
     appState.isPackaged = true
     process.env[RUNTIME_MODE_ENV] = 'managed'
     const pinnedHello = helloLine.replace('"dev"', '"v0.1.31"')
@@ -861,6 +942,27 @@ describe('Runtime 启动与退出', () => {
     }
   })
 
+  it('备份未结束时等待原后端，取得退出凭证后才关停一次', async () => {
+    const service = createService()
+    mockSpawn()
+    const startup = service.startBackend()
+    const child = await passEnvironmentEnsure()
+    child.stdout.feed(helloLine + runningStateLine.replace(':36163', ':49821'))
+    await startup
+    const wait = Promise.withResolvers<boolean>()
+    service.waitForBackupOnQuit = vi.fn(() => wait.promise)
+    fetchMock.mockResolvedValueOnce(Response.json({ prepared: false, code: 'backup_in_progress' }))
+    const closing = service.stopBackendForApplicationExit('normal')
+    await vi.waitFor(() => expect(service.waitForBackupOnQuit).toHaveBeenCalled())
+    expect(service.stopBackendForApplicationExit('normal')).toBe(closing)
+    expect(child.stdin.chunks).toHaveLength(0)
+    wait.resolve(true)
+    await vi.waitFor(() => expect(child.stdin.chunks).toHaveLength(1))
+    child.stdout.feed(stoppedResultLine)
+    child.close(0)
+    await expect(closing).resolves.toEqual({ success: true })
+  })
+
   it('验证退出凭证后才发 Runtime shutdown；预检失败可重试，同原因只预检一次', async () => {
     const service = createService()
     mockSpawn()
@@ -895,7 +997,7 @@ describe('Runtime 启动与退出', () => {
       method: 'POST',
       redirect: 'error',
       headers: { 'x-mas-desktop-session': expect.any(String) },
-      body: JSON.stringify({ reason: 'restart' }),
+      body: JSON.stringify({ reason: 'restart', logoffSessions: false }),
     })
     expect(child.stdin.chunks).toHaveLength(0)
     prepared.resolve(Response.json({ prepared: true, instanceId: 'i', preparationId: 'p' }))
@@ -985,7 +1087,7 @@ describe('Runtime 启动与退出', () => {
           newer.stdout.feed(stoppedResultLine)
           newer.close(0)
         } else {
-          await vi.advanceTimersByTimeAsync(60000)
+          await vi.advanceTimersByTimeAsync(127_000)
         }
         await expect(second).resolves.toMatchObject({ success: newerStops })
       } finally {
@@ -1052,7 +1154,10 @@ describe('Runtime 启动与退出', () => {
         expect.objectContaining({
           href: 'http://127.0.0.1:49821/internal/execution-session/quit/prepare',
         }),
-        expect.objectContaining({ method: 'POST', body: JSON.stringify({ reason: 'normal' }) })
+        expect.objectContaining({
+          method: 'POST',
+          body: JSON.stringify({ reason: 'normal', logoffSessions: false }),
+        })
       )
       await expect(blocked).resolves.toMatchObject({ message: '无法确认桌面分身已安全收尾' })
       expect(child.stdin.chunks).toHaveLength(0)
@@ -1180,6 +1285,68 @@ describe('Runtime 启动与退出', () => {
     }
   )
 
+  it.each([true, false])(
+    '在线变更按声明的能力发送单次关闭时限，强杀后允许首次重启（扩展 %s）',
+    async supported => {
+      const service = createService()
+      mockSpawn()
+      const startup = service.startBackend()
+      const child = await passEnvironmentEnsure()
+      const hello = JSON.parse(helloLine)
+      if (supported) hello.capabilities.push('stdin.shutdown.timeout')
+      child.stdout.feed(line(hello) + runningStateLine)
+      expect(await startup).toEqual({ success: true })
+      fetchMock.mockResolvedValueOnce(Response.json({ code: 200, status: 'success' }))
+      vi.useFakeTimers()
+      try {
+        const stopped = expect(
+          service.stopForUpgrade(9001, 'lease-1', { shutdownTimeoutSeconds: 120 })
+        ).rejects.toMatchObject({ code: 'BACKEND_FORCE_TERMINATED' })
+        await vi.waitFor(() => expect(child.stdin.chunks).toHaveLength(1))
+        const request = JSON.parse(child.stdin.chunks[0])
+        expect(request.shutdownTimeoutSeconds).toBe(supported ? 120 : undefined)
+        // 两轮清树和后端事务清理都可能耗尽时限，终态抵达前不能杀监督器。
+        await vi.advanceTimersByTimeAsync(supported ? 214_000 : 124_000)
+        expect(child.killed).toBe(false)
+        child.stdout.feed(forcedWarningLine + stoppedResultLine)
+        child.close(0)
+        await stopped
+      } finally {
+        vi.useRealTimers()
+      }
+      expect(typeof service.localWindowExitProof()).toBe('symbol')
+      fetchMock.mockClear()
+      // 同一实例不能再给安装器提供正常停机凭证。
+      expect((await service.stopBackendForApplicationExit('normal')).success).toBe(false)
+      expect(
+        (await service.stopBackendForApplicationExit('restart', undefined, 'default', true)).success
+      ).toBe(true)
+      expect(fetchMock).not.toHaveBeenCalled()
+      expect(child.stdin.chunks).toHaveLength(1)
+    }
+  )
+
+  it.each(['normal', 'restart'] as const)(
+    '首次主动 %s 时发生强杀，直接完成用户请求',
+    async reason => {
+      const desktop = new InitializationService(appRoot)
+      const service = desktop.getBackendService()
+      mockSpawn()
+      const startup = service.startBackend()
+      const child = await passEnvironmentEnsure()
+      child.stdout.feed(helloLine + runningStateLine)
+      expect(await startup).toEqual({ success: true })
+      const quit = desktop.stopDesktopStartup(true, reason, undefined, true)
+      await vi.waitFor(() => expect(child.stdin.chunks).toHaveLength(1))
+      expect((await service.stopBackendForApplicationExit(reason)).success).toBe(false)
+      expect(JSON.parse(child.stdin.chunks[0])).not.toHaveProperty('shutdownTimeoutSeconds')
+      child.stdout.feed(forcedWarningLine + stoppedResultLine)
+      child.close(0)
+      await expect(quit).resolves.toBeUndefined()
+      expect(child.stdin.chunks).toHaveLength(1)
+    }
+  )
+
   it('rejects forced termination as a handoff shutdown even with a successful Runtime result', async () => {
     const service = createService()
     mockSpawn()
@@ -1192,19 +1359,7 @@ describe('Runtime 启动与退出', () => {
       failedStage: 'backend.shutdown',
     })
     await vi.waitFor(() => expect(backend.stdin.chunks).toHaveLength(1))
-    backend.stdout.feed(
-      line({
-        ...base,
-        type: 'warning',
-        sequence: 8,
-        stage: 'backend.shutdown',
-        code: 'BACKEND_FORCE_TERMINATED',
-        message: 'forced shutdown',
-        retryable: false,
-        remediation: [],
-        details: {},
-      }) + stoppedResultLine
-    )
+    backend.stdout.feed(forcedWarningLine + stoppedResultLine)
     backend.close(0)
     await stopped
   })
@@ -1348,60 +1503,82 @@ describe('Runtime 启动与退出', () => {
     expect(service.getStatus().isRunning).toBe(false)
   })
 
-  it('does not let ordinary startBackend release a handoff candidate awaiting settlement', async () => {
-    const service = createService()
-    mockSpawn()
-    vi.stubGlobal(
-      'fetch',
-      vi.fn(async () =>
-        Response.json({
-          version: 'v5.5.0-beta.3',
-          backgroundStatus: 'ready',
-          businessStatus: 'ready',
-        })
+  it.each(['direct', 'active', 'pending'])(
+    '交接放行核对同一实例，普通启动不得提前放行，确认状态 %s',
+    async mode => {
+      const service = createService()
+      mockSpawn()
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async () =>
+          Response.json({
+            version: 'v5.5.0-beta.3',
+            backgroundStatus: 'ready',
+            businessStatus: 'ready',
+          })
+        )
       )
-    )
-    const startup = service.startForHandoff({ AUTO_MAS_OPERATION_ID: operationId }, false)
-    const candidate = await waitForSpawn()
-    candidate.stdout.feed(
-      helloLine.replace('"stdin.status"', '"stdin.status","stdin.activate"') +
+      const startup = service.startForHandoff({ AUTO_MAS_OPERATION_ID: operationId }, false)
+      const candidate = await waitForSpawn()
+      candidate.stdout.feed(
+        helloLine.replace('"stdin.status"', '"stdin.status","stdin.activate"') +
+          line({
+            ...base,
+            type: 'state',
+            sequence: 3,
+            stage: 'backend.run',
+            status: 'running',
+            message: 'core ready',
+            details: { baseUrl: 'http://127.0.0.1:36163', startupActivation: 'pending' },
+          })
+      )
+      expect(await startup).toEqual({ success: true })
+
+      expect(await service.startBackend()).toMatchObject({
+        success: false,
+        error: expect.stringContaining('受管操作等待结算确认'),
+      })
+      expect(candidate.stdin.chunks).toHaveLength(0)
+
+      vi.useFakeTimers()
+      const activated = service.activateAfterHandoff()
+      await vi.advanceTimersByTimeAsync(1)
+      expect(candidate.stdin.chunks.join('')).toContain('"command":"activate"')
+      if (mode !== 'direct') {
+        await vi.advanceTimersByTimeAsync(10000)
+        const commands = () => candidate.stdin.chunks.map(c => JSON.parse(c).command)
+        expect(commands().at(-1)).toBe('status')
+        candidate.stdout.feed(
+          line({
+            ...base,
+            type: 'state',
+            sequence: 4,
+            stage: 'backend.run',
+            status: 'running',
+            message: mode,
+            details: { baseUrl: 'http://127.0.0.1:36163', startupActivation: mode },
+          })
+        )
+        await vi.advanceTimersByTimeAsync(1)
+        expect(commands().filter(c => c === 'activate')).toHaveLength(mode === 'pending' ? 2 : 1)
+      }
+      vi.useRealTimers()
+      candidate.stdout.feed(
         line({
           ...base,
           type: 'state',
-          sequence: 3,
+          sequence: mode === 'direct' ? 4 : 5,
           stage: 'backend.run',
           status: 'running',
-          message: 'core ready',
-          details: { baseUrl: 'http://127.0.0.1:36163', startupActivation: 'pending' },
+          message: 'active',
+          details: { baseUrl: 'http://127.0.0.1:36163', startupActivation: 'active' },
         })
-    )
-    expect(await startup).toEqual({ success: true })
-
-    expect(await service.startBackend()).toMatchObject({
-      success: false,
-      error: expect.stringContaining('受管操作等待结算确认'),
-    })
-    expect(candidate.stdin.chunks).toHaveLength(0)
-
-    const activated = service.activateAfterHandoff()
-    await vi.waitFor(() =>
-      expect(candidate.stdin.chunks.join('')).toContain('"command":"activate"')
-    )
-    candidate.stdout.feed(
-      line({
-        ...base,
-        type: 'state',
-        sequence: 4,
-        stage: 'backend.run',
-        status: 'running',
-        message: 'active',
-        details: { baseUrl: 'http://127.0.0.1:36163', startupActivation: 'active' },
-      })
-    )
-    await activated
-    candidate.stdout.feed(stoppedResultLine)
-    candidate.close(0)
-  })
+      )
+      await activated
+      candidate.stdout.feed(stoppedResultLine)
+      candidate.close(0)
+    }
+  )
 
   it.each([
     [false, 'development', undefined, '36164'],
@@ -1484,7 +1661,9 @@ describe('Runtime 启动与退出', () => {
 
       // 端口与身份由 Runtime 注入，应用环境随两次 spawn 传入，保持开发态遥测隔离。
       for (let index = 0; index <= superviseIndex; index += 1) {
-        expect(spawnMock.mock.calls[index][0]).toBe(EXISTING_EXE)
+        expect(spawnMock.mock.calls[index][0]).toBe(
+          isPackaged ? join(appRoot, 'resources', RUNTIME_EXECUTABLE_NAME) : EXISTING_EXE
+        )
         expect(spawnedEnv(index).AUTO_MAS_HTTP_PORT).toBe(port)
         expect(spawnedEnv(index).AUTO_MAS_DEV).toBeUndefined()
         expect(spawnedEnv(index).AUTO_MAS_ENV).toBe(isPackaged ? 'production' : 'development')
@@ -1768,7 +1947,9 @@ describe('Runtime 启动与退出', () => {
         expect(child.killed).toBe(false)
         expect(stopped).toBe(false)
         if (phase === 'shutdown-timeout') {
-          await vi.advanceTimersByTimeAsync(28000)
+          await vi.advanceTimersByTimeAsync(117_000)
+          expect(child.killed).toBe(false)
+          await vi.advanceTimersByTimeAsync(1_000)
           expect(child.killed).toBe(true)
         } else {
           child.stdout.feed(stoppedResultLine)
@@ -2073,7 +2254,7 @@ describe('关闭时收口仍在运行的 Runtime 命令', () => {
           () => null,
           (error: unknown) => error
         )
-        await vi.advanceTimersByTimeAsync(70_000)
+        await vi.advanceTimersByTimeAsync(phase === 'activation' ? 130_000 : 70_000)
         expect(await stop).toBeInstanceOf(Error)
         expect(() => service.resetDesktopStartup()).toThrow()
         expect(child.exitCode).toBeNull()
@@ -2744,5 +2925,71 @@ it('只有明确强退且进程已退出才允许放弃等待正常停机', asyn
     )
   } finally {
     stop.mockRestore()
+  }
+})
+
+it('checks the current supervised endpoint with real loopback HTTP without restarting it', async () => {
+  appState.isPackaged = true
+  const resourcesPath = join(appRoot, 'resources')
+  mkdirSync(resourcesPath)
+  writeFileSync(join(resourcesPath, RUNTIME_EXECUTABLE_NAME), 'bundled')
+  vi.stubGlobal('process', Object.create(process, { resourcesPath: { value: resourcesPath } }))
+  process.env[RUNTIME_MODE_ENV] = 'managed'
+  process.env[RUNTIME_EXE_ENV] = EXISTING_EXE
+  mockSpawn()
+  const baseHealth = {
+    ready: true,
+    businessStatus: 'ready',
+    version: 'v5.5.0-beta.3',
+    commit: 'a'.repeat(40),
+  }
+  let health = baseHealth
+  let cut = false
+  let requests = 0
+  const http = createServer((request, response) => {
+    expect(request.url).toBe('/api/core/health')
+    requests++
+    if (cut) {
+      cut = false
+      response.destroy()
+      return
+    }
+    response.setHeader('Content-Type', 'application/json')
+    response.end(JSON.stringify(health))
+  })
+  await new Promise<void>(resolve => http.listen(0, '127.0.0.1', resolve))
+  const address = http.address()
+  if (!address || typeof address === 'string') throw new Error('missing loopback test address')
+  fetchMock.mockImplementation(realFetch)
+  const service = createService()
+  const startup = service.startBackend()
+  const child = await passManagedPreparation()
+  child.stdout.feed(helloLine + runningStateLine.replace(':36163', ':' + address.port))
+  try {
+    expect(await startup).toEqual({ success: true })
+    expect(service.getStatus().currentCommit).toBe(baseHealth.commit)
+    const initial = requests
+    cut = true
+    expect(await service.checkCurrentHealth()).toBe(true)
+    expect(requests - initial).toBe(2)
+    for (const wrong of [
+      { ...baseHealth, ready: false },
+      { ...baseHealth, businessStatus: 'failed' },
+      { ...baseHealth, commit: 'b'.repeat(40) },
+      { ...baseHealth, version: 'v0.0.0' },
+    ]) {
+      health = wrong
+      expect(await service.checkCurrentHealth()).toBe(false)
+    }
+    expect(spawnMock).toHaveBeenCalledTimes(3)
+    expect(child.stdin.chunks).toHaveLength(0)
+    child.close(0)
+    await vi.waitFor(() => expect(service.getStatus().isRunning).toBe(false))
+    const ended = requests
+    expect(await service.checkCurrentHealth()).toBe(false)
+    expect(requests).toBe(ended)
+  } finally {
+    if (child.exitCode === null) child.close(0)
+    await new Promise<void>(resolve => http.close(() => resolve()))
   }
 })

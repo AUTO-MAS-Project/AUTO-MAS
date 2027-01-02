@@ -156,56 +156,6 @@ describe('MAA 静态问题包规则', () => {
   })
 })
 
-describe('BetterGI 安装日志规则', () => {
-  beforeEach(() => {
-    root = fs.mkdtempSync(path.join(os.tmpdir(), 'bettergi-issue-report-'))
-  })
-
-  afterEach(() => {
-    fs.rmSync(root, { recursive: true, force: true })
-  })
-
-  it('读取新的文件名前缀，仍为每个安装独立选择最新日志', async () => {
-    const installations = ['a', 'b']
-    write(
-      'config/scripts.yaml',
-      stringify({
-        order: installations.map(uid => ({ uid, type: 'BetterGIConfig' })),
-        data: Object.fromEntries(
-          installations.map(uid => [uid, { Info: { RootPath: path.join(root, uid) } }])
-        ),
-      })
-    )
-    for (const installation of installations) {
-      write(`${installation}/log/better-genshin-impact20261130.log`, 'old upstream name')
-      write(`${installation}/log/capture-20261129.log`, 'previous')
-      fs.utimesSync(path.join(root, installation, 'log/capture-20261129.log'), 100, 100)
-      write(`${installation}/log/capture-20261130.log`, installation)
-    }
-    const rule = installationRule('bettergi_adapter', 'BetterGIConfig', 'bettergi', {
-      installationPathField: 'RootPath',
-      recentInstallationFiles: [
-        {
-          directory: 'log',
-          archiveDirectory: 'log',
-          prefix: 'capture-',
-          extension: '.log',
-          order: 'modified',
-          limit: 1,
-        },
-      ],
-    })
-    const output = path.join(root, 'report.zip')
-    expect((await createInstallationIssueReport(root, output, rule)).success).toBe(true)
-    expect(
-      new AdmZip(output).getEntries().map(entry => [entry.entryName, entry.getData().toString()])
-    ).toEqual([
-      ['bettergi/bettergi-1/log/capture-20261130.log', 'a'],
-      ['bettergi/bettergi-2/log/capture-20261130.log', 'b'],
-    ])
-  })
-})
-
 describe('MaaFW 托管卡片的问题包', () => {
   beforeEach(() => {
     root = fs.mkdtempSync(path.join(os.tmpdir(), 'maafw-issue-report-'))
@@ -240,7 +190,7 @@ describe('MaaFW 托管卡片的问题包', () => {
       })
     )
     for (const { uid, project } of entries)
-      write(`data/mfw/${uid.slice(0, 12)}/interface.json`, JSON.stringify({ name: project }))
+      write(`cache/mfw/${uid.slice(0, 12)}/interface.json`, JSON.stringify({ name: project }))
     write('history/deleted.log', 'MaaFW 运行总览: project=MaaYuan; deleted')
     write('history/reimported.log', 'old log from the previous import')
     write(
@@ -249,6 +199,7 @@ describe('MaaFW 托管卡片的问题包', () => {
     )
     write('history/current.log', 'current managed script log')
     write('history/current.worker.log', '使用视图 C:/test/mfw/000000000001/resource')
+    fs.mkdirSync(path.join(root, 'data'), { recursive: true })
     const database = new DatabaseSync(path.join(root, 'data/history.db'))
     try {
       database.exec(`
@@ -299,7 +250,7 @@ describe('MaaFW 托管卡片的问题包', () => {
     ])
   })
 
-  it('根据导入来源恢复项目名，无法确认项目时隔离各托管', async () => {
+  it.each(['cache', 'data'])('从 %s 视图和导入来源恢复项目名，未知项目隔离', async dir => {
     const snapshots = [
       ['00000000000100000000000000000000', 'copied-view'],
       ['00000000000200000000000000000000', 'source-only'],
@@ -318,7 +269,7 @@ describe('MaaFW 托管卡片的问题包', () => {
         ),
       })
     )
-    write('data/mfw/000000000001/interface.json', '{"name":"MaaYuan"}')
+    write(`${dir}/mfw/000000000001/interface.json`, '{"name":"MaaYuan"}')
     write('source-only/interface.json', '{"name":"MaaYuan"}')
 
     const targets = snapshots.map(([uid]) => frameworkTarget(uid)!)
@@ -441,7 +392,7 @@ describe('OK-WW 启动器日志问题包', () => {
       'config/scripts.yaml',
       JSON.stringify({
         order: [{ uid: '1', type: 'OkwwConfig' }],
-        data: { '1': { Info: { RootPath: installation } } },
+        data: { '1': { info: { root_path: installation }, Info: { RootPath: 'ignored' } } },
       })
     )
     write('installation/logs/app.2026-11-05', `Python: ${os.homedir()}${path.sep}python.exe\n`)

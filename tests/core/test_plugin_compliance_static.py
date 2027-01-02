@@ -840,9 +840,9 @@ def test_dev_and_release_checks_use_actual_sdk_without_environment_override(
     tmp_path: Path, monkeypatch
 ) -> None:
     """开发、发行校验都使用同一 SDK 声明，不被环境变量伪装成兼容版本。"""
-    from app.plugin.uv.environment import effective_core_version
+    from app.plugin.runtime.core_version import current_core_version
 
-    actual = effective_core_version()
+    actual = current_core_version()
     proj = _write_plugin(
         tmp_path,
         plugin_id="beta2_plugin",
@@ -968,6 +968,8 @@ def test_blocker_2_uninstallable_wheel_rejected_and_exact_sha_uv_install_passes(
     )
     rep_plat = run_compliance_check(
         [wrong_plat],
+        # 固定目标，避免在 Apple Silicon 本机将兼容的 wheel 判作反例。
+        target_platform="win_amd64",
         install_deps=True,
         no_index=True,
         enforcement="enforce-strict",
@@ -1282,11 +1284,11 @@ def test_external_wheel_check_pins_target_sdk_and_blocks_future_sdk_bypass(
     """外部 wheel 检查必须将目标宿主 SDK 绑定为唯一可选版本，索引出现未来 SDK 也不得绕过。"""
     from app.plugin.compliance.sdk_manifest import load_sdk_manifest
     from app.plugin.compliance.static_packaging import (
-        _write_synthetic_core_wheel,
         check_dependencies,
         extract_artifact,
         install_wheel_isolated,
     )
+    from app.plugin.requirements import write_core_metadata_wheel
 
     def make_wheel(
         out_dir: Path,
@@ -1322,7 +1324,7 @@ def test_external_wheel_check_pins_target_sdk_and_blocks_future_sdk_bypass(
 
     idx = tmp_path / "offline_index"
     idx.mkdir()
-    _write_synthetic_core_wheel(idx, "5.10.0b1")
+    write_core_metadata_wheel(idx, "5.10.0b1")
     make_wheel(
         idx,
         pkg="helper-future-sdk",
@@ -1368,7 +1370,7 @@ def test_external_wheel_check_pins_target_sdk_and_blocks_future_sdk_bypass(
     assert any(f.severity in {"BLOCKER", "ERROR"} for f in install_f1)
 
     # 2. 索引补入未来 SDK beta.2：仍必须严格绑定目标 beta.1，两种检查均拒绝该插件
-    _write_synthetic_core_wheel(idx, "5.10.0b2")
+    write_core_metadata_wheel(idx, "5.10.0b2")
     compile_f2 = check_dependencies(
         art,
         manifest,
@@ -1559,6 +1561,7 @@ def test_uv_failure_storage_priority_plugin_id_and_bad_pyproject() -> None:
 
 def test_target_platform_validates_tags_and_conditional_markers(
     tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """显式 target_platform 统一对齐选包、标签、条件依赖、离线 uv 求解与安装。"""
 
@@ -1803,6 +1806,29 @@ def test_target_platform_validates_tags_and_conditional_markers(
         )
         assert rep_miss_v2.blocked is True and rep_miss_v2.tool_error is False
         assert any(f.rule == "BASE-S03" for f in rep_miss_v2.findings)
+
+    # 在非 Windows 运行器上检查 Windows x64 时，不能依赖本机解释器的架构标记。
+    with monkeypatch.context() as patch:
+        patch.setattr(
+            "app.plugin.compliance.static_packaging.current_runner_platform",
+            lambda: "linux_x86_64",
+        )
+        for links, blocked in ((only_v1_links, False), (only_v2_links, True)):
+            for check in ("verify_index_with_uv", "install_deps"):
+                report = run_compliance_check(
+                    [win_mutex_whl],
+                    find_links=[links],
+                    no_index=True,
+                    target_python_version="3.12",
+                    target_platform="win_amd64",
+                    enforcement="enforce-strict",
+                    **{check: True},
+                )
+                assert report.blocked is blocked and not report.tool_error, (
+                    check,
+                    links,
+                    report.findings,
+                )
 
     # 5. select_platform_wheels 指定 target_platform 时必须按目标平台（与 uv glibc 2.28 同基线）挑包
     multi_win = build_whl("multi-demo", "multi_demo", wheel_tag="cp312-cp312-win_amd64")

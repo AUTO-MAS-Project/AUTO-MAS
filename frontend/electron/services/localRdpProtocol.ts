@@ -4,6 +4,11 @@ export type LocalRdpMode = 'desktop-session' | 'local-rdp'
 export type LocalRdpControlMode = 'manual' | 'mas'
 export type LocalRdpResolution = '1080p' | '1440p' | 'primary'
 
+export interface ChildSessionState {
+  enabled: boolean
+  session: 'none' | 'unmanaged' | 'connected' | 'busy'
+}
+
 export interface LocalRdpAccount {
   username: string
   sid: string
@@ -23,11 +28,18 @@ export interface LocalRdpChannel {
   phase: 'idle' | 'connecting' | 'connected' | 'disconnecting' | 'error'
   detail?: string
   /** 仅由 Electron 补充：会话就绪不代表这扇预览已经附加。 */
-  previewState?: 'none' | 'opening' | 'attached' | 'closing'
+  previewState?: 'none' | 'opening' | 'attached' | 'closing' | 'unconfirmed'
+  retryRequestId?: string
+  activeTasks?: boolean
+  pendingTasks?: boolean
+  activeTaskNames?: string[]
   controlMode?: LocalRdpControlMode
+  /** 显式注销失败后仍可沿用原令牌重试注销，但不会开放画面或新任务。 */
+  canRetryLogoff?: boolean
 }
 
 export function localRdpConnectionAction(channel: LocalRdpChannel) {
+  if (channel.previewState === 'unconfirmed') return 'retryDetach'
   if (channel.phase === 'disconnecting' || channel.previewState === 'closing') return
   if (channel.previewState === 'opening') return 'cancel'
   if (channel.phase === 'connected' && channel.previewState === 'attached') return 'disconnect'
@@ -58,6 +70,41 @@ export interface LocalRdpDetection {
   pendingRecovery?: LocalRdpRecovery | null
 }
 
+export type LocalRdpComponentPhase =
+  | 'metadata'
+  | 'downloading'
+  | 'verifying'
+  | 'extracting'
+  | 'installing'
+
+export interface LocalRdpComponentProgress {
+  phase: LocalRdpComponentPhase
+  version: string
+  loadedBytes: number
+  totalBytes: number
+  percent: number
+  bytesPerSecond?: number
+}
+
+export interface LocalRdpComponentStatus {
+  status: 'ready' | 'missing' | 'outdated' | 'dev' | 'unsupported'
+  requiredVersion: string | null
+  installedVersion: string | null
+  devLocked: boolean
+  devReason?: 'env' | 'file'
+  filesReady: boolean
+  localRdpReady: boolean
+  rdpWrapperReady: boolean
+  downloading: boolean
+  progress?: LocalRdpComponentProgress
+  error?: string
+}
+
+// 取消重新下载后，旧组件仍可能处于 ready，不能从磁盘状态推断本次结果。
+export interface LocalRdpComponentResult extends LocalRdpComponentStatus {
+  outcome: 'installed' | 'cancelled' | 'failed'
+}
+
 export type LocalRdpRecovery =
   | { state: 'manual_review'; reason: string; count?: number }
   | {
@@ -84,10 +131,13 @@ export interface LocalRdpRequest {
     { mode: LocalRdpMode; expectedMode: LocalRdpMode; checkOnly: boolean },
     { mode: LocalRdpMode },
   ]
-  childState: [undefined, { enabled: boolean }]
+  childState: [undefined, ChildSessionState]
   enableChild: [{ expectedMode: 'desktop-session' }, { enabled: boolean }]
   disableChildForSwitch: [{ expectedMode: 'desktop-session' }, { disabled: boolean }]
   detect: [undefined, LocalRdpDetection]
+  componentStatus: [undefined, LocalRdpComponentStatus]
+  downloadComponent: [undefined, LocalRdpComponentStatus]
+  cancelComponentDownload: [undefined, LocalRdpComponentStatus]
   saveIni: [{ content: string }, LocalRdpDetection]
   unlock: [
     undefined,
@@ -115,6 +165,7 @@ export interface LocalRdpRequest {
   connect: [{ id: string; resolution: LocalRdpResolution }, LocalRdpState]
   startTask: [{ id: string; target: string }, DesktopQueueResult]
   disconnect: [{ id: string }, LocalRdpState]
+  retryDetach: [{ id: string; requestId: string }, LocalRdpState]
   logoff: [{ id: string }, LocalRdpState]
   show: [{ id: string }, LocalRdpState]
   control: [{ id: string; mode: LocalRdpControlMode }, LocalRdpState]

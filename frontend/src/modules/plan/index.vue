@@ -1,0 +1,476 @@
+<template>
+  <div>
+    <div v-if="loading" class="loading-container">
+      <a-spin size="large" :tip="t('core.plan.loading')" />
+    </div>
+
+    <div v-else class="plans-main">
+      <PlanHeader
+        :plan-list="planList"
+        :active-plan-id="activePlanId"
+        :creating="planOperationPending"
+        :remove-plan="handleRemovePlan"
+        @add-plan="handleAddPlan"
+      />
+
+      <PlanEmptyState v-if="!planList.length || !currentPlanData" />
+
+      <PlanEditorBody
+        v-else
+        ref="editorBody"
+        v-model:name="currentPlanName"
+        v-model:editing-name="isEditingPlanName"
+        :plan-list="planList"
+        :plan="currentPlan"
+        :plan-id="activePlanId"
+        :supports-schedule="currentPlanSupportsSchedule"
+        :mode="currentMode"
+        :rotate-days="currentRotateDays"
+        :pending="planOperationPending"
+        :rename="renamePlan"
+        @select="onPlanChange"
+        @plan-missing="handleMissingPlan"
+        @reorder="handlePlanReorder"
+        @mode="onModeChange"
+        @rotate-days="handleRotateDaysChange"
+      />
+    </div>
+  </div>
+</template>
+
+<script setup lang="ts">
+import { useConfigLoader } from '@/core/config/configUiSync'
+import { buildNestedObject, usePlanFieldSave } from './usePlanFieldSave'
+import { useI18n } from 'vue-i18n'
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
+import { type RouteLocationNormalized, useRoute, useRouter } from 'vue-router'
+import { message } from 'ant-design-vue'
+import { fetchPluginScriptTypes } from '@/core/plugins/usePluginScriptTypes'
+import { usePlanApi } from '@/core/plans/usePlanApi'
+import { nameField, projectPlanList, scheduleFields, type PlanListItem } from './planList'
+import { generateUniquePlanName, validatePlanName } from '@/modules/plan/planNameUtils'
+import { type PlanConfigData, type PlanTypeOption } from '@/modules/plan/planTypeRegistry'
+import { PLAN_ROTATE_DAYS_DEFAULT, clampRotateDays, type PlanMode } from '@/modules/plan/planDays'
+import PlanHeader from './components/PlanHeader.vue'
+import PlanEmptyState from './components/PlanEmptyState.vue'
+import PlanEditorBody from './components/PlanEditorBody.vue'
+
+const { t } = useI18n()
+
+defineOptions({
+  name: 'PlanManagementView',
+})
+
+const logger = window.electronAPI.getLogger('计划管理')
+
+const { getPlans, createPlan, updatePlan, deletePlan, reorderPlans } = usePlanApi()
+const route = useRoute()
+
+const planList = ref<PlanListItem[]>([])
+const activePlanId = ref<string>('')
+const planDataMap = ref<Record<string, PlanConfigData>>({})
+
+const currentPlanName = ref<string>('')
+const currentMode = ref<PlanMode>('ALL')
+const currentRotateDays = ref<number>(PLAN_ROTATE_DAYS_DEFAULT)
+
+const isEditingPlanName = ref<boolean>(false)
+const loading = ref(true)
+
+const editorBody = ref<InstanceType<typeof PlanEditorBody> | null>(null)
+const planOperationPending = ref(false)
+// 所属插件不可用的计划表：只读卡片，只能删除
+const canLeaveTable = (to?: RouteLocationNormalized) => editorBody.value?.beforeLeave(to) ?? true
+
+// 离开确认可能挂起，放行前再检查是否已有计划操作开始。
+const canChangePlan = async (to?: RouteLocationNormalized) =>
+  !planOperationPending.value && (await canLeaveTable(to)) && !planOperationPending.value
+
+// 计划编辑器由外层统一守卫，和专项账号页一样在目标页就绪后提交。
+const removeGuard = useRouter().beforeResolve((to, from) => {
+  if (to.path !== from.path) return canLeaveTable(to)
+  return (
+    (to.query.planId === from.query.planId && to.query.day === from.query.day) || canChangePlan(to)
+  )
+})
+onUnmounted(removeGuard)
+
+const currentPlan = computed(
+  () => planList.value.find(plan => plan.id === activePlanId.value) || null
+)
+const currentPlanData = computed(() => planDataMap.value[activePlanId.value] ?? null)
+const schedule = computed(() => scheduleFields(currentPlanData.value))
+const currentPlanSupportsSchedule = computed(() => schedule.value.mode != null)
+
+const isActivePlan = (planId: string) => activePlanId.value === planId
+
+const clonePlanData = <T>(value: T): T => JSON.parse(JSON.stringify(value)) as T
+
+const syncCurrentPlan = (planId: string) => {
+  const planData = planDataMap.value[planId]
+  if (!planData) {
+    return false
+  }
+
+  const currentPlanItem = planList.value.find(plan => plan.id === planId)
+  const apiName = nameField(planData).value || ''
+  if (currentPlanItem && !currentPlanItem.name) currentPlanItem.name = apiName
+  currentPlanName.value = currentPlanItem?.name || apiName
+
+  // 初次加载时还没切换 activePlanId，表头必须读取本次选中的计划。
+  const selectedSchedule = scheduleFields(planData)
+  currentMode.value = selectedSchedule.mode || 'ALL'
+  currentRotateDays.value = clampRotateDays(selectedSchedule.rotate_days)
+  return true
+}
+
+const applyLocalPlanChange = (planId: string, path: string, value: any) => {
+  const planData = planDataMap.value[planId]
+  if (!planData) {
+    return
+  }
+
+  const nextPlanData = clonePlanData(planData) as Record<string, any>
+  const keys = path.split('.')
+  let current = nextPlanData
+
+  for (let index = 0; index < keys.length - 1; index += 1) {
+    const key = keys[index]
+    current[key] = current[key] ?? {}
+    current = current[key]
+  }
+
+  current[keys[keys.length - 1]] = value
+  planDataMap.value = {
+    ...planDataMap.value,
+    [planId]: nextPlanData as PlanConfigData,
+  }
+}
+
+const handleAddPlan = async (plan: PlanTypeOption) => {
+  if (!(await canChangePlan())) return
+  planOperationPending.value = true
+  try {
+    const response = await createPlan(plan)
+    const uniqueName = generateUniquePlanName(
+      plan.defaultName,
+      planList.value.map(item => item.name)
+    )
+    const newPlan: PlanListItem = {
+      id: response.planId,
+      name: uniqueName,
+      type: plan.configType,
+      typeLabel: plan.selectorTag,
+    }
+    planDataMap.value = {
+      ...planDataMap.value,
+      [newPlan.id]: response.data as PlanConfigData,
+    }
+    planList.value.push(newPlan)
+    activePlanId.value = newPlan.id
+    const name = nameField(response.data)
+    const saved = await handlePlanChange(name.path, uniqueName, false)
+    if (!saved) {
+      logger.error(`新计划名称持久化失败: ${newPlan.id} -> ${uniqueName}`)
+      newPlan.name = name.value || uniqueName
+    }
+    syncCurrentPlan(newPlan.id)
+    // 如果生成的名称包含数字，说明有重名，提示用户
+    const details = { type: plan.displayName, name: uniqueName }
+    if (/\s\d+$/.test(uniqueName)) message.info(t('core.plan.toast.createdHint', details), 4)
+    else message.success(t('core.plan.toast.created', details))
+  } catch (error) {
+    const errorMsg = error instanceof Error ? error.message : String(error)
+    logger.error(`添加计划失败: ${errorMsg}`)
+  } finally {
+    planOperationPending.value = false
+  }
+}
+
+const handleRemovePlan = async (planId: string) => {
+  if (!(await canChangePlan())) return
+  planOperationPending.value = true
+  try {
+    await deletePlan(planId)
+    const nextPlanData = { ...planDataMap.value }
+    delete nextPlanData[planId]
+    planDataMap.value = nextPlanData
+    const index = planList.value.findIndex(plan => plan.id === planId)
+    if (index > -1) {
+      planList.value.splice(index, 1)
+      if (activePlanId.value === planId) {
+        activePlanId.value = planList.value[0]?.id || ''
+        if (activePlanId.value) {
+          await loadPlanData(activePlanId.value)
+        } else {
+          currentPlanName.value = ''
+          currentMode.value = 'ALL'
+        }
+      }
+    }
+  } catch (error) {
+    const errorMsg = error instanceof Error ? error.message : String(error)
+    logger.error(`删除计划失败: ${errorMsg}`)
+  } finally {
+    planOperationPending.value = false
+  }
+}
+
+// 使用即时保存 - 只发送修改的字段（遵循最小原则）
+const savePlanField = usePlanFieldSave(updatePlan)
+
+const handleMissingPlan = async (planId: string) => {
+  if (!isActivePlan(planId)) return
+  // 立即停用失效引用，下一项只由刷新后的列表决定。
+  delete planDataMap.value[planId]
+  planList.value = planList.value.filter(plan => plan.id !== planId)
+  activePlanId.value = ''
+  message.warning(t('core.plan.toast.notFound'))
+  if (!(await initPlans())) message.error(t('core.plan.toast.fetchFailed'))
+}
+
+const fetchPlanData = async (planId: string): Promise<PlanConfigData | null> => {
+  const response = await getPlans(planId)
+  if (response.code === 404) {
+    await handleMissingPlan(planId)
+    return null
+  }
+  const planData = response.data[planId] as PlanConfigData | undefined
+
+  if (!planData) {
+    return null
+  }
+
+  planDataMap.value = {
+    ...planDataMap.value,
+    ...response.data,
+  }
+
+  return planData
+}
+
+const handlePlanChange = async (
+  path: string,
+  value: any,
+  shouldReload = true
+): Promise<boolean> => {
+  const planId = activePlanId.value
+  if (!planId) {
+    return false
+  }
+
+  // 构建只包含修改字段的更新数据
+  const changes = buildNestedObject(path, value)
+  const success = await savePlanField(planId, changes)
+
+  if (!success) {
+    return false
+  }
+
+  applyLocalPlanChange(planId, path, value)
+  if (isActivePlan(planId)) {
+    syncCurrentPlan(planId)
+  }
+
+  if (shouldReload) {
+    if (isActivePlan(planId)) {
+      await loadPlanData(planId, true)
+    } else {
+      await fetchPlanData(planId)
+    }
+  }
+
+  return true
+}
+
+const selectPlan = async (planId: string) => {
+  logger.info(`切换到新计划: ${planId}`)
+  activePlanId.value = planId
+  await loadPlanData(planId)
+}
+
+const onPlanChange = async (planId: string) => {
+  if (planId !== activePlanId.value && (await canChangePlan())) await selectPlan(planId)
+}
+
+/** 确认落盘后更新顺序，失败时重新读取服务端顺序。 */
+const handlePlanReorder = async (planIds: string[]) => {
+  if (planOperationPending.value) return
+  const order = new Map(planIds.map((id, index) => [id, index]))
+  // 顺序列表必须是全部计划的完整顺序，缺项说明计划列表已变化，放弃本次排序
+  if (order.size !== planList.value.length || planList.value.some(plan => !order.has(plan.id)))
+    return
+
+  planOperationPending.value = true
+  try {
+    await reorderPlans(planIds)
+    planList.value = [...planList.value].sort(
+      (a, b) => (order.get(a.id) ?? planIds.length) - (order.get(b.id) ?? planIds.length)
+    )
+  } catch {
+    await initPlans()
+  } finally {
+    planOperationPending.value = false
+  }
+}
+
+/** 改名：校验、落盘、同步本地缓存，返回是否改名成功 */
+const renamePlan = async (planId: string, newName: string): Promise<boolean> => {
+  const plan = planList.value.find(item => item.id === planId)
+  if (!plan) {
+    return false
+  }
+
+  const existingNames = planList.value.filter(item => item.id !== planId).map(item => item.name)
+  const validation = validatePlanName(newName, existingNames, plan.name)
+
+  if (!validation.isValid) {
+    message.error(
+      validation.messageKey ? t(validation.messageKey) : t('core.plan.toast.nameInvalid')
+    )
+    return false
+  }
+
+  const { path } = nameField(planDataMap.value[planId])
+  const success = await savePlanField(planId, buildNestedObject(path, newName))
+  if (!success) {
+    return false
+  }
+
+  plan.name = newName
+  applyLocalPlanChange(planId, path, newName)
+  if (isActivePlan(planId)) {
+    currentPlanName.value = newName
+  }
+  return true
+}
+
+const onModeChange = async (mode: PlanMode) => {
+  if (mode === currentMode.value || !(await canChangePlan())) return
+  const previous = currentMode.value
+  planOperationPending.value = true
+  currentMode.value = mode
+  try {
+    const saved = await handlePlanChange(schedule.value.legacy ? 'Info.Mode' : 'info.mode', mode)
+    if (!saved) currentMode.value = previous
+  } finally {
+    planOperationPending.value = false
+  }
+}
+
+/** 改轮换天数：先落到界面让列数立刻跟着变，保存失败再退回原来的天数 */
+const handleRotateDaysChange = async (days: number) => {
+  if (days === currentRotateDays.value || !(await canChangePlan())) return
+  const previous = currentRotateDays.value
+  planOperationPending.value = true
+  currentRotateDays.value = days
+
+  try {
+    const saved = await handlePlanChange(
+      schedule.value.legacy ? 'Info.RotateDays' : 'info.rotate_days',
+      days
+    )
+    if (!saved) currentRotateDays.value = previous
+  } finally {
+    planOperationPending.value = false
+  }
+}
+
+const loadPlanData = async (planId: string, force = false) => {
+  try {
+    if (!force && isActivePlan(planId) && syncCurrentPlan(planId)) {
+      logger.info(`从缓存切换计划 (${planId})`)
+      return
+    }
+
+    const planData = await fetchPlanData(planId)
+    if (!planData) return
+
+    if (!isActivePlan(planId)) {
+      logger.info(`计划已切换，跳过界面同步 (${planId})`)
+      return
+    }
+
+    syncCurrentPlan(planId)
+    logger.info(`从后端加载数据 (${planId})`)
+  } catch (error) {
+    const errorMsg = error instanceof Error ? error.message : String(error)
+    logger.error(`加载计划数据失败: ${errorMsg}`)
+  }
+}
+
+const initPlans = useConfigLoader(['config', 'plans'], async read => {
+  try {
+    const [response, plugins] = await Promise.all([
+      getPlans(undefined, { silent: true }),
+      fetchPluginScriptTypes(read),
+    ])
+    read(response)
+    if (response.code !== 200) {
+      throw new Error(response.message || t('core.plan.toast.fetchFailed'))
+    }
+
+    const { nextPlanDataMap, nextPlanList } = projectPlanList(response, plugins, message =>
+      logger.error(message)
+    )
+
+    planDataMap.value = nextPlanDataMap
+    planList.value = nextPlanList
+
+    if (!nextPlanList.length) {
+      activePlanId.value = ''
+      return true
+    }
+
+    const queryPlanId = (route.query.planId as string) || ''
+    const target = queryPlanId ? nextPlanList.find(plan => plan.id === queryPlanId) : null
+    const current = nextPlanList.find(plan => plan.id === activePlanId.value)
+    const selectedPlanId = current?.id ?? target?.id ?? nextPlanList[0].id
+
+    const draftName = isEditingPlanName.value ? currentPlanName.value : undefined
+    const changed = selectedPlanId !== activePlanId.value
+    activePlanId.value = selectedPlanId
+    syncCurrentPlan(selectedPlanId)
+    if (draftName !== undefined && !changed) {
+      currentPlanName.value = draftName
+    }
+    logger.info(`初始加载数据 (${selectedPlanId})`)
+    return true
+  } catch (error) {
+    const errorMsg = error instanceof Error ? error.message : String(error)
+    logger.error(`初始化计划失败: ${errorMsg}`)
+    return false
+  } finally {
+    loading.value = false
+  }
+})
+
+watch(
+  () => route.query.planId,
+  async newPlanId => {
+    if (!newPlanId) return
+    const target = planList.value.find(p => p.id === newPlanId)
+    if (target && target.id !== activePlanId.value) {
+      // 路由更新守卫已确认离开当前草稿。
+      await selectPlan(target.id)
+    }
+  }
+)
+
+onMounted(() => {
+  initPlans()
+})
+</script>
+
+<style scoped>
+.loading-container {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  min-height: 400px;
+}
+
+.plans-main {
+  margin: 0 auto;
+}
+</style>

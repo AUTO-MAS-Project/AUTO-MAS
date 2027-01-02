@@ -4,7 +4,7 @@
 /* eslint-disable */
 export type ShareAppearanceCoverIn = {
     /**
-     * 分享站文件 ID
+     * AUTO-MAS 数据中心文件 ID
      */
     fileId: number;
     /**
@@ -12,7 +12,7 @@ export type ShareAppearanceCoverIn = {
      */
     versionNo?: (number | null);
     /**
-     * 为真时取发新版本不带封面时分享站会沿用的那张: 最近一个未被驳回且带封面的版本
+     * 为真时取发新版本不带封面时AUTO-MAS 数据中心会沿用的那张: 最近一个未被驳回且带封面的版本
      */
     inheritable?: boolean;
 };

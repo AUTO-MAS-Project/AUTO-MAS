@@ -47,11 +47,8 @@ foreach ($requiredFile in @(
     }
 }
 
-if (-not (Get-Command node -ErrorAction SilentlyContinue)) {
-    throw "未找到 Node.js，请先安装项目要求的 Node.js 环境。"
-}
-if (-not (Get-Command yarn -ErrorAction SilentlyContinue)) {
-    throw "未找到 Yarn，请先执行：corepack prepare yarn@4.18.1 --activate"
+if (-not (Get-Command vp -ErrorAction SilentlyContinue)) {
+    throw "未找到 vp（Vite+），请先安装 Vite+（https://viteplus.dev/）并重新打开终端。"
 }
 
 # 版本一致性由 scripts/changelog.py 判定，这里需要一个可用的 Python。
@@ -61,12 +58,12 @@ if (-not (Get-Command $pythonExe -ErrorAction SilentlyContinue)) {
     throw "未找到 Python，请先安装项目要求的 Python 3.12 环境，或在仓库根创建 .venv。"
 }
 
-# 第一步：确认版本信息与 CHANGELOG.md 一致，避免打出版本信息互相冲突的安装包。
-# 版本号的唯一手写来源是 CHANGELOG.md，res/version.json 等五处都由 scripts/changelog.py
-# 生成；这里只调用它，不重复实现规则。
+# 第一步：确认版本信息与 res/version.json 一致，避免打出版本信息互相冲突的安装包。
+# 发行版本号的唯一静态来源是 res/version.json，其余生成物由 scripts/changelog.py
+# 同步并核对；这里只调用它，不重复实现规则。
 & $pythonExe (Join-Path $repoRoot "scripts\changelog.py") check
 if ($LASTEXITCODE -ne 0) {
-    throw "版本信息与 CHANGELOG.md 不一致，请先运行：python scripts/changelog.py sync"
+    throw "版本信息与 res/version.json 不一致，请先运行：python scripts/changelog.py sync"
 }
 
 $versionConfig = Get-Content -LiteralPath $versionFile -Raw | ConvertFrom-Json
@@ -176,7 +173,7 @@ try {
     Push-Location $frontendRoot
     try {
         if (-not $SkipInstall) {
-            Invoke-NativeCommand -Command "yarn" -Arguments @("install", "--immutable")
+            Invoke-NativeCommand -Command "vp" -Arguments @("install", "--frozen-lockfile")
         }
 
         [Environment]::SetEnvironmentVariable("SENTRY_AUTH_TOKEN", $null, "Process")
@@ -184,7 +181,7 @@ try {
         [Environment]::SetEnvironmentVariable("SENTRY_PROJECT", $null, "Process")
         [Environment]::SetEnvironmentVariable("CSC_IDENTITY_AUTO_DISCOVERY", "false", "Process")
 
-        Invoke-NativeCommand -Command "yarn" -Arguments @("build")
+        Invoke-NativeCommand -Command "vp" -Arguments @("run", "build")
 
         $unpackedDirectory = Join-Path $frontendRoot "dist\win-unpacked"
         $runtimeTarget = Join-Path $unpackedDirectory "resources\auto-mas-runtime.exe"
@@ -204,8 +201,9 @@ try {
         }
 
         Invoke-NativeCommand `
-            -Command "yarn" `
+            -Command "vp" `
             -Arguments @(
+                "exec",
                 "electron-builder",
                 "--prepackaged",
                 "dist/win-unpacked",

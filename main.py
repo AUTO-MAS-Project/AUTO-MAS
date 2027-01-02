@@ -50,6 +50,11 @@ if __name__ == "__main__" and os.getenv("AUTO_MAS_SUPERVISED") != "1":
     # app.utils.common.log.logger 会在导入时以 Path.cwd() 建 debug/ 目录，导入必须留在 chdir 之后）
     os.chdir(current_dir)
 
+from app.update_proxy_env import isolate_runtime_update_proxy  # noqa: E402
+
+if __name__ == "__main__":
+    isolate_runtime_update_proxy()
+
 from app.utils.common.startup_timing import (  # noqa: E402
     startup_mark,
     startup_stage,
@@ -71,34 +76,11 @@ get_application_environment = _utils_environment.get_application_environment
 
 logger = get_logger("主程序")
 
-# 清理启动链路（Runtime → uv run → 后端）注入的 Python/uv 环境变量。MAS 自身
-# 不消费它们，但进程环境会原样传给所有被 MAS 拉起的子进程（专项脚本启动器、
-# 提权 ShellExecute 等）：外部脚本自己的 uv/pip 会把环境解析到 MAS 的 runtime
-# venv 上、甚至尝试删除该目录（曾导致 ZzzOd 启动器报「运行环境同步失败」并
-# 损坏 venv）。uv run 实际注入 VIRTUAL_ENV、UV_PROJECT_ENVIRONMENT、UV、
-# UV_RUN_RECURSION_DEPTH 与 PATH 前置 <venv>/Scripts 五样，逐一摘除
-_leaked_venv = os.environ.pop("VIRTUAL_ENV", None)
-for _leaked_env in ("UV", "UV_PROJECT_ENVIRONMENT", "UV_RUN_RECURSION_DEPTH"):
-    os.environ.pop(_leaked_env, None)
-if _leaked_venv is not None:
-    logger.info(f"已清理启动链路注入的环境变量: VIRTUAL_ENV={_leaked_venv}")
-    # <venv>/Scripts（内含 python.exe/pip.exe）插在 PATH 里不摘的话，任何经
-    # PATH 裸调 python/pip 的子进程都会命中 MAS 的 runtime venv；按该值精确
-    # 摘除对应段，PATH 其余内容不动
-    _venv_scripts = os.path.normcase(
-        os.path.join(_leaked_venv, "Scripts" if os.name == "nt" else "bin").rstrip(
-            "\\/"
-        )
-    )
-    _path_entries = os.environ.get("PATH", "").split(os.pathsep)
-    _kept_entries = [
-        _entry
-        for _entry in _path_entries
-        if os.path.normcase(_entry.rstrip("\\/")) != _venv_scripts
-    ]
-    if _kept_entries != _path_entries:
-        os.environ["PATH"] = os.pathsep.join(_kept_entries)
-        logger.info(f"已从 PATH 摘除启动链路注入的段: {_venv_scripts}")
+from app.utils.common.process_env import (  # noqa: E402
+    sanitize_startup_environment,
+)
+
+sanitize_startup_environment(logger=logger)
 
 # 正式版固定端口；开发环境错开一位，避免与用户已装正式版抢占同一端口
 DEFAULT_HTTP_PORT = 36163
@@ -325,6 +307,13 @@ def main():
     startup_mark("后端/环境与权限检查完成")
     with startup_stage("后端/临时目录"):
         configure_temporary_directory(Path.cwd())
+        from app.utils.common.temp_cleanup import (
+            start_pyinstaller_temp_cleanup,
+        )
+
+        # 占用判定依赖 Windows 的目录改名语义，其他平台不启用
+        if sys.platform == "win32":
+            start_pyinstaller_temp_cleanup(Path(tempfile.gettempdir()))
         from app.core.operation_restore import managed_startup
 
     with startup_stage("后端/配置组件导入与构造"):
@@ -410,7 +399,7 @@ def main():
                 )
                 options = Config.setting.download
                 Downloads.initialize(
-                    directory=Config.data_path / "downloads",
+                    directory=Config.cache_path / "downloads",
                     max_running=options.max_running,
                     attempts=options.attempts,
                     retry_delay=options.retry_delay,
@@ -562,6 +551,7 @@ def main():
                     await History.prune(
                         today=datetime.now(tz=UTC4).date(),
                         retention_days=Config.setting.Function.HistoryRetentionTime,
+                        startup=True,
                     )
 
                 # 调度可能立即启动任务，先清理已删除设备的残留绑定。
@@ -720,6 +710,9 @@ def main():
                 )
             if session_error is not None:
                 raise session_error
+            from app.core.plugin.batch_lifecycle import finalize_batch
+
+            await asyncio.to_thread(finalize_batch, Config.work_path)
             logger.info("AUTO-MAS 后端服务清理完成")
 
         from app.core import ShutdownCoordinator
@@ -807,7 +800,6 @@ def main():
                 "/internal/execution-session/quit/pending",
                 "/internal/execution-session/quit/claim",
                 "/api/core/startup/activate",
-                "/api/plugin/installation/get",
                 "/openapi.json",
             ):
                 return JSONResponse(
@@ -881,8 +873,7 @@ def main():
         ):
             logger.error(
                 f"开发后端端口 {http_port} 已被占用，取消启动。"
-                "可运行 `uv run --no-sync python scripts/dev_doctor.py` 查看占用情况，"
-                "加 `--kill-dev` 清理当前仓库残留后端，或通过 AUTO_MAS_HTTP_PORT 指定其他端口。"
+                "请先关闭已有开发后端进程，或通过 AUTO_MAS_HTTP_PORT 指定其他端口。"
             )
             sys.exit(1)
         logger.info(f"后端监听端口: {http_port}")
@@ -891,7 +882,10 @@ def main():
             app,
             host=(
                 "127.0.0.1"
-                if remote_web_enabled or (supervised and sys.platform == "darwin")
+                if remote_web_enabled
+                or (
+                    sys.platform == "darwin" and (supervised or development_environment)
+                )
                 else "0.0.0.0"
             ),
             port=http_port,

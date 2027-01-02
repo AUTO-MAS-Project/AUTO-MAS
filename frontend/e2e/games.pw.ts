@@ -5,6 +5,160 @@ import { TriggerUiState } from '../src/api/models/TriggerUiState'
 
 // 用户通过游戏页签登记连接后必须可刷新回读；这里不启动作者机器上的模拟器。
 test.describe('@games game targets', () => {
+  test('reorders game targets and remembers the display order after reload', async ({
+    app,
+    page,
+  }) => {
+    const ids = ['Alpha', 'Bravo', 'Charlie', 'Delta', 'Echo', 'Foxtrot'].map((name, index) => ({
+      name: `Demo ${name}${index < 2 ? ' Paired' : ''}`,
+      uid: `46236c77-b64e-4e72-be14-ecaefeb2393${index}`,
+    }))
+    let targets = ids
+    let alphaTag = 'Alpha plugin label'
+    let updateTagsOnRefresh = false
+    const refreshTaskId = '3a3963c6-a5cd-4931-aeca-9ea5992cbb41'
+    await page.route('**/api/games/types', route =>
+      route.fulfill({
+        json: {
+          code: 200,
+          data: [
+            {
+              type: 'general_emulator',
+              name: 'General Emulator Adapter',
+              configType: 'GeneralGame',
+              kind: 'emulator',
+              pluginName: 'general_emulator_adapter',
+            },
+          ],
+        },
+      })
+    )
+    await page.route('**/api/games/get', route =>
+      route.fulfill({
+        json: {
+          code: 200,
+          order: targets.map(({ uid }) => ({ uid, type: 'GeneralGame' })),
+          data: Object.fromEntries(
+            targets.map(({ uid, name }) => [
+              uid,
+              {
+                info: { name },
+                ui: {
+                  tag: { text: uid === ids[0].uid ? alphaTag : name + ' plugin label' },
+                  in_use: uid === ids[2].uid,
+                  hints:
+                    uid === ids[1].uid
+                      ? {
+                          action: [
+                            {
+                              field: 'refresh',
+                              editable: true,
+                              cancellable: false,
+                              state: TriggerUiState.IDLE,
+                            },
+                          ],
+                        }
+                      : undefined,
+                },
+              },
+            ])
+          ),
+        },
+      })
+    )
+    await page.route('**/api/games/update', route => {
+      expect(route.request().postDataJSON()).toEqual({
+        gameId: ids[1].uid,
+        data: { action: { refresh: true } },
+      })
+      if (updateTagsOnRefresh) {
+        updateTagsOnRefresh = false
+        // Simulate the plugin's fresh snapshot in a different host order.
+        targets = [...ids].reverse()
+        alphaTag = 'Alpha label after device refresh'
+      }
+      return route.fulfill({
+        json: { code: 200, triggerTasks: { 'action.refresh': refreshTaskId } },
+      })
+    })
+    await page.route('**/api/background_tasks/get', route =>
+      route.fulfill({ json: { code: 200, data: { state: 'succeeded' } } })
+    )
+
+    await page.setViewportSize({ width: 1500, height: 900 })
+    await app.goto('/games')
+    const rail = page.getByRole('tablist', { name: 'Emulator / Client' })
+    const labels = rail.locator('.rail-item-name')
+    const alpha = rail.getByRole('tab', { name: /^Demo Alpha/ })
+    const bravo = rail.getByRole('tab', { name: /^Demo Bravo/ })
+    const charlie = rail.getByRole('tab', { name: /^Demo Charlie/ })
+    const alphaBadge = alpha.locator('.rail-plugin-tag')
+    await expect(labels).toHaveText(ids.map(target => target.name))
+    await expect(alphaBadge).toHaveText(alphaTag)
+    await expect(charlie.locator('.rail-single-badge')).toBeVisible()
+    await expect(charlie.locator('.rail-plugin-tag')).toHaveCount(0)
+    await bravo.click()
+    await alpha.dragTo(bravo, { targetPosition: { x: 60, y: 45 } })
+    await expect(labels).toHaveText(ids.map(target => target.name))
+    await alpha.locator('.rail-grip').dragTo(bravo, { targetPosition: { x: 60, y: 45 } })
+    await expect(labels).toHaveText([ids[1], ids[0], ...ids.slice(2)].map(target => target.name))
+    await expect(bravo).toHaveAttribute('aria-selected', 'true')
+    await expect(alphaBadge).toHaveText(alphaTag)
+    await alpha.press('Alt+ArrowDown')
+    const reordered = [ids[1], ids[2], ids[0], ...ids.slice(3)]
+    await expect(labels).toHaveText(reordered.map(target => target.name))
+    await expect(alpha).toBeFocused()
+    await expect(alphaBadge).toHaveText(alphaTag)
+
+    const search = page.getByRole('textbox', { name: /Filter by name/ })
+    await search.fill('Paired')
+    const filteredOrder = [ids[1], ids[0]]
+    await expect(labels).toHaveText(filteredOrder.map(target => target.name))
+    await expect(alpha).not.toHaveAttribute('aria-keyshortcuts', /Alt/)
+    await alpha.dragTo(bravo, { targetPosition: { x: 60, y: 45 } })
+    await expect(alpha.locator('.rail-grip')).toHaveCount(0)
+    await alpha.press('Alt+ArrowUp')
+    await expect(labels).toHaveText(filteredOrder.map(target => target.name))
+    await search.clear()
+    await expect(labels).toHaveText(reordered.map(target => target.name))
+
+    updateTagsOnRefresh = true
+    await expect(alphaBadge).toHaveText('Alpha label after device refresh')
+    await expect(labels).toHaveText(reordered.map(target => target.name))
+    await expect(bravo).toHaveAttribute('aria-selected', 'true')
+    await expect(charlie.locator('.rail-single-badge')).toBeVisible()
+    await expect(charlie.locator('.rail-plugin-tag')).toHaveCount(0)
+
+    // 拖动中刷新移除了前面的目标，旧下标不能把另一个目标移到末尾。
+    const delta = rail.getByRole('tab', { name: /^Demo Delta/ })
+    const foxtrot = rail.getByRole('tab', { name: /^Demo Foxtrot/ })
+    await delta.locator('.rail-grip').hover()
+    await page.mouse.down()
+    await delta.hover({ position: { x: 50, y: 40 } })
+    const renamedBravo = { ...ids[1], name: 'Demo Bravo refreshed' }
+    targets = [ids[0], renamedBravo, ...ids.slice(3)]
+    await expect(page.getByRole('heading', { name: renamedBravo.name })).toBeVisible()
+    await foxtrot.hover({ position: { x: 60, y: 50 } })
+    await expect(labels.last()).toHaveText(ids[3].name)
+    await page.mouse.up()
+    await expect(labels).toHaveText(
+      [renamedBravo, ids[0], ...ids.slice(3)].map(target => target.name)
+    )
+
+    const newTarget = { uid: '46236c77-b64e-4e72-be14-ecaefeb23939', name: 'Demo Golf' }
+    targets = [newTarget, ...ids.filter(target => target !== ids[2])]
+    const survivingOrder = [...reordered.filter(target => target !== ids[2]), newTarget]
+    await page.reload()
+    await expect(labels).toHaveText(survivingOrder.map(target => target.name))
+    await expect(bravo).toHaveAttribute('aria-selected', 'true')
+
+    await page.setViewportSize({ width: 1050, height: 900 })
+    await page.locator('.narrow-target-select').click()
+    await expect(
+      page.locator('.ant-select-dropdown:visible .ant-select-item-option-content')
+    ).toHaveText(survivingOrder.map(target => `${target.name} (0/0)`))
+  })
+
   test('shows activity on the exact device action and disables competing controls', async ({
     app,
     page,
@@ -13,10 +167,12 @@ test.describe('@games game targets', () => {
     const deviceId = '54b0e3aa-5d95-42cc-905f-2f619491720f'
     const otherId = '20486298-6ca1-4e55-8f91-1fb8b009e7b7'
     const taskId = 'c80cf662-ea2f-40d3-8197-7b9f65dba1cc'
-    let active: 'show' | 'hide' | undefined
+    let active: string | undefined
     function hints(fields: string[], running?: string) {
       return fields.map(field => ({
         field,
+        component: 'button',
+        description: field === 'repair_cache' ? 'Repair cache' : undefined,
         editable: active === undefined,
         cancellable: false,
         state: running === field ? 'busy' : 'idle',
@@ -54,7 +210,14 @@ test.describe('@games game targets', () => {
                 data: {
                   [deviceId]: {
                     info: { name: 'First device', status: 0 },
-                    ui: { hints: { action: hints(['close', 'show', 'hide', 'minimize'], active) } },
+                    ui: {
+                      hints: {
+                        action: hints(
+                          ['close', 'show', 'hide', 'minimize', 'repair_cache'],
+                          active
+                        ),
+                      },
+                    },
                   },
                   [otherId]: {
                     info: { name: 'Other device', status: 1 },
@@ -73,8 +236,8 @@ test.describe('@games game targets', () => {
       expect(command.deviceId).toBe(deviceId)
       const [field] = Object.keys(command.data.action)
       expect(command.data).toEqual({ action: { [field]: true } })
-      expect(['show', 'hide']).toContain(field)
-      active = field as 'show' | 'hide'
+      expect(['show', 'hide', 'repair_cache']).toContain(field)
+      active = field
       return route.fulfill({ json: { code: 200, triggerTasks: { [`action.${field}`]: taskId } } })
     })
     await page.route('**/api/background_tasks/get', route =>
@@ -117,6 +280,15 @@ test.describe('@games game targets', () => {
     await expect(close).toBeDisabled()
     active = undefined
     await expect(open).toBeEnabled()
+    await expect(more).toHaveAttribute('aria-busy', 'false')
+
+    // 插件自定义命令从设备声明中取名，沿用同一入口、忙碌状态和互斥规则。
+    await more.click()
+    await page.getByRole('menuitem', { name: 'Repair cache', exact: true }).click()
+    await expect(more).toHaveAttribute('title', 'Repair cache')
+    await expect(close).toBeDisabled()
+    await expect(open).toBeDisabled()
+    active = undefined
     await expect(more).toHaveAttribute('aria-busy', 'false')
   })
 
@@ -221,8 +393,8 @@ test.describe('@games game targets', () => {
       data: { info: { name: 'Account override target' } },
     })
     const overrideId = second.order[0].uid
-    // SRC 只绑定托管级模拟器。用支持账号独立绑定的通用脚本验证覆盖关系。
-    const script = await post('/api/scripts/add', { type: 'General' })
+    // 使用同时支持托管、账号绑定的测试专项验证覆盖关系。
+    const script = await post('/api/scripts/add', { type: 'Sample' })
     const account = await post('/api/scripts/user/add', { scriptId: script.scriptId })
     await post('/api/scripts/update', {
       scriptId: script.scriptId,
@@ -233,7 +405,7 @@ test.describe('@games game targets', () => {
       userId: account.userId,
       data: { game: { game_id: overrideId, device_id: '-' } },
     })
-    await app.goto(`/scripts/${script.scriptId}/users/${account.userId}/edit/general`)
+    await app.goto(`/scripts/${script.scriptId}/users/${account.userId}/edit/plugin/Sample`)
     await expect(page.locator('.game-binding-card')).toContainText('Account override target')
     await app.evidence('games-account-override-dark')
     await post('/api/games/delete', { gameId: defaultId })

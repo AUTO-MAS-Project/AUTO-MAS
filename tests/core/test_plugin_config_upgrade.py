@@ -10,11 +10,15 @@ from uuid import uuid4
 import pytest
 
 from app.core.config.upgrade import (
+    _prepare_active_documents,
     backup_legacy_adapter_users,
     backup_legacy_baah,
+    backup_legacy_general_documents,
     backup_legacy_maafw_documents,
     backup_legacy_zzzod_users,
+    legacy_tool_settings,
     migrate_account_webhooks,
+    migrate_tool_settings,
     prepare_plugin_documents,
     required_adapter_plugins,
     required_host_libraries,
@@ -23,7 +27,97 @@ from app.core.config.upgrade import (
 from app.utils import io as config_io
 
 
-@pytest.mark.parametrize("kind", ["Maa", "Src"])
+@pytest.mark.parametrize("enabled", [True, False])
+@pytest.mark.parametrize(
+    "kind",
+    [
+        "MaaConfig",
+        "SrcConfig",
+        "WhimboxConfig",
+        "BetterGIConfig",
+        "OkwwConfig",
+        "OkNteConfig",
+        "BAAHConfig",
+        "ZzzOdConfig",
+    ],
+)
+@pytest.mark.parametrize("group", ["run", "Run"])
+def test_tool_upgrade_recovers_from_legacy_settings_after_retry(
+    tmp_path, enabled, kind, group
+):
+    """旧设置根被重写后仍可恢复工具，已有开关优先，不影响其他托管。"""
+    settings = tmp_path / "setting.yaml"
+    tools = tmp_path / "plugin_tools.yaml"
+    scripts = tmp_path / "scripts.yaml"
+    config_io.write_file(
+        settings,
+        {
+            "Replay": {"Enabled": enabled, "Port": 4477, "Password": "DPAPI:old"},
+            "Display": {
+                "IfEnableVirtualDisplay": enabled,
+                "VirtualDisplayMode": "1920x1080@30",
+            },
+        },
+    )
+    first, second, other = (str(uuid4()) for _ in range(3))
+    config_io.write_file(
+        scripts,
+        {
+            "order": [
+                {"uid": first, "type": kind},
+                {"uid": second, "type": kind},
+                {"uid": other, "type": "GeneralConfig"},
+            ],
+            "data": {
+                first: {"Run": {"RunTimesLimit": 6}},
+                second: {group: {"failure_replay_enabled": False}},
+                other: {},
+            },
+        },
+    )
+    source = legacy_tool_settings(tmp_path, backup_dir=tmp_path / "backup/migrations")
+    config_io.write_file(settings, {"History": {"VideoStorageLimitMiB": 1234}})
+    migrate_tool_settings(
+        tmp_path,
+        legacy_tool_settings(tmp_path, backup_dir=tmp_path / "backup/migrations"),
+    )
+    doc = config_io.read_dict_file(tools)
+    obs, display = [doc["data"][item["uid"]] for item in doc["order"]]
+    assert obs["replay"] == {"enabled": enabled, "port": 4477, "password": "DPAPI:old"}
+    assert display["display"] == {"auto_attach": enabled, "refresh": "30 Hz"}
+    obs["replay"].update(enabled=False, password="", port=4466)
+    config_io.write_file(tools, doc)
+    migrate_tool_settings(tmp_path, source)
+    assert config_io.read_dict_file(tools) == doc
+    data = config_io.read_dict_file(scripts)["data"]
+    assert data[first]["Run"]["RunTimesLimit"] == 6
+    assert data[first].get("run", {}).get("failure_replay_enabled", False) is enabled
+    assert data[second][group]["failure_replay_enabled"] is False
+    assert "failure_replay_enabled" not in data[second].get(
+        "run" if group == "Run" else "Run", {}
+    )
+    assert data[other] == {}
+
+
+def test_default_tool_settings_do_not_require_plugins(tmp_path):
+    config_io.write_file(
+        tmp_path / "setting.yaml",
+        {
+            "Replay": {"Enabled": False, "Port": 4455, "Password": ""},
+            "Display": {
+                "IfEnableVirtualDisplay": False,
+                "VirtualDisplayMode": "1920x1080@60",
+            },
+        },
+    )
+    assert (
+        legacy_tool_settings(tmp_path, backup_dir=tmp_path / "backup/migrations") == {}
+    )
+
+
+@pytest.mark.parametrize(
+    "kind", ["Maa", "Src", "Whimbox", "BetterGI", "Okww", "OkNte", "BAAH", "ZzzOd"]
+)
 def test_account_webhook_upgrade_only_removes_empty_shadow(tmp_path, kind):
     """旧账号有重复集合时保留实际数据，重试不覆盖备份或用户的新选择。"""
     sid, first, second, hook = (str(uuid4()) for _ in range(4))
@@ -54,26 +148,29 @@ def test_account_webhook_upgrade_only_removes_empty_shadow(tmp_path, kind):
         },
     )
     original = path.read_bytes()
-    migrate_account_webhooks(tmp_path)
+    migrate_account_webhooks(tmp_path, backup_dir=tmp_path / "backup/migrations")
     migrated = config_io.read_dict_file(path)["data"][sid]["users"]["data"]
     assert migrated[first] == {"Notify_CustomWebhooks": old}
     assert migrated[second] == users["data"][second]
     once = path.read_bytes()
-    migrate_account_webhooks(tmp_path)
+    migrate_account_webhooks(tmp_path, backup_dir=tmp_path / "backup/migrations")
     assert path.read_bytes() == once
     assert (
-        tmp_path / "legacy-json/v2.3-webhooks/scripts.yaml"
+        tmp_path / "backup/migrations/legacy-json/v2.3-webhooks/scripts.yaml"
     ).read_bytes() == original
 
 
 @pytest.mark.parametrize(
     ("config_type", "name", "package"),
     [
+        ("GeneralConfig", "general_adapter", "auto-mas-general-adapter"),
         ("WhimboxConfig", "whimbox_adapter", "auto-mas-whimbox-adapter"),
         ("BetterGIConfig", "bettergi_adapter", "auto-mas-bettergi-adapter"),
         ("SrcConfig", "src_adapter", "auto-mas-src-adapter"),
         ("BAAHConfig", "baah_adapter", "auto-mas-baah-adapter"),
-        ("HSRConfig", "hsr_adapter", "auto-mas-hsr-adapter"),
+        ("SRAConfig", "sra_adapter", "auto-mas-sra-adapter"),
+        ("M7AConfig", "m7a_adapter", "auto-mas-m7a-adapter"),
+        ("OkApConfig", "okap_adapter", "auto-mas-okap-adapter"),
         ("OkwwConfig", "okww_adapter", "auto-mas-okww-adapter"),
         ("OkwwPlanConfig", "okww_adapter", "auto-mas-okww-adapter"),
         ("ZzzOdConfig", "zzzod_adapter", "auto-mas-zzzod-adapter"),
@@ -100,35 +197,110 @@ def test_upgrade_detects_only_collection_types(tmp_path, config_type, name, pack
     assert required_adapter_plugins(tmp_path) == {}
 
 
-def test_hsr_upgrade_installs_only_engines_used_by_managed_scripts(tmp_path):
-    """按真实 HSR 索引取托管路径的并集，其他类型和未索引正文不触发安装。"""
-    first, second, general, extra = map(str, (uuid4() for _ in range(4)))
-    order = [
-        {"uid": first, "type": "HSRConfig"},
-        {"uid": second, "type": "HSRConfig"},
-        {"uid": general, "type": "GeneralConfig"},
-    ]
-    entries = {
-        first: {"Info": {"M7APath": "M7A"}},
-        second: {"Info": {"SRAPath": ""}},
-        general: {"Info": {"SRAPath": "other"}},
-        extra: {"Info": {"SRAPath": "orphan"}},
-    }
-
-    def save():
-        config_io.write_file(
-            tmp_path / "ScriptConfig.json", {"instances": order, **entries}
-        )
-
-    save()
-    expected = {"hsr_adapter": "auto-mas-hsr-adapter", "hsr_m7a": "auto-mas-hsr-m7a"}
-    assert required_adapter_plugins(tmp_path) == expected
-    entries[second]["Info"]["SRAPath"] = "SRA"
-    save()
+def test_general_directory_upgrade_needs_adapter_before_creating_entries(tmp_path):
+    """旧分目录还没有集合索引，转换时就要有插件类型。"""
+    script = tmp_path / "GeneralConfig" / "demo" / "config.json"
+    script.parent.mkdir(parents=True)
+    script.write_text("{}", encoding="utf-8")
     assert required_adapter_plugins(tmp_path) == {
-        **expected,
-        "hsr_sra": "auto-mas-hsr-sra",
+        "general_adapter": "auto-mas-general-adapter"
     }
+
+
+@pytest.mark.parametrize(
+    ("stem", "kind"),
+    [
+        ("scripts", "GeneralConfig"),
+        ("plans", "UniversalPlanConfig"),
+    ],
+)
+@pytest.mark.parametrize("body", [{}, {"Info": {"Name": "首次升级"}, "info": {}}])
+def test_general_backup_follows_current_documents_and_preserves_first_original(
+    tmp_path, stem, kind, body
+):
+    uid = str(uuid4())
+    index = [{"uid": uid, "type": kind}]
+    active = tmp_path / f"{stem}.yaml"
+    old = tmp_path / ("ScriptConfig.json" if stem == "scripts" else "PlanConfig.json")
+    # 已经写入新版配置，旧 JSON 副本和兼容分身字段都不应触发再次安装。
+    config_io.write_file(old, {"instances": index, uid: {"Info": {"Name": "旧存档"}}})
+    current = {"info": {"name": "已接手"}}
+    if stem == "scripts":
+        current.update(
+            {"Run": {"ExecutionSession": "main"}, "run": {"proxy_times_limit": 0}}
+        )
+    config_io.write_file(active, {"order": index, "data": {uid: current}})
+    assert not backup_legacy_general_documents(tmp_path, backup_dir=tmp_path / "backup")
+    assert not (tmp_path / "backup" / "legacy-general-plugin").exists()
+    original = {"order": index, "data": {uid: body}}
+    config_io.write_file(active, original)
+    raw = active.read_bytes()
+    assert backup_legacy_general_documents(tmp_path, backup_dir=tmp_path / "backup")
+    assert not (tmp_path / "backup" / "legacy-general-plugin" / old.name).exists()
+    config_io.write_file(
+        active, {"order": index, "data": {uid: {"Info": {"Name": "失败后重试"}}}}
+    )
+    assert backup_legacy_general_documents(tmp_path, backup_dir=tmp_path / "backup")
+    assert (
+        tmp_path / "backup" / "legacy-general-plugin" / active.name
+    ).read_bytes() == raw
+
+
+def test_general_legacy_json_backup_needs_no_yaml(tmp_path):
+    uid = str(uuid4())
+    path = tmp_path / "ScriptConfig.json"
+    config_io.write_file(
+        path,
+        {
+            "instances": [{"uid": uid, "type": "GeneralConfig"}],
+            uid: {"Info": {"Name": "旧托管"}},
+        },
+    )
+    assert backup_legacy_general_documents(tmp_path, backup_dir=tmp_path / "backup")
+    assert (
+        tmp_path / "backup" / "legacy-general-plugin" / path.name
+    ).read_bytes() == path.read_bytes()
+
+
+def test_retired_general_plan_alone_does_not_require_an_adapter(tmp_path):
+    uid = str(uuid4())
+    config_io.write_file(
+        tmp_path / "plans.yaml",
+        {"order": [{"uid": uid, "type": "UniversalPlanConfig"}], "data": {uid: {}}},
+    )
+    assert required_adapter_plugins(tmp_path) == {}
+
+
+def test_legacy_hsr_paths_do_not_request_retired_engines(tmp_path):
+    """旧星铁托管升级直接丢弃；只有新版 SRA/M7A 托管才需要对应插件。"""
+    first, second, third = str(uuid4()), str(uuid4()), str(uuid4())
+    path = tmp_path / "ScriptConfig.json"
+    document = {
+        "instances": [
+            {"uid": first, "type": "HSRConfig"},
+            {"uid": second, "type": "M7AConfig"},
+            {"uid": third, "type": "SRAConfig"},
+        ],
+        first: {"Info": {"M7APath": "M7A", "SRAPath": "SRA"}},
+        second: {},
+        third: {},
+    }
+    config_io.write_file(path, document)
+    before = path.read_bytes()
+    assert required_adapter_plugins(tmp_path) == {
+        "m7a_adapter": "auto-mas-m7a-adapter",
+        "sra_adapter": "auto-mas-sra-adapter",
+    }
+    assert path.read_bytes() == before
+
+    config_io.write_file(
+        path,
+        {
+            "instances": [{"uid": first, "type": "HSRConfig"}],
+            first: {"Info": {"M7APath": "M7A", "SRAPath": "SRA"}},
+        },
+    )
+    assert required_adapter_plugins(tmp_path) == {}
 
 
 @pytest.mark.parametrize(
@@ -176,7 +348,8 @@ def test_maafw_backup_preserves_first_original(tmp_path, filename, config_type):
     assert (tmp_path / "legacy-maafw-plugin" / filename).read_bytes() == original
 
 
-def test_zzzod_backup_only_archives_pre_plugin_index(tmp_path):
+@pytest.mark.parametrize("legacy", [{}, {"UserData": {}}])
+def test_zzzod_backup_only_archives_pre_plugin_index(tmp_path, legacy):
     path = tmp_path / "scripts.yaml"
     backup = tmp_path / "legacy-zzzod-plugin" / path.name
     sid = str(uuid4())
@@ -185,7 +358,7 @@ def test_zzzod_backup_only_archives_pre_plugin_index(tmp_path):
     backup_legacy_zzzod_users(tmp_path)
     assert not backup.exists()
 
-    config_io.write_file(path, {"order": order, "data": {sid: {"UserData": {}}}})
+    config_io.write_file(path, {"order": order, "data": {sid: legacy}})
     original = path.read_bytes()
     backup_legacy_zzzod_users(tmp_path)
     assert backup.read_bytes() == original
@@ -219,7 +392,7 @@ def test_baah_backup_only_for_legacy_or_missing_records(tmp_path, legacy_account
 
 
 def test_okww_offline_upgrade_keeps_original_files_and_backup(tmp_path):
-    """升级所需插件安装失败时中止启动，同时保留 Okww 原计划和同一版本的升级备份。"""
+    """升级所需插件缺失时中止启动，同时保留 Okww 原计划和同一版本的升级备份。"""
     source_root = Path(__file__).resolve().parents[2]
     result = subprocess.run(
         [
@@ -230,16 +403,11 @@ import asyncio
 import sqlite3
 from contextlib import closing
 from uuid import uuid4
-from unittest.mock import patch
 
 from app.core import Config
 from app.core.business_readiness import BusinessStartupError
-from app.models.config import GeneralConfig
-from app.plugin.errors import PluginPrecheckError
-from app.task.general.registration import build_config_handler
 from app.utils import io
 
-Config.bind_script_config_handler(GeneralConfig, build_config_handler())
 sid, uid = str(uuid4()), str(uuid4())
 general = str(uuid4())
 queue, queued = str(uuid4()), str(uuid4())
@@ -275,18 +443,14 @@ queues_before = queue_path.read_bytes()
 with sqlite3.connect(Config.database_path) as db:
     db.execute("CREATE TABLE version(v text)")
     db.execute("INSERT INTO version VALUES (?)", (version,))
-with patch("app.core.config.upgrade.install_adapter_plugin", side_effect=PluginPrecheckError("包源不可用")):
-    try:
-        asyncio.run(Config.check_data())
-    except BusinessStartupError as error:
-        # 补装失败并入缺包清单，原异常留在原因链里。
-        assert isinstance(error.__cause__, PluginPrecheckError), repr(error.__cause__)
-        assert str(error.__cause__) == "包源不可用"
-        assert [(item.plugin_name, item.reason) for item in error.missing] == [
-            ("okww_adapter", "not_installed")
-        ], error.missing
-    else:
-        raise AssertionError("插件安装失败未中止启动")
+try:
+    asyncio.run(Config.check_data())
+except BusinessStartupError as error:
+    assert [(item.plugin_name, item.reason) for item in error.missing] == [
+        ("okww_adapter", "not_installed"), ("general_adapter", "not_installed")
+    ], error.missing
+else:
+    raise AssertionError("缺包未中止升级")
 assert not Config.managed_configs_loaded()
 assert path.read_bytes() == original
 assert queue_path.read_bytes() == queues_before
@@ -348,27 +512,18 @@ def test_plugin_upgrade_preserves_documents_and_backup(tmp_path, legacy):
     assert required_adapter_plugins(tmp_path) == {}
 
 
-@pytest.mark.parametrize(
-    ("kind", "expected", "quiet"),
-    [
-        ("unknown_type", "GhostConfig", True),
-        ("game_plugin", "installation unavailable", False),
-    ],
-)
-def test_cold_start_rejects_unavailable_plugins_and_unknown_types(
-    tmp_path, kind, expected, quiet
-):
+@pytest.mark.parametrize("kind", ["unknown_type", "game_plugin"])
+def test_cold_start_rejects_unavailable_plugins_and_unknown_types(tmp_path, kind):
     """未知配置类型或其他必需插件不可用时中止启动。"""
     source_root = Path(__file__).resolve().parents[2]
     code = r"""
 import asyncio
 import sqlite3
 import sys
-from unittest.mock import AsyncMock, patch
+from unittest.mock import patch
 
 from app.core import Config, Plugin
 from app.core.business_readiness import BusinessStartupError
-from app.plugin import uv
 from app.plugin.runtime import discover
 from app.utils import io
 
@@ -376,7 +531,7 @@ kind = sys.argv[1]
 ghost = "0b7d1b71-6f2f-4c22-9c1e-5f43f4b7a101"
 game = "0b7d1b71-6f2f-4c22-9c1e-5f43f4b7a103"
 
-# 发行包安装测试不应命中开发者源码目录中的同名插件。
+# 缺包测试不应命中开发者源码目录中的同名插件。
 source_projects = discover._source_projects
 checkout_plugins = (Config.source_path / "plugins").resolve()
 discover._source_projects = lambda: {
@@ -397,41 +552,26 @@ with sqlite3.connect(Config.database_path) as db:
     db.execute("CREATE TABLE version(v text)")
     db.execute("INSERT INTO version VALUES (?)", ("v2.1",))
 
-installed = []
-
-async def install(spec, **kwargs):
-    installed.append(spec)
-    raise OSError("installation unavailable")
-
-async def prepare():
-    await Plugin.initialize()
-
 async def run():
-    with (
-        patch.object(uv, "install", install),
-        patch.object(uv, "prepare_environment", AsyncMock()),
-    ):
+    with patch.object(discover.site, "getsitepackages", return_value=[]):
         try:
-            await Config.check_data(prepare_plugins=prepare)
+            await Config.check_data(prepare_plugins=Plugin.initialize)
         except BusinessStartupError as error:
-            # 补装失败并入缺包清单，原异常留在原因链里。
             assert kind == "game_plugin", error
-            assert str(error.__cause__) == "installation unavailable"
+            assert [(item.plugin_name, item.reason) for item in error.missing] == [("mumu_adapter", "not_installed")]
         except Exception as error:
             assert kind == "unknown_type", error
-            assert __EXPECTED__ in str(error), str(error)
+            assert "GhostConfig" in str(error), str(error)
         else:
             raise AssertionError("没装上的插件被放行了")
         finally:
             with sqlite3.connect(Config.database_path) as db:
                 # 拒绝推进时停在升级前版本，下次启动重跑这一段。
                 assert db.execute("SELECT v FROM version").fetchone()[0] == "v2.1"
-            if __QUIET__:
-                assert installed == [], installed
             await Plugin.shutdown()
 
 asyncio.run(run())
-""".replace("__EXPECTED__", repr(expected)).replace("__QUIET__", repr(quiet))
+"""
     result = subprocess.run(
         [sys.executable, "-c", code, kind],
         cwd=tmp_path,
@@ -450,24 +590,19 @@ asyncio.run(run())
 
 
 def test_cold_start_rejects_legacy_maaend_without_plugin(tmp_path):
-    """缺插件只隔离 MaaEnd，原账号、计划、队列引用及其他托管均保留。"""
+    """缺少 MaaEnd 插件时阻断升级，原账号、计划、队列引用及其他托管均保留。"""
     source_root = Path(__file__).resolve().parents[2]
     code = r"""
 import asyncio
 import sqlite3
-from unittest.mock import AsyncMock, patch
+from unittest.mock import patch
 
 from app.config import config_manager
-from app.config.errors import ConfigAggregateError
 from app.core import Config, Plugin
 from app.core.business_readiness import BusinessStartupError
-from app.plugin import uv
 from app.plugin.runtime import discover
-from app.models.config import GeneralConfig
-from app.task.general.registration import build_config_handler
 from app.utils import io
 
-Config.bind_script_config_handler(GeneralConfig, build_config_handler())
 version = "v2.2"
 script = "6f2b1f31-9a44-4d13-8b9e-19f7d2c3a101"
 plan = "6f2b1f31-9a44-4d13-8b9e-19f7d2c3a102"
@@ -477,7 +612,7 @@ queue = "6f2b1f31-9a44-4d13-8b9e-19f7d2c3a105"
 first = "6f2b1f31-9a44-4d13-8b9e-19f7d2c3a106"
 second = "6f2b1f31-9a44-4d13-8b9e-19f7d2c3a107"
 
-# 只隔离装包传输，实际使用宿主启动、迁移、激活和落盘入口。
+# 隔离本地专项源码，实际使用宿主启动、迁移、激活和落盘入口。
 source_projects = discover._source_projects
 checkout_plugins = (Config.source_path / "plugins").resolve()
 discover._source_projects = lambda: {
@@ -516,28 +651,16 @@ with sqlite3.connect(Config.database_path) as db:
     db.execute("CREATE TABLE version(v text)")
     db.execute("INSERT INTO version VALUES (?)", (version,))
 db.close()
-attempted = []
-async def install(spec, **kwargs):
-    attempted.append(spec)
-    raise OSError("installation unavailable")
 
 async def run():
     try:
-        with (
-            patch.object(uv, "install", install),
-            patch.object(uv, "prepare_environment", AsyncMock()),
-        ):
+        with patch.object(discover.site, "getsitepackages", return_value=[]):
             try:
                 await Config.check_data(prepare_plugins=Plugin.initialize)
             except BusinessStartupError as error:
-                # 补装失败并入缺包清单，原异常留在原因链里。
-                assert version != "v2.3", error
-                assert str(error.__cause__) == "installation unavailable"
-            except ConfigAggregateError:
-                assert version == "v2.3"
+                assert [(item.plugin_name, item.reason) for item in error.missing] == [("maaend_adapter", "not_installed"), ("general_adapter", "not_installed")]
             else:
                 raise AssertionError("缺少配置依赖却完成了启动")
-        assert attempted == ([] if version == "v2.3" else ["auto-mas-maaend-adapter>=0.1.2"])
         assert not Config.managed_configs_loaded()
     finally:
         await Plugin.shutdown()
@@ -587,3 +710,157 @@ def test_interrupted_plan_write_does_not_leave_migration_marker(tmp_path, monkey
     with pytest.raises(OSError, match="interrupted"):
         retire_baah_plans(config)
     assert "BAAHPlanConfig" in plans.read_text(encoding="utf8")
+
+
+@pytest.mark.parametrize("config_type", ["GeneralConfig", "UniversalPlanConfig"])
+def test_legacy_backup_reports_invalid_script(tmp_path, config_type):
+    sid = str(uuid4())
+    config_io.write_file(
+        tmp_path / ("scripts.yaml" if config_type == "GeneralConfig" else "plans.yaml"),
+        {"order": [{"uid": sid, "type": config_type}], "data": {sid: None}},
+    )
+    with pytest.raises(ValueError, match=config_type):
+        backup_legacy_general_documents(tmp_path, backup_dir=tmp_path / "backup")
+
+
+@pytest.mark.parametrize("builtin", [False, True])
+def test_general_upgrade_reuses_retirement_documents(tmp_path, monkeypatch, builtin):
+    uid = str(uuid4())
+    payload = {"Info": {"Name": "旧托管"}} if builtin else {"info": {"name": "已迁移"}}
+    config_io.write_file(
+        tmp_path / "scripts.yaml",
+        {"order": [{"uid": uid, "type": "GeneralConfig"}], "data": {uid: payload}},
+    )
+    config_io.write_file(tmp_path / "plans.yaml", {"order": [], "data": {}})
+    config_io.write_file(tmp_path / "queues.yaml", {"order": [], "data": {}})
+    (tmp_path / "ScriptConfig.json").write_text("{}", encoding="utf-8")
+    read = config_io.read_dict_file
+    reads = []
+
+    def record(path, **kwargs):
+        reads.append(path.name)
+        return read(path, **kwargs)
+
+    monkeypatch.setattr(config_io, "read_dict_file", record)
+    assert _prepare_active_documents(
+        tmp_path, backup_dir=tmp_path / "backup", check_general=True
+    ) == ([], False)
+    assert sorted(reads) == ["plans.yaml", "scripts.yaml"]
+    backup = tmp_path / "backup" / "legacy-general-plugin"
+    assert backup.exists() == builtin
+    if builtin:
+        assert {file.name for file in backup.iterdir()} == {
+            "scripts.yaml",
+            "plans.yaml",
+            "queues.yaml",
+        }
+
+
+@pytest.mark.parametrize("legacy_json", [True, False])
+def test_weekly_configs_are_independent_and_other_plans_survive(tmp_path, legacy_json):
+    from app.core.config.upgrade import retire_general_plans
+
+    def collection(entries):
+        order = [{"uid": key, "type": kind} for key, kind, _ in entries]
+        data = {key: body for key, _, body in entries}
+        return (
+            {"instances": order, **data}
+            if legacy_json
+            else {"order": order, "data": data}
+        )
+
+    sid, first, second, third, weekly, rotate, other = [str(uuid4()) for _ in range(7)]
+    users = collection(
+        [
+            (uid, "GeneralUserConfig", {"Info": {"PlanMode": pid}})
+            for uid, pid in ((first, weekly), (second, weekly), (third, rotate))
+        ]
+    )
+    script = (
+        {"SubConfigsInfo": {"UserData": users}} if legacy_json else {"UserData": users}
+    )
+    scripts = tmp_path / ("ScriptConfig.json" if legacy_json else "scripts.yaml")
+    plans = tmp_path / ("PlanConfig.json" if legacy_json else "plans.yaml")
+    config_io.write_file(scripts, collection([(sid, "GeneralConfig", script)]))
+    config_io.write_file(
+        plans,
+        collection(
+            [
+                (
+                    weekly,
+                    "UniversalPlanConfig",
+                    {
+                        "Info": {
+                            "ScriptId": sid,
+                            "Mode": "Weekly",
+                            "ResetHour": 0,
+                            "ResetMinute": 15,
+                        }
+                    },
+                ),
+                (
+                    rotate,
+                    "UniversalPlanConfig",
+                    {"Info": {"ScriptId": sid, "Mode": "Rotate"}},
+                ),
+                (other, "MaaEndPlanConfig", {"name": "other"}),
+            ]
+        ),
+    )
+    original = plans.read_bytes()
+    data = tmp_path / "data" / sid
+    source = data / "Plans" / weekly / "Monday" / "ConfigFile" / "opaque.bin"
+    source.parent.mkdir(parents=True)
+    source.write_bytes(b"\x00\xff")
+
+    def upgrade(*plan_types):
+        retire_general_plans(
+            tmp_path,
+            registered_plan_types=plan_types,
+            data_path=data.parent,
+            backup_dir=tmp_path / "backup",
+            legacy_json=legacy_json,
+        )
+
+    original_scripts = scripts.read_bytes()
+    with pytest.raises(RuntimeError, match="更新插件"):
+        upgrade("UniversalPlanConfig")
+    assert scripts.read_bytes() == original_scripts and plans.read_bytes() == original
+
+    if not legacy_json:
+        # 删除托管刚移走数据、尚未提交索引就中断。两边都有目录时须保留旧档供重试。
+        staged = data.parent / ".script-removals" / sid
+        staged.parent.mkdir()
+        data.rename(staged)
+        data.mkdir()
+        with pytest.raises(OSError, match="待恢复目录"):
+            upgrade()
+        assert plans.read_bytes() == original
+        assert scripts.read_bytes() == original_scripts
+        data.rmdir()
+
+    upgrade()
+    document = config_io.read_dict_file(scripts)
+    owner = document.get("data", document)[sid]
+    accounts = (
+        owner["SubConfigsInfo"]["UserData"]
+        if legacy_json
+        else owner["UserData"]["data"]
+    )
+    assert accounts[first]["weekly"] == {
+        "enabled": True,
+        "reset_hour": 0,
+        "reset_minute": 15,
+    }
+    assert "weekly" not in accounts[third] and "PlanMode" not in accounts[third]["Info"]
+    assert config_io.read_dict_file(plans) == collection(
+        [(other, "MaaEndPlanConfig", {"name": "other"})]
+    )
+    assert (
+        tmp_path / "backup" / "legacy-general-plugin" / plans.name
+    ).read_bytes() == original
+    day = "Weekly/Monday/ConfigFile/opaque.bin"
+    (data / first / day).write_bytes(b"edited")
+    upgrade()
+    assert (data / first / day).read_bytes() == b"edited"
+    assert (data / second / day).read_bytes() == source.read_bytes() == b"\x00\xff"

@@ -1,4 +1,4 @@
-"""安装程序和桌面端在没有业务 HTTP 时可调用的只读发行查询。"""
+"""无需业务后端的只读发行查询。撤包与 snapshot 共用 Runtime 注入的 HTTPS 上游顺序。"""
 
 import argparse
 import asyncio
@@ -20,9 +20,11 @@ async def main() -> int:
     catalog.add_argument("--manifest", type=Path, help="随目标版本交付的本地插件表")
     catalog.add_argument("--origin", help="本次升级最初的已安装版本")
     catalog.add_argument(
-        "--fallback", action="store_true", help="强制从发行源查询，忽略本地表"
+        "--fallback", action="store_true", help="先查数据站，无法连接时使用本地表"
     )
-    catalog.add_argument("--prefer", choices=["github", "cnb"], help="优先查询的发行源")
+    catalog.add_argument(
+        "--prefer", choices=["github", "cnb"], help="兼容旧参数，字典统一读取数据站"
+    )
     yanks = commands.add_parser("yanks", help="检查已安装和本次请求安装的发行包")
     yanks.add_argument("--registry", type=Path)
     yanks.add_argument(

@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import base64
-import csv
 import hashlib
 import importlib.metadata as importlib_metadata
 import io
@@ -26,6 +24,7 @@ from email.parser import BytesParser
 from pathlib import Path, PurePosixPath
 from typing import Literal
 
+import tomli_w
 from packaging.requirements import InvalidRequirement, Requirement
 from packaging.specifiers import InvalidSpecifier, SpecifierSet
 from packaging.tags import (
@@ -43,7 +42,15 @@ from packaging.utils import (
 )
 from packaging.version import InvalidVersion, Version
 
+from app.plugin.requirements import write_core_metadata_wheel
+from app.plugin.runtime.solver_input import SdkIdentity, match_sdk_requirement
 from app.plugin.types import PLUGIN_ID_PATTERN
+from app.plugin.uv_commands import (
+    build_uv_compile_args,
+    build_uv_install_args,
+    is_uv_disk_error,
+    is_uv_environment_error,
+)
 
 from .artifact_policy import binary_artifact_kind, packed_source_kind
 from .models import ArtifactProvenance, Finding, Severity
@@ -1228,28 +1235,6 @@ def check_dependencies(
 
         if canon == "auto-mas-core":
             has_active_core_dep = True
-            if manifest.host_core_version is not None and req.specifier:
-                try:
-                    host_ver = Version(manifest.host_core_version)
-                except InvalidVersion:
-                    host_ver = None
-                if host_ver is not None and not req.specifier.contains(
-                    host_ver, prereleases=True
-                ):
-                    findings.append(
-                        Finding(
-                            "BASE-S03",
-                            "CORE_VERSION_MISMATCH",
-                            artifact.meta_location,
-                            1,
-                            f"声明要求 auto-mas-core{req.specifier}，但目标宿主版本为 {host_ver}",
-                            "将 auto-mas-core 约束与目标宿主实际版本对齐，不冒充未来宿主版本",
-                            severity="BLOCKER",
-                            actual=f"requires={req.specifier}, host={host_ver}",
-                            plugin_id=artifact.plugin_id,
-                            symbol="auto-mas-core",
-                        )
-                    )
 
         host_pin = manifest.host_pins.get(canon)
         if host_pin is not None and host_pin.specifier and req.specifier:
@@ -1281,6 +1266,37 @@ def check_dependencies(
                             symbol=canon,
                         )
                     )
+
+    if has_active_core_dep and manifest.host_core_version is not None:
+        try:
+            host_ver = Version(manifest.host_core_version)
+        except InvalidVersion:
+            host_ver = None
+        if host_ver is not None:
+            sdk_match = match_sdk_requirement(
+                [_active_requirement(req) for req in parsed_reqs],
+                SdkIdentity(version=host_ver, source="explicit"),
+                marker_env={},
+            )
+            if (
+                sdk_match["declared"]
+                and sdk_match["specifier"]
+                and not sdk_match["matchesTarget"]
+            ):
+                findings.append(
+                    Finding(
+                        "BASE-S03",
+                        "CORE_VERSION_MISMATCH",
+                        artifact.meta_location,
+                        1,
+                        f"声明要求 auto-mas-core{sdk_match['specifier']}，但目标宿主版本为 {host_ver}",
+                        "将 auto-mas-core 约束与目标宿主实际版本对齐，不冒充未来宿主版本",
+                        severity="BLOCKER",
+                        actual=f"requires={sdk_match['specifier']}, host={host_ver}",
+                        plugin_id=artifact.plugin_id,
+                        symbol="auto-mas-core",
+                    )
+                )
 
     if not artifact.is_library and not has_active_core_dep:
         findings.append(
@@ -1368,9 +1384,7 @@ def _uv_failure(
         "the build backend returned an error" in lower
         or re.search(r"call to .*build_wheel.* failed", lower)
     )
-    if re.search(
-        r"no space left|disk full|read-only file system|winerror 112|errno 28", lower
-    ):
+    if is_uv_disk_error(lower):
         return _tool_failure(
             location,
             "uv 因本地存储环境异常未能完成检查",
@@ -1380,16 +1394,7 @@ def _uv_failure(
         )
     if backend_failed:
         category = "PACKAGING_METADATA_VIOLATION"
-    elif re.search(
-        r"failed to fetch|error sending request|dns (?:error|lookup)|name resolution|"
-        r"failed to resolve host|tls |certificate verify failed|"
-        r"connection (?:refused|reset|aborted)|network is unreachable|"
-        r"permission denied|access is denied|timed out|offline mode|"
-        r"\b(?:http(?: status)?(?: [a-z]+){0,2}[ (:]+(?:429|500|502|503|504)|"
-        r"(?:429|500|502|503|504) (?:too many requests|internal server error|"
-        r"bad gateway|service unavailable|gateway time-?out))\b",
-        lower,
-    ):
+    elif is_uv_environment_error(lower):
         return _tool_failure(
             location,
             "uv 因环境异常未能完成检查",
@@ -1441,6 +1446,25 @@ def _uv_failure(
     )
 
 
+def _uv_platform_args(target_platform: str | None) -> list[str]:
+    # uv 显式指定 Windows x64 时会把 platform_machine 改为 x86_64。
+    # 本机检查直接使用真实解释器的 AMD64，让传递依赖也按本机标记求解。
+    if target_platform is None or (
+        target_platform == "win_amd64" and current_runner_platform() == target_platform
+    ):
+        return []
+    return ["--python-platform", TARGET_PLATFORM_UV_TRIPLES[target_platform]]
+
+
+def _active_requirement(req: Requirement) -> str:
+    """已通过目标环境筛选的直接依赖不再交给 uv 重判标记。"""
+    if req.marker is None:
+        return str(req)
+    active = Requirement(str(req))
+    active.marker = None
+    return str(active)
+
+
 def _uv_solve_check(
     artifact: ExtractedArtifact,
     reqs: list[Requirement],
@@ -1469,7 +1493,9 @@ def _uv_solve_check(
         ]
 
     non_core_reqs = [
-        str(r) for r in reqs if canonicalize_name(r.name) != "auto-mas-core"
+        _active_requirement(r)
+        for r in reqs
+        if canonicalize_name(r.name) != "auto-mas-core"
     ]
     if not non_core_reqs:
         return []
@@ -1479,7 +1505,7 @@ def _uv_solve_check(
         tmp = Path(tmp_dir)
         links = tmp / "links"
         links.mkdir()
-        core_whl = _write_synthetic_core_wheel(links, core_ver)
+        core_whl = write_core_metadata_wheel(links, core_ver)
         req_in = tmp / "requirements.in"
         resolved = tmp / "requirements.txt"
         constraints = tmp / "constraints.txt"
@@ -1487,46 +1513,21 @@ def _uv_solve_check(
             "\n".join([f"auto-mas-core @ {core_whl.as_uri()}", *non_core_reqs]) + "\n",
             encoding="utf-8",
         )
-        constraint_lines = [
-            f"auto-mas-core=={core_ver}",
-            *(
-                str(p)
-                for k, p in manifest.host_pins.items()
-                if canonicalize_name(k) != "auto-mas-core"
-            ),
-        ]
-        constraints.write_text("\n".join(constraint_lines) + "\n", encoding="utf-8")
-        cmd = [
-            uv_bin,
-            "pip",
-            "compile",
-            str(req_in),
-            "--python",
-            sys.executable,
-            "--only-binary",
-            ":all:",
-            "--find-links",
-            str(links),
-            "--constraint",
-            str(constraints),
-            "--prerelease",
-            "allow",
-            "--output-file",
-            str(resolved),
-            "--quiet",
-            "--no-header",
-            "--no-annotate",
-        ]
-        if target_python_version:
-            cmd.extend(["--python-version", target_python_version])
-        if target_platform is not None:
-            cmd.extend(
-                ["--python-platform", TARGET_PLATFORM_UV_TRIPLES[target_platform]]
-            )
-        if no_index:
-            cmd.append("--no-index")
-        for extra_link in find_links or ():
-            cmd.extend(["--find-links", str(extra_link)])
+        _write_constraints_file(constraints, core_ver, manifest.host_pins)
+        platform_args = _uv_platform_args(target_platform)
+        cmd = build_uv_compile_args(
+            uv_bin=uv_bin,
+            requirements=req_in,
+            output_file=resolved,
+            python=sys.executable,
+            python_version=target_python_version,
+            python_platform=platform_args[1] if platform_args else None,
+            only_binary=True,
+            find_links=[links, *(find_links or ())],
+            constraints=(constraints,),
+            no_index=no_index,
+            quiet=True,
+        )
         try:
             proc = _run_uv(cmd, 60)
         except (OSError, subprocess.SubprocessError) as exc:
@@ -1707,47 +1708,19 @@ def _extract_resolved_core_version(
     return None
 
 
-def _write_synthetic_core_wheel(links_dir: Path, core_version: str) -> Path:
-    """生成仅含目标宿主版本号的合成 auto-mas-core wheel，供真实 uv 安装受检 wheel。"""
-    safe = "auto_mas_core"
-    info = f"{safe}-{core_version}.dist-info"
-    path = links_dir / f"{safe}-{core_version}-py3-none-any.whl"
-    with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as wheel:
-        wheel.writestr(
-            f"{info}/METADATA",
-            "\n".join(
-                [
-                    "Metadata-Version: 2.1",
-                    "Name: auto-mas-core",
-                    f"Version: {core_version}",
-                    "Summary: Synthetic AUTO-MAS host SDK contract for compliance install check",
-                    "",
-                    "",
-                ]
-            ),
-        )
-        wheel.writestr(
-            f"{info}/WHEEL",
-            "Wheel-Version: 1.0\nGenerator: auto-mas-compliance\nRoot-Is-Purelib: true\nTag: py3-none-any\n",
-        )
-        record = f"{info}/RECORD"
-        output = io.StringIO(newline="")
-        writer = csv.writer(output, lineterminator="\n")
-        for name in wheel.namelist():
-            data = wheel.read(name)
-            writer.writerow(
-                (
-                    name,
-                    "sha256="
-                    + base64.urlsafe_b64encode(hashlib.sha256(data).digest())
-                    .decode("ascii")
-                    .rstrip("="),
-                    len(data),
-                )
-            )
-        writer.writerow((record, "", ""))
-        wheel.writestr(record, output.getvalue())
-    return path
+def _write_constraints_file(
+    path: Path, core_version: str, host_pins: dict[str, Requirement]
+) -> None:
+    """写出绑定目标 SDK 版本与非 core 宿主锁定约束的 constraints.txt。"""
+    lines = [
+        f"auto-mas-core=={core_version}",
+        *(
+            str(pin)
+            for key, pin in host_pins.items()
+            if canonicalize_name(key) != "auto-mas-core"
+        ),
+    ]
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
 def install_wheel_isolated(
@@ -1813,47 +1786,51 @@ def install_wheel_isolated(
         links = tmp / "links"
         links.mkdir()
         core_ver = manifest.host_core_version or "0.0.0"
-        core_whl = _write_synthetic_core_wheel(links, core_ver)
+        core_whl = write_core_metadata_wheel(links, core_ver)
         constraints = tmp / "constraints.txt"
-        constraint_lines = [
-            f"auto-mas-core=={core_ver}",
-            *(
-                str(p)
-                for k, p in manifest.host_pins.items()
-                if canonicalize_name(k) != "auto-mas-core"
-            ),
-        ]
-        constraints.write_text("\n".join(constraint_lines) + "\n", encoding="utf-8")
-        cmd = [
-            uv_bin,
-            "pip",
-            "install",
-            "--python",
-            sys.executable,
-            "--target",
-            str(target_site),
-            "--only-binary",
-            ":all:",
-            "--find-links",
-            str(links),
-            "--constraint",
-            str(constraints),
-            "--prerelease",
-            "allow",
-            "--quiet",
-        ]
-        if target_python_version:
-            cmd.extend(["--python-version", target_python_version])
-        if target_platform is not None:
-            cmd.extend(
-                ["--python-platform", TARGET_PLATFORM_UV_TRIPLES[target_platform]]
+        _write_constraints_file(constraints, core_ver, manifest.host_pins)
+        platform_args = _uv_platform_args(target_platform)
+        config_file: Path | None = None
+        if (
+            target_platform == "win_amd64"
+            and platform_args
+            and any("platform_machine" in raw for raw in artifact.dependencies)
+        ):
+            # 跨平台仍需目标 wheel 标签。仅为受检包的精确版本提供已按 AMD64
+            # 筛选的依赖元数据，原始 wheel、SDK 约束和传递依赖仍由 uv 安装校验。
+            marker_env = _build_marker_env(target_python_version, target_platform)
+            active = [
+                _active_requirement(req)
+                for req in map(Requirement, artifact.dependencies)
+                if req.marker is None or req.marker.evaluate(marker_env)
+            ]
+            metadata = {
+                "name": artifact.package_name,
+                "version": artifact.version,
+                "requires-dist": active,
+            }
+            if artifact.requires_python:
+                metadata["requires-python"] = artifact.requires_python
+            config_file = tmp / "uv.toml"
+            config_file.write_text(
+                tomli_w.dumps({"dependency-metadata": [metadata]}), encoding="utf-8"
             )
-        if no_index:
-            cmd.append("--no-index")
-        for extra_link in find_links or ():
-            cmd.extend(["--find-links", str(extra_link)])
-        cmd.extend(
-            [f"auto-mas-core @ {core_whl.as_uri()}", str(artifact.path.resolve())]
+        cmd = build_uv_install_args(
+            uv_bin=uv_bin,
+            python=sys.executable,
+            target=target_site,
+            packages=(
+                f"auto-mas-core @ {core_whl.as_uri()}",
+                str(artifact.path.resolve()),
+            ),
+            python_version=target_python_version,
+            python_platform=platform_args[1] if platform_args else None,
+            only_binary=True,
+            find_links=[links, *(find_links or ())],
+            constraints=(constraints,),
+            config_file=config_file,
+            no_index=no_index,
+            quiet=True,
         )
         try:
             proc = _run_uv(cmd, 120)

@@ -35,7 +35,7 @@ class PluginMetadataError(ValueError):
 
 
 class SdkVersionMismatch(PluginMetadataError):
-    """wheel 未精确锁定或不兼容目标宿主 SDK。"""
+    """wheel 缺少有效的 SDK 依赖或不兼容目标宿主 SDK。"""
 
 
 @dataclass(frozen=True)
@@ -96,17 +96,19 @@ def _plugin_markers(metadata: Any) -> tuple[bool, bool, list[str]]:
 def _check_sdk_requirement(
     filename: str, requires_core: tuple[str, ...], target: Version, expect_plugin: bool
 ) -> None:
-    """核对 auto-mas-core 依赖：插件必须精确锁定目标 SDK，其余必须兼容。"""
+    """校验对当前平台生效的 Core 约束，插件须至少声明一条有效的版本要求。"""
     requirements = [Requirement(value) for value in requires_core]
+    active = [
+        req
+        for req in requirements
+        if req.marker is None
+        or ("extra" not in str(req.marker) and req.marker.evaluate())
+    ]
     if expect_plugin and (
-        len(requirements) != 1
-        or requirements[0].marker is not None
-        or str(requirements[0].specifier) != f"=={target}"
+        not active or any(not req.specifier or req.url for req in active)
     ):
-        raise SdkVersionMismatch(f"{filename} 必须精确依赖 auto-mas-core=={target}")
-    if not expect_plugin and any(
-        not req.specifier.contains(target, prereleases=True) for req in requirements
-    ):
+        raise SdkVersionMismatch(f"{filename} 缺少有效的 auto-mas-core 版本要求")
+    if any(not req.specifier.contains(target, prereleases=True) for req in active):
         raise SdkVersionMismatch(f"{filename} 不兼容 auto-mas-core=={target}")
 
 

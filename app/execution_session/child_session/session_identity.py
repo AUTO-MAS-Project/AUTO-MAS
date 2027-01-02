@@ -150,6 +150,25 @@ def identity(target: ExecutionSessionTarget, session: int) -> ReadySession:
     return ReadySession(target, login.session, login.sid, login.logon)
 
 
+def existing_child(target: ExecutionSessionTarget) -> ReadySession | None:
+    """仅供设置页确认注销。断开的分身也可注销，但不能用于执行任务。"""
+    parent, child, owner = _context()
+    if child is None:
+        return None
+    if child <= 0 or child == parent or not owner:
+        raise SessionUnavailable("close_unverified")
+    login = _read_login(child)
+    if (
+        login is None
+        or login.session != child
+        or login.sid != owner
+        or login.logon <= 0
+        or login.state not in (0, 4)  # WTSActive / WTSDisconnected
+    ):
+        raise SessionUnavailable("close_unverified")
+    return ReadySession(target, child, owner, login.logon)
+
+
 def no_child_session() -> bool:
     from .native import child_session
 
@@ -270,7 +289,9 @@ def _wait_for_logoff(
         time.sleep(min(_LOGOFF_POLL_SECONDS, remaining))
 
 
-def logoff_ready_session(session: ReadySession) -> CloseResult:
+def logoff_ready_session(
+    session: ReadySession, *, require_child: bool = False
+) -> CloseResult:
     """只注销已持有的同用户登录，并核实原登录已经结束。"""
     number = session.session_id
     lifecycle_event("wts_logoff_check", sessionId=number)
@@ -280,6 +301,7 @@ def logoff_ready_session(session: ReadySession) -> CloseResult:
             session.target.kind != "child_session"
             or number <= 0
             or number == parent
+            or (require_child and child != number)
             or not session.user_sid
             or owner != session.user_sid
             or session.logon_id <= 0
@@ -290,6 +312,8 @@ def logoff_ready_session(session: ReadySession) -> CloseResult:
             return CloseResult(False, "close_unverified")
         current = _read_login(number)
         if not _same_login(current, session):
+            if require_child:
+                return CloseResult(False, "session_changed")
             lifecycle_event(
                 "wts_logoff_skipped",
                 sessionId=number,

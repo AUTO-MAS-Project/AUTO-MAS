@@ -32,47 +32,15 @@ jobs:
       - name: 检出代码
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          fetch-depth: 2
           persist-credentials: false
 
       - name: 识别改动范围
         id: scope
         env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
-        run: |
-          git fetch --no-tags --depth=1 origin "$BASE_SHA"
-          changed="$(git diff --name-only --no-renames "$BASE_SHA" HEAD)"
-          if [ -z "$changed" ]; then
-            echo "run_frontend=true" >> "$GITHUB_OUTPUT"
-            echo "run_vue_typecheck=true" >> "$GITHUB_OUTPUT"
-            echo "run_python=true" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-          run_frontend="false"
-          run_vue_typecheck="false"
-          run_python="false"
-          while IFS= read -r file; do
-            case "$file" in
-              *.py|pyproject.toml|uv.lock|.github/workflows/format-check.yml|.github/ci-checks.toml|scripts/ci_checks.py)
-                run_python="true"
-                ;;
-            esac
-            case "$file" in
-              frontend/*|res/*|.github/workflows/format-check.yml|.github/ci-checks.toml|scripts/ci_checks.py)
-                run_frontend="true"
-                ;;
-            esac
-            case "$file" in
-              frontend/src/*.test.ts|frontend/src/*.test.tsx|frontend/src/*.test.vue|frontend/src/*.spec.ts|frontend/src/*.spec.tsx|frontend/src/*.spec.vue)
-                ;;
-              frontend/src/*.ts|frontend/src/*.tsx|frontend/src/*.vue|frontend/vite.config.ts|frontend/tsconfig.app.json|frontend/package.json|frontend/yarn.lock|frontend/.yarnrc.yml|.github/workflows/format-check.yml|.github/ci-checks.toml|scripts/ci_checks.py)
-                run_vue_typecheck="true"
-                ;;
-            esac
-          done <<< "$changed"
-          echo "run_frontend=$run_frontend" >> "$GITHUB_OUTPUT"
-          echo "run_vue_typecheck=$run_vue_typecheck" >> "$GITHUB_OUTPUT"
-          echo "run_python=$run_python" >> "$GITHUB_OUTPUT"
-          echo "scope: run_frontend=$run_frontend run_vue_typecheck=$run_vue_typecheck run_python=$run_python"
+          EXPECTED_HEAD_SHA: ${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha }}
+          QUEUE_BASE_SHA: ${{ github.event.merge_group.base_sha }}
+        run: python scripts/ci_checks.py scope
 
       - name: 设置 uv
         if: steps.scope.outputs.run_frontend == 'true' || steps.scope.outputs.run_python == 'true'
@@ -89,34 +57,15 @@ jobs:
           uv sync --locked --only-group dev
           uv run --no-sync python scripts/ci_checks.py run RUFF-F821
 
-      - name: 设置 Node.js 环境
+      - name: 设置 Vite+ (vp) 并安装前端依赖
         if: steps.scope.outputs.run_frontend == 'true'
-        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        uses: voidzero-dev/setup-vp@4cbb64a53e7dfdd97c7d96a8ba859a70b38ed060 # v1.23.3
         with:
-          node-version: '24'
-
-      - name: 设置 Yarn
-        id: yarn-cache
-        if: steps.scope.outputs.run_frontend == 'true'
-        working-directory: frontend
-        run: |
-          corepack enable
-          corepack prepare yarn@4.18.1 --activate
-          echo "dir=$(yarn config get cacheFolder)" >> "$GITHUB_OUTPUT"
-
-      - name: 缓存 Yarn 依赖包
-        if: steps.scope.outputs.run_frontend == 'true'
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ steps.yarn-cache.outputs.dir }}
-          key: ${{ runner.os }}-yarn4-${{ hashFiles('frontend/yarn.lock') }}
-          restore-keys: |
-            ${{ runner.os }}-yarn4-
-
-      - name: 安装前端依赖
-        if: steps.scope.outputs.run_frontend == 'true'
-        working-directory: frontend
-        run: yarn install --immutable --mode=skip-build
+          working-directory: frontend
+          node-version-file: .node-version
+          cache: true
+          run-install: |
+            args: ['--frozen-lockfile', '--ignore-scripts']
 
       - name: 检查 Electron 主进程类型
         if: steps.scope.outputs.run_frontend == 'true'

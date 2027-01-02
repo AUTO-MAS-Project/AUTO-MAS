@@ -1,6 +1,16 @@
 import * as path from 'node:path'
+import type { ReleaseQueryIssue } from './runtime/pluginConflictReport'
 import type { RuntimeClient } from './runtime/client'
 import type { OperationCommand } from './runtime/protocol'
+
+const currentRoots = ['config', 'data'] as const
+const legacyRoots = [...currentRoots, 'history'] as const
+
+export function backupDirectories(capabilities?: readonly string[]) {
+  return capabilities?.includes('operation.two_dir_backup.v1')
+    ? [...currentRoots]
+    : [...legacyRoots]
+}
 
 type Obj = Record<string, unknown>
 function object(value: unknown): Obj {
@@ -9,9 +19,17 @@ function object(value: unknown): Obj {
   return Object.fromEntries(Object.entries(value))
 }
 
-function checkedBackup(value: unknown, id: string, kind: string, online: boolean) {
+function sameRoots(value: unknown, target: readonly string[]) {
+  return (
+    Array.isArray(value) &&
+    value.length === target.length &&
+    target.every((root, index) => value[index] === root)
+  )
+}
+
+function checkedBackup(value: unknown, id: string, kind: string, online: boolean, twoDir: boolean) {
   const b = object(value)
-  if (JSON.stringify(b.directories) !== JSON.stringify(['config', 'data', 'history']))
+  if (!sameRoots(b.directories, twoDir ? currentRoots : legacyRoots))
     throw new Error('备份目录清单无效')
   if (
     kind === 'first_run' &&
@@ -55,7 +73,8 @@ export class OperationFailure extends Error {
     readonly failedStage: string,
     readonly retryable: boolean,
     message: string,
-    readonly canSafelyResume = false
+    readonly canSafelyResume = false,
+    readonly queryIssues?: readonly ReleaseQueryIssue[]
   ) {
     super(message)
   }
@@ -65,10 +84,20 @@ type BackupRequest = { operationId: string; ownerId: string; instanceId: string 
 
 export async function onlineBackup(
   request: BackupRequest,
-  control: (endpoint: 'change-drain/backup', body: BackupRequest) => Promise<Response>
+  control: (endpoint: 'change-drain/backup', body: BackupRequest) => Promise<Response>,
+  twoDir = false
 ) {
-  const response = await control('change-drain/backup', request)
-  const payload = object(await response.json())
+  let response: Response
+  let payload: Obj
+  try {
+    response = await control('change-drain/backup', request)
+    payload = object(await response.json())
+  } catch (error) {
+    // 等不到回执不代表归档已停止，更不能据此恢复接单。
+    if (error instanceof Error && error.name === 'TimeoutError')
+      throw new OperationFailure('BACKUP_TIMEOUT', 'backing_up', true, '等待数据备份结果超时')
+    throw error
+  }
   if (!response.ok) {
     const detail =
       typeof payload.detail === 'object' && payload.detail !== null ? object(payload.detail) : {}
@@ -80,7 +109,15 @@ export async function onlineBackup(
       detail.canSafelyResume === true
     )
   }
-  return checkedBackup(payload.backup, request.operationId, 'online_plugin_batch', true)
+  const result = checkedBackup(
+    payload.backup,
+    request.operationId,
+    'online_plugin_batch',
+    true,
+    twoDir
+  )
+  if (typeof payload.sourceDigest === 'string') result.beforeDigest = payload.sourceDigest
+  return result
 }
 
 /** The caller persists checkpoints between these primitives and owns the operation lock. */
@@ -92,6 +129,10 @@ export class OperationHandoff {
   ) {}
 
   private async run(command: OperationCommand) {
+    return (await this.checkedRun(command)).result.details
+  }
+
+  private async checkedRun(command: OperationCommand) {
     const r = await this.runtime.operation(command, this.id, this.dataRoot)
     if (
       r.protocolErrors.length ||
@@ -108,7 +149,7 @@ export class OperationHandoff {
         typeof details.retryable === 'boolean' ? details.retryable : r.result.retryable,
         r.result.message
       )
-    return details
+    return r
   }
 
   async verifyTakeover() {
@@ -117,10 +158,20 @@ export class OperationHandoff {
     return result
   }
 
-  async quiescentBackup(kind: string) {
-    const result = await this.run('backup-quiescent')
+  async quiescentBackup(kind: string, requested?: unknown) {
+    const run = await this.checkedRun('backup-quiescent')
+    const result = run.result.details
     if (result.oldBackendExited !== true) throw new Error('Runtime 未确认旧后端退出')
-    return checkedBackup(result.backup, this.id, kind, false)
+    // 旧批次的完整三目录快照可能由新版 Runtime 复用或重备。以已落盘的范围为准。
+    const roots = requested === undefined ? backupDirectories(run.hello.capabilities) : requested
+    const twoDir = sameRoots(roots, currentRoots)
+    if (
+      twoDir
+        ? !run.hello.capabilities.includes('operation.two_dir_backup.v1')
+        : !sameRoots(roots, legacyRoots)
+    )
+      throw new Error('备份目录清单无效')
+    return checkedBackup(result.backup, this.id, kind, false, twoDir)
   }
 
   async swap() {
@@ -163,6 +214,11 @@ export class OperationHandoff {
     const result = await this.run('restore-backup')
     if (result.oldBackendExited !== true || result.dataRestored !== true)
       throw new Error('未确认历史数据备份还原完成')
+  }
+
+  async pruneBackups() {
+    const result = await this.run('prune-backups')
+    if (result.rotationFailed) throw new Error('部分历史操作备份未能清理')
   }
 
   async discardCandidate() {

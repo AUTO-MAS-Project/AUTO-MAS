@@ -171,6 +171,7 @@ def run_window_action(action: str, arguments: dict) -> int:
 
 
 def run_process(pipe, launch: dict, stdout, stderr) -> None:
+    from app.utils.common.process_env import strip_compat_layer_env
     from app.utils.windows.process import WindowsTaskProcessJob
 
     owned = launch.get("owned", True)
@@ -198,7 +199,7 @@ def run_process(pipe, launch: dict, stdout, stderr) -> None:
             else subprocess.DEVNULL,
             stdout=stdout,
             stderr=subprocess.STDOUT if launch["merge"] else stderr,
-            env=launch["env"],
+            env=strip_compat_layer_env(launch["env"]),
             creationflags=job.creation_flags | subprocess.CREATE_NO_WINDOW,
         )
         try:
@@ -273,41 +274,44 @@ def run_process(pipe, launch: dict, stdout, stderr) -> None:
                 args=(process.stdin, base64.b64decode(launch["stdin"])),
                 daemon=True,
             ).start()
-        if output is not None:
-            supervise_streamed_process(pipe, launch, process, job, output, readers)
-            return
-        # 允许引导程序退出后，Job 继续持有派生的游戏或被跟踪的脚本。
-        exit_sent = False
-        stop = False
-        while process.poll() is None or (
-            launch["retain"] and job.has_active_processes()
-        ):
-            if win32pipe.PeekNamedPipe(pipe, 0)[1]:
-                message = receive(pipe)
-                if message.get("release") and not owned:
-                    send(pipe, {"returnCode": process.poll() or 0})
-                    return
-                if message.get("stop"):
-                    if launch.get("stop_root_only"):
-                        stop_root(pipe, process)
+        from .taskbar_guard import monitor
+
+        with monitor(not launch.get("capture"), _log):
+            if output is not None:
+                supervise_streamed_process(pipe, launch, process, job, output, readers)
+                return
+            # 允许引导程序退出后，Job 继续持有派生的游戏或被跟踪的脚本。
+            exit_sent = False
+            stop = False
+            while process.poll() is None or (
+                launch["retain"] and job.has_active_processes()
+            ):
+                if win32pipe.PeekNamedPipe(pipe, 0)[1]:
+                    message = receive(pipe)
+                    if message.get("release") and not owned:
+                        send(pipe, {"returnCode": process.poll() or 0})
                         return
-                    stop = True
-                    break
-                if message.get("terminateRoot") and process.poll() is None:
-                    process.terminate()
-            if launch["retain"] and not exit_sent and process.poll() is not None:
-                log_job(job, "root_exit")
-                if launch["capture"]:
-                    send_capture(pipe, stdout, stderr)
-                send(pipe, {"exitCode": process.returncode})
-                exit_sent = True
-            time.sleep(0.05)
-        if owned or stop:
-            job.kill()
-        code = process.wait()
-        if launch["capture"] and not exit_sent:
-            send_capture(pipe, stdout, stderr)
-        send(pipe, {"returnCode": code})
+                    if message.get("stop"):
+                        if launch.get("stop_root_only"):
+                            stop_root(pipe, process)
+                            return
+                        stop = True
+                        break
+                    if message.get("terminateRoot") and process.poll() is None:
+                        process.terminate()
+                if launch["retain"] and not exit_sent and process.poll() is not None:
+                    log_job(job, "root_exit")
+                    if launch["capture"]:
+                        send_capture(pipe, stdout, stderr)
+                    send(pipe, {"exitCode": process.returncode})
+                    exit_sent = True
+                time.sleep(0.05)
+            if owned or stop:
+                job.kill()
+            code = process.wait()
+            if launch["capture"] and not exit_sent:
+                send_capture(pipe, stdout, stderr)
+            send(pipe, {"returnCode": code})
     finally:
         log_job(job, "cleanup")
         try:
@@ -422,6 +426,9 @@ def main(handle_request: Callable = run) -> None:
         sys.stderr = open(os.devnull, "w", encoding="utf-8")
     if sys.stdout is None:
         sys.stdout = sys.stderr
+    from app.utils.common.process_env import sanitize_child_runtime_environment
+
+    sanitize_child_runtime_environment()
     _log = DesktopLog(
         args.diagnostics.with_name("host.log"),
         role="executor",

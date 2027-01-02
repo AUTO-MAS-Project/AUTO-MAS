@@ -26,6 +26,7 @@ def mock_session_catalog(monkeypatch, *, local_config=None):
         "app.core.task_manager",
         "app.task.script_expander",
         "app.api.desktop_session",
+        "app.execution_session.temporary",
         "app.api.execution_session",
     ):
         monkeypatch.setattr(f"{module}.sessions", catalog)

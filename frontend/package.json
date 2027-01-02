@@ -2,32 +2,32 @@
   "name": "frontend",
   "productName": "AUTO-MAS",
   "private": true,
-  "version": "v5.10.0-beta.1",
+  "version": "v5.10.0-beta.5",
   "description": "A Multi-Script, Multi-Config Management and Automation Software",
   "author": "AUTO-MAS Team",
   "main": "dist-electron/main.js",
   "scripts": {
     "dev": "node scripts/dev.cjs",
     "dev:frontend": "node scripts/dev.cjs --connect-existing-backend",
-    "dev:fullstack": "yarn dev",
+    "dev:fullstack": "vp run dev",
     "backend": "cross-env PYTHONIOENCODING=utf-8 AUTO_MAS_HTTP_PORT=36164 uv run --project .. --locked python ../main.py",
     "watch:main": "tsc -p tsconfig.electron.json --watch",
     "electron-dev": "wait-on http://127.0.0.1:5173 && cross-env VITE_DEV_SERVER_URL=http://127.0.0.1:5173 electron .",
     "electron-dev:frontend": "wait-on http://127.0.0.1:5173 && cross-env VITE_DEV_SERVER_URL=http://127.0.0.1:5173 electron . --connect-existing-backend",
     "build:main": "tsc -p tsconfig.electron.json && node scripts/build-startup-probe.cjs && node scripts/build-preview-child.cjs",
-    "build": "vp build && yarn build:main && electron-builder --publish never",
+    "build": "vp build && vp run build:main && vp exec electron-builder --publish never",
     "web": "vp dev",
     "build:remote": "cross-env VITE_AUTO_MAS_REMOTE_WEB=1 vp build --outDir dist-remote",
-    "release": "vp build && yarn build:main && electron-builder --win --publish always",
-    "release:full": "vp build && yarn build:main && electron-builder --win --publish always --config build-json/electron-builder-full.json",
-    "release:lite": "vp build && yarn build:main && electron-builder --win --publish always --config build-json/electron-builder-lite.json",
+    "release": "vp build && vp run build:main && vp exec electron-builder --win --publish always",
+    "release:full": "vp build && vp run build:main && vp exec electron-builder --win --publish always --config build-json/electron-builder-full.json",
+    "release:lite": "vp build && vp run build:main && vp exec electron-builder --win --publish always --config build-json/electron-builder-lite.json",
     "lint": "vp lint .",
     "lint:fix": "vp lint . --fix",
     "lint:md": "markdownlint-cli2 \"**/*.md\"",
     "lint:md:fix": "markdownlint-cli2 --fix \"**/*.md\"",
     "format": "vp fmt . --write",
     "format:check": "vp fmt . --check",
-    "typecheck": "vue-tsc -p tsconfig.app.json --noEmit",
+    "typecheck": "node scripts/check-boundaries.mjs && vue-tsc -p tsconfig.app.json --noEmit",
     "openapi": "node scripts/generate-openapi.mjs && node scripts/postprocess-openapi.mjs",
     "test": "vp test run",
     "e2e": "node e2e/run.mjs",
@@ -46,7 +46,6 @@
     "e2e:report": "playwright show-report playwright-report/browser",
     "e2e:plugins:check": "node --test e2e/plugin-acceptance.check.mjs",
     "e2e:check": "node --test e2e/harness.check.mjs && tsc -p tsconfig.e2e.json",
-    "audit:baseline": "node scripts/audit-baseline.mjs",
     "audit:i18n:plugins": "node scripts/i18n-audit.mjs --plugins",
     "audit:i18n": "node scripts/i18n-audit.mjs",
     "audit:unused": "knip --no-progress",
@@ -87,7 +86,7 @@
     ],
     "extraResources": [
       {
-        "from": "src/assets",
+        "from": "src/shared/assets",
         "to": "assets",
         "filter": [
           "**/*"
@@ -96,6 +95,10 @@
       {
         "from": "electron/resources/worktree-profile-isolation.json",
         "to": "worktree-profile-isolation.json"
+      },
+      {
+        "from": "../res/local-rdp-version.txt",
+        "to": "local-rdp-version.txt"
       }
     ],
     "win": {
@@ -113,6 +116,7 @@
     "json5": "2.2.3",
     "pinyin-pro": "^3.29.5",
     "smol-toml": "^1.9.1",
+    "undici": "7.30.1",
     "yaml": "2.8.1",
     "yauzl": "^3.4.0",
     "yazl": "3.3.1"

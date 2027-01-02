@@ -1,6 +1,7 @@
 """封口、任务收尾与旧插件重启协议的进程内并发契约。"""
 
 import asyncio
+import shutil
 import sqlite3
 import threading
 from datetime import datetime
@@ -14,7 +15,7 @@ from fastapi import FastAPI
 from loguru import logger
 
 from app import core
-from app.api import _config_editors, desktop_session, dispatch, games, plugin
+from app.api import _config_editors, desktop_session, dispatch, games
 from app.api import core as core_api
 from app.config import ConfigCollection, config_manager
 from app.config.core.manager import ConfigManager
@@ -156,6 +157,14 @@ async def test_backup_requires_drained_owner_and_distinguishes_flush_failure(
                     "canSafelyResume": True,
                     "code": "BACKUP_PUBLICATION_FAILED",
                 }
+        with monkeypatch.context() as patch:
+            usage = shutil.disk_usage(tmp_path)
+            patch.setattr(shutil, "disk_usage", lambda _: usage._replace(free=1))
+            failed = await client.post(f"{path}/backup", json=body)
+            assert failed.status_code == 507
+            detail = failed.json()["detail"]
+            assert detail["code"] == "INSUFFICIENT_DISK_SPACE"
+            assert detail["canSafelyResume"] is True
         ok = await client.post(f"{path}/backup", json=body)
         assert ok.status_code == 200, ok.text
         assert ok.json()["backup"]["verifiedAtStop"] == "pending"
@@ -394,38 +403,14 @@ async def test_atomic_admission_rejection_and_drain_lifecycle(
 
 
 @pytest.mark.asyncio
-async def test_legacy_plugin_seal_and_lifecycle_hold(monkeypatch):
-    installation_id = uuid4()
-    owner = f"plugin:{installation_id}"
-    monkeypatch.setattr(
-        "app.plugin.uv.environment.read_installation",
-        lambda: SimpleNamespace(
-            progress=SimpleNamespace(
-                installationId=installation_id, state="waiting_restart"
-            )
-        ),
-    )
-    install = plugin.PluginInstallationRestartIn(installationId=installation_id)
-
-    # 通用更新封口阻断插件生命周期与旧安装协议，且旧协议不能释放通用封口
+async def test_update_seal_blocks_plugin_lifecycle():
+    owner = f"plugin:{uuid4()}"
     generic = ChangeGate.begin(owner, "wait")
     with pytest.raises(PluginBusyError):
         async with core.Plugin._hold():
             pytest.fail("更新封口期间进入了插件生命周期")
-    assert not (await plugin.prepare_plugin_installation_restart(install)).ready
-    assert (await plugin.resume_after_plugin_installation_restart(install)).code == 409
     assert ChangeGate.active is generic
     ChangeGate.abort(owner)
-
-    # 旧安装协议独立持有 legacy_plugin 封口，不支持通用变更接口操作
-    assert (await plugin.prepare_plugin_installation_restart(install)).ready
-    assert ChangeGate.active.source == "legacy_plugin"
-    for action in (ChangeGate.abort, ChangeGate.upgrade_to_stop):
-        with pytest.raises(ChangeConflict):
-            action(owner)
-    assert (await plugin.prepare_plugin_installation_restart(install)).ready
-    await plugin.resume_after_plugin_installation_restart(install)
-    assert ChangeGate.active is None
 
 
 @pytest.mark.asyncio
@@ -673,7 +658,7 @@ async def test_stop_drains_cleanup_and_keeps_barrier_on_abort(scheduler, monkeyp
         finishing.set()
         await release.wait()
 
-    manager.manager_factories = {type(scripts[sid]): Waiting}
+    manager.plugin_expander = Waiting
     manager.task_ended.connect(hold_finalizer, sender=manager)
     try:
         async with asyncio.timeout(6):
@@ -801,7 +786,7 @@ async def test_power_countdown_and_signal_suppression(scheduler, monkeypatch):
             await release.wait()
             await super().main_task()
 
-    manager.manager_factories = {type(scripts[sid]): Waiting}
+    manager.plugin_expander = Waiting
     qid, queue = await make_queue(
         queues, sid, now=datetime.now().astimezone(), cycle=False
     )
@@ -862,6 +847,10 @@ async def test_desktop_batch_keeps_first_admission_and_allows_preview(
         headers={local_control_auth.CONTROL_HEADER: "test"},
     ) as client:
         path = "/internal/execution-session/temporary"
+        initial = (await client.post(path, json={**body, "preview": True})).json()
+        body["expectedRevisions"] = {
+            row["queueId"]: row["planRevision"] for row in initial["results"]
+        }
         accepted, rejected = (await client.post(path, json=body)).json()["results"]
         assert accepted["taskId"] and rejected["reason"] == "environment_change_pending"
         preview = (await client.post(path, json={**body, "preview": True})).json()[
@@ -924,6 +913,11 @@ async def test_confirm_can_seal_without_closing_sessions_then_stop_with_same_lea
             assert wrong.status_code == 409
             assert ChangeGate.active.policy == "wait"
             if reject:
+                for wrong_owner in ({"leaseId": "old-lease"}, {"ownerId": "other"}):
+                    stale = await client.post(path + "/abort", json=owner | wrong_owner)
+                    assert stale.status_code == 409
+                    assert ChangeGate.active.lease_id == lease
+                    assert not ChangeGate.accepting
                 abort = await client.post(
                     path + "/abort", json=owner | {"leaseId": lease}
                 )
@@ -1011,7 +1005,94 @@ async def test_cancel_does_not_start_session_shutdown(
         assert response.json() == {
             "instanceId": ChangeGate.instance_id,
             "releasedOwnerId": owner["ownerId"],
+            "accepting": True,
         }
+        replay = await client.post("/api/core/change-drain/abort", json=owner)
+        assert replay.json() == response.json()
     await asyncio.sleep(0)
     sessions.shutdown.assert_not_awaited()
     ChangeGate.check_accepting()
+
+
+@pytest.mark.asyncio
+async def test_batch_control_failures_and_sealed_commit(
+    scheduler, change_client, monkeypatch, tmp_path
+):
+    from app.config.errors import ConfigAggregateError
+    from app.core.plugin import batch_lifecycle
+    from app.plugin.errors import PluginPrecheckError
+
+    app = FastAPI()
+    app.include_router(core_api.router)
+    op = "01K9T1B000A1B2C3D4E5F6G7H8"
+    owner = f"operation:{op}"
+    change = ChangeGate.begin(owner, "wait")
+    body = {
+        "ownerId": owner,
+        "operationId": op,
+        "leaseId": change.lease_id,
+        "instanceId": ChangeGate.instance_id,
+    }
+    path = "/api/core/change-drain"
+    monkeypatch.setattr(core_api.Config, "work_path", tmp_path)
+    query = body | {"lock": "a" * 64, "targets": {}, "installs": {}, "removals": []}
+    async with change_client(app) as client:
+        preview = await client.post(
+            f"{path}/lifecycle", json=query | {"action": "preview"}
+        )
+        assert preview.status_code == 200, preview.text
+        plan = preview.json()
+        check = query | {"action": "check", "digest": plan["digest"]}
+        for patch, code in [
+            ({"instanceId": "another"}, "INSTANCE_CHANGED"),
+            ({"leaseId": "stale"}, "LEASE_CHANGED"),
+            ({"digest": "stale"}, "PLAN_CHANGED"),
+        ]:
+            error = await client.post(f"{path}/lifecycle", json=check | patch)
+            assert error.status_code == 409 and error.json()["detail"]["code"] == code
+        assert (await client.post(f"{path}/lifecycle", json=check)).json() == {
+            "digest": plan["digest"]
+        }
+        monkeypatch.setattr(
+            batch_lifecycle,
+            "_record",
+            lambda _: {
+                "operationId": op,
+                "kind": "online_plugin_batch",
+                "stage": "backing_up",
+                "pluginBatch": {"lifecycle": plan},
+            },
+        )
+        with monkeypatch.context() as patch:
+            patch.setattr(
+                core.Plugin,
+                "_precheck_teardown",
+                AsyncMock(side_effect=PluginPrecheckError("被占用")),
+            )
+            refused = await client.post(
+                f"{path}/backup", json=body | {"planDigest": plan["digest"]}
+            )
+            assert refused.json()["detail"]["code"] == "PLUGIN_BLOCKED"
+            assert refused.json()["detail"]["canSafelyResume"] is True
+        monkeypatch.setattr(
+            config_manager,
+            "flush",
+            AsyncMock(side_effect=ConfigAggregateError([OSError("disk full")])),
+        )
+        error = await client.post(
+            f"{path}/backup", json=body | {"planDigest": plan["digest"]}
+        )
+        assert error.json()["detail"]["code"] == "CONFIG_FLUSH_FAILED"
+        assert error.json()["detail"]["canSafelyResume"] is False
+        assert not ChangeGate.accepting and not ChangeGate.backup_in_progress
+        assert not (tmp_path / "backup").exists()
+
+
+@pytest.mark.asyncio
+async def test_committed_change_cannot_resume(scheduler):
+    owner = "operation:committed"
+    change = ChangeGate.begin(owner, "wait")
+    ChangeGate.commit_lifecycle(owner, change.lease_id)
+    with pytest.raises(ChangeConflict, match="不能撤销"):
+        await ChangeGate.abort_online(owner, change.lease_id)
+    assert not ChangeGate.accepting

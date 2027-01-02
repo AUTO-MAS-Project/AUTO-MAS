@@ -1,11 +1,41 @@
 import { afterEach, expect, it, vi } from 'vite-plus/test'
 import {
   abortApplicationExit,
+  BackupQuitWait,
   prepareApplicationExit,
   readPendingApplicationExit,
 } from './applicationExit'
 
 afterEach(() => vi.unstubAllGlobals())
+
+it('只在等待备份时提示可取消，等待截止或取消后不再请求退出', async () => {
+  vi.useFakeTimers()
+  try {
+    const notify = vi.fn()
+    const wait = new BackupQuitWait(notify)
+    const first = wait.retry()
+    expect(notify).toHaveBeenLastCalledWith(true, true)
+    await vi.advanceTimersByTimeAsync(2000)
+    expect(await first).toBe(true)
+    expect(wait.cancel).toBeUndefined()
+    expect(notify).toHaveBeenLastCalledWith(false, false)
+    const next = wait.retry()
+    expect(notify).toHaveBeenLastCalledWith(true, false)
+    wait.cancel?.()
+    expect(await next).toBe(false)
+    expect(wait.stopped).toBe('cancelled')
+    expect(notify).toHaveBeenLastCalledWith(false, false)
+
+    const bounded = new BackupQuitWait(notify)
+    const pending = bounded.retry()
+    await vi.advanceTimersByTimeAsync(300_000)
+    await pending
+    expect(await bounded.retry()).toBe(false)
+    expect(bounded.stopped).toBe('timeout')
+  } finally {
+    vi.useRealTimers()
+  }
+})
 
 it('缺少完整凭证或地址不在本机时拒绝提交退出', async () => {
   const fetch = vi.fn().mockResolvedValue(Response.json({ prepared: true, instanceId: 'i' }))

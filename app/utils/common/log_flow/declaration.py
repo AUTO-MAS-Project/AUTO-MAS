@@ -22,10 +22,3 @@ class SimpleFlowDeclaration(BaseModel, frozen=True, extra="forbid"):
     report_order: ReportOrder = "first_seen"
     functions: tuple[FunctionRef, ...] = ()
     processor: ProcessorFactorySpec | None = None
-
-
-class GeneralFlowDeclaration(BaseModel, frozen=True, extra="forbid"):
-    """通用脚本 WebUI 的匹配规则和行预处理快照。"""
-
-    patterns: str
-    hooks: str = ""

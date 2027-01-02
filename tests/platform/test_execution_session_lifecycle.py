@@ -26,7 +26,9 @@ windows = pytest.mark.skipif(sys.platform != "win32", reason="Windows 会话")
 
 
 @windows
-@pytest.mark.parametrize("completion", ["event", "connected", "com_error", "timeout"])
+@pytest.mark.parametrize(
+    "completion", ["event", "connected", "com_error", "timeout", "command"]
+)
 def test_viewer_timer_closes_outside_wndproc_and_waits_for_activex(
     monkeypatch, completion
 ):
@@ -39,6 +41,8 @@ def test_viewer_timer_closes_outside_wndproc_and_waits_for_activex(
 
     viewer = object.__new__(module.RdpViewer)
     viewer.preview, viewer.host, viewer.instance = 1, 2, 3
+    viewer.thread_timer = 7
+    viewer.embedded = False
     viewer.closing = viewer._tick_due = viewer._disconnect_seen = False
     viewer.active_object = None
     viewer.event_queue = queue.SimpleQueue()
@@ -69,7 +73,12 @@ def test_viewer_timer_closes_outside_wndproc_and_waits_for_activex(
     viewer.events = SimpleNamespace(disconnect=detach_events)
 
     def get_message(pointer, *args):
-        pointer._obj.message = module.WM_TIMER
+        assert not pointer._obj.message, "应在下一条消息前处理本次唤醒"
+        if completion == "command":
+            pointer._obj.message = module.WM_HOST_COMMAND
+        else:
+            pointer._obj.message = module.WM_TIMER
+            pointer._obj.wParam = viewer.thread_timer
         return 1
 
     def peek_message(pointer, *args):
@@ -83,8 +92,10 @@ def test_viewer_timer_closes_outside_wndproc_and_waits_for_activex(
         nonlocal inside
         inside = True
         try:
-            if pointer._obj.message == module.WM_TIMER:
-                viewer.on_message(viewer.preview, module.WM_TIMER, 1, 0)
+            if pointer._obj.message in (module.WM_TIMER, module.WM_HOST_COMMAND):
+                assert (
+                    not pointer._obj.hWnd
+                )  # real thread timer survives HWND destruction
                 assert calls == []  # timer handler never invokes tick/close
             else:
                 calls.append("disconnect_callback")
@@ -454,8 +465,10 @@ async def test_change_gate_waits_for_session_shutdown(monkeypatch):
 
 @windows
 @pytest.mark.asyncio
+@pytest.mark.parametrize("normal_exit", [False, True])
 async def test_worker_cancelled_wait_retains_job_and_terminates_descendants(
     monkeypatch,
+    normal_exit,
 ):
     monkeypatch.setattr(
         "app.execution_session.child_session.worker.PipeStream", lambda pipe: pipe
@@ -465,7 +478,7 @@ async def test_worker_cancelled_wait_retains_job_and_terminates_descendants(
     from app.execution_session.child_session.worker import Worker, supervised_workers
 
     exe = getattr(sys, "_base_executable", sys.executable)
-    code = "import sys,subprocess,time;input();p=subprocess.Popen([sys.executable,'-c','import time;time.sleep(20)']);print(p.pid,flush=True);time.sleep(20)"
+    code = "import sys,subprocess,time;input();p=subprocess.Popen([sys.executable,'-c','import time;time.sleep(20)']);print(p.pid,flush=True);input()"
     proc = await asyncio.create_subprocess_exec(exe, "-c", code, stdin=-1, stdout=-1)
     worker = None
     try:
@@ -476,9 +489,14 @@ async def test_worker_cancelled_wait_retains_job_and_terminates_descendants(
         assert {pid, proc.pid} <= supervised_workers(ready.session_id)
         with pytest.raises(TimeoutError):
             await asyncio.wait_for(worker.wait(), 0.02)
-        await worker.terminate()
-        assert await asyncio.wait_for(worker.wait(), 5) == 1
-        assert await worker.wait() == 1
+        if normal_exit:
+            proc.stdin.write(b"exit\n")
+            await proc.stdin.drain()
+        else:
+            await worker.terminate()
+        expected = 0 if normal_exit else 1
+        assert await asyncio.wait_for(worker.wait(), 5) == expected
+        assert await worker.wait() == expected
         assert not supervised_workers(ready.session_id)
         for _ in range(100):
             if not psutil.pid_exists(pid):
@@ -514,42 +532,95 @@ def test_inventory_excludes_login_and_supervised_processes(monkeypatch):
 
 
 @windows
+@pytest.mark.parametrize(
+    ("options", "suppressed"),
+    [
+        ({}, False),
+        ({"suppressStartupApps": False}, False),
+        ({"suppressStartupApps": True}, True),
+        ({"suppressStartupApps": True, "adoptSessionId": 42}, False),
+    ],
+)
+def test_startup_suppression_only_for_opted_in_new_session(
+    monkeypatch, tmp_path, options, suppressed
+):
+    from app.execution_session.child_session import host, startup_guard
+
+    registry = {}
+    monkeypatch.setattr(
+        host, "StartupAppsLogonGuard", startup_guard.StartupAppsLogonGuard
+    )
+    monkeypatch.setattr(startup_guard, "login_time", lambda: 0)
+    monkeypatch.setattr(
+        startup_guard.shell, "SHGetFolderPath", lambda *_: str(tmp_path)
+    )
+    monkeypatch.setattr(startup_guard, "_read", lambda path, name: registry.get(name))
+    monkeypatch.setattr(
+        startup_guard,
+        "_write",
+        lambda path, name, value: registry.update({name: value}),
+    )
+    monkeypatch.setattr(
+        host.credentials, "current_identity", lambda: ("account", "sid")
+    )
+    monkeypatch.setattr(host, "child_session", lambda: options.get("adoptSessionId"))
+
+    def open_viewer(credential):
+        assert ("DisableCurrentUserRun" in registry) is suppressed
+
+    monkeypatch.setattr(
+        host,
+        "RdpViewer",
+        lambda **kw: SimpleNamespace(parent_session=1, open=open_viewer),
+    )
+    instance = host.Host(tmp_path)
+    instance.report = lambda *args, **kwargs: None
+    instance.connect(
+        {"resolution": "1080p", "bounds": [0, 0, 100, 100], **options},
+        None,
+        3389,
+        auth_mode="passwordless",
+    )
+
+
+@windows
 def test_guard_recovery_cas_and_login_grace(monkeypatch, tmp_path):
     from app.execution_session.child_session import startup_guard as g
 
     registry = {}
 
-    def write(hive, path, name, value):
-        assert hive == "user"
+    def write(path, name, value):
         if value is None:
             registry.pop((path, name), None)
         else:
             registry[path, name] = value
 
-    monkeypatch.setattr(g, "current_identity", lambda: ("fixture", "sid"))
     monkeypatch.setattr(g, "_write", write)
-    monkeypatch.setattr(g, "_read", lambda hive, path, name: registry.get((path, name)))
+    monkeypatch.setattr(g, "_read", lambda path, name: registry.get((path, name)))
     monkeypatch.setattr(g.shell, "SHGetFolderPath", lambda *_: str(tmp_path))
     monkeypatch.setattr(g, "login_time", g.time.time)
     log = []
     guard = g.StartupAppsLogonGuard(
-        False, lambda event, **fields: log.append(fields["reason"])
+        lambda event, **fields: log.append(fields["reason"])
     )
     guard.begin()
     assert not registry and log == ["primary_logon_grace"]
     monkeypatch.setattr(g, "login_time", lambda: 0)
     (tmp_path / "launch.lnk").touch()
+    (tmp_path / "disabled.lnk").touch()
     (tmp_path / "desktop.ini").touch()
-    task = SimpleNamespace(Enabled=True)
-    monkeypatch.setattr(g, "_tasks", lambda: {"fixture": task})
+    disabled_value = [3, g.base64.b64encode(b"\x03" + b"\x00" * 11).decode()]
+    registry[g._FOLDER, "disabled.lnk"] = disabled_value
     guard.begin()
-    assert not task.Enabled
     assert len(g.base64.b64decode(registry[g._FOLDER, "launch.lnk"][1])) == 12
+    assert registry[g._FOLDER, "disabled.lnk"] == disabled_value
     assert (g._FOLDER, "desktop.ini") not in registry
     registry[g._CLICK, "DisableClickToDo"] = [4, 0]
-    g.StartupAppsLogonGuard(False, lambda *a, **kw: None).restore_pending()
-    assert task.Enabled
-    assert registry == {(g._CLICK, "DisableClickToDo"): [4, 0]}
+    g.StartupAppsLogonGuard(lambda *a, **kw: None).restore_pending()
+    assert registry == {
+        (g._CLICK, "DisableClickToDo"): [4, 0],
+        (g._FOLDER, "disabled.lnk"): disabled_value,
+    }
 
 
 @pytest.mark.asyncio
@@ -666,36 +737,149 @@ def test_startup_guard_does_not_write_without_backup(monkeypatch, tmp_path):
     from app.execution_session.child_session import startup_guard as guard
 
     monkeypatch.setattr(guard, "login_time", lambda: 0)
-    monkeypatch.setattr(guard, "current_identity", lambda: ("fixture", "sid"))
     monkeypatch.setattr(guard.shell, "SHGetFolderPath", lambda *_: str(tmp_path))
     monkeypatch.setattr(guard, "_read", lambda *args: None)
     paths = []
 
-    def denied(hive, path, *args):
-        paths.append((hive, path))
+    def denied(path, *args):
+        paths.append(path)
         raise PermissionError
 
     monkeypatch.setattr(guard, "_write", denied)
-    g = guard.StartupAppsLogonGuard(True, lambda *a, **kw: None)
+    g = guard.StartupAppsLogonGuard(lambda *a, **kw: None)
     g.begin()
-    assert set(paths) == {("machine", guard._JOURNAL)}
+    assert paths == [guard._JOURNAL]
 
 
 @windows
-def test_attach_restores_owner_on_failure():
+def test_attach_restores_owner_on_failure(monkeypatch):
     from unittest.mock import Mock
 
     from app.execution_session.child_session.viewer import RdpViewer
 
     viewer = object.__new__(RdpViewer)
-    viewer.owner = None
+    viewer.owner = viewer.owner_process = None
+    monkeypatch.setattr(
+        "app.execution_session.child_session.viewer._preview_owner", lambda _: Mock()
+    )
     viewer.bounds = (1, 2, 3, 4)
     viewer.window_state = "hidden"
+    viewer._embed = Mock()
+    viewer._park = Mock()
     viewer.set_window_state = Mock(side_effect=OSError)
     with pytest.raises(OSError):
         viewer.attach(10, (0, 0, 5, 6))
     assert viewer.owner is None
     assert viewer.bounds == (1, 2, 3, 4)
+
+
+@windows
+@pytest.mark.parametrize(
+    "rollback", ["ok", "refused", "wrong_parent", "old_owner_exited"]
+)
+def test_failed_reparent_restores_actual_hwnd_before_acknowledging_stale_detach(
+    monkeypatch, rollback
+):
+    from unittest.mock import Mock
+
+    from app.execution_session.child_session import host
+    from app.execution_session.child_session import viewer as module
+
+    viewer = object.__new__(module.RdpViewer)
+    old, new = Mock(), Mock()
+    viewer.owner, viewer.owner_process, viewer.attachment_id = 10, old, "A"
+    viewer.bounds, viewer.window_state, viewer.embedded = (1, 2, 3, 4), "visible", True
+    viewer.preview, viewer.iconic, viewer.show, viewer.report = (
+        30,
+        lambda _: False,
+        Mock(),
+        Mock(),
+    )
+    original_bounds = viewer.bounds
+    parent = 10
+    changes = []
+    blocked = True
+
+    def set_parent(hwnd, target):
+        nonlocal parent
+        assert hwnd == viewer.preview
+        previous = parent
+        changes.append(target)
+        if target == 10 and blocked:
+            if rollback in {"refused", "old_owner_exited"}:
+                raise OSError("fixture rollback refused")
+            if rollback == "wrong_parent":
+                return previous  # simulate an unconfirmed result; the native parent remains B
+        parent = target
+        return previous
+
+    def move(hwnd, _, *args):
+        if parent == 20:
+            raise OSError("fixture positioning B failed after SetParent(B)")
+        assert parent == 10 and tuple(args[:4]) == original_bounds
+        return True
+
+    def native(_dll, name, *_signature):
+        return {
+            "SetParent": set_parent,
+            "GetParent": lambda _: parent,
+            "SetWindowLongW": lambda *_: 1,
+            "IsWindow": lambda _: True,
+        }[name]
+
+    viewer.move = move
+    viewer._park = lambda: viewer._embed(False)  # replace monitor geometry only
+    monkeypatch.setattr(module, "bind", native)
+    monkeypatch.setattr(module, "_preview_owner", lambda _: new)
+    wait = Mock(return_value=258)
+    monkeypatch.setattr(module.win32event, "WaitForSingleObject", wait)
+    h = object.__new__(host.Host)
+    h.viewer = viewer
+    h.report = Mock()
+    attach = {
+        "action": "attach",
+        "owner": 20,
+        "bounds": [2, 3, 4, 5],
+        "attachmentId": "B",
+    }
+    detach_b = {"action": "detach", "attachmentId": "B"}
+    if rollback == "ok":
+        with pytest.raises(OSError, match="positioning B"):
+            h.command(attach)
+    else:
+        with pytest.raises(module.PreviewReparentUnconfirmed):
+            h.command(attach)
+        assert parent == 20
+        with pytest.raises(module.PreviewReparentUnconfirmed):
+            h.command(detach_b)
+        h.report.assert_not_called()
+        new.Close.assert_not_called()
+        # A alone cannot authorize closing B's uncertain native transport.
+        wait.side_effect = lambda process, _: 0 if process is old else 258
+        assert not viewer.owner_exited()
+        if rollback != "old_owner_exited":
+            wait.side_effect = None
+        blocked = False
+    h.command(detach_b)
+    h.report.assert_called_once_with("view_ok", applied=False)
+    assert changes[:3] == [None, 20, 10]
+    new.Close.assert_called_once()
+    old.Close.assert_not_called()
+    if rollback == "old_owner_exited":
+        assert parent is None and viewer.owner_process is None
+        assert viewer.window_state == "hidden" and viewer.attachment_id is None
+        assert not viewer.owner_exited()  # parked task carrier stays alive
+        return
+    assert parent == 10
+    assert (viewer.owner, viewer.bounds, viewer.window_state, viewer.attachment_id) == (
+        10,
+        original_bounds,
+        "visible",
+        "A",
+    )
+    wait.return_value = module.win32event.WAIT_OBJECT_0
+    assert viewer.owner_exited()
+    wait.assert_called_with(old, 0)
 
 
 @windows
@@ -750,7 +934,7 @@ def test_host_eof_releases_viewer_without_logging_off(monkeypatch):
     instance.tick = lambda: instance.command({"action": "eof"})
     logoff = Mock()
     monkeypatch.setattr(host_mod, "logoff_ready_session", logoff)
-    monkeypatch.setattr(host_mod, "threading", SimpleNamespace(Thread=Mock()))
+    monkeypatch.setattr(host_mod.threading, "Thread", Mock())
 
     instance.run()
 
@@ -758,67 +942,6 @@ def test_host_eof_releases_viewer_without_logging_off(monkeypatch):
     logoff.assert_not_called()
     assert instance.viewer is None and instance.session_id is None
     instance.report.assert_called_with("state", state="idle")
-
-
-@windows
-def test_startup_guard_elevated_recovers_user_journal_safely_and_drops_missing_task(
-    monkeypatch,
-):
-    import json
-
-    from app.execution_session.child_session import startup_guard as g
-
-    registry = {
-        ("user", g._POLICY, "DisableCurrentUserRun"): [4, 1],
-        ("machine", g._POLICY, "DisableLocalMachineRun"): [4, 1],
-        ("user", g._JOURNAL, "sid"): [
-            1,
-            json.dumps(
-                [
-                    {
-                        "hive": "user",
-                        "path": g._POLICY,
-                        "name": "DisableCurrentUserRun",
-                        "previous": None,
-                        "applied": [4, 1],
-                    },
-                    # 模拟非提权 HKCU 日志被篡改企图改写 HKLM：必须被拒绝。
-                    {
-                        "hive": "machine",
-                        "path": g._POLICY,
-                        "name": "DisableLocalMachineRun",
-                        "previous": None,
-                        "applied": [4, 1],
-                    },
-                    # 已卸载的计划任务不再无限阻塞恢复。
-                    {"task": r"\RemovedApp", "previous": True, "applied": False},
-                ]
-            ),
-        ],
-    }
-
-    def write(hive, path, name, value):
-        if value is None:
-            registry.pop((hive, path, name), None)
-        else:
-            registry[hive, path, name] = value
-
-    monkeypatch.setattr(g, "current_identity", lambda: ("fixture", "sid"))
-    monkeypatch.setattr(g, "_write", write)
-    monkeypatch.setattr(
-        g, "_read", lambda hive, path, name: registry.get((hive, path, name))
-    )
-    monkeypatch.setattr(g, "_tasks", lambda: {})
-    warnings = []
-    guard = g.StartupAppsLogonGuard(
-        True, lambda event, **fields: warnings.append(fields["reason"])
-    )
-    assert guard.restore_pending() is False
-    # 合法的 HKCU 项已恢复，被篡改的 HKLM 项未被写入，缺失任务已丢弃。
-    assert ("user", g._POLICY, "DisableCurrentUserRun") not in registry
-    assert registry["machine", g._POLICY, "DisableLocalMachineRun"] == [4, 1]
-    assert "task_missing" in warnings
-    assert "restore_incomplete" in warnings
 
 
 @windows
@@ -841,3 +964,71 @@ def test_inventory_checks_baseline_before_windows_shell_access(monkeypatch):
 
     monkeypatch.setattr(inventory, "_windows_shell", shell_check)
     assert inventory.unmanaged_processes(7, {12: 99}) == ("notepad.exe",)
+
+
+@windows
+@pytest.mark.asyncio
+async def test_spawn_local_worker_closes_job_on_delete_and_wait_failure(
+    tmp_path, monkeypatch
+):
+    from unittest.mock import AsyncMock, Mock
+
+    from app.execution_session import windows_session
+    from app.execution_session.child_session import worker as worker_mod
+    from app.execution_session.errors import SessionCleanupUnconfirmed
+    from app.execution_session.types import WorkerLaunchSpec
+
+    pipe = SimpleNamespace(Close=Mock())
+    job_handle = SimpleNamespace(Close=Mock())
+    proc_handle = SimpleNamespace(Close=Mock())
+    created: list[worker_mod.Worker] = []
+    real_close = worker_mod.Worker._close_handles
+
+    class FakeWorker:
+        def __init__(self, session, pid, handle_pipe, *, log=None):
+            self.session = session
+            self.pid = pid
+            self.job = job_handle
+            self.handle = proc_handle
+            self._closed = False
+            with worker_mod._workers_lock:
+                worker_mod._workers.add(self)
+            created.append(self)
+
+        terminate = AsyncMock()
+        wait = AsyncMock(side_effect=TimeoutError("still running"))
+
+        def _close_handles(self):
+            real_close(self)
+
+    folder = SimpleNamespace(DeleteTask=Mock(side_effect=RuntimeError("delete failed")))
+    monkeypatch.setattr(windows_session, "verify_local_login", lambda *a, **kw: None)
+    monkeypatch.setattr(
+        worker_mod, "create_executor_pipe", lambda *a, **kw: ("pipe", pipe)
+    )
+    monkeypatch.setattr(
+        worker_mod,
+        "run_executor",
+        lambda *a, **kw: (folder, "task-reg"),
+    )
+    monkeypatch.setattr(worker_mod, "_try_connect_pipe", lambda _: True)
+    monkeypatch.setattr(worker_mod, "client_pid", lambda *a, **kw: 4321)
+    monkeypatch.setattr(worker_mod, "Worker", FakeWorker)
+
+    spec = WorkerLaunchSpec(
+        python=tmp_path / "python.exe",
+        source_root=tmp_path,
+        work_path=tmp_path,
+        data_path=tmp_path,
+        cwd=tmp_path,
+    )
+    with pytest.raises(
+        SessionCleanupUnconfirmed, match="local_worker_start_cleanup_unverified"
+    ):
+        await worker_mod.spawn(ready, spec, local_worker_sid="S-1-5-21-test")
+
+    assert len(created) == 1
+    assert created[0] not in worker_mod._workers
+    job_handle.Close.assert_called_once()
+    proc_handle.Close.assert_called_once()
+    pipe.Close.assert_called_once()

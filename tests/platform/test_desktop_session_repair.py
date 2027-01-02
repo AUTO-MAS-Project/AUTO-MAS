@@ -315,9 +315,7 @@ def test_environment_repair_finishes_before_connection(
             }
         )
         assert reports[-1] == ("state", {"state": "connected", "sessionId": 42})
-        assert not (
-            tmp_path / "config" / "desktop-session" / "credentials.json"
-        ).exists()
+        assert not (tmp_path / "config" / "setting.yaml").exists()
     else:
         with pytest.raises(host.RepairError, match="environment_recheck_failed"):
             instance.command({"action": "repair", "approvedRepairs": ["child_enabled"]})
@@ -455,7 +453,6 @@ def test_home_connection_failure_keeps_only_verified_credentials(
     from app.execution_session.child_session import host
 
     reports = []
-    saved = []
 
     def validate(_):
         if not password_valid:
@@ -486,11 +483,6 @@ def test_home_connection_failure_keeps_only_verified_credentials(
         host.credentials, "current_identity", lambda: ("account", "sid")
     )
     monkeypatch.setattr(host.credentials, "validate", validate)
-    monkeypatch.setattr(
-        host.credentials,
-        "save",
-        lambda _, account, choice: saved.append((account, choice)),
-    )
     instance = host.Host(tmp_path)
     instance.report_environment = lambda _: None
     instance.report = lambda event, **fields: reports.append((event, fields))
@@ -505,14 +497,13 @@ def test_home_connection_failure_keeps_only_verified_credentials(
 
     if password_valid:
         instance.command(command)
-        assert saved == [
-            ("account", host.credentials.LoginChoice("password", "test-password"))
-        ]
+        assert ("credential_verified", {}) in reports
+        assert "test-password" not in str(reports)
         assert reports[-1][1]["code"] == "rdp_home_compatibility"
     else:
         with pytest.raises(host.credentials.CredentialError, match="password_invalid"):
             instance.command(command)
-        assert not saved
+        assert all(event != "credential_verified" for event, _ in reports)
         assert instance.viewer is None
 
 
@@ -525,11 +516,6 @@ def test_automatic_connection_keeps_password_prompt_available(
     from winerror import ERROR_LOGON_FAILURE
 
     from app.execution_session.child_session import host
-
-    credential_path = tmp_path / "config" / "desktop-session" / "credentials.json"
-    if saved_password:
-        credential_path.parent.mkdir(parents=True)
-        credential_path.write_text('{"account": "AA=="}', encoding="utf-8")
 
     def reject_outdated_password(*_):
         assert saved_password
@@ -566,6 +552,7 @@ def test_automatic_connection_keeps_password_prompt_available(
     instance.command(
         {
             "action": "connect",
+            "savedLogin": {"account": "AA=="} if saved_password else {},
             "mode": "proxy",
             "resolution": "1080p",
             "owner": "1",
@@ -574,10 +561,7 @@ def test_automatic_connection_keeps_password_prompt_available(
     )
 
     assert reports[-1][1]["code"] == "rdp_authentication_failed"
-    if saved_password:
-        assert credential_path.read_text() == '{"account": "AA=="}'
-    else:
-        assert not credential_path.exists()
+    assert all(event != "credential_verified" for event, _ in reports)
 
 
 def test_security_event_matches_current_local_rdp_attempt():
@@ -621,7 +605,66 @@ def test_security_event_matches_current_local_rdp_attempt():
     )
 
 
+def test_preview_recovers_behind_chromium_without_pointer_input(monkeypatch):
+    from app.execution_session.child_session import viewer as module
+
+    viewer = module.RdpViewer(
+        port=0,
+        size=(1920, 1080),
+        owner=None,
+        bounds=(0, 0, 800, 450),
+        report=lambda *args, **kwargs: None,
+        tick=lambda: None,
+        on_connected=lambda: None,
+    )
+    viewer.owner, viewer.preview, viewer.host = 10, 11, 12
+    viewer.embedded = True
+    viewer.window_state = "visible"
+    viewer.phase = "connected"
+    order = [13, 11]
+    redraws = []
+
+    def window_class(hwnd, name, size):
+        name.value = "Chrome_RenderWidgetHostHWND"
+        return len(name.value)
+
+    def move(hwnd, after, x, y, width, height, flags):
+        assert flags & module.SWP_NOACTIVATE
+        order.remove(hwnd)
+        order.insert(0, hwnd)
+        return True
+
+    def get_message(pointer, *args):
+        pointer._obj.message = module.WM_TIMER
+        pointer._obj.wParam = viewer.thread_timer
+        return 1
+
+    functions = {
+        "GetMessageW": get_message,
+        "GetWindow": lambda hwnd, _: 13 if order[0] == 13 else None,
+        "GetClassNameW": window_class,
+        "GetForegroundWindow": lambda: 99,
+        "RedrawWindow": lambda hwnd, *_: redraws.append(hwnd) or True,
+    }
+    monkeypatch.setattr(
+        module, "bind", lambda dll, name, *args: functions.get(name, lambda *args: 0)
+    )
+    viewer.move = move
+    viewer.tick = lambda: viewer.sample_input()
+    ticks = iter([False, False, True])
+    viewer.pump_until(lambda: next(ticks))
+    assert order == [11, 13]
+    assert redraws == [viewer.host]
+
+
 def test_parked_preview_can_change_windows_without_reconnecting(monkeypatch):
+    from unittest.mock import Mock
+
+    # Fake HWNDs are deliberate: keep this attachment test off the real desktop.
+    monkeypatch.setattr(
+        "app.execution_session.child_session.viewer._preview_owner",
+        lambda _hwnd: Mock(),
+    )
     from app.execution_session.child_session.viewer import RdpViewer
 
     viewer = RdpViewer(
@@ -713,3 +756,80 @@ def test_repair_result_logs_information_without_undo_record_id(tmp_path, capsys)
     assert json.loads(line.split(" ", 2)[-1])["pendingReboot"] == {
         key: pending[key] for key in ("status", "reason", "changes")
     }
+
+
+@pytest.mark.parametrize(
+    "process_gone,window_gone,expected",
+    [(False, False, False), (True, False, True), (False, True, True)],
+)
+def test_preview_watches_only_its_attached_owner(
+    monkeypatch, process_gone, window_gone, expected
+):
+    from app.execution_session.child_session import viewer as module
+
+    class ProcessHandle:
+        pass
+
+    instance = object.__new__(module.RdpViewer)
+    instance.owner = 42
+    instance.owner_process = None
+    assert (
+        not instance.owner_exited()
+    )  # headless execution is still owned by the backend
+    original = instance.owner_process = ProcessHandle()
+
+    def wait(handle, timeout):
+        assert handle is original and timeout == 0
+        return (
+            module.win32event.WAIT_OBJECT_0
+            if process_gone
+            else module.win32event.WAIT_TIMEOUT
+        )
+
+    monkeypatch.setattr(module.win32event, "WaitForSingleObject", wait)
+    monkeypatch.setattr(
+        module, "bind", lambda *args: lambda hwnd: hwnd == 42 and not window_gone
+    )
+    assert instance.owner_exited() == expected
+
+
+def test_late_detach_from_old_window_preserves_current_view(monkeypatch):
+    from unittest.mock import Mock
+
+    from app.execution_session.child_session.host import Host
+
+    instance = object.__new__(Host)
+    instance.viewer = Mock(attachment_id="new-window")
+    instance.report = Mock()
+    instance.command({"action": "detach", "attachmentId": "old-window"})
+    instance.viewer.detach.assert_not_called()
+    instance.report.assert_called_once_with("view_ok", applied=False)
+    for action in ("detach", "window", "volume", "bounds"):
+        instance.report.reset_mock()
+        instance.command({"action": action})
+        instance.report.assert_called_once_with("view_ok", applied=False)
+    instance.viewer.detach.assert_not_called()
+    instance.command({"action": "detach", "attachmentId": "new-window"})
+    instance.viewer.detach.assert_called_once()
+    assert instance.viewer.attachment_id is None
+
+
+def test_takeover_precedes_auth_and_rechecks_child(tmp_path, monkeypatch):
+    from app.execution_session.child_session import host
+
+    children = iter([7, 7, 8])
+    checked = []
+    reports = []
+    monkeypatch.setattr(host, "child_session", lambda: next(children))
+    monkeypatch.setattr(host.credentials, "current_identity", lambda: ("user", "sid"))
+    monkeypatch.setattr(host.credentials, "validate", lambda _: checked.append(True))
+    instance = host.Host(tmp_path)
+    instance.report = lambda event, **fields: reports.append(fields)
+    instance.connect({}, "test-only", 3389)
+    assert reports[-1]["code"] == "existing_child_session"
+    assert reports[-1]["existingSessionId"] == 7
+    assert not checked
+    instance.connect({"adoptSessionId": 7}, "test-only", 3389)
+    assert checked == [True]
+    assert reports[-1]["code"] == "session_changed"
+    assert instance.viewer is None

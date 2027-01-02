@@ -1,0 +1,36 @@
+/* 主页面的尺寸只在这里定义，表面颜色、圆角和阴影沿用主题 token。 */
+:root {
+  --app-page-gutter: 32px;
+  --app-page-title-size: 28px;
+  --app-page-title-line-height: 36px;
+  --app-page-title-weight: 600;
+  --app-page-header-height: 48px;
+  --app-page-header-gap: 16px;
+  --app-page-content-gap: 16px;
+  --app-page-content-padding: 16px;
+  --app-page-card-header-height: 56px;
+  --app-page-card-header-padding-block: 12px;
+  --app-page-card-title-size: 16px;
+  --app-page-card-title-line-height: 24px;
+  --app-page-card-title-weight: 600;
+  --app-page-surface-border-width: 1px;
+  --app-page-surface-border-color: var(--ant-color-border-secondary);
+  --app-page-surface-radius: var(--ant-border-radius-lg);
+  --app-page-surface-shadow: var(--ant-box-shadow-tertiary);
+  /* 表面内部的分隔线。带背景图的外观下会换成不依赖皮肤边框色的线，见 appearanceSurfaces.css。 */
+  --app-page-divider-color: var(--ant-color-border-secondary);
+  /* 第二主题色：给压在表面上读的字用（页面标题、文档链接），主题色本身常常只够当按钮底色，
+     当文字对比度不够。外观包可以用 tokens.colorSecondary 指定（useTheme 写到根元素上），
+     没指定时取主题色往正文色靠一半。 */
+  --app-theme-secondary-color: color-mix(
+    in srgb,
+    var(--ant-color-primary) 55%,
+    var(--ant-color-text)
+  );
+}
+
+@media (max-width: 768px) {
+  :root {
+    --app-page-content-padding: 12px;
+  }
+}

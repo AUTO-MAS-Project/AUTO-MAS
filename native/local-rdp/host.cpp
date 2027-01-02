@@ -56,7 +56,22 @@ bool set_protocol_output() {
     return _dup2(_fileno(stderr), _fileno(stdout)) == 0;
 }
 
+struct ProcessHandleCloser {
+    void operator()(void* handle) const { CloseHandle(handle); }
+};
+using ProcessHandle = std::unique_ptr<void, ProcessHandleCloser>;
+
+ProcessHandle window_process(HWND window, DWORD expected_pid) {
+    ProcessHandle process(OpenProcess(SYNCHRONIZE, FALSE, expected_pid));
+    DWORD actual_pid = 0;
+    GetWindowThreadProcessId(window, &actual_pid);
+    if (!process || !actual_pid || actual_pid != expected_pid ||
+        WaitForSingleObject(process.get(), 0) != WAIT_TIMEOUT) return {};
+    return process;
+}
+
 struct Host {
+    ProcessHandle attached_owner;
     HWND owner = nullptr;
     DWORD host_session = 0;
     std::string view_command;
@@ -220,7 +235,10 @@ struct Host {
     }
 
     bool move_view(HWND next, DWORD expected_pid) {
+        ProcessHandle next_owner;
         if (next) {
+            next_owner = window_process(next, expected_pid);
+            if (!next_owner) return false;
             DWORD actual_pid = 0;
             DWORD next_session = 0;
             GetWindowThreadProcessId(next, &actual_pid);
@@ -240,6 +258,7 @@ struct Host {
             return false;
         }
         owner = next;
+        attached_owner = std::move(next_owner);
         client_width = 0;
         client_height = 0;
         if (next) {
@@ -346,7 +365,8 @@ LRESULT CALLBACK window_proc(HWND window, UINT message, WPARAM wparam, LPARAM lp
     switch (message) {
         case WM_TIMER: {
             DWORD available = 0;
-            if ((host->owner && !IsWindow(host->owner)) ||
+            if ((host->attached_owner && WaitForSingleObject(host->attached_owner.get(), 0) != WAIT_TIMEOUT) ||
+                (host->owner && !IsWindow(host->owner)) ||
                 !PeekNamedPipe(GetStdHandle(STD_INPUT_HANDLE), nullptr, 0,
                                nullptr, &available, nullptr)) {
                 PostQuitMessage(0);
@@ -459,6 +479,13 @@ int run() {
         return 1;
     }
 
+    if (host.owner) {
+        host.attached_owner = window_process(host.owner, parent_pid);
+        if (!host.attached_owner) {
+            emit("error", "预览所属进程已退出");
+            return 1;
+        }
+    }
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     const auto instance = GetModuleHandleW(nullptr);
     WNDCLASSW klass{};

@@ -18,7 +18,7 @@ from app.execution_session import (
 )
 from app.execution_session.child_session import session_identity
 from app.execution_session.child_session.provider import ChildSessionProvider
-from app.execution_session.errors import SessionUnavailable
+from app.execution_session.errors import SessionCleanupUnconfirmed, SessionUnavailable
 from app.execution_session.lifecycle_log import lifecycle_scope
 from app.execution_session.types import (
     CloseResult,
@@ -35,6 +35,97 @@ class _WinError(OSError):
     def __init__(self, code: int) -> None:
         super().__init__("mock Win32 error")
         self.winerror = code
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "sample,closed",
+    [
+        (_WinError(7022), True),
+        ((7, 43, 0), True),
+        ((7, 42, 8), False),
+        ((7, 0, 8), False),
+        (_WinError(5), False),
+    ],
+)
+async def test_quit_rechecks_original_login_after_idle_logoff_timeout(
+    monkeypatch, confirmation_clock, sample, closed
+):
+    manager = ExecutionSessionManager(recheck_timeout=0)
+    provider = ChildSessionProvider()
+    monkeypatch.setattr(
+        provider, "probe_environment", lambda: EnvironmentProbeResult(True)
+    )
+    monkeypatch.setattr(provider, "ensure_ready", AsyncMock(return_value=_READY))
+    manager.register(provider)
+    lease = await manager.acquire_session_lease(_TARGET, for_task=True)
+    lease.release()
+    monkeypatch.setattr(session_identity, "_context", lambda: (1, 7, "test-owner"))
+    monkeypatch.setattr(session_identity, "_read_login", Mock(return_value=_LOGIN))
+    monkeypatch.setattr(session_identity, "_query", Mock(return_value=(7, 42, 8)))
+    logoff = Mock()
+    monkeypatch.setattr(session_identity, "_logoff", logoff)
+    with pytest.raises(SessionCleanupUnconfirmed, match="logoff_unconfirmed"):
+        await manager.settle_idle()
+    assert manager.cleanup_pending(_TARGET)
+
+    # 退出会取消后台复查；原登录已结束时，完整身份查询可能已不可用。
+    manager.prepare_quit()
+    context = Mock(side_effect=SessionUnavailable("close_unverified"))
+    monkeypatch.setattr(session_identity, "_context", context)
+    query = Mock()
+    if isinstance(sample, OSError):
+        query.side_effect = sample
+    else:
+        query.return_value = sample
+    monkeypatch.setattr(session_identity, "_query", query)
+    if closed:
+        await manager.shutdown()
+        assert not manager.active
+        context.assert_not_called()
+    else:
+        with pytest.raises(SessionCleanupUnconfirmed, match="close_unverified"):
+            await manager.shutdown()
+        assert manager.cleanup_pending(_TARGET)
+    logoff.assert_called_once_with(7)
+
+
+@pytest.mark.asyncio
+async def test_idle_logoff_query_failure_still_rechecks_until_login_ends(
+    monkeypatch, confirmation_clock
+):
+    manager = ExecutionSessionManager(recheck_interval=0, recheck_timeout=1)
+    provider = ChildSessionProvider()
+    monkeypatch.setattr(
+        provider, "probe_environment", lambda: EnvironmentProbeResult(True)
+    )
+    monkeypatch.setattr(provider, "ensure_ready", AsyncMock(return_value=_READY))
+    manager.register(provider)
+    lease = await manager.acquire_session_lease(_TARGET, for_task=True)
+    lease.release()
+    monkeypatch.setattr(session_identity, "_context", lambda: (1, 7, "test-owner"))
+    monkeypatch.setattr(session_identity, "_read_login", Mock(return_value=_LOGIN))
+    logoff = Mock()
+    monkeypatch.setattr(session_identity, "_logoff", logoff)
+
+    def observe(*_args):
+        if confirmation_clock() >= session_identity._LOGOFF_DOWN_CONFIRM_SECONDS:
+            raise _WinError(5)
+        return (7, 42, 8)
+
+    monkeypatch.setattr(session_identity, "_query", observe)
+    with pytest.raises(SessionCleanupUnconfirmed, match="close_unverified"):
+        await manager.settle_idle()
+    assert manager.cleanup_pending(_TARGET)
+    monkeypatch.setattr(session_identity, "_query", Mock(side_effect=_WinError(7022)))
+    try:
+        async with asyncio.timeout(1):
+            while manager.active:
+                await asyncio.sleep(0)
+        assert not manager.cleanup_pending(_TARGET)
+        logoff.assert_called_once_with(7)
+    finally:
+        manager.prepare_quit()
 
 
 @pytest.fixture
@@ -324,8 +415,9 @@ def test_user_query_not_found_is_not_a_missing_session(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_passive_manual_shutdown_does_not_start_logoff_verification(
-    monkeypatch, close_diagnostics
+@pytest.mark.parametrize("explicit_logoff", [False, True])
+async def test_manual_shutdown_respects_explicit_logoff_authorization(
+    monkeypatch, close_diagnostics, explicit_logoff
 ):
     manager = ExecutionSessionManager()
     provider = ChildSessionProvider()
@@ -338,25 +430,35 @@ async def test_passive_manual_shutdown_does_not_start_logoff_verification(
         pass
     assert manager.control_mode(_TARGET) == "manual"
 
-    context = Mock()
-    logoff = Mock()
-    query = Mock()
-    monkeypatch.setattr(session_identity, "_context", context)
-    monkeypatch.setattr(session_identity, "_logoff", logoff)
-    monkeypatch.setattr(session_identity, "_query", query)
-    await manager.shutdown()
+    logoff = Mock(return_value=CloseResult(True))
+    monkeypatch.setattr(
+        "app.execution_session.child_session.provider.logoff_ready_session", logoff
+    )
+    await manager.shutdown(mode="logoff" if explicit_logoff else None)
     assert not manager.active
-    context.assert_not_called()
-    logoff.assert_not_called()
-    query.assert_not_called()
-    rows = [await asyncio.to_thread(close_diagnostics.get, True, 2) for _ in range(4)]
-    assert [row["event"] for row in rows] == [
-        "session_close_begin",
-        "session_close_plan",
-        "session_logoff_not_requested",
-        "session_close_result",
-    ]
-    assert rows[-1]["mode"] == "disconnect"
+    if explicit_logoff:
+        logoff.assert_called_once_with(_READY)
+        rows = [
+            await asyncio.to_thread(close_diagnostics.get, True, 2) for _ in range(3)
+        ]
+        assert [row["event"] for row in rows] == [
+            "session_close_begin",
+            "session_close_plan",
+            "session_close_result",
+        ]
+        assert rows[-1]["mode"] == "logoff"
+    else:
+        logoff.assert_not_called()
+        rows = [
+            await asyncio.to_thread(close_diagnostics.get, True, 2) for _ in range(4)
+        ]
+        assert [row["event"] for row in rows] == [
+            "session_close_begin",
+            "session_close_plan",
+            "session_logoff_not_requested",
+            "session_close_result",
+        ]
+        assert rows[-1]["mode"] == "disconnect"
 
 
 def test_login_ready_cannot_inherit_the_hosts_sid_for_another_user(monkeypatch):

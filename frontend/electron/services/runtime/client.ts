@@ -66,6 +66,8 @@ const FAIL_SETTLE_GRACE_MS = 2_000
 /** 诊断只记录命令类型，不把版本、路径或任意参数写入阶段记录。 */
 const DIAGNOSTIC_COMMANDS = new Set([
   'operation lease',
+  'operation identity',
+  'operation prune-backups',
   'operation latest-backup',
   'operation restore-backup',
   'operation discard-candidate',
@@ -76,11 +78,13 @@ const DIAGNOSTIC_COMMANDS = new Set([
   'operation recover',
   'operation settle',
   'version',
+  'mirror resolve',
   'doctor',
   'bootstrap',
   'repair',
   'cleanup',
   'workspace check',
+  'workspace stage',
   'workspace sync',
   'workspace recover',
   'environment ensure',
@@ -224,6 +228,8 @@ export interface RuntimeSuperviseOptions extends RuntimeRunOptions {
 }
 
 export interface RuntimeShutdownOptions {
+  /** 本次优雅关闭预算，只向声明扩展能力的监督器发送。 */
+  shutdownTimeoutSeconds?: number
   /** 等待最终 result 与进程退出的超时，超时才 kill。 */
   timeoutMs?: number
 }
@@ -257,7 +263,9 @@ export interface RuntimeSolverInput {
   hostDependencies: string[]
   hostConstraints?: string[]
   requirements: string[]
+  allowSdkRanges?: boolean
   sdkPinnedPackages?: string[]
+  excludedPackages?: string[]
   excludedVersions?: Record<string, string[]>
   stagedSourceDir?: string
   sources?: RuntimeSolverSource[]
@@ -758,13 +766,15 @@ class RuntimeSession {
     }
   }
 
-  sendControl(command: RuntimeControlKind): string {
+  sendControl(command: RuntimeControlKind, shutdownTimeoutSeconds?: number): string {
     const commandId = createCommandId()
     const payload: RuntimeControlCommand = {
       protocol: RUNTIME_PROTOCOL_VERSION,
       command,
       commandId,
     }
+    if (command === 'shutdown' && this.helloEvent?.capabilities.includes('stdin.shutdown.timeout'))
+      payload.shutdownTimeoutSeconds = shutdownTimeoutSeconds
 
     const stdin = this.child.stdin
     if (!stdin || stdin.destroyed || stdin.writableEnded) {
@@ -789,7 +799,11 @@ class RuntimeSession {
   }
 
   /** 停止本次持有的进程；完成只代表已收到 close，不改写 Runtime 的提交结果。 */
-  stop(command: 'cancel' | 'shutdown' | null, timeoutMs: number): Promise<void> {
+  stop(
+    command: 'cancel' | 'shutdown' | null,
+    timeoutMs: number,
+    shutdownTimeoutSeconds?: number
+  ): Promise<void> {
     if (this.stopFlight) return this.stopFlight
     this.stopFlight = (async () => {
       if (command) {
@@ -798,7 +812,7 @@ class RuntimeSession {
             hello.capabilities.includes(`stdin.${command}`) &&
             !(command === 'cancel' && this.cancelSent)
           ) {
-            this.sendControl(command)
+            this.sendControl(command, shutdownTimeoutSeconds)
           }
         }
         if (this.helloEvent) requestStop(this.helloEvent)
@@ -1116,6 +1130,7 @@ export class RuntimeClient extends EventEmitter {
 
   /** 租约单独占用标准输入，普通任务取消或结束都不能提前释放它。 */
   async acquireOperationLock(onLost: () => void) {
+    let acquired = false
     let resolve!: () => void
     let reject!: (error: unknown) => void
     const ready = new Promise<void>((ok, fail) => {
@@ -1127,7 +1142,10 @@ export class RuntimeClient extends EventEmitter {
       ['operation', 'lease'],
       {
         onState: e => {
-          if (e.status === 'running' && e.details?.locked === true) resolve()
+          if (e.status === 'running' && e.details?.locked === true) {
+            acquired = true
+            resolve()
+          }
         },
       },
       this
@@ -1136,23 +1154,33 @@ export class RuntimeClient extends EventEmitter {
     const ended = session.completion.then(
       r => {
         if (!closing) {
-          onLost()
-          reject(new Error(r.result.message || '启动操作锁已释放'))
+          // 未持锁就退出时由调用方决定是否重试；持锁后失联必须立即停止当前操作。
+          if (acquired) onLost()
+          reject(
+            Object.assign(new Error(r.result.message || '启动操作锁已释放'), {
+              code: !r.protocolErrors.length && r.result.retryable ? r.code : undefined,
+            })
+          )
         }
       },
       error => {
         if (!closing) {
-          onLost()
+          if (acquired) onLost()
           reject(error)
         }
       }
     )
     await ready
-    return async () => {
-      closing = true
-      session.child.stdin.end()
-      await ended
-    }
+    // 使用同一租约的 hello，避免暖启动额外拉起 version 进程。
+    const { capabilities } = await session.hello
+    return Object.assign(
+      async () => {
+        closing = true
+        session.child.stdin.end()
+        await ended
+      },
+      { capabilities }
+    )
   }
 
   baselineDigest(options?: RuntimeRunOptions): Promise<RuntimeRunResult> {
@@ -1235,7 +1263,7 @@ export class RuntimeClient extends EventEmitter {
       options
     )
     const evidence =
-      run.code === 'DEPENDENCY_UNSOLVABLE'
+      run.code === 'DEPENDENCY_UNSOLVABLE' || run.result.details.outcome === 'query_incomplete'
         ? await readSolveEvidence(this.options.appRoot, options.operationId)
         : undefined
     const conflictReport = candidateConflictReport(
@@ -1247,7 +1275,8 @@ export class RuntimeClient extends EventEmitter {
         `auto-mas-core==${options.solverInput.target.sdkVersion}`,
         ...options.solverInput.hostDependencies,
         ...(options.solverInput.hostConstraints ?? []),
-      ]
+      ],
+      options.solverInput?.excludedPackages
     )
     return conflictReport ? { ...run, conflictReport } : run
   }
@@ -1319,7 +1348,10 @@ export class RuntimeClient extends EventEmitter {
       status: () => session.sendControl('status'),
       cancel: () => session.sendControl('cancel'),
       kill: signal => session.kill(signal),
-      shutdown: async ({ timeoutMs = DEFAULT_SHUTDOWN_TIMEOUT_MS } = {}) => {
+      shutdown: async ({
+        timeoutMs = DEFAULT_SHUTDOWN_TIMEOUT_MS,
+        shutdownTimeoutSeconds,
+      } = {}) => {
         if (!canShutdown) {
           // 调用方按契约只信 hello 宣告的能力：没宣告 stdin.shutdown 就不发命令，
           // 也不白等超时，直接走强制结束这条退路。
@@ -1329,7 +1361,7 @@ export class RuntimeClient extends EventEmitter {
           await session.stop(null, 0)
           return session.completion
         }
-        await session.stop('shutdown', timeoutMs)
+        await session.stop('shutdown', timeoutMs, shutdownTimeoutSeconds)
         return session.completion
       },
     }

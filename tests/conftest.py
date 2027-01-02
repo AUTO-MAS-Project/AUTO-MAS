@@ -6,6 +6,10 @@ from pathlib import Path
 
 # 默认只收集宿主测试。真实配套批次必须显式指定 tests/plugin_acceptance。
 collect_ignore = ["plugin_acceptance"]
+pytest_plugins = ["tests.support.config_loopback"]
+
+# 测试运行不写入仓库 debug/app.log，避免大量模拟故障淹没开发启动日志。
+os.environ.setdefault("AUTO_MAS_DISABLE_FILE_LOG", "1")
 
 root = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(root / "plugins/auto_mas_core/src"))
@@ -13,6 +17,13 @@ sys.path.insert(0, str(root / "plugins/auto_mas_core/src"))
 import pytest  # noqa: E402 - 插件源码路径须在加载测试依赖前登记。
 
 from app.config import config_manager  # noqa: E402
+from tests.support.windows_startup import isolated_windows_startup  # noqa: E402
+
+
+@pytest.fixture(autouse=True)
+def isolated_startup(monkeypatch):
+    with isolated_windows_startup(monkeypatch):
+        yield
 
 
 @pytest.fixture(scope="session", autouse=True)
@@ -91,6 +102,9 @@ def isolated_app_paths(tmp_path, monkeypatch):
     monkeypatch.setattr(Config, "install_path", tmp_path)
     for attribute, directory in {
         "config_path": "config",
+        "cache_path": "cache",
+        "state_path": "state",
+        "backup_path": "backup",
         "temp_path": "temp",
         "data_path": "data",
         "debug_path": "debug",

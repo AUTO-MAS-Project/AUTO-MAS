@@ -18,14 +18,17 @@ import type { ConfigBackupRestoreOut } from '../models/ConfigBackupRestoreOut';
 import type { ConfigUpdateOut } from '../models/ConfigUpdateOut';
 import type { CoreUpgradePrecheckIn } from '../models/CoreUpgradePrecheckIn';
 import type { CoreUpgradePrecheckOut } from '../models/CoreUpgradePrecheckOut';
-import type { DetectProjectIn } from '../models/DetectProjectIn';
-import type { DetectProjectOut } from '../models/DetectProjectOut';
+import type { CountdownFinishIn } from '../models/CountdownFinishIn';
 import type { DispatchIn } from '../models/DispatchIn';
 import type { DownloadAcquireIn } from '../models/DownloadAcquireIn';
 import type { DownloadAcquireOut } from '../models/DownloadAcquireOut';
 import type { DownloadListIn } from '../models/DownloadListIn';
 import type { DownloadListOut } from '../models/DownloadListOut';
 import type { DownloadOut } from '../models/DownloadOut';
+import type { DownloadOverviewOut } from '../models/DownloadOverviewOut';
+import type { DownloadRateLimitIn } from '../models/DownloadRateLimitIn';
+import type { DownloadRateLimitOut } from '../models/DownloadRateLimitOut';
+import type { DownloadReferenceIn } from '../models/DownloadReferenceIn';
 import type { DownloadReleaseIn } from '../models/DownloadReleaseIn';
 import type { DownloadRequest } from '../models/DownloadRequest';
 import type { FluxdownDetectOut } from '../models/FluxdownDetectOut';
@@ -56,8 +59,8 @@ import type { HistorySearchOut } from '../models/HistorySearchOut';
 import type { HomeResourceStagesOut } from '../models/HomeResourceStagesOut';
 import type { I18nLocalesOut } from '../models/I18nLocalesOut';
 import type { I18nMessagesOut } from '../models/I18nMessagesOut';
-import type { ImportProjectIn } from '../models/ImportProjectIn';
 import type { InfoOut } from '../models/InfoOut';
+import type { MirrorProbeIn } from '../models/MirrorProbeIn';
 import type { NoticeOut } from '../models/NoticeOut';
 import type { NotifyChannelsOut } from '../models/NotifyChannelsOut';
 import type { OutBase } from '../models/OutBase';
@@ -80,9 +83,6 @@ import type { PluginConfigGetOut } from '../models/PluginConfigGetOut';
 import type { PluginConfigUpdateIn } from '../models/PluginConfigUpdateIn';
 import type { PluginConfigUpdateOut } from '../models/PluginConfigUpdateOut';
 import type { PluginGameDevicesIn } from '../models/PluginGameDevicesIn';
-import type { PluginInstallationGetIn } from '../models/PluginInstallationGetIn';
-import type { PluginInstallationOut } from '../models/PluginInstallationOut';
-import type { PluginInstallationRestartIn } from '../models/PluginInstallationRestartIn';
 import type { PluginPlanOptionsIn } from '../models/PluginPlanOptionsIn';
 import type { PluginRegistryGetIn } from '../models/PluginRegistryGetIn';
 import type { PluginRegistryGetOut } from '../models/PluginRegistryGetOut';
@@ -114,12 +114,9 @@ import type { ScriptGetOut } from '../models/ScriptGetOut';
 import type { ScriptLockIn } from '../models/ScriptLockIn';
 import type { ScriptLockOut } from '../models/ScriptLockOut';
 import type { ScriptReorderIn } from '../models/ScriptReorderIn';
-import type { ScriptShareInspectIn } from '../models/ScriptShareInspectIn';
 import type { ScriptStatusOverviewOut } from '../models/ScriptStatusOverviewOut';
-import type { ScriptTemplateImportIn } from '../models/ScriptTemplateImportIn';
 import type { ScriptTypesOut } from '../models/ScriptTypesOut';
 import type { ScriptUpdateIn } from '../models/ScriptUpdateIn';
-import type { ScriptUploadIn } from '../models/ScriptUploadIn';
 import type { SettingGetOut } from '../models/SettingGetOut';
 import type { SettingMirrorCdkIn } from '../models/SettingMirrorCdkIn';
 import type { SettingMirrorCdkOut } from '../models/SettingMirrorCdkOut';
@@ -127,16 +124,19 @@ import type { SettingUpdateIn } from '../models/SettingUpdateIn';
 import type { ShareAppearanceCategoryIn } from '../models/ShareAppearanceCategoryIn';
 import type { ShareAppearanceCoverIn } from '../models/ShareAppearanceCoverIn';
 import type { ShareAppearanceCoverOut } from '../models/ShareAppearanceCoverOut';
-import type { ShareAppearanceDescriptionIn } from '../models/ShareAppearanceDescriptionIn';
-import type { ShareAppearanceDescriptionOut } from '../models/ShareAppearanceDescriptionOut';
 import type { ShareAppearanceMineOut } from '../models/ShareAppearanceMineOut';
 import type { ShareAppearanceUploadIn } from '../models/ShareAppearanceUploadIn';
 import type { ShareAppearanceUploadOut } from '../models/ShareAppearanceUploadOut';
 import type { ShareAppearanceUploadsOut } from '../models/ShareAppearanceUploadsOut';
 import type { ShareAuthStatusOut } from '../models/ShareAuthStatusOut';
-import type { ShareInspectOut } from '../models/ShareInspectOut';
-import type { ShareTemplateListIn } from '../models/ShareTemplateListIn';
-import type { ShareTemplateListOut } from '../models/ShareTemplateListOut';
+import type { ShareCategoriesOut } from '../models/ShareCategoriesOut';
+import type { ShareFileDescriptionIn } from '../models/ShareFileDescriptionIn';
+import type { ShareFileDescriptionOut } from '../models/ShareFileDescriptionOut';
+import type { ShareFileIn } from '../models/ShareFileIn';
+import type { ShareFilesIn } from '../models/ShareFilesIn';
+import type { ShareFilesOut } from '../models/ShareFilesOut';
+import type { ShareVersionsOut } from '../models/ShareVersionsOut';
+import type { StoragePruneIn } from '../models/StoragePruneIn';
 import type { TaskboardArchiveIn } from '../models/TaskboardArchiveIn';
 import type { TaskboardDoneAtIn } from '../models/TaskboardDoneAtIn';
 import type { TaskboardSelectionIn } from '../models/TaskboardSelectionIn';
@@ -161,8 +161,6 @@ import type { ToolGetIn } from '../models/ToolGetIn';
 import type { ToolGetOut } from '../models/ToolGetOut';
 import type { ToolListOut } from '../models/ToolListOut';
 import type { ToolUpdateIn } from '../models/ToolUpdateIn';
-import type { UniversalPlanStateIn } from '../models/UniversalPlanStateIn';
-import type { UniversalPlanStateOut } from '../models/UniversalPlanStateOut';
 import type { UserConfigDirIn } from '../models/UserConfigDirIn';
 import type { UserConfigDirOut } from '../models/UserConfigDirOut';
 import type { UserCreateIn } from '../models/UserCreateIn';
@@ -522,81 +520,6 @@ export class Service {
         });
     }
     /**
-     * Get Plugin Installation
-     * 读取本次市场安装的持久结果，后端业务初始化失败时也允许查询。
-     * @param requestBody
-     * @param locale
-     * @returns PluginInstallationOut Successful Response
-     * @throws ApiError
-     */
-    public static getPluginInstallationApiPluginInstallationGetPost(
-        requestBody: PluginInstallationGetIn,
-        locale: 'zh-CN' | 'zh-TW' | 'en-US' | 'ja-JP' | 'de-DE' | 'sv-SE' = 'zh-CN',
-    ): CancelablePromise<PluginInstallationOut> {
-        return __request(OpenAPI, {
-            method: 'POST',
-            url: '/api/plugin/installation/get',
-            query: {
-                'locale': locale,
-            },
-            body: requestBody,
-            mediaType: 'application/json',
-            errors: {
-                422: `Validation Error`,
-            },
-        });
-    }
-    /**
-     * Prepare Plugin Installation Restart
-     * 业务忙时保持等待；空闲后取得重启资格并暂停新任务和插件命令。
-     * @param requestBody
-     * @param locale
-     * @returns PluginInstallationOut Successful Response
-     * @throws ApiError
-     */
-    public static preparePluginInstallationRestartApiPluginInstallationRestartPost(
-        requestBody: PluginInstallationRestartIn,
-        locale: 'zh-CN' | 'zh-TW' | 'en-US' | 'ja-JP' | 'de-DE' | 'sv-SE' = 'zh-CN',
-    ): CancelablePromise<PluginInstallationOut> {
-        return __request(OpenAPI, {
-            method: 'POST',
-            url: '/api/plugin/installation/restart',
-            query: {
-                'locale': locale,
-            },
-            body: requestBody,
-            mediaType: 'application/json',
-            errors: {
-                422: `Validation Error`,
-            },
-        });
-    }
-    /**
-     * Resume After Plugin Installation Restart
-     * 前端未能重启后端时归还资格，候选环境继续保留。
-     * @param requestBody
-     * @param locale
-     * @returns OutBase Successful Response
-     * @throws ApiError
-     */
-    public static resumeAfterPluginInstallationRestartApiPluginInstallationResumePost(
-        requestBody: PluginInstallationRestartIn,
-        locale: 'zh-CN' | 'zh-TW' | 'en-US' | 'ja-JP' | 'de-DE' | 'sv-SE' = 'zh-CN',
-    ): CancelablePromise<OutBase> {
-        return __request(OpenAPI, {
-            method: 'POST',
-            url: '/api/plugin/installation/resume',
-            query: {
-                'locale': locale,
-            },
-            body: requestBody,
-            mediaType: 'application/json',
-            errors: {
-                422: `Validation Error`,
-            },
-        });
-    }
-    /**
      * Get Background Task
      * 读取任务执行状态和近期终态。
      * @param requestBody
@@ -709,6 +632,186 @@ export class Service {
         return __request(OpenAPI, {
             method: 'POST',
             url: '/api/download/release',
+            body: requestBody,
+            mediaType: 'application/json',
+            errors: {
+                422: `Validation Error`,
+            },
+        });
+    }
+    /**
+     * Get Download Overview
+     * 全局悬浮下载中心聚合接口：一次返回全部任务、汇总速率、限速配置、镜像健康与存储占用。
+     * @returns DownloadOverviewOut Successful Response
+     * @throws ApiError
+     */
+    public static getDownloadOverviewApiDownloadOverviewGet(): CancelablePromise<DownloadOverviewOut> {
+        return __request(OpenAPI, {
+            method: 'GET',
+            url: '/api/download/overview',
+        });
+    }
+    /**
+     * Promote Download
+     * 将后台预下载任务立刻提权为前台全速下载（解除预下载限速）。
+     * @param requestBody
+     * @returns OutBase Successful Response
+     * @throws ApiError
+     */
+    public static promoteDownloadApiDownloadPromotePost(
+        requestBody: DownloadReferenceIn,
+    ): CancelablePromise<OutBase> {
+        return __request(OpenAPI, {
+            method: 'POST',
+            url: '/api/download/promote',
+            body: requestBody,
+            mediaType: 'application/json',
+            errors: {
+                422: `Validation Error`,
+            },
+        });
+    }
+    /**
+     * Cancel Download
+     * 从全局下载中心安全取消指定任务并确认停写。
+     * @param requestBody
+     * @returns OutBase Successful Response
+     * @throws ApiError
+     */
+    public static cancelDownloadApiDownloadCancelPost(
+        requestBody: DownloadReferenceIn,
+    ): CancelablePromise<OutBase> {
+        return __request(OpenAPI, {
+            method: 'POST',
+            url: '/api/download/cancel',
+            body: requestBody,
+            mediaType: 'application/json',
+            errors: {
+                422: `Validation Error`,
+            },
+        });
+    }
+    /**
+     * Retry Download
+     * 重试已失败或已取消的下载任务。
+     * @param requestBody
+     * @returns OutBase Successful Response
+     * @throws ApiError
+     */
+    public static retryDownloadApiDownloadRetryPost(
+        requestBody: DownloadReferenceIn,
+    ): CancelablePromise<OutBase> {
+        return __request(OpenAPI, {
+            method: 'POST',
+            url: '/api/download/retry',
+            body: requestBody,
+            mediaType: 'application/json',
+            errors: {
+                422: `Validation Error`,
+            },
+        });
+    }
+    /**
+     * Clear Finished Downloads
+     * 清理已完成且无活跃占用的下载记录。
+     * @returns DownloadOverviewOut Successful Response
+     * @throws ApiError
+     */
+    public static clearFinishedDownloadsApiDownloadClearFinishedPost(): CancelablePromise<DownloadOverviewOut> {
+        return __request(OpenAPI, {
+            method: 'POST',
+            url: '/api/download/clear-finished',
+        });
+    }
+    /**
+     * Get Download Settings
+     * 读取当前后台预下载限速配置。
+     * @returns DownloadRateLimitOut Successful Response
+     * @throws ApiError
+     */
+    public static getDownloadSettingsApiDownloadSettingsGet(): CancelablePromise<DownloadRateLimitOut> {
+        return __request(OpenAPI, {
+            method: 'GET',
+            url: '/api/download/settings',
+        });
+    }
+    /**
+     * Update Download Settings
+     * 持久化并热更新后台预下载限速配置；先落盘成功再生效，避免重启回退旧值。
+     * @param requestBody
+     * @returns DownloadRateLimitOut Successful Response
+     * @throws ApiError
+     */
+    public static updateDownloadSettingsApiDownloadSettingsPost(
+        requestBody: DownloadRateLimitIn,
+    ): CancelablePromise<DownloadRateLimitOut> {
+        return __request(OpenAPI, {
+            method: 'POST',
+            url: '/api/download/settings',
+            body: requestBody,
+            mediaType: 'application/json',
+            errors: {
+                422: `Validation Error`,
+            },
+        });
+    }
+    /**
+     * Get Mirrors Status
+     * 返回当前网络指纹下的全部镜像指标、熔断状态与分模式推荐得分。
+     * @returns DownloadOverviewOut Successful Response
+     * @throws ApiError
+     */
+    public static getMirrorsStatusApiDownloadMirrorsStatusGet(): CancelablePromise<DownloadOverviewOut> {
+        return __request(OpenAPI, {
+            method: 'GET',
+            url: '/api/download/mirrors/status',
+        });
+    }
+    /**
+     * Probe Mirrors
+     * 触发当前网络指纹下的全镜像轻量并发测速（Mirror 酱绝不带 CDK）。
+     * @param requestBody
+     * @returns DownloadOverviewOut Successful Response
+     * @throws ApiError
+     */
+    public static probeMirrorsApiDownloadMirrorsProbePost(
+        requestBody?: (MirrorProbeIn | null),
+    ): CancelablePromise<DownloadOverviewOut> {
+        return __request(OpenAPI, {
+            method: 'POST',
+            url: '/api/download/mirrors/probe',
+            body: requestBody,
+            mediaType: 'application/json',
+            errors: {
+                422: `Validation Error`,
+            },
+        });
+    }
+    /**
+     * Get Download Storage
+     * 返回成品缓存池与共享基线池的磁盘占用汇总。
+     * @returns DownloadOverviewOut Successful Response
+     * @throws ApiError
+     */
+    public static getDownloadStorageApiDownloadStorageGet(): CancelablePromise<DownloadOverviewOut> {
+        return __request(OpenAPI, {
+            method: 'GET',
+            url: '/api/download/storage',
+        });
+    }
+    /**
+     * Prune Download Storage
+     * 按需清理成品缓存池与/或共享基线池。
+     * @param requestBody
+     * @returns DownloadOverviewOut Successful Response
+     * @throws ApiError
+     */
+    public static pruneDownloadStorageApiDownloadStoragePrunePost(
+        requestBody: StoragePruneIn,
+    ): CancelablePromise<DownloadOverviewOut> {
+        return __request(OpenAPI, {
+            method: 'POST',
+            url: '/api/download/storage/prune',
             body: requestBody,
             mediaType: 'application/json',
             errors: {
@@ -1157,15 +1260,11 @@ export class Service {
         });
     }
     /**
-     * 获取星塔旅人活动数据（官网公告）
+     * 获取星塔旅人活动数据（StellaBase）
      * 取回星塔旅人的活动一览。
      *
-     * 数据取自国服官网的活动公告：官网 CMS 不放开跨域、也认 Referer，所以由后端
-     * 取回并按公告正文里的开放时间整理成与其它游戏一致的形状。
-     *
-     * 官网取不到、或者这一次一篇活动公告都没识别出来时，改用 SRA 托管的那份顶上：
-     * 对方的抓取在它自己的服务器上完成，用户本机到不了官网也能看到活动。那份数据没有
-     * 分类，按本模块给星塔旅人定的判据补一个，否则前端的横幅与常驻分组会全落空。
+     * 使用 StellaBase 中文日历中的活动时间和对应封面；取不到时使用 SRA 备用数据。
+     * 同时返回实际来源名称与链接，供主页标注。
      *
      * Returns:
      * InfoOut: ``{"activities": [...]}``；两处都取不到时返回 ``code=500`` 的错误信封。
@@ -1382,44 +1481,6 @@ export class Service {
         });
     }
     /**
-     * 从通用脚本的项目提示导入项目
-     * @param requestBody
-     * @returns OutBase Successful Response
-     * @throws ApiError
-     */
-    public static importHintedProjectApiScriptsProjectHintImportPost(
-        requestBody: ImportProjectIn,
-    ): CancelablePromise<OutBase> {
-        return __request(OpenAPI, {
-            method: 'POST',
-            url: '/api/scripts/project-hint/import',
-            body: requestBody,
-            mediaType: 'application/json',
-            errors: {
-                422: `Validation Error`,
-            },
-        });
-    }
-    /**
-     * 检查通用脚本目录是否能导入为项目
-     * @param requestBody
-     * @returns DetectProjectOut Successful Response
-     * @throws ApiError
-     */
-    public static detectHintedProjectApiScriptsProjectHintDetectPost(
-        requestBody: DetectProjectIn,
-    ): CancelablePromise<DetectProjectOut> {
-        return __request(OpenAPI, {
-            method: 'POST',
-            url: '/api/scripts/project-hint/detect',
-            body: requestBody,
-            mediaType: 'application/json',
-            errors: {
-                422: `Validation Error`,
-            },
-        });
-    }
-    /**
      * 查询账号
      * @param requestBody
      * @returns UserGetOut Successful Response
@@ -1603,63 +1664,6 @@ export class Service {
         return __request(OpenAPI, {
             method: 'POST',
             url: '/api/scripts/webhook/delete',
-            body: requestBody,
-            mediaType: 'application/json',
-            errors: {
-                422: `Validation Error`,
-            },
-        });
-    }
-    /**
-     * 从配置中心导入托管配置
-     * @param requestBody
-     * @returns OutBase Successful Response
-     * @throws ApiError
-     */
-    public static importScriptFromWebApiScriptsImportWebPost(
-        requestBody: ScriptTemplateImportIn,
-    ): CancelablePromise<OutBase> {
-        return __request(OpenAPI, {
-            method: 'POST',
-            url: '/api/scripts/import/web',
-            body: requestBody,
-            mediaType: 'application/json',
-            errors: {
-                422: `Validation Error`,
-            },
-        });
-    }
-    /**
-     * 分享前检查托管配置中的隐私风险
-     * @param requestBody
-     * @returns ShareInspectOut Successful Response
-     * @throws ApiError
-     */
-    public static inspectScriptShareApiScriptsShareInspectPost(
-        requestBody: ScriptShareInspectIn,
-    ): CancelablePromise<ShareInspectOut> {
-        return __request(OpenAPI, {
-            method: 'POST',
-            url: '/api/scripts/share/inspect',
-            body: requestBody,
-            mediaType: 'application/json',
-            errors: {
-                422: `Validation Error`,
-            },
-        });
-    }
-    /**
-     * 分享托管配置到配置中心
-     * @param requestBody
-     * @returns OutBase Successful Response
-     * @throws ApiError
-     */
-    public static uploadScriptToWebApiScriptsUploadWebPost(
-        requestBody: ScriptUploadIn,
-    ): CancelablePromise<OutBase> {
-        return __request(OpenAPI, {
-            method: 'POST',
-            url: '/api/scripts/Upload/web',
             body: requestBody,
             mediaType: 'application/json',
             errors: {
@@ -1889,25 +1893,6 @@ export class Service {
         return __request(OpenAPI, {
             method: 'POST',
             url: '/api/plan/order',
-            body: requestBody,
-            mediaType: 'application/json',
-            errors: {
-                422: `Validation Error`,
-            },
-        });
-    }
-    /**
-     * 查询通用脚本计划表已配置的日期
-     * @param requestBody
-     * @returns UniversalPlanStateOut Successful Response
-     * @throws ApiError
-     */
-    public static getUniversalPlanStateApiPlanUniversalStatePost(
-        requestBody: UniversalPlanStateIn,
-    ): CancelablePromise<UniversalPlanStateOut> {
-        return __request(OpenAPI, {
-            method: 'POST',
-            url: '/api/plan/universal-state',
             body: requestBody,
             mediaType: 'application/json',
             errors: {
@@ -2522,6 +2507,25 @@ export class Service {
         });
     }
     /**
+     * 立即结束本轮自动启动倒计时
+     * @param requestBody
+     * @returns OutBase Successful Response
+     * @throws ApiError
+     */
+    public static finishCountdownApiDispatchCountdownFinishPost(
+        requestBody: CountdownFinishIn,
+    ): CancelablePromise<OutBase> {
+        return __request(OpenAPI, {
+            method: 'POST',
+            url: '/api/dispatch/countdown/finish',
+            body: requestBody,
+            mediaType: 'application/json',
+            errors: {
+                422: `Validation Error`,
+            },
+        });
+    }
+    /**
      * 中止任务
      * @param requestBody
      * @returns OutBase Successful Response
@@ -2876,26 +2880,7 @@ export class Service {
         });
     }
     /**
-     * 获取配置中心已发布的通用脚本配置
-     * @param requestBody
-     * @returns ShareTemplateListOut Successful Response
-     * @throws ApiError
-     */
-    public static listShareTemplatesApiShareTemplatesPost(
-        requestBody: ShareTemplateListIn,
-    ): CancelablePromise<ShareTemplateListOut> {
-        return __request(OpenAPI, {
-            method: 'POST',
-            url: '/api/share/templates',
-            body: requestBody,
-            mediaType: 'application/json',
-            errors: {
-                422: `Validation Error`,
-            },
-        });
-    }
-    /**
-     * 获取配置中心授权状态
+     * 获取AUTO-MAS 数据中心授权状态
      * @returns ShareAuthStatusOut Successful Response
      * @throws ApiError
      */
@@ -2906,7 +2891,7 @@ export class Service {
         });
     }
     /**
-     * 发起配置中心浏览器授权
+     * 发起AUTO-MAS 数据中心浏览器授权
      * @returns ShareAuthStatusOut Successful Response
      * @throws ApiError
      */
@@ -2917,18 +2902,67 @@ export class Service {
         });
     }
     /**
-     * 轮询配置中心授权结果
+     * 退出本机数据中心账号
      * @returns ShareAuthStatusOut Successful Response
      * @throws ApiError
      */
-    public static pollShareAuthApiShareAuthPollPost(): CancelablePromise<ShareAuthStatusOut> {
+    public static logoutShareAuthApiShareAuthLogoutPost(): CancelablePromise<ShareAuthStatusOut> {
         return __request(OpenAPI, {
             method: 'POST',
-            url: '/api/share/auth/poll',
+            url: '/api/share/auth/logout',
         });
     }
     /**
-     * 取消等待中的配置中心授权
+     * 获取数据中心项目的资源分类
+     * @returns ShareCategoriesOut Successful Response
+     * @throws ApiError
+     */
+    public static listShareCategoriesApiShareFilesCategoriesPost(): CancelablePromise<ShareCategoriesOut> {
+        return __request(OpenAPI, {
+            method: 'POST',
+            url: '/api/share/files/categories',
+        });
+    }
+    /**
+     * 分页查询本人共享的资源
+     * @param requestBody
+     * @returns ShareFilesOut Successful Response
+     * @throws ApiError
+     */
+    public static listShareFilesApiShareFilesMinePost(
+        requestBody: ShareFilesIn,
+    ): CancelablePromise<ShareFilesOut> {
+        return __request(OpenAPI, {
+            method: 'POST',
+            url: '/api/share/files/mine',
+            body: requestBody,
+            mediaType: 'application/json',
+            errors: {
+                422: `Validation Error`,
+            },
+        });
+    }
+    /**
+     * 查看本人共享资源的版本记录及审核意见
+     * @param requestBody
+     * @returns ShareVersionsOut Successful Response
+     * @throws ApiError
+     */
+    public static listShareVersionsApiShareFilesVersionsPost(
+        requestBody: ShareFileIn,
+    ): CancelablePromise<ShareVersionsOut> {
+        return __request(OpenAPI, {
+            method: 'POST',
+            url: '/api/share/files/versions',
+            body: requestBody,
+            mediaType: 'application/json',
+            errors: {
+                422: `Validation Error`,
+            },
+        });
+    }
+    /**
+     * 取消等待中的AUTO-MAS 数据中心授权
      * @returns ShareAuthStatusOut Successful Response
      * @throws ApiError
      */
@@ -2939,7 +2973,7 @@ export class Service {
         });
     }
     /**
-     * 上传外观包到分享站
+     * 上传外观包到AUTO-MAS 数据中心
      * @param requestBody
      * @returns ShareAppearanceUploadOut Successful Response
      * @throws ApiError
@@ -2977,7 +3011,7 @@ export class Service {
         });
     }
     /**
-     * 获取当前账号在分享站上的全部外观
+     * 获取当前账号在AUTO-MAS 数据中心上的全部外观
      * @param requestBody
      * @returns ShareAppearanceMineOut Successful Response
      * @throws ApiError
@@ -3015,17 +3049,17 @@ export class Service {
         });
     }
     /**
-     * 修改自己外观的描述
+     * 修改自己共享的资源描述
      * @param requestBody
-     * @returns ShareAppearanceDescriptionOut Successful Response
+     * @returns ShareFileDescriptionOut Successful Response
      * @throws ApiError
      */
-    public static updateMyShareAppearanceDescriptionApiShareAppearanceDescriptionPost(
-        requestBody: ShareAppearanceDescriptionIn,
-    ): CancelablePromise<ShareAppearanceDescriptionOut> {
+    public static updateMyShareFileDescriptionApiShareFilesDescriptionPost(
+        requestBody: ShareFileDescriptionIn,
+    ): CancelablePromise<ShareFileDescriptionOut> {
         return __request(OpenAPI, {
             method: 'POST',
-            url: '/api/share/appearance/description',
+            url: '/api/share/files/description',
             body: requestBody,
             mediaType: 'application/json',
             errors: {

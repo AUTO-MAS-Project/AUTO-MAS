@@ -13,7 +13,9 @@ import type {
   ApplicationExitReason,
   OwnedAutomaticApplicationExit,
 } from '../services/applicationExit'
+import type { DesktopSessionQuitPolicy } from '../services/desktopSessionProtocol'
 import { getLogger } from '../services/logger'
+import { beginMainFeature } from '../services/featureAnalytics'
 import { prepareCoreUpgrade } from '../services/runtimeUpgradePreparation'
 import { reportPluginBatchRepair, stopAppUpdateForShutdown } from './appUpdateHandlers'
 import type { RuntimeBinaryAlignResult } from '../services/runtimeBinaryService'
@@ -67,6 +69,7 @@ const isRetryAction = (value: unknown): value is RuntimeUpdateRetryAction =>
 let initService: InitializationService | null = null
 let initializationWindow: BrowserWindow | null = null
 let runtimeBinaryUpdating = false
+let requestStartupPlan: (() => void) | undefined
 
 /**
  * 向发起 IPC 调用的渲染进程回推事件。
@@ -112,20 +115,22 @@ export function startDesktopStartup(
     version: string
     initializedVersion?: string
     autoUpdate: boolean
+    autoStart?: boolean
   },
   onPlan?: () => void
 ) {
+  if (onPlan) requestStartupPlan = onPlan
   return reportPluginBatchRepair(() =>
     getInitService().startDesktopStartup(preferences, progress => {
-      if (progress.startupPlan) onPlan?.()
+      if (progress.startupPlan) requestStartupPlan?.()
       const sender = initializationWindow?.webContents
       if (sender && !sender.isDestroyed()) sender.send('initialization-progress', progress)
     })
   )
 }
 
-export function localWindowExitProof(): symbol | undefined {
-  return runtimeBinaryUpdating ? undefined : getInitService().localWindowExitProof()
+export function localWindowExitProof(allowUnknown = false): symbol | undefined {
+  return runtimeBinaryUpdating ? undefined : getInitService().localWindowExitProof(allowUnknown)
 }
 
 export function reserveLocalWindowExit(proof: symbol): boolean {
@@ -136,7 +141,8 @@ export async function stopDesktopStartup(
   shutdown = false,
   reason?: ApplicationExitReason,
   automatic?: OwnedAutomaticApplicationExit,
-  allowUncleanExit = false
+  allowUncleanExit = false,
+  sessionPolicy: DesktopSessionQuitPolicy = 'default'
 ) {
   // 下载释放依赖仍存活的后端，必须在启动和后端清场之前完成。
   // 退出未获确认时不能把更新服务永久停在 exiting；最后退出再关闭它。
@@ -144,7 +150,13 @@ export async function stopDesktopStartup(
   if (reason) {
     // 先阻止进行中的后端更新在退出收尾期间再拉起一个新监督进程。
     await abortRuntimeUpdateForShutdown()
-    await getInitService().stopDesktopStartup(shutdown, reason, automatic)
+    await getInitService().stopDesktopStartup(
+      shutdown,
+      reason,
+      automatic,
+      allowUncleanExit,
+      sessionPolicy
+    )
   } else {
     await Promise.all([
       abortRuntimeUpdateForShutdown(),
@@ -415,13 +427,45 @@ export function registerInitializationHandlers(mainWindow: BrowserWindow) {
     const init = getInitService()
     if (init.isEnvironmentBusy)
       return { success: false, error: '运行环境操作尚未结束，请稍后再试。' }
-    if (init.managedHandoff && !backend.getStatus().isRunning)
-      return reportPluginBatchRepair(() => init.retryDesktopStartup())
+    const reasonKind =
+      reason === 'recovery' ? 'recovery' : reason === 'update' ? 'update' : 'manual'
+    if (init.managedHandoff) {
+      // 保留原运行中后端重启的统计，接回既有启动任务不重复计数。
+      const running = backend.getStatus().isRunning
+      const telemetry = running ? beginMainFeature('backend_restart_finished') : undefined
+      try {
+        const result = await reportPluginBatchRepair(async () => {
+          if (running) {
+            // 先按原有退出协议收尾，再接管联合环境，不能回落到基础锁 bootstrap。
+            const stopped = await init.runEnvironmentOperation(() => backend.stopBackend())
+            if (!stopped.success) return stopped
+          }
+          return init.retryDesktopStartup(undefined, progress => {
+            sendToSender(event, 'initialization-progress', progress)
+            if (progress.startupPlan) {
+              requestStartupPlan?.()
+              const sender = initializationWindow?.webContents
+              if (sender && !sender.isDestroyed())
+                sender.send('desktop-startup-plan-required', progress.startupPlan.operationId)
+            }
+          })
+        })
+        telemetry?.finish({
+          reason_kind: reasonKind,
+          outcome: result.success
+            ? 'success'
+            : 'code' in result && result.code === 'OPERATION_CANCELLED'
+              ? 'cancelled'
+              : 'failure',
+        })
+        return result
+      } catch (error) {
+        telemetry?.finish({ reason_kind: reasonKind, outcome: 'unknown' })
+        throw error
+      }
+    }
     const result = await init.runEnvironmentOperation(() =>
-      backend.restartBackend(
-        undefined,
-        reason === 'recovery' ? 'recovery' : reason === 'update' ? 'update' : 'manual'
-      )
+      backend.restartBackend(undefined, reasonKind)
     )
 
     if (!result.success) {
@@ -431,7 +475,7 @@ export function registerInitializationHandlers(mainWindow: BrowserWindow) {
     return result
   })
 
-  ipcMain.handle('backend-status', async () => {
+  ipcMain.handle('backend-status', async (_event, checkHealth?: unknown) => {
     if (!getInitService().ownsBackend) {
       try {
         const response = await fetch(`${getLocalApiEndpoint()}/api/core/health`, {
@@ -451,6 +495,10 @@ export function registerInitializationHandlers(mainWindow: BrowserWindow) {
       }
     }
     const backend = getBackendService()
+    if (checkHealth === true) {
+      const healthy = await backend.checkCurrentHealth()
+      return { ...backend.getStatus(), healthy }
+    }
     return backend.getStatus()
   })
 

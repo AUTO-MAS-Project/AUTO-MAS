@@ -1,0 +1,14 @@
+{
+  "plugins.maa_cli_adapter.config.info.label": "General",
+  "plugins.maa_cli_adapter.config.info.name.label": "Name",
+  "plugins.maa_cli_adapter.config.info.enabled.label": "Enable account",
+  "plugins.maa_cli_adapter.config.cli.label": "maa-cli",
+  "plugins.maa_cli_adapter.config.cli.executable.label": "maa executable (auto-detected when empty)",
+  "plugins.maa_cli_adapter.config.cli.directory.label": "maa-cli configuration folder (empty for this managed script’s PlayCover preset)",
+  "plugins.maa_cli_adapter.config.cli.timeout_minutes.label": "Timeout (minutes)",
+  "plugins.maa_cli_adapter.config.task.label": "maa-cli task",
+  "plugins.maa_cli_adapter.config.task.name.label": "Task",
+  "plugins.maa_cli_adapter.config.task.profile.label": "Connection profile",
+  "plugins.maa_cli_adapter.config.task.dry_run.label": "Validate configuration only",
+  "plugins.maa_cli_adapter.config.cli.open_directory.label": "Open configuration folder in Finder"
+}

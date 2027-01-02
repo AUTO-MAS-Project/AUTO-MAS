@@ -15,6 +15,6 @@ WorkerHandle 提供等待和终止能力。断连时回收本地进程树，关�
 - Manager 按首次申请区分 task_created 和 manual_opened。Provider 接管已有登录时返回 ReadySession(adopted=True)，其来源优先记为 adopted。
 - 任务持有 task_holders，手动连接过程持有 manual_pins。预览挂接成功后保持 preview_attached，脱离后解除。关闭预览只解除附着。
 - MAS 接管空闲会话时，若 1 分钟内仍无任务则注销；新受理的任务取消计时。MAS 的最后一个任务收尾且没有后续任务时直接注销，不再等待 1 分钟。只读预览不保活，手动控制不自动注销。
-- request_close(session_id, mode="logoff", force=False) 分开表示关闭方式和风险确认。安全注销遇到未托管进程时返回 CloseResult(False, "close_blocked", unmanaged_processes)，只包含程序名。无法核实时返回 close_unverified。明确确认注销可作用于接管会话。
+- Provider 的 `request_close(session, mode="logoff", force=False)`（Manager 侧为 `request_close(target, mode="logoff", force=False)`）分开表示关闭方式和风险确认。安全注销遇到未托管进程时返回 CloseResult(False, "close_blocked", unmanaged_processes)，只包含程序名。无法核实时返回 close_unverified。明确确认注销可作用于接管会话。
 - 退出和变更排空先封口并停止相关任务，等待租约排空。按当前控制模式收尾：手动控制只断开，MAS 控制注销。回收预览和执行器后才报告关闭成功。
 - 等待执行器可取消且可重入。进程树应在执行器握手前纳入宿主管理，宿主异常退出时同步回收。

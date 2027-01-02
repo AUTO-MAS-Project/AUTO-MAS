@@ -1,0 +1,322 @@
+<script setup lang="ts">
+import { computed, onMounted, reactive, ref, watch } from 'vue'
+import { useI18n } from 'vue-i18n'
+import { useRoute } from 'vue-router'
+import { message } from 'ant-design-vue'
+import { openConfirm } from '@/shared/composables/useConfirm'
+import type { SelectValue } from 'ant-design-vue/es/select'
+import type { GlobalConfig } from '@/api'
+import type { CursorEffect } from '@/core/appearance/cursorEffect'
+import { normalizeCursorEffect } from '@/core/appearance/cursorEffect'
+import { useUpdateChecker } from '@/core/update/useUpdateChecker.ts'
+import { useCursorEffectStore } from '@/core/appearance/cursorEffectStore'
+import { usePerformanceStore } from '@/core/appearance/performance'
+import { useHomeSatelliteStore } from '@/modules/home/public/homeSatelliteStore'
+import type { HomeSatelliteStyle } from '@/core/config/homeSatellite'
+import { getBackendVersion, backendUpdateInfo } from '@/modules/update/public/useVersionService'
+import { supportsBothModes } from '@/core/appearance/appearance'
+import { useAppearanceSettings } from '@/core/appearance/useAppearanceSettings'
+import { useSettingPersistence } from './useSettingPersistence'
+import { useNotificationTest } from './useNotificationTest'
+
+defineOptions({ name: 'SettingsPage' })
+
+const logger = window.electronAPI.getLogger('设置')
+
+// 引入拆分后的 Tab 组件
+import TabBasic from './TabBasic.vue'
+import TabFunction from './TabFunction.vue'
+import TabNotify from './TabNotify.vue'
+import TabDataCenter from './TabDataCenter.vue'
+import TabAdvanced from './TabAdvanced.vue'
+import TabOthers from './TabOthers.vue'
+import SettingsSectionLayout from './components/SettingsSectionLayout.vue'
+
+const { t } = useI18n()
+const {
+  themeMode,
+  themeColor,
+  activeAppearance,
+  modalContextHolder,
+  appearanceBusy,
+  themeResetting,
+  themeModeOptions,
+  appearanceValue,
+  appearanceOptions,
+  themeColorOptions,
+  handleThemeModeChange,
+  handleThemeColorChange,
+  handleAppearanceChange,
+  handleAppearanceImport,
+  handleAppearanceRemove,
+  handleThemeReset,
+} = useAppearanceSettings()
+const cursorEffectStore = useCursorEffectStore()
+const performanceStore = usePerformanceStore()
+const homeSatelliteStore = useHomeSatelliteStore()
+void homeSatelliteStore.load()
+const {
+  restartPolling,
+  updateVisible,
+  updateData,
+  latestVersion,
+  checkUpdate: globalCheckUpdate,
+} = useUpdateChecker()
+
+// 活动标签
+const route = useRoute()
+const activeKey = ref('basic')
+watch(
+  () => route.query.tab,
+  tab => {
+    if (tab === 'data-center') activeKey.value = 'data-center'
+    if (tab === 'function' || tab === 'desktop-session') activeKey.value = 'function'
+  },
+  { immediate: true }
+)
+const version = computed(() => import.meta.env.VITE_APP_VERSION || t('core.setting.versionFailed'))
+
+// 设置数据 - 从API获取，不再使用硬编码初值
+const settings = reactive<GlobalConfig>({})
+
+const cursorEffectOptions = computed<{ label: string; value: CursorEffect }[]>(() => [
+  { label: t('core.setting.cursor.none'), value: 'none' },
+  { label: t('core.setting.cursor.sleekLine'), value: 'sleek-line' },
+  { label: t('core.setting.cursor.fluid'), value: 'fluid' },
+])
+
+// 这几类配置 Electron 主进程也要用（托盘、自启、更新源等），保存后同步过去；
+// 保存链路已抽到 useSettingPersistence，这里只留页面装配
+const {
+  loading,
+  handleSettingChange,
+  configUid,
+  handleDynamicSettingChange,
+  handleSettingGroupChange,
+  refreshSettings,
+} = useSettingPersistence(settings, restartPolling)
+
+const confirmFluidCursor = () =>
+  openConfirm({
+    tone: 'warning',
+    title: t('core.setting.toast.fluidTitle'),
+    description: t('core.setting.toast.fluidContent'),
+    okText: t('core.setting.toast.fluidOk'),
+    cancelText: t('core.common.cancel'),
+  })
+
+const handleCursorEffectChange = async (value: SelectValue) => {
+  if (typeof value !== 'string') {
+    return
+  }
+
+  const nextEffect = normalizeCursorEffect(value)
+  if (nextEffect === cursorEffectStore.effect) {
+    return
+  }
+
+  if (nextEffect === 'fluid' && !(await confirmFluidCursor())) {
+    return
+  }
+
+  try {
+    await cursorEffectStore.setEffect(nextEffect)
+  } catch (error) {
+    const errorMsg = error instanceof Error ? error.message : String(error)
+    logger.error(`保存光标效果失败: ${errorMsg}`)
+    message.error(t('core.setting.toast.cursorSaveFailed'))
+  }
+}
+
+const handleLowPerformanceModeChange = async (enabled: boolean) => {
+  try {
+    await performanceStore.setLowPerformanceMode(enabled)
+  } catch (error) {
+    const errorMsg = error instanceof Error ? error.message : String(error)
+    logger.error(`保存低性能模式失败: ${errorMsg}`)
+    message.error(t('core.setting.toast.lowPerfSaveFailed'))
+  }
+}
+
+const handlePauseHomeEffectsWhenRunningChange = async (enabled: boolean) => {
+  try {
+    await performanceStore.setPauseHomeEffectsWhenRunning(enabled)
+  } catch (error) {
+    const errorMsg = error instanceof Error ? error.message : String(error)
+    logger.error(`保存脚本运行暂停主页动效失败: ${errorMsg}`)
+    message.error(t('core.setting.toast.pauseHomeEffectsSaveFailed'))
+  }
+}
+
+const handleHomeSatelliteStyleChange = async (style: HomeSatelliteStyle) => {
+  try {
+    await homeSatelliteStore.setStyle(style)
+  } catch (error) {
+    const errorMsg = error instanceof Error ? error.message : String(error)
+    logger.error(`保存主页卫星样式失败: ${errorMsg}`)
+    message.error(t('core.setting.toast.homeSatelliteSaveFailed'))
+  }
+}
+
+// 其他操作
+const openDevTools = () => window.electronAPI?.openDevTools?.()
+
+// 更新检查 - 使用全局更新检查器
+const checkUpdate = async () => {
+  logger.info('使用全局更新检查器进行手动检查')
+
+  // 手动检查立即恢复：先终止暂停、清空截止日期，再做完整检查
+  if (settings.Update?.PauseUntil) {
+    await handleSettingChange('Update', 'PauseUntil', null)
+  }
+
+  logger.info(`检查前状态:{
+    updateVisible: ${updateVisible.value},
+    updateData: ${updateData.value},
+    latestVersion: ${latestVersion.value},
+  }`)
+
+  try {
+    await globalCheckUpdate(false, true) // silent=false, forceCheck=true
+    logger.info(
+      `全局更新检查完成，状态: ${JSON.stringify({
+        updateVisible: updateVisible.value,
+        updateData: updateData.value,
+        latestVersion: latestVersion.value,
+      })}`
+    )
+  } catch (error) {
+    const errorMsg = error instanceof Error ? error.message : String(error)
+    logger.error(`全局更新检查失败: ${errorMsg}`)
+  }
+}
+
+// onUpdateConfirmed 不再需要，由全局UpdateModal管理
+
+const { testingNotify, testNotify } = useNotificationTest(logger)
+
+onMounted(() => {
+  void cursorEffectStore.load()
+  void performanceStore.initialize()
+  refreshSettings()
+  getBackendVersion()
+})
+</script>
+
+<template>
+  <div class="settings-container">
+    <component :is="modalContextHolder" />
+    <SettingsSectionLayout v-model:active-key="activeKey" :loading="loading">
+      <template #header>
+        <div class="settings-header">
+          <h1 class="page-title app-page-title">{{ t('core.setting.title') }}</h1>
+          <p class="settings-subtitle">{{ t('core.setting.subtitle') }}</p>
+        </div>
+      </template>
+      <template #basic>
+        <TabBasic
+          :settings="settings"
+          :theme-mode="themeMode"
+          :fixed-mode="supportsBothModes(activeAppearance) ? undefined : activeAppearance?.mode"
+          :appearance-value="appearanceValue"
+          :appearance-options="appearanceOptions"
+          :theme-color="themeColor"
+          :theme-color-disabled="Boolean(activeAppearance)"
+          :appearance-busy="appearanceBusy || themeResetting"
+          :theme-resetting="themeResetting"
+          :theme-mode-options="themeModeOptions"
+          :theme-color-options="themeColorOptions"
+          :cursor-effect="cursorEffectStore.effect"
+          :cursor-effect-options="cursorEffectOptions"
+          :low-performance-mode="performanceStore.lowPerformanceMode"
+          :low-performance-mode-saving="performanceStore.saving"
+          :pause-home-effects-when-running="performanceStore.pauseHomeEffectsWhenRunning"
+          :pause-home-effects-when-running-saving="performanceStore.saving"
+          :home-satellite-style="homeSatelliteStore.style"
+          :home-satellite-style-saving="homeSatelliteStore.saving"
+          :handle-home-satellite-style-change="handleHomeSatelliteStyleChange"
+          :handle-theme-mode-change="handleThemeModeChange"
+          :handle-appearance-change="handleAppearanceChange"
+          :handle-appearance-import="handleAppearanceImport"
+          :handle-appearance-remove="handleAppearanceRemove"
+          :handle-theme-color-change="handleThemeColorChange"
+          :handle-theme-reset="handleThemeReset"
+          :handle-cursor-effect-change="handleCursorEffectChange"
+          :handle-low-performance-mode-change="handleLowPerformanceModeChange"
+          :handle-pause-home-effects-when-running-change="handlePauseHomeEffectsWhenRunningChange"
+          :handle-setting-change="handleSettingChange"
+        />
+      </template>
+      <template #function>
+        <TabFunction
+          :active="activeKey === 'function'"
+          :settings="settings"
+          :handle-setting-change="handleSettingChange"
+        />
+      </template>
+      <template #notify>
+        <TabNotify
+          :config-uid="configUid"
+          :save-group="handleSettingGroupChange"
+          :settings="settings"
+          :handle-setting-change="handleDynamicSettingChange"
+          :test-notify="testNotify"
+          :testing-notify="testingNotify"
+        />
+      </template>
+      <template #data-center>
+        <TabDataCenter v-if="activeKey === 'data-center'" />
+      </template>
+      <template #advanced>
+        <TabAdvanced :open-dev-tools="openDevTools" />
+      </template>
+      <template #others>
+        <TabOthers
+          :version="version"
+          :backend-update-info="backendUpdateInfo"
+          :settings="settings"
+          :handle-setting-change="handleSettingChange"
+          :check-update="checkUpdate"
+        />
+      </template>
+    </SettingsSectionLayout>
+    <!-- 更新弹窗由 App.vue 统一管理 -->
+  </div>
+</template>
+
+<style scoped>
+/* 统一样式，使用 :deep 作用到子组件内部 */
+.settings-container {
+  position: relative;
+  isolation: isolate;
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  margin: 0;
+  padding: 0;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.settings-header {
+  padding: 0;
+}
+
+.page-title {
+  margin: 0;
+  line-height: var(--app-page-title-line-height);
+}
+
+.settings-subtitle {
+  margin: 4px 0 0;
+  color: var(--ant-color-text-secondary);
+  font-size: 14px;
+  line-height: 22px;
+}
+
+:deep(.form-section:last-child) {
+  margin-bottom: 0;
+}
+</style>

@@ -46,7 +46,10 @@ def _sanitize_record(record):
     return True
 
 
-if os.environ.get("AUTO_MAS_LOGFLOW_WORKER") != "1":
+if (
+    os.environ.get("AUTO_MAS_LOGFLOW_WORKER") != "1"
+    and os.environ.get("AUTO_MAS_DISABLE_FILE_LOG") != "1"
+):
     debug_dir = Path.cwd() / "debug"
     debug_dir.mkdir(parents=True, exist_ok=True)
     _logger.add(

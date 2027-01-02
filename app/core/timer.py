@@ -45,6 +45,9 @@ logger = get_logger("主业务定时器")
 # 只兜住短暂的睡眠 / 卡顿与春季跳表，不补长时间关机或整夜睡眠错过的定时。
 TIMED_START_GRACE = timedelta(minutes=10)
 
+# 普通步骤可能返回 None 或 False。只有显式标记为待重试时才保留上次错误。
+_STEP_PENDING = object()
+
 
 def _local_now() -> datetime:
     """当前时刻（带本地偏移），单独抽出便于测试注入。"""
@@ -163,7 +166,7 @@ class _MainTimer:
 
     def _pending_wakeup_slots(self, at: datetime) -> Iterator[datetime]:
         """枚举补跑窗口及未来一周内尚未派发的有效定时。"""
-        if not Config.setting.Start.IfScheduledWakeUp:
+        if not startup.supported or not Config.setting.Start.IfScheduledWakeUp:
             return
         now_wall = at.replace(tzinfo=None)
         for queue in Config.QueueConfig.values():
@@ -179,7 +182,7 @@ class _MainTimer:
                     if planned > last_run and planned.strftime("%A") in slot.Info.Days:
                         yield planned
 
-    async def sync_scheduled_wakeup(self, *, force: bool = False) -> None:
+    async def sync_scheduled_wakeup(self, *, force: bool = False) -> object | None:
         """把已提交的队列定时同步到系统；开发环境不改系统任务。"""
         if _utils_environment.is_development_environment() or not startup.supported:
             return
@@ -217,7 +220,7 @@ class _MainTimer:
             and signature == self._wakeup_attempt
             and monotonic_time.monotonic() < self._wakeup_retry_at
         ):
-            return
+            return _STEP_PENDING
         if signature != self._wakeup_attempt:
             self._wakeup_notice_sent = False
         report_failure = Config.setting.Start.IfScheduledWakeUp or bool(
@@ -243,7 +246,7 @@ class _MainTimer:
             if not report_failure:
                 # 首次关闭状态仍尝试清理旧任务；系统服务不可用时安静地等待重试。
                 logger.debug(f"定时唤醒未启用，清理旧任务失败，稍后重试: {exc}")
-                return
+                return _STEP_PENDING
             if not self._wakeup_notice_sent:
                 from app.core import Notify
 
@@ -310,10 +313,9 @@ class _MainTimer:
             if self.started:
                 # 最后一次修改后立即退出时，也要把新计划或取消结果同步完。
 
-                async def final_wakeup_sync() -> None:
-                    await self.sync_scheduled_wakeup(force=True)
-
-                await self._run_loop_step("定时唤醒同步", final_wakeup_sync)
+                await self._run_loop_step(
+                    "定时唤醒同步", partial(self.sync_scheduled_wakeup, force=True)
+                )
         finally:
             self.started = False
 
@@ -380,6 +382,9 @@ class _MainTimer:
 
         while True:
             await self._run_loop_step("遥测日活", record_telemetry_active)
+            await self._run_loop_step(
+                "托管删除残留清理", Config.ScriptConfig.clean_removed_data
+            )
             await self._run_loop_step("日志清理", clean_expired_data)
             await asyncio.sleep(3600)
 
@@ -412,7 +417,8 @@ class _MainTimer:
         """
 
         try:
-            await step()
+            if await step() is _STEP_PENDING:
+                return
         except asyncio.CancelledError:
             raise
         except Exception as error:

@@ -91,6 +91,17 @@ class WorkerPluginPackage(BaseModel, frozen=True):
 ProcessorFactorySpec = WorkerFactorySpec
 
 
+class PluginSourceRoot(BaseModel, frozen=True):
+    name: str
+    import_root: str
+
+
+class WorkerImportPlan(BaseModel, frozen=True):
+    sdk_root: str
+    dependency_root: str
+    sources: tuple[PluginSourceRoot, ...] = ()
+
+
 class PipelineSpec(BaseModel, frozen=True):
     file: FileInput | None = None
     rules: tuple[LineRule, ...] = ()
@@ -101,13 +112,11 @@ class PipelineSpec(BaseModel, frozen=True):
     preprocess: FunctionRef | None = None
     postprocess: FunctionRef | WorkerFactorySpec | None = None
     report_order: ReportOrder = "first_seen"
-    general_patterns: str | None = None
-    general_hooks: str = ""
-    general_log_time: tuple[int, int, str] | None = None
     processor: ProcessorFactorySpec | None = None
     source: WorkerFactorySpec | None = None
     sink: WorkerFactorySpec | None = None
     plugin_package: WorkerPluginPackage | None = None
+    import_plan: WorkerImportPlan | None = None
 
     @model_validator(mode="after")
     def check_sources(self) -> Self:
@@ -118,23 +127,11 @@ class PipelineSpec(BaseModel, frozen=True):
         ):
             raise ValueError("至少声明一个日志来源")
         if self.file is not None and not (
-            self.rules
-            or self.windows
-            or self.general_patterns is not None
-            or self.processor is not None
+            self.rules or self.windows or self.processor is not None
         ):
             raise ValueError("文件采集必须声明规则")
-        if self.general_patterns is not None and (
-            self.rules or self.windows or self.functions or self.preprocess is not None
-        ):
-            raise ValueError("通用脚本和专项规则必须选用一种处理方式")
         if self.processor is not None and (
-            self.rules
-            or self.windows
-            or self.functions
-            or self.preprocess is not None
-            or self.general_patterns is not None
-            or self.general_hooks
+            self.rules or self.windows or self.functions or self.preprocess is not None
         ):
             raise ValueError("自定义处理器与内置处理规则不能同时使用")
         return self

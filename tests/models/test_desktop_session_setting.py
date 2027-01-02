@@ -26,6 +26,7 @@ async def test_targets_round_trip_through_setting_api(monkeypatch, tmp_path):
             {
                 "data": {
                     "DesktopSession": {
+                        "SuppressStartupApps": True,
                         "Targets": [script.upper(), script],
                         "StartOnOpen": [queue.upper(), script, queue],
                         # 迁移标记只由后端写，接口传进来也不生效。
@@ -38,6 +39,7 @@ async def test_targets_round_trip_through_setting_api(monkeypatch, tmp_path):
     assert result.code == 200, result.message
     await activate_config(setting, path)
     assert config_io.read_dict_file(path)["DesktopSession"] == {
+        "SuppressStartupApps": True,
         "Targets": [],
         "StartOnOpen": [queue, script],
         "QueueSessionsMigrated": False,
@@ -46,8 +48,20 @@ async def test_targets_round_trip_through_setting_api(monkeypatch, tmp_path):
 
     got = await get_scripts()
     assert got.data.model_dump(exclude_unset=True)["DesktopSession"] == {
+        "SuppressStartupApps": True,
         "StartOnOpen": [queue, script],
     }
+
+    result = await update_script(
+        SettingUpdateIn.model_validate(
+            {"data": {"DesktopSession": {"SuppressStartupApps": False}}}
+        )
+    )
+    assert result.code == 200, result.message
+    await activate_config(setting)
+    saved = config_io.read_dict_file(path)["DesktopSession"]
+    assert saved["SuppressStartupApps"] is False
+    assert saved["StartOnOpen"] == [queue, script]
 
 
 @pytest.mark.parametrize(

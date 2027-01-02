@@ -533,8 +533,135 @@ async def test_account_handle_is_none_inherited_or_independent_until_full_cleanu
 
 
 @pytest.mark.asyncio
-async def test_account_duplicate_reports_history_without_releasing_parent_device(
+@pytest.mark.parametrize("removed", [False, True])
+async def test_account_matching_parent_binding_reuses_only_present_device(
+    scheduler, monkeypatch, removed
+):
+    from unittest.mock import AsyncMock
+
+    from app.core import Config, History
+    from app.models.config import UserEntry
+    from app.models.task import TaskMode
+    from app.task.mode_worker import AutoProxyWorker
+    from app.task.user_expander import UserExpander
+
+    entered = []
+
+    class Worker(AutoProxyWorker):
+        async def main_logic(self):
+            if self.user_info.info.name == "account":
+                if removed:
+                    game.devices.remove(script.game.device_id)
+                    await game.devices.commit()
+            else:
+                assert self.device is (None if removed else self.expander.device)
+            entered.append(self.user_info.info.name)
+            if self.device is not None:
+                await self.device.open()
+            await self.user_info.set_state(status="完成")
+
+    class Expander(UserExpander):
+        def build_worker(self, user, config, *, device=None):
+            return Worker(self, user, config, device=device)
+
+    manager, scripts, _, _ = scheduler
+    monkeypatch.setattr("app.core.GameManager", _GameManager())
+    record = AsyncMock()
+    monkeypatch.setattr(History, "record", record)
+    sid, gid = await _plugin_script_world(scheduler, monkeypatch, Expander, None)
+    game = Config.GameConfig[gid]
+    game.info.type = "client"
+    await game.commit()
+    script = scripts[sid]
+    script.users.add(
+        UserEntry,
+        payload={
+            "info": {"name": "duplicate"},
+            "game": {"game_id": str(gid), "device_id": str(script.game.device_id)},
+        },
+    )
+    script.users.add(
+        UserEntry,
+        payload={"info": {"name": "inherited"}, "game": {"game_id": "@parent"}},
+    )
+    await script.users.commit()
+    uid = await manager.start(
+        TaskMode.AUTO_PROXY, {0: {"uid": "-", "children": {0: {"uid": str(sid)}}}}
+    )
+    run = manager.task_handler[uid]
+    await asyncio.wait_for(run.accomplish.wait(), 3)
+    assert entered == ["account", "duplicate", "inherited"]
+    assert run.task_info.script_list[0].status == "完成"
+    assert not game.is_locked
+    record.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_dispatch_continues_without_a_removed_account_device(
     scheduler, monkeypatch
+):
+    """运行中另一账号的设备消失时，仍派发该账号，由专项决定如何处理。"""
+    from app.core import Config
+    from app.models.config import UserEntry
+    from app.models.task import TaskMode
+    from app.task.mode_worker import AutoProxyWorker
+    from app.task.user_expander import UserExpander
+
+    entered = asyncio.Event()
+    release = asyncio.Event()
+
+    seen = {}
+
+    class Worker(AutoProxyWorker):
+        async def main_logic(self):
+            entered.set()
+            await release.wait()
+            await self.user_info.set_state(status="完成")
+
+    class Expander(UserExpander):
+        def build_worker(self, user, config, *, device=None):
+            seen[config.uid] = device
+            return Worker(self, user, config, device=device)
+
+    manager, scripts, _, _ = scheduler
+    monkeypatch.setattr("app.core.GameManager", _GameManager())
+    sid, _ = await _plugin_script_world(scheduler, monkeypatch, Expander, None)
+    script = scripts[sid]
+    games = Config.GameConfig
+    gid = games.add(GameEntry)
+    await games.commit()
+    other = games[gid]
+    did = other.devices.add(GameDeviceEntry)
+    await other.devices.commit()
+    _GameManager.create_control(config=other, control_class=ExternalControl)
+    target = script.users.add(
+        UserEntry,
+        payload={"game": {"game_id": str(gid), "device_id": str(did)}},
+    )
+    await script.users.commit()
+    uid = await manager.start(
+        TaskMode.AUTO_PROXY, {0: {"uid": "-", "children": {0: {"uid": str(sid)}}}}
+    )
+    run = manager.task_handler[uid]
+    try:
+        await asyncio.wait_for(entered.wait(), 3)
+        other.devices.remove(did)
+        await other.devices.commit()
+        assert script.is_locked and script.users[target].game.device_id == did
+    finally:
+        release.set()
+        await asyncio.wait_for(run.accomplish.wait(), 3)
+    assert not script.is_locked
+    assert did not in other.devices
+    assert seen[target] is None
+    assert script.users[target].game.device_id == did
+    assert script.users[target].game.unavailable_reason == ""
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("scenario", ["different_game", "different_expect"])
+async def test_account_conflicting_binding_reports_history_without_releasing_parent_device(
+    scheduler, monkeypatch, scenario
 ):
     from unittest.mock import AsyncMock
 
@@ -563,14 +690,26 @@ async def test_account_duplicate_reports_history_without_releasing_parent_device
     monkeypatch.setattr(History, "record", record)
     sid, gid = await _plugin_script_world(scheduler, monkeypatch, Expander, None)
     game = Config.GameConfig[gid]
-    game.info.concurrent_execution = True
+    game.info.type = "client"
     await game.commit()
     script = scripts[sid]
+    device = script.game.device_id
+    if scenario == "different_game":
+        games = Config.GameConfig
+        gid = games.add(GameEntry, payload={"info": {"concurrent_execution": False}})
+        await games.commit()
+        _GameManager.create_control(
+            config=games[gid], control_class=type(game._control)
+        )
+        device = games[gid].devices.add(GameDeviceEntry)
+        await games[gid].devices.commit()
+    else:
+        monkeypatch.setattr(UserEntry, "_get_game_expect", lambda self: {"width": 1920})
     script.users.add(
         UserEntry,
         payload={
-            "info": {"name": "duplicate"},
-            "game": {"game_id": str(gid), "device_id": str(script.game.device_id)},
+            "info": {"name": "conflict"},
+            "game": {"game_id": str(gid), "device_id": str(device)},
         },
     )
     script.users.add(
@@ -583,6 +722,11 @@ async def test_account_duplicate_reports_history_without_releasing_parent_device
     )
     run = manager.task_handler[uid]
     await asyncio.wait_for(run.accomplish.wait(), 3)
+    if scenario == "different_expect":
+        assert entered == ["account", "conflict", "inherited"]
+        record.assert_not_awaited()
+        assert not game.is_locked
+        return
     assert entered == ["account", "inherited"]
     assert [user.status for user in run.task_info.script_list[0].user_list] == [
         "完成",
@@ -591,9 +735,115 @@ async def test_account_duplicate_reports_history_without_releasing_parent_device
     ]
     assert record.await_count == 1
     history = record.call_args.args[0]
-    assert history.username == "duplicate" and history.status == "error"
-    assert "账号游戏资源准备失败" in history.message and "同一订阅者" in history.message
+    assert history.username == "conflict" and history.status == "error"
+    assert (
+        "账号游戏资源准备失败" in history.message and "串行设备冲突" in history.message
+    )
     assert not history.attachments and not game.is_locked
+
+
+@pytest.mark.asyncio
+async def test_migrated_explicit_same_target_uses_parent_settings_without_rewriting(
+    scheduler, monkeypatch, tmp_path
+):
+    from unittest.mock import AsyncMock
+
+    from app.core import Config, History
+    from app.core.config.upgrade import migrate_game_parent_bindings
+    from app.models.config import UserEntry
+    from app.models.task import TaskMode
+    from app.task.mode_worker import AutoProxyWorker
+    from app.task.user_expander import UserExpander
+    from app.utils import io
+
+    entered = []
+
+    class Worker(AutoProxyWorker):
+        async def main_logic(self):
+            if self.user_info.info.name in (
+                "same_ok",
+                "same_diff_expect",
+                "legacy_inherit",
+            ):
+                assert self.device is self.expander.device
+            entered.append(self.user_info.info.name)
+            if self.device is not None:
+                await self.device.open()
+            await self.user_info.set_state(status="完成")
+
+    class Expander(UserExpander):
+        def build_worker(self, user, config, *, device=None):
+            return Worker(self, user, config, device=device)
+
+    manager, scripts, _, _ = scheduler
+    monkeypatch.setattr("app.core.GameManager", _GameManager())
+    record = AsyncMock()
+    monkeypatch.setattr(History, "record", record)
+    sid, gid = await _plugin_script_world(scheduler, monkeypatch, Expander, None)
+    game = Config.GameConfig[gid]
+    game.info.type = "client"
+    await game.commit()
+    script = scripts[sid]
+    device = str(script.game.device_id)
+    same_binding = {"game_id": str(gid), "device_id": device}
+    io.write_file(
+        tmp_path / "games.yaml",
+        Config.GameConfig.model_dump(mode="json", context={"audience": "persist"}),
+    )
+    io.write_file(
+        tmp_path / "scripts.yaml",
+        {
+            "order": [{"uid": str(sid), "type": "ScriptEntry"}],
+            "data": {
+                str(sid): {
+                    "game": same_binding,
+                    "users": {
+                        "order": [
+                            {"uid": name, "type": "UserEntry"}
+                            for name in (
+                                "same_ok",
+                                "same_diff_expect",
+                                "legacy_inherit",
+                            )
+                        ],
+                        "data": {
+                            "same_ok": {"game": dict(same_binding)},
+                            "same_diff_expect": {"game": dict(same_binding)},
+                            "legacy_inherit": {"game": {"game_id": "-"}},
+                        },
+                    },
+                }
+            },
+        },
+    )
+    migrate_game_parent_bindings(tmp_path)
+    migrated = io.read_dict_file(tmp_path / "scripts.yaml")["data"][str(sid)]["users"][
+        "data"
+    ]
+    assert migrated["same_ok"]["game"] == same_binding
+    assert migrated["same_diff_expect"]["game"] == same_binding
+    assert migrated["legacy_inherit"]["game"]["game_id"] == "@parent"
+
+    monkeypatch.setattr(
+        UserEntry,
+        "_get_game_expect",
+        lambda self: {"width": 1920} if self.info.name == "same_diff_expect" else None,
+    )
+    for name in ("same_ok", "same_diff_expect", "legacy_inherit"):
+        script.users.add(
+            UserEntry,
+            payload={"info": {"name": name}, "game": migrated[name]["game"]},
+        )
+    await script.users.commit()
+    uid = await manager.start(
+        TaskMode.AUTO_PROXY, {0: {"uid": "-", "children": {0: {"uid": str(sid)}}}}
+    )
+    run = manager.task_handler[uid]
+    await asyncio.wait_for(run.accomplish.wait(), 3)
+    assert entered == ["account", "same_ok", "same_diff_expect", "legacy_inherit"]
+    assert all(user.status == "完成" for user in run.task_info.script_list[0].user_list)
+    record.assert_not_awaited()
+    assert not game.is_locked
 
 
 @pytest.mark.asyncio
@@ -838,15 +1088,15 @@ async def test_plugin_pre_dispatch_failure_marks_waiting_accounts_failed(
 @pytest.mark.asyncio
 async def test_legacy_factory_failure_keeps_waiting_accounts(scheduler, monkeypatch):
     """插件解析器不接手、改走旧工厂后失败：账号照内置口径留在「等待」，不跟插件路径记「异常」。"""
-    from app.models.config import GeneralConfig
     from app.models.task import TaskMode
+    from tests.support.script_adapter import SampleConfig
 
     manager, _, _, sid = scheduler
     monkeypatch.setattr(
         manager, "plugin_expander", lambda script, config, *, device=None: None
     )
     monkeypatch.setattr(
-        manager, "manager_factories", {GeneralConfig: lambda script: None}
+        manager, "manager_factories", {SampleConfig: lambda script: None}
     )
     uid = await manager.start(
         TaskMode.AUTO_PROXY, {0: {"uid": "-", "children": {0: {"uid": str(sid)}}}}

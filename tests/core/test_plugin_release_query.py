@@ -11,6 +11,7 @@ import httpx
 import pytest
 from packaging.version import Version
 
+from app.plugin.package_indexes import DEFAULT_MIRRORS
 from app.plugin.release_query import main as release_query
 from app.plugin.runtime.version_plugins import MANIFEST, query_version_plugins
 from app.plugin.runtime.yank_query import query_package_yanks, query_yanks
@@ -27,7 +28,7 @@ def test_release_and_resume_across_versions(tmp_path):
     table.update(
         targetVersion="v5.10.0-beta.1",
         migrations={"v5.10.0-beta.1": ["maa_adapter"]},
-        pending=["maafw_adapter"],
+        pending=["maafw_project_update", "maafw_adapter", "m9a_adapter", "mss_adapter"],
     )
     manifest.write_text(json.dumps(table), encoding="utf-8")
     manifest.write_text(release(manifest, "v5.10.0-beta.2"), encoding="utf-8")
@@ -59,7 +60,12 @@ def test_release_and_resume_across_versions(tmp_path):
     assert plan["targetVersion"] == target
     assert list(plan["migrations"]) == ["v5.10.0-beta.1", "v5.10.0-beta.2"]
     assert "maa_adapter" in plan["migrations"]["v5.10.0-beta.1"]
-    assert "maafw_adapter" in plan["migrations"]["v5.10.0-beta.2"]
+    assert {
+        "maafw_adapter",
+        "maafw_project_update",
+        "m9a_adapter",
+        "mss_adapter",
+    } <= set(plan["migrations"]["v5.10.0-beta.2"])
     assert "maa_adapter" not in plan["migrations"]["v5.10.0-beta.2"]
     assert {p["pluginName"] for p in plan["presets"]} == {
         "mumu_adapter",
@@ -88,10 +94,10 @@ def test_release_and_resume_across_versions(tmp_path):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("code", "reason", "expected_calls"),
-    [(404, "not_found", 1), (206, "http_error", 1), (503, "http_error", 2)],
+    ("code", "reason"),
+    [(404, "not_found"), (206, "http_error"), (503, "http_error")],
 )
-async def test_yank_http_failure_contract(code, reason, expected_calls):
+async def test_yank_http_failure_contract(code, reason):
     calls = []
 
     def serve(request):
@@ -102,14 +108,15 @@ async def test_yank_http_failure_contract(code, reason, expected_calls):
         result = await query_package_yanks(
             client, {("Probe", Version("1")), ("probe", Version("2"))}, {"old": ["2"]}
         )
-    assert len(calls) == expected_calls
+    assert [str(r.url) for r in calls] == [url + "probe/" for url in DEFAULT_MIRRORS]
     assert result["reason"] == reason and result["status"] == "incomplete"
     assert result["excludedVersions"] == {"old": ["2"]}
     assert [row["version"] for row in result["packages"]] == ["1", "2"]
     for row in result["packages"]:
         assert row["status"] == "incomplete"
         assert row["attempts"] == [
-            {"source": "https://pypi.org/simple/", "reason": reason, "httpStatus": code}
+            {"source": url, "reason": reason, "httpStatus": code}
+            for url in DEFAULT_MIRRORS
         ]
 
 
@@ -147,7 +154,9 @@ async def test_yank_cli_shares_index_within_round_and_refetches_next_round(
 
     def serve(request):
         calls.append(str(request.url))
-        return httpx.Response(200, text=next(pages))
+        return httpx.Response(
+            200, text=next(pages, '<a href="probe_pkg-1.tar.gz">old</a>')
+        )
 
     client = httpx.AsyncClient
     monkeypatch.setattr(
@@ -186,12 +195,27 @@ async def test_yank_cli_shares_index_within_round_and_refetches_next_round(
         ("2", "incomplete"),
     ]
     assert second["excludedVersions"] == first["excludedVersions"]
-    assert calls == ["https://pypi.org/simple/probe-pkg/"] * 2
+    assert calls[1:] == [url + "probe-pkg/" for url in DEFAULT_MIRRORS]
+
+    for policy, expected in [
+        (
+            "http://127.0.0.1:40234/simple/;https://b.test/simple/;https://a.test/simple/",
+            ["b", "a"],
+        ),
+        ("", []),
+    ]:
+        calls.clear()
+        monkeypatch.setenv("AUTO_MAS_MIRROR_PACKAGE_INDEX", policy)
+        assert await release_query() == 1
+        result = json.loads(capsys.readouterr().out)
+        assert result["status"] == "incomplete"
+        assert result["excludedVersions"] == first["excludedVersions"]
+        assert calls == [f"https://{host}.test/simple/probe-pkg/" for host in expected]
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("disconnect", [httpx.RemoteProtocolError, httpx.ReadError])
-async def test_yank_retries_transient_disconnect(disconnect):
+async def test_yank_switches_on_transient_disconnect(disconnect):
     calls = []
 
     def serve(request):
@@ -204,7 +228,8 @@ async def test_yank_retries_transient_disconnect(disconnect):
 
     async with httpx.AsyncClient(transport=httpx.MockTransport(serve)) as client:
         result = await query_package_yanks(client, {("probe", Version("1"))}, {})
-    assert len(calls) == 2 and result["status"] == "yanked"
+    assert [r.url.host for r in calls] == ["pypi.org", "mirrors.aliyun.com"]
+    assert result["status"] == "yanked"
     assert result["excludedVersions"] == {"probe": ["1"]}
 
 
@@ -236,7 +261,9 @@ async def test_target_table_status(response, status):
         result = await query_version_plugins(client, "v5.10.0-beta.2", "v5.9.0")
     reason = {404: "not_found", 429: "http_error", 200: "invalid_manifest"}[response]
     attempts = result.pop("attempts")
-    assert len({a["source"] for a in attempts}) == 2
+    assert len(attempts) == 1 and attempts[0]["source"].startswith(
+        "https://data.auto-mas.top/"
+    )
     assert all(a["reason"] == reason for a in attempts)
     assert result == {
         "reason": reason,
@@ -257,29 +284,46 @@ def test_release_rejects_unknown_pending_id(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_catalog_uses_valid_mirror_while_primary_is_waiting():
+async def test_rolling_catalog_ignores_unreleased_and_future_nodes():
     table = json.loads(MANIFEST.read_bytes())
-    target = "v9.0.0"
-    table.update(targetVersion=target, pending=[])
-    table["presets"].append(
-        dict(table["presets"][0], pluginName="new_plugin", packageName="new-plugin")
+    table.update(
+        targetVersion=None,
+        pending=["maafw_adapter"],
+        migrations={
+            "v5.10.0-beta.1": ["maa_adapter"],
+            "v5.10.0-beta.10": ["src_adapter"],
+            "v5.10.0": ["maafw_adapter"],
+        },
     )
-    waiting = asyncio.Event()
+    async with httpx.AsyncClient(
+        transport=httpx.MockTransport(lambda req: httpx.Response(200, json=table))
+    ) as client:
+        result = await query_version_plugins(
+            client, "v5.10.0-beta.10", "v5.10.0-beta.2"
+        )
+    assert result["migrations"] == {"v5.10.0-beta.10": ["src_adapter"]}
 
-    async def serve(request):
-        if request.url.host == "cnb.cool":
-            return httpx.Response(
-                302, headers={"Location": "https://example.org/table"}
-            )
-        if request.url.host == "example.org":
-            await waiting.wait()
-            return httpx.Response(200, json=table)
-        waiting.set()
-        await asyncio.Future()
 
-    async with httpx.AsyncClient(transport=httpx.MockTransport(serve)) as client:
-        result = await asyncio.wait_for(query_version_plugins(client, target), 2)
-    assert result["status"] == "ok" and len(result["presets"]) == 5
+@pytest.mark.asyncio
+async def test_offline_dictionary_uses_matching_bundle_only(tmp_path):
+    table = json.loads(MANIFEST.read_bytes())
+    target = "v5.10.0-beta.10"
+    table.update(targetVersion=target, pending=[], migrations={target: ["maa_adapter"]})
+    local = tmp_path / "version-plugins.json"
+    local.write_text(json.dumps(table), encoding="utf8")
+
+    def offline(request):
+        raise httpx.ConnectError("offline")
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(offline)) as client:
+        result = await query_version_plugins(
+            client, target, "v5.9.0", manifest=local, fallback=True
+        )
+        missing = await query_version_plugins(
+            client, "v6.0.0", manifest=local, fallback=True
+        )
+    assert result["migrations"] == {target: ["maa_adapter"]}
+    assert missing["status"] == "incomplete"
 
 
 @pytest.mark.asyncio
@@ -314,7 +358,7 @@ async def test_refresh_bypasses_valid_local_catalog(tmp_path, online):
         assert result["presets"][0]["minVersion"] == "9.9.9"
     else:
         assert result["status"] == "missing"
-    assert calls == ["cnb.cool", "raw.githubusercontent.com"]
+    assert calls == ["data.auto-mas.top"]
 
 
 @pytest.mark.asyncio
@@ -441,6 +485,15 @@ async def test_checked_files_and_exclusions_survive_retry(tmp_path):
         raise httpx.ReadTimeout("timeout", request=request)
 
     async with httpx.AsyncClient(transport=httpx.MockTransport(timeout)) as client:
+        retry = await query_yanks(client, registry, result["excludedVersions"])
+        assert retry["status"] == "yanked"
+        assert all(p["status"] == "ok" for p in retry["packages"])
+        assert retry["excludedVersions"] == result["excludedVersions"]
+
+    def unavailable(request):
+        raise httpx.ReadTimeout("timeout", request=request)
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(unavailable)) as client:
         retry = await query_yanks(client, registry, result["excludedVersions"])
         assert retry["status"] == "incomplete"
         assert retry["reason"] == "timeout"
@@ -574,7 +627,7 @@ async def test_snapshot_starts_catalog_and_yanks_together(
         sys,
         "argv",
         [
-            "startup_preflight",
+            "app.plugin.release_query",
             "snapshot",
             "--target",
             "v5.10.0",
