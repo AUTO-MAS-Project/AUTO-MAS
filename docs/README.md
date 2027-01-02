@@ -1,10 +1,10 @@
 # 主仓开发文档索引
 
-首次上手和拉取 `dev` 排障请先看根目录 [CONTRIBUTING.md](../CONTRIBUTING.md)。本页按任务索引 `docs/` 及其周边权威文档。
+本页按任务索引 `docs/` 及其周边权威文档。
 
 ## 环境、启动与日常工具
 
-- [CONTRIBUTING.md](../CONTRIBUTING.md)：首次准备、拉新 `dev` 三步检查、启动选型、启动报错速查、提 PR 预检。
+- [CONTRIBUTING.md](../CONTRIBUTING.md)：首次准备、拉新 `dev` 两步同步、启动选型、启动报错速查、提 PR 预检（单页跑通）。
 - [developer-backend.md](developer-backend.md)：借用安装版 Python 环境、精简 worktree 联调与专用测试包。
 - [macos.md](macos.md)：Apple Silicon macOS 源码运行与过渡示例。
 - [scripts/README.md](../scripts/README.md)：`ci_checks.py`、本地打包与 Runtime 联调。

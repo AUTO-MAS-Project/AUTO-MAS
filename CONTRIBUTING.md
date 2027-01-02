@@ -59,7 +59,7 @@ $env:PLAYWRIGHT_DOWNLOAD_HOST = "https://npmmirror.com/mirrors/playwright"
 
 设完后直接重跑 `uv sync --locked` 或 `vp install --frozen-lockfile`。若要恢复默认源，关闭终端或执行 `Remove-Item Env:UV_DEFAULT_INDEX, Env:YARN_NPM_REGISTRY_SERVER, Env:ELECTRON_MIRROR, Env:PLAYWRIGHT_DOWNLOAD_HOST -ErrorAction SilentlyContinue`。
 
-> **注意**：`uv` 用 `UV_DEFAULT_INDEX`（不是 `pip` 的 `PIP_INDEX_URL`），Yarn 4 用 `YARN_NPM_REGISTRY_SERVER`（不是 `npm_config_registry`）。`vp run dev` 首次下载 Runtime 会按 **CNB 优先、GitHub 兜底** 自动切换。
+> **注意**：`uv` 用 `UV_DEFAULT_INDEX`（不是 `pip` 的 `PIP_INDEX_URL`），Yarn 4 用 `YARN_NPM_REGISTRY_SERVER`（不是 `npm_config_registry`）。`vp run dev` 首次下载 Runtime 时，可信 `SHA256SUMS.txt` 走 **CNB → GitHub**，可执行文件走 **CNB → gh-proxy 三节点 → GitHub**。
 
 ## 3. 启动源码
 
@@ -120,7 +120,7 @@ Set-Location frontend; vp install --frozen-lockfile; Set-Location ..
 | 报错后点「重试」提示 `自动业务放行确认超时` / `后端被强制停止，未确认数据落盘` | 上一次启动失败后残留后端收尾状态 | 关闭窗口并确认 `main.py` 进程已退出，排掉首条真实报错后再起 |
 | Runtime 下载超时 | CNB 与 GitHub Releases 均不可达 | 按 `res/runtime-version.txt` 手动下载 `auto-mas-runtime-<版本>.exe`，设置 `$env:AUTO_MAS_RUNTIME_EXE = '<绝对路径>'` |
 | 端口 `5173` / `36164` 被占用 | 残留开发进程或开了多个 worktree | 关闭残留进程（任务管理器或 `taskkill`）；第二个 worktree 改用方式 C 并传 `-- --port 5174` |
-| `debug/app.log` 满屏 `pytest-of-*` 报错 | 本地跑过 pytest 后日志也写入了同一文件 | 搜索最近一段 `应用运行环境: development` 开始排查 |
+| `debug/app.log` 满屏 `pytest-of-*` 报错 | 旧版跑过 pytest 后曾写入同一文件（当前 pytest 已默认关闭文件日志） | 搜索最近一段 `应用运行环境: development` 开始排查，或清空旧日志 |
 
 ## 6. 改完代码与提 PR
 

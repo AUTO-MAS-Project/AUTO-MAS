@@ -28,6 +28,8 @@ def _run_config_startup(profile: Path, code: str) -> None:
             "PYTHONIOENCODING": "utf-8",
             "AUTO_MAS_ENV": "development",
             "AUTO_MAS_SUPERVISED": "1",
+            # 子进程已在独立 tmp_path 运行，显式恢复文件日志以验证落盘脱敏。
+            "AUTO_MAS_DISABLE_FILE_LOG": "0",
         },
         timeout=30,
     )
