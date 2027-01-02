@@ -41,6 +41,8 @@ def safe_placeholder(spec: FieldInfo) -> Any:
                 },
             )
             return model
+        if factory in (list, dict, set, tuple, frozenset):
+            return factory()
         return "" if spec.annotation is str else None
     return spec.get_default()
 
