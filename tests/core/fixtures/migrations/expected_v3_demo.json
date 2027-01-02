@@ -1,0 +1,13 @@
+{
+  "schema_version": 3,
+  "plugin_id": "demo_adapter",
+  "type": "DemoConfig",
+  "data": {
+    "name": "主力托管",
+    "secret_token": "DPAPI::opaque-ciphertext-keep-verbatim",
+    "retry": {
+      "enabled": true,
+      "max_attempts": 0
+    }
+  }
+}
