@@ -471,6 +471,14 @@ async def upgrade_data(
             game_resolvers().get("EndfieldGame"),
             legacy_inheritance=needs_plugin_upgrade,
         )
+    else:
+        # 定位器可能晚于宿主更新。只重试首次升级留下的空绑定，不重跑整套转换。
+        await asyncio.to_thread(
+            recover_maaend_bindings,
+            config.config_path,
+            game_resolvers().get("EndfieldGame"),
+            backup_dir=config.backup_path / "migrations",
+        )
     # v2.3 → v2.4：旧专项与基类同时持久化的 Webhook 必须在账号激活前处理。
     if version not in {"v2.4", "v2.5"}:
         await asyncio.to_thread(
@@ -2752,11 +2760,15 @@ def _endfield_cn_account(account):
     return server in ("官服", "CN")
 
 
+def _desktop_uid(tag: str, identity: str) -> str:
+    return str(uuid5(NAMESPACE_URL, f"auto-mas:{tag}:{identity}"))
+
+
 def _desktop_game(games, sid, title, path, *, replace_uid):
     """复用已识别的安装。仅转换当前托管独占的旧进程，不能改动共享目标。"""
     tag = "EndfieldGame" if path else "WinProcessGame"
     identity = _identity(path) if path else sid
-    uid = str(uuid5(NAMESPACE_URL, f"auto-mas:{tag}:{identity}"))
+    uid = _desktop_uid(tag, identity)
     if path:
         for existing, kind, entry in _entries(games):
             saved = entry.get("info", {}).get("path")
@@ -3005,6 +3017,170 @@ def migrate_desktop_targets(
             io.atomic_write(original, path.read_bytes())
     io.write_file(game_path, games)
     io.write_file(script_path, scripts)
+
+
+def _unbound_desktop(owner: dict) -> bool:
+    binding = owner.get("game", {})
+    return (
+        binding.get("game_id") == "-"
+        and binding.get("device_id") == "-"
+        and not binding.get("unavailable_reason")
+    )
+
+
+def _maaend_recovery_sources(backup: Path):
+    """仅从同批备份推导旧游戏和迁移失败时应当留下的占位，不按显示名猜安装。"""
+    scripts = io.read_dict_file(backup / "scripts.yaml")
+    games = io.read_dict_file(backup / "games.yaml")
+    references = _game_references(scripts)
+    for sid, old, protocol, kind, info, source in _desktop_targets(scripts, games):
+        if (
+            protocol
+            or kind != "WinProcessGame"
+            or not isinstance(source, str)
+            or not source
+        ):
+            continue
+        if old.get("Game", {}).get("ControllerType") not in (None, "", "Win32-Front"):
+            continue
+        previous = str(old["game"]["game_id"])
+        # 与 _convert_desktop_targets 一致，独占进程原位转换，共享目标保留原件。
+        placeholder = (
+            previous
+            if references[previous] == 1
+            else _desktop_uid("WinProcessGame", sid)
+        )
+        inherited = {
+            uid
+            for uid, _, user in _entries(_users(old))
+            if user.get("game", {}).get("game_id") == "@parent"
+            and _endfield_cn_account(user)
+        }
+        title = (
+            info.get("name")
+            or old.get("info", {}).get("name")
+            or old.get("Info", {}).get("Name")
+            or "未命名游戏"
+        )
+        yield sid, (placeholder, title, source, inherited)
+
+
+def recover_maaend_bindings(
+    root: Path,
+    resolve_endfield: Callable[[str], str | None] | None,
+    *,
+    backup_dir: Path | None = None,
+) -> None:
+    """国服启动器后来能识别自定义目录时，补回 v2.5 升级丢失的桌面绑定。"""
+    if resolve_endfield is None:
+        return
+    record_path = root / MIGRATION_RECORD
+    record = io.read_dict_file(record_path)
+    steps = record.setdefault("steps", {})
+    progress = steps.get("maaend_desktop_bindings", {})
+    if progress.get("state") == "complete":
+        return
+    pending = progress.get("pending")
+
+    # 先迁移托管、再单独迁移账号时，后一次备份中的托管已经解绑。
+    # 各批只在内部配对脚本和游戏，只有仍有原始绑定的后批记录才覆盖同一托管。
+    backup_dir = backup_dir or root.parent / "backup/migrations"
+    targets = {}
+    for relative in ("legacy-game", "legacy-json/v2.4-desktop"):
+        # 首次启动收尾时整批归档，不能把归档和旧目录里的文件拼成一对。
+        backup = backup_dir / relative
+        if not backup.exists():
+            backup = root / relative
+        if not all(
+            (backup / name).is_file() for name in ("scripts.yaml", "games.yaml")
+        ):
+            continue
+        try:
+            batch = dict(_maaend_recovery_sources(backup))
+        except (OSError, ValueError, TypeError, AttributeError, KeyError):
+            logger.warning(f"终末地升级备份 {backup.name} 不可用，跳过本批旧绑定恢复")
+            continue
+        targets.update(batch)
+    if not targets:
+        return
+
+    script_path, game_path = root / "scripts.yaml", root / "games.yaml"
+    scripts = io.read_dict_file(script_path, allow_empty=True)
+    games = io.read_dict_file(game_path, allow_empty=True)
+    current = {
+        uid: row for uid, kind, row in _entries(scripts) if kind == "MaaEndConfig"
+    }
+    clients = {
+        uid: row.get("info", {})
+        for uid, kind, row in _entries(games)
+        if kind == "WinProcessGame"
+    }
+    remaining = []
+    changed = False
+    for sid, (placeholder, title, source, inherited) in targets.items():
+        if sid not in current or (pending is not None and sid not in pending):
+            continue
+        script = current[sid]
+        controller = script.get("game_settings", {}).get(
+            "controller_type", script.get("Game", {}).get("ControllerType")
+        )
+        if controller != "Win32-Front" or not _unbound_desktop(script):
+            continue
+        empty = clients.get(placeholder)
+        if (
+            not empty
+            or empty.get("path")
+            or empty.get("launch_path")
+            or empty.get("name") != title
+        ):
+            continue
+        try:
+            path = resolve_endfield(source)
+        except (OSError, ValueError):
+            # 旧盘离线或备份路径已失效时，不能阻止现有配置启动。
+            path = None
+        if not path:
+            remaining.append(sid)
+            continue
+        # 之前写入的确定性 ID 可能被改指其他安装，不能仅凭 ID 把它选回来。
+        identity = _identity(path)
+        expected = _desktop_uid("EndfieldGame", identity)
+        if expected in games.get("data", {}) and not any(
+            uid == expected
+            and kind == "EndfieldGame"
+            and (saved := row.get("info", {}).get("path"))
+            and _identity(saved) == identity
+            for uid, kind, row in _entries(games)
+        ):
+            continue
+        # 不替换用户现有的游戏。写完游戏后若被中断，重试按已验证的路径复用同一设备。
+        script["game"] = _desktop_game(
+            games,
+            sid,
+            _MAAEND_GAME_NAME if title in _MAAEND_DEFAULT_NAMES else title,
+            path,
+            replace_uid=None,
+        )
+        for uid, _, user in _entries(_users(script)):
+            if (
+                uid in inherited
+                and _endfield_cn_account(user)
+                and _unbound_desktop(user)
+            ):
+                user["game"]["game_id"] = "@parent"
+        changed = True
+    if changed:
+        io.write_file(game_path, games)
+        io.write_file(script_path, scripts)
+    # 成功或已由用户处理的托管退出重试，之后手动解绑也不再恢复。
+    if remaining != pending:
+        record.setdefault("version", 2)
+        steps["maaend_desktop_bindings"] = (
+            {"state": "pending", "pending": remaining}
+            if remaining
+            else {"state": "complete"}
+        )
+        io.write_file(record_path, record)
 
 
 def migrate_game_documents(
