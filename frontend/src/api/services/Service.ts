@@ -18,6 +18,7 @@ import type { ConfigBackupRestoreOut } from '../models/ConfigBackupRestoreOut';
 import type { ConfigUpdateOut } from '../models/ConfigUpdateOut';
 import type { CoreUpgradePrecheckIn } from '../models/CoreUpgradePrecheckIn';
 import type { CoreUpgradePrecheckOut } from '../models/CoreUpgradePrecheckOut';
+import type { CountdownFinishIn } from '../models/CountdownFinishIn';
 import type { DispatchIn } from '../models/DispatchIn';
 import type { DownloadAcquireIn } from '../models/DownloadAcquireIn';
 import type { DownloadAcquireOut } from '../models/DownloadAcquireOut';
@@ -736,7 +737,7 @@ export class Service {
     }
     /**
      * Update Download Settings
-     * 热更新并持久化后台预下载限速配置，立即作用于运行中的预下载任务。
+     * 持久化并热更新后台预下载限速配置；先落盘成功再生效，避免重启回退旧值。
      * @param requestBody
      * @returns DownloadRateLimitOut Successful Response
      * @throws ApiError
@@ -2498,6 +2499,25 @@ export class Service {
         return __request(OpenAPI, {
             method: 'POST',
             url: '/api/dispatch/start',
+            body: requestBody,
+            mediaType: 'application/json',
+            errors: {
+                422: `Validation Error`,
+            },
+        });
+    }
+    /**
+     * 立即结束本轮自动启动倒计时
+     * @param requestBody
+     * @returns OutBase Successful Response
+     * @throws ApiError
+     */
+    public static finishCountdownApiDispatchCountdownFinishPost(
+        requestBody: CountdownFinishIn,
+    ): CancelablePromise<OutBase> {
+        return __request(OpenAPI, {
+            method: 'POST',
+            url: '/api/dispatch/countdown/finish',
             body: requestBody,
             mediaType: 'application/json',
             errors: {

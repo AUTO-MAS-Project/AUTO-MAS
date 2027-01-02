@@ -59,7 +59,7 @@
 | T055 | `notification_channel_changed`：内置通知渠道启停 | 已接入 |
 | T056 | `notification_binding_finished`：QQ 扫码、手动绑定与解绑 | 已接入 |
 | T057 | `webhook_test_finished`：独立 Webhook 测试 | 已接入 |
-| T058 | `settings_change_finished`：主要设置项修改与采用 | 已接入（含开机自启延迟、静默启动、关闭确认、目录显隐、更新接管开关等），不采集延迟分钟数 |
+| T058 | `settings_change_finished`：主要设置项修改与采用 | 已接入（含开机自启延迟、静默启动、关闭确认、自动启动倒计时、目录显隐、更新接管开关等），不采集延迟分钟数 |
 | T059 | `appearance_preference_changed`：主题、语言、低性能与光标 | 已接入 |
 | T060 | `appearance_package_finished`：本地外观包导入、启用与删除 | 已接入 |
 | T061 | `appearance_store_install_finished`：主题商店安装 | 已接入（浏览详情与切换版本不计数） |

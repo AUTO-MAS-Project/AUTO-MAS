@@ -282,6 +282,10 @@ class GlobalConfig(DomainEntry):
     )
 
     class FunctionFields(ConfigGroup):
+        AutoStartCountdown: Annotated[
+            Literal[0, 5, 10, 15, 30, 60], BeforeValidator(reject_bool_as_int)
+        ] = Field(default=0, description="队列自动启动前的倒计时秒数，0 表示关闭")
+
         HistoryRetentionTime: Annotated[
             Literal[7, 15, 30, 60, 90, 180, 365, 0], BeforeValidator(reject_bool_as_int)
         ] = Field(default_factory=lambda: 0, description="历史记录保留时间（天）")

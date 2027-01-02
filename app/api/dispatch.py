@@ -64,6 +64,11 @@ class DispatchIn(BaseModel):
     )
 
 
+class CountdownFinishIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    taskId: UUID
+
+
 class TaskCreateIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
     mode: TaskMode
@@ -275,6 +280,13 @@ async def add_task(task: TaskCreateIn = Body(...)) -> TaskCreateOut:
             code=500, status="error", message=f"{type(e).__name__}: {str(e)}", taskId=""
         )
     return TaskCreateOut(taskId=str(task_id))
+
+
+@router.post("/countdown/finish", tags=["Action"], summary="立即结束本轮自动启动倒计时")
+async def finish_countdown(body: CountdownFinishIn) -> OutBase:
+    if not TaskManager.finish_countdown(body.taskId):
+        return OutBase(code=404, status="error", message="任务不存在")
+    return OutBase()
 
 
 @router.post(

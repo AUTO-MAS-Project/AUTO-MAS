@@ -13,6 +13,7 @@ import { useAppInitialization } from '../core/lifecycle/useAppInitialization.ts'
 import AppLayout from './layout/AppLayout.vue'
 import TitleBar from './layout/TitleBar.vue'
 import UpdateModal from './layout/UpdateModal.vue'
+import AutoStartCountdown from './layout/AutoStartCountdown.vue'
 import GlobalPowerCountdown from './layout/GlobalPowerCountdown.vue'
 import AppClosingOverlay from './layout/AppClosingOverlay.vue'
 import BackendStartupOverlay from './layout/BackendStartupOverlay.vue'
@@ -190,7 +191,8 @@ onMounted(async () => {
         @confirmed="onUpdateConfirmed"
       />
 
-      <!-- 全局电源倒计时弹窗 -->
+      <!-- 独立日志和分身窗口不重复弹出队列提醒。 -->
+      <AutoStartCountdown v-if="!isStandalonePage" />
       <GlobalPowerCountdown />
     </template>
 

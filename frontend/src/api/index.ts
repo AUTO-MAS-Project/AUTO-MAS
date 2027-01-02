@@ -71,6 +71,7 @@ export type { ConfigUpdateOut } from './models/ConfigUpdateOut';
 export type { CoreUpgradeConflict } from './models/CoreUpgradeConflict';
 export type { CoreUpgradePrecheckIn } from './models/CoreUpgradePrecheckIn';
 export type { CoreUpgradePrecheckOut } from './models/CoreUpgradePrecheckOut';
+export type { CountdownFinishIn } from './models/CountdownFinishIn';
 export type { DeclarativeBlockOut } from './models/DeclarativeBlockOut';
 export { DeltaHint } from './models/DeltaHint';
 export { DeviceStatus } from './models/DeviceStatus';

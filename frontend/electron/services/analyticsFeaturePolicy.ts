@@ -201,6 +201,7 @@ export const featureAnalyticsSchemas = {
       'close_confirmation',
       'history_retention',
       'allow_sleep',
+      'auto_start_countdown',
       'block_ads',
       'silent',
       'mss_personal',

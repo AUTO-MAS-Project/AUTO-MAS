@@ -589,6 +589,13 @@ class _TaskManager:
         """[兼容旧调用方] 停止方法旧名；新代码直接调用 stop()。"""
         await self.stop(task_id)
 
+    def finish_countdown(self, task_id: UUID) -> bool:
+        run = self._running.get(task_id)
+        if run is None:
+            return False
+        run.skip_countdown.set()
+        return True
+
     async def stop(
         self,
         task_id: str | UUID,
