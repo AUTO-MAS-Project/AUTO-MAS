@@ -10,7 +10,7 @@
 - `SCRIPT_CONFIG`：打开脚本原生配置界面
 - `SCRIPT_VIEW`：只读查看历史配置备份
 
-> 定时/循环属于队列触发器（`app/core/timer.py`）；专项独立维护操作走 `app/api/scripts/operations.py`，均不属于公开 `TaskMode`。
+> 定时/循环属于队列触发器（`app/core/timer.py`）；专项独立维护操作走 `app/api/scripts/`，均不属于公开 `TaskMode`。
 
 ## 四级执行骨架（L1–L4）
 

@@ -45,9 +45,7 @@ on:
       - '.github/workflows/sync-*.yml'
       - '.github/workflows/weekly-format.yml'
       - 'scripts/ci_checks.py'
-      - 'scripts/pr_check.py'
       - 'scripts/changelog.py'
-      - 'scripts/dev_doctor.py'
 
 permissions:
   contents: read

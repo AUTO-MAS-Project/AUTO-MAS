@@ -50,9 +50,9 @@ vi.mock('electron', () => ({
   dialog: {},
   net: { fetch: (...args: Parameters<typeof fetch>) => globalThis.fetch(...args) },
 }))
+vi.mock('./runtime/runtimeClientFactory', () => ({ createRuntimeClient: boundary.create }))
 vi.mock('./runtime', async importOriginal => ({
   ...(await importOriginal<typeof import('./runtime')>()),
-  createRuntimeClient: boundary.create,
   readReleaseMetadata: boundary.query,
   readSolverInputPreview: boundary.input,
 }))
@@ -268,6 +268,16 @@ beforeEach(async () => {
     run: async (argv: string[]) => {
       const command = argv.slice(0, 2).join(' ')
       actions.push(argv.includes('--verify-existing') ? 'workspace verify-existing' : command)
+      if (command === 'version') return result('', { mirrorResolve: true })
+      if (command === 'mirror resolve')
+        return result('', {
+          kind: 'package-index',
+          sources: [
+            { key: 'mirror', simpleUrl: 'https://index.test/simple/' },
+            { key: 'other', simpleUrl: 'https://other.test/simple/' },
+          ],
+          metadataOrder: ['mirror', 'other'],
+        })
       if (command === 'workspace check') return result('', { healthy: true, ...current })
       if (command === 'environment ensure') expect(argv).toEqual(['environment', 'ensure'])
       if (command === 'workspace stage') {
@@ -353,11 +363,12 @@ beforeEach(async () => {
     if (existsSync(file)) expect(active().stage).toBe('completed')
     actions.push('activate')
   })
+  writeFileSync(path('runtime.exe'), 'test runtime')
   const launch = {
     mode: 'managed',
     appRoot: root,
     dataRoot: root,
-    runtimePath: 'runtime.exe',
+    runtimePath: path('runtime.exe'),
   } as const
   service = new StartupHandoff(launch, backend, boundary.confirm)
 })
@@ -402,6 +413,9 @@ it('v5.9 无后端预检入口，按跨版本字典补装并在换入后首次�
     path('runtime-state/operations/' + operationId + '/solver-input.json')
   )
   expect(input?.requirements).toEqual(['auto-mas-test'])
+  expect(input).not.toHaveProperty('sources')
+  expect(fetch.mock.calls.map(([url]) => url)).toContain('https://index.test/simple/auto-mas-test/')
+  expect(existsSync(path('pypi-source.json'))).toBe(false)
   expect(actions.indexOf('solve')).toBeLessThan(actions.indexOf('swap'))
   expect(actions.indexOf('swap')).toBeLessThan(actions.indexOf('boot'))
   expect(fetch.mock.calls.map(([url]) => new URL(url).hostname)).not.toContain('127.0.0.1')
@@ -719,6 +733,28 @@ describe('受管桌面启动自动恢复', () => {
     expect(await running).toMatchObject({ success: false, code: 'OPERATION_CANCELLED' })
     expect(backend.startForHandoff).not.toHaveBeenCalled()
     expect(existsSync(file)).toBe(false)
+  })
+
+  it('首源 503 后镜像缺包仍自动重试，恢复后只放行一次', async () => {
+    const init = await desktop()
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date', 'performance'] })
+    const hosts: string[] = []
+    vi.stubGlobal('fetch', async (url: string) => {
+      if (url.includes('version-plugins')) throw new TypeError('offline')
+      hosts.push(new URL(url).hostname)
+      if (hosts.length === 1) return new Response(null, { status: 503 })
+      if (hosts.length === 2) return new Response(null, { status: 404 })
+      return new Response('<a href="auto_mas_test-2.0-py3-none-any.whl">whl</a>')
+    })
+    const progress = vi.fn()
+    const running = init.startDesktopStartup(preferences, progress)
+    await vi.waitFor(() =>
+      expect(progress).toHaveBeenCalledWith(expect.objectContaining({ runtimeStatus: 'retrying' }))
+    )
+    await vi.advanceTimersByTimeAsync(2000)
+    expect(await running).toMatchObject({ success: true })
+    expect(hosts).toEqual(['index.test', 'other.test', 'index.test'])
+    expect(actions.filter(action => action === 'activate')).toHaveLength(1)
   })
 
   it('所有来源均为 404 时不等待，不跳过撤包检查', async () => {

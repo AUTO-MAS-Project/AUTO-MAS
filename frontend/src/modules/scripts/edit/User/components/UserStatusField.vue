@@ -7,7 +7,6 @@
       :value="value ? 'enabled' : 'disabled'"
       :disabled="disabled"
       :placeholder="placeholder"
-      size="large"
       style="width: 100%"
       @change="handleChange"
     >

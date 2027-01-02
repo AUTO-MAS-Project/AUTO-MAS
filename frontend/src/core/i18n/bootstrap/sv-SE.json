@@ -53,6 +53,7 @@
       "not_found": "Versionsfilen hittades inte",
       "http_error": "Serverfel",
       "connection_error": "Anslutningen misslyckades",
+      "no_source": "Ingen paketkälla är tillgänglig",
       "invalid_manifest": "Ogiltigt katalogformat",
       "target_mismatch": "Katalogen matchar inte målversionen",
       "invalid_input": "Ogiltiga frågeparametrar",

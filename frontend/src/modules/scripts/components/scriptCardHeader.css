@@ -65,8 +65,6 @@
   margin: 0;
   font-size: 12px;
   font-weight: 500;
-  border-radius: 6px;
-  border: 1px solid rgba(0, 0, 0, 0.15);
 }
 
 .script-user-count {
@@ -83,10 +81,6 @@
   flex: none;
   white-space: nowrap;
   max-width: 100%;
-}
-
-.action-button {
-  border-radius: 8px;
 }
 @container (max-width: 700px) {
   .header-actions {

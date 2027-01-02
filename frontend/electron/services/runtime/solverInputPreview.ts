@@ -1,6 +1,5 @@
 import { lstat, mkdir, realpath, rm } from 'node:fs/promises'
 import { join, relative } from 'node:path'
-import { app } from 'electron'
 import { validVersion, type InstalledReleasePlugin } from './releaseRegistry'
 import { localPreview, readLocalPackages } from './startupPreview'
 import { fetchCatalog, checkReleaseYanks, type ReleaseQueryRetry } from './releaseCatalog'
@@ -23,6 +22,7 @@ const logger = getLogger('候选环境预检')
 export function localReleaseSource(config: RuntimeLaunchConfig) {
   return {
     kind: 'offline' as const,
+    runtimePath: config.runtimePath,
     appRoot: config.appRoot,
     repoRoot: config.repo ?? join(config.appRoot, 'repo'),
     dataRoot: config.dataRoot,
@@ -161,6 +161,7 @@ function queryFailure(
     not_found: '未找到发行文件',
     http_error: '服务器错误',
     connection_error: '连接失败',
+    no_source: '没有可用的发行源',
     invalid_manifest: '清单格式无效',
     target_mismatch: '清单与目标版本不符',
     invalid_input: '查询参数无效',
@@ -222,6 +223,7 @@ export async function readReleaseMetadata(
   },
   signal: AbortSignal
 ): Promise<Extract<SolverInputPreview, { status: 'error' }> | undefined> {
+  const started = performance.now()
   const target = options.catalogTarget
   const checkYanks = options.checkYanks && !state.yanksChecked
   const catalogRequest =
@@ -243,8 +245,14 @@ export async function readReleaseMetadata(
     return checkReleaseYanks(
       [...(options.pinsOnly ? [] : (installed ?? [])), ...pins],
       signal,
-      app?.getPath?.('userData'),
-      options.retry
+      source,
+      // 本地登记读取也占用本轮启动重试窗口。
+      options.retry?.timeoutMs === undefined
+        ? options.retry
+        : {
+            confirmed: options.retry.confirmed,
+            timeoutMs: Math.max(0, options.retry.timeoutMs - (performance.now() - started)),
+          }
     )
   }
   const [catalog, yanks] = await Promise.all([

@@ -200,7 +200,7 @@ const saveGames = async (keys: string[]) => {
 </script>
 
 <template>
-  <AppPage layout="scroll" :max-width="1600" class="taskboard-container">
+  <AppPage layout="scroll" class="taskboard-container">
     <PageHeader :title="t('core.taskboard.title')">
       <template #meta>
         <span class="tb-updated">

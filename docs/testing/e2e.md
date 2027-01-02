@@ -7,12 +7,12 @@
 
 ## 框架门禁与合并后插件验收
 
-PR 必需的「格式检查」和本地 `yarn e2e:check` 只执行框架基础设施检查：真实历史写盘、隔离数据根、账号与设备选择、运行锁和停止收尾。历史种子通过公共 `HistoryStore` 写入，不安装或启用业务插件。
+PR 必需的「格式检查」和本地 `vp run e2e:check` 只执行框架基础设施检查：真实历史写盘、隔离数据根、账号与设备选择、运行锁和停止收尾。历史种子通过公共 `HistoryStore` 写入，不安装或启用业务插件。
 
 SDK 变更先通过框架检查、合入并取得最终 SDK 版本，再准备该版本的配套插件。真实插件的初始化断言保留在独立命令中：
 
 ```powershell
-yarn e2e:plugins:check
+vp run e2e:plugins:check
 ```
 
 该命令沿用普通浏览器隔离档案的真实插件准备、求解和启用入口，验证历史种子及 MAA、SRC、BetterGI、奇想盒等插件的注册，也验证显式提供 wheel 或源码的来源。失败仍返回非零；它不属于框架 PR 的必需项。它不会运行真实账号或游戏，也不代替完整插件发行验收。
@@ -28,12 +28,12 @@ yarn e2e:plugins:check
 首次运行前，在仓库根目录安装 Python 开发依赖，再安装前端依赖与 Playwright Chromium：
 
 ```powershell
-uv sync --locked --group dev
-# 需要真实插件的场景才准备配套包，单独运行 yarn e2e:check 可跳过
+uv sync --locked
+# 需要真实插件的场景才准备配套包，单独运行 vp run e2e:check 可跳过
 uv run --no-sync python scripts/prepare_test_plugins.py --wheel-dir acceptance-wheels
 Set-Location frontend
-yarn install --immutable
-yarn playwright install chromium
+vp install --frozen-lockfile
+vp exec playwright install chromium
 ```
 
 后续所有 E2E 命令均在 `frontend/` 下执行。除 MuMu 明确报 `WinError 740` 需要管理员 PowerShell 外，其余场景无需提权。
@@ -44,10 +44,10 @@ yarn playwright install chromium
 
 ```powershell
 $env:AUTO_MAS_E2E_PLUGIN_PROJECTS = (Resolve-Path '../../AUTO-MAS-MaaEnd-Adapter').Path
-yarn e2e:plugins:check
+vp run e2e:plugins:check
 ```
 
-使用发行文件验证时，把 `AUTO_MAS_E2E_MAAEND_WHEEL` 设为本地 `.whl` 文件的绝对路径，清除刚设置的源码变量，再运行 `yarn e2e:plugins:check`。若主仓的 `plugins/` 已有 MaaEnd 源码，请在没有这份源码的独立工作副本中运行 wheel 验证。准备程序会把提供的 wheel 复制到本轮临时目录并自动启用。启动隔离应用后，可在通用插件编辑器中验证 MaaEnd 托管、账号和计划表。
+使用发行文件验证时，把 `AUTO_MAS_E2E_MAAEND_WHEEL` 设为本地 `.whl` 文件的绝对路径，清除刚设置的源码变量，再运行 `vp run e2e:plugins:check`。若主仓的 `plugins/` 已有 MaaEnd 源码，请在没有这份源码的独立工作副本中运行 wheel 验证。准备程序会把提供的 wheel 复制到本轮临时目录并自动启用。启动隔离应用后，可在通用插件编辑器中验证 MaaEnd 托管、账号和计划表。
 
 适配器声明的宿主 SDK 依赖须与实际 Core 版本匹配；源码宿主使用 Core 静态声明，不从主程序版本推算，规则见 [testing-and-release.md](../plugin/testing-and-release.md#1-本地源码联调)。
 
@@ -75,28 +75,28 @@ yarn e2e:plugins:check
 
 ```powershell
 # 基础设施自检（数据根隔离、种子白名单、真实运行锁、E2E 类型检查）
-yarn e2e:check
+vp run e2e:check
 
 # 按功能标签运行浏览器隔离用例
-yarn e2e:init
-yarn e2e:smoke
-yarn e2e:queue
-yarn e2e:scheduler
-yarn e2e:settings
-yarn e2e:history
-yarn e2e:recovery
-yarn e2e --grep '@queue|@scheduler'
+vp run e2e:init
+vp run e2e:smoke
+vp run e2e:queue
+vp run e2e:scheduler
+vp run e2e:settings
+vp run e2e:history
+vp run e2e:recovery
+vp run e2e --grep '@queue|@scheduler'
 
 # 运行作者本机真实流程
-yarn e2e:real
-yarn e2e:real --grep complete
-yarn e2e:real --grep stop-restart
-yarn e2e:real:all
+vp run e2e:real
+vp run e2e:real --grep complete
+vp run e2e:real --grep stop-restart
+vp run e2e:real:all
 
 # 可视化调试与查看报告
-yarn e2e:ui
-yarn e2e:report
-yarn playwright show-report playwright-report/real
+vp run e2e:ui
+vp run e2e:report
+vp exec playwright show-report playwright-report/real
 ```
 
 > `--grep` 接收正则表达式：`@queue|@scheduler` 为 OR；`(?=.*@real)(?=.*@my-feature)` 为 AND。默认配置会排除所有 `@real` 用例。
@@ -139,7 +139,7 @@ yarn playwright show-report playwright-report/real
 
 ## 作者本机真实流程
 
-`yarn e2e:real` 通过 [`run-real.ps1`](../../frontend/e2e/run-real.ps1) 设置 `AUTO_MAS_E2E_REAL=1` 并委托 `run.mjs` 启动。
+`vp run e2e:real` 通过 [`run-real.ps1`](../../frontend/e2e/run-real.ps1) 设置 `AUTO_MAS_E2E_REAL=1` 并委托 `run.mjs` 启动。
 
 ### 目标选择
 
@@ -163,9 +163,9 @@ yarn playwright show-report playwright-report/real
 
 ```powershell
 Set-Location frontend
-yarn e2e:real:all --list                      # 仅列出本机所有已启用账号目标
-yarn e2e:real:all                             # 串行运行全部目标（每个目标独立隔离根）
-yarn e2e:real:all --only MaaConfig,SrcConfig  # 仅运行指定专项
+vp run e2e:real:all --list                      # 仅列出本机所有已启用账号目标
+vp run e2e:real:all                             # 串行运行全部目标（每个目标独立隔离根）
+vp run e2e:real:all --only MaaConfig,SrcConfig  # 仅运行指定专项
 ```
 
 批量结果按目标存放在 `frontend/test-results/real-batch/<序号-专项-账号>/`，单个目标失败不中断后续目标，全部结束后汇总退出码。
@@ -217,7 +217,7 @@ test.describe('@my-feature', () => {
 1. **环境因素（真实模式）**：检查模拟器 ADB 端口占用、管理员权限、账号密码/客户端版本、网络代理与磁盘空间。优先看 `real-e2e-summary.json` 的 `stage` 字段与 `<运行根>/debug/app.log`。
 2. **上游脚本因素（真实模式）**：若 `completion.accepted === false`，检查 `completion.outcome`、`scriptStatus` 与 `userStatus`，确认是否为上游识别或脚本异常。
 3. **MAS 自身问题**：检查 Playwright trace、截图、HTML 报告及 WebSocket 消息流。
-4. **测试代码问题**：用 `yarn e2e --grep "测试名称"` 单独复现，检查选择器变更、过严断言或前序状态残留。
+4. **测试代码问题**：用 `vp run e2e --grep "测试名称"` 单独复现，检查选择器变更、过严断言或前序状态残留。
 
 典型超时参考（超时前已报错时先排环境，不要盲目拉长超时）：
 

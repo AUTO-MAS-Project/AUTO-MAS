@@ -306,21 +306,17 @@ onMounted(() => {
 
 .page-title {
   margin: 0;
-  color: var(--app-page-title-color, var(--ant-color-text));
-  background: none;
-  font-size: 28px;
-  line-height: 36px;
-  -webkit-text-fill-color: currentcolor;
+  line-height: var(--app-page-title-line-height);
 }
 
 .settings-subtitle {
   margin: 4px 0 0;
   color: var(--ant-color-text-secondary);
-  font-size: 12px;
+  font-size: 14px;
+  line-height: 22px;
 }
 
 :deep(.form-section:last-child) {
   margin-bottom: 0;
 }
-
 </style>

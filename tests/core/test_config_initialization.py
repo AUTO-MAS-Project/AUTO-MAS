@@ -28,6 +28,8 @@ def _run_config_startup(profile: Path, code: str) -> None:
             "PYTHONIOENCODING": "utf-8",
             "AUTO_MAS_ENV": "development",
             "AUTO_MAS_SUPERVISED": "1",
+            # 子进程已在独立 tmp_path 运行，显式恢复文件日志以验证落盘脱敏。
+            "AUTO_MAS_DISABLE_FILE_LOG": "0",
         },
         timeout=30,
     )
@@ -521,6 +523,26 @@ async def test_taskboard_migrates_before_data_root_exists(isolated_app_paths):
         "selected_games"
     ] == ["c"]
     assert not original.exists()
+
+
+def test_obsolete_pypi_state_is_removed_after_layout_migration(isolated_app_paths):
+    from app.core.config.layout import STEP, migrate_layout
+
+    config = isolated_app_paths
+    record = config.config_path / ".config-migration-v2.json"
+    config_io.write_file(record, {"version": 2, "steps": {STEP: {"state": "complete"}}})
+    legacy = [
+        config.data_path / name for name in ("pypi-source.json", "pypi-source.lock")
+    ]
+    for path in legacy:
+        path.touch()
+    keep = config.data_path / "other.json"
+    keep.touch()
+    assert not migrate_layout(config, record)
+    assert keep.exists()
+    for path in legacy:
+        assert not path.exists()
+        assert not (config.cache_path / path.name).exists()
 
 
 @pytest.mark.parametrize("portable", [True, False])

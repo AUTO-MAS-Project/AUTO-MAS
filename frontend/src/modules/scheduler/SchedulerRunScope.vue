@@ -13,8 +13,8 @@
   >
     <a-button
       ref="trigger"
-      type="text"
-      class="scope-invoker run-control-trigger"
+      size="large"
+      class="scope-invoker"
       :class="{ customized: summary && !error && rows.length && !allChecked }"
       :disabled="triggerDisabled"
       :aria-expanded="open"
@@ -26,13 +26,11 @@
       @keydown.down.prevent="setOpen(true)"
       @keydown.esc="setOpen(false)"
     >
-      <span class="invoker-content">
-        <FilterOutlined class="invoker-filter" />
-        <span class="invoker-value">{{
-          triggerLabel ?? t('core.scheduler.control.runScopeTitle')
-        }}</span>
-        <DownOutlined class="invoker-arrow" :rotate="open ? 180 : 0" />
-      </span>
+      <template #icon><FilterOutlined class="invoker-filter" /></template>
+      <span class="invoker-value">{{
+        triggerLabel ?? t('core.scheduler.control.runScopeTitle')
+      }}</span>
+      <DownOutlined class="invoker-arrow" :rotate="open ? 180 : 0" />
     </a-button>
     <template #content>
       <section
@@ -316,40 +314,32 @@ function setUser(entryUid: string, userUid: string, checked: boolean) {
 </script>
 
 <style scoped>
-.scope-invoker.ant-btn {
-  display: grid;
-  flex-shrink: 0;
+.scope-invoker {
+  display: inline-flex;
   align-items: center;
-  width: 146px;
-  padding: 0 12px;
+  max-width: 220px;
 }
-.scope-invoker.ant-btn > .invoker-content {
-  display: grid;
-  grid-template-columns: 16px minmax(0, 1fr) 12px;
-  column-gap: 4px;
-  align-items: center;
-  text-align: start;
-  font-size: 14px;
-  line-height: 22px;
-}
-.invoker-filter {
-  font-size: 16px;
-}
-.invoker-filter,
-.invoker-arrow {
-  color: var(--ant-color-text-secondary);
-}
-.scope-invoker.customized .invoker-filter,
-.scope-invoker[aria-expanded='true'] .invoker-arrow {
+.scope-invoker.customized:not(:disabled) .invoker-filter {
   color: var(--ant-color-link);
 }
+.scope-invoker[aria-expanded='true']:not(:disabled) {
+  border-color: var(--ant-color-primary);
+  color: var(--ant-color-primary);
+}
 .invoker-value {
-  font-weight: 500;
   overflow: hidden;
   text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .invoker-arrow {
-  font-size: 11px;
+  margin-inline-start: 8px;
+  font-size: 12px;
+  color: var(--ant-color-text-quaternary);
+}
+.scope-invoker:hover .invoker-arrow,
+.scope-invoker[aria-expanded='true'] .invoker-arrow,
+.scope-invoker:disabled .invoker-arrow {
+  color: inherit;
 }
 .scope-sheet {
   display: flex;

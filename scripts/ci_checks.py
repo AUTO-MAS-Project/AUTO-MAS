@@ -314,6 +314,10 @@ def resolve_executable(command: tuple[str, ...]) -> tuple[str, ...]:
         return (sys.executable, *command[1:])
     resolved = shutil.which(exe)
     if resolved is None:
+        if exe == "vp":
+            raise FileNotFoundError(
+                "未找到全局 'vp' 命令。请安装 Vite+（https://viteplus.dev/）并确认已加入 PATH。"
+            )
         raise FileNotFoundError(
             f"未找到可执行命令 '{exe}'，请确认对应工具链已安装并加入 PATH。"
         )
@@ -729,7 +733,7 @@ def _configure_utf8_stdio() -> None:
 
 
 def check_main(argv: list[str] | None = None) -> int:
-    """本地 PR 预检独立入口（供 scripts/pr_check.py 兼容转发）。"""
+    """本地 PR 预检独立入口（对应 `scripts/ci_checks.py check`）。"""
     _configure_utf8_stdio()
     parser = argparse.ArgumentParser(
         description="AUTO-MAS 本地 PR 一键预检：读取 .github/ci-checks.toml 按改动路径运行对应 CI 门禁。"

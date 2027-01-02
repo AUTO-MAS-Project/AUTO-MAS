@@ -4,6 +4,10 @@
 /* eslint-disable */
 export type GlobalConfig_Function = {
     /**
+     * 队列自动启动前的倒计时秒数，0 表示关闭
+     */
+    AutoStartCountdown?: (0 | 5 | 10 | 15 | 30 | 60 | null);
+    /**
      * 历史记录保留时间（天）
      */
     HistoryRetentionTime?: (7 | 15 | 30 | 60 | 90 | 180 | 365 | 0 | null);

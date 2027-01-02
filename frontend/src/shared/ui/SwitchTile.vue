@@ -72,12 +72,6 @@ function handleChange(value: boolean | string | number) {
   background: var(--app-appearance-surface-bg, var(--ant-color-bg-container));
 }
 
-html:not(.dark):not(.appearance-custom) .switch-tile--card {
-  box-shadow:
-    0 1px 2px rgba(16, 24, 40, 0.04),
-    0 4px 12px -4px rgba(16, 24, 40, 0.06);
-}
-
 .switch-tile--disabled {
   opacity: 0.65;
 }
@@ -89,7 +83,7 @@ html:not(.dark):not(.appearance-custom) .switch-tile--card {
 
 .switch-tile-title {
   color: var(--ant-color-text);
-  font-size: 13px;
+  font-size: 14px;
   font-weight: 500;
 }
 

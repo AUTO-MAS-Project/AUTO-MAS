@@ -28,7 +28,7 @@
 
 合入 `dev` 的回退 PR 单独标记 `sdk-rollback`，不能同时标记 `sdk-change` 或 `release`。仅允许恢复同一版本前缀的上一开发修订，且最近一次分配必须是紧随对应 PR 的单笔回写。PR、合并队列和合并后分配器都会核对两笔机器人回执及其已有的 `sdk/v*` 标签。
 
-Core、插件基类、宿主面板桥和面板类型声明须与被撤回 PR 合入前一致。若分配后这些目录又有变更，检查会拒绝回退。使用完整 Git 历史及 SDK 标签，运行 `uv run --no-sync python scripts/pr_check.py --sdk-rollback` 验证。如需同步撤销未入账的日志碎片，维护者可追加 `changelog-maintenance` 标签和本地参数 `--changelog-maintenance`。
+Core、插件基类、宿主面板桥和面板类型声明须与被撤回 PR 合入前一致。若分配后这些目录又有变更，检查会拒绝回退。使用完整 Git 历史及 SDK 标签，运行 `uv run --no-sync python scripts/ci_checks.py check --sdk-rollback` 验证。如需同步撤销未入账的日志碎片，维护者可追加 `changelog-maintenance` 标签和本地参数 `--changelog-maintenance`。
 
 回退只恢复当前使用的版本，原有标签和分配回执保持不变。例如从 `.dev7` 恢复到 `.dev6` 后，本次不分配新号，下一次同前缀的常规分配从 `.dev8` 开始。
 

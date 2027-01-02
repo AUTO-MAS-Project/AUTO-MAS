@@ -288,14 +288,12 @@ async def test_main_only_platform_preserves_saved_targets(
     from app.api.execution_session import execution_session_options
     from app.models.config import QueueConfig
     from app.models.task import TaskMode
-    from app.task.runtime.temporary import CHILD, launch, preview
 
     sessions = ExecutionSessionManager(main_only=True)
     for module in (
         "app.api.execution_session",
         "app.core.task_manager",
         "app.task.script_expander",
-        "app.task.runtime.temporary",
     ):
         monkeypatch.setattr(f"{module}.sessions", sessions)
     manager, scripts, queues, sid = scheduler
@@ -315,10 +313,6 @@ async def test_main_only_platform_preserves_saved_targets(
     assert [item.value for item in script_options.data] == ["main"]
     assert [item.value for item in queue_options.data] == ["inherit", "main"]
     assert all(not item.disabled for item in queue_options.data)
-
-    (row,) = await preview(qid, CHILD)
-    assert row.reason == "unsupported_config"
-    assert await launch(qid, set(), session=CHILD) is None
 
     requested = ExecutionSessionSpec.resolve("child_session", override)
     selection = {0: {"uid": str(qid)}}

@@ -1,5 +1,6 @@
 import { afterEach, expect, it, vi } from 'vite-plus/test'
 import { readReleaseMetadata } from './solverInputPreview'
+import * as preview from './startupPreview'
 
 const exec = vi.hoisted(() => vi.fn())
 vi.mock('node:child_process', () => ({ execFile: exec }))
@@ -10,6 +11,7 @@ vi.mock('electron', () => ({
 vi.mock('../logger', () => ({ getLogger: () => ({}) }))
 const source = {
   kind: 'offline' as const,
+  runtimePath: null,
   appRoot: 'app',
   repoRoot: 'repo',
   dataRoot: 'data',
@@ -23,7 +25,10 @@ const source = {
     },
   ],
 }
-afterEach(() => vi.unstubAllGlobals())
+afterEach(() => {
+  vi.unstubAllGlobals()
+  vi.restoreAllMocks()
+})
 
 function revoked(url: string, versions = ['1.0', '2.0']) {
   const name = url.replace(/\/$/, '').split('/').at(-1)!
@@ -204,3 +209,27 @@ it('运行中按业务快照和新锁的不同版本合并为单次包查询，�
     vi.unstubAllGlobals()
   }
 })
+
+it.each(['EBUSY', 'EAGAIN'])(
+  '受管重试向上透传本地 %s，同时失败时保留清单与登记错误',
+  async code => {
+    const local = Object.assign(new Error('busy'), { code })
+    vi.spyOn(preview, 'readLocalPackages').mockRejectedValue(local)
+    const options = { checkYanks: true, retry: { confirmed: new Map<string, 'ok' | 'yanked'>() } }
+    const signal = new AbortController().signal
+    await expect(
+      readReleaseMetadata(source, { excludedVersions: {} }, options, signal)
+    ).rejects.toBe(local)
+    vi.stubGlobal('fetch', async () => new Response(null, { status: 503 }))
+    const failure = await readReleaseMetadata(
+      source,
+      { excludedVersions: {} },
+      { ...options, catalogTarget: { appVersion: 'v9.0.0' } },
+      signal
+    )
+    expect(failure).toMatchObject({
+      code: 'RELEASE_CATALOG_UNAVAILABLE',
+      queryIssues: [{ reason: 'http_error', httpStatus: 503 }, { reason: 'invalid_registry' }],
+    })
+  }
+)

@@ -1,14 +1,7 @@
 .app-page-title {
-  color: var(--ant-color-text);
+  color: var(--app-page-title-color, var(--ant-color-text-heading));
   font-size: var(--app-page-title-size);
   font-weight: var(--app-page-title-weight);
-  background: var(
-    --app-page-title-color,
-    linear-gradient(135deg, var(--ant-color-primary), var(--ant-color-primary-hover))
-  );
-  -webkit-background-clip: text;
-  background-clip: text;
-  -webkit-text-fill-color: transparent;
 }
 
 /* 页面外边距由 AppLayout 提供，页头只负责标题与操作区的排布。 */

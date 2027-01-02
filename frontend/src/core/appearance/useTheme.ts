@@ -580,23 +580,15 @@ function getThemeConfig() {
     ...ptilopsis.value?.tokens,
     // 中浅灰画布 + 纯白卡片：层次交给边线与阴影，页面底不再靠压暗撑出来；
     // 底色压到 #e9e9e9 时整块画布发灰，而侧栏又比画布更亮，导航反而成了最高平面。
-    ...(isDark.value
+    ...(!isDark.value
       ? {
-          // 默认暗色算法会输出实色灰线（#424242 / #303030），压在深色表面上显得割裂；
-          // 改用低透明度白色叠加，让分隔线与边框随任意深色底自然过渡。
-          colorBorder: 'rgba(255, 255, 255, 0.11)',
-          colorBorderSecondary: 'rgba(255, 255, 255, 0.07)',
-          colorSplit: 'rgba(255, 255, 255, 0.07)',
-        }
-      : {
           colorBgLayout: '#f4f4f5',
           colorBgContainer: '#ffffff',
           colorBgElevated: '#ffffff',
-          // 用低透明度黑色叠加取代默认实色灰线（#d9d9d9），卡片与画布过渡更柔和
-          colorBorder: 'rgba(0, 0, 0, 0.10)',
-          colorBorderSecondary: 'rgba(0, 0, 0, 0.07)',
-          colorSplit: 'rgba(0, 0, 0, 0.06)',
-        }),
+          // 发丝线默认 #f0f0f0 压在纯白卡片上几乎看不见，卡片内的行/列分隔会消失
+          colorBorderSecondary: '#eeeef0',
+        }
+      : {}),
     ...(activeAppearance.value?.tokens.colorBgLayout
       ? { colorBgLayout: activeAppearance.value.tokens.colorBgLayout }
       : {}),
@@ -685,11 +677,13 @@ function getThemeConfig() {
         colorFillTertiary: colorTokens.colorTextQuaternary,
         colorFillSecondary: colorTokens.colorTextTertiary,
       },
-      Segmented: {
-        colorBgElevated: ptilopsis.value ? colorTokens.colorPrimary : colorTokens.colorPrimaryBg,
-        ...(ptilopsis.value && { colorTextLabel: token.colorTextSecondary }),
-        boxShadow: 'none',
-      },
+      ...(ptilopsis.value && {
+        Segmented: {
+          colorBgElevated: colorTokens.colorPrimary,
+          colorTextLabel: token.colorTextSecondary,
+          boxShadow: 'none',
+        },
+      }),
       InputNumber: {
         // 步进按钮（▲▼）常驻显示：antd 默认悬停才出现，快速连续调整不直观
         handleVisible: true as const,

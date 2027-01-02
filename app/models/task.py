@@ -487,6 +487,9 @@ class TaskItem(RuntimeEntry):
     class Current(ConfigGroup):
         index: UUID | None = None
         log: Virtual[str] = None
+        countdown_deadline: datetime | None = Field(
+            default=None, description="本轮自动启动倒计时的截止时间"
+        )
         recovery_summary: str = Field(
             default="", description="整轮脚本安装恢复与下载失败结算摘要"
         )

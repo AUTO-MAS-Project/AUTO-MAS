@@ -264,7 +264,6 @@ const extraRows = computed(() => {
               :options="extra.options"
               :placeholder="extra.placeholder"
               :disabled="disabled || extra.readonly"
-              size="large"
               @change="saveField(extra.field, local.extras[extra.field])"
             />
             <a-input-password
@@ -272,7 +271,6 @@ const extraRows = computed(() => {
               :value="local.extras[extra.field]"
               :placeholder="extra.placeholder"
               :disabled="disabled || extra.readonly"
-              size="large"
               autocomplete="off"
               @update:value="editExtra(extra.field, $event)"
               @blur="!panel.editPhase && saveField(extra.field, local.extras[extra.field])"
@@ -282,7 +280,6 @@ const extraRows = computed(() => {
               :value="local.extras[extra.field]"
               :placeholder="extra.placeholder"
               :disabled="disabled || extra.readonly"
-              size="large"
               autocomplete="off"
               @update:value="editExtra(extra.field, $event)"
               @blur="!panel.editPhase && saveField(extra.field, local.extras[extra.field])"

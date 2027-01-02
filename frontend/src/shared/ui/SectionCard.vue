@@ -109,10 +109,6 @@ const toggleCollapsed = () => {
   background: var(--app-appearance-surface-bg, var(--ant-color-bg-container));
 }
 
-html:not(.dark):not(.appearance-custom) .ui-section-card--card {
-  box-shadow: 0 1px 2px rgba(16, 24, 40, 0.04);
-}
-
 .ui-section-card--plain {
   margin-bottom: 28px;
   padding: 0;
@@ -153,10 +149,6 @@ html:not(.dark):not(.appearance-custom) .ui-section-card--card {
   line-height: 24px;
 }
 
-.ui-section-card--card .section-header h3::before {
-  display: none;
-}
-
 .ui-section-card--plain .section-header {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
@@ -171,13 +163,8 @@ html:not(.dark):not(.appearance-custom) .ui-section-card--card {
 }
 
 .ui-section-card--plain.ui-section-card--compact .section-header h3 {
-  gap: 10px;
-  font-size: 18px;
-}
-
-.ui-section-card--plain.ui-section-card--compact .section-header h3::before {
-  height: 20px;
-  background: var(--ant-color-primary);
+  gap: 8px;
+  font-size: 16px;
 }
 
 .ui-section-card--plain.ui-section-card--collapsed .section-header {
@@ -205,10 +192,6 @@ html:not(.dark):not(.appearance-custom) .ui-section-card--card {
   font-size: 14px;
   font-weight: 600;
   line-height: 22px;
-}
-
-.ui-section-card--sub .section-header h3::before {
-  display: none;
 }
 
 .ui-section-card--sub .ui-section-card-body {
@@ -299,7 +282,7 @@ html:not(.dark):not(.appearance-custom) .ui-section-card--card {
   align-items: center;
   gap: 10px;
   color: var(--ant-color-text-secondary);
-  font-size: 13px;
+  font-size: 14px;
 }
 
 .ui-section-card-body {
@@ -326,32 +309,6 @@ html:not(.dark):not(.appearance-custom) .ui-section-card--card {
 
 .ui-section-card--sub .ui-section-card-footer {
   padding: 8px 12px;
-}
-
-.ui-section-card--card :deep(.ant-segmented) {
-  padding: 3px;
-  border: 1px solid var(--ant-color-border);
-}
-
-.ui-section-card--card
-  :deep(:is(.ant-select, .ant-input, .ant-input-number, .ant-btn, .ant-segmented)) {
-  font-size: var(--config-control-font-size, 12px);
-}
-
-/* 只统一默认浅色外观的可输入控件与描边按钮边框，下拉选择框保持淡底无框。 */
-html:not(.dark):not(.appearance-custom)
-  .ui-section-card--card
-  :deep(
-    :is(.ant-input, .ant-input-affix-wrapper, .ant-input-number, .ant-picker, .ant-btn-default):not(
-        :hover
-      ):not(:focus-within)
-  ) {
-  border-color: var(--ant-color-border);
-}
-
-html:not(.dark):not(.appearance-custom) .ui-section-card--card :deep(.ant-segmented-item-selected) {
-  color: var(--ant-color-link);
-  box-shadow: inset 0 0 0 1px var(--ant-color-text-tertiary);
 }
 
 /* 兼容现有设置页双列与关于页密度，后续随设置页统一迁至 density="compact"。 */

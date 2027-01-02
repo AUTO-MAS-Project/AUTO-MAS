@@ -93,8 +93,8 @@ withDefaults(
   overflow-wrap: anywhere;
   margin: 4px 0 0;
   color: var(--ant-color-text-secondary);
-  font-size: 13px;
-  line-height: 20px;
+  font-size: 14px;
+  line-height: 22px;
 }
 
 .page-header-actions {

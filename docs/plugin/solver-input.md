@@ -65,7 +65,11 @@ python -m app.plugin.solver_input --data-root <DATA_ROOT> --repo-root <REPO_ROOT
 ```
 
 - Electron 在 `readyToSolve = true` 时加入实际现役基线 `baseline`。字段为 `appVersion`、`sdkVersion`，以及已有的 `sourceCommit`、`environmentDigest`、`installedPluginsDigest`、`revocationSnapshotDigest`。热更还要加入 Runtime 返回的受管 `stagedSourceDir`，并在 `target.targetSourceCommit` 携带该暂存目录对应的实际提交。CLI 的 `--staged-source` 是只读元数据来源，受管目录由 Electron 从同一操作的 Runtime 回执取得。拼装完成后由 `RuntimeClient.solveCandidate` 原子写入文件并发起求解。
-- 请求可传 `target.sourceChannel`。两条入口都接受带 `key` 和 `simpleUrl` 的源对象以及旧 URL 列表，`--source` 仍可重复传 URL。旧 URL 使用已登记的镜像键或按地址派生的稳定键。显式源顺序保留。未显式指定时省略 `sources`，由 Runtime 按自身上次成功源、官方、其余内置镜像的顺序逐源尝试。旧安装器的镜像记录不再使用。
+- 请求可传 `target.sourceChannel`。两条入口都接受带 `key` 和 `simpleUrl` 的源对象以及旧 URL 列表，`--source` 仍可重复传 URL。旧 URL 使用已登记的镜像键或按地址派生的稳定键。显式源保留顺序，仍受 Runtime 的显式镜像策略约束。
+- 自动选源时省略 `sources`，不要传空数组。随包预置中的单条默认 PyPI 源只用于发行构建，整包接管时移除，已核验的在线显式选源仍可复用。
+- 支持 T14.16 的 Runtime 将求解和下载分开规划。`candidate solve` 按 `metadataOrder` 逐源隔离求解，`candidate prepare` 通过中继按 `artifactOrder` 下载锁定制品。主程序不会把回环地址或测速结果写入求解输入。
+- 后端升级兼容性预检直接向各 HTTPS 上游执行 `uv pip compile`，与 T14.16 求解一样，HTTP 超时为 30 秒，单源上限为 90 秒。缺版本或仅当前可见版本无解时继续换源，明确约束冲突立即停止。所有源均缺版本才据此判定无解，混有网络故障或超时则提示检查未完成。
+- 启用预检结果缓存时，内置源集合相同且仅顺序变化可复用解析结果。含自定义源时保留顺序，切换源集合也会重新求解。实际调用 uv 时仍按当前顺序逐源使用独立的临时缓存目录，避免前一源的元数据影响后一源。
 - `sdkPinnedPackages` 由发行清单与本轮保留、安装及升级的包求交，包含停用但保留的维护插件和本轮补装的维护插件；`allowSdkRanges: true` 表示 Runtime 核验这些 wheel 的有效 `auto-mas-core` 版本要求是否包含本次固定的 SDK。旧输入缺省时仍要求精确依赖。撤包排除保存在 `excludedVersions` 中。
 - 原先的 `solverInput.target.sdk` 诊断迁移到响应外层的 `sdk`。预览用的 `inputDigest`、`operationKind`、`originAppVersion` 和 `confirmedUninstalls` 也在外层。预览摘要不含操作编号，候选证据使用 Runtime 对整份交接输入计算的 `solverInputDigest`。
 - 预检结果外层的 `installedPackages` 保存现装包规范名与版本，对照锁仅展示新增、变更和移除的包及插件数据影响。修复页读取本轮失败证据中的可选插件，将卸载选择交给启动主循环统一重算。

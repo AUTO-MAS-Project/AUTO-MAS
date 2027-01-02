@@ -2,11 +2,30 @@
 #   Copyright © 2025-2026 AUTO-MAS Team
 #   SPDX-License-Identifier: AGPL-3.0-or-later
 
-"""子进程代理环境：不修改宿主环境，不把认证信息放进命令行。"""
+"""代理环境与网络指纹，避免把认证信息放进命令行或缓存键。"""
 
+import hashlib
 import os
+from urllib.parse import urlsplit
 
 import httpx
+
+
+def proxy_fingerprint(proxy: httpx.Proxy | str | None) -> str:
+    """按代理模式与代理主机生成网络指纹（严格不含认证凭据）。"""
+    if proxy is None:
+        return "direct"
+    raw = str(proxy.url if isinstance(proxy, httpx.Proxy) else proxy).strip()
+    if not raw:
+        return "direct"
+    try:
+        parsed = urlsplit(raw)
+        host = parsed.hostname or ""
+        port = f":{parsed.port}" if parsed.port else ""
+        canonical = f"{parsed.scheme.lower()}://{host}{port}"
+    except ValueError:
+        canonical = "proxy-custom"
+    return f"proxy:{hashlib.sha256(canonical.encode('utf-8')).hexdigest()[:12]}"
 
 
 def proxy_environment(proxy: httpx.Proxy | None) -> dict[str, str] | None:

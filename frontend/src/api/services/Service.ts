@@ -18,6 +18,7 @@ import type { ConfigBackupRestoreOut } from '../models/ConfigBackupRestoreOut';
 import type { ConfigUpdateOut } from '../models/ConfigUpdateOut';
 import type { CoreUpgradePrecheckIn } from '../models/CoreUpgradePrecheckIn';
 import type { CoreUpgradePrecheckOut } from '../models/CoreUpgradePrecheckOut';
+import type { CountdownFinishIn } from '../models/CountdownFinishIn';
 import type { DispatchIn } from '../models/DispatchIn';
 import type { DownloadAcquireIn } from '../models/DownloadAcquireIn';
 import type { DownloadAcquireOut } from '../models/DownloadAcquireOut';
@@ -2498,6 +2499,25 @@ export class Service {
         return __request(OpenAPI, {
             method: 'POST',
             url: '/api/dispatch/start',
+            body: requestBody,
+            mediaType: 'application/json',
+            errors: {
+                422: `Validation Error`,
+            },
+        });
+    }
+    /**
+     * 立即结束本轮自动启动倒计时
+     * @param requestBody
+     * @returns OutBase Successful Response
+     * @throws ApiError
+     */
+    public static finishCountdownApiDispatchCountdownFinishPost(
+        requestBody: CountdownFinishIn,
+    ): CancelablePromise<OutBase> {
+        return __request(OpenAPI, {
+            method: 'POST',
+            url: '/api/dispatch/countdown/finish',
             body: requestBody,
             mediaType: 'application/json',
             errors: {

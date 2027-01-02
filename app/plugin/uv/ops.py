@@ -1,4 +1,4 @@
-"""只读预检使用的 uv 可执行文件及发行源选择。"""
+"""只读预检使用的 uv 可执行文件查找。"""
 
 from __future__ import annotations
 
@@ -10,7 +10,6 @@ from pathlib import Path
 from packaging.version import InvalidVersion, Version
 
 from ..errors import PluginError
-from ..package_indexes import remember_source, source_candidates
 
 
 def ensure() -> str:
@@ -48,17 +47,3 @@ def ensure() -> str:
         )
     os.environ["AUTO_MAS_UV_EXE"] = uv_path
     return uv_path
-
-
-def candidates() -> list[str]:
-    """返回本轮去重后的发行源顺序。"""
-    from app.core.config import Config
-
-    return source_candidates(Config.cache_path)
-
-
-async def mark_ok(mirror_url: str) -> None:
-    """记录已成功的内置发行源。"""
-    from app.core.config import Config
-
-    remember_source(mirror_url, Config.cache_path)

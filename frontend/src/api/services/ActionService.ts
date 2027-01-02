@@ -5,6 +5,7 @@
 import type { ClickImageIn } from '../models/ClickImageIn';
 import type { ClickOut } from '../models/ClickOut';
 import type { ClickTextIn } from '../models/ClickTextIn';
+import type { CountdownFinishIn } from '../models/CountdownFinishIn';
 import type { DispatchIn } from '../models/DispatchIn';
 import type { GameBatchIn } from '../models/GameBatchIn';
 import type { GameCreateIn } from '../models/GameCreateIn';
@@ -164,6 +165,25 @@ export class ActionService {
         return __request(OpenAPI, {
             method: 'POST',
             url: '/api/dispatch/start',
+            body: requestBody,
+            mediaType: 'application/json',
+            errors: {
+                422: `Validation Error`,
+            },
+        });
+    }
+    /**
+     * 立即结束本轮自动启动倒计时
+     * @param requestBody
+     * @returns OutBase Successful Response
+     * @throws ApiError
+     */
+    public static finishCountdownApiDispatchCountdownFinishPost(
+        requestBody: CountdownFinishIn,
+    ): CancelablePromise<OutBase> {
+        return __request(OpenAPI, {
+            method: 'POST',
+            url: '/api/dispatch/countdown/finish',
             body: requestBody,
             mediaType: 'application/json',
             errors: {

@@ -215,6 +215,7 @@ export interface LogIncrement {
 
 /** 与主进程 electron/services/backendService.ts 的 BackendStatus 一致 */
 export interface BackendStatus {
+  healthy?: boolean
   currentCommit?: string
   isRunning: boolean
   pid?: number
@@ -614,7 +615,8 @@ export interface ElectronAPI extends DesktopMascotHostAPI, DesktopMascotTaskHost
     repair?: import('../../../electron/services/runtime/pluginConflictReport').StartupRetry
   ) => Promise<InstallStageResult>
   backendRestart: (reason?: 'manual' | 'recovery' | 'update') => Promise<InstallStageResult>
-  backendStatus: () => Promise<BackendStatus>
+  backendStatus: (checkHealth?: boolean) => Promise<BackendStatus>
+  onDesktopStartupPlanRequired: (callback: (operationId: string) => void) => () => void
   checkRuntimeBackendUpdate: () => Promise<{
     updateAvailable: boolean
     precheckError?: string

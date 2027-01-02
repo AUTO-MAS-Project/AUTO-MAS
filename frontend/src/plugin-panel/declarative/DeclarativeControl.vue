@@ -76,7 +76,7 @@ const emit = defineEmits<{
 }>()
 const { t } = useI18n()
 
-const size = computed(() => (props.compact ? 'middle' : 'large'))
+const size = computed(() => 'middle' as const)
 // 虚拟字段可返回结构化只读值，保留 JSON 展示，避免显示为 [object Object]。
 const inputValue = computed(() =>
   props.disabled && props.modelValue !== null && typeof props.modelValue === 'object'
@@ -293,61 +293,12 @@ const updateTime = (value: string | null) => {
 
 <style scoped>
 .declarative-control {
-  --declarative-control-height: 40px;
-  --config-control-font-size: 16px;
-  --config-control-font-weight: 400;
   font-weight: 400;
 }
 
 .declarative-control
   :deep(:is(input, textarea, .ant-btn, .ant-select-selection-item, .ant-segmented-item-label)) {
   font-weight: 400;
-}
-
-.declarative-control
-  > :is(
-    input.ant-input,
-    .ant-input-affix-wrapper,
-    .ant-input-number,
-    .ant-picker,
-    .ant-btn,
-    .ant-segmented
-  ),
-.declarative-control > .ant-space-compact :deep(:is(.ant-input, .ant-btn)),
-.declarative-control :deep(.number-stepper) {
-  height: var(--declarative-control-height);
-}
-
-.declarative-control :deep(.ant-input-number .ant-input-number-input) {
-  height: calc(var(--declarative-control-height) - 2px);
-}
-
-.declarative-control :deep(.ant-segmented-group),
-.declarative-control :deep(.ant-segmented-item-label) {
-  height: 100%;
-}
-
-.declarative-control :deep(.ant-segmented .ant-segmented-item-label) {
-  min-height: 0;
-  line-height: normal;
-  align-content: center;
-}
-
-.declarative-control :deep(.ant-select-selector) {
-  min-height: var(--declarative-control-height);
-}
-
-.declarative-control :deep(.ant-select-single),
-.declarative-control :deep(.ant-select-single .ant-select-selector) {
-  height: var(--declarative-control-height);
-}
-
-.declarative-control :deep(.ant-select-single .ant-select-selector) {
-  align-items: center;
-}
-
-.declarative-control :deep(.ant-select-single .ant-select-selection-search-input) {
-  height: 100%;
 }
 
 .declarative-control:not(.declarative-control--switch, .declarative-control--button),

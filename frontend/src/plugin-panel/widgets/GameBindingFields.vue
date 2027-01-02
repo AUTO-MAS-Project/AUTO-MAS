@@ -30,7 +30,7 @@
           </a-button>
         </template>
       </a-alert>
-      <a-form layout="vertical" size="large" :disabled="controlsDisabled">
+      <a-form layout="vertical" :disabled="controlsDisabled">
         <div class="config-field-grid">
           <div class="config-field-grid-item" style="--config-field-span: 8">
             <a-form-item

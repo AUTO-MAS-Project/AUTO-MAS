@@ -197,6 +197,21 @@ async def test_yank_cli_shares_index_within_round_and_refetches_next_round(
     assert second["excludedVersions"] == first["excludedVersions"]
     assert calls[1:] == [url + "probe-pkg/" for url in DEFAULT_MIRRORS]
 
+    for policy, expected in [
+        (
+            "http://127.0.0.1:40234/simple/;https://b.test/simple/;https://a.test/simple/",
+            ["b", "a"],
+        ),
+        ("", []),
+    ]:
+        calls.clear()
+        monkeypatch.setenv("AUTO_MAS_MIRROR_PACKAGE_INDEX", policy)
+        assert await release_query() == 1
+        result = json.loads(capsys.readouterr().out)
+        assert result["status"] == "incomplete"
+        assert result["excludedVersions"] == first["excludedVersions"]
+        assert calls == [f"https://{host}.test/simple/probe-pkg/" for host in expected]
+
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("disconnect", [httpx.RemoteProtocolError, httpx.ReadError])

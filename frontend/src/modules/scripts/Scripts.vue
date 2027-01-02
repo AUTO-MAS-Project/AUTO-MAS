@@ -21,7 +21,8 @@
       <a-input
         v-model:value="scriptSearchKeyword"
         allow-clear
-        class="script-search app-tonal-input"
+        size="large"
+        class="script-search"
         :placeholder="t('core.scripts.searchPlaceholder')"
         :aria-label="t('core.scripts.searchAria')"
       >
@@ -32,7 +33,6 @@
       <a-space wrap>
         <a-button
           size="large"
-          class="app-tonal-button"
           :disabled="scripts.length === 0 || isSearching"
           @click="scriptTableRef?.collapseAllUsers()"
         >
@@ -41,7 +41,6 @@
         </a-button>
         <a-button
           size="large"
-          class="app-tonal-button"
           :disabled="scripts.length === 0 || isSearching"
           @click="scriptTableRef?.expandAllUsers()"
         >
