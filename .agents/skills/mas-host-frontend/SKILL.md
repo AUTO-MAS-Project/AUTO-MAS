@@ -25,7 +25,7 @@ description: "Use for changes to host Vue or Electron UI, startup preflight, upd
 ## 请求、导航与保存
 
 - 路径导航使用 `frontend/src/app/router/index.ts` 的 `navigateTo`。共享服务端读取复用 Vue Query，参考 `frontend/src/core/games/useGamesApi.ts` 与 `frontend/src/core/services/queryClient.ts`。Pinia 持有共享客户端状态，localStorage 只存小型非敏感偏好。
-- 即时保存复用 `frontend/src/modules/scripts/useScriptSaveMutation.ts` 等现有队列，绑定原目标和字段快照，失败保留编辑状态，切换目标及离页处理未完成的写入。
+- 即时保存复用 `frontend/src/core/config/useSaveQueue.ts` 等现有队列，绑定原目标和字段快照，失败保留编辑状态，切换目标及离页处理未完成的写入。
 - API 错误处理参考 `frontend/src/modules/tools/public/useFluxdownInstallApi.ts`，分别处理传输异常与业务失败。托管维护使用 `frontend/src/core/tasks/useTaskApi.ts` 的 `requestUserUpdateStart`。
 - 宿主使用生成客户端。配置只走 `panel`，保存只走 `useSaveQueue`。带构建链的插件统一写 `const panel = usePanel(props.panel)`（从 `@auto-mas/host` 导入），同一写入口仍是 `saveConfig`；宿主注入的 `panel.saveConfig` 不能成为绕过队列的第二条路。私有业务接口走 `panel.request`。挂载细节见 [ui.md](../../../docs/plugin/ui.md)，口径以 [架构文](../../../docs/plugin/frontend-architecture.md) 为准。
 

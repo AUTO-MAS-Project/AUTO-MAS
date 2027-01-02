@@ -1,6 +1,11 @@
 # 主仓开发文档索引
 
-本页按任务索引 `docs/` 及其周边权威文档。
+本页按任务索引 `docs/` 及其周边权威文档。新增或修订文档不限数量，守住以下 4 条即可：
+
+- **一件事一个家**：现有文档装不下才新建，并挂进本页索引；别处只放链接，不抄全文。
+- **不手抄真源**：检查清单、参数表、默认值、字段定义只指向 `.github/ci-checks.toml` 或定义源码。
+- **写边界和命令**：少写内部调用步骤，能靠类型、测试、lint 或目录名拦住的别堆成文字。
+- **改代码顺手退文档**：机制退役或改名路径时，同一 PR 改掉或删掉旧段落，不留“曾经这样做”。
 
 ## 环境、启动与日常工具
 
@@ -38,6 +43,8 @@
 - [plugin/component-contracts.md](plugin/component-contracts.md)：`@auto-mas/ui` / `@auto-mas/blocks` 公开组件契约。
 - [plugin/host-maintenance.md](plugin/host-maintenance.md)：宿主插件生命周期与维护指南。
 - [plugin/environment-changes.md](plugin/environment-changes.md)：插件环境变更、启动与恢复。
+- [plugin/service-contracts.md](plugin/service-contracts.md)：跨插件服务类型契约与 `api.pyi` 生成校验。
+- [plugin/solver-input.md](plugin/solver-input.md)：启动与运行期联合求解输入（`solverInput`）构造与诊断。
 - [plugin/sdk-version-ci.md](plugin/sdk-version-ci.md)：SDK 开发修订与发行 CI。
 - [plugin/testing-and-release.md](plugin/testing-and-release.md)：插件本地联调、双下游基线验收与发布。
 - [plugin/acceptance/README.md](plugin/acceptance/README.md)：发行件验收与支持表。

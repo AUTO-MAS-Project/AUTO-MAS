@@ -35,6 +35,9 @@ jobs:
           fetch-depth: 2
           persist-credentials: false
 
+      - name: 检查 Agent Skills 长度与路径链接
+        run: python scripts/ci_checks.py run CHECK-SKILLS
+
       - name: 识别改动范围
         id: scope
         env:

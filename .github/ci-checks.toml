@@ -32,6 +32,18 @@ forbid = "禁止带着冲突标记或异常尾随空白提交 PR。"
 fix = "清理报错行中的尾随空白或冲突标记后重跑。"
 
 [[checks]]
+id = "CHECK-SKILLS"
+title = "Agent Skills 长度与路径链接检查"
+workflow = "format-check.yml"
+cwd = "."
+command = ["python", "scripts/check_skills.py"]
+env = "stdlib"
+tier = "fast"
+always = true
+forbid = "禁止保留超长 Skill、失效锚点或已删除的仓库路径。"
+fix = "修复报错处路径或精简 Skill 后运行 python scripts/check_skills.py 复核。"
+
+[[checks]]
 id = "RUFF-F821"
 title = "Python 未定义名称检查"
 workflow = "format-check.yml"
