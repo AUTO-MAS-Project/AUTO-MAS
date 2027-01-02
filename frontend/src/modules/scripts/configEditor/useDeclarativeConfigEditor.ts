@@ -388,6 +388,9 @@ export function useDeclarativeConfigEditor(
         unavailable_reason: String(game?.unavailable_reason ?? ''),
       }
     },
+    get supported() {
+      return gameHint('game_id') !== undefined
+    },
     get disabled() {
       return !canEdit.value || exclusive.value || gameHint('game_id')?.editable !== true
     },

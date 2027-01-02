@@ -12,6 +12,7 @@ import { gameDevices, visibleDevices, type GameBindingValue } from '@/core/games
 
 export interface GameBindingDraft {
   readonly value: GameBindingValue
+  readonly supported: boolean
   readonly disabled: boolean
   readonly deviceDisabled: boolean
   update(value: GameBindingValue): void
@@ -76,10 +77,12 @@ export function useGameBinding(options: {
           : option.label,
     }))
   )
+  // 编辑器的能力声明与当前草稿同源，选项缓存只负责提供候选。
   const bindingSupported = computed(
     () =>
-      bindingOptions.data.value?.supported !== false &&
-      (!userId.value || bindingOptions.data.value?.accountOverrideSupported !== false)
+      draft?.supported ??
+      (bindingOptions.data.value?.supported !== false &&
+        (!userId.value || bindingOptions.data.value?.accountOverrideSupported !== false))
   )
   const hasBinding = computed(
     () => binding.value.game_id !== '-' || !!binding.value.unavailable_reason

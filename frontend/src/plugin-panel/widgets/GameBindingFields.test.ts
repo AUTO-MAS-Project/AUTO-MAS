@@ -154,6 +154,7 @@ describe('游戏绑定显示和清理', () => {
   it('编辑页使用同一份绑定草稿，切换目标清空旧设备，未迁移面板仍立即保存', async () => {
     const draft: GameBindingDraft = {
       value: { game_id: 'old', device_id: 'old-device' },
+      supported: true,
       disabled: false,
       deviceDisabled: false,
       update: vi.fn(),
@@ -177,6 +178,27 @@ describe('游戏绑定显示和清理', () => {
   it('等待能力响应期间保留托管绑定区，确认不支持后隐藏空绑定', async () => {
     expect((await render({})).html).toContain('core.games.defaultBinding')
     expect((await render({ options: unsupported })).html).not.toContain('core.games.defaultBinding')
+  })
+
+  it('编辑器已启用游戏绑定时不因旧选项缓存隐藏选择区', async () => {
+    const draft: GameBindingDraft = {
+      value: emptyBinding,
+      supported: true,
+      disabled: false,
+      deviceDisabled: true,
+      update: vi.fn(),
+    }
+    expect((await render({ draft, options: unsupported })).html).toContain(
+      'core.games.defaultBinding'
+    )
+    expect(
+      (
+        await render({
+          draft: { ...draft, supported: false },
+          options: { supported: true, data: [] },
+        })
+      ).html
+    ).not.toContain('core.games.defaultBinding')
   })
 
   it('账号仍有旧目标时显示告警，使用与托管相同的清除入口复位', async () => {
