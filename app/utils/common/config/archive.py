@@ -297,8 +297,16 @@ def _archive(
             logger.warning(f"备份指纹对比失败，照常归档: {e}")
 
     now = datetime.now().strftime(_TIME_FORMAT)
-    dest = store_root / now
-    serial = 1
+    # 同秒的旧序号可能已被保留清理释放；不能复用它们，否则新归档会被当成旧份清理。
+    prefix = f"{now}-"
+    serial = (
+        max(
+            (int(ts.removeprefix(prefix)) for ts in times if ts.startswith(prefix)),
+            default=0,
+        )
+        + 1
+    )
+    dest = store_root / (now if serial == 1 else f"{now}-{serial}")
     while (
         dest.exists() or _staging_dir(dest).exists()
     ):  # 同秒内多次备份（理论罕见）顺延序号
