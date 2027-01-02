@@ -55,8 +55,6 @@ export interface FrontendConfig {
 
   // 镜像源设置
   selectedGitMirror: string
-  selectedPythonMirror: string
-  selectedPipMirror: string
 
   // 首页布局
   homeLayout?: HomeLayoutConfig
@@ -89,8 +87,6 @@ const DEFAULT_CONFIG: FrontendConfig = {
   customBackgroundPath: '',
   customSurfaceOpacity: 1,
   selectedGitMirror: 'github',
-  selectedPythonMirror: 'tsinghua',
-  selectedPipMirror: 'tsinghua',
   Function: {
     IfEnableTelemetry: true,
   },

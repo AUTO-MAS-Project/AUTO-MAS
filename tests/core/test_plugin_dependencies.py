@@ -1,14 +1,14 @@
 """联合解析保留禁用插件，并将目标宿主真实依赖写入 SDK 发行元数据。"""
 
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
 from zipfile import ZipFile
 
 import httpx
 import pytest
 from packaging.requirements import Requirement
 
-from app.plugin.uv import ops, precheck
+from app.plugin.package_indexes import index_candidates
+from app.plugin.uv import precheck
 
 
 @pytest.mark.asyncio
@@ -116,7 +116,7 @@ async def test_joint_solver_uses_one_environment_for_all_plugins(monkeypatch):
         nonlocal proxy_url
         env = kwargs["env"]
         assert env["https_proxy"] == proxy_url
-        assert "127.0.0.1" in env["no_proxy"].split(",")
+        assert {"127.0.0.1", "localhost", "::1"} <= set(env["no_proxy"].split(","))
         # 第二个镜像在下一次调用读取当前设置，不复用旧地址。
         proxy_url = "http://127.0.0.1:12451"
         invocations.append(args)
@@ -147,7 +147,7 @@ async def test_joint_solver_uses_one_environment_for_all_plugins(monkeypatch):
     monkeypatch.setattr(precheck, "ensure", lambda: "uv")
     monkeypatch.setattr(
         precheck,
-        "candidates",
+        "index_candidates",
         lambda: [
             "https://first.test/simple",
             "https://second.test/simple",
@@ -177,13 +177,20 @@ async def test_solver_tries_next_source_when_release_is_not_mirrored(
     monkeypatch, diagnostic
 ):
     """首源尚未收录已发布版本时继续解析，不能把缺包误判为永久依赖冲突。"""
-    mirrors = ["https://mirror.test/simple", "https://official.test/simple"]
+    mirrors = ["https://mirror.test/simple/", "https://official.test/simple/"]
+    relay = "http://127.0.0.1:40231/simple/"
+    monkeypatch.setenv("AUTO_MAS_MIRROR_PACKAGE_INDEX", ";".join([relay, *mirrors]))
+    monkeypatch.setenv("UV_EXTRA_INDEX_URL", relay)
     attempted = []
 
     async def execute(*args, **kwargs):
         """模拟镜像缺包和官方源已有包，并确认切源不放宽宿主及插件版本。"""
         mirror = args[args.index("--index-url") + 1]
         attempted.append(mirror)
+        assert kwargs["env"]["UV_HTTP_TIMEOUT"] == "30"
+        assert "UV_EXTRA_INDEX_URL" not in kwargs["env"]
+        assert kwargs["timeout"] == 90
+        assert "--refresh" not in args
         inputs = precheck.Path(args[3]).read_text(encoding="utf-8")
         assert "auto_mas_core-5.9.0b1-py3-none-any.whl" in inputs
         requirement = next(
@@ -198,11 +205,8 @@ async def test_solver_tries_next_source_when_release_is_not_mirrored(
             stdout="",
         )
 
-    mark_ok = AsyncMock()
     monkeypatch.setattr(precheck.ProcessRunner, "run_process", execute)
     monkeypatch.setattr(precheck, "ensure", lambda: "uv")
-    monkeypatch.setattr(precheck, "candidates", lambda: mirrors)
-    monkeypatch.setattr(precheck, "mark_ok", mark_ok)
     result = await precheck.resolve_environment(
         targets=["plugin-a==1.0"],
         core_version="v5.9.0-beta.1",
@@ -210,22 +214,91 @@ async def test_solver_tries_next_source_when_release_is_not_mirrored(
     )
     assert result.ok
     assert attempted == mirrors
-    mark_ok.assert_awaited_once_with(mirrors[1])
 
 
-@pytest.mark.asyncio
-async def test_last_success_precedes_official_without_duplicates(monkeypatch, tmp_path):
+def test_precheck_merges_both_proxy_bypass_lists(monkeypatch):
+    monkeypatch.setattr(
+        precheck,
+        "proxy_environment",
+        lambda _: {"NO_PROXY": "one.test,localhost", "no_proxy": "two.test, localhost"},
+    )
+    env = precheck._dependency_proxy_environment()
+    assert env["NO_PROXY"] == env["no_proxy"]
+    assert env["NO_PROXY"].split(",") == [
+        "one.test",
+        "localhost",
+        "two.test",
+        "127.0.0.1",
+        "::1",
+    ]
+
+
+def test_index_policy_is_read_only_with_and_without_runtime(monkeypatch, tmp_path):
     from app.core import Config
     from app.plugin.package_indexes import DEFAULT_MIRRORS, OFFICIAL_MIRROR
 
     monkeypatch.setattr(Config, "cache_path", tmp_path / "cache")
-    assert ops.candidates()[0] == OFFICIAL_MIRROR
-    mirror = "https://mirrors.aliyun.com/pypi/simple/"
-    await ops.mark_ok(mirror)
-    assert ops.candidates() == [
-        mirror,
-        *(url for url in DEFAULT_MIRRORS if url != mirror),
+    monkeypatch.delenv("AUTO_MAS_MIRROR_PACKAGE_INDEX", raising=False)
+    assert index_candidates() == list(DEFAULT_MIRRORS)
+    assert index_candidates()[0] == OFFICIAL_MIRROR
+
+    relay = "http://127.0.0.1:41000/simple/"
+    upstream = "https://mirror.test/simple/"
+    monkeypatch.setenv(
+        "AUTO_MAS_MIRROR_PACKAGE_INDEX",
+        f"{relay};https://localhost/simple/;{upstream};https://[::1]/simple/;"
+        "https://user:pass@private.test/simple/;https://[::ffff:127.0.0.1]/simple/;"
+        "https://bad.test/simple/?query=1;https://mirror.test:bad/simple/;"
+        f"http://remote.test/simple/;https://127.0.0.2/simple/;HTTPS://PYPI.ORG/simple/;{upstream};"
+        f"{OFFICIAL_MIRROR};HTTPS://[2001:DB8::1]:444/ExactCase/",
+    )
+    assert index_candidates() == [
+        upstream,
+        OFFICIAL_MIRROR,
+        "https://[2001:db8::1]:444/ExactCase/",
     ]
+    assert not Config.cache_path.exists()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("policy", ["", "http://127.0.0.1:41000/simple/"])
+async def test_no_upstream_cannot_prove_a_conflict(monkeypatch, policy):
+    monkeypatch.setenv("AUTO_MAS_MIRROR_PACKAGE_INDEX", policy)
+    monkeypatch.setattr(
+        precheck, "ensure", lambda: pytest.fail("没有上游时不能启动 uv")
+    )
+    with pytest.raises(precheck.PluginPrecheckError, match="未完成"):
+        await precheck.resolve_environment(
+            targets=["probe==1"], core_version="1", dependencies=[]
+        )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("first_timeout", [True, False])
+async def test_all_sources_must_confirm_missing_versions(monkeypatch, first_timeout):
+    sources = ["https://one.test/simple/", "https://two.test/simple/"]
+    monkeypatch.setenv("AUTO_MAS_MIRROR_PACKAGE_INDEX", ";".join(sources))
+    attempted = []
+
+    async def execute(*args, **kwargs):
+        attempted.append(args[args.index("--index-url") + 1])
+        if first_timeout and len(attempted) == 1:
+            raise TimeoutError
+        return SimpleNamespace(
+            returncode=1, stderr="No solution found: missing version of probe"
+        )
+
+    monkeypatch.setattr(precheck.ProcessRunner, "run_process", execute)
+    monkeypatch.setattr(precheck, "ensure", lambda: "uv")
+    query = precheck.resolve_environment(
+        targets=["probe==1"], core_version="1", dependencies=[]
+    )
+    if first_timeout:
+        with pytest.raises(precheck.PluginPrecheckError, match="未完成"):
+            await query
+    else:
+        assert not (await query).ok
+    assert attempted == sources
 
 
 @pytest.mark.asyncio
@@ -244,8 +317,9 @@ async def test_resolution_cache_reuses_result_and_skips_compile(tmp_path, monkey
     monkeypatch.setattr(precheck, "_resolution_cache_path", lambda: cache_file)
     monkeypatch.setattr(precheck.ProcessRunner, "run_process", execute)
     monkeypatch.setattr(precheck, "ensure", lambda: "uv")
-    monkeypatch.setattr(precheck, "candidates", lambda: ["https://mirror.test/simple"])
-    monkeypatch.setattr(precheck, "mark_ok", AsyncMock())
+    official = "https://pypi.org/simple/"
+    mirror = "https://mirrors.aliyun.com/pypi/simple/"
+    monkeypatch.setenv("AUTO_MAS_MIRROR_PACKAGE_INDEX", f"{official};{mirror}")
 
     kwargs = {
         "targets": ["plugin-a==1.0"],
@@ -253,12 +327,23 @@ async def test_resolution_cache_reuses_result_and_skips_compile(tmp_path, monkey
         "dependencies": ["shared-lib==2"],
     }
     first = await precheck.resolve_environment(**kwargs)
+    monkeypatch.setenv("AUTO_MAS_MIRROR_PACKAGE_INDEX", f"{mirror};{official}")
     second = await precheck.resolve_environment(**kwargs)
 
     assert first.ok and first.resolved == ("plugin-a",)
     assert second.ok and second.resolved == ("plugin-a",)
     assert len(calls) == 1
     assert cache_file.is_file()
+    monkeypatch.setenv("AUTO_MAS_MIRROR_PACKAGE_INDEX", "https://other.test/simple/")
+    assert (await precheck.resolve_environment(**kwargs)).ok
+    assert len(calls) == 2
+    assert calls[-1][calls[-1].index("--index-url") + 1] == "https://other.test/simple/"
+    custom = "https://other.test/simple/"
+    for order in (f"{custom};{official}", f"{official};{custom}"):
+        monkeypatch.setenv("AUTO_MAS_MIRROR_PACKAGE_INDEX", order)
+        assert (await precheck.resolve_environment(**kwargs)).ok
+    assert len(calls) == 4
+    assert calls[-1][calls[-1].index("--index-url") + 1] == official
 
 
 def test_resolution_cache_key_changes_with_local_manifest(tmp_path):
@@ -277,6 +362,7 @@ def test_resolution_cache_key_changes_with_local_manifest(tmp_path):
         "python_version": "3.12.13",
         "host_metadata": None,
         "only_binary": True,
+        "indexes": ["https://mirror.test/simple/"],
     }
     first = precheck._resolution_cache_key(**kwargs)
     manifest.write_text(

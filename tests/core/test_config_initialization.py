@@ -523,6 +523,26 @@ async def test_taskboard_migrates_before_data_root_exists(isolated_app_paths):
     assert not original.exists()
 
 
+def test_obsolete_pypi_state_is_removed_after_layout_migration(isolated_app_paths):
+    from app.core.config.layout import STEP, migrate_layout
+
+    config = isolated_app_paths
+    record = config.config_path / ".config-migration-v2.json"
+    config_io.write_file(record, {"version": 2, "steps": {STEP: {"state": "complete"}}})
+    legacy = [
+        config.data_path / name for name in ("pypi-source.json", "pypi-source.lock")
+    ]
+    for path in legacy:
+        path.touch()
+    keep = config.data_path / "other.json"
+    keep.touch()
+    assert not migrate_layout(config, record)
+    assert keep.exists()
+    for path in legacy:
+        assert not path.exists()
+        assert not (config.cache_path / path.name).exists()
+
+
 @pytest.mark.parametrize("portable", [True, False])
 def test_fluxdown_preserves_active_directory(isolated_app_paths, portable):
     from app.core.config.layout import migrate_layout

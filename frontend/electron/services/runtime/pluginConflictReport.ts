@@ -47,6 +47,7 @@ export interface ReleaseQueryIssue {
     | 'not_found'
     | 'http_error'
     | 'connection_error'
+    | 'no_source'
     | 'invalid_manifest'
     | 'target_mismatch'
     | 'invalid_input'

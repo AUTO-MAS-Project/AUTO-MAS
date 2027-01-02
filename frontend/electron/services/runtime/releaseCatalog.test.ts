@@ -11,6 +11,41 @@ import type { RuntimeSolverInput } from './client'
 const electronFetch = vi.hoisted(() => vi.fn<typeof fetch>())
 vi.mock('electron', () => ({ net: { fetch: electronFetch } }))
 
+const run = vi.hoisted(() => vi.fn())
+vi.mock('./runtimeClientFactory', () => ({
+  createRuntimeClient: () => ({ run, stop: async () => {} }),
+}))
+// 固定文件信息，虚拟时钟只推进选源和网络请求。
+vi.mock('node:fs/promises', async importOriginal => ({
+  ...(await importOriginal<typeof import('node:fs/promises')>()),
+  stat: async () => ({ mtimeMs: 1, size: 1 }),
+}))
+
+function runtimePlan(keys: string[]) {
+  const sources = keys.map(key => ({
+    key,
+    official: key === 'pypi',
+    simpleUrl: key === 'pypi' ? 'https://pypi.org/simple/' : 'https://' + key + '/simple/',
+  }))
+  run.mockImplementation(async ([command]) => ({
+    success: true,
+    exitCode: 0,
+    protocolErrors: [],
+    result: {
+      details:
+        command === 'version'
+          ? { mirrorResolve: true }
+          : {
+              kind: 'package-index',
+              sources: [...sources].reverse(),
+              metadataOrder: keys,
+              artifactOrder: [...keys].reverse(),
+            },
+    },
+  }))
+  return { runtimePath: process.execPath, appRoot: keys.join('-'), dataRoot: 'data' }
+}
+
 const table = {
   schema: 1,
   targetVersion: null,
@@ -23,6 +58,7 @@ const table = {
 const target = { appVersion: 'v5.10.0-beta.10', originAppVersion: 'v5.10.0-beta.2' }
 const signal = new AbortController().signal
 afterEach(() => {
+  vi.useRealTimers()
   vi.unstubAllGlobals()
   vi.unstubAllEnvs()
   electronFetch.mockReset()
@@ -108,40 +144,36 @@ it('首装无现役 Python，使用本轮清单、随包宿主约束及本机操
 })
 
 it('通过 Electron 系统代理查撤包，官方源不可达时切换镜像', async () => {
-  const root = mkdtempSync(join(tmpdir(), 'mas-index-'))
-  try {
-    const hosts: string[] = []
-    vi.stubEnv('NODE_USE_ENV_PROXY', undefined)
-    vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new TypeError('Node route unavailable')))
-    electronFetch.mockImplementation(async url => {
-      const host = new URL(String(url)).hostname
-      hosts.push(host)
-      if (host !== 'mirrors.aliyun.com') throw new TypeError('offline')
-      return new Response(
-        '<a href="demo_pkg-1.0.tar.gz" data-yanked>old</a>' +
-          '<a href="demo_pkg-2.0-py3-none-any.whl" data-yanked="bad">wheel</a>' +
-          '<a href="demo-pkg-2.0.zip">source</a>'
-      )
-    })
-    const pins = [
-      { packageName: 'demo_pkg', version: '1' },
-      { packageName: 'Demo.Pkg', version: '2.0' },
-    ]
-    expect(await checkReleaseYanks(pins, signal, root)).toMatchObject({
-      status: 'yanked',
-      excludedVersions: { 'demo-pkg': ['1'] },
-      packages: [{ status: 'yanked' }, { status: 'ok' }],
-    })
-    expect(electronFetch).toHaveBeenCalledWith(
-      'https://pypi.org/simple/demo-pkg/',
-      expect.objectContaining({ credentials: 'omit', cache: 'no-store' })
+  const runtime = runtimePlan(['pypi', 'mirrors.aliyun.com'])
+  const hosts: string[] = []
+  vi.stubEnv('NODE_USE_ENV_PROXY', undefined)
+  vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new TypeError('Node route unavailable')))
+  electronFetch.mockImplementation(async url => {
+    const host = new URL(String(url)).hostname
+    hosts.push(host)
+    if (host !== 'mirrors.aliyun.com') throw new TypeError('offline')
+    return new Response(
+      '<a href="demo_pkg-1.0.tar.gz" data-yanked>old</a>' +
+        '<a href="demo_pkg-2.0-py3-none-any.whl" data-yanked="bad">wheel</a>' +
+        '<a href="demo-pkg-2.0.zip">source</a>'
     )
-    expect(hosts.splice(0)).toEqual(['pypi.org', 'mirrors.aliyun.com'])
-    await checkReleaseYanks(pins, signal, root)
-    expect(hosts).toEqual(['mirrors.aliyun.com'])
-  } finally {
-    rmSync(root, { recursive: true })
-  }
+  })
+  const pins = [
+    { packageName: 'demo_pkg', version: '1' },
+    { packageName: 'Demo.Pkg', version: '2.0' },
+  ]
+  expect(await checkReleaseYanks(pins, signal, runtime)).toMatchObject({
+    status: 'yanked',
+    excludedVersions: { 'demo-pkg': ['1'] },
+    packages: [{ status: 'yanked' }, { status: 'ok' }],
+  })
+  expect(electronFetch).toHaveBeenCalledWith(
+    'https://pypi.org/simple/demo-pkg/',
+    expect.objectContaining({ credentials: 'omit', cache: 'no-store' })
+  )
+  expect(hosts.splice(0)).toEqual(['pypi.org', 'mirrors.aliyun.com'])
+  await checkReleaseYanks(pins, signal, runtime)
+  expect(hosts).toEqual(['pypi.org', 'mirrors.aliyun.com'])
 })
 
 it('显式启用 Node 环境变量代理时使用 Node 网络栈', async () => {
@@ -163,23 +195,129 @@ it('只换源重查尚未确认的版本，保留已知撤包', async () => {
     .mockResolvedValueOnce(new Response('<a href="test-1.tar.gz" data-yanked>old</a>'))
     .mockImplementation(async () => new Response(null, { status: 404 }))
   const pins = ['1', '2'].map(version => ({ packageName: 'test', version }))
-  expect(await checkReleaseYanks(pins, signal)).toMatchObject({
+  expect(await checkReleaseYanks(pins, signal, runtimePlan(['pypi', 'backup.test']))).toMatchObject(
+    {
+      status: 'incomplete',
+      excludedVersions: { test: ['1'] },
+      packages: [{ status: 'yanked' }, { status: 'incomplete', reason: 'not_found' }],
+    }
+  )
+})
+
+it('同一轮逐源查询，首源超时后镜像缺版本仍保留临时错误', async () => {
+  vi.useFakeTimers()
+  vi.stubEnv('NODE_USE_ENV_PROXY', undefined)
+  electronFetch
+    .mockReturnValueOnce(new Promise(() => {}))
+    .mockResolvedValueOnce(new Response(null, { status: 404 }))
+  const pins = [{ packageName: 'probe', version: '1' }]
+  const pending = checkReleaseYanks(pins, signal, runtimePlan(['pypi', 'backup.test']))
+  await vi.advanceTimersByTimeAsync(2999)
+  expect(electronFetch).toHaveBeenCalledTimes(1)
+  await vi.advanceTimersByTimeAsync(1)
+  expect(await pending).toMatchObject({
     status: 'incomplete',
-    excludedVersions: { test: ['1'] },
-    packages: [{ status: 'yanked' }, { status: 'incomplete', reason: 'not_found' }],
+    packages: [{ reason: 'timeout' }],
+  })
+  expect(electronFetch).toHaveBeenCalledTimes(2)
+})
+
+it.each([400, 1500])('选源耗时 %i 毫秒也不能超出剩余一秒的重试窗口', async delay => {
+  vi.useFakeTimers()
+  vi.stubEnv('NODE_USE_ENV_PROXY', undefined)
+  const runtime = runtimePlan(['pypi', 'mirror.test'])
+  const resolve = run.getMockImplementation()!
+  run.mockImplementation(async (args: string[]) => {
+    if (args[0] === 'mirror') await new Promise(done => setTimeout(done, delay))
+    return resolve(args)
+  })
+  electronFetch.mockImplementation(() => new Promise(() => {}))
+  const retry = {
+    timeoutMs: 1000,
+    confirmed: new Map<string, 'ok' | 'yanked'>([['done==1', 'yanked']]),
+  }
+  const pins = ['done', 'probe'].map(packageName => ({ packageName, version: '1' }))
+  const pending = checkReleaseYanks(pins, signal, runtime, retry)
+  const finished = vi.fn()
+  void pending.then(finished)
+  await vi.advanceTimersByTimeAsync(999)
+  expect(finished).not.toHaveBeenCalled()
+  await vi.advanceTimersByTimeAsync(1)
+  expect(await pending).toMatchObject({
+    status: 'incomplete',
+    excludedVersions: { done: ['1'] },
+    packages: [{ status: 'yanked' }, { reason: 'timeout' }],
+  })
+  expect(electronFetch).toHaveBeenCalledTimes(delay < 1000 ? 2 : 0)
+  for (const [url, init] of electronFetch.mock.calls) {
+    expect(String(url)).toContain('/simple/probe/')
+    expect(init?.signal?.aborted).toBe(true)
+  }
+})
+
+it('跨轮复用已确认版本，查清全部版本后不再选源或请求', async () => {
+  vi.stubEnv('NODE_USE_ENV_PROXY', undefined)
+  const pins = ['1', '2'].map(version => ({ packageName: 'demo', version }))
+  const runtime = runtimePlan(['pypi', 'mirror.test'])
+  const retry = { confirmed: new Map<string, 'ok' | 'yanked'>() }
+  electronFetch
+    .mockResolvedValueOnce(new Response('<a href="demo-1.zip" data-yanked>old</a>'))
+    .mockResolvedValueOnce(new Response(null, { status: 503 }))
+    .mockResolvedValueOnce(new Response('<a href="demo-2.zip">ok</a>'))
+  expect(await checkReleaseYanks(pins, signal, runtime, retry)).toMatchObject({
+    status: 'incomplete',
+    excludedVersions: { demo: ['1'] },
+  })
+  expect(await checkReleaseYanks(pins, signal, runtime, retry)).toMatchObject({
+    status: 'yanked',
+    excludedVersions: { demo: ['1'] },
+    packages: [{ status: 'yanked' }, { status: 'ok' }],
+  })
+  run.mockClear()
+  await checkReleaseYanks(pins, signal, runtime, { ...retry, timeoutMs: 0 })
+  expect(run).not.toHaveBeenCalled()
+  expect(electronFetch).toHaveBeenCalledTimes(3)
+})
+
+it('没有可用源时明确报告 no_source，不发网络请求', async () => {
+  const pins = [{ packageName: 'test', version: '1' }]
+  expect(await checkReleaseYanks(pins, signal, runtimePlan([]))).toMatchObject({
+    status: 'incomplete',
+    packages: [{ reason: 'no_source' }],
+  })
+  expect(electronFetch).not.toHaveBeenCalled()
+})
+
+it('Runtime 不可用时官方失败仍可通过镜像查清撤包', async () => {
+  vi.stubEnv('NODE_USE_ENV_PROXY', undefined)
+  electronFetch
+    .mockRejectedValueOnce(new TypeError('offline'))
+    .mockResolvedValueOnce(new Response('<a href="probe-1.tar.gz" data-yanked>old</a>'))
+  expect(await checkReleaseYanks([{ packageName: 'probe', version: '1' }], signal)).toMatchObject({
+    status: 'yanked',
+    packages: [{ source: 'aliyun' }],
+    excludedVersions: { probe: ['1'] },
   })
 })
 
-it('所有源挂起时共享 10 秒预算', async () => {
+it('Runtime 规划耗时不占用所有源共享的 10 秒网络预算', async () => {
   vi.useFakeTimers()
   try {
     vi.stubEnv('NODE_USE_ENV_PROXY', undefined)
-    electronFetch.mockImplementation(
-      (_url, init) =>
-        new Promise((_resolve, reject) => init?.signal?.addEventListener('abort', reject))
-    )
-    const pending = checkReleaseYanks([{ packageName: 'slow', version: '1' }], signal)
-    await vi.advanceTimersByTimeAsync(10_000)
+    // 即使底层请求不响应取消，调用方也要在预算内返回。
+    electronFetch.mockImplementation(() => new Promise(() => {}))
+    const runtime = runtimePlan(['pypi', 'a.test', 'b.test', 'c.test', 'd.test', 'e.test'])
+    const resolve = run.getMockImplementation()!
+    run.mockImplementation(async (args: string[]) => {
+      if (args[0] === 'mirror') await new Promise(done => setTimeout(done, 1200))
+      return resolve(args)
+    })
+    const pending = checkReleaseYanks([{ packageName: 'slow', version: '1' }], signal, runtime)
+    const settled = vi.fn()
+    void pending.then(settled)
+    await vi.advanceTimersByTimeAsync(11_199)
+    expect(settled).not.toHaveBeenCalled()
+    await vi.advanceTimersByTimeAsync(1)
     expect(await pending).toMatchObject({ status: 'incomplete', packages: [{ reason: 'timeout' }] })
     expect(electronFetch).toHaveBeenCalledTimes(6)
   } finally {
@@ -300,6 +438,7 @@ it('无现役解释器时从保留登记和配置索引列出依赖者与受影�
     document('games.yaml', ['Game'])
     const source = {
       kind: 'offline' as const,
+      runtimePath: null,
       dataRoot,
       appRoot: dataRoot,
       repoRoot: '',
