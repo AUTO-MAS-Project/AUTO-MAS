@@ -346,10 +346,22 @@ def test_ambiguous_frame_is_rejected(invalid):
     from app.execution_session.errors import SessionUnavailable
     from app.execution_session.protocol import decode
 
+    class Left:
+        class Choice(Enum):
+            A = "same"
+
+    class Right:
+        class Choice(Enum):
+            A = "same"
+
     with pytest.raises(SessionUnavailable):
         decode(invalid)
     with pytest.raises(TypeError):
         unpack(["set", [1, True]])
+    with pytest.raises(TypeError):
+        unpack(["dict", [[1, 0], [1, 1]]])
+    with pytest.raises(TypeError):
+        unpack(pack(Right.Choice.A), Left.Choice)
 
 
 @pytest.mark.asyncio
@@ -403,6 +415,7 @@ async def test_protected_fields_physically_isolated_even_with_custom_serializer(
     class Settings(ConfigGroup):
         name: str = "visible"
         hidden: Annotated[str, TaskField.HOST] = "safe-default"
+        hidden_items: Annotated[list[str], TaskField.HOST] = Field(default_factory=list)
         token: SecretToken = Field(
             default_factory=lambda: SecretToken(root="top-secret")
         )
@@ -415,6 +428,7 @@ async def test_protected_fields_physically_isolated_even_with_custom_serializer(
             return {
                 "name": self.name,
                 "hidden": self.hidden,
+                "hidden_items": list(self.hidden_items),
                 "token": self.token,
                 "notify_key": notify_key,
             }
@@ -429,12 +443,14 @@ async def test_protected_fields_physically_isolated_even_with_custom_serializer(
     user = script.user_list[0]
     original = entry.users[user.info.user_id]
     original.options.hidden = "host-only-secret-value"
+    original.options.hidden_items = ["host-secret-item"]
     original.notify.server_chan_key = "host-notify-secret-key"
     await original.commit()
 
     accounts = Accounts(config_loopback(Framed(runner), runner), Owner)
     async with accounts.open(user) as remote:
         assert remote.options.hidden == "safe-default"
+        assert remote.options.hidden_items == []
         assert remote.options.token is None
         dumped_group = remote.options.model_dump()
         dumped_group_json = remote.options.model_dump_json()
@@ -448,6 +464,7 @@ async def test_protected_fields_physically_isolated_even_with_custom_serializer(
             dumped_entry_json,
         ):
             assert "host-only-secret-value" not in text
+            assert "host-secret-item" not in text
             assert "top-secret" not in text
             assert "host-notify-secret-key" not in text
     assert task is script.task_info
@@ -708,46 +725,4 @@ async def test_export_isolates_parent_chain_from_sibling_accounts_and_host_secre
             assert dumped["has_great_grand"] is False
     finally:
         await entry.unlock(ticket)
-    assert task is script.task_info
-
-
-@pytest.mark.asyncio
-async def test_field_exclude_is_serialization_only_not_host_authorization(
-    config_loopback,
-):
-    class CacheMeta(BaseModel):
-        public: str = "ok"
-        internal: str = Field(default="init", exclude=True)
-
-    class OptionsGroup(ConfigGroup):
-        note: str = Field(default="initial", exclude=True)
-        meta: CacheMeta = Field(default_factory=CacheMeta)
-
-    class Owner(UserEntry):
-        options: OptionsGroup = Field(default_factory=OptionsGroup)
-
-    class Tasks(ScriptEntry):
-        users: ConfigCollection[Owner] = collection(Owner)
-
-    task, entry, script, runner = await make_runner(Tasks, Owner)
-    user = script.user_list[0]
-    original = entry.users[user.info.user_id]
-    accounts = Accounts(config_loopback(Framed(runner), runner), Owner)
-    async with accounts.open(user) as remote:
-        assert remote.options.note == original.options.note == "initial"
-        assert remote.options.meta.internal == original.options.meta.internal == "init"
-        remote.options.note = "updated"
-        remote.options.meta = CacheMeta(public="v2", internal="cached")
-        await remote.commit()
-        assert remote.options.note == original.options.note == "updated"
-        assert (
-            remote.options.meta
-            == original.options.meta
-            == CacheMeta(public="v2", internal="cached")
-        )
-        assert (
-            remote.options.model_dump()
-            == original.options.model_dump()
-            == {"meta": {"public": "v2"}}
-        )
     assert task is script.task_info

@@ -10,7 +10,7 @@ from pydantic import Field, SecretStr
 from app.config import ConfigGroup, JsonDictString
 from app.config.task_roles import TaskField
 from app.execution_session.errors import SessionUnavailable, SessionUnsupported
-from app.execution_session.protocol import decode, encode, read_frame
+from app.execution_session.protocol import VERSION, decode, encode, read_frame
 from app.execution_session.worker_entry import start
 from app.models.config import UserEntry
 from app.task.runtime.config_view import Lease
@@ -37,7 +37,7 @@ def test_invalid_tagged_map_cannot_overwrite_another_key():
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("version", [1, 2, 3, 4, 5])
+@pytest.mark.parametrize("version", range(1, VERSION))
 async def test_worker_rejects_old_protocol_before_receiving_any_task(version):
     reader = asyncio.StreamReader()
     reader.feed_data(encode({"type": "hello", "version": version, "token": "old"}))

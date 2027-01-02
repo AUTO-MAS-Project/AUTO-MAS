@@ -25,17 +25,17 @@ decl = ScriptTypeDecl(
 
 ## 接口对照
 
-对照范围是脚本适配器的自动代理任务。上游 dev 取 `f7d244055`，R7 取合入该上游版本后的 `abb14e7b1`。增删列以上一版本为基准。
+对照范围是脚本适配器的自动代理任务。
 
-| 项目 | 上游 dev | R7 | R8 |
-| --- | --- | --- | --- |
-| 插件声明 | `PLUGIN`、`script_type_key`、`ScriptTypeDecl(script_type, user_type, expander_class)`，模式包含 `AUTO_PROXY` | 相同，宿主按模式和设备判断准入 | 可选静态声明 `unsupported_execution_sessions` |
-| 必须实现 | L3 `build_worker`、L4 `main_logic`。非主桌面还需 `execution_session_check` 通过 | 仅上述两个普通入口 | 仅上述两个普通入口 |
-| 普通可选钩子及声明 | L3、L4 各自的 `check`、`prepare`、`finish`，按需声明 `prefetch_check` | 相同 | 相同 |
-| 额外可选入口 | `execution_session_prepare`、`execution_session_used_slots`，子执行器还会查找 `on_stop_requested` | `prepare_auto_proxy`、`shared_slots`，子执行器仍查找 `on_stop_requested` | 无 |
-| 删除的专用机制 | 对照基线 | 删除三项 `execution_session_*` 声明、`execution_session_reason` 和检查上下文、原因及探测类型 | 删除 R7 两项声明、`used_slots` 属性和对应通信、隐式停止回调。停止向 L3 挂载账号和设备回调 |
-| SDK 公共能力 | 已有配置、下载、设备、进程、日志、历史和通知等服务 | 新增上述两项声明，保留 `used_slots` | 新增只读查询 `current_execution_session()`。SDK 不再导出 `is_worker` 和 `ExecutionSessionSpec`。只读预览仍供预览工具使用 |
-| 宿主内部接口 | 会话管理、握手、运行树、远端执行和配置桥 | 宿主准入、共用展开器工厂、任务运行时和传输层 | 沿用 R7。由运行上下文管理账号、成组账号及设备租约。对象引用、执行器身份、消息编解码、RPC 和退出确认均由宿主处理 |
+| 项目 | 旧契约 | 当前契约 |
+| --- | --- | --- |
+| 插件声明 | `PLUGIN`、`script_type_key`、`ScriptTypeDecl(script_type, user_type, expander_class)`，模式包含 `AUTO_PROXY` | 相同，宿主按模式和设备判断准入；可选静态声明 `unsupported_execution_sessions` |
+| 必须实现 | L3 `build_worker`、L4 `main_logic`。非主桌面还需 `execution_session_check` 通过 | 仅上述两个普通入口 |
+| 普通可选钩子及声明 | L3、L4 各自的 `check`、`prepare`、`finish`，按需声明 `prefetch_check` | 相同 |
+| 额外可选入口 | `execution_session_prepare`、`execution_session_used_slots`，子执行器还会查找 `on_stop_requested` | 无 |
+| 删除的专用机制 | 对照基线 | 删除三项 `execution_session_*` 声明、`execution_session_reason`、检查上下文/原因/探测类型、`used_slots` 及隐式停止回调；停止向 L3 挂载账号和设备回调 |
+| SDK 公共能力 | 已有配置、下载、设备、进程、日志、历史和通知等服务，导出 `is_worker` 与 `ExecutionSessionSpec` | 新增只读查询 `current_execution_session()`；不再导出 `is_worker` 和 `ExecutionSessionSpec`；只读预览仍供预览工具使用 |
+| 宿主内部接口 | 会话管理、握手、运行树、远端执行和配置桥 | 宿主准入、共用展开器工厂、任务运行时和传输层；由运行上下文管理账号、成组账号及设备租约；对象引用、执行器身份、消息编解码、RPC 和退出确认均由宿主处理 |
 
 ## 调度与权限
 
