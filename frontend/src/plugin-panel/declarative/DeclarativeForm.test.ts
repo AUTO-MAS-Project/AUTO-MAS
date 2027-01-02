@@ -723,7 +723,6 @@ describe('插件声明式表格与字段反馈', () => {
     const data = (disabled: boolean) => ({
       code: 200,
       data: [
-        { value: 'inherit', label: 'Follow script' },
         { value: 'main', label: 'Main' },
         {
           value: selected,
@@ -776,10 +775,6 @@ describe('插件声明式表格与字段反馈', () => {
           label: 'User session · bootstrap.desktopSession.runtimeCheckHint',
         })
       )
-      expect(view.find('select')!.props.options).toContainEqual({
-        value: 'inherit',
-        label: 'Follow script · bootstrap.desktopSession.runtimeCheckHint',
-      })
       // The binding/controller can change without changing the script ID.
       await fire(view.find('select')!, 'onDropdownVisibleChange', true)
       await vi.waitFor(() =>
