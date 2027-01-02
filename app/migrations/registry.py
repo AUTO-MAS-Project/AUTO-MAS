@@ -15,9 +15,12 @@ DataCategory = Literal[
     "host_single",  # 宿主单文件配置，各自独立一条 DocumentPipeline
     "plugin_collection",  # 混装（后续拆为单记录目录）业务集合
     "plugin_private",  # 插件专属设置文件（迁移归插件自己）
-    "sqlite_db",  # SQLite 数据库（表结构迁移走 VersionPipeline）
+    "sqlite_db",  # SQLite 数据库（表结构迁移走版本链）
+    "history_assets",  # 历史附件、截图、录像目录（仅移路径或改索引，不整包读入内存）
     "legacy_only",  # 仅保留给 legacy 一次性导入的历史文件
 ]
+
+DATA_DIRECTORIES: tuple[str, ...] = ("config", "data", "history")
 
 
 @dataclass(frozen=True)
@@ -126,6 +129,12 @@ DATA_REGISTRY: tuple[DataSpec, ...] = (
         relative_path="data/history.db",
         category="sqlite_db",
         description="任务历史记录数据库（records / attachments / pending_files）",
+    ),
+    DataSpec(
+        key="history_assets",
+        relative_path="history",
+        category="history_assets",
+        description="历史附件、截图与录像目录（迁移仅做路径移动或索引调整）",
     ),
     # 5. 仅用于 legacy 一次性导入的遗留文件
     DataSpec(

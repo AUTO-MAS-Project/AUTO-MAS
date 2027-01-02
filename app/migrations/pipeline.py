@@ -238,30 +238,6 @@ class DocumentPipeline:
         self._steps[src] = (dest, fn)
         return fn
 
-    @property
-    def target(self) -> int:
-        """未显式指定时，由已登记迁移步骤自动推导目标版本（零手动维护）。"""
-        if self._explicit_target is not None:
-            return self._explicit_target
-        if not self._steps:
-            return self.initial_version
-        return max(dest for dest, _ in self._steps.values())
-
-    def add_step(self, fn: DocumentTransform) -> DocumentTransform:
-        """按当前链尾自动追加下一跳纯函数（无需手写版本号）。"""
-        src = (
-            self.initial_version
-            if not self._steps
-            else max(dest for dest, _ in self._steps.values())
-        )
-        dest = src + 1
-        if self._explicit_target is not None and dest > self._explicit_target:
-            raise MigrationError(
-                f"追加步骤 {src} → {dest} 超过了显式目标版本 {self._explicit_target}"
-            )
-        self._steps[src] = (dest, fn)
-        return fn
-
     def step(
         self, from_version: int, to_version: int | None = None
     ) -> Callable[[DocumentTransform], DocumentTransform]:

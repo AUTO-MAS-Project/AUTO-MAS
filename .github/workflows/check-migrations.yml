@@ -1,0 +1,62 @@
+#   AUTO-MAS: A Multi-Script, Multi-Config Management and Automation Software
+#   Copyright © 2025-2026 AUTO-MAS Team
+
+name: Migration Checks
+
+on:
+  pull_request:
+    types:
+      - opened
+      - synchronize
+      - reopened
+      - labeled
+      - unlabeled
+    branches:
+      - dev
+  merge_group:
+    types: [checks_requested]
+    branches: [dev]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: migration-guard-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    name: 数据迁移护栏
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: 设置 Python 环境
+        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: '3.12'
+
+      - name: 校验迁移单链与冻结红线
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_REF: ${{ github.base_ref }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          QUEUE_BASE_SHA: ${{ github.event.merge_group.base_sha }}
+          QUEUE_HEAD_SHA: ${{ github.event.merge_group.head_sha }}
+          DATA_MIGRATION: ${{ contains(github.event.pull_request.labels.*.name, 'data-migration') }}
+        run: |
+          if [ "$EVENT_NAME" = "pull_request" ]; then
+            git fetch --no-tags origin "+refs/heads/${BASE_REF}:refs/remotes/origin/${BASE_REF}"
+            args=(--base "origin/${BASE_REF}" --head "$PR_HEAD")
+            if [ "$DATA_MIGRATION" = true ]; then
+              args+=(--data-migration)
+            fi
+            python3 scripts/ci_checks.py run MIGRATION-GUARD -- "${args[@]}"
+          else
+            python3 scripts/ci_checks.py run MIGRATION-GUARD -- --base "$QUEUE_BASE_SHA" --head "$QUEUE_HEAD_SHA" --data-migration
+          fi

@@ -1,13 +1,13 @@
 """应用大型数据升级兼容门面。
 
-所有 ``<= v2.5`` 的历史过程式迁移已冻结归档至 ``app.core.config.migrations.legacy``。
-未来新增的所有数据迁移必须走 ``app.core.config.migrations.pipeline`` 与
-``app.core.config.migrations.registry`` 的线性纯函数接力链（``schema_version: 1 → 2 → 3``）。
+所有 ``<= v2.5`` 的历史过程式迁移已冻结归档至 ``app.migrations.legacy``。
+未来新增的所有数据迁移必须走 ``app.migrations.pipeline`` 与
+``app.migrations.registry`` 的线性纯函数接力链（``schema_version: 1 → 2 → 3``）。
 """
 
 from __future__ import annotations
 
-from app.core.config.migrations.legacy.games import (
+from app.migrations.legacy.games import (
     configured_game_plugins,
     configured_tool_plugins,
     default_game_plugins,
@@ -16,21 +16,21 @@ from app.core.config.migrations.legacy.games import (
     required_desktop_plugins,
     required_game_plugins,
 )
-from app.core.config.migrations.legacy.io_helpers import (
+from app.migrations.legacy.io_helpers import (
     CONFIG_FILES,
     MIGRATION_RECORD,
     LegacyEntryMigrations,
     is_blank_file,
     preserve_pre_upgrade,
 )
-from app.core.config.migrations.legacy.legacy_json import (
+from app.migrations.legacy.legacy_json import (
     _clear_legacy_history,
     _legacy_community_plugins,
     convert_legacy,
     upgrade_json_configs,
     upgrade_legacy_data,
 )
-from app.core.config.migrations.legacy.m9a import (
+from app.migrations.legacy.m9a import (
     M9ASplitRequiredError,
     migrate_legacy_m9a_scripts,
     migrate_legacy_script,
@@ -43,8 +43,8 @@ from app.core.config.migrations.legacy.m9a import (
     settle_user_info,
     supports_account_switch,
 )
-from app.core.config.migrations.legacy.orchestrator import upgrade_data
-from app.core.config.migrations.legacy.plugins import (
+from app.migrations.legacy.orchestrator import upgrade_data
+from app.migrations.legacy.plugins import (
     GENERAL_ADAPTER_NAME,
     GENERAL_PACKAGE,
     MAAEND_ADAPTER_NAME,
@@ -73,13 +73,13 @@ from app.core.config.migrations.legacy.plugins import (
     required_host_libraries,
     required_minimum_versions,
 )
-from app.core.config.migrations.legacy.retirements import (
+from app.migrations.legacy.retirements import (
     _prepare_active_documents,
     retire_baah_plans,
     retire_general_plans,
     retire_legacy_hsr_configs,
 )
-from app.core.config.migrations.legacy.settings import (
+from app.migrations.legacy.settings import (
     LegacyToolSettings,
     legacy_tool_settings,
     migrate_account_webhooks,
@@ -87,7 +87,7 @@ from app.core.config.migrations.legacy.settings import (
     migrate_game_parent_bindings,
     migrate_tool_settings,
 )
-from app.core.config.migrations.pipeline import (
+from app.migrations.pipeline import (
     KNOWN_DATA_VERSIONS,
     LATEST_DATA_VERSION,
     DocumentPipeline,
@@ -96,7 +96,7 @@ from app.core.config.migrations.pipeline import (
     VersionPipeline,
     build_data_version_pipeline,
 )
-from app.core.config.migrations.registry import (
+from app.migrations.registry import (
     DATA_REGISTRY,
     DataSpec,
     backup_paths,
