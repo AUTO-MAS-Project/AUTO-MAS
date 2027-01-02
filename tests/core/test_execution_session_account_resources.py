@@ -1857,3 +1857,22 @@ async def test_history_record_is_bound_to_leased_runtime_user(
             await session.record(record)
     finally:
         history_user_uid.reset(token)
+
+
+@pytest.mark.asyncio
+async def test_partial_script_cannot_lock_unleased_accounts(config_loopback):
+    from app.execution_session.config_client import ConfigClient
+
+    task, entry, script, runner = await make_runner()
+    bridge = config_loopback(Loopback(runner), runner)
+    client = ConfigClient(bridge)
+    view = runner.config.attach(entry, current=lambda: True)
+    local = client.mount(type(entry), view)
+    assert not local.users
+    with pytest.raises(SessionUnavailable):
+        await local.users.lock_s()
+    assert await local.users.try_lock_x() is None
+    with pytest.raises(SessionUnavailable):
+        await local.lock_s()
+    assert all(not user.is_locked for user in entry.users.values())
+    assert task is script.task_info
