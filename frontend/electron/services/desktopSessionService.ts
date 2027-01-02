@@ -53,6 +53,11 @@ export class DesktopSessionService {
   logFolder?: string
   private previewRetiring = false
   private starting?: Promise<DesktopSessionStartResult>
+  private pendingWindow?: {
+    state: DesktopSessionSnapshot['windowState']
+    token?: string
+    failed: boolean
+  }
   private views = Promise.resolve()
   private queuedBounds?: BoundsUpdate
   private appliedBounds?: PreviewBounds
@@ -93,6 +98,13 @@ export class DesktopSessionService {
         const state = await command<DesktopSessionStatus>('status', {}, AbortSignal.timeout(5000))
         if (this.snapshot.sessionId === sessionId && revision === this.statusRevision) {
           this.acceptStatus(sessionId, state)
+          const pending = this.pendingWindow
+          if (
+            pending?.failed &&
+            pending.token === this.previewToken &&
+            this.snapshot.sessionId === sessionId
+          )
+            this.changeWindow(pending.state)
         }
       } catch {
         // 暂时不可达不能当作分身已注销。
@@ -325,6 +337,7 @@ export class DesktopSessionService {
       }
       if (view.attachmentId !== undefined && view.attachmentId !== attachmentId)
         throw new Error('session_unverified')
+      this.pendingWindow = undefined
       this.previewToken = attachmentId
       this.queuedBounds = undefined
       this.appliedBounds = bounds
@@ -380,6 +393,7 @@ export class DesktopSessionService {
     this.previewToken = undefined
     this.detaching = undefined
     this.statusRevision++
+    this.pendingWindow = undefined
     this.views = Promise.resolve()
     this.queuedBounds = undefined
     this.appliedBounds = undefined
@@ -443,7 +457,8 @@ export class DesktopSessionService {
         this.appliedBounds = body.bounds
     })
     this.views = result.catch(() => {
-      if (revision === this.previewRevision) this.patch({ code: 'host_unavailable' })
+      if (revision === this.previewRevision && attachmentId === this.previewToken)
+        this.patch({ code: 'host_unavailable' })
     })
     return result
   }
@@ -514,20 +529,46 @@ export class DesktopSessionService {
     else void this.view({ action: 'bounds', bounds })
   }
   changeWindow(state: DesktopSessionSnapshot['windowState']) {
-    if (!this.snapshot.sessionId || this.snapshot.windowState === state) return
-    this.patch({ windowState: state })
-    void this.view({ action: 'window', state })
+    const token = this.previewToken
+    const pending = this.pendingWindow
+    const desired = pending && pending.token === token ? pending.state : this.snapshot.windowState
+    if (!this.snapshot.sessionId || (desired === state && !pending?.failed)) return
+    const request = { state, token, failed: false }
+    this.pendingWindow = request
+    // Only publish applied state. A failed park remains retryable on the next status event.
+    const revision = this.previewRevision
+    void this.view({ action: 'window', state }).then(
+      () => {
+        if (this.pendingWindow === request) this.pendingWindow = undefined
+        if (
+          !this.applicationExiting &&
+          revision === this.previewRevision &&
+          token === this.previewToken
+        )
+          this.patch({ windowState: state })
+      },
+      () => {
+        // The command may have been applied despite the lost reply. Reconcile
+        // even if the user goes back to the last confirmed state.
+        request.failed = true
+      }
+    )
   }
   async parkForPrompt() {
     const start = this.startAbort
+    const token = this.previewToken
     const sessionId = this.snapshot.sessionId
     // Starting may still attach a native child, even with no current session to park.
     if (this.applicationExiting || start) return false
     try {
-      if (sessionId) await this.view({ action: 'window', state: 'hidden' })
+      if (sessionId) {
+        this.pendingWindow = undefined
+        await this.view({ action: 'window', state: 'hidden' })
+      }
       if (
         this.applicationExiting ||
         start !== this.startAbort ||
+        token !== this.previewToken ||
         sessionId !== this.snapshot.sessionId
       )
         return false
