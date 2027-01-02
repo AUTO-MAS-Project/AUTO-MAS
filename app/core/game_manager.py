@@ -16,8 +16,6 @@ from app.config import ConfigCollection
 from app.config.core.node import LockTicket
 from app.config.signals import CollectionChangeEvent
 from app.config.wire import config_contract
-from app.execution_session.services import is_worker
-from app.execution_session.services import service as _runtime_service
 from app.models.config.game import (
     GameDeviceEntry,
     GameEntry,
@@ -27,6 +25,8 @@ from app.models.config.plugin_emulator import EmulatorEntry
 from app.plugin.base.emulator import EmulatorControl
 from app.plugin.base.game import DeviceSubscribeError, GameAdapterPlugin, GameControl
 from app.plugin.base.managed_emulator import ManagedEmulatorControl
+from app.task.runtime.services import is_worker
+from app.task.runtime.services import service as _runtime_service
 from app.utils import get_logger
 
 if TYPE_CHECKING:

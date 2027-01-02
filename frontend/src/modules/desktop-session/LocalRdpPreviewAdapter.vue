@@ -49,6 +49,7 @@ function respond(choice: PreviewAnswer) {
 
 // Keep the native child parked until the modal has finished fading out.
 function sendAnswer() {
+  if (promptOpen.value) return
   const current = prompt.value
   prompt.value = undefined
   if (current)
@@ -192,6 +193,14 @@ function systemThemeChanged(event: MediaQueryListEvent) {
 
 onMounted(() => {
   unsubscribe = api?.onPrompt(value => {
+    if (value.kind === 'dismiss') {
+      if (prompt.value?.id === value.id) {
+        // The main process already cancelled this request. Do not answer it on fade-out.
+        prompt.value = undefined
+        promptOpen.value = false
+      }
+      return
+    }
     answer = 'cancel'
     prompt.value = value
     promptOpen.value = true

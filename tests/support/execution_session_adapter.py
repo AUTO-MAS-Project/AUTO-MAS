@@ -163,14 +163,14 @@ class SyntheticUserConfig(UserEntry):
 
     @virtual_field("game.expect")
     def _get_game_expect(self) -> EmulatorExpect:
-        from app.execution_session.services import is_worker
+        from app.task.runtime.services import is_worker
 
         assert not is_worker()
         return EmulatorExpect(width=1280 + self.result.checkpoint, height=720)
 
     @host_operation
     async def observe(self, checkpoint: int, *, factor: Decimal) -> Decimal:
-        from app.execution_session.services import is_worker
+        from app.task.runtime.services import is_worker
 
         assert not is_worker()
         self.result.checkpoint = checkpoint
@@ -215,7 +215,7 @@ class SyntheticUserConfig(UserEntry):
         return super().validate_update(data)
 
     async def commit(self, *, expected_status=None):
-        from app.execution_session.services import is_worker
+        from app.task.runtime.services import is_worker
 
         assert not is_worker()
         if expected_status is None:
@@ -234,7 +234,7 @@ class SyntheticUserConfig(UserEntry):
     async def update(self, other, *, check_visibility=True, increment=0):
         if increment:
             other.result.derived_result += increment
-        from app.execution_session.services import is_worker
+        from app.task.runtime.services import is_worker
 
         assert not is_worker()
         await super().update(other, check_visibility=check_visibility)
@@ -819,13 +819,11 @@ class SyntheticWorker(AutoProxyWorker):
             assert self.device.device_uid == self.user_config.game.device_id
             devices = self.device.control.config.devices
             order = list(devices.keys())
+            assert len(order) == 2 and set(devices.data) == set(order)
+            assert [item.uid for item in devices.order] == order
             devices.set_order(order[::-1])
             await devices.commit()
             assert list(devices.keys()) == order[::-1]
-        if (Path(self.expander.script_config.Info.RootPath) / "logflow").exists():
-            from tests.support.log_flow_functions import exercise_remote_analysis
-
-            await exercise_remote_analysis(self)
         result = self.user_config.result
         assert result.host_multiplier == 0
         if result.derive_on_host:
@@ -896,7 +894,7 @@ class SyntheticExpander(UserExpander):
         await self.script_config.commit()
         assert self.script_config.info.name == "构造器暂存"
         assert self.script_config.notify.if_send_six_star
-        if self.account_group_scope is not None:
+        if not (Path(self.script_config.Info.RootPath) / "local").exists():
             assert self.script_config.notify.to_address == ""
         if not self.script_config.Info.RootPath:
             return "未配置安装目录"
@@ -925,13 +923,8 @@ class SyntheticExpander(UserExpander):
         if not (root / "parity").exists():
             return await super().dispatch_users(users)
         await check_new_user_before_lock(self.script_config)
-        group = self.account_group_scope or self.lock_user_group
-        async with group(users) as accounts:
-            a, b = (
-                accounts.values()
-                if self.account_group_scope
-                else (row for _, row in accounts)
-            )
+        async with self.lock_user_group(users) as accounts:
+            a, b = (row for _, row in accounts)
             assert a.is_locked and b.is_locked
             assert a.game.expect == EmulatorExpect(
                 width=1280 + a.result.checkpoint, height=720
@@ -944,7 +937,7 @@ class SyntheticExpander(UserExpander):
                     await a.commit()
                     assert a.info.last_result == "disabled"
                     os._exit(18)  # 仅终止当前测试启动的临时执行器。
-            if self.account_group_scope is not None:
+            if not (Path(self.script_config.Info.RootPath) / "local").exists():
                 # 消息在入队前就因 UTF-8 编码失败。回滚和下一次事务仍应正常执行。
                 try:
                     async with config_manager.transaction():
@@ -1338,5 +1331,4 @@ class PLUGIN(ScriptAdapterPlugin):
         user_type=SyntheticUserConfig,
         plan_type=SyntheticPlan,
         expander_class=SyntheticExpander,
-        execution_session_check=lambda config, ctx: None,
     )

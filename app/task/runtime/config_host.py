@@ -27,10 +27,14 @@ from app.config.core.remote import (
 )
 from app.config.fields import is_trigger_model_field
 from app.config.signals import CollectionAddArguments, ConfigEvent, FieldChangeEvent
+from app.execution_session.errors import SessionUnavailable, SessionUnsupported
+from app.execution_session.protocol import Frame
+from app.models.config import ScriptEntry
 from app.models.task import TaskItem
 
 from . import mirror
-from .config_view import Lease
+from .config_methods import COLLECTION_METHODS, TRANSACTION_SERVICES
+from .config_view import Lease, _copy_cold
 from .config_wire import (
     declared_entry,
     encode_update,
@@ -41,8 +45,6 @@ from .config_wire import (
     unpack,
     unpack_error,
 )
-from .errors import SessionUnavailable, SessionUnsupported
-from .protocol import COLLECTION_METHODS, TRANSACTION_SERVICES, Frame
 
 
 class _Rollback(Exception):
@@ -92,7 +94,6 @@ class ConfigSession:
         root_types: set[type] | None = None,
         token: UUID | None = None,
         allowed: Frame | None = None,
-        projection: Frame | None = None,
         inputs: Frame | None = None,
         shared: bool = False,
     ) -> Frame:
@@ -104,8 +105,8 @@ class ConfigSession:
             shared=shared,
             root_types=root_types,
         )
-        if projection is not None:
-            lease.restrict_references(projection)
+        if isinstance(root, ConfigEntry) and not lease.runtime:
+            lease.initial_plans = set(lease._plan_ids(None))
             if lease.initial_plans:
                 self._check_plans(lease.initial_plans)
         if inputs:
@@ -146,7 +147,7 @@ class ConfigSession:
             # 同一 Task 下一次取得相同账号时，不能消费上一代的暂存和校验引用。
             for node in lease.nodes.values():
                 node._staged_by_owner.pop(owner.task, None)
-        lease.validated.clear()
+        lease.cold.clear()
         for ref, (target, node, ticket) in list(self.locks.items()):
             if target is lease:
                 await node.unlock(ticket)
@@ -777,6 +778,8 @@ class _Owner:
         if isinstance(lease.root, TaskItem):
             raise SessionUnavailable("父任务调度状态只允许读取")
         node = lease.resolve(data["node"], scope)
+        if data["node"] in lease.cold:
+            raise SessionUnavailable("校验结果只能作为更新输入")
         if method == "cfg.subscribe":
             if data["guard"]:
                 self._subscribe_guard(lease, node, data)
@@ -784,6 +787,12 @@ class _Owner:
                 self._observe(node, data, lease)
             return True
         if method == "cfg.lock":
+            # 原生级联锁遍历完整子树，局部视图不能代替其他账号申请锁。
+            target = node.users if isinstance(node, ScriptEntry) else node
+            if data["cascade"] and not lease.complete(target, scope):
+                if data.get("try_only"):
+                    return None
+                raise SessionUnavailable("不能通过局部集合锁定未租用成员")
             if data.get("try_only"):
                 ticket = await node.try_lock_x(cascade=data["cascade"])
                 if ticket is None:
@@ -855,8 +864,7 @@ class _Owner:
                 setattr(destination.__dict__[group], key, value)
                 return
             if method == "cfg.validate_update":
-                for ref in data.get("released", ()):
-                    lease.validated.pop(ref, None)
+                lease.retire_cold(data.get("released", ()))
                 if "field" in data:
                     # 对原校验结果的副本执行原生冷态赋值，成功后才签发新的引用。
                     group, key = data["field"]
@@ -871,10 +879,10 @@ class _Owner:
                     raw = unpack(data["input"], type(node))
                     call = _arguments(node.validate_update, data, scope, raw)
                     other = node.validate_update(*call.args, **call.kwargs)
-                result = encode_update(other, lease.fields(node))
-                validation = uuid4().hex
-                lease.validated[validation] = node, other
-                return {"ref": validation, **result}
+                result = encode_update(other, allowed=lease.fields(node))
+                ref = lease.handle(other)
+                lease.cold[ref] = node
+                return {"ref": ref, "uid": str(other.uid), **result}
             if method == "cfg.update":
                 other = _update_input(lease=lease, node=node, data=data)
                 if lease.runtime:
@@ -884,7 +892,9 @@ class _Owner:
                 finally:
                     # 覆写可原地修改输入对象。即使随后提交失败，调用方也应看到这些修改。
                     if type(node).update is not ConfigEntry.update:
-                        reply["argument"] = encode_update(other, lease.fields(node))
+                        reply["argument"] = encode_update(
+                            other, allowed=lease.fields(node)
+                        )
         raise SessionUnavailable("不支持的配置操作")
 
 
@@ -922,23 +932,17 @@ def _arguments(
 
 
 def _update_input(lease: Lease, node: ConfigEntry, data: Frame) -> ConfigEntry:
-    """还原冷态对象，写入校验交给目标节点的原生 update。"""
+    """每次操作使用独立分组和显式字段集，保留原节点的校验上下文。"""
     if data["entry_type"] != type_key(type(node)):
         raise TypeError("update 须为同类 Entry")
     ref = data["ref"]
     if ref is None:
         other = type(node).build()
     else:
-        validated = lease.validated.get(ref)
-        if validated is None or validated[0] is not node:
+        source = lease.nodes.get(ref)
+        if lease.cold.get(ref) is not node or not isinstance(source, ConfigEntry):
             raise SessionUnavailable("校验结果已失效或不属于目标节点")
-        # 校验结果允许跨调用复用，每次更新各自持有分组和显式字段集。
-        other = validated[1].model_copy()
-        for name in type(other)._cfg_group_fields:
-            group_copy = other.__dict__[name].model_copy()
-            object.__setattr__(group_copy, "_entry", other)
-            object.__setattr__(other, name, group_copy)
-
+        other = _copy_cold(source)
     restore_update(other, data, allowed=lease.fields(node))
     return other
 

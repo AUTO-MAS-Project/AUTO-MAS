@@ -10,6 +10,7 @@ import {
   UnlockOutlined,
   UserAddOutlined,
 } from '@ant-design/icons-vue'
+import PreviewTraySetting from '../PreviewTraySetting.vue'
 import { AppModal, SettingRow } from '@/shared/ui'
 import { getConfig, saveConfig } from '@/core/config/config'
 import LocalRdpAccountModal from './LocalRdpAccountModal.vue'
@@ -416,6 +417,8 @@ onBeforeUnmount(() => {
         @change="changeResolution"
       />
     </SettingRow>
+
+    <PreviewTraySetting />
 
     <SettingRow stacked :label="text('detection')" :hint="text('description')">
       <div class="toolbar">

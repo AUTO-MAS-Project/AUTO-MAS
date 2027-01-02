@@ -2,6 +2,7 @@
 import { onMounted, ref } from 'vue'
 import { message } from 'ant-design-vue'
 import { useI18n } from 'vue-i18n'
+import PreviewTraySetting from './PreviewTraySetting.vue'
 import SettingRow from '@/shared/ui/SettingRow.vue'
 import { getConfig, saveConfig } from '@/core/config/config'
 import { useDesktopSessionState } from './useDesktopSessionState'
@@ -88,6 +89,8 @@ onMounted(async () => {
         @change="changeResolution"
       />
     </SettingRow>
+
+    <PreviewTraySetting />
 
     <SettingRow
       class="startup-switch"

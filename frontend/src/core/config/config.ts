@@ -17,6 +17,7 @@ export interface FrontendConfig {
   /** 设置页右侧分区目录的显示偏好。 */
   settingsShowNavigation?: boolean
   /** 桌面分身的分辨率；单独启动托管时自动连接也沿用它。 */
+  desktopSessionMinimizeToTray?: boolean
   desktopSessionResolution?: '1080p' | '1440p' | 'primary'
   /** 本地多用户 RDP 连接分辨率。 */
   localRdpResolution?: '1080p' | '1440p' | 'primary'
@@ -80,6 +81,7 @@ const DEFAULT_CONFIG: FrontendConfig = {
   themeMode: 'system',
   themeColor: 'blue',
   settingsShowNavigation: true,
+  desktopSessionMinimizeToTray: false,
   desktopSessionResolution: '1080p',
   localRdpResolution: '1080p',
   desktopMascotFps: null,

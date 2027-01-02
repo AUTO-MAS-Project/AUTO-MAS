@@ -2,68 +2,55 @@
 
 from __future__ import annotations
 
-import json
 import weakref
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass, field
 from typing import Any
 from uuid import UUID, uuid4
 
-from pydantic import BaseModel
-
 from app.config import ConfigCollection, ConfigEntry, ConfigGroup, config_manager
-from app.config.core.node import ConfigNode, ExportContext
+from app.config.core.dual_key import DualKeyEntry
+from app.config.core.node import ConfigNode
 from app.config.fields import is_trigger_model_field, is_virtual_model_field
-from app.config.fields.exposure import _has_opaque_type, is_secret_field
 from app.config.signals import CollectionAddArguments, ConfigEvent, FieldChangeEvent
-from app.config.task_fields import _private_task_inputs, _TaskWrites
-from app.config.task_projection import (
-    _blocked,
-    _has_projected_reference,
-    _project_model,
+from app.config.task_fields import (
+    _TaskWrites,
+    authorized_collections,
+    authorized_fields,
+    can_read_credential,
 )
-from app.models.config import ScriptEntry
-from app.models.config.game_binding import AccountGameBinding, GameBinding
+from app.config.task_projection import dump_for_task, safe_placeholder
+from app.execution_session.errors import SessionUnavailable
+from app.execution_session.protocol import Frame
+from app.models.config import ScriptEntry, UserEntry
+from app.models.config.game import GameEntry
 from app.models.config.plan import PlanEntry
 from app.models.task import TaskScriptItem
 
 from .config_wire import (
-    assembled_model,
     find_entry,
     pack,
     pack_event,
     register_entry,
+    restore_update,
     type_key,
     unpack,
     unpack_event,
 )
-from .errors import SessionUnavailable
-from .protocol import Frame
 
 
-def _fields(entry: ConfigEntry, allowed: Frame | None) -> dict[str, dict[str, Any]]:
-    """私有值、掩码及不可整体替换的文档不从通用通道暴露。"""
-    excluded = _private_task_inputs(entry, masked=True)
-    fields = {}
-    for group in type(entry)._cfg_group_fields:
-        if _blocked(excluded, group):
-            continue
-        model = entry.__dict__[group]
-        fields[group] = {
-            key: spec
-            for key, spec in type(model).model_fields.items()
-            if not _blocked(excluded=excluded, group=group, name=key)
-            and not spec.exclude
-            and (
-                not _has_opaque_type(spec.annotation)
-                or isinstance(model, (GameBinding, AccountGameBinding))
-                and key == "expect"
-                and is_virtual_model_field(spec)
-            )
-            and not is_secret_field(spec)
-            and (allowed is None or key in allowed.get(group, {}))
-        }
-    return fields
+def _copy_cold(entry: ConfigEntry) -> ConfigEntry:
+    copy = entry.model_copy()
+    for name in type(copy)._cfg_group_fields:
+        group = copy.__dict__[name].model_copy()
+        object.__setattr__(group, "_entry", copy)
+        object.__setattr__(copy, name, group)
+    return copy
+
+
+def _retained(entry: ConfigEntry) -> bool:
+    # 双键集合的墓碑只用于宿主持久化。事务中移除的普通节点仍可从已发布视图读取。
+    return isinstance(entry, DualKeyEntry) and entry._tombstone
 
 
 @dataclass
@@ -78,14 +65,13 @@ class Lease:
     key: str = field(default_factory=lambda: uuid4().hex)
     nodes: dict[str, ConfigNode] = field(default_factory=dict)
     handles: dict[int, str] = field(default_factory=dict)
-    # 冷态校验结果可在同一租约的不同 Task 间传递，不携带执行者的事务或锁。
-    validated: dict[str, tuple[ConfigEntry, ConfigEntry]] = field(default_factory=dict)
+    # 宿主校验生成的冷态对象仅签发轻量句柄，按需读写，不搬运整份配置。
+    cold: dict[str, ConfigEntry] = field(default_factory=dict)
     registered: dict[str, type] = field(default_factory=dict)
     receivers: dict[str, Callable] = field(default_factory=dict)
     guards: dict[str, tuple[ConfigCollection, Callable]] = field(default_factory=dict)
     additions: set[int] = field(default_factory=set)
     created: set[str] = field(default_factory=set)
-    hidden_refs: dict[str, set[tuple[str, str]]] = field(default_factory=dict)
     inputs: dict[tuple[str, str], Any] = field(default_factory=dict)
     initial_plans: set[UUID] = field(default_factory=set)
 
@@ -140,7 +126,7 @@ class Lease:
 
             raise DeletedNodeError(node.uid)
         self.check()
-        if status_only:
+        if status_only or handle in self.cold:
             return node
         current = node
         while current is not self.root:
@@ -177,51 +163,25 @@ class Lease:
             raise SessionUnavailable("不能整体传递局部可见的配置分组")
         return group
 
-    def _reference_entries(
-        self, node: ConfigNode, payload: Frame | None = None
-    ) -> Iterator[tuple[ConfigEntry, Frame | None]]:
-        """只沿本租约可见的父链查找引用。单独租用的账号由自己的租约遍历。"""
+    def _reference_entries(self, node: ConfigNode) -> Iterator[ConfigEntry]:
+        """只遍历本租约拥有的配置。账号由各自的租约提供计划引用。"""
         if isinstance(node, ConfigEntry):
             if type(node)._cfg_ref_specs:
-                yield node, payload
-            if type(node)._cfg_collection_fields:
-                for name, child in self.collections(node).items():
-                    nested = payload.get(name, {}) if payload is not None else None
-                    yield from self._reference_entries(child, nested)
+                yield node
+            for child in self.collections(node).values():
+                yield from self._reference_entries(child)
             return
         assert isinstance(node, ConfigCollection)
         members = node.effective.data
         if self.partial(node):
-            # 局部集合只需检查本连接新增且仍在当前事务中的成员。
             for key in self.created:
                 item = self.nodes[key]
                 if item.parent is node and members.get(item.uid) is item:
                     yield from self._reference_entries(item)
             return
         for entry in members.values():
-            row = (
-                payload.get("data", {}).get(str(entry.uid), {})
-                if payload is not None
-                else None
-            )
-            yield from self._reference_entries(entry, row)
-
-    def restrict_references(self, projection: Frame) -> None:
-        # 专项可以通过导出契约进一步隐藏引用。类型视图和按需解析必须遵循同一范围。
-        for entry, payload in self._reference_entries(self.root, projection):
-            assert payload is not None
-            for (group, name), ref in type(entry)._cfg_ref_specs.items():
-                value = entry.effective.__dict__[group].__dict__.get(name)
-                if not isinstance(value, UUID):
-                    continue
-                if not _has_projected_reference(
-                    entry=entry, payload=payload, group=group, field=name, key=value
-                ):
-                    self.hidden_refs.setdefault(self.handle(entry), set()).add(
-                        (group, name)
-                    )
-                elif ref.target == "PlanConfig":
-                    self.initial_plans.add(value)
+            if node._visible(entry):
+                yield from self._reference_entries(entry)
 
     def _plan_ids(self, target: UUID | None) -> Iterator[UUID]:
         """保留租用时已交付的计划。新引用只在本次查询所在的宿主工作区中生效。"""
@@ -232,7 +192,7 @@ class Lease:
             return
         if self.runtime:
             return
-        for entry, _ in self._reference_entries(self.root):
+        for entry in self._reference_entries(self.root):
             for (group, name), ref in type(entry)._cfg_ref_specs.items():
                 if ref.target != "PlanConfig":
                     continue
@@ -244,26 +204,33 @@ class Lease:
                     if target is not None:
                         return
 
+    def is_cold(self, node: ConfigNode) -> bool:
+        return self.handles.get(id(node), "") in self.cold
+
+    def retire_cold(self, handles: Iterable[str]) -> None:
+        for key in handles:
+            if key in self.cold:
+                self.cold.pop(key, None)
+                if (node := self.nodes.pop(key, None)) is not None:
+                    self.handles.pop(id(node), None)
+
     def fields(self, node: ConfigEntry) -> dict:
-        fields = _fields(node, self.allowed if node is self.root else None)
-        if handle := self.handles.get(id(node)):
-            for group, name in self.hidden_refs.get(handle, ()):
-                fields.get(group, {}).pop(name, None)
-        return fields
+        origin = self.cold.get(self.handles.get(id(node), ""), node)
+        return authorized_fields(
+            node,
+            allowed=self.allowed if origin is self.root else None,
+        )
 
     def set_inputs(self, values: Frame) -> None:
-        """补充只读执行输入。可直接读取的受管字段永不保存副本，即使之后被遮挡。"""
-        assert isinstance(self.root, ConfigEntry)
-        visible = self.fields(self.root)
-        for group in type(self.root)._cfg_group_fields:
-            if not isinstance(supplied := values.get(group), dict):
-                continue
-            for name in type(self.root.__dict__[group]).model_fields:
-                if name in supplied and name not in visible.get(group, {}):
-                    self.inputs[group, name] = supplied[name]
-
-    def field_names(self, node: ConfigEntry) -> dict[str, list[str]]:
-        return {group: list(fields) for group, fields in self.fields(node).items()}
+        """只补充宿主提供的只读输入，受管字段始终访问原对象。"""
+        root = self.root
+        assert isinstance(root, ConfigEntry)
+        visible = self.fields(root)
+        for group in type(root)._cfg_group_fields:
+            if isinstance(supplied := values.get(group), dict):
+                for name in type(root.__dict__[group]).model_fields:
+                    if name in supplied and name not in visible.get(group, {}):
+                        self.inputs[group, name] = supplied[name]
 
     def spec(self, node: ConfigEntry, group: str, key: str):
         spec = self.fields(node).get(group, {}).get(key)
@@ -307,17 +274,19 @@ class Lease:
         return find_entry(identity, self.root, self.registered)
 
     def contains(self, node: ConfigNode, scope: list[Lease]) -> bool:
-        # 类订阅可能先于成员创建。沿真实父链验证，不能越过未授权的账号集合。
+        # 类订阅会查询多个租约。先确认整条父链属于本租约，再从根向下检查导出。
+        collections = []
         while node is not self.root:
             parent = node.parent
             if parent is None or self.visible(parent, node, scope) is not self:
                 return False
-            if isinstance(parent, ConfigEntry) and not any(
-                node is child for child in self.collections(parent).values()
-            ):
-                return False
+            if isinstance(parent, ConfigEntry):
+                collections.append((parent, node))
             node = parent
-        return True
+        return all(
+            any(child is item for item in self.collections(parent).values())
+            for parent, child in reversed(collections)
+        )
 
     def handle(self, node: ConfigNode) -> str:
         """句柄跟随实例，包括同一次提交中创建又删除的中间成员。"""
@@ -456,24 +425,18 @@ class Lease:
         if node is self.root and (group, name) in self.inputs:
             value = self.inputs[group, name]
             return pack(value() if callable(value) else value)
-        # 未授权的字段只给出声明的占位值，不读取实例或调用插件的自定义工厂。
         if group not in type(node)._cfg_group_fields:
             raise SessionUnavailable("不能访问该配置分组")
         spec = type(node.__dict__[group]).model_fields[name]
-        if spec.is_required() or spec.exclude or is_secret_field(spec):
-            return "" if spec.annotation is str else None
-        factory = spec.default_factory
-        if isinstance(factory, type) and issubclass(factory, BaseModel):
-            # 只装配静态缺省值。构造整个模型可能执行嵌套的动态工厂。
-            defaults = {
-                key: field.get_default()
-                for key, field in factory.model_fields.items()
-                if not field.is_required() and field.default_factory is None
-            }
-            if len(defaults) != len(factory.model_fields):
-                return None
-            return pack(assembled_model(factory, defaults, set()))
-        return pack(spec.get_default())
+        # 只有当前账号或设备的根租约可按需只读其运行凭据。凭据不进入导出和启动帧。
+        if (
+            node is self.root
+            and isinstance(node, (UserEntry, GameEntry))
+            and can_read_credential(node, group, name)
+        ):
+            return pack(getattr(node.__dict__[group], name))
+        # 未授权的字段只给出声明的占位值，不读取实例或调用插件的自定义工厂。
+        return pack(safe_placeholder(spec))
 
     def read(self, data: Frame, scope: list[Lease]) -> Any:
         query = data.get("query")
@@ -507,8 +470,6 @@ class Lease:
         if query == "dump":
             return self._dump(node, source, scope, data)
         if isinstance(node, ConfigEntry):
-            if query == "fields":
-                return self.field_names(node)
             group, name = data["field"]
             if query == "visibility":
                 assert isinstance(source, ConfigEntry)
@@ -544,20 +505,21 @@ class Lease:
                 [
                     item
                     for item in source.order
-                    if owner_of(source.data[item.uid]) is not None
+                    if not _retained(source.data[item.uid])
+                    and owner_of(source.data[item.uid]) is not None
                 ]
             )
         if query == "data":
             return {
                 str(uid): state
                 for uid, member in source.data.items()
-                if (state := visible(member))
+                if not _retained(member) and (state := visible(member))
             }
         if query == "items":
             return [
                 (str(uid), state)
                 for uid, member in source.items()
-                if (state := visible(member))
+                if not _retained(member) and (state := visible(member))
             ]
         raise SessionUnavailable("未知集合查询")
 
@@ -571,101 +533,39 @@ class Lease:
     def _dump(
         self, node: ConfigNode, source: ConfigNode, scope: list[Lease], data: Frame
     ) -> Any:
-        options = unpack(data["options"])
         group = data["group"]
-        fields = None
+        if group is not None and (
+            not isinstance(node, ConfigEntry) or group not in self.fields(node)
+        ):
+            raise SessionUnavailable("不能访问该配置分组")
         target = source
-        if group is not None:
-            if isinstance(node, ConfigEntry):
-                fields = self.fields(node).get(group)
-            if fields is None:
-                raise SessionUnavailable("不能访问该配置分组")
-            target = source.__dict__[group]
-        if data["as_json"]:
-            raw = json.loads(target.model_dump_json(**options))
-        else:
-            raw = target.model_dump(**options)
-        if fields is not None:
-            value = _project_model(
-                raw,
-                target,
-                allowed=fields,
-                by_alias=options.get("by_alias"),
-                selection=options,
-            )
-        else:
-            working = ExportContext.from_dump(options.get("context")).use_workspace
-            value = self.project(
-                node,
-                raw,
-                scope,
-                working=working,
-                source=source.effective if working else source,
-                exclude=options.get("exclude"),
-            )
-        if data["as_json"]:
-            indent = options.get("indent")
-            return json.dumps(
-                value,
-                ensure_ascii=options.get("ensure_ascii", False),
-                indent=indent,
-                separators=None if indent is not None else (",", ":"),
-            )
+        if isinstance(node, ConfigEntry) and self.is_cold(node):
+            assert isinstance(source, ConfigEntry)
+            target = _copy_cold(source)
+            restore_update(target, data, allowed=self.fields(node))
+        ancestors = {
+            id(lease.root): lease
+            for lease in scope
+            if isinstance(lease.root, ConfigEntry) and lease.current()
+        }
+        value = dump_for_task(
+            node,
+            target,
+            group=group,
+            access=self,
+            owners=lambda lease, collection: lease._owners(collection, scope),
+            options=unpack(data["options"]),
+            as_json=data["as_json"],
+            ancestor=lambda entry: ancestors.get(id(entry)),
+        )
         return pack(value)
 
-    def project(
-        self,
-        node: ConfigNode,
-        data: Frame,
-        scope: list[Lease],
-        *,
-        working: bool = False,
-        source: ConfigNode | None = None,
-        exclude: Any = None,
-    ) -> Frame:
-        """裁剪真实导出结果，字段与成员的可见范围和挂载视图一致。"""
-        if source is None:
-            source = node.effective if working else node
-        if isinstance(node, ConfigEntry):
-            result = {
-                group: _project_model(
-                    data[group],
-                    source.__dict__[group],
-                    allowed=fields,
-                    selection={"exclude": exclude.get(group)}
-                    if isinstance(exclude, dict)
-                    else None,
-                )
-                for group, fields in self.fields(node).items()
-                if group in data
-            }
-            for name, child in self.collections(node).items():
-                if name in data:
-                    result[name] = self.project(
-                        child, data[name], scope, working=working
-                    )
-            return result
-        assert isinstance(node, ConfigCollection)
-        assert isinstance(source, ConfigCollection)
-        members = {}
-        owner_of = self._owners(node, scope)
-        for uid, value in data["data"].items():
-            entry = source.data.get(UUID(uid))
-            if entry is not None and (owner := owner_of(entry)):
-                members[uid] = owner.project(entry, value, scope, working=working)
-        return {
-            "data": members,
-            "order": [row for row in data["order"] if row["uid"] in members],
-        }
-
     def collections(self, node: ConfigEntry) -> dict[str, ConfigCollection]:
-        excluded = _private_task_inputs(node, masked=True)
-        return {
-            name: node.__dict__[name]
-            for name in type(node)._cfg_collection_fields
-            if not _blocked(excluded, name)
-            and (node is not self.root or self.allowed is None or name in self.allowed)
-        }
+        origin = self.cold.get(self.handles.get(id(node), ""), node)
+        return authorized_collections(
+            node,
+            allowed=self.allowed if origin is self.root else None,
+        )
 
     def snapshot(self) -> Frame:
         return {"lease": self.key, "tree": self._describe(self.root)}

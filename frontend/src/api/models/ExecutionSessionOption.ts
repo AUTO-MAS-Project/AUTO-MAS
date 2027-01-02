@@ -6,5 +6,5 @@ export type ExecutionSessionOption = {
     value: string;
     label: string;
     disabled?: boolean;
-    disabled_reason?: ('mode_mismatch' | 'unsupported' | 'unavailable' | null);
+    disabled_reason?: ('mode_mismatch' | 'unsupported' | 'plugin_unsupported' | 'unavailable' | 'invalid_device' | null);
 };

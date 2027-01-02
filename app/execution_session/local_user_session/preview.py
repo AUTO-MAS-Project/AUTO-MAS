@@ -195,6 +195,7 @@ class LocalPreview:
         self.target = ExecutionSessionTarget(kind="local_user", channel_id=channel.id)
         self.stop = stop
         self.attached = False
+        self.last_detached: UUID | None = None
         self.error: str | None = None
         from .preview_diagnostics import PreviewDiagnostics
 
@@ -555,11 +556,24 @@ class LocalPreviewService:
         request_id: UUID,
         window: PreviewWindow,
         stop: asyncio.Event,
+        *,
+        resume_from: UUID | None = None,
+        existing_only: bool = False,
     ) -> None:
         target = ExecutionSessionTarget(kind="local_user", channel_id=channel_id)
         if self._detached.contains((channel_id, request_id)):
             raise SessionUnavailable("local_preview_cancelled")
-        if channel_id in self._views:
+        # 脱离凭据只随这一个原生连接存活。同通道重新登录也不能恢复旧窗口。
+        restoring = existing_only or resume_from is not None
+        original = self.connections.get(channel_id)
+        if restoring and (
+            original is None
+            or original.stop.is_set()
+            or not self.sessions.can_restore_preview(target)
+            or (resume_from is not None and original.last_detached != resume_from)
+        ):
+            raise SessionUnavailable("session_changed")
+        if channel_id in self._views or channel_id in self._opening:
             raise SessionConflict("session_in_use")
         self._views[channel_id] = request_id
         finished = asyncio.Event()
@@ -569,8 +583,12 @@ class LocalPreviewService:
         attached = False
         possibly_attached = False
         try:
-            lease = await self.sessions.acquire_session_lease(
-                target, preview=True, cancel_event=stop
+            lease = (
+                None
+                if restoring
+                else await self.sessions.acquire_session_lease(
+                    target, preview=True, cancel_event=stop
+                )
             )
             try:
                 host = self.get(channel_id, request_id)
@@ -578,15 +596,27 @@ class LocalPreviewService:
                     raise SessionUnavailable("local_preview_cancelled")
                 possibly_attached = True
                 await host.set_view(window)
-                if stop.is_set():
-                    await host.set_view(None)
+                # 等原生 ACK 时任务可能结束。只允许对刚才写入的进程撤销挂载。
+                if (
+                    stop.is_set()
+                    or self.get(channel_id, request_id) is not host
+                    or (restoring and not self.sessions.can_restore_preview(target))
+                ):
+                    if host.is_live:
+                        await host.set_view(None)
                     possibly_attached = False
-                    raise SessionUnavailable("local_preview_cancelled")
+                    raise SessionUnavailable(
+                        "local_preview_cancelled"
+                        if stop.is_set()
+                        else "session_changed"
+                    )
+                host.last_detached = None
                 host.attached = True
                 self.sessions.preview(target, True)
                 attached = True
             finally:
-                lease.release(abandoned=not attached)
+                if lease is not None:
+                    lease.release(abandoned=not attached)
         finally:
             if not possibly_attached and self._views.get(channel_id) == request_id:
                 self._views.pop(channel_id, None)
@@ -606,6 +636,7 @@ class LocalPreviewService:
             return
         await preview.set_view(None)
         if self.get(channel_id, request_id) is preview:
+            preview.last_detached = request_id
             preview.attached = False
             self._views.pop(channel_id, None)
             self.sessions.preview(preview.target, False)

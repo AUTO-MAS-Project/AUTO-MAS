@@ -56,6 +56,8 @@ from app.config import (
 )
 from app.config.types import STANDARD_BLOCKED_DIRS, path_policy
 from app.core.background_tasks import BackgroundTaskGroup, BackgroundTaskHandle
+from app.execution_session.services import current_execution_session
+from app.execution_session.types import ExecutionSessionKind
 from app.models.config import (
     EmulatorDeviceEntry,
     EmulatorEntry,
@@ -103,7 +105,7 @@ from app.plugin.base import (
 )
 from app.plugin.base.client import ClientControl
 from app.plugin.base.extension import ExtensionRuntime
-from app.plugin.base.script import ExecutionSessionCheckReason, FirstAccountMode
+from app.plugin.base.script import FirstAccountMode, UnsupportedExecutionSession
 from app.plugin.errors import PluginBusyError, PluginError, PluginPrecheckError
 from app.plugin.http import plugin_route
 from app.plugin.services import ServiceResolver
@@ -179,7 +181,6 @@ if not TYPE_CHECKING:
 __all__ = [
     "CollectionAddArguments",
     "CollectionChangeEvent",
-    "ExecutionSessionCheckReason",
     "BackgroundTaskGroup",
     "BackgroundTaskHandle",
     "DownloadRequest",
@@ -280,6 +281,9 @@ __all__ = [
     "PluginState",
     "ScriptAdapterPlugin",
     "ScriptTypeDecl",
+    "UnsupportedExecutionSession",
+    "ExecutionSessionKind",
+    "current_execution_session",
     "Trigger",
     "Virtual",
     "collection",

@@ -79,6 +79,10 @@ export function previewSurface(shell: BrowserWindow) {
       active = true
       sync()
     },
+    suspend() {
+      active = false
+      hide()
+    },
     park() {
       parked++
       sync()

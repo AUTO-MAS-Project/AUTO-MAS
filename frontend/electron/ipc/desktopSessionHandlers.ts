@@ -96,6 +96,7 @@ function supportsDesktopSession(): boolean {
 
 /** 设置页保存的连接参数；单独启动托管时自动打开的分身沿用它们，非法值回退到默认。 */
 export interface DesktopSessionConnectionPreferences {
+  minimizeToTray?: boolean
   resolution?: unknown
 }
 
@@ -144,6 +145,7 @@ export function registerDesktopSession(
     finish: (result: DesktopSessionConnectResult) => void
   } | null = null
   let trayHidden = false
+  let silentHidden = false
   let closeFlight: Promise<CloseOutcome> | null = null
   let signingOut: BrowserWindow | null = null
   let quitConsent: Promise<DesktopSessionQuitConsent> | null = null
@@ -201,7 +203,7 @@ export function registerDesktopSession(
     }
     publishPreviewState(snapshot)
     // An in-flight attach can finish after a confirmation was opened.
-    if (sid !== null && snapshot.windowState === 'visible' && shouldParkPreview())
+    if (sid !== null && snapshot.windowState === 'visible' && (shouldParkPreview() || (preview && !preview.isDestroyed() && preview.isMinimized())))
       updateWindowState()
   })
 
@@ -677,17 +679,42 @@ export function registerDesktopSession(
     })
   }
 
-  // 只有静默派发需要把预览留在后台，用户点击最小化时沿用系统任务栏。
-  function hideSilentPreview(window: BrowserWindow) {
+  function hidePreviewToTray(window: BrowserWindow, { fromSilent = false } = {}) {
+    if (window.isDestroyed()) return
+    if (fromSilent) silentHidden = true
     trayHidden = true
-    window.setSkipTaskbar(true)
     try {
-      tray.refresh(true)
+      if (tray.refresh(true)) {
+        window.setSkipTaskbar(true)
+        window.hide()
+        updateWindowState()
+        return
+      }
     } catch {
-      // 托盘刷新失败不阻断静默隐藏。
+      // 托盘暂不可用时：静默模式仍不留在任务栏，普通最小化沿用系统最小化。
     }
-    window.hide()
+    if (fromSilent) {
+      window.setSkipTaskbar(true)
+      window.hide()
+      updateWindowState()
+      return
+    }
+    window.setSkipTaskbar(false)
+    if (!window.isMinimized()) {
+      window.show()
+      window.minimize()
+    }
+    trayHidden = false
+    silentHidden = false
+    tray.refresh()
+  }
+
+  function minimizePreview() {
+    const window = preview
+    if (!window || window.isDestroyed()) return
     updateWindowState()
+    if (trayHidden || getConnectionPreferences().minimizeToTray !== true) return
+    hidePreviewToTray(window)
   }
 
   function openPreview(options?: { silent?: boolean }) {
@@ -702,12 +729,13 @@ export function registerDesktopSession(
     if (previewFinalized) return
     if (preview && !preview.isDestroyed()) {
       if (silent) {
-        hideSilentPreview(preview)
+        hidePreviewToTray(preview, { fromSilent: true })
         if (previewLoadFailed || !hasRenderer(preview)) loadPreview(preview)
         else if (pending.length) preview.webContents.send('desktop-session:pending')
         return
       }
       trayHidden = false
+      silentHidden = false
       preview.setSkipTaskbar(false)
       revealSessionPreview(preview)
       updateBounds()
@@ -723,7 +751,7 @@ export function registerDesktopSession(
       additionalArguments: getRendererEnvironmentArguments(),
     })
     preview = window
-    if (silent) hideSilentPreview(window)
+    if (silent) hidePreviewToTray(window, { fromSilent: true })
     window.on('ready-to-show', () => {
       if (retiring === window || trayHidden) return
       const pendingQuit = quitConsent
@@ -763,6 +791,7 @@ export function registerDesktopSession(
         if (preview === window) {
           preview = null
           trayHidden = false
+          silentHidden = false
           tray.refresh()
           pending.length = 0
           finishAutoConnect('cancelled')
@@ -771,7 +800,7 @@ export function registerDesktopSession(
     })
     window.on('move', updateBounds)
     window.on('resize', updateBounds)
-    window.on('minimize', updateWindowState)
+    window.on('minimize', minimizePreview)
     window.on('restore', () => {
       updateBounds()
       updateWindowState()
@@ -1070,6 +1099,20 @@ export function registerDesktopSession(
     showPreview,
     attachForTask,
     getPreviewOwner,
+    refreshMinimizePreference() {
+      if (!preview || preview.isDestroyed()) return
+      if (trayHidden && !silentHidden && getConnectionPreferences().minimizeToTray !== true) {
+        preview.setSkipTaskbar(false)
+        preview.showInactive()
+        preview.minimize()
+        trayHidden = false
+        silentHidden = false
+        tray.refresh()
+        updateWindowState()
+      } else if (preview.isMinimized()) {
+        minimizePreview()
+      }
+    },
     confirmInApp,
     confirmAppQuit,
     confirmLocalWindowExit,

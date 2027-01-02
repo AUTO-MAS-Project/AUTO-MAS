@@ -18,3 +18,9 @@ WorkerHandle 提供等待和终止能力。断连时回收本地进程树，关�
 - Provider 的 `request_close(session, mode="logoff", force=False)`（Manager 侧为 `request_close(target, mode="logoff", force=False)`）分开表示关闭方式和风险确认。安全注销遇到未托管进程时返回 CloseResult(False, "close_blocked", unmanaged_processes)，只包含程序名。无法核实时返回 close_unverified。明确确认注销可作用于接管会话。
 - 退出和变更排空先封口并停止相关任务，等待租约排空。按当前控制模式收尾：手动控制只断开，MAS 控制注销。回收预览和执行器后才报告关闭成功。
 - 等待执行器可取消且可重入。进程树应在执行器握手前纳入宿主管理，宿主异常退出时同步回收。
+
+## 预览最小化与恢复
+
+- 最小化及缩到托盘只发送 `/detach`。原生宿主执行 `D`，解除父子关系后答复 `detached`。Electron 收到与挂载请求匹配的 `detachedRequestId` 后才能复用或销毁载体。超时保留载体，沿用原请求号重试脱离。
+- 恢复调用 `/attach`，生成新 requestId，并将已确认脱离的旧请求号作为 resumeFrom。只接受原连接最近一次脱离，旧窗口不得重开会话或挂入同通道的新登录。仅查看已连接通道时传 existingOnly。两种路径均不重置空闲计时。原生宿主用 `A<hwnd>,<pid>\n` 重新挂载。
+- 后台继续处理控制管道、RDP 网络、解码、自动帧确认及诊断。暂停本地窗口呈现与输入，恢复有效客户区后刷新最新帧。此约束依赖当前桥接的 use_gfx=1，变更解码或帧确认模式时须重新验收。

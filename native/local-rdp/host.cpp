@@ -79,6 +79,9 @@ struct Host {
     int session = 0;
     bool connected = false;
     bool manual_input = true;
+    bool held_keys[512]{};
+    uint32_t held_buttons = 0;
+    uint16_t pointer_x = 0, pointer_y = 0;
     std::atomic<bool> dirty{false};
     std::atomic<bool> native_done{false};
     std::mutex disconnect_mutex;
@@ -110,14 +113,34 @@ struct Host {
                SUCCEEDED(target->SetRoot(visual.Get())) && SUCCEEDED(composition->Commit());
     }
 
-    void fit() {
-        if (!displayed || !width || !height || !visual) return;
+    bool drawable() const {
+        return owner && client_width > 0 && client_height > 0 && IsWindowVisible(window)
+            && !IsIconic(GetAncestor(owner, GA_ROOT));
+    }
+
+    struct Viewport {
+        float left, top, width, height, scale;
+    };
+
+    Viewport viewport(bool gpu) const {
         const float scale = std::min(static_cast<float>(client_width) / width,
                                      static_cast<float>(client_height) / height);
+        if (gpu) {
+            const float w = width * scale, h = height * scale;
+            return {(client_width - w) / 2, (client_height - h) / 2, w, h, scale};
+        }
+        // GDI rounds the destination rectangle to whole pixels.
+        const double ratio = std::min(double(client_width) / width, double(client_height) / height);
+        const int w = static_cast<int>(width * ratio), h = static_cast<int>(height * ratio);
+        return {float((client_width - w) / 2), float((client_height - h) / 2),
+                float(w), float(h), scale};
+    }
+
+    void fit() {
+        if (!client_width || !client_height || !displayed || !width || !height || !visual) return;
+        const auto area = viewport(true);
         const D2D_MATRIX_3X2_F transform = {
-            scale, 0, 0, scale,
-            (client_width - width * scale) / 2,
-            (client_height - height * scale) / 2,
+            area.scale, 0, 0, area.scale, area.left, area.top,
         };
         visual->SetTransform(transform);
         composition->Commit();
@@ -225,13 +248,35 @@ struct Host {
     }
 
     void resize() {
+        if (!owner) return;
         RECT rect{};
         if (!GetClientRect(owner, &rect)) return;
+        if (rect.right <= 0 || rect.bottom <= 0) {
+            client_width = client_height = 0;
+            return;
+        }
         if (rect.right == client_width && rect.bottom == client_height) return;
         client_width = rect.right;
         client_height = rect.bottom;
         SetWindowPos(window, HWND_TOP, 0, 0, client_width, client_height, SWP_NOACTIVATE);
         fit();
+        // The desktop may be static after reattachment. Repaint the latest snapshot.
+        dirty.store(true);
+    }
+
+    // Minimize can swallow the physical key/button up. Do not leave a modifier
+    // or drag active in the target when the view or manual control goes away.
+    void release_input() {
+        for (unsigned i = 0; i < 512; ++i) {
+            if (!held_keys[i]) continue;
+            held_keys[i] = false;
+            ycn_rdp_send_key(session, false, i >> 8, static_cast<uint16_t>(i & 0xff));
+        }
+        for (uint32_t button = 0x1000; button <= 0x4000; button <<= 1) {
+            if (held_buttons & button) ycn_rdp_send_mouse(session, button, pointer_x, pointer_y);
+        }
+        held_buttons = 0;
+        if (GetCapture() == window) ReleaseCapture();
     }
 
     bool move_view(HWND next, DWORD expected_pid) {
@@ -246,6 +291,7 @@ struct Host {
                 !ProcessIdToSessionId(actual_pid, &next_session) ||
                 next_session != host_session) return false;
         }
+        release_input();
         ShowWindow(window, SW_HIDE);
         const auto old = GetWindowLongPtrW(window, GWL_STYLE);
         auto style = old & ~(WS_CHILD | WS_POPUP);
@@ -299,22 +345,20 @@ struct Host {
             return true;
         }
         if (byte != 'M' && byte != 'R') return false;
+        if (byte == 'R') release_input();
         manual_input = byte == 'M';
         EnableWindow(window, manual_input);
         emit("control", manual_input ? "manual" : "mas");
         return true;
     }
 
-    void pointer(UINT message, WPARAM keys, LPARAM position) const {
+    void pointer(UINT message, WPARAM keys, LPARAM position) {
         if (!connected || !width || !height || !client_width || !client_height) return;
         POINT point{GET_X_LPARAM(position), GET_Y_LPARAM(position)};
         if (message == WM_MOUSEWHEEL) ScreenToClient(window, &point);
-        const float scale = std::min(static_cast<float>(client_width) / width,
-                                     static_cast<float>(client_height) / height);
-        const auto x = static_cast<uint16_t>(std::clamp(
-            (point.x - (client_width - width * scale) / 2) / scale, 0.0f, float(width - 1)));
-        const auto y = static_cast<uint16_t>(std::clamp(
-            (point.y - (client_height - height * scale) / 2) / scale, 0.0f, float(height - 1)));
+        const auto area = viewport(displayed != nullptr);
+        const float px = point.x + 0.5f - area.left, py = point.y + 0.5f - area.top;
+        const bool inside = px >= 0 && px < area.width && py >= 0 && py < area.height;
         uint32_t flags = 0x0800; // Pointer move.
         switch (message) {
             case WM_LBUTTONDOWN: case WM_LBUTTONUP: flags = 0x1000; break;
@@ -322,32 +366,42 @@ struct Host {
             case WM_MBUTTONDOWN: case WM_MBUTTONUP: flags = 0x4000; break;
             case WM_MOUSEWHEEL: flags = 0x0200 | (GET_WHEEL_DELTA_WPARAM(keys) & 0x1ff); break;
         }
+        const bool up = message == WM_LBUTTONUP || message == WM_RBUTTONUP || message == WM_MBUTTONUP;
+        // Ignore letterbox input, including a release whose press was outside.
+        // A drag ending outside still owes the target a release at its last valid point.
+        if (up && !(held_buttons & flags)) return;
+        if (!inside && !up) return;
+        if (inside) {
+            pointer_x = static_cast<uint16_t>(std::min(px * width / area.width, float(width - 1)));
+            pointer_y = static_cast<uint16_t>(std::min(py * height / area.height, float(height - 1)));
+        }
         if (message == WM_LBUTTONDOWN || message == WM_RBUTTONDOWN || message == WM_MBUTTONDOWN) {
             SetFocus(window);
             SetCapture(window);
+            held_buttons |= flags;
             flags |= 0x8000;
-        } else if (message == WM_LBUTTONUP || message == WM_RBUTTONUP || message == WM_MBUTTONUP) {
-            ReleaseCapture();
+        } else if (up) {
+            held_buttons &= ~flags;
+            if (!held_buttons) ReleaseCapture();
         }
-        ycn_rdp_send_mouse(session, flags, x, y);
+        ycn_rdp_send_mouse(session, flags, pointer_x, pointer_y);
     }
 
     void paint() const {
         PAINTSTRUCT paint{};
         HDC dc = BeginPaint(window, &paint);
         FillRect(dc, &paint.rcPaint, static_cast<HBRUSH>(GetStockObject(BLACK_BRUSH)));
-        if (!displayed && !pixels.empty() && stride == width * 4 && width && height) {
+        if (drawable() && !displayed && !pixels.empty() && stride == width * 4 && width && height) {
             BITMAPINFO bitmap{};
             bitmap.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
             bitmap.bmiHeader.biWidth = static_cast<LONG>(width);
             bitmap.bmiHeader.biHeight = -static_cast<LONG>(height);
             bitmap.bmiHeader.biPlanes = 1;
             bitmap.bmiHeader.biBitCount = 32;
-            const double scale = std::min(double(client_width) / width, double(client_height) / height);
-            const int draw_width = static_cast<int>(width * scale);
-            const int draw_height = static_cast<int>(height * scale);
-            StretchDIBits(dc, (client_width - draw_width) / 2, (client_height - draw_height) / 2,
-                          draw_width, draw_height, 0, 0, width, height, pixels.data(),
+            const auto area = viewport(false);
+            StretchDIBits(dc, static_cast<int>(area.left), static_cast<int>(area.top),
+                          static_cast<int>(area.width), static_cast<int>(area.height),
+                          0, 0, width, height, pixels.data(),
                           &bitmap, DIB_RGB_COLORS, SRCCOPY);
         }
         EndPaint(window, &paint);
@@ -383,7 +437,9 @@ LRESULT CALLBACK window_proc(HWND window, UINT message, WPARAM wparam, LPARAM lp
             }
             host->resize();
             if (!host->connected) break;
-            host->present();
+            // use_gfx=1 keeps FreeRDP automatic ACKs and the latest decoded frame.
+            // A hidden carrier needs neither a swap-chain present nor CPU readback.
+            if (host->drawable()) host->present();
             const ULONGLONG now = GetTickCount64();
             if (now - host->diagnostic_tick >= 2500) {
                 char diagnostic[8192]{};
@@ -414,12 +470,15 @@ LRESULT CALLBACK window_proc(HWND window, UINT message, WPARAM wparam, LPARAM lp
         case WM_GETDLGCODE:
             return DLGC_WANTALLKEYS;
         case WM_KEYDOWN: case WM_SYSKEYDOWN: case WM_KEYUP: case WM_SYSKEYUP:
-            if (host->connected && host->manual_input) ycn_rdp_send_key(host->session,
-                message == WM_KEYDOWN || message == WM_SYSKEYDOWN,
-                (lparam >> 24) & 1, static_cast<uint16_t>((lparam >> 16) & 0xff));
+            if (host->connected && host->manual_input && host->drawable()) {
+                const bool down = message == WM_KEYDOWN || message == WM_SYSKEYDOWN;
+                const auto key = static_cast<uint16_t>((lparam >> 16) & 0x1ff);
+                host->held_keys[key] = down;
+                ycn_rdp_send_key(host->session, down, key >> 8, key & 0xff);
+            }
             break;
         case WM_SETFOCUS:
-            if (host->connected && host->manual_input) {
+            if (host->connected && host->manual_input && host->drawable()) {
                 uint32_t locks = 0;
                 if (GetKeyState(VK_SCROLL) & 1) locks |= YCN_KBD_SYNC_SCROLL_LOCK;
                 if (GetKeyState(VK_NUMLOCK) & 1) locks |= YCN_KBD_SYNC_NUM_LOCK;
@@ -429,7 +488,7 @@ LRESULT CALLBACK window_proc(HWND window, UINT message, WPARAM wparam, LPARAM lp
             break;
         case WM_MOUSEMOVE: case WM_MOUSEWHEEL: case WM_LBUTTONDOWN: case WM_LBUTTONUP:
         case WM_RBUTTONDOWN: case WM_RBUTTONUP: case WM_MBUTTONDOWN: case WM_MBUTTONUP:
-            if (host->manual_input) host->pointer(message, wparam, lparam);
+            if (host->manual_input && host->drawable()) host->pointer(message, wparam, lparam);
             break;
         case WM_CLOSE: case WM_DESTROY:
             PostQuitMessage(0);
