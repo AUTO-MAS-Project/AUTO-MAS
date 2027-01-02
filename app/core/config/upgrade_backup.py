@@ -58,7 +58,8 @@ BACKUP_WARNING_LINES: dict[BackupWarning, tuple[str, str]] = {
         "上一版本未完成启动，已保留原有回退备份。",
     ),
 }
-_DATA_DIRECTORIES = ("config", "data", "history")
+from app.migrations.registry import DATA_DIRECTORIES as _DATA_DIRECTORIES
+
 _DATABASES = ("data/data.db", "data/history.db")
 logger = get_logger("升级备份")
 

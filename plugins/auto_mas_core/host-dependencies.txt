@@ -37,3 +37,5 @@ blinker>=1.9.0
 python-socks[asyncio]==3.1.1
 pyproject-metadata==0.12.1
 watchdog==7.1.1
+alembic==1.20.1
+sqlalchemy==2.1.10

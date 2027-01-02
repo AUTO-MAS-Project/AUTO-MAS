@@ -9,7 +9,7 @@ description: "Use for changes to host configuration schemas, persistence or migr
 
 - 配置字段在 `ConfigEntry` / `ConfigGroup` 单点声明，集合使用 `collection(...)`，跨集合引用使用 `ref(...)`。校验器保持无外部副作用。
 - 托管、账号与计划配置的分组、字段统一使用小写 snake_case，如 `info.name`、`info.path`、`data.last_proxy_date`。同一含义复用基类字段，不再用虚拟字段转接大小写。当前迁移范围为宿主、MAA 与 SRC，其余专项另行推进；传输字段和上游私有格式仍沿用所属协议。
-- 同一 PR 迁完私有调用点。通过字段 `legacy(...)` 或启动升级兼容已持久化旧输入，正常写入使用当前结构。已发布 API 和存量专项入口各自定义兼容窗口、消费者与退出条件。
+- 同一 PR 迁完私有调用点。数据结构与持久化迁移按 [版本迁移规范](../../../docs/config/version-migration.md) 在 `app/migrations/versions/` 严格单链追加，禁止往 `app/migrations/legacy/` 添加新逻辑。已发布 API 和存量专项入口各自定义兼容窗口、消费者与退出条件。
 - 热写用整字段赋值或公开集合操作。关联修改在短事务内由同一 Task 暂存和提交，子 Task 不继承事务。持锁方在 finally 解锁。事务外 `flush()` 确认落盘，导出读取稳定内存值。详见 [配置框架](references/config-framework.md)。
 
 ## 插件登记、变更与恢复
