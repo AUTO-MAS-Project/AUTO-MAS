@@ -18,11 +18,11 @@ import httpx
 
 from app.config import config_manager
 from app.core.config import Config
-from app.core.download import proxy_fingerprint
 from app.models.config import PluginMeta
 from app.plugin.package_indexes import OFFICIAL_MIRROR, index_candidates
 from app.plugin.runtime.metadata import license_expression, parse_to_plugin_meta
 from app.utils import get_logger
+from app.utils.common.proxy_env import proxy_fingerprint
 
 from . import catalog, market_index
 from .catalog_protocol import (

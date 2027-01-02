@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import hashlib
 import json
 import os
 import time
@@ -15,6 +14,7 @@ from urllib.parse import urlsplit
 import httpx
 
 from app.utils import get_logger
+from app.utils.common.proxy_env import proxy_fingerprint as proxy_fingerprint
 from app.utils.common.zip_range import parse_content_range
 
 if TYPE_CHECKING:
@@ -78,23 +78,6 @@ def has_non_identity_encoding(headers: httpx.Headers) -> bool:
         return False
     tokens = [t.strip() for t in raw.split(",") if t.strip()]
     return any(t != "identity" for t in tokens)
-
-
-def proxy_fingerprint(proxy: httpx.Proxy | str | None) -> str:
-    """按代理模式与代理主机生成网络指纹（严格不含认证凭据）。"""
-    if proxy is None:
-        return "direct"
-    raw = str(proxy.url if isinstance(proxy, httpx.Proxy) else proxy).strip()
-    if not raw:
-        return "direct"
-    try:
-        parsed = urlsplit(raw)
-        host = parsed.hostname or ""
-        port = f":{parsed.port}" if parsed.port else ""
-        canonical = f"{parsed.scheme.lower()}://{host}{port}"
-    except ValueError:
-        canonical = "proxy-custom"
-    return f"proxy:{hashlib.sha256(canonical.encode('utf-8')).hexdigest()[:12]}"
 
 
 @dataclass(frozen=True)
