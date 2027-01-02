@@ -17,10 +17,11 @@ from app.services.common.config_center import (
 
 @pytest.mark.asyncio
 async def test_login_and_owned_resources_are_shared_across_host_and_plugin(monkeypatch):
-    from auto_mas_core import data_center
+    import auto_mas_core as sdk
 
     from app.services.common.config_center import resources
 
+    data_center = sdk.data_center
     center = ConfigCenterClient()
     monkeypatch.setattr(share, "ConfigCenter", center)
     monkeypatch.setattr(resources, "ConfigCenter", center)

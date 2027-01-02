@@ -147,11 +147,14 @@ if TYPE_CHECKING:
     from app.core.ws import protocol as protocol
     from app.models.schema import WSTaskNoticeData as WSTaskNoticeData
 
+    from . import data_center as data_center
+
 # 发现入口：核心插件类（非 Manager）
 PLUGIN = CorePlugin
 AdapterRuntime = ExtensionRuntime  # 兼容已发布插件的旧导入名。
 
 _LAZY = {
+    "data_center": ("auto_mas_core.data_center", None),
     "Config": ("app.core.config", "Config"),
     "Plugin": ("app.core.plugin", "Plugin"),
     "Publisher": ("app.core.ws", "Publisher"),
@@ -171,7 +174,8 @@ if not TYPE_CHECKING:
         module_name, attr = target
         from importlib import import_module
 
-        value = getattr(import_module(module_name), attr)
+        module = import_module(module_name)
+        value = module if attr is None else getattr(module, attr)
         globals()[name] = value
         return value
 
@@ -197,6 +201,7 @@ __all__ = [
     "BasePlugin",
     "Config",
     "config_manager",
+    "data_center",
     "ConfigCollection",
     "DualKeyCollection",
     "DualKeyEntry",
