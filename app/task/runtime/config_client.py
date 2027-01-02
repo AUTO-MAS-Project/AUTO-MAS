@@ -9,7 +9,6 @@ from collections.abc import AsyncIterator, Iterator, Sequence
 from contextlib import asynccontextmanager, contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
-from datetime import datetime
 from enum import Enum
 from functools import partial, wraps
 from inspect import isawaitable, iscoroutinefunction, isfunction, signature
@@ -30,7 +29,6 @@ from app.config.core.node import (
 )
 from app.config.core.remote import current_bridge, transaction_bridge
 from app.config.errors import DeletedNodeError
-from app.config.fields import is_reactive_model_field
 from app.config.signals import (
     CollectionChangeEvent,
     ConfigEvent,
@@ -61,12 +59,13 @@ if TYPE_CHECKING:
 
 @dataclass(frozen=True)
 class _Validation:
-    lease: str
     node: str
     ref: str
     fields: Frame
+    write: Callable[[ConfigEntry, str, str, object], None]
 
     def __deepcopy__(self, memo: dict) -> _Validation:
+        # 副本共享宿主的只读校验结果，最后一个副本释放后才能回收。
         return self
 
 
@@ -114,12 +113,22 @@ def _arguments(args: tuple, kwargs: dict) -> Frame:
     }
 
 
-def _shell[T: ConfigEntry](cls: type[T], parent: ConfigNode | None = None) -> T:
+def _shell[T: ConfigEntry](
+    cls: type[T], parent: ConfigNode | None = None, *, cold: bool = False
+) -> T:
     """只装配分组和父链。挂载已校验的宿主对象时，不应再次运行专项输入校验。"""
     members = {}
     for name in cls._cfg_group_fields:
         group_cls = cast(type[ConfigGroup], cls.model_fields[name].annotation)
-        group = assembled_model(group_cls, {}, set())
+        # 只有独立的冷态校验结果需要补静态缺省值。受管分组只持有身份。
+        values = {}
+        if cold:
+            values = {
+                key: spec.get_default()
+                for key, spec in group_cls.model_fields.items()
+                if not spec.is_required() and spec.default_factory is None
+            }
+        group = assembled_model(group_cls, values, set())
         ConfigGroup.model_post_init(group, None)
         members[name] = group
     for name in cls._cfg_collection_fields:
@@ -173,10 +182,6 @@ class ConfigClient:
         current = current_bridge()
         return current if isinstance(current, ConfigClient) else None
 
-    def __deepcopy__(self, memo: dict[int, Any]) -> ConfigClient:
-        # 远端配置客户端属于进程级连接代理，深拷贝冷态校验对象时保留原绑定引用。
-        return self
-
     def _known_types(self, node: ConfigNode) -> list[type]:
         known: list[type] = [type(node)]
         if isinstance(node, ConfigCollection):
@@ -186,10 +191,6 @@ class ConfigClient:
             return known
         if (handle := self.handles.get(id(node))) is not None:
             known.extend(self.types.get(handle.lease, {}).values())
-        elif isinstance(
-            validation := node.__dict__.get("_remote_validation"), _Validation
-        ):
-            known.extend(self.types.get(validation.lease, {}).values())
         return known
 
     def mount[T: ConfigEntry](
@@ -308,21 +309,11 @@ class ConfigClient:
 
     def _handle(self, node: ConfigNode) -> _Handle:
         handle = self.handles.get(id(node))
-        if handle is not None:
-            return handle
-        validation = node.__dict__.get("_remote_validation")
-        if isinstance(validation, _Validation) and validation.lease in self.roots:
-            return _Handle(weakref.ref(node), validation.lease, validation.ref)
-        if node._deleted:
+        if handle is None and node._deleted:
             raise DeletedNodeError(node.uid)
-        raise SessionUnavailable("配置租约已结束")
-
-    def _validation(self, node: ConfigEntry) -> _Validation | None:
-        validation = node.__dict__.get("_remote_validation")
-        if isinstance(validation, _Validation):
-            self._handle(node)  # 归还租约后，旧校验结果不能继续使用。
-            return validation
-        return None
+        if handle is None:
+            raise SessionUnavailable("配置租约已结束")
+        return handle
 
     def registration(
         self, node: ConfigNode, operation: str, value: str | None = None
@@ -406,10 +397,6 @@ class ConfigClient:
     def dump(
         self, node: ConfigNode, group: str | None, as_json: bool, /, **options: Any
     ) -> Any:
-        extra: Frame = {}
-        if isinstance(node, ConfigEntry) and (validation := self._validation(node)):
-            extra = encode_update(node, baseline=validation.fields)
-            extra["ref"] = validation.ref
         result = self._sync(
             "read",
             node,
@@ -417,7 +404,6 @@ class ConfigClient:
             group=group,
             as_json=as_json,
             options=pack(options),
-            **extra,
         )
         return unpack(
             result, type(node), trusted=True, extra_types=self._known_types(node)
@@ -886,32 +872,12 @@ class ConfigClient:
         return self._sync("read", node, query="visibility", field=[group, field])
 
     def read(self, node: ConfigEntry, group: str, field: str) -> Any:
-        validation = self._validation(node)
-        group_obj = node.__dict__[group]
-        values = group_obj.__dict__
-        spec = type(group_obj).model_fields[field]
-        reactive = is_reactive_model_field(spec)
-        if validation and not reactive and field in values:
-            cached = values[field]
-            if isinstance(cached, datetime):
-                try:
-                    return cached.astimezone(group_obj._read_zone(field))
-                except OverflowError as exc:
-                    raise ValueError("日期时间转为读取时区后超出范围") from exc
-            return cached
         raw = self._sync("read", node, field=[group, field])
+        spec = type(node.__dict__[group]).model_fields[field]
         extra = self._known_types(node)
         if isinstance(spec.default, (Enum, BaseModel)):
             extra.append(type(spec.default))
-        value = unpack(raw, spec.annotation, trusted=True, extra_types=extra)
-        # 校验输入按需补齐。保留存储态值供后续显式选中，不缓存虚拟/触发器字段，不因读取而标记为待更新。
-        if validation and not reactive:
-            values[field] = (
-                ConfigGroup._utc_storage(value)
-                if isinstance(value, datetime)
-                else value
-            )
-        return value
+        return unpack(raw, spec.annotation, trusted=True, extra_types=extra)
 
     @contextmanager
     def _input_ref(self, value: object) -> Iterator[str | None]:
@@ -928,18 +894,6 @@ class ConfigClient:
             raise
 
     def write(self, node: ConfigEntry, group: str, field: str, value: object) -> None:
-        if validation := self._validation(node):
-            source = cast(ConfigEntry, self.nodes[validation.node])
-            self._validated(
-                source,
-                node,
-                field=[group, field],
-                value=pack(value),
-                ref=validation.ref,
-                entry_type=type_key(type(node)),
-                **encode_update(node, baseline=validation.fields),
-            )
-            return
         with self._input_ref(
             value if self._handle(node).workspace is None else None
         ) as ref:
@@ -1014,6 +968,25 @@ class ConfigClient:
     ) -> ConfigEntry:
         return self._validated(node, input=pack(data), **_arguments(args, kwargs))
 
+    def _assign(
+        self,
+        node: ConfigEntry,
+        other: ConfigEntry,
+        group: str,
+        name: str,
+        value: object,
+    ) -> None:
+        validation: _Validation = other.__dict__["_remote_validation"]
+        self._validated(
+            node,
+            other,
+            field=[group, name],
+            value=pack(value),
+            ref=validation.ref,
+            entry_type=type_key(type(other)),
+            **encode_update(other, validation.fields, baseline=validation.fields),
+        )
+
     def _validated(
         self, node: ConfigEntry, other: ConfigEntry | None = None, **data: Any
     ) -> ConfigEntry:
@@ -1023,14 +996,15 @@ class ConfigClient:
         result = self._sync("validate_update", node, released=released, **data)
         retired.difference_update(released)
         validation = _Validation(
-            handle.lease, handle.key, result["ref"], result["fields"]
+            node=handle.key,
+            ref=result["ref"],
+            fields=result["fields"],
+            write=partial(self._assign, node),
         )
-        # 副本共享只读校验结果。最后一个副本释放后，随下一次校验归还引用。
+        # 回收时不发 RPC，随同租约的下次校验一并归还。租约结束由宿主兜底回收。
         weakref.finalize(validation, retired.add, validation.ref)
         if other is None:
-            other = _shell(type(node))
-            other._uid = UUID(result["uid"])
-            other._remote = self
+            other = _shell(type(node), cold=True)
         restore_update(other, result, allowed=None)
         object.__setattr__(other, "_remote_validation", validation)
         return other
@@ -1039,12 +1013,16 @@ class ConfigClient:
         self, node: ConfigEntry, other: ConfigEntry, /, *args: Any, **kwargs: Any
     ) -> Any:
         handle = self._handle(node)
-        validation = self._validation(other)
-        # 跨账号只复用显式给出的值，宿主的校验上下文只属于原节点。
-        if validation and (
-            validation.node != handle.key or validation.lease != handle.lease
-        ):
+        validation = getattr(other, "_remote_validation", None)
+        # 同类冷态对象可用于另一账号，但宿主私有的校验上下文只属于原节点。
+        if validation is not None and validation.node != handle.key:
             validation = None
+        # 复用原校验结果时只带回曾下发的列。自行构造的输入须按当前权限编码。
+        visible = (
+            validation.fields
+            if validation
+            else await self._call("read", node, query="fields")
+        )
         result = await self._call(
             "update",
             node,
@@ -1053,7 +1031,9 @@ class ConfigClient:
             ref=validation.ref if validation else None,
             **_arguments(args, kwargs),
             **(
-                encode_update(other, baseline=validation.fields if validation else None)
+                encode_update(
+                    other, visible, baseline=validation.fields if validation else None
+                )
                 if type(node) is type(other)
                 else {}
             ),

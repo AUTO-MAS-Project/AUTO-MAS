@@ -58,6 +58,7 @@ from app.config.errors import (
     ConfigRemoveRejected,
     DeletedNodeError,
 )
+from app.config.fields import is_reactive_model_field
 from app.config.fields.ann import unwrap_ann
 from app.config.fields.ref import NestedCollectionMarker
 from app.config.signals import (
@@ -574,8 +575,10 @@ def unpack(
             if not types:
                 _declared_types(annotation, types)
             cls = types.get(value)
+            if cls is None:
+                cls = resolve_extra(value)
             if cls is None and trusted:
-                cls = resolve_extra(value) or _loaded_class(value)
+                cls = _loaded_class(value)
             if tag == "enum":
                 val = decode(rest[0])
                 if cls is None or not issubclass(cls, Enum):
@@ -610,6 +613,44 @@ def unpack(
     return decode(raw)
 
 
+def encode_fields(entry: ConfigEntry, fields: dict, *, cold: bool = False) -> Frame:
+    result = {}
+    for group, names in fields.items():
+        obj = entry.effective.__dict__[group]
+        row = {}
+        for key in names:
+            spec = type(obj).model_fields[key]
+            # 热态响应式字段按需读取。冷态只携带输入本身，保留原生 fields_set，
+            # 不求值虚拟属性，是否写入由宿主的 ConfigEntry.update 决定。
+            if is_reactive_model_field(spec) and not (
+                cold and key in obj.model_fields_set
+            ):
+                continue
+            value = obj.__dict__.get(key)
+            try:
+                row[key] = pack(value)
+            except TypeError:
+                if cold and key in obj.model_fields_set:
+                    raise
+                # 非传输型依赖留在宿主，不能在反向更新时用空白副本替换。
+                continue
+        result[group] = row
+    return result
+
+
+def restore_fields(entry: ConfigEntry, fields: Frame, *, trusted: bool) -> None:
+    for group, values in fields.items():
+        model = entry.__dict__[group]
+        for name, raw in values.items():
+            spec = type(model).model_fields[name]
+            extra: list[type] = [type(entry)] if trusted else []
+            if isinstance(spec.default, (Enum, BaseModel)):
+                extra.append(type(spec.default))
+            model.__dict__[name] = unpack(
+                raw, spec.annotation, trusted=trusted, extra_types=extra or None
+            )
+
+
 def _require_fields(
     fields: dict, available: dict, *, groups: set[str] | None = None
 ) -> None:
@@ -621,7 +662,7 @@ def _require_fields(
 
 
 def changed_fields(fields: Frame, baseline: Frame) -> Frame:
-    """比较编码后的值，捕获字典、列表和嵌套模型的原地修改。"""
+    """按传输类型比较已编码的字段。只发送相对同一节点上一份视图的变化。"""
     result = {}
     for group, row in fields.items():
         original = baseline.get(group, {})
@@ -636,56 +677,36 @@ def changed_fields(fields: Frame, baseline: Frame) -> Frame:
 
 
 def encode_update(
-    entry: ConfigEntry, *, allowed: dict | None = None, baseline: Frame | None = None
+    entry: ConfigEntry, visible: dict, *, baseline: Frame | None = None
 ) -> Frame:
-    """分组与字段的显式标记彼此独立。已校验的输入只回传与基线不同的值。"""
+    """冷态值包含校验所需的上下文，只有显式赋值的字段才参与更新。"""
+    fields = encode_fields(entry, visible, cold=True)
+    # 给分组内的字段赋值不会自动选中父组。单独导出分组和更新整项需要各自的标记。
     groups = entry.model_fields_set.intersection(type(entry)._cfg_group_fields)
-    fields: Frame = {}
-    supplied: Frame = {}
-    for name in type(entry)._cfg_group_fields:
-        group = entry.__dict__[name]
-        marked = group.model_fields_set.intersection(type(group).model_fields)
+    supplied = {}
+    for name, row in fields.items():
+        marked = entry.__dict__[name].model_fields_set
+        if name not in groups:
+            marked = marked.intersection(row)
         if marked:
             supplied[name] = sorted(marked)
-        # 校验上下文留在宿主，未显式提供的字段不随校验结果下发。
-        keys = marked | (baseline or {}).get(name, {}).keys()
-        if keys or name in groups:
-            fields[name] = {
-                key: pack(
-                    group.__dict__[key]
-                    if key in group.__dict__
-                    else getattr(group, key)
-                )
-                for key in sorted(keys)
-            }
-    if allowed is not None:
-        _require_fields(fields, allowed, groups=groups)
+    _require_fields(supplied, fields, groups=groups)
+    # 复用同节点校验结果时，未修改的值留在宿主。显式字段集仍然完整传递，
+    # 即使调用者将某字段显式设成了校验时的补全值。
     if baseline is not None:
         fields = changed_fields(fields, baseline)
     return {"fields": fields, "groups": sorted(groups), "supplied": supplied}
 
 
 def restore_update(entry: ConfigEntry, data: Frame, *, allowed: dict | None) -> None:
-    """还原已校验的存储值，不重放别名解析或单位换算。"""
+    """按字段名还原已构造的值，避免再次应用输入别名和冷态转换。"""
     fields, supplied = data["fields"], data["supplied"]
     groups = set(data["groups"])
     if allowed is not None:
         _require_fields(fields, allowed)
         available = allowed if data.get("ref") is not None else fields
         _require_fields(supplied, available, groups=groups)
-    if allowed is None and entry._remote is not None:
-        # 远端冷态校验壳按需缓存未显式字段；宿主重新校验或修改输入后清空旧缓存，防止陈旧读取。
-        for gname in type(entry)._cfg_group_fields:
-            model = entry.__dict__[gname]
-            model_fields = type(model).model_fields
-            for key in list(model.__dict__):
-                if key in model_fields:
-                    del model.__dict__[key]
-    for group, values in fields.items():
-        model = entry.__dict__[group]
-        for name, raw in values.items():
-            spec = type(model).model_fields[name]
-            model.__dict__[name] = unpack(raw, spec.annotation, trusted=allowed is None)
+    restore_fields(entry, fields, trusted=allowed is None)
     entry.model_fields_set.clear()
     entry.model_fields_set.update(groups)
     for name in type(entry)._cfg_group_fields:

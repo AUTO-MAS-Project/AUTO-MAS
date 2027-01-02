@@ -132,8 +132,10 @@ class ConfigGroup(BaseModel):
         entry = cast("ConfigEntry", entry)
         assert isinstance(group, str)
 
-        if entry._remote is not None:
-            entry._remote.write(entry, group, name, value)
+        # validate_update 返回的冷态对象同样依赖宿主上的完整校验上下文。
+        remote = entry._remote or entry.__dict__.get("_remote_validation")
+        if remote is not None:
+            remote.write(entry, group, name, value)
             return
         if is_virtual_model_field(field):
             raise AttributeError(f"虚拟字段 {group}.{name} 只读")

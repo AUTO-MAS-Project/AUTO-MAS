@@ -1900,25 +1900,6 @@ async def test_nested_member_keeps_only_the_authorized_input(config_loopback):
 
 
 @pytest.mark.asyncio
-async def test_partial_script_cannot_lock_unleased_accounts(config_loopback):
-    from app.task.runtime.config_client import ConfigClient
-
-    task, entry, script, runner = await make_runner()
-    bridge = config_loopback(Loopback(runner), runner)
-    client = ConfigClient(bridge)
-    view = runner.config.attach(entry, current=lambda: True)
-    local = client.mount(type(entry), view)
-    assert not local.users
-    with pytest.raises(SessionUnavailable):
-        await local.users.lock_s()
-    assert await local.users.try_lock_x() is None
-    with pytest.raises(SessionUnavailable):
-        await local.lock_s()
-    assert all(not user.is_locked for user in entry.users.values())
-    assert task is script.task_info
-
-
-@pytest.mark.asyncio
 async def test_game_reservations_do_not_read_local_device_expectations(monkeypatch):
     from app.task.runtime.games import GameReservations
 

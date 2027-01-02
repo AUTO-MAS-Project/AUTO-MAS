@@ -519,17 +519,12 @@ async def test_partial_update_transfers_only_changed_data_and_preserves_host_col
         transport.frames.clear()
         patch = remote.validate_update({"options": {"count": 5}})
         await remote.update(patch)
-        # 只修改 count 时，无关字符串与未修改分组不应进入 validate_update / update 通信帧。
-        update_frames = [
-            (m, req, rep)
-            for m, req, rep in transport.frames
-            if m in ("cfg.validate_update", "cfg.update")
-        ]
-        assert len(update_frames) == 2
+        # 复用校验结果反向 update 时，未修改的无关字段不应重复回传。
+        update_frames = [req for m, req, _rep in transport.frames if m == "cfg.update"]
+        assert len(update_frames) == 1
         wire_text = str(update_frames)
         assert "unrelated-string-must-not-travel" not in wire_text
         assert "unrelated-other-group-string" not in wire_text
-        # 冷态对象通过句柄按需读取宿主真实值，不会退化为 None。
         assert patch.options.count == 5
         assert patch.options.note == "unrelated-string-must-not-travel"
         assert patch.extra.detail == "unrelated-other-group-string"
@@ -537,16 +532,15 @@ async def test_partial_update_transfers_only_changed_data_and_preserves_host_col
         assert original.extra.opaque is marker
         assert original.extra.any_enum is ExtraMode.ALPHA
 
-        # 本地构造的冷态对象只传输显式赋值的差量字段。
+        # 本地构造的冷态对象只标记显式赋值字段，不覆盖宿主非传输字段。
         transport.frames.clear()
         cold = Owner.model_validate({"options": {"count": 8}})
         await remote.update(cold)
         local_update_frames = [
-            (m, req, rep) for m, req, rep in transport.frames if m == "cfg.update"
+            req for m, req, _rep in transport.frames if m == "cfg.update"
         ]
         assert len(local_update_frames) == 1
-        assert "unrelated-string-must-not-travel" not in str(local_update_frames)
-        assert "unrelated-other-group-string" not in str(local_update_frames)
+        assert local_update_frames[0]["supplied"] == {"options": ["count"]}
         assert original.options.count == remote.options.count == 8
         assert original.extra.opaque is marker
 
@@ -638,21 +632,21 @@ async def test_cold_handle_retires_on_gc_and_survives_copy(config_loopback):
 
         patch = remote.validate_update({"options": {"count": 3}})
         copied = patch.model_copy()
-        first_handles = set(lease.cold)
+        first_handles = set(lease.validated)
         assert len(first_handles) == 1
 
-        # 删除原始冷态壳后，只要副本仍存活，宿主冷态句柄就不能被提前回收。
+        # 删除原始冷态对象后，只要副本仍存活，宿主校验引用就不能被提前回收。
         del patch
         gc.collect()
         second = remote.validate_update({"options": {"count": 4}})
-        assert first_handles.issubset(lease.cold)
+        assert first_handles.issubset(lease.validated)
         assert copied.options.count == 3
 
-        # 所有副本全部释放后，下一次更新请求顺带通知宿主回收旧冷态句柄。
+        # 所有副本全部释放后，下一次更新请求顺带通知宿主回收旧校验引用。
         del copied
         gc.collect()
         third = remote.validate_update({"options": {"count": 5}})
-        assert not (first_handles & set(lease.cold))
+        assert not (first_handles & set(lease.validated))
         assert second.options.count == 4 and third.options.count == 5
     assert task is script.task_info
 

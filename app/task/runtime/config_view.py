@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import weakref
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from typing import Any
 from uuid import UUID, uuid4
@@ -32,20 +32,10 @@ from .config_wire import (
     pack,
     pack_event,
     register_entry,
-    restore_update,
     type_key,
     unpack,
     unpack_event,
 )
-
-
-def _copy_cold(entry: ConfigEntry) -> ConfigEntry:
-    copy = entry.model_copy()
-    for name in type(copy)._cfg_group_fields:
-        group = copy.__dict__[name].model_copy()
-        object.__setattr__(group, "_entry", copy)
-        object.__setattr__(copy, name, group)
-    return copy
 
 
 def _retained(entry: ConfigEntry) -> bool:
@@ -65,8 +55,8 @@ class Lease:
     key: str = field(default_factory=lambda: uuid4().hex)
     nodes: dict[str, ConfigNode] = field(default_factory=dict)
     handles: dict[int, str] = field(default_factory=dict)
-    # 宿主校验生成的冷态对象仅签发轻量句柄，按需读写，不搬运整份配置。
-    cold: dict[str, ConfigEntry] = field(default_factory=dict)
+    # 冷态校验结果可在同一租约的不同 Task 间传递，不携带执行者的事务或锁。
+    validated: dict[str, tuple[ConfigEntry, ConfigEntry]] = field(default_factory=dict)
     registered: dict[str, type] = field(default_factory=dict)
     receivers: dict[str, Callable] = field(default_factory=dict)
     guards: dict[str, tuple[ConfigCollection, Callable]] = field(default_factory=dict)
@@ -126,7 +116,7 @@ class Lease:
 
             raise DeletedNodeError(node.uid)
         self.check()
-        if status_only or handle in self.cold:
+        if status_only:
             return node
         current = node
         while current is not self.root:
@@ -204,22 +194,14 @@ class Lease:
                     if target is not None:
                         return
 
-    def is_cold(self, node: ConfigNode) -> bool:
-        return self.handles.get(id(node), "") in self.cold
-
-    def retire_cold(self, handles: Iterable[str]) -> None:
-        for key in handles:
-            if key in self.cold:
-                self.cold.pop(key, None)
-                if (node := self.nodes.pop(key, None)) is not None:
-                    self.handles.pop(id(node), None)
-
     def fields(self, node: ConfigEntry) -> dict:
-        origin = self.cold.get(self.handles.get(id(node), ""), node)
         return authorized_fields(
             node,
-            allowed=self.allowed if origin is self.root else None,
+            allowed=self.allowed if node is self.root else None,
         )
+
+    def field_names(self, node: ConfigEntry) -> dict[str, list[str]]:
+        return {group: list(fields) for group, fields in self.fields(node).items()}
 
     def set_inputs(self, values: Frame) -> None:
         """只补充宿主提供的只读输入，受管字段始终访问原对象。"""
@@ -470,6 +452,8 @@ class Lease:
         if query == "dump":
             return self._dump(node, source, scope, data)
         if isinstance(node, ConfigEntry):
+            if query == "fields":
+                return self.field_names(node)
             group, name = data["field"]
             if query == "visibility":
                 assert isinstance(source, ConfigEntry)
@@ -538,11 +522,6 @@ class Lease:
             not isinstance(node, ConfigEntry) or group not in self.fields(node)
         ):
             raise SessionUnavailable("不能访问该配置分组")
-        target = source
-        if isinstance(node, ConfigEntry) and self.is_cold(node):
-            assert isinstance(source, ConfigEntry)
-            target = _copy_cold(source)
-            restore_update(target, data, allowed=self.fields(node))
         ancestors = {
             id(lease.root): lease
             for lease in scope
@@ -550,7 +529,7 @@ class Lease:
         }
         value = dump_for_task(
             node,
-            target,
+            source,
             group=group,
             access=self,
             owners=lambda lease, collection: lease._owners(collection, scope),
@@ -561,10 +540,9 @@ class Lease:
         return pack(value)
 
     def collections(self, node: ConfigEntry) -> dict[str, ConfigCollection]:
-        origin = self.cold.get(self.handles.get(id(node), ""), node)
         return authorized_collections(
             node,
-            allowed=self.allowed if origin is self.root else None,
+            allowed=self.allowed if node is self.root else None,
         )
 
     def snapshot(self) -> Frame:
