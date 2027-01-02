@@ -39,9 +39,6 @@ uv sync --locked
 Set-Location frontend
 vp install --frozen-lockfile
 Set-Location ..
-
-# 3. 环境自检（只探测开发端口 36164 / 5173，绝不触碰正式版 36163）
-uv run --no-sync python scripts/dev_doctor.py
 ```
 
 ### 镜像源切换（下载慢或超时时，仅当前终端生效）
@@ -87,7 +84,7 @@ uv run --no-sync python main.py
 vp run dev:frontend
 ```
 
-需要 VS Code 断点配置时，运行 `uv run --no-sync python scripts/dev_doctor.py --init-vscode` 自动生成 `.vscode/launch.json`（不覆盖已有文件）。关闭前端窗口不会停止独立后端。
+关闭前端窗口不会停止独立后端。
 
 ### 方式 C：纯浏览器预览 / 非 Windows
 
@@ -101,14 +98,13 @@ vp run web
 
 > 改主仓源码时若本地 `plugins/` 下躺着旧 SDK 版本的插件仓，启动前可在当前终端临时设置 `$env:AUTO_MAS_PLUGIN_DEV_COMPLIANCE = '0'` 跳过 `BASE-S03` 静态拦截（不影响发布合规）。
 
-## 4. 每次拉取 `dev` 后的 3 步检查
+## 4. 每次拉取 `dev` 后
 
-大部分「拉下 `dev` 启动必报错」都源于依赖或本地插件滞后。更新代码后顺手跑这 3 行：
+大部分「拉下 `dev` 启动必报错」都源于依赖或本地插件滞后。更新代码后顺手跑这两行：
 
 ```powershell
 uv sync --locked
 Set-Location frontend; vp install --frozen-lockfile; Set-Location ..
-uv run --no-sync python scripts/dev_doctor.py
 ```
 
 ## 5. 启动报错速查
@@ -121,9 +117,9 @@ uv run --no-sync python scripts/dev_doctor.py
 | `ENVIRONMENT_BROKEN` / `development path is a reparse point` | 用符号链接或目录联接代替 `.venv` | 删掉链接后运行 `uv sync --locked` 建实体目录，或改用方式 B（分离调试） |
 | `插件或业务初始化失败` / `缺少必需插件：…等 N 个`（`app.log` 含 `BASE-S03/CORE_VERSION_MISMATCH`） | `dev` 推进了 `plugins/auto_mas_core` 的 `.devN` 版本，本地 `plugins/` 旧插件被拦截为 `FAULT_LOAD` | 更新对应插件仓库，或临时设 `$env:AUTO_MAS_PLUGIN_DEV_COMPLIANCE = '0'` 后启动 |
 | `缺少必需插件：general_adapter`（或新拆分的专项插件） | 本地旧 `config/scripts.yaml` 引用了新拆出的外置插件，但 `plugins/` 尚未放入对应源码 | 把对应插件仓放到 `plugins/` 下，或清理无关旧测试配置 |
-| 报错后点「重试」提示 `自动业务放行确认超时` / `后端被强制停止，未确认数据落盘` | 上一次启动失败后残留后端收尾状态 | 关闭窗口，运行 `uv run --no-sync python scripts/dev_doctor.py --kill-dev`，排掉首条真实报错后再起 |
+| 报错后点「重试」提示 `自动业务放行确认超时` / `后端被强制停止，未确认数据落盘` | 上一次启动失败后残留后端收尾状态 | 关闭窗口并确认 `main.py` 进程已退出，排掉首条真实报错后再起 |
 | Runtime 下载超时 | CNB 与 GitHub Releases 均不可达 | 按 `res/runtime-version.txt` 手动下载 `auto-mas-runtime-<版本>.exe`，设置 `$env:AUTO_MAS_RUNTIME_EXE = '<绝对路径>'` |
-| 端口 `5173` / `36164` 被占用 | 残留开发进程或开了多个 worktree | 运行 `scripts/dev_doctor.py --kill-dev`；第二个 worktree 改用方式 C 并传 `-- --port 5174` |
+| 端口 `5173` / `36164` 被占用 | 残留开发进程或开了多个 worktree | 关闭残留进程（任务管理器或 `taskkill`）；第二个 worktree 改用方式 C 并传 `-- --port 5174` |
 | `debug/app.log` 满屏 `pytest-of-*` 报错 | 本地跑过 pytest 后日志也写入了同一文件 | 搜索最近一段 `应用运行环境: development` 开始排查 |
 
 ## 6. 改完代码与提 PR
@@ -167,7 +163,7 @@ Welcome to contribute to AUTO-MAS! Follow this single file from zero to a runnin
 
 1. Install **Git**, **uv** (`winget install --id=astral-sh.uv -e`), **vp / Vite+** (`irm https://vite.plus/ps1 | iex` on Windows; `curl -fsSL https://vite.plus | bash` on macOS/Linux), and **VC++ Redistributable** (Windows). Python 3.12 (`.python-version`), Node.js 24 (`frontend/.node-version`), and Yarn 4 (`frontend/yarn.lock`) are managed automatically.
 2. Clone `dev` (branch off latest `origin/dev` for PRs): `git clone --branch dev https://github.com/AUTO-MAS-Project/AUTO-MAS.git && cd AUTO-MAS`
-3. Install locked deps and diagnose: `uv sync --locked && cd frontend && vp install --frozen-lockfile && cd .. && uv run --no-sync python scripts/dev_doctor.py`
+3. Install locked deps: `uv sync --locked && cd frontend && vp install --frozen-lockfile && cd ..`
 4. Launch: `cd frontend && vp run dev` (fullstack on Windows, port `36164`), or split `uv run --no-sync python main.py` + `cd frontend && vp run dev:frontend` for backend breakpoints.
 5. Before opening a PR to `dev`: add a changelog fragment for user-visible changes (`uv run --no-sync python scripts/changelog.py add <type> <project> "<summary>"`), run `uv run --no-sync python scripts/pr_check.py` (pass `--skip-changelog` for docs/tests/CI-only PRs), and fill out the [PR template](.github/pull_request_template.md).
 

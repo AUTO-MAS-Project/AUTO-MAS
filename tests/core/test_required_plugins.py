@@ -705,5 +705,5 @@ def test_required_plugin_error_explains_base_s03_without_leaking_paths(
         ensure_required_plugins(config_path)
     message = str(raised.value)
     assert "BASE-S03" in message
-    assert "dev_doctor.py" in message
+    assert "plugin_compliance_check.py" in message
     assert secret_path not in message

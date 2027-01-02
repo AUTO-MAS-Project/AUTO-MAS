@@ -67,7 +67,7 @@ uv run --no-sync pytest tests/models/test_queue_config.py -q
 ```
 
 - 分支改了 `uv.lock` 时，换一个目录或回到各自 `.venv`，避免互相覆盖。
-- 仓库现有的 `scripts/dev-backend.ps1` 和 `scripts/dev_doctor.py` 只是按锁文件哈希管理这个路径的辅助脚本（通过 `AUTO_MAS_DEV_ENV_ROOT`），按需使用即可，不是必选项。
+- 仓库现有的 `scripts/dev-backend.ps1` 只是按锁文件哈希管理这个路径的辅助脚本（通过 `AUTO_MAS_DEV_ENV_ROOT`），按需使用即可，不是必选项。
 - 清理时直接删掉对应目录即可。
 
 ## 可选前端工具包

@@ -449,7 +449,7 @@ def ensure_required_plugins(config_path: Path) -> None:
         sdk_mismatches = getattr(Plugin, "startup_sdk_mismatches", ())
         note = (
             "本地 plugins/ 中有插件与当前宿主 SDK 版本不一致（BASE-S03），"
-            "请更新对应插件仓库，或运行 python scripts/dev_doctor.py 查看明细"
+            "请更新对应插件仓库，或运行 python scripts/plugin_compliance_check.py --dev --mode dev-preflight 查看明细"
             if any(item.plugin_name in sdk_mismatches for item in missing)
             else None
         )
