@@ -122,24 +122,36 @@ async function ensureDevelopmentRuntime(
 
   const asset = `auto-mas-runtime-${version}.exe`
   const release = `https://github.com/AUTO-MAS-Project/AUTO-MAS-Runtime/releases/download/${version}`
-  async function download(name) {
+  async function download(name, readBody) {
     const timeout = AbortSignal.timeout(60_000)
-    const response = await fetch(`${release}/${name}`, {
-      signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
-    })
-    if (!response.ok) throw new Error(`下载 ${name} 失败：HTTP ${response.status}`)
-    return response
+    const requestSignal = signal ? AbortSignal.any([signal, timeout]) : timeout
+    for (let attempt = 0; ; attempt++) {
+      try {
+        const response = await fetch(`${release}/${name}`, { signal: requestSignal })
+        if (!response.ok) throw new Error(`下载 ${name} 失败：HTTP ${response.status}`)
+        return await readBody(response)
+      } catch (error) {
+        // Node fetch 读取响应正文时也可能遇到连接重置。
+        if (
+          attempt > 0 ||
+          requestSignal.aborted ||
+          !['ECONNRESET', 'UND_ERR_SOCKET'].includes(error.cause?.code)
+        )
+          throw error
+        console.warn(`[dev] 下载 ${name} 时连接中断，重试一次…`)
+      }
+    }
   }
 
   console.log(`[dev] 正在下载 Runtime ${version}…`)
-  const sums = await (await download('SHA256SUMS.txt')).text()
+  const sums = await download('SHA256SUMS.txt', response => response.text())
   const checksum = sums
     .split(/\r?\n/)
     .map(line => line.match(/^([\da-fA-F]{64})\s+\*?(.+?)\s*$/))
     .find(match => match?.[2] === asset)?.[1]
     .toLowerCase()
   if (!checksum) throw new Error(`SHA256SUMS.txt 中找不到 ${asset}`)
-  const binary = Buffer.from(await (await download(asset)).arrayBuffer())
+  const binary = Buffer.from(await download(asset, response => response.arrayBuffer()))
   if (createHash('sha256').update(binary).digest('hex') !== checksum) {
     throw new Error(`Runtime SHA-256 校验失败：${asset}`)
   }
