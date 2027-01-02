@@ -30,31 +30,6 @@
       @retry="api.prepare"
     />
 
-    <div v-if="api.rows.value.length" class="games-kpi-strip">
-      <div class="games-kpi-card">
-        <span class="games-kpi-label">{{ t('bootstrap.uiEnhance.gamesConfigs') }}</span>
-        <span class="games-kpi-value">{{ gamesSummary.configs }}</span>
-      </div>
-      <div class="games-kpi-card">
-        <span class="games-kpi-label">{{ t('bootstrap.uiEnhance.gamesOnline') }}</span>
-        <span
-          class="games-kpi-value"
-          :class="{ 'games-kpi-value--success': gamesSummary.online > 0 }"
-        >
-          {{ gamesSummary.online }}/{{ gamesSummary.total }}
-        </span>
-      </div>
-      <div class="games-kpi-card">
-        <span class="games-kpi-label">{{ t('bootstrap.uiEnhance.gamesRunning') }}</span>
-        <span
-          class="games-kpi-value"
-          :class="{ 'games-kpi-value--primary': gamesSummary.activeOps > 0 }"
-        >
-          {{ gamesSummary.activeOps }}
-        </span>
-      </div>
-    </div>
-
     <StateView
       :loading="api.loading.value"
       :empty="!api.rows.value.length"
@@ -156,7 +131,6 @@ import { useGameTriggers } from '@/core/games/useGameTriggers'
 import { useConfirm } from '@/shared/composables/useConfirm'
 import { MAS_DOC_URLS } from '@/core/runtime/openExternal'
 import { useGameAutoRefresh } from './useGameAutoRefresh'
-import { countActiveDevices, countOnlineDevices } from './gamePresentation'
 import GameEditor from './components/GameEditor.vue'
 import GameTargetPanel from './components/GameTargetPanel.vue'
 import GameTargetRail from './components/GameTargetRail.vue'
@@ -259,18 +233,6 @@ const activeRowOperations = computed(() =>
   activeRow.value ? (operationsByTarget.value.get(activeRow.value.uid) ?? []) : []
 )
 
-const gamesSummary = computed(() => {
-  let online = 0
-  let total = 0
-  let activeOps = 0
-  for (const row of api.rows.value) {
-    activeOps += operationsByTarget.value.get(row.uid)?.length ?? 0
-    total += countActiveDevices(row)
-    online += countOnlineDevices(row)
-  }
-  return { configs: api.rows.value.length, online, total, activeOps }
-})
-
 watch(
   orderedRows,
   rows => {
@@ -326,52 +288,6 @@ async function cancel(field: GameOperation) {
 <style scoped>
 .games-error {
   margin-bottom: 12px;
-}
-
-.games-kpi-strip {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 10px;
-  margin-bottom: 12px;
-  flex-shrink: 0;
-}
-
-.games-kpi-card {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  padding: 10px 14px;
-  border-radius: var(--app-radius-card, 12px);
-  border: 1px solid var(--app-page-surface-border-color, var(--app-border));
-  background: var(--app-appearance-surface-bg, var(--app-surface-panel));
-  box-shadow: var(--app-shadow-card);
-}
-
-.games-kpi-label {
-  font-size: 12.5px;
-  color: var(--ant-color-text-secondary);
-}
-
-.games-kpi-value {
-  font-size: 17px;
-  font-weight: 700;
-  font-variant-numeric: tabular-nums;
-  color: var(--ant-color-text);
-}
-
-.games-kpi-value--success {
-  color: var(--app-success-text, var(--ant-color-success));
-}
-
-.games-kpi-value--primary {
-  color: var(--app-primary-text, var(--ant-color-primary));
-}
-
-@media (max-width: 640px) {
-  .games-kpi-strip {
-    grid-template-columns: 1fr;
-  }
 }
 
 .games-state {

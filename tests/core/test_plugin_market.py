@@ -339,17 +339,17 @@ def serve(monkeypatch, handler):
     """只替换 HTTP 传输，保留刷新、解析、配置提交与持久化的真实实现。"""
     client_class = httpx.AsyncClient
     sync_client_class = httpx.Client
+
+    def mock_client(cls, **kwargs):
+        # 真实代理会注册独立传输并绕过 MockTransport。保留业务层代理选择，隔离网络出口。
+        kwargs.pop("proxy", None)
+        return cls(transport=httpx.MockTransport(handler), **kwargs)
+
     monkeypatch.setattr(
-        market.httpx,
-        "AsyncClient",
-        lambda **kwargs: client_class(transport=httpx.MockTransport(handler), **kwargs),
+        market.httpx, "AsyncClient", lambda **kw: mock_client(client_class, **kw)
     )
     monkeypatch.setattr(
-        market.httpx,
-        "Client",
-        lambda **kwargs: sync_client_class(
-            transport=httpx.MockTransport(handler), **kwargs
-        ),
+        market.httpx, "Client", lambda **kw: mock_client(sync_client_class, **kw)
     )
 
 
@@ -389,14 +389,14 @@ async def test_refresh_discovers_pypi_plugin_independently_of_install_mirror(
 
 
 @pytest.mark.asyncio
-async def test_refresh_recovers_from_transient_connection_failure(catalog, monkeypatch):
-    """短暂 TLS 中断后在同次刷新内恢复，真实 404 包不会阻止有效插件入库。"""
+async def test_refresh_recovers_from_transient_protocol_failure(catalog, monkeypatch):
+    """短暂协议中断后在同次刷新内恢复，真实 404 包不会阻止有效插件入库。"""
     failed = set()
 
     def handler(request):
         if request.url.path not in failed:
             failed.add(request.url.path)
-            raise httpx.ConnectError("TLS connection interrupted", request=request)
+            raise httpx.RemoteProtocolError("response interrupted", request=request)
         if request.url.path == "/simple/":
             return httpx.Response(
                 200,
@@ -480,7 +480,7 @@ async def test_refresh_reads_mirror_metadata_when_pypi_is_unreachable(
     assert [
         (item.info.package_name, item.info.version) for item in catalog.values()
     ] == [("auto-mas-demo", "0.1.1")]
-    assert hosts[:3] == ["pypi.org", "pypi.org", "mirrors.aliyun.com"]
+    assert hosts[:2] == ["pypi.org", "mirrors.aliyun.com"]
     if format == "range":
         assert transferred < len(wheel)
     assert next(iter(catalog.values())).info.display_name_i18n["zh_CN"] == "示例专项"
@@ -501,7 +501,7 @@ async def test_market_uses_known_package_json_when_root_index_is_unavailable(
     catalog, monkeypatch
 ):
     """能连上官方站点但总索引被禁用时，已知包仍可通过单包接口刷新。"""
-    monkeypatch.setenv("AUTO_MAS_MIRROR_PACKAGE_INDEX", "https://pypi.org/simple/")
+    monkeypatch.setenv("AUTO_MAS_MIRROR_PACKAGE_INDEX", "HTTPS://PYPI.ORG/simple/")
     monkeypatch.setenv("AUTO_MAS_PLUGIN_EXTRA_PACKAGES", "auto-mas-demo")
 
     def handler(request):
@@ -516,10 +516,13 @@ async def test_market_uses_known_package_json_when_root_index_is_unavailable(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "failure", [httpx.ConnectError, httpx.ConnectTimeout, httpx.ReadTimeout]
+)
 async def test_market_skips_unreachable_host_for_seeds_and_retries_after_cooldown(
-    catalog, monkeypatch
+    catalog, monkeypatch, failure
 ):
-    """总索引无法建立连接时，同一主机的单包接口不再消耗另一轮超时。"""
+    """连接失败或读取超时直接切源，单包补查和全量刷新按同一代理的退避顺序请求。"""
     from time import monotonic
 
     now = monotonic()
@@ -532,9 +535,11 @@ async def test_market_skips_unreachable_host_for_seeds_and_retries_after_cooldow
     requests = []
 
     def handler(request):
+        if request.url.host == "catalog.test":
+            return httpx.Response(200, json=published_catalog(empty=True))
         requests.append(str(request.url))
         if request.url.host == "pypi.org":
-            raise httpx.ConnectTimeout("offline", request=request)
+            raise failure("offline", request=request)
         if request.url.path == "/simple/":
             return httpx.Response(
                 200, text='<a href="auto-mas-demo/">auto-mas-demo</a>'
@@ -546,6 +551,21 @@ async def test_market_skips_unreachable_host_for_seeds_and_retries_after_cooldow
     assert [url for url in requests if "pypi.org" in url] == [
         "https://pypi.org/simple/"
     ]
+    requests.clear()
+    await market.refresh()
+    assert requests[0] == "https://mirror.test/simple/"
+    monkeypatch.setenv("AUTO_MAS_PLUGIN_INDEX_URL", "https://catalog.test/plugins.json")
+    requests.clear()
+    await market.refresh()
+    assert requests[0] == "https://mirror.test/simple/auto-mas-demo/"
+
+    proxy = httpx.Proxy("http://127.0.0.1:12345")
+    monkeypatch.setattr(type(market.Config), "proxy", property(lambda _: proxy))
+    requests.clear()
+    await market.refresh()
+    assert requests[0] == "https://pypi.org/pypi/auto-mas-demo/json"
+
+    monkeypatch.setenv("AUTO_MAS_PLUGIN_INDEX_URL", "")
     requests.clear()
     await market.refresh()
     assert requests[0] == "https://mirror.test/simple/"

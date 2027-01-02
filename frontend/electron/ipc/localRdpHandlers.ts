@@ -8,9 +8,12 @@ import { previewSurface } from '../services/localPreviewSurface'
 import { randomUUID } from 'node:crypto'
 import { getLocalApiEndpoint } from './initializationHandlers'
 import { isApplicationWindowSender } from './analyticsHandlers'
-import { createSessionPreviewWindow } from '../services/sessionPreviewWindow'
 import {
-  guardSessionPreviewClose,
+  bindSessionPreviewLifecycle,
+  createSessionPreviewWindow,
+  revealSessionPreview,
+} from '../services/sessionPreviewWindow'
+import {
   previewHostRequest,
   retirePreviewWindow,
   PreviewReleased,
@@ -346,9 +349,7 @@ export function registerLocalRdp(
 
   function reveal(preview: Preview) {
     preview.shown = true
-    if (preview.window.isMinimized()) preview.window.restore()
-    preview.window.show()
-    preview.window.focus()
+    revealSessionPreview(preview.window)
     watchWindows()
   }
 
@@ -396,14 +397,13 @@ export function registerLocalRdp(
       released: false,
     }
     previews.set(id, preview)
-    window.webContents.on('render-process-gone', () => cancelPrompt(preview))
-    window.webContents.on('did-start-loading', () => cancelPrompt(preview))
-    window.once('closed', () => cancelPrompt(preview))
-    window.on('unresponsive', () => cancelPrompt(preview))
-    guardSessionPreviewClose(
-      window,
-      () => preview.released || appQuitting,
-      async () => {
+    const cancel = () => cancelPrompt(preview)
+    window.webContents.on('did-start-loading', cancel)
+    bindSessionPreviewLifecycle(window, {
+      released: () => preview.released || appQuitting,
+      rendererGone: cancel,
+      unresponsive: cancel,
+      requestClose: async () => {
         if (quitPending() || preview.retiring) return
         if (!preview.connected) {
           await waitOnHost(id, preview, detach(id, preview))
@@ -492,13 +492,14 @@ export function registerLocalRdp(
         } finally {
           restore()
         }
-      }
-    )
-    window.on('closed', () => {
-      if (previews.get(id) === preview) previews.delete(id)
-      if (!preview.released && !preview.detaching && !appQuitting) {
-        void detach(id, preview).catch(() => undefined)
-      }
+      },
+      closed: () => {
+        cancel()
+        if (previews.get(id) === preview) previews.delete(id)
+        if (!preview.released && !preview.detaching && !appQuitting) {
+          void detach(id, preview).catch(() => undefined)
+        }
+      },
     })
     try {
       if (devServer) await window.loadURL(toolbarUrl)
@@ -520,7 +521,9 @@ export function registerLocalRdp(
           parentPid: process.pid,
           resolution,
         },
-        preview.abort.signal
+        preview.abort.signal,
+        // 后端本地多用户会话申请最多等待 180 秒，另留预览挂接时间。
+        190000
       )
       // Detach can own the window even while its acknowledgement is in flight.
       if (

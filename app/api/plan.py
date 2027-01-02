@@ -15,9 +15,9 @@
 #   along with AUTO-MAS. If not, see <https://www.gnu.org/licenses/>.
 #   Contact: DLmaster_361@163.com
 from typing import (
+    Any,
     Dict,
     List,
-    Literal,
     Optional,
     cast,
 )
@@ -27,6 +27,7 @@ from fastapi import APIRouter, Body, Depends, HTTPException
 from pydantic import (
     BaseModel,
     Field,
+    RootModel,
     SerializeAsAny,
     SkipValidation,
     ValidationError,
@@ -36,13 +37,14 @@ import app.models.config as _config_models
 from app.api._config_editors import (
     FrontendWriteGuard,
     config_editor_context,
+    config_read_data,
     config_update_data,
     config_update_result,
     require_frontend_activation,
 )
 from app.api._error_codes import config_error_code
 from app.config.errors import ConfigAggregateError
-from app.config.wire import ConfigPayload, StrictConfigInput, config_contract
+from app.config.wire import ConfigPayload, StrictConfigInput
 from app.core import Config
 from app.models.schema import (
     ConfigUpdateOut,
@@ -50,12 +52,11 @@ from app.models.schema import (
     OutBase,
 )
 from app.utils import get_logger
+from app.utils.common.constants import PLAN_ALIASES, PLAN_CREATE_TYPES
 
 OkNtePlanConfig = ConfigPayload[_config_models.OkNtePlanConfig]
 OkNtePlanConfigInput = StrictConfigInput[_config_models.OkNtePlanConfig]
 
-UniversalPlanConfig = ConfigPayload[_config_models.UniversalPlanConfig]
-UniversalPlanConfigInput = StrictConfigInput[_config_models.UniversalPlanConfig]
 
 MaaEndPlanConfig = ConfigPayload[_config_models.MaaEndPlanConfig]
 MaaEndPlanConfigInput = StrictConfigInput[_config_models.MaaEndPlanConfig]
@@ -67,47 +68,21 @@ class PlanIndexItem(BaseModel):
     uid: str = Field(..., description="唯一标识符")
     type: PlanConfigType = Field(
         json_schema_extra={
-            "enum": [
-                *list(_config_models.PLAN_BOOK),
-                "MaaEndPlanConfig",
-                "OkNtePlanConfig",
-            ]
+            "enum": [PLAN_ALIASES[alias] for alias in PLAN_CREATE_TYPES]
         },
         default=...,
         description="配置类型",
     )
 
 
-PlanCreateType = Literal[
-    "MaaEndPlan",
-    "UniversalPlan",
-    "OkNtePlan",
-    "OkwwPlan",
-]
-
-
-type PlanConfigData = (
-    SerializeAsAny[BaseModel] | MaaEndPlanConfig | UniversalPlanConfig | OkNtePlanConfig
-)
+type PlanConfigData = SerializeAsAny[BaseModel] | MaaEndPlanConfig | OkNtePlanConfig
 type PlanConfigDataInput = SkipValidation[
-    SerializeAsAny[BaseModel]
-    | MaaEndPlanConfigInput
-    | UniversalPlanConfigInput
-    | OkNtePlanConfigInput
+    SerializeAsAny[BaseModel] | MaaEndPlanConfigInput | OkNtePlanConfigInput
 ]
 
 
 class PlanCreateIn(BaseModel):
-    type: str = Field(
-        json_schema_extra={
-            "enum": [
-                *(item["create_type"] for item in _config_models.PLAN_BOOK.values()),
-                "MaaEndPlan",
-                "OkNtePlan",
-            ]
-        }
-    )
-    scriptId: str | None = None
+    type: str = Field(json_schema_extra={"enum": list(PLAN_CREATE_TYPES)})
 
 
 class PlanCreateOut(OutBase):
@@ -139,16 +114,6 @@ class PlanReorderIn(BaseModel):
     indexList: List[str] = Field(..., description="计划ID列表, 按新顺序排列")
 
 
-class UniversalPlanStateIn(BaseModel):
-    planId: str
-
-
-class UniversalPlanStateOut(OutBase):
-    configuredDays: list[str] = Field(
-        default_factory=list, description="已保存完整配置的日期分组"
-    )
-
-
 router = APIRouter(prefix="/api/plan", tags=["计划管理"])
 logger = get_logger("计划管理 API")
 
@@ -163,18 +128,16 @@ logger = get_logger("计划管理 API")
 async def add_plan(plan: PlanCreateIn = Body(...)) -> PlanCreateOut:
 
     try:
-        uid, config = await Config.add_plan(plan.type, script_id=plan.scriptId)
-        document = config.model_dump(context={"audience": "api"})
-        data = cast(PlanConfigData, config_contract(type(config))(**document))
+        uid, config = await Config.add_plan(plan.type)
+        data = config_read_data(config)
     except Exception as e:
         logger.opt(exception=True).warning(f"add_plan失败: {type(e).__name__}: {e}")
-        plan_contract = ConfigPayload[_config_models.UniversalPlanConfig]
         return PlanCreateOut(
             code=500,
             status="error",
             message=f"{type(e).__name__}: {str(e)}",
             planId="",
-            data=cast(PlanConfigData, plan_contract(**{})),
+            data=cast(PlanConfigData, RootModel[dict[str, Any]]({})),
         )
     return PlanCreateOut(planId=str(uid), data=data)
 
@@ -200,17 +163,10 @@ async def get_plan(plan: PlanGetIn = Body(...)) -> PlanGetOut:
         raw_index, raw_data = await Config.get_plan(plan.planId)
         index = [PlanIndexItem(**_) for _ in raw_index]
         editor = config_editor_context(entry) if entry is not None else None
-        data: dict[str, PlanConfigData] = {}
-
-        for item in raw_index:
-            uid = item["uid"]
-            plan_type = item["type"]
-
-            document = dict(raw_data[uid])
-            data[uid] = cast(
-                PlanConfigData,
-                config_contract(Config.PlanConfig.entry_types[plan_type])(**document),
-            )
+        data = {
+            uid: config_read_data(Config.PlanConfig[UUID(uid)], document)
+            for uid, document in raw_data.items()
+        }
     except Exception as e:
         logger.opt(exception=True).warning(f"get_plan失败: {type(e).__name__}: {e}")
         return PlanGetOut(
@@ -299,20 +255,3 @@ async def reorder_plan(plan: PlanReorderIn = Body(...)) -> OutBase:
             code=500, status="error", message=f"{type(e).__name__}: {str(e)}"
         )
     return OutBase()
-
-
-@router.post(
-    "/universal-state",
-    tags=["Get"],
-    summary="查询通用脚本计划表已配置的日期",
-    response_model=UniversalPlanStateOut,
-)
-async def get_universal_plan_state(
-    plan: UniversalPlanStateIn = Body(...),
-) -> UniversalPlanStateOut:
-    try:
-        return UniversalPlanStateOut(
-            configuredDays=Config.get_universal_plan_days(plan.planId)
-        )
-    except (KeyError, ValueError, TypeError) as error:
-        return UniversalPlanStateOut(code=400, status="error", message=str(error))

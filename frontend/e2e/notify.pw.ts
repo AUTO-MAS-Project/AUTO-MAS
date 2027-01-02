@@ -59,7 +59,7 @@ const sendTest = async (page: Page) => {
 
 const clickSendTest = async (app: { goto: (route: string) => Promise<void> }, page: Page) => {
   const close = page
-    .locator('.notify-channel-modal .modal-head')
+    .locator('.notify-channel-modal')
     .getByRole('button', { name: 'Close', exact: true })
   if (await close.isVisible()) await close.click()
   await app.goto('/settings')

@@ -48,48 +48,8 @@
     />
 
     <div v-if="layoutReady" class="home-content">
-      <template v-for="(moduleKey, moduleIdx) in renderedTopLevelOrder" :key="moduleKey">
-        <section
-          v-if="moduleKey === 'hero-pair'"
-          class="home-module home-hero-grid app-stagger-item"
-          :style="{ animationDelay: `${Math.min(moduleIdx, 5) * 38}ms` }"
-        >
-          <HomeCommandCard
-            :selected-task-ids="selectedHomeTaskIds"
-            :is-bootstrapping="isBootstrapping"
-            :command-title="commandTitle"
-            :command-author="commandAuthor"
-            :scheduler-task-options="schedulerTaskOptions"
-            :scheduler-tasks-loading="schedulerTasksLoading"
-            :scheduler-tasks-unavailable="schedulerTasksUnavailable"
-            :starting-home-task="startingHomeTask"
-            @update:selected-task-ids="updateSelectedHomeTaskIds"
-            @dropdown-visible-change="onSchedulerDropdownVisibleChange"
-            @start="startHomeTask"
-            @refresh-greeting="refreshGreeting"
-          />
-
-          <section class="satellite-animation-section app-page-surface">
-            <template v-if="homeSatelliteStore.initialized">
-              <SatelliteClassic
-                v-if="homeSatelliteStore.style === 'classic'"
-                :key="satelliteDeclarationsKey"
-                v-show="!performanceStore.isBackgrounded"
-              />
-              <SatelliteAnimation
-                v-else
-                :key="satelliteDeclarationsKey"
-                v-show="!performanceStore.isBackgrounded"
-              />
-            </template>
-          </section>
-        </section>
-
-        <section
-          v-else-if="isHomeModuleVisible(moduleKey)"
-          class="home-module app-stagger-item"
-          :style="{ animationDelay: `${Math.min(moduleIdx, 5) * 38}ms` }"
-        >
+      <template v-for="moduleKey in homeTopLevelOrder" :key="moduleKey">
+        <section v-if="isHomeModuleVisible(moduleKey)" class="home-module">
           <HomeCommandCard
             v-if="moduleKey === 'command'"
             :selected-task-ids="selectedHomeTaskIds"
@@ -108,10 +68,7 @@
 
           <HomeQuickActionsCard v-else-if="moduleKey === 'quick'" />
 
-          <section
-            v-else-if="moduleKey === 'satellite'"
-            class="satellite-animation-section app-page-surface"
-          >
+          <section v-else-if="moduleKey === 'satellite'" class="satellite-animation-section">
             <template v-if="homeSatelliteStore.initialized">
               <SatelliteClassic
                 v-if="homeSatelliteStore.style === 'classic'"
@@ -146,7 +103,12 @@
       </template>
     </div>
 
-    <HomeBackToTop />
+    <a-back-top
+      type="primary"
+      :visibility-height="300"
+      :target="scrollTarget"
+      :aria-label="t('core.home.backToTop')"
+    />
   </div>
 </template>
 
@@ -161,7 +123,6 @@ import SatelliteClassic from '@/modules/home/components/SatelliteClassic.vue'
 import { useAppInitialization } from '@/core/lifecycle/useAppInitialization'
 import { usePluginRegistry } from '@/core/plugins/usePluginScriptTypes'
 import HomeActivityCarousel from '@/modules/home/components/HomeActivityCarousel.vue'
-import HomeBackToTop from '@/modules/home/components/HomeBackToTop.vue'
 import HomeCommandCard from '@/modules/home/components/HomeCommandCard.vue'
 import HomeLayoutDrawer from '@/modules/home/components/HomeLayoutDrawer.vue'
 import HomeProxyCard from '@/modules/home/components/HomeProxyCard.vue'
@@ -242,33 +203,7 @@ const {
 } = useHomeOverview()
 
 const { t } = useI18n()
-
-// 宽屏首屏编排：当命令启动区与卫星区域均可见且处于首屏前三项时并置排布
-const pairHeroModules = computed(() => {
-  if (!isHomeModuleVisible('command') || !isHomeModuleVisible('satellite')) return false
-  const cmdIdx = homeTopLevelOrder.value.indexOf('command')
-  const satIdx = homeTopLevelOrder.value.indexOf('satellite')
-  return cmdIdx >= 0 && satIdx >= 0 && cmdIdx <= 2 && satIdx <= 2
-})
-
-const renderedTopLevelOrder = computed<Array<(typeof homeTopLevelOrder.value)[number] | 'hero-pair'>>(
-  () => {
-    if (!pairHeroModules.value) return homeTopLevelOrder.value
-    const result: Array<(typeof homeTopLevelOrder.value)[number] | 'hero-pair'> = []
-    let inserted = false
-    for (const key of homeTopLevelOrder.value) {
-      if (key === 'command' || key === 'satellite') {
-        if (!inserted) {
-          result.push('hero-pair')
-          inserted = true
-        }
-        continue
-      }
-      result.push(key)
-    }
-    return result
-  }
-)
+const scrollTarget = () => document.querySelector<HTMLElement>('.content-area')!
 
 const activities = useHomeActivities({
   visibleKeys: visibleActivityKeys,
@@ -351,68 +286,11 @@ onMounted(async () => {
 .satellite-animation-section {
   width: 100%;
   margin-top: 0;
-  overflow: hidden;
 }
 
 .home-module {
   display: flex;
   flex-direction: column;
   gap: 10px;
-}
-
-.home-hero-grid {
-  display: grid;
-  grid-template-columns: minmax(0, 1.15fr) minmax(320px, 0.85fr);
-  gap: var(--app-page-content-gap);
-  align-items: stretch;
-}
-
-.home-hero-grid :deep(.command-card) {
-  height: 100%;
-  display: flex;
-  flex-direction: column;
-}
-
-.home-hero-grid :deep(.command-card > .ant-card-body) {
-  flex: 1;
-  display: flex;
-  flex-direction: column;
-  justify-content: center;
-}
-
-.home-hero-grid :deep(.command-panel) {
-  grid-template-columns: 1fr;
-  gap: 18px;
-}
-
-.home-hero-grid :deep(.scheduler-launcher) {
-  padding: 16px 0 0;
-  border-left: none;
-  border-top: 1px solid var(--app-border, var(--ant-color-border));
-}
-
-.home-hero-grid .satellite-animation-section {
-  min-height: 310px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-}
-
-.home-hero-grid .satellite-animation-section :deep(.satellite-container) {
-  height: 310px;
-}
-
-@media (max-width: 1279px) {
-  .home-hero-grid {
-    grid-template-columns: 1fr;
-  }
-
-  .home-hero-grid .satellite-animation-section {
-    min-height: 270px;
-  }
-
-  .home-hero-grid .satellite-animation-section :deep(.satellite-container) {
-    height: 270px;
-  }
 }
 </style>

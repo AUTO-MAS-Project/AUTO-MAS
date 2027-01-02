@@ -151,7 +151,7 @@ const pick = async () => {
   align-content: start;
   gap: 8px;
   min-width: 0;
-  overflow-wrap: break-word;
+  overflow-wrap: anywhere;
 }
 .declarative-field > :is(.field-error, .ant-btn) {
   grid-column: 1 / -1;

@@ -50,7 +50,7 @@ def collection_entries(
             raise ValueError("配置集合的索引项无效")
         uid = str(item["uid"])
         if not isinstance(body := data.get(uid), dict):
-            raise ValueError("配置集合的索引项缺少数据")
+            raise ValueError(f"配置集合的索引项缺少数据：{item['type']}")
         yield uid, item["type"], body
 
 

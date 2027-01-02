@@ -26,7 +26,7 @@
 | T018 | `screen_view`：白名单业务页面访问 | 已接入（相邻去重） |
 | T019 | `connection_incident_finished`：断线后自动恢复结果 | 已接入 |
 | T020 | `system_resume_recovery_finished`：系统唤醒后恢复结果 | 已接入 |
-| T021 | `script_create_finished`：新增托管、模板导入与项目复用 | 已接入 |
+| T021 | `script_create_finished`：新增托管、复制与项目复用。首账号向导记录托管创建结果，不统计后续模板选择或导入 | 已接入 |
 | T022 | `script_manage_finished`：托管复制、删除与重排 | 已接入 |
 | T023 | `user_create_finished`：自动/手动建号结果 | 已接入 |
 | T024 | `user_manage_finished`：账号删除、启停与批量管理 | 已接入 |
@@ -42,8 +42,8 @@
 | T034 | `queue_manage_finished`：队列增删改与排序 | 已接入 |
 | T035 | `queue_schedule_changed`：启动、定时、循环与星期配置 | 已接入 |
 | T036 | `queue_time_set_changed`：时间集合管理 | 已接入 |
-| T037 | `plan_manage_finished`：各类计划创建、重命名、删除与排序 | 已接入（含 `UniversalPlanConfig`）；BAAH 使用原生轮换，不再提供 MAS 计划入口 |
-| T038 | `plan_edit_finished`：简单/复杂视图与轮换计划编辑 | 已接入（整批汇总记录） |
+| T037 | `plan_manage_finished`：各类计划创建、重命名、删除与排序 | 已接入。通用脚本周轮换复用账号配置保存和任务结果事件，BAAH 使用原生轮换 |
+| T038 | `plan_edit_finished`：计划配置与轮换设置保存（`view_kind` 固定为 `complex`） | 已接入（每次保存结束时记录，单独改名归入计划管理） |
 | T039 | `update_check_finished`：手动/首次自动检查更新 | 已接入 |
 | T040 | `update_download_started`：用户选择更新后的下载进入率 | 已接入 |
 | T041 | `update_download_finished`：本体下载成功、失败与取消 | 已接入（换源不中断整次观察） |
@@ -59,7 +59,7 @@
 | T055 | `notification_channel_changed`：内置通知渠道启停 | 已接入 |
 | T056 | `notification_binding_finished`：QQ 扫码、手动绑定与解绑 | 已接入 |
 | T057 | `webhook_test_finished`：独立 Webhook 测试 | 已接入 |
-| T058 | `settings_change_finished`：主要设置项修改与采用 | 已接入（含开机自启延迟、静默启动、关闭确认、目录显隐、更新接管开关等），不采集延迟分钟数 |
+| T058 | `settings_change_finished`：主要设置项修改与采用 | 已接入（含开机自启延迟、静默启动、关闭确认、自动启动倒计时、目录显隐、更新接管开关等），不采集延迟分钟数 |
 | T059 | `appearance_preference_changed`：主题、语言、低性能与光标 | 已接入 |
 | T060 | `appearance_package_finished`：本地外观包导入、启用与删除 | 已接入 |
 | T061 | `appearance_store_install_finished`：主题商店安装 | 已接入（浏览详情与切换版本不计数） |
@@ -74,7 +74,7 @@
 | 更新备份目录迁移 | 后端指标 `auto_mas.upgrade_backup.directory_moves`，仅记录迁移结果 | 由确认后的目录迁移入口记录，选择路径或取消不计 |
 | T069 | `replay_tool_finished`：失败录屏连接、保存与回放 | 内置工具下线期间暂停 |
 | T070 | `help_link_requested`：应用内帮助文档入口 | 已接入 |
-| T071–T084 | `adapter_setup_finished`：14 类专项配置引导与独有操作 | 已接入：MAA、SRC、HSR、General、BAAH（含推荐配置生成）、OK-WW（插件路径发现、原生配置导入；日期详配按原计划保存口径采集）、MaaEnd（原生配置导入）、Whimbox 各自实际存在的独有引导与保存入口，MaaFW 系列的项目复用继续上报，通用读写（含插件编辑器的宿主配置表单）复用 `config_write_finished` / 任务观察。手动游戏更新由专项发起普通配置任务，结果沿用任务观察，不再经过已移除的宿主维护受理事件。OK-NTE 自定义面板的私有请求由插件处理 |
+| T071–T084 | `adapter_setup_finished`：14 类专项配置引导与独有操作 | 已接入：MAA、SRC、HSR、BAAH（含推荐配置生成）、OK-WW（插件路径发现、原生配置导入；日期详配按原计划保存口径采集）、MaaEnd（原生配置导入）、Whimbox 各自实际存在的独有引导与保存入口，MaaFW 系列的项目复用继续上报，通用读写（含插件编辑器的宿主配置表单）复用 `config_write_finished` / 任务观察。手动游戏更新由专项发起普通配置任务，结果沿用任务观察，不再经过已移除的宿主维护受理事件。General 和 OK-NTE 面板的私有请求由插件处理。日志样本、授权信息和文件路径不进入遥测 |
 
 ## 扩展场景（T084 之外）
 

@@ -18,6 +18,20 @@ export type DownloadSnapshot = {
     downloaded?: number;
     total?: number;
     speed?: number;
+    display_name?: (string | null);
+    category?: string;
+    priority?: DownloadSnapshot.priority;
+    mode?: DownloadSnapshot.mode;
+    engine?: string;
+    active_mirror?: (string | null);
+    rate_limit_kbps?: number;
+    failover_count?: number;
+    resumed_bytes?: number;
+    saved_bytes?: number;
+    stage_detail?: string;
+    trace?: Array<string>;
+    owners?: Array<string>;
+    updated_at?: number;
 };
 export namespace DownloadSnapshot {
     export enum identity_type {
@@ -34,5 +48,15 @@ export namespace DownloadSnapshot {
         FAILED = 'failed',
         CANCELLING = 'cancelling',
         CANCELLED = 'cancelled',
+    }
+    export enum priority {
+        FOREGROUND = 'foreground',
+        PREFETCH = 'prefetch',
+    }
+    export enum mode {
+        FULL = 'full',
+        OTA_DELTA = 'ota_delta',
+        RANGE_ZIP = 'range_zip',
+        CACHE_HIT = 'cache_hit',
     }
 }

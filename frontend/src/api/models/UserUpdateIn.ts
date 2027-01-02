@@ -3,7 +3,6 @@
 /* tslint:disable */
 /* eslint-disable */
 import type { BAAHUserConfigInput } from './BAAHUserConfigInput';
-import type { GeneralUserConfigInput } from './GeneralUserConfigInput';
 import type { MaaEndUserConfigInput } from './MaaEndUserConfigInput';
 import type { OkNteUserConfigInput } from './OkNteUserConfigInput';
 import type { UserEntryInput } from './UserEntryInput';
@@ -19,5 +18,5 @@ export type UserUpdateIn = {
     /**
      * 账号更新数据
      */
-    data: (GeneralUserConfigInput | OkNteUserConfigInput | MaaEndUserConfigInput | BAAHUserConfigInput | UserEntryInput);
+    data: (OkNteUserConfigInput | MaaEndUserConfigInput | BAAHUserConfigInput | UserEntryInput);
 };

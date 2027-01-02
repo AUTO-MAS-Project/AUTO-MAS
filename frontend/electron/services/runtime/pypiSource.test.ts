@@ -5,7 +5,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vite-plus/test'
 import { pypiSources } from './pypiSource'
 
 const client = vi.hoisted(() => ({ run: vi.fn(), stop: vi.fn(async () => {}) }))
-vi.mock('./index', () => ({ createRuntimeClient: () => client }))
+vi.mock('./runtimeClientFactory', () => ({ createRuntimeClient: () => client }))
 
 const official = { key: 'pypi', simpleUrl: 'https://pypi.org/simple/', official: true }
 const mirror = { key: 'fast', simpleUrl: 'https://fast.test/simple/', official: false }
@@ -98,6 +98,7 @@ it('能力查询卡住时释放独立客户端，不阻塞后续撤包检查', a
   vi.useFakeTimers()
   client.run.mockReturnValueOnce(new Promise(() => {}))
   const pending = pypiSources(runtime)
+  await vi.waitFor(() => expect(client.run).toHaveBeenCalled())
   await vi.advanceTimersByTimeAsync(5_000)
   expect((await pending).metadataOrder).toHaveLength(6)
   expect(client.stop).toHaveBeenCalled()
@@ -114,10 +115,12 @@ it('冷启动和规划可合用 5 秒，后续规划超时不缓存降级结果'
     return response(command === 'version' ? { mirrorResolve: true } : plan)
   })
   const cold = pypiSources(runtime)
+  await vi.waitFor(() => expect(client.run).toHaveBeenCalled())
   await vi.advanceTimersByTimeAsync(4200)
   expect((await cold).metadataOrder[0].key).toBe('fast')
   client.run.mockReturnValueOnce(new Promise(() => {}))
   const stalled = pypiSources(runtime)
+  await vi.waitFor(() => expect(client.run).toHaveBeenCalledTimes(3))
   await vi.advanceTimersByTimeAsync(5000)
   expect(await stalled).toEqual(await pypiSources())
   client.run.mockResolvedValueOnce(response(plan))
@@ -128,4 +131,20 @@ it('冷启动和规划可合用 5 秒，后续规划超时不缓存降级结果'
     'mirror',
     'mirror',
   ])
+})
+
+it('不同根的并发规划互不覆盖，只有同一检查点在短时间内复用结果', async () => {
+  client.run.mockImplementation(async ([command]) =>
+    response(command === 'version' ? { mirrorResolve: true } : plan)
+  )
+  const checkpoint = new Map()
+  const first = pypiSources(runtime, { checkpoint })
+  const other = pypiSources({ ...runtime, appRoot: join(runtime.appRoot, 'another') })
+  await Promise.all([first, other, pypiSources(runtime, { checkpoint })])
+  const resolves = () => client.run.mock.calls.filter(([args]) => args[0] === 'mirror').length
+  expect(resolves()).toBe(2)
+  await pypiSources(runtime, { checkpoint })
+  expect(resolves()).toBe(2)
+  await pypiSources(runtime, { checkpoint: new Map() })
+  expect(resolves()).toBe(3)
 })

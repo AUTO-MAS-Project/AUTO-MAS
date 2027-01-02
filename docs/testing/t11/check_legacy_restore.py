@@ -13,7 +13,6 @@ from contextlib import chdir, closing
 from multiprocessing import get_context
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from unittest.mock import AsyncMock, patch
 
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[2]
@@ -30,33 +29,22 @@ def site_of(root: Path, managed: bool) -> Path:
     return root / "plugins/pypi/site-packages"
 
 
-async def start(managed: bool) -> dict:
+async def start() -> dict:
     from app.core import Config, Plugin
     from app.core.business_readiness import settle_business_failure
-    from app.models.config import GeneralConfig
-    from app.plugin import uv
-    from app.task.general.registration import build_config_handler
+    from app.task.builtin_registration import build_builtin_script_capabilities
 
-    Config.bind_script_config_handler(GeneralConfig, build_config_handler())
-    installs = []
-
-    async def unavailable(*args, **kwargs):
-        installs.append("install")
-        raise OSError("MaaEnd wheel unavailable")
+    for model, handler in build_builtin_script_capabilities().config_handlers:
+        Config.bind_script_config_handler(model, handler)
 
     try:
-        with (
-            patch.object(uv, "prepare_environment", AsyncMock()),
-            patch.object(uv, "install", unavailable),
-        ):
-            await Config.check_data(prepare_plugins=Plugin.initialize)
+        await Config.check_data(prepare_plugins=Plugin.initialize)
         result = {"ok": True}
     except Exception as error:
         result = {"ok": False, **settle_business_failure(error).to_health()}
     finally:
         await Plugin.shutdown()
     record = Config.plugin_registry.by_name("maaend_adapter")
-    result["installs"] = installs
     result["plugin"] = (
         None if record is None else [record.info.state.value, record.info.enabled]
     )
@@ -69,18 +57,21 @@ def child(root: Path, managed: bool, out: Path) -> None:
             del os.environ[key]
     os.environ.update(AUTO_MAS_ENV="development")
     if managed:
-        # Runtime 批次把插件装进受管 venv；受管启动只发现这个目录。
-        import site
-
-        managed_site = str(site_of(root, True))
         os.environ.update(
             AUTO_MAS_OPERATION_ID=OPERATION_ID, AUTO_MAS_APP_ROOT=str(root / "app")
         )
-        site.getsitepackages = lambda *a, **kw: [managed_site]
-        sys.path.insert(0, managed_site)
+    # 两种启动都只发现临时环境中的 wheel，避免本机插件影响撤包结果。
+    import site
+
+    installed = str(site_of(root, managed))
+    site.getsitepackages = lambda *a, **kw: [installed]
+    sys.path.insert(0, installed)
     sys.path.insert(0, str(REPO))
     with chdir(root):
-        out.write_text(json.dumps(asyncio.run(start(managed))), encoding="utf-8")
+        from tests.support.windows_startup import isolated_windows_startup
+
+        with isolated_windows_startup():
+            out.write_text(json.dumps(asyncio.run(start())), encoding="utf-8")
 
 
 def run(root: Path, managed: bool) -> dict:
@@ -135,7 +126,7 @@ def summary(result: dict) -> str:
     return f"{result['stage']} / {result['code']} {items}"
 
 
-def scenario(managed: bool, wheels: list[Path]) -> None:
+def scenario(managed: bool, wheels: list[Path], control: Path) -> None:
     mode = "managed" if managed else "ordinary"
     with TemporaryDirectory(prefix=f"automas-t11-{mode}-") as folder:
         root = Path(folder) / "user"
@@ -146,6 +137,7 @@ def scenario(managed: bool, wheels: list[Path]) -> None:
             db.execute("INSERT INTO version VALUES ('v2.2')")
         site = site_of(root, managed)
         site.mkdir(parents=True)
+        install(site, [control])
 
         def reinstall() -> None:
             remove_adapter(site)
@@ -156,25 +148,25 @@ def scenario(managed: bool, wheels: list[Path]) -> None:
             forget_adapter(root)
             install(site, wheels[:1])
 
-        # 普通启动仍走旧档升级的进程内补装，装不上时同样列出缺的专项。
+        # 对照托管已装好，缺包清单应只包含本轮移除的专项。
         first = f"{MISSING} [('maaend_adapter', 'not_installed')]"
         steps = [
             ("v2.2 旧档、MaaEnd 不在环境", lambda: None, first, "v2.2"),
-            ("补包后启动", lambda: install(site, wheels), READY, "v2.4"),
+            ("补包后启动", lambda: install(site, wheels), READY, "v2.5"),
             (
                 "迁移后撤掉适配包",
                 lambda: remove_adapter(site),
                 f"{MISSING} [('maaend_adapter', 'not_installed')]",
-                "v2.4",
+                "v2.5",
             ),
             (
                 "包在但导入失败",
                 lambda: break_adapter(site, wheels),
                 f"{MISSING} [('maaend_adapter', 'load_failed')]",
-                "v2.4",
+                "v2.5",
             ),
-            ("撤包重装", reinstall, READY, "v2.4"),
-            ("注册表无记录时补包", forget_and_reinstall, READY, "v2.4"),
+            ("撤包重装", reinstall, READY, "v2.5"),
+            ("注册表无记录时补包", forget_and_reinstall, READY, "v2.5"),
         ]
         for name, prepare, expected, version in steps:
             prepare()
@@ -207,8 +199,13 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("adapter", type=Path)
     parser.add_argument("interface", type=Path)
+    parser.add_argument("control", type=Path, help="旧档中对照托管的适配插件 wheel")
     args = parser.parse_args()
     if parse_wheel_filename(args.adapter.name)[0] != "auto-mas-maaend-adapter":
         parser.error("请提供 MaaEnd wheel")
     for managed in (False, True):
-        scenario(managed, [args.adapter.resolve(), args.interface.resolve()])
+        scenario(
+            managed,
+            [args.adapter.resolve(), args.interface.resolve()],
+            args.control.resolve(),
+        )

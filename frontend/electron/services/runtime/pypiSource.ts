@@ -1,5 +1,5 @@
-import { statSync } from 'node:fs'
-import { createRuntimeClient } from './index'
+import { stat } from 'node:fs/promises'
+import { createRuntimeClient } from './runtimeClientFactory'
 import type { RuntimeLaunchConfig } from './launchConfig'
 
 export type PypiRuntime = Pick<RuntimeLaunchConfig, 'appRoot' | 'dataRoot' | 'runtimePath'>
@@ -18,8 +18,11 @@ const fallback: Plan = {
   ],
 }
 const RESOLVE_TIMEOUT_MS = 5_000
+const PLAN_CACHE_MS = 5_000
 let capability: { file: string; supported: boolean } | undefined
-let pending: { key: string; plan: Promise<Plan> } | undefined
+const pending = new Map<string, Promise<Plan>>()
+// 仅同一启动检查点的短间隔重试复用规划。换入、回退或再次手动操作会使用新的检查点。
+const recent = new WeakMap<object, { key: string; expires: number; plan: Plan }>()
 
 function parsePlan(details: Record<string, unknown>): Plan {
   const { sources, metadataOrder, sourceState } = details
@@ -53,59 +56,79 @@ function parsePlan(details: Record<string, unknown>): Plan {
 
 async function resolvePlan(
   options: PypiRuntime & { runtimePath: string },
-  file: string
+  signal: AbortSignal,
+  checkpoint?: object
 ): Promise<Plan> {
+  const { runtimePath, appRoot, dataRoot } = options
+  const { mtimeMs, size } = await stat(runtimePath)
+  signal.throwIfAborted()
+  const file = JSON.stringify([runtimePath, mtimeMs, size])
   if (capability?.file === file && !capability.supported) return fallback
+  const key = JSON.stringify([appRoot, dataRoot, file])
+  const cached = checkpoint && recent.get(checkpoint)
+  if (cached?.key === key && cached.expires > Date.now()) return cached.plan
+
   // 独立客户端超时清理不能取消正在持锁、求解或监督后端的会话。
   const client = createRuntimeClient(options)
   const run = async (args: string[]) => {
     const result = await client.run(args)
+    signal.throwIfAborted()
     if (!result.success || result.exitCode !== 0 || result.protocolErrors.length)
       throw new Error('Runtime 发行源查询失败')
     return result.result.details
   }
-  const controller = new AbortController()
-  async function discover() {
-    if (capability?.file !== file) {
-      const version = await run(['version'])
-      controller.signal.throwIfAborted()
-      capability = { file, supported: version.mirrorResolve === true }
-      if (!capability.supported) return fallback
-    }
-    return parsePlan(await run(['mirror', 'resolve', '--kind', 'package-index']))
+  signal.addEventListener('abort', () => void client.stop(250).catch(() => {}), { once: true })
+  if (capability?.file !== file) {
+    const version = await run(['version'])
+    capability = { file, supported: version.mirrorResolve === true }
+    if (!capability.supported) return fallback
   }
-  let timer: ReturnType<typeof setTimeout> | undefined
-  const timeout = new Promise<Plan>(resolve => {
-    timer = setTimeout(() => {
-      controller.abort()
-      resolve(fallback)
-      void client.stop(250).catch(() => {})
-    }, RESOLVE_TIMEOUT_MS)
-  })
-  try {
-    return await Promise.race([discover(), timeout])
-  } finally {
-    clearTimeout(timer)
+  const plan = parsePlan(await run(['mirror', 'resolve', '--kind', 'package-index']))
+  if (checkpoint && plan !== fallback) {
+    // 冷却到期后交回 Runtime 重排，不在桌面端维护第二套排序规则。
+    const now = Date.now()
+    let expires = now + PLAN_CACHE_MS
+    for (const { cooldownUntil } of plan.metadataOrder)
+      if (cooldownUntil && cooldownUntil > now) expires = Math.min(expires, cooldownUntil)
+    recent.set(checkpoint, { key, expires, plan })
   }
+  return plan
 }
 
-/** 能力随二进制失效。仅合并同时进行的规划，重试时重新获取 Runtime 最新冷却和排序。 */
-export async function pypiSources(runtime?: PypiRuntime): Promise<Plan> {
-  if (!runtime?.runtimePath) return fallback
+export async function pypiSources(
+  runtime?: PypiRuntime,
+  {
+    deadline = Infinity,
+    checkpoint,
+    signal,
+  }: {
+    deadline?: number
+    checkpoint?: object
+    signal?: AbortSignal
+  } = {}
+): Promise<Plan> {
+  const budget = Math.min(RESOLVE_TIMEOUT_MS, Math.floor(deadline - performance.now()))
+  if (!runtime?.runtimePath || budget <= 0 || signal?.aborted) return fallback
   const { appRoot, dataRoot, runtimePath } = runtime
+  const key = JSON.stringify([appRoot, dataRoot, runtimePath])
+  const controller = new AbortController()
+  const stop = signal ? AbortSignal.any([signal, controller.signal]) : controller.signal
+  const timer = setTimeout(() => controller.abort(), budget)
+  const cancelled = new Promise<Plan>(resolve => {
+    stop.addEventListener('abort', () => resolve(fallback), { once: true })
+  })
+  // 同一根目录的并发查询只启动一组进程，后加入的调用仍受自己的剩余窗口限制。
+  const shared = pending.get(key)
   try {
-    const { mtimeMs, size } = statSync(runtimePath)
-    const file = JSON.stringify([runtimePath, mtimeMs, size])
-    const key = JSON.stringify([appRoot, dataRoot, file])
-    if (pending?.key === key) return pending.plan
-    const plan = resolvePlan({ appRoot, dataRoot, runtimePath }, file)
-      .catch(() => fallback)
-      .finally(() => {
-        if (pending?.plan === plan) pending = undefined
-      })
-    pending = { key, plan }
-    return plan
-  } catch {
-    return fallback
+    if (shared) return await Promise.race([shared, cancelled])
+    const plan = resolvePlan({ appRoot, dataRoot, runtimePath }, stop, checkpoint).catch(
+      () => fallback
+    )
+    const bounded = Promise.race([plan, cancelled])
+    pending.set(key, bounded)
+    return await bounded
+  } finally {
+    clearTimeout(timer)
+    if (!shared) pending.delete(key)
   }
 }

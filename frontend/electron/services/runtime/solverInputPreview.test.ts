@@ -1,5 +1,6 @@
 import { afterEach, expect, it, vi } from 'vite-plus/test'
 import { readReleaseMetadata } from './solverInputPreview'
+import * as preview from './startupPreview'
 
 const exec = vi.hoisted(() => vi.fn())
 vi.mock('node:child_process', () => ({ execFile: exec }))
@@ -24,7 +25,10 @@ const source = {
     },
   ],
 }
-afterEach(() => vi.unstubAllGlobals())
+afterEach(() => {
+  vi.unstubAllGlobals()
+  vi.restoreAllMocks()
+})
 
 function revoked(url: string, versions = ['1.0', '2.0']) {
   const name = url.replace(/\/$/, '').split('/').at(-1)!
@@ -70,12 +74,13 @@ it('部分撤包查询失败时保留已确认的排除项并返回 YANK_QUERY_I
     url.includes('/simple/plugin-x/') ? new Response('secret', { status: 503 }) : revoked(url)
   )
   const state = { excludedVersions: { installed: ['0.9'] } }
-  const error = await readReleaseMetadata(
-    source,
-    state,
-    { checkYanks: true, requestedInstalls: [{ packageName: 'plugin-x', version: '2.0' }] },
-    new AbortController().signal
-  )
+  const options = {
+    checkYanks: true,
+    requestedInstalls: [{ packageName: 'plugin-x', version: '2.0' }],
+    retry: { confirmed: new Map<string, 'ok' | 'yanked'>() },
+  }
+  const signal = new AbortController().signal
+  const error = await readReleaseMetadata(source, state, options, signal)
   expect(error).toMatchObject({
     code: 'YANK_QUERY_INCOMPLETE',
     queryIncomplete: true,
@@ -90,7 +95,38 @@ it('部分撤包查询失败时保留已确认的排除项并返回 YANK_QUERY_I
     excludedVersions: { installed: ['0.9', '1.0'] },
     yanksStatus: 'incomplete',
   })
+  const recovered = vi.fn(
+    async () => new Response('<a href="plugin_x-2.0-py3-none-any.whl">whl</a>')
+  )
+  vi.stubGlobal('fetch', recovered)
+  expect(await readReleaseMetadata(source, state, options, signal)).toBeUndefined()
+  expect(recovered).toHaveBeenCalledTimes(1)
+  expect(state).toMatchObject({
+    yanksChecked: true,
+    yanksStatus: 'yanked',
+    excludedVersions: { installed: ['0.9', '1.0'] },
+  })
 })
+
+it.each(['pypi.org', 'mirrors.huaweicloud.com'])(
+  '同一版本的暂时失败来自 %s 时，其他镜像缺版本不应盖掉重试依据',
+  async host => {
+    vi.stubGlobal('fetch', async (url: string) => {
+      if (new URL(url).hostname === host) return new Response(null, { status: 503 })
+      if (url.includes('aliyun')) return revoked(url, ['0.9'])
+      return new Response(null, { status: 404 })
+    })
+    const error = await readReleaseMetadata(
+      source,
+      { excludedVersions: {} },
+      { checkYanks: true },
+      new AbortController().signal
+    )
+    expect(error?.queryIssues).toEqual([
+      { packageName: 'installed', version: '1.0', reason: 'http_error', httpStatus: 503 },
+    ])
+  }
+)
 
 it('撤包超时、断网、404 与无效响应均返回未查清', async () => {
   vi.stubGlobal(
@@ -173,3 +209,27 @@ it('运行中按业务快照和新锁的不同版本合并为单次包查询，�
     vi.unstubAllGlobals()
   }
 })
+
+it.each(['EBUSY', 'EAGAIN'])(
+  '受管重试向上透传本地 %s，同时失败时保留清单与登记错误',
+  async code => {
+    const local = Object.assign(new Error('busy'), { code })
+    vi.spyOn(preview, 'readLocalPackages').mockRejectedValue(local)
+    const options = { checkYanks: true, retry: { confirmed: new Map<string, 'ok' | 'yanked'>() } }
+    const signal = new AbortController().signal
+    await expect(
+      readReleaseMetadata(source, { excludedVersions: {} }, options, signal)
+    ).rejects.toBe(local)
+    vi.stubGlobal('fetch', async () => new Response(null, { status: 503 }))
+    const failure = await readReleaseMetadata(
+      source,
+      { excludedVersions: {} },
+      { ...options, catalogTarget: { appVersion: 'v9.0.0' } },
+      signal
+    )
+    expect(failure).toMatchObject({
+      code: 'RELEASE_CATALOG_UNAVAILABLE',
+      queryIssues: [{ reason: 'http_error', httpStatus: 503 }, { reason: 'invalid_registry' }],
+    })
+  }
+)

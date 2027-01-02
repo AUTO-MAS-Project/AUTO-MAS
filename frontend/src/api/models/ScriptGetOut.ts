@@ -4,7 +4,6 @@
 /* eslint-disable */
 import type { BAAHConfig } from './BAAHConfig';
 import type { ConfigEditorContext } from './ConfigEditorContext';
-import type { GeneralConfig } from './GeneralConfig';
 import type { MaaEndConfig } from './MaaEndConfig';
 import type { OkNteConfig } from './OkNteConfig';
 import type { ScriptEntry } from './ScriptEntry';
@@ -31,5 +30,5 @@ export type ScriptGetOut = {
     /**
      * 托管数据字典, key来自于index列表的uid
      */
-    data: Record<string, (GeneralConfig | OkNteConfig | MaaEndConfig | BAAHConfig | ScriptEntry)>;
+    data: Record<string, (OkNteConfig | MaaEndConfig | BAAHConfig | ScriptEntry)>;
 };

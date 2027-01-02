@@ -6,6 +6,7 @@ import asyncio
 import sys
 import time
 from contextlib import ExitStack, asynccontextmanager
+from datetime import datetime, timedelta, timezone
 from contextvars import Context, copy_context
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -29,6 +30,7 @@ from app.models.task import (
     TaskItem,
     TaskMode,
     TaskScriptItem,
+    TaskTriggerReason,
     current_task_info,
 )
 from app.plugin.base.game import DeviceHandle
@@ -63,6 +65,7 @@ class ScriptExpander(TaskBase):
         """绑定 L2 任务与调度器，建立历史、恢复和预下载会话，并初始化新旧专项执行与锁状态。"""
         super().__init__()
         self.task_info = info
+        self.skip_countdown = asyncio.Event()
         self.target_id: str | None = None
         self.dispatcher = dispatcher
         self.context = TaskContext()
@@ -162,9 +165,35 @@ class ScriptExpander(TaskBase):
         finally:
             current_task_info.reset(task_token)
 
+    async def _wait_for_countdown(self, seconds: int) -> None:
+        info = self.task_info
+        # L1 已受理本轮。截止时间只供任务树展示，实际等待用单调时钟。
+        deadline = asyncio.get_running_loop().time() + seconds
+        info.current.countdown_deadline = datetime.now(timezone.utc) + timedelta(
+            seconds=seconds
+        )
+        try:
+            await info.commit()
+            try:
+                async with asyncio.timeout_at(deadline):
+                    await self.skip_countdown.wait()
+            except TimeoutError:
+                pass
+        finally:
+            info.current.countdown_deadline = None
+            await info.commit()
+        if self.cancelled or self.stop_requested:
+            raise asyncio.CancelledError
+
     async def _run_task(self) -> None:
         """启动任务公共准备与预下载，依次调度脚本节点，并根据执行结果设置本次任务状态。"""
         info = self.task_info
+        if (
+            info.mode == TaskMode.AUTO_PROXY
+            and info.info.trigger != TaskTriggerReason.MANUAL
+            and (seconds := Config.setting.Function.AutoStartCountdown)
+        ):
+            await self._wait_for_countdown(seconds)
         await info.set_state(status="running")
         if info.mode == TaskMode.AUTO_PROXY:
             if (info.execution.script_before or info.execution.script_after) and any(

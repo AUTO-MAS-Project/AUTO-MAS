@@ -19,6 +19,7 @@
 
 import uuid
 from typing import (
+    Any,
     Dict,
     List,
     Optional,
@@ -29,6 +30,7 @@ from fastapi import APIRouter, Body, Depends, HTTPException
 from pydantic import (
     BaseModel,
     Field,
+    RootModel,
     SerializeAsAny,
     SkipValidation,
     ValidationError,
@@ -38,6 +40,7 @@ import app.models.config as _config_models
 from app.api._config_editors import (
     FrontendWriteGuard,
     config_editor_context,
+    config_read_data,
     config_update_data,
     config_update_result,
     require_frontend_activation,
@@ -62,12 +65,6 @@ BAAHUserConfig = ConfigPayload[_config_models.BAAHUserConfig]
 BAAHUserConfigInput = ConfigInput[_config_models.BAAHUserConfig]
 
 
-GeneralUserConfig = ConfigPayload[_config_models.GeneralUserConfig]
-
-
-GeneralUserConfigInput = ConfigInput[_config_models.GeneralUserConfig]
-
-
 MaaEndUserConfig = ConfigPayload[_config_models.MaaEndUserConfig]
 
 
@@ -82,20 +79,7 @@ OkNteUserConfigInput = ConfigInput[_config_models.OkNteUserConfig]
 
 class UserIndexItem(BaseModel):
     uid: str = Field(..., description="唯一标识符")
-    type: str = Field(
-        json_schema_extra={
-            "enum": [
-                "GeneralUserConfig",
-                "OkwwUserConfig",
-                "OkNteUserConfig",
-                "MaaEndUserConfig",
-                "HSRUserConfig",
-                "BAAHUserConfig",
-            ]
-        },
-        default=...,
-        description="配置类型",
-    )
+    type: str = Field(..., description="插件注册的账号类型")
 
 
 class UserConfigDirIn(UserInBase):
@@ -118,7 +102,6 @@ class UserGetOut(DeclarativeConfigGetOut):
         str,
         Union[
             SerializeAsAny[BaseModel],
-            GeneralUserConfig,
             OkNteUserConfig,
             MaaEndUserConfig,
             BAAHUserConfig,
@@ -134,7 +117,6 @@ class UserCreateOut(OutBase):
     userId: str = Field(..., description="账号ID")
     data: Union[
         SerializeAsAny[BaseModel],
-        GeneralUserConfig,
         OkNteUserConfig,
         MaaEndUserConfig,
         BAAHUserConfig,
@@ -146,7 +128,6 @@ class UserUpdateIn(UserInBase):
     data: SkipValidation[
         Union[
             SerializeAsAny[BaseModel],
-            GeneralUserConfigInput,
             OkNteUserConfigInput,
             MaaEndUserConfigInput,
             BAAHUserConfigInput,
@@ -180,7 +161,7 @@ async def get_user(user: UserGetIn = Body(...)) -> UserGetOut:
             config_editor_context(user_configs[user.userId]) if user.userId else None
         )
         data = {
-            uid: ConfigPayload[type(user_configs[uuid.UUID(uid)])](**cfg)
+            uid: config_read_data(user_configs[uuid.UUID(uid)], cfg)
             for uid, cfg in data.items()
         }
     except Exception as e:
@@ -240,16 +221,14 @@ async def add_user(user: UserCreateIn = Body(...)) -> UserCreateOut:
         uid, config = await Config.add_user(
             user.scriptId, native_defaults=True, first_only=user.firstOnly
         )
-        data = ConfigPayload[type(config)](
-            **config.model_dump(context={"audience": "api"})
-        )
+        data = config_read_data(config)
     except FileNotFoundError as e:
         return UserCreateOut(
             code=409,
             status="error",
             message=str(e),
             userId="",
-            data=GeneralUserConfig(**{}),
+            data=RootModel[dict[str, Any]]({}),
         )
     except Exception as e:
         logger.opt(exception=True).warning(f"add_user失败: {type(e).__name__}: {e}")
@@ -258,7 +237,7 @@ async def add_user(user: UserCreateIn = Body(...)) -> UserCreateOut:
             status="error",
             message=f"{type(e).__name__}: {str(e)}",
             userId="",
-            data=GeneralUserConfig(**{}),
+            data=RootModel[dict[str, Any]]({}),
         )
     return UserCreateOut(userId=str(uid), data=data)
 

@@ -1,11 +1,3 @@
-.user-drag .user-drag-handle {
-  cursor: grabbing !important;
-}
-
-.user-drag .user-drag-handle * {
-  cursor: grabbing !important;
-}
-
 .user-item {
   display: flex;
   align-items: center;
@@ -19,28 +11,6 @@
 /* 行很宽，悬停时整行提亮，从左边的信息看到右边的操作不串行 */
 .user-item:hover {
   background: var(--ant-color-fill-quaternary);
-}
-
-.user-drag-handle {
-  width: 16px;
-  height: 20px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  color: var(--ant-color-text-tertiary);
-  background: transparent;
-  border: none;
-  cursor: move;
-  flex-shrink: 0;
-  user-select: none;
-}
-
-.user-drag-handle:active {
-  cursor: move;
-}
-
-.user-drag-handle:hover .script-drag-dots {
-  opacity: 0.85;
 }
 
 .user-item:last-child {
@@ -104,21 +74,6 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-
-.clickable-tag {
-  margin: 0;
-  font-size: 11px;
-  font-weight: 500;
-  border-radius: 4px;
-  color: var(--ant-color-primary);
-  background: var(--ant-color-primary-bg);
-  border: 1px solid var(--ant-color-primary-border);
-}
-
-.clickable-tag {
-  cursor: pointer;
-  user-select: none;
 }
 
 /* 仅压暗已禁用账号的信息，保留操作按钮的可读性 */

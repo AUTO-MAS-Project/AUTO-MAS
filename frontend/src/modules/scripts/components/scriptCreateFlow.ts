@@ -1,12 +1,14 @@
-import type { ShareTemplateItem } from '@/modules/scripts/useTemplateApi'
 import type { ProjectSourceItem } from '@/core/plugins/useMaaFWEmbeddedApi'
 import { fallbackLocales, i18n } from '@/core/i18n'
 import { isMaaFWFamily, type MaaFWFamilyType } from '@/core/scripts/maafwFamily'
 import type { ScriptType } from '@/core/scripts/script'
 import type { PluginScriptTypes } from '@/core/plugins/pluginScriptTypes'
-import { SCRIPT_METADATA, type ScriptMetadata } from '@/core/scripts/scriptMetadata'
+import {
+  DEFAULT_SCRIPT_ICON,
+  SCRIPT_METADATA,
+  type ScriptMetadata,
+} from '@/core/scripts/scriptMetadata'
 
-export type ConfigMode = 'template' | 'custom'
 /** MFW 家族新建时项目从哪来：进引导页选目录导入，还是直接复用已有脚本的副本 */
 export type MfwSourceMode = 'new' | 'reuse'
 export type CreateStepKey = 'type' | 'config'
@@ -14,7 +16,6 @@ export type CreateStepKey = 'type' | 'config'
 /** 由 MaaFW 引擎运行的类型（看适配条目上的家族标记，类型最终由项目决定） */
 export type MfwFamilyType = MaaFWFamilyType
 export const isMfwFamily = (type: ScriptType): type is MfwFamilyType => isMaaFWFamily(type)
-type ScriptTypeGroup = 'all' | 'specialized' | 'general'
 
 export interface ScriptTypeOption {
   value: ScriptType
@@ -22,13 +23,7 @@ export interface ScriptTypeOption {
   description: string
   /** 搜索别名。刻意保留中文：译成英文中文用户就搜不到了，英文用户用 latin 别名一样能命中 */
   keywords: string[]
-  group: Exclude<ScriptTypeGroup, 'all'>
   icon: string
-}
-
-export interface TemplateRequest {
-  page: number
-  keyword: string
 }
 
 interface CreateStep {
@@ -38,8 +33,6 @@ interface CreateStep {
 
 interface CreateRequestState {
   type: ScriptType
-  configMode: ConfigMode
-  template: ShareTemplateItem | null
   mfwSourceMode?: MfwSourceMode
   mfwSourceScriptId?: string | null
 }
@@ -48,13 +41,11 @@ export type ScriptCreateRequest =
   | { kind: 'new'; type: ScriptType }
   /** 同一个 MFW 项目再建一个脚本：建好后从 sourceScriptId 的副本克隆，不再选目录 */
   | { kind: 'mfw-reuse'; type: MfwFamilyType; sourceScriptId: string }
-  | { kind: 'general-custom' }
-  | { kind: 'general-template'; template: ShareTemplateItem }
 
-// 尚未插件化的类型继续沿用宿主资料；已登记插件的卡片完全取注册表。
-const builtinOptions = (
-  Object.entries(SCRIPT_METADATA) as Array<[string, Omit<ScriptMetadata, 'routeTitles'>]>
-).sort(([, left], [, right]) => (left.createOrder ?? Infinity) - (right.createOrder ?? Infinity))
+// 已有插件声明的类型使用注册信息，其余内置类型沿用静态资料。
+const builtinOptions = (Object.entries(SCRIPT_METADATA) as Array<[string, ScriptMetadata]>).sort(
+  ([, left], [, right]) => (left.createOrder ?? Infinity) - (right.createOrder ?? Infinity)
+)
 
 export function getScriptTypeOptions(
   enabled: readonly string[],
@@ -65,7 +56,7 @@ export function getScriptTypeOptions(
   const locales = fallbackLocales(locale.value)
   const translateIfPresent = (key: string) =>
     locales.some(loc => te(key, loc)) ? t(key) : undefined
-  const options = builtinOptions.flatMap(([value, { create, label, logo }]) =>
+  const options: ScriptTypeOption[] = builtinOptions.flatMap(([value, { create, label, logo }]) =>
     create && enabled.includes(value) && !plugins.byScriptKey.has(value)
       ? [
           {
@@ -73,7 +64,6 @@ export function getScriptTypeOptions(
             title: translateIfPresent(create.titleKey) ?? label,
             description: translateIfPresent(create.descriptionKey) ?? '',
             keywords: create.keywords,
-            group: create.group,
             icon: plugins.byScriptKey.get(value)?.iconSrc ?? logo,
           },
         ]
@@ -92,8 +82,7 @@ export function getScriptTypeOptions(
       title: displayName,
       description,
       keywords: keywords ?? [scriptKey],
-      group: 'specialized',
-      icon: iconSrc ?? SCRIPT_METADATA.General.logo,
+      icon: iconSrc ?? DEFAULT_SCRIPT_ICON,
     })
   }
   return options
@@ -153,9 +142,7 @@ export const buildMfwReuseChoices = (
 
 export const buildCreateSteps = ({ type }: Pick<CreateRequestState, 'type'>): CreateStep[] => {
   const steps: CreateStep[] = [{ key: 'type', titleKey: 'core.scripts.create.step.type' }]
-  if (type === 'General') {
-    steps.push({ key: 'config', titleKey: 'core.scripts.create.step.config' })
-  } else if (isMfwFamily(type)) {
+  if (isMfwFamily(type)) {
     steps.push({ key: 'config', titleKey: 'core.scripts.create.step.mfwSource' })
   }
   return steps
@@ -168,26 +155,13 @@ export const filterScriptTypeOptions = (options: ScriptTypeOption[], keyword: st
   )
 }
 
-export const splitScriptTypeOptions = <T extends Pick<ScriptTypeOption, 'group'>>(
-  options: T[]
-) => ({
-  specialized: options.filter(option => option.group === 'specialized'),
-  general: options.filter(option => option.group === 'general'),
-})
-
 export const buildCreateRequest = (state: CreateRequestState): ScriptCreateRequest | null => {
   if (isMfwFamily(state.type) && state.mfwSourceMode === 'reuse') {
     return state.mfwSourceScriptId
       ? { kind: 'mfw-reuse', type: state.type, sourceScriptId: state.mfwSourceScriptId }
       : null
   }
-  if (state.type !== 'General') {
-    return { kind: 'new', type: state.type }
-  }
-  if (state.configMode === 'custom') {
-    return { kind: 'general-custom' }
-  }
-  return state.template ? { kind: 'general-template', template: state.template } : null
+  return { kind: 'new', type: state.type }
 }
 
 /**

@@ -10,7 +10,7 @@ from importlib import import_module
 from pathlib import Path
 from types import SimpleNamespace
 from typing import TYPE_CHECKING
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 from .errors import SessionUnsupported
 from .protocol import VERSION, Frame, Reader, Writer, encode, receive, terminal
@@ -280,9 +280,14 @@ async def execute(
                 script.info.params.get(PREFETCH_PATHS_KEY, {})
             )
         )
-        ticket, device = await acquire_configured_device(
-            entry, subscriber_id=_task.uid, usage=script.info.name
-        )
+        device = None
+        if game := request["game"]:
+            ticket, device = await acquire_configured_device(
+                entry,
+                subscriber_id=_task.uid,
+                usage=script.info.name,
+                reserved=(UUID(game["uid"]), UUID(game["device_id"])),
+            )
         on_stop_requested = None
 
         async def run_expander() -> UserExpander:
@@ -305,22 +310,25 @@ async def execute(
                 expander.cancelled = True
             return expander
 
+        from .child_session.taskbar_guard import monitor
+
         run = asyncio.create_task(run_expander())
         stop = asyncio.create_task(bridge.stop.wait())
         try:
-            done, _ = await asyncio.wait(
-                [run, stop], return_when=asyncio.FIRST_COMPLETED
-            )
-            if run not in done:
-                if on_stop_requested:
-                    on_stop_requested()
-                # 检查本身可能写配置。先取消持有宿主执行入口的任务，避免相互等待。
-                if config_client.holds_execution_gate():
-                    run.cancel()
-                await scope.run_checks()
-                if not run.done() and not run.cancelling():
-                    run.cancel()
-            expander = await run
+            with monitor(os.name == "nt", log):
+                done, _ = await asyncio.wait(
+                    [run, stop], return_when=asyncio.FIRST_COMPLETED
+                )
+                if run not in done:
+                    if on_stop_requested:
+                        on_stop_requested()
+                    # 检查本身可能写配置。先取消持有宿主执行入口的任务，避免相互等待。
+                    if config_client.holds_execution_gate():
+                        run.cancel()
+                    await scope.run_checks()
+                    if not run.done() and not run.cancelling():
+                        run.cancel()
+                expander = await run
         finally:
             stop.cancel()
             if not run.done():

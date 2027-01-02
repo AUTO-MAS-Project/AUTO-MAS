@@ -6,11 +6,7 @@ import SelectableOptionCard from '@/core/ui/SelectableOptionCard.vue'
 import SelectableOptionList from '@/core/ui/SelectableOptionList.vue'
 import NoData from '@/shared/ui/NoData.vue'
 import ApiRetryAlert from '@/shared/ui/ApiRetryAlert.vue'
-import {
-  filterScriptTypeOptions,
-  splitScriptTypeOptions,
-  type ScriptTypeOption,
-} from './scriptCreateFlow'
+import { filterScriptTypeOptions, type ScriptTypeOption } from './scriptCreateFlow'
 
 const props = defineProps<{ options: ScriptTypeOption[]; loading: boolean; error: string | null }>()
 const selectedType = defineModel<string>({ required: true })
@@ -18,7 +14,6 @@ const emit = defineEmits<{ retry: [] }>()
 const { t } = useI18n()
 const typeKeyword = ref('')
 const filteredTypes = computed(() => filterScriptTypeOptions(props.options, typeKeyword.value))
-const typeSections = computed(() => splitScriptTypeOptions(filteredTypes.value))
 const clearTypeFilters = () => {
   // 清空类型搜索，重新展示全部可创建类型。
   typeKeyword.value = ''
@@ -39,46 +34,21 @@ const clearTypeFilters = () => {
         </a-input>
       </div>
       <SelectableOptionList v-if="filteredTypes.length" v-model="selectedType">
-        <section v-if="typeSections.general.length" class="type-section">
-          <div class="type-section-heading">
-            <span class="type-section-title">{{ t('core.scripts.create.groupGeneral') }}</span>
-          </div>
-          <div class="type-grid">
-            <SelectableOptionCard
-              v-for="option in typeSections.general"
-              :key="option.value"
-              :value="option.value"
-              :title="option.title"
-              :description="option.description"
-              :selected="selectedType === option.value"
-              radio-position="end"
-            >
-              <template #icon>
-                <img :src="option.icon" :alt="option.title" class="selectable-option-image" />
-              </template>
-            </SelectableOptionCard>
-          </div>
-        </section>
-        <section v-if="typeSections.specialized.length" class="type-section specialized-section">
-          <div class="type-section-heading">
-            <span class="type-section-title">{{ t('core.scripts.create.groupSpecialized') }}</span>
-          </div>
-          <div class="type-grid">
-            <SelectableOptionCard
-              v-for="option in typeSections.specialized"
-              :key="option.value"
-              :value="option.value"
-              :title="option.title"
-              :description="option.description"
-              :selected="selectedType === option.value"
-              radio-position="end"
-            >
-              <template #icon>
-                <img :src="option.icon" :alt="option.title" class="selectable-option-image" />
-              </template>
-            </SelectableOptionCard>
-          </div>
-        </section>
+        <div class="type-grid">
+          <SelectableOptionCard
+            v-for="option in filteredTypes"
+            :key="option.value"
+            :value="option.value"
+            :title="option.title"
+            :description="option.description"
+            :selected="selectedType === option.value"
+            radio-position="end"
+          >
+            <template #icon>
+              <img :src="option.icon" :alt="option.title" class="selectable-option-image" />
+            </template>
+          </SelectableOptionCard>
+        </div>
       </SelectableOptionList>
       <NoData v-else-if="!loading" :description="t('core.scripts.create.noTypeMatch')">
         <a-button @click="clearTypeFilters">{{ t('core.scripts.clearSearch') }}</a-button>
@@ -96,37 +66,6 @@ const clearTypeFilters = () => {
   width: 100%;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 10px;
-}
-
-.type-sections {
-  display: flex;
-  width: 100%;
-  flex-direction: column;
-  gap: 18px;
-}
-
-.type-section-heading {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  margin-bottom: 8px;
-}
-
-.type-section-title {
-  color: var(--ant-color-text);
-  font-size: 13px;
-  font-weight: 600;
-}
-
-.type-section-count,
-.type-section-hint {
-  color: var(--ant-color-text-tertiary);
-  font-size: 11px;
-}
-
-.specialized-section {
-  padding-top: 14px;
-  border-top: 1px solid var(--ant-color-border-secondary);
 }
 
 @media (max-width: 760px) {

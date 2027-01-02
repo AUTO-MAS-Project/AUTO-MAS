@@ -1,26 +1,14 @@
 <template>
-  <section
+  <SectionCard
     v-if="row"
-    class="config-section app-page-section"
-    :class="{ 'config-section--collapsed': !expanded }"
+    class="config-section"
+    collapsible="header"
+    v-model:collapsed="collapsed"
+    :title="title"
+    :subtitle="configSummary"
   >
-    <header class="config-header" @click="toggleExpanded">
-      <div
-        class="config-header-title"
-        role="button"
-        tabindex="0"
-        :aria-expanded="expanded"
-        @keydown.enter.prevent="toggleExpanded"
-        @keydown.space.prevent="toggleExpanded"
-      >
-        <span class="collapse-chevron" aria-hidden="true">
-          <DownOutlined v-if="expanded" />
-          <RightOutlined v-else />
-        </span>
-        <h3>{{ title }}</h3>
-        <span v-if="configSummary" class="config-summary">{{ configSummary }}</span>
-      </div>
-      <a-space v-if="locked || dirty" wrap @click.stop>
+    <template v-if="locked || dirty" #actions>
+      <a-space wrap>
         <StatusChip v-if="locked" tone="processing">{{ t('core.games.inUse') }}</StatusChip>
         <a-button v-if="dirty" :disabled="saving" @click="resetDraft">
           {{ t('core.emulator.cancel') }}
@@ -35,17 +23,15 @@
           {{ t('core.emulator2.save') }}
         </a-button>
       </a-space>
-    </header>
-
-    <div v-if="expanded" class="config-form-body">
-      <DeclarativeForm
-        v-bind="form"
-        @action="(group, hint) => group === 'action' && emit('action', hint)"
-        @update:value="changeField"
-        @update:options-invalid="optionsInvalid = $event"
-      />
-    </div>
-  </section>
+    </template>
+    <DeclarativeForm
+      v-if="!collapsed"
+      v-bind="form"
+      @action="(group, hint) => group === 'action' && emit('action', hint)"
+      @update:value="changeField"
+      @update:options-invalid="optionsInvalid = $event"
+    />
+  </SectionCard>
 
   <AppModal
     v-else
@@ -86,8 +72,7 @@
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { message } from 'ant-design-vue'
-import { DownOutlined, RightOutlined } from '@ant-design/icons-vue'
-import { AppModal, StatusChip } from '@/shared/ui'
+import { AppModal, SectionCard, StatusChip } from '@/shared/ui'
 import FieldLabelWithHint from '@/shared/ui/FieldLabelWithHint.vue'
 import DeclarativeForm from '@/plugin-panel/declarative/DeclarativeForm.vue'
 import { declarativeGroups, declarativeValues } from '@/plugin-panel/declarative/declarativeLayout'
@@ -118,7 +103,7 @@ const { t, te, locale } = useI18n()
 const api = useGamesApi()
 const selectedType = ref('')
 const saving = ref(false)
-const expanded = ref(false)
+const collapsed = ref(true)
 const adapter = computed(
   () => props.row?.type ?? props.types.find(item => item.type === selectedType.value)
 )
@@ -176,17 +161,13 @@ const dirty = computed(
   () => edited.value || (!props.row && selectedType.value !== (props.types[0]?.type ?? ''))
 )
 
-function toggleExpanded() {
-  expanded.value = !expanded.value
-}
-
 // 同一目标回读只更新底稿，不重建表单。切换目标或新建时切换插件才丢弃旧草稿。
 watch(
   [() => props.open, () => props.row?.uid],
   ([open]) => {
     if (open) {
       selectedType.value = props.types[0]?.type ?? ''
-      expanded.value = false
+      collapsed.value = true
       resetDraft()
     }
   },
@@ -263,57 +244,5 @@ async function save() {
   display: grid;
   gap: 8px;
   margin-bottom: 24px;
-}
-
-.config-section {
-  padding: 14px 16px;
-}
-
-.config-section--collapsed {
-  padding: 11px 16px;
-}
-
-.config-header {
-  display: flex;
-  align-items: center;
-  min-height: 32px;
-  justify-content: space-between;
-  flex-wrap: wrap;
-  gap: 10px;
-  cursor: pointer;
-  user-select: none;
-}
-
-.config-header-title {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 8px;
-  min-width: 0;
-}
-
-.collapse-chevron {
-  display: inline-flex;
-  align-items: center;
-  font-size: 11px;
-  color: var(--ant-color-text-secondary);
-}
-
-.config-header-title h3 {
-  margin: 0;
-  font-size: 14px;
-  font-weight: 600;
-  color: var(--ant-color-text);
-}
-
-.config-summary {
-  font-size: 12px;
-  color: var(--ant-color-text-secondary);
-}
-
-.config-form-body {
-  margin-top: 14px;
-  padding-top: 14px;
-  border-top: 1px solid var(--ant-color-border-secondary);
 }
 </style>

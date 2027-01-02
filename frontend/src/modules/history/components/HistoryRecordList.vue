@@ -24,21 +24,19 @@
       </div>
 
       <div v-else class="records-scroll">
-        <div
+        <a-button
+          type="text"
+          block
+          :aria-pressed="selectedIndex === index"
           v-for="(record, index) in records"
           :key="record.id"
           class="record-item"
-          :class="{
-            active: selectedIndex === index,
-            success: record.status === 'success',
-            skip: record.status === 'skipped' || record.status === 'cancelled',
-            error: record.status === 'error',
-          }"
+          :class="{ active: selectedIndex === index }"
           @click="$emit('select', index, record)"
         >
-          <div class="record-status-bar" :class="statusClass(record.status)" />
-          <div class="record-content">
-            <div class="record-main">
+          <span class="record-status-bar" :class="statusClass(record.status)" />
+          <span class="record-content">
+            <span class="record-main">
               <span class="record-time">{{ formatRecordTime(record.time) }}</span>
               <a-tag :color="statusTagColor(record.status)" size="small" class="status-tag">
                 <CheckCircleOutlined v-if="record.status === 'success'" />
@@ -48,8 +46,8 @@
                 <CloseCircleOutlined v-else />
                 {{ record.message || t(statusLabelKey(record.status)) }}
               </a-tag>
-            </div>
-            <div class="record-file">
+            </span>
+            <span class="record-file">
               {{ record.script_name }}
               <span v-if="record.storage_error_count">
                 ·
@@ -57,10 +55,10 @@
                   t('core.history.storageWarningCount', { count: record.storage_error_count })
                 }}</span
               >
-            </div>
-          </div>
+            </span>
+          </span>
           <RightOutlined v-if="selectedIndex === index" class="record-arrow" />
-        </div>
+        </a-button>
       </div>
     </div>
   </div>
@@ -100,10 +98,10 @@ const formatRecordTime = (date: string) => formatHistoryDateTime(date)
 .record-list-panel {
   display: flex;
   flex-direction: column;
-  background: var(--app-appearance-surface-bg, var(--app-surface-panel));
-  border-radius: var(--app-radius-card, 12px);
-  border: 1px solid var(--app-page-surface-border-color, var(--app-border));
-  box-shadow: var(--app-page-surface-shadow, var(--app-shadow-island));
+  background: var(--ant-color-bg-container);
+  border-radius: 12px;
+  border: 1px solid var(--ant-color-border-secondary);
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.04);
   overflow: hidden;
   flex: 1;
   min-height: 200px;
@@ -176,21 +174,14 @@ const formatRecordTime = (date: string) => formatHistoryDateTime(date)
   gap: 12px;
   padding: 12px;
   margin-bottom: 6px;
-  border-radius: 10px;
-  cursor: pointer;
-  transition: all 0.2s ease;
-  background: var(--ant-color-fill-quaternary);
+  height: auto;
+  text-align: left;
   position: relative;
   overflow: hidden;
 }
 
 .record-item:last-child {
   margin-bottom: 0;
-}
-
-.record-item:hover {
-  background: var(--ant-color-fill-tertiary);
-  transform: translateX(2px);
 }
 
 .record-item.active {
@@ -250,6 +241,7 @@ const formatRecordTime = (date: string) => formatHistoryDateTime(date)
 }
 
 .record-file {
+  display: block;
   font-size: 11px;
   color: var(--ant-color-text-secondary);
   white-space: nowrap;

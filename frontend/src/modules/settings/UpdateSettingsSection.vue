@@ -4,9 +4,8 @@ import { computed, ref } from 'vue'
 import type { GlobalConfig } from '@/api'
 import type { RadioChangeEvent } from 'ant-design-vue/es/radio/interface'
 import type { SettingChangeHandler } from '@/core/config/settings'
-import FluxdownSection from '@/modules/settings/FluxdownSection.vue'
 import MirrorCdkSettings from './components/MirrorCdkSettings.vue'
-import { CloudDownloadOutlined, DownloadOutlined, SyncOutlined } from '@ant-design/icons-vue'
+import { CloudDownloadOutlined, SyncOutlined } from '@ant-design/icons-vue'
 import SectionCard from '@/shared/ui/SectionCard.vue'
 import SettingRow from '@/shared/ui/SettingRow.vue'
 import StatusChip from '@/shared/ui/StatusChip.vue'
@@ -16,7 +15,6 @@ import { formatConfigDate, serializeConfigTime } from '@/core/runtime/configDate
 
 const { t } = useI18n()
 const checkingUpdate = ref(false)
-const emit = defineEmits<{ fluxdownInstalled: [] }>()
 
 const { settings, handleSettingChange, checkUpdate } = defineProps<{
   settings: GlobalConfig
@@ -200,15 +198,6 @@ const handleCheckUpdate = async () => {
         @change="handleGithubMirrorChange"
       />
     </SettingRow>
-  </SectionCard>
-
-  <!-- 下载与安装：更新包的下载方式与断点续传 -->
-  <SectionCard :title="t('core.setting.others.downloadSection')" :icon="DownloadOutlined">
-    <FluxdownSection
-      :settings="settings"
-      :handle-setting-change="handleSettingChange"
-      @installed="emit('fluxdownInstalled')"
-    />
   </SectionCard>
 </template>
 

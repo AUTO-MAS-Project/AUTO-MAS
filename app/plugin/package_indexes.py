@@ -55,6 +55,8 @@ def index_candidates() -> list[str]:
                 address = address.ipv4_mapped
             if address.is_loopback:
                 continue
+        # 只规范化协议和主机，保留 IPv6 方括号、显式端口和大小写敏感的路径。
+        url = parsed._replace(netloc=parsed.netloc.lower()).geturl()
         if url not in sources:
             sources.append(url)
     return sources

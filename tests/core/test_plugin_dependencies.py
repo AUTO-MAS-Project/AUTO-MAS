@@ -249,9 +249,14 @@ def test_index_policy_is_read_only_with_and_without_runtime(monkeypatch, tmp_pat
         f"{relay};https://localhost/simple/;{upstream};https://[::1]/simple/;"
         "https://user:pass@private.test/simple/;https://[::ffff:127.0.0.1]/simple/;"
         "https://bad.test/simple/?query=1;https://mirror.test:bad/simple/;"
-        f"http://remote.test/simple/;https://127.0.0.2/simple/;{OFFICIAL_MIRROR};{upstream}",
+        f"http://remote.test/simple/;https://127.0.0.2/simple/;HTTPS://PYPI.ORG/simple/;{upstream};"
+        f"{OFFICIAL_MIRROR};HTTPS://[2001:DB8::1]:444/ExactCase/",
     )
-    assert index_candidates() == [upstream, OFFICIAL_MIRROR]
+    assert index_candidates() == [
+        upstream,
+        OFFICIAL_MIRROR,
+        "https://[2001:db8::1]:444/ExactCase/",
+    ]
     assert not Config.cache_path.exists()
 
 

@@ -95,7 +95,7 @@ const handleBlur = async () => {
               {{ t('core.setting.others.cdkIntro') }}
               <a
                 href="https://mirrorchyan.com/zh/get-start?source=auto-mas-setting"
-                class="tooltip-link"
+                class="cdk-link"
                 @click="handleExternalLink"
                 >{{ t('core.setting.others.cdkSite') }}</a
               >
@@ -144,6 +144,10 @@ const handleBlur = async () => {
   font-size: 14px;
   font-weight: 600;
   cursor: help;
+}
+
+.help-icon {
+  color: var(--ant-color-text-tertiary);
 }
 
 .help-icon:focus-visible {

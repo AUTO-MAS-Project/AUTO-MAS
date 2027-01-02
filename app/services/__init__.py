@@ -5,11 +5,6 @@ from importlib import import_module
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
-    from app.services.common.config_center.errors import (
-        ConfigCenterError as ConfigCenterError,
-    )
-
-    from .common import config_center as config_center
     from .common import custom_script as custom_script
     from .common import endfield_launcher as endfield_launcher
     from .common import game_maintenance as game_maintenance
@@ -18,7 +13,6 @@ if TYPE_CHECKING:
     from .common import telemetry as telemetry
     from .common import update as update
     from .common import wuthering_waves as wuthering_waves
-    from .common.config_center import ConfigCenter as ConfigCenter
     from .common.custom_script import execute_script_task as execute_script_task
     from .common.maa_capture import capture_adb as capture_adb
     from .common.maa_capture import capture_win32 as capture_win32
@@ -30,13 +24,10 @@ _LAZY_EXPORTS = {
     "capture_adb": (".common.maa_capture", "capture_adb"),
     "capture_win32": (".common.maa_capture", "capture_win32"),
     "execute_script_task": (".common.custom_script", "execute_script_task"),
-    "ConfigCenter": (".common.config_center", "ConfigCenter"),
-    "ConfigCenterError": (".common.config_center.errors", "ConfigCenterError"),
 }
 _COMMON_MODULES = {
     "maa_capture": ".common.maa_capture",
     "custom_script_native": ".common.custom_script.native",
-    "config_center": ".common.config_center",
     "custom_script": ".common.custom_script",
     "endfield_launcher": ".common.endfield_launcher",
     "game_maintenance": ".common.game_maintenance",
@@ -80,9 +71,6 @@ __all__ = [
     "capture_win32",
     "execute_script_task",
     "custom_script_native",
-    "ConfigCenter",
-    "ConfigCenterError",
-    "config_center",
     "custom_script",
     "endfield_launcher",
     "game_maintenance",

@@ -1,6 +1,5 @@
 // 脚本类型定义
 import type {
-  GeneralConfig,
   PluginProvidedScriptType,
   ScriptGetOut,
   ScriptIndexItem as ApiScriptIndexItem,
@@ -24,19 +23,7 @@ export const PLUGIN_EDITOR_SCRIPT_TYPES = [
   'HSR',
 ] as const satisfies readonly ScriptType[]
 export type PluginEditorScriptType = (typeof PLUGIN_EDITOR_SCRIPT_TYPES)[number]
-export type BuiltinScriptType = 'General' | PluginEditorScriptType
-
-// 草稿由显式默认值初始化；路径保留 null，其余可编辑字段要求有值。
-type DraftGroup<T, Nullable extends keyof T = never> = {
-  [K in keyof T]-?: K extends Nullable ? Exclude<T[K], undefined> : NonNullable<T[K]>
-}
-
-export interface GeneralScriptConfig {
-  Game: DraftGroup<NonNullable<GeneralConfig['Game']>, 'Path'>
-  Info: DraftGroup<NonNullable<GeneralConfig['Info']>, 'RootPath'>
-  Run: DraftGroup<NonNullable<GeneralConfig['Run']>>
-  Script: DraftGroup<NonNullable<GeneralConfig['Script']>, 'ConfigPath' | 'LogPath' | 'ScriptPath'>
-}
+export type BuiltinScriptType = PluginEditorScriptType
 
 // API 读取用于展示，不充当已初始化草稿或更新 Payload。
 export interface ScriptDetail extends Pick<ApiScriptIndexItem, 'uid' | 'activityGame'> {

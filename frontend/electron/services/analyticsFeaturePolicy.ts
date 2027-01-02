@@ -21,7 +21,6 @@ const script = [
   'SRC',
   'MaaEnd',
   'HSR',
-  'General',
   'BAAH',
   'MaaFW',
   'M9A',
@@ -67,7 +66,6 @@ const plan = [
   'MSSPlanConfig',
   'OkwwPlanConfig',
   'OkNtePlanConfig',
-  'UniversalPlanConfig',
   'multi',
   'unknown',
 ] as const
@@ -203,6 +201,7 @@ export const featureAnalyticsSchemas = {
       'close_confirmation',
       'history_retention',
       'allow_sleep',
+      'auto_start_countdown',
       'block_ads',
       'silent',
       'mss_personal',

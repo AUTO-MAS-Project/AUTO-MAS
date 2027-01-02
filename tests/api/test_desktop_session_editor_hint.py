@@ -8,7 +8,7 @@ from httpx import ASGITransport, AsyncClient
 from app.api import scripts_router
 from app.config import ConfigCollection
 from app.core import Config
-from app.models.config import GeneralConfig
+from tests.support.script_adapter import SampleConfig
 
 pytestmark = pytest.mark.asyncio
 
@@ -16,7 +16,7 @@ pytestmark = pytest.mark.asyncio
 @pytest_asyncio.fixture
 async def scripts(monkeypatch, isolated_app_paths):
     collection = ConfigCollection.build(
-        [GeneralConfig],
+        [SampleConfig],
         file=Config.config_path / "scripts.yaml",
     )
     monkeypatch.setattr(Config, "ScriptConfig", collection)
@@ -31,9 +31,7 @@ async def scripts(monkeypatch, isolated_app_paths):
 
 async def test_detail_hints_omit_deprecated_execution_session(scripts):
     collection, client = scripts
-    uid = collection.add(
-        GeneralConfig, payload={"Run": {"ExecutionSession": "desktop"}}
-    )
+    uid = collection.add(SampleConfig, payload={"Run": {"ExecutionSession": "desktop"}})
     await collection.commit()
 
     response = await client.post("scripts/get", json={"scriptId": str(uid)})

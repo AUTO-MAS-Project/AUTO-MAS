@@ -11,6 +11,7 @@ const entries = [
   ['Start', 'IfMuteOnStart', 'startup', 'mute_on_start'],
   ['UI', 'IfShowTray', 'close', 'show_tray'],
   ['Function', 'HistoryRetentionTime', 'other', 'history_retention'],
+  ['Function', 'AutoStartCountdown', 'scheduler', 'auto_start_countdown'],
   ['Function', 'IfAllowSleep', 'scheduler', 'allow_sleep'],
   ['Function', 'IfBlockAd', 'emulator', 'block_ads'],
   ['Function', 'IfSilence', 'notification', 'silent'],

@@ -151,12 +151,14 @@ def test_unreadable_managed_blocks_startup_without_overwriting_config(tmp_path):
 import asyncio, json
 from app.config import config_manager
 from app.core import Config
-from app.models.config import GeneralConfig, QueueItem
+from tests.support.script_adapter import SampleConfig
+Config.ScriptConfig.register_initial_type(SampleConfig)
+from app.models.config import QueueItem
 
 async def run():
     await Config.check_data()
     ids = [
-        Config.ScriptConfig.add(GeneralConfig, payload={"Info": {"Name": name}})
+        Config.ScriptConfig.add(SampleConfig, payload={"Info": {"Name": name}})
         for name in ("G1", "BAD", "G2")
     ]
     await Config.ScriptConfig.commit()
@@ -173,9 +175,10 @@ asyncio.run(run())
 import asyncio, json
 from app.config import config_manager
 from app.core import Config
+from tests.support.script_adapter import SampleConfig
+Config.ScriptConfig.register_initial_type(SampleConfig)
 
 # 专项配置回调由 main.py 绑定，这里只走配置启动链。
-Config._get_script_config_handler = lambda script: None
 g1, bad, g2, qid = json.loads((Config.work_path / "ids.json").read_text())
 
 async def run():
@@ -193,7 +196,7 @@ asyncio.run(run())
     ids = json.loads((tmp_path / "ids.json").read_text())
     config = tmp_path / "config"
     scripts = config_io.read_dict_file(config / "scripts.yaml")
-    # 类型照旧是已登记的 GeneralConfig，只是这一条的值读不进来。
+    # 类型照旧是已登记的 SampleConfig，只是这一条的值读不进来。
     scripts["data"][ids[1]]["Game"]["WaitTime"] = "oops"
     config_io.write_file(config / "scripts.yaml", scripts)
     files = ("scripts.yaml", "queues.yaml")
@@ -222,11 +225,12 @@ def test_unreadable_managed_summary_omits_config_values(tmp_path):
 import asyncio, json
 from app.config import config_manager
 from app.core import Config
-from app.models.config import GeneralConfig
+from tests.support.script_adapter import SampleConfig
+Config.ScriptConfig.register_initial_type(SampleConfig)
 
 async def run():
     await Config.check_data()
-    uid = Config.ScriptConfig.add(GeneralConfig, payload={"Info": {"Name": "BAD"}})
+    uid = Config.ScriptConfig.add(SampleConfig, payload={"Info": {"Name": "BAD"}})
     await Config.ScriptConfig.commit()
     await config_manager.flush()
     (Config.work_path / "ids.json").write_text(json.dumps([str(uid)]))
@@ -237,8 +241,9 @@ asyncio.run(run())
 import asyncio, json
 from app.config import config_manager
 from app.core import Config
+from tests.support.script_adapter import SampleConfig
+Config.ScriptConfig.register_initial_type(SampleConfig)
 
-Config._get_script_config_handler = lambda script: None
 (bad,) = json.loads((Config.work_path / "ids.json").read_text())
 SECRET = __SECRET__
 
@@ -373,7 +378,7 @@ def test_layout_upgrade_preserves_settings_hardlinks_and_ledger(tmp_path):
         "data/fluxdown/bin/fluxdown.exe": "cache/fluxdown/bin/fluxdown.exe",
         "data/fluxdown_server/token": "state/fluxdown/server/token",
         "data/GameApk/game.apk": "cache/downloads/GameApk/game.apk",
-        f"data/{uid}/GeneralBackups/save": f"backup/{uid}/GeneralBackups/save",
+        f"data/{uid}/GeneralBackups/save": f"backup/{uid}/adapters/general_adapter/save",
         "data/plugin-market-official-v2-cache.json": "cache/plugin-market-official-v2-cache.json",
     }
     for name in fixtures:
@@ -646,3 +651,23 @@ assert asyncio.run(hpatchz.ensure_hpatchz(cache=cache)) == cache / "fixture"
 assert "app.core.config" not in sys.modules
 """,
     )
+
+
+def test_backups_already_in_legacy_backup_root_follow_adapter_after_layout_completed(
+    isolated_app_paths,
+):
+    from app.core.config.layout import STEP, finish_layout
+
+    config = isolated_app_paths
+    record = config.config_path / ".config-migration-v2.json"
+    config_io.write_file(record, {"version": 2, "steps": {STEP: {"state": "complete"}}})
+    root = config.backup_path / "ec70a7d6-8759-4cfd-9a47-91de827bef10"
+    old = root / "GeneralBackups"
+    old.mkdir(parents=True)
+    (old / "save").write_bytes(b"archive")
+    (root / "unrelated").write_bytes(b"other")
+    finish_layout(config, record, "current")
+    finish_layout(config, record, "current")
+    assert not old.exists()
+    assert (root / "adapters/general_adapter/save").read_bytes() == b"archive"
+    assert (root / "unrelated").read_bytes() == b"other"
