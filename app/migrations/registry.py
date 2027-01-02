@@ -1,7 +1,8 @@
 """用户数据总清单（Data Registry）。
 
-本模块仅依赖 Python 标准库与 ``.pipeline``，不导入业务模型、插件或运行时单例。
-所有持久化配置路径在此集中登记，配合契约测试避免“新增数据文件却漏迁或漏备份”。
+本模块仅依赖 Python 标准库，不导入业务模型、插件或运行时单例。
+所有持久化数据路径（``config/``、``data/``、``history/``）在此集中登记，
+避免迁移、备份与文档各自维护一份路径表而发生漂移。
 """
 
 from __future__ import annotations
@@ -9,13 +10,11 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Literal
 
-from .pipeline import DocumentPipeline
-
 DataCategory = Literal[
-    "host_single",  # 宿主单文件配置，各自独立一条 DocumentPipeline
-    "plugin_collection",  # 混装（后续拆为单记录目录）业务集合
-    "plugin_private",  # 插件专属设置文件（迁移归插件自己）
-    "sqlite_db",  # SQLite 数据库（表结构迁移走版本链）
+    "host_single",  # 宿主单文件配置
+    "plugin_collection",  # 混装业务集合
+    "plugin_private",  # 插件专属设置与运行目录（内部格式归插件自己）
+    "sqlite_db",  # SQLite 数据库
     "history_assets",  # 历史附件、截图、录像目录（仅移路径或改索引，不整包读入内存）
     "legacy_only",  # 仅保留给 legacy 一次性导入的历史文件
 ]
@@ -30,46 +29,28 @@ class DataSpec:
     key: str
     relative_path: str
     category: DataCategory
-    target_version: int | None = None
-    pipeline: DocumentPipeline | None = None
     backup: bool = True
     description: str = ""
 
-    @property
-    def current_version(self) -> int:
-        """若绑定了 pipeline，直接从已登记步骤自动推导当前版本。"""
-        if self.pipeline is not None:
-            return self.pipeline.target
-        return self.target_version if self.target_version is not None else 1
 
-
-# 新世界各宿主单文件默认从 schema_version = 1 起步（与软件发版号彻底解耦，目标版本随 add_step 自动递增）。
-SETTING_PIPELINE = DocumentPipeline()
-QUEUE_PIPELINE = DocumentPipeline()
-PLUGIN_REGISTRY_PIPELINE = DocumentPipeline()
-
-# 唯一用户数据清单：涵盖 config/ 与 data/ 下全部需保护或迁移的数据。
 DATA_REGISTRY: tuple[DataSpec, ...] = (
     # 1. 宿主单文件配置
     DataSpec(
         key="setting",
         relative_path="config/setting.yaml",
         category="host_single",
-        pipeline=SETTING_PIPELINE,
         description="全局应用设置",
     ),
     DataSpec(
         key="queues",
         relative_path="config/queues.yaml",
         category="host_single",
-        pipeline=QUEUE_PIPELINE,
         description="调度队列与对托管/账号 UID 的引用",
     ),
     DataSpec(
         key="plugin_registry",
         relative_path="config/plugin_registry.yaml",
         category="host_single",
-        pipeline=PLUGIN_REGISTRY_PIPELINE,
         description="插件安装记录与启停意愿",
     ),
     DataSpec(
@@ -109,7 +90,7 @@ DATA_REGISTRY: tuple[DataSpec, ...] = (
         key="plugin_private_configs",
         relative_path="config/plugins",
         category="plugin_private",
-        description="各插件独立 YAML 设置，由插件自身维护接力迁移",
+        description="各插件独立 YAML 设置，由插件自身维护迁移",
     ),
     DataSpec(
         key="script_runtime_data",
@@ -117,12 +98,12 @@ DATA_REGISTRY: tuple[DataSpec, ...] = (
         category="plugin_private",
         description="托管与账号的外部运行数据目录（宿主不解释内部格式，仅保身份不误删）",
     ),
-    # 4. SQLite 数据库
+    # 4. SQLite 数据库与历史附件目录
     DataSpec(
         key="database",
         relative_path="data/data.db",
         category="sqlite_db",
-        description="旧版全局数据版本检查点（仅 legacy 兼容用途）",
+        description="Alembic 版本账本（alembic_version）与 legacy version 表",
     ),
     DataSpec(
         key="history_database",

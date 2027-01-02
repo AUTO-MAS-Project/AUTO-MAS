@@ -41,6 +41,9 @@ jobs:
         with:
           python-version: '3.12'
 
+      - name: 安装 Alembic 校验依赖
+        run: python3 -m pip install --disable-pip-version-check --quiet alembic==1.20.1 sqlalchemy==2.1.10
+
       - name: 校验迁移单链与冻结红线
         env:
           EVENT_NAME: ${{ github.event_name }}

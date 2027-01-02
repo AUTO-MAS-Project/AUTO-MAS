@@ -308,12 +308,12 @@ fix = "确认 plugins/auto_mas_core 版本与 PR 标签一致，或运行 python
 
 [[checks]]
 id = "MIGRATION-GUARD"
-title = "数据迁移单链与冻结红线检查"
+title = "Alembic 迁移单链与冻结红线检查"
 workflow = "check-migrations.yml"
 cwd = "."
 command = ["python", "scripts/check_migrations.py"]
 local_args = ["--base", "{base_ref}", "--head", "HEAD"]
-env = "stdlib"
+env = "python"
 tier = "fast"
 globs = [
   "app/migrations/**",
@@ -321,8 +321,8 @@ globs = [
   "scripts/check_migrations.py",
   ".github/workflows/check-migrations.yml",
 ]
-forbid = "禁止修改/删除已冻结迁移脚本或样本，新增 REVISION >= 2 必须打 data-migration 标签并附带前驱冻结样本。"
-fix = "按 docs/config/version-migration.md 修正命名、移除违规导入或补齐样本后运行 python scripts/check_migrations.py --base origin/dev --head HEAD 复核。"
+forbid = "禁止分叉、禁止编写 downgrade、禁止修改/删除已冻结迁移脚本或样本，新增 revision >= 0002 必须打 data-migration 标签并附带前驱冻结样本。"
+fix = "按 docs/config/version-migration.md 修正命名、移除违规导入或补齐样本后运行 uv run --no-sync python scripts/check_migrations.py --base origin/dev --head HEAD 复核。"
 
 [[checks]]
 id = "CHANGELOG"

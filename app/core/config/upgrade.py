@@ -87,7 +87,7 @@ from app.migrations.legacy.settings import (
     migrate_game_parent_bindings,
     migrate_tool_settings,
 )
-from app.migrations.pipeline import (
+from app.migrations.legacy.pipeline import (
     KNOWN_DATA_VERSIONS,
     LATEST_DATA_VERSION,
     DocumentPipeline,

@@ -1,30 +1,32 @@
 #!/usr/bin/env python3
-"""AUTO-MAS 数据迁移门禁（纯标准库）。
+"""AUTO-MAS Alembic 迁移门禁。
 
-检查项：
-1. ``app/migrations/versions/`` 必须满足严格 1 对 1 单链、禁 ``downgrade``、AST 沙箱。
-2. 相对于基线提交，禁止修改/删除/重命名已存在的 ``versions/*.py``、``legacy/**`` 与 ``*.frozen.json``。
-3. 新增 ``REVISION >= 2`` 的迁移脚本时，PR 必须带 ``data-migration`` 标签且配套前驱冻结样本 ``000{N-1}.frozen.json``。
+仅检查 Alembic 自身不提供的 3 件事：
+1. ``alembic heads`` / ``bases`` 唯一（严格单链无分叉）、命名匹配 ``000N_slug.py``、禁导入宿主模型、``downgrade()`` 只许 ``raise NotImplementedError``。
+2. 相对于基线提交，禁止修改/删除已冻结的 ``versions/*.py``、``legacy/**`` 与 ``*.frozen.json``，且禁止向 ``legacy/`` 追加新文件。
+3. 新增非基线迁移（``revision != "0001"``）时，PR 必须带 ``data-migration`` 标签且配套前驱冻结样本 ``000{N-1}.frozen.json``。
 """
 
 from __future__ import annotations
 
 import argparse
+import ast
+import re
 import subprocess
 import sys
 from pathlib import Path
 
+from alembic.config import Config
+from alembic.script import ScriptDirectory
+
 REPO_ROOT = Path(__file__).resolve().parents[1]
-if str(REPO_ROOT) not in sys.path:
-    sys.path.insert(0, str(REPO_ROOT))
-
-from app.migrations.pipeline import MigrationError
-from app.migrations.runner import VERSION_FILENAME_RE, discover_versions
-
+ALEMBIC_INI = REPO_ROOT / "app" / "migrations" / "alembic.ini"
 VERSIONS_PREFIX = "app/migrations/versions/"
 LEGACY_PREFIX = "app/migrations/legacy/"
 FIXTURES_PREFIX = "tests/core/fixtures/migrations/versions/"
 FROZEN_SUFFIX = ".frozen.json"
+VERSION_FILENAME_RE = re.compile(r"^(\d{4})_([a-z0-9_]+)\.py$")
+FORBIDDEN_IMPORT_PREFIXES = ("app.models", "app.plugin", "app.config")
 
 
 def _is_frozen_path(rel_path: str) -> bool:
@@ -37,6 +39,76 @@ def _is_frozen_path(rel_path: str) -> bool:
     return False
 
 
+def _is_not_implemented_downgrade(node: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
+    body = node.body
+    if (
+        body
+        and isinstance(body[0], ast.Expr)
+        and isinstance(body[0].value, ast.Constant)
+        and isinstance(body[0].value.value, str)
+    ):
+        body = body[1:]
+    if len(body) != 1 or not isinstance(body[0], ast.Raise):
+        return False
+    exc = body[0].exc
+    if isinstance(exc, ast.Name):
+        return exc.id == "NotImplementedError"
+    if isinstance(exc, ast.Call) and isinstance(exc.func, ast.Name):
+        return exc.func.id == "NotImplementedError"
+    return False
+
+
+def validate_alembic_script(path: Path, expected_rev: str) -> list[str]:
+    problems: list[str] = []
+    match = VERSION_FILENAME_RE.fullmatch(path.name)
+    if not match:
+        problems.append(f"迁移脚本命名不合规（须匹配 000N_snake_case.py）: {path.name}")
+    elif match.group(1) != expected_rev:
+        problems.append(
+            f"{path.name}: 文件名前缀 {match.group(1)} 与 revision={expected_rev!r} 不一致"
+        )
+
+    tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            if node.name == "downgrade" and not _is_not_implemented_downgrade(node):
+                problems.append(
+                    f"{path.name}: downgrade() 仅允许 raise NotImplementedError（只向前不回退）"
+                )
+        elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
+            if node.module.startswith(FORBIDDEN_IMPORT_PREFIXES):
+                problems.append(f"{path.name}: 禁止导入宿主模块 {node.module}")
+        elif isinstance(node, ast.Import):
+            for alias in node.names:
+                if alias.name.startswith(FORBIDDEN_IMPORT_PREFIXES):
+                    problems.append(f"{path.name}: 禁止导入宿主模块 {alias.name}")
+    return problems
+
+
+def check_alembic_chain(alembic_ini: Path = ALEMBIC_INI) -> tuple[list[str], int]:
+    """借助官方 Alembic ``ScriptDirectory`` 校验单头、单根与脚本红线。"""
+    cfg = Config(str(alembic_ini))
+    script = ScriptDirectory.from_config(cfg)
+    problems: list[str] = []
+
+    heads = script.get_heads()
+    bases = script.get_bases()
+    if len(heads) != 1:
+        problems.append(f"Alembic 必须只有一个 head（禁止分叉），当前: {heads}")
+    if len(bases) != 1:
+        problems.append(f"Alembic 必须只有一个 base，当前: {bases}")
+
+    revs = list(script.walk_revisions())
+    for rev in revs:
+        if isinstance(rev.down_revision, tuple) and len(rev.down_revision) > 1:
+            problems.append(
+                f"禁止多前驱合并迁移: {rev.revision} <- {rev.down_revision}"
+            )
+        problems.extend(validate_alembic_script(Path(rev.path), rev.revision))
+
+    return problems, len(revs)
+
+
 def _git_name_status(base: str, head: str, repo_root: Path) -> list[tuple[str, str]]:
     proc = subprocess.run(
         ["git", "diff", "--name-status", "--no-renames", f"{base}...{head}"],
@@ -47,7 +119,7 @@ def _git_name_status(base: str, head: str, repo_root: Path) -> list[tuple[str, s
         check=False,
     )
     if proc.returncode != 0:
-        raise MigrationError(
+        raise RuntimeError(
             f"git diff 失败（base={base}, head={head}）: {proc.stderr.strip()}"
         )
     entries: list[tuple[str, str]] = []
@@ -65,7 +137,6 @@ def check_migration_diff(
     repo_root: Path = REPO_ROOT,
     has_data_migration_label: bool = False,
 ) -> list[str]:
-    """根据 git 差分列表检查冻结红线、标签门禁与冻结样本配套。"""
     problems: list[str] = []
     added_non_baseline: list[tuple[str, int]] = []
 
@@ -76,7 +147,6 @@ def check_migration_diff(
                 f"禁止修改或删除已冻结的迁移/样本文件（{status}）: {rel_path}"
             )
             continue
-
         if code == "A" and rel_path.startswith(VERSIONS_PREFIX):
             name = rel_path[len(VERSIONS_PREFIX) :]
             if name == "__init__.py":
@@ -104,7 +174,6 @@ def check_migration_diff(
 def check_legacy_no_new_files(
     entries: list[tuple[str, str]], *, base: str, repo_root: Path
 ) -> list[str]:
-    """若基线已包含 ``legacy/``，则禁止在后续 PR 中继续往 ``legacy/`` 新增文件。"""
     probe = subprocess.run(
         ["git", "cat-file", "-e", f"{base}:{LEGACY_PREFIX}__init__.py"],
         cwd=repo_root,
@@ -121,9 +190,7 @@ def check_legacy_no_new_files(
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(
-        description="检查 app/migrations 线性单链与冻结红线"
-    )
+    parser = argparse.ArgumentParser(description="检查 Alembic 单链与冻结红线")
     parser.add_argument("--base", default=None, help="基线 git ref，如 origin/dev")
     parser.add_argument("--head", default="HEAD", help="待检查 git ref，默认 HEAD")
     parser.add_argument(
@@ -133,19 +200,9 @@ def main(argv: list[str] | None = None) -> int:
     )
     args = parser.parse_args(argv)
 
-    try:
-        chain = discover_versions(REPO_ROOT / "app" / "migrations" / "versions")
-    except MigrationError as exc:
-        print(f"MIGRATION-GUARD 失败: {exc}", file=sys.stderr)
-        return 1
-
-    problems: list[str] = []
+    problems, count = check_alembic_chain()
     if args.base:
-        try:
-            entries = _git_name_status(args.base, args.head, REPO_ROOT)
-        except MigrationError as exc:
-            print(f"MIGRATION-GUARD 失败: {exc}", file=sys.stderr)
-            return 1
+        entries = _git_name_status(args.base, args.head, REPO_ROOT)
         problems.extend(
             check_migration_diff(
                 entries,
@@ -162,10 +219,7 @@ def main(argv: list[str] | None = None) -> int:
             print(f"MIGRATION-GUARD 失败: {item}", file=sys.stderr)
         return 1
 
-    print(
-        f"MIGRATION-GUARD 通过：共 {len(chain)} 个迁移版本"
-        f"（0001..{chain[-1].revision:04d}）。"
-    )
+    print(f"MIGRATION-GUARD 通过：Alembic 单链有效，共 {count} 个版本。")
     return 0
 
 

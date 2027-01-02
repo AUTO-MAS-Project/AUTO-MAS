@@ -33,7 +33,7 @@ from app.utils.common.startup_timing import startup_stage
 if TYPE_CHECKING:
     from app.core.config.manager import AppConfig
 
-from ..pipeline import build_data_version_pipeline
+from .pipeline import build_data_version_pipeline
 from .games import (
     migrate_desktop_targets,
     migrate_game_documents,
