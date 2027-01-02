@@ -19,7 +19,7 @@ export type ScriptIndexItem = {
      * 所属插件当前是否可用；插件托管的插件不在已启用状态时为 false
      */
     pluginAvailable?: boolean;
-    desktopSessionReason?: ('unsupported_config' | 'plugin_unavailable' | null);
+    desktopSessionReason?: ('unsupported_config' | 'plugin_unsupported' | 'plugin_unavailable' | 'invalid_device' | null);
     /**
      * 查询单个托管时返回当前配置是否支持桌面分身
      */

@@ -49,7 +49,7 @@ async def test_analysis_flushes_accepted_lines_when_the_caller_is_cancelled():
 @pytest.mark.asyncio
 @pytest.mark.parametrize("payload", [None, {"sources": "invalid"}])
 async def test_missing_worker_catalog_preserves_business_source(monkeypatch, payload):
-    from app.execution_session import services
+    from app.task.runtime import services
     from app.utils.common.log_flow.contracts import FunctionRef
     from app.utils.common.log_flow.runtime_env import restore_catalog
 

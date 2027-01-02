@@ -5,7 +5,7 @@ from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
-from app.execution_session.services import plugin_imports
+from app.task.runtime.services import plugin_imports
 from app.utils.common.log.flow_monitor import LogFlowMonitor
 
 from .contracts import (

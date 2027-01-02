@@ -7,16 +7,20 @@ from dataclasses import dataclass
 from uuid import UUID
 
 from app.execution_session import ExecutionSessionSpec, sessions
-from app.execution_session.admission import CHILD as CHILD
-from app.execution_session.admission import query_task_reason
 from app.models.config import QueueItem, ScriptConfigType, UserConfigType, UserEntry
 from app.models.config.game_binding import AccountGameBinding, GameBinding
 from app.models.config.shared import AccountNameFields
 from app.models.schema import TaskSelectionNode
 from app.models.script_access import script_users
 from app.models.task import TaskMode
-from app.plugin.base.script import ExecutionSessionReason
+from app.task.runtime.admission import CHILD as CHILD
+from app.task.runtime.admission import (
+    CONFIRMABLE_REASONS,
+    ExecutionSessionReason,
+    query_task_reason,
+)
 from app.task.selection import current_schedule_day, effective_queue_entries
+from app.task.user_expander import _automatic_task_config
 from app.utils.contracts.power import PowerSignal
 
 type Structure = tuple[tuple[UUID, UUID, str], ...]
@@ -43,15 +47,18 @@ def _enabled(user: UserConfigType) -> bool:
 def candidate_scope(
     item: QueueItem | None, entry: ScriptConfigType, selected_ids: list[UUID] | None
 ) -> str:
-    """一次确认的宿主范围，不读取专项业务字段、凭据或设备状态。"""
+    """一次确认的宿主范围，不读取专项业务字段、凭据或动态占用。"""
     selected = set(selected_ids) if selected_ids is not None else None
-    users = tuple(
-        (str(uid), id(user), _enabled(user), _binding(user))
-        for uid, user in script_users(entry).items()
-        if selected is None or uid in selected
-    )
-    # 热重载可保留 UID 却换掉节点；进程内身份仅进入摘要，不输出地址。
-    return _revision((id(item), id(entry), selected is None, _binding(entry), users))
+    with _automatic_task_config(entry, TaskMode.AUTO_PROXY, read_only=True):
+        users = tuple(
+            (str(uid), id(user), _enabled(user), _binding(user))
+            for uid, user in script_users(entry).items()
+            if selected is None or uid in selected
+        )
+        # 热重载可保留 UID 却换掉节点；进程内身份仅进入摘要，不输出地址。
+        return _revision(
+            (id(item), id(entry), selected is None, _binding(entry), users)
+        )
 
 
 def _revision(values: object) -> str:
@@ -68,12 +75,24 @@ class Candidate:
     scope: str
 
 
+def blocking_reason(rows: list[Candidate]) -> ExecutionSessionReason | None:
+    """只有明确不支持的项可由用户确认分流。"""
+    return next(
+        (
+            r.reason
+            for r in rows
+            if r.reason is not None and r.reason not in CONFIRMABLE_REASONS
+        ),
+        None,
+    )
+
+
 def plan_revision(
     target: UUID, session: ExecutionSessionSpec, rows: list[Candidate]
 ) -> str:
     """短期计划版本，不授予运行权限；只随有效项、目标或准入结果变化。"""
     structure = tuple((r.item_id, r.script_id, r.scope) for r in rows)
-    # 连接前只同步复核结构，正式提交仍须匹配完整版本及插件结果。
+    # 连接前和正式提交都验证完整版本。
     return (
         _structure_revision(target, session, structure)
         + "."
@@ -106,7 +125,7 @@ def _current_structure(target: UUID, day: str) -> Structure:
 def structure_matches(
     target: UUID, session: ExecutionSessionSpec, revision: str
 ) -> bool:
-    """批量预览和申请连接之间不持锁，也不重复执行插件探测。"""
+    """批量预览结束时只核对候选范围，不重复查询准入。"""
     try:
         current = _current_structure(target, current_schedule_day())
     except TemporaryPlanChanged:
@@ -114,6 +133,19 @@ def structure_matches(
     return (
         bool(current)
         and _structure_revision(target, session, current) == revision.partition(".")[0]
+    )
+
+
+def can_connect(target: UUID, revision: str) -> bool:
+    """预览窗口为任务登录前，至少有一个可运行的分身项，且整队没有资源错误。"""
+    try:
+        rows = _preview(target, CHILD)
+    except ValueError:
+        return False
+    return (
+        any(row.reason is None for row in rows)
+        and not blocking_reason(rows)
+        and plan_revision(target, CHILD, rows) == revision
     )
 
 
@@ -155,16 +187,19 @@ def _candidates(target: UUID, day: str) -> Iterator[tuple[UUID, ScriptConfigType
 async def preview(
     target: UUID, session: ExecutionSessionSpec = CHILD
 ) -> list[Candidate]:
+    return _preview(target, session)
+
+
+def _preview(target: UUID, session: ExecutionSessionSpec) -> list[Candidate]:
     from app.core.task_manager import script_config_name
 
-    # 先冻结结构再等待能力探测，避免迭代过程中队列被另一个请求修改。
     items = list(_candidates(target, current_schedule_day()))
     return [
         Candidate(
             uid,
             entry.uid,
             script_config_name(entry),
-            await query_task_reason(entry, session),
+            query_task_reason(entry, session),
             scope,
         )
         for uid, entry, scope in items
@@ -203,7 +238,7 @@ async def launch(
     if expected_revision is not None and expected_revision != revision:
         raise TemporaryPlanChanged()
     # 查不到插件并非“不支持分身”：不能据此向主桌面派发任何项目。
-    if any(row.reason == "plugin_unavailable" for row in rows):
+    if blocking_reason(rows):
         return None
     # 本地多用户只接受整队运行在指定通道，不接受分身的主桌面确认语义。
     if session.kind == "local_user" and (
@@ -230,7 +265,7 @@ async def launch(
     # 空子树是全选，绝不能提交过滤后的空集合。
     if not children:
         return None
-    # 本次提交本身也可能等待延迟探测，已知失效时不进入正式任务启动。
+    # 已知失效时不进入正式任务启动。
     overrides.validate(day=current_schedule_day())
     node = TaskSelectionNode(uid=str(target) if is_queue else "-", children=children)
     return await TaskManager.start(

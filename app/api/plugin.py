@@ -324,7 +324,7 @@ def _provided_script(record: PluginRecord) -> PluginProvidedScriptType | None:
         userConfigType=decl.user_type.__name__,
         planConfigType=decl.plan_type.__name__ if decl.plan_type else None,
         supportsDesktopSession=TaskMode.AUTO_PROXY in decl.supported_modes
-        and decl.execution_session_check is not None,
+        and "child_session" not in (decl.unsupported_execution_sessions or ()),
         hasAccountField="id" in info_fields,
         hasPasswordField="password" in info_fields,
         userConfigHints={

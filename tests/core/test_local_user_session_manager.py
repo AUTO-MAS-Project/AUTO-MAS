@@ -513,9 +513,7 @@ async def test_queue_dispatch_waits_for_the_next_local_login(monkeypatch, schedu
     manager.register(catalog)
     monkeypatch.setattr("app.task.script_expander.sessions", manager)
     monkeypatch.setattr(task_manager, "plugin_expander", Mock())
-    decl = ScriptTypeDecl(
-        ScriptEntry, UserEntry, UserExpander, execution_session_check=lambda *_: None
-    )
+    decl = ScriptTypeDecl(ScriptEntry, UserEntry, UserExpander)
     monkeypatch.setattr(
         Plugin, "execution_adapter", lambda _: nullcontext((decl, "fixture"))
     )

@@ -15,14 +15,10 @@ from app.config import LockTicket
 from app.core import ChangeGate, Config, Notify, Publisher
 from app.core.background_tasks import wait_until_settled
 from app.core.ws import protocol
-from app.execution_session import WorkerLaunchSpec, run_remote_script, sessions
-from app.execution_session.admission import (
-    check_declared_reason,
-    query_task_reason,
-    reason_message,
-)
+from app.execution_session import WorkerLaunchSpec, sessions
 from app.execution_session.errors import SessionCleanupUnconfirmed
 from app.execution_session.protocol import STOP_GRACE_SECONDS
+from app.execution_session.services import bind_execution_session
 from app.models.config import ScriptEntry
 from app.models.schema import WSTaskCompletedData, WSTaskNoticeData, scheduler_tree
 from app.models.script_access import script_users
@@ -40,6 +36,12 @@ from app.task.context import TaskContext
 from app.task.game import acquire_configured_device
 from app.task.history_core import TaskHistorySession, record_resource_failure
 from app.task.lifecycle import TaskBase
+from app.task.runtime.admission import (
+    query_task_reason,
+    reason_message,
+    remote_reason,
+)
+from app.task.runtime.host import run_remote_script
 from app.task.script_update import ScriptRecoverySession
 from app.utils import get_logger
 from app.utils.common.fluxdown_cli import FluxdownCancelUnconfirmed
@@ -366,7 +368,7 @@ class ScriptExpander(TaskBase):
                         or self.dispatcher.plugin_expander is None
                     ):
                         raise ValueError("该托管仅支持主桌面")
-                    if reason := await query_task_reason(entry, target):
+                    if reason := query_task_reason(entry, target):
                         raise ValueError(reason_message(reason))
                     # 会话登录可能需人工确认，等待期间不持托管 X 锁。
                     try:
@@ -413,7 +415,7 @@ class ScriptExpander(TaskBase):
                     if Config.ScriptConfig.get(script.script_id) is not entry:
                         raise ValueError("托管配置已删除或替换")
                     pre_dispatch_failed = True
-                    # 在锁内先进入配置作用域，覆盖准备、工厂构造以及 L3/L4 收尾。
+                    # 在锁内先进入配置作用域，覆盖预下载、工厂构造以及 L3/L4 收尾。
                     config_scope.enter_context(
                         _automatic_task_config(entry, self.task_info.mode)
                     )
@@ -422,9 +424,7 @@ class ScriptExpander(TaskBase):
 
                     if lease is not None:
                         with Plugin.execution_adapter(entry) as (decl, module):
-                            if reason := await check_declared_reason(
-                                entry, target, decl
-                            ):
+                            if reason := remote_reason(entry, decl, target):
                                 raise ValueError(reason_message(reason))
                             paths = await self._prefetch.prepare(script, entry)
                             spec = WorkerLaunchSpec(
@@ -435,25 +435,10 @@ class ScriptExpander(TaskBase):
                                 cwd=Config.work_path,
                                 downloads=tuple(Path(p) for p in paths.values()),
                             )
-                            async with self._plugin_scope() as scope:
-                                if self.cancelled or scope.requested:
-                                    raise asyncio.CancelledError
-                                if decl.execution_session_prepare is not None:
-                                    from app.services.common.update.prefetch import (
-                                        prefetch_paths,
-                                    )
-
-                                    # 预下载引用仍由本 L2 持有；主端准备阶段只用本轮副本。
-                                    token = prefetch_paths.set(dict(paths))
-                                    try:
-                                        await decl.execution_session_prepare(
-                                            script, entry
-                                        )
-                                    finally:
-                                        prefetch_paths.reset(token)
-                                # 停止检查可能先于任务取消结束；此时不能再派发子执行器。
-                                if self.cancelled or scope.requested:
-                                    raise asyncio.CancelledError
+                            async with self._plugin_scope():
+                                # 下载期间游戏集合可独立变化，派发前再读一次。
+                                if reason := remote_reason(entry, decl, target):
+                                    raise ValueError(reason_message(reason))
                                 await run_remote_script(
                                     lease,
                                     script,
@@ -467,7 +452,7 @@ class ScriptExpander(TaskBase):
                     if declaration is not None:
                         if self.task_info.mode not in declaration.supported_modes:
                             raise PluginPrecheckError("该插件不支持当前执行模式")
-                        await self._prefetch.prepare(script, entry)
+                        paths = await self._prefetch.prepare(script, entry)
                         if self.task_info.mode == TaskMode.AUTO_PROXY:
                             try:
                                 await self._subscribe_device(script, entry)
@@ -477,6 +462,7 @@ class ScriptExpander(TaskBase):
                                     script, entry, declaration.expander_class
                                 )
                                 raise
+                    config_scope.enter_context(bind_execution_session(target.kind))
                     plugin = self.dispatcher.plugin_expander(
                         script, entry, device=self._device
                     )
@@ -498,8 +484,8 @@ class ScriptExpander(TaskBase):
                     plugin.context = self.context.with_params(script.info.params)
                     plugin.history = self.history
                     self._plugin = plugin
+                    await self._run_plugin(plugin, paths)
                     pre_dispatch_failed = False
-                    await self._run_plugin(plugin)
                     # L3 的异常由生命周期接住；停写未确认同旧专项一样中止整个队列。
                     if isinstance(plugin.error, FluxdownCancelUnconfirmed):
                         raise plugin.error
@@ -618,17 +604,22 @@ class ScriptExpander(TaskBase):
                 await script.append_log(f"托管游戏资源收尾失败：{error}\n")
                 await script.set_state(status="异常")
 
-    async def _run_plugin(self, plugin: UserExpander) -> None:
-        """为插件运行登记独立进程归属与停止确认，沿当前持锁协程执行完整 L3 生命周期。"""
+    async def _run_plugin(self, plugin: UserExpander, paths: dict[str, str]) -> None:
+        """将预下载结果绑定到普通 L3/L4 生命周期，包括受保护的收尾。"""
+        from app.services.common.update.prefetch import prefetch_paths
         from app.task.user_expander import _automatic_task_config
 
         with _automatic_task_config(plugin.script_config, self.task_info.mode):
-            async with self._plugin_scope():
-                await self.spawn(plugin)
+            token = prefetch_paths.set(paths)
+            try:
+                async with self._plugin_scope():
+                    await self.spawn(plugin)
+            finally:
+                prefetch_paths.reset(token)
 
     @asynccontextmanager
     async def _plugin_scope(self):
-        """主进程准备与插件执行共用进程监管、停止检查及确认收尾。"""
+        """监管插件进程，执行停止检查并确认收尾。"""
         from app.utils.common.process.scope import (
             TaskProcessScope,
             current_process_scope,
@@ -642,7 +633,9 @@ class ScriptExpander(TaskBase):
         self._plugin_stop_checks = None
         token = current_process_scope.set(scope)
         try:
-            yield scope
+            if self.cancelled or self.stop_requested:
+                raise asyncio.CancelledError
+            yield
         finally:
             try:
                 try:

@@ -1,4 +1,4 @@
-"""读取有声明、非秘密的配置值；这里不决定哪个业务接收该值。"""
+"""字段保密与不透明类型声明原语；具体访问权限由 task_fields 统一计算。"""
 
 from typing import Any, get_args, get_origin
 
@@ -7,7 +7,6 @@ from pydantic.fields import FieldInfo
 
 from .encrypted import is_encrypted_model_field
 from .hints import UiHintMarker, UiVisibility
-from .ref import is_reactive_model_field
 
 
 def _is_secret_type(annotation: object) -> bool:
@@ -39,13 +38,4 @@ def _has_opaque_type(annotation) -> bool:
             get_origin(annotation) is not None
             and any(_has_opaque_type(arg) for arg in get_args(annotation))
         )
-    )
-
-
-def can_project_field(field: FieldInfo) -> bool:
-    return not (
-        field.exclude
-        or _has_opaque_type(field.annotation)
-        or is_secret_field(field)
-        or is_reactive_model_field(field)
     )

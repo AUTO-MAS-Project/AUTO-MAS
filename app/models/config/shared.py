@@ -24,7 +24,7 @@ from __future__ import annotations
 import json
 from copy import deepcopy
 from datetime import datetime, timezone, tzinfo
-from typing import TYPE_CHECKING, Annotated, Any, Literal, cast
+from typing import TYPE_CHECKING, Annotated, Any, ClassVar, Literal, cast
 
 from pydantic import BeforeValidator, Field, TypeAdapter
 
@@ -127,6 +127,8 @@ class AccountScriptHookFields(ConfigGroup):
 class AccountRunFields(ConfigGroup):
     """上次代理日期与代理次数。全部专项都有。"""
 
+    _task_document_role: ClassVar[_TaskField] = _TaskField.RESULT
+
     LastProxyDate: Annotated[
         datetime, tz(UTC4), ui(format="date"), _TaskField.RESULT
     ] = Field(
@@ -141,6 +143,8 @@ class AccountRunFields(ConfigGroup):
 
 class AccountRunStatusFields(ConfigGroup):
     """上次运行结果。没有「上次状态」概念的专项（General、BAAH、HSR、Src）不继承。"""
+
+    _task_document_role: ClassVar[_TaskField] = _TaskField.RESULT
 
     LastProxyStatus: Annotated[ProxyStatus, _TaskField.RESULT] = Field(
         default_factory=lambda: "未知", description="上次代理状态"

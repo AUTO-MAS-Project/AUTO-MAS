@@ -1,292 +1,324 @@
-"""按实际配置声明筛选既有导出；不改变插件序列化器收到的输入形状。"""
+"""显式导出的宿主边界：在进入序列化前按单一权限来源完成物理隔离。"""
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence, Set
-from types import UnionType
-from typing import TYPE_CHECKING, Any, Literal, Union, get_args, get_origin
-from uuid import UUID
+import weakref
+from collections.abc import Callable
+from typing import Any, Protocol
 
-from pydantic import BaseModel, RootModel
-from pydantic_core import to_jsonable_python
+from pydantic import BaseModel
+from pydantic.fields import FieldInfo
 
 from .core.collection import ConfigCollection
 from .core.entry import ConfigEntry
-from .fields import LegacyMarker, unwrap_ann
-from .fields.exposure import can_project_field
-from .task_fields import _legacy_aliases, _private_task_inputs
-
-if TYPE_CHECKING:
-    from collections.abc import Collection
+from .core.group import ConfigGroup
+from .core.node import ConfigNode, ExportContext
+from .fields.exposure import is_secret_field
 
 
-def _blocked(excluded: dict[str, Any], group: str, name: str | None = None) -> bool:
-    rule = excluded.get(group)
-    return rule is True or isinstance(rule, set) and name in rule
-
-
-def _selection(options: dict | None, key: Any) -> dict:
-    """只下传容器的筛选参数。成员是否入选交给原生序列化器。"""
-    if not options:
-        return {}
-    return {
-        name: rule[key]
-        for name in ("include", "exclude")
-        if isinstance(rule := options.get(name), dict)
-        and isinstance(rule.get(key), (set, dict))
-    }
-
-
-def _project_model(
-    value: dict,
-    source: BaseModel | None,
-    *,
-    models: Collection[type[BaseModel]] = (),
-    selection: dict | None = None,
-    by_alias: bool | None = None,
-    allowed: Collection[str] | None = None,
-) -> dict:
-    """按序列化后的实际键名保留公开值。若别名冲突，任一受保护声明都优先。"""
-    result: dict[str, Any] = {}
-    blocked = set()
-    if source is not None:
-        models = (type(source),)
-    for model in models:
-        aliases = (
-            model.model_config.get("serialize_by_alias", False)
-            if by_alias is None
-            else by_alias
-        )
-        for name, spec in model.model_fields.items():
-            key = (
-                spec.serialization_alias
-                if aliases and spec.serialization_alias is not None
-                else name
-            )
-            if key not in value or key in blocked:
-                continue
-            public = can_project_field(spec) if allowed is None else name in allowed
-            if not public:
-                blocked.add(key)
-                result.pop(key, None)
-                continue
-            result[key] = _project_nested(
-                result.get(key, value[key]),
-                spec.annotation,
-                by_alias,
-                source=source.__dict__.get(name) if source is not None else None,
-                selection=_selection(selection, name),
-            )
-    return {key: result[key] for key in value if key in result}
-
-
-def _project_nested(
-    value: Any,
-    annotation: Any,
-    by_alias: bool | None = None,
-    *,
-    source: Any = None,
-    selection: dict | None = None,
-) -> Any:
-    """序列化会把模型与映射都变成字典。以宿主实际存储值选分支，不重跑输入校验。"""
-    if isinstance(source, RootModel):
-        # RootModel 直接序列化根值，筛选参数也作用于该值，不额外包一层 "root"。
-        field = type(source).model_fields["root"]
-        if not can_project_field(field):
-            return None
-        return _project_nested(
-            value, field.annotation, by_alias, source=source.root, selection=selection
-        )
-    if not isinstance(value, (dict, list, tuple)):
-        return value
-    base, _ = unwrap_ann(annotation)
-    origin, args = get_origin(base), get_args(base)
-    if isinstance(value, dict):
-        if isinstance(source, BaseModel):
-            return _project_model(value, source, by_alias=by_alias, selection=selection)
-        branches = args if origin in (Union, UnionType) else (base,)
-        models = []
-        for branch in branches:
-            kind, _ = unwrap_ann(branch)
-            if isinstance(kind, type) and issubclass(kind, BaseModel):
-                models.append(kind)
-            container = get_origin(kind)
-            if (
-                isinstance(container, type)
-                and issubclass(container, Mapping)
-                and len(get_args(kind)) == 2
-                and (isinstance(source, Mapping) or kind is base)
-            ):
-                return _project_mapping(
-                    value, source, get_args(kind)[1], by_alias, selection
-                )
-        # 自定义序列化可能重排或改名，不能定位原值时按声明保守裁剪。
-        if models:
-            return _project_model(
-                value, None, models=models, by_alias=by_alias, selection=selection
-            )
-    if origin in (Union, UnionType):
-        for choice in args:
-            value = _project_nested(
-                value, choice, by_alias, source=source, selection=selection
-            )
-    elif (
-        isinstance(value, (list, tuple))
-        and args
-        and isinstance(origin, type)
-        and issubclass(origin, (Sequence, Set))
-    ):
-        fixed = origin is tuple and args[-1] is not Ellipsis
-        # 只序列化下标，避免 include / exclude 改变位置后按错误的联合分支筛选。
-        indices = range(len(value))
-        aligned = isinstance(source, (list, tuple))
-        if aligned and len(value) != len(source):
-            selected = to_jsonable_python(list(range(len(source))), **(selection or {}))
-            aligned = len(selected) == len(value)
-            if aligned:
-                indices = selected
-        return type(value)(
-            _project_nested(
-                item,
-                args[i] if fixed else args[0],
-                by_alias,
-                source=source[i] if aligned else None,
-                selection=_selection(selection, i),
-            )
-            for i, item in zip(indices, value, strict=True)
-        )
-    return value
-
-
-def _project_mapping(
-    value: dict,
-    source: Any,
-    item_type: Any,
-    by_alias: bool | None,
-    selection: dict | None,
-) -> dict:
-    original = source if isinstance(source, Mapping) else {}
-    keys = {}
-    if original and not value.keys() <= original.keys():
-        # JSON 会将整数、UUID 等映射键转为字符串。仍由原生编码器决定键名。
-        names = list(original)
-        encoded = to_jsonable_python({key: i for i, key in enumerate(names)})
-        keys = {name: names[i] for name, i in encoded.items()}
-    result = {}
-    for key, item in value.items():
-        raw_key = keys.get(key, key)
-        result[key] = _project_nested(
-            item,
-            item_type,
-            by_alias,
-            source=original.get(raw_key),
-            selection=_selection(selection, raw_key),
-        )
-    return result
-
-
-def _collection_input(collection: ConfigCollection, payload: dict) -> dict:
-    raw = payload.get("data")
-    if not isinstance(raw, dict):
-        return {"order": [], "data": {}}
-    order = []
-    data = {}
-    # 只保留实际声明的成员、类型及顺序，绝不接受序列化器添上的陌生节点。
-    for row in collection.order:
-        uid = str(row.uid)
-        value = raw.get(uid)
-        item = collection.data.get(row.uid)
-        if (
-            isinstance(value, dict)
-            and isinstance(item, ConfigEntry)
-            and not item.deleted
-        ):
-            order.append({"uid": uid, "type": row.type})
-            data[uid] = _projected_input(item, value)
-    return {"order": order, "data": data}
-
-
-def _projected_input(
-    entry: ConfigEntry, payload: dict, extra_groups: Collection[str] = ()
-) -> dict:
-    cls = type(entry)
-    excluded = _private_task_inputs(entry)
-    excluded.update(dict.fromkeys(extra_groups, True))
-    aliases = _legacy_aliases(cls)
-    groups = {
-        group: dict(type(entry.__dict__[group]).model_fields)
-        for group in cls._cfg_group_fields
-    }
-    for (group, name), targets in aliases.items():
-        source, field = targets[0]
-        groups.setdefault(group, {}).setdefault(name, groups[source][field])
-    collections = dict.fromkeys(cls._cfg_collection_fields)
-    for name in cls._cfg_collection_fields:
-        collections[name] = name
-        for marker in cls.model_fields[name].metadata:
-            if isinstance(marker, LegacyMarker) and marker.group == "":
-                collections[marker.name] = name
-
-    def original(group: str, key: str) -> Any:
-        if targets := aliases.get((group, key)):
-            group, key = targets[0]
-        return entry.__dict__[group].__dict__.get(key)
-
-    result = {}
-    for group, value in payload.items():
-        if _blocked(excluded, group) or not isinstance(value, dict):
-            continue
-        if (canonical := collections.get(group)) is not None:
-            if not _blocked(excluded, canonical):
-                result[group] = _collection_input(entry.__dict__[canonical], value)
-        elif (fields := groups.get(group)) is not None:
-            result[group] = {
-                key: _project_nested(
-                    field_value, fields[key].annotation, source=original(group, key)
-                )
-                for key, field_value in value.items()
-                if key in fields
-                and not _blocked(excluded, group, key)
-                and not any(
-                    _blocked(excluded, g, n) for g, n in aliases.get((group, key), ())
-                )
+def safe_placeholder(spec: FieldInfo) -> Any:
+    """未授权字段的安全占位值；不读取宿主实例，不调用插件动态工厂。"""
+    if spec.is_required() or is_secret_field(spec):
+        return "" if spec.annotation is str else None
+    factory = spec.default_factory
+    if factory is not None:
+        if isinstance(factory, type) and issubclass(factory, BaseModel):
+            defaults = {
+                key: field.get_default()
+                for key, field in factory.model_fields.items()
+                if not field.is_required() and field.default_factory is None
             }
-    return result
+            if len(defaults) != len(factory.model_fields):
+                return None
+            model = object.__new__(factory)
+            BaseModel.__setstate__(
+                model,
+                {
+                    "__dict__": defaults,
+                    "__pydantic_fields_set__": set(),
+                    "__pydantic_extra__": None,
+                    "__pydantic_private__": None,
+                },
+            )
+            return model
+        if factory in (list, dict, set, tuple, frozenset):
+            return factory()
+        return "" if spec.annotation is str else None
+    return spec.get_default()
 
 
-def _export_task_input(
-    entry: ConfigEntry,
-    *,
-    audience: Literal["export", "persist"] = "export",
-    extra_groups: Collection[str] = (),
-) -> dict:
-    """保持专项自定义导出契约，按真实组、列和已声明旧键筛选后才进消息。"""
-    return _projected_input(
-        entry,
-        entry.model_dump(mode="json", context={"audience": audience}),
-        extra_groups,
+class ExportAccess(Protocol):
+    """宿主授权对象和字段名。配置框架负责原生导出。"""
+
+    def fields(self, node: ConfigEntry) -> dict: ...
+    def collections(self, node: ConfigEntry) -> dict[str, ConfigCollection]: ...
+
+
+def _merge_exclude(requested: Any, blocked: set[str] | dict[str, Any]) -> Any:
+    if requested is True or requested is ...:
+        return True
+    if not blocked:
+        return requested
+    if isinstance(requested, (set, frozenset)):
+        result: dict[str, Any] = dict.fromkeys(requested, True)
+    elif isinstance(requested, dict):
+        result = dict(requested)
+    else:
+        result = {}
+    if isinstance(blocked, set):
+        for key in blocked:
+            result[key] = True
+    else:
+        for key, value in blocked.items():
+            if value is True:
+                result[key] = True
+            elif result.get(key) not in (True, ...):
+                result[key] = _merge_exclude(result.get(key), value)
+    return result or None
+
+
+def _bind_excluded_dump(
+    target: ConfigEntry | ConfigGroup, blocked: set[str] | dict[str, Any]
+) -> None:
+    if not blocked:
+        return
+    raw_dump = target.model_dump
+    raw_dump_json = target.model_dump_json
+
+    def model_dump(**kwargs: Any) -> Any:
+        kwargs["exclude"] = _merge_exclude(kwargs.get("exclude"), blocked)
+        return raw_dump(**kwargs)
+
+    def model_dump_json(**kwargs: Any) -> Any:
+        kwargs["exclude"] = _merge_exclude(kwargs.get("exclude"), blocked)
+        return raw_dump_json(**kwargs)
+
+    object.__setattr__(target, "model_dump", model_dump)
+    object.__setattr__(target, "model_dump_json", model_dump_json)
+
+
+def _blank_group(group: ConfigGroup, owner: ConfigEntry, name: str) -> ConfigGroup:
+    """用静态占位替换整个未授权分组，防止任何自定义序列化器触达宿主私有值。"""
+    cls = type(group)
+    blank = object.__new__(cls)
+    BaseModel.__setstate__(
+        blank,
+        {
+            "__dict__": {
+                key: safe_placeholder(spec) for key, spec in cls.model_fields.items()
+            },
+            "__pydantic_fields_set__": set(),
+            "__pydantic_extra__": None,
+            "__pydantic_private__": None,
+        },
     )
+    ConfigGroup.model_post_init(blank, None)
+    object.__setattr__(blank, "_entry", owner)
+    object.__setattr__(blank, "_group", name)
+    return blank
 
 
-def _has_projected_reference(
-    entry: ConfigEntry, payload: dict, group: str, field: str, key: UUID
-) -> bool:
-    """只有确实投影了当前引用才查询额外资源；不再猜测权限或暴露私有 UUID。"""
-    canonical = group, field
-    locations = [
-        canonical,
-        *(
-            alias
-            for alias, targets in _legacy_aliases(type(entry)).items()
-            if canonical in targets
-        ),
+def _populate_authorized_groups(
+    current: ConfigEntry,
+    actual: ConfigEntry,
+    policy: ExportAccess,
+    safe_entry: ConfigEntry,
+) -> dict[str, Any]:
+    allowed_groups = policy.fields(current)
+    blocked_entry: dict[str, Any] = {}
+    for gname in type(current)._cfg_group_fields:
+        orig_group = actual.__dict__[gname]
+        if gname not in allowed_groups:
+            object.__setattr__(
+                safe_entry, gname, _blank_group(orig_group, safe_entry, gname)
+            )
+            blocked_entry[gname] = True
+            continue
+        allowed = allowed_groups[gname]
+        model_fields = type(orig_group).model_fields
+        blocked = model_fields.keys() - allowed.keys()
+        safe_group = orig_group.model_copy()
+        object.__setattr__(safe_group, "_entry", safe_entry)
+        if blocked:
+            for fname in blocked:
+                safe_group.__dict__[fname] = safe_placeholder(model_fields[fname])
+            _bind_excluded_dump(safe_group, blocked)
+            blocked_entry[gname] = blocked
+        object.__setattr__(safe_entry, gname, safe_group)
+    return blocked_entry
+
+
+def _empty_collection_copy(
+    orig_col: ConfigCollection, owner: ConfigEntry
+) -> ConfigCollection:
+    empty_col = orig_col.model_copy()
+    empty_col._parent_ref = weakref.ref(owner)
+    empty_col.__dict__["data"] = {}
+    empty_col.__dict__["order"] = []
+    return empty_col
+
+
+def _isolated_ancestor(
+    entry: ConfigEntry, policy: ExportAccess, *, working: bool
+) -> ConfigEntry:
+    """为导出顶层节点构造物理隔离的父条目浅壳，保留已授权分组并切断更上层及兄弟集合。"""
+    actual = entry.effective if working else entry
+    safe_entry = actual.model_copy()
+    safe_entry._parent_ref = None
+    blocked_entry = _populate_authorized_groups(entry, actual, policy, safe_entry)
+    for cname in type(entry)._cfg_collection_fields:
+        orig_col = actual.__dict__[cname]
+        object.__setattr__(
+            safe_entry, cname, _empty_collection_copy(orig_col, safe_entry)
+        )
+        blocked_entry[cname] = True
+    _bind_excluded_dump(safe_entry, blocked_entry)
+    return safe_entry
+
+
+def _authorized_entry[T: ExportAccess](
+    current: ConfigEntry,
+    value: ConfigEntry,
+    policy: T,
+    owners: Callable[[T, ConfigCollection], Callable[[ConfigNode], T | None]],
+    *,
+    working: bool,
+    parent: ConfigCollection | None = None,
+    ancestor: Callable[[ConfigEntry], T | None] | None = None,
+    keepalive: list[ConfigNode] | None = None,
+) -> ConfigEntry:
+    """在进入任何序列化器前构造已授权浅视图，物理剔除未授权组、字段、成员及父链引用。"""
+    actual = value.effective if working else value
+    allowed_collections = policy.collections(current)
+
+    safe_entry = actual.model_copy()
+    if parent is not None:
+        safe_entry._parent_ref = weakref.ref(parent)
+    elif (
+        isinstance(live_parent := current.parent, ConfigCollection)
+        and isinstance(live_grand := live_parent.parent, ConfigEntry)
+        and ancestor is not None
+        and (grand_policy := ancestor(live_grand)) is not None
+    ):
+        safe_grand = _isolated_ancestor(live_grand, grand_policy, working=working)
+        col_source = live_parent.effective if working else live_parent
+        safe_col = col_source.model_copy()
+        safe_col._parent_ref = weakref.ref(safe_grand)
+        safe_col.__dict__["data"] = {actual.uid: safe_entry}
+        safe_col.__dict__["order"] = [
+            item for item in col_source.order if item.uid == actual.uid
+        ]
+        safe_entry._parent_ref = weakref.ref(safe_col)
+        if keepalive is not None:
+            keepalive.extend((safe_col, safe_grand))
+    else:
+        safe_entry._parent_ref = None
+
+    blocked_entry = _populate_authorized_groups(current, actual, policy, safe_entry)
+
+    for cname in type(current)._cfg_collection_fields:
+        orig_col = actual.__dict__[cname]
+        if cname not in allowed_collections:
+            object.__setattr__(
+                safe_entry, cname, _empty_collection_copy(orig_col, safe_entry)
+            )
+            blocked_entry[cname] = True
+            continue
+        safe_col = _authorized_collection(
+            allowed_collections[cname],
+            orig_col,
+            policy,
+            owners,
+            working=working,
+            parent=safe_entry,
+        )
+        object.__setattr__(safe_entry, cname, safe_col)
+
+    _bind_excluded_dump(safe_entry, blocked_entry)
+    return safe_entry
+
+
+def _authorized_collection[T: ExportAccess](
+    current: ConfigCollection,
+    value: ConfigCollection,
+    policy: T,
+    owners: Callable[[T, ConfigCollection], Callable[[ConfigNode], T | None]],
+    *,
+    working: bool,
+    parent: ConfigEntry | None = None,
+    ancestor: Callable[[ConfigEntry], T | None] | None = None,
+    keepalive: list[ConfigNode] | None = None,
+) -> ConfigCollection:
+    actual = value.effective if working else value
+    owner_of = owners(policy, current)
+    safe_col = actual.model_copy()
+    if parent is not None:
+        safe_col._parent_ref = weakref.ref(parent)
+    elif (
+        isinstance(live_parent := current.parent, ConfigEntry)
+        and ancestor is not None
+        and (parent_policy := ancestor(live_parent)) is not None
+    ):
+        safe_parent = _isolated_ancestor(live_parent, parent_policy, working=working)
+        safe_col._parent_ref = weakref.ref(safe_parent)
+        if keepalive is not None:
+            keepalive.append(safe_parent)
+    else:
+        safe_col._parent_ref = None
+
+    visible_data = {}
+    for uid, entry in actual.data.items():
+        if current._visible(entry) and (owner := owner_of(entry)) is not None:
+            visible_data[uid] = _authorized_entry(
+                entry, entry, owner, owners, working=working, parent=safe_col
+            )
+    safe_col.__dict__["data"] = visible_data
+    safe_col.__dict__["order"] = [
+        item for item in actual.order if item.uid in visible_data
     ]
-    for name, column in locations:
-        row = payload.get(name)
-        if isinstance(row, dict) and isinstance(value := row.get(column), str):
-            try:
-                if UUID(value) == key:
-                    return True
-            except ValueError:
-                pass
-    return False
+    return safe_col
+
+
+def dump_for_task[T: ExportAccess](
+    node: ConfigNode,
+    source: ConfigNode,
+    *,
+    group: str | None,
+    access: T,
+    owners: Callable[[T, ConfigCollection], Callable[[ConfigNode], T | None]],
+    options: dict,
+    as_json: bool,
+    ancestor: Callable[[ConfigEntry], T | None] | None = None,
+) -> Any:
+    """先按租约构造物理隔离的已授权视图，再原样交给原生序列化器导出。"""
+    working = ExportContext.from_dump(options.get("context")).use_workspace
+    keepalive: list[ConfigNode] = []
+    target: ConfigGroup | ConfigNode
+    if isinstance(node, ConfigEntry):
+        assert isinstance(source, ConfigEntry)
+        safe_entry = _authorized_entry(
+            node,
+            source,
+            access,
+            owners,
+            working=working,
+            ancestor=ancestor,
+            keepalive=keepalive,
+        )
+        target = safe_entry.__dict__[group] if group is not None else safe_entry
+    else:
+        assert isinstance(node, ConfigCollection) and isinstance(
+            source, ConfigCollection
+        )
+        target = _authorized_collection(
+            node,
+            source,
+            access,
+            owners,
+            working=working,
+            ancestor=ancestor,
+            keepalive=keepalive,
+        )
+    if as_json:
+        return target.model_dump_json(**options)
+    return target.model_dump(**options)
