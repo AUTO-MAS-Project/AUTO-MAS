@@ -4,15 +4,15 @@ import { Service } from '@/core/config/useTimeSetApi'
 import { queueApi } from '@/core/tasks/useQueueApi'
 import { displayUtcOffset } from '@/core/runtime/hostTime'
 import { parseConfigTime, serializeConfigTime } from '@/core/runtime/configDateTime'
-import type { QueueConfig_Info, QueueUpdateIn } from '@/api'
+import { Service as ApiService, type QueueConfig_Info, type QueueUpdateIn } from '@/api'
 import type { QueueItemRow } from './useQueueItems'
-import type { QueueTimeSet } from './useQueueTimeSets'
+import type { QueueTimeSet, QueueTimeSetPatch } from './useQueueTimeSets'
 import {
   runInQueueOrder,
   type QueueChangeLog,
   type QueueWorkspaceRecord,
 } from './useQueueWorkspace'
-import { sortWeekdays } from './queueFormat'
+import { sortWeekdays, normalizeClockInput } from './queueFormat'
 
 export interface WorkspaceMutationDeps {
   queues: { value: QueueWorkspaceRecord[] }
@@ -31,18 +31,19 @@ export function useQueueWorkspaceMutations(deps: WorkspaceMutationDeps) {
   const { t } = useI18n()
   const logger = window.electronAPI.getLogger('调度队列')
 
-  // 维护纯前端的「最后一次服务端确认态」，避免连续操作时旧快照互相覆盖、且无需额外回读请求。
+  // 维护最后一次服务端确认态，避免连续操作的旧快照互相覆盖；派生时间单独回读。
   const confirmedItemOrder = new Map<string, string[]>()
   const confirmedItems = new Map<
     string,
     { script: string; userIds: string[] | null; session: string; days: string[] }
   >()
-  const confirmedTimes = new Map<
-    string,
-    { time: string; enabled: boolean; days: QueueTimeSet['days'] }
-  >()
+  const confirmedTimes = new Map<string, Omit<QueueTimeSet, 'id' | 'nextRunAt'>>()
+  const timeRevisions = new Map<string, number>()
   const confirmedQueueInfo = new Map<string, { info: Partial<QueueConfig_Info>; name: string }>()
-  const confirmedQueueCycle = new Map<string, Partial<NonNullable<QueueUpdateIn['data']['Cycle']>>>()
+  const confirmedQueueCycle = new Map<
+    string,
+    Partial<NonNullable<QueueUpdateIn['data']['Cycle']>>
+  >()
 
   const applyIdOrder = <T extends { id: string }>(items: T[], order: readonly string[]): T[] => {
     const rank = new Map<string, number>()
@@ -76,7 +77,15 @@ export function useQueueWorkspaceMutations(deps: WorkspaceMutationDeps) {
   const getConfirmedTime = (ts: QueueTimeSet) => {
     let entry = confirmedTimes.get(ts.id)
     if (!entry) {
-      entry = { time: ts.time, enabled: ts.enabled, days: [...ts.days] }
+      entry = {
+        time: ts.time,
+        localTime: ts.localTime,
+        enabled: ts.enabled,
+        days: [...ts.days],
+        scheduleType: ts.scheduleType,
+        startDate: ts.startDate,
+        intervalDays: ts.intervalDays,
+      }
       confirmedTimes.set(ts.id, entry)
     }
     return entry
@@ -321,7 +330,11 @@ export function useQueueWorkspaceMutations(deps: WorkspaceMutationDeps) {
       const [removed] = q.items.splice(currentIdx, 1)
       confirmedItems.delete(itemId)
       const order = confirmedItemOrder.get(q.id)
-      if (order) confirmedItemOrder.set(q.id, order.filter(id => id !== itemId))
+      if (order)
+        confirmedItemOrder.set(
+          q.id,
+          order.filter(id => id !== itemId)
+        )
       deps.onItemRemoved(q, currentIdx)
       deps.recordChange({
         key: removed.id,
@@ -528,8 +541,13 @@ export function useQueueWorkspaceMutations(deps: WorkspaceMutationDeps) {
       const created: QueueTimeSet = {
         id: res.timeSetId,
         time: res.data?.Info?.Time || '09:00',
+        localTime: res.data?.Info?.local_time ?? undefined,
         enabled: Boolean(res.data?.Info?.Enabled ?? true),
         days: sortWeekdays(res.data?.Info?.Days ?? []),
+        scheduleType: res.data?.Info?.schedule_type ?? 'weekly',
+        startDate: res.data?.Info?.start_date ?? undefined,
+        intervalDays: res.data?.Info?.interval_days ?? 2,
+        nextRunAt: res.data?.Info?.next_run_at,
       }
       q.times.push(created)
       deps.recordChange({
@@ -551,7 +569,7 @@ export function useQueueWorkspaceMutations(deps: WorkspaceMutationDeps) {
   async function updateTimeSet(
     q: QueueWorkspaceRecord,
     ts: QueueTimeSet,
-    patch: { enabled?: boolean; days?: string[]; timeHHmm?: string },
+    patch: QueueTimeSetPatch,
     fieldLabel: string,
     beforeText: string,
     afterText: string
@@ -561,6 +579,7 @@ export function useQueueWorkspaceMutations(deps: WorkspaceMutationDeps) {
     let nextEnabled: boolean | undefined
     let nextDays: QueueTimeSet['days'] | undefined
     let nextTime: string | undefined
+    let nextLocalTime: string | undefined
     if (patch.enabled !== undefined) {
       nextEnabled = patch.enabled
       ts.enabled = nextEnabled
@@ -572,13 +591,37 @@ export function useQueueWorkspaceMutations(deps: WorkspaceMutationDeps) {
       apiInfo.Days = [...nextDays]
     }
     if (patch.timeHHmm !== undefined) {
-      const offset = displayUtcOffset()
-      const parsed = parseConfigTime(patch.timeHHmm, offset)
-      if (!parsed?.isValid()) return false
-      nextTime = serializeConfigTime(parsed, ts.time, offset)
-      ts.time = nextTime
-      apiInfo.Time = nextTime
+      if ((patch.scheduleType ?? ts.scheduleType) === 'calendar_interval') {
+        const clock = normalizeClockInput(patch.timeHHmm)
+        if (!clock) return false
+        nextLocalTime = `${clock}:00`
+        ts.localTime = nextLocalTime
+        apiInfo.local_time = nextLocalTime
+      } else {
+        const offset = displayUtcOffset()
+        const parsed = parseConfigTime(patch.timeHHmm, offset)
+        if (!parsed?.isValid()) return false
+        nextTime = serializeConfigTime(parsed, ts.time, offset)
+        ts.time = nextTime
+        apiInfo.Time = nextTime
+      }
     }
+    const calendarKeys = ['scheduleType', 'startDate', 'intervalDays'] as const
+    const apiKeys = {
+      scheduleType: 'schedule_type',
+      startDate: 'start_date',
+      intervalDays: 'interval_days',
+    }
+    for (const key of calendarKeys) {
+      if (patch[key] !== undefined) {
+        Object.assign(ts, { [key]: patch[key] })
+        apiInfo[apiKeys[key]] = patch[key]
+      }
+    }
+    const revisionKey = `${q.id}:${ts.id}`
+    const revision = (timeRevisions.get(revisionKey) ?? 0) + 1
+    timeRevisions.set(revisionKey, revision)
+    ts.nextRunAt = null
     return runInQueueOrder(`time:${q.id}:${ts.id}`, async () => {
       try {
         const res = await Service.updateTimeSetApiQueueTimeUpdatePost({
@@ -599,6 +642,28 @@ export function useQueueWorkspaceMutations(deps: WorkspaceMutationDeps) {
           confirmed.time = nextTime
           ts.time = nextTime
         }
+        if (nextLocalTime !== undefined) {
+          confirmed.localTime = nextLocalTime
+          ts.localTime = nextLocalTime
+        }
+        for (const key of calendarKeys) {
+          if (patch[key] !== undefined) {
+            Object.assign(confirmed, { [key]: patch[key] })
+            Object.assign(ts, { [key]: patch[key] })
+          }
+        }
+        // 写入已成功；回读失败只隐藏过期预告，不能让重试重复提交这次修改。
+        try {
+          const refreshed = await ApiService.getTimeSetApiQueueTimeGetPost({
+            queueId: q.id,
+            timeSetId: ts.id,
+          })
+          if (timeRevisions.get(revisionKey) === revision && refreshed.code === 200) {
+            ts.nextRunAt = refreshed.data?.[ts.id]?.Info?.next_run_at ?? null
+          }
+        } catch {
+          logger.warn('定时已保存，但下次执行时间暂不可用')
+        }
         deps.recordChange({
           key: q.id,
           queueName: q.name,
@@ -612,6 +677,10 @@ export function useQueueWorkspaceMutations(deps: WorkspaceMutationDeps) {
         if (nextEnabled !== undefined) ts.enabled = confirmed.enabled
         if (nextDays !== undefined) ts.days = [...confirmed.days]
         if (nextTime !== undefined) ts.time = confirmed.time
+        if (nextLocalTime !== undefined) ts.localTime = confirmed.localTime
+        for (const key of calendarKeys) {
+          if (patch[key] !== undefined) Object.assign(ts, { [key]: confirmed[key] })
+        }
         const msg = error instanceof Error ? error.message : String(error)
         message.error(t('core.queue.toast.timeUpdateFailed', { error: msg }))
         return false

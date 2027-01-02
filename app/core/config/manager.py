@@ -1285,6 +1285,21 @@ class AppConfig:
         logger.info(f"{queue_id} 更新时间设置配置: {time_set_id}")
 
         entry = _require_time_set(self._require_queue(queue_id).TimeSet, time_set_id)
+        info = data.get("Info")
+        if info is not None:
+            if "local_time" in info and info["local_time"] is None:
+                raise ValueError("执行钟点不能为空")
+            schedule_type = info.get("schedule_type", entry.Info.schedule_type)
+            if schedule_type == "calendar_interval" and "local_time" not in info:
+                # 旧客户端仍以完整 Time 修改钟点；在领域边界固定本次读取的
+                # 本地钟点。只切换模式时继承当前每周钟点，避免恢复上次日历值。
+                candidate = type(entry).model_validate(data)
+                clock = (
+                    candidate.Info.Time.time()
+                    if "Time" in info
+                    else entry.scheduled_time()
+                )
+                data = {**data, "Info": {**info, "local_time": clock}}
         await entry.update(
             type(entry).model_validate(data),
             # 可写性由模型信号裁定，不能被界面显隐静默跳过。

@@ -33,6 +33,8 @@ from fastapi import APIRouter, Body
 from pydantic import (
     BaseModel,
     Field,
+    TypeAdapter,
+    model_validator,
 )
 
 import app.models.config as _config_models
@@ -128,6 +130,21 @@ class TimeSetCreateOut(OutBase):
 class TimeSetUpdateIn(QueueSetInBase):
     timeSetId: str = Field(..., description="时间设置ID")
     data: TimeSetInput = Field(..., description="时间设置更新数据")
+
+    @model_validator(mode="before")
+    @classmethod
+    def validate_calendar_fields(cls, value):
+        """局部更新允许省略，但日历字段的显式空值及日期转换不能丢失。"""
+        data = value.get("data") if isinstance(value, dict) else None
+        info = data.get("Info") if isinstance(data, dict) else None
+        if isinstance(info, dict):
+            for name in ("schedule_type", "start_date", "interval_days", "local_time"):
+                if name in info:
+                    if name == "local_time" and info[name] is None:
+                        raise ValueError("执行钟点不能为空")
+                    field = _config_models.TimeSet.InfoFields.model_fields[name]
+                    TypeAdapter(field.rebuild_annotation()).validate_python(info[name])
+        return value
 
 
 class TimeSetDeleteIn(QueueSetInBase):

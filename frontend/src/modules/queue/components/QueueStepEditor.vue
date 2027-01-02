@@ -299,6 +299,7 @@ const shortDayFallback = (day: string, index: number) =>
           </a-button>
         </div>
       </div>
+      <p class="context">{{ t('core.queue.calendar.taskHint') }}</p>
       <div class="week" role="group" :aria-label="`${t('core.queue.item.colDays')}，${daySummary}`">
         <button
           v-for="(day, index) in WEEKDAY_ORDER"

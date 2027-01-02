@@ -3,7 +3,7 @@ import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { message } from 'ant-design-vue'
 import type { Dayjs } from 'dayjs'
-import { CloseOutlined, PlusOutlined } from '@ant-design/icons-vue'
+import { PlusOutlined } from '@ant-design/icons-vue'
 import { PowerSignal, type QueueConfig_Info, type QueueUpdateIn } from '@/api'
 import FieldLabelWithHint from '@/shared/ui/FieldLabelWithHint.vue'
 import ExtraScriptSection from '@/modules/scripts/public/ExtraScriptSection.vue'
@@ -12,9 +12,9 @@ import { displayUtcOffset, hostZoneLabel, restartSelfUnavailable } from '@/core/
 import { parseConfigTime, serializeConfigTime } from '@/core/runtime/configDateTime'
 import { triggerBusy, waitForBackgroundTask } from '@/core/services/backgroundTasks'
 import type { QueueWorkspaceRecord } from '../useQueueWorkspace'
-import type { QueueTimeSet } from '../useQueueTimeSets'
-import { formatCycleDuration, formatWeekdaySummary, normalizeClockInput } from '../queueFormat'
-import QueueWeekdaysSelect from './QueueWeekdaysSelect.vue'
+import type { QueueTimeSet, QueueTimeSetPatch } from '../useQueueTimeSets'
+import { formatCycleDuration } from '../queueFormat'
+import QueueTimeRule from './QueueTimeRule.vue'
 
 const props = defineProps<{
   queue: QueueWorkspaceRecord
@@ -34,7 +34,7 @@ const props = defineProps<{
   addTime: () => Promise<QueueTimeSet | null>
   updateTime: (
     ts: QueueTimeSet,
-    patch: { enabled?: boolean; days?: string[]; timeHHmm?: string },
+    patch: QueueTimeSetPatch,
     field: string,
     before: string,
     after: string
@@ -43,7 +43,6 @@ const props = defineProps<{
 }>()
 
 const { t } = useI18n()
-const clockErrorId = ref('')
 const delayDraft = ref(1)
 const intervalDraft = ref(480)
 const extraSaving = ref(false)
@@ -56,14 +55,6 @@ const extraScriptForm = ref({
     ScriptAfterTask: '',
   },
 })
-
-watch(
-  () => props.queue.id,
-  () => {
-    clockErrorId.value = ''
-  },
-  { immediate: true }
-)
 
 watch(
   () => props.queue.info,
@@ -140,26 +131,6 @@ function saveName(el: HTMLInputElement) {
     return
   }
   void props.updateInfo({ Name: next }, t('core.queue.flow.fieldName'), props.queue.name, next)
-}
-
-function saveClock(ts: QueueTimeSet, el: HTMLInputElement) {
-  const normalized = normalizeClockInput(el.value)
-  if (!normalized) {
-    clockErrorId.value = ts.id
-    el.value = props.displayTime(ts.time)
-    return
-  }
-  clockErrorId.value = ''
-  const prevDisplay = props.displayTime(ts.time)
-  el.value = normalized
-  if (normalized === prevDisplay) return
-  void props.updateTime(
-    ts,
-    { timeHHmm: normalized },
-    t('core.queue.time.colTime'),
-    prevDisplay,
-    normalized
-  )
 }
 
 function saveInterval() {
@@ -278,77 +249,32 @@ async function onExtraScriptSave(key: string, value: boolean | string) {
 
     <div class="field">
       <h4>
-        <span>{{ t('core.queue.scheduled') }}{{ zoneNote }}</span>
+        <span>{{ t('core.queue.calendar.title') }}{{ zoneNote }}</span>
         <a-switch
           size="small"
           :checked="Boolean(queue.info.TimeEnabled)"
-          :aria-label="t('core.queue.scheduled')"
+          :aria-label="t('core.queue.calendar.title')"
           @update:checked="
             (value: boolean) =>
               updateInfo(
                 { TimeEnabled: value },
-                t('core.queue.scheduled'),
+                t('core.queue.calendar.title'),
                 boolLabel(Boolean(queue.info.TimeEnabled)),
                 boolLabel(value)
               )
           "
         />
       </h4>
+      <p class="context">{{ t('core.queue.calendar.triggerHint') }}</p>
       <template v-if="queue.info.TimeEnabled">
-        <div v-for="ts in queue.times" :key="ts.id" class="clock-line">
-          <a-checkbox
-            :checked="ts.enabled"
-            :aria-label="t('core.queue.time.colStatus')"
-            @change="
-              (e: any) =>
-                updateTime(
-                  ts,
-                  { enabled: e.target.checked },
-                  displayTime(ts.time),
-                  boolLabel(ts.enabled),
-                  boolLabel(e.target.checked)
-                )
-            "
-          />
-          <a-input
-            class="clock"
-            :status="clockErrorId === ts.id ? 'error' : undefined"
-            :aria-label="t('core.queue.time.colTime')"
-            :value="displayTime(ts.time)"
-            :maxlength="5"
-            @press-enter="(e: KeyboardEvent) => (e.target as HTMLInputElement).blur()"
-            @blur="(e: FocusEvent) => saveClock(ts, e.target as HTMLInputElement)"
-          />
-          <div class="week-box">
-            <QueueWeekdaysSelect
-              :model-value="ts.days"
-              @change="
-                days =>
-                  updateTime(
-                    ts,
-                    { days },
-                    t('core.queue.time.colDays'),
-                    formatWeekdaySummary(ts.days, t),
-                    formatWeekdaySummary(days, t)
-                  )
-              "
-            />
-          </div>
-          <a-button
-            size="small"
-            type="text"
-            :aria-label="t('core.queue.time.deleteConfirm')"
-            @click="deleteTime(ts.id)"
-          >
-            <CloseOutlined />
-          </a-button>
-          <a-alert
-            v-if="clockErrorId === ts.id"
-            type="error"
-            show-icon
-            :message="t('core.queue.flow.invalidClock')"
-          />
-        </div>
+        <QueueTimeRule
+          v-for="ts in queue.times"
+          :key="queue.id + ':' + ts.id"
+          :time-set="ts"
+          :display-time="displayTime"
+          :update-time="updateTime"
+          :delete-time="deleteTime"
+        />
         <a-button type="link" size="small" @click="addTime">
           <PlusOutlined /> {{ t('core.queue.time.add') }}
         </a-button>

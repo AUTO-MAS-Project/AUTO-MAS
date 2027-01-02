@@ -1,6 +1,7 @@
 import hashlib
 import os
 from collections import defaultdict
+from datetime import date
 from pathlib import Path
 from xml.etree import ElementTree as ET
 
@@ -64,8 +65,11 @@ async def sync_wakeup(
     name_prefix: str,
     description: str,
     arguments: str,
+    calendar_times: tuple[tuple[date, int, int, int], ...] = (),
 ) -> None:
-    """按本地星期（周一为 0）、时、分对账，空计划移除本安装的唤醒任务。"""
+    """按本地星期或锚点日期的日历间隔对账，空计划移除本安装的任务。"""
+    if any(not 1 <= interval <= 365 for _, interval, _, _ in calendar_times):
+        raise ValueError("日历唤醒间隔必须在 1 到 365 天之间")
     identifier = hashlib.sha256(
         str(executable.resolve()).casefold().encode()
     ).hexdigest()[:12]
@@ -96,6 +100,18 @@ async def sync_wakeup(
         weekdays = ET.SubElement(weekly, "DaysOfWeek")
         for day in sorted(days):
             ET.SubElement(weekdays, weekday_names[day])
+        triggers.append(trigger)
+
+    # 锚点与时分由调用方提前换算为唤醒时间，使用无时区的当地墙钟时间。
+    # 原生日历触发器保留跨月、跨年的间隔相位，无需展开成每天或星期计划。
+    for anchor, interval, hour, minute in sorted(set(calendar_times)):
+        trigger = ET.Element("CalendarTrigger")
+        ET.SubElement(
+            trigger, "StartBoundary"
+        ).text = f"{anchor.isoformat()}T{hour:02}:{minute:02}:00"
+        ET.SubElement(trigger, "Enabled").text = "true"
+        daily = ET.SubElement(trigger, "ScheduleByDay")
+        ET.SubElement(daily, "DaysInterval").text = str(interval)
         triggers.append(trigger)
 
     # 通过短暂启动器拉起 GUI；等待定时期间由 GUI 自己申请保活。

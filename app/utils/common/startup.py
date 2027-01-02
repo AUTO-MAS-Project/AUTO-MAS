@@ -1,5 +1,6 @@
 """不支持的平台保留自启及唤醒接口，调用方负责能力判断。"""
 
+from datetime import date
 from pathlib import Path
 
 from app.utils import UnsupportedPlatformError
@@ -30,5 +31,6 @@ async def sync_wakeup(
     name_prefix: str,
     description: str,
     arguments: str,
+    calendar_times: tuple[tuple[date, int, int, int], ...] = (),
 ) -> None:
     raise UnsupportedPlatformError("startup")

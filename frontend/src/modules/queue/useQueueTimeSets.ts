@@ -6,8 +6,22 @@ import { useQueueScopedList } from './useQueueScopedList'
 export type QueueTimeSet = {
   id: string
   time: string
+  localTime?: string
   enabled: boolean
   days: NonNullable<TimeSet_Info['Days']>
+  scheduleType?: 'weekly' | 'calendar_interval'
+  startDate?: string
+  intervalDays?: number
+  nextRunAt?: string | null
+}
+
+export type QueueTimeSetPatch = {
+  enabled?: boolean
+  days?: string[]
+  timeHHmm?: string
+  scheduleType?: QueueTimeSet['scheduleType']
+  startDate?: string
+  intervalDays?: number
 }
 
 export function useQueueTimeSets(activeQueueId: Ref<string>, pageInstance: number) {
@@ -58,8 +72,13 @@ export function useQueueTimeSets(activeQueueId: Ref<string>, pageInstance: numbe
                 timeSets.push({
                   id: timeSetId,
                   time: timeString,
+                  localTime: timeSetData.Info.local_time ?? undefined,
                   enabled: Boolean(timeSetData.Info.Enabled),
                   days: timeSetData.Info.Days || [],
+                  scheduleType: timeSetData.Info.schedule_type ?? undefined,
+                  startDate: timeSetData.Info.start_date ?? undefined,
+                  intervalDays: timeSetData.Info.interval_days ?? undefined,
+                  nextRunAt: timeSetData.Info.next_run_at,
                 })
               }
             } catch (itemError) {
