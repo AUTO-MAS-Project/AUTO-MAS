@@ -608,7 +608,7 @@ async def test_log_flow_worker_resolves_dependencies_from_active_layout(
     )
     from app.utils.common.log_flow.declaration import SimpleFlowDeclaration
     from app.utils.common.log_flow.runtime_env import (
-        host_catalog,
+        plugin_import_catalog,
         referenced_packages,
         resolve_import_plan,
     )
@@ -692,14 +692,15 @@ async def test_log_flow_worker_resolves_dependencies_from_active_layout(
     config = PipelineSpec(
         accept_push=True, rules=declaration.rules, functions=declaration.functions
     )
-    resolved = resolve_import_plan(referenced_packages(config), host_catalog())
+    resolved = resolve_import_plan(referenced_packages(config), plugin_import_catalog())
     assert resolved is not None
     expected_root = managed_site.resolve()
     assert resolved.dependency_root == str(expected_root)
     previous = legacy_site.with_suffix(".previous")
     legacy_site.rename(previous)
     try:
-        assert host_catalog().dependency_root == str(expected_root)
+        catalog = plugin_import_catalog()
+        assert catalog is not None and catalog.dependency_root == str(expected_root)
         assert previous.exists() and not legacy_site.exists()
     finally:
         previous.rename(legacy_site)

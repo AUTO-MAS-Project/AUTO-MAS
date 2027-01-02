@@ -34,6 +34,7 @@ from tests.core.test_config_triggers import CommandConfig
 from tests.support.queue import make_queue
 from tests.support.scheduler import Builtin
 from tests.support.scheduler import scheduler as scheduler
+from tests.support.session_admission import mock_adapter_capability
 
 
 @pytest.fixture(autouse=True)
@@ -819,6 +820,10 @@ async def test_desktop_batch_keeps_first_admission_and_allows_preview(
 ):
     manager, _, queues, sid = scheduler
     monkeypatch.setattr(core, "TaskManager", manager)
+    # 走用户确认改派主桌面的路径，验证批次受理封口，无需 Windows 分身提供方。
+    mock_adapter_capability(monkeypatch).unsupported_execution_sessions = (
+        "child_session",
+    )
     first, second = [queues.add(QueueConfig) for _ in range(2)]
     await queues.commit()
     from app.models.config import QueueItem

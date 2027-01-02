@@ -48,32 +48,47 @@ async def test_analysis_flushes_accepted_lines_when_the_caller_is_cancelled():
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("payload", [None, {"sources": "invalid"}])
-async def test_missing_worker_catalog_preserves_business_source(monkeypatch, payload):
-    from app.task.runtime import services
-    from app.utils.common.log_flow.contracts import FunctionRef
-    from app.utils.common.log_flow.runtime_env import restore_catalog
+async def test_missing_worker_catalog_preserves_business_source(
+    tmp_path, monkeypatch, payload
+):
+    from types import SimpleNamespace
 
+    from app.core.config import Config
+    from app.utils.common.log_flow.contracts import FunctionRef
+    from app.utils.common.log_flow.runtime_env import (
+        bind_catalog_provider,
+        plugin_import_catalog,
+        restore_catalog,
+    )
+
+    # 宿主注册表即使存在同名本地插件，执行器缺失或损坏快照时也不得回退宿主目录。
+    local_dir = tmp_path / "not_loaded" / "src"
+    pkg = local_dir / "not_loaded"
+    pkg.mkdir(parents=True)
+    (pkg / "__init__.py").write_text("def strip(line): return line\n", encoding="utf-8")
     monkeypatch.setattr(
-        services,
-        "_worker",
-        services.WorkerServices(
-            config=None,
-            publisher=None,
-            history=None,
-            notify=None,
-            game_manager=None,
-            game_maintenance=None,
-            downloads=None,
-            plugin_imports=restore_catalog(payload),
-        ),
+        Config,
+        "plugin_registry",
+        {
+            "not_loaded": SimpleNamespace(
+                info=SimpleNamespace(import_name="not_loaded", source="local"),
+                _plugin_cls=object,
+                _project_dir=local_dir,
+            )
+        },
     )
     declaration = SimpleFlowDeclaration(
         preprocess=FunctionRef(
             name="test:strip", module="not_loaded", attribute="strip"
         )
     )
-    async with analyze_logs(declaration, accept_push=True) as analysis:
-        assert analysis.reporter.text("business still running") == SubmitResult.CLOSED
+    catalog = restore_catalog(payload)
+    with bind_catalog_provider(lambda _names=None: catalog):
+        assert plugin_import_catalog(frozenset({"not_loaded"})) is None
+        async with analyze_logs(declaration, accept_push=True) as analysis:
+            assert (
+                analysis.reporter.text("business still running") == SubmitResult.CLOSED
+            )
     assert analysis.result.reason == "worker_error"
 
 
@@ -143,7 +158,7 @@ def test_restricted_catalog_allows_host_builtins_and_resolves_host_paths(
     from app.core.config import Config
     from app.utils.common.log_flow.runtime_env import (
         PluginImportCatalog,
-        host_catalog,
+        plugin_import_catalog,
         resolve_import_plan,
     )
     from app.utils.common.log_flow.session import SessionOpenError
@@ -182,7 +197,7 @@ def test_restricted_catalog_allows_host_builtins_and_resolves_host_paths(
             )
         },
     )
-    resolved = host_catalog()
+    resolved = plugin_import_catalog()
     assert resolved is not None
     assert len(resolved.sources) == 1
     assert resolved.sources[0].import_root == str(local_dir.resolve())
@@ -244,3 +259,58 @@ async def test_broken_local_plugin_root_only_affects_matching_flow(
     ) as broken_flow:
         assert broken_flow.reporter.text("still running") == SubmitResult.CLOSED
     assert broken_flow.result.reason == "worker_error"
+
+
+def test_log_flow_runtime_env_decoupled_from_app_and_worker_keeps_snapshot(tmp_path):
+    import os
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[2]
+    code = """
+import sys
+from pathlib import Path
+
+from app.utils.common.log_flow import analysis, runtime_env
+from app.utils.common.log_flow.session import SessionOpenError
+
+assert "app.core" not in sys.modules
+assert "app.task" not in sys.modules
+assert runtime_env.plugin_import_catalog() is None
+# 未装配目录提供方时，纯宿主/标准库包应直接放行，外部插件包仍拒绝。
+assert runtime_env.resolve_process_import_plan(frozenset({"app", "json"})) is None
+try:
+    runtime_env.resolve_process_import_plan(frozenset({"external_plugin"}))
+except SessionOpenError:
+    pass
+else:
+    raise AssertionError("未装配目录提供方时不应放行外部插件包")
+
+from app.task.runtime.services import WorkerServices, install_worker_services
+
+snapshot = runtime_env.PluginImportCatalog(
+    sdk_root=str(Path.cwd() / "sdk"),
+    dependency_root=str(Path.cwd() / "deps"),
+    sources=(),
+    installed=("authorized_only",),
+    restricted=True,
+)
+runtime_env.set_catalog_provider(lambda _names=None: snapshot)
+install_worker_services(WorkerServices(*(object() for _ in range(7))))
+
+from app.core import Config
+
+assert Config is not None
+assert runtime_env.plugin_import_catalog(frozenset({"other"})) is snapshot
+"""
+    result = subprocess.run(
+        [sys.executable, "-c", code],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        env={**os.environ, "PYTHONPATH": str(root)},
+        timeout=30,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr

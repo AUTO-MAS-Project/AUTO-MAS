@@ -736,7 +736,7 @@ export class Service {
     }
     /**
      * Update Download Settings
-     * 热更新并持久化后台预下载限速配置，立即作用于运行中的预下载任务。
+     * 持久化并热更新后台预下载限速配置；先落盘成功再生效，避免重启回退旧值。
      * @param requestBody
      * @returns DownloadRateLimitOut Successful Response
      * @throws ApiError

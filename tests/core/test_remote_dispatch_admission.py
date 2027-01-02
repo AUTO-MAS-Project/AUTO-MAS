@@ -52,13 +52,25 @@ async def test_host_checks_binding_without_adapter_opt_in(
     game.devices[did] = object()
     game.info.type = "emulator"
     assert query_task_reason(entry, session) == "invalid_device"
-    entry.game.game_id = "-"
+    # 不支持自动代理或声明排除会话的模拟器托管应返回可确认原因，不能被设备检查截胡成阻塞错误。
+    excluded = ScriptTypeDecl(
+        ScriptEntry,
+        UserEntry,
+        UserExpander,
+        unsupported_execution_sessions=(session.kind,),
+    )
+    monkeypatch.setattr(
+        Plugin, "execution_adapter", lambda _: nullcontext((excluded, "test"))
+    )
+    assert query_task_reason(entry, session) == "plugin_unsupported"
     view = ScriptTypeDecl(
         ScriptEntry, UserEntry, UserExpander, supported_modes=(TaskMode.SCRIPT_VIEW,)
     )
     monkeypatch.setattr(
         Plugin, "execution_adapter", lambda _: nullcontext((view, "test"))
     )
+    assert query_task_reason(entry, session) == "unsupported_config"
+    entry.game.game_id = "-"
     assert query_task_reason(entry, session) == "unsupported_config"
 
 

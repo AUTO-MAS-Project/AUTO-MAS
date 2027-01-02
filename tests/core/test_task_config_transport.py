@@ -726,3 +726,201 @@ async def test_export_isolates_parent_chain_from_sibling_accounts_and_host_secre
     finally:
         await entry.unlock(ticket)
     assert task is script.task_info
+
+
+@pytest.mark.asyncio
+async def test_collection_computed_field_and_any_enum_model_roundtrip(config_loopback):
+    class Tag(Enum):
+        FAST = "fast"
+
+    class Detail(BaseModel):
+        tag: Tag = Tag.FAST
+        value: int = 7
+
+    class Options(ConfigGroup):
+        extra: Any = Tag.FAST
+        model_any: Any = Field(default_factory=Detail)
+
+        @computed_field
+        @property
+        def current_tag(self) -> Tag:
+            return Tag.FAST
+
+        @computed_field
+        @property
+        def summary(self) -> Detail:
+            return Detail(tag=Tag.FAST, value=9)
+
+    class Owner(UserEntry):
+        options: Options = Field(default_factory=Options)
+
+    class Tasks(ScriptEntry):
+        users: ConfigCollection[Owner] = collection(Owner)
+
+    task, entry, script, runner = await make_runner(Tasks, Owner)
+    user = script.user_list[0]
+    original = entry.users[user.info.user_id]
+    original.options.extra = Tag.FAST
+    original.options.model_any = Detail(tag=Tag.FAST, value=42)
+    await original.commit()
+
+    accounts = Accounts(config_loopback(Framed(runner), runner), Owner)
+    ticket = await entry.lock_x(cascade=False)
+    try:
+        script_view = runner.config.attach(
+            entry, current=lambda: True, token=ticket.token, shared=True
+        )
+        remote_script = accounts.config.mount(cls=Tasks, view=script_view)
+        accounts.script_entry = remote_script
+        async with accounts.open(user) as remote:
+            assert remote.options.extra is Tag.FAST
+            assert remote.options.model_any == Detail(tag=Tag.FAST, value=42)
+            group_py = remote.options.model_dump(mode="python")
+            assert group_py["current_tag"] is Tag.FAST
+            assert (
+                group_py["summary"]
+                == original.options.model_dump(mode="python")["summary"]
+                == {"tag": Tag.FAST, "value": 9}
+            )
+            users_py = remote_script.users.model_dump(mode="python")
+            member_py = users_py["data"][user.info.user_id]
+            assert member_py["options"]["current_tag"] is Tag.FAST
+    finally:
+        await entry.unlock(ticket)
+    assert task is script.task_info
+
+
+@pytest.mark.asyncio
+async def test_cold_validation_preserves_tz_refreshes_derived_and_supports_copy(
+    config_loopback,
+):
+    import copy
+    from datetime import timezone
+    from typing import Annotated
+
+    from pydantic import model_validator
+
+    from app.config import Virtual, tz, virtual_field
+
+    plus4 = timezone(timedelta(hours=4))
+
+    class Options(ConfigGroup):
+        flag: bool = False
+        derived: str = "init"
+        dyn: Virtual[str] = ""
+        when: Annotated[datetime, tz(lambda _self: plus4)] = Field(
+            default_factory=lambda: datetime(2026, 6, 1, 4, 0, tzinfo=timezone.utc)
+        )
+        other_when: Annotated[datetime, tz(lambda _self: plus4)] = Field(
+            default_factory=lambda: datetime(2026, 6, 1, 4, 0, tzinfo=timezone.utc)
+        )
+
+        @model_validator(mode="after")
+        def _derive(self):
+            object.__setattr__(self, "derived", "updated" if self.flag else "init")
+            return self
+
+    class Owner(UserEntry):
+        options: Options = Field(default_factory=Options)
+
+        @virtual_field("options.dyn")
+        def _compute_options_dyn(self) -> str:
+            return f"dyn:{self.effective.options.flag}"
+
+    class Tasks(ScriptEntry):
+        users: ConfigCollection[Owner] = collection(Owner)
+
+    task, entry, script, runner = await make_runner(Tasks, Owner)
+    user = script.user_list[0]
+    original = entry.users[user.info.user_id]
+    dt_utc = datetime(2026, 6, 1, 4, 0, tzinfo=timezone.utc)
+    expected_local = datetime(2026, 6, 1, 8, 0, tzinfo=plus4)
+
+    accounts = Accounts(config_loopback(Framed(runner), runner), Owner)
+    async with accounts.open(user) as remote:
+        native_patch = original.validate_update(
+            {"options": {"flag": False, "when": dt_utc}}
+        )
+        remote_patch = remote.validate_update(
+            {"options": {"flag": False, "when": dt_utc}}
+        )
+        # 显式与未显式 datetime 均按字段显示时区返回，且冷态缓存维持 UTC 存储。
+        assert remote_patch.options.when == native_patch.options.when == expected_local
+        assert (
+            remote_patch.options.other_when
+            == native_patch.options.other_when
+            == expected_local
+        )
+        assert remote_patch.options.__dict__["other_when"].tzinfo == timezone.utc
+        # 虚拟字段与派生字段在原地赋值后必须刷新，不返回旧缓存。
+        assert remote_patch.options.dyn == native_patch.options.dyn == "dyn:False"
+        assert remote_patch.options.derived == native_patch.options.derived == "init"
+        native_patch.options.flag = True
+        remote_patch.options.flag = True
+        assert remote_patch.options.dyn == native_patch.options.dyn == "dyn:True"
+        assert remote_patch.options.derived == native_patch.options.derived == "updated"
+        # 深拷贝与浅拷贝 update 后导出均绑定副本自身，不崩溃也不错绑原对象。
+        deep = copy.deepcopy(remote_patch)
+        deep_copy = remote_patch.model_copy(deep=True)
+        assert deep.options.flag is True and deep_copy.options.flag is True
+        shallow = remote_patch.model_copy(update={"options": Options(flag=False)})
+        assert shallow.model_dump()["options"]["flag"] is False
+        assert remote_patch.model_dump()["options"]["flag"] is True
+        await remote.update(remote_patch)
+        assert original.options.flag is True
+        assert original.options.__dict__["when"].tzinfo == timezone.utc
+    assert task is script.task_info
+
+
+@pytest.mark.asyncio
+async def test_untrusted_nested_model_frame_cannot_bypass_pydantic_constraints(
+    config_loopback,
+):
+    from pydantic import ValidationError
+
+    from app.task.runtime.config_wire import type_key
+
+    class Bounded(BaseModel):
+        count: int = Field(default=0, ge=0)
+        name: str = "ok"
+
+    class Options(ConfigGroup):
+        bounded: Bounded = Field(default_factory=Bounded)
+
+    class Owner(UserEntry):
+        options: Options = Field(default_factory=Options)
+
+    class Tasks(ScriptEntry):
+        users: ConfigCollection[Owner] = collection(Owner)
+
+    task, entry, script, runner = await make_runner(Tasks, Owner)
+    user = script.user_list[0]
+    original = entry.users[user.info.user_id]
+    accounts = Accounts(config_loopback(Framed(runner), runner), Owner)
+    async with accounts.open(user):
+        lease_key = runner._user_views[str(user.uid)]
+        lease = runner.config.leases[lease_key]
+        bad_payload = [
+            "model",
+            type_key(Bounded),
+            {"count": -999, "name": 12345},
+            ["count", "name"],
+            None,
+        ]
+        reply = await runner.dispatch(
+            "cfg.write",
+            {
+                "epoch": runner.config.epoch,
+                "owner": "attacker",
+                "seq": 1,
+                "leases": [lease_key],
+                "lease": lease_key,
+                "node": lease.handle(original),
+                "field": ["options", "bounded"],
+                "value": bad_payload,
+            },
+        )
+        assert reply["errors"]
+        assert reply["errors"][0]["kind"] == ValidationError.__name__
+        assert original.options.bounded == Bounded(count=0, name="ok")
+    assert task is script.task_info

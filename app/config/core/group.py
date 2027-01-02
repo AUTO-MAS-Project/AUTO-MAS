@@ -167,6 +167,30 @@ class ConfigGroup(BaseModel):
 
     # ── 导出：官方 model_serializer ────────────────
 
+    def model_dump(self, **kwargs: Any) -> dict[str, Any]:
+        state = object.__getattribute__(self, "__dict__")
+        entry = cast("ConfigEntry | None", state.get("_entry"))
+        group_name = state.get("_group")
+        if (
+            entry is not None
+            and entry._remote is not None
+            and isinstance(group_name, str)
+        ):
+            return entry._remote.dump(entry, group_name, False, **kwargs)
+        return super().model_dump(**kwargs)
+
+    def model_dump_json(self, **kwargs: Any) -> str:
+        state = object.__getattribute__(self, "__dict__")
+        entry = cast("ConfigEntry | None", state.get("_entry"))
+        group_name = state.get("_group")
+        if (
+            entry is not None
+            and entry._remote is not None
+            and isinstance(group_name, str)
+        ):
+            return entry._remote.dump(entry, group_name, True, **kwargs)
+        return super().model_dump_json(**kwargs)
+
     @model_serializer(mode="wrap")
     def _serialize(
         self,

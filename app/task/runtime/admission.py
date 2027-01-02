@@ -29,6 +29,10 @@ def remote_reason(
     entry: ScriptEntry, decl: ScriptTypeDecl, session: ExecutionSessionSpec
 ) -> ExecutionSessionReason | None:
     """调用方已持有适配器调用门。仅检查托管，账号覆写等 L3 选中并锁定后再验证。"""
+    if TaskMode.AUTO_PROXY not in decl.supported_modes:
+        return "unsupported_config"
+    if session.kind in (decl.unsupported_execution_sessions or ()):
+        return "plugin_unsupported"
     try:
         # 显隐条件可能来自专项配置模型，检查期间禁止写配置。
         with _automatic_task_config(entry, TaskMode.AUTO_PROXY, read_only=True):
@@ -38,10 +42,6 @@ def remote_reason(
     except Exception as error:
         logger.warning(f"无法读取托管游戏绑定：{type(error).__name__}")
         return "plugin_unavailable"
-    if TaskMode.AUTO_PROXY not in decl.supported_modes:
-        return "unsupported_config"
-    if session.kind in (decl.unsupported_execution_sessions or ()):
-        return "plugin_unsupported"
     return None
 
 

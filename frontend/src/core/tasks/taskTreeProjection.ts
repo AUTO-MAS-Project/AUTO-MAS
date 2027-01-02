@@ -33,7 +33,9 @@ function projectSession(
             reason: fallback
               ? (fallback.reason ?? 'mode_changed') === 'mode_changed'
                 ? 'mode_changed'
-                : 'unknown'
+                : fallback.reason === 'platform_unsupported'
+                  ? 'platform_unsupported'
+                  : 'unknown'
               : 'unsupported_config',
           }
         : undefined,

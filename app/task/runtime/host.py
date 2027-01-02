@@ -408,6 +408,7 @@ class RemoteL3Runner(WorkerChannel):
         catalog = capture_catalog(
             tuple(PluginSourceRoot.model_validate(item) for item in local_plugins),
             tuple(sorted(installed)),
+            sdk_root=Config.source_path / "plugins" / "auto_mas_core" / "src",
         )
         from app.core.config.manager import sanitize_proxy_address
 

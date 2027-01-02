@@ -1773,6 +1773,7 @@
   "core.scheduler.session.localUnknown": "Local user session",
   "core.scheduler.session.main": "Main desktop",
   "core.scheduler.session.modeChanged": "The session mode changed; this run uses the main desktop.",
+  "core.scheduler.session.platformUnsupported": "This platform only supports the main desktop; this run uses the main desktop.",
   "core.scheduler.session.status": "Status",
   "core.scheduler.session.temporary": "{target} (temporary)",
   "core.scheduler.session.unknownReason": "No fallback reason was provided.",

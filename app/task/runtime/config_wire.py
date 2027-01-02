@@ -5,7 +5,7 @@ from __future__ import annotations
 import math
 import sys
 from collections import deque
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import fields as dataclass_fields
 from dataclasses import is_dataclass
 from enum import Enum
@@ -18,10 +18,33 @@ from ipaddress import (
     IPv6Network,
 )
 from pathlib import Path, PurePosixPath, PureWindowsPath
-from typing import TYPE_CHECKING, Any, get_args, get_type_hints
+from types import UnionType
+from typing import (
+    TYPE_CHECKING,
+    Annotated,
+    Any,
+    Literal,
+    Union,
+    get_args,
+    get_origin,
+    get_type_hints,
+)
 from uuid import UUID
 
-from pydantic import AnyHttpUrl, AnyUrl, BaseModel, HttpUrl, ValidationError
+from pydantic import (
+    AfterValidator,
+    AnyHttpUrl,
+    AnyUrl,
+    BaseModel,
+    BeforeValidator,
+    HttpUrl,
+    InstanceOf,
+    PlainValidator,
+    TypeAdapter,
+    ValidationError,
+    WrapValidator,
+)
+from pydantic_core import PydanticUndefined
 
 from app.config import ConfigCollection, ConfigEntry
 from app.config.core.collection import CollectionOrderItem
@@ -289,6 +312,55 @@ def pack(value: Any) -> Any:
     raise _UnsupportedValue("配置值类型不支持跨会话传输")
 
 
+def _loaded_class(identity: str) -> type | None:
+    """仅从本进程已加载模块中按全限定名查找类，不动态导入新模块。"""
+    parts = identity.split(".")
+    for split in range(len(parts) - 1, 0, -1):
+        mod_name = ".".join(parts[:split])
+        module = sys.modules.get(mod_name)
+        if module is None:
+            continue
+        namespace: Mapping[str, Any] = vars(module)
+        value: Any = None
+        for attr in parts[split:]:
+            value = namespace.get(attr)
+            if not isinstance(value, type) or value.__module__ != mod_name:
+                break
+            namespace = vars(value)
+        else:
+            if isinstance(value, type) and type_key(value) == identity:
+                return value
+    return None
+
+
+def _stored_type(annotation: Any, enum_values: bool) -> Any:
+    """校验已构造模型的存储类型和声明约束，输入转换只在原生构造时执行。"""
+    origin = get_origin(annotation)
+    if origin is Annotated:
+        base, *metadata = get_args(annotation)
+        constraints: list[Any] = []
+        for item in metadata:
+            # 已构造的值可能已换算单位。转换前的约束只适用于输入，保留其后的存储约束。
+            if isinstance(item, (AfterValidator, PlainValidator, WrapValidator)):
+                constraints.clear()
+            elif not isinstance(item, BeforeValidator):
+                constraints.append(item)
+        value = _stored_type(base, enum_values)
+        return Annotated[value, *constraints] if constraints else value
+    if origin in (list, tuple, dict, set, frozenset, UnionType, Union):
+        container = Union if origin is UnionType else origin
+        return container[
+            tuple(_stored_type(arg, enum_values) for arg in get_args(annotation))
+        ]
+    if enum_values and isinstance(annotation, type) and issubclass(annotation, Enum):
+        values = tuple(item.value for item in annotation)
+        return Annotated[annotation, InstanceOf()] | Literal[values]
+    if isinstance(annotation, type) and issubclass(annotation, BaseModel):
+        # 子模型在解包时已逐字段核验，不能再次运行其模型校验器。
+        return Annotated[annotation, InstanceOf()]
+    return annotation
+
+
 def _restore_model(
     cls: type[BaseModel],
     values: dict,
@@ -297,8 +369,8 @@ def _restore_model(
     *,
     trusted: bool,
 ) -> BaseModel:
-    # model 标签表示已构造的模型，原始字典仍走原生输入校验。这里只检查基本结构，
-    # 不重建 Pydantic 字段约束；最终校验由宿主原生配置系统决定。
+    # model 标签表示已构造的模型，原始字典仍走原生输入校验。非可信帧须按声明严格核验，
+    # 因为 ConfigGroup 默认 revalidate_instances="never"，宿主赋值不会重跑嵌套模型约束。
     allow_extra = cls.model_config.get("extra") == "allow"
     if not trusted:
         fields = cls.model_fields
@@ -308,6 +380,30 @@ def _restore_model(
             or not supplied.issubset(values.keys() | extra.keys())
         ):
             raise TypeError("嵌套模型字段与声明不符")
+        enum_values = cls.model_config.get("use_enum_values", False)
+        validate_default = bool(cls.model_config.get("validate_default", False))
+        converted = {
+            name
+            for validator in cls.__pydantic_decorators__.field_validators.values()
+            if validator.info.mode != "before"
+            for name in validator.info.fields
+        }
+        for name, spec in fields.items():
+            if (
+                name not in supplied
+                and not validate_default
+                and spec.default is not PydanticUndefined
+                and type(values[name]) is type(spec.default)
+                and values[name] == spec.default
+            ):
+                continue
+            annotation = (
+                spec.annotation
+                if name in converted or "*" in converted
+                else spec.rebuild_annotation()
+            )
+            adapter = TypeAdapter(_stored_type(annotation, enum_values))
+            values[name] = adapter.validate_python(values[name], strict=True)
     private = None
     if cls.__private_attributes__:
         from copy import deepcopy
@@ -344,7 +440,11 @@ def assembled_model[T: BaseModel](
 
 
 def _declared_types(
-    annotation: Any, types: dict[str, type], parents: tuple = ()
+    annotation: Any,
+    types: dict[str, type],
+    parents: tuple = (),
+    *,
+    strict_conflicts: bool = True,
 ) -> None:
     # 展开参数化别名时只走当前类型路径一次，兼容递归 JSON 声明。
     annotation, _ = unwrap_ann(annotation)
@@ -358,23 +458,41 @@ def _declared_types(
     ):
         identity = type_key(annotation)
         if identity in types:
-            if types[identity] is not annotation:
+            if strict_conflicts and types[identity] is not annotation:
                 raise TypeError("字段声明存在同名配置类型")
             return
         types[identity] = annotation
         if issubclass(annotation, BaseModel):
             for spec in annotation.model_fields.values():
-                _declared_types(spec.annotation, types)
+                _declared_types(
+                    spec.annotation, types, strict_conflicts=strict_conflicts
+                )
+                if isinstance(spec.default, (Enum, BaseModel)) or (
+                    is_dataclass(spec.default) and not isinstance(spec.default, type)
+                ):
+                    _declared_types(
+                        type(spec.default), types, strict_conflicts=strict_conflicts
+                    )
+            for computed in annotation.model_computed_fields.values():
+                _declared_types(
+                    computed.return_type, types, strict_conflicts=strict_conflicts
+                )
         elif is_dataclass(annotation):
             try:
                 hints = get_type_hints(annotation)
             except Exception:
                 hints = {}
             for field in dataclass_fields(annotation):
-                _declared_types(hints.get(field.name, field.type), types)
+                _declared_types(
+                    hints.get(field.name, field.type),
+                    types,
+                    strict_conflicts=strict_conflicts,
+                )
     else:
         for arg in get_args(annotation):
-            _declared_types(arg, types, (*parents, annotation))
+            _declared_types(
+                arg, types, (*parents, annotation), strict_conflicts=strict_conflicts
+            )
 
 
 def unpack(
@@ -383,9 +501,20 @@ def unpack(
     *,
     trusted: bool = False,
     scope: list[Lease] | None = None,
+    extra_types: Iterable[type] | None = None,
 ) -> Any:
     """类型只从调用字段的声明解析，不按消息动态导入模块。"""
     types: dict[str, type] = {}
+    fallback_types: dict[str, type] | None = None
+
+    def resolve_extra(identity: str) -> type | None:
+        nonlocal fallback_types
+        if fallback_types is None:
+            fallback_types = {}
+            if extra_types is not None:
+                for cls in extra_types:
+                    _declared_types(cls, fallback_types, strict_conflicts=False)
+        return fallback_types.get(identity)
 
     def decode(item: Any) -> Any:
         if item is None or type(item) in (bool, int, float, str):
@@ -445,9 +574,13 @@ def unpack(
             if not types:
                 _declared_types(annotation, types)
             cls = types.get(value)
+            if cls is None and trusted:
+                cls = resolve_extra(value) or _loaded_class(value)
             if tag == "enum":
                 val = decode(rest[0])
                 if cls is None or not issubclass(cls, Enum):
+                    if trusted:
+                        return val
                     raise TypeError("字段未声明该枚举类型")
                 return cls(val)
             if cls is None:
@@ -462,6 +595,8 @@ def unpack(
             data = {k: decode(v) for k, v in rest[0].items()}
             extra = decode(rest[2]) or {}
             if cls is None or not issubclass(cls, BaseModel):
+                if trusted:
+                    return data | extra
                 raise TypeError("字段未声明该模型类型")
             return _restore_model(
                 cls=cls,
@@ -538,6 +673,14 @@ def restore_update(entry: ConfigEntry, data: Frame, *, allowed: dict | None) -> 
         _require_fields(fields, allowed)
         available = allowed if data.get("ref") is not None else fields
         _require_fields(supplied, available, groups=groups)
+    if allowed is None and entry._remote is not None:
+        # 远端冷态校验壳按需缓存未显式字段；宿主重新校验或修改输入后清空旧缓存，防止陈旧读取。
+        for gname in type(entry)._cfg_group_fields:
+            model = entry.__dict__[gname]
+            model_fields = type(model).model_fields
+            for key in list(model.__dict__):
+                if key in model_fields:
+                    del model.__dict__[key]
     for group, values in fields.items():
         model = entry.__dict__[group]
         for name, raw in values.items():

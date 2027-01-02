@@ -121,7 +121,10 @@ async def execute(
 
     paths = request["paths"]
     sys.path[:] = request["import_roots"]
-    from app.utils.common.log_flow.runtime_env import restore_catalog
+    from app.utils.common.log_flow.runtime_env import (
+        restore_catalog,
+        set_catalog_provider,
+    )
     from app.utils.common.source_import import prefer_package_source
 
     # 对本次实际用到的本地源码插件复用源码优先查找器，避免捡到上一代旧字节码缓存。
@@ -131,6 +134,9 @@ async def execute(
     config = _build_worker_config(request)
     history_session = HistorySession(bridge)
     worker_plugin = WorkerPlugin()
+    # 子执行器只使用本轮宿主下发的授权目录；快照缺失或非法时固定返回 None，不得回退宿主注册表。
+    catalog = restore_catalog(request.get("plugin_imports"))
+    set_catalog_provider(lambda _names=None: catalog)
     install_worker_services(
         WorkerServices(
             config=config,
@@ -141,7 +147,6 @@ async def execute(
             game_maintenance=Maintenance(bridge),
             downloads=WorkerDownloads(bridge),
             plugin=worker_plugin,
-            plugin_imports=restore_catalog(request.get("plugin_imports")),
         )
     )
     from app.config import ConfigCollection, config_manager

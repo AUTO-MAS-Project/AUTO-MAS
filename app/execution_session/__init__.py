@@ -85,6 +85,7 @@ _LOCAL_SUPPORTED = sys.platform == "win32" and platform.machine().lower() in {
     "x86_64",
 }
 sessions = ExecutionSessionManager(
+    main_only=sys.platform != "win32",
     local_config=LocalSessionConfig(_local_session_config_path)
     if _LOCAL_SUPPORTED
     else None,

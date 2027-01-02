@@ -63,7 +63,11 @@ async def execution_session_options(
                 elif capability is not None:
                     reason = "unavailable"
         reasons[option.value] = reason
-    if scope == "queue_item" and isinstance(entry, ScriptEntry):
+    if (
+        scope == "queue_item"
+        and not sessions.main_only
+        and isinstance(entry, ScriptEntry)
+    ):
         saved = ExecutionSessionSpec.resolve(entry.execution_session.target)
         if saved.kind != "main":
             settings = sessions.configured_settings()

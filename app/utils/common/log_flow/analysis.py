@@ -5,7 +5,6 @@ from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
-from app.task.runtime.services import plugin_imports
 from app.utils.common.log.flow_monitor import LogFlowMonitor
 
 from .contracts import (
@@ -18,7 +17,10 @@ from .declaration import SimpleFlowDeclaration
 from .observation import NodeObservation, SessionSummary
 from .push import GuardedReporter, PushReporter
 from .report import ReportMode, render_node_details
-from .runtime_env import referenced_packages, resolve_import_plan
+from .runtime_env import (
+    referenced_packages,
+    resolve_process_import_plan,
+)
 from .session import LogFlowSession, SessionOpenError
 
 
@@ -82,7 +84,7 @@ async def analyze_logs(
     observation = NodeObservation()
     try:
         if plugin_package is None and (names := referenced_packages(config)):
-            plan = resolve_import_plan(names, plugin_imports(names))
+            plan = resolve_process_import_plan(names)
             config = config.model_copy(update={"import_plan": plan})
         session = await LogFlowSession.open(config, observation=observation)
     except SessionOpenError as exc:

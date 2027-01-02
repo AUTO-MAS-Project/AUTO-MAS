@@ -281,6 +281,64 @@ def test_inheritance_and_explicit_main():
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("override", ["inherit", "local_user:a"])
+async def test_main_only_platform_preserves_saved_targets(
+    scheduler, monkeypatch, override
+):
+    from app.api.execution_session import execution_session_options
+    from app.models.config import QueueConfig
+    from app.models.task import TaskMode
+    from app.task.runtime.temporary import CHILD, launch, preview
+
+    sessions = ExecutionSessionManager(main_only=True)
+    for module in (
+        "app.api.execution_session",
+        "app.core.task_manager",
+        "app.task.script_expander",
+        "app.task.runtime.temporary",
+    ):
+        monkeypatch.setattr(f"{module}.sessions", sessions)
+    manager, scripts, queues, sid = scheduler
+    scripts[sid].execution_session.target = "child_session"
+    await scripts[sid].commit()
+    qid = queues.add(QueueConfig)
+    await queues.commit()
+    items = queues[qid].QueueItem
+    iid = items.add(
+        QueueItem,
+        payload={"Info": {"ScriptId": str(sid), "ExecutionSession": override}},
+    )
+    await items.commit()
+
+    script_options = await execution_session_options("script", scriptId=sid)
+    queue_options = await execution_session_options("queue_item", scriptId=sid)
+    assert [item.value for item in script_options.data] == ["main"]
+    assert [item.value for item in queue_options.data] == ["inherit", "main"]
+    assert all(not item.disabled for item in queue_options.data)
+
+    (row,) = await preview(qid, CHILD)
+    assert row.reason == "unsupported_config"
+    assert await launch(qid, set(), session=CHILD) is None
+
+    requested = ExecutionSessionSpec.resolve("child_session", override)
+    selection = {0: {"uid": str(qid)}}
+    with pytest.raises(ValueError, match="仅支持主桌面"):
+        await manager.start(
+            TaskMode.AUTO_PROXY, selection, temporary_sessions={iid: (sid, requested)}
+        )
+    uid = await manager.start(TaskMode.AUTO_PROXY, selection)
+    run = manager.task_handler[uid]
+    await asyncio.wait_for(run.accomplish.wait(), 3)
+    (script,) = run.task_info.script_list
+    assert script.info.execution_session.kind == "main"
+    assert script.info.execution_session_fallback.requested == requested
+    assert script.info.execution_session_fallback.reason == "platform_unsupported"
+    assert script.info.status == "完成"
+    assert scripts[sid].execution_session.target == "child_session"
+    assert items[iid].Info.ExecutionSession == override
+
+
+@pytest.mark.asyncio
 async def test_options_scope(scheduler, monkeypatch):
     from unittest.mock import AsyncMock
 

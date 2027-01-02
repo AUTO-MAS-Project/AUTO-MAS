@@ -9,6 +9,8 @@ from collections.abc import AsyncIterator, Iterator, Sequence
 from contextlib import asynccontextmanager, contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
+from datetime import datetime
+from enum import Enum
 from functools import partial, wraps
 from inspect import isawaitable, iscoroutinefunction, isfunction, signature
 from pathlib import Path
@@ -28,6 +30,7 @@ from app.config.core.node import (
 )
 from app.config.core.remote import current_bridge, transaction_bridge
 from app.config.errors import DeletedNodeError
+from app.config.fields import is_reactive_model_field
 from app.config.signals import (
     CollectionChangeEvent,
     ConfigEvent,
@@ -169,6 +172,25 @@ class ConfigClient:
     def current() -> ConfigClient | None:
         current = current_bridge()
         return current if isinstance(current, ConfigClient) else None
+
+    def __deepcopy__(self, memo: dict[int, Any]) -> ConfigClient:
+        # 远端配置客户端属于进程级连接代理，深拷贝冷态校验对象时保留原绑定引用。
+        return self
+
+    def _known_types(self, node: ConfigNode) -> list[type]:
+        known: list[type] = [type(node)]
+        if isinstance(node, ConfigCollection):
+            known.extend(node._entry_types.values())
+            for registry in self.types.values():
+                known.extend(registry.values())
+            return known
+        if (handle := self.handles.get(id(node))) is not None:
+            known.extend(self.types.get(handle.lease, {}).values())
+        elif isinstance(
+            validation := node.__dict__.get("_remote_validation"), _Validation
+        ):
+            known.extend(self.types.get(validation.lease, {}).values())
+        return known
 
     def mount[T: ConfigEntry](
         self,
@@ -349,9 +371,12 @@ class ConfigClient:
         object.__setattr__(node, "commit", commit)
 
         def bind(model: ConfigNode | ConfigGroup, name: str | None) -> None:
-            export = partial(self._dump, node, name)
-            object.__setattr__(model, "model_dump", partial(export, False))
-            object.__setattr__(model, "model_dump_json", partial(export, True))
+            base = ConfigGroup if isinstance(model, ConfigGroup) else ConfigNode
+            export = partial(self.dump, node, name)
+            if type(model).model_dump is not base.model_dump:
+                object.__setattr__(model, "model_dump", partial(export, False))
+            if type(model).model_dump_json is not base.model_dump_json:
+                object.__setattr__(model, "model_dump_json", partial(export, True))
 
         bind(node, None)
         if isinstance(node, ConfigEntry):
@@ -362,7 +387,7 @@ class ConfigClient:
         self, node: ConfigNode, info: SerializationInfo, group: str | None = None
     ) -> dict[str, Any]:
         # Pydantic 嵌套模型和 TypeAdapter 直接进序列化器，跳过实例的 model_dump。
-        return self._dump(
+        return self.dump(
             node,
             group,
             False,
@@ -378,7 +403,7 @@ class ConfigClient:
             serialize_as_any=info.serialize_as_any,
         )
 
-    def _dump(
+    def dump(
         self, node: ConfigNode, group: str | None, as_json: bool, /, **options: Any
     ) -> Any:
         extra: Frame = {}
@@ -394,7 +419,9 @@ class ConfigClient:
             options=pack(options),
             **extra,
         )
-        return unpack(result, type(node), trusted=True)
+        return unpack(
+            result, type(node), trusted=True, extra_types=self._known_types(node)
+        )
 
     def _caller(self) -> _Caller:
         owner = execution_owner()
@@ -860,15 +887,30 @@ class ConfigClient:
 
     def read(self, node: ConfigEntry, group: str, field: str) -> Any:
         validation = self._validation(node)
-        values = node.__dict__[group].__dict__
-        if validation and field in values:
-            return values[field]
+        group_obj = node.__dict__[group]
+        values = group_obj.__dict__
+        spec = type(group_obj).model_fields[field]
+        reactive = is_reactive_model_field(spec)
+        if validation and not reactive and field in values:
+            cached = values[field]
+            if isinstance(cached, datetime):
+                try:
+                    return cached.astimezone(group_obj._read_zone(field))
+                except OverflowError as exc:
+                    raise ValueError("日期时间转为读取时区后超出范围") from exc
+            return cached
         raw = self._sync("read", node, field=[group, field])
-        spec = type(node.__dict__[group]).model_fields[field]
-        value = unpack(raw, spec.annotation, trusted=True)
-        # 校验输入按需补齐。保留可变值供后续显式选中，不因读取而标记为待更新。
-        if validation:
-            values[field] = value
+        extra = self._known_types(node)
+        if isinstance(spec.default, (Enum, BaseModel)):
+            extra.append(type(spec.default))
+        value = unpack(raw, spec.annotation, trusted=True, extra_types=extra)
+        # 校验输入按需补齐。保留存储态值供后续显式选中，不缓存虚拟/触发器字段，不因读取而标记为待更新。
+        if validation and not reactive:
+            values[field] = (
+                ConfigGroup._utc_storage(value)
+                if isinstance(value, datetime)
+                else value
+            )
         return value
 
     @contextmanager
@@ -989,7 +1031,6 @@ class ConfigClient:
             other = _shell(type(node))
             other._uid = UUID(result["uid"])
             other._remote = self
-            self._bind_methods(other)
         restore_update(other, result, allowed=None)
         object.__setattr__(other, "_remote_validation", validation)
         return other

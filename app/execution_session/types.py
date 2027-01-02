@@ -46,9 +46,12 @@ class ExecutionSessionSpec(BaseModel, frozen=True, extra="forbid"):
         return cls(kind="child_session") if ref == "child_session" else cls()
 
 
+ExecutionSessionFallbackReason = Literal["mode_changed", "platform_unsupported"]
+
+
 class ExecutionSessionFallback(BaseModel, frozen=True, extra="forbid"):
     requested: ExecutionSessionSpec
-    reason: Literal["mode_changed"] = "mode_changed"
+    reason: ExecutionSessionFallbackReason = "mode_changed"
 
 
 ExecutionSessionTarget = ExecutionSessionSpec

@@ -357,17 +357,22 @@ class _TaskManager:
                         if not override or override[0] != entry.uid:
                             raise ValueError("临时分身启动项已变化，请重新确认")
                         target = override[1]
+                        if sessions.main_only and target.kind != "main":
+                            raise ValueError("当前平台仅支持主桌面")
                         temporary_request = (
                             prepared.session if prepared is not None else target
                         )
-                    if (
-                        temporary_sessions is None
-                        and target.kind != "main"
-                        and (settings := saved_settings()) is not None
-                        and settings.mode_stale(target)
-                    ):
-                        fallback = ExecutionSessionFallback(requested=target)
-                        target = ExecutionSessionSpec()
+                    if temporary_sessions is None and target.kind != "main":
+                        if sessions.main_only:
+                            fallback = ExecutionSessionFallback(
+                                requested=target, reason="platform_unsupported"
+                            )
+                            target = ExecutionSessionSpec()
+                        elif (
+                            settings := saved_settings()
+                        ) is not None and settings.mode_stale(target):
+                            fallback = ExecutionSessionFallback(requested=target)
+                            target = ExecutionSessionSpec()
                     # 仅解析这次实际/原计划涉及的本地通道。普通主桌面任务不读取 RDP 配置。
                     display_request = (
                         fallback.requested if fallback else temporary_request or target

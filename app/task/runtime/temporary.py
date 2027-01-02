@@ -199,7 +199,12 @@ def _preview(target: UUID, session: ExecutionSessionSpec) -> list[Candidate]:
             uid,
             entry.uid,
             script_config_name(entry),
-            query_task_reason(entry, session),
+            query_task_reason(entry, session)
+            or (
+                "unsupported_config"
+                if session.kind != "main" and sessions.main_only
+                else None
+            ),
             scope,
         )
         for uid, entry, scope in items

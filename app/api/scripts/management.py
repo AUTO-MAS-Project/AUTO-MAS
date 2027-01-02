@@ -50,6 +50,7 @@ from app.config.errors import ConfigAggregateError
 from app.config.wire import ConfigInput, ConfigPayload
 from app.core import Config
 from app.core.game_calendar import calendar_script_games
+from app.execution_session import sessions
 from app.models.schema import (
     ConfigSnapshotOut,
     ConfigUpdateOut,
@@ -239,7 +240,9 @@ async def get_script(script: ScriptGetIn = Body(...)) -> ScriptGetOut:
 
             entry = Config.ScriptConfig[script.scriptId]
             editor = config_editor_context(entry)
-            reason = query_task_reason(entry)
+            reason = (
+                "unsupported_config" if sessions.main_only else query_task_reason(entry)
+            )
             desktop_session_supported = reason is None
         index = [
             ScriptIndexItem(

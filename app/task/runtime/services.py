@@ -14,7 +14,6 @@ if TYPE_CHECKING:
     from app.models.config.game import GameEntry
     from app.plugin.services import ServiceRegistry
     from app.task.runtime.clients import Accounts
-    from app.utils.common.log_flow.runtime_env import PluginImportCatalog
 
 
 class _WorkerServiceView:
@@ -121,7 +120,6 @@ class WorkerServices:
     game_maintenance: object
     downloads: object
     plugin: object = None
-    plugin_imports: PluginImportCatalog | None = None
 
 
 _worker: WorkerServices | None = None
@@ -132,16 +130,6 @@ def install_worker_services(services: WorkerServices) -> None:
     if _worker is not None:
         raise RuntimeError("子执行器已完成服务装配")
     _worker = services
-
-
-def plugin_imports(
-    names: frozenset[str] | None = None,
-) -> PluginImportCatalog | None:
-    if _worker is not None:
-        return _worker.plugin_imports
-    from app.utils.common.log_flow.runtime_env import host_catalog
-
-    return host_catalog(names)
 
 
 def service[T](

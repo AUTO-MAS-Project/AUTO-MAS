@@ -1,5 +1,6 @@
 """通过插件注册表 HTTP 接口查询已启用专项的类型归属。"""
 
+import sys
 from typing import Literal
 
 import pytest
@@ -116,7 +117,7 @@ async def test_registry_provided_script(monkeypatch, with_plan):
                 if with_plan
                 else "Demo15UserConfig",
                 "planConfigType": "Demo15PlanConfig" if with_plan else None,
-                "supportsDesktopSession": not with_plan,
+                "supportsDesktopSession": sys.platform == "win32" and not with_plan,
                 "hasAccountField": with_plan,
                 "hasPasswordField": with_plan,
                 "firstAccountMode": "direct",

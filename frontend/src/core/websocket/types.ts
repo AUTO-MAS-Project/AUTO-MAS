@@ -136,7 +136,7 @@ export interface TaskSessionView {
   temporary: boolean
   fallback?: {
     requested: 'main' | 'child_session' | 'local_user'
-    reason: 'mode_changed' | 'unsupported_config' | 'unknown'
+    reason: 'mode_changed' | 'platform_unsupported' | 'unsupported_config' | 'unknown'
   }
 }
 
