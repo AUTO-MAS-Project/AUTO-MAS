@@ -182,14 +182,6 @@ function hasRuntimeControlId(details: Record<string, unknown>): boolean {
   return 'controlCommandId' in details || 'commandId' in details
 }
 
-function formatBusinessStartupFailure(health: StartupHealth): string {
-  return (
-    health.backgroundError?.trim() ||
-    health.businessFailure?.message?.trim() ||
-    '插件或业务初始化失败'
-  )
-}
-
 interface ManagedBackendObservation {
   operationId?: string
   pid?: number
@@ -234,7 +226,7 @@ export class BackendService {
   private automaticExitCancellation?: AbortController
   private automaticExitObserver?: (request: OwnedAutomaticApplicationExit) => Promise<boolean>
   private managedBackend?: ManagedBackendObservation
-  private activationPending: false | 'normal' | 'handoff' | 'business_failed' = false
+  private activationPending: false | 'normal' | 'handoff' = false
   private runtimeCommit?: string
   private runtimeBaseUrl: string | null = null
   private startingRuntimeHandle: RuntimeSuperviseHandle | null = null
@@ -525,16 +517,7 @@ export class BackendService {
       if (this.activationPending === 'handoff') {
         return this.activationUnconfirmed('受管操作等待结算确认，暂不可放行自动业务')
       }
-      if (this.activationPending === 'business_failed') {
-        // 业务初始化已明确失败的实例不能通过 activate 复活；先收口再发起新启动。
-        const stopped = await this.stopBackendViaRuntime(this.runtimeHandle)
-        if (!stopped.success) {
-          return this.activationUnconfirmed(
-            stopped.error || '无法停止上次业务初始化失败的后端，请重启程序后重试。'
-          )
-        }
-        if (this.applicationExitFlight) return { success: false, error: '正在关闭后端，取消启动' }
-      } else if (this.activationPending === 'normal') {
+      if (this.activationPending === 'normal') {
         try {
           await this.confirmAutomaticWork(this.runtimeHandle, 'status')
           this.activationPending = false
@@ -543,10 +526,9 @@ export class BackendService {
         } catch (error) {
           return this.activationUnconfirmed(error instanceof Error ? error.message : String(error))
         }
-      } else {
-        logger.info('Runtime 已在监督后端，跳过重复启动')
-        return { success: true }
       }
+      logger.info('Runtime 已在监督后端，跳过重复启动')
+      return { success: true }
     }
     if (
       this.startingRuntimeHandle ||
@@ -1041,9 +1023,9 @@ export class BackendService {
         await this.shutdownForHandoff(handle, { rejectForced: false })
         return {
           ...this.buildRuntimeStartFailure(
-            businessFailure
-              ? formatBusinessStartupFailure(businessFailure)
-              : '后端未确认自动业务延迟放行',
+            businessFailure?.backgroundError ??
+              businessFailure?.businessFailure?.message ??
+              (businessFailure ? '插件或业务初始化失败' : '后端未确认自动业务延迟放行'),
             stdoutLines,
             stderrLines
           ),
@@ -1053,33 +1035,25 @@ export class BackendService {
       this.adoptRuntimeHandle(handle, generation, outcome.baseUrl, child)
       this.runtimeCommit = options?.expectedCommit ?? health?.commit
       if (outcome.deferred) {
-        this.activationPending = operationEnv
-          ? 'handoff'
-          : businessFailure
-            ? 'business_failed'
-            : 'normal'
+        this.activationPending = operationEnv ? 'handoff' : 'normal'
         if (operationEnv) {
           // 受管操作需先落盘 completed/ready 或 completed/rolled_back 结算，再放行自动业务。
           logger.info(`受管操作后端业务就绪，等待结算后放行自动业务，Runtime PID: ${handle.pid}`)
           return { success: true }
         }
         try {
-          // 后端明确报告业务初始化失败时保留监督句柄和原有诊断入口，但禁止重试时误发 activate。
-          if (businessFailure) throw new Error(formatBusinessStartupFailure(businessFailure))
+          // 后端明确报告业务初始化失败时保留监督句柄和原有诊断入口。
+          if (businessFailure)
+            throw new Error(businessFailure.backgroundError || '插件或业务初始化失败')
           await this.confirmAutomaticWork(handle, 'activate')
           this.activationPending = false
         } catch (error) {
           const message = error instanceof Error ? error.message : String(error)
           logger.error(`无法确认自动业务放行：${message}`)
-          return {
-            ...this.activationUnconfirmed(
-              message,
-              this.formatRuntimeStartupLogs(stdoutLines, stderrLines)
-            ),
-            ...(businessFailure?.businessFailure
-              ? { businessFailure: businessFailure.businessFailure }
-              : {}),
-          }
+          return this.activationUnconfirmed(
+            message,
+            this.formatRuntimeStartupLogs(stdoutLines, stderrLines)
+          )
         }
       }
       logger.info(`后端服务启动成功，Runtime PID: ${handle.pid}，后端地址: ${outcome.baseUrl}`)
