@@ -116,6 +116,7 @@ export function registerLocalRdp(
     components = createLocalRdpComponentService({
       fetch: createNetRequestFetch(net),
       targetBaseDir: () => resolveLocalRdpComponentRoot(getAppRoot()),
+      downloadCacheDir: () => join(app.getPath('userData'), '.local-rdp-download'),
       versionFilePaths: () => {
         const appRoot = getAppRoot()
         const repoRoot = resolveRuntimeDirectories(appRoot).repo ?? join(appRoot, 'repo')

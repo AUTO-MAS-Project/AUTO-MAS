@@ -85,6 +85,8 @@ interface BundleManifest {
 export interface LocalRdpComponentServiceOptions {
   /** 解析组件落盘基目录（其下存放 `local-rdp/`、`rdp-wrapper/` 与清单）。 */
   targetBaseDir: () => string
+  /** 当前 Electron 用户数据目录下的专用安装包缓存；不与其他 Windows 用户共享。 */
+  downloadCacheDir?: () => string
   /** 返回按优先级排列的 `local-rdp-version.txt` 候选路径。 */
   versionFilePaths: () => string[]
   /** 注入 HTTP 请求实现（不自动跟随重定向）；正式环境使用 `createNetRequestFetch(net)`。 */
@@ -548,12 +550,44 @@ export function createLocalRdpComponentService(options: LocalRdpComponentService
     }
   }
 
+  const discardCachedArchive = (file: string): void => {
+    try {
+      fs.unlinkSync(file)
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
+        logger.warn('本地 RDP 组件安装包缓存未能清理')
+      }
+    }
+  }
+
+  const cachedArchivePath = (entry: RemoteVersionEntry): string | undefined => {
+    const root = options.downloadCacheDir?.()
+    if (!root) return undefined
+    fs.mkdirSync(root, { recursive: true })
+    assertNoReparsePoint(root, root)
+    // 仅复用已重新获取的官方版本编号、可信大小和摘要完全一致的资源；不保存下载 URL。
+    const key = crypto
+      .createHash('sha256')
+      .update(JSON.stringify([entry.versionNo, entry.fileSize, entry.sha256]))
+      .digest('hex')
+    const name = key + '.part'
+    const part = ensureWithinRoot(root, path.join(root, name))
+    assertNoReparsePoint(root, part)
+    for (const old of fs.readdirSync(root, { withFileTypes: true })) {
+      if (old.name !== name && old.isFile() && /^[0-9a-f]{64}\.part$/.test(old.name)) {
+        discardCachedArchive(path.join(root, old.name))
+      }
+    }
+    return part
+  }
+
   const downloadArchive = async (
     baseUrl: string,
     entry: RemoteVersionEntry,
     partPath: string,
     signal: AbortSignal,
-    onProgress: (loadedBytes: number, totalBytes: number, bytesPerSecond?: number) => void
+    onProgress: (loadedBytes: number, totalBytes: number, bytesPerSecond?: number) => void,
+    resume: boolean
   ): Promise<void> => {
     const baseIsHttps = baseUrl.startsWith('https://')
     const url = `${baseUrl}/files/${encodeURIComponent(LOCAL_RDP_DATA_DEFAULTS.projectKey)}/${encodeURIComponent(
@@ -571,20 +605,60 @@ export function createLocalRdpComponentService(options: LocalRdpComponentService
     const combined = AbortSignal.any([signal, idle.signal])
     let response: OnlineResponseLike | undefined
     let handle: fs.promises.FileHandle | undefined
+    let previous = 0
+    if (resume) {
+      const existing = fs.lstatSync(partPath, { throwIfNoEntry: false })
+      if (existing) {
+        if (!existing.isFile() || existing.isSymbolicLink() || existing.nlink !== 1) {
+          throw new LocalRdpComponentError(
+            'local_rdp_component_install_failed',
+            '安装包缓存不是独立普通文件'
+          )
+        }
+        if (existing.size === entry.fileSize && hashFileSync(partPath) === entry.sha256) {
+          if (signal.aborted) throw new LocalRdpComponentError('local_rdp_component_cancelled')
+          onProgress(entry.fileSize, entry.fileSize, 0)
+          return
+        }
+        if (existing.size >= entry.fileSize) {
+          discardCachedArchive(partPath)
+        } else {
+          previous = existing.size
+        }
+      }
+    }
+    const headers: Record<string, string> = { Accept: 'application/octet-stream' }
+    if (resume) {
+      headers['Accept-Encoding'] = 'identity'
+      if (previous > 0) headers.Range = 'bytes=' + previous + '-'
+    }
     arm()
     try {
       response = await fetchFollowingRedirects(
         url,
-        { signal: combined, headers: { Accept: 'application/octet-stream' } },
+        { signal: combined, headers },
         baseIsHttps,
         () => signal.aborted
       )
+      if (resume && headers.Range && response.status === 416) {
+        // 当前下载源明确拒绝范围时退回一次整包；新响应校验通过前保留已有前缀。
+        cancelBody(response)
+        delete headers.Range
+        arm()
+        response = await fetchFollowingRedirects(
+          url,
+          { signal: combined, headers },
+          baseIsHttps,
+          () => signal.aborted
+        )
+      }
       if (response.status === 404) {
         throw new LocalRdpComponentError('local_rdp_component_version_not_found')
       }
-      if (response.status !== 200 || !response.body) {
+      if ((response.status !== 200 && !(resume && response.status === 206)) || !response.body) {
         throw new LocalRdpComponentError('local_rdp_component_network_error')
       }
+      const offset = response.status === 206 && headers.Range ? previous : 0
       const declared = response.headers.get('content-length')
       if (
         declared !== null &&
@@ -593,14 +667,33 @@ export function createLocalRdpComponentService(options: LocalRdpComponentService
       ) {
         throw new LocalRdpComponentError('local_rdp_component_checksum_mismatch')
       }
+      if (resume) {
+        const encoding = response.headers.get('content-encoding')
+        if (
+          (encoding && encoding.trim().toLowerCase() !== 'identity') ||
+          (response.status === 206 &&
+            response.headers.get('content-range') !==
+              'bytes ' + offset + '-' + (entry.fileSize - 1) + '/' + entry.fileSize) ||
+          (declared !== null &&
+            (!/^\d+$/.test(declared.trim()) || Number(declared) !== entry.fileSize - offset))
+        ) {
+          throw new LocalRdpComponentError('local_rdp_component_checksum_mismatch')
+        }
+      }
       const reader = response.body.getReader()
       fs.mkdirSync(path.dirname(partPath), { recursive: true })
-      handle = await fs.promises.open(partPath, 'wx')
       const hash = crypto.createHash('sha256')
-      let bytes = 0
+      if (offset > 0) {
+        for await (const chunk of fs.createReadStream(partPath, { signal: combined })) {
+          hash.update(chunk)
+        }
+      }
+      if (signal.aborted) throw new LocalRdpComponentError('local_rdp_component_cancelled')
+      handle = await fs.promises.open(partPath, offset > 0 ? 'a' : resume ? 'w' : 'wx')
+      let bytes = offset
       let lastReportAt = Date.now()
-      let lastReportBytes = 0
-      onProgress(0, entry.fileSize, 0)
+      let lastReportBytes = offset
+      onProgress(bytes, entry.fileSize, 0)
       for (;;) {
         let chunk: { done: boolean; value?: Uint8Array }
         try {
@@ -617,8 +710,11 @@ export function createLocalRdpComponentService(options: LocalRdpComponentService
           void reader.cancel().catch(() => undefined)
           throw new LocalRdpComponentError('local_rdp_component_checksum_mismatch')
         }
+        const written = await handle.write(chunk.value)
+        if (written.bytesWritten !== chunk.value.byteLength) {
+          throw new LocalRdpComponentError('local_rdp_component_checksum_mismatch')
+        }
         hash.update(chunk.value)
-        await handle.write(chunk.value)
         const now = Date.now()
         const elapsedMs = now - lastReportAt
         if (elapsedMs >= 150) {
@@ -630,7 +726,14 @@ export function createLocalRdpComponentService(options: LocalRdpComponentService
       }
       await handle.close()
       handle = undefined
-      if (bytes !== entry.fileSize || hash.digest('hex') !== entry.sha256) {
+      if (resume && bytes < entry.fileSize) {
+        throw new LocalRdpComponentError('local_rdp_component_network_error')
+      }
+      if (
+        bytes !== entry.fileSize ||
+        fs.statSync(partPath).size !== entry.fileSize ||
+        hash.digest('hex') !== entry.sha256
+      ) {
         throw new LocalRdpComponentError('local_rdp_component_checksum_mismatch')
       }
       onProgress(bytes, entry.fileSize, 0)
@@ -643,7 +746,19 @@ export function createLocalRdpComponentService(options: LocalRdpComponentService
           // 忽略关闭失败
         }
       }
-      removeQuietly(partPath)
+      if (
+        !resume ||
+        !(
+          signal.aborted ||
+          (error instanceof LocalRdpComponentError &&
+            ['local_rdp_component_cancelled', 'local_rdp_component_network_error'].includes(
+              error.code
+            ))
+        )
+      ) {
+        if (resume) discardCachedArchive(partPath)
+        else removeQuietly(partPath)
+      }
       if (error instanceof LocalRdpComponentError) throw error
       if (signal.aborted) throw new LocalRdpComponentError('local_rdp_component_cancelled')
       throw new LocalRdpComponentError('local_rdp_component_network_error')
@@ -915,7 +1030,8 @@ export function createLocalRdpComponentService(options: LocalRdpComponentService
     // 在首次 await 之前同步占用单飞槽位，避免 assertIdle 异步空窗期间并发触发多份下载与覆盖安装。
     const run = Promise.resolve().then(async (): Promise<LocalRdpComponentStatus> => {
       const stagingRoot = path.join(targetBaseDir, `.local-rdp-staging-${crypto.randomUUID()}`)
-      const partPath = path.join(stagingRoot, 'bundle.zip.part')
+      let partPath = path.join(stagingRoot, 'bundle.zip.part')
+      let cached = false
       const extractDir = path.join(stagingRoot, 'extract')
       try {
         await runAssertIdle()
@@ -932,6 +1048,11 @@ export function createLocalRdpComponentService(options: LocalRdpComponentService
         if (!target) {
           throw new LocalRdpComponentError('local_rdp_component_version_not_found')
         }
+        const cachePath = cachedArchivePath(target)
+        if (cachePath) {
+          partPath = cachePath
+          cached = true
+        }
         await downloadArchive(
           baseUrl,
           target,
@@ -947,7 +1068,8 @@ export function createLocalRdpComponentService(options: LocalRdpComponentService
                 totalBytes > 0 ? Math.min(100, Math.round((loadedBytes * 100) / totalBytes)) : 0,
               bytesPerSecond,
             })
-          }
+          },
+          cached
         )
         report({
           phase: 'verifying',
@@ -963,7 +1085,21 @@ export function createLocalRdpComponentService(options: LocalRdpComponentService
           totalBytes: target.fileSize,
           percent: 100,
         })
-        await extractAndVerifyArchive(partPath, extractDir, requiredVersion, abort.signal)
+        try {
+          await extractAndVerifyArchive(partPath, extractDir, requiredVersion, abort.signal)
+        } catch (error) {
+          if (
+            cached &&
+            error instanceof LocalRdpComponentError &&
+            [
+              'local_rdp_component_invalid_package',
+              'local_rdp_component_checksum_mismatch',
+            ].includes(error.code)
+          ) {
+            discardCachedArchive(partPath)
+          }
+          throw error
+        }
         await runAssertIdle()
         report({
           phase: 'installing',
@@ -973,6 +1109,7 @@ export function createLocalRdpComponentService(options: LocalRdpComponentService
           percent: 100,
         })
         await installStaged(targetBaseDir, extractDir)
+        if (cached) discardCachedArchive(partPath)
         logger.info(`本地 RDP 组件 ${requiredVersion} 安装完成：${targetBaseDir}`)
         lastError = undefined
         clearActiveDownload(abort)
