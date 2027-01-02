@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, ref, useId } from 'vue'
 import { message } from 'ant-design-vue'
 import {
   ClockCircleOutlined,
@@ -20,7 +20,7 @@ import {
   type OnlineAppearanceStore,
 } from '../useOnlineAppearance'
 import type { MyAppearanceStore } from '../useMyAppearances'
-import type { ShareAccount } from '../useShareAccount'
+import type { ShareAccount } from '@/core/config/useShareAccount'
 import OnlineAppearancePreviewBox from './OnlineAppearancePreviewBox.vue'
 
 const props = defineProps<{
@@ -34,6 +34,7 @@ const emit = defineEmits<{
 }>()
 
 const { t } = useI18n()
+const versionGroupName = useId()
 const { persistedAppearance } = useTheme()
 const tryOnStore = useAppearanceTryOnStore()
 
@@ -194,28 +195,22 @@ const handleTryOn = (): void => {
 
       <div v-if="versions.length > 0" class="drawer-section">
         <div class="drawer-section-label">{{ t('core.themeStore.version') }}</div>
-        <div
+        <a-radio-group
           class="drawer-version-list"
           role="radiogroup"
+          :name="versionGroupName"
           :aria-label="t('core.themeStore.version')"
+          :value="selectedVersionNo"
+          :disabled="installing || preparing"
+          @change="handleSelectVersion($event.target.value)"
         >
-          <div
+          <a-radio
             v-for="ver in versions"
             :key="ver.versionNo"
-            class="drawer-version-card"
-            :class="{
-              'is-selected': ver.versionNo === selectedVersionNo,
-              'is-disabled': installing || preparing,
-            }"
-            role="radio"
-            :aria-checked="ver.versionNo === selectedVersionNo"
-            :aria-disabled="installing || preparing"
-            :tabindex="installing || preparing ? -1 : 0"
-            @click="handleSelectVersion(ver.versionNo)"
+            :value="ver.versionNo"
             @keydown.enter.prevent="handleSelectVersion(ver.versionNo)"
-            @keydown.space.prevent="handleSelectVersion(ver.versionNo)"
           >
-            <div class="drawer-version-head">
+            <span class="drawer-version-head">
               <span class="drawer-version-title">
                 <strong>v{{ ver.versionNo }}</strong>
                 <a-tag
@@ -230,12 +225,12 @@ const handleTryOn = (): void => {
                 {{ formatAppearanceFileSize(ver.fileSize) }} ·
                 {{ formatOnlineAppearanceTime(ver.createdAt) }}
               </span>
-            </div>
-            <div class="drawer-version-note">
+            </span>
+            <span class="drawer-version-note">
               {{ ver.changeNote || t('core.themeStore.noChangeNote') }}
-            </div>
-          </div>
-        </div>
+            </span>
+          </a-radio>
+        </a-radio-group>
       </div>
 
       <dl v-if="prepared" class="drawer-facts">
@@ -369,34 +364,8 @@ const handleTryOn = (): void => {
   gap: 8px;
 }
 
-.drawer-version-card {
-  padding: 8px 10px;
-  border: 1px solid var(--ant-color-border-secondary);
-  border-radius: 8px;
-  background: var(--ant-color-fill-tertiary);
-  cursor: pointer;
-  transition:
-    border-color 0.16s ease,
-    background-color 0.16s ease;
-}
-
-.drawer-version-card:hover:not(.is-disabled),
-.drawer-version-card:focus-visible {
-  border-color: var(--ant-color-primary-border);
-  outline: none;
-}
-
-.drawer-version-card.is-selected {
-  border-color: var(--ant-color-primary-border);
-  background: var(--ant-color-primary-bg);
-}
-
-.drawer-version-card.is-disabled {
-  cursor: not-allowed;
-  opacity: 0.65;
-}
-
 .drawer-version-head {
+  flex-wrap: wrap;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -421,6 +390,8 @@ const handleTryOn = (): void => {
 }
 
 .drawer-version-note {
+  display: block;
+  overflow-wrap: anywhere;
   margin-top: 4px;
   color: var(--ant-color-text-secondary);
   font-size: 12px;

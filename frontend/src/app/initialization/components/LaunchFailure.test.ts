@@ -57,7 +57,15 @@ function mountRepair(report: PluginConflictReport) {
         })
     )
   )
-  view.stub({ AAlert: 'div', AButton: 'button', AProgress: 'progress', ASpace: 'aside' })
+  view.stub({
+    AAlert: 'div',
+    AButton: 'button',
+    ABadge: 'span',
+    ACheckbox: 'input',
+    ACheckboxGroup: 'div',
+    AProgress: 'progress',
+    ASpace: 'aside',
+  })
   view.app.use(
     createI18n({ legacy: false, locale: 'zh-CN', messages: { 'zh-CN': { bootstrap: zhCN } } })
   )
@@ -145,7 +153,15 @@ it.each([true, false])('降级等启动阻断仍要先通过退出预检（%s）
       () => () => h(LaunchFailure, { title: '启动', message: '当前版本过低', startupBlocked: true })
     )
   )
-  view.stub({ AAlert: 'div', AButton: 'button', AProgress: 'progress', ASpace: 'aside' })
+  view.stub({
+    AAlert: 'div',
+    AButton: 'button',
+    ABadge: 'span',
+    ACheckbox: 'input',
+    ACheckboxGroup: 'div',
+    AProgress: 'progress',
+    ASpace: 'aside',
+  })
   view.app.use(
     createI18n({
       legacy: false,

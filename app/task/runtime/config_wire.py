@@ -43,6 +43,7 @@ from app.config.signals import (
     ConfigEvent,
     FieldChangeEvent,
 )
+from app.config.task_fields import _same_task_value
 from app.execution_session.errors import SessionUnavailable
 from app.execution_session.protocol import (
     SCALAR_TYPES,
@@ -472,6 +473,82 @@ def unpack(
         raise TypeError("未知配置传输类型")
 
     return decode(raw)
+
+
+def _require_fields(
+    fields: dict, available: dict, *, groups: set[str] | None = None
+) -> None:
+    if (groups and not groups.issubset(available)) or any(
+        group not in available or not set(names).issubset(available[group])
+        for group, names in fields.items()
+    ):
+        raise SessionUnavailable("不能访问该配置字段")
+
+
+def changed_fields(fields: Frame, baseline: Frame) -> Frame:
+    """比较编码后的值，捕获字典、列表和嵌套模型的原地修改。"""
+    result = {}
+    for group, row in fields.items():
+        original = baseline.get(group, {})
+        changes = {
+            name: value
+            for name, value in row.items()
+            if name not in original or not _same_task_value(value, original[name])
+        }
+        if changes:
+            result[group] = changes
+    return result
+
+
+def encode_update(
+    entry: ConfigEntry, *, allowed: dict | None = None, baseline: Frame | None = None
+) -> Frame:
+    """分组与字段的显式标记彼此独立。已校验的输入只回传与基线不同的值。"""
+    groups = entry.model_fields_set.intersection(type(entry)._cfg_group_fields)
+    fields: Frame = {}
+    supplied: Frame = {}
+    for name in type(entry)._cfg_group_fields:
+        group = entry.__dict__[name]
+        marked = group.model_fields_set.intersection(type(group).model_fields)
+        if marked:
+            supplied[name] = sorted(marked)
+        # 校验上下文留在宿主，未显式提供的字段不随校验结果下发。
+        keys = marked | (baseline or {}).get(name, {}).keys()
+        if keys or name in groups:
+            fields[name] = {
+                key: pack(
+                    group.__dict__[key]
+                    if key in group.__dict__
+                    else getattr(group, key)
+                )
+                for key in sorted(keys)
+            }
+    if allowed is not None:
+        _require_fields(fields, allowed, groups=groups)
+    if baseline is not None:
+        fields = changed_fields(fields, baseline)
+    return {"fields": fields, "groups": sorted(groups), "supplied": supplied}
+
+
+def restore_update(entry: ConfigEntry, data: Frame, *, allowed: dict | None) -> None:
+    """还原已校验的存储值，不重放别名解析或单位换算。"""
+    fields, supplied = data["fields"], data["supplied"]
+    groups = set(data["groups"])
+    if allowed is not None:
+        _require_fields(fields, allowed)
+        available = allowed if data.get("ref") is not None else fields
+        _require_fields(supplied, available, groups=groups)
+    for group, values in fields.items():
+        model = entry.__dict__[group]
+        for name, raw in values.items():
+            spec = type(model).model_fields[name]
+            model.__dict__[name] = unpack(raw, spec.annotation, trusted=allowed is None)
+    entry.model_fields_set.clear()
+    entry.model_fields_set.update(groups)
+    for name in type(entry)._cfg_group_fields:
+        group = entry.__dict__[name]
+        group.model_fields_set.clear()
+        group.model_fields_set.update(supplied.get(name, ()))
 
 
 _ERRORS = {

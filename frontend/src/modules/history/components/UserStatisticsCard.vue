@@ -1,5 +1,5 @@
 <template>
-  <div v-if="hasAnyStatistics" class="statistics-card">
+  <div class="statistics-card">
     <a-tabs
       v-if="hasMultipleStatistics"
       v-model:active-key="activeStatistics"
@@ -42,37 +42,13 @@
           class="section-divider"
         />
 
-        <!-- 掉落统计 -->
-        <div v-if="dropStatistics && Object.keys(dropStatistics).length > 0" class="stat-section">
+        <!-- 掉落统计：显示按物品合并后的汇总，来源关卡与托管可悬停查看 -->
+        <div v-if="hasDropStatistics" class="stat-section">
           <div class="stat-section-header">
             <GiftOutlined class="section-icon" />
             <span class="section-title">{{ t('core.history.stats.drops') }}</span>
           </div>
-          <div class="drop-container">
-            <div class="drop-stages">
-              <a-popover
-                v-for="(items, stage) in dropStatistics"
-                :key="stage"
-                placement="bottom"
-                trigger="hover"
-              >
-                <template #content>
-                  <div class="drop-popover-content">
-                    <div class="popover-stage-title">{{ stage }}</div>
-                    <div class="popover-drops">
-                      <div v-for="(count, item) in items" :key="item" class="popover-drop-item">
-                        <span class="popover-item-name">{{ item }}</span>
-                        <span class="popover-item-count">×{{ count }}</span>
-                      </div>
-                    </div>
-                  </div>
-                </template>
-                <div class="stage-card">
-                  <div class="stage-name">{{ stage }}</div>
-                </div>
-              </a-popover>
-            </div>
-          </div>
+          <DropSummaryList :summary="dropSummary" variant="card" />
         </div>
       </template>
 
@@ -159,12 +135,14 @@ import { useI18n } from 'vue-i18n'
 import { BarChartOutlined, GiftOutlined, InboxOutlined, TeamOutlined } from '@ant-design/icons-vue'
 import { computed, ref, watch } from 'vue'
 import type { PullCountStatistics } from '@/modules/history/history'
+import type { HistoryDropSummary } from '@/api'
+import DropSummaryList from './DropSummaryList.vue'
 
 const { t } = useI18n()
 
 interface Props {
   recruitStatistics: Record<string, number> | null
-  dropStatistics: Record<string, Record<string, number>> | null
+  dropSummary: HistoryDropSummary[]
   matrixStatistics: Record<string, string> | null
   pullCountStatistics: PullCountStatistics | null
 }
@@ -180,7 +158,7 @@ const hasRecruitStatistics = computed(() => {
 })
 
 const hasDropStatistics = computed(() => {
-  return !!props.dropStatistics && Object.keys(props.dropStatistics).length > 0
+  return props.dropSummary.length > 0
 })
 
 const hasMatrixStatistics = computed(() => {
@@ -193,10 +171,6 @@ const hasMaaEndStatistics = computed(() => {
 
 const hasMaaStatistics = computed(() => {
   return hasRecruitStatistics.value || hasDropStatistics.value
-})
-
-const hasAnyStatistics = computed(() => {
-  return hasMaaStatistics.value || hasMaaEndStatistics.value
 })
 
 const availableStatistics = computed(() => {
@@ -229,12 +203,11 @@ watch(
 
 <style scoped>
 .statistics-card {
-  background: var(--app-appearance-surface-bg, var(--app-surface-panel));
-  border-radius: var(--app-radius-card, 12px);
+  background: var(--ant-color-bg-container);
+  border-radius: 8px;
   padding: 12px 16px;
-  margin-bottom: 4px;
-  border: 1px solid var(--app-page-surface-border-color, var(--app-border));
-  box-shadow: var(--app-shadow-card);
+  margin-bottom: 16px;
+  border: 1px solid var(--ant-color-border-secondary);
 }
 
 .statistics-tabs {

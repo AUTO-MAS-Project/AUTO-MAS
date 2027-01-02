@@ -75,7 +75,6 @@ const { t } = useI18n()
             :value="cdk"
             :placeholder="t('core.edit.updateTakeoverCdkPlaceholder')"
             size="large"
-            class="modern-input"
             autocomplete="off"
             :disabled="!ready || !enabled"
             @update:value="(value: string) => emit('cdk', value)"
@@ -87,6 +86,3 @@ const { t } = useI18n()
     </a-row>
   </SectionCard>
 </template>
-
-<style scoped src="@/shared/styles/scriptEditForm.css"></style>
-<style scoped src="@/shared/styles/scriptEdit.css"></style>

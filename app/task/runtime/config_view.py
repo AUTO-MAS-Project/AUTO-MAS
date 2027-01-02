@@ -32,6 +32,7 @@ from .config_wire import (
     pack,
     pack_event,
     register_entry,
+    restore_update,
     type_key,
     unpack,
     unpack_event,
@@ -206,16 +207,6 @@ class Lease:
     def is_cold(self, node: ConfigNode) -> bool:
         return self.handles.get(id(node), "") in self.cold
 
-    def register_cold(self, entry: ConfigEntry, source: ConfigEntry) -> Frame:
-        handle = self.handle(entry)
-        self.cold[handle] = source
-        return {
-            "node": handle,
-            "uid": str(entry.uid),
-            "type": type(entry).__name__,
-            "fields_set": self.fields_set(entry),
-        }
-
     def retire_cold(self, handles: Iterable[str]) -> None:
         for key in handles:
             if key in self.cold:
@@ -229,52 +220,6 @@ class Lease:
             node,
             allowed=self.allowed if origin is self.root else None,
         )
-
-    def fields_set(self, entry: ConfigEntry) -> Frame:
-        allowed = self.fields(entry)
-        return {
-            "groups": sorted(entry.model_fields_set.intersection(allowed)),
-            "supplied": {
-                group: sorted(
-                    entry.__dict__[group].model_fields_set.intersection(fields)
-                )
-                for group, fields in allowed.items()
-                if entry.__dict__[group].model_fields_set.intersection(fields)
-            },
-        }
-
-    def check_fields_set(
-        self,
-        entry: ConfigEntry,
-        *,
-        groups: set[str] | None = None,
-        supplied: dict[str, list[str] | set[str]] | None = None,
-    ) -> None:
-        allowed = self.fields(entry)
-        if groups is None:
-            groups = entry.model_fields_set.intersection(type(entry)._cfg_group_fields)
-        if supplied is None:
-            supplied = {
-                gname: entry.__dict__[gname].model_fields_set
-                for gname in type(entry)._cfg_group_fields
-                if entry.__dict__[gname].model_fields_set
-            }
-        if not groups.issubset(allowed) or any(
-            gname not in allowed or not set(names).issubset(allowed[gname])
-            for gname, names in supplied.items()
-        ):
-            raise SessionUnavailable("不能访问该配置字段")
-
-    def sync_fields_set(self, entry: ConfigEntry, state: Frame) -> None:
-        groups = set(state.get("groups", ()))
-        supplied = state.get("supplied", {})
-        self.check_fields_set(entry, groups=groups, supplied=supplied)
-        entry.model_fields_set.clear()
-        entry.model_fields_set.update(groups)
-        for gname in type(entry)._cfg_group_fields:
-            group = entry.__dict__[gname]
-            group.model_fields_set.clear()
-            group.model_fields_set.update(supplied.get(gname, ()))
 
     def set_inputs(self, values: Frame) -> None:
         """只补充宿主提供的只读输入，受管字段始终访问原对象。"""
@@ -594,14 +539,10 @@ class Lease:
         ):
             raise SessionUnavailable("不能访问该配置分组")
         target = source
-        if (
-            isinstance(node, ConfigEntry)
-            and self.is_cold(node)
-            and (state := data.get("fields_set")) is not None
-        ):
+        if isinstance(node, ConfigEntry) and self.is_cold(node):
             assert isinstance(source, ConfigEntry)
             target = _copy_cold(source)
-            self.sync_fields_set(target, state)
+            restore_update(target, data, allowed=self.fields(node))
         ancestors = {
             id(lease.root): lease
             for lease in scope

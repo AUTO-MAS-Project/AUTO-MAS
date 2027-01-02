@@ -2,7 +2,7 @@
   <div class="launch-failure" aria-live="assertive">
     <div class="failure-body">
       <h2 class="failure-title">
-        <i class="failure-dot" aria-hidden="true"></i>
+        <a-badge status="error" aria-hidden="true" />
         {{ t('bootstrap.init.step.failed', { title }) }}
       </h2>
 
@@ -108,9 +108,9 @@
       </div>
 
       <p v-if="showSkipButton && !storedReport" class="failure-skip">
-        <button type="button" :disabled="updating" @click="emit('skip')">
+        <a-button type="link" size="small" :disabled="updating" @click="emit('skip')">
           {{ t('bootstrap.init.step.skip') }}
-        </button>
+        </a-button>
         {{ t('bootstrap.init.step.skipConsequence') }}
       </p>
     </div>
@@ -322,14 +322,6 @@ watch(
   line-height: 1.5;
 }
 
-.failure-dot {
-  flex: none;
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  background: var(--ant-color-error);
-}
-
 .failure-message {
   margin: 12px 0 0;
   color: var(--ant-color-text-secondary);
@@ -383,11 +375,6 @@ watch(
 :global(html.dark .launch-failure .failure-help) {
   color: var(--ant-color-primary-hover);
   border-color: var(--ant-color-primary);
-}
-
-.failure-skip button:disabled {
-  opacity: 0.5;
-  cursor: not-allowed;
 }
 
 .failure-details {
@@ -444,21 +431,6 @@ watch(
   margin: 26px 0 0;
   color: var(--ant-color-text-tertiary);
   font-size: 12.5px;
-}
-
-.failure-skip button {
-  padding: 0;
-  border: 0;
-  background: none;
-  color: var(--ant-color-text-tertiary);
-  font: inherit;
-  text-decoration: underline;
-  text-underline-offset: 3px;
-  cursor: pointer;
-}
-
-.failure-skip button:hover {
-  color: var(--ant-color-text-secondary);
 }
 
 @media (max-width: 720px) {

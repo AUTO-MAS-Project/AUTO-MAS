@@ -23,18 +23,20 @@ watch(
 
 <template>
   <span class="save-status" role="status">
-    <span v-if="saving" class="pill saving">
-      <a-spin size="small" /><span>{{ t('core.edit.savingNow') }}</span>
-    </span>
-    <span v-else-if="!count" class="pill saved">
-      <i /><span>{{ t('core.edit.saveStateClean') }}</span>
-    </span>
+    <a-tag v-if="saving" color="processing" :bordered="false" class="save-tag">
+      <a-spin size="small" />
+      <span>{{ t('core.edit.savingNow') }}</span>
+    </a-tag>
+    <a-tag v-else-if="!count" color="success" :bordered="false" class="save-tag">
+      <a-badge status="success" class="save-badge" aria-hidden="true" />
+      <span>{{ t('core.edit.saveStateClean') }}</span>
+    </a-tag>
     <a-popover v-else v-model:open="open" placement="bottomLeft" :trigger="['hover', 'focus']">
       <template #content>
         <div class="save-popover" @keydown.esc="open = false">
           <div class="save-row">
             <strong>{{ t('core.edit.youHaveUnsavedChanges') }}</strong>
-            <kbd>Ctrl + S</kbd>
+            <a-typography-text keyboard>Ctrl + S</a-typography-text>
           </div>
           <p v-if="!failed && canSave">{{ t('core.plugins.unsavedOnLeave') }}</p>
           <div class="save-row">
@@ -47,19 +49,24 @@ watch(
           </div>
         </div>
       </template>
-      <button
-        type="button"
-        class="pill pending"
-        :class="{ failed }"
+      <a-tag
+        :color="failed ? 'error' : 'warning'"
+        :bordered="false"
+        class="save-tag save-tag--interactive"
+        :class="{ 'save-tag--disabled': saveDisabled }"
+        role="button"
+        :tabindex="saveDisabled ? -1 : 0"
         :aria-label="t('core.edit.youHaveUnsavedChanges') + ' · ' + t('core.plugins.save')"
         :aria-disabled="saveDisabled"
         aria-keyshortcuts="Control+s Meta+s"
         @click="!saveDisabled && emit('save')"
+        @keydown.enter.prevent="!saveDisabled && emit('save')"
+        @keydown.space.prevent="!saveDisabled && emit('save')"
         @keydown.esc="open = false"
       >
-        <i />
+        <a-badge :status="failed ? 'error' : 'warning'" class="save-badge" aria-hidden="true" />
         <span>{{ failed ? t('core.edit.failed') : t('core.edit.saveStateDirty') }}</span>
-      </button>
+      </a-tag>
     </a-popover>
   </span>
 </template>
@@ -68,100 +75,59 @@ watch(
 .save-status {
   display: inline-flex;
   flex: none;
-  width: 76px;
-  height: 30px;
+  align-items: center;
   vertical-align: middle;
 }
-.save-status:is(:lang(de), :lang(sv)) {
-  width: 120px;
+
+.save-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  margin-inline-end: 0;
+  padding-inline: 10px;
 }
-.pill {
-  display: grid;
-  grid-template-columns: 14px 1fr;
-  place-items: center;
-  gap: 2px;
-  box-sizing: border-box;
-  width: 100%;
-  height: 100%;
-  padding: 0 5px;
-  border: 1px solid transparent;
-  border-radius: 18px;
-  font-weight: 500;
-  font-family: inherit;
-  font-size: 12px;
-  line-height: 1.3;
-  white-space: nowrap;
+
+.save-tag--interactive {
+  cursor: pointer;
 }
-.pill > i {
-  width: 9px;
-  height: 9px;
-  border-radius: 50%;
-  background: currentColor;
-  box-shadow: 0 0 0 3px color-mix(in srgb, currentColor 18%, transparent);
-}
-.pending:focus-visible {
+
+.save-tag--interactive:focus-visible {
   outline: 2px solid var(--ant-color-primary);
+  outline-offset: 1px;
 }
-.pending[aria-disabled='true'] {
+
+.save-tag--disabled {
   cursor: default;
 }
-.pending {
-  cursor: pointer;
-  color: color-mix(in srgb, var(--ant-color-warning) 55%, var(--ant-color-text));
-  background: var(--ant-color-warning-bg);
-  border-color: var(--ant-color-warning-border);
+
+.save-badge {
+  line-height: 1;
 }
-.pending:hover {
-  background: var(--ant-color-warning-bg-hover);
+
+.save-badge :deep(.ant-badge-status-text) {
+  display: none;
 }
-.pending i {
-  color: var(--ant-color-warning);
-}
-.pending.failed {
-  color: color-mix(in srgb, var(--ant-color-error) 62%, var(--ant-color-text));
-  background: var(--ant-color-error-bg);
-  border-color: var(--ant-color-error-border);
-}
-.pending.failed i {
-  color: var(--ant-color-error);
-}
-.pending.failed:hover {
-  background: var(--ant-color-error-bg-hover);
-}
-.saving {
-  color: var(--ant-color-primary);
-  background: var(--ant-color-primary-bg);
-}
-.saved {
-  color: color-mix(in srgb, var(--ant-color-success) 60%, var(--ant-color-text));
-  background: var(--ant-color-success-bg);
-}
-.saved i {
-  color: var(--ant-color-success);
-}
+
 .save-popover {
   max-width: min(300px, 78vw);
 }
+
 .save-row {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
 }
+
 .save-row:last-child {
   margin-top: 10px;
-  border-top: 1px solid var(--ant-color-split);
   padding-top: 8px;
+  border-top: 1px solid var(--ant-color-split);
 }
+
 .save-popover p {
   margin: 6px 0 10px;
   color: var(--ant-color-text-secondary);
-}
-kbd {
-  padding-inline: 5px;
-  background: var(--ant-color-fill-tertiary);
-  border-radius: 4px;
-  font-size: 12px;
-  white-space: nowrap;
 }
 </style>

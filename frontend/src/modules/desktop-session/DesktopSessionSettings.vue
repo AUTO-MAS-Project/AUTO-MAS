@@ -2,13 +2,16 @@
 import { onMounted, ref } from 'vue'
 import { message } from 'ant-design-vue'
 import { useI18n } from 'vue-i18n'
-import PreviewTraySetting from './PreviewTraySetting.vue'
 import SettingRow from '@/shared/ui/SettingRow.vue'
 import { getConfig, saveConfig } from '@/core/config/config'
 import { useDesktopSessionState } from './useDesktopSessionState'
 import type { DesktopSessionRequest } from '../../../electron/services/desktopSessionProtocol'
 
-const props = defineProps<{ active: boolean }>()
+const props = defineProps<{
+  active: boolean
+  suppressStartupApps: boolean
+  saveStartupPreference: (value: boolean) => Promise<boolean>
+}>()
 
 const { t } = useI18n()
 const text = (key: string) => t(`bootstrap.desktopSession.${key}`)
@@ -16,6 +19,16 @@ const text = (key: string) => t(`bootstrap.desktopSession.${key}`)
 const { supported, enabled, status, existing, openLabel, pending, locked, toggle, logout, open } =
   useDesktopSessionState(() => props.active)
 const resolution = ref<DesktopSessionRequest['resolution']>('1080p')
+
+const savingStartup = ref(false)
+async function changeStartupPreference(value: boolean | string | number) {
+  savingStartup.value = true
+  try {
+    await props.saveStartupPreference(value === true)
+  } finally {
+    savingStartup.value = false
+  }
+}
 
 const clearingCredentials = ref(false)
 async function clearCredentials() {
@@ -76,7 +89,25 @@ onMounted(async () => {
       />
     </SettingRow>
 
-    <PreviewTraySetting />
+    <SettingRow
+      class="startup-switch"
+      :label="text('suppressStartupApps')"
+      :description="text('suppressStartupAppsHint')"
+    >
+      <a-switch
+        :checked="suppressStartupApps"
+        :aria-label="text('suppressStartupApps')"
+        :loading="savingStartup"
+        @change="changeStartupPreference"
+      />
+    </SettingRow>
+    <a-alert
+      v-if="suppressStartupApps"
+      class="startup-notice"
+      type="info"
+      show-icon
+      :message="text('suppressStartupAppsRecovery')"
+    />
 
     <SettingRow v-if="supported" class="child-switch" :label="text('childSwitch.' + status)">
       <a-button
@@ -113,7 +144,7 @@ onMounted(async () => {
       <a-button
         v-if="openLabel"
         type="primary"
-        :disabled="locked"
+        :disabled="locked || savingStartup"
         :loading="pending === 'open'"
         @click="open(resolution)"
       >
@@ -130,6 +161,27 @@ onMounted(async () => {
 
 .row-select {
   width: 100%;
+}
+
+.startup-switch.ui-row {
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 20px;
+}
+
+.startup-switch :deep(.ui-row-description),
+.startup-notice.ant-alert {
+  font-size: 13px;
+  line-height: 21px;
+}
+
+.startup-switch.ui-row:has(+ .startup-notice) {
+  border: none;
+  padding-bottom: 10px;
+}
+
+.startup-notice :deep(.ant-alert-icon) {
+  align-self: flex-start;
+  margin-top: 4px;
 }
 
 .child-switch.ui-row {

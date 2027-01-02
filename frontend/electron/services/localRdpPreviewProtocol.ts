@@ -14,7 +14,6 @@ export interface LocalRdpPreviewPreferences {
   themeMode?: unknown
   themeColor?: unknown
   resolution?: unknown
-  minimizeToTray?: boolean
 }
 
 export type PreviewPrompt = {
@@ -24,7 +23,6 @@ export type PreviewPrompt = {
   pendingTasks?: boolean
   activeTaskNames?: string[]
 }
-export type PreviewPromptEvent = PreviewPrompt | { kind: 'dismiss'; id: string }
 export type PreviewAnswer = 'cancel' | 'detach' | 'logoff' | 'takeover'
 
 export interface LocalRdpPreviewState {
@@ -61,7 +59,7 @@ export type LocalRdpPreviewTarget = { value: string; label: string }
 export interface LocalRdpPreviewBridge {
   state: () => Promise<LocalRdpPreviewState>
   bounds: (viewport: LocalRdpPreviewViewport) => Promise<void>
-  onPrompt: (callback: (prompt: PreviewPromptEvent) => void) => () => void
+  onPrompt: (callback: (prompt: PreviewPrompt) => void) => () => void
   answer: (id: string, choice: PreviewAnswer) => Promise<void>
   control: (mode: LocalRdpPreviewMode) => Promise<LocalRdpPreviewMode | undefined>
   tasks: () => Promise<LocalRdpPreviewTarget[]>

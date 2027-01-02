@@ -11,20 +11,21 @@ export interface PlanListItem {
   typeLabel: string
 }
 
-/** 新计划统一使用 info.name；尚未迁移的存量计划入口即将移除。 */
+/** 兼容读响应可以同时带两种字段。优先修改插件的当前字段，避免编辑后读回旧别名。 */
 export function nameField(data: PlanConfigData) {
+  if ('info' in data && data.info) return { path: 'info.name', value: data.info.name }
   return 'Info' in data
     ? { path: 'Info.Name', value: data.Info?.Name }
-    : { path: 'info.name', value: 'info' in data ? data.info?.name : undefined }
+    : { path: 'info.name', value: undefined }
 }
 
 type PlanSchedule = { mode?: PlanMode | null; rotate_days?: number | null; legacy?: boolean }
 
 export function scheduleFields(data: PlanConfigData | null): PlanSchedule {
-  // 即将移除：只为尚未迁移的存量计划保留旧字段入口。
+  if (data && 'info' in data && data.info) return data.info as PlanSchedule
   if (data && 'Info' in data)
     return { mode: data.Info?.Mode, rotate_days: data.Info?.RotateDays, legacy: true }
-  return data && 'info' in data ? ((data.info ?? {}) as PlanSchedule) : {}
+  return {}
 }
 
 export function projectPlanList(

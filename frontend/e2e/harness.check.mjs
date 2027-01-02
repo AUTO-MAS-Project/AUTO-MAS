@@ -443,6 +443,45 @@ test('真实入口拒绝并发运行', async () => {
   }
 })
 
+test('通用脚本隔离副本保留当前账号的周轮换配置并移除通知', async () => {
+  const root = await mkdtemp(path.join(tmpdir(), 'auto-mas-e2e-general-'))
+  const source = path.join(root, 'source')
+  const target = path.join(root, 'target')
+  const config = path.join(source, 'config')
+  const sid = '00000000-0000-0000-0000-000000000011'
+  const uid = '00000000-0000-0000-0000-000000000012'
+  const collection = (uid, type, item) => ({ order: [{ uid, type }], data: { [uid]: item } })
+  try {
+    await mkdir(config, { recursive: true })
+    const account = {
+      info: { name: '本机账号', enabled: true },
+      weekly: { enabled: true },
+      notify: { enabled: true },
+      custom_webhooks: { order: [], data: {} },
+    }
+    const script = { users: collection(uid, 'GeneralUserConfig', account) }
+    await writeFile(
+      path.join(config, 'scripts.yaml'),
+      stringify(collection(sid, 'GeneralConfig', script))
+    )
+    const day = path.join('data', sid, uid, 'Weekly', 'Monday', 'ConfigFile')
+    await mkdir(path.join(source, day), { recursive: true })
+    await writeFile(path.join(source, day, 'settings.ini'), 'plan')
+
+    const selected = await seedRealProfile(source, target, {})
+    assert.equal(selected.userId, uid)
+    const scripts = parse(await readFile(path.join(target, 'config/scripts.yaml'), 'utf8'))
+    assert.deepEqual(scripts.data[sid].users.data[uid], {
+      info: account.info,
+      weekly: account.weekly,
+    })
+    assert.equal(await readFile(path.join(target, day, 'settings.ini'), 'utf8'), 'plan')
+  } finally {
+    assert.equal(path.dirname(root), path.resolve(tmpdir()))
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
 test('真实流程无需环境变量即可选中本机第一个已启用用户', async () => {
   const root = await mkdtemp(path.join(tmpdir(), 'auto-mas-e2e-pick-'))
   const source = path.join(root, 'source')
@@ -545,9 +584,26 @@ test('真实隔离按账号绑定选择设备，并保留 L2 使用的托管游�
         })
       )
     )
-    for (const [name, binding, gameIds, emulatorId, emulatorIndex] of [
+    for (const [name, binding, gameIds, emulatorId, emulatorIndex, options] of [
       ['unselected', { game_id: '-', device_id: '-' }, [parentId], '', ''],
       ['parent', { game_id: '@parent', device_id: '-' }, [parentId], parentId, parentDeviceId],
+      [
+        'disabled',
+        { game_id: '@parent' },
+        [parentId],
+        '',
+        '',
+        { enabled: false, type: 'Emulator' },
+      ],
+      ['client', { game_id: '@parent' }, [parentId], '', '', { enabled: true, type: 'Client' }],
+      [
+        'emulator',
+        { game_id: '@parent' },
+        [parentId],
+        parentId,
+        parentDeviceId,
+        { enabled: true, type: 'Emulator' },
+      ],
       [
         'independent',
         { game_id: independentId, device_id: independentDeviceId },
@@ -560,6 +616,7 @@ test('真实隔离按账号绑定选择设备，并保留 L2 使用的托管游�
         [scriptId]: {
           Info: { Name: 'isolated script' },
           game: { game_id: parentId, device_id: parentDeviceId },
+          game_options: options,
           users: collection('MaaUserConfig', {
             [userId]: { Info: { Name: 'isolated account', Status: true }, game: binding },
           }),

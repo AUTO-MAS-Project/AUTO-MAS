@@ -55,7 +55,6 @@ class _Slot:
     control_mode: SessionControlMode = "mas"
     task_finished: bool = False
     unavailable: bool = False
-    unconfirmed_workers: list[WorkerHandle] = field(default_factory=list)
     control_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     idle: asyncio.TimerHandle | None = None
     closing: asyncio.Task[CloseResult] | None = None
@@ -144,24 +143,7 @@ class SessionLease:
             or self._manager._quitting
         ):
             raise SessionUnavailable("执行会话租约已失效")
-        try:
-            return await slot.provider.spawn_worker(self.session, worker_spec=spec)
-        except SessionCleanupUnconfirmed:
-            self.worker_cleanup_failed()
-            raise
-
-    def worker_cleanup_failed(self, worker: WorkerHandle | None = None) -> None:
-        """隔离当前登录代次。已签发的其他租约也不能继续启动执行器。"""
-        slot = self._slot
-        if self._manager._slots.get(self.session.target) is not slot:
-            return
-        slot.unavailable = True
-        slot.logoff_error = "worker_cleanup_unverified"
-        if worker is not None:
-            slot.unconfirmed_workers.append(worker)
-        if slot.idle:
-            slot.idle.cancel()
-            slot.idle = None
+        return await slot.provider.spawn_worker(self.session, worker_spec=spec)
 
 
 class ExecutionSessionManager:
@@ -415,15 +397,6 @@ class ExecutionSessionManager:
         finally:
             self._sealed.remove(target)
 
-    def can_restore_preview(self, target: ExecutionSessionTarget) -> bool:
-        """恢复只观察现存连接，不新建槽、不打断注销，也不重排 MAS 空闲计时。"""
-        return (
-            not self._quitting
-            and target not in self._sealed
-            and not self.cleanup_pending(target)
-            and self.close_token(target) is not None
-        )
-
     def preview(self, target: ExecutionSessionTarget, attached: bool) -> None:
         if slot := self._slots.get(target):
             slot.preview_attached = attached
@@ -603,7 +576,7 @@ class ExecutionSessionManager:
         self,
         target: ExecutionSessionTarget,
         *,
-        timeout: float = 120,
+        timeout: float | None = None,
         preview: bool = False,
         for_task: bool = False,
         task_name: str = "",
@@ -612,6 +585,9 @@ class ExecutionSessionManager:
     ) -> SessionLease:
         if cancel_event and cancel_event.is_set():
             raise asyncio.CancelledError
+        if timeout is None:
+            # 本地多用户的预览和任务都需覆盖 45 秒握手、120 秒登录确认及环境检查。
+            timeout = 180 if target.kind == "local_user" else 120
         loop = asyncio.get_running_loop()
         deadline = loop.time() + timeout
         stop = asyncio.create_task(cancel_event.wait()) if cancel_event else None
@@ -792,8 +768,6 @@ class ExecutionSessionManager:
     async def settle_idle(self) -> None:
         for target, slot in list(self._slots.items()):
             # 其他任务的完成动作不能提前结束只读预览的交接缓冲期。
-            if slot.logoff_error == "worker_cleanup_unverified" and not slot.closing:
-                raise SessionCleanupUnconfirmed(slot.logoff_error)
             if slot.control_mode == "mas" and slot.task_finished and self._idle(slot):
                 self._expire(target, slot)
             if slot.closing:
@@ -964,14 +938,6 @@ class ExecutionSessionManager:
                 slot.idle = None
             self._cancel_recheck(slot)
             await slot.drained.wait()
-            # 仅重查本代已持有的进程句柄，不按 PID 猜测或终止其他进程。
-            while slot.unconfirmed_workers:
-                try:
-                    async with asyncio.timeout(5):
-                        await slot.unconfirmed_workers[-1].wait()
-                except Exception:
-                    return CloseResult(False, "worker_cleanup_unverified")
-                slot.unconfirmed_workers.pop()
             phase = "resolve_session"
             try:
                 session = await slot.ready
@@ -1020,7 +986,20 @@ class ExecutionSessionManager:
                 force=force,
                 adopted=session.adopted,
             )
-            result = await slot.provider.request_close(session, mode=mode, force=force)
+            closed = False
+            verify = getattr(slot.provider, "verify_closed", None)
+            if slot.unavailable and mode == "logoff" and callable(verify):
+                # 退出准备会取消后台复查；重试先核实原登录是否已结束，
+                # 避免已注销会话的用户名等附属查询失败永久阻断退出。
+                try:
+                    closed = bool(await verify(session))
+                except Exception:
+                    closed = False
+            result = (
+                CloseResult(True)
+                if closed
+                else await slot.provider.request_close(session, mode=mode, force=force)
+            )
             if result.closed:
                 del self._slots[target]
             elif (force or slot.closing_for_user) and mode == "logoff":
@@ -1029,9 +1008,9 @@ class ExecutionSessionManager:
                 # 保留此登录以便退出时重新核对；不把新任务派回收尾失败的会话。
                 slot.unavailable = True
                 get_logger("执行会话").warning("执行会话注销未确认：{}", result.reason)
-                if (
-                    slot.closing_for_user or result.reason == "logoff_unconfirmed"
-                ) and not self._quitting:
+                # 末次查询失败也不能失去后续恢复机会；复查只读且有界，
+                # 仍由 provider 证明原登录已结束，不补发注销。
+                if not self._quitting:
                     recheck_session = session
             lifecycle_event(
                 "session_close_result",

@@ -6,12 +6,10 @@ import { message } from 'ant-design-vue'
 import { useSettingsSectionLayout } from './useSettingsSectionLayout'
 import { getConfig, saveConfig } from '@/core/config/config'
 import { beginAnalyticsOperation } from '@/core/telemetry/analytics'
-import SelectionIndicator from '@/shared/ui/SelectionIndicator.vue'
 
 defineProps<{ loading: boolean }>()
 const activeKey = defineModel<string>('activeKey', { required: true })
 const { t } = useI18n()
-const navListRef = ref<HTMLElement | null>(null)
 const layoutReady = ref(false)
 // 目录显隐是持久化偏好，窗口宽度只决定列数，不决定目录。
 const navigationVisible = ref(true)
@@ -34,6 +32,7 @@ const tabs = computed(() => [
   { key: 'basic', title: t('core.setting.tab.basic') },
   { key: 'function', title: t('core.setting.tab.function') },
   { key: 'notify', title: t('core.setting.tab.notify') },
+  { key: 'data-center', title: t('core.dataCenter.tab') },
   { key: 'advanced', title: t('core.setting.tab.advanced') },
   { key: 'others', title: t('core.setting.tab.others') },
 ])
@@ -145,28 +144,19 @@ async function toggleNavigation() {
           class="settings-section-navigation"
           :aria-label="t('core.setting.navigation.ariaLabel')"
         >
-          <ul ref="navListRef" class="navigation-list">
-            <SelectionIndicator
-              :container-ref="navListRef"
-              :active-key="activeSection"
-              variant="nav"
-              :traverse-ordered="true"
-              :layout-key="`${activeKey}-${sections.length}`"
-            />
+          <ul class="navigation-list">
             <li v-for="section in sections" :key="section.id">
-              <button
-                type="button"
+              <a-button
+                block
+                size="small"
+                :type="activeSection === section.id ? 'primary' : 'text'"
                 class="navigation-link"
-                :class="{
-                  'navigation-link--active': activeSection === section.id,
-                }"
-                :data-selection-key="section.id"
                 :aria-current="activeSection === section.id ? 'location' : undefined"
                 :aria-controls="section.id"
                 @click="scrollToSection(section)"
               >
                 {{ section.title }}
-              </button>
+              </a-button>
             </li>
           </ul>
         </nav>
@@ -297,20 +287,15 @@ async function toggleNavigation() {
 .settings-navigation-panel {
   position: absolute;
   right: 0;
-  bottom: 12px;
+  bottom: 0;
   display: flex;
   flex-direction: column;
-  width: 168px;
-  padding: 10px 8px;
-  border-radius: var(--app-radius-card, 12px);
-  border: 1px solid var(--app-page-surface-border-color, var(--app-border));
-  background: var(--app-appearance-surface-bg, var(--app-surface-panel));
-  box-shadow: var(--app-shadow-card);
+  width: 160px;
+  padding: 12px 0;
 }
 
 .settings-navigation-panel--collapsed {
-  width: 44px;
-  padding: 6px;
+  width: 32px;
 }
 
 .navigation-header {
@@ -354,47 +339,16 @@ async function toggleNavigation() {
 }
 
 .navigation-list {
-  position: relative;
   margin: 0;
-  padding: 0 0 0 4px;
+  padding: 0;
   list-style: none;
-  border-left: 1px solid var(--app-border, var(--ant-color-border-secondary));
 }
 
 .navigation-link {
-  position: relative;
-  z-index: 1;
-  display: block;
-  width: 100%;
-  padding: 7px 10px;
-  border: 0;
-  border-radius: 8px;
-  background: transparent;
-  color: var(--ant-color-text-secondary);
-  font: inherit;
-  font-size: 12.5px;
-  line-height: 20px;
+  height: auto;
+  white-space: normal;
   text-align: left;
   overflow-wrap: anywhere;
-  cursor: pointer;
-  transition:
-    color 0.16s ease,
-    background 0.16s ease;
-}
-
-.navigation-link:hover {
-  color: var(--ant-color-text);
-  background: var(--app-bg-hover);
-}
-
-.navigation-link--active {
-  color: var(--app-primary-text, var(--ant-color-primary));
-  background: transparent;
-  font-weight: 600;
-}
-
-.navigation-link:focus-visible {
-  outline: 2px solid var(--ant-color-primary);
-  outline-offset: 2px;
+  padding: 6px 10px;
 }
 </style>

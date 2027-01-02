@@ -174,16 +174,6 @@ class RemoteL3Runner(WorkerChannel):
                 if key in scope:
                     self.config.leases[key].check()
                     held[uid] = self._held[uid]
-        if method in {"acquire_user_game", "release_user_game", "release_user"}:
-            uid = data["uid"]
-            generation = (
-                self._game_leases.get(uid)
-                if method == "release_user_game"
-                else self._user_views.get(uid) or self._failed_game_leases.get(uid)
-            )
-            if not generation or data.get("lease") != generation:
-                raise SessionUnavailable("账号租约已失效")
-
         if method == "download":
             from app.core import Downloads
             from app.models.schema import DownloadRequest
@@ -421,7 +411,11 @@ class RemoteL3Runner(WorkerChannel):
         )
         from app.core.config.manager import sanitize_proxy_address
 
-        proxy = Config.safe_proxy_url if hasattr(Config, "setting") else None
+        proxy = (
+            sanitize_proxy_address(Config.setting.Update.ProxyAddress)
+            if hasattr(Config, "setting")
+            else None
+        )
         request: Frame = {
             "plugin_imports": catalog.model_dump(mode="json") if catalog else None,
             "game": game,
@@ -481,13 +475,7 @@ class RemoteL3Runner(WorkerChannel):
             request["setting_view"] = self.config.attach(
                 setting,
                 current=lambda: Config.setting is setting,
-                inputs={
-                    "Update": {
-                        "ProxyAddress": lambda: (
-                            sanitize_proxy_address(setting.Update.ProxyAddress) or ""
-                        )
-                    }
-                },
+                inputs={"Update": {"ProxyAddress": proxy or ""}},
                 shared=True,
             )
         # 从快照到取得读租约之间没有 await。远端可能随时再派生分析进程。

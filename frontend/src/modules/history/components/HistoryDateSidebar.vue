@@ -19,44 +19,42 @@
           </template>
 
           <div class="user-list">
-            <template v-for="group in dateGroup.groups" :key="group.script">
-              <div v-if="dateGroup.groups.length > 1" class="script-label" :title="group.label">
-                {{ group.label }}
-              </div>
-              <div
-                v-for="row in group.rows"
-                :key="row.key"
-                class="user-item"
-                :class="{ active: selectedUser === row.key }"
-                @click="$emit('select-user', row.key, row.userData)"
-              >
-                <UserOutlined class="user-icon" />
-                <span class="username" :title="row.username">{{ row.username }}</span>
-                <span class="result-counts">
-                  <span
-                    class="result-count success-count"
-                    :class="{ 'is-zero': !row.successCount }"
-                    role="img"
-                    :aria-label="t('core.history.successCount', { count: row.successCount })"
-                    :title="t('core.history.successCount', { count: row.successCount })"
-                  >
-                    <CheckOutlined aria-hidden="true" />
-                    <span class="count-value" aria-hidden="true">{{ row.successCount }}</span>
-                  </span>
-                  <span
-                    class="result-count failure-count"
-                    :class="{ 'is-zero': !row.failureCount }"
-                    role="img"
-                    :aria-label="t('core.history.failureCount', { count: row.failureCount })"
-                    :title="t('core.history.failureCount', { count: row.failureCount })"
-                  >
-                    <CloseOutlined aria-hidden="true" />
-                    <span class="count-value" aria-hidden="true">{{ row.failureCount }}</span>
-                  </span>
+            <a-button
+              type="text"
+              block
+              :aria-pressed="selectedUser === row.key"
+              v-for="row in dateGroup.rows"
+              :key="row.key"
+              class="user-item"
+              :class="{ active: selectedUser === row.key }"
+              @click="$emit('select-user', row.key, row.userData)"
+            >
+              <UserOutlined class="user-icon" />
+              <span class="username">{{ row.username }}</span>
+              <span class="result-counts">
+                <span
+                  class="result-count success-count"
+                  :class="{ 'is-zero': !row.successCount }"
+                  role="img"
+                  :aria-label="t('core.history.successCount', { count: row.successCount })"
+                  :title="t('core.history.successCount', { count: row.successCount })"
+                >
+                  <CheckOutlined aria-hidden="true" />
+                  <span class="count-value" aria-hidden="true">{{ row.successCount }}</span>
                 </span>
-                <RightOutlined class="arrow-icon" />
-              </div>
-            </template>
+                <span
+                  class="result-count failure-count"
+                  :class="{ 'is-zero': !row.failureCount }"
+                  role="img"
+                  :aria-label="t('core.history.failureCount', { count: row.failureCount })"
+                  :title="t('core.history.failureCount', { count: row.failureCount })"
+                >
+                  <CloseOutlined aria-hidden="true" />
+                  <span class="count-value" aria-hidden="true">{{ row.failureCount }}</span>
+                </span>
+              </span>
+              <RightOutlined class="arrow-icon" />
+            </a-button>
           </div>
         </a-collapse-panel>
       </a-collapse>
@@ -103,19 +101,13 @@ const localActiveKeys = ref(props.activeKeys)
 const dateGroups = computed(() =>
   props.historyData.map(dateGroup => ({
     date: dateGroup.date,
-    groups: [
-      {
-        script: '',
-        label: '',
-        rows: Object.entries(dateGroup.users).map(([username, userData]) => ({
-          key: JSON.stringify([dateGroup.date, username]),
-          username,
-          userData,
-          successCount: (userData.index ?? []).filter(record => record.status === 'success').length,
-          failureCount: (userData.index ?? []).filter(record => record.status === 'error').length,
-        })),
-      },
-    ],
+    rows: Object.entries(dateGroup.users).map(([username, userData]) => ({
+      key: JSON.stringify([dateGroup.date, username]),
+      username,
+      userData,
+      successCount: (userData.index ?? []).filter(record => record.status === 'success').length,
+      failureCount: (userData.index ?? []).filter(record => record.status === 'error').length,
+    })),
   }))
 )
 
@@ -136,15 +128,15 @@ const formatDateGroup = (date: string) => formatHistoryGroupLabel(date)
 
 <style scoped>
 .date-sidebar {
-  flex: 0 0 264px;
-  min-width: 242px;
+  flex: 0 0 25%;
+  min-width: 200px;
   max-width: 300px;
   display: flex;
   flex-direction: column;
-  background: var(--app-appearance-surface-bg, var(--app-surface-panel));
-  border-radius: var(--app-radius-card, 12px);
-  border: 1px solid var(--app-page-surface-border-color, var(--app-border));
-  box-shadow: var(--app-page-surface-shadow, var(--app-shadow-island));
+  background: var(--ant-color-bg-container);
+  border-radius: 12px;
+  border: 1px solid var(--ant-color-border-secondary);
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.04);
   overflow: hidden;
 }
 
@@ -169,20 +161,6 @@ const formatDateGroup = (date: string) => formatHistoryGroupLabel(date)
   margin-bottom: 4px;
 }
 
-.date-panel :deep(.ant-collapse-header) {
-  padding: 10px 12px !important;
-  border-radius: 8px !important;
-  transition: background-color 0.2s;
-}
-
-.date-panel :deep(.ant-collapse-header:hover) {
-  background: var(--ant-color-fill-quaternary);
-}
-
-.date-panel :deep(.ant-collapse-content-box) {
-  padding: 4px 0 !important;
-}
-
 .date-header {
   display: flex;
   justify-content: space-between;
@@ -203,31 +181,13 @@ const formatDateGroup = (date: string) => formatHistoryGroupLabel(date)
   padding: 0 4px;
 }
 
-/* 托管分组标题：只在同一天里出现多个托管时才渲染，纯文字、不可点，不新增菜单层级 */
-.script-label {
-  padding: 8px 12px 0;
-  font-size: 11px;
-  font-weight: 600;
-  letter-spacing: 0.3px;
-  color: var(--ant-color-text-tertiary);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
 .user-item {
   display: flex;
   align-items: center;
-  gap: 6px;
-  padding: 9px 10px;
-  border-radius: 8px;
-  cursor: pointer;
-  transition: all 0.2s ease;
-  background: var(--ant-color-fill-quaternary);
-}
-
-.user-item:hover {
-  background: var(--ant-color-fill-tertiary);
+  gap: 8px;
+  padding: 10px 12px;
+  height: auto;
+  text-align: left;
 }
 
 .user-item.active {
@@ -260,14 +220,14 @@ const formatDateGroup = (date: string) => formatHistoryGroupLabel(date)
   display: inline-flex;
   flex-shrink: 0;
   align-items: center;
-  gap: 6px;
+  gap: 10px;
 }
 
 .result-count {
   display: inline-flex;
   align-items: center;
-  gap: 3px;
-  min-width: 24px;
+  gap: 4px;
+  min-width: 34px;
   font-size: 12px;
   white-space: nowrap;
 }
@@ -320,16 +280,5 @@ const formatDateGroup = (date: string) => formatHistoryGroupLabel(date)
   justify-content: center;
   padding: 40px 20px;
   gap: 12px;
-}
-
-@media (max-width: 1120px) {
-  .date-sidebar {
-    flex: 0 0 248px;
-    min-width: 236px;
-  }
-
-  .arrow-icon {
-    display: none;
-  }
 }
 </style>

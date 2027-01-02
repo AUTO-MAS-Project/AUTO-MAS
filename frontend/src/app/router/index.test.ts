@@ -3,8 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test'
 import { defineComponent, h } from 'vue'
 import { createMemoryHistory, createRouter, RouterView } from 'vue-router'
 import { testView } from '../../../tests/vueRenderer'
-import { GetService, Service, PluginState } from '@/api'
-import { PanelBinding } from '@/api/models/PanelBinding'
+import { GetService, Service } from '@/api'
 import {
   resolveScriptEditorAccountReturn,
   scriptEditorAccountReturnState,
@@ -19,27 +18,6 @@ vi.mock('vue-router', async importOriginal => {
   return { ...router, createWebHashHistory: router.createMemoryHistory }
 })
 
-const pluginRecord = (scriptType: string, surface = PanelBinding.surface.SCRIPT) => ({
-  uid: 'record',
-  ui: {},
-  info: { plugin_name: 'demo', state: PluginState.ENABLED },
-  providedScript: {
-    scriptKey: scriptType,
-    scriptConfigType: 'Script',
-    userConfigType: 'User',
-    hasPasswordField: false,
-    hasAccountField: false,
-    supportsDesktopSession: false,
-  },
-  frontend: {
-    diagnostics: [],
-    revision: 'rev',
-    activationId: 'active',
-    pages: { edit: { web: { entry: 'edit.js', panelApi: 2 } } },
-    bindings: [{ surface, page: 'edit', scriptType }],
-  },
-})
-
 beforeEach(() => vi.stubGlobal('window', { electronAPI: { getLogger: () => ({ info: vi.fn() }) } }))
 afterEach(() => {
   vi.restoreAllMocks()
@@ -49,7 +27,7 @@ afterEach(() => {
 describe('应用路由', () => {
   it.each([
     ['Demo15', 'GenericScriptEdit'],
-    ['General', 'GeneralScriptEdit'],
+    ['General', 'GenericScriptEdit'],
   ])('%s 编辑器导航透传账号来源', async (scriptType, name) => {
     const component = { render: () => null }
     const router = createRouter({
@@ -57,7 +35,6 @@ describe('应用路由', () => {
       routes: [
         { path: '/', component },
         { path: '/:scriptType/:scriptId/edit', name: 'GenericScriptEdit', component },
-        { path: '/:id/edit/general', name: 'GeneralScriptEdit', component },
       ],
     })
     const view = testView(component)
@@ -156,6 +133,7 @@ describe('应用路由', () => {
   )
 
   it.each([
+    ['General', 'general', false],
     ['MAA', 'maa', false],
     ['MaaFW', 'maafw', true],
   ] as const)(
@@ -209,94 +187,38 @@ describe('应用路由', () => {
     15000
   )
 
-  it('按绑定与启用状态选择静态编辑器或插件面板，保留直达地址参数', async () => {
+  it('子页直达地址保留账号来源', async () => {
     const { default: router } = await import('./index')
-    const component = {}
-    router.addRoute({
-      path: '/probe/:id',
-      name: 'WhimboxScriptEdit',
-      component,
-      meta: { skipGuard: true, scriptType: 'Whimbox', scriptPage: 'script' },
-    })
-    router.addRoute({
-      path: '/probe/:scriptType/:scriptId',
-      name: 'GenericScriptEdit',
-      component,
-      meta: { skipGuard: true, scriptPage: 'script' },
-    })
-    const record = pluginRecord('Whimbox')
-    vi.spyOn(Service, 'getPluginRegistryApiPluginRegistryGetPost').mockResolvedValue({
-      code: 200,
-      data: { record },
-    })
-    for (const [state, version, name] of [
-      [PluginState.DISABLED, 2, 'WhimboxScriptEdit'],
-      [PluginState.ENABLED, 1, 'WhimboxScriptEdit'],
-      [PluginState.ENABLED, 2, 'GenericScriptEdit'],
-    ] as const) {
-      record.info.state = state
-      record.frontend.pages.edit.web.panelApi = version
-      const account = { scriptId: 'id', scriptType: 'Whimbox', userId: 'u' }
-      await router.push({
-        path: '/probe/id',
-        query: { v: `${state}${version}` },
-        hash: '#here',
-        state: scriptEditorAccountReturnState(account),
-      })
-      expect(router.currentRoute.value).toMatchObject({
-        name,
-        hash: '#here',
-        query: { v: `${state}${version}` },
-      })
-      expect(resolveScriptEditorAccountReturn(router, 'id')).toEqual(account)
-    }
-    record.info.state = PluginState.DISABLED
-    await router.push('/probe/Whimbox/id?v=refresh')
-    expect(router.currentRoute.value).toMatchObject({
-      name: 'WhimboxScriptEdit',
-      params: { id: 'id' },
-    })
-    router.addRoute({
-      path: '/probe/:scriptType/:scriptId/page/:pageId',
-      name: 'GenericScriptSubPage',
-      component,
-      meta: { skipGuard: true, scriptPage: 'script' },
-    })
+    const subPage = router.getRoutes().find(route => route.name === 'GenericScriptSubPage')!
     vi.spyOn(GetService, 'getScriptTypesApiScriptsTypesGet').mockResolvedValue({
       code: 200,
       types: ['Whimbox'],
     })
     const account = { scriptId: 'id', scriptType: 'Whimbox', userId: 'u' }
-    await router.push({
-      path: '/probe/Whimbox/id/page/detail',
-      state: scriptEditorAccountReturnState(account),
-    })
-    expect(router.currentRoute.value.name).toBe('GenericScriptSubPage')
-    expect(resolveScriptEditorAccountReturn(router, 'id')).toEqual(account)
+    subPage.meta.skipGuard = true
+    try {
+      await router.push({
+        path: '/scripts/id/edit/plugin/Whimbox/page/detail',
+        state: scriptEditorAccountReturnState(account),
+      })
+      expect(router.currentRoute.value.name).toBe('GenericScriptSubPage')
+      expect(resolveScriptEditorAccountReturn(router, 'id')).toEqual(account)
+    } finally {
+      delete subPage.meta.skipGuard
+    }
   })
 
-  it('新增账号在插件接管账号界面时跳过旧页面', async () => {
+  it('旧新增账号链接只创建一次账号并保留查询和锚点', async () => {
     const { default: router } = await import('./index')
     const { genericEditorRoutes } = await import('../../modules/scripts/scriptEditorRoutes')
     const component = { render: () => null }
     const add = genericEditorRoutes.find(route => route.name === 'GenericUserAdd')!
     router.addRoute({ ...add, meta: { ...add.meta, skipGuard: true } })
     router.addRoute({
-      path: '/whimbox-add/:scriptId',
-      name: 'WhimboxUserAdd',
-      component,
-      meta: { skipGuard: true, scriptPage: 'userAdd', scriptType: 'Whimbox' },
-    })
-    router.addRoute({
       path: '/whimbox-edit/:scriptId/:scriptType/:userId',
       name: 'GenericUserEdit',
       component,
       meta: { skipGuard: true, scriptPage: 'userEdit' },
-    })
-    const record = pluginRecord('Whimbox', PanelBinding.surface.USER)
-    vi.spyOn(Service, 'getPluginRegistryApiPluginRegistryGetPost').mockResolvedValue({
-      code: 200,
-      data: { record },
     })
     const create = vi.spyOn(Service, 'addUserApiScriptsUserAddPost').mockResolvedValue({
       code: 200,
@@ -310,28 +232,14 @@ describe('应用路由', () => {
     const view = testView(defineComponent(() => () => h(RouterView)))
     view.app.use(router)
     view.stub({ ASpin: 'div' })
-    view.mount()
     try {
-      for (const [state, version] of [
-        [PluginState.DISABLED, 2],
-        [PluginState.ENABLED, 1],
-      ] as const) {
-        record.info.state = state
-        record.frontend.pages.edit.web.panelApi = version
-        await router.push({
-          name: 'WhimboxUserAdd',
-          params: { scriptId: 's' },
-          query: { v: version },
-        })
-        expect(router.currentRoute.value.name).toBe('WhimboxUserAdd')
-        expect(create).not.toHaveBeenCalled()
-      }
-      record.frontend.pages.edit.web.panelApi = 2
-      await router.push({ name: 'WhimboxUserAdd', params: { scriptId: 's' }, hash: '#account' })
+      await router.push('/scripts/s/users/add/whimbox?from=bookmark#account')
+      view.mount()
       await vi.waitFor(() =>
         expect(router.currentRoute.value).toMatchObject({
           name: 'GenericUserEdit',
           params: { scriptId: 's', scriptType: 'Whimbox', userId: 'new-user' },
+          query: { from: 'bookmark' },
           hash: '#account',
         })
       )
@@ -359,11 +267,13 @@ describe('应用路由', () => {
     const capabilities = vi.spyOn(GetService, 'getScriptTypesApiScriptsTypesGet')
     capabilities.mockResolvedValue({ code: 200, types: [] })
     await router.push('/general-probe')
-    expect(router.currentRoute.value.path).toBe('/general-probe')
-    expect(capabilities).not.toHaveBeenCalled()
+    expect(router.currentRoute.value.path).toBe('/plugins/market')
+    expect(capabilities).toHaveBeenCalledOnce()
     await router.push('/demo15')
     expect(router.currentRoute.value.path).toBe('/plugins/market')
-    capabilities.mockResolvedValue({ code: 200, types: ['Demo15'] })
+    capabilities.mockResolvedValue({ code: 200, types: ['Demo15', 'General'] })
+    await router.push('/general-probe')
+    expect(router.currentRoute.value.path).toBe('/general-probe')
     await router.push('/demo15')
     expect(router.currentRoute.value.path).toBe('/demo15')
   })

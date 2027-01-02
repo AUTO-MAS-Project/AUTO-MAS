@@ -140,26 +140,14 @@ async function confirmDirectoryChange() {
     @ok="confirmDirectoryChange"
     @cancel="cancelDirectoryChange"
   >
-    <dl v-if="selection" class="backup-directory-comparison">
-      <dt>{{ t('core.update.backupSettings.currentDirectory') }}</dt>
-      <dd>{{ selection.current }}</dd>
-      <dt>{{ t('core.update.backupSettings.targetDirectory') }}</dt>
-      <dd>{{ selection.target }}</dd>
-    </dl>
+    <a-descriptions v-if="selection" :column="1" size="small"
+      ><a-descriptions-item :label="t('core.update.backupSettings.currentDirectory')">{{
+        selection.current
+      }}</a-descriptions-item
+      ><a-descriptions-item :label="t('core.update.backupSettings.targetDirectory')">{{
+        selection.target
+      }}</a-descriptions-item></a-descriptions
+    >
     <p>{{ t('core.update.backupSettings.confirmDescription') }}</p>
   </AppModal>
 </template>
-
-<style scoped>
-.backup-directory-comparison {
-  display: grid;
-  grid-template-columns: max-content minmax(0, 1fr);
-  gap: 8px 16px;
-  margin-block: 0 16px;
-}
-
-.backup-directory-comparison dd {
-  margin: 0;
-  overflow-wrap: anywhere;
-}
-</style>

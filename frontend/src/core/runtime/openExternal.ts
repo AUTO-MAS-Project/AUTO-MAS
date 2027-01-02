@@ -10,7 +10,7 @@ export const MAS_DOC_URLS = {
   scripts: 'https://doc.auto-mas.top/docs/script-guide/',
   notification: 'https://doc.auto-mas.top/docs/advanced-features/notification.html',
   appearance: 'https://doc.auto-mas.top/docs/advanced-features/appearance.html',
-  /** 通用脚本「转为 MFW」提示里的说明链接（MFW 编辑页由插件提供，不走 scriptTypes） */
+  /** MFW 项目转换说明链接（MFW 编辑页由插件提供，不走 scriptTypes） */
   maafw: 'https://doc.auto-mas.top/docs/script-guide/maafw.html',
   scriptTypes: {
     MAA: 'https://doc.auto-mas.top/docs/script-guide/maa.html',
@@ -18,7 +18,6 @@ export const MAS_DOC_URLS = {
     MaaEnd: 'https://doc.auto-mas.top/docs/script-guide/maaend.html',
     M9A: 'https://doc.auto-mas.top/docs/script-guide/m9a.html',
     HSR: 'https://doc.auto-mas.top/docs/script-guide/hsr.html',
-    General: 'https://doc.auto-mas.top/docs/script-guide/general.html',
     Okww: 'https://doc.auto-mas.top/docs/script-guide/okww.html',
   },
 } as const

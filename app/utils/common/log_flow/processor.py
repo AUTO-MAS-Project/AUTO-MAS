@@ -2,21 +2,12 @@
 
 import re
 from collections.abc import Iterable, Iterator, Mapping
-from datetime import datetime
 from importlib import import_module
 from typing import Protocol, cast, runtime_checkable
 
 from app.utils.common.expression import ExpressionFunction, compile_expression
 from app.utils.common.log.flow_file import LogReadLimitExceeded
-from app.utils.common.log.hooks import make_line_hook
-from app.utils.common.log.monitor import strptime
-from app.utils.common.log.patterns import (
-    MultiLineAggregator,
-    RegexMatcher,
-    apply_patterns,
-    flush_patterns,
-    load_patterns,
-)
+from app.utils.common.log.patterns import MultiLineAggregator, RegexMatcher
 
 from .contracts import (
     MAX_FRAME_BYTES,
@@ -130,43 +121,3 @@ class RuleNodeProcessor:
                 yield ReportedRecord(
                     node_type=window.log_type, text=text, status=status
                 )
-
-
-class GeneralRuleProcessor:
-    """复用 WebUI 规则的匹配顺序、停用项和预处理语义。"""
-
-    def __init__(
-        self, patterns: str, hooks: str, *, log_time: tuple[int, int, str] | None
-    ) -> None:
-        self.rules = load_patterns(patterns)
-        self.hook = make_line_hook(hooks)
-        self.log_time = log_time
-        if len(self.rules) > 100 or any(
-            isinstance(rule, MultiLineAggregator) and rule.max_lines > 100
-            for rule in self.rules
-        ):
-            raise LogReadLimitExceeded("通用脚本规则数或多行窗口超过处理容量")
-
-    def process(self, line: str) -> Iterator[tuple[str, str]]:
-        processed = self.hook(line) if self.hook is not None else line
-        if processed is None:
-            return
-        if len(processed.encode("utf-8")) >= MAX_FRAME_BYTES:
-            raise LogReadLimitExceeded("单行日志超出处理容量")
-        result = apply_patterns(processed, matchers=self.rules)
-        if result is None:
-            return
-        node_type, text = result
-        if self.log_time is not None:
-            start, end, time_format = self.log_time
-            try:
-                timestamp = strptime(processed[start:end], time_format, datetime.now())
-            except ValueError:
-                pass
-            else:
-                # 通用脚本在两种通知排版里都保留正文的时间前缀。
-                text = f"{timestamp:%H:%M} - {text}"
-        yield node_type, text
-
-    def close(self) -> list[tuple[str, str]]:
-        return flush_patterns(self.rules)

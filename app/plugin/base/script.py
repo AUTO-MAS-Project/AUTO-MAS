@@ -18,6 +18,7 @@ if TYPE_CHECKING:
     from app.utils.common.config.restore import ConfigRestorePool
 
 
+UnsupportedExecutionSession = Literal["child_session", "local_user"]
 FirstAccountMode = Literal["direct", "wizard"]
 
 
@@ -50,6 +51,21 @@ class ScriptTypeDecl:
 
     # 仅公共建号入口应用，存量账号继续按配置模型读取。
     new_user_defaults: Callable[[], dict[str, Any]] | None = None
+
+    # 只声明无法运行的环境，宿主仍会独立检查模式和设备。
+    unsupported_execution_sessions: tuple[UnsupportedExecutionSession, ...] | None = (
+        None
+    )
+
+    def __post_init__(self) -> None:
+        excluded = self.unsupported_execution_sessions
+        if excluded is not None and (
+            not isinstance(excluded, tuple)
+            or any(kind not in ("child_session", "local_user") for kind in excluded)
+        ):
+            raise ValueError(
+                "unsupported_execution_sessions 仅接受由 child_session 和 local_user 组成的元组或 None"
+            )
 
 
 class ScriptAdapterPlugin(ExtensionPlugin):

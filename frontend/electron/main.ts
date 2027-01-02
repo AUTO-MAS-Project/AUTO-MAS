@@ -98,7 +98,6 @@ import { promptLowPageZoom } from './services/pageZoomPrompt'
 import { patchConfigFile, saveWindowState, scheduleWindowStateSave } from './utils/configFile'
 
 import { getLogger, initializeLogger } from './services/logger'
-import { checkGeneralLocalLogFile } from './services/generalLocalLogFile'
 import { readLogContent, readLogIncrement } from './services/logFileReader'
 import {
   findCurrentIssueReportScript,
@@ -336,9 +335,7 @@ const isAutoStart = process.argv.includes('--auto-start') || isScheduledWakeup
 // 配置接口
 interface AppConfig extends DesktopMascotHostPreferences {
   confirmBeforeClose: boolean
-  desktopSessionMinimizeToTray?: boolean
   desktopSessionResolution?: unknown
-  localRdpResolution?: unknown
   upgradeBackup?: { enabled?: boolean; directory?: string | null }
   lastCloseAction: 'quit' | 'tray'
   UI: {
@@ -566,7 +563,6 @@ function rebuildTrayMenu(items: TrayItem[]): void {
     })
   })
 
-  menuItems.unshift(...(localRdp?.trayItems ?? []))
   if (desktopSession?.canShowPreview) {
     menuItems.unshift({
       label: desktopSession.showPreviewLabel,
@@ -882,7 +878,6 @@ function updateTrayVisibility(config: AppConfig) {
   // 普通最小化保留任务栏入口；隐藏到托盘后必须保留托盘恢复入口。
   const shouldShowTray =
     config.UI.IfShowTray ||
-    localRdp?.hiddenToTray ||
     desktopSession?.hiddenToTray ||
     forceTrayVisibleUntilWindowShown ||
     !mainWindow ||
@@ -2059,12 +2054,6 @@ ipcMain.handle('select-file', async (_event, filters = [], options = {}) => {
   return result.canceled ? [] : result.filePaths
 })
 
-// 仅主应用的通用日志选择器查询，不向渲染层暴露环境变量或文件系统内容。
-ipcMain.handle('check-general-local-log-file', (event, target: unknown) => {
-  if (!isApplicationWindowSender(event, mainWindow, { allowDevelopment: true })) return null
-  return checkGeneralLocalLogFile(target)
-})
-
 // 保存文本内容到用户选择的位置（用于导出下载日志等小体积文本）
 ipcMain.handle(
   'save-text-file',
@@ -2202,10 +2191,6 @@ ipcMain.handle('save-config', (event, patch, defaults) => {
     desktopMascot.configChanged(patch)
 
     if (patch && typeof patch === 'object') {
-      if ('desktopSessionMinimizeToTray' in patch) {
-        desktopSession?.refreshMinimizePreference()
-        localRdp?.refreshMinimizePreference()
-      }
       const themeChanged = [
         'themeMode',
         'themeColor',
@@ -2467,51 +2452,36 @@ if (process.platform === 'win32') {
 
 app.whenReady().then(async () => {
   // 在 Electron 就绪后启动桌面运行能力、注册各业务 IPC 与更新服务，并创建应用窗口。
-  const previewTray = {
-    refresh(ensureVisible = false) {
-      try {
-        const config = loadConfig()
-        if (ensureVisible && !createTray()) return false
-        updateTrayVisibility(config)
-        if (!tray || tray.isDestroyed()) return false
-        rebuildTrayMenu(config.UI.TrayItems ?? DEFAULT_TRAY_ITEMS)
-        return true
-      } catch (error) {
-        logger.error('刷新会话预览托盘入口失败', error)
-        return false
-      }
-    },
-  }
   localRdp = registerLocalRdp(
     () => mainWindow,
     () => coordinatedQuit || forceQuitInProgress || quitRequestInFlight,
     () => {
-      const { language, themeMode, themeColor, localRdpResolution, desktopSessionMinimizeToTray } =
-        loadConfig()
-      return {
-        language,
-        themeMode,
-        themeColor,
-        resolution: localRdpResolution,
-        minimizeToTray: desktopSessionMinimizeToTray,
-      }
+      const { language, themeMode, themeColor, localRdpResolution } = loadConfig()
+      return { language, themeMode, themeColor, resolution: localRdpResolution }
     },
     mainWindowIcon,
-    (owner, copy) => desktopSession?.confirmInApp(owner, copy) ?? Promise.resolve(null),
-    previewTray
+    (owner, copy) => desktopSession?.confirmInApp(owner, copy) ?? Promise.resolve(null)
   )
   desktopSession = registerDesktopSession(
     () => mainWindow,
     mainWindowIcon,
     () => loadConfig().language,
-    () => {
-      const config = loadConfig()
-      return {
-        minimizeToTray: config.desktopSessionMinimizeToTray,
-        resolution: config.desktopSessionResolution,
-      }
-    },
-    previewTray
+    () => ({ resolution: loadConfig().desktopSessionResolution }),
+    {
+      refresh(ensureVisible = false) {
+        try {
+          const config = loadConfig()
+          if (ensureVisible && !createTray()) return false
+          updateTrayVisibility(config)
+          if (!tray || tray.isDestroyed()) return false
+          rebuildTrayMenu(config.UI.TrayItems ?? DEFAULT_TRAY_ITEMS)
+          return true
+        } catch (error) {
+          logger.error('刷新桌面分身托盘入口失败', error)
+          return false
+        }
+      },
+    }
   )
   keepAwakeForScheduledWakeup(process.argv)
   recordDesktopStartup('Electron 就绪')
@@ -2537,6 +2507,7 @@ app.whenReady().then(async () => {
           ? startupConfig.initializedVersion
           : undefined,
       autoUpdate: startupConfig.Update.IfAutoUpdate,
+      autoStart: isAutoStart,
     },
     () => {
       // 确认可能早于窗口加载结束，页面就绪后也不能再次藏到托盘。

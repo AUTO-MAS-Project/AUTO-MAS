@@ -59,15 +59,16 @@
 | 通用编辑器外壳 | `frontend/src/views/configEditor/{ConfigEditor.vue,useDeclarativeConfigEditor.ts,PluginUserAdd.vue}`（`ConfigBlockList.vue` 为未迁整页的存量面板兼容入口） |
 | 插件中心 | `frontend/src/views/pluginCenter/{PluginsView.vue,PluginSettingsPage.vue,installed/,market/,updates/,settings/,components/}` |
 | 声明式引擎 | `frontend/src/components/declarative/{DeclarativeForm,DeclarativeField,DeclarativeControl,DeclarativeOrderedSelect,DeclarativeTable}.vue`、`declarativeI18n.ts`、`useDeclarativeOptions.ts`、`useDeclarativeActions.ts` |
-| 路由解析与独立子页 | `frontend/src/router/scriptEditorRoutes.ts::{resolveScriptPanelRoute,genericEditorRoutes,pluginEditorRedirects}`（含 `GenericScriptSubPage` 与 `GenericUserSubPage`） |
-| 外置专项元数据 | `frontend/src/composables/usePluginScriptTypes.ts` 读取注册表，`frontend/src/utils/pluginScriptTypes.ts` 使用 `frontend.bindings[].scriptType` / `planType`、`providedScript` 和 `iconPng`（包内 `auto_mas_icon.png`）。Web 面板要求 `panelApi === 2`。 |
-| 计划类型接入 | `frontend/src/utils/planTypeRegistry.ts::{getPlanTypeOption,getAvailablePlanTypes}`、`frontend/src/views/plan/components/PlanEditorBody.vue` |
+| 路由解析与独立子页 | `frontend/src/modules/scripts/scriptEditorRoutes.ts::{genericEditorRoutes,pluginEditorRedirects}`（含 `GenericScriptSubPage` 与 `GenericUserSubPage`） |
+| 外置专项元数据 | `frontend/src/core/plugins/usePluginScriptTypes.ts` 读取注册表，`frontend/src/core/plugins/pluginScriptTypes.ts` 使用 `frontend.bindings[].scriptType` / `planType`、`providedScript` 和 `iconPng`（包内 `auto_mas_icon.png`）。Web 面板要求 `panelApi === 2`。 |
+| 计划类型接入 | `frontend/src/modules/plan/planTypeRegistry.ts::{getPlanTypeOption,getAvailablePlanTypes}`、`frontend/src/modules/plan/components/PlanEditorBody.vue` |
 
-## 3. 存量内置专项兼容边界
+## 3. 通用脚本兼容边界
 
-以下内置路径仍在生产运行，维护时保持向后兼容，但**不再接受新增专项**：
+通用脚本的托管和账号由插件提供。发行清单保留存量配置触发的补装规则。预装列表独立管理，预装不能替代升级时的检查。升级时先保留用户的停用选择和首次转换前的原件。单文件存档位于 `backup/migrations/legacy-general-plugin/`，更早的分目录存档由 `preserve_pre_upgrade` 留存。旧周计划按托管和账号逐日复制，保留本地换日时间。其他账号继续使用固定配置。原计划目录留存，不再参与调度。其他插件的计划保持原样。
 
-- 后端配置与计划：`app/models/config/__init__.py::{CLASS_BOOK,PLAN_BOOK}`（内置 `General` 专项与 `UniversalPlanConfig` 计划）。
-- 后端任务：`app/task/general/`。
-- 前端编辑页与表格：`frontend/src/views/EditView/{Script,User}/`、`frontend/src/views/plan/tables/`。
+旧编辑链接按已启用的插件类型跳到对应面板。新建托管共用一个类型列表，宿主按已有的首账号向导声明打开插件面板。插件负责来源选择、模板导入、取消清理、分享、项目提示和日志预览。模板格式和数据中心分类键由插件保留。面板通过 `DataCenterAccount` 复用宿主授权，插件通过 `auto_mas_core.data_center` 读写资源。旧的 `host.services.ConfigCenter` 已移除。
+
+仅在开发环境直接运行当前源码、没有外部发行清单时，求解器可以读取带 `pending` 的内置清单，且只计算已发布的迁移节点。固定提交、暂存目录和生产环境仍要求完整的发行清单。发行查询用 `catalog --fallback` 回退到本地时，仍与预置包构建一样要求本地清单已封版。
+
 - 问题包诊断目录白名单：`frontend/electron/services/issueReportCore.ts::ADAPTER_DEBUG_SUBDIRS`（目前仍由宿主侧统一维护）。

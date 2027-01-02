@@ -10,8 +10,10 @@ from uuid import uuid4
 import pytest
 
 from app.core.config.upgrade import (
+    _prepare_active_documents,
     backup_legacy_adapter_users,
     backup_legacy_baah,
+    backup_legacy_general_documents,
     backup_legacy_maafw_documents,
     backup_legacy_zzzod_users,
     legacy_tool_settings,
@@ -161,6 +163,7 @@ def test_account_webhook_upgrade_only_removes_empty_shadow(tmp_path, kind):
 @pytest.mark.parametrize(
     ("config_type", "name", "package"),
     [
+        ("GeneralConfig", "general_adapter", "auto-mas-general-adapter"),
         ("WhimboxConfig", "whimbox_adapter", "auto-mas-whimbox-adapter"),
         ("BetterGIConfig", "bettergi_adapter", "auto-mas-bettergi-adapter"),
         ("SrcConfig", "src_adapter", "auto-mas-src-adapter"),
@@ -191,6 +194,80 @@ def test_upgrade_detects_only_collection_types(tmp_path, config_type, name, pack
     if config_type in {"MaaEndConfig", "OkNteConfig"}:
         assert required_host_libraries(tmp_path) == []
     config_io.write_file(path, {"order": [], "notes": config_type})
+    assert required_adapter_plugins(tmp_path) == {}
+
+
+def test_general_directory_upgrade_needs_adapter_before_creating_entries(tmp_path):
+    """旧分目录还没有集合索引，转换时就要有插件类型。"""
+    script = tmp_path / "GeneralConfig" / "demo" / "config.json"
+    script.parent.mkdir(parents=True)
+    script.write_text("{}", encoding="utf-8")
+    assert required_adapter_plugins(tmp_path) == {
+        "general_adapter": "auto-mas-general-adapter"
+    }
+
+
+@pytest.mark.parametrize(
+    ("stem", "kind"),
+    [
+        ("scripts", "GeneralConfig"),
+        ("plans", "UniversalPlanConfig"),
+    ],
+)
+@pytest.mark.parametrize("body", [{}, {"Info": {"Name": "首次升级"}, "info": {}}])
+def test_general_backup_follows_current_documents_and_preserves_first_original(
+    tmp_path, stem, kind, body
+):
+    uid = str(uuid4())
+    index = [{"uid": uid, "type": kind}]
+    active = tmp_path / f"{stem}.yaml"
+    old = tmp_path / ("ScriptConfig.json" if stem == "scripts" else "PlanConfig.json")
+    # 已经写入新版配置，旧 JSON 副本和兼容分身字段都不应触发再次安装。
+    config_io.write_file(old, {"instances": index, uid: {"Info": {"Name": "旧存档"}}})
+    current = {"info": {"name": "已接手"}}
+    if stem == "scripts":
+        current.update(
+            {"Run": {"ExecutionSession": "main"}, "run": {"proxy_times_limit": 0}}
+        )
+    config_io.write_file(active, {"order": index, "data": {uid: current}})
+    assert not backup_legacy_general_documents(tmp_path, backup_dir=tmp_path / "backup")
+    assert not (tmp_path / "backup" / "legacy-general-plugin").exists()
+    original = {"order": index, "data": {uid: body}}
+    config_io.write_file(active, original)
+    raw = active.read_bytes()
+    assert backup_legacy_general_documents(tmp_path, backup_dir=tmp_path / "backup")
+    assert not (tmp_path / "backup" / "legacy-general-plugin" / old.name).exists()
+    config_io.write_file(
+        active, {"order": index, "data": {uid: {"Info": {"Name": "失败后重试"}}}}
+    )
+    assert backup_legacy_general_documents(tmp_path, backup_dir=tmp_path / "backup")
+    assert (
+        tmp_path / "backup" / "legacy-general-plugin" / active.name
+    ).read_bytes() == raw
+
+
+def test_general_legacy_json_backup_needs_no_yaml(tmp_path):
+    uid = str(uuid4())
+    path = tmp_path / "ScriptConfig.json"
+    config_io.write_file(
+        path,
+        {
+            "instances": [{"uid": uid, "type": "GeneralConfig"}],
+            uid: {"Info": {"Name": "旧托管"}},
+        },
+    )
+    assert backup_legacy_general_documents(tmp_path, backup_dir=tmp_path / "backup")
+    assert (
+        tmp_path / "backup" / "legacy-general-plugin" / path.name
+    ).read_bytes() == path.read_bytes()
+
+
+def test_retired_general_plan_alone_does_not_require_an_adapter(tmp_path):
+    uid = str(uuid4())
+    config_io.write_file(
+        tmp_path / "plans.yaml",
+        {"order": [{"uid": uid, "type": "UniversalPlanConfig"}], "data": {uid: {}}},
+    )
     assert required_adapter_plugins(tmp_path) == {}
 
 
@@ -271,7 +348,8 @@ def test_maafw_backup_preserves_first_original(tmp_path, filename, config_type):
     assert (tmp_path / "legacy-maafw-plugin" / filename).read_bytes() == original
 
 
-def test_zzzod_backup_only_archives_pre_plugin_index(tmp_path):
+@pytest.mark.parametrize("legacy", [{}, {"UserData": {}}])
+def test_zzzod_backup_only_archives_pre_plugin_index(tmp_path, legacy):
     path = tmp_path / "scripts.yaml"
     backup = tmp_path / "legacy-zzzod-plugin" / path.name
     sid = str(uuid4())
@@ -280,7 +358,7 @@ def test_zzzod_backup_only_archives_pre_plugin_index(tmp_path):
     backup_legacy_zzzod_users(tmp_path)
     assert not backup.exists()
 
-    config_io.write_file(path, {"order": order, "data": {sid: {"UserData": {}}}})
+    config_io.write_file(path, {"order": order, "data": {sid: legacy}})
     original = path.read_bytes()
     backup_legacy_zzzod_users(tmp_path)
     assert backup.read_bytes() == original
@@ -328,11 +406,8 @@ from uuid import uuid4
 
 from app.core import Config
 from app.core.business_readiness import BusinessStartupError
-from app.models.config import GeneralConfig
-from app.task.general.registration import build_config_handler
 from app.utils import io
 
-Config.bind_script_config_handler(GeneralConfig, build_config_handler())
 sid, uid = str(uuid4()), str(uuid4())
 general = str(uuid4())
 queue, queued = str(uuid4()), str(uuid4())
@@ -372,7 +447,7 @@ try:
     asyncio.run(Config.check_data())
 except BusinessStartupError as error:
     assert [(item.plugin_name, item.reason) for item in error.missing] == [
-        ("okww_adapter", "not_installed")
+        ("okww_adapter", "not_installed"), ("general_adapter", "not_installed")
     ], error.missing
 else:
     raise AssertionError("缺包未中止升级")
@@ -526,11 +601,8 @@ from app.config import config_manager
 from app.core import Config, Plugin
 from app.core.business_readiness import BusinessStartupError
 from app.plugin.runtime import discover
-from app.models.config import GeneralConfig
-from app.task.general.registration import build_config_handler
 from app.utils import io
 
-Config.bind_script_config_handler(GeneralConfig, build_config_handler())
 version = "v2.2"
 script = "6f2b1f31-9a44-4d13-8b9e-19f7d2c3a101"
 plan = "6f2b1f31-9a44-4d13-8b9e-19f7d2c3a102"
@@ -586,7 +658,7 @@ async def run():
             try:
                 await Config.check_data(prepare_plugins=Plugin.initialize)
             except BusinessStartupError as error:
-                assert [(item.plugin_name, item.reason) for item in error.missing] == [("maaend_adapter", "not_installed")]
+                assert [(item.plugin_name, item.reason) for item in error.missing] == [("maaend_adapter", "not_installed"), ("general_adapter", "not_installed")]
             else:
                 raise AssertionError("缺少配置依赖却完成了启动")
         assert not Config.managed_configs_loaded()
@@ -638,3 +710,157 @@ def test_interrupted_plan_write_does_not_leave_migration_marker(tmp_path, monkey
     with pytest.raises(OSError, match="interrupted"):
         retire_baah_plans(config)
     assert "BAAHPlanConfig" in plans.read_text(encoding="utf8")
+
+
+@pytest.mark.parametrize("config_type", ["GeneralConfig", "UniversalPlanConfig"])
+def test_legacy_backup_reports_invalid_script(tmp_path, config_type):
+    sid = str(uuid4())
+    config_io.write_file(
+        tmp_path / ("scripts.yaml" if config_type == "GeneralConfig" else "plans.yaml"),
+        {"order": [{"uid": sid, "type": config_type}], "data": {sid: None}},
+    )
+    with pytest.raises(ValueError, match=config_type):
+        backup_legacy_general_documents(tmp_path, backup_dir=tmp_path / "backup")
+
+
+@pytest.mark.parametrize("builtin", [False, True])
+def test_general_upgrade_reuses_retirement_documents(tmp_path, monkeypatch, builtin):
+    uid = str(uuid4())
+    payload = {"Info": {"Name": "旧托管"}} if builtin else {"info": {"name": "已迁移"}}
+    config_io.write_file(
+        tmp_path / "scripts.yaml",
+        {"order": [{"uid": uid, "type": "GeneralConfig"}], "data": {uid: payload}},
+    )
+    config_io.write_file(tmp_path / "plans.yaml", {"order": [], "data": {}})
+    config_io.write_file(tmp_path / "queues.yaml", {"order": [], "data": {}})
+    (tmp_path / "ScriptConfig.json").write_text("{}", encoding="utf-8")
+    read = config_io.read_dict_file
+    reads = []
+
+    def record(path, **kwargs):
+        reads.append(path.name)
+        return read(path, **kwargs)
+
+    monkeypatch.setattr(config_io, "read_dict_file", record)
+    assert _prepare_active_documents(
+        tmp_path, backup_dir=tmp_path / "backup", check_general=True
+    ) == ([], False)
+    assert sorted(reads) == ["plans.yaml", "scripts.yaml"]
+    backup = tmp_path / "backup" / "legacy-general-plugin"
+    assert backup.exists() == builtin
+    if builtin:
+        assert {file.name for file in backup.iterdir()} == {
+            "scripts.yaml",
+            "plans.yaml",
+            "queues.yaml",
+        }
+
+
+@pytest.mark.parametrize("legacy_json", [True, False])
+def test_weekly_configs_are_independent_and_other_plans_survive(tmp_path, legacy_json):
+    from app.core.config.upgrade import retire_general_plans
+
+    def collection(entries):
+        order = [{"uid": key, "type": kind} for key, kind, _ in entries]
+        data = {key: body for key, _, body in entries}
+        return (
+            {"instances": order, **data}
+            if legacy_json
+            else {"order": order, "data": data}
+        )
+
+    sid, first, second, third, weekly, rotate, other = [str(uuid4()) for _ in range(7)]
+    users = collection(
+        [
+            (uid, "GeneralUserConfig", {"Info": {"PlanMode": pid}})
+            for uid, pid in ((first, weekly), (second, weekly), (third, rotate))
+        ]
+    )
+    script = (
+        {"SubConfigsInfo": {"UserData": users}} if legacy_json else {"UserData": users}
+    )
+    scripts = tmp_path / ("ScriptConfig.json" if legacy_json else "scripts.yaml")
+    plans = tmp_path / ("PlanConfig.json" if legacy_json else "plans.yaml")
+    config_io.write_file(scripts, collection([(sid, "GeneralConfig", script)]))
+    config_io.write_file(
+        plans,
+        collection(
+            [
+                (
+                    weekly,
+                    "UniversalPlanConfig",
+                    {
+                        "Info": {
+                            "ScriptId": sid,
+                            "Mode": "Weekly",
+                            "ResetHour": 0,
+                            "ResetMinute": 15,
+                        }
+                    },
+                ),
+                (
+                    rotate,
+                    "UniversalPlanConfig",
+                    {"Info": {"ScriptId": sid, "Mode": "Rotate"}},
+                ),
+                (other, "MaaEndPlanConfig", {"name": "other"}),
+            ]
+        ),
+    )
+    original = plans.read_bytes()
+    data = tmp_path / "data" / sid
+    source = data / "Plans" / weekly / "Monday" / "ConfigFile" / "opaque.bin"
+    source.parent.mkdir(parents=True)
+    source.write_bytes(b"\x00\xff")
+
+    def upgrade(*plan_types):
+        retire_general_plans(
+            tmp_path,
+            registered_plan_types=plan_types,
+            data_path=data.parent,
+            backup_dir=tmp_path / "backup",
+            legacy_json=legacy_json,
+        )
+
+    original_scripts = scripts.read_bytes()
+    with pytest.raises(RuntimeError, match="更新插件"):
+        upgrade("UniversalPlanConfig")
+    assert scripts.read_bytes() == original_scripts and plans.read_bytes() == original
+
+    if not legacy_json:
+        # 删除托管刚移走数据、尚未提交索引就中断。两边都有目录时须保留旧档供重试。
+        staged = data.parent / ".script-removals" / sid
+        staged.parent.mkdir()
+        data.rename(staged)
+        data.mkdir()
+        with pytest.raises(OSError, match="待恢复目录"):
+            upgrade()
+        assert plans.read_bytes() == original
+        assert scripts.read_bytes() == original_scripts
+        data.rmdir()
+
+    upgrade()
+    document = config_io.read_dict_file(scripts)
+    owner = document.get("data", document)[sid]
+    accounts = (
+        owner["SubConfigsInfo"]["UserData"]
+        if legacy_json
+        else owner["UserData"]["data"]
+    )
+    assert accounts[first]["weekly"] == {
+        "enabled": True,
+        "reset_hour": 0,
+        "reset_minute": 15,
+    }
+    assert "weekly" not in accounts[third] and "PlanMode" not in accounts[third]["Info"]
+    assert config_io.read_dict_file(plans) == collection(
+        [(other, "MaaEndPlanConfig", {"name": "other"})]
+    )
+    assert (
+        tmp_path / "backup" / "legacy-general-plugin" / plans.name
+    ).read_bytes() == original
+    day = "Weekly/Monday/ConfigFile/opaque.bin"
+    (data / first / day).write_bytes(b"edited")
+    upgrade()
+    assert (data / first / day).read_bytes() == b"edited"
+    assert (data / second / day).read_bytes() == source.read_bytes() == b"\x00\xff"

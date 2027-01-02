@@ -7,7 +7,11 @@ import { isRemoteWeb } from '@/core/runtime/environment'
 import { DesktopSessionSettings, LocalRdpSettings } from '@/modules/desktop-session/public'
 import type { LocalRdpMode } from '../../../../electron/services/localRdpProtocol'
 
-const props = defineProps<{ active: boolean }>()
+const props = defineProps<{
+  active: boolean
+  suppressStartupApps: boolean
+  saveStartupPreference: (value: boolean) => Promise<boolean>
+}>()
 const { t, te } = useI18n()
 const text = (key: string) => t(`bootstrap.localRdp.${key}`)
 const invoke = !isRemoteWeb && window.electronAPI?.localRdp
@@ -164,7 +168,12 @@ watch(modal, open => {
         ><a-button size="small" @click="refresh">{{ text('retryRead') }}</a-button></template
       >
     </a-alert>
-    <DesktopSessionSettings v-if="mode === 'desktop-session'" :active="active && !modal" />
+    <DesktopSessionSettings
+      v-if="mode === 'desktop-session'"
+      :active="active && !modal"
+      :suppress-startup-apps="suppressStartupApps"
+      :save-startup-preference="saveStartupPreference"
+    />
     <LocalRdpSettings v-else-if="mode === 'local-rdp'" ref="localPane" :active="active" />
     <AppModal
       v-model:open="modal"

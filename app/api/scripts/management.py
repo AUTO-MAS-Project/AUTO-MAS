@@ -19,6 +19,7 @@
 
 import uuid
 from typing import (
+    Any,
     Dict,
     List,
     Optional,
@@ -29,6 +30,7 @@ from fastapi import APIRouter, Body, Depends, HTTPException
 from pydantic import (
     BaseModel,
     Field,
+    RootModel,
     SerializeAsAny,
     SkipValidation,
     ValidationError,
@@ -38,6 +40,7 @@ import app.models.config as _config_models
 from app.api._config_editors import (
     FrontendWriteGuard,
     config_editor_context,
+    config_read_data,
     config_update_data,
     config_update_result,
     require_frontend_activation,
@@ -47,7 +50,6 @@ from app.config.errors import ConfigAggregateError
 from app.config.wire import ConfigInput, ConfigPayload
 from app.core import Config
 from app.core.game_calendar import calendar_script_games
-from app.models.config.script import reject_invalid_log_formats
 from app.models.schema import (
     ConfigSnapshotOut,
     ConfigUpdateOut,
@@ -66,12 +68,6 @@ BAAHConfig = ConfigPayload[_config_models.BAAHConfig]
 BAAHConfigInput = ConfigInput[_config_models.BAAHConfig]
 
 
-GeneralConfig = ConfigPayload[_config_models.GeneralConfig]
-
-
-GeneralConfigInput = ConfigInput[_config_models.GeneralConfig]
-
-
 MaaEndConfig = ConfigPayload[_config_models.MaaEndConfig]
 
 
@@ -86,20 +82,7 @@ OkNteConfigInput = ConfigInput[_config_models.OkNteConfig]
 
 class ScriptIndexItem(BaseModel):
     uid: str = Field(..., description="唯一标识符")
-    type: str = Field(
-        json_schema_extra={
-            "enum": [
-                "GeneralConfig",
-                "OkwwConfig",
-                "OkNteConfig",
-                "MaaEndConfig",
-                "HSRConfig",
-                "BAAHConfig",
-            ]
-        },
-        default=...,
-        description="配置类型",
-    )
+    type: str = Field(..., description="插件注册的配置类型")
 
     activityGame: str | None = Field(
         default=None, description="对应的游戏活动标识，无游戏归属时为空"
@@ -116,21 +99,8 @@ class ScriptIndexItem(BaseModel):
 
 
 class ScriptCreateIn(BaseModel):
-    type: str = Field(
-        json_schema_extra={
-            "enum": [
-                "General",
-                "Okww",
-                "OkNte",
-                "MaaEnd",
-                "HSR",
-                "ZzzOd",
-                "BAAH",
-            ]
-        },
-        default=...,
-        description="托管类型: MAA脚本, 通用脚本, OK-WW脚本, OK-NTE脚本, SRC脚本, MaaEnd脚本, M9A脚本, MaaFW脚本, HSR脚本, ZZZ-OD脚本, BAAH脚本, 奇想盒脚本, MSS脚本",
-    )
+    type: str = Field(..., description="插件注册的托管类型")
+
     scriptId: str | None = Field(
         default=None, description="直接从该托管ID复制创建, 仅在复制创建时使用"
     )
@@ -140,7 +110,6 @@ class ScriptCreateOut(OutBase):
     scriptId: str = Field(..., description="新创建的托管ID")
     data: Union[
         SerializeAsAny[BaseModel],
-        GeneralConfig,
         OkNteConfig,
         MaaEndConfig,
         BAAHConfig,
@@ -159,7 +128,6 @@ class ScriptGetOut(DeclarativeConfigGetOut):
         str,
         Union[
             SerializeAsAny[BaseModel],
-            GeneralConfig,
             OkNteConfig,
             MaaEndConfig,
             BAAHConfig,
@@ -180,7 +148,6 @@ class ScriptUpdateIn(BaseModel):
     data: SkipValidation[
         Union[
             SerializeAsAny[BaseModel],
-            GeneralConfigInput,
             OkNteConfigInput,
             MaaEndConfigInput,
             BAAHConfigInput,
@@ -238,9 +205,7 @@ async def add_script(script: ScriptCreateIn = Body(...)) -> ScriptCreateOut:
 
     try:
         uid, config = await Config.add_script(script.type, script.scriptId)
-        data = ConfigPayload[type(config)](
-            **config.model_dump(context={"audience": "api"})
-        )
+        data = config_read_data(config)
     except Exception as e:
         logger.opt(exception=True).warning(f"add_script失败: {type(e).__name__}: {e}")
         return ScriptCreateOut(
@@ -248,7 +213,7 @@ async def add_script(script: ScriptCreateIn = Body(...)) -> ScriptCreateOut:
             status="error",
             message=f"{type(e).__name__}: {str(e)}",
             scriptId="",
-            data=GeneralConfig(**{}),
+            data=RootModel[dict[str, Any]]({}),
         )
     # 动态 ConfigPayload 按实际配置类生成，静态类型无法把泛型联合分配到响应联合。
     return ScriptCreateOut(scriptId=str(uid), data=data)  # pyright: ignore[reportArgumentType]
@@ -291,7 +256,7 @@ async def get_script(script: ScriptGetIn = Body(...)) -> ScriptGetOut:
             for item in index
         ]
         data = {
-            uid: ConfigPayload[type(Config.ScriptConfig[uuid.UUID(uid)])](**cfg)
+            uid: config_read_data(Config.ScriptConfig[uuid.UUID(uid)], cfg)
             for uid, cfg in data.items()
         }
     except Exception as e:
@@ -348,10 +313,6 @@ async def update_script(
         if guard is not None:
             guard(entry)
         data = config_update_data(entry, script.data)
-        # 日志格式写错要等到运行期准备阶段才炸，收尾也会跟着断：保存时就挡住。
-        invalid_format = reject_invalid_log_formats(data)
-        if invalid_format:
-            return ConfigUpdateOut(code=500, status="error", message=invalid_format)
         return await config_update_result(
             entry, Config.update_script(script.scriptId, data), ConfigUpdateOut()
         )

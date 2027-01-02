@@ -1,14 +1,15 @@
 # 插件开发、联调与维护
 
-AUTO-MAS 主程序仓库维护**宿主运行时、核心 SDK（`plugins/auto_mas_core`）及少量存量内置专项**；所有新专项与已外迁专项都在独立插件仓库中开发，通过插件中心安装并在运行期动态注册。
+AUTO-MAS 主程序仓库维护宿主运行时和核心 SDK（`plugins/auto_mas_core`）。通用脚本和其他专项均在独立插件仓库中开发，通过插件中心安装并在运行期动态注册。
 
 ## 内置与外置边界
 
 | 归属 | 专项 / 计划 | 维护方式 |
 | --- | --- | --- |
-| **外置插件（默认路径）** | `MAA`、`SRC`、`Whimbox`、`BetterGI`、`MaaFW`、`M9A`、`MSS`、`MaaEnd`、`ZzzOd`、`BAAH`、`Okww`、`OkNte`、`HSR`（含各插件计划表） | 独立仓库开发，通过 `ScriptAdapterPlugin` + `ScriptTypeDecl` 动态注册，通用编辑器渲染 |
+| **外置插件（默认路径）** | `General`、`MAA`、`SRC`、`Whimbox`、`BetterGI`、`MaaFW`、`M9A`、`MSS`、`MaaEnd`、`ZzzOd`、`BAAH`、`Okww`、`OkNte`、`HSR`（含各插件计划表） | 独立仓库开发，通过 `ScriptAdapterPlugin` + `ScriptTypeDecl` 动态注册，通用编辑器渲染 |
 | **工具插件** | [计数器示例](../examples/tool-plugin-template)及外置工具 | 通过 `ToolPlugin` 和 `ToolDecl` 声明独立工具配置，支持声明式表单或自定义面板。 |
-| **存量内置（仅维护）** | `CLASS_BOOK`：`General`；`PLAN_BOOK`：`UniversalPlanConfig` | 保留在主仓 `app/models/config/`、`app/task/`、`frontend/src/views/EditView/`，**不再新增内置专项** |
+
+通用脚本与账号周轮换由 [general_adapter](https://github.com/AUTO-MAS-Project/auto-mas-plugin-script-general) 提供。首次升级会保留托管、计划和队列原件，详见[宿主兼容边界](plugin/host-maintenance.md#3-通用脚本兼容边界)。
 
 ## 目录结构
 
@@ -50,8 +51,7 @@ AUTO-MAS/
 from auto_mas_core.adapters.tool import ToolDecl, ToolEntry, ToolPlugin
 
 
-class CounterTool(ToolEntry):
-    ...
+class CounterTool(ToolEntry): ...
 
 
 class Plugin(ToolPlugin):
@@ -90,7 +90,7 @@ PLUGIN = Plugin
 - 目标为 `child_session` 时，用户可以跳过不支持的托管，或明确确认在主桌面执行它们。
 - 目标为 `local_user` 时，仅接受整队在指定通道运行，不支持跳过不支持项或确认回退主桌面。
 
-宿主根据登记状态、`supported_modes` 中的 `TaskMode.AUTO_PROXY` 和游戏绑定判断准入。专项无需登记会话能力。托管未选择游戏或隐藏游戏绑定时跳过设备预约。已选择游戏时，非主桌面要求客户端游戏和有效设备。账号继承托管票据，账号自己的覆写在锁定并选中后检查。选项、预览、受理、登录前与托管锁内使用同一判断。预览不预占设备，最终以实际预约为准。
+宿主根据登记状态、`supported_modes` 中的 `TaskMode.AUTO_PROXY` 和游戏绑定判断准入。通过这些检查后，宿主再核对可选的 `ScriptTypeDecl.unsupported_execution_sessions`。默认允许所有通过检查的会话。插件明确排除的会话会在前端禁用，队列跟随托管设置时也会显示原因。托管未选择游戏或隐藏游戏绑定时跳过设备预约。已选择游戏时，非主桌面要求客户端游戏和有效设备。账号继承托管票据，账号自己的覆写在锁定并选中后检查。选项、预览、受理、登录前与托管锁内使用同一判断。预览不预占设备，最终以实际预约为准。
 
 宿主不会读取专项私有控制器或推断外部服务的用户归属。通过准入只说明宿主能派发任务。专项应当在正常业务流程验证运行条件，找不到目标时报告失败。
 

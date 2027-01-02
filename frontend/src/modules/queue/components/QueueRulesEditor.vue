@@ -342,13 +342,16 @@ async function onExtraScriptSave(key: string, value: boolean | string) {
           >
             <CloseOutlined />
           </a-button>
-          <div v-if="clockErrorId === ts.id" class="warning">
-            {{ t('core.queue.flow.invalidClock') }}
-          </div>
+          <a-alert
+            v-if="clockErrorId === ts.id"
+            type="error"
+            show-icon
+            :message="t('core.queue.flow.invalidClock')"
+          />
         </div>
-        <button type="button" class="link" @click="addTime">
+        <a-button type="link" size="small" @click="addTime">
           <PlusOutlined /> {{ t('core.queue.time.add') }}
-        </button>
+        </a-button>
       </template>
     </div>
 
@@ -405,14 +408,14 @@ async function onExtraScriptSave(key: string, value: boolean | string) {
                   : t('core.queue.cycle.autoHint')
               }}
             </span>
-            <button
+            <a-button
               v-if="queue.cycle?.NextRunAtOverride"
-              type="button"
-              class="link"
+              type="link"
+              size="small"
               @click="saveNextRun(null)"
             >
               {{ t('core.queue.cycle.followInterval') }}
-            </button>
+            </a-button>
           </small>
         </div>
       </div>

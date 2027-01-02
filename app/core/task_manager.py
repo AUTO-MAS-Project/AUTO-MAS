@@ -477,6 +477,7 @@ class _TaskManager:
                     )
                 # 仅复核本轮要运行的项；过期名单或今天不运行的项不能挡住其他托管。
                 from app.task.runtime.admission import (
+                    CONFIRMABLE_REASONS,
                     query_task_reason,
                     reason_message,
                 )
@@ -495,7 +496,7 @@ class _TaskManager:
                         # 明确授权只允许将当时不兼容的项发到主桌面。能力恢复、
                         # 插件卸载或检查异常都不能沿用这个授权。
                         reason = query_task_reason(entry, confirmed_from)
-                        if reason != "unsupported_config":
+                        if reason not in CONFIRMABLE_REASONS:
                             from app.task.runtime.temporary import (
                                 TemporaryPlanChanged,
                             )

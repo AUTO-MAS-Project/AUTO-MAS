@@ -13,7 +13,7 @@
               </a-menu-item>
             </a-menu>
           </template>
-          <a-button type="primary" size="large">
+          <a-button type="primary" size="large" :disabled="!availablePlanTypes.length || creating">
             {{ t('core.plan.create') }}
             <DownOutlined />
           </a-button>
@@ -36,21 +36,13 @@
       </a-space>
     </template>
   </PageHeader>
-  <UniversalPlanCreateDialog
-    ref="universalDialog"
-    :active-plan-id="activePlanId"
-    :creating="creating"
-    @create="addPlan(PLAN_CONFIG_TYPES.UNIVERSAL, { scriptId: $event })"
-  />
 </template>
 
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import { useScriptCapabilities } from '@/core/plugins/useScriptCapabilities'
-import UniversalPlanCreateDialog from './UniversalPlanCreateDialog.vue'
 import { useI18n } from 'vue-i18n'
 import { DeleteOutlined, DownOutlined } from '@ant-design/icons-vue'
-import { PLAN_CONFIG_TYPES } from '@/core/plans/planTypes'
 import { getAvailablePlanTypes, type PlanTypeOption } from '@/modules/plan/planTypeRegistry'
 import type { PlanListItem } from '../planList'
 import { ConfirmActionButton, PageHeader } from '@/shared/ui'
@@ -72,19 +64,11 @@ interface Props {
 
 defineProps<Props>()
 const emit = defineEmits<{
-  'add-plan': [plan: PlanTypeOption, owner?: { scriptId: string }]
+  'add-plan': [plan: PlanTypeOption]
 }>()
 
-const universalDialog = ref<InstanceType<typeof UniversalPlanCreateDialog> | null>(null)
-const addPlan = (key: string, owner?: { scriptId: string }) => {
-  const plan = availablePlanTypes.value.find(option => option.configType === key)
-  if (plan) emit('add-plan', plan, owner)
-}
 const onAddPlanMenu = ({ key }: { key: string }) => {
-  if (key === PLAN_CONFIG_TYPES.UNIVERSAL) {
-    void universalDialog.value?.show()
-    return
-  }
-  addPlan(key)
+  const plan = availablePlanTypes.value.find(option => option.configType === key)
+  if (plan) emit('add-plan', plan)
 }
 </script>

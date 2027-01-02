@@ -393,8 +393,8 @@ test.describe('@games game targets', () => {
       data: { info: { name: 'Account override target' } },
     })
     const overrideId = second.order[0].uid
-    // SRC 只绑定托管级模拟器。用支持账号独立绑定的通用脚本验证覆盖关系。
-    const script = await post('/api/scripts/add', { type: 'General' })
+    // 使用同时支持托管、账号绑定的测试专项验证覆盖关系。
+    const script = await post('/api/scripts/add', { type: 'Sample' })
     const account = await post('/api/scripts/user/add', { scriptId: script.scriptId })
     await post('/api/scripts/update', {
       scriptId: script.scriptId,
@@ -405,7 +405,7 @@ test.describe('@games game targets', () => {
       userId: account.userId,
       data: { game: { game_id: overrideId, device_id: '-' } },
     })
-    await app.goto(`/scripts/${script.scriptId}/users/${account.userId}/edit/general`)
+    await app.goto(`/scripts/${script.scriptId}/users/${account.userId}/edit/plugin/Sample`)
     await expect(page.locator('.game-binding-card')).toContainText('Account override target')
     await app.evidence('games-account-override-dark')
     await post('/api/games/delete', { gameId: defaultId })

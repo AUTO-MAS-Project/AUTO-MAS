@@ -19,20 +19,15 @@
         v-else
         ref="editorBody"
         v-model:name="currentPlanName"
-        v-model:view-mode="viewMode"
         v-model:editing-name="isEditingPlanName"
         :plan-list="planList"
         :plan="currentPlan"
         :plan-id="activePlanId"
-        :descriptor="currentPlanDescriptor"
-        :has-panel="currentPlanHasPanel"
         :supports-schedule="currentPlanSupportsSchedule"
-        :table-data="tableData"
         :mode="currentMode"
         :rotate-days="currentRotateDays"
         :pending="planOperationPending"
         :rename="renamePlan"
-        :change-field="handlePlanChange"
         @select="onPlanChange"
         @plan-missing="handleMissingPlan"
         @reorder="handlePlanReorder"
@@ -50,17 +45,11 @@ import { useI18n } from 'vue-i18n'
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { type RouteLocationNormalized, useRoute, useRouter } from 'vue-router'
 import { message } from 'ant-design-vue'
-import { fetchPluginScriptTypes, usePluginRegistry } from '@/core/plugins/usePluginScriptTypes'
-import { indexPluginScriptTypes } from '@/core/plugins/pluginScriptTypes'
+import { fetchPluginScriptTypes } from '@/core/plugins/usePluginScriptTypes'
 import { usePlanApi } from '@/core/plans/usePlanApi'
 import { nameField, projectPlanList, scheduleFields, type PlanListItem } from './planList'
 import { generateUniquePlanName, validatePlanName } from '@/modules/plan/planNameUtils'
-import {
-  getPlanTypeDescriptor,
-  type PlanChangeOptions,
-  type PlanConfigData,
-  type PlanTypeOption,
-} from '@/modules/plan/planTypeRegistry'
+import { type PlanConfigData, type PlanTypeOption } from '@/modules/plan/planTypeRegistry'
 import { PLAN_ROTATE_DAYS_DEFAULT, clampRotateDays, type PlanMode } from '@/modules/plan/planDays'
 import PlanHeader from './components/PlanHeader.vue'
 import PlanEmptyState from './components/PlanEmptyState.vue'
@@ -84,12 +73,10 @@ const planDataMap = ref<Record<string, PlanConfigData>>({})
 const currentPlanName = ref<string>('')
 const currentMode = ref<PlanMode>('ALL')
 const currentRotateDays = ref<number>(PLAN_ROTATE_DAYS_DEFAULT)
-const viewMode = ref<'config' | 'simple'>('config')
 
 const isEditingPlanName = ref<boolean>(false)
 const loading = ref(true)
 
-const tableData = ref<Record<string, any>>({})
 const editorBody = ref<InstanceType<typeof PlanEditorBody> | null>(null)
 const planOperationPending = ref(false)
 // 所属插件不可用的计划表：只读卡片，只能删除
@@ -112,26 +99,16 @@ const currentPlan = computed(
   () => planList.value.find(plan => plan.id === activePlanId.value) || null
 )
 const currentPlanData = computed(() => planDataMap.value[activePlanId.value] ?? null)
-const registry = usePluginRegistry()
-const currentPlanHasPanel = computed(() => {
-  const type = currentPlan.value?.type ?? ''
-  const index = indexPluginScriptTypes(registry.data.value?.data)
-  return index.frontendByPlanConfigType.has(type)
-})
-const currentPlanDescriptor = computed(() => getPlanTypeDescriptor(currentPlan.value?.type))
 const schedule = computed(() => scheduleFields(currentPlanData.value))
-const currentPlanSupportsSchedule = computed(
-  () => !!currentPlanDescriptor.value || schedule.value.mode != null
-)
+const currentPlanSupportsSchedule = computed(() => schedule.value.mode != null)
 
 const isActivePlan = (planId: string) => activePlanId.value === planId
 
 const clonePlanData = <T>(value: T): T => JSON.parse(JSON.stringify(value)) as T
 
-const syncCurrentPlan = (planId: string, forceCustomStages = false) => {
+const syncCurrentPlan = (planId: string) => {
   const planData = planDataMap.value[planId]
   if (!planData) {
-    tableData.value = {}
     return false
   }
 
@@ -140,9 +117,10 @@ const syncCurrentPlan = (planId: string, forceCustomStages = false) => {
   if (currentPlanItem && !currentPlanItem.name) currentPlanItem.name = apiName
   currentPlanName.value = currentPlanItem?.name || apiName
 
-  currentMode.value = schedule.value.mode || 'ALL'
-  currentRotateDays.value = clampRotateDays(schedule.value.rotate_days)
-  tableData.value = { ...clonePlanData(planData), _isInitialLoad: forceCustomStages }
+  // 初次加载时还没切换 activePlanId，表头必须读取本次选中的计划。
+  const selectedSchedule = scheduleFields(planData)
+  currentMode.value = selectedSchedule.mode || 'ALL'
+  currentRotateDays.value = clampRotateDays(selectedSchedule.rotate_days)
   return true
 }
 
@@ -169,11 +147,11 @@ const applyLocalPlanChange = (planId: string, path: string, value: any) => {
   }
 }
 
-const handleAddPlan = async (plan: PlanTypeOption, owner?: { scriptId: string }) => {
+const handleAddPlan = async (plan: PlanTypeOption) => {
   if (!(await canChangePlan())) return
   planOperationPending.value = true
   try {
-    const response = await createPlan(plan, owner)
+    const response = await createPlan(plan)
     const uniqueName = generateUniquePlanName(
       plan.defaultName,
       planList.value.map(item => item.name)
@@ -227,7 +205,6 @@ const handleRemovePlan = async (planId: string) => {
         } else {
           currentPlanName.value = ''
           currentMode.value = 'ALL'
-          tableData.value = {}
         }
       }
     }
@@ -240,9 +217,7 @@ const handleRemovePlan = async (planId: string) => {
 }
 
 // 使用即时保存 - 只发送修改的字段（遵循最小原则）
-const savePlanField = usePlanFieldSave(updatePlan, () =>
-  viewMode.value === 'simple' ? 'simple' : 'complex'
-)
+const savePlanField = usePlanFieldSave(updatePlan)
 
 const handleMissingPlan = async (planId: string) => {
   if (!isActivePlan(planId)) return
@@ -250,7 +225,6 @@ const handleMissingPlan = async (planId: string) => {
   delete planDataMap.value[planId]
   planList.value = planList.value.filter(plan => plan.id !== planId)
   activePlanId.value = ''
-  tableData.value = {}
   message.warning(t('core.plan.toast.notFound'))
   if (!(await initPlans())) message.error(t('core.plan.toast.fetchFailed'))
 }
@@ -278,7 +252,7 @@ const fetchPlanData = async (planId: string): Promise<PlanConfigData | null> => 
 const handlePlanChange = async (
   path: string,
   value: any,
-  reloadOrOptions?: boolean | PlanChangeOptions
+  shouldReload = true
 ): Promise<boolean> => {
   const planId = activePlanId.value
   if (!planId) {
@@ -287,12 +261,7 @@ const handlePlanChange = async (
 
   // 构建只包含修改字段的更新数据
   const changes = buildNestedObject(path, value)
-  const options = typeof reloadOrOptions === 'object' ? reloadOrOptions : undefined
-  const shouldReload =
-    typeof reloadOrOptions === 'boolean'
-      ? reloadOrOptions
-      : (options?.refresh ?? currentPlanDescriptor.value?.reloadAfterSave ?? true)
-  const success = await savePlanField(planId, changes, options)
+  const success = await savePlanField(planId, changes)
 
   if (!success) {
     return false
@@ -305,7 +274,7 @@ const handlePlanChange = async (
 
   if (shouldReload) {
     if (isActivePlan(planId)) {
-      await loadPlanData(planId, true, options?.forceCustomStages === true)
+      await loadPlanData(planId, true)
     } else {
       await fetchPlanData(planId)
     }
@@ -407,7 +376,7 @@ const handleRotateDaysChange = async (days: number) => {
   }
 }
 
-const loadPlanData = async (planId: string, force = false, forceCustomStages = false) => {
+const loadPlanData = async (planId: string, force = false) => {
   try {
     if (!force && isActivePlan(planId) && syncCurrentPlan(planId)) {
       logger.info(`从缓存切换计划 (${planId})`)
@@ -415,19 +384,14 @@ const loadPlanData = async (planId: string, force = false, forceCustomStages = f
     }
 
     const planData = await fetchPlanData(planId)
-    if (!planData) {
-      if (isActivePlan(planId)) {
-        tableData.value = {}
-      }
-      return
-    }
+    if (!planData) return
 
     if (!isActivePlan(planId)) {
       logger.info(`计划已切换，跳过界面同步 (${planId})`)
       return
     }
 
-    syncCurrentPlan(planId, forceCustomStages)
+    syncCurrentPlan(planId)
     logger.info(`从后端加载数据 (${planId})`)
   } catch (error) {
     const errorMsg = error instanceof Error ? error.message : String(error)
@@ -455,7 +419,6 @@ const initPlans = useConfigLoader(['config', 'plans'], async read => {
 
     if (!nextPlanList.length) {
       activePlanId.value = ''
-      tableData.value = {}
       return true
     }
 
@@ -467,7 +430,7 @@ const initPlans = useConfigLoader(['config', 'plans'], async read => {
     const draftName = isEditingPlanName.value ? currentPlanName.value : undefined
     const changed = selectedPlanId !== activePlanId.value
     activePlanId.value = selectedPlanId
-    syncCurrentPlan(selectedPlanId, changed)
+    syncCurrentPlan(selectedPlanId)
     if (draftName !== undefined && !changed) {
       currentPlanName.value = draftName
     }

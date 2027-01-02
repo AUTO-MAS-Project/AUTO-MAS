@@ -21,7 +21,7 @@ from app.task.runtime.host import RemoteL3Runner
 @pytest.mark.parametrize("package", ["maafw_adapter", "m9a_adapter", "mss_adapter"])
 @pytest.mark.parametrize("signal", ["server_maintenance", "client_update_required"])
 async def test_signal_notifications_in_account_scope(
-    isolated_app_paths, monkeypatch, package, signal, tmp_path
+    isolated_app_paths, monkeypatch, package, signal, tmp_path, config_loopback
 ):
     import auto_mas_core.notify as sdk
     from maafw_interface.host.services import Reply
@@ -79,15 +79,13 @@ async def test_signal_notifications_in_account_scope(
 
     monkeypatch.setattr(host, "dispatch_task_notification", deliver)
 
-    from functools import partial
-
-    from anyio.from_thread import start_blocking_portal
-
     class Loopback:
         async def call(self, method, **data):
             return await runner.dispatch(method, data)
 
-    bridge = Loopback()
+        close_owner = Mock()
+
+    bridge = config_loopback(Loopback(), runner)
     monkeypatch.setattr(sdk, "Notify", Notifications(bridge))
     manager = decl.expander_class(node, child)
     accounts = Accounts(bridge, decl.user_type, script_entry=child)
@@ -148,12 +146,8 @@ async def test_signal_notifications_in_account_scope(
     manager.build_worker = build_worker
     from app.task.runtime.services import bind_account_leases
 
-    with start_blocking_portal() as portal:
-        bridge.call_sync = lambda method, data: portal.call(
-            partial(bridge.call, method, **data)
-        )
-        with bind_account_leases(accounts):
-            await manager.run()
+    with bind_account_leases(accounts):
+        await manager.run()
     assert manager.error is None
     assert not child.users and not runner._held
     assert [(t, locked, mounted) for t, locked, mounted, _ in deliveries] == [

@@ -64,6 +64,14 @@ def _build_worker_config(request: Frame) -> SimpleNamespace:
     return SimpleNamespace(**attrs)
 
 
+def _required_view(source: Frame, name: str) -> Frame:
+    """Require a host-issued view instead of constructing a local fallback."""
+    view = source.get(name)
+    if not isinstance(view, dict) or not view.get("lease"):
+        raise SessionUnsupported(f"宿主未提供配置租约：{name}")
+    return view
+
+
 async def run_request(
     request: Frame,
     reader: Reader,
@@ -138,6 +146,7 @@ async def execute(
     )
     from app.config import ConfigCollection, config_manager
     from app.core import BackgroundTaskManager, GameManager
+    from app.execution_session.services import bind_execution_session
     from app.models.config import GlobalConfig, ScriptEntry
     from app.models.config.game import GameEntry
     from app.models.config.plan import PlanEntry
@@ -160,11 +169,9 @@ async def execute(
 
     config_client = ConfigClient(bridge)
     config_client.epoch = request["config_session"]
-    if view := request.get("setting_view"):
-        config.setting = config_client.mount(cls=GlobalConfig, view=view)
-    else:
-        config.setting = GlobalConfig.build(payload=request.get("setting") or {})
-        await config.setting.activate()
+    config.setting = config_client.mount(
+        cls=GlobalConfig, view=_required_view(request, "setting_view")
+    )
 
     config.GameConfig = ConfigCollection.build([GameEntry], name="games")
     config.PlanConfig = ConfigCollection.build([PlanEntry], name="PlanConfig")
@@ -190,10 +197,7 @@ async def execute(
         ("ScriptConfig", decl.script_type),
     ):
         root = getattr(config, name)
-        if view := views.get(name):
-            config_client.bind(root, view, entry_type=entry_type)
-        else:
-            await root.activate()
+        config_client.bind(root, _required_view(views, name), entry_type=entry_type)
     refs = {
         "PlanConfig": config.PlanConfig,
         "games": config.GameConfig,
@@ -229,7 +233,7 @@ async def execute(
 
         entry = config_client.mount(
             cls=decl.script_type,
-            view=request["script_view"],
+            view=_required_view(request, "script_view"),
             parent=config.ScriptConfig,
         )
         config_scope.enter_context(
@@ -271,6 +275,9 @@ async def execute(
                 expander.cancelled = True
             return expander
 
+        config_scope.enter_context(
+            bind_execution_session(script.info.execution_session.kind)
+        )
         run = asyncio.create_task(run_expander())
         stop = asyncio.create_task(bridge.stop.wait())
         try:

@@ -27,6 +27,7 @@ const logger = window.electronAPI.getLogger('设置')
 import TabBasic from './TabBasic.vue'
 import TabFunction from './TabFunction.vue'
 import TabNotify from './TabNotify.vue'
+import TabDataCenter from './TabDataCenter.vue'
 import TabAdvanced from './TabAdvanced.vue'
 import TabOthers from './TabOthers.vue'
 import SettingsSectionLayout from './components/SettingsSectionLayout.vue'
@@ -68,6 +69,7 @@ const activeKey = ref('basic')
 watch(
   () => route.query.tab,
   tab => {
+    if (tab === 'data-center') activeKey.value = 'data-center'
     if (tab === 'function' || tab === 'desktop-session') activeKey.value = 'function'
   },
   { immediate: true }
@@ -133,16 +135,6 @@ const handleLowPerformanceModeChange = async (enabled: boolean) => {
     const errorMsg = error instanceof Error ? error.message : String(error)
     logger.error(`保存低性能模式失败: ${errorMsg}`)
     message.error(t('core.setting.toast.lowPerfSaveFailed'))
-  }
-}
-
-const handleInterfaceMotionChange = async (enabled: boolean) => {
-  try {
-    await performanceStore.setInterfaceMotionEnabled(enabled)
-  } catch (error) {
-    const errorMsg = error instanceof Error ? error.message : String(error)
-    logger.error(`保存界面动效开关失败: ${errorMsg}`)
-    message.error(t('bootstrap.uiEnhance.interfaceMotionSaveFailed'))
   }
 }
 
@@ -238,8 +230,6 @@ onMounted(() => {
           :cursor-effect-options="cursorEffectOptions"
           :low-performance-mode="performanceStore.lowPerformanceMode"
           :low-performance-mode-saving="performanceStore.saving"
-          :interface-motion-enabled="performanceStore.interfaceMotionEnabled"
-          :interface-motion-saving="performanceStore.saving"
           :pause-home-effects-when-running="performanceStore.pauseHomeEffectsWhenRunning"
           :pause-home-effects-when-running-saving="performanceStore.saving"
           :home-satellite-style="homeSatelliteStore.style"
@@ -253,7 +243,6 @@ onMounted(() => {
           :handle-theme-reset="handleThemeReset"
           :handle-cursor-effect-change="handleCursorEffectChange"
           :handle-low-performance-mode-change="handleLowPerformanceModeChange"
-          :handle-interface-motion-change="handleInterfaceMotionChange"
           :handle-pause-home-effects-when-running-change="handlePauseHomeEffectsWhenRunningChange"
           :handle-setting-change="handleSettingChange"
         />
@@ -275,6 +264,9 @@ onMounted(() => {
           :testing-notify="testingNotify"
         />
       </template>
+      <template #data-center>
+        <TabDataCenter v-if="activeKey === 'data-center'" />
+      </template>
       <template #advanced>
         <TabAdvanced :open-dev-tools="openDevTools" />
       </template>
@@ -285,7 +277,6 @@ onMounted(() => {
           :settings="settings"
           :handle-setting-change="handleSettingChange"
           :check-update="checkUpdate"
-          @fluxdown-installed="refreshSettings"
         />
       </template>
     </SettingsSectionLayout>
@@ -332,96 +323,4 @@ onMounted(() => {
   margin-bottom: 0;
 }
 
-:deep(.section-description) {
-  margin: 4px 0 0;
-  font-size: 13px;
-  color: var(--ant-color-text-secondary);
-}
-
-:deep(.section-doc-link) {
-  color: var(--ant-color-primary) !important;
-  text-decoration: none;
-  font-size: 14px;
-  font-weight: 500;
-  padding: 4px 8px;
-  border-radius: 4px;
-  border: 1px solid var(--ant-color-primary);
-  transition: all 0.2s ease;
-  display: flex;
-  align-items: center;
-  gap: 4px;
-}
-
-:deep(.section-doc-link:hover) {
-  color: var(--ant-color-primary-hover) !important;
-  background-color: var(--ant-color-primary-bg);
-  border-color: var(--ant-color-primary-hover);
-  text-decoration: none;
-}
-
-:deep(.section-update-button) {
-  height: 32px;
-  padding: 0 12px;
-  font-size: 13px;
-  font-weight: 600;
-  border-radius: 6px;
-  transition: all 0.3s cubic-bezier(0.4, 0, 0.2, 1);
-  display: flex;
-  align-items: center;
-  gap: 6px;
-}
-
-:deep(.section-update-button:hover) {
-  transform: translateY(-1px);
-}
-
-:deep(.section-update-button:active) {
-  transform: translateY(0);
-}
-
-:deep(.section-update-button svg) {
-  transition: transform 0.3s ease;
-}
-
-:deep(.section-update-button:hover svg) {
-  transform: rotate(180deg);
-}
-
-:deep(.form-item-vertical) {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  margin-bottom: 16px;
-}
-
-:deep(.form-label-wrapper) {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-
-:deep(.form-label) {
-  font-weight: 600;
-  color: var(--ant-color-text);
-  font-size: 14px;
-}
-
-:deep(.help-icon) {
-  color: #8c8c8c;
-  font-size: 14px;
-}
-
-:deep(.tooltip-link) {
-  color: var(--ant-color-primary) !important;
-  text-decoration: underline;
-  transition: color 0.2s ease;
-}
-
-:deep(.tooltip-link:hover) {
-  color: var(--ant-color-primary-hover) !important;
-  text-decoration: underline;
-}
-
-/* 项目链接与应用信息的样式已随布局迁入各卡片组件（TabOthers.vue scoped），
-   这里不再保留同名 :deep 规则，避免与子组件的同选择器互相覆盖 */
 </style>

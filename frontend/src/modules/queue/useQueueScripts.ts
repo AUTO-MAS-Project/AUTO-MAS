@@ -1,6 +1,10 @@
 import { computed, ref } from 'vue'
 import { Service } from '@/api'
-import { SCRIPT_METADATA, isBuiltinScriptType } from '@/core/scripts/scriptMetadata'
+import {
+  DEFAULT_SCRIPT_ICON,
+  SCRIPT_METADATA,
+  isBuiltinScriptType,
+} from '@/core/scripts/scriptMetadata'
 import {
   isMaaFWFamily,
   maafwLabel,
@@ -26,7 +30,7 @@ interface RawScriptEntry {
   }
 }
 
-const DEFAULT_FALLBACK_ICON = SCRIPT_METADATA.General.logo
+const DEFAULT_FALLBACK_ICON = DEFAULT_SCRIPT_ICON
 
 export function resolveScriptIcon(
   id: string,
@@ -92,7 +96,7 @@ export function useQueueScripts() {
       const dataMap = (scriptsRes.data ?? {}) as Record<string, RawScriptEntry>
       const items: QueueScriptCatalogItem[] = (scriptsRes.index ?? []).map(entry => {
         const raw = dataMap[entry.uid]
-        const type = entry.type || 'General'
+        const type = entry.type || ''
         const name = raw?.Info?.Name?.trim() || labelById.get(entry.uid) || entry.uid
         const { iconUrl, fallbackIconUrl } = resolveScriptIcon(entry.uid, type)
         return {

@@ -40,10 +40,12 @@ from .config_methods import COLLECTION_METHODS
 from .config_wire import (
     assembled_model,
     declared_entry,
+    encode_update,
     pack,
     pack_error,
     pack_event,
     register_entry,
+    restore_update,
     type_key,
     unpack,
     unpack_error,
@@ -54,12 +56,15 @@ if TYPE_CHECKING:
     from .clients import Bridge
 
 
-class _ColdToken:
-    """由原始冷态壳及其 model_copy 副本共同持有，全部释放后通知宿主回收句柄。"""
+@dataclass(frozen=True)
+class _Validation:
+    lease: str
+    node: str
+    ref: str
+    fields: Frame
 
-    def __init__(self, lease: str, key: str) -> None:
-        self.lease = lease
-        self.key = key
+    def __deepcopy__(self, memo: dict) -> _Validation:
+        return self
 
 
 class _ThreadLifetime:
@@ -90,58 +95,6 @@ class _Handle:
     lease: str
     key: str
     workspace: str | None = None
-    cold: bool = False
-    copied: bool = False
-
-
-def _local_fields_set(entry: ConfigEntry) -> Frame:
-    groups = sorted(entry.model_fields_set.intersection(type(entry)._cfg_group_fields))
-    supplied = {}
-    for gname in type(entry)._cfg_group_fields:
-        group = entry.__dict__[gname]
-        if group.model_fields_set:
-            supplied[gname] = sorted(
-                group.model_fields_set.intersection(type(group).model_fields)
-            )
-    return {"groups": groups, "supplied": supplied}
-
-
-def _apply_fields_set(entry: ConfigEntry, state: Frame) -> None:
-    entry.model_fields_set.clear()
-    entry.model_fields_set.update(state.get("groups", ()))
-    supplied = state.get("supplied", {})
-    for gname in type(entry)._cfg_group_fields:
-        group = entry.__dict__[gname]
-        group.model_fields_set.clear()
-        group.model_fields_set.update(supplied.get(gname, ()))
-
-
-def _pack_cold_patch(entry: ConfigEntry) -> Frame:
-    """只打包本地冷态对象上显式修改的分组与字段，不触碰无关字段。"""
-    patch: Frame = {}
-    for gname in type(entry)._cfg_group_fields:
-        if gname not in entry.model_fields_set:
-            continue
-        group = entry.__dict__[gname]
-        patch[gname] = {
-            fname: pack(group.__dict__[fname])
-            for fname in group.model_fields_set
-            if fname in type(group).model_fields
-        }
-    return patch
-
-
-def _apply_cold_patch(entry: ConfigEntry, patch: Frame) -> None:
-    entry.model_fields_set.clear()
-    for gname in type(entry)._cfg_group_fields:
-        entry.__dict__[gname].model_fields_set.clear()
-    for gname, values in patch.items():
-        group = entry.__dict__[gname]
-        entry.model_fields_set.add(gname)
-        for fname, raw in values.items():
-            spec = type(group).model_fields[fname]
-            group.__dict__[fname] = unpack(raw, spec.annotation, trusted=True)
-            group.model_fields_set.add(fname)
 
 
 def _method_result(method: Callable, raw: Any) -> Any:
@@ -187,10 +140,6 @@ class ConfigClient:
         self.types: dict[str, dict[str, type]] = {}
         # 原生 live 与工作副本可同时引用不同成员。身份跟随宿主句柄，随租约一并归还。
         self.nodes: dict[str, ConfigNode] = {}
-        # 冷态句柄仅由弱引用跟踪；原始壳及所有副本释放后，触发终结器通知宿主回收。
-        self._cold_tokens: weakref.WeakValueDictionary[str, _ColdToken] = (
-            weakref.WeakValueDictionary()
-        )
         self._workspaces: weakref.WeakValueDictionary[tuple[str, str], ConfigNode] = (
             weakref.WeakValueDictionary()
         )
@@ -288,9 +237,6 @@ class ConfigClient:
                 self._references.pop(ref)
         self.types.pop(key, None)
         self._retired.pop(key, None)
-        for cold_key, token in list(self._cold_tokens.items()):
-            if token.lease == key:
-                self._cold_tokens.pop(cold_key, None)
         for ref, lease in list(self._exclusive.items()):
             if lease == key:
                 self._forget_ticket(ref)
@@ -342,57 +288,19 @@ class ConfigClient:
         handle = self.handles.get(id(node))
         if handle is not None:
             return handle
-        token = node.__dict__.get("_cold_token")
-        if (
-            isinstance(token, _ColdToken)
-            and token.lease in self.roots
-            and self._cold_tokens.get(token.key) is token
-        ):
-            return _Handle(
-                node=weakref.ref(node),
-                lease=token.lease,
-                key=token.key,
-                cold=True,
-                copied=True,
-            )
+        validation = node.__dict__.get("_remote_validation")
+        if isinstance(validation, _Validation) and validation.lease in self.roots:
+            return _Handle(weakref.ref(node), validation.lease, validation.ref)
         if node._deleted:
             raise DeletedNodeError(node.uid)
         raise SessionUnavailable("配置租约已结束")
 
-    def _retire_cold(self, lease: str, key: str) -> None:
-        self._cold_tokens.pop(key, None)
-        if lease in self.roots:
-            self._retired.setdefault(lease, set()).add(key)
-
-    def _drain_retired(self, lease: str) -> list[str]:
-        retired = self._retired.get(lease)
-        if not retired:
-            return []
-        released = list(retired)
-        retired.clear()
-        return released
-
-    def _mount_cold[T: ConfigEntry](self, cls: type[T], view: Frame, lease: str) -> T:
-        entry = _shell(cls)
-        self._bind_methods(entry)
-        self._bind_updates(entry)
-        entry._activation_state = NodeState.INACTIVE
-        entry._uid = UUID(view["uid"])
-        entry._remote = self
-        key = view["node"]
-        token = _ColdToken(lease, key)
-        object.__setattr__(entry, "_cold_token", token)
-        self._cold_tokens[key] = token
-        self.handles[id(entry)] = _Handle(
-            node=weakref.ref(entry),
-            lease=lease,
-            key=key,
-            cold=True,
-        )
-        _apply_fields_set(entry, view["fields_set"])
-        weakref.finalize(entry, self.handles.pop, id(entry), None)
-        weakref.finalize(token, self._retire_cold, lease, key)
-        return entry
+    def _validation(self, node: ConfigEntry) -> _Validation | None:
+        validation = node.__dict__.get("_remote_validation")
+        if isinstance(validation, _Validation):
+            self._handle(node)  # 归还租约后，旧校验结果不能继续使用。
+            return validation
+        return None
 
     def registration(
         self, node: ConfigNode, operation: str, value: str | None = None
@@ -473,10 +381,10 @@ class ConfigClient:
     def _dump(
         self, node: ConfigNode, group: str | None, as_json: bool, /, **options: Any
     ) -> Any:
-        handle = self._handle(node)
         extra: Frame = {}
-        if handle.cold and isinstance(node, ConfigEntry):
-            extra["fields_set"] = _local_fields_set(node)
+        if isinstance(node, ConfigEntry) and (validation := self._validation(node)):
+            extra = encode_update(node, baseline=validation.fields)
+            extra["ref"] = validation.ref
         result = self._sync(
             "read",
             node,
@@ -794,11 +702,8 @@ class ConfigClient:
             reply, cancelled = await self._exchange(method, request)
         self._received(method, request, reply)
         reply, cancelled = await self._respond(caller, reply, cancelled)
-        if argument is not None:
-            if "fields_set" in reply:
-                _apply_fields_set(argument, reply["fields_set"])
-            elif "patch" in reply:
-                _apply_cold_patch(argument, reply["patch"])
+        if argument is not None and "argument" in reply:
+            restore_update(argument, reply["argument"], allowed=None)
         # 批量保存失败时，已成功写入的文件也属于本次回执。
         if written is not None:
             written.update(map(Path, reply.get("written", ())))
@@ -954,9 +859,17 @@ class ConfigClient:
         return self._sync("read", node, query="visibility", field=[group, field])
 
     def read(self, node: ConfigEntry, group: str, field: str) -> Any:
+        validation = self._validation(node)
+        values = node.__dict__[group].__dict__
+        if validation and field in values:
+            return values[field]
         raw = self._sync("read", node, field=[group, field])
         spec = type(node.__dict__[group]).model_fields[field]
-        return unpack(raw, spec.annotation, trusted=True)
+        value = unpack(raw, spec.annotation, trusted=True)
+        # 校验输入按需补齐。保留可变值供后续显式选中，不因读取而标记为待更新。
+        if validation:
+            values[field] = value
+        return value
 
     @contextmanager
     def _input_ref(self, value: object) -> Iterator[str | None]:
@@ -973,19 +886,28 @@ class ConfigClient:
             raise
 
     def write(self, node: ConfigEntry, group: str, field: str, value: object) -> None:
-        handle = self._handle(node)
+        if validation := self._validation(node):
+            source = cast(ConfigEntry, self.nodes[validation.node])
+            self._validated(
+                source,
+                node,
+                field=[group, field],
+                value=pack(value),
+                ref=validation.ref,
+                entry_type=type_key(type(node)),
+                **encode_update(node, baseline=validation.fields),
+            )
+            return
         with self._input_ref(
-            value if handle.workspace is None and not handle.cold else None
+            value if self._handle(node).workspace is None else None
         ) as ref:
-            result = self._sync(
+            self._sync(
                 "write",
                 node,
                 field=[group, field],
                 value=pack(value) if ref is None else None,
                 ref=ref,
             )
-        if handle.cold and isinstance(result, dict):
-            _apply_fields_set(node, result)
 
     @contextmanager
     def collect_trigger_tasks(self, entry: ConfigEntry) -> Iterator[dict[str, UUID]]:
@@ -1048,49 +970,53 @@ class ConfigClient:
     def _validate(
         self, node: ConfigEntry, data: Frame, /, *args: Any, **kwargs: Any
     ) -> ConfigEntry:
+        return self._validated(node, input=pack(data), **_arguments(args, kwargs))
+
+    def _validated(
+        self, node: ConfigEntry, other: ConfigEntry | None = None, **data: Any
+    ) -> ConfigEntry:
         handle = self._handle(node)
-        released = self._drain_retired(handle.lease)
-        try:
-            result = self._sync(
-                "validate_update",
-                node,
-                released=released,
-                input=pack(data),
-                **_arguments(args, kwargs),
-            )
-        except BaseException:
-            if released and handle.lease in self.roots:
-                self._retired.setdefault(handle.lease, set()).update(released)
-            raise
-        return self._mount_cold(type(node), result, handle.lease)
+        retired = self._retired.setdefault(handle.lease, set())
+        released = list(retired)
+        result = self._sync("validate_update", node, released=released, **data)
+        retired.difference_update(released)
+        validation = _Validation(
+            handle.lease, handle.key, result["ref"], result["fields"]
+        )
+        # 副本共享只读校验结果。最后一个副本释放后，随下一次校验归还引用。
+        weakref.finalize(validation, retired.add, validation.ref)
+        if other is None:
+            other = _shell(type(node))
+            other._uid = UUID(result["uid"])
+            other._remote = self
+            self._bind_methods(other)
+        restore_update(other, result, allowed=None)
+        object.__setattr__(other, "_remote_validation", validation)
+        return other
 
     async def _update(
         self, node: ConfigEntry, other: ConfigEntry, /, *args: Any, **kwargs: Any
     ) -> Any:
         handle = self._handle(node)
-        released = self._drain_retired(handle.lease)
-        payload: Frame = {
-            "entry_type": type_key(type(other)),
-            "released": released,
+        validation = self._validation(other)
+        # 跨账号只复用显式给出的值，宿主的校验上下文只属于原节点。
+        if validation and (
+            validation.node != handle.key or validation.lease != handle.lease
+        ):
+            validation = None
+        result = await self._call(
+            "update",
+            node,
+            argument=other,
+            entry_type=type_key(type(other)),
+            ref=validation.ref if validation else None,
             **_arguments(args, kwargs),
-        }
-        if other._remote is self:
-            cold = self._handle(other)
-            if cold.cold:
-                payload.update(
-                    cold_lease=cold.lease,
-                    cold_node=cold.key,
-                    copied=cold.copied,
-                    fields_set=_local_fields_set(other),
-                )
-        elif type(node) is type(other):
-            payload["patch"] = _pack_cold_patch(other)
-        try:
-            result = await self._call("update", node, argument=other, **payload)
-        except BaseException:
-            if released and handle.lease in self.roots:
-                self._retired.setdefault(handle.lease, set()).update(released)
-            raise
+            **(
+                encode_update(other, baseline=validation.fields if validation else None)
+                if type(node) is type(other)
+                else {}
+            ),
+        )
         return _method_result(type(node).update, result)
 
     async def invoke(

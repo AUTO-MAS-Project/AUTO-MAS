@@ -232,7 +232,11 @@ export function runtimeFailureContext(result: RuntimeRunResult): StartupFailureC
     stage,
     failureKind: typeof details.failureKind === 'string' ? details.failureKind : undefined,
     windowsError: typeof details.windowsError === 'number' ? details.windowsError : undefined,
-    businessDeferred: details.businessDeferred === true,
+    businessDeferred:
+      details.businessDeferred === true &&
+      !result.signal &&
+      !result.protocolErrors.length &&
+      result.result.status !== 'cancelled',
     conflictReport:
       result.conflictReport ??
       (operationId

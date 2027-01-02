@@ -2,6 +2,7 @@
   "zh-CN": {
     "optionDisabledReason": {
       "mode_mismatch": "当前会话模式不匹配",
+      "plugin_unsupported": "此插件不支持该执行会话",
       "unsupported": "当前平台或托管配置不支持",
       "unavailable": "目标暂不可用",
       "invalid_device": "请检查客户端游戏和设备绑定。"
@@ -31,6 +32,9 @@
     "credsspHint": "通过 CredSSP 复用当前 Windows 会话的密码凭据，无需保存密码。仅使用 PIN 或空密码的会话可能无法登录，可切回密码登录。",
     "credsspElevate": "连接时将请求管理员权限，仅为本机回环地址（localhost 和 127.0.0.1）开启凭据委派。",
     "helloOnlyHint": "请在 Windows 登录选项中检查「仅允许 Windows Hello 登录」。",
+    "suppressStartupApps": "抑制应用自启动",
+    "suppressStartupAppsHint": "新建分身时，临时停用当前 Windows 用户的部分自启项，主桌面也会受影响。",
+    "suppressStartupAppsRecovery": "复用分身时不生效。自启项通常在 3 分钟内恢复。若异常退出，下次启动 AUTO-MAS 时会尝试恢复。",
     "clearCredentials": "清除已保存的登录方式",
     "credentialsCleared": "已清除，下次连接时可重新选择登录方式。",
     "credentialsEmpty": "当前账户没有已保存的登录方式。",
@@ -242,6 +246,7 @@
     "tryRepair": "尝试修复环境",
     "authenticationDetail": "Windows 安全事件 4625 · {time} · 状态 {status} / {substatus}",
     "reasons": {
+      "plugin_unsupported": "此插件不支持该执行会话",
       "unsupported_config": "当前托管配置不支持桌面分身。",
       "plugin_unavailable": "托管插件当前不可用。",
       "invalid_device": "请检查客户端游戏和设备绑定。"
@@ -277,13 +282,12 @@
     "disableConfirm": "注销并禁用",
     "disableQuestion": "确认注销当前分身并禁用桌面分身吗？未保存的内容可能丢失。",
     "closeChanged": "桌面分身状态已变化，请重新确认。",
-    "closeUnverified": "无法确认桌面分身是否已注销，请检查后重试。",
-    "minimizeToTray": "最小化时隐藏到托盘",
-    "trayPreferenceSaveFailed": "保存托盘偏好失败。"
+    "closeUnverified": "无法确认桌面分身是否已注销，请检查后重试。"
   },
   "en-US": {
     "optionDisabledReason": {
       "mode_mismatch": "Not in the current session mode",
+      "plugin_unsupported": "This plugin does not support this execution session",
       "unsupported": "Not supported by this platform or script setup",
       "unavailable": "Temporarily unavailable",
       "invalid_device": "Check the game client and device binding."
@@ -313,6 +317,9 @@
     "credsspHint": "CredSSP reuses the password credentials from your current Windows session without saving a password. A session signed in with only a PIN or a blank password may fail. You can switch to password sign-in.",
     "credsspElevate": "Connecting will request administrator permission to enable credential delegation for loopback only (localhost and 127.0.0.1).",
     "helloOnlyHint": "Check whether Windows Sign-in options only allow Windows Hello sign-in.",
+    "suppressStartupApps": "Suppress startup apps",
+    "suppressStartupAppsHint": "Creating a new session temporarily disables some startup items for the current Windows user. This also affects the main desktop.",
+    "suppressStartupAppsRecovery": "Existing sessions are unaffected. Startup items are usually restored within 3 minutes. After an unexpected exit, AUTO-MAS will try to restore them the next time it starts.",
     "clearCredentials": "Clear saved sign-in method",
     "credentialsCleared": "Saved sign-in method cleared. Choose a method the next time you connect.",
     "credentialsEmpty": "This account has no saved sign-in method.",
@@ -524,6 +531,7 @@
     "tryRepair": "Try to repair environment",
     "authenticationDetail": "Windows Security event 4625 · {time} · Status {status} / {substatus}",
     "reasons": {
+      "plugin_unsupported": "This plugin does not support this execution session",
       "unsupported_config": "This script configuration does not support Desktop Session.",
       "plugin_unavailable": "The script adapter is currently unavailable.",
       "invalid_device": "Check the game client and device binding."
@@ -559,13 +567,12 @@
     "disableConfirm": "Sign out and disable",
     "disableQuestion": "Sign out of the current session and disable desktop sessions? Unsaved work may be lost.",
     "closeChanged": "The desktop session has changed. Review it and confirm again.",
-    "closeUnverified": "Could not confirm sign-out. Check the desktop session and try again.",
-    "minimizeToTray": "Hide to tray when minimized",
-    "trayPreferenceSaveFailed": "Could not save the tray preference."
+    "closeUnverified": "Could not confirm sign-out. Check the desktop session and try again."
   },
   "ja-JP": {
     "optionDisabledReason": {
       "mode_mismatch": "現在のセッションモードでは選択できません",
+      "plugin_unsupported": "このプラグインはこの実行セッションに対応していません",
       "unsupported": "このプラットフォームまたはスクリプト設定には対応していません",
       "unavailable": "一時的に利用できません",
       "invalid_device": "ゲームクライアントとデバイスの設定を確認してください。"
@@ -595,6 +602,9 @@
     "credsspHint": "CredSSP で現在の Windows セッションのパスワード資格情報を再利用します。パスワードの保存は不要です。PIN のみ、または空のパスワードでサインインしたセッションでは失敗する場合があります。パスワードでのサインインに切り替えられます。",
     "credsspElevate": "接続時に管理者権限を要求し、ループバック（localhost と 127.0.0.1）に限り資格情報の委任を有効にします。",
     "helloOnlyHint": "Windows のサインイン オプションで、Windows Hello のみ許可する設定をご確認ください。",
+    "suppressStartupApps": "アプリの自動起動を抑制",
+    "suppressStartupAppsHint": "新しいセッションを作成するとき、現在の Windows ユーザーの一部の自動起動項目を一時的に無効にします。メインデスクトップにも影響します。",
+    "suppressStartupAppsRecovery": "既存のセッションを再利用する場合は適用されません。自動起動項目は通常 3 分以内に復元されます。異常終了した場合は、次回 AUTO-MAS の起動時に復元を試みます。",
     "clearCredentials": "保存されたサインイン方法を消去",
     "credentialsCleared": "消去しました。次回接続時にサインイン方法を選択してください。",
     "credentialsEmpty": "このアカウントに保存されたサインイン方法はありません。",
@@ -806,6 +816,7 @@
     "tryRepair": "環境の修復を試みる",
     "authenticationDetail": "Windows セキュリティイベント 4625 · {time} · 状態 {status} / {substatus}",
     "reasons": {
+      "plugin_unsupported": "このプラグインはこの実行セッションに対応していません",
       "unsupported_config": "現在のスクリプト設定ではデスクトップ分身を使用できません。",
       "plugin_unavailable": "現在、スクリプトプラグインを利用できません。",
       "invalid_device": "ゲームクライアントとデバイスの設定を確認してください。"
@@ -841,13 +852,12 @@
     "disableConfirm": "サインアウトして無効化",
     "disableQuestion": "現在の分身からサインアウトして無効にしますか？未保存の変更は失われる可能性があります。",
     "closeChanged": "デスクトップ分身の状態が変わりました。もう一度確認してください。",
-    "closeUnverified": "サインアウトを確認できませんでした。デスクトップ分身の状態を確認して再試行してください。",
-    "minimizeToTray": "最小化時にトレイに格納",
-    "trayPreferenceSaveFailed": "トレイ設定を保存できませんでした。"
+    "closeUnverified": "サインアウトを確認できませんでした。デスクトップ分身の状態を確認して再試行してください。"
   },
   "zh-TW": {
     "optionDisabledReason": {
       "mode_mismatch": "目前會話模式不符",
+      "plugin_unsupported": "此外掛不支援此執行工作階段",
       "unsupported": "目前平台或代管設定不支援",
       "unavailable": "目標暫時無法使用",
       "invalid_device": "請檢查用戶端遊戲和裝置綁定。"
@@ -875,6 +885,9 @@
     "credsspHint": "CredSSP 會使用目前 Windows 工作階段的密碼認證，不會儲存密碼。若僅以 PIN 登入或密碼為空白，連線可能失敗；可改用密碼登入。",
     "credsspElevate": "連線時會要求系統管理員權限，以啟用僅限本機回環（localhost 和 127.0.0.1）的認證委派。",
     "helloOnlyHint": "請檢查 Windows 的登入選項是否僅允許使用 Windows Hello 登入。",
+    "suppressStartupApps": "抑制應用程式自動啟動",
+    "suppressStartupAppsHint": "建立分身時，暫時停用目前 Windows 使用者的部分自動啟動項目，主桌面也會受到影響。",
+    "suppressStartupAppsRecovery": "重用現有分身時不生效。自動啟動項目通常會在 3 分鐘內還原。若異常結束，下次啟動 AUTO-MAS 時會嘗試還原。",
     "clearCredentials": "清除已儲存的登入方式",
     "credentialsCleared": "已清除登入方式。下次連線時請重新選擇。",
     "credentialsEmpty": "此帳號沒有已儲存的登入方式。",
@@ -1088,6 +1101,7 @@
     "tryRepair": "嘗試修復環境",
     "authenticationDetail": "Windows 安全事件 4625 · {time} · 狀態 {status} / {substatus}",
     "reasons": {
+      "plugin_unsupported": "此外掛不支援此執行工作階段",
       "unsupported_config": "當前託管配置不支援桌面分身。",
       "plugin_unavailable": "託管外掛當前不可用。",
       "invalid_device": "請檢查用戶端遊戲和裝置綁定。"
@@ -1123,13 +1137,12 @@
     "disableConfirm": "登出並停用",
     "disableQuestion": "確定要登出目前的分身並停用桌面分身嗎？未儲存的內容可能會遺失。",
     "closeChanged": "桌面分身狀態已變更，請重新確認。",
-    "closeUnverified": "無法確認桌面分身是否已登出，請檢查後重試。",
-    "minimizeToTray": "最小化時隱藏到系統匣",
-    "trayPreferenceSaveFailed": "無法儲存系統匣偏好設定。"
+    "closeUnverified": "無法確認桌面分身是否已登出，請檢查後重試。"
   },
   "de-DE": {
     "optionDisabledReason": {
       "mode_mismatch": "Nicht im aktuellen Sitzungsmodus verfügbar",
+      "plugin_unsupported": "Dieses Plugin unterstützt diese Ausführungssitzung nicht",
       "unsupported": "Von dieser Plattform oder Skriptkonfiguration nicht unterstützt",
       "unavailable": "Vorübergehend nicht verfügbar",
       "invalid_device": "Bitte Spielclient und Gerätezuordnung prüfen."
@@ -1157,6 +1170,9 @@
     "credsspHint": "CredSSP verwendet die Anmeldedaten der aktuellen Windows-Sitzung, ohne das Passwort zu speichern. Wenn Sie sich nur mit einer PIN oder einem leeren Passwort angemeldet haben, kann die Verbindung fehlschlagen. Sie können sich stattdessen mit Ihrem Passwort anmelden.",
     "credsspElevate": "Für die Verbindung werden Administratorrechte angefordert, um die Delegierung von Anmeldedaten ausschließlich für Loopback (localhost und 127.0.0.1) zu aktivieren.",
     "helloOnlyHint": "Prüfen Sie in den Windows-Anmeldeoptionen, ob nur die Anmeldung mit Windows Hello erlaubt ist.",
+    "suppressStartupApps": "Autostart von Apps unterdrücken",
+    "suppressStartupAppsHint": "Beim Erstellen einer Sitzung werden einige Autostarteinträge des aktuellen Windows-Benutzers vorübergehend deaktiviert. Dies betrifft auch den Hauptdesktop.",
+    "suppressStartupAppsRecovery": "Bei der Wiederverwendung einer Sitzung hat diese Option keine Wirkung. Autostarteinträge werden in der Regel innerhalb von 3 Minuten wiederhergestellt. Nach einem unerwarteten Abbruch versucht AUTO-MAS dies beim nächsten Start erneut.",
     "clearCredentials": "Gespeicherte Anmeldemethode löschen",
     "credentialsCleared": "Die gespeicherte Anmeldemethode wurde gelöscht. Wählen Sie bei der nächsten Verbindung eine Methode aus.",
     "credentialsEmpty": "Für dieses Konto ist keine Anmeldemethode gespeichert.",
@@ -1370,6 +1386,7 @@
     "tryRepair": "Versuchen Sie, Umgebung zu reparieren",
     "authenticationDetail": "Windows-Sicherheitsereignis 4625 · {time} · Status {status} / {substatus}",
     "reasons": {
+      "plugin_unsupported": "Dieses Plugin unterstützt diese Ausführungssitzung nicht",
       "unsupported_config": "Diese Skript-Konfiguration unterstützt keine Desktop-Sitzung.",
       "plugin_unavailable": "Der Script-Adapter ist derzeit nicht verfügbar.",
       "invalid_device": "Bitte Spielclient und Gerätezuordnung prüfen."
@@ -1405,13 +1422,12 @@
     "disableConfirm": "Abmelden und deaktivieren",
     "disableQuestion": "Aktuelle Sitzung abmelden und Desktopsitzungen deaktivieren? Ungespeicherte Änderungen können verloren gehen.",
     "closeChanged": "Die Desktopsitzung hat sich geändert. Bitte prüfen und bestätigen Sie erneut.",
-    "closeUnverified": "Die Abmeldung konnte nicht bestätigt werden. Prüfen Sie die Desktopsitzung und versuchen Sie es erneut.",
-    "minimizeToTray": "Beim Minimieren in den Infobereich ausblenden",
-    "trayPreferenceSaveFailed": "Die Einstellung für den Infobereich konnte nicht gespeichert werden."
+    "closeUnverified": "Die Abmeldung konnte nicht bestätigt werden. Prüfen Sie die Desktopsitzung und versuchen Sie es erneut."
   },
   "sv-SE": {
     "optionDisabledReason": {
       "mode_mismatch": "Inte tillgänglig i det aktuella sessionsläget",
+      "plugin_unsupported": "Det här insticksprogrammet stöder inte den här körsessionen",
       "unsupported": "Stöds inte av plattformen eller skriptinställningarna",
       "unavailable": "Tillfälligt otillgänglig",
       "invalid_device": "Kontrollera spelklienten och enhetskopplingen."
@@ -1439,6 +1455,9 @@
     "credsspHint": "CredSSP återanvänder lösenordsuppgifterna för din aktuella Windows-session utan att spara lösenordet. Anslutningen kan misslyckas om du bara använde en PIN-kod eller ett tomt lösenord. Du kan byta till inloggning med lösenord.",
     "credsspElevate": "Anslutningen begär administratörsbehörighet för att aktivera delegering av autentiseringsuppgifter enbart för loopback (localhost och 127.0.0.1).",
     "helloOnlyHint": "Kontrollera om inloggningsalternativen i Windows bara tillåter inloggning med Windows Hello.",
+    "suppressStartupApps": "Begränsa autostart av appar",
+    "suppressStartupAppsHint": "När en ny session skapas inaktiveras vissa autostartobjekt för den aktuella Windows-användaren tillfälligt. Det påverkar även huvudskrivbordet.",
+    "suppressStartupAppsRecovery": "Inställningen gäller inte när en befintlig session återanvänds. Autostartobjekten återställs vanligtvis inom 3 minuter. Om AUTO-MAS avslutas oväntat försöker programmet återställa dem vid nästa start.",
     "clearCredentials": "Rensa sparad inloggningsmetod",
     "credentialsCleared": "Den sparade inloggningsmetoden har rensats. Välj en metod nästa gång du ansluter.",
     "credentialsEmpty": "Det finns ingen sparad inloggningsmetod för det här kontot.",
@@ -1652,6 +1671,7 @@
     "tryRepair": "Försök att reparera miljön",
     "authenticationDetail": "Windows Security händelse 4625 · {time} · Status {status} / {substatus}",
     "reasons": {
+      "plugin_unsupported": "Det här insticksprogrammet stöder inte den här körsessionen",
       "unsupported_config": "Denna skriptkonfiguration stöder inte Desktop Session.",
       "plugin_unavailable": "Skript adaptern är för närvarande inte tillgänglig.",
       "invalid_device": "Kontrollera spelklienten och enhetskopplingen."
@@ -1687,8 +1707,6 @@
     "disableConfirm": "Logga ut och inaktivera",
     "disableQuestion": "Logga ut från den aktuella sessionen och inaktivera skrivbordssessioner? Osparade ändringar kan gå förlorade.",
     "closeChanged": "Skrivbordssessionen har ändrats. Kontrollera och bekräfta igen.",
-    "closeUnverified": "Det gick inte att bekräfta utloggningen. Kontrollera skrivbordssessionen och försök igen.",
-    "minimizeToTray": "Dölj i meddelandefältet vid minimering",
-    "trayPreferenceSaveFailed": "Det gick inte att spara inställningen för meddelandefältet."
+    "closeUnverified": "Det gick inte att bekräfta utloggningen. Kontrollera skrivbordssessionen och försök igen."
   }
 }

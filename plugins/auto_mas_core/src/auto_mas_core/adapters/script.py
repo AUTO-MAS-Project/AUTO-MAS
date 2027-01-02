@@ -2,6 +2,7 @@ from app.plugin.base.script import (
     FirstAccountMode,
     ScriptAdapterPlugin,
     ScriptTypeDecl,
+    UnsupportedExecutionSession,
 )
 from app.task import (
     MODE_WORKERS,
@@ -32,6 +33,7 @@ __all__ = [
     "UserExpander",
     "ScriptSkip",
     "ScriptTypeDecl",
+    "UnsupportedExecutionSession",
     "RunPoint",
     "begin_attempt",
     "game_update_result",

@@ -10,7 +10,6 @@ import {
   UnlockOutlined,
   UserAddOutlined,
 } from '@ant-design/icons-vue'
-import PreviewTraySetting from '../PreviewTraySetting.vue'
 import { AppModal, SettingRow } from '@/shared/ui'
 import { getConfig, saveConfig } from '@/core/config/config'
 import LocalRdpAccountModal from './LocalRdpAccountModal.vue'
@@ -132,6 +131,12 @@ const channelStyle = (channel: LocalRdpState['channels'][number]) =>
   channel.previewState === 'unconfirmed'
     ? ['detachUnconfirmed', 'warning']
     : phaseStyle[channel.phase]
+function channelHint({ phase, previewState }: LocalRdpState['channels'][number]) {
+  if (phase === 'connecting') return 'loginPending'
+  if (phase === 'disconnecting') return 'cleanupPending'
+  if (phase === 'connected' && (!previewState || previewState === 'none')) return 'previewRequired'
+  return ''
+}
 
 function applyState(next: LocalRdpState) {
   if (disposed) return
@@ -412,8 +417,6 @@ onBeforeUnmount(() => {
       />
     </SettingRow>
 
-    <PreviewTraySetting />
-
     <SettingRow stacked :label="text('detection')" :hint="text('description')">
       <div class="toolbar">
         <a-button :loading="detecting" :disabled="!supported" @click="runAction('detect')">
@@ -552,16 +555,9 @@ onBeforeUnmount(() => {
                   {{ text(item.controlMode === 'mas' ? 'controlMas' : 'controlManual') }}
                 </a-tag>
               </div>
-              <span v-if="item.phase === 'disconnecting'" class="list-detail">{{
-                text('cleanupPending')
+              <span v-if="channelHint(item)" class="list-detail">{{
+                text(channelHint(item))
               }}</span>
-              <span
-                v-else-if="
-                  item.phase === 'connected' && (!item.previewState || item.previewState === 'none')
-                "
-                class="list-detail"
-                >{{ text('previewRequired') }}</span
-              >
               <span v-if="item.phase === 'error' && item.detail" class="list-detail">{{
                 errorText(item.detail, item.detail)
               }}</span>

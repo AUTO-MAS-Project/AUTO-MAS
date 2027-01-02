@@ -184,7 +184,13 @@ const handleHistoryOrderChange = (value: unknown) => {
       </SettingRow>
     </SectionCard>
 
-    <ExecutionSessionSettings :active="active" />
+    <ExecutionSessionSettings
+      :active="active"
+      :suppress-startup-apps="settings.DesktopSession?.SuppressStartupApps === true"
+      :save-startup-preference="
+        value => handleSettingChange('DesktopSession', 'SuppressStartupApps', value)
+      "
+    />
 
     <VoiceSettings :settings="settings.Voice" :handle-setting-change="handleSettingChange" />
 

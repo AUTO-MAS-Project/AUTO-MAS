@@ -101,9 +101,14 @@ const navigate = async (path = targetPath.value) => {
         class="route-visit"
       >
         <time class="devtools-muted">{{ visit.time }}</time>
-        <button class="devtools-route-button" @click="navigate(visit.fullPath)">
+        <a-button
+          type="link"
+          size="small"
+          class="devtools-route-button"
+          @click="navigate(visit.fullPath)"
+        >
           {{ visit.fullPath }}
-        </button>
+        </a-button>
       </div>
     </div>
     <p class="devtools-muted">{{ t('core.devtools.historyHint') }}</p>
@@ -127,9 +132,14 @@ const navigate = async (path = targetPath.value) => {
   >
     <template #bodyCell="{ column, record }">
       <template v-if="column.key === 'path'">
-        <button class="devtools-route-button" @click="targetPath = record.path">
+        <a-button
+          type="link"
+          size="small"
+          class="devtools-route-button"
+          @click="targetPath = record.path"
+        >
           {{ record.path }}
-        </button>
+        </a-button>
         <span class="devtools-muted">{{ record.title }}</span>
       </template>
       <code v-else class="devtools-code">{{ record.name }}</code>

@@ -185,9 +185,6 @@ class LocalUserConnection(LocalUserSessionProvider):
     ) -> WorkerHandle:
         from ..windows_workers import spawn_local_worker
 
-        if self._cleanup_unconfirmed:
-            raise SessionCleanupUnconfirmed("local_worker_start_cleanup_unverified")
-
         if (
             session != self._ready
             or self._host is None
@@ -206,7 +203,7 @@ class LocalUserConnection(LocalUserSessionProvider):
     async def verify_closed(self, session: ReadySession) -> bool:
         from ..child_session.session_identity import login_ended
 
-        if session != self._ready or self._host is None:
+        if session != self._ready or self._host is None or self._cleanup_unconfirmed:
             return False
         if not await asyncio.to_thread(login_ended, session):
             return False
@@ -223,9 +220,6 @@ class LocalUserConnection(LocalUserSessionProvider):
         if session != self._ready or self._host is None:
             return CloseResult(False, "session_changed")
         if self._cleanup_unconfirmed:
-            # 未交付进程句柄时，只有旧 Windows 登录已结束才可解除隔离。
-            if await self.verify_closed(session):
-                return CloseResult(True)
             return CloseResult(False, "local_worker_start_cleanup_unverified")
         if mode == "logoff":
             result = await asyncio.to_thread(

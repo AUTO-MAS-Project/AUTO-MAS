@@ -80,7 +80,7 @@ _OFFICIAL_MIRROR = (
     "https://fluxdown.zerx.dev/api/download/{filename}?tag={tag}&source=auto"
 )
 _GHPROXY = "https://gh-proxy.com/"
-_GHFAST = "https://ghfast.top/"
+_EDGEONE_GHPROXY = "https://edgeone.gh-proxy.com/"
 
 SUPPORTED_MIRRORS: tuple[str, ...] = (
     "auto",
@@ -335,13 +335,13 @@ def _download_urls(name: str, tag: str, mirror: str) -> list[str]:
     github = f"{_GITHUB_RELEASES}/download/{tag}/{name}"
     official = _OFFICIAL_MIRROR.format(filename=name, tag=tag)
     if mirror == "auto":
-        return [official, f"{_GHPROXY}{github}", f"{_GHFAST}{github}", github]
+        return [official, f"{_GHPROXY}{github}", f"{_EDGEONE_GHPROXY}{github}", github]
     if mirror == "official":
         return [official]
     if mirror == "ghproxy":
         return [f"{_GHPROXY}{github}"]
     if mirror == "ghfast":
-        return [f"{_GHFAST}{github}"]
+        return [f"{_EDGEONE_GHPROXY}{github}"]
     return [github]
 
 

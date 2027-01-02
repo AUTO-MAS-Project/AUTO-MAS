@@ -44,6 +44,13 @@ it.each([
   ['本轮没有排期', channelId, [], true, 'no_runnable_tasks'],
   ['准备退出', channelId, items, false, 'local_channel_unavailable'],
   [
+    '插件不支持此会话',
+    channelId,
+    [{ ...items[0], reason: 'plugin_unsupported' }],
+    true,
+    'plugin_unsupported',
+  ],
+  [
     '混合队列不改派',
     channelId,
     [...items, { ...items[0], reason: 'unsupported_config' }],

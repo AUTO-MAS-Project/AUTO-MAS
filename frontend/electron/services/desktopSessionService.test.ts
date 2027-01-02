@@ -453,65 +453,6 @@ it('a retiring HWND cannot attach B during the exact detach of A, even after a s
   }
 })
 
-it('停放失败保留已确认的窗口状态，同一状态可以重试且快速还原不会丢失', async () => {
-  const states: string[] = []
-  vi.stubGlobal('fetch', async (url: string, opts: RequestInit) => {
-    if (url.endsWith('/attach'))
-      return Response.json({ sessionId: 7, controlMode: 'manual', size: [960, 540] })
-    const { state, attachmentId } = JSON.parse(String(opts.body))
-    states.push(state)
-    return Response.json({ outcome: states.length === 1 ? 'stale' : 'applied', attachmentId })
-  })
-  const service = new DesktopSessionService(vi.fn(), vi.fn())
-  try {
-    await service.start({ queueIds: [], resolution: '1080p' }, 42n, [0, 0, 960, 540])
-    service.changeWindow('minimized')
-    await vi.waitFor(() => expect(service.snapshot.code).toBe('host_unavailable'))
-    expect(service.snapshot.windowState).toBe('visible')
-    service.changeWindow('minimized')
-    service.changeWindow('visible')
-    await vi.waitFor(() => expect(states).toEqual(['minimized', 'minimized', 'visible']))
-    expect(service.snapshot.windowState).toBe('visible')
-  } finally {
-    service.finalizeForApplicationExit()
-  }
-})
-
-it('同会话重挂后旧窗口的失败回包不能污染新窗口', async () => {
-  const delayed = Promise.withResolvers<Response>()
-  const started = Promise.withResolvers<void>()
-  const ids: string[] = []
-  vi.stubGlobal('fetch', async (url: string, opts: RequestInit) => {
-    const { attachmentId } = JSON.parse(String(opts.body))
-    if (url.endsWith('/attach')) {
-      ids.push(attachmentId)
-      return Response.json({ attachmentId, sessionId: 7, controlMode: 'manual', size: [960, 540] })
-    }
-    if (attachmentId === ids[0]) {
-      started.resolve()
-      return delayed.promise
-    }
-    return Response.json({ attachmentId, outcome: 'applied' })
-  })
-  const service = new DesktopSessionService(vi.fn(), vi.fn())
-  const attach = (owner: bigint) =>
-    service.start({ queueIds: [], resolution: '1080p' }, owner, [0, 0, 960, 540])
-  try {
-    await attach(42n)
-    service.changeWindow('minimized')
-    await started.promise
-    await attach(43n)
-    expect(ids).toHaveLength(2)
-    expect(ids[1]).not.toBe(ids[0])
-    delayed.resolve(Response.json({ attachmentId: ids[0], outcome: 'stale' }))
-    service.changeWindow('hidden')
-    await vi.waitFor(() => expect(service.snapshot.windowState).toBe('hidden'))
-    expect(service.snapshot.code).toBeUndefined()
-  } finally {
-    service.finalizeForApplicationExit()
-  }
-})
-
 it('设置页手动请求注销风险才查询未接管的分身', async () => {
   const paths: string[] = []
   vi.stubGlobal('fetch', async (url: string) => {

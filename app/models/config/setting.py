@@ -115,8 +115,30 @@ class GlobalConfig(DomainEntry):
             le=9999,
             description="下载缓存容量上限（MB），超限时仅回收零引用文件",
         )
+        baseline_cache_mb: int = Field(
+            default=2048,
+            ge=256,
+            le=16384,
+            description="共享增量基线缓存容量上限（MB），支持 stable 基线保护",
+        )
         attempts: int = Field(default=3, ge=1, description="网络失败最大尝试次数")
         retry_delay: float = Field(default=1, ge=0, description="下载重试退避初始秒数")
+        prefetch_max_running: int = Field(
+            default=2,
+            ge=1,
+            le=8,
+            description="后台预下载最大并发槽位",
+        )
+        prefetch_rate_limit_enabled: bool = Field(
+            default=True,
+            description="是否启用后台预下载限速，避免游戏期间抢占带宽",
+        )
+        prefetch_rate_limit_kbps: int = Field(
+            default=1024,
+            ge=0,
+            le=1048576,
+            description="后台预下载限速（KB/s，默认 1024 即 1 MB/s，0 表示不限速）",
+        )
 
     class UvFields(ConfigGroup):
         resolution_cache: Annotated[bool, ui(visibility=UiVisibility.HIDE)] = Field(
@@ -181,7 +203,7 @@ class GlobalConfig(DomainEntry):
 
         ShareAppearanceUploads: Annotated[JsonDictString, TaskField.HOST] = Field(
             default_factory=lambda: "{}",
-            description="分享站外观上传记录：{用户名: {外观 ID: {fileId, fileKey, displayName, updatedAt}}}",
+            description="AUTO-MAS 数据中心外观上传记录：{用户名: {外观 ID: {fileId, fileKey, displayName, updatedAt}}}",
         )
 
     Data: Annotated[DataFields, ui(visibility=UiVisibility.HIDE)] = Field(
@@ -228,6 +250,9 @@ class GlobalConfig(DomainEntry):
     ] = Field(default_factory=WindowsCredentialFields, repr=False)
 
     class DesktopSessionFields(ConfigGroup):
+        SuppressStartupApps: bool = Field(
+            default=False, description="新建桌面分身时临时抑制当前用户的部分自启应用"
+        )
         Targets: Annotated[
             list[DesktopSessionTargetId], ui(visibility=UiVisibility.HIDE)
         ] = Field(

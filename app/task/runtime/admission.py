@@ -19,13 +19,14 @@ if TYPE_CHECKING:
     from app.plugin.base.script import ScriptTypeDecl
 
 ExecutionSessionReason = Literal[
-    "unsupported_config", "plugin_unavailable", "invalid_device"
+    "unsupported_config", "plugin_unsupported", "plugin_unavailable", "invalid_device"
 ]
+CONFIRMABLE_REASONS = ("unsupported_config", "plugin_unsupported")
 CHILD = ExecutionSessionSpec(kind="child_session")
 
 
 def remote_reason(
-    entry: ScriptEntry, decl: ScriptTypeDecl
+    entry: ScriptEntry, decl: ScriptTypeDecl, session: ExecutionSessionSpec
 ) -> ExecutionSessionReason | None:
     """调用方已持有适配器调用门。仅检查托管，账号覆写等 L3 选中并锁定后再验证。"""
     try:
@@ -39,6 +40,8 @@ def remote_reason(
         return "plugin_unavailable"
     if TaskMode.AUTO_PROXY not in decl.supported_modes:
         return "unsupported_config"
+    if session.kind in (decl.unsupported_execution_sessions or ()):
+        return "plugin_unsupported"
     return None
 
 
@@ -55,7 +58,7 @@ def query_task_reason(
         return "unsupported_config"
     try:
         with Plugin.execution_adapter(entry) as (decl, _):
-            return remote_reason(entry, decl)
+            return remote_reason(entry, decl, session)
     except (PluginBusyError, PluginPrecheckError):
         return "plugin_unavailable"
 
@@ -63,6 +66,8 @@ def query_task_reason(
 def reason_message(reason: ExecutionSessionReason) -> str:
     if reason == "invalid_device":
         return "目标执行会话需要有效的客户端游戏和设备（invalid_device）"
+    if reason == "plugin_unsupported":
+        return f"当前插件不支持目标执行会话（{reason}）"
     if reason == "unsupported_config":
         return f"当前配置不支持目标执行会话（{reason}）"
     return f"托管插件当前不可用，请检查插件状态和日志后重试（{reason}）"

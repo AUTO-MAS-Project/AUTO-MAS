@@ -34,6 +34,38 @@ function mountForm(
     AInputPassword: 'input',
     ASelect: 'select',
   })
+  view.app.component(
+    'ASwitch',
+    defineComponent({
+      props: {
+        checked: { type: Boolean, default: false },
+        disabled: { type: Boolean, default: false },
+        checkedChildren: { type: String, default: undefined },
+        unCheckedChildren: { type: String, default: undefined },
+      },
+      emits: ['change', 'update:checked'],
+      setup(props, { attrs, emit }) {
+        return () =>
+          h(
+            'button',
+            {
+              ...attrs,
+              type: 'button',
+              role: 'switch',
+              'aria-checked': props.checked,
+              disabled: props.disabled,
+              onClick: () => {
+                if (props.disabled) return
+                const next = !props.checked
+                emit('update:checked', next)
+                emit('change', next)
+              },
+            },
+            props.checked ? props.checkedChildren : props.unCheckedChildren
+          )
+      },
+    })
+  )
   view.app.use(VueQueryPlugin, { queryClient: client }).use(
     createI18n({
       legacy: false,
@@ -211,12 +243,12 @@ describe('插件声明式表格与字段反馈', () => {
       client
     )
     const toggle = () =>
-      view.all().find(node => node.tag === 'button' && 'aria-pressed' in node.props)!
+      view.all().find(node => node.props.role === 'switch')!
     try {
-      expect(toggle().props['aria-pressed']).toBe(false)
+      expect(toggle().props['aria-checked']).toBe(false)
       await fire(toggle(), 'onClick')
       expect(values.options.enabled).toBe(true)
-      expect(toggle().props['aria-pressed']).toBe(true)
+      expect(toggle().props['aria-checked']).toBe(true)
       expect(commit).toHaveBeenCalledWith('options', 'enabled')
       disabled.value = true
       await nextTick()
@@ -276,11 +308,44 @@ describe('插件声明式表格与字段反馈', () => {
       })
     )
     view.mount()
-    const field = (name: string) => view.all().find(el => el.props['aria-label'] === name)!
+    const field = (name: string) => {
+      const input = view
+        .all()
+        .find(el => el.props['aria-label'] === name && el.props.role === 'spinbutton')!
+      return (
+        view
+          .all()
+          .find(
+            el =>
+              String(el.props.class ?? '').includes('ant-input-number-group-wrapper') &&
+              view.all(el).includes(input)
+          ) ??
+        view
+          .all()
+          .find(
+            el =>
+              String(el.props.class ?? '').split(/\s+/).includes('ant-input-number') &&
+              view.all(el).includes(input)
+          ) ??
+        input
+      )
+    }
     const spinbutton = (name: string) =>
-      view.all(field(name)).find(el => el.props.role === 'spinbutton')!
-    const button = (name: string, label: string) =>
-      view.all(field(name)).find(el => el.tag === 'button' && el.props['aria-label'] === label)!
+      view.all().find(el => el.props['aria-label'] === name && el.props.role === 'spinbutton')!
+    const button = (name: string, label: string) => {
+      const dir = label === '增加' ? 'Increase Value' : 'Decrease Value'
+      return view
+        .all(field(name))
+        .find(el => el.props.role === 'button' && el.props['aria-label'] === dir)!
+    }
+    const step = async (name: string, label: string) => {
+      const inputNode = spinbutton(name) as unknown as { focus?: () => void }
+      inputNode.focus ??= () => {}
+      const up = label === '增加'
+      await fire(button(name, label), 'onMousedown', { preventDefault() {} })
+      // Keep event target consistent with InputNumber's step focus behavior
+      void up
+    }
     const daily = zhCN['core.edit.runsPerDayThis']
     const input = spinbutton(daily)
     try {
@@ -293,19 +358,19 @@ describe('插件声明式表格与字段反馈', () => {
       await fire(duration, 'onBlur', {})
       expect(view.text(field('duration'))).toContain('无限')
       expect(values.run?.duration).toBe(-1)
-      await fire(button('duration', '增加'), 'onClick')
+      await step('duration', '增加')
       expect(values.run?.duration).toBe(0)
       expect(view.text(field('duration'))).toContain('天')
       expect(view.text(field('duration'))).not.toContain('无限')
 
       expect(input.props.value).toBe('0')
       expect(view.text(field(daily))).toContain('不限制')
-      expect(button(daily, '减少').props.disabled).toBe(true)
+      expect(button(daily, '减少').props['aria-disabled']).toBe(true)
 
-      await fire(button(daily, '增加'), 'onClick')
+      await step(daily, '增加')
       expect(input.props.value).toBe('1')
       expect(view.text(field(daily))).toContain('次 / 天')
-      await fire(button(daily, '减少'), 'onClick')
+      await step(daily, '减少')
       expect(spinbutton(daily)).toBe(input)
       expect(input.props.value).toBe('0')
 
@@ -316,10 +381,10 @@ describe('插件声明式表格与字段反馈', () => {
       expect(values.run?.proxy_times_limit).toBe(3)
       expect(input.props.value).toBe('3')
 
-      await fire(button('Ratio', '增加'), 'onClick')
+      await step('Ratio', '增加')
       expect(values.run?.Ratio).toBe(0.3)
       expect(spinbutton('Ratio').props.value).toBe('0.3')
-      expect(button('Ratio', '增加').props.disabled).toBe(true)
+      expect(button('Ratio', '增加').props['aria-disabled']).toBe(true)
     } finally {
       view.app.unmount()
       client.clear()

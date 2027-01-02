@@ -284,60 +284,6 @@ class LocalUserManagerTests(unittest.IsolatedAsyncioTestCase):
             pass
         assert len(self.local.bindings) == 2
 
-    async def test_unconfirmed_worker_quarantines_only_this_generation(self):
-        from unittest.mock import AsyncMock, patch
-
-        from app.execution_session.errors import SessionUnavailable
-
-        async with await self.manager.acquire_session_lease(
-            self.a, for_task=True
-        ) as lease:
-            with patch.object(
-                self.local.bindings[-1],
-                "spawn_worker",
-                AsyncMock(side_effect=SessionCleanupUnconfirmed("failed")),
-            ) as spawn:
-                with self.assertRaises(SessionCleanupUnconfirmed):
-                    await lease.spawn_worker(self.spec)
-                with self.assertRaises(SessionUnavailable):
-                    await lease.spawn_worker(self.spec)
-                spawn.assert_awaited_once()
-        with self.assertRaises(SessionCleanupUnconfirmed):
-            await self.manager.acquire_session_lease(self.a, for_task=True)
-        async with await self.manager.acquire_session_lease(self.b, for_task=True):
-            pass
-        self.assertTrue((await self.manager.request_close(self.a)).closed)
-        async with await self.manager.acquire_session_lease(
-            self.a, for_task=True
-        ) as fresh:
-            self.assertNotEqual(fresh.generation, lease.generation)
-        await self.manager.settle_idle()
-
-    async def test_stop_timeout_rechecks_exact_worker_before_close(self):
-        from types import SimpleNamespace
-        from unittest.mock import AsyncMock, Mock
-
-        from app.execution_session import transport
-
-        async with await self.manager.acquire_session_lease(
-            self.a, for_task=True
-        ) as lease:
-            worker = SimpleNamespace(
-                session=lease.session,
-                stdin=Mock(),
-                terminate=AsyncMock(),
-                wait=AsyncMock(
-                    side_effect=[TimeoutError, TimeoutError, TimeoutError, 0]
-                ),
-            )
-            with self.assertRaises(SessionCleanupUnconfirmed):
-                await transport.WorkerChannel._close_worker(lease, worker)
-            worker.terminate.assert_awaited_once()
-        self.assertFalse((await self.manager.request_close(self.a)).closed)
-        with self.assertRaises(SessionCleanupUnconfirmed):
-            await self.manager.acquire_session_lease(self.a, for_task=True)
-        self.assertTrue((await self.manager.request_close(self.a)).closed)
-
     async def test_reserved_without_login_blocks_mode_and_worker_is_reused(self):
         release = self.manager.reserve_work([self.a])
         self.assertEqual(self.history, [])

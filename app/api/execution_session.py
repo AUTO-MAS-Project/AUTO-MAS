@@ -58,8 +58,8 @@ async def execution_session_options(
                 )
                 if capability == "unsupported_config":
                     reason = "unsupported"
-                elif capability == "invalid_device":
-                    reason = "invalid_device"
+                elif capability in ("invalid_device", "plugin_unsupported"):
+                    reason = capability
                 elif capability is not None:
                     reason = "unavailable"
         reasons[option.value] = reason

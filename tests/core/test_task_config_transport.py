@@ -540,6 +540,66 @@ async def test_partial_update_transfers_only_changed_data_and_preserves_host_col
 
 
 @pytest.mark.asyncio
+async def test_validated_cold_update_detects_in_place_mutable_changes(config_loopback):
+    class Meta(BaseModel):
+        label: str
+
+    class OptionsGroup(ConfigGroup):
+        params: dict[str, int] = Field(default_factory=dict)
+        items: list[int] = Field(default_factory=list)
+        meta: Meta = Field(default_factory=lambda: Meta(label="initial"))
+
+    class Owner(UserEntry):
+        options: OptionsGroup = Field(default_factory=OptionsGroup)
+
+    class Tasks(ScriptEntry):
+        users: ConfigCollection[Owner] = collection(Owner)
+
+    task, entry, script, runner = await make_runner(Tasks, Owner)
+    user = script.user_list[0]
+    original = entry.users[user.info.user_id]
+    accounts = Accounts(config_loopback(Framed(runner), runner), Owner)
+    async with accounts.open(user) as remote:
+        patch = remote.validate_update(
+            {
+                "options": {
+                    "params": {"count": 1},
+                    "items": [1],
+                    "meta": {"label": "before"},
+                }
+            }
+        )
+        patch.options.params["count"] = 2
+        patch.options.items.append(2)
+        patch.options.meta.label = "after"
+        await remote.update(patch)
+        assert original.options.params == {"count": 2}
+        assert original.options.items == [1, 2]
+        assert original.options.meta.label == "after"
+
+        # 同一份输入改回校验时的值，也应覆盖上次提交。
+        patch.options.params["count"] = 1
+        patch.options.items.append(3)
+        assert patch.options.model_dump()["items"] == [1, 2, 3]
+        await remote.update(patch)
+        assert original.options.params == {"count": 1}
+        assert original.options.items == [1, 2, 3]
+        patch.options.params["count"] = 4
+        patch.options.items = [5]
+        await remote.update(patch)
+        assert original.options.params == {"count": 4}
+        assert original.options.items == [5]
+
+        # 未传字段只有在调用者明确选中后才加入写入集合。
+        partial = remote.validate_update({"options": {"items": []}})
+        partial.options.params["count"] = 6
+        partial.options.model_fields_set.add("params")
+        await remote.update(partial)
+        assert original.options.params == {"count": 6}
+    assert task is script.task_info
+
+
+@pytest.mark.asyncio
 async def test_cold_handle_retires_on_gc_and_survives_copy(config_loopback):
     import gc
 

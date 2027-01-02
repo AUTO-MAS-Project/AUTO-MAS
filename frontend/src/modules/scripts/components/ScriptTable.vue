@@ -263,7 +263,6 @@ const handleCardAction = (action: ScriptCardAction, script: ScriptListItem) => {
   }
 }
 </script>
-<style scoped src="@/modules/scripts/components/scriptListDrag.css"></style>
 <style scoped>
 .users-load-error {
   margin: 16px 24px;
@@ -284,81 +283,62 @@ const handleCardAction = (action: ScriptCardAction, script: ScriptListItem) => {
   cursor: auto;
 }
 
-.script-ghost {
-  opacity: 0 !important;
-  background: transparent !important;
-  border-color: transparent !important;
-  box-shadow: none !important;
-}
-
-.script-chosen {
-  cursor: move !important;
-}
-
-.script-drag {
-  transform: rotate(2deg);
-  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.2);
-  z-index: 1000;
-  opacity: 1 !important;
-  cursor: all-scroll !important;
-}
-
-.script-drag .script-card {
-  opacity: 1 !important;
-  transition: none !important;
-}
-
 .users-list {
   width: 100%;
 }
 
+/* 拖动中隐藏原位占位项；拖动副本仍需可见。 */
+.script-ghost,
 .user-ghost {
   opacity: 0 !important;
-  background: transparent !important;
-  border-color: transparent !important;
-  box-shadow: none !important;
 }
 
+.script-chosen,
 .user-chosen {
-  cursor: move !important;
-  background: var(--ant-color-primary-bg) !important;
+  cursor: move;
+}
+
+.user-chosen,
+.user-drag:hover {
+  background: var(--ant-color-primary-bg);
+}
+
+.script-drag,
+.user-drag {
+  opacity: 1 !important;
+  cursor: grabbing;
+  box-shadow: var(--ant-box-shadow-secondary);
+}
+
+.script-drag {
+  transform: rotate(2deg);
+  z-index: 1000;
+}
+
+.script-drag .script-card {
+  transition: none;
 }
 
 .user-drag {
   transform: rotate(1deg);
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.15);
+  background: var(--ant-color-bg-container);
   z-index: 999;
-  background: var(--ant-color-bg-container) !important;
-  opacity: 1 !important;
-  cursor: all-scroll !important;
-}
-.script-ghost .script-card:hover,
-.script-drag .script-card:hover {
-  transform: none !important;
-  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.2) !important;
 }
 
-.user-ghost:hover,
-.user-drag:hover {
-  background: var(--ant-color-primary-bg) !important;
-}
 .script-card {
   overflow: hidden;
   height: 100%;
   display: flex;
   flex-direction: column;
-}
-
-.script-card.app-page-surface:is(:hover, :has(:focus-visible), :has(.ant-dropdown-open)) {
-  border-color: var(--ant-color-primary);
-}
-
-.script-card {
   transition:
     background-color 0.2s ease,
     backdrop-filter 0.2s ease,
     box-shadow 0.2s ease,
     border-color 0.2s ease;
+}
+
+.script-card.app-page-surface:is(:hover, :has(:focus-visible), :has(.ant-dropdown-open)) {
+  border-color: var(--ant-color-primary);
 }
 
 /* 带背景图的外观下，没被鼠标指着、里面也没有键盘焦点和展开菜单的托管卡片几乎透明，

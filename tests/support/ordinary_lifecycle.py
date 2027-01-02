@@ -1,8 +1,8 @@
-"""记录普通 SDK 生命周期和业务数据，不依赖执行位置。"""
+"""记录普通 SDK 生命周期、实际执行位置和业务数据。"""
 
 from typing import Any
 
-from auto_mas_core import ConfigGroup, TaskMode
+from auto_mas_core import ConfigGroup, TaskMode, current_execution_session
 from auto_mas_core.adapters.script import ScriptAdapterPlugin, ScriptTypeDecl
 from pydantic import ConfigDict, Field
 
@@ -27,6 +27,7 @@ class Worker(DemoWorker):
         self.expander.trace.append("L4.prepare")
 
     async def main_logic(self):
+        self.expander.sessions.append(current_execution_session())
         self.expander.trace.append("L4.main_logic")
         await super().main_logic()
 
@@ -36,6 +37,7 @@ class Worker(DemoWorker):
 
 class Expander(DemoExpander):
     async def check(self):
+        self.sessions = [current_execution_session()]
         self.trace = ["L3.check"]
 
     async def prepare(self):
@@ -48,7 +50,12 @@ class Expander(DemoExpander):
     async def finish(self):
         self.trace.append("L3.finish")
         data = self.script_config.data
-        data.params = {**data.params, "trace": self.trace, "code": data.code}
+        data.params = {
+            **data.params,
+            "trace": self.trace,
+            "code": data.code,
+            "sessions": [*self.sessions, current_execution_session()],
+        }
         await self.script_config.commit()
 
 

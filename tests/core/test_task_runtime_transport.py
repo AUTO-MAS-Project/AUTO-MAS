@@ -86,6 +86,20 @@ async def test_declared_service_config_cannot_fall_back_to_defaults():
         )
 
 
+@pytest.mark.parametrize(
+    "source, name",
+    [({}, "setting_view"), ({"setting_view": {"tree": {}}}, "setting_view")],
+)
+def test_worker_requires_host_issued_configuration_views(source, name):
+    from app.task.runtime.worker import _required_view
+
+    with pytest.raises(SessionUnsupported, match="宿主未提供配置租约"):
+        _required_view(source, name)
+
+    view = {"lease": "host-lease", "tree": {}}
+    assert _required_view({name: view}, name) is view
+
+
 def test_scalar_tags_preserve_types_and_literal_user_tags():
     from datetime import UTC, date, datetime, time, timedelta
     from decimal import Decimal

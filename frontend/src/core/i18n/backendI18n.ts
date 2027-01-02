@@ -106,16 +106,18 @@ export const useBackendI18nStore = defineStore('backend-i18n', () => {
             ...(ready.value ? fallbackLocales(i18n.global.locale.value) : []),
           ]),
         ]
+        // 只在首次进入时重取失联的资源，切换后端或取消进入会使旧请求失效。
+        const canRetry = () => isCurrent() && loading.value && !ready.value
         let mismatchedBatches = 0
         while (isCurrent()) {
           const epoch = resourceEpoch
-          const state = await api.getLocales()
+          const state = await api.getLocales(canRetry)
           if (!isCurrent()) return false
           const available = new Set<string>(state.available)
           if (!state.revision || required.some(item => !available.has(item))) {
             throw new Error(t('bootstrap.i18n.unavailable'))
           }
-          const responses = await Promise.all(required.map(item => api.getMessages(item)))
+          const responses = await Promise.all(required.map(item => api.getMessages(item, canRetry)))
           if (!isCurrent()) return false
           // 旧响应虽自洽，也不能吞掉在途期间收到的失效通知；
           // 沿同一目标语言的等待链重新读取，多个通知合并到下一批。

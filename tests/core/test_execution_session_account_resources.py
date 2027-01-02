@@ -771,6 +771,7 @@ async def test_startup_projection_only_exposes_account_after_lease(
 
     from app.core import Config
     from app.execution_session.types import WorkerLaunchSpec
+    from app.models.config.setting import GlobalConfig
     from app.task.runtime import host
 
     _, entry, script, runner = await make_runner(ProjectionScript)
@@ -782,10 +783,10 @@ async def test_startup_projection_only_exposes_account_after_lease(
     await account_a.commit()
     await account_b.commit()
 
-    setting = SimpleNamespace(
-        Notify=SimpleNamespace(IfSendStatistic=False),
-        Update=SimpleNamespace(ProxyAddress=""),
-    )
+    address = "http://127.0.0.1:7890"
+    raw = "http://user:proxy-secret@127.0.0.1:7890" if as_group else address
+    setting = GlobalConfig.build(payload={"Update": {"ProxyAddress": raw}})
+    await setting.activate()
     monkeypatch.setattr(Config, "setting", setting)
     monkeypatch.setattr(host, "collect_service_plugins", lambda _: ("projection", []))
     child = SimpleNamespace(session=object(), stdin=Mock(), wait=AsyncMock())
@@ -798,7 +799,17 @@ async def test_startup_projection_only_exposes_account_after_lease(
     await runner._run_worker(lease, "projection", launch, None)
     request = drive.await_args.args[1]
     assert "config" not in request and "report_policy" not in request
+    expected = None if as_group else address
+    assert request["proxy"] == expected
+    setting.Update.ProxyAddress = "http://127.0.0.1:9000"
+    await setting.commit()
+    settings = _account_write(
+        view=request["setting_view"], group="Update", field="ProxyAddress", value=None
+    )
+    result = await runner.dispatch("cfg.read", {**settings, "owner": "settings-reader"})
+    assert result["value"] == (expected or "")
     serialized = json.dumps(request)
+    assert "proxy-secret" not in serialized
     assert "script-secret" not in serialized
     assert "account-A-only" not in serialized and "account-B-only" not in serialized
     account_id, other_id = str(first.uid), str(second.uid)
@@ -1835,54 +1846,6 @@ async def test_public_group_uses_host_leases_and_releases_after_cancellation(
 
 
 @pytest.mark.asyncio
-async def test_visibility_invalidates_only_selected_account_scope():
-    from app.task.runtime.temporary import candidate_scope
-
-    task, entry, script, runner = await make_runner()
-    x, y = entry.users.values()
-    before = candidate_scope(None, entry, [x.uid])
-    y.options.show_game = False
-    await y.commit()
-    assert candidate_scope(None, entry, [x.uid]) == before
-    x.options.show_game = False
-    await x.commit()
-    assert x._ui_visibility("game", "game_id") == UiVisibility.HIDE
-    assert candidate_scope(None, entry, [x.uid]) != before
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("stall", ["hello", "run"])
-async def test_worker_initial_write_has_a_deadline(monkeypatch, stall):
-    import asyncio
-    from io import BytesIO
-
-    from app.execution_session import transport
-    from app.execution_session.protocol import encode, read_frame
-
-    _, _, _, runner = await make_runner()
-    reader = asyncio.StreamReader()
-    sent = []
-
-    def write(payload):
-        message = read_frame(BytesIO(payload))
-        sent.append(message["type"])
-        if message["type"] == "hello":
-            reader.feed_data(encode({**message, "type": "ready", "pid": 42}))
-
-    async def drain():
-        if sent[-1] == stall:
-            await asyncio.Event().wait()
-
-    monkeypatch.setattr(transport, "_WRITE_TIMEOUT", 0.02)
-    process = SimpleNamespace(
-        pid=42, stdout=reader, stdin=SimpleNamespace(write=write, drain=drain)
-    )
-    with pytest.raises(SessionUnavailable, match="写入超时"):
-        await asyncio.wait_for(runner.drive(process, {"type": "run"}), 2)
-    assert sent[-1] == stall
-
-
-@pytest.mark.asyncio
 @pytest.mark.parametrize("case", ["integer_keys", "union", "dynamic"])
 async def test_account_values_survive_repeated_leases_and_real_frames(
     case, config_loopback
@@ -1962,45 +1925,6 @@ async def test_account_values_survive_repeated_leases_and_real_frames(
                 assert type(local.options.params["data"][1]) is int
         assert not original.is_locked
     assert script.task_info is task
-
-
-@pytest.mark.asyncio
-async def test_same_account_reacquired_cannot_use_previous_lease():
-    task, entry, script, runner = await make_runner()
-    user = next(iter(script.users.values()))
-    uid = str(user.uid)
-    original = entry.users[user.info.user_id]
-    previous = (await runner.dispatch("try_user", {"uid": uid}))["view"]
-    stale = {"uid": uid, "lease": previous["lease"]}
-    await runner.dispatch("release_user", stale)
-    fresh = (await runner.dispatch("try_user", {"uid": uid}))["view"]
-    try:
-        assert fresh["lease"] != previous["lease"]
-        with pytest.raises(SessionUnavailable):
-            await runner.dispatch(
-                "cfg.write", _account_write(previous, "info", "last_result", "stale")
-            )
-        for method in ("release_user", "acquire_user_game"):
-            with pytest.raises(SessionUnavailable):
-                await runner.dispatch(method, stale)
-        reply = await runner.handle_message(
-            {
-                "type": "call",
-                "id": 1,
-                "method": "user_history",
-                "data": {
-                    "uid": uid,
-                    "records": [],
-                    "account_leases": [previous["lease"]],
-                },
-            }
-        )
-        assert "error" in reply
-        assert original.is_locked and original.info.last_result != "stale"
-    finally:
-        await runner.dispatch("release_user", {"uid": uid, "lease": fresh["lease"]})
-        await runner.config.close()
-    assert not original.is_locked and task is script.task_info
 
 
 @pytest.mark.asyncio

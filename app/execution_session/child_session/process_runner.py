@@ -8,10 +8,12 @@ import time
 from collections.abc import Awaitable, Callable, Mapping
 from contextlib import closing, suppress
 from contextvars import ContextVar
+from functools import partial
 from pathlib import Path
 from typing import NamedTuple
 from uuid import uuid4
 
+import pythoncom
 import win32api
 import win32con
 import win32event
@@ -22,7 +24,6 @@ from pywintypes import error as Win32Error
 from app.execution_session.child_session.target import DesktopProcessTarget
 from app.utils import get_logger
 
-from ..errors import SessionCleanupUnconfirmed
 from .credentials import current_identity
 from .diagnostics import DesktopLog, error_fields
 from .launcher import (
@@ -31,10 +32,9 @@ from .launcher import (
     message_chunks,
     read_chunk,
     run_executor,
-    schedule_executor,
     write_chunk,
 )
-from .scheduler_cleanup import finish_cleanup, finish_cleanup_async, remove_registration
+from .scheduler import ScheduledExecutor
 
 _action_lock = asyncio.Lock()
 _action_callback = ContextVar("desktop_action_callback", default=False)
@@ -615,25 +615,26 @@ async def _launch(
     root_handle = None
     job_handle = None
     stop_root_only = request.get("stop_root_only", False)
+    owned = False
     request_sent = False
-    rollback_after_worker = False
+    scheduler = ScheduledExecutor(log)
     stage = "schedule"
     try:
         log("schedule_start")
-        registration = await schedule_executor(
-            lambda: run_executor(
-                desktop.session_id,
-                source=desktop.source,
-                root=desktop.root,
-                account=current_identity()[0],
-                pipe_name=name,
-                worker_module=worker_module,
-                log=log,
-            )
-        )
-        deadline = time.monotonic() + 30
-        launch_error = None
         try:
+            await scheduler.start(
+                partial(
+                    run_executor,
+                    desktop.session_id,
+                    source=desktop.source,
+                    root=desktop.root,
+                    account=current_identity()[0],
+                    pipe_name=name,
+                    worker_module=worker_module,
+                    log=log,
+                )
+            )
+            deadline = time.monotonic() + 30
             stage = "pipe_connect"
             log("pipe_wait")
             while True:
@@ -711,28 +712,9 @@ async def _launch(
                     win32con.DUPLICATE_SAME_ACCESS,
                 )
                 await _write(pipe, {"rootHandleReceived": True}, deadline=deadline)
-        except BaseException as error:
-            launch_error = error
-            raise
         finally:
-            try:
-                if launch_error is not None and worker is not None:
-                    # 已取得内核句柄，先沿现有清理路径确认目标退出，再移除唯一注册。
-                    rollback_after_worker = True
-                else:
-                    if launch_error is None:
-                        await finish_cleanup(
-                            lambda: remove_registration(registration.name)
-                        )
-                    else:
-                        await finish_cleanup(registration.rollback)
-                    log("scheduled_task_removed")
-            except Exception as cleanup_error:
-                log("scheduler_cleanup_failed", **error_fields(cleanup_error))
-                stage = "scheduler_cleanup"
-                raise SessionCleanupUnconfirmed(
-                    "local_worker_start_cleanup_unverified"
-                ) from (launch_error or cleanup_error)
+            with suppress(pythoncom.com_error):
+                await scheduler.close()
         process = DesktopProcess(
             int(result["pid"]),
             pipe,
@@ -752,11 +734,13 @@ async def _launch(
         )
         log.context["rootPid"] = process.pid
         log("executor_ready")
+        owned = True
         return process
-    except BaseException as failure:
-        log("launch_failed", stage=stage, **error_fields(failure))
-
-        async def release_failed_launch() -> None:
+    except BaseException as exc:
+        log("launch_failed", stage=stage, **error_fields(exc))
+        raise
+    finally:
+        if not owned:
             try:
                 if (
                     worker is not None
@@ -778,16 +762,9 @@ async def _launch(
                             await asyncio.to_thread(_finish_worker, worker, root_handle)
                             if job_handle is not None:
                                 await asyncio.to_thread(_stop_job, job_handle)
-                            if rollback_after_worker:
-                                await finish_cleanup(registration.rollback)
-                                log("scheduled_task_removed")
                             log("launch_cleanup_confirmed")
                         except BaseException as exc:
                             log("launch_cleanup_failed", **error_fields(exc))
-                            if rollback_after_worker:
-                                raise SessionCleanupUnconfirmed(
-                                    "local_worker_start_cleanup_unverified"
-                                ) from exc
                             raise
                         finally:
                             with _executors_lock:
@@ -797,6 +774,3 @@ async def _launch(
                                 if job_handle is not None:
                                     job_handle.Close()
                                 worker.Close()
-
-        await finish_cleanup_async(release_failed_launch(), failure=failure)
-        raise

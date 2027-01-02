@@ -344,8 +344,6 @@ class PreviewRequest(BaseModel, extra="forbid"):
 
 
 class AttachPreview(PreviewRequest):
-    resumeFrom: UUID | None = None
-    existingOnly: bool = False
     hwnd: str = Field(pattern=r"^[1-9][0-9]{0,19}$")
     parentPid: int = Field(gt=0, le=0x7FFFFFFF)
     resolution: Literal["1080p", "1440p", "primary"] = "1080p"
@@ -371,8 +369,6 @@ async def attach(view: AttachPreview, request: Request) -> dict[str, Any]:
                 view.requestId,
                 PreviewWindow(view.hwnd, view.parentPid, width, height),
                 stop,
-                resume_from=view.resumeFrom,
-                existing_only=view.existingOnly,
             )
         return {**_snapshot(), "size": [width, height]}
     except asyncio.CancelledError:

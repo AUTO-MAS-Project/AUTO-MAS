@@ -178,8 +178,7 @@ const handleCancel = async () => {
   color: var(--ant-color-primary);
   line-height: 1;
   margin-right: 8px;
-  font-variant-numeric: tabular-nums;
-  font-family: var(--app-font-mono);
+  font-family: 'SF Mono', 'Monaco', 'Inconsolata', 'Roboto Mono', monospace;
 }
 
 .countdown-unit {

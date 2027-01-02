@@ -124,7 +124,6 @@ class PreviewReparentUnconfirmed(RuntimeError):
 class RdpViewer:
     # Retain both original process witnesses after a partial native reparent.
     _unconfirmed_owner: tuple[int, Any] | None = None
-    _window_state_confirmed = True
 
     def __init__(
         self,
@@ -354,7 +353,7 @@ class RdpViewer:
             if self.window_state == "visible":
                 self.position(bounds)
             else:
-                self.set_window_state("visible", attaching=True)
+                self.set_window_state("visible")
         except BaseException:
             self.owner, self.bounds, self.window_state, self.owner_process = previous
             self._unconfirmed_owner = (owner, next_process)
@@ -393,7 +392,6 @@ class RdpViewer:
         if old_gone:
             self.owner = self.owner_process = self.attachment_id = None
             self.window_state = "hidden"
-        self._window_state_confirmed = True
         self._unconfirmed_owner = None
         pending[1].Close()
 
@@ -466,15 +464,12 @@ class RdpViewer:
         ):
             raise RuntimeError("proxy_parking_failed")
 
-    def set_window_state(self, state: str, *, attaching: bool = False) -> None:
+    def set_window_state(self, state: str) -> None:
         if self.owner is None and state != "hidden":
             return
-        if state == self.window_state and self._window_state_confirmed:
+        if state == self.window_state:
             return
         previous = self.window_state
-        # A failed rollback invalidates both the cached state and parent relation.
-        if not self._window_state_confirmed:
-            self._embed(state == "visible", force=True)
         self.window_state = state
         try:
             if state == "visible":
@@ -488,21 +483,10 @@ class RdpViewer:
                 self._park()
         except (OSError, RuntimeError):
             self.window_state = previous
-            if attaching:
-                # attach() owns rollback to the previous HWND and its process handle.
-                raise
-            self._window_state_confirmed = False
-            # SetParent may already have succeeded when positioning failed.
-            # Restore the actual carrier before acknowledging its previous state.
-            self._embed(previous == "visible", force=True)
             if previous == "visible":
+                self._embed(True)
                 self.position(self.bounds)
-                self.show(self.preview, SW_SHOW_NOACTIVATE)
-            else:
-                self._park()
-            self._window_state_confirmed = True
             raise
-        self._window_state_confirmed = True
         self.report("window", state=state, bounds=self.bounds)
 
     def sample_input(self) -> None:

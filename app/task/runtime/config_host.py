@@ -37,8 +37,10 @@ from .config_methods import COLLECTION_METHODS, TRANSACTION_SERVICES
 from .config_view import Lease, _copy_cold
 from .config_wire import (
     declared_entry,
+    encode_update,
     pack,
     pack_error,
+    restore_update,
     type_key,
     unpack,
     unpack_error,
@@ -776,6 +778,8 @@ class _Owner:
         if isinstance(lease.root, TaskItem):
             raise SessionUnavailable("父任务调度状态只允许读取")
         node = lease.resolve(data["node"], scope)
+        if data["node"] in lease.cold:
+            raise SessionUnavailable("校验结果只能作为更新输入")
         if method == "cfg.subscribe":
             if data["guard"]:
                 self._subscribe_guard(lease, node, data)
@@ -858,33 +862,39 @@ class _Owner:
                     mirror.check_field(node, group, key, value)
                 destination = lease.target(node, data)
                 setattr(destination.__dict__[group], key, value)
-                if lease.is_cold(node):
-                    return lease.fields_set(node)
                 return
             if method == "cfg.validate_update":
                 lease.retire_cold(data.get("released", ()))
-                raw = unpack(data["input"], type(node))
-                call = _arguments(node.validate_update, data, scope, raw)
-                other = node.validate_update(*call.args, **call.kwargs)
-                lease.check_fields_set(other)
-                return lease.register_cold(other, node)
+                if "field" in data:
+                    # 对原校验结果的副本执行原生冷态赋值，成功后才签发新的引用。
+                    group, key = data["field"]
+                    spec = lease.spec(node=node, group=group, key=key)
+                    other = _update_input(lease=lease, node=node, data=data)
+                    setattr(
+                        other.__dict__[group],
+                        key,
+                        unpack(data["value"], spec.annotation),
+                    )
+                else:
+                    raw = unpack(data["input"], type(node))
+                    call = _arguments(node.validate_update, data, scope, raw)
+                    other = node.validate_update(*call.args, **call.kwargs)
+                result = encode_update(other, allowed=lease.fields(node))
+                ref = lease.handle(other)
+                lease.cold[ref] = node
+                return {"ref": ref, "uid": str(other.uid), **result}
             if method == "cfg.update":
-                lease.retire_cold(data.get("released", ()))
-                other, cold_lease = _resolve_update_input(
-                    lease=lease, node=node, data=data, scope=scope
-                )
+                other = _update_input(lease=lease, node=node, data=data)
                 if lease.runtime:
                     mirror.check_update(node, other)
                 try:
                     return await _call_method(node.update, data, scope, other)
                 finally:
-                    # 覆写可原地修改输入对象。冷态句柄在宿主原地更新只需同步字段集；
-                    # 本地冷态输入只回传显式修改字段，不搬运无关配置。
+                    # 覆写可原地修改输入对象。即使随后提交失败，调用方也应看到这些修改。
                     if type(node).update is not ConfigEntry.update:
-                        if cold_lease is not None:
-                            reply["fields_set"] = cold_lease.fields_set(other)
-                        else:
-                            reply["patch"] = _pack_cold_patch(other, lease.fields(node))
+                        reply["argument"] = encode_update(
+                            other, allowed=lease.fields(node)
+                        )
         raise SessionUnavailable("不支持的配置操作")
 
 
@@ -921,57 +931,20 @@ def _arguments(
     return bound
 
 
-def _resolve_update_input(
-    *, lease: Lease, node: ConfigEntry, data: Frame, scope: list[Lease]
-) -> tuple[ConfigEntry, Lease | None]:
-    """冷态句柄直接复用宿主对象；本地冷态对象只还原显式修改字段。"""
+def _update_input(lease: Lease, node: ConfigEntry, data: Frame) -> ConfigEntry:
+    """每次操作使用独立分组和显式字段集，保留原节点的校验上下文。"""
     if data["entry_type"] != type_key(type(node)):
         raise TypeError("update 须为同类 Entry")
-    if (cold_node := data.get("cold_node")) is not None:
-        cold_lease_key = data.get("cold_lease")
-        cold_lease = next((item for item in scope if item.key == cold_lease_key), None)
-        if cold_lease is None:
-            raise SessionUnavailable("校验结果所属租约不在当前授权范围内")
-        source = cold_lease.resolve(cold_node, scope)
-        if not isinstance(source, ConfigEntry) or not cold_lease.is_cold(source):
-            raise SessionUnavailable("校验结果已失效")
-        if type(source) is not type(node):
-            raise TypeError("update 须为同类 Entry")
-        other = _copy_cold(source) if data.get("copied") else source
-        lease.sync_fields_set(other, data["fields_set"])
-        return other, cold_lease
-
-    patch: Frame = data.get("patch") or {}
-    allowed = lease.fields(node)
-    if any(
-        gname not in allowed or not set(values).issubset(allowed[gname])
-        for gname, values in patch.items()
-    ):
-        raise SessionUnavailable("不能访问该配置字段")
-    other = type(node).build()
-    other.model_fields_set.clear()
-    for gname in type(other)._cfg_group_fields:
-        other.__dict__[gname].model_fields_set.clear()
-    for gname, values in patch.items():
-        group = other.__dict__[gname]
-        other.model_fields_set.add(gname)
-        for fname, raw in values.items():
-            spec = type(group).model_fields[fname]
-            group.__dict__[fname] = unpack(raw, spec.annotation)
-            group.model_fields_set.add(fname)
-    return other, None
-
-
-def _pack_cold_patch(entry: ConfigEntry, allowed: dict) -> Frame:
-    patch: Frame = {}
-    for gname in entry.model_fields_set.intersection(allowed):
-        group = entry.__dict__[gname]
-        visible = allowed[gname]
-        patch[gname] = {
-            fname: pack(group.__dict__[fname])
-            for fname in group.model_fields_set.intersection(visible)
-        }
-    return patch
+    ref = data["ref"]
+    if ref is None:
+        other = type(node).build()
+    else:
+        source = lease.nodes.get(ref)
+        if lease.cold.get(ref) is not node or not isinstance(source, ConfigEntry):
+            raise SessionUnavailable("校验结果已失效或不属于目标节点")
+        other = _copy_cold(source)
+    restore_update(other, data, allowed=lease.fields(node))
+    return other
 
 
 def _effect(

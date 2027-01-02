@@ -14,7 +14,11 @@ from app.models.schema import TaskSelectionNode
 from app.models.script_access import script_users
 from app.models.task import TaskMode
 from app.task.runtime.admission import CHILD as CHILD
-from app.task.runtime.admission import ExecutionSessionReason, query_task_reason
+from app.task.runtime.admission import (
+    CONFIRMABLE_REASONS,
+    ExecutionSessionReason,
+    query_task_reason,
+)
 from app.task.selection import current_schedule_day, effective_queue_entries
 from app.task.user_expander import _automatic_task_config
 from app.utils.contracts.power import PowerSignal
@@ -26,28 +30,10 @@ class TemporaryPlanChanged(ValueError):
     """当前计划与用户查看的不一致，不能沿用旧的选择和确认。"""
 
 
-def _binding(entry: object) -> tuple[object, ...] | None:
-    from app.config import UiVisibility
-    from app.core import Config
-    from app.models.config.game_binding import GameBindingOwner
-
+def _binding(entry: object) -> tuple[str, str] | None:
     binding = getattr(entry, "game", None)
     if isinstance(binding, (GameBinding, AccountGameBinding)):
-        visible = (
-            not isinstance(entry, GameBindingOwner)
-            or entry._ui_visibility("game", "game_id") != UiVisibility.HIDE
-        )
-        ids = str(binding.game_id), str(binding.device_id), visible
-        if binding.game_id in ("-", "@parent"):
-            return ids
-        # 只记录当前对象身份，不读占用状态，也不为未筛选的账号预约设备。
-        game = Config.GameConfig.get(binding.game_id)
-        if game is None:
-            return ids
-        device = (
-            game.devices.get(binding.device_id) if binding.device_id != "-" else None
-        )
-        return (*ids, id(game), game.info.type, id(device))
+        return str(binding.game_id), str(binding.device_id)
     return None
 
 
@@ -92,7 +78,12 @@ class Candidate:
 def blocking_reason(rows: list[Candidate]) -> ExecutionSessionReason | None:
     """只有明确不支持的项可由用户确认分流。"""
     return next(
-        (r.reason for r in rows if r.reason not in (None, "unsupported_config")), None
+        (
+            r.reason
+            for r in rows
+            if r.reason is not None and r.reason not in CONFIRMABLE_REASONS
+        ),
+        None,
     )
 
 

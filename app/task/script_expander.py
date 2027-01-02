@@ -17,6 +17,7 @@ from app.core.ws import protocol
 from app.execution_session import WorkerLaunchSpec, sessions
 from app.execution_session.errors import SessionCleanupUnconfirmed
 from app.execution_session.protocol import STOP_GRACE_SECONDS
+from app.execution_session.services import bind_execution_session
 from app.models.config import ScriptEntry
 from app.models.schema import WSTaskCompletedData, WSTaskNoticeData, scheduler_tree
 from app.models.script_access import script_users
@@ -394,7 +395,7 @@ class ScriptExpander(TaskBase):
 
                     if lease is not None:
                         with Plugin.execution_adapter(entry) as (decl, module):
-                            if reason := remote_reason(entry, decl):
+                            if reason := remote_reason(entry, decl, target):
                                 raise ValueError(reason_message(reason))
                             paths = await self._prefetch.prepare(script, entry)
                             spec = WorkerLaunchSpec(
@@ -407,7 +408,7 @@ class ScriptExpander(TaskBase):
                             )
                             async with self._plugin_scope():
                                 # 下载期间游戏集合可独立变化，派发前再读一次。
-                                if reason := remote_reason(entry, decl):
+                                if reason := remote_reason(entry, decl, target):
                                     raise ValueError(reason_message(reason))
                                 await run_remote_script(
                                     lease,
@@ -432,6 +433,7 @@ class ScriptExpander(TaskBase):
                                     script, entry, declaration.expander_class
                                 )
                                 raise
+                    config_scope.enter_context(bind_execution_session(target.kind))
                     plugin = self.dispatcher.plugin_expander(
                         script, entry, device=self._device
                     )
