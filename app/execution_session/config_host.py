@@ -27,6 +27,7 @@ from app.config.core.remote import (
 )
 from app.config.fields import is_trigger_model_field
 from app.config.signals import CollectionAddArguments, ConfigEvent, FieldChangeEvent
+from app.models.config import ScriptEntry
 from app.models.task import TaskItem
 
 from . import mirror
@@ -784,6 +785,12 @@ class _Owner:
                 self._observe(node, data, lease)
             return True
         if method == "cfg.lock":
+            # 原生级联锁遍历完整子树，局部视图不能代替其他账号申请锁。
+            target = node.users if isinstance(node, ScriptEntry) else node
+            if data["cascade"] and not lease.complete(target, scope):
+                if data.get("try_only"):
+                    return None
+                raise SessionUnavailable("不能通过局部集合锁定未租用成员")
             if data.get("try_only"):
                 ticket = await node.try_lock_x(cascade=data["cascade"])
                 if ticket is None:
