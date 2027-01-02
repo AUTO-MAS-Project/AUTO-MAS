@@ -79,9 +79,9 @@ uv run --no-sync python -m pytest plugins/src_adapter/tests/ -v
 在主仓提交前运行：
 
 ```powershell
-uv run --no-sync python scripts/pr_check.py
+uv run --no-sync python scripts/ci_checks.py check
 # 纯文档 / Skill / 测试 / CI 改动使用：
-uv run --no-sync python scripts/pr_check.py --skip-changelog
+uv run --no-sync python scripts/ci_checks.py check --skip-changelog
 ```
 
 ### 2.5 发行件与旧档验收

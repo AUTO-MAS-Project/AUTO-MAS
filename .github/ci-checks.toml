@@ -1,8 +1,8 @@
 # AUTO-MAS CI 检查清单（单一真源）
 #
 # - GitHub Actions 工作流通过 `scripts/ci_checks.py run <ID>` 执行本表中的检查项。
-# - 本地检查通过 `scripts/ci_checks.py check`（或兼容入口 `scripts/pr_check.py`）读取本表。
-# - `tests/scripts/test_pr_check.py` 校验本表与 `.github/workflows/*.yml` 的双向一致性：
+# - 本地检查通过 `scripts/ci_checks.py check` 读取本表。
+# - `tests/scripts/test_ci_checks.py` 校验本表与 `.github/workflows/*.yml` 的双向一致性：
 #   新增或修改 PR 检查时，先更新本表，再在对应工作流中调用 `scripts/ci_checks.py run <ID>`。
 
 [meta]
@@ -207,7 +207,7 @@ command = [
 env = "python"
 tier = "full"
 # 宿主契约和插件包元数据是显式输入。其余路径默认执行，仅跳过下列文档和配置。
-# 工作流与清单的双向契约由 tests/scripts/test_pr_check.py 校验，工作流变更不得跳过。
+# 工作流与清单的双向契约由 tests/scripts/test_ci_checks.py 校验，工作流变更不得跳过。
 globs = ["frontend/src/plugin-panel/**", "plugins/*/README.md"]
 exclude_globs = [
   "frontend/src/plugin-panel/**/*.test.ts",

@@ -26,6 +26,6 @@ vp run audit:duplicates
 
 ## 治理后验证
 
-常规前端检查中，`scripts/pr_check.py` 会在根目录自动串联 `ELECTRON-BUILD-MAIN`、`VUE-TYPECHECK`、`FRONTEND-TEST`、`I18N-AUDIT` 与 `E2E-HARNESS`；Lint 与格式检查可在 `frontend/` 下单独运行 `vp check`（或 `vp lint`、`vp fmt --check`）。一次性探针规则同 [TESTING.md](TESTING.md)。
+常规前端检查中，`scripts/ci_checks.py check` 会在根目录自动串联 `ELECTRON-BUILD-MAIN`、`VUE-TYPECHECK`、`FRONTEND-TEST`、`I18N-AUDIT` 与 `E2E-HARNESS`；Lint 与格式检查可在 `frontend/` 下单独运行 `vp check`（或 `vp lint`、`vp fmt --check`）。一次性探针规则同 [TESTING.md](TESTING.md)。
 
 `vp run audit:i18n --check` 只检查宿主。`vp run audit:i18n:plugins --check` 额外读取已准备的配套 wheel，见[配套验收](../docs/plugin/testing-and-release.md)。

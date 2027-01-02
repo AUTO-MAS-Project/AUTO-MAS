@@ -1530,14 +1530,9 @@ export class BackendService {
         }
         logger.error(`Runtime 失败详情: ${rendered}`)
       }
-      const message = formatRuntimeStartErrorMessage(
-        reason.code,
-        reason.details,
-        reason.message
-      )
       return {
         success: false,
-        error: message,
+        error: reason.message,
         logs,
         code: reason.code,
         retryable: reason.retryable,

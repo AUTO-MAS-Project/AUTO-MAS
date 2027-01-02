@@ -2,17 +2,17 @@
 
 ## CI 检查真源与本地 PR 预检（`.github/ci-checks.toml` / `ci_checks.py`）
 
-所有 PR 检查项统一声明在 [`.github/ci-checks.toml`](../.github/ci-checks.toml) 中，由单一脚本 [`scripts/ci_checks.py`](ci_checks.py) 执行（`scripts/pr_check.py` 保留为兼容转发入口）。前端检查命令统一通过 `vp` 执行：
+所有 PR 检查项统一声明在 [`.github/ci-checks.toml`](../.github/ci-checks.toml) 中，由单一脚本 [`scripts/ci_checks.py`](ci_checks.py) 执行。前端检查命令统一通过 `vp` 执行：
 
 - GitHub Actions 各独立工作流通过 `scripts/ci_checks.py run <ID>` 执行表内检查；
-- 本地通过 `scripts/ci_checks.py check`（或 `scripts/pr_check.py`）按当前改动路径自动串联对应门禁；检查项分为 `fast`（秒级静态/规范/元数据）与 `full`（含完整单测与构建）两档；
-- `tests/scripts/test_pr_check.py` 校验检查表与 `.github/workflows/*.yml` 的双向一致性，防止两边漂移。
+- 本地通过 `scripts/ci_checks.py check` 按当前改动路径自动串联对应门禁；检查项分为 `fast`（秒级静态/规范/元数据）与 `full`（含完整单测与构建）两档；
+- `tests/scripts/test_ci_checks.py` 校验检查表与 `.github/workflows/*.yml` 的双向一致性，防止两边漂移。
 
 ```powershell
 python scripts/ci_checks.py list                                   # 列出全部 CI 检查项与档位
 python scripts/ci_checks.py run RUFF-F821                          # 按 ID 运行单条 CI 检查
 python scripts/ci_checks.py check --fast                           # 仅跑秒级检查
-python scripts/ci_checks.py check                                  # 按 diff 跑完整门禁（等同 pr_check.py）
+python scripts/ci_checks.py check                                  # 按 diff 跑完整门禁
 python scripts/ci_checks.py check --skip-changelog                 # 纯文档/测试/CI 改动
 python scripts/ci_checks.py check --all --dry-run                  # 查看全部本地门禁
 ```

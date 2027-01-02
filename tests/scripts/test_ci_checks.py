@@ -1,4 +1,4 @@
-"""CI 检查表（.github/ci-checks.toml）与 scripts/pr_check.py 双向契约测试。"""
+"""CI 检查表（.github/ci-checks.toml）与 scripts/ci_checks.py 双向契约测试。"""
 
 from __future__ import annotations
 
@@ -27,7 +27,6 @@ def _load_script_module(name: str):
 
 
 ci_checks = _load_script_module("ci_checks")
-pr_check = _load_script_module("pr_check")
 
 # 禁止在 PR 工作流 run 步骤里绕过 scripts/ci_checks.py 直接手写的检查命令
 BYPASS_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
@@ -93,7 +92,7 @@ def test_host_checks_do_not_require_adapter_packages(tmp_path: Path) -> None:
     """框架和词表检查不收集配套包，也不挂载已移除的插件合规门禁。"""
     gates = {
         gate.id: gate.command
-        for gate in pr_check.plan_gates(
+        for gate in ci_checks.plan_gates(
             ["app/plugin/openapi.py", "frontend/src/App.vue"], repo_root=tmp_path
         )
     }
@@ -116,7 +115,7 @@ def test_ruff_format_only_checks_existing_changed_python_paths(tmp_path: Path) -
     def format_commands(paths: list[str]) -> list[tuple[str, ...]]:
         return [
             gate.command
-            for gate in pr_check.plan_gates(paths, repo_root=tmp_path)
+            for gate in ci_checks.plan_gates(paths, repo_root=tmp_path)
             if gate.id == "RUFF-FORMAT"
         ]
 
@@ -172,11 +171,11 @@ def test_pr_workflows_do_not_bypass_ci_checks_manifest() -> None:
                 )
 
 
-def test_pr_check_triggers_tiers_and_flags(tmp_path: Path) -> None:
+def test_ci_checks_triggers_tiers_and_flags(tmp_path: Path) -> None:
     """ci_checks.plan_gates 按检查表触发规则精确选择门禁、支持 --fast 分档并透传开关。"""
     test_only_frontend = {
         gate.id
-        for gate in pr_check.plan_gates(
+        for gate in ci_checks.plan_gates(
             ["frontend/src/components/ui/OptionCapsule.test.ts"], repo_root=tmp_path
         )
     }
@@ -193,7 +192,7 @@ def test_pr_check_triggers_tiers_and_flags(tmp_path: Path) -> None:
 
     manifest_edit = {
         gate.id
-        for gate in pr_check.plan_gates([".github/ci-checks.toml"], repo_root=tmp_path)
+        for gate in ci_checks.plan_gates([".github/ci-checks.toml"], repo_root=tmp_path)
     }
     manifest = ci_checks.load_manifest()
     expected_workflow_ids = {
@@ -203,7 +202,7 @@ def test_pr_check_triggers_tiers_and_flags(tmp_path: Path) -> None:
 
     flagged = {
         gate.id: gate.command
-        for gate in pr_check.plan_gates(
+        for gate in ci_checks.plan_gates(
             ["plugins/auto_mas_core/pyproject.toml", "app/main.py"],
             skip_changelog=True,
             sdk_change=True,
@@ -215,7 +214,7 @@ def test_pr_check_triggers_tiers_and_flags(tmp_path: Path) -> None:
 
     rollback = {
         gate.id: gate.command
-        for gate in pr_check.plan_gates(
+        for gate in ci_checks.plan_gates(
             ["plugins/auto_mas_core/pyproject.toml", "app/main.py"],
             sdk_rollback=True,
             changelog_maintenance=True,
@@ -248,7 +247,7 @@ def test_pr_check_triggers_tiers_and_flags(tmp_path: Path) -> None:
     )
 
 
-def test_pr_check_reuses_common_venv_without_creating_worktree_venv(
+def test_ci_checks_reuses_common_venv_without_creating_worktree_venv(
     tmp_path: Path, monkeypatch
 ) -> None:
     """精简 worktree 缺少本地 .venv 时，自动复用主检出 .venv 而不新建空环境。"""
@@ -261,7 +260,7 @@ def test_pr_check_reuses_common_venv_without_creating_worktree_venv(
     monkeypatch.delenv("VIRTUAL_ENV", raising=False)
     monkeypatch.setattr(ci_checks, "_find_git_common_root", lambda _root: main_root)
 
-    sub_env, err = pr_check._resolve_python_subprocess_env(wt_root)
+    sub_env, err = ci_checks._resolve_python_subprocess_env(wt_root)
     assert err is None
     assert sub_env is not None
     assert sub_env["UV_PROJECT_ENVIRONMENT"] == str(main_root / ".venv")
@@ -361,7 +360,7 @@ def test_scope_boundaries() -> None:
 def test_format_workflow_still_runs_manifest_contract_tests() -> None:
     # 清单与工作流的双向契约由本文件校验，单独修改格式工作流也必须收集本文件。
     paths = [".github/workflows/format-check.yml"]
-    assert "BACKEND-TEST" in {gate.id for gate in pr_check.plan_gates(paths)}
+    assert "BACKEND-TEST" in {gate.id for gate in ci_checks.plan_gates(paths)}
     assert ci_checks.workflow_scope(paths, ci_checks.load_manifest())["run_backend"]
 
 

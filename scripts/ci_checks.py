@@ -733,7 +733,7 @@ def _configure_utf8_stdio() -> None:
 
 
 def check_main(argv: list[str] | None = None) -> int:
-    """本地 PR 预检独立入口（供 scripts/pr_check.py 兼容转发）。"""
+    """本地 PR 预检独立入口（对应 `scripts/ci_checks.py check`）。"""
     _configure_utf8_stdio()
     parser = argparse.ArgumentParser(
         description="AUTO-MAS 本地 PR 一键预检：读取 .github/ci-checks.toml 按改动路径运行对应 CI 门禁。"

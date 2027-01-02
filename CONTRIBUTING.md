@@ -138,7 +138,7 @@ Set-Location frontend; vp install --frozen-lockfile; Set-Location ..
 uv run --no-sync python scripts/changelog.py add <fix|feat|change> <项目键> "<一句话说明>"
 
 # 2. 按改动路径一键跑完相关 CI 门禁（纯文档/测试/CI 加 --skip-changelog）
-uv run --no-sync python scripts/pr_check.py
+uv run --no-sync python scripts/ci_checks.py check
 ```
 
 全绿后推送分支并向 `AUTO-MAS-Project/AUTO-MAS:dev` 提 PR，按 [PR 模板](.github/pull_request_template.md)写清改动、验证结果与未测范围（用过 AI 时按模板填写实际模型、版本和推理强度）。
@@ -165,7 +165,7 @@ Welcome to contribute to AUTO-MAS! Follow this single file from zero to a runnin
 2. Clone `dev` (branch off latest `origin/dev` for PRs): `git clone --branch dev https://github.com/AUTO-MAS-Project/AUTO-MAS.git && cd AUTO-MAS`
 3. Install locked deps: `uv sync --locked && cd frontend && vp install --frozen-lockfile && cd ..`
 4. Launch: `cd frontend && vp run dev` (fullstack on Windows, port `36164`), or split `uv run --no-sync python main.py` + `cd frontend && vp run dev:frontend` for backend breakpoints.
-5. Before opening a PR to `dev`: add a changelog fragment for user-visible changes (`uv run --no-sync python scripts/changelog.py add <type> <project> "<summary>"`), run `uv run --no-sync python scripts/pr_check.py` (pass `--skip-changelog` for docs/tests/CI-only PRs), and fill out the [PR template](.github/pull_request_template.md).
+5. Before opening a PR to `dev`: add a changelog fragment for user-visible changes (`uv run --no-sync python scripts/changelog.py add <type> <project> "<summary>"`), run `uv run --no-sync python scripts/ci_checks.py check` (pass `--skip-changelog` for docs/tests/CI-only PRs), and fill out the [PR template](.github/pull_request_template.md).
 
 # 重要事项 / Important Terms
 
