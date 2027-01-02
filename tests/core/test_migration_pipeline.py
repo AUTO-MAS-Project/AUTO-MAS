@@ -207,6 +207,15 @@ def test_check_migrations_rejects_fork_downgrade_forbidden_import_and_unlabeled_
         repo_root=tmp_path,
     )
     assert any("禁止修改或删除" in p for p in probs_mod)
+    # 在途未发版脚本（check_frozen=False）允许在 dev 上调整合并。
+    assert (
+        cm.check_migration_diff(
+            [("M", "app/migrations/versions/0002_rename.py")],
+            repo_root=tmp_path,
+            check_frozen=False,
+        )
+        == []
+    )
     probs_add = cm.check_migration_diff(
         [("A", "app/migrations/versions/0002_rename.py")],
         repo_root=tmp_path,

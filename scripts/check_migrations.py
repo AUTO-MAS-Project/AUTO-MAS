@@ -3,7 +3,7 @@
 
 仅检查 Alembic 自身不提供的 3 件事：
 1. ``alembic heads`` / ``bases`` 唯一（严格单链无分叉）、命名匹配 ``000N_slug.py``、禁导入宿主模型、``downgrade()`` 只许 ``raise NotImplementedError``。
-2. 相对于基线提交，禁止修改/删除已冻结的 ``versions/*.py``、``legacy/**`` 与 ``*.frozen.json``，且禁止向 ``legacy/`` 追加新文件。
+2. 相对于冻结基线（默认最新 ``v*`` 发行 tag，无 tag 时回退 ``--base``），禁止修改/删除已发版的 ``versions/*.py``、``legacy/**`` 与 ``*.frozen.json``，且禁止向 ``legacy/`` 追加新文件；尚未发版的在途脚本允许在 ``dev`` 上调整合并。
 3. 新增非基线迁移（``revision != "0001"``）时，PR 必须带 ``data-migration`` 标签且配套前驱冻结样本 ``000{N-1}.frozen.json``。
 """
 
@@ -131,20 +131,36 @@ def _git_name_status(base: str, head: str, repo_root: Path) -> list[tuple[str, s
     return entries
 
 
+def _latest_release_tag(repo_root: Path, ref: str) -> str | None:
+    proc = subprocess.run(
+        ["git", "describe", "--tags", "--abbrev=0", "--match", "v*", ref],
+        cwd=repo_root,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=False,
+    )
+    if proc.returncode != 0:
+        return None
+    tag = proc.stdout.strip()
+    return tag or None
+
+
 def check_migration_diff(
     entries: list[tuple[str, str]],
     *,
     repo_root: Path = REPO_ROOT,
     has_data_migration_label: bool = False,
+    check_frozen: bool = True,
 ) -> list[str]:
     problems: list[str] = []
     added_non_baseline: list[tuple[str, int]] = []
 
     for status, rel_path in entries:
         code = status[:1]
-        if code in ("M", "D") and _is_frozen_path(rel_path):
+        if check_frozen and code in ("M", "D") and _is_frozen_path(rel_path):
             problems.append(
-                f"禁止修改或删除已冻结的迁移/样本文件（{status}）: {rel_path}"
+                f"禁止修改或删除已发版冻结的迁移/样本文件（{status}）: {rel_path}"
             )
             continue
         if code == "A" and rel_path.startswith(VERSIONS_PREFIX):
@@ -190,8 +206,13 @@ def check_legacy_no_new_files(
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="检查 Alembic 单链与冻结红线")
-    parser.add_argument("--base", default=None, help="基线 git ref，如 origin/dev")
+    parser = argparse.ArgumentParser(description="检查 Alembic 单链与发版冻结红线")
+    parser.add_argument("--base", default=None, help="PR 基线 git ref，如 origin/dev")
+    parser.add_argument(
+        "--frozen-base",
+        default=None,
+        help="发版冻结基线 tag/ref；省略时自动取最新 v* tag，无 tag 时回退 --base",
+    )
     parser.add_argument("--head", default="HEAD", help="待检查 git ref，默认 HEAD")
     parser.add_argument(
         "--data-migration",
@@ -202,16 +223,36 @@ def main(argv: list[str] | None = None) -> int:
 
     problems, count = check_alembic_chain()
     if args.base:
-        entries = _git_name_status(args.base, args.head, REPO_ROOT)
+        pr_entries = _git_name_status(args.base, args.head, REPO_ROOT)
+        frozen_base = (
+            args.frozen_base or _latest_release_tag(REPO_ROOT, args.base) or args.base
+        )
+        frozen_entries = (
+            pr_entries
+            if frozen_base == args.base
+            else _git_name_status(frozen_base, args.head, REPO_ROOT)
+        )
+        # 已发版冻结红线对照发行 tag；在途未发版脚本允许在 dev 上调整。
         problems.extend(
             check_migration_diff(
-                entries,
+                frozen_entries,
                 repo_root=REPO_ROOT,
-                has_data_migration_label=args.data_migration,
+                has_data_migration_label=True,
+                check_frozen=True,
             )
         )
         problems.extend(
-            check_legacy_no_new_files(entries, base=args.base, repo_root=REPO_ROOT)
+            check_migration_diff(
+                pr_entries,
+                repo_root=REPO_ROOT,
+                has_data_migration_label=args.data_migration,
+                check_frozen=False,
+            )
+        )
+        problems.extend(
+            check_legacy_no_new_files(
+                frozen_entries, base=frozen_base, repo_root=REPO_ROOT
+            )
         )
 
     if problems:

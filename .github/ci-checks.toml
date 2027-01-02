@@ -333,7 +333,7 @@ globs = [
   "scripts/check_migrations.py",
   ".github/workflows/check-migrations.yml",
 ]
-forbid = "禁止分叉、禁止编写 downgrade、禁止修改/删除已冻结迁移脚本或样本，新增 revision >= 0002 必须打 data-migration 标签并附带前驱冻结样本。"
+forbid = "禁止分叉、禁止编写 downgrade、禁止修改/删除已发版迁移脚本或样本，新增 revision >= 0002 必须打 data-migration 标签并附带前驱冻结样本。"
 fix = "按 docs/config/version-migration.md 修正命名、移除违规导入或补齐样本后运行 uv run --no-sync python scripts/check_migrations.py --base origin/dev --head HEAD 复核。"
 
 [[checks]]
