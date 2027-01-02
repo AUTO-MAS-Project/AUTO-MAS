@@ -1,6 +1,7 @@
 import { spawn } from 'child_process'
 import { BrowserWindow } from 'electron'
 import { EventEmitter } from 'node:events'
+import { createServer } from 'node:http'
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
@@ -322,6 +323,7 @@ async function passManagedPreparation(offset = 0, installedVersion?: string): Pr
 }
 
 const fetchMock = vi.fn()
+const realFetch = globalThis.fetch
 
 function lifecycleRows() {
   const filename = join(appRoot, 'debug', 'frontend-lifecycle.log')
@@ -2923,5 +2925,71 @@ it('只有明确强退且进程已退出才允许放弃等待正常停机', asyn
     )
   } finally {
     stop.mockRestore()
+  }
+})
+
+it('checks the current supervised endpoint with real loopback HTTP without restarting it', async () => {
+  appState.isPackaged = true
+  const resourcesPath = join(appRoot, 'resources')
+  mkdirSync(resourcesPath)
+  writeFileSync(join(resourcesPath, RUNTIME_EXECUTABLE_NAME), 'bundled')
+  vi.stubGlobal('process', Object.create(process, { resourcesPath: { value: resourcesPath } }))
+  process.env[RUNTIME_MODE_ENV] = 'managed'
+  process.env[RUNTIME_EXE_ENV] = EXISTING_EXE
+  mockSpawn()
+  const baseHealth = {
+    ready: true,
+    businessStatus: 'ready',
+    version: 'v5.5.0-beta.3',
+    commit: 'a'.repeat(40),
+  }
+  let health = baseHealth
+  let cut = false
+  let requests = 0
+  const http = createServer((request, response) => {
+    expect(request.url).toBe('/api/core/health')
+    requests++
+    if (cut) {
+      cut = false
+      response.destroy()
+      return
+    }
+    response.setHeader('Content-Type', 'application/json')
+    response.end(JSON.stringify(health))
+  })
+  await new Promise<void>(resolve => http.listen(0, '127.0.0.1', resolve))
+  const address = http.address()
+  if (!address || typeof address === 'string') throw new Error('missing loopback test address')
+  fetchMock.mockImplementation(realFetch)
+  const service = createService()
+  const startup = service.startBackend()
+  const child = await passManagedPreparation()
+  child.stdout.feed(helloLine + runningStateLine.replace(':36163', ':' + address.port))
+  try {
+    expect(await startup).toEqual({ success: true })
+    expect(service.getStatus().currentCommit).toBe(baseHealth.commit)
+    const initial = requests
+    cut = true
+    expect(await service.checkCurrentHealth()).toBe(true)
+    expect(requests - initial).toBe(2)
+    for (const wrong of [
+      { ...baseHealth, ready: false },
+      { ...baseHealth, businessStatus: 'failed' },
+      { ...baseHealth, commit: 'b'.repeat(40) },
+      { ...baseHealth, version: 'v0.0.0' },
+    ]) {
+      health = wrong
+      expect(await service.checkCurrentHealth()).toBe(false)
+    }
+    expect(spawnMock).toHaveBeenCalledTimes(3)
+    expect(child.stdin.chunks).toHaveLength(0)
+    child.close(0)
+    await vi.waitFor(() => expect(service.getStatus().isRunning).toBe(false))
+    const ended = requests
+    expect(await service.checkCurrentHealth()).toBe(false)
+    expect(requests).toBe(ended)
+  } finally {
+    if (child.exitCode === null) child.close(0)
+    await new Promise<void>(resolve => http.close(() => resolve()))
   }
 })
