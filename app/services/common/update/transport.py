@@ -25,7 +25,7 @@ from __future__ import annotations
 import asyncio
 import time
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
-from contextlib import aclosing, asynccontextmanager
+from contextlib import AsyncExitStack, aclosing, asynccontextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Protocol
@@ -330,8 +330,11 @@ async def download_resumable(
     expected_size: int,
     on_bytes: BytesProgress | None = None,
     digest: Any | None = None,
+    strict_response: bool = False,
 ) -> int:
     """流式续传整文件，返回落盘大小；重试与完整性校验由调用方负责。
+
+    strict_response 供有可信全长的公开制品启用，校验续传区间及线上的字节表示。
 
     on_bytes 只报告本次接收量；续传被服务器忽略时先以负数扣除被覆盖的前缀。
     digest 可传入本次下载新建的摘要，续传前自动计入已有前缀。
@@ -345,9 +348,38 @@ async def download_resumable(
         destination.unlink(missing_ok=True)
         done = 0
     headers = {"Range": f"bytes={done}-"} if done else {}
-    async with client.stream("GET", url, headers=headers) as response:
+    if strict_response:
+        headers["Accept-Encoding"] = "identity"
+    async with AsyncExitStack() as stack:
+        response = await stack.enter_async_context(
+            client.stream("GET", url, headers=headers)
+        )
+        if strict_response and "Range" in headers and response.status_code == 416:
+            # 当前镜像明确拒绝范围时，最多尝试一次整包；在新响应通过校验并开始
+            # 写入前不清除旧前缀，以便遇到再次断线或 HTTP 错误时仍可换镜像续传。
+            await stack.aclose()
+            headers.pop("Range")
+            response = await stack.enter_async_context(
+                client.stream("GET", url, headers=headers)
+            )
         response.raise_for_status()
-        append = bool(done and response.status_code == 206)
+        if strict_response:
+            if response.status_code not in (200, 206):
+                raise ValueError(f"下载响应异常: {response.status_code}")
+            if (
+                response.headers.get("content-encoding", "identity").lower()
+                != "identity"
+            ):
+                raise ValueError("下载响应没有按原始字节返回")
+            offset = done if response.status_code == 206 and "Range" in headers else 0
+            if response.status_code == 206 and response.headers.get(
+                "content-range"
+            ) != (f"bytes {offset}-{expected_size - 1}/{expected_size}"):
+                raise ValueError("服务器返回的 Content-Range 与可信制品长度不符")
+            declared = response.headers.get("content-length")
+            if declared is not None and int(declared) != expected_size - offset:
+                raise ValueError("服务器返回的 Content-Length 与可信制品长度不符")
+        append = bool(done and response.status_code == 206 and "Range" in headers)
         if done and not append:
             if on_bytes is not None:
                 await on_bytes(-done)

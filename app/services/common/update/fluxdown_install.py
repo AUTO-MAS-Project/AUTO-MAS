@@ -43,6 +43,7 @@ import tarfile
 import tempfile
 import time
 import zipfile
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Any, Iterable
@@ -51,15 +52,21 @@ import httpx
 
 from app.config import config_manager
 from app.core import Config
-from app.services.common.update.transport import download_file
+from app.services.common.update.transport import (
+    DownloadProgress,
+    download_file,
+    download_resumable,
+)
+from app.utils import file_lock, get_logger, update_native
 from app.utils import fluxdown_cli as _fluxdown_cli
-from app.utils import get_logger, update_native
 from app.utils.common.update_files import (
     UnsafeLinkError,
     copy_tree,
+    lstat_path,
     native_path,
     remove_tree,
     replace_path,
+    resolve_within,
 )
 
 logger = get_logger("FluxDown")
@@ -128,6 +135,8 @@ class FluxdownRelease:
     server_url: str
     cli_sha256: str | None
     server_sha256: str | None
+    cli_bytes: int | None = None
+    server_bytes: int | None = None
 
     @property
     def release_page(self) -> str:
@@ -207,6 +216,13 @@ def _asset_sha256(asset: dict[str, Any]) -> str | None:
     if isinstance(digest, str) and digest.lower().startswith("sha256:"):
         value = digest.split(":", 1)[1].strip().lower()
         return value if re.fullmatch(r"[0-9a-f]{64}", value) else None
+    return None
+
+
+def _asset_size(asset: dict[str, Any]) -> int | None:
+    size = asset.get("size")
+    if type(size) is int and 0 < size <= _MAX_ARCHIVE_BYTES:
+        return size
     return None
 
 
@@ -326,6 +342,8 @@ def _parse_release(payload: dict[str, Any]) -> FluxdownRelease:
         server_url=url_of(server_name, server_asset),
         cli_sha256=_asset_sha256(cli_asset),
         server_sha256=_asset_sha256(server_asset),
+        cli_bytes=_asset_size(cli_asset),
+        server_bytes=_asset_size(server_asset),
     )
 
 
@@ -358,6 +376,101 @@ def _sha256_of(path: Path) -> str:
     return digest.hexdigest()
 
 
+def _download_cache_path() -> Path:
+    return resolve_within(
+        Config.cache_path.resolve(),
+        "fluxdown/install-download",
+        resolve_links=False,
+        reject_links=True,
+    )
+
+
+@contextmanager
+def _download_cache_guard():
+    # 跨进程重试复用同一缓存及安装暂存目录；锁不放在将被清理的缓存内。
+    root = _download_cache_path().parent
+    root.mkdir(parents=True, exist_ok=True)
+    lock_path = resolve_within(
+        root, "install-download.lock", resolve_links=False, reject_links=True
+    )
+    with open(native_path(lock_path, force=True), "a+b") as handle:
+        try:
+            file_lock.acquire(handle)
+        except OSError as error:
+            raise RuntimeError("正在安装 FluxDown，请等待当前任务完成") from error
+        try:
+            yield
+        finally:
+            file_lock.release(handle)
+
+
+def _prepare_download_cache(release: FluxdownRelease) -> Path:
+    root = _download_cache_path()
+    root.mkdir(parents=True, exist_ok=True)
+    # 仅根据可信包名、摘要、全长确定身份，不记录下载地址或镜像凭据。
+    key = hashlib.sha256(
+        f"{release.cli_name}:{release.cli_sha256}:{release.cli_bytes}\n"
+        f"{release.server_name}:{release.server_sha256}:{release.server_bytes}".encode()
+    ).hexdigest()
+    work = resolve_within(root, key, resolve_links=False, reject_links=True)
+    # 安装器只保留一个发布版本的缓存；不动其它目录或 bin。
+    for entry in root.iterdir():
+        if entry.name != key and re.fullmatch(r"[0-9a-f]{64}", entry.name):
+            _cleanup_install_dir(entry)
+    work.mkdir(exist_ok=True)
+    return work
+
+
+def _trusted_asset_size(release: FluxdownRelease, name: str, sha256: str) -> int | None:
+    if name == release.cli_name and sha256 == release.cli_sha256:
+        return release.cli_bytes
+    if name == release.server_name and sha256 == release.server_sha256:
+        return release.server_bytes
+    return None
+
+
+async def _download_verified_resume(
+    url: str,
+    destination: Path,
+    expected_size: int,
+    proxy: httpx.Proxy | None,
+    progress: DownloadProgress,
+) -> int:
+    previous = destination.stat().st_size if destination.exists() else 0
+    downloaded = previous
+    window_bytes = 0
+    window_start = time.monotonic()
+    await progress(previous, expected_size, 0.0)
+
+    async def on_bytes(delta: int) -> None:
+        nonlocal downloaded, window_bytes, window_start
+        downloaded += delta
+        window_bytes = max(window_bytes + delta, 0)
+        elapsed = time.monotonic() - window_start
+        if delta < 0 or elapsed >= 1:
+            await progress(
+                downloaded, expected_size, window_bytes / max(elapsed, 0.001)
+            )
+            window_bytes = 0
+            window_start = time.monotonic()
+
+    # 安装包不通过 FluxDown 自身，沿用内置流式 HTTP 和线程收尾。
+    async with httpx.AsyncClient(
+        proxy=proxy, follow_redirects=True, timeout=60
+    ) as client:
+        size = await download_resumable(
+            client,
+            url,
+            destination,
+            expected_size=expected_size,
+            on_bytes=on_bytes,
+            strict_response=True,
+        )
+    elapsed = time.monotonic() - window_start
+    await progress(size, expected_size, window_bytes / max(elapsed, 0.001))
+    return size
+
+
 async def _download_asset(
     release: FluxdownRelease,
     name: str,
@@ -371,7 +484,31 @@ async def _download_asset(
     if not sha256 or not re.fullmatch(r"[0-9a-f]{64}", sha256):
         raise RuntimeError(f"{name} 缺少可信的 SHA-256 摘要，拒绝安装")
     errors: list[str] = []
+    expected_size = _trusted_asset_size(release, name, sha256)
     destination = Path(native_path(work / name, force=True))
+    if expected_size is not None:
+        destination = Path(
+            native_path(
+                resolve_within(work, name, resolve_links=False, reject_links=True),
+                force=True,
+            )
+        )
+        try:
+            info = lstat_path(destination)
+        except FileNotFoundError:
+            pass
+        else:
+            if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+                raise RuntimeError(f"{name} 的续传缓存不是独立普通文件")
+            if info.st_size == expected_size:
+                await _report_install_progress(
+                    "download", name=name, downloaded=expected_size, total=expected_size
+                )
+                await _report_install_progress("verify", name=name)
+                if await asyncio.to_thread(_sha256_of, destination) == sha256:
+                    return expected_size
+            if info.st_size >= expected_size:
+                destination.unlink()
     for url in _download_urls(name, release.tag, mirror):
 
         async def on_progress(downloaded: int, total: int, speed: float) -> None:
@@ -384,14 +521,27 @@ async def _download_asset(
             )
 
         try:
-            await download_file(
-                url,
-                destination,
-                timeout=60,
-                proxy=proxy,
-                max_bytes=_MAX_ARCHIVE_BYTES,
-                progress=on_progress,
-            )
+            if expected_size is None:
+                await download_file(
+                    url,
+                    destination,
+                    timeout=60,
+                    proxy=proxy,
+                    max_bytes=_MAX_ARCHIVE_BYTES,
+                    progress=on_progress,
+                )
+            else:
+                actual_size = await _download_verified_resume(
+                    url, destination, expected_size, proxy, on_progress
+                )
+                if destination.stat().st_size != actual_size:
+                    raise RuntimeError("下载落盘长度与实收长度不符")
+                if actual_size != expected_size:
+                    # 响应长度不够但已下载的区间有效，留给下个镜像或重试。
+                    detail = f"实收长度不符: {actual_size}/{expected_size}"
+                    errors.append(f"{_mirror_label(url)}: {detail}")
+                    logger.warning(f"下载 {name} 失败({url}): {detail}")
+                    continue
             await _report_install_progress("verify", name=name)
             actual = await asyncio.to_thread(_sha256_of, destination)
             if actual != sha256:
@@ -399,7 +549,12 @@ async def _download_asset(
             logger.info(f"已下载 {name}: {url}")
             return destination.stat().st_size
         except Exception as error:  # noqa: BLE001 - 换下一个镜像
-            destination.unlink(missing_ok=True)
+            # 仅保留可信身份下因传输中断而留下的前缀。完整性、区间或本地错误
+            # 仍清理本次缓存，避免错误数据在下一次启动反复拼接。
+            if expected_size is None or not isinstance(
+                error, (httpx.TransportError, httpx.HTTPStatusError)
+            ):
+                destination.unlink(missing_ok=True)
             errors.append(f"{_mirror_label(url)}: {error}")
             logger.warning(f"下载 {name} 失败({url}): {error}")
     detail = "；".join(errors)
@@ -836,6 +991,25 @@ def _install_missing_to_existing(extracted: Path, target: Path) -> None:
             temporary.unlink(missing_ok=True)
 
 
+async def _extract_install_asset(
+    archive: Path,
+    expected: set[str],
+    forbidden: set[str],
+    extracted: Path,
+    *,
+    cached: bool,
+) -> None:
+    try:
+        await asyncio.to_thread(_check_package, archive, expected, forbidden)
+        await _report_install_progress("extract", name=archive.name)
+        await asyncio.to_thread(_extract_package, archive, extracted)
+    except (RuntimeError, zipfile.BadZipFile, zipfile.LargeZipFile, tarfile.TarError):
+        # 摘要相符但无法作为对应组件解压，不能反复命中该缓存。
+        if cached:
+            Path(native_path(archive, force=True)).unlink(missing_ok=True)
+        raise
+
+
 async def _save_path(
     original_path: str,
     target: Path,
@@ -905,6 +1079,47 @@ async def _install_locked(
     if need_server and not release.server_sha256:
         raise RuntimeError("Server 包缺少可信 SHA-256 摘要")
 
+    resume_cli = need_cli and release.cli_bytes is not None
+    resume_server = need_server and release.server_bytes is not None
+    resume = resume_cli or resume_server
+    with _download_cache_guard() if resume else nullcontext():
+        cache_work = _prepare_download_cache(release) if resume else None
+        cli_size, server_size, retry_managed = await _install_release_assets(
+            release,
+            mirror,
+            proxy,
+            target,
+            external=external,
+            need_cli=need_cli,
+            need_server=need_server,
+            cache_work=cache_work,
+        )
+
+    if retry_managed:
+        return await _install_locked(
+            mirror, proxy, force_managed=True, initial_path=original_path
+        )
+
+    return await _save_path(
+        original_path,
+        target,
+        version=release.version,
+        cli_size=cli_size,
+        server_size=server_size,
+    )
+
+
+async def _install_release_assets(
+    release: FluxdownRelease,
+    mirror: str,
+    proxy: httpx.Proxy | None,
+    target: Path,
+    *,
+    external: bool,
+    need_cli: bool,
+    need_server: bool,
+    cache_work: Path | None,
+) -> tuple[int, int, bool]:
     temp = Config.temp_path / "fluxdown" / "install_tmp"
     work, extracted = temp / "download", temp / "extract"
     _clear_managed_dir(temp)
@@ -915,37 +1130,41 @@ async def _install_locked(
     retry_managed = False
     try:
         if need_cli:
-            cli_size = await _download_asset(
-                release, release.cli_name, release.cli_sha256, mirror, work, proxy
+            cli_work = (
+                cache_work
+                if cache_work is not None and release.cli_bytes is not None
+                else work
             )
-            await asyncio.to_thread(
-                _check_package,
-                work / release.cli_name,
+            cli_size = await _download_asset(
+                release, release.cli_name, release.cli_sha256, mirror, cli_work, proxy
+            )
+            await _extract_install_asset(
+                cli_work / release.cli_name,
                 {_cli_names()[0]},
                 {*_server_names(), "fluxdown-desktop.exe"},
-            )
-            await _report_install_progress("extract", name=release.cli_name)
-            await asyncio.to_thread(
-                _extract_package, work / release.cli_name, extracted
+                extracted,
+                cached=cli_work != work,
             )
         if need_server:
+            server_work = (
+                cache_work
+                if cache_work is not None and release.server_bytes is not None
+                else work
+            )
             server_size = await _download_asset(
                 release,
                 release.server_name,
                 release.server_sha256,
                 mirror,
-                work,
+                server_work,
                 proxy,
             )
-            await asyncio.to_thread(
-                _check_package,
-                work / release.server_name,
+            await _extract_install_asset(
+                server_work / release.server_name,
                 set(_server_names()),
                 {*_cli_names(), "fluxdown-desktop.exe"},
-            )
-            await _report_install_progress("extract", name=release.server_name)
-            await asyncio.to_thread(
-                _extract_package, work / release.server_name, extracted
+                extracted,
+                cached=server_work != work,
             )
 
         await _report_install_progress("install")
@@ -990,21 +1209,12 @@ async def _install_locked(
             retry_managed = True
         else:
             _assert_complete_install(target)
+            if cache_work is not None:
+                _cleanup_install_dir(cache_work)
     finally:
         _cleanup_install_dir(temp)
 
-    if retry_managed:
-        return await _install_locked(
-            mirror, proxy, force_managed=True, initial_path=original_path
-        )
-
-    return await _save_path(
-        original_path,
-        target,
-        version=release.version,
-        cli_size=cli_size,
-        server_size=server_size,
-    )
+    return cli_size, server_size, retry_managed
 
 
 __all__ = [
