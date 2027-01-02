@@ -1058,31 +1058,33 @@ describe('Demo15 配置编辑器', () => {
   it('页头保存失败保留原因，重试成功和放弃后都回到已保存状态', async () => {
     const { view, write, edit, getPanel } = await mountSubPageEditor()
     const indicator = () => view.all().find(node => node.props['aria-keyshortcuts'])
-    expect(indicator()).toBeUndefined()
+    expect(indicator()?.props.disabled).toBe(true)
     expect(view.text()).toContain('core.edit.saveStateClean')
+    expect(view.text()).toContain('core.plugins.unsavedOnLeave')
+    await fire(indicator()!, 'onClick')
+    expect(write).not.toHaveBeenCalled()
     await edit('First')
     expect(view.text()).toContain('core.edit.saveStateDirty')
     expect(view.text()).toContain('core.edit.youHaveUnsavedChanges')
-    expect(indicator()?.props['aria-label']).toBe(
-      'core.edit.youHaveUnsavedChanges · core.plugins.save'
-    )
+    expect(indicator()?.props.disabled).toBe(false)
     write.mockResolvedValueOnce({ code: 500, message: 'Network unavailable' })
     await fire(indicator()!, 'onClick')
     await vi.waitFor(() => expect(view.text()).toContain('Network unavailable'))
-    expect(view.text()).toContain('core.edit.failed')
+    expect(view.text()).toContain('core.edit.saveFailedShort')
     expect(getPanel()!.values.value.info.name).toBe('First')
     expect(view.text()).not.toContain('core.plugins.unsavedOnLeave')
-    await view.click('core.common.retry')
+    expect(view.text()).toContain('core.edit.saveFailureHint')
+    await view.click('core.edit.retrySave')
     await vi.waitFor(() => expect(view.text()).toContain('core.edit.saveStateClean'))
     expect(view.text()).not.toContain('Network unavailable')
-    expect(indicator()).toBeUndefined()
+    expect(indicator()?.props.disabled).toBe(true)
     await edit('Second')
     expect(view.text()).toContain('core.edit.saveStateDirty')
     await view.click('core.edit.discardChanges')
     expect(getPanel()!.values.value.info.name).toBe('First')
     expect(view.text()).toContain('core.edit.saveStateClean')
     expect(write).toHaveBeenCalledTimes(2)
-    expect(indicator()).toBeUndefined()
+    expect(indicator()?.props.disabled).toBe(true)
   })
 
   it('慢保存 200 毫秒后才显示进度，成功后持续显示已保存', async () => {
@@ -1092,7 +1094,7 @@ describe('Demo15 配置编辑器', () => {
     try {
       await edit('Slow')
       vi.useFakeTimers()
-      await view.click('core.plugins.save')
+      await view.click('core.edit.saveNow')
       await vi.advanceTimersByTimeAsync(199)
       expect(view.text()).not.toContain('core.edit.savingNow')
       await vi.advanceTimersByTimeAsync(1)
@@ -1186,7 +1188,7 @@ describe('Demo15 配置编辑器', () => {
     await edit('Bad')
     const fieldErrors = fieldError ? { 'info.name': fieldError } : undefined
     write.mockResolvedValueOnce({ code: 422, message: 'Invalid', fieldErrors })
-    await view.click('core.plugins.save')
+    await view.click('core.edit.saveNow')
     await vi.waitFor(() => {
       if (fieldError) expect(getPanel()!.fieldErrors.value['info.name']).toBe(fieldError)
       else expect(view.text()).toContain('Invalid')
@@ -1209,7 +1211,7 @@ describe('Demo15 配置编辑器', () => {
       write.mockReturnValueOnce(saving.promise)
       await edit('First')
       getPanel()!.registerBeforeLeave!(guard)
-      await view.click('core.plugins.save')
+      await view.click('core.edit.saveNow')
       await vi.waitFor(() => expect(write).toHaveBeenCalledOnce())
       const changing = view.router.push(subPagePath)
       await new Promise<void>(resolve => setTimeout(resolve, 0))
@@ -1388,8 +1390,8 @@ describe('Demo15 配置编辑器', () => {
         const reading = refreshEditor()
         await vi.waitFor(() => expect(read).toHaveBeenCalledTimes(2))
         await fire(view.find('input')!, 'onUpdate:value', 'new')
-        expect(view.find('button', 'core.plugins.save')!.props.disabled).toBe(false)
-        await view.click('core.plugins.save')
+        expect(view.find('button', 'core.edit.saveNow')!.props.disabled).toBe(false)
+        await view.click('core.edit.saveNow')
         await vi.waitFor(() =>
           expect(view.all().some(node => node.props['aria-busy'] === true)).toBe(true)
         )
@@ -1486,7 +1488,7 @@ describe('Demo15 配置编辑器', () => {
     await fire(view.find('select')!, 'onUpdate:value', 'server')
     await vi.waitFor(() => expect(view.text()).toContain('Url'))
     expect(write).not.toHaveBeenCalled()
-    await view.click('core.plugins.save')
+    await view.click('core.edit.saveNow')
     await vi.waitFor(() =>
       expect(write).toHaveBeenCalledWith({
         scriptId: 's',
@@ -1557,7 +1559,7 @@ describe('Demo15 配置编辑器', () => {
       expect(write).not.toHaveBeenCalled()
       await fire(input, 'onBlur')
       expect(write).not.toHaveBeenCalled()
-      await view.click('core.plugins.save')
+      await view.click('core.edit.saveNow')
       await vi.waitFor(() =>
         expect(write).toHaveBeenCalledWith({
           scriptId: 's',
@@ -1570,7 +1572,7 @@ describe('Demo15 配置编辑器', () => {
       expect(view.find('input')).toBe(input)
       expect(input.props.disabled).toBe(false)
       expect(view.all().some(node => node.props.spinning === true)).toBe(false)
-      expect(view.text()).not.toContain('core.plugins.save')
+      expect(view.find('button', 'core.edit.saveNow')?.props.disabled).toBe(true)
       expect(view.text()).not.toContain('core.plugins.reload')
       state.data[id]!.info = { name: 'server-normalized' }
       readback.resolve(response)
@@ -1634,7 +1636,8 @@ describe('Demo15 配置编辑器', () => {
     )
     expect(view.find('p', 'core.plugins.optionUnavailable')).toBeDefined()
     await fire(view.find('input')!, 'onBlur')
-    expect(view.find('button', 'core.plugins.save')?.props.disabled).toBe(true)
+    expect(view.find('button', 'core.edit.saveNow')?.props.disabled).toBe(true)
+    expect(view.text()).not.toContain('core.edit.saveFailureHint')
     await fire(select('cn-profile'), 'onUpdate:value', 'jp-profile')
     expect(view.find('p', 'core.plugins.optionUnavailable')).toBeUndefined()
   })
@@ -1842,7 +1845,7 @@ describe('Demo15 配置编辑器', () => {
       await edit('name', 'B')
       expect(write).not.toHaveBeenCalled()
       expect(read).toHaveBeenCalledOnce()
-      await view.click('core.plugins.save')
+      await view.click('core.edit.saveNow')
       await vi.waitFor(() => expect(write).toHaveBeenCalledOnce())
       const submitted = { ...Object.fromEntries(keys.map(key => [key, true])), name: 'B' }
       expect(write).toHaveBeenCalledWith({ scriptId: 's', data: { task: submitted } })
@@ -1869,7 +1872,7 @@ describe('Demo15 配置编辑器', () => {
       panel.registerBeforeLeave!(guard, { checkpoint: true })
       await panel.saveConfig([{ group: 'task', field: 'stage', value: 'pending' }], 'draft')
       const leaving =
-        mode === '离页' ? view.router.push('/scripts') : view.click('core.plugins.save')
+        mode === '离页' ? view.router.push('/scripts') : view.click('core.edit.saveNow')
       await vi.waitFor(() => expect(guard).toHaveBeenCalledOnce())
       mount.activationId = 'next'
       await refreshEditor()
@@ -2077,7 +2080,7 @@ describe('Demo15 配置编辑器', () => {
     await nextTick()
     expect(view.all().some(node => node.props.inert === true)).toBe(true)
     expect(panel.busy.value).toBe(false)
-    expect(view.find('button', 'core.plugins.save')).toBeUndefined()
+    expect(view.find('button', 'core.edit.saveNow')?.props.disabled).toBe(true)
     const closing = prepareAppClose()
     request.resolve({ status: 200, data: { code: 422, message: 'Invalid' } })
     expect((await saving).ok).toBe(false)
@@ -2097,7 +2100,7 @@ describe('Demo15 配置编辑器', () => {
     const { view, panel } = await mountPanel()
     try {
       await panel.saveConfig([{ group: 'task', field: 'items', value: 'legacy' }], 'draft')
-      await view.click('core.plugins.save')
+      await view.click('core.edit.saveNow')
       await vi.waitFor(() => expect(write).toHaveBeenCalledOnce())
       const notification = refreshEditor()
       await nextTick()
@@ -2116,7 +2119,7 @@ describe('Demo15 配置编辑器', () => {
       await vi.waitFor(() => expect(panel.values.value.task?.items).toBe(normalized))
       expect(write).toHaveBeenCalledOnce()
       expect(read).toHaveBeenCalledTimes(3)
-      expect(view.text()).not.toContain('core.plugins.save')
+      expect(view.find('button', 'core.edit.saveNow')?.props.disabled).toBe(true)
     } finally {
       release.resolve({ code: 200 })
     }
@@ -2147,7 +2150,7 @@ describe('Demo15 配置编辑器', () => {
     expect(message.warning).toHaveBeenCalledOnce()
     await panel.saveConfig([{ group: 'task', field: 'items', value: '[1,3]' }], panel.editPhase)
     state.data.s!.task = { items: '[1,3]', enabled: true }
-    await view.click('core.plugins.save')
+    await view.click('core.edit.saveNow')
     await vi.waitFor(() =>
       expect(write).toHaveBeenCalledExactlyOnceWith({
         scriptId: 's',
@@ -2203,7 +2206,7 @@ describe('Demo15 配置编辑器', () => {
 
       await fire(view.find('input')!, 'onBlur')
       expect(explicitWrite).toHaveBeenCalledOnce()
-      await view.click('core.plugins.save')
+      await view.click('core.edit.retrySave')
       await vi.waitFor(() => expect(explicitWrite).toHaveBeenCalledTimes(2))
       await vi.waitFor(() => expect(view.find('input')?.props.disabled).toBe(false))
       expect(message.success).not.toHaveBeenCalled()
@@ -2313,7 +2316,7 @@ describe('Demo15 配置编辑器', () => {
         await panel.saveConfig([{ group: 'run', field: 'name', value: 'draft run name' }], 'draft')
       ).toEqual({ ok: true })
       await fire(view.find('input')!, 'onBlur')
-      await view.click('core.plugins.save')
+      await view.click('core.edit.saveNow')
       await vi.waitFor(() =>
         expect(panel.fieldErrors.value).toEqual({ 'run.name': 'Invalid run name' })
       )
@@ -2329,7 +2332,7 @@ describe('Demo15 配置编辑器', () => {
           .filter(node => node.tag === 'input')
           .map(node => node.props.value)
       ).toEqual(expect.arrayContaining(['draft script name', 'draft run name']))
-      expect(view.find('button', 'core.plugins.save')).toBeDefined()
+      expect(view.find('button', 'core.edit.retrySave')?.props.disabled).toBe(false)
     } finally {
       view.app.unmount()
     }
@@ -2560,7 +2563,7 @@ describe('Demo15 配置编辑器', () => {
       expect(view.find('select')!.props.value).toBe('cn-profile')
       await fire(view.find('select')!, 'onUpdate:value', 'jp-profile')
       expect(write).not.toHaveBeenCalled()
-      await view.click('core.plugins.save')
+      await view.click('core.edit.saveNow')
       await vi.waitFor(() => expect(write).toHaveBeenCalledOnce())
       await vi.waitFor(() => expect(view.find('input')!.props.disabled).toBe(false))
       expect(write.mock.calls).toEqual([
@@ -2725,7 +2728,7 @@ describe('Demo15 配置编辑器', () => {
       )
       await fire(view.find('input')!, 'onUpdate:value', 2)
       await fire(view.find('input')!, 'onBlur')
-      await view.click('core.plugins.save')
+      await view.click('core.edit.saveNow')
       await vi.waitFor(() => {
         expect(ensure).toHaveBeenCalledTimes(2)
         expect(view.find('input')!.props.disabled).toBe(false)
@@ -2759,7 +2762,7 @@ describe('Demo15 配置编辑器', () => {
       })
       await vi.waitFor(() => expect(view.find('input')!.props.value).toBe(6))
       expect(message.warning).not.toHaveBeenCalled()
-      expect(view.find('button', 'core.plugins.save')).toBeUndefined()
+      expect(view.find('button', 'core.edit.saveNow')?.props.disabled).toBe(true)
       await expect(prepareAppClose()).resolves.toBe(true)
       expect(write).toHaveBeenCalledOnce()
     } finally {
