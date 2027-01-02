@@ -72,7 +72,7 @@ class _WSCommandRegistry:
                 ...
 
         Args:
-            endpoint (str): 命令唯一标识，如 "queue.add"、"core.close"。
+            endpoint (str): 命令唯一标识，如 "queue.add"。
             params (Optional[Type[BaseModel]]): 命令参数模型；None 表示无参命令。
         """
 

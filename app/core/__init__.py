@@ -28,7 +28,6 @@ if TYPE_CHECKING:
     from .background_tasks import BackgroundTaskManager as BackgroundTaskManager
     from .change_drain import ChangeGate as ChangeGate
     from .change_drain import TaskAdmissionClosed as TaskAdmissionClosed
-
     from .config import Config as Config
     from .downloads import Downloads as Downloads
     from .game_calendar import GameCalendar as GameCalendar
@@ -41,7 +40,6 @@ if TYPE_CHECKING:
     from .notify import Notify as Notify
     from .plugin import Plugin as Plugin
     from .power import Power as Power
-    from .startup import Startup as Startup
     from .startup_mute import StartupMute as StartupMute
     from .task_manager import TaskManager as TaskManager
     from .taskboard import Taskboard as Taskboard
@@ -63,7 +61,6 @@ _LAZY_EXPORTS = {
     "BackgroundTaskManager": (".background_tasks", "BackgroundTaskManager"),
     "TaskManager": (".task_manager", "TaskManager"),
     "MainTimer": (".timer", "MainTimer"),
-    "Startup": (".startup", "Startup"),
     "StartupMute": (".startup_mute", "StartupMute"),
     "MaaFWManager": (".maa_manager", "MaaFWManager"),
     "GameCalendar": (".game_calendar", "GameCalendar"),
@@ -103,7 +100,6 @@ __all__ = [
     "BackgroundTaskManager",
     "TaskManager",
     "MainTimer",
-    "Startup",
     "StartupMute",
     "MaaFWManager",
     "GameCalendar",

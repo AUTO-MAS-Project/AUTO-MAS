@@ -44,6 +44,8 @@ def isolated_gate(monkeypatch):
     monkeypatch.setattr(ChangeGate, "_stop_error", None, raising=False)
     monkeypatch.setattr(ChangeGate, "_stop_task", None, raising=False)
     monkeypatch.setattr(change_drain.config_manager, "_change_pending", False)
+    monkeypatch.setattr(core.ShutdownCoordinator, "_phase", "running")
+    monkeypatch.setattr(core.ShutdownCoordinator, "_quit_op", None)
 
 
 @pytest.fixture
@@ -98,6 +100,9 @@ async def test_stop_retry_does_not_start_session_shutdown_during_state_check(
     sessions = SimpleNamespace(active=True, shutdown=closing)
     monkeypatch.setattr(execution_session, "sessions", sessions)
     gate.upgrade_to_stop("update")
+    with pytest.raises(ChangeConflict) as refused:
+        gate.check_update_exit(gate.active.lease_id)
+    assert refused.value.reason == "change_not_drained"
     # 状态检查不启动异步收尾，轮询仍按既有契约发起且只发起一次。
     assert gate._draining_sessions is None
     assert gate.snapshot()["isDrained"] is False

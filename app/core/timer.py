@@ -28,7 +28,7 @@ from functools import partial
 from pathlib import Path
 from typing import Any
 
-from app.core import Startup
+from app.core import ShutdownCoordinator
 from app.core.change_drain import ChangeGate, TaskAdmissionClosed
 from app.models.schema import TaskSelectionNode
 from app.models.task import TaskMode, TaskTriggerReason
@@ -119,9 +119,9 @@ class _MainTimer:
         return self._timed_cursor or self._update_resume_from()
 
     def _update_resume_from(self) -> datetime | None:
-        resume = Startup.timed_resume_from
+        resume = ShutdownCoordinator.timed_resume_from
         if (
-            Startup.start_reason == "update_restart"
+            ShutdownCoordinator.start_reason == "update_restart"
             and resume is not None
             and not self.is_scheduled_wakeup()
         ):
@@ -274,7 +274,7 @@ class _MainTimer:
         logger.info("主业务定时器启动")
 
     async def _start_automatic_work(self) -> None:
-        await Startup.wait()
+        await ShutdownCoordinator.wait_activated()
         self.second_timer = asyncio.create_task(self.second_task())
         self.wakeup_timer = asyncio.create_task(self.wakeup_task())
         self.hour_timer = asyncio.create_task(self.hour_task())
@@ -285,7 +285,8 @@ class _MainTimer:
             await self._run_loop_step(
                 "启动队列检查",
                 partial(
-                    self.timed_start, startup=Startup.start_reason != "update_restart"
+                    self.timed_start,
+                    startup=ShutdownCoordinator.start_reason != "update_restart",
                 ),
             )
 
@@ -470,7 +471,7 @@ class _MainTimer:
                 prev_wall = max(prev_wall, resume_wall)
         real_elapsed = now.astimezone(timezone.utc) - prev.astimezone(timezone.utc)
         self._startup_scan_pending |= (
-            startup and Startup.start_reason != "update_restart"
+            startup and ShutdownCoordinator.start_reason != "update_restart"
         )
         if not ChangeGate.accepting or TaskManager.stopping_all:
             return

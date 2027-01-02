@@ -134,18 +134,26 @@ def test_image_size_limit_holds_for_bytes_path_and_data_url(tmp_path: Path) -> N
 
 
 def test_reconnect_delivers_new_messages_without_replaying_offline_messages() -> None:
+    import app.api.core as core_api
+    from app.core.lifecycle import BackendLifecycle
+
     app = FastAPI()
     app.include_router(router)
-    app.state.background_status = "ready"
+    lc = BackendLifecycle(initial_phase="running")
+    core_api_prev = core_api.ShutdownCoordinator
+    core_api.ShutdownCoordinator = lc
     relay = PluginWsRelay("demo", "Demo")
-    with TestClient(app) as client:
-        assert client.portal is not None
-        send = client.portal.call
-        with client.websocket_connect("/api/core/ws") as socket:
-            assert send(relay.send_completed, "before disconnect")
-            assert socket.receive_json()["data"]["content"] == "before disconnect"
-        assert send(MainConnection.wait_until_disconnected)
-        assert send(relay.send_failed, "while offline") is False
-        with client.websocket_connect("/api/core/ws") as socket:
-            assert send(relay.send_completed, "after reconnect")
-            assert socket.receive_json()["data"]["content"] == "after reconnect"
+    try:
+        with TestClient(app) as client:
+            assert client.portal is not None
+            send = client.portal.call
+            with client.websocket_connect("/api/core/ws") as socket:
+                assert send(relay.send_completed, "before disconnect")
+                assert socket.receive_json()["data"]["content"] == "before disconnect"
+            assert send(MainConnection.wait_until_disconnected)
+            assert send(relay.send_failed, "while offline") is False
+            with client.websocket_connect("/api/core/ws") as socket:
+                assert send(relay.send_completed, "after reconnect")
+                assert socket.receive_json()["data"]["content"] == "after reconnect"
+    finally:
+        core_api.ShutdownCoordinator = core_api_prev

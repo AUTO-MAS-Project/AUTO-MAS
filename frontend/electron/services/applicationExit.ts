@@ -1,6 +1,8 @@
 import { desktopSessionControlToken } from './desktopSessionControl'
 import type { DesktopSessionQuitPolicy } from './desktopSessionProtocol'
 
+export const QUIT_PREPARE_TIMEOUT_MS = 135_000
+
 export type ApplicationExitReason = 'normal' | 'restart' | 'update_restart'
 
 export interface ApplicationExitReceipt {
@@ -77,7 +79,7 @@ export async function prepareApplicationExit(
       ? { reason, logoffSessions: false, keepSessions: true }
       : { reason, logoffSessions: sessionPolicy === 'logoff' }
   const prepare = () =>
-    control(endpoint, 'prepare', payload, 135000) as Promise<{
+    control(endpoint, 'prepare', payload, QUIT_PREPARE_TIMEOUT_MS) as Promise<{
       prepared?: unknown
       code?: unknown
       instanceId?: unknown

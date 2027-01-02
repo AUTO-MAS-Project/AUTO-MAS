@@ -250,7 +250,7 @@ def prepare_startup_activation() -> None:
     """在启动边界校验监督器传入的原因和带偏移的恢复时刻。"""
     from pydantic import TypeAdapter
 
-    from app.core import Startup
+    from app.core import ShutdownCoordinator
     from app.core.lifecycle import ExitReason
 
     reason: ExitReason = TypeAdapter(ExitReason).validate_python(
@@ -260,7 +260,7 @@ def prepare_startup_activation() -> None:
     resume = datetime.fromisoformat(raw) if raw else None
     if resume is not None and resume.utcoffset() is None:
         raise ValueError("AUTO_MAS_TIMED_RESUME_FROM 必须包含时区")
-    Startup.prepare(
+    ShutdownCoordinator.prepare_boot(
         deferred=is_supervised() and os.getenv("AUTO_MAS_DEFER_BUSINESS_START") == "1",
         start_reason=reason,
         timed_resume_from=resume,
@@ -356,7 +356,7 @@ def main():
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         from app.config import config_manager
-        from app.core import Publisher, Startup
+        from app.core import Publisher, ShutdownCoordinator
 
         config_manager.bind_ui_listener(Publisher.config_ui_listener())
 
@@ -405,9 +405,9 @@ def main():
                     retry_delay=options.retry_delay,
                     background=BackgroundTaskManager,
                 )
-            app.state.business_message = "正在检查并升级插件，完成后加载配置"
+            ShutdownCoordinator.set_boot_message("正在检查并升级插件，完成后加载配置")
             await Plugin.initialize()
-            app.state.business_message = "正在加载业务配置"
+            ShutdownCoordinator.set_boot_message("正在加载业务配置")
             TaskManager.plugin_expander = Plugin.resolve_script_expander
 
         from app.core import BackgroundTaskManager, History
@@ -458,7 +458,6 @@ def main():
 
                 await StartupMute.apply()
 
-            app.state.background_status = "running"
             try:
                 upgrade_backup = None
                 backup_warning = None
@@ -480,9 +479,7 @@ def main():
                             backup_warning = await asyncio.to_thread(
                                 upgrade_backup.prepare,
                                 on_backup=lambda: loop.call_soon_threadsafe(
-                                    setattr,
-                                    app.state,
-                                    "business_message",
+                                    ShutdownCoordinator.set_boot_message,
                                     "bootstrap.init.msg.backingUpUpgrade",
                                 ),
                             )
@@ -508,7 +505,7 @@ def main():
                             logger.info("升级备份状态暂不可写，已使用独立迁移标记")
                             backup_warning = "backup_failed"
                         app.state.upgrade_backup = upgrade_backup
-                    app.state.business_message = "正在初始化配置与插件"
+                    ShutdownCoordinator.set_boot_message("正在初始化配置与插件")
 
                 # 阶段在 init_config 内标记：插件加载为 plugin_load，数据检查与专项迁移为
                 # config_migration；未标记的失败（系统设置、历史库、主定时器等）归 business_start。
@@ -586,49 +583,43 @@ def main():
                     warnings[BACKGROUND_WARNINGS_MAX - 1 :] = [
                         f"另有 {omitted} 项失败，详见日志"
                     ]
-                app.state.background_warnings = warnings
+                ShutdownCoordinator.set_boot_warnings(warnings)
                 if warnings:
                     logger.warning(f"部分后台服务启动失败: {'；'.join(warnings)}")
                 if timer_error is not None:
                     failure = settle_business_failure(
                         BusinessStartupError("business_start", timer_error)
                     )
-                    app.state.business_failure = failure
-                    app.state.background_error = failure.message
-                    app.state.background_status = "failed"
+                    ShutdownCoordinator.mark_boot_failed(
+                        error=failure.message, failure=failure
+                    )
                     logger.error(f"后台初始化失败: {timer_error}")
                 else:
-                    app.state.background_status = "ready"
-                    app.state.business_message = None
+                    ShutdownCoordinator.mark_boot_ready()
                     if not warnings:
                         logger.info("后端后台初始化完成")
                     startup_mark("后端/主业务就绪")
                     if upgrade_backup is not None:
-                        await Startup.wait()
+                        await ShutdownCoordinator.wait_activated()
                         try:
                             await asyncio.to_thread(upgrade_backup.finish)
                         except Exception:
                             logger.info("无法确认更新备份或清理旧备份")
                             logger.opt(exception=True).debug("更新备份确认或清理失败")
             except asyncio.CancelledError:
-                app.state.background_status = "cancelled"
+                ShutdownCoordinator.mark_boot_cancelled()
                 raise
             except Exception as error:
                 failure = settle_business_failure(error)
-                app.state.business_failure = failure
-                app.state.background_status = "failed"
                 # 与结算摘要同一上限：异常正文可能很长，健康响应整体不能超过 64 KiB。
-                app.state.background_error = failure.message
+                ShutdownCoordinator.mark_boot_failed(
+                    error=failure.message, failure=failure
+                )
                 logger.exception(
                     f"后台初始化失败（{failure.stage}/{failure.code}）: "
-                    f"{app.state.background_error}"
+                    f"{failure.message}"
                 )
 
-        app.state.background_status = "starting"
-        app.state.business_message = "正在初始化配置与插件"
-        app.state.background_error = None
-        app.state.background_warnings = []
-        app.state.business_failure = None
         background_task = asyncio.create_task(initialize_background_services())
 
         async def shutdown_services() -> None:
@@ -640,10 +631,13 @@ def main():
                 MainConnection,
                 Plugin,
                 Power,
+                ShutdownCoordinator,
                 StartupMute,
             )
 
-            Startup.close()
+            # run_teardown() 已经原子切到 closing 并唤醒激活等待者；直接调用时也兜底。
+            if ShutdownCoordinator.phase not in ("closing", "stopped"):
+                ShutdownCoordinator.mark_boot_cancelled()
             config_manager.seal_triggers()
             Downloads.seal()
             # 这里只封插件的外部入口；插件之间的服务调用要留给停任务时的收尾（停 worker、
@@ -715,8 +709,6 @@ def main():
             await asyncio.to_thread(finalize_batch, Config.work_path)
             logger.info("AUTO-MAS 后端服务清理完成")
 
-        from app.core import ShutdownCoordinator
-
         ShutdownCoordinator.set_teardown(shutdown_services)
         try:
             startup_mark("后端/ASGI 初始化完成，交还服务器监听")
@@ -776,6 +768,11 @@ def main():
 
         install_control(app, include_preview=IS_WINDOWS)
 
+        from app.core.lifecycle import LifecycleGateMiddleware
+
+        # 在 Starlette 中后注册的中间件在最外层：LifecycleGateMiddleware 必须先于
+        # CORSMiddleware 注册，这样 503/409 拒绝响应也会携带 CORS 头。
+        app.add_middleware(LifecycleGateMiddleware)
         app.add_middleware(
             CORSMiddleware,
             allow_origins=["*"],  # 允许所有域名跨域访问
@@ -785,34 +782,8 @@ def main():
         )
 
         from fastapi import Request
-        from fastapi.responses import JSONResponse
-
-        @app.middleware("http")
-        async def require_business_ready(request: Request, call_next):
-            """初始化期间仅开放健康、关闭和放行入口，避免业务访问未激活配置。"""
-            if getattr(
-                app.state, "background_status", "starting"
-            ) != "ready" and request.url.path not in (
-                "/api/core/health",
-                "/api/core/close",
-                "/internal/execution-session/quit/prepare",
-                "/internal/execution-session/quit/abort",
-                "/internal/execution-session/quit/pending",
-                "/internal/execution-session/quit/claim",
-                "/api/core/startup/activate",
-                "/openapi.json",
-            ):
-                return JSONResponse(
-                    status_code=503,
-                    content={
-                        "code": 503,
-                        "message": getattr(app.state, "business_message", None)
-                        or "业务初始化尚未完成",
-                    },
-                )
-            return await call_next(request)
-
         from fastapi.exception_handlers import http_exception_handler
+        from fastapi.responses import JSONResponse
         from starlette.exceptions import HTTPException as StarletteHTTPException
 
         @app.exception_handler(StarletteHTTPException)
@@ -897,7 +868,7 @@ def main():
         )
         server = uvicorn.Server(config)
 
-        from app.core import Config
+        from app.core import Config, ShutdownCoordinator
 
         Config.server = server
         startup_mark("后端/进入服务器启动")
@@ -907,9 +878,7 @@ def main():
             async with serve_remote_web(
                 app,
                 access_key=remote_access_key,
-                is_ready=lambda: (
-                    getattr(app.state, "background_status", "starting") == "ready"
-                ),
+                is_ready=lambda: ShutdownCoordinator.phase == "running",
                 report=logger.error,
                 desktop_port=http_port,
             ):

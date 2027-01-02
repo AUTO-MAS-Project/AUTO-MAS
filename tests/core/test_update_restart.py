@@ -17,8 +17,7 @@ from app.api import core as core_api
 from app.config import config_manager
 from app.core import ChangeGate, local_control_auth, timer
 from app.core.change_drain import ChangeConflict, TaskAdmissionClosed
-from app.core.lifecycle import _ShutdownCoordinator
-from app.core.startup import StartupActivation
+from app.core.lifecycle import BackendLifecycle, _ShutdownCoordinator
 from app.core.ws import protocol
 from app.execution_session import sessions
 from app.models.task import TaskMode, TaskTriggerReason
@@ -39,7 +38,8 @@ def environment(monkeypatch):
     ):
         monkeypatch.delenv(key, raising=False)
     monkeypatch.setattr(ChangeGate, "_active", None)
-    monkeypatch.setattr(ChangeGate, "_quitting", False)
+    monkeypatch.setattr(core.ShutdownCoordinator, "_phase", "running")
+    monkeypatch.setattr(core.ShutdownCoordinator, "_quit_op", None)
     monkeypatch.setattr(sessions, "_quitting", False)
     monkeypatch.setattr(config_manager, "_change_pending", False)
 
@@ -51,13 +51,10 @@ def desktop_control_headers(monkeypatch):
     return {local_control_auth.CONTROL_HEADER: token}
 
 
-def _setup_coordinator(
-    monkeypatch, *, preserve_backend=False, teardown=None, patch_publisher=True
-):
+def _setup_coordinator(monkeypatch, *, teardown=None, patch_publisher=True):
     coordinator = _ShutdownCoordinator()
     monkeypatch.setattr(core, "ShutdownCoordinator", coordinator)
     monkeypatch.setattr(core_api, "ShutdownCoordinator", coordinator)
-    monkeypatch.setattr(core_api, "should_preserve_backend", lambda: preserve_backend)
     if patch_publisher:
         send = AsyncMock()
         monkeypatch.setattr(core.Publisher, "send", send)
@@ -86,13 +83,13 @@ async def test_exit_waits_for_accepted_session_operation_before_teardown(monkeyp
     entered, release = asyncio.Event(), asyncio.Event()
     coordinator, server, _, teardown, _ = _setup_coordinator(monkeypatch)
     quitting = asyncio.Event()
-    begin_quit = ChangeGate.begin_quit
+    enter_quit = coordinator._enter_quit_preparing
 
-    def begin_observed_quit():
-        begin_quit()
+    def observed_enter(*args, **kwargs):
+        enter_quit(*args, **kwargs)
         quitting.set()
 
-    monkeypatch.setattr(ChangeGate, "begin_quit", begin_observed_quit)
+    monkeypatch.setattr(coordinator, "_enter_quit_preparing", observed_enter)
 
     async def operation():
         async with ChangeGate.session_operation():
@@ -101,7 +98,9 @@ async def test_exit_waits_for_accepted_session_operation_before_teardown(monkeyp
 
     task = asyncio.create_task(operation())
     await asyncio.wait_for(entered.wait(), 2)
-    request = asyncio.create_task(coordinator.request_exit(reason="restart"))
+    request = asyncio.create_task(
+        core_api._handle_http_close("restart", empty_body=False)
+    )
     try:
         await asyncio.wait_for(quitting.wait(), 2)
         assert not request.done()
@@ -148,7 +147,8 @@ async def test_exit_reasons_notices_and_first_reason_lock(
     ChangeGate.begin("owner", "wait")
     async with _local_client(app, desktop_control_headers) as client:
         if internal:
-            assert await coordinator.request_exit(reason=reason)
+            prepared = await coordinator.prepare(reason, backend_initiated=True)
+            await coordinator.finish_prepared_exit(prepared)
         else:
             assert (
                 await client.post("/api/core/close", json={"reason": reason})
@@ -156,7 +156,6 @@ async def test_exit_reasons_notices_and_first_reason_lock(
         try:
             await asyncio.wait_for(entered.wait(), 2)
             assert (await client.post("/api/core/close")).status_code == 200
-            assert (await core.Commands.execute("core.close"))["success"]
             assert (
                 coordinator.exit_reason == ChangeGate.snapshot()["exitReason"] == reason
             )
@@ -250,50 +249,6 @@ async def test_update_close_guards_and_legacy_compat(
     )
 
 
-@pytest.mark.asyncio
-@pytest.mark.parametrize("during_cleanup", ["unchanged", "upgrade", "replaced"])
-async def test_development_close_preserves_backend_and_lease(
-    monkeypatch, during_cleanup
-):
-    coordinator, server, send, teardown, _ = _setup_coordinator(
-        monkeypatch, preserve_backend=True
-    )
-    ChangeGate.begin("update", "wait")
-    sealed = ChangeGate.active
-    replacement = None
-
-    async def stop_tasks(task_id):
-        nonlocal replacement
-        assert task_id == "ALL" and ChangeGate.active is sealed
-        if during_cleanup == "upgrade":
-            assert ChangeGate.upgrade_to_stop("update").lease_id == sealed.lease_id
-            await core.TaskManager.begin_stop_all()
-        elif during_cleanup == "replaced":
-            ChangeGate.abort("update")
-            replacement = ChangeGate.begin("other", "wait")
-            assert replacement.lease_id != sealed.lease_id
-
-    monkeypatch.setattr(
-        core.TaskManager, "stop_task", AsyncMock(side_effect=stop_tasks)
-    )
-    monkeypatch.setattr(core.Power, "cancel_power_task", AsyncMock())
-    assert await coordinator.request_close("normal", preserve_backend=True)
-    with pytest.raises(ChangeConflict, match="正在清理"):
-        await coordinator.request_close("update_restart", preserve_backend=False)
-    await coordinator._exit_task
-    assert coordinator.exit_reason is None and not server.should_exit
-    teardown.assert_not_awaited()
-    send.assert_awaited_once_with(
-        id=protocol.ID_MAIN, type=protocol.BACKEND_SHUTDOWN_READY
-    )
-    if replacement is None:
-        assert ChangeGate.active is None and not config_manager._change_pending
-    else:
-        assert ChangeGate.active is replacement and config_manager._change_pending
-        with pytest.raises(TaskAdmissionClosed):
-            ChangeGate.check_accepting()
-
-
 @pytest.mark.parametrize(
     ("reason", "cursor", "error"),
     [
@@ -316,10 +271,10 @@ def test_startup_environment(monkeypatch, reason, cursor, error):
             "-c",
             "import json\n"
             "from main import prepare_startup_activation\n"
-            "from app.core import Startup\n"
+            "from app.core import ShutdownCoordinator\n"
             "prepare_startup_activation()\n"
-            "c = Startup.timed_resume_from\n"
-            "print(json.dumps([Startup.status, Startup.start_reason, c.isoformat() if c else None]))\n",
+            "c = ShutdownCoordinator.timed_resume_from\n"
+            "print(json.dumps([ShutdownCoordinator.startup_activation, ShutdownCoordinator.start_reason, c.isoformat() if c else None]))\n",
         ],
         capture_output=True,
         encoding="utf-8",
@@ -343,13 +298,13 @@ async def test_update_restart_skips_startup_and_dedups_due_slots(
 ):
     _, _, queues, sid = scheduler
     now = datetime(2026, 12, 6, 0, 5).astimezone()
-    startup = StartupActivation(deferred=False)
-    startup.prepare(
+    lc = BackendLifecycle(initial_phase="starting")
+    lc.prepare_boot(
         deferred=True,
         start_reason="update_restart",
         timed_resume_from=now - timedelta(minutes=17),
     )
-    monkeypatch.setattr(timer, "Startup", startup)
+    monkeypatch.setattr(timer, "ShutdownCoordinator", lc)
     monkeypatch.setattr(timer, "_local_now", lambda: now)
 
     # 左边界外(18m)、超宽限(11m)、精确宽限(10m)、已受理(5m)、未受理(2m)
@@ -388,7 +343,8 @@ async def test_update_restart_skips_startup_and_dedups_due_slots(
     first = asyncio.create_task(clock._start_automatic_work())
     await asyncio.sleep(0)
     assert clock.second_timer is None and not seen
-    startup.activate()
+    lc.mark_boot_ready()
+    lc.activate()
     await first
     await asyncio.gather(
         clock.second_timer, clock.wakeup_timer, clock.hour_timer, clock.calendar_timer
@@ -407,11 +363,11 @@ async def test_update_restart_keeps_exact_cursor_unless_explicit_wakeup(
     _, _, queues, sid = scheduler
     now = datetime(2026, 12, 6, 0, 3, 50).astimezone()
     cursor = now - timedelta(seconds=15)
-    startup = StartupActivation(deferred=False)
-    startup.prepare(
+    lc = BackendLifecycle(initial_phase="starting")
+    lc.prepare_boot(
         deferred=False, start_reason="update_restart", timed_resume_from=cursor
     )
-    monkeypatch.setattr(timer, "Startup", startup)
+    monkeypatch.setattr(timer, "ShutdownCoordinator", lc)
     monkeypatch.setattr(timer, "_local_now", lambda: now)
     if wakeup:
         monkeypatch.setenv("AUTO_MAS_SCHEDULED_WAKEUP", "1")
@@ -519,12 +475,13 @@ async def test_snapshot_handoff_keeps_timed_admission(
     current = t_0804
     monkeypatch.setenv("AUTO_MAS_START_REASON", "update_restart")
     monkeypatch.setenv("AUTO_MAS_TIMED_RESUME_FROM", resume_from)
-    new_startup = StartupActivation(deferred=False)
-    monkeypatch.setattr(core, "Startup", new_startup)
-    monkeypatch.setattr(timer, "Startup", new_startup)
+    new_lc = BackendLifecycle(initial_phase="starting")
+    monkeypatch.setattr(core, "ShutdownCoordinator", new_lc)
+    monkeypatch.setattr(timer, "ShutdownCoordinator", new_lc)
     import main as main_module
 
     main_module.prepare_startup_activation()
+    new_lc.mark_boot_ready()
     new_seen = []
 
     async def new_accept(mode, tasks, *, trigger):
@@ -565,16 +522,13 @@ async def test_update_close_checks_same_lease_after_last_snapshot(
         assert lease and renewed and lease != renewed
         stale = await client.post(path + "/abort", json=owner | {"leaseId": lease})
         assert stale.status_code == 409
-        for token, expected in ((lease, 409), (renewed, 200)):
-            reply = await client.post(
-                "/api/core/close",
-                headers={"X-Mas-Change-Lease": token},
-                json={"reason": "update_restart"},
-            )
+        prepare = path + "/prepare-update-exit"
+        for token, expected in ((lease, 409), (renewed, 200), (lease, 409)):
+            reply = await client.post(prepare, json={"leaseId": token})
             assert reply.status_code == expected
-            if expected == 409:
-                teardown.assert_not_awaited()
-                assert coordinator.exit_reason is None
+            teardown.assert_not_awaited()
+            assert coordinator.exit_reason is None
+        assert (await client.post("/api/core/close")).status_code == 200
         await coordinator._exit_task
         teardown.assert_awaited_once()
         assert coordinator.exit_reason == "update_restart"
@@ -602,7 +556,7 @@ async def test_supervised_upgrade_starts_teardown_only_on_runtime_close(
         assert (
             await client.post(base + "/prepare-update-exit", json={"leaseId": lease})
         ).status_code == 200
-        assert close_sessions.await_count == int(supervised)
+        close_sessions.assert_awaited_once()
         assert coordinator.exit_reason is None and not server.should_exit
         teardown.assert_not_awaited()
         denied = await client.post(
@@ -616,4 +570,5 @@ async def test_supervised_upgrade_starts_teardown_only_on_runtime_close(
         assert (await client.post("/api/core/close")).status_code == 200
         await coordinator._exit_task
         teardown.assert_awaited_once()
+        close_sessions.assert_awaited_once()
         assert server.should_exit and coordinator.exit_reason == "update_restart"
