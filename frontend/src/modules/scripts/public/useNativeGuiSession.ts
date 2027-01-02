@@ -233,7 +233,9 @@ export function useNativeGuiSession(options: {
             discardedReason = wsMessage.data.reason
             showConfigDiscardWarning(t, wsMessage.data.reason)
           }),
-          subscribe({ id: response.taskId, type: WS_TASK_COMPLETED }, () => {
+          subscribe({ id: response.taskId, type: WS_TASK_COMPLETED }, ({ data }) => {
+            // 即使没有单独的错误通知，异常终态也不能回报保存成功。
+            if (data.outcome === 'error') sessionFailed = true
             // 完成帧可能先于 HTTP 响应到达，保存中的丢弃订阅仍要留到宽限期结束。
             clearSession(keepDiscardFrames)
           }),

@@ -1,5 +1,5 @@
 import { GetService, TaskStatusOut } from '@/api'
-import { WS_TASK_NOTICE } from '@/core/websocket/types'
+import { WS_TASK_COMPLETED, WS_TASK_NOTICE } from '@/core/websocket/types'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test'
 import { useNativeGuiSession } from './useNativeGuiSession'
 
@@ -62,6 +62,24 @@ describe('native configuration session during scheduler migration', () => {
     vi.restoreAllMocks()
     vi.clearAllMocks()
     mocks.listeners.clear()
+  })
+
+  it('does not claim a save when the only failure signal is the final task result', async () => {
+    const session = useNativeGuiSession({ loggerName: 'test', keys })
+    await session.startConfig('script', 'default', 'config')
+    mocks.stop.mockImplementationOnce(async () => {
+      mocks.listeners.get(WS_TASK_COMPLETED)?.({
+        data: { outcome: 'error', error: 'configuration write failed' },
+      })
+      return { code: 200 }
+    })
+
+    const save = session.saveSession()
+    await vi.advanceTimersByTimeAsync(300)
+    await save
+
+    expect(session.showConfigMask.value).toBe(false)
+    expect(mocks.success).not.toHaveBeenCalledWith('saved')
   })
 
   it('keeps a failed save from reporting success and resets for the next session', async () => {
